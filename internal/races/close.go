@@ -66,12 +66,12 @@ func (c *checker) checkChannelClose() {
 						if c.deferSkipsLaterDefers(x) {
 							deferSkips = append(deferSkips, x)
 						}
-						for _, ch := range c.deferClosureClosedChans(x) {
-							deferCloses = append(deferCloses, chanClose{instr: x, ch: ch, pos: x.Pos()})
+						for _, cc := range c.deferClosureChans(x, false) {
+							deferCloses = append(deferCloses, chanClose{instr: x, ch: cc.ch, pos: x.Pos()})
 						}
 						if checkSAC {
-							for _, ch := range c.deferClosureSentChans(x) {
-								deferSends = append(deferSends, chanSend{instr: x, ch: ch, pos: x.Pos()})
+							for _, cc := range c.deferClosureChans(x, true) {
+								deferSends = append(deferSends, chanSend{instr: x, ch: cc.ch, pos: x.Pos()})
 							}
 						}
 					}
@@ -100,16 +100,7 @@ func (c *checker) checkChannelClose() {
 
 		var runDefers []*ssa.RunDefers
 		if len(deferCloses) > 0 || len(deferSends) > 0 {
-			for _, b := range fn.Blocks {
-				if b == fn.Recover || (b != fn.Blocks[0] && len(b.Preds) == 0) || engine.Excluded(b) {
-					continue
-				}
-				for _, instr := range b.Instrs {
-					if rd, ok := instr.(*ssa.RunDefers); ok && !c.prog.AfterNoReturn(rd) {
-						runDefers = append(runDefers, rd)
-					}
-				}
-			}
+			runDefers = c.reachableRunDefers(fn)
 		}
 
 		// send-after-close: direct close(ch) dominating a send on the same channel.
@@ -315,21 +306,7 @@ func (c *checker) checkChannelClose() {
 				if !ok {
 					continue
 				}
-				var exitPos token.Pos
-				var hit bool
-				for _, rd := range runDefers {
-					if engine.Dominates(d.instr, rd) && engine.Dominates(c1.instr, rd) {
-						exitPos = blockReturnPos(rd.Block())
-						hit = true
-						break
-					}
-				}
-				if !hit && engine.Dominates(d.instr, c1.instr) && !c.prog.AfterNoReturn(c1.instr) {
-					exitPos, hit = canReachDeferRun(c1.instr)
-				}
-				if !hit && engine.Dominates(c1.instr, d.instr) && !c.prog.AfterNoReturn(d.instr) {
-					exitPos, hit = canReachDeferRun(d.instr)
-				}
+				exitPos, hit := c.commonDeferRun(d.instr, c1.instr, runDefers)
 				if !hit {
 					continue
 				}
@@ -396,34 +373,49 @@ func (c *checker) deferCalleeAndBindings(d *ssa.Defer) (*ssa.Function, []ssa.Val
 	return clFn, bindings
 }
 
-// deferClosureClosedChans returns any outer channel values unconditionally
-// closed by a deferred closure or local helper call without calling recover().
-func (c *checker) deferClosureClosedChans(d *ssa.Defer) []ssa.Value {
-	clFn, bindings := c.deferCalleeAndBindings(d)
-	if clFn == nil {
-		return nil
+// reachableRunDefers returns the RunDefers instructions of fn that are
+// reachable and not after a no-return call.
+func (c *checker) reachableRunDefers(fn *ssa.Function) []*ssa.RunDefers {
+	var runDefers []*ssa.RunDefers
+	for _, b := range fn.Blocks {
+		if b == fn.Recover || (b != fn.Blocks[0] && len(b.Preds) == 0) || engine.Excluded(b) {
+			continue
+		}
+		for _, instr := range b.Instrs {
+			if rd, ok := instr.(*ssa.RunDefers); ok && !c.prog.AfterNoReturn(rd) {
+				runDefers = append(runDefers, rd)
+			}
+		}
 	}
-	res := c.unconditionalChansInCallee(clFn, bindings, d.Call.Args, d, false, 0)
-	out := make([]ssa.Value, 0, len(res))
-	for _, r := range res {
-		out = append(out, r.ch)
-	}
-	return out
+	return runDefers
 }
 
-// deferClosureSentChans returns any outer channel values unconditionally sent
-// on by a deferred closure or local helper call without calling recover().
-func (c *checker) deferClosureSentChans(d *ssa.Defer) []ssa.Value {
+// commonDeferRun reports whether deferred and direct both run on a path that
+// executes deferred calls, returning the exit position when known.
+func (c *checker) commonDeferRun(deferred, direct ssa.Instruction, runDefers []*ssa.RunDefers) (token.Pos, bool) {
+	for _, rd := range runDefers {
+		if engine.Dominates(deferred, rd) && engine.Dominates(direct, rd) {
+			return blockReturnPos(rd.Block()), true
+		}
+	}
+	if engine.Dominates(deferred, direct) && !c.prog.AfterNoReturn(direct) {
+		return canReachDeferRun(direct)
+	}
+	if engine.Dominates(direct, deferred) && !c.prog.AfterNoReturn(deferred) {
+		return canReachDeferRun(deferred)
+	}
+	return token.NoPos, false
+}
+
+// deferClosureChans returns any outer channel values unconditionally closed
+// (or sent on when wantSends is true) by a deferred closure or local helper
+// call without calling recover().
+func (c *checker) deferClosureChans(d *ssa.Defer, wantSends bool) []helperChanClose {
 	clFn, bindings := c.deferCalleeAndBindings(d)
 	if clFn == nil {
 		return nil
 	}
-	res := c.unconditionalChansInCallee(clFn, bindings, d.Call.Args, d, true, 0)
-	out := make([]ssa.Value, 0, len(res))
-	for _, r := range res {
-		out = append(out, r.ch)
-	}
-	return out
+	return c.unconditionalChansInCallee(clFn, bindings, d.Call.Args, d, wantSends, 0)
 }
 
 func (c *checker) unconditionalChansInCallee(callee *ssa.Function, bindings, args []ssa.Value, deferInstr *ssa.Defer, wantSends bool, depth int) []helperChanClose {
@@ -434,7 +426,6 @@ func (c *checker) unconditionalChansInCallee(callee *ssa.Function, bindings, arg
 	var ops []chanOp
 	var rets []*ssa.Return
 	var panicExits []ssa.Instruction
-	var allExits []ssa.Instruction
 	for _, b := range callee.Blocks {
 		if b == callee.Recover || (b != callee.Blocks[0] && len(b.Preds) == 0) || engine.Excluded(b) {
 			continue
@@ -456,7 +447,6 @@ func (c *checker) unconditionalChansInCallee(callee *ssa.Function, bindings, arg
 				}
 				if endsGoroutine(x) {
 					panicExits = append(panicExits, x)
-					allExits = append(allExits, x)
 				}
 			case *ssa.Defer:
 				if c.deferCallsRecover(x) {
@@ -468,58 +458,21 @@ func (c *checker) unconditionalChansInCallee(callee *ssa.Function, bindings, arg
 				}
 			case *ssa.Panic:
 				panicExits = append(panicExits, x)
-				allExits = append(allExits, x)
 			case *ssa.Return:
 				rets = append(rets, x)
-				allExits = append(allExits, x)
 			}
 		}
 	}
-	if len(ops) == 0 {
-		return nil
-	}
-	if deferInstr == nil {
-		if len(rets) == 0 {
-			return nil
-		}
-	} else if len(allExits) == 0 {
+	if len(ops) == 0 || (len(rets) == 0 && (deferInstr == nil || len(panicExits) == 0)) {
 		return nil
 	}
 	noStop := func(ssa.Instruction) bool { return false }
 	var out []helperChanClose
 	for _, op := range ops {
-		if deferInstr != nil {
-			uncond := true
-			for _, exit := range allExits {
-				if !engine.Dominates(op.instr, exit) {
-					uncond = false
-					break
-				}
-			}
-			if !uncond {
-				continue
-			}
-		} else {
-			uncond := true
-			for _, ret := range rets {
-				if !engine.Dominates(op.instr, ret) {
-					uncond = false
-					break
-				}
-			}
-			if !uncond {
-				continue
-			}
+		if !engine.DominatesAll(op.instr, rets) || (deferInstr != nil && !engine.DominatesAll(op.instr, panicExits)) {
+			continue
 		}
-		maySkipOnPanic := false
-		if deferInstr == nil {
-			for _, pe := range panicExits {
-				if !engine.Dominates(op.instr, pe) {
-					maySkipOnPanic = true
-					break
-				}
-			}
-		}
+		maySkipOnPanic := !engine.DominatesAll(op.instr, panicExits)
 		arg := unwrapCloseChan(op.ch)
 		var outer ssa.Value
 		if load, ok := arg.(*ssa.UnOp); ok && isLoad(load) {

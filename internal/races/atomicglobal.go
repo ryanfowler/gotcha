@@ -48,6 +48,21 @@ func (c *checker) checkAtomicGlobals() {
 			}
 			return len(held[instr]) > 0
 		}
+		touch := func(uses map[*ssa.Global][]globalAccess, addr ssa.Value, instr ssa.Instruction, write, checkPrivate bool) {
+			g, ok := addr.(*ssa.Global)
+			if !ok || g.Pkg != c.prog.SSA.Pkg || (checkPrivate && info != nil && info.PrivateAt(g, instr)) {
+				return
+			}
+			ptr, ok := g.Type().Underlying().(*types.Pointer)
+			if !ok || !isWord(ptr.Elem()) {
+				return
+			}
+			uses[g] = append(uses[g], globalAccess{
+				fn: fn, instr: instr, pos: engine.PosOf(instr),
+				write:   write,
+				mayLock: mayLockAt(instr),
+			})
+		}
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				if c.skip(engine.PosOf(instr)) {
@@ -64,50 +79,13 @@ func (c *checker) checkAtomicGlobals() {
 					if ct, ok := arg.(*ssa.ChangeType); ok {
 						arg = ct.X
 					}
-					g, ok := arg.(*ssa.Global)
-					if !ok || g.Pkg != c.prog.SSA.Pkg {
-						continue
-					}
-					ptr, ok := g.Type().Underlying().(*types.Pointer)
-					if !ok || !isWord(ptr.Elem()) {
-						continue
-					}
-					atomics[g] = append(atomics[g], globalAccess{
-						fn: fn, instr: instr, pos: engine.PosOf(instr),
-						write:   !strings.HasPrefix(callee.Name(), "Load"),
-						mayLock: mayLockAt(instr),
-					})
+					touch(atomics, arg, instr, !strings.HasPrefix(callee.Name(), "Load"), false)
 				case *ssa.Store:
-					g, ok := x.Addr.(*ssa.Global)
-					if !ok || g.Pkg != c.prog.SSA.Pkg || (info != nil && info.PrivateAt(g, instr)) {
-						continue
-					}
-					ptr, ok := g.Type().Underlying().(*types.Pointer)
-					if !ok || !isWord(ptr.Elem()) {
-						continue
-					}
-					plain[g] = append(plain[g], globalAccess{
-						fn: fn, instr: instr, pos: engine.PosOf(instr),
-						write:   true,
-						mayLock: mayLockAt(instr),
-					})
+					touch(plain, x.Addr, instr, true, true)
 				case *ssa.UnOp:
-					if x.Op != token.MUL {
-						continue
+					if x.Op == token.MUL {
+						touch(plain, x.X, instr, false, true)
 					}
-					g, ok := x.X.(*ssa.Global)
-					if !ok || g.Pkg != c.prog.SSA.Pkg || (info != nil && info.PrivateAt(g, instr)) {
-						continue
-					}
-					ptr, ok := g.Type().Underlying().(*types.Pointer)
-					if !ok || !isWord(ptr.Elem()) {
-						continue
-					}
-					plain[g] = append(plain[g], globalAccess{
-						fn: fn, instr: instr, pos: engine.PosOf(instr),
-						write:   false,
-						mayLock: mayLockAt(instr),
-					})
 				}
 			}
 		}
@@ -115,12 +93,6 @@ func (c *checker) checkAtomicGlobals() {
 	globals := slices.SortedFunc(maps.Keys(atomics), func(a, b *ssa.Global) int {
 		return c.before(atomics[a][0].pos, atomics[b][0].pos)
 	})
-	verb := func(write bool) string {
-		if write {
-			return "written"
-		}
-		return "read"
-	}
 	for _, g := range globals {
 		if len(plain[g]) == 0 {
 			continue

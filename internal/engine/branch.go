@@ -34,6 +34,16 @@ func Dominates(a, b ssa.Instruction) bool {
 	return a.Block().Dominates(b.Block())
 }
 
+// DominatesAll reports whether instr dominates every instruction in ends.
+func DominatesAll[T ssa.Instruction](instr ssa.Instruction, ends []T) bool {
+	for _, end := range ends {
+		if !Dominates(instr, end) {
+			return false
+		}
+	}
+	return true
+}
+
 // Conditions calls visit for each if statement that has one known result
 // whenever instr runs, because instr is in one branch of it. holds is that
 // result.

@@ -1,8 +1,6 @@
 package races
 
 import (
-	"go/types"
-
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
@@ -34,15 +32,11 @@ func (c *checker) locatorFor(ctx context) engine.Locator {
 			if !ok {
 				return false
 			}
-			ptr, ok := p.Type().Underlying().(*types.Pointer)
+			f, ok := engine.FieldVar(fa)
 			if !ok {
 				return false
 			}
-			st, ok := ptr.Elem().Underlying().(*types.Struct)
-			if !ok || fa.Field >= st.NumFields() {
-				return false
-			}
-			_, pinned := ctx[ctxKey{param: p, field: st.Field(fa.Field).Name()}]
+			_, pinned := ctx[ctxKey{param: p, field: f.Name()}]
 			return pinned
 		},
 	}
@@ -51,31 +45,8 @@ func (c *checker) locatorFor(ctx context) engine.Locator {
 // stableMap reports whether v resolves to a local map that is never mutated
 // after its initial population (before any goroutine starts or any lookup runs).
 func (c *checker) stableMap(v ssa.Value) bool {
-	for range engine.MaxSteps {
-		switch x := v.(type) {
-		case *ssa.MakeMap:
-			return c.isStableMakeMap(x)
-		case *ssa.ChangeType:
-			v = x.X
-		case *ssa.FreeVar:
-			val, ok := engine.CapturedValue(x)
-			if !ok {
-				return false
-			}
-			v = val
-		case *ssa.UnOp:
-			if isLoad(x) {
-				if val, ok := engine.SoleValue(x.X); ok {
-					v = val
-					continue
-				}
-			}
-			return false
-		default:
-			return false
-		}
-	}
-	return false
+	mm, ok := engine.Origin(v).(*ssa.MakeMap)
+	return ok && c.isStableMakeMap(mm)
 }
 
 func (c *checker) isStableMakeMap(mm *ssa.MakeMap) bool {

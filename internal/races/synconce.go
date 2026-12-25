@@ -75,41 +75,21 @@ func onceFunc(call ssa.CallInstruction) (once, fn ssa.Value, ok bool) {
 }
 
 func resolveOnceWrapper(v ssa.Value) *ssa.Call {
-	for range engine.MaxSteps {
-		switch x := v.(type) {
-		case *ssa.Call:
-			callee := x.Call.StaticCallee()
-			if callee == nil || len(x.Call.Args) != 1 || callee.Signature.Recv() != nil {
-				return nil
-			}
-			m, ok := callee.Object().(*types.Func)
-			if !ok || m.Pkg() == nil || m.Pkg().Path() != "sync" {
-				return nil
-			}
-			switch m.Name() {
-			case "OnceFunc", "OnceValue", "OnceValues":
-				return x
-			}
-			return nil
-		case *ssa.ChangeType:
-			v = x.X
-		case *ssa.FreeVar:
-			val, ok := engine.CapturedValue(x)
-			if !ok {
-				return nil
-			}
-			v = val
-		case *ssa.UnOp:
-			if isLoad(x) {
-				if val, ok := engine.SoleValue(x.X); ok {
-					v = val
-					continue
-				}
-			}
-			return nil
-		default:
-			return nil
-		}
+	x, ok := engine.Origin(v).(*ssa.Call)
+	if !ok {
+		return nil
+	}
+	callee := x.Call.StaticCallee()
+	if callee == nil || len(x.Call.Args) != 1 || callee.Signature.Recv() != nil {
+		return nil
+	}
+	m, ok := callee.Object().(*types.Func)
+	if !ok || m.Pkg() == nil || m.Pkg().Path() != "sync" {
+		return nil
+	}
+	switch m.Name() {
+	case "OnceFunc", "OnceValue", "OnceValues":
+		return x
 	}
 	return nil
 }

@@ -235,8 +235,7 @@ func localMuxRunsConcurrently(root ssa.Value) bool {
 				if !ok || !isNamed(ptr.Elem(), "net/http", "Server") {
 					return false
 				}
-				st, ok := ptr.Elem().Underlying().(*types.Struct)
-				if !ok || fa.Field >= st.NumFields() || st.Field(fa.Field).Name() != "Handler" {
+				if f, ok := engine.FieldVar(fa); !ok || f.Name() != "Handler" {
 					return false
 				}
 				published = true

@@ -221,6 +221,26 @@ func (c *checker) exportPoolFacts() {
 	}
 }
 
+// returnedObject returns the single object that every return of s returns
+// (or nil) at result index i, or nil if no single object is returned.
+func (c *checker) returnedObject(s *summary, i int) ssa.Value {
+	var object ssa.Value
+	for _, ret := range s.returns() {
+		if i >= len(ret.Results) {
+			return nil
+		}
+		if k, ok := ret.Results[i].(*ssa.Const); ok && k.Value == nil {
+			continue
+		}
+		l, ok := c.locator().Locate(ret.Results[i])
+		if !ok || l.Path != "" || (object != nil && object != l.Root) {
+			return nil
+		}
+		object = l.Root
+	}
+	return object
+}
+
 // returnedObjects maps each object that every return of s returns (or nil)
 // to its return-value index.
 func (c *checker) returnedObjects(s *summary) map[ssa.Value]int {
@@ -230,24 +250,8 @@ func (c *checker) returnedObjects(s *summary) map[ssa.Value]int {
 	}
 	var out map[ssa.Value]int
 	for i := range n {
-		var object ssa.Value
-		same := true
-		for _, ret := range s.returns() {
-			if i >= len(ret.Results) {
-				same = false
-				break
-			}
-			if k, ok := ret.Results[i].(*ssa.Const); ok && k.Value == nil {
-				continue
-			}
-			l, ok := c.locator().Locate(ret.Results[i])
-			if !ok || l.Path != "" || (object != nil && object != l.Root) {
-				same = false
-				break
-			}
-			object = l.Root
-		}
-		if !same || object == nil {
+		object := c.returnedObject(s, i)
+		if object == nil {
 			continue
 		}
 		if out == nil {
@@ -302,13 +306,29 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 		idx   int
 		field string
 	}
+	fieldSlot := func(p *ssa.Parameter, field int) (cbSlot, bool) {
+		idx := slices.Index(s.fn.Params, p)
+		if idx < 0 {
+			return cbSlot{}, false
+		}
+		u := p.Type().Underlying()
+		if ptr, ok := u.(*types.Pointer); ok {
+			u = ptr.Elem().Underlying()
+		}
+		st, ok := u.(*types.Struct)
+		if !ok {
+			return cbSlot{}, false
+		}
+		f := st.Field(field)
+		if _, isSig := f.Type().Underlying().(*types.Signature); !isSig {
+			return cbSlot{}, false
+		}
+		return cbSlot{idx: idx, field: f.Name()}, true
+	}
 	paramSlot := func(v ssa.Value) (cbSlot, bool) {
 		for range engine.MaxSteps {
 			switch x := v.(type) {
 			case *ssa.Parameter:
-				if x.Parent() != s.fn {
-					return cbSlot{}, false
-				}
 				if _, isSig := x.Type().Underlying().(*types.Signature); !isSig {
 					return cbSlot{}, false
 				}
@@ -318,21 +338,10 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 				return cbSlot{}, false
 			case *ssa.Field:
 				p, ok := x.X.(*ssa.Parameter)
-				if !ok || p.Parent() != s.fn {
+				if !ok {
 					return cbSlot{}, false
 				}
-				st, ok := p.Type().Underlying().(*types.Struct)
-				if !ok || x.Field >= st.NumFields() {
-					return cbSlot{}, false
-				}
-				f := st.Field(x.Field)
-				if _, isSig := f.Type().Underlying().(*types.Signature); !isSig {
-					return cbSlot{}, false
-				}
-				if idx := slices.Index(s.fn.Params, p); idx >= 0 {
-					return cbSlot{idx: idx, field: f.Name()}, true
-				}
-				return cbSlot{}, false
+				return fieldSlot(p, x.Field)
 			case *ssa.ChangeType:
 				v = x.X
 			case *ssa.UnOp:
@@ -348,27 +357,10 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 							p = param
 						}
 					}
-					if p == nil || p.Parent() != s.fn {
+					if p == nil {
 						return cbSlot{}, false
 					}
-					var st *types.Struct
-					switch u := p.Type().Underlying().(type) {
-					case *types.Pointer:
-						st, _ = u.Elem().Underlying().(*types.Struct)
-					case *types.Struct:
-						st = u
-					}
-					if st == nil || fa.Field >= st.NumFields() {
-						return cbSlot{}, false
-					}
-					f := st.Field(fa.Field)
-					if _, isSig := f.Type().Underlying().(*types.Signature); !isSig {
-						return cbSlot{}, false
-					}
-					if idx := slices.Index(s.fn.Params, p); idx >= 0 {
-						return cbSlot{idx: idx, field: f.Name()}, true
-					}
-					return cbSlot{}, false
+					return fieldSlot(p, fa.Field)
 				}
 				if val, ok := engine.SoleValue(x.X); ok {
 					v = val
@@ -433,10 +425,8 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 						}
 						if fv, ok := base.(*ssa.FreeVar); ok {
 							if idx, ok := fvToParam[fv]; ok {
-								if ptr, ok := fa.X.Type().Underlying().(*types.Pointer); ok {
-									if st, ok := ptr.Elem().Underlying().(*types.Struct); ok && fa.Field < st.NumFields() {
-										return cbSlot{idx: idx, field: st.Field(fa.Field).Name()}, cf.afterAt(call), true
-									}
+								if f, ok := engine.FieldVar(fa); ok {
+									return cbSlot{idx: idx, field: f.Name()}, cf.afterAt(call), true
 								}
 							}
 						}
@@ -452,40 +442,33 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 		}
 		return cbSlot{}, 0, false
 	}
+	start := func(instr ssa.Instruction, fn ssa.Value, end channel) {
+		slot, ok := paramSlot(fn)
+		if !ok {
+			mc, isMC := fn.(*ssa.MakeClosure)
+			if !isMC {
+				return
+			}
+			var after channel
+			slot, after, ok = findParamCall(mc)
+			if !ok {
+				return
+			}
+			end |= after
+		}
+		out = append(out, facts.RaceCallback{
+			ParamIdx: slot.idx, Field: slot.field, Async: true, Conditional: dependsOnState(instr, c.stable),
+			Starts: uint16(s.freeAt(instr)), Leaves: uint16(s.leaves(instr)), End: uint8(end),
+		})
+	}
 	for _, b := range s.fn.Blocks {
 		for _, instr := range b.Instrs {
 			switch x := instr.(type) {
 			case *ssa.Go:
-				cond := dependsOnState(x, c.stable)
-				if slot, ok := paramSlot(x.Call.Value); ok {
-					out = append(out, facts.RaceCallback{
-						ParamIdx: slot.idx, Field: slot.field, Async: true, Conditional: cond,
-						Starts: uint16(s.freeAt(x)), Leaves: uint16(s.leaves(x)), End: uint8(byIdle),
-					})
-				} else if mc, ok := x.Call.Value.(*ssa.MakeClosure); ok {
-					if slot, after, ok := findParamCall(mc); ok {
-						out = append(out, facts.RaceCallback{
-							ParamIdx: slot.idx, Field: slot.field, Async: true, Conditional: cond,
-							Starts: uint16(s.freeAt(x)), Leaves: uint16(s.leaves(x)), End: uint8(byIdle | after),
-						})
-					}
-				}
+				start(x, x.Call.Value, byIdle)
 			case *ssa.Call:
 				if arg, ok := groupFunc(x); ok {
-					cond := dependsOnState(x, c.stable)
-					if slot, ok := paramSlot(arg); ok {
-						out = append(out, facts.RaceCallback{
-							ParamIdx: slot.idx, Field: slot.field, Async: true, Conditional: cond,
-							Starts: uint16(s.freeAt(x)), Leaves: uint16(s.leaves(x)), End: uint8(byIdle | byCancel | bySignal),
-						})
-					} else if mc, ok := arg.(*ssa.MakeClosure); ok {
-						if slot, after, ok := findParamCall(mc); ok {
-							out = append(out, facts.RaceCallback{
-								ParamIdx: slot.idx, Field: slot.field, Async: true, Conditional: cond,
-								Starts: uint16(s.freeAt(x)), Leaves: uint16(s.leaves(x)), End: uint8(byIdle | byCancel | bySignal | after),
-							})
-						}
-					}
+					start(x, arg, byIdle|byCancel|bySignal)
 					continue
 				}
 				if !x.Call.IsInvoke() && !dependsOnState(x, c.stable) {
@@ -788,8 +771,28 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 		}
 		return dst
 	}
-	decode := func(ras []facts.RaceAccess, callHeld heldLocks, extraRelease channel) []access {
-		return decodeInto(nil, c.accessLimit(), ras, callHeld, extraRelease)
+	decode := func(ras []facts.RaceAccess, extraRelease channel) []access {
+		return decodeInto(nil, c.accessLimit(), ras, nil, extraRelease)
+	}
+	addSpawns := func() {
+		for _, g := range rs.Spawns {
+			if len(s.spawns) >= c.spawnLimit() {
+				s.markLocalTruncatedSpawn(c, call.Pos())
+				break
+			}
+			if ga := decode(g.Accesses, 0); len(ga) > 0 {
+				starts, leaves := signals(g.Starts), signals(g.Leaves)
+				if isGo {
+					starts, leaves = everySignal, everySignal
+				}
+				s.spawns = append(s.spawns, spawn{
+					at: call, pos: call.Pos(), starts: starts, leaves: leaves,
+					how:      factStarter(g),
+					once:     decodeOnce(g.Once),
+					accesses: ga,
+				})
+			}
+		}
 	}
 	// Import callbacks passed to the foreign function.
 	if !rs.Ends || isGo {
@@ -883,31 +886,18 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 		}
 	}
 	if isGo {
-		accesses := decode(rs.Accesses, nil, byIdle)
+		accesses := decode(rs.Accesses, byIdle)
 		if len(accesses) > 0 {
 			s.spawns = append(s.spawns, spawn{
 				at: call, pos: call.Pos(), starts: everySignal, leaves: everySignal,
 				accesses: accesses,
 			})
 		}
-		for _, g := range rs.Spawns {
-			if len(s.spawns) >= c.spawnLimit() {
-				s.markLocalTruncatedSpawn(c, call.Pos())
-				break
-			}
-			if ga := decode(g.Accesses, nil, 0); len(ga) > 0 {
-				s.spawns = append(s.spawns, spawn{
-					at: call, pos: call.Pos(), starts: everySignal, leaves: everySignal,
-					how:      factStarter(g),
-					once:     decodeOnce(g.Once),
-					accesses: ga,
-				})
-			}
-		}
+		addSpawns()
 		return
 	}
 	if isDefer {
-		s.addAtEnd(c, call.(*ssa.Defer), decode(ras, nil, 0), held)
+		s.addAtEnd(c, call.(*ssa.Defer), decode(ras, 0), held)
 		return
 	}
 	s.accesses = decodeInto(s.accesses, 5*c.accessLimit()-len(s.accesses), ras, held[call], 0)
@@ -921,20 +911,7 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 			}
 		}
 	}
-	for _, g := range rs.Spawns {
-		if len(s.spawns) >= c.spawnLimit() {
-			s.markLocalTruncatedSpawn(c, call.Pos())
-			break
-		}
-		if ga := decode(g.Accesses, nil, 0); len(ga) > 0 {
-			s.spawns = append(s.spawns, spawn{
-				at: call, pos: call.Pos(), starts: signals(g.Starts), leaves: signals(g.Leaves),
-				how:      factStarter(g),
-				once:     decodeOnce(g.Once),
-				accesses: ga,
-			})
-		}
-	}
+	addSpawns()
 }
 
 // resolveStructFieldCallbackArg resolves a callback stored in field of arg

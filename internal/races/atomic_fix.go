@@ -20,11 +20,9 @@ import (
 // basic type supported by sync/atomic, and the AST form is a simple
 // addressable read, single assignment, or increment/decrement.
 func (c *checker) mixedAtomicFix(pos token.Pos, obj types.Object, typ types.Type, write bool) []analysis.SuggestedFix {
-	if !pos.IsValid() || obj == nil || typ == nil || c.pass.TypesInfo == nil {
-		return nil
-	}
-	suffix, signed, isPtr := exactAtomicSuffix(typ)
-	if suffix == "" {
+	basic, ok := types.Unalias(typ).(*types.Basic)
+	suffix := wordAtomicType(typ)
+	if !ok || suffix == "" {
 		return nil
 	}
 	file := c.fileContaining(pos)
@@ -44,31 +42,9 @@ func (c *checker) mixedAtomicFix(pos token.Pos, obj types.Object, typ types.Type
 	}
 
 	if write {
-		return c.atomicWriteFix(file, path, obj, pkgName, suffix, signed, isPtr)
+		return c.atomicWriteFix(file, path, obj, pkgName, suffix, basic.Info()&types.IsUnsigned == 0)
 	}
 	return c.atomicReadFix(file, path, obj, pkgName, suffix)
-}
-
-func exactAtomicSuffix(typ types.Type) (suffix string, signed, isPtr bool) {
-	b, ok := types.Unalias(typ).(*types.Basic)
-	if !ok {
-		return "", false, false
-	}
-	switch b.Kind() {
-	case types.Int32:
-		return "Int32", true, false
-	case types.Int64:
-		return "Int64", true, false
-	case types.Uint32:
-		return "Uint32", false, false
-	case types.Uint64:
-		return "Uint64", false, false
-	case types.Uintptr:
-		return "Uintptr", false, false
-	case types.UnsafePointer:
-		return "Pointer", false, true
-	}
-	return "", false, false
 }
 
 func (c *checker) fileContaining(pos token.Pos) *ast.File {
@@ -223,7 +199,7 @@ func (c *checker) atomicReadFix(file *ast.File, path []ast.Node, obj types.Objec
 	}}
 }
 
-func (c *checker) atomicWriteFix(file *ast.File, path []ast.Node, obj types.Object, pkgName, suffix string, signed, isPtr bool) []analysis.SuggestedFix {
+func (c *checker) atomicWriteFix(file *ast.File, path []ast.Node, obj types.Object, pkgName, suffix string, signed bool) []analysis.SuggestedFix {
 	for i, n := range path {
 		switch stmt := n.(type) {
 		case *ast.AssignStmt:
@@ -260,7 +236,7 @@ func (c *checker) atomicWriteFix(file *ast.File, path []ast.Node, obj types.Obje
 				}},
 			}}
 		case *ast.IncDecStmt:
-			if isPtr || !isStmtListParent(path, i) {
+			if !isStmtListParent(path, i) {
 				return nil
 			}
 			if !c.matchesObj(stmt.X, obj) || !c.isAddressable(stmt.X) {

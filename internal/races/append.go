@@ -5,6 +5,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -67,41 +68,33 @@ func parseLinear(v ssa.Value, depth int) (ssa.Value, int64, bool, bool) {
 		return nil, 0, false, false
 	}
 	if bin, ok := v.(*ssa.BinOp); ok {
+		addConst := func(x, k ssa.Value, sign int64) (ssa.Value, int64, bool, bool) {
+			c, ok := k.(*ssa.Const)
+			if !ok || c.Value == nil || c.Value.Kind() != constant.Int {
+				return nil, 0, false, false
+			}
+			n, exact := constant.Int64Val(c.Value)
+			if !exact || n < -maxLinearOffset || n > maxLinearOffset {
+				return nil, 0, false, false
+			}
+			sym, baseOff, nn, bok := parseLinear(x, depth+1)
+			if !bok {
+				return nil, 0, false, false
+			}
+			off := baseOff + sign*n
+			if off < -maxLinearOffset || off > maxLinearOffset || (sym == nil && off < 0) {
+				return nil, 0, false, false
+			}
+			return sym, off, nn, true
+		}
 		switch bin.Op {
 		case token.ADD:
-			if k, ok := bin.Y.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.Int {
-				if n, exact := constant.Int64Val(k.Value); exact && n >= -maxLinearOffset && n <= maxLinearOffset {
-					if sym, baseOff, nn, bok := parseLinear(bin.X, depth+1); bok {
-						off := baseOff + n
-						if off >= -maxLinearOffset && off <= maxLinearOffset && (sym != nil || off >= 0) {
-							return sym, off, nn, true
-						}
-					}
-				}
+			if sym, off, nn, ok := addConst(bin.X, bin.Y, 1); ok {
+				return sym, off, nn, true
 			}
-			if k, ok := bin.X.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.Int {
-				if n, exact := constant.Int64Val(k.Value); exact && n >= -maxLinearOffset && n <= maxLinearOffset {
-					if sym, baseOff, nn, bok := parseLinear(bin.Y, depth+1); bok {
-						off := baseOff + n
-						if off >= -maxLinearOffset && off <= maxLinearOffset && (sym != nil || off >= 0) {
-							return sym, off, nn, true
-						}
-					}
-				}
-			}
-			return nil, 0, false, false
+			return addConst(bin.Y, bin.X, 1)
 		case token.SUB:
-			if k, ok := bin.Y.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.Int {
-				if n, exact := constant.Int64Val(k.Value); exact && n >= -maxLinearOffset && n <= maxLinearOffset {
-					if sym, baseOff, nn, bok := parseLinear(bin.X, depth+1); bok {
-						off := baseOff - n
-						if off >= -maxLinearOffset && off <= maxLinearOffset && (sym != nil || off >= 0) {
-							return sym, off, nn, true
-						}
-					}
-				}
-			}
-			return nil, 0, false, false
+			return addConst(bin.X, bin.Y, -1)
 		}
 		return nil, 0, false, false
 	}
@@ -331,32 +324,33 @@ func helperSliceView(callee *ssa.Function, args []ssa.Value, depth int) (sliceVi
 		return sliceView{}, false
 	}
 	// Peel at most one reslice around a parameter.
-	switch x := retVal.(type) {
-	case *ssa.Parameter:
-		for i, p := range callee.Params {
-			if p == x && i < len(args) {
-				return viewOf(args[i], depth+1)
-			}
-		}
-	case *ssa.Slice:
-		param, ok := x.X.(*ssa.Parameter)
-		if !ok {
-			return sliceView{}, false
-		}
-		for i, p := range callee.Params {
-			if p == param && i < len(args) {
-				base, ok := viewOf(args[i], depth+1)
-				if !ok || base.sym != nil {
-					return sliceView{}, false
-				}
-				low, lok := bound(x.Low, 0)
-				high, hok := bound(x.High, base.end-base.start)
-				max, mok := bound(x.Max, base.limit-base.start)
-				if lok && hok && mok && low <= high && high <= max && max <= base.limit-base.start {
-					return sliceView{base.array, nil, base.start + low, base.start + high, base.start + max, base.limitLowerBound && x.Max == nil}, true
-				}
-			}
-		}
+	slice, _ := retVal.(*ssa.Slice)
+	if slice != nil {
+		retVal = slice.X
+	}
+	param, ok := retVal.(*ssa.Parameter)
+	if !ok {
+		return sliceView{}, false
+	}
+	i := slices.Index(callee.Params, param)
+	if i < 0 || i >= len(args) {
+		return sliceView{}, false
+	}
+	base, ok := viewOf(args[i], depth+1)
+	if !ok {
+		return sliceView{}, false
+	}
+	if slice == nil {
+		return base, true
+	}
+	if base.sym != nil {
+		return sliceView{}, false
+	}
+	low, lok := bound(slice.Low, 0)
+	high, hok := bound(slice.High, base.end-base.start)
+	max, mok := bound(slice.Max, base.limit-base.start)
+	if lok && hok && mok && low <= high && high <= max && max <= base.limit-base.start {
+		return sliceView{base.array, nil, base.start + low, base.start + high, base.start + max, base.limitLowerBound && slice.Max == nil}, true
 	}
 	return sliceView{}, false
 }

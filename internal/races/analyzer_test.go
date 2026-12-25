@@ -10,7 +10,6 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -357,7 +356,34 @@ func CyclicStructField() {
 // RaceSummary and AtomicFields facts as full analysis, including relayed
 // goroutine release signals, reassigned mutex fields, and field ordering.
 func TestFactsOnlyParity(t *testing.T) {
+	var fields, writes strings.Builder
+	for i := range 220 {
+		fmt.Fprintf(&fields, "\tF%d int\n", i)
+		fmt.Fprintf(&writes, "\tb.F%d = %d\n", i, i)
+	}
+	truncatedSrc := fmt.Sprintf(`package truncated
+
+type Big struct {
+%s}
+
+func touch(b *Big) {
+%s}
+
+func Start(b *Big, cancel func()) {
+	done := make(chan struct{})
+	go func() {
+		touch(b)
+		close(done)
+	}()
+	go func() {
+		<-done
+		cancel()
+	}()
+}
+`, fields.String(), writes.String())
+
 	dir := analyzertest.WriteFiles(t, map[string]string{
+		"truncated/truncated.go": truncatedSrc,
 		"p/p.go": `package p
 
 import (
@@ -435,8 +461,8 @@ func (b *Box) Locked() {
 `,
 	})
 
-	extractFacts := func(cfg races.Config) (map[string]analysis.Fact, map[string]analysis.Fact) {
-		res := analyzertest.Run(discard{t}, dir, races.NewAnalyzer(cfg), "p")
+	extractFacts := func(cfg races.Config, pkg string) (map[string]analysis.Fact, map[string]analysis.Fact) {
+		res := analyzertest.Run(discard{t}, dir, races.NewAnalyzer(cfg), pkg)
 		if len(res) != 1 {
 			t.Fatalf("expected 1 result, got %d", len(res))
 		}
@@ -466,18 +492,20 @@ func (b *Box) Locked() {
 		{"goroutines-only", races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}}},
 	}
 	for _, tc := range configs {
-		t.Run(tc.name, func(t *testing.T) {
-			fullObj, fullPkg := extractFacts(tc.cfg)
-			depCfg := tc.cfg
-			depCfg.FactsOnly = true
-			depObj, depPkg := extractFacts(depCfg)
-			if !reflect.DeepEqual(fullObj, depObj) {
-				t.Errorf("object facts differ:\nfull=%v\ndep =%v", fullObj, depObj)
-			}
-			if !reflect.DeepEqual(fullPkg, depPkg) {
-				t.Errorf("package facts differ:\nfull=%v\ndep =%v", fullPkg, depPkg)
-			}
-		})
+		for _, pkg := range []string{"p", "truncated"} {
+			t.Run(tc.name+"/"+pkg, func(t *testing.T) {
+				fullObj, fullPkg := extractFacts(tc.cfg, pkg)
+				depCfg := tc.cfg
+				depCfg.FactsOnly = true
+				depObj, depPkg := extractFacts(depCfg, pkg)
+				if !reflect.DeepEqual(fullObj, depObj) {
+					t.Errorf("object facts differ:\nfull=%v\ndep =%v", fullObj, depObj)
+				}
+				if !reflect.DeepEqual(fullPkg, depPkg) {
+					t.Errorf("package facts differ:\nfull=%v\ndep =%v", fullPkg, depPkg)
+				}
+			})
+		}
 	}
 }
 
@@ -3623,57 +3651,6 @@ func RacePastSpawnLimit() int {
 		"dep/dep.go": depSrc,
 		"p/p.go":     src,
 	}, "dep", "p")
-}
-
-func TestFactsOnlyParityTruncatedStarter(t *testing.T) {
-	var fields, writes strings.Builder
-	for i := range 220 {
-		fmt.Fprintf(&fields, "\tF%d int\n", i)
-		fmt.Fprintf(&writes, "\tb.F%d = %d\n", i, i)
-	}
-	src := fmt.Sprintf(`package p
-
-type Big struct {
-%s}
-
-func touch(b *Big) {
-%s}
-
-func Start(b *Big, cancel func()) {
-	done := make(chan struct{})
-	go func() {
-		touch(b)
-		close(done)
-	}()
-	go func() {
-		<-done
-		cancel()
-	}()
-}
-`, fields.String(), writes.String())
-	dir := analyzertest.WriteFiles(t, map[string]string{"p/p.go": src})
-
-	run := func(factsOnly bool) map[string]*facts.RaceSummary {
-		a := races.NewAnalyzer(races.Config{
-			Rules:     map[string]bool{report.RuleGoroutineRace: true},
-			FactsOnly: factsOnly,
-		})
-		res := analyzertest.Run(discard{t}, dir, a, "p")
-		out := make(map[string]*facts.RaceSummary)
-		for _, r := range res {
-			for _, f := range r.Pass.AllObjectFacts() {
-				if rs, ok := f.Fact.(*facts.RaceSummary); ok {
-					out[f.Object.Name()] = rs
-				}
-			}
-		}
-		return out
-	}
-	full := run(false)
-	only := run(true)
-	if !reflect.DeepEqual(full, only) {
-		t.Fatalf("FactsOnly parity mismatch on truncated starter:\nfull: %+v\nonly: %+v", full["Start"], only["Start"])
-	}
 }
 
 func TestPoolAliasGetters(t *testing.T) {

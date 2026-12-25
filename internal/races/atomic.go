@@ -301,23 +301,27 @@ func (c *checker) callArgEscapes(call *ssa.Call, argIdx int, cache map[paramEsca
 	return false
 }
 
+// verb returns the past participle used in mixed-atomic-access messages.
+func verb(write bool) string {
+	if write {
+		return "written"
+	}
+	return "read"
+}
+
 // reportMixed reports the plain access p and the atomic access a.
 func (c *checker) reportMixed(p, a *lockset.Touch, about *claim.Claim) {
-	verb := func(t *lockset.Touch) string {
-		if t.Kind == facts.AccessWrite {
-			return "written"
-		}
-		return "read"
-	}
+	pVerb := verb(p.Kind == facts.AccessWrite)
+	aVerb := verb(a.Kind == facts.AccessWrite)
 	hint := fmt.Sprintf("use sync/atomic for every access, or the type atomic.%s", atomicType(a.Var.Type()))
 	if ta := isTypedAtomic(a.Var.Type()); ta != "" {
 		hint = fmt.Sprintf("do not copy a struct containing atomic.%s by value", ta)
 	}
 	msg := fmt.Sprintf("field %s is %s without sync/atomic, but it is %s atomically at %s; %s",
-		p.Field, verb(p), verb(a), c.at(a.Pos), hint)
+		p.Field, pVerb, aVerb, c.at(a.Pos), hint)
 	if p.Field != a.Field {
 		msg = fmt.Sprintf("field %s (containing %s) is %s without sync/atomic, but %s is %s atomically at %s; %s",
-			p.Field, a.Field, verb(p), a.Field, verb(a), c.at(a.Pos), hint)
+			p.Field, a.Field, pVerb, a.Field, aVerb, c.at(a.Pos), hint)
 	}
 	var fixes []analysis.SuggestedFix
 	if p.Field == a.Field {
@@ -325,8 +329,8 @@ func (c *checker) reportMixed(p, a *lockset.Touch, about *claim.Claim) {
 	}
 	c.emitClaim(p.Fn, report.RuleMixedAtomic, p.Pos, a.Field.String(), fmt.Sprintf("%s is accessed with and without sync/atomic", a.Field), msg,
 		[]report.Evidence{
-			{Pos: a.Pos, Label: fmt.Sprintf("%s %s atomically", a.Field, verb(a)), Kind: report.StepConflict},
-			{Pos: p.Pos, Label: fmt.Sprintf("%s %s without sync/atomic", p.Field, verb(p)), Kind: report.StepConflict},
+			{Pos: a.Pos, Label: fmt.Sprintf("%s %s atomically", a.Field, aVerb), Kind: report.StepConflict},
+			{Pos: p.Pos, Label: fmt.Sprintf("%s %s without sync/atomic", p.Field, pVerb), Kind: report.StepConflict},
 		}, fixes, about)
 }
 

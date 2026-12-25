@@ -152,12 +152,6 @@ func (c *checker) checkForeignAtomics() {
 		fields: make(map[engine.FieldKey]facts.AtomicField),
 		plains: make(map[engine.FieldKey]facts.PlainField),
 	}
-	verb := func(k facts.AccessKind) string {
-		if k == facts.AccessWrite {
-			return "written"
-		}
-		return "read"
-	}
 	for _, fn := range c.prog.Funcs {
 		fi := c.locks[fn]
 		if fi == nil {
@@ -180,11 +174,12 @@ func (c *checker) checkForeignAtomics() {
 						conflict = pf.Write && (!aLocked || pf.UnlockedWrite)
 					}
 					if conflict {
+						v := verb(t.Kind == facts.AccessWrite)
 						c.emit(t.Fn, report.RuleMixedAtomic, t.Pos, t.Field.String(), fmt.Sprintf("%s is accessed with and without sync/atomic", t.Field),
 							fmt.Sprintf("field %s is %s atomically here, but it is accessed without sync/atomic in %s; use sync/atomic for every access, or the type atomic.%s",
-								t.Field, verb(t.Kind), pf.Key.PkgPath, atomicType(t.Var.Type())),
+								t.Field, v, pf.Key.PkgPath, atomicType(t.Var.Type())),
 							[]report.Evidence{
-								{Pos: t.Pos, Label: fmt.Sprintf("%s %s atomically", t.Field, verb(t.Kind)), Kind: report.StepConflict},
+								{Pos: t.Pos, Label: fmt.Sprintf("%s %s atomically", t.Field, v), Kind: report.StepConflict},
 							})
 					}
 				}
@@ -219,11 +214,12 @@ func (c *checker) checkForeignAtomics() {
 				if !conflict {
 					continue
 				}
+				v := verb(t.Kind == facts.AccessWrite)
 				msg := fmt.Sprintf("field %s is %s without sync/atomic, but it is accessed atomically in %s; use sync/atomic for every access, or the type atomic.%s",
-					t.Field, verb(t.Kind), fa.Key.PkgPath, fa.AtomicType)
+					t.Field, v, fa.Key.PkgPath, fa.AtomicType)
 				if t.Field != fa.Key {
 					msg = fmt.Sprintf("field %s (containing %s) is %s without sync/atomic, but %s is accessed atomically in %s; use sync/atomic for every access, or the type atomic.%s",
-						t.Field, fa.Key, verb(t.Kind), fa.Key, fa.Key.PkgPath, fa.AtomicType)
+						t.Field, fa.Key, v, fa.Key, fa.Key.PkgPath, fa.AtomicType)
 				}
 				var fixes []analysis.SuggestedFix
 				if t.Field == fa.Key {
@@ -231,7 +227,7 @@ func (c *checker) checkForeignAtomics() {
 				}
 				c.emitClaim(t.Fn, report.RuleMixedAtomic, t.Pos, fa.Key.String(), fmt.Sprintf("%s is accessed with and without sync/atomic", fa.Key), msg,
 					[]report.Evidence{
-						{Pos: t.Pos, Label: fmt.Sprintf("%s %s without sync/atomic", t.Field, verb(t.Kind)), Kind: report.StepConflict},
+						{Pos: t.Pos, Label: fmt.Sprintf("%s %s without sync/atomic", t.Field, v), Kind: report.StepConflict},
 					}, fixes, nil)
 				break
 			}

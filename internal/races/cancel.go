@@ -54,7 +54,7 @@ func cancelTreeRoot(v ssa.Value) *ssa.Call {
 		if v == nil {
 			return nil
 		}
-		switch x := v.(type) {
+		switch x := engine.Origin(v).(type) {
 		case *ssa.Extract:
 			if x.Index != 0 {
 				return nil
@@ -79,24 +79,6 @@ func cancelTreeRoot(v ssa.Value) *ssa.Call {
 			return nil
 		case *ssa.ChangeInterface:
 			v = x.X
-		case *ssa.ChangeType:
-			v = x.X
-		case *ssa.FreeVar:
-			val, ok := engine.CapturedValue(x)
-			if !ok {
-				return nil
-			}
-			v = val
-		case *ssa.UnOp:
-			if isLoad(x) {
-				val, ok := engine.SoleValue(x.X)
-				if !ok {
-					return nil
-				}
-				v = val
-				continue
-			}
-			return nil
 		default:
 			return nil
 		}
@@ -166,12 +148,8 @@ func (c *checker) cancelSignalers(root *ssa.Call) (map[*ssa.Function]bool, bool)
 		for _, ref := range *v.Referrers() {
 			switch x := ref.(type) {
 			case *ssa.DebugRef, *ssa.BinOp:
-			case *ssa.ChangeInterface:
-				if !visitCtx(x) {
-					return false
-				}
-			case *ssa.ChangeType:
-				if !visitCtx(x) {
+			case *ssa.ChangeInterface, *ssa.ChangeType:
+				if !visitCtx(x.(ssa.Value)) {
 					return false
 				}
 			case *ssa.Store:
@@ -179,7 +157,7 @@ func (c *checker) cancelSignalers(root *ssa.Call) (map[*ssa.Function]bool, bool)
 				if !ok || x.Val != v {
 					return false
 				}
-				if !visitCtxCell(alloc, visitCtx) {
+				if !visitCell(alloc, visitCtx) {
 					return false
 				}
 			case *ssa.MakeClosure:
@@ -253,7 +231,7 @@ func (c *checker) cancelSignalers(root *ssa.Call) (map[*ssa.Function]bool, bool)
 				if !ok || x.Val != v {
 					return false
 				}
-				if !visitCancelCell(alloc, visitCancel) {
+				if !visitCell(alloc, visitCancel) {
 					return false
 				}
 			case *ssa.MakeClosure:
@@ -291,15 +269,17 @@ func (c *checker) cancelSignalers(root *ssa.Call) (map[*ssa.Function]bool, bool)
 	return users, visitTreeCall(root)
 }
 
-func visitCtxCell(alloc *ssa.Alloc, visit func(ssa.Value) bool) bool {
-	if alloc.Referrers() == nil {
+// visitCell follows loads and closure captures of cell. Stores are allowed
+// only into a local Alloc, not through a closure FreeVar.
+func visitCell(cell ssa.Value, visit func(ssa.Value) bool) bool {
+	if cell.Referrers() == nil {
 		return false
 	}
-	for _, ref := range *alloc.Referrers() {
+	for _, ref := range *cell.Referrers() {
 		switch x := ref.(type) {
 		case *ssa.DebugRef:
 		case *ssa.Store:
-			if x.Addr != alloc {
+			if _, local := cell.(*ssa.Alloc); !local || x.Addr != cell {
 				return false
 			}
 		case *ssa.UnOp:
@@ -312,7 +292,7 @@ func visitCtxCell(alloc *ssa.Alloc, visit func(ssa.Value) bool) bool {
 				return false
 			}
 			for i, b := range x.Bindings {
-				if b == alloc && !visitCtxFreeVar(fn.FreeVars[i], visit) {
+				if b == cell && !visitCell(fn.FreeVars[i], visit) {
 					return false
 				}
 			}
@@ -321,38 +301,6 @@ func visitCtxCell(alloc *ssa.Alloc, visit func(ssa.Value) bool) bool {
 		}
 	}
 	return true
-}
-
-func visitCtxFreeVar(fv *ssa.FreeVar, visit func(ssa.Value) bool) bool {
-	if fv.Referrers() == nil {
-		return false
-	}
-	for _, ref := range *fv.Referrers() {
-		switch x := ref.(type) {
-		case *ssa.DebugRef:
-		case *ssa.UnOp:
-			if !isLoad(x) || !visit(x) {
-				return false
-			}
-		case *ssa.MakeClosure:
-			fn, ok := x.Fn.(*ssa.Function)
-			if !ok {
-				return false
-			}
-			for i, b := range x.Bindings {
-				if b == fv && !visitCtxFreeVar(fn.FreeVars[i], visit) {
-					return false
-				}
-			}
-		default:
-			return false
-		}
-	}
-	return true
-}
-
-func visitCancelCell(alloc *ssa.Alloc, visit func(ssa.Value) bool) bool {
-	return visitCtxCell(alloc, visit)
 }
 
 // isCancelErrCall reports whether call is ctx.Err() on a locally rooted
@@ -367,6 +315,27 @@ func isCancelErrCall(call *ssa.Call) *ssa.Call {
 	return cancelTreeRoot(call.Call.Value)
 }
 
+// contextParent returns the parent context argument of a standard
+// context.With* constructor call if x extracts result idx from it.
+func contextParent(x *ssa.Extract, idx int) (ssa.Value, bool) {
+	if x.Index != idx {
+		return nil, false
+	}
+	call, ok := x.Tuple.(*ssa.Call)
+	if !ok || call.Call.IsInvoke() || len(call.Call.Args) < 1 {
+		return nil, false
+	}
+	callee := call.Call.StaticCallee()
+	if callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil || callee.Object().Pkg().Path() != "context" {
+		return nil, false
+	}
+	switch callee.Object().Name() {
+	case "WithCancel", "WithCancelCause", "WithTimeout", "WithTimeoutCause", "WithDeadline", "WithDeadlineCause":
+		return call.Call.Args[0], true
+	}
+	return nil, false
+}
+
 // isStandardContextTree reports whether ctx is rooted at context.Background()
 // or context.TODO() via standard context constructors only (so no custom
 // parent context can inject a blocking AfterFunc stop callback).
@@ -375,54 +344,25 @@ func isStandardContextTree(v ssa.Value) bool {
 		if v == nil {
 			return false
 		}
+		v = engine.Origin(v)
 		if isUncancelableContext(v) {
 			return true
 		}
 		switch x := v.(type) {
 		case *ssa.Extract:
-			if x.Index != 0 {
-				return false
-			}
-			call, ok := x.Tuple.(*ssa.Call)
-			if !ok || call.Call.IsInvoke() || len(call.Call.Args) < 1 {
-				return false
-			}
-			callee := call.Call.StaticCallee()
-			if callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil || callee.Object().Pkg().Path() != "context" {
-				return false
-			}
-			switch callee.Object().Name() {
-			case "WithCancel", "WithCancelCause", "WithTimeout", "WithTimeoutCause", "WithDeadline", "WithDeadlineCause":
-				v = call.Call.Args[0]
-				continue
-			}
-			return false
-		case *ssa.Call:
-			if parent, ok := isWithValueCall(x); ok {
-				v = parent
-				continue
-			}
-			return false
-		case *ssa.ChangeInterface:
-			v = x.X
-		case *ssa.ChangeType:
-			v = x.X
-		case *ssa.FreeVar:
-			val, ok := engine.CapturedValue(x)
+			parent, ok := contextParent(x, 0)
 			if !ok {
 				return false
 			}
-			v = val
-		case *ssa.UnOp:
-			if isLoad(x) {
-				val, ok := engine.SoleValue(x.X)
-				if !ok {
-					return false
-				}
-				v = val
-				continue
+			v = parent
+		case *ssa.Call:
+			parent, ok := isWithValueCall(x)
+			if !ok {
+				return false
 			}
-			return false
+			v = parent
+		case *ssa.ChangeInterface:
+			v = x.X
 		default:
 			return false
 		}
@@ -435,54 +375,15 @@ func isStandardContextTree(v ssa.Value) bool {
 // is rooted at context.Background() or context.TODO() (so calling it only
 // signals cancellation and cannot invoke a custom parent's blocking stop hook).
 func cancelFuncOriginatesFromContext(v ssa.Value) bool {
-	for range engine.MaxSteps {
-		if v == nil {
-			return false
-		}
-		switch x := v.(type) {
-		case *ssa.Extract:
-			if x.Index != 1 {
-				return false
-			}
-			call, ok := x.Tuple.(*ssa.Call)
-			if !ok || call.Call.IsInvoke() || len(call.Call.Args) < 1 {
-				return false
-			}
-			callee := call.Call.StaticCallee()
-			if callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil {
-				return false
-			}
-			if callee.Object().Pkg().Path() != "context" {
-				return false
-			}
-			switch callee.Object().Name() {
-			case "WithCancel", "WithCancelCause", "WithTimeout", "WithTimeoutCause", "WithDeadline", "WithDeadlineCause":
-				return isStandardContextTree(call.Call.Args[0])
-			}
-			return false
-		case *ssa.ChangeType:
-			v = x.X
-		case *ssa.FreeVar:
-			val, ok := engine.CapturedValue(x)
-			if !ok {
-				return false
-			}
-			v = val
-		case *ssa.UnOp:
-			if isLoad(x) {
-				val, ok := engine.SoleValue(x.X)
-				if !ok {
-					return false
-				}
-				v = val
-				continue
-			}
-			return false
-		default:
-			return false
-		}
+	if v == nil {
+		return false
 	}
-	return false
+	x, ok := engine.Origin(v).(*ssa.Extract)
+	if !ok {
+		return false
+	}
+	parent, ok := contextParent(x, 1)
+	return ok && isStandardContextTree(parent)
 }
 
 // isContextSelectState checks whether st receives from a locally rooted

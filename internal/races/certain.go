@@ -127,13 +127,5 @@ func (c *checker) maySpawnInFunc(instr ssa.Instruction) bool {
 // alwaysRuns reports whether instr runs on every returning path of s.
 func (s *summary) alwaysRuns(instr ssa.Instruction) bool {
 	rets := s.returns()
-	if len(rets) == 0 {
-		return false
-	}
-	for _, ret := range rets {
-		if !engine.Dominates(instr, ret) {
-			return false
-		}
-	}
-	return true
+	return len(rets) > 0 && engine.DominatesAll(instr, rets)
 }

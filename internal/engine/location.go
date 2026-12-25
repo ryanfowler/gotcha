@@ -398,7 +398,7 @@ func (lc Locator) Rebase(l Location, v ssa.Value) (Location, bool) {
 			break
 		}
 		fa, st, ok := soleFieldStore(alloc, field)
-		if !ok || lc.Stable == nil || !lc.Stable(fa) || !isSharedValue(st.Val, st) {
+		if !ok || lc.Stable == nil || !lc.Stable(fa) || !IsSharedValue(st.Val, st) {
 			break
 		}
 		lc.steps++
@@ -669,7 +669,7 @@ func (lc Locator) locateContent(cell ssa.Value) (Location, bool) {
 		}
 		if alloc, ok := x.X.(*ssa.Alloc); ok {
 			if name, ok := fieldAddrName(x); ok {
-				if _, st, ok := soleFieldStore(alloc, name); ok && isSharedValue(st.Val, st) {
+				if _, st, ok := soleFieldStore(alloc, name); ok && IsSharedValue(st.Val, st) {
 					return lc.Locate(st.Val)
 				}
 			}
@@ -750,11 +750,11 @@ func SoleFieldStoreValue(alloc *ssa.Alloc, fieldName string) (*ssa.FieldAddr, ss
 	return fa, st.Val, true
 }
 
-// isSharedValue reports whether v is reachable outside the single store st
+// IsSharedValue reports whether v is reachable outside the single store st
 // (either it comes from outside the function, or another instruction in the
 // function also uses it). Forwarding a field to an unshared local allocation
 // or call result would hide the field path from callers of the function.
-func isSharedValue(v ssa.Value, st *ssa.Store) bool {
+func IsSharedValue(v ssa.Value, st *ssa.Store) bool {
 	switch v.(type) {
 	case *ssa.Parameter, *ssa.Global, *ssa.FreeVar:
 		return true

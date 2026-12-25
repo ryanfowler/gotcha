@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
 func isNonBodyHTTPReqField(v ssa.Value) bool {
@@ -18,11 +20,11 @@ func isNonBodyHTTPReqField(v ssa.Value) bool {
 	if !ok || !isNamed(ptr.Elem(), "net/http", "Request") {
 		return false
 	}
-	st, ok := ptr.Elem().Underlying().(*types.Struct)
-	if !ok || fa.Field < 0 || fa.Field >= st.NumFields() {
+	f, ok := engine.FieldVar(fa)
+	if !ok {
 		return false
 	}
-	name := st.Field(fa.Field).Name()
+	name := f.Name()
 	return name != "Body" && name != "GetBody"
 }
 

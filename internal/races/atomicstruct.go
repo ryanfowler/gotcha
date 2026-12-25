@@ -18,12 +18,6 @@ import (
 // checkAtomicStructDerefs reports plain whole-struct loads and stores (*p,
 // *p = v) of a struct type that has a field accessed with sync/atomic.
 func (c *checker) checkAtomicStructDerefs(atomics map[engine.FieldKey][]*lockset.Touch) {
-	verb := func(write bool) string {
-		if write {
-			return "written"
-		}
-		return "read"
-	}
 	callSites, escapedFns, ifaceTypes := c.collectAtomicInitCallInfo()
 	for _, fn := range c.prog.Funcs {
 		if fn.Signature.Recv() == nil && (fn.Name() == "init" || strings.HasPrefix(fn.Name(), "init#")) {
@@ -345,21 +339,8 @@ func isFreshInitReceiver(caller *ssa.Function, recv ssa.Value, site *ssa.Call) b
 		// Also reject if recv's allocation was already passed to another call
 		// before site (e.g. repeated s.Init(); s.Init() or helper(s); s.Init()).
 		root := engine.ObjectRoot(recv)
-		if alloc, ok := root.(*ssa.Alloc); ok && alloc.Parent() == caller {
-			for _, b := range caller.Blocks {
-				for _, instr := range b.Instrs {
-					if instr == site {
-						continue
-					}
-					if call, ok := instr.(*ssa.Call); ok && engine.MayPrecede(call, site, alloc) {
-						for _, arg := range call.Call.Args {
-							if engine.ObjectRoot(arg) == alloc {
-								return false
-							}
-						}
-					}
-				}
-			}
+		if alloc, ok := root.(*ssa.Alloc); ok && alloc.Parent() == caller && passedBefore(caller, alloc, site) {
+			return false
 		}
 		return true
 	}
@@ -375,21 +356,28 @@ func isFreshInitReceiver(caller *ssa.Function, recv ssa.Value, site *ssa.Call) b
 	}
 	// Ensure no other call in caller uses ms before site (only site itself in a
 	// range/index loop is permitted).
+	return !passedBefore(caller, ms, site)
+}
+
+func passedBefore(caller *ssa.Function, root interface {
+	ssa.Value
+	ssa.Instruction
+}, site *ssa.Call) bool {
 	for _, b := range caller.Blocks {
 		for _, instr := range b.Instrs {
 			if instr == site {
 				continue
 			}
-			if call, ok := instr.(*ssa.Call); ok && engine.MayPrecede(call, site, ms) {
+			if call, ok := instr.(*ssa.Call); ok && engine.MayPrecede(call, site, root) {
 				for _, arg := range call.Call.Args {
-					if engine.ObjectRoot(arg) == ms {
-						return false
+					if engine.ObjectRoot(arg) == root {
+						return true
 					}
 				}
 			}
 		}
 	}
-	return true
+	return false
 }
 
 func freshMakeSliceSource(caller *ssa.Function, sliceVal ssa.Value, site *ssa.Call) *ssa.MakeSlice {
