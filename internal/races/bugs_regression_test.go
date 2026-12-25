@@ -878,3 +878,59 @@ func RaceReslicedConstIndex() {
 		Rules: map[string]bool{report.RuleGoroutineRace: true},
 	})), "sliceconst")
 }
+
+// TestParallelSubtestWithDefer checks that a defer statement in a parallel
+// subtest does not hide races caused by t.Parallel().
+func TestParallelSubtestWithDefer(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"subtestdefer/subtestdefer.go": `package subtestdefer
+
+import "testing"
+
+func TestLoopDefer(t *testing.T) {
+	m := 0
+	for _, name := range []string{"a", "b"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			defer t.Log("done")
+			m++ // want "m is written by several goroutines that the loop starts"
+		})
+	}
+}
+
+func TestSiblingDefer(t *testing.T) {
+	m := 0
+	t.Run("a", func(t *testing.T) {
+		t.Parallel()
+		defer t.Log("done")
+		m++
+	})
+	t.Run("b", func(t *testing.T) {
+		t.Parallel()
+		defer t.Log("done")
+		m++ // want "m is written in the goroutine"
+	})
+}
+
+func TestConditionalParallelDefer(t *testing.T, cond bool) {
+	m := 0
+	for _, name := range []string{"a", "b"} {
+		t.Run(name, func(t *testing.T) {
+			if cond {
+				t.Parallel()
+			}
+			defer t.Log("done")
+			m++
+		})
+	}
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analyzertest.Run(t, dir, diagOnly(races.NewAnalyzer(races.Config{
+		Rules: map[string]bool{report.RuleGoroutineRace: true},
+	})), "subtestdefer")
+}
