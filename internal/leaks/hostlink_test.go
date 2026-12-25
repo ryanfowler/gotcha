@@ -25,6 +25,7 @@ func (c *Ctx) SendString(s string) error  { return nil }
 
 import (
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 
@@ -72,6 +73,65 @@ func Fiber(c *fiber.Ctx) error {
 	link := c.BaseURL() + "/reset/" + newToken() // want "the host of this link comes from the request"
 	sendMail("", link)
 	return nil
+}
+
+func Default(w http.ResponseWriter, r *http.Request) {
+	host := r.Header.Get("X-Forwarded-Host")
+	if host == "" {
+		host = r.Host
+	}
+	if host == "" {
+		host = "localhost"
+	}
+	link := "https://" + host + "/reset?token=" + newToken() // want "the host of this link comes from the request"
+	sendMail(r.FormValue("email"), link)
+}
+
+func resetLink(r *http.Request, token string) string {
+	return "https://" + r.Host + "/reset/" + token // want "the host of this link comes from the request"
+}
+
+func UseLink(w http.ResponseWriter, r *http.Request) {
+	sendMail(r.FormValue("email"), resetLink(r, newToken()))
+}
+
+type mailer struct{}
+
+func (mailer) Send(to, text string) {}
+
+func Send(w http.ResponseWriter, r *http.Request, m mailer) {
+	link := "https://" + r.Host + "/reset?token=" + newToken() // want "the host of this link comes from the request"
+	m.Send(r.FormValue("email"), link)
+}
+
+func verifyLink(r *http.Request, token string) string {
+	return "https://" + r.Host + "/verify/" + token
+}
+
+func GoodShown(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprintln(w, verifyLink(r, newToken()))
+}
+
+func GoodLog(w http.ResponseWriter, r *http.Request) {
+	token := newToken()
+	log.Println("link", "https://"+r.Host+"/reset?token="+token)
+	sendMail(r.FormValue("email"), token)
+}
+
+func GoodAdminInvite(w http.ResponseWriter, r *http.Request) {
+	sendMail(r.FormValue("email"), "https://"+r.Host+"/verify?token="+newToken())
+}
+
+func GoodDelete(w http.ResponseWriter, r *http.Request) {
+	sendMail(r.FormValue("email"), "https://"+r.Host+"/account/delete/confirm?token="+newToken())
+}
+
+func GoodDefault(w http.ResponseWriter, r *http.Request) {
+	site := siteURL
+	if site == "" {
+		site = "https://" + r.Host
+	}
+	sendMail(r.FormValue("email"), site+"/reset?token="+newToken())
 }
 
 func GoodConfig(w http.ResponseWriter, r *http.Request) {

@@ -20,13 +20,17 @@ var (
 	// hostHeaders has the headers with which a client can also select the host of a link, in small letters.
 	hostHeaders = inspect.Words("host x-forwarded-host origin referer")
 	// opensAccount has the parts of the path of a link that gives access to an account.
-	opensAccount = inspect.Words("reset verify verif confirm activat magic recover")
+	opensAccount = inspect.Words("reset verif confirm activat magic recover")
+	// endsAccount has the parts of the path of a link that a person only gets for a request from the own account.
+	endsAccount = inspect.Words("delete erasure cancel")
 	// namesLinkSecret matches the names of a parameter with the secret of such a link.
-	namesLinkSecret = inspect.NameWords{Contains: inspect.Words("token code key hash secret otp")}
+	namesLinkSecret = inspect.NameWords{Contains: inspect.Words("token code key hash secret otp uuid")}
 	// namesMail matches the names of functions that send a message to a person.
 	namesMail = inspect.NameWords{Contains: inspect.Words("mail smtp"), Starts: inspect.Words("send notify")}
 	// namesReply matches the methods of web frameworks that namesMail matches only by accident.
-	namesReply = inspect.NameWords{Is: inspect.Words("Send SendStatus SendString SendFile SendStream SendError SendResponse SendJSON")}
+	namesReply = inspect.NameWords{Is: inspect.Words("SendStatus SendString SendFile SendStream SendError SendResponse SendJSON")}
+	// namesAdmin matches the names of functions that only an administrator can use.
+	namesAdmin = inspect.NameWords{Contains: inspect.Words("admin invit")}
 )
 
 // CheckHostLinks reports the links with a secret whose host the client selects:
@@ -36,11 +40,11 @@ var (
 //
 // A person can ask for the link of a different person, with the host of an own server in the header Host. The server then
 // sends a message with a link to this host, and the click tells the token to it. The rule is silent if the code possibly
-// examines the host.
+// examines the host, and for a function that only an administrator can use.
 func CheckHostLinks(c *inspect.Checker) {
 	for _, fn := range c.Prog.Funcs {
 		frame := engine.Frame(fn)
-		if c.Skip(fn.Pos()) || !sendsMail(frame) || examinesHost(frame) {
+		if c.Skip(fn.Pos()) || examinesHost(frame) {
 			continue
 		}
 		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
@@ -49,7 +53,7 @@ func CheckHostLinks(c *inspect.Checker) {
 				return false
 			}
 			var hosts []ssa.Value
-			if text := hostFlow(0).render(link, &hosts, 0); len(hosts) == 0 || !isSecretLink(text) {
+			if text := hostFlow(0).render(link, &hosts, 0); len(hosts) == 0 || !isSecretLink(text) || !reachesMail(c, frame, link) {
 				return false
 			}
 			c.Emit(fn, report.RuleHostInLink, link.Pos(), frame.RelString(c.Pass.Pkg),
@@ -69,8 +73,25 @@ func CheckHostLinks(c *inspect.Checker) {
 func hostFlow(depth int) requestFlow {
 	return requestFlow{
 		builds: engine.NewFuncSet(map[string]string{"fmt": "Sprintf", "strings": "TrimSpace TrimSuffix TrimPrefix TrimRight TrimLeft ToLower"}),
-		isText: func(v ssa.Value) bool { return isHost(v) || depth < 2 && givesHostAddress(v, depth+1) },
+		isText: func(v ssa.Value) bool {
+			return isHost(v) || depth < 2 && (givesHostAddress(v, depth+1) || isHostOrDefault(v, depth+1))
+		},
 	}
+}
+
+// hasHost reports whether v is a text with the host of a request.
+func hasHost(v ssa.Value, depth int) bool {
+	var hosts []ssa.Value
+	hostFlow(depth).render(v, &hosts, 0)
+	return len(hosts) > 0
+}
+
+// isHostOrDefault reports whether v is, on each path, a text with the host of a request or a constant, as after
+// if host == "" { host = "localhost" }.
+func isHostOrDefault(v ssa.Value, depth int) bool {
+	phi, ok := v.(*ssa.Phi)
+	return ok && slices.ContainsFunc(phi.Edges, func(edge ssa.Value) bool { return hasHost(edge, depth) }) &&
+		!slices.ContainsFunc(phi.Edges, func(edge ssa.Value) bool { return !inspect.IsConst(edge) && !hasHost(edge, depth) })
 }
 
 // isHost reports whether v is the host that a client gives in a request, or an address with it.
@@ -108,9 +129,7 @@ func givesHostAddress(v ssa.Value, depth int) bool {
 			return false
 		}
 		returns++
-		var hosts []ssa.Value
-		hostFlow(depth).render(engine.ReturnedValue(ret, 0), &hosts, 0)
-		return len(hosts) == 0
+		return !hasHost(engine.ReturnedValue(ret, 0), depth)
 	}) && returns > 0
 }
 
@@ -122,7 +141,8 @@ func isSecretLink(text string) bool {
 		return false
 	}
 	path, _, _ := strings.Cut(strings.ToLower(after), clientText)
-	if !slices.ContainsFunc(opensAccount, func(word string) bool { return strings.Contains(path, word) }) {
+	if !slices.ContainsFunc(opensAccount, func(word string) bool { return strings.Contains(path, word) }) ||
+		slices.ContainsFunc(endsAccount, func(word string) bool { return strings.Contains(path, word) }) {
 		return false
 	}
 	for {
@@ -138,6 +158,50 @@ func isSecretLink(text string) bool {
 	}
 }
 
+// reachesMail reports whether the code possibly sends link, which the function fn or a function literal in it makes, in a
+// message: fn sends a message and does not only write the link to a log, or fn gives the link to a function that sends one.
+func reachesMail(c *inspect.Checker, fn *ssa.Function, link ssa.Value) bool {
+	if namesAdmin.Matches(fn.Name()) {
+		return false
+	}
+	if sendsMail(fn) {
+		return !onlyLogs(link)
+	}
+	returned := slices.ContainsFunc(*link.Referrers(), func(ref ssa.Instruction) bool { _, ok := ref.(*ssa.Return); return ok })
+	return returned && slices.ContainsFunc(c.Prog.Funcs, func(caller *ssa.Function) bool {
+		frame := engine.Frame(caller)
+		return calls(caller, fn) && !namesAdmin.Matches(frame.Name()) && sendsMail(frame) && !examinesHost(frame)
+	})
+}
+
+// calls reports whether caller contains a call of fn.
+func calls(caller, fn *ssa.Function) bool {
+	return inspect.AnyInstr(caller, func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		return ok && call.Call.StaticCallee() == fn
+	})
+}
+
+// onlyLogs reports whether the code uses text only for a log.
+func onlyLogs(text ssa.Value) bool {
+	return !slices.ContainsFunc(*text.Referrers(), func(ref ssa.Instruction) bool {
+		if _, ok := ref.(*ssa.DebugRef); ok {
+			return false
+		}
+		if boxed, ok := ref.(*ssa.MakeInterface); ok {
+			return !onlyLogs(boxed)
+		}
+		call, ok := ref.(*ssa.Call)
+		if !ok {
+			call = inspect.VariadicCall(ref)
+		}
+		if call == nil {
+			return true
+		}
+		return !inspect.IsLogCall(call) && !strings.HasPrefix(inspect.CalleeName(call), "go.uber.org/zap.")
+	})
+}
+
 // sendsMail reports whether fn, or a function literal in it, uses a function that sends a message to a person.
 func sendsMail(fn *ssa.Function) bool {
 	return slices.ContainsFunc(fn.AnonFuncs, sendsMail) || inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
@@ -146,7 +210,8 @@ func sendsMail(fn *ssa.Function) bool {
 			return false
 		}
 		callee := inspect.CalleeOf(call.Common())
-		return callee != nil && namesMail.Matches(callee.Name()) && !namesReply.Matches(callee.Name())
+		return callee != nil && namesMail.Matches(callee.Name()) && !namesReply.Matches(callee.Name()) &&
+			(callee.Pkg() == nil || !strings.HasPrefix(callee.Pkg().Path(), "github.com/gofiber/fiber"))
 	})
 }
 
