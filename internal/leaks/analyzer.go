@@ -117,6 +117,9 @@
 //   - archive-path-escape: a file of an archive that the code extracts to a different folder;
 //   - request-in-html: a text of a request inside an HTML page;
 //   - plain-password: a query that compares the stored password with the password of a request;
+//   - weak-password-hash: a password in the database that has a fast hash, such as MD5;
+//   - predictable-secret: a token or a password that math/rand makes with a seed that the package selects;
+//   - reflected-origin: an answer that permits credentials for the origin of each request;
 //   - outside-transaction: code writes to a database, and does not use its open transaction;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
@@ -283,6 +286,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"archive-path-escape: a file of an archive that the code extracts to a different folder.\n" +
 			"request-in-html: a text of a request inside an HTML page.\n" +
 			"plain-password: a query that compares the stored password with the password of a request.\n" +
+			"weak-password-hash: a password in the database that has a fast hash, such as MD5.\n" +
+			"predictable-secret: a token or a password that math/rand makes with a seed that the package selects.\n" +
+			"reflected-origin: an answer that permits credentials for the origin of each request.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, NilResultAnalyzer, ContextAnalyzer, EnvAnalyzer},
@@ -618,6 +624,15 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RulePlainPassword) {
 				c.checkPlainPasswords()
+			}
+			if cfg.enabled(report.RuleWeakPasswordHash) {
+				c.checkWeakPasswordHashes()
+			}
+			if cfg.enabled(report.RulePredictableSecret) {
+				c.checkPredictableSecrets()
+			}
+			if cfg.enabled(report.RuleReflectedOrigin) {
+				c.checkReflectedOrigins()
 			}
 			if cfg.enabled(report.RuleOutsideTransaction) {
 				c.checkTransactions()

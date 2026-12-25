@@ -46,6 +46,15 @@ const (
 // checkWildcardCredentials reports such an answer, and such a configuration. The rule is silent if the function has a
 // different setting for the same target.
 func (c *checker) checkWildcardCredentials() {
+	c.eachCORSCredentials(func(fn *ssa.Function, credentials corsSetting, settings []corsSetting) {
+		if wildcard := wildcardWith(credentials, settings); wildcard != nil {
+			c.reportWildcard(fn, wildcard, credentials.at)
+		}
+	})
+}
+
+// eachCORSCredentials calls visit for each setting that permits credentials, with all the settings of its function.
+func (c *checker) eachCORSCredentials(visit func(fn *ssa.Function, credentials corsSetting, settings []corsSetting)) {
 	// The initializer of the package sets the configurations in package variables.
 	funcs := c.prog.Funcs
 	if init := c.prog.SSA.Pkg.Func("init"); init != nil {
@@ -64,11 +73,8 @@ func (c *checker) checkWildcardCredentials() {
 			}
 		}
 		for _, s := range settings {
-			if s.kind != corsCredentials {
-				continue
-			}
-			if wildcard := wildcardWith(s, settings); wildcard != nil {
-				c.reportWildcard(fn, wildcard, s.at)
+			if s.kind == corsCredentials {
+				visit(fn, s, settings)
 			}
 		}
 	}

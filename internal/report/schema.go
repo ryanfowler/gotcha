@@ -83,6 +83,9 @@ const (
 	RuleUnclosedPipe           = "unclosed-pipe"
 	RuleDrainedReader          = "drained-reader"
 	RuleWaitBeforeReceive      = "wait-before-receive"
+	RuleReflectedOrigin        = "reflected-origin"
+	RulePredictableSecret      = "predictable-secret"
+	RuleWeakPasswordHash       = "weak-password-hash"
 	RulePlainPassword          = "plain-password"
 	RuleRequestInHTML          = "request-in-html"
 	RuleArchivePath            = "archive-path-escape"
@@ -769,6 +772,18 @@ var Rules = []RuleInfo{
 		"the database contains the passwords without a hash",
 		"The code accepts a password only if the stored password is equal to the text from the request. The database thus contains the password itself. Each person who can read the database, or a copy of it, then knows the passwords of all users.",
 		"Store a hash from `bcrypt.GenerateFromPassword`. Find the user by name, and then use `bcrypt.CompareHashAndPassword`.", ByDefault},
+	{RuleWeakPasswordHash, ModuleSecurity, SeverityError,
+		"a fast hash does not protect the passwords in the database",
+		"The code stores a password with a hash such as MD5 or SHA-256, or compares it with such a hash. These functions are fast on purpose. If an attacker gets a copy of the database, a normal computer can try billions of passwords in a second, and finds most of them.",
+		"Use `bcrypt.GenerateFromPassword` and `bcrypt.CompareHashAndPassword`, or argon2. Change the hash of each user at the next login.", ByDefault},
+	{RulePredictableSecret, ModuleSecurity, SeverityError,
+		"an attacker can guess this secret",
+		"The function makes a secret from the numbers of math/rand, and the package selects the seed, normally from the time. Each number follows from the seed. An attacker who knows approximately when the server started, or who sees some results, can calculate the other results.",
+		"Use crypto/rand, for example `rand.Text` of Go 1.24, or `rand.Read` and `hex.EncodeToString`.", OnRequest},
+	{RuleReflectedOrigin, ModuleSecurity, SeverityError,
+		"each website can use the session of a user of this server",
+		"The answer allows the origin that the request contains, and permits credentials. A browser then lets each website send requests with the cookies of the user, and read the answers. The website can thus do all that the user can do.",
+		"Compare the origin with a list of the permitted origins, or do not permit credentials.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool.",
