@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RulePasswordInReply        = "password-in-reply"
 	RuleRequestInURL           = "request-in-url"
 	RuleRequestSetsRole        = "request-sets-role"
 	RuleNoneCookie             = "insecure-none-cookie"
@@ -2077,6 +2078,19 @@ var Rules = []RuleInfo{
 		Consequence: ConsequenceVulnerability,
 		Trigger:     "A client sends an address in the network of the server.",
 		Assumes:     "The network contains a server that a client must not reach, and no proxy refuses the address.",
+	},
+	{
+		ID:          RulePasswordInReply,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Selection:   OnRequest,
+		Summary:     "the reply contains the password or its hash",
+		Finds:       "A handler that reads a user from the database and sends the full struct as JSON, with the password or its hash, as in `db.First(&user, id); c.JSON(200, user)`. The rule is silent if the code possibly removes the password, or does not read it. Give the field the tag `json:\"-\"`",
+		Cause:       "The JSON of the reply contains the field with the password that the code reads from the database. Each client that gets the reply, each cache, and each log of the replies then has the password or its hash.",
+		Fix:         "Give the field the tag json:\"-\", or send a struct that does not have the field.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A client gets the reply.",
+		Assumes:     "The database contains a password or its hash in this field, and no other code removes it from the reply.",
 	},
 	{
 		ID:          RuleOutsideTransaction,

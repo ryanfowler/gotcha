@@ -1,0 +1,224 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
+	"github.com/ryanfowler/gotcha/internal/leaks"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+func TestPasswordInReply(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"gorm.io/gorm/gorm.go": `package gorm
+
+type DB struct{ Error error }
+
+func (db *DB) First(dest any, conds ...any) *DB        { return db }
+func (db *DB) Find(dest any, conds ...any) *DB         { return db }
+func (db *DB) Create(value any) *DB                    { return db }
+func (db *DB) Select(query any, args ...any) *DB       { return db }
+func (db *DB) Where(query any, args ...any) *DB        { return db }
+`,
+		"github.com/gin-gonic/gin/gin.go": `package gin
+
+type H map[string]any
+type Context struct{}
+
+func (c *Context) JSON(code int, obj any)  {}
+func (c *Context) Param(key string) string { return "" }
+`,
+		"github.com/jmoiron/sqlx/sqlx.go": `package sqlx
+
+type DB struct{}
+
+func (db *DB) Get(dest any, query string, args ...any) error { return nil }
+`,
+		"p/p.go": `package p
+
+import (
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"os"
+
+	"github.com/gin-gonic/gin"
+	"github.com/jmoiron/sqlx"
+	"gorm.io/gorm"
+)
+
+type User struct {
+	ID       int
+	Name     string
+	Password string ` + "`json:\"password\"`" + `
+}
+
+func Bad(c *gin.Context, db *gorm.DB) {
+	var user User
+	if db.First(&user, c.Param("id")).Error != nil {
+		return
+	}
+	c.JSON(200, user) // want "the reply contains the field Password"
+}
+
+func BadPointer(c *gin.Context, db *gorm.DB) {
+	user := &User{}
+	db.Where("id = ?", 1).First(user)
+	c.JSON(200, gin.H{"user": user}) // want "the reply contains the field Password"
+}
+
+func BadList(c *gin.Context, db *gorm.DB) {
+	var users []User
+	db.Find(&users)
+	c.JSON(200, gin.H{"n": len(users), "users": users}) // want "the reply contains the field Password"
+}
+
+type reply struct {
+	OK   bool
+	Data any
+}
+
+func BadStruct(c *gin.Context, db *gorm.DB) {
+	var user User
+	db.First(&user)
+	c.JSON(200, reply{OK: true, Data: user}) // want "the reply contains the field Password"
+}
+
+func BadScan(w http.ResponseWriter, db *sql.DB) {
+	var user User
+	db.QueryRow("SELECT id, password FROM users").Scan(&user.ID, &user.Password)
+	json.NewEncoder(w).Encode(user) // want "the reply contains the field Password"
+}
+
+func BadQuery(w http.ResponseWriter, db *sqlx.DB) {
+	var user User
+	db.Get(&user, "SELECT * FROM users LIMIT 1")
+	json.NewEncoder(w).Encode(&user) // want "the reply contains the field Password"
+}
+
+func (u *User) Check(password string) bool { return u.Password == password }
+
+func BadMethod(c *gin.Context, db *gorm.DB) {
+	var user User
+	db.First(&user)
+	if !user.Check("a") {
+		return
+	}
+	c.JSON(200, user) // want "the reply contains the field Password"
+}
+
+func (u *User) Clean() { u.Password = "" }
+
+func clean(users []User) {
+	for i := range users {
+		users[i].Clean()
+	}
+}
+
+func GoodMethod(c *gin.Context, db *gorm.DB) {
+	var user User
+	db.First(&user)
+	user.Clean()
+	c.JSON(200, user)
+}
+
+func GoodListFunc(c *gin.Context, db *gorm.DB) {
+	var users []User
+	db.Find(&users)
+	clean(users)
+	c.JSON(200, users)
+}
+
+func GoodList(c *gin.Context, db *gorm.DB) {
+	var users []User
+	db.Find(&users)
+	for i := range users {
+		users[i].Password = ""
+	}
+	c.JSON(200, users)
+}
+
+func GoodClear(c *gin.Context, db *gorm.DB) {
+	var user User
+	db.First(&user)
+	user.Password = ""
+	c.JSON(200, user)
+}
+
+func GoodSelect(c *gin.Context, db *gorm.DB) {
+	var user User
+	db.Select("id", "name").First(&user)
+	c.JSON(200, user)
+}
+
+func GoodQuery(w http.ResponseWriter, db *sqlx.DB) {
+	var user User
+	db.Get(&user, "SELECT id, name FROM users LIMIT 1")
+	json.NewEncoder(w).Encode(user)
+}
+
+func GoodScan(w http.ResponseWriter, db *sql.DB) {
+	var user User
+	db.QueryRow("SELECT id, name FROM users").Scan(&user.ID, &user.Name)
+	json.NewEncoder(w).Encode(user)
+}
+
+func GoodFile(db *gorm.DB) {
+	var user User
+	db.First(&user)
+	json.NewEncoder(os.Stdout).Encode(user)
+}
+
+func GoodField(c *gin.Context, db *gorm.DB) {
+	var user User
+	db.First(&user)
+	c.JSON(200, gin.H{"name": user.Name})
+}
+
+func GoodOrder(c *gin.Context, db *gorm.DB) {
+	var user User
+	if c.Param("id") == "" {
+		c.JSON(200, user)
+		return
+	}
+	db.First(&user)
+}
+
+type Admin struct {
+	Name     string
+	Password string ` + "`json:\"-\"`" + `
+}
+
+func GoodTag(c *gin.Context, db *gorm.DB) {
+	var admin Admin
+	db.First(&admin)
+	c.JSON(200, admin)
+}
+
+type Member struct{ Password string }
+
+func (m Member) MarshalJSON() ([]byte, error) { return []byte("{}"), nil }
+
+func GoodMarshal(c *gin.Context, db *gorm.DB) {
+	var member Member
+	db.First(&member)
+	c.JSON(200, member)
+}
+
+type MailServer struct{ Password string }
+
+func GoodType(c *gin.Context, db *gorm.DB) {
+	var server MailServer
+	db.First(&server)
+	c.JSON(200, server)
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RulePasswordInReply: true}}), "p")
+}
