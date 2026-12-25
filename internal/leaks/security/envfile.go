@@ -176,18 +176,8 @@ func callServesTop(call *ssa.Call, handler ssa.Value, prefix string, depth int) 
 		if !ok || !strings.HasPrefix(route, "/") {
 			continue
 		}
-		// A route for many files ends with a slash, or with a variable part, as in "/app/{file...}" or "/app/*file". But a
-		// star has no special meaning in the standard library.
-		if i := strings.IndexAny(route, "*{"); i >= 0 {
-			if route[i] == '*' && engine.FuncIs(callee, "net/http.Handle", "(*net/http.ServeMux).Handle") {
-				return false
-			}
-			if strings.Contains(route[i:], "/") || route[i:] == "{$}" {
-				return false
-			}
-			route = route[:i]
-		}
-		return strings.HasSuffix(route, "/") && isTop(route, prefix)
+		start, ok := startOfRoute(route, engine.FuncIs(callee, "net/http.Handle", "(*net/http.ServeMux).Handle"))
+		return ok && isTop(start, prefix)
 	}
 	if namesDotFile(call.Call.StaticCallee()) {
 		return false
@@ -198,6 +188,19 @@ func callServesTop(call *ssa.Call, handler ssa.Value, prefix string, depth int) 
 		return servesTop(call, prefix, depth+1)
 	}
 	return false
+}
+
+// startOfRoute returns the fixed start of a route for all paths below a folder. ok is false for other routes. In the
+// standard library, such a route ends with a slash or with a part such as {file...}. In other routers, it ends with a star.
+func startOfRoute(route string, standard bool) (start string, ok bool) {
+	i := strings.IndexAny(route, "*{")
+	switch {
+	case i < 0:
+		return route, standard && strings.HasSuffix(route, "/")
+	case standard:
+		return route[:i], strings.HasSuffix(route, "...}") && !strings.Contains(route[i:], "/")
+	}
+	return route[:i], route[i] == '*' && strings.HasSuffix(route[:i], "/")
 }
 
 // namesDotFile reports whether fn or a function literal in it has a text that starts as the name of a hidden file. A

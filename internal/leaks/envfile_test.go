@@ -43,6 +43,7 @@ import "net/http"
 type Router struct{}
 type Route struct{}
 
+func (r *Router) Handle(path string, h http.Handler) *Route { return nil }
 func (r *Router) PathPrefix(prefix string) *Route { return nil }
 func (r *Router) Path(path string) *Route         { return nil }
 func (r *Route) Handler(h http.Handler) *Route    { return r }
@@ -108,6 +109,7 @@ func Good(m *http.ServeMux, e *gin.Engine, r *mux.Router) {
 	m.Handle("/app/", http.FileServer(root)) // serves the folder app
 	m.Handle("/app/js/", http.StripPrefix("/app", http.FileServer(root)))
 	r.PathPrefix("/docs/").Handler(http.FileServer(root))
+	r.Handle("/", http.FileServer(root)) // only for the path "/"
 	r.Path("/swagger.yaml").Handler(http.FileServer(root))
 	e.GET("/swagger.yaml", gin.WrapH(http.FileServer(root)))
 	e.Static("/static", "./static")
