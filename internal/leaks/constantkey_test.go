@@ -69,6 +69,7 @@ const text = "second-secret"
 
 var (
 	key        = []byte("my-secret")
+	litKey     = []byte{9, 8, 7, 6, 5, 4, 3, 2}
 	anyKey any = []byte("any-secret")
 	secret     = "third-secret"
 	Shared     = []byte("a different package can change it")
@@ -105,6 +106,9 @@ func Bad(t *jwt.Token) {
 	t.SignedString(anyKey)         // want "the key of the token is a constant"
 	t.SignedString([]byte(text))   // want "the key of the token is a constant"
 	t.SignedString([]byte(secret)) // want "the key of the token is a constant"
+	t.SignedString([]byte{1, 2, 3, 4, 5, 6, 7, 8}) // want "the key of the token is a constant"
+	t.SignedString(litKey)                         // want "the key of the token is a constant"
+	sessions.NewCookieStore([]byte(os.Getenv("AUTH_KEY")), []byte("hardcoded-enc-key")) // want "the key of the session cookie is a constant"
 }
 
 func BadParse(text string) {
@@ -124,7 +128,12 @@ func BadMiddleware() {
 	echojwt.WithConfig(echojwt.Config{SigningKey: []byte(os.Getenv("KEY"))})
 }
 
+func fillKey(b []byte) { rand.Read(b) }
+
 func Good(t *jwt.Token, own []byte) {
+	made := make([]byte, 32)
+	fillKey(made)
+	t.SignedString(made)
 	t.SignedString(own)
 	t.SignedString(Shared)
 	t.SignedString(changed)
@@ -136,6 +145,7 @@ func Good(t *jwt.Token, own []byte) {
 	t.SignedString([]byte(fromFlag))
 	t.SignedString([]byte(os.Getenv("KEY")))
 	sessions.NewCookieStore([]byte(os.Getenv("KEY")))
+	sessions.NewCookieStore([]byte(os.Getenv("AUTH_KEY")), []byte(os.Getenv("ENC_KEY")))
 	sessions.NewCookieStore()
 }
 `,

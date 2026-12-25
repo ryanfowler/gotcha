@@ -1,6 +1,7 @@
 package security
 
 import (
+	"go/types"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -30,7 +31,12 @@ func CheckConstantIVs(c *inspect.Checker) {
 		}
 		iv := call.Call.Args[1]
 		if part, ok := engine.Origin(iv).(*ssa.Slice); ok {
-			iv = part.X // []byte(text)[:aes.BlockSize]
+			if _, isSlice := part.X.Type().Underlying().(*types.Slice); isSlice {
+				if changesElements(part) {
+					return
+				}
+				iv = part.X // []byte(text)[:aes.BlockSize]
+			}
 		}
 		constant, text := constantBytes(c, iv)
 		if constant == nil || strings.Trim(text, "\x00") == "" || isForTests(c, fn, call.Pos()) {
