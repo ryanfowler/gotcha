@@ -1,0 +1,824 @@
+package inspect
+
+import (
+	"go/constant"
+	"go/token"
+	"go/types"
+	"slices"
+	"strings"
+	"sync"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+)
+
+// Edge is a step from one block of a function to the next.
+type Edge = [2]*ssa.BasicBlock
+
+// phiScope restricts an ownedAction derived through a *ssa.Phi to paths that gave
+// the value to the phi.
+type phiScope struct {
+	phi *ssa.Phi
+	// carrying holds the edges of the phi that give it the value.
+	carrying []carriedEdge
+	// nilEdges holds the edges that the function takes only if phi is nil.
+	// It is empty if phi does not hold the resource itself.
+	nilEdges []Edge
+}
+
+// carriedEdge is an edge of a phi that gives it the value. from is the predecessor. If
+// the value comes from another phi, that is by, and the edge gives the value only if by
+// holds it.
+type carriedEdge struct {
+	from *ssa.BasicBlock
+	by   *phiScope
+}
+
+// add records that edges of the phi give it v, which is the value itself, or the phi of
+// by. It reports whether the scope did not have such an edge.
+func (s *phiScope) add(v ssa.Value, by *phiScope) (added bool) {
+	for i, e := range s.phi.Edges {
+		if edge := (carriedEdge{s.phi.Block().Preds[i], by}); e == v && !slices.Contains(s.carrying, edge) {
+			s.carrying = append(s.carrying, edge)
+			added = true
+		}
+	}
+	return added
+}
+
+// phiScopes holds the scopes of a search. The state of a path has one bit for each.
+type phiScopes struct {
+	list    []*phiScope
+	index   map[*phiScope]uint8
+	byBlock map[*ssa.BasicBlock][]uint8
+}
+
+// add returns the bit number of s. It returns false if there are too many scopes.
+func (p *phiScopes) add(s *phiScope) (uint8, bool) {
+	if i, ok := p.index[s]; ok {
+		return i, true
+	}
+	if len(p.list) >= maxPhiScopes {
+		return 0, false
+	}
+	i := uint8(len(p.list))
+	p.list = append(p.list, s)
+	p.index[s] = i
+	p.byBlock[s.phi.Block()] = append(p.byBlock[s.phi.Block()], i)
+	for _, e := range s.carrying {
+		if e.by != nil {
+			if _, ok := p.add(e.by); !ok {
+				return 0, false
+			}
+		}
+	}
+	return i, true
+}
+
+// after returns the bits after a step from one block to the next.
+func (p *phiScopes) after(mask uint8, from, to *ssa.BasicBlock) uint8 {
+	next := mask
+	for _, i := range p.byBlock[to] {
+		next &^= 1 << i
+		if slices.ContainsFunc(p.list[i].carrying, func(e carriedEdge) bool {
+			return e.from == from && (e.by == nil || mask&(1<<p.index[e.by]) != 0)
+		}) {
+			next |= 1 << i
+		}
+	}
+	return next
+}
+
+// ownedAction is an instruction that transitions an owned resource out of the
+// owned state (to released, transferred, or unknown).
+type ownedAction struct {
+	Instr ssa.Instruction
+	scope *phiScope // nil for direct uses
+}
+
+// Acquisition is a call that gives its caller something to release, such as
+// an open file.
+type Acquisition struct {
+	Call  *ssa.Call
+	Value ssa.Value    // the thing to release
+	Err   *ssa.Extract // the error of the call, or nil if the code ignores it
+	// unused is true if the code does not use the value.
+	Unused    bool
+	Releases  []ownedAction
+	Transfers []ownedAction
+	Unknowns  []ownedAction
+	// nothing holds the edges after which there is nothing to release.
+	Nothing []Edge
+	// endless holds the edges that the function never takes.
+	Endless []Edge
+	// status is the status that the HTTP response of the call has after a success, or 0.
+	Status int64
+}
+
+func (a *Acquisition) AddRelease(instr ssa.Instruction, scope *phiScope) {
+	a.Releases = append(a.Releases, ownedAction{Instr: instr, scope: scope})
+}
+
+func (a *Acquisition) addTransfer(instr ssa.Instruction, scope *phiScope) {
+	a.Transfers = append(a.Transfers, ownedAction{Instr: instr, scope: scope})
+}
+
+func (a *Acquisition) AddUnknown(instr ssa.Instruction, scope *phiScope) {
+	a.Unknowns = append(a.Unknowns, ownedAction{Instr: instr, scope: scope})
+}
+
+// requiresError reports whether a test fails at the call if a gave no error, as in
+//
+//	require.Error(t, err)
+//
+// The functions of package assert do not stop the test. But a leak in a test that failed is
+// of no interest.
+func (a *Acquisition) requiresError(call *ssa.Call) bool {
+	callee := call.Call.StaticCallee()
+	if a.Err == nil || callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil {
+		return false
+	}
+	switch callee.Object().Pkg().Path() {
+	case "github.com/stretchr/testify/require", "github.com/stretchr/testify/assert":
+	default:
+		return false
+	}
+	switch strings.TrimSuffix(callee.Name(), "f") {
+	case "Error", "ErrorIs", "ErrorAs", "ErrorContains", "EqualError":
+		// The first argument is the test, or the receiver.
+		return len(call.Call.Args) > 1 && call.Call.Args[1] == a.Err
+	}
+	return false
+}
+
+func (a *Acquisition) HasTransfers() bool {
+	return len(a.Transfers) > 0
+}
+
+func (a *Acquisition) HasUnknowns() bool {
+	return len(a.Unknowns) > 0
+}
+
+// leakWitness records a leaking return and the CFG witness path from the
+// feasible success start block to that return.
+type leakWitness struct {
+	ret  *ssa.Return
+	Pos  token.Pos
+	path []*ssa.BasicBlock
+}
+
+// leakOutcome describes either a proven leaking return or the reason the
+// candidate was suppressed (distinguishing disproven vs unknown facts).
+type leakOutcome struct {
+	Witness  *leakWitness
+	Suppress string    // non-empty when witness == nil
+	Pos      token.Pos // optional source position of the suppressing instruction
+}
+
+// LeakingReturn returns a return of fn that the code can reach after the call
+// succeeds, without a release, transfer, or unknown escaping use. It returns nil
+// if there is none, or if the code does not show that the call can succeed.
+func (a Acquisition) LeakingReturn(fn *ssa.Function) (*ssa.Return, token.Pos) {
+	out := a.AnalyzeLeak(fn)
+	if out.Witness == nil {
+		return nil, token.NoPos
+	}
+	return out.Witness.ret, out.Witness.Pos
+}
+
+func (a Acquisition) AnalyzeLeak(fn *ssa.Function) leakOutcome {
+	// A deferred function that captures the variable also releases a value that
+	// the variable gets later:
+	//
+	//	var f *os.File
+	//	defer func() { if f != nil { f.Close() } }()
+	//	f, err = os.Open(name)
+	for _, r := range a.Releases {
+		if r.scope == nil {
+			if _, ok := r.Instr.(*ssa.Defer); ok && engine.MayPrecede(r.Instr, a.Call, nil) {
+				return leakOutcome{Suppress: "disproven: deferred release registered", Pos: r.Instr.Pos()}
+			}
+		}
+	}
+	// A loop that gives the value to goroutines gives it away.
+	for _, act := range a.Unknowns {
+		if !startsGoroutine(act.Instr) {
+			continue
+		}
+		for _, h := range loopsThatStart(act.Instr, a.Call) {
+			a.AddUnknown(h.Instrs[len(h.Instrs)-1], act.scope)
+		}
+	}
+	blocked := a.NothingAfter()
+
+	// Unconditional stops between a.call and the feasible success check.
+	uncondStop := func(instr ssa.Instruction) bool {
+		if call, ok := instr.(*ssa.Call); ok && (IsNoReturnCall(call) || a.requiresError(call)) {
+			return true
+		}
+		for _, act := range a.Releases {
+			if act.scope == nil && act.Instr == instr {
+				return true
+			}
+		}
+		for _, act := range a.Transfers {
+			if act.scope == nil && act.Instr == instr {
+				return true
+			}
+		}
+		for _, act := range a.Unknowns {
+			if act.scope == nil && act.Instr == instr {
+				return true
+			}
+		}
+		return false
+	}
+
+	// The path must start where the call succeeded for certain: the code
+	// ignores the error, or it examined the error or the value.
+	type startPoint struct {
+		block   *ssa.BasicBlock
+		startAt int
+		from    *ssa.BasicBlock // predecessor block if started at an edge (nil if at a.call)
+	}
+	var starts []startPoint
+	if a.Err == nil || a.Unused {
+		idx := slices.Index(a.Call.Block().Instrs, ssa.Instruction(a.Call))
+		if idx >= 0 {
+			starts = []startPoint{{block: a.Call.Block(), startAt: idx + 1}}
+		}
+	} else {
+		var seen []Edge
+		for _, e := range append(NilCheckEdges(a.Err, true), NilCheckEdges(a.Value, false)...) {
+			if len(e[1].Instrs) == 0 || UnreachableBlock(e[1]) || slices.Contains(seen, e) {
+				continue
+			}
+			first := e[1].Instrs[0]
+			if engine.Reaches(a.Call, first, uncondStop, blocked) {
+				seen = append(seen, e)
+				starts = append(starts, startPoint{block: e[1], startAt: 0, from: e[0]})
+			}
+		}
+	}
+	if len(starts) == 0 {
+		return leakOutcome{Suppress: "unknown: no proven feasible success path after error check"}
+	}
+	var lastSuppress string
+	var lastPos token.Pos
+	for _, sp := range starts {
+		w, sup, supPos := a.SearchLeak(sp.block, sp.startAt, sp.from, uncondStop, blocked)
+		if w != nil {
+			return leakOutcome{Witness: w}
+		}
+		if sup != "" && lastSuppress == "" {
+			lastSuppress, lastPos = sup, supPos
+		}
+	}
+	if lastSuppress != "" {
+		return leakOutcome{Suppress: lastSuppress, Pos: lastPos}
+	}
+	return leakOutcome{Suppress: "disproven: every feasible path releases or transfers ownership"}
+}
+
+// NothingAfter returns a function that reports whether there is nothing to
+// release after a step from one block to the next: the call failed, or it gave a
+// nil value.
+func (a Acquisition) NothingAfter() func(from, to *ssa.BasicBlock) bool {
+	nothing := slices.Concat(a.Nothing, NilCheckEdges(a.Value, true))
+	if a.Err != nil {
+		nothing = append(nothing, FailedEdges(a.Err)...)
+	}
+	return func(from, to *ssa.BasicBlock) bool { return slices.Contains(nothing, Edge{from, to}) }
+}
+
+// FailedEdges returns the edges after which err is not nil. An error that errors.Is or
+// errors.As finds in err also tells it:
+//
+//	var target *net.OpError
+//	if errors.As(err, &target) && target.Timeout() { ... }
+//	if target != nil { ... }
+func FailedEdges(err ssa.Value) []Edge {
+	edges := NilCheckEdges(err, false)
+	for _, v := range LoadsOf(err) {
+		for _, ref := range *v.Referrers() {
+			call, ok := ref.(*ssa.Call)
+			if !ok || call.Call.StaticCallee() == nil || call.Call.Args[0] != v {
+				continue
+			}
+			switch callee := call.Call.StaticCallee(); callee.RelString(nil) {
+			case "errors.Is":
+				if !engine.IsNilConst(call.Call.Args[1]) {
+					edges = append(edges, BoolEdges(call, true)...)
+				}
+			case "errors.As":
+				edges = append(edges, BoolEdges(call, true)...)
+				if target, ok := call.Call.Args[1].(*ssa.MakeInterface); ok {
+					edges = append(edges, foundEdges(target)...)
+				}
+			}
+		}
+	}
+	return edges
+}
+
+// foundEdges returns the edges after which the variable behind target is not nil. Only
+// one call can set the variable. In a loop, the variable must be a new one for each
+// iteration.
+func foundEdges(target *ssa.MakeInterface) []Edge {
+	variable, ok := target.X.(*ssa.Alloc)
+	if !ok || engine.Reaches(target, target, func(instr ssa.Instruction) bool { return instr == variable }, nil) {
+		return nil
+	}
+	var edges []Edge
+	for _, ref := range *variable.Referrers() {
+		load, isLoad := ref.(*ssa.UnOp)
+		switch {
+		case ref == target:
+		case isLoad:
+			edges = append(edges, NilCheckEdges(load, false)...)
+		default:
+			return nil
+		}
+	}
+	return edges
+}
+
+// BoolEdges returns the edges after which the bool v has the given value.
+func BoolEdges(v ssa.Value, value bool) []Edge {
+	var edges []Edge
+	for _, ref := range *v.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.UnOp:
+			if x.Op == token.NOT {
+				edges = append(edges, BoolEdges(x, !value)...)
+			}
+		case *ssa.If:
+			side := 1
+			if value {
+				side = 0
+			}
+			edges = append(edges, Edge{x.Block(), x.Block().Succs[side]})
+		}
+	}
+	return edges
+}
+
+// succeeded answers f where the call succeeded: the error is nil, and the value
+// is not.
+func (a Acquisition) succeeded(f Fact) (holds, known bool) {
+	if a.Err != nil && (f.X == a.Err && sentinelError(f.Y) != nil || f.Y == a.Err && sentinelError(f.X) != nil) {
+		return false, true
+	}
+	if a.Call == nil || !f.IsNilCheck() {
+		return f.Answer(PhiFacts{}, nil)
+	}
+	switch {
+	case a.Err != nil && f.X == a.Err:
+		return true, true
+	case f.X == a.Value:
+		return false, true
+	}
+	return f.Answer(PhiFacts{}, nil)
+}
+
+// knownStatus returns the result of a test of the response that the call gives with its
+// value. The dialers of the WebSocket packages fail for each other status.
+func (a Acquisition) knownStatus(test statusTest) (holds, known bool) {
+	resp, ok := test.resp.(*ssa.Extract)
+	if !ok || a.Status == 0 || a.Call == nil || resp.Tuple != a.Call || test.op != token.EQL || test.divisor != "" {
+		return false, false
+	}
+	return test.number == ssa.NewConst(constant.MakeInt64(a.Status), types.Typ[types.Int]).Name(), true
+}
+
+// leakingReturnFromEntry reports whether fn can reach a return from its entry
+// block without releasing, transferring, or escaping a.value. Used to verify
+// that a helper function unconditionally releases its parameter.
+func (a Acquisition) leakingReturnFromEntry(fn *ssa.Function) bool {
+	if len(fn.Blocks) == 0 {
+		return true
+	}
+	blocked := a.NothingAfter()
+	w, _, _ := a.SearchLeak(fn.Blocks[0], 0, nil, nil, blocked)
+	return w != nil
+}
+
+const (
+	maxPhiScopes   = 8
+	maxVisitStates = 4096
+)
+
+// SearchLeak performs a bounded forward CFG search from (startBlock, startAt)
+// tracking per-path ownership state (owned vs released/transferred/unknown)
+// and phi-carrying edge masks.
+func (a Acquisition) SearchLeak(startBlock *ssa.BasicBlock, startAt int, startPred *ssa.BasicBlock, uncondStop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (*leakWitness, string, token.Pos) {
+	// Index distinct phi scopes (bounded to maxPhiScopes; if more, bail out
+	// conservatively to avoid false positives).
+	scopes := phiScopes{index: make(map[*phiScope]uint8), byBlock: make(map[*ssa.BasicBlock][]uint8)}
+
+	// Map each instruction to the list of scope masks that discharge ownership
+	// at that instruction (nil scope => unconditional), preserving whether the
+	// discharge is an unknown/escaping use vs a proven release/transfer.
+	type actionMask struct {
+		uncond  bool
+		bit     uint8
+		unknown bool
+	}
+	discharges := make(map[ssa.Instruction][]actionMask)
+	addActions := func(actions []ownedAction, isUnknown bool) bool {
+		for _, act := range actions {
+			if act.Instr == nil {
+				continue
+			}
+			if act.scope == nil {
+				discharges[act.Instr] = append(discharges[act.Instr], actionMask{uncond: true, unknown: isUnknown})
+				continue
+			}
+			idx, ok := scopes.add(act.scope)
+			if !ok {
+				return false
+			}
+			discharges[act.Instr] = append(discharges[act.Instr], actionMask{bit: idx, unknown: isUnknown})
+		}
+		return true
+	}
+	if !addActions(a.Releases, false) || !addActions(a.Transfers, false) || !addActions(a.Unknowns, true) {
+		return nil, "unknown: path-state budget exceeded", token.NoPos
+	}
+
+	// discharged returns (stopped, isUnknown). Proven release/transfer wins over
+	// unknown if both attach to the same instruction.
+	discharged := func(instr ssa.Instruction, mask uint8) (bool, bool) {
+		if call, ok := instr.(*ssa.Call); ok && (IsNoReturnCall(call) || a.requiresError(call)) {
+			return true, false
+		}
+		matched := false
+		onlyUnknown := true
+		for _, am := range discharges[instr] {
+			if am.uncond || (mask&(1<<am.bit)) != 0 {
+				matched = true
+				if !am.unknown {
+					onlyUnknown = false
+				}
+			}
+		}
+		return matched, matched && onlyUnknown
+	}
+
+	type state struct {
+		block *ssa.BasicBlock
+		mask  uint8
+		phis  PhiFacts
+		// again is true if the path executes the call again. Then, a failure of
+		// the call does not tell about the value that the path holds.
+		again bool
+		// status is the last step that tested the status of an HTTP response. Paths
+		// with different results can meet after a loop that sends a request again.
+		status Edge
+		// decided is the only block that can come next, or nil if the step to block
+		// does not tell.
+		decided *ssa.BasicBlock
+	}
+	type node struct {
+		st      state
+		startAt int
+	}
+
+	// Compute initial phi masks at startBlock when starting after a success
+	// check (e.g. a phi occurred between a.call and the err == nil branch).
+	initMasks := []uint8{0}
+	if startPred != nil && a.Call != nil && len(scopes.list) > 0 {
+		var budgetExceeded bool
+		initMasks, budgetExceeded = initialPhiMasks(a.Call, startPred, startBlock, &scopes, uncondStop, blocked)
+		if budgetExceeded {
+			return nil, "unknown: path-state budget exceeded", token.NoPos
+		}
+		if len(initMasks) == 0 {
+			return nil, "", token.NoPos
+		}
+	}
+
+	tested := TestedPhis(startBlock.Parent())
+	var initPhis PhiFacts
+	var decided *ssa.BasicBlock
+	if startPred != nil {
+		initPhis = Enter(PhiFacts{}, tested, Edge{startPred, startBlock}, a.succeeded)
+		decided = DecidedStep(startPred, startBlock)
+	}
+
+	visited := make(map[state]bool, len(initMasks))
+	parent := make(map[state]state)
+	queue := make([]node, 0, len(initMasks))
+	for _, m := range initMasks {
+		st := state{block: startBlock, mask: m, phis: initPhis, decided: decided}
+		if !visited[st] {
+			visited[st] = true
+			queue = append(queue, node{st: st, startAt: startAt})
+		}
+	}
+
+	before := sync.OnceValue(func() []Fact { return factsBefore(a.Call) })
+
+	var answer func(cur state, f Fact) (holds, known bool)
+
+	// answerLoad is the part of answer for a fact about a load of a variable that
+	// can get a new value. It walks back along the path to the last store, or to
+	// a branch that examined the variable after its last change.
+	answerLoad := func(cur state, f Fact, load *ssa.UnOp, variable *ssa.Alloc) (holds, known bool) {
+		child := cur
+		for child.block != load.Block() {
+			prev, hasPrev := parent[child]
+			if !hasPrev {
+				return false, false
+			}
+			child = prev
+		}
+		changes := ChangesOf(variable)
+		for end := slices.Index(child.block.Instrs, ssa.Instruction(load)); ; end = len(child.block.Instrs) {
+			if change := lastChange(child.block.Instrs[:end], changes); change != nil {
+				store, ok := change.(*ssa.Store)
+				if !ok {
+					return false, false
+				}
+				return answer(child, Fact{op: f.op, X: store.Val, Y: f.Y})
+			}
+			prev, hasPrev := parent[child]
+			from := prev.block
+			if !hasPrev {
+				from = startPred
+			}
+			if from == nil {
+				return false, false
+			}
+			if earlier, ok := FactAfter(from, child.block); ok && earlier.examinesLast(variable, from, changes) {
+				if earlier.sameQuestion(Fact{op: f.op, X: earlier.X, Y: f.Y}) {
+					return earlier.Holds, true
+				}
+			}
+			if !hasPrev {
+				return false, false
+			}
+			child = prev
+		}
+	}
+
+	// answerStatus is the part of answer for a test of the status of an HTTP
+	// response. A loop that sends a request again gives the last
+	// response, and its status, to the code after it.
+	answerStatus := func(cur state, test statusTest) (holds, known bool) {
+		for child := cur; ; {
+			prev, hasPrev := parent[child]
+			from := prev.block
+			if !hasPrev {
+				from = startPred
+			}
+			if from == nil {
+				return false, false
+			}
+			if def, ok := test.resp.(ssa.Instruction); ok && def.Block() == child.block {
+				phi, ok := test.resp.(*ssa.Phi)
+				if !ok {
+					return false, false
+				}
+				test.resp = phi.Edges[slices.Index(phi.Block().Preds, from)]
+			}
+			if earlier, ok := FactAfter(from, child.block); ok {
+				if t, ok := earlier.statusTest(); ok && t == test {
+					return earlier.Holds, true
+				}
+			}
+			if !hasPrev {
+				return false, false
+			}
+			child = prev
+		}
+	}
+
+	// answer returns whether the fact f, without regard to f.holds, is true at
+	// the end of the path to cur. It returns false for known if the path does not
+	// tell.
+	answer = func(cur state, f Fact) (holds, known bool) {
+		if holds, known = f.Answer(cur.phis, tested); known {
+			return holds, true
+		}
+		if load, variable, ok := changingVariable(f.X); ok && (f.Y == nil || f.isZeroCheck()) {
+			return answerLoad(cur, f, load, variable)
+		}
+		if test, ok := f.statusTest(); ok {
+			if holds, known := a.knownStatus(test); known {
+				return holds, true
+			}
+			return answerStatus(cur, test)
+		}
+		// Walk back along the path to the block that gives a new value to an
+		// operand of the fact. An iteration of a loop does not tell about the
+		// iteration before it.
+		for child := cur; ; {
+			prev, hasPrev := parent[child]
+			if !hasPrev && startAt == 0 && f.newIn(child.block) {
+				return false, false
+			}
+			if !hasPrev {
+				return a.succeeded(f)
+			}
+			if f.newIn(child.block) {
+				return false, false
+			}
+			for earlier, ok := FactAfter(prev.block, child.block); ok; earlier, ok = earlier.implied() {
+				if earlier.sameQuestion(f) {
+					return earlier.Holds, true
+				}
+			}
+			child = prev
+		}
+	}
+
+	// impossible reports whether the function cannot take the step from cur to
+	// succ, because of the steps before it.
+	impossible := func(cur state, succ *ssa.BasicBlock) bool {
+		if cur.decided != nil && cur.decided != succ {
+			return true
+		}
+		// The phi holds the resource, which is not nil.
+		for i, scope := range scopes.list {
+			if cur.mask&(1<<i) != 0 && slices.Contains(scope.nilEdges, Edge{cur.block, succ}) {
+				return true
+			}
+		}
+		after, ok := FactAfter(cur.block, succ)
+		if !ok {
+			return false
+		}
+		if holds, known := answer(cur, after); known && holds != after.Holds {
+			return true
+		}
+		// Only a fact that contradicts a branch can show that the function did
+		// not get to the call.
+		if a.Call == nil || !slices.ContainsFunc(before(), after.Contradicts) || !after.Fixed() {
+			return false
+		}
+		known := []Fact{after}
+		for child := cur; ; {
+			prev, hasPrev := parent[child]
+			if !hasPrev {
+				break
+			}
+			if earlier, ok := FactAfter(prev.block, child.block); ok &&
+				slices.ContainsFunc(before(), earlier.Contradicts) && earlier.Fixed() {
+				known = append(known, earlier)
+			}
+			child = prev
+		}
+		return !possibleBefore(a.Call, known)
+	}
+
+	var hitUnknownPos token.Pos
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		b := cur.st.block
+		if UnreachableBlock(b) {
+			continue
+		}
+
+		stopped := false
+		for i := cur.startAt; i < len(b.Instrs); i++ {
+			instr := b.Instrs[i]
+			if isDischarged, isUnknown := discharged(instr, cur.st.mask); isDischarged {
+				if isUnknown && !hitUnknownPos.IsValid() {
+					hitUnknownPos = instr.Pos()
+				}
+				stopped = true
+				break
+			}
+			if ret, ok := instr.(*ssa.Return); ok {
+				// Reconstruct witness path.
+				var path []*ssa.BasicBlock
+				for s := cur.st; ; {
+					path = append(path, s.block)
+					p, ok := parent[s]
+					if !ok {
+						break
+					}
+					s = p
+				}
+				slices.Reverse(path)
+				return &leakWitness{ret: ret, Pos: ret.Pos(), path: path}, "", token.NoPos
+			}
+		}
+		if stopped {
+			continue
+		}
+
+		for _, succ := range b.Succs {
+			if UnreachableBlock(succ) || !cur.st.again && blocked(b, succ) || slices.Contains(a.Endless, Edge{b, succ}) ||
+				impossible(cur.st, succ) {
+				continue
+			}
+			nextMask := scopes.after(cur.st.mask, b, succ)
+			again := cur.st.again || a.Call != nil && succ == a.Call.Block()
+			status := cur.st.status
+			if tested, ok := FactAfter(b, succ); ok {
+				if _, ok := tested.statusTest(); ok {
+					status = Edge{b, succ}
+				}
+			}
+			next := state{block: succ, mask: nextMask, again: again, status: status, decided: DecidedStep(b, succ), phis: Enter(cur.st.phis, tested, Edge{b, succ}, func(f Fact) (bool, bool) {
+				return answer(cur.st, f)
+			})}
+			if visited[next] {
+				continue
+			}
+			if len(visited) >= maxVisitStates {
+				// State budget exceeded: stay conservative and suppress.
+				return nil, "unknown: path-state budget exceeded", token.NoPos
+			}
+			visited[next] = true
+			parent[next] = cur.st
+			queue = append(queue, node{st: next, startAt: 0})
+		}
+	}
+	if hitUnknownPos.IsValid() {
+		return nil, "unknown: ownership handed to unknown use", hitUnknownPos
+	}
+	return nil, "", token.NoPos
+}
+
+// initialPhiMasks propagates phi-carrying-edge masks from a.call through
+// edge (startPred -> startBlock) so phi scopes established before the
+// success check are preserved. Returns (masks, budgetExceeded).
+func initialPhiMasks(call *ssa.Call, startPred, startBlock *ssa.BasicBlock, scopes *phiScopes, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) ([]uint8, bool) {
+	callIdx := slices.Index(call.Block().Instrs, ssa.Instruction(call))
+	if callIdx < 0 {
+		return nil, false
+	}
+	type state struct {
+		block *ssa.BasicBlock
+		mask  uint8
+	}
+	type node struct {
+		st      state
+		startAt int
+	}
+	initSt := state{block: call.Block(), mask: 0}
+	visited := map[state]bool{initSt: true}
+	queue := []node{{st: initSt, startAt: callIdx + 1}}
+	var masks []uint8
+
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		b := cur.st.block
+		if UnreachableBlock(b) {
+			continue
+		}
+		stopped := false
+		for i := cur.startAt; i < len(b.Instrs); i++ {
+			if stop != nil && stop(b.Instrs[i]) {
+				stopped = true
+				break
+			}
+		}
+		if stopped {
+			continue
+		}
+		for _, succ := range b.Succs {
+			if UnreachableBlock(succ) || blocked(b, succ) {
+				continue
+			}
+			nextMask := scopes.after(cur.st.mask, b, succ)
+			if b == startPred && succ == startBlock {
+				if !slices.Contains(masks, nextMask) {
+					masks = append(masks, nextMask)
+				}
+				continue
+			}
+			next := state{block: succ, mask: nextMask}
+			if visited[next] {
+				continue
+			}
+			if len(visited) >= maxVisitStates {
+				return nil, true
+			}
+			visited[next] = true
+			queue = append(queue, node{st: next, startAt: 0})
+		}
+	}
+	return masks, false
+}
+
+// startsGoroutine reports whether instr is a go statement or makes the closure
+// of one.
+func startsGoroutine(instr ssa.Instruction) bool {
+	switch x := instr.(type) {
+	case *ssa.Go:
+		return true
+	case *ssa.MakeClosure:
+		return slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
+			start, ok := ref.(*ssa.Go)
+			return ok && start.Call.Value == x
+		})
+	}
+	return false
+}

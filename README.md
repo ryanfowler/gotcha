@@ -664,6 +664,12 @@ packages, runs the analyzers, and has the cache. An analyzer that reads the synt
 trees of a package must have `engine.Syntax` in its requirements, because the
 driver frees the trees when no other analyzer needs them.
 
+The rules of the modules `leaks` and `security` are in the subpackages of `internal/leaks`:
+`resource`, `errcheck`, `httpserver`, `security`, and `misuse`. These packages do not depend
+on each other. Code that two of them need is in `internal/leaks/inspect`. To add a rule,
+describe it in `internal/report/rules.go`, and add its check to the table `checks` in
+`internal/leaks/analyzer.go`.
+
 ### Measure the precision
 
 The file `cmd/gotcha/testdata/precision.json` is a ledger. It contains a review

@@ -1,0 +1,86 @@
+package resource
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// CheckResources reports a file or a database resource that a function gets and
+// does not release on a path to a return. It reports nothing if other code can
+// get the resource.
+func CheckResources(c *inspect.Checker) {
+	for _, fn := range c.Prog.Funcs {
+		// The files of a command close when the command stops.
+		if fn.Name() == "main" && fn.Parent() == nil && fn.Signature.Recv() == nil {
+			continue
+		}
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				call, ok := instr.(*ssa.Call)
+				if !ok || inspect.UnreachableBlock(b) {
+					continue
+				}
+				if r := c.ResourceFrom(&call.Call); r != nil {
+					checkResource(c, fn, call, r)
+				}
+			}
+		}
+	}
+}
+
+func checkResource(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, r *inspect.Resource) {
+	source := inspect.CalleeOf(&call.Call).Name()
+	a := inspect.Acquired(call)
+	if a.Value == nil {
+		c.TraceAt(call.Pos(), "resource-leak: %s from %s silent (disproven: return value ignored)", r.Name, source)
+		return
+	}
+	a.Unused = len(*a.Value.Referrers()) == 0
+	if a.Unused && r == inspect.OpenReader {
+		c.TraceAt(call.Pos(), "resource-leak: %s from %s silent (the code does not use the reader, so it can know that there is nothing to read)", r.Name, source)
+		return
+	}
+	c.InspectResource(fn, &a, r)
+	a.Nothing = append(a.Nothing, c.NotFoundEdges(call)...)
+	a.Endless = endlessEdges(c, fn)
+	if r == inspect.WebsocketConn {
+		a.Status = http.StatusSwitchingProtocols
+	}
+	out := a.AnalyzeLeak(fn)
+	if out.Witness == nil {
+		if c.Cfg.Trace != nil {
+			detail := out.Suppress
+			if out.Pos.IsValid() {
+				detail += " at " + c.At(out.Pos)
+			}
+			c.TraceAt(call.Pos(), "resource-leak: %s from %s silent (%s)", r.Name, source, detail)
+		}
+		return
+	}
+	pos := out.Witness.Pos
+	evidence := []report.Evidence{{Pos: call.Pos(), Label: "the function gets the " + r.Name + " here", Kind: report.StepConflict}}
+	if at := c.HelperPos(call); at.IsValid() {
+		evidence = append([]report.Evidence{{Pos: at, Label: source + " opens the " + r.Name + " here"}}, evidence...)
+	}
+	where := ""
+	if pos.IsValid() {
+		where = " at " + c.At(pos)
+		evidence = append(evidence, report.Evidence{Pos: pos, Label: "the function can return here without a call of " + strings.Join(r.Releases, " or "), Kind: report.StepConflict})
+	}
+	fix := r.Fix
+	if a.HasTransfers() || a.HasUnknowns() {
+		fix = "call " + strings.Join(r.Releases, " or ") + " before returning on this path"
+	}
+	c.TraceAt(call.Pos(), "resource-leak: %s from %s reported (leaks%s)", r.Name, source, where)
+	c.Emit(fn, report.RuleResourceLeak, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+		r.Name+" is not closed on each path",
+		fmt.Sprintf("the %s from %s is not closed if the function returns%s; %s", r.Name, source, where, fix),
+		evidence)
+}
