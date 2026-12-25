@@ -543,6 +543,7 @@ func changesMap(instr ssa.Instruction) bool {
 // one function changes is one finding. The rules are the rules to report.
 func (p *Program) Races(rules map[string]bool) []report.Finding {
 	var out []report.Finding
+	var names []string
 	byFunc := make(map[string]int) // the index in out
 	for _, d := range p.data {
 		f, ok := p.race(d, report.RuleRequestRace)
@@ -561,16 +562,18 @@ func (p *Program) Races(rules map[string]bool) []report.Finding {
 		if !seen {
 			byFunc[key] = len(out)
 			out = append(out, f)
+			names = append(names, d.Name)
 			continue
 		}
-		first := &out[i]
+		first, name := &out[i], d.Name
 		if proven := f.Confidence == report.ConfidenceProven; proven != (first.Confidence == report.ConfidenceProven) && proven ||
 			proven == (first.Confidence == report.ConfidenceProven) && f.Line < first.Line {
 			*first, f = f, *first
+			names[i], name = name, names[i]
 		}
 		first.Consequence = report.Worse(first.Consequence, f.Consequence)
 		first.Evidence = append(first.Evidence, report.EvidenceStep{File: f.File, Line: f.Line, Column: f.Column,
-			Label: "the same function changes " + d.Name, Kind: report.StepConflict})
+			Label: "the same function changes " + name, Kind: report.StepConflict})
 	}
 	return out
 }

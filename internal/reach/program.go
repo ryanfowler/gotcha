@@ -327,7 +327,9 @@ func (p *Program) findServing(summaries []*Summary) {
 func (p *Program) findEarly() {
 	handlers := make(map[string]bool)
 	for _, e := range p.entries {
-		handlers[e.Func] = !e.Loop
+		if !e.Loop {
+			handlers[e.Func] = true
+		}
 	}
 	var work []string
 	visit := func(fn string) {
@@ -451,6 +453,9 @@ func (p *Program) findShared() {
 			to.single = c.Single || to.single && !c.Async
 			if c.Same || to.param == noParam {
 				bind(callee, to, from)
+			}
+			if c.Same {
+				continue
 			}
 			for i, arg := range c.Args {
 				if arg == nil {
