@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 
@@ -29,8 +30,7 @@ type Config struct {
 	Locks locks.Config
 	// IncludeTests makes code in _test.go files reportable across all
 	// modules, and in the locks module counts accesses in _test.go files
-	// toward guard inference. Callers must also load test files (e.g.
-	// packages.Config{Tests: true}). It overrides Locks.IncludeTests.
+	// toward guard inference. It overrides Locks.IncludeTests.
 	IncludeTests bool
 	// Enable and Disable hold names of modules, as in report.Modules, and of
 	// rules. An empty Enable list selects all modules.
@@ -56,6 +56,10 @@ type Suite struct {
 	// skipping target-only diagnostic work.
 	DepAnalyzers []*analysis.Analyzer
 
+	// IncludeTests tells the driver to load the test files too.
+	IncludeTests bool
+
+	cfg   Config
 	rules map[string]bool
 	// ifSupported holds the rules that only the selection of their module
 	// selects, and whose findings then count only if the whole program
@@ -81,7 +85,7 @@ func New(cfg Config) (*Suite, error) {
 	if err := cfg.Locks.Validate(); err != nil {
 		return nil, err
 	}
-	s := &Suite{rules: make(map[string]bool), ifSupported: make(map[string]bool)}
+	s := &Suite{IncludeTests: cfg.IncludeTests, cfg: cfg, rules: make(map[string]bool), ifSupported: make(map[string]bool)}
 	modules := make(map[string]bool)
 	for _, rule := range report.Rules {
 		if slices.Contains(enabled, rule.ID) && !slices.Contains(disabled, rule.ID) {
@@ -234,10 +238,22 @@ func (s *Suite) findsRequestRaces() bool {
 	return s.rules[report.RuleRequestRace] || s.rules[report.RuleLazyInitRace]
 }
 
-// Key returns a text for each rule that the suite runs. Two suites with the
-// same key give the same findings for the same tuning.
+// MarkFiles tells the trace of the configuration, if there is one, that a run
+// analyzes the files.
+func (s *Suite) MarkFiles(names []string) {
+	for _, name := range names {
+		s.cfg.RaceTrace.MarkFile(name)
+	}
+}
+
+// Key returns a text for each setting that changes the findings of a package. Two
+// suites with the same key give the same findings for the same source.
 func (s *Suite) Key() []string {
-	key := slices.Sorted(maps.Keys(s.rules))
+	key := []string{
+		fmt.Sprint("include tests: ", s.cfg.IncludeTests),
+		fmt.Sprintf("guards: %d, %x", s.cfg.Locks.MinAccesses, math.Float64bits(s.cfg.Locks.DominanceRatio)),
+	}
+	key = append(key, slices.Sorted(maps.Keys(s.rules))...)
 	for _, rule := range slices.Sorted(maps.Keys(s.ifSupported)) {
 		key = append(key, rule+" if supported")
 	}
@@ -252,7 +268,7 @@ func (s *Suite) Key() []string {
 // modules, the analyzers that run are sufficient. This includes the mode of
 // package lockset for dependencies, which follows from the races module.
 func (s *Suite) FactKey() []string {
-	var key []string
+	key := []string{fmt.Sprint("include tests: ", s.cfg.IncludeTests)}
 	for _, group := range []struct {
 		name      string
 		analyzers []*analysis.Analyzer

@@ -198,9 +198,7 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 
 	start := time.Now()
-	opts.status = startStatus(con)
-	all, broken, err := loadAndAnalyze(&opts, selection, patterns)
-	opts.status.stop()
+	all, broken, err := opts.analyze(selection, patterns, con)
 	if opts.trace != nil && err == nil {
 		fmt.Fprintln(stderr, opts.trace)
 	}
@@ -341,9 +339,7 @@ func serve(ctx context.Context, opts *options, set map[string]bool, port int, fr
 		// The UI is for exploration: it shows the packages that
 		// compile, and names the others.
 		var broken error
-		opts.status = startStatus(con)
-		rep, broken, err = loadAndAnalyze(opts, selection, patterns)
-		opts.status.stop()
+		rep, broken, err = opts.analyze(selection, patterns, con)
 		if err != nil {
 			return fail(err)
 		}

@@ -46,7 +46,7 @@ var Analyzer = NewAnalyzer(Config{})
 // NewAnalyzer returns an unsafe analyzer with the given configuration.
 func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	cfg.Rules = maps.Clone(cfg.Rules)
-	reqs := []*analysis.Analyzer{engine.Analyzer}
+	reqs := []*analysis.Analyzer{engine.Syntax, engine.Analyzer}
 	if cfg.NeedsProvenance() {
 		reqs = append(reqs, provenance.Analyzer)
 	}

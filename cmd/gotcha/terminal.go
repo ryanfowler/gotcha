@@ -159,8 +159,8 @@ func writeFlags(w io.Writer, fs *flag.FlagSet, paint tty.Painter) {
 }
 
 // status shows the current stage of a long operation on one terminal
-// line, with optional package progress and elapsed time. A nil status
-// shows nothing.
+// line, with optional package progress and elapsed time. It is a
+// driver.Progress. A nil status shows nothing.
 type status struct {
 	c     *console
 	start time.Time
@@ -188,8 +188,8 @@ func startStatus(c *console) *status {
 	return s
 }
 
-// set changes the stage that the status line names and clears package progress.
-func (s *status) set(stage string) {
+// Stage changes the stage that the status line names and clears package progress.
+func (s *status) Stage(stage string) {
 	if s == nil {
 		return
 	}
@@ -199,23 +199,23 @@ func (s *status) set(stage string) {
 	s.mu.Unlock()
 }
 
-// setProgress switches the status line to package progress mode.
-// If includesDeps is true, the label notes that dependencies are included.
-func (s *status) setProgress(total int, includesDeps bool) {
+// Packages switches the status line to package progress mode.
+// If withDeps is true, the label notes that dependencies are included.
+func (s *status) Packages(total int, withDeps bool) {
 	if s == nil {
 		return
 	}
 	s.pkgDone.Store(0)
 	s.cached.Store(0)
-	s.pkgDeps.Store(includesDeps)
+	s.pkgDeps.Store(withDeps)
 	s.pkgTotal.Store(int64(total))
 	s.mu.Lock()
 	s.stage = "analyzing"
 	s.mu.Unlock()
 }
 
-// incDone records one completed package, noting whether it came from cache.
-func (s *status) incDone(cached bool) {
+// Done records one completed package, noting whether it came from cache.
+func (s *status) Done(cached bool) {
 	if s == nil {
 		return
 	}

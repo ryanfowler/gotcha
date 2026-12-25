@@ -6,6 +6,9 @@
 // all the calls in one process share the standard library: its syntax, its
 // types, and the results and facts of each analyzer. A test then pays only for
 // its own packages.
+//
+// As in package driver, an analyzer gets the syntax of a package only if it
+// requires engine.Syntax.
 package analyzertest
 
 import (

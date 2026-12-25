@@ -1,32 +1,27 @@
-package main
+package driver
 
 import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"iter"
 	"maps"
-	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"golang.org/x/tools/go/packages"
 
-	"github.com/ryanfowler/gotcha/internal/reach"
-	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/suite"
 )
 
-const cacheSchemaVersion = "gotcha-cache-v13"
+const cacheSchemaVersion = "gotcha-cache-v14"
 
 const factsFileMagic = "GTFA"
 
@@ -69,93 +64,40 @@ func goEnvSnapshot() ([]byte, error) {
 	return cmd.Output()
 }
 
-type pkgCacheEntry struct {
-	Findings []report.Finding          `json:"findings,omitempty"`
-	Matrices []report.LockMatrixReport `json:"matrices,omitempty"`
-	Reach    *reach.Summary            `json:"reach,omitempty"`
-}
-
 type diskCache struct {
 	dir            string
-	configHash     string
-	factConfigHash string
+	configHash     string // of all the settings that change findings
+	factConfigHash string // of all the settings that change facts
 	loadStart      time.Time
 	fileHashes     map[string]string
 	factHashes     map[*packages.Package]string // "" for a package without a key
 }
 
-// openDiskCache initializes the per-package disk cache for this run, or
-// returns nil if caching is disabled (the default) or unavailable.
-func openDiskCache(o *options, s *suite.Suite, loadStart time.Time) *diskCache {
-	var dir string
-	switch {
-	case o.cacheDir != "":
-		if strings.EqualFold(o.cacheDir, "off") || o.cacheDir == "0" {
-			return nil
-		}
-		dir = o.cacheDir
-	case o.cache:
-		if env := os.Getenv("GOTCHA_CACHE"); env != "" &&
-			!strings.EqualFold(env, "off") && env != "0" && !strings.EqualFold(env, "false") &&
-			!strings.EqualFold(env, "on") && env != "1" && !strings.EqualFold(env, "true") {
-			dir = env
-		} else {
-			base, err := os.UserCacheDir()
-			if err != nil || base == "" {
-				return nil
-			}
-			dir = filepath.Join(base, "gotcha")
-		}
-	default:
-		if o.cacheExplicit {
-			return nil // explicit -cache=false overrides GOTCHA_CACHE
-		}
-		env := os.Getenv("GOTCHA_CACHE")
-		if env == "" || strings.EqualFold(env, "off") || env == "0" || strings.EqualFold(env, "false") {
-			return nil
-		}
-		if strings.EqualFold(env, "on") || env == "1" || strings.EqualFold(env, "true") {
-			base, err := os.UserCacheDir()
-			if err != nil || base == "" {
-				return nil
-			}
-			dir = filepath.Join(base, "gotcha")
-		} else {
-			dir = env
-		}
+// openCache returns the cache in the directory dir for a run of s. It returns nil
+// if dir is empty, or if the cache cannot find the program or the settings of the
+// go command. loadStart is a time before the run read the packages.
+func openCache(dir string, s *suite.Suite, loadStart time.Time) *diskCache {
+	if dir == "" {
+		return nil
 	}
-	bh := binaryHash()
-	if bh == "" {
+	program := binaryHash()
+	if program == "" {
 		return nil
 	}
 	goEnv, err := goEnvSnapshot()
 	if err != nil {
 		return nil
 	}
+	hash := func(kind string, key []string) string {
+		return hashParts(slices.Concat([]string{cacheSchemaVersion, kind, program, string(goEnv)}, key))
+	}
 	return &diskCache{
 		dir:            dir,
-		configHash:     computeConfigHash(bh, goEnv, o, s),
-		factConfigHash: computeFactConfigHash(bh, goEnv, o, s),
+		configHash:     hash("results", s.Key()),
+		factConfigHash: hash("facts", s.FactKey()),
 		loadStart:      loadStart,
 		factHashes:     make(map[*packages.Package]string),
 	}
-}
-
-// computeFactConfigHash returns the hash of all the settings that change facts.
-// Rules that change only the findings are not part of it, so that a run with
-// different rules can use the same facts.
-func computeFactConfigHash(binHash string, goEnv []byte, o *options, s *suite.Suite) string {
-	return hashParts(slices.Concat(
-		[]string{cacheSchemaVersion + ":facts", binHash, string(goEnv), fmt.Sprint(o.includeTests)},
-		s.FactKey()))
-}
-
-// computeConfigHash returns the hash of all the settings that change findings.
-func computeConfigHash(binHash string, goEnv []byte, o *options, s *suite.Suite) string {
-	return hashParts(slices.Concat(
-		[]string{cacheSchemaVersion, binHash, string(goEnv),
-			fmt.Sprintf("%t:%d:%x", o.includeTests, o.locks.MinAccesses, math.Float64bits(o.locks.DominanceRatio))},
-		s.Key()))
 }
 
 // hashParts returns the hash of a list of texts. The hash also depends on where
@@ -197,7 +139,7 @@ func (c *diskCache) lookUp(nodes []*pkgNode, workers int) {
 		markUsed(c.factsPath(n.factCacheKey), now)
 		if n.rootCacheKey != "" {
 			markUsed(c.entryPath(n.rootCacheKey), now)
-			n.cached = c.get(n.rootCacheKey)
+			n.pkgResult, n.cached = c.get(n.rootCacheKey)
 		}
 	})
 }
@@ -220,27 +162,6 @@ func (c *diskCache) hashFiles(nodes []*pkgNode, workers int) {
 	for i, path := range paths {
 		c.fileHashes[path] = sums[i]
 	}
-}
-
-// eachParallel calls f for each index below n, in at most workers goroutines.
-func eachParallel(n, workers int, f func(i int)) {
-	workers = min(workers, n)
-	if workers <= 1 {
-		for i := range n {
-			f(i)
-		}
-		return
-	}
-	var next atomic.Int64
-	var wg sync.WaitGroup
-	for range workers {
-		wg.Go(func() {
-			for i := int(next.Add(1)) - 1; i < n; i = int(next.Add(1)) - 1 {
-				f(i)
-			}
-		})
-	}
-	wg.Wait()
 }
 
 // sourceFiles gives each Go file of pkg one time.
@@ -376,7 +297,7 @@ func (c *diskCache) store(n *pkgNode) error {
 	}
 	c.putFacts(n.factCacheKey, data)
 	if n.isRoot {
-		c.put(n.rootCacheKey, pkgCacheEntry{Findings: n.findings, Matrices: n.matrices, Reach: n.reach})
+		c.put(n.rootCacheKey, n.pkgResult)
 	}
 	return nil
 }
@@ -418,21 +339,20 @@ func (c *diskCache) entryPath(key string) string {
 	return filepath.Join(c.dir, key[:2], key+".json")
 }
 
-// get returns the results of a root package, or nil.
-func (c *diskCache) get(key string) *pkgCacheEntry {
+// get reads the results of a root package.
+func (c *diskCache) get(key string) (res pkgResult, ok bool) {
 	data, err := os.ReadFile(c.entryPath(key))
 	if err != nil {
-		return nil
+		return pkgResult{}, false
 	}
-	entry := new(pkgCacheEntry)
-	if err := json.Unmarshal(data, entry); err != nil {
-		return nil
+	if err := json.Unmarshal(data, &res); err != nil {
+		return pkgResult{}, false
 	}
-	return entry
+	return res, true
 }
 
-func (c *diskCache) put(key string, entry pkgCacheEntry) {
-	data, err := json.Marshal(entry)
+func (c *diskCache) put(key string, res pkgResult) {
+	data, err := json.Marshal(res)
 	if err != nil {
 		return
 	}

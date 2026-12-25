@@ -22,7 +22,7 @@ import (
 var Analyzer = &analysis.Analyzer{
 	Name:       "gotchaprovenance",
 	Doc:        "computes pointer provenance and GC safepoint crossings for unsafe checks",
-	Requires:   []*analysis.Analyzer{engine.Analyzer},
+	Requires:   []*analysis.Analyzer{engine.Syntax, engine.Analyzer},
 	FactTypes:  []analysis.Fact{new(facts.UnsafeSummary), new(facts.UnsafePkgFlags)},
 	ResultType: reflect.TypeFor[*Result](),
 	Run:        func(pass *analysis.Pass) (any, error) { return run(pass, false) },
@@ -35,7 +35,7 @@ var Analyzer = &analysis.Analyzer{
 var FactsOnlyAnalyzer = &analysis.Analyzer{
 	Name:       "gotchaprovenance",
 	Doc:        "computes and exports pointer provenance facts for dependencies",
-	Requires:   []*analysis.Analyzer{engine.Analyzer},
+	Requires:   []*analysis.Analyzer{engine.Syntax, engine.Analyzer},
 	FactTypes:  []analysis.Fact{new(facts.UnsafeSummary), new(facts.UnsafePkgFlags)},
 	ResultType: reflect.TypeFor[*Result](),
 	Run:        func(pass *analysis.Pass) (any, error) { return run(pass, true) },

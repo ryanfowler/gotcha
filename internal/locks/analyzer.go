@@ -95,7 +95,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 		Doc: report.AnalyzerDoc("reports struct fields accessed without their inferred mutex\n\n"+
 			"The analyzer infers which mutex guards each struct field from the\n"+
 			"accesses that hold one, without annotations.", report.ModuleLocks),
-		Requires:   []*analysis.Analyzer{engine.Analyzer, lockset.Analyzer, lockset.NoWaitAnalyzer},
+		Requires:   []*analysis.Analyzer{engine.Syntax, engine.Analyzer, lockset.Analyzer, lockset.NoWaitAnalyzer},
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
 			r := &runner{

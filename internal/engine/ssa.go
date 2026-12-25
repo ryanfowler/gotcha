@@ -71,7 +71,7 @@ type Program struct {
 var Analyzer = &analysis.Analyzer{
 	Name:       "gotchassa",
 	Doc:        "builds the SSA program and package-local call graph shared by the gotcha analyzers",
-	Requires:   []*analysis.Analyzer{NoReturnAnalyzer},
+	Requires:   []*analysis.Analyzer{Syntax, NoReturnAnalyzer},
 	ResultType: reflect.TypeFor[*Program](),
 	Run:        runSSA,
 }

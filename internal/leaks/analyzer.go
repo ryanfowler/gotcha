@@ -53,7 +53,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:       "gotchaleaks",
 		Doc:        report.AnalyzerDoc("reports leaks of goroutines and resources, mistakes in the use of common packages, and vulnerabilities", report.ModuleLeaks, report.ModuleSecurity),
-		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, NilResultAnalyzer, ContextAnalyzer, EnvAnalyzer},
+		Requires:   []*analysis.Analyzer{engine.Syntax, engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, NilResultAnalyzer, ContextAnalyzer, EnvAnalyzer},
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
 			c := newChecker(pass, cfg)

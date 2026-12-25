@@ -103,10 +103,14 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	if cfg.FactsOnly {
 		locksetAnalyzer = lockset.FactsOnlyAnalyzer
 	}
+	requires := []*analysis.Analyzer{engine.Analyzer, locksetAnalyzer}
+	if !cfg.FactsOnly {
+		requires = append(requires, engine.Syntax) // for the checks, but not for the facts
+	}
 	return &analysis.Analyzer{
 		Name:       "gotcharaces",
 		Doc:        report.AnalyzerDoc("reports data races that need no mutex to be seen", report.ModuleRaces),
-		Requires:   []*analysis.Analyzer{engine.Analyzer, locksetAnalyzer},
+		Requires:   requires,
 		FactTypes:  []analysis.Fact{new(facts.RaceSummary), new(facts.AtomicFields)},
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {

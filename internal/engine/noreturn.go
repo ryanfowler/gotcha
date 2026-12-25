@@ -29,6 +29,7 @@ func (*NoReturn) String() string { return "noReturn" }
 var NoReturnAnalyzer = &analysis.Analyzer{
 	Name:       "gotchanoreturn",
 	Doc:        "identifies functions that never return normally",
+	Requires:   []*analysis.Analyzer{Syntax},
 	Run:        runNoReturn,
 	ResultType: reflect.TypeFor[*noReturnResult](),
 	FactTypes:  []analysis.Fact{new(NoReturn)},

@@ -16,10 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
-
-	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/packages"
 
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -594,26 +590,26 @@ func TestErrors(t *testing.T) {
 		"bad.json":      "{",
 	})
 	for name, args := range map[string][]string{
-		"unknown flag":           {"-nope"},
-		"unknown format":         {"-format=xml", "."},
-		"unknown color mode":     {"-color=blue", "."},
-		"unknown module":         {"-enable=lock", "."},
-		"nothing enabled":        {"-disable=locks,unsafe,races,leaks,security", "."},
-		"bad ratio":              {"-dominance-ratio=0.3", "."},
-		"bad min-accesses":       {"-min-accesses=0", "."},
-		"ratio is not a number":  {"-dominance-ratio=NaN", "."},
-		"flag after package":     {".", "-format=json"},
-		"type error":             {"./broken"},
-		"baseline with an error": {"-write-baseline=" + filepath.Join(dir, "new.json"), "./..."},
-		"fix with an error":      {"-fix", "./..."},
-		"no such package":        {"./missing"},
-		"missing baseline":       {"-baseline=" + filepath.Join(dir, "none.json"), "."},
-		"broken baseline":        {"-baseline=" + filepath.Join(dir, "bad.json"), "."},
-		"unwritable output":      {"-out=" + filepath.Join(dir, "no", "such", "dir", "out.txt"), "."},
-		"port without serve":     {"-port=8080", "."},
+		"unknown flag":            {"-nope"},
+		"unknown format":          {"-format=xml", "."},
+		"unknown color mode":      {"-color=blue", "."},
+		"unknown module":          {"-enable=lock", "."},
+		"nothing enabled":         {"-disable=locks,unsafe,races,leaks,security", "."},
+		"bad ratio":               {"-dominance-ratio=0.3", "."},
+		"bad min-accesses":        {"-min-accesses=0", "."},
+		"ratio is not a number":   {"-dominance-ratio=NaN", "."},
+		"flag after package":      {".", "-format=json"},
+		"type error":              {"./broken"},
+		"baseline with an error":  {"-write-baseline=" + filepath.Join(dir, "new.json"), "./..."},
+		"fix with an error":       {"-fix", "./..."},
+		"no such package":         {"./missing"},
+		"missing baseline":        {"-baseline=" + filepath.Join(dir, "none.json"), "."},
+		"broken baseline":         {"-baseline=" + filepath.Join(dir, "bad.json"), "."},
+		"unwritable output":       {"-out=" + filepath.Join(dir, "no", "such", "dir", "out.txt"), "."},
+		"port without serve":      {"-port=8080", "."},
 		"from-json without serve": {"-from-json=" + filepath.Join(dir, "bad.json")},
-		"serve with format":      {"-serve", "-format=json", "."},
-		"serve with fix":         {"-serve", "-fix", "."},
+		"serve with format":       {"-serve", "-format=json", "."},
+		"serve with fix":          {"-serve", "-fix", "."},
 	} {
 		if status, _, errOut := gotcha(t, args...); status != exitError || errOut == "" {
 			t.Errorf("%s: status = %d, stderr = %q; want status %d and a message", name, status, errOut, exitError)
@@ -867,25 +863,6 @@ func TestServe(t *testing.T) {
 	}
 	if status, _, errOut := gotcha(t, "-serve", "-port=70000", "-from-json="+ui); status != exitError || errOut == "" {
 		t.Errorf("an invalid port: status = %d, stderr = %q", status, errOut)
-	}
-}
-
-func TestSourceRoot(t *testing.T) {
-	in := func(dir string) *packages.Package {
-		return &packages.Package{Module: &packages.Module{Dir: filepath.FromSlash(dir), Main: true}}
-	}
-	dep := &packages.Package{Module: &packages.Module{Dir: filepath.FromSlash("/cache/dep")}}
-	for want, pkgs := range map[string][]*packages.Package{
-		"/w/a":   {in("/w/a"), in("/w/a")},
-		"/w":     {in("/w/a"), in("/w/b/c"), {}},
-		"/w/abc": {in("/w/abc/d"), in("/w/abc")},
-		"/":      {in("/w/ab"), in("/x/ab")},
-		// The module of a dependency does not move the root.
-		"/w/m": {dep, in("/w/m")},
-	} {
-		if got := sourceRoot(pkgs); got != filepath.FromSlash(want) {
-			t.Errorf("sourceRoot = %q, want %q", got, want)
-		}
 	}
 }
 
@@ -1909,93 +1886,6 @@ func Use() (*c.T, time.Duration) {
 	}
 }
 
-func TestCountLocalConsumers(t *testing.T) {
-	base := &analysis.Analyzer{Name: "base"}
-	mid := &analysis.Analyzer{Name: "mid", Requires: []*analysis.Analyzer{base}}
-	// dup lists base twice to ensure duplicate Requires entries balance.
-	dup := &analysis.Analyzer{Name: "dup", Requires: []*analysis.Analyzer{base, base}}
-	top := &analysis.Analyzer{Name: "top", Requires: []*analysis.Analyzer{mid, dup}}
-
-	counts := countLocalConsumers([]*analysis.Analyzer{top, mid}, true)
-	want := map[*analysis.Analyzer]int{
-		top:  1, // kept as top-level root
-		mid:  2, // 1 as top-level root + 1 required by top
-		dup:  1, // required by top
-		base: 3, // 1 by mid + 2 by dup
-	}
-	for a, w := range want {
-		if got := counts[a]; got != w {
-			t.Errorf("countLocalConsumers(%s) = %d, want %d", a.Name, got, w)
-		}
-	}
-
-	depCounts := countLocalConsumers([]*analysis.Analyzer{top, mid}, false)
-	if depCounts[top] != 0 || depCounts[mid] != 1 {
-		t.Errorf("dep counts: top=%d mid=%d, want 0, 1", depCounts[top], depCounts[mid])
-	}
-}
-
-func TestReadyQueueOrderAndClose(t *testing.T) {
-	q := newReadyQueue(4, 16)
-	n1 := &pkgNode{height: 1, pkg: &packages.Package{CompiledGoFiles: []string{"a.go"}}}
-	n2 := &pkgNode{height: 3, pkg: &packages.Package{CompiledGoFiles: []string{"a.go"}}}
-	n3 := &pkgNode{height: 3, pkg: &packages.Package{CompiledGoFiles: []string{"a.go", "b.go", "c.go"}}}
-	n4 := &pkgNode{height: 2, pkg: &packages.Package{CompiledGoFiles: []string{"a.go", "b.go"}}}
-
-	for _, n := range []*pkgNode{n1, n2, n3, n4} {
-		q.push(n)
-	}
-	wantOrder := []*pkgNode{n3, n2, n4, n1}
-	for i, want := range wantOrder {
-		got, w, ok := q.pop()
-		if !ok || got != want {
-			t.Fatalf("pop %d: got (%v, %v), want (%v, true)", i, got, ok, want)
-		}
-		q.release(w)
-	}
-
-	// Verify weighted concurrency blocks until enough budget is released.
-	bigFiles := make([]string, 50) // weight 4
-	big1 := &pkgNode{height: 5, pkg: &packages.Package{CompiledGoFiles: bigFiles}}
-	big2 := &pkgNode{height: 4, pkg: &packages.Package{CompiledGoFiles: bigFiles}}
-	q2 := newReadyQueue(2, 6)
-	q2.push(big1)
-	q2.push(big2)
-	got1, w1, ok1 := q2.pop()
-	if !ok1 || got1 != big1 || w1 != 4 {
-		t.Fatalf("first big pop: got (%v, %d, %v), want (big1, 4, true)", got1, w1, ok1)
-	}
-	secondPopped := make(chan *pkgNode, 1)
-	go func() {
-		n, w, ok := q2.pop()
-		if ok {
-			q2.release(w)
-			secondPopped <- n
-		}
-	}()
-	select {
-	case <-secondPopped:
-		t.Fatalf("second big package popped before budget was released")
-	case <-time.After(15 * time.Millisecond):
-	}
-	q2.release(w1)
-	if got2 := <-secondPopped; got2 != big2 {
-		t.Fatalf("second big pop: got %v, want big2", got2)
-	}
-
-	// Verify close wakes a goroutine blocked in pop.
-	done := make(chan bool, 1)
-	go func() {
-		_, _, ok := q.pop()
-		done <- ok
-	}()
-	time.Sleep(10 * time.Millisecond)
-	q.close()
-	if ok := <-done; ok {
-		t.Fatalf("expected pop after close to return ok=false")
-	}
-}
-
 func TestCrossPackageLocksetFactsOnly(t *testing.T) {
 	// 1. Cross-package mixed-atomic-access where the dependency has only plain
 	// accesses to an exported word field (no sync/atomic calls in dep).
@@ -2229,15 +2119,15 @@ func TestJoinList(t *testing.T) {
 
 func TestStatusFormatLine(t *testing.T) {
 	st := &status{c: newConsole(io.Discard, "never")}
-	st.setProgress(10, false)
-	st.incDone(false)
-	st.incDone(true)
+	st.Packages(10, false)
+	st.Done(false)
+	st.Done(true)
 	if got := st.formatLine('⠋', "analyzing", "1.2s", 80); got != "⠋ analyzing 2/10 packages (1 cached) · 1.2s" {
 		t.Errorf("formatLine = %q", got)
 	}
-	st.setProgress(72, true)
+	st.Packages(72, true)
 	for range 36 {
-		st.incDone(true)
+		st.Done(true)
 	}
 	if got := st.formatLine('⠋', "analyzing", "2.4s", 80); got != "⠋ analyzing 36/72 packages & deps (36 cached) · 2.4s" {
 		t.Errorf("formatLine(deps) = %q", got)

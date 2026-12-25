@@ -1,0 +1,121 @@
+// Package driver runs the analyzers of a suite on Go packages and all their
+// dependencies, and makes the report.
+//
+// It analyzes the packages in the order of their imports, several at the same
+// time. After each package, it keeps only the exported types and the facts, and
+// only until the last importer used them. A cache on the disk can keep the facts
+// and the results for the next run.
+package driver
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/ryanfowler/gotcha/internal/reach"
+	"github.com/ryanfowler/gotcha/internal/report"
+	"github.com/ryanfowler/gotcha/internal/suite"
+)
+
+// Options tell how to run a suite. They do not change the findings.
+type Options struct {
+	// Jobs is the largest number of packages to analyze at the same time. It
+	// must be 1 or more.
+	Jobs int
+	// CacheDir is the directory of the cache. If it is empty, there is no cache.
+	CacheDir string
+	// Progress gets the progress of the run. It can be nil.
+	Progress Progress
+}
+
+// Progress shows the progress of a run to the user.
+type Progress interface {
+	// Stage tells what the run does now.
+	Stage(name string)
+	// Packages starts the analysis of a number of packages. If withDeps is
+	// true, the number includes dependencies.
+	Packages(total int, withDeps bool)
+	// Done tells that one package is complete. If cached is true, its result
+	// is from an earlier run. Several goroutines can call it at the same time.
+	Done(cached bool)
+}
+
+type noProgress struct{}
+
+func (noProgress) Stage(string)       {}
+func (noProgress) Packages(int, bool) {}
+func (noProgress) Done(bool)          {}
+
+// Run analyzes the packages that the patterns name. The patterns are those of
+// the go command.
+//
+// The error broken names the packages that do not compile. The report has the
+// findings of the other packages. It is nil if there are no other packages. If
+// err is not nil, the run failed, and there is no report.
+func Run(s *suite.Suite, patterns []string, o Options) (rep *report.Report, broken, err error) {
+	if o.Jobs < 1 {
+		return nil, nil, fmt.Errorf("jobs must be 1 or more, got %d", o.Jobs)
+	}
+	if o.Progress == nil {
+		o.Progress = noProgress{}
+	}
+
+	start := time.Now()
+	o.Progress.Stage("loading packages")
+	l, err := load(patterns, s.IncludeTests)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, pkg := range l.good {
+		s.MarkFiles(pkg.CompiledGoFiles)
+	}
+
+	skipped := l.bad
+	var typeErrors []string
+	var findings []report.Finding
+	var matrices []report.LockMatrixReport
+	var summaries []*reach.Summary
+	analyzed := 0
+	if len(l.good) > 0 {
+		o.Progress.Stage("analyzing packages")
+		c := openCache(o.CacheDir, s, start)
+		nodes, err := analyze(s, l.good, c, o)
+		if err != nil {
+			return nil, nil, err
+		}
+		c.prune(time.Now())
+		for _, n := range nodes {
+			if n.pkgErr != nil {
+				skipped = append(skipped, n.pkg.ID)
+				typeErrors = append(typeErrors, n.pkgErr.Error())
+				continue
+			}
+			analyzed++
+			findings = append(findings, n.Findings...)
+			matrices = append(matrices, n.Matrices...)
+			if n.Reach != nil {
+				summaries = append(summaries, n.Reach)
+			}
+		}
+	}
+
+	if len(skipped) > 0 {
+		msgs := typeErrors
+		if text := loadErrors(l.all); text != "" {
+			msgs = append([]string{text}, msgs...)
+		}
+		broken = fmt.Errorf("packages with errors: %s\n%s", strings.Join(skipped, ", "), strings.Join(msgs, "\n"))
+		if analyzed == 0 {
+			return nil, broken, nil
+		}
+	}
+	findings = s.Finish(findings, summaries)
+	slices.SortFunc(matrices, func(a, b report.LockMatrixReport) int {
+		return cmp.Or(cmp.Compare(a.Package, b.Package), cmp.Compare(a.Struct, b.Struct))
+	})
+	rep = report.NewReport(report.Prepare(findings), matrices, sourceRoot(l.all))
+	rep.Packages = analyzed
+	return rep, broken, nil
+}

@@ -14,6 +14,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
+	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
 // bad is a fact for each function with "Bad" in its name.
@@ -26,6 +27,7 @@ func (b *bad) String() string { return "bad " + b.Name }
 var badCalls = &analysis.Analyzer{
 	Name:      "badcalls",
 	Doc:       "reports calls of functions with Bad in the name",
+	Requires:  []*analysis.Analyzer{engine.Syntax},
 	FactTypes: []analysis.Fact{new(bad)},
 	Run: func(pass *analysis.Pass) (any, error) {
 		for _, obj := range pass.TypesInfo.Defs {
@@ -333,8 +335,9 @@ func TestValidateFixes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := &analysis.Analyzer{
-				Name: "fixcheck",
-				Doc:  "reports a diagnostic with suggested fixes",
+				Name:     "fixcheck",
+				Doc:      "reports a diagnostic with suggested fixes",
+				Requires: []*analysis.Analyzer{engine.Syntax},
 				Run: func(pass *analysis.Pass) (any, error) {
 					pos := pass.Files[0].Decls[0].Pos()
 					pass.Report(analysis.Diagnostic{
@@ -368,4 +371,19 @@ func TestValidateFixes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An analyzer that does not require engine.Syntax must not see the syntax, because
+// the driver can free it.
+func TestUndeclaredSyntax(t *testing.T) {
+	run(t, &analysis.Analyzer{
+		Name: "undeclared",
+		Doc:  "reads the syntax without a declaration",
+		Run: func(pass *analysis.Pass) (any, error) {
+			if pass.Files != nil || pass.TypesInfo != nil {
+				t.Error("the analyzer sees the syntax")
+			}
+			return nil, nil
+		},
+	}, "package p")
 }
