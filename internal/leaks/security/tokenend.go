@@ -36,6 +36,11 @@ var (
 	})
 	standardClaims = engine.NewFuncSet(map[string]string{
 		"github.com/golang-jwt/jwt/v* github.com/dgrijalva/jwt-go/v* github.com/form3tech-oss/jwt-go/v*": "RegisteredClaims StandardClaims"})
+	// readsTokenTime matches the methods of jwt/v5 that read when a token was made or when it ends.
+	readsTokenTime = engine.NewFuncSet(map[string]string{
+		"(github.com/golang-jwt/jwt/v*.Claims) (github.com/golang-jwt/jwt/v*.MapClaims) " +
+			"(github.com/golang-jwt/jwt/v*.RegisteredClaims) (*github.com/golang-jwt/jwt/v*.RegisteredClaims)": "GetIssuedAt GetExpirationTime",
+	})
 	// otherTokens has the parts of the names of functions whose tokens are not for the login of a person. Such a token
 	// possibly has no end on purpose.
 	otherTokens = inspect.Words("apikey apitoken emailtoken invit verif confirm refresh subscri service device agent bottoken permanent static forever longlived webhook sharetoken mock example demo")
@@ -425,6 +430,8 @@ func limitsTokens(fn *ssa.Function) bool {
 			}
 			field, ok := engine.FieldVar(addr)
 			return ok && (field.Name() == "IssuedAt" || field.Name() == "ExpiresAt")
+		case *ssa.Call:
+			return readsTokenTime.HasFunc(inspect.CalleeOf(&x.Call))
 		case *ssa.BinOp:
 			return (x.Op == token.EQL || x.Op == token.NEQ) && !inspect.IsConst(x.X) && !inspect.IsConst(x.Y) && (isKeptToken(x.X) || isKeptToken(x.Y))
 		}
