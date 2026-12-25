@@ -221,6 +221,26 @@ func (c *checker) exportPoolFacts() {
 	}
 }
 
+// returnedObject returns the single object that every return of s returns
+// (or nil) at result index i, or nil if no single object is returned.
+func (c *checker) returnedObject(s *summary, i int) ssa.Value {
+	var object ssa.Value
+	for _, ret := range s.returns() {
+		if i >= len(ret.Results) {
+			return nil
+		}
+		if k, ok := ret.Results[i].(*ssa.Const); ok && k.Value == nil {
+			continue
+		}
+		l, ok := c.locator().Locate(ret.Results[i])
+		if !ok || l.Path != "" || (object != nil && object != l.Root) {
+			return nil
+		}
+		object = l.Root
+	}
+	return object
+}
+
 // returnedObjects maps each object that every return of s returns (or nil)
 // to its return-value index.
 func (c *checker) returnedObjects(s *summary) map[ssa.Value]int {
@@ -230,24 +250,8 @@ func (c *checker) returnedObjects(s *summary) map[ssa.Value]int {
 	}
 	var out map[ssa.Value]int
 	for i := range n {
-		var object ssa.Value
-		same := true
-		for _, ret := range s.returns() {
-			if i >= len(ret.Results) {
-				same = false
-				break
-			}
-			if k, ok := ret.Results[i].(*ssa.Const); ok && k.Value == nil {
-				continue
-			}
-			l, ok := c.locator().Locate(ret.Results[i])
-			if !ok || l.Path != "" || (object != nil && object != l.Root) {
-				same = false
-				break
-			}
-			object = l.Root
-		}
-		if !same || object == nil {
+		object := c.returnedObject(s, i)
+		if object == nil {
 			continue
 		}
 		if out == nil {
@@ -433,10 +437,8 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 						}
 						if fv, ok := base.(*ssa.FreeVar); ok {
 							if idx, ok := fvToParam[fv]; ok {
-								if ptr, ok := fa.X.Type().Underlying().(*types.Pointer); ok {
-									if st, ok := ptr.Elem().Underlying().(*types.Struct); ok && fa.Field < st.NumFields() {
-										return cbSlot{idx: idx, field: st.Field(fa.Field).Name()}, cf.afterAt(call), true
-									}
+								if f, ok := engine.FieldVar(fa); ok {
+									return cbSlot{idx: idx, field: f.Name()}, cf.afterAt(call), true
 								}
 							}
 						}

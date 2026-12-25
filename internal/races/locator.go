@@ -1,8 +1,6 @@
 package races
 
 import (
-	"go/types"
-
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
@@ -34,15 +32,11 @@ func (c *checker) locatorFor(ctx context) engine.Locator {
 			if !ok {
 				return false
 			}
-			ptr, ok := p.Type().Underlying().(*types.Pointer)
+			f, ok := engine.FieldVar(fa)
 			if !ok {
 				return false
 			}
-			st, ok := ptr.Elem().Underlying().(*types.Struct)
-			if !ok || fa.Field >= st.NumFields() {
-				return false
-			}
-			_, pinned := ctx[ctxKey{param: p, field: st.Field(fa.Field).Name()}]
+			_, pinned := ctx[ctxKey{param: p, field: f.Name()}]
 			return pinned
 		},
 	}

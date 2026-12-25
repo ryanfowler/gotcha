@@ -873,3 +873,23 @@ func TestConditionalParallelDefer(t *testing.T, cond bool) {
 `,
 	}, "subtestdefer")
 }
+
+func TestReturnedObjectDuplicateBlankResult(t *testing.T) {
+	runFiles(t, report.RuleGoroutineRace, map[string]string{
+		"p/p.go": `package p
+
+type S struct{ n int }
+
+func mk() (*S, *S) {
+	x := &S{}
+	go func() { x.n = 1 }()
+	return x, x
+}
+
+func Use() {
+	var a, _ = mk()
+	a.n = 2 // want "S.n is written here and written at p.go:7 in the goroutine"
+}
+`,
+	}, "p")
+}

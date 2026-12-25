@@ -446,15 +446,11 @@ func (c *checker) resolveFieldSeen(fa *ssa.FieldAddr, ctx context, state *resolv
 		return callback{}, false
 	}
 	defer state.leave(fa)
-	ptr, ok := fa.X.Type().Underlying().(*types.Pointer)
+	f, ok := engine.FieldVar(fa)
 	if !ok {
 		return callback{}, false
 	}
-	st, ok := ptr.Elem().Underlying().(*types.Struct)
-	if !ok || fa.Field >= st.NumFields() {
-		return callback{}, false
-	}
-	name := st.Field(fa.Field).Name()
+	name := f.Name()
 	base := fa.X
 	for range engine.MaxSteps {
 		switch x := base.(type) {
@@ -628,15 +624,11 @@ func (c *checker) promotedTarget(call ssa.CallInstruction) (*ssa.Function, strin
 		if !ok {
 			return nil, ""
 		}
-		ptr, ok := fa.X.Type().Underlying().(*types.Pointer)
+		f, ok := engine.FieldVar(fa)
 		if !ok {
 			return nil, ""
 		}
-		st, ok := ptr.Elem().Underlying().(*types.Struct)
-		if !ok || fa.Field >= st.NumFields() {
-			return nil, ""
-		}
-		parts = append(parts, "."+st.Field(fa.Field).Name())
+		parts = append(parts, "."+f.Name())
 		cur = fa.X
 	}
 	if len(parts) == 0 {
@@ -658,8 +650,7 @@ func (c *checker) bindPinnedFields(call ssa.CallInstruction, paramIdx int, p *ss
 	if !ok {
 		return
 	}
-	st, ok := ptr.Elem().Underlying().(*types.Struct)
-	if !ok {
+	if _, ok := ptr.Elem().Underlying().(*types.Struct); !ok {
 		return
 	}
 	caller := call.Parent()
@@ -675,10 +666,14 @@ func (c *checker) bindPinnedFields(call ssa.CallInstruction, paramIdx int, p *ss
 	storesByField := make(map[string][]*ssa.Store)
 	for _, ref := range *arg.Referrers() {
 		fa, ok := ref.(*ssa.FieldAddr)
-		if !ok || fa.X != arg || fa.Field >= st.NumFields() || fa.Referrers() == nil {
+		if !ok || fa.X != arg || fa.Referrers() == nil {
 			continue
 		}
-		name := st.Field(fa.Field).Name()
+		f, ok := engine.FieldVar(fa)
+		if !ok {
+			continue
+		}
+		name := f.Name()
 		for _, fref := range *fa.Referrers() {
 			if s, ok := fref.(*ssa.Store); ok && s.Addr == fa && s.Parent() == caller {
 				storesByField[name] = append(storesByField[name], s)
@@ -690,7 +685,7 @@ func (c *checker) bindPinnedFields(call ssa.CallInstruction, paramIdx int, p *ss
 			continue
 		}
 		s := stores[0]
-		if !engine.Dominates(s, call) || !isSharedStoredValue(s.Val, s) {
+		if !engine.Dominates(s, call) || !engine.IsSharedValue(s.Val, s) {
 			continue
 		}
 		// Ensure no go statement or mutating call can run between s and call.
@@ -740,26 +735,6 @@ func (c *checker) bindPinnedFields(call ssa.CallInstruction, paramIdx int, p *ss
 	}
 }
 
-func isSharedStoredValue(v ssa.Value, st *ssa.Store) bool {
-	switch v.(type) {
-	case *ssa.Parameter, *ssa.Global, *ssa.FreeVar:
-		return true
-	}
-	if v.Referrers() == nil {
-		return false
-	}
-	for _, ref := range *v.Referrers() {
-		if ref == st {
-			continue
-		}
-		if _, ok := ref.(*ssa.DebugRef); ok {
-			continue
-		}
-		return true
-	}
-	return false
-}
-
 func (c *checker) calleeWritesField(_ *ssa.Function, p *ssa.Parameter, field string) bool {
 	return c.valueWritesField(p, field, make(map[ssa.Value]bool))
 }
@@ -776,15 +751,14 @@ func (c *checker) valueWritesField(v ssa.Value, field string, seen map[ssa.Value
 	if !ok {
 		return false
 	}
-	st, ok := ptr.Elem().Underlying().(*types.Struct)
-	if !ok {
+	if _, ok := ptr.Elem().Underlying().(*types.Struct); !ok {
 		return false
 	}
 	for _, ref := range *v.Referrers() {
 		switch r := ref.(type) {
 		case *ssa.DebugRef, *ssa.BinOp:
 		case *ssa.FieldAddr:
-			if r.X != v || r.Field >= st.NumFields() || st.Field(r.Field).Name() != field {
+			if f, ok := engine.FieldVar(r); r.X != v || !ok || f.Name() != field {
 				continue
 			}
 			if r.Referrers() == nil {

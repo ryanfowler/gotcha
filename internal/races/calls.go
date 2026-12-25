@@ -671,24 +671,8 @@ func (c *checker) results(instr ssa.CallInstruction, callee *summary) map[ssa.Va
 	out := make(map[ssa.Value]ssa.Value)
 	n := callee.fn.Signature.Results().Len()
 	for i := range n {
-		var object ssa.Value
-		same := true
-		for _, ret := range callee.returns() {
-			if i >= len(ret.Results) {
-				same = false
-				break
-			}
-			if k, ok := ret.Results[i].(*ssa.Const); ok && k.Value == nil {
-				continue
-			}
-			l, ok := c.locator().Locate(ret.Results[i])
-			if !ok || l.Path != "" || (object != nil && object != l.Root) {
-				same = false
-				break
-			}
-			object = l.Root
-		}
-		if !same || object == nil {
+		object := c.returnedObject(callee, i)
+		if object == nil {
 			continue
 		}
 		if n == 1 {
