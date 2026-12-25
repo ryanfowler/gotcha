@@ -40,6 +40,8 @@ type requestFlow struct {
 	builds inspect.FuncSet
 	// uses reports whether a call only uses the text, and does not examine it.
 	uses func(call *ssa.Call, name string) bool
+	// parameter, if it is not nil, is the only source: the flow follows this parameter of a function, and not a request.
+	parameter *ssa.Parameter
 }
 
 // source returns the value that is the text of a request, if v contains this text without a change that makes it safe.
@@ -64,6 +66,12 @@ func (f requestFlow) source(v ssa.Value, depth int) ssa.Value {
 			return source
 		}
 		return f.source(x.Y, depth+1)
+	case *ssa.Phi:
+		for _, edge := range x.Edges {
+			if source := f.source(edge, depth+1); source != nil {
+				return source
+			}
+		}
 	case *ssa.Call:
 		callee := inspect.CalleeOf(&x.Call)
 		if callee == nil {
@@ -86,6 +94,12 @@ func (f requestFlow) source(v ssa.Value, depth int) ssa.Value {
 
 // given returns the value that is the text of a request, if v is this text without other parts.
 func (f requestFlow) given(v ssa.Value) ssa.Value {
+	if f.parameter != nil {
+		if v == ssa.Value(f.parameter) {
+			return v
+		}
+		return nil
+	}
 	if pair, ok := v.(*ssa.Extract); ok { // the text and whether the request has it
 		v = pair.Tuple
 	}
@@ -101,6 +115,9 @@ func (f requestFlow) given(v ssa.Value) ssa.Value {
 // examines reports whether the code possibly examines the text of source, or of a different call that gives the same
 // text, as in strconv.Atoi(c.Param("id")).
 func (f requestFlow) examines(source ssa.Value) bool {
+	if source == ssa.Value(f.parameter) {
+		return f.examinesText(source, 0)
+	}
 	if field, ok := requestFieldOf(source); ok {
 		return f.examinesField(field)
 	}
@@ -144,6 +161,8 @@ func (f requestFlow) examinesText(text ssa.Value, depth int) bool {
 		case *ssa.Extract:
 			return x.Index == 0 && f.examinesText(x, depth+1)
 		case *ssa.Convert:
+			return f.examinesText(x, depth+1)
+		case *ssa.Phi:
 			return f.examinesText(x, depth+1)
 		case *ssa.ChangeType:
 			return x.Type().String() != "html/template.HTML" // code does not examine a text with this type

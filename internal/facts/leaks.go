@@ -1,5 +1,7 @@
 package facts
 
+import "slices"
+
 // Helper is the fact that a function gets something and gives it to its caller, who must
 // release it.
 type Helper struct {
@@ -102,4 +104,23 @@ type EarlyRead struct {
 	Package string
 	Var     string
 	At      string // the file and the line
+}
+
+// SQLParameters is the fact that a function puts text parameters into an SQL statement, and does not examine them. For a
+// method of an interface, the fact is about an implementation in the package of the interface.
+type SQLParameters struct {
+	Params []int    // the indices of the parameters
+	At     []string // the file and the line of the statement for each parameter
+}
+
+func (*SQLParameters) AFact() {}
+
+func (*SQLParameters) String() string { return "puts a parameter into SQL" }
+
+// Has reports whether the fact is about the parameter with the given index. The fact can be nil.
+func (s *SQLParameters) Has(param int) bool { return s != nil && slices.Contains(s.Params, param) }
+
+// Add adds the parameter with the given index, which a statement at the given position contains.
+func (s *SQLParameters) Add(param int, at string) {
+	s.Params, s.At = append(s.Params, param), append(s.At, at)
 }

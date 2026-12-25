@@ -41,29 +41,41 @@ var sqlFlow = requestFlow{
 //
 //	db.First(&user, c.Param("id"))                                    // gorm uses a text as SQL
 //	db.Query("SELECT * FROM users WHERE name = '" + r.FormValue("name") + "'")
+//	store.Find(r.FormValue("name"))                                   // if Find puts its parameter into a statement
 //
 // The rule is silent if the code possibly examines the text.
 func CheckRequestSQL(c *inspect.Checker) {
+	parameters := c.Pass.ResultOf[SQLAnalyzer].(*sqlParameters)
+	flow := parameters.flow()
 	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		statement := sqlOf(call, name)
-		if statement == nil {
-			return
+		for _, statement := range parameters.statements(call) {
+			source := flow.source(statement.text, 0)
+			if source != nil && !flow.examines(source) {
+				reportRequestSQL(c, fn, call, name, statement, source)
+				return
+			}
 		}
-		source := sqlFlow.source(statement, 0)
-		if source == nil || sqlFlow.examines(source) {
-			return
-		}
-		why := "the statement contains " + requestTextName(source)
-		if addsCondition.Has(name) && !joinsText(engine.Origin(statement)) {
-			why = fmt.Sprintf("%s uses %s as SQL if it is not a number", inspect.CalleeOf(&call.Call).Name(), requestTextName(source))
-		}
-		c.Emit(fn, report.RuleRequestInSQL, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
-			"a client can change this SQL statement", why+", so a client can change the statement; give the text as a parameter, as in \"id = ?\", id",
-			[]report.Evidence{
-				{Pos: source.Pos(), Label: "the text of the request comes from here"},
-				{Pos: call.Pos(), Label: "the text becomes a part of the statement here", Kind: report.StepConflict},
-			})
 	})
+}
+
+// reportRequestSQL reports the call that uses statement, which contains source, a text of a request.
+func reportRequestSQL(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, name string, statement sqlStatement, source ssa.Value) {
+	label := "the text becomes a part of the statement here"
+	why := "the statement contains " + requestTextName(source)
+	if addsCondition.Has(name) && !joinsText(engine.Origin(statement.text)) {
+		why = fmt.Sprintf("%s uses %s as SQL if it is not a number", inspect.CalleeOf(&call.Call).Name(), requestTextName(source))
+	}
+	if sqlOf(call, name) == nil {
+		callee := inspect.CalleeOf(&call.Call).Name()
+		why = fmt.Sprintf("%s puts %s into the statement at %s", callee, requestTextName(source), statement.at)
+		label = callee + " puts the text into a statement"
+	}
+	c.Emit(fn, report.RuleRequestInSQL, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+		"a client can change this SQL statement", why+", so a client can change the statement; give the text as a parameter, as in \"id = ?\", id",
+		[]report.Evidence{
+			{Pos: source.Pos(), Label: "the text of the request comes from here"},
+			{Pos: call.Pos(), Label: label, Kind: report.StepConflict},
+		})
 }
 
 // joinsText reports whether v is a text that the code makes from more than one part.
