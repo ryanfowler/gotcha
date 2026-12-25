@@ -56,6 +56,8 @@ func neverRedisNil(fn *types.Func) bool {
 //		return errUnknownUser
 //	}
 //
+// checkMissingStatus reports the status 404 for an error of such a call.
+//
 // A comparison without a failure is useless, but it does no damage, as in if err != nil && err != sql.ErrNoRows.
 func CheckImpossibleNotFound(c *inspect.Checker) {
 	for _, fn := range c.Prog.Funcs {
@@ -68,6 +70,7 @@ func CheckImpossibleNotFound(c *inspect.Checker) {
 				equal := true // the result for a not-found error
 				switch x := instr.(type) {
 				case *ssa.BinOp:
+					checkMissingStatus(c, fn, x)
 					if x.Op != token.EQL && x.Op != token.NEQ {
 						continue
 					}
