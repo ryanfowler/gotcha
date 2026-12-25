@@ -129,14 +129,6 @@ func LiteralOf(v ssa.Value) *ssa.Function {
 	return nil
 }
 
-// FullNameOf returns the full name of the function that call calls, or "".
-func FullNameOf(call *ssa.CallCommon) string {
-	if callee := CalleeOf(call); callee != nil {
-		return callee.FullName()
-	}
-	return ""
-}
-
 // NameWords describes names by their words. A name matches if it has one word at the given place.
 type NameWords struct {
 	MatchCase bool     // if false, upper and lower case are the same

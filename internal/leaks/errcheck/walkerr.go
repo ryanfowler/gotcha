@@ -79,7 +79,7 @@ func existsAlready(c *inspect.Checker, walk *ssa.Call, dir ssa.Value) bool {
 	case *ssa.Const:
 		return true
 	case *ssa.Extract:
-		if made, ok := x.Tuple.(*ssa.Call); ok && slices.Contains([]string{"os.Getwd", "os.MkdirTemp", "io/ioutil.TempDir"}, inspect.FullNameOf(&made.Call)) {
+		if made, ok := x.Tuple.(*ssa.Call); ok && slices.Contains([]string{"os.Getwd", "os.MkdirTemp", "io/ioutil.TempDir"}, inspect.CalleeName(made)) {
 			return true
 		}
 	}

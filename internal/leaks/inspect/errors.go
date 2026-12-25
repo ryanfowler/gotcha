@@ -13,7 +13,7 @@ import (
 // IsNewError reports whether v is the result of a call that always gives an error.
 func IsNewError(v ssa.Value) bool {
 	call, ok := v.(*ssa.Call)
-	return ok && (FullNameOf(&call.Call) == "errors.New" || FullNameOf(&call.Call) == "fmt.Errorf")
+	return ok && engine.FuncIs(CalleeOf(&call.Call), "errors.New", "fmt.Errorf")
 }
 
 // IsOtherError reports whether f shows an error that is not nil.

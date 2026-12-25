@@ -43,8 +43,7 @@ func CheckPublicProfilers(c *inspect.Checker) {
 				if !ok || c.Skip(call.Pos()) {
 					continue
 				}
-				switch inspect.FullNameOf(call.Common()) {
-				case "net/http.Handle", "net/http.HandleFunc":
+				if engine.FuncIs(inspect.CalleeOf(call.Common()), "net/http.Handle", "net/http.HandleFunc") {
 					pattern, ok := inspect.StringConst(call.Common().Args[0])
 					path := pattern[strings.Index(pattern, "/")+1:]
 					first, _, _ := strings.Cut(strings.ToLower(path), "/")
@@ -57,10 +56,8 @@ func CheckPublicProfilers(c *inspect.Checker) {
 					case handler == nil:
 						handler = call
 					}
-				default:
-					if server == nil && isPublic(defaultServerAddress(call.Common())) {
-						server, in = call, fn
-					}
+				} else if server == nil && isPublic(defaultServerAddress(call.Common())) {
+					server, in = call, fn
 				}
 			}
 		}
@@ -95,12 +92,13 @@ func importOf(c *inspect.Checker, path string) token.Pos {
 
 // defaultServerAddress returns the address of the server that call starts with http.DefaultServeMux, or nil.
 func defaultServerAddress(call *ssa.CallCommon) ssa.Value {
-	switch inspect.FullNameOf(call) {
-	case "net/http.ListenAndServe", "net/http.ListenAndServeTLS":
+	callee := inspect.CalleeOf(call)
+	switch {
+	case engine.FuncIs(callee, "net/http.ListenAndServe", "net/http.ListenAndServeTLS"):
 		if isDefaultMux(call.Args[len(call.Args)-1]) {
 			return call.Args[0]
 		}
-	case "(*net/http.Server).ListenAndServe", "(*net/http.Server).ListenAndServeTLS":
+	case engine.FuncIs(callee, "(*net/http.Server).ListenAndServe", "(*net/http.Server).ListenAndServeTLS"):
 		made, ok := engine.Origin(call.Args[0]).(*ssa.Alloc)
 		if !ok {
 			return nil

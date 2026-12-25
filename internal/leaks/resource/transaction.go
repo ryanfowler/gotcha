@@ -1,7 +1,6 @@
 package resource
 
 import (
-	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -127,7 +126,7 @@ func directWrite(call *ssa.Call) (database, bool) {
 		return database{}, false
 	}
 	for _, arg := range call.Call.Args[1:] {
-		if k, ok := arg.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.String && inspect.IsReadSQL(constant.StringVal(k.Value)) {
+		if text, ok := inspect.StringConst(arg); ok && inspect.IsReadSQL(text) {
 			return database{}, false
 		}
 	}
@@ -306,8 +305,8 @@ func locksBefore(begin, write *ssa.Call, db database) bool {
 			tx := inspect.ReceiverOf(&call.Call)
 			return tx != nil && isTransaction(tx.Type()) && databaseOf(tx) != db && engine.MayPrecede(call, write, nil) &&
 				slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
-					k, ok := arg.(*ssa.Const)
-					return ok && k.Value != nil && k.Value.Kind() == constant.String && strings.Contains(constant.StringVal(k.Value), "advisory_xact_lock")
+					text, ok := inspect.StringConst(arg)
+					return ok && strings.Contains(text, "advisory_xact_lock")
 				})
 		})
 	})

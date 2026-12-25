@@ -354,12 +354,6 @@ func ElementsOf(slice *ssa.Slice) []ssa.Value {
 // pipe.
 var PipeWriter = &Resource{Name: "pipe writer", Releases: []string{"Close", "CloseWithError"}}
 
-// canClose reports whether an interface has the method Close.
-func canClose(t types.Type) bool {
-	obj, _, _ := types.LookupFieldOrMethod(t, false, nil, "Close")
-	return obj != nil
-}
-
 // A formatVerb is a verb of a format string, such as %-5d.
 type formatVerb struct {
 	Start, End int // the indexes of the character % and of the character after the verb

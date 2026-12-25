@@ -1,7 +1,6 @@
 package inspect
 
 import (
-	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -174,8 +173,8 @@ func storesHeadMethod(v ssa.Value) bool {
 }
 
 func isHeadMethod(v ssa.Value) bool {
-	k, ok := v.(*ssa.Const)
-	return ok && k.Value != nil && k.Value.Kind() == constant.String && constant.StringVal(k.Value) == "HEAD"
+	text, ok := StringConst(v)
+	return ok && text == "HEAD"
 }
 
 // IsRequest reports whether t is *http.Request.
@@ -324,6 +323,21 @@ func InspectHTTPResp(fn *ssa.Function, resp ssa.Value, acq *Acquisition) (bodyVa
 	}
 	var activePhi *phiScope
 	phiScopes := make(map[*ssa.Phi]*phiScope)
+	visitPhi := func(x *ssa.Phi, v ssa.Value, visit func(ssa.Value)) {
+		scope, existed := phiScopes[x]
+		if !existed {
+			scope = &phiScope{phi: x, nilEdges: NilCheckEdges(x, true)}
+			phiScopes[x] = scope
+		}
+		scope.add(v, activePhi)
+		if existed {
+			return
+		}
+		before := activePhi
+		activePhi = scope
+		visit(x)
+		activePhi = before
+	}
 	var visitResp func(v ssa.Value)
 	var visitBody func(v ssa.Value)
 
@@ -365,19 +379,7 @@ func InspectHTTPResp(fn *ssa.Function, resp ssa.Value, acq *Acquisition) (bodyVa
 					acq.AddUnknown(x, activePhi)
 				}
 			case *ssa.Phi:
-				scope, existed := phiScopes[x]
-				if !existed {
-					scope = &phiScope{phi: x, nilEdges: NilCheckEdges(x, true)}
-					phiScopes[x] = scope
-				}
-				scope.add(v, activePhi)
-				if existed {
-					continue
-				}
-				before := activePhi
-				activePhi = scope
-				visitBody(x)
-				activePhi = before
+				visitPhi(x, v, visitBody)
 			case *ssa.Call:
 				if x.Call.IsInvoke() && x.Call.Value == v {
 					switch x.Call.Method.Name() {
@@ -401,7 +403,7 @@ func InspectHTTPResp(fn *ssa.Function, resp ssa.Value, acq *Acquisition) (bodyVa
 			case *ssa.Store:
 				if x.Val == v && x.Parent() == fn {
 					if alloc, ok := x.Addr.(*ssa.Alloc); ok && SoleAllocStore(fn, alloc) == x {
-						visitBodyCell(fn, alloc, x, acq, activePhi, visitBody)
+						visitCell(fn, alloc, x, acq, activePhi, visitBody)
 						continue
 					}
 				}
@@ -445,19 +447,7 @@ func InspectHTTPResp(fn *ssa.Function, resp ssa.Value, acq *Acquisition) (bodyVa
 					acq.AddUnknown(x, activePhi)
 				}
 			case *ssa.Phi:
-				scope, existed := phiScopes[x]
-				if !existed {
-					scope = &phiScope{phi: x, nilEdges: NilCheckEdges(x, true)}
-					phiScopes[x] = scope
-				}
-				scope.add(v, activePhi)
-				if existed {
-					continue
-				}
-				before := activePhi
-				activePhi = scope
-				visitResp(x)
-				activePhi = before
+				visitPhi(x, v, visitResp)
 			case *ssa.FieldAddr:
 				if x.X != v {
 					acq.AddUnknown(x, activePhi)
@@ -493,7 +483,7 @@ func InspectHTTPResp(fn *ssa.Function, resp ssa.Value, acq *Acquisition) (bodyVa
 			case *ssa.Store:
 				if x.Val == v && x.Parent() == fn {
 					if alloc, ok := x.Addr.(*ssa.Alloc); ok && SoleAllocStore(fn, alloc) == x {
-						visitRespCell(fn, alloc, x, acq, activePhi, visitResp)
+						visitCell(fn, alloc, x, acq, activePhi, visitResp)
 						continue
 					}
 				}
@@ -508,7 +498,7 @@ func InspectHTTPResp(fn *ssa.Function, resp ssa.Value, acq *Acquisition) (bodyVa
 	return bodyVals, respUnused
 }
 
-func visitRespCell(fn *ssa.Function, alloc *ssa.Alloc, store *ssa.Store, acq *Acquisition, scope *phiScope, visitResp func(ssa.Value)) {
+func visitCell(fn *ssa.Function, alloc *ssa.Alloc, store *ssa.Store, acq *Acquisition, scope *phiScope, visit func(ssa.Value)) {
 	refs := alloc.Referrers()
 	if refs == nil {
 		return
@@ -522,50 +512,12 @@ func visitRespCell(fn *ssa.Function, alloc *ssa.Alloc, store *ssa.Store, acq *Ac
 			}
 		case *ssa.UnOp:
 			if x.Op == token.MUL && x.X == alloc && x.Parent() == fn {
-				visitResp(x)
+				visit(x)
 				continue
 			}
 			acq.AddUnknown(x, scope)
 		case *ssa.MakeClosure:
-			if d, ok := SoleCallOf(x).(*ssa.Defer); ok && deferClosureClosesRespBody(x, alloc) {
-				acq.AddRelease(d, scope)
-				continue
-			}
-			if acq.Call != nil && engine.MayPrecede(x, acq.Call, nil) {
-				acq.AddUnknown(store, scope)
-			} else {
-				acq.AddUnknown(x, scope)
-			}
-		default:
-			if acq.Call != nil && engine.MayPrecede(r, acq.Call, nil) {
-				acq.AddUnknown(store, scope)
-			} else {
-				acq.AddUnknown(r, scope)
-			}
-		}
-	}
-}
-
-func visitBodyCell(fn *ssa.Function, alloc *ssa.Alloc, store *ssa.Store, acq *Acquisition, scope *phiScope, visitBody func(ssa.Value)) {
-	refs := alloc.Referrers()
-	if refs == nil {
-		return
-	}
-	for _, r := range *refs {
-		switch x := r.(type) {
-		case *ssa.DebugRef:
-		case *ssa.Store:
-			if x.Addr != alloc {
-				acq.AddUnknown(x, scope)
-			}
-		case *ssa.UnOp:
-			if x.Op == token.MUL && x.X == alloc && x.Parent() == fn {
-				visitBody(x)
-				continue
-			}
-			acq.AddUnknown(x, scope)
-		case *ssa.MakeClosure:
-			if d, ok := SoleCallOf(x).(*ssa.Defer); ok && deferClosureClosesBody(x, alloc) {
+			if d, ok := SoleCallOf(x).(*ssa.Defer); ok && deferClosureCloses(x, alloc) {
 				acq.AddRelease(d, scope)
 				continue
 			}
@@ -607,79 +559,35 @@ func SoleCallOf(closure *ssa.MakeClosure) ssa.CallInstruction {
 	return call
 }
 
-// deferClosureClosesRespBody reports whether closure mc (used as a defer)
-// invokes Close() on resp.Body for the captured resp alloc.
-func deferClosureClosesRespBody(mc *ssa.MakeClosure, alloc *ssa.Alloc) bool {
+// deferClosureCloses reports whether closure mc (used as a defer) invokes Close()
+// on the captured resp.Body alloc, or on resp.Body for the captured resp alloc.
+func deferClosureCloses(mc *ssa.MakeClosure, alloc *ssa.Alloc) bool {
 	clFn, ok := mc.Fn.(*ssa.Function)
 	if !ok {
 		return false
 	}
-	fvIdx := -1
-	for i, b := range mc.Bindings {
-		if b == alloc {
-			fvIdx = i
-			break
-		}
-	}
+	fvIdx := slices.Index(mc.Bindings, ssa.Value(alloc))
 	if fvIdx < 0 || fvIdx >= len(clFn.FreeVars) {
 		return false
 	}
 	fv := clFn.FreeVars[fvIdx]
-	for _, b := range clFn.Blocks {
-		for _, instr := range b.Instrs {
-			call, ok := instr.(*ssa.Call)
-			if !ok || !call.Call.IsInvoke() || call.Call.Method.Name() != "Close" {
-				continue
-			}
-			// Check if receiver is loaded from resp.Body where resp is *fv.
-			bodyLoad, ok := call.Call.Value.(*ssa.UnOp)
-			if !ok || bodyLoad.Op != token.MUL {
-				continue
-			}
-			fa, ok := bodyLoad.X.(*ssa.FieldAddr)
-			if !ok || !isHTTPResponseBodyField(fa) {
-				continue
-			}
-			respLoad, ok := fa.X.(*ssa.UnOp)
-			if ok && respLoad.Op == token.MUL && respLoad.X == fv {
-				return true
+	return engine.AnyInstr(clFn, func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		if !ok || !call.Call.IsInvoke() || call.Call.Method.Name() != "Close" {
+			return false
+		}
+		load, ok := call.Call.Value.(*ssa.UnOp)
+		if !ok || load.Op != token.MUL {
+			return false
+		}
+		if fa, ok := load.X.(*ssa.FieldAddr); ok && isHTTPResponseBodyField(fa) {
+			load, ok = fa.X.(*ssa.UnOp)
+			if !ok || load.Op != token.MUL {
+				return false
 			}
 		}
-	}
-	return false
-}
-
-// deferClosureClosesBody reports whether closure mc invokes Close() on the
-// captured resp.Body alloc.
-func deferClosureClosesBody(mc *ssa.MakeClosure, alloc *ssa.Alloc) bool {
-	clFn, ok := mc.Fn.(*ssa.Function)
-	if !ok {
-		return false
-	}
-	fvIdx := -1
-	for i, b := range mc.Bindings {
-		if b == alloc {
-			fvIdx = i
-			break
-		}
-	}
-	if fvIdx < 0 || fvIdx >= len(clFn.FreeVars) {
-		return false
-	}
-	fv := clFn.FreeVars[fvIdx]
-	for _, b := range clFn.Blocks {
-		for _, instr := range b.Instrs {
-			call, ok := instr.(*ssa.Call)
-			if !ok || !call.Call.IsInvoke() || call.Call.Method.Name() != "Close" {
-				continue
-			}
-			bodyLoad, ok := call.Call.Value.(*ssa.UnOp)
-			if ok && bodyLoad.Op == token.MUL && bodyLoad.X == fv {
-				return true
-			}
-		}
-	}
-	return false
+		return load.X == fv
+	})
 }
 
 func isHTTPResponseBodyField(fa *ssa.FieldAddr) bool {
