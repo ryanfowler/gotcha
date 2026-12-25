@@ -308,7 +308,7 @@ func IsWordByte(c byte) bool { return IsUpper(c) || IsLower(c) || isDigit(c) || 
 var testWords = Words("test tests mock mocks fake fakes")
 
 // IsTestPackage reports whether path is that of a package with helpers for tests, such as internal/testutil,
-// http_mock, or test_helper. They usually write to a new folder.
+// http_mock, or test_helper, or that of a server for tests, such as api-test-server. They usually write to a new folder.
 func IsTestPackage(path string) bool {
 	for element := range strings.SplitSeq(path, "/") {
 		first, _, more := strings.Cut(element, "_")
@@ -317,6 +317,10 @@ func IsTestPackage(path string) bool {
 		}
 		word := element[strings.LastIndexByte(element, '_')+1:]
 		if StartsWithFold(word, "test", "mock", "fake") && !strings.ContainsAny(word, "0123456789.-") {
+			return true
+		}
+		words := strings.Split(element, "-") // api-test-server
+		if n := len(words); n > 1 && words[n-1] == "server" && slices.Contains(testWords, words[n-2]) {
 			return true
 		}
 	}

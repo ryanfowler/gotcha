@@ -12,16 +12,36 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// encodesBytes matches the functions that give their last argument in a different form.
-var encodesBytes = inspect.NewFuncSet(map[string]string{
-	"encoding/hex (*encoding/base64.Encoding)": "EncodeToString",
-	"strings": "ToLower ToUpper",
-	"fmt":     "Sprintf",
-})
+var (
+	// encodesBytes matches the functions that give their last argument in a different form.
+	encodesBytes = inspect.NewFuncSet(map[string]string{
+		"encoding/hex (*encoding/base64.Encoding)": "EncodeToString",
+		"strings": "ToLower ToUpper",
+		"fmt":     "Sprintf",
+	})
+	// readsHeader matches the methods that read a header of a request.
+	readsHeader = inspect.NewFuncSet(map[string]string{
+		"(net/http.Header)":                   "Get",
+		"(*github.com/gin-gonic/gin.Context)": "GetHeader",
+		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx)": "Get",
+	})
+	// checksClient has the parts of the names of functions that check a client or its message, in small letters.
+	checksClient = inspect.Words("verif valid signature checksig checkhmac webhook jwt auth")
+	// checksOwnData has the parts of the names of functions that check data that the program itself keeps.
+	checksOwnData = inspect.Words("audit")
+	// changesText matches the functions that give their first text argument in a different form.
+	changesText = inspect.NewFuncSet(map[string]string{
+		"strings":      "TrimPrefix TrimSpace ToLower ToUpper",
+		"encoding/hex": "DecodeString",
+	})
+)
 
 // CheckMACComparisons reports the comparisons of a message authentication code (MAC) that do not use a constant time:
 //
 //	hex.EncodeToString(mac.Sum(nil)) == r.Header.Get("X-Signature")
+//
+// Only a client that sends many messages can measure the time. The rule is thus silent if neither the name of the function
+// nor the other value shows a client, as in a tool that searches a key offline.
 func CheckMACComparisons(c *inspect.Checker) {
 	reported := make(map[string]bool) // one condition can compare a signature with many others
 	for _, fn := range c.Prog.Funcs {
@@ -29,7 +49,10 @@ func CheckMACComparisons(c *inspect.Checker) {
 			continue
 		}
 		check := func(pos token.Pos, how string, a, b ssa.Value) {
-			if mac := comparedMAC(a, b); mac != nil && !reported[c.At(pos)] {
+			if !checksClientIn(fn) && !isOfClient(a) && !isOfClient(b) {
+				return
+			}
+			if mac := comparedMAC(a, b); mac != nil && !reported[c.At(pos)] && !isForTests(c, fn, pos) {
 				reported[c.At(pos)] = true
 				reportMACComparison(c, fn, pos, how, mac)
 			}
@@ -66,6 +89,67 @@ func comparedMAC(a, b ssa.Value) *ssa.Call {
 	return nil // the code calculated both values
 }
 
+// checksClientIn reports whether the name of the function that contains fn shows that it checks a client.
+func checksClientIn(fn *ssa.Function) bool {
+	name := strings.ToLower(engine.Frame(fn).Name())
+	return containsAny(name, checksClient) && !containsAny(name, checksOwnData)
+}
+
+// isOfClient reports whether v is a header of a request, or has a name that shows that a client sent it: the field
+// Signature of a message, or the parameter header.
+func isOfClient(v ssa.Value) bool {
+	if isHeader(v) {
+		return true
+	}
+	switch x := engine.Origin(v).(type) {
+	case *ssa.Parameter:
+		return strings.Contains(strings.ToLower(x.Name()), "header")
+	case *ssa.UnOp:
+		if addr, ok := x.X.(*ssa.FieldAddr); ok {
+			field, ok := engine.FieldVar(addr)
+			return ok && strings.Contains(strings.ToLower(field.Name()), "signature")
+		}
+	}
+	return false
+}
+
+// isHeader reports whether v is the text of a header of a request, possibly in a different form.
+func isHeader(v ssa.Value) bool {
+	for range inspect.MaxTextSteps {
+		switch x := engine.Origin(v).(type) {
+		case *ssa.Slice:
+			v = x.X
+		case *ssa.Convert:
+			v = x.X
+		case *ssa.Extract:
+			v = x.Tuple
+		case *ssa.Call:
+			callee := inspect.CalleeOf(&x.Call)
+			if changesText.HasFunc(callee) {
+				v = x.Call.Args[0]
+				continue
+			}
+			return readsHeader.HasFunc(callee) && !isOfResponse(x)
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// isOfResponse reports whether call reads the header of a response that the program got from a server.
+func isOfResponse(call *ssa.Call) bool {
+	if len(call.Call.Args) == 0 {
+		return false // the method of an interface
+	}
+	load, ok := engine.Origin(call.Call.Args[0]).(*ssa.UnOp)
+	if !ok {
+		return false
+	}
+	addr, ok := load.X.(*ssa.FieldAddr)
+	return ok && inspect.TypeIs(addr.X.Type(), "net/http.Response")
+}
+
 func reportMACComparison(c *inspect.Checker, fn *ssa.Function, pos token.Pos, how string, mac *ssa.Call) {
 	c.Emit(fn, report.RuleTimingCompare, pos, engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the time of this comparison tells an attacker a part of the correct signature",
@@ -84,13 +168,14 @@ func isFixed(v ssa.Value) bool {
 	case *ssa.Convert:
 		return inspect.IsConst(x.X)
 	case *ssa.Slice:
-		return isFixedSlice(x)
+		_, isGlobal := x.X.(*ssa.Global)
+		return isGlobal || isFixedSlice(x)
 	case *ssa.Call:
 		if inspect.CalleeName(x) != "(hash.Hash).Sum" {
 			return false
 		}
-		_, known := engine.Origin(x.Call.Value).(*ssa.Call)
-		return !known // the caller can give an HMAC
+		hash, known := engine.Origin(x.Call.Value).(*ssa.Call)
+		return !known || inspect.CalleeName(hash) != "crypto/hmac.New"
 	}
 	return false
 }

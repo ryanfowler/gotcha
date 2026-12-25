@@ -49,10 +49,65 @@ func BadHelper(r *http.Request, key, body []byte) error {
 	return nil
 }
 
-func BadBytes(key, body, signature []byte) bool {
+func VerifyBytes(key, body, signature []byte) bool {
 	mac := hmac.New(sha256.New, key)
 	mac.Write(body)
 	return bytes.Equal(signature, mac.Sum(nil)) // want "bytes.Equal stops at the first different byte"
+}
+
+type message struct {
+	Data      []byte
+	Signature string
+}
+
+func receive(key []byte, m *message) bool {
+	mac := hmac.New(sha256.New, key)
+	mac.Write(m.Data)
+	return hex.EncodeToString(mac.Sum(nil)) == m.Signature // want "the operator == stops at the first different byte"
+}
+
+func readEvent(key, body []byte, header string) bool {
+	expected, err := sign(key, body)
+	return err == nil && header == expected // want "the operator == stops at the first different byte"
+}
+
+// An attacker cannot measure the time of these functions.
+func searchKey(keys [][]byte, body, signature []byte) []byte {
+	for _, key := range keys {
+		mac := hmac.New(sha256.New, key)
+		mac.Write(body)
+		if bytes.Equal(mac.Sum(nil), signature) {
+			return key
+		}
+	}
+	return nil
+}
+
+func VerifyAuditChain(key, body []byte, sum string) bool {
+	expected, _ := sign(key, body)
+	return expected == sum
+}
+
+var noSum [32]byte
+
+func VerifyOwnValues(key, body []byte) bool {
+	mac := hmac.New(sha256.New, key)
+	mac.Write(body)
+	h := sha256.New()
+	h.Write(body)
+	return bytes.Equal(mac.Sum(nil), h.Sum(nil)) || bytes.Equal(mac.Sum(nil), noSum[:])
+}
+
+func fetch(response *http.Response, key, body []byte) bool {
+	expected, _ := sign(key, body)
+	return response.Header.Get("X-Signature") == expected
+}
+
+func BadWrapped(r *http.Request, key, body []byte) bool {
+	mac := hmac.New(sha256.New, key)
+	mac.Write(body)
+	got := strings.TrimPrefix(r.Header.Get("X-Signature"), "sha256=")
+	return got == hex.EncodeToString(mac.Sum(nil)) // want "the operator == stops at the first different byte"
 }
 
 func Good(r *http.Request, key, body, signature []byte) bool {
@@ -71,7 +126,7 @@ func GoodFixed(key, body []byte, other hash.Hash) bool {
 	return bytes.Equal(mac.Sum(nil), []byte("expected")) || bytes.Equal(mac.Sum(nil), []byte{}) || bytes.Equal(mac.Sum(nil), []byte{0, 1}) || bytes.Equal(mac.Sum(nil), other.Sum(nil))
 }
 
-func BadDecodedArray(key, body, encoded []byte) bool {
+func ValidateArray(key, body, encoded []byte) bool {
 	var got [32]byte
 	if _, err := hex.Decode(got[:], encoded); err != nil {
 		return false
@@ -124,7 +179,7 @@ func GoodSalt(h host, name []byte) bool {
 	return bytes.Equal(mac.Sum(nil), h.hash)
 }
 
-func BadOnce(got string, key, body []byte) bool {
+func checkSignature(got string, key, body []byte) bool {
 	x, _ := sign(key, body)
 	y, _ := sign(key, body[1:])
 	return got == x || got == y // want "the operator == stops at the first different byte"
