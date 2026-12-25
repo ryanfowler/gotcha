@@ -158,11 +158,7 @@ func keepsAlive(fn *ssa.Function) bool {
 			default:
 				continue
 			}
-			if call.Common().StaticCallee() == nil {
-				continue
-			}
-			obj, ok := call.Common().StaticCallee().Object().(*types.Func)
-			if ok && obj.Pkg() != nil && obj.Pkg().Path() == "runtime" && obj.Name() == "KeepAlive" {
+			if engine.SSAFuncIs(call.Common().StaticCallee(), "runtime.KeepAlive") {
 				return true
 			}
 		}

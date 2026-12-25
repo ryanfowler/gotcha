@@ -258,13 +258,7 @@ func isNonWritingCgoCall(fn *ssa.Function) bool {
 	if _, ok := provenance.CFuncName(fn); ok {
 		return true
 	}
-	if fn.Name() == "_cgoCheckPointer" || fn.Name() == "_cgoCheckResult" {
-		return true
-	}
-	if obj, ok := fn.Object().(*types.Func); ok && obj.Pkg() != nil && obj.Pkg().Path() == "runtime" && obj.Name() == "KeepAlive" {
-		return true
-	}
-	return false
+	return fn.Name() == "_cgoCheckPointer" || fn.Name() == "_cgoCheckResult" || engine.SSAFuncIs(fn, "runtime.KeepAlive")
 }
 
 // closureOf returns the instruction that makes the function literal fn, or
@@ -312,12 +306,8 @@ func isPin(fn *ssa.Function) bool {
 	if fn == nil {
 		return false
 	}
-	obj, ok := fn.Object().(*types.Func)
-	if !ok || obj.Name() != "Pin" || obj.Pkg() == nil || obj.Pkg().Path() != "runtime" {
-		return false
-	}
-	recv := obj.Signature().Recv()
-	return recv != nil && strings.HasSuffix(recv.Type().String(), "runtime.Pinner")
+	obj, _ := fn.Object().(*types.Func)
+	return engine.FuncIs(obj, "(*runtime.Pinner).Pin")
 }
 
 // goPointer finds the first Go pointer inside a value of type t: a
