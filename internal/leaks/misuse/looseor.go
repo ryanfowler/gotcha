@@ -28,8 +28,8 @@ func CheckLooseOrs(c *inspect.Checker) {
 		if !addsOr.Has(name) {
 			return
 		}
-		first, ok := engine.Origin(or.Call.Args[0]).(*ssa.Call)
-		if !ok || !addsAnd.HasFunc(inspect.CalleeOf(&first.Call)) || !areAlternatives(conditionText(first), conditionText(or)) {
+		first := firstAlternative(or.Call.Args[0], conditionText(or), make(map[ssa.Value]bool))
+		if first == nil {
 			return // for a second Or, the rule reports the first one
 		}
 		limit := limitBefore(first.Call.Args[0], make(map[ssa.Value]bool))
@@ -47,6 +47,31 @@ func CheckLooseOrs(c *inspect.Checker) {
 				{Pos: or.Pos(), Label: "a row with only this alternative is also in the result", Kind: report.StepConflict},
 			})
 	})
+}
+
+// firstAlternative returns the call that gave the query db the first alternative as its last condition, or nil. other is the
+// text of the second alternative. A loop can add the two alternatives in different runs:
+//
+//	if i == 0 { q = q.Where("name LIKE ?", word) } else { q = q.Or("name LIKE ?", word) }
+func firstAlternative(db ssa.Value, other string, seen map[ssa.Value]bool) *ssa.Call {
+	db = engine.Origin(db)
+	if seen[db] {
+		return nil
+	}
+	seen[db] = true
+	switch x := db.(type) {
+	case *ssa.Phi:
+		for _, edge := range x.Edges {
+			if first := firstAlternative(edge, other, seen); first != nil {
+				return first
+			}
+		}
+	case *ssa.Call:
+		if addsAnd.HasFunc(inspect.CalleeOf(&x.Call)) && areAlternatives(conditionText(x), other) {
+			return x
+		}
+	}
+	return nil
 }
 
 // conditionText returns the constant SQL text of the condition that call adds, or "".

@@ -49,6 +49,32 @@ func BadLater(db *gorm.DB, owner int, text string) (users []User) {
 	return users
 }
 
+func BadLoop(db *gorm.DB, owner int, words []string) (users []User) {
+	q := db.Where("owner = ?", owner)
+	for i, word := range words {
+		if i == 0 {
+			q = q.Where("name LIKE ?", word)
+		} else {
+			q = q.Or("name LIKE ?", word) // want "the condition at p.go:27 does not limit this alternative"
+		}
+	}
+	q.Find(&users)
+	return users
+}
+
+func GoodGroup(db *gorm.DB, owner int, words []string) (users []User) {
+	group := db.Model(&User{})
+	for i, word := range words {
+		if i == 0 {
+			group = group.Where("name LIKE ?", word)
+		} else {
+			group = group.Or("name LIKE ?", word)
+		}
+	}
+	db.Where("owner = ?", owner).Where(group).Find(&users)
+	return users
+}
+
 func Good(db *gorm.DB, owner int, text string) (users []User) {
 	db.Where("name LIKE ?", text).Or("mail LIKE ?", text).Order("id").Find(&users)
 	db.Where("owner = ?", owner).Where("name LIKE ? OR mail LIKE ?", text, text).Find(&users)
