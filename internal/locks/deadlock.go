@@ -450,29 +450,17 @@ func (ds *deadlockState) buildUncondAcquires() map[*ssa.Function][]uncondAcq {
 		return nil
 	}
 
-	// callersOf returns the static calls that a function always makes.
-	known := make(map[*ssa.Function][]*lockset.CallSite)
-	callersOf := func(callee *ssa.Function) []*lockset.CallSite {
-		sites, ok := known[callee]
-		if !ok {
-			for _, cs := range ds.r.sched.callers[callee] {
-				fi := ds.r.sched.infos[cs.Caller]
-				if fi.Opaque || fi.Entry.Once || ds.onceFuncs[fi.Fn] || cs.Instr.Common().StaticCallee() == nil {
-					continue
-				}
-				if cc, ok := cs.Instr.(*ssa.Call); ok {
-					if _, isOnce := syncOnceCallback(cc); isOnce {
-						continue
-					}
-				}
-				if unconditionalInstr(fi.Fn, cs.Instr) {
-					sites = append(sites, cs)
-				}
-			}
-			known[callee] = sites
+	callersOf := ds.certainCallers(func(caller *lockset.FuncInfo, call ssa.CallInstruction) bool {
+		if caller.Entry.Once || ds.onceFuncs[caller.Fn] {
+			return false
 		}
-		return sites
-	}
+		cc, ok := call.(*ssa.Call)
+		if !ok {
+			return true
+		}
+		_, isOnce := syncOnceCallback(cc)
+		return !isOnce
+	})
 
 	// Rounds 1..maxSelfDeadlockDepth: propagate new keys along reverse edges.
 	// Round r produces chains with r internal hops (so caller -> fn has r+1 hops).
@@ -526,6 +514,30 @@ func (ds *deadlockState) buildUncondAcquires() map[*ssa.Function][]uncondAcq {
 		frontierUAs = nextUAs
 	}
 	return order
+}
+
+// certainCallers returns a function that lists the static calls of a callee that
+// their function always makes, and that accept accepts. It examines the calls of
+// a callee only when the caller asks for them, and only once.
+func (ds *deadlockState) certainCallers(accept func(caller *lockset.FuncInfo, call ssa.CallInstruction) bool) func(callee *ssa.Function) []*lockset.CallSite {
+	known := make(map[*ssa.Function][]*lockset.CallSite)
+	return func(callee *ssa.Function) []*lockset.CallSite {
+		sites, ok := known[callee]
+		if ok {
+			return sites
+		}
+		if fi := ds.r.sched.infos[callee]; fi != nil && !fi.Opaque {
+			for _, cs := range ds.r.sched.callers[callee] {
+				caller := ds.r.sched.infos[cs.Caller]
+				if !caller.Opaque && cs.Instr.Common().StaticCallee() != nil &&
+					accept(caller, cs.Instr) && unconditionalInstr(caller.Fn, cs.Instr) {
+					sites = append(sites, cs)
+				}
+			}
+		}
+		known[callee] = sites
+		return sites
+	}
 }
 
 func reconstructHops(uncond map[*ssa.Function][]uncondAcq, start uncondAcq) []callHop {
@@ -2162,45 +2174,18 @@ func (ds *deadlockState) buildUncondOnceDos(sites []onceDoSite) map[*ssa.Functio
 		return nil
 	}
 
-	type revEdge struct {
-		caller *lockset.FuncInfo
-		cs     *lockset.CallSite
-	}
-	callersOf := make(map[*ssa.Function][]revEdge)
-	for _, fi := range ds.r.locks.Funcs {
-		if fi.Opaque {
-			continue
-		}
-		for _, cs := range fi.Calls {
-			if cs.Async || len(cs.Callees) != 1 || cs.Instr.Common().StaticCallee() == nil {
-				continue
-			}
-			if _, _, isOnce := isOnceDoCall(cs.Instr); isOnce {
-				continue
-			}
-			calleeFI := ds.r.sched.infos[cs.Callees[0]]
-			if calleeFI == nil || calleeFI.Opaque {
-				continue
-			}
-			if !unconditionalInstr(fi.Fn, cs.Instr) {
-				continue
-			}
-			callersOf[calleeFI.Fn] = append(callersOf[calleeFI.Fn], revEdge{caller: fi, cs: cs})
-		}
-	}
+	callersOf := ds.certainCallers(func(_ *lockset.FuncInfo, call ssa.CallInstruction) bool {
+		_, _, isOnce := isOnceDoCall(call)
+		return !isOnce
+	})
 
 	for range maxSelfDeadlockDepth - 1 {
 		nextUOs := make(map[*ssa.Function][]uncondOnce)
 		var nextFns []*ssa.Function
 		for _, calleeFn := range frontierFns {
 			newUOs := frontierUOs[calleeFn]
-			edges := callersOf[calleeFn]
-			if len(edges) == 0 {
-				continue
-			}
-			for _, edge := range edges {
-				fi := edge.caller
-				cs := edge.cs
+			for _, cs := range callersOf(calleeFn) {
+				fi := ds.r.sched.infos[cs.Caller]
 				for _, uo := range newUOs {
 					if ds.hasReassignedArg(cs.Instr.Common(), calleeFn, uo.key) {
 						continue
