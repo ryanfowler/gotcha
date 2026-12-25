@@ -1,6 +1,6 @@
 // The gotcha inspection UI. It reads the rules from /api/rules, the report from
-// /api/report, and source lines from /api/source. All text from the report goes into the
-// page as text nodes, never as HTML.
+// /api/report, source lines from /api/source, and the changes of a suggested fix from
+// /api/fix. All text from the report goes into the page as text nodes, never as HTML.
 "use strict";
 
 // The cell statuses, worst first. A cell with several accesses shows
@@ -15,10 +15,15 @@ const STATUSES = [
 ];
 
 const state = {
-  rules: {}, // the identifiers of the rules, by module; the tabs have the names of the modules
+  rules: new Map(), // the rules by identifier, in the order of the catalog; see indexRules
   report: { findings: [], lockMatrices: [], root: "" },
   struct: null, // the selected lock matrix, or OTHER_LOCK_FINDINGS
 };
+
+// The tab for the findings of rules that this version of gotcha does not know. A
+// report from a file can come from another version. The other tabs have the names of
+// the modules.
+const OTHER = "other";
 
 const OTHER_LOCK_FINDINGS = Symbol("other-lock-findings");
 
@@ -50,39 +55,55 @@ function relPath(file) {
   return file;
 }
 
-// findingsOf returns the findings of the rules of a module.
-const findingsOf = (module) => state.report.findings.filter((f) => state.rules[module].includes(f.rule));
+// indexRules makes the map of the rules from the answer of /api/rules, which has a
+// list of rules for each module.
+function indexRules(modules) {
+  const rules = new Map();
+  for (const [module, list] of Object.entries(modules)) {
+    for (const rule of list) rules.set(rule.id, { ...rule, module });
+  }
+  return rules;
+}
+
+// tabOf returns the tab of a finding. Every finding has one.
+const tabOf = (finding) => state.rules.get(finding.rule)?.module ?? OTHER;
+
+const findingsOf = (tab) => state.report.findings.filter((f) => tabOf(f) === tab);
 
 const position = (p) => `${relPath(p.file)}:${p.line}`;
+const samePosition = (a, b) => a.file === b.file && a.line === b.line && a.column === b.column;
+const count = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 const shortPackage = (path) => path.split("/").slice(-2).join("/");
 
 // ---- Source snippets.
 
-const snippets = new Map();
+const sourceRequests = new Map();
 
-// loadSnippet returns the lines around a position. It asks the server
-// once for each position.
-function loadSnippet(file, line) {
-  const key = `${file}:${line}`;
-  if (!snippets.has(key)) {
-    const query = new URLSearchParams({ file, line: String(line), context: "6" });
-    const request = fetch(`/api/source?${query}`).then((res) => {
-      if (!res.ok) throw new Error(`the source is not available (${res.status})`);
+// loadSource gets a URL that reads source files. It asks the server once for each
+// URL. The message of an error is a text for the user.
+function loadSource(url) {
+  if (!sourceRequests.has(url)) {
+    const request = fetch(url).then((res) => {
+      if (res.status === 403) {
+        throw new Error("gotcha does not show this source: it is not a Go file inside the analyzed module.");
+      }
+      if (!res.ok) throw new Error(`The source is not available (${res.status}).`);
       return res.json();
     });
-    snippets.set(key, request);
+    sourceRequests.set(url, request);
     // Do not keep a failure: the next request can succeed.
-    request.catch(() => snippets.delete(key));
+    request.catch(() => sourceRequests.delete(url));
   }
-  return snippets.get(key);
+  return sourceRequests.get(url);
 }
+
+const noteRow = (text) => el("span", { class: "row message-row" }, text);
 
 // snippetView returns an element that shows the source at a position as
 // soon as it arrives.
 function snippetView(file, line) {
-  const note = (text) => el("span", { class: "row" }, el("span", { class: "no" }), el("span", { class: "text" }, text));
-  const pre = el("pre", { class: "snippet" }, note("Loading…"));
-  loadSnippet(file, line).then(
+  const pre = el("pre", { class: "snippet" }, noteRow("Loading…"));
+  loadSource(`/api/source?${new URLSearchParams({ file, line: String(line), context: "6" })}`).then(
     (snippet) => {
       pre.replaceChildren(
         ...snippet.lines.map((text, i) => {
@@ -96,41 +117,74 @@ function snippetView(file, line) {
         }),
       );
     },
-    (err) => pre.replaceChildren(note(err.message)),
+    (err) => pre.replaceChildren(noteRow(err.message)),
   );
   return pre;
 }
 
-// chainView returns the evidence chain of a finding as numbered step
-// cards. A card shows its source lines when the user opens it. The last
-// card is the place of the finding itself.
+// stepCard returns a card for an evidence step. It reads the source lines when it is
+// open for the first time.
+function stepCard(step, open) {
+  const details = el(
+    "details",
+    null,
+    el(
+      "summary",
+      null,
+      el("span", { class: "label" }, step.label),
+      el("span", { class: "pos" }, `${position(step)}:${step.column}`),
+    ),
+  );
+  const showSource = () => {
+    if (details.open && !details.querySelector("pre")) details.append(snippetView(step.file, step.line));
+  };
+  details.addEventListener("toggle", showSource);
+  details.open = open;
+  showSource();
+  return details;
+}
+
+// callsCard returns one closed card for the calls that lead to the next step.
+function callsCard(calls) {
+  return el(
+    "details",
+    null,
+    el(
+      "summary",
+      null,
+      el("span", { class: "label" }, `through ${count(calls.length, "call")}`),
+      el("span", { class: "pos" }, calls.map((c) => c.label).join(" → ")),
+    ),
+    el("ol", { class: "calls" }, ...calls.map((c) => el("li", null, stepCard(c, false)))),
+  );
+}
+
+// chainView returns the evidence chain of a finding as step cards. The steps that are
+// part of the defect are marked and open; the others give context. Consecutive calls
+// become one card without a number. The place of the finding is always a step.
 function chainView(finding) {
-  const steps = (finding.evidence || []).map((e) => ({ ...e }));
-  const atFinding = (s) => s.file === finding.file && s.line === finding.line;
-  if (!steps.some(atFinding)) {
+  const steps = [...finding.evidence];
+  if (!steps.some((s) => s.kind !== "call" && samePosition(s, finding))) {
     steps.push({ file: finding.file, line: finding.line, column: finding.column, label: "reported here" });
   }
   const list = el("ol", { class: "chain" });
-  steps.forEach((step, i) => {
-    const details = el(
-      "details",
-      null,
-      el(
-        "summary",
-        null,
-        el("span", { class: "label" }, step.label),
-        el("span", { class: "pos" }, `${position(step)}:${step.column}`),
-      ),
-    );
-    // Read the source only when the card opens.
-    details.addEventListener("toggle", () => {
-      if (details.open && !details.querySelector("pre")) details.append(snippetView(step.file, step.line));
-    });
-    const last = i === steps.length - 1;
-    if (last) details.open = true;
-    list.append(el("li", { class: last ? "final" : "" }, el("span", { class: "num" }, String(i + 1)), details));
-    if (last) details.append(snippetView(step.file, step.line));
-  });
+  let calls = [];
+  let number = 0;
+  const flushCalls = () => {
+    if (calls.length > 0) list.append(el("li", { class: "through" }, el("span", { class: "num" }, "↳"), callsCard(calls)));
+    calls = [];
+  };
+  for (const step of steps) {
+    if (step.kind === "call") {
+      calls.push(step);
+      continue;
+    }
+    flushCalls();
+    number++;
+    const conflict = step.kind === "conflict" || samePosition(step, finding);
+    list.append(el("li", { class: conflict ? "conflict" : "" }, el("span", { class: "num" }, String(number)), stepCard(step, conflict)));
+  }
+  flushCalls();
   return list;
 }
 
@@ -143,6 +197,57 @@ function findingHeader(finding) {
     el("code", null, finding.rule),
     el("p", { class: "message" }, finding.message),
     impactView(finding),
+    guidanceView(finding),
+  );
+}
+
+// guidanceView tells why the code of a finding is wrong and how to correct it. An
+// unknown rule has no texts, but its findings can have suggested fixes.
+function guidanceView(finding) {
+  const rule = state.rules.get(finding.rule);
+  if (!rule && finding.fixes.length === 0) return null;
+  return el(
+    "section",
+    { class: "guidance" },
+    rule && el("h3", null, rule.summary),
+    rule && rule.cause && el("p", null, rule.cause),
+    rule && el("p", null, el("strong", null, "How to fix: "), rule.fix),
+    ...finding.fixes.map((fix, i) => fixView(finding, fix, i)),
+  );
+}
+
+// fixView shows the changes of a suggested fix as a diff.
+function fixView(finding, fix, index) {
+  const pre = el("pre", { class: "snippet diff" }, noteRow("Loading…"));
+  const row = (sign, kind) => (text, no) =>
+    el(
+      "span",
+      { class: `row ${kind}` },
+      el("span", { class: "no" }, String(no)),
+      el("span", { class: "sign" }, sign),
+      el("span", { class: "text" }, text),
+    );
+  const removed = row("-", "removed");
+  const added = row("+", "added");
+  loadSource(`/api/fix?${new URLSearchParams({ finding: String(finding.index), fix: String(index) })}`).then(
+    (hunks) =>
+      pre.replaceChildren(
+        ...(hunks.length === 0 ? [noteRow("The fix does not change the source.")] : []),
+        ...hunks.flatMap((h) => [
+          el("span", { class: "row hunk" }, h.file),
+          ...h.before.map((text, i) => removed(text, h.oldLine + i)),
+          ...h.after.map((text, i) => added(text, h.newLine + i)),
+        ]),
+      ),
+    (err) => pre.replaceChildren(noteRow(err.message)),
+  );
+  return el(
+    "div",
+    { class: "fix" },
+    el("p", null, el("strong", null, "Suggested fix: "), fix.message),
+    pre,
+    // The command applies only the first fix of a finding.
+    index === 0 && el("p", { class: "note" }, "Run ", el("code", null, "gotcha -fix"), " to apply the suggested fixes."),
   );
 }
 
@@ -246,7 +351,7 @@ function renderMatrix() {
     }
     panel.replaceChildren(
       el("h2", null, "Other lock findings"),
-      el("p", { class: "where" }, `${findings.length} ${findings.length === 1 ? "finding" : "findings"} without a lock matrix`),
+      el("p", { class: "where" }, `${count(findings.length, "finding")} without a lock matrix`),
       el(
         "section",
         { class: "unplaced" },
@@ -327,8 +432,7 @@ function renderMatrix() {
 
   // A finding at a call of a helper has no field access, and so no
   // cell. Show these findings above the grid.
-  const atCell = (f) =>
-    m.fields.some((field) => field.cells.some((c) => c.file === f.file && c.line === f.line && c.column === f.column));
+  const atCell = (f) => m.fields.some((field) => field.cells.some((c) => samePosition(c, f)));
   const unplaced = structFindings(m).filter((f) => !atCell(f));
   if (unplaced.length > 0) {
     head.push(
@@ -343,11 +447,11 @@ function renderMatrix() {
   panel.replaceChildren(...head, legend, table);
 }
 
-// lockFinding returns the finding of the locks module at an access, if any.
+// lockFinding returns the finding of the locks module at an access, if any. A finding
+// of an unknown rule can also be about the lock.
 function lockFinding(cell) {
-  return findingsOf("locks").find(
-    (f) => f.file === cell.file && f.line === cell.line && f.column === cell.column,
-  );
+  const at = (f) => samePosition(f, cell);
+  return findingsOf("locks").find(at) || findingsOf(OTHER).find(at);
 }
 
 function openDrawer(matrix, field, method, cells) {
@@ -396,23 +500,48 @@ function closeDrawer(restoreFocus) {
   drawerOpener = null;
 }
 
-// ---- Tabs 2 and 3: the findings of a module and their evidence chains.
+// ---- The other tabs: the findings of a module and their evidence chains.
 
-// findingView makes the view of a tab that lists the findings of some
-// rules. The elements of the tab have the name of the tab in their id.
-// render shows the findings of the current report.
+// The properties of a finding that have a filter, with their usual values in the order
+// of the menu. The menu shows only the values that the findings have.
+const FACETS = [
+  { key: "confidence", label: "Confidence", values: ["proven", "likely", "unsupported"] },
+  { key: "severity", label: "Severity", values: ["error", "warning"] },
+  {
+    key: "consequence",
+    label: "Consequence",
+    values: ["crash", "deadlock", "corruption", "vulnerability", "wrong-result", "leak"],
+  },
+  { key: "exposure", label: "Exposure", values: ["request-handler", "background", "startup", "command", "library", "test"] },
+];
+
+// valuesOf returns the different values that findings have for a property. The values
+// in known are first, in that order.
+function valuesOf(findings, key, known) {
+  const present = new Set(findings.map((f) => f[key]).filter(Boolean));
+  return [...known.filter((v) => present.has(v)), ...[...present].filter((v) => !known.includes(v)).sort()];
+}
+
+// searchText is the text of a finding that the search examines.
+const searchText = (f) =>
+  [f.symbol, `${f.file}:${f.line}:${f.column}`, f.message, f.title, f.rule, f.package].filter(Boolean).join("\n").toLowerCase();
+
+// findingView makes the view of a tab that lists findings. The elements of the tab
+// have the name of the tab in their id. render shows the findings of the current
+// report.
 function findingView(tab) {
   const hiddenRules = new Set();
+  const wanted = new Map(); // the selected value of each facet, by key
   const buttons = new Map(); // the buttons of the list, by finding
-  let selected = null;
+  let selected; // undefined until the first selection, null for no finding
 
   const all = () => findingsOf(tab);
 
-  function renderFilters() {
+  // A module can have a hundred rules, so only the rules with findings have a button.
+  function renderRules() {
     const findings = all();
     $(`${tab}-filters`).replaceChildren(
-      ...state.rules[tab].map((rule) => {
-        const count = findings.filter((f) => f.rule === rule).length;
+      ...valuesOf(findings, "rule", [...state.rules.keys()]).map((rule) => {
         const button = el(
           "button",
           {
@@ -425,16 +554,47 @@ function findingView(tab) {
               renderList();
             },
           },
-          `${rule} ${count}`,
+          `${rule} ${findings.filter((f) => f.rule === rule).length}`,
         );
         return button;
       }),
     );
   }
 
+  // A menu is useful only if it can remove a finding from the list.
+  function renderFacets() {
+    const findings = all();
+    const menus = [];
+    for (const { key, label, values } of FACETS) {
+      const options = valuesOf(findings, key, values);
+      if (!options.some((v) => findings.some((f) => f[key] !== v))) continue;
+      const menu = el(
+        "select",
+        {
+          attrs: { "aria-label": label },
+          onchange: () => {
+            wanted.set(key, menu.value);
+            renderList();
+          },
+        },
+        el("option", { value: "" }, `${label}: all`),
+        ...options.map((v) => el("option", { value: v }, `${v} (${findings.filter((f) => f[key] === v).length})`)),
+      );
+      menus.push(menu);
+    }
+    $(`${tab}-facets`).replaceChildren(...menus);
+  }
+
+  function matches(finding, text) {
+    if (hiddenRules.has(finding.rule)) return false;
+    for (const [key, value] of wanted) if (value && finding[key] !== value) return false;
+    return searchText(finding).includes(text);
+  }
+
   function renderList() {
-    const shown = all().filter((f) => !hiddenRules.has(f.rule));
-    if (!shown.includes(selected)) selected = shown[0] || null;
+    const findings = all();
+    const text = $(`${tab}-search`).value.trim().toLowerCase();
+    const shown = findings.filter((f) => matches(f, text));
     buttons.clear();
     const items = shown.map((f) => {
       const button = el(
@@ -446,14 +606,18 @@ function findingView(tab) {
       buttons.set(f, button);
       return el("li", null, button);
     });
-    if (items.length === 0) items.push(el("li", { class: "empty" }, "No findings for the selected rules."));
+    if (items.length === 0) {
+      items.push(el("li", { class: "empty" }, findings.length === 0 ? "No findings." : "No finding matches the filters."));
+    }
     $(`${tab}-list`).replaceChildren(...items);
-    select(selected);
+    select(shown.includes(selected) ? selected : shown[0] || null);
   }
 
   function select(finding) {
-    selected = finding;
     markCurrent(buttons, finding);
+    // Keep the open cards of the panel if only the list changed.
+    if (finding === selected) return;
+    selected = finding;
     const panel = $(`${tab}-panel`);
     if (!finding) {
       panel.replaceChildren(el("p", { class: "note" }, "No finding is selected."));
@@ -465,22 +629,26 @@ function findingView(tab) {
       findingHeader(finding),
       chainView(finding),
     );
+    panel.scrollTop = 0;
   }
+
+  $(`${tab}-search`).addEventListener("input", renderList);
 
   return {
     render() {
       $(`count-${tab}`).textContent = String(all().length);
-      renderFilters();
+      renderRules();
+      renderFacets();
       renderList();
     },
   };
 }
 
-const findingViews = ["unsafe", "races", "leaks", "security"].map(findingView);
-
 // ---- Tabs and start.
 
-const TABS = ["locks", "races", "leaks", "security", "unsafe"];
+const TABS = ["locks", "races", "leaks", "security", "unsafe", OTHER];
+
+const findingViews = TABS.filter((tab) => tab !== "locks").map(findingView);
 
 function selectTab(name) {
   for (const tab of TABS) {
@@ -502,7 +670,8 @@ function normalize(report) {
     methods: m.methods || [],
     fields: (m.fields || []).map((f) => ({ ...f, cells: f.cells || [] })),
   }));
-  const findings = (report.findings || []).map((f) => ({ ...f, evidence: f.evidence || [] }));
+  // The server knows a finding by its index in the report.
+  const findings = (report.findings || []).map((f, index) => ({ ...f, index, evidence: f.evidence || [], fixes: f.fixes || [] }));
   return { findings, lockMatrices: matrices, root: report.root || "" };
 }
 
@@ -519,6 +688,8 @@ function render() {
   else if (hasOther) selectStruct(OTHER_LOCK_FINDINGS);
   else renderMatrix();
   for (const view of findingViews) view.render();
+  $(`tab-${OTHER}`).hidden = findingsOf(OTHER).length === 0;
+  selectTab(TABS.find((tab) => findingsOf(tab).length > 0) || TABS[0]);
 }
 
 async function loadJSON(url) {
@@ -532,13 +703,14 @@ async function start() {
     $(`tab-${tab}`).addEventListener("click", () => selectTab(tab));
     $(`tab-${tab}`).addEventListener("keydown", (event) => {
       if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
-      const step = event.key === "ArrowRight" ? 1 : TABS.length - 1;
-      const other = TABS[(TABS.indexOf(tab) + step) % TABS.length];
+      const shown = TABS.filter((name) => !$(`tab-${name}`).hidden);
+      const step = event.key === "ArrowRight" ? 1 : shown.length - 1;
+      const other = shown[(shown.indexOf(tab) + step) % shown.length];
       selectTab(other);
       $(`tab-${other}`).focus();
     });
   }
-  selectTab("locks");
+  selectTab(TABS[0]);
   $("struct-search").addEventListener("input", renderStructList);
   $("drawer-close").addEventListener("click", () => closeDrawer(true));
   document.addEventListener("keydown", (event) => {
@@ -547,7 +719,7 @@ async function start() {
 
   try {
     const [rules, report] = await Promise.all(["/api/rules", "/api/report"].map(loadJSON));
-    state.rules = rules;
+    state.rules = indexRules(rules);
     state.report = normalize(report);
     render();
   } catch (err) {
