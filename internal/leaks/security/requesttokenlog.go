@@ -93,10 +93,10 @@ func isAllHeaders(v ssa.Value, call *ssa.Call) bool {
 		return false
 	}
 	addr, ok := load.X.(*ssa.FieldAddr)
-	if !ok || !inspect.PointsTo(addr.X.Type(), "net/http.Request") || !isOfHandler(addr.X) {
+	if !ok || !engine.PointsTo(addr.X.Type(), "net/http.Request") || !isOfHandler(addr.X) {
 		return false
 	}
-	return !inspect.AnyInstr(call.Parent(), func(instr ssa.Instruction) bool {
+	return !engine.AnyInstr(call.Parent(), func(instr ssa.Instruction) bool {
 		change, ok := instr.(*ssa.Call)
 		if !ok || !changesHeader.HasFunc(inspect.CalleeOf(&change.Call)) {
 			return false

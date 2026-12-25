@@ -1,7 +1,6 @@
 package misuse
 
 import (
-	"go/constant"
 	"os"
 	"slices"
 
@@ -36,11 +35,7 @@ func CheckReadOnlyWrites(c *inspect.Checker) {
 		if name != "os.Open" && !(name == "os.OpenFile" && isReadOnly(call.Call.Args[1])) {
 			return
 		}
-		for _, ref := range *call.Referrers() {
-			file, ok := ref.(*ssa.Extract)
-			if !ok || file.Index != 0 {
-				continue
-			}
+		for _, file := range inspect.ResultsOf(call, 0) {
 			if write := writeTo(file); write != nil {
 				advice := "os.Open opens the file only for reading; use os.OpenFile with os.O_WRONLY"
 				if name == "os.OpenFile" {
@@ -60,11 +55,7 @@ func CheckReadOnlyWrites(c *inspect.Checker) {
 
 // isReadOnly reports whether the constant flags of os.OpenFile permit only reads.
 func isReadOnly(flags ssa.Value) bool {
-	k, ok := flags.(*ssa.Const)
-	if !ok || k.Value == nil {
-		return false
-	}
-	value, ok := constant.Int64Val(k.Value)
+	value, ok := inspect.IntConst(flags)
 	return ok && int(value)&(os.O_WRONLY|os.O_RDWR) == 0 // the same values on all systems
 }
 

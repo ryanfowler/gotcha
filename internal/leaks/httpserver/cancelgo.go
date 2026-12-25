@@ -89,18 +89,16 @@ func checkCanceledGoroutine(c *inspect.Checker, fn *ssa.Function, start *ssa.Go,
 // returnsAtOnce reports whether the function of start does nothing after start that can
 // take time.
 func returnsAtOnce(start *ssa.Go) bool {
-	return !slices.ContainsFunc(start.Parent().Blocks, func(b *ssa.BasicBlock) bool {
-		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-			call, ok := instr.(*ssa.Call)
-			if !ok || !engine.MayPrecede(start, call, nil) {
-				return false
-			}
-			if _, builtin := call.Call.Value.(*ssa.Builtin); builtin {
-				return false
-			}
-			callee := inspect.CalleeOf(&call.Call)
-			return callee == nil || !logName.Matches(callee.Name()) && !isQuick(callee.FullName())
-		})
+	return !engine.AnyInstr(start.Parent(), func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		if !ok || !engine.MayPrecede(start, call, nil) {
+			return false
+		}
+		if _, builtin := call.Call.Value.(*ssa.Builtin); builtin {
+			return false
+		}
+		callee := inspect.CalleeOf(&call.Call)
+		return callee == nil || !logName.Matches(callee.Name()) && !isQuick(callee.FullName())
 	})
 }
 

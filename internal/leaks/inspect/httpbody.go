@@ -1,7 +1,6 @@
 package inspect
 
 import (
-	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -44,7 +43,7 @@ func (c *Checker) GetsObject(call *ssa.CallCommon) bool {
 
 // isObjectOutput reports whether t points to the output of the operation GetObject of S3.
 func isObjectOutput(t types.Type) bool {
-	return PointsTo(t, "github.com/aws/aws-sdk-go/service/s3.GetObjectOutput", "github.com/aws/aws-sdk-go-v2/service/s3.GetObjectOutput")
+	return engine.PointsTo(t, "github.com/aws/aws-sdk-go/service/s3.GetObjectOutput", "github.com/aws/aws-sdk-go-v2/service/s3.GetObjectOutput")
 }
 
 // Pointee returns the name of the type that t points to, or "".
@@ -56,23 +55,12 @@ func Pointee(t types.Type) string {
 	return types.TypeString(types.Unalias(ptr.Elem()), nil)
 }
 
-// PointsTo reports whether pointee gives one of names for t. It does not build that text.
-func PointsTo(t types.Type, names ...string) bool {
-	ptr, ok := t.Underlying().(*types.Pointer)
-	if !ok {
-		return false
-	}
-	elem := types.Unalias(ptr.Elem())
-	return slices.ContainsFunc(names, func(name string) bool { return engine.TypeIs(elem, name) })
-}
-
 func isHTTPResponseCall(common *ssa.CallCommon) bool {
 	if common.IsInvoke() {
 		if common.Method == nil || common.Method.Name() != "RoundTrip" || len(common.Args) < 1 {
 			return false
 		}
-		named, ok := types.Unalias(common.Value.Type()).(*types.Named)
-		if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != "net/http" || named.Obj().Name() != "RoundTripper" {
+		if !engine.IsNamed(common.Value.Type(), "net/http", "RoundTripper") {
 			return false
 		}
 		return !IsHeadRequest(common.Args[0])
@@ -81,37 +69,13 @@ func isHTTPResponseCall(common *ssa.CallCommon) bool {
 	if callee == nil {
 		return false
 	}
-	obj, ok := callee.Object().(*types.Func)
-	if !ok || obj.Pkg() == nil || obj.Pkg().Path() != "net/http" {
-		return false
+	obj, _ := callee.Object().(*types.Func)
+	if engine.FuncIs(obj, "net/http.Get", "net/http.Post", "net/http.PostForm",
+		"(*net/http.Client).Get", "(*net/http.Client).Post", "(*net/http.Client).PostForm") {
+		return true
 	}
-	recv := ""
-	if sig := obj.Signature(); sig.Recv() != nil {
-		t := sig.Recv().Type()
-		if ptr, ok := t.(*types.Pointer); ok {
-			t = ptr.Elem()
-		}
-		if named, ok := t.(*types.Named); ok {
-			recv = named.Obj().Name()
-		}
-	}
-	switch recv {
-	case "":
-		switch obj.Name() {
-		case "Get", "Post", "PostForm":
-			return true
-		}
-	case "Client":
-		switch obj.Name() {
-		case "Get", "Post", "PostForm":
-			return true
-		case "Do":
-			return len(common.Args) >= 2 && !IsHeadRequest(common.Args[1])
-		}
-	case "Transport":
-		return obj.Name() == "RoundTrip" && len(common.Args) >= 2 && !IsHeadRequest(common.Args[1])
-	}
-	return false
+	return engine.FuncIs(obj, "(*net/http.Client).Do", "(*net/http.Transport).RoundTrip") &&
+		len(common.Args) >= 2 && !IsHeadRequest(common.Args[1])
 }
 
 // IsHeadRequest reports whether req can be a request with the method "HEAD":
@@ -185,8 +149,8 @@ func storesHeadMethod(v ssa.Value) bool {
 }
 
 func isHeadMethod(v ssa.Value) bool {
-	k, ok := v.(*ssa.Const)
-	return ok && k.Value != nil && k.Value.Kind() == constant.String && constant.StringVal(k.Value) == "HEAD"
+	text, ok := StringConst(v)
+	return ok && text == "HEAD"
 }
 
 // IsRequest reports whether t is *http.Request.
@@ -237,18 +201,7 @@ func (c *Checker) answersItselfDepth(transport ssa.Value, depth int) bool {
 				return slices.ContainsFunc(x.Call.Args, wrapsLiteral)
 			}
 			found := false
-			for _, b := range callee.Blocks {
-				if len(b.Instrs) == 0 || b == callee.Recover {
-					continue
-				}
-				ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-				if !ok || len(ret.Results) == 0 {
-					continue
-				}
-				v := engine.ReturnedValue(ret, 0)
-				if k, ok := v.(*ssa.Const); ok && k.IsNil() {
-					continue
-				}
+			for _, v := range engine.NonNilResults(callee, 0) {
 				found = true
 				if !c.answersItselfDepth(v, depth+1) {
 					return false
@@ -308,7 +261,7 @@ func wrapsLiteral(v ssa.Value) bool {
 			return slices.ContainsFunc(x.Fn.(*ssa.Function).Blocks, func(b *ssa.BasicBlock) bool {
 				return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
 					store, ok := instr.(*ssa.Store)
-					if !ok || !PointsTo(store.Val.Type(), "net/http.Response") {
+					if !ok || !engine.PointsTo(store.Val.Type(), "net/http.Response") {
 						return false
 					}
 					_, captured := store.Addr.(*ssa.FreeVar)
@@ -346,6 +299,21 @@ func InspectHTTPResp(fn *ssa.Function, resp ssa.Value, acq *Acquisition) (bodyVa
 	}
 	var activePhi *phiScope
 	phiScopes := make(map[*ssa.Phi]*phiScope)
+	visitPhi := func(x *ssa.Phi, v ssa.Value, visit func(ssa.Value)) {
+		scope, existed := phiScopes[x]
+		if !existed {
+			scope = &phiScope{phi: x, nilEdges: NilCheckEdges(x, true)}
+			phiScopes[x] = scope
+		}
+		scope.add(v, activePhi)
+		if existed {
+			return
+		}
+		before := activePhi
+		activePhi = scope
+		visit(x)
+		activePhi = before
+	}
 	var visitResp func(v ssa.Value)
 	var visitBody func(v ssa.Value)
 
@@ -387,19 +355,7 @@ func InspectHTTPResp(fn *ssa.Function, resp ssa.Value, acq *Acquisition) (bodyVa
 					acq.AddUnknown(x, activePhi)
 				}
 			case *ssa.Phi:
-				scope, existed := phiScopes[x]
-				if !existed {
-					scope = &phiScope{phi: x, nilEdges: NilCheckEdges(x, true)}
-					phiScopes[x] = scope
-				}
-				scope.add(v, activePhi)
-				if existed {
-					continue
-				}
-				before := activePhi
-				activePhi = scope
-				visitBody(x)
-				activePhi = before
+				visitPhi(x, v, visitBody)
 			case *ssa.Call:
 				if x.Call.IsInvoke() && x.Call.Value == v {
 					switch x.Call.Method.Name() {
@@ -410,7 +366,7 @@ func InspectHTTPResp(fn *ssa.Function, resp ssa.Value, acq *Acquisition) (bodyVa
 						continue
 					}
 				}
-				if IsSafeNonClosingBodyReader(&x.Call, v) {
+				if IsSafeNonClosingBodyReader(&x.Call) {
 					continue
 				}
 				acq.AddUnknown(x, activePhi)
@@ -423,7 +379,7 @@ func InspectHTTPResp(fn *ssa.Function, resp ssa.Value, acq *Acquisition) (bodyVa
 			case *ssa.Store:
 				if x.Val == v && x.Parent() == fn {
 					if alloc, ok := x.Addr.(*ssa.Alloc); ok && SoleAllocStore(fn, alloc) == x {
-						visitBodyCell(fn, alloc, x, acq, activePhi, visitBody)
+						visitCell(fn, alloc, x, acq, activePhi, visitBody)
 						continue
 					}
 				}
@@ -467,19 +423,7 @@ func InspectHTTPResp(fn *ssa.Function, resp ssa.Value, acq *Acquisition) (bodyVa
 					acq.AddUnknown(x, activePhi)
 				}
 			case *ssa.Phi:
-				scope, existed := phiScopes[x]
-				if !existed {
-					scope = &phiScope{phi: x, nilEdges: NilCheckEdges(x, true)}
-					phiScopes[x] = scope
-				}
-				scope.add(v, activePhi)
-				if existed {
-					continue
-				}
-				before := activePhi
-				activePhi = scope
-				visitResp(x)
-				activePhi = before
+				visitPhi(x, v, visitResp)
 			case *ssa.FieldAddr:
 				if x.X != v {
 					acq.AddUnknown(x, activePhi)
@@ -515,7 +459,7 @@ func InspectHTTPResp(fn *ssa.Function, resp ssa.Value, acq *Acquisition) (bodyVa
 			case *ssa.Store:
 				if x.Val == v && x.Parent() == fn {
 					if alloc, ok := x.Addr.(*ssa.Alloc); ok && SoleAllocStore(fn, alloc) == x {
-						visitRespCell(fn, alloc, x, acq, activePhi, visitResp)
+						visitCell(fn, alloc, x, acq, activePhi, visitResp)
 						continue
 					}
 				}
@@ -530,7 +474,7 @@ func InspectHTTPResp(fn *ssa.Function, resp ssa.Value, acq *Acquisition) (bodyVa
 	return bodyVals, respUnused
 }
 
-func visitRespCell(fn *ssa.Function, alloc *ssa.Alloc, store *ssa.Store, acq *Acquisition, scope *phiScope, visitResp func(ssa.Value)) {
+func visitCell(fn *ssa.Function, alloc *ssa.Alloc, store *ssa.Store, acq *Acquisition, scope *phiScope, visit func(ssa.Value)) {
 	refs := alloc.Referrers()
 	if refs == nil {
 		return
@@ -544,50 +488,12 @@ func visitRespCell(fn *ssa.Function, alloc *ssa.Alloc, store *ssa.Store, acq *Ac
 			}
 		case *ssa.UnOp:
 			if x.Op == token.MUL && x.X == alloc && x.Parent() == fn {
-				visitResp(x)
+				visit(x)
 				continue
 			}
 			acq.AddUnknown(x, scope)
 		case *ssa.MakeClosure:
-			if d, ok := SoleCallOf(x).(*ssa.Defer); ok && deferClosureClosesRespBody(x, alloc) {
-				acq.AddRelease(d, scope)
-				continue
-			}
-			if acq.Call != nil && engine.MayPrecede(x, acq.Call, nil) {
-				acq.AddUnknown(store, scope)
-			} else {
-				acq.AddUnknown(x, scope)
-			}
-		default:
-			if acq.Call != nil && engine.MayPrecede(r, acq.Call, nil) {
-				acq.AddUnknown(store, scope)
-			} else {
-				acq.AddUnknown(r, scope)
-			}
-		}
-	}
-}
-
-func visitBodyCell(fn *ssa.Function, alloc *ssa.Alloc, store *ssa.Store, acq *Acquisition, scope *phiScope, visitBody func(ssa.Value)) {
-	refs := alloc.Referrers()
-	if refs == nil {
-		return
-	}
-	for _, r := range *refs {
-		switch x := r.(type) {
-		case *ssa.DebugRef:
-		case *ssa.Store:
-			if x.Addr != alloc {
-				acq.AddUnknown(x, scope)
-			}
-		case *ssa.UnOp:
-			if x.Op == token.MUL && x.X == alloc && x.Parent() == fn {
-				visitBody(x)
-				continue
-			}
-			acq.AddUnknown(x, scope)
-		case *ssa.MakeClosure:
-			if d, ok := SoleCallOf(x).(*ssa.Defer); ok && deferClosureClosesBody(x, alloc) {
+			if d, ok := SoleCallOf(x).(*ssa.Defer); ok && deferClosureCloses(x, alloc) {
 				acq.AddRelease(d, scope)
 				continue
 			}
@@ -629,91 +535,40 @@ func SoleCallOf(closure *ssa.MakeClosure) ssa.CallInstruction {
 	return call
 }
 
-// deferClosureClosesRespBody reports whether closure mc (used as a defer)
-// invokes Close() on resp.Body for the captured resp alloc.
-func deferClosureClosesRespBody(mc *ssa.MakeClosure, alloc *ssa.Alloc) bool {
+// deferClosureCloses reports whether closure mc (used as a defer) invokes Close()
+// on the captured resp.Body alloc, or on resp.Body for the captured resp alloc.
+func deferClosureCloses(mc *ssa.MakeClosure, alloc *ssa.Alloc) bool {
 	clFn, ok := mc.Fn.(*ssa.Function)
 	if !ok {
 		return false
 	}
-	fvIdx := -1
-	for i, b := range mc.Bindings {
-		if b == alloc {
-			fvIdx = i
-			break
-		}
-	}
+	fvIdx := slices.Index(mc.Bindings, ssa.Value(alloc))
 	if fvIdx < 0 || fvIdx >= len(clFn.FreeVars) {
 		return false
 	}
 	fv := clFn.FreeVars[fvIdx]
-	for _, b := range clFn.Blocks {
-		for _, instr := range b.Instrs {
-			call, ok := instr.(*ssa.Call)
-			if !ok || !call.Call.IsInvoke() || call.Call.Method.Name() != "Close" {
-				continue
-			}
-			// Check if receiver is loaded from resp.Body where resp is *fv.
-			bodyLoad, ok := call.Call.Value.(*ssa.UnOp)
-			if !ok || bodyLoad.Op != token.MUL {
-				continue
-			}
-			fa, ok := bodyLoad.X.(*ssa.FieldAddr)
-			if !ok || !isHTTPResponseBodyField(fa) {
-				continue
-			}
-			respLoad, ok := fa.X.(*ssa.UnOp)
-			if ok && respLoad.Op == token.MUL && respLoad.X == fv {
-				return true
+	return engine.AnyInstr(clFn, func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		if !ok || !call.Call.IsInvoke() || call.Call.Method.Name() != "Close" {
+			return false
+		}
+		load, ok := call.Call.Value.(*ssa.UnOp)
+		if !ok || load.Op != token.MUL {
+			return false
+		}
+		if fa, ok := load.X.(*ssa.FieldAddr); ok && isHTTPResponseBodyField(fa) {
+			load, ok = fa.X.(*ssa.UnOp)
+			if !ok || load.Op != token.MUL {
+				return false
 			}
 		}
-	}
-	return false
-}
-
-// deferClosureClosesBody reports whether closure mc invokes Close() on the
-// captured resp.Body alloc.
-func deferClosureClosesBody(mc *ssa.MakeClosure, alloc *ssa.Alloc) bool {
-	clFn, ok := mc.Fn.(*ssa.Function)
-	if !ok {
-		return false
-	}
-	fvIdx := -1
-	for i, b := range mc.Bindings {
-		if b == alloc {
-			fvIdx = i
-			break
-		}
-	}
-	if fvIdx < 0 || fvIdx >= len(clFn.FreeVars) {
-		return false
-	}
-	fv := clFn.FreeVars[fvIdx]
-	for _, b := range clFn.Blocks {
-		for _, instr := range b.Instrs {
-			call, ok := instr.(*ssa.Call)
-			if !ok || !call.Call.IsInvoke() || call.Call.Method.Name() != "Close" {
-				continue
-			}
-			bodyLoad, ok := call.Call.Value.(*ssa.UnOp)
-			if ok && bodyLoad.Op == token.MUL && bodyLoad.X == fv {
-				return true
-			}
-		}
-	}
-	return false
+		return load.X == fv
+	})
 }
 
 func isHTTPResponseBodyField(fa *ssa.FieldAddr) bool {
-	ptr, ok := fa.X.Type().Underlying().(*types.Pointer)
-	if !ok {
-		return false
-	}
-	if !isObjectOutput(ptr) && !PointsTo(ptr, "net/http.Response") {
-		return false
-	}
-	st, ok := ptr.Elem().Underlying().(*types.Struct)
-	return ok && fa.Field < st.NumFields() && st.Field(fa.Field).Name() == "Body"
+	field, ok := engine.FieldVar(fa)
+	return ok && field.Name() == "Body" && (isObjectOutput(fa.X.Type()) || engine.PointsTo(fa.X.Type(), "net/http.Response"))
 }
 
 func IsSafeHTTPResponseMethod(common *ssa.CallCommon) bool {
@@ -721,45 +576,21 @@ func IsSafeHTTPResponseMethod(common *ssa.CallCommon) bool {
 	if callee == nil {
 		return false
 	}
-	obj, ok := callee.Object().(*types.Func)
-	if !ok || obj.Pkg() == nil || obj.Pkg().Path() != "net/http" {
-		return false
-	}
-	switch obj.Name() {
-	case "Cookies", "Location", "ProtoAtLeast":
-		return true
-	}
-	return false
+	obj, _ := callee.Object().(*types.Func)
+	return engine.FuncIs(obj, "(*net/http.Response).Cookies", "(*net/http.Response).Location", "(*net/http.Response).ProtoAtLeast")
 }
 
+var safeNonClosingBodyReaders = engine.NewFuncSet(map[string]string{
+	"io":        "ReadAll Copy CopyN CopyBuffer ReadFull ReadAtLeast LimitReader",
+	"io/ioutil": "ReadAll",
+	"encoding/json encoding/xml encoding/csv": "NewDecoder NewReader",
+	"bufio": "NewReader NewReaderSize NewScanner",
+})
+
 // IsSafeNonClosingBodyReader reports whether common is a known stdlib function
-// that reads from body (arg) without closing it.
-func IsSafeNonClosingBodyReader(common *ssa.CallCommon, body ssa.Value) bool {
-	if common.IsInvoke() {
-		return false
-	}
-	callee := common.StaticCallee()
-	if callee == nil {
-		return false
-	}
-	obj, ok := callee.Object().(*types.Func)
-	if !ok || obj.Pkg() == nil {
-		return false
-	}
-	switch obj.Pkg().Path() {
-	case "io":
-		switch obj.Name() {
-		case "ReadAll", "Copy", "CopyN", "CopyBuffer", "ReadFull", "ReadAtLeast", "LimitReader":
-			return true
-		}
-	case "io/ioutil":
-		return obj.Name() == "ReadAll"
-	case "encoding/json", "encoding/xml", "encoding/csv":
-		return obj.Name() == "NewDecoder" || obj.Name() == "NewReader"
-	case "bufio":
-		return obj.Name() == "NewReader" || obj.Name() == "NewReaderSize" || obj.Name() == "NewScanner"
-	}
-	return false
+// that reads from body without closing it.
+func IsSafeNonClosingBodyReader(common *ssa.CallCommon) bool {
+	return !common.IsInvoke() && safeNonClosingBodyReaders.HasSSAFunc(common.StaticCallee())
 }
 
 // EqualEdges returns the CFG edges where v is compared equal (equal=true) or

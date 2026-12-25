@@ -57,7 +57,7 @@ func CheckMACComparisons(c *inspect.Checker) {
 				reportMACComparison(c, fn, pos, how, mac)
 			}
 		}
-		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			switch x := instr.(type) {
 			case *ssa.BinOp:
 				if x.Op == token.EQL || x.Op == token.NEQ {

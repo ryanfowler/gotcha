@@ -84,7 +84,7 @@ func readableCookie(c *inspect.Checker, call *ssa.Call) string {
 		return ""
 	}
 	made, ok := engine.Origin(call.Call.Args[len(call.Call.Args)-1]).(*ssa.Alloc)
-	if !ok || !inspect.PointsTo(made.Type(), "net/http.Cookie", "github.com/gofiber/fiber.Cookie", "github.com/gofiber/fiber/v2.Cookie", "github.com/gofiber/fiber/v3.Cookie") {
+	if !ok || !engine.PointsTo(made.Type(), "net/http.Cookie", "github.com/gofiber/fiber.Cookie", "github.com/gofiber/fiber/v2.Cookie", "github.com/gofiber/fiber/v3.Cookie") {
 		return ""
 	}
 	var cookie sentCookie

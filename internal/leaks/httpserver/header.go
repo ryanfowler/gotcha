@@ -121,7 +121,8 @@ func headerChangeOf(instr ssa.Instruction) (headerChange, bool) {
 		on := call.Call.Value
 		switch {
 		case callee.Name() == "WriteHeader" && isWriter(on.Type()):
-			change.what, change.ok = "this status code", isStatusOK(call.Call.Args[0])
+			code, _ := inspect.IntConst(call.Call.Args[0])
+			change.what, change.ok = "this status code", code == 200
 		case callee.Name() == "SetCookie" && isEchoContext(on.Type()):
 			change.what = "this cookie"
 		default:
@@ -156,12 +157,6 @@ func isCloneOf(h, to ssa.Value) bool {
 	}
 	owner := headerOwner(call.Call.Args[0])
 	return owner != nil && inspect.SameOrigin(owner, to)
-}
-
-// isStatusOK reports whether v is the constant http.StatusOK.
-func isStatusOK(v ssa.Value) bool {
-	k, ok := v.(*ssa.Const)
-	return ok && k.Value != nil && k.Value.Kind() == constant.Int && k.Int64() == 200
 }
 
 // sendsOtherStatus reports whether a call gets a constant status code that is not 200.
@@ -235,21 +230,16 @@ func afterFailure(c *inspect.Checker, h headerChange, sent ssa.Instruction) bool
 
 // usesTrailers reports whether fn sends or reads trailers: headers that come after the body.
 func usesTrailers(fn *ssa.Function) bool {
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			if field, ok := instr.(*ssa.FieldAddr); ok {
-				if v, ok := engine.FieldVar(field); ok && v.Name() == "Trailer" && v.Pkg() != nil && v.Pkg().Path() == "net/http" {
-					return true
-				}
-			}
-			if change, ok := headerChangeOf(instr); ok && change.key != nil {
-				if name, ok := inspect.StringConst(change.key); ok && strings.EqualFold(name, "Trailer") {
-					return true
-				}
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		if field, ok := instr.(*ssa.FieldAddr); ok {
+			if v, ok := engine.FieldVar(field); ok && v.Name() == "Trailer" && v.Pkg() != nil && v.Pkg().Path() == "net/http" {
+				return true
 			}
 		}
-	}
-	return false
+		change, ok := headerChangeOf(instr)
+		name, _ := inspect.StringConst(change.key)
+		return ok && strings.EqualFold(name, "Trailer")
+	})
 }
 
 // isTrailer reports whether the key of a header is one that net/http sends after the

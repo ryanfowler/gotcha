@@ -18,40 +18,33 @@ import (
 //	func (c *cache) add(i item) { c.items[i.id] = i }
 func CheckNilMapWrites(c *inspect.Checker) {
 	var made map[*types.Var]bool // the fields that can have a map
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		write, ok := instr.(*ssa.MapUpdate)
+		if !ok || inspect.UnreachableBlock(instr.Block()) || engine.Excluded(instr.Block()) {
+			return
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				write, ok := instr.(*ssa.MapUpdate)
-				if !ok || inspect.UnreachableBlock(b) || engine.Excluded(b) {
-					continue
-				}
-				if engine.IsNilConst(write.Map) && !guardedNonNil(write) {
-					c.Emit(fn, report.RuleNilMapWrite, write.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
-						"the code writes to a nil map",
-						"the map is nil, so this write panics; make the map before you write to it",
-						[]report.Evidence{
-							{Pos: write.Pos(), Label: "this write panics", Kind: report.StepConflict},
-						})
-					continue
-				}
-				if made == nil {
-					made = assignedFields(c)
-				}
-				if name, declared := neverMade(write.Map, made); name != "" {
-					c.Emit(fn, report.RuleNilMapWrite, write.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
-						"the code writes to the nil map "+name,
-						"no code makes the map "+name+", so it is nil and this write panics; make the map before you write to it",
-						[]report.Evidence{
-							{Pos: declared, Label: "the code declares the map here, and no code assigns it"},
-							{Pos: write.Pos(), Label: "this write panics", Kind: report.StepConflict},
-						})
-				}
-			}
+		if engine.IsNilConst(write.Map) && !guardedNonNil(write) {
+			c.Emit(fn, report.RuleNilMapWrite, write.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+				"the code writes to a nil map",
+				"the map is nil, so this write panics; make the map before you write to it",
+				[]report.Evidence{
+					{Pos: write.Pos(), Label: "this write panics", Kind: report.StepConflict},
+				})
+			return
 		}
-	}
+		if made == nil {
+			made = assignedFields(c)
+		}
+		if name, declared := neverMade(write.Map, made); name != "" {
+			c.Emit(fn, report.RuleNilMapWrite, write.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+				"the code writes to the nil map "+name,
+				"no code makes the map "+name+", so it is nil and this write panics; make the map before you write to it",
+				[]report.Evidence{
+					{Pos: declared, Label: "the code declares the map here, and no code assigns it"},
+					{Pos: write.Pos(), Label: "this write panics", Kind: report.StepConflict},
+				})
+		}
+	})
 }
 
 // guardedNonNil reports whether a dominating branch requires a nil constant to be non-nil,
@@ -112,23 +105,17 @@ func neverMade(m ssa.Value, made map[*types.Var]bool) (name string, declared tok
 // be nil.
 func assignedFields(c *inspect.Checker) map[*types.Var]bool {
 	assigned := map[*types.Var]bool{}
-	funcs := c.Prog.Funcs
-	if len(funcs) > 0 && funcs[0].Pkg != nil {
-		if init := funcs[0].Pkg.Func("init"); init != nil {
-			funcs = append(funcs[:len(funcs):len(funcs)], init) // sets the package variables
-		}
-	}
 	var operands []*ssa.Value
-	for _, fn := range funcs {
+	for _, fn := range c.FuncsAndInit() {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				if addr, ok := instr.(*ssa.FieldAddr); ok {
-					if field, ok := engine.FieldVar(addr); ok && isMap(field.Type()) && !onlyRead(addr) {
+					if field, ok := engine.FieldVar(addr); ok && engine.IsMap(field.Type()) && !onlyRead(addr) {
 						assigned[field.Origin()] = true
 					}
 				}
 				if f, ok := instr.(*ssa.Field); ok {
-					if field, ok := fieldOf(f); ok && isMap(field.Type()) && len(inspect.NilCheckEdges(f, true)) > 0 {
+					if field, ok := fieldOf(f); ok && engine.IsMap(field.Type()) && len(inspect.NilCheckEdges(f, true)) > 0 {
 						assigned[field.Origin()] = true
 					}
 				}
@@ -144,11 +131,6 @@ func assignedFields(c *inspect.Checker) map[*types.Var]bool {
 		}
 	}
 	return assigned
-}
-
-func isMap(t types.Type) bool {
-	_, ok := t.Underlying().(*types.Map)
-	return ok
 }
 
 func isLoad(instr ssa.Instruction) bool {

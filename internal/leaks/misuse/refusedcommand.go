@@ -102,7 +102,7 @@ func checkRetriedCommand(c *inspect.Checker, made *ssa.Call, fn *ssa.Function) {
 	if retry == nil {
 		return
 	}
-	inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		if !ok {
 			return false

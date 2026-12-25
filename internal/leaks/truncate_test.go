@@ -90,6 +90,11 @@ func GoodNew(path string, data []byte) {
 	f.Write(data)
 }
 
+func GoodDoubleConvertedConstant(path string) {
+	f, _ := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
+	f.Write([]byte(string([]byte("fixed"))))
+}
+
 func GoodLater(path string, data []byte) {
 	f, _ := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
 	n, _ := f.Write(data)

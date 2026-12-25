@@ -43,18 +43,11 @@ type iteration struct {
 // CheckIterations reports a loop over an iterator if no code examines the error of the
 // iterator after the loop.
 func CheckIterations(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		if it, ok := iterationOf(instr); ok && !it.isChecked() {
+			reportIteration(c, fn, it)
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				if it, ok := iterationOf(instr); ok && !it.isChecked() {
-					reportIteration(c, fn, it)
-				}
-			}
-		}
-	}
+	})
 }
 
 // iterationOf returns the loop that has instr as its condition. It returns false if instr is
@@ -109,7 +102,7 @@ func stopsScanner(made *ssa.Call) string {
 		return "Scan also gives false for a line of more than 64 KB, and the command then waits forever because no code reads the rest of its output"
 	case *ssa.UnOp:
 		field, ok := x.X.(*ssa.FieldAddr)
-		if !ok || x.Op != token.MUL || !inspect.PointsTo(field.X.Type(), "net/http.Response") {
+		if !ok || x.Op != token.MUL || !engine.PointsTo(field.X.Type(), "net/http.Response") {
 			return ""
 		}
 		if v, ok := engine.FieldVar(field); ok && v.Name() == "Body" {

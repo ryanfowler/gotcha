@@ -2,7 +2,6 @@ package misuse
 
 import (
 	"fmt"
-	"go/constant"
 	"slices"
 	"strings"
 
@@ -71,11 +70,10 @@ func CheckTimeLayouts(c *inspect.Checker) {
 		if !ok {
 			return
 		}
-		layout, ok := call.Call.Args[i].(*ssa.Const)
-		if !ok || layout.Value == nil {
+		text, ok := inspect.StringConst(call.Call.Args[i])
+		if !ok {
 			return
 		}
-		text := constant.StringVal(layout.Value)
 		for _, l := range wrongLayouts {
 			if l.in(text) {
 				reportTimeLayout(c, fn, call, text, l.what)

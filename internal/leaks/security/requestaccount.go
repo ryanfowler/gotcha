@@ -64,8 +64,8 @@ func checkOwnAccount(c *inspect.Checker, fn *ssa.Function, save *ssa.Call) {
 		return
 	}
 	account := values.Type().Underlying().(*types.Pointer).Elem()
-	isMap := false
-	if _, isMap = account.Underlying().(*types.Map); isMap {
+	isMap := engine.IsMap(account)
+	if isMap {
 		if account = modelOf(save); account == nil || handlesKeys(values, save) {
 			return
 		}
@@ -91,7 +91,7 @@ func changesOwnAccount(c *inspect.Checker, fn *ssa.Function) bool {
 	if containsAny(name, rightsWords) {
 		return false
 	}
-	return containsAny(name, ownAccount) || strings.HasSuffix(name, "updateme") || containsAny(name, changesUser) && inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return containsAny(name, ownAccount) || strings.HasSuffix(name, "updateme") || containsAny(name, changesUser) && engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		if !ok || !readsContext.Has(inspect.CalleeName(call)) {
 			return false
@@ -158,7 +158,7 @@ func readAgain(values *ssa.Alloc, fill, save *ssa.Call) bool {
 func knowsRights(fn *ssa.Function, save *ssa.Call) bool {
 	var uses func(in *ssa.Function) bool
 	uses = func(in *ssa.Function) bool {
-		return inspect.AnyInstr(in, func(instr ssa.Instruction) bool {
+		return engine.AnyInstr(in, func(instr ssa.Instruction) bool {
 			return (in != fn || instr == save || inspect.CanFollow(instr, save)) && usesRights(instr)
 		}) || slices.ContainsFunc(in.AnonFuncs, uses)
 	}

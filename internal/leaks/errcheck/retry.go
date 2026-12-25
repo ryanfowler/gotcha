@@ -121,10 +121,9 @@ func examinesMethod(request ssa.Value) bool {
 // examinesConnection reports whether fn examines the error of a system call, such as syscall.ECONNREFUSED. If there was no
 // connection, the first try did not read the body.
 func examinesConnection(fn *ssa.Function) bool {
-	isErrno := func(v ssa.Value) bool { return v != nil && inspect.TypeIs(v.Type(), "syscall.Errno") }
-	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
-		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-			return slices.ContainsFunc(instr.Operands(nil), func(v *ssa.Value) bool { return isErrno(*v) })
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		return slices.ContainsFunc(instr.Operands(nil), func(v *ssa.Value) bool {
+			return *v != nil && inspect.TypeIs((*v).Type(), "syscall.Errno")
 		})
 	})
 }
@@ -275,22 +274,20 @@ func getsBody(fn *ssa.Function, request ssa.Value, seen map[ssa.Value]bool) bool
 	}
 	seen[request] = true
 	isRequest := func(v ssa.Value) bool { return sentRequest(v) == request }
-	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
-		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-			switch x := instr.(type) {
-			case *ssa.FieldAddr:
-				field, ok := engine.FieldVar(x)
-				return ok && (field.Name() == "Body" || field.Name() == "GetBody") && isRequest(x.X)
-			case ssa.CallInstruction:
-				i := slices.IndexFunc(x.Common().Args, isRequest)
-				callee := x.Common().StaticCallee()
-				if i < 0 || callee == nil || i >= len(callee.Params) || len(callee.Blocks) == 0 {
-					return false
-				}
-				return getsBody(callee, callee.Params[i], seen)
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		switch x := instr.(type) {
+		case *ssa.FieldAddr:
+			field, ok := engine.FieldVar(x)
+			return ok && (field.Name() == "Body" || field.Name() == "GetBody") && isRequest(x.X)
+		case ssa.CallInstruction:
+			i := slices.IndexFunc(x.Common().Args, isRequest)
+			callee := x.Common().StaticCallee()
+			if i < 0 || callee == nil || i >= len(callee.Params) || len(callee.Blocks) == 0 {
+				return false
 			}
-			return false
-		})
+			return getsBody(callee, callee.Params[i], seen)
+		}
+		return false
 	})
 }
 

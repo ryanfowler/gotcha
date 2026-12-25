@@ -163,6 +163,29 @@ func GoodFlag() (*os.File, error) {
 	return shared, err
 }
 
+type otherCache cache
+
+func (c *cache) BadConvertedType() (*os.File, error) {
+	var err error
+	c.once.Do(func() { // want "the closure stores its error in a local variable"
+		(*otherCache)(c).file, err = os.Open("a")
+	})
+	return c.file, err
+}
+
+var (
+	anonA struct{ file *os.File }
+	anonB struct{ file *os.File }
+)
+
+func GoodDistinctAnonStructs() (*os.File, error) {
+	var err error
+	once.Do(func() {
+		anonA.file, err = os.Open("a")
+	})
+	return anonB.file, err
+}
+
 func GoodFlagWork(path string) error {
 	var err error
 	ran := false

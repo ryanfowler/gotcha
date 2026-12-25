@@ -91,7 +91,7 @@ func CheckEmptyCodes(c *inspect.Checker) {
 				}
 			}
 		}
-		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			switch x := instr.(type) {
 			case *ssa.BinOp:
 				if x.Op == token.EQL || x.Op == token.NEQ {
@@ -135,7 +135,7 @@ func clearedCodes(c *inspect.Checker) map[string]token.Pos {
 		if isForTests(c, fn, fn.Pos()) {
 			continue
 		}
-		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			switch x := instr.(type) {
 			case *ssa.Store:
 				if addr, ok := x.Addr.(*ssa.FieldAddr); ok && isEmptyText(x.Val) {
@@ -169,7 +169,7 @@ func clearedCodes(c *inspect.Checker) map[string]token.Pos {
 
 // savesData reports whether fn calls a function that stores data in a database.
 func savesData(fn *ssa.Function) bool {
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		return ok && isSaving(call)
 	})
@@ -298,7 +298,7 @@ func permitsEmpty(addr *ssa.FieldAddr) bool {
 
 // entersAccount reports whether fn, or a function literal in it, logs a person in or changes a password.
 func entersAccount(fn *ssa.Function) bool {
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.Call:
 			callee := inspect.CalleeOf(&x.Call)
@@ -325,7 +325,7 @@ func entersAccount(fn *ssa.Function) bool {
 // examinesCode reports whether fn, or a function literal in it, possibly refuses an empty code in sent, or a code that is not
 // valid now. The text itself or the full struct can also go to a function that examines it.
 func examinesCode(fn *ssa.Function, sent sentText) bool {
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.BinOp:
 			// The code can examine the text of the request, or the stored code.

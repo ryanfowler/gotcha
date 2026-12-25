@@ -29,25 +29,17 @@ var correctModes = map[string]bool{"256": true, "416": true, "420": true, "436":
 //
 //	os.WriteFile(name, data, 644) // the mode is 01204
 func CheckFileModes(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		syntax := fn.Syntax()
-		if c.Skip(fn.Pos()) || syntax == nil {
-			continue
-		}
-		ast.Inspect(syntax, func(n ast.Node) bool {
-			switch x := n.(type) {
-			case *ast.FuncLit:
-				return x == syntax // the literal is a different function
-			case *ast.CallExpr:
-				return !opensExisting(c, x)
-			case *ast.BasicLit:
-				if x.Kind == token.INT && lacksZero(x.Value) && !correctModes[x.Value] && isFileMode(c.Pass.TypesInfo.TypeOf(x)) {
-					reportFileMode(c, fn, x)
-				}
+	c.EachNode(func(fn *ssa.Function, n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.CallExpr:
+			return !opensExisting(c, x)
+		case *ast.BasicLit:
+			if x.Kind == token.INT && lacksZero(x.Value) && !correctModes[x.Value] && isFileMode(c.Pass.TypesInfo.TypeOf(x)) {
+				reportFileMode(c, fn, x)
 			}
-			return true
-		})
-	}
+		}
+		return true
+	})
 }
 
 // opensExisting reports whether call opens a file and never makes one, so the file mode has no effect.

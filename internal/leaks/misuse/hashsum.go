@@ -33,22 +33,15 @@ func makesHash(fn *types.Func) bool {
 //
 //	hash := sha256.New().Sum([]byte(password)) // the password, and then the hash of nothing
 func CheckUnhashedData(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		sum, ok := instr.(*ssa.Call)
+		if !ok || !isHashMethod(&sum.Call, "Sum") || isEmptySlice(sum.Call.Args[0]) {
+			return
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				sum, ok := instr.(*ssa.Call)
-				if !ok || !isHashMethod(&sum.Call, "Sum") || isEmptySlice(sum.Call.Args[0]) {
-					continue
-				}
-				if made := newHash(sum.Call.Value); made != nil && !getsData(made) {
-					reportUnhashedData(c, fn, made, sum)
-				}
-			}
+		if made := newHash(sum.Call.Value); made != nil && !getsData(made) {
+			reportUnhashedData(c, fn, made, sum)
 		}
-	}
+	})
 }
 
 // isHashMethod reports whether call calls one of the methods of the interface hash.Hash.

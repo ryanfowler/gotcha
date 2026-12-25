@@ -254,18 +254,7 @@ func compares(c *inspect.Checker, cond ast.Expr, variable *types.Var, join, op t
 	if cmp.Op == join {
 		return compares(c, cmp.X, variable, join, op) || compares(c, cmp.Y, variable, join, op)
 	}
-	return cmp.Op == op && uses(c, cmp.X, variable) && c.Pass.TypesInfo.Types[cmp.Y].IsNil()
-}
-
-func uses(c *inspect.Checker, n ast.Node, variable *types.Var) bool {
-	found := false
-	ast.Inspect(n, func(n ast.Node) bool {
-		if id, ok := n.(*ast.Ident); ok && c.Pass.TypesInfo.Uses[id] == variable {
-			found = true
-		}
-		return !found
-	})
-	return found
+	return cmp.Op == op && c.Mentions(cmp.X, variable) && c.Pass.TypesInfo.Types[cmp.Y].IsNil()
 }
 
 // leavesLoop reports whether a block has only a break statement.
@@ -282,9 +271,9 @@ func leavesLoop(body *ast.BlockStmt) bool {
 func handles(c *inspect.Checker, stmt ast.Stmt, variable *types.Var) bool {
 	test, ok := stmt.(*ast.IfStmt)
 	if !ok || test.Init != nil || test.Else != nil {
-		return uses(c, stmt, variable)
+		return c.Mentions(stmt, variable)
 	}
-	return uses(c, test, variable) && slices.ContainsFunc(test.Body.List, func(inner ast.Stmt) bool {
+	return c.Mentions(test, variable) && slices.ContainsFunc(test.Body.List, func(inner ast.Stmt) bool {
 		_, control := inner.(*ast.BranchStmt)
 		return !control
 	})

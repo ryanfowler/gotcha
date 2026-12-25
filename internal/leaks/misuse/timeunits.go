@@ -31,7 +31,7 @@ func CheckTimeUnits(c *inspect.Checker) {
 		if c.Skip(fn.Pos()) {
 			continue
 		}
-		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			switch x := instr.(type) {
 			case *ssa.BinOp:
 				if !joinsUnits(x.Op) {
@@ -59,7 +59,7 @@ func CheckTimeUnits(c *inspect.Checker) {
 				}
 			case *ssa.Store:
 				addr, ok := x.Addr.(*ssa.FieldAddr)
-				if !ok || !inspect.PointsTo(addr.X.Type(), inspect.CookieTypes...) {
+				if !ok || !engine.PointsTo(addr.X.Type(), inspect.CookieTypes...) {
 					break
 				}
 				field, ok := engine.FieldVar(addr)

@@ -25,13 +25,12 @@ var (
 //
 //	var port = *flag.Int("port", 8080, "the port") // the program parses the flags later
 func CheckUnparsedFlags(c *inspect.Checker) {
-	funcs := c.Prog.Funcs
-	if c.Pass.Pkg.Name() == "main" && c.Prog.SSA != nil && c.Prog.SSA.Pkg != nil {
+	if c.Pass.Pkg.Name() == "main" {
 		if init := c.Prog.SSA.Pkg.Func("init"); init != nil {
 			checkFlagReads(c, init)
 		}
 	}
-	for _, fn := range funcs {
+	for _, fn := range c.Prog.Funcs {
 		if !c.Skip(fn.Pos()) {
 			checkFlagReads(c, fn)
 		}
@@ -86,7 +85,7 @@ func isSavedDefault(c *inspect.Checker, read *ssa.UnOp, made *ssa.Call) bool {
 		case *ssa.Store:
 			variable, ok := x.Addr.(*ssa.Global)
 			return ok && slices.ContainsFunc(c.Prog.Funcs, func(fn *ssa.Function) bool {
-				return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+				return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 					saved, ok := instr.(*ssa.UnOp)
 					return ok && saved.X == variable && slices.ContainsFunc(*saved.Referrers(), func(ref ssa.Instruction) bool {
 						compare, ok := ref.(*ssa.BinOp)

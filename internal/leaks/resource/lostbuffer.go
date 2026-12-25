@@ -24,37 +24,30 @@ var (
 //		line, err := bufio.NewReader(conn).ReadString('\n') // the buffer can contain the next line
 //	}
 func CheckLostBuffers(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		made, ok := instr.(*ssa.Call)
+		if !ok {
+			return
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				made, ok := instr.(*ssa.Call)
-				if !ok {
-					continue
-				}
-				callee := inspect.CalleeOf(&made.Call)
-				if !makesBuffer.HasFunc(callee) || !c.Prog.InLoop(made) {
-					continue
-				}
-				source := inspect.MadeFrom(made.Call.Args[0])
-				if !isSameIn(source, made) || usedInLoop(source, made) || isPrompt(source, made) {
-					continue
-				}
-				if read := onlyReadsPart(made); read != nil {
-					name := callee.Name()[len("New"):]
-					c.Emit(fn, report.RuleLostBuffer, made.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
-						"each iteration loses the data in the buffer of the iteration before",
-						"bufio."+name+" reads more data than the code uses at "+c.At(read.Pos())+", and the next iteration makes a new reader, so this data is lost; make the reader one time, before the loop",
-						[]report.Evidence{
-							{Pos: read.Pos(), Label: "this uses only a part of the data in the buffer"},
-							{Pos: made.Pos(), Label: "the next iteration makes a new reader without this data", Kind: report.StepConflict},
-						})
-				}
-			}
+		callee := inspect.CalleeOf(&made.Call)
+		if !makesBuffer.HasFunc(callee) || !c.Prog.InLoop(made) {
+			return
 		}
-	}
+		source := inspect.MadeFrom(made.Call.Args[0])
+		if !isSameIn(source, made) || usedInLoop(source, made) || isPrompt(source, made) {
+			return
+		}
+		if read := onlyReadsPart(made); read != nil {
+			name := callee.Name()[len("New"):]
+			c.Emit(fn, report.RuleLostBuffer, made.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+				"each iteration loses the data in the buffer of the iteration before",
+				"bufio."+name+" reads more data than the code uses at "+c.At(read.Pos())+", and the next iteration makes a new reader, so this data is lost; make the reader one time, before the loop",
+				[]report.Evidence{
+					{Pos: read.Pos(), Label: "this uses only a part of the data in the buffer"},
+					{Pos: made.Pos(), Label: "the next iteration makes a new reader without this data", Kind: report.StepConflict},
+				})
+		}
+	})
 }
 
 // onlyReadsPart returns a call that reads a part of the data of the buffered reader, if the code uses the reader for

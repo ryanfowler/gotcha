@@ -33,18 +33,11 @@ import (
 // CheckWaitsBeforeReceive reports a wait for goroutines that send more values than a channel
 // has room for, if the code receives only after the wait.
 func CheckWaitsBeforeReceive(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		if mc, ok := instr.(*ssa.MakeChan); ok && !inspect.UnreachableBlock(instr.Block()) {
+			checkWaitBeforeReceive(c, fn, mc)
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				if mc, ok := instr.(*ssa.MakeChan); ok && !inspect.UnreachableBlock(b) {
-					checkWaitBeforeReceive(c, fn, mc)
-				}
-			}
-		}
-	}
+	})
 }
 
 func checkWaitBeforeReceive(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan) {
@@ -275,7 +268,7 @@ func startOf(lit *ssa.MakeClosure) ssa.CallInstruction {
 func isGroupCall(call *ssa.CallCommon, method string) bool {
 	callee := call.StaticCallee()
 	return callee != nil && callee.Name() == method && len(call.Args) > 0 &&
-		(isWaitGroup(call.Args[0].Type()) || inspect.PointsTo(call.Args[0].Type(), "golang.org/x/sync/errgroup.Group"))
+		engine.PointsTo(call.Args[0].Type(), "sync.WaitGroup", "golang.org/x/sync/errgroup.Group")
 }
 
 // delays reports whether wait waits for the sends of the goroutine: the goroutine tells the

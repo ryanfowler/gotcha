@@ -87,7 +87,7 @@ func CheckConstantKeys(c *inspect.Checker) {
 		}
 	}
 	if init := c.Prog.SSA.Pkg.Func("init"); init != nil { // var store = sessions.NewCookieStore(...)
-		inspect.AnyInstr(init, func(instr ssa.Instruction) bool {
+		engine.AnyInstr(init, func(instr ssa.Instruction) bool {
 			if call, ok := instr.(*ssa.Call); ok && inspect.CalleeName(call) != "" && !c.Skip(call.Pos()) {
 				examineCall(init, call, inspect.CalleeName(call))
 			}
@@ -110,17 +110,11 @@ func CheckConstantKeys(c *inspect.Checker) {
 			}
 		}
 	})
-	funcs := c.Prog.Funcs
-	if c.Prog.SSA != nil && c.Prog.SSA.Pkg != nil {
-		if init := c.Prog.SSA.Pkg.Func("init"); init != nil {
-			funcs = append(slices.Clone(funcs), init)
-		}
-	}
-	for _, fn := range funcs {
+	for _, fn := range c.FuncsAndInit() {
 		if c.Skip(fn.Pos()) {
 			continue
 		}
-		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			if store, ok := instr.(*ssa.Store); ok && !c.Skip(store.Pos()) && isTokenKeyField(store.Addr) {
 				examine(fn, store.Pos(), "token", store.Val)
 			}
@@ -285,15 +279,9 @@ func onlyLoaded(c *inspect.Checker, variable *ssa.Global) bool {
 	if variable.Object() == nil || variable.Object().Exported() || variable.Pkg.Pkg != c.Pass.Pkg {
 		return false
 	}
-	funcs := c.Prog.Funcs
-	if c.Prog.SSA != nil && c.Prog.SSA.Pkg != nil {
-		if init := c.Prog.SSA.Pkg.Func("init"); init != nil {
-			funcs = append(slices.Clone(funcs), init)
-		}
-	}
 	var operands []*ssa.Value
-	for _, fn := range funcs {
-		if inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	for _, fn := range c.FuncsAndInit() {
+		if engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			switch x := instr.(type) {
 			case *ssa.UnOp:
 				return x.X == ssa.Value(variable) && changesElements(x)

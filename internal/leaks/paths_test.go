@@ -1,6 +1,7 @@
 package leaks_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -494,105 +495,18 @@ func BadManyFlags(path string, n int) error {
 		return err
 	}
 	_, _ = f.Seek(1, 0)
-	ok0 := false
-	if n&1 != 0 {
-		ok0 = true
+`+ // 14 independent flags exceed the 4096-state budget unless dead flags are forgotten.
+		strings.Repeat(`	{
+		ok := false
+		if n&1 != 0 {
+			ok = true
+		}
+		if ok {
+			println(n)
+		}
+		n >>= 1
 	}
-	if ok0 {
-		println(0)
-	}
-	ok1 := false
-	if n&2 != 0 {
-		ok1 = true
-	}
-	if ok1 {
-		println(1)
-	}
-	ok2 := false
-	if n&4 != 0 {
-		ok2 = true
-	}
-	if ok2 {
-		println(2)
-	}
-	ok3 := false
-	if n&8 != 0 {
-		ok3 = true
-	}
-	if ok3 {
-		println(3)
-	}
-	ok4 := false
-	if n&16 != 0 {
-		ok4 = true
-	}
-	if ok4 {
-		println(4)
-	}
-	ok5 := false
-	if n&32 != 0 {
-		ok5 = true
-	}
-	if ok5 {
-		println(5)
-	}
-	ok6 := false
-	if n&64 != 0 {
-		ok6 = true
-	}
-	if ok6 {
-		println(6)
-	}
-	ok7 := false
-	if n&128 != 0 {
-		ok7 = true
-	}
-	if ok7 {
-		println(7)
-	}
-	ok8 := false
-	if n&256 != 0 {
-		ok8 = true
-	}
-	if ok8 {
-		println(8)
-	}
-	ok9 := false
-	if n&512 != 0 {
-		ok9 = true
-	}
-	if ok9 {
-		println(9)
-	}
-	ok10 := false
-	if n&1024 != 0 {
-		ok10 = true
-	}
-	if ok10 {
-		println(10)
-	}
-	ok11 := false
-	if n&2048 != 0 {
-		ok11 = true
-	}
-	if ok11 {
-		println(11)
-	}
-	ok12 := false
-	if n&4096 != 0 {
-		ok12 = true
-	}
-	if ok12 {
-		println(12)
-	}
-	ok13 := false
-	if n&8192 != 0 {
-		ok13 = true
-	}
-	if ok13 {
-		println(13)
-	}
-	return nil
+`, 14)+`	return nil
 }
 
 func GoodFlag(path string) (*os.File, error) {

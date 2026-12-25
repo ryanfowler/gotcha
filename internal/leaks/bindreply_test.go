@@ -69,6 +69,15 @@ func BadElse(c *gin.Context) {
 	}
 }
 
+func BadNegated(c *gin.Context) {
+	var u user
+	err := c.BindJSON(&u)
+	bad := !(err == nil)
+	if bad {
+		c.JSON(422, "no") // want "does not get the status 422"
+	}
+}
+
 func Good(c *gin.Context, other *gin.Context) {
 	var u user
 	if err := c.BindJSON(&u); err != nil {

@@ -19,38 +19,28 @@ import (
 // checkConditions reports the conditions that are always true or false, and the conditions that use a value
 // only if it is nil or empty.
 func checkConditions(c *inspect.Checker, rule string) {
-	for _, fn := range c.Prog.Funcs {
-		syntax := fn.Syntax()
-		if c.Skip(fn.Pos()) || syntax == nil {
-			continue
-		}
-		inner := map[ast.Expr]bool{} // the parts of a chain of one operator that are also such a chain
-		ast.Inspect(syntax, func(n ast.Node) bool {
-			switch x := n.(type) {
-			case *ast.FuncLit:
-				return x == syntax // the literal is a different function
-			case *ast.BinaryExpr:
-				if x.Op != token.LAND && x.Op != token.LOR {
-					return true
-				}
-				for _, side := range []ast.Expr{x.X, x.Y} {
-					if y, ok := ast.Unparen(side).(*ast.BinaryExpr); ok && y.Op == x.Op {
-						inner[y] = true
-					}
-				}
-				if inner[x] {
-					return true
-				}
-				parts := operands(x, x.Op)
-				if rule == report.RuleAlwaysTrueCheck {
-					checkContradiction(c, fn, x, parts)
-				} else {
-					checkInvertedGuard(c, fn, x, parts)
-				}
-			}
+	inner := map[ast.Expr]bool{} // the parts of a chain of one operator that are also such a chain
+	c.EachNode(func(fn *ssa.Function, n ast.Node) bool {
+		x, ok := n.(*ast.BinaryExpr)
+		if !ok || x.Op != token.LAND && x.Op != token.LOR {
 			return true
-		})
-	}
+		}
+		for _, side := range []ast.Expr{x.X, x.Y} {
+			if y, ok := ast.Unparen(side).(*ast.BinaryExpr); ok && y.Op == x.Op {
+				inner[y] = true
+			}
+		}
+		if inner[x] {
+			return true
+		}
+		parts := operands(x, x.Op)
+		if rule == report.RuleAlwaysTrueCheck {
+			checkContradiction(c, fn, x, parts)
+		} else {
+			checkInvertedGuard(c, fn, x, parts)
+		}
+		return true
+	})
 }
 
 // operands returns the operands of a chain of one operator, such as a, b, and c of a || b || c.

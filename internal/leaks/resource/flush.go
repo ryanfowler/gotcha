@@ -53,28 +53,21 @@ type bufferedWriter struct {
 // CheckFlushes reports a function that reads a buffer before the writer that fills it gave
 // it all the data.
 func CheckFlushes(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		w, ok := bufferedWriterOf(instr)
+		if !ok || !w.follow() {
+			return
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				w, ok := bufferedWriterOf(instr)
-				if !ok || !w.follow() {
-					continue
-				}
-				if w.buffer == nil {
-					if !w.isEnded() && w.writesLast() {
-						reportNeverEnded(c, fn, w)
-					}
-				} else if !w.boundary || w.deferred != nil {
-					if read := w.earlyRead(); read != nil {
-						reportEarlyRead(c, fn, w, read)
-					}
-				}
+		if w.buffer == nil {
+			if !w.isEnded() && w.writesLast() {
+				reportNeverEnded(c, fn, w)
+			}
+		} else if !w.boundary || w.deferred != nil {
+			if read := w.earlyRead(); read != nil {
+				reportEarlyRead(c, fn, w, read)
 			}
 		}
-	}
+	})
 }
 
 // bufferedWriterOf returns the writer that instr makes.
@@ -249,7 +242,7 @@ func makesBoundary(call ssa.CallInstruction) bool {
 func (w *bufferedWriter) copiesDirectly(call *ssa.CallCommon) bool {
 	callee := inspect.CalleeOf(call)
 	return engine.FuncIs(callee, "io.Copy") &&
-		inspect.CalleeOf(&w.made.Call).Pkg().Path() == "bufio" && (w.buffer == nil || inspect.PointsTo(w.buffer.Type(), "bytes.Buffer"))
+		inspect.CalleeOf(&w.made.Call).Pkg().Path() == "bufio" && (w.buffer == nil || engine.PointsTo(w.buffer.Type(), "bytes.Buffer"))
 }
 
 // neverFlushes matches the functions that write to an io.Writer, and never flush it.
@@ -362,7 +355,7 @@ func (w *bufferedWriter) reads(instr ssa.Instruction, buffer ssa.Value) bool {
 // of the data leaves the writer when more data comes.
 func (w *bufferedWriter) writesLast() bool {
 	return slices.ContainsFunc(w.writes, func(write ssa.Instruction) bool {
-		return inspect.AnyInstr(write.Parent(), func(instr ssa.Instruction) bool {
+		return engine.AnyInstr(write.Parent(), func(instr ssa.Instruction) bool {
 			_, returns := instr.(*ssa.Return)
 			return returns && instr.Block() != write.Parent().Recover && engine.Reaches(write, instr, inspect.Never, nil)
 		})

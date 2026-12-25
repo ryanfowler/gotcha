@@ -278,7 +278,7 @@ func readOfPassword(variable *ssa.Alloc, password *types.Var) *ssa.Call {
 func fillsPassword(call *ssa.Call, password *types.Var) bool {
 	callee := inspect.CalleeOf(&call.Call)
 	if readsRows.HasFunc(callee) {
-		return !inspect.AnyInstr(call.Parent(), func(instr ssa.Instruction) bool {
+		return !engine.AnyInstr(call.Parent(), func(instr ssa.Instruction) bool {
 			other, ok := instr.(*ssa.Call)
 			return ok && selectsColumns.HasFunc(inspect.CalleeOf(&other.Call))
 		})
@@ -298,7 +298,7 @@ func fillsPassword(call *ssa.Call, password *types.Var) bool {
 // possiblyRemoves reports whether the code after read possibly removes the password from person, a result of
 // objectOf. A method of a database gets the person as an interface, and does not remove the password.
 func (p *passwordResults) possiblyRemoves(person ssa.Value, password *types.Var, read *ssa.Call) bool {
-	writes := inspect.AnyInstr(read.Parent(), func(instr ssa.Instruction) bool {
+	writes := engine.AnyInstr(read.Parent(), func(instr ssa.Instruction) bool {
 		store, ok := instr.(*ssa.Store)
 		return ok && (store.Addr == person && !isResultOf(store.Val, read) || writesField(store, password)) && inspect.CanFollow(read, store)
 	})
@@ -363,7 +363,7 @@ func canWriteField(call ssa.CallInstruction, field *types.Var, depth int) bool {
 	if callee == nil || len(callee.Blocks) == 0 || depth == inspect.MaxCallDepth {
 		return true
 	}
-	return inspect.AnyInstr(callee, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(callee, func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.Store:
 			return writesField(x, field)

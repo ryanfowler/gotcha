@@ -53,7 +53,7 @@ func CheckDefaultKeys(c *inspect.Checker) {
 	}
 	checkDefaultTags(c, funcs)
 	for _, fn := range funcs {
-		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			call, ok := instr.(*ssa.Call)
 			if !ok || c.Skip(call.Pos()) {
 				return false
@@ -133,17 +133,17 @@ func givesText(fn *types.Func) bool {
 // replacementOf returns the constant text that the function uses in place of the result of read if this result is empty.
 func replacementOf(read *ssa.Call) (key string, pos token.Pos) {
 	setting := &settingValue{read: read}
-	inspect.AnyInstr(read.Parent(), func(instr ssa.Instruction) bool {
+	engine.AnyInstr(read.Parent(), func(instr ssa.Instruction) bool {
 		if store, ok := instr.(*ssa.Store); ok && setting.is(store.Val) {
 			setting.variables = append(setting.variables, store.Addr)
 		}
 		return false
 	})
-	returned := inspect.AnyInstr(read.Parent(), func(instr ssa.Instruction) bool {
+	returned := engine.AnyInstr(read.Parent(), func(instr ssa.Instruction) bool {
 		ret, ok := instr.(*ssa.Return)
 		return ok && len(ret.Results) > 0 && setting.is(ret.Results[0])
 	})
-	inspect.AnyInstr(read.Parent(), func(instr ssa.Instruction) bool {
+	engine.AnyInstr(read.Parent(), func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.Store:
 			if slices.ContainsFunc(setting.variables, func(v ssa.Value) bool { return inspect.SameStorage(v, x.Addr) }) && setting.isEmptyAt(x) {
@@ -250,7 +250,7 @@ func constantString(v ssa.Value) string {
 
 // examinesMode reports whether a condition in fn uses a setting that is different for developers.
 func examinesMode(fn *ssa.Function) bool {
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		branch, ok := instr.(*ssa.If)
 		return ok && usesName(branch.Cond, &namesProduction, 0)
 	})
@@ -264,7 +264,7 @@ func refusesKey(funcs []*ssa.Function, read *ssa.Call, name, key string) bool {
 		return text == key || len(text) > 3 && isNamedKey(other) && strings.Contains(strings.ToLower(key), strings.ToLower(text))
 	}
 	return slices.ContainsFunc(funcs, func(fn *ssa.Function) bool {
-		return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			switch x := instr.(type) {
 			case *ssa.BinOp:
 				if !inspect.IsBasic(x.Type(), types.IsBoolean) {

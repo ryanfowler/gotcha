@@ -47,7 +47,7 @@ func CheckHostLinks(c *inspect.Checker) {
 		if c.Skip(fn.Pos()) || examinesHost(frame) {
 			continue
 		}
-		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			link, ok := instr.(ssa.Value)
 			if !ok || !inspect.IsString(link.Type()) {
 				return false
@@ -99,7 +99,7 @@ func isHost(v ssa.Value) bool {
 	switch x := v.(type) {
 	case *ssa.UnOp:
 		addr, ok := x.X.(*ssa.FieldAddr)
-		if !ok || !inspect.PointsTo(addr.X.Type(), "net/http.Request") {
+		if !ok || !engine.PointsTo(addr.X.Type(), "net/http.Request") {
 			return false
 		}
 		field, ok := engine.FieldVar(addr)
@@ -123,7 +123,7 @@ func givesHostAddress(v ssa.Value, depth int) bool {
 		return false
 	}
 	returns := 0
-	return !inspect.AnyInstr(callee, func(instr ssa.Instruction) bool {
+	return !engine.AnyInstr(callee, func(instr ssa.Instruction) bool {
 		ret, ok := instr.(*ssa.Return)
 		if !ok {
 			return false
@@ -167,7 +167,7 @@ func reachesMail(c *inspect.Checker, fn *ssa.Function, link ssa.Value) bool {
 	if sendsMail(fn) {
 		return !onlyLogs(link)
 	}
-	returned := inspect.AnyInstr(link.Parent(), func(instr ssa.Instruction) bool {
+	returned := engine.AnyInstr(link.Parent(), func(instr ssa.Instruction) bool {
 		ret, ok := instr.(*ssa.Return)
 		return ok && len(ret.Results) > 0 && engine.ReturnedValue(ret, 0) == link
 	})
@@ -179,7 +179,7 @@ func reachesMail(c *inspect.Checker, fn *ssa.Function, link ssa.Value) bool {
 
 // calls reports whether caller contains a call of fn.
 func calls(caller, fn *ssa.Function) bool {
-	return inspect.AnyInstr(caller, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(caller, func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		return ok && call.Call.StaticCallee() == fn
 	})
@@ -207,7 +207,7 @@ func onlyLogs(text ssa.Value) bool {
 
 // sendsMail reports whether fn, or a function literal in it, uses a function that sends a message to a person.
 func sendsMail(fn *ssa.Function) bool {
-	return slices.ContainsFunc(fn.AnonFuncs, sendsMail) || inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return slices.ContainsFunc(fn.AnonFuncs, sendsMail) || engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		call, ok := instr.(ssa.CallInstruction)
 		if !ok {
 			return false
@@ -220,7 +220,7 @@ func sendsMail(fn *ssa.Function) bool {
 
 // examinesHost reports whether fn, or a function literal in it, possibly refuses some hosts of a request.
 func examinesHost(fn *ssa.Function) bool {
-	return slices.ContainsFunc(fn.AnonFuncs, examinesHost) || inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return slices.ContainsFunc(fn.AnonFuncs, examinesHost) || engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		host, ok := instr.(ssa.Value)
 		return ok && isHost(host) && refusesHost(host, make(map[ssa.Value]bool))
 	})

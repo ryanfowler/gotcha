@@ -42,7 +42,7 @@ func CheckReflectedOrigins(c *inspect.Checker) {
 			}
 			origin = s.at
 		}
-		if origin == nil || inspect.AnyInstr(fn, checksOrigin) {
+		if origin == nil || engine.AnyInstr(fn, checksOrigin) {
 			return
 		}
 		c.Emit(fn, report.RuleReflectedOrigin, credentials.at.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),

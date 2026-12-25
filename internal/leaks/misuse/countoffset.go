@@ -35,7 +35,7 @@ func CheckCounts(c *inspect.Checker) {
 			return
 		}
 		offset := offsetBefore(call.Call.Args[0], call, strings.HasPrefix(name, gormV2), make(map[ssa.Value]bool))
-		if offset == nil || inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		if offset == nil || engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			return groupsRows(instr) && inspect.CanFollow(instr, call) || removesOffset(instr) && inspect.CanFollow(offset, instr) && inspect.CanFollow(instr, call)
 		}) {
 			return

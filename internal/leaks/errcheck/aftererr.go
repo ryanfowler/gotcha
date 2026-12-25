@@ -31,22 +31,7 @@ import (
 
 // CheckUsesAfterError reports the uses of a nil result after an error.
 func CheckUsesAfterError(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		for _, b := range fn.Blocks {
-			if inspect.UnreachableBlock(b) {
-				continue
-			}
-			for _, instr := range b.Instrs {
-				call, ok := instr.(*ssa.Call)
-				if !ok {
-					continue
-				}
-				if what := nilOnFailure(c, &call.Call); what != "" {
-					checkUseAfterError(c, fn, call, what)
-				}
-			}
-		}
-	}
+	eachNilOnFailure(c, checkUseAfterError)
 }
 
 // failedStep is a step of the code after which the error of a call is, or can be, not nil.

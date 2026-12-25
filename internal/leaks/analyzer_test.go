@@ -307,6 +307,14 @@ func DecodeWithoutClose(url string) (any, error) {
 	return out, nil
 }
 
+func MethodExpressionCookies(url string) ([]*http.Cookie, error) {
+	resp, err := http.Get(url) // want ` + "`" + `HTTP response body from .* is not closed` + "`" + `
+	if err != nil {
+		return nil, err
+	}
+	return (*http.Response).Cookies(resp), nil
+}
+
 // --- Negatives (safe patterns) ---
 
 func SafeDeferClose(url string) ([]byte, error) {

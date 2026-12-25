@@ -48,7 +48,7 @@ func CheckRequestHTML(c *inspect.Checker) {
 		if c.Skip(fn.Pos()) {
 			continue
 		}
-		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			if trusted, ok := instr.(*ssa.ChangeType); ok && trusted.Type().String() == "html/template.HTML" && goesToTemplate(trusted) {
 				if source := htmlFlow.source(trusted.X, 0); source != nil && !htmlFlow.examines(source) {
 					reportRequestHTML(c, fn, trusted, source, "template.HTML turns off the escape of the text")
@@ -106,7 +106,7 @@ func pageOf(fn *ssa.Function, call *ssa.Call, name string) (page []ssa.Value, is
 	}
 	var htmlHeaders map[ssa.Instruction]bool
 	var otherHeaders []*ssa.Call
-	inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		header, ok := instr.(*ssa.Call)
 		if !ok || !setsHeader.HasFunc(inspect.CalleeOf(&header.Call)) {
 			return false

@@ -60,43 +60,36 @@ func neverRedisNil(fn *types.Func) bool {
 //
 // A comparison without a failure is useless, but it does no damage, as in if err != nil && err != sql.ErrNoRows.
 func CheckImpossibleNotFound(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
-		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				var err, target, result ssa.Value
-				equal := true // the result for a not-found error
-				switch x := instr.(type) {
-				case *ssa.BinOp:
-					checkMissingStatus(c, fn, x)
-					if x.Op != token.EQL && x.Op != token.NEQ {
-						continue
-					}
-					err, target, result, equal = x.X, x.Y, x, x.Op == token.EQL
-				case *ssa.Call:
-					if callee := inspect.CalleeOf(&x.Call); !engine.FuncIs(callee, "errors.Is") {
-						continue
-					}
-					err, target, result = x.Call.Args[0], x.Call.Args[1], x
-				default:
-					continue
-				}
-				name, never := notFoundError(target)
-				if never == nil {
-					err, target = target, err
-					name, never = notFoundError(target)
-				}
-				if never == nil {
-					continue
-				}
-				if made := errorMaker(err); made != nil && never(inspect.CalleeOf(&made.Call)) && !continuesLookup(made) && failsFor(result, equal) {
-					reportImpossibleNotFound(c, fn, instr, made, name)
-				}
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		var err, target, result ssa.Value
+		equal := true // the result for a not-found error
+		switch x := instr.(type) {
+		case *ssa.BinOp:
+			checkMissingStatus(c, fn, x)
+			if x.Op != token.EQL && x.Op != token.NEQ {
+				return
 			}
+			err, target, result, equal = x.X, x.Y, x, x.Op == token.EQL
+		case *ssa.Call:
+			if callee := inspect.CalleeOf(&x.Call); !engine.FuncIs(callee, "errors.Is") {
+				return
+			}
+			err, target, result = x.Call.Args[0], x.Call.Args[1], x
+		default:
+			return
 		}
-	}
+		name, never := notFoundError(target)
+		if never == nil {
+			err, target = target, err
+			name, never = notFoundError(target)
+		}
+		if never == nil {
+			return
+		}
+		if made := errorMaker(err); made != nil && never(inspect.CalleeOf(&made.Call)) && !continuesLookup(made) && failsFor(result, equal) {
+			reportImpossibleNotFound(c, fn, instr, made, name)
+		}
+	})
 }
 
 // saysMissing reports whether text tells the user about a missing entry, such as "no such user" or "not found".
@@ -147,7 +140,7 @@ func failsFor(condition ssa.Value, holds bool) bool {
 			if len(branch.Preds) != 1 {
 				return false
 			}
-			return inspect.AnyInstr(x.Parent(), func(instr ssa.Instruction) bool {
+			return engine.AnyInstr(x.Parent(), func(instr ssa.Instruction) bool {
 				return branch.Dominates(instr.Block()) && tellsMissing(instr)
 			})
 		}

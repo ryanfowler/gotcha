@@ -121,7 +121,7 @@ func (r requestData) isStruct(v ssa.Value) bool {
 // stored returns a call in fn that stores the struct or its fields in a database after the call that fills it, or nil. row is
 // the different struct that the call stores, if the code copied the fields to it.
 func (r requestData) stored(fn *ssa.Function) (stored *ssa.Call, row *ssa.Alloc) {
-	inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		if !ok || !engine.Dominates(r.fill, call) {
 			return false
@@ -224,7 +224,7 @@ func (r requestData) hasOtherData() bool {
 // isExamined reports whether fn, or a function literal in it, possibly refuses the data. It compares a field, or gives the data
 // to a function that is not known and that can refuse it.
 func (r requestData) isExamined(fn *ssa.Function) bool {
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.BinOp:
 			switch x.Op {

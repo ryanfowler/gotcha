@@ -101,7 +101,7 @@ func givesAccess(fn *ssa.Function, name string) bool {
 
 // isProvedBefore reports whether the function of reply examines a code or a token of the person before it sends reply.
 func isProvedBefore(reply *ssa.Call) bool {
-	return inspect.AnyInstr(reply.Parent(), func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(reply.Parent(), func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		if !ok {
 			return false
@@ -113,7 +113,7 @@ func isProvedBefore(reply *ssa.Call) bool {
 
 // usesContact reports whether fn, or a function literal in it, uses the address of a person.
 func usesContact(fn *ssa.Function) bool {
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		return slices.ContainsFunc(namesIn(instr), func(name string) bool { return containsAny(strings.ToLower(name), namesContact) })
 	}) || slices.ContainsFunc(fn.AnonFuncs, usesContact)
 }

@@ -52,7 +52,7 @@ func CheckNegativeAmounts(c *inspect.Checker) {
 			reported[sent] = true
 			emitNegativeAmount(c, fn, sent, name, fill, at)
 		}
-		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			switch x := instr.(type) {
 			case *ssa.BinOp:
 				if field := reducedField(x); field != nil && !undoesAddition(x) {
@@ -114,7 +114,7 @@ func storesIn(v ssa.Value, field *types.Var) bool {
 // error.
 func undoesAddition(x *ssa.BinOp) bool {
 	row, field := rowOf(x.X), loadedField(x.X)
-	return inspect.AnyInstr(x.Parent(), func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(x.Parent(), func(instr ssa.Instruction) bool {
 		add, ok := instr.(*ssa.BinOp)
 		return ok && add.Op == token.ADD && loadedField(add.X) == field && rowOf(add.X) == row && inspect.CanFollow(add, x) && !inspect.CanFollow(x, add)
 	})
@@ -337,7 +337,7 @@ func refusesNumber(fn *ssa.Function, sent *types.Var, input *ssa.Alloc, fill *ss
 	if slices.ContainsFunc(fn.AnonFuncs, func(inner *ssa.Function) bool { return refusesNumber(inner, sent, input, fill) }) {
 		return true
 	}
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.UnOp:
 			return loadedField(x) == sent && refusesValue(x, make(map[ssa.Value]bool))

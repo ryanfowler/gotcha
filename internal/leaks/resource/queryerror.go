@@ -45,7 +45,7 @@ func CheckLostQueryErrors(c *inspect.Checker) {
 			continue
 		}
 		var queries []*ssa.Call // the queries whose result the code ignores
-		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			if call, ok := instr.(*ssa.Call); ok && runsQuery.HasFunc(inspect.CalleeOf(&call.Call)) && isIgnored(call) {
 				queries = append(queries, call)
 			}
@@ -55,7 +55,7 @@ func CheckLostQueryErrors(c *inspect.Checker) {
 			continue
 		}
 		reported := make(map[*ssa.Call]bool)
-		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			read, ok := instr.(*ssa.FieldAddr)
 			if !ok || !inspect.TypeIs(read.X.Type(), gormDB, "github.com/jinzhu/gorm.DB") {
 				return false
@@ -94,7 +94,7 @@ func CheckLostQueryErrors(c *inspect.Checker) {
 
 // changedBefore reports whether a call such as db.Rollback() can change the field Error of db before read.
 func changedBefore(read ssa.Instruction, db database) bool {
-	return inspect.AnyInstr(read.Parent(), func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(read.Parent(), func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		return ok && changesError.HasFunc(inspect.CalleeOf(&call.Call)) && inspect.CanFollow(call, read) && databaseOf(call.Call.Args[0]) == db
 	})
@@ -183,7 +183,7 @@ func holdsQuery(c *inspect.Checker, addr ssa.Value) bool {
 		return okA && okB && a == b
 	}
 	return slices.ContainsFunc(c.Prog.Funcs, func(fn *ssa.Function) bool {
-		return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			store, ok := instr.(*ssa.Store)
 			return ok && same(store.Addr) && isQuery(c, store.Val, 0)
 		})
@@ -202,14 +202,14 @@ func isQuery(c *inspect.Checker, v ssa.Value, depth int) bool {
 			return !givesSession(x)
 		}
 		callee := x.Call.StaticCallee()
-		return callee != nil && callee.Pkg == x.Parent().Pkg && inspect.AnyInstr(callee, func(instr ssa.Instruction) bool {
+		return callee != nil && callee.Pkg == x.Parent().Pkg && engine.AnyInstr(callee, func(instr ssa.Instruction) bool {
 			ret, ok := instr.(*ssa.Return)
 			return ok && isQuery(c, engine.ReturnedValue(ret, 0), depth+1)
 		})
 	case *ssa.Parameter:
 		index := slices.Index(x.Parent().Params, x)
 		return slices.ContainsFunc(c.Prog.Funcs, func(fn *ssa.Function) bool {
-			return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+			return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 				call, ok := instr.(ssa.CallInstruction)
 				return ok && call.Common().StaticCallee() == x.Parent() && index < len(call.Common().Args) && isQuery(c, call.Common().Args[index], depth+1)
 			})

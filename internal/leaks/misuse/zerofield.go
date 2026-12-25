@@ -200,7 +200,7 @@ func selectsFields(call *ssa.Call) bool {
 		callee := inspect.CalleeOf(&earlier.Call)
 		if !callsGorm.HasFunc(callee) {
 			helper := earlier.Call.StaticCallee()
-			return helper != nil && inspect.AnyInstr(helper, callsSelect)
+			return helper != nil && engine.AnyInstr(helper, callsSelect)
 		}
 		if callee.Name() == "Select" || callee.Name() == "Scopes" {
 			return true

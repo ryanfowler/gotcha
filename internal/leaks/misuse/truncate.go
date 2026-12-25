@@ -29,47 +29,28 @@ func CheckTruncates(c *inspect.Checker) {
 	if inspect.IsTestPackage(c.Pass.Pkg.Path()) {
 		return
 	}
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) || helpsTests(c, fn) {
-			continue
+	c.EachNamedCall(func(fn *ssa.Function, open *ssa.Call, name string) {
+		if name != "os.OpenFile" || inspect.UnreachableBlock(open.Block()) || c.HelpsTestsAt(fn.Pos()) || !keepsContent(&open.Call) {
+			return
 		}
-		for _, b := range fn.Blocks {
-			if inspect.UnreachableBlock(b) {
-				continue
-			}
-			for _, instr := range b.Instrs {
-				open, ok := instr.(*ssa.Call)
-				if !ok || !keepsContent(&open.Call) {
-					continue
-				}
-				file := inspect.Acquired(open).Value
-				if file == nil {
-					continue
-				}
-				var write *ssa.CallCommon
-				if onlyWrites(file, &write) && write != nil && !isNewFile(c, open, open.Call.Args[0], 0) {
-					reportTruncate(c, fn, open, write)
-				}
-			}
+		file := inspect.Acquired(open).Value
+		if file == nil {
+			return
 		}
-	}
-}
-
-// helpsTests reports whether the file of fn imports the package testing.
-func helpsTests(c *inspect.Checker, fn *ssa.Function) bool {
-	return c.HelpsTestsAt(fn.Pos())
+		var write *ssa.CallCommon
+		if onlyWrites(file, &write) && write != nil && !isNewFile(c, open, open.Call.Args[0], 0) {
+			reportTruncate(c, fn, open, write)
+		}
+	})
 }
 
 // keepsContent reports whether call opens a file for a write, makes the file if it does not
 // exist, and keeps its content if it does.
 func keepsContent(call *ssa.CallCommon) bool {
-	callee := call.StaticCallee()
-	if !engine.SSAFuncIs(callee, "os.OpenFile") {
-		return false
-	}
+	pkg := call.StaticCallee().Pkg.Pkg
 	flags, ok := inspect.IntConst(call.Args[1])
 	has := func(name string) bool {
-		flag, ok := callee.Pkg.Pkg.Scope().Lookup(name).(*types.Const) // the value depends on the system
+		flag, ok := pkg.Scope().Lookup(name).(*types.Const) // the value depends on the system
 		if !ok {
 			return false
 		}
@@ -111,7 +92,8 @@ func onlyWrites(file ssa.Value, write **ssa.CallCommon) bool {
 				if !slices.Contains([]string{"Write", "WriteString", "ReadFrom", "Close", "Chmod", "Chown", "Name", "Sync"}, name) {
 					return false
 				}
-				if (strings.HasPrefix(name, "Write") || name == "ReadFrom") && !isConstant(call.Args[1]) {
+				// A constant text usually gives the same content each time.
+				if (strings.HasPrefix(name, "Write") || name == "ReadFrom") && !inspect.IsConst(inspect.Unconverted(call.Args[1])) {
 					*write = call
 				}
 			case makesWriter.HasFunc(callee) && call.Args[0] == file:
@@ -124,16 +106,6 @@ func onlyWrites(file ssa.Value, write **ssa.CallCommon) bool {
 		}
 	}
 	return true
-}
-
-// isConstant reports whether v is a constant text. A file that gets only such a text usually has
-// the same content each time.
-func isConstant(v ssa.Value) bool {
-	if converted, ok := v.(*ssa.Convert); ok {
-		v = converted.X
-	}
-	_, ok := v.(*ssa.Const)
-	return ok
 }
 
 // makesWriter matches the functions that write to their first argument, or give a writer that
@@ -253,10 +225,7 @@ func pathParts(c *inspect.Checker, path ssa.Value, depth int) (param *ssa.Parame
 	case *ssa.Parameter:
 		return x, false
 	case *ssa.Const:
-		if x.Value == nil || x.Value.Kind() != constant.String {
-			return nil, false
-		}
-		text := constant.StringVal(x.Value)
+		text, _ := inspect.StringConst(x)
 		return nil, strings.HasPrefix(text, "/dev/") || strings.HasPrefix(text, "/proc/") || strings.HasPrefix(text, "/sys/")
 	case *ssa.Call:
 		callee := inspect.CalleeOf(&x.Call)

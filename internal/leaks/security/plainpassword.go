@@ -54,7 +54,7 @@ func eachPasswordComparison(c *inspect.Checker, visit func(fn *ssa.Function, pos
 		if c.Skip(fn.Pos()) {
 			continue
 		}
-		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			comparison, ok := instr.(*ssa.BinOp)
 			if !ok || comparison.Op != token.EQL && comparison.Op != token.NEQ {
 				return false
@@ -132,7 +132,8 @@ func readsRowsOf(name, text string) bool {
 // passwordParameter returns the argument of call for the parameter that the statement compares with a password. A function
 // such as MD5(?) is not such a parameter.
 func passwordParameter(call *ssa.Call, statement ssa.Value, text string) ssa.Value {
-	tokens, ok := parsePasswordSQL(text)
+	// Spaces around "=" make single-field conditions such as "password=?" more than one word for ParseSQL.
+	tokens, ok := inspect.ParseSQL(strings.NewReplacer("`", "", `"`, "", "=", " = ").Replace(text))
 	if !ok {
 		return nil
 	}
@@ -147,33 +148,6 @@ func passwordParameter(call *ssa.Call, statement ssa.Value, text string) ssa.Val
 		}
 	}
 	return nil
-}
-
-// parsePasswordSQL tokenizes text as an SQL statement or a single-field condition such as "password=?".
-func parsePasswordSQL(text string) (inspect.SQLStatement, bool) {
-	text = strings.NewReplacer("`", "", `"`, "").Replace(text) // also names in quotes
-	if tokens, ok := inspect.ParseSQL(text); ok {
-		return tokens, true
-	}
-	if strings.Contains(text, "%s") || !strings.Contains(text, "=") {
-		return nil, false
-	}
-	var statement inspect.SQLStatement
-	for i := 0; i < len(text); {
-		afterName := i > 0 && (text[i-1] == ':' || inspect.IsWordByte(text[i-1]))
-		tok, size := inspect.NextSQLToken(text[i:], afterName)
-		if size == 0 {
-			return nil, false
-		}
-		if tok != "" {
-			statement = append(statement, tok)
-		}
-		i += size
-	}
-	for len(statement) > 0 && statement[len(statement)-1] == ";" {
-		statement = statement[:len(statement)-1]
-	}
-	return statement, len(statement) >= 3 && !slices.Contains(statement, ";")
 }
 
 // passwordPlaceholder returns the index of the parameter that the statement compares with a password, or -1.
@@ -203,7 +177,7 @@ func passwordPlaceholder(s inspect.SQLStatement) int {
 // changesPassword reports whether source is a field that the code possibly changes before the query, for example to a hash.
 func changesPassword(source ssa.Value) bool {
 	field, ok := requestFieldOf(source)
-	return ok && inspect.AnyInstr(field.read.Parent(), func(instr ssa.Instruction) bool {
+	return ok && engine.AnyInstr(field.read.Parent(), func(instr ssa.Instruction) bool {
 		store, ok := instr.(*ssa.Store)
 		return ok && field.isAt(store.Addr) && inspect.CanFollow(field.fill, store) && inspect.CanFollow(store, field.read)
 	})

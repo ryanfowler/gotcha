@@ -43,29 +43,19 @@ var (
 // CheckReusedBuffers reports a slice of a buffer that a channel, a list, a map, or a goroutine gets, if a path leads
 // from there to the next read into the same buffer.
 func CheckReusedBuffers(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachNamedCall(func(fn *ssa.Function, read *ssa.Call, name string) {
+		if !inspect.UnreachableBlock(read.Block()) {
+			checkReusedBuffer(c, fn, read, name)
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				if read, ok := instr.(*ssa.Call); ok && !inspect.UnreachableBlock(b) {
-					checkReusedBuffer(c, fn, read)
-				}
-			}
-		}
-	}
+	})
 }
 
-func checkReusedBuffer(c *inspect.Checker, fn *ssa.Function, read *ssa.Call) {
+func checkReusedBuffer(c *inspect.Checker, fn *ssa.Function, read *ssa.Call, name string) {
 	callee := inspect.CalleeOf(&read.Call)
-	if callee == nil {
-		return
-	}
 	var parts []ssa.Value // the values that share the memory of the buffer
 	var birth ssa.Instruction
 	next := func(instr ssa.Instruction) bool { return instr == read }
-	switch name := c.FullName(callee); {
+	switch {
 	case givesBuffer.Has(name) && len(read.Call.Args) > 0:
 		reader := engine.Origin(read.Call.Args[0])
 		if givesCopies(reader) {

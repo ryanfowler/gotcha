@@ -2,7 +2,6 @@ package misuse
 
 import (
 	"fmt"
-	"go/constant"
 	"go/token"
 	"slices"
 	"strings"
@@ -107,11 +106,7 @@ func comparedText(use ssa.Instruction, line ssa.Value) (string, bool) {
 	if engine.Origin(other) == line {
 		other = compare.Y
 	}
-	k, ok := other.(*ssa.Const)
-	if !ok || k.Value == nil || k.Value.Kind() != constant.String {
-		return "", false
-	}
-	return constant.StringVal(k.Value), true
+	return inspect.StringConst(other)
 }
 
 // usedAfterFailure reports whether use can get the text that read gives together with io.EOF, after a

@@ -417,7 +417,7 @@ func onlySigned(made *ssa.Call) *ssa.Call {
 // limitsTokens reports whether fn reads when a token was made or when it ends, or compares a token with the token that
 // the server keeps, as in user.Token != text.
 func limitsTokens(fn *ssa.Function) bool {
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.Lookup:
 			claims, ok := x.X.Type().Underlying().(*types.Map)

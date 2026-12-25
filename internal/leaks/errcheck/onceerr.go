@@ -28,18 +28,11 @@ import (
 // CheckOnceErrors reports a function that gives the error of a sync.Once only to its first
 // caller.
 func CheckOnceErrors(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		if do, ok := instr.(*ssa.Call); ok {
+			checkOnce(c, fn, do)
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				if do, ok := instr.(*ssa.Call); ok {
-					checkOnce(c, fn, do)
-				}
-			}
-		}
-	}
+	})
 }
 
 // endsWork matches the names of functions such as Close. By convention, the second call of such
@@ -209,18 +202,16 @@ func setsSameSeen(run *ssa.Function, addr ssa.Value, depth int, seen map[*ssa.Fu
 		return false
 	}
 	seen[run] = depth
-	return slices.ContainsFunc(run.Blocks, func(b *ssa.BasicBlock) bool {
-		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-			switch x := instr.(type) {
-			case *ssa.Store:
-				return sameField(x.Addr, addr) && (depth == 0 || isShared(x.Addr))
-			case *ssa.Call:
-				callee := x.Call.StaticCallee()
-				return callee != nil && callee.Pkg == run.Pkg && len(callee.Blocks) > 0 &&
-					setsSameSeen(callee, addr, depth+1, seen)
-			}
-			return false
-		})
+	return engine.AnyInstr(run, func(instr ssa.Instruction) bool {
+		switch x := instr.(type) {
+		case *ssa.Store:
+			return inspect.SameStorage(x.Addr, addr) && (depth == 0 || isShared(x.Addr))
+		case *ssa.Call:
+			callee := x.Call.StaticCallee()
+			return callee != nil && callee.Pkg == run.Pkg && len(callee.Blocks) > 0 &&
+				setsSameSeen(callee, addr, depth+1, seen)
+		}
+		return false
 	})
 }
 
@@ -242,14 +233,6 @@ func testsShared(fn, run *ssa.Function) bool {
 		f, _ := inspect.FactOf(branch.Cond, true)
 		return examines(f.X) || examines(f.Y)
 	})
-}
-
-// sameField reports whether two addresses are of the same package variable, or of the same
-// field of a type.
-func sameField(a, b ssa.Value) bool {
-	x, ok := a.(*ssa.FieldAddr)
-	y, ok2 := b.(*ssa.FieldAddr)
-	return a == b || ok && ok2 && x.Field == y.Field && types.Identical(x.X.Type(), y.X.Type())
 }
 
 func reportOnce(c *inspect.Checker, fn *ssa.Function, do *ssa.Call, stored *ssa.Store, ret *ssa.Return) {

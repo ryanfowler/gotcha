@@ -20,7 +20,7 @@ var findsFiles = map[string]int{"path/filepath.Glob": 0, "path/filepath.Match": 
 func CheckRecursiveGlobs(c *inspect.Checker) {
 	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
 		i, ok := findsFiles[name]
-		if !ok || !hasDoubleStar(call.Call.Args[i]) {
+		if !ok || !hasDoubleStar(patternPart{call.Call.Args[i], true, true}, make(map[patternPart]bool)) {
 			return
 		}
 		c.Emit(fn, report.RuleRecursiveGlob, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
@@ -30,43 +30,37 @@ func CheckRecursiveGlobs(c *inspect.Checker) {
 	})
 }
 
-// hasDoubleStar reports whether pattern has a constant part with ** as the name of a folder.
-func hasDoubleStar(pattern ssa.Value) bool {
-	pattern = engine.Origin(pattern)
-	if text, ok := inspect.StringConst(pattern); ok {
-		return isDoubleStar(text, true, true)
+// patternPart is a part of a pattern. first and last tell whether the part has the start and the end of the pattern.
+type patternPart struct {
+	text        ssa.Value
+	first, last bool
+}
+
+// hasDoubleStar reports whether part has a constant with ** as the name of a folder. seen holds the parts that it already
+// examined, because a variable can be a part of itself. One value can occur at different positions in a pattern.
+func hasDoubleStar(part patternPart, seen map[patternPart]bool) bool {
+	part.text = engine.Origin(part.text)
+	if seen[part] {
+		return false
 	}
-	switch x := pattern.(type) {
+	seen[part] = true
+	if text, ok := inspect.StringConst(part.text); ok {
+		return isDoubleStar(text, part.first, part.last)
+	}
+	switch x := part.text.(type) {
 	case *ssa.BinOp:
 		// The compiler joins two constants. Thus a sum has an unknown part next to each constant one.
-		if text, ok := inspect.StringConst(engine.Origin(x.Y)); ok && isDoubleStar(text, false, true) {
-			return true
-		}
-		if text, ok := inspect.StringConst(engine.Origin(x.X)); ok {
-			return isDoubleStar(text, true, false)
-		}
-		return hasDoubleStarInside(x.X)
+		return hasDoubleStar(patternPart{x.X, part.first, false}, seen) || hasDoubleStar(patternPart{x.Y, false, part.last}, seen)
 	case *ssa.Call:
-		if callee := inspect.CalleeOf(&x.Call); engine.FuncIs(callee, "path/filepath.Join", "path.Join") {
-			return slices.ContainsFunc(inspect.ArgsOf(&x.Call), hasDoubleStar)
+		if part.first && part.last {
+			if callee := inspect.CalleeOf(&x.Call); engine.FuncIs(callee, "path/filepath.Join", "path.Join") {
+				return slices.ContainsFunc(inspect.ArgsOf(&x.Call), func(arg ssa.Value) bool {
+					return hasDoubleStar(patternPart{arg, true, true}, seen)
+				})
+			}
 		}
 	}
 	return false
-}
-
-// hasDoubleStarInside is like hasDoubleStar for the start of a sum, whose last folder can continue in the next part.
-func hasDoubleStarInside(start ssa.Value) bool {
-	x, ok := engine.Origin(start).(*ssa.BinOp)
-	if !ok {
-		return false
-	}
-	if text, ok := inspect.StringConst(engine.Origin(x.Y)); ok && isDoubleStar(text, false, false) {
-		return true
-	}
-	if text, ok := inspect.StringConst(engine.Origin(x.X)); ok {
-		return isDoubleStar(text, true, false)
-	}
-	return hasDoubleStarInside(x.X)
 }
 
 // isDoubleStar reports whether text has ** as the complete name of a folder. first and last tell whether the text has the

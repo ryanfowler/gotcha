@@ -301,7 +301,7 @@ func (e *envUses) changedGlobals(prog *engine.Program) map[*ssa.Global]bool {
 		if early && isInit(fn) {
 			continue // it runs before main, so it can only give the variable a different value too early
 		}
-		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			operands = instr.Operands(operands[:0])
 			for _, operand := range operands {
 				if global, ok := (*operand).(*ssa.Global); ok && !changed[global] && global.Pkg != nil && inspect.InModule(e.pass, global.Pkg.Pkg) && !e.onlyReads(instr) {

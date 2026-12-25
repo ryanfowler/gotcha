@@ -219,10 +219,11 @@ func SetsField(fn *ssa.Function, field *ssa.FieldAddr, depth int) bool {
 	})
 }
 
-// StoredIn returns the values that the code writes directly to field.
-func StoredIn(field *ssa.FieldAddr) (values []ssa.Value) {
-	for _, ref := range *field.Referrers() {
-		if store, ok := ref.(*ssa.Store); ok && store.Addr == field {
+// StoredIn returns the values that the code writes directly to addr, which must be
+// the address of a local variable or a field.
+func StoredIn(addr ssa.Value) (values []ssa.Value) {
+	for _, ref := range *addr.Referrers() {
+		if store, ok := ref.(*ssa.Store); ok && store.Addr == addr {
 			values = append(values, store.Val)
 		}
 	}
@@ -353,12 +354,6 @@ func ElementsOf(slice *ssa.Slice) []ssa.Value {
 // PipeWriter is the writer of an io.Pipe. A read from the pipe returns only if the writer writes data or closes the
 // pipe.
 var PipeWriter = &Resource{Name: "pipe writer", Releases: []string{"Close", "CloseWithError"}}
-
-// canClose reports whether an interface has the method Close.
-func canClose(t types.Type) bool {
-	obj, _, _ := types.LookupFieldOrMethod(t, false, nil, "Close")
-	return obj != nil
-}
 
 // A formatVerb is a verb of a format string, such as %-5d.
 type formatVerb struct {
@@ -541,10 +536,6 @@ func usesOfObjectSeen(v ssa.Value, seen map[ssa.Value]bool) (uses []ssa.Instruct
 	return uses
 }
 
-func AnyInstr(fn *ssa.Function, match func(ssa.Instruction) bool) bool {
-	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool { return slices.ContainsFunc(b.Instrs, match) })
-}
-
 // InitialValue returns the value that the declaration of a package variable gives it. It returns nil if a different
 // statement of the package can replace this value.
 func (c *Checker) InitialValue(variable *ssa.Global) ssa.Value {
@@ -562,13 +553,8 @@ func (c *Checker) InitialValue(variable *ssa.Global) ssa.Value {
 			}
 			return false
 		}
-		if c.Prog.SSA != nil && c.Prog.SSA.Pkg != nil {
-			if init := c.Prog.SSA.Pkg.Func("init"); init != nil {
-				AnyInstr(init, visit)
-			}
-		}
-		for _, fn := range c.Prog.Funcs {
-			AnyInstr(fn, visit)
+		for _, fn := range c.FuncsAndInit() {
+			engine.AnyInstr(fn, visit)
 		}
 	}
 	return c.initialValues[variable]

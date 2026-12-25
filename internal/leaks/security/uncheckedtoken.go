@@ -73,13 +73,13 @@ func mustCheckToken(fn *ssa.Function, parse *ssa.Call) bool {
 func refusesAfter(parse *ssa.Call) bool {
 	fn := parse.Parent()
 	var nexts []ssa.Instruction
-	inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		if call, ok := instr.(*ssa.Call); ok && isNext(call) {
 			nexts = append(nexts, call)
 		}
 		return false
 	})
-	return len(nexts) > 0 && inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return len(nexts) > 0 && engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		if call, ok := instr.(*ssa.Call); ok {
 			return stopsNext.HasFunc(inspect.CalleeOf(&call.Call)) && inspect.CanFollow(parse, call)
 		}
@@ -165,7 +165,7 @@ func usesResult(call *ssa.Call) bool {
 // says it, or a function that gets the same text and gives an error that the code uses.
 func checksElsewhere(fn *ssa.Function, call *ssa.Call) bool {
 	texts := textsOf(call)
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		other, ok := instr.(*ssa.Call)
 		if !ok || other == call {
 			return false

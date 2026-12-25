@@ -79,9 +79,7 @@ var sendsData = inspect.NameWords{MatchCase: true, Starts: inspect.Words("Write 
 // gives reports whether fn can give nil without an error. pos is the return statement, or token.NoPos if fn is
 // in a different package.
 func (n nilResults) gives(fn *ssa.Function) (pos token.Pos, ok bool) {
-	if origin := fn.Origin(); origin != nil {
-		fn = origin
-	}
+	fn = engine.Declared(fn)
 	obj, ok := fn.Object().(*types.Func)
 	if !ok || obj.Pkg() == n.pass.Pkg {
 		pos = n.known[fn]
@@ -156,13 +154,7 @@ func (n nilResults) nilReturn(fn *ssa.Function) token.Pos {
 //		return nil, nil
 //	}
 func knownToCaller(ret *ssa.Return) bool {
-	b := ret.Block()
-	for range engine.MaxSteps {
-		if len(b.Preds) != 1 || len(b.Preds[0].Succs) != 1 {
-			break
-		}
-		b = b.Preds[0]
-	}
+	b := blockStart(ret.Block())
 	return len(b.Preds) > 0 && !slices.ContainsFunc(b.Preds, func(pred *ssa.BasicBlock) bool {
 		branch, ok := pred.Instrs[len(pred.Instrs)-1].(*ssa.If)
 		return !ok || !fromArguments(branch.Cond, 0)
@@ -240,16 +232,8 @@ func fromArguments(v ssa.Value, depth int) bool {
 	case *ssa.Const, *ssa.Global, *ssa.Parameter, *ssa.FreeVar:
 		return true
 	case *ssa.Alloc:
-		var stored ssa.Value
-		for _, ref := range *x.Referrers() {
-			if store, ok := ref.(*ssa.Store); ok && store.Addr == x {
-				if stored != nil {
-					return false
-				}
-				stored = store.Val
-			}
-		}
-		return stored != nil && fromArguments(stored, depth+1)
+		store := inspect.SoleAllocStore(x.Parent(), x)
+		return store != nil && fromArguments(store.Val, depth+1)
 	case *ssa.BinOp:
 		return fromArguments(x.X, depth+1) && fromArguments(x.Y, depth+1)
 	case *ssa.UnOp:

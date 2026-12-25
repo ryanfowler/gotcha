@@ -17,25 +17,18 @@ import (
 //
 //	if err == errors.New("not found") { // always false
 func CheckFreshErrors(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		if made := comparedWithNew(c, instr); made != nil && !inspect.UnreachableBlock(instr.Block()) {
+			c.Emit(fn, report.RuleFreshErrorCompare, instr.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+				"no error is equal to a new error",
+				"this comparison gives the same result for each error, because "+inspect.CalleeOf(&made.Call).Name()+
+					" makes a new error that is different from all others; compare with a package variable",
+				[]report.Evidence{
+					{Pos: made.Pos(), Label: "the code makes a new error here"},
+					{Pos: instr.Pos(), Label: "no error is equal to it", Kind: report.StepConflict},
+				})
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				if made := comparedWithNew(c, instr); made != nil && !inspect.UnreachableBlock(b) {
-					c.Emit(fn, report.RuleFreshErrorCompare, instr.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
-						"no error is equal to a new error",
-						"this comparison gives the same result for each error, because "+inspect.CalleeOf(&made.Call).Name()+
-							" makes a new error that is different from all others; compare with a package variable",
-						[]report.Evidence{
-							{Pos: made.Pos(), Label: "the code makes a new error here"},
-							{Pos: instr.Pos(), Label: "no error is equal to it", Kind: report.StepConflict},
-						})
-				}
-			}
-		}
-	}
+	})
 }
 
 // comparedWithNew returns the call that makes a new error, if instr compares an error with it, and no other code gets

@@ -2,7 +2,6 @@ package httpserver
 
 import (
 	"fmt"
-	"go/token"
 	"slices"
 	"strings"
 
@@ -59,16 +58,12 @@ func CheckRepliesAfterBind(c *inspect.Checker) {
 // failedBind returns the last call of a Bind method on context that failed each time at runs, or nil.
 func failedBind(at ssa.Instruction, context ssa.Value) (bind *ssa.Call) {
 	engine.Conditions(at, func(branch *ssa.If, holds bool) {
-		compare, ok := branch.Cond.(*ssa.BinOp)
-		if !ok || bind != nil || holds != (compare.Op == token.NEQ) {
+		check, ok := inspect.FactOf(branch.Cond, holds)
+		if !ok || !check.IsNilCheck() || check.Holds || bind != nil {
 			return
 		}
-		err, other := compare.X, compare.Y
-		if engine.IsNilConst(err) {
-			err, other = other, err
-		}
-		call, ok := engine.Origin(err).(*ssa.Call)
-		if !ok || !engine.IsNilConst(other) {
+		call, ok := engine.Origin(check.X).(*ssa.Call)
+		if !ok {
 			return
 		}
 		callee := inspect.CalleeOf(&call.Call)

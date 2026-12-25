@@ -3,7 +3,6 @@ package misuse
 import (
 	"fmt"
 	"go/ast"
-	"go/constant"
 	"go/types"
 	"strings"
 
@@ -25,11 +24,7 @@ func CheckCutsets(c *inspect.Checker) {
 		if !ok {
 			return
 		}
-		cutset, ok := call.Call.Args[1].(*ssa.Const)
-		if !ok || cutset.Value == nil || cutset.Value.Kind() != constant.String {
-			return
-		}
-		if text := constant.StringVal(cutset.Value); trim.wrong(text) && !strings.Contains(strings.ToLower(text), "abc") {
+		if text, ok := inspect.StringConst(call.Call.Args[1]); ok && trim.wrong(text) && !strings.Contains(strings.ToLower(text), "abc") {
 			reportCutset(c, fn, call, inspect.CalleeOf(&call.Call).Name(), trim.fix, text)
 		}
 	})

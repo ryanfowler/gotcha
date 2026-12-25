@@ -88,8 +88,8 @@ func givesWait(fn *ssa.Function, start *ssa.Go) bool {
 		}
 		for i := range ret.Results {
 			closure, ok := engine.ReturnedValue(ret, i).(*ssa.MakeClosure)
-			if ok && shares(closure) && slices.ContainsFunc(closure.Fn.(*ssa.Function).Blocks, func(b *ssa.BasicBlock) bool {
-				return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool { return inspect.WaitsHere(instr, 0) })
+			if ok && shares(closure) && engine.AnyInstr(closure.Fn.(*ssa.Function), func(instr ssa.Instruction) bool {
+				return inspect.WaitsHere(instr, 0)
 			}) {
 				return true
 			}
@@ -100,11 +100,8 @@ func givesWait(fn *ssa.Function, start *ssa.Go) bool {
 
 // canSignal reports whether t is a channel or a WaitGroup, or a pointer to one of them.
 func canSignal(t types.Type) bool {
-	if ptr, ok := t.Underlying().(*types.Pointer); ok {
-		t = ptr.Elem()
-	}
-	_, channel := t.Underlying().(*types.Chan)
-	return channel || inspect.TypeIs(t, "sync.WaitGroup")
+	t = engine.Deref(t)
+	return engine.IsChan(t) || inspect.TypeIs(t, "sync.WaitGroup")
 }
 
 // longName matches the names of functions that can run for the rest of the request.

@@ -55,27 +55,15 @@ func CheckTokenLogs(c *inspect.Checker) {
 func hasFailed(sign *ssa.Call, at ssa.Instruction) bool {
 	failed := false
 	engine.Conditions(at, func(branch *ssa.If, holds bool) {
-		compare, ok := branch.Cond.(*ssa.BinOp)
-		if !ok {
-			return
-		}
-		value, other := compare.X, compare.Y
-		if engine.IsNilConst(value) {
-			value, other = other, value
-		}
-		err, ok := engine.Origin(value).(*ssa.Extract)
-		ok = ok && engine.IsNilConst(other)
-		failed = failed || ok && err.Tuple == ssa.Value(sign) && holds == (compare.Op == token.NEQ)
+		fact, ok := inspect.FactOf(branch.Cond, holds)
+		failed = failed || ok && fact.IsNilCheck() && !fact.Holds && inspect.IsErrorOf(fact.X, sign)
 	})
 	return failed
 }
 
 // isUsedByServer reports whether code other than a log gets the token that sign makes, for example the caller or a client.
 func isUsedByServer(sign *ssa.Call) bool {
-	return slices.ContainsFunc(*sign.Referrers(), func(ref ssa.Instruction) bool {
-		text, ok := ref.(*ssa.Extract)
-		return ok && text.Index == 0 && isGivenAway(text)
-	})
+	return slices.ContainsFunc(inspect.ResultsOf(sign, 0), isGivenAway)
 }
 
 // isGivenAway reports whether code other than a log gets text, or a longer text that contains it.

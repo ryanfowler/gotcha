@@ -31,25 +31,18 @@ var commitMethods = map[string][]string{
 // CheckCommits reports a commit whose error the code ignores, if the transaction can change
 // data.
 func CheckCommits(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		commit, ok := instr.(ssa.CallInstruction)
+		if !ok || !isCommit(commit.Common()) {
+			return
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				commit, ok := instr.(ssa.CallInstruction)
-				if !ok || !isCommit(commit.Common()) {
-					continue
-				}
-				if call, ok := commit.(*ssa.Call); ok && isUsed(call) {
-					continue
-				}
-				if tx := inspect.ReceiverOf(commit.Common()); !onlyReadsData(fn, tx) && !hasReadOnlyOption(fn) && !readsGormError(fn, commit, tx) {
-					reportCommit(c, fn, commit)
-				}
-			}
+		if call, ok := commit.(*ssa.Call); ok && isUsed(call) {
+			return
 		}
-	}
+		if tx := inspect.ReceiverOf(commit.Common()); !onlyReadsData(fn, tx) && !hasReadOnlyOption(fn) && !readsGormError(fn, commit, tx) {
+			reportCommit(c, fn, commit)
+		}
+	})
 }
 
 // isCommit reports whether a call commits a transaction and gives an error.
@@ -101,8 +94,8 @@ func onlyReadsData(fn *ssa.Function, tx ssa.Value) bool {
 func readsOnly(name string, call *ssa.CallCommon) bool {
 	if strings.HasPrefix(name, "Query") {
 		return slices.ContainsFunc(call.Args, func(arg ssa.Value) bool {
-			k, ok := arg.(*ssa.Const)
-			return ok && k.Value != nil && k.Value.Kind() == constant.String && inspect.IsReadSQL(constant.StringVal(k.Value))
+			text, ok := inspect.StringConst(arg)
+			return ok && inspect.IsReadSQL(text)
 		})
 	}
 	return strings.HasPrefix(name, "Get") || strings.HasPrefix(name, "Select") || strings.HasPrefix(name, "View")
@@ -136,7 +129,7 @@ func eachUse(fn *ssa.Function, v ssa.Value, visit func(*ssa.CallCommon)) {
 // hasReadOnlyOption reports whether fn asks for a transaction that cannot change data, as with
 // &sql.TxOptions{ReadOnly: true}.
 func hasReadOnlyOption(fn *ssa.Function) bool {
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		store, ok := instr.(*ssa.Store)
 		if !ok {
 			return false
@@ -157,7 +150,7 @@ func readsGormError(fn *ssa.Function, commit ssa.Instruction, tx ssa.Value) bool
 	if !inspect.TypeIs(tx.Type(), gormDB) {
 		return false
 	}
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		field, ok := instr.(*ssa.FieldAddr)
 		if !ok || !engine.MayPrecede(commit, field, nil) || !inspect.SameOrigin(engine.Origin(field.X), engine.Origin(tx)) {
 			return false

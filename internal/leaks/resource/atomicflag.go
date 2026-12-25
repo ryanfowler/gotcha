@@ -131,7 +131,7 @@ func calledAlone(c *inspect.Checker, fn *ssa.Function) bool {
 			if callee == nil {
 				return false
 			}
-			if callee == fn || callee.Origin() == fn {
+			if engine.Declared(callee) == fn {
 				return acquiresLock(caller, call)
 			}
 			return callee.RelString(nil) == "(*sync.Once).Do" && isFunction(call.Common().Args[1], fn)
@@ -176,7 +176,7 @@ var (
 
 // anyCall reports whether test is true for a call of fn, which can be a defer or go statement.
 func anyCall(fn *ssa.Function, test func(ssa.CallInstruction) bool) bool {
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		call, ok := instr.(ssa.CallInstruction)
 		return ok && test(call)
 	})

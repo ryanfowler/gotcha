@@ -133,7 +133,7 @@ func checkPipeRead(c *inspect.Checker, fn *ssa.Function, p outputPipe) bool {
 // waitsBetween reports whether the function can wait for a goroutine after it starts the
 // goroutine first, and before it starts the goroutine second.
 func (p *outputPipe) waitsBetween(first, second *ssa.Go) bool {
-	return inspect.AnyInstr(first.Parent(), func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(first.Parent(), func(instr ssa.Instruction) bool {
 		_, deferred := instr.(*ssa.Defer)
 		return !deferred && inspect.WaitsHere(instr, 0) && engine.MayPrecede(first, instr, p.made) && engine.MayPrecede(instr, second, p.made)
 	})
@@ -222,7 +222,7 @@ func (p *outputPipe) drainedBy(call *ssa.CallCommon, depth int) bool {
 			}
 		}
 	}
-	return len(inner.values) > 0 && inspect.AnyInstr(callee, func(instr ssa.Instruction) bool {
+	return len(inner.values) > 0 && engine.AnyInstr(callee, func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		return ok && (inner.readsAll(call) || inner.drainedBy(&call.Call, depth+1))
 	})

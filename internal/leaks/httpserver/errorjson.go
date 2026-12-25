@@ -21,11 +21,11 @@ import (
 var (
 	// writesJSON matches the functions that write their argument as JSON. writtenJSON gives the argument.
 	writesJSON = engine.NewFuncSet(map[string]string{
-		"encoding/json":                         "Marshal MarshalIndent",
-		"(*encoding/json.Encoder)":              "Encode",
-		"(*github.com/gin-gonic/gin.Context)":   "JSON IndentedJSON PureJSON SecureJSON AsciiJSON JSONP AbortWithStatusJSON",
+		"encoding/json":                       "Marshal MarshalIndent",
+		"(*encoding/json.Encoder)":            "Encode",
+		"(*github.com/gin-gonic/gin.Context)": "JSON IndentedJSON PureJSON SecureJSON AsciiJSON JSONP AbortWithStatusJSON",
 		"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)": "JSON JSONPretty",
-		"(*github.com/gofiber/fiber/v*.Ctx) (github.com/gofiber/fiber/v*.Ctx)": "JSON",
+		"(*github.com/gofiber/fiber/v*.Ctx) (github.com/gofiber/fiber/v*.Ctx)":         "JSON",
 	})
 	// hasStatus matches those functions of writesJSON that have a status code before the value.
 	hasStatus = engine.NewFuncSet(map[string]string{"(*github.com/gin-gonic/gin.Context) (github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)": "*"})
@@ -188,7 +188,7 @@ func losesMessage(c *inspect.Checker, call *ssa.Call, err ssa.Value) bool {
 		return true
 	}
 	from := c.Pass.Pkg
-	if callee != nil && callee.Pkg() != nil && !isOwnPackage(c, callee.Pkg()) {
+	if callee != nil && callee.Pkg() != nil && !inspect.InKnownModule(c.Pass, callee.Pkg()) {
 		from = callee.Pkg()
 	}
 	return !givesJSONError(c, from)
@@ -210,28 +210,17 @@ func makerOf(err ssa.Value) *types.Func {
 func isCheckedFailure(call *ssa.Call, err ssa.Value) bool {
 	checked := false
 	engine.Conditions(call, func(branch *ssa.If, holds bool) {
-		compare, ok := branch.Cond.(*ssa.BinOp)
-		if ok && (compare.Op == token.NEQ) == holds && (compare.Op == token.NEQ || compare.Op == token.EQL) {
-			checked = checked || inspect.SameError(engine.Origin(compare.X), engine.Origin(err)) && engine.IsNilConst(compare.Y) || inspect.SameError(engine.Origin(compare.Y), engine.Origin(err)) && engine.IsNilConst(compare.X)
-		}
+		check, ok := inspect.FactOf(branch.Cond, holds)
+		checked = checked || ok && check.IsNilCheck() && !check.Holds && inspect.SameError(engine.Origin(check.X), engine.Origin(err))
 	})
 	return checked
-}
-
-// isOwnPackage reports whether pkg belongs to the module that gotcha examines.
-func isOwnPackage(c *inspect.Checker, pkg *types.Package) bool {
-	if c.Pass.Module == nil {
-		return pkg == c.Pass.Pkg
-	}
-	root := c.Pass.Module.Path
-	return pkg == c.Pass.Pkg || pkg.Path() == root || strings.HasPrefix(pkg.Path(), root+"/")
 }
 
 // givesJSONError reports whether the functions of pkg can give an error that has a JSON form. Such an error has a type of
 // pkg, or of a package that pkg uses. For a package of the module, only the direct imports of the module count, because
 // one of the indirect imports almost always has such a type.
 func givesJSONError(c *inspect.Checker, from *types.Package) bool {
-	own := isOwnPackage(c, from)
+	own := inspect.InKnownModule(c.Pass, from)
 	seen := make(map[*types.Package]bool)
 	var visit func(pkg *types.Package) bool
 	visit = func(pkg *types.Package) bool {
@@ -239,7 +228,7 @@ func givesJSONError(c *inspect.Checker, from *types.Package) bool {
 			return false
 		}
 		seen[pkg] = true
-		return hasJSONError(c, pkg) || (!own || isOwnPackage(c, pkg)) && slices.ContainsFunc(pkg.Imports(), visit)
+		return hasJSONError(c, pkg) || (!own || inspect.InKnownModule(c.Pass, pkg)) && slices.ContainsFunc(pkg.Imports(), visit)
 	}
 	return visit(from)
 }
@@ -250,7 +239,7 @@ func hasJSONError(c *inspect.Checker, pkg *types.Package) bool {
 		return false
 	}
 	// A type of the standard library gives no reason: os.PathError gives {"Op":"open","Path":"a","Err":{}}.
-	isStandard := !isOwnPackage(c, pkg) && !strings.Contains(strings.Split(pkg.Path(), "/")[0], ".")
+	isStandard := !inspect.InKnownModule(c.Pass, pkg) && !strings.Contains(strings.Split(pkg.Path(), "/")[0], ".")
 	for _, name := range pkg.Scope().Names() {
 		declared, ok := pkg.Scope().Lookup(name).(*types.TypeName)
 		if !ok || declared.IsAlias() || types.IsInterface(declared.Type()) {

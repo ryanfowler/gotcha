@@ -15,11 +15,11 @@ import (
 var (
 	// readsJSON matches the functions that set the fields of their last argument from JSON.
 	readsJSON = engine.NewFuncSet(map[string]string{
-		"encoding/json":                         "Unmarshal",
-		"(*encoding/json.Decoder)":              "Decode",
-		"(*github.com/gin-gonic/gin.Context)":   "ShouldBindJSON BindJSON ShouldBind Bind",
+		"encoding/json":                       "Unmarshal",
+		"(*encoding/json.Decoder)":            "Decode",
+		"(*github.com/gin-gonic/gin.Context)": "ShouldBindJSON BindJSON ShouldBind Bind",
 		"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)": "Bind",
-		"(*github.com/gofiber/fiber/v*.Ctx)":    "BodyParser",
+		"(*github.com/gofiber/fiber/v*.Ctx)":                                           "BodyParser",
 	})
 	// scansTargets matches the functions that write to each of their arguments.
 	scansTargets = engine.NewFuncSet(map[string]string{
@@ -158,7 +158,7 @@ func CheckTargets(c *inspect.Checker) {
 // onlyMakesSQL reports whether fn is a function literal for the method ToSQL of GORM. The calls in it do not read rows, so
 // they do not need a pointer.
 func onlyMakesSQL(fn *ssa.Function) bool {
-	return fn.Parent() != nil && inspect.AnyInstr(fn.Parent(), func(instr ssa.Instruction) bool {
+	return fn.Parent() != nil && engine.AnyInstr(fn.Parent(), func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		return ok && inspect.CalleeName(call) == "(*gorm.io/gorm.DB).ToSQL" && inspect.LiteralOf(call.Call.Args[1]) == fn
 	})

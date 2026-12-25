@@ -214,7 +214,7 @@ func (c *Checker) ResourceFrom(call *ssa.CallCommon) *Resource {
 	results := call.Signature().Results()
 	if !strings.Contains(domain, ".") || callee.Pkg() == c.Pass.Pkg && !call.IsInvoke() ||
 		results.Len() != 2 || !engine.TypeIs(results.At(0).Type(), "io.ReadCloser") ||
-		!types.Identical(results.At(1).Type(), types.Universe.Lookup("error").Type()) {
+		!IsError(results.At(1).Type()) {
 		return nil
 	}
 	return OpenReader
@@ -422,7 +422,7 @@ func (u *resourceUses) visit(v ssa.Value, own bool) {
 		case *ssa.DebugRef, *ssa.BinOp:
 		case *ssa.MakeInterface:
 			// Code that gets a pipe as an io.Writer does not close it.
-			if u.Resource != PipeWriter || canClose(x.Type()) {
+			if u.Resource != PipeWriter || HasMethod(x.Type(), "Close") {
 				u.visit(x, own)
 			}
 		case *ssa.ChangeInterface:
@@ -439,7 +439,7 @@ func (u *resourceUses) visit(v ssa.Value, own bool) {
 			u.acquisition.AddUnknown(x, u.activePhi)
 		case *ssa.Extract:
 			// An error does not use the resource.
-			if !types.Identical(x.Type(), types.Universe.Lookup("error").Type()) {
+			if !IsError(x.Type()) {
 				u.visit(x, false)
 			}
 		case *ssa.FieldAddr:

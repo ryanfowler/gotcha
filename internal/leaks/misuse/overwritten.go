@@ -73,8 +73,8 @@ func keeps(instr ssa.Instruction, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]
 		if !inspect.IsBuiltin(&x.Call, "append") || len(x.Call.Args) != 2 || !growsInLoop(x, hdr, body) {
 			break
 		}
-		if element := soleElement(x.Call.Args[1]); element != nil {
-			return keptValue{element, x, "adds it to a slice"}, true
+		if elements, _ := inspect.VariadicArgs(&x.Call); len(elements) == 1 && x.Call.Args[1].(*ssa.Slice).X.(*ssa.Alloc).Comment == "varargs" {
+			return keptValue{elements[0], x, "adds it to a slice"}, true
 		}
 	case *ssa.MapUpdate:
 		if !madeIn(x.Map, body) {
@@ -192,28 +192,6 @@ func resets(addr ssa.Value, body map[*ssa.BasicBlock]bool) bool {
 		}
 	}
 	return false
-}
-
-// soleElement returns the element of the slice that the compiler makes for append(list, element).
-func soleElement(args ssa.Value) ssa.Value {
-	slice, ok := args.(*ssa.Slice)
-	if !ok {
-		return nil
-	}
-	array, ok := slice.X.(*ssa.Alloc)
-	if !ok || array.Comment != "varargs" {
-		return nil
-	}
-	for _, ref := range *array.Referrers() {
-		if element, ok := ref.(*ssa.IndexAddr); ok {
-			for _, use := range *element.Referrers() {
-				if store, ok := use.(*ssa.Store); ok && len(*array.Referrers()) == 2 {
-					return store.Val
-				}
-			}
-		}
-	}
-	return nil
 }
 
 // waitsIn reports whether a loop receives from a channel, or calls a method such as Wait.

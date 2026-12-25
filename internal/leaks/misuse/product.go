@@ -2,7 +2,6 @@ package misuse
 
 import (
 	"fmt"
-	"go/constant"
 	"go/token"
 	"time"
 
@@ -20,22 +19,15 @@ import (
 //
 // The product usually does not fit in 64 bits, so its value can also be negative.
 func CheckDurationProducts(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		number, unit := timesUnit(instr)
+		if number == nil {
+			return
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				number, unit := timesUnit(instr)
-				if number == nil {
-					continue
-				}
-				if source := completeDuration(number); source != "" {
-					reportProduct(c, fn, instr.(*ssa.BinOp), source, unit)
-				}
-			}
+		if source := completeDuration(number); source != "" {
+			reportProduct(c, fn, instr.(*ssa.BinOp), source, unit)
 		}
-	}
+	})
 }
 
 // timesUnit returns the number that instr multiplies by a unit of time, and the unit. It ignores time.Microsecond,
@@ -46,11 +38,8 @@ func timesUnit(instr ssa.Instruction) (number ssa.Value, unit time.Duration) {
 		return nil, 0
 	}
 	for _, pair := range [][2]ssa.Value{{x.X, x.Y}, {x.Y, x.X}} {
-		k, ok := pair[1].(*ssa.Const)
-		if !ok || k.Value == nil || k.Value.Kind() != constant.Int {
-			continue
-		}
-		switch d := time.Duration(k.Int64()); d {
+		n, _ := inspect.IntConst(pair[1])
+		switch d := time.Duration(n); d {
 		case time.Millisecond, time.Second, time.Minute, time.Hour:
 			return pair[0], d
 		}
