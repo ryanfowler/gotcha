@@ -145,14 +145,14 @@ func checkPage(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, page []ssa.
 	var sources []ssa.Value
 	var text string
 	if inspect.CalleeName(call) == "fmt.Fprintf" {
-		text = htmlFlow.format(page, &sources, 0)
+		text = htmlFlow.format(page, &sources, new(int))
 	} else {
 		var parts strings.Builder
 		for _, part := range page {
 			if bytes, ok := engine.Origin(part).(*ssa.Convert); ok {
 				part = bytes.X
 			}
-			parts.WriteString(htmlFlow.render(part, &sources, 0))
+			parts.WriteString(htmlFlow.render(part, &sources))
 		}
 		text = parts.String()
 	}

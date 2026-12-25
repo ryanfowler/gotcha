@@ -70,7 +70,7 @@ var (
 			return sources
 		},
 		inArgument: func(flow requestFlow, call *ssa.Call, param int) (sources []ssa.Value) {
-			flow.render(argumentOf(call, param), &sources, 0)
+			flow.render(argumentOf(call, param), &sources)
 			return sources
 		},
 	}
@@ -104,7 +104,7 @@ func (t *textUses) scripts(flow requestFlow, call *ssa.Call, name string) (scrip
 		var s shellScript
 		texts := make([]string, len(parts))
 		for i, part := range parts {
-			texts[i] = flow.render(part, &s.sources, 0)
+			texts[i] = flow.render(part, &s.sources)
 		}
 		s.text = strings.Join(texts, " ")
 		scripts = append(scripts, s)

@@ -680,8 +680,14 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-One hundred more rules now also run by default:
+One hundred and one more rules now also run by default:
 
+- `host-in-secret-link`: a message has a link that resets a password, confirms an address, or logs a person in, and the host
+  of the link comes from the request. An attacker asks for the link of a victim with the host of an own server, and a click
+  gives the token to this server. Scans of 97 projects of code searches gave 46 findings in 37 projects. 2 findings (4.3%)
+  are wrong: only an administrator uses one function, and one link goes to the person who sent the request. The rule does
+  not know links that the code makes with `url.URL`, or that it sends through a channel. The analysis of the texts of a
+  request now also ends quickly for code that adds a text to itself many times.
 - `negative-amount`: a handler subtracts a number of the request from a balance or a stock, and no code refuses a negative
   number. A client that sends -100 then adds 100 to its balance. The usual test `account.Balance < input.Amount` does not
   prevent this. Scans of 115 projects of code searches gave 36 findings in 31 projects. 1 finding (2.8%) is wrong: people
