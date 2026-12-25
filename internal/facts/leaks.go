@@ -12,28 +12,17 @@ type Helper struct {
 
 func (*Helper) AFact() {}
 
-func (h *Helper) String() string {
-	if h.Resource == "" {
-		return "helper(HTTP response)"
-	}
-	return "helper(" + h.Resource + ")"
-}
-
 // NilWithError is the fact that the first result of a function is nil each time that the
 // function gives an error.
 type NilWithError struct{}
 
 func (*NilWithError) AFact() {}
 
-func (*NilWithError) String() string { return "nil with an error" }
-
 // NilWithoutError is the fact that a function can give nil as its first result and no error, for a reason that
 // its arguments do not show.
 type NilWithoutError struct{}
 
 func (*NilWithoutError) AFact() {}
-
-func (*NilWithoutError) String() string { return "can give nil without an error" }
 
 // NilPointerError is the fact that the last result of a function is a pointer of an error type, and
 // that the function can give nil for it.
@@ -46,14 +35,10 @@ type NilPointerError struct {
 
 func (*NilPointerError) AFact() {}
 
-func (*NilPointerError) String() string { return "can give a nil error pointer" }
-
 // NeedsContext is the fact that a function fails if its context already ended.
 type NeedsContext struct{}
 
 func (*NeedsContext) AFact() {}
-
-func (*NeedsContext) String() string { return "needs its context" }
 
 // IgnoresContext is the fact that a function works in the same way if its context already ended: it
 // uses only the values of the context. For a method of an interface, the fact is about all its
@@ -61,8 +46,6 @@ func (*NeedsContext) String() string { return "needs its context" }
 type IgnoresContext struct{}
 
 func (*IgnoresContext) AFact() {}
-
-func (*IgnoresContext) String() string { return "ignores the end of its context" }
 
 // EnvSource is a set of sources of the environment of a program.
 type EnvSource uint8
@@ -82,8 +65,6 @@ type EnvUse struct {
 
 func (*EnvUse) AFact() {}
 
-func (*EnvUse) String() string { return "uses the environment" }
-
 // EarlyEnv is the fact that a package uses the environment while the program initializes its packages.
 type EarlyEnv struct {
 	Prepares EnvSource
@@ -92,8 +73,6 @@ type EarlyEnv struct {
 }
 
 func (*EarlyEnv) AFact() {}
-
-func (*EarlyEnv) String() string { return "uses the environment early" }
 
 // EarlyRead is a package variable that gets its value from the environment.
 type EarlyRead struct {
@@ -127,8 +106,6 @@ type TextUse struct {
 
 func (*TextUses) AFact() {}
 
-func (*TextUses) String() string { return "uses a text parameter" }
-
 // Find returns the use of a parameter at a place. The fact can be nil.
 func (t *TextUses) Find(param int, place TextPlace) (use TextUse, ok bool) {
 	if t != nil {
@@ -150,16 +127,12 @@ type PasswordResult struct {
 
 func (*PasswordResult) AFact() {}
 
-func (*PasswordResult) String() string { return "gives a password" }
-
 // JSONReply is the fact that a function sends parameters to a client as JSON, and does not change them.
 type JSONReply struct {
 	Params []int // the indices of the parameters, without the receiver
 }
 
 func (*JSONReply) AFact() {}
-
-func (*JSONReply) String() string { return "sends a parameter as JSON" }
 
 // HashesPassword is the fact that a function gives the hash of bcrypt for a parameter, and an error if the text is too long.
 type HashesPassword struct {
@@ -168,11 +141,7 @@ type HashesPassword struct {
 
 func (*HashesPassword) AFact() {}
 
-func (*HashesPassword) String() string { return "gives the hash of a password" }
-
 // UsesSQLite is the fact that a package is a driver for SQLite, or needs one.
 type UsesSQLite struct{}
 
 func (*UsesSQLite) AFact() {}
-
-func (*UsesSQLite) String() string { return "uses SQLite" }
