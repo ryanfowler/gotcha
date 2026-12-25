@@ -85,7 +85,7 @@ func writeHelp(w io.Writer, fs *flag.FlagSet, paint tty.Painter) {
 		"\n"+heading("Examples:")+"\n"+
 		row("gotcha ./...", "check all packages of the module")+
 		row("gotcha -enable=races ./internal/...", "run only the races module")+
-		row("gotcha -diff-base=main ./...", "report only the files changed since main")+
+		row("gotcha -diff-base=main ./...", "report only findings about files changed since main")+
 		row("gotcha -format=sarif -out=out.sarif .", "write a SARIF file")+
 		row("gotcha -serve ./...", "browse the findings and the lock matrices")+
 		"\nThe package patterns are those of the go command; the default is \".\".\n"+

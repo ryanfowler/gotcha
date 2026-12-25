@@ -78,3 +78,79 @@ func TestCachePrune(t *testing.T) {
 		t.Error("prune made the directory of the cache")
 	}
 }
+
+// The cache removes the files that no run used for the longest time until the
+// others fit in the limit. It counts and removes only its own files.
+func TestCachePruneSize(t *testing.T) {
+	const unit = maxCacheBytes / 4
+	now := time.Now()
+	c := &diskCache{dir: t.TempDir()}
+	write := func(name string, size int64, age time.Duration) string {
+		t.Helper()
+		file := filepath.Join(c.dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// The file has no data blocks, so it needs no space on the disk.
+		if err := os.Truncate(file, size); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(file, now.Add(-age), now.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	entry := func(dir, ext string) string {
+		return dir + "/" + strings.Repeat(dir, sha256.Size) + ext
+	}
+	check := func(label string, files []string, want bool) {
+		t.Helper()
+		for _, file := range files {
+			if _, err := os.Stat(file); (err == nil) != want {
+				t.Errorf("%s: %s: exists = %v, want %v", label, file, err == nil, want)
+			}
+		}
+	}
+
+	// These files are old and large, but the cache did not make them, or another
+	// run can be writing them.
+	others := []string{
+		write("notes.json", maxCacheBytes, 100*time.Hour),
+		write("aa/notes.json", maxCacheBytes, 100*time.Hour),
+		write("aa/"+strings.Repeat("aa", sha256.Size)+".txt", maxCacheBytes, 100*time.Hour),
+		write("aa/"+strings.Repeat("bb", sha256.Size)+".json", maxCacheBytes, 100*time.Hour),
+		write("src/"+strings.Repeat("aa", sha256.Size)+".json", maxCacheBytes, 100*time.Hour),
+		write("aa/"+tempPrefix+"1", maxCacheBytes, time.Hour),
+	}
+	// The age does not follow the order of the names.
+	oldest := write(entry("cc", ".facts"), unit, 50*time.Hour)
+	older := write(entry("aa", ".json"), unit, 40*time.Hour)
+	recent := []string{
+		write(entry("dd", ".json"), unit, 30*time.Hour),
+		write(entry("bb", ".facts"), unit, 20*time.Hour),
+	}
+	expired := write(entry("ee", ".json"), maxCacheBytes, maxUnused+time.Hour)
+
+	// The expired file does not count, and the others are exactly at the limit.
+	c.prune(now)
+	check("at the limit", []string{expired}, false)
+	check("at the limit", slices.Concat(others, recent, []string{oldest, older}), true)
+
+	// One more byte is too much. A run that stored nothing does not look again on
+	// the same day, but a run that stored a file does.
+	recent = append(recent, write(entry("ff", ".json"), 1, 0))
+	c.prune(now)
+	check("nothing stored", []string{oldest}, true)
+	c.stored.Store(true)
+	c.prune(now)
+	check("one byte too much", []string{oldest}, false)
+	check("one byte too much", slices.Concat(others, recent, []string{older}), true)
+
+	recent = append(recent, write(entry("ab", ".json"), 2*unit-1, 0))
+	c.prune(now)
+	check("a large file", []string{older}, false)
+	check("a large file", slices.Concat(others, recent), true)
+}

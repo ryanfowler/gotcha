@@ -32,7 +32,7 @@ func TestMain(m *testing.M) {
 // If a test analyzes the same package again with the same rules, the second run
 // takes the findings from the cache. A test that compares such runs, or that
 // tests the analysis without a cache, must use -cache=false. The tests of the
-// corpus never use the cache, because they measure the default analysis.
+// corpus never use the cache, because they measure the analysis.
 func runTests(m *testing.M) int {
 	cache := os.Getenv("GOTCHA_TEST_CACHE")
 	if os.Getenv("GOTCHA_CORPUS") != "" || os.Getenv("GOTCHA_HOLDOUT") != "" {
@@ -1112,6 +1112,64 @@ func BadB(p *int) *int {
 	}
 }
 
+// A change in one file can cause a finding in another file. The evidence then
+// names the changed file.
+func TestChangedFilesEvidence(t *testing.T) {
+	dir := module(t, map[string]string{
+		"counter.go": `package demo
+
+import "sync/atomic"
+
+type Counter struct{ n int64 }
+
+func (c *Counter) Add() { atomic.AddInt64(&c.n, 1) }
+`,
+		"read.go": `package demo
+
+import "sync/atomic"
+
+func (c *Counter) Get() int64 { return c.n }
+
+func Load(p *int64) int64 { return atomic.LoadInt64(p) }
+`,
+		"other.go": `package demo
+
+func Other() int { return 1 }
+`,
+	})
+	const enable = "-enable=mixed-atomic-access"
+	for _, tc := range []struct {
+		changed string
+		want    int
+	}{
+		{"read.go", exitFindings},
+		{"counter.go", exitFindings}, // only the evidence is in this file
+		{"other.go", exitClean},
+	} {
+		status, out, errOut := gotcha(t, enable, "-changed-files="+tc.changed, ".")
+		if status != tc.want || strings.HasPrefix(out, "read.go:5:") != (tc.want == exitFindings) {
+			t.Errorf("changed %s: status = %d, stdout = %q, stderr = %q", tc.changed, status, out, errOut)
+		}
+	}
+
+	// The flag -fix does not edit a file that is not selected.
+	source := func() string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, "read.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	before := source()
+	if status, _, errOut := gotcha(t, enable, "-changed-files=counter.go", "-fix", "."); status != exitFindings || strings.Contains(errOut, "applied") || source() != before {
+		t.Errorf("-fix with counter.go: status = %d, stderr = %q, read.go:\n%s", status, errOut, source())
+	}
+	if status, out, errOut := gotcha(t, enable, "-changed-files=read.go", "-fix", "."); status != exitClean || !strings.Contains(errOut, "applied 1 fix ") {
+		t.Errorf("-fix with read.go: status = %d, stdout = %q, stderr = %q", status, out, errOut)
+	}
+}
+
 func TestDiffBase(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
@@ -1396,7 +1454,7 @@ func Run() int {
 	}
 	statusNoCache, outNoCache, errNoCache := gotcha(t, "-format=json", "-cache=false", "./...")
 	if statusNoCache != exitFindings || out1 != outNoCache {
-		t.Fatalf("cold vs default (uncached) mismatch: status=%d err=%s\ncold:\n%s\nuncached:\n%s", statusNoCache, errNoCache, out1, outNoCache)
+		t.Fatalf("cold vs uncached mismatch: status=%d err=%s\ncold:\n%s\nuncached:\n%s", statusNoCache, errNoCache, out1, outNoCache)
 	}
 
 	// Verify cache files were written.

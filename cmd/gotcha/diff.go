@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -134,16 +135,35 @@ func normalizePath(p string) string {
 	return filepath.Clean(abs)
 }
 
-// filterChangedFiles returns only findings whose File is in changed.
+// filterChangedFiles returns the findings that are in a changed file, or that have
+// an evidence step there. A change in one file can cause a finding in another one,
+// such as a data race with code that did not change.
 func filterChangedFiles(findings []report.Finding, changed map[string]bool) []report.Finding {
 	if changed == nil {
 		return findings
 	}
 	var out []report.Finding
 	for _, f := range findings {
-		if changed[normalizePath(f.File)] {
+		if changed[normalizePath(f.File)] || slices.ContainsFunc(f.Evidence, func(step report.EvidenceStep) bool {
+			return changed[normalizePath(step.File)]
+		}) {
 			out = append(out, f)
 		}
+	}
+	return out
+}
+
+// dropOtherFixes returns the findings without the fixes that edit a file that is not
+// in changed. The user selected the files that -fix can edit.
+func dropOtherFixes(findings []report.Finding, changed map[string]bool) []report.Finding {
+	if changed == nil {
+		return findings
+	}
+	out := slices.Clone(findings)
+	for i, f := range out {
+		out[i].Fixes = slices.DeleteFunc(slices.Clone(f.Fixes), func(fix report.SuggestedFix) bool {
+			return slices.ContainsFunc(fix.Edits, func(e report.TextEdit) bool { return !changed[normalizePath(e.File)] })
+		})
 	}
 	return out
 }

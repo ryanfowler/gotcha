@@ -516,9 +516,9 @@ all flags other than `-port` and `-color`.
 ```
 
 A relative `baseline` or `cache_dir` path is resolved against the directory containing
-the config file. `cache_dir` turns the cache on, unless `cache` is `false`. The value
-`off` turns the cache off. The flags and the environment variable `GOTCHA_CACHE` have
-priority over `cache` and `cache_dir`. `color` has the values of the flag `-color`:
+the config file. If `cache` is `false`, or if `cache_dir` is `off`, the cache is off. See
+[Incremental analysis cache](#incremental-analysis-cache). The flags and the environment
+variable `GOTCHA_CACHE` have priority over `cache` and `cache_dir`. `color` has the values of the flag `-color`:
 `auto`, `always`, or `never`. `tags` is the list of the build tags for the flag `-tags`; see
 [Select build tags](#select-build-tags). `jobs` (or the `-jobs` command-line flag, which overrides the
 config file) caps the number of packages analyzed concurrently; it must be 1 or
@@ -527,15 +527,16 @@ more and defaults to `GOMAXPROCS`.
 ### Check only changed files
 
 To analyze all packages (preserving cross-package facts) while reporting only
-findings whose reported line is in a modified file, pass `-diff-base` or
-`-changed-files`:
+the findings about modified files, pass `-diff-base` or `-changed-files`. gotcha
+reports a finding if its reported line or one of its evidence steps is in a
+modified file:
 
 ```sh
-# Report only findings in files changed since the merge base with origin/main
+# Report only findings about files changed since the merge base with origin/main
 # (including staged, unstaged, and untracked files in the working tree).
 gotcha -diff-base=origin/main ./...
 
-# Report only findings in specific files (comma- or newline-separated paths
+# Report only findings about specific files (comma- or newline-separated paths
 # relative to the working directory).
 gotcha -changed-files=pkg/a.go,pkg/b.go ./...
 ```
@@ -543,11 +544,17 @@ gotcha -changed-files=pkg/a.go,pkg/b.go ./...
 `-diff-base` runs `git` in the working directory. If `git` finds no merge base, for
 example in a shallow clone, gotcha gives a warning and compares the files with the
 revision itself. The report can then include files that changed only on the other
-branch. Note that an edit in a
-changed file can introduce a finding reported in an unchanged file, which this
-filter omits. `-write-baseline` still records all findings regardless of the
-filter, while `-export-ui-data` and `-format=sarif` contain only the filtered
-findings.
+branch.
+
+An edit in one file can cause a finding in another file. For example, a new
+goroutine can race with code that did not change. The evidence of the finding then
+names the changed file, and gotcha reports the finding. The filter looks at files, not
+at lines, so the finding can also be older than the edit. To omit such findings, use a
+[baseline](#accept-existing-findings). The filter omits a finding if neither its line
+nor its evidence is in a changed file, also if an edit caused it.
+
+`-write-baseline` still records all findings regardless of the filter, while
+`-export-ui-data` and `-format=sarif` contain only the filtered findings.
 
 ### Apply suggested fixes
 
@@ -562,7 +569,8 @@ gotcha -enable=mixed-atomic-access -fix ./...
 ```
 
 Fixes are applied after `-baseline`, `//gotcha:ignore`, `-changed-files`, and
-`-diff-base` filtering, and fixed findings are omitted from the output. Every
+`-diff-base` filtering, and fixed findings are omitted from the output. With
+`-changed-files` or `-diff-base`, `-fix` edits only the selected files. Every
 modified file is parsed and reformatted with `gofmt` in memory before writing.
 Generated files (`// Code generated ... DO NOT EDIT.`), cgo files, statements
 with inline comments, and read-modify-write assignments (`x = x + 1`) are
@@ -572,19 +580,32 @@ need manual review for atomicity, and `-fix` cannot be combined with
 
 ### Incremental analysis cache
 
-The on-disk cache is disabled by default. Pass `-cache`, `-cache-dir=path`,
-set `GOTCHA_CACHE` (`on`, `1`, or a directory path), or set `cache` or `cache_dir`
-in the [configuration file](#configuration-file) to cache per-package
-results on disk keyed by the `gotcha` binary hash, the effective Go toolchain
-and target environment (`go env`), the build tags, `go.mod` version, analysis configuration,
+By default, gotcha caches per-package results on disk, keyed by the `gotcha` binary
+hash, the effective Go toolchain and target environment (`go env`), the build tags, `go.mod` version, analysis configuration,
 and transitive package source hashes. Subsequent runs skip re-analyzing
-unchanged packages. When enabled with `-cache` or `GOTCHA_CACHE=on`, entries
-are stored under `os.UserCacheDir()/gotcha` (for example `~/.cache/gotcha` on
-Linux). Pass `-cache=false` or `-cache-dir=off` to override `GOTCHA_CACHE`.
+unchanged packages. Entries are stored under `os.UserCacheDir()/gotcha` (for example
+`~/.cache/gotcha` on Linux). If gotcha cannot write to the directory, it does
+not store results, and the report is the same.
+
+To select another directory, pass `-cache-dir=path`, set `GOTCHA_CACHE` to the path, or
+set `cache_dir` in the [configuration file](#configuration-file). To turn the cache off,
+use one of these:
+
+- the flag `-cache=false` or `-cache-dir=off`
+- the environment variable `GOTCHA_CACHE=off`
+- `"cache": false` in the configuration file
+
+The flags have priority over `GOTCHA_CACHE`, which has priority over the configuration
+file. `-cache` turns the cache on again if the variable or the file turns it off. The
+flags `-explain` and `-explain-race` always run without the cache.
+
 A run with different rules can use the stored facts of the dependencies again. It
 must compute them again if you change the rules of the module `races`, or if a
 different set of analyzers runs, for example because you disable a complete module.
-gotcha removes the entries that no run used for 7 days.
+gotcha removes the entries that no run used for 7 days. If the cache is then larger than
+512 MiB, gotcha removes the least recently used entries until it is not. It removes only
+the files that it made. In CI, keep the cache directory between the runs to use the
+cache.
 
 ### Memory
 

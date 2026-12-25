@@ -197,11 +197,8 @@ func (lc *loadedConfig) apply(o *options, out *outputOptions, set map[string]boo
 	if !set["color"] && cfg.Color != "" {
 		o.color = cfg.Color
 	}
-	switch {
-	case cfg.CacheDir == "":
-		o.fileCache = cfg.Cache != nil && *cfg.Cache
-	case !cacheDirOff(cfg.CacheDir):
-		o.fileCache = cfg.Cache == nil || *cfg.Cache
+	o.fileCacheOff = cfg.Cache != nil && !*cfg.Cache || cacheDirOff(cfg.CacheDir)
+	if cfg.CacheDir != "" && !cacheDirOff(cfg.CacheDir) {
 		o.fileCacheDir = lc.resolve(cfg.CacheDir)
 	}
 	if out == nil {

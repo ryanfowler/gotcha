@@ -123,7 +123,19 @@ func TestCachePath(t *testing.T) {
 		args        []string
 		want        string
 	}{
-		{`{}`, "", nil, ""},
+		// The cache is on by default.
+		{`{}`, "", nil, standard},
+		{`{}`, "off", nil, ""},
+		{`{}`, "0", nil, ""},
+		{`{}`, "on", nil, standard},
+		{`{}`, "/env", nil, "/env"},
+		{`{}`, "", []string{"-cache=false"}, ""},
+		{`{}`, "/env", []string{"-cache=false"}, ""},
+		{`{}`, "", []string{"-cache-dir=off"}, ""},
+		{`{}`, "off", []string{"-cache"}, standard},
+		{`{}`, "on", []string{"-explain=a.go:1"}, ""},
+		{`{}`, "on", []string{"-explain-race=a.go:1"}, ""},
+		{`{"cache_dir": "off"}`, "", nil, ""},
 		{`{"cache": true}`, "", nil, standard},
 		{`{"cache": false}`, "", nil, ""},
 		{`{"cache_dir": "c"}`, "", nil, inDir},

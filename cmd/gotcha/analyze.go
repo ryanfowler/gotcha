@@ -33,7 +33,7 @@ type options struct {
 	cache         bool
 	cacheExplicit bool
 	cacheDir      string
-	fileCache     bool   // the config file turns the cache on
+	fileCacheOff  bool   // the config file turns the cache off
 	fileCacheDir  string // the directory that the config file selects, or ""
 	jobs          int
 	unsupported   bool   // report also the findings with report.ConfidenceUnsupported
@@ -61,10 +61,10 @@ func (o *options) register(fs *flag.FlagSet) {
 	registerColor(fs, &o.color)
 	fs.StringVar(&o.configPath, "config", "",
 		"path to a .gotcha.json config file; by default gotcha searches upward to the repository root; pass -config=\"\" to disable")
-	fs.BoolVar(&o.cache, "cache", false,
-		"enable the on-disk incremental analysis cache (defaults to $GOTCHA_CACHE or the user cache directory)")
+	fs.BoolVar(&o.cache, "cache", true,
+		"keep the results of the analysis on disk for later runs, in $GOTCHA_CACHE or the user cache directory; pass -cache=false to disable")
 	fs.StringVar(&o.cacheDir, "cache-dir", "",
-		"enable the incremental analysis cache in this directory (implies -cache; pass \"off\" to disable)")
+		"keep the analysis cache in this directory; pass \"off\" to disable the cache")
 	fs.IntVar(&o.jobs, "jobs", runtime.GOMAXPROCS(0),
 		"maximum number of packages to analyze concurrently")
 	fs.IntVar(&o.locks.MinAccesses, "min-accesses", o.locks.MinAccesses,
@@ -143,16 +143,20 @@ func (o *options) analyze(ctx context.Context, s *suite.Suite, patterns []string
 // cacheDirOff reports whether a value of -cache-dir turns the cache off.
 func cacheDirOff(dir string) bool { return strings.EqualFold(dir, "off") || dir == "0" }
 
-// cachePath returns the directory of the cache, or "" if the cache is off. The
-// flags have priority over the environment variable GOTCHA_CACHE, which has the
-// name of a directory, or a word that turns the cache on or off. The variable has
-// priority over the config file, because the file is the same for all users.
+// cachePath returns the directory of the cache, or "" if the cache is off. The cache
+// is on by default. The flags have priority over the environment variable
+// GOTCHA_CACHE, which has the name of a directory, or a word that turns the cache on
+// or off. The variable has priority over the config file, because the file is the
+// same for all users.
 func (o *options) cachePath() string {
 	off := func(v string) bool { return strings.EqualFold(v, "off") || strings.EqualFold(v, "false") || v == "0" }
 	on := func(v string) bool { return strings.EqualFold(v, "on") || strings.EqualFold(v, "true") || v == "1" }
 
 	if o.explain != "" || o.explainRace != "" {
 		return "" // a stored result has no decisions to show
+	}
+	if os.Getenv("GOTCHA_RACES_STATS") != "" {
+		return "" // a stored result adds no statistics; see internal/races/silence.go
 	}
 	if o.cacheDir != "" {
 		if cacheDirOff(o.cacheDir) {
@@ -167,7 +171,7 @@ func (o *options) cachePath() string {
 	if env != "" && !off(env) && !on(env) {
 		return env
 	}
-	if !o.cache && !on(env) && (env != "" || !o.fileCache) {
+	if !o.cacheExplicit && (off(env) || env == "" && o.fileCacheOff) {
 		return ""
 	}
 	if o.fileCacheDir != "" {
