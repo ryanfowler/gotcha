@@ -680,8 +680,14 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Eighty-one more rules now also run by default:
+Eighty-two more rules now also run by default:
 
+- `request-sets-role`: a function for new accounts, such as `Register`, saves a record that the request fills, and the
+  record has a field such as `Role` or `IsAdmin`. A client can thus make an account with the rights of an
+  administrator. Two code searches gave 43 findings in 42 projects. In 1 of them, the program does not use the field.
+  In the others, the program examines the role, puts it in a token, or has a role for administrators. Approximately 14
+  projects are copies of one tutorial. The rule is silent if the code sets or examines the field after it reads the
+  request. It cannot know if only an administrator can use the function.
 - `wrong-token-time`: the end of a JSON web token is not a number of seconds, as in `"exp":
   time.Now().Add(d).UnixMilli()`. Such a token is valid for thousands of years. A code search gave 26 findings in 23
   projects. 4 of them were in correct code, because the API of Zhipu AI needs milliseconds, and that pattern got a
@@ -1400,6 +1406,10 @@ list always has two elements.
   different failure (simple-mpesa and 2 related projects, nomad-driver-virt), a loop over the names of the failed
   nodes (talos), and a method that the code calls only after a test such as `HasErrs` (volt). Each pattern got a
   correction.
+  A later run on 3 groups of projects gave 2 new real defects (octocov and ruffname), 6 examples that show this
+  mistake, and wrong or harmless reports of 2 patterns: a pointer that the code already read (shell-operator and a
+  copy), and a comparison before `multierror.Append`, which ignores the nil pointer (didserver). Both patterns got a
+  correction. The rule has 16 real defects, so it stays opt-in.
 - `atomic-check-then-set`: code loads an atomic flag, and then sets it with a separate store, around work
   that must run only one time. A code search gave 24 candidate files, and the rule has 13 findings in 11
   projects. In each of them, two goroutines can both pass the check, but it is often not certain that

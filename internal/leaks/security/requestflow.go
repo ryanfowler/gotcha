@@ -150,7 +150,7 @@ func (f requestFlow) examinesText(text ssa.Value, depth int) bool {
 		case *ssa.MakeInterface:
 			// A function that gets the text as an interface normally only formats or writes it. A database can search it.
 			return slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
-				if call := variadicCall(ref); call != nil {
+				if call := inspect.VariadicCall(ref); call != nil {
 					if name := inspect.CalleeName(call); findsRows.Has(name) && !f.uses(call, name) {
 						return true
 					}
@@ -166,7 +166,7 @@ func (f requestFlow) examinesText(text ssa.Value, depth int) bool {
 			second, _ := inspect.StringConst(x.Y)
 			return first != "" || second != "" || !inspect.IsConst(x.X) && !inspect.IsConst(x.Y)
 		case *ssa.Store:
-			call := variadicCall(x)
+			call := inspect.VariadicCall(x)
 			return call == nil || f.callExamines(call, depth)
 		case *ssa.Call:
 			return f.callExamines(x, depth)
@@ -198,29 +198,6 @@ var (
 func onlyRecords(call *ssa.Call) bool {
 	callee := inspect.CalleeOf(&call.Call)
 	return callee != nil && callee.Signature().Results().Len() == 0 && namesLog.Matches(callee.Name()) && !namesLogin.Matches(callee.Name())
-}
-
-// variadicCall returns the call that gets the value that instr stores as one of its variadic arguments.
-func variadicCall(instr ssa.Instruction) *ssa.Call {
-	store, ok := instr.(*ssa.Store)
-	if !ok {
-		return nil
-	}
-	element, ok := store.Addr.(*ssa.IndexAddr)
-	if !ok {
-		return nil
-	}
-	array, ok := element.X.(*ssa.Alloc)
-	if !ok {
-		return nil
-	}
-	for _, ref := range *array.Referrers() {
-		if slice, ok := ref.(*ssa.Slice); ok && len(*slice.Referrers()) == 1 {
-			call, _ := (*slice.Referrers())[0].(*ssa.Call)
-			return call
-		}
-	}
-	return nil
 }
 
 // canRefuse reports whether instr is a call that can examine an argument and refuse it, such as

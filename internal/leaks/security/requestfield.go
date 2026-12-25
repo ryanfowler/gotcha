@@ -168,7 +168,7 @@ func (f requestFlow) examinesPart(field requestField, addr ssa.Value, path []int
 		case *ssa.MakeInterface:
 			return slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
 				call, ok := ref.(*ssa.Call)
-				return (!ok || !fillsStruct(call)) && (variadicCall(ref) == nil || canRefuse(variadicCall(ref)))
+				return (!ok || !fillsStruct(call)) && (inspect.VariadicCall(ref) == nil || canRefuse(inspect.VariadicCall(ref)))
 			})
 		case *ssa.Store:
 			if !inspect.CanFollow(field.fill, x) {

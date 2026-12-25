@@ -113,7 +113,7 @@ func checkRangeChange(c *inspect.Checker, fn *ssa.Function, loop *ast.RangeStmt,
 	}
 }
 
-// inspect.Changes reports whether the statement does nothing but give a new value to v.
+// changes reports whether the statement does nothing but give a new value to v.
 func changes(c *inspect.Checker, stmt ast.Stmt, v types.Object) bool {
 	var target ast.Expr
 	switch x := stmt.(type) {

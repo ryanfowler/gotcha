@@ -120,6 +120,13 @@ func (c *Checker) EmitIn(owner, rule string, pos token.Pos, symbol, title, msg s
 	return &c.Findings[len(c.Findings)-1]
 }
 
+// InModule reports whether pkg belongs to the module of the package of pass, or can belong to it because the module is
+// unknown.
+func InModule(pass *analysis.Pass, pkg *types.Package) bool {
+	return pass.Module == nil || pass.Module.Path == "" || pkg == pass.Pkg ||
+		pkg.Path() == pass.Module.Path || strings.HasPrefix(pkg.Path(), pass.Module.Path+"/")
+}
+
 // UnreachableBlock reports whether b does not run in the usual flow of its function.
 func UnreachableBlock(b *ssa.BasicBlock) bool {
 	if b == nil {

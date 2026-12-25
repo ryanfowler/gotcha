@@ -304,7 +304,7 @@ func (e *envUses) changedGlobals(prog *engine.Program) map[*ssa.Global]bool {
 		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			operands = instr.Operands(operands[:0])
 			for _, operand := range operands {
-				if global, ok := (*operand).(*ssa.Global); ok && !changed[global] && global.Pkg != nil && e.inModule(global.Pkg.Pkg) && !e.onlyReads(instr) {
+				if global, ok := (*operand).(*ssa.Global); ok && !changed[global] && global.Pkg != nil && inspect.InModule(e.pass, global.Pkg.Pkg) && !e.onlyReads(instr) {
 					changed[global] = true
 				}
 			}
@@ -314,13 +314,7 @@ func (e *envUses) changedGlobals(prog *engine.Program) map[*ssa.Global]bool {
 	return changed
 }
 
-// inModule reports whether pkg belongs to the module of the package, or can belong to it because the module is unknown.
-func (e *envUses) inModule(pkg *types.Package) bool {
-	return e.pass.Module == nil || e.pass.Module.Path == "" || pkg == e.pass.Pkg ||
-		pkg.Path() == e.pass.Module.Path || strings.HasPrefix(pkg.Path(), e.pass.Module.Path+"/")
-}
-
-// inspect.OnlyReads reports whether use, which has the address of a variable or of a part of it, only reads the variable. If the
+// onlyReads reports whether use, which has the address of a variable or of a part of it, only reads the variable. If the
 // variable has a pointer to a type of the module, any other code that gets the pointer can change the value. For a slice,
 // a map, or a type of a different module, such as a connection to a database, only a write in this code counts.
 func (e *envUses) onlyReads(use ssa.Instruction) bool {
@@ -335,7 +329,7 @@ func (e *envUses) onlyReads(use ssa.Instruction) bool {
 		switch t := x.Type().Underlying().(type) {
 		case *types.Pointer:
 			named, ok := types.Unalias(t.Elem()).(*types.Named)
-			if !ok || named.Obj().Pkg() == nil || e.inModule(named.Obj().Pkg()) {
+			if !ok || named.Obj().Pkg() == nil || inspect.InModule(e.pass, named.Obj().Pkg()) {
 				return e.readsAll(x)
 			}
 		case *types.Slice, *types.Map:
@@ -367,7 +361,7 @@ func CheckEarlyEnv(c *inspect.Checker) {
 	changes := slices.Clone(env.early.Changes)
 	for pkg, early := range env.deps {
 		prepared |= early.Prepares
-		if env.inModule(pkg) {
+		if inspect.InModule(c.Pass, pkg) {
 			reads = append(reads, early.Reads...)
 			changes = append(changes, early.Changes...)
 		}

@@ -603,3 +603,26 @@ func VariadicArgs(call *ssa.CallCommon) (args []ssa.Value, ok bool) {
 	args = ElementsOf(slice)
 	return args, args != nil
 }
+
+// VariadicCall returns the call that gets the value that instr stores as one of its variadic arguments.
+func VariadicCall(instr ssa.Instruction) *ssa.Call {
+	store, ok := instr.(*ssa.Store)
+	if !ok {
+		return nil
+	}
+	element, ok := store.Addr.(*ssa.IndexAddr)
+	if !ok {
+		return nil
+	}
+	array, ok := element.X.(*ssa.Alloc)
+	if !ok {
+		return nil
+	}
+	for _, ref := range *array.Referrers() {
+		if slice, ok := ref.(*ssa.Slice); ok && len(*slice.Referrers()) == 1 {
+			call, _ := (*slice.Referrers())[0].(*ssa.Call)
+			return call
+		}
+	}
+	return nil
+}
