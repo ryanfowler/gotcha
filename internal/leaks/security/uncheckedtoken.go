@@ -95,7 +95,8 @@ func isNext(call *ssa.Call) bool {
 		return callsNext.HasFunc(callee)
 	}
 	t := call.Call.Value.Type()
-	return engine.TypeIs(t, "net/http.HandlerFunc") || engine.TypeIs(t, "github.com/labstack/echo/v4.HandlerFunc")
+	return engine.TypeIs(t, "net/http.HandlerFunc") || engine.TypeIs(t, "github.com/labstack/echo/v4.HandlerFunc") ||
+		engine.TypeIs(t, "github.com/labstack/echo/v5.HandlerFunc")
 }
 
 // givesKey reports whether the function for the key of call, which parses a token, can give a key. Code that wants to read

@@ -40,6 +40,7 @@ const (
 var pooledContexts = []string{
 	"*github.com/gin-gonic/gin.Context",
 	"github.com/labstack/echo/v4.Context",
+	"*github.com/labstack/echo/v5.Context",
 	"github.com/labstack/echo.Context",
 	"*github.com/gofiber/fiber/v2.Ctx",
 	"*github.com/valyala/fasthttp.RequestCtx",

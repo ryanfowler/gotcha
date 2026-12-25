@@ -18,7 +18,7 @@ var (
 		"encoding/json":                         "Unmarshal",
 		"(*encoding/json.Decoder)":              "Decode",
 		"(*github.com/gin-gonic/gin.Context)":   "ShouldBindJSON BindJSON ShouldBind Bind",
-		"(github.com/labstack/echo/v*.Context)": "Bind",
+		"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)": "Bind",
 		"(*github.com/gofiber/fiber/v*.Ctx)":    "BodyParser",
 	})
 	// scansTargets matches the functions that write to each of their arguments.
