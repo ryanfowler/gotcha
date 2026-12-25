@@ -683,8 +683,8 @@ the 23 was in correct code (4%), and that pattern got a correction.
 Ninety-eight more rules now also run by default:
 
 - `loose-or`: a query of gorm has a condition and then two alternatives with `Or`. gorm writes no parentheses, so the
-  condition does not limit the second alternative. Scans of 31 projects of code searches gave 26 findings in 10 projects,
-  all correct. 2 of the projects are copies of each other. In 7 projects, a search gives the rows of other companies,
+  condition does not limit the second alternative. Scans of 31 projects of code searches gave 33 findings in 13 projects,
+  all correct. 2 of the projects are copies of each other. In at least 7 projects, a search gives the rows of other companies,
   organizations, or users. The other candidates have a group, as in `Where(db.Where(...).Or(...))`, or no other
   condition, and the rule is silent for them.
 - `kept-condition`: two queries of gorm v2 add conditions to one shared query, so the second query also has the condition
