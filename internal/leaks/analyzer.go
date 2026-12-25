@@ -237,6 +237,8 @@ var checks = []struct {
 	{report.RulePublicProfiler, security.CheckPublicProfilers},
 	{report.RuleIgnoredHashError, security.CheckHashErrors},
 	{report.RuleDefaultTokenKey, security.CheckDefaultKeys},
+	{report.RuleConstantPassword, security.CheckConstantPasswords},
+	{report.RuleReadableCookie, security.CheckReadableCookies},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }
