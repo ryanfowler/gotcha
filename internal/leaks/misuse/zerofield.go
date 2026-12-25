@@ -134,7 +134,7 @@ func zeroFields(v ssa.Value, call *ssa.Call, steps int) (fields []zeroField) {
 		if hidden[field] || len(stores) != 1 || !engine.Dominates(stores[0], call) {
 			continue
 		}
-		if value, ok := zeroText(stores[0].Val); ok {
+		if value, ok := zeroText(stores[0].Val); ok && field.Exported() {
 			fields = append(fields, zeroField{field, value, stores[0]})
 		} else if load, ok := stores[0].Val.(*ssa.UnOp); ok && field.Embedded() {
 			fields = append(fields, zeroFields(load, call, steps-1)...)
