@@ -610,15 +610,13 @@ func findUnconditionalChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int
 				return nil, false
 			case *ssa.Call:
 				// Permit close(ch) after send, but reject any other call.
-				if b, ok := x.Call.Value.(*ssa.Builtin); ok && b.Name() == "close" &&
-					len(x.Call.Args) == 1 && x.Call.Args[0] == cur && x.Parent() == goFn {
+				if inspect.IsBuiltin(&x.Call, "close") && x.Call.Args[0] == cur && x.Parent() == goFn {
 					continue
 				}
 				return nil, false
 			case *ssa.Defer:
 				// Permit defer close(ch).
-				if b, ok := x.Call.Value.(*ssa.Builtin); ok && b.Name() == "close" &&
-					len(x.Call.Args) == 1 && x.Call.Args[0] == cur && x.Parent() == goFn {
+				if inspect.IsBuiltin(&x.Call, "close") && x.Call.Args[0] == cur && x.Parent() == goFn {
 					deferStops = append(deferStops, x)
 					continue
 				}
@@ -816,181 +814,52 @@ func negatedCondExpr(a, b ssa.Value) bool {
 // channel created in fn (distinct from dataChan) after lastSend, and fn
 // receives from that channel.
 func senderSignalsCompletionChan(fn *ssa.Function, dataChan *ssa.MakeChan, goInstr *ssa.Go, goFn *ssa.Function, lastSend chanSendSite) bool {
-	var signaled []ssa.Value
-	for _, b := range goFn.Blocks {
-		if inspect.UnreachableBlock(b) {
-			continue
-		}
-		for _, instr := range b.Instrs {
-			switch x := instr.(type) {
-			case *ssa.Send:
-				if lastSend.deferInstr == nil && x != lastSend.send && engine.Dominates(lastSend.send, x) {
-					signaled = append(signaled, x.Chan)
-				}
-			case *ssa.Call:
-				if b, ok := x.Call.Value.(*ssa.Builtin); ok && b.Name() == "close" && len(x.Call.Args) == 1 && lastSend.deferInstr == nil && engine.Dominates(lastSend.send, x) {
-					signaled = append(signaled, x.Call.Args[0])
-				}
-			case *ssa.Defer:
-				if b, ok := x.Call.Value.(*ssa.Builtin); ok && b.Name() == "close" && len(x.Call.Args) == 1 {
-					// If lastSend is deferred, defer close(done) only runs AFTER
-					// lastSend under LIFO when registered BEFORE lastSend.deferInstr.
-					if lastSend.deferInstr == nil || (x != lastSend.deferInstr && engine.Dominates(x, lastSend.deferInstr)) {
-						signaled = append(signaled, x.Call.Args[0])
-					}
-				}
+	signals := func(ch ssa.Value) bool {
+		ch = engine.Origin(ch)
+		if p, ok := ch.(*ssa.Parameter); ok {
+			if i := slices.Index(goFn.Params, p); i >= 0 && i < len(goInstr.Call.Args) {
+				ch = engine.Origin(goInstr.Call.Args[i])
 			}
 		}
+		return ch != dataChan && fnReceivesFrom(fn, ch)
 	}
-	// If lastSend is inside a deferred closure, also check sends/closes on other
-	// channels inside that closure dominated by lastSend.send.
-	if lastSend.deferInstr != nil && lastSend.send.Parent() != goFn {
-		if mc, ok := lastSend.deferInstr.Call.Value.(*ssa.MakeClosure); ok {
-			if lit, ok := mc.Fn.(*ssa.Function); ok && lit == lastSend.send.Parent() {
-				resolveFromLit := func(v ssa.Value) ssa.Value {
-					for range 4 {
-						switch x := v.(type) {
-						case *ssa.UnOp:
-							if x.Op == token.MUL {
-								v = x.X
-								continue
-							}
-						case *ssa.ChangeType:
-							v = x.X
-							continue
-						case *ssa.FreeVar:
-							for i, fv := range lit.FreeVars {
-								if fv == x && i < len(mc.Bindings) {
-									return mc.Bindings[i]
-								}
-							}
-							return nil
-						}
-						break
-					}
-					return nil
-				}
-				for _, b := range lit.Blocks {
-					if inspect.UnreachableBlock(b) {
-						continue
-					}
-					for _, instr := range b.Instrs {
-						switch x := instr.(type) {
-						case *ssa.Send:
-							if x != lastSend.send && engine.Dominates(lastSend.send, x) {
-								if outer := resolveFromLit(x.Chan); outer != nil {
-									signaled = append(signaled, outer)
-								}
-							}
-						case *ssa.Call:
-							if b, ok := x.Call.Value.(*ssa.Builtin); ok && b.Name() == "close" && len(x.Call.Args) == 1 && engine.Dominates(lastSend.send, x) {
-								if outer := resolveFromLit(x.Call.Args[0]); outer != nil {
-									signaled = append(signaled, outer)
-								}
-							}
-						}
-					}
-				}
-			}
+	if inspect.AnyInstr(lastSend.send.Parent(), func(instr ssa.Instruction) bool {
+		if inspect.UnreachableBlock(instr.Block()) || !engine.Dominates(lastSend.send, instr) {
+			return false
 		}
-	}
-	if len(signaled) == 0 {
+		switch x := instr.(type) {
+		case *ssa.Send:
+			return signals(x.Chan)
+		case *ssa.Call:
+			return inspect.IsBuiltin(&x.Call, "close") && signals(x.Call.Args[0])
+		}
 		return false
+	}) {
+		return true
 	}
-	var bindings []ssa.Value
-	if mc, ok := goInstr.Call.Value.(*ssa.MakeClosure); ok {
-		bindings = mc.Bindings
-	}
-	resolveToCallerChan := func(v ssa.Value) ssa.Value {
-		for range 4 {
-			switch x := v.(type) {
-			case *ssa.UnOp:
-				if x.Op == token.MUL {
-					v = x.X
-					continue
-				}
-			case *ssa.ChangeType:
-				v = x.X
-				continue
-			case *ssa.FreeVar:
-				for i, fv := range goFn.FreeVars {
-					if fv == x && i < len(bindings) {
-						if alloc, ok := bindings[i].(*ssa.Alloc); ok {
-							if st := inspect.SoleAllocStore(fn, alloc); st != nil {
-								return st.Val
-							}
-						}
-					}
-				}
-				return nil
-			case *ssa.Parameter:
-				for i, p := range goFn.Params {
-					if p == x && i < len(goInstr.Call.Args) {
-						return goInstr.Call.Args[i]
-					}
-				}
-				return nil
-			}
-			break
+	return inspect.AnyInstr(goFn, func(instr ssa.Instruction) bool {
+		x, ok := instr.(*ssa.Defer)
+		if !ok || inspect.UnreachableBlock(x.Block()) || !inspect.IsBuiltin(&x.Call, "close") {
+			return false
 		}
-		return nil
-	}
-	for _, s := range signaled {
-		callerCh := resolveToCallerChan(s)
-		if callerCh == nil || callerCh == dataChan {
-			continue
-		}
-		if fnReceivesFrom(fn, callerCh) {
-			return true
-		}
-	}
-	return false
+		// If lastSend is deferred, defer close(done) only runs AFTER
+		// lastSend under LIFO when registered BEFORE lastSend.deferInstr.
+		return (lastSend.deferInstr == nil || engine.Dominates(x, lastSend.deferInstr)) && signals(x.Call.Args[0])
+	})
 }
 
 func fnReceivesFrom(fn *ssa.Function, ch ssa.Value) bool {
-	seen := map[ssa.Value]bool{ch: true}
-	queue := []ssa.Value{ch}
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		refs := cur.Referrers()
-		if refs == nil {
-			continue
+	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		switch x := instr.(type) {
+		case *ssa.UnOp:
+			return x.Op == token.ARROW && engine.Origin(x.X) == ch
+		case *ssa.Select:
+			return slices.ContainsFunc(x.States, func(st *ssa.SelectState) bool {
+				return st.Dir == types.RecvOnly && engine.Origin(st.Chan) == ch
+			})
 		}
-		for _, r := range *refs {
-			switch x := r.(type) {
-			case *ssa.UnOp:
-				if x.Op == token.ARROW && x.X == cur && x.Parent() == fn {
-					return true
-				}
-				if x.Op == token.MUL && x.X == cur && x.Parent() == fn && !seen[x] {
-					seen[x] = true
-					queue = append(queue, x)
-				}
-			case *ssa.Select:
-				if x.Parent() == fn {
-					for _, st := range x.States {
-						if st.Chan == cur && st.Dir == types.RecvOnly {
-							return true
-						}
-					}
-				}
-			case *ssa.ChangeType:
-				if x.X == cur && !seen[x] {
-					seen[x] = true
-					queue = append(queue, x)
-				}
-			case *ssa.Store:
-				if x.Val == cur && x.Parent() == fn {
-					if alloc, ok := x.Addr.(*ssa.Alloc); ok && inspect.SoleAllocStore(fn, alloc) == x && !seen[alloc] {
-						seen[alloc] = true
-						queue = append(queue, alloc)
-					}
-				}
-			}
-		}
-	}
-	return false
+		return false
+	})
 }
 
 // normCond is a canonicalized branch condition (either a boolean value or a

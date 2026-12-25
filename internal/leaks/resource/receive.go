@@ -419,60 +419,16 @@ func (u *feed) start(start *ssa.Go, fn *ssa.Function, ch ssa.Value) {
 // resolveLocalMakeChan traces a channel value inside a worker goroutine back
 // to a *ssa.MakeChan created in outerFn, or returns nil if it is external.
 func resolveLocalMakeChan(outerFn *ssa.Function, start *ssa.Go, v ssa.Value) *ssa.MakeChan {
-	for range 8 {
-		if v == nil {
-			return nil
+	v = engine.Origin(v)
+	if param, ok := v.(*ssa.Parameter); ok {
+		if callee := start.Call.StaticCallee(); callee != nil {
+			if i := slices.Index(callee.Params, param); i >= 0 && i < len(start.Call.Args) {
+				v = engine.Origin(start.Call.Args[i])
+			}
 		}
-		switch x := v.(type) {
-		case *ssa.MakeChan:
-			if x.Parent() == outerFn {
-				return x
-			}
-			return nil
-		case *ssa.Alloc:
-			val, ok := engine.SoleValue(x)
-			if !ok {
-				return nil
-			}
-			v = val
-		case *ssa.ChangeType:
-			v = x.X
-		case *ssa.UnOp:
-			if x.Op == token.MUL {
-				if fv, ok := x.X.(*ssa.FreeVar); ok {
-					val, ok := engine.CapturedValue(fv)
-					if !ok {
-						return nil
-					}
-					v = val
-					continue
-				}
-				if alloc, ok := x.X.(*ssa.Alloc); ok {
-					val, ok := engine.SoleValue(alloc)
-					if !ok {
-						return nil
-					}
-					v = val
-					continue
-				}
-			}
-			return nil
-		case *ssa.Parameter:
-			if start == nil || start.Call.IsInvoke() {
-				return nil
-			}
-			callee := start.Call.StaticCallee()
-			if callee == nil {
-				return nil
-			}
-			idx := slices.Index(callee.Params, x)
-			if idx < 0 || idx >= len(start.Call.Args) {
-				return nil
-			}
-			v = start.Call.Args[idx]
-		default:
-			return nil
-		}
+	}
+	if made, ok := v.(*ssa.MakeChan); ok && made.Parent() == outerFn {
+		return made
 	}
 	return nil
 }
