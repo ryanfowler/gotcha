@@ -81,10 +81,7 @@ func changesMethod(token *ssa.Call) bool {
 			return false
 		}
 		field, ok := engine.FieldVar(addr)
-		return ok && field.Name() == "Method" && slices.ContainsFunc(*addr.Referrers(), func(use ssa.Instruction) bool {
-			store, ok := use.(*ssa.Store)
-			return ok && store.Addr == addr
-		})
+		return ok && field.Name() == "Method" && len(inspect.StoredIn(addr)) > 0
 	})
 }
 

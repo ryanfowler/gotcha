@@ -164,6 +164,23 @@ func (c *Checker) Mentions(n ast.Node, v types.Object) bool {
 	return found
 }
 
+// EachNode calls visit for each syntax node of each non-skipped function, without
+// entering nested function literals (which are visited as their own functions).
+func (c *Checker) EachNode(visit func(fn *ssa.Function, n ast.Node) bool) {
+	for _, fn := range c.Prog.Funcs {
+		syntax := fn.Syntax()
+		if c.Skip(fn.Pos()) || syntax == nil {
+			continue
+		}
+		ast.Inspect(syntax, func(n ast.Node) bool {
+			if lit, ok := n.(*ast.FuncLit); ok && lit != syntax {
+				return false
+			}
+			return visit(fn, n)
+		})
+	}
+}
+
 // UnreachableBlock reports whether b does not run in the usual flow of its function.
 func UnreachableBlock(b *ssa.BasicBlock) bool {
 	if b == nil {

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
-	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -48,23 +47,15 @@ func CheckSeparators(c *inspect.Checker) {
 	}
 }
 
-// searches holds the functions of the packages strings and bytes that give -1 if they find nothing.
-var searches = []string{"Index", "IndexAny", "IndexByte", "IndexRune", "IndexFunc", "LastIndex", "LastIndexAny", "LastIndexByte", "LastIndexFunc"}
+// searches matches the functions of the packages strings and bytes that give -1 if they find nothing.
+var searches = engine.NewFuncSet(map[string]string{"bytes strings": "Index* LastIndex*"})
 
 // searchOf returns the call that gives v, if it is a search in a text.
 func searchOf(v ssa.Value) *ssa.Call {
-	call, ok := v.(*ssa.Call)
-	if !ok {
-		return nil
+	if call, ok := v.(*ssa.Call); ok && searches.HasFunc(inspect.CalleeOf(&call.Call)) {
+		return call
 	}
-	callee := inspect.CalleeOf(&call.Call)
-	if callee == nil || callee.Pkg() == nil || callee.Signature().Recv() != nil || !slices.Contains(searches, callee.Name()) {
-		return nil
-	}
-	if path := callee.Pkg().Path(); path != "strings" && path != "bytes" {
-		return nil
-	}
-	return call
+	return nil
 }
 
 // examined reports whether a condition before cut depends on the result of the search or on the text.
@@ -90,11 +81,7 @@ func textBefore(text ssa.Value) ssa.Value {
 	case *ssa.Convert:
 		return x.X
 	case *ssa.Call:
-		callee := inspect.CalleeOf(&x.Call)
-		if callee == nil || callee.Pkg() == nil || callee.Signature().Recv() != nil || !changesCharacters.Matches(callee.Name()) {
-			return nil
-		}
-		if path := callee.Pkg().Path(); path == "strings" || path == "bytes" {
+		if changesCharacters.HasFunc(inspect.CalleeOf(&x.Call)) {
 			return x.Call.Args[0]
 		}
 	}
@@ -138,18 +125,13 @@ func isExternal(text ssa.Value, depth int) bool {
 			return false
 		}
 		global, ok := args.X.(*ssa.Global)
-		return ok && global.Pkg.Pkg.Path() == "os" && global.Name() == "Args" && !isConstantIndex(element.Index, 0)
+		return ok && global.Pkg.Pkg.Path() == "os" && global.Name() == "Args" && !isZero(element.Index)
 	}
 	return false
 }
 
 // changesCharacters matches the functions of the packages strings and bytes that change or remove characters.
-var changesCharacters = inspect.NameWords{MatchCase: true, Is: inspect.Words("ToLower ToUpper Replace ReplaceAll"), Starts: inspect.Words("Trim")}
-
-func isConstantIndex(v ssa.Value, n int64) bool {
-	k, ok := v.(*ssa.Const)
-	return ok && k.Value != nil && k.Int64() == n
-}
+var changesCharacters = engine.NewFuncSet(map[string]string{"bytes strings": "ToLower ToUpper Replace ReplaceAll Trim*"})
 
 func reportSeparator(c *inspect.Checker, fn *ssa.Function, cut *ssa.Slice, search *ssa.Call) {
 	name := inspect.CalleeOf(&search.Call).Name()

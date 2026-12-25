@@ -251,15 +251,10 @@ func listChanges(list ssa.Value, from, to ssa.Instruction) bool {
 		if global, ok := x.X.(*ssa.Global); ok && global.Pkg == to.Parent().Pkg {
 			return true // any function of the package can change it
 		}
-		stores := 0
-		for _, b := range to.Parent().Blocks {
-			for _, instr := range b.Instrs {
-				if store, ok := instr.(*ssa.Store); ok && inspect.SameStorage(store.Addr, x.X) {
-					stores++
-				}
-			}
-		}
-		return stores > 0 || inspect.ReplacedBetween(x, from, to) || listChanges(x.X, from, to)
+		return engine.AnyInstr(to.Parent(), func(instr ssa.Instruction) bool {
+			store, ok := instr.(*ssa.Store)
+			return ok && inspect.SameStorage(store.Addr, x.X)
+		}) || inspect.ReplacedBetween(x, from, to) || listChanges(x.X, from, to)
 	}
 	return false
 }

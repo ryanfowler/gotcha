@@ -2,7 +2,6 @@ package misuse
 
 import (
 	"go/token"
-	"iter"
 	"slices"
 	"strings"
 
@@ -69,7 +68,7 @@ func reportLocalTimeAsUTC(c *inspect.Checker, fn *ssa.Function, call, made *ssa.
 // a number of seconds. A date that the code only writes, or compares with a different date, is correct.
 func usesInstant(parse *ssa.Call) bool {
 	isClock := func(v ssa.Value) bool { return localTimeMaker(v) != nil }
-	for t := range sameZone(parse) {
+	for _, t := range sameZone(parse) {
 		for _, ref := range *t.Referrers() {
 			call, ok := ref.(*ssa.Call)
 			if !ok || inspect.CalleeOf(&call.Call) == nil {
@@ -114,25 +113,16 @@ func isComparedWithDate(seconds *ssa.Call) bool {
 }
 
 // sameZone gives the time of parse, and the times that the code makes from it without a change of the time zone.
-func sameZone(parse *ssa.Call) iter.Seq[ssa.Value] {
-	return func(yield func(ssa.Value) bool) {
-		var times []ssa.Value
-		for _, ref := range *parse.Referrers() {
-			if x, ok := ref.(*ssa.Extract); ok && x.Index == 0 {
-				times = append(times, x)
-			}
-		}
-		for i := 0; i < len(times) && i < engine.MaxSteps; i++ {
-			if !yield(times[i]) {
-				return
-			}
-			for _, ref := range *times[i].Referrers() {
-				if call, ok := ref.(*ssa.Call); ok && keepsZone.HasFunc(inspect.CalleeOf(&call.Call)) {
-					times = append(times, call)
-				}
+func sameZone(parse *ssa.Call) []ssa.Value {
+	times := inspect.ResultsOf(parse, 0)
+	for i := 0; i < len(times) && i < engine.MaxSteps; i++ {
+		for _, ref := range *times[i].Referrers() {
+			if call, ok := ref.(*ssa.Call); ok && keepsZone.HasFunc(inspect.CalleeOf(&call.Call)) {
+				times = append(times, call)
 			}
 		}
 	}
+	return times[:min(len(times), engine.MaxSteps)]
 }
 
 // endsWithClock reports whether the last element of layout is a minute or a second, such as 05 or 05.000.

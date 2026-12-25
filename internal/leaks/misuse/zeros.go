@@ -62,11 +62,7 @@ func CheckAppendAfterZeros(c *inspect.Checker) {
 // canWantZeros reports whether code often makes a slice of this type and length to keep the empty elements at
 // its start: a buffer with room for a header, or one first element.
 func canWantZeros(t types.Type, length ssa.Value) bool {
-	slice, ok := t.Underlying().(*types.Slice)
-	if !ok {
-		return true
-	}
-	if isBasicKind(slice.Elem(), types.Uint8) {
+	if _, ok := t.Underlying().(*types.Slice); !ok || inspect.IsBytes(t) {
 		return true
 	}
 	n, ok := length.(*ssa.Const)

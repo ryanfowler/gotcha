@@ -20,23 +20,14 @@ var indexSorts = map[string]bool{"sort.Slice": true, "sort.SliceStable": true, "
 //	sorted := slices.Clone(users)
 //	sort.Slice(sorted, func(i, j int) bool { return users[i].Age < users[j].Age })
 func CheckOtherSliceSorts(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		syntax := fn.Syntax()
-		if c.Skip(fn.Pos()) || syntax == nil {
-			continue
-		}
-		ast.Inspect(syntax, func(n ast.Node) bool {
-			switch x := n.(type) {
-			case *ast.FuncLit:
-				return x == syntax // the literal is a different function
-			case *ast.CallExpr:
-				if used := comparesOtherSlice(c, x); used != nil && !related(outermost(fn).Syntax(), x.Args[0], used.X) {
-					reportOtherSliceSort(c, fn, x, used)
-				}
+	c.EachNode(func(fn *ssa.Function, n ast.Node) bool {
+		if x, ok := n.(*ast.CallExpr); ok {
+			if used := comparesOtherSlice(c, x); used != nil && !related(outermost(fn).Syntax(), x.Args[0], used.X) {
+				reportOtherSliceSort(c, fn, x, used)
 			}
-			return true
-		})
-	}
+		}
+		return true
+	})
 }
 
 // comparesOtherSlice returns an element of a different slice that the function argument of the sort compares.
@@ -72,7 +63,8 @@ func comparesOtherSlice(c *inspect.Checker, call *ast.CallExpr) *ast.IndexExpr {
 			return true
 		}
 		// Code sorts by random bytes to get a random order.
-		if slice, ok := c.Pass.TypesInfo.TypeOf(x.X).Underlying().(*types.Slice); ok && !isBasicKind(slice.Elem(), types.Uint8) {
+		t := c.Pass.TypesInfo.TypeOf(x.X)
+		if _, ok := t.Underlying().(*types.Slice); ok && !inspect.IsBytes(t) {
 			other = x
 		}
 		return true
@@ -81,11 +73,6 @@ func comparesOtherSlice(c *inspect.Checker, call *ast.CallExpr) *ast.IndexExpr {
 		return nil
 	}
 	return other
-}
-
-func isBasicKind(t types.Type, kind types.BasicKind) bool {
-	basic, ok := t.Underlying().(*types.Basic)
-	return ok && basic.Kind() == kind
 }
 
 // objectOf returns the object that a name, or a name after a dot, refers to.

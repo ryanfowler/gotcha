@@ -1,7 +1,6 @@
 package misuse
 
 import (
-	"go/constant"
 	"strconv"
 	"strings"
 
@@ -22,38 +21,19 @@ func isCommandName(text string) bool {
 //
 //	exec.Command("git status") // there is no program with the name "git status"
 func CheckCommandNames(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
+		arg := 0
+		switch name {
+		case "os/exec.Command":
+		case "os/exec.CommandContext":
+			arg = 1
+		default:
+			return
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				call, ok := instr.(*ssa.Call)
-				if !ok {
-					continue
-				}
-				callee := inspect.CalleeOf(&call.Call)
-				if callee == nil {
-					continue
-				}
-				arg := 0
-				switch callee.FullName() {
-				case "os/exec.Command":
-				case "os/exec.CommandContext":
-					arg = 1
-				default:
-					continue
-				}
-				name, ok := call.Call.Args[arg].(*ssa.Const)
-				if !ok || name.Value == nil || name.Value.Kind() != constant.String {
-					continue
-				}
-				if text := constant.StringVal(name.Value); hasArguments(text) {
-					reportCommandName(c, fn, call, text)
-				}
-			}
+		if text, ok := inspect.StringConst(call.Call.Args[arg]); ok && hasArguments(text) {
+			reportCommandName(c, fn, call, text)
 		}
-	}
+	})
 }
 
 // hasArguments reports whether the name of a program contains arguments. The name of a directory can contain a

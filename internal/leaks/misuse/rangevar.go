@@ -23,30 +23,18 @@ import (
 //		}
 //	}
 func CheckRangeChanges(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		syntax := fn.Syntax()
-		if c.Skip(fn.Pos()) || syntax == nil {
-			continue
-		}
-		ast.Inspect(syntax, func(n ast.Node) bool {
-			switch x := n.(type) {
-			case *ast.FuncLit:
-				return x == syntax // the literal is a different function
-			case *ast.RangeStmt:
-				if x.Tok != token.DEFINE {
-					break
-				}
-				for _, e := range []ast.Expr{x.Key, x.Value} {
-					if name, ok := e.(*ast.Ident); ok {
-						if v := c.Pass.TypesInfo.Defs[name]; v != nil {
-							checkRangeChange(c, fn, x, v)
-						}
+	c.EachNode(func(fn *ssa.Function, n ast.Node) bool {
+		if x, ok := n.(*ast.RangeStmt); ok && x.Tok == token.DEFINE {
+			for _, e := range []ast.Expr{x.Key, x.Value} {
+				if name, ok := e.(*ast.Ident); ok {
+					if v := c.Pass.TypesInfo.Defs[name]; v != nil {
+						checkRangeChange(c, fn, x, v)
 					}
 				}
 			}
-			return true
-		})
-	}
+		}
+		return true
+	})
 }
 
 // checkRangeChange reports the changes of the variable v of the loop, if no code can read the new value: the iteration
