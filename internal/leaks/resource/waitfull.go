@@ -254,7 +254,7 @@ func (f *fanIn) addSend(start ssa.CallInstruction, send *ssa.Send) {
 // startOf returns the go statement or the call of a method Go that runs a function literal, or
 // nil if other code can also call it.
 func startOf(lit *ssa.MakeClosure) ssa.CallInstruction {
-	if g := soleGoOfClosure(lit); g != nil {
+	if g, ok := inspect.SoleCallOf(lit).(*ssa.Go); ok {
 		return g
 	}
 	var start ssa.CallInstruction

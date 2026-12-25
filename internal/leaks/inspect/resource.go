@@ -759,7 +759,7 @@ func (u *resourceUses) cell(cell *ssa.Alloc, store *ssa.Store, own bool) {
 			u.visit(x, own)
 		case *ssa.MakeClosure:
 			lit := x.Fn.(*ssa.Function)
-			d := SoleDeferOfClosure(x)
+			d, _ := SoleCallOf(x).(*ssa.Defer)
 			captured := lit.FreeVars[slices.Index(x.Bindings, ssa.Value(cell))]
 			if d == nil || !u.releasedIn(lit, captured) {
 				if d != nil && own && u.inMethod && u.borrowedIn(lit, captured) {

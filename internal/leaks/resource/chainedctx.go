@@ -123,7 +123,7 @@ func callsAgain(fn *ssa.Function, variable *ssa.FreeVar) bool {
 			if !ok || literal.Fn != fn {
 				continue
 			}
-			call, ok := soleCallOrDeferOfClosure(literal).(*ssa.Call)
+			call, ok := inspect.SoleCallOf(literal).(*ssa.Call)
 			if ok && engine.Reaches(call, call, replaced, nil) {
 				return true
 			}

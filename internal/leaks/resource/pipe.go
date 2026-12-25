@@ -164,7 +164,7 @@ func pipeInGoroutine(c *inspect.Checker, start *ssa.Go, body *ssa.Function, writ
 				a.Releases = append(a.Releases, load.Releases...)
 				a.Unknowns = append(a.Unknowns, slices.Concat(load.Transfers, load.Unknowns)...)
 			case *ssa.MakeClosure:
-				if d := inspect.SoleDeferOfClosure(x); d != nil {
+				if d, ok := inspect.SoleCallOf(x).(*ssa.Defer); ok {
 					if lit, ok := x.Fn.(*ssa.Function); ok {
 						if i := slices.Index(x.Bindings, own); i >= 0 && i < len(lit.FreeVars) {
 							inspectDeferredPipe(c, lit, lit.FreeVars[i], d, x, a)

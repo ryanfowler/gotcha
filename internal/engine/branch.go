@@ -60,6 +60,28 @@ func VisitConditions(instr ssa.Instruction, yield func(branch *ssa.If, holds boo
 	}
 }
 
+// PeelNot removes leading ! operators from cond, inverting holds for each one.
+func PeelNot(cond ssa.Value, holds bool) (ssa.Value, bool) {
+	for {
+		un, ok := cond.(*ssa.UnOp)
+		if !ok || un.Op != token.NOT {
+			return cond, holds
+		}
+		cond, holds = un.X, !holds
+	}
+}
+
+// CaseEdge returns the CFG edge that enters case i of sel, or nil, nil if the
+// dispatch has no distinct edge for that case.
+func CaseEdge(sel *ssa.Select, i int) (from, to *ssa.BasicBlock) {
+	for _, b := range sel.Parent().Blocks {
+		if len(b.Succs) > 0 && SelectedCase(b, b.Succs[0]) == sel.States[i] {
+			return b, b.Succs[0]
+		}
+	}
+	return nil, nil
+}
+
 // SelectedCase returns the case of a select statement whose body the edge
 // enters, or nil.
 func SelectedCase(from, to *ssa.BasicBlock) *ssa.SelectState {

@@ -148,8 +148,8 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 					stopInstrs[sr.sel] = true
 					continue
 				}
-				for _, e := range selectCaseEdges(sr.sel, sr.caseIdx) {
-					blockedEdges[cfgEdge{e[0], e[1]}] = true
+				if from, to := engine.CaseEdge(sr.sel, sr.caseIdx); from != nil {
+					blockedEdges[cfgEdge{from, to}] = true
 				}
 			}
 			stop := func(instr ssa.Instruction) bool {
@@ -209,15 +209,13 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 			stopRecv[sr.sel] = true
 			continue
 		}
-		edges := selectCaseEdges(sr.sel, sr.caseIdx)
-		if len(edges) == 0 {
+		from, to := engine.CaseEdge(sr.sel, sr.caseIdx)
+		if from == nil {
 			// Conservative fallback if the select case branch could not be matched.
 			stopRecv[sr.sel] = true
 			continue
 		}
-		for _, e := range edges {
-			recvEdges[cfgEdge{e[0], e[1]}] = true
-		}
+		recvEdges[cfgEdge{from, to}] = true
 	}
 
 	for _, b := range fn.Blocks {
@@ -533,8 +531,8 @@ func visitCell(fn *ssa.Function, alloc *ssa.Alloc, u *localChanUsage, visitVal f
 				u.escaped = true
 				continue
 			}
-			goInstr := soleGoOfClosure(x)
-			if goInstr == nil || goInstr.Parent() != fn {
+			goInstr, ok := inspect.SoleCallOf(x).(*ssa.Go)
+			if !ok || goInstr.Parent() != fn {
 				u.escaped = true
 				continue
 			}
@@ -557,27 +555,6 @@ func visitCell(fn *ssa.Function, alloc *ssa.Alloc, u *localChanUsage, visitVal f
 			u.escaped = true
 		}
 	}
-}
-
-func soleGoOfClosure(mc *ssa.MakeClosure) *ssa.Go {
-	refs := mc.Referrers()
-	if refs == nil {
-		return nil
-	}
-	var g *ssa.Go
-	for _, r := range *refs {
-		switch x := r.(type) {
-		case *ssa.DebugRef:
-		case *ssa.Go:
-			if x.Call.Value != mc || g != nil {
-				return nil
-			}
-			g = x
-		default:
-			return nil
-		}
-	}
-	return g
 }
 
 // findUnconditionalChanSends verifies that ch does not escape or get received
@@ -701,7 +678,7 @@ func findUnconditionalChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int
 			case *ssa.MakeClosure:
 				// Permit a deferred closure `defer func() { ch <- v }()` inside goFn.
 				if depth == 0 && x.Parent() == goFn {
-					if d := inspect.SoleDeferOfClosure(x); d != nil && d.Parent() == goFn {
+					if d, ok := inspect.SoleCallOf(x).(*ssa.Defer); ok && d.Parent() == goFn {
 						if lit, ok := x.Fn.(*ssa.Function); ok && len(lit.Blocks) > 0 {
 							idx := -1
 							matched := 0
@@ -902,24 +879,7 @@ func negatedCondExpr(a, b ssa.Value) bool {
 	if !ok1 || !ok2 {
 		return false
 	}
-	var opposite token.Token
-	switch ba.Op {
-	case token.EQL:
-		opposite = token.NEQ
-	case token.NEQ:
-		opposite = token.EQL
-	case token.LSS:
-		opposite = token.GEQ
-	case token.GEQ:
-		opposite = token.LSS
-	case token.GTR:
-		opposite = token.LEQ
-	case token.LEQ:
-		opposite = token.GTR
-	default:
-		return false
-	}
-	if bb.Op != opposite {
+	if bb.Op != inspect.Negated(ba.Op) {
 		return false
 	}
 	if sameCondExpr(ba.X, bb.X, 0) && sameCondExpr(ba.Y, bb.Y, 0) {
@@ -1137,13 +1097,7 @@ func isLenOrCapCall(v ssa.Value) bool {
 }
 
 func normalizeCond(branch *ssa.If, cond ssa.Value, taken bool) normCond {
-	for {
-		un, ok := cond.(*ssa.UnOp)
-		if !ok || un.Op != token.NOT {
-			break
-		}
-		cond, taken = un.X, !taken
-	}
+	cond, taken = engine.PeelNot(cond, taken)
 	bin, ok := cond.(*ssa.BinOp)
 	if !ok {
 		return normCond{branch: branch, op: token.ILLEGAL, x: cond, taken: taken}
@@ -1277,13 +1231,7 @@ func infeasibleEdgeFromGo(goInstr *ssa.Go) func(from, to *ssa.BasicBlock) bool {
 // on every path from goInstr (including any subsequent loop iterations), and is
 // !want on at least one other incoming edge.
 func phiCorrelatedWithGo(cond ssa.Value, want bool, goInstr *ssa.Go) bool {
-	for {
-		un, ok := cond.(*ssa.UnOp)
-		if !ok || un.Op != token.NOT {
-			break
-		}
-		cond, want = un.X, !want
-	}
+	cond, want = engine.PeelNot(cond, want)
 	phi, ok := cond.(*ssa.Phi)
 	if !ok || len(phi.Edges) < 2 {
 		return false
@@ -1517,54 +1465,8 @@ func isStableLenType(t types.Type) bool {
 // isImmutableAllocForLoads reports whether alloc has a single store dominating
 // both loads and no other referrer that can write to or escape alloc.
 func isImmutableAllocForLoads(alloc *ssa.Alloc, a, b ssa.Instruction) bool {
-	refs := alloc.Referrers()
-	if refs == nil {
-		return false
-	}
-	var soleStore *ssa.Store
-	for _, ref := range *refs {
-		switch x := ref.(type) {
-		case *ssa.DebugRef:
-		case *ssa.UnOp:
-			if x.Op != token.MUL {
-				return false
-			}
-		case *ssa.Store:
-			if x.Addr != alloc || soleStore != nil {
-				return false
-			}
-			soleStore = x
-		case *ssa.MakeClosure:
-			fn, ok := x.Fn.(*ssa.Function)
-			if !ok {
-				return false
-			}
-			for i, bind := range x.Bindings {
-				if bind != alloc {
-					continue
-				}
-				fv := fn.FreeVars[i]
-				fvRefs := fv.Referrers()
-				if fvRefs == nil {
-					continue
-				}
-				for _, fvRef := range *fvRefs {
-					switch fx := fvRef.(type) {
-					case *ssa.DebugRef:
-					case *ssa.UnOp:
-						if fx.Op != token.MUL {
-							return false
-						}
-					default:
-						return false
-					}
-				}
-			}
-		default:
-			return false
-		}
-	}
-	return soleStore != nil && engine.Dominates(soleStore, a) && engine.Dominates(soleStore, b)
+	soleStore, ok := engine.LocalStore(alloc)
+	return ok && engine.Dominates(soleStore, a) && engine.Dominates(soleStore, b)
 }
 
 // sameCondExpr reports whether two SSA values represent the same condition
@@ -1627,54 +1529,4 @@ func sameCondExpr(a, b ssa.Value, depth int) bool {
 		return len(x.Call.Args) == 1 && len(y.Call.Args) == 1 && sameCondExpr(x.Call.Args[0], y.Call.Args[0], depth+1)
 	}
 	return false
-}
-
-// selectCaseEdges finds the CFG edge(s) taken when sel selects caseIdx
-// (the branch where Extract(sel, 0) == caseIdx).
-func selectCaseEdges(sel *ssa.Select, caseIdx int) [][2]*ssa.BasicBlock {
-	refs := sel.Referrers()
-	if refs == nil {
-		return nil
-	}
-	var edges [][2]*ssa.BasicBlock
-	for _, r := range *refs {
-		ext, ok := r.(*ssa.Extract)
-		if !ok || ext.Index != 0 || ext.Referrers() == nil {
-			continue
-		}
-		for _, er := range *ext.Referrers() {
-			cmp, ok := er.(*ssa.BinOp)
-			if !ok || (cmp.Op != token.EQL && cmp.Op != token.NEQ) || cmp.Referrers() == nil {
-				continue
-			}
-			var other ssa.Value
-			if cmp.X == ext {
-				other = cmp.Y
-			} else if cmp.Y == ext {
-				other = cmp.X
-			} else {
-				continue
-			}
-			kc, ok := other.(*ssa.Const)
-			if !ok || kc.Value == nil {
-				continue
-			}
-			n, ok := constant.Int64Val(kc.Value)
-			if !ok || int(n) != caseIdx {
-				continue
-			}
-			for _, cr := range *cmp.Referrers() {
-				ifInstr, ok := cr.(*ssa.If)
-				if !ok || ifInstr.Cond != cmp || len(ifInstr.Block().Succs) != 2 {
-					continue
-				}
-				if cmp.Op == token.EQL {
-					edges = append(edges, [2]*ssa.BasicBlock{ifInstr.Block(), ifInstr.Block().Succs[0]})
-				} else {
-					edges = append(edges, [2]*ssa.BasicBlock{ifInstr.Block(), ifInstr.Block().Succs[1]})
-				}
-			}
-		}
-	}
-	return edges
 }
