@@ -24,6 +24,11 @@ var (
 	})
 )
 
+// stopsNext matches the methods of gin that stop the handlers after a middleware.
+var stopsNext = inspect.NewFuncSet(map[string]string{
+	"(*github.com/gin-gonic/gin.Context)": "Abort AbortWithStatus AbortWithStatusJSON AbortWithError",
+})
+
 // CheckUncheckedTokens reports the functions that must check a JSON Web Token, but ignore the result of the check:
 //
 //	func ValidateToken(text string) *Claims {
@@ -60,8 +65,8 @@ func mustCheckToken(fn *ssa.Function, parse *ssa.Call) bool {
 	return (saysToken.Matches(name) || saysCheck.Matches(name)) && refusesAfter(parse)
 }
 
-// refusesAfter reports whether parse is in a middleware that can return after it without a call of the next handler. A
-// different middleware only reads the data of the token.
+// refusesAfter reports whether parse is in a middleware that can stop the next handler after it. A different
+// middleware only reads the data of the token.
 func refusesAfter(parse *ssa.Call) bool {
 	fn := parse.Parent()
 	var nexts []ssa.Instruction
@@ -72,6 +77,9 @@ func refusesAfter(parse *ssa.Call) bool {
 		return false
 	})
 	return len(nexts) > 0 && inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		if call, ok := instr.(*ssa.Call); ok {
+			return stopsNext.HasFunc(inspect.CalleeOf(&call.Call)) && inspect.CanFollow(parse, call)
+		}
 		ret, ok := instr.(*ssa.Return)
 		return ok && inspect.CanFollow(parse, ret) &&
 			!slices.ContainsFunc(nexts, func(next ssa.Instruction) bool { return inspect.CanFollow(next, ret) })
