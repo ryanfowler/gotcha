@@ -623,5 +623,5 @@ func isWaitGroup(t types.Type) bool {
 // sameGroup reports whether two calls of Done use the same variable.
 func sameGroup(a, b ssa.CallInstruction) bool {
 	x, y := a.Common().Args[0], b.Common().Args[0]
-	return x == y || sameStableCondExpr(x, y, 0)
+	return x == y || sameCondExpr(true, x, y, 0)
 }
