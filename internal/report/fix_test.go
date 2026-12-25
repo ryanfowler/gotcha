@@ -1,11 +1,65 @@
 package report
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestDiffLines(t *testing.T) {
+	const text = "one\ntwo\nthree\nfour\nfive"
+	edit := func(old, new string) TextEdit {
+		start := strings.Index(text, old)
+		return TextEdit{Start: start, End: start + len(old), NewText: new}
+	}
+	for name, test := range map[string]struct {
+		edits []TextEdit
+		want  []Hunk
+	}{
+		"part of a line": {
+			[]TextEdit{edit("wo", "WO")},
+			[]Hunk{{OldLine: 2, NewLine: 2, Before: []string{"two"}, After: []string{"tWO"}}},
+		},
+		"new line before a line": {
+			[]TextEdit{edit("", "zero\n")},
+			[]Hunk{{OldLine: 1, NewLine: 1, Before: []string{}, After: []string{"zero"}}},
+		},
+		"removed line": {
+			[]TextEdit{edit("two\n", "")},
+			[]Hunk{{OldLine: 2, NewLine: 2, Before: []string{"two"}, After: []string{}}},
+		},
+		"two edits of one line, not in order": {
+			[]TextEdit{edit("ree", "REE"), edit("h", "H")},
+			[]Hunk{{OldLine: 3, NewLine: 3, Before: []string{"three"}, After: []string{"tHREE"}}},
+		},
+		"the first edit moves the lines of the second": {
+			[]TextEdit{edit("one", "a\nb\nc"), edit("five", "5")},
+			[]Hunk{
+				{OldLine: 1, NewLine: 1, Before: []string{"one"}, After: []string{"a", "b", "c"}},
+				{OldLine: 5, NewLine: 7, Before: []string{"five"}, After: []string{"5"}},
+			},
+		},
+		"no change": {[]TextEdit{edit("two", "two")}, nil},
+	} {
+		got, err := DiffLines(text, test.edits)
+		if err != nil || fmt.Sprint(got) != fmt.Sprint(test.want) {
+			t.Errorf("%s: got %+v, error %v; want %+v", name, got, err, test.want)
+		}
+	}
+	for name, edits := range map[string][]TextEdit{
+		"overlap":                    {{Start: 0, End: 4}, {Start: 2, End: 6}},
+		"two insertions at one spot": {{Start: 2, End: 2, NewText: "a"}, {Start: 2, End: 2, NewText: "b"}},
+		"after the end":              {{Start: 0, End: len(text) + 1}},
+		"negative":                   {{Start: -1, End: 2}},
+		"end before start":           {{Start: 3, End: 2}},
+	} {
+		if got, err := DiffLines(text, edits); err == nil {
+			t.Errorf("%s: got %+v, want an error", name, got)
+		}
+	}
+}
 
 func TestApplyFixes(t *testing.T) {
 	dir := t.TempDir()

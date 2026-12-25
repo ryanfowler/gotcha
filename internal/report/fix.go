@@ -2,6 +2,7 @@ package report
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"go/format"
 	"go/parser"
@@ -10,7 +11,78 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 )
+
+// Hunk is one changed part of a file in the preview of a suggested fix. The
+// lines are complete source lines. Before or After can be empty, but not both.
+type Hunk struct {
+	File string `json:"file"` // relative to the module root
+	// OldLine and NewLine are the numbers of the first line of Before and of
+	// After. The other changes of the fix are part of NewLine.
+	OldLine int      `json:"oldLine"`
+	NewLine int      `json:"newLine"`
+	Before  []string `json:"before"`
+	After   []string `json:"after"`
+}
+
+// ErrBadFix reports that a fix's edits overlap or fall outside the file text.
+var ErrBadFix = errors.New("the edits do not fit the file")
+
+// DiffLines returns the line hunks that edits make to text. Edits that touch
+// the same line give one hunk. Edits that overlap, or fall outside text,
+// return ErrBadFix.
+func DiffLines(text string, edits []TextEdit) ([]Hunk, error) {
+	edits = slices.Clone(edits)
+	slices.SortStableFunc(edits, func(a, b TextEdit) int {
+		return cmp.Or(cmp.Compare(a.Start, b.Start), cmp.Compare(a.End, b.End))
+	})
+	for i, e := range edits {
+		if e.Start < 0 || e.End < e.Start || e.End > len(text) {
+			return nil, ErrBadFix
+		}
+		// The order of two insertions at one position is not known.
+		if i > 0 && (e.Start < edits[i-1].End || e.End == edits[i-1].Start) {
+			return nil, ErrBadFix
+		}
+	}
+
+	var hunks []Hunk
+	added := 0 // the lines that the hunks before this one add
+	for len(edits) > 0 {
+		from := strings.LastIndexByte(text[:edits[0].Start], '\n') + 1
+		var changed strings.Builder
+		at := from           // the text before at is in changed
+		to := edits[0].Start // the end of the last line that the edits touch
+		for len(edits) > 0 && edits[0].Start <= to {
+			e := edits[0]
+			edits = edits[1:]
+			changed.WriteString(text[at:e.Start] + e.NewText)
+			at, to = e.End, len(text)
+			if i := strings.IndexByte(text[e.End:], '\n'); i >= 0 {
+				to = e.End + i
+			}
+		}
+		changed.WriteString(text[at:to])
+
+		before := strings.Split(text[from:to], "\n")
+		after := strings.Split(changed.String(), "\n")
+		line := strings.Count(text[:from], "\n") + 1
+		// An edit that adds whole lines does not change the lines around them.
+		for len(before) > 0 && len(after) > 0 && before[0] == after[0] {
+			before, after = before[1:], after[1:]
+			line++
+		}
+		for len(before) > 0 && len(after) > 0 && before[len(before)-1] == after[len(after)-1] {
+			before, after = before[:len(before)-1], after[:len(after)-1]
+		}
+		if len(before) > 0 || len(after) > 0 {
+			hunks = append(hunks, Hunk{OldLine: line, NewLine: line + added, Before: before, After: after})
+			added += len(after) - len(before)
+		}
+	}
+	return hunks, nil
+}
 
 // ApplyFixes applies the first suggested fix of each finding to disk as
 // an atomic unit per finding. Overlapping fixes are skipped rather than

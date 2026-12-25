@@ -822,85 +822,63 @@ func (p *pretty) diff(fix SuggestedFix) []string {
 	}
 	var entries []diffLine
 	maxLine := 0
-	delta := make(map[string]int) // running new-file line offset per file
-	edits := inFileOrder(fix.Edits)
-	for i := 0; i < len(edits); i++ {
-		edit := edits[i]
-		text, ok := p.sources.text(edit.File)
-		if !ok || edit.Start < 0 || edit.End < edit.Start || edit.End > len(text) {
+	var files []string
+	byFile := make(map[string][]TextEdit)
+	for _, e := range fix.Edits {
+		if _, ok := byFile[e.File]; !ok {
+			files = append(files, e.File)
+		}
+		byFile[e.File] = append(byFile[e.File], e)
+	}
+	for _, file := range files {
+		text, ok := p.sources.text(file)
+		if !ok {
 			return nil
 		}
-		// Join consecutive edits on the same line so the preview shows one
-		// combined change instead of separate partial lines.
-		for i+1 < len(edits) {
-			next := edits[i+1]
-			if next.File != edit.File || next.Start < edit.End || next.End < next.Start || next.End > len(text) {
-				break
-			}
-			if strings.IndexByte(text[edit.End:next.Start], '\n') >= 0 {
-				break
-			}
-			edit.NewText += text[edit.End:next.Start] + next.NewText
-			edit.End = next.End
-			i++
+		hunks, err := DiffLines(text, byFile[file])
+		if err != nil {
+			return nil
 		}
-		// Compare the whole lines that the edit touches.
-		from := strings.LastIndexByte(text[:edit.Start], '\n') + 1
-		to := len(text)
-		if i := strings.IndexByte(text[edit.End:], '\n'); i >= 0 {
-			to = edit.End + i
-		}
-		startLine := strings.Count(text[:from], "\n") + 1
-		before := strings.Split(text[from:to], "\n")
-		after := strings.Split(text[from:edit.Start]+edit.NewText+text[edit.End:to], "\n")
-		// An edit that adds whole lines does not change the lines around them.
-		for len(before) > 0 && len(after) > 0 && before[0] == after[0] {
-			before, after = before[1:], after[1:]
-			startLine++
-		}
-		for len(before) > 0 && len(after) > 0 && before[len(before)-1] == after[len(after)-1] {
-			before, after = before[:len(before)-1], after[:len(after)-1]
-		}
-		// Expand tabs and strip only the shared leading indentation across
-		// the changed lines so multi-line fixes keep their relative structure.
-		expBefore := make([]string, len(before))
-		expAfter := make([]string, len(after))
-		shared := -1
-		updateShared := func(s string) {
-			if strings.TrimSpace(s) == "" {
-				return
+		for _, h := range hunks {
+			// Expand tabs and strip only the shared leading indentation across
+			// the changed lines so multi-line fixes keep their relative structure.
+			expBefore := make([]string, len(h.Before))
+			expAfter := make([]string, len(h.After))
+			shared := -1
+			updateShared := func(s string) {
+				if strings.TrimSpace(s) == "" {
+					return
+				}
+				n := 0
+				for n < len(s) && s[n] == ' ' {
+					n++
+				}
+				if shared < 0 || n < shared {
+					shared = n
+				}
 			}
-			n := 0
-			for n < len(s) && s[n] == ' ' {
-				n++
+			for i, line := range h.Before {
+				expBefore[i] = strings.TrimRight(expandTabs(line), " \r")
+				updateShared(expBefore[i])
 			}
-			if shared < 0 || n < shared {
-				shared = n
+			for i, line := range h.After {
+				expAfter[i] = strings.TrimRight(expandTabs(line), " \r")
+				updateShared(expAfter[i])
+			}
+			if shared < 0 {
+				shared = 0
+			}
+			for i, line := range expBefore {
+				n := h.OldLine + i
+				maxLine = max(maxLine, n)
+				entries = append(entries, diffLine{lineNo: n, added: false, text: line[min(shared, len(line)):]})
+			}
+			for i, line := range expAfter {
+				n := h.NewLine + i
+				maxLine = max(maxLine, n)
+				entries = append(entries, diffLine{lineNo: n, added: true, text: line[min(shared, len(line)):]})
 			}
 		}
-		for i, line := range before {
-			expBefore[i] = strings.TrimRight(expandTabs(line), " \r")
-			updateShared(expBefore[i])
-		}
-		for i, line := range after {
-			expAfter[i] = strings.TrimRight(expandTabs(line), " \r")
-			updateShared(expAfter[i])
-		}
-		if shared < 0 {
-			shared = 0
-		}
-		for i, line := range expBefore {
-			n := startLine + i
-			maxLine = max(maxLine, n)
-			entries = append(entries, diffLine{lineNo: n, added: false, text: line[min(shared, len(line)):]})
-		}
-		newStart := startLine + delta[edit.File]
-		for i, line := range expAfter {
-			n := newStart + i
-			maxLine = max(maxLine, n)
-			entries = append(entries, diffLine{lineNo: n, added: true, text: line[min(shared, len(line)):]})
-		}
-		delta[edit.File] += len(after) - len(before)
 	}
 	numW := len(fmt.Sprint(maxLine))
 	out := make([]string, 0, len(entries))
