@@ -3,6 +3,7 @@ package lockset_test
 import (
 	"bytes"
 	"maps"
+	"sync"
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
@@ -15,6 +16,7 @@ import (
 // TestModesExportSameFacts compares the facts of the three analyzers for net/http
 // and all its dependencies.
 func TestModesExportSameFacts(t *testing.T) {
+	t.Parallel()
 	summaries := func(a *analysis.Analyzer) map[string][]byte {
 		out := make(map[string][]byte)
 		for _, res := range analyzertest.Run(noWants{}, t.TempDir(), a, "net/http") {
@@ -28,12 +30,30 @@ func TestModesExportSameFacts(t *testing.T) {
 		}
 		return out
 	}
-	want := summaries(lockset.Analyzer)
+	analyzers := map[string]*analysis.Analyzer{
+		"full":     lockset.Analyzer,
+		"accesses": lockset.AccessAnalyzer,
+		"summary":  lockset.SummaryAnalyzer,
+	}
+	results := make(map[string]map[string][]byte, len(analyzers))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for name, a := range analyzers {
+		wg.Go(func() {
+			got := summaries(a)
+			mu.Lock()
+			results[name] = got
+			mu.Unlock()
+		})
+	}
+	wg.Wait()
+
+	want := results["full"]
 	if len(want) < 1000 {
 		t.Fatalf("got only %d facts", len(want))
 	}
-	for name, a := range map[string]*analysis.Analyzer{"accesses": lockset.AccessAnalyzer, "summary": lockset.SummaryAnalyzer} {
-		got := summaries(a)
+	for _, name := range []string{"accesses", "summary"} {
+		got := results[name]
 		if maps.EqualFunc(got, want, bytes.Equal) {
 			continue
 		}

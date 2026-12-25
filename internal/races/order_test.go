@@ -43,6 +43,7 @@ func runOnProgram(t *testing.T, src string, run func(*analysis.Pass, *engine.Pro
 // the orders of the package, and that an order goes through calls, through a
 // recursion, and through a function that comes later in the source.
 func TestOrdersAreLazy(t *testing.T) {
+	t.Parallel()
 	runOnProgram(t, `package p
 
 import "sync"

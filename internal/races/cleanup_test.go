@@ -107,6 +107,7 @@ func loop(n int) {
 // process does not count as an exit that runs the deferred functions, although
 // the call never returns.
 func TestExitInDeferredFunction(t *testing.T) {
+	t.Parallel()
 	runFiles(t, map[string]string{"exits/exits.go": `package exits
 
 import (

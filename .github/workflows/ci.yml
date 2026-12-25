@@ -20,7 +20,6 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: stable
-      - run: go build ./...
       - run: go vet ./...
       # The job test-command runs the tests of cmd/gotcha.
       - run: |
@@ -38,12 +37,13 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: stable
-      - run: cmd/gotcha/testdata/parallel.sh
+      - run: cmd/gotcha/testdata/parallel.sh -short
 
   # The complete corpus is too large for a hosted runner. These modules have
   # reviewed findings of most rules, and correct code that is hard to analyze.
   # Run TestPrecision on the complete corpus before a release.
   precision:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

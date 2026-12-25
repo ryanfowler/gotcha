@@ -15,6 +15,7 @@ import (
 // early launch before initialization vs init before launch, and cancellation
 // request alone vs cancellation with a completed join.
 func TestWorkerLifecycle(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"worker/worker.go": `package worker
 
@@ -211,6 +212,7 @@ func Starter() {
 }
 
 func TestRestartAndExclusiveDefer(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"restart/a.go": `package restart
 
@@ -558,6 +560,7 @@ func Remade(jobs []int, last *int) {
 // TestStoppedTimer checks a timer that the code stops directly after the call that
 // makes it. A later call of Reset starts it.
 func TestStoppedTimer(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": `package p
 
 import "time"

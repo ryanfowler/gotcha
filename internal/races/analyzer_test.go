@@ -43,12 +43,14 @@ func testdata(t *testing.T) string {
 
 // TestPositives checks the races that must be reported.
 func TestPositives(t *testing.T) {
+	t.Parallel()
 	analyzertest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/positives")
 }
 
 // TestTraps checks code that looks like a race and is not: no
 // diagnostics.
 func TestTraps(t *testing.T) {
+	t.Parallel()
 	analyzertest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/traps", "races/idle")
 }
 
@@ -70,6 +72,7 @@ func TestCrossPkg(t *testing.T) {
 
 // TestIncludeTests checks that test files are skipped by default.
 func TestIncludeTests(t *testing.T) {
+	t.Parallel()
 	analyzertest.Run(t, testdata(t), diagOnly(races.NewAnalyzer(races.Config{IncludeTests: true})), "races/tests")
 
 	for _, r := range analyzertest.Run(discard{t}, testdata(t), diagOnly(races.Analyzer), "races/tests") {
@@ -82,6 +85,7 @@ func TestIncludeTests(t *testing.T) {
 // TestRuleFilter checks that disabled rules emit no diagnostics and that
 // enabling only mixed-atomic-access still works on races/atomics.
 func TestRuleFilter(t *testing.T) {
+	t.Parallel()
 	noAtomics := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
 	for _, r := range analyzertest.Run(discard{t}, testdata(t), diagOnly(noAtomics), "races/atomics") {
 		if n := len(r.Diagnostics); n != 0 {
@@ -513,6 +517,7 @@ type discard struct{ *testing.T }
 func (discard) Errorf(string, ...any) {}
 
 func TestTestFatalRule(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"helper/helper.go": `package helper
 
@@ -885,6 +890,7 @@ func LoopPhiChanSafe(n int) {
 }
 
 func TestWGAddAfterGo(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"p/p.go": `package p
 
@@ -1470,6 +1476,7 @@ func NilChanSendAfterCloseSafe() {
 }
 
 func TestFieldWaitGroupRaces(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"p/p.go": `package p
 
@@ -1825,6 +1832,7 @@ func (s *ConstraintSrv) Start() {
 }
 
 func TestTestFatalExpanded(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"p/p.go": `package p
 
@@ -1943,6 +1951,7 @@ func TestDirectGoLogNotFatalSafe(t *testing.T) {
 }
 
 func TestCSVXMLTabwriterRaces(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"p/p.go": `package p
 
@@ -2828,6 +2837,7 @@ func UseAfterGenericPut() int {
 }
 
 func TestHTTPHandlerRaces(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"p/p.go": `package p
 
@@ -3190,6 +3200,7 @@ func TestAppendRace(t *testing.T) {
 }
 
 func TestGoroutineLifetimesAndOrdering(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"p/p.go": `package p
 
@@ -3670,6 +3681,7 @@ func CloseOnlyCommaOkSafe(bad bool) int {
 }
 
 func TestSelectiveRefinement(t *testing.T) {
+	t.Parallel()
 	var depFields, depWrites strings.Builder
 	for i := range 50 {
 		fmt.Fprintf(&depFields, "\tF%d int\n", i)

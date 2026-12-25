@@ -14,6 +14,7 @@ import (
 // TestManyContexts analyzes functions that call each other with new callbacks. The number of combinations
 // of callbacks is 12*12*12 for each function, so the test is very slow without a limit.
 func TestManyContexts(t *testing.T) {
+	t.Parallel()
 	const count = 12
 	var src strings.Builder
 	src.WriteString("package p\n\nvar n int\n\nfunc start() { go visit0(func() {}, func() {}, func() {}) }\n")

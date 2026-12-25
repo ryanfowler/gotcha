@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -12,6 +13,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -54,21 +57,30 @@ var std = struct {
 	units map[string]*unit
 }{units: make(map[string]*unit)}
 
+// stdLoadMu serializes on-demand loading of missing standard library packages
+// so parallel tests do not spawn redundant go list processes.
+var stdLoadMu sync.Mutex
+
 // toolchain describes the go command.
 type toolchain struct {
-	src     string // the source directory of the standard library
-	version string // the language version, such as go1.26
+	src     string      // the source directory of the standard library
+	version string      // the language version, such as go1.26
+	sizes   types.Sizes // type sizes for the target architecture
 }
 
 var goTool = sync.OnceValues(func() (toolchain, error) {
-	out, err := exec.Command("go", "env", "GOROOT", "GOVERSION").Output()
+	out, err := exec.Command("go", "env", "GOROOT", "GOVERSION", "GOARCH").Output()
 	if err != nil {
 		return toolchain{}, fmt.Errorf("go env: %w", err)
 	}
-	root, goVersion, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) < 3 {
+		return toolchain{}, fmt.Errorf("go env: unexpected output %q", out)
+	}
 	return toolchain{
-		src:     filepath.Join(root, "src") + string(filepath.Separator),
-		version: version.Lang(goVersion),
+		src:     filepath.Join(lines[0], "src") + string(filepath.Separator),
+		version: version.Lang(lines[1]),
+		sizes:   types.SizesFor("gc", lines[2]),
 	}, nil
 })
 
@@ -78,6 +90,9 @@ func load(dir string, patterns []string) ([]*unit, error) {
 	tool, err := goTool()
 	if err != nil {
 		return nil, err
+	}
+	if roots, ok := tryLoadFast(dir, patterns, tool); ok {
+		return roots, nil
 	}
 	env := []string{"GOPATH=" + dir, "GO111MODULE=off", "GOWORK=off"}
 	if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
@@ -104,38 +119,292 @@ func load(dir string, patterns []string) ([]*unit, error) {
 	std.Lock()
 	defer std.Unlock()
 	local := make(map[string]*unit)
-	var add func(p *packages.Package) *unit
-	add = func(p *packages.Package) *unit {
-		// The test variant of a package has a different ID than its path.
-		isStd := p.ID == p.PkgPath && len(p.GoFiles) > 0 && strings.HasPrefix(p.GoFiles[0], tool.src)
-		units := local
-		if isStd {
-			units = std.units
-		}
-		if u := units[p.ID]; u != nil {
-			return u
-		}
-		u := &unit{meta: p, std: isStd, goVersion: tool.version, imports: make(map[string]*unit), actions: make(map[*analysis.Analyzer]*action)}
-		if p.Module != nil && p.Module.GoVersion != "" {
-			u.goVersion = "go" + p.Module.GoVersion
-		}
-		units[p.ID] = u
-		for path, imp := range p.Imports {
-			if imp == nil || imp.PkgPath == "unsafe" {
-				continue
-			}
-			u.imports[path] = add(imp)
-		}
-		return u
-	}
 	var roots []*unit
 	for _, p := range pkgs {
 		if p.Name == "" {
 			return nil, fmt.Errorf("cannot load %q: %v", p.PkgPath, p.Errors)
 		}
-		roots = append(roots, add(p))
+		roots = append(roots, addPackage(p, tool, local))
 	}
 	return roots, nil
+}
+
+// addPackage converts p and its transitive imports into units. Caller must hold std.Mutex.
+func addPackage(p *packages.Package, tool toolchain, local map[string]*unit) *unit {
+	// The test variant of a package has a different ID than its path.
+	isStd := isStdPackage(p, tool)
+	units := local
+	if isStd {
+		units = std.units
+	}
+	if u := units[p.ID]; u != nil {
+		return u
+	}
+	u := &unit{meta: p, std: isStd, goVersion: tool.version, imports: make(map[string]*unit), actions: make(map[*analysis.Analyzer]*action)}
+	if p.Module != nil && p.Module.GoVersion != "" {
+		u.goVersion = "go" + p.Module.GoVersion
+	}
+	units[p.ID] = u
+	for path, imp := range p.Imports {
+		if imp == nil || imp.PkgPath == "unsafe" {
+			continue
+		}
+		u.imports[path] = addPackage(imp, tool, local)
+	}
+	return u
+}
+
+func isStdPackage(p *packages.Package, tool toolchain) bool {
+	return p.ID == p.PkgPath && len(p.GoFiles) > 0 && strings.HasPrefix(p.GoFiles[0], tool.src)
+}
+
+type localPkg struct {
+	pkgPath string
+	name    string
+	goFiles []string
+	imports []string
+}
+
+// tryLoadFast loads GOPATH test packages directly from disk without spawning
+// `go list`, reusing cached standard library units (and loading any missing
+// stdlib packages once via loadStd). It returns ok=false to fall back to
+// packages.Load for modules, test variants, cgo, build-excluded files, syntax
+// errors, or unknown imports.
+func tryLoadFast(dir string, patterns []string, tool toolchain) ([]*unit, bool) {
+	if tool.sizes == nil || len(patterns) == 0 {
+		return nil, false
+	}
+	if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+		return nil, false
+	}
+	localRoot := filepath.Join(dir, "src")
+	if _, err := os.Stat(filepath.Join(localRoot, "vendor")); err == nil {
+		return nil, false
+	}
+	for _, pat := range patterns {
+		if !isSimplePkgPath(pat) {
+			return nil, false
+		}
+	}
+
+	parsed := make(map[string]*localPkg)
+	visiting := make(map[string]bool)
+	needStd := make(map[string]bool)
+	ctxt := build.Default
+
+	var walk func(pkgPath string) bool
+	walk = func(pkgPath string) bool {
+		if parsed[pkgPath] != nil {
+			return true
+		}
+		if visiting[pkgPath] {
+			return false // import cycle
+		}
+		pkgDir := filepath.Join(localRoot, filepath.FromSlash(pkgPath))
+		entries, err := os.ReadDir(pkgDir)
+		if err != nil {
+			return false
+		}
+		var goFiles []string
+		for _, e := range entries {
+			name := e.Name()
+			if e.IsDir() {
+				if name == "vendor" {
+					return false
+				}
+				continue
+			}
+			if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+				continue
+			}
+			if strings.HasSuffix(name, "_test.go") {
+				return false
+			}
+			if strings.HasSuffix(name, ".go") {
+				match, err := ctxt.MatchFile(pkgDir, name)
+				if err != nil || !match {
+					return false
+				}
+				goFiles = append(goFiles, filepath.Join(pkgDir, name))
+			} else if isOtherBuildFile(name) {
+				return false
+			}
+		}
+		if len(goFiles) == 0 {
+			return false
+		}
+
+		visiting[pkgPath] = true
+		defer delete(visiting, pkgPath)
+
+		var pkgName string
+		var imports []string
+		seenImp := make(map[string]bool)
+		parseFset := token.NewFileSet()
+		for _, file := range goFiles {
+			f, err := parser.ParseFile(parseFset, file, nil, parser.ImportsOnly)
+			if err != nil || f.Name == nil {
+				return false
+			}
+			if pkgName == "" {
+				pkgName = f.Name.Name
+			} else if f.Name.Name != pkgName {
+				return false
+			}
+			for _, imp := range f.Imports {
+				impPath, err := strconv.Unquote(imp.Path.Value)
+				if err != nil || impPath == "C" {
+					return false
+				}
+				if impPath == "unsafe" || seenImp[impPath] {
+					continue
+				}
+				seenImp[impPath] = true
+				imports = append(imports, impPath)
+				if isSimplePkgPath(impPath) {
+					if fi, err := os.Stat(filepath.Join(localRoot, filepath.FromSlash(impPath))); err == nil && fi.IsDir() {
+						if !walk(impPath) {
+							return false
+						}
+						continue
+					}
+				}
+				needStd[impPath] = true
+			}
+		}
+		parsed[pkgPath] = &localPkg{
+			pkgPath: pkgPath,
+			name:    pkgName,
+			goFiles: goFiles,
+			imports: imports,
+		}
+		return true
+	}
+
+	for _, pat := range patterns {
+		if !walk(pat) {
+			return nil, false
+		}
+	}
+
+	if len(needStd) > 0 {
+		if !loadStd(slices.Collect(maps.Keys(needStd)), tool) {
+			return nil, false
+		}
+	}
+
+	local := make(map[string]*unit, len(parsed))
+	for pkgPath, lp := range parsed {
+		meta := &packages.Package{
+			ID:              pkgPath,
+			Name:            lp.name,
+			PkgPath:         pkgPath,
+			GoFiles:         lp.goFiles,
+			CompiledGoFiles: lp.goFiles,
+			TypesSizes:      tool.sizes,
+		}
+		local[pkgPath] = &unit{
+			meta:      meta,
+			goVersion: tool.version,
+			imports:   make(map[string]*unit, len(lp.imports)),
+			actions:   make(map[*analysis.Analyzer]*action),
+		}
+	}
+
+	std.Lock()
+	defer std.Unlock()
+	for pkgPath, lp := range parsed {
+		u := local[pkgPath]
+		for _, impPath := range lp.imports {
+			if dep := local[impPath]; dep != nil {
+				u.imports[impPath] = dep
+			} else if dep := std.units[impPath]; dep != nil {
+				u.imports[impPath] = dep
+			} else {
+				return nil, false
+			}
+		}
+	}
+
+	roots := make([]*unit, len(patterns))
+	for i, pat := range patterns {
+		roots[i] = local[pat]
+	}
+	return roots, true
+}
+
+// loadStd ensures all standard library packages in paths are loaded into std.units.
+func loadStd(paths []string, tool toolchain) bool {
+	// Fast check without acquiring stdLoadMu.
+	std.Lock()
+	var missing []string
+	for _, p := range paths {
+		if std.units[p] == nil {
+			missing = append(missing, p)
+		}
+	}
+	std.Unlock()
+	if len(missing) == 0 {
+		return true
+	}
+
+	stdLoadMu.Lock()
+	defer stdLoadMu.Unlock()
+
+	// Re-check after acquiring stdLoadMu.
+	std.Lock()
+	missing = missing[:0]
+	for _, p := range paths {
+		if std.units[p] == nil {
+			missing = append(missing, p)
+		}
+	}
+	std.Unlock()
+	if len(missing) == 0 {
+		return true
+	}
+
+	pkgs, err := packages.Load(&packages.Config{
+		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports |
+			packages.NeedDeps | packages.NeedTypesSizes | packages.NeedModule,
+		Dir:   tool.src,
+		Tests: false,
+		Env:   append(os.Environ(), "GO111MODULE=off", "GOWORK=off"),
+	}, missing...)
+	if err != nil || len(pkgs) == 0 {
+		return false
+	}
+
+	std.Lock()
+	defer std.Unlock()
+	local := make(map[string]*unit)
+	for _, p := range pkgs {
+		if p.Name == "" || !isStdPackage(p, tool) {
+			return false
+		}
+		addPackage(p, tool, local)
+	}
+	for _, p := range missing {
+		if std.units[p] == nil {
+			return false
+		}
+	}
+	return true
+}
+
+func isSimplePkgPath(p string) bool {
+	if p == "" || strings.HasPrefix(p, ".") || strings.Contains(p, "...") || strings.Contains(p, "=") || filepath.IsAbs(p) {
+		return false
+	}
+	return filepath.ToSlash(filepath.Clean(filepath.FromSlash(p))) == p
+}
+
+func isOtherBuildFile(name string) bool {
+	switch filepath.Ext(name) {
+	case ".c", ".h", ".s", ".S", ".syso", ".cc", ".cpp", ".cxx", ".m", ".mm", ".f", ".F", ".for", ".f90":
+		return true
+	}
+	return false
 }
 
 // check parses the package and its dependencies, and finds their types.
