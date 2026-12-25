@@ -166,12 +166,8 @@ func (c *checker) cancelSignalers(root *ssa.Call) (map[*ssa.Function]bool, bool)
 		for _, ref := range *v.Referrers() {
 			switch x := ref.(type) {
 			case *ssa.DebugRef, *ssa.BinOp:
-			case *ssa.ChangeInterface:
-				if !visitCtx(x) {
-					return false
-				}
-			case *ssa.ChangeType:
-				if !visitCtx(x) {
+			case *ssa.ChangeInterface, *ssa.ChangeType:
+				if !visitCtx(x.(ssa.Value)) {
 					return false
 				}
 			case *ssa.Store:
@@ -179,7 +175,7 @@ func (c *checker) cancelSignalers(root *ssa.Call) (map[*ssa.Function]bool, bool)
 				if !ok || x.Val != v {
 					return false
 				}
-				if !visitCtxCell(alloc, visitCtx) {
+				if !visitCell(alloc, visitCtx) {
 					return false
 				}
 			case *ssa.MakeClosure:
@@ -253,7 +249,7 @@ func (c *checker) cancelSignalers(root *ssa.Call) (map[*ssa.Function]bool, bool)
 				if !ok || x.Val != v {
 					return false
 				}
-				if !visitCancelCell(alloc, visitCancel) {
+				if !visitCell(alloc, visitCancel) {
 					return false
 				}
 			case *ssa.MakeClosure:
@@ -291,15 +287,17 @@ func (c *checker) cancelSignalers(root *ssa.Call) (map[*ssa.Function]bool, bool)
 	return users, visitTreeCall(root)
 }
 
-func visitCtxCell(alloc *ssa.Alloc, visit func(ssa.Value) bool) bool {
-	if alloc.Referrers() == nil {
+// visitCell follows loads and closure captures of cell. Stores are allowed
+// only into a local Alloc, not through a closure FreeVar.
+func visitCell(cell ssa.Value, visit func(ssa.Value) bool) bool {
+	if cell.Referrers() == nil {
 		return false
 	}
-	for _, ref := range *alloc.Referrers() {
+	for _, ref := range *cell.Referrers() {
 		switch x := ref.(type) {
 		case *ssa.DebugRef:
 		case *ssa.Store:
-			if x.Addr != alloc {
+			if _, local := cell.(*ssa.Alloc); !local || x.Addr != cell {
 				return false
 			}
 		case *ssa.UnOp:
@@ -312,7 +310,7 @@ func visitCtxCell(alloc *ssa.Alloc, visit func(ssa.Value) bool) bool {
 				return false
 			}
 			for i, b := range x.Bindings {
-				if b == alloc && !visitCtxFreeVar(fn.FreeVars[i], visit) {
+				if b == cell && !visitCell(fn.FreeVars[i], visit) {
 					return false
 				}
 			}
@@ -321,38 +319,6 @@ func visitCtxCell(alloc *ssa.Alloc, visit func(ssa.Value) bool) bool {
 		}
 	}
 	return true
-}
-
-func visitCtxFreeVar(fv *ssa.FreeVar, visit func(ssa.Value) bool) bool {
-	if fv.Referrers() == nil {
-		return false
-	}
-	for _, ref := range *fv.Referrers() {
-		switch x := ref.(type) {
-		case *ssa.DebugRef:
-		case *ssa.UnOp:
-			if !isLoad(x) || !visit(x) {
-				return false
-			}
-		case *ssa.MakeClosure:
-			fn, ok := x.Fn.(*ssa.Function)
-			if !ok {
-				return false
-			}
-			for i, b := range x.Bindings {
-				if b == fv && !visitCtxFreeVar(fn.FreeVars[i], visit) {
-					return false
-				}
-			}
-		default:
-			return false
-		}
-	}
-	return true
-}
-
-func visitCancelCell(alloc *ssa.Alloc, visit func(ssa.Value) bool) bool {
-	return visitCtxCell(alloc, visit)
 }
 
 // isCancelErrCall reports whether call is ctx.Err() on a locally rooted
