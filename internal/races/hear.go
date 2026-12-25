@@ -175,40 +175,23 @@ func (h *hearing) chanInStarter(v ssa.Value) ssa.Value {
 	if obj := channelObject(v); obj != nil && obj.Parent() == h.s.fn {
 		return obj
 	}
-	for range engine.MaxSteps {
-		switch x := v.(type) {
-		case *ssa.Parameter:
-			if h.speaker.body != nil && x.Parent() == h.speaker.body {
-				if goInstr, ok := h.speaker.at.(*ssa.Go); ok {
-					common := goInstr.Common()
-					if common.StaticCallee() == h.speaker.body {
-						for i, param := range h.speaker.body.Params {
-							if param == x && i < len(common.Args) {
-								if argObj := channelObject(common.Args[i]); argObj != nil && argObj.Parent() == h.s.fn {
-									return argObj
-								}
-							}
-						}
-					}
-				}
+	param, ok := engine.Origin(v).(*ssa.Parameter)
+	if !ok || h.speaker.body == nil || param.Parent() != h.speaker.body {
+		return nil
+	}
+	goInstr, ok := h.speaker.at.(*ssa.Go)
+	if !ok {
+		return nil
+	}
+	common := goInstr.Common()
+	if common.StaticCallee() != h.speaker.body {
+		return nil
+	}
+	for i, p := range h.speaker.body.Params {
+		if p == param && i < len(common.Args) {
+			if argObj := channelObject(common.Args[i]); argObj != nil && argObj.Parent() == h.s.fn {
+				return argObj
 			}
-			return nil
-		case *ssa.ChangeType:
-			v = x.X
-		case *ssa.UnOp:
-			if value, ok := engine.SoleValue(x.X); ok && isLoad(x) {
-				v = value
-			} else {
-				return nil
-			}
-		case *ssa.FreeVar:
-			if val, ok := engine.CapturedValue(x); ok {
-				v = val
-			} else {
-				return nil
-			}
-		default:
-			return nil
 		}
 	}
 	return nil
@@ -680,27 +663,14 @@ func isUncancelableContext(v ssa.Value) bool {
 }
 
 func semObject(v ssa.Value) ssa.Value {
-	for range engine.MaxSteps {
-		var ok bool
-		switch x := v.(type) {
-		case *ssa.Call:
-			if callee := x.Call.StaticCallee(); callee != nil {
-				if m, isFunc := callee.Object().(*types.Func); isFunc &&
-					m.Pkg() != nil && m.Pkg().Path() == "golang.org/x/sync/semaphore" && m.Name() == "NewWeighted" {
-					return x
-				}
-			}
-		case *ssa.ChangeType:
-			v, ok = x.X, true
-		case *ssa.FreeVar:
-			v, ok = engine.CapturedValue(x)
-		case *ssa.UnOp:
-			if isLoad(x) {
-				v, ok = engine.SoleValue(x.X)
-			}
-		}
-		if !ok {
-			break
+	x, ok := engine.Origin(v).(*ssa.Call)
+	if !ok {
+		return nil
+	}
+	if callee := x.Call.StaticCallee(); callee != nil {
+		if m, isFunc := callee.Object().(*types.Func); isFunc &&
+			m.Pkg() != nil && m.Pkg().Path() == "golang.org/x/sync/semaphore" && m.Name() == "NewWeighted" {
+			return x
 		}
 	}
 	return nil
@@ -708,25 +678,8 @@ func semObject(v ssa.Value) ssa.Value {
 
 // channelObject returns the instruction that makes a channel, or nil.
 func channelObject(v ssa.Value) ssa.Value {
-	for range engine.MaxSteps {
-		switch x := v.(type) {
-		case *ssa.MakeChan:
-			return x
-		case *ssa.FreeVar:
-			if val, ok := engine.CapturedValue(x); ok {
-				v = val
-				continue
-			}
-		case *ssa.ChangeType:
-			v = x.X
-			continue
-		case *ssa.UnOp:
-			if value, ok := engine.SoleValue(x.X); ok && isLoad(x) {
-				v = value
-				continue
-			}
-		}
-		break
+	if made, ok := engine.Origin(v).(*ssa.MakeChan); ok {
+		return made
 	}
 	return nil
 }
@@ -753,33 +706,19 @@ func groupObject(v ssa.Value) ssa.Value {
 // errgroupObject returns the local allocation or errgroup.WithContext result
 // that holds an errgroup.Group, or nil.
 func errgroupObject(v ssa.Value) ssa.Value {
-	for range engine.MaxSteps {
-		var ok bool
-		switch x := v.(type) {
-		case *ssa.Alloc:
-			return x
-		case *ssa.Extract:
-			if x.Index == 0 {
-				if call, isCall := x.Tuple.(*ssa.Call); isCall {
-					if callee := call.Call.StaticCallee(); callee != nil {
-						if m, isFunc := callee.Object().(*types.Func); isFunc &&
-							m.Pkg() != nil && m.Pkg().Path() == "golang.org/x/sync/errgroup" && m.Name() == "WithContext" {
-							return x
-						}
+	switch x := engine.Origin(v).(type) {
+	case *ssa.Alloc:
+		return x
+	case *ssa.Extract:
+		if x.Index == 0 {
+			if call, isCall := x.Tuple.(*ssa.Call); isCall {
+				if callee := call.Call.StaticCallee(); callee != nil {
+					if m, isFunc := callee.Object().(*types.Func); isFunc &&
+						m.Pkg() != nil && m.Pkg().Path() == "golang.org/x/sync/errgroup" && m.Name() == "WithContext" {
+						return x
 					}
 				}
 			}
-		case *ssa.ChangeType:
-			v, ok = x.X, true
-		case *ssa.FreeVar:
-			v, ok = engine.CapturedValue(x)
-		case *ssa.UnOp:
-			if isLoad(x) {
-				v, ok = engine.SoleValue(x.X)
-			}
-		}
-		if !ok {
-			break
 		}
 	}
 	return nil

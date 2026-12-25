@@ -45,31 +45,8 @@ func (c *checker) locatorFor(ctx context) engine.Locator {
 // stableMap reports whether v resolves to a local map that is never mutated
 // after its initial population (before any goroutine starts or any lookup runs).
 func (c *checker) stableMap(v ssa.Value) bool {
-	for range engine.MaxSteps {
-		switch x := v.(type) {
-		case *ssa.MakeMap:
-			return c.isStableMakeMap(x)
-		case *ssa.ChangeType:
-			v = x.X
-		case *ssa.FreeVar:
-			val, ok := engine.CapturedValue(x)
-			if !ok {
-				return false
-			}
-			v = val
-		case *ssa.UnOp:
-			if isLoad(x) {
-				if val, ok := engine.SoleValue(x.X); ok {
-					v = val
-					continue
-				}
-			}
-			return false
-		default:
-			return false
-		}
-	}
-	return false
+	mm, ok := engine.Origin(v).(*ssa.MakeMap)
+	return ok && c.isStableMakeMap(mm)
 }
 
 func (c *checker) isStableMakeMap(mm *ssa.MakeMap) bool {

@@ -453,35 +453,13 @@ func (c *checker) resolveFieldSeen(fa *ssa.FieldAddr, ctx context, state *resolv
 		return callback{}, false
 	}
 	name := f.Name()
-	base := fa.X
-	for range engine.MaxSteps {
-		switch x := base.(type) {
-		case *ssa.Parameter:
-			cb, ok := ctx[ctxKey{param: x, field: name}]
-			return cb, ok && cb.fn != nil
-		case *ssa.Alloc:
-			if _, val, ok := engine.SoleFieldStoreValue(x, name); ok {
-				return c.resolveSeen(val, ctx, state)
-			}
-			return callback{}, false
-		case *ssa.FreeVar:
-			val, ok := engine.CapturedValue(x)
-			if !ok {
-				return callback{}, false
-			}
-			base = val
-		case *ssa.ChangeType:
-			base = x.X
-		case *ssa.UnOp:
-			if isLoad(x) {
-				if val, ok := engine.SoleValue(x.X); ok {
-					base = val
-					continue
-				}
-			}
-			return callback{}, false
-		default:
-			return callback{}, false
+	switch x := engine.Origin(fa.X).(type) {
+	case *ssa.Parameter:
+		cb, ok := ctx[ctxKey{param: x, field: name}]
+		return cb, ok && cb.fn != nil
+	case *ssa.Alloc:
+		if _, val, ok := engine.SoleFieldStoreValue(x, name); ok {
+			return c.resolveSeen(val, ctx, state)
 		}
 	}
 	return callback{}, false
