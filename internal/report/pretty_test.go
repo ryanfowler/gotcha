@@ -147,14 +147,41 @@ func TestPretty(t *testing.T) {
 	}
 }
 
+// writeSource writes src to name under root and returns its path.
+func writeSource(t *testing.T, root, name, src string) string {
+	t.Helper()
+	file := filepath.Join(root, name)
+	if err := os.WriteFile(file, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+// renderPretty renders findings with opts and returns the pretty output.
+func renderPretty(t *testing.T, root string, opts PrettyOptions, findings ...Finding) string {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := NewReport(findings, nil, root).WritePretty(&buf, opts); err != nil {
+		t.Fatal(err)
+	}
+	return buf.String()
+}
+
+// checkWidth fails t if any line in out is wider than columns runes.
+func checkWidth(t *testing.T, out string, columns int) {
+	t.Helper()
+	for line := range strings.Lines(out) {
+		if n := len([]rune(strings.TrimRight(line, "\n"))); n > columns {
+			t.Errorf("a line has %d columns, want %d at most: %q", n, columns, line)
+		}
+	}
+}
+
 // The second finding with the same trigger does not repeat it, but it has
 // its assumptions and its fix.
 func TestPrettyRepeat(t *testing.T) {
 	root := t.TempDir()
-	file := filepath.Join(root, "a.go")
-	if err := os.WriteFile(file, []byte("package a\n\nvar x int\n\n\n\n\n\nvar y int\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	file := writeSource(t, root, "a.go", "package a\n\nvar x int\n\n\n\n\n\nvar y int\n")
 	finding := Finding{
 		Rule: RuleGoroutineRace, Severity: SeverityError, Message: "m", File: file, Line: 9, Column: 5,
 		Evidence: []EvidenceStep{{File: file, Line: 3, Column: 5, Label: "first"}, {File: file, Line: 9, Column: 5, Label: "second"}},
@@ -163,10 +190,7 @@ func TestPrettyRepeat(t *testing.T) {
 	}
 	other := finding
 	other.Trigger = "It stops."
-	var buf bytes.Buffer
-	if err := NewReport([]Finding{finding, finding, other}, nil, root).WritePretty(&buf, PrettyOptions{Dir: root}); err != nil {
-		t.Fatal(err)
-	}
+	got := renderPretty(t, root, PrettyOptions{Dir: root}, finding, finding, other)
 	head := "error: m [goroutine-race]\n" +
 		"  a.go:9:5\n" +
 		"  likely · wrong result in library code\n" +
@@ -178,7 +202,6 @@ func TestPrettyRepeat(t *testing.T) {
 		"     │     ^ 2 second\n" +
 		"\n"
 	tail := "  if   It can.\n  fix  Hold one mutex"
-	got := buf.String()
 	for _, want := range []string{head + "  why  It runs.\n" + tail, head + tail, head + "  why  It stops.\n" + tail, " · 0 proven\n"} {
 		if strings.Count(got, want) != 1 {
 			t.Errorf("the output does not contain one time:\n%s\noutput:\n%s", want, got)
@@ -190,10 +213,7 @@ func TestPrettyRepeat(t *testing.T) {
 // at the position of the finding stays.
 func TestPrettyCollapse(t *testing.T) {
 	root := t.TempDir()
-	file := filepath.Join(root, "a.go")
-	if err := os.WriteFile(file, []byte("package a\n\nvar a int\nvar b int\nvar c int\nvar d int\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	file := writeSource(t, root, "a.go", "package a\n\nvar a int\nvar b int\nvar c int\nvar d int\n")
 	step := func(line int, label string) EvidenceStep {
 		return EvidenceStep{File: file, Line: line, Column: 5, Label: label, Kind: StepConflict}
 	}
@@ -206,13 +226,10 @@ func TestPrettyCollapse(t *testing.T) {
 		{[]EvidenceStep{step(3, "locked"), step(4, "locked")},
 			"   3 │ var a int\n     │     ^ 1 locked\n   4 │ var b int\n     │     ^ 2 locked\n"},
 	} {
-		var buf bytes.Buffer
 		f := Finding{Rule: RuleGoroutineRace, Severity: SeverityError, Message: "m", File: file, Line: 4, Column: 5, Evidence: test.steps}
-		if err := NewReport([]Finding{f}, nil, root).WritePretty(&buf, PrettyOptions{Dir: root}); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(buf.String(), test.want) {
-			t.Errorf("the output does not contain:\n%s\noutput:\n%s", test.want, buf.String())
+		got := renderPretty(t, root, PrettyOptions{Dir: root}, f)
+		if !strings.Contains(got, test.want) {
+			t.Errorf("the output does not contain:\n%s\noutput:\n%s", test.want, got)
 		}
 	}
 }
@@ -220,11 +237,8 @@ func TestPrettyCollapse(t *testing.T) {
 // A return statement shows the condition of its block.
 func TestPrettyOpener(t *testing.T) {
 	root := t.TempDir()
-	file := filepath.Join(root, "a.go")
 	src := "package a\n\nfunc f() error {\n\tif bad() {\n\t\tlog()\n\t\tlog()\n\n\t\treturn err\n\t}\n\treturn nil\n}\n"
-	if err := os.WriteFile(file, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	file := writeSource(t, root, "a.go", src)
 	for line, want := range map[int]string{
 		8:  "   4 │ if bad() {\n     ⋮\n   8 │     return err\n     │     ^^^^^^\n",
 		10: "in f\n\n  10 │ return nil\n     │ ^^^^^^\n",
@@ -233,13 +247,10 @@ func TestPrettyOpener(t *testing.T) {
 		if line == 10 {
 			column = 2
 		}
-		var buf bytes.Buffer
 		f := Finding{Rule: RuleGoroutineRace, Severity: SeverityError, Message: "m", File: file, Line: line, Column: column}
-		if err := NewReport([]Finding{f}, nil, root).WritePretty(&buf, PrettyOptions{Dir: root}); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(buf.String(), want) {
-			t.Errorf("the output does not contain:\n%s\noutput:\n%s", want, buf.String())
+		got := renderPretty(t, root, PrettyOptions{Dir: root}, f)
+		if !strings.Contains(got, want) {
+			t.Errorf("the output does not contain:\n%s\noutput:\n%s", want, got)
 		}
 	}
 }
@@ -278,17 +289,11 @@ func TestPrettyScope(t *testing.T) {
 		"package p\nfunc set() {\n}\n\nvar x = 0\n",
 	} {
 		root := t.TempDir()
-		file := filepath.Join(root, "a.go")
-		if err := os.WriteFile(file, []byte(src), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		var buf bytes.Buffer
+		file := writeSource(t, root, "a.go", src)
 		f := Finding{Rule: RuleGoroutineRace, Severity: SeverityError, Message: "m", File: file, Line: 5, Column: 5}
-		if err := NewReport([]Finding{f}, nil, root).WritePretty(&buf, PrettyOptions{Dir: root}); err != nil {
-			t.Fatal(err)
-		}
-		if want := "  a.go:5:5\n\n   5 │ var x = 0\n     │     ^\n"; !strings.Contains(buf.String(), want) {
-			t.Errorf("%q: the output does not contain:\n%s\noutput:\n%s", src, want, buf.String())
+		got := renderPretty(t, root, PrettyOptions{Dir: root}, f)
+		if want := "  a.go:5:5\n\n   5 │ var x = 0\n     │     ^\n"; !strings.Contains(got, want) {
+			t.Errorf("%q: the output does not contain:\n%s\noutput:\n%s", src, want, got)
 		}
 	}
 }
@@ -301,17 +306,11 @@ func TestPrettyWrongPosition(t *testing.T) {
 		strings.Repeat("a", 60) + strings.Repeat(" ", 100) + "\n": "aaa\n     │",
 	} {
 		root := t.TempDir()
-		file := filepath.Join(root, "a.go")
-		if err := os.WriteFile(file, []byte(src), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		var buf bytes.Buffer
+		file := writeSource(t, root, "a.go", src)
 		f := Finding{Rule: RuleGoroutineRace, Severity: SeverityError, Message: "m", File: file, Line: 1, Column: 160}
-		if err := NewReport([]Finding{f}, nil, root).WritePretty(&buf, PrettyOptions{Dir: root, Width: 50}); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(buf.String(), want) {
-			t.Errorf("%q: the output does not contain:\n%s\noutput:\n%s", src, want, buf.String())
+		got := renderPretty(t, root, PrettyOptions{Dir: root, Width: 50}, f)
+		if !strings.Contains(got, want) {
+			t.Errorf("%q: the output does not contain:\n%s\noutput:\n%s", src, want, got)
 		}
 	}
 }
@@ -319,21 +318,15 @@ func TestPrettyWrongPosition(t *testing.T) {
 // A mark far to the right stays visible on a narrow terminal.
 func TestPrettyFarMark(t *testing.T) {
 	root := t.TempDir()
-	file := filepath.Join(root, "a.go")
 	src := "package a\n\nvar x = " + strings.Repeat("a + ", 30) + "target + " + strings.Repeat("b + ", 30) + "c\n"
-	if err := os.WriteFile(file, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	var buf bytes.Buffer
+	file := writeSource(t, root, "a.go", src)
 	f := Finding{Rule: RuleGoroutineRace, Severity: SeverityError, Message: "m", File: file, Line: 3, Column: 9 + 30*4}
-	if err := NewReport([]Finding{f}, nil, root).WritePretty(&buf, PrettyOptions{Dir: root, Width: 50}); err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.Split(buf.String(), "\n")
+	got := renderPretty(t, root, PrettyOptions{Dir: root, Width: 50}, f)
+	lines := strings.Split(got, "\n")
 	code, under := []rune(lines[3]), []rune(lines[4])
 	at := strings.Index(string(under[7:]), "^^^^^^") + 7
 	if len(code) > 50 || len(under) > 50 || len(under) < at+6 || string(code[at:at+6]) != "target" || !strings.Contains(string(code), "│ …") {
-		t.Errorf("the mark is not visible:\n%s", buf.String())
+		t.Errorf("the mark is not visible:\n%s", got)
 	}
 }
 
@@ -341,25 +334,14 @@ func TestPrettyFarMark(t *testing.T) {
 // line is cut there.
 func TestPrettyWidth(t *testing.T) {
 	root := t.TempDir()
-	file := filepath.Join(root, "long.go")
-	if err := os.WriteFile(file, []byte("x := 1 // "+strings.Repeat("long ", 40)+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	rep := NewReport([]Finding{{
+	file := writeSource(t, root, "long.go", "x := 1 // "+strings.Repeat("long ", 40)+"\n")
+	got := renderPretty(t, root, PrettyOptions{Dir: root, Width: 50}, Finding{
 		Rule: RuleGoroutineRace, Severity: SeverityError, File: file, Line: 1, Column: 1,
 		Message: strings.Repeat("word ", 30),
-	}}, nil, root)
-	var buf bytes.Buffer
-	if err := rep.WritePretty(&buf, PrettyOptions{Dir: root, Width: 50}); err != nil {
-		t.Fatal(err)
-	}
-	for line := range strings.Lines(buf.String()) {
-		if n := len([]rune(strings.TrimRight(line, "\n"))); n > 50 {
-			t.Errorf("a line has %d columns, want 50 at most: %q", n, line)
-		}
-	}
-	if !strings.Contains(buf.String(), "…\n") {
-		t.Errorf("the long source line is not cut:\n%s", buf.String())
+	})
+	checkWidth(t, got, 50)
+	if !strings.Contains(got, "…\n") {
+		t.Errorf("the long source line is not cut:\n%s", got)
 	}
 }
 
@@ -390,12 +372,9 @@ func TestPrettyNoSource(t *testing.T) {
 }
 
 func TestPrettyClean(t *testing.T) {
-	var buf bytes.Buffer
-	if err := NewReport(nil, nil, "").WritePretty(&buf, PrettyOptions{Packages: 1, Accepted: 4}); err != nil {
-		t.Fatal(err)
-	}
+	got := renderPretty(t, "", PrettyOptions{Packages: 1, Accepted: 4})
 	want := "✔ no findings · 1 package\n\n  not shown: 4 findings accepted by the baseline\n"
-	if got := buf.String(); got != want {
+	if got != want {
 		t.Errorf("output = %q, want %q", got, want)
 	}
 }
@@ -408,46 +387,27 @@ func TestTabs(t *testing.T) {
 
 func TestPrettyAnnotationWrapping(t *testing.T) {
 	root := t.TempDir()
-	file := filepath.Join(root, "wrap.go")
-	if err := os.WriteFile(file, []byte("package p\n\nfunc f() { veryLongIdentifierName := target }\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	rep := NewReport([]Finding{{
+	file := writeSource(t, root, "wrap.go", "package p\n\nfunc f() { veryLongIdentifierName := target }\n")
+	got := renderPretty(t, root, PrettyOptions{Dir: root, Width: 55}, Finding{
 		Rule: RuleGoroutineRace, Severity: SeverityError, File: file, Line: 3, Column: 40,
 		Title: "race",
 		Evidence: []EvidenceStep{
 			{File: file, Line: 3, Column: 40, Label: "read concurrently without synchronization", Kind: StepConflict},
 		},
-	}}, nil, root)
-	var buf bytes.Buffer
-	if err := rep.WritePretty(&buf, PrettyOptions{Dir: root, Width: 55}); err != nil {
-		t.Fatal(err)
-	}
-	for line := range strings.Lines(buf.String()) {
-		if n := len([]rune(strings.TrimRight(line, "\n"))); n > 55 {
-			t.Errorf("line exceeds 55 columns (%d): %q", n, line)
-		}
-	}
-	if !strings.Contains(buf.String(), "read concurrently without synchronization") {
-		t.Errorf("label missing from output:\n%s", buf.String())
+	})
+	checkWidth(t, got, 55)
+	if !strings.Contains(got, "read concurrently without synchronization") {
+		t.Errorf("label missing from output:\n%s", got)
 	}
 }
 
 func TestPrettyHyperlinks(t *testing.T) {
 	root := t.TempDir()
-	file := filepath.Join(root, "s.go")
-	if err := os.WriteFile(file, []byte("package p\n\nvar x = \"hi\" // note\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	rep := NewReport([]Finding{{
+	file := writeSource(t, root, "s.go", "package p\n\nvar x = \"hi\" // note\n")
+	got := renderPretty(t, root, PrettyOptions{Dir: root, Color: true, Hyperlinks: true}, Finding{
 		Rule: RuleUnlockedFieldAccess, Severity: SeverityWarning, File: file, Line: 3, Column: 5,
 		Message: "unlocked", Struct: "Store",
-	}}, nil, root)
-	var buf bytes.Buffer
-	if err := rep.WritePretty(&buf, PrettyOptions{Dir: root, Color: true, Hyperlinks: true}); err != nil {
-		t.Fatal(err)
-	}
-	got := buf.String()
+	})
 	for _, want := range []string{
 		"\x1b]8;;" + tty.FileURL(file) + "\x1b\\s.go:3:5\x1b]8;;\x1b\\",
 	} {
@@ -459,26 +419,18 @@ func TestPrettyHyperlinks(t *testing.T) {
 
 func TestPrettyMultilineDiffIndentation(t *testing.T) {
 	root := t.TempDir()
-	file := filepath.Join(root, "fix.go")
 	src := "package p\n\nfunc f() {\n\tx()\n}\n"
-	if err := os.WriteFile(file, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	file := writeSource(t, root, "fix.go", src)
 	start := strings.Index(src, "\tx()")
 	end := start + len("\tx()")
-	rep := NewReport([]Finding{{
+	got := renderPretty(t, root, PrettyOptions{Dir: root}, Finding{
 		Rule: RuleGoroutineRace, Severity: SeverityError, File: file, Line: 4, Column: 2,
 		Message: "race",
 		Fixes: []SuggestedFix{{
 			Message: "Guard call",
 			Edits:   []TextEdit{{File: file, Start: start, End: end, NewText: "\tif ok {\n\t\tx()\n\t}"}},
 		}},
-	}}, nil, root)
-	var buf bytes.Buffer
-	if err := rep.WritePretty(&buf, PrettyOptions{Dir: root}); err != nil {
-		t.Fatal(err)
-	}
-	got := buf.String()
+	})
 	want := "       4 - x()\n       4 + if ok {\n       5 +     x()\n       6 + }\n"
 	if !strings.Contains(got, want) {
 		t.Errorf("diff did not preserve indentation or line numbers:\nwant:\n%s\ngot:\n%s", want, got)
@@ -489,61 +441,40 @@ func TestPrettyDeepIndentAndTwoScopes(t *testing.T) {
 	root := t.TempDir()
 	// The marked token of a line with a deep indentation must stay visible on
 	// a narrow terminal.
-	deepFile := filepath.Join(root, "deep.go")
 	deepSrc := "package p\n\nfunc f() {\n" + strings.Repeat("\t", 9) + "x(1)\n}\n"
-	if err := os.WriteFile(deepFile, []byte(deepSrc), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	rep := NewReport([]Finding{{
+	deepFile := writeSource(t, root, "deep.go", deepSrc)
+	got := renderPretty(t, root, PrettyOptions{Dir: root, Width: 40}, Finding{
 		Rule: RuleGoroutineRace, Severity: SeverityError, File: deepFile, Line: 4, Column: 10,
 		Title: "race",
-	}}, nil, root)
-	var buf bytes.Buffer
-	if err := rep.WritePretty(&buf, PrettyOptions{Dir: root, Width: 40}); err != nil {
-		t.Fatal(err)
-	}
-	for line := range strings.Lines(buf.String()) {
-		if n := len([]rune(strings.TrimRight(line, "\n"))); n > 40 {
-			t.Errorf("deep indent line exceeds 40 columns (%d): %q", n, line)
-		}
-	}
-	if !strings.Contains(buf.String(), "   4 │ x(1)\n") {
-		t.Errorf("expected deeply indented line to be dedented:\n%s", buf.String())
+	})
+	checkWidth(t, got, 40)
+	if !strings.Contains(got, "   4 │ x(1)\n") {
+		t.Errorf("expected deeply indented line to be dedented:\n%s", got)
 	}
 
 	// Each function has its own part, also if the lines are near.
-	adjFile := filepath.Join(root, "adj.go")
 	adjSrc := "package p\n\nfunc a() {\n\tx = 1\n}\nfunc b() {\n\ty = 2\n}\n"
-	if err := os.WriteFile(adjFile, []byte(adjSrc), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	rep = NewReport([]Finding{{
+	adjFile := writeSource(t, root, "adj.go", adjSrc)
+	got = renderPretty(t, root, PrettyOptions{Dir: root}, Finding{
 		Rule: RuleGoroutineRace, Severity: SeverityError, File: adjFile, Line: 7, Column: 2,
 		Title: "race",
 		Evidence: []EvidenceStep{
 			{File: adjFile, Line: 4, Column: 2, Label: "first", Kind: StepConflict},
 			{File: adjFile, Line: 7, Column: 2, Label: "second", Kind: StepConflict},
 		},
-	}}, nil, root)
-	buf.Reset()
-	if err := rep.WritePretty(&buf, PrettyOptions{Dir: root}); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(buf.String(), "^ 1 first\n\n  adj.go in b\n   7 │ y = 2\n") {
-		t.Errorf("no heading for the second function:\n%s", buf.String())
+	})
+	if !strings.Contains(got, "^ 1 first\n\n  adj.go in b\n   7 │ y = 2\n") {
+		t.Errorf("no heading for the second function:\n%s", got)
 	}
 }
 
 func TestPrettyMultiEditDiffAndTruncation(t *testing.T) {
 	root := t.TempDir()
-	file := filepath.Join(root, "multi.go")
 	src := "package p\n\nfunc f() {\n\ta()\n\tb()\n\tc()\n}\n"
-	if err := os.WriteFile(file, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	file := writeSource(t, root, "multi.go", src)
 	aPos := strings.Index(src, "\ta()")
 	cPos := strings.Index(src, "\tc()")
-	rep := NewReport([]Finding{{
+	got := renderPretty(t, root, PrettyOptions{Dir: root}, Finding{
 		Rule: RuleGoroutineRace, Severity: SeverityError, File: file, Line: 4, Column: 2,
 		Message: "race",
 		Fixes: []SuggestedFix{{
@@ -553,12 +484,7 @@ func TestPrettyMultiEditDiffAndTruncation(t *testing.T) {
 				{File: file, Start: cPos, End: cPos + len("\tc()"), NewText: "\tc1()\n\tc2()\n\tc3()\n\tc4()"},
 			},
 		}},
-	}}, nil, root)
-	var buf bytes.Buffer
-	if err := rep.WritePretty(&buf, PrettyOptions{Dir: root}); err != nil {
-		t.Fatal(err)
-	}
-	got := buf.String()
+	})
 	// Second edit starts at old line 6, which shifted by +2 to new line 8.
 	for _, want := range []string{
 		"       4 - a()\n",
@@ -578,17 +504,9 @@ func TestPrettyMultiEditDiffAndTruncation(t *testing.T) {
 
 func TestPrettyInlineWrapViaAndNonASCII(t *testing.T) {
 	root := t.TempDir()
-	fileA := filepath.Join(root, "a.go")
-	fileB := filepath.Join(root, "b.go")
-	srcA := "package p\n\nfunc f() { café := \"héllo\" // naïve }\n"
-	srcB := "package p\n\nfunc helper() { otherCall() }\n"
-	if err := os.WriteFile(fileA, []byte(srcA), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(fileB, []byte(srcB), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	rep := NewReport([]Finding{{
+	fileA := writeSource(t, root, "a.go", "package p\n\nfunc f() { café := \"héllo\" // naïve }\n")
+	fileB := writeSource(t, root, "b.go", "package p\n\nfunc helper() { otherCall() }\n")
+	got := renderPretty(t, root, PrettyOptions{Dir: root, Width: 55, Color: true, Hyperlinks: true}, Finding{
 		Rule: RuleGoroutineRace, Severity: SeverityError, File: fileA, Line: 3, Column: 12,
 		Title: "race",
 		Evidence: []EvidenceStep{
@@ -596,12 +514,7 @@ func TestPrettyInlineWrapViaAndNonASCII(t *testing.T) {
 			{File: fileB, Line: 3, Column: 17, Label: "written in another goroutine with a long explanation", Kind: StepConflict},
 			{File: fileA, Line: 3, Column: 12, Label: "read concurrently in main goroutine here", Kind: StepConflict},
 		},
-	}}, nil, root)
-	var buf bytes.Buffer
-	if err := rep.WritePretty(&buf, PrettyOptions{Dir: root, Width: 55, Color: true, Hyperlinks: true}); err != nil {
-		t.Fatal(err)
-	}
-	got := buf.String()
+	})
 	for _, want := range []string{
 		"\x1b]8;;" + tty.FileURL(fileB) + "\x1b\\b.go\x1b]8;;\x1b\\", // secondary file link
 		"\x1b[1;31mcafé\x1b[0m", // the complete non-ASCII identifier has the color
@@ -640,18 +553,13 @@ func TestMissingFileLineOne(t *testing.T) {
 		t.Fatalf("sourceColumns.line(dir, 1) = (%q, %t), want (\"\", false)", text, ok)
 	}
 
-	rep := NewReport([]Finding{{
+	got := renderPretty(t, root, PrettyOptions{Dir: root}, Finding{
 		Rule: RuleGoroutineRace, Severity: SeverityError, Message: "race on line 1",
 		File: missing, Line: 1, Column: 5,
 		Evidence: []EvidenceStep{
 			{File: missing, Line: 1, Column: 5, Label: "access on line 1", Kind: StepConflict},
 		},
-	}}, nil, root)
-	var buf bytes.Buffer
-	if err := rep.WritePretty(&buf, PrettyOptions{Dir: root}); err != nil {
-		t.Fatal(err)
-	}
-	got := buf.String()
+	})
 	want := "  line 1:5: access on line 1\n"
 	if !strings.Contains(got, want) {
 		t.Errorf("WritePretty missing no-source fallback %q:\n%s", want, got)
@@ -678,11 +586,8 @@ func TestWidthOf(t *testing.T) {
 
 // The new line numbers of a fix do not depend on the order of its edits.
 func TestPrettyDiffOrder(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "a.go")
 	const src = "package p\n\nfunc f() {\n\ta()\n\tb()\n}\n"
-	if err := os.WriteFile(file, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	file := writeSource(t, t.TempDir(), "a.go", src)
 	a, b := strings.Index(src, "a()"), strings.Index(src, "b()")
 	fix := SuggestedFix{Edits: []TextEdit{
 		{File: file, Start: b, End: b + 3, NewText: "b2()"},
@@ -708,11 +613,8 @@ func TestPrettyDiffOrder(t *testing.T) {
 
 // Multiple edits on one line must produce one combined diff pair.
 func TestPrettyDiffSameLine(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "a.go")
 	const src = "package p\n\nimport \"bytes\"\n\nfunc Strip(b []byte) []byte {\n\treturn bytes.TrimLeft(b, \"https://\")\n}\n"
-	if err := os.WriteFile(file, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	file := writeSource(t, t.TempDir(), "a.go", src)
 	fn := strings.Index(src, "TrimLeft")
 	arg := strings.Index(src, "\"https://\"")
 	argEnd := arg + len("\"https://\"")
