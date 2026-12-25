@@ -198,6 +198,8 @@ var checks = []struct {
 	{report.RulePredictableSecret, (*checker).checkPredictableSecrets},
 	{report.RuleReflectedOrigin, (*checker).checkReflectedOrigins},
 	{report.RuleNoneCookie, (*checker).checkNoneCookies},
+	{report.RuleWrongTokenTime, (*checker).checkTokenTimes},
+	{report.RuleConstantIV, (*checker).checkConstantIVs},
 	{report.RuleOutsideTransaction, (*checker).checkTransactions},
 	{report.RuleDeferInLoop, (*checker).checkDeferInLoops},
 }

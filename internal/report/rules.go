@@ -78,6 +78,8 @@ const (
 	RuleUnclosedPipe           = "unclosed-pipe"
 	RuleDrainedReader          = "drained-reader"
 	RuleWaitBeforeReceive      = "wait-before-receive"
+	RuleConstantIV             = "constant-iv"
+	RuleWrongTokenTime         = "wrong-token-time"
 	RuleNoneCookie             = "insecure-none-cookie"
 	RuleReflectedOrigin        = "reflected-origin"
 	RulePredictableSecret      = "predictable-secret"
@@ -2023,6 +2025,31 @@ var Rules = []RuleInfo{
 		Consequence: ConsequenceWrong,
 		Trigger:     "The server sends the cookie to a browser.",
 		Assumes:     "The client is a browser, and no proxy adds the attribute Secure.",
+	},
+	{
+		ID:          RuleWrongTokenTime,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Summary:     "the end of a token has a wrong unit or type",
+		Finds:       "A JSON web token whose end `exp` is not a number of seconds, as in `jwt.MapClaims{\"exp\": time.Now().Add(d).UnixMilli()}` or `\"exp\": time.Now().Add(d)`. A number of milliseconds or nanoseconds makes the token valid for thousands of years. Use `time.Now().Add(d).Unix()`",
+		Cause:       "The end of a JSON web token is a number of seconds since 1970. A number of milliseconds or nanoseconds is a time after thousands of years, so the token is valid practically forever. The packages for tokens ignore or refuse a time.Time.",
+		Fix:         "Use time.Now().Add(d).Unix().",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "An attacker gets an old token.",
+		Assumes:     "The server does not examine the age of the token in a different way.",
+	},
+	{
+		ID:          RuleConstantIV,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Selection:   OnRequest,
+		Summary:     "each message has the same initialization vector",
+		Finds:       "An encryption with a constant initialization vector or nonce, as in `cipher.NewCBCEncrypter(block, []byte(\"1234567890123456\"))`. An attacker can then compare the messages, or read parts of them. Make a new value with `crypto/rand` for each message",
+		Cause:       "The initialization vector or the nonce of an encryption is a constant. Equal messages then give equal encrypted data. With the modes GCM, CTR, CFB, and OFB, an attacker who has two messages can find parts of their text, and with GCM the attacker can also make valid messages.",
+		Fix:         "Make a new value with crypto/rand for each message, and store it before the encrypted data.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "The code encrypts more than one message with the same key.",
+		Assumes:     "No protocol of a different program gives the constant.",
 	},
 	{
 		ID:          RuleOutsideTransaction,
