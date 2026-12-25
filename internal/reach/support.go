@@ -333,5 +333,5 @@ func before(c incoming, o claim.Object) (claim.Object, bool) {
 		from.Path = join(from.Path, c.recv)
 	}
 	from.Path = join(from.Path, o.Path)
-	return from, strings.Count(from.Path, ".") < maxDepth
+	return from, !tooLong(from.Path)
 }

@@ -4,20 +4,12 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
-	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 )
-
-// element is the step of a path from a map or a slice to one of its elements.
-// Two objects with equal paths that contain it can be different elements.
-const element = "[*]"
-
-// hasElement reports whether a path goes through an element.
-func hasElement(path string) bool { return strings.Contains(path, element) }
 
 // objectOf names the object that v points to. It fails if v does not come from
 // a parameter or a package variable, through fields and elements only.

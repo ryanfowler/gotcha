@@ -42,9 +42,6 @@ func newBirths(pkg *ssa.Package) *births {
 // that of variableName.
 func (b *births) canFill(field string) bool { return !b.bare[ownerOf(field)] && !b.bare[field] }
 
-// ownerOf returns the type of the field that variableName names.
-func ownerOf(field string) string { return field[:max(strings.LastIndex(field, "."), 0)] }
-
 // foreign returns the names that are not from this package.
 func (b *births) foreign(names map[string]bool) []string {
 	own := b.pkg.Path() + "."

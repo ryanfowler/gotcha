@@ -2,7 +2,10 @@ package reach
 
 import (
 	"go/build"
+	"go/parser"
+	"go/token"
 	"slices"
+	"strconv"
 	"testing"
 )
 
@@ -17,6 +20,31 @@ func TestAnalyzersDoNotUseReach(t *testing.T) {
 		}
 		if slices.Contains(pkg.Imports, "github.com/ryanfowler/gotcha/internal/reach") {
 			t.Errorf("%s imports package reach", dir)
+		}
+	}
+}
+
+// TestProgramUsesOnlySummaries checks the border between the two halves of the package. The
+// code for the whole program gets only data, because a cache can supply the summaries. Thus
+// it has no use for the packages that describe the code of one package.
+func TestProgramUsesOnlySummaries(t *testing.T) {
+	banned := []string{
+		"go/ast", "go/token", "go/types", "golang.org/x/tools/go/analysis", "golang.org/x/tools/go/ssa",
+		"github.com/ryanfowler/gotcha/internal/facts", "github.com/ryanfowler/gotcha/internal/lockset",
+	}
+	for _, name := range []string{"summary.go", "path.go", "program.go", "overlap.go", "support.go", "private.go", "repeat.go", "request_race.go"} {
+		file, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.ImportsOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, spec := range file.Imports {
+			path, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(banned, path) {
+				t.Errorf("%s imports %s", name, path)
+			}
 		}
 	}
 }

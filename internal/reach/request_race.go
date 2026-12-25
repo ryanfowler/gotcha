@@ -1,0 +1,194 @@
+package reach
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// This file reports the rules request-race and lazy-init-race. Their findings come only
+// from the data of the summaries: no analysis of one package makes a claim for them.
+
+// Races returns the data that requests change without a lock. All the data that
+// one function changes is one finding. The rules are the rules to report.
+func (p *Program) Races(rules map[string]bool) []report.Finding {
+	var out []report.Finding
+	var names []string
+	var extra [][]report.EvidenceStep
+	byFunc := make(map[string]int) // the index in out
+	for _, d := range p.data {
+		f, ok := p.race(d, report.RuleRequestRace)
+		if !ok {
+			f, ok = p.raceWithGoroutine(d)
+		}
+		ok = ok && rules[f.Rule]
+		if !ok && rules[report.RuleLazyInitRace] {
+			f, ok = p.race(d, report.RuleLazyInitRace)
+		}
+		if !ok {
+			continue
+		}
+		key := f.Rule + " " + f.File + " " + f.Symbol
+		i, seen := byFunc[key]
+		if !seen {
+			byFunc[key] = len(out)
+			out = append(out, f)
+			names = append(names, d.Name)
+			extra = append(extra, nil)
+			continue
+		}
+		first, name := &out[i], d.Name
+		if proven := f.Confidence == report.ConfidenceProven; proven != (first.Confidence == report.ConfidenceProven) && proven ||
+			proven == (first.Confidence == report.ConfidenceProven) && f.Line < first.Line {
+			*first, f = f, *first
+			names[i], name = name, names[i]
+		}
+		first.Consequence = report.Worse(first.Consequence, f.Consequence)
+		extra[i] = append(extra[i], report.EvidenceStep{File: f.File, Line: f.Line, Column: f.Column,
+			Label: "the same function changes " + name, Kind: report.StepConflict})
+	}
+	for i := range out {
+		if len(extra[i]) > 0 {
+			out[i].Evidence = append(out[i].Evidence, extra[i]...)
+		}
+	}
+	return out
+}
+
+// race returns a finding of the rule for the first write to d that two requests
+// make at the same time. Such a write competes with itself.
+func (p *Program) race(d packageDatum, rule string) (report.Finding, bool) {
+	for _, w := range d.Uses {
+		if !w.Write || !w.free() || w.rule() != rule || w.Lazy && (p.early[w.Func] || p.setUp(d)) && !p.resets(d) {
+			continue
+		}
+		for m := range p.meetings(w.Place, w.Place) {
+			if !m.a.free() || !m.a.inRequest() || !m.b.inRequest() {
+				continue
+			}
+			request := p.path(m.a)
+			f := d.finding(w, trigger(request, request),
+				fmt.Sprintf("requests share it: each request for the handler %s can do this at the same time", shortName(request.fn)))
+			if hasElement(m.a.path) {
+				f.Assume("The two requests use the same element of a map or a slice.")
+			}
+			if other, ok := p.otherUse(d, w, m.a); ok {
+				f.Evidence = append(f.Evidence, other)
+			}
+			return f, true
+		}
+	}
+	return report.Finding{}, false
+}
+
+// raceWithGoroutine returns a finding for a write to d that a goroutine makes
+// again and again, while requests use d. Neither of the two holds a lock. The
+// guards of the goroutine do not count: there is one such goroutine. A goroutine
+// that a request starts runs while other requests run, and one write is sufficient.
+func (p *Program) raceWithGoroutine(d packageDatum) (report.Finding, bool) {
+	for _, w := range d.Uses {
+		if !w.Write || w.Locked || w.Lazy || w.Append {
+			continue
+		}
+		for _, u := range d.Uses {
+			if !u.free() || u.Symbol == w.Symbol {
+				continue
+			}
+			for m := range p.meetings(u.Place, w.Place) {
+				again := !m.b.inRequest() && (m.b.single || w.Again || m.b.again)
+				if !m.a.free() || !m.a.inRequest() || m.b.locked || !again || hasElement(m.a.path) {
+					continue
+				}
+				use, change := p.path(m.a), p.path(m.b)
+				change.started = m.b.single
+				f := d.finding(w, trigger(use, change),
+					fmt.Sprintf("requests use it at the same time: %s runs in %s, and the handler %s leads to %s", w.Symbol, change, shortName(use.fn), u.Symbol))
+				f.Evidence[0].Label = "the goroutine changes it here, again and again"
+				if m.b.single {
+					f.Evidence[0].Label = "the goroutine changes it here"
+				}
+				f.Evidence = append(f.Evidence, report.EvidenceStep{File: u.File, Line: u.Line, Column: u.Column,
+					Label: u.Symbol + " uses it without a lock", Kind: report.StepConflict})
+				return f, true
+			}
+		}
+	}
+	return report.Finding{}, false
+}
+
+// setUp reports whether the setup code gives d its value. A lazy write in a request is
+// then for a program that does not call the setup code. The setup code can register the handler
+// before it sets d: usually, the server starts only after both.
+func (p *Program) setUp(d packageDatum) bool {
+	return slices.ContainsFunc(d.Uses, func(u use) bool { return u.Lazy && (p.setup[u.Func] || p.registers(u.Func)) }) ||
+		slices.ContainsFunc(d.SetIn, func(fn string) bool {
+			return p.setup[fn] || p.registers(fn) || strings.HasSuffix(fn, ".main") && !strings.HasSuffix(fn, ").main")
+		})
+}
+
+// registers reports whether fn gives a handler to a server, and does not run in a request itself.
+func (p *Program) registers(fn string) bool {
+	if _, inRequest := p.requests[fn]; inRequest {
+		return false
+	}
+	return p.registrars[fn]
+}
+
+// resets reports whether a request can assign d at any time. A lazy write can
+// then occur more than one time.
+func (p *Program) resets(d packageDatum) bool {
+	return slices.ContainsFunc(d.Uses, func(u use) bool {
+		_, inRequest := p.requests[u.Func]
+		return u.Write && !u.Lazy && inRequest
+	})
+}
+
+// otherUse returns a use of the object o in another function than that of w.
+func (p *Program) otherUse(d packageDatum, w use, o arrival) (report.EvidenceStep, bool) {
+	for _, u := range d.Uses {
+		if u.Symbol == w.Symbol {
+			continue
+		}
+		for _, x := range p.arrivals(u.Place) {
+			if x.sameObject(o) {
+				verb := "reads"
+				if u.Write {
+					verb = "writes"
+				}
+				return report.EvidenceStep{File: u.File, Line: u.Line, Column: u.Column,
+					Label: fmt.Sprintf("%s also %s it", u.Symbol, verb), Kind: report.StepConflict}, true
+			}
+		}
+	}
+	return report.EvidenceStep{}, false
+}
+
+// finding returns the finding for the write w. The text why tells which other
+// code runs at the same time.
+func (d packageDatum) finding(w use, trigger, why string) report.Finding {
+	rule := w.rule()
+	info, _ := report.LookupRule(rule)
+	impact := info.Impact()
+	impact.Consequence, impact.Exposure = d.Consequence, report.ExposureRequest
+	impact.Trigger = trigger
+	what := d.Name
+	if w.Append {
+		what = "the memory of the slice " + strings.Split(what, " in ")[0]
+		impact.Assume("The slice has spare capacity.")
+	}
+	if w.Map {
+		impact.Consequence, what = report.ConsequenceCrash, "the map "+d.Name
+	}
+	return report.Finding{
+		Rule: rule, Severity: info.Severity,
+		Message: fmt.Sprintf("%s changes %s without a lock, but %s", w.Symbol, what, why),
+		Title:   fmt.Sprintf("%s changes without a lock while requests use it", what),
+		File:    w.File, Line: w.Line, Column: w.Column,
+		Package: d.pkg, Symbol: w.Symbol,
+		Impact: impact,
+		Evidence: []report.EvidenceStep{{File: w.File, Line: w.Line, Column: w.Column,
+			Label: "each request changes it here", Kind: report.StepConflict}},
+	}
+}

@@ -231,9 +231,18 @@ func (s *Suite) Matrices(result any) []report.LockMatrixReport {
 // Finish returns the findings of the whole program. Those that the program does not
 // support have report.ConfidenceUnsupported; see reach.Program.Settle. The findings of
 // the packages come from Findings. The summaries are the results of the analyzer
-// reach.Analyzer, which is one of the Analyzers.
+// reach.Analyzer, which is one of the Analyzers. They must be those of all the packages.
 func (s *Suite) Finish(findings []claim.Finding, summaries []*reach.Summary) []report.Finding {
-	p := reach.Join(summaries)
+	return s.finish(findings, reach.Join(summaries))
+}
+
+// FinishPartial is Finish for a program of which some packages have no results, such as
+// those that do not compile; see reach.JoinPartial.
+func (s *Suite) FinishPartial(findings []claim.Finding, summaries []*reach.Summary) []report.Finding {
+	return s.finish(findings, reach.JoinPartial(summaries))
+}
+
+func (s *Suite) finish(findings []claim.Finding, p *reach.Program) []report.Finding {
 	if s.findsRequestRaces() {
 		for _, f := range p.Races(s.rules) {
 			findings = append(findings, claim.Of(f, nil))
