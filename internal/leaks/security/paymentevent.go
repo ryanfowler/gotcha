@@ -39,8 +39,8 @@ var (
 		"(context.Context)":                   "Value",
 		"(*github.com/gin-gonic/gin.Context)": "MustGet Get GetString GetInt GetUint",
 	})
-	// namesAnswer matches the names of functions that send a reply or make an error.
-	namesAnswer = inspect.NameWords{Contains: inspect.Words("respon reply json error"), Is: inspect.Words("Error String Write Success OK")}
+	// namesAnswer matches the names of functions that send a reply or a chat message, or make an error.
+	namesAnswer = inspect.NameWords{Contains: inspect.Words("respon reply json error sendmessage sendtochannel slack discord telegram"), Is: inspect.Words("Error String Write Success OK")}
 	// namesFramework matches the paths of web frameworks and of libraries that write a log.
 	namesFramework = inspect.NameWords{Contains: inspect.Words("/gin /echo /fiber /fasthttp /zap /zerolog /logrus")}
 	// readsMoreHeaders matches methods that read a header in a different form than readsHeader.

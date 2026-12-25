@@ -166,6 +166,17 @@ func GoodReply(c *fiber.Ctx) error {
 	return nil
 }
 
+func SendToChannel(text string) {}
+
+func GoodChat(c *fiber.Ctx) error {
+	var event Event
+	c.BodyParser(&event)
+	if event.Type == "customer.subscription.created" {
+		SendToChannel("a person subscribed")
+	}
+	return nil
+}
+
 func GoodReport(c *fiber.Ctx) error {
 	var body struct{ ID, Kind string }
 	c.BodyParser(&body)

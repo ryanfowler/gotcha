@@ -680,8 +680,15 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-One hundred and three more rules now also run by default:
+One hundred and four more rules now also run by default:
 
+- `unverified-payment-event`: a handler reads a message about a payment and believes a status such as
+  `checkout.session.completed` or `settlement`, but nothing examines who sent the message. An attacker sends the same message
+  and gets an order without a payment. The rule knows the messages of Stripe, Midtrans, Xendit, Paystack, and Razorpay. It is
+  silent if the handler reads a header, uses a name such as `signature` or `verify`, or asks a different server. A scan of 134
+  projects of code searches gave 30 findings in 27 projects. 4 of these projects are copies of the same course. The routes of
+  the projects have no middleware that examines the sender. 1 finding (3.3%) is wrong: the handler only sends a chat message.
+  The rule is now silent for it. The rules about requests now also know `json.Unmarshal` of the body of gin and fiber.
 - `ignored-request-error`: a handler ignores the error of a call that reads the request, such as
   `json.NewDecoder(r.Body).Decode(&user)` or `c.Bind(&user)`, and then stores the data. For wrong JSON, the program stores a
   row with empty fields and replies with a success. The rule is silent if the function examines the data, if the struct has
