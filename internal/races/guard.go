@@ -4,7 +4,6 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -190,28 +189,36 @@ func isLoad(v ssa.Value) bool {
 	return ok && load.Op == token.MUL
 }
 
-// neverReturns reports whether a call ends the process or the goroutine.
-func neverReturns(call *ssa.Call) bool {
-	obj := call.Call.Method
-	if callee := call.Call.StaticCallee(); callee != nil {
-		obj, _ = callee.Object().(*types.Func)
+// endsGoroutine reports whether a call ends the process or the goroutine
+// without a panic. engine.Program.NeverReturns answers a different question: it
+// is also true for a panic, which the program can recover from, for a loop
+// without an end, and for a function of the program that makes such a call.
+func endsGoroutine(call *ssa.Call) bool {
+	if skipsDefers(call) {
+		return true
 	}
+	obj := calleeObject(&call.Call)
 	if obj == nil || obj.Pkg() == nil {
 		return false
 	}
-	name := obj.Name()
 	switch obj.Pkg().Path() {
-	case "os":
-		return name == "Exit"
 	case "runtime":
-		return name == "Goexit"
-	case "log":
-		return strings.HasPrefix(name, "Fatal")
+		return obj.Name() == "Goexit"
 	case "testing":
-		switch name {
+		switch obj.Name() {
 		case "FailNow", "Fatal", "Fatalf", "Skip", "SkipNow", "Skipf":
 			return true
 		}
 	}
 	return false
+}
+
+// calleeObject returns the declared function or the interface method that a call
+// names, or nil. Unlike calledFunc, it knows the method of a method value.
+func calleeObject(common *ssa.CallCommon) *types.Func {
+	if callee := common.StaticCallee(); callee != nil {
+		fn, _ := callee.Object().(*types.Func)
+		return fn
+	}
+	return common.Method
 }

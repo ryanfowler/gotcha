@@ -259,24 +259,66 @@ func (c *checker) exportAtomicFields(atomics map[engine.FieldKey][]*lockset.Touc
 	}
 }
 
-func (c *checker) checkForeignAtomics() {
-	foreign := make(map[engine.FieldKey]facts.AtomicField)
-	foreignPlain := make(map[engine.FieldKey]facts.PlainField)
-	for _, pf := range c.pass.AllPackageFacts() {
-		if pf.Package == c.pass.Pkg || skipAtomicFacts(pf.Package.Path()) {
-			continue
-		}
-		if af, ok := pf.Fact.(*facts.AtomicFields); ok {
-			for _, f := range af.Fields {
-				foreign[f.Key] = f
-			}
-			for _, p := range af.Plain {
-				foreignPlain[p.Key] = p
-			}
-		}
-	}
-	if len(foreign) == 0 && len(foreignPlain) == 0 {
+// foreignAtomics holds the AtomicFields facts of the packages that declare the
+// fields that this package uses. It imports the fact of a package on its first
+// use: a program has many more packages than this package uses fields of.
+type foreignAtomics struct {
+	pass   *analysis.Pass
+	loaded map[*types.Package]bool
+	fields map[engine.FieldKey]facts.AtomicField
+	plains map[engine.FieldKey]facts.PlainField
+}
+
+func (f *foreignAtomics) load(pkg *types.Package) {
+	if pkg == nil || pkg == f.pass.Pkg || f.loaded[pkg] {
 		return
+	}
+	f.loaded[pkg] = true
+	var af facts.AtomicFields
+	if skipAtomicFacts(pkg.Path()) || !f.pass.ImportPackageFact(pkg, &af) {
+		return
+	}
+	for _, field := range af.Fields {
+		f.fields[field.Key] = field
+	}
+	for _, field := range af.Plain {
+		f.plains[field.Key] = field
+	}
+}
+
+// atomic returns how pkg uses its field key with sync/atomic.
+func (f *foreignAtomics) atomic(pkg *types.Package, key engine.FieldKey) (facts.AtomicField, bool) {
+	f.load(pkg)
+	field, ok := f.fields[key]
+	return field, ok
+}
+
+// plain returns how pkg uses its field key without sync/atomic.
+func (f *foreignAtomics) plain(pkg *types.Package, key engine.FieldKey) (facts.PlainField, bool) {
+	f.load(pkg)
+	field, ok := f.plains[key]
+	return field, ok
+}
+
+// fieldOwner returns the package of the named struct type that
+// engine.ResolveFieldKey gives for fa, or nil.
+func fieldOwner(fa *ssa.FieldAddr) *types.Package {
+	for fa != nil {
+		if named, ok := types.Unalias(fa.X.Type().Underlying().(*types.Pointer).Elem()).(*types.Named); ok {
+			return named.Origin().Obj().Pkg()
+		}
+		// The struct has no name: it is a field of another struct.
+		fa, _ = fa.X.(*ssa.FieldAddr)
+	}
+	return nil
+}
+
+func (c *checker) checkForeignAtomics() {
+	foreign := &foreignAtomics{
+		pass:   c.pass,
+		loaded: make(map[*types.Package]bool),
+		fields: make(map[engine.FieldKey]facts.AtomicField),
+		plains: make(map[engine.FieldKey]facts.PlainField),
 	}
 	verb := func(k facts.AccessKind) string {
 		if k == facts.AccessWrite {
@@ -294,7 +336,10 @@ func (c *checker) checkForeignAtomics() {
 				continue
 			}
 			if t.Atomic {
-				if pf, ok := foreignPlain[t.Field]; ok && isWord(t.Var.Type()) {
+				if !isWord(t.Var.Type()) {
+					continue
+				}
+				if pf, ok := foreign.plain(fieldOwner(t.Addr), t.Field); ok {
 					aLocked := c.mayHoldLock(t)
 					var conflict bool
 					if t.Kind == facts.AccessWrite {
@@ -313,22 +358,22 @@ func (c *checker) checkForeignAtomics() {
 				}
 				continue
 			}
-			if !isDirect(t.Addr) || c.mayBePrivate(t) {
+			if !isDirect(t.Addr) {
 				continue
 			}
 			var matched []facts.AtomicField
 			if isWord(t.Var.Type()) {
-				if fa, ok := foreign[t.Field]; ok {
+				if fa, ok := foreign.atomic(fieldOwner(t.Addr), t.Field); ok {
 					matched = []facts.AtomicField{fa}
 				}
 			} else if isAggregate(t.Var.Type()) {
-				for _, key := range containedFieldKeys(t.Field, t.Var.Type()) {
-					if fa, ok := foreign[key]; ok {
+				visitContainedFields(fieldOwner(t.Addr), t.Field, t.Var.Type(), func(pkg *types.Package, key engine.FieldKey) {
+					if fa, ok := foreign.atomic(pkg, key); ok {
 						matched = append(matched, fa)
 					}
-				}
+				})
 			}
-			if len(matched) == 0 {
+			if len(matched) == 0 || c.mayBePrivate(t) {
 				continue
 			}
 			pLocked := c.mayHoldLock(t)
@@ -1109,11 +1154,18 @@ func isAggregate(t types.Type) bool {
 // value inside a struct or array field of type t.
 func containedFieldKeys(owner engine.FieldKey, t types.Type) []engine.FieldKey {
 	var out []engine.FieldKey
-	var visit func(parent engine.FieldKey, hasParent bool, typ types.Type)
-	visit = func(parent engine.FieldKey, hasParent bool, typ types.Type) {
+	visitContainedFields(nil, owner, t, func(_ *types.Package, key engine.FieldKey) { out = append(out, key) })
+	return out
+}
+
+// visitContainedFields calls yield for each key of containedFieldKeys, with the
+// package that key names. ownerPkg is the package of owner.
+func visitContainedFields(ownerPkg *types.Package, owner engine.FieldKey, t types.Type, yield func(*types.Package, engine.FieldKey)) {
+	var visit func(pkg *types.Package, parent engine.FieldKey, hasParent bool, typ types.Type)
+	visit = func(pkg *types.Package, parent engine.FieldKey, hasParent bool, typ types.Type) {
 		switch u := typ.Underlying().(type) {
 		case *types.Array:
-			visit(parent, false, u.Elem())
+			visit(pkg, parent, false, u.Elem())
 		case *types.Struct:
 			named, isNamed := types.Unalias(typ).(*types.Named)
 			var base engine.FieldKey
@@ -1122,6 +1174,7 @@ func containedFieldKeys(owner engine.FieldKey, t types.Type) []engine.FieldKey {
 				obj := named.Origin().Obj()
 				if obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope() {
 					base = engine.FieldKey{PkgPath: obj.Pkg().Path(), TypeName: obj.Name()}
+					pkg = obj.Pkg()
 					ok = true
 				}
 			} else if hasParent {
@@ -1139,17 +1192,16 @@ func containedFieldKeys(owner engine.FieldKey, t types.Type) []engine.FieldKey {
 						fkey.FieldName += "." + f.Name()
 					}
 					if isWord(f.Type()) || isTypedAtomic(f.Type()) != "" {
-						out = append(out, fkey)
+						yield(pkg, fkey)
 					}
 				}
 				if isTypedAtomic(f.Type()) == "" && isAggregate(f.Type()) {
-					visit(fkey, ok, f.Type())
+					visit(pkg, fkey, ok, f.Type())
 				}
 			}
 		}
 	}
-	visit(owner, true, t)
-	return out
+	visit(ownerPkg, owner, true, t)
 }
 
 // conflictsWithAtomic reports whether a plain access p and an atomic

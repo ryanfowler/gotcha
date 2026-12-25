@@ -555,7 +555,7 @@ func (c *checker) exits(fn *ssa.Function) bool {
 				if !ok {
 					continue
 				}
-				if neverReturns(call) {
+				if endsGoroutine(call) {
 					return true
 				}
 				if callee := c.callee(call); callee != nil && visit(callee) {
@@ -585,7 +585,7 @@ func (c *checker) flow(fn *ssa.Function) *flow {
 func (c *checker) passes(instr ssa.Instruction) signals {
 	switch x := instr.(type) {
 	case *ssa.Call:
-		if neverReturns(x) {
+		if c.prog.NeverReturns(x) {
 			return 0
 		}
 	case *ssa.Select:
@@ -638,7 +638,7 @@ func (c *checker) callee(call ssa.CallInstruction) *ssa.Function {
 		return nil
 	}
 	if callee := c.prog.SoleCallee(call); callee != nil {
-		if _, local := c.orders.funcs[callee]; local {
+		if c.isLocal(callee) {
 			return callee
 		}
 	}
@@ -704,7 +704,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 	if isGo {
 		ord := unknownOrder
 		if known {
-			ord = c.orders.funcs[target.fn]
+			ord = c.orders.function(target.fn)
 		}
 		s.addRelay(ord)
 	}

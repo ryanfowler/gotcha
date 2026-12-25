@@ -56,11 +56,15 @@ var unknownOrder = order{byAny, byAny}
 // orders computes the order of instructions. It answers unknownOrder if
 // it cannot see what a call does and the call has the means to reach a
 // synchronization object: the checks stay silent then.
+//
+// The first question about an order computes the orders of all functions of
+// the package. This reads the complete package and can build its call graph.
+// Many checks do not ask, so newOrders does not do this work.
 type orders struct {
 	pass *analysis.Pass
 	prog *engine.Program
 	// funcs holds the functions of the package with the union of the
-	// order of their instructions.
+	// order of their instructions. Only the keys are valid before solve.
 	funcs map[*ssa.Function]order
 	// foreignFacts memoizes imported RaceSummary facts for foreign functions
 	// (nil value caches a negative lookup).
@@ -74,70 +78,137 @@ type orders struct {
 	// calls caches the order of the calls for which it cannot change
 	// anymore.
 	calls map[ssa.CallInstruction]order
-	// usedFuncs is set when an answer uses funcs. While funcs grows, such
-	// an answer can change.
+	// solving is the state of solve while it runs, and nil at other times.
+	solving *orderSolver
+	// solved is set when solve starts, so that solve can ask for orders.
+	solved bool
+}
+
+// orderSolver finds the orders of the functions of a package. The order of a
+// function depends on its callees.
+type orderSolver struct {
+	// fn is the function whose instructions the solver reads.
+	fn *ssa.Function
+	// usedFuncs is set when an answer uses the order of a function. While the
+	// orders grow, such an answer can change.
 	usedFuncs bool
-	// final reports whether funcs is complete.
-	final bool
+	// users holds, for each function, the functions whose order used its order.
+	// A function can occur more than once.
+	users map[*ssa.Function][]*ssa.Function
+	// work holds the functions to read again. queued is the same as a set.
+	work   []*ssa.Function
+	queued map[*ssa.Function]bool
+}
+
+// changed adds the functions that used the order of fn to the work.
+func (s *orderSolver) changed(fn *ssa.Function) {
+	for _, user := range s.users[fn] {
+		if !s.queued[user] {
+			s.queued[user] = true
+			s.work = append(s.work, user)
+		}
+	}
 }
 
 func newOrders(pass *analysis.Pass, prog *engine.Program) *orders {
 	o := &orders{pass: pass, prog: prog, funcs: make(map[*ssa.Function]order, len(prog.Funcs)), calls: make(map[ssa.CallInstruction]order)}
 	for _, fn := range prog.Funcs {
 		o.funcs[fn] = order{}
+	}
+	return o
+}
+
+// solve computes funcs, if this did not occur before.
+func (o *orders) solve() {
+	if o.solved {
+		return
+	}
+	o.solved = true
+	for _, fn := range o.prog.Funcs {
 		if implementsResponseWrite(fn) {
 			o.writers = append(o.writers, fn)
 		}
 	}
-	// The order of a function depends on its callees. The sets only
-	// grow, so the iteration ends. After the first pass, only the
-	// instructions that use the order of a function of the package can
+	s := &orderSolver{users: make(map[*ssa.Function][]*ssa.Function), queued: make(map[*ssa.Function]bool)}
+	o.solving = s
+	// The orders only grow, so the iteration ends. After the first pass, only
+	// the instructions that use the order of a function of the package can
 	// contribute more.
-	open := make([][]ssa.Instruction, len(prog.Funcs))
-	changed := false
-	for i, fn := range prog.Funcs {
+	open := make(map[*ssa.Function][]ssa.Instruction)
+	for _, fn := range o.prog.Funcs {
+		s.fn = fn
 		var sum order
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
-				o.usedFuncs = false
+				s.usedFuncs = false
 				sum = sum.or(o.of(instr))
-				if o.usedFuncs {
-					open[i] = append(open[i], instr)
+				if s.usedFuncs {
+					open[fn] = append(open[fn], instr)
 				}
 			}
 		}
-		o.funcs[fn] = sum
-		changed = changed || sum != order{}
-	}
-	for changed {
-		changed = false
-		for i, fn := range prog.Funcs {
-			if len(open[i]) == 0 {
-				continue
-			}
-			before := o.funcs[fn]
-			sum := before
-			for _, instr := range open[i] {
-				sum = sum.or(o.of(instr))
-			}
-			if sum != before {
-				o.funcs[fn] = sum
-				changed = true
-			}
+		if sum != (order{}) {
+			o.funcs[fn] = sum
+			s.changed(fn)
 		}
 	}
-	o.final = true
-	return o
+	for len(s.work) > 0 {
+		fn := s.work[len(s.work)-1]
+		s.work = s.work[:len(s.work)-1]
+		s.queued[fn] = false
+		s.fn = fn
+		before := o.funcs[fn]
+		sum := before
+		for _, instr := range open[fn] {
+			sum = sum.or(o.of(instr))
+		}
+		if sum != before {
+			o.funcs[fn] = sum
+			s.changed(fn)
+		}
+	}
+	o.solving = nil
+}
+
+// isLocal reports whether fn is a function of the package.
+func (o *orders) isLocal(fn *ssa.Function) bool {
+	_, ok := o.funcs[fn]
+	return ok
 }
 
 // local returns the order of a function of the package. It returns false for
 // a function of another package.
 func (o *orders) local(fn *ssa.Function) (order, bool) {
-	ord, ok := o.funcs[fn]
-	if ok {
-		o.usedFuncs = true
+	if !o.isLocal(fn) {
+		return order{}, false
 	}
-	return ord, ok
+	o.solve()
+	if s := o.solving; s != nil {
+		s.usedFuncs = true
+		if users := s.users[fn]; len(users) == 0 || users[len(users)-1] != s.fn {
+			s.users[fn] = append(users, s.fn)
+		}
+	}
+	return o.funcs[fn], true
+}
+
+// acquires reports whether a function of the package can wait for an event of
+// the channels ch.
+func (o *orders) acquires(ch channel) bool {
+	o.solve()
+	for _, ord := range o.funcs {
+		if ord.acquire&ch != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// function returns the order of a function of the package. A function of
+// another package has no order.
+func (o *orders) function(fn *ssa.Function) order {
+	ord, _ := o.local(fn)
+	return ord
 }
 
 // of returns the order of one instruction.
@@ -216,7 +287,7 @@ func (o *orders) call(instr ssa.CallInstruction) order {
 		return ord
 	}
 	ord := o.resolve(instr)
-	if o.final || !o.usedFuncs {
+	if o.solving == nil || !o.solving.usedFuncs {
 		o.calls[instr] = ord
 	}
 	return ord

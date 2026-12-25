@@ -386,7 +386,7 @@ func (c *checker) hasCleanup(fn *ssa.Function, release channel) bool {
 			if m, _ := testMethod(call); m != nil {
 				if m.Name() == "Cleanup" {
 					if len(call.Call.Args) == 2 {
-						if cb, ok := c.resolve(call.Call.Args[1], nil); ok && c.orders.funcs[cb.fn].acquire&release == 0 {
+						if cb, ok := c.resolve(call.Call.Args[1], nil); ok && c.orders.function(cb.fn).acquire&release == 0 {
 							continue
 						}
 					}

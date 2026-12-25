@@ -108,7 +108,7 @@ func (c *checker) exportFacts() {
 			c.pass.ExportObjectFact(obj, pureRaceSummary)
 			continue
 		}
-		ord := c.orders.funcs[fn]
+		ord := c.orders.function(fn)
 		f := c.flow(fn)
 		rs := facts.RaceSummary{
 			Acquire: uint8(ord.acquire),
@@ -597,18 +597,12 @@ func encodeOnce(fn *ssa.Function, retObjs map[ssa.Value]int, once *engine.Locati
 // lookupFact returns the fact of a function of another package. It has
 // no result for a package of onlyAccessFacts.
 func (c *checker) lookupFact(fn *ssa.Function) (*facts.RaceSummary, bool) {
-	if c.orders == nil {
-		return nil, false
-	}
 	return c.orders.lookupFact(fn, false)
 }
 
 // accessFact is as lookupFact, but it also has a result for a package of
 // onlyAccessFacts. That result contains only accesses.
 func (c *checker) accessFact(fn *ssa.Function) (*facts.RaceSummary, bool) {
-	if c.orders == nil {
-		return nil, false
-	}
 	return c.orders.lookupFact(fn, true)
 }
 

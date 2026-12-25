@@ -362,10 +362,7 @@ func (c *checker) resolveFieldSeen(fa *ssa.FieldAddr, ctx context, state *resolv
 	return callback{}, false
 }
 
-func (c *checker) isLocal(fn *ssa.Function) bool {
-	_, ok := c.orders.funcs[fn]
-	return ok
-}
+func (c *checker) isLocal(fn *ssa.Function) bool { return c.orders.isLocal(fn) }
 
 // boundMethod returns the method of a method value such as s.run, or nil.
 func (c *checker) boundMethod(mc *ssa.MakeClosure) *ssa.Function {

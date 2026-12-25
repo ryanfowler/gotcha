@@ -523,10 +523,7 @@ func returned(ret *ssa.Return, i int) ssa.Value {
 // fmt.Errorf, or the method Err of a context, which code calls after the
 // context is done.
 func makesError(call *ssa.Call) bool {
-	obj := call.Call.Method
-	if callee := call.Call.StaticCallee(); callee != nil {
-		obj, _ = callee.Object().(*types.Func)
-	}
+	obj := calleeObject(&call.Call)
 	if obj == nil || obj.Pkg() == nil {
 		return false
 	}

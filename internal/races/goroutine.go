@@ -95,11 +95,9 @@ func (c *checker) checkGoroutines(s *summary) {
 		self = append(self, y)
 	}
 
-	// done holds an access to the memory that has a finding: one for each
-	// variable is enough.
-	var done []access
+	done := make(foundAccesses)
 	found := func(x, y access, trigger, msg string, evidence []report.Evidence) {
-		done = append(done, x)
+		done.add(x)
 		// Another function can call the same code and see the same race.
 		xp, yp := x.reportPos(), y.reportPos()
 		pair := [2]token.Pos{min(xp, yp), max(xp, yp)}
@@ -146,22 +144,18 @@ func (c *checker) checkGoroutines(s *summary) {
 		}
 		return x, y, x.use == y.use && (x.write || y.write) && !(x.atomic && y.atomic) && x.loc.Overlaps(y.loc)
 	}
-	settled := func(x, y access) bool {
-		return slices.ContainsFunc(done, func(d access) bool {
-			return d.use == x.use && (d.loc.Overlaps(x.loc) || d.loc.Overlaps(y.loc))
-		})
-	}
+	starter := accessIndex{accesses: self}
 	// live holds, for each goroutine, the accesses that can be evidence.
-	live := make([][]access, len(s.spawns))
+	live := make([]accessIndex, len(s.spawns))
 	for i, g := range s.spawns {
-		live[i] = c.undecided(s, g)
+		live[i].accesses = c.undecided(s, g)
 	}
 	for i, g := range s.spawns {
 		if !g.how.besideParent() {
 			continue
 		}
 		for _, y := range self {
-			if x, ok := c.useBeforeStore(s, g, y); ok && !settled(x, y) {
+			if x, ok := c.useBeforeStore(s, g, y); ok && !done.has(x, y) {
 				evidence := []report.Evidence{{Pos: g.pos, Label: "timer starts"}}
 				evidence = addAccess(evidence, x, "in the timer function")
 				evidence = addAccess(evidence, y, "after the timer starts")
@@ -170,17 +164,14 @@ func (c *checker) checkGoroutines(s *summary) {
 					y.loc, x.verb(), c.at(x.pos)), evidence)
 			}
 		}
-		for _, x := range live[i] {
-			for _, y := range self {
+		for _, x := range live[i].accesses {
+			for _, other := range starter.partners(&x) {
+				y := *other
 				if c.storedTimer(g, y) != nil {
 					continue // see useBeforeStore
 				}
 				if x.use == useWaitGroupDone && y.use == useWaitGroup && y.write {
-					if x.loc.Overlaps(y.loc) &&
-						!slices.ContainsFunc(done, func(d access) bool {
-							return d.use == useWaitGroupDone && (d.loc.Overlaps(x.loc) || d.loc.Overlaps(y.loc))
-						}) &&
-						c.wgDoneRacesWithAddAfterGo(s, g, x, y) {
+					if x.loc.Overlaps(y.loc) && !done.has(x, y) && c.wgDoneRacesWithAddAfterGo(s, g, x, y) {
 						evidence := []report.Evidence{{Pos: g.pos, Label: "goroutine starts"}}
 						evidence = addAccess(evidence, x, "in the goroutine")
 						evidence = addAccess(evidence, y, "after the goroutine starts")
@@ -194,7 +185,7 @@ func (c *checker) checkGoroutines(s *summary) {
 				if !ok || strings.Contains(x.loc.Path, "[?]") && engine.SameSweep(y.at, g.at) {
 					continue
 				}
-				if settled(x, y) {
+				if done.has(x, y) {
 					if x.use != useWaitGroup {
 						c.meter.pair(x, y, silentReported)
 					}
@@ -228,6 +219,8 @@ func (c *checker) checkGoroutines(s *summary) {
 	}
 	c.checkTestFatal(s)
 	c.checkTestEnd(s)
+	// The order of g and h matters: racesWithOther asks whether h can start after
+	// g. Thus the loop examines each pair of goroutines in both orders.
 	for i, g := range s.spawns {
 		for j, h := range s.spawns {
 			if g.how != h.how {
@@ -246,16 +239,16 @@ func (c *checker) checkGoroutines(s *summary) {
 				// one ServeMux serves both.
 				continue
 			}
-			for _, x := range live[i] {
+			for _, x := range live[i].accesses {
 				if x.use == useWaitGroup || x.use == useWaitGroupDone {
 					continue
 				}
-				for _, y := range live[j] {
-					x, y, ok := conflict(x, y)
+				for _, other := range live[j].partners(&x) {
+					x, y, ok := conflict(x, *other)
 					if !ok {
 						continue
 					}
-					if settled(x, y) {
+					if done.has(x, y) {
 						c.meter.pair(x, y, silentReported)
 						continue
 					}

@@ -105,7 +105,7 @@ func (c *checker) checkChannelClose() {
 					continue
 				}
 				for _, instr := range b.Instrs {
-					if rd, ok := instr.(*ssa.RunDefers); ok && !c.precededByNoReturn(rd) {
+					if rd, ok := instr.(*ssa.RunDefers); ok && !c.prog.AfterNoReturn(rd) {
 						runDefers = append(runDefers, rd)
 					}
 				}
@@ -123,7 +123,7 @@ func (c *checker) checkChannelClose() {
 						continue
 					}
 					loc, ok := c.sameCloseChannel(c1.ch, s.ch)
-					if !ok || c.precededByNoReturn(s.instr) {
+					if !ok || c.prog.AfterNoReturn(s.instr) {
 						continue
 					}
 					evidence := []report.Evidence{
@@ -166,10 +166,10 @@ func (c *checker) checkChannelClose() {
 							break
 						}
 					}
-					if !hit && (engine.Dominates(ds.instr, c1.instr) || (engine.Reaches(ds.instr, c1.instr, noStop, nil) && !exclude(ds.instr, c1.instr))) && !c.precededByNoReturn(c1.instr) {
+					if !hit && (engine.Dominates(ds.instr, c1.instr) || (engine.Reaches(ds.instr, c1.instr, noStop, nil) && !exclude(ds.instr, c1.instr))) && !c.prog.AfterNoReturn(c1.instr) {
 						exitPos, hit = canReachDeferRun(c1.instr)
 					}
-					if !hit && engine.Dominates(c1.instr, ds.instr) && !c.precededByNoReturn(ds.instr) {
+					if !hit && engine.Dominates(c1.instr, ds.instr) && !c.prog.AfterNoReturn(ds.instr) {
 						exitPos, hit = canReachDeferRun(ds.instr)
 					}
 					if !hit {
@@ -204,7 +204,7 @@ func (c *checker) checkChannelClose() {
 						continue
 					}
 					loc, ok := c.sameCloseChannel(dc.ch, ds.ch)
-					if !ok || c.precededByNoReturn(dc.instr) {
+					if !ok || c.prog.AfterNoReturn(dc.instr) {
 						continue
 					}
 					exitPos, hit := canReachDeferRun(dc.instr)
@@ -249,7 +249,7 @@ func (c *checker) checkChannelClose() {
 					continue
 				}
 				loc, ok := c.sameCloseChannel(c1.ch, c2.ch)
-				if !ok || c.precededByNoReturn(c2.instr) {
+				if !ok || c.prog.AfterNoReturn(c2.instr) {
 					continue
 				}
 				evidence := []report.Evidence{
@@ -280,7 +280,7 @@ func (c *checker) checkChannelClose() {
 					continue
 				}
 				loc, ok := c.sameCloseChannel(d1.ch, d2.ch)
-				if !ok || c.precededByNoReturn(d2.instr) {
+				if !ok || c.prog.AfterNoReturn(d2.instr) {
 					continue
 				}
 				if _, ok := canReachDeferRun(d2.instr); !ok {
@@ -324,10 +324,10 @@ func (c *checker) checkChannelClose() {
 						break
 					}
 				}
-				if !hit && engine.Dominates(d.instr, c1.instr) && !c.precededByNoReturn(c1.instr) {
+				if !hit && engine.Dominates(d.instr, c1.instr) && !c.prog.AfterNoReturn(c1.instr) {
 					exitPos, hit = canReachDeferRun(c1.instr)
 				}
-				if !hit && engine.Dominates(c1.instr, d.instr) && !c.precededByNoReturn(d.instr) {
+				if !hit && engine.Dominates(c1.instr, d.instr) && !c.prog.AfterNoReturn(d.instr) {
 					exitPos, hit = canReachDeferRun(d.instr)
 				}
 				if !hit {
@@ -454,7 +454,7 @@ func (c *checker) unconditionalChansInCallee(callee *ssa.Function, bindings, arg
 						}
 					}
 				}
-				if neverReturns(x) || skipsDefers(x) {
+				if endsGoroutine(x) {
 					panicExits = append(panicExits, x)
 					allExits = append(allExits, x)
 				}
@@ -634,30 +634,10 @@ func (c *checker) deferCallsRecover(d *ssa.Defer) bool {
 	return false
 }
 
-func (c *checker) precededByNoReturn(target ssa.Instruction) bool {
-	fn := target.Parent()
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			call, ok := instr.(*ssa.Call)
-			if !ok || call == target || !neverReturns(call) {
-				continue
-			}
-			if engine.Dominates(call, target) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // skipsDefers reports whether call terminates the process without running
 // deferred functions (os.Exit, syscall.Exit, log.Fatal*).
 func skipsDefers(call ssa.CallInstruction) bool {
-	common := call.Common()
-	obj := common.Method
-	if callee := common.StaticCallee(); callee != nil {
-		obj, _ = callee.Object().(*types.Func)
-	}
+	obj := calleeObject(call.Common())
 	if obj == nil || obj.Pkg() == nil {
 		return false
 	}
@@ -672,10 +652,7 @@ func skipsDefers(call ssa.CallInstruction) bool {
 }
 
 func isLogPanic(call *ssa.Call) bool {
-	obj := call.Call.Method
-	if callee := call.Call.StaticCallee(); callee != nil {
-		obj, _ = callee.Object().(*types.Func)
-	}
+	obj := calleeObject(&call.Call)
 	return obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == "log" && strings.HasPrefix(obj.Name(), "Panic")
 }
 
@@ -716,7 +693,7 @@ func canReachDeferRun(src ssa.Instruction) (token.Pos, bool) {
 				if skipsDefers(x) {
 					return token.NoPos, false, true
 				}
-				if neverReturns(x) {
+				if endsGoroutine(x) {
 					// runtime.Goexit or testing.Fatal/FailNow/Skip*: runs defers.
 					return x.Pos(), true, false
 				}
