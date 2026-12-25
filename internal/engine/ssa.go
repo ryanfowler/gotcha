@@ -17,7 +17,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// maxDynamicTargets is the largest number of callees that ResolveCallee
+// maxDynamicTargets is the largest number of callees that targetsOf
 // returns for a dynamic call. A call with more targets is too imprecise
 // to follow.
 const maxDynamicTargets = 3
@@ -158,11 +158,6 @@ func (p *Program) SingleUse(fn *ssa.Function) bool {
 	return ok && p.singleUse[obj.Origin()]
 }
 
-// NewProgram wraps a buildssa.SSA value into a Program (used by tests).
-func NewProgram(ssaRes *buildssa.SSA) *Program {
-	return &Program{SSA: ssaRes, Funcs: AllFunctions(ssaRes)}
-}
-
 // scanDynamicTargets inspects the package's SSA once to collect the method
 // names of all concrete types boxed into interfaces via MakeInterface and
 // the signature shapes of all functions/closures used as first-class values.
@@ -270,7 +265,7 @@ func (p *Program) CallGraph() *callgraph.Graph {
 	return p.cg
 }
 
-// dynamicCallees returns the result of ResolveCallee for a dynamic call. The
+// dynamicCallees returns the result of targetsOf for a dynamic call. The
 // first call resolves all dynamic calls of the package: a search of the edges of
 // the caller for each call is slow if the caller has many calls.
 func (p *Program) dynamicCallees(call ssa.CallInstruction) []*ssa.Function {
@@ -319,7 +314,7 @@ func (p *Program) SoleCallee(call ssa.CallInstruction) *ssa.Function {
 }
 
 // Callees returns the functions that call may invoke. See
-// ResolveCallee. The package-local call graph is built on the first
+// targetsOf. The package-local call graph is built on the first
 // dynamic call that could have a local target. Several analyzers can call
 // Callees at the same time. The caller must not change the result.
 func (p *Program) Callees(call ssa.CallInstruction) []*ssa.Function {
@@ -359,44 +354,14 @@ func Frame(fn *ssa.Function) *ssa.Function {
 	return fn
 }
 
-// AllFunctions returns every source function of the package once: each
-// declared function followed by its nested anonymous functions.
-func AllFunctions(ssaRes *buildssa.SSA) []*ssa.Function {
-	var all []*ssa.Function
-	seen := make(map[*ssa.Function]bool)
-	var add func(fn *ssa.Function)
-	add = func(fn *ssa.Function) {
-		if seen[fn] {
-			return
-		}
-		seen[fn] = true
-		all = append(all, fn)
-		for _, anon := range fn.AnonFuncs {
-			add(anon)
-		}
-	}
-	// SrcFuncs may or may not list anonymous functions, depending on the
-	// version of buildssa. The seen set makes both forms give one result.
-	for _, fn := range ssaRes.SrcFuncs {
-		add(fn)
-	}
-	return all
-}
-
-// BuildLocalCallGraph runs VTA over the functions of one package. The
-// graph resolves interface and closure calls whose targets are in the
+// buildLocalCallGraph runs VTA over the source functions srcFuncs of pkg.
+// The graph resolves interface and closure calls whose targets are in the
 // package. It has no knowledge of other packages.
 //
-// The result is nil if VTA fails. VTA documents that it needs SSA built
-// with ssa.InstantiateGenerics, and buildssa does not set that mode, so a
-// failure on unusual generic code is treated as "no call graph": every
-// dynamic call is then unknown.
-func BuildLocalCallGraph(ssaRes *buildssa.SSA) (cg *callgraph.Graph) {
-	return buildLocalCallGraph(ssaRes.Pkg, AllFunctions(ssaRes), maxVTAFuncs)
-}
-
-// buildLocalCallGraph is BuildLocalCallGraph for the source functions srcFuncs
-// of pkg. The result is nil if there are more than maxFuncs functions.
+// The result is nil if there are more than maxFuncs functions or if VTA
+// fails. VTA documents that it needs SSA built with ssa.InstantiateGenerics,
+// and buildssa does not set that mode, so a failure on unusual generic code
+// is treated as "no call graph": every dynamic call is then unknown.
 func buildLocalCallGraph(pkg *ssa.Package, srcFuncs []*ssa.Function, maxFuncs int) (cg *callgraph.Graph) {
 	if len(srcFuncs) > maxFuncs {
 		return nil
@@ -501,13 +466,10 @@ func UnwrapMethodWrapper(fn *ssa.Function) *ssa.Function {
 	return nil
 }
 
-// ResolveCallee returns the functions that call may invoke, in a
-// deterministic order.
-//
-// A static call gives its one callee. A dynamic call gives the targets
-// that cg records for the call site, but only if there are between one and
-// three. In every other case the result is nil and the caller must treat
-// the call as unknown.
+// targetsOf returns the targets of the edges of one dynamic call, in a
+// deterministic order, if there are between one and maxDynamicTargets.
+// In every other case the result is nil and the caller must treat the call
+// as unknown.
 //
 // Each returned function is a declared or anonymous function, of this
 // package or another one, whose parameters line up with the call: the
@@ -516,30 +478,6 @@ func UnwrapMethodWrapper(fn *ssa.Function) *ssa.Function {
 // A call that may reach a compiler-made wrapper (a bound method value, a
 // method expression thunk, an interface method wrapper) is unknown,
 // because the parameters of a wrapper do not line up with its method.
-func ResolveCallee(cg *callgraph.Graph, call ssa.CallInstruction) []*ssa.Function {
-	if callee := call.Common().StaticCallee(); callee != nil {
-		if src, ok := sourceFunc(callee); ok {
-			return []*ssa.Function{src}
-		}
-		return nil
-	}
-	if cg == nil {
-		return nil
-	}
-	node := cg.Nodes[call.Parent()]
-	if node == nil {
-		return nil
-	}
-	var edges []*callgraph.Edge
-	for _, edge := range node.Out {
-		if edge.Site == call {
-			edges = append(edges, edge)
-		}
-	}
-	return targetsOf(edges)
-}
-
-// targetsOf returns the targets of the edges of one dynamic call; see ResolveCallee.
 func targetsOf(edges []*callgraph.Edge) []*ssa.Function {
 	var targets []*ssa.Function
 	for _, edge := range edges {
