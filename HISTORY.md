@@ -680,8 +680,12 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Ninety-five more rules now also run by default:
+Ninety-six more rules now also run by default:
 
+- `request-token-in-log`: a server writes the header `Authorization` of a request to its log. A scan of 36 projects of a
+  code search gave 21 findings in 16 projects, all correct. Most of them are a `fmt.Println(tokenString)` in the function
+  that checks the token. The rule is silent after an error or a check that failed, because the token is then possibly not
+  valid.
 - `constant-login-password`: a login compares the user name and the password with constants in the source code. Scans of
   280 projects of code searches for this rule and for `readable-login-cookie` gave 67 findings in 59 projects. We found
   no correct code, but approximately half of the projects in the first scan are lessons or demos. The rule needs the two
@@ -692,6 +696,8 @@ Ninety-five more rules now also run by default:
   constant, also not in a different package. go-mall wants to refuse it in production, but compares the key with a
   different constant. The rule is silent if the package compares the key or its length, if it reads the setting a second
   time, or if the function examines whether the program is in production.
+  The rule also reads struct tags such as `envDefault:"my-secret"`. A scan of 18 projects gave 10 such findings
+  in 10 projects, and no code refuses the constant.
 - `one-time-code-in-reply`: a handler makes a one-time code or a token for a new password, and also sends it in its
   reply. Scans of 188 projects of code searches gave 37 findings in 35 projects. 3 of them were wrong: the
   code of an error, a reply for an administrator, and a field that the code clears before the reply. These patterns got

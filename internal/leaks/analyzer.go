@@ -239,6 +239,7 @@ var checks = []struct {
 	{report.RuleDefaultTokenKey, security.CheckDefaultKeys},
 	{report.RuleConstantPassword, security.CheckConstantPasswords},
 	{report.RuleReadableCookie, security.CheckReadableCookies},
+	{report.RuleRequestTokenInLog, security.CheckRequestTokenLogs},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }

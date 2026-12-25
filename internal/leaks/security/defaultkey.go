@@ -41,6 +41,8 @@ var (
 //
 //	config.Secret = getEnv("JWT_SECRET", "my-secret")
 //
+//	Secret string `env:"JWT_SECRET" envDefault:"my-secret"`
+//
 // The rule is silent if the package possibly refuses the constant, for example in production.
 func CheckDefaultKeys(c *inspect.Checker) {
 	funcs := c.Prog.Funcs
@@ -49,6 +51,7 @@ func CheckDefaultKeys(c *inspect.Checker) {
 			funcs = append(slices.Clone(funcs), init)
 		}
 	}
+	checkDefaultTags(c, funcs)
 	for _, fn := range funcs {
 		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			call, ok := instr.(*ssa.Call)
@@ -60,8 +63,7 @@ func CheckDefaultKeys(c *inspect.Checker) {
 				return false
 			}
 			c.Emit(fn, report.RuleDefaultTokenKey, pos, engine.Frame(fn).RelString(c.Pass.Pkg),
-				"each person who can read the source code possibly knows the key",
-				"if the setting "+name+" is missing, the key is a constant in the source code, so each person who sees the code can make a valid token; stop the program if the setting is missing",
+				defaultKeyTitle, defaultKeyMessage(name),
 				[]report.Evidence{
 					{Pos: call.Pos(), Label: "the code reads the setting here"},
 					{Pos: pos, Label: "the constant becomes the key here", Kind: report.StepConflict},
@@ -69,6 +71,18 @@ func CheckDefaultKeys(c *inspect.Checker) {
 			return false
 		})
 	}
+}
+
+const defaultKeyTitle = "each person who can read the source code possibly knows the key"
+
+func defaultKeyMessage(setting string) string {
+	return "if the setting " + setting + " is missing, the key is a constant in the source code, so each person who sees the code can make a valid token; stop the program if the setting is missing"
+}
+
+// isTokenKey reports whether name is that of a setting for the key of tokens or of session cookies.
+func isTokenKey(name string) bool {
+	name = strings.NewReplacer("_", "", ".", "", "-", "").Replace(name)
+	return namesTokenKey.Matches(name) && !otherSecret.Matches(name)
 }
 
 // defaultKey returns the name of the setting for a key that call reads, and the constant that replaces a missing value,
@@ -95,8 +109,7 @@ func defaultKey(call *ssa.Call) (name, key string, pos token.Pos) {
 		return "", "", token.NoPos
 	}
 	name, _ = inspect.StringConst(args[0])
-	plain := strings.NewReplacer("_", "", ".", "", "-", "").Replace(name)
-	if !namesTokenKey.Matches(plain) || otherSecret.Matches(plain) {
+	if !isTokenKey(name) {
 		return "", "", token.NoPos
 	}
 	if readsEnv.HasFunc(callee) {
