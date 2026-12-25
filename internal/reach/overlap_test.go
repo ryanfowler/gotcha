@@ -30,6 +30,10 @@ func TestSettle(t *testing.T) {
 	}
 	repeats := finding("a", 1, nil)
 	repeats.Repeats = "p.other"
+	again := finding("b", 1, nil)
+	again.Repeats = "p.read"
+	fixable := finding("a", 1, open(claim.Support))
+	fixable.Fixes = []report.SuggestedFix{{Message: "use the lock"}}
 	for _, tc := range []struct {
 		name     string
 		findings []claim.Finding
@@ -41,6 +45,9 @@ func TestSettle(t *testing.T) {
 		{"no proof", []claim.Finding{finding("a", 1, open(claim.Proof))}, []string{report.ConfidenceUnsupported}},
 		{"nothing to support", []claim.Finding{finding("a", 1, claim.NeedSupport(nil))}, []string{report.ConfidenceUnsupported}},
 		{"no repeated runs", []claim.Finding{repeats}, []string{report.ConfidenceUnsupported}},
+		{"two places in one function", []claim.Finding{finding("a", 1, open(claim.Support)), finding("a", 2, open(claim.Support))}, []string{report.ConfidenceUnsupported}},
+		{"a fix", []claim.Finding{fixable}, []string{report.ConfidenceUnsupported}},
+		{"repeated runs at the place", []claim.Finding{finding("a", 1, open(claim.Support)), again}, []string{report.ConfidenceLikely}},
 		{"a better finding at the place", []claim.Finding{finding("a", 1, open(claim.Support)), finding("b", 1, nil)}, []string{report.ConfidenceLikely}},
 		{"a better finding in the function", []claim.Finding{finding("a", 1, open(claim.Support)), finding("a", 2, proven(claim.Support))}, []string{report.ConfidenceProven}},
 	} {
@@ -50,6 +57,9 @@ func TestSettle(t *testing.T) {
 				t.Fatalf("%d findings, want %d", len(got), len(tc.want))
 			}
 			for i, f := range got {
+				if f.Confidence == report.ConfidenceUnsupported && len(f.Fixes) > 0 {
+					t.Error("an unsupported finding has an automatic fix")
+				}
 				if f.Confidence != tc.want[i] {
 					t.Errorf("confidence %q, want %q", f.Confidence, tc.want[i])
 				}

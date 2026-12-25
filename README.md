@@ -294,7 +294,8 @@ not change a baseline that you write with `-write-baseline`.
 Some findings need evidence from the whole program. If the program does not give this
 evidence, the finding is `unsupported`, and gotcha does not report it. The `pretty` format shows
 the number of these findings. To report them also, use `-confidence=unsupported`. They are
-often in correct code.
+often in correct code, so `-fix` does not change them. A baseline that you write with this
+value also accepts them.
 
 **Consequence.** These are the values, the most severe first:
 

@@ -502,8 +502,9 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 	findings = slices.DeleteFunc(slices.Clone(findings), func(f claim.Finding) bool {
 		return f.Claim != nil && f.Claim.Private != nil && p.private(f.Claim.Private.Func, f.Claim.Private.Object.Param)
 	})
+	repeats := func(f claim.Finding) bool { return f.Repeats == "" || p.runsAgain(f.Repeats) }
 	for _, f := range findings {
-		if f.Final() {
+		if (f.Claim == nil || f.Claim.Needs == claim.None) && repeats(f) {
 			places[placeOf(f)] = true
 		}
 	}
@@ -512,7 +513,7 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 		if _, ok := p.requests[f.Func]; ok && f.Exposure == report.ExposureLibrary {
 			f.Exposure = report.ExposureRequest
 		}
-		if f.Repeats != "" && !p.runsAgain(f.Repeats) {
+		if !repeats(f) {
 			open = append(open, f)
 			continue
 		}
@@ -543,11 +544,12 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 	}
 	for _, f := range open {
 		if !places[placeOf(f)] && !symbols[symbolOf(f)] {
-			places[placeOf(f)] = true
+			places[placeOf(f)], symbols[symbolOf(f)] = true, true
 			if f.Repeats != "" {
 				f.Assume("The program runs the function many times.")
 			}
-			f.Confidence = report.ConfidenceUnsupported
+			// The code is often correct, so nothing must change it automatically.
+			f.Confidence, f.Fixes = report.ConfidenceUnsupported, nil
 			out = append(out, f.Finding)
 		}
 	}
