@@ -42,7 +42,7 @@ func CheckLostResults(c *inspect.Checker) {
 					continue
 				}
 				if callee := inspect.CalleeOf(&call.Call); callee != nil && !isObserved(call) {
-					if effect := effectOfResult(callee); effect != "" && isStatement(call) && !changesEvent(call) {
+					if effect := effectOfResult(callee); effect != "" && isStatement(c, call) && !changesEvent(call) {
 						reportLostResult(c, fn, call, callee.Name(), effect)
 					}
 				}
@@ -87,20 +87,15 @@ var changesQuery = engine.NewFuncSet(map[string]string{"(net/url.Values)": "Set 
 
 // isStatement reports whether the source has call as a statement. If not, the code assigns the result to a
 // variable that no code reads, and this is seldom a defect.
-func isStatement(call *ssa.Call) (found bool) {
-	syntax := call.Parent().Syntax()
-	if syntax == nil {
-		return false
-	}
-	ast.Inspect(syntax, func(n ast.Node) bool {
-		if statement, ok := n.(*ast.ExprStmt); ok {
-			if x, ok := ast.Unparen(statement.X).(*ast.CallExpr); ok && x.Lparen == call.Pos() {
-				found = true
-			}
+func isStatement(c *inspect.Checker, call *ssa.Call) bool {
+	for i, node := range c.SyntaxAt(call.Pos()) {
+		if _, paren := node.(*ast.ParenExpr); paren || i == 0 {
+			continue
 		}
-		return !found
-	})
-	return found
+		_, ok := node.(*ast.ExprStmt)
+		return ok
+	}
+	return false
 }
 
 // losesAppend reports whether call appends to a list of other code, or adds an error to a list, and no code

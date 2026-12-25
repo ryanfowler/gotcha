@@ -373,7 +373,7 @@ func boundCall(c *inspect.Checker, flow *boundFlow, call ssa.CallInstruction, v 
 		return
 	}
 	switch {
-	case inspect.IsSafeNonClosingBodyReader(common, v):
+	case inspect.IsSafeNonClosingBodyReader(common):
 		if _, tuple := value.Type().(*types.Tuple); tuple {
 			flow.reads = append(flow.reads, call) // io.ReadAll, io.Copy
 			flow.unknown = true

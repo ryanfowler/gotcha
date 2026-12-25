@@ -69,37 +69,13 @@ func isHTTPResponseCall(common *ssa.CallCommon) bool {
 	if callee == nil {
 		return false
 	}
-	obj, ok := callee.Object().(*types.Func)
-	if !ok || obj.Pkg() == nil || obj.Pkg().Path() != "net/http" {
-		return false
+	obj, _ := callee.Object().(*types.Func)
+	if engine.FuncIs(obj, "net/http.Get", "net/http.Post", "net/http.PostForm",
+		"(*net/http.Client).Get", "(*net/http.Client).Post", "(*net/http.Client).PostForm") {
+		return true
 	}
-	recv := ""
-	if sig := obj.Signature(); sig.Recv() != nil {
-		t := sig.Recv().Type()
-		if ptr, ok := t.(*types.Pointer); ok {
-			t = ptr.Elem()
-		}
-		if named, ok := t.(*types.Named); ok {
-			recv = named.Obj().Name()
-		}
-	}
-	switch recv {
-	case "":
-		switch obj.Name() {
-		case "Get", "Post", "PostForm":
-			return true
-		}
-	case "Client":
-		switch obj.Name() {
-		case "Get", "Post", "PostForm":
-			return true
-		case "Do":
-			return len(common.Args) >= 2 && !IsHeadRequest(common.Args[1])
-		}
-	case "Transport":
-		return obj.Name() == "RoundTrip" && len(common.Args) >= 2 && !IsHeadRequest(common.Args[1])
-	}
-	return false
+	return engine.FuncIs(obj, "(*net/http.Client).Do", "(*net/http.Transport).RoundTrip") &&
+		len(common.Args) >= 2 && !IsHeadRequest(common.Args[1])
 }
 
 // IsHeadRequest reports whether req can be a request with the method "HEAD":
@@ -390,7 +366,7 @@ func InspectHTTPResp(fn *ssa.Function, resp ssa.Value, acq *Acquisition) (bodyVa
 						continue
 					}
 				}
-				if IsSafeNonClosingBodyReader(&x.Call, v) {
+				if IsSafeNonClosingBodyReader(&x.Call) {
 					continue
 				}
 				acq.AddUnknown(x, activePhi)
@@ -591,15 +567,8 @@ func deferClosureCloses(mc *ssa.MakeClosure, alloc *ssa.Alloc) bool {
 }
 
 func isHTTPResponseBodyField(fa *ssa.FieldAddr) bool {
-	ptr, ok := fa.X.Type().Underlying().(*types.Pointer)
-	if !ok {
-		return false
-	}
-	if !isObjectOutput(ptr) && !engine.PointsTo(ptr, "net/http.Response") {
-		return false
-	}
-	st, ok := ptr.Elem().Underlying().(*types.Struct)
-	return ok && fa.Field < st.NumFields() && st.Field(fa.Field).Name() == "Body"
+	field, ok := engine.FieldVar(fa)
+	return ok && field.Name() == "Body" && (isObjectOutput(fa.X.Type()) || engine.PointsTo(fa.X.Type(), "net/http.Response"))
 }
 
 func IsSafeHTTPResponseMethod(common *ssa.CallCommon) bool {
@@ -607,45 +576,21 @@ func IsSafeHTTPResponseMethod(common *ssa.CallCommon) bool {
 	if callee == nil {
 		return false
 	}
-	obj, ok := callee.Object().(*types.Func)
-	if !ok || obj.Pkg() == nil || obj.Pkg().Path() != "net/http" {
-		return false
-	}
-	switch obj.Name() {
-	case "Cookies", "Location", "ProtoAtLeast":
-		return true
-	}
-	return false
+	obj, _ := callee.Object().(*types.Func)
+	return engine.FuncIs(obj, "(*net/http.Response).Cookies", "(*net/http.Response).Location", "(*net/http.Response).ProtoAtLeast")
 }
 
+var safeNonClosingBodyReaders = engine.NewFuncSet(map[string]string{
+	"io":        "ReadAll Copy CopyN CopyBuffer ReadFull ReadAtLeast LimitReader",
+	"io/ioutil": "ReadAll",
+	"encoding/json encoding/xml encoding/csv": "NewDecoder NewReader",
+	"bufio": "NewReader NewReaderSize NewScanner",
+})
+
 // IsSafeNonClosingBodyReader reports whether common is a known stdlib function
-// that reads from body (arg) without closing it.
-func IsSafeNonClosingBodyReader(common *ssa.CallCommon, body ssa.Value) bool {
-	if common.IsInvoke() {
-		return false
-	}
-	callee := common.StaticCallee()
-	if callee == nil {
-		return false
-	}
-	obj, ok := callee.Object().(*types.Func)
-	if !ok || obj.Pkg() == nil {
-		return false
-	}
-	switch obj.Pkg().Path() {
-	case "io":
-		switch obj.Name() {
-		case "ReadAll", "Copy", "CopyN", "CopyBuffer", "ReadFull", "ReadAtLeast", "LimitReader":
-			return true
-		}
-	case "io/ioutil":
-		return obj.Name() == "ReadAll"
-	case "encoding/json", "encoding/xml", "encoding/csv":
-		return obj.Name() == "NewDecoder" || obj.Name() == "NewReader"
-	case "bufio":
-		return obj.Name() == "NewReader" || obj.Name() == "NewReaderSize" || obj.Name() == "NewScanner"
-	}
-	return false
+// that reads from body without closing it.
+func IsSafeNonClosingBodyReader(common *ssa.CallCommon) bool {
+	return !common.IsInvoke() && safeNonClosingBodyReaders.HasSSAFunc(common.StaticCallee())
 }
 
 // EqualEdges returns the CFG edges where v is compared equal (equal=true) or
