@@ -680,8 +680,15 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Eighty-seven more rules now also run by default:
+Eighty-eight more rules now also run by default:
 
+- `timing-mac-compare`: the code compares a message authentication code with `==` or `bytes.Equal`, and not with
+  `hmac.Equal`. The first scan gave 37 findings in 23 projects, but about 5 of 33 reviewed statements were in code whose
+  time an attacker cannot measure, for example in a tool that searches a key offline. The rule now needs a function
+  whose name shows the check of a client, such as `VerifySignature`, or a header of a request. A scan of 130 unseen
+  projects then gave 74 findings in 69 projects. 2 of them were in copies of one server for tests, and the rule is now
+  silent there. In 2 others, it is doubtful that an attacker can use the time. The rule is also silent if the code
+  calculated both values, and if the key has the name of a salt.
 - `token-without-end`: the JSON web token for the login of a person has no claim `exp`, so a stolen token is valid until
   the server gets a new key. Two scans of code searches gave 89 findings in 77 projects, for example in Crawlab. In 2 of
   them, the code was correct, and both patterns got a correction: a credential for one request to a different service
@@ -1335,11 +1342,6 @@ These rules of this work are opt-in:
   r.FormValue("next"), 302)`. The rule is silent if the code possibly examines the text. On the candidate projects of
   code searches, it has 15 findings in 14 projects. This is not sufficient for a default rule, and 3 of the projects
   are copies of one program.
-- `timing-mac-compare`: the code compares a message authentication code with `==` or `bytes.Equal`, and not with
-  `hmac.Equal`. The rule is silent if the code calculated both values. It is also silent if the key has the name of a
-  salt. On the candidate projects of a code search, it has 37 findings in 23 projects. The rule stays opt-in, because
-  about 5 of 33 reviewed statements are in code that an attacker cannot time, for example in a tool that searches a
-  key offline.
 - `request-in-html`: a text of a request becomes a part of an HTML page. The rule is silent if the code possibly
   examines the text, and if the response is possibly not an HTML page. It is also silent if the code stores the HTML,
   because the author of a page can write HTML on purpose. On the candidate projects of a code search, it has 20
