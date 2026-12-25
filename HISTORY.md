@@ -680,8 +680,13 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Eighty-two more rules now also run by default:
+Eighty-three more rules now also run by default:
 
+- `password-in-reply`: a handler reads a user from the database, and sends the full struct as JSON with the password
+  or its hash. Scans of 150 projects of code searches gave 76 findings in 33 projects, and all of them send the
+  password. But 3 findings, in 1 project, were in the panel of a proxy server, which must show the password. The rule
+  is now silent for an account that counts its traffic. It is also silent if the code possibly removes the password,
+  or does not read it.
 - `request-sets-role`: a function for new accounts, such as `Register`, saves a record that the request fills, and the
   record has a field such as `Role` or `IsAdmin`. A client can thus make an account with the rights of an
   administrator. Two code searches gave 43 findings in 42 projects. In 1 of them, the program does not use the field.
