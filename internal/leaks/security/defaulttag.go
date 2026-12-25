@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/tools/go/ssa"
+
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -13,29 +15,26 @@ import (
 // checkDefaultTags reports the struct tags that give the key of tokens a constant if the setting is missing:
 //
 //	Secret string `env:"JWT_SECRET" envDefault:"my-secret"`
-func checkDefaultTags(c *inspect.Checker) {
+func checkDefaultTags(c *inspect.Checker, funcs []*ssa.Function) {
 	for _, file := range c.Pass.Files {
 		if c.Skip(file.Pos()) || isForTests(c, nil, file.Pos()) {
 			continue
 		}
-		owner := ""
 		ast.Inspect(file, func(n ast.Node) bool {
-			switch x := n.(type) {
-			case *ast.TypeSpec:
-				owner = x.Name.Name
-			case *ast.FuncDecl:
-				owner = x.Name.Name
-			case *ast.Field:
-				if x.Tag == nil {
-					return true
-				}
-				name, key := defaultInTag(x.Tag.Value)
-				if !isTokenKey(name) || key == "" || refusesKey(c.Prog.Funcs, nil, name, key) {
-					return true
-				}
-				c.EmitIn(owner, report.RuleDefaultTokenKey, x.Tag.Pos(), owner, defaultKeyTitle, defaultKeyMessage(name),
-					[]report.Evidence{{Pos: x.Tag.Pos(), Label: "the tag gives the key a constant here", Kind: report.StepConflict}}, nil)
+			field, ok := n.(*ast.Field)
+			if !ok || field.Tag == nil {
+				return true
 			}
+			name, key := defaultInTag(field.Tag.Value)
+			if !isTokenKey(name) || key == "" || refusesKey(funcs, nil, name, key) {
+				return true
+			}
+			owner := name
+			if len(field.Names) > 0 {
+				owner = field.Names[0].Name
+			}
+			c.EmitIn(owner, report.RuleDefaultTokenKey, field.Tag.Pos(), owner, defaultKeyTitle, defaultKeyMessage(name),
+				[]report.Evidence{{Pos: field.Tag.Pos(), Label: "the tag gives the key a constant here", Kind: report.StepConflict}}, nil)
 			return true
 		})
 	}
@@ -65,9 +64,9 @@ func defaultInTag(literal string) (name, key string) {
 			key = value
 		}
 	}
-	for option := range strings.SplitSeq(tag.Get("validate"), ",") {
+	for option := range strings.SplitSeq(tag.Get("validate")+","+tag.Get("binding"), ",") {
 		rule, value, _ := strings.Cut(option, "=")
-		if limit, err := strconv.Atoi(value); rule == "min" && err == nil && len(key) < limit || strings.HasPrefix(rule, "ne") {
+		if limit, err := strconv.Atoi(value); rule == "min" && err == nil && len(key) < limit || rule == "ne" && value == key {
 			return name, ""
 		}
 	}

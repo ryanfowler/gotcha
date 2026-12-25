@@ -171,6 +171,9 @@ type Config struct {
 	E string "env:\"JWT_SECRET,required\""
 	F string "env:\"JWT_SECRET\" envDefault:\"\""
 	G string "env:\"JWT_SECRET\" envDefault:\"short\" validate:\"required,min=32\""
+	J string "env:\"JWT_SECRET\" envDefault:\"short\" binding:\"min=32\""
+	K string "env:\"JWT_SECRET\" envDefault:\"changeme\" validate:\"ne=changeme\""
+	L string "env:\"JWT_SECRET\" envDefault:\"my-secret\" validate:\"nefield=A\"" // want "if the setting JWT_SECRET is missing"
 	H string "env:\"GITHUB_CLIENT_SECRET\" envDefault:\"none\""
 	I string "env:\"JWT_TTL\" envDefault:\"24h\""
 }

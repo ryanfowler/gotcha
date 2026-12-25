@@ -63,6 +63,36 @@ func Handle(w http.ResponseWriter, r *http.Request) {
 	log.Println(r.Header.Get("User-Agent"))
 }
 
+func Lengths(r *http.Request) {
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if ok {
+		log.Println(token) // want "the message contains the header Authorization"
+	}
+	if len(token) == 0 {
+		log.Println("no token", token)
+		return
+	}
+	if len(token) > 0 {
+		log.Println(token) // want "the message contains the header Authorization"
+	}
+	if len(token) < 20 {
+		log.Println("short token", token)
+	}
+	if !isProduction() {
+		log.Println(token) // want "the message contains the header Authorization"
+	}
+	log.Println(strings.Replace(token, "Bearer ", "", 1)) // want "the message contains the header Authorization"
+	log.Println(strings.ReplaceAll(token, token, "***"))
+	log.Println(token[:4])
+}
+
+func isProduction() bool { return false }
+
+func GoodClient(response *http.Response) {
+	request, _ := http.NewRequest("GET", "https://example.com", nil)
+	log.Println(request.Header.Get("Authorization"), response.Header.Get("Authorization"))
+}
+
 func Gin(c *gin.Context) {
 	token := c.GetHeader("authorization")
 	if token != "" {

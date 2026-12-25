@@ -15,7 +15,7 @@ var (
 	// keepsToken matches the functions that remove only a part such as "Bearer " from a text, or put the text in a message.
 	keepsToken = engine.NewFuncSet(map[string]string{
 		"fmt":     "Sprint Sprintf Sprintln",
-		"strings": "TrimPrefix TrimSpace Trim TrimLeft Replace ReplaceAll",
+		"strings": "TrimPrefix CutPrefix TrimSpace Trim TrimLeft Replace ReplaceAll",
 	})
 	// splitsText matches the functions that give the parts of a text.
 	splitsText = engine.NewFuncSet(map[string]string{"strings": "Split SplitN Fields"})
@@ -55,6 +55,11 @@ func authorizationIn(v ssa.Value, depth int) *ssa.Call {
 		return nil
 	}
 	switch x := engine.Origin(v).(type) {
+	case *ssa.Extract: // token, ok := strings.CutPrefix(header, "Bearer ")
+		if x.Index != 0 {
+			return nil
+		}
+		return authorizationIn(x.Tuple, depth+1)
 	case *ssa.BinOp:
 		if x.Op != token.ADD {
 			return nil
@@ -76,7 +81,7 @@ func authorizationIn(v ssa.Value, depth int) *ssa.Call {
 	case *ssa.Call:
 		callee := inspect.CalleeOf(&x.Call)
 		if readsHeader.HasFunc(callee) {
-			if strings.EqualFold(constantKey(x), "Authorization") {
+			if strings.EqualFold(constantKey(x), "Authorization") && !isOfResponse(x) && !isOfNewRequest(x) {
 				return x
 			}
 			return nil
@@ -85,6 +90,11 @@ func authorizationIn(v ssa.Value, depth int) *ssa.Call {
 			return nil
 		}
 		args := inspect.ArgsOf(&x.Call)
+		if strings.HasPrefix(callee.Name(), "Replace") {
+			if text, known := inspect.StringConst(args[2]); !known || text != "" {
+				return nil // the new text possibly hides the token
+			}
+		}
 		if callee.Pkg().Path() == "strings" {
 			args = args[:1] // the other arguments are not a part of the result
 		}
@@ -95,6 +105,24 @@ func authorizationIn(v ssa.Value, depth int) *ssa.Call {
 		}
 	}
 	return nil
+}
+
+// isOfNewRequest reports whether read gives a header of a request that the program itself sends.
+func isOfNewRequest(read *ssa.Call) bool {
+	header, ok := engine.Origin(inspect.ArgsOf(&read.Call)[0]).(*ssa.UnOp)
+	if !ok {
+		return false
+	}
+	field, ok := header.X.(*ssa.FieldAddr)
+	if !ok {
+		return false
+	}
+	result, ok := engine.Origin(field.X).(*ssa.Extract)
+	if !ok {
+		return false
+	}
+	made, ok := result.Tuple.(*ssa.Call)
+	return ok && strings.HasPrefix(inspect.CalleeName(made), "net/http.NewRequest")
 }
 
 // isRefused reports whether instr runs only after a check that failed: there is an error, a function gave false, or the
@@ -108,16 +136,15 @@ func isRefused(instr ssa.Instruction) bool {
 		}
 		compare, ok := cond.(*ssa.BinOp)
 		if !ok {
-			refused = refused || !holds
+			refused = refused || !holds && !usesName(cond, &namesProduction, 0)
 			return
 		}
 		equal := holds == (compare.Op == token.EQL)
 		switch {
-		case compare.Op != token.EQL && compare.Op != token.NEQ:
-			refused = refused || isLength(compare.X)
-		case inspect.IsError(compare.X.Type()) || inspect.IsError(compare.Y.Type()):
-			refused = refused || !equal
 		case isLength(compare.X):
+			refused = refused || isShort(compare, holds)
+		case compare.Op != token.EQL && compare.Op != token.NEQ:
+		case inspect.IsError(compare.X.Type()) || inspect.IsError(compare.Y.Type()):
 			refused = refused || !equal
 		default:
 			text, known := inspect.StringConst(compare.Y)
@@ -125,6 +152,21 @@ func isRefused(instr ssa.Instruction) bool {
 		}
 	})
 	return refused
+}
+
+// isShort reports whether a text is empty, or a list does not have the correct number of parts, if compare, which
+// compares its length, has the result holds.
+func isShort(compare *ssa.BinOp, holds bool) bool {
+	limit, _ := inspect.IntConst(compare.Y)
+	switch compare.Op {
+	case token.EQL:
+		return holds == (limit == 0)
+	case token.NEQ:
+		return holds == (limit != 0)
+	case token.LSS, token.LEQ:
+		return holds
+	}
+	return !holds
 }
 
 // isLength reports whether v is the result of len.

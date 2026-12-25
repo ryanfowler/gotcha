@@ -45,13 +45,13 @@ var (
 //
 // The rule is silent if the package possibly refuses the constant, for example in production.
 func CheckDefaultKeys(c *inspect.Checker) {
-	checkDefaultTags(c)
 	funcs := c.Prog.Funcs
 	if c.Prog.SSA != nil && c.Prog.SSA.Pkg != nil {
 		if init := c.Prog.SSA.Pkg.Func("init"); init != nil {
 			funcs = append(slices.Clone(funcs), init)
 		}
 	}
+	checkDefaultTags(c, funcs)
 	for _, fn := range funcs {
 		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			call, ok := instr.(*ssa.Call)
