@@ -20,6 +20,7 @@ var (
 			"ShouldBindWith ShouldBindBodyWith ShouldBindBodyWithJSON",
 		"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)": "Bind",
 		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx)":           "BodyParser QueryParser",
+		"(*github.com/gofiber/fiber/v3.Bind)":                                          "Body JSON Form Query All",
 	})
 	readsAll = engine.NewFuncSet(map[string]string{"io io/ioutil": "ReadAll"})
 	// limitsText has the options of a validator that examine only the size of a text.

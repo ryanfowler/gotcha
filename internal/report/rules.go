@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleEmptyCode              = "empty-login-code"
 	RulePlainCookie            = "unsigned-login-cookie"
 	RuleHostInLink             = "host-in-secret-link"
 	RuleNegativeAmount         = "negative-amount"
@@ -2336,6 +2337,19 @@ var Rules = []RuleInfo{
 		Consequence: ConsequenceVulnerability,
 		Trigger:     "A client changes the value of the cookie.",
 		Assumes:     "No other code examines a signature or a session before.",
+	},
+	{
+		ID:          RuleEmptyCode,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Selection:   OnRequest,
+		Summary:     "An empty code or reset token gives access to an account",
+		Finds:       "A login or a new password with a code that can be empty, as in `if user.OTP != req.OTP { return }` or `db.Where(\"reset_token = ?\", req.Token).First(&user)`. The rule reports the code if the same package sets the stored code to an empty text, as in `user.OTP = \"\"`. It is silent if the function compares the code with a constant, examines its length or the time at which it ends, or gives the request to a function that can refuse it, and if a tag such as `binding:\"required\"` refuses an empty text",
+		Cause:       "The program sets the code to an empty text after its use. An account without a code then has the code `\"\"`. A client can also send an empty code, and the two texts are equal. A client can then log in, or set a new password, without a code.",
+		Fix:         "Refuse an empty code first: `if req.OTP == \"\" { return }`. Also store the time at which the code ends, and refuse the code after this time.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A client sends an empty code for an account that has no code.",
+		Assumes:     "No other code refuses an empty text before.",
 	},
 	{
 		ID:          RuleOutsideTransaction,
