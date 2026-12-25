@@ -39,7 +39,7 @@ func (c *checker) checkReflectedOrigins() {
 			}
 			origin = s.at
 		}
-		if origin == nil {
+		if origin == nil || anyInstr(fn, checksOrigin) {
 			return
 		}
 		c.emit(fn, report.RuleReflectedOrigin, credentials.at.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
@@ -51,6 +51,18 @@ func (c *checker) checkReflectedOrigins() {
 			})
 	})
 }
+
+// checksOrigin reports whether instr calls a function that possibly examines the origin of a full request, as in
+// s.checkOrigin(r).
+func checksOrigin(instr ssa.Instruction) bool {
+	call, ok := instr.(*ssa.Call)
+	if !ok || !canRefuse(call) {
+		return false
+	}
+	return originWords.matches(call.Call.Value.Name()) || calleeOf(&call.Call) != nil && originWords.matches(calleeOf(&call.Call).Name())
+}
+
+var originWords = nameWords{contains: words("origin cors")}
 
 // allowsEachOrigin reports whether setting gives the origin of the request back, or has a function that accepts each origin.
 func allowsEachOrigin(setting ssa.Instruction) bool {

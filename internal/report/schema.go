@@ -775,7 +775,7 @@ var Rules = []RuleInfo{
 	{RuleWeakPasswordHash, ModuleSecurity, SeverityError,
 		"a fast hash does not protect the passwords in the database",
 		"The code stores a password with a hash such as MD5 or SHA-256, or compares it with such a hash. These functions are fast on purpose. If an attacker gets a copy of the database, a normal computer can try billions of passwords in a second, and finds most of them.",
-		"Use `bcrypt.GenerateFromPassword` and `bcrypt.CompareHashAndPassword`, or argon2. Change the hash of each user at the next login.", OnRequest},
+		"Use `bcrypt.GenerateFromPassword` and `bcrypt.CompareHashAndPassword`, or argon2. Change the hash of each user at the next login.", ByDefault},
 	{RulePredictableSecret, ModuleSecurity, SeverityError,
 		"an attacker can guess this secret",
 		"The function makes a secret from the numbers of math/rand, and the program selects the seed, normally from the time. Each number follows from the seed. An attacker who knows approximately when the server started, or who sees some results, can calculate the other results.",

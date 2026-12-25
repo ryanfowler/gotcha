@@ -78,6 +78,15 @@ func Good(w http.ResponseWriter, r *http.Request, allowed map[string]bool) {
 	w.Header().Set("Access-Control-Allow-Credentials", "true")
 }
 
+func allowedOrigin(r *http.Request) bool { return r.Header.Get("Origin") == "https://example.com" }
+
+func GoodRequest(w http.ResponseWriter, r *http.Request) {
+	if origin := r.Header.Get("Origin"); origin != "" && allowedOrigin(r) {
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Access-Control-Allow-Credentials", "true")
+	}
+}
+
 func GoodWithoutCredentials(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))
 }

@@ -27,7 +27,8 @@ code near zero.
   `ignored-tag-option`, `sql-count`, `no-content-body`, `wrong-letter-case`, `reply-after-bind`,
   `middleware-without-abort`, `early-env-read`, `wrong-token-key`, `wrong-address`, `ignored-zero-field`,
   `request-in-sql`, `request-in-path`, `count-after-offset`, `request-in-command`, `constant-token-key`,
-  `archive-path-escape`, and `plain-password` also run by default. The other opt-in rules stay opt-in.
+  `archive-path-escape`, `plain-password`, and `weak-password-hash` also run by default. The other opt-in rules stay
+  opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -767,8 +768,11 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Seventy-seven more rules now also run by default:
+Seventy-eight more rules now also run by default:
 
+- `weak-password-hash`: a password in a database has a fast hash, such as MD5 or SHA-256. The rule knows a password by
+  the name of a field or a column, and a hash by the function that calculates it, or by its name, such as `Md5Hex`. On
+  the candidate projects of a code search, it has 56 findings in 24 projects, and all are real defects.
 - `plain-password`: a query or a condition compares the stored password with the password of a request, so the
   database has the passwords without a hash. The rule is silent if the statement or the code calculates a hash. On the
   candidate projects of two code searches, it had 60 findings in 49 projects, and all are real defects. Some of these
@@ -1366,13 +1370,13 @@ These rules of this work are opt-in:
   because the author of a page can write HTML on purpose. On the candidate projects of a code search, it has 20
   findings in 17 projects, and all are correct. The rule stays opt-in, because 7 of them are copies of one exercise
   from a book, and others are deliberate examples.
-- `weak-password-hash`: a password in a database has a fast hash, such as MD5 or SHA-256. The rule knows a password
-  only by the name of a field or a column, and a hash by the function that calculates it, or by its name, such as
-  `MD5Hex`.
 - `predictable-secret`: a function such as `newToken` makes its result with `math/rand`, and the package selects the
   seed. The rule is silent without a seed, because Go then uses a random one.
 - `reflected-origin`: a CORS answer permits credentials for the origin of each request. The rule is silent if the code
-  possibly examines the origin. It stays opt-in, because many of these servers do not use cookies.
+  possibly examines the origin. On the candidate projects of a code search, it had 12 findings in 12 projects. 2 of
+  them were in correct code, where a function gets the full request and examines the origin, and the rule got a
+  correction. The rule stays opt-in, because many servers know their users by a header such as `Authorization`, and
+  not by a cookie.
 - `refused-command`: an `exec.Cmd` runs a second time, or `Output` runs after the code set `Stdout`. The reviewed
   projects have no finding. On 84 projects of a code search it has 1 finding, a real defect (dce-go).
 - `untrimmed-line`: the code compares a line from `ReadString('\n')` with a text without a newline, or converts it to a
