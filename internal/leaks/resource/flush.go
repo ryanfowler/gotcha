@@ -84,7 +84,8 @@ func bufferedWriterOf(instr ssa.Instruction) (*bufferedWriter, bool) {
 		return nil, false
 	}
 	callee := inspect.CalleeOf(&call.Call)
-	if callee == nil || callee.Pkg() == nil || !slices.Contains(writerPackages, versionless(callee.Pkg().Path())) || !strings.HasPrefix(callee.Name(), "New") {
+	if callee == nil || callee.Pkg() == nil || !slices.Contains(writerPackages, versionless(callee.Pkg().Path())) || !strings.HasPrefix(callee.Name(), "New") ||
+		(!strings.Contains(callee.Name(), "Writer") && !strings.Contains(callee.Name(), "Encoder")) {
 		return nil, false
 	}
 	for _, arg := range call.Call.Args {
@@ -321,13 +322,17 @@ func isWriterOnly(t types.Type) bool {
 // that gives it the last part of the data. It returns nil if there is none.
 func (w *bufferedWriter) earlyRead() ssa.Instruction {
 	of := engine.Origin(w.buffer)
+	stop := func(cur ssa.Instruction) bool {
+		return cur == w.made || slices.Contains(w.ends, cur)
+	}
 	for _, b := range w.made.Parent().Blocks {
 		for _, instr := range b.Instrs {
 			if !w.reads(instr, of) || !engine.Dominates(w.made, instr) {
 				continue
 			}
-			before := func(other ssa.Instruction) bool { return engine.MayPrecede(other, instr, w.made) }
-			if slices.ContainsFunc(w.writes, before) && !slices.ContainsFunc(w.ends, before) {
+			if slices.ContainsFunc(w.writes, func(write ssa.Instruction) bool {
+				return engine.Reaches(write, instr, stop, nil)
+			}) {
 				return instr
 			}
 		}
@@ -400,6 +405,8 @@ func reportEarlyRead(c *inspect.Checker, fn *ssa.Function, w *bufferedWriter, re
 	if w.endsAfter(read) {
 		when = fmt.Sprintf("the deferred call of %s runs later", end)
 		evidence = append(evidence, report.Evidence{Pos: w.deferred.Pos(), Label: "this call runs when the function returns"})
+	} else if slices.ContainsFunc(w.ends, func(e ssa.Instruction) bool { return engine.MayPrecede(e, read, w.made) }) {
+		when = fmt.Sprintf("the code does not call %s after every write", end)
 	}
 	c.Emit(fn, report.RuleUnflushedWriter, read.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the code reads a buffer before it has all the data",
