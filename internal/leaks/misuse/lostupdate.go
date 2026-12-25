@@ -1,6 +1,7 @@
 package misuse
 
 import (
+	"database/sql"
 	"go/token"
 	"go/types"
 	"reflect"
@@ -18,13 +19,20 @@ import (
 
 var (
 	readsRow          = engine.NewFuncSet(map[string]string{bothGorms: "First Take Last Find"})
+	hasConditions     = engine.NewFuncSet(map[string]string{bothGorms: "Where"})
 	savesRow          = engine.NewFuncSet(map[string]string{bothGorms: "Save Updates"})
 	savesText         = engine.NewFuncSet(map[string]string{bothGorms: "Update UpdateColumn"})
 	beginsTransaction = engine.NewFuncSet(map[string]string{bothGorms: "Begin BeginTx"})
 	// namesAmount matches the names of fields with an amount that many requests change.
 	namesAmount = inspect.NameWords{Ends: inspect.Words("balance stock quantity inventory credit credits points coins")}
-	// namesLock matches the names of functions that keep other requests away, and of a field for the version of a row.
+	// namesLock matches the names of functions that keep other requests away, and noLock the names that only look so.
 	namesLock = inspect.NameWords{Contains: inspect.Words("lock mutex"), Is: inspect.Words("version")}
+	noLock    = inspect.NameWords{Contains: inspect.Words("block clock")}
+	// namesVersion matches the names of a field with which gorm finds that a different request changed the row.
+	namesVersion = inspect.NameWords{Ends: inspect.Words("version")}
+	// driversSQLite has the packages that are a driver for SQLite.
+	driversSQLite = strings.Fields("gorm.io/driver/sqlite github.com/glebarez/sqlite github.com/glebarez/go-sqlite " +
+		"github.com/jinzhu/gorm/dialects/sqlite github.com/mattn/go-sqlite3 modernc.org/sqlite github.com/ncruces/go-sqlite3/gormlite")
 )
 
 // CheckLostUpdates reports the changes of an amount in a database that a different request can overwrite:
@@ -42,17 +50,26 @@ func CheckLostUpdates(c *inspect.Checker) {
 		var change *amountChange
 		switch {
 		case savesRow.Has(name):
-			change = changeBefore(save)
+			if args := inspect.ArgsOf(&save.Call); len(args) == 2 {
+				change = changeBefore(engine.Origin(args[1]), nil, save)
+			}
 		case savesText.Has(name):
 			if args := inspect.ArgsOf(&save.Call); len(args) == 3 {
-				change = changeIn(args[2])
+				if change = changeIn(args[2]); change == nil {
+					if row, field := fieldIn(args[2]); field != nil {
+						change = changeBefore(row, field, save)
+					}
+				}
+				if column, ok := inspect.StringConst(args[1]); ok && change != nil && !strings.EqualFold(strings.ReplaceAll(column, "_", ""), change.field.Name()) {
+					return
+				}
 			}
 		}
 		if change == nil || hasVersion(change.row) {
 			return
 		}
 		read := readBefore(fn, change)
-		if read == nil || usesLock(engine.Frame(fn)) || usesSQLite && inTransaction(read) {
+		if read == nil || usesLock(engine.Frame(fn)) || examinesOld(fn, change) || usesSQLite && inTransaction(read) {
 			return
 		}
 		c.Emit(fn, report.RuleLostUpdate, save.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
@@ -80,28 +97,32 @@ func changeIn(v ssa.Value) *amountChange {
 		return nil
 	}
 	for _, part := range []ssa.Value{sum.X, sum.Y} {
-		load, ok := engine.Origin(part).(*ssa.UnOp)
-		if !ok {
-			continue
-		}
-		addr, ok := load.X.(*ssa.FieldAddr)
-		if !ok {
-			continue
-		}
-		if field, ok := engine.FieldVar(addr); ok && namesAmount.Matches(field.Name()) && inspect.IsBasic(field.Type(), types.IsNumeric) {
-			return &amountChange{row: engine.Origin(addr.X), field: field, at: sum}
+		if row, field := fieldIn(part); field != nil {
+			return &amountChange{row: row, field: field, at: sum}
 		}
 	}
 	return nil
 }
 
-// changeBefore returns a change of the row that save writes, if the code always stores the new amount in the row before.
-func changeBefore(save *ssa.Call) *amountChange {
-	args := inspect.ArgsOf(&save.Call)
-	if len(args) != 2 {
-		return nil
+// fieldIn returns the field with an amount that v reads, and the variable with its row, or nil.
+func fieldIn(v ssa.Value) (row ssa.Value, field *types.Var) {
+	load, ok := engine.Origin(inspect.MadeFrom(v)).(*ssa.UnOp)
+	if !ok {
+		return nil, nil
 	}
-	row := engine.Origin(args[1])
+	addr, ok := load.X.(*ssa.FieldAddr)
+	if !ok {
+		return nil, nil
+	}
+	if field, ok := engine.FieldVar(addr); ok && namesAmount.Matches(field.Name()) && inspect.IsBasic(field.Type(), types.IsNumeric) {
+		return engine.Origin(addr.X), field
+	}
+	return nil, nil
+}
+
+// changeBefore returns a change of the row that save writes, if the code stores the new amount in the row before. If only is
+// not nil, the change must be in this field.
+func changeBefore(row ssa.Value, only *types.Var, save *ssa.Call) *amountChange {
 	if row.Referrers() == nil {
 		return nil
 	}
@@ -110,14 +131,29 @@ func changeBefore(save *ssa.Call) *amountChange {
 		if !ok {
 			continue
 		}
+		field, ok := engine.FieldVar(addr)
+		if !ok || only != nil && field != only {
+			continue
+		}
 		for _, stored := range inspect.StoredIn(addr) {
-			change := changeIn(stored)
-			if field, ok := engine.FieldVar(addr); ok && change != nil && change.row == row && change.field == field && inspect.CanFollow(change.at, save) {
+			if change := changeIn(stored); change != nil && change.row == row && change.field == field && inspect.CanFollow(change.at, save) {
 				return change
 			}
 		}
 	}
 	return nil
+}
+
+// examinesOld reports whether a condition of a query compares the row with the old amount, as in
+// Where("balance = ?", user.Balance). The write then changes nothing if a different request changed the amount.
+func examinesOld(fn *ssa.Function, change *amountChange) bool {
+	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		return ok && hasConditions.HasFunc(inspect.CalleeOf(&call.Call)) && slices.ContainsFunc(inspect.ArgsOf(&call.Call), func(arg ssa.Value) bool {
+			row, field := fieldIn(arg)
+			return field == change.field && row == change.row
+		})
+	})
 }
 
 // readBefore returns the call in fn that reads the row of change from the database before the change, or nil.
@@ -135,19 +171,25 @@ func readBefore(fn *ssa.Function, change *amountChange) (read *ssa.Call) {
 // inTransaction reports whether the query of the call read can belong to a transaction: it starts with Begin, or with a
 // parameter of the function.
 func inTransaction(read *ssa.Call) bool {
-	for query := engine.Origin(read); ; {
-		call, ok := query.(*ssa.Call)
-		if !ok {
-			_, parameter := query.(*ssa.Parameter)
-			_, captured := query.(*ssa.FreeVar)
-			return parameter || captured
-		}
-		args := inspect.ArgsOf(&call.Call)
-		if len(args) == 0 || beginsTransaction.HasFunc(inspect.CalleeOf(&call.Call)) {
+	query := engine.Origin(read)
+	for range engine.MaxSteps {
+		switch x := query.(type) {
+		case *ssa.Parameter, *ssa.FreeVar:
 			return true
+		case *ssa.Call:
+			if beginsTransaction.HasFunc(inspect.CalleeOf(&x.Call)) {
+				return true
+			}
+			args := inspect.ArgsOf(&x.Call)
+			if len(args) == 0 || !types.Identical(args[0].Type(), read.Type()) {
+				return false
+			}
+			query = engine.Origin(args[0])
+		default:
+			return false
 		}
-		query = engine.Origin(args[0])
 	}
+	return false
 }
 
 // SQLiteAnalyzer finds the packages that are a driver for SQLite, or that need one. An import does not show the packages
@@ -158,7 +200,7 @@ var SQLiteAnalyzer = &analysis.Analyzer{
 	FactTypes:  []analysis.Fact{new(facts.UsesSQLite)},
 	ResultType: reflect.TypeFor[bool](),
 	Run: func(pass *analysis.Pass) (any, error) {
-		uses := pass.Pkg.Name() == "sqlite" || slices.ContainsFunc(pass.Pkg.Imports(), func(needed *types.Package) bool {
+		uses := slices.Contains(driversSQLite, pass.Pkg.Path()) || slices.ContainsFunc(pass.Pkg.Imports(), func(needed *types.Package) bool {
 			return pass.ImportPackageFact(needed, new(facts.UsesSQLite))
 		})
 		if uses {
@@ -175,15 +217,15 @@ func hasVersion(row ssa.Value) bool {
 		return true
 	}
 	object, ok := pointer.Elem().Underlying().(*types.Struct)
-	return !ok || slices.ContainsFunc(slices.Collect(object.Fields()), func(field *types.Var) bool { return namesLock.Matches(field.Name()) })
+	return !ok || slices.ContainsFunc(slices.Collect(object.Fields()), func(field *types.Var) bool { return namesVersion.Matches(field.Name()) })
 }
 
 // usesLock reports whether fn or a function literal in it uses a lock: it calls a function with such a name, uses the type
-// clause.Locking of gorm, or has the text FOR UPDATE.
+// clause.Locking of gorm, has the text FOR UPDATE, or selects a strict isolation level.
 func usesLock(fn *ssa.Function) bool {
 	return slices.ContainsFunc(fn.AnonFuncs, usesLock) || inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		if call, ok := instr.(ssa.CallInstruction); ok {
-			if callee := inspect.CalleeOf(call.Common()); callee != nil && namesLock.Matches(callee.Name()) {
+			if callee := inspect.CalleeOf(call.Common()); callee != nil && namesLock.Matches(callee.Name()) && !noLock.Matches(callee.Name()) {
 				return true
 			}
 		}
@@ -194,8 +236,12 @@ func usesLock(fn *ssa.Function) bool {
 			if *operand == nil {
 				return false
 			}
+			if level, ok := inspect.IntConst(*operand); ok && inspect.TypeIs((*operand).Type(), "database/sql.IsolationLevel") {
+				return level >= int64(sql.LevelRepeatableRead)
+			}
 			text, _ := inspect.StringConst(*operand)
-			return strings.Contains(strings.ToUpper(text), "FOR UPDATE") || strings.EqualFold(text, "serializable") || inspect.TypeIs((*operand).Type(), "gorm.io/gorm/clause.Locking")
+			text = strings.ToUpper(text)
+			return strings.Contains(text, "FOR UPDATE") || strings.Contains(text, "SERIALIZABLE") || inspect.TypeIs((*operand).Type(), "gorm.io/gorm/clause.Locking")
 		})
 	})
 }
