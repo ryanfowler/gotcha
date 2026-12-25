@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
@@ -16,13 +15,6 @@ import (
 )
 
 var (
-	// sendsJSON matches the methods that send a value as JSON. The value is their first argument with an interface type.
-	sendsJSON = inspect.NewFuncSet(map[string]string{
-		"(*encoding/json.Encoder)":            "Encode",
-		"(*github.com/gin-gonic/gin.Context)": "JSON IndentedJSON PureJSON SecureJSON AsciiJSON AbortWithStatusJSON",
-		"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)":                         "JSON JSONPretty",
-		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "JSON",
-	})
 	// readsRows matches the methods that fill a struct, or a slice of structs, with all columns of rows.
 	readsRows = inspect.NewFuncSet(map[string]string{
 		"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)":                                                     "First Last Take Find",
@@ -65,17 +57,18 @@ var (
 // The rule is silent if the code possibly removes the password, or does not read it.
 func CheckPasswordReplies(c *inspect.Checker) {
 	results := c.Pass.ResultOf[PasswordAnalyzer].(*passwordResults)
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if !sendsJSON.Has(name) || strings.HasPrefix(name, "(*encoding/json.") && !encodesReply(call) {
-			return
-		}
-		for _, person := range objectsIn(sentValue(call)) {
+	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, _ string) {
+		for _, part := range partsOf(results.replies.sentBy(call)) {
+			person := objectOf(part)
+			if person == nil {
+				continue
+			}
 			password := visiblePassword(person.Type())
 			if password == nil {
 				continue
 			}
 			read, at := results.readInto(person, password)
-			if read == nil || !inspect.CanFollow(read, call) || possiblyRemoves(c.Pass, person, password, read) {
+			if read == nil || !inspect.CanFollow(read, call) || results.possiblyRemoves(person, password, read) {
 				continue
 			}
 			reads := "the code reads the field from the database here"
@@ -95,29 +88,6 @@ func CheckPasswordReplies(c *inspect.Checker) {
 	})
 }
 
-// encodesReply reports whether the call of Encode writes to an http.ResponseWriter.
-func encodesReply(call *ssa.Call) bool {
-	encoder, ok := engine.Origin(call.Call.Args[0]).(*ssa.Call)
-	if !ok || inspect.CalleeName(encoder) != "encoding/json.NewEncoder" {
-		return false
-	}
-	return engine.TypeIs(inspect.MadeFrom(encoder.Call.Args[0]).Type(), "net/http.ResponseWriter")
-}
-
-// sentValue returns the value that a call of a function in sendsJSON sends, or nil.
-func sentValue(call *ssa.Call) ssa.Value {
-	args := call.Call.Args
-	if !call.Call.IsInvoke() {
-		args = args[1:]
-	}
-	for _, arg := range args {
-		if types.IsInterface(arg.Type()) {
-			return arg
-		}
-	}
-	return nil
-}
-
 // objectOf returns the object that v is or points to: the address of a local variable, or the result of a call. It
 // returns nil for other values.
 func objectOf(v ssa.Value) ssa.Value {
@@ -130,39 +100,6 @@ func objectOf(v ssa.Value) ssa.Value {
 		return v
 	}
 	return nil
-}
-
-// objectsIn returns the objects, as in objectOf, that are v, or an element of the map or the struct that v is.
-func objectsIn(v ssa.Value) (objects []ssa.Value) {
-	if v == nil {
-		return nil
-	}
-	add := func(v ssa.Value) {
-		if object := objectOf(v); object != nil {
-			objects = append(objects, object)
-		}
-	}
-	if object, ok := inspect.MadeFrom(v).(*ssa.MakeMap); ok {
-		for _, use := range inspect.UsesOfObject(object) {
-			if update, ok := use.(*ssa.MapUpdate); ok {
-				add(update.Value)
-			}
-		}
-		return objects
-	}
-	add(v)
-	variable, ok := objectOf(v).(*ssa.Alloc)
-	if !ok {
-		return objects
-	}
-	for _, ref := range *variable.Referrers() {
-		if field, ok := ref.(*ssa.FieldAddr); ok {
-			for _, value := range inspect.StoredIn(field) {
-				add(value)
-			}
-		}
-	}
-	return objects
 }
 
 // visiblePassword returns the field with the password of a person, if the JSON of a value with the type t has this
@@ -285,7 +222,7 @@ func fillsPassword(call *ssa.Call, password *types.Var) bool {
 
 // possiblyRemoves reports whether the code after read possibly removes the password from person, a result of
 // objectOf. A method of a database gets the person as an interface, and does not remove the password.
-func possiblyRemoves(pass *analysis.Pass, person ssa.Value, password *types.Var, read *ssa.Call) bool {
+func (p *passwordResults) possiblyRemoves(person ssa.Value, password *types.Var, read *ssa.Call) bool {
 	writes := inspect.AnyInstr(read.Parent(), func(instr ssa.Instruction) bool {
 		store, ok := instr.(*ssa.Store)
 		return ok && (store.Addr == person && !isResultOf(store.Val, read) || writesField(store, password)) && inspect.CanFollow(read, store)
@@ -303,10 +240,10 @@ func possiblyRemoves(pass *analysis.Pass, person ssa.Value, password *types.Var,
 					return false
 				}
 				callee := inspect.CalleeOf(&call.Call)
-				if readsRows.HasFunc(callee) || readsQuery.HasFunc(callee) || sendsJSON.HasFunc(callee) {
+				if readsRows.HasFunc(callee) || readsQuery.HasFunc(callee) || p.replies.sends(callee) {
 					return false
 				}
-				return callee == nil || callee.Pkg() != nil && inspect.InModule(pass, callee.Pkg())
+				return callee == nil || callee.Pkg() != nil && inspect.InModule(p.pass, callee.Pkg())
 			})
 		case *ssa.UnOp: // a function can change the elements of a slice
 			_, isSlice := x.Type().Underlying().(*types.Slice)

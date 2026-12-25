@@ -21,11 +21,15 @@ import (
 var PasswordAnalyzer = &analysis.Analyzer{
 	Name:       "gotchapasswords",
 	Doc:        "finds the functions that give a password from a database",
-	Requires:   []*analysis.Analyzer{engine.Analyzer},
+	Requires:   []*analysis.Analyzer{engine.Analyzer, JSONAnalyzer},
 	FactTypes:  []analysis.Fact{new(facts.PasswordResult)},
 	ResultType: reflect.TypeFor[*passwordResults](),
 	Run: func(pass *analysis.Pass) (any, error) {
-		p := &passwordResults{pass: pass, known: make(map[*types.Func]*facts.PasswordResult)}
+		p := &passwordResults{
+			pass:    pass,
+			replies: pass.ResultOf[JSONAnalyzer].(*jsonReplies),
+			known:   make(map[*types.Func]*facts.PasswordResult),
+		}
 		p.find(pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs)
 		for fn, fact := range p.known {
 			if fn.Pkg() == pass.Pkg {
@@ -38,8 +42,9 @@ var PasswordAnalyzer = &analysis.Analyzer{
 
 // passwordResults tells which functions give a person with the password from a database.
 type passwordResults struct {
-	pass  *analysis.Pass
-	known map[*types.Func]*facts.PasswordResult // the functions of this package
+	pass    *analysis.Pass
+	replies *jsonReplies
+	known   map[*types.Func]*facts.PasswordResult // the functions of this package
 }
 
 // find fills known for funcs. A function can call a function that comes later, so the search continues until it finds no
@@ -91,7 +96,7 @@ func (p *passwordResults) resultOf(fn *ssa.Function, result int) (fact *facts.Pa
 		if person != nil {
 			read, at = p.readInto(person, password)
 		}
-		if read == nil || !inspect.CanFollow(read, ret) || possiblyRemoves(p.pass, person, password, read) {
+		if read == nil || !inspect.CanFollow(read, ret) || p.possiblyRemoves(person, password, read) {
 			if failsAt(ret) {
 				continue
 			}

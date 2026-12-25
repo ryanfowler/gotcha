@@ -11,7 +11,10 @@ func TestPasswordResult(t *testing.T) {
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"os"
 )
 
 type User struct {
@@ -49,6 +52,24 @@ func (u *users) Clean(id int) (*User, error) {
 	user.Password = ""
 	return user, nil
 }
+
+func Respond(w http.ResponseWriter, code int, payload any) {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	w.WriteHeader(code)
+	w.Write(data)
+}
+
+type reply struct {
+	OK   bool
+	Data any
+}
+
+func Success(w http.ResponseWriter, data any) { Respond(w, 200, reply{true, data}) }
+
+func Log(data any) { json.NewEncoder(os.Stdout).Encode(data) }
 
 type Service struct{ users Users }
 
@@ -107,6 +128,13 @@ func BadAddress(w http.ResponseWriter, s *store.Service) {
 	json.NewEncoder(w).Encode(&value) // want "the reply contains the field Password"
 }
 
+func BadHelper(w http.ResponseWriter, s *store.Service) {
+	user, _ := s.Find(1)
+	store.Log(user.Name)
+	store.Success(w, user)                               // want "the reply contains the field Password"
+	store.Respond(w, 200, map[string]any{"user": *user}) // want "the reply contains the field Password"
+}
+
 func hide(user *store.User) { user.Password = "" }
 
 func Good(w http.ResponseWriter, users store.Users, s *store.Service) {
@@ -118,6 +146,11 @@ func Good(w http.ResponseWriter, users store.Users, s *store.Service) {
 
 	name, _ := s.Name(1)
 	json.NewEncoder(w).Encode(name)
+}
+
+func GoodLog(s *store.Service) {
+	user, _ := s.Find(1)
+	store.Log(user)
 }
 
 func GoodHide(w http.ResponseWriter, s *store.Service) {
