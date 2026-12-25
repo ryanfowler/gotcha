@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -131,6 +132,20 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 		return
 	}
 
+	recvs := make(map[ssa.Instruction]bool, len(u.recvOps))
+	for _, r := range u.recvOps {
+		recvs[r] = true
+	}
+	recvEdges := make(map[cfgEdge]bool)
+	var noEdgeSelects []*ssa.Select
+	for _, sr := range u.selects {
+		if from, to := engine.CaseEdge(sr.sel, sr.caseIdx); from != nil {
+			recvEdges[cfgEdge{from, to}] = true
+		} else {
+			noEdgeSelects = append(noEdgeSelects, sr.sel)
+		}
+	}
+
 	// Single-goroutine unbuffered channel: check the zero-receive path from the
 	// go statement first (preserving detection even when the go is conditional
 	// or performs multiple sends).
@@ -138,26 +153,12 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 		g := senders[0]
 		if !hasCorrelatedCondition(g.goInstr, u.recvOps, u.selects) &&
 			!senderSignalsCompletionChan(fn, mc, g.goInstr, g.goFn, g.sends[0]) {
-			stopInstrs := make(map[ssa.Instruction]bool, len(u.recvOps))
-			for _, r := range u.recvOps {
-				stopInstrs[r] = true
-			}
-			blockedEdges := make(map[cfgEdge]bool)
-			for _, sr := range u.selects {
-				if sr.sel.Blocking && len(sr.sel.States) == 1 {
-					stopInstrs[sr.sel] = true
-					continue
-				}
-				if from, to := engine.CaseEdge(sr.sel, sr.caseIdx); from != nil {
-					blockedEdges[cfgEdge{from, to}] = true
-				}
-			}
 			stop := func(instr ssa.Instruction) bool {
-				return stopInstrs[instr]
+				return recvs[instr]
 			}
 			infeasible := infeasibleEdgeFromGo(g.goInstr)
 			blocked := func(from, to *ssa.BasicBlock) bool {
-				return blockedEdges[cfgEdge{from, to}] || infeasible(from, to)
+				return recvEdges[cfgEdge{from, to}] || infeasible(from, to)
 			}
 			send := g.sends[0].send
 			causes := alternativesOf(g.goInstr)
@@ -199,23 +200,9 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 	// Multi-goroutine or buffered channel: count guaranteed sends from go
 	// statements that dominate a Return, and check whether fn can reach that
 	// Return with fewer than (totalSends - chanCap) receives.
-	stopRecv := make(map[ssa.Instruction]bool, len(u.recvOps))
-	for _, r := range u.recvOps {
-		stopRecv[r] = true
-	}
-	recvEdges := make(map[cfgEdge]bool)
-	for _, sr := range u.selects {
-		if sr.sel.Blocking && len(sr.sel.States) == 1 {
-			stopRecv[sr.sel] = true
-			continue
-		}
-		from, to := engine.CaseEdge(sr.sel, sr.caseIdx)
-		if from == nil {
-			// Conservative fallback if the select case branch could not be matched.
-			stopRecv[sr.sel] = true
-			continue
-		}
-		recvEdges[cfgEdge{from, to}] = true
+	for _, sel := range noEdgeSelects {
+		// Conservative fallback if the select case branch could not be matched.
+		recvs[sel] = true
 	}
 
 	for _, b := range fn.Blocks {
@@ -245,7 +232,7 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 				continue
 			}
 			need := totalSends - chanCap
-			if gotRecvs, leaked := reachesWithFewerReceives(mc, ret, need, stopRecv, recvEdges); leaked {
+			if gotRecvs, leaked := reachesWithFewerReceives(mc, ret, need, recvs, recvEdges); leaked {
 				var targetGo *ssa.Go
 				var targetSend *ssa.Send
 				if len(domSenders) == 1 {
@@ -272,31 +259,6 @@ func emitSendLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, goInst
 	if !retPos.IsValid() {
 		retPos = ret.Block().Instrs[len(ret.Block().Instrs)-1].Pos()
 	}
-	if chanCap == 0 && numSenders == 1 && totalSends == 1 && gotRecvs == 0 {
-		evidence := []report.Evidence{
-			{Pos: mc.Pos(), Label: "unbuffered channel created here"},
-			{Pos: goInstr.Pos(), Label: "goroutine started here"},
-			{Pos: send.Pos(), Label: "goroutine blocks sending on unbuffered channel here", Kind: report.StepConflict},
-		}
-		if retPos.IsValid() {
-			evidence = append(evidence, report.Evidence{
-				Pos:   retPos,
-				Label: "caller can return here without receiving",
-				Kind:  report.StepConflict,
-			})
-		}
-		msg := fmt.Sprintf("goroutine started at %s blocks forever sending on unbuffered channel created at %s if caller returns at %s without receiving; buffer the channel or select on context cancellation",
-			c.At(goInstr.Pos()), c.At(mc.Pos()), c.At(retPos))
-		if !retPos.IsValid() {
-			msg = fmt.Sprintf("goroutine started at %s blocks forever sending on unbuffered channel created at %s if caller returns without receiving; buffer the channel or select on context cancellation",
-				c.At(goInstr.Pos()), c.At(mc.Pos()))
-		}
-		c.Emit(fn, report.RuleGoroutineLeak, send.Pos(), "goroutine-leak",
-			"goroutine leaks on unbuffered channel send",
-			msg,
-			evidence)
-		return
-	}
 	chanDesc := fmt.Sprintf("channel (cap %d)", chanCap)
 	if chanCap == 0 {
 		chanDesc = "unbuffered channel"
@@ -306,27 +268,35 @@ func emitSendLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, goInst
 		{Pos: goInstr.Pos(), Label: "goroutine started here"},
 		{Pos: send.Pos(), Label: "goroutine blocks sending on " + chanDesc + " here", Kind: report.StepConflict},
 	}
-	if retPos.IsValid() {
-		evidence = append(evidence, report.Evidence{
-			Pos:   retPos,
-			Label: fmt.Sprintf("caller can return here after %d receive(s) (%d send(s) require at least %d)", gotRecvs, totalSends, totalSends-chanCap),
-			Kind:  report.StepConflict,
-		})
-	}
 	where := ""
 	if retPos.IsValid() {
 		where = " at " + c.At(retPos)
 	}
+	simple := chanCap == 0 && numSenders == 1 && totalSends == 1 && gotRecvs == 0
+	if retPos.IsValid() {
+		label := fmt.Sprintf("caller can return here after %d receive(s) (%d send(s) require at least %d)", gotRecvs, totalSends, totalSends-chanCap)
+		if simple {
+			label = "caller can return here without receiving"
+		}
+		evidence = append(evidence, report.Evidence{
+			Pos:   retPos,
+			Label: label,
+			Kind:  report.StepConflict,
+		})
+	}
+	title := "goroutine leaks on channel send"
 	subject := fmt.Sprintf("goroutine started at %s", c.At(goInstr.Pos()))
 	if numSenders > 1 {
 		subject = fmt.Sprintf("one of %d sender goroutines (e.g. started at %s)", numSenders, c.At(goInstr.Pos()))
 	}
 	msg := fmt.Sprintf("%s blocks forever sending on %s created at %s: %d unconditional send(s) exceed capacity plus %d receive(s) when caller returns%s; increase the buffer size or select on context cancellation",
 		subject, chanDesc, c.At(mc.Pos()), totalSends, gotRecvs, where)
-	c.Emit(fn, report.RuleGoroutineLeak, send.Pos(), "goroutine-leak",
-		"goroutine leaks on channel send",
-		msg,
-		evidence)
+	if simple {
+		title = "goroutine leaks on unbuffered channel send"
+		msg = fmt.Sprintf("goroutine started at %s blocks forever sending on unbuffered channel created at %s if caller returns%s without receiving; buffer the channel or select on context cancellation",
+			c.At(goInstr.Pos()), c.At(mc.Pos()), where)
+	}
+	c.Emit(fn, report.RuleGoroutineLeak, send.Pos(), "goroutine-leak", title, msg, evidence)
 }
 
 // reachesWithFewerReceives reports whether there is a CFG path from mc to ret
@@ -479,16 +449,7 @@ func inspectLocalChan(fn *ssa.Function, mc *ssa.MakeChan) localChanUsage {
 					u.escaped = true
 					continue
 				}
-				argIdx := -1
-				for i, a := range x.Call.Args {
-					if a == v {
-						if argIdx >= 0 {
-							u.escaped = true
-							break
-						}
-						argIdx = i
-					}
-				}
+				argIdx := soleIndex(x.Call.Args, v)
 				if argIdx < 0 || argIdx >= len(callee.Params) {
 					u.escaped = true
 					continue
@@ -536,16 +497,7 @@ func visitCell(fn *ssa.Function, alloc *ssa.Alloc, u *localChanUsage, visitVal f
 				u.escaped = true
 				continue
 			}
-			fvIdx := -1
-			for i, b := range x.Bindings {
-				if b == alloc {
-					if fvIdx >= 0 {
-						u.escaped = true
-						break
-					}
-					fvIdx = i
-				}
-			}
+			fvIdx := soleIndex(x.Bindings, alloc)
 			if fvIdx < 0 || fvIdx >= len(clFn.FreeVars) {
 				u.escaped = true
 				continue
@@ -555,6 +507,15 @@ func visitCell(fn *ssa.Function, alloc *ssa.Alloc, u *localChanUsage, visitVal f
 			u.escaped = true
 		}
 	}
+}
+
+// soleIndex returns the index of v in values if it appears once, or -1.
+func soleIndex(values []ssa.Value, v ssa.Value) int {
+	i := slices.Index(values, v)
+	if i < 0 || slices.Contains(values[i+1:], v) {
+		return -1
+	}
+	return i
 }
 
 // findUnconditionalChanSends verifies that ch does not escape or get received
@@ -576,7 +537,7 @@ func isExitDefer(d *ssa.Defer) bool {
 		case "os", "syscall":
 			return callee.Name() == "Exit"
 		case "log":
-			return len(callee.Name()) >= 5 && callee.Name()[:5] == "Fatal"
+			return strings.HasPrefix(callee.Name(), "Fatal")
 		}
 	}
 	return false
@@ -591,7 +552,7 @@ func findUnconditionalChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int
 		sends []chanSendSite
 	}
 	var deferSends []deferredSend
-	var deferCloses []*ssa.Defer
+	var deferStops []*ssa.Defer
 	seenDefer := make(map[*ssa.Defer]bool)
 	chVals := map[ssa.Value]bool{}
 	seen := map[ssa.Value]bool{ch: true}
@@ -644,21 +605,14 @@ func findUnconditionalChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int
 				// Permit defer close(ch).
 				if b, ok := x.Call.Value.(*ssa.Builtin); ok && b.Name() == "close" &&
 					len(x.Call.Args) == 1 && x.Call.Args[0] == cur && x.Parent() == goFn {
-					deferCloses = append(deferCloses, x)
+					deferStops = append(deferStops, x)
 					continue
 				}
 				// Permit defer sendHelper(ch, ...) for a same-package helper.
 				if depth == 0 && x.Parent() == goFn && !x.Call.IsInvoke() {
 					if callee := x.Call.StaticCallee(); callee != nil && callee != goFn && callee.Pkg == goFn.Pkg && len(callee.Blocks) > 0 {
-						argIdx := -1
-						matched := 0
-						for i, arg := range x.Call.Args {
-							if arg == cur {
-								argIdx = i
-								matched++
-							}
-						}
-						if matched == 1 && argIdx < len(callee.Params) {
+						argIdx := soleIndex(x.Call.Args, cur)
+						if argIdx >= 0 && argIdx < len(callee.Params) {
 							sub, ok := findUnconditionalChanSendsDepth(callee, callee.Params[argIdx], depth+1)
 							if !ok {
 								return nil, false
@@ -680,15 +634,8 @@ func findUnconditionalChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int
 				if depth == 0 && x.Parent() == goFn {
 					if d, ok := inspect.SoleCallOf(x).(*ssa.Defer); ok && d.Parent() == goFn {
 						if lit, ok := x.Fn.(*ssa.Function); ok && len(lit.Blocks) > 0 {
-							idx := -1
-							matched := 0
-							for i, b := range x.Bindings {
-								if b == cur {
-									idx = i
-									matched++
-								}
-							}
-							if matched == 1 && idx < len(lit.FreeVars) {
+							idx := soleIndex(x.Bindings, cur)
+							if idx >= 0 && idx < len(lit.FreeVars) {
 								sub, ok := findUnconditionalChanSendsDepth(lit, lit.FreeVars[idx], depth+1)
 								if !ok {
 									return nil, false
@@ -715,7 +662,6 @@ func findUnconditionalChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int
 
 	var sends []*ssa.Send
 	var rets []*ssa.Return
-	var deferExits []*ssa.Defer
 	for _, b := range goFn.Blocks {
 		if inspect.UnreachableBlock(b) {
 			continue
@@ -728,7 +674,7 @@ func findUnconditionalChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int
 				}
 			case *ssa.Defer:
 				if isExitDefer(x) {
-					deferExits = append(deferExits, x)
+					deferStops = append(deferStops, x)
 				}
 			case *ssa.Return:
 				rets = append(rets, x)
@@ -790,22 +736,9 @@ func findUnconditionalChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int
 		if !ok {
 			continue
 		}
-		blockedByLater := false
-		for _, dc := range deferCloses {
-			if dc != ds.def && !inspect.UnreachableBlock(dc.Block()) && engine.Dominates(ds.def, dc) {
-				blockedByLater = true
-				break
-			}
-		}
-		if !blockedByLater {
-			for _, de := range deferExits {
-				if de != ds.def && !inspect.UnreachableBlock(de.Block()) && engine.Dominates(ds.def, de) {
-					blockedByLater = true
-					break
-				}
-			}
-		}
-		if blockedByLater {
+		if slices.ContainsFunc(deferStops, func(d *ssa.Defer) bool {
+			return !inspect.UnreachableBlock(d.Block()) && engine.Dominates(ds.def, d)
+		}) {
 			continue
 		}
 		domSends = append(domSends, ds.sends...)
