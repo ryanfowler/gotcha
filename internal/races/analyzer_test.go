@@ -2,7 +2,6 @@ package races_test
 
 import (
 	"fmt"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -30,26 +29,19 @@ func diagOnly(a *analysis.Analyzer) *analysis.Analyzer {
 	}
 }
 
-func testdata(t *testing.T) string {
-	t.Helper()
-	dir, err := filepath.Abs(filepath.Join("..", "..", "testdata"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
+const testdata = "../../testdata"
 
 // TestPositives checks the races that must be reported.
 func TestPositives(t *testing.T) {
 	t.Parallel()
-	analyzertest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/positives")
+	analyzertest.Run(t, testdata, diagOnly(races.Analyzer), "races/positives")
 }
 
 // TestTraps checks code that looks like a race and is not: no
 // diagnostics.
 func TestTraps(t *testing.T) {
 	t.Parallel()
-	analyzertest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/traps", "races/idle")
+	analyzertest.Run(t, testdata, diagOnly(races.Analyzer), "races/traps", "races/idle")
 }
 
 // TestDerivedEffects checks the effects of the standard library that
@@ -57,23 +49,23 @@ func TestTraps(t *testing.T) {
 func TestDerivedEffects(t *testing.T) {
 	races.SetModelsOff(true)
 	defer races.SetModelsOff(false)
-	analyzertest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/derived", "races/traps")
+	analyzertest.Run(t, testdata, diagOnly(races.Analyzer), "races/derived", "races/traps")
 }
 
 func TestMixedAtomic(t *testing.T) {
-	analyzertest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/atomics")
+	analyzertest.Run(t, testdata, diagOnly(races.Analyzer), "races/atomics")
 }
 
 func TestCrossPkg(t *testing.T) {
-	analyzertest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/crosspkg/caller")
+	analyzertest.Run(t, testdata, diagOnly(races.Analyzer), "races/crosspkg/caller")
 }
 
 // TestIncludeTests checks that test files are skipped by default.
 func TestIncludeTests(t *testing.T) {
 	t.Parallel()
-	analyzertest.Run(t, testdata(t), diagOnly(races.NewAnalyzer(races.Config{IncludeTests: true})), "races/tests")
+	analyzertest.Run(t, testdata, diagOnly(races.NewAnalyzer(races.Config{IncludeTests: true})), "races/tests")
 
-	for _, r := range analyzertest.Run(discard{t}, testdata(t), diagOnly(races.Analyzer), "races/tests") {
+	for _, r := range analyzertest.Run(discard{t}, testdata, diagOnly(races.Analyzer), "races/tests") {
 		if n := len(r.Diagnostics); n != 0 {
 			t.Errorf("%s: %d diagnostics without IncludeTests, want 0", r.Pass.Pkg.Path(), n)
 		}
@@ -85,14 +77,14 @@ func TestIncludeTests(t *testing.T) {
 func TestRuleFilter(t *testing.T) {
 	t.Parallel()
 	noAtomics := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
-	for _, r := range analyzertest.Run(discard{t}, testdata(t), diagOnly(noAtomics), "races/atomics") {
+	for _, r := range analyzertest.Run(discard{t}, testdata, diagOnly(noAtomics), "races/atomics") {
 		if n := len(r.Diagnostics); n != 0 {
 			t.Errorf("%s: %d diagnostics with mixed-atomic-access disabled, want 0", r.Pass.Pkg.Path(), n)
 		}
 	}
 
 	onlyAtomics := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleMixedAtomic: true}})
-	analyzertest.Run(t, testdata(t), diagOnly(onlyAtomics), "races/atomics")
+	analyzertest.Run(t, testdata, diagOnly(onlyAtomics), "races/atomics")
 
 	// A reassigned mutex pointer field must still be detected by findReassigned
 	// when only mixed-atomic-access is enabled.
@@ -3101,11 +3093,11 @@ func TestSingleRequestServer(t *testing.T) {
 }
 
 func TestLaunchGuards(t *testing.T) {
-	analyzertest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/launch")
+	analyzertest.Run(t, testdata, diagOnly(races.Analyzer), "races/launch")
 }
 
 func TestAppendRace(t *testing.T) {
-	analyzertest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/appendrace")
+	analyzertest.Run(t, testdata, diagOnly(races.Analyzer), "races/appendrace")
 }
 
 func TestGoroutineLifetimesAndOrdering(t *testing.T) {

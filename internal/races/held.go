@@ -3,6 +3,7 @@ package races
 import (
 	"go/types"
 	"maps"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -156,19 +157,7 @@ func (c *checker) computeHeldIn(fn *ssa.Function) map[ssa.Instruction]heldLocks 
 	if len(fn.Blocks) == 0 {
 		return noHeld
 	}
-	hasCall := false
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			if _, ok := instr.(*ssa.Call); ok {
-				hasCall = true
-				break
-			}
-		}
-		if hasCall {
-			break
-		}
-	}
-	if !hasCall {
+	if !engine.AnyInstr(fn, func(instr ssa.Instruction) bool { _, ok := instr.(*ssa.Call); return ok }) {
 		return noHeld
 	}
 
@@ -292,7 +281,7 @@ func (c *checker) applyCall(call *ssa.Call, held *heldLocks, shared *bool) bool 
 		return false
 	}
 	if common.IsInvoke() {
-		if isNamed(common.Value.Type(), "sync", "Locker") {
+		if engine.IsNamed(common.Value.Type(), "sync", "Locker") {
 			id := unknownLock
 			if l, ok := c.locator().Locate(common.Value); ok {
 				id = newLockID(l)
@@ -333,54 +322,31 @@ func (c *checker) applyCall(call *ssa.Call, held *heldLocks, shared *bool) bool 
 			return setHeld(held, shared, id, exclusive)
 		}
 	}
-	changed := false
-	if staticCallee := common.StaticCallee(); staticCallee != nil {
-		if callee := c.prog.SoleCallee(call); callee != nil {
-			if fi := c.locks[callee]; fi != nil {
-				if c.localAcquiresLock(callee, fi.Summary) {
-					changed = setHeld(held, shared, unknownLock, true) || changed
-				}
-			} else if nameLooksLikeLock(callee.Name()) {
-				changed = setHeld(held, shared, unknownLock, true) || changed
-			}
-		} else {
-			// Synthetic wrapper (e.g., bound method or promoted method wrapper).
-			handledLocal := false
-			if obj, ok := staticCallee.Object().(*types.Func); ok && c.prog.SSA != nil && c.prog.SSA.Pkg != nil {
-				if target := c.prog.SSA.Pkg.Prog.FuncValue(obj); target != nil {
-					if fi := c.locks[target]; fi != nil {
-						handledLocal = true
-						if c.localAcquiresLock(target, fi.Summary) {
-							changed = setHeld(held, shared, unknownLock, true) || changed
-						}
-					}
-				}
-			}
-			if !handledLocal && nameLooksLikeLock(staticCallee.Name()) {
-				changed = setHeld(held, shared, unknownLock, true) || changed
-			}
+	acquires := func(callee *ssa.Function) bool {
+		if fi := c.locks[callee]; fi != nil {
+			return c.localAcquiresLock(callee, fi.Summary)
 		}
-	} else {
-		callees := c.prog.Callees(call)
-		if len(callees) == 0 {
-			if common.IsInvoke() && nameLooksLikeLock(common.Method.Name()) {
-				changed = setHeld(held, shared, unknownLock, true) || changed
-			}
-		} else {
-			for _, callee := range callees {
-				if fi := c.locks[callee]; fi != nil {
-					if c.localAcquiresLock(callee, fi.Summary) {
-						changed = setHeld(held, shared, unknownLock, true) || changed
-					}
-					continue
-				}
-				if nameLooksLikeLock(callee.Name()) {
-					changed = setHeld(held, shared, unknownLock, true) || changed
-				}
-			}
-		}
+		return nameLooksLikeLock(callee.Name())
 	}
-	return changed
+	var found bool
+	if staticCallee := common.StaticCallee(); staticCallee != nil {
+		callee := c.prog.SoleCallee(call)
+		if callee == nil {
+			// Synthetic wrapper (e.g., bound method or promoted method wrapper).
+			callee = staticCallee
+			if obj, ok := staticCallee.Object().(*types.Func); ok && c.prog.SSA != nil && c.prog.SSA.Pkg != nil {
+				if target := c.prog.SSA.Pkg.Prog.FuncValue(obj); target != nil && c.locks[target] != nil {
+					callee = target
+				}
+			}
+		}
+		found = acquires(callee)
+	} else if callees := c.prog.Callees(call); len(callees) > 0 {
+		found = slices.ContainsFunc(callees, acquires)
+	} else {
+		found = common.IsInvoke() && nameLooksLikeLock(common.Method.Name())
+	}
+	return found && setHeld(held, shared, unknownLock, true)
 }
 
 // localAcquiresLock reports whether a local callee can return holding a lock:

@@ -58,14 +58,10 @@ func (c *checker) withGuards(body *summary, accesses []access, call ssa.CallInst
 // a condition on a parameter makes the access blind.
 func (c *checker) guarded(body *summary, accesses []access, strict bool, start *ssa.Go) []access {
 	r := guardReader{c: c, body: body, locator: c.locatorFor(body.ctx), strict: strict}
-	guardedDefer := false
-	for _, b := range body.fn.Blocks {
-		for _, instr := range b.Instrs {
-			if d, ok := instr.(*ssa.Defer); ok && hasGuards(d) {
-				guardedDefer = true
-			}
-		}
-	}
+	guardedDefer := engine.AnyInstr(body.fn, func(instr ssa.Instruction) bool {
+		d, ok := instr.(*ssa.Defer)
+		return ok && hasGuards(d)
+	})
 	// Two branches can make the same access, so that the body makes it
 	// on every path. Such an access needs no condition.
 	covered := make(map[coverKey]bool)

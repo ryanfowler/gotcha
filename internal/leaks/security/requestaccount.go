@@ -71,7 +71,7 @@ func checkOwnAccount(c *inspect.Checker, fn *ssa.Function, save *ssa.Call) {
 		}
 	}
 	field := rightsField(account, isMap)
-	runsHooks := inspect.CalleeOf(&save.Call).Name() != "UpdateColumns"
+	runsHooks := engine.CalleeOf(&save.Call).Name() != "UpdateColumns"
 	if field == "" || runsHooks && inspect.HasMethod(types.NewPointer(account), "BeforeUpdate", "BeforeSave") {
 		return
 	}
@@ -179,7 +179,7 @@ func usesRights(instr ssa.Instruction) bool {
 			return true
 		}
 	case ssa.CallInstruction:
-		if callee := inspect.CalleeOf(x.Common()); callee != nil && isRight(callee.Name()) {
+		if callee := engine.CalleeOf(x.Common()); callee != nil && isRight(callee.Name()) {
 			return true
 		}
 	}

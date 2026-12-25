@@ -218,7 +218,7 @@ func (w *WaitResult) findWaits(funcs []*ssa.Function) {
 						users[used] = append(users[used], fn)
 					}
 					for _, arg := range common.Args {
-						if used := w.resolveLocal(funcOf(arg)); used != nil {
+						if used := w.resolveLocal(engine.FuncValue(arg)); used != nil {
 							users[used] = append(users[used], fn)
 						}
 					}
@@ -236,18 +236,6 @@ func (w *WaitResult) findWaits(funcs []*ssa.Function) {
 			}
 		}
 	}
-}
-
-// funcOf returns the function behind a function name or a closure, or nil.
-func funcOf(v ssa.Value) *ssa.Function {
-	switch x := v.(type) {
-	case *ssa.Function:
-		return x
-	case *ssa.MakeClosure:
-		fn, _ := x.Fn.(*ssa.Function)
-		return fn
-	}
-	return nil
 }
 
 // funcKey returns a stable identifier for a package-level function or method
@@ -309,7 +297,7 @@ func (w *WaitResult) isQuietCall(common *ssa.CallCommon, callee *ssa.Function) b
 func (w *WaitResult) argMayWait(arg ssa.Value) bool {
 	switch u := arg.Type().Underlying().(type) {
 	case *types.Signature:
-		if local := w.resolveLocal(funcOf(arg)); local != nil {
+		if local := w.resolveLocal(engine.FuncValue(arg)); local != nil {
 			if wait, ok := w.mayWait[local]; ok {
 				return wait
 			}

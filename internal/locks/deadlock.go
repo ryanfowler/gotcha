@@ -185,19 +185,9 @@ func syncOnceCallback(call *ssa.Call) (ssa.Value, bool) {
 	if _, cb, ok := isOnceDoCall(call); ok {
 		return cb, true
 	}
-	callee := call.Call.StaticCallee()
-	if callee == nil {
-		return nil, false
-	}
-	obj, ok := callee.Object().(*types.Func)
-	if !ok || obj.Pkg() == nil || obj.Pkg().Path() != "sync" || obj.Signature().Recv() != nil {
-		return nil, false
-	}
-	switch obj.Name() {
-	case "OnceFunc", "OnceValue", "OnceValues":
-		if len(call.Call.Args) == 1 {
-			return call.Call.Args[0], true
-		}
+	if len(call.Call.Args) == 1 &&
+		engine.FuncIs(engine.CalleeOf(&call.Call), "sync.OnceFunc", "sync.OnceValue", "sync.OnceValues") {
+		return call.Call.Args[0], true
 	}
 	return nil, false
 }

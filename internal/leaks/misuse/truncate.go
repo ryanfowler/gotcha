@@ -83,7 +83,7 @@ func onlyWrites(file ssa.Value, write **ssa.CallCommon) bool {
 			if _, start := ref.(*ssa.Go); start {
 				return false
 			}
-			callee := inspect.CalleeOf(call)
+			callee := engine.CalleeOf(call)
 			if callee == nil {
 				return false
 			}
@@ -189,7 +189,7 @@ func isNewFile(c *inspect.Checker, at ssa.Instruction, path ssa.Value, depth int
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			if call, ok := instr.(ssa.CallInstruction); ok && engine.MayPrecede(instr, at, nil) {
-				if callee := inspect.CalleeOf(call.Common()); callee != nil && provesNewFile(callee) {
+				if callee := engine.CalleeOf(call.Common()); callee != nil && provesNewFile(callee) {
 					return true
 				}
 			}
@@ -228,7 +228,7 @@ func pathParts(c *inspect.Checker, path ssa.Value, depth int) (param *ssa.Parame
 		text, _ := inspect.StringConst(x)
 		return nil, strings.HasPrefix(text, "/dev/") || strings.HasPrefix(text, "/proc/") || strings.HasPrefix(text, "/sys/")
 	case *ssa.Call:
-		callee := inspect.CalleeOf(&x.Call)
+		callee := engine.CalleeOf(&x.Call)
 		switch {
 		case callee == nil:
 		case strings.HasPrefix(callee.FullName(), "(time.Time)."):
@@ -374,7 +374,7 @@ func mentionsExist(fn *ssa.Function) bool {
 		for _, instr := range b.Instrs {
 			switch x := instr.(type) {
 			case *ssa.Call:
-				if callee := inspect.CalleeOf(&x.Call); engine.FuncIs(callee, "os.IsExist") {
+				if callee := engine.CalleeOf(&x.Call); engine.FuncIs(callee, "os.IsExist") {
 					return true
 				}
 			case *ssa.UnOp:

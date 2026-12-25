@@ -532,3 +532,61 @@ func PosOf(instr ssa.Instruction) token.Pos {
 		before = b.Instrs
 	}
 }
+
+// FuncValue returns the function behind a function literal or function name, or nil.
+func FuncValue(v ssa.Value) *ssa.Function {
+	switch x := v.(type) {
+	case *ssa.Function:
+		return x
+	case *ssa.MakeClosure:
+		fn, _ := x.Fn.(*ssa.Function)
+		return fn
+	}
+	return nil
+}
+
+// OnlyGo reports whether closure fn is only ever launched directly via a go
+// statement (never called synchronously, deferred, stored, or passed as a value).
+func OnlyGo(fn *ssa.Function) bool {
+	if fn.Parent() == nil || fn.Referrers() == nil {
+		return false
+	}
+	foundGo := false
+	checkRefs := func(v ssa.Value) bool {
+		if v.Referrers() == nil {
+			return false
+		}
+		for _, ref := range *v.Referrers() {
+			switch r := ref.(type) {
+			case *ssa.DebugRef:
+			case *ssa.Go:
+				if r.Call.Value == v {
+					foundGo = true
+					continue
+				}
+				return false
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	for _, ref := range *fn.Referrers() {
+		switch r := ref.(type) {
+		case *ssa.DebugRef:
+		case *ssa.MakeClosure:
+			if !checkRefs(r) {
+				return false
+			}
+		case *ssa.Go:
+			if r.Call.Value == fn {
+				foundGo = true
+				continue
+			}
+			return false
+		default:
+			return false
+		}
+	}
+	return foundGo
+}

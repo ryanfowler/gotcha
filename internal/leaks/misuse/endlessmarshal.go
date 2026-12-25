@@ -79,7 +79,7 @@ func runsEncoder(call *ssa.Call, fn *ssa.Function, encoder encoder) bool {
 	if given, ok := engine.Origin(call.Call.Value).(*ssa.Parameter); ok && fn.Name() == "UnmarshalYAML" {
 		return slices.Contains(fn.Params, given) // func(unmarshal func(any) error) error
 	}
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	if !encoder.has(callee) {
 		return false
 	}

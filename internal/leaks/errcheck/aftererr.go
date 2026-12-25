@@ -83,7 +83,7 @@ func checkUseAfterError(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, wh
 		}
 		c.Emit(fn, report.RuleUseAfterError, pos, engine.Frame(fn).RelString(c.Pass.Pkg),
 			"the "+what+" is used although the call failed",
-			fmt.Sprintf("the %s from %s is nil if the call fails, and %s; %s; do not use it if the error is not nil", what, inspect.CalleeOf(&call.Call).Name(), consequence, why),
+			fmt.Sprintf("the %s from %s is nil if the call fails, and %s; %s; do not use it if the error is not nil", what, engine.CalleeOf(&call.Call).Name(), consequence, why),
 			[]report.Evidence{
 				{Pos: call.Pos(), Label: "the call gives the " + what + " and an error here"},
 				{Pos: check, Label: label},
@@ -118,7 +118,7 @@ func failedSteps(err ssa.Value) []failedStep {
 			same := true // whether test is true for the target
 			switch x := ref.(type) {
 			case *ssa.Call:
-				if callee := inspect.CalleeOf(&x.Call); callee != nil && len(x.Call.Args) > 0 && x.Call.Args[0] == v && examinesOneError[callee.FullName()] {
+				if callee := engine.CalleeOf(&x.Call); callee != nil && len(x.Call.Args) > 0 && x.Call.Args[0] == v && examinesOneError[callee.FullName()] {
 					test, target = x, targetOf(callee.FullName(), x.Call.Args[1:])
 				}
 			case *ssa.BinOp:

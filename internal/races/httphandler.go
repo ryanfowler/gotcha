@@ -3,7 +3,6 @@ package races
 import (
 	"go/token"
 	"go/types"
-	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -30,31 +29,26 @@ func (c *checker) httpHandlerFunc(call *ssa.Call) (ssa.Value, ssa.Value, bool) {
 		return nil, nil, false
 	}
 	recv := engine.RecvName(m)
+	var mux, arg ssa.Value
 	switch {
-	case recv == "" && m.Name() == "HandleFunc" && len(call.Call.Args) == 2:
-		return call.Call.Args[1], nil, true
-	case recv == "ServeMux" && m.Name() == "HandleFunc" && len(call.Call.Args) == 3:
-		mux := call.Call.Args[0]
+	case recv == "" && len(call.Call.Args) == 2:
+		arg = call.Call.Args[1]
+	case recv == "ServeMux" && len(call.Call.Args) == 3:
+		mux, arg = call.Call.Args[0], call.Call.Args[2]
 		if localMux, ok := resolveLocalServeMux(mux); ok && !localMuxRunsConcurrently(localMux) {
 			return nil, nil, false
 		}
 		if isDefaultServeMux(mux) {
 			mux = nil
 		}
-		return call.Call.Args[2], mux, true
-	case recv == "" && m.Name() == "Handle" && len(call.Call.Args) == 2:
-		if fn := unwrapHTTPHandlerFunc(call.Call.Args[1]); fn != nil {
-			return fn, nil, true
-		}
-	case recv == "ServeMux" && m.Name() == "Handle" && len(call.Call.Args) == 3:
-		mux := call.Call.Args[0]
-		if localMux, ok := resolveLocalServeMux(mux); ok && !localMuxRunsConcurrently(localMux) {
-			return nil, nil, false
-		}
-		if fn := unwrapHTTPHandlerFunc(call.Call.Args[2]); fn != nil {
-			if isDefaultServeMux(mux) {
-				mux = nil
-			}
+	default:
+		return nil, nil, false
+	}
+	switch m.Name() {
+	case "HandleFunc":
+		return arg, mux, true
+	case "Handle":
+		if fn := unwrapHTTPHandlerFunc(arg); fn != nil {
 			return fn, mux, true
 		}
 	}
@@ -81,14 +75,8 @@ func resolveLocalServeMux(v ssa.Value) (ssa.Value, bool) {
 		return v, true
 	}
 	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
-		var alloc *ssa.Alloc
-		switch x := load.X.(type) {
-		case *ssa.Alloc:
-			alloc = x
-		case *ssa.FreeVar:
-			alloc = resolveFreeVarAlloc(x)
-		}
-		if alloc != nil {
+		cell, _ := engine.Variable(load.X)
+		if alloc, ok := cell.(*ssa.Alloc); ok {
 			if sole, ok := engine.SoleValue(alloc); ok && isDirectLocalServeMux(sole) {
 				return alloc, true
 			}
@@ -97,59 +85,13 @@ func resolveLocalServeMux(v ssa.Value) (ssa.Value, bool) {
 	return nil, false
 }
 
-// resolveFreeVarAlloc traces a captured *ssa.FreeVar back through enclosing
-// *ssa.MakeClosure bindings to a single outer *ssa.Alloc cell, or returns nil.
-func resolveFreeVarAlloc(fv *ssa.FreeVar) *ssa.Alloc {
-	for fv != nil {
-		clFn := fv.Parent()
-		if clFn == nil || clFn.Parent() == nil {
-			return nil
-		}
-		fvIdx := slices.Index(clFn.FreeVars, fv)
-		if fvIdx < 0 {
-			return nil
-		}
-		outer := clFn.Parent()
-		var binding ssa.Value
-		for _, b := range outer.Blocks {
-			for _, instr := range b.Instrs {
-				mc, ok := instr.(*ssa.MakeClosure)
-				if !ok || mc.Fn != clFn || fvIdx >= len(mc.Bindings) {
-					continue
-				}
-				if binding != nil && binding != mc.Bindings[fvIdx] {
-					return nil
-				}
-				binding = mc.Bindings[fvIdx]
-			}
-		}
-		switch b := binding.(type) {
-		case *ssa.Alloc:
-			return b
-		case *ssa.FreeVar:
-			fv = b
-		default:
-			return nil
-		}
-	}
-	return nil
-}
-
 func isDirectLocalServeMux(v ssa.Value) bool {
 	switch x := v.(type) {
 	case *ssa.Call:
-		if x.Call.IsInvoke() {
-			return false
-		}
-		callee := x.Call.StaticCallee()
-		if callee == nil {
-			return false
-		}
-		m, ok := callee.Object().(*types.Func)
-		return ok && m.Pkg() != nil && m.Pkg().Path() == "net/http" && m.Name() == "NewServeMux"
+		return engine.FuncIs(engine.CalleeOf(&x.Call), "net/http.NewServeMux")
 	case *ssa.Alloc:
 		ptr, ok := x.Type().(*types.Pointer)
-		return ok && isNamed(ptr.Elem(), "net/http", "ServeMux")
+		return ok && engine.IsNamed(ptr.Elem(), "net/http", "ServeMux")
 	}
 	return false
 }
@@ -232,7 +174,7 @@ func localMuxRunsConcurrently(root ssa.Value) bool {
 					return false
 				}
 				ptr, ok := fa.X.Type().Underlying().(*types.Pointer)
-				if !ok || !isNamed(ptr.Elem(), "net/http", "Server") {
+				if !ok || !engine.IsNamed(ptr.Elem(), "net/http", "Server") {
 					return false
 				}
 				if f, ok := engine.FieldVar(fa); !ok || f.Name() != "Handler" {

@@ -72,13 +72,13 @@ func writeTo(file ssa.Value) ssa.Instruction {
 	}
 	i := slices.IndexFunc(uses, func(use ssa.Instruction) bool {
 		call, ok := use.(ssa.CallInstruction)
-		if !ok || inspect.CalleeOf(call.Common()) == nil {
+		if !ok || engine.CalleeOf(call.Common()) == nil {
 			return false
 		}
 		if name, on := inspect.MethodCall(call.Common()); on != nil {
 			return writesFile.Matches(name) && inspect.MadeFrom(on) == file
 		}
-		return writesToFirst.HasFunc(inspect.CalleeOf(call.Common())) && inspect.MadeFrom(call.Common().Args[0]) == file
+		return writesToFirst.HasFunc(engine.CalleeOf(call.Common())) && inspect.MadeFrom(call.Common().Args[0]) == file
 	})
 	if i < 0 {
 		return nil

@@ -90,7 +90,7 @@ func isPreflight(at ssa.Instruction) (found bool) {
 
 // ginMethod returns the name of the method of the context of gin that call uses, or "".
 func ginMethod(call *ssa.CallCommon) string {
-	callee := inspect.CalleeOf(call)
+	callee := engine.CalleeOf(call)
 	if callee == nil || callee.Signature().Recv() == nil || !inspect.IsGinContext(callee.Signature().Recv().Type()) {
 		return ""
 	}
@@ -141,7 +141,7 @@ func isRecovery(instr ssa.Instruction) bool {
 //
 //	session := sessions.Default(c)
 func readsContext(call *ssa.CallCommon) bool {
-	callee := inspect.CalleeOf(call)
+	callee := engine.CalleeOf(call)
 	if callee == nil || ginMethod(call) != "" || call.Signature().Results().Len() == 0 {
 		return false
 	}
@@ -152,6 +152,6 @@ func readsContext(call *ssa.CallCommon) bool {
 func reportMiddleware(c *inspect.Checker, fn *ssa.Function, reply *ssa.Call) {
 	c.Emit(fn, report.RuleMiddlewareWithoutAbort, reply.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"a middleware answers the request, but the next handlers still run",
-		fmt.Sprintf("%s sends the answer, but does not stop gin, which then calls the next handlers for this request; use AbortWithStatusJSON, or call Abort", inspect.CalleeOf(&reply.Call).Name()),
+		fmt.Sprintf("%s sends the answer, but does not stop gin, which then calls the next handlers for this request; use AbortWithStatusJSON, or call Abort", engine.CalleeOf(&reply.Call).Name()),
 		[]report.Evidence{{Pos: reply.Pos(), Label: "the middleware answers the request here, and does not call Abort", Kind: report.StepConflict}})
 }

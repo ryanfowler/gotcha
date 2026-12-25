@@ -192,7 +192,7 @@ func selectsText(b *ssa.BasicBlock) bool {
 // changesData reports whether call possibly changes the data of the program. A function of the standard library or of a web
 // framework does not, but a database does.
 func changesData(c *inspect.Checker, call *ssa.CallCommon) bool {
-	callee := inspect.CalleeOf(call)
+	callee := engine.CalleeOf(call)
 	if callee == nil {
 		_, isBuiltin := call.Value.(*ssa.Builtin)
 		return !isBuiltin
@@ -231,7 +231,7 @@ func rootOf(v ssa.Value) ssa.Value {
 			}
 			v = x.Tuple
 		case *ssa.Call:
-			if !keepsMeaning.HasFunc(inspect.CalleeOf(&x.Call)) {
+			if !keepsMeaning.HasFunc(engine.CalleeOf(&x.Call)) {
 				return nil
 			}
 			v = x.Call.Args[0]
@@ -300,7 +300,7 @@ func examinesSender(c *inspect.Checker, fn *ssa.Function, seen map[*ssa.Function
 			key, _ := inspect.StringConst(x.Index)
 			return namesSender.Matches(key)
 		case ssa.CallInstruction:
-			callee := inspect.CalleeOf(x.Common())
+			callee := engine.CalleeOf(x.Common())
 			if callee == nil {
 				return false
 			}

@@ -123,7 +123,7 @@ func (h *hearing) deafCase(st *ssa.SelectState) bool {
 		return h.deafCaseAfterStarter(st)
 	}
 	if h.recvOnly {
-		return st.Dir == types.RecvOnly && (h.deafRecvObject(channelObject(st.Chan)) || h.deafFieldChan(channelFieldKey(st.Chan)))
+		return st.Dir == types.RecvOnly && (h.deafObject(channelObject(st.Chan)) || h.deafFieldChan(channelFieldKey(st.Chan)))
 	}
 	if h.unheardCase(st) {
 		return true
@@ -380,32 +380,19 @@ func (h *hearing) selectPartnerPrecedesAfter(sel *ssa.Select, object ssa.Value, 
 func (h *hearing) deafRecv(instr ssa.Instruction) bool {
 	switch x := instr.(type) {
 	case *ssa.UnOp:
-		return x.Op == token.ARROW && h.deafRecvObject(channelObject(x.X))
+		return x.Op == token.ARROW && h.deafObject(channelObject(x.X))
 	case *ssa.Select:
 		for _, st := range x.States {
 			if st.Dir == types.SendOnly {
 				return false
 			}
-			if !engine.IsTimerChannel(st.Chan) && !h.deafRecvObject(channelObject(st.Chan)) {
+			if !engine.IsTimerChannel(st.Chan) && !h.deafObject(channelObject(st.Chan)) {
 				return false
 			}
 		}
 		return true
 	}
 	return false
-}
-
-func (h *hearing) deafRecvObject(object ssa.Value) bool {
-	if object == nil || object.Parent() != h.s.fn || h.s.spawnsTruncated() {
-		return false
-	}
-	if deaf, ok := h.deafTo[object]; ok {
-		return deaf
-	}
-	h.deafTo[object] = true
-	deaf := h.allSendersDeaf(object)
-	h.deafTo[object] = deaf
-	return deaf
 }
 
 // allSendersDeaf reports whether no send or close on the channel object
@@ -427,27 +414,7 @@ func (h *hearing) allSendersDeaf(object ssa.Value) bool {
 		if h.c.runs(h.speaker)[user] {
 			return false
 		}
-		known := false
-		for _, g := range h.s.spawns {
-			fns := h.c.runs(g)
-			if !fns[user] {
-				continue
-			}
-			known = true
-			for fn := range fns {
-				for _, b := range fn.Blocks {
-					for _, instr := range b.Instrs {
-						if h.c.calleeIn(instr, fns) {
-							continue
-						}
-						if h.c.orders.of(instr).acquire != 0 && !starterHearing.deaf(instr) {
-							return false
-						}
-					}
-				}
-			}
-		}
-		if !known {
+		if known, silent := h.relayed(user, starterHearing); !known || !silent {
 			return false
 		}
 	}
@@ -482,7 +449,11 @@ func (h *hearing) deafObject(object ssa.Value) bool {
 	}
 	mark := len(h.deafJournal)
 	h.deafTo[object] = true
-	deaf := h.allDeaf(object)
+	all := h.allDeaf
+	if h.recvOnly {
+		all = h.allSendersDeaf
+	}
+	deaf := all(object)
 	if !deaf {
 		h.rollbackDeaf(mark)
 		h.deafTo[object] = false
@@ -491,6 +462,31 @@ func (h *hearing) deafObject(object ssa.Value) bool {
 	h.deafTo[object] = true
 	h.deafJournal = append(h.deafJournal, deafEntry{object: object})
 	return true
+}
+
+// relayed reports whether any goroutine spawned by s.fn runs user and, if so,
+// whether every acquire in those goroutines is deaf to w.
+func (h *hearing) relayed(user *ssa.Function, w *hearing) (known, silent bool) {
+	for _, g := range h.s.spawns {
+		fns := h.c.runs(g)
+		if !fns[user] {
+			continue
+		}
+		known = true
+		for fn := range fns {
+			for _, b := range fn.Blocks {
+				for _, instr := range b.Instrs {
+					if h.c.calleeIn(instr, fns) {
+						continue // its instructions have their own check
+					}
+					if h.c.orders.of(instr).acquire != 0 && !w.deaf(instr) {
+						return true, false
+					}
+				}
+			}
+		}
+	}
+	return known, true
 }
 
 // allDeaf reports whether no goroutine that signals on the object can be,
@@ -507,27 +503,7 @@ func (h *hearing) allDeaf(object ssa.Value) bool {
 		if h.c.runs(h.speaker)[user] {
 			return false
 		}
-		known := false
-		for _, g := range h.s.spawns {
-			fns := h.c.runs(g)
-			if !fns[user] {
-				continue
-			}
-			known = true
-			for fn := range fns {
-				for _, b := range fn.Blocks {
-					for _, instr := range b.Instrs {
-						if h.c.calleeIn(instr, fns) {
-							continue // its instructions have their own check
-						}
-						if h.c.orders.of(instr).acquire != 0 && !h.deaf(instr) {
-							return false
-						}
-					}
-				}
-			}
-		}
-		if !known {
+		if known, silent := h.relayed(user, h); !known || !silent {
 			return false
 		}
 	}
@@ -648,30 +624,13 @@ func isSemaphoreMethod(m *types.Func) bool {
 
 func isUncancelableContext(v ssa.Value) bool {
 	call, ok := v.(*ssa.Call)
-	if !ok {
-		return false
-	}
-	callee := call.Call.StaticCallee()
-	if callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil {
-		return false
-	}
-	if callee.Object().Pkg().Path() != "context" {
-		return false
-	}
-	name := callee.Object().Name()
-	return name == "Background" || name == "TODO"
+	return ok && engine.FuncIs(engine.CalleeOf(&call.Call), "context.Background", "context.TODO")
 }
 
 func semObject(v ssa.Value) ssa.Value {
-	x, ok := engine.Origin(v).(*ssa.Call)
-	if !ok {
-		return nil
-	}
-	if callee := x.Call.StaticCallee(); callee != nil {
-		if m, isFunc := callee.Object().(*types.Func); isFunc &&
-			m.Pkg() != nil && m.Pkg().Path() == "golang.org/x/sync/semaphore" && m.Name() == "NewWeighted" {
-			return x
-		}
+	if x, ok := engine.Origin(v).(*ssa.Call); ok &&
+		engine.FuncIs(engine.CalleeOf(&x.Call), "golang.org/x/sync/semaphore.NewWeighted") {
+		return x
 	}
 	return nil
 }
@@ -711,13 +670,9 @@ func errgroupObject(v ssa.Value) ssa.Value {
 		return x
 	case *ssa.Extract:
 		if x.Index == 0 {
-			if call, isCall := x.Tuple.(*ssa.Call); isCall {
-				if callee := call.Call.StaticCallee(); callee != nil {
-					if m, isFunc := callee.Object().(*types.Func); isFunc &&
-						m.Pkg() != nil && m.Pkg().Path() == "golang.org/x/sync/errgroup" && m.Name() == "WithContext" {
-						return x
-					}
-				}
+			if call, ok := x.Tuple.(*ssa.Call); ok &&
+				engine.FuncIs(engine.CalleeOf(&call.Call), "golang.org/x/sync/errgroup.WithContext") {
+				return x
 			}
 		}
 	}
@@ -849,7 +804,7 @@ func (c *checker) buildFieldChans() map[engine.FieldKey]*fieldChanInfo {
 				if f, ok := instr.(*ssa.Field); ok {
 					elem := f.Type()
 					_, isChan := elem.Underlying().(*types.Chan)
-					isWG := isNamed(elem, "sync", "WaitGroup")
+					isWG := engine.IsNamed(elem, "sync", "WaitGroup")
 					isAtomic := isTypedAtomic(elem) != ""
 					if isChan || isWG || isAtomic {
 						if key, ok := resolveValueFieldKey(f); ok {
@@ -868,7 +823,7 @@ func (c *checker) buildFieldChans() map[engine.FieldKey]*fieldChanInfo {
 				}
 				elem := ptr.Elem()
 				_, isChan := elem.Underlying().(*types.Chan)
-				isWG := isNamed(elem, "sync", "WaitGroup")
+				isWG := engine.IsNamed(elem, "sync", "WaitGroup")
 				isAtomic := isTypedAtomic(elem) != ""
 				if !isChan && !isWG && !isAtomic {
 					continue
@@ -882,67 +837,14 @@ func (c *checker) buildFieldChans() map[engine.FieldKey]*fieldChanInfo {
 					info.closedWorld = false
 					continue
 				}
-				if isWG {
+				if !isChan {
 					for _, ref := range *fa.Referrers() {
-						switch r := ref.(type) {
-						case *ssa.DebugRef:
-						case ssa.CallInstruction:
-							common := r.Common()
-							callee := common.StaticCallee()
-							if callee == nil || common.IsInvoke() || len(common.Args) == 0 || common.Args[0] != fa {
-								info.closedWorld = false
-								continue
-							}
-							m, ok := callee.Object().(*types.Func)
-							if !ok || !isWaitGroupMethod(m) {
-								info.closedWorld = false
-								continue
-							}
-							switch m.Name() {
-							case "Wait":
-								info.receivers[fn] = true
-							case "Go":
-								if len(common.Args) != 2 {
-									info.closedWorld = false
-									continue
-								}
-								cb, known := c.resolve(common.Args[1], nil)
-								if !known {
-									info.closedWorld = false
-									continue
-								}
-								info.senders[cb.fn] = true
-							default:
-								info.senders[fn] = true
-							}
-						default:
-							info.closedWorld = false
+						if _, ok := ref.(*ssa.DebugRef); ok {
+							continue
 						}
-					}
-					continue
-				}
-				if isAtomic {
-					for _, ref := range *fa.Referrers() {
-						switch r := ref.(type) {
-						case *ssa.DebugRef:
-						case ssa.CallInstruction:
-							common := r.Common()
-							callee := common.StaticCallee()
-							if callee == nil || common.IsInvoke() || len(common.Args) == 0 || common.Args[0] != fa {
-								info.closedWorld = false
-								continue
-							}
-							m, ok := callee.Object().(*types.Func)
-							if !ok || m.Pkg() == nil || m.Pkg().Path() != "sync/atomic" {
-								info.closedWorld = false
-								continue
-							}
-							if strings.HasPrefix(m.Name(), "Load") {
-								info.receivers[fn] = true
-							} else {
-								info.senders[fn] = true
-							}
-						default:
+						call, ok := ref.(ssa.CallInstruction)
+						if !ok || call.Common().StaticCallee() == nil ||
+							!c.signalsInCall(call, fa, info.senders, func(ssa.Value) bool { return false }) {
 							info.closedWorld = false
 						}
 					}
@@ -1063,25 +965,9 @@ func (h *hearing) allFieldSendersDeaf(key engine.FieldKey) bool {
 		if user == h.s.fn {
 			continue
 		}
-		known := false
-		for _, g := range h.s.spawns {
-			fns := h.c.runs(g)
-			if !fns[user] {
-				continue
-			}
-			known = true
-			for fn := range fns {
-				for _, b := range fn.Blocks {
-					for _, instr := range b.Instrs {
-						if h.c.calleeIn(instr, fns) {
-							continue
-						}
-						if h.c.orders.of(instr).acquire != 0 && !h.deaf(instr) {
-							return false
-						}
-					}
-				}
-			}
+		known, silent := h.relayed(user, h)
+		if !silent {
+			return false
 		}
 		if !known {
 			if isNestedIn(user, h.s.fn) {
@@ -1365,31 +1251,12 @@ func (c *checker) signalsInCall(call ssa.CallInstruction, v ssa.Value, users map
 	}
 	if m, ok := callee.Object().(*types.Func); ok {
 		switch {
-		case isWaitGroupMethod(m):
+		case isWaitGroupMethod(m), isGroupMethod(m), isSemaphoreMethod(m):
 			if len(common.Args) == 0 || common.Args[0] != v {
 				return false
 			}
 			switch m.Name() {
-			case "Wait":
-			case "Go":
-				if len(common.Args) != 2 {
-					return false
-				}
-				cb, known := c.resolve(common.Args[1], nil)
-				if !known {
-					return false
-				}
-				users[cb.fn] = true
-			default:
-				users[call.Parent()] = true
-			}
-			return true
-		case isGroupMethod(m):
-			if len(common.Args) == 0 || common.Args[0] != v {
-				return false
-			}
-			switch m.Name() {
-			case "Wait", "SetLimit":
+			case "Wait", "SetLimit", "Acquire", "TryAcquire":
 			case "Go", "TryGo":
 				if len(common.Args) != 2 {
 					return false
@@ -1399,16 +1266,6 @@ func (c *checker) signalsInCall(call ssa.CallInstruction, v ssa.Value, users map
 					return false
 				}
 				users[cb.fn] = true
-			default:
-				users[call.Parent()] = true
-			}
-			return true
-		case isSemaphoreMethod(m):
-			if len(common.Args) == 0 || common.Args[0] != v {
-				return false
-			}
-			switch m.Name() {
-			case "Acquire", "TryAcquire":
 			default:
 				users[call.Parent()] = true
 			}

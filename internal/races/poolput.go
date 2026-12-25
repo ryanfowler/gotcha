@@ -2,7 +2,6 @@ package races
 
 import (
 	"go/token"
-	"go/types"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -50,7 +49,7 @@ func (c *checker) findPoolPutWrappers() map[*ssa.Function]int {
 		default:
 			continue
 		}
-		if !isPoolTrackableType(fn.Params[paramIdx].Type()) {
+		if !isReference(fn.Params[paramIdx].Type()) {
 			continue
 		}
 		cands = append(cands, candidate{fn: fn, paramIdx: paramIdx})
@@ -139,23 +138,8 @@ func dominatedByNilParam(ret *ssa.Return, param *ssa.Parameter) bool {
 	return isNil
 }
 
-func isDirectSyncPoolPut(common *ssa.CallCommon) bool {
-	if common.IsInvoke() || len(common.Args) != 2 {
-		return false
-	}
-	callee := common.StaticCallee()
-	if callee == nil {
-		return false
-	}
-	m, ok := callee.Object().(*types.Func)
-	if !ok || m.Pkg() == nil || m.Pkg().Path() != "sync" || m.Name() != "Put" {
-		return false
-	}
-	return engine.RecvName(m) == "Pool"
-}
-
 func (c *checker) poolPutArg(common *ssa.CallCommon, wrappers map[*ssa.Function]int) (ssa.Value, bool) {
-	if isDirectSyncPoolPut(common) {
+	if len(common.Args) == 2 && engine.FuncIs(engine.CalleeOf(common), "(*sync.Pool).Put") {
 		return common.Args[1], true
 	}
 	if !common.IsInvoke() {
@@ -185,17 +169,6 @@ func (c *checker) poolPutArg(common *ssa.CallCommon, wrappers map[*ssa.Function]
 	return nil, false
 }
 
-func isPoolTrackableType(t types.Type) bool {
-	if t == nil {
-		return false
-	}
-	switch t.Underlying().(type) {
-	case *types.Pointer, *types.Slice, *types.Map:
-		return true
-	}
-	return false
-}
-
 // poolRootValue unwraps interface/type conversions and sole-stored local allocs
 // to find the concrete pooled object. Returns nil if the value is nil, not a
 // pointer/slice/map, or cannot be tracked unambiguously.
@@ -209,12 +182,12 @@ func poolRootValue(fn *ssa.Function, v ssa.Value) ssa.Value {
 	}
 	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
 		if alloc, ok := load.X.(*ssa.Alloc); ok {
-			if sole := soleStoreInFunc(fn, alloc); sole != nil {
+			if sole, ok := soleLocalStoreValue(alloc); ok {
 				v = unwrapMakeInterface(sole)
 			}
 		}
 	}
-	if v == nil || !isPoolTrackableType(v.Type()) {
+	if v == nil || !isReference(v.Type()) {
 		return nil
 	}
 	if c, ok := v.(*ssa.Const); ok && c.IsNil() {
@@ -280,14 +253,14 @@ func (c *checker) deferClosurePoolPutRoots(fn *ssa.Function, d *ssa.Defer, wrapp
 		if closureDetachesBeforePut(arg, put) {
 			continue
 		}
-		fieldDetached := closureDetachesSliceField(arg, put)
+		fieldDetached := detachesSliceField(arg, put, 0)
 		var outerVal ssa.Value
 		if load, ok := arg.(*ssa.UnOp); ok && load.Op == token.MUL {
 			if fv, ok := load.X.(*ssa.FreeVar); ok {
 				for i, cfv := range clFn.FreeVars {
 					if cfv == fv && i < len(bindings) {
 						if alloc, ok := bindings[i].(*ssa.Alloc); ok {
-							outerVal = soleStoreInFunc(fn, alloc)
+							outerVal, _ = soleLocalStoreValue(alloc)
 						}
 						break
 					}

@@ -90,10 +90,10 @@ func checkColumnCount(c *inspect.Checker, fn *ssa.Function, scan *ssa.Call) {
 		result = x.Tuple
 	}
 	query, ok := result.(*ssa.Call)
-	if !ok || inspect.CalleeOf(&query.Call) == nil {
+	if !ok || engine.CalleeOf(&query.Call) == nil {
 		return
 	}
-	statement, ok := statementOf(query, c.FullName(inspect.CalleeOf(&query.Call)))
+	statement, ok := statementOf(query, c.FullName(engine.CalleeOf(&query.Call)))
 	if !ok {
 		return
 	}

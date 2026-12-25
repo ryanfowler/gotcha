@@ -31,7 +31,7 @@ func CheckLostFractions(c *inspect.Checker) {
 				reportRandomFraction(c, fn, random, x)
 			}
 		case *ssa.Call:
-			callee := inspect.CalleeOf(&x.Call)
+			callee := engine.CalleeOf(&x.Call)
 			if !engine.FuncIs(callee, "math.Ceil", "math.Round") {
 				return
 			}
@@ -70,7 +70,7 @@ func randomFractionOf(convert *ssa.Convert) *ssa.Call {
 	if !ok || !isInteger(convert.Type()) || isInteger(convert.X.Type()) {
 		return nil
 	}
-	if callee := inspect.CalleeOf(&call.Call); !randomFraction.HasFunc(callee) {
+	if callee := engine.CalleeOf(&call.Call); !randomFraction.HasFunc(callee) {
 		return nil
 	}
 	return call
@@ -116,7 +116,7 @@ func usesFraction(convert *ssa.Convert) bool {
 			return (x.Op == token.SUB || x.Op == token.MUL) && (sameNumber(x.X, convert.X) || sameNumber(x.Y, convert.X)) &&
 				!isInteger(x.Type())
 		case *ssa.Call:
-			callee := inspect.CalleeOf(&x.Call)
+			callee := engine.CalleeOf(&x.Call)
 			return engine.FuncIs(callee, "math.Modf") && sameNumber(x.Call.Args[0], convert.X)
 		}
 		return false
@@ -166,7 +166,7 @@ func isInteger(t types.Type) bool {
 }
 
 func reportRandomFraction(c *inspect.Checker, fn *ssa.Function, random *ssa.Call, convert *ssa.Convert) {
-	name := inspect.CalleeOf(&random.Call).Name()
+	name := engine.CalleeOf(&random.Call).Name()
 	c.Emit(fn, report.RuleLostFraction, random.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the conversion to an integer always gives 0",
 		"the result of "+name+" is less than 1, so its conversion to an integer is always 0; multiply before the conversion",
@@ -186,7 +186,7 @@ func isClock(v ssa.Value) bool {
 	if !ok {
 		return false
 	}
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	return callee != nil && clockPart.Matches(callee.Name())
 }
 
@@ -295,7 +295,7 @@ func endsWithEmpty(list ssa.Value) bool {
 	if !ok {
 		return false
 	}
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	return callee != nil && callee.Pkg() != nil && (callee.Pkg().Path() == "strings" || callee.Pkg().Path() == "bytes")
 }
 

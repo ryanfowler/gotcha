@@ -300,13 +300,13 @@ func (o *orders) resolve(instr ssa.CallInstruction) order {
 	}
 	common := instr.Common()
 	if common.IsInvoke() {
-		if isNamed(common.Value.Type(), "context", "Context") && common.Method.Name() == "Err" {
+		if engine.IsNamed(common.Value.Type(), "context", "Context") && common.Method.Name() == "Err" {
 			return order{acquire: byCancel}
 		}
 		if isHarmless(common.Value.Type()) {
 			return order{}
 		}
-		if isNamed(common.Value.Type(), "sync", "Locker") {
+		if engine.IsNamed(common.Value.Type(), "sync", "Locker") {
 			switch common.Method.Name() {
 			case "Lock":
 				return order{acquire: byLock}
@@ -330,7 +330,7 @@ func (o *orders) resolve(instr ssa.CallInstruction) order {
 		}
 		return unknownOrder
 	}
-	if !common.IsInvoke() && (isNamed(common.Value.Type(), "context", "CancelFunc") || isNamed(common.Value.Type(), "context", "CancelCauseFunc")) {
+	if !common.IsInvoke() && (engine.IsNamed(common.Value.Type(), "context", "CancelFunc") || engine.IsNamed(common.Value.Type(), "context", "CancelCauseFunc")) {
 		if cancelFuncOriginatesFromContext(common.Value) {
 			return order{release: byCancel | bySignal}
 		}
@@ -381,10 +381,7 @@ func wrappedCallees(cg *callgraph.Graph, call ssa.CallInstruction) []*ssa.Functi
 		if n == nil || n.Func == nil {
 			return false
 		}
-		fn := n.Func
-		if origin := fn.Origin(); origin != nil {
-			fn = origin
-		}
+		fn := engine.Declared(n.Func)
 		if seen[fn] {
 			return true
 		}
@@ -431,7 +428,7 @@ func (o *orders) foreign(fn *ssa.Function, call *ssa.CallCommon) order {
 			if !isCallable(arg.Type()) {
 				continue
 			}
-			if body := functionValue(arg); body != nil {
+			if body := engine.FuncValue(arg); body != nil {
 				if ord, local := o.local(body); local {
 					sum = sum.or(ord)
 					continue
@@ -447,7 +444,7 @@ func (o *orders) foreign(fn *ssa.Function, call *ssa.CallCommon) order {
 	}
 	var sum order
 	for i, arg := range call.Args {
-		if body := functionValue(arg); body != nil {
+		if body := engine.FuncValue(arg); body != nil {
 			if ord, local := o.local(body); pure && local {
 				sum = sum.or(ord)
 				continue
@@ -497,13 +494,13 @@ func isHarmless(t types.Type) bool {
 	if types.Identical(t, types.Universe.Lookup("error").Type()) {
 		return true
 	}
-	return isNamed(t, "context", "Context")
+	return engine.IsNamed(t, "context", "Context")
 }
 
 // canSynchronize reports whether a value of type t can give access to a
 // synchronization object or to unknown code.
 func canSynchronize(t types.Type, seen map[types.Type]bool) bool {
-	if seen[t] || isHarmless(t) || isNamed(t, "time", "Time") {
+	if seen[t] || isHarmless(t) || engine.IsNamed(t, "time", "Time") {
 		return false
 	}
 	if named, ok := types.Unalias(t).(*types.Named); ok && named.Obj().Pkg() != nil {
@@ -516,43 +513,22 @@ func canSynchronize(t types.Type, seen map[types.Type]bool) bool {
 		return true
 	case *types.Basic:
 		return u.Kind() == types.UnsafePointer
-	case *types.Pointer:
-		if seen == nil {
-			seen = make(map[types.Type]bool)
-		}
-		seen[t] = true
-		return canSynchronize(u.Elem(), seen)
-	case *types.Slice:
-		if seen == nil {
-			seen = make(map[types.Type]bool)
-		}
-		seen[t] = true
-		return canSynchronize(u.Elem(), seen)
-	case *types.Array:
-		if seen == nil {
-			seen = make(map[types.Type]bool)
-		}
-		seen[t] = true
-		return canSynchronize(u.Elem(), seen)
+	}
+	if seen == nil {
+		seen = make(map[types.Type]bool)
+	}
+	seen[t] = true
+	switch u := t.Underlying().(type) {
 	case *types.Map:
-		if seen == nil {
-			seen = make(map[types.Type]bool)
-		}
-		seen[t] = true
 		return canSynchronize(u.Key(), seen) || canSynchronize(u.Elem(), seen)
 	case *types.Struct:
-		if u.NumFields() == 0 {
-			return false
-		}
-		if seen == nil {
-			seen = make(map[types.Type]bool)
-		}
-		seen[t] = true
-		for i := range u.NumFields() {
-			if canSynchronize(u.Field(i).Type(), seen) {
+		for f := range u.Fields() {
+			if canSynchronize(f.Type(), seen) {
 				return true
 			}
 		}
+	case interface{ Elem() types.Type }:
+		return canSynchronize(u.Elem(), seen)
 	}
 	return false
 }
@@ -651,27 +627,9 @@ func isGroupMethod(m *types.Func) bool {
 	return m.Pkg() != nil && m.Pkg().Path() == "golang.org/x/sync/errgroup" && engine.RecvName(m) == "Group"
 }
 
-func isNamed(t types.Type, pkg, name string) bool {
-	named, ok := types.Unalias(t).(*types.Named)
-	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == pkg && named.Obj().Name() == name
-}
-
 // isContextDone reports whether ch is the result of ctx.Done().
 func isContextDone(ch ssa.Value) bool {
 	call, ok := ch.(*ssa.Call)
 	return ok && call.Call.IsInvoke() && call.Call.Method.Name() == "Done" &&
-		isNamed(call.Call.Value.Type(), "context", "Context")
-}
-
-// functionValue returns the function behind a function literal or a
-// function name, or nil.
-func functionValue(v ssa.Value) *ssa.Function {
-	switch x := v.(type) {
-	case *ssa.Function:
-		return x
-	case *ssa.MakeClosure:
-		fn, _ := x.Fn.(*ssa.Function)
-		return fn
-	}
-	return nil
+		engine.IsNamed(call.Call.Value.Type(), "context", "Context")
 }

@@ -48,7 +48,7 @@ func CheckTimeUnits(c *inspect.Checker) {
 					reportTimeUnits(c, fn, x.Pos(), fmt.Sprintf("the first number is in %s, but the second number is in %s", a, b))
 				}
 			case *ssa.Call:
-				callee := inspect.CalleeOf(&x.Call)
+				callee := engine.CalleeOf(&x.Call)
 				if callee == nil {
 					break
 				}

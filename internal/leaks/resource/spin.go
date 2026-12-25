@@ -405,7 +405,7 @@ func pausesOrStops(instr ssa.Instruction) bool {
 	case *ssa.Send:
 		return true
 	case *ssa.Call:
-		callee := inspect.CalleeOf(&x.Call)
+		callee := engine.CalleeOf(&x.Call)
 		return callee != nil && endsByName.Matches(callee.Name())
 	}
 	return false
@@ -424,7 +424,7 @@ func stopsOther(instr ssa.Instruction, depth int) bool {
 	if b, ok := call.Call.Value.(*ssa.Builtin); ok {
 		return b.Name() == "close"
 	}
-	if inspect.CalleeOf(&call.Call) == nil || slices.ContainsFunc(call.Call.Args, isFunc) {
+	if engine.CalleeOf(&call.Call) == nil || slices.ContainsFunc(call.Call.Args, isFunc) {
 		return true // the code of the function is not known, as for cancel()
 	}
 	fn := call.Call.StaticCallee()
@@ -465,7 +465,7 @@ func sameInLoop(ctx ssa.Value, instr ssa.Instruction) bool {
 		field, ok := x.X.(*ssa.FieldAddr)
 		return ok && !inspect.SetsField(instr.Parent(), field, 0) && sameInLoop(inspect.ContextValue(field.X), instr)
 	case *ssa.Call:
-		callee := inspect.CalleeOf(&x.Call)
+		callee := engine.CalleeOf(&x.Call)
 		if callee == nil || callee.Name() != "Context" {
 			return false
 		}

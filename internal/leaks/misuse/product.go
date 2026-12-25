@@ -90,7 +90,7 @@ func flagPointer(v ssa.Value) ssa.Value {
 
 // durationSource returns the name of the called function if it gives a duration with a unit.
 func durationSource(call *ssa.Call) string {
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	if callee == nil {
 		return ""
 	}

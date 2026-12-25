@@ -43,7 +43,7 @@ func CheckTokenKeys(c *inspect.Checker) {
 func checkSigningKey(c *inspect.Checker, fn *ssa.Function, call *ssa.Call) {
 	key, ok := call.Call.Args[1].(*ssa.MakeInterface)
 	made, isCall := engine.Origin(call.Call.Args[0]).(*ssa.Call)
-	if !ok || !isCall || !inspect.MakesToken.HasFunc(inspect.CalleeOf(&made.Call)) {
+	if !ok || !isCall || !inspect.MakesToken.HasFunc(engine.CalleeOf(&made.Call)) {
 		return
 	}
 	method, ok := made.Call.Args[0].(*ssa.MakeInterface)

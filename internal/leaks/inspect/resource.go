@@ -189,7 +189,7 @@ var Acquirers = engine.NewFuncTable(map[string]*Resource{
 // memory, and a file in a zip archive has only data of the archive. Other packages have a
 // copy of archive/zip.
 func (c *Checker) ResourceFrom(call *ssa.CallCommon) *Resource {
-	callee := CalleeOf(call)
+	callee := engine.CalleeOf(call)
 	if callee == nil {
 		return nil
 	}
@@ -230,7 +230,7 @@ func configuredFrom(v ssa.Value) ssa.Value {
 	for range engine.MaxSteps {
 		v = engine.Origin(v)
 		call, ok := v.(*ssa.Call)
-		if !ok || !configuresGorm.HasFunc(CalleeOf(&call.Call)) {
+		if !ok || !configuresGorm.HasFunc(engine.CalleeOf(&call.Call)) {
 			break
 		}
 		v = call.Call.Args[0]
@@ -257,20 +257,6 @@ func isReader(t types.Type) bool {
 	m, _, _ := types.LookupFieldOrMethod(t, false, nil, "Read")
 	fn, ok := m.(*types.Func)
 	return ok && fn.Signature().Params().Len() == 1 && fn.Signature().Results().Len() == 2
-}
-
-// CalleeOf returns the function or the interface method that the code calls by name,
-// or nil. A call of a method value, such as rows.Close in a variable, gives nil: it has no
-// argument for the receiver.
-func CalleeOf(call *ssa.CallCommon) *types.Func {
-	if call.IsInvoke() {
-		return call.Method
-	}
-	if fn := call.StaticCallee(); fn != nil && !strings.HasPrefix(fn.Synthetic, "bound method") {
-		obj, _ := fn.Object().(*types.Func)
-		return obj
-	}
-	return nil
 }
 
 // InspectResource adds to a what fn does with the resource r that a gives.

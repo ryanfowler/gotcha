@@ -72,7 +72,7 @@ func hasPoolPutAfter(fn *ssa.Function, instr ssa.Instruction, arg ssa.Value) boo
 	for _, b := range fn.Blocks {
 		for _, ins := range b.Instrs {
 			call, ok := ins.(*ssa.Call)
-			if !ok || !isSyncPoolPut(&call.Call) || len(call.Call.Args) < 2 {
+			if !ok || len(call.Call.Args) < 2 || !engine.FuncIs(engine.CalleeOf(&call.Call), "(*sync.Pool).Put") {
 				continue
 			}
 			putVal := call.Call.Args[1]
@@ -165,27 +165,6 @@ func mustReachBeforeReturn(start, target ssa.Instruction) bool {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
 		return ok && runsAfter(start, ret, target)
 	})
-}
-
-func isSyncPoolPut(call *ssa.CallCommon) bool {
-	callee := call.StaticCallee()
-	if callee == nil {
-		return false
-	}
-	obj, ok := callee.Object().(*types.Func)
-	if !ok || obj.Pkg() == nil || obj.Pkg().Path() != "sync" || obj.Name() != "Put" {
-		return false
-	}
-	recv := obj.Signature().Recv()
-	if recv == nil {
-		return false
-	}
-	t := recv.Type()
-	if ptr, ok := t.(*types.Pointer); ok {
-		t = ptr.Elem()
-	}
-	named, ok := types.Unalias(t).(*types.Named)
-	return ok && named.Obj().Name() == "Pool"
 }
 
 func fnHasGo(fn *ssa.Function) bool {

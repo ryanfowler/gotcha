@@ -71,7 +71,7 @@ func joinsRedirectText(v ssa.Value, depth int) bool {
 		return slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool { return joinsRedirectText(edge, depth+1) })
 	case *ssa.Call:
 		args := inspect.ArgsOf(&x.Call)
-		return redirectFlow.builds.HasFunc(inspect.CalleeOf(&x.Call)) && len(args) > 0 && joinsRedirectText(args[0], depth+1)
+		return redirectFlow.builds.HasFunc(engine.CalleeOf(&x.Call)) && len(args) > 0 && joinsRedirectText(args[0], depth+1)
 	}
 	return false
 }

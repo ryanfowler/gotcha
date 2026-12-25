@@ -57,7 +57,7 @@ func (c *checker) directTestFatalAccess(call ssa.CallInstruction, value ssa.Valu
 	if goInstr, isGo := call.(*ssa.Go); isGo {
 		m, recv := testMethod(goInstr)
 		if m == nil {
-			m, recv = c.customTestMethod(goInstr)
+			m, recv = customTestMethod(goInstr)
 		}
 		if m != nil && isFatalTestMethodName(m.Name()) {
 			if l, ok := c.locator().Locate(recv); ok {

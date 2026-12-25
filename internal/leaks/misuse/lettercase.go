@@ -169,7 +169,7 @@ func caseMatches(c *inspect.Checker, fn *ssa.Function) (matches []caseMatch) {
 					}
 				}
 			case *ssa.Call:
-				if callee := inspect.CalleeOf(&x.Call); looksFor.HasFunc(callee) {
+				if callee := engine.CalleeOf(&x.Call); looksFor.HasFunc(callee) {
 					add(x, x.Call.Args[0], x.Call.Args[1])
 				}
 			}
@@ -201,7 +201,7 @@ func isReceived(keys ssa.Value) bool {
 		return false
 	case *ssa.Extract:
 		call, ok := x.Tuple.(*ssa.Call)
-		return ok && inspect.CalleeOf(&call.Call) != nil && strings.HasPrefix(inspect.CalleeOf(&call.Call).FullName(), "google.golang.org/grpc/metadata.From")
+		return ok && engine.CalleeOf(&call.Call) != nil && strings.HasPrefix(engine.CalleeOf(&call.Call).FullName(), "google.golang.org/grpc/metadata.From")
 	}
 	return false
 }
@@ -210,10 +210,10 @@ func isReceived(keys ssa.Value) bool {
 func caseOf(v ssa.Value) (from ssa.Value, rule caseRule, ok bool) {
 	for range engine.MaxSteps {
 		call, isCall := engine.Origin(v).(*ssa.Call)
-		if !isCall || inspect.CalleeOf(&call.Call) == nil {
+		if !isCall || engine.CalleeOf(&call.Call) == nil {
 			break
 		}
-		switch name := inspect.CalleeOf(&call.Call).FullName(); {
+		switch name := engine.CalleeOf(&call.Call).FullName(); {
 		case name == "strings.ToLower" || name == "unicode.ToLower":
 			return call, lowerCase, true
 		case name == "strings.ToUpper" || name == "unicode.ToUpper":

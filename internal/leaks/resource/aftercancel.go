@@ -63,7 +63,7 @@ func CheckAfterCancel(c *inspect.Checker) {
 
 // boundBy returns the bound value that call gives.
 func boundBy(c *inspect.Checker, call *ssa.Call) (bound, bool) {
-	callee, results := inspect.CalleeOf(&call.Call), call.Call.Signature().Results()
+	callee, results := engine.CalleeOf(&call.Call), call.Call.Signature().Results()
 	if callee == nil || results.Len() != 2 || !inspect.IsError(results.At(1).Type()) {
 		return bound{}, false
 	}
@@ -182,7 +182,7 @@ func cancelers(ctx ssa.Value) []*ssa.Call {
 			}
 			ctx = val
 		case *ssa.Call:
-			callee := inspect.CalleeOf(&x.Call)
+			callee := engine.CalleeOf(&x.Call)
 			if callee == nil || callee.Name() == "WithoutCancel" {
 				return out
 			}
@@ -274,7 +274,7 @@ func expectsCancel(read ssa.Instruction) bool {
 		case *ssa.BinOp:
 			return isCanceled(x.Y) && inspect.IsErrorOf(x.X, read) || isCanceled(x.X) && inspect.IsErrorOf(x.Y, read)
 		case *ssa.Call:
-			callee := inspect.CalleeOf(&x.Call)
+			callee := engine.CalleeOf(&x.Call)
 			return engine.FuncIs(callee, "errors.Is") && isCanceled(x.Call.Args[1]) && inspect.IsErrorOf(x.Call.Args[0], read)
 		}
 		return false
@@ -353,7 +353,7 @@ func followBound(c *inspect.Checker, v ssa.Value) boundFlow {
 // boundCall adds to flow what a call does with the bound value v.
 func boundCall(c *inspect.Checker, flow *boundFlow, call ssa.CallInstruction, v ssa.Value, visit func(ssa.Value)) {
 	common := call.Common()
-	callee := inspect.CalleeOf(common)
+	callee := engine.CalleeOf(common)
 	value, isCall := call.(*ssa.Call)
 	if callee == nil || !isCall {
 		if _, deferred := call.(*ssa.Defer); deferred && callee != nil && callee.Name() == "Close" {
@@ -456,7 +456,7 @@ func reportAfterCancel(c *inspect.Checker, fn *ssa.Function, v bound, cancel, us
 	pos := engine.PosOf(use)
 	c.Emit(fn, report.RuleAfterCancel, pos, engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the "+v.name+" is used after the end of its context",
-		fmt.Sprintf("%s from %s, but it %s; after that, %s", what, inspect.CalleeOf(&v.call.Call).Name(), when, v.reads),
+		fmt.Sprintf("%s from %s, but it %s; after that, %s", what, engine.CalleeOf(&v.call.Call).Name(), when, v.reads),
 		[]report.Evidence{
 			{Pos: v.call.Pos(), Label: "the call gives the " + v.name + ", which needs the context"},
 			{Pos: cancel.Pos(), Label: "this call cancels the context", Kind: report.StepConflict},

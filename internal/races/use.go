@@ -185,16 +185,16 @@ func (c *checker) testUse(instr ssa.Instruction) (access, bool) {
 	}
 	m, recv := testMethod(call)
 	if m == nil {
-		m, recv = c.customTestMethod(call)
+		m, recv = customTestMethod(call)
 	}
 	if m == nil {
 		return access{}, false
 	}
 	u := useTest
-	switch m.Name() {
-	case "Log", "Logf", "Error", "Errorf", "Fail":
-	case "FailNow", "Fatal", "Fatalf", "Skip", "Skipf", "SkipNow":
+	switch {
+	case isFatalTestMethodName(m.Name()):
 		u = useTestFatal
+	case m.Name() == "Log" || m.Name() == "Logf" || m.Name() == "Error" || m.Name() == "Errorf" || m.Name() == "Fail":
 	default:
 		return access{}, false
 	}
@@ -202,20 +202,13 @@ func (c *checker) testUse(instr ssa.Instruction) (access, bool) {
 	return access{at: instr, pos: instr.Pos(), loc: l, use: u}, ok
 }
 
-// customTestMethod recognizes an interface call (e.g. a custom TestingT
-// logger interface) with a testing.TB log/error/fatal method name. checkTestEnd
-// and checkTestFatal only report a finding when the receiver traces back to
-// the test's *testing.T or *testing.B parameter.
-func (c *checker) customTestMethod(call ssa.CallInstruction) (*types.Func, ssa.Value) {
+// customTestMethod returns the method and receiver of an interface call
+// (e.g. a custom TestingT logger interface). checkTestEnd and checkTestFatal
+// only report a finding when the receiver traces back to the test's *testing.T
+// or *testing.B parameter.
+func customTestMethod(call ssa.CallInstruction) (*types.Func, ssa.Value) {
 	common := call.Common()
-	if !common.IsInvoke() || common.Method == nil {
-		return nil, nil
-	}
-	switch common.Method.Name() {
-	case "Log", "Logf", "Error", "Errorf", "Fail", "FailNow", "Fatal", "Fatalf", "Skip", "Skipf", "SkipNow":
-		return common.Method, common.Value
-	}
-	return nil, nil
+	return common.Method, common.Value
 }
 
 // testMethod returns the method of package testing that a call runs, and
@@ -247,7 +240,7 @@ func (c *checker) isTestBody(fn *ssa.Function) bool {
 		return false
 	}
 	ptr, ok := fn.Params[0].Type().(*types.Pointer)
-	if !ok || !(isNamed(ptr.Elem(), "testing", "T") || isNamed(ptr.Elem(), "testing", "B")) {
+	if !ok || !(engine.IsNamed(ptr.Elem(), "testing", "T") || engine.IsNamed(ptr.Elem(), "testing", "B")) {
 		return false
 	}
 	if fn.Parent() == nil {
@@ -262,7 +255,7 @@ func (c *checker) isTestBody(fn *ssa.Function) bool {
 			if m, _ := testMethod(call); m != nil {
 				switch m.Name() {
 				case "Run":
-					if len(fn.Params) == 1 && len(call.Call.Args) == 3 && functionValue(call.Call.Args[2]) == fn {
+					if len(fn.Params) == 1 && len(call.Call.Args) == 3 && engine.FuncValue(call.Call.Args[2]) == fn {
 						return true
 					}
 				case "Fuzz":
@@ -271,7 +264,7 @@ func (c *checker) isTestBody(fn *ssa.Function) bool {
 						if mi, ok := arg.(*ssa.MakeInterface); ok {
 							arg = mi.X
 						}
-						if functionValue(arg) == fn {
+						if engine.FuncValue(arg) == fn {
 							return true
 						}
 					}
@@ -290,30 +283,15 @@ func (c *checker) isSynctestBody(fn *ssa.Function) bool {
 		return false
 	}
 	ptr, ok := fn.Params[0].Type().(*types.Pointer)
-	if !ok || !isNamed(ptr.Elem(), "testing", "T") {
+	if !ok || !engine.IsNamed(ptr.Elem(), "testing", "T") {
 		return false
 	}
-	for _, b := range fn.Parent().Blocks {
-		for _, instr := range b.Instrs {
-			call, ok := instr.(*ssa.Call)
-			if !ok || len(call.Call.Args) != 2 {
-				continue
-			}
-			if isSynctestTest(call) && functionValue(call.Call.Args[1]) == fn {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func isSynctestTest(call *ssa.Call) bool {
-	callee := call.Call.StaticCallee()
-	if callee == nil {
-		return false
-	}
-	obj, ok := callee.Object().(*types.Func)
-	return ok && obj.Pkg() != nil && obj.Pkg().Path() == "testing/synctest" && obj.Name() == "Test"
+	return engine.AnyInstr(fn.Parent(), func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		return ok && len(call.Call.Args) == 2 &&
+			engine.FuncIs(engine.CalleeOf(&call.Call), "testing/synctest.Test") &&
+			engine.FuncValue(call.Call.Args[1]) == fn
+	})
 }
 
 // testCleanupTarget returns the *testing.T / *testing.B FreeVar location if fn

@@ -124,7 +124,7 @@ func (ds *deadlockState) checkCondWaitUnlocked() {
 
 		// Case 3: never locked on entry (known empty entry context) and never locked locally.
 		isMain := fi.Fn.Parent() == nil && fi.Fn.Signature.Recv() == nil && fi.Fn.Name() == "main" && ds.r.pass.Pkg.Name() == "main"
-		knownEmptyEntry := isDirectGoOnly(fi.Fn) || isMain ||
+		knownEmptyEntry := engine.OnlyGo(fi.Fn) || isMain ||
 			(!pkgHasInvokeLock && !isExportedFunc(fi.Fn) && (fi.Entry.Async || calledInPkg[fi.Fn]))
 		if knownEmptyEntry && !fi.Entry.Unknown && !fi.Entry.Named && fi.Entry.Locks[muKey] == facts.LockNone && !fi.Entry.Maybe[muKey] {
 			if !ds.hasLockTouchBefore(fi, cs.Instr) {
@@ -139,52 +139,6 @@ func (ds *deadlockState) checkCondWaitUnlocked() {
 			}
 		}
 	}
-}
-
-// isDirectGoOnly reports whether fn is only ever launched directly via a go
-// statement (never called synchronously, deferred, stored, or passed as a value).
-func isDirectGoOnly(fn *ssa.Function) bool {
-	if fn.Parent() == nil || fn.Referrers() == nil {
-		return false
-	}
-	foundGo := false
-	checkRefs := func(v ssa.Value) bool {
-		if v.Referrers() == nil {
-			return false
-		}
-		for _, ref := range *v.Referrers() {
-			switch r := ref.(type) {
-			case *ssa.DebugRef:
-			case *ssa.Go:
-				if r.Call.Value == v {
-					foundGo = true
-					continue
-				}
-				return false
-			default:
-				return false
-			}
-		}
-		return true
-	}
-	for _, ref := range *fn.Referrers() {
-		switch r := ref.(type) {
-		case *ssa.DebugRef:
-		case *ssa.MakeClosure:
-			if !checkRefs(r) {
-				return false
-			}
-		case *ssa.Go:
-			if r.Call.Value == fn {
-				foundGo = true
-				continue
-			}
-			return false
-		default:
-			return false
-		}
-	}
-	return foundGo
 }
 
 // hasLockTouchBefore reports whether any interface lock op, nested closure
@@ -209,28 +163,7 @@ func (ds *deadlockState) hasLockTouchBefore(fi *lockset.FuncInfo, target ssa.Ins
 }
 
 func isCondWaitCall(instr ssa.CallInstruction) bool {
-	common := instr.Common()
-	if common.IsInvoke() || len(common.Args) != 1 {
-		return false
-	}
-	callee := common.StaticCallee()
-	if callee == nil {
-		return false
-	}
-	m, ok := callee.Object().(*types.Func)
-	if !ok || m.Name() != "Wait" || m.Pkg() == nil || m.Pkg().Path() != "sync" {
-		return false
-	}
-	recv := m.Signature().Recv()
-	if recv == nil {
-		return false
-	}
-	t := recv.Type()
-	if ptr, ok := t.Underlying().(*types.Pointer); ok {
-		t = ptr.Elem()
-	}
-	named, ok := types.Unalias(t).(*types.Named)
-	return ok && named.Obj() != nil && named.Obj().Name() == "Cond"
+	return len(instr.Common().Args) == 1 && engine.FuncIs(engine.CalleeOf(instr.Common()), "(*sync.Cond).Wait")
 }
 
 func isSyncCondPtrField(addrType types.Type) bool {
@@ -240,15 +173,7 @@ func isSyncCondPtrField(addrType types.Type) bool {
 
 func newCondLockerArg(v ssa.Value) (ssa.Value, bool) {
 	call, ok := v.(*ssa.Call)
-	if !ok || call.Call.IsInvoke() || len(call.Call.Args) != 1 {
-		return nil, false
-	}
-	callee := call.Call.StaticCallee()
-	if callee == nil {
-		return nil, false
-	}
-	m, ok := callee.Object().(*types.Func)
-	if !ok || m.Name() != "NewCond" || m.Pkg() == nil || m.Pkg().Path() != "sync" || m.Signature().Recv() != nil {
+	if !ok || len(call.Call.Args) != 1 || !engine.FuncIs(engine.CalleeOf(&call.Call), "sync.NewCond") {
 		return nil, false
 	}
 	arg := call.Call.Args[0]
@@ -258,21 +183,21 @@ func newCondLockerArg(v ssa.Value) (ssa.Value, bool) {
 	return arg, true
 }
 
+// readerLock unwraps rw.RLocker() to (rw, LockShared); otherwise it returns
+// (locker, LockExclusive).
+func readerLock(locker ssa.Value) (ssa.Value, facts.LockMode) {
+	if call, ok := locker.(*ssa.Call); ok && len(call.Call.Args) == 1 &&
+		engine.FuncIs(engine.CalleeOf(&call.Call), "(*sync.RWMutex).RLocker") {
+		return call.Call.Args[0], facts.LockShared
+	}
+	return locker, facts.LockExclusive
+}
+
 // extractCondLockerSpec checks whether lockerArg (from sync.NewCond(lockerArg))
 // refers to a mutex field on the same base struct as condBase, returning the
 // relative field path and expected lock mode (LockExclusive or LockShared).
 func extractCondLockerSpec(condBase, lockerArg ssa.Value) (muPath string, mode facts.LockMode, ok bool) {
-	mode = facts.LockExclusive
-	cur := lockerArg
-	// Handle rw.RLocker() -> LockShared on rw.
-	if call, isCall := cur.(*ssa.Call); isCall && !call.Call.IsInvoke() && len(call.Call.Args) == 1 {
-		if callee := call.Call.StaticCallee(); callee != nil {
-			if m, isFn := callee.Object().(*types.Func); isFn && m.Name() == "RLocker" && m.Pkg() != nil && m.Pkg().Path() == "sync" {
-				cur = call.Call.Args[0]
-				mode = facts.LockShared
-			}
-		}
-	}
+	cur, mode := readerLock(lockerArg)
 	cur = unwrapLockAddr(cur)
 	if !isSyncMutexPtr(cur.Type()) {
 		return "", facts.LockNone, false
@@ -292,29 +217,12 @@ func extractCondLockerSpec(condBase, lockerArg ssa.Value) (muPath string, mode f
 			return "", facts.LockNone, false
 		}
 		parts = append(parts, str.Field(fa.Field).Name())
-		if sameBaseExpr(fa.X, condBase) {
+		if engine.SameAddress(fa.X, condBase) {
 			slices.Reverse(parts)
 			return strings.Join(parts, "."), mode, true
 		}
 		cur = fa.X
 	}
-}
-
-func sameBaseExpr(a, b ssa.Value) bool {
-	if a == b {
-		return true
-	}
-	fa, okA := a.(*ssa.FieldAddr)
-	fb, okB := b.(*ssa.FieldAddr)
-	if okA && okB && fa.Field == fb.Field {
-		return sameBaseExpr(fa.X, fb.X)
-	}
-	ua, okA := a.(*ssa.UnOp)
-	ub, okB := b.(*ssa.UnOp)
-	if okA && okB && ua.Op == token.MUL && ub.Op == token.MUL {
-		return sameBaseExpr(ua.X, ub.X)
-	}
-	return false
 }
 
 func isSyncCondLField(fa *ssa.FieldAddr) bool {
@@ -450,16 +358,7 @@ func resolveCondWaitLock(fn *ssa.Function, recv ssa.Value, condLocks map[engine.
 	}
 	// Case B: direct sync.NewCond(&mu) in the same function.
 	if lockerArg, ok := newCondLockerArg(recv); ok {
-		mode := facts.LockExclusive
-		cur := lockerArg
-		if call, isCall := cur.(*ssa.Call); isCall && !call.Call.IsInvoke() && len(call.Call.Args) == 1 {
-			if callee := call.Call.StaticCallee(); callee != nil {
-				if m, isFn := callee.Object().(*types.Func); isFn && m.Name() == "RLocker" && m.Pkg() != nil && m.Pkg().Path() == "sync" {
-					cur = call.Call.Args[0]
-					mode = facts.LockShared
-				}
-			}
-		}
+		cur, mode := readerLock(lockerArg)
 		if !isSyncMutexPtr(unwrapLockAddr(cur).Type()) {
 			return engine.LockKey{}, facts.LockNone, nil, false
 		}

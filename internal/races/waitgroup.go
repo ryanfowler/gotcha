@@ -5,6 +5,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -57,39 +58,17 @@ func (info *localWGInfo) noAddBeforeGo(starter *ssa.Function, goInstr ssa.Instru
 }
 
 func computeNoAddBeforeGo(starter *ssa.Function, starterAdds []ssa.Instruction, goInstr ssa.Instruction) bool {
-	if len(starter.Blocks) == 0 {
+	if len(starter.Blocks) == 0 || len(starter.Blocks[0].Instrs) == 0 {
 		return false
 	}
-	addSet := make(map[ssa.Instruction]bool, len(starterAdds))
-	for _, a := range starterAdds {
-		addSet[a] = true
+	first := starter.Blocks[0].Instrs[0]
+	if first == goInstr {
+		return true
 	}
-	goBlock := goInstr.Block()
-	seen := make([]bool, len(starter.Blocks))
-	work := []*ssa.BasicBlock{starter.Blocks[0]}
-	seen[starter.Blocks[0].Index] = true
-	for len(work) > 0 {
-		b := work[len(work)-1]
-		work = work[:len(work)-1]
-		for _, instr := range b.Instrs {
-			if instr == goInstr {
-				break
-			}
-			if addSet[instr] {
-				return false
-			}
-		}
-		if b == goBlock {
-			continue
-		}
-		for _, succ := range b.Succs {
-			if !seen[succ.Index] {
-				seen[succ.Index] = true
-				work = append(work, succ)
-			}
-		}
-	}
-	return true
+	atGo := func(instr ssa.Instruction) bool { return instr == goInstr }
+	return !slices.ContainsFunc(starterAdds, func(add ssa.Instruction) bool {
+		return add == first || engine.Reaches(first, add, atGo, nil)
+	})
 }
 
 // isFirstAdd reports whether y is a starter Add that no other starter Add can
@@ -288,7 +267,7 @@ func waitGroupFieldKey(instr ssa.Instruction) (engine.FieldKey, bool) {
 		v = ct.X
 	}
 	fa, ok := v.(*ssa.FieldAddr)
-	if !ok || !isWaitGroupPtrType(fa.Type()) {
+	if !ok || !engine.PointsTo(fa.Type(), "sync.WaitGroup") {
 		return engine.FieldKey{}, false
 	}
 	fk, ok := engine.ResolveFieldKey(fa)
@@ -296,16 +275,6 @@ func waitGroupFieldKey(instr ssa.Instruction) (engine.FieldKey, bool) {
 		return engine.FieldKey{}, false
 	}
 	return fk, true
-}
-
-func isWaitGroupPtrType(t types.Type) bool {
-	ptr, ok := t.Underlying().(*types.Pointer)
-	if !ok {
-		return false
-	}
-	named, ok := types.Unalias(ptr.Elem()).(*types.Named)
-	return ok && named.Obj() != nil && named.Obj().Pkg() != nil &&
-		named.Obj().Pkg().Path() == "sync" && named.Obj().Name() == "WaitGroup"
 }
 
 // inspectFieldWGs lazily builds closed-world usage summaries for all
@@ -328,11 +297,11 @@ func (c *checker) inspectFieldWGs() map[engine.FieldKey]*fieldWGInfo {
 		if len(fn.Blocks) == 0 {
 			continue
 		}
-		onlyGo := isOnlyGoClosure(fn) || onlyGoNamed[fn]
+		onlyGo := engine.OnlyGo(fn) || onlyGoNamed[fn]
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				fa, ok := instr.(*ssa.FieldAddr)
-				if !ok || !isWaitGroupPtrType(fa.Type()) {
+				if !ok || !engine.PointsTo(fa.Type(), "sync.WaitGroup") {
 					continue
 				}
 				fk, ok := engine.ResolveFieldKey(fa)
@@ -483,52 +452,6 @@ func (c *checker) computeOnlyGoNamedFuncs() map[*ssa.Function]bool {
 		res[fn] = true
 	}
 	return res
-}
-
-// isOnlyGoClosure reports whether closure fn is only ever launched via a go
-// statement (never called synchronously, deferred, stored, or passed as an arg).
-func isOnlyGoClosure(fn *ssa.Function) bool {
-	if fn.Parent() == nil || fn.Referrers() == nil {
-		return false
-	}
-	foundGo := false
-	checkRefs := func(v ssa.Value) bool {
-		if v.Referrers() == nil {
-			return false
-		}
-		for _, ref := range *v.Referrers() {
-			switch r := ref.(type) {
-			case *ssa.DebugRef:
-			case *ssa.Go:
-				if r.Call.Value == v {
-					foundGo = true
-					continue
-				}
-				return false
-			default:
-				return false
-			}
-		}
-		return true
-	}
-	for _, ref := range *fn.Referrers() {
-		switch r := ref.(type) {
-		case *ssa.DebugRef:
-		case *ssa.MakeClosure:
-			if !checkRefs(r) {
-				return false
-			}
-		case *ssa.Go:
-			if r.Call.Value == fn {
-				foundGo = true
-				continue
-			}
-			return false
-		default:
-			return false
-		}
-	}
-	return foundGo
 }
 
 type localWGInfo struct {

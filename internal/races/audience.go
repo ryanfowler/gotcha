@@ -87,7 +87,7 @@ func makesSyncObject(v ssa.Value) bool {
 		return isSyncType(x.Type().(*types.Pointer).Elem())
 	case *ssa.Call:
 		p, ok := x.Type().Underlying().(*types.Pointer)
-		return ok && isNamed(p.Elem(), "golang.org/x/sync/semaphore", "Weighted")
+		return ok && engine.IsNamed(p.Elem(), "golang.org/x/sync/semaphore", "Weighted")
 	}
 	return false
 }
@@ -567,14 +567,10 @@ func (a *audience) hearsIn(c *checker, fns map[*ssa.Function]bool) bool {
 // an object of the audience, or it calls a function that does.
 func (a *audience) hears(c *checker, instr ssa.Instruction) bool {
 	if _, ok := instr.(*ssa.RunDefers); ok {
-		for _, b := range instr.Parent().Blocks {
-			for _, d := range b.Instrs {
-				if _, ok := d.(*ssa.Defer); ok && a.hears(c, d) {
-					return true
-				}
-			}
-		}
-		return false
+		return engine.AnyInstr(instr.Parent(), func(d ssa.Instruction) bool {
+			_, ok := d.(*ssa.Defer)
+			return ok && a.hears(c, d)
+		})
 	}
 	if c.signalOf(instr).acquire&byIdle != 0 {
 		return true // a wait for idle goroutines needs no object

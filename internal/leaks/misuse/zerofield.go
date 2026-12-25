@@ -197,7 +197,7 @@ func selectsFields(call *ssa.Call) bool {
 			_, joined := db.(*ssa.Phi)
 			return joined
 		}
-		callee := inspect.CalleeOf(&earlier.Call)
+		callee := engine.CalleeOf(&earlier.Call)
 		if !callsGorm.HasFunc(callee) {
 			helper := earlier.Call.StaticCallee()
 			return helper != nil && engine.AnyInstr(helper, callsSelect)
@@ -215,6 +215,6 @@ func callsSelect(instr ssa.Instruction) bool {
 	if !ok {
 		return false
 	}
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	return callsGorm.HasFunc(callee) && callee.Name() == "Select"
 }

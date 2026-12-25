@@ -108,7 +108,7 @@ func losesError(call *ssa.Call, failed *ssa.BasicBlock) bool {
 // neverFails reports whether a call gives an error that code seldom examines, because it is
 // always nil or has no effect.
 func neverFails(call *ssa.CallCommon) bool {
-	callee := inspect.CalleeOf(call)
+	callee := engine.CalleeOf(call)
 	if callee == nil || callee.Pkg() == nil {
 		return false
 	}
@@ -121,7 +121,7 @@ func neverFails(call *ssa.CallCommon) bool {
 
 func reportStaleError(c *inspect.Checker, fn *ssa.Function, check, first *ssa.If, call *ssa.Call) {
 	name := "the call"
-	if callee := inspect.CalleeOf(&call.Call); callee != nil {
+	if callee := engine.CalleeOf(&call.Call); callee != nil {
 		name = callee.Name()
 	}
 	why := "because no code assigns it"

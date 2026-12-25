@@ -4,6 +4,8 @@ import (
 	"go/types"
 	"slices"
 	"strings"
+
+	"golang.org/x/tools/go/ssa"
 )
 
 // TypeIs reports whether name is the full name of t, such as "error",
@@ -98,4 +100,17 @@ func RecvName(fn *types.Func) string {
 		return named.Obj().Name()
 	}
 	return ""
+}
+
+// CalleeOf returns the function or interface method named by a call, or nil.
+// A call of a bound method value returns nil because it has no receiver argument.
+func CalleeOf(call *ssa.CallCommon) *types.Func {
+	if call.IsInvoke() {
+		return call.Method
+	}
+	if fn := call.StaticCallee(); fn != nil && !strings.HasPrefix(fn.Synthetic, "bound method") {
+		obj, _ := fn.Object().(*types.Func)
+		return obj
+	}
+	return nil
 }

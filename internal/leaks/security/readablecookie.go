@@ -67,7 +67,7 @@ func CheckReadableCookies(c *inspect.Checker) {
 // readableCookie returns the name of the cookie that call sends, if a script can read it, or "". The cookie has a value,
 // so that call does not remove it.
 func readableCookie(c *inspect.Checker, call *ssa.Call) string {
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	if callee == nil {
 		return ""
 	}

@@ -121,7 +121,7 @@ func endsAfter(start *ssa.Go) ssa.Instruction {
 			return false
 		}
 		name := ""
-		if callee := inspect.CalleeOf(call.Common()); callee != nil {
+		if callee := engine.CalleeOf(call.Common()); callee != nil {
 			name = callee.Name()
 			if callee.Pkg() != nil && callee.Pkg().Path() == "sync" && strings.HasSuffix(name, "ock") || name == "Close" {
 				return false
@@ -216,7 +216,7 @@ func (u *requestUses) find(v ssa.Value) inspect.RequestPart {
 // derived returns the part of a request that the first result of a call holds.
 func (u *requestUses) derived(call *ssa.Call) inspect.RequestPart {
 	common := &call.Call
-	callee := inspect.CalleeOf(common)
+	callee := engine.CalleeOf(common)
 	if callee == nil {
 		return inspect.NoPart
 	}
@@ -297,7 +297,7 @@ func (u *requestUses) examine(instr ssa.Instruction, depth int) {
 		return
 	}
 	common := call.Common()
-	callee := inspect.CalleeOf(common)
+	callee := engine.CalleeOf(common)
 	if common.IsInvoke() {
 		switch part := u.of(common.Value); part {
 		case inspect.RequestCtx:

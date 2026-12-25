@@ -389,7 +389,7 @@ func identifiesPerson(key string) bool {
 // isPrinted reports whether instr gives a value only to a function that prints it.
 func isPrinted(instr ssa.Instruction) bool {
 	call := inspect.VariadicCall(instr)
-	return call != nil && printsValues.HasFunc(inspect.CalleeOf(&call.Call))
+	return call != nil && printsValues.HasFunc(engine.CalleeOf(&call.Call))
 }
 
 // onlySigned returns the call that signs the token made, or nil if other code can change the token.
@@ -431,7 +431,7 @@ func limitsTokens(fn *ssa.Function) bool {
 			field, ok := engine.FieldVar(addr)
 			return ok && (field.Name() == "IssuedAt" || field.Name() == "ExpiresAt")
 		case *ssa.Call:
-			return readsTokenTime.HasFunc(inspect.CalleeOf(&x.Call))
+			return readsTokenTime.HasFunc(engine.CalleeOf(&x.Call))
 		case *ssa.BinOp:
 			return (x.Op == token.EQL || x.Op == token.NEQ) && !inspect.IsConst(x.X) && !inspect.IsConst(x.Y) && (isKeptToken(x.X) || isKeptToken(x.Y))
 		}

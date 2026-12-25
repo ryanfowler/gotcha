@@ -481,3 +481,30 @@ func SafeSelectPutOnlyInRecvCase(ch chan<- []byte, done <-chan struct{}) {
 `,
 	}, "poolselect")
 }
+
+// TestPoolDeferPutGlobalAndNil checks that a deferred closure calling Put on
+// a global address or nil (whose Parent is nil) does not panic.
+func TestPoolDeferPutGlobalAndNil(t *testing.T) {
+	runFiles(t, report.RulePoolUseAfterPut, map[string]string{
+		"poolnil/poolnil.go": `package poolnil
+
+import (
+	"bytes"
+	"sync"
+)
+
+var (
+	p      = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+	global bytes.Buffer
+)
+
+func DeferPutGlobal() {
+	defer func() { p.Put(&global) }()
+}
+
+func DeferPutNil() {
+	defer func() { p.Put(nil) }()
+}
+`,
+	}, "poolnil")
+}

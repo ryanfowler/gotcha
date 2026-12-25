@@ -89,7 +89,7 @@ func (p *outputPipe) follow(v ssa.Value) {
 			}
 		case *ssa.Call:
 			// bufio.NewReader, bufio.NewScanner, io.TeeReader, and similar functions
-			callee := inspect.CalleeOf(&x.Call)
+			callee := engine.CalleeOf(&x.Call)
 			if callee != nil && callee.Signature().Recv() == nil && callee.Pkg() != nil && slices.Contains([]string{"bufio", "io"}, callee.Pkg().Path()) &&
 				(callee.Name() == "TeeReader" || callee.Name() == "LimitReader" || strings.HasPrefix(callee.Name(), "New")) {
 				p.follow(x)
@@ -231,7 +231,7 @@ func (p *outputPipe) drainedBy(call *ssa.CallCommon, depth int) bool {
 // readsAll reports whether a call reads the pipe to its end, or is the condition of a loop
 // that does so.
 func (p *outputPipe) readsAll(call *ssa.Call) bool {
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	if callee == nil {
 		return false
 	}
@@ -307,7 +307,7 @@ func (p *outputPipe) waitAfter(fn *ssa.Function, start *ssa.Go) ssa.CallInstruct
 // stopsProcess reports whether a call kills a process, or sends it a signal. The code then
 // possibly does not need the rest of the output.
 func stopsProcess(call *ssa.CallCommon) bool {
-	callee := inspect.CalleeOf(call)
+	callee := engine.CalleeOf(call)
 	return engine.FuncIs(callee, "(*os.Process).Kill", "(*os.Process).Signal")
 }
 
@@ -318,7 +318,7 @@ func stopsAnyProcess(fn *ssa.Function) bool {
 // reportPipeRead reports a wait for a command. reader is the go statement of the goroutine
 // that reads the output, or a call of fn that reads it.
 func reportPipeRead(c *inspect.Checker, fn *ssa.Function, p outputPipe, wait ssa.CallInstruction, reader ssa.Instruction) {
-	pipe, name := inspect.CalleeOf(&p.made.Call).Name(), inspect.CalleeOf(wait.Common()).Name()
+	pipe, name := engine.CalleeOf(&p.made.Call).Name(), engine.CalleeOf(wait.Common()).Name()
 	who, first, label := "the goroutine that starts at "+c.At(reader.Pos()), "wait for the goroutine", "this goroutine reads the output"
 	if _, ok := reader.(*ssa.Call); ok {
 		who, first, label = "the function that reads it at "+c.At(reader.Pos()), "read all the output", "the function reads the output here"

@@ -160,13 +160,8 @@ func (c *checker) launchExprValues(start *ssa.Go, body *ssa.Function, v ssa.Valu
 }
 
 func (c *checker) launchLenValues(start *ssa.Go, body *ssa.Function, arg ssa.Value) ([]ssa.Value, bool) {
-	if arr, ok := arg.Type().Underlying().(*types.Array); ok {
+	if arr, ok := engine.Deref(arg.Type()).Underlying().(*types.Array); ok {
 		return []ssa.Value{ssa.NewConst(constant.MakeInt64(arr.Len()), types.Typ[types.Int])}, true
-	}
-	if ptr, ok := arg.Type().Underlying().(*types.Pointer); ok {
-		if arr, ok := ptr.Elem().Underlying().(*types.Array); ok {
-			return []ssa.Value{ssa.NewConst(constant.MakeInt64(arr.Len()), types.Typ[types.Int])}, true
-		}
 	}
 	vals, ok := c.launchExprValues(start, body, arg)
 	if !ok || len(vals) == 0 {
@@ -193,33 +188,17 @@ func constLen(v ssa.Value) (int64, bool) {
 			return int64(len(constant.StringVal(x.Value))), true
 		}
 	case *ssa.MakeSlice:
-		if k, ok := x.Len.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.Int {
-			if n, exact := constant.Int64Val(k.Value); exact && n >= 0 {
-				return n, true
-			}
+		if x.Len != nil {
+			return bound(x.Len, 0)
 		}
 	case *ssa.Slice:
-		var lo int64
-		if x.Low != nil {
-			k, ok := x.Low.(*ssa.Const)
-			if !ok || k.Value == nil || k.Value.Kind() != constant.Int {
-				return 0, false
-			}
-			var exact bool
-			lo, exact = constant.Int64Val(k.Value)
-			if !exact || lo < 0 {
-				return 0, false
-			}
+		lo, ok := bound(x.Low, 0)
+		if !ok {
+			return 0, false
 		}
-		var hi int64
 		if x.High != nil {
-			k, ok := x.High.(*ssa.Const)
-			if !ok || k.Value == nil || k.Value.Kind() != constant.Int {
-				return 0, false
-			}
-			var exact bool
-			hi, exact = constant.Int64Val(k.Value)
-			if !exact || hi < lo {
+			hi, ok := bound(x.High, 0)
+			if !ok || hi < lo {
 				return 0, false
 			}
 			return hi - lo, true
@@ -227,10 +206,8 @@ func constLen(v ssa.Value) (int64, bool) {
 		if baseLen, ok := constLen(x.X); ok && baseLen >= lo {
 			return baseLen - lo, true
 		}
-		if ptr, ok := x.X.Type().Underlying().(*types.Pointer); ok {
-			if arr, ok := ptr.Elem().Underlying().(*types.Array); ok && arr.Len() >= lo {
-				return arr.Len() - lo, true
-			}
+		if arr, ok := engine.Deref(x.X.Type()).Underlying().(*types.Array); ok && arr.Len() >= lo {
+			return arr.Len() - lo, true
 		}
 	}
 	return 0, false
@@ -335,44 +312,25 @@ func (c *checker) launchValues(start *ssa.Go, body *ssa.Function, v ssa.Value) (
 				return nil, false
 			}
 		}
-		if len(stores) == 0 {
-			if field >= 0 {
-				return nil, false
-			}
-			zv, ok := zeroGuardValue(v.Type())
-			if !ok {
-				return nil, false
-			}
-			return []ssa.Value{ssa.NewConst(zv, v.Type())}, true
+		if len(stores) == 1 && hasDomStore {
+			v, use = stores[0].Val, stores[0]
+			break
 		}
-		if len(stores) > 1 {
-			if field >= 0 || len(stores) > maxLaunchPhiValues {
-				return nil, false
-			}
-			var out []ssa.Value
-			if !hasDomStore {
-				zv, ok := zeroGuardValue(v.Type())
-				if !ok {
-					return nil, false
-				}
-				out = append(out, ssa.NewConst(zv, v.Type()))
-			}
-			for _, st := range stores {
-				out = append(out, st.Val)
-			}
-			return out, true
+		if field >= 0 || len(stores) > maxLaunchPhiValues {
+			return nil, false
 		}
+		var out []ssa.Value
 		if !hasDomStore {
-			if field >= 0 {
-				return nil, false
-			}
 			zv, ok := zeroGuardValue(v.Type())
 			if !ok {
 				return nil, false
 			}
-			return []ssa.Value{ssa.NewConst(zv, v.Type()), stores[0].Val}, true
+			out = append(out, ssa.NewConst(zv, v.Type()))
 		}
-		v, use = stores[0].Val, stores[0]
+		for _, st := range stores {
+			out = append(out, st.Val)
+		}
+		return out, true
 	default:
 		return nil, false
 	}

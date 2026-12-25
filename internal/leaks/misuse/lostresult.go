@@ -41,7 +41,7 @@ func CheckLostResults(c *inspect.Checker) {
 					reportLostQuery(c, fn, change)
 					continue
 				}
-				if callee := inspect.CalleeOf(&call.Call); callee != nil && !isObserved(call) {
+				if callee := engine.CalleeOf(&call.Call); callee != nil && !isObserved(call) {
 					if effect := effectOfResult(callee); effect != "" && isStatement(c, call) && !changesEvent(call) {
 						reportLostResult(c, fn, call, callee.Name(), effect)
 					}
@@ -55,14 +55,14 @@ func CheckLostResults(c *inspect.Checker) {
 //
 //	u.Query().Set("page", "2") // u does not change
 func lostQuery(call *ssa.Call) (change ssa.Instruction) {
-	if callee := inspect.CalleeOf(&call.Call); !engine.FuncIs(callee, "(*net/url.URL).Query") {
+	if callee := engine.CalleeOf(&call.Call); !engine.FuncIs(callee, "(*net/url.URL).Query") {
 		return nil
 	}
 	for _, use := range inspect.UsesOfObject(call) {
 		switch x := use.(type) {
 		case *ssa.MapUpdate:
 		case *ssa.Call:
-			if callee := inspect.CalleeOf(&x.Call); !changesQuery.HasFunc(callee) {
+			if callee := engine.CalleeOf(&x.Call); !changesQuery.HasFunc(callee) {
 				return nil
 			}
 		default:

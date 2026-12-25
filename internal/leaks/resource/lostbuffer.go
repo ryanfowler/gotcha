@@ -29,7 +29,7 @@ func CheckLostBuffers(c *inspect.Checker) {
 		if !ok {
 			return
 		}
-		callee := inspect.CalleeOf(&made.Call)
+		callee := engine.CalleeOf(&made.Call)
 		if !makesBuffer.HasFunc(callee) || !c.Prog.InLoop(made) {
 			return
 		}
@@ -133,7 +133,7 @@ func isPrompt(source ssa.Value, made *ssa.Call) bool {
 	return slices.ContainsFunc(made.Parent().Blocks, func(b *ssa.BasicBlock) bool {
 		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
 			call, ok := instr.(*ssa.Call)
-			return ok && printsQuestion.HasFunc(inspect.CalleeOf(&call.Call)) && engine.Reaches(call, made, inspect.Never, nil) && engine.Reaches(made, call, inspect.Never, nil)
+			return ok && printsQuestion.HasFunc(engine.CalleeOf(&call.Call)) && engine.Reaches(call, made, inspect.Never, nil) && engine.Reaches(made, call, inspect.Never, nil)
 		})
 	})
 }
@@ -148,6 +148,6 @@ func isCommandInput(v ssa.Value) bool {
 	if !ok {
 		return false
 	}
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	return engine.FuncIs(callee, "(*os/exec.Cmd).StdinPipe")
 }

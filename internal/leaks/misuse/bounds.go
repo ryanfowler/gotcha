@@ -222,22 +222,6 @@ func lengthCondition(cond ssa.Value, holds bool, list ssa.Value) (op token.Token
 	return op, k.Int64(), true
 }
 
-// sameObjectList reports whether a and b are one value, or read the same variable or the same field of one object.
-func sameObjectList(a, b ssa.Value) bool {
-	if a == b {
-		return true
-	}
-	switch x := a.(type) {
-	case *ssa.UnOp:
-		y, ok := b.(*ssa.UnOp)
-		return ok && x.Op == token.MUL && y.Op == token.MUL && sameObjectList(x.X, y.X)
-	case *ssa.FieldAddr:
-		y, ok := b.(*ssa.FieldAddr)
-		return ok && x.Field == y.Field && sameObjectList(x.X, y.X)
-	}
-	return false
-}
-
 // listChanges reports whether a variable or a field through which the code reads the list can change. This is so if
 // the function stores to it, or calls a function between from and to that possibly does.
 func listChanges(list ssa.Value, from, to ssa.Instruction) bool {
@@ -261,7 +245,7 @@ func listChanges(list ssa.Value, from, to ssa.Instruction) bool {
 
 func isLengthOf(v, list ssa.Value) bool {
 	call, ok := v.(*ssa.Call)
-	return ok && inspect.IsBuiltin(&call.Call, "len") && sameObjectList(call.Call.Args[0], list)
+	return ok && inspect.IsBuiltin(&call.Call, "len") && engine.SameAddress(call.Call.Args[0], list)
 }
 
 // maxConditionDepth is the number of steps that dependsOn follows.

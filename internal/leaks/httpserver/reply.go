@@ -56,7 +56,7 @@ func CheckRepliesAfterError(c *inspect.Checker) {
 }
 
 func reportSecondReply(c *inspect.Checker, fn *ssa.Function, refusal *ssa.Call, again sentReply) {
-	name, next := inspect.CalleeOf(&refusal.Call).Name(), inspect.CalleeOf(again.at.Common()).Name()
+	name, next := engine.CalleeOf(&refusal.Call).Name(), engine.CalleeOf(again.at.Common()).Name()
 	c.Emit(fn, report.RuleReplyAfterError, refusal.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the handler continues after it refuses the request",
 		fmt.Sprintf("%s does not stop the handler; it continues, and %s at %s uses the same response again; add a return statement", name, next, c.At(again.at.Pos())),
@@ -167,7 +167,7 @@ func failedCall(from, to *ssa.BasicBlock) ssa.Instruction {
 
 // replyOf returns what a call does to the response of a request.
 func replyOf(c *inspect.Checker, call *ssa.CallCommon) (reply, bool) {
-	callee := inspect.CalleeOf(call)
+	callee := engine.CalleeOf(call)
 	if callee == nil || callee.Pkg() == nil {
 		return reply{}, false
 	}
@@ -204,7 +204,7 @@ func replyOf(c *inspect.Checker, call *ssa.CallCommon) (reply, bool) {
 	case engine.FuncIs(callee, "io.Copy"):
 		return bodyTo(args[0], false) // there can be no data
 	case engine.FuncIs(callee, "(*encoding/json.Encoder).Encode"):
-		if made, ok := engine.Origin(args[0]).(*ssa.Call); ok && engine.FuncIs(inspect.CalleeOf(&made.Call), "encoding/json.NewEncoder") {
+		if made, ok := engine.Origin(args[0]).(*ssa.Call); ok && engine.FuncIs(engine.CalleeOf(&made.Call), "encoding/json.NewEncoder") {
 			return bodyTo(made.Call.Args[0], true)
 		}
 		return reply{}, false

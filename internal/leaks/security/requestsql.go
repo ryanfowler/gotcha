@@ -75,7 +75,7 @@ func sourcesOf(flow requestFlow, v ssa.Value) []ssa.Value {
 // The rule is silent if the code possibly examines the text.
 func CheckRequestSQL(c *inspect.Checker) {
 	eachPlaced(c, &sqlSink, func(fn *ssa.Function, call *ssa.Call, text placedText) {
-		callee, source := inspect.CalleeOf(&call.Call), text.source
+		callee, source := engine.CalleeOf(&call.Call), text.source
 		label := "the text becomes a part of the statement here"
 		why := "the statement contains " + requestTextName(source)
 		if text.inside {
@@ -123,7 +123,7 @@ func statementContains(v, target ssa.Value, depth int) bool {
 	case *ssa.ChangeType:
 		return statementContains(x.X, target, depth+1)
 	case *ssa.Call:
-		if sqlBuilds.HasFunc(inspect.CalleeOf(&x.Call)) {
+		if sqlBuilds.HasFunc(engine.CalleeOf(&x.Call)) {
 			for _, arg := range inspect.ArgsOf(&x.Call) {
 				if statementContains(arg, target, depth+1) {
 					return true
@@ -143,7 +143,7 @@ func sqlOf(call *ssa.Call, name string) ssa.Value {
 	case addsCondition.Has(name) && len(args) > 2:
 		return args[2]
 	case getsSQL.Has(name):
-		params := inspect.CalleeOf(&call.Call).Signature().Params()
+		params := engine.CalleeOf(&call.Call).Signature().Params()
 		first := len(call.Call.Args) - params.Len() // 1 if the receiver is an argument
 		for i := range params.Len() {
 			if name := params.At(i).Name(); (name == "query" || name == "sql") && inspect.IsString(params.At(i).Type()) {

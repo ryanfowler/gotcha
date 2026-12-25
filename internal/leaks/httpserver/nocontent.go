@@ -47,7 +47,7 @@ func CheckNoContentBodies(c *inspect.Checker) {
 			}
 		case sendsFiberBody.Has(name):
 			status, ok := on.(*ssa.Call)
-			if !ok || !setsFiberCode.HasFunc(inspect.CalleeOf(&status.Call)) {
+			if !ok || !setsFiberCode.HasFunc(engine.CalleeOf(&status.Call)) {
 				return
 			}
 			codes := status.Call.Args
@@ -67,7 +67,7 @@ func CheckNoContentBodies(c *inspect.Checker) {
 			}
 			for _, use := range uses {
 				write, ok := use.(*ssa.Call)
-				if ok && writesReply.HasFunc(inspect.CalleeOf(&write.Call)) &&
+				if ok && writesReply.HasFunc(engine.CalleeOf(&write.Call)) &&
 					engine.Dominates(call, write) && !writesNothing(write) {
 					reportNoContentBody(c, fn, write, call.Pos(), code)
 				}
@@ -86,13 +86,13 @@ func codeWithoutBody(v ssa.Value) int64 {
 
 // writesNothing reports whether a call of a function in writesReply writes no body.
 func writesNothing(write *ssa.Call) bool {
-	switch inspect.CalleeOf(&write.Call).FullName() {
+	switch engine.CalleeOf(&write.Call).FullName() {
 	case "(net/http.ResponseWriter).Write":
 		return isEmptyBody(write.Call.Args[0])
 	case "encoding/json.NewEncoder":
 		return !slices.ContainsFunc(inspect.UsesOfObject(write), func(use ssa.Instruction) bool {
 			call, ok := use.(*ssa.Call)
-			return ok && engine.FuncIs(inspect.CalleeOf(&call.Call), "(*encoding/json.Encoder).Encode") && !isEmptyBody(call.Call.Args[1])
+			return ok && engine.FuncIs(engine.CalleeOf(&call.Call), "(*encoding/json.Encoder).Encode") && !isEmptyBody(call.Call.Args[1])
 		})
 	case "io.WriteString", "fmt.Fprint", "fmt.Fprintf":
 		args := inspect.ArgsOf(&write.Call)

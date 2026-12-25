@@ -37,17 +37,17 @@ func CheckLocalTimeAsUTC(c *inspect.Checker) {
 			layout, ok := inspect.StringConst(call.Call.Args[1])
 			if made := localTimeMaker(call.Call.Args[0]); ok && made != nil && saysUTC(call, layout) {
 				reportLocalTimeAsUTC(c, fn, call, made, "a local time has the sign of UTC",
-					"the Z after the time says that it is in UTC, but "+inspect.CalleeOf(&made.Call).Name()+" at "+c.At(made.Pos())+" gives a local time, and Format does not change it; call UTC before Format")
+					"the Z after the time says that it is in UTC, but "+engine.CalleeOf(&made.Call).Name()+" at "+c.At(made.Pos())+" gives a local time, and Format does not change it; call UTC before Format")
 			}
 		case "time.Parse":
 			layout, ok := inspect.StringConst(call.Call.Args[0])
 			text, isCall := engine.Origin(call.Call.Args[1]).(*ssa.Call)
-			if !ok || !isCall || zoneElement.Matches(layout) || !engine.FuncIs(inspect.CalleeOf(&text.Call), "(time.Time).Format") {
+			if !ok || !isCall || zoneElement.Matches(layout) || !engine.FuncIs(engine.CalleeOf(&text.Call), "(time.Time).Format") {
 				return
 			}
 			if made := localTimeMaker(text.Call.Args[0]); made != nil && usesInstant(call) {
 				reportLocalTimeAsUTC(c, fn, call, made, "time.Parse reads a local time as UTC",
-					"the text is the local time of "+inspect.CalleeOf(&made.Call).Name()+" at "+c.At(made.Pos())+", but Parse gives a time in UTC if the text has no time zone, so the result is wrong by the offset of the local time zone; use ParseInLocation with time.Local")
+					"the text is the local time of "+engine.CalleeOf(&made.Call).Name()+" at "+c.At(made.Pos())+", but Parse gives a time in UTC if the text has no time zone, so the result is wrong by the offset of the local time zone; use ParseInLocation with time.Local")
 			}
 		}
 	})
@@ -71,10 +71,10 @@ func usesInstant(parse *ssa.Call) bool {
 	for _, t := range sameZone(parse) {
 		for _, ref := range *t.Referrers() {
 			call, ok := ref.(*ssa.Call)
-			if !ok || inspect.CalleeOf(&call.Call) == nil {
+			if !ok || engine.CalleeOf(&call.Call) == nil {
 				continue
 			}
-			switch inspect.CalleeOf(&call.Call).FullName() {
+			switch engine.CalleeOf(&call.Call).FullName() {
 			case "time.Since", "time.Until":
 				return true
 			case "(time.Time).Unix", "(time.Time).UnixNano", "(time.Time).UnixMilli", "(time.Time).UnixMicro":
@@ -117,7 +117,7 @@ func sameZone(parse *ssa.Call) []ssa.Value {
 	times := inspect.ResultsOf(parse, 0)
 	for i := 0; i < len(times) && i < engine.MaxSteps; i++ {
 		for _, ref := range *times[i].Referrers() {
-			if call, ok := ref.(*ssa.Call); ok && keepsZone.HasFunc(inspect.CalleeOf(&call.Call)) {
+			if call, ok := ref.(*ssa.Call); ok && keepsZone.HasFunc(engine.CalleeOf(&call.Call)) {
 				times = append(times, call)
 			}
 		}
@@ -154,10 +154,10 @@ func saysUTC(format *ssa.Call, layout string) bool {
 func localTimeMaker(t ssa.Value) *ssa.Call {
 	for range engine.MaxSteps {
 		call, ok := engine.Origin(t).(*ssa.Call)
-		if !ok || inspect.CalleeOf(&call.Call) == nil {
+		if !ok || engine.CalleeOf(&call.Call) == nil {
 			return nil
 		}
-		name := inspect.CalleeOf(&call.Call).FullName()
+		name := engine.CalleeOf(&call.Call).FullName()
 		if givesLocal.Has(name) {
 			return call
 		}
@@ -178,7 +178,7 @@ func setsLocalZone(c *inspect.Checker) bool {
 				variable, ok := x.Addr.(*ssa.Global)
 				return ok && variable.String() == "time.Local"
 			case *ssa.Call:
-				if callee := inspect.CalleeOf(&x.Call); engine.FuncIs(callee, "os.Setenv") {
+				if callee := engine.CalleeOf(&x.Call); engine.FuncIs(callee, "os.Setenv") {
 					key, _ := inspect.StringConst(x.Call.Args[0])
 					return key == "TZ"
 				}

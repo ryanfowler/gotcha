@@ -57,7 +57,7 @@ func instrs[T ssa.Instruction](fn *ssa.Function) (found []T) {
 func callOf(t *testing.T, fn *ssa.Function, name string) *ssa.Call {
 	t.Helper()
 	for _, call := range instrs[*ssa.Call](fn) {
-		if callee := CalleeOf(&call.Call); callee != nil && callee.Name() == name {
+		if callee := engine.CalleeOf(&call.Call); callee != nil && callee.Name() == name {
 			return call
 		}
 	}

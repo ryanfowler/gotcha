@@ -67,7 +67,7 @@ func isQuery(v ssa.Value, seen map[ssa.Value]bool) bool {
 	case *ssa.Phi:
 		return !slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool { return !isQuery(edge, seen) })
 	case *ssa.Call:
-		return keepsQuery.HasFunc(inspect.CalleeOf(&x.Call))
+		return keepsQuery.HasFunc(engine.CalleeOf(&x.Call))
 	}
 	return false
 }
@@ -77,7 +77,7 @@ func isQuery(v ssa.Value, seen map[ssa.Value]bool) bool {
 func conditionBefore(query ssa.Value, next *ssa.Call) *ssa.Call {
 	for _, ref := range *query.Referrers() {
 		first, ok := ref.(*ssa.Call)
-		if !ok || !addsCondition.HasFunc(inspect.CalleeOf(&first.Call)) || first.Call.Args[0] != query || first.Parent() != next.Parent() {
+		if !ok || !addsCondition.HasFunc(engine.CalleeOf(&first.Call)) || first.Call.Args[0] != query || first.Parent() != next.Parent() {
 			continue
 		}
 		run := runOf(first, 0)
@@ -107,7 +107,7 @@ func runOf(call *ssa.Call, depth int) *ssa.Call {
 		if !ok || len(next.Call.Args) == 0 || next.Call.Args[0] != ssa.Value(call) {
 			continue
 		}
-		callee := inspect.CalleeOf(&next.Call)
+		callee := engine.CalleeOf(&next.Call)
 		if runsQuery.HasFunc(callee) {
 			return next
 		}

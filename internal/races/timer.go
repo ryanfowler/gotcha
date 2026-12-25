@@ -3,7 +3,6 @@ package races
 import (
 	"go/types"
 	"slices"
-	"strings"
 	"time"
 
 	"golang.org/x/tools/go/ssa"
@@ -30,7 +29,7 @@ type timer struct {
 // tests. The method has the parameters of time.AfterFunc, and it has no
 // body in the package: the checker reads a body if there is one.
 func (c *checker) afterFunc(call *ssa.Call) *timer {
-	m := calledFunc(&call.Call)
+	m := engine.CalleeOf(&call.Call)
 	if m == nil || m.Name() != "AfterFunc" || m.Pkg() == nil {
 		return nil
 	}
@@ -52,20 +51,6 @@ func (c *checker) afterFunc(call *ssa.Call) *timer {
 		return &timer{call: call, fn: args[1], delay: args[0]}
 	case "context":
 		return &timer{call: call, fn: args[1], ctx: args[0]}
-	}
-	return nil
-}
-
-// calledFunc returns the function or the interface method that a call
-// names, or nil. A call of a method value, such as t.Stop in a variable, gives
-// nil: it has no argument for the receiver.
-func calledFunc(call *ssa.CallCommon) *types.Func {
-	if call.IsInvoke() {
-		return call.Method
-	}
-	if callee := call.StaticCallee(); callee != nil && !strings.HasPrefix(callee.Synthetic, "bound method") {
-		m, _ := callee.Object().(*types.Func)
-		return m
 	}
 	return nil
 }
@@ -153,7 +138,7 @@ func nextMethod(instr ssa.Instruction) (string, ssa.Value) {
 		if !ok {
 			continue
 		}
-		m := calledFunc(&call.Call)
+		m := engine.CalleeOf(&call.Call)
 		switch {
 		case m == nil || m.Signature().Recv() == nil:
 			return "", nil
@@ -177,26 +162,9 @@ func holds(v ssa.Value, call *ssa.Call) bool {
 	}
 	instrs := load.Block().Instrs
 	for _, instr := range slices.Backward(instrs[:slices.Index(instrs, ssa.Instruction(load))]) {
-		if store, ok := instr.(*ssa.Store); ok && sameAddress(store.Addr, load.X) {
+		if store, ok := instr.(*ssa.Store); ok && engine.SameAddress(store.Addr, load.X) {
 			return store.Val == call
 		}
-	}
-	return false
-}
-
-// sameAddress reports whether two addresses in one block are surely of the same variable: a
-// field of the same object, also if the code loads the pointer to the object two times.
-func sameAddress(a, b ssa.Value) bool {
-	if a == b {
-		return true
-	}
-	switch x := a.(type) {
-	case *ssa.FieldAddr:
-		y, ok := b.(*ssa.FieldAddr)
-		return ok && x.Field == y.Field && sameAddress(x.X, y.X)
-	case *ssa.UnOp:
-		y, ok := b.(*ssa.UnOp)
-		return ok && isLoad(x) && isLoad(y) && sameAddress(x.X, y.X)
 	}
 	return false
 }

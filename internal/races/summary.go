@@ -598,34 +598,30 @@ func (c *checker) passes(instr ssa.Instruction) signals {
 			if f == nil {
 				return without(acquire)
 			}
-			out := f.through()
-			if callee.Signature.Results().Len() == 0 {
-				// The callee can take a lock, but it does not tell the
-				// caller what it saw under the lock. The caller does not
-				// know more than before.
-				for m := channel(0); m < channelSets; m++ {
-					if out.has(m &^ byLock) {
-						out |= 1 << m
-					}
-				}
-			}
-			return out
+			return passesCall(f.through(), callee.Signature)
 		}
 		if callee := call.Call.StaticCallee(); callee != nil {
 			if rs, ok := c.lookupFact(callee); ok {
-				out := signals(rs.Through)
-				if callee.Signature.Results().Len() == 0 {
-					for m := channel(0); m < channelSets; m++ {
-						if out.has(m &^ byLock) {
-							out |= 1 << m
-						}
-					}
-				}
-				return out
+				return passesCall(signals(rs.Through), callee.Signature)
 			}
 		}
 	}
 	return without(acquire)
+}
+
+// passesCall adjusts the signals that pass through a call whose callee has no
+// results: the callee can take a lock, but it does not tell the caller what it
+// saw under the lock, so the caller does not know more than before.
+func passesCall(out signals, sig *types.Signature) signals {
+	if sig.Results().Len() != 0 {
+		return out
+	}
+	for m := channel(0); m < channelSets; m++ {
+		if out.has(m &^ byLock) {
+			out |= 1 << m
+		}
+	}
+	return out
 }
 
 func (s *summary) add(c *checker, a access) {
@@ -639,12 +635,7 @@ func (s *summary) add(c *checker, a access) {
 // syncMapRangeFunc returns the callback of a call of (*sync.Map).Range.
 func syncMapRangeFunc(call ssa.CallInstruction) (ssa.Value, bool) {
 	common := call.Common()
-	callee := common.StaticCallee()
-	if callee == nil || len(common.Args) != 2 {
-		return nil, false
-	}
-	m, ok := callee.Object().(*types.Func)
-	if !ok || m.Pkg() == nil || m.Pkg().Path() != "sync" || engine.RecvName(m) != "Map" || m.Name() != "Range" {
+	if len(common.Args) != 2 || !engine.FuncIs(engine.CalleeOf(common), "(*sync.Map).Range") {
 		return nil, false
 	}
 	return common.Args[1], true

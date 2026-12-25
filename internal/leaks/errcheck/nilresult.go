@@ -251,7 +251,7 @@ func fromArguments(v ssa.Value, depth int) bool {
 		return ok && fromArguments(assert.X, depth+1)
 	case *ssa.Call:
 		if !inspect.IsBuiltin(&x.Call, "len") {
-			callee := inspect.CalleeOf(&x.Call)
+			callee := engine.CalleeOf(&x.Call)
 			if callee == nil || !describesArgument.Matches(callee.Name()) && (callee.Pkg() == nil || callee.Pkg().Path() != "strings") {
 				return false
 			}
@@ -298,7 +298,7 @@ func checkNilResult(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, nilRet
 	if !use.IsValid() {
 		return
 	}
-	name := inspect.CalleeOf(&call.Call).Name()
+	name := engine.CalleeOf(&call.Call).Name()
 	evidence := []report.Evidence{{Pos: call.Pos(), Label: "the call gives the value here"}}
 	if nilReturn.IsValid() {
 		evidence = append(evidence, report.Evidence{Pos: nilReturn, Label: name + " gives nil without an error here"})

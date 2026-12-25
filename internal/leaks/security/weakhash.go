@@ -100,7 +100,7 @@ func fastHashIn(v ssa.Value, depth int) *ssa.Call {
 // fastHashFrom returns the call that calculates a fast hash, if the first result of call is always this hash, or an empty
 // value with an error.
 func fastHashFrom(call *ssa.Call, depth int) (hash *ssa.Call) {
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	if callee == nil {
 		return nil
 	}
@@ -108,7 +108,7 @@ func fastHashFrom(call *ssa.Call, depth int) (hash *ssa.Call) {
 	case hashesFast.Has(name):
 		return call
 	case name == "(hash.Hash).Sum":
-		if made, ok := engine.Origin(call.Call.Value).(*ssa.Call); ok && makesFastHash.HasFunc(inspect.CalleeOf(&made.Call)) {
+		if made, ok := engine.Origin(call.Call.Value).(*ssa.Call); ok && makesFastHash.HasFunc(engine.CalleeOf(&made.Call)) {
 			return call
 		}
 		return nil

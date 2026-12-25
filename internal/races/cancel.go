@@ -13,18 +13,8 @@ import (
 // WithTimeout and WithDeadline are excluded because timers can cancel them
 // without an explicit cancel call.
 func isCancelConstructor(call *ssa.Call) (ssa.Value, bool) {
-	if call == nil || call.Call.IsInvoke() || len(call.Call.Args) < 1 {
-		return nil, false
-	}
-	callee := call.Call.StaticCallee()
-	if callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil {
-		return nil, false
-	}
-	if callee.Object().Pkg().Path() != "context" {
-		return nil, false
-	}
-	switch callee.Object().Name() {
-	case "WithCancel", "WithCancelCause":
+	if call != nil && len(call.Call.Args) >= 1 &&
+		engine.FuncIs(engine.CalleeOf(&call.Call), "context.WithCancel", "context.WithCancelCause") {
 		return call.Call.Args[0], true
 	}
 	return nil, false
@@ -33,14 +23,8 @@ func isCancelConstructor(call *ssa.Call) (ssa.Value, bool) {
 // isWithValueCall reports whether call is context.WithValue and returns its
 // parent context argument.
 func isWithValueCall(call *ssa.Call) (ssa.Value, bool) {
-	if call == nil || call.Call.IsInvoke() || len(call.Call.Args) < 1 {
-		return nil, false
-	}
-	callee := call.Call.StaticCallee()
-	if callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil {
-		return nil, false
-	}
-	if callee.Object().Pkg().Path() == "context" && callee.Object().Name() == "WithValue" {
+	if call != nil && len(call.Call.Args) >= 1 &&
+		engine.FuncIs(engine.CalleeOf(&call.Call), "context.WithValue") {
 		return call.Call.Args[0], true
 	}
 	return nil, false
@@ -93,7 +77,7 @@ func cancelDoneObject(ch ssa.Value) *ssa.Call {
 	if !ok || !call.Call.IsInvoke() {
 		return nil
 	}
-	if !isNamed(call.Call.Value.Type(), "context", "Context") || call.Call.Method.Name() != "Done" {
+	if !engine.IsNamed(call.Call.Value.Type(), "context", "Context") || call.Call.Method.Name() != "Done" {
 		return nil
 	}
 	return cancelTreeRoot(call.Call.Value)
@@ -173,7 +157,7 @@ func (c *checker) cancelSignalers(root *ssa.Call) (map[*ssa.Function]bool, bool)
 			case ssa.CallInstruction:
 				common := x.Common()
 				if common.IsInvoke() {
-					if common.Value == v && isNamed(v.Type(), "context", "Context") {
+					if common.Value == v && engine.IsNamed(v.Type(), "context", "Context") {
 						switch common.Method.Name() {
 						case "Done", "Err", "Value", "Deadline":
 							continue
@@ -309,7 +293,7 @@ func isCancelErrCall(call *ssa.Call) *ssa.Call {
 	if call == nil || !call.Call.IsInvoke() {
 		return nil
 	}
-	if !isNamed(call.Call.Value.Type(), "context", "Context") || call.Call.Method.Name() != "Err" {
+	if !engine.IsNamed(call.Call.Value.Type(), "context", "Context") || call.Call.Method.Name() != "Err" {
 		return nil
 	}
 	return cancelTreeRoot(call.Call.Value)

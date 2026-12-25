@@ -72,7 +72,7 @@ func idleIteration(hdr *ssa.BasicBlock) (idle, bool) {
 				out.choice = sel
 			}
 			if call, ok := instr.(*ssa.Call); ok && isMutexCall(call) {
-				if strings.HasSuffix(inspect.CalleeOf(&call.Call).Name(), "Unlock") {
+				if strings.HasSuffix(engine.CalleeOf(&call.Call).Name(), "Unlock") {
 					unlocks = true
 				} else {
 					out.lock = true
@@ -244,7 +244,7 @@ func isInert(instr ssa.Instruction) bool {
 		if b, ok := x.Call.Value.(*ssa.Builtin); ok {
 			return b.Name() == "len" || b.Name() == "cap"
 		}
-		callee := inspect.CalleeOf(&x.Call)
+		callee := engine.CalleeOf(&x.Call)
 		return isMutexCall(x) || callee != nil && (callee.Name() == "Done" || callee.Name() == "Err") && isContextType(callee.Signature().Recv())
 	case *ssa.Phi, *ssa.BinOp, *ssa.If, *ssa.Jump, *ssa.Extract, *ssa.FieldAddr, *ssa.Field, *ssa.IndexAddr,
 		*ssa.Index, *ssa.Lookup, *ssa.Convert, *ssa.ChangeType, *ssa.ChangeInterface, *ssa.MakeInterface,
@@ -259,7 +259,7 @@ func isContextType(recv *types.Var) bool {
 }
 
 func isMutexCall(call *ssa.Call) bool {
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	return callee != nil && callee.Pkg() != nil && callee.Pkg().Path() == "sync" &&
 		slices.Contains([]string{"Lock", "Unlock", "RLock", "RUnlock"}, callee.Name())
 }

@@ -61,23 +61,11 @@ func (c *checker) checkGoroutines(s *summary) {
 				refined = cand
 			}
 		}
+		c.meter.resolved(s, refined)
 		if refined != nil {
-			if s.localTruncatedAccesses {
-				c.meter.resolveAccessTruncation(s.truncAccessPos, !refined.localTruncatedAccesses)
-			}
-			if s.localTruncatedSpawns {
-				c.meter.resolveSpawnTruncation(s.truncSpawnPos, !refined.localTruncatedSpawns)
-			}
 			s = refined
 			c.relay(s)
 			c.meter.refined(s.fn.Pos())
-		} else {
-			if s.localTruncatedAccesses {
-				c.meter.resolveAccessTruncation(s.truncAccessPos, false)
-			}
-			if s.localTruncatedSpawns {
-				c.meter.resolveSpawnTruncation(s.truncSpawnPos, false)
-			}
 		}
 	}
 	self := make([]access, 0, len(s.accesses))

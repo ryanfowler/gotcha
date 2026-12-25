@@ -51,7 +51,7 @@ func CheckReusedBuffers(c *inspect.Checker) {
 }
 
 func checkReusedBuffer(c *inspect.Checker, fn *ssa.Function, read *ssa.Call, name string) {
-	callee := inspect.CalleeOf(&read.Call)
+	callee := engine.CalleeOf(&read.Call)
 	var parts []ssa.Value // the values that share the memory of the buffer
 	var birth ssa.Instruction
 	next := func(instr ssa.Instruction) bool { return instr == read }
@@ -71,7 +71,7 @@ func checkReusedBuffer(c *inspect.Checker, fn *ssa.Function, read *ssa.Call, nam
 			if !ok || len(call.Call.Args) == 0 {
 				return false
 			}
-			method := inspect.CalleeOf(&call.Call)
+			method := engine.CalleeOf(&call.Call)
 			return changesBuffer.HasFunc(method) && engine.Origin(call.Call.Args[0]) == reader
 		}
 	case givesCount(callee) && fillsArgument(name):
@@ -104,7 +104,7 @@ func givesCopies(scanner ssa.Value) (copies bool) {
 		if !ok || len(call.Call.Args) != 2 {
 			continue
 		}
-		if callee := inspect.CalleeOf(&call.Call); !engine.FuncIs(callee, "(*bufio.Scanner).Split") {
+		if callee := engine.CalleeOf(&call.Call); !engine.FuncIs(callee, "(*bufio.Scanner).Split") {
 			continue
 		}
 		split := inspect.LiteralOf(call.Call.Args[1])
@@ -135,7 +135,7 @@ func isNewSlice(v ssa.Value, fn *ssa.Function) bool {
 		if inspect.IsBuiltin(&x.Call, "append") {
 			return isNewSlice(x.Call.Args[0], fn)
 		}
-		callee := inspect.CalleeOf(&x.Call)
+		callee := engine.CalleeOf(&x.Call)
 		return givesCopy.HasFunc(callee)
 	}
 	return false
@@ -248,7 +248,7 @@ func keepersOf(c *inspect.Checker, v ssa.Value, depth int) (keepers []keeper) {
 		case *ssa.Slice, *ssa.ChangeType:
 			keepers = append(keepers, keepersOf(c, x.(ssa.Value), depth+1)...)
 		case *ssa.Call:
-			if callee := inspect.CalleeOf(&x.Call); givesPart.HasFunc(callee) && is(x.Call.Args[0]) {
+			if callee := engine.CalleeOf(&x.Call); givesPart.HasFunc(callee) && is(x.Call.Args[0]) {
 				if callee.Signature().Results().Len() == 1 {
 					keepers = append(keepers, keepersOf(c, x, depth+1)...)
 				} else {
@@ -344,7 +344,7 @@ func nextRead(at, birth ssa.Instruction, next func(ssa.Instruction) bool) ssa.In
 		case *ssa.Select:
 			return x.Blocking && slices.ContainsFunc(x.States, func(s *ssa.SelectState) bool { return s.Dir == types.RecvOnly && inspect.ContextOfDone(s.Chan) == nil })
 		case *ssa.Call:
-			callee := inspect.CalleeOf(&x.Call)
+			callee := engine.CalleeOf(&x.Call)
 			return callee != nil && callee.Name() == "Wait"
 		}
 		return false

@@ -164,7 +164,7 @@ func (p *passwordResults) readBy(v ssa.Value) (read *ssa.Call, at string) {
 	if call == nil {
 		return nil, ""
 	}
-	if fact := p.of(inspect.CalleeOf(&call.Call)); fact != nil && fact.Result == result {
+	if fact := p.of(engine.CalleeOf(&call.Call)); fact != nil && fact.Result == result {
 		return call, fact.At
 	}
 	return nil, ""

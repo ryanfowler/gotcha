@@ -140,7 +140,7 @@ func IsLogCall(call *ssa.Call) bool {
 	if _, builtin := call.Call.Value.(*ssa.Builtin); builtin {
 		return true
 	}
-	callee := CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	return callee != nil && WritesLog(callee.Name())
 }
 
@@ -177,7 +177,7 @@ func FillsFromRequest(call *ssa.Call) bool {
 		if !ok {
 			return false
 		}
-		callee := CalleeOf(&read.Call)
+		callee := engine.CalleeOf(&read.Call)
 		return readsBody.HasFunc(callee) || readsAll.HasFunc(callee) && isRequestBody(ArgsOf(&read.Call)[0])
 	}
 	return fillsFromRequest.Has(name)

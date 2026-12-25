@@ -113,7 +113,7 @@ func isErrorOf(v ssa.Value, call *ssa.Call) bool {
 
 // passwordOf returns the password whose hash call gives, or nil. The call gives an error for a long password.
 func (h *passwordHashes) passwordOf(call *ssa.Call) ssa.Value {
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	if callee == nil || callee.Pkg() == nil {
 		return nil
 	}
@@ -151,7 +151,7 @@ func CheckHashErrors(c *inspect.Checker) {
 			examinesLength(engine.Frame(fn)) || isForTests(c, fn, call.Pos()) || makesFirstData(c, fn, call.Pos()) {
 			return
 		}
-		callee := inspect.CalleeOf(&call.Call)
+		callee := engine.CalleeOf(&call.Call)
 		c.Emit(fn, report.RuleIgnoredHashError, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 			"the hash is empty for a long password",
 			callee.Pkg().Name()+"."+callee.Name()+" returns no hash and an error for a password with more than 72 bytes, and the code ignores the error, so it uses an empty hash and the person cannot log in; examine the error",

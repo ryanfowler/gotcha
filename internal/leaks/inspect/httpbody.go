@@ -36,7 +36,7 @@ func (c *Checker) GivesResponse(call *ssa.Call) bool {
 // GetsObject reports whether call gets an object from S3. The body of the output is the
 // body of the HTTP response. The code often calls an interface, which a test can implement.
 func (c *Checker) GetsObject(call *ssa.CallCommon) bool {
-	callee, results := CalleeOf(call), call.Signature().Results()
+	callee, results := engine.CalleeOf(call), call.Signature().Results()
 	return callee != nil && (call.IsInvoke() || callee.Pkg() != c.Pass.Pkg) && strings.HasPrefix(callee.Name(), "GetObject") &&
 		results.Len() == 2 && isObjectOutput(results.At(0).Type()) && IsError(results.At(1).Type())
 }

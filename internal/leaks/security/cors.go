@@ -105,7 +105,7 @@ func corsSettingOf(instr ssa.Instruction) corsSetting {
 
 // corsHeader returns the setting of a call that writes one of the two headers to a response.
 func corsHeader(call *ssa.Call) corsSetting {
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	if callee == nil || callee.Pkg() == nil || !slices.Contains([]string{"Set", "Add", "Header"}, callee.Name()) ||
 		!writesHeaders(callee.Pkg().Path()) {
 		return corsSetting{}

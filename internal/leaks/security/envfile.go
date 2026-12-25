@@ -118,7 +118,7 @@ func listensLocally(c *inspect.Checker) bool {
 		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			switch x := instr.(type) {
 			case ssa.CallInstruction:
-				callee, args := inspect.CalleeOf(x.Common()), x.Common().Args
+				callee, args := engine.CalleeOf(x.Common()), x.Common().Args
 				switch {
 				case engine.FuncIs(callee, "net/http.ListenAndServe", "net/http.ListenAndServeTLS"):
 					add(args[0])
@@ -187,7 +187,7 @@ func servesTop(handler ssa.Value, prefix string, depth int) bool {
 
 // callServesTop is servesTop for a call that has the handler as an argument.
 func callServesTop(call *ssa.Call, prefix string, depth int) bool {
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	switch {
 	case listens.HasFunc(callee):
 		return prefix == ""
@@ -196,7 +196,7 @@ func callServesTop(call *ssa.Call, prefix string, depth int) bool {
 		return ok && servesTop(call, removed+prefix, depth+1)
 	case engine.FuncIs(callee, "(*github.com/gorilla/mux.Route).Handler"):
 		route, ok := engine.Origin(call.Call.Args[0]).(*ssa.Call)
-		if !ok || !engine.FuncIs(inspect.CalleeOf(&route.Call), "(*github.com/gorilla/mux.Router).PathPrefix") {
+		if !ok || !engine.FuncIs(engine.CalleeOf(&route.Call), "(*github.com/gorilla/mux.Router).PathPrefix") {
 			return false
 		}
 		start, ok := inspect.StringConst(engine.Origin(route.Call.Args[1]))

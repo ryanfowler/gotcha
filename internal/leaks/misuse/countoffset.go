@@ -71,7 +71,7 @@ func readsTotal(count *ssa.Call) bool {
 					reads = append(reads, ref)
 				}
 			case *ssa.Call:
-				if countsRows.HasFunc(inspect.CalleeOf(&ref.Call)) {
+				if countsRows.HasFunc(engine.CalleeOf(&ref.Call)) {
 					writes = append(writes, ref)
 				} else {
 					reads = append(reads, ref)
@@ -112,7 +112,7 @@ func offsetBefore(db ssa.Value, count *ssa.Call, shared bool, seen map[ssa.Value
 		return nil
 	}
 	call, ok := db.(*ssa.Call)
-	if !ok || !callsGorm.HasFunc(inspect.CalleeOf(&call.Call)) {
+	if !ok || !callsGorm.HasFunc(engine.CalleeOf(&call.Call)) {
 		return nil
 	}
 	name := inspect.CalleeName(call)
@@ -143,7 +143,7 @@ func offsetFrom(db ssa.Value, count *ssa.Call, shared bool, depth int) *ssa.Call
 	}
 	for _, ref := range *db.Referrers() {
 		call, ok := ref.(*ssa.Call)
-		if !ok || !callsGorm.HasFunc(inspect.CalleeOf(&call.Call)) || copiesQuery.HasFunc(inspect.CalleeOf(&call.Call)) || strings.HasSuffix(inspect.CalleeName(call), ".Raw") || call.Call.Args[0] != db {
+		if !ok || !callsGorm.HasFunc(engine.CalleeOf(&call.Call)) || copiesQuery.HasFunc(engine.CalleeOf(&call.Call)) || strings.HasSuffix(inspect.CalleeName(call), ".Raw") || call.Call.Args[0] != db {
 			continue
 		}
 		if call.Parent() != count.Parent() || !engine.Dominates(call, count) {
@@ -206,11 +206,11 @@ func skipsRows(call *ssa.Call) bool {
 // groupsRows reports whether instr adds a group to a query. A count then gives the number of groups.
 func groupsRows(instr ssa.Instruction) bool {
 	call, ok := instr.(*ssa.Call)
-	return ok && callsGorm.HasFunc(inspect.CalleeOf(&call.Call)) && strings.HasSuffix(inspect.CalleeName(call), ".Group")
+	return ok && callsGorm.HasFunc(engine.CalleeOf(&call.Call)) && strings.HasSuffix(inspect.CalleeName(call), ".Group")
 }
 
 // removesOffset reports whether instr is a call such as db.Offset(-1).
 func removesOffset(instr ssa.Instruction) bool {
 	call, ok := instr.(*ssa.Call)
-	return ok && callsGorm.HasFunc(inspect.CalleeOf(&call.Call)) && strings.HasSuffix(inspect.CalleeName(call), ".Offset") && !skipsRows(call)
+	return ok && callsGorm.HasFunc(engine.CalleeOf(&call.Call)) && strings.HasSuffix(inspect.CalleeName(call), ".Offset") && !skipsRows(call)
 }

@@ -152,7 +152,7 @@ func (c *checker) checkChannelClose() {
 					var hit bool
 					for _, rd := range runDefers {
 						if engine.Dominates(ds.instr, rd) && engine.Dominates(c1.instr, rd) {
-							exitPos = blockReturnPos(rd.Block())
+							exitPos = engine.ReturnPos(rd.Block())
 							hit = true
 							break
 						}
@@ -395,7 +395,7 @@ func (c *checker) reachableRunDefers(fn *ssa.Function) []*ssa.RunDefers {
 func (c *checker) commonDeferRun(deferred, direct ssa.Instruction, runDefers []*ssa.RunDefers) (token.Pos, bool) {
 	for _, rd := range runDefers {
 		if engine.Dominates(deferred, rd) && engine.Dominates(direct, rd) {
-			return blockReturnPos(rd.Block()), true
+			return engine.ReturnPos(rd.Block()), true
 		}
 	}
 	if engine.Dominates(deferred, direct) && !c.prog.AfterNoReturn(direct) {
@@ -479,7 +479,7 @@ func (c *checker) unconditionalChansInCallee(callee *ssa.Function, bindings, arg
 			if fv, ok := load.X.(*ssa.FreeVar); ok {
 				for i, cfv := range callee.FreeVars {
 					if cfv == fv && i < len(bindings) {
-						if st, ok := soleLocalStore(bindings[i]); ok {
+						if st, ok := engine.LocalStore(bindings[i]); ok {
 							// For a deferred closure, require the sole store to
 							// execute once before the defer (not inside a loop
 							// that replaces the captured channel later).
@@ -570,21 +570,17 @@ func isRecoverBuiltin(common *ssa.CallCommon) bool {
 func (c *checker) deferCallsRecover(d *ssa.Defer) bool {
 	callee := c.callee(d)
 	if callee == nil {
-		if fn := functionValue(d.Call.Value); fn != nil && c.isLocal(fn) {
+		if fn := engine.FuncValue(d.Call.Value); fn != nil && c.isLocal(fn) {
 			callee = fn
 		}
 	}
 	if callee == nil {
 		return false
 	}
-	for _, b := range callee.Blocks {
-		for _, instr := range b.Instrs {
-			if call, ok := instr.(*ssa.Call); ok && isRecoverBuiltin(&call.Call) {
-				return true
-			}
-		}
-	}
-	return false
+	return engine.AnyInstr(callee, func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		return ok && isRecoverBuiltin(&call.Call)
+	})
 }
 
 // skipsDefers reports whether call terminates the process without running
@@ -623,7 +619,7 @@ func canReachDeferRun(src ssa.Instruction) (token.Pos, bool) {
 		for i := startIdx; i < len(b.Instrs); i++ {
 			switch x := b.Instrs[i].(type) {
 			case *ssa.RunDefers:
-				return blockReturnPos(b), true, false
+				return engine.ReturnPos(b), true, false
 			case *ssa.Panic:
 				if !x.Pos().IsValid() {
 					// Synthetic panic (e.g. "blocking select matched no case").
@@ -795,57 +791,9 @@ func unwrapCloseChan(v ssa.Value) ssa.Value {
 // the only store occurs in alloc's declaring function and no closure or call
 // can mutate the cell.
 func soleLocalStoreValue(addr ssa.Value) (ssa.Value, bool) {
-	st, ok := soleLocalStore(addr)
+	st, ok := engine.LocalStore(addr)
 	if !ok {
 		return nil, false
 	}
 	return st.Val, true
-}
-
-func soleLocalStore(addr ssa.Value) (*ssa.Store, bool) {
-	alloc, ok := addr.(*ssa.Alloc)
-	if !ok || alloc.Referrers() == nil {
-		return nil, false
-	}
-	var sole *ssa.Store
-	for _, ref := range *alloc.Referrers() {
-		switch r := ref.(type) {
-		case *ssa.DebugRef:
-		case *ssa.UnOp:
-			if !isLoad(r) {
-				return nil, false
-			}
-		case *ssa.Store:
-			if r.Addr != alloc || r.Parent() != alloc.Parent() || sole != nil {
-				return nil, false
-			}
-			sole = r
-		case *ssa.MakeClosure:
-			cl, ok := r.Fn.(*ssa.Function)
-			if !ok {
-				return nil, false
-			}
-			for i, b := range r.Bindings {
-				if b != alloc {
-					continue
-				}
-				if i >= len(cl.FreeVars) || !engine.ReadOnlyFreeVar(cl.FreeVars[i]) {
-					return nil, false
-				}
-			}
-		default:
-			return nil, false
-		}
-	}
-	return sole, sole != nil
-}
-
-func blockReturnPos(b *ssa.BasicBlock) token.Pos {
-	if b == nil || len(b.Instrs) == 0 {
-		return token.NoPos
-	}
-	if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
-		return ret.Pos()
-	}
-	return token.NoPos
 }

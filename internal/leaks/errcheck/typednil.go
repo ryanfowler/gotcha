@@ -366,7 +366,7 @@ func isUnexamined(err ssa.Value, at ssa.Instruction) bool {
 	if !ok || examines(at, err) {
 		return false
 	}
-	callee := inspect.CalleeOf(&made.Call)
+	callee := engine.CalleeOf(&made.Call)
 	return callee != nil && !makesError.Matches(callee.Name())
 }
 

@@ -88,7 +88,7 @@ func isTokenKey(name string) bool {
 // defaultKey returns the name of the setting for a key that call reads, and the constant that replaces a missing value,
 // or "". pos is the position at which the code selects the constant.
 func defaultKey(call *ssa.Call) (name, key string, pos token.Pos) {
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	if callee == nil {
 		return "", "", token.NoPos
 	}

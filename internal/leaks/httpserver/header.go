@@ -92,7 +92,7 @@ func forwardsHints(fn *ssa.Function) bool {
 }
 
 func reportLateHeader(c *inspect.Checker, fn *ssa.Function, first sentReply, late headerChange) {
-	name := inspect.CalleeOf(first.at.Common()).Name()
+	name := engine.CalleeOf(first.at.Common()).Name()
 	c.Emit(fn, report.RuleHeaderAfterReply, late.at.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the handler sets "+late.what+" after it sent the response",
 		fmt.Sprintf("the client does not get %s: %s at %s sent the status code and the headers before; do this before the call of %s", late.what, name, c.At(first.at.Pos()), name),
@@ -113,7 +113,7 @@ func headerChangeOf(instr ssa.Instruction) (headerChange, bool) {
 	if !ok {
 		return change, false
 	}
-	callee, args := inspect.CalleeOf(&call.Call), call.Call.Args
+	callee, args := engine.CalleeOf(&call.Call), call.Call.Args
 	if callee == nil {
 		return change, false
 	}
@@ -204,7 +204,7 @@ func headerOwner(h ssa.Value) ssa.Value {
 
 // isNamed reports whether a call runs a function or a method with this name.
 func isNamed(call *ssa.CallCommon, name string) bool {
-	callee := inspect.CalleeOf(call)
+	callee := engine.CalleeOf(call)
 	return callee != nil && callee.Name() == name
 }
 

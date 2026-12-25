@@ -36,7 +36,7 @@ func CheckResources(c *inspect.Checker) {
 }
 
 func checkResource(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, r *inspect.Resource) {
-	source := inspect.CalleeOf(&call.Call).Name()
+	source := engine.CalleeOf(&call.Call).Name()
 	a := inspect.Acquired(call)
 	if a.Value == nil {
 		c.TraceAt(call.Pos(), "resource-leak: %s from %s silent (disproven: return value ignored)", r.Name, source)

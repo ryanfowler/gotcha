@@ -55,7 +55,7 @@ func CheckIgnoredRequestErrors(c *inspect.Checker) {
 		if row != nil && (requestData{c, row, fill}).isExamined(engine.Frame(fn)) || r.isFound(stored) {
 			return
 		}
-		short := inspect.CalleeOf(&fill.Call).Name()
+		short := engine.CalleeOf(&fill.Call).Name()
 		c.Emit(fn, report.RuleIgnoredRequest, fill.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 			"the handler ignores the error of "+short+" and stores the data",
 			"the handler ignores the error of "+short+", so for a request that it cannot read it stores empty fields at "+c.At(stored.Pos())+"; examine the error and send the status 400",
@@ -128,7 +128,7 @@ func (r requestData) stored(fn *ssa.Function) (stored *ssa.Call, row *ssa.Alloc)
 		}
 		if r.isStoredBy(call) {
 			stored = call
-		} else if storesStruct.HasFunc(inspect.CalleeOf(&call.Call)) {
+		} else if storesStruct.HasFunc(engine.CalleeOf(&call.Call)) {
 			for _, arg := range inspect.ArgsOf(&call.Call) {
 				if copied := r.copiedTo(arg); copied != nil {
 					stored, row = call, copied
@@ -142,7 +142,7 @@ func (r requestData) stored(fn *ssa.Function) (stored *ssa.Call, row *ssa.Alloc)
 
 // isStoredBy reports whether call stores the struct or one of its fields.
 func (r requestData) isStoredBy(call *ssa.Call) bool {
-	callee, args := inspect.CalleeOf(&call.Call), inspect.ArgsOf(&call.Call)
+	callee, args := engine.CalleeOf(&call.Call), inspect.ArgsOf(&call.Call)
 	switch {
 	case storesStruct.HasFunc(callee):
 		return slices.ContainsFunc(args, r.isStruct)
@@ -234,7 +234,7 @@ func (r requestData) isExamined(fn *ssa.Function) bool {
 		case *ssa.If:
 			return r.isField(x.Cond)
 		case *ssa.Call:
-			callee := inspect.CalleeOf(&x.Call)
+			callee := engine.CalleeOf(&x.Call)
 			if x == r.fill || r.isStoredBy(x) || callee != nil && (changesText.Matches(callee.Name()) || writesData.Matches(callee.Name()) || isDatabase(callee.FullName())) {
 				return false
 			}
@@ -254,7 +254,7 @@ func (r requestData) isFound(stored *ssa.Call) (found bool) {
 			return
 		}
 		lookup := errorMaker(x.X)
-		if lookup == nil || !readsEntry.HasFunc(inspect.CalleeOf(&lookup.Call)) {
+		if lookup == nil || !readsEntry.HasFunc(engine.CalleeOf(&lookup.Call)) {
 			return
 		}
 		for range engine.MaxSteps { // the calls of a chain, such as Where(...).First(...)

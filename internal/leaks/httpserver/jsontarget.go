@@ -149,7 +149,7 @@ func CheckTargets(c *inspect.Checker) {
 			c.Emit(fn, report.RuleTargetWithoutPointer, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 				"a call gets a variable without its address",
 				fmt.Sprintf("%s needs a pointer, but it gets a value of the type %s, so it always fails; write & before the variable",
-					inspect.CalleeOf(&call.Call).Name(), types.TypeString(made.X.Type(), types.RelativeTo(c.Pass.Pkg))),
+					engine.CalleeOf(&call.Call).Name(), types.TypeString(made.X.Type(), types.RelativeTo(c.Pass.Pkg))),
 				[]report.Evidence{{Pos: call.Pos(), Label: "this call cannot change the variable", Kind: report.StepConflict}})
 		}
 	})

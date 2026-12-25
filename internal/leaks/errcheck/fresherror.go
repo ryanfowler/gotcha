@@ -21,7 +21,7 @@ func CheckFreshErrors(c *inspect.Checker) {
 		if made := comparedWithNew(c, instr); made != nil && !inspect.UnreachableBlock(instr.Block()) {
 			c.Emit(fn, report.RuleFreshErrorCompare, instr.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 				"no error is equal to a new error",
-				"this comparison gives the same result for each error, because "+inspect.CalleeOf(&made.Call).Name()+
+				"this comparison gives the same result for each error, because "+engine.CalleeOf(&made.Call).Name()+
 					" makes a new error that is different from all others; compare with a package variable",
 				[]report.Evidence{
 					{Pos: made.Pos(), Label: "the code makes a new error here"},
@@ -44,7 +44,7 @@ func comparedWithNew(c *inspect.Checker, instr ssa.Instruction) *ssa.Call {
 			sides = []ssa.Value{x.X, x.Y}
 		}
 	case *ssa.Call:
-		if callee := inspect.CalleeOf(&x.Call); inspect.ComparesErrors.HasFunc(callee) && len(x.Call.Args) == 2 && !hasIsMethod(x.Call.Args[0]) {
+		if callee := engine.CalleeOf(&x.Call); inspect.ComparesErrors.HasFunc(callee) && len(x.Call.Args) == 2 && !hasIsMethod(x.Call.Args[0]) {
 			sides = x.Call.Args[1:]
 		}
 	}
@@ -53,7 +53,7 @@ func comparedWithNew(c *inspect.Checker, instr ssa.Instruction) *ssa.Call {
 		if !ok || len(*made.Referrers()) != 1 {
 			continue
 		}
-		if callee := inspect.CalleeOf(&made.Call); engine.FuncIs(callee, "errors.New", "fmt.Errorf") {
+		if callee := engine.CalleeOf(&made.Call); engine.FuncIs(callee, "errors.New", "fmt.Errorf") {
 			return made
 		}
 	}
@@ -89,7 +89,7 @@ func isPrinted(v ssa.Value) bool {
 			}
 			for _, use := range *list.Referrers() {
 				if call, ok := use.(*ssa.Call); ok {
-					callee := inspect.CalleeOf(&call.Call)
+					callee := engine.CalleeOf(&call.Call)
 					return callee != nil && callee.Pkg() != nil && callee.Pkg().Path() == "fmt"
 				}
 			}

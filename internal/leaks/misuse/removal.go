@@ -72,7 +72,7 @@ func removed(call *ssa.CallCommon) (list, index ssa.Value) {
 			return before.X, before.High
 		}
 	}
-	if callee := inspect.CalleeOf(call); engine.FuncIs(callee, "slices.Delete") && next(call.Args[2], call.Args[1]) {
+	if callee := engine.CalleeOf(call); engine.FuncIs(callee, "slices.Delete") && next(call.Args[2], call.Args[1]) {
 		return call.Args[0], call.Args[1]
 	}
 	return nil, nil
@@ -168,7 +168,7 @@ func (l *indexLoop) looksForOne(removal *ssa.Call) bool {
 				compared = []ssa.Value{cond.X, cond.Y}
 			}
 		case *ssa.Call:
-			if callee := inspect.CalleeOf(&cond.Call); holds && callee != nil && comparesValues.Matches(callee.Name()) {
+			if callee := engine.CalleeOf(&cond.Call); holds && callee != nil && comparesValues.Matches(callee.Name()) {
 				compared = cond.Call.Args
 				if cond.Call.IsInvoke() {
 					compared = append(compared[:len(compared):len(compared)], cond.Call.Value)

@@ -396,7 +396,7 @@ func (c *checker) computeInitInvariants() *initInvariants {
 				continue
 			}
 			isNillable := isNillableFieldType(fv.Type())
-			isBool := isBoolFieldType(fv.Type())
+			isBool := isBool(fv.Type())
 			if !isNillable && !isBool {
 				continue
 			}
@@ -527,11 +527,6 @@ func isNillableFieldType(t types.Type) bool {
 		return true
 	}
 	return false
-}
-
-func isBoolFieldType(t types.Type) bool {
-	b, ok := t.Underlying().(*types.Basic)
-	return ok && b.Kind() == types.Bool
 }
 
 // findDominatingFieldInit finds a store to FieldAddr(alloc, fIdx) in alloc's
