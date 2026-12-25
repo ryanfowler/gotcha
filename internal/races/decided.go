@@ -310,30 +310,11 @@ func (r *guardReader) value(v ssa.Value) {
 		default:
 			r.value(x.X)
 		}
-	case *ssa.BinOp:
-		r.value(x.X)
-		r.value(x.Y)
-	case *ssa.Convert:
-		r.value(x.X)
-	case *ssa.ChangeType:
-		r.value(x.X)
-	case *ssa.ChangeInterface:
-		r.value(x.X)
-	case *ssa.MakeInterface:
-		r.value(x.X)
-	case *ssa.TypeAssert:
-		r.value(x.X)
-	case *ssa.Field:
-		r.value(x.X)
-	case *ssa.Extract:
-		r.value(x.Tuple)
-	case *ssa.Phi:
-		for _, edge := range x.Edges {
-			r.value(edge)
+	case *ssa.BinOp, *ssa.Convert, *ssa.ChangeType, *ssa.ChangeInterface, *ssa.MakeInterface,
+		*ssa.TypeAssert, *ssa.Field, *ssa.Extract, *ssa.Phi, *ssa.Index, *ssa.Next:
+		for _, op := range x.(ssa.Instruction).Operands(nil) {
+			r.value(*op)
 		}
-	case *ssa.Index:
-		r.value(x.X)
-		r.value(x.Index)
 	case *ssa.Slice:
 		r.value(x.X)
 	case *ssa.Lookup:
@@ -344,8 +325,6 @@ func (r *guardReader) value(v ssa.Value) {
 			r.value(x.X)
 		}
 		r.value(x.Index)
-	case *ssa.Next:
-		r.value(x.Iter)
 	case *ssa.Range:
 		if _, isMap := x.X.Type().Underlying().(*types.Map); isMap {
 			l, ok := r.locator.Contents(x.X)
@@ -568,7 +547,7 @@ func (c *checker) changedBefore(s *summary, start ssa.Instruction) []engine.Loca
 			values = append([]ssa.Value{common.Value}, values...)
 		}
 		for _, v := range values {
-			if l, ok := locator.Locate(pointerOf(v)); ok {
+			if l, ok := locator.Locate(unwrapMakeInterface(v)); ok {
 				changed = append(changed, l)
 			}
 		}
@@ -623,22 +602,6 @@ func keepsParameter(instr ssa.Instruction) bool {
 	_, param := store.Val.(*ssa.Parameter)
 	_, variable := store.Addr.(*ssa.Alloc)
 	return param && variable
-}
-
-// pointerOf returns the pointer inside a value that only wraps it.
-func pointerOf(v ssa.Value) ssa.Value {
-	for {
-		switch x := v.(type) {
-		case *ssa.MakeInterface:
-			v = x.X
-		case *ssa.ChangeInterface:
-			v = x.X
-		case *ssa.ChangeType:
-			v = x.X
-		default:
-			return v
-		}
-	}
 }
 
 // canDecide reports whether a write to w can change the value that a

@@ -121,18 +121,8 @@ func (c *checker) storedTimer(g spawn, y access) *timer {
 	if !ok {
 		return nil
 	}
-	v := store.Val
-	for v != call {
-		switch x := v.(type) {
-		case *ssa.ChangeType:
-			v = x.X
-		case *ssa.ChangeInterface:
-			v = x.X
-		case *ssa.MakeInterface:
-			v = x.X
-		default:
-			return nil
-		}
+	if unwrapMakeInterface(store.Val) != call {
+		return nil
 	}
 	return c.afterFunc(call)
 }
