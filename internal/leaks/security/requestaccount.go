@@ -170,6 +170,10 @@ func usesRights(instr ssa.Instruction) bool {
 	switch x := instr.(type) {
 	case *ssa.DebugRef:
 		return false
+	case *ssa.Field:
+		if record, ok := x.X.Type().Underlying().(*types.Struct); ok && isRight(record.Field(x.Field).Name()) {
+			return true
+		}
 	case *ssa.FieldAddr:
 		if field, ok := engine.FieldVar(x); ok && isRight(field.Name()) {
 			return true

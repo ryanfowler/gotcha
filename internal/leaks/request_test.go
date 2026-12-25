@@ -220,12 +220,36 @@ func (c *Context) Copy() *Context                { return &Context{Request: c.Re
 func (c *Context) JSON(code int, body any)       {}
 func (c *Context) Query(key string) string       { return "" }
 `,
+		"github.com/labstack/echo/v5/echo.go": `package echo
+
+type Context struct{}
+
+func (c *Context) JSON(code int, body any) error { return nil }
+func (c *Context) QueryParam(name string) string { return "" }
+`,
+		"github.com/gofiber/fiber/fiber.go": `package fiber
+
+type Ctx struct{}
+
+func (c *Ctx) JSON(data any) error       { return nil }
+func (c *Ctx) Query(key string) string   { return "" }
+`,
+		"github.com/gofiber/fiber/v3/fiber.go": `package fiber
+
+type Ctx interface {
+	JSON(data any) error
+	Query(key string) string
+}
+`,
 		"p/p.go": `package p
 
 import (
 	"database/sql"
 
 	"github.com/gin-gonic/gin"
+	fiber1 "github.com/gofiber/fiber"
+	fiber3 "github.com/gofiber/fiber/v3"
+	echo5 "github.com/labstack/echo/v5"
 )
 
 func BadQuery(c *gin.Context) {
@@ -310,6 +334,33 @@ func GoodNestedDeferCopy(c *gin.Context) {
 		}()
 	}()
 	c.JSON(200, nil)
+}
+
+func BadEcho5(c *echo5.Context) error {
+	go func() {
+		println(c.QueryParam("name")) // want "uses the context of the web framework"
+	}()
+	return c.JSON(200, nil)
+}
+
+func BadFiber1(c *fiber1.Ctx) error {
+	go func() {
+		println(c.Query("name")) // want "uses the context of the web framework"
+	}()
+	return c.JSON(nil)
+}
+
+func BadFiber3(c fiber3.Ctx) error {
+	go func() {
+		println(c.Query("name")) // want "uses the context of the web framework"
+	}()
+	return c.JSON(nil)
+}
+
+func GoodFiber3Value(c fiber3.Ctx) error {
+	name := c.Query("name")
+	go func() { println(name) }()
+	return c.JSON(nil)
 }
 `})
 	if err != nil {

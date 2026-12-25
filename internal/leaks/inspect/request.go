@@ -42,7 +42,9 @@ var pooledContexts = []string{
 	"github.com/labstack/echo/v4.Context",
 	"*github.com/labstack/echo/v5.Context",
 	"github.com/labstack/echo.Context",
+	"*github.com/gofiber/fiber.Ctx",
 	"*github.com/gofiber/fiber/v2.Ctx",
+	"github.com/gofiber/fiber/v3.Ctx",
 	"*github.com/valyala/fasthttp.RequestCtx",
 	"*github.com/cloudwego/hertz/pkg/app.RequestContext",
 }

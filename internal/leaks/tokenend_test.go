@@ -12,11 +12,17 @@ import (
 
 const fakeJWT = `package jwt
 
-type Claims interface{ Valid() error }
+type Claims interface {
+	Valid() error
+	GetExpirationTime() (*NumericDate, error)
+	GetIssuedAt() (*NumericDate, error)
+}
 
 type MapClaims map[string]any
 
-func (m MapClaims) Valid() error { return nil }
+func (m MapClaims) Valid() error                             { return nil }
+func (m MapClaims) GetExpirationTime() (*NumericDate, error) { return nil, nil }
+func (m MapClaims) GetIssuedAt() (*NumericDate, error)       { return nil, nil }
 
 type SigningMethod interface{ Alg() string }
 
@@ -34,7 +40,9 @@ type RegisteredClaims struct {
 	ExpiresAt, IssuedAt *NumericDate
 }
 
-func (RegisteredClaims) Valid() error { return nil }
+func (RegisteredClaims) Valid() error                             { return nil }
+func (RegisteredClaims) GetExpirationTime() (*NumericDate, error) { return nil, nil }
+func (RegisteredClaims) GetIssuedAt() (*NumericDate, error)       { return nil, nil }
 
 func (*RegisteredClaims) VerifyExpiresAt(now int64, required bool) bool { return false }
 
@@ -193,12 +201,38 @@ func Login(id int) (string, error) {
 
 func check(user *User, text string) bool { return user.Token == text }
 `,
+		"t/t.go": `package t
+
+import "github.com/golang-jwt/jwt/v5"
+
+func Login(id int, now int64) (string, error) {
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"user_id": id, "iat": now}).SignedString([]byte("x"))
+}
+
+func check(token *jwt.Token) bool {
+	iat, err := token.Claims.GetIssuedAt()
+	return err == nil && iat != nil
+}
+`,
+		"u/u.go": `package u
+
+import "github.com/golang-jwt/jwt/v5"
+
+func Login(id int) (string, error) {
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"user_id": id}).SignedString([]byte("x"))
+}
+
+func check(token *jwt.Token) bool {
+	exp, err := token.Claims.GetExpirationTime()
+	return err == nil && exp != nil
+}
+`,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleTokenWithoutEnd: true}}), "p", "q", "r", "s")
+	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleTokenWithoutEnd: true}}), "p", "q", "r", "s", "t", "u")
 }
 
 func TestTokenWithoutEndInStruct(t *testing.T) {

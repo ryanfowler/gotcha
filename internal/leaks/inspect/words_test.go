@@ -48,7 +48,12 @@ func TestNames(t *testing.T) {
 func TestIsReadSQL(t *testing.T) {
 	for text, want := range map[string]bool{
 		"SELECT 1": true, " select\n1": true, "with a as (select 1) select * from a": true, "WITH a AS (SELECT 1), b AS (SELECT 2)\nSELECT 1": true,
+		"WITH a AS (SELECT data #> '{a}' FROM t) SELECT * FROM a": true,
 		"INSERT INTO a": false, "selected": false, "WITH a AS (SELECT 1) INSERT INTO b": false, "WITH a AS (x); (y) SELECT 1": false, "": false,
+		"WITH c AS (SELECT x FROM a) INSERT INTO b (x) SELECT x FROM c":          false,
+		"WITH d AS (DELETE FROM a RETURNING x) SELECT x FROM d":                  false,
+		"WITH i AS (INSERT INTO a (x) VALUES (1) RETURNING id) SELECT id FROM i": false,
+		"WITH u AS (UPDATE a SET x = 1 RETURNING id) SELECT id FROM u":           false,
 	} {
 		if got := IsReadSQL(text); got != want {
 			t.Errorf("IsReadSQL(%q) = %v, want %v", text, got, want)

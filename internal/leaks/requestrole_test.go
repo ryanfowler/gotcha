@@ -438,6 +438,26 @@ func UpdateProfileFields(c *gin.Context) {
 	db.Model(&User{}).Updates(body)
 	db.Model(&User{}).Updates(User{Name: body.Name})
 }
+
+func currentUser(c *gin.Context) User { return User{} }
+
+func UpdateProfileAssertedCheck(c *gin.Context) {
+	if c.MustGet("user").(User).Role != "x" {
+		return
+	}
+	var user User
+	c.ShouldBindJSON(&user)
+	db.Save(&user)
+}
+
+func UpdateProfileReturnedCheck(c *gin.Context) {
+	if currentUser(c).Role != "x" {
+		return
+	}
+	var user User
+	c.ShouldBindJSON(&user)
+	db.Save(&user)
+}
 `,
 	})
 	if err != nil {
