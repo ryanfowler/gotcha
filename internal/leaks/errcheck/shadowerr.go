@@ -44,7 +44,11 @@ func CheckShadowedErrors(c *inspect.Checker) {
 		if c.Skip(fn.Pos()) || results.Len() == 0 || !inspect.IsError(results.At(results.Len()-1).Type()) {
 			continue
 		}
-		lost, returned := lostErrors(c, fn.Syntax())
+		var namedErr *types.Var
+		if last := results.At(results.Len() - 1); last.Name() != "" && last.Name() != "_" {
+			namedErr = last
+		}
+		lost, returned := lostErrors(c, fn.Syntax(), namedErr)
 		if len(lost) == 0 {
 			continue
 		}
@@ -120,7 +124,7 @@ func acquiredBy(v ssa.Value) token.Pos {
 
 // lostErrors returns the errors in a function that no code handles, and the variable that each
 // return statement returns as its last result.
-func lostErrors(c *inspect.Checker, fn ast.Node) (lost []lostError, returned map[token.Pos]*types.Var) {
+func lostErrors(c *inspect.Checker, fn ast.Node, namedErr *types.Var) (lost []lostError, returned map[token.Pos]*types.Var) {
 	var body *ast.BlockStmt
 	switch fn := fn.(type) {
 	case *ast.FuncDecl:
@@ -146,6 +150,8 @@ func lostErrors(c *inspect.Checker, fn ast.Node) (lost []lostError, returned map
 						returned[n.Return] = v
 					}
 				}
+			} else if namedErr != nil {
+				returned[n.Return] = namedErr
 			}
 		case *ast.ForStmt, *ast.RangeStmt:
 			loops = append(loops, n.(ast.Stmt))
@@ -227,8 +233,10 @@ func lostIn(c *inspect.Checker, assign ast.Stmt, test *ast.IfStmt, rest []ast.St
 		return l, test.Else == nil && len(loops) > 0 && !readsNext(call) && leavesLoop(test.Body) && loopBody(loops[len(loops)-1]).Pos() <= variable.Parent().Pos()
 	}
 	if len(loops) > 0 {
-		if _, list := loops[len(loops)-1].(*ast.RangeStmt); list {
-			return lostError{}, false
+		if r, list := loops[len(loops)-1].(*ast.RangeStmt); list {
+			if t := c.Pass.TypesInfo.TypeOf(r.X); t == nil || !inspect.IsBasic(t, types.IsInteger) {
+				return lostError{}, false
+			}
 		}
 	}
 	l.optional = len(loops) == 0

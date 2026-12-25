@@ -239,5 +239,80 @@ func GoodEnd(r reader) (int, error) {
 	}
 	return n, err
 }
+
+func BadRangeIntRetry() error {
+	var err error
+	for range 3 {
+		_, err := update(0)
+		if err == nil {
+			break
+		}
+	}
+	return err // want "err is always nil here"
+}
+
+func BadRangeIntVarRetry(n int) error {
+	var err error
+	for i := range n {
+		_, err := update(i)
+		if err == nil {
+			break
+		}
+	}
+	return err // want "err is always nil here"
+}
+
+func BadNakedReturn(names []string) (sizes []int64, err error) {
+	for _, name := range names {
+		info, err := os.Stat(name)
+		if err != nil {
+			break
+		}
+		sizes = append(sizes, info.Size())
+	}
+	return // want "err is always nil here"
+}
+
+func GoodNakedOptional(s string) (n int, err error) {
+	if v, err := strconv.Atoi(s); err == nil {
+		n = v
+	}
+	return
+}
+
+func GoodNakedSkip(names []string) (sizes []int64, err error) {
+	for _, name := range names {
+		info, err := os.Stat(name)
+		if err == nil {
+			sizes = append(sizes, info.Size())
+		}
+	}
+	return
+}
+
+func GoodNakedDefer(names []string) (err error) {
+	defer func() {
+		if err == nil {
+			err = errConflict
+		}
+	}()
+	for _, name := range names {
+		_, err := os.Stat(name)
+		if err != nil {
+			break
+		}
+	}
+	return
+}
+
+func BadRangeIntNakedReturn() (err error) {
+	for range 3 {
+		_, err := update(0)
+		if err == nil {
+			break
+		}
+	}
+	return // want "err is always nil here"
+}
 `)
 }
