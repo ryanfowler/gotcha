@@ -80,7 +80,19 @@ func hideDots(next http.Handler) http.Handler {
 
 func label(name string, next http.Handler) http.Handler { return next }
 
+func cache(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".css") {
+			w.Header().Set("Cache-Control", "max-age=86400")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func Debug() { http.ListenAndServe("localhost:6060", nil) }
+
 func Bad(m *http.ServeMux, e *gin.Engine, r *mux.Router, f *fiber.App) {
+	m.Handle("/", label("starting /server", cache(http.FileServer(root)))) // want "the server serves all files of its working folder"
 	f.Static("/", "./") // want "the server serves all files of its working folder"
 	http.Handle("/", http.FileServer(http.Dir("."))) // want "the program reads its settings from the file .env there"
 	folder := "./"
@@ -100,7 +112,7 @@ func Bad(m *http.ServeMux, e *gin.Engine, r *mux.Router, f *fiber.App) {
 func Good(m *http.ServeMux, e *gin.Engine, r *mux.Router) {
 	m.Handle("/", http.FileServer(http.Dir("./public")))
 	m.Handle("/swagger.yaml", http.FileServer(root))
-	m.Handle("/one.yaml", label("docs/", http.FileServer(root)))
+	m.Handle("/one.yaml", label("allow /*", http.FileServer(root)))
 	m.Handle("/{$}", http.FileServer(root))
 	m.Handle("/app/*", http.StripPrefix("/app", http.FileServer(root)))
 	m.Handle("/api/{version}/", http.StripPrefix("/api", http.FileServer(root)))
@@ -138,6 +150,7 @@ func Good() { http.Handle("/", http.FileServer(http.Dir("."))) }
 		"s/s.go": `package s
 
 import (
+	"net"
 	"net/http"
 
 	"github.com/joho/godotenv"
@@ -146,7 +159,9 @@ import (
 func Local() {
 	godotenv.Load(".env.local", "/etc/app/.env")
 	http.Handle("/", http.FileServer(http.Dir(".")))
-	http.ListenAndServe("localhost:8080", nil)
+	go http.ListenAndServe("localhost:8080", nil)
+	listener, _ := net.Listen("tcp", "127.0.0.1:80")
+	http.Serve(listener, http.FileServer(http.Dir(".")))
 }
 `,
 		"t/t.go": `package t

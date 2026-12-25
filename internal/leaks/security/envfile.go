@@ -23,9 +23,12 @@ var (
 		"(*github.com/labstack/echo/v*.Echo) (*github.com/labstack/echo/v*.Group)":                                     "Static",
 		"(*github.com/gofiber/fiber/v2.App) (*github.com/gofiber/fiber/v2.Group) (github.com/gofiber/fiber/v2.Router)": "Static",
 	})
-	// listens matches the functions that send all requests to their last or last but one argument.
+	// listens matches the functions that start a server with one handler for all requests.
 	listens = inspect.NewFuncSet(map[string]string{"net/http": "ListenAndServe ListenAndServeTLS Serve ServeTLS"})
 )
+
+// localHosts has the names of the same computer.
+var localHosts = inspect.Words("localhost 127.0.0.1 [::1]")
 
 // CheckServedEnvFiles reports a server that serves its working folder, if the program also reads the file .env there:
 //
@@ -88,29 +91,39 @@ func localEnvFile(call *ssa.Call) string {
 	return ""
 }
 
-// listensLocally reports whether a server of the package gets requests only from the same computer.
+// listensLocally reports whether the servers of the package get requests only from the same computer.
 func listensLocally(c *inspect.Checker) bool {
-	isLocal := func(v ssa.Value) bool {
+	local, remote := false, false
+	add := func(v ssa.Value) {
 		address, ok := inspect.StringConst(engine.Origin(v))
-		host, _, found := strings.Cut(address, ":")
-		return ok && found && (host == "localhost" || strings.HasPrefix(host, "127.") || strings.HasPrefix(address, "[::1]:"))
+		if ok && slices.ContainsFunc(localHosts, func(host string) bool { return strings.HasPrefix(address, host+":") }) {
+			local = true
+		} else {
+			remote = true
+		}
 	}
-	return slices.ContainsFunc(c.Prog.Funcs, func(fn *ssa.Function) bool {
-		return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	for _, fn := range c.Prog.Funcs {
+		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			switch x := instr.(type) {
-			case *ssa.Call:
-				return listens.HasFunc(inspect.CalleeOf(&x.Call)) && isLocal(x.Call.Args[0])
-			case *ssa.Store: // http.Server{Addr: "localhost:80"}
-				addr, ok := x.Addr.(*ssa.FieldAddr)
-				if !ok || !engine.TypeIs(pointedTo(addr.X.Type()), "net/http.Server") {
-					return false
+			case ssa.CallInstruction:
+				callee, args := inspect.CalleeOf(x.Common()), x.Common().Args
+				switch {
+				case engine.FuncIs(callee, "net/http.ListenAndServe", "net/http.ListenAndServeTLS"):
+					add(args[0])
+				case engine.FuncIs(callee, "net.Listen"):
+					add(args[1])
 				}
-				field, ok := engine.FieldVar(addr)
-				return ok && field.Name() == "Addr" && isLocal(x.Val)
+			case *ssa.Store: // http.Server{Addr: "localhost:80"}
+				if addr, ok := x.Addr.(*ssa.FieldAddr); ok && engine.TypeIs(pointedTo(addr.X.Type()), "net/http.Server") {
+					if field, ok := engine.FieldVar(addr); ok && field.Name() == "Addr" {
+						add(x.Val)
+					}
+				}
 			}
 			return false
 		})
-	})
+	}
+	return local && !remote
 }
 
 // isWorkingFolder reports whether v is the text or the http.Dir for the working folder.
@@ -144,7 +157,7 @@ func servesTop(handler ssa.Value, prefix string, depth int) bool {
 				return true
 			}
 		case *ssa.Call:
-			if callServesTop(x, handler, prefix, depth) {
+			if callServesTop(x, prefix, depth) {
 				return true
 			}
 		}
@@ -152,17 +165,16 @@ func servesTop(handler ssa.Value, prefix string, depth int) bool {
 	return false
 }
 
-// callServesTop is servesTop for the use of handler as an argument of call.
-func callServesTop(call *ssa.Call, handler ssa.Value, prefix string, depth int) bool {
+// callServesTop is servesTop for a call that has the handler as an argument.
+func callServesTop(call *ssa.Call, prefix string, depth int) bool {
 	callee := inspect.CalleeOf(&call.Call)
-	if listens.HasFunc(callee) {
+	switch {
+	case listens.HasFunc(callee):
 		return prefix == ""
-	}
-	if engine.FuncIs(callee, "net/http.StripPrefix") {
+	case engine.FuncIs(callee, "net/http.StripPrefix"):
 		removed, ok := inspect.StringConst(engine.Origin(call.Call.Args[0]))
 		return ok && servesTop(call, removed+prefix, depth+1)
-	}
-	if engine.FuncIs(callee, "(*github.com/gorilla/mux.Route).Handler") {
+	case engine.FuncIs(callee, "(*github.com/gorilla/mux.Route).Handler"):
 		route, ok := engine.Origin(call.Call.Args[0]).(*ssa.Call)
 		if !ok || !engine.FuncIs(inspect.CalleeOf(&route.Call), "(*github.com/gorilla/mux.Router).PathPrefix") {
 			return false
@@ -170,28 +182,24 @@ func callServesTop(call *ssa.Call, handler ssa.Value, prefix string, depth int) 
 		start, ok := inspect.StringConst(engine.Origin(route.Call.Args[1]))
 		return ok && isTop(start, prefix)
 	}
+	// A function that gives a handler is a middleware.
+	_, isFunc := call.Type().Underlying().(*types.Signature)
+	if isFunc || inspect.HasMethod(call.Type(), "ServeHTTP") {
+		return !hidesDotFiles(call.Call.StaticCallee()) && servesTop(call, prefix, depth+1)
+	}
 	for _, arg := range call.Call.Args {
 		text, ok := inspect.StringConst(engine.Origin(arg))
 		route := text[strings.LastIndex(text, " ")+1:] // without the method in "GET /app/"
-		if !ok || !strings.HasPrefix(route, "/") {
-			continue
+		if ok && strings.HasPrefix(route, "/") {
+			start, ok := startOfRoute(route, engine.FuncIs(callee, "net/http.Handle", "(*net/http.ServeMux).Handle"))
+			return ok && isTop(start, prefix)
 		}
-		start, ok := startOfRoute(route, engine.FuncIs(callee, "net/http.Handle", "(*net/http.ServeMux).Handle"))
-		return ok && isTop(start, prefix)
-	}
-	if namesDotFile(call.Call.StaticCallee()) {
-		return false
-	}
-	// Other functions make a new handler from the handler.
-	switch call.Type().Underlying().(type) {
-	case *types.Interface, *types.Signature:
-		return servesTop(call, prefix, depth+1)
 	}
 	return false
 }
 
 // startOfRoute returns the fixed start of a route for all paths below a folder. ok is false for other routes. In the
-// standard library, such a route ends with a slash or with a part such as {file...}. In other routers, it ends with a star.
+// standard library, such a route ends with a slash or with a part such as {file...}. In other routers, it has a star after a slash, as in /app/* or /app/*file.
 func startOfRoute(route string, standard bool) (start string, ok bool) {
 	i := strings.IndexAny(route, "*{")
 	switch {
@@ -203,18 +211,18 @@ func startOfRoute(route string, standard bool) (start string, ok bool) {
 	return route[:i], route[i] == '*' && strings.HasSuffix(route[:i], "/")
 }
 
-// namesDotFile reports whether fn or a function literal in it has a text that starts as the name of a hidden file. A
-// middleware with such a text probably refuses these files.
-func namesDotFile(fn *ssa.Function) bool {
+// hidesDotFiles reports whether fn, a middleware, or a function literal in it has a text that starts the name of a hidden
+// file. The middleware then probably refuses these files.
+func hidesDotFiles(fn *ssa.Function) bool {
 	if fn == nil {
 		return false
 	}
 	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		return slices.ContainsFunc(instr.Operands(nil), func(operand *ssa.Value) bool {
 			text, ok := inspect.StringConst(*operand)
-			return ok && (strings.HasPrefix(text, ".") || strings.HasPrefix(text, "/."))
+			return ok && (text == "." || strings.HasPrefix(text, "/.") || strings.HasPrefix(text, ".env"))
 		})
-	}) || slices.ContainsFunc(fn.AnonFuncs, namesDotFile)
+	}) || slices.ContainsFunc(fn.AnonFuncs, hidesDotFiles)
 }
 
 // isTop reports whether a request can give the handler the path "/" plus the name of a file. The request goes to route, or
