@@ -38,7 +38,7 @@ func (c *checker) checkRequestRedirects() {
 				continue
 			}
 			source := redirectFlow.source(arg, 0)
-			if source == nil || joinsText(engine.Origin(arg)) || redirectFlow.examines(source) {
+			if source == nil || joinsRedirectText(arg) || redirectFlow.examines(source) {
 				return
 			}
 			c.emit(fn, report.RuleRequestInRedirect, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
@@ -51,4 +51,25 @@ func (c *checker) checkRequestRedirects() {
 			return
 		}
 	})
+}
+
+// joinsRedirectText reports whether v is a text made from more than one part, also after calls in redirectFlow.builds
+// such as strings.TrimSpace.
+func joinsRedirectText(v ssa.Value) bool {
+	for range maxTextSteps {
+		v = engine.Origin(v)
+		if joinsText(v) {
+			return true
+		}
+		call, ok := v.(*ssa.Call)
+		if !ok || !redirectFlow.builds.hasFunc(calleeOf(&call.Call)) {
+			return false
+		}
+		args := argsOf(&call.Call)
+		if len(args) == 0 {
+			return false
+		}
+		v = args[0]
+	}
+	return false
 }

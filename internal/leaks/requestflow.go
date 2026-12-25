@@ -286,15 +286,21 @@ func (f requestFlow) render(v ssa.Value, sources *[]ssa.Value, depth int) string
 
 // format is render for the arguments of fmt.Sprintf.
 func (f requestFlow) format(args []ssa.Value, sources *[]ssa.Value, depth int) string {
+	if len(args) == 0 {
+		return otherText
+	}
 	format, ok := stringConst(args[0])
-	if !ok || strings.ContainsAny(format, "[*") {
+	if !ok {
+		return f.render(args[0], sources, depth+1)
+	}
+	if strings.ContainsAny(format, "[*") {
 		return otherText
 	}
 	var text strings.Builder
 	end := 0 // of the last verb
 	for i, verb := range formatVerbs(format) {
 		text.WriteString(strings.ReplaceAll(format[end:verb.start], "%%", "%"))
-		if i+1 < len(args) {
+		if i+1 < len(args) && verb.letter != 'x' && verb.letter != 'X' {
 			text.WriteString(f.render(args[i+1], sources, depth+1))
 		} else {
 			text.WriteString(otherText)

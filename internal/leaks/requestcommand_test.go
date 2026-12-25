@@ -35,6 +35,7 @@ func Bad(ctx context.Context, r *http.Request, dir string) {
 	exec.Command("C:\\Windows\\System32\\cmd.exe", "/c", "start", r.FormValue("page")).Run() // want "the command for the shell contains the text that FormValue gives"
 	exec.Command("bash", "-e", "-c", dir+"/run.sh "+r.FormValue("first")+" | tail -n 5").Run() // want "the command for the shell contains the text that FormValue gives"
 	exec.Command("bash", "-eo", "pipefail", "-c", "cat "+r.FormValue("file")+" | wc").Run() // want "the command for the shell contains the text that FormValue gives"
+	exec.Command("sh", "-c", fmt.Sprintf("ping -c 1 "+r.FormValue("fmthost"))).Run() // want "the command for the shell contains the text that FormValue gives"
 }
 
 func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
@@ -49,6 +50,8 @@ func Good(ctx context.Context, r *http.Request, dir string) {
 	exec.Command("ping", "-c", "1", r.FormValue("host1")).Run()
 	exec.Command("sh", "-c", "ping -c 1 \"$1\"", "sh", r.FormValue("host2")).Run()
 	exec.Command("sh", "-c", "ping -c 1 "+quote(r.FormValue("host3"))).Run()
+	exec.Command("sh", "-c", fmt.Sprintf("echo %x", r.FormValue("hex1"))).Run()
+	exec.Command("sh", "-c", fmt.Sprintf("echo %X", r.FormValue("hex2"))).Run()
 	exec.Command("sh", "run.sh", "-c", "x "+r.FormValue("host8")).Run()
 
 	host := r.FormValue("host4")

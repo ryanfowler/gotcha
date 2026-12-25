@@ -131,7 +131,7 @@ func readsRowsOf(name, text string) bool {
 // passwordParameter returns the argument of call for the parameter that the statement compares with a password. A function
 // such as MD5(?) is not such a parameter.
 func passwordParameter(call *ssa.Call, statement ssa.Value, text string) ssa.Value {
-	tokens, ok := parseStatement(strings.NewReplacer("`", "", `"`, "").Replace(text)) // also names in quotes
+	tokens, ok := parsePasswordSQL(text)
 	if !ok {
 		return nil
 	}
@@ -141,11 +141,38 @@ func passwordParameter(call *ssa.Call, statement ssa.Value, text string) ssa.Val
 	}
 	args := argsOf(&call.Call)
 	for i, arg := range args {
-		if arg == statement && i+1+index < len(args) {
+		if arg == statement && index < len(args)-i-1 {
 			return args[i+1+index]
 		}
 	}
 	return nil
+}
+
+// parsePasswordSQL tokenizes text as an SQL statement or a single-field condition such as "password=?".
+func parsePasswordSQL(text string) (sqlStatement, bool) {
+	text = strings.NewReplacer("`", "", `"`, "").Replace(text) // also names in quotes
+	if tokens, ok := parseStatement(text); ok {
+		return tokens, true
+	}
+	if strings.Contains(text, "%s") || !strings.Contains(text, "=") {
+		return nil, false
+	}
+	var statement sqlStatement
+	for i := 0; i < len(text); {
+		afterName := i > 0 && (text[i-1] == ':' || isWordByte(text[i-1]))
+		tok, size := nextSQLToken(text[i:], afterName)
+		if size == 0 {
+			return nil, false
+		}
+		if tok != "" {
+			statement = append(statement, tok)
+		}
+		i += size
+	}
+	for len(statement) > 0 && statement[len(statement)-1] == ";" {
+		statement = statement[:len(statement)-1]
+	}
+	return statement, len(statement) >= 3 && !slices.Contains(statement, ";")
 }
 
 // passwordPlaceholder returns the index of the parameter that the statement compares with a password, or -1.
@@ -164,7 +191,7 @@ func passwordPlaceholder(s sqlStatement) int {
 			}
 			return before
 		case mark[0] == '$' && len(mark) > 1:
-			if n, err := strconv.Atoi(mark[1:]); err == nil {
+			if n, err := strconv.Atoi(mark[1:]); err == nil && n >= 1 {
 				return n - 1
 			}
 		}
@@ -177,6 +204,6 @@ func changesPassword(source ssa.Value) bool {
 	field, ok := requestFieldOf(source)
 	return ok && anyInstr(field.read.Parent(), func(instr ssa.Instruction) bool {
 		store, ok := instr.(*ssa.Store)
-		return ok && field.isAt(store.Addr) && canFollow(store, field.read)
+		return ok && field.isAt(store.Addr) && canFollow(field.fill, store) && canFollow(store, field.read)
 	})
 }

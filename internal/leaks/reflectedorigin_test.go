@@ -43,6 +43,7 @@ func New(options Options) any { return nil }
 		"p/p.go": `package p
 
 import (
+	"log"
 	"net/http"
 	"strings"
 
@@ -72,6 +73,23 @@ func BadConfig() any {
 	return cors.New(cors.Options{
 		AllowOriginFunc:  func(string) bool { return true },
 		AllowCredentials: true, // want "the code permits credentials, and allows the origin of each request"
+	})
+}
+
+func BadConfigDefer() any {
+	return cors.New(cors.Options{
+		AllowOriginFunc: func(o string) bool {
+			defer log.Println(o)
+			return true
+		},
+		AllowCredentials: true, // want "the code permits credentials, and allows the origin of each request"
+	})
+}
+
+func GoodConfigPanic() any {
+	return cors.New(cors.Options{
+		AllowOriginFunc:  func(string) bool { panic("unimplemented") },
+		AllowCredentials: true,
 	})
 }
 

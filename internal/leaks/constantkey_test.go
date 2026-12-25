@@ -67,16 +67,27 @@ import (
 const text = "second-secret"
 
 var (
-	key      = []byte("my-secret")
-	secret   = "third-secret"
-	Shared   = []byte("a different package can change it")
-	changed  = []byte("default")
-	random   = []byte("0123456789abcdef")
-	copied   = []byte("0123456789abcdef")
-	fromFlag = "default"
-	fromEnv  = []byte(os.Getenv("KEY"))
-	store    = sessions.NewCookieStore([]byte("my-secret")) // want "the key of the session cookie is a constant"
+	key        = []byte("my-secret")
+	anyKey any = []byte("any-secret")
+	secret     = "third-secret"
+	Shared     = []byte("a different package can change it")
+	changed    = []byte("default")
+	random     = []byte("0123456789abcdef")
+	initRandom = []byte("0123456789abcdef")
+	_, _       = rand.Read(initRandom)
+	initLoaded = []byte("0123456789abcdef")
+	_          = loadSecret(&initLoaded)
+	copied     = []byte("0123456789abcdef")
+	fromFlag   = "default"
+	fromEnv    = []byte(os.Getenv("KEY"))
+	store      = sessions.NewCookieStore([]byte("my-secret")) // want "the key of the session cookie is a constant"
+	pkgConfig  = echojwt.Config{SigningKey: []byte("pkg-config-secret")} // want "the key of the token is a constant"
 )
+
+func loadSecret(dst *[]byte) int {
+	*dst = []byte(os.Getenv("KEY"))
+	return 0
+}
 
 func init() {
 	rand.Read(random)
@@ -90,6 +101,7 @@ func Configure(k string) { changed = []byte(k) }
 func Bad(t *jwt.Token) {
 	t.SignedString(key)            // want "the key of the token is a constant"
 	t.SignedString(key)            // the same key
+	t.SignedString(anyKey)         // want "the key of the token is a constant"
 	t.SignedString([]byte(text))   // want "the key of the token is a constant"
 	t.SignedString([]byte(secret)) // want "the key of the token is a constant"
 }
@@ -116,6 +128,8 @@ func Good(t *jwt.Token, own []byte) {
 	t.SignedString(Shared)
 	t.SignedString(changed)
 	t.SignedString(random)
+	t.SignedString(initRandom)
+	t.SignedString(initLoaded)
 	t.SignedString(copied)
 	t.SignedString(fromEnv)
 	t.SignedString([]byte(fromFlag))
@@ -129,6 +143,18 @@ func Good(t *jwt.Token, own []byte) {
 import "github.com/golang-jwt/jwt/v5"
 
 func Fake(t *jwt.Token) { t.SignedString([]byte("a key for tests")) }
+`,
+		"p/helpers.go": `package p
+
+import (
+	"testing"
+
+	"github.com/gorilla/sessions"
+)
+
+var helperStore = sessions.NewCookieStore([]byte("helper-test-key"))
+
+func newHelper(t *testing.T) *sessions.CookieStore { return helperStore }
 `,
 	})
 	if err != nil {

@@ -23,6 +23,7 @@ import (
 
 func Bad(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "<h1>Hello %s</h1>", r.FormValue("name")) // want "the page contains the text that FormValue gives"
+	fmt.Fprintf(w, "<h1>Hello "+r.FormValue("fmtname")+"</h1>") // want "the page contains the text that FormValue gives"
 	io.WriteString(w, "<p>"+r.FormValue("text")+"</p>")      // want "the page contains the text that FormValue gives"
 	q := r.URL.Query().Get("q")
 	w.Write([]byte("<!DOCTYPE html><body>" + q)) // want "the page contains the text that Get gives"
@@ -31,6 +32,15 @@ func Bad(w http.ResponseWriter, r *http.Request) {
 func BadHeader(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	fmt.Fprintf(w, "Hello <b>%s</b>", r.FormValue("name")) // want "the page contains the text that FormValue gives"
+}
+
+func BadEarlyErrorHeader(w http.ResponseWriter, r *http.Request, err error) {
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		return
+	}
+	w.Header().Set("Content-Type", "text/html")
+	fmt.Fprintf(w, "<h1>%s</h1>", r.FormValue("name")) // want "the page contains the text that FormValue gives"
 }
 
 func BadTemplate(r *http.Request) template.HTML {
@@ -54,6 +64,8 @@ func GoodAuthor(r *http.Request, p *post) {
 
 func Good(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "Hello %s", r.FormValue("name1")) // plain text
+	fmt.Fprintf(w, "<h1>%x</h1>", r.FormValue("hex1"))
+	fmt.Fprintf(w, "<h1>%X</h1>", r.FormValue("hex2"))
 	w.Write([]byte(r.FormValue("hub.challenge")))
 	fmt.Fprintf(w, "<h1>Hello %s</h1>", html.EscapeString(r.FormValue("name2")))
 	fmt.Fprintf(w, "<h1>Hello %q</h1>", template.HTMLEscapeString(r.FormValue("name3")))
@@ -63,6 +75,12 @@ func Good(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fmt.Fprintf(w, "<h1>%s</h1>", kind)
+}
+
+func GoodOutgoingHeader(w http.ResponseWriter, r *http.Request) {
+	req, _ := http.NewRequest("GET", "https://example.com", nil)
+	req.Header.Set("Content-Type", "text/html")
+	fmt.Fprintf(w, "usage: <name> got %s", r.FormValue("name"))
 }
 
 func GoodHeader(w http.ResponseWriter, r *http.Request) {
