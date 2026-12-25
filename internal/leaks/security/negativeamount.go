@@ -248,7 +248,16 @@ func sentNumber(v ssa.Value) (field *types.Var, input *ssa.Alloc, fill *ssa.Call
 		return nil, nil, nil
 	}
 	addr, ok := load.X.(*ssa.FieldAddr)
-	if !ok || !takesNegative(addr) || hasHook(load.Type(), "UnmarshalJSON") {
+	if !ok || !takesNegative(addr) {
+		return nil, nil, nil
+	}
+	return sentField(load, addr)
+}
+
+// sentField returns the field at addr that load reads, the variable with the request, and the call that fills it, if the
+// field comes from a request and no method of the program reads it from the JSON.
+func sentField(load *ssa.UnOp, addr *ssa.FieldAddr) (field *types.Var, input *ssa.Alloc, fill *ssa.Call) {
+	if hasHook(load.Type(), "UnmarshalJSON") {
 		return nil, nil, nil
 	}
 	field, _ = engine.FieldVar(addr)
