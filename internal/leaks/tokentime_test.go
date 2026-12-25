@@ -50,6 +50,11 @@ func Bad(ttl time.Duration) []any {
 	}
 }
 
+func NilMap() {
+	var claims jwt.MapClaims
+	claims["exp"] = time.Now().UnixMilli() // want "number of milliseconds"
+}
+
 func Good(ttl time.Duration, end int64) []any {
 	return []any{
 		jwt.MapClaims{"exp": time.Now().Add(ttl).Unix(), "created": time.Now().UnixMilli()},
@@ -58,6 +63,7 @@ func Good(ttl time.Duration, end int64) []any {
 		jwt.MapClaims{"exp": end},
 		jwt.StandardClaims{ExpiresAt: time.Now().Add(ttl).Unix()},
 		map[string]any{"exp": time.Now().UnixMilli()},
+		jwt.MapClaims{"api_key": "id", "exp": time.Now().Add(ttl).UnixMilli()}, // for a different service
 	}
 }
 `,

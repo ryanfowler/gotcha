@@ -66,7 +66,7 @@ func (c *checker) checkTokenTimes() {
 func tokenEnd(instr ssa.Instruction) (at token.Pos, end ssa.Value, reads bool) {
 	switch x := instr.(type) {
 	case *ssa.MapUpdate:
-		if key, _ := stringConst(x.Key); isTokenEnd(x.Map, key) {
+		if key, _ := stringConst(x.Key); isTokenEnd(x.Map, key) && !hasAPIKey(x.Map) {
 			end := x.Value
 			if boxed, ok := end.(*ssa.MakeInterface); ok {
 				end = boxed.X
@@ -93,6 +93,22 @@ func tokenEnd(instr ssa.Instruction) (at token.Pos, end ssa.Value, reads bool) {
 		})
 	}
 	return token.NoPos, nil, false
+}
+
+// hasAPIKey reports whether the claims contain the name of a key for the API of a different service. Such a service selects
+// the unit itself. For example, the service of Zhipu AI needs milliseconds:
+//
+//	jwt.MapClaims{"api_key": id, "exp": now.Add(ttl).UnixMilli(), "timestamp": now.UnixMilli()}
+func hasAPIKey(claims ssa.Value) bool {
+	uses := claims.Referrers()
+	return uses != nil && slices.ContainsFunc(*uses, func(use ssa.Instruction) bool { // the constant nil has no uses
+		update, ok := use.(*ssa.MapUpdate)
+		if !ok {
+			return false
+		}
+		key, _ := stringConst(update.Key)
+		return key == "api_key"
+	})
 }
 
 // wrongTime tells why end is not a number of seconds since 1970. It returns "" if end can be correct.

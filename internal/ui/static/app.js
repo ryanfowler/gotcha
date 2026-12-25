@@ -121,6 +121,7 @@ const LEAK_RULES = [
 ];
 
 const SECURITY_RULES = [
+  "constant-iv",
   "wrong-token-time",
   "insecure-none-cookie",
   "reflected-origin",
