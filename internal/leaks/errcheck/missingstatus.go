@@ -20,6 +20,7 @@ var (
 		"(*go.mongodb.org/mongo-driver/v*/mongo.Collection)": "UpdateOne UpdateByID DeleteOne ReplaceOne",
 	})
 	// findsEntry matches the method of gorm that gives no error for a missing entry. With a list, an empty result is correct.
+	// The same method of the first version of gorm gives an error.
 	findsEntry = engine.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB)": "Find"})
 	// runsChange matches the calls that run an SQL statement without a result.
 	runsChange = engine.NewFuncSet(map[string]string{
@@ -34,7 +35,14 @@ var (
 		"(*go.mongodb.org/mongo-driver/v*/mongo.Collection)": "Find* Count* Aggregate",
 	})
 	// namesLookup matches the names of functions of the program that can find out that an entry is missing.
-	namesLookup = inspect.NameWords{Contains: inspect.Words("get find fetch load read exist check count valid own query select lookup auth permi")}
+	namesLookup = inspect.NameWords{
+		Contains: inspect.Words("get find fetch exist query select lookup permi owne belong"),
+		Starts:   inspect.Words("load read check count valid is has auth verify ensure require"),
+	}
+	// namesNoLookup matches the names that namesLookup also matches, but that read the ID of the user from the request.
+	namesNoLookup = inspect.NameWords{Contains: inspect.Words("getuserid getcurrentuser fromcontext fromtoken getenv")}
+	// namesMeasure matches the names of functions that count the replies with a status, but do not send them.
+	namesMeasure = inspect.NameWords{Contains: inspect.Words("metric record observe counter track audit")}
 	// namesAmount matches the names of the number of entries that a call changed.
 	namesAmount = inspect.NameWords{Is: inspect.Words("RowsAffected DeletedCount MatchedCount ModifiedCount RowCount")}
 )
@@ -73,7 +81,7 @@ func checkMissingStatus(c *inspect.Checker, fn *ssa.Function, x *ssa.BinOp) {
 	name := inspect.CalleeOf(&made.Call).Name()
 	c.Emit(fn, report.RuleImpossibleNotFound, x.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		name+" gives no error for a missing entry",
-		"the program sends the status 404 if "+name+" at "+c.At(made.Pos())+" fails, but "+name+" gives no error if there is no entry, so a client with a wrong ID gets a reply of success; examine the number of entries that "+name+" found or changed",
+		"the program sends the status 404 if "+name+" at "+c.At(made.Pos())+" fails, but "+name+" gives no error if there is no entry, so a client with a wrong ID does not get this status; examine the number of entries in RowsAffected or in the result of "+name,
 		[]report.Evidence{
 			{Pos: made.Pos(), Label: "a missing entry is not an error for this call"},
 			{Pos: x.Pos(), Label: "this error is nil for a missing entry", Kind: report.StepConflict},
@@ -90,11 +98,13 @@ func ignoresMissing(call *ssa.Call) bool {
 	case findsEntry.HasFunc(callee):
 		return len(args) > 1 && isOneEntry(inspect.MadeFrom(args[1]).Type())
 	case runsChange.HasFunc(callee):
-		return slices.ContainsFunc(args, func(arg ssa.Value) bool {
-			text, ok := inspect.StringConst(arg)
-			word := strings.ToUpper(inspect.FirstWord(strings.TrimSpace(text)))
-			return ok && (word == "UPDATE" || word == "DELETE")
-		})
+		for _, arg := range args {
+			if inspect.IsString(arg.Type()) { // the statement is the first text
+				text, _ := inspect.StringConst(arg)
+				word := strings.ToUpper(inspect.FirstWord(strings.TrimSpace(text)))
+				return word == "UPDATE" || word == "DELETE"
+			}
+		}
 	}
 	return false
 }
@@ -129,6 +139,9 @@ func missingReply(condition ssa.Value, holds bool) (reply *ssa.Call) {
 			}) {
 				return false
 			}
+			if callee := inspect.CalleeOf(&call.Call); callee != nil && (namesMeasure.Matches(callee.Name()) || inspect.WritesLog(callee.Name()) && isLogger(callee.FullName())) {
+				return false
+			}
 			engine.VisitConditions(call, func(nearest *ssa.If, then bool) bool {
 				if nearest == branch && then == holds {
 					reply = call
@@ -159,16 +172,19 @@ func looksForEntry(c *inspect.Checker, fn *ssa.Function, made *ssa.Call) bool {
 			if namesAmount.Matches(callee.Name()) || readsEntry.HasFunc(callee) {
 				return true
 			}
-			return namesLookup.Matches(callee.Name()) && callee.Pkg() != nil && inspect.InModule(c.Pass, callee.Pkg())
+			return namesLookup.Matches(callee.Name()) && !namesNoLookup.Matches(callee.Name()) && callee.Pkg() != nil && inspect.InModule(c.Pass, callee.Pkg())
 		}
 		return false
 	}) || slices.ContainsFunc(fn.AnonFuncs, func(inner *ssa.Function) bool { return looksForEntry(c, inner, made) })
 }
 
-// examinesEntry reports whether x compares a field of the struct that made fills, as in user.ID == 0.
+// examinesEntry reports whether x compares a field of the struct that made fills, or its length, as in user.ID == 0.
 func examinesEntry(x *ssa.BinOp, made *ssa.Call) bool {
 	args := inspect.ArgsOf(&made.Call)
 	return slices.ContainsFunc([]ssa.Value{x.X, x.Y}, func(v ssa.Value) bool {
+		if call, ok := v.(*ssa.Call); ok && inspect.IsBuiltin(&call.Call, "len") {
+			v = call.Call.Args[0]
+		}
 		load, ok := engine.Origin(v).(*ssa.UnOp)
 		if !ok {
 			return false

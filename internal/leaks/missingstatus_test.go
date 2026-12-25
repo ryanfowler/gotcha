@@ -174,6 +174,41 @@ func GoodCondition(c *gin.Context, missing func(error) bool) {
 	}
 }
 
+func recordMetric(code int)     {}
+func invalidateCache(id string) {}
+
+func DeleteCached(c *gin.Context) {
+	if err := db.Delete(&Book{}, "id = ?", c.Param("id")).Error; err != nil { // want "the program sends the status 404 if Delete"
+		c.JSON(404, "no such book")
+		return
+	}
+	invalidateCache(c.Param("id"))
+}
+
+func GoodMetric(c *gin.Context) {
+	if err := db.Delete(&Book{}, "id = ?", c.Param("id")).Error; err != nil {
+		recordMetric(404)
+		c.JSON(500, "error")
+	}
+}
+
+func GoodLength(c *gin.Context) {
+	var book Book
+	if err := db.Find(&book, "id = ?", c.Param("id")).Error; err != nil {
+		c.JSON(404, "error")
+		return
+	}
+	if len(book.Name) == 0 {
+		c.JSON(404, "no such book")
+	}
+}
+
+func GoodAudit(w http.ResponseWriter, r *http.Request) {
+	if _, err := conn.Exec("INSERT INTO audit (action, id) VALUES ($1, $2)", "DELETE", r.PathValue("id")); err != nil {
+		http.Error(w, "error", http.StatusNotFound)
+	}
+}
+
 func GoodInsert(w http.ResponseWriter, r *http.Request) {
 	if _, err := conn.Exec("INSERT INTO books (id) VALUES ($1)", r.PathValue("id")); err != nil {
 		http.Error(w, "error", http.StatusNotFound)
