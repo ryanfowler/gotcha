@@ -301,14 +301,9 @@ func structParam(cell ssa.Value) (*ssa.Parameter, bool) {
 	if _, ok := structOf(cell.Type()); !ok {
 		return nil, false
 	}
-	for range MaxSteps {
-		captured, ok := cell.(*ssa.FreeVar)
-		if !ok {
-			break
-		}
-		if cell, ok = freeVarBinding(captured); !ok {
-			return nil, false
-		}
+	cell, ok := Variable(cell)
+	if !ok {
+		return nil, false
 	}
 	variable, ok := cell.(*ssa.Alloc)
 	if !ok {

@@ -626,15 +626,9 @@ func (lc Locator) locateContent(cell ssa.Value) (Location, bool) {
 	case *ssa.FreeVar:
 		// A variable of an enclosing function. It must not change
 		// there or in any closure.
-		alloc := ssa.Value(x)
-		for {
-			fv, ok := alloc.(*ssa.FreeVar)
-			if !ok {
-				break
-			}
-			if alloc, ok = freeVarBinding(fv); !ok {
-				return Location{}, false
-			}
+		alloc, ok := Variable(x)
+		if !ok {
+			return Location{}, false
 		}
 		if _, ok := soleStore(alloc); !ok {
 			return Location{}, false
@@ -767,6 +761,20 @@ func variableName(a *ssa.Alloc) string {
 // captured variable when it creates the closure.
 func CapturedValue(fv *ssa.FreeVar) (ssa.Value, bool) { return freeVarBinding(fv) }
 
+// Variable walks from a captured FreeVar out through enclosing closures to the
+// outer variable. It returns (v, true) if v is not a *ssa.FreeVar.
+func Variable(v ssa.Value) (ssa.Value, bool) {
+	for {
+		fv, ok := v.(*ssa.FreeVar)
+		if !ok {
+			return v, true
+		}
+		if v, ok = freeVarBinding(fv); !ok {
+			return nil, false
+		}
+	}
+}
+
 // IsSelfStore reports whether a store writes the value that the variable
 // already holds. SSA form has such a store for "return x" if x is a named
 // result. The compiler does not write in this case.
@@ -779,14 +787,9 @@ func IsSelfStore(s *ssa.Store) bool {
 // the address of the variable, in the function that declares it or in a
 // closure that captures it.
 func SoleValue(cell ssa.Value) (ssa.Value, bool) {
-	for {
-		fv, ok := cell.(*ssa.FreeVar)
-		if !ok {
-			break
-		}
-		if cell, ok = freeVarBinding(fv); !ok {
-			return nil, false
-		}
+	cell, ok := Variable(cell)
+	if !ok {
+		return nil, false
 	}
 	alloc, ok := cell.(*ssa.Alloc)
 	if !ok {

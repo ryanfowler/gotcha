@@ -86,3 +86,59 @@ func loopElemBirth(items []*item) {
 		}
 	})
 }
+
+func TestVariable(t *testing.T) {
+	res := buildSSA(t, `package p
+
+func reg(p *int) {}
+
+func nestedEscaped() int {
+	x := 1
+	reg(&x)
+	var out int
+	func() {
+		func() {
+			out = x
+		}()
+	}()
+	return out
+}
+
+func genericNested[T any](v T) T {
+	x := v
+	var out T
+	func() {
+		func() {
+			out = x
+		}()
+	}()
+	return out
+}
+
+func useGeneric() int { return genericNested(1) }
+`)
+	for _, name := range []string{"nestedEscaped", "genericNested"} {
+		t.Run(name, func(t *testing.T) {
+			fn := srcFunc(t, res, name)
+			inner := fn.AnonFuncs[0].AnonFuncs[0]
+			if len(inner.FreeVars) == 0 {
+				t.Fatalf("no FreeVars in %s", inner)
+			}
+			for _, fv := range inner.FreeVars {
+				got, ok := Variable(fv)
+				if !ok {
+					t.Fatalf("Variable(%s) failed", fv)
+				}
+				alloc, ok := got.(*ssa.Alloc)
+				if !ok || alloc.Parent() != fn {
+					t.Errorf("Variable(%s) = %v (%T, parent %v), want *ssa.Alloc in %s", fv, got, got, got.Parent(), fn)
+				}
+				// Non-FreeVar returns itself.
+				same, ok := Variable(alloc)
+				if !ok || same != alloc {
+					t.Errorf("Variable(%v) = (%v, %v), want (%v, true)", alloc, same, ok, alloc)
+				}
+			}
+		})
+	}
+}
