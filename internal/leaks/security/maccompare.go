@@ -26,9 +26,14 @@ var (
 		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx)": "Get",
 	})
 	// checksClient has the parts of the names of functions that check a client or its message, in small letters.
-	checksClient = inspect.Words("verif valid signature checksign webhook hmac jwt auth")
+	checksClient = inspect.Words("verif valid signature checksig checkhmac webhook jwt auth")
 	// checksOwnData has the parts of the names of functions that check data that the program itself keeps.
-	checksOwnData = inspect.Words("audit chain integrity")
+	checksOwnData = inspect.Words("audit")
+	// changesText matches the functions that give their first text argument in a different form.
+	changesText = inspect.NewFuncSet(map[string]string{
+		"strings":      "TrimPrefix TrimSpace ToLower ToUpper",
+		"encoding/hex": "DecodeString",
+	})
 )
 
 // CheckMACComparisons reports the comparisons of a message authentication code (MAC) that do not use a constant time:
@@ -44,7 +49,10 @@ func CheckMACComparisons(c *inspect.Checker) {
 			continue
 		}
 		check := func(pos token.Pos, how string, a, b ssa.Value) {
-			if mac := comparedMAC(a, b); mac != nil && !reported[c.At(pos)] && (checksClientIn(fn) || isHeader(a) || isHeader(b)) && !isForTests(c, fn, pos) {
+			if !checksClientIn(fn) && !isHeader(a) && !isHeader(b) {
+				return
+			}
+			if mac := comparedMAC(a, b); mac != nil && !reported[c.At(pos)] && !isForTests(c, fn, pos) {
 				reported[c.At(pos)] = true
 				reportMACComparison(c, fn, pos, how, mac)
 			}
@@ -87,10 +95,41 @@ func checksClientIn(fn *ssa.Function) bool {
 	return containsAny(name, checksClient) && !containsAny(name, checksOwnData)
 }
 
-// isHeader reports whether v is the text of a header of a request.
+// isHeader reports whether v is the text of a header of a request, possibly in a different form.
 func isHeader(v ssa.Value) bool {
-	call, ok := engine.Origin(v).(*ssa.Call)
-	return ok && readsHeader.HasFunc(inspect.CalleeOf(&call.Call))
+	for range inspect.MaxTextSteps {
+		switch x := engine.Origin(v).(type) {
+		case *ssa.Slice:
+			v = x.X
+		case *ssa.Convert:
+			v = x.X
+		case *ssa.Extract:
+			v = x.Tuple
+		case *ssa.Call:
+			callee := inspect.CalleeOf(&x.Call)
+			if changesText.HasFunc(callee) {
+				v = x.Call.Args[0]
+				continue
+			}
+			return readsHeader.HasFunc(callee) && !isOfResponse(x)
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// isOfResponse reports whether call reads the header of a response that the program got from a server.
+func isOfResponse(call *ssa.Call) bool {
+	if len(call.Call.Args) == 0 {
+		return false // the method of an interface
+	}
+	load, ok := engine.Origin(call.Call.Args[0]).(*ssa.UnOp)
+	if !ok {
+		return false
+	}
+	addr, ok := load.X.(*ssa.FieldAddr)
+	return ok && inspect.TypeIs(addr.X.Type(), "net/http.Response")
 }
 
 func reportMACComparison(c *inspect.Checker, fn *ssa.Function, pos token.Pos, how string, mac *ssa.Call) {
@@ -111,13 +150,14 @@ func isFixed(v ssa.Value) bool {
 	case *ssa.Convert:
 		return inspect.IsConst(x.X)
 	case *ssa.Slice:
-		return isFixedSlice(x)
+		_, isGlobal := x.X.(*ssa.Global)
+		return isGlobal || isFixedSlice(x)
 	case *ssa.Call:
 		if inspect.CalleeName(x) != "(hash.Hash).Sum" {
 			return false
 		}
-		_, known := engine.Origin(x.Call.Value).(*ssa.Call)
-		return !known // the caller can give an HMAC
+		hash, known := engine.Origin(x.Call.Value).(*ssa.Call)
+		return !known || inspect.CalleeName(hash) != "crypto/hmac.New"
 	}
 	return false
 }

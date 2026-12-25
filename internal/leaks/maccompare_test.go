@@ -72,6 +72,28 @@ func VerifyAuditChain(key, body []byte, sum string) bool {
 	return expected == sum
 }
 
+var noSum [32]byte
+
+func VerifyOwnValues(key, body []byte) bool {
+	mac := hmac.New(sha256.New, key)
+	mac.Write(body)
+	h := sha256.New()
+	h.Write(body)
+	return bytes.Equal(mac.Sum(nil), h.Sum(nil)) || bytes.Equal(mac.Sum(nil), noSum[:])
+}
+
+func fetch(response *http.Response, key, body []byte) bool {
+	expected, _ := sign(key, body)
+	return response.Header.Get("X-Signature") == expected
+}
+
+func BadWrapped(r *http.Request, key, body []byte) bool {
+	mac := hmac.New(sha256.New, key)
+	mac.Write(body)
+	got := strings.TrimPrefix(r.Header.Get("X-Signature"), "sha256=")
+	return got == hex.EncodeToString(mac.Sum(nil)) // want "the operator == stops at the first different byte"
+}
+
 func Good(r *http.Request, key, body, signature []byte) bool {
 	mac := hmac.New(sha256.New, key)
 	mac.Write(body)
