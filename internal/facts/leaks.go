@@ -107,7 +107,7 @@ type EarlyRead struct {
 }
 
 // SQLParameters is the fact that a function puts text parameters into an SQL statement, and does not examine them. For a
-// method of an interface, the fact is about an implementation in the package of the interface.
+// method of an interface, the fact is about all its implementations in the package of the interface.
 type SQLParameters struct {
 	Params []int    // the indices of the parameters
 	At     []string // the file and the line of the statement for each parameter

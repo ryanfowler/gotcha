@@ -28,9 +28,8 @@ var SQLAnalyzer = &analysis.Analyzer{
 	Run: func(pass *analysis.Pass) (any, error) {
 		p := &sqlParameters{pass: pass, known: make(map[*types.Func]*facts.SQLParameters)}
 		p.find(pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs)
-		p.addInterfaces()
 		for fn, fact := range p.known {
-			if fn.Pkg() == pass.Pkg && fn.Origin() == fn {
+			if fn.Pkg() == pass.Pkg {
 				pass.ExportObjectFact(fn, fact)
 			}
 		}
@@ -50,8 +49,14 @@ var sqlPackages = []string{"database/sql", "github.com/jmoiron/sqlx", "github.co
 // find fills known for funcs. A function can call a function that comes later, so the search continues until it finds no
 // new parameter.
 func (p *sqlParameters) find(funcs []*ssa.Function) {
+	methods := implementedMethods(p.pass.Pkg)
 	for found := true; found; {
 		found = false
+		for _, method := range methods {
+			if p.addInterface(method) {
+				found = true
+			}
+		}
 		for _, fn := range funcs {
 			if !takesText(fn.Signature) {
 				continue
@@ -73,6 +78,7 @@ func (p *sqlParameters) addFrom(fn *ssa.Function, call *ssa.Call) (found bool) {
 	if !ok {
 		return false
 	}
+	obj = obj.Origin()
 	for _, statement := range p.statements(call) {
 		for i, param := range fn.Params {
 			i -= len(fn.Params) - fn.Signature.Params().Len() // without the receiver
@@ -84,52 +90,81 @@ func (p *sqlParameters) addFrom(fn *ssa.Function, call *ssa.Call) (found bool) {
 			if flow.source(statement.text, 0) == nil || flow.examines(param) {
 				continue
 			}
-			if p.known[obj] == nil {
-				p.known[obj] = new(facts.SQLParameters)
-			}
-			p.known[obj].Add(i, statement.at)
+			p.add(obj, i, statement.at)
 			found = true
 		}
 	}
 	return found
 }
 
-// addInterfaces adds the methods of the interfaces of this package that one of its types implements with a method in
-// known. The type is often not exported, so other packages cannot find it.
-func (p *sqlParameters) addInterfaces() {
-	if len(p.known) == 0 {
-		return
-	}
-	scope := p.pass.Pkg.Scope()
+// An implementedMethod is a method of an interface of this package, with the methods of the types of this package that
+// implement it. These types are often not exported, so other packages cannot find them.
+type implementedMethod struct {
+	method *types.Func
+	by     []*types.Func
+}
+
+// implementedMethods returns the methods of the interfaces of pkg that have a text parameter and an implementation.
+func implementedMethods(pkg *types.Package) (methods []implementedMethod) {
 	var interfaces []*types.Interface
 	var pointers []*types.Pointer
-	for _, name := range scope.Names() {
-		object, ok := scope.Lookup(name).(*types.TypeName)
+	for _, name := range pkg.Scope().Names() {
+		object, ok := pkg.Scope().Lookup(name).(*types.TypeName)
 		if !ok || object.IsAlias() {
 			continue
 		}
 		if named, ok := object.Type().(*types.Named); !ok || named.TypeParams().Len() > 0 {
 			continue
 		}
-		if methods, ok := object.Type().Underlying().(*types.Interface); ok {
-			interfaces = append(interfaces, methods)
+		if iface, ok := object.Type().Underlying().(*types.Interface); ok {
+			interfaces = append(interfaces, iface)
 		} else {
 			pointers = append(pointers, types.NewPointer(object.Type()))
 		}
 	}
-	for _, methods := range interfaces {
-		for _, pointer := range pointers {
-			if methods.NumMethods() == 0 || !types.Implements(pointer, methods) {
+	for _, iface := range interfaces {
+		implementations := slices.DeleteFunc(slices.Clone(pointers), func(t *types.Pointer) bool { return !types.Implements(t, iface) })
+		for method := range iface.ExplicitMethods() {
+			if !takesText(method.Signature()) {
 				continue
 			}
-			for method := range methods.ExplicitMethods() {
+			found := implementedMethod{method: method}
+			for _, pointer := range implementations {
 				object, _, _ := types.LookupFieldOrMethod(pointer, true, method.Pkg(), method.Name())
-				if implementation, ok := object.(*types.Func); ok && p.known[implementation] != nil {
-					p.known[method] = p.known[implementation]
+				if implementation, ok := object.(*types.Func); ok && implementation != method {
+					found.by = append(found.by, implementation)
 				}
+			}
+			if len(found.by) > 0 {
+				methods = append(methods, found)
 			}
 		}
 	}
+	return methods
+}
+
+// addInterface adds the parameters of m that each implementation puts into an SQL statement. It reports whether it found
+// a new one.
+func (p *sqlParameters) addInterface(m implementedMethod) (found bool) {
+	first := p.of(m.by[0])
+	if first == nil {
+		return false
+	}
+	for i, param := range first.Params {
+		if !p.known[m.method].Has(param) && !slices.ContainsFunc(m.by, func(fn *types.Func) bool { return !p.of(fn).Has(param) }) {
+			p.add(m.method, param, first.At[i])
+			found = true
+		}
+	}
+	return found
+}
+
+// add adds a parameter of fn, which the statement at the given position contains.
+func (p *sqlParameters) add(fn *types.Func, param int, at string) {
+	if p.known[fn] == nil {
+		p.known[fn] = new(facts.SQLParameters)
+	}
+	p.known[fn].Add(param, at)
 }
 
 // An sqlStatement is a text that a call uses as SQL.
@@ -166,6 +201,9 @@ func (p *sqlParameters) statements(call *ssa.Call) (statements []sqlStatement) {
 
 // of returns the fact for fn, or nil.
 func (p *sqlParameters) of(fn *types.Func) *facts.SQLParameters {
+	if fn == nil {
+		return nil
+	}
 	fn = fn.Origin()
 	if fact := p.known[fn]; fact != nil || fn.Pkg() == nil || fn.Pkg() == p.pass.Pkg {
 		return fact

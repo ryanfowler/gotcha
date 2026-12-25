@@ -47,6 +47,11 @@ type requestFlow struct {
 // source returns the value that is the text of a request, if v contains this text without a change that makes it safe.
 // The value is a call, or a field that requestFieldOf knows.
 func (f requestFlow) source(v ssa.Value, depth int) ssa.Value {
+	return f.sourceSeen(v, depth, make(map[*ssa.Phi]bool))
+}
+
+// sourceSeen is source. seen has the values with more than one origin that the search already followed.
+func (f requestFlow) sourceSeen(v ssa.Value, depth int, seen map[*ssa.Phi]bool) ssa.Value {
 	if depth == inspect.MaxTextSteps {
 		return nil
 	}
@@ -62,13 +67,17 @@ func (f requestFlow) source(v ssa.Value, depth int) ssa.Value {
 		if x.Op != token.ADD {
 			return nil
 		}
-		if source := f.source(x.X, depth+1); source != nil {
+		if source := f.sourceSeen(x.X, depth+1, seen); source != nil {
 			return source
 		}
-		return f.source(x.Y, depth+1)
+		return f.sourceSeen(x.Y, depth+1, seen)
 	case *ssa.Phi:
+		if seen[x] {
+			return nil
+		}
+		seen[x] = true
 		for _, edge := range x.Edges {
-			if source := f.source(edge, depth+1); source != nil {
+			if source := f.sourceSeen(edge, depth+1, seen); source != nil {
 				return source
 			}
 		}
@@ -83,7 +92,7 @@ func (f requestFlow) source(v ssa.Value, depth int) ssa.Value {
 				args = args[:1] // the other arguments are not a part of the result
 			}
 			for _, arg := range args {
-				if source := f.source(arg, depth+1); source != nil {
+				if source := f.sourceSeen(arg, depth+1, seen); source != nil {
 					return source
 				}
 			}

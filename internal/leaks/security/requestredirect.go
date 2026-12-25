@@ -1,6 +1,8 @@
 package security
 
 import (
+	"slices"
+
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
@@ -39,7 +41,7 @@ func CheckRequestRedirects(c *inspect.Checker) {
 				continue
 			}
 			source := redirectFlow.source(arg, 0)
-			if source == nil || joinsRedirectText(arg) || redirectFlow.examines(source) {
+			if source == nil || joinsRedirectText(arg, 0) || redirectFlow.examines(source) {
 				return
 			}
 			c.Emit(fn, report.RuleRequestInRedirect, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
@@ -54,23 +56,22 @@ func CheckRequestRedirects(c *inspect.Checker) {
 	})
 }
 
-// joinsRedirectText reports whether v is a text made from more than one part, also after calls in redirectFlow.builds
-// such as strings.TrimSpace.
-func joinsRedirectText(v ssa.Value) bool {
-	for range inspect.MaxTextSteps {
-		v = engine.Origin(v)
-		if joinsText(v) {
-			return true
-		}
-		call, ok := v.(*ssa.Call)
-		if !ok || !redirectFlow.builds.HasFunc(inspect.CalleeOf(&call.Call)) {
-			return false
-		}
-		args := inspect.ArgsOf(&call.Call)
-		if len(args) == 0 {
-			return false
-		}
-		v = args[0]
+// joinsRedirectText reports whether v is possibly a text made from more than one part, also after calls in
+// redirectFlow.builds such as strings.TrimSpace.
+func joinsRedirectText(v ssa.Value, depth int) bool {
+	if depth == inspect.MaxTextSteps {
+		return false
+	}
+	v = engine.Origin(v)
+	if joinsText(v) {
+		return true
+	}
+	switch x := v.(type) {
+	case *ssa.Phi:
+		return slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool { return joinsRedirectText(edge, depth+1) })
+	case *ssa.Call:
+		args := inspect.ArgsOf(&x.Call)
+		return redirectFlow.builds.HasFunc(inspect.CalleeOf(&x.Call)) && len(args) > 0 && joinsRedirectText(args[0], depth+1)
 	}
 	return false
 }

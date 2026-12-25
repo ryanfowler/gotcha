@@ -41,6 +41,26 @@ func (u *users) Get(name string) error {
 	return err
 }
 
+type Mixed interface {
+	Two(a, b, c string) error
+}
+
+type firstMixed struct{ db *sql.DB }
+
+func (m firstMixed) Two(a, b, c string) error {
+	_, err := m.db.Query("SELECT id FROM users WHERE c = '" + c + "' AND a = '" + a + "' AND b = ?", b)
+	return err
+}
+
+type otherMixed struct{ db *sql.DB }
+
+func (m *otherMixed) Two(a, b, c string) error {
+	_, err := m.db.Query("SELECT id FROM users WHERE c = '" + c + "' AND b = '" + b + "' AND a = ?", a)
+	return err
+}
+
+func FindWith(users Users, name string) error { return users.Find(name) }
+
 type Store struct{ db *sql.DB }
 
 // List is before order, which it needs.
@@ -95,23 +115,27 @@ import (
 	"store"
 )
 
-func Bad(users store.Users, s *store.Store, db *sql.DB, r *http.Request) {
+func Bad(users store.Users, mixed store.Mixed, s *store.Store, db *sql.DB, r *http.Request) {
 	users.Find(r.FormValue("name"))        // want "Find puts the text that FormValue gives into the statement at store.go:21"
-	s.List(10, r.FormValue("order"))       // want "List puts the text that FormValue gives into the statement at store.go:36"
-	s.Search("a" + r.FormValue("search"))  // want "Search puts the text that FormValue gives into the statement at store.go:45"
-	store.Delete(db, r.FormValue("id"), 1) // want "Delete puts the text that FormValue gives into the statement at store.go:70"
+	s.List(10, r.FormValue("order"))       // want "List puts the text that FormValue gives into the statement at store.go:56"
+	s.Search("a" + r.FormValue("search"))  // want "Search puts the text that FormValue gives into the statement at store.go:65"
+	store.Delete(db, r.FormValue("id"), 1) // want "Delete puts the text that FormValue gives into the statement at store.go:90"
+
+	store.FindWith(users, r.FormValue("with")) // want "FindWith puts the text that FormValue gives"
+	mixed.Two("a", "b", r.FormValue("c"))      // want "Two puts the text that FormValue gives"
 
 	order := r.FormValue("column")
 	if order == "" {
 		order = "id"
 	}
-	s.List(10, order) // want "List puts the text that FormValue gives into the statement at store.go:36"
+	s.List(10, order) // want "List puts the text that FormValue gives into the statement at store.go:56"
 }
 
-func Good(users store.Users, s *store.Store, r *http.Request) {
+func Good(users store.Users, mixed store.Mixed, s *store.Store, r *http.Request) {
 	users.Get(r.FormValue("name"))
 	s.Checked(r.FormValue("checked"))
 	s.Number(r.FormValue("number"))
+	mixed.Two(r.FormValue("a"), r.FormValue("b"), "c")
 	s.Quoted(r.FormValue("quoted"))
 	s.List(10, "id")
 
