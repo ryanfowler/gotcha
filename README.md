@@ -579,24 +579,28 @@ nor its evidence is in a changed file, also if an edit caused it.
 
 ### Apply suggested fixes
 
-Pass `-fix` to `gotcha` to automatically apply mechanical fixes for
-`mixed-atomic-access` findings (simple addressable reads, single assignments,
-and `++`/`--` on exact `int32`, `int64`, `uint32`, `uint64`, `uintptr`, and
-`unsafe.Pointer` fields or package variables when `sync/atomic` is already
-imported):
+Pass `-fix` to `gotcha` to apply the mechanical fixes of these rules:
+`mixed-atomic-access`, `trim-cutset`, `decimal-file-mode`, `swapped-error-target`,
+`wrong-letter-case`, `error-as-json`, and `ignored-tag-option`. A finding has a fix
+only if the correction is certain:
 
 ```sh
-gotcha -enable=mixed-atomic-access -fix ./...
+gotcha -fix ./...
 ```
 
-Fixes are applied after `-baseline`, `//gotcha:ignore`, `-changed-files`, and
-`-diff-base` filtering, and fixed findings are omitted from the output. With
-`-changed-files` or `-diff-base`, `-fix` edits only the selected files. Every
-modified file is parsed and reformatted with `gofmt` in memory before writing.
-Generated files (`// Code generated ... DO NOT EDIT.`), cgo files, statements
-with inline comments, and read-modify-write assignments (`x = x + 1`) are
-skipped. Note that check-then-set patterns (`if x == 0 { x = 1 }`) may still
-need manual review for atomicity, and `-fix` cannot be combined with
+For `mixed-atomic-access`, gotcha fixes simple addressable reads, single
+assignments, and `++`/`--` on exact `int32`, `int64`, `uint32`, `uint64`,
+`uintptr`, and `unsafe.Pointer` fields or package variables when `sync/atomic` is
+already imported; it skips read-modify-write assignments (`x = x + 1`), and
+check-then-set patterns (`if x == 0 { x = 1 }`) still need manual review for
+atomicity.
+
+gotcha applies fixes after `-baseline`, `//gotcha:ignore`, `-changed-files`, and
+`-diff-base` filtering, and omits fixed findings from the output. With
+`-changed-files` or `-diff-base`, `-fix` edits only the selected files. gotcha
+parses and formats each changed file with `gofmt` in memory before it writes the
+file. It skips generated files (`// Code generated ... DO NOT EDIT.`), cgo files,
+and statements with inline comments. You cannot combine `-fix` with
 `-write-baseline`.
 
 ### Incremental analysis cache
