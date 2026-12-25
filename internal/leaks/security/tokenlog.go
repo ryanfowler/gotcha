@@ -16,6 +16,10 @@ var (
 	tokenFlow = requestFlow{gives: inspect.SignsToken, builds: passwordFlow.builds}
 	// writesFile matches the methods with which a command writes to os.Stdout, or to a file for its user.
 	writesFile = engine.NewFuncSet(map[string]string{"(*os.File)": "WriteString Write", "os": "WriteFile"})
+	// formatsText matches the functions of fmt that return a formatted text.
+	formatsText = engine.NewFuncSet(map[string]string{"fmt": "Sprint Sprintf Sprintln"})
+	// writesFormatted matches the functions of fmt that write to a writer.
+	writesFormatted = engine.NewFuncSet(map[string]string{"fmt": "Fprint Fprintf Fprintln"})
 )
 
 // CheckTokenLogs reports the new login tokens that a server writes to its log:
@@ -87,19 +91,21 @@ func isGivenAway(text ssa.Value) bool {
 		case *ssa.Convert:
 			return isGivenAway(x)
 		}
-		return !isWritten(use)
+		call := inspect.VariadicCall(use)
+		if direct, ok := use.(*ssa.Call); ok {
+			call = direct
+		}
+		if call != nil {
+			callee := inspect.CalleeOf(&call.Call)
+			switch {
+			case formatsText.HasFunc(callee):
+				return isGivenAway(call)
+			case writesFormatted.HasFunc(callee) && len(call.Call.Args) > 0 && isReplyWriter(call.Call.Args[0]):
+				return true
+			case inspect.IsBuiltin(&call.Call, "len") || writesValues.HasFunc(callee) || printsValues.HasFunc(callee) || writesFile.HasFunc(callee):
+				return false
+			}
+		}
+		return true
 	})
-}
-
-// isWritten reports whether instr only writes a value to the output, formats it, or examines its length.
-func isWritten(instr ssa.Instruction) bool {
-	call := inspect.VariadicCall(instr)
-	if direct, ok := instr.(*ssa.Call); ok {
-		call = direct
-	}
-	if call == nil {
-		return false
-	}
-	callee := inspect.CalleeOf(&call.Call)
-	return inspect.IsBuiltin(&call.Call, "len") || writesValues.HasFunc(callee) || printsValues.HasFunc(callee) || writesFile.HasFunc(callee)
 }

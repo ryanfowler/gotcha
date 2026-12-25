@@ -83,6 +83,35 @@ func BadResponseWrite(w http.ResponseWriter, token *jwt.Token, key []byte) {
 	_, _ = w.Write([]byte(text))
 }
 
+func BadResponseFprintf(w http.ResponseWriter, token *jwt.Token, key []byte) {
+	text, _ := token.SignedString(key)
+	fmt.Println(text) // want "the message contains the signed token"
+	_, _ = fmt.Fprintf(w, "{\"token\":%q}", text)
+}
+
+func BadResponseFprint(w http.ResponseWriter, token *jwt.Token, key []byte) {
+	text, _ := token.SignedString(key)
+	fmt.Println(text) // want "the message contains the signed token"
+	_, _ = fmt.Fprint(w, text)
+}
+
+func BadReturnSprintf(token *jwt.Token, key []byte) string {
+	text, _ := token.SignedString(key)
+	fmt.Println(text) // want "the message contains the signed token"
+	return fmt.Sprintf("Bearer %s", text)
+}
+
+func GoodStderrFprintf(token *jwt.Token, key []byte) {
+	text, _ := token.SignedString(key)
+	fmt.Println(text)
+	_, _ = fmt.Fprintf(os.Stderr, "token=%s\n", text)
+}
+
+func GoodLoggedSprintf(token *jwt.Token, key []byte) {
+	text, _ := token.SignedString(key)
+	fmt.Println(fmt.Sprintf("token=%s", text))
+}
+
 func GoodCommand(token *jwt.Token, key []byte) {
 	text, err := token.SignedString(key)
 	if err != nil {
