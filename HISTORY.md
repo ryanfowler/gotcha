@@ -684,7 +684,7 @@ One hundred more rules now also run by default:
 
 - `negative-amount`: a handler subtracts a number of the request from a balance or a stock, and no code refuses a negative
   number. A client that sends -100 then adds 100 to its balance. The usual test `account.Balance < input.Amount` does not
-  prevent this. Scans of 115 projects of code searches gave 37 findings in 32 projects. 1 finding (2.7%) is wrong: people
+  prevent this. Scans of 115 projects of code searches gave 36 findings in 31 projects. 1 finding (2.8%) is wrong: people
   change only their own list of expenses. The scans first gave 4 other wrong findings, for a smallest number such as
   50000, and for a subtraction that undoes an addition. The rule is now silent for them.
 - `lost-update`: a function reads a row with gorm, changes its balance or its stock in the program, and saves the row. Two
