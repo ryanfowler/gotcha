@@ -246,6 +246,7 @@ var checks = []struct {
 	{report.RuleLostUpdate, misuse.CheckLostUpdates},
 	{report.RuleNegativeAmount, security.CheckNegativeAmounts},
 	{report.RuleHostInLink, security.CheckHostLinks},
+	{report.RulePlainCookie, security.CheckPlainCookies},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }
