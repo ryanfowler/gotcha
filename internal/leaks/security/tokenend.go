@@ -32,7 +32,7 @@ var (
 		"github.com/golang-jwt/jwt/v* github.com/dgrijalva/jwt-go/v* github.com/form3tech-oss/jwt-go/v*": "RegisteredClaims StandardClaims"})
 	// otherTokens has the parts of the names of functions whose tokens are not for the login of a person. Such a token
 	// possibly has no end on purpose.
-	otherTokens = inspect.Words("apikey apitoken invit verif confirm refresh subscri service device agent bottoken permanent static forever longlived webhook sharetoken mock example demo")
+	otherTokens = inspect.Words("apikey apitoken emailtoken invit verif confirm refresh subscri service device agent bottoken permanent static forever longlived webhook sharetoken mock example demo")
 	// programIDs has the names, without "_" and in small letters, of parameters that identify a program to a different service.
 	programIDs = inspect.Words("secretid keyid accesskey accesskeyid appid appkey clientid")
 )
@@ -61,7 +61,7 @@ func CheckTokensWithoutEnd(c *inspect.Checker) {
 	for _, f := range found {
 		c.Emit(f.fn, report.RuleTokenWithoutEnd, f.made.Pos(), engine.Frame(f.fn).RelString(c.Pass.Pkg),
 			"the token of a person has no end",
-			"the claims of this token have no \"exp\", so a person who steals the token can use it forever; set \"exp\" to a time such as time.Now().Add(time.Hour).Unix()",
+			"the claims of this token have no \"exp\", so a person who steals the token can use it forever; set \"exp\", or the field ExpiresAt, to a time such as one hour from now",
 			[]report.Evidence{
 				{Pos: f.made.Pos(), Label: "the code makes a token without an end here"},
 				{Pos: f.sign.Pos(), Label: "the code signs the token here", Kind: report.StepConflict},
@@ -99,7 +99,7 @@ func isForPersonWithoutEnd(made *ssa.Call) bool {
 	if !ok || !tokenClaims.Has(inspect.TypeName(claims.Type())+".exp") {
 		return false
 	}
-	isPerson := false
+	var keys []string
 	for _, use := range *claims.Referrers() {
 		switch x := use.(type) {
 		case *ssa.DebugRef:
@@ -113,12 +113,12 @@ func isForPersonWithoutEnd(made *ssa.Call) bool {
 			if !ok || x.Map != claims || canRefuseBy(key) {
 				return false
 			}
-			isPerson = isPerson || identifiesPerson(key)
+			keys = append(keys, key)
 		default:
 			return false
 		}
 	}
-	return isPerson
+	return onlyIdentifyPerson(keys)
 }
 
 // recordOf returns the local variable whose value or address v is, if it is a struct with the standard claims.
@@ -166,7 +166,7 @@ func hasStandardClaims(t types.Type) bool {
 
 // isRecordWithoutEnd reports whether the claims in the variable record, which made gets, identify a person and have no end.
 func isRecordWithoutEnd(record *ssa.Alloc, made *ssa.Call) bool {
-	isPerson := false
+	var keys []string
 	examined := map[*ssa.Alloc]bool{}
 	// hasNoEnd examines the uses of the address of a struct. from is the instruction that led to this address.
 	var hasNoEnd func(addr ssa.Value, from ssa.Instruction) bool
@@ -222,7 +222,7 @@ func isRecordWithoutEnd(record *ssa.Alloc, made *ssa.Call) bool {
 						if store.Addr != x {
 							return false
 						}
-						isPerson = isPerson || identifiesPerson(name)
+						keys = append(keys, name)
 					default:
 						return false
 					}
@@ -234,7 +234,7 @@ func isRecordWithoutEnd(record *ssa.Alloc, made *ssa.Call) bool {
 		return true
 	}
 	examined[record] = true
-	return hasNoEnd(record, nil) && isPerson
+	return hasNoEnd(record, nil) && onlyIdentifyPerson(keys)
 }
 
 // sharesClaims reports whether the copy of a struct has a pointer to the standard claims, and the copy has a use that can
@@ -269,6 +269,13 @@ func isGivenToOther(claims *ssa.MakeInterface, made *ssa.Call) bool {
 // letters and no "_".
 func canRefuseBy(key string) bool {
 	return slices.Contains(inspect.Words("exp sid jti version ver validuntil"), key) || containsAny(key, inspect.Words("expir session revo tokenversion"))
+}
+
+// onlyIdentifyPerson reports whether one of the claims keys identifies a person, and none identifies the token. An "id" next
+// to a "user_id" is probably the identifier of the token, with which the server can refuse it.
+func onlyIdentifyPerson(keys []string) bool {
+	hasUserID := slices.Contains(keys, "userid") || slices.Contains(keys, "uid")
+	return slices.ContainsFunc(keys, identifiesPerson) && !(hasUserID && slices.Contains(keys, "id"))
 }
 
 // identifiesPerson reports whether the claim key is a property of a person. The key is as for canRefuseBy.

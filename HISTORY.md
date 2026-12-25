@@ -689,6 +689,10 @@ Eighty-seven more rules now also run by default:
   Approximately 15 projects are solutions of one course. In 3 projects, it is possible that no code uses the function.
   The rule is silent if the code can add the end later, if a claim such as `session_id` lets the server refuse the
   token, or if the package requires an end or reads `iat`.
+  The rule later learned structs that embed `jwt.RegisteredClaims` or `jwt.StandardClaims`. A scan of 120 other files
+  gave 37 findings in 35 projects. 1 of them was wrong, because the server keeps an identifier for each token
+  (evolvia), and 1 was a token for an address, not for a login (starter). Both patterns got a correction. In 1 project
+  (openreader), only tests use the function.
 - `served-env-file`: a server gives all files of its working folder to its clients, and the program reads its secrets
   from the file `.env` there. Two code searches and scans gave findings in 174 projects, and in each of them a client
   can get the file. 147 of these projects are solutions of one course, so only 27 are independent. The first versions

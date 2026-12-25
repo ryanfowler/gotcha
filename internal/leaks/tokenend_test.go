@@ -145,6 +145,11 @@ func LoginExport(id int) (string, error) {
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"userID": id, "can_export": true}).SignedString(key) // want "the claims of this token have no \"exp\""
 }
 
+// The server possibly keeps the identifier of the token.
+func LoginTwoIdentifiers(id int, token string) (string, error) {
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"user_id": id, "id": token}).SignedString(key)
+}
+
 func lookup(texts map[string]string) string { return texts["exp"] }
 
 func SignAny(claims jwt.MapClaims) (string, error) {
