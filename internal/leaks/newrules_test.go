@@ -1858,7 +1858,8 @@ func TestTargetsOfPackages(t *testing.T) {
 
 type DB struct{}
 
-func (db *DB) First(dest any, conds ...any) *DB { return db }
+func (db *DB) First(dest any, conds ...any) *DB  { return db }
+func (db *DB) ToSQL(query func(tx *DB) *DB) string { return "" }
 `,
 		"gopkg.in/yaml.v3/yaml.go": `package yaml
 
@@ -1935,10 +1936,12 @@ func BadDatabase(ctx context.Context, db *sqlx.DB, one *mongo.SingleResult, all 
 	db.SelectContext(ctx, users, "SELECT 1") // want "SelectContext needs a pointer"
 }
 
-func GoodDatabase(ctx context.Context, db *sqlx.DB, one *mongo.SingleResult, all *mongo.Cursor) {
+func GoodDatabase(ctx context.Context, tx *gorm.DB, db *sqlx.DB, one *mongo.SingleResult, all *mongo.Cursor) {
 	var u user
 	var users []user
 	one.Decode(&u)
+	tx.ToSQL(func(tx *gorm.DB) *gorm.DB { return tx.First(user{}, 1) })
+	tx.ToSQL(func(tx *gorm.DB) *gorm.DB { return tx.First(u, 1) })
 	one.Decode(map[string]any{})
 	all.All(ctx, &users)
 	db.Get(&u, "SELECT 1", u.Name)

@@ -1776,7 +1776,7 @@ var Rules = []RuleInfo{
 		Severity:    SeverityError,
 		Summary:     "A result variable without its address",
 		Finds:       "A variable without `&` in a call that writes to it, as in `rows.Scan(id, &name)`, `c.ShouldBindJSON(user)`, `db.First(user, id)`, or `result.Decode(user)`. The call always fails. Use `&user`",
-		Cause:       "A function such as rows.Scan writes its results through pointers. If it gets a value, it cannot change the variable, and it always returns an error.",
+		Cause:       "A function such as rows.Scan writes its results through pointers. If it gets a value, it cannot change the variable, so it returns an error or panics.",
 		Fix:         "Give the address of the variable, as in rows.Scan(&name).",
 		Consequence: ConsequenceWrong,
 		Trigger:     "The code calls the function.",

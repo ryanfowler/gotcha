@@ -34,11 +34,13 @@ var (
 		"(*github.com/gofiber/fiber/v*.Ctx)":                                           "BodyParser",
 		"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)":                              "First Last Take Find Scan",
 		"(*github.com/jmoiron/sqlx.DB) (*github.com/jmoiron/sqlx.Tx) (*github.com/jmoiron/sqlx.Stmt) (*github.com/jmoiron/sqlx.NamedStmt)": "Get GetContext Select SelectContext",
-		"(*github.com/jmoiron/sqlx.Row) (*github.com/jmoiron/sqlx.Rows)":                                                                   "StructScan",
-		"(*go.mongodb.org/mongo-driver/mongo.SingleResult) (*go.mongodb.org/mongo-driver/mongo.Cursor)":                                    "Decode All",
-		"(*go.mongodb.org/mongo-driver/v2/mongo.SingleResult) (*go.mongodb.org/mongo-driver/v2/mongo.Cursor)":                              "Decode All",
-		"gopkg.in/yaml.v2 gopkg.in/yaml.v3 go.yaml.in/yaml/v2 go.yaml.in/yaml/v3 go.yaml.in/yaml/v4":                                       "Unmarshal",
-		"github.com/spf13/viper (*github.com/spf13/viper.Viper)":                                                                           "Unmarshal UnmarshalExact",
+		"(*github.com/jmoiron/sqlx.Conn)":                                "GetContext SelectContext",
+		"github.com/jmoiron/sqlx":                                        "Get GetContext Select SelectContext StructScan",
+		"(*github.com/jmoiron/sqlx.Row) (*github.com/jmoiron/sqlx.Rows)": "StructScan",
+		"(*go.mongodb.org/mongo-driver/mongo.SingleResult) (*go.mongodb.org/mongo-driver/mongo.Cursor) (*go.mongodb.org/mongo-driver/mongo.ChangeStream)":                                                                 "Decode All",
+		"(*go.mongodb.org/mongo-driver/v2/mongo.SingleResult) (*go.mongodb.org/mongo-driver/v2/mongo.Cursor) (*go.mongodb.org/mongo-driver/v2/mongo.ChangeStream) (*go.mongodb.org/mongo-driver/v2/mongo.DistinctResult)": "Decode All",
+		"gopkg.in/yaml.v2 gopkg.in/yaml.v3 go.yaml.in/yaml/v2 go.yaml.in/yaml/v3 go.yaml.in/yaml/v4":                                                                                                                      "Unmarshal",
+		"github.com/spf13/viper (*github.com/spf13/viper.Viper)":                                                                                                                                                          "Unmarshal UnmarshalExact UnmarshalKey",
 	})
 )
 
@@ -130,7 +132,7 @@ func CheckTargets(c *inspect.Checker) {
 				return
 			}
 			targets = list
-		case setsTarget.Has(name):
+		case setsTarget.Has(name) && !onlyMakesSQL(fn):
 			i := slices.IndexFunc(call.Call.Args, func(arg ssa.Value) bool {
 				t, ok := arg.Type().Underlying().(*types.Interface)
 				return ok && t.Empty()
@@ -150,6 +152,15 @@ func CheckTargets(c *inspect.Checker) {
 					inspect.CalleeOf(&call.Call).Name(), types.TypeString(made.X.Type(), types.RelativeTo(c.Pass.Pkg))),
 				[]report.Evidence{{Pos: call.Pos(), Label: "this call cannot change the variable", Kind: report.StepConflict}})
 		}
+	})
+}
+
+// onlyMakesSQL reports whether fn is a function literal for the method ToSQL of GORM. The calls in it do not read rows, so
+// they do not need a pointer.
+func onlyMakesSQL(fn *ssa.Function) bool {
+	return fn.Parent() != nil && inspect.AnyInstr(fn.Parent(), func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		return ok && inspect.CalleeName(call) == "(*gorm.io/gorm.DB).ToSQL" && inspect.LiteralOf(call.Call.Args[1]) == fn
 	})
 }
 
