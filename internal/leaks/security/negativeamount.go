@@ -50,7 +50,7 @@ func CheckNegativeAmounts(c *inspect.Checker) {
 		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			switch x := instr.(type) {
 			case *ssa.BinOp:
-				if field := reducedField(x); field != nil {
+				if field := reducedField(x); field != nil && !undoesAddition(x) {
 					report(x.Y, field.Name(), x.Pos())
 				}
 			case *ssa.Call:
@@ -98,6 +98,21 @@ func reducedField(x *ssa.BinOp) *types.Var {
 		}
 	}
 	return nil
+}
+
+// undoesAddition reports whether the code adds a number to the same field before the subtraction x, as in the reaction to an
+// error.
+func undoesAddition(x *ssa.BinOp) bool {
+	row, field := rowOf(x.X), loadedField(x.X)
+	return inspect.AnyInstr(x.Parent(), func(instr ssa.Instruction) bool {
+		add, ok := instr.(*ssa.BinOp)
+		return ok && add.Op == token.ADD && loadedField(add.X) == field && rowOf(add.X) == row && inspect.CanFollow(add, x) && !inspect.CanFollow(x, add)
+	})
+}
+
+// rowOf returns the struct whose field v reads. loadedField must know the field.
+func rowOf(v ssa.Value) ssa.Value {
+	return engine.Origin(engine.Origin(inspect.Unconverted(engine.Origin(v))).(*ssa.UnOp).X.(*ssa.FieldAddr).X)
 }
 
 // loadedField returns the field of a struct that v reads, or nil.
