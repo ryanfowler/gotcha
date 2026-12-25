@@ -1878,11 +1878,34 @@ type Context struct{}
 func (c *Context) ShouldBindJSON(v any) error { return nil }
 func (c *Context) JSON(code int, v any)       {}
 `,
+		"go.mongodb.org/mongo-driver/mongo/mongo.go": `package mongo
+
+import "context"
+
+type SingleResult struct{}
+type Cursor struct{}
+
+func (r *SingleResult) Decode(v any) error                     { return nil }
+func (c *Cursor) All(ctx context.Context, results any) error { return nil }
+`,
+		"github.com/jmoiron/sqlx/sqlx.go": `package sqlx
+
+import "context"
+
+type DB struct{}
+
+func (db *DB) Get(dest any, query string, args ...any) error                                 { return nil }
+func (db *DB) SelectContext(ctx context.Context, dest any, query string, args ...any) error { return nil }
+`,
 		"p/p.go": `package p
 
 import (
+	"context"
+
 	"github.com/gin-gonic/gin"
+	"github.com/jmoiron/sqlx"
 	"github.com/spf13/viper"
+	"go.mongodb.org/mongo-driver/mongo"
 	"gopkg.in/yaml.v3"
 	"gorm.io/gorm"
 )
@@ -1901,6 +1924,25 @@ func Bad(db *gorm.DB, v *viper.Viper, c *gin.Context, data []byte) {
 	v.Unmarshal(u)          // want "Unmarshal needs a pointer"
 	c.ShouldBindJSON(u)     // want "ShouldBindJSON needs a pointer"
 	c.JSON(200, part{})     // want "the JSON of each value is"
+}
+
+func BadDatabase(ctx context.Context, db *sqlx.DB, one *mongo.SingleResult, all *mongo.Cursor) {
+	var u user
+	var users []user
+	one.Decode(u)                            // want "Decode needs a pointer, but it gets a value of the type user"
+	all.All(ctx, users)                      // want "All needs a pointer"
+	db.Get(u, "SELECT 1", 1)                 // want "Get needs a pointer"
+	db.SelectContext(ctx, users, "SELECT 1") // want "SelectContext needs a pointer"
+}
+
+func GoodDatabase(ctx context.Context, db *sqlx.DB, one *mongo.SingleResult, all *mongo.Cursor) {
+	var u user
+	var users []user
+	one.Decode(&u)
+	one.Decode(map[string]any{})
+	all.All(ctx, &users)
+	db.Get(&u, "SELECT 1", u.Name)
+	db.SelectContext(ctx, &users, "SELECT 1", u.Name)
 }
 
 func Good(db *gorm.DB, v *viper.Viper, c *gin.Context, data []byte) {

@@ -3,7 +3,7 @@ package httpserver
 import (
 	"fmt"
 	"go/types"
-	"strings"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -21,15 +21,24 @@ var (
 		"(github.com/labstack/echo/v*.Context)": "Bind",
 		"(*github.com/gofiber/fiber/v*.Ctx)":    "BodyParser",
 	})
-	// setsTargets matches the functions that write to each of their arguments, and setsTarget those that write to one argument.
+	// scansTargets matches the functions that write to each of their arguments.
 	scansTargets = inspect.NewFuncSet(map[string]string{
 		"(*database/sql.Row) (*database/sql.Rows) (github.com/jackc/pgx/v4.Row) (github.com/jackc/pgx/v4.Rows) " +
 			"(github.com/jackc/pgx/v5.Row) (github.com/jackc/pgx/v5.Rows)": "Scan",
 	})
+	// setsTarget matches the functions that write to their first argument with the type any. It does not have
+	// encoding/json.Unmarshal, because go vet examines this function.
 	setsTarget = inspect.NewFuncSet(map[string]string{
-		"(*gorm.io/gorm.DB)": "First Last Take Find Scan",
-		"gopkg.in/yaml.v2 gopkg.in/yaml.v3 go.yaml.in/yaml/v2 go.yaml.in/yaml/v3 go.yaml.in/yaml/v4": "Unmarshal",
-		"github.com/spf13/viper (*github.com/spf13/viper.Viper)":                                     "Unmarshal UnmarshalExact",
+		"(*github.com/gin-gonic/gin.Context)":                                          "ShouldBindJSON BindJSON ShouldBind Bind",
+		"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)": "Bind",
+		"(*github.com/gofiber/fiber/v*.Ctx)":                                           "BodyParser",
+		"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)":                              "First Last Take Find Scan",
+		"(*github.com/jmoiron/sqlx.DB) (*github.com/jmoiron/sqlx.Tx) (*github.com/jmoiron/sqlx.Stmt) (*github.com/jmoiron/sqlx.NamedStmt)": "Get GetContext Select SelectContext",
+		"(*github.com/jmoiron/sqlx.Row) (*github.com/jmoiron/sqlx.Rows)":                                                                   "StructScan",
+		"(*go.mongodb.org/mongo-driver/mongo.SingleResult) (*go.mongodb.org/mongo-driver/mongo.Cursor)":                                    "Decode All",
+		"(*go.mongodb.org/mongo-driver/v2/mongo.SingleResult) (*go.mongodb.org/mongo-driver/v2/mongo.Cursor)":                              "Decode All",
+		"gopkg.in/yaml.v2 gopkg.in/yaml.v3 go.yaml.in/yaml/v2 go.yaml.in/yaml/v3 go.yaml.in/yaml/v4":                                       "Unmarshal",
+		"github.com/spf13/viper (*github.com/spf13/viper.Viper)":                                                                           "Unmarshal UnmarshalExact",
 	})
 )
 
@@ -110,6 +119,7 @@ func readsItself(t types.Type) bool {
 // CheckTargets reports the values that a call must change, but gets without their address:
 //
 //	rows.Scan(id, &name)
+//	users.FindOne(ctx, filter).Decode(user)
 func CheckTargets(c *inspect.Checker) {
 	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
 		var targets []ssa.Value
@@ -121,16 +131,13 @@ func CheckTargets(c *inspect.Checker) {
 			}
 			targets = list
 		case setsTarget.Has(name):
-			i := 0
-			if !call.Call.IsInvoke() && call.Call.Signature().Recv() != nil {
-				i = 1
+			i := slices.IndexFunc(call.Call.Args, func(arg ssa.Value) bool {
+				t, ok := arg.Type().Underlying().(*types.Interface)
+				return ok && t.Empty()
+			})
+			if i >= 0 {
+				targets = call.Call.Args[i : i+1]
 			}
-			if strings.Contains(name, "/yaml") { // the first argument is the data
-				i = 1
-			}
-			targets = call.Call.Args[i : i+1]
-		case readsJSON.Has(name) && name != "encoding/json.Unmarshal" && name != "(*encoding/json.Decoder).Decode": // go vet examines these two
-			targets = call.Call.Args[len(call.Call.Args)-1:]
 		}
 		for _, target := range targets {
 			made, ok := target.(*ssa.MakeInterface)
@@ -151,7 +158,7 @@ func needsAddress(t types.Type) bool {
 	switch t.Underlying().(type) {
 	case *types.Basic, *types.Struct, *types.Slice:
 		// Such a method can write through a pointer that the value has.
-		return !readsItself(t) && !inspect.HasMethod(t, "Scan", "ScanRow", "UnmarshalYAML")
+		return !readsItself(t) && !inspect.HasMethod(t, "Scan", "ScanRow", "UnmarshalYAML", "UnmarshalBSON")
 	}
 	return false
 }
