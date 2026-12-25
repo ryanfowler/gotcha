@@ -85,8 +85,17 @@ func Bad(p *int) *int {
 }
 `
 
+// write writes content to path with mode 0644, failing the test on error.
+func write(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // module writes a Go module with the given files to a new directory
-// and makes it the working directory.
+// and makes it the working directory. It adds a default go.mod only if
+// files has none.
 func module(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -95,15 +104,15 @@ func module(t *testing.T, files map[string]string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files["go.mod"] = "module example.com/demo\n\ngo 1.24\n"
+	if _, ok := files["go.mod"]; !ok {
+		files["go.mod"] = "module example.com/demo\n\ngo 1.24\n"
+	}
 	for name, content := range files {
 		path := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		write(t, path, content)
 	}
 	t.Chdir(dir)
 	return dir
@@ -366,9 +375,7 @@ func TestConfidence(t *testing.T) {
 	}
 
 	// The file sets the default, and the flag replaces it.
-	if err := os.WriteFile(".gotcha.json", []byte(`{"confidence": "proven"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, ".gotcha.json", `{"confidence": "proven"}`)
 	for _, tt := range []struct {
 		args   []string
 		likely bool
@@ -567,9 +574,7 @@ func TestBaseline(t *testing.T) {
 	// Ten blank lines above the findings.
 	moved := strings.Replace(demo, "type Store struct", strings.Repeat("\n", 10)+"type Store struct", 1)
 	source := filepath.Join(dir, "demo.go")
-	if err := os.WriteFile(source, []byte(moved), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, source, moved)
 	if status, out, _ := gotcha(t, "."); status != exitFindings || !strings.Contains(out, "demo.go:32:81") {
 		t.Fatalf("without the baseline, the finding must be at line 32; status %d:\n%s", status, out)
 	}
@@ -579,9 +584,7 @@ func TestBaseline(t *testing.T) {
 
 	// A new finding in another function is reported, alone.
 	added := moved + "\nfunc Bad2(p *int) *int {\n\tu := uintptr(unsafe.Pointer(p))\n\tpause()\n\treturn (*int)(unsafe.Pointer(u))\n}\n"
-	if err := os.WriteFile(source, []byte(added), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, source, added)
 	status, out, _ = gotcha(t, "-baseline="+baseline, ".")
 	if status != exitFindings || !strings.Contains(out, "demo.go:45:30: error") || strings.Count(out, "[uintptr-safepoint]") != 1 || strings.Contains(out, "unlocked-field-access") {
 		t.Errorf("want only the new finding at line 45; status %d:\n%s", status, out)
@@ -916,9 +919,7 @@ func OK() int { return 1 }
 		t.Fatalf("write-baseline: status=%d err=%s", status, errOut)
 	}
 	cfgWithBase := filepath.Join(dir, ".gotcha.json")
-	if err := os.WriteFile(cfgWithBase, []byte(`{"baseline": "base.json", "min_accesses": 4, "dominance_ratio": 0.75, "include_tests": false}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, cfgWithBase, `{"baseline": "base.json", "min_accesses": 4, "dominance_ratio": 0.75, "include_tests": false}`)
 	t.Chdir(filepath.Join(dir, "sub"))
 	if status, out, errOut := gotcha(t, ".."); status != exitClean || out != "" {
 		t.Errorf("subdir auto-discovery with relative baseline: status=%d out=%q err=%q", status, out, errOut)
@@ -926,7 +927,7 @@ func OK() int { return 1 }
 
 	// -include-tests=false overrides include_tests: true from config.
 	t.Chdir(dir)
-	if err := os.WriteFile(filepath.Join(dir, "demo_test.go"), []byte(`package demo
+	write(t, filepath.Join(dir, "demo_test.go"), `package demo
 
 import "unsafe"
 
@@ -935,12 +936,8 @@ func badInTest(p *int) *int {
 	pause()
 	return (*int)(unsafe.Pointer(u))
 }
-`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, ".gotcha.json"), []byte(`{"enable": ["unsafe"], "include_tests": true}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
+`)
+	write(t, filepath.Join(dir, ".gotcha.json"), `{"enable": ["unsafe"], "include_tests": true}`)
 	if _, out, _ := gotcha(t, "."); !strings.Contains(out, "demo_test.go:") {
 		t.Errorf("include_tests: true in config should analyze demo_test.go:\n%s", out)
 	}
@@ -950,9 +947,7 @@ func badInTest(p *int) *int {
 
 	// Config with a baseline that does not exist yet still allows -write-baseline.
 	newBase := filepath.Join(dir, "fresh-base.json")
-	if err := os.WriteFile(filepath.Join(dir, ".gotcha.json"), []byte(`{"baseline": "fresh-base.json"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, filepath.Join(dir, ".gotcha.json"), `{"baseline": "fresh-base.json"}`)
 	if status, _, errOut := gotcha(t, "-write-baseline="+newBase, "."); status != exitClean {
 		t.Fatalf("write-baseline with missing config baseline: status=%d err=%s", status, errOut)
 	}
@@ -967,9 +962,7 @@ func badInTest(p *int) *int {
 		"bad rule":      `{"disable": ["not-a-rule"]}`,
 	} {
 		p := filepath.Join(dir, strings.ReplaceAll(name, " ", "_")+".json")
-		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		write(t, p, content)
 		if status, _, errOut := gotcha(t, "-config="+p, "."); status != exitError || !strings.Contains(errOut, p) {
 			t.Errorf("%s: status=%d err=%q, want exitError naming %s", name, status, errOut, p)
 		}
@@ -983,56 +976,21 @@ func badInTest(p *int) *int {
 	if status, _, errOut := gotcha(t, "-config=", "-out="+os.DevNull, "-export-ui-data="+ui, "."); status != exitFindings {
 		t.Fatalf("export ui data: status=%d err=%s", status, errOut)
 	}
-	if err := os.WriteFile(filepath.Join(dir, ".gotcha.json"), []byte(`{"broken": 1}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	stdout, w := io.Pipe()
-	var serveErr bytes.Buffer
-	done := make(chan int, 1)
-	go func() {
-		done <- run(ctx, []string{"-serve", "-port=0", "-from-json=" + ui}, w, &serveErr)
-		w.Close()
-	}()
-	lines := bufio.NewReader(stdout)
-	for {
-		line, err := lines.ReadString('\n')
-		if err != nil {
-			t.Fatalf("serve -from-json failed with broken config: %v; stderr=%s", err, serveErr.String())
-		}
-		if strings.Contains(line, "http://127.0.0.1:") {
-			break
-		}
-	}
-	go io.Copy(io.Discard, lines)
-	cancel()
-	if status := <-done; status != exitClean {
-		t.Errorf("serve -from-json status = %d, stderr = %s", status, serveErr.String())
+	write(t, filepath.Join(dir, ".gotcha.json"), `{"broken": 1}`)
+	if status, _, errOut := serveOnce(t, "-serve", "-port=0", "-from-json="+ui); status != exitClean {
+		t.Errorf("serve -from-json status = %d, stderr = %s", status, errOut)
 	}
 }
 
 func TestConfigDiscoveryStopsAtGitRoot(t *testing.T) {
-	outer := t.TempDir()
-	outer, err := filepath.EvalSymlinks(outer)
-	if err != nil {
-		t.Fatal(err)
-	}
 	// Place an invalid config outside the git repo.
-	if err := os.WriteFile(filepath.Join(outer, ".gotcha.json"), []byte(`{"unknown_field": 1}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	repo := filepath.Join(outer, "repo")
-	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.com/r\n\ngo 1.24\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, "ok.go"), []byte("package r\n\nfunc OK() int { return 1 }\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	t.Chdir(repo)
+	dir := module(t, map[string]string{
+		".gotcha.json":  `{"unknown_field": 1}`,
+		"repo/.git/HEAD": "",
+		"repo/go.mod":   "module example.com/r\n\ngo 1.24\n",
+		"repo/ok.go":    "package r\n\nfunc OK() int { return 1 }\n",
+	})
+	t.Chdir(filepath.Join(dir, "repo"))
 	if status, out, errOut := gotcha(t, "."); status != exitClean || out != "" {
 		t.Fatalf("config outside .git should be ignored: status=%d out=%q err=%q", status, out, errOut)
 	}
@@ -1193,19 +1151,9 @@ func BadA(p *int) *int {
 func GoodB() int { return 1 }
 `,
 	})
-	gitRun := func(args ...string) {
+	gitRun := func(args ...string) string {
 		t.Helper()
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
-		cmd.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=test",
-			"GIT_AUTHOR_EMAIL=test@example.com",
-			"GIT_COMMITTER_NAME=test",
-			"GIT_COMMITTER_EMAIL=test@example.com",
-		)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
+		return git(t, dir, append([]string{"-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"}, args...)...)
 	}
 	gitRun("init")
 	gitRun("add", ".")
@@ -1227,12 +1175,8 @@ func Bad%s(p *int) *int {
 	return (*int)(unsafe.Pointer(u))
 }
 `
-	if err := os.WriteFile(filepath.Join(dir, "b.go"), []byte(strings.ReplaceAll(badFile, "%s", "B")), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "c.go"), []byte(strings.ReplaceAll(badFile, "%s", "C")), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, filepath.Join(dir, "b.go"), strings.ReplaceAll(badFile, "%s", "B"))
+	write(t, filepath.Join(dir, "c.go"), strings.ReplaceAll(badFile, "%s", "C"))
 
 	status, out, errOut := gotcha(t, "-diff-base=HEAD", ".")
 	if status != exitFindings {
@@ -1248,19 +1192,13 @@ func Bad%s(p *int) *int {
 	if err := os.MkdirAll(subDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(subDir, "s1.go"), []byte("package sub\n\nfunc pause() {}\nfunc OK() int { return 1 }\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, filepath.Join(subDir, "s1.go"), "package sub\n\nfunc pause() {}\nfunc OK() int { return 1 }\n")
 	gitRun("add", "sub/s1.go")
 	gitRun("commit", "-m", "add sub")
 	// Modify tracked sub/s1.go and add untracked sub/s2.go.
 	subBadFile := strings.Replace(badFile, "package demo", "package sub", 1)
-	if err := os.WriteFile(filepath.Join(subDir, "s1.go"), []byte(strings.ReplaceAll(subBadFile, "%s", "S1")+"\nfunc pause() {}\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(subDir, "s2.go"), []byte(strings.ReplaceAll(subBadFile, "%s", "S2")), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, filepath.Join(subDir, "s1.go"), strings.ReplaceAll(subBadFile, "%s", "S1")+"\nfunc pause() {}\n")
+	write(t, filepath.Join(subDir, "s2.go"), strings.ReplaceAll(subBadFile, "%s", "S2"))
 	t.Chdir(subDir)
 	status, out, errOut = gotcha(t, "-diff-base=HEAD", ".")
 	if status != exitFindings || !strings.Contains(out, "s1.go:") || !strings.Contains(out, "s2.go:") {
@@ -1273,23 +1211,15 @@ func Bad%s(p *int) *int {
 	gitRun("commit", "-m", "base commit")
 	gitRun("checkout", "-b", "feature")
 	// Add a clean file on feature.
-	if err := os.WriteFile(filepath.Join(dir, "feat.go"), []byte("package demo\n\nfunc Feat() int { return 1 }\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, filepath.Join(dir, "feat.go"), "package demo\n\nfunc Feat() int { return 1 }\n")
 	gitRun("add", "feat.go")
 	gitRun("commit", "-m", "feature commit")
 	// Go back to default branch and add a bad file there.
 	gitRun("checkout", "-")
-	if err := os.WriteFile(filepath.Join(dir, "mainonly.go"), []byte(strings.ReplaceAll(badFile, "%s", "MainOnly")), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, filepath.Join(dir, "mainonly.go"), strings.ReplaceAll(badFile, "%s", "MainOnly"))
 	gitRun("add", "mainonly.go")
 	gitRun("commit", "-m", "main-only commit")
-	baseBranchOut, err := exec.Command("git", "-C", dir, "rev-parse", "--abbrev-ref", "HEAD").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	baseBranch := strings.TrimSpace(string(baseBranchOut))
+	baseBranch := strings.TrimSpace(gitRun("rev-parse", "--abbrev-ref", "HEAD"))
 	gitRun("checkout", "feature")
 	if status, out, errOut := gotcha(t, "-diff-base="+baseBranch, "."); status != exitClean || out != "" {
 		t.Errorf("merge-base should ignore main-only changes: status=%d out=%q err=%q", status, out, errOut)
@@ -1522,23 +1452,19 @@ func Run() int {
 	}
 
 	// 3. Corrupting a cache file recovers transparently.
-	if err := os.WriteFile(cacheFiles[0], []byte("{corrupt"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, cacheFiles[0], "{corrupt")
 	statusCorrupt, outCorrupt, errCorrupt := gotcha(t, "-format=json", "-cache-dir="+cacheDir, "./...")
 	if statusCorrupt != exitFindings || outCorrupt != out1 {
 		t.Fatalf("corrupt cache recovery failed: status=%d err=%s", statusCorrupt, errCorrupt)
 	}
 
 	// 4. Editing a dependency invalidates the importer's cache entry.
-	if err := os.WriteFile(filepath.Join(dir, "dep/dep.go"), []byte(`package dep
+	write(t, filepath.Join(dir, "dep/dep.go"), `package dep
 
 func Spawn(f func()) {
 	f()
 }
-`), 0o644); err != nil {
-		t.Fatal(err)
-	}
+`)
 	if status, out, errOut := gotcha(t, "-cache-dir="+cacheDir, "./..."); status != exitClean || out != "" {
 		t.Errorf("editing dependency should invalidate cache: status=%d out=%q err=%q", status, out, errOut)
 	}
@@ -1601,16 +1527,12 @@ func Loop() {
 }
 `,
 	})
-	if err := os.WriteFile(filepath.Join(loopDir, "go.mod"), []byte("module example.com/loop\n\ngo 1.22\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, filepath.Join(loopDir, "go.mod"), "module example.com/loop\n\ngo 1.22\n")
 	loopCache := filepath.Join(t.TempDir(), "loop-cache")
 	if status, out, errOut := gotcha(t, "-cache-dir="+loopCache, "."); status != exitClean || out != "" {
 		t.Fatalf("go 1.22 should be clean: status=%d out=%q err=%q", status, out, errOut)
 	}
-	if err := os.WriteFile(filepath.Join(loopDir, "go.mod"), []byte("module example.com/loop\n\ngo 1.21\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, filepath.Join(loopDir, "go.mod"), "module example.com/loop\n\ngo 1.21\n")
 	if status, out, errOut := gotcha(t, "-cache-dir="+loopCache, "."); status != exitFindings || !strings.Contains(out, "[goroutine-race]") {
 		t.Errorf("go 1.21 should invalidate cache and report loop-var race: status=%d out=%q err=%q", status, out, errOut)
 	}
@@ -1618,9 +1540,7 @@ func Loop() {
 	// 3. Changing GOARCH via GOENV invalidates cache.
 	archCache := filepath.Join(t.TempDir(), "arch-cache")
 	envFile := filepath.Join(t.TempDir(), "go.env")
-	if err := os.WriteFile(envFile, []byte("GOARCH=amd64\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, envFile, "GOARCH=amd64\n")
 	t.Setenv("GOENV", envFile)
 	// unsafe-align is silent on amd64 and reports on 386.
 	module(t, map[string]string{
@@ -1637,16 +1557,12 @@ func Cast() int64 {
 	if status, out, errOut := gotcha(t, "-enable=unsafe-align", "-cache-dir="+archCache, "."); status != exitClean || out != "" {
 		t.Fatalf("amd64 unsafe-align should be clean: status=%d out=%q err=%q", status, out, errOut)
 	}
-	if err := os.WriteFile(envFile, []byte("GOARCH=386\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, envFile, "GOARCH=386\n")
 	if status, out, errOut := gotcha(t, "-enable=unsafe-align", "-cache-dir="+archCache, "."); status != exitFindings || !strings.Contains(out, "[unsafe-align]") {
 		t.Errorf("GOENV GOARCH=386 should invalidate cache and report unsafe-align: status=%d out=%q err=%q", status, out, errOut)
 	}
 	// Restore amd64 for remaining checks in this test.
-	if err := os.WriteFile(envFile, []byte("GOARCH=amd64\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, envFile, "GOARCH=amd64\n")
 
 	// 4. -fix works from a warm cache.
 	fixDir := module(t, map[string]string{
@@ -1757,12 +1673,10 @@ func Set(s *b.S) { s.N = 3 }
 		})
 	}
 
-	for _, payload := range [][]byte{[]byte("corrupt-garbage-data"), {}} {
+	for _, payload := range []string{"corrupt-garbage-data", ""} {
 		clearJSON()
 		for _, f := range factFiles {
-			if err := os.WriteFile(f, payload, 0o644); err != nil {
-				t.Fatal(err)
-			}
+			write(t, f, payload)
 		}
 		status, out, errOut := gotcha(t, "-cache-dir="+cacheDir, "-enable=mixed-atomic-access", "./a")
 		if status != exitFindings || !strings.Contains(out, "[mixed-atomic-access]") {
@@ -1899,9 +1813,7 @@ func RaceB() int {
 
 	// Valid "jobs" in .gotcha.json works, and CLI -jobs overrides it.
 	cfgPath := filepath.Join(dir, ".gotcha.json")
-	if err := os.WriteFile(cfgPath, []byte(`{"jobs": 2}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, cfgPath, `{"jobs": 2}`)
 	if status, out, errOut := gotcha(t, "-cache=false", "./..."); status != exitFindings || out != out1 {
 		t.Fatalf("config jobs=2: status=%d out=%q err=%q", status, out, errOut)
 	}
@@ -1910,9 +1822,7 @@ func RaceB() int {
 	}
 
 	// Invalid "jobs" in .gotcha.json fails cleanly.
-	if err := os.WriteFile(cfgPath, []byte(`{"jobs": 0}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, cfgPath, `{"jobs": 0}`)
 	if status, _, errOut := gotcha(t, "-cache=false", "./..."); status != exitError || !strings.Contains(errOut, "jobs must be 1 or more") {
 		t.Fatalf("config jobs=0: expected exitError, got status=%d err=%q", status, errOut)
 	}
@@ -1970,9 +1880,7 @@ func Use() (*c.T, time.Duration) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(bPath, append(src, []byte("\n// edited\n")...), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, bPath, string(src)+"\n// edited\n")
 	if status, out, errOut := gotcha(t, "-cache-dir="+cacheDir, "./..."); status != statusUncached || out != outUncached {
 		t.Fatalf("partial cache rebuild: status=%d out=%q err=%q", status, out, errOut)
 	}
@@ -2301,9 +2209,7 @@ func TestExplainRacePaths(t *testing.T) {
 				if out, err := exec.Command("go", "env", "CGO_ENABLED").Output(); err != nil || strings.TrimSpace(string(out)) != "1" {
 					t.Skip("needs cgo")
 				}
-				if err := os.WriteFile("demo.go", []byte(strings.Replace(src, "package demo", "package demo\nimport \"C\"", 1)), 0644); err != nil {
-					t.Fatal(err)
-				}
+				write(t, "demo.go", strings.Replace(src, "package demo", "package demo\nimport \"C\"", 1))
 				at = "demo.go:3"
 			}
 			status, _, trace := gotcha(t, "-explain-race", at, ".")
@@ -2633,50 +2539,25 @@ func TestExplainRaceRefinedTruncation(t *testing.T) {
 		return fmt.Sprintf("package demo\ntype Big struct {\n%s}\nfunc touch(b *Big) {\n%s}\nfunc Start(b *Big) int {\n\tgo touch(b)\n\treturn b.F%d\n}\n",
 			fields.String(), writes.String(), n-1)
 	}
-	t.Run("recovered", func(t *testing.T) {
-		module(t, map[string]string{"demo.go": makeSrc(250)})
-		// Line of the 201st write inside touch (250 fields + header lines):
-		// locate "b.F200 = 200" line number.
-		data, err := os.ReadFile("demo.go")
-		if err != nil {
-			t.Fatal(err)
-		}
-		line := 0
-		for i, l := range strings.Split(string(data), "\n") {
-			if strings.Contains(l, "go touch(b)") {
-				line = i + 1
-				break
+	for _, tc := range []struct {
+		name   string
+		fields int
+		want   string
+	}{
+		{"recovered", 250, "summary refined after access limit reached"},
+		{"still-truncated", 900, "summary truncated: access limit reached"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := makeSrc(tc.fields)
+			module(t, map[string]string{"demo.go": src})
+			before, _, _ := strings.Cut(src, "go touch(b)")
+			line := strings.Count(before, "\n") + 1
+			_, _, errOut := gotcha(t, "-enable=goroutine-race", fmt.Sprintf("-explain-race=demo.go:%d", line), ".")
+			if !strings.Contains(errOut, tc.want) {
+				t.Errorf("expected %q, got %q", tc.want, errOut)
 			}
-		}
-		if line == 0 {
-			t.Fatal("could not find go touch(b) line")
-		}
-		_, _, errOut := gotcha(t, "-enable=goroutine-race", fmt.Sprintf("-explain-race=demo.go:%d", line), ".")
-		if !strings.Contains(errOut, "summary refined after access limit reached") {
-			t.Errorf("expected refined message, got %q", errOut)
-		}
-	})
-	t.Run("still-truncated", func(t *testing.T) {
-		module(t, map[string]string{"demo.go": makeSrc(900)})
-		data, err := os.ReadFile("demo.go")
-		if err != nil {
-			t.Fatal(err)
-		}
-		line := 0
-		for i, l := range strings.Split(string(data), "\n") {
-			if strings.Contains(l, "go touch(b)") {
-				line = i + 1
-				break
-			}
-		}
-		if line == 0 {
-			t.Fatal("could not find go touch(b) line")
-		}
-		_, _, errOut := gotcha(t, "-enable=goroutine-race", fmt.Sprintf("-explain-race=demo.go:%d", line), ".")
-		if !strings.Contains(errOut, "summary truncated: access limit reached") {
-			t.Errorf("expected still-truncated message, got %q", errOut)
-		}
-	})
+		})
+	}
 }
 
 func TestGenericStructTypeParamNoPanic(t *testing.T) {

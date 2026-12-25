@@ -13,9 +13,7 @@ import (
 // writeConfig writes .gotcha.json to the directory dir.
 func writeConfig(t *testing.T, dir, content string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(dir, defaultConfigName), []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, filepath.Join(dir, defaultConfigName), content)
 }
 
 const cleanCode = "package demo\n\nfunc OK() int { return 1 }\n"
@@ -42,22 +40,27 @@ type writerFunc func(p []byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
+// serveOnce starts gotcha -serve and cancels it as soon as it prints its address.
+func serveOnce(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var out, errOut strings.Builder
+	stdout := writerFunc(func(p []byte) (int, error) {
+		if strings.Contains(string(p), "http://") {
+			cancel()
+		}
+		return out.Write(p)
+	})
+	status := run(ctx, args, stdout, &errOut)
+	return status, out.String(), errOut.String()
+}
+
 // The web UI uses no format and no confidence, so a wrong value of them does not stop it.
 func TestServeConfig(t *testing.T) {
 	dir := module(t, map[string]string{"ok.go": cleanCode})
 	serve := func() (int, string, string) {
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		var out, errOut strings.Builder
-		// The server stops as soon as it tells its address.
-		stdout := writerFunc(func(p []byte) (int, error) {
-			if strings.Contains(string(p), "http://") {
-				cancel()
-			}
-			return out.Write(p)
-		})
-		status := run(ctx, []string{"-serve", "-port=0", "-enable=unsafe-align", "."}, stdout, &errOut)
-		return status, out.String(), errOut.String()
+		return serveOnce(t, "-serve", "-port=0", "-enable=unsafe-align", ".")
 	}
 	writeConfig(t, dir, `{"format": "xml", "confidence": "sure", "baseline": "none.json", "color": "always"}`)
 	if status, out, errOut := serve(); status != exitClean || !strings.Contains(out, "http://127.0.0.1:") || !strings.Contains(out, "\x1b[") {
@@ -218,22 +221,17 @@ func TestDiffBaseWithoutMergeBase(t *testing.T) {
 		t.Skip("git not available")
 	}
 	dir := module(t, map[string]string{"ok.go": cleanCode})
-	git := func(args ...string) {
+	gitRun := func(args ...string) string {
 		t.Helper()
-		args = append([]string{"-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"}, args...)
-		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
+		return git(t, dir, append([]string{"-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"}, args...)...)
 	}
-	git("init", "-b", "base")
-	git("add", ".")
-	git("commit", "-m", "base")
-	git("checkout", "--orphan", "other")
-	if err := os.WriteFile(filepath.Join(dir, "new.go"), []byte("package demo\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	git("add", ".")
-	git("commit", "-m", "other")
+	gitRun("init", "-b", "base")
+	gitRun("add", ".")
+	gitRun("commit", "-m", "base")
+	gitRun("checkout", "--orphan", "other")
+	write(t, filepath.Join(dir, "new.go"), "package demo\n")
+	gitRun("add", ".")
+	gitRun("commit", "-m", "other")
 
 	var warnings []string
 	warn := func(format string, args ...any) { warnings = append(warnings, format) }
