@@ -153,6 +153,23 @@ func GoodLog(s *store.Service) {
 	store.Log(user)
 }
 
+func Empty(w http.ResponseWriter, s *store.Service) {
+	user, err := s.Value(1)
+	if err != nil {
+		json.NewEncoder(w).Encode(user)
+		return
+	}
+	if (store.User{}) == user {
+		json.NewEncoder(w).Encode(user)
+		return
+	}
+	if user.ID == 0 {
+		json.NewEncoder(w).Encode(user)
+	} else {
+		json.NewEncoder(w).Encode(user) // want "the reply contains the field Password"
+	}
+}
+
 func GoodHide(w http.ResponseWriter, s *store.Service) {
 	user, _ := s.Find(1)
 	hide(user)

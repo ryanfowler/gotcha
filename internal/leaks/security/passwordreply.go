@@ -68,7 +68,7 @@ func CheckPasswordReplies(c *inspect.Checker) {
 				continue
 			}
 			read, at := results.readInto(person, password)
-			if read == nil || !inspect.CanFollow(read, call) || results.possiblyRemoves(person, password, read) {
+			if read == nil || !inspect.CanFollow(read, call) || isEmptyAt(call) || results.possiblyRemoves(person, password, read) {
 				continue
 			}
 			reads := "the code reads the field from the database here"
@@ -86,6 +86,44 @@ func CheckPasswordReplies(c *inspect.Checker) {
 			return
 		}
 	})
+}
+
+// isEmptyAt reports whether instr runs only after an error, or if a struct or a number is equal to its zero value. The
+// person that the code read is then normally empty, as in this code:
+//
+//	if user.ID == 0 { c.JSON(404, user) }
+func isEmptyAt(instr ssa.Instruction) bool {
+	empty := false
+	engine.Conditions(instr, func(branch *ssa.If, holds bool) {
+		compare, ok := branch.Cond.(*ssa.BinOp)
+		if !ok {
+			return
+		}
+		switch {
+		case (compare.Op == token.NEQ) == holds && (compare.Op == token.NEQ || compare.Op == token.EQL) && inspect.IsError(compare.X.Type()):
+			empty = true
+		case (compare.Op == token.EQL) == holds && (compare.Op == token.NEQ || compare.Op == token.EQL):
+			empty = empty || isZero(compare.X) || isZero(compare.Y)
+		}
+	})
+	return empty
+}
+
+// isZero reports whether v is the number 0, or a struct without values.
+func isZero(v ssa.Value) bool {
+	if _, ok := v.Type().Underlying().(*types.Struct); !ok {
+		number, ok := inspect.IntConst(v)
+		return ok && number == 0
+	}
+	if inspect.IsConst(v) {
+		return true
+	}
+	load, ok := v.(*ssa.UnOp)
+	if !ok {
+		return false
+	}
+	variable, ok := load.X.(*ssa.Alloc)
+	return ok && !slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool { return ref != ssa.Instruction(load) })
 }
 
 // objectOf returns the object that v is or points to: the address of a local variable, or the result of a call. It

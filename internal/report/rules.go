@@ -2084,7 +2084,7 @@ var Rules = []RuleInfo{
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
 		Summary:     "the reply contains the password or its hash",
-		Finds:       "A handler that reads a user from the database and sends the full struct as JSON, with the password or its hash, as in `db.First(&user, id); c.JSON(200, user)`. The rule is silent if the code possibly removes the password, or does not read it. Give the field the tag `json:\"-\"`",
+		Finds:       "A handler that reads a user from the database and sends the full struct as JSON, with the password or its hash, as in `db.First(&user, id); c.JSON(200, user)`. The rule also knows the functions that give such a user to their caller, and those that send a parameter as JSON. It is silent if the code possibly removes the password, or does not read it. Give the field the tag `json:\"-\"`",
 		Cause:       "The JSON of the reply contains the field with the password that the code reads from the database. Each client that gets the reply, each cache, and each log of the replies then has the password or its hash.",
 		Fix:         "Give the field the tag json:\"-\", or send a struct that does not have the field.",
 		Consequence: ConsequenceVulnerability,
