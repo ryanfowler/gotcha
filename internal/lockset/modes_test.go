@@ -1,15 +1,13 @@
 package lockset_test
 
 import (
-	"bytes"
-	"maps"
+	"reflect"
 	"sync"
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/lockset"
 )
 
@@ -17,15 +15,11 @@ import (
 // and all its dependencies.
 func TestModesExportSameFacts(t *testing.T) {
 	t.Parallel()
-	summaries := func(a *analysis.Analyzer) map[string][]byte {
-		out := make(map[string][]byte)
+	summaries := func(a *analysis.Analyzer) map[string]analysis.Fact {
+		out := make(map[string]analysis.Fact)
 		for _, res := range analyzertest.Run(noWants{}, t.TempDir(), a, "net/http") {
 			for _, f := range res.Pass.AllObjectFacts() {
-				data, err := facts.Encode(f.Fact)
-				if err != nil {
-					t.Fatal(err)
-				}
-				out[f.Object.Pkg().Path()+" "+f.Object.String()] = data
+				out[f.Object.Pkg().Path()+" "+f.Object.String()] = f.Fact
 			}
 		}
 		return out
@@ -35,7 +29,7 @@ func TestModesExportSameFacts(t *testing.T) {
 		"accesses": lockset.AccessAnalyzer,
 		"summary":  lockset.SummaryAnalyzer,
 	}
-	results := make(map[string]map[string][]byte, len(analyzers))
+	results := make(map[string]map[string]analysis.Fact, len(analyzers))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for name, a := range analyzers {
@@ -54,11 +48,11 @@ func TestModesExportSameFacts(t *testing.T) {
 	}
 	for _, name := range []string{"accesses", "summary"} {
 		got := results[name]
-		if maps.EqualFunc(got, want, bytes.Equal) {
+		if reflect.DeepEqual(got, want) {
 			continue
 		}
 		for obj := range want {
-			if !bytes.Equal(got[obj], want[obj]) {
+			if !reflect.DeepEqual(got[obj], want[obj]) {
 				t.Errorf("%s: the fact of %s is different", name, obj)
 			}
 		}
