@@ -25,18 +25,18 @@ var Analyzer = &analysis.Analyzer{
 	Requires:   []*analysis.Analyzer{engine.Analyzer, lockset.Analyzer},
 	ResultType: reflect.TypeFor[*Summary](),
 	Run: func(pass *analysis.Pass) (any, error) {
-		return summarize(pass.ResultOf[engine.Analyzer].(*engine.Program), pass.ResultOf[lockset.Analyzer].(*lockset.Result)), nil
+		return summarize(pass.ResultOf[engine.Analyzer].(*engine.Program), pass.ResultOf[lockset.Analyzer].(*lockset.Result), pass.TypesSizes), nil
 	},
 }
 
 // summarize returns the summary of a package. It ignores test code.
-func summarize(prog *engine.Program, res *lockset.Result) *Summary {
+func summarize(prog *engine.Program, res *lockset.Result, sizes types.Sizes) *Summary {
 	setters := newSetters()
 	s := &summarizer{
 		Summary:  &Summary{Ifaces: make(map[string][]string), Widened: make(map[string][]string), Boxed: make(map[string]map[string]method), Package: res.Package.Pkg.Path()},
 		prog:     prog,
 		pkg:      res.Package,
-		data:     newData(prog, setters),
+		data:     newData(prog, sizes, setters),
 		values:   make(map[string]bool),
 		wrappers: newWrappers(res),
 		flags:    flagsOf(res),

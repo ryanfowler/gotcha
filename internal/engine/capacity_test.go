@@ -59,7 +59,7 @@ func TestGivesSpareCapacityGenericArray(t *testing.T) {
 			if !ok {
 				t.Fatalf("no store to globalSlice found in %s", tt.fn)
 			}
-			if got := GivesSpareCapacity(store); got != tt.want {
+			if got := GivesSpareCapacity(store, types.SizesFor("gc", "amd64")); got != tt.want {
 				t.Errorf("GivesSpareCapacity = %v, want %v", got, tt.want)
 			}
 		})
@@ -81,7 +81,7 @@ func f(a [3]int) { globalSlice = append([]int(nil), a[:]...) }
 		t.Fatal("no store found")
 	}
 	for arch, want := range map[string]bool{"amd64": false, "386": true} {
-		if got := GivesSpareCapacityWithSizes(store, types.SizesFor("gc", arch)); got != want {
+		if got := GivesSpareCapacity(store, types.SizesFor("gc", arch)); got != want {
 			t.Errorf("%s: got %v, want %v", arch, got, want)
 		}
 	}
