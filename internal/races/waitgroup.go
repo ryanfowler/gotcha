@@ -583,7 +583,7 @@ func (c *checker) inspectLocalWG(starter *ssa.Function, alloc *ssa.Alloc) *local
 				if r.Addr == v {
 					continue
 				}
-				if val, sole := engine.SoleValue(r.Addr); sole && val == v {
+				if val, sole := soleValueOf(r.Addr); sole && val == v {
 					if !visit(r.Addr, inGo) {
 						return false
 					}

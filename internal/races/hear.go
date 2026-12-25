@@ -1301,7 +1301,7 @@ func (c *checker) chanOps(object ssa.Value, wantRecv bool) (ops []ssa.Instructio
 				ok = visit(x)
 			case *ssa.Store:
 				if ok = x.Addr == v; !ok {
-					if value, sole := engine.SoleValue(x.Addr); sole && value == v {
+					if value, sole := soleValueOf(x.Addr); sole && value == v {
 						ok = visit(x.Addr)
 					}
 				}
@@ -1387,7 +1387,7 @@ func (c *checker) signalers(object ssa.Value) (users map[*ssa.Function]bool, ok 
 			case *ssa.Store:
 				if ok = x.Addr == v; !ok {
 					// The object is the value of a variable.
-					if value, sole := engine.SoleValue(x.Addr); sole && value == v {
+					if value, sole := soleValueOf(x.Addr); sole && value == v {
 						ok = visit(x.Addr)
 					}
 				}

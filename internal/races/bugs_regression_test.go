@@ -688,3 +688,92 @@ func Relay2(cond bool) int {
 		}
 	}
 }
+
+// TestClosureAliasSignaling checks that copying a channel or wait group to an
+// outer variable inside a closure does not hide signaling through that variable.
+func TestClosureAliasSignaling(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"closurealias/closurealias.go": `package closurealias
+
+import "sync"
+
+func ChannelAlias() int {
+	n := 0
+	var ch chan struct{}
+	tmp := make(chan struct{})
+	set := func() { ch = tmp }
+	set()
+	go func() {
+		n = 1
+		close(ch)
+	}()
+	<-tmp
+	return n
+}
+
+func WaitGroupPtrAlias() int {
+	n := 0
+	var p *sync.WaitGroup
+	wg := new(sync.WaitGroup)
+	wg.Add(1)
+	set := func() { p = wg }
+	set()
+	go func() {
+		n = 1
+		p.Done()
+	}()
+	wg.Wait()
+	return n
+}
+
+func WaitGroupValAlias() int {
+	n := 0
+	var p *sync.WaitGroup
+	var wg sync.WaitGroup
+	wg.Add(1)
+	set := func() { p = &wg }
+	set()
+	go func() {
+		n = 1
+		p.Done()
+	}()
+	wg.Wait()
+	return n
+}
+
+func OnceChannelAlias(once *sync.Once) int {
+	n := 0
+	var done chan struct{}
+	res := make(chan struct{})
+	once.Do(func() { done = res })
+	go func() {
+		n = 1
+		close(done)
+	}()
+	<-res
+	return n
+}
+
+func RaceWriteAfterClose() int {
+	n := 0
+	var ch chan struct{}
+	tmp := make(chan struct{})
+	set := func() { ch = tmp }
+	set()
+	go func() {
+		close(ch)
+		n = 1
+	}()
+	<-tmp
+	return n // want "n is read here and written"
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analyzertest.Run(t, dir, diagOnly(races.NewAnalyzer(races.Config{
+		Rules: map[string]bool{report.RuleGoroutineRace: true},
+	})), "closurealias")
+}
