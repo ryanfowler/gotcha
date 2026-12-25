@@ -83,6 +83,7 @@ const (
 	RuleUnclosedPipe           = "unclosed-pipe"
 	RuleDrainedReader          = "drained-reader"
 	RuleWaitBeforeReceive      = "wait-before-receive"
+	RuleNoneCookie             = "insecure-none-cookie"
 	RuleReflectedOrigin        = "reflected-origin"
 	RulePredictableSecret      = "predictable-secret"
 	RuleWeakPasswordHash       = "weak-password-hash"
@@ -690,8 +691,8 @@ var Rules = []RuleInfo{
 		"Use the status 200, or remove the body.", ByDefault},
 	{RuleMixedTimeUnits, ModuleLeaks, SeverityError,
 		"Two times with different units",
-		"The methods Unix, UnixMilli, UnixMicro, and UnixNano give numbers with different units, and a time.Duration is a number of nanoseconds. A sum or a comparison of two numbers with different units is wrong.",
-		"Convert both numbers to one unit, or use the type time.Time and its methods.", OnRequest},
+		"The methods Unix, UnixMilli, UnixMicro, and UnixNano give numbers with different units, and a time.Duration is a number of nanoseconds. A sum or a comparison of two numbers with different units is wrong. The age of a cookie, MaxAge, is a number of seconds.",
+		"Convert both numbers to one unit, or use the type time.Time and its methods.", ByDefault},
 	{RuleWrongAddress, ModuleLeaks, SeverityError,
 		"An address in a form that the call always refuses",
 		"Each function needs one form of address. The function http.Get needs a URL with a scheme, such as http://localhost:8080. The functions net.Dial, net.Listen, and http.ListenAndServe need a host and a port without a scheme, such as localhost:8080 or :8080. The call always fails for a different form.",
@@ -784,6 +785,10 @@ var Rules = []RuleInfo{
 		"each website can use the session of a user of this server",
 		"The answer allows the origin that the request contains, and permits credentials. A browser then lets each website send requests with the cookies of the user, and read the answers. The website can thus do all that the user can do.",
 		"Compare the origin with a list of the permitted origins, or do not permit credentials.", OnRequest},
+	{RuleNoneCookie, ModuleSecurity, SeverityError,
+		"a browser discards the cookie",
+		"A cookie has SameSite=None, but it does not have the attribute Secure. A browser discards such a cookie, so the server never gets it back.",
+		"Set the attribute Secure, or use SameSite=Lax if other sites do not need the cookie.", ByDefault},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool.",

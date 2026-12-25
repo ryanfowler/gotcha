@@ -121,6 +121,7 @@ const LEAK_RULES = [
 ];
 
 const SECURITY_RULES = [
+  "insecure-none-cookie",
   "reflected-origin",
   "predictable-secret",
   "weak-password-hash",

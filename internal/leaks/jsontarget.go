@@ -64,11 +64,19 @@ func (c *checker) checkEmptyJSON() {
 	})
 }
 
+// isProtoMessage reports whether t is a message of protobuf. The compiler of protobuf made its struct, and a message without
+// fields, such as emptypb.Empty, is {} in JSON.
+func isProtoMessage(t types.Type) bool {
+	method, _, _ := types.LookupFieldOrMethod(t, true, nil, "ProtoReflect")
+	_, ok := method.(*types.Func)
+	return ok
+}
+
 // recordIn returns the struct type that t is, or that t points to or is a list of, if the struct has fields but no field
 // that JSON can use. If there is no such type, it returns nil.
 func recordIn(t types.Type) types.Type {
 	for range engine.MaxSteps {
-		if writesItself(t) || readsItself(t) || readsItself(types.NewPointer(t)) || writesItself(types.NewPointer(t)) {
+		if isProtoMessage(t) || writesItself(t) || readsItself(t) || readsItself(types.NewPointer(t)) || writesItself(types.NewPointer(t)) {
 			return nil
 		}
 		switch x := t.Underlying().(type) {
