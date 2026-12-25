@@ -53,7 +53,7 @@ func CheckHostLinks(c *inspect.Checker) {
 				return false
 			}
 			var hosts []ssa.Value
-			if text := hostFlow(0).render(link, &hosts, 0); len(hosts) == 0 || !isSecretLink(text) || !reachesMail(c, frame, link) {
+			if text := hostFlow(0).render(link, &hosts); len(hosts) == 0 || !isSecretLink(text) || !reachesMail(c, frame, link) {
 				return false
 			}
 			c.Emit(fn, report.RuleHostInLink, link.Pos(), frame.RelString(c.Pass.Pkg),
@@ -82,7 +82,7 @@ func hostFlow(depth int) requestFlow {
 // hasHost reports whether v is a text with the host of a request.
 func hasHost(v ssa.Value, depth int) bool {
 	var hosts []ssa.Value
-	hostFlow(depth).render(v, &hosts, 0)
+	hostFlow(depth).render(v, &hosts)
 	return len(hosts) > 0
 }
 
@@ -167,7 +167,10 @@ func reachesMail(c *inspect.Checker, fn *ssa.Function, link ssa.Value) bool {
 	if sendsMail(fn) {
 		return !onlyLogs(link)
 	}
-	returned := slices.ContainsFunc(*link.Referrers(), func(ref ssa.Instruction) bool { _, ok := ref.(*ssa.Return); return ok })
+	returned := inspect.AnyInstr(link.Parent(), func(instr ssa.Instruction) bool {
+		ret, ok := instr.(*ssa.Return)
+		return ok && len(ret.Results) > 0 && engine.ReturnedValue(ret, 0) == link
+	})
 	return returned && slices.ContainsFunc(c.Prog.Funcs, func(caller *ssa.Function) bool {
 		frame := engine.Frame(caller)
 		return calls(caller, fn) && !namesAdmin.Matches(frame.Name()) && sendsMail(frame) && !examinesHost(frame)
@@ -215,32 +218,46 @@ func sendsMail(fn *ssa.Function) bool {
 	})
 }
 
-// examinesHost reports whether fn, or a function literal in it, possibly refuses some hosts of a request. A test for the
-// computer of a developer does not count.
+// examinesHost reports whether fn, or a function literal in it, possibly refuses some hosts of a request.
 func examinesHost(fn *ssa.Function) bool {
 	return slices.ContainsFunc(fn.AnonFuncs, examinesHost) || inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		host, ok := instr.(ssa.Value)
-		if !ok || !isHost(host) {
-			return false
-		}
-		return slices.ContainsFunc(*host.Referrers(), func(ref ssa.Instruction) bool {
-			switch x := ref.(type) {
-			case *ssa.BinOp:
-				return (x.Op == token.EQL || x.Op == token.NEQ) && !isLocalHost(x.X) && !isLocalHost(x.Y)
-			case *ssa.Lookup:
+		return ok && isHost(host) && refusesHost(host, make(map[ssa.Value]bool))
+	})
+}
+
+// refusesHost reports whether the code possibly refuses some values of host, or of a text that it makes from host, as in
+// allowed[strings.ToLower(host)]. A test for the computer of a developer does not count. seen has the values that the search
+// examined before.
+func refusesHost(host ssa.Value, seen map[ssa.Value]bool) bool {
+	if seen[host] {
+		return false
+	}
+	seen[host] = true
+	return slices.ContainsFunc(*host.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.BinOp:
+			return (x.Op == token.EQL || x.Op == token.NEQ) && !isLocalHost(x.X) && !isLocalHost(x.Y)
+		case *ssa.Lookup:
+			return true
+		case *ssa.Phi:
+			return refusesHost(x, seen)
+		case *ssa.Extract:
+			return x.Index == 0 && refusesHost(x, seen)
+		case *ssa.Call:
+			callee := inspect.CalleeOf(&x.Call)
+			if callee == nil || callee.Pkg() == nil {
 				return true
-			case *ssa.Call:
-				callee := inspect.CalleeOf(&x.Call)
-				if callee == nil || callee.Pkg() == nil {
-					return true
-				}
-				if callee.Pkg().Path() == "strings" {
-					return canRefuse(x) && !slices.ContainsFunc(x.Call.Args, isLocalHost)
-				}
-				return callee.Pkg().Path() != "net" && canRefuse(x) && !onlyRecords(x)
 			}
-			return false
-		})
+			switch path := callee.Pkg().Path(); {
+			case path == "net" || path == "strings" && inspect.IsString(x.Type()):
+				return refusesHost(x, seen)
+			case path == "strings":
+				return canRefuse(x) && !slices.ContainsFunc(x.Call.Args, isLocalHost)
+			}
+			return canRefuse(x) && !onlyRecords(x) && !namesMail.Matches(callee.Name())
+		}
+		return false
 	})
 }
 

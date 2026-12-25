@@ -265,8 +265,17 @@ const (
 
 // render returns the text of v, with clientText for each text of a request. It adds these texts to
 // sources.
-func (f requestFlow) render(v ssa.Value, sources *[]ssa.Value, depth int) string {
-	if depth == engine.MaxSteps {
+func (f requestFlow) render(v ssa.Value, sources *[]ssa.Value) string {
+	steps := 0
+	return f.renderPart(v, sources, &steps)
+}
+
+// maxRenderSteps is the number of values that render examines. Code that adds a text to itself can have very many parts.
+const maxRenderSteps = 200
+
+// renderPart is render for a part of the text. steps counts the values of the full text.
+func (f requestFlow) renderPart(v ssa.Value, sources *[]ssa.Value, steps *int) string {
+	if *steps++; *steps > maxRenderSteps {
 		return otherText
 	}
 	v = engine.Origin(v)
@@ -280,7 +289,7 @@ func (f requestFlow) render(v ssa.Value, sources *[]ssa.Value, depth int) string
 	switch x := v.(type) {
 	case *ssa.BinOp:
 		if x.Op == token.ADD {
-			return f.render(x.X, sources, depth+1) + f.render(x.Y, sources, depth+1)
+			return f.renderPart(x.X, sources, steps) + f.renderPart(x.Y, sources, steps)
 		}
 	case *ssa.Call:
 		if !f.builds.HasFunc(inspect.CalleeOf(&x.Call)) {
@@ -288,21 +297,21 @@ func (f requestFlow) render(v ssa.Value, sources *[]ssa.Value, depth int) string
 		}
 		args := inspect.ArgsOf(&x.Call)
 		if inspect.CalleeName(x) != "fmt.Sprintf" {
-			return f.render(args[0], sources, depth+1)
+			return f.renderPart(args[0], sources, steps)
 		}
-		return f.format(args, sources, depth)
+		return f.format(args, sources, steps)
 	}
 	return otherText
 }
 
 // format is render for the arguments of fmt.Sprintf.
-func (f requestFlow) format(args []ssa.Value, sources *[]ssa.Value, depth int) string {
+func (f requestFlow) format(args []ssa.Value, sources *[]ssa.Value, steps *int) string {
 	if len(args) == 0 {
 		return otherText
 	}
 	format, ok := inspect.StringConst(args[0])
 	if !ok {
-		return f.render(args[0], sources, depth+1)
+		return f.renderPart(args[0], sources, steps)
 	}
 	if strings.ContainsAny(format, "[*") {
 		return otherText
@@ -312,7 +321,7 @@ func (f requestFlow) format(args []ssa.Value, sources *[]ssa.Value, depth int) s
 	for i, verb := range inspect.FormatVerbs(format) {
 		text.WriteString(strings.ReplaceAll(format[end:verb.Start], "%%", "%"))
 		if i+1 < len(args) && verb.Letter != 'x' && verb.Letter != 'X' {
-			text.WriteString(f.render(args[i+1], sources, depth+1))
+			text.WriteString(f.renderPart(args[i+1], sources, steps))
 		} else {
 			text.WriteString(otherText)
 		}

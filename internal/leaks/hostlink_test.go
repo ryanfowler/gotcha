@@ -26,6 +26,7 @@ func (c *Ctx) SendString(s string) error  { return nil }
 import (
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"strings"
 
@@ -106,6 +107,84 @@ func Send(w http.ResponseWriter, r *http.Request, m mailer) {
 
 func verifyLink(r *http.Request, token string) string {
 	return "https://" + r.Host + "/verify/" + token
+}
+
+func deferredLink(r *http.Request, token string) string {
+	defer log.Println("made a link")
+	return "https://" + r.Host + "/reset/" + token // want "the host of this link comes from the request"
+}
+
+func UseDeferred(w http.ResponseWriter, r *http.Request) {
+	sendMail(r.FormValue("email"), deferredLink(r, newToken()))
+}
+
+func Doubled(w http.ResponseWriter, r *http.Request) {
+	s := newToken()
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	s += s
+	sendMail(s, r.Host)
+}
+
+var allowed map[string]bool
+
+func GoodPort(w http.ResponseWriter, r *http.Request) {
+	host, _, err := net.SplitHostPort(r.Host)
+	if err != nil {
+		host = r.Host
+	}
+	if !allowed[strings.ToLower(host)] {
+		return
+	}
+	sendMail(r.FormValue("email"), "https://"+r.Host+"/reset?token="+newToken())
+}
+
+func GoodForwarded(w http.ResponseWriter, r *http.Request) {
+	host := r.Header.Get("X-Forwarded-Host")
+	if host == "" {
+		host = r.Host
+	}
+	if !allowed[host] {
+		return
+	}
+	sendMail(r.FormValue("email"), "https://"+host+"/reset?token="+newToken())
 }
 
 func GoodShown(w http.ResponseWriter, r *http.Request) {
