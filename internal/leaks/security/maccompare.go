@@ -12,16 +12,31 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// encodesBytes matches the functions that give their last argument in a different form.
-var encodesBytes = inspect.NewFuncSet(map[string]string{
-	"encoding/hex (*encoding/base64.Encoding)": "EncodeToString",
-	"strings": "ToLower ToUpper",
-	"fmt":     "Sprintf",
-})
+var (
+	// encodesBytes matches the functions that give their last argument in a different form.
+	encodesBytes = inspect.NewFuncSet(map[string]string{
+		"encoding/hex (*encoding/base64.Encoding)": "EncodeToString",
+		"strings": "ToLower ToUpper",
+		"fmt":     "Sprintf",
+	})
+	// readsHeader matches the methods that read a header of a request.
+	readsHeader = inspect.NewFuncSet(map[string]string{
+		"(net/http.Header)":                   "Get",
+		"(*github.com/gin-gonic/gin.Context)": "GetHeader",
+		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx)": "Get",
+	})
+	// checksClient has the parts of the names of functions that check a client or its message, in small letters.
+	checksClient = inspect.Words("verif valid signature checksign webhook hmac jwt auth")
+	// checksOwnData has the parts of the names of functions that check data that the program itself keeps.
+	checksOwnData = inspect.Words("audit chain integrity")
+)
 
 // CheckMACComparisons reports the comparisons of a message authentication code (MAC) that do not use a constant time:
 //
 //	hex.EncodeToString(mac.Sum(nil)) == r.Header.Get("X-Signature")
+//
+// Only a client that sends many messages can measure the time. The rule is thus silent if neither the name of the function
+// nor the other value shows a client, as in a tool that searches a key offline.
 func CheckMACComparisons(c *inspect.Checker) {
 	reported := make(map[string]bool) // one condition can compare a signature with many others
 	for _, fn := range c.Prog.Funcs {
@@ -29,7 +44,7 @@ func CheckMACComparisons(c *inspect.Checker) {
 			continue
 		}
 		check := func(pos token.Pos, how string, a, b ssa.Value) {
-			if mac := comparedMAC(a, b); mac != nil && !reported[c.At(pos)] {
+			if mac := comparedMAC(a, b); mac != nil && !reported[c.At(pos)] && (checksClientIn(fn) || isHeader(a) || isHeader(b)) && !isForTests(c, fn, pos) {
 				reported[c.At(pos)] = true
 				reportMACComparison(c, fn, pos, how, mac)
 			}
@@ -64,6 +79,18 @@ func comparedMAC(a, b ssa.Value) *ssa.Call {
 		return first
 	}
 	return nil // the code calculated both values
+}
+
+// checksClientIn reports whether the name of the function that contains fn shows that it checks a client.
+func checksClientIn(fn *ssa.Function) bool {
+	name := strings.ToLower(engine.Frame(fn).Name())
+	return containsAny(name, checksClient) && !containsAny(name, checksOwnData)
+}
+
+// isHeader reports whether v is the text of a header of a request.
+func isHeader(v ssa.Value) bool {
+	call, ok := engine.Origin(v).(*ssa.Call)
+	return ok && readsHeader.HasFunc(inspect.CalleeOf(&call.Call))
 }
 
 func reportMACComparison(c *inspect.Checker, fn *ssa.Function, pos token.Pos, how string, mac *ssa.Call) {
