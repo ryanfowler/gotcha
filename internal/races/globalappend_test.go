@@ -185,7 +185,25 @@ func init() {
 
 var once []string
 
-func init() { once = append(root, "c") }
+func init() {
+	once = append(root, "c")
+	initHelper()
+}
+
+var fromHelper []string
+
+func initHelper() { fromHelper = append(root, "d") }
+
+var (
+	initOnce sync.Once
+	derived  []string
+)
+
+func InitDerived() {
+	initOnce.Do(func() {
+		derived = append(root, "e")
+	})
+}
 `})
 	if err != nil {
 		t.Fatal(err)

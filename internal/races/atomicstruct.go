@@ -33,6 +33,7 @@ func (c *checker) checkAtomicStructDerefs(atomics map[engine.FieldKey][]*lockset
 		if fi != nil && (fi.Entry.Once || fi.Opaque) {
 			continue
 		}
+		info := c.infos[fn]
 		var fresh engine.Freshness
 		var held map[ssa.Instruction]heldLocks
 		entryLock := fi != nil && (len(fi.Entry.Locks) > 0 || len(fi.Entry.Maybe) > 0 || fi.Entry.Unknown)
@@ -74,7 +75,9 @@ func (c *checker) checkAtomicStructDerefs(atomics map[engine.FieldKey][]*lockset
 						matched = append(matched, key)
 					}
 				}
-				if len(matched) == 0 || fresh.Private(addr, instr) || c.hasPrecedingSignal(fn, instr) {
+				// Passing nil to PrivateAt checks only Once/runsInInit/beforeGoroutines without loosening
+				// fresh.Private + isPrivateInitStructWrite below.
+				if len(matched) == 0 || fresh.Private(addr, instr) || (info != nil && info.PrivateAt(nil, instr)) || c.hasPrecedingSignal(fn, instr) {
 					continue
 				}
 				if st, ok := instr.(*ssa.Store); ok && isPrivateInitStructWrite(fn, st, named, matched, callSites, escapedFns, ifaceTypes) {
