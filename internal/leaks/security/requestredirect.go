@@ -11,7 +11,7 @@ import (
 // sendsRedirect matches the functions that send a redirect. The address is their only text argument.
 var sendsRedirect = inspect.NewFuncSet(map[string]string{
 	"net/http": "Redirect",
-	"(*github.com/gin-gonic/gin.Context) (github.com/labstack/echo/v*.Context) (*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx)": "Redirect",
+	"(*github.com/gin-gonic/gin.Context) (github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context) (*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx)": "Redirect",
 })
 
 // redirectFlow follows a text of a request into the address of a redirect. It does not know the parameters of a route,

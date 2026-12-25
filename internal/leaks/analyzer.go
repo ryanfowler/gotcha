@@ -192,6 +192,8 @@ var checks = []struct {
 	{report.RuleWrongTokenTime, security.CheckTokenTimes},
 	{report.RuleConstantIV, security.CheckConstantIVs},
 	{report.RuleRequestSetsRole, security.CheckRequestRoles},
+	{report.RuleRequestInURL, security.CheckRequestURLs},
+	{report.RulePasswordInReply, security.CheckPasswordReplies},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }

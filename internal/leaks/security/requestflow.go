@@ -17,10 +17,10 @@ var (
 	// The routes of gorilla/mux and chi can have a pattern for the text, such as {id:[0-9]+}, so the rule does not know
 	// these packages.
 	givesRequestText = inspect.NewFuncSet(map[string]string{
-		"(net/url.Values)":                      "Get",
-		"(*net/http.Request)":                   "FormValue PostFormValue PathValue",
-		"(*github.com/gin-gonic/gin.Context)":   "Param Query PostForm DefaultQuery DefaultPostForm GetQuery GetPostForm",
-		"(github.com/labstack/echo/v*.Context)": "Param QueryParam FormValue",
+		"(net/url.Values)":                    "Get",
+		"(*net/http.Request)":                 "FormValue PostFormValue PathValue",
+		"(*github.com/gin-gonic/gin.Context)": "Param Query PostForm DefaultQuery DefaultPostForm GetQuery GetPostForm",
+		"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)":                         "Param QueryParam FormValue",
 		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "Params Query FormValue",
 		"(github.com/julienschmidt/httprouter.Params)":                                                         "ByName",
 	})

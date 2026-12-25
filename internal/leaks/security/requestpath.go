@@ -34,10 +34,10 @@ var (
 // they normally cannot contain a slash.
 var pathFlow = requestFlow{
 	gives: inspect.NewFuncSet(map[string]string{
-		"(net/url.Values)":                      "Get",
-		"(*net/http.Request)":                   "FormValue PostFormValue",
-		"(*github.com/gin-gonic/gin.Context)":   "Query PostForm DefaultQuery DefaultPostForm GetQuery GetPostForm",
-		"(github.com/labstack/echo/v*.Context)": "QueryParam FormValue",
+		"(net/url.Values)":                    "Get",
+		"(*net/http.Request)":                 "FormValue PostFormValue",
+		"(*github.com/gin-gonic/gin.Context)": "Query PostForm DefaultQuery DefaultPostForm GetQuery GetPostForm",
+		"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)":                         "QueryParam FormValue",
 		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "Query FormValue",
 	}),
 	builds: inspect.NewFuncSet(map[string]string{

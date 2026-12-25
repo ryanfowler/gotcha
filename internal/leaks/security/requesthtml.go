@@ -18,7 +18,7 @@ var (
 		"(net/http.Header)":                   "Set Add",
 		"(*github.com/gin-gonic/gin.Context)": "Header",
 	})
-	sendsHTML = inspect.NewFuncSet(map[string]string{"(github.com/labstack/echo/v*.Context)": "HTML"})
+	sendsHTML = inspect.NewFuncSet(map[string]string{"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)": "HTML"})
 	sendsPage = inspect.NewFuncSet(map[string]string{"(*github.com/gin-gonic/gin.Context)": "Data"})
 )
 

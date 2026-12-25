@@ -18,8 +18,8 @@ var (
 	fillsFromRequest = inspect.NewFuncSet(map[string]string{
 		"(*github.com/gin-gonic/gin.Context)": "Bind BindJSON BindQuery BindWith ShouldBind ShouldBindJSON ShouldBindQuery " +
 			"ShouldBindWith ShouldBindBodyWith ShouldBindBodyWithJSON",
-		"(github.com/labstack/echo/v*.Context)":                              "Bind",
-		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx)": "BodyParser QueryParser",
+		"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)": "Bind",
+		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx)":           "BodyParser QueryParser",
 	})
 	readsAll = inspect.NewFuncSet(map[string]string{"io io/ioutil": "ReadAll"})
 	// limitsText has the options of a validator that examine only the size of a text.

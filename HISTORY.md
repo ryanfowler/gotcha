@@ -680,8 +680,13 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Eighty-two more rules now also run by default:
+Eighty-three more rules now also run by default:
 
+- `password-in-reply`: a handler reads a user from the database, and sends the full struct as JSON with the password
+  or its hash. Scans of 150 projects of code searches gave 76 findings in 33 projects, and all of them send the
+  password. But 3 findings, in 1 project, were in the panel of a proxy server, which must show the password. The rule
+  is now silent for an account that counts its traffic. It is also silent if the code possibly removes the password,
+  or does not read it.
 - `request-sets-role`: a function for new accounts, such as `Register`, saves a record that the request fills, and the
   record has a field such as `Role` or `IsAdmin`. A client can thus make an account with the rights of an
   administrator. Two code searches gave 43 findings in 42 projects. In 1 of them, the program does not use the field.
@@ -1312,6 +1317,10 @@ These rules of this work are opt-in:
 - `constant-iv`: an encryption uses the same initialization vector or nonce for each message. The first scan gave 13
   findings in 13 projects. In approximately 5 of them, a different system needs this constant, such as the server of a
   car manufacturer, so the author cannot change it. The rule cannot see this difference.
+- `request-in-url`: the server sends a request to an address that a client selects. A code search gave 51 findings in
+  37 projects, and the client selects the address in all of them. But approximately 10 projects are examples for
+  security tools or courses, and approximately 7 are programs that do this on purpose, such as a proxy. The rule
+  cannot see this difference.
 - `refused-command`: an `exec.Cmd` runs a second time, or `Output` runs after the code set `Stdout`. The reviewed
   projects have no finding. On 84 projects of a code search it has 1 finding, a real defect (dce-go).
 - `untrimmed-line`: the code compares a line from `ReadString('\n')` with a text without a newline, or converts it to a
