@@ -1,6 +1,7 @@
 package leaks_test
 
 import (
+	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
@@ -10,7 +11,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-func TestSQLParameter(t *testing.T) {
+func TestTextUseInSQL(t *testing.T) {
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"store/store.go": `package store
 
@@ -159,4 +160,100 @@ func Good(users store.Users, mixed store.Mixed, s *store.Store, r *http.Request)
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleRequestInSQL: true}})
 	analyzertest.Run(t, dir, diagOnly(a), "p")
+}
+
+func TestTextUseInPath(t *testing.T) {
+	runTextUse(t, report.RuleRequestInPath, `package store
+
+import (
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+)
+
+type Files struct{ dir string }
+
+func (f *Files) Open(name string) (io.ReadCloser, error) { return os.Open(filepath.Join(f.dir, name)) }
+
+func (f *Files) Remove(name string) error {
+	if !filepath.IsLocal(name) {
+		return errors.New("wrong name")
+	}
+	return os.Remove(filepath.Join(f.dir, name))
+}
+
+func (f *Files) Base(name string) error { return os.Remove(filepath.Join(f.dir, filepath.Base(name))) }
+
+func Any(path string) error { return os.Remove(path) }
+
+func In(dir, name string) error { return os.Remove(filepath.Join(dir, name)) }
+`, `package p
+
+import (
+	"net/http"
+
+	"store"
+)
+
+func Bad(files *store.Files, r *http.Request) {
+	files.Open(r.FormValue("name"))                 // want "Open puts the text that FormValue gives into the path at store.go:12"
+	files.Open(r.FormValue("report") + ".json")     // want "Open puts the text that FormValue gives into the path"
+	store.In("/srv/files", r.FormValue("file"))     // want "In puts the text that FormValue gives into the path"
+}
+
+func Good(files *store.Files, r *http.Request) {
+	files.Open("a.json")
+	files.Remove(r.FormValue("a"))
+	files.Base(r.FormValue("b"))
+	store.Any(r.FormValue("c")) // the client can select each file, possibly on purpose
+	store.In(r.FormValue("dir"), r.FormValue("d"))
+	store.In(r.FormValue("dir2"), "a.json")
+}
+`)
+}
+
+func TestTextUseInCommand(t *testing.T) {
+	runTextUse(t, report.RuleRequestInCommand, `package run
+
+import "os/exec"
+
+func Shell(command string) error { return exec.Command("sh", "-c", command).Run() }
+
+func Ping(host string) error { return Shell("ping -c 1 " + host) }
+
+func Direct(host string) error { return exec.Command("ping", "-c", "1", host).Run() }
+`, `package p
+
+import (
+	"net/http"
+
+	"run"
+)
+
+func Bad(r *http.Request) {
+	run.Ping(r.FormValue("host"))                      // want "Ping puts the text that FormValue gives into the command for a shell at run.go:5"
+	run.Shell("tar xf " + r.FormValue("file"))         // want "Shell puts the text that FormValue gives into the command for a shell at run.go:5"
+}
+
+func Good(r *http.Request) {
+	run.Direct(r.FormValue("a"))
+	run.Shell(r.FormValue("b")) // a web shell
+	run.Shell("cd /tmp && " + r.FormValue("c"))
+	run.Shell("ls")
+}
+`)
+}
+
+// runTextUse checks the package p, which uses a package with the code in library.
+func runTextUse(t *testing.T, rule, library, code string) {
+	t.Helper()
+	first, _, _ := strings.Cut(library, "\n")
+	name := strings.TrimPrefix(first, "package ")
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{name + "/" + name + ".go": library, "p/p.go": code})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analyzertest.Run(t, dir, diagOnly(leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{rule: true}})), "p")
 }

@@ -1,12 +1,14 @@
 package security
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -36,32 +38,74 @@ var commandFlow = requestFlow{
 // The rule is silent if the code possibly examines the text. It is also silent if the client selects the program,
 // because the purpose of this code is to run each command.
 func CheckRequestCommands(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if !makesCommand.Has(name) {
-			return
+	eachPlaced(c, &commandSink, func(fn *ssa.Function, call *ssa.Call, text placedText) {
+		why, label := "the command for the shell contains "+requestTextName(text.source), "the shell interprets the text here"
+		if text.inside {
+			callee := inspect.CalleeOf(&call.Call).Name()
+			why = fmt.Sprintf("%s puts %s into the command for a shell at %s", callee, requestTextName(text.source), text.at)
+			label = callee + " gives the text to a shell"
 		}
-		var script strings.Builder
-		var sources []ssa.Value
-		for _, part := range scriptOf(inspect.ArgsOf(&call.Call)) {
-			script.WriteString(commandFlow.render(part, &sources, 0) + " ")
-		}
-		if len(sources) == 0 || selectsProgram(script.String()) {
-			return
-		}
-		for _, source := range sources {
-			if commandFlow.examines(source) {
-				continue
-			}
-			c.Emit(fn, report.RuleRequestInCommand, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
-				"a client can add a command to this shell command",
-				"the command for the shell contains "+requestTextName(source)+", so a client can add a different command; start the program without a shell, and give the text as an argument",
-				[]report.Evidence{
-					{Pos: source.Pos(), Label: "the text of the request comes from here"},
-					{Pos: call.Pos(), Label: "the shell interprets the text here", Kind: report.StepConflict},
-				})
-			return
-		}
+		c.Emit(fn, report.RuleRequestInCommand, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+			"a client can add a command to this shell command",
+			why+", so a client can add a different command; start the program without a shell, and give the text as an argument",
+			[]report.Evidence{
+				{Pos: text.source.Pos(), Label: "the text of the request comes from here"},
+				{Pos: call.Pos(), Label: label, Kind: report.StepConflict},
+			})
 	})
+}
+
+var (
+	commandSink = textSink{
+		place:    facts.InCommand,
+		flow:     commandFlow,
+		packages: []string{"os/exec"},
+		inCall: func(t *textUses, flow requestFlow, call *ssa.Call, name string) []ssa.Value {
+			script, sources := t.script(flow, call, name)
+			if selectsProgram(script) {
+				return nil
+			}
+			return sources
+		},
+		inArgument: func(flow requestFlow, _ *ssa.Call, arg ssa.Value) []ssa.Value {
+			var sources []ssa.Value
+			flow.render(arg, &sources, 0)
+			return sources
+		},
+	}
+	// fullCommandSink finds the functions that run each command, such as func run(command string). The function script
+	// knows these functions, so this sink does not need inArgument.
+	fullCommandSink = textSink{
+		place:    facts.AsCommand,
+		flow:     commandFlow,
+		packages: commandSink.packages,
+		inCall: func(t *textUses, flow requestFlow, call *ssa.Call, name string) []ssa.Value {
+			script, sources := t.script(flow, call, name)
+			if script != clientText {
+				return nil
+			}
+			return sources
+		},
+	}
+)
+
+// script returns the command that call gives to a shell, as a result of render, and the texts of a request in it.
+func (t *textUses) script(flow requestFlow, call *ssa.Call, name string) (script string, sources []ssa.Value) {
+	var parts []ssa.Value
+	if makesCommand.Has(name) {
+		parts = scriptOf(inspect.ArgsOf(&call.Call))
+	} else if fact := t.of(inspect.CalleeOf(&call.Call)); fact != nil {
+		for _, use := range fact.Uses {
+			if arg := argumentOf(call, use.Param); arg != nil && use.Place == facts.AsCommand {
+				parts = append(parts, arg)
+			}
+		}
+	}
+	texts := make([]string, len(parts))
+	for i, part := range parts {
+		texts[i] = flow.render(part, &sources, 0)
+	}
+	return strings.Join(texts, " "), sources
 }
 
 // scriptOf returns the arguments of exec.Command that a shell interprets as its script.

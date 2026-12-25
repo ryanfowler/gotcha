@@ -1,7 +1,5 @@
 package facts
 
-import "slices"
-
 // Helper is the fact that a function gets something and gives it to its caller, who must
 // release it.
 type Helper struct {
@@ -106,21 +104,39 @@ type EarlyRead struct {
 	At      string // the file and the line
 }
 
-// SQLParameters is the fact that a function puts text parameters into an SQL statement, and does not examine them. For a
-// method of an interface, the fact is about all its implementations in the package of the interface.
-type SQLParameters struct {
-	Params []int    // the indices of the parameters
-	At     []string // the file and the line of the statement for each parameter
+// TextPlace is a place where a text can do harm if a client selects it.
+type TextPlace uint8
+
+const (
+	InSQL     TextPlace = iota // a part of an SQL statement
+	InPath                     // directly after a folder in the path of a file
+	InCommand                  // a part of a command for a shell, but not the name of a program
+	AsCommand                  // a full command for a shell
+)
+
+// TextUses is the fact that a function puts text parameters at places where they can do harm, and does not examine them.
+// For a method of an interface, the fact is about all its implementations in the package of the interface.
+type TextUses struct{ Uses []TextUse }
+
+// TextUse tells the place at which a function puts one parameter.
+type TextUse struct {
+	Param int // the index of the parameter
+	Place TextPlace
+	At    string // the file and the line
 }
 
-func (*SQLParameters) AFact() {}
+func (*TextUses) AFact() {}
 
-func (*SQLParameters) String() string { return "puts a parameter into SQL" }
+func (*TextUses) String() string { return "uses a text parameter" }
 
-// Has reports whether the fact is about the parameter with the given index. The fact can be nil.
-func (s *SQLParameters) Has(param int) bool { return s != nil && slices.Contains(s.Params, param) }
-
-// Add adds the parameter with the given index, which a statement at the given position contains.
-func (s *SQLParameters) Add(param int, at string) {
-	s.Params, s.At = append(s.Params, param), append(s.At, at)
+// Find returns the use of a parameter at a place. The fact can be nil.
+func (t *TextUses) Find(param int, place TextPlace) (use TextUse, ok bool) {
+	if t != nil {
+		for _, use := range t.Uses {
+			if use.Param == param && use.Place == place {
+				return use, true
+			}
+		}
+	}
+	return TextUse{}, false
 }
