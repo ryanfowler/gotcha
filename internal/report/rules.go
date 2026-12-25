@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleRequestSetsRole        = "request-sets-role"
 	RuleNoneCookie             = "insecure-none-cookie"
 	RuleReflectedOrigin        = "reflected-origin"
 	RulePredictableSecret      = "predictable-secret"
@@ -2050,6 +2051,18 @@ var Rules = []RuleInfo{
 		Consequence: ConsequenceVulnerability,
 		Trigger:     "The code encrypts more than one message with the same key.",
 		Assumes:     "No protocol of a different program gives the constant.",
+	},
+	{
+		ID:          RuleRequestSetsRole,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Summary:     "a client can select the rights of a new account",
+		Finds:       "A function that makes an account with rights that the request selects, as in `c.BindJSON(&user)` and `db.Create(&user)`, if the struct has a field such as `Role` or `IsAdmin`. A client can thus become an administrator. The rule examines only functions with names such as `Register` or `SignUp`. Set the field in the code",
+		Cause:       "The function reads the full record of a new user from the request, and then saves it. The record has a field for the rights of the user, such as Role or IsAdmin. A client can add this field to the request, and thus become an administrator.",
+		Fix:         "Set the field in the code after it reads the request, or read the request into a struct without the field.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A client sends a request with a value for the field.",
+		Assumes:     "Each person can use the function, and a higher role gives more rights.",
 	},
 	{
 		ID:          RuleOutsideTransaction,

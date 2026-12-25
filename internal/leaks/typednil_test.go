@@ -82,6 +82,38 @@ func GoodHasErrors(r *result) error {
 	return nil
 }
 
+type group struct{ parts []error }
+
+func (g *group) Error() string { return "" }
+
+func (g group) Size() int { return len(g.parts) }
+
+func add(g *group, err error) *group { return &group{[]error{err}} }
+
+// GoodSize calls a method with a value receiver, which panics for nil.
+func GoodSize(names []string) error {
+	var all *group
+	for _, name := range names {
+		all = add(all, errors.New(name))
+	}
+	if all.Size() == 0 {
+		all = add(all, errors.New("empty"))
+	}
+	return all
+}
+
+// GoodField reads a field, which panics for nil.
+func GoodField(names []string) error {
+	var all *group
+	for _, name := range names {
+		all = add(all, errors.New(name))
+	}
+	if len(all.parts) == 0 {
+		all = add(all, errors.New("empty"))
+	}
+	return all
+}
+
 func BadErrors(r *result) error {
 	return r.Errors() // want "Errors can return nil"
 }
@@ -531,6 +563,86 @@ func GoodParts(first *errs.List) error {
 
 func BadCode() error {
 	return errs.Check(200) // want "Check can return nil"
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleTypedNil: true}}), "p")
+}
+
+// TestTypedNilOfMultierror checks a nil pointer that multierror.Append ignores.
+func TestTypedNilOfMultierror(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"github.com/hashicorp/go-multierror/multierror.go": `package multierror
+
+type Error struct{ Errors []error }
+
+func (e *Error) Error() string { return "" }
+
+func (e *Error) ErrorOrNil() error {
+	if e == nil || len(e.Errors) == 0 {
+		return nil
+	}
+	return e
+}
+
+func Append(err error, errs ...error) *Error { return &Error{errs} }
+`,
+		"p/p.go": `package p
+
+import (
+	"errors"
+
+	"github.com/hashicorp/go-multierror"
+)
+
+func check(name string) *multierror.Error {
+	if name == "" {
+		return multierror.Append(nil, errors.New("no name"))
+	}
+	return nil
+}
+
+func Good(a, b string) error {
+	var all *multierror.Error
+	var err error
+	if err = check(a); err != nil {
+		all = multierror.Append(all, err)
+	}
+	if err = check(b); err != nil {
+		all = multierror.Append(all, err)
+	}
+	return all.ErrorOrNil()
+}
+
+func BadFlag(name string) (failed bool, all *multierror.Error) {
+	var err error
+	if err = check(name); err != nil { // want "a comparison with nil then finds a failure when there is none"
+		all = multierror.Append(all, err)
+		failed = true
+	}
+	return failed, all
+}
+
+func BadEarly(name string) error {
+	var all *multierror.Error
+	var err error
+	if err = check(name); err != nil { // want "a comparison with nil then finds a failure when there is none"
+		all = multierror.Append(all, err)
+		return all.ErrorOrNil()
+	}
+	return errors.New("other")
+}
+
+func Bad(name string) string {
+	var err error
+	if err = check(name); err != nil { // want "a comparison with nil then finds a failure when there is none"
+		return "failure"
+	}
+	return "ok"
 }
 `,
 	})

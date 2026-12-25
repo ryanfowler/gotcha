@@ -156,7 +156,7 @@ func isErrorPointer(t types.Type) bool {
 // source returns the value that makes v nil when at runs: the constant nil, or the call of a
 // function that can give nil. It returns nil if the code examines v before.
 func (n nilErrors) source(v ssa.Value, at ssa.Instruction, seen map[ssa.Value]bool) ssa.Value {
-	if seen[v] || examines(at, v) {
+	if seen[v] || examines(at, v) || isDereferenced(v, at) {
 		return nil
 	}
 	switch x := v.(type) {
@@ -191,6 +191,26 @@ func (n nilErrors) source(v ssa.Value, at ssa.Instruction, seen map[ssa.Value]bo
 		}
 	}
 	return nil
+}
+
+// isDereferenced reports whether the code always reads the value to which v points before at. This read panics for nil, so v
+// is not nil at at. A call of a method with a value receiver also does this:
+//
+//	if list.Len() == 0 { // func (e Error) Len() int
+//		list = multierror.Append(list, errInvalid)
+//	}
+//	return list
+func isDereferenced(v ssa.Value, at ssa.Instruction) bool {
+	uses := v.Referrers()
+	return uses != nil && slices.ContainsFunc(*uses, func(use ssa.Instruction) bool {
+		switch x := use.(type) {
+		case *ssa.UnOp:
+			return x.Op == token.MUL && engine.Dominates(x, at)
+		case *ssa.FieldAddr:
+			return engine.Dominates(x, at)
+		}
+		return false
+	})
 }
 
 // hasMethodCall reports whether the code always calls a method of v before at. Thus the author knows that the function
@@ -487,7 +507,7 @@ func comparedWithNil(fn *ssa.Function, err ssa.Value, seen map[ssa.Value]bool) s
 		case *ssa.Return:
 			return x
 		case *ssa.BinOp:
-			if (x.Op == token.EQL || x.Op == token.NEQ) && (engine.IsNilConst(x.X) || engine.IsNilConst(x.Y)) {
+			if (x.Op == token.EQL || x.Op == token.NEQ) && (engine.IsNilConst(x.X) || engine.IsNilConst(x.Y)) && !onlyAppended(err) {
 				return x
 			}
 		case *ssa.Phi:
@@ -507,6 +527,59 @@ func comparedWithNil(fn *ssa.Function, err ssa.Value, seen map[ssa.Value]bool) s
 		}
 	}
 	return nil
+}
+
+// onlyAppended reports whether the code only compares err with nil, and then only adds it to a multierror.Error. The function
+// Append ignores a nil pointer of this type, so the comparison has no effect:
+//
+//	if err = validate(user); err != nil { // func validate(u *user) *multierror.Error
+//		all = multierror.Append(all, err)
+//	}
+//	return all.ErrorOrNil()
+func onlyAppended(err ssa.Value) bool {
+	boxed, ok := err.(*ssa.MakeInterface)
+	if !ok || !engine.TypeIs(boxed.X.Type(), "*github.com/hashicorp/go-multierror.Error") {
+		return false
+	}
+	appended := false
+	for _, ref := range *err.Referrers() {
+		switch ref.(type) {
+		case *ssa.BinOp, *ssa.DebugRef:
+			continue
+		}
+		call := variadicCall(ref)
+		if call == nil || calleeName(call) != "github.com/hashicorp/go-multierror.Append" || !onlyGivesValue(call) {
+			return false
+		}
+		appended = true
+	}
+	return appended
+}
+
+// onlyGivesValue reports whether the block of call is the body of an if statement that only changes one variable, which gets
+// the result of call.
+func onlyGivesValue(call *ssa.Call) bool {
+	body := call.Block()
+	if len(body.Preds) != 1 || len(body.Succs) != 1 || !slices.Contains(body.Preds[0].Succs, body.Succs[0]) {
+		return false
+	}
+	after := body.Succs[0]
+	fromBody, fromTest := slices.Index(after.Preds, body), slices.Index(after.Preds, body.Preds[0])
+	for _, instr := range body.Instrs {
+		if other, ok := instr.(ssa.CallInstruction); ok && other != ssa.CallInstruction(call) {
+			return false
+		}
+	}
+	for _, instr := range after.Instrs {
+		phi, ok := instr.(*ssa.Phi)
+		if !ok {
+			break
+		}
+		if phi.Edges[fromBody] != ssa.Value(call) && phi.Edges[fromBody] != phi.Edges[fromTest] {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *checker) reportTypedNil(fn *ssa.Function, boxed *ssa.MakeInterface, from ssa.Value, use ssa.Instruction) {
