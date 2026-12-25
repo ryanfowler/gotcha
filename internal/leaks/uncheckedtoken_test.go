@@ -20,7 +20,11 @@ type MapClaims map[string]any
 
 func (m MapClaims) GetSubject() (string, error) { return "", nil }
 
+type Method interface{ Verify(text, signature string) error }
+
 type Token struct {
+	Method    Method
+	Signature string
 	Claims Claims
 	Valid  bool
 }
@@ -34,6 +38,7 @@ func ParseWithClaims(text string, claims Claims, key Keyfunc) (*Token, error) { 
 
 import (
 	"errors"
+	"io"
 	"net/http"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -69,13 +74,38 @@ func Auth(next http.Handler) http.Handler {
 
 func AuthFunc(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		jwt.Parse(r.Header.Get("Authorization"), key) // want "ignores the error of Parse"
 		if r.Method == http.MethodPut {
 			http.Error(w, "no", http.StatusForbidden)
 			return
 		}
-		jwt.Parse(r.Header.Get("Authorization"), key) // want "ignores the error of Parse"
 		next(w, r)
 	}
+}
+
+func ValidateTokenWith(w io.Writer, text string, secret []byte) jwt.Claims {
+	io.WriteString(w, text)
+	token, _ := jwt.ParseWithClaims(text, nil, func(*jwt.Token) (any, error) { return secret, nil }) // want "ignores the error of ParseWithClaims"
+	return token.Claims
+}
+
+func VerifyTokenText(text, signed string) bool {
+	token, _ := jwt.Parse(text, key)
+	return token.Method.Verify(signed, token.Signature) == nil
+}
+
+// AuthOptions refuses no request because of the token.
+func AuthOptions(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodOptions {
+			return
+		}
+		token, _ := jwt.Parse(r.Header.Get("Authorization"), key)
+		if token != nil {
+			println(token.Claims)
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // ReadToken refuses no request, because a different server checks the token.

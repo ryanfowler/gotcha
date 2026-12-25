@@ -35,19 +35,19 @@ var (
 // before, so the rule examines only a middleware, and a function whose name says that it checks a token.
 func CheckUncheckedTokens(c *inspect.Checker) {
 	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if !inspect.ParsesToken.Has(name) || !mustCheckToken(fn) || !givesKey(call) || usesResult(call) || checksElsewhere(fn, call) {
+		if !inspect.ParsesToken.Has(name) || !mustCheckToken(fn, call) || c.HelpsTestsAt(call.Pos()) || !givesKey(call) || usesResult(call) || checksElsewhere(fn, call) {
 			return
 		}
 		parser := inspect.CalleeOf(&call.Call).Name()
 		c.Emit(fn, report.RuleUncheckedToken, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 			"the code accepts a token with a wrong signature",
-			"the code ignores the error of "+parser+", which gives the claims also if the signature is wrong, so a client can make a token for each user; refuse the request if the error is not nil",
+			"the code ignores the error of "+parser+", which gives the claims also if the signature is wrong, so a client can make a token for any user; reject the token if the error is not nil",
 			[]report.Evidence{{Pos: call.Pos(), Label: "the code ignores the error of this call", Kind: report.StepConflict}})
 	})
 }
 
-// mustCheckToken reports whether the purpose of fn is to check the token of a client.
-func mustCheckToken(fn *ssa.Function) bool {
+// mustCheckToken reports whether the purpose of fn is to check the token of a client. parse is the call that reads it.
+func mustCheckToken(fn *ssa.Function, parse *ssa.Call) bool {
 	frame := engine.Frame(fn)
 	if saysCheck.Matches(frame.Name()) && saysToken.Matches(frame.Name()) {
 		return true
@@ -57,12 +57,13 @@ func mustCheckToken(fn *ssa.Function) bool {
 	if frame.Pkg != nil {
 		name = frame.Pkg.Pkg.Name() + "." + frame.RelString(frame.Pkg.Pkg)
 	}
-	return (saysToken.Matches(name) || saysCheck.Matches(name)) && refusesRequests(fn)
+	return (saysToken.Matches(name) || saysCheck.Matches(name)) && refusesAfter(parse)
 }
 
-// refusesRequests reports whether fn is a middleware that can return without a call of the next handler. A different
-// middleware only reads the data of the token.
-func refusesRequests(fn *ssa.Function) bool {
+// refusesAfter reports whether parse is in a middleware that can return after it without a call of the next handler. A
+// different middleware only reads the data of the token.
+func refusesAfter(parse *ssa.Call) bool {
+	fn := parse.Parent()
 	var nexts []ssa.Instruction
 	inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		if call, ok := instr.(*ssa.Call); ok && isNext(call) {
@@ -72,7 +73,7 @@ func refusesRequests(fn *ssa.Function) bool {
 	})
 	return len(nexts) > 0 && inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		ret, ok := instr.(*ssa.Return)
-		return ok && !inspect.UnreachableBlock(ret.Block()) &&
+		return ok && inspect.CanFollow(parse, ret) &&
 			!slices.ContainsFunc(nexts, func(next ssa.Instruction) bool { return inspect.CanFollow(next, ret) })
 	})
 }
@@ -91,16 +92,19 @@ func isNext(call *ssa.Call) bool {
 func givesKey(call *ssa.Call) bool {
 	key := inspect.TokenKeyFunction(call)
 	if key == nil {
-		return !slices.ContainsFunc(call.Call.Args, engine.IsNilConst)
+		return !slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
+			_, isFunc := arg.Type().Underlying().(*types.Signature)
+			return isFunc && engine.IsNilConst(arg)
+		})
 	}
 	return len(key.Blocks) == 0 || slices.ContainsFunc(key.Blocks, func(b *ssa.BasicBlock) bool {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		return ok && !isNoKey(engine.ReturnedValue(ret, 0))
+		return ok && !isNoKey(key, engine.ReturnedValue(ret, 0))
 	})
 }
 
-// isNoKey reports whether v is nil, an empty text, or a parameter, which is the token itself.
-func isNoKey(v ssa.Value) bool {
+// isNoKey reports whether v, a result of the function key, is nil, an empty text, or the token itself.
+func isNoKey(key *ssa.Function, v ssa.Value) bool {
 	v = inspect.MadeFrom(v)
 	if convert, ok := v.(*ssa.Convert); ok {
 		v = convert.X
@@ -117,12 +121,13 @@ func isNoKey(v ssa.Value) bool {
 		array, ok := pointer.Elem().Underlying().(*types.Array)
 		return ok && array.Len() == 0
 	case *ssa.Parameter:
-		return true
+		return x.Parent() == key
 	}
 	return false
 }
 
-// usesResult reports whether the code uses the error of call, which parses a token, or possibly reads token.Valid.
+// usesResult reports whether the code uses the error of call, which parses a token, or possibly reads token.Valid or the
+// signature.
 func usesResult(call *ssa.Call) bool {
 	return slices.ContainsFunc(*call.Referrers(), func(ref ssa.Instruction) bool {
 		result, ok := ref.(*ssa.Extract)
@@ -137,7 +142,7 @@ func usesResult(call *ssa.Call) bool {
 				return result.Index == 1
 			case *ssa.FieldAddr:
 				field, ok := engine.FieldVar(x)
-				return !ok || field.Name() == "Valid"
+				return !ok || field.Name() != "Claims" && field.Name() != "Header"
 			}
 			return true
 		})
@@ -145,7 +150,7 @@ func usesResult(call *ssa.Call) bool {
 }
 
 // checksElsewhere reports whether fn has a different call that possibly checks the token: a parser, a function whose name
-// says it, or a function that gets the same text and gives an error.
+// says it, or a function that gets the same text and gives an error that the code uses.
 func checksElsewhere(fn *ssa.Function, call *ssa.Call) bool {
 	texts := textsOf(call)
 	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
@@ -160,9 +165,19 @@ func checksElsewhere(fn *ssa.Function, call *ssa.Call) bool {
 		if callee != nil && saysCheck.Matches(callee.Name()) && saysToken.Matches(callee.Name()) {
 			return true
 		}
-		results := other.Call.Signature().Results()
-		return results.Len() > 0 && inspect.IsError(results.At(results.Len()-1).Type()) &&
+		return usesError(other) &&
 			slices.ContainsFunc(textsOf(other), func(text ssa.Value) bool { return slices.Contains(texts, text) })
+	})
+}
+
+// usesError reports whether the code uses the error of call.
+func usesError(call *ssa.Call) bool {
+	if inspect.IsError(call.Type()) {
+		return len(*call.Referrers()) > 0
+	}
+	return slices.ContainsFunc(*call.Referrers(), func(ref ssa.Instruction) bool {
+		result, ok := ref.(*ssa.Extract)
+		return ok && inspect.IsError(result.Type()) && len(*result.Referrers()) > 0
 	})
 }
 
