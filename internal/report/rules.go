@@ -80,6 +80,9 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleIgnoredHashError       = "ignored-hash-error"
+	RulePublicProfiler         = "public-profiler"
+	RuleCodeInReply            = "one-time-code-in-reply"
 	RuleTokenInLog             = "token-in-log"
 	RulePasswordInLog          = "password-in-log"
 	RuleTokenWithoutEnd        = "token-without-end"
@@ -2166,6 +2169,42 @@ var Rules = []RuleInfo{
 		Consequence: ConsequenceVulnerability,
 		Trigger:     "A person logs in, and a different person reads the log before the end of the token.",
 		Assumes:     "The output of the server goes to a file or to a system that collects logs.",
+	},
+	{
+		ID:          RuleCodeInReply,
+		Module:      ModuleLeaks,
+		Severity:    SeverityError,
+		Summary:     "A reply that contains the code or the reset token that the server sends to a person",
+		Finds:       "A handler that makes a one-time code or a token for a new password and also sends it in its reply, as in `otp := generateOTP(); save(req.Email, otp); c.JSON(200, gin.H{\"otp\": otp})`. An attacker who knows only the address of a person can then use the account. The rule is silent for a handler that first examines a code, and for a reply that depends on a setting for development. Send the code only in the message to the person",
+		Cause:       "The code proves that the client can read the mail or the phone of the person. The reply gives the code to the client, so the client proves nothing. An attacker needs only the address of a person to log in or to set a new password.",
+		Fix:         "Remove the code from the reply, and send it only in the message to the person. If you need the code in the reply for development, add it only if a setting tells that the server is not in production.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "An attacker asks for a code with the address of a different person.",
+		Assumes:     "A second handler accepts the code as the proof of who the client is.",
+	},
+	{
+		ID:          RulePublicProfiler,
+		Module:      ModuleLeaks,
+		Severity:    SeverityError,
+		Summary:     "A server for clients that also has the profiler of `net/http/pprof`",
+		Finds:       "A server that has handlers for clients on `http.DefaultServeMux` in a package that imports `net/http/pprof`, as in `http.HandleFunc(\"/orders\", orders); http.ListenAndServe(\":8080\", nil)`. The import adds the profiler to the same mux, so each client can use it. The rule is silent for a server that only has paths for monitoring, and for an address of this computer. Give the server its own `http.NewServeMux`",
+		Cause:       "The import of `net/http/pprof` adds the profiler to `http.DefaultServeMux`. The server for the clients uses the same handlers, so each client can read the command line and the memory profile, and can start a CPU profile again and again.",
+		Fix:         "Make a mux with `http.NewServeMux` for the clients. Start a second server on `localhost:6060` for the profiler.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A client requests /debug/pprof/.",
+		Assumes:     "No proxy in front of the server rejects this path.",
+	},
+	{
+		ID:          RuleIgnoredHashError,
+		Module:      ModuleLeaks,
+		Severity:    SeverityError,
+		Summary:     "Code that ignores the error of `bcrypt.GenerateFromPassword`",
+		Finds:       "Code that ignores the error of `bcrypt.GenerateFromPassword`, as in `hash, _ := bcrypt.GenerateFromPassword([]byte(user.Password), 10)`. The function returns no hash for a password with more than 72 bytes, so the code stores an empty hash and the person cannot log in. The rule is silent for a constant password, and for a field with a limit for its length. Examine the error",
+		Cause:       "The function returns no hash for a password with more than 72 bytes. The code ignores the error and stores an empty hash. Each later login of the person fails, and nothing tells why.",
+		Fix:         "Examine the error, and tell the person that the password is too long.",
+		Consequence: ConsequenceWrong,
+		Trigger:     "A person selects a password with more than 72 bytes, for example a long sentence.",
+		Assumes:     "No other code limits the length of the password.",
 	},
 	{
 		ID:          RuleOutsideTransaction,
