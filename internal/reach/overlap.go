@@ -98,8 +98,17 @@ func (p *Program) meetings(a, b claim.Place) iter.Seq[meeting] {
 }
 
 // arrivals returns the runs that come to a place with a shared object, in a fixed
-// order.
+// order. The caller must not change the result.
 func (p *Program) arrivals(at claim.Place) []arrival {
+	known, ok := p.arrived[at]
+	if !ok {
+		known = p.findArrivals(at)
+		p.arrived[at] = known
+	}
+	return known
+}
+
+func (p *Program) findArrivals(at claim.Place) []arrival {
 	byObject := make(map[object]origin)
 	for b, from := range p.shared[at.Func] {
 		o := object{root: b.root, path: join(b.path, at.Object.Path), locked: b.locked, guarded: b.guarded, loop: b.loop, again: b.again, single: b.single}

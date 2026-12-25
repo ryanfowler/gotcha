@@ -10,8 +10,9 @@ func (p *Program) runsAgain(fn string) bool {
 		p.callers = p.findCallers()
 	}
 	seen := map[string]bool{fn: true}
-	for work := []string{fn}; len(work) > 0; work = work[1:] {
-		for _, c := range p.callers[work[0]] {
+	work := []string{fn}
+	for i := 0; i < len(work); i++ {
+		for _, c := range p.callers[work[i]] {
 			if c.Many {
 				return true
 			}

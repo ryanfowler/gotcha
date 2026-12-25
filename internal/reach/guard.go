@@ -24,7 +24,7 @@ import (
 //   - a call of runtime.Callers. The code then depends on its callers.
 type guards []ssa.Instruction
 
-func guardsOf(fi *lockset.FuncInfo) guards {
+func guardsOf(fi *lockset.FuncInfo, prog *engine.Program) guards {
 	var out guards
 	for _, t := range fi.Touches {
 		if t.Kind == facts.AccessWrite && len(t.Locks)+len(t.Maybe) > 0 {
@@ -42,7 +42,7 @@ func guardsOf(fi *lockset.FuncInfo) guards {
 				}
 			case *ssa.UnOp:
 				// A loop that receives gets events, and not a lock.
-				if x.Op == token.ARROW && !repeats(x) {
+				if x.Op == token.ARROW && !prog.InLoop(x) {
 					out = append(out, instr)
 				}
 			case *ssa.Call:
@@ -55,7 +55,8 @@ func guardsOf(fi *lockset.FuncInfo) guards {
 	return out
 }
 
-// repeats reports whether instr is in a loop.
+// repeats reports whether instr is in a loop. It is for WaitsBefore, whose callers have no
+// engine.Program. Other code uses the method InLoop, which keeps its results.
 func repeats(instr ssa.Instruction) bool {
 	return engine.Reaches(instr, instr, func(ssa.Instruction) bool { return false }, nil)
 }
@@ -403,9 +404,11 @@ func waits(instr ssa.Instruction, depth int) bool {
 			return false
 		}
 		for _, b := range callee.Blocks {
+			if !always(b) {
+				continue // a wait on some paths can be for something else
+			}
 			for _, w := range b.Instrs {
-				// A wait on some paths can be for something else.
-				if waits(w, depth+1) && always(w) {
+				if waits(w, depth+1) {
 					return true
 				}
 			}
@@ -414,10 +417,10 @@ func waits(instr ssa.Instruction, depth int) bool {
 	return false
 }
 
-// always reports whether each call of the function of instr that returns runs instr.
-func always(instr ssa.Instruction) bool {
-	for _, b := range instr.Parent().Blocks {
-		if _, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && !instr.Block().Dominates(b) {
+// always reports whether each call of the function of b that returns runs b.
+func always(b *ssa.BasicBlock) bool {
+	for _, end := range b.Parent().Blocks {
+		if _, ok := end.Instrs[len(end.Instrs)-1].(*ssa.Return); ok && !b.Dominates(end) {
 			return false
 		}
 	}
@@ -442,13 +445,19 @@ func worksAsLock(call *ssa.CallCommon) bool {
 			return strings.HasPrefix(name, "Caller")
 		}
 	}
-	name = strings.ToLower(name)
-	for _, prefix := range []string{"lock", "rlock", "trylock", "tryrlock", "acquire", "tryacquire", "getlock", "wait"} {
-		if strings.HasPrefix(name, prefix) {
-			return true
+	return startsWithWord(name, "lock", "rlock", "trylock", "tryrlock", "acquire", "tryacquire", "getlock", "wait")
+}
+
+// startsWithWord reports whether name starts with one of the words, in upper or lower case.
+// The word must end there: Lock and lockAll start with lock, but lockfile and Locked do not.
+func startsWithWord(name string, words ...string) bool {
+	return slices.ContainsFunc(words, func(word string) bool {
+		if len(name) < len(word) || !strings.EqualFold(name[:len(word)], word) {
+			return false
 		}
-	}
-	return false
+		rest := name[len(word):]
+		return rest == "" || rest[0] < 'a' || rest[0] > 'z'
+	})
 }
 
 // ifNotSet reports whether instr runs only if a variable has no value yet, and
@@ -456,9 +465,9 @@ func worksAsLock(call *ssa.CallCommon) bool {
 // nothing if the start of the program sets the variable. A condition on a
 // variable that this code does not set, such as a configuration flag, can hold
 // for each request.
-func ifNotSet(instr ssa.Instruction) bool {
+func (s *setters) ifNotSet(instr ssa.Instruction) bool {
 	return slices.ContainsFunc(unsetVariables(instr), func(v ssa.Value) bool {
-		return sets(instr.Parent(), variableName(v), callDepth)
+		return s.sets(instr.Parent(), variableName(v))
 	})
 }
 
@@ -571,35 +580,101 @@ func alwaysSets(fn *ssa.Function, v ssa.Value) bool {
 // assigns its variable in the function with the condition, or near to it.
 const callDepth = 3
 
+// setters knows which variables the functions of a package can change.
+type setters struct {
+	changes map[*ssa.Function]*changes
+	known   map[setKey]bool // the results of sets
+}
+
+// changes holds what one function can change itself, and the functions that it calls.
+type changes struct {
+	// variables holds the addresses and the maps that the function changes, by the last
+	// part of their names. The full names are slow to build.
+	variables map[string][]ssa.Value
+	callees   []*ssa.Function
+}
+
+type setKey struct {
+	fn   *ssa.Function
+	name string
+}
+
+func newSetters() *setters {
+	return &setters{changes: make(map[*ssa.Function]*changes), known: make(map[setKey]bool)}
+}
+
 // sets reports whether fn can change the variable with the given name, itself or
 // through static calls.
-func sets(fn *ssa.Function, name string, depth int) bool {
+func (s *setters) sets(fn *ssa.Function, name string) bool {
+	key := setKey{fn, name}
+	known, ok := s.known[key]
+	if !ok {
+		known = s.search(fn, name)
+		s.known[key] = known
+	}
+	return known
+}
+
+// search is sets without the known results. It examines each function one time, at its
+// smallest distance from fn, so functions that call each other do not repeat the work.
+func (s *setters) search(fn *ssa.Function, name string) bool {
+	last := name[strings.LastIndex(name, ".")+1:]
+	seen := map[*ssa.Function]bool{fn: true}
+	level := []*ssa.Function{fn}
+	for depth := 0; len(level) > 0; depth++ {
+		var next []*ssa.Function
+		for _, fn := range level {
+			c := s.changesOf(fn)
+			if slices.ContainsFunc(c.variables[last], func(v ssa.Value) bool { return variableName(v) == name }) {
+				return true
+			}
+			if depth == callDepth {
+				continue
+			}
+			for _, callee := range c.callees {
+				if !seen[callee] {
+					seen[callee] = true
+					next = append(next, callee)
+				}
+			}
+		}
+		level = next
+	}
+	return false
+}
+
+func (s *setters) changesOf(fn *ssa.Function) *changes {
+	if known, ok := s.changes[fn]; ok {
+		return known
+	}
+	c := &changes{variables: make(map[string][]ssa.Value)}
+	s.changes[fn] = c
+	add := func(v ssa.Value) {
+		if owner, last := variableParts(v); owner != nil {
+			c.variables[last] = append(c.variables[last], v)
+		}
+	}
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			switch x := instr.(type) {
 			case *ssa.Store:
-				if isNamed(x.Addr, name) {
-					return true
-				}
+				add(x.Addr)
 			case *ssa.MapUpdate:
-				if isNamed(x.Map, name) {
-					return true
-				}
+				add(x.Map)
 			case ssa.CallInstruction:
 				// The call can change the variable through its address.
-				if slices.ContainsFunc(x.Common().Args, func(arg ssa.Value) bool {
-					_, load := arg.(*ssa.UnOp)
-					return !load && isNamed(arg, name)
-				}) {
-					return true
+				for _, arg := range x.Common().Args {
+					if _, load := arg.(*ssa.UnOp); !load {
+						add(arg)
+					}
 				}
-				if callee := x.Common().StaticCallee(); callee != nil && callee != fn && depth > 0 && sets(callee, name, depth-1) {
-					return true
+				if callee := x.Common().StaticCallee(); callee != nil {
+					c.callees = append(c.callees, callee)
 				}
 			}
 		}
 	}
-	return false
+	return c
 }
 
 // isVariable reports whether v is the value of a field or of a package variable.

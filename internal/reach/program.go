@@ -51,7 +51,9 @@ type Program struct {
 	setup map[string]bool
 	// shared holds the objects that each function gets from requests.
 	shared map[string]map[binding]origin
-	data   []packageDatum
+	// arrived keeps the results of arrivals.
+	arrived map[claim.Place][]arrival
+	data    []packageDatum
 
 	// values holds the functions that the program uses as values.
 	values map[string]bool
@@ -125,6 +127,7 @@ func Join(summaries []*Summary) *Program {
 		registrars: make(map[string]bool),
 		setup:      make(map[string]bool),
 		shared:     make(map[string]map[binding]origin),
+		arrived:    make(map[claim.Place][]arrival),
 		values:     make(map[string]bool),
 		loops:      make(map[string]bool),
 	}
@@ -170,12 +173,16 @@ func Join(summaries []*Summary) *Program {
 			p.having[name] = append(p.having[name], boxed[t])
 		}
 	}
+	oneClient := make(map[string]bool)
 	for _, s := range summaries {
 		for _, t := range s.OneClient {
-			p.entries = slices.DeleteFunc(p.entries, func(e entry) bool {
-				return len(e.Frame) > 0 && e.Frame[0].Type == t && strings.HasSuffix(e.Func, ".ServeHTTP")
-			})
+			oneClient[t] = true
 		}
+	}
+	if len(oneClient) > 0 {
+		p.entries = slices.DeleteFunc(p.entries, func(e entry) bool {
+			return len(e.Frame) > 0 && oneClient[e.Frame[0].Type] && strings.HasSuffix(e.Func, ".ServeHTTP")
+		})
 	}
 	for _, e := range p.entries {
 		if !e.Loop {
@@ -275,9 +282,8 @@ func (p *Program) findRequests() {
 			visit(e.Func, e.Func)
 		}
 	}
-	for len(work) > 0 {
-		fn := work[0]
-		work = work[1:]
+	for i := 0; i < len(work); i++ {
+		fn := work[i]
 		for _, c := range p.calls[fn] {
 			callee, _ := p.target(c)
 			visit(callee, p.requests[fn])
@@ -310,9 +316,8 @@ func (p *Program) findServing(summaries []*Summary) {
 			visit(fn)
 		}
 	}
-	for len(work) > 0 {
-		fn := work[0]
-		work = work[1:]
+	for i := 0; i < len(work); i++ {
+		fn := work[i]
 		for _, c := range p.calls[fn] {
 			callee, _ := p.target(c)
 			// Code that is not known can call a function that is also a value.
@@ -344,9 +349,8 @@ func (p *Program) findEarly() {
 			visit(fn)
 		}
 	}
-	for len(work) > 0 {
-		fn := work[0]
-		work = work[1:]
+	for i := 0; i < len(work); i++ {
+		fn := work[i]
 		for _, c := range p.calls[fn] {
 			callee, _ := p.target(c)
 			visit(callee)
@@ -373,9 +377,8 @@ func (p *Program) findSetup() {
 			work = append(work, fn)
 		}
 	}
-	for len(work) > 0 {
-		fn := work[0]
-		work = work[1:]
+	for i := 0; i < len(work); i++ {
+		fn := work[i]
 		for _, c := range p.calls[fn] {
 			callee, _ := p.target(c)
 			if callee != "" && !c.Async && !p.setup[callee] {
@@ -438,9 +441,8 @@ func (p *Program) findShared() {
 			}
 		}
 	}
-	for len(work) > 0 {
-		s := work[0]
-		work = work[1:]
+	for i := 0; i < len(work); i++ {
+		s := work[i]
 		from := origin{p.shared[s.fn][s.b].handler, s.b.loop != loop{}, s.fn, s.b}
 		for _, c := range p.calls[s.fn] {
 			callee, recv := p.target(c)
@@ -487,9 +489,11 @@ func join(a, b string) string {
 // but nothing shows this.
 //
 // Settle drops a finding about an object that the program shows to be private. It also
-// drops an unsupported finding if another finding is about the same place or the
-// same function. A finding with a proven claim no longer depends on the assumption that
-// its accesses are concurrent.
+// drops a finding that needs evidence if another finding is about the same place or the
+// same function: one unlocked function often gives a finding for each field and for each
+// rule, and one correction often removes all of them. A proven finding has priority over a
+// supported one, and an unsupported finding comes last. A finding with a proven claim no
+// longer depends on the assumption that its accesses are concurrent.
 func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 	var out []report.Finding
 	type place struct {
@@ -503,13 +507,28 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 		return f.Claim != nil && f.Claim.Private != nil && p.private(f.Claim.Private.Func, f.Claim.Private.Object.Param)
 	})
 	repeats := func(f claim.Finding) bool { return f.Repeats == "" || p.runsAgain(f.Repeats) }
-	for _, f := range findings {
+	overlaps := make([]overlap, len(findings))
+	for i, f := range findings {
+		if f.Claim != nil {
+			overlaps[i] = p.overlap(f.Claim)
+		}
 		if (f.Claim == nil || f.Claim.Needs == claim.None) && repeats(f) {
 			places[placeOf(f)] = true
 		}
 	}
+	// One place, or one function, has one finding that needs evidence: the best one.
+	chosen := make(map[int]bool)
+	for _, evidence := range []claim.Evidence{claim.Proof, claim.Support} {
+		for i, f := range findings {
+			if overlaps[i].evidence == evidence && f.Claim.Needs != claim.None && evidence >= f.Claim.Needs && repeats(f) &&
+				!places[placeOf(f)] && !symbols[symbolOf(f)] {
+				places[placeOf(f)], symbols[symbolOf(f)] = true, true
+				chosen[i] = true
+			}
+		}
+	}
 	var open []claim.Finding // without the evidence that they need
-	for _, f := range findings {
+	for i, f := range findings {
 		if _, ok := p.requests[f.Func]; ok && f.Exposure == report.ExposureLibrary {
 			f.Exposure = report.ExposureRequest
 		}
@@ -518,17 +537,13 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 			continue
 		}
 		if c := f.Claim; c != nil {
-			o := p.overlap(c)
+			o := overlaps[i]
 			if o.evidence < c.Needs {
 				open = append(open, f)
 				continue
 			}
-			if c.Needs != claim.None {
-				// One place, or one function, has one such finding.
-				if places[placeOf(f)] || symbols[symbolOf(f)] {
-					continue
-				}
-				places[placeOf(f)], symbols[symbolOf(f)] = true, true
+			if c.Needs != claim.None && !chosen[i] {
+				continue
 			}
 			if o.evidence > claim.None {
 				f.Trigger = trigger(o.use, o.change)

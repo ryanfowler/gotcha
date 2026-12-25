@@ -16,6 +16,7 @@ func TestSettle(t *testing.T) {
 			{Func: "p.read", Frame: []root{{Type: "p.S"}}, In: "p.main"},
 			{Func: "p.write", Frame: []root{{Type: "p.S"}}, In: "p.main"},
 		},
+		Calls: []call{{Caller: "p.main", Callee: "p.change", Async: true, Frame: []root{{Type: "p.S"}}}},
 	}})
 	access := func(fn string) claim.Access { return claim.Access{Place: claim.Place{Func: fn}} }
 	finding := func(symbol string, line int, c *claim.Claim) claim.Finding {
@@ -28,6 +29,8 @@ func TestSettle(t *testing.T) {
 	open := func(needs claim.Evidence) *claim.Claim {
 		return &claim.Claim{Use: access("p.other"), Changes: []claim.Access{access("p.write")}, Needs: needs}
 	}
+	// The program shows only the types of the objects of these two runs.
+	supported := &claim.Claim{Use: access("p.read"), Changes: []claim.Access{access("p.change")}, Needs: claim.Support}
 	repeats := finding("a", 1, nil)
 	repeats.Repeats = "p.other"
 	again := finding("b", 1, nil)
@@ -49,6 +52,8 @@ func TestSettle(t *testing.T) {
 		{"a fix", []claim.Finding{fixable}, []string{report.ConfidenceUnsupported}},
 		{"repeated runs at the place", []claim.Finding{finding("a", 1, open(claim.Support)), again}, []string{report.ConfidenceLikely}},
 		{"a better finding at the place", []claim.Finding{finding("a", 1, open(claim.Support)), finding("b", 1, nil)}, []string{report.ConfidenceLikely}},
+		{"a proven finding after a supported one", []claim.Finding{finding("a", 1, supported), finding("a", 2, proven(claim.Support))}, []string{report.ConfidenceProven}},
+		{"a supported finding", []claim.Finding{finding("a", 1, supported)}, []string{report.ConfidenceLikely}},
 		{"a better finding in the function", []claim.Finding{finding("a", 1, open(claim.Support)), finding("a", 2, proven(claim.Support))}, []string{report.ConfidenceProven}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
