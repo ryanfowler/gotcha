@@ -432,3 +432,70 @@ func BadPutOnUnrelatedFlag(ch chan<- []byte, failed bool) {
 	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RulePoolUseAfterPut: true}})
 	analyzertest.Run(t, dir, diagOnly(a), "poolasync")
 }
+
+// TestPoolSelectEmptyCases checks that a non-blocking send with an empty send
+// case and an empty default still reports pool-use-after-put, while a Put
+// confined to another select case stays silent.
+func TestPoolSelectEmptyCases(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"poolselect/poolselect.go": `package poolselect
+
+import (
+	"bytes"
+	"sync"
+)
+
+var bufPool = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
+func BadSelectEmptyDefaultPut(ch chan<- []byte) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.WriteString("m")
+	select {
+	case ch <- buf.Bytes():
+	default:
+	}
+	bufPool.Put(buf) // want "returned to sync.Pool while an asynchronous consumer still holds an alias"
+}
+
+func BadSelectEmptyDefaultDeferPut(ch chan<- []byte) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	defer bufPool.Put(buf) // want "returned to sync.Pool while an asynchronous consumer still holds an alias"
+	buf.WriteString("m")
+	select {
+	case ch <- buf.Bytes():
+	default:
+	}
+}
+
+func BadSelectThreeCasesEmptySendAndDefault(ch chan<- []byte, done <-chan struct{}, n *int) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.WriteString("m")
+	select {
+	case <-done:
+		*n++
+	case ch <- buf.Bytes():
+	default:
+	}
+	bufPool.Put(buf) // want "returned to sync.Pool while an asynchronous consumer still holds an alias"
+}
+
+func SafeSelectPutOnlyInRecvCase(ch chan<- []byte, done <-chan struct{}) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.WriteString("m")
+	select {
+	case <-done:
+		bufPool.Put(buf)
+	case ch <- buf.Bytes():
+	default:
+	}
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RulePoolUseAfterPut: true}})
+	analyzertest.Run(t, dir, diagOnly(a), "poolselect")
+}

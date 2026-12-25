@@ -3,6 +3,7 @@ package races
 import (
 	"cmp"
 	"fmt"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -174,9 +175,18 @@ func (c *checker) resolveSliceLiteralCallbacksSeen(v ssa.Value, ctx context, sta
 	}
 	// Walk from idx.X back to the backing array *ssa.Alloc of a slice literal.
 	base := idx.X
+	hasLow := false
 	for range engine.MaxSteps {
 		switch x := base.(type) {
 		case *ssa.Slice:
+			if x.Low != nil {
+				k, ok := x.Low.(*ssa.Const)
+				if !ok || k.Value == nil || k.Value.Kind() != constant.Int {
+					hasLow = true
+				} else if low, exact := constant.Int64Val(k.Value); !exact || low != 0 {
+					hasLow = true
+				}
+			}
 			base = x.X
 			continue
 		case *ssa.UnOp:
@@ -192,6 +202,13 @@ func (c *checker) resolveSliceLiteralCallbacksSeen(v ssa.Value, ctx context, sta
 	arr, ok := base.(*ssa.Alloc)
 	if !ok || arr.Referrers() == nil || arr.Parent() != v.Parent() {
 		return nil, false
+	}
+	var wantIdx int64
+	hasWantIdx := false
+	if !hasLow {
+		if k, ok := idx.Index.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.Int {
+			wantIdx, hasWantIdx = constant.Int64Val(k.Value)
+		}
 	}
 	if !state.enter(arr) {
 		return nil, false
@@ -253,10 +270,21 @@ func (c *checker) resolveSliceLiteralCallbacksSeen(v ssa.Value, ctx context, sta
 	}
 	for _, ref := range *arr.Referrers() {
 		switch r := ref.(type) {
-		case *ssa.Slice, *ssa.DebugRef:
+		case *ssa.DebugRef:
+		case *ssa.Slice:
+			if !c.sliceReadOnly(r, arr.Parent()) {
+				return nil, false
+			}
 		case *ssa.IndexAddr:
 			if r.Referrers() == nil {
 				continue
+			}
+			if hasWantIdx {
+				if k, ok := r.Index.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.Int {
+					if ri, ok := constant.Int64Val(k.Value); ok && ri != wantIdx {
+						continue
+					}
+				}
 			}
 			if fieldIdx < 0 {
 				for _, iref := range *r.Referrers() {
@@ -276,6 +304,105 @@ func (c *checker) resolveSliceLiteralCallbacksSeen(v ssa.Value, ctx context, sta
 		}
 	}
 	return out, len(out) > 0
+}
+
+// sliceReadOnly reports whether every use of the slice value v (and any
+// re-slices, local copies, or closure captures of it) only reads elements,
+// inspects len/cap, or returns the slice from owner without modifying
+// elements or escaping beforehand.
+func (c *checker) sliceReadOnly(v ssa.Value, owner *ssa.Function) bool {
+	seen := make(map[ssa.Value]bool)
+	var addrReadOnly func(addr ssa.Value) bool
+	addrReadOnly = func(addr ssa.Value) bool {
+		if seen[addr] {
+			return true
+		}
+		seen[addr] = true
+		if addr.Referrers() == nil {
+			return false
+		}
+		for _, ref := range *addr.Referrers() {
+			switch r := ref.(type) {
+			case *ssa.DebugRef:
+			case *ssa.UnOp:
+				if !isLoad(r) {
+					return false
+				}
+			case *ssa.FieldAddr:
+				if !addrReadOnly(r) {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	var visit func(cur ssa.Value) bool
+	visit = func(cur ssa.Value) bool {
+		if seen[cur] {
+			return true
+		}
+		seen[cur] = true
+		if cur.Referrers() == nil {
+			return false
+		}
+		for _, ref := range *cur.Referrers() {
+			switch r := ref.(type) {
+			case *ssa.DebugRef, *ssa.BinOp:
+			case *ssa.Slice:
+				if r.X != cur || !visit(r) {
+					return false
+				}
+			case *ssa.ChangeType:
+				if !visit(r) {
+					return false
+				}
+			case *ssa.UnOp:
+				if !isLoad(r) || !visit(r) {
+					return false
+				}
+			case *ssa.IndexAddr:
+				if r.X != cur || !addrReadOnly(r) {
+					return false
+				}
+			case *ssa.Store:
+				if r.Addr == cur {
+					continue
+				}
+				if val, sole := soleValueOf(r.Addr); sole && val == cur {
+					if !visit(r.Addr) {
+						return false
+					}
+					continue
+				}
+				return false
+			case *ssa.MakeClosure:
+				fn, ok := r.Fn.(*ssa.Function)
+				if !ok || !c.isLocal(fn) {
+					return false
+				}
+				for i, b := range r.Bindings {
+					if b == cur && (i >= len(fn.FreeVars) || !visit(fn.FreeVars[i])) {
+						return false
+					}
+				}
+			case ssa.CallInstruction:
+				if b, ok := r.Common().Value.(*ssa.Builtin); ok && (b.Name() == "len" || b.Name() == "cap") {
+					continue
+				}
+				return false
+			case *ssa.Return:
+				if r.Parent() != owner {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	return visit(v)
 }
 
 // soleStructStore returns the unique whole-struct store value to a local

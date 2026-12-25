@@ -74,11 +74,7 @@ func (c *checker) unconditionalParallelCall(fn *ssa.Function) *ssa.Call {
 	if fn == nil || len(fn.Params) != 1 || len(fn.Blocks) == 0 {
 		return nil
 	}
-	f := c.flow(fn)
-	if f == nil {
-		return nil
-	}
-	rets := f.returns()
+	rets := returnsOf(fn)
 	if len(rets) == 0 {
 		return nil
 	}

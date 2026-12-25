@@ -645,3 +645,316 @@ func RaceWhenPinnedFieldUnchanged(x *worker) {
 		Rules: map[string]bool{report.RuleGoroutineRace: true},
 	})), "pinnedmut")
 }
+
+// TestRelayHearingDeterministic checks that a relay goroutine between two
+// channels does not produce nondeterministic false goroutine-race reports.
+func TestRelayHearingDeterministic(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"relay/relay.go": `package relay
+
+func Relay2(cond bool) int {
+	n := 0
+	a := make(chan int, 2)
+	b := make(chan int, 1)
+	go func() {
+		n = 1
+		a <- 1
+		a <- 1
+	}()
+	go func() {
+		<-a
+		b <- 1
+	}()
+	if cond {
+		<-b
+	} else {
+		<-a
+	}
+	return n
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := diagOnly(races.NewAnalyzer(races.Config{
+		Rules: map[string]bool{report.RuleGoroutineRace: true},
+	}))
+	for range 50 {
+		analyzertest.Run(t, dir, a, "relay")
+		if t.Failed() {
+			return
+		}
+	}
+}
+
+// TestClosureAliasSignaling checks that copying a channel or wait group to an
+// outer variable inside a closure does not hide signaling through that variable.
+func TestClosureAliasSignaling(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"closurealias/closurealias.go": `package closurealias
+
+import "sync"
+
+func ChannelAlias() int {
+	n := 0
+	var ch chan struct{}
+	tmp := make(chan struct{})
+	set := func() { ch = tmp }
+	set()
+	go func() {
+		n = 1
+		close(ch)
+	}()
+	<-tmp
+	return n
+}
+
+func WaitGroupPtrAlias() int {
+	n := 0
+	var p *sync.WaitGroup
+	wg := new(sync.WaitGroup)
+	wg.Add(1)
+	set := func() { p = wg }
+	set()
+	go func() {
+		n = 1
+		p.Done()
+	}()
+	wg.Wait()
+	return n
+}
+
+func WaitGroupValAlias() int {
+	n := 0
+	var p *sync.WaitGroup
+	var wg sync.WaitGroup
+	wg.Add(1)
+	set := func() { p = &wg }
+	set()
+	go func() {
+		n = 1
+		p.Done()
+	}()
+	wg.Wait()
+	return n
+}
+
+func OnceChannelAlias(once *sync.Once) int {
+	n := 0
+	var done chan struct{}
+	res := make(chan struct{})
+	once.Do(func() { done = res })
+	go func() {
+		n = 1
+		close(done)
+	}()
+	<-res
+	return n
+}
+
+func RaceWriteAfterClose() int {
+	n := 0
+	var ch chan struct{}
+	tmp := make(chan struct{})
+	set := func() { ch = tmp }
+	set()
+	go func() {
+		close(ch)
+		n = 1
+	}()
+	<-tmp
+	return n // want "n is read here and written"
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analyzertest.Run(t, dir, diagOnly(races.NewAnalyzer(races.Config{
+		Rules: map[string]bool{report.RuleGoroutineRace: true},
+	})), "closurealias")
+}
+
+// TestSliceLiteralCallbackMutation checks that overwriting an element of a
+// slice literal or passing the slice to a helper prevents resolving stale
+// initial callbacks.
+func TestSliceLiteralCallbackMutation(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"slicemut/slicemut.go": `package slicemut
+
+type W struct{ x int }
+
+func fill(fns []func()) {
+	fns[0] = func() {}
+}
+
+func OverwrittenElement() {
+	w := &W{}
+	fns := []func(){func() { w.x = 1 }}
+	fns[0] = func() {}
+	go fns[0]()
+	w.x = 2
+}
+
+func HelperOverwritesElement() {
+	w := &W{}
+	fns := []func(){func() { w.x = 1 }}
+	fill(fns)
+	go fns[0]()
+	w.x = 2
+}
+
+func UnmodifiedElementRace() {
+	w := &W{}
+	fns := []func(){func() { w.x = 1 }}
+	go fns[0]()
+	w.x = 2 // want "w.x is written here and written"
+}
+
+func ReturnedSliceRace(w *W) []func() {
+	fns := []func(){func() { w.x = 1 }}
+	go fns[0]()
+	w.x = 2 // want "w.x is written here and written"
+	return fns
+}
+
+func ClosureReturnsSliceMutated(w *W) {
+	fns := []func(){func() { w.x = 1 }}
+	get := func() []func() { return fns }
+	s := get()
+	s[0] = func() {}
+	go fns[0]()
+	w.x = 2
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analyzertest.Run(t, dir, diagOnly(races.NewAnalyzer(races.Config{
+		Rules: map[string]bool{report.RuleGoroutineRace: true},
+	})), "slicemut")
+}
+
+// TestSliceLiteralConstantIndex checks that calling one constant element of a
+// slice literal does not import accesses or goroutines from other elements.
+func TestSliceLiteralConstantIndex(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"sliceconst/sliceconst.go": `package sliceconst
+
+type op struct {
+	f func()
+}
+
+func SafeConstIndexAccess() {
+	n := 0
+	fns := []func(){func() {}, func() { n++ }}
+	go func() { _ = n }()
+	fns[0]()
+}
+
+func SafeConstIndexSpawn() {
+	n := 0
+	fns := []func(){func() {}, func() { go func() { n++ }() }}
+	fns[0]()
+	_ = n
+}
+
+func SafeConstIndexStructField() {
+	n := 0
+	ops := []op{{func() {}}, {func() { n++ }}}
+	go func() { _ = n }()
+	ops[0].f()
+}
+
+func SafeZeroLowBoundReslice() {
+	n := 0
+	fns := []func(){func() {}, func() { n++ }}
+	s := fns[0:2]
+	go func() { _ = n }()
+	s[0]()
+}
+
+func RaceConstIndexSecond() {
+	n := 0
+	fns := []func(){func() {}, func() { n++ }} // want "n is written here and read"
+	go func() { _ = n }()
+	fns[1]()
+}
+
+func RaceReslicedConstIndex() {
+	n := 0
+	fns := []func(){func() {}, func() { n++ }} // want "n is written here and read"
+	go func() { _ = n }()
+	fns[1:][0]()
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analyzertest.Run(t, dir, diagOnly(races.NewAnalyzer(races.Config{
+		Rules: map[string]bool{report.RuleGoroutineRace: true},
+	})), "sliceconst")
+}
+
+// TestParallelSubtestWithDefer checks that a defer statement in a parallel
+// subtest does not hide races caused by t.Parallel().
+func TestParallelSubtestWithDefer(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"subtestdefer/subtestdefer.go": `package subtestdefer
+
+import "testing"
+
+func TestLoopDefer(t *testing.T) {
+	m := 0
+	for _, name := range []string{"a", "b"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			defer t.Log("done")
+			m++ // want "m is written by several goroutines that the loop starts"
+		})
+	}
+}
+
+func TestSiblingDefer(t *testing.T) {
+	m := 0
+	t.Run("a", func(t *testing.T) {
+		t.Parallel()
+		defer t.Log("done")
+		m++
+	})
+	t.Run("b", func(t *testing.T) {
+		t.Parallel()
+		defer t.Log("done")
+		m++ // want "m is written in the goroutine"
+	})
+}
+
+func TestConditionalParallelDefer(t *testing.T, cond bool) {
+	m := 0
+	for _, name := range []string{"a", "b"} {
+		t.Run(name, func(t *testing.T) {
+			if cond {
+				t.Parallel()
+			}
+			defer t.Log("done")
+			m++
+		})
+	}
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analyzertest.Run(t, dir, diagOnly(races.NewAnalyzer(races.Config{
+		Rules: map[string]bool{report.RuleGoroutineRace: true},
+	})), "subtestdefer")
+}

@@ -136,7 +136,7 @@ func (c *checker) isStableMakeMap(mm *ssa.MakeMap) bool {
 				if x.Addr == v {
 					continue
 				}
-				if val, sole := engine.SoleValue(x.Addr); sole && val == v {
+				if val, sole := soleValueOf(x.Addr); sole && val == v {
 					if !visit(x.Addr) {
 						return false
 					}
