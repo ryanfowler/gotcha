@@ -523,5 +523,47 @@ func register(i item) {
 	registry[i.ID] = i // want "no code makes the map registry"
 	known[i.ID] = i
 }
+
+func localNil() {
+	var m map[string]int
+	m["k"] = 1 // want "the map is nil, so this write panics"
+}
+
+func localNilGuarded() {
+	var m map[string]int
+	if m != nil {
+		m["k"] = 1
+	}
+	const debug = false
+	if debug {
+		m["k"] = 1
+	}
+	if m == nil {
+		return
+	}
+	m["k"] = 1
+}
+
+func localNilInNilBranch() {
+	var m map[string]int
+	if m == nil {
+		m["k"] = 1 // want "the map is nil, so this write panics"
+	}
+}
+
+func (l list[T]) addValue(k string, v T) { l.items[k] = v }
+
+func (c cache) addValue(i item) {
+	c.items[i.ID] = i // want "no code makes the map items, so it is nil and this write panics"
+	c.names[i.ID] = true
+}
+
+type valHook struct{ hook map[string]int }
+
+func (v valHook) add(k string) {
+	if v.hook != nil {
+		v.hook[k] = 1
+	}
+}
 `)
 }
