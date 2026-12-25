@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleRequestStopsServer     = "request-stops-server"
 	RuleLostQueryError         = "lost-query-error"
 	RuleUnverifiedPayment      = "unverified-payment-event"
 	RuleIgnoredRequest         = "ignored-request-error"
@@ -2376,6 +2377,18 @@ var Rules = []RuleInfo{
 		Consequence: ConsequenceWrong,
 		Trigger:     "The query fails, for example because the row exists.",
 		Assumes:     "The variable has the connection or a new session, and not a query such as `db.Where(...)`.",
+	},
+	{
+		ID:          RuleRequestStopsServer,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Summary:     "One request can stop a complete server of fiber",
+		Finds:       "A server of the framework fiber without the middleware `recover`, with a handler in which a request can cause a panic. Examples are `strings.Split(c.Get(\"Authorization\"), \" \")[1]`, `body[\"name\"].(string)` for a map that the request fills, and `uuid.MustParse(c.Params(\"id\"))`. fiber does not recover from a panic, so one request stops the server. The rule reports the call of `app.Listen`, and also finds handlers in other packages of the program",
+		Cause:       "A panic in a handler of `net/http` or gin ends only this request. But fiber does not recover from a panic, so the process stops, and all clients lose the connection. A handler uses a part of the request without a check, and a client can send a request without this part.",
+		Fix:         "Add the middleware `app.Use(recover.New())` before the routes. Also examine the data of the request, for example with `value, ok := body[\"name\"].(string)`.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A client sends a request without the expected header, parameter, or field.",
+		Assumes:     "No other code recovers from the panic.",
 	},
 	{
 		ID:          RuleOutsideTransaction,

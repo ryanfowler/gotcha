@@ -34,22 +34,23 @@ type Config = inspect.Config
 // analyzer also runs on each dependency of a package, so an entry that is not necessary costs time.
 // TestRulesNameTheirFacts compares the table with the code.
 var factsOf = map[string][]*analysis.Analyzer{
-	report.RuleHTTPBodyLeak:     {inspect.HelperAnalyzer},
-	report.RuleResourceLeak:     {inspect.HelperAnalyzer},
-	report.RuleAfterCancel:      {inspect.HelperAnalyzer},
-	report.RuleUseAfterError:    {inspect.HelperAnalyzer, errcheck.FailureAnalyzer},
-	report.RuleEarlyUse:         {inspect.HelperAnalyzer, errcheck.FailureAnalyzer},
-	report.RuleTypedNil:         {errcheck.NilErrorAnalyzer},
-	report.RuleNilResultUse:     {errcheck.NilResultAnalyzer},
-	report.RuleEndedContext:     {resource.ContextAnalyzer},
-	report.RuleEarlyEnv:         {misuse.EnvAnalyzer},
-	report.RuleLostUpdate:       {misuse.SQLiteAnalyzer},
-	report.RuleRequestInSQL:     {security.TextAnalyzer},
-	report.RuleRequestInPath:    {security.TextAnalyzer},
-	report.RuleRequestInCommand: {security.TextAnalyzer},
-	report.RulePasswordInReply:  {security.PasswordAnalyzer},
-	report.RuleCodeInReply:      {security.JSONAnalyzer},
-	report.RuleIgnoredHashError: {security.HashAnalyzer},
+	report.RuleHTTPBodyLeak:       {inspect.HelperAnalyzer},
+	report.RuleResourceLeak:       {inspect.HelperAnalyzer},
+	report.RuleAfterCancel:        {inspect.HelperAnalyzer},
+	report.RuleUseAfterError:      {inspect.HelperAnalyzer, errcheck.FailureAnalyzer},
+	report.RuleEarlyUse:           {inspect.HelperAnalyzer, errcheck.FailureAnalyzer},
+	report.RuleTypedNil:           {errcheck.NilErrorAnalyzer},
+	report.RuleNilResultUse:       {errcheck.NilResultAnalyzer},
+	report.RuleEndedContext:       {resource.ContextAnalyzer},
+	report.RuleEarlyEnv:           {misuse.EnvAnalyzer},
+	report.RuleLostUpdate:         {misuse.SQLiteAnalyzer},
+	report.RuleRequestInSQL:       {security.TextAnalyzer},
+	report.RuleRequestInPath:      {security.TextAnalyzer},
+	report.RuleRequestInCommand:   {security.TextAnalyzer},
+	report.RulePasswordInReply:    {security.PasswordAnalyzer},
+	report.RuleCodeInReply:        {security.JSONAnalyzer},
+	report.RuleIgnoredHashError:   {security.HashAnalyzer},
+	report.RuleRequestStopsServer: {security.PanicAnalyzer},
 }
 
 // FactAnalyzers returns the analyzers whose facts the rules of cfg need from the dependencies of a package. Most rules
@@ -248,6 +249,7 @@ var checks = []struct {
 	{report.RuleIgnoredRequest, errcheck.CheckIgnoredRequestErrors},
 	{report.RuleUnverifiedPayment, security.CheckPaymentEvents},
 	{report.RuleLostQueryError, resource.CheckLostQueryErrors},
+	{report.RuleRequestStopsServer, security.CheckRequestPanics},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }

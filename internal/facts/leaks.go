@@ -145,3 +145,20 @@ func (*HashesPassword) AFact() {}
 type UsesSQLite struct{}
 
 func (*UsesSQLite) AFact() {}
+
+// RequestPanics is the fact that a package has handlers of fiber in which a request can cause a panic, or code that prevents
+// that such a panic stops the server.
+type RequestPanics struct {
+	Sites       []PanicSite
+	Recovers    bool // the package recovers from the panic of a handler
+	ChecksLogin bool // the package uses a middleware that refuses a request without a correct header Authorization
+}
+
+// PanicSite is a place at which a request can cause a panic.
+type PanicSite struct {
+	At    string // the file and the line
+	Cause string // what the request must be like, as a part of a sentence
+	Login bool   // the header Authorization or a cookie causes the panic
+}
+
+func (*RequestPanics) AFact() {}
