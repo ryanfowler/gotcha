@@ -179,6 +179,17 @@ func again() {
 		fmt.Println(*host)
 	}
 }
+
+func twoParses() {
+	config := flag.String("config", "", "")
+	port := flag.String("port", "80", "")
+	flag.Parse()
+	if *config != "" {
+		_ = flag.Set("port", "90")
+	}
+	flag.Parse()
+	fmt.Println(*port)
+}
 `)
 	// Dereferencing an imported global before reading a local flag global must not
 	// poison the initialValue cache and hide unparsed-flag findings.

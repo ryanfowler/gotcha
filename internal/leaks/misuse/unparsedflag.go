@@ -64,8 +64,11 @@ func checkFlagReads(c *inspect.Checker, fn *ssa.Function) {
 			reportUnparsedFlag(c, fn, made, read, token.NoPos)
 			continue
 		}
+		if slices.ContainsFunc(parses, func(parse *ssa.Call) bool { return engine.Reaches(parse, read, inspect.Never, nil) }) {
+			continue
+		}
 		for _, parse := range parses {
-			if engine.Reaches(read, parse, inspect.Never, nil) && !engine.Reaches(parse, read, inspect.Never, nil) {
+			if engine.Reaches(read, parse, inspect.Never, nil) {
 				reportUnparsedFlag(c, fn, made, read, parse.Pos())
 				break
 			}
