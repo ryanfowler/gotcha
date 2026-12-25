@@ -33,11 +33,19 @@ func ExclusiveCall(common *ssa.CallCommon) (ssa.Value, *Limit) {
 	var object ssa.Value
 	if common.IsInvoke() {
 		m, object = common.Method, common.Value
-	} else if callee := common.StaticCallee(); callee != nil && len(common.Args) > 0 {
+	} else if callee := common.StaticCallee(); callee != nil {
 		m, _ = callee.Object().(*types.Func)
-		object = common.Args[0]
+		if strings.HasPrefix(callee.Synthetic, "bound method") {
+			mc, ok := common.Value.(*ssa.MakeClosure)
+			if !ok || len(mc.Bindings) != 1 {
+				return nil, nil
+			}
+			object = mc.Bindings[0]
+		} else if len(common.Args) > 0 {
+			object = common.Args[0]
+		}
 	}
-	if m == nil || m.Pkg() == nil {
+	if m == nil || m.Pkg() == nil || object == nil {
 		return nil, nil
 	}
 	switch {
@@ -56,7 +64,7 @@ func ExclusiveCall(common *ssa.CallCommon) (ssa.Value, *Limit) {
 		case "Write", "WriteHeader":
 			return object, ResponseWriter
 		}
-	case isWebsocketConn(m.Signature().Recv().Type()):
+	case isWebsocketConn(m.Signature().Recv().Type()) && isWebsocketConn(object.Type()):
 		switch m.Name() {
 		case "WriteMessage", "WriteJSON", "WritePreparedMessage", "NextWriter":
 			return object, websocketWriter

@@ -30,7 +30,7 @@ const (
 // Index >= 0 and check the container type.
 type PathStep struct {
 	Kind  StepKind
-	Name  string // field name for StepField (without '.') or unquoted key for StepMapKey
+	Name  string // field name for StepField (without '.'), unquoted key for StepMapKey, or part name for StepSomeState (without ".~")
 	Index int64  // constant integer index/key for StepIndex
 }
 
@@ -54,7 +54,7 @@ func (s PathStep) String() string {
 	case StepSliceRange:
 		return "[0..]"
 	case StepSomeState:
-		return SomeState
+		return SomeState + s.Name
 	default:
 		return ""
 	}
@@ -114,10 +114,10 @@ func ParsePath(path string) ([]PathStep, bool) {
 			steps = append(steps, PathStep{Kind: StepAllElems})
 		case "[0..]":
 			steps = append(steps, PathStep{Kind: StepSliceRange})
-		case SomeState:
-			steps = append(steps, PathStep{Kind: StepSomeState})
 		default:
-			if strings.HasPrefix(raw, ".") && len(raw) > 1 {
+			if rest, ok := strings.CutPrefix(raw, SomeState); ok {
+				steps = append(steps, PathStep{Kind: StepSomeState, Name: rest})
+			} else if strings.HasPrefix(raw, ".") && len(raw) > 1 {
 				steps = append(steps, PathStep{Kind: StepField, Name: raw[1:]})
 			} else if len(raw) >= 3 && raw[0] == '[' && raw[len(raw)-1] == ']' {
 				inner := raw[1 : len(raw)-1]
@@ -267,6 +267,9 @@ func (p AccessPath) Relation(o AccessPath) AliasRelation {
 }
 
 func stepsMayOverlap(a, b PathStep) bool {
+	if a.Kind == StepSomeState && b.Kind == StepSomeState {
+		return a.Name == "" || b.Name == "" || a.Name == b.Name
+	}
 	if a.Kind == StepSomeState || b.Kind == StepSomeState {
 		return true
 	}

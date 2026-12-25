@@ -105,6 +105,7 @@ func fieldAddrEscape(ch chan *int) {
 var (
 	globalSlice []*Store
 	globalMap   map[string]*Store
+	globalInts  []int
 )
 
 type runner interface{ run() }
@@ -182,6 +183,49 @@ func typeAssertGo() {
 	if r, ok := any(s).(runner); ok {
 		go r.run()
 	}
+}
+
+func copyToGlobal() {
+	s := &Store{}
+	local := []*Store{s}
+	copy(globalSlice, local)
+}
+
+func copyToParam(dst []*Store) {
+	s := &Store{}
+	local := []*Store{s}
+	copy(dst, local)
+}
+
+func copyToLocalOnly() int {
+	s := &Store{}
+	local := []*Store{s}
+	dst := make([]*Store, 1)
+	copy(dst, local)
+	return len(dst)
+}
+
+func copyToLocalThenGlobal() {
+	s := &Store{}
+	local := []*Store{s}
+	dst := make([]*Store, 1)
+	copy(dst, local)
+	globalSlice = dst
+}
+
+func copyFreshSliceInts(n int) {
+	localInts := make([]int, n)
+	copy(globalInts, localInts)
+}
+
+func copyFreshSliceOfPointers(n int) {
+	local := make([]*Store, n)
+	copy(globalSlice, local)
+}
+
+func copyFreshArraySlice() {
+	localInts := make([]int, 4)
+	copy(globalInts, localInts)
 }
 
 // Traps: the object must stay fresh in the functions below.
@@ -264,6 +308,10 @@ func TestEscapes(t *testing.T) {
 		{"nestedClosureGo", true, false},
 		{"closureStoresGlobal", true, false},
 		{"typeAssertGo", true, false},
+		{"copyToGlobal", true, false},
+		{"copyToParam", true, false},
+		{"copyToLocalOnly", false, false},
+		{"copyToLocalThenGlobal", true, false},
 		{"localHolderOnly", false, false},
 		{"localSliceOnly", false, false},
 	}
@@ -283,6 +331,32 @@ func TestEscapes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEscapesCopyFreshSliceDoesNotEscape(t *testing.T) {
+	res := buildSSA(t, escapeSrc)
+	for _, name := range []string{"copyFreshSliceInts", "copyFreshSliceOfPointers"} {
+		t.Run(name, func(t *testing.T) {
+			fn := srcFunc(t, res, name)
+			ms, ok := findInstr(fn, func(*ssa.MakeSlice) bool { return true })
+			if !ok {
+				t.Fatalf("no MakeSlice found in %s", name)
+			}
+			if EscapesToConcurrency(ms, fn) {
+				t.Errorf("%s: EscapesToConcurrency(MakeSlice) = true, want false", name)
+			}
+		})
+	}
+	t.Run("copyFreshArraySlice", func(t *testing.T) {
+		fn := srcFunc(t, res, "copyFreshArraySlice")
+		alloc, ok := findInstr(fn, func(*ssa.Alloc) bool { return true })
+		if !ok {
+			t.Fatal("no Alloc found in copyFreshArraySlice")
+		}
+		if EscapesToConcurrency(alloc, fn) {
+			t.Error("copyFreshArraySlice: EscapesToConcurrency(Alloc) = true, want false")
+		}
+	})
 }
 
 // An object stays fresh when only an object that it points to escapes, or
@@ -419,6 +493,30 @@ func oneOfTwo(t *T, isNew bool) {
 	}
 	t.n = 1 // param
 }
+
+func getPool() any { return &T{} }
+func useAny(any)   {}
+
+func poolGetEscape() {
+	v := getPool()
+	obj := v.(*T)
+	obj.n = 1 // before
+	go useAny(v)
+	obj.n = 2 // after
+}
+
+func poolGetEscapeBeforeAssert() {
+	v := getPool()
+	go useAny(v)
+	obj := v.(*T)
+	obj.n = 1 // afterAssert
+}
+
+func poolGetNoEscape() {
+	v := getPool()
+	obj := v.(*T)
+	obj.n = 1 // private
+}
 `
 
 // storeAt returns the Store instruction of fn (or of a closure in fn)
@@ -445,7 +543,7 @@ func TestFreshnessPrivate(t *testing.T) {
 	res := buildSSA(t, freshSrc)
 	isFreshCall := func(c *ssa.Call) bool {
 		callee := c.Call.StaticCallee()
-		return callee != nil && callee.Name() == "newT"
+		return callee != nil && (callee.Name() == "newT" || callee.Name() == "getPool")
 	}
 	tests := []struct {
 		fn, comment string
@@ -464,6 +562,10 @@ func TestFreshnessPrivate(t *testing.T) {
 		{"sharedInLocalMap", "shared", false},
 		{"throughInterface", "asserted", false},
 		{"oneOfTwo", "param", false},
+		{"poolGetEscape", "before", true},
+		{"poolGetEscape", "after", false},
+		{"poolGetEscapeBeforeAssert", "afterAssert", false},
+		{"poolGetNoEscape", "private", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.fn+"/"+tt.comment, func(t *testing.T) {
@@ -474,6 +576,26 @@ func TestFreshnessPrivate(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("NeverEscapes/TypeAssert", func(t *testing.T) {
+		fresh := &Freshness{IsFreshCall: isFreshCall}
+		for _, tc := range []struct {
+			fn   string
+			want bool
+		}{
+			{"poolGetEscape", false},
+			{"poolGetEscapeBeforeAssert", false},
+			{"poolGetNoEscape", true},
+		} {
+			ta, ok := findInstr(srcFunc(t, res, tc.fn), func(*ssa.TypeAssert) bool { return true })
+			if !ok {
+				t.Fatalf("no TypeAssert in %s", tc.fn)
+			}
+			if got := fresh.NeverEscapes(ta); got != tc.want {
+				t.Errorf("%s: NeverEscapes = %v, want %v", tc.fn, got, tc.want)
+			}
+		}
+	})
 }
 
 func TestMayPrecede(t *testing.T) {

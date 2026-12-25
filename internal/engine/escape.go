@@ -287,10 +287,19 @@ func (t *tracer) visit(x ssa.Value) {
 				t.store(r.Map, at, via)
 			}
 		case *ssa.Call:
-			// append(slice, x...) gives a slice that holds x.
-			if b, ok := r.Call.Value.(*ssa.Builtin); ok && b.Name() == "append" {
-				t.add(r, taintHolder, via)
-				break
+			if b, ok := r.Call.Value.(*ssa.Builtin); ok {
+				switch b.Name() {
+				case "append":
+					// append(slice, x...) gives a slice that holds x.
+					t.add(r, taintHolder, via)
+					continue
+				case "copy":
+					// copy(dst, src) stores elements of src into dst.
+					if holder && len(r.Call.Args) == 2 && r.Call.Args[1] == x {
+						t.store(r.Call.Args[0], at, via)
+					}
+					continue
+				}
 			}
 			if t.argEscapes != nil {
 				for i, arg := range r.Call.Args {
@@ -518,14 +527,15 @@ func (f *Freshness) holdsPrivate(m *ssa.MakeMap, at ssa.Instruction, seen map[ss
 // beforeEscape reports whether no escape of the new object root can execute
 // before at.
 func (f *Freshness) beforeEscape(root ssa.Value, at ssa.Instruction) bool {
-	escapes := f.escapesOf(root)
+	origin := f.escapeRoot(root)
+	escapes := f.escapesOf(origin)
 	if len(escapes) == 0 {
 		return true
 	}
-	if root.Parent() != at.Parent() {
+	if origin.Parent() != at.Parent() {
 		return false
 	}
-	birth, _ := root.(ssa.Instruction)
+	birth, _ := origin.(ssa.Instruction)
 	for _, e := range escapes {
 		if MayPrecede(e, at, birth) {
 			return false
@@ -537,7 +547,17 @@ func (f *Freshness) beforeEscape(root ssa.Value, at ssa.Instruction) bool {
 // NeverEscapes reports whether v is a new object that stays private for
 // the whole run of the function that creates it.
 func (f *Freshness) NeverEscapes(v ssa.Value) bool {
-	return f.isNewObject(v) && len(f.escapesOf(v)) == 0
+	return f.isNewObject(v) && len(f.escapesOf(f.escapeRoot(v))) == 0
+}
+
+// escapeRoot returns the value whose escapes determine whether root has escaped.
+// For a TypeAssert on a fresh interface value (such as pool.Get().(*T)), an
+// escape of the underlying interface value also exposes the asserted object.
+func (f *Freshness) escapeRoot(root ssa.Value) ssa.Value {
+	if ta, ok := root.(*ssa.TypeAssert); ok {
+		return ta.X
+	}
+	return root
 }
 
 func (f *Freshness) isNewObject(v ssa.Value) bool {

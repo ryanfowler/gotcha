@@ -121,10 +121,13 @@ func Sources(v ssa.Value) []ssa.Value {
 func ReturnedValue(ret *ssa.Return, i int) ssa.Value {
 	v := ret.Results[i]
 	load, ok := v.(*ssa.UnOp)
-	if !ok || load.Op != token.MUL {
+	if !ok || load.Op != token.MUL || load.Block() != ret.Block() {
 		return v
 	}
 	for _, instr := range ret.Block().Instrs {
+		if instr == load {
+			break
+		}
 		if store, ok := instr.(*ssa.Store); ok && store.Addr == load.X {
 			v = store.Val
 		}
