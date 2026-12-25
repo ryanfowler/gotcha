@@ -217,6 +217,46 @@ func TestVerifyUnparsed(t *testing.T) {
 	}
 }
 
+func TestHashFilesCompiledModTime(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "a.go")
+	edited := filepath.Join(dir, "b.go")
+	made := filepath.Join(dir, "a.cgo1.go")
+	writeFile(t, source, "package a")
+	writeFile(t, edited, "package a")
+	writeFile(t, made, "package a")
+
+	loadStart := time.Now()
+	past := loadStart.Add(-time.Hour)
+	future := loadStart.Add(time.Hour)
+	for path, mtime := range map[string]time.Time{
+		source: past,
+		edited: future,
+		made:   future,
+	} {
+		if err := os.Chtimes(path, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	n := &pkgNode{pkg: &packages.Package{
+		GoFiles:         []string{source, edited},
+		CompiledGoFiles: []string{made, edited},
+	}}
+	c := &diskCache{loadStart: loadStart}
+	c.hashFiles([]*pkgNode{n}, 1)
+
+	if !c.isCurrent(source, []byte("package a")) {
+		t.Error("unchanged source file is not current")
+	}
+	if !c.isCurrent(made, []byte("package a")) {
+		t.Error("compiled cgo file with newer mtime is not current")
+	}
+	if c.isCurrent(edited, []byte("package a")) {
+		t.Error("source file edited after loadStart is still current")
+	}
+}
+
 // After a run, the file set must be empty, and the errors must still have their
 // positions.
 func TestRunReleasesFiles(t *testing.T) {

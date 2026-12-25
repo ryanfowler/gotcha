@@ -216,7 +216,15 @@ func (c *checker) getsGoPointer(v *ssa.Alloc, addr ssa.Value, site ssa.Instructi
 				return true
 			}
 		case *ssa.MakeClosure:
-			if !mayPrecede(x) {
+			// Check whether a use of the closure can precede site, not its
+			// creation. A deferred closure runs after site when site != nil.
+			refs := x.Referrers()
+			if refs == nil || !slices.ContainsFunc(*refs, func(use ssa.Instruction) bool {
+				if d, ok := use.(*ssa.Defer); ok && d.Call.Value == x && site != nil {
+					return false
+				}
+				return mayPrecede(use)
+			}) {
 				continue
 			}
 			fn, ok := x.Fn.(*ssa.Function)

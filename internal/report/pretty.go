@@ -823,10 +823,26 @@ func (p *pretty) diff(fix SuggestedFix) []string {
 	var entries []diffLine
 	maxLine := 0
 	delta := make(map[string]int) // running new-file line offset per file
-	for _, edit := range inFileOrder(fix.Edits) {
+	edits := inFileOrder(fix.Edits)
+	for i := 0; i < len(edits); i++ {
+		edit := edits[i]
 		text, ok := p.sources.text(edit.File)
 		if !ok || edit.Start < 0 || edit.End < edit.Start || edit.End > len(text) {
 			return nil
+		}
+		// Join consecutive edits on the same line so the preview shows one
+		// combined change instead of separate partial lines.
+		for i+1 < len(edits) {
+			next := edits[i+1]
+			if next.File != edit.File || next.Start < edit.End || next.End < next.Start || next.End > len(text) {
+				break
+			}
+			if strings.IndexByte(text[edit.End:next.Start], '\n') >= 0 {
+				break
+			}
+			edit.NewText += text[edit.End:next.Start] + next.NewText
+			edit.End = next.End
+			i++
 		}
 		// Compare the whole lines that the edit touches.
 		from := strings.LastIndexByte(text[:edit.Start], '\n') + 1

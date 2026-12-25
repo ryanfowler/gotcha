@@ -186,6 +186,41 @@ func (t *tail) Inc() { atomic.AddUint64(&t.n, 1) }
 
 func (o *outer) Inc() { o.tail.Inc() }
 
+// Indirect nesting also moves the counter to a multiple of 8.
+type nestedTail struct {
+	state uint32
+	n     uint64
+}
+
+type nestedMid struct {
+	t nestedTail
+}
+
+type nestedOuter struct {
+	flags uint32
+	m     nestedMid
+}
+
+func (t *nestedTail) Inc() { atomic.AddUint64(&t.n, 1) }
+
+func (o *nestedOuter) Inc() { o.m.t.Inc() }
+
+// An array field at offset 4 also moves the element counter to a multiple of 8.
+type arrayTail struct {
+	state uint32
+	n     uint64
+	pad   uint32
+}
+
+type arrayOuter struct {
+	flags uint32
+	as    [2]arrayTail
+}
+
+func (a *arrayTail) Inc() { atomic.AddUint64(&a.n, 1) }
+
+func (o *arrayOuter) Inc() { o.as[0].Inc() }
+
 // ---- One finding for a struct: its layout is the defect.
 
 type Stats struct {

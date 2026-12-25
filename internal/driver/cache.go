@@ -161,8 +161,12 @@ func (c *diskCache) lookUp(nodes []*pkgNode, workers int) {
 // is not readable has no hash.
 func (c *diskCache) hashFiles(nodes []*pkgNode, workers int) {
 	c.files = make(map[string]sourceFile)
+	isSource := make(map[string]bool)
 	var paths []string
 	for _, n := range nodes {
+		for _, path := range n.pkg.GoFiles {
+			isSource[path] = true
+		}
 		for path := range sourceFiles(n.pkg) {
 			if _, ok := c.files[path]; !ok {
 				c.files[path] = sourceFile{}
@@ -171,7 +175,7 @@ func (c *diskCache) hashFiles(nodes []*pkgNode, workers int) {
 		}
 	}
 	files := make([]sourceFile, len(paths))
-	eachParallel(len(paths), workers, func(i int) { files[i] = c.hashFile(paths[i]) })
+	eachParallel(len(paths), workers, func(i int) { files[i] = c.hashFile(paths[i], isSource[paths[i]]) })
 	for i, path := range paths {
 		c.files[path] = files[i]
 	}
@@ -295,8 +299,11 @@ func (c *diskCache) verifyUnparsed(pkg *packages.Package) bool {
 	return true
 }
 
-// hashFile describes a file as it is now.
-func (c *diskCache) hashFile(path string) sourceFile {
+// hashFile describes a file as it is now. When checkModTime is true, it marks
+// the file as edited if its modification time is after loadStart. Generated
+// files in CompiledGoFiles pass false because go list can touch GOCACHE during
+// the load.
+func (c *diskCache) hashFile(path string, checkModTime bool) sourceFile {
 	f, err := os.Open(path)
 	if err != nil {
 		return sourceFile{}
@@ -307,16 +314,20 @@ func (c *diskCache) hashFile(path string) sourceFile {
 	if err != nil {
 		return sourceFile{}
 	}
-	// The time must come after the content. Then it also shows an edit just before
-	// the content was read, and isCurrent finds each later edit.
-	info, err := f.Stat()
-	if err != nil {
-		return sourceFile{}
+	var edited bool
+	if checkModTime {
+		// The time must come after the content. Then it also shows an edit just before
+		// the content was read, and isCurrent finds each later edit.
+		info, err := f.Stat()
+		if err != nil {
+			return sourceFile{}
+		}
+		edited = info.ModTime().After(c.loadStart)
 	}
 	return sourceFile{
 		sum:    hex.EncodeToString(h.Sum(nil)),
 		size:   size,
-		edited: info.ModTime().After(c.loadStart),
+		edited: edited,
 	}
 }
 

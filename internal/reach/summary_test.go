@@ -316,3 +316,76 @@ func start_%[1]s(s *server_%[1]s) { http.Handle("/", s) }
 		}
 	}
 }
+
+// TestFrameworkHandlers checks that whole-program analysis recognizes request
+// handlers of Echo v1/v5 and Fiber v1/v3.
+func TestFrameworkHandlers(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		stubPath string
+		stubCode string
+		imp      string
+		param    string
+	}{
+		{
+			name:     "echo v1",
+			stubPath: "github.com/labstack/echo/echo.go",
+			stubCode: "package echo\ntype Context interface{}\nfunc GET(p string, h func(Context) error) {}\n",
+			imp:      "github.com/labstack/echo",
+			param:    "echo.Context",
+		},
+		{
+			name:     "echo v5",
+			stubPath: "github.com/labstack/echo/v5/echo.go",
+			stubCode: "package echo\ntype Context struct{}\nfunc GET(p string, h func(*Context) error) {}\n",
+			imp:      "github.com/labstack/echo/v5",
+			param:    "*echo.Context",
+		},
+		{
+			name:     "fiber v1",
+			stubPath: "github.com/gofiber/fiber/fiber.go",
+			stubCode: "package fiber\ntype Ctx struct{}\nfunc Get(p string, h func(*Ctx)) {}\n",
+			imp:      "github.com/gofiber/fiber",
+			param:    "*fiber.Ctx",
+		},
+		{
+			name:     "fiber v3",
+			stubPath: "github.com/gofiber/fiber/v3/fiber.go",
+			stubCode: "package fiber\ntype Ctx interface{}\nfunc Get(p string, h func(Ctx) error) {}\n",
+			imp:      "github.com/gofiber/fiber/v3",
+			param:    "fiber.Ctx",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			regCall := "echo.GET(\"/\", s.hit)"
+			ret := " error { s.hits[\"a\"]++; return nil }"
+			if tc.name == "fiber v1" {
+				regCall = "fiber.Get(\"/\", s.hit)"
+				ret = " { s.hits[\"a\"]++ }"
+			} else if tc.name == "fiber v3" {
+				regCall = "fiber.Get(\"/\", s.hit)"
+			}
+			app := fmt.Sprintf(`package p
+
+import %q
+
+type server struct{ hits map[string]int }
+
+func (s *server) hit(c %s)%s
+
+func start(s *server) { %s }
+`, tc.imp, tc.param, ret, regCall)
+			sum := analyzeSummary(t, map[string]string{
+				tc.stubPath: tc.stubCode,
+				"p/p.go":    app,
+			}, "p")
+			if !slices.ContainsFunc(sum.Entries, func(e entry) bool { return e.Func == "(*p.server).hit" }) {
+				t.Errorf("no request entry for (*p.server).hit in %+v", sum.Entries)
+			}
+			findings := Join([]*Summary{sum}).Races(map[string]bool{report.RuleRequestRace: true})
+			if len(findings) == 0 {
+				t.Error("expected request-race finding, got none")
+			}
+		})
+	}
+}
