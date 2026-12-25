@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleTokenWithoutEnd        = "token-without-end"
 	RuleServedEnvFile          = "served-env-file"
 	RuleUncheckedToken         = "unchecked-token"
 	RulePasswordInReply        = "password-in-reply"
@@ -2115,6 +2116,18 @@ var Rules = []RuleInfo{
 		Consequence: ConsequenceVulnerability,
 		Trigger:     "A client asks for the file .env.",
 		Assumes:     "The file .env is in the working folder of the server, and no other code refuses the request.",
+	},
+	{
+		ID:          RuleTokenWithoutEnd,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Summary:     "a token of a person that is valid forever",
+		Finds:       "A JSON web token for the login of a person that has no end, as in `jwt.NewWithClaims(method, jwt.MapClaims{\"user_id\": id})`. A stolen token is then valid until the server gets a new key. The rule is silent if the code can add the end later, or if a claim such as `session_id` lets the server refuse the token. Set the claim `exp`",
+		Cause:       "The claims of the token identify a person, but have no \"exp\". The packages for JSON web tokens accept a token without an end at each time. A person who steals such a token can use the account until the server gets a new key.",
+		Fix:         "Set \"exp\" to a time such as time.Now().Add(time.Hour).Unix().",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A person gets the token of a different person, for example from a log or from a browser.",
+		Assumes:     "The server does not keep the token itself, and thus cannot refuse it.",
 	},
 	{
 		ID:          RuleOutsideTransaction,
