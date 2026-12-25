@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
@@ -139,11 +138,7 @@ func TestSupport(t *testing.T) {
 // support.
 func outliers(t *testing.T, args ...string) []string {
 	t.Helper()
-	_, out, errOut := gotcha(t, append(append([]string{"-format=json"}, args...), "./...")...)
-	var rep report.Report
-	if err := json.Unmarshal([]byte(out), &rep); err != nil {
-		t.Fatalf("%v\n%s%s", err, out, errOut)
-	}
+	rep := jsonReport(t, append(args, "./...")...)
 	var got []string
 	for _, f := range rep.Findings {
 		if f.Rule == report.RuleUnlockedOutlier || f.Rule == report.RuleProtectedData {

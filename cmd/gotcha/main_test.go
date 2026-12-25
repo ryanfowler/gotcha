@@ -126,6 +126,17 @@ func gotcha(t *testing.T, args ...string) (status int, stdout, stderr string) {
 	return status, out.String(), errOut.String()
 }
 
+// jsonReport runs gotcha with -format=json and decodes the report.
+func jsonReport(t *testing.T, args ...string) report.Report {
+	t.Helper()
+	_, out, errOut := gotcha(t, append([]string{"-format=json"}, args...)...)
+	var rep report.Report
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("%v\n%s%s", err, out, errOut)
+	}
+	return rep
+}
+
 func TestCheckText(t *testing.T) {
 	module(t, map[string]string{"demo.go": demo})
 	status, out, errOut := gotcha(t, "./...")

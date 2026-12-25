@@ -260,6 +260,22 @@ func findingsAt(t *testing.T, repo, revision string, files []string, rules strin
 	return findings, nil
 }
 
+// repairedModule creates a git repository with files at HEAD^ and file updated
+// to after at HEAD, returning its directory.
+func repairedModule(t *testing.T, files map[string]string, file, after string) string {
+	t.Helper()
+	repo := module(t, files)
+	git(t, repo, "init", "-q")
+	commit := func(msg string) {
+		git(t, repo, "add", ".")
+		git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--no-gpg-sign", "-qm", msg)
+	}
+	commit("before")
+	write(t, filepath.Join(repo, file), after)
+	commit("after")
+	return repo
+}
+
 // git runs a Git command in dir and returns its output. The test fails
 // if the command fails.
 func git(t *testing.T, dir string, args ...string) string {
