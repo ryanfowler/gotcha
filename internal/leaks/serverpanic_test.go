@@ -1,6 +1,7 @@
 package leaks_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -325,6 +326,156 @@ func run() {
 }
 `,
 			}), "p")
+		})
+	}
+}
+
+// grpcFiles has the packages for a server of gRPC.
+var grpcFiles = map[string]string{
+	"google.golang.org/grpc/grpc.go": `package grpc
+
+import (
+	"context"
+	"net"
+)
+
+type Server struct{}
+type ServerOption interface{}
+type UnaryServerInfo struct{}
+type UnaryHandler func(ctx context.Context, req any) (any, error)
+
+func NewServer(opts ...ServerOption) *Server  { return &Server{} }
+func (s *Server) Serve(l net.Listener) error { return nil }
+`,
+	"google.golang.org/grpc/metadata/metadata.go": `package metadata
+
+import "context"
+
+type MD map[string][]string
+
+func (md MD) Get(key string) []string                                    { return nil }
+func FromIncomingContext(ctx context.Context) (MD, bool)               { return nil, false }
+func ValueFromIncomingContext(ctx context.Context, key string) []string { return nil }
+`,
+	"github.com/grpc-ecosystem/go-grpc-middleware/recovery/recovery.go": `package recovery
+
+func Interceptor() any { return nil }
+`,
+	"p/pb/pb.go": `package pb
+
+type UnimplementedUsersServer struct{}
+
+type Address struct{ City string }
+
+func (*Address) ProtoMessage()     {}
+func (a *Address) GetCity() string { return "" }
+
+type User struct {
+	Name    string
+	Address *Address
+}
+
+func (*User) ProtoMessage()           {}
+func (u *User) GetName() string       { return "" }
+func (u *User) GetAddress() *Address { return nil }
+
+type Request struct {
+	User  *User
+	Limit *int32
+	Users []*User
+}
+
+func (*Request) ProtoMessage()      {}
+func (r *Request) GetUser() *User { return nil }
+
+type Reply struct{ Name string }
+
+func (*Reply) ProtoMessage() {}
+`,
+}
+
+func TestRequestStopsServerGRPC(t *testing.T) {
+	t.Parallel()
+	const (
+		handler = "func (s *Users) Add(ctx context.Context, req *pb.Request) (*pb.Reply, error) {\n"
+		end     = "\n}\n"
+		reply   = "\n\treturn &pb.Reply{Name: name}, nil" + end
+	)
+	for name, tc := range map[string]struct {
+		code, imports string
+		want          string
+	}{
+		"field":          {code: handler + "name := req.User.Name" + reply, want: "field User"},
+		"getter":         {code: handler + "name := req.GetUser().Address.City" + reply, want: "field User"},
+		"optional":       {code: handler + "name := fmt.Sprint(*req.Limit)" + reply, want: "field Limit"},
+		"index":          {code: handler + "md, _ := metadata.FromIncomingContext(ctx)\nname := md[\"tenant\"][0]" + reply, want: "no value for tenant"},
+		"get":            {code: handler + "md, ok := metadata.FromIncomingContext(ctx)\nif !ok {\nreturn nil, nil\n}\nname := md.Get(\"Tenant\")[0]" + reply, want: "no value for tenant"},
+		"value":          {code: handler + "name := metadata.ValueFromIncomingContext(ctx, \"tenant\")[0]" + reply, want: "no value for tenant"},
+		"other field":    {code: handler + "if req.Limit == nil {\nreturn nil, nil\n}\nname := req.User.Name" + reply, want: "field User"},
+		"later":          {code: handler + "name := req.User.Name\nif err := s.check(req); err != nil {\nreturn nil, err\n}" + reply + "func (s *Users) check(req *pb.Request) error { return nil }", want: "field User"},
+		"getters":        {code: handler + "name := req.GetUser().GetAddress().GetCity()" + reply},
+		"nil":            {code: handler + "if req.User == nil {\nreturn nil, nil\n}\nname := req.User.Name" + reply},
+		"nil getter":     {code: handler + "if req.GetUser() == nil {\nreturn nil, nil\n}\nname := req.User.Name" + reply},
+		"set":            {code: handler + "req.User = &pb.User{}\nname := req.User.Name" + reply},
+		"validated":      {code: handler + "if err := s.check(req); err != nil {\nreturn nil, err\n}\nname := req.User.Name" + reply + "func (s *Users) check(req *pb.Request) error { return nil }"},
+		"elements":       {code: handler + "name := \"\"\nfor _, user := range req.Users {\nname += user.Name\n}" + reply},
+		"length":         {code: handler + "md, _ := metadata.FromIncomingContext(ctx)\nif len(md[\"tenant\"]) == 0 {\nreturn nil, nil\n}\nname := md[\"tenant\"][0]" + reply},
+		"exists":         {code: handler + "md, _ := metadata.FromIncomingContext(ctx)\ntenant, ok := md[\"tenant\"]\nif !ok {\nreturn nil, nil\n}\nname := tenant[0]" + reply},
+		"always sent":    {code: handler + "md, _ := metadata.FromIncomingContext(ctx)\nname := md[\":authority\"][0]" + reply},
+		"no server":      {code: "func help(ctx context.Context, req *pb.Request) string { return req.User.Name }"},
+		"recovery":       {code: handler + "name := req.User.Name" + reply, imports: `_ "github.com/grpc-ecosystem/go-grpc-middleware/recovery"`},
+		"own recovery":   {code: handler + "name := req.User.Name" + reply + "func guard(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (reply any, err error) {\ndefer func() {\nif recover() != nil {\nerr = context.Canceled\n}\n}()\nreturn next(ctx, req)\n}"},
+		"in interceptor": {code: handler + "md, _ := metadata.FromIncomingContext(ctx)\nname := md[\"tenant\"][0]" + reply + "func auth(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {\nmd, _ := metadata.FromIncomingContext(ctx)\nif len(md.Get(\"tenant\")) == 0 {\nreturn nil, context.Canceled\n}\nreturn next(ctx, req)\n}"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			files := map[string]string{
+				"p/users/users.go": `package users
+
+import (
+	"context"
+	"fmt"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
+	"p/pb"
+	` + tc.imports + `
+)
+
+var (
+	_ = fmt.Sprint
+	_ metadata.MD
+	_ grpc.Server
+)
+
+type Users struct{ pb.UnimplementedUsersServer }
+
+` + tc.code + "\n",
+				"p/p.go": `package p
+
+import (
+	"net"
+
+	"google.golang.org/grpc"
+	"p/users"
+)
+
+func run(l net.Listener) {
+	_ = users.Users{}
+	server := grpc.NewServer()
+	server.Serve(l)WANT
+}
+`,
+			}
+			want := ""
+			if tc.want != "" {
+				want = ` // want "` + tc.want + `. gRPC does not recover"`
+			}
+			files["p/p.go"] = strings.Replace(files["p/p.go"], "WANT", want, 1)
+			for name, text := range grpcFiles {
+				files[name] = text
+			}
+			runFiles(t, report.RuleRequestStopsServer, files, "p")
 		})
 	}
 }
