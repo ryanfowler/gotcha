@@ -31,6 +31,7 @@ var (
 	total  int
 )
 
+func saveBytes(b []byte)      {}
 func save(id string)          {}
 func saveAll(u *User)         {}
 func find(id string) *User    { return nil }
@@ -72,6 +73,25 @@ func start(c *fiber.Ctx) error {
 	return nil
 }
 
+func keepsBody(c *fiber.Ctx) error {
+	go saveBytes(c.Body()) // want "copy it with bytes.Clone"
+	return nil
+}
+
+func copiesLate(c *fiber.Ctx) error {
+	id := c.Params("id")
+	go func() { save(id) }() // want "a goroutine keeps the result of c.Params"
+	id = strings.Clone(id)
+	return nil
+}
+
+func removesOther(c *fiber.Ctx) error {
+	names := map[string]User{}
+	delete(names, "x")
+	users[c.Params("id")] = User{} // want "a map for all requests keeps the result of c.Params"
+	return nil
+}
+
 func handler() fiber.Handler {
 	seen := map[string]int{}
 	return func(c *fiber.Ctx) error {
@@ -96,6 +116,8 @@ func copies(c *fiber.Ctx) error {
 func local(c *fiber.Ctx) error {
 	names := map[string]string{}
 	names["id"] = c.Params("id")
+	var stored sync.Map
+	stored.Store(c.Params("id"), 1)
 	user := find(c.Params("id"))
 	user.ID = c.Params("id")
 	return nil
@@ -103,6 +125,9 @@ func local(c *fiber.Ctx) error {
 
 func replaces(c *fiber.Ctx) error {
 	id := c.Params("id")
+	if id == "" {
+		return nil
+	}
 	id = strings.Clone(id)
 	go func() { save(id) }()
 	return nil

@@ -51,10 +51,14 @@ func CheckReusedTexts(c *inspect.Checker) {
 				return false
 			}
 			reported[text] = true // one copy corrects all places
+			copies := "strings.Clone"
+			if !types.Identical(text.Type(), types.Typ[types.String]) {
+				copies = "bytes.Clone"
+			}
 			source := "c." + inspect.CalleeOf(&text.Call).Name()
 			finding := c.Emit(fn, report.RuleReusedRequestText, engine.PosOf(instr), engine.Frame(fn).RelString(c.Pass.Pkg),
 				"a text of the request is kept after the handler returns",
-				place+" keeps the result of "+source+" at "+c.At(text.Pos())+", but fiber uses the memory of this text again for the next request, so the text changes after the handler returns; copy it with strings.Clone",
+				place+" keeps the result of "+source+" at "+c.At(text.Pos())+", but fiber uses the memory of this text again for the next request, so the text changes after the handler returns; copy it with "+copies,
 				[]report.Evidence{
 					{Pos: text.Pos(), Label: "the text uses the memory of the request"},
 					{Pos: engine.PosOf(instr), Label: place + " keeps the text", Kind: report.StepConflict},
@@ -92,30 +96,27 @@ func keptText(instr ssa.Instruction) (text *ssa.Call, place string) {
 		if closure, ok := x.Call.Value.(*ssa.MakeClosure); ok {
 			values = append(values, closure.Bindings...)
 		}
-		text = firstText(values)
+		text = firstText(x, values...)
 	case *ssa.MapUpdate:
 		if place = "a map for all requests"; isShared(x.Map) && !removesKey(x) {
-			text = firstText([]ssa.Value{x.Key, x.Value})
+			text = firstText(x, x.Key, x.Value)
 		}
 	case *ssa.Store:
 		if place = "a variable for all requests"; isSharedAddress(x.Addr) {
-			text = reusedText(x.Val, 0)
+			text = firstText(x, x.Val)
 		}
 	case *ssa.Call:
-		if place = "a map for all requests"; keepsArguments.HasFunc(inspect.CalleeOf(&x.Call)) {
-			text = firstText(inspect.ArgsOf(&x.Call))
+		if place = "a map for all requests"; keepsArguments.HasFunc(inspect.CalleeOf(&x.Call)) && isSharedAddress(inspect.ReceiverOf(&x.Call)) {
+			text = firstText(x, inspect.ArgsOf(&x.Call)...)
 		}
 	}
 	return text, place
 }
 
-func firstText(values []ssa.Value) *ssa.Call {
-	for _, v := range values {
-		if text := reusedText(v, 0); text != nil {
-			return text
-		}
-	}
-	return nil
+// firstText returns the call that gives a text of a request, if one of the values is the text, a part of it, or a value
+// that has it, when the instruction at runs.
+func firstText(at ssa.Instruction, values ...ssa.Value) *ssa.Call {
+	return textSearch{at: at, seen: make(map[ssa.Value]bool)}.first(values)
 }
 
 // isShared reports whether v is a map that the program keeps for more than one request.
@@ -177,77 +178,81 @@ func isSharedAddress(address ssa.Value) bool {
 	return false
 }
 
-// removesKey reports whether the function of update removes an entry from the same map. The entry then possibly stays only
+// removesKey reports whether the function of update removes an entry from a shared map of the same type. The entry then possibly stays only
 // while the handler runs.
 func removesKey(update *ssa.MapUpdate) bool {
 	removes := func(instr ssa.Instruction) bool {
 		call, ok := instr.(ssa.CallInstruction)
-		return ok && inspect.IsBuiltin(call.Common(), "delete") && types.Identical(call.Common().Args[0].Type(), update.Map.Type())
+		return ok && inspect.IsBuiltin(call.Common(), "delete") && types.Identical(call.Common().Args[0].Type(), update.Map.Type()) && isShared(call.Common().Args[0])
 	}
 	fn := update.Parent()
 	return inspect.AnyInstr(fn, removes) || slices.ContainsFunc(fn.AnonFuncs, func(inner *ssa.Function) bool { return inspect.AnyInstr(inner, removes) })
 }
 
-// maxTextDepth is the number of steps that reusedText follows.
-const maxTextDepth = 8
-
-// reusedText returns the call that gives a text of a request, if v is the text, a part of it, or a value that has it.
-func reusedText(v ssa.Value, depth int) *ssa.Call {
-	if depth == maxTextDepth || !canHaveText(v.Type()) {
-		return nil
-	}
-	next := func(v ssa.Value) *ssa.Call { return reusedText(v, depth+1) }
-	switch x := engine.Origin(v).(type) {
-	case *ssa.Call:
-		callee := inspect.CalleeOf(&x.Call)
-		switch {
-		case givesReusedText.HasFunc(callee):
-			return x
-		case sharesText.HasFunc(callee):
-			return next(x.Call.Args[0])
-		case inspect.IsBuiltin(&x.Call, "append") && len(x.Call.Args) == 2:
-			// append copies the bytes of a text, but not the text that an element refers to.
-			if elements, ok := x.Call.Args[1].(*ssa.Slice); ok {
-				return next(elements)
-			}
-		}
-	case *ssa.Extract:
-		if call, ok := x.Tuple.(*ssa.Call); ok && x.Index < 2 && sharesText.HasFunc(inspect.CalleeOf(&call.Call)) {
-			return next(call.Call.Args[0])
-		}
-	case *ssa.MakeInterface:
-		return next(x.X)
-	case *ssa.Slice:
-		return next(x.X)
-	case *ssa.Phi:
-		return firstOf(x.Edges, next)
-	case *ssa.UnOp:
-		switch address := x.X.(type) {
-		case *ssa.IndexAddr: // a part of strings.Split
-			if _, ok := engine.Origin(address.X).(*ssa.Call); ok {
-				return next(address.X)
-			}
-		case *ssa.Alloc:
-			return next(address)
-		}
-	case *ssa.Alloc:
-		return firstOf(storedIn(x), next)
-	}
-	return nil
+// textSearch is a search for a text of a request in the values that the instruction at uses.
+type textSearch struct {
+	at   ssa.Instruction
+	seen map[ssa.Value]bool // the values that the search already examined
 }
 
-func firstOf(values []ssa.Value, find func(ssa.Value) *ssa.Call) *ssa.Call {
+// first returns the call that gives the text that one of the values has, or nil.
+func (s textSearch) first(values []ssa.Value) *ssa.Call {
 	for _, v := range values {
-		if text := find(v); text != nil {
+		if text := s.find(v); text != nil {
 			return text
 		}
 	}
 	return nil
 }
 
+func (s textSearch) find(v ssa.Value) *ssa.Call {
+	v = engine.Origin(v)
+	if s.seen[v] || !canHaveText(v.Type()) {
+		return nil
+	}
+	s.seen[v] = true
+	switch x := v.(type) {
+	case *ssa.Call:
+		callee := inspect.CalleeOf(&x.Call)
+		switch {
+		case givesReusedText.HasFunc(callee):
+			return x
+		case sharesText.HasFunc(callee):
+			return s.find(x.Call.Args[0])
+		case inspect.IsBuiltin(&x.Call, "append") && len(x.Call.Args) == 2:
+			// append copies the bytes of a text, but not the text that an element refers to.
+			if elements, ok := x.Call.Args[1].(*ssa.Slice); ok {
+				return s.find(elements)
+			}
+		}
+	case *ssa.Extract:
+		if call, ok := x.Tuple.(*ssa.Call); ok && x.Index < 2 && sharesText.HasFunc(inspect.CalleeOf(&call.Call)) {
+			return s.find(call.Call.Args[0])
+		}
+	case *ssa.MakeInterface:
+		return s.find(x.X)
+	case *ssa.Slice:
+		return s.find(x.X)
+	case *ssa.Phi:
+		return s.first(x.Edges)
+	case *ssa.UnOp:
+		switch address := x.X.(type) {
+		case *ssa.IndexAddr: // a part of strings.Split
+			if _, ok := engine.Origin(address.X).(*ssa.Call); ok {
+				return s.find(address.X)
+			}
+		case *ssa.Alloc:
+			return s.find(address)
+		}
+	case *ssa.Alloc:
+		return s.first(s.storedIn(x))
+	}
+	return nil
+}
+
 // storedIn returns the values that the function of variable stores in it, its fields, and its elements. It ignores a value
-// that a later statement always replaces, as in id = strings.Clone(id).
-func storedIn(variable *ssa.Alloc) (values []ssa.Value) {
+// that a later statement always replaces before at, as in id = strings.Clone(id).
+func (s textSearch) storedIn(variable *ssa.Alloc) (values []ssa.Value) {
 	addresses := []ssa.Value{variable}
 	for len(addresses) > 0 {
 		address := addresses[0]
@@ -255,7 +260,7 @@ func storedIn(variable *ssa.Alloc) (values []ssa.Value) {
 		for _, use := range *address.Referrers() {
 			switch x := use.(type) {
 			case *ssa.Store:
-				if x.Addr == address && !isReplaced(x, address) {
+				if x.Addr == address && !s.isReplaced(x) {
 					values = append(values, x.Val)
 				}
 			case *ssa.FieldAddr:
@@ -268,11 +273,11 @@ func storedIn(variable *ssa.Alloc) (values []ssa.Value) {
 	return values
 }
 
-// isReplaced reports whether code after first, in the same block, stores a different value at address.
-func isReplaced(first *ssa.Store, address ssa.Value) bool {
-	return slices.ContainsFunc(*address.Referrers(), func(use ssa.Instruction) bool {
+// isReplaced reports whether the code always stores a different value at the address of first, between first and s.at.
+func (s textSearch) isReplaced(first *ssa.Store) bool {
+	return first.Parent() == s.at.Parent() && slices.ContainsFunc(*first.Addr.Referrers(), func(use ssa.Instruction) bool {
 		later, ok := use.(*ssa.Store)
-		return ok && later != first && later.Addr == address && later.Block() == first.Block() && engine.Dominates(first, later)
+		return ok && later != first && later.Addr == first.Addr && engine.Dominates(first, later) && engine.Dominates(later, s.at)
 	})
 }
 

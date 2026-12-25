@@ -516,7 +516,7 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 	placeOf := func(f claim.Finding) place { return place{f.File, f.Line, f.Column} }
 	symbolOf := func(f claim.Finding) string { return f.Package + " " + f.Symbol }
 	findings = slices.DeleteFunc(slices.Clone(findings), func(f claim.Finding) bool {
-		return p.settings[f.Unless] || f.Claim != nil && f.Claim.Private != nil && p.private(f.Claim.Private.Func, f.Claim.Private.Object.Param)
+		return f.Unless != "" && p.settings[f.Unless] || f.Claim != nil && f.Claim.Private != nil && p.private(f.Claim.Private.Func, f.Claim.Private.Object.Param)
 	})
 	repeats := func(f claim.Finding) bool { return f.Repeats == "" || p.runsAgain(f.Repeats) }
 	overlaps := make([]overlap, len(findings))

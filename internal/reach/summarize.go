@@ -47,6 +47,7 @@ func summarize(prog *engine.Program, res *lockset.Result, sizes types.Sizes) *Su
 	}
 	skipPackage := testPackage(res.Package.Pkg.Path())
 	s.data.births.function(res.Package.Func("init"))
+	copies := !skipPackage && copiesFiberTexts(res.Package.Func("init")) // a package variable can have the configuration
 	for _, fi := range res.Funcs {
 		file := filepath.Base(fi.Fn.Prog.Fset.Position(fi.Fn.Pos()).Filename)
 		if skipPackage || strings.HasSuffix(file, "_test.go") || strings.Contains(file, "testing") {
@@ -57,9 +58,10 @@ func summarize(prog *engine.Program, res *lockset.Result, sizes types.Sizes) *Su
 		s.function(fi, locks)
 		s.data.function(fi, locks)
 		s.data.births.function(fi.Fn)
-		if len(s.Settings) == 0 && copiesFiberTexts(fi.Fn) {
-			s.Settings = append(s.Settings, claim.FiberCopies)
-		}
+		copies = copies || copiesFiberTexts(fi.Fn)
+	}
+	if copies {
+		s.Settings = append(s.Settings, claim.FiberCopies)
 	}
 	if skipPackage {
 		s.Data = nil

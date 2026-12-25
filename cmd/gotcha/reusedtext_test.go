@@ -8,12 +8,16 @@ import (
 
 // TestReusedRequestTextSetting tests a handler in a different package than the configuration of fiber.
 func TestReusedRequestTextSetting(t *testing.T) {
-	for config, found := range map[string]int{
-		"":                               1,
-		"fiber.Config{Immutable: false}": 1,
-		"fiber.Config{Immutable: true}":  0,
+	for _, tc := range []struct {
+		name, variable, argument string // the package variable config, and the argument of fiber.New
+		found                    int
+	}{
+		{name: "no configuration", variable: "0", found: 1},
+		{name: "false", variable: "0", argument: "fiber.Config{Immutable: false}", found: 1},
+		{name: "true", variable: "0", argument: "fiber.Config{Immutable: true}"},
+		{name: "variable", variable: "fiber.Config{Immutable: true}", argument: "config"},
 	} {
-		t.Run(config, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			module(t, map[string]string{
 				"go.mod":       "module example.com/demo\n\ngo 1.24\n\nrequire github.com/gofiber/fiber/v2 v2.0.0\n\nreplace github.com/gofiber/fiber/v2 => ./fiber\n",
 				"fiber/go.mod": "module github.com/gofiber/fiber/v2\n\ngo 1.24\n",
@@ -46,15 +50,17 @@ import (
 	"example.com/demo/web"
 )
 
+var config = ` + tc.variable + `
+
 func main() {
-	app := fiber.New(` + config + `)
+	app := fiber.New(` + tc.argument + `)
 	app.Get("/:id", web.Count)
 }
 `,
 			})
 			rep := jsonReport(t, "-enable="+report.RuleReusedRequestText, "./...")
-			if len(rep.Findings) != found {
-				t.Errorf("got %d findings, want %d:\n%+v", len(rep.Findings), found, rep.Findings)
+			if len(rep.Findings) != tc.found {
+				t.Errorf("got %d findings, want %d:\n%+v", len(rep.Findings), tc.found, rep.Findings)
 			}
 		})
 	}

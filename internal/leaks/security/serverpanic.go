@@ -249,7 +249,10 @@ func measuresParts(fn *ssa.Function, split *ssa.Call) bool {
 			return false
 		}
 		other, ok := engine.Origin(call.Call.Args[0]).(*ssa.Call)
-		return ok && splitsParts.HasFunc(inspect.CalleeOf(&other.Call)) && isSameText(fiberText(other.Call.Args[0]), fiberText(split.Call.Args[0]))
+		if !ok || !splitsParts.HasFunc(inspect.CalleeOf(&other.Call)) || constantKey(other) != constantKey(split) { // the separator
+			return false
+		}
+		return isSameText(fiberText(other.Call.Args[0]), fiberText(split.Call.Args[0]))
 	})
 }
 
@@ -332,8 +335,8 @@ func examinesEntryOf(pass *analysis.Pass, data *ssa.Alloc, key string) bool {
 		case *ssa.TypeAssert:
 			return x.CommaOk && isEntry(x.X)
 		case *ssa.MapUpdate:
-			text, _ := inspect.StringConst(x.Key)
-			return text == key && rootOf(x.Map) == ssa.Value(data)
+			text, isConst := inspect.StringConst(x.Key)
+			return isConst && text == key && rootOf(x.Map) == ssa.Value(data)
 		case *ssa.BinOp:
 			return isEntry(x.X) || isEntry(x.Y)
 		case *ssa.Call:

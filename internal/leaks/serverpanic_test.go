@@ -24,6 +24,7 @@ func (c *Ctx) Params(key string, defaults ...string) string  { return "" }
 func (c *Ctx) Query(key string, defaults ...string) string   { return "" }
 func (c *Ctx) Cookies(key string, defaults ...string) string { return "" }
 func (c *Ctx) BodyParser(out any) error                      { return nil }
+func (c *Ctx) Body() []byte                                  { return nil }
 func (c *Ctx) SendString(s string) error                     { return nil }
 func (c *Ctx) SendStatus(status int) error                   { return nil }
 func (c *Ctx) Next() error                                   { return nil }

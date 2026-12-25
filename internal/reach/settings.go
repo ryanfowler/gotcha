@@ -15,6 +15,9 @@ var fiberConfigs = []string{"*github.com/gofiber/fiber.Settings", "*github.com/g
 // copiesFiberTexts reports whether fn sets the field Immutable of the configuration of fiber. A value that is not constant
 // can be true.
 func copiesFiberTexts(fn *ssa.Function) bool {
+	if fn == nil {
+		return false
+	}
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			store, ok := instr.(*ssa.Store)
@@ -29,7 +32,7 @@ func copiesFiberTexts(fn *ssa.Function) bool {
 			if !ok || field.Name() != "Immutable" {
 				continue
 			}
-			if value, ok := store.Val.(*ssa.Const); !ok || constant.BoolVal(value.Value) {
+			if value, ok := store.Val.(*ssa.Const); !ok || value.Value != nil && constant.BoolVal(value.Value) {
 				return true
 			}
 		}
