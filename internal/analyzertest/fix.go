@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"sync"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
@@ -66,24 +67,23 @@ func checkFixes(t analysistest.Testing, dir string, r *Result) {
 		}
 	}
 
-	// Merge the fixes of each group only once, so that a conflict is one error.
-	merged := make(map[string][]analysis.TextEdit)
-	merge := func(group string, fixes []analysis.SuggestedFix) []analysis.TextEdit {
-		edits, ok := merged[group]
-		if !ok {
-			for _, fix := range fixes {
-				all, ok := arrangeEdits(slices.Concat(edits, fix.TextEdits))
-				if !ok {
-					at := lineOf(fix.TextEdits[0].Pos)
-					t.Errorf("%s:%d: fix %q overlaps another fix", shortName(dir, at.file), at.n, fix.Message)
-					continue
-				}
-				edits = all
+	merge := func(fixes []analysis.SuggestedFix) []analysis.TextEdit {
+		var edits []analysis.TextEdit
+		for _, fix := range fixes {
+			all, ok := arrangeEdits(slices.Concat(edits, fix.TextEdits))
+			if !ok {
+				at := lineOf(fix.TextEdits[0].Pos)
+				t.Errorf("%s:%d: fix %q overlaps another fix", shortName(dir, at.file), at.n, fix.Message)
+				continue
 			}
-			merged[group] = edits
+			edits = all
 		}
 		return edits
 	}
+	// Merge each set of fixes only once, and only if a golden file needs it, so
+	// that a conflict is one error.
+	firstEdits := sync.OnceValue(func() []analysis.TextEdit { return merge(first) })
+	messageEdits := make(map[string][]analysis.TextEdit)
 
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		short := shortName(dir, name)
@@ -103,7 +103,7 @@ func checkFixes(t analysistest.Testing, dir string, r *Result) {
 
 		archive := txtar.Parse(golden)
 		if len(archive.Files) == 0 {
-			if err := compareFixed(source, golden, editsIn(name, merge("", first))); err != nil {
+			if err := compareFixed(source, golden, editsIn(name, firstEdits())); err != nil {
 				t.Errorf("%s: %v", short, err)
 			}
 			continue
@@ -122,8 +122,12 @@ func checkFixes(t analysistest.Testing, dir string, r *Result) {
 				t.Errorf("%s.golden: no fix %q changes the file", short, section.Name)
 				continue
 			}
-			edits := editsIn(name, merge(section.Name, byMessage[section.Name]))
-			if err := compareFixed(source, section.Data, edits); err != nil {
+			edits, ok := messageEdits[section.Name]
+			if !ok {
+				edits = merge(byMessage[section.Name])
+				messageEdits[section.Name] = edits
+			}
+			if err := compareFixed(source, section.Data, editsIn(name, edits)); err != nil {
 				t.Errorf("%s: fix %q: %v", short, section.Name, err)
 			}
 		}

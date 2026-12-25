@@ -257,10 +257,12 @@ func parseOptions(s *scanner.Scanner, e *expectation) error {
 		var r relatedExpectation
 		if option == "related" && (tok == '+' || tok == '-') {
 			sign := s.TokenText()
-			s.Scan()
+			if s.Scan() != scanner.Int {
+				return fmt.Errorf("got related%s%s, want related%sInt", sign, s.TokenText(), sign)
+			}
 			offset, err := strconv.Atoi(sign + s.TokenText())
 			if err != nil {
-				return fmt.Errorf("got related%s%s, want a line offset", sign, s.TokenText())
+				return err
 			}
 			r.onLine, r.offset = true, offset
 			tok = s.Scan()

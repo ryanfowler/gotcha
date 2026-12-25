@@ -467,7 +467,11 @@ func TestWantOptions(t *testing.T) {
 		{name: "a category with an offset", expect: `"function" {category+1:"one"}`,
 			want: []string{`got "+" after category`, "unexpected"}},
 		{name: "an offset without a number", expect: `"function" {related+x:"a"}`,
-			want: []string{"want a line offset", "unexpected"}},
+			want: []string{"got related+x, want related+Int", "unexpected"}},
+		{name: "an offset that is a string", expect: `"function" {related-"1":"a"}`,
+			want: []string{`got related-"1", want related-Int`, "unexpected"}},
+		{name: "an offset that is not decimal", expect: `"function" {related+0x1:"a"}`,
+			want: []string{"invalid syntax", "unexpected"}},
 		{name: "a related option without a string", expect: `"function" {related:a}`,
 			want: []string{"want a string in quotes", "unexpected"}},
 		{name: "a related pattern that is not correct", expect: `"function" {related:"("}`,
@@ -563,6 +567,10 @@ func TestRunWithSuggestedFixes(t *testing.T) {
 		{name: "two files", files: map[string]string{
 			"p/p.go": src, "p/p.go.golden": upper,
 			"p/q.go": "package p\n\nfunc q() {} // want \"name\"\n", "p/q.go.golden": "package p\n\nfunc Q() {}\n\nvar _ = 0 // want \"name\"\n"}},
+		{name: "the two forms in one package", files: map[string]string{
+			"p/p.go": src, "p/p.go.golden": upper,
+			"p/q.go":        "package p\n\nfunc q() {} // want \"name\"\n",
+			"p/q.go.golden": "-- upper --\npackage p\n\nfunc Q() {}\n\nvar _ = 0 // want \"name\"\n-- prefix --\npackage p\n\nfunc Xq() {} // want \"name\"\n"}},
 		{name: "a test variant", files: map[string]string{
 			"p/p.go": src, "p/p.go.golden": upper, "p/p_test.go": clean}},
 		{name: "no fix and no golden file", files: map[string]string{"p/p.go": clean}},
