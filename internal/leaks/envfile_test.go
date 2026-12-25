@@ -16,6 +16,13 @@ func TestServedEnvFile(t *testing.T) {
 
 func Load(files ...string) error { return nil }
 `,
+		"github.com/gofiber/fiber/v2/fiber.go": `package fiber
+
+type Static struct{}
+type App struct{}
+
+func (a *App) Static(prefix, root string, config ...Static) *App { return a }
+`,
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
 import "net/http"
@@ -44,8 +51,10 @@ func (r *Route) Handler(h http.Handler) *Route    { return r }
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gofiber/fiber/v2"
 	"github.com/gorilla/mux"
 	"github.com/joho/godotenv"
 )
@@ -58,7 +67,20 @@ func count(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { next.ServeHTTP(w, r) })
 }
 
-func Bad(m *http.ServeMux, e *gin.Engine, r *mux.Router) {
+func hideDots(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/.") {
+			http.NotFound(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func label(name string, next http.Handler) http.Handler { return next }
+
+func Bad(m *http.ServeMux, e *gin.Engine, r *mux.Router, f *fiber.App) {
+	f.Static("/", "./") // want "the server serves all files of its working folder"
 	http.Handle("/", http.FileServer(http.Dir("."))) // want "the program reads its settings from the file .env there"
 	folder := "./"
 	m.Handle("/app/", count(http.StripPrefix("/app", http.FileServer(http.Dir(folder)))))    // want "the server serves all files of its working folder"
@@ -77,6 +99,10 @@ func Bad(m *http.ServeMux, e *gin.Engine, r *mux.Router) {
 func Good(m *http.ServeMux, e *gin.Engine, r *mux.Router) {
 	m.Handle("/", http.FileServer(http.Dir("./public")))
 	m.Handle("/swagger.yaml", http.FileServer(root))
+	m.Handle("/one.yaml", label("docs/", http.FileServer(root)))
+	m.Handle("/{$}", http.FileServer(root))
+	m.Handle("/api/{version}/", http.StripPrefix("/api", http.FileServer(root)))
+	m.Handle("/", hideDots(http.FileServer(root)))
 	m.Handle("GET /login.css", http.FileServer(root))
 	m.Handle("/app/", http.FileServer(root)) // serves the folder app
 	m.Handle("/app/js/", http.StripPrefix("/app", http.FileServer(root)))
@@ -106,11 +132,38 @@ import "net/http"
 
 func Good() { http.Handle("/", http.FileServer(http.Dir("."))) }
 `,
+		"s/s.go": `package s
+
+import (
+	"net/http"
+
+	"github.com/joho/godotenv"
+)
+
+func Local() {
+	godotenv.Load(".env.local", "/etc/app/.env")
+	http.Handle("/", http.FileServer(http.Dir(".")))
+	http.ListenAndServe("localhost:8080", nil)
+}
+`,
+		"t/t.go": `package t
+
+import (
+	"net/http"
+
+	"github.com/joho/godotenv"
+)
+
+func Bad() {
+	godotenv.Load("/etc/app/.env", ".env.local")
+	http.Handle("/", http.FileServer(http.Dir("."))) // want "reads its settings from the file .env.local there"
+}
+`,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleServedEnvFile: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p", "q", "r")
+	analyzertest.Run(t, dir, diagOnly(a), "p", "q", "r", "s", "t")
 }

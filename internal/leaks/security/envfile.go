@@ -3,6 +3,7 @@ package security
 import (
 	"go/types"
 	"path"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -15,11 +16,12 @@ import (
 var (
 	// loadsEnv matches the functions that read files with settings. Without an argument, they read the file .env.
 	loadsEnv = inspect.NewFuncSet(map[string]string{"github.com/joho/godotenv": "Load Overload Read"})
-	// servesFolder matches the methods that serve the files below a folder. Their last two arguments are the route and the
+	// servesFolder matches the methods that serve the files below a folder. Their first two arguments are the route and the
 	// folder.
 	servesFolder = inspect.NewFuncSet(map[string]string{
-		"(*github.com/gin-gonic/gin.Engine) (*github.com/gin-gonic/gin.RouterGroup)": "Static",
-		"(*github.com/labstack/echo/v*.Echo) (*github.com/labstack/echo/v*.Group)":   "Static",
+		"(*github.com/gin-gonic/gin.Engine) (*github.com/gin-gonic/gin.RouterGroup)":                                   "Static",
+		"(*github.com/labstack/echo/v*.Echo) (*github.com/labstack/echo/v*.Group)":                                     "Static",
+		"(*github.com/gofiber/fiber/v2.App) (*github.com/gofiber/fiber/v2.Group) (github.com/gofiber/fiber/v2.Router)": "Static",
 	})
 	// listens matches the functions that send all requests to their last or last but one argument.
 	listens = inspect.NewFuncSet(map[string]string{"net/http": "ListenAndServe ListenAndServeTLS Serve ServeTLS"})
@@ -41,7 +43,7 @@ func CheckServedEnvFiles(c *inspect.Checker) {
 			}
 		}
 	})
-	if load == nil {
+	if load == nil || listensLocally(c) {
 		return
 	}
 	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
@@ -51,7 +53,7 @@ func CheckServedEnvFiles(c *inspect.Checker) {
 				return
 			}
 		case servesFolder.Has(name):
-			if !isWorkingFolder(call.Call.Args[len(call.Call.Args)-1]) {
+			if !isWorkingFolder(argumentOf(call, 1)) {
 				return
 			}
 		default:
@@ -77,11 +79,38 @@ func localEnvFile(call *ssa.Call) string {
 	if len(files) == 0 {
 		return ".env"
 	}
-	name, ok := inspect.StringConst(engine.Origin(files[0]))
-	if name = path.Clean(name); !ok || strings.Contains(name, "/") {
-		return ""
+	for _, file := range files {
+		name, ok := inspect.StringConst(engine.Origin(file))
+		if name = path.Clean(name); ok && !strings.Contains(name, "/") && name != "." && name != ".." {
+			return name
+		}
 	}
-	return name
+	return ""
+}
+
+// listensLocally reports whether a server of the package gets requests only from the same computer.
+func listensLocally(c *inspect.Checker) bool {
+	isLocal := func(v ssa.Value) bool {
+		address, ok := inspect.StringConst(engine.Origin(v))
+		host, _, found := strings.Cut(address, ":")
+		return ok && found && (host == "localhost" || strings.HasPrefix(host, "127.") || strings.HasPrefix(address, "[::1]:"))
+	}
+	return slices.ContainsFunc(c.Prog.Funcs, func(fn *ssa.Function) bool {
+		return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+			switch x := instr.(type) {
+			case *ssa.Call:
+				return listens.HasFunc(inspect.CalleeOf(&x.Call)) && isLocal(x.Call.Args[0])
+			case *ssa.Store: // http.Server{Addr: "localhost:80"}
+				addr, ok := x.Addr.(*ssa.FieldAddr)
+				if !ok || !engine.TypeIs(pointedTo(addr.X.Type()), "net/http.Server") {
+					return false
+				}
+				field, ok := engine.FieldVar(addr)
+				return ok && field.Name() == "Addr" && isLocal(x.Val)
+			}
+			return false
+		})
+	})
 }
 
 // isWorkingFolder reports whether v is the text or the http.Dir for the working folder.
@@ -143,15 +172,21 @@ func callServesTop(call *ssa.Call, handler ssa.Value, prefix string, depth int) 
 	}
 	for _, arg := range call.Call.Args {
 		text, ok := inspect.StringConst(engine.Origin(arg))
-		if !ok || !strings.Contains(text, "/") {
+		route := text[strings.LastIndex(text, " ")+1:] // without the method in "GET /app/"
+		if !ok || !strings.HasPrefix(route, "/") {
 			continue
 		}
-		// The route can start with a method or a host, and end with a variable part: "GET /app/{file...}".
-		route := text[strings.Index(text, "/"):]
+		// A route for many files ends with a slash, or with a variable part, as in "/app/{file...}" or "/app/*file".
 		if i := strings.IndexAny(route, "*{"); i >= 0 {
+			if strings.Contains(route[i:], "/") || route[i:] == "{$}" {
+				return false
+			}
 			route = route[:i]
 		}
 		return strings.HasSuffix(route, "/") && isTop(route, prefix)
+	}
+	if namesDotFile(call.Call.StaticCallee()) {
+		return false
 	}
 	// Other functions make a new handler from the handler.
 	switch call.Type().Underlying().(type) {
@@ -159,6 +194,20 @@ func callServesTop(call *ssa.Call, handler ssa.Value, prefix string, depth int) 
 		return servesTop(call, prefix, depth+1)
 	}
 	return false
+}
+
+// namesDotFile reports whether fn or a function literal in it has a text that starts as the name of a hidden file. A
+// middleware with such a text probably refuses these files.
+func namesDotFile(fn *ssa.Function) bool {
+	if fn == nil {
+		return false
+	}
+	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		return slices.ContainsFunc(instr.Operands(nil), func(operand *ssa.Value) bool {
+			text, ok := inspect.StringConst(*operand)
+			return ok && (strings.HasPrefix(text, ".") || strings.HasPrefix(text, "/."))
+		})
+	}) || slices.ContainsFunc(fn.AnonFuncs, namesDotFile)
 }
 
 // isTop reports whether a request can give the handler the path "/" plus the name of a file. The request goes to route, or
