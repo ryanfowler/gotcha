@@ -3,10 +3,6 @@ package locks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -14,7 +10,7 @@ import (
 // suppressed as a sync.Pool.Put reset when an interface call can also invoke
 // it without calling Put.
 func TestPoolResetInterfaceCaller(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleUnlockedOutlier, map[string]string{
 		"p/p.go": `package p
 
 import "sync"
@@ -54,22 +50,13 @@ func Use(w *writer) {
 	Other(w)
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{
-		report.RuleUnlockedOutlier: true,
-	}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	}, "p")
 }
 
 // TestLockOrderDeepOrigin checks that lock-order-inversion follows a boolean
 // lock-flag parameter through more than 6 captured copies via engine.Origin.
 func TestLockOrderDeepOrigin(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleLockOrder, map[string]string{
 		"p/p.go": `package p
 
 import "sync"
@@ -108,14 +95,5 @@ func (s *S) helper(lockA bool) {
 	}
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{
-		report.RuleLockOrder: true,
-	}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	}, "p")
 }
