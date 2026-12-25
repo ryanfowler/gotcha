@@ -99,22 +99,73 @@ func (r *run) parse(n *pkgNode, typesOnly bool) (files []*ast.File, current bool
 	if len(paths) >= 8 {
 		workers = min(r.workers, len(paths)/2)
 	}
+	if workers <= 1 {
+		for i, path := range paths {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return nil, false, err
+			}
+			if r.cache != nil && !r.cache.isCurrent(path, data) {
+				changed.Store(true)
+			}
+			files[i], err = parser.ParseFile(r.fset, path, data, mode)
+			if err != nil {
+				return nil, false, err
+			}
+		}
+		return files, !changed.Load(), nil
+	}
+
+	data := make([][]byte, len(paths))
 	eachParallel(len(paths), workers, func(i int) {
-		data, err := os.ReadFile(paths[i])
+		b, err := os.ReadFile(paths[i])
 		if err != nil {
 			errs[i] = err
 			return
 		}
-		if r.cache != nil && !r.cache.isCurrent(paths[i], data) {
+		if r.cache != nil && !r.cache.isCurrent(paths[i], b) {
 			changed.Store(true)
 		}
-		files[i], errs[i] = parser.ParseFile(r.fset, paths[i], data, mode)
+		data[i] = b
 	})
 	for _, err := range errs {
 		if err != nil {
 			return nil, false, err
 		}
 	}
+
+	// Reserve one range in r.fset so parallel parses get positions in path order.
+	total := 0
+	for _, b := range data {
+		total += len(b) + 1
+	}
+	slot := r.fset.AddFile("", -1, total-1)
+	base := slot.Base()
+	r.fset.RemoveFile(slot)
+	bases := make([]int, len(paths))
+	for i, b := range data {
+		bases[i] = base
+		base += len(b) + 1
+	}
+
+	tokFiles := make([]*token.File, len(paths))
+	eachParallel(len(paths), workers, func(i int) {
+		tmp := token.NewFileSet()
+		if bases[i] > 1 {
+			tmp.AddFile("", bases[i]-1, 0)
+		}
+		files[i], errs[i] = parser.ParseFile(tmp, paths[i], data[i], mode)
+		data[i] = nil
+		if files[i] != nil {
+			tokFiles[i] = tmp.File(files[i].FileStart)
+		}
+	})
+	for _, err := range errs {
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	r.fset.AddExistingFiles(tokFiles...)
 	return files, !changed.Load(), nil
 }
 

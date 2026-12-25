@@ -3,6 +3,7 @@ package driver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"go/token"
 	"os"
 	"path/filepath"
@@ -418,5 +419,72 @@ func main() {
 				}
 			}
 		})
+	}
+}
+
+// Parallel parsing of a package must assign token.Pos ranges in the order of
+// its files, so rules that compare positions across files are deterministic.
+func TestParseOrderDeterministic(t *testing.T) {
+	files := map[string]string{
+		"p/a.go": "package p\n\ntype S struct {\n\tpad byte\n\tval int64\n}\n",
+	}
+	for i := range 24 {
+		var b strings.Builder
+		b.WriteString("package p\n\nimport \"sync/atomic\"\n\n")
+		if i%2 == 0 {
+			for range (24 - i) * 80 {
+				b.WriteString("// padding comment to vary file size and parse time\n")
+			}
+		}
+		fmt.Fprintf(&b, "func Use%02d(s *S) { atomic.AddInt64(&s.val, 1) }\n", i)
+		files[fmt.Sprintf("p/f%02d.go", i)] = b.String()
+	}
+	testModule(t, files)
+
+	l, err := load(t.Context(), []string{"./p"}, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := &pkgNode{pkg: l.good[0], isRoot: true}
+	paths := node.pkg.CompiledGoFiles
+	r := &run{workers: 4, fset: token.NewFileSet()}
+	for iter := range 25 {
+		parsed, _, err := r.parse(node, false)
+		if err != nil {
+			t.Fatalf("iter %d: %v", iter, err)
+		}
+		var tokFiles []*token.File
+		for i, f := range parsed {
+			tf := r.fset.File(f.FileStart)
+			if tf == nil {
+				t.Fatalf("iter %d: file %d missing from file set", iter, i)
+			}
+			if tf.Name() != paths[i] {
+				t.Fatalf("iter %d: file %d name = %q, want %q", iter, i, tf.Name(), paths[i])
+			}
+			if line := r.fset.Position(f.Package).Line; line != 1 {
+				t.Fatalf("iter %d: %s package line = %d, want 1", iter, paths[i], line)
+			}
+			if i > 0 && parsed[i-1].FileEnd >= f.FileStart {
+				t.Fatalf("iter %d: %s (%d) is not after %s (%d)",
+					iter, filepath.Base(paths[i]), f.FileStart, filepath.Base(paths[i-1]), parsed[i-1].FileEnd)
+			}
+			tokFiles = append(tokFiles, tf)
+		}
+		removeFiles(r.fset, tokFiles)
+	}
+
+	s := testSuite(t, report.RuleAtomicAlign32)
+	for iter := range 5 {
+		rep, broken, err := Run(s, []string{"./p"}, Options{Jobs: 4})
+		if err != nil || broken != nil {
+			t.Fatalf("run %d: err = %v, broken = %v", iter, err, broken)
+		}
+		if len(rep.Findings) != 1 {
+			t.Fatalf("run %d: got %d findings, want 1", iter, len(rep.Findings))
+		}
+		if got := filepath.Base(rep.Findings[0].File); got != "f00.go" {
+			t.Fatalf("run %d: finding file = %q, want f00.go", iter, got)
+		}
 	}
 }
