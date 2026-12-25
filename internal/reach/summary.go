@@ -137,22 +137,28 @@ type method struct {
 var Analyzer = &analysis.Analyzer{
 	Name:       "gotchareach",
 	Doc:        "summarizes the calls, the request handlers, and the shared data of a package for the analysis of the whole program",
-	Requires:   []*analysis.Analyzer{engine.Syntax, lockset.Analyzer},
+	Requires:   []*analysis.Analyzer{engine.Analyzer, lockset.Analyzer},
 	ResultType: reflect.TypeFor[*Summary](),
 	Run: func(pass *analysis.Pass) (any, error) {
-		return summarize(pass.ResultOf[lockset.Analyzer].(*lockset.Result), pass.Files), nil
+		return summarize(pass.ResultOf[engine.Analyzer].(*engine.Program), pass.ResultOf[lockset.Analyzer].(*lockset.Result)), nil
 	},
 }
 
 // summarize returns the summary of a package. It ignores test code.
-func summarize(res *lockset.Result, files []*ast.File) *Summary {
+func summarize(prog *engine.Program, res *lockset.Result) *Summary {
+	setters := newSetters()
 	s := &summarizer{
 		Summary:  &Summary{Ifaces: make(map[string][]string), Widened: make(map[string][]string), Boxed: make(map[string]map[string]method), Package: res.Package.Pkg.Path()},
+		prog:     prog,
 		pkg:      res.Package,
-		data:     newData(res.Package, files),
+		data:     newData(prog, setters),
 		values:   make(map[string]bool),
 		wrappers: newWrappers(res),
 		flags:    flagsOf(res),
+		setters:  setters,
+		waiting:  make(map[*ssa.Function]bool),
+		handlers: make(map[string]string),
+		entered:  make(map[string][]entry),
 	}
 	skipPackage := testPackage(res.Package.Pkg.Path())
 	s.data.births.function(res.Package.Func("init"))
@@ -162,8 +168,9 @@ func summarize(res *lockset.Result, files []*ast.File) *Summary {
 			s.hide(fi)
 			continue
 		}
-		s.function(fi)
-		s.data.function(fi)
+		locks := guardsOf(fi, prog)
+		s.function(fi, locks)
+		s.data.function(fi, locks)
 		s.data.births.function(fi.Fn)
 	}
 	if skipPackage {
@@ -189,40 +196,64 @@ func summarize(res *lockset.Result, files []*ast.File) *Summary {
 // package is not what the program uses behind an interface.
 func testPackage(path string) bool {
 	return slices.ContainsFunc(strings.Split(path, "/"), func(dir string) bool {
-		return strings.Contains(dir, "mock") || strings.Contains(dir, "fake") || strings.HasPrefix(dir, "test") ||
-			strings.HasSuffix(dir, "tests") || strings.HasSuffix(dir, "test") && dir != "latest"
+		if strings.Contains(dir, "mock") || strings.Contains(dir, "fake") || strings.HasPrefix(dir, "test") {
+			return true
+		}
+		name := strings.TrimSuffix(dir, "s")
+		return strings.HasSuffix(name, "test") && !endsInTest[name[strings.LastIndexAny(name, "-_.")+1:]]
 	})
+}
+
+// endsInTest holds the words that end in "test" but do not name a test. A name such
+// as formattest ends in one of them and is for tests, so only a full word counts.
+var endsInTest = map[string]bool{
+	"attest": true, "backtest": true, "contest": true, "fastest": true, "greatest": true, "latest": true, "protest": true,
 }
 
 type summarizer struct {
 	*Summary
+	prog     *engine.Program
 	pkg      *ssa.Package
 	data     *data
 	values   map[string]bool
 	wrappers wrappers
 	flags    flags
+	setters  *setters
+	waiting  map[*ssa.Function]bool // the results of waitsInLoop
+	handlers map[string]string      // the results of record
+	entered  map[string][]entry     // Entries by function; see enter
 }
 
-func (s *summarizer) function(fi *lockset.FuncInfo) {
+// enter adds an entry that the summary does not have yet.
+func (s *summarizer) enter(e entry) {
+	if slices.ContainsFunc(s.entered[e.Func], func(o entry) bool {
+		return o.In == e.In && o.Loop == e.Loop && o.Locked == e.Locked && slices.Equal(o.Frame, e.Frame)
+	}) {
+		return
+	}
+	s.entered[e.Func] = append(s.entered[e.Func], e)
+	s.Entries = append(s.Entries, e)
+}
+
+func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 	id := claim.FuncID(fi.Fn)
 	called := make(map[*ssa.Function]bool)
 	starts := make(map[*ssa.Function]call) // the calls that start a function literal
-	locks := guardsOf(fi)
 	passes := passesLock(fi.Fn)
 	if slices.ContainsFunc(fi.Fn.Params, func(p *ssa.Parameter) bool { return requestTypes[types.TypeString(p.Type(), nil)] }) {
 		s.Serving = append(s.Serving, id)
 	}
-	if waitsInLoop(fi.Fn) {
+	if s.waitsInLoop(fi.Fn) {
 		s.Loops = append(s.Loops, id)
 	}
 	for _, site := range fi.Calls {
-		c := call{Caller: id, Async: site.Async, Again: repeats(site.Instr), Many: engine.RunsMany(site.Instr), Locked: passes || site.Held.MayHold()}
+		c := call{Caller: id, Async: site.Async, Again: s.prog.InLoop(site.Instr), Many: engine.RunsMany(site.Instr), Locked: passes || site.Held.MayHold()}
 		if site.Async {
 			c.Joined, c.Guarded = joins(site.Instr), reserved(site.Instr, 0)
 			c.Single = s.flags.single(fi, site.Instr, site.Instr.Common().StaticCallee())
 		} else {
 			c.Last = ifLastUser(site.Instr)
-			c.Locked, c.Guarded = c.Locked || ifNotSet(site.Instr), locks.protect(site.Instr)
+			c.Locked, c.Guarded = c.Locked || s.setters.ifNotSet(site.Instr), locks.protect(site.Instr)
 		}
 		if fn := started(site.Instr); fn != nil {
 			start, seen := starts[fn]
@@ -291,11 +322,14 @@ func started(site ssa.CallInstruction) *ssa.Function {
 }
 
 // joins reports whether the function that starts a goroutine at start later calls
-// a method such as WaitGroup.Wait or errgroup.Group.Wait.
+// a method such as WaitGroup.Wait or errgroup.Group.Wait. A method Wait that waits for
+// a process or for a rate limit does not wait for a goroutine.
 func joins(start ssa.Instruction) bool {
 	for _, b := range start.Parent().Blocks {
 		for _, instr := range b.Instrs {
-			if call, ok := instr.(*ssa.Call); ok && calledName(call.Common()) == "Wait" && engine.MayPrecede(start, call, nil) {
+			if call, ok := instr.(*ssa.Call); ok && calledName(call.Common()) == "Wait" &&
+				!engine.SSAFuncIs(call.Call.StaticCallee(), "(*os/exec.Cmd).Wait", "(*os.Process).Wait", "(*golang.org/x/time/rate.Limiter).Wait") &&
+				engine.MayPrecede(start, call, nil) {
 				return true
 			}
 		}
@@ -357,7 +391,7 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 	case common.StaticCallee() != nil:
 		callee := common.StaticCallee()
 		s.hideHidden(callee)
-		if site.Async && waitsInLoop(callee) {
+		if site.Async && s.waitsInLoop(callee) {
 			s.goroutine(c.Caller, site.Caller, callee, common.Args)
 		}
 		if site.Async {
@@ -376,7 +410,7 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 
 // goroutine records a goroutine that runs for a long time.
 func (s *summarizer) goroutine(in string, starter, fn *ssa.Function, args []ssa.Value) {
-	s.Entries = append(s.Entries, entry{Func: claim.FuncID(fn), Frame: frameOf(starter, fn, args), In: in, Loop: true})
+	s.enter(entry{Func: claim.FuncID(fn), Frame: frameOf(starter, fn, args), In: in, Loop: true})
 }
 
 // frameOf names the objects behind the parameters of a goroutine fn that gets
@@ -406,8 +440,20 @@ func frameOf(starter, fn *ssa.Function, args []ssa.Value) []root {
 
 // waitsInLoop reports whether fn waits for an event again and again: the usual
 // form of a goroutine that runs as long as the program.
-func waitsInLoop(fn *ssa.Function) bool {
+func (s *summarizer) waitsInLoop(fn *ssa.Function) bool {
+	known, ok := s.waiting[fn]
+	if !ok {
+		known = waitsInLoop(fn, s.prog.LoopBlocks(fn))
+		s.waiting[fn] = known
+	}
+	return known
+}
+
+func waitsInLoop(fn *ssa.Function, loops map[*ssa.BasicBlock]bool) bool {
 	for _, b := range fn.Blocks {
+		if !loops[b] {
+			continue
+		}
 		for _, instr := range b.Instrs {
 			wait := false
 			switch x := instr.(type) {
@@ -418,7 +464,7 @@ func waitsInLoop(fn *ssa.Function) bool {
 			case *ssa.Call:
 				wait = engine.SSAFuncIs(x.Call.StaticCallee(), "time.Sleep")
 			}
-			if wait && repeats(instr) {
+			if wait {
 				return true
 			}
 		}
@@ -457,29 +503,34 @@ func methodKey(m *types.Func) string {
 // type assertion.
 func (s *summarizer) box(in string, box *ssa.MakeInterface) {
 	t := box.X.Type()
+	if handler := s.record(t); handler != "" && !fromIO(box.Type()) {
+		s.enter(entry{Func: handler, Frame: []root{{Type: typeName(t)}}, In: in})
+	}
+}
+
+// record adds the methods of t to Boxed. It returns the method ServeHTTP of t if t
+// itself has one that handles a request, or "".
+func (s *summarizer) record(t types.Type) (handler string) {
 	name := types.TypeString(t, nil)
-	if s.Boxed[name] == nil {
-		mset := s.pkg.Prog.MethodSets.MethodSet(t)
-		if mset.Len() == 0 {
-			return
+	if known, ok := s.handlers[name]; ok {
+		return known
+	}
+	methods := make(map[string]method)
+	mset := s.pkg.Prog.MethodSets.MethodSet(t)
+	for i := range mset.Len() {
+		sel := mset.At(i)
+		fn := sel.Obj().(*types.Func)
+		id := s.methodID(fn)
+		methods[methodKey(fn)] = method{Func: id, Path: embeddedPath(sel)}
+		if fn.Name() == "ServeHTTP" && len(sel.Index()) == 1 && isRequest(fn.Signature()) {
+			handler = id
 		}
-		methods := make(map[string]method)
-		for i := range mset.Len() {
-			sel := mset.At(i)
-			fn := sel.Obj().(*types.Func)
-			methods[methodKey(fn)] = method{Func: fn.Origin().FullName(), Path: embeddedPath(sel)}
-		}
+	}
+	if len(methods) > 0 {
 		s.Boxed[name] = methods
 	}
-	if fromIO(box.Type()) {
-		return
-	}
-	for i := range s.pkg.Prog.MethodSets.MethodSet(t).Len() {
-		sel := s.pkg.Prog.MethodSets.MethodSet(t).At(i)
-		if fn := sel.Obj().(*types.Func); fn.Name() == "ServeHTTP" && len(sel.Index()) == 1 && isRequest(fn.Signature()) {
-			s.Entries = append(s.Entries, entry{Func: fn.Origin().FullName(), Frame: []root{{Type: typeName(t)}}, In: in})
-		}
-	}
+	s.handlers[name] = handler
+	return handler
 }
 
 // embeddedPath returns the embedded fields that a method selection goes
@@ -533,12 +584,10 @@ func (s *summarizer) value(in string, v ssa.Value, instr ssa.Instruction) {
 			if types.IsInterface(recv.Type()) {
 				return
 			}
-			e.Func, e.Frame = method.Origin().FullName(), []root{{Type: typeName(recv.Type())}}
+			e.Func, e.Frame = s.methodID(method), []root{{Type: typeName(recv.Type())}}
 		}
 	}
-	if !slices.ContainsFunc(s.Entries, func(o entry) bool { return o.Func == e.Func && o.In == e.In && o.Locked == e.Locked }) {
-		s.Entries = append(s.Entries, e)
-	}
+	s.enter(e)
 }
 
 // noteValue records a function that the package uses as a value. A method
@@ -572,7 +621,7 @@ func isWrapper(fn *ssa.Function) bool {
 	return false
 }
 
-// methodID names a method in the same way as funcID, also for a method of an
+// methodID names a method in the same way as claim.FuncID, also for a method of an
 // instance of a generic type.
 func (s *summarizer) methodID(m *types.Func) string {
 	if fn := s.pkg.Prog.FuncValue(m.Origin()); fn != nil {
@@ -656,8 +705,7 @@ func (s *summarizer) service(in string, c *ssa.CallCommon) {
 	for i := range iface.NumMethods() {
 		sel := s.pkg.Prog.MethodSets.MethodSet(box.X.Type()).Lookup(iface.Method(i).Pkg(), iface.Method(i).Name())
 		if sel != nil && len(sel.Index()) == 1 && ast.IsExported(sel.Obj().Name()) {
-			fn := sel.Obj().(*types.Func)
-			s.Entries = append(s.Entries, entry{Func: fn.Origin().FullName(), Frame: []root{{Type: typeName(box.X.Type())}}, In: in})
+			s.enter(entry{Func: s.methodID(sel.Obj().(*types.Func)), Frame: []root{{Type: typeName(box.X.Type())}}, In: in})
 		}
 	}
 }

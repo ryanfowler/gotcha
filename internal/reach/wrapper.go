@@ -3,6 +3,7 @@ package reach
 import (
 	"go/token"
 	"slices"
+	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -48,17 +49,20 @@ type follower struct {
 // the variable that holds the function.
 type place struct {
 	v ssa.Value
-	// path has the number of each struct field that leads from v to the function.
-	// The elements of a list are one place.
+	// path has the step of each struct field that leads from v to the function; see
+	// fieldStep. The elements of a list are one place.
 	path string
 }
+
+// fieldStep returns the step of a path through field i of a struct.
+func fieldStep(i int) string { return strconv.Itoa(i) + "." }
 
 func (p place) in(v ssa.Value) place { return place{v, p.path} }
 
 // field returns the place of the function in field i of v. It is false if the
 // function is in another field.
 func (p place) field(v ssa.Value, i int) (place, bool) {
-	rest, ok := strings.CutPrefix(p.path, string(rune(i)))
+	rest, ok := strings.CutPrefix(p.path, fieldStep(i))
 	return place{v, rest}, ok
 }
 
@@ -81,6 +85,8 @@ func (f *follower) use(p place, instr ssa.Instruction) bool {
 		return true
 	case *ssa.ChangeType:
 		return f.uses(p.in(x))
+	case *ssa.Phi:
+		return f.uses(p.in(x)) // possibly another value, but each use of it counts
 	case *ssa.UnOp:
 		return x.Op == token.MUL && f.uses(p.in(x))
 	case *ssa.FieldAddr:
@@ -115,7 +121,7 @@ func (f *follower) stored(p place, addr ssa.Value) bool {
 	for {
 		switch x := addr.(type) {
 		case *ssa.FieldAddr:
-			p.path = string(rune(x.Field)) + p.path
+			p.path = fieldStep(x.Field) + p.path
 			addr = x.X
 		case *ssa.IndexAddr:
 			addr = x.X
@@ -141,6 +147,15 @@ func (f *follower) call(p place, x ssa.CallInstruction) bool {
 	if b, ok := common.Value.(*ssa.Builtin); ok {
 		return b.Name() == "len"
 	}
-	callee, i := common.StaticCallee(), slices.Index(common.Args, p.v)
-	return callee != nil && f.wrappers[callee] != nil && i >= 0 && i < len(callee.Params) && f.uses(p.in(callee.Params[i]))
+	callee := common.StaticCallee()
+	if callee == nil || f.wrappers[callee] == nil || len(callee.Params) != len(common.Args) {
+		return false
+	}
+	// The code can pass the function more than one time.
+	for i, arg := range common.Args {
+		if arg == p.v && !f.uses(p.in(callee.Params[i])) {
+			return false
+		}
+	}
+	return true
 }

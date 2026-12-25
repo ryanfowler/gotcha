@@ -105,8 +105,7 @@ func (p *Program) supported(c *claim.Claim) (use, change run, ok bool) {
 // before other code can use the object.
 func prepares(fn string) bool {
 	name := declared(fn)
-	name = strings.ToLower(name[strings.LastIndex(name, ".")+1:])
-	return slices.ContainsFunc([]string{"init", "new", "start", "open"}, func(p string) bool { return strings.HasPrefix(name, p) })
+	return startsWithWord(name[strings.LastIndex(name, ".")+1:], "init", "initialize", "initialise", "new", "start", "startup", "open")
 }
 
 // declared returns the declared function that contains the function literal fn,

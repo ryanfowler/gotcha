@@ -2,7 +2,6 @@ package reach
 
 import (
 	"fmt"
-	"go/ast"
 	"go/token"
 	"go/types"
 	"slices"
@@ -81,9 +80,10 @@ func (s *Summary) Ignore(covered func(file string, line int, rule string) bool) 
 
 // data collects the data that the package changes without a lock.
 type data struct {
-	pkg       *ssa.Package
-	byName    map[string]*datum
-	generated map[string]bool // file names
+	prog    *engine.Program
+	pkg     *ssa.Package
+	byName  map[string]*datum
+	setters *setters
 	// roomy holds the slices that get a value with spare capacity.
 	roomy map[string]bool
 	// extended holds the slice that each datum with Append extends.
@@ -97,15 +97,11 @@ type data struct {
 	setIn     map[string][]string // see datum.SetIn
 }
 
-func newData(pkg *ssa.Package, files []*ast.File) *data {
-	d := &data{pkg: pkg, byName: make(map[string]*datum), generated: make(map[string]bool),
+func newData(prog *engine.Program, setters *setters) *data {
+	pkg := prog.SSA.Pkg
+	d := &data{prog: prog, pkg: pkg, byName: make(map[string]*datum), setters: setters,
 		roomy: make(map[string]bool), extended: make(map[string]string), remade: make(map[string]bool),
 		completed: make(map[*ssa.Function]map[ssa.Value]string), births: newBirths(pkg), setIn: make(map[string][]string)}
-	for _, f := range files {
-		if ast.IsGenerated(f) {
-			d.generated[pkg.Prog.Fset.Position(f.FileStart).Filename] = true
-		}
-	}
 	// The function that sets the package variables is not in the source.
 	if init := pkg.Func("init"); init != nil {
 		for _, b := range init.Blocks {
@@ -154,8 +150,13 @@ func (d *data) result() []datum {
 }
 
 func (d *data) add(name, consequence string, fn *ssa.Function, pos token.Pos, u use) {
+	if !pos.IsValid() {
+		return
+	}
 	at := d.pkg.Prog.Fset.Position(pos)
-	if !pos.IsValid() || d.generated[at.Filename] {
+	// A line directive to a file that is not Go code, such as the grammar of goyacc, tells
+	// that a person wrote this part of a generated file.
+	if d.prog.GeneratedFiles[d.pkg.Prog.Fset.File(pos)] && strings.HasSuffix(at.Filename, ".go") {
 		return
 	}
 	u.Func, u.Symbol = claim.FuncID(fn), engine.Frame(fn).RelString(d.pkg.Pkg)
@@ -220,16 +221,6 @@ func variableName(v ssa.Value) string {
 	return ""
 }
 
-// isNamed reports whether variableName gives name for v. It builds the name of v only if the
-// last part is the same.
-func isNamed(v ssa.Value, name string) bool {
-	owner, last := variableParts(v)
-	if owner == nil {
-		return name == ""
-	}
-	return strings.HasSuffix(name, last) && variableName(v) == name
-}
-
 // variableParts returns the two parts of the name of the variable that holds v: its owner, and
 // the last part of the name. The owner is the package variable itself, or the type that has the
 // field. It is nil if v has no name.
@@ -287,13 +278,12 @@ func assignsBack(v ssa.Value, object claim.Object, seen map[ssa.Value]bool) bool
 // function adds the data that one function uses. Package runtime has its own
 // locks, and can stop all the other goroutines. Package internal/sync contains
 // the locks of package sync. Thus they have no shared data here.
-func (d *data) function(fi *lockset.FuncInfo) {
+func (d *data) function(fi *lockset.FuncInfo, locks guards) {
 	if path := d.pkg.Pkg.Path(); path == "runtime" || path == "internal/sync" || strings.HasPrefix(path, "internal/runtime/") {
 		return
 	}
-	locks := guardsOf(fi)
 	for _, t := range fi.Touches {
-		if t.Field.PkgPath == d.pkg.Pkg.Path() && givesValue(t) {
+		if t.Field.PkgPath == d.pkg.Pkg.Path() && d.givesValue(t) {
 			name := d.pkg.Pkg.Name() + "." + t.Field.String()
 			d.setIn[name] = append(d.setIn[name], claim.FuncID(fi.Fn))
 		}
@@ -318,13 +308,13 @@ func (d *data) function(fi *lockset.FuncInfo) {
 		}
 		u.Guarded = locks.protect(t.At())
 		u.Map = u.Write && changesMap(t.At())
-		u.Lazy = u.Write && ifNotSet(t.At())
+		u.Lazy = u.Write && d.setters.ifNotSet(t.At())
 		if u.Lazy {
 			for _, v := range unsetVariables(t.At()) {
 				u.unset = append(u.unset, variableName(v))
 			}
 		}
-		u.Again = u.Write && repeats(t.At())
+		u.Again = u.Write && d.prog.InLoop(t.At())
 		d.add(d.pkg.Pkg.Name()+"."+t.Field.String(), report.RaceConsequence(t.Var.Type()), fi.Fn, t.Pos, u)
 	}
 	for _, b := range fi.Fn.Blocks {
@@ -343,9 +333,9 @@ func (d *data) function(fi *lockset.FuncInfo) {
 
 // givesValue reports whether t is a store of a value that is not nil, and the function has no
 // path that goes around the store and then does the same as the path with the store.
-func givesValue(t *lockset.Touch) bool {
+func (d *data) givesValue(t *lockset.Touch) bool {
 	store, ok := t.At().(*ssa.Store)
-	if !ok || t.Kind != facts.AccessWrite || ifNotSet(store) {
+	if !ok || t.Kind != facts.AccessWrite || d.setters.ifNotSet(store) {
 		return false
 	}
 	switch value := store.Val.(type) {
@@ -445,13 +435,16 @@ func (d *data) completedBy(fn *ssa.Function) map[ssa.Value]string {
 	}
 	closed := make(map[ssa.Value]string)
 	d.completed[fn] = closed // for a recursive call
-	always := func(b *ssa.BasicBlock) bool {
-		return !slices.ContainsFunc(fn.Blocks, func(end *ssa.BasicBlock) bool {
-			_, returns := end.Instrs[len(end.Instrs)-1].(*ssa.Return)
-			return returns && end != fn.Recover && !b.Dominates(end)
-		})
+	var returns []*ssa.BasicBlock
+	for _, b := range fn.Blocks {
+		if _, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && b != fn.Recover {
+			returns = append(returns, b)
+		}
 	}
 	for _, b := range fn.Blocks {
+		if slices.ContainsFunc(returns, func(end *ssa.BasicBlock) bool { return !b.Dominates(end) }) {
+			continue // a call of fn can return without b
+		}
 		for _, instr := range b.Instrs {
 			call, ok := instr.(ssa.CallInstruction)
 			if _, async := instr.(*ssa.Go); !ok || async {
@@ -460,7 +453,7 @@ func (d *data) completedBy(fn *ssa.Function) map[ssa.Value]string {
 			common := call.Common()
 			if builtin, ok := common.Value.(*ssa.Builtin); ok && builtin.Name() == "close" {
 				if load, ok := common.Args[0].(*ssa.UnOp); ok {
-					if field, ok := load.X.(*ssa.FieldAddr); ok && always(b) {
+					if field, ok := load.X.(*ssa.FieldAddr); ok {
 						closed[field.X] = variableName(field)
 					}
 				}
@@ -471,7 +464,7 @@ func (d *data) completedBy(fn *ssa.Function) map[ssa.Value]string {
 			}
 			inner := d.completedBy(callee)
 			for i, param := range callee.Params {
-				if name := inner[param]; name != "" && always(b) {
+				if name := inner[param]; name != "" {
 					closed[common.Args[i]] = name
 				}
 			}
@@ -520,8 +513,8 @@ func (d *data) variable(fi *lockset.FuncInfo, instr ssa.Instruction, locks guard
 	}
 	u.Locked = !free(point)
 	u.Guarded = locks.protect(instr)
-	u.Lazy = u.Write && ifNotSet(instr)
-	u.Again = u.Write && repeats(instr)
+	u.Lazy = u.Write && d.setters.ifNotSet(instr)
+	u.Again = u.Write && d.prog.InLoop(instr)
 	u.Object = claim.Object{Global: g.Pkg.Pkg.Path() + "." + g.Name()}
 	d.add(g.Pkg.Pkg.Name()+"."+g.Name(), report.RaceConsequence(t), fi.Fn, pos, u)
 }
