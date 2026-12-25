@@ -247,6 +247,7 @@ var checks = []struct {
 	{report.RuleEmptyCode, security.CheckEmptyCodes},
 	{report.RuleIgnoredRequest, errcheck.CheckIgnoredRequestErrors},
 	{report.RuleUnverifiedPayment, security.CheckPaymentEvents},
+	{report.RuleLostQueryError, resource.CheckLostQueryErrors},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }

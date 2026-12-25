@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleLostQueryError         = "lost-query-error"
 	RuleUnverifiedPayment      = "unverified-payment-event"
 	RuleIgnoredRequest         = "ignored-request-error"
 	RuleEmptyCode              = "empty-login-code"
@@ -2363,6 +2364,18 @@ var Rules = []RuleInfo{
 		Consequence: ConsequenceVulnerability,
 		Trigger:     "An attacker sends a message about a payment that did not occur.",
 		Assumes:     "No other code, such as a middleware or a firewall, examines the sender.",
+	},
+	{
+		ID:          RuleLostQueryError,
+		Module:      ModuleLeaks,
+		Severity:    SeverityError,
+		Summary:     "The code examines the error of the database, but the error is in the result of the query",
+		Finds:       "A query of gorm whose result the code ignores, as in `db.Create(&user)`, with a later test of `db.Error` or `db.RowsAffected`. gorm does not change `db`, so this error is always nil, and the number of rows is always 0. The rule is silent if `db` is the result of a method such as `Where`, because gorm changes such a value",
+		Cause:       "A query of gorm, such as `db.Create(&user)`, returns a new `*gorm.DB` with the error and the number of rows. It does not change `db`. The code ignores the result and examines `db.Error`, which is then always nil. The program continues as if the query was successful.",
+		Fix:         "Examine the result of the query: `if err := db.Create(&user).Error; err != nil { return err }`.",
+		Consequence: ConsequenceWrong,
+		Trigger:     "The query fails, for example because the row exists.",
+		Assumes:     "The variable has the connection or a new session, and not a query such as `db.Where(...)`.",
 	},
 	{
 		ID:          RuleOutsideTransaction,
