@@ -44,7 +44,7 @@ func (c *Checker) GetsObject(call *ssa.CallCommon) bool {
 
 // isObjectOutput reports whether t points to the output of the operation GetObject of S3.
 func isObjectOutput(t types.Type) bool {
-	return PointsTo(t, "github.com/aws/aws-sdk-go/service/s3.GetObjectOutput", "github.com/aws/aws-sdk-go-v2/service/s3.GetObjectOutput")
+	return engine.PointsTo(t, "github.com/aws/aws-sdk-go/service/s3.GetObjectOutput", "github.com/aws/aws-sdk-go-v2/service/s3.GetObjectOutput")
 }
 
 // Pointee returns the name of the type that t points to, or "".
@@ -56,23 +56,12 @@ func Pointee(t types.Type) string {
 	return types.TypeString(types.Unalias(ptr.Elem()), nil)
 }
 
-// PointsTo reports whether pointee gives one of names for t. It does not build that text.
-func PointsTo(t types.Type, names ...string) bool {
-	ptr, ok := t.Underlying().(*types.Pointer)
-	if !ok {
-		return false
-	}
-	elem := types.Unalias(ptr.Elem())
-	return slices.ContainsFunc(names, func(name string) bool { return engine.TypeIs(elem, name) })
-}
-
 func isHTTPResponseCall(common *ssa.CallCommon) bool {
 	if common.IsInvoke() {
 		if common.Method == nil || common.Method.Name() != "RoundTrip" || len(common.Args) < 1 {
 			return false
 		}
-		named, ok := types.Unalias(common.Value.Type()).(*types.Named)
-		if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != "net/http" || named.Obj().Name() != "RoundTripper" {
+		if !engine.IsNamed(common.Value.Type(), "net/http", "RoundTripper") {
 			return false
 		}
 		return !IsHeadRequest(common.Args[0])
@@ -237,18 +226,7 @@ func (c *Checker) answersItselfDepth(transport ssa.Value, depth int) bool {
 				return slices.ContainsFunc(x.Call.Args, wrapsLiteral)
 			}
 			found := false
-			for _, b := range callee.Blocks {
-				if len(b.Instrs) == 0 || b == callee.Recover {
-					continue
-				}
-				ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-				if !ok || len(ret.Results) == 0 {
-					continue
-				}
-				v := engine.ReturnedValue(ret, 0)
-				if k, ok := v.(*ssa.Const); ok && k.IsNil() {
-					continue
-				}
+			for _, v := range engine.NonNilResults(callee, 0) {
 				found = true
 				if !c.answersItselfDepth(v, depth+1) {
 					return false
@@ -308,7 +286,7 @@ func wrapsLiteral(v ssa.Value) bool {
 			return slices.ContainsFunc(x.Fn.(*ssa.Function).Blocks, func(b *ssa.BasicBlock) bool {
 				return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
 					store, ok := instr.(*ssa.Store)
-					if !ok || !PointsTo(store.Val.Type(), "net/http.Response") {
+					if !ok || !engine.PointsTo(store.Val.Type(), "net/http.Response") {
 						return false
 					}
 					_, captured := store.Addr.(*ssa.FreeVar)
@@ -709,7 +687,7 @@ func isHTTPResponseBodyField(fa *ssa.FieldAddr) bool {
 	if !ok {
 		return false
 	}
-	if !isObjectOutput(ptr) && !PointsTo(ptr, "net/http.Response") {
+	if !isObjectOutput(ptr) && !engine.PointsTo(ptr, "net/http.Response") {
 		return false
 	}
 	st, ok := ptr.Elem().Underlying().(*types.Struct)

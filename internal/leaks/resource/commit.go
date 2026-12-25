@@ -136,7 +136,7 @@ func eachUse(fn *ssa.Function, v ssa.Value, visit func(*ssa.CallCommon)) {
 // hasReadOnlyOption reports whether fn asks for a transaction that cannot change data, as with
 // &sql.TxOptions{ReadOnly: true}.
 func hasReadOnlyOption(fn *ssa.Function) bool {
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		store, ok := instr.(*ssa.Store)
 		if !ok {
 			return false
@@ -157,7 +157,7 @@ func readsGormError(fn *ssa.Function, commit ssa.Instruction, tx ssa.Value) bool
 	if !inspect.TypeIs(tx.Type(), gormDB) {
 		return false
 	}
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		field, ok := instr.(*ssa.FieldAddr)
 		if !ok || !engine.MayPrecede(commit, field, nil) || !inspect.SameOrigin(engine.Origin(field.X), engine.Origin(tx)) {
 			return false

@@ -86,7 +86,7 @@ func isSavedDefault(c *inspect.Checker, read *ssa.UnOp, made *ssa.Call) bool {
 		case *ssa.Store:
 			variable, ok := x.Addr.(*ssa.Global)
 			return ok && slices.ContainsFunc(c.Prog.Funcs, func(fn *ssa.Function) bool {
-				return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+				return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 					saved, ok := instr.(*ssa.UnOp)
 					return ok && saved.X == variable && slices.ContainsFunc(*saved.Referrers(), func(ref ssa.Instruction) bool {
 						compare, ok := ref.(*ssa.BinOp)

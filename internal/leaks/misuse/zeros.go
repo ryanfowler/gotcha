@@ -99,7 +99,7 @@ func keepsStart(length ssa.Value, call *ssa.Call) bool {
 		return false
 	}
 	list := size.Call.Args[0]
-	return !inspect.AnyInstr(call.Parent(), func(instr ssa.Instruction) bool {
+	return !engine.AnyInstr(call.Parent(), func(instr ssa.Instruction) bool {
 		if instr == size || !slices.ContainsFunc(instr.Operands(nil), func(v *ssa.Value) bool { return *v != nil && sameList(*v, list) }) {
 			return false
 		}

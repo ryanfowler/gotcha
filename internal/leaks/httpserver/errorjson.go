@@ -21,11 +21,11 @@ import (
 var (
 	// writesJSON matches the functions that write their argument as JSON. writtenJSON gives the argument.
 	writesJSON = engine.NewFuncSet(map[string]string{
-		"encoding/json":                         "Marshal MarshalIndent",
-		"(*encoding/json.Encoder)":              "Encode",
-		"(*github.com/gin-gonic/gin.Context)":   "JSON IndentedJSON PureJSON SecureJSON AsciiJSON JSONP AbortWithStatusJSON",
+		"encoding/json":                       "Marshal MarshalIndent",
+		"(*encoding/json.Encoder)":            "Encode",
+		"(*github.com/gin-gonic/gin.Context)": "JSON IndentedJSON PureJSON SecureJSON AsciiJSON JSONP AbortWithStatusJSON",
 		"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)": "JSON JSONPretty",
-		"(*github.com/gofiber/fiber/v*.Ctx) (github.com/gofiber/fiber/v*.Ctx)": "JSON",
+		"(*github.com/gofiber/fiber/v*.Ctx) (github.com/gofiber/fiber/v*.Ctx)":         "JSON",
 	})
 	// hasStatus matches those functions of writesJSON that have a status code before the value.
 	hasStatus = engine.NewFuncSet(map[string]string{"(*github.com/gin-gonic/gin.Context) (github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)": "*"})

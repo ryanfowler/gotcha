@@ -70,7 +70,7 @@ func boundBy(c *inspect.Checker, call *ssa.Call) (bound, bool) {
 	if c.GetsObject(&call.Call) {
 		return bound{call, contextArgs(&call.Call), "object", "a read of its body fails"}, true
 	}
-	if inspect.PointsTo(results.At(0).Type(), "net/http.Response") {
+	if engine.PointsTo(results.At(0).Type(), "net/http.Response") {
 		sends := callee.Name() == "Do" || callee.Name() == "RoundTrip"
 		if !sends && !c.GivesResponse(call) {
 			return bound{}, false
@@ -269,7 +269,7 @@ func expectsCancel(read ssa.Instruction) bool {
 		}
 		return false
 	}
-	return inspect.AnyInstr(read.Parent(), func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(read.Parent(), func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.BinOp:
 			return isCanceled(x.Y) && inspect.IsErrorOf(x.X, read) || isCanceled(x.X) && inspect.IsErrorOf(x.Y, read)
@@ -397,7 +397,7 @@ var needsNoContext = map[string]bool{
 
 // onlyLooksAt reports whether fn uses the response in its parameter i without its body.
 func onlyLooksAt(c *inspect.Checker, fn *ssa.Function, i, depth int) bool {
-	if len(fn.Blocks) == 0 || i >= len(fn.Params) || depth > 2 || !inspect.PointsTo(fn.Params[i].Type(), "net/http.Response") {
+	if len(fn.Blocks) == 0 || i >= len(fn.Params) || depth > 2 || !engine.PointsTo(fn.Params[i].Type(), "net/http.Response") {
 		return false
 	}
 	return !slices.ContainsFunc(*fn.Params[i].Referrers(), func(ref ssa.Instruction) bool {
@@ -419,7 +419,7 @@ func onlyLooksAt(c *inspect.Checker, fn *ssa.Function, i, depth int) bool {
 // callersRead reports whether a caller of fn can need the context of v. A caller that gets
 // only the status of a response does not. The callers of an exported function are not known.
 func callersRead(c *inspect.Checker, fn *ssa.Function, v bound) bool {
-	if v.name != "response" || token.IsExported(fn.Name()) || fn.Signature.Results().Len() == 0 || !inspect.PointsTo(fn.Signature.Results().At(0).Type(), "net/http.Response") {
+	if v.name != "response" || token.IsExported(fn.Name()) || fn.Signature.Results().Len() == 0 || !engine.PointsTo(fn.Signature.Results().At(0).Type(), "net/http.Response") {
 		return true
 	}
 	called := false

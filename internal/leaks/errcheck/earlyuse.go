@@ -55,7 +55,7 @@ func nilOnFailure(c *inspect.Checker, call *ssa.CallCommon) string {
 		return ""
 	}
 	if c.GetsObject(call) ||
-		callee.Pkg() != nil && callee.Pkg().Path() == "net/http" && results.Len() == 2 && inspect.PointsTo(results.At(0).Type(), "net/http.Response") {
+		callee.Pkg() != nil && callee.Pkg().Path() == "net/http" && results.Len() == 2 && engine.PointsTo(results.At(0).Type(), "net/http.Response") {
 		return "response"
 	}
 	fn := call.StaticCallee()

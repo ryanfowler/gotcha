@@ -87,7 +87,7 @@ func CheckConstantKeys(c *inspect.Checker) {
 		}
 	}
 	if init := c.Prog.SSA.Pkg.Func("init"); init != nil { // var store = sessions.NewCookieStore(...)
-		inspect.AnyInstr(init, func(instr ssa.Instruction) bool {
+		engine.AnyInstr(init, func(instr ssa.Instruction) bool {
 			if call, ok := instr.(*ssa.Call); ok && inspect.CalleeName(call) != "" && !c.Skip(call.Pos()) {
 				examineCall(init, call, inspect.CalleeName(call))
 			}
@@ -120,7 +120,7 @@ func CheckConstantKeys(c *inspect.Checker) {
 		if c.Skip(fn.Pos()) {
 			continue
 		}
-		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			if store, ok := instr.(*ssa.Store); ok && !c.Skip(store.Pos()) && isTokenKeyField(store.Addr) {
 				examine(fn, store.Pos(), "token", store.Val)
 			}
@@ -293,7 +293,7 @@ func onlyLoaded(c *inspect.Checker, variable *ssa.Global) bool {
 	}
 	var operands []*ssa.Value
 	for _, fn := range funcs {
-		if inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		if engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			switch x := instr.(type) {
 			case *ssa.UnOp:
 				return x.X == ssa.Value(variable) && changesElements(x)

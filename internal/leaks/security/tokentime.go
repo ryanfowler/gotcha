@@ -46,7 +46,7 @@ func CheckTokenTimes(c *inspect.Checker) {
 		if isForTests(c, fn, fn.Pos()) {
 			continue
 		}
-		readsEnd := inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		readsEnd := engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			at, end, reads := tokenEnd(instr)
 			if why := wrongTime(end); why != "" && !c.Skip(at) {
 				found = append(found, wrongEnd{fn, at, why})

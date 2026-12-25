@@ -54,7 +54,7 @@ func eachPasswordComparison(c *inspect.Checker, visit func(fn *ssa.Function, pos
 		if c.Skip(fn.Pos()) {
 			continue
 		}
-		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			comparison, ok := instr.(*ssa.BinOp)
 			if !ok || comparison.Op != token.EQL && comparison.Op != token.NEQ {
 				return false
@@ -203,7 +203,7 @@ func passwordPlaceholder(s inspect.SQLStatement) int {
 // changesPassword reports whether source is a field that the code possibly changes before the query, for example to a hash.
 func changesPassword(source ssa.Value) bool {
 	field, ok := requestFieldOf(source)
-	return ok && inspect.AnyInstr(field.read.Parent(), func(instr ssa.Instruction) bool {
+	return ok && engine.AnyInstr(field.read.Parent(), func(instr ssa.Instruction) bool {
 		store, ok := instr.(*ssa.Store)
 		return ok && field.isAt(store.Addr) && inspect.CanFollow(field.fill, store) && inspect.CanFollow(store, field.read)
 	})

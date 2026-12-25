@@ -123,12 +123,12 @@ func assignedFields(c *inspect.Checker) map[*types.Var]bool {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				if addr, ok := instr.(*ssa.FieldAddr); ok {
-					if field, ok := engine.FieldVar(addr); ok && isMap(field.Type()) && !onlyRead(addr) {
+					if field, ok := engine.FieldVar(addr); ok && engine.IsMap(field.Type()) && !onlyRead(addr) {
 						assigned[field.Origin()] = true
 					}
 				}
 				if f, ok := instr.(*ssa.Field); ok {
-					if field, ok := fieldOf(f); ok && isMap(field.Type()) && len(inspect.NilCheckEdges(f, true)) > 0 {
+					if field, ok := fieldOf(f); ok && engine.IsMap(field.Type()) && len(inspect.NilCheckEdges(f, true)) > 0 {
 						assigned[field.Origin()] = true
 					}
 				}
@@ -144,11 +144,6 @@ func assignedFields(c *inspect.Checker) map[*types.Var]bool {
 		}
 	}
 	return assigned
-}
-
-func isMap(t types.Type) bool {
-	_, ok := t.Underlying().(*types.Map)
-	return ok
 }
 
 func isLoad(instr ssa.Instruction) bool {

@@ -64,7 +64,7 @@ func isExample(path string) bool {
 // nil.
 func constantLogin(fn *ssa.Function) (user, password ssa.Instruction) {
 	var users, passwords []ssa.Instruction
-	inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		switch name := strings.ToLower(comparedWithConstant(instr)); {
 		case name == "":
 		case isPasswordName(name) || name == "pass":

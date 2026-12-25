@@ -87,7 +87,7 @@ func checkMissingDone(c *inspect.Checker, fn *ssa.Function, start *ssa.Go, doneI
 	var stores []*ssa.Store // the stores of a WaitGroup in a struct that other code gets
 	for _, b := range goFn.Blocks {
 		for _, instr := range b.Instrs {
-			if store, ok := instr.(*ssa.Store); ok && isWaitGroup(store.Val.Type()) {
+			if store, ok := instr.(*ssa.Store); ok && engine.PointsTo(store.Val.Type(), "sync.WaitGroup") {
 				if field, ok := store.Addr.(*ssa.FieldAddr); ok && passesOn(field) {
 					stores = append(stores, store)
 				}
@@ -590,7 +590,7 @@ func callsAny(fn *ssa.Function, known map[*ssa.Function]bool) bool {
 
 func isWaitGroupCall(call *ssa.CallCommon, method string) bool {
 	callee := call.StaticCallee()
-	return callee != nil && callee.Name() == method && len(call.Args) > 0 && isWaitGroup(call.Args[0].Type())
+	return callee != nil && callee.Name() == method && len(call.Args) > 0 && engine.PointsTo(call.Args[0].Type(), "sync.WaitGroup")
 }
 
 // takesGroup reports whether a call gets a WaitGroup, and then can call Done. The
@@ -604,20 +604,11 @@ func takesGroup(call *ssa.CallCommon) bool {
 		return !known || n < 0
 	}
 	for _, arg := range call.Args {
-		if isWaitGroup(arg.Type()) {
+		if engine.PointsTo(arg.Type(), "sync.WaitGroup") {
 			return true
 		}
 	}
 	return false
-}
-
-func isWaitGroup(t types.Type) bool {
-	ptr, ok := t.Underlying().(*types.Pointer)
-	if !ok {
-		return false
-	}
-	named, ok := types.Unalias(ptr.Elem()).(*types.Named)
-	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "sync" && named.Obj().Name() == "WaitGroup"
 }
 
 // sameGroup reports whether two calls of Done use the same variable.

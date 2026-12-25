@@ -79,9 +79,7 @@ var sendsData = inspect.NameWords{MatchCase: true, Starts: inspect.Words("Write 
 // gives reports whether fn can give nil without an error. pos is the return statement, or token.NoPos if fn is
 // in a different package.
 func (n nilResults) gives(fn *ssa.Function) (pos token.Pos, ok bool) {
-	if origin := fn.Origin(); origin != nil {
-		fn = origin
-	}
+	fn = engine.Declared(fn)
 	obj, ok := fn.Object().(*types.Func)
 	if !ok || obj.Pkg() == n.pass.Pkg {
 		pos = n.known[fn]

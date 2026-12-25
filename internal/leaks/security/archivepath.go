@@ -135,7 +135,7 @@ func archiveEntry(entry *ssa.FieldAddr) ssa.Value {
 // a different function of the program.
 func examinesEntry(entry *ssa.UnOp) bool {
 	owner := archiveEntry(entry.X.(*ssa.FieldAddr))
-	return inspect.AnyInstr(entry.Parent(), func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(entry.Parent(), func(instr ssa.Instruction) bool {
 		if load, ok := instr.(*ssa.UnOp); ok && isEntryName(load) {
 			return archiveEntry(load.X.(*ssa.FieldAddr)) == owner && archiveFlow.examinesText(load, 0)
 		}

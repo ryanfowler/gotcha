@@ -34,7 +34,7 @@ func CheckMiddlewareAborts(c *inspect.Checker) {
 			continue
 		}
 		var stops, nexts []ssa.Instruction
-		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			// Gin does not wait for a goroutine.
 			if call, ok := instr.(ssa.CallInstruction); ok && !inspect.IsGo(instr) {
 				if ginMethod(call.Common()) == "Next" {
@@ -117,7 +117,7 @@ func canAbort(call *ssa.CallCommon, seen map[*ssa.Function]bool) bool {
 		return false
 	}
 	seen[fn] = true
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		inner, ok := instr.(ssa.CallInstruction)
 		return ok && !inspect.IsGo(instr) && canAbort(inner.Common(), seen) && !readsContext(inner.Common())
 	})
@@ -130,7 +130,7 @@ func isRecovery(instr ssa.Instruction) bool {
 	if !ok || deferred.Call.StaticCallee() == nil {
 		return false
 	}
-	return inspect.AnyInstr(deferred.Call.StaticCallee(), func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(deferred.Call.StaticCallee(), func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		return ok && inspect.IsBuiltin(&call.Call, "recover")
 	})

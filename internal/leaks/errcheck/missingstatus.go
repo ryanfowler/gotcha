@@ -131,7 +131,7 @@ func missingReply(condition ssa.Value, holds bool) (reply *ssa.Call) {
 		if !ok {
 			continue
 		}
-		inspect.AnyInstr(branch.Parent(), func(instr ssa.Instruction) bool {
+		engine.AnyInstr(branch.Parent(), func(instr ssa.Instruction) bool {
 			call, ok := instr.(*ssa.Call)
 			if !ok || !slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
 				status, ok := inspect.IntConst(arg)
@@ -157,7 +157,7 @@ func missingReply(condition ssa.Value, holds bool) (reply *ssa.Call) {
 // looksForEntry reports whether fn, or a function literal in it, can find out that the entry of the call made is missing. It
 // reads the entry before, or it examines the result of made.
 func looksForEntry(c *inspect.Checker, fn *ssa.Function, made *ssa.Call) bool {
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.FieldAddr:
 			field, ok := engine.FieldVar(x)

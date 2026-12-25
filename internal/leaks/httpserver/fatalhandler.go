@@ -39,7 +39,7 @@ func CheckFatalHandlers(c *inspect.Checker) {
 		seen := make(map[[2]*ssa.Call]bool)
 		var visit func(fn *ssa.Function, path []*ssa.Call)
 		visit = func(fn *ssa.Function, path []*ssa.Call) {
-			inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+			engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 				call, ok := instr.(*ssa.Call)
 				if !ok {
 					return false

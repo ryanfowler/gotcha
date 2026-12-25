@@ -145,7 +145,7 @@ func changeBefore(row ssa.Value, only *types.Var, save *ssa.Call) *amountChange 
 // examinesOld reports whether a condition of a query compares the row with the old amount, as in
 // Where("balance = ?", user.Balance). The write then changes nothing if a different request changed the amount.
 func examinesOld(fn *ssa.Function, change *amountChange) bool {
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		return ok && hasConditions.HasFunc(inspect.CalleeOf(&call.Call)) && slices.ContainsFunc(inspect.ArgsOf(&call.Call), func(arg ssa.Value) bool {
 			row, field := fieldIn(arg)
@@ -156,7 +156,7 @@ func examinesOld(fn *ssa.Function, change *amountChange) bool {
 
 // readBefore returns the call in fn that reads the row of change from the database before the change, or nil.
 func readBefore(fn *ssa.Function, change *amountChange) (read *ssa.Call) {
-	inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		if ok && readsRow.HasFunc(inspect.CalleeOf(&call.Call)) && engine.Origin(inspect.ArgsOf(&call.Call)[1]) == change.row && engine.Dominates(call, change.at) {
 			read = call
@@ -221,7 +221,7 @@ func hasVersion(row ssa.Value) bool {
 // usesLock reports whether fn or a function literal in it uses a lock: it calls a function with such a name, uses the type
 // clause.Locking of gorm, has the text FOR UPDATE, or selects a strict isolation level.
 func usesLock(fn *ssa.Function) bool {
-	return slices.ContainsFunc(fn.AnonFuncs, usesLock) || inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return slices.ContainsFunc(fn.AnonFuncs, usesLock) || engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		if call, ok := instr.(ssa.CallInstruction); ok {
 			if callee := inspect.CalleeOf(call.Common()); callee != nil && namesLock.Matches(callee.Name()) && !noLock.Matches(callee.Name()) {
 				return true

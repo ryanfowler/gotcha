@@ -169,7 +169,7 @@ type changedFlags map[*ssa.Call]bool
 func findChangedFlags(c *inspect.Checker) changedFlags {
 	found := make(changedFlags)
 	for _, fn := range c.Prog.Funcs {
-		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			switch x := instr.(type) {
 			case *ssa.Store:
 				found[flagBehind(c, x.Addr)] = true

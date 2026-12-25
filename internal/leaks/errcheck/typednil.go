@@ -79,9 +79,7 @@ type nilErrors struct {
 
 // gives returns nil if fn cannot give a nil pointer.
 func (n nilErrors) gives(fn *ssa.Function) *facts.NilPointerError {
-	if origin := fn.Origin(); origin != nil {
-		fn = origin
-	}
+	fn = engine.Declared(fn)
 	obj, ok := fn.Object().(*types.Func)
 	if !ok || obj.Pkg() == n.pass.Pkg {
 		return n.known[fn]

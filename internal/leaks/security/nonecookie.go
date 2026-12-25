@@ -59,7 +59,7 @@ func CheckNoneCookies(c *inspect.Checker) {
 // discardedCookie returns the instruction that sets SameSite=None in the cookie or the options in the variable v. It
 // returns nil if different code can make the cookie secure, or can change SameSite.
 func discardedCookie(c *inspect.Checker, v *ssa.Alloc) ssa.Instruction {
-	if !inspect.PointsTo(v.Type(), inspect.CookieTypes...) {
+	if !engine.PointsTo(v.Type(), inspect.CookieTypes...) {
 		return nil
 	}
 	var cookie insecureCookie
@@ -199,13 +199,13 @@ func belongsTo(call ssa.CallInstruction, path string) bool {
 
 // setsSecure reports whether fn sets the field Secure through the options of a session.
 func setsSecure(fn *ssa.Function) bool {
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		store, ok := instr.(*ssa.Store)
 		if !ok {
 			return false
 		}
 		addr, ok := store.Addr.(*ssa.FieldAddr)
-		if !ok || !inspect.PointsTo(addr.X.Type(), inspect.CookieTypes...) {
+		if !ok || !engine.PointsTo(addr.X.Type(), inspect.CookieTypes...) {
 			return false
 		}
 		_, own := addr.X.(*ssa.Alloc)
@@ -226,7 +226,7 @@ func discardedGinCookie(c *inspect.Checker, call *ssa.Call) ssa.Instruction {
 	}
 	context := call.Call.Args[0]
 	var modes []*ssa.Call // the calls that can select the mode before call
-	inspect.AnyInstr(call.Parent(), func(instr ssa.Instruction) bool {
+	engine.AnyInstr(call.Parent(), func(instr ssa.Instruction) bool {
 		mode, ok := instr.(*ssa.Call)
 		if !ok {
 			return false

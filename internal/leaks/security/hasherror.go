@@ -92,7 +92,7 @@ func (h *passwordHashes) hashedParameter(fn *ssa.Function) int {
 
 // returnsError reports whether fn returns the error of call, also in a different error.
 func returnsError(fn *ssa.Function, call *ssa.Call) bool {
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		ret, ok := instr.(*ssa.Return)
 		if !ok {
 			return false
@@ -224,7 +224,7 @@ func limitsLength(tag string) bool {
 // examinesLength reports whether fn compares a number with the maximum length of a password, or with a value near it, or
 // uses the error for a long password.
 func examinesLength(fn *ssa.Function) bool {
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		if load, ok := instr.(*ssa.UnOp); ok {
 			known, ok := load.X.(*ssa.Global)
 			return ok && known.Name() == "ErrPasswordTooLong"

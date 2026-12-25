@@ -849,7 +849,7 @@ func senderSignalsCompletionChan(fn *ssa.Function, dataChan *ssa.MakeChan, goIns
 		}
 		return ch != dataChan && fnReceivesFrom(fn, ch)
 	}
-	if inspect.AnyInstr(lastSend.send.Parent(), func(instr ssa.Instruction) bool {
+	if engine.AnyInstr(lastSend.send.Parent(), func(instr ssa.Instruction) bool {
 		if inspect.UnreachableBlock(instr.Block()) || !engine.Dominates(lastSend.send, instr) {
 			return false
 		}
@@ -863,7 +863,7 @@ func senderSignalsCompletionChan(fn *ssa.Function, dataChan *ssa.MakeChan, goIns
 	}) {
 		return true
 	}
-	return inspect.AnyInstr(goFn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(goFn, func(instr ssa.Instruction) bool {
 		x, ok := instr.(*ssa.Defer)
 		if !ok || inspect.UnreachableBlock(x.Block()) || !inspect.IsBuiltin(&x.Call, "close") {
 			return false
@@ -875,7 +875,7 @@ func senderSignalsCompletionChan(fn *ssa.Function, dataChan *ssa.MakeChan, goIns
 }
 
 func fnReceivesFrom(fn *ssa.Function, ch ssa.Value) bool {
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.UnOp:
 			return x.Op == token.ARROW && chanOrigin(x.X) == ch

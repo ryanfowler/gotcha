@@ -65,7 +65,7 @@ func CheckDeferInLoops(c *inspect.Checker) {
 			case *ast.RangeStmt:
 				if x.X != nil {
 					if tv, ok := c.Pass.TypesInfo.Types[x.X]; ok && tv.Type != nil {
-						if _, isChan := tv.Type.Underlying().(*types.Chan); isChan {
+						if engine.IsChan(tv.Type) {
 							recordBody(x.Pos(), x.End(), x.Body, "rangechan.loop", false)
 						}
 					}

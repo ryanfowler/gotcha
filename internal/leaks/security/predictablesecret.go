@@ -43,7 +43,7 @@ func CheckPredictableSecrets(c *inspect.Checker) {
 	}
 	if c.Prog.SSA != nil && c.Prog.SSA.Pkg != nil {
 		if init := c.Prog.SSA.Pkg.Func("init"); init != nil {
-			inspect.AnyInstr(init, func(instr ssa.Instruction) bool {
+			engine.AnyInstr(init, func(instr ssa.Instruction) bool {
 				if call, ok := instr.(*ssa.Call); ok && inspect.CalleeName(call) != "" && !c.Skip(call.Pos()) {
 					record(init, call, inspect.CalleeName(call))
 				}

@@ -109,7 +109,7 @@ func caseFix(c *inspect.Checker, m caseMatch, want string, matches []caseMatch) 
 func writtenKeys(c *inspect.Checker) map[string]bool {
 	keys := make(map[string]bool)
 	for _, fn := range c.Prog.Funcs {
-		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			if update, ok := instr.(*ssa.MapUpdate); ok && keyCases[inspect.TypeName(update.Map.Type())].convert != nil {
 				if key, ok := inspect.StringConst(update.Key); ok {
 					keys[key] = true
@@ -188,7 +188,7 @@ func isReceived(keys ssa.Value) bool {
 		if !ok {
 			return false
 		}
-		if !inspect.PointsTo(addr.X.Type(), "net/http.Request") {
+		if !engine.PointsTo(addr.X.Type(), "net/http.Request") {
 			return strings.HasPrefix(inspect.Pointee(addr.X.Type()), "net/http.")
 		}
 		switch request := engine.Origin(addr.X).(type) {

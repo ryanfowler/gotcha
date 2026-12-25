@@ -73,7 +73,7 @@ func CheckPlainCookies(c *inspect.Checker) {
 		if c.Skip(fn.Pos()) {
 			continue
 		}
-		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			switch x := instr.(type) {
 			case *ssa.BinOp:
 				if x.Op == token.EQL || x.Op == token.NEQ {
@@ -116,7 +116,7 @@ func cookieIn(v ssa.Value, names []string, depth int) *ssa.Call {
 		v = engine.Origin(inspect.Unconverted(inspect.MadeFrom(v)))
 		if load, ok := v.(*ssa.UnOp); ok {
 			addr, ok := load.X.(*ssa.FieldAddr)
-			if !ok || !inspect.PointsTo(addr.X.Type(), "net/http.Cookie") {
+			if !ok || !engine.PointsTo(addr.X.Type(), "net/http.Cookie") {
 				return nil
 			}
 			if field, ok := engine.FieldVar(addr); !ok || field.Name() != "Value" {
@@ -154,7 +154,7 @@ func returnedCookie(call *ssa.Call, result int, names []string, depth int) (read
 	if callee == nil || callee.Pkg != call.Parent().Pkg || depth > 2 {
 		return nil
 	}
-	inspect.AnyInstr(callee, func(instr ssa.Instruction) bool {
+	engine.AnyInstr(callee, func(instr ssa.Instruction) bool {
 		if ret, ok := instr.(*ssa.Return); ok && result < len(ret.Results) {
 			read = cookieIn(engine.ReturnedValue(ret, result), names, depth)
 		}
@@ -166,7 +166,7 @@ func returnedCookie(call *ssa.Call, result int, names []string, depth int) (read
 // makesCookie reports whether fn possibly gives a value to the cookie with this name. A function that reads a cookie and also
 // makes it normally gives a random name to a visitor without an account.
 func makesCookie(fn *ssa.Function, name string) bool {
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		if !ok {
 			return false

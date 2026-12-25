@@ -104,13 +104,13 @@ func textBefore(text ssa.Value) ssa.Value {
 // externalText matches the functions that give a text from outside of the program.
 var externalText = engine.NewFuncSet(map[string]string{
 	"(net/http.Header) (net/url.Values) (net/textproto.MIMEHeader)": "Get",
-	"(*net/http.Request)":                   "FormValue PostFormValue PathValue UserAgent Referer",
-	"os":                                    "Getenv ReadFile",
-	"flag":                                  "Arg",
-	"(*bufio.Scanner)":                      "Text Bytes",
-	"io":                                    "ReadAll",
-	"(*os/exec.Cmd)":                        "Output CombinedOutput",
-	"(*github.com/gin-gonic/gin.Context)":   "Param Query PostForm GetHeader",
+	"(*net/http.Request)":                 "FormValue PostFormValue PathValue UserAgent Referer",
+	"os":                                  "Getenv ReadFile",
+	"flag":                                "Arg",
+	"(*bufio.Scanner)":                    "Text Bytes",
+	"io":                                  "ReadAll",
+	"(*os/exec.Cmd)":                      "Output CombinedOutput",
+	"(*github.com/gin-gonic/gin.Context)": "Param Query PostForm GetHeader",
 	"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)": "Param QueryParam FormValue",
 })
 

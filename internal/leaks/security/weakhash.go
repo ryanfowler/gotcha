@@ -59,7 +59,7 @@ func CheckWeakPasswordHashes(c *inspect.Checker) {
 		if c.Skip(fn.Pos()) {
 			continue
 		}
-		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			if store, ok := instr.(*ssa.Store); ok && isPasswordOfRow(store.Addr) {
 				examine(fn, store.Pos(), store.Val, "the code stores")
 			}

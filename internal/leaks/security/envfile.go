@@ -115,7 +115,7 @@ func listensLocally(c *inspect.Checker) bool {
 		}
 	}
 	for _, fn := range c.Prog.Funcs {
-		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			switch x := instr.(type) {
 			case ssa.CallInstruction:
 				callee, args := inspect.CalleeOf(x.Common()), x.Common().Args
@@ -237,7 +237,7 @@ func hidesDotFiles(fn *ssa.Function) bool {
 	if fn == nil {
 		return false
 	}
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		return slices.ContainsFunc(instr.Operands(nil), func(operand *ssa.Value) bool {
 			text, ok := inspect.StringConst(*operand)
 			return ok && (text == "." || strings.HasPrefix(text, "/.") || strings.HasPrefix(text, ".env"))

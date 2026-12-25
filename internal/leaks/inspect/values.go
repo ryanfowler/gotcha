@@ -541,10 +541,6 @@ func usesOfObjectSeen(v ssa.Value, seen map[ssa.Value]bool) (uses []ssa.Instruct
 	return uses
 }
 
-func AnyInstr(fn *ssa.Function, match func(ssa.Instruction) bool) bool {
-	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool { return slices.ContainsFunc(b.Instrs, match) })
-}
-
 // InitialValue returns the value that the declaration of a package variable gives it. It returns nil if a different
 // statement of the package can replace this value.
 func (c *Checker) InitialValue(variable *ssa.Global) ssa.Value {
@@ -564,11 +560,11 @@ func (c *Checker) InitialValue(variable *ssa.Global) ssa.Value {
 		}
 		if c.Prog.SSA != nil && c.Prog.SSA.Pkg != nil {
 			if init := c.Prog.SSA.Pkg.Func("init"); init != nil {
-				AnyInstr(init, visit)
+				engine.AnyInstr(init, visit)
 			}
 		}
 		for _, fn := range c.Prog.Funcs {
-			AnyInstr(fn, visit)
+			engine.AnyInstr(fn, visit)
 		}
 	}
 	return c.initialValues[variable]

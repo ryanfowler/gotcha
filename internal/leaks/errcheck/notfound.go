@@ -147,7 +147,7 @@ func failsFor(condition ssa.Value, holds bool) bool {
 			if len(branch.Preds) != 1 {
 				return false
 			}
-			return inspect.AnyInstr(x.Parent(), func(instr ssa.Instruction) bool {
+			return engine.AnyInstr(x.Parent(), func(instr ssa.Instruction) bool {
 				return branch.Dominates(instr.Block()) && tellsMissing(instr)
 			})
 		}

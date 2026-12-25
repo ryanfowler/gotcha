@@ -182,7 +182,7 @@ func localTimeMaker(t ssa.Value) *ssa.Call {
 // setsLocalZone reports whether the program selects its local time zone, usually UTC.
 func setsLocalZone(c *inspect.Checker) bool {
 	return slices.ContainsFunc(c.Prog.Funcs, func(fn *ssa.Function) bool {
-		return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			switch x := instr.(type) {
 			case *ssa.Store:
 				variable, ok := x.Addr.(*ssa.Global)

@@ -249,7 +249,7 @@ func makesBoundary(call ssa.CallInstruction) bool {
 func (w *bufferedWriter) copiesDirectly(call *ssa.CallCommon) bool {
 	callee := inspect.CalleeOf(call)
 	return engine.FuncIs(callee, "io.Copy") &&
-		inspect.CalleeOf(&w.made.Call).Pkg().Path() == "bufio" && (w.buffer == nil || inspect.PointsTo(w.buffer.Type(), "bytes.Buffer"))
+		inspect.CalleeOf(&w.made.Call).Pkg().Path() == "bufio" && (w.buffer == nil || engine.PointsTo(w.buffer.Type(), "bytes.Buffer"))
 }
 
 // neverFlushes matches the functions that write to an io.Writer, and never flush it.
@@ -362,7 +362,7 @@ func (w *bufferedWriter) reads(instr ssa.Instruction, buffer ssa.Value) bool {
 // of the data leaves the writer when more data comes.
 func (w *bufferedWriter) writesLast() bool {
 	return slices.ContainsFunc(w.writes, func(write ssa.Instruction) bool {
-		return inspect.AnyInstr(write.Parent(), func(instr ssa.Instruction) bool {
+		return engine.AnyInstr(write.Parent(), func(instr ssa.Instruction) bool {
 			_, returns := instr.(*ssa.Return)
 			return returns && instr.Block() != write.Parent().Recover && engine.Reaches(write, instr, inspect.Never, nil)
 		})

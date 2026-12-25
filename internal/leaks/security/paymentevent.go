@@ -68,7 +68,7 @@ func CheckPaymentEvents(c *inspect.Checker) {
 		if c.Skip(fn.Pos()) || isForTests(c, fn, token.NoPos) {
 			continue
 		}
-		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			compare, ok := instr.(*ssa.BinOp)
 			if !ok || compare.Op != token.EQL && compare.Op != token.NEQ {
 				return false
@@ -252,7 +252,7 @@ func messageCall(c *inspect.Checker, data ssa.Value, at ssa.Instruction, depth i
 	if !ok {
 		return nil
 	}
-	inspect.AnyInstr(variable.Parent(), func(instr ssa.Instruction) bool {
+	engine.AnyInstr(variable.Parent(), func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		if ok && inspect.FillsFromRequest(call) && (call.Parent() != at.Parent() || inspect.CanFollow(call, at)) &&
 			slices.ContainsFunc(inspect.ArgsOf(&call.Call), func(arg ssa.Value) bool { return inspect.MadeFrom(arg) == data }) {
@@ -267,7 +267,7 @@ func messageCall(c *inspect.Checker, data ssa.Value, at ssa.Instruction, depth i
 func callerMessage(c *inspect.Checker, param *ssa.Parameter, depth int) (fill *ssa.Call) {
 	index := slices.Index(param.Parent().Params, param)
 	for _, fn := range c.Prog.Funcs {
-		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			call, ok := instr.(ssa.CallInstruction)
 			if ok && call.Common().StaticCallee() == param.Parent() && index < len(call.Common().Args) {
 				fill = messageCall(c, rootOf(call.Common().Args[index]), call, depth+1)
@@ -291,7 +291,7 @@ func examinesSender(c *inspect.Checker, fn *ssa.Function, seen map[*ssa.Function
 	if namesSender.Matches(fn.Name()) {
 		return true
 	}
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.FieldAddr:
 			field, ok := engine.FieldVar(x)

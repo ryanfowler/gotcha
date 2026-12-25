@@ -44,7 +44,7 @@ func CheckUselessRecovers(c *inspect.Checker) {
 // onlyRuns reports whether fn does nothing else than call. Such a function, as in func Quiet() { defer recover() }, is
 // useful only in a defer statement, maybe of a different package.
 func onlyRuns(fn *ssa.Function, call ssa.CallInstruction) bool {
-	return !inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return !engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		switch instr.(type) {
 		case *ssa.RunDefers, *ssa.Return, *ssa.DebugRef:
 			return false

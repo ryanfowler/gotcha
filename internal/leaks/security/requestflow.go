@@ -141,7 +141,7 @@ func (f requestFlow) examines(source ssa.Value) bool {
 	}
 	given := source.(*ssa.Call)
 	name, key := inspect.CalleeName(given), constantKey(given)
-	return inspect.AnyInstr(source.Parent(), func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(source.Parent(), func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		return ok && inspect.CalleeOf(&call.Call) != nil && inspect.CalleeOf(&call.Call).FullName() == name && constantKey(call) == key && f.examinesText(call, 0)
 	})
