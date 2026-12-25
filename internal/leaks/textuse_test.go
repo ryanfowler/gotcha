@@ -185,6 +185,14 @@ func (f *Files) Remove(name string) error {
 
 func (f *Files) Base(name string) error { return os.Remove(filepath.Join(f.dir, filepath.Base(name))) }
 
+// Copy opens the file with the name, and compares the user.
+func (f *Files) Copy(name, user string) error {
+	if user != "root" {
+		return errors.New("wrong user")
+	}
+	return os.Remove(filepath.Join(f.dir, name))
+}
+
 func Any(path string) error { return os.Remove(path) }
 
 func In(dir, name string) error { return os.Remove(filepath.Join(dir, name)) }
@@ -206,6 +214,10 @@ func Good(files *store.Files, r *http.Request) {
 	files.Open("a.json")
 	files.Remove(r.FormValue("a"))
 	files.Base(r.FormValue("b"))
+	user := r.FormValue("user")
+	if files.Copy("a.json", user) == nil {
+		files.Open(user)
+	}
 	store.Any(r.FormValue("c")) // the client can select each file, possibly on purpose
 	store.In(r.FormValue("dir"), r.FormValue("d"))
 	store.In(r.FormValue("dir2"), "a.json")

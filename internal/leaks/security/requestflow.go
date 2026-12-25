@@ -40,6 +40,8 @@ type requestFlow struct {
 	builds inspect.FuncSet
 	// uses reports whether a call only uses the text, and does not examine it.
 	uses func(call *ssa.Call, name string) bool
+	// keeps reports whether the callee puts arg at a place where it can do harm, and thus does not examine it. It can be nil.
+	keeps func(call *ssa.Call, arg ssa.Value) bool
 	// parameter, if it is not nil, is the only source: the flow follows this parameter of a function, and not a request.
 	parameter *ssa.Parameter
 }
@@ -195,22 +197,25 @@ func (f requestFlow) examinesText(text ssa.Value, depth int) bool {
 			return first != "" || second != "" || !inspect.IsConst(x.X) && !inspect.IsConst(x.Y)
 		case *ssa.Store:
 			call := inspect.VariadicCall(x)
-			return call == nil || f.callExamines(call, depth)
+			return call == nil || f.callExamines(call, nil, depth)
 		case *ssa.Call:
-			return f.callExamines(x, depth)
+			return f.callExamines(x, text, depth)
 		}
 		return true
 	})
 }
 
-// callExamines reports whether a call that gets a text can examine it.
-func (f requestFlow) callExamines(call *ssa.Call, depth int) bool {
+// callExamines reports whether a call that gets a text can examine it. arg is the text, or nil if it is a variadic argument.
+func (f requestFlow) callExamines(call *ssa.Call, arg ssa.Value, depth int) bool {
 	if _, ok := call.Call.Value.(*ssa.Builtin); ok {
 		return false // len
 	}
 	name := inspect.CalleeName(call)
 	if f.builds.Has(name) {
 		return f.examinesText(call, depth+1)
+	}
+	if f.keeps != nil && arg != nil && f.keeps(call, arg) {
+		return false
 	}
 	return name == "" || !f.uses(call, name) && !onlyRecords(call)
 }

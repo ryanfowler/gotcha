@@ -110,7 +110,8 @@ func argumentOf(call *ssa.Call, param int) ssa.Value {
 // eachPlaced calls visit for the first text of a request that a call puts at the place of sink without a check.
 func eachPlaced(c *inspect.Checker, sink *textSink, visit func(fn *ssa.Function, call *ssa.Call, text placedText)) {
 	t := c.Pass.ResultOf[TextAnalyzer].(*textUses)
-	flow := t.knownIn(sink.flow)
+	flow := sink.flow
+	flow.keeps = t.keeps
 	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, _ string) {
 		for _, text := range t.placed(sink, flow, call) {
 			if !flow.examines(text.source) {
@@ -164,8 +165,8 @@ func (t *textUses) addFrom(fn *ssa.Function, call *ssa.Call) (found bool) {
 			if _, ok := t.known[obj].Find(i, sink.place); ok {
 				continue
 			}
-			flow := t.knownIn(sink.flow)
-			flow.parameter = param
+			flow := sink.flow
+			flow.keeps, flow.parameter = t.keeps, param
 			if texts := t.placed(sink, flow, call); len(texts) > 0 && !flow.examines(param) {
 				t.add(obj, facts.TextUse{Param: i, Place: sink.place, At: texts[0].at})
 				found = true
@@ -262,13 +263,24 @@ func (t *textUses) of(fn *types.Func) *facts.TextUses {
 	return nil
 }
 
-// knownIn returns flow, which also knows that the functions with a fact do not examine a text.
-func (t *textUses) knownIn(flow requestFlow) requestFlow {
-	uses := flow.uses
-	flow.uses = func(call *ssa.Call, name string) bool {
-		return uses(call, name) || t.of(inspect.CalleeOf(&call.Call)) != nil
+// keeps reports whether the callee puts arg at the place of a sink. It is false if the callee also gets arg as a
+// parameter without a fact, because it can examine this parameter.
+func (t *textUses) keeps(call *ssa.Call, arg ssa.Value) bool {
+	fact := t.of(inspect.CalleeOf(&call.Call))
+	if fact == nil {
+		return false
 	}
-	return flow
+	places, args := 0, 0
+	for i := range call.Call.Signature().Params().Len() {
+		if argumentOf(call, i) != arg {
+			continue
+		}
+		args++
+		if slices.ContainsFunc(fact.Uses, func(use facts.TextUse) bool { return use.Param == i }) {
+			places++
+		}
+	}
+	return args > 0 && places == args
 }
 
 // takesText reports whether a function has a text parameter.
