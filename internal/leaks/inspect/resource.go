@@ -37,6 +37,10 @@ var (
 
 // The resources of packages outside the standard library.
 var (
+	// The result of Begin of gorm is a *gorm.DB with the error in a field. Each method for a query returns the same
+	// transaction.
+	gormTransaction = &Resource{"transaction", []string{"Commit", "Rollback", "RollbackUnlessCommitted"}, "", nil, "call defer tx.Rollback() after the error check; it does nothing after a Commit"}
+
 	upload        = &Resource{"uploaded file", []string{"Close"}, "", nil, "call defer Close after the error check"}
 	grpcConn      = &Resource{"gRPC connection", []string{"Close"}, "", nil, "call defer conn.Close() after the error check"}
 	WebsocketConn = &Resource{"WebSocket connection", []string{"Close", "CloseNow"}, "", nil, "call defer conn.Close() after the error check"}
@@ -150,6 +154,9 @@ var Acquirers = engine.NewFuncTable(map[string]*Resource{
 	"(*github.com/jmoiron/sqlx.DB).Beginx":            Transaction,
 	"(*github.com/jmoiron/sqlx.DB).BeginTxx":          Transaction,
 	"(*gorm.io/gorm.DB).Rows":                         Rows,
+	"(*gorm.io/gorm.DB).Begin":                        gormTransaction,
+	"(*github.com/jinzhu/gorm.DB).Begin":              gormTransaction,
+	"(*github.com/jinzhu/gorm.DB).BeginTx":            gormTransaction,
 	"(*github.com/jinzhu/gorm.DB).Rows":               Rows,
 
 	"(*github.com/jackc/pgx/v4/pgxpool.Pool).Acquire": pooledConn,
@@ -529,6 +536,16 @@ func (u *resourceUses) visitField(fa *ssa.FieldAddr, own bool) {
 	u.seen[fa] = true
 	fv, ok := engine.FieldVar(fa)
 	embedded := ok && fv.Embedded()
+	if ok && u.Resource == gormTransaction && fv.Name() == "Error" {
+		if engine.Origin(fa.X) == u.acquisition.Value { // the error of Begin, and not that of a later call
+			for _, ref := range *fa.Referrers() {
+				if load, ok := ref.(*ssa.UnOp); ok {
+					u.acquisition.Nothing = append(u.acquisition.Nothing, NilCheckEdges(load, false)...)
+				}
+			}
+		}
+		return
+	}
 	if u.inMethod && !embedded {
 		return
 	}
@@ -611,6 +628,8 @@ func (u *resourceUses) call(x *ssa.Call, v ssa.Value, own bool) {
 	case callee.Signature.Recv() != nil && x.Call.Args[0] == v:
 		switch name := callee.Name(); {
 		case own && u.endedBy(x, name):
+		case own && u.Resource == gormTransaction && types.Identical(x.Type(), v.Type()):
+			u.visit(x, true) // tx.Where(...) also has the methods Commit and Rollback
 		case own && name == "FS":
 			u.visit(x, false)
 		case own && u.Resource == zipReader && name == "Open":
@@ -761,6 +780,9 @@ func (u *resourceUses) cell(cell *ssa.Alloc, store *ssa.Store, own bool) {
 			lit := x.Fn.(*ssa.Function)
 			d, _ := SoleCallOf(x).(*ssa.Defer)
 			captured := lit.FreeVars[slices.Index(x.Bindings, ssa.Value(cell))]
+			if d != nil && own && onlyAfterPanic(captured) {
+				continue
+			}
 			if d == nil || !u.releasedIn(lit, captured) {
 				if d != nil && own && u.inMethod && u.borrowedIn(lit, captured) {
 					continue
@@ -843,6 +865,29 @@ func (u *resourceUses) releasedIn(lit *ssa.Function, cell ssa.Value) bool {
 		}
 	}
 	return false
+}
+
+// onlyAfterPanic reports whether a deferred function literal uses the captured variable only after a panic. The variable then
+// keeps its resource at a normal return:
+//
+//	defer func() {
+//		if r := recover(); r != nil {
+//			tx.Rollback()
+//		}
+//	}()
+func onlyAfterPanic(captured *ssa.FreeVar) bool {
+	return !slices.ContainsFunc(*captured.Referrers(), func(ref ssa.Instruction) bool {
+		afterPanic := false
+		engine.Conditions(ref, func(branch *ssa.If, holds bool) {
+			compare, ok := branch.Cond.(*ssa.BinOp)
+			if !ok || !engine.IsNilConst(compare.Y) || holds != (compare.Op == token.NEQ) {
+				return
+			}
+			call, ok := engine.Origin(compare.X).(*ssa.Call)
+			afterPanic = afterPanic || ok && IsBuiltin(&call.Call, "recover")
+		})
+		return !afterPanic
+	})
 }
 
 // borrowedIn reports whether the function literal lit, which captures the resource as
