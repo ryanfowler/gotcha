@@ -33,6 +33,44 @@ func (db *DB) Save(value any) *DB                    { return db }
 func (db *DB) Model(value any) *DB                   { return db }
 func (db *DB) Update(column string, value any) *DB   { return db }
 `,
+		"github.com/gofiber/fiber/v3/fiber.go": `package fiber
+
+type Ctx interface {
+	Bind() *Bind
+	JSON(v any) error
+}
+
+type Bind struct{}
+
+func (b *Bind) Body(out any) error { return nil }
+`,
+		"t/t.go": `package t
+
+import (
+	"github.com/gofiber/fiber/v3"
+	"gorm.io/gorm"
+)
+
+var db *gorm.DB
+
+type User struct{ Email, Otp string }
+
+func GenerateJwt(email string) string { return "" }
+
+func Verify(c fiber.Ctx) error {
+	var body struct{ Email, Code string }
+	if err := c.Bind().Body(&body); err != nil {
+		return err
+	}
+	var user User
+	db.Where("email = ?", body.Email).First(&user)
+	if user.Otp != body.Code { // want "Otp is empty if the person has no code, and the field Code of the request can also be empty"
+		return nil
+	}
+	db.Model(&user).Update("otp", "")
+	return c.JSON(GenerateJwt(user.Email))
+}
+`,
 		"p/p.go": `package p
 
 import (
@@ -379,5 +417,5 @@ func Update(c *gin.Context) {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleEmptyCode: true}}), "p", "q", "r", "s")
+	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleEmptyCode: true}}), "p", "q", "r", "s", "t")
 }
