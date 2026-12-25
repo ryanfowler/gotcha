@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -282,13 +283,33 @@ func isArray(v ssa.Value) bool {
 // fills matches the names of functions that write their result to an argument.
 var fills = inspect.NameWords{Starts: inspect.Words("scan decode unmarshal read recv receive bind structscan")}
 
+// fillsReceiver reports whether a method overwrites its receiver in place (such as UnmarshalJSON or sql.Scanner.Scan).
+func fillsReceiver(name string, sig *types.Signature) bool {
+	n := sig.Params().Len()
+	return n > 0 && (strings.HasPrefix(name, "Unmarshal") || name == "Scan" && n == 1 && !sig.Variadic())
+}
+
 // fillsIn returns a call in the loop that writes to v, or nil.
 func fillsIn(v ssa.Value, body map[*ssa.BasicBlock]bool) ssa.Instruction {
 	for _, ref := range *v.Referrers() {
 		switch x := ref.(type) {
 		case *ssa.Call:
-			if callee := inspect.CalleeOf(&x.Call); body[x.Block()] && callee != nil && fills.Matches(callee.Name()) && slices.Contains(x.Call.Args, v) {
-				return x
+			if callee := inspect.CalleeOf(&x.Call); body[x.Block()] && callee != nil && fills.Matches(callee.Name()) {
+				sig := x.Call.Signature()
+				args := x.Call.Args
+				if x.Call.IsInvoke() {
+					if x.Call.Value == v && fillsReceiver(callee.Name(), sig) {
+						return x
+					}
+				} else if sig.Recv() != nil {
+					if args[0] == v && fillsReceiver(callee.Name(), sig) {
+						return x
+					}
+					args = args[1:]
+				}
+				if slices.Contains(args, v) {
+					return x
+				}
 			}
 		case *ssa.MakeInterface:
 			if call := fillsIn(x, body); call != nil {

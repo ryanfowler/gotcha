@@ -330,5 +330,54 @@ func GoodEach(rows *sql.Rows, use func([]*user)) {
 		use(list)
 	}
 }
+
+type config struct{ name string }
+
+func (c *config) ReadTimeout() int            { return 1 }
+func (c *config) UnmarshalJSON(b []byte) error { return nil }
+func (c *config) Scan(src any) error          { return nil }
+
+func GoodReceiverMethod(ids []string, cfg config) []*config {
+	var out []*config
+	for range ids {
+		_ = cfg.ReadTimeout()
+		out = append(out, &cfg)
+	}
+	return out
+}
+
+func BadReceiverUnmarshal(blobs [][]byte) []*config {
+	var cfg config
+	var out []*config
+	for _, b := range blobs {
+		cfg.UnmarshalJSON(b)
+		out = append(out, &cfg) // want "this code keeps a reference to the variable cfg"
+	}
+	return out
+}
+
+type rowReader struct{}
+
+func (r *rowReader) Scan(dest ...any) error { return nil }
+
+func GoodVariadicScanReceiver(ids []string, rr rowReader) []*rowReader {
+	var out []*rowReader
+	var dst int
+	for range ids {
+		rr.Scan(&dst)
+		out = append(out, &rr)
+	}
+	return out
+}
+
+func BadReceiverScan(vals []any) []*config {
+	var cfg config
+	var out []*config
+	for _, v := range vals {
+		cfg.Scan(v)
+		out = append(out, &cfg) // want "this code keeps a reference to the variable cfg"
+	}
+	return out
+}
 `)
 }
