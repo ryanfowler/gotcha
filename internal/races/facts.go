@@ -306,13 +306,29 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 		idx   int
 		field string
 	}
+	fieldSlot := func(p *ssa.Parameter, field int) (cbSlot, bool) {
+		idx := slices.Index(s.fn.Params, p)
+		if idx < 0 {
+			return cbSlot{}, false
+		}
+		u := p.Type().Underlying()
+		if ptr, ok := u.(*types.Pointer); ok {
+			u = ptr.Elem().Underlying()
+		}
+		st, ok := u.(*types.Struct)
+		if !ok {
+			return cbSlot{}, false
+		}
+		f := st.Field(field)
+		if _, isSig := f.Type().Underlying().(*types.Signature); !isSig {
+			return cbSlot{}, false
+		}
+		return cbSlot{idx: idx, field: f.Name()}, true
+	}
 	paramSlot := func(v ssa.Value) (cbSlot, bool) {
 		for range engine.MaxSteps {
 			switch x := v.(type) {
 			case *ssa.Parameter:
-				if x.Parent() != s.fn {
-					return cbSlot{}, false
-				}
 				if _, isSig := x.Type().Underlying().(*types.Signature); !isSig {
 					return cbSlot{}, false
 				}
@@ -322,21 +338,10 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 				return cbSlot{}, false
 			case *ssa.Field:
 				p, ok := x.X.(*ssa.Parameter)
-				if !ok || p.Parent() != s.fn {
+				if !ok {
 					return cbSlot{}, false
 				}
-				st, ok := p.Type().Underlying().(*types.Struct)
-				if !ok || x.Field >= st.NumFields() {
-					return cbSlot{}, false
-				}
-				f := st.Field(x.Field)
-				if _, isSig := f.Type().Underlying().(*types.Signature); !isSig {
-					return cbSlot{}, false
-				}
-				if idx := slices.Index(s.fn.Params, p); idx >= 0 {
-					return cbSlot{idx: idx, field: f.Name()}, true
-				}
-				return cbSlot{}, false
+				return fieldSlot(p, x.Field)
 			case *ssa.ChangeType:
 				v = x.X
 			case *ssa.UnOp:
@@ -352,27 +357,10 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 							p = param
 						}
 					}
-					if p == nil || p.Parent() != s.fn {
+					if p == nil {
 						return cbSlot{}, false
 					}
-					var st *types.Struct
-					switch u := p.Type().Underlying().(type) {
-					case *types.Pointer:
-						st, _ = u.Elem().Underlying().(*types.Struct)
-					case *types.Struct:
-						st = u
-					}
-					if st == nil || fa.Field >= st.NumFields() {
-						return cbSlot{}, false
-					}
-					f := st.Field(fa.Field)
-					if _, isSig := f.Type().Underlying().(*types.Signature); !isSig {
-						return cbSlot{}, false
-					}
-					if idx := slices.Index(s.fn.Params, p); idx >= 0 {
-						return cbSlot{idx: idx, field: f.Name()}, true
-					}
-					return cbSlot{}, false
+					return fieldSlot(p, fa.Field)
 				}
 				if val, ok := engine.SoleValue(x.X); ok {
 					v = val
