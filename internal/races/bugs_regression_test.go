@@ -813,6 +813,22 @@ func UnmodifiedElementRace() {
 	go fns[0]()
 	w.x = 2 // want "w.x is written here and written"
 }
+
+func ReturnedSliceRace(w *W) []func() {
+	fns := []func(){func() { w.x = 1 }}
+	go fns[0]()
+	w.x = 2 // want "w.x is written here and written"
+	return fns
+}
+
+func ClosureReturnsSliceMutated(w *W) {
+	fns := []func(){func() { w.x = 1 }}
+	get := func() []func() { return fns }
+	s := get()
+	s[0] = func() {}
+	go fns[0]()
+	w.x = 2
+}
 `,
 	})
 	if err != nil {
@@ -853,6 +869,14 @@ func SafeConstIndexStructField() {
 	ops := []op{{func() {}}, {func() { n++ }}}
 	go func() { _ = n }()
 	ops[0].f()
+}
+
+func SafeZeroLowBoundReslice() {
+	n := 0
+	fns := []func(){func() {}, func() { n++ }}
+	s := fns[0:2]
+	go func() { _ = n }()
+	s[0]()
 }
 
 func RaceConstIndexSecond() {

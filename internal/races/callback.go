@@ -180,7 +180,12 @@ func (c *checker) resolveSliceLiteralCallbacksSeen(v ssa.Value, ctx context, sta
 		switch x := base.(type) {
 		case *ssa.Slice:
 			if x.Low != nil {
-				hasLow = true
+				k, ok := x.Low.(*ssa.Const)
+				if !ok || k.Value == nil || k.Value.Kind() != constant.Int {
+					hasLow = true
+				} else if low, exact := constant.Int64Val(k.Value); !exact || low != 0 {
+					hasLow = true
+				}
 			}
 			base = x.X
 			continue
@@ -267,7 +272,7 @@ func (c *checker) resolveSliceLiteralCallbacksSeen(v ssa.Value, ctx context, sta
 		switch r := ref.(type) {
 		case *ssa.DebugRef:
 		case *ssa.Slice:
-			if !c.sliceReadOnly(r) {
+			if !c.sliceReadOnly(r, arr.Parent()) {
 				return nil, false
 			}
 		case *ssa.IndexAddr:
@@ -302,9 +307,10 @@ func (c *checker) resolveSliceLiteralCallbacksSeen(v ssa.Value, ctx context, sta
 }
 
 // sliceReadOnly reports whether every use of the slice value v (and any
-// re-slices, local copies, or closure captures of it) only reads elements
-// or inspects len/cap without modifying elements or escaping.
-func (c *checker) sliceReadOnly(v ssa.Value) bool {
+// re-slices, local copies, or closure captures of it) only reads elements,
+// inspects len/cap, or returns the slice from owner without modifying
+// elements or escaping beforehand.
+func (c *checker) sliceReadOnly(v ssa.Value, owner *ssa.Function) bool {
 	seen := make(map[ssa.Value]bool)
 	var addrReadOnly func(addr ssa.Value) bool
 	addrReadOnly = func(addr ssa.Value) bool {
@@ -386,6 +392,10 @@ func (c *checker) sliceReadOnly(v ssa.Value) bool {
 					continue
 				}
 				return false
+			case *ssa.Return:
+				if r.Parent() != owner {
+					return false
+				}
 			default:
 				return false
 			}
