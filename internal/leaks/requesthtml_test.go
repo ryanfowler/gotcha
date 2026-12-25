@@ -110,11 +110,19 @@ type Context interface {
 	HTML(code int, html string) error
 }
 `,
+		"github.com/labstack/echo/v5/echo.go": `package echo
+
+type Context struct{}
+
+func (c *Context) QueryParam(name string) string     { return "" }
+func (c *Context) HTML(code int, html string) error  { return nil }
+`,
 		"p/p.go": `package p
 
 import (
 	"github.com/gin-gonic/gin"
 	"github.com/labstack/echo/v4"
+	echov5 "github.com/labstack/echo/v5"
 )
 
 func Gin(c *gin.Context) {
@@ -125,6 +133,10 @@ func Gin(c *gin.Context) {
 func Echo(c echo.Context) error {
 	return c.HTML(200, "<b>"+c.QueryParam("name")+"</b>") // want "the page contains the text that QueryParam gives"
 }
+
+func EchoV5(c *echov5.Context) error {
+	return c.HTML(200, "<b>"+c.QueryParam("name")+"</b>") // want "the page contains the text that QueryParam gives"
+}
 `,
 	})
 	if err != nil {
@@ -132,5 +144,53 @@ func Echo(c echo.Context) error {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleRequestInHTML: true}})
+	analyzertest.Run(t, dir, a, "p")
+}
+
+func TestEchoV5Rules(t *testing.T) {
+	t.Parallel()
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"github.com/labstack/echo/v5/echo.go": `package echo
+
+type Context struct{}
+
+func (c *Context) JSON(code int, i any) error { return nil }
+func (c *Context) Bind(i any) error           { return nil }
+`,
+		"p/p.go": `package p
+
+import (
+	"errors"
+	"net/http"
+
+	echo "github.com/labstack/echo/v5"
+)
+
+type hidden struct{ name string }
+
+func BadErrorAsJSON(c *echo.Context) error {
+	err := errors.New("boom")
+	return c.JSON(http.StatusInternalServerError, map[string]any{"error": err}) // want "the code writes an error value as JSON"
+}
+
+func BadNoContentBody(c *echo.Context) error {
+	return c.JSON(http.StatusNoContent, map[string]string{"ok": "true"}) // want "the status 204 permits no body"
+}
+
+func BadEmptyJSON(c *echo.Context) error {
+	var h hidden
+	return c.Bind(&h) // want "the call sets no field"
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{
+		report.RuleErrorAsJSON:   true,
+		report.RuleNoContentBody: true,
+		report.RuleEmptyJSON:     true,
+	}})
 	analyzertest.Run(t, dir, a, "p")
 }

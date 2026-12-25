@@ -17,7 +17,7 @@ var (
 	// sendsBody matches the methods that get a status code and then a body.
 	sendsBody = engine.NewFuncSet(map[string]string{
 		"(*github.com/gin-gonic/gin.Context)":   "JSON IndentedJSON PureJSON SecureJSON AsciiJSON AbortWithStatusJSON String XML YAML",
-		"(github.com/labstack/echo/v*.Context)": "JSON JSONPretty String HTML XML",
+		"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)": "JSON JSONPretty String HTML XML",
 	})
 	// sendsFiberBody matches the methods that get a body, after the method Status got the status code.
 	sendsFiberBody = engine.NewFuncSet(map[string]string{"(*github.com/gofiber/fiber/v*.Ctx) (github.com/gofiber/fiber/v*.Ctx)": "JSON SendString Send XML"})

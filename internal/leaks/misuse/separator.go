@@ -111,7 +111,7 @@ var externalText = engine.NewFuncSet(map[string]string{
 	"io":                                    "ReadAll",
 	"(*os/exec.Cmd)":                        "Output CombinedOutput",
 	"(*github.com/gin-gonic/gin.Context)":   "Param Query PostForm GetHeader",
-	"(github.com/labstack/echo/v*.Context)": "Param QueryParam FormValue",
+	"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)": "Param QueryParam FormValue",
 })
 
 // isExternal reports whether text comes from outside of the program, possibly without some of its characters.

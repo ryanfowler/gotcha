@@ -652,6 +652,7 @@ var requestTypes = map[string]bool{
 	"*github.com/hashicorp/vault/sdk/framework.FieldData":         true,
 	"*github.com/valyala/fasthttp.RequestCtx":                     true,
 	"github.com/labstack/echo/v4.Context":                         true,
+	"*github.com/labstack/echo/v5.Context":                        true,
 	"*github.com/gofiber/fiber/v2.Ctx":                            true,
 	"*github.com/modelcontextprotocol/go-sdk/mcp.CallToolRequest": true,
 }
