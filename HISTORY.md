@@ -683,16 +683,16 @@ the 23 was in correct code (4%), and that pattern got a correction.
 Ninety-three more rules now also run by default:
 
 - `one-time-code-in-reply`: a handler makes a one-time code or a token for a new password, and also sends it in its
-  reply. Scans of approximately 230 projects of code searches gave 37 findings in 35 projects. 3 of them were wrong: the
+  reply. Scans of 188 projects of code searches gave 37 findings in 35 projects. 3 of them were wrong: the
   code of an error, a reply for an administrator, and a field that the code clears before the reply. These patterns got
   a correction, and the last 95 projects then gave 13 findings, all correct. Many handlers have a comment such as
   "remove in production".
 - `public-profiler`: a package imports `net/http/pprof` and has handlers for clients on `http.DefaultServeMux`, so each
-  client can use the profiler. A scan of 126 projects of a code search gave 36 findings in 33 projects, for example in
+  client can use the profiler. A scan of 113 projects of a code search gave 36 findings in 33 projects, for example in
   the agent of argo-cd and in kube-dns, which starts the profiler on localhost on purpose. All these servers have the
   profiler at a public address. 5 projects have the same file of argo-cd, and approximately 7 are lessons.
 - `ignored-hash-error`: the code ignores the error of `bcrypt.GenerateFromPassword`, so a password with more than 72
-  bytes gets an empty hash. A scan of 105 projects of a code search gave 31 findings in 22 projects. 1 was wrong: the
+  bytes gets an empty hash. A scan of 103 projects of a code search gave 31 findings in 22 projects. 1 was wrong: the
   password was a constant default value. This pattern got a correction.
 - `password-in-log`: a handler prints the password of a request, or a full struct with this password. A scan of 85
   projects of a code search gave 67 findings in 43 projects, and all print a password. Approximately 9 of these projects
