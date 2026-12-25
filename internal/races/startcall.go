@@ -103,14 +103,7 @@ func (c *checker) unconditionalParallelCall(fn *ssa.Function) *ssa.Call {
 			if hasGuards(call) {
 				continue
 			}
-			domAll := true
-			for _, ret := range rets {
-				if !engine.Dominates(call, ret) {
-					domAll = false
-					break
-				}
-			}
-			if domAll {
+			if engine.DominatesAll(call, rets) {
 				return call
 			}
 		}

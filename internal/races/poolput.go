@@ -272,14 +272,7 @@ func (c *checker) deferClosurePoolPutRoots(fn *ssa.Function, d *ssa.Defer, wrapp
 	}
 	var roots []deferPutRoot
 	for _, put := range puts {
-		uncond := true
-		for _, ret := range rets {
-			if !engine.Dominates(put, ret) {
-				uncond = false
-				break
-			}
-		}
-		if !uncond {
+		if !engine.DominatesAll(put, rets) {
 			continue
 		}
 		arg, _ := c.poolPutArg(&put.Call, wrappers)

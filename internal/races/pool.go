@@ -356,17 +356,7 @@ func storeReachesReturn(st *ssa.Store, alloc *ssa.Alloc, ret *ssa.Return) bool {
 // checkPoolDoublePuts reports Case 3: duplicate defer Put(x) or direct Put(x)
 // combined with defer Put(x).
 func (c *checker) checkPoolDoublePuts(fn *ssa.Function, directPuts, deferPuts []poolPutSite) {
-	var runDefers []*ssa.RunDefers
-	for _, b := range fn.Blocks {
-		if b == fn.Recover || (b != fn.Blocks[0] && len(b.Preds) == 0) || engine.Excluded(b) {
-			continue
-		}
-		for _, instr := range b.Instrs {
-			if rd, ok := instr.(*ssa.RunDefers); ok && !c.prog.AfterNoReturn(rd) {
-				runDefers = append(runDefers, rd)
-			}
-		}
-	}
+	runDefers := c.reachableRunDefers(fn)
 	reportedDefer := make(map[ssa.Instruction]bool)
 	for i, d2 := range deferPuts {
 		if engine.Excluded(d2.instr.Block()) {
@@ -404,21 +394,7 @@ func (c *checker) checkPoolDoublePuts(fn *ssa.Function, directPuts, deferPuts []
 			if reportedDefer[d.instr] || p.val != d.val || engine.Excluded(d.instr.Block()) {
 				continue
 			}
-			var exitPos token.Pos
-			var hit bool
-			for _, rd := range runDefers {
-				if engine.Dominates(d.instr, rd) && engine.Dominates(p.instr, rd) {
-					exitPos = blockReturnPos(rd.Block())
-					hit = true
-					break
-				}
-			}
-			if !hit && engine.Dominates(d.instr, p.instr) && !c.prog.AfterNoReturn(p.instr) {
-				exitPos, hit = canReachDeferRun(p.instr)
-			}
-			if !hit && engine.Dominates(p.instr, d.instr) && !c.prog.AfterNoReturn(d.instr) {
-				exitPos, hit = canReachDeferRun(d.instr)
-			}
+			exitPos, hit := c.commonDeferRun(d.instr, p.instr, runDefers)
 			if !hit {
 				continue
 			}
