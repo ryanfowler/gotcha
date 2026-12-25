@@ -2134,7 +2134,7 @@ var Rules = []RuleInfo{
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
 		Summary:     "A token of a person that is valid forever",
-		Finds:       "A JSON web token for the login of a person that has no end, as in `jwt.NewWithClaims(method, jwt.MapClaims{\"user_id\": id})`, or with a struct that embeds `jwt.RegisteredClaims` and does not set `ExpiresAt`. A stolen token is then valid until the server gets a new key. The rule is silent if the code can add the end later, or if a claim such as `session_id` lets the server refuse the token. Set the claim `exp`, or the field `ExpiresAt`",
+		Finds:       "A JSON web token for the login of a person that has no end, as in `jwt.NewWithClaims(method, jwt.MapClaims{\"user_id\": id})`, or with a struct that embeds `jwt.RegisteredClaims` and does not set `ExpiresAt`. The rule also examines the claims that the code sets after `jwt.New`. A stolen token is then valid until the server gets a new key. The rule is silent if the code can add the end later, or if a claim such as `session_id` lets the server refuse the token. Set the claim `exp`, or the field `ExpiresAt`",
 		Cause:       "The claims of the token identify a person, but have no \"exp\". By default, the packages for JSON web tokens accept a token without an end at each time. A person who steals such a token can use the account until the server gets a new key.",
 		Fix:         "Set \"exp\" to a time such as time.Now().Add(time.Hour).Unix(). In a struct, set the field ExpiresAt.",
 		Consequence: ConsequenceVulnerability,

@@ -38,7 +38,11 @@ func (RegisteredClaims) Valid() error { return nil }
 
 func (*RegisteredClaims) VerifyExpiresAt(now int64, required bool) bool { return false }
 
-func NewWithClaims(method SigningMethod, claims Claims) *Token { return &Token{Claims: claims} }
+func NewWithClaims(method SigningMethod, claims Claims, options ...TokenOption) *Token { return &Token{Claims: claims} }
+
+type TokenOption func(*Token)
+
+func New(method SigningMethod, options ...TokenOption) *Token { return &Token{Claims: MapClaims{}} }
 
 type ParserOption func()
 
@@ -365,4 +369,153 @@ func check(claims *Claims, now int64) bool { return claims.VerifyExpiresAt(now, 
 	}
 	defer cleanup()
 	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleTokenWithoutEnd: true}}), "p", "q", "r")
+}
+
+// TestTokenWithoutEndSetLater examines tokens that get their claims after jwt.New.
+func TestTokenWithoutEndSetLater(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"github.com/golang-jwt/jwt/v5/jwt.go": fakeJWT,
+		"p/p.go": `package p
+
+import "github.com/golang-jwt/jwt/v5"
+
+var key = []byte(read())
+
+func read() string { return "" }
+
+func Login(id int, email string) (string, error) {
+	token := jwt.New(jwt.SigningMethodHS256) // want "the claims of this token have no \"exp\""
+	claims := token.Claims.(jwt.MapClaims)
+	claims["user_id"] = id
+	claims["email"] = email
+	return token.SignedString(key)
+}
+
+func LoginChecked(id int) (string, error) {
+	token := jwt.New(jwt.SigningMethodHS256) // want "the claims of this token have no \"exp\""
+	claims, ok := token.Claims.(jwt.MapClaims)
+	if !ok {
+		return "", nil
+	}
+	claims["user_id"] = id
+	return token.SignedString(key)
+}
+
+func LoginInParts(id int, email string) (string, error) {
+	token := jwt.New(jwt.SigningMethodHS256) // want "the claims of this token have no \"exp\""
+	token.Header["kid"] = "a"
+	token.Claims.(jwt.MapClaims)["user_id"] = id
+	token.Claims.(jwt.MapClaims)["email"] = email
+	return token.SignedString(key)
+}
+
+func LoginWithMap(id int) (string, error) {
+	token := jwt.New(jwt.SigningMethodHS256) // want "the claims of this token have no \"exp\""
+	token.Claims = jwt.MapClaims{"user_id": id}
+	return token.SignedString(key)
+}
+
+type claims struct {
+	UserID int
+	jwt.RegisteredClaims
+}
+
+func LoginWithStruct(id int) (string, error) {
+	token := jwt.New(jwt.SigningMethodHS256) // want "the claims of this token have no \"exp\""
+	token.Claims = &claims{UserID: id}
+	return token.SignedString(key)
+}
+
+func GoodEnd(id int, end int64) (string, error) {
+	token := jwt.New(jwt.SigningMethodHS256)
+	token.Claims.(jwt.MapClaims)["user_id"] = id
+	token.Claims.(jwt.MapClaims)["exp"] = end
+	return token.SignedString(key)
+}
+
+func GoodStruct(id int, end *jwt.NumericDate) (string, error) {
+	token := jwt.New(jwt.SigningMethodHS256)
+	token.Claims = &claims{id, jwt.RegisteredClaims{ExpiresAt: end}}
+	return token.SignedString(key)
+}
+
+func setEnd(claims jwt.MapClaims) { claims["exp"] = 1 }
+
+func GoodHelper(id int) (string, error) {
+	token := jwt.New(jwt.SigningMethodHS256)
+	claims := token.Claims.(jwt.MapClaims)
+	claims["user_id"] = id
+	setEnd(claims)
+	return token.SignedString(key)
+}
+
+func setClaims(token *jwt.Token) {}
+
+func GoodTokenHelper(id int) (string, error) {
+	token := jwt.New(jwt.SigningMethodHS256)
+	token.Claims.(jwt.MapClaims)["user_id"] = id
+	setClaims(token)
+	return token.SignedString(key)
+}
+
+func GoodNoPerson(scope string) (string, error) {
+	token := jwt.New(jwt.SigningMethodHS256)
+	token.Claims.(jwt.MapClaims)["scope"] = scope
+	return token.SignedString(key)
+}
+
+func GoodOtherMap(id int, more map[string]any) (string, error) {
+	token := jwt.New(jwt.SigningMethodHS256)
+	claims := token.Claims.(jwt.MapClaims)
+	claims["user_id"] = id
+	for name, value := range more {
+		claims[name] = value
+	}
+	return token.SignedString(key)
+}
+
+func withEnd(end int64) jwt.TokenOption {
+	return func(token *jwt.Token) { token.Claims.(jwt.MapClaims)["exp"] = end }
+}
+
+func GoodOption(id int, end int64) (string, error) {
+	token := jwt.New(jwt.SigningMethodHS256, withEnd(end))
+	token.Claims.(jwt.MapClaims)["user_id"] = id
+	return token.SignedString(key)
+}
+
+func GoodOptionWithClaims(id int, end int64) (string, error) {
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"user_id": id}, withEnd(end)).SignedString(key)
+}
+
+func startLogin(userID, uri string) (string, error) {
+	state := jwt.New(jwt.SigningMethodHS256)
+	claims := state.Claims.(jwt.MapClaims)
+	claims["user_id"] = userID
+	claims["uri"] = uri
+	return state.SignedString(key)
+}
+
+type robotClient struct{}
+
+func (*robotClient) token(id int) (string, error) {
+	token := jwt.New(jwt.SigningMethodHS256)
+	token.Claims.(jwt.MapClaims)["uid"] = id
+	return token.SignedString(key)
+}
+
+func main() {
+	token := jwt.New(jwt.SigningMethodHS256)
+	token.Claims.(jwt.MapClaims)["user"] = "jack"
+	println(token.SignedString(key))
+}
+
+func GoodEmpty() (string, error) { return jwt.New(jwt.SigningMethodHS256).SignedString(key) }
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleTokenWithoutEnd: true}}), "p")
 }
