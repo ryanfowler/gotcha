@@ -99,6 +99,47 @@ func GoodDecoder(r *http.Request) {
 	d.Decode(&v)
 }
 
+func GoodLoopDecoder(r *http.Request) {
+	d := json.NewDecoder(r.Body)
+	for {
+		var v item
+		if err := d.Decode(&v); err != nil {
+			return
+		}
+		log.Println(v)
+	}
+}
+
+func BadLoopDecoder(r *http.Request) {
+	for {
+		var v item
+		if err := json.NewDecoder(r.Body).Decode(&v); err != nil { // want "the previous iteration of the loop already read the body"
+			return
+		}
+		log.Println(v)
+	}
+}
+
+func GoodLoopNewRespDecoder(urls []string) {
+	for _, url := range urls {
+		resp, err := http.Get(url)
+		if err != nil {
+			continue
+		}
+		var v item
+		json.NewDecoder(resp.Body).Decode(&v)
+		resp.Body.Close()
+	}
+}
+
+func GoodLoopRestoreDecoder(r *http.Request, data []byte) {
+	for range 3 {
+		r.Body = io.NopCloser(bytes.NewReader(data))
+		var v item
+		json.NewDecoder(r.Body).Decode(&v)
+	}
+}
+
 func GoodLoop(urls []string) {
 	for _, url := range urls {
 		resp, err := http.Get(url)
