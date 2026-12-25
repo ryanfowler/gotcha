@@ -25,12 +25,17 @@ var passwordColumns = words("PASSWORD PASSWD PASS USER_PASSWORD USER_PASSWD USER
 // The query finds the row, and the values are equal, only if the database contains the password itself.
 func (c *checker) checkPlainPasswords() {
 	reported := make(map[*ssa.Function]bool) // a function can compare one password many times
-	examine := func(fn *ssa.Function, pos token.Pos, password ssa.Value, compares string) {
+	c.eachPasswordComparison(func(fn *ssa.Function, pos token.Pos, password ssa.Value, compares string) {
 		if source := sqlFlow.given(engine.Origin(password)); source != nil && !reported[fn] && !changesPassword(source) {
 			reported[fn] = true
 			c.reportPlainPassword(fn, pos, source, compares)
 		}
-	}
+	})
+}
+
+// eachPasswordComparison calls visit for each comparison of the stored password with a different value: in a query, and in
+// a condition of the code. compares has the words for the comparison in a message.
+func (c *checker) eachPasswordComparison(visit func(fn *ssa.Function, pos token.Pos, value ssa.Value, compares string)) {
 	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
 		statement := sqlOf(call, name)
 		if statement == nil {
@@ -40,11 +45,9 @@ func (c *checker) checkPlainPasswords() {
 		if !ok || !readsRowsOf(name, text) {
 			return
 		}
-		password := passwordParameter(call, statement, text)
-		if password == nil {
-			return
+		if password := passwordParameter(call, statement, text); password != nil {
+			visit(fn, call.Pos(), password, "the query compares")
 		}
-		examine(fn, call.Pos(), password, "the query compares")
 	})
 	for _, fn := range c.prog.Funcs {
 		if c.skip(fn.Pos()) {
@@ -56,9 +59,9 @@ func (c *checker) checkPlainPasswords() {
 				return false
 			}
 			if isStoredPassword(comparison.X) {
-				examine(fn, comparison.Pos(), comparison.Y, "the code compares")
+				visit(fn, comparison.Pos(), comparison.Y, "the code compares")
 			} else if isStoredPassword(comparison.Y) {
-				examine(fn, comparison.Pos(), comparison.X, "the code compares")
+				visit(fn, comparison.Pos(), comparison.X, "the code compares")
 			}
 			return false
 		})
@@ -79,18 +82,21 @@ func (c *checker) reportPlainPassword(fn *ssa.Function, pos token.Pos, source ss
 // isStoredPassword reports whether v reads the password in a struct for a row of a database.
 func isStoredPassword(v ssa.Value) bool {
 	load, ok := engine.Origin(v).(*ssa.UnOp)
-	if !ok || load.Op != token.MUL {
+	if !ok || load.Op != token.MUL || !isPasswordOfRow(load.X) {
 		return false
 	}
-	addr, ok := load.X.(*ssa.FieldAddr)
+	_, fromRequest := requestFieldOf(load)
+	return !fromRequest
+}
+
+// isPasswordOfRow reports whether v is the address of the password in a struct for a row of a database.
+func isPasswordOfRow(v ssa.Value) bool {
+	addr, ok := v.(*ssa.FieldAddr)
 	if !ok {
 		return false
 	}
 	field, ok := engine.FieldVar(addr)
 	if !ok || !slices.Contains(passwordColumns, strings.ToUpper(field.Name())) {
-		return false
-	}
-	if _, fromRequest := requestFieldOf(load); fromRequest {
 		return false
 	}
 	pointer, ok := addr.X.Type().Underlying().(*types.Pointer)

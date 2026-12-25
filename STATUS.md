@@ -1366,6 +1366,13 @@ These rules of this work are opt-in:
   because the author of a page can write HTML on purpose. On the candidate projects of a code search, it has 20
   findings in 17 projects, and all are correct. The rule stays opt-in, because 7 of them are copies of one exercise
   from a book, and others are deliberate examples.
+- `weak-password-hash`: a password in a database has a fast hash, such as MD5 or SHA-256. The rule knows a password
+  only by the name of a field or a column, and a hash by the function that calculates it, or by its name, such as
+  `MD5Hex`.
+- `predictable-secret`: a function such as `newToken` makes its result with `math/rand`, and the package selects the
+  seed. The rule is silent without a seed, because Go then uses a random one.
+- `reflected-origin`: a CORS answer permits credentials for the origin of each request. The rule is silent if the code
+  possibly examines the origin. It stays opt-in, because many of these servers do not use cookies.
 - `refused-command`: an `exec.Cmd` runs a second time, or `Output` runs after the code set `Stdout`. The reviewed
   projects have no finding. On 84 projects of a code search it has 1 finding, a real defect (dce-go).
 - `untrimmed-line`: the code compares a line from `ReadString('\n')` with a text without a newline, or converts it to a

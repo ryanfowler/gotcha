@@ -1,0 +1,71 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+func TestPredictableSecret(t *testing.T) {
+	runRule(t, report.RulePredictableSecret, `package p
+
+import (
+	crypto "crypto/rand"
+	"encoding/hex"
+	"math/rand"
+	"strings"
+	"time"
+)
+
+const letters = "abcdef"
+
+func init() { rand.Seed(time.Now().UnixNano()) }
+
+func GenerateToken() string {
+	b := make([]byte, 20)
+	for i := range b {
+		b[i] = letters[rand.Intn(len(letters))] // want "the function GenerateToken makes its result with math/rand"
+	}
+	return string(b)
+}
+
+func newPassword() string {
+	var text strings.Builder
+	for range 10 {
+		text.WriteByte(letters[rand.Intn(len(letters))]) // want "the function newPassword makes its result with math/rand"
+	}
+	return text.String()
+}
+
+func randomText(random *rand.Rand, n int) string {
+	b := make([]byte, n)
+	random.Read(b) // want "the function createSessionID makes its result with math/rand"
+	return hex.EncodeToString(b)
+}
+
+func createSessionID() string { return "s" + randomText(rand.New(rand.NewSource(1)), 8) }
+
+func NewSecret() string {
+	b := make([]byte, 20)
+	crypto.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func getNewToken(fetch func() (string, error)) string {
+	for {
+		if token, err := fetch(); err == nil {
+			return token
+		}
+		time.Sleep(time.Duration(rand.Intn(100)) * time.Millisecond)
+	}
+}
+
+func Shuffled() string { return string(letters[rand.Intn(5)]) }
+`)
+	runRule(t, report.RulePredictableSecret, `package p
+
+import "math/rand"
+
+func GenerateToken() string { return string(rune('a' + rand.Intn(26))) } // Go selects the seed
+`)
+}

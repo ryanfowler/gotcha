@@ -121,6 +121,9 @@ const LEAK_RULES = [
 ];
 
 const SECURITY_RULES = [
+  "reflected-origin",
+  "predictable-secret",
+  "weak-password-hash",
   "plain-password",
   "request-in-html",
   "archive-path-escape",

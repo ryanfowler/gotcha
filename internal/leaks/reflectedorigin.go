@@ -1,0 +1,81 @@
+package leaks
+
+import (
+	"strings"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// originFlow follows a header of a request into a header of the answer.
+var originFlow = requestFlow{
+	gives: newFuncSet(map[string]string{
+		"(net/http.Header)":                   "Get",
+		"(*github.com/gin-gonic/gin.Context)": "GetHeader",
+		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx)": "Get",
+	}),
+	uses: func(_ *ssa.Call, name string) bool {
+		return setsHeader.has(name) || name == "(*github.com/gofiber/fiber/v2.Ctx).Set"
+	},
+}
+
+// checkReflectedOrigins reports the answers that permit credentials for each website:
+//
+//	w.Header().Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))
+//	w.Header().Set("Access-Control-Allow-Credentials", "true")
+//
+// The rule is silent if the code possibly examines the origin.
+func (c *checker) checkReflectedOrigins() {
+	c.eachCORSCredentials(func(fn *ssa.Function, credentials corsSetting, settings []corsSetting) {
+		var origin ssa.Instruction
+		for _, s := range settings {
+			if s.kind != corsOther || !sameOrigin(s.target, credentials.target) {
+				continue
+			}
+			if origin != nil || !allowsEachOrigin(s.at) || !engine.Dominates(s.at, credentials.at) && !engine.Dominates(credentials.at, s.at) {
+				return
+			}
+			origin = s.at
+		}
+		if origin == nil {
+			return
+		}
+		c.emit(fn, report.RuleReflectedOrigin, credentials.at.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+			"each website can use the session of a user of this server",
+			"the code permits credentials, and allows the origin of each request, so a different website can send requests with the cookies of the user and read the answers; compare the origin with a list",
+			[]report.Evidence{
+				{Pos: origin.Pos(), Label: "the code allows each origin here"},
+				{Pos: credentials.at.Pos(), Label: "the code permits credentials here", Kind: report.StepConflict},
+			})
+	})
+}
+
+// allowsEachOrigin reports whether setting gives the origin of the request back, or has a function that accepts each origin.
+func allowsEachOrigin(setting ssa.Instruction) bool {
+	switch x := setting.(type) {
+	case *ssa.Call:
+		args := argsOf(&x.Call)
+		source, ok := originFlow.source(args[len(args)-1], 0).(*ssa.Call)
+		return ok && strings.EqualFold(constantKey(source), "Origin") && !originFlow.examines(source)
+	case *ssa.Store:
+		value := x.Val
+		if converted, ok := value.(*ssa.ChangeType); ok {
+			value = converted.X
+		}
+		if closure, ok := value.(*ssa.MakeClosure); ok {
+			value = closure.Fn
+		}
+		accepts, ok := value.(*ssa.Function)
+		return ok && len(accepts.Blocks) > 0 && !anyInstr(accepts, func(instr ssa.Instruction) bool {
+			result, ok := instr.(*ssa.Return)
+			if !ok {
+				return false
+			}
+			yes, _ := boolConstVal(result.Results[0])
+			return !yes
+		})
+	}
+	return false
+}
