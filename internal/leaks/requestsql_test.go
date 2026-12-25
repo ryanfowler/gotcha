@@ -37,8 +37,10 @@ func (c *Context) JSON(code int, obj any)  {}
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"regexp"
@@ -109,6 +111,17 @@ func BadStandard(ctx context.Context, db *sql.DB, r *http.Request) {
 	db.QueryRow(fmt.Sprintf("SELECT * FROM users WHERE id = %v", r.PathValue("id"))) // want "the statement contains the text that PathValue gives"
 	same := r.FormValue("same")
 	db.QueryRow("SELECT "+same+" FROM t WHERE name = ?", same) // want "the statement contains the text that FormValue gives"
+}
+
+func BadBodyWrappers(w http.ResponseWriter, r *http.Request, db *sql.DB) {
+	var req struct{ Name string }
+	json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req)
+	db.Query("SELECT * FROM users WHERE name = '" + req.Name + "'") // want "the statement contains the field Name of the request"
+
+	var req2 struct{ Role string }
+	data, _ := io.ReadAll(io.NopCloser(io.LimitReader(r.Body, 1<<20)))
+	json.Unmarshal(data, &req2)
+	db.Query("SELECT * FROM users WHERE role = '" + req2.Role + "'") // want "the statement contains the field Role of the request"
 }
 
 func BadSameInGorm(db *gorm.DB, c *gin.Context) {
