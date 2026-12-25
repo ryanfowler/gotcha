@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"context"
 	"fmt"
 	"io/fs"
 	"os"
@@ -20,10 +21,10 @@ type loaded struct {
 }
 
 // load asks the go command for the packages and their dependencies.
-func load(patterns []string, tests bool) (*loaded, error) {
+func load(ctx context.Context, patterns []string, tests bool) (*loaded, error) {
 	mode := packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
 		packages.NeedImports | packages.NeedDeps | packages.NeedModule | packages.NeedTypesSizes
-	all, err := packages.Load(&packages.Config{Mode: mode, Env: goListEnv(), Tests: tests}, patterns...)
+	all, err := packages.Load(&packages.Config{Context: ctx, Mode: mode, Env: goListEnv(), Tests: tests}, patterns...)
 	if err != nil {
 		return nil, err
 	}

@@ -21,7 +21,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/suite"
 )
 
-const cacheSchemaVersion = "gotcha-cache-v15"
+const cacheSchemaVersion = "gotcha-cache-v16"
 
 const factsFileMagic = "GTFA"
 
@@ -69,8 +69,17 @@ type diskCache struct {
 	configHash     string // of all the settings that change findings
 	factConfigHash string // of all the settings that change facts
 	loadStart      time.Time
-	fileHashes     map[string]string
+	files          map[string]sourceFile
 	factHashes     map[*packages.Package]string // "" for a package without a key
+}
+
+// sourceFile describes a source file at the time of the cache keys.
+type sourceFile struct {
+	sum  string // the hash of the content, or "" if the file is not readable
+	size int64
+	// edited is true if the file changed after the run started to read the
+	// packages. The list of the imports can then be that of the old content.
+	edited bool
 }
 
 // openCache returns the cache in the directory dir for a run of s. It returns nil
@@ -147,21 +156,36 @@ func (c *diskCache) lookUp(nodes []*pkgNode, workers int) {
 // hashFiles computes the hashes of all source files of the nodes. A file that
 // is not readable has no hash.
 func (c *diskCache) hashFiles(nodes []*pkgNode, workers int) {
-	c.fileHashes = make(map[string]string)
+	c.files = make(map[string]sourceFile)
 	var paths []string
 	for _, n := range nodes {
 		for path := range sourceFiles(n.pkg) {
-			if _, ok := c.fileHashes[path]; !ok {
-				c.fileHashes[path] = ""
+			if _, ok := c.files[path]; !ok {
+				c.files[path] = sourceFile{}
 				paths = append(paths, path)
 			}
 		}
 	}
-	sums := make([]string, len(paths))
-	eachParallel(len(paths), workers, func(i int) { sums[i], _, _ = hashFile(paths[i]) })
+	files := make([]sourceFile, len(paths))
+	eachParallel(len(paths), workers, func(i int) { files[i] = c.hashFile(paths[i]) })
 	for i, path := range paths {
-		c.fileHashes[path] = sums[i]
+		c.files[path] = files[i]
 	}
+}
+
+// fileSize returns the size of a source file, or 0 if it is not readable. The
+// cache can be nil.
+func (c *diskCache) fileSize(path string) int64 {
+	if c != nil {
+		if f := c.files[path]; f.sum != "" {
+			return f.size
+		}
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	return info.Size()
 }
 
 // sourceFiles gives each Go file of pkg one time.
@@ -212,7 +236,7 @@ func (c *diskCache) factKey(pkg *packages.Package) string {
 		writeStr("")
 	}
 	for _, f := range slices.Sorted(sourceFiles(pkg)) {
-		sum := c.fileHashes[f]
+		sum := c.files[f].sum
 		if sum == "" {
 			return ""
 		}
@@ -240,36 +264,56 @@ func (c *diskCache) factKey(pkg *packages.Package) string {
 	return key
 }
 
-// verifyUnchanged checks that the source files of pkg still have the
-// same SHA-256 digest as when cache keys were computed and were not
-// modified after packages.Load started. Safe for concurrent calls from
-// workers (reads c.fileHashes without mutating it).
-func (c *diskCache) verifyUnchanged(pkg *packages.Package) bool {
-	for path := range sourceFiles(pkg) {
-		want := c.fileHashes[path]
-		got, modTime, err := hashFile(path)
-		if err != nil || got != want || !c.loadStart.IsZero() && modTime.After(c.loadStart) {
+// isCurrent reports whether data, which the run read from a source file, is the
+// content for which the cache made its keys, and whether the list of the packages
+// is for the same content. Several goroutines can call it at the same time.
+func (c *diskCache) isCurrent(path string, data []byte) bool {
+	f := c.files[path]
+	if f.sum == "" || f.edited {
+		return false
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]) == f.sum
+}
+
+// verifyUnparsed is isCurrent for the source files of pkg that the run does not
+// parse. These are the files from which cgo makes other files.
+func (c *diskCache) verifyUnparsed(pkg *packages.Package) bool {
+	for _, path := range pkg.GoFiles {
+		if slices.Contains(pkg.CompiledGoFiles, path) {
+			continue
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || !c.isCurrent(path, data) {
 			return false
 		}
 	}
 	return true
 }
 
-func hashFile(path string) (sum string, modTime time.Time, err error) {
+// hashFile describes a file as it is now.
+func (c *diskCache) hashFile(path string) sourceFile {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", time.Time{}, err
+		return sourceFile{}
 	}
 	defer f.Close()
+	h := sha256.New()
+	size, err := io.Copy(h, f)
+	if err != nil {
+		return sourceFile{}
+	}
+	// The time must come after the content. Then it also shows an edit just before
+	// the content was read, and isCurrent finds each later edit.
 	info, err := f.Stat()
 	if err != nil {
-		return "", time.Time{}, err
+		return sourceFile{}
 	}
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", time.Time{}, err
+	return sourceFile{
+		sum:    hex.EncodeToString(h.Sum(nil)),
+		size:   size,
+		edited: info.ModTime().After(c.loadStart),
 	}
-	return hex.EncodeToString(h.Sum(nil)), info.ModTime(), nil
 }
 
 // facts returns the facts of a package from an earlier run.

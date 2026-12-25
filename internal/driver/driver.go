@@ -9,6 +9,7 @@ package driver
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -59,6 +60,12 @@ func (noProgress) Done(bool)          {}
 // findings of the other packages. It is nil if there are no other packages. If
 // err is not nil, the run failed, and there is no report.
 func Run(s *suite.Suite, patterns []string, o Options) (rep *report.Report, broken, err error) {
+	return RunContext(context.Background(), s, patterns, o)
+}
+
+// RunContext is Run with a context. If ctx ends before the analysis is complete, the
+// run stops after the packages in progress, and err is the cause of the end.
+func RunContext(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep *report.Report, broken, err error) {
 	if o.Jobs < 1 {
 		return nil, nil, fmt.Errorf("jobs must be 1 or more, got %d", o.Jobs)
 	}
@@ -68,7 +75,10 @@ func Run(s *suite.Suite, patterns []string, o Options) (rep *report.Report, brok
 
 	start := time.Now()
 	o.Progress.Stage("loading packages")
-	l, err := load(patterns, s.IncludeTests)
+	l, err := load(ctx, patterns, s.IncludeTests)
+	if ctx.Err() != nil { // the error of the stopped go command does not tell why
+		return nil, nil, context.Cause(ctx)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -85,7 +95,7 @@ func Run(s *suite.Suite, patterns []string, o Options) (rep *report.Report, brok
 	if len(l.good) > 0 {
 		o.Progress.Stage("analyzing packages")
 		c := openCache(o.CacheDir, s, start)
-		nodes, err := analyze(s, l.good, c, o)
+		nodes, err := analyze(ctx, s, l.good, c, o)
 		if err != nil {
 			return nil, nil, err
 		}

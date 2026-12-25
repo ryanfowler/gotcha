@@ -4,6 +4,13 @@
 // Every type here is gob-serializable: all fields are exported and hold
 // only primitives, strings, and slices or structs of those. A fact never
 // holds a types.Object or an ssa.Value.
+//
+// A fact does not change after its export. An imported fact is a shallow copy:
+// its slices and pointers are those of the original, which the passes of other
+// packages read at the same time. Thus an analyzer must not change the elements
+// of an imported fact, or append to its slices. The Normalize methods change
+// slices in place, so only the analyzer that makes a summary can call them, and
+// only before the export.
 package facts
 
 import (

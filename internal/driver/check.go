@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"os"
 	"strings"
 	"sync/atomic"
 
@@ -19,12 +20,15 @@ type checkedPackage struct {
 	sizes  types.Sizes
 	syntax *syntax
 	files  []*token.File
+	// current is true if the parsed files are those of the cache keys, or if
+	// there is no cache.
+	current bool
 }
 
-// removeFiles removes the files of the package from the file set, which lives
-// until the end of the run.
-func (p *checkedPackage) removeFiles(fset *token.FileSet) {
-	for _, f := range p.files {
+// removeFiles removes the files of a package from the file set, which lives until
+// the end of the run.
+func removeFiles(fset *token.FileSet, files []*token.File) {
+	for _, f := range files {
 		fset.RemoveFile(f)
 	}
 }
@@ -49,11 +53,11 @@ func (s *syntax) release() {
 // imports must have their types. If typesOnly is true, it ignores the bodies of
 // the functions. If withInfo is true, the result has the types of all expressions.
 func (r *run) check(n *pkgNode, typesOnly, withInfo bool) (*checkedPackage, error) {
-	files, err := r.parse(n, typesOnly)
+	files, current, err := r.parse(n, typesOnly)
 	if err != nil {
 		return nil, err
 	}
-	p := &checkedPackage{sizes: n.pkg.TypesSizes, syntax: &syntax{files: files}}
+	p := &checkedPackage{sizes: n.pkg.TypesSizes, syntax: &syntax{files: files}, current: current}
 	for _, f := range files {
 		p.files = append(p.files, r.fset.File(f.FileStart))
 	}
@@ -81,28 +85,37 @@ func (r *run) check(n *pkgNode, typesOnly, withInfo bool) (*checkedPackage, erro
 }
 
 // parse parses the files of a package. Only a root needs its comments, because the
-// run reports nothing in a dependency.
-func (r *run) parse(n *pkgNode, typesOnly bool) ([]*ast.File, error) {
+// run reports nothing in a dependency. The result current is that of checkedPackage.
+func (r *run) parse(n *pkgNode, typesOnly bool) (files []*ast.File, current bool, err error) {
 	mode := parser.SkipObjectResolution
 	if n.isRoot && !typesOnly {
 		mode |= parser.ParseComments
 	}
 	paths := n.pkg.CompiledGoFiles
-	files := make([]*ast.File, len(paths))
+	files = make([]*ast.File, len(paths))
 	errs := make([]error, len(paths))
+	var changed atomic.Bool
 	workers := 1 // for a small package, the packages in parallel are sufficient
 	if len(paths) >= 8 {
 		workers = min(r.workers, len(paths)/2)
 	}
 	eachParallel(len(paths), workers, func(i int) {
-		files[i], errs[i] = parser.ParseFile(r.fset, paths[i], nil, mode)
+		data, err := os.ReadFile(paths[i])
+		if err != nil {
+			errs[i] = err
+			return
+		}
+		if r.cache != nil && !r.cache.isCurrent(paths[i], data) {
+			changed.Store(true)
+		}
+		files[i], errs[i] = parser.ParseFile(r.fset, paths[i], data, mode)
 	})
 	for _, err := range errs {
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
-	return files, nil
+	return files, !changed.Load(), nil
 }
 
 // newImporter returns an importer that gives n the types of its imports. All
