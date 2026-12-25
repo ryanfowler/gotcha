@@ -327,6 +327,101 @@ func SafeExclusiveHandoff(ch chan<- []byte) {
 	buf.WriteString("msg")
 	ch <- buf.Bytes()
 }
+
+// Safe: ownership flag prevents Put when buffer was handed off.
+func SafeOwnershipFlagPut(ch chan<- []byte, ready bool) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("msg")
+	sent := false
+	if ready {
+		ch <- buf.Bytes()
+		sent = true
+	}
+	if !sent {
+		bufPool.Put(buf)
+	}
+}
+
+// Safe: opposite condition guards defer Put and async handoff.
+func SafeOppositeConditionDeferBefore(ch chan<- []byte, async bool) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("msg")
+	if !async {
+		defer bufPool.Put(buf)
+	}
+	if async {
+		ch <- buf.Bytes()
+	}
+}
+
+// Safe: opposite condition guards async handoff and later defer Put.
+func SafeOppositeConditionDeferAfter(ch chan<- []byte, async bool) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("msg")
+	if async {
+		ch <- buf.Bytes()
+	}
+	if !async {
+		defer bufPool.Put(buf)
+	}
+}
+
+// Bug: unrelated condition does not exclude Put after handoff.
+func BadConditionalPutAfterSend(ch chan<- []byte, shouldPut bool) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("msg")
+	ch <- buf.Bytes()
+	if shouldPut {
+		bufPool.Put(buf) // want "returned to sync.Pool while an asynchronous consumer still holds an alias"
+	}
+}
+
+// Safe: direct Put guarded by opposite condition from handoff.
+func SafeOppositeConditionDirectPut(ch chan<- []byte, async bool) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("msg")
+	if async {
+		ch <- buf.Bytes()
+	}
+	if !async {
+		bufPool.Put(buf)
+	}
+}
+
+// Bug: unconditional defer Put with a flag-guarded handoff must still report.
+func BadDeferBeforeFlaggedSend(ch chan<- []byte, cond bool) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("msg")
+	defer bufPool.Put(buf) // want "returned to sync.Pool while an asynchronous consumer still holds an alias"
+	send := false
+	if cond {
+		send = true
+	}
+	if send {
+		ch <- buf.Bytes()
+	}
+}
+
+// Bug: unconditional handoff followed by Put guarded by an unrelated flag must still report.
+func BadPutOnUnrelatedFlag(ch chan<- []byte, failed bool) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("msg")
+	ch <- buf.Bytes()
+	cleanup := false
+	if failed {
+		cleanup = true
+	}
+	if cleanup {
+		bufPool.Put(buf) // want "returned to sync.Pool while an asynchronous consumer still holds an alias"
+	}
+}
 `,
 	})
 	if err != nil {
