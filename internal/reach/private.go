@@ -56,7 +56,7 @@ func (p *Program) findPrivate(fn string, param int) bool {
 		if slices.Contains(c.New, param) {
 			continue
 		}
-		if slices.Contains(c.Fwd, param) && p.private(c.Caller, c.Args[param].Param) {
+		if slices.Contains(c.Fwd, param) && param >= 0 && param < len(c.Args) && c.Args[param] != nil && p.private(c.Caller, c.Args[param].Param) {
 			continue
 		}
 		return false

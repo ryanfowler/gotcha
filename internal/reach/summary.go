@@ -390,7 +390,9 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 		c.Callee = funcID(callee)
 		if c.Same = callee.Parent() != nil; c.Same {
 			called[callee] = true
-			c.Args = nil
+			if len(c.Fwd) == 0 {
+				c.Args = nil
+			}
 		}
 		s.Calls = append(s.Calls, c)
 	}
@@ -661,7 +663,8 @@ func (s *summarizer) hide(fi *lockset.FuncInfo) {
 // registers each method that the interface StoreServer has.
 func (s *summarizer) service(in string, c *ssa.CallCommon) {
 	callee := c.StaticCallee()
-	if callee == nil || len(c.Args) != 2 || !strings.HasPrefix(callee.Name(), "Register") || !strings.HasSuffix(callee.Name(), "Server") ||
+	if callee == nil || callee.Signature.Recv() != nil || callee.Signature.Params().Len() != 2 || len(c.Args) != 2 ||
+		!strings.HasPrefix(callee.Name(), "Register") || !strings.HasSuffix(callee.Name(), "Server") ||
 		!strings.HasPrefix(types.TypeString(callee.Signature.Params().At(0).Type(), nil), "google.golang.org/grpc.") &&
 			!strings.HasPrefix(types.TypeString(callee.Signature.Params().At(0).Type(), nil), "*google.golang.org/grpc.") {
 		return
