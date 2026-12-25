@@ -125,7 +125,6 @@ func (r *run) runAnalyzers(n *pkgNode, analyzers []*analysis.Analyzer, p *checke
 			ReadFile:          os.ReadFile,
 			ImportObjectFact:  facts.importObjectFact,
 			ExportObjectFact:  facts.exportObjectFact,
-			AllObjectFacts:    func() []analysis.ObjectFact { return facts.allObjectFacts(r.filters[a]) },
 			ImportPackageFact: facts.importPackageFact,
 			ExportPackageFact: facts.exportPackageFact,
 			AllPackageFacts:   func() []analysis.PackageFact { return facts.allPackageFacts(r.filters[a]) },

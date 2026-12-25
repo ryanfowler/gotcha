@@ -131,10 +131,8 @@ type pkgFactEntry struct {
 // fact values concurrently.
 type pkgFacts struct {
 	pkgFacts []pkgFactEntry
-	// objFacts is sorted by (compareType, name) when hasNames is true,
-	// or by compareType otherwise.
+	// objFacts is sorted by (compareType, name).
 	objFacts []objFactEntry
-	hasNames bool
 }
 
 func compareType(a, b reflect.Type) int {
@@ -157,7 +155,7 @@ func typePkgPath(t reflect.Type) string {
 	return t.PkgPath()
 }
 
-func buildPkgFacts(pkgFactsList []pkgFactEntry, objFactsList []objFactEntry, withNames bool) *pkgFacts {
+func buildPkgFacts(pkgFactsList []pkgFactEntry, objFactsList []objFactEntry) *pkgFacts {
 	if len(pkgFactsList) == 0 && len(objFactsList) == 0 {
 		return nil
 	}
@@ -166,55 +164,26 @@ func buildPkgFacts(pkgFactsList []pkgFactEntry, objFactsList []objFactEntry, wit
 			if c := compareType(a.typ, b.typ); c != 0 {
 				return c
 			}
-			if withNames {
-				return strings.Compare(a.name, b.name)
-			}
-			return 0
+			return strings.Compare(a.name, b.name)
 		})
 	}
 	return &pkgFacts{
 		pkgFacts: pkgFactsList,
 		objFacts: objFactsList,
-		hasNames: withNames,
 	}
-}
-
-// objRangeByType returns the contiguous subslice of pf.objFacts whose typ == t.
-func (pf *pkgFacts) objRangeByType(t reflect.Type) []objFactEntry {
-	objs := pf.objFacts
-	if len(objs) == 0 {
-		return nil
-	}
-	lo, _ := slices.BinarySearchFunc(objs, t, func(e objFactEntry, target reflect.Type) int {
-		return compareType(e.typ, target)
-	})
-	if lo >= len(objs) || objs[lo].typ != t {
-		return nil
-	}
-	hi := lo + 1
-	for hi < len(objs) && objs[hi].typ == t {
-		hi++
-	}
-	return objs[lo:hi]
 }
 
 // objRangeByName returns the contiguous subslice of pf.objFacts whose
-// typ == t and name == name. Requires pf.hasNames == true.
+// typ == t and name == name.
 func (pf *pkgFacts) objRangeByName(t reflect.Type, name string) []objFactEntry {
 	objs := pf.objFacts
-	if len(objs) == 0 {
-		return nil
-	}
 	lo, _ := slices.BinarySearchFunc(objs, name, func(e objFactEntry, target string) int {
 		if c := compareType(e.typ, t); c != 0 {
 			return c
 		}
 		return strings.Compare(e.name, target)
 	})
-	if lo >= len(objs) || objs[lo].typ != t || objs[lo].name != name {
-		return nil
-	}
-	hi := lo + 1
+	hi := lo
 	for hi < len(objs) && objs[hi].typ == t && objs[hi].name == name {
 		hi++
 	}
@@ -274,16 +243,11 @@ func decodeGobFacts(pkgPath string, data []byte) (*pkgFacts, error) {
 			objList = append(objList, objFactEntry{path: gf.Object, name: gf.Name, typ: t, fact: gf.Fact})
 		}
 	}
-	return buildPkgFacts(pkgList, objList, true), nil
+	return buildPkgFacts(pkgList, objList), nil
 }
 
 type objFactKey struct {
 	obj types.Object
-	t   reflect.Type
-}
-
-type resolvedPkgType struct {
-	pkg *types.Package
 	t   reflect.Type
 }
 
@@ -308,7 +272,6 @@ type factSet struct {
 	imported    map[*types.Package]*pkgFacts
 	resolvedObj map[objFactKey]analysis.Fact
 	resolvedKey map[resolvedPkgName]bool
-	resolvedAll map[resolvedPkgType]bool
 }
 
 type gobFact struct {
@@ -365,32 +328,21 @@ func (s *factSet) importObjectFact(obj types.Object, ptr analysis.Fact) bool {
 		copyFact(ptr, v)
 		return true
 	}
-	pt := resolvedPkgType{pkg: pkg, t: t}
-	if !s.resolvedAll[pt] {
-		if pf.hasNames {
-			entries := pf.objRangeByName(t, obj.Name())
-			if len(entries) == 0 {
-				return false
-			}
-			rk := resolvedPkgName{pkg: pkg, t: t, name: obj.Name()}
-			if !s.resolvedKey[rk] {
-				if s.resolvedKey == nil {
-					s.resolvedKey = make(map[resolvedPkgName]bool)
-				}
-				s.resolvedKey[rk] = true
-				s.resolveEntries(pkg, entries)
-			}
-		} else {
-			if s.resolvedAll == nil {
-				s.resolvedAll = make(map[resolvedPkgType]bool)
-			}
-			s.resolvedAll[pt] = true
-			s.resolveEntries(pkg, pf.objRangeByType(t))
+	entries := pf.objRangeByName(t, obj.Name())
+	if len(entries) == 0 {
+		return false
+	}
+	rk := resolvedPkgName{pkg: pkg, t: t, name: obj.Name()}
+	if !s.resolvedKey[rk] {
+		if s.resolvedKey == nil {
+			s.resolvedKey = make(map[resolvedPkgName]bool)
 		}
-		if v, ok := s.resolvedObj[k]; ok {
-			copyFact(ptr, v)
-			return true
-		}
+		s.resolvedKey[rk] = true
+		s.resolveEntries(pkg, entries)
+	}
+	if v, ok := s.resolvedObj[k]; ok {
+		copyFact(ptr, v)
+		return true
 	}
 	return false
 }
@@ -405,45 +357,6 @@ func (s *factSet) exportObjectFact(obj types.Object, fact analysis.Fact) {
 		s.ownObj = make(map[objFactKey]analysis.Fact)
 	}
 	s.ownObj[objFactKey{obj: obj, t: reflect.TypeOf(fact)}] = fact
-}
-
-func (s *factSet) allObjectFacts(filter map[reflect.Type]bool) []analysis.ObjectFact {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []analysis.ObjectFact
-	for k, v := range s.ownObj {
-		if filter[k.t] {
-			out = append(out, analysis.ObjectFact{Object: k.obj, Fact: v})
-		}
-	}
-	if len(filter) == 0 {
-		return out
-	}
-	for factPkg, pf := range s.imported {
-		if pf == nil || len(pf.objFacts) == 0 {
-			continue
-		}
-		for t := range filter {
-			entries := pf.objRangeByType(t)
-			if len(entries) == 0 {
-				continue
-			}
-			pt := resolvedPkgType{pkg: factPkg, t: t}
-			if !s.resolvedAll[pt] {
-				if s.resolvedAll == nil {
-					s.resolvedAll = make(map[resolvedPkgType]bool)
-				}
-				s.resolvedAll[pt] = true
-				s.resolveEntries(factPkg, entries)
-			}
-		}
-	}
-	for k, v := range s.resolvedObj {
-		if filter[k.t] {
-			out = append(out, analysis.ObjectFact{Object: k.obj, Fact: v})
-		}
-	}
-	return out
 }
 
 func (s *factSet) importPackageFact(pkg *types.Package, ptr analysis.Fact) bool {
@@ -535,5 +448,5 @@ func (s *factSet) exportOwn() *pkgFacts {
 			})
 		}
 	}
-	return buildPkgFacts(pkgList, objList, true)
+	return buildPkgFacts(pkgList, objList)
 }
