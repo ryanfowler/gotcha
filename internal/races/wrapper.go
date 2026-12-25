@@ -62,17 +62,9 @@ func (c *checker) transparent(call *ssa.Call) bool {
 	if len(fn.Blocks) > maxWrapperBlocks || fn.Recover != nil {
 		return false
 	}
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			if instr == call {
-				continue
-			}
-			if !stateless(instr) && engine.MayPrecede(instr, call, nil) {
-				return false
-			}
-		}
-	}
-	return true
+	return !engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		return instr != call && !stateless(instr) && engine.MayPrecede(instr, call, nil)
+	})
 }
 
 // stateless reports whether an instruction leaves the state of the

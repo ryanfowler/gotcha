@@ -288,7 +288,7 @@ func waitGroupFieldKey(instr ssa.Instruction) (engine.FieldKey, bool) {
 		v = ct.X
 	}
 	fa, ok := v.(*ssa.FieldAddr)
-	if !ok || !isWaitGroupPtrType(fa.Type()) {
+	if !ok || !engine.PointsTo(fa.Type(), "sync.WaitGroup") {
 		return engine.FieldKey{}, false
 	}
 	fk, ok := engine.ResolveFieldKey(fa)
@@ -296,16 +296,6 @@ func waitGroupFieldKey(instr ssa.Instruction) (engine.FieldKey, bool) {
 		return engine.FieldKey{}, false
 	}
 	return fk, true
-}
-
-func isWaitGroupPtrType(t types.Type) bool {
-	ptr, ok := t.Underlying().(*types.Pointer)
-	if !ok {
-		return false
-	}
-	named, ok := types.Unalias(ptr.Elem()).(*types.Named)
-	return ok && named.Obj() != nil && named.Obj().Pkg() != nil &&
-		named.Obj().Pkg().Path() == "sync" && named.Obj().Name() == "WaitGroup"
 }
 
 // inspectFieldWGs lazily builds closed-world usage summaries for all
@@ -332,7 +322,7 @@ func (c *checker) inspectFieldWGs() map[engine.FieldKey]*fieldWGInfo {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				fa, ok := instr.(*ssa.FieldAddr)
-				if !ok || !isWaitGroupPtrType(fa.Type()) {
+				if !ok || !engine.PointsTo(fa.Type(), "sync.WaitGroup") {
 					continue
 				}
 				fk, ok := engine.ResolveFieldKey(fa)

@@ -526,20 +526,11 @@ func resolveFieldArray(root ssa.Value, path string) (prefix string, idx, limit i
 	for i, step := range steps {
 		switch step.Kind {
 		case engine.StepField:
-			st, isStruct := t.Underlying().(*types.Struct)
-			if !isStruct {
+			f := engine.FieldNamed(t, step.Name)
+			if f == nil {
 				return "", 0, 0, false
 			}
-			found := false
-			for j := range st.NumFields() {
-				if st.Field(j).Name() == step.Name {
-					t, found = st.Field(j).Type(), true
-					break
-				}
-			}
-			if !found {
-				return "", 0, 0, false
-			}
+			t = f.Type()
 		case engine.StepIndex:
 			arr, isArr := t.Underlying().(*types.Array)
 			if !isArr || step.Index < 0 || step.Index > arr.Len() {

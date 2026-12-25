@@ -36,13 +36,7 @@ func visitGuards(instr ssa.Instruction, yield func(guard) bool) {
 				break
 			}
 		}
-		for {
-			not, ok := g.cond.(*ssa.UnOp)
-			if !ok || not.Op != token.NOT {
-				break
-			}
-			g.cond, g.holds = not.X, !g.holds
-		}
+		g.cond, g.holds = engine.PeelNot(g.cond, g.holds)
 		return yield(g)
 	})
 }

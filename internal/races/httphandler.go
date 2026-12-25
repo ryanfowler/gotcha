@@ -149,7 +149,7 @@ func isDirectLocalServeMux(v ssa.Value) bool {
 		return ok && m.Pkg() != nil && m.Pkg().Path() == "net/http" && m.Name() == "NewServeMux"
 	case *ssa.Alloc:
 		ptr, ok := x.Type().(*types.Pointer)
-		return ok && isNamed(ptr.Elem(), "net/http", "ServeMux")
+		return ok && engine.IsNamed(ptr.Elem(), "net/http", "ServeMux")
 	}
 	return false
 }
@@ -232,7 +232,7 @@ func localMuxRunsConcurrently(root ssa.Value) bool {
 					return false
 				}
 				ptr, ok := fa.X.Type().Underlying().(*types.Pointer)
-				if !ok || !isNamed(ptr.Elem(), "net/http", "Server") {
+				if !ok || !engine.IsNamed(ptr.Elem(), "net/http", "Server") {
 					return false
 				}
 				if f, ok := engine.FieldVar(fa); !ok || f.Name() != "Handler" {

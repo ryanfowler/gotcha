@@ -287,12 +287,8 @@ func (c *checker) makesClaim(call *ssa.Call, depth int) bool {
 	if callee == nil {
 		return false
 	}
-	for _, b := range callee.Blocks {
-		for _, instr := range b.Instrs {
-			if inner, ok := instr.(*ssa.Call); ok && c.makesClaim(inner, depth-1) {
-				return true
-			}
-		}
-	}
-	return false
+	return engine.AnyInstr(callee, func(instr ssa.Instruction) bool {
+		inner, ok := instr.(*ssa.Call)
+		return ok && c.makesClaim(inner, depth-1)
+	})
 }

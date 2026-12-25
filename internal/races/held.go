@@ -156,19 +156,7 @@ func (c *checker) computeHeldIn(fn *ssa.Function) map[ssa.Instruction]heldLocks 
 	if len(fn.Blocks) == 0 {
 		return noHeld
 	}
-	hasCall := false
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			if _, ok := instr.(*ssa.Call); ok {
-				hasCall = true
-				break
-			}
-		}
-		if hasCall {
-			break
-		}
-	}
-	if !hasCall {
+	if !engine.AnyInstr(fn, func(instr ssa.Instruction) bool { _, ok := instr.(*ssa.Call); return ok }) {
 		return noHeld
 	}
 
@@ -292,7 +280,7 @@ func (c *checker) applyCall(call *ssa.Call, held *heldLocks, shared *bool) bool 
 		return false
 	}
 	if common.IsInvoke() {
-		if isNamed(common.Value.Type(), "sync", "Locker") {
+		if engine.IsNamed(common.Value.Type(), "sync", "Locker") {
 			id := unknownLock
 			if l, ok := c.locator().Locate(common.Value); ok {
 				id = newLockID(l)

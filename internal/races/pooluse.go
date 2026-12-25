@@ -17,7 +17,7 @@ func isNonBodyHTTPReqField(v ssa.Value) bool {
 		return false
 	}
 	ptr, ok := types.Unalias(fa.X.Type()).(*types.Pointer)
-	if !ok || !isNamed(ptr.Elem(), "net/http", "Request") {
+	if !ok || !engine.IsNamed(ptr.Elem(), "net/http", "Request") {
 		return false
 	}
 	f, ok := engine.FieldVar(fa)

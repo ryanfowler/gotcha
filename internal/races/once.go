@@ -2,7 +2,6 @@ package races
 
 import (
 	"go/constant"
-	"go/token"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -38,14 +37,7 @@ func (c *checker) once(instr ssa.Instruction) bool {
 		if holds {
 			side = branch.Block().Succs[0]
 		}
-		cond := branch.Cond
-		for {
-			not, ok := cond.(*ssa.UnOp)
-			if !ok || not.Op != token.NOT {
-				break
-			}
-			cond, holds = not.X, !holds
-		}
+		cond, holds := engine.PeelNot(branch.Cond, holds)
 		if holds {
 			return true
 		}
@@ -184,14 +176,9 @@ func cellSetOnce(alloc *ssa.Alloc, load *ssa.UnOp, instr ssa.Instruction, branch
 	}
 	// After each setter, the function must load the flag again before
 	// the branch.
-	for _, b := range alloc.Parent().Blocks {
-		for _, x := range b.Instrs {
-			if sets(x) && engine.Reaches(x, branch, func(y ssa.Instruction) bool { return y == load }, nil) {
-				return false
-			}
-		}
-	}
-	return true
+	return !engine.AnyInstr(alloc.Parent(), func(x ssa.Instruction) bool {
+		return sets(x) && engine.Reaches(x, branch, func(y ssa.Instruction) bool { return y == load }, nil)
+	})
 }
 
 // closureSets checks the uses of alloc in the closure fn that mc makes.

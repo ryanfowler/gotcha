@@ -200,7 +200,7 @@ func hidesFields(callee *ssa.Function) bool {
 	if callee == nil || callee.Signature.Recv() == nil || !onlyAccessFacts(callee.Object().Pkg().Path()) {
 		return false
 	}
-	_, ok := pointee(callee.Signature.Recv().Type()).Underlying().(*types.Struct)
+	_, ok := engine.Deref(callee.Signature.Recv().Type()).Underlying().(*types.Struct)
 	return ok
 }
 
@@ -222,7 +222,7 @@ func locateUse(lc engine.Locator, use engine.StdlibUse) (l engine.Location, ok b
 	case engine.Elements, engine.SpareElements:
 		path = "[*]"
 		if _, ok := t.Underlying().(*types.Pointer); ok {
-			path, t = "*[*]", pointee(t)
+			path, t = "*[*]", engine.Deref(t)
 		}
 		if _, ok := t.Underlying().(*types.Slice); !ok {
 			return l, false
@@ -241,14 +241,6 @@ func locateUse(lc engine.Locator, use engine.StdlibUse) (l engine.Location, ok b
 	l, ok = lc.Locate(use.Value)
 	l.Path += path
 	return l, ok
-}
-
-// pointee returns the type that t points to, or t if it is not a pointer.
-func pointee(t types.Type) types.Type {
-	if ptr, ok := t.Underlying().(*types.Pointer); ok {
-		return ptr.Elem()
-	}
-	return t
 }
 
 func isSlice(v ssa.Value) bool {
@@ -353,6 +345,5 @@ func atomicTarget(common *ssa.CallCommon, callee *ssa.Function) ssa.Value {
 }
 
 func isMap(v ssa.Value) bool {
-	_, ok := v.Type().Underlying().(*types.Map)
-	return ok
+	return engine.IsMap(v.Type())
 }

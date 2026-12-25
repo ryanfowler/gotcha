@@ -293,6 +293,9 @@ func phiExcludesAfter(first ssa.Instruction, phi *ssa.Phi, holds bool) bool {
 // when select sel chooses state caseIdx, or the case comparison itself when
 // the send case and default share the post-select block with no If branch.
 func selectSendTakenInstr(sel *ssa.Select, caseIdx int) ssa.Instruction {
+	if _, to := engine.CaseEdge(sel, caseIdx); to != nil && len(to.Instrs) > 0 {
+		return to.Instrs[0]
+	}
 	if sel.Referrers() == nil {
 		return nil
 	}
@@ -303,34 +306,12 @@ func selectSendTakenInstr(sel *ssa.Select, caseIdx int) ssa.Instruction {
 		}
 		for _, eref := range *ext.Referrers() {
 			cmp, ok := eref.(*ssa.BinOp)
-			if !ok || (cmp.Op != token.EQL && cmp.Op != token.NEQ) {
+			if !ok || cmp.Op != token.EQL {
 				continue
 			}
-			var k *ssa.Const
-			if c, ok := cmp.X.(*ssa.Const); ok {
-				k = c
-			} else if c, ok := cmp.Y.(*ssa.Const); ok {
-				k = c
+			if k, ok := cmp.Y.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.Int && k.Int64() == int64(caseIdx) {
+				return cmp
 			}
-			if k == nil || k.Value == nil || k.Value.Kind() != constant.Int || k.Int64() != int64(caseIdx) {
-				continue
-			}
-			if cmp.Referrers() != nil {
-				for _, cref := range *cmp.Referrers() {
-					br, ok := cref.(*ssa.If)
-					if !ok || len(br.Block().Succs) != 2 {
-						continue
-					}
-					succ := br.Block().Succs[0]
-					if cmp.Op == token.NEQ {
-						succ = br.Block().Succs[1]
-					}
-					if len(succ.Instrs) > 0 {
-						return succ.Instrs[0]
-					}
-				}
-			}
-			return cmp
 		}
 	}
 	return nil

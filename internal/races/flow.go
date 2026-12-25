@@ -169,19 +169,7 @@ func newFlow(fn *ssa.Function, o *orders, passes func(ssa.Instruction) signals) 
 
 	// Only run the backward release fixpoint if at least one instruction can
 	// release a channel.
-	hasRelease := false
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			if o.of(instr).release != 0 {
-				hasRelease = true
-				break
-			}
-		}
-		if hasRelease {
-			break
-		}
-	}
-	if hasRelease {
+	if engine.AnyInstr(fn, func(instr ssa.Instruction) bool { return o.of(instr).release != 0 }) {
 		start := make([]channel, nBlocks) // releases from the block start on
 		end := make([]channel, nBlocks)   // releases after the block end
 		for changed := true; changed; {

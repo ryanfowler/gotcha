@@ -247,7 +247,7 @@ func (c *checker) isTestBody(fn *ssa.Function) bool {
 		return false
 	}
 	ptr, ok := fn.Params[0].Type().(*types.Pointer)
-	if !ok || !(isNamed(ptr.Elem(), "testing", "T") || isNamed(ptr.Elem(), "testing", "B")) {
+	if !ok || !(engine.IsNamed(ptr.Elem(), "testing", "T") || engine.IsNamed(ptr.Elem(), "testing", "B")) {
 		return false
 	}
 	if fn.Parent() == nil {
@@ -290,21 +290,13 @@ func (c *checker) isSynctestBody(fn *ssa.Function) bool {
 		return false
 	}
 	ptr, ok := fn.Params[0].Type().(*types.Pointer)
-	if !ok || !isNamed(ptr.Elem(), "testing", "T") {
+	if !ok || !engine.IsNamed(ptr.Elem(), "testing", "T") {
 		return false
 	}
-	for _, b := range fn.Parent().Blocks {
-		for _, instr := range b.Instrs {
-			call, ok := instr.(*ssa.Call)
-			if !ok || len(call.Call.Args) != 2 {
-				continue
-			}
-			if isSynctestTest(call) && functionValue(call.Call.Args[1]) == fn {
-				return true
-			}
-		}
-	}
-	return false
+	return engine.AnyInstr(fn.Parent(), func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		return ok && len(call.Call.Args) == 2 && isSynctestTest(call) && functionValue(call.Call.Args[1]) == fn
+	})
 }
 
 func isSynctestTest(call *ssa.Call) bool {

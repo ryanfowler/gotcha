@@ -849,7 +849,7 @@ func (c *checker) buildFieldChans() map[engine.FieldKey]*fieldChanInfo {
 				if f, ok := instr.(*ssa.Field); ok {
 					elem := f.Type()
 					_, isChan := elem.Underlying().(*types.Chan)
-					isWG := isNamed(elem, "sync", "WaitGroup")
+					isWG := engine.IsNamed(elem, "sync", "WaitGroup")
 					isAtomic := isTypedAtomic(elem) != ""
 					if isChan || isWG || isAtomic {
 						if key, ok := resolveValueFieldKey(f); ok {
@@ -868,7 +868,7 @@ func (c *checker) buildFieldChans() map[engine.FieldKey]*fieldChanInfo {
 				}
 				elem := ptr.Elem()
 				_, isChan := elem.Underlying().(*types.Chan)
-				isWG := isNamed(elem, "sync", "WaitGroup")
+				isWG := engine.IsNamed(elem, "sync", "WaitGroup")
 				isAtomic := isTypedAtomic(elem) != ""
 				if !isChan && !isWG && !isAtomic {
 					continue
