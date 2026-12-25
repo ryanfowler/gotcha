@@ -1136,6 +1136,10 @@ One hundred and two more rules now also run by default:
   version also reported branches that do no damage: `return nil, nil` in a function with a deferred call, and a branch
   that only writes a log. Both patterns got a correction. On unseen projects the rule then has 33 findings in 16
   projects. 32 are real defects, and 1 is doubtful, because the branch returns the same error (dcrdata).
+  The rule now also finds the status 404 for each error of a call that changes or removes an entry, as in
+  `if err := db.Delete(&Book{}, id).Error; err != nil { c.JSON(404, ...) }`. A missing entry is no error for `Delete`, so the
+  client gets "deleted" for a wrong ID. The rule is silent if the function reads the entry before, or examines
+  `RowsAffected`. A scan of 93 projects of code searches gave 33 findings of this form in 23 projects, and all are correct.
 - `joined-url`: `path.Join` or `filepath.Join` gets a URL and removes one of the two slashes after its scheme. On unseen
   projects it has 37 findings in 26 projects, and none is in correct code. Examples are parca, drone-docker, eve-libs,
   and volt.
