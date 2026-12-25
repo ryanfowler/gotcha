@@ -91,7 +91,7 @@ func (p *protection) checkWays(d datum) {
 			}
 			for _, without := range ways.without {
 				at := without.at
-				if p.reported[at.Pos()] || p.waitsBefore(at, nil) {
+				if p.handled(at.Pos()) || p.waitsBefore(at, nil) {
 					continue
 				}
 				i := slices.IndexFunc(writes, func(w *dataAccess) bool {

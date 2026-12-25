@@ -96,6 +96,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 		Doc: report.AnalyzerDoc("reports struct fields accessed without their inferred mutex\n\n"+
 			"The analyzer infers which mutex guards each struct field from the\n"+
 			"accesses that hold one, without annotations.", report.ModuleLocks),
+		// The analyzer itself uses no syntax trees. But report.Emit finds the
+		// function and the exposure of a finding in Files and TypesInfo of the
+		// pass, and the drivers leave both empty without engine.Syntax.
 		Requires:   []*analysis.Analyzer{engine.Syntax, engine.Analyzer, lockset.Analyzer, lockset.NoWaitAnalyzer},
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {

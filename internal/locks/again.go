@@ -29,7 +29,7 @@ import (
 // It returns whether the access is such a defect, also if the rule is off.
 // See usedAgain for the code of this form that is correct.
 func (r *runner) reportUsedAgain(s *structStats, f *fieldStats, a *access, writeLocks map[guardID][]*access) bool {
-	if !a.noLockHeld() || r.generated[r.pass.Fset.File(a.touch.Pos)] || r.inEventLoop(f, a) {
+	if !a.noLockHeld() || r.inGeneratedFile(a.touch.Pos) || r.inEventLoop(f, a) {
 		return false
 	}
 	for _, g := range slices.SortedFunc(maps.Keys(writeLocks), compareGuards) {
@@ -97,7 +97,7 @@ func (r *runner) reportUsedAgain(s *structStats, f *fieldStats, a *access, write
 // A program runs such a loop one time for each object. The lock is for the readers in
 // other goroutines.
 func (r *runner) inEventLoop(f *fieldStats, a *access) bool {
-	run, ok := r.schedule().onlyRun(a.touch.Fn)
+	run, ok := r.sched.onlyRun(a.touch.Fn)
 	return ok && !canReturn(run.fn) && r.ownWrites(f, a)
 }
 
@@ -225,13 +225,13 @@ func (r *runner) callerHolds(a *access, g guardID) bool {
 	})
 }
 
-// sameCaller reports whether one function makes all the static calls of both a
+// sameCaller reports whether one function makes all the known calls of both a
 // and b, and starts no goroutine for them.
 func (r *runner) sameCaller(a, b *ssa.Function) bool {
 	caller := func(fn *ssa.Function) *ssa.Function {
-		sites := r.callers[fn]
-		if len(sites) == 0 || fn.Object() != nil && fn.Object().Exported() ||
-			slices.ContainsFunc(sites, func(s *lockset.CallSite) bool { return s.Async || s.Caller != sites[0].Caller }) {
+		sites := r.sched.callers[fn]
+		if len(sites) == 0 || len(r.sched.starts[fn]) > 0 || fn.Object() != nil && fn.Object().Exported() ||
+			slices.ContainsFunc(sites, func(s *lockset.CallSite) bool { return s.Caller != sites[0].Caller }) {
 			return nil
 		}
 		return sites[0].Caller

@@ -87,7 +87,7 @@ func (p *protection) handouts() map[datum][]handout {
 				if !isReference(v.Type()) {
 					continue
 				}
-				o := p.originOf(fi, v, nil)
+				o := p.originOf(fi, v)
 				if o == nil || p.takesOut(o) || (o.in != fi && p.takesOutIn(fi, o)) || isRegistry(o) {
 					continue
 				}
@@ -179,7 +179,7 @@ func isRegistry(o *origin) bool {
 // changesHandout reports whether write w changes an object that a function
 // hands out, in a part that the callers of the function can read.
 func (p *protection) changesHandout(w *dataAccess, handouts map[datum][]handout) (handout, bool) {
-	if !w.write || w.private || w.from == nil || p.reported[w.pos] || p.takesOut(w.from) {
+	if !w.write || w.private || w.from == nil || p.handled(w.pos) || p.takesOut(w.from) {
 		return handout{}, false
 	}
 	object := w.base
@@ -259,7 +259,7 @@ func (p *protection) checkSnapshots() {
 				continue
 			}
 			i := slices.IndexFunc(reads[path], func(r snapshotUse) bool { return p.apart(w, r) })
-			if i < 0 || p.reported[w.pos] {
+			if i < 0 || p.handled(w.pos) {
 				continue
 			}
 			r := reads[path][i]

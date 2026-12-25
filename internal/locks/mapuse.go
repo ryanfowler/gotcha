@@ -39,7 +39,7 @@ func (p *protection) checkMapUse(d datum) {
 		seen := map[string]bool{}
 		for _, a := range p.data[d] {
 			frame := engine.Frame(a.fi.Fn).String()
-			if a.private || !isMap(a.base.Type()) || seen[frame] || p.reported[a.pos] {
+			if a.private || !isMap(a.base.Type()) || seen[frame] || p.handled(a.pos) {
 				continue
 			}
 			if p.holdsMapProtection(a, c) {
@@ -77,7 +77,7 @@ func (p *protection) checkMapUse(d datum) {
 			continue
 		}
 		frame := engine.Frame(a.fi.Fn).String()
-		if a.private || !isMap(a.base.Type()) || seenForeign[frame] || p.reported[a.pos] {
+		if a.private || !isMap(a.base.Type()) || seenForeign[frame] || p.handled(a.pos) {
 			continue
 		}
 		c := a.from.guardLock

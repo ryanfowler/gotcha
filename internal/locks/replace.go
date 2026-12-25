@@ -28,7 +28,7 @@ import (
 func (p *protection) checkReplaced(d datum) {
 	seen := make(map[*ssa.Function]bool) // one finding for each starter
 	for _, r := range p.data[d] {
-		if r.write || r.private || r.point.LocalUnknown || p.reported[r.pos] || p.waitsBefore(r.instr, nil) {
+		if r.write || r.private || r.point.LocalUnknown || p.handled(r.pos) || p.waitsBefore(r.instr, nil) {
 			continue
 		}
 		for _, start := range p.sched.starts[r.fi.Fn] {

@@ -117,7 +117,7 @@ func (ds *deadlockState) reportWait(wait *blocking, k engine.LockKey, ends []end
 			continue
 		}
 		for _, t := range taken[e.fn] {
-			lock, ok := ownerOf(e.fn, t.on.key)
+			lock, ok := t.on.ownerIn(e.fn)
 			if !ok || lock != held || !e.after(t.instr) ||
 				wait.at.Locks[k] != facts.LockExclusive && t.on.mode != facts.LockExclusive {
 				continue
@@ -155,7 +155,7 @@ func (ds *deadlockState) sameSignal(wait *blocking, k engine.LockKey, e *ending)
 	if wait.on.local != nil || e.signal.local != nil {
 		return wait.on.local == e.signal.local
 	}
-	a, ok := ownerOf(wait.in.Fn, wait.on.key)
+	a, ok := wait.on.ownerIn(wait.in.Fn)
 	if !ok || !validOrderPair(k, wait.on.key) {
 		return false
 	}
@@ -236,7 +236,7 @@ func groupMethod(call *ssa.CallCommon) (string, ssa.Value) {
 // endings returns the goroutines of the package that signal their end.
 func (ds *deadlockState) endings() []ending {
 	var out []ending
-	sched := ds.r.schedule()
+	sched := ds.r.sched
 	for _, fi := range ds.r.locks.Funcs {
 		for _, site := range sched.starts[fi.Fn] {
 			if !ds.r.cfg.IncludeTests && ds.r.inTestFile(site.Instr.Pos()) {

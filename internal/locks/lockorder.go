@@ -56,6 +56,17 @@ type takenLock struct {
 	// when holds the flags that callers must pass for the function to take the
 	// lock.
 	when []boolArg
+	// owner names the lock if the function gets to it through an interface: key
+	// then does not tell the type that has the lock.
+	owner ownedLock
+}
+
+// ownerIn names the lock or the signal in the frame of fn.
+func (t takenLock) ownerIn(fn *ssa.Function) (ownedLock, bool) {
+	if t.owner.id != "" {
+		return t.owner, true
+	}
+	return ownerOf(fn, t.key)
 }
 
 // boolArg is the value of a bool parameter of a function, such as haveLock.
@@ -91,55 +102,67 @@ func passes(call *ssa.CallCommon, callee *ssa.Function, flags []boolArg) bool {
 
 // covers reports whether t blocks each goroutine that o blocks.
 func (t takenLock) covers(o takenLock) bool {
-	return t.signal == o.signal && (t.mode == o.mode || t.mode == facts.LockExclusive) &&
+	return t.signal == o.signal && t.owner == o.owner && (t.mode == o.mode || t.mode == facts.LockExclusive) &&
 		!slices.ContainsFunc(t.released, func(k engine.LockKey) bool { return !slices.Contains(o.released, k) }) &&
 		!slices.ContainsFunc(t.when, func(f boolArg) bool { return !slices.Contains(o.when, f) })
 }
 
+// lockPair holds the ids of the two locks of a lockOrder.
+type lockPair struct{ from, to string }
+
 func (ds *deadlockState) checkLockOrderInversions(taken []blocking) {
-	sched := ds.r.schedule()
-	type pair struct{ from, to string }
-	byPair := make(map[pair][]*lockOrder)
-	outer := callerGates{sched, make(map[*ssa.Function]map[string]facts.LockMode)}
+	byPair := make(map[lockPair][]*lockOrder)
+	outer := callerGates{ds.r.sched, make(map[*ssa.Function]map[string]facts.LockMode)}
 	for _, o := range lockOrders(taken) {
 		addGates(o.gates, outer.of(o.fn))
 		delete(o.gates, o.from.id)
 		delete(o.gates, o.to.id)
-		k := pair{o.from.id, o.to.id}
+		k := lockPair{o.from.id, o.to.id}
 		byPair[k] = append(byPair[k], o)
 	}
-	var pairs []pair
+	var pairs []lockPair
 	for k := range byPair {
 		if k.from < k.to {
 			pairs = append(pairs, k)
 		}
 	}
-	slices.SortFunc(pairs, func(a, b pair) int {
+	slices.SortFunc(pairs, func(a, b lockPair) int {
 		return cmp.Or(strings.Compare(a.from, b.from), strings.Compare(a.to, b.to))
 	})
+	var reported [][]string
 	for _, k := range pairs {
-		ds.reportInversion(sched, byPair[k], byPair[pair{k.to, k.from}])
+		if ds.reportInversion(byPair[k], byPair[lockPair{k.to, k.from}]) {
+			reported = append(reported, []string{k.from, k.to})
+		}
 	}
+	ds.checkLockCycles(byPair, reported)
 }
 
-// reportInversion reports the first two places that can block each other.
-func (ds *deadlockState) reportInversion(sched *schedule, orders, opposite []*lockOrder) {
+// reportInversion reports the first two places that can block each other. It
+// returns false if there are none.
+func (ds *deadlockState) reportInversion(orders, opposite []*lockOrder) bool {
 	for _, a := range orders {
 		for _, b := range opposite {
-			if !canBlockEachOther(sched, a, b) {
+			if !canBlockEachOther(ds.r.sched, a, b) {
 				continue
 			}
-			by := ""
-			if b.callee != nil {
-				by = "in this call of " + b.callee.Name() + " "
-			}
+			by := b.by()
 			msg := fmt.Sprintf("lock %s is acquired %swhile holding %s, opposite to the order at %s (%s before %s); this can cause a deadlock",
 				b.to.name, by, b.from.name, ds.r.atPos(a.instr.Pos()), a.from.name, a.to.name)
 			title := fmt.Sprintf("%s and %s are locked in opposite orders", a.from.name, a.to.name)
 			ds.emit(b.fn, report.RuleLockOrder, b.instr.Pos(), a.from.name+"<->"+a.to.name, title, msg, slices.Concat(a.evidence(), b.evidence()))
-			return
+			return true
 		}
 	}
+	return false
+}
+
+// by names the called function that takes the second lock, for a message.
+func (o *lockOrder) by() string {
+	if o.callee == nil {
+		return ""
+	}
+	return "in this call of " + o.callee.Name() + " "
 }
 
 func (o *lockOrder) evidence() []report.Evidence {
@@ -154,12 +177,23 @@ func (o *lockOrder) evidence() []report.Evidence {
 // canBlockEachOther reports whether two goroutines can wait for each other, one
 // at a and one at b. The two places take the same two locks in opposite orders.
 func canBlockEachOther(sched *schedule, a, b *lockOrder) bool {
-	shared := func(x, y facts.LockMode) bool { return x != facts.LockExclusive && y != facts.LockExclusive }
-	return !shared(a.fromMode, b.toMode) && !shared(a.toMode, b.fromMode) &&
-		!sharesGate(a.gates, b.gates) &&
+	return canWaitFor(sched, a, b) && canWaitFor(sched, b, a) && canRunTogether(sched, a, b)
+}
+
+// canWaitFor reports whether the second lock of a can be the first lock of b, in
+// modes that exclude each other. The two locks have the same name.
+func canWaitFor(sched *schedule, a, b *lockOrder) bool {
+	return (a.toMode == facts.LockExclusive || b.fromMode == facts.LockExclusive) && !distinctLockInstances(sched, a, b)
+}
+
+// canRunTogether reports whether one goroutine can be at a while another one is
+// at b. No lock that both hold can then exclude them.
+func canRunTogether(sched *schedule, a, b *lockOrder) bool {
+	return !sharesGate(a.gates, b.gates) &&
+		!sharesGate(a.gates, map[string]facts.LockMode{b.from.id: b.fromMode}) &&
+		!sharesGate(b.gates, map[string]facts.LockMode{a.from.id: a.fromMode}) &&
 		!(a.fn == b.fn && mutuallyExclusiveBranches(a.instr, b.instr)) &&
-		!serializedInMain(sched, a.instr, b.instr) &&
-		!distinctLockInstances(sched, a, b)
+		!serializedInMain(sched, a.instr, b.instr)
 }
 
 // blocking is a place where a function can block: it takes a lock, or waits for a
@@ -179,7 +213,7 @@ func lockOrders(taken []blocking) []*lockOrder {
 	var out []*lockOrder
 	for _, b := range taken {
 		fn := b.in.Fn
-		to, ok := ownerOf(fn, b.on.key)
+		to, ok := b.on.ownerIn(fn)
 		if _, again := b.at.Locks[b.on.key]; !ok || again {
 			continue
 		}
@@ -248,54 +282,51 @@ func (ds *deadlockState) blockings(direct func(*lockset.FuncInfo) []blocking) []
 			work = append(work, b)
 		}
 	}
-	type caller struct {
-		in   *lockset.FuncInfo
-		site *lockset.CallSite
-	}
-	callers := make(map[*ssa.Function][]caller)
-	for _, fi := range ds.r.locks.Funcs {
+	examined := func(fi *lockset.FuncInfo) bool {
 		// Generated mocks often have one lock for each method and one for the
 		// list of all calls. Only tests use such an object.
-		if fi.Opaque || fi.Entry.Init || ds.r.generated[ds.r.pass.Fset.File(fi.Fn.Pos())] {
-			continue
-		}
-		if !ds.r.cfg.IncludeTests && ds.r.inTestFile(fi.Fn.Pos()) {
-			continue
-		}
-		for _, site := range fi.Calls {
-			// The state at a defer statement is not the one of its call.
-			if _, ok := site.Instr.(*ssa.Call); ok {
-				if callee := staticCalleeOrigin(site.Instr.Common()); callee != nil {
-					callers[callee] = append(callers[callee], caller{fi, site})
-				}
+		return !fi.Opaque && !fi.Entry.Init && !ds.r.inGeneratedFile(fi.Fn.Pos()) &&
+			(ds.r.cfg.IncludeTests || !ds.r.inTestFile(fi.Fn.Pos()))
+	}
+	for _, fi := range ds.r.locks.Funcs {
+		if examined(fi) {
+			for _, b := range direct(fi) {
+				add(b)
 			}
-		}
-		for _, b := range direct(fi) {
-			add(b)
 		}
 	}
 	for len(work) > 0 {
 		b := work[0]
 		work = work[1:]
 		fn := b.in.Fn
-		for _, c := range callers[fn] {
-			call := c.site.Instr.Common()
+		for _, site := range ds.r.sched.callers[fn] {
+			in := ds.r.sched.infos[site.Caller]
+			// The state at a defer statement is not the one of its call.
+			if _, ok := site.Instr.(*ssa.Call); !ok || !examined(in) {
+				continue
+			}
+			call := site.Instr.Common()
 			on, ok := b.on.signal, true
 			if on.local != nil {
 				ok = fn.Parent() != nil // a literal shares the variable
 			} else {
-				on.key, ok = lockset.KeyInCaller(on.key, call, fn, c.in.Fn)
+				on.key, ok = lockset.KeyInCaller(on.key, call, fn, in.Fn)
 			}
 			if !ok || !passes(call, fn, b.on.when) {
 				continue
 			}
-			t := takenLock{signal: on, mode: b.on.mode, pos: b.on.pos}
+			t := takenLock{signal: on, mode: b.on.mode, pos: b.on.pos, owner: b.on.owner}
+			if call.IsInvoke() && on.local == nil {
+				if t.owner, ok = b.on.ownerIn(fn); !ok {
+					continue
+				}
+			}
 			for _, k := range b.on.released {
-				if k, ok := lockset.KeyInCaller(k, call, fn, c.in.Fn); ok {
+				if k, ok := lockset.KeyInCaller(k, call, fn, in.Fn); ok {
 					t.released = append(t.released, k)
 				}
 			}
-			add(blocking{in: c.in, at: c.in.AtCall(c.site), on: t, instr: c.site.Instr, callee: fn})
+			add(blocking{in: in, at: in.AtCall(site), on: t, instr: site.Instr, callee: fn})
 		}
 	}
 	return out
@@ -520,33 +551,7 @@ func hasExhaustiveDirectCallers(sched *schedule, fn *ssa.Function) bool {
 	if fi := sched.infos[fn]; fi == nil || fi.Entry.Unknown || fi.Entry.Named {
 		return false
 	}
-	for _, fi := range sched.infos {
-		for _, b := range fi.Fn.Blocks {
-			for _, instr := range b.Instrs {
-				switch x := instr.(type) {
-				case *ssa.MakeClosure:
-					if x.Fn == fn {
-						return false
-					}
-				case ssa.CallInstruction:
-					common := x.Common()
-					for _, arg := range common.Args {
-						if arg == fn {
-							return false
-						}
-					}
-				default:
-					var ops [8]*ssa.Value
-					for _, op := range instr.Operands(ops[:0]) {
-						if op != nil && *op == fn {
-							return false
-						}
-					}
-				}
-			}
-		}
-	}
-	return true
+	return !sched.taken[fn]
 }
 
 // isMainFunc reports whether fn is the single-execution main.main entry point.

@@ -172,26 +172,7 @@ func runNoWait(pass *analysis.Pass) (any, error) {
 		}
 	}
 
-	for changed := true; changed; {
-		changed = false
-		for _, fn := range prog.Funcs {
-			if res.mayWait[fn] || len(fn.Blocks) == 0 {
-				continue
-			}
-			for _, b := range fn.Blocks {
-				for _, instr := range b.Instrs {
-					if res.instrWaits(instr) {
-						res.mayWait[fn] = true
-						changed = true
-						break
-					}
-				}
-				if res.mayWait[fn] {
-					break
-				}
-			}
-		}
-	}
+	res.findWaits(prog.Funcs)
 
 	var exported []string
 	for _, fn := range prog.Funcs {
@@ -212,6 +193,68 @@ func runNoWait(pass *analysis.Pass) (any, error) {
 		pass.ExportPackageFact(&facts.NoWait{Funcs: exported})
 	}
 	return res, nil
+}
+
+// findWaits sets mayWait for each function that contains an instruction that can
+// wait, and for its direct and indirect users in the package.
+func (w *WaitResult) findWaits(funcs []*ssa.Function) {
+	waits := func(fn *ssa.Function) bool {
+		return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+			return slices.ContainsFunc(b.Instrs, w.instrWaits)
+		})
+	}
+	// users holds the functions that call a function of the package, or pass it
+	// to a call. Only they can wait because that function waits.
+	users := make(map[*ssa.Function][]*ssa.Function)
+	var work []*ssa.Function
+	for _, fn := range funcs {
+		if len(fn.Blocks) == 0 {
+			continue
+		}
+		if waits(fn) {
+			w.mayWait[fn] = true
+			work = append(work, fn)
+			continue
+		}
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				switch instr.(type) {
+				case *ssa.Call, *ssa.Defer:
+					common := instr.(ssa.CallInstruction).Common()
+					if used := w.resolveLocal(common.StaticCallee()); used != nil {
+						users[used] = append(users[used], fn)
+					}
+					for _, arg := range common.Args {
+						if used := w.resolveLocal(funcOf(arg)); used != nil {
+							users[used] = append(users[used], fn)
+						}
+					}
+				}
+			}
+		}
+	}
+	for len(work) > 0 {
+		used := work[len(work)-1]
+		work = work[:len(work)-1]
+		for _, fn := range users[used] {
+			if !w.mayWait[fn] && waits(fn) {
+				w.mayWait[fn] = true
+				work = append(work, fn)
+			}
+		}
+	}
+}
+
+// funcOf returns the function behind a function name or a closure, or nil.
+func funcOf(v ssa.Value) *ssa.Function {
+	switch x := v.(type) {
+	case *ssa.Function:
+		return x
+	case *ssa.MakeClosure:
+		fn, _ := x.Fn.(*ssa.Function)
+		return fn
+	}
+	return nil
 }
 
 // funcKey returns a stable identifier for a package-level function or method
@@ -296,14 +339,7 @@ func (w *WaitResult) isQuietCall(common *ssa.CallCommon, callee *ssa.Function) b
 func (w *WaitResult) argMayWait(arg ssa.Value) bool {
 	switch u := arg.Type().Underlying().(type) {
 	case *types.Signature:
-		var fn *ssa.Function
-		switch x := arg.(type) {
-		case *ssa.Function:
-			fn = x
-		case *ssa.MakeClosure:
-			fn, _ = x.Fn.(*ssa.Function)
-		}
-		if local := w.resolveLocal(fn); local != nil {
+		if local := w.resolveLocal(funcOf(arg)); local != nil {
 			if wait, ok := w.mayWait[local]; ok {
 				return wait
 			}

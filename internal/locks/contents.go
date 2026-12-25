@@ -43,7 +43,7 @@ func (r *runner) loadsReference(s *structStats, f *fieldStats, a *access, g guar
 		return false
 	}
 	u := contentUses{runner: r, access: a, guard: g, seen: make(map[usedValue]bool)}
-	return u.follow(load, &useFrame{fi: r.funcInfo[a.touch.Fn]})
+	return u.follow(load, &useFrame{fi: r.sched.infos[a.touch.Fn]})
 }
 
 // assignedOnlyBeforeUse reports whether the package assigns field f only
@@ -487,7 +487,7 @@ func (u *contentUses) callSafe(v ssa.Value, call ssa.CallInstruction, at *useFra
 	if callee != nil && callee.Origin() != nil {
 		callee = callee.Origin()
 	}
-	if callee == nil || u.funcInfo[callee] == nil {
+	if callee == nil || u.sched.infos[callee] == nil {
 		// Code of another package seldom keeps the reference.
 		return u.holds(call, at)
 	}
@@ -504,7 +504,7 @@ func (u *contentUses) callSafe(v ssa.Value, call ssa.CallInstruction, at *useFra
 		return false
 	}
 	for i, arg := range args {
-		if arg == v && !u.follow(callee.Params[i], &useFrame{fi: u.funcInfo[callee], call: site, up: at}) {
+		if arg == v && !u.follow(callee.Params[i], &useFrame{fi: u.sched.infos[callee], call: site, up: at}) {
 			return false
 		}
 	}
@@ -644,7 +644,7 @@ func (r *runner) setBefore(s *structStats, f *fieldStats, a *access, g guardID) 
 	if setter == nil || setter.Parent() != nil {
 		return false
 	}
-	fi, own := r.funcInfo[a.touch.Fn], r.funcInfo[setter]
+	fi, own := r.sched.infos[a.touch.Fn], r.sched.infos[setter]
 	if fi == nil || own == nil {
 		return false
 	}
@@ -727,7 +727,7 @@ func (r *runner) soleStore(s *structStats, f *fieldStats, a *access, g guardID) 
 // startedOnlyBy reports whether only goroutines run access a, and isStart accepts each
 // instruction that starts one of them.
 func (r *runner) startedOnlyBy(a *access, isStart func(ssa.Instruction) bool) bool {
-	sched := r.schedule()
+	sched := r.sched
 	runs := sched.roots(a.touch.At(), anyRoot)
 	return len(runs) > 0 && !slices.ContainsFunc(runs, func(run root) bool {
 		return !run.started || slices.ContainsFunc(sched.starts[run.fn], func(site *lockset.CallSite) bool {

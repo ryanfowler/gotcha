@@ -41,7 +41,7 @@ func (p *protection) checkPublished() {
 	recvd := make(map[string][]pubUse)
 
 	for _, fi := range p.locks.Funcs {
-		if p.generated[p.pass.Fset.File(fi.Fn.Pos())] {
+		if p.inGeneratedFile(fi.Fn.Pos()) {
 			continue
 		}
 		if !p.cfg.IncludeTests && (p.inTestFile(fi.Fn.Pos()) || p.inTestHelper(fi.Fn.Pos())) {
@@ -167,7 +167,7 @@ func (p *protection) checkPublished() {
 			continue
 		}
 		for _, prod := range sent[key] {
-			if p.reported[prod.pos] {
+			if p.handled(prod.pos) {
 				continue
 			}
 			idx := slices.IndexFunc(consumers, func(cons pubUse) bool {

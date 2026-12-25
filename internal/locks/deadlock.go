@@ -19,7 +19,6 @@ import (
 
 type deadlockState struct {
 	r                   *runner
-	byFunc              map[*ssa.Function]*lockset.FuncInfo
 	handoffLocks        map[string]bool          // locks unlocked in another goroutine/func without acquiring, or whose Unlock method value is taken
 	handoffFields       map[engine.FieldKey]bool // mutex fields unlocked without a guaranteed local acquire (cross-path handoff guard)
 	handoffGlobals      map[*ssa.Global]bool     // global mutexes unlocked without a guaranteed local acquire
@@ -58,7 +57,6 @@ func (r *runner) checkDeadlocks() {
 	}
 	ds := &deadlockState{
 		r:                   r,
-		byFunc:              make(map[*ssa.Function]*lockset.FuncInfo, len(r.locks.Funcs)),
 		handoffLocks:        make(map[string]bool),
 		reassignedPtrFields: make(map[engine.FieldKey]bool),
 		reassignedPtrGlobal: make(map[*ssa.Global]bool),
@@ -66,7 +64,6 @@ func (r *runner) checkDeadlocks() {
 		reported:            make(map[token.Pos]bool),
 	}
 	for _, fi := range r.locks.Funcs {
-		ds.byFunc[fi.Fn] = fi
 		if p := fi.Fn.Parent(); p != nil {
 			if ds.nestedFuncs == nil {
 				ds.nestedFuncs = make(map[*ssa.Function][]*lockset.FuncInfo)
@@ -331,7 +328,7 @@ func (ds *deadlockState) checkSelfDeadlocks() {
 					continue
 				}
 			}
-			calleeFI := ds.byFunc[cs.Callees[0]]
+			calleeFI := ds.r.sched.infos[cs.Callees[0]]
 			if calleeFI == nil || calleeFI.Opaque || calleeFI.Entry.Once || ds.onceFuncs[calleeFI.Fn] {
 				continue
 			}
@@ -453,34 +450,28 @@ func (ds *deadlockState) buildUncondAcquires() map[*ssa.Function][]uncondAcq {
 		return nil
 	}
 
-	// Pre-collect reverse edges (callee -> unconditional static callers) once.
-	type revEdge struct {
-		caller *lockset.FuncInfo
-		cs     *lockset.CallSite
-	}
-	callersOf := make(map[*ssa.Function][]revEdge)
-	for _, fi := range ds.r.locks.Funcs {
-		if fi.Opaque || fi.Entry.Once || ds.onceFuncs[fi.Fn] {
-			continue
-		}
-		for _, cs := range fi.Calls {
-			if cs.Async || len(cs.Callees) != 1 || cs.Instr.Common().StaticCallee() == nil {
-				continue
-			}
-			if cc, ok := cs.Instr.(*ssa.Call); ok {
-				if _, isOnce := syncOnceCallback(cc); isOnce {
+	// callersOf returns the static calls that a function always makes.
+	known := make(map[*ssa.Function][]*lockset.CallSite)
+	callersOf := func(callee *ssa.Function) []*lockset.CallSite {
+		sites, ok := known[callee]
+		if !ok {
+			for _, cs := range ds.r.sched.callers[callee] {
+				fi := ds.r.sched.infos[cs.Caller]
+				if fi.Opaque || fi.Entry.Once || ds.onceFuncs[fi.Fn] || cs.Instr.Common().StaticCallee() == nil {
 					continue
 				}
+				if cc, ok := cs.Instr.(*ssa.Call); ok {
+					if _, isOnce := syncOnceCallback(cc); isOnce {
+						continue
+					}
+				}
+				if unconditionalInstr(fi.Fn, cs.Instr) {
+					sites = append(sites, cs)
+				}
 			}
-			calleeFI := ds.byFunc[cs.Callees[0]]
-			if calleeFI == nil || calleeFI.Opaque || calleeFI.Entry.Once || ds.onceFuncs[calleeFI.Fn] {
-				continue
-			}
-			if !unconditionalInstr(fi.Fn, cs.Instr) {
-				continue
-			}
-			callersOf[calleeFI.Fn] = append(callersOf[calleeFI.Fn], revEdge{caller: fi, cs: cs})
+			known[callee] = sites
 		}
+		return sites
 	}
 
 	// Rounds 1..maxSelfDeadlockDepth: propagate new keys along reverse edges.
@@ -490,15 +481,9 @@ func (ds *deadlockState) buildUncondAcquires() map[*ssa.Function][]uncondAcq {
 		nextUAs := make(map[*ssa.Function][]uncondAcq)
 		var nextFns []*ssa.Function
 		for _, calleeFn := range frontierFns {
-			newUAs := frontierUAs[calleeFn]
-			edges := callersOf[calleeFn]
-			if len(edges) == 0 {
-				continue
-			}
-			for _, edge := range edges {
-				fi := edge.caller
-				cs := edge.cs
-				for _, ua := range newUAs {
+			for _, cs := range callersOf(calleeFn) {
+				fi := ds.r.sched.infos[cs.Caller]
+				for _, ua := range frontierUAs[calleeFn] {
 					if ds.hasReassignedArg(cs.Instr.Common(), calleeFn, ua.key) {
 						continue
 					}
@@ -1154,7 +1139,7 @@ func (ds *deadlockState) checkMissingUnlocks() {
 			if lr.InTest && !ds.r.cfg.IncludeTests {
 				continue
 			}
-			if engine.Excluded(lr.Ret.Block()) || lockPrecededByNoReturn(lr.Ret) {
+			if engine.Excluded(lr.Ret.Block()) || ds.r.prog.AfterNoReturn(lr.Ret) {
 				continue
 			}
 			for _, key := range candidateKeys {
@@ -1247,7 +1232,7 @@ func (ds *deadlockState) hasInterveningPossibleUnlock(fi *lockset.FuncInfo, acq 
 					return true
 				}
 				for _, callee := range cs.Callees {
-					if cfi := ds.byFunc[callee]; cfi != nil && ds.localFuncHasInvokeLock(cfi, visited) {
+					if cfi := ds.r.sched.infos[callee]; cfi != nil && ds.localFuncHasInvokeLock(cfi, visited) {
 						return true
 					}
 				}
@@ -1266,7 +1251,7 @@ func (ds *deadlockState) hasInterveningPossibleUnlock(fi *lockset.FuncInfo, acq 
 			continue
 		}
 		for _, callee := range cs.Callees {
-			if cfi := ds.byFunc[callee]; cfi != nil {
+			if cfi := ds.r.sched.infos[callee]; cfi != nil {
 				if ds.localFuncHasInvokeLock(cfi, visited) {
 					return true
 				}
@@ -1292,46 +1277,10 @@ func (ds *deadlockState) localFuncHasInvokeLock(fi *lockset.FuncInfo, visited ma
 	}
 	for _, cs := range fi.Calls {
 		for _, callee := range cs.Callees {
-			if cfi := ds.byFunc[callee]; cfi != nil && ds.localFuncHasInvokeLock(cfi, visited) {
+			if cfi := ds.r.sched.infos[callee]; cfi != nil && ds.localFuncHasInvokeLock(cfi, visited) {
 				return true
 			}
 		}
-	}
-	return false
-}
-
-func lockPrecededByNoReturn(target ssa.Instruction) bool {
-	fn := target.Parent()
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			call, ok := instr.(*ssa.Call)
-			if !ok || call == target || !lockNeverReturns(call) {
-				continue
-			}
-			if engine.Dominates(call, target) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func lockNeverReturns(call *ssa.Call) bool {
-	callee := call.Call.StaticCallee()
-	if callee == nil || callee.Pkg == nil || callee.Pkg.Pkg == nil {
-		return false
-	}
-	pkg := callee.Pkg.Pkg.Path()
-	name := callee.Name()
-	switch pkg {
-	case "os", "syscall":
-		return name == "Exit"
-	case "log":
-		return name == "Fatal" || name == "Fatalf" || name == "Fatalln"
-	case "testing":
-		return name == "FailNow" || name == "Fatal" || name == "Fatalf" || name == "SkipNow" || name == "Skip" || name == "Skipf"
-	case "runtime":
-		return name == "Goexit"
 	}
 	return false
 }
@@ -1392,7 +1341,7 @@ func (ds *deadlockState) callMayTouchLock(cs *lockset.CallSite, visited map[*ssa
 		return true
 	}
 	for _, callee := range cs.Callees {
-		if cfi := ds.byFunc[callee]; cfi != nil {
+		if cfi := ds.r.sched.infos[callee]; cfi != nil {
 			if ds.localFuncMayTouchLock(cfi, visited) {
 				return true
 			}
@@ -1605,7 +1554,7 @@ func (ds *deadlockState) checkCondWaitUnlocked() {
 			if !ds.r.cfg.IncludeTests && ds.r.inTestFile(cs.Instr.Pos()) {
 				continue
 			}
-			if engine.Excluded(cs.Instr.Block()) || lockPrecededByNoReturn(cs.Instr) {
+			if engine.Excluded(cs.Instr.Block()) || ds.r.prog.AfterNoReturn(cs.Instr) {
 				continue
 			}
 			waits = append(waits, condWaitSite{fi: fi, cs: cs})
@@ -2094,7 +2043,7 @@ func (ds *deadlockState) checkSyncOnceDeadlocks() {
 			if !ok {
 				continue
 			}
-			if engine.Excluded(cs.Instr.Block()) || lockPrecededByNoReturn(cs.Instr) {
+			if engine.Excluded(cs.Instr.Block()) || ds.r.prog.AfterNoReturn(cs.Instr) {
 				continue
 			}
 			sites = append(sites, onceDoSite{fi: fi, instr: cs.Instr, recv: recv, cb: cb})
@@ -2229,7 +2178,7 @@ func (ds *deadlockState) buildUncondOnceDos(sites []onceDoSite) map[*ssa.Functio
 			if _, _, isOnce := isOnceDoCall(cs.Instr); isOnce {
 				continue
 			}
-			calleeFI := ds.byFunc[cs.Callees[0]]
+			calleeFI := ds.r.sched.infos[cs.Callees[0]]
 			if calleeFI == nil || calleeFI.Opaque {
 				continue
 			}
