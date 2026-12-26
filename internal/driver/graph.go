@@ -330,7 +330,10 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 		}
 	}
 	facts := newFactSet(checked.types, imported)
-	if n.isRoot || r.mayExportFacts(analyzers, checked, facts) {
+	if !n.isRoot {
+		analyzers = r.filterDepAnalyzers(analyzers, checked, facts)
+	}
+	if len(analyzers) > 0 {
 		var ignores report.IgnoreSet
 		if n.isRoot {
 			ignores.AddFiles(r.fset, checked.syntax.files)

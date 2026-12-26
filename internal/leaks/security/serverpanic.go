@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"go/token"
+	"go/types"
 	"path"
 	"reflect"
 	"slices"
@@ -70,6 +71,19 @@ var PanicAnalyzer = &analysis.Analyzer{
 		}
 		return all, nil
 	},
+}
+
+// PanicMayExportFacts reports whether pkg could possibly export a
+// RequestPanics package fact.
+func PanicMayExportFacts(pkg *types.Package) bool {
+	for _, imp := range pkg.Imports() {
+		for _, f := range panicFrameworks {
+			if strings.HasPrefix(imp.Path(), f.path) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // panics returns what the package of pass does with the framework.

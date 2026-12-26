@@ -78,6 +78,23 @@ var RandomAnalyzer = &analysis.Analyzer{
 	},
 }
 
+// RandomMayExportFacts reports whether pkg could possibly export a
+// GuessableTexts package fact.
+func RandomMayExportFacts(pkg *types.Package, pkgFacts func() []analysis.PackageFact) bool {
+	if slices.ContainsFunc(pkg.Imports(), func(imp *types.Package) bool { return slices.Contains(randomFuncs, imp.Path()) }) {
+		return true
+	}
+	if pkgFacts == nil {
+		return false
+	}
+	for _, f := range pkgFacts() {
+		if gt, ok := f.Fact.(*facts.GuessableTexts); ok && len(gt.Funcs) > 0 && slices.Contains(pkg.Imports(), f.Package) {
+			return true
+		}
+	}
+	return false
+}
+
 // randomTexts tells which values an attacker can guess, because they contain a random number with a known seed.
 type randomTexts struct {
 	pass *analysis.Pass

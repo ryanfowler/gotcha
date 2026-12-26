@@ -104,6 +104,15 @@ func (r *Result) AllFindings() []claim.Finding {
 // Analyzer is the races module with the default configuration.
 var Analyzer = NewAnalyzer(Config{})
 
+// MayExportFacts reports whether a FactsOnly races analyzer with cfg could
+// possibly export facts for pkg.
+func MayExportFacts(cfg Config, pkg *types.Package) bool {
+	needGoroutines := cfg.enabled(report.RuleGoroutineRace) || cfg.enabled(report.RuleCloseRace) || cfg.enabled(report.RuleTestEnd) || cfg.enabled(report.RuleTestFatal) || cfg.enabled(report.RuleWGAddInGoroutine) || cfg.enabled(report.RuleWGAddAfterGo)
+	needPoolFacts := cfg.enabled(report.RulePoolUseAfterPut) || cfg.enabled(report.RulePoolAfterFailure)
+	needAtomics := cfg.enabled(report.RuleMixedAtomic)
+	return (needGoroutines || needAtomics || needPoolFacts) && !skipFactPkg(pkg.Path())
+}
+
 // NewAnalyzer returns a races analyzer with the given configuration.
 func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	cfg.Rules = maps.Clone(cfg.Rules)
@@ -125,10 +134,8 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			needPoolChecks := !cfg.FactsOnly && needPoolFacts
 			// Accesses in two packages have no claim, so support needs no facts.
 			needAtomics := cfg.enabled(report.RuleMixedAtomic) || !cfg.FactsOnly && cfg.IfSupported[report.RuleMixedAtomic]
-			if cfg.FactsOnly {
-				if (!needGoroutines && !needAtomics && !needPoolFacts) || skipFactPkg(pass.Pkg.Path()) {
-					return &Result{}, nil
-				}
+			if cfg.FactsOnly && !MayExportFacts(cfg, pass.Pkg) {
+				return &Result{}, nil
 			}
 			prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
 			c := &checker{

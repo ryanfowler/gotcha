@@ -11,7 +11,6 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
-	"github.com/ryanfowler/gotcha/internal/unsafeaudit/provenance"
 )
 
 // action is one analyzer on one package.
@@ -63,18 +62,31 @@ func factFilters(lists ...[]*analysis.Analyzer) map[*analysis.Analyzer]map[refle
 	return filters
 }
 
-// mayExportFacts reports whether the analyzers can find facts in a dependency. The
-// analyzers of most modules always can. Provenance alone finds facts in few
-// packages, and the others then need no SSA form.
-//
-// If other analyzers also run, they need the SSA form in any case. Provenance then
-// examines the same condition itself and stops at once, so an examination here
-// would only be a second one.
-func (r *run) mayExportFacts(analyzers []*analysis.Analyzer, p *checkedPackage, facts *factSet) bool {
-	if len(analyzers) != 1 || analyzers[0] != provenance.FactsOnlyAnalyzer {
-		return true
+// filterDepAnalyzers returns the subset of analyzers that may export facts for
+// the dependency package p. If none remain, or none of the remaining analyzers
+// require engine.Analyzer, SSA construction is skipped for p.
+func (r *run) filterDepAnalyzers(analyzers []*analysis.Analyzer, p *checkedPackage, facts *factSet) []*analysis.Analyzer {
+	var kept []*analysis.Analyzer
+	for i, a := range analyzers {
+		keep := true
+		if r.suite.HasDepFilter(a) {
+			keep = r.suite.DepMayExportFacts(a, p.types, p.syntax.info, func() []analysis.PackageFact {
+				return facts.allPackageFacts(r.filters[a])
+			})
+		}
+		if keep {
+			if kept != nil {
+				kept = append(kept, a)
+			}
+		} else if kept == nil {
+			kept = make([]*analysis.Analyzer, i, len(analyzers)-1)
+			copy(kept, analyzers[:i])
+		}
 	}
-	return provenance.MayExportFacts(p.types, p.syntax.info, facts.allPackageFacts(r.filters[provenance.FactsOnlyAnalyzer]))
+	if kept == nil {
+		return analyzers
+	}
+	return kept
 }
 
 // runAnalyzers runs the analyzers on a package, and adds the facts of the package

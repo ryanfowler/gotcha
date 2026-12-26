@@ -5,6 +5,7 @@ package suite
 import (
 	"errors"
 	"fmt"
+	"go/types"
 	"maps"
 	"math"
 	"slices"
@@ -66,6 +67,10 @@ type Suite struct {
 	// selects, and whose findings then count only if the whole program
 	// supports them; see report.IfSupported.
 	ifSupported map[string]bool
+	// depFilters maps a dependency analyzer in DepAnalyzers to an optional
+	// pre-filter that reports whether it can possibly export facts for a
+	// dependency package before building SSA.
+	depFilters map[*analysis.Analyzer]func(*types.Package, *types.Info, func() []analysis.PackageFact) bool
 }
 
 // New returns the suite for a configuration. It returns an error if a
@@ -86,7 +91,20 @@ func New(cfg Config) (*Suite, error) {
 	if err := cfg.Locks.Validate(); err != nil {
 		return nil, err
 	}
-	s := &Suite{IncludeTests: cfg.IncludeTests, cfg: cfg, rules: make(map[string]bool), ifSupported: make(map[string]bool)}
+	s := &Suite{
+		IncludeTests: cfg.IncludeTests,
+		cfg:          cfg,
+		rules:        make(map[string]bool),
+		ifSupported:  make(map[string]bool),
+		depFilters:   make(map[*analysis.Analyzer]func(*types.Package, *types.Info, func() []analysis.PackageFact) bool),
+	}
+	appendDep := func(list ...*analysis.Analyzer) {
+		for _, a := range list {
+			if !slices.Contains(s.DepAnalyzers, a) {
+				s.DepAnalyzers = append(s.DepAnalyzers, a)
+			}
+		}
+	}
 	modules := make(map[string]bool)
 	needsReach := false
 	for _, rule := range report.Rules {
@@ -126,7 +144,7 @@ func New(cfg Config) (*Suite, error) {
 		if modules[report.ModuleRaces] {
 			locksetDep = lockset.AccessAnalyzer
 		}
-		s.DepAnalyzers = append(s.DepAnalyzers, locksetDep, lockset.NoWaitAnalyzer)
+		appendDep(locksetDep, lockset.NoWaitAnalyzer)
 	}
 	// The summaries are necessary for more than the rules that make a claim: Finish also uses them to tell if a request
 	// runs the code of any other finding. The module leaks does without this, except for rules marked NeedsReach.
@@ -140,7 +158,10 @@ func New(cfg Config) (*Suite, error) {
 		}
 		s.Analyzers = append(s.Analyzers, checks.NewAnalyzer(checksCfg))
 		if checksCfg.NeedsProvenance() {
-			s.DepAnalyzers = append(s.DepAnalyzers, provenance.FactsOnlyAnalyzer)
+			appendDep(provenance.FactsOnlyAnalyzer)
+			s.depFilters[provenance.FactsOnlyAnalyzer] = func(pkg *types.Package, info *types.Info, pkgFacts func() []analysis.PackageFact) bool {
+				return provenance.MayExportFacts(pkg, info, pkgFacts())
+			}
 		}
 	}
 	if modules[report.ModuleRaces] {
@@ -153,7 +174,13 @@ func New(cfg Config) (*Suite, error) {
 		s.Analyzers = append(s.Analyzers, races.NewAnalyzer(racesCfg))
 		depRacesCfg := racesCfg
 		depRacesCfg.FactsOnly = true
-		s.DepAnalyzers = append(s.DepAnalyzers, races.NewAnalyzer(depRacesCfg))
+		depRaces := races.NewAnalyzer(depRacesCfg)
+		// Keep lockset.AccessAnalyzer as an explicit dependency analyzer so
+		// skipping depRaces on skipFactPkg packages still exports lock summaries.
+		appendDep(lockset.AccessAnalyzer, depRaces)
+		s.depFilters[depRaces] = func(pkg *types.Package, _ *types.Info, _ func() []analysis.PackageFact) bool {
+			return races.MayExportFacts(depRacesCfg, pkg)
+		}
 	}
 	if modules[report.ModuleLeaks] || modules[report.ModuleSecurity] {
 		leaksCfg := leaks.Config{
@@ -164,23 +191,42 @@ func New(cfg Config) (*Suite, error) {
 			leaksCfg.Trace = cfg.RaceTrace.Record
 			leaksCfg.MarkFile = cfg.RaceTrace.MarkFile
 		}
-		appendDep := func(list []*analysis.Analyzer) {
+		addLeaksDeps := func(list []*analysis.Analyzer) {
 			for _, a := range list {
-				if !slices.Contains(s.DepAnalyzers, a) {
-					s.DepAnalyzers = append(s.DepAnalyzers, a)
+				appendDep(a)
+				if fn := leaks.FactPreFilter(a); fn != nil {
+					s.depFilters[a] = fn
 				}
 			}
 		}
 		if modules[report.ModuleLeaks] {
 			s.Analyzers = append(s.Analyzers, leaks.NewLeaksAnalyzer(leaksCfg))
-			appendDep(leaks.ModuleFactAnalyzers(leaksCfg, report.ModuleLeaks))
+			addLeaksDeps(leaks.ModuleFactAnalyzers(leaksCfg, report.ModuleLeaks))
 		}
 		if modules[report.ModuleSecurity] {
 			s.Analyzers = append(s.Analyzers, leaks.NewSecurityAnalyzer(leaksCfg))
-			appendDep(leaks.ModuleFactAnalyzers(leaksCfg, report.ModuleSecurity))
+			addLeaksDeps(leaks.ModuleFactAnalyzers(leaksCfg, report.ModuleSecurity))
 		}
 	}
 	return s, nil
+}
+
+// HasDepFilter reports whether a has a dependency pre-filter registered.
+func (s *Suite) HasDepFilter(a *analysis.Analyzer) bool {
+	return s != nil && s.depFilters[a] != nil
+}
+
+// DepMayExportFacts reports whether the dependency analyzer a can possibly
+// export facts for pkg. Returning false lets a driver skip a (and SSA
+// construction if no remaining dependency analyzer requires engine.Analyzer).
+func (s *Suite) DepMayExportFacts(a *analysis.Analyzer, pkg *types.Package, info *types.Info, pkgFacts func() []analysis.PackageFact) bool {
+	if s == nil {
+		return true
+	}
+	if fn := s.depFilters[a]; fn != nil {
+		return fn(pkg, info, pkgFacts)
+	}
+	return true
 }
 
 // selectsModule reports whether an enable list selects a module by its name,
