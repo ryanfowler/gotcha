@@ -17,8 +17,8 @@ var ldapPackages = []string{"github.com/go-ldap/ldap", "gopkg.in/ldap.v"}
 var (
 	// makesSearch matches the function that makes a search in a directory. Its argument searchFilter is the filter.
 	makesSearch = engine.NewFuncSet(map[string]string{"github.com/go-ldap/ldap/v* gopkg.in/ldap.v2 gopkg.in/ldap.v3": "NewSearchRequest"})
-	// usesName matches the functions that get a name or a filter, and do not examine it.
-	usesName = engine.NewFuncSet(map[string]string{
+	// onlyUsesName matches the functions that get a name or a filter, and do not examine it.
+	onlyUsesName = engine.NewFuncSet(map[string]string{
 		"github.com/go-ldap/ldap/v* gopkg.in/ldap.v2 gopkg.in/ldap.v3":                                                             "New*",
 		"(*github.com/go-ldap/ldap/v*.Conn) (github.com/go-ldap/ldap/v*.Client) (*gopkg.in/ldap.v2.Conn) (*gopkg.in/ldap.v3.Conn)": "*",
 	})
@@ -34,7 +34,9 @@ var ldapSink = textSink{
 			"strings": "TrimSpace TrimPrefix TrimSuffix ToLower ToUpper Replace ReplaceAll",
 			"fmt":     "Sprintf",
 		}),
-		uses: func(_ *ssa.Call, name string, _ ssa.Value) bool { return usesName.Has(name) || name == "errors.New" },
+		uses: func(_ *ssa.Call, name string, _ ssa.Value) bool {
+			return onlyUsesName.Has(name) || name == "errors.New"
+		},
 	},
 	packages: ldapPackages,
 	inCall: func(_ *textUses, flow requestFlow, call *ssa.Call, _ string) []ssa.Value {
