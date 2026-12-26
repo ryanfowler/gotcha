@@ -702,7 +702,8 @@ One hundred and seven more rules now also run by default:
   22 findings, and none of them is wrong. Approximately 10 of these projects have code from the same tutorial. The rule
   also examines servers of gRPC, which do not recover from a panic either. A handler panics if it uses
   `md["tenant"][0]` without a check, or `req.User.Name` for a message without the field `user`. A scan of 81 projects
-  with gRPC gave 36 findings in 28 projects, and none of them is wrong.
+  with gRPC gave 36 findings in 28 projects, and none of them is wrong. gotcha
+  could not load some packages of 26 of these projects.
 - `lost-query-error`: the code ignores the result of a query of gorm, and then examines `db.Error` or `db.RowsAffected`.
   gorm does not change a shared connection, so the error is always nil and the number of rows is always 0. The program thus
   sees each query as successful, for example when it creates a user with a name that exists. The rule is silent if `db` is
