@@ -685,8 +685,22 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-One hundred and sixteen more rules now also run by default:
+One hundred and eighteen more rules now also run by default:
 
+- `unverified-webhook`: a handler believes a webhook of GitHub, GitLab, or Slack without an examination of the sender, as in
+  `payload, _ := io.ReadAll(r.Body); event, err := github.ParseWebHook(github.WebHookType(r), payload)`. Each client can
+  then send an event that it made itself. The rule also reports `github.ValidatePayload(r, nil)`, which does not examine the
+  signature, and `slackevents.OptionNoVerifyToken()`. It is silent if a name in the package tells about a signature, a
+  secret, or a different examination, for a program that forwards the message, and if the code only writes a log message.
+  On 144 candidate projects of code searches, it has 26 findings in 25 projects. A manual review found that one of them is
+  in correct code: a middleware in a different package examines the signature.
+- `constant-oauth-state`: a handler starts an OAuth login with a constant or empty state, as in
+  `http.Redirect(w, r, conf.AuthCodeURL("state"), http.StatusFound)`. The callback then cannot know if the same browser
+  started the login. An attacker gives a person the address of the callback with a code for the account of the attacker, and
+  the person logs in to this account or connects it to their own account. The rule is silent if an option such as
+  `oauth2.S256ChallengeOption` connects the login to the browser, for a login that does not start in a handler, and for a
+  program that opens a port only for this computer. A scan of public projects that use such a state gave 73 findings in 58
+  projects. A review of the code found that at most two of them are in a program for one person.
 - `unlimited-image-size`: code decodes an image of a request, and does not read its size first, as in
   `file, _, err := r.FormFile("avatar"); img, _, err := image.Decode(file)`. The decoders of Go get the memory for the
   width and the height in the header before they read the pixels. In a test, a GIF file with 35 bytes, a PNG file with 80
