@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"go/token"
+	"path"
 	"reflect"
 	"slices"
 	"strings"
@@ -93,7 +94,7 @@ func (f panicFramework) panics(pass *analysis.Pass) (result facts.ServerPanics) 
 			continue
 		}
 		f.visit(pass, fn, func(pos token.Pos, cause, key string) {
-			result.Sites = append(result.Sites, facts.PanicSite{At: inspect.ShortPosition(pass.Fset.Position(pos)), Cause: cause, Key: key})
+			result.Sites = append(result.Sites, facts.PanicSite{At: path.Join(path.Base(pass.Pkg.Path()), inspect.ShortPosition(pass.Fset.Position(pos))), Cause: cause, Key: key})
 		}, func(key string) { result.Examines = append(result.Examines, key) })
 	}
 	slices.Sort(result.Examines)

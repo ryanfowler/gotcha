@@ -101,7 +101,7 @@ type TextUses struct{ Uses []TextUse }
 type TextUse struct {
 	Param int // the index of the parameter
 	Place TextPlace
-	At    string // the file and the line
+	At    string // the package, the file, and the line, as in web/login.go:12
 }
 
 func (*TextUses) AFact() {}
@@ -162,7 +162,7 @@ type ServerPanics struct {
 
 // PanicSite is a place at which a request can cause a panic.
 type PanicSite struct {
-	At    string // the file and the line
+	At    string // the package, the file, and the line, as in web/login.go:12
 	Cause string // what the request must be like, as a part of a sentence
 	Key   string // the part of the request that a middleware possibly examines before, or ""
 }

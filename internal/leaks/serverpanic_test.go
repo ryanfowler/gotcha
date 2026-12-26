@@ -130,7 +130,7 @@ import (
 func run() {
 	app := fiber.New()
 	app.Get("/:id", web.Auth)
-	app.Listen(":3000") // want "the handler at web.go:.* panics if"
+	app.Listen(":3000") // want "the handler at web/web.go:.* panics if"
 }
 `,
 			}), "p")
