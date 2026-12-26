@@ -200,12 +200,12 @@ func reportDeferredArgument(c *inspect.Checker, fn *ssa.Function, deferred *ssa.
 
 // failingReturn returns the first return statement that gives variable to the caller as an error that is not nil, if a run surely
 // gets to such a statement after the defer statement. It returns nil if this is not certain, if the deferred function does not
-// use its argument i, or if other code of the function possibly tells about the error or changes it.
+// use its argument i, or if other code of the function possibly tells about an error or changes the variable.
 func failingReturn(c *inspect.Checker, deferred *ssa.Defer, i int, variable *types.Var) *ssa.Return {
 	fn := deferred.Parent()
 	results := fn.Signature.Results()
 	last := results.Len() - 1
-	if last < 0 || !inspect.IsError(results.At(last).Type()) || !usesArgument(&deferred.Call, i) {
+	if last < 0 || !inspect.IsError(results.At(last).Type()) || !usesArgument(&deferred.Call, i) || isUsedElsewhere(fn, variable) {
 		return nil
 	}
 	var failures []ssa.Instruction
@@ -215,42 +215,75 @@ func failingReturn(c *inspect.Checker, deferred *ssa.Defer, i int, variable *typ
 			failures = append(failures, ret)
 		}
 		for _, instr := range b.Instrs {
-			if other, ok := instr.(*ssa.Defer); ok && other != deferred && getsError(other) {
+			if other, ok := instr.(*ssa.Defer); ok && other != deferred && tellsError(other) {
 				return nil
 			}
 		}
 	}
-	// The code can call the function itself before it returns the error, also with a different name.
-	tells := func(instr ssa.Instruction) bool {
-		call, ok := instr.(ssa.CallInstruction)
-		return ok && instr != deferred && (getsError(call) || engine.Origin(call.Common().Value) == engine.Origin(deferred.Call.Value))
-	}
-	if !c.Outcomes().GetsToOne(deferred, failures, tells) {
+	if !c.Outcomes().GetsToOne(deferred, failures, func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		return tellsError(instr) || ok && engine.Origin(call.Call.Value) == engine.Origin(deferred.Call.Value)
+	}) {
 		return nil
 	}
 	return slices.MinFunc(failures, func(a, b ssa.Instruction) int { return cmp.Compare(a.Pos(), b.Pos()) }).(*ssa.Return)
 }
 
-// getsError reports whether the function of call gets an error, or a function literal that uses the variable of one. A function that
-// makes a new error of its arguments, or examines them, does not count.
-func getsError(call ssa.CallInstruction) bool {
-	common := call.Common()
-	if callee := engine.CalleeOf(common); engine.FuncIs(callee, "fmt.Errorf") || callee != nil && callee.Pkg() != nil && callee.Pkg().Path() == "errors" {
-		return false
-	}
-	return slices.ContainsFunc(append(inspect.ArgsOf(common), common.Value), func(v ssa.Value) bool {
-		if closure, ok := engine.Origin(v).(*ssa.MakeClosure); ok {
-			return slices.ContainsFunc(closure.Bindings, func(variable ssa.Value) bool {
-				pointer, ok := variable.Type().Underlying().(*types.Pointer)
-				return ok && inspect.IsError(pointer.Elem()) || inspect.IsError(variable.Type())
-			})
-		}
-		if pointer, ok := v.Type().Underlying().(*types.Pointer); ok && inspect.IsError(pointer.Elem()) {
+// isUsedElsewhere reports whether other code than the one of fn can use variable: a function literal, or code that gets its address.
+func isUsedElsewhere(fn *ssa.Function, variable *types.Var) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		cell, ok := instr.(*ssa.Alloc)
+		return ok && cell.Pos() == variable.Pos() && slices.ContainsFunc(*cell.Referrers(), func(ref ssa.Instruction) bool {
+			switch x := ref.(type) {
+			case *ssa.DebugRef, *ssa.UnOp:
+				return false
+			case *ssa.Store:
+				return x.Val == cell
+			}
 			return true
-		}
-		isReceiver := common.IsInvoke() && v == common.Value // as in err.Error()
-		return !isReceiver && inspect.IsError(v.Type()) && !engine.IsNilConst(v)
+		})
 	})
+}
+
+// tellsError reports whether instr gives an error, or a value that comes from one, such as its text, to code or memory outside
+// of the variables for errors. A function that only makes a new error or a text does not count.
+func tellsError(instr ssa.Instruction) bool {
+	comesFromError := func(v ssa.Value) bool {
+		return inspect.DependsOn(v, func(part ssa.Value) bool { return inspect.IsError(part.Type()) && !engine.IsNilConst(part) })
+	}
+	switch x := instr.(type) {
+	case ssa.CallInstruction:
+		common := x.Common()
+		if callee := engine.CalleeOf(common); callee != nil {
+			if engine.FuncIs(callee, "fmt.Errorf", "fmt.Sprintf", "fmt.Sprint", "fmt.Sprintln") || callee.Pkg() != nil && callee.Pkg().Path() == "errors" ||
+				common.IsInvoke() && callee.Name() == "Error" && len(common.Args) == 0 {
+				return false
+			}
+		}
+		return slices.ContainsFunc(append(inspect.ArgsOf(common), common.Value), comesFromError)
+	case *ssa.Store:
+		if element, ok := x.Addr.(*ssa.IndexAddr); ok {
+			if list, ok := element.X.(*ssa.Alloc); ok && list.Comment == "varargs" {
+				return false // the call tells
+			}
+		}
+		_, isVariable := x.Addr.(*ssa.Alloc)
+		return comesFromError(x.Val) && !(isVariable && inspect.IsError(x.Val.Type()))
+	case *ssa.MapUpdate:
+		return comesFromError(x.Key) || comesFromError(x.Value)
+	case *ssa.Send:
+		return comesFromError(x.X)
+	case *ssa.Select:
+		return slices.ContainsFunc(x.States, func(st *ssa.SelectState) bool { return st.Send != nil && comesFromError(st.Send) })
+	case *ssa.Panic:
+		return true
+	case *ssa.MakeClosure:
+		return slices.ContainsFunc(x.Bindings, func(v ssa.Value) bool {
+			pointer, ok := v.Type().Underlying().(*types.Pointer)
+			return ok && inspect.IsError(pointer.Elem()) || comesFromError(v)
+		})
+	}
+	return false
 }
 
 // maxForwards is the largest number of functions that give a parameter to each other before usesArgument stops.
@@ -264,34 +297,42 @@ func usesArgument(call *ssa.CallCommon, i int) bool {
 		return true
 	}
 	params := call.Signature().Params().Len()
-	return usesParameter(callee.Params[min(i, params-1)+len(callee.Params)-params], maxForwards)
+	uses := parameterUses{}
+	return uses.value(callee.Params[min(i, params-1)+len(callee.Params)-params], maxForwards)
 }
 
-// usesParameter reports whether the code does more with v than to give it to a function that does not use it.
-func usesParameter(v ssa.Value, depth int) bool {
-	if depth == 0 {
-		return false // not known, so no proof
+// parameterUses looks for code that does more with a parameter than to give it to a function that does not use it. It has the
+// values and the variables that the search already examined. If the search does not find such code, there is no proof.
+type parameterUses map[ssa.Value]bool
+
+func (seen parameterUses) value(v ssa.Value, depth int) bool {
+	if depth == 0 || seen[v] {
+		return false
 	}
+	seen[v] = true
 	return slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
 		switch x := ref.(type) {
 		case *ssa.DebugRef:
 			return false
 		case *ssa.ChangeType:
-			return usesParameter(x, depth)
+			return seen.value(x, depth)
 		case *ssa.ChangeInterface:
-			return usesParameter(x, depth)
+			return seen.value(x, depth)
 		case *ssa.MakeInterface:
-			return usesParameter(x, depth)
+			return seen.value(x, depth)
 		case *ssa.Store:
-			variable, ok := x.Addr.(*ssa.Alloc) // a function literal uses the parameter
-			return !ok || usesVariable(variable, depth)
+			switch x.Addr.(type) {
+			case *ssa.Alloc, *ssa.FreeVar: // a function literal uses the parameter
+				return seen.variable(x.Addr, depth)
+			}
+			return true
 		case ssa.CallInstruction:
 			callee := inspect.LiteralOf(x.Common().Value)
 			if x.Common().IsInvoke() || callee == nil || len(callee.Blocks) == 0 {
 				return true
 			}
 			for i, arg := range x.Common().Args {
-				if arg == v && usesParameter(callee.Params[i], depth-1) {
+				if arg == v && seen.value(callee.Params[i], depth-1) {
 					return true
 				}
 			}
@@ -301,22 +342,19 @@ func usesParameter(v ssa.Value, depth int) bool {
 	})
 }
 
-// usesVariable is usesParameter for the value in the variable at addr.
-func usesVariable(addr ssa.Value, depth int) bool {
-	if depth == 0 {
+func (seen parameterUses) variable(addr ssa.Value, depth int) bool {
+	if depth == 0 || seen[addr] {
 		return false
 	}
+	seen[addr] = true
 	return slices.ContainsFunc(*addr.Referrers(), func(ref ssa.Instruction) bool {
 		switch x := ref.(type) {
-		case *ssa.DebugRef, *ssa.Store:
-			return false
 		case *ssa.UnOp:
-			return usesParameter(x, depth)
+			return seen.value(x, depth)
 		case *ssa.MakeClosure:
-			i := slices.Index(x.Bindings, addr)
-			return usesVariable(x.Fn.(*ssa.Function).FreeVars[i], depth-1)
+			return seen.variable(x.Fn.(*ssa.Function).FreeVars[slices.Index(x.Bindings, addr)], depth-1)
 		}
-		return true
+		return false
 	})
 }
 

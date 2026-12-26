@@ -34,7 +34,7 @@ func (ds *deadlockState) checkRepeatedLocks(fi *lockset.FuncInfo) {
 				continue
 			}
 			name := lockDisplayName(fi.Fn, acq.Key)
-			held := report.Evidence{Pos: endOf(repeat.From), Label: "the iteration ends here and still holds the lock"}
+			held := report.Evidence{Pos: endOf(repeat), Label: "the iteration ends here and still holds the lock"}
 			why := "an iteration of the loop can end without a release of the lock"
 			if release := deferredRelease(fi, repeat, acq); release != nil {
 				held = report.Evidence{Pos: release.Pos, Label: "this call runs only when the function returns"}
@@ -73,6 +73,9 @@ func (ds *deadlockState) locksAgain(fi *lockset.FuncInfo, repeat *lockset.LoopRe
 	body, ends := engine.NaturalLoop(repeat.Header)
 	if !body[acq.Instr.Block()] || slices.ContainsFunc(ends, func(end *ssa.BasicBlock) bool { return !acq.Instr.Block().Dominates(end) }) {
 		return false // an iteration can continue without this call
+	}
+	if repeat.From != repeat.Back && !onlyCounts(repeat, body, acq) {
+		return false
 	}
 	return !ds.isHandoffLock(fi.Fn, acq.Key) && !ds.hasReassignedLink(acq.Recv) &&
 		!leavesNext(repeat, body) && !releasedElsewhere(fi, acq)
@@ -133,7 +136,7 @@ func isState(cond ssa.Value, repeat *lockset.LoopRepeat) bool {
 }
 
 // endsAfterFirst reports whether branch, a condition of the loop of repeat, leaves the loop after its first iteration, as in
-// for i := 0; i < 1; i++, and in a loop over an array with one element.
+// for i := 0; i < 1; i++, and in a loop over an array with one element. Only constants show this.
 func endsAfterFirst(branch *ssa.If, repeat *lockset.LoopRepeat, body map[*ssa.BasicBlock]bool) bool {
 	cond, ok := branch.Cond.(*ssa.BinOp)
 	if !ok || branch.Block() != repeat.Header && branch.Block() != repeat.Back {
@@ -141,6 +144,7 @@ func endsAfterFirst(branch *ssa.If, repeat *lockset.LoopRepeat, body map[*ssa.Ba
 	}
 	back := slices.Index(repeat.Header.Preds, repeat.Back)
 	entry := slices.IndexFunc(repeat.Header.Preds, func(b *ssa.BasicBlock) bool { return !body[b] })
+	overflows := false
 	var valueOf func(v ssa.Value, second bool) constant.Value // in the first iteration, or in the second one
 	valueOf = func(v ssa.Value, second bool) constant.Value {
 		switch x := v.(type) {
@@ -162,7 +166,9 @@ func endsAfterFirst(branch *ssa.If, repeat *lockset.LoopRepeat, body map[*ssa.Ba
 			}
 			a, b := valueOf(x.X, second), valueOf(x.Y, second)
 			if a != nil && b != nil {
-				return constant.BinaryOp(a, x.Op, b)
+				sum := constant.BinaryOp(a, x.Op, b)
+				overflows = overflows || !fits(sum, x.Type())
+				return sum
 			}
 		case *ssa.Call:
 			if n, ok := arrayLength(x); ok {
@@ -183,9 +189,64 @@ func endsAfterFirst(branch *ssa.If, repeat *lockset.LoopRepeat, body map[*ssa.Ba
 		if constant.Compare(a, cond.Op, b) {
 			next = 0
 		}
-		return !body[branch.Block().Succs[next]]
+		return overflows || !body[branch.Block().Succs[next]]
 	}
 	return false
+}
+
+// fits reports whether the integer n is in the range of the type t. An int can have 32 bits.
+func fits(n constant.Value, t types.Type) bool {
+	basic, ok := t.Underlying().(*types.Basic)
+	if !ok || basic.Info()&types.IsInteger == 0 {
+		return false
+	}
+	bits := uint((&types.StdSizes{WordSize: 4, MaxAlign: 4}).Sizeof(basic) * 8)
+	low, high := constant.MakeInt64(0), constant.Shift(constant.MakeInt64(1), token.SHL, bits)
+	if basic.Info()&types.IsUnsigned == 0 {
+		high = constant.Shift(constant.MakeInt64(1), token.SHL, bits-1)
+		low = constant.UnaryOp(token.SUB, high, 0)
+	}
+	return constant.Compare(low, token.LEQ, n) && constant.Compare(n, token.LSS, high)
+}
+
+// onlyCounts reports whether only a counter ends the loop of repeat before the next iteration gets to acq. The body does not
+// change the counter or its limit, so an iteration that keeps the lock does not end the loop on purpose.
+func onlyCounts(repeat *lockset.LoopRepeat, body map[*ssa.BasicBlock]bool, acq *lockset.LockAcquire) bool {
+	back := slices.Index(repeat.Header.Preds, repeat.Back)
+	isCounter := func(v ssa.Value) bool {
+		return slices.ContainsFunc(repeat.Header.Instrs, func(instr ssa.Instruction) bool {
+			counter, ok := instr.(*ssa.Phi)
+			if !ok {
+				return false
+			}
+			next, ok := counter.Edges[back].(*ssa.BinOp)
+			if !ok || next.Block() != repeat.Back || next.Op != token.ADD && next.Op != token.SUB || next.X != counter {
+				return false
+			}
+			_, ok = next.Y.(*ssa.Const)
+			return ok && (v == counter || v == next)
+		})
+	}
+	isFixed := func(v ssa.Value) bool {
+		if call, ok := v.(*ssa.Call); ok {
+			if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "len" {
+				v = call.Call.Args[0]
+			}
+		}
+		instr, ok := v.(ssa.Instruction)
+		return !ok || !body[instr.Block()]
+	}
+	for b := range body {
+		branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+		if !ok || body[b.Succs[0]] && body[b.Succs[1]] || acq.Instr.Block().Dominates(b) && b != repeat.Back {
+			continue
+		}
+		cond, ok := branch.Cond.(*ssa.BinOp)
+		if !ok || !(isCounter(cond.X) && isFixed(cond.Y) || isCounter(cond.Y) && isFixed(cond.X)) {
+			return false
+		}
+	}
+	return true
 }
 
 // arrayLength returns the length of the array from which the code makes the argument of the call of len, as in
@@ -230,15 +291,15 @@ func deferredRelease(fi *lockset.FuncInfo, repeat *lockset.LoopRepeat, acq *lock
 	return nil
 }
 
-// endOf returns the position of the last statement of a block, or of the condition that leads to
-// it if the block has no position.
-func endOf(b *ssa.BasicBlock) token.Pos {
-	for ; b != nil; b = b.Idom() {
+// endOf returns the position of the last statement of the iteration, or of the condition that leads to its end if the last
+// block has no position. It returns the position of the loop if no part of the iteration has one.
+func endOf(repeat *lockset.LoopRepeat) token.Pos {
+	for b := repeat.From; b != nil && repeat.Header.Dominates(b); b = b.Idom() {
 		for _, instr := range slices.Backward(b.Instrs) {
 			if branch, ok := instr.(*ssa.If); ok {
 				instr, _ = branch.Cond.(ssa.Instruction)
 			}
-			if instr != nil && instr.Pos().IsValid() {
+			if _, isPhi := instr.(*ssa.Phi); instr != nil && !isPhi && instr.Pos().IsValid() {
 				return instr.Pos()
 			}
 		}
