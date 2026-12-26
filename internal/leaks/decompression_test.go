@@ -116,6 +116,123 @@ func examined(r *http.Request) error {
 	return err
 }
 
+func limitedBody(r *http.Request) {
+	r.Body = io.NopCloser(io.LimitReader(r.Body, 1<<20))
+	zr, _ := gzip.NewReader(r.Body)
+	io.ReadAll(zr)
+}
+
+func knownLength(r *http.Request) {
+	if r.ContentLength < 0 || r.ContentLength > 1<<20 {
+		return
+	}
+	zr, _ := gzip.NewReader(r.Body)
+	io.ReadAll(zr)
+}
+
+func compressedLength(r *http.Request, max int64) {
+	if r.ContentLength > max {
+		return
+	}
+	zr, _ := gzip.NewReader(r.Body)
+	io.ReadAll(zr) // want "the code decompresses the body of the request"
+}
+
+func convertedLength(r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	if int64(len(body)) > 1<<20 {
+		return
+	}
+	gunzip(body)
+}
+
+type number int64
+
+func (number) Read(p []byte) (int, error) { return 0, io.EOF }
+
+func readNumber(n number) {
+	zr, _ := gzip.NewReader(n)
+	io.ReadAll(zr)
+}
+
+func manyPaths(data []byte, c []bool) {
+	var a, b io.Reader = bytes.NewReader(data), bytes.NewReader(data)
+	if c[0] {
+		a, b = b, a
+	}
+	if c[1] {
+		a, b = b, a
+	}
+	if c[2] {
+		a, b = b, a
+	}
+	if c[3] {
+		a, b = b, a
+	}
+	if c[4] {
+		a, b = b, a
+	}
+	if c[5] {
+		a, b = b, a
+	}
+	if c[6] {
+		a, b = b, a
+	}
+	if c[7] {
+		a, b = b, a
+	}
+	if c[8] {
+		a, b = b, a
+	}
+	if c[9] {
+		a, b = b, a
+	}
+	if c[10] {
+		a, b = b, a
+	}
+	if c[11] {
+		a, b = b, a
+	}
+	if c[12] {
+		a, b = b, a
+	}
+	if c[13] {
+		a, b = b, a
+	}
+	if c[14] {
+		a, b = b, a
+	}
+	if c[15] {
+		a, b = b, a
+	}
+	if c[16] {
+		a, b = b, a
+	}
+	if c[17] {
+		a, b = b, a
+	}
+	if c[18] {
+		a, b = b, a
+	}
+	if c[19] {
+		a, b = b, a
+	}
+	if c[20] {
+		a, b = b, a
+	}
+	if c[21] {
+		a, b = b, a
+	}
+	if c[22] {
+		a, b = b, a
+	}
+	if c[23] {
+		a, b = b, a
+	}
+	zr, _ := gzip.NewReader(a)
+	io.ReadAll(zr)
+}
+
 func client(url string) {
 	resp, err := http.Get(url)
 	if err != nil {

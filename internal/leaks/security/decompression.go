@@ -38,7 +38,7 @@ const smallCompressed = 4 << 20
 
 // isData reports whether t can have compressed data: a text, a list of bytes, or a reader.
 func isData(t types.Type) bool {
-	return inspect.IsString(t) || inspect.IsBytes(t) || inspect.IsReader(t)
+	return !isLargeInteger(t) && (inspect.IsString(t) || inspect.IsBytes(t) || inspect.IsReader(t))
 }
 
 // expandsData returns the compressed data whose full decompressed data call keeps in memory. The result is nil if there is
@@ -47,16 +47,16 @@ func expandsData(call *ssa.Call) ssa.Value {
 	callee, args := engine.CalleeOf(&call.Call), call.Call.Args
 	switch {
 	case readsAllData.HasFunc(callee):
-		return compressedBy(args[0], nil)
+		return compressedBy(args[0], make(map[ssa.Value]bool))
 	case engine.FuncIs(callee, "(*bytes.Buffer).ReadFrom"):
-		return compressedBy(args[1], nil)
+		return compressedBy(args[1], make(map[ssa.Value]bool))
 	case engine.FuncIs(callee, "io.Copy"):
 		if to := inspect.MadeFrom(args[0]).Type(); engine.TypeIs(to, "*bytes.Buffer") || engine.TypeIs(to, "*strings.Builder") {
-			return compressedBy(args[1], nil)
+			return compressedBy(args[1], make(map[ssa.Value]bool))
 		}
 	case decodesData.HasFunc(callee):
 		if decoder, ok := inspect.MadeFrom(args[0]).(*ssa.Call); ok && makesDecoder.HasFunc(engine.CalleeOf(&decoder.Call)) {
-			return compressedBy(decoder.Call.Args[0], nil)
+			return compressedBy(decoder.Call.Args[0], make(map[ssa.Value]bool))
 		}
 	}
 	return nil
@@ -64,12 +64,12 @@ func expandsData(call *ssa.Call) ssa.Value {
 
 // compressedBy returns the argument of the function that decompresses, if reader gives all its data. seen has the values
 // that the search examined before.
-func compressedBy(reader ssa.Value, seen []ssa.Value) ssa.Value {
+func compressedBy(reader ssa.Value, seen map[ssa.Value]bool) ssa.Value {
 	reader = inspect.MadeFrom(reader)
-	if slices.Contains(seen, reader) {
+	if seen[reader] {
 		return nil
 	}
-	seen = append(seen, reader)
+	seen[reader] = true
 	switch x := reader.(type) {
 	case *ssa.Extract:
 		return compressedBy(x.Tuple, seen)
@@ -94,15 +94,15 @@ func compressedBy(reader ssa.Value, seen []ssa.Value) ssa.Value {
 // compressedIn returns the value for which isSource is true, if data is all data of this value. The result is nil if the code
 // possibly limits the length of the data before at, because short data does not become too long.
 func compressedIn(data ssa.Value, at ssa.Instruction, isSource func(ssa.Value) bool) ssa.Value {
-	return compressedInSeen(data, at, isSource, nil)
+	return compressedInSeen(data, at, isSource, make(map[ssa.Value]bool))
 }
 
-func compressedInSeen(data ssa.Value, at ssa.Instruction, isSource func(ssa.Value) bool, seen []ssa.Value) ssa.Value {
+func compressedInSeen(data ssa.Value, at ssa.Instruction, isSource func(ssa.Value) bool, seen map[ssa.Value]bool) ssa.Value {
 	data = inspect.MadeFrom(data)
-	if slices.Contains(seen, data) || limitsDataLength(data, at) {
+	if seen[data] || limitsDataLength(data, at) {
 		return nil
 	}
-	seen = append(seen, data)
+	seen[data] = true
 	if isSource(data) && isData(data.Type()) {
 		return data
 	}
@@ -142,18 +142,27 @@ func limitsDataLength(data ssa.Value, at ssa.Instruction) bool {
 	}
 	return slices.ContainsFunc(*data.Referrers(), func(ref ssa.Instruction) bool {
 		length, ok := ref.(*ssa.Call)
-		return ok && inspect.IsBuiltin(&length.Call, "len") && slices.ContainsFunc(*length.Referrers(), func(ref ssa.Instruction) bool {
-			compare, ok := ref.(*ssa.BinOp)
-			if !ok || !slices.Contains([]token.Token{token.LSS, token.LEQ, token.GTR, token.GEQ}, compare.Op) || !canPrecede(compare, at) {
-				return false
-			}
-			other := compare.X
-			if other == ssa.Value(length) {
-				other = compare.Y
-			}
-			limit, ok := inspect.IntConst(other)
-			return !ok || limit >= smallestLimit && limit < smallCompressed
-		})
+		return ok && inspect.IsBuiltin(&length.Call, "len") && hasSmallLimit(length, at, true)
+	})
+}
+
+// hasSmallLimit reports whether the code compares length before at with a limit that is less than smallCompressed. unknown
+// tells whether a limit that is not a constant is such a limit.
+func hasSmallLimit(length ssa.Value, at ssa.Instruction, unknown bool) bool {
+	return slices.ContainsFunc(*length.Referrers(), func(ref ssa.Instruction) bool {
+		if converted, ok := ref.(*ssa.Convert); ok {
+			return hasSmallLimit(converted, at, unknown)
+		}
+		compare, ok := ref.(*ssa.BinOp)
+		if !ok || !slices.Contains([]token.Token{token.LSS, token.LEQ, token.GTR, token.GEQ}, compare.Op) || !canPrecede(compare, at) {
+			return false
+		}
+		other := compare.X
+		if other == length {
+			other = compare.Y
+		}
+		limit, ok := inspect.IntConst(other)
+		return !ok && unknown || limit >= smallestLimit && limit < smallCompressed
 	})
 }
 
@@ -162,27 +171,44 @@ func isRequestData(v ssa.Value) bool {
 	if call, ok := v.(*ssa.Call); ok {
 		return inspect.GivesBody(call)
 	}
-	load, ok := v.(*ssa.UnOp)
-	if !ok {
+	request := requestOf(v, "Body")
+	if request == nil {
 		return false
 	}
-	addr, ok := load.X.(*ssa.FieldAddr)
-	if !ok || !engine.TypeIs(addr.X.Type(), "*net/http.Request") || loadedField(load).Name() != "Body" {
-		return false
-	}
-	frame := engine.Frame(load.Parent())
+	body := v.(*ssa.UnOp)
+	frame := engine.Frame(body.Parent())
 	if frame.Name() == "RoundTrip" { // the request of a client
 		return false
 	}
-	if made, ok := engine.Origin(addr.X).(*ssa.Extract); ok {
+	if made, ok := engine.Origin(request).(*ssa.Extract); ok {
 		if call, ok := made.Tuple.(*ssa.Call); ok && makesRequest.HasFunc(engine.CalleeOf(&call.Call)) {
 			return false
 		}
 	}
 	return !engine.AnyInstr(frame, func(instr ssa.Instruction) bool {
-		call, ok := instr.(*ssa.Call)
-		return ok && engine.FuncIs(engine.CalleeOf(&call.Call), "net/http.MaxBytesReader") && isSmallLimit(call)
+		switch x := instr.(type) {
+		case *ssa.Call: // r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+			return limitsData.HasFunc(engine.CalleeOf(&x.Call)) && isSmallLimit(x) &&
+				requestOf(inspect.MadeFrom(x.Call.Args[len(x.Call.Args)-2]), "Body") != nil
+		case *ssa.UnOp:
+			// A limit in a variable is often for the usual body, and larger than smallCompressed.
+			return requestOf(x, "ContentLength") != nil && hasSmallLimit(x, body, false)
+		}
+		return false
 	})
+}
+
+// requestOf returns the http.Request whose field v is, or nil.
+func requestOf(v ssa.Value, field string) ssa.Value {
+	load, ok := v.(*ssa.UnOp)
+	if !ok {
+		return nil
+	}
+	addr, ok := load.X.(*ssa.FieldAddr)
+	if !ok || !engine.TypeIs(addr.X.Type(), "*net/http.Request") || loadedField(load).Name() != field {
+		return nil
+	}
+	return addr.X
 }
 
 // CheckDecompression reports the code that decompresses the body of a request, and keeps all data in memory:
