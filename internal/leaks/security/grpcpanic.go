@@ -20,12 +20,12 @@ var grpcPanics = panicFramework{
 	name:     "gRPC",
 	path:     "google.golang.org/grpc",
 	starts:   engine.NewFuncSet(map[string]string{"(*google.golang.org/grpc.Server)": "Serve"}),
-	recovers: inspect.NameWords{Contains: inspect.Words("recover sentrygrpc sentry-go/grpc")},
+	recovers: inspect.NameWords{Contains: inspect.Words("recovery sentrygrpc sentry-go/grpc")},
 	examines: map[string]inspect.NameWords{
 		messageKey: {Contains: inspect.Words("protovalidate grpc-middleware/validator interceptors/validator")},
 	},
-	isHandler: handlesRPC,
-	visit:     visitGRPC,
+	canGuard: isInterceptor,
+	visit:    visitGRPC,
 }
 
 var (
@@ -37,9 +37,9 @@ var (
 // alwaysSent has the keys of the metadata that each client sends. The names of the others of this kind start with ":".
 var alwaysSent = inspect.Words("content-type user-agent")
 
-// handlesRPC reports whether fn is a method for a request of gRPC, or an interceptor.
-func handlesRPC(fn *ssa.Function) bool {
-	return requestMessage(fn) != nil || slices.ContainsFunc(fn.Params, func(param *ssa.Parameter) bool {
+// isInterceptor reports whether fn gets the handler that it must call.
+func isInterceptor(fn *ssa.Function) bool {
+	return slices.ContainsFunc(fn.Params, func(param *ssa.Parameter) bool {
 		return inspect.TypeIs(param.Type(), "google.golang.org/grpc.UnaryHandler", "google.golang.org/grpc.StreamHandler")
 	})
 }
@@ -54,27 +54,29 @@ func requestMessage(fn *ssa.Function) *ssa.Parameter {
 	return nil
 }
 
-func visitGRPC(_ *analysis.Pass, fn *ssa.Function, add func(pos token.Pos, cause, key string), examined func(key string)) {
+// visitGRPC also examines the metadata in functions that are not handlers, because a handler or an interceptor often gets it
+// from a helper.
+func visitGRPC(pass *analysis.Pass, fn *ssa.Function, add func(pos token.Pos, cause, key string), examined func(key string)) {
 	request := requestMessage(fn)
 	var missing []string // the fields that can have no value; one place for each of them is sufficient
 	addField := func(value ssa.Value, at ssa.Instruction) {
 		path := fieldPath(value, request)
 		isMissing := slices.ContainsFunc(missing, func(field string) bool { return path == field || strings.HasPrefix(path, field+".") })
-		if path != "" && !isMissing && !examinesField(fn, request, path, at) {
+		if path != "" && !isMissing && !examinesField(pass, fn, request, path, at) {
 			missing = append(missing, path)
 			add(at.Pos(), "the message has no value for the field "+path, messageKey)
 		}
 	}
 	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-		if v, ok := instr.(ssa.Value); ok {
-			if key := metadataKey(v); key != "" && examinesMetadata(fn, key) {
+		if v, ok := instr.(ssa.Value); ok && request == nil { // an interceptor, or its helper
+			if key := metadataKey(v); key != "" && examinesMetadata(pass, fn, key, nil) {
 				examined(key)
 			}
 		}
 		switch x := instr.(type) {
 		case *ssa.IndexAddr:
 			key := metadataKey(x.X)
-			if _, isConst := inspect.IntConst(x.Index); isConst && key != "" && !strings.HasPrefix(key, ":") && !slices.Contains(alwaysSent, key) {
+			if _, isConst := inspect.IntConst(x.Index); isConst && key != "" && !strings.HasPrefix(key, ":") && !slices.Contains(alwaysSent, key) && !examinesMetadata(pass, fn, key, x) {
 				add(x.Pos(), "the metadata of the request has no value for "+key, key)
 			}
 		case *ssa.FieldAddr:
@@ -124,20 +126,36 @@ func isMetadata(v ssa.Value) bool {
 	return ok && readsMetadata.HasFunc(engine.CalleeOf(&call.Call))
 }
 
-// examinesMetadata reports whether fn possibly examines if the metadata has values for the key.
-func examinesMetadata(fn *ssa.Function, key string) bool {
+// examinesMetadata reports whether fn possibly examines if the metadata has values for the key, before the instruction at. If
+// at is nil, each place in fn is sufficient.
+func examinesMetadata(pass *analysis.Pass, fn *ssa.Function, key string, at ssa.Instruction) bool {
 	isEntry := func(v ssa.Value) bool { return metadataKey(v) == key }
 	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		if at != nil && !inspect.CanFollow(instr, at) {
+			return false
+		}
 		switch x := instr.(type) {
 		case *ssa.Lookup:
 			return x.CommaOk && isEntry(x)
 		case *ssa.BinOp:
 			return isEntry(x.X) || isEntry(x.Y)
 		case *ssa.Call:
-			return (inspect.IsBuiltin(&x.Call, "len") || inspect.CanRefuse(x)) && slices.ContainsFunc(inspect.ArgsOf(&x.Call), isEntry)
+			args := inspect.ArgsOf(&x.Call)
+			return (inspect.IsBuiltin(&x.Call, "len") || inspect.CanRefuse(x)) && slices.ContainsFunc(args, isEntry) ||
+				possiblyValidates(pass, x) && slices.ContainsFunc(args, isMetadata)
 		}
 		return false
 	})
+}
+
+// possiblyValidates reports whether call can tell its caller that a value is not correct. For a function of the program,
+// each result can do this, such as a list of errors.
+func possiblyValidates(pass *analysis.Pass, call *ssa.Call) bool {
+	callee := engine.CalleeOf(&call.Call)
+	if callee == nil || callee.Pkg() == nil || !inspect.InModule(pass, callee.Pkg()) {
+		return inspect.CanRefuse(call) && !getsMetaEntry.HasFunc(callee)
+	}
+	return call.Call.Signature().Results().Len() > 0 && !strings.HasPrefix(callee.Name(), "Get")
 }
 
 // fieldPath returns the names of the fields that lead from the message request to the pointer v, with dots between them. It
@@ -169,7 +187,7 @@ func fieldPath(v ssa.Value, request *ssa.Parameter) string {
 				return ""
 			}
 			name, ok := strings.CutPrefix(callee.Name(), "Get")
-			if !ok {
+			if field, _, _ := types.LookupFieldOrMethod(x.Call.Args[0].Type(), true, callee.Pkg(), name); !ok || !isField(field) {
 				return ""
 			}
 			names, v = slices.Insert(names, 0, name), x.Call.Args[0]
@@ -180,8 +198,13 @@ func fieldPath(v ssa.Value, request *ssa.Parameter) string {
 	return ""
 }
 
+func isField(object types.Object) bool {
+	field, ok := object.(*types.Var)
+	return ok && field.IsField()
+}
+
 // examinesField reports whether fn possibly examines if the field path of request has a value before the instruction at.
-func examinesField(fn *ssa.Function, request *ssa.Parameter, path string, at ssa.Instruction) bool {
+func examinesField(pass *analysis.Pass, fn *ssa.Function, request *ssa.Parameter, path string, at ssa.Instruction) bool {
 	// has reports whether v is the message, the field, or a message that has the field.
 	has := func(v ssa.Value) bool {
 		v = inspect.MadeFrom(v)
@@ -192,6 +215,9 @@ func examinesField(fn *ssa.Function, request *ssa.Parameter, path string, at ssa
 		return name != "" && (name == path || strings.HasPrefix(path, name+"."))
 	}
 	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		if !inspect.CanFollow(instr, at) {
+			return false
+		}
 		switch x := instr.(type) {
 		case *ssa.BinOp:
 			return fieldPath(x.X, request) == path || fieldPath(x.Y, request) == path
@@ -201,9 +227,10 @@ func examinesField(fn *ssa.Function, request *ssa.Parameter, path string, at ssa
 				return false
 			}
 			field, ok := engine.FieldVar(address)
-			return ok && (path == field.Name() || strings.HasSuffix(path, "."+field.Name())) && has(address.X)
+			owner := fieldPath(address.X, request)
+			return ok && (owner != "" || engine.Origin(address.X) == ssa.Value(request)) && strings.TrimPrefix(owner+"."+field.Name(), ".") == path
 		case *ssa.Call:
-			return inspect.CanRefuse(x) && inspect.CanFollow(x, at) && slices.ContainsFunc(inspect.ArgsOf(&x.Call), has)
+			return possiblyValidates(pass, x) && slices.ContainsFunc(inspect.ArgsOf(&x.Call), has)
 		}
 		return false
 	})

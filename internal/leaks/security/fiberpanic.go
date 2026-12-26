@@ -31,8 +31,8 @@ var fiberPanics = panicFramework{
 	examines: map[string]inspect.NameWords{
 		loginKey: {Contains: inspect.Words("fiber/jwt contrib/jwt keyauth basicauth jwtware")},
 	},
-	isHandler: hasFiberContext,
-	visit:     visitFiber,
+	canGuard: hasFiberContext,
+	visit:    visitFiber,
 }
 
 var (

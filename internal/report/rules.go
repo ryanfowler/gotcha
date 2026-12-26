@@ -2386,7 +2386,7 @@ var Rules = []RuleInfo{
 		Summary:     "One request can stop a complete server of fiber or gRPC",
 		Finds:       "A server of fiber or gRPC that has no code to recover from a panic, with a handler in which a request can cause a panic. For fiber, examples are `strings.Split(c.Get(\"Authorization\"), \" \")[1]`, `body[\"name\"].(string)` for a map that the request fills, and `uuid.MustParse(c.Params(\"id\"))`. For gRPC, examples are `md[\"tenant\"][0]` for the metadata of the request, and `req.User.Name` without a comparison of `req.User` with nil. The rule reports the start of the server, and also finds handlers in other packages of the program",
 		Cause:       "A panic in a handler of `net/http` or gin ends only this request. But fiber and gRPC do not recover from a panic, so the process stops, and all clients lose the connection. A handler uses a part of the request without a check, and a client can send a request without this part.",
-		Fix:         "Add `app.Use(recover.New())` before the routes of fiber, or an interceptor with `recover` to the server of gRPC. Also examine the data of the request before the handler uses it.",
+		Fix:         "Add `app.Use(recover.New())` before the routes of fiber, or interceptors with `recover` for unary calls and streams to the server of gRPC. Also examine the data of the request before the handler uses it.",
 		Consequence: ConsequenceVulnerability,
 		Trigger:     "A client sends a request without the expected header, parameter, or field.",
 		Assumes:     "No other code recovers from the panic.",

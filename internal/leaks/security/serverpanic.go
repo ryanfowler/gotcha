@@ -28,8 +28,8 @@ type panicFramework struct {
 	// examines matches the paths of the packages with a middleware that refuses some requests. The keys tell which part of
 	// a request the middleware examines.
 	examines map[string]inspect.NameWords
-	// isHandler reports whether a function is a handler or a middleware, and can thus recover from the panic of a handler.
-	isHandler func(fn *ssa.Function) bool
+	// canGuard reports whether a function can be a middleware, and can thus recover from the panic of a handler.
+	canGuard func(fn *ssa.Function) bool
 	// visit calls add for each place in fn at which a request can cause a panic, and examined for the parts of a request
 	// that fn examines.
 	visit func(pass *analysis.Pass, fn *ssa.Function, add func(pos token.Pos, cause, key string), examined func(key string))
@@ -84,13 +84,12 @@ func (f panicFramework) panics(pass *analysis.Pass) (result facts.ServerPanics) 
 			}
 		}
 	}
-	if !uses {
-		slices.Sort(result.Examines)
-		return result
+	if !uses { // the middleware is for a different framework
+		return facts.ServerPanics{}
 	}
 	for _, fn := range pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs {
 		if recovers(fn) {
-			result.Recovers = result.Recovers || f.isHandler(fn)
+			result.Recovers = result.Recovers || f.canGuard(fn)
 			continue
 		}
 		f.visit(pass, fn, func(pos token.Pos, cause, key string) {

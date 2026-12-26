@@ -383,7 +383,10 @@ type Request struct {
 	User  *User
 	Limit *int32
 	Users []*User
+	Address *Address
 }
+
+func (r *Request) GetOrDefaultUser() *User { return &User{} }
 
 func (*Request) ProtoMessage()      {}
 func (r *Request) GetUser() *User { return nil }
@@ -405,27 +408,35 @@ func TestRequestStopsServerGRPC(t *testing.T) {
 		code, imports string
 		want          string
 	}{
-		"field":          {code: handler + "name := req.User.Name" + reply, want: "field User"},
-		"getter":         {code: handler + "name := req.GetUser().Address.City" + reply, want: "field User"},
-		"optional":       {code: handler + "name := fmt.Sprint(*req.Limit)" + reply, want: "field Limit"},
-		"index":          {code: handler + "md, _ := metadata.FromIncomingContext(ctx)\nname := md[\"tenant\"][0]" + reply, want: "no value for tenant"},
-		"get":            {code: handler + "md, ok := metadata.FromIncomingContext(ctx)\nif !ok {\nreturn nil, nil\n}\nname := md.Get(\"Tenant\")[0]" + reply, want: "no value for tenant"},
-		"value":          {code: handler + "name := metadata.ValueFromIncomingContext(ctx, \"tenant\")[0]" + reply, want: "no value for tenant"},
-		"other field":    {code: handler + "if req.Limit == nil {\nreturn nil, nil\n}\nname := req.User.Name" + reply, want: "field User"},
-		"later":          {code: handler + "name := req.User.Name\nif err := s.check(req); err != nil {\nreturn nil, err\n}" + reply + "func (s *Users) check(req *pb.Request) error { return nil }", want: "field User"},
-		"getters":        {code: handler + "name := req.GetUser().GetAddress().GetCity()" + reply},
-		"nil":            {code: handler + "if req.User == nil {\nreturn nil, nil\n}\nname := req.User.Name" + reply},
-		"nil getter":     {code: handler + "if req.GetUser() == nil {\nreturn nil, nil\n}\nname := req.User.Name" + reply},
-		"set":            {code: handler + "req.User = &pb.User{}\nname := req.User.Name" + reply},
-		"validated":      {code: handler + "if err := s.check(req); err != nil {\nreturn nil, err\n}\nname := req.User.Name" + reply + "func (s *Users) check(req *pb.Request) error { return nil }"},
-		"elements":       {code: handler + "name := \"\"\nfor _, user := range req.Users {\nname += user.Name\n}" + reply},
-		"length":         {code: handler + "md, _ := metadata.FromIncomingContext(ctx)\nif len(md[\"tenant\"]) == 0 {\nreturn nil, nil\n}\nname := md[\"tenant\"][0]" + reply},
-		"exists":         {code: handler + "md, _ := metadata.FromIncomingContext(ctx)\ntenant, ok := md[\"tenant\"]\nif !ok {\nreturn nil, nil\n}\nname := tenant[0]" + reply},
-		"always sent":    {code: handler + "md, _ := metadata.FromIncomingContext(ctx)\nname := md[\":authority\"][0]" + reply},
-		"no server":      {code: "func help(ctx context.Context, req *pb.Request) string { return req.User.Name }"},
-		"recovery":       {code: handler + "name := req.User.Name" + reply, imports: `_ "github.com/grpc-ecosystem/go-grpc-middleware/recovery"`},
-		"own recovery":   {code: handler + "name := req.User.Name" + reply + "func guard(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (reply any, err error) {\ndefer func() {\nif recover() != nil {\nerr = context.Canceled\n}\n}()\nreturn next(ctx, req)\n}"},
-		"in interceptor": {code: handler + "md, _ := metadata.FromIncomingContext(ctx)\nname := md[\"tenant\"][0]" + reply + "func auth(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {\nmd, _ := metadata.FromIncomingContext(ctx)\nif len(md.Get(\"tenant\")) == 0 {\nreturn nil, context.Canceled\n}\nreturn next(ctx, req)\n}"},
+		"field":           {code: handler + "name := req.User.Name" + reply, want: "field User"},
+		"getter":          {code: handler + "name := req.GetUser().Address.City" + reply, want: "field User"},
+		"optional":        {code: handler + "name := fmt.Sprint(*req.Limit)" + reply, want: "field Limit"},
+		"index":           {code: handler + "md, _ := metadata.FromIncomingContext(ctx)\nname := md[\"tenant\"][0]" + reply, want: "no value for tenant"},
+		"get":             {code: handler + "md, ok := metadata.FromIncomingContext(ctx)\nif !ok {\nreturn nil, nil\n}\nname := md.Get(\"Tenant\")[0]" + reply, want: "no value for tenant"},
+		"value":           {code: handler + "name := metadata.ValueFromIncomingContext(ctx, \"tenant\")[0]" + reply, want: "no value for tenant"},
+		"other field":     {code: handler + "if req.Limit == nil {\nreturn nil, nil\n}\nname := req.User.Name" + reply, want: "field User"},
+		"later":           {code: handler + "name := req.User.Name\nif err := s.check(req); err != nil {\nreturn nil, err\n}" + reply + "func (s *Users) check(req *pb.Request) error { return nil }", want: "field User"},
+		"nil later":       {code: handler + "name := req.User.Name\nif req.User == nil {\nreturn nil, nil\n}" + reply, want: "field User"},
+		"length later":    {code: handler + "md, _ := metadata.FromIncomingContext(ctx)\nname := md[\"tenant\"][0]\nif len(md[\"tenant\"]) == 0 {\nreturn nil, nil\n}" + reply, want: "no value for tenant"},
+		"other owner":     {code: handler + "if req.User == nil {\nreturn nil, nil\n}\nreq.Address = &pb.Address{}\nname := req.User.Address.City" + reply, want: "field User.Address"},
+		"other recovers":  {code: handler + "name := req.User.Name" + reply + "func (s *Users) Safe(ctx context.Context, req *pb.Request) (*pb.Reply, error) {\ndefer func() { recover() }()\nreturn nil, nil\n}", want: "field User"},
+		"other handler":   {code: handler + "md, _ := metadata.FromIncomingContext(ctx)\nname := md[\"tenant\"][0]" + reply + "func (s *Users) Get(ctx context.Context, req *pb.Request) (*pb.Reply, error) {\nmd, _ := metadata.FromIncomingContext(ctx)\nif len(md[\"tenant\"]) == 0 {\nreturn nil, nil\n}\nreturn nil, nil\n}", want: "no value for tenant"},
+		"list of errors":  {code: handler + "if len(check(req)) > 0 {\nreturn nil, nil\n}\nname := req.User.Name" + reply + "func check(req *pb.Request) []string { return nil }"},
+		"metadata helper": {code: handler + "md, _ := metadata.FromIncomingContext(ctx)\nif !hasTenant(md) {\nreturn nil, nil\n}\nname := md[\"tenant\"][0]" + reply + "func hasTenant(md metadata.MD) bool { return len(md) > 0 }"},
+		"own method":      {code: handler + "name := req.GetOrDefaultUser().Name" + reply},
+		"getters":         {code: handler + "name := req.GetUser().GetAddress().GetCity()" + reply},
+		"nil":             {code: handler + "if req.User == nil {\nreturn nil, nil\n}\nname := req.User.Name" + reply},
+		"nil getter":      {code: handler + "if req.GetUser() == nil {\nreturn nil, nil\n}\nname := req.User.Name" + reply},
+		"set":             {code: handler + "req.User = &pb.User{}\nname := req.User.Name" + reply},
+		"validated":       {code: handler + "if err := s.check(req); err != nil {\nreturn nil, err\n}\nname := req.User.Name" + reply + "func (s *Users) check(req *pb.Request) error { return nil }"},
+		"elements":        {code: handler + "name := \"\"\nfor _, user := range req.Users {\nname += user.Name\n}" + reply},
+		"length":          {code: handler + "md, _ := metadata.FromIncomingContext(ctx)\nif len(md[\"tenant\"]) == 0 {\nreturn nil, nil\n}\nname := md[\"tenant\"][0]" + reply},
+		"exists":          {code: handler + "md, _ := metadata.FromIncomingContext(ctx)\ntenant, ok := md[\"tenant\"]\nif !ok {\nreturn nil, nil\n}\nname := tenant[0]" + reply},
+		"always sent":     {code: handler + "md, _ := metadata.FromIncomingContext(ctx)\nname := md[\":authority\"][0]" + reply},
+		"no server":       {code: "func help(ctx context.Context, req *pb.Request) string { return req.User.Name }"},
+		"recovery":        {code: handler + "name := req.User.Name" + reply, imports: `_ "github.com/grpc-ecosystem/go-grpc-middleware/recovery"`},
+		"own recovery":    {code: handler + "name := req.User.Name" + reply + "func guard(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (reply any, err error) {\ndefer func() {\nif recover() != nil {\nerr = context.Canceled\n}\n}()\nreturn next(ctx, req)\n}"},
+		"in interceptor":  {code: handler + "md, _ := metadata.FromIncomingContext(ctx)\nname := md[\"tenant\"][0]" + reply + "func auth(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {\nmd, _ := metadata.FromIncomingContext(ctx)\nif len(md.Get(\"tenant\")) == 0 {\nreturn nil, context.Canceled\n}\nreturn next(ctx, req)\n}"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
