@@ -150,11 +150,8 @@ func (r *redirectChecks) examine(fn *ssa.Function) *facts.RedirectCheck {
 				args[len(args)-fn.Signature.Params().Len()+param] = address
 			}
 			accepted := slices.ContainsFunc(run.call(fn, args, 0), func(result any) bool {
-				results, ok := result.([]any)
-				if !ok {
-					results = []any{result}
-				}
-				if answer >= len(results) || slices.Contains(results, any(failure{})) || slices.Contains(results, any(false)) {
+				results := successfulResults(fn.Signature, result)
+				if results == nil {
 					return false
 				}
 				return results[answer] == any(address) || source == nil && results[answer] == any(true)
@@ -184,6 +181,24 @@ func (r *redirectChecks) examine(fn *ssa.Function) *facts.RedirectCheck {
 		}
 	}
 	return nil
+}
+
+// successfulResults returns the results of a call of a function with signature. It returns nil if a bool is false, or if an
+// error is possibly not nil, because the function then refuses the text.
+func successfulResults(signature *types.Signature, result any) []any {
+	results, ok := result.([]any)
+	if !ok {
+		results = []any{result}
+	}
+	if len(results) != signature.Results().Len() || slices.Contains(results, any(false)) {
+		return nil
+	}
+	for i, result := range results {
+		if inspect.IsError(signature.Results().At(i).Type()) && result != any(nilValue{}) {
+			return nil
+		}
+	}
+	return results
 }
 
 // acceptedAddress returns the address of a different website that a check accepts, or "". It is also "" if accepts is not a
@@ -613,8 +628,13 @@ func (r *redirectChecks) readersOf(c *inspect.Checker, place textPlace) []ssa.In
 			}
 		}
 		c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, _ string) {
-			if callee := call.Call.StaticCallee(); direct[callee] != nil && callee != fn && !isForTests(c, fn, call.Pos()) {
-				for _, place := range direct[callee] {
+			places := direct[call.Call.StaticCallee()]
+			if len(places) == 0 || isForTests(c, fn, call.Pos()) {
+				return
+			}
+			for _, place := range places {
+				known := slices.ContainsFunc(r.readers[place], func(reader ssa.Instruction) bool { return reader.Parent() == fn })
+				if !known && !changesPlace(fn, place) {
 					r.readers[place] = append(r.readers[place], call)
 				}
 			}
@@ -625,7 +645,6 @@ func (r *redirectChecks) readersOf(c *inspect.Checker, place textPlace) []ssa.In
 
 func (r *redirectChecks) addReaders(fn *ssa.Function) {
 	first := make(map[textPlace]ssa.Instruction)
-	changed := make(map[textPlace]bool)
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			var place textPlace
@@ -633,7 +652,7 @@ func (r *redirectChecks) addReaders(fn *ssa.Function) {
 				place.cookie = cookieOf(call)
 			} else if v, ok := instr.(ssa.Value); ok {
 				place.field, _ = readField(v)
-				if place.field != nil && !inspect.IsString(place.field.Type()) {
+				if place.field != nil && (!inspect.IsString(place.field.Type()) || !isOfProject(r.pass, place.field)) {
 					place.field = nil
 				}
 			}
@@ -643,17 +662,27 @@ func (r *redirectChecks) addReaders(fn *ssa.Function) {
 			if first[place] == nil {
 				first[place] = instr
 			}
-			if addr, ok := instr.(*ssa.FieldAddr); ok {
-				changed[place] = changed[place] || slices.ContainsFunc(*addr.Referrers(), func(ref ssa.Instruction) bool {
-					_, stores := ref.(*ssa.Store)
-					return stores
-				})
-			}
 		}
 	}
 	for place, instr := range first {
-		if !changed[place] {
+		if !changesPlace(fn, place) {
 			r.readers[place] = append(r.readers[place], instr)
 		}
 	}
+}
+
+// changesPlace reports whether fn stores something in the field of place.
+func changesPlace(fn *ssa.Function, place textPlace) bool {
+	return place.field != nil && engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		store, ok := instr.(*ssa.Store)
+		if !ok {
+			return false
+		}
+		addr, ok := store.Addr.(*ssa.FieldAddr)
+		if !ok {
+			return false
+		}
+		field, ok := engine.FieldVar(addr)
+		return ok && field == place.field
+	})
 }

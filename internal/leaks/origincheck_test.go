@@ -92,6 +92,8 @@ func (server) checkHost(r *http.Request) bool {
 
 func (s server) use() []upgrader { return []upgrader{{CheckOrigin: s.check}, {CheckOrigin: s.checkHost}} }
 
+var errOrigin = errors.New("wrong origin")
+
 var configs = []config{
 	{AllowOriginFunc: func(origin string) bool { return strings.HasPrefix(origin, "http://localhost:") }},
 	{AllowOriginFunc: func(origin string) bool { return strings.HasPrefix(origin, "http://192.168.") }}, // want "accepts the origin http://192.168.evil.example"
@@ -99,13 +101,14 @@ var configs = []config{
 	{AllowOriginFunc: func(origin string) bool { return strings.HasPrefix(origin, "chrome-extension://") }},
 	{AllowOriginFunc: func(origin string) bool { return strings.HasSuffix(origin, "localhost") }},
 	{AllowOriginFunc: func(origin string) bool { return strings.Contains(origin, ":3000") }}, // want "accepts the origin https://evil.example:3000"
-	{AllowOriginFunc: func(origin string) bool { return strings.Contains(origin, "..") || strings.Contains(origin, ":abc") || strings.HasSuffix(origin, "a..com") }},
+	{AllowOriginFunc: func(origin string) bool { return strings.Contains(origin, "..") || strings.Contains(origin, ":abc") || strings.Contains(origin, ":080") || strings.HasSuffix(origin, "a..com") }},
 	{AllowOriginsFunc: func(origin string) (bool, error) {
 		if strings.HasSuffix(origin, "example.com") {
 			return true, errors.New("wrong origin")
 		}
 		return false, nil
 	}},
+	{AllowOriginsFunc: func(origin string) (bool, error) { return strings.HasSuffix(origin, "example.com"), errOrigin }},
 	{AllowOriginsFunc: func(origin string) (bool, error) { return strings.HasSuffix(origin, "example.com"), nil }}, // want "accepts the origin https://evilexample.com"
 }
 `)

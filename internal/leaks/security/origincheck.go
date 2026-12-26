@@ -145,11 +145,8 @@ func returnsTrue(fn *ssa.Function, origin string, visit func(*ssa.Call, []any)) 
 	}
 	run := originRun(origin, visit)
 	accepted := slices.ContainsFunc(run.call(fn, args, 0), func(result any) bool {
-		results, ok := result.([]any)
-		if !ok {
-			return result == any(true)
-		}
-		return results[0] == any(true) && !slices.Contains(results, any(failure{}))
+		results := successfulResults(fn.Signature, result)
+		return results != nil && results[0] == any(true)
 	})
 	return accepted && run.complete()
 }
@@ -254,7 +251,7 @@ var localDomains = inspect.Words("local localhost internal lan test invalid home
 
 func isPort(text string) bool {
 	number, err := strconv.ParseUint(text, 10, 16)
-	return err == nil && number > 0
+	return err == nil && number > 0 && text[0] != '0'
 }
 
 // isHostText reports whether text can be a part of the name of a host. It is false for an empty text.
