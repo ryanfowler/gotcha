@@ -3,6 +3,7 @@ package security
 import (
 	"go/token"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -15,10 +16,15 @@ var (
 	getsEnv = engine.NewFuncSet(map[string]string{"os": "Getenv"})
 	// comparesSecrets matches the functions that compare two texts, also two empty texts.
 	comparesSecrets = engine.NewFuncSet(map[string]string{"crypto/subtle": "ConstantTimeCompare", "crypto/hmac": "Equal", "bytes": "Equal"})
-	// namesSecretSetting matches the names of variables of the environment for a secret. A handler only repeats a text of
-	// the request after it compares a verify token.
-	namesSecretSetting = inspect.NameWords{Contains: inspect.Words("key token secret passw auth")}
-	namesNoSecret      = inspect.NameWords{Contains: inspect.Words("public verif url host mode type enable")}
+	// namesSecretSetting matches the names of variables of the environment for a secret, without underscores. CACHE_KEY is not
+	// one of them. A handler only repeats a text of the request after it compares a verify token, so namesNoSecret has it.
+	namesSecretSetting = inspect.NameWords{
+		Is:       inspect.Words("key"),
+		Contains: inspect.Words("secret passw token apikey authkey adminkey accesskey masterkey servicekey internalkey"),
+	}
+	namesNoSecret = inspect.NameWords{Contains: inspect.Words("public verif url host mode type enable")}
+	// readsPathPart has the names of the methods that read a part of the path.
+	readsPathPart = inspect.Words("PathValue Param Params ByName")
 	// staysEmpty matches the functions that give an empty text for an empty text.
 	staysEmpty = engine.NewFuncSet(map[string]string{"strings": "TrimSpace TrimPrefix TrimSuffix Trim ToLower ToUpper"})
 )
@@ -97,7 +103,7 @@ func requestSecret(v ssa.Value) ssa.Value {
 				v = x.Call.Args[0]
 				continue
 			}
-			if partFlow.isText(x) {
+			if partFlow.isText(x) && !slices.Contains(readsPathPart, callee.Name()) { // a route does not match an empty part of a path
 				return x
 			}
 		case *ssa.Extract: // _, password, ok := r.BasicAuth()
@@ -115,13 +121,25 @@ func examinesEmpty(text ssa.Value, at ssa.Instruction) bool {
 	reads := []ssa.Value{text}
 	if call, ok := text.(*ssa.Call); ok { // the code can read the same header again
 		engine.AnyInstr(call.Parent(), func(instr ssa.Instruction) bool {
-			if other, ok := instr.(*ssa.Call); ok && other != call && inspect.CalleeName(other) == inspect.CalleeName(call) && constantKey(other) == constantKey(call) {
+			if other, ok := instr.(*ssa.Call); ok && other != call && readsSameText(other, call) {
 				reads = append(reads, other)
 			}
 			return false
 		})
 	}
 	return slices.ContainsFunc(reads, func(read ssa.Value) bool { return comparesEmpty(read, at, 0) })
+}
+
+// readsSameText reports whether two calls read the same header or parameter. The case of the name of a header has no effect.
+func readsSameText(a, b *ssa.Call) bool {
+	if inspect.CalleeName(a) != inspect.CalleeName(b) || len(a.Call.Args) != len(b.Call.Args) {
+		return false
+	}
+	if constantKey(a) != "" {
+		return strings.EqualFold(constantKey(a), constantKey(b))
+	}
+	last := len(a.Call.Args) - 1
+	return last < 0 || engine.Origin(a.Call.Args[last]) == engine.Origin(b.Call.Args[last])
 }
 
 // comparesEmpty reports whether the code possibly finds that v is empty, except for the comparison at.
@@ -147,6 +165,9 @@ func comparesEmpty(v ssa.Value, at ssa.Instruction, depth int) bool {
 				other = x.Y
 			}
 			text, isConst := inspect.StringConst(other)
+			if read, ok := engine.Origin(other).(*ssa.Call); ok && settingName(read) != "" { // a second secret
+				return false
+			}
 			return !isConst || text == ""
 		case *ssa.Call:
 			if x == at || onlyRecords(x) || comparesSecrets.HasFunc(engine.CalleeOf(&x.Call)) {
@@ -219,6 +240,9 @@ func newSecretSettings(c *inspect.Checker) *secretSettings {
 // of returns the name of the variable of the environment whose value is v, and the call that reads it, or nil.
 func (s *secretSettings) of(v ssa.Value) (name string, read *ssa.Call) {
 	v = engine.Origin(v)
+	if trim, ok := v.(*ssa.Call); ok && staysEmpty.HasFunc(engine.CalleeOf(&trim.Call)) {
+		return s.of(trim.Call.Args[0])
+	}
 	if load, ok := v.(*ssa.UnOp); ok {
 		if variable, ok := load.X.(*ssa.Global); ok {
 			read = s.reads[variable]
@@ -230,7 +254,7 @@ func (s *secretSettings) of(v ssa.Value) (name string, read *ssa.Call) {
 		return "", nil
 	}
 	name = settingName(read)
-	if !namesSecretSetting.Matches(name) || namesNoSecret.Matches(name) {
+	if !namesSecretSetting.Matches(strings.ReplaceAll(name, "_", "")) || namesNoSecret.Matches(name) {
 		return "", nil
 	}
 	return name, read
@@ -265,6 +289,9 @@ func (s *secretSettings) examinesSetting(v ssa.Value, depth int) bool {
 			return !ok || requestSecret(sides[0]) == nil && requestSecret(sides[1]) == nil
 		case *ssa.Call:
 			callee := engine.CalleeOf(&x.Call)
+			if staysEmpty.HasFunc(callee) {
+				return s.examinesSetting(x, depth+1)
+			}
 			return !comparesSecrets.HasFunc(callee) && !onlyRecords(x)
 		}
 		return true

@@ -681,7 +681,7 @@ var securityRules = []RuleInfo{
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
 		Summary:     "Each client can log in if a setting is missing",
-		Finds:       "A comparison of a header, a parameter, or a password of a request with a secret that is possibly empty, as in `if r.Header.Get(\"X-API-Key\") != os.Getenv(\"API_KEY\")`. The rule also knows `subtle.ConstantTimeCompare`. It is silent if the package examines the variable, or if the code refuses an empty text of the request",
+		Finds:       "A comparison of a header, a parameter, or a password of a request with a secret that is possibly empty, as in `if r.Header.Get(\"X-API-Key\") != os.Getenv(\"API_KEY\")`. The rule also knows `subtle.ConstantTimeCompare`, `hmac.Equal`, and `bytes.Equal`. It is silent if the package examines the variable, or if the code refuses an empty text of the request",
 		Cause:       "The code compares a text of the request with a secret from the environment. If the variable is missing, `os.Getenv` gives an empty text and no error. A request without the header also gives an empty text, so the two texts are equal, and the client passes. The defect does not show in a test, because the variable is set there.",
 		Fix:         "Stop the program at its start if the variable is empty, as in `if key == \"\" { log.Fatal(\"API_KEY is missing\") }`. As an alternative, refuse each request while the secret is empty.",
 		Consequence: ConsequenceVulnerability,

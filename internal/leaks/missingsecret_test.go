@@ -92,6 +92,36 @@ func main() {
 	}
 }
 
+func otherCase(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("x-api-key") == "" {
+		return
+	}
+	if r.Header.Get("X-API-Key") != os.Getenv("CASE_API_KEY") {
+		w.WriteHeader(http.StatusUnauthorized)
+	}
+}
+
+func trimmed(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("X-API-Key") != strings.TrimSpace(os.Getenv("TRIMMED_API_KEY")) { // want "has no variable TRIMMED_API_KEY"
+		w.WriteHeader(http.StatusUnauthorized)
+	}
+}
+
+func two(r *http.Request) bool {
+	key := r.Header.Get("X-API-Key")
+	return key == os.Getenv("FIRST_API_KEY") || key == os.Getenv("SECOND_API_KEY") // want "FIRST_API_KEY" "SECOND_API_KEY"
+}
+
+func inPath(w http.ResponseWriter, r *http.Request) {
+	if r.PathValue("token") != os.Getenv("PATH_TOKEN") {
+		w.WriteHeader(http.StatusUnauthorized)
+	}
+}
+
+func noSecret(r *http.Request) bool {
+	return r.FormValue("author") == os.Getenv("AUTHOR") || r.FormValue("key") == os.Getenv("SORT_KEY")
+}
+
 func setting(w http.ResponseWriter, r *http.Request) {
 	if r.FormValue("region") == os.Getenv("REGION") {
 		w.WriteHeader(http.StatusOK)
