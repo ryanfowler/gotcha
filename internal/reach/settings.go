@@ -58,6 +58,12 @@ func (s *settings) add(setting claim.Setting) {
 	}
 }
 
+// fiberCookies has the types of the cookies and the sessions of fiber.
+var fiberCookies = []string{
+	"*github.com/gofiber/fiber.Cookie", "*github.com/gofiber/fiber/v2.Cookie", "*github.com/gofiber/fiber/v3.Cookie",
+	"*github.com/gofiber/fiber/v2/middleware/session.Config", "*github.com/gofiber/fiber/v3/middleware/session.Config",
+}
+
 // examineFiberCookie adds the setting that store gives to a cookie or a session of fiber, for which SameSite is a text.
 func (s *settings) examineFiberCookie(store *ssa.Store) {
 	value, ok := store.Val.(*ssa.Const)
@@ -68,8 +74,10 @@ func (s *settings) examineFiberCookie(store *ssa.Store) {
 	if !ok {
 		return
 	}
-	field, ok := engine.FieldVar(address)
-	if !ok || field.Name() != "SameSite" && field.Name() != "CookieSameSite" || field.Pkg() == nil || !strings.HasPrefix(field.Pkg().Path(), "github.com/gofiber/fiber") {
+	if !slices.ContainsFunc(fiberCookies, func(name string) bool { return engine.TypeIs(address.X.Type(), name) }) {
+		return
+	}
+	if field, ok := engine.FieldVar(address); !ok || field.Name() != "SameSite" && field.Name() != "CookieSameSite" {
 		return
 	}
 	switch strings.ToLower(constant.StringVal(value.Value)) {

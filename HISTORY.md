@@ -1506,8 +1506,9 @@ These rules of this work are opt-in:
   reports only a program that sends a cookie with `SameSite=None`, because current browsers do not send other cookies with
   the requests of other sites. A scan of 344 projects of code searches then gave 21 findings in 19 projects. gotcha could
   load 87 of the projects only in part. 16 findings are correct. 1 finding is not sure. 2 findings are wrong: skia-buildbot
-  gives public data to other sites on purpose, and soundwave sends such a cookie only during development. In 2 projects,
-  the cookie does not have `Secure`, so browsers refuse it. This is more than the limit of 5%, so the rule stays opt-in.
+  gives public data to other sites on purpose, and soundwave sends such a cookie only during development. For 2 more
+  findings, the cookie does not have `Secure`, so browsers refuse it. Thus 4 of 21 findings are not useful, which is more
+  than the limit of 5%, and the rule stays opt-in.
 - `constant-iv`: an encryption uses the same initialization vector or nonce for each message. The first scan gave 13
   findings in 13 projects. In approximately 5 of them, a different system needs this constant, such as the server of a
   car manufacturer, so the author cannot change it. The rule cannot see this difference.

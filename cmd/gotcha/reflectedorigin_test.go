@@ -18,12 +18,17 @@ func TestReflectedOriginSetting(t *testing.T) {
 		{name: "strict", login: `http.SetCookie(w, &http.Cookie{Name: "session", SameSite: http.SameSiteStrictMode})`},
 		{name: "fiber none", login: `_ = &fiber.Cookie{Name: "session", SameSite: "None"}`, found: 1},
 		{name: "fiber lax", login: `_ = &fiber.Cookie{Name: "session", SameSite: "Lax"}`},
+		{name: "fiber session none", login: `_ = &session.Config{CookieSameSite: "none"}`, found: 1},
+		{name: "fiber session strict", login: `_, _ = &session.Config{CookieSameSite: "Strict"}, &fiber.Cookie{SameSite: "None"}`},
+		{name: "fiber csrf", login: `_ = &csrf.Config{CookieSameSite: "None"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			module(t, map[string]string{
-				"go.mod":         "module example.com/demo\n\ngo 1.24\n\nrequire github.com/gofiber/fiber/v2 v2.0.0\n\nreplace github.com/gofiber/fiber/v2 => ./fiber\n",
-				"fiber/go.mod":   "module github.com/gofiber/fiber/v2\n\ngo 1.24\n",
-				"fiber/fiber.go": "package fiber\n\ntype Cookie struct{ Name, SameSite string }\n",
+				"go.mod":                              "module example.com/demo\n\ngo 1.24\n\nrequire github.com/gofiber/fiber/v2 v2.0.0\n\nreplace github.com/gofiber/fiber/v2 => ./fiber\n",
+				"fiber/go.mod":                        "module github.com/gofiber/fiber/v2\n\ngo 1.24\n",
+				"fiber/fiber.go":                      "package fiber\n\ntype Cookie struct{ Name, SameSite string }\n",
+				"fiber/middleware/session/session.go": "package session\n\ntype Config struct{ CookieSameSite string }\n",
+				"fiber/middleware/csrf/csrf.go":       "package csrf\n\ntype Config struct{ CookieSameSite string }\n",
 				"web/web.go": `package web
 
 import "net/http"
@@ -42,11 +47,17 @@ import (
 	"net/http"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v2/middleware/csrf"
+	"github.com/gofiber/fiber/v2/middleware/session"
 
 	"example.com/demo/web"
 )
 
-var empty fiber.Cookie
+var (
+	_ fiber.Cookie
+	_ csrf.Config
+	_ session.Config
+)
 
 func login(w http.ResponseWriter, r *http.Request) {
 	` + tc.login + `

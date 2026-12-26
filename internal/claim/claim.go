@@ -133,7 +133,7 @@ const (
 	SameSiteCookies Setting = "same-site-cookies"
 	// CrossSiteCookies tells that a cookie has the value None.
 	CrossSiteCookies Setting = "cross-site-cookies"
-	// CrossSiteSessions tells that the cookies of gorilla/sessions have the value None, also as the default of the package.
+	// CrossSiteSessions tells that a cookie has the value None, or that the sessions of gorilla/sessions have it as the default.
 	CrossSiteSessions Setting = "cross-site-sessions"
 )
 
