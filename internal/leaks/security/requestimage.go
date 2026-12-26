@@ -67,7 +67,12 @@ func CheckRequestImages(c *inspect.Checker) {
 		call, ok := v.(*ssa.Call)
 		return ok && opensUpload.HasFunc(engine.CalleeOf(&call.Call)) || isRequestBody(v)
 	}
+	seen := make(map[ssa.Value]bool)
 	checkData(c, facts.MemoryImage, isUpload, func(use memoryUse, data ssa.Value) {
+		if seen[data] {
+			return // the first decoder already gets the memory, and the code can then examine the size
+		}
+		seen[data] = true
 		why, label := "the code decodes an image of the request", "the code decodes the image here"
 		if use.callee != "" {
 			why = fmt.Sprintf("%s decodes an image of the request at %s", use.callee, use.place)

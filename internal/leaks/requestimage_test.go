@@ -28,7 +28,12 @@ func direct(r *http.Request) {
 		return
 	}
 	defer file.Close()
-	image.Decode(file) // want "the code decodes an image of the request, and gets the memory for the size that the file tells"
+	img, _, err := image.Decode(file) // want "the code decodes an image of the request, and gets the memory for the size that the file tells"
+	if err != nil || img.Bounds().Dx() > 256 {
+		return
+	}
+	file.Seek(0, io.SeekStart)
+	resize(file, 10)
 }
 
 func body(w http.ResponseWriter, r *http.Request) {
