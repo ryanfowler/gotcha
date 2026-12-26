@@ -717,6 +717,9 @@ One hundred and nine more rules now also run by default:
   possibly examines the variable, or if the code refuses an empty text of the request. On the projects of code searches, it
   has 38 findings for a comparison in 27 projects, and 70 findings for a key in 52 projects. A search in the complete projects
   found two of them in correct code: a different package stops the program or refuses each request if the variable is missing.
+  The first version selected the variable by its name, such as `API_KEY`. The rule now uses no such names, but only the
+  standard headers for a login and the password of a basic login. A scan of 101 projects of a code search then gave 22
+  findings for a comparison in 22 projects, and a review of the complete projects showed that all are correct.
 - `unchecked-download`: the code saves the body of an HTTP response in a file, but does not examine its status. The file then
   contains the error page of the server. The rule is silent if the function or its callers in the package possibly find an
   incorrect file, for example with a hash or because they extract an archive. On the projects of code searches, it has 57
