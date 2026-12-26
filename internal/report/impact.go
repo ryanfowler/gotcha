@@ -68,15 +68,21 @@ func (i *Impact) Assume(what string) {
 	i.Confidence = ConfidenceLikely
 }
 
-// Prove removes the assumption that the accesses of the finding are
-// concurrent, because the analysis found code that makes them so.
-func (i *Impact) Prove(trigger string) {
-	i.Assumptions = slices.DeleteFunc(slices.Clone(i.Assumptions), func(a string) bool {
-		return a == assumesConcurrent || a == assumesReaders
-	})
-	i.Trigger = trigger
-	if len(i.Assumptions) == 0 {
-		i.Assumptions, i.Confidence = nil, ConfidenceProven
+// ShowRuns adds what the whole program shows about the finding: the two runs of the
+// trigger. The conditions that the program does not show replace the assumption of the
+// rule. The finding is proven if no assumption is left.
+func (f *Finding) ShowRuns(trigger string, open []string) {
+	f.Trigger = trigger
+	rule, _ := LookupRule(f.Rule)
+	if !rule.Provable {
+		return
+	}
+	f.Assumptions = slices.DeleteFunc(slices.Clone(f.Assumptions), func(a string) bool { return a == rule.Assumes })
+	for _, what := range open {
+		f.Assume(what)
+	}
+	if len(f.Assumptions) == 0 {
+		f.Assumptions, f.Confidence = nil, ConfidenceProven
 	}
 }
 

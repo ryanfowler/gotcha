@@ -26,6 +26,12 @@ func TestRuleImpacts(t *testing.T) {
 		if proven := i.Confidence == ConfidenceProven; proven != (len(i.Assumptions) == 0) {
 			t.Errorf("%s is %s with %d assumptions", rule.ID, i.Confidence, len(i.Assumptions))
 		}
+		if (rule.Assumes == "") == (rule.Shows == "") {
+			t.Errorf("%s must have either an assumption, or the reason why its evidence is sufficient", rule.ID)
+		}
+		if rule.Provable && rule.Assumes == "" {
+			t.Errorf("%s has no assumption that the program can show", rule.ID)
+		}
 		if rule.Selection != ByDefault && i.Confidence == ConfidenceProven {
 			t.Errorf("%s can report correct code, and thus cannot be proven", rule.ID)
 		}

@@ -11,6 +11,7 @@ var racesRules = []RuleInfo{
 		Fix:         "Hold one mutex for both accesses, send the value on a channel, or wait for the goroutine before the next access.",
 		Consequence: ConsequenceWrong,
 		Trigger:     triggerTwoGoroutines,
+		Shows:       "The package shows the start of the goroutine, and no lock or wait between the two accesses.",
 	},
 	{
 		ID:          RuleRequestRace,
@@ -22,6 +23,7 @@ var racesRules = []RuleInfo{
 		Fix:         "Hold one mutex for each access to the data, or keep the data in the request.",
 		Consequence: ConsequenceWrong,
 		Trigger:     "Two requests run the marked code at the same time.",
+		Shows:       "The whole program shows the two runs and the object that they share.",
 	},
 	{
 		ID:          RuleLazyInitRace,
@@ -46,6 +48,7 @@ var racesRules = []RuleInfo{
 		Fix:         "Close the channel in the goroutine that sends, or wait for all the senders first.",
 		Consequence: ConsequenceCrash,
 		Trigger:     "One goroutine closes the channel before another goroutine sends on it or closes it.",
+		Shows:       "The package shows the start of the goroutine, and no lock or wait between the two operations.",
 	},
 	{
 		ID:          RuleDoubleClose,
@@ -57,6 +60,7 @@ var racesRules = []RuleInfo{
 		Fix:         "Remove the duplicate close, or avoid combining an explicit close with a deferred close on the same path.",
 		Consequence: ConsequenceCrash,
 		Trigger:     triggerPath,
+		Shows:       "The function closes the channel two times on one path.",
 	},
 	{
 		ID:          RuleSendAfterClose,
@@ -68,6 +72,7 @@ var racesRules = []RuleInfo{
 		Fix:         "Move the close after all sends, or stop sending once the channel is closed.",
 		Consequence: ConsequenceCrash,
 		Trigger:     triggerPath,
+		Shows:       "The function closes the channel and then sends on it, on one path.",
 	},
 	{
 		ID:          RulePoolUseAfterPut,
@@ -79,6 +84,7 @@ var racesRules = []RuleInfo{
 		Fix:         "Copy any needed data before calling Put, and do not return a pooled object or slice backed by it when Put is deferred.",
 		Consequence: ConsequenceCorruption,
 		Trigger:     "Another goroutine gets the object from the pool before the marked use.",
+		Shows:       "The function uses the object after it gives the object back, on one path.",
 	},
 	{
 		ID:          RulePoolAfterFailure,
@@ -131,6 +137,7 @@ var racesRules = []RuleInfo{
 		Consequence: ConsequenceWrong,
 		Trigger:     "The plain access runs while another goroutine does an atomic access.",
 		Assumes:     assumesConcurrent,
+		Provable:    true,
 	},
 	{
 		ID:          RuleTestEnd,
@@ -142,6 +149,7 @@ var racesRules = []RuleInfo{
 		Fix:         "Wait for the goroutine before the test returns.",
 		Consequence: ConsequenceCrash,
 		Trigger:     "The test returns before the goroutine does the marked call.",
+		Shows:       "The test shows the start of the goroutine, and does not wait for its end.",
 	},
 	{
 		ID:          RuleTestFatal,
@@ -153,6 +161,7 @@ var racesRules = []RuleInfo{
 		Fix:         "Report the error with t.Error or send it back to the test goroutine on a channel.",
 		Consequence: ConsequenceWrong,
 		Trigger:     "The goroutine does the marked call: only the goroutine stops, and the test continues.",
+		Shows:       "The test shows the start of the goroutine that makes the call.",
 	},
 	{
 		ID:          RuleWGAddInGoroutine,
@@ -163,6 +172,7 @@ var racesRules = []RuleInfo{
 		Fix:         "Call wg.Add before the go statement (or use wg.Go) so that wg.Wait cannot return before the goroutine calls wg.Add.",
 		Consequence: ConsequenceWrong,
 		Trigger:     "Wait runs before the goroutine calls Add, and thus does not wait for the goroutine.",
+		Shows:       "The function shows the start of the goroutine, and no order between Add and Wait.",
 	},
 	{
 		ID:          RuleWGAddAfterGo,
@@ -173,5 +183,6 @@ var racesRules = []RuleInfo{
 		Fix:         "Call wg.Add before the go statement (or use wg.Go) so that wg.Done cannot run before wg.Add and panic with a negative WaitGroup counter.",
 		Consequence: ConsequenceCrash,
 		Trigger:     "The goroutine calls Done before the marked Add.",
+		Shows:       "The function shows the start of the goroutine before the call of Add.",
 	},
 }

@@ -12,6 +12,7 @@ var locksRules = []RuleInfo{
 		Consequence: ConsequenceWrong,
 		Trigger:     "The marked access runs while another goroutine changes the field under the lock.",
 		Assumes:     assumesConcurrent,
+		Provable:    true,
 	},
 	{
 		ID:          RuleUnlockedOutlier,
@@ -25,6 +26,7 @@ var locksRules = []RuleInfo{
 		Consequence: ConsequenceWrong,
 		Trigger:     "The marked access runs while another goroutine changes the field under the lock.",
 		Assumes:     assumesConcurrent,
+		Provable:    true,
 	},
 	{
 		ID:          RuleProtectedData,
@@ -38,6 +40,7 @@ var locksRules = []RuleInfo{
 		Consequence: ConsequenceWrong,
 		Trigger:     "The marked access runs while another goroutine changes the data.",
 		Assumes:     assumesConcurrent,
+		Provable:    true,
 	},
 	{
 		ID:          RuleMapAfterUnlock,
@@ -50,6 +53,7 @@ var locksRules = []RuleInfo{
 		Consequence: ConsequenceCrash,
 		Trigger:     "The marked use of the map runs while another goroutine changes the map under the lock.",
 		Assumes:     assumesConcurrent,
+		Provable:    true,
 	},
 	{
 		ID:          RuleWriteUnderRLock,
@@ -62,6 +66,7 @@ var locksRules = []RuleInfo{
 		Consequence: ConsequenceWrong,
 		Trigger:     "Two goroutines hold the read lock at the same time, and one of them does the marked write.",
 		Assumes:     assumesReaders,
+		Provable:    true,
 	},
 	{
 		ID:          RuleSelfDeadlock,
@@ -73,6 +78,7 @@ var locksRules = []RuleInfo{
 		Fix:         "Release the lock first, or split the locked logic into an internal helper.",
 		Consequence: ConsequenceDeadlock,
 		Trigger:     triggerPath,
+		Shows:       "The same goroutine takes both locks, and the function that has the second lock always runs it.",
 	},
 	{
 		ID:          RuleLockOrder,
@@ -135,6 +141,7 @@ var locksRules = []RuleInfo{
 		Fix:         "Match Lock with Unlock and RLock with RUnlock.",
 		Consequence: ConsequenceCrash,
 		Trigger:     triggerPath,
+		Shows:       "The function takes and releases the lock itself.",
 	},
 	{
 		ID:          RuleDoubleUnlock,
@@ -146,6 +153,7 @@ var locksRules = []RuleInfo{
 		Fix:         "Remove the duplicate unlock or avoid combining an explicit unlock with a deferred unlock on the same path.",
 		Consequence: ConsequenceCrash,
 		Trigger:     triggerPath,
+		Shows:       "The function releases the lock two times on one path.",
 	},
 	{
 		ID:          RuleMissingUnlock,
@@ -157,6 +165,7 @@ var locksRules = []RuleInfo{
 		Fix:         "Release the mutex before returning, or use defer.",
 		Consequence: ConsequenceDeadlock,
 		Trigger:     "The function takes the marked return, and then code locks the mutex again.",
+		Shows:       "The function takes the lock itself, and no code on the path releases it.",
 	},
 	{
 		ID:          RuleCondWaitUnlocked,
@@ -168,5 +177,6 @@ var locksRules = []RuleInfo{
 		Fix:         "Acquire c.L before calling Wait.",
 		Consequence: ConsequenceCrash,
 		Trigger:     triggerPath,
+		Shows:       "The function and its callers show which locks they hold at the call.",
 	},
 }

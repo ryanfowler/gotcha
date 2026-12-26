@@ -341,8 +341,9 @@ contain them.
 **Confidence.** A finding is `proven` if the analyzed code is sufficient. Each
 run that does the evidence steps in the given order has the defect. `proven` does
 not tell you that such a run is frequent, or that the input of your program leads
-to it. A `likely` finding also depends on its assumptions. Read the assumptions
-first: if one of them is false for your program, the code is correct.
+to it. A `likely` finding also depends on its assumptions. Each assumption is a
+condition that gotcha did not find in the code. Read the assumptions first: if one of
+them is false for your program, the code is correct.
 
 To report only the `proven` findings, use `-confidence=proven`. This filter does
 not change a baseline that you write with `-write-baseline`.

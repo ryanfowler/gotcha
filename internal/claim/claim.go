@@ -77,6 +77,44 @@ const (
 	Proof
 )
 
+// Condition is one of the conditions with which two accesses compete: they are a race, or
+// they block each other.
+type Condition int
+
+const (
+	// SameObject: both runs use one object.
+	SameObject Condition = iota
+	// SameTime: one run can make its access during the other run.
+	SameTime
+	// NoLock: no lock of a caller protects the use.
+	NoLock
+	// NoOrder: no other event puts one access after the other one.
+	NoOrder
+
+	conditions
+)
+
+// Shown tells which conditions the program shows. The zero value shows nothing, so code
+// that does not know a condition cannot make a proof.
+type Shown [conditions]bool
+
+// Open returns the text of each assumption that is left, one for each condition that the
+// program does not show.
+func (s Shown) Open() []string {
+	var out []string
+	for c, text := range [conditions]string{
+		SameObject: "The two runs use the same element of a map or a slice.",
+		SameTime:   "The two runs can be at the same time.",
+		NoLock:     "No caller of the marked code holds a lock that protects it.",
+		NoOrder:    "Nothing else puts the two accesses in an order, such as an operation on a channel.",
+	} {
+		if !s[c] {
+			out = append(out, text)
+		}
+	}
+	return out
+}
+
 // Claim states that code uses an object while other code changes it.
 type Claim struct {
 	Use     Access   `json:"use"`

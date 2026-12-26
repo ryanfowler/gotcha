@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/claim"
+	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -68,6 +69,56 @@ func TestSettle(t *testing.T) {
 				}
 				if f.Confidence != tc.want[i] {
 					t.Errorf("confidence %q, want %q", f.Confidence, tc.want[i])
+				}
+			}
+		})
+	}
+}
+
+// TestOpenConditions checks that a condition which the program does not show becomes an assumption, and
+// that it replaces the one of the rule.
+func TestOpenConditions(t *testing.T) {
+	shared := []root{{Type: "p.S"}}
+	p := Join([]*Summary{{
+		Package: "p",
+		Entries: []entry{
+			{Func: "p.read", Frame: shared, In: "p.main"},
+			{Func: "p.write", Frame: shared, In: "p.main"},
+			{Func: "p.locked", Frame: shared, In: "p.main", Locked: true},
+			{Func: "p.loop", Frame: shared, In: "p.main", Loop: true},
+		},
+	}})
+	access := func(fn, path string, after engine.Wait) claim.Access {
+		return claim.Access{Place: claim.Place{Func: fn, Object: claim.Object{Path: path}}, After: after}
+	}
+	for _, tc := range []struct {
+		name    string
+		use     claim.Access
+		changes []claim.Access
+		open    []string // a part of each assumption
+		runs    string
+	}{
+		{"all shown", access("p.read", "n", 0), []claim.Access{access("p.write", "n", 0)}, nil, "p.write"},
+		{"an element", access("p.read", "[*]", 0), []claim.Access{access("p.write", "[*]", 0)}, []string{"same element"}, "p.write"},
+		{"a caller with a lock", access("p.locked", "n", 0), []claim.Access{access("p.write", "n", 0)}, []string{"holds a lock"}, "p.write"},
+		{"a wait before the use", access("p.read", "n", engine.MayWait), []claim.Access{access("p.write", "n", 0)}, []string{"in an order"}, "p.write"},
+		{"a wait before the change", access("p.read", "n", 0), []claim.Access{access("p.write", "n", engine.Waits)}, []string{"in an order"}, "p.write"},
+		{"two conditions", access("p.locked", "[*]", 0), []claim.Access{access("p.write", "[*]", 0)}, []string{"same element", "holds a lock"}, "p.write"},
+		{"the best of two changes", access("p.read", "n", 0), []claim.Access{access("p.write", "n", engine.Waits), access("p.loop", "n", 0)}, nil, "p.loop"},
+		{"two requests before a goroutine", access("p.read", "n", 0), []claim.Access{access("p.loop", "n", 0), access("p.write", "n", 0)}, nil, "p.write"},
+		{"another object", access("p.read", "n", 0), []claim.Access{access("p.write", "m", 0)}, []string{"Another goroutine uses"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rule, _ := report.LookupRule(report.RuleUnlockedFieldAccess)
+			f := claim.Of(report.Finding{Rule: rule.ID, Package: "p", Impact: rule.Impact()}, &claim.Claim{Use: tc.use, Changes: tc.changes})
+			got := p.Settle([]claim.Finding{f})
+			if len(got) != 1 || (got[0].Confidence == report.ConfidenceProven) != (len(tc.open) == 0) ||
+				!strings.Contains(got[0].Trigger, tc.runs) || len(got[0].Assumptions) != len(tc.open) {
+				t.Fatalf("got %+v", got)
+			}
+			for i, part := range tc.open {
+				if !strings.Contains(got[0].Assumptions[i], part) {
+					t.Errorf("assumption %q, want one about %q", got[0].Assumptions[i], part)
 				}
 			}
 		})

@@ -251,9 +251,14 @@ type RuleInfo struct {
 	// have, unless the analyzer knows more about one of them; see Impact.
 	Consequence string
 	Trigger     string
-	// Assumes tells what must be true for the defect. It is empty if the evidence of
-	// a finding is sufficient.
+	// A rule has either Assumes or Shows. Assumes tells what must be true for the defect.
 	Assumes string
+	// Provable is true if Assumes is about two runs of the program, which the whole
+	// program can show; see Finding.ShowRuns.
+	Provable bool
+	// Shows tells why the evidence of a finding is sufficient. Only a rule with this text
+	// makes findings that are proven from the start.
+	Shows string
 }
 
 // Help returns the complete help text of the rule: the cause and the fix.
@@ -264,9 +269,11 @@ func (r RuleInfo) Help() string {
 // Impact returns the impact that the findings of the rule have by default. It has
 // no exposure: that depends on the code.
 func (r RuleInfo) Impact() Impact {
-	i := Impact{Confidence: ConfidenceProven, Consequence: r.Consequence, Trigger: r.Trigger}
+	i := Impact{Confidence: ConfidenceLikely, Consequence: r.Consequence, Trigger: r.Trigger}
 	if r.Assumes != "" {
 		i.Assume(r.Assumes)
+	} else if r.Shows != "" {
+		i.Confidence = ConfidenceProven
 	}
 	return i
 }
