@@ -117,7 +117,7 @@ func givesNilOrError(sig *types.Signature) bool {
 //	}
 func (n nilResults) surely(outcomes *outcome.Results, ret *ssa.Return) bool {
 	for depth := 0; ret != nil && depth < 10; depth++ {
-		if open, _, found := outcomes.WayTo(nil, ret, nil); !found || open != nil || slices.ContainsFunc(ret.Results, changesLater) {
+		if open, found := outcomes.WayTo(nil, ret, nil, nil); !found || open != nil || slices.ContainsFunc(ret.Results, changesLater) {
 			return false
 		}
 		value, ok := engine.ReturnedValue(ret, 0).(*ssa.Extract)
@@ -351,13 +351,28 @@ func checkNilResult(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, nilRet
 	if f == nil || !c.Pass.ResultOf[NilResultAnalyzer].(nilResults).surely(c.Outcomes(), nilReturn) {
 		return
 	}
-	// Other code that gets the value can stop the program if it is nil.
-	stop := func(other ssa.Instruction) bool { return other == call || shares(other, a.Value) }
-	if open, holds, found := c.Outcomes().WayPast(call, instr, stop, blocked); found && open == nil {
+	again := func(other ssa.Instruction) bool { return other == call }
+	switch open, found := c.Outcomes().WayPast(call, instr, again, blocked); {
+	case !found:
+	case open != nil:
+		f.Confirm(outcome.Doubt(c.Pass.Fset, open))
+	case checksOther(call, instr, a.Value):
+		f.Confirm("The other check for nil on this path is about a different value.")
+	case c.Outcomes().CanStop(call, instr):
+		f.Confirm(assumesReturn)
+	default:
 		f.Confirm()
-	} else if found {
-		f.Confirm(outcome.Doubt(c.Pass.Fset, open, holds))
 	}
+}
+
+// checksOther reports whether the code between call and use compares a value with nil that has the type of v, but is not v. It can be
+// v from a different place, such as a slice.
+func checksOther(call *ssa.Call, use ssa.Instruction, v ssa.Value) bool {
+	return engine.AnyInstr(call.Parent(), func(instr ssa.Instruction) bool {
+		test, ok := instr.(*ssa.BinOp)
+		return ok && engine.IsNilConst(test.Y) && types.Identical(test.X.Type(), v.Type()) && !holds(test.X, v) &&
+			engine.MayPrecede(call, test, nil) && engine.MayPrecede(test, use, call)
+	})
 }
 
 // firstNilUse returns the instruction, and its position, that panics if v is nil, and that a path from call reaches without a
@@ -378,15 +393,6 @@ func firstNilUse(c *inspect.Checker, call *ssa.Call, v ssa.Value, blocked func(f
 		}
 	}
 	return nil, token.NoPos
-}
-
-// shares reports whether instr can give v to other code: it uses v, and does not only compare it or read from it.
-func shares(instr ssa.Instruction, v ssa.Value) bool {
-	switch instr.(type) {
-	case *ssa.BinOp, *ssa.UnOp, *ssa.FieldAddr, *ssa.DebugRef:
-		return false
-	}
-	return slices.ContainsFunc(instr.Operands(nil), func(op *ssa.Value) bool { return *op == v })
 }
 
 // stopsNil returns a function that reports whether an instruction gives v again, or examines it.

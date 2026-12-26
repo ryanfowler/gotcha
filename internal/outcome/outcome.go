@@ -20,13 +20,19 @@ import (
 // Its result is a *Results.
 var Analyzer = &analysis.Analyzer{
 	Name:       "gotchaoutcomes",
-	Doc:        "finds the functions that can fail for a reason outside of the program",
+	Doc:        "finds the functions that can fail for a reason outside of the program, and those that possibly do not return",
 	Requires:   []*analysis.Analyzer{engine.Analyzer},
-	FactTypes:  []analysis.Fact{new(facts.CanFail)},
+	FactTypes:  []analysis.Fact{new(facts.CanFail), new(facts.MayStop)},
 	ResultType: reflect.TypeFor[*Results](),
 	Run: func(pass *analysis.Pass) (any, error) {
 		r := &Results{pass: pass, prog: pass.ResultOf[engine.Analyzer].(*engine.Program), canFail: make(map[*ssa.Function]bool)}
 		r.examine()
+		r.examineStops()
+		for fn, stop := range r.stops {
+			if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj && obj.Pkg() == pass.Pkg {
+				pass.ExportObjectFact(obj, stop)
+			}
+		}
 		for fn, can := range r.canFail {
 			if obj, ok := fn.Object().(*types.Func); can && ok && obj.Origin() == obj && obj.Pkg() == pass.Pkg {
 				pass.ExportObjectFact(obj, new(facts.CanFail))
@@ -42,6 +48,14 @@ type Results struct {
 	pass    *analysis.Pass
 	prog    *engine.Program
 	canFail map[*ssa.Function]bool // complete after the run of the analyzer
+	stops   map[*ssa.Function]*facts.MayStop
+}
+
+// Open is a step of a way that possibly no run takes: a branch that needs the result Holds, or a call that possibly does not return.
+type Open struct {
+	Branch *ssa.If
+	Holds  bool
+	Call   ssa.CallInstruction // nil for a branch
 }
 
 // Step returns who selects the step after block b. For First and Loop, first is the index of the first step.
@@ -106,17 +120,17 @@ func AlwaysFails(fn *ssa.Function) bool {
 
 // WayToReturn looks for a run that gets from the instruction after from to a return statement, and that runs no instruction for
 // which stop is true and takes no step for which blocked is true. blocked can be nil. open is nil if such a run surely exists. Otherwise it is a
-// branch that possibly prevents this, and holds is the result that the way needs. found is false if there is no way.
-func (r *Results) WayToReturn(from ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (open *ssa.If, holds, found bool) {
+// step that possibly prevents this. found is false if there is no way.
+func (r *Results) WayToReturn(from ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (open *Open, found bool) {
 	return r.wayPast(from, isReturn, stop, blocked)
 }
 
 // WayPast is WayToReturn for a run that gets from the instruction from to the instruction to of the same function.
-func (r *Results) WayPast(from, to ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (open *ssa.If, holds, found bool) {
+func (r *Results) WayPast(from, to ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (open *Open, found bool) {
 	return r.wayPast(from, func(instr ssa.Instruction) bool { return instr == to }, stop, blocked)
 }
 
-func (r *Results) wayPast(from ssa.Instruction, end, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (open *ssa.If, holds, found bool) {
+func (r *Results) wayPast(from ssa.Instruction, end, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (open *Open, found bool) {
 	w := r.after(from)
 	w.end, w.stop = end, stop
 	if known := w.blocked; blocked != nil {
@@ -127,13 +141,13 @@ func (r *Results) wayPast(from ssa.Instruction, end, stop func(ssa.Instruction) 
 
 // WayTo is WayToReturn for a run that gets from the instruction from to the instruction to of the same function. If from is
 // nil, the run starts with the function. A run that gets to from has the results of the conditions around it. free is true
-// for a branch that has the result that the way needs in some run.
-func (r *Results) WayTo(from, to ssa.Instruction, free func(branch *ssa.If, holds bool) bool) (open *ssa.If, holds, found bool) {
+// for a branch that has the result that the way needs in some run. stop and free can be nil.
+func (r *Results) WayTo(from, to ssa.Instruction, stop func(ssa.Instruction) bool, free func(branch *ssa.If, holds bool) bool) (open *Open, found bool) {
 	var w way
 	if from != nil {
 		w = r.after(from)
 	}
-	w.end, w.free = func(instr ssa.Instruction) bool { return instr == to }, free
+	w.end, w.stop, w.free = func(instr ssa.Instruction) bool { return instr == to }, stop, free
 	if from == nil {
 		return r.search(w, to.Parent().Blocks[0], 0)
 	}
@@ -182,17 +196,18 @@ type way struct {
 }
 
 // find looks for a run of w that starts after the instruction from.
-func (r *Results) find(w way, from ssa.Instruction) (open *ssa.If, holds, found bool) {
+func (r *Results) find(w way, from ssa.Instruction) (open *Open, found bool) {
 	return r.search(w, from.Block(), slices.Index(from.Block().Instrs, from)+1)
 }
 
 // search is find for a run that starts with the instruction index of block.
-func (r *Results) search(w way, block *ssa.BasicBlock, index int) (open *ssa.If, holds, found bool) {
+func (r *Results) search(w way, block *ssa.BasicBlock, index int) (open *Open, found bool) {
 	type place struct {
 		block *ssa.BasicBlock
 		index int // of the first instruction
 	}
 	start := place{block, index}
+	stops := r.StopsAfter(block)
 	nodes := make(map[place]*Node[place])
 	parent := make(map[place]place)
 	var ends []place
@@ -206,13 +221,23 @@ next:
 		}
 		at := &Node[place]{}
 		nodes[p] = at
-		for _, instr := range p.block.Instrs[p.index:] {
+		for i, instr := range p.block.Instrs[p.index:] {
 			if w.end(instr) {
 				at.End = true
 				ends = append(ends, p)
 				continue next
 			}
 			if w.stop != nil && w.stop(instr) {
+				continue next
+			}
+			if stops(instr) {
+				after := place{p.block, p.index + i + 1}
+				at.Kind = All
+				at.Next = []place{{}, after} // the first one leads to no end
+				if _, seen := parent[after]; !seen {
+					parent[after] = p
+					work = append(work, after)
+				}
 				continue next
 			}
 		}
@@ -238,31 +263,37 @@ next:
 		}
 	}
 	if len(ends) == 0 {
-		return nil, false, false
+		return nil, false
 	}
 	sure := Sure(nodes)
 	if sure[start] {
-		return nil, false, true
+		return nil, true
 	}
-	// From the last branch that is not sure, the rest of the way is sure. Thus this branch decides.
+	// From the last step that is not sure, the rest of the way is sure. Thus this step decides.
 	for p := ends[0]; p != start && open == nil; p = parent[p] {
 		before := parent[p]
-		if branch, ok := before.block.Instrs[len(before.block.Instrs)-1].(*ssa.If); ok && nodes[before].Kind != Any && !sure[before] {
-			open, holds = branch, before.block.Succs[0] == p.block
+		if p.index > 0 {
+			open = &Open{Call: p.block.Instrs[p.index-1].(ssa.CallInstruction)}
+		} else if branch, ok := before.block.Instrs[len(before.block.Instrs)-1].(*ssa.If); ok && nodes[before].Kind != Any && !sure[before] {
+			open = &Open{Branch: branch, Holds: before.block.Succs[0] == p.block}
 		}
 	}
-	return open, holds, true
+	return open, true
 }
 
-// Doubt returns the assumption of a finding that needs the result holds of an open condition.
-func Doubt(fset *token.FileSet, open *ssa.If, holds bool) string {
-	cond, holds := engine.PeelNot(open.Cond, holds)
+// Doubt returns the assumption of a finding that needs the step open.
+func Doubt(fset *token.FileSet, open *Open) string {
+	if open.Call != nil {
+		p := fset.Position(open.Call.Pos())
+		return fmt.Sprintf("The call at %s:%d returns at this time, and does not end the program.", filepath.Base(p.Filename), p.Line)
+	}
+	cond, holds := engine.PeelNot(open.Branch.Cond, open.Holds)
 	if parameter, ok := cond.(*ssa.Parameter); ok {
 		return fmt.Sprintf("The argument %s can be %t at this time.", parameter.Name(), holds)
 	}
 	pos := cond.Pos()
 	if !pos.IsValid() {
-		pos = engine.PosOf(open)
+		pos = engine.PosOf(open.Branch)
 	}
 	p := fset.Position(pos)
 	return fmt.Sprintf("The condition at %s:%d can be %t at this time.", filepath.Base(p.Filename), p.Line, holds)

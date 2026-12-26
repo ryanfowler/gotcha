@@ -1,6 +1,7 @@
 package races
 
 import (
+	"cmp"
 	"fmt"
 	"go/types"
 	"slices"
@@ -111,18 +112,34 @@ func (c *checker) checkTestEnd(s *summary) {
 			if (x.use != useTest && x.use != useTestFatal) || !x.loc.Same(test) || x.maybe || !x.enter.has(byAny) {
 				continue
 			}
-			late := func(ret *ssa.Return) bool { return s.reaches(g.at, ret, x.release, nil, c.hearing(s, g)) }
-			if !g.leaves.has(x.release) || !slices.ContainsFunc(s.returns(), late) {
+			late := slices.DeleteFunc(s.returns(), func(ret *ssa.Return) bool { return !s.reaches(g.at, ret, x.release, nil, c.hearing(s, g)) })
+			if !g.leaves.has(x.release) || len(late) == 0 {
 				continue
 			}
 			if x.release != 0 && c.hasCleanup(s.fn, x.release) {
 				continue
 			}
 			evidence := []report.Evidence{{Pos: g.pos, Label: "goroutine starts"}}
-			c.emit(s.fn, report.RuleTestEnd, x.pos, x.loc.String(), fmt.Sprintf("%s is used after the test can end", x.loc), fmt.Sprintf(
+			f := c.emit(s.fn, report.RuleTestEnd, x.pos, x.loc.String(), fmt.Sprintf("%s is used after the test can end", x.loc), fmt.Sprintf(
 				"%s is used in the goroutine that starts at %s, and the test can end before that; the use can then panic",
 				x.loc, c.at(g.pos)), addAccess(evidence, x, "in the goroutine"))
+			if d := c.doubtOfEnd(g.at, late); f != nil && d != nil {
+				f.Assume(d.text(c))
+			}
 			break
 		}
 	}
+}
+
+// doubtOfEnd returns the doubt that a run gets from start to one of the return statements, or nil. There is at least one.
+func (c *checker) doubtOfEnd(start ssa.Instruction, returns []*ssa.Return) *doubt {
+	var first *doubt
+	for _, ret := range returns {
+		d, found := c.doubtOfWay(start, ret, nil)
+		if found && d == nil {
+			return nil
+		}
+		first = cmp.Or(first, d)
+	}
+	return cmp.Or(first, noRun)
 }

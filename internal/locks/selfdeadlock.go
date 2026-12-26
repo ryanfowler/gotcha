@@ -191,9 +191,14 @@ func (ds *deadlockState) lockedBefore(fi *lockset.FuncInfo, key engine.LockKey, 
 		if acq := dominatingAcquire(fi.Acquires, key, at); acq != nil && acq.Instr != at {
 			steps = []ssa.Instruction{acq.Instr, at}
 		}
-		return ds.r.outcomes.Together(steps...)
+		assumptions, possible = ds.r.outcomes.Together(steps...)
+	} else {
+		assumptions, possible = ds.heldByCaller(fi, key, make(map[*ssa.Function]bool))
 	}
-	return ds.heldByCaller(fi, key, make(map[*ssa.Function]bool))
+	if len(assumptions) == 0 {
+		assumptions = ds.heldAssumption(fi.Fn, key)
+	}
+	return assumptions, possible
 }
 
 // heldByCaller tells if a run calls fi while a caller holds the lock key.

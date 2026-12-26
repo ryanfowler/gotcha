@@ -407,7 +407,7 @@ func (ds *deadlockState) checkMissingUnlocks() {
 					fmt.Sprintf("lock %s was acquired with %s at %s and is released on another path, but this return leaves it locked",
 						name, acqOp, ds.r.atPos(acq.Pos)),
 					evidence)
-				assume(f, assumptions)
+				assume(f, append(assumptions, ds.heldAssumption(fi.Fn, acq.Key)...))
 				break
 			}
 		}
@@ -421,14 +421,14 @@ func (ds *deadlockState) keepsLock(fi *lockset.FuncInfo, acq *lockset.LockAcquir
 		return assumptions, possible
 	}
 	// Possibly, each way after a condition keeps the lock, but gets to different returns.
-	open, holds, found := ds.r.outcomes.WayToReturn(acq.Instr, func(instr ssa.Instruction) bool {
+	open, found := ds.r.outcomes.WayToReturn(acq.Instr, func(instr ssa.Instruction) bool {
 		return slices.ContainsFunc(fi.Releases, func(rel *lockset.LockRelease) bool { return rel.Key == acq.Key && rel.Instr == instr })
 	}, nil)
 	switch {
 	case found && open == nil:
 		return nil, true
 	case found:
-		return []string{outcome.Doubt(ds.r.pass.Fset, open, holds)}, true
+		return []string{outcome.Doubt(ds.r.pass.Fset, open)}, true
 	}
 	return assumptions, true
 }

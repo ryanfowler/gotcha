@@ -38,8 +38,8 @@ jobs:
         with:
           go-version: stable
       - run: cmd/gotcha/testdata/parallel.sh -short
-      # Compare the proven findings with runs of small servers. This test is not short.
-      - run: go test -run 'TestProofsOccur$' -v ./cmd/gotcha
+      # Compare the proven findings with runs of small programs. These tests are not short.
+      - run: go test -run 'TestProofsOccur$|Paths' -timeout 20m ./cmd/gotcha
 
   # The complete corpus is too large for a hosted runner. These modules have
   # reviewed findings of most rules, and correct code that is hard to analyze.
