@@ -36,6 +36,8 @@ type textRun struct {
 	read  func(field ssa.Value) (value any, ok bool)
 	write func(field *ssa.FieldAddr, value any)
 	steps int // the number of instructions that the run can still use
+
+	start ssa.Instruction // see from
 }
 
 type (
@@ -72,8 +74,10 @@ type functionRun struct {
 	states map[*ssa.BasicBlock][]environment
 }
 
-// from runs the code of a function from start. The run gives start its result with the function give or read.
+// from runs the code of a function from start. The run gives start its result with the function give or read, or follows
+// the function that start calls.
 func (r *textRun) from(start ssa.Instruction) {
+	r.start = start
 	f := functionRun{r, 0, func(any) {}, make(map[*ssa.BasicBlock][]environment)}
 	f.block(start.Block(), slices.Index(start.Block().Instrs, start), make(environment))
 }
@@ -296,7 +300,7 @@ func (r *textRun) result(call *ssa.Call, env environment, depth int) []any {
 		return []any{failure{}}
 	}
 	result := env.combine(append([]ssa.Value{call.Call.Value}, call.Call.Args...)...)
-	if result == (unknown{}) {
+	if result == (unknown{}) && ssa.Instruction(call) != r.start {
 		return []any{result}
 	}
 	if inspect.IsBuiltin(&call.Call, "len") {

@@ -359,6 +359,20 @@ func finishState(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, st.ReturnTo, http.StatusFound) // want "the check for the text that FormValue gives accepts"
 }
 
+func takeState(key string) (string, bool) {
+	st, ok := states[key]
+	delete(states, key)
+	return st.ReturnTo, ok
+}
+
+func finishWithHelper(w http.ResponseWriter, r *http.Request) {
+	next, ok := takeState(r.FormValue("state"))
+	if !ok {
+		return
+	}
+	http.Redirect(w, r, next, http.StatusFound) // want "the check for the text that FormValue gives accepts"
+}
+
 func finishChecked(w http.ResponseWriter, r *http.Request) {
 	if st := states["x"]; !strings.Contains(st.Checked, "\\") {
 		http.Redirect(w, r, st.Checked, http.StatusFound)

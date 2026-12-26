@@ -595,7 +595,8 @@ func readField(v ssa.Value) (field *types.Var, object ssa.Value) {
 	return nil, nil
 }
 
-// readersOf returns the instructions that read place, at most one for each function. It ignores the functions for
+// readersOf returns the instructions that read place, at most one for each function. A call of a function that reads place
+// is also such an instruction, because the function possibly returns the text. readersOf ignores the functions for
 // tests, and the functions that also change the field.
 func (r *redirectChecks) readersOf(c *inspect.Checker, place textPlace) []ssa.Instruction {
 	if r.readers == nil {
@@ -605,6 +606,19 @@ func (r *redirectChecks) readersOf(c *inspect.Checker, place textPlace) []ssa.In
 				r.addReaders(fn)
 			}
 		}
+		direct := make(map[*ssa.Function][]textPlace)
+		for place, readers := range r.readers {
+			for _, reader := range readers {
+				direct[reader.Parent()] = append(direct[reader.Parent()], place)
+			}
+		}
+		c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, _ string) {
+			if callee := call.Call.StaticCallee(); direct[callee] != nil && callee != fn && !isForTests(c, fn, call.Pos()) {
+				for _, place := range direct[callee] {
+					r.readers[place] = append(r.readers[place], call)
+				}
+			}
+		})
 	}
 	return r.readers[place]
 }

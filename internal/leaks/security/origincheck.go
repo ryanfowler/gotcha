@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/types"
 	"slices"
+	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -144,10 +145,11 @@ func returnsTrue(fn *ssa.Function, origin string, visit func(*ssa.Call, []any)) 
 	}
 	run := originRun(origin, visit)
 	accepted := slices.ContainsFunc(run.call(fn, args, 0), func(result any) bool {
-		if results, ok := result.([]any); ok {
-			result = results[0]
+		results, ok := result.([]any)
+		if !ok {
+			return result == any(true)
 		}
-		return result == any(true)
+		return results[0] == any(true) && !slices.Contains(results, any(failure{}))
 	})
 	return accepted && run.complete()
 }
@@ -218,7 +220,7 @@ func (p originPart) hostileOrigins() (origins []string) {
 		} else if slices.Contains(sharedDomains, name) {
 			add("evil" + host)
 		}
-	case p.kind == "Contains" && name == "" && port != "":
+	case p.kind == "Contains" && name == "" && isPort(port):
 		add(hostileDomain + host)
 	case name != host || !isHostText(name):
 	default:
@@ -250,8 +252,16 @@ func isDomain(name string) bool {
 // localDomains are domains that the public name servers do not know.
 var localDomains = inspect.Words("local localhost internal lan test invalid home corp")
 
-// isHostText reports whether text, which is not empty, can be a part of the name of a host.
+func isPort(text string) bool {
+	number, err := strconv.ParseUint(text, 10, 16)
+	return err == nil && number > 0
+}
+
+// isHostText reports whether text can be a part of the name of a host. It is false for an empty text.
 func isHostText(text string) bool {
+	if strings.Contains(text, "..") {
+		return false
+	}
 	for i := range len(text) {
 		if !isLetterOrDigit(text[i]) && text[i] != '.' && text[i] != '-' {
 			return false

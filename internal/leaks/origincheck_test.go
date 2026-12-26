@@ -11,6 +11,7 @@ func TestWeakOriginCheck(t *testing.T) {
 	runRule(t, report.RuleWeakOriginCheck, `package p
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -98,6 +99,13 @@ var configs = []config{
 	{AllowOriginFunc: func(origin string) bool { return strings.HasPrefix(origin, "chrome-extension://") }},
 	{AllowOriginFunc: func(origin string) bool { return strings.HasSuffix(origin, "localhost") }},
 	{AllowOriginFunc: func(origin string) bool { return strings.Contains(origin, ":3000") }}, // want "accepts the origin https://evil.example:3000"
+	{AllowOriginFunc: func(origin string) bool { return strings.Contains(origin, "..") || strings.Contains(origin, ":abc") || strings.HasSuffix(origin, "a..com") }},
+	{AllowOriginsFunc: func(origin string) (bool, error) {
+		if strings.HasSuffix(origin, "example.com") {
+			return true, errors.New("wrong origin")
+		}
+		return false, nil
+	}},
 	{AllowOriginsFunc: func(origin string) (bool, error) { return strings.HasSuffix(origin, "example.com"), nil }}, // want "accepts the origin https://evilexample.com"
 }
 `)
