@@ -414,6 +414,7 @@ var checks = []checkEntry{
 	{report.RuleRequestSizedMemory, security.CheckRequestSizes},
 	{report.RuleUnlimitedDecompression, security.CheckDecompression},
 	{report.RuleUnlimitedImageSize, security.CheckRequestImages},
+	{report.RuleConstantOAuthState, security.CheckConstantStates},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }

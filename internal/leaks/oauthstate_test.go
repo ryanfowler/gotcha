@@ -1,0 +1,76 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+func TestConstantOAuthState(t *testing.T) {
+	t.Parallel()
+	runFiles(t, report.RuleConstantOAuthState, map[string]string{
+		"golang.org/x/oauth2/oauth2.go": `package oauth2
+
+type AuthCodeOption interface{ set() }
+
+type option struct{}
+
+func (option) set() {}
+
+var AccessTypeOffline AuthCodeOption = option{}
+
+func SetAuthURLParam(key, value string) AuthCodeOption   { return option{} }
+func S256ChallengeOption(verifier string) AuthCodeOption { return option{} }
+
+type Config struct{ ClientID string }
+
+func (c *Config) AuthCodeURL(state string, opts ...AuthCodeOption) string { return state }
+`,
+		"p/p.go": `package p
+
+import (
+	"crypto/rand"
+	"fmt"
+	"net/http"
+
+	"golang.org/x/oauth2"
+)
+
+var conf = &oauth2.Config{}
+
+const stateName = "pseudo-random"
+
+var oauthState = "random"
+
+var madeState = rand.Text()
+
+func direct(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, conf.AuthCodeURL("state"), http.StatusFound) // want "the login starts with the constant state .state., so the callback cannot know"
+	http.Redirect(w, r, conf.AuthCodeURL(stateName, oauth2.AccessTypeOffline), 302) // want "the constant state .pseudo-random."
+	http.Redirect(w, r, conf.AuthCodeURL(oauthState, oauth2.SetAuthURLParam("prompt", "consent")), 302) // want "the constant state .random."
+	http.Redirect(w, r, conf.AuthCodeURL(""), 302) // want "the login starts with an empty state"
+}
+
+func routes(mux *http.ServeMux) {
+	mux.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
+		url := conf.AuthCodeURL("state") // want "the constant state"
+		http.Redirect(w, r, url, 302)
+	})
+}
+
+func correct(w http.ResponseWriter, r *http.Request, verifier string, options []oauth2.AuthCodeOption) {
+	state := rand.Text()
+	http.SetCookie(w, &http.Cookie{Name: "state", Value: state})
+	http.Redirect(w, r, conf.AuthCodeURL(state), 302)
+	http.Redirect(w, r, conf.AuthCodeURL(madeState), 302)
+	http.Redirect(w, r, conf.AuthCodeURL("state", oauth2.S256ChallengeOption(verifier)), 302)
+	http.Redirect(w, r, conf.AuthCodeURL("state", oauth2.SetAuthURLParam("nonce", rand.Text())), 302)
+	http.Redirect(w, r, conf.AuthCodeURL("state", options...), 302)
+}
+
+func main() {
+	fmt.Println("open this page:", conf.AuthCodeURL("state", oauth2.AccessTypeOffline))
+}
+`,
+	}, "p")
+}
