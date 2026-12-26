@@ -100,7 +100,7 @@ func useOf(source ssa.Value, address string, lists map[*ssa.Global]*textList, us
 		}
 		if use == nil && uses(call) && slices.ContainsFunc(args, func(arg any) bool {
 			text, ok := arg.(string)
-			return ok && originOf(text) == origin
+			return ok && origin != "" && originOf(text) == origin
 		}) {
 			use = call
 		}

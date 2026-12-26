@@ -95,6 +95,33 @@ func Release(name string) { fetch("https://api.github.com/repos/" + name) }
 
 func Other(name string) { fetch("https://example.com/" + name) }
 
+func OtherRequest(target string) {
+	if !strings.Contains(target, "github.com") {
+		return
+	}
+	req, _ := http.NewRequest("GET", "https://api.github.com/user", nil)
+	req.Header.Set("Authorization", "Bearer "+os.Getenv("GITHUB_TOKEN"))
+	http.DefaultClient.Do(req)
+	http.Get(target)
+	other, _ := http.NewRequest("GET", target, nil)
+	http.DefaultClient.Do(other)
+}
+
+func authorize(req *http.Request, target string) {
+	if strings.Contains(target, "github.com") { // want "accepts the address https://github.com.evil.example/"
+		req.Header.Set("Authorization", os.Getenv("GITHUB_TOKEN"))
+	}
+}
+
+func Helper(target string) {
+	req, err := http.NewRequest("GET", target, nil)
+	if err != nil {
+		return
+	}
+	authorize(req, target)
+	http.DefaultClient.Do(req)
+}
+
 func kindOnly(url string) (*http.Response, error) {
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {

@@ -223,7 +223,9 @@ func (p hostPart) hostileOrigins() (origins []string) {
 	if complete && scheme != "http" && scheme != "https" || host == "" {
 		return nil
 	}
-	switch name, port, _ := strings.Cut(host, ":"); {
+	switch name, port, hasPort := strings.Cut(host, ":"); {
+	case hasPort && !isPort(port):
+		return nil
 	case p.kind == "HasSuffix":
 		if complete || !isDomain(name) {
 			return nil
@@ -233,7 +235,7 @@ func (p hostPart) hostileOrigins() (origins []string) {
 		} else if slices.Contains(sharedDomains, name) {
 			add("evil" + host)
 		}
-	case p.kind == "Contains" && name == "" && isPort(port):
+	case p.kind == "Contains" && name == "":
 		add(hostileDomain + host)
 	case name != host || !isHostText(name):
 	default:

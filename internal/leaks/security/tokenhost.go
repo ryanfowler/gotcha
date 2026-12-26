@@ -102,19 +102,27 @@ func requestWith(call *ssa.Call) ssa.Value {
 // the value of param, or of the field URL of each request if param is nil.
 func tokenFor(fn *ssa.Function, param *ssa.Parameter, address string, lists map[*ssa.Global]*textList, visit func(*ssa.Call, []any)) (token *ssa.Call) {
 	origin := originOf(address)
-	requested := param == nil
+	var requests, others []*ssa.Call // the calls that make a request for the address, and for a different address
 	run := &textRun{steps: maxRunSteps, lists: lists, visit: func(call *ssa.Call, args []any) {
 		if visit != nil {
 			visit(call, args)
 		}
-		if token == nil && addsToken(call) {
-			token = call
+		if makesRequest.HasFunc(engine.CalleeOf(&call.Call)) {
+			if origin != "" && slices.ContainsFunc(args, func(arg any) bool {
+				text, ok := arg.(string)
+				return ok && originOf(text) == origin
+			}) {
+				requests = append(requests, call)
+			} else {
+				others = append(others, call)
+			}
 		}
-		if sendsRequest(call) && slices.ContainsFunc(args, func(arg any) bool {
-			text, ok := arg.(string)
-			return ok && originOf(text) == origin
-		}) {
-			requested = true
+		if token == nil && addsToken(call) {
+			request := requestWith(call)
+			given := slices.Contains(fn.Params, asParameter(request)) // probably a request for the same address
+			if param == nil || slices.Contains(requests, resultOf(request)) || len(others) == 0 && (len(requests) > 0 || given) {
+				token = call
+			}
 		}
 	}}
 	run.give = func(call *ssa.Call, _ []any) (any, bool) {
@@ -138,10 +146,15 @@ func tokenFor(fn *ssa.Function, param *ssa.Parameter, address string, lists map[
 		}
 	}
 	run.call(fn, args, 0)
-	if !run.complete() || !requested {
+	if !run.complete() {
 		return nil
 	}
 	return token
+}
+
+func asParameter(v ssa.Value) *ssa.Parameter {
+	param, _ := v.(*ssa.Parameter)
+	return param
 }
 
 // hasConstantHost reports whether v, an address or a request, surely has a host that the program selects.

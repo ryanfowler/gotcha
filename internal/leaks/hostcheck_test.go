@@ -130,6 +130,25 @@ func changingList(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+var mutated = []string{"example.com"}
+
+func init() { mutated[0] = "example.com/" }
+
+func mutatedList(w http.ResponseWriter, r *http.Request) {
+	link := r.FormValue("url")
+	for _, host := range mutated {
+		if strings.HasPrefix(link, "https://"+host) {
+			http.Get(link)
+		}
+	}
+}
+
+func wrongPort(w http.ResponseWriter, r *http.Request) {
+	if strings.HasSuffix(strings.TrimSuffix(r.FormValue("url"), "/"), "example.com:abc") {
+		http.NewRequest("GET", "https://safe.example.com/", nil)
+	}
+}
+
 func kind(w http.ResponseWriter, r *http.Request) {
 	link := r.FormValue("url")
 	if strings.Contains(link, "youtube.com") {

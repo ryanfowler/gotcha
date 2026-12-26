@@ -449,7 +449,7 @@ func constantLists(funcs []*ssa.Function) map[*ssa.Global]*textList {
 						}
 					}
 				}
-				if load, ok := instr.(*ssa.UnOp); ok && load.Op == token.MUL {
+				if load, ok := instr.(*ssa.UnOp); ok && load.Op == token.MUL && onlyReadsList(load) {
 					continue
 				}
 				for _, operand := range instr.Operands(nil) {
@@ -462,6 +462,25 @@ func constantLists(funcs []*ssa.Function) map[*ssa.Global]*textList {
 	}
 	maps.DeleteFunc(lists, func(variable *ssa.Global, list *textList) bool { return list == nil || changed[variable] })
 	return lists
+}
+
+// onlyReadsList reports whether the code only reads the elements of list.
+func onlyReadsList(list ssa.Value) bool {
+	return !slices.ContainsFunc(*list.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.IndexAddr:
+			return slices.ContainsFunc(*x.Referrers(), func(use ssa.Instruction) bool {
+				load, ok := use.(*ssa.UnOp)
+				return !ok || load.Op != token.MUL
+			})
+		case *ssa.Call:
+			callee := engine.CalleeOf(&x.Call)
+			return !inspect.IsBuiltin(&x.Call, "len") && !engine.FuncIs(callee, "slices.Contains") && !engine.FuncIs(callee, "strings.Join")
+		case *ssa.DebugRef:
+			return false
+		}
+		return true
+	})
 }
 
 // value returns the value of v.
