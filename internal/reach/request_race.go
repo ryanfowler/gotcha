@@ -109,8 +109,11 @@ func (p *Program) raceWithGoroutine(d packageDatum) (report.Finding, bool) {
 				}
 				use, change := p.path(m.a), p.path(m.b)
 				change.started = m.b.single
-				f := d.finding(w, trigger(use, change, false),
-					fmt.Sprintf("requests use it at the same time: %s runs in %s, and the handler %s leads to %s", w.Symbol, change, shortName(use.fn), u.Symbol))
+				why := fmt.Sprintf("requests use it at the same time: %s runs in %s, and the handler %s leads to %s", w.Symbol, change, shortName(use.fn), u.Symbol)
+				if use.conn {
+					why = fmt.Sprintf("connections use it at the same time: %s runs in %s, and %s leads to %s", w.Symbol, change, use, u.Symbol)
+				}
+				f := d.finding(w, trigger(use, change, false), why)
 				f.Evidence[0].Label = "the goroutine changes it here, again and again"
 				if m.b.single {
 					f.Evidence[0].Label = "the goroutine changes it here"
