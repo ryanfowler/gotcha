@@ -172,10 +172,17 @@ func GoodVersion(db *gorm.DB, id int) error {
 	return db.Save(&item).Error
 }
 
-func GoodOther(db *gorm.DB, id int) error {
+func Birthday(db *gorm.DB, id int) error {
 	var user User
 	db.First(&user, id)
 	user.Age++
+	user.Balance = 0
+	return db.Save(&user).Error // want "the function reads Age"
+}
+
+func GoodOther(db *gorm.DB, id int) error {
+	var user User
+	db.First(&user, id)
 	user.Balance = 0
 	return db.Save(&user).Error
 }

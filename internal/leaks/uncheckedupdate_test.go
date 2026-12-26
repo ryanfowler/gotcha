@@ -6,9 +6,9 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-func TestUncheckedDeduction(t *testing.T) {
+func TestUncheckedUpdate(t *testing.T) {
 	t.Parallel()
-	runFiles(t, report.RuleUncheckedDeduction, map[string]string{
+	runFiles(t, report.RuleUncheckedUpdate, map[string]string{
 		"gorm.io/gorm/gorm.go": `package gorm
 
 type DB struct {
@@ -34,7 +34,7 @@ import (
 var errAmount = errors.New("not sufficient")
 
 func Transfer(tx *sql.Tx, from, to, amount int) error {
-	_, err := tx.Exec("UPDATE accounts SET balance = balance - $1, updated_at = now() WHERE id = $2 AND balance >= $1", amount, from) // want "if balance is too small"
+	_, err := tx.Exec("UPDATE accounts SET balance = balance - $1, updated_at = now() WHERE id = $2 AND balance >= $1", amount, from) // want "if balance does not agree"
 	if err != nil {
 		return err
 	}
@@ -43,11 +43,11 @@ func Transfer(tx *sql.Tx, from, to, amount int) error {
 }
 
 func Reserve(db *sql.DB, id, n int) {
-	db.Exec("UPDATE products SET stock = stock - ? WHERE id = ? AND stock - ? >= 0", n, id, n) // want "if stock is too small"
+	db.Exec("UPDATE products SET stock = stock - ? WHERE id = ? AND stock - ? >= 0", n, id, n) // want "if stock does not agree"
 }
 
 func ReserveNotNull(db *sql.DB, id, n int) {
-	db.Exec("UPDATE products SET stock = stock - $1 WHERE stock IS NOT NULL AND id = $2 AND stock >= $1", n, id) // want "if stock is too small"
+	db.Exec("UPDATE products SET stock = stock - $1 WHERE stock IS NOT NULL AND id = $2 AND stock >= $1", n, id) // want "if stock does not agree"
 }
 
 func GoodRows(tx *sql.Tx, from, amount int) error {
@@ -63,6 +63,23 @@ func GoodRows(tx *sql.Tx, from, amount int) error {
 
 func GoodReturned(tx *sql.Tx, from, amount int) (sql.Result, error) {
 	return tx.Exec("UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1", amount, from)
+}
+
+type usage struct{ Used, Size int }
+
+func Fill(db *sql.DB, id int, u usage) error {
+	_, err := db.Exec("UPDATE disks SET used = disks.used + ? WHERE id = ? AND used + ? <= size", u.Used, id, u.Used) // want "if used does not agree"
+	return err
+}
+
+func GoodCounter(db *sql.DB, id int) error {
+	_, err := db.Exec("UPDATE users SET unread = unread - 1 WHERE id = $1 AND unread > 0", id)
+	return err
+}
+
+func GoodOtherLimit(db *sql.DB, id, n, limit int) error {
+	_, err := db.Exec("UPDATE jobs SET attempts = attempts + $1 WHERE id = $2 AND attempts < $3", n, id, limit)
+	return err
 }
 
 func GoodNoCondition(tx *sql.Tx, from, amount int) error {
@@ -95,11 +112,11 @@ func GoodLockedBefore(tx *sql.Tx, id, n int) error {
 type Product struct{ ID, Stock int }
 
 func ReserveGorm(db *gorm.DB, id, n int) error {
-	return db.Model(&Product{}).Where("id = ? AND stock >= ?", id, n).Update("stock", gorm.Expr("stock - ?", n)).Error // want "if stock is too small"
+	return db.Model(&Product{}).Where("id = ? AND stock >= ?", id, n).Update("stock", gorm.Expr("stock - ?", n)).Error // want "if stock does not agree"
 }
 
 func ReserveReversed(db *gorm.DB, id, n int) error {
-	return db.Model(&Product{}).Where("id = ? AND ?<=stock", id, n).Update("stock", gorm.Expr("stock - ?", n)).Error // want "if stock is too small"
+	return db.Model(&Product{}).Where("id = ? AND ?<=stock", id, n).Update("stock", gorm.Expr("stock - ?", n)).Error // want "if stock does not agree"
 }
 
 func GoodGorm(db *gorm.DB, id, n int) error {

@@ -14,18 +14,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// namesAmountColumn matches the other names of a column with an amount that many requests change, in more than one language.
-var namesAmountColumn = inspect.NameWords{Ends: inspect.Words("qty funds seats escrow saldo stok")}
-
-// isAmount reports whether a column has an amount that many requests change.
-func isAmount(column string) bool {
-	return inspect.NamesAmount.Matches(column) || namesAmountColumn.Matches(column)
-}
-
-// namesCart matches the tables that only one person changes, where a lost change has no effect on money or on a stock.
-var namesCart = inspect.NameWords{Contains: inspect.Words("cart basket")}
-
-// checkSQLUpdates reports the changes of an amount with SQL statements that a different request can overwrite:
+// checkSQLUpdates reports the changes of a number with SQL statements that a different request can overwrite:
 //
 //	tx.QueryRow("SELECT balance FROM accounts WHERE id = $1", id).Scan(&balance)
 //	tx.Exec("UPDATE accounts SET balance = $1 WHERE id = $2", balance-amount, id)
@@ -46,7 +35,7 @@ func checkSQLUpdates(c *inspect.Checker, usesSQLite bool) {
 		for _, set := range values {
 			column := set.Column
 			index := statement.ArgumentAt(set.Value)
-			if index < 0 || index >= len(args) || !isAmount(column) || namesCart.Matches(table) || examinesRow(condition, column) {
+			if index < 0 || index >= len(args) || examinesRow(condition, column) {
 				continue
 			}
 			reads := scansOf(c, fn, table, column)
@@ -60,11 +49,11 @@ func checkSQLUpdates(c *inspect.Checker, usesSQLite bool) {
 			}
 			c.Emit(fn, report.RuleLostUpdate, write.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 				"two requests at the same time lose one change",
-				"the function reads "+strings.ToLower(column)+" at "+c.At(read.scan.Pos())+" and writes the new amount later, so a request that changes the row between them loses its change; let the database calculate, as in SET amount = amount - $1, or lock the row with SELECT ... FOR UPDATE in a transaction",
+				"the function reads "+strings.ToLower(column)+" at "+c.At(read.scan.Pos())+" and writes the new value later, so a request that changes the row between them loses its change; let the database calculate, as in SET total = total + $1, or lock the row with SELECT ... FOR UPDATE in a transaction",
 				[]report.Evidence{
-					{Pos: read.scan.Pos(), Label: "the function reads the amount here"},
-					{Pos: change.Pos(), Label: "the function calculates the new amount here"},
-					{Pos: write.Pos(), Label: "the new amount replaces the amount in the database here", Kind: report.StepConflict},
+					{Pos: read.scan.Pos(), Label: "the function reads the value here"},
+					{Pos: change.Pos(), Label: "the function calculates the new value here"},
+					{Pos: write.Pos(), Label: "the new value replaces the value in the database here", Kind: report.StepConflict},
 				})
 			return
 		}
@@ -76,7 +65,7 @@ func usesCockroach(pkg *types.Package) bool {
 	return slices.ContainsFunc(pkg.Imports(), func(needed *types.Package) bool { return strings.Contains(needed.Path(), "cockroach") })
 }
 
-// examinesRow reports whether the condition of an UPDATE compares the old amount or a version of the row. The write then
+// examinesRow reports whether the condition of an UPDATE compares the old value or a version of the row. The write then
 // changes nothing if a different request changed the row.
 func examinesRow(condition inspect.SQLStatement, column string) bool {
 	return slices.ContainsFunc(condition, func(token string) bool {
@@ -84,14 +73,14 @@ func examinesRow(condition inspect.SQLStatement, column string) bool {
 	})
 }
 
-// An amountRead is a Scan that stores a column with an amount or a state.
-type amountRead struct {
+// An columnRead is a Scan that stores a column of one row.
+type columnRead struct {
 	scan, query *ssa.Call
-	to          ssa.Value // the address of the variable that gets the amount, or nil if only the condition of the read has the column
+	to          ssa.Value // the address of the variable that gets the value, or nil if only the condition of the read has the column
 }
 
 // scansOf returns the calls in fn that read the column of one row of the table, or that have it in their condition. It knows no table with a name in quotes.
-func scansOf(c *inspect.Checker, fn *ssa.Function, table, column string) (reads []*amountRead) {
+func scansOf(c *inspect.Checker, fn *ssa.Function, table, column string) (reads []*columnRead) {
 	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		scan, ok := instr.(*ssa.Call)
 		if !ok || !scansColumns.HasFunc(engine.CalleeOf(&scan.Call)) {
@@ -113,24 +102,24 @@ func scansOf(c *inspect.Checker, fn *ssa.Function, table, column string) (reads 
 			return false
 		}
 		if at := slices.Index(names, column); at >= 0 {
-			reads = append(reads, &amountRead{scan, query, inspect.MadeFrom(args[at])})
+			reads = append(reads, &columnRead{scan, query, inspect.MadeFrom(args[at])})
 		} else if slices.Contains(condition, column) {
-			reads = append(reads, &amountRead{scan: scan, query: query})
+			reads = append(reads, &columnRead{scan: scan, query: query})
 		}
 		return false
 	})
 	return reads
 }
 
-// calculatedFrom returns the read whose amount v is after an addition or a subtraction, and this calculation. It returns nil
+// calculatedFrom returns the read whose value v is after an addition or a subtraction, and this calculation. It returns nil
 // for a value that does not depend on one of the reads.
-func calculatedFrom(v ssa.Value, reads []*amountRead, depth int) (*amountRead, *ssa.BinOp) {
+func calculatedFrom(v ssa.Value, reads []*columnRead, depth int) (*columnRead, *ssa.BinOp) {
 	if depth > 6 {
 		return nil, nil
 	}
 	switch x := engine.Origin(inspect.Unconverted(inspect.MadeFrom(v))).(type) {
 	case *ssa.BinOp:
-		if x.Op != token.ADD && x.Op != token.SUB {
+		if x.Op != token.ADD && x.Op != token.SUB || !inspect.IsBasic(x.Type(), types.IsNumeric) {
 			return nil, nil
 		}
 		for _, part := range []ssa.Value{x.X, x.Y} {
@@ -155,7 +144,7 @@ func calculatedFrom(v ssa.Value, reads []*amountRead, depth int) (*amountRead, *
 		if x.Op != token.MUL {
 			return nil, nil
 		}
-		var read *amountRead
+		var read *columnRead
 		var change *ssa.BinOp
 		engine.AnyInstr(x.Parent(), func(instr ssa.Instruction) bool {
 			if store, ok := instr.(*ssa.Store); ok && engine.SameAddress(store.Addr, x.X) && inspect.CanFollow(store, x) {

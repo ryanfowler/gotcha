@@ -35,7 +35,7 @@ var (
 		"github.com/jinzhu/gorm/dialects/sqlite github.com/mattn/go-sqlite3 modernc.org/sqlite github.com/ncruces/go-sqlite3/gormlite")
 )
 
-// CheckLostUpdates reports the changes of an amount in a database that a different request can overwrite:
+// CheckLostUpdates reports the changes of a number in a database that a different request can overwrite:
 //
 //	db.First(&user, id)
 //	user.Balance -= amount
@@ -58,18 +58,18 @@ func CheckLostUpdates(c *inspect.Checker) {
 		}
 		c.Emit(fn, report.RuleLostUpdate, save.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 			"two requests at the same time lose one change",
-			"the function reads "+change.field.Name()+" at "+c.At(read.Pos())+" and writes the new amount later, so a request that changes the row between them loses its change; let the database calculate, as in Update(\"amount\", gorm.Expr(\"amount - ?\", n)), or lock the row with clause.Locking{Strength: \"UPDATE\"} in a transaction",
+			"the function reads "+change.field.Name()+" at "+c.At(read.Pos())+" and writes the new value later, so a request that changes the row between them loses its change; let the database calculate, as in Update(\"total\", gorm.Expr(\"total + ?\", n)), or lock the row with clause.Locking{Strength: \"UPDATE\"} in a transaction",
 			[]report.Evidence{
 				{Pos: read.Pos(), Label: "the function reads the row here"},
-				{Pos: change.at.Pos(), Label: "the function calculates the new amount here"},
-				{Pos: save.Pos(), Label: "the new amount replaces the amount in the database here", Kind: report.StepConflict},
+				{Pos: change.at.Pos(), Label: "the function calculates the new value here"},
+				{Pos: save.Pos(), Label: "the new value replaces the value in the database here", Kind: report.StepConflict},
 			})
 	})
 }
 
-// changeWrittenBy returns the change of an amount that a call of gorm writes to the database, or nil. name is the full name of
+// changeWrittenBy returns the change of a number that a call of gorm writes to the database, or nil. name is the full name of
 // its callee.
-func changeWrittenBy(save *ssa.Call, name string) *amountChange {
+func changeWrittenBy(save *ssa.Call, name string) *numberChange {
 	args := inspect.ArgsOf(&save.Call)
 	switch {
 	case savesRow.Has(name) && len(args) == 2:
@@ -92,28 +92,28 @@ func namesField(column string, field *types.Var) bool {
 	return strings.EqualFold(strings.ReplaceAll(column, "_", ""), field.Name())
 }
 
-// An amountChange is a calculation of the new amount in a field from the old amount in the same field.
-type amountChange struct {
+// A numberChange is a calculation of the new number in a field from the old number in the same field.
+type numberChange struct {
 	row   ssa.Value // the variable with the row
 	field *types.Var
 	at    *ssa.BinOp
 }
 
 // changeIn returns the change that v is, as in user.Balance - amount, or nil.
-func changeIn(v ssa.Value) *amountChange {
+func changeIn(v ssa.Value) *numberChange {
 	sum, ok := engine.Origin(inspect.Unconverted(engine.Origin(v))).(*ssa.BinOp)
 	if !ok || sum.Op != token.ADD && sum.Op != token.SUB {
 		return nil
 	}
 	for _, part := range []ssa.Value{sum.X, sum.Y} {
 		if row, field := fieldIn(part); field != nil {
-			return &amountChange{row: row, field: field, at: sum}
+			return &numberChange{row: row, field: field, at: sum}
 		}
 	}
 	return nil
 }
 
-// fieldIn returns the field with an amount that v reads, and the variable with its row, or nil.
+// fieldIn returns the field with a number that v reads, and the variable with its row, or nil.
 func fieldIn(v ssa.Value) (row ssa.Value, field *types.Var) {
 	load, ok := engine.Origin(inspect.MadeFrom(v)).(*ssa.UnOp)
 	if !ok {
@@ -123,15 +123,15 @@ func fieldIn(v ssa.Value) (row ssa.Value, field *types.Var) {
 	if !ok {
 		return nil, nil
 	}
-	if field, ok := engine.FieldVar(addr); ok && inspect.NamesAmount.Matches(field.Name()) && inspect.IsBasic(field.Type(), types.IsNumeric) {
+	if field, ok := engine.FieldVar(addr); ok && inspect.IsBasic(field.Type(), types.IsNumeric) {
 		return engine.Origin(addr.X), field
 	}
 	return nil, nil
 }
 
-// changeBefore returns a change of the row that save writes, if the code stores the new amount in the row before. If only is
+// changeBefore returns a change of the row that save writes, if the code stores the new number in the row before. If only is
 // not nil, the change must be in this field.
-func changeBefore(row ssa.Value, only *types.Var, save *ssa.Call) *amountChange {
+func changeBefore(row ssa.Value, only *types.Var, save *ssa.Call) *numberChange {
 	if row.Referrers() == nil {
 		return nil
 	}
@@ -153,9 +153,9 @@ func changeBefore(row ssa.Value, only *types.Var, save *ssa.Call) *amountChange 
 	return nil
 }
 
-// examinesOld reports whether a condition of a query compares the row with the old amount, as in
-// Where("balance = ?", user.Balance). The write then changes nothing if a different request changed the amount.
-func examinesOld(fn *ssa.Function, change *amountChange) bool {
+// examinesOld reports whether a condition of a query compares the row with the old number, as in
+// Where("balance = ?", user.Balance). The write then changes nothing if a different request changed the number.
+func examinesOld(fn *ssa.Function, change *numberChange) bool {
 	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		return ok && hasConditions.HasFunc(engine.CalleeOf(&call.Call)) && slices.ContainsFunc(inspect.ArgsOf(&call.Call), func(arg ssa.Value) bool {
@@ -166,7 +166,7 @@ func examinesOld(fn *ssa.Function, change *amountChange) bool {
 }
 
 // readBefore returns the call in fn that reads the row of change from the database before the change, or nil.
-func readBefore(fn *ssa.Function, change *amountChange) (read *ssa.Call) {
+func readBefore(fn *ssa.Function, change *numberChange) (read *ssa.Call) {
 	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		if ok && readsRow.HasFunc(engine.CalleeOf(&call.Call)) && engine.Origin(inspect.ArgsOf(&call.Call)[1]) == change.row && engine.Dominates(call, change.at) {
