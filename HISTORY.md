@@ -695,9 +695,11 @@ One hundred and fourteen more rules now also run by default:
   with a list of permitted numbers, a map, a tag of a validator, or an unknown function that can refuse it. A test such
   as `if limit <= 0` is not a limit. On 142 candidate projects of code searches, the rule has 61 findings in 19 projects.
   A manual review found that all are in code without a limit. 27 of them are in one project, and 7 are in servers for
-  tests. The review of the first version found 3 more findings that were wrong: 2 with a list of permitted numbers, such
-  as `days != 7 && days != 30`, and 1 with a limit outside the closure that gets the memory. The rule is now silent for
-  these.
+  tests. In the reviewed projects, it has 4 more findings: 2 in syncthing are correct, and 2 in minio are in correct code,
+  because only a different node of the cluster can send the number. The reviews of the first version found 4 other
+  findings that were wrong: 2 with a list of permitted numbers, such as `days != 7 && days != 30`, 1 with a limit
+  outside the closure that gets the memory, and 1 with a number from the address of a database. The rule is now silent
+  for these.
 - `request-as-option`: a text of a request is an argument of `git` or `ssh`, and the program can interpret it as an
   option, as in `exec.Command("git", "show", r.FormValue("commit"))`. Tests with git show that `log`, `show`, `diff`,
   `diff-tree`, `rev-list`, `shortlog`, `reflog`, `format-patch`, `blame`, and `archive` write to the file in

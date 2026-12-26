@@ -1044,6 +1044,22 @@
         "symbol": "errorResponseHandler",
         "code": "if _, ok := r.Header[xhttp.AmzWriteOffsetBytes]; ok {",
         "why": "AmzWriteOffsetBytes is x-amz-write-offset-bytes, but the server gives the keys of the header the canonical form. The lookup never finds the header, so the request does not get the error for a call that minio does not support."
+      },
+      {
+        "rule": "request-sized-memory",
+        "file": "cmd/storage-rest-server.go",
+        "symbol": "(*storageRESTServer).ReadFileHandler",
+        "code": "buf := make([]byte, length)",
+        "why": "The number has no limit, but only a different node of the cluster can send this request: it needs a token that the credentials of the owner sign.",
+        "wrong": true
+      },
+      {
+        "rule": "request-sized-memory",
+        "file": "cmd/storage-rest-server.go",
+        "symbol": "(*storageRESTServer).DeleteVersionsHandler",
+        "code": "versions := make([]FileInfoVersions, totalVersions)",
+        "why": "The number has no limit, but only a different node of the cluster can send this request: it needs a token that the credentials of the owner sign.",
+        "wrong": true
       }
     ]
   },
@@ -1502,6 +1518,20 @@
         "symbol": "(*folderDB).periodicCheckpointLocked",
         "code": "slog.Debug(\"Command error\", slog.String(\"db\", s.baseName), slog.String(\"cmd\", cmd), slogutil.Error(err))",
         "why": "The code examines row.Err(), but the log gets err, which is nil here."
+      },
+      {
+        "rule": "request-sized-memory",
+        "file": "lib/api/api.go",
+        "symbol": "(*service).getDBLocalChanged",
+        "code": "files, err := s.model.LocalChangedFolderFiles(folder, page, perpage)",
+        "why": "getPagingParams only refuses a number that is less than 1, and LocalChangedFolderFiles makes a slice with the capacity perpage. A large number stops the program."
+      },
+      {
+        "rule": "request-sized-memory",
+        "file": "lib/api/api.go",
+        "symbol": "(*service).getRandomString",
+        "code": "str := rand.String(length)",
+        "why": "rand.String calls Grow with the number of the parameter length, which has no upper limit. A large number stops the program."
       }
     ]
   },

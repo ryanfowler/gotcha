@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -106,6 +107,20 @@ func examinedText(r *http.Request) {
 		return
 	}
 	_ = make([]item, parseText(c)) // want "the number that parseText gives is the size of new memory"
+}
+
+func ofDatabase(dsn string) {
+	params, _ := url.ParseQuery(dsn)
+	size, _ := strconv.Atoi(params.Get("cache"))
+	_ = make([]item, size)
+	u, _ := url.Parse(dsn)
+	other, _ := strconv.Atoi(u.Query().Get("cache"))
+	_ = make([]item, other)
+}
+
+func ofValues(query url.Values) {
+	size, _ := strconv.Atoi(query.Get("size"))
+	_ = make([]item, size) // want "the number that Atoi gives is the size of new memory"
 }
 
 func inClosure(r *http.Request, run func(func())) {
