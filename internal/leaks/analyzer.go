@@ -92,6 +92,10 @@ func FactPreFilter(a *analysis.Analyzer) func(*types.Package, *types.Info, func(
 		return func(pkg *types.Package, _ *types.Info, pkgFacts func() []analysis.PackageFact) bool {
 			return security.RandomMayExportFacts(pkg, pkgFacts)
 		}
+	case security.RedirectAnalyzer:
+		return func(pkg *types.Package, info *types.Info, _ func() []analysis.PackageFact) bool {
+			return security.RedirectMayExportFacts(pkg, info)
+		}
 	case security.PanicAnalyzer:
 		return func(pkg *types.Package, _ *types.Info, _ func() []analysis.PackageFact) bool {
 			return security.PanicMayExportFacts(pkg)

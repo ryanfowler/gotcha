@@ -1,8 +1,14 @@
 package leaks_test
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"testing"
 
+	"github.com/ryanfowler/gotcha/internal/leaks"
+	"github.com/ryanfowler/gotcha/internal/leaks/security"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -352,4 +358,35 @@ func logout(w http.ResponseWriter, r *http.Request) {
 }
 `,
 	}, "p")
+}
+
+func TestRedirectPreFilter(t *testing.T) {
+	filter := leaks.FactPreFilter(security.RedirectAnalyzer)
+	for _, test := range []struct {
+		name, src string
+		want      bool
+	}{
+		{"text", `func Safe(next string) string { if next == "/" { return "" }; return next }`, true},
+		{"character", `func Safe(next string) bool { return next[0] == '/' }`, true},
+		{"method", `type T struct{}; func (T) Safe(next string) bool { return next[0] == '/' }`, true},
+		{"no slash", `func Safe(next string) bool { return next == "//" }`, false},
+		{"not exported", `func safe(next string) bool { return next[0] == '/' }`, false},
+		{"no text", `func Safe(next int) bool { return next == '/' }`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fset := token.NewFileSet()
+			file, err := parser.ParseFile(fset, "p.go", "package p; "+test.src, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			info := &types.Info{Types: make(map[ast.Expr]types.TypeAndValue), Defs: make(map[*ast.Ident]types.Object)}
+			pkg, err := new(types.Config).Check("p", fset, []*ast.File{file}, info)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := filter(pkg, info, nil); got != test.want {
+				t.Errorf("got %v, want %v", got, test.want)
+			}
+		})
+	}
 }

@@ -3,6 +3,7 @@ package security
 import (
 	"cmp"
 	"fmt"
+	"go/constant"
 	"go/types"
 	"maps"
 	"reflect"
@@ -57,6 +58,47 @@ var RedirectAnalyzer = &analysis.Analyzer{
 	},
 }
 
+// RedirectMayExportFacts reports whether pkg could possibly export a RedirectCheck fact. A different package can call only
+// an exported function or method, and examine finds only functions that name a slash.
+func RedirectMayExportFacts(pkg *types.Package, info *types.Info) bool {
+	if info == nil {
+		return true
+	}
+	slash := false
+	for _, value := range info.Types {
+		if value.Value != nil && isSlash(value.Value) {
+			slash = true
+			break
+		}
+	}
+	if !slash {
+		return false
+	}
+	for id, obj := range info.Defs {
+		if fn, ok := obj.(*types.Func); ok && id.IsExported() && mayCheckText(fn.Signature()) {
+			return true
+		}
+	}
+	return false
+}
+
+// isSlash reports whether value is the text "/" or the character '/'.
+func isSlash(value constant.Value) bool {
+	switch value.Kind() {
+	case constant.String:
+		return constant.StringVal(value) == "/"
+	case constant.Int:
+		number, exact := constant.Int64Val(value)
+		return exact && number == '/'
+	}
+	return false
+}
+
+// mayCheckText reports whether a function with signature possibly examines a text and tells the result.
+func mayCheckText(signature *types.Signature) bool {
+	return answerOf(signature) >= 0 && hasTextParameter(signature)
+}
+
 // redirectChecks tells which functions have an incomplete check of an address.
 type redirectChecks struct {
 	pass  *analysis.Pass
@@ -66,24 +108,19 @@ type redirectChecks struct {
 // namesSlash reports whether fn compares something with a slash.
 func namesSlash(fn *ssa.Function) bool {
 	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-		for _, operand := range instr.Operands(nil) {
-			if text, ok := inspect.StringConst(*operand); ok && text == "/" {
-				return true
-			}
-			if number, ok := inspect.IntConst(*operand); ok && number == '/' {
-				return true
-			}
-		}
-		return false
+		return slices.ContainsFunc(instr.Operands(nil), func(operand *ssa.Value) bool {
+			value, ok := (*operand).(*ssa.Const)
+			return ok && value.Value != nil && isSlash(value.Value)
+		})
 	})
 }
 
 // examine returns the fact for fn, or nil.
 func (r *redirectChecks) examine(fn *ssa.Function) *facts.RedirectCheck {
-	answer := answerOf(fn.Signature)
-	if answer < 0 || !hasTextParameter(fn.Signature) || !namesSlash(fn) {
+	if !mayCheckText(fn.Signature) || !namesSlash(fn) {
 		return nil
 	}
+	answer := answerOf(fn.Signature)
 	receivers := len(fn.Params) - fn.Signature.Params().Len()
 	for i, param := range fn.Params[receivers:] {
 		if !inspect.IsString(param.Type()) {
