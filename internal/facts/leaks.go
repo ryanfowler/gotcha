@@ -92,10 +92,11 @@ type EarlyRead struct {
 type TextPlace uint8
 
 const (
-	InSQL     TextPlace = iota // a part of an SQL statement
-	InPath                     // directly after a folder in the path of a file
-	InCommand                  // a part of a command for a shell, but not the name of a program
-	AsCommand                  // a full command for a shell
+	InSQL        TextPlace = iota // a part of an SQL statement
+	InPath                        // directly after a folder in the path of a file
+	InCommand                     // a part of a command for a shell, but not the name of a program
+	AsCommand                     // a full command for a shell
+	InServedPath                  // as InPath, but http.ServeFile sends the file
 )
 
 // TextUses is the fact that a function puts text parameters at places where they can do harm, and does not examine them.

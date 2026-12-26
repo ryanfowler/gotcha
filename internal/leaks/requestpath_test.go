@@ -91,3 +91,71 @@ func Good(w http.ResponseWriter, r *http.Request, dir string) {
 }
 `)
 }
+
+func TestRequestInPathOfRoute(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleRequestInPath, `package p
+
+import (
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+type server struct{ dir string }
+
+func (s *server) one(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if name == "" {
+		http.Error(w, "no name", 400)
+		return
+	}
+	file, err := os.Open(filepath.Join(s.dir, name)) // want "the path contains the text that PathValue gives"
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer file.Close()
+	io.Copy(w, file)
+}
+
+func (s *server) trimmed(w http.ResponseWriter, r *http.Request) {
+	data, _ := os.ReadFile(filepath.Join(s.dir, strings.TrimPrefix(r.PathValue("path"), "/"))) // want "the path contains the text that PathValue gives"
+	w.Write(data)
+}
+
+func (s *server) load(name string) ([]byte, error) { return os.ReadFile(filepath.Join(s.dir, name)) }
+
+func (s *server) helper(w http.ResponseWriter, r *http.Request) {
+	data, _ := s.load(r.PathValue("name")) // want "load puts the text that PathValue gives into the path at"
+	w.Write(data)
+}
+
+// http.ServeFile refuses a request with two dots in the path.
+func (s *server) serve(w http.ResponseWriter, r *http.Request) {
+	http.ServeFile(w, r, filepath.Join(s.dir, r.PathValue("name")))
+}
+
+func (s *server) send(w http.ResponseWriter, r *http.Request, name string) {
+	http.ServeFile(w, r, filepath.Join(s.dir, name))
+}
+
+func (s *server) serveHelper(w http.ResponseWriter, r *http.Request) {
+	s.send(w, r, r.PathValue("name"))
+}
+
+func (s *server) sendParameter(w http.ResponseWriter, r *http.Request) {
+	s.send(w, r, r.FormValue("name")) // want "send puts the text that FormValue gives into the path at"
+}
+
+func (s *server) checked(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if !filepath.IsLocal(name) {
+		return
+	}
+	os.Remove(filepath.Join(s.dir, name))
+}
+`)
+}

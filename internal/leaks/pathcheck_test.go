@@ -57,6 +57,15 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 	os.Open(filepath.Join(s.dir, name))
 }
 
+func (s *server) route(w http.ResponseWriter, r *http.Request) {
+	name := strings.ReplaceAll(r.PathValue("name"), "../", "") // want "does not stop the path"
+	os.Open(filepath.Join(s.dir, name))
+}
+
+func (s *server) servedRoute(w http.ResponseWriter, r *http.Request) {
+	http.ServeFile(w, r, filepath.Join(s.dir, strings.ReplaceAll(r.PathValue("name"), "../", "")))
+}
+
 func (s *server) startOfClean(w http.ResponseWriter, r *http.Request) {
 	name := filepath.Clean(r.FormValue("name"))
 	if strings.HasPrefix(name, "..") || filepath.IsAbs(name) {

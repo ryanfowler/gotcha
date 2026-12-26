@@ -46,7 +46,7 @@ func hiddenEscapes() (paths []string) {
 // different text.
 func CheckPathChecks(c *inspect.Checker) {
 	opens := false
-	c.EachCallIn(func(*ssa.Function, *ssa.Call, string) { opens = true }, opensRequestPath)
+	c.EachCallIn(func(*ssa.Function, *ssa.Call, string) { opens = true }, opensRequestPath, servesRequestPath)
 	if !opens {
 		return
 	}
@@ -85,7 +85,7 @@ func CheckPathChecks(c *inspect.Checker) {
 func givesPath(v ssa.Value) bool {
 	switch x := v.(type) {
 	case *ssa.Call:
-		return pathFlow.gives.HasFunc(engine.CalleeOf(&x.Call)) && !followsSameText(x, inspect.CalleeName(x))
+		return (pathFlow.gives.HasFunc(engine.CalleeOf(&x.Call)) || givesPathPart(x)) && !followsSameText(x, inspect.CalleeName(x))
 	case *ssa.UnOp:
 		if isEntryName(x) {
 			return !engine.AnyInstr(x.Parent(), func(instr ssa.Instruction) bool {
@@ -116,13 +116,15 @@ type pathRun struct {
 // runPath runs the code after source, which gives name.
 func runPath(source ssa.Value, name string, lists map[*ssa.Global]*textList) pathRun {
 	result := pathRun{name: name}
+	call, ok := source.(*ssa.Call)
+	ofRoute := ok && givesPathPart(call)
 	run := &textRun{steps: maxRunSteps, lists: lists, folder: pathFolder, visit: func(call *ssa.Call, args []any) {
 		callee := engine.CalleeOf(&call.Call)
 		if callee == nil {
 			return
 		}
 		switch {
-		case opensRequestPath.HasFunc(callee):
+		case opensRequestPath.HasFunc(callee) || servesRequestPath.HasFunc(callee) && !ofRoute:
 			if i := slices.IndexFunc(args, func(arg any) bool { _, ok := arg.(string); return ok }); i >= 0 && result.opens == nil && isSecretFile(args[i].(string)) {
 				result.opens, result.path = call, path.Clean(args[i].(string))
 			}
