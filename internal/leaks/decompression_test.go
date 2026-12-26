@@ -146,6 +146,12 @@ func convertedLength(r *http.Request) {
 	gunzip(body)
 }
 
+func gunzipAndCopy(data []byte, length int) {
+	gunzip([]byte(string(rune(length))))
+	_ = make([]byte, length)
+	gunzip(data)
+}
+
 type number int64
 
 func (number) Read(p []byte) (int, error) { return 0, io.EOF }

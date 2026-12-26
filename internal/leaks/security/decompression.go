@@ -180,12 +180,14 @@ func isRequestBody(v ssa.Value) bool {
 	if request == nil || engine.Frame(v.Parent()).Name() == "RoundTrip" { // the request of a client
 		return false
 	}
-	made, ok := engine.Origin(request).(*ssa.Extract)
-	if !ok {
-		return true
+	switch x := engine.Origin(request).(type) {
+	case *ssa.Alloc: // &http.Request{...}
+		return false
+	case *ssa.Extract:
+		call, ok := x.Tuple.(*ssa.Call)
+		return !ok || !makesRequest.HasFunc(engine.CalleeOf(&call.Call))
 	}
-	call, ok := made.Tuple.(*ssa.Call)
-	return !ok || !makesRequest.HasFunc(engine.CalleeOf(&call.Call))
+	return true
 }
 
 // isLongBody reports whether v is the body of a request that the server gets, and the function does not limit it to a

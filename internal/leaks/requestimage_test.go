@@ -12,6 +12,7 @@ func TestUnlimitedImageSize(t *testing.T) {
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"image"
 	"image/gif"
@@ -87,6 +88,32 @@ func examined(r *http.Request) {
 		return
 	}
 	image.Decode(file)
+}
+
+func examinedReader(r *http.Request) {
+	data, _ := io.ReadAll(r.Body)
+	if err := checkImage(bytes.NewReader(data)); err != nil {
+		return
+	}
+	image.Decode(bytes.NewReader(data))
+	file, _, _ := r.FormFile("avatar")
+	if err := checkImage(io.LimitReader(file, 100)); err != nil {
+		return
+	}
+	image.Decode(file)
+}
+
+func examinedBytes(r *http.Request) {
+	data, _ := io.ReadAll(r.Body)
+	if len(data) < 24 || binary.BigEndian.Uint32(data[16:20]) > 1000 || binary.BigEndian.Uint32(data[20:24]) > 1000 {
+		return
+	}
+	png.Decode(bytes.NewReader(data))
+}
+
+func ownRequest(data []byte) {
+	r := &http.Request{Body: io.NopCloser(bytes.NewReader(data))}
+	image.Decode(r.Body)
 }
 
 func checkHeader(h *multipart.FileHeader) bool { return false }

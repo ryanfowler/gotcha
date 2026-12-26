@@ -82,14 +82,12 @@ func (m *memoryUses) find(funcs []*ssa.Function) {
 
 // addFrom adds the parameters of fn that tell how much memory it gets. It reports whether it found a new one.
 func (m *memoryUses) addFrom(fn *ssa.Function, obj *types.Func) (found bool) {
-	isParameter := func(v ssa.Value) bool {
-		_, ok := v.(*ssa.Parameter)
-		return ok && (isLargeInteger(v.Type()) || isData(v.Type()))
-	}
+	isParameter := func(v ssa.Value) bool { _, ok := v.(*ssa.Parameter); return ok }
+	isDataParameter := func(v ssa.Value) bool { return isParameter(v) && isData(v.Type()) }
 	for use := range m.in(fn) {
 		var param ssa.Value
 		if use.kind != facts.MemorySize {
-			param = dataIn(use, isParameter)
+			param = dataIn(use, isDataParameter)
 		} else if number := numberIn(use.value, isParameter); number != nil && !limitsNumber(number, use.at) {
 			param = number
 		}
@@ -105,7 +103,7 @@ func (m *memoryUses) addFrom(fn *ssa.Function, obj *types.Func) (found bool) {
 
 // add adds param to the fact for fn. It reports whether the parameter is new.
 func (m *memoryUses) add(fn *types.Func, param facts.MemoryParameter) bool {
-	if tellsMemory(m.known[fn], param.Param) {
+	if tellsMemory(m.known[fn], param) {
 		return false
 	}
 	if m.known[fn] == nil {
@@ -123,7 +121,7 @@ func (m *memoryUses) addInterface(method implementedMethod) (found bool) {
 		return false
 	}
 	for _, param := range first.Params {
-		lacks := func(fn *types.Func) bool { return !tellsMemory(m.of(fn), param.Param) }
+		lacks := func(fn *types.Func) bool { return !tellsMemory(m.of(fn), param) }
 		if !slices.ContainsFunc(method.by, lacks) && m.add(method.method, param) {
 			found = true
 		}
@@ -146,8 +144,11 @@ func (m *memoryUses) of(fn *types.Func) *facts.UsesMemory {
 	return nil
 }
 
-func tellsMemory(fact *facts.UsesMemory, param int) bool {
-	return fact != nil && slices.ContainsFunc(fact.Params, func(p facts.MemoryParameter) bool { return p.Param == param })
+// tellsMemory reports whether fact has param with the same kind.
+func tellsMemory(fact *facts.UsesMemory, param facts.MemoryParameter) bool {
+	return fact != nil && slices.ContainsFunc(fact.Params, func(p facts.MemoryParameter) bool {
+		return p.Param == param.Param && p.Kind == param.Kind
+	})
 }
 
 // takesQuantity reports whether a parameter of a function can tell how much memory the function gets.

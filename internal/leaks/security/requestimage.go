@@ -27,29 +27,45 @@ var (
 func readsImageSize(fn *ssa.Function) bool {
 	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
-		return ok && engine.CalleeOf(&call.Call) != nil && engine.CalleeOf(&call.Call).Name() == "DecodeConfig"
+		if !ok {
+			return false
+		}
+		callee := engine.CalleeOf(&call.Call)
+		return callee != nil && callee.Name() == "DecodeConfig"
 	})
 }
 
-// refusesData reports whether the code gives data, or the header of its file, before at to an unknown function that can
-// refuse it, as in if err := checkImage(file); err != nil { return err }.
+// refusesData reports whether code before at possibly examines the image in data: it gives data, or the header of its file,
+// to an unknown function that can refuse it, as in if err := checkImage(file); err != nil { return err }, or it reads a
+// number from the bytes.
 func refusesData(data ssa.Value, at ssa.Instruction) bool {
-	if data.Referrers() == nil {
+	return refusesDataSeen(data, at, make(map[ssa.Value]bool))
+}
+
+func refusesDataSeen(data ssa.Value, at ssa.Instruction, seen map[ssa.Value]bool) bool {
+	if seen[data] || data.Referrers() == nil {
 		return false
 	}
-	if open, ok := data.(*ssa.Call); ok && inspect.CalleeName(open) == "(*mime/multipart.FileHeader).Open" && refusesData(open.Call.Args[0], at) {
+	seen[data] = true
+	if open, ok := data.(*ssa.Call); ok && inspect.CalleeName(open) == "(*mime/multipart.FileHeader).Open" && refusesDataSeen(open.Call.Args[0], at, seen) {
 		return true
 	}
 	return slices.ContainsFunc(*data.Referrers(), func(ref ssa.Instruction) bool {
 		switch x := ref.(type) {
-		case *ssa.MakeInterface, *ssa.ChangeInterface, *ssa.Convert:
-			return refusesData(x.(ssa.Value), at)
+		case *ssa.MakeInterface, *ssa.ChangeInterface, *ssa.Convert, *ssa.Slice:
+			return refusesDataSeen(x.(ssa.Value), at, seen)
 		case *ssa.Extract:
-			return !inspect.IsError(x.Type()) && refusesData(x, at)
+			return !inspect.IsError(x.Type()) && refusesDataSeen(x, at, seen)
 		case *ssa.Call:
 			callee := engine.CalleeOf(&x.Call)
+			if keepsData.HasFunc(callee) || limitsData.HasFunc(callee) {
+				return refusesDataSeen(x, at, seen)
+			}
+			if x == at || !canPrecede(x, at) || decodesImage.HasFunc(callee) {
+				return false
+			}
 			fromStdlib := callee != nil && callee.Pkg() != nil && engine.IsStdlibPkg(callee.Pkg().Path())
-			return x != at && !fromStdlib && !decodesImage.HasFunc(callee) && inspect.CanRefuse(x) && canPrecede(x, at)
+			return decodesLength.HasFunc(callee) || !fromStdlib && inspect.CanRefuse(x)
 		}
 		return false
 	})
