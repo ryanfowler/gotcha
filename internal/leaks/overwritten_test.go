@@ -416,6 +416,17 @@ func BadJSON(all [][]byte) (out []*item) {
 	return out
 }
 
+func add(it *item, n int) { it.id += n }
+
+func GoodSum(all []int) (out []*item) {
+	var it item
+	for _, n := range all {
+		add(&it, n)
+		out = append(out, &it)
+	}
+	return out
+}
+
 func decodeNothing(it *item) {}
 
 func Guess() (out []*item) {

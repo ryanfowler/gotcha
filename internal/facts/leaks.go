@@ -52,8 +52,9 @@ type NilPointerError struct {
 
 func (*NilPointerError) AFact() {}
 
-// CallsAgain is the fact that a function calls a function that it gets as a parameter again after it gave an error.
-type CallsAgain struct{}
+// CallsAgain is the fact that a function calls a function that it gets as a parameter again after it gave an error. Params has
+// the indices of these parameters; the receiver is the first parameter of a method.
+type CallsAgain struct{ Params []int }
 
 func (*CallsAgain) AFact() {}
 

@@ -593,6 +593,29 @@ func Do(f func() error) (err error) {
 func Give(f func() error) error { return Do(f) }
 
 func Retry(f func() error) error { return f() }
+
+func Fallback(f, other func() error) error {
+	if err := f(); err != nil {
+		for range 3 {
+			if other() == nil {
+				return nil
+			}
+		}
+		return err
+	}
+	return nil
+}
+
+func failed(err error) bool { return err != nil }
+
+func While(f func() error, more func() bool) error {
+	for more() {
+		if err := f(); failed(err) {
+			return err
+		}
+	}
+	return nil
+}
 `,
 		"p/p.go": `package p
 
@@ -615,6 +638,22 @@ func BadGiven() error {
 func Good() error {
 	cmd := exec.Command("ls")
 	return again.Retry(func() error { return cmd.Run() })
+}
+
+func GoodFirst() error {
+	cmd := exec.Command("ls")
+	return again.Fallback(func() error { return cmd.Run() }, func() error { return nil })
+}
+
+func BadSecond() error {
+	cmd := exec.Command("ls")
+	return again.Fallback(func() error { return nil }, func() error { return cmd.Run() }) // want "each later try fails"
+}
+
+func GoodWhile() error {
+	cmd := exec.Command("ls")
+	done := false
+	return again.While(func() error { done = true; return cmd.Run() }, func() bool { return !done })
 }
 `} {
 		path := filepath.Join(dir, name)

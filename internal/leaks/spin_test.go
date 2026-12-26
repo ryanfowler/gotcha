@@ -672,8 +672,15 @@ type worker struct {
 	alias  chan struct{}
 	given  chan struct{}
 	Public chan struct{}
+	first  chan struct{}
 	jobs   chan int
 }
+
+var early = &worker{first: make(chan struct{}, 1)}
+
+var _ = sendFirst(early.first)
+
+func sendFirst(ch chan struct{}) int { ch <- struct{}{}; return 0 }
 
 func start(given chan struct{}) *worker {
 	alias := make(chan struct{})
@@ -699,6 +706,7 @@ func (w *worker) stop() {
 	close(w.alias)
 	close(w.given)
 	close(w.Public)
+	close(w.first)
 }
 
 func (w *worker) bad() {
@@ -721,6 +729,8 @@ func (w *worker) good() {
 			log.Print("alias")
 		case <-w.given:
 			log.Print("given")
+		case <-w.first:
+			log.Print("first")
 		case <-w.Public:
 			log.Print("public")
 		case n := <-w.jobs:

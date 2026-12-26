@@ -21,17 +21,23 @@ var RetryAnalyzer = &analysis.Analyzer{
 	FactTypes:  []analysis.Fact{new(facts.CallsAgain)},
 	ResultType: reflect.TypeFor[*retryHelpers](),
 	Run: func(pass *analysis.Pass) (any, error) {
-		r := &retryHelpers{pass: pass, known: make(map[*types.Func]bool)}
+		r := &retryHelpers{pass: pass, known: make(map[*types.Func][]int)}
 		// A function can give its parameter to one that comes later, so the search continues until it finds nothing new.
 		for found := true; found; {
 			found = false
 			for _, fn := range pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs {
-				if obj, ok := fn.Object().(*types.Func); ok && !r.known[obj] && r.examine(fn) {
-					r.known[obj], found = true, true
-					if obj.Origin() == obj {
-						pass.ExportObjectFact(obj, new(facts.CallsAgain))
-					}
+				obj, ok := fn.Object().(*types.Func)
+				if !ok {
+					continue
 				}
+				if params := r.examine(fn); len(params) > len(r.known[obj]) {
+					r.known[obj], found = params, true
+				}
+			}
+		}
+		for obj, params := range r.known {
+			if obj.Origin() == obj {
+				pass.ExportObjectFact(obj, &facts.CallsAgain{Params: params})
 			}
 		}
 		return r, nil
@@ -41,7 +47,7 @@ var RetryAnalyzer = &analysis.Analyzer{
 // retryHelpers tells which functions call a parameter again after an error.
 type retryHelpers struct {
 	pass  *analysis.Pass
-	known map[*types.Func]bool // the functions of this package
+	known map[*types.Func][]int // the functions of this package, with the indices of the parameters
 }
 
 var (
@@ -51,34 +57,40 @@ var (
 	singleTry = NameWords{Contains: Words("once noretry no_retry withoutretry without_retry")}
 )
 
-// callsAgain reports whether fn calls a function that it gets as a parameter again after a failure. The code of fn tells
-// it. The name of a function of a different module is a part of its documentation, so it also tells it.
-func (r *retryHelpers) callsAgain(fn *types.Func) bool {
+// callsAgain reports whether call calls a function for which is reports true again after a failure. The code of the called
+// function tells it. The name of a function of a different module is a part of its documentation, so it also tells it.
+func (r *retryHelpers) callsAgain(call *ssa.CallCommon, is func(arg ssa.Value) bool) bool {
+	fn := engine.CalleeOf(call)
+	if fn == nil || !slices.ContainsFunc(call.Args, is) {
+		return false
+	}
 	fn = fn.Origin()
-	if r.known[fn] || fn.Pkg() != nil && fn.Pkg() != r.pass.Pkg && r.pass.ImportObjectFact(fn, new(facts.CallsAgain)) {
-		return true
+	params, fact := r.known[fn], new(facts.CallsAgain)
+	if fn.Pkg() != nil && fn.Pkg() != r.pass.Pkg && r.pass.ImportObjectFact(fn, fact) {
+		params = fact.Params
+	}
+	if len(params) > 0 {
+		return slices.ContainsFunc(params, func(i int) bool { return i < len(call.Args) && is(call.Args[i]) })
 	}
 	return !InKnownModule(r.pass, fn.Pkg()) && retries.Matches(fn.FullName()) && !singleTry.Matches(fn.Name())
 }
 
-// examine reports whether the code of fn calls a parameter again after an error, or gives it to a function that does this.
-func (r *retryHelpers) examine(fn *ssa.Function) bool {
-	isParameter := func(v ssa.Value) bool {
-		_, isParam := engine.Origin(MadeFrom(v)).(*ssa.Parameter)
-		_, isFunc := v.Type().Underlying().(*types.Signature)
-		return isParam && isFunc
+// examine returns the indices of the parameters that the code of fn calls again after an error, or gives to a function that
+// does this.
+func (r *retryHelpers) examine(fn *ssa.Function) (params []int) {
+	for i, param := range fn.Params {
+		if _, isFunc := param.Type().Underlying().(*types.Signature); !isFunc {
+			continue
+		}
+		is := func(v ssa.Value) bool { return engine.Origin(MadeFrom(v)) == param }
+		if engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+			call, ok := instr.(*ssa.Call)
+			return ok && (!call.Call.IsInvoke() && is(call.Call.Value) && repeatsAfterError(call) || r.callsAgain(&call.Call, is))
+		}) {
+			params = append(params, i)
+		}
 	}
-	return slices.ContainsFunc(fn.Params, func(p *ssa.Parameter) bool { return isParameter(p) }) && engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-		call, ok := instr.(*ssa.Call)
-		if !ok {
-			return false
-		}
-		if !call.Call.IsInvoke() && isParameter(call.Call.Value) {
-			return repeatsAfterError(call)
-		}
-		next := engine.CalleeOf(&call.Call)
-		return next != nil && slices.ContainsFunc(call.Call.Args, isParameter) && r.callsAgain(next)
-	})
+	return params
 }
 
 // RetryOf returns the call that calls the function literal fn again after a failure, or nil.
@@ -93,10 +105,7 @@ func (c *Checker) RetryOf(fn *ssa.Function) ssa.CallInstruction {
 			if !ok {
 				continue
 			}
-			if callee := engine.CalleeOf(&call.Call); callee == nil || !helpers.callsAgain(callee) {
-				continue
-			}
-			if slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
+			if helpers.callsAgain(&call.Call, func(arg ssa.Value) bool {
 				closure, ok := MadeFrom(arg).(*ssa.MakeClosure)
 				return ok && closure.Fn == fn
 			}) {
@@ -118,7 +127,8 @@ func repeatsAfterError(call *ssa.Call) bool {
 		return false
 	}
 	succeeded := EdgesIfNil(call.Parent(), err)
-	return engine.Reaches(call, call, Never, func(from, to *ssa.BasicBlock) bool { return slices.Contains(succeeded, Edge{from, to}) })
+	// Without such an edge, the code examines the error in a way that is not known.
+	return len(succeeded) > 0 && engine.Reaches(call, call, Never, func(from, to *ssa.BasicBlock) bool { return slices.Contains(succeeded, Edge{from, to}) })
 }
 
 // errorResult returns the last result of call if it is an error that the code uses, or nil.

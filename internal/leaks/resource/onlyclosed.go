@@ -90,7 +90,7 @@ func (u *channelUses) hasPlace(addr ssa.Value) bool {
 func (u *channelUses) follow() bool {
 	for known := 0; known < len(u.values)+len(u.places); {
 		known = len(u.values) + len(u.places)
-		if known > maxChannelPlaces || slices.ContainsFunc(u.c.Prog.Funcs, func(fn *ssa.Function) bool {
+		if known > maxChannelPlaces || slices.ContainsFunc(u.c.FuncsAndInit(), func(fn *ssa.Function) bool {
 			return engine.AnyInstr(fn, func(instr ssa.Instruction) bool { return !u.examine(instr) })
 		}) {
 			return false
