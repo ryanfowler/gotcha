@@ -13,6 +13,17 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
+// namesAmountColumn matches the other names of a column with an amount that many requests change, in more than one language.
+var namesAmountColumn = inspect.NameWords{Ends: inspect.Words("qty funds seats escrow saldo stok")}
+
+// isAmount reports whether a column has an amount that many requests change.
+func isAmount(column string) bool {
+	return inspect.NamesAmount.Matches(column) || namesAmountColumn.Matches(column)
+}
+
+// namesCart matches the tables that only one person changes, where a lost change has no effect on money or on a stock.
+var namesCart = inspect.NameWords{Contains: inspect.Words("cart basket")}
+
 // checkSQLUpdates reports the changes of an amount with SQL statements that a different request can overwrite:
 //
 //	tx.QueryRow("SELECT balance FROM accounts WHERE id = $1", id).Scan(&balance)
@@ -33,7 +44,7 @@ func checkSQLUpdates(c *inspect.Checker, usesSQLite bool) {
 		table, values, condition := statement.Assignments()
 		for column, value := range values {
 			index := statement.ArgumentAt(value)
-			if index < 0 || index >= len(args) || !inspect.NamesAmount.Matches(column) || examinesRow(condition, column) {
+			if index < 0 || index >= len(args) || !isAmount(column) || namesCart.Matches(table) || examinesRow(condition, column) {
 				continue
 			}
 			reads := scansOf(c, fn, table, column)
@@ -71,13 +82,13 @@ func examinesRow(condition inspect.SQLStatement, column string) bool {
 	})
 }
 
-// An amountRead is a Scan that stores a column with an amount.
+// An amountRead is a Scan that stores a column with an amount or a state.
 type amountRead struct {
 	scan, query *ssa.Call
-	to          ssa.Value // the address of the variable that gets the amount
+	to          ssa.Value // the address of the variable that gets the amount, or nil if only the condition of the read has the column
 }
 
-// scansOf returns the calls in fn that read the column of one row of the table.
+// scansOf returns the calls in fn that read the column of one row of the table, or that have it in their condition. It knows no table with a name in quotes.
 func scansOf(c *inspect.Checker, fn *ssa.Function, table, column string) (reads []*amountRead) {
 	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		scan, ok := instr.(*ssa.Call)
@@ -94,9 +105,14 @@ func scansOf(c *inspect.Checker, fn *ssa.Function, table, column string) (reads 
 			return false
 		}
 		names, from := statement.SelectedColumns()
-		at := slices.Index(names, column)
-		if args, ok := inspect.VariadicArgs(&scan.Call); ok && at >= 0 && len(args) == len(names) && slices.Contains(from, table) {
+		args, ok := inspect.VariadicArgs(&scan.Call)
+		if !ok || len(args) != len(names) || table == "x" || !slices.Contains(from, table) {
+			return false
+		}
+		if at := slices.Index(names, column); at >= 0 {
 			reads = append(reads, &amountRead{scan, query, inspect.MadeFrom(args[at])})
+		} else if where := slices.Index(from, "WHERE"); where >= 0 && slices.Contains(from[where:], column) {
+			reads = append(reads, &amountRead{scan: scan, query: query})
 		}
 		return false
 	})

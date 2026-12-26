@@ -48,24 +48,7 @@ func CheckLostUpdates(c *inspect.Checker) {
 	usesSQLite, _ := c.Pass.ResultOf[SQLiteAnalyzer].(bool)
 	checkSQLUpdates(c, usesSQLite)
 	c.EachNamedCall(func(fn *ssa.Function, save *ssa.Call, name string) {
-		var change *amountChange
-		switch {
-		case savesRow.Has(name):
-			if args := inspect.ArgsOf(&save.Call); len(args) == 2 {
-				change = changeBefore(engine.Origin(args[1]), nil, save)
-			}
-		case savesText.Has(name):
-			if args := inspect.ArgsOf(&save.Call); len(args) == 3 {
-				if change = changeIn(args[2]); change == nil {
-					if row, field := fieldIn(args[2]); field != nil {
-						change = changeBefore(row, field, save)
-					}
-				}
-				if column, ok := inspect.StringConst(args[1]); ok && change != nil && !strings.EqualFold(strings.ReplaceAll(column, "_", ""), change.field.Name()) {
-					return
-				}
-			}
-		}
+		change := changeWrittenBy(save, name)
 		if change == nil || hasVersion(change.row) {
 			return
 		}
@@ -82,6 +65,31 @@ func CheckLostUpdates(c *inspect.Checker) {
 				{Pos: save.Pos(), Label: "the new amount replaces the amount in the database here", Kind: report.StepConflict},
 			})
 	})
+}
+
+// changeWrittenBy returns the change of an amount that a call of gorm writes to the database, or nil. name is the full name of
+// its callee.
+func changeWrittenBy(save *ssa.Call, name string) *amountChange {
+	args := inspect.ArgsOf(&save.Call)
+	switch {
+	case savesRow.Has(name) && len(args) == 2:
+		return changeBefore(engine.Origin(args[1]), nil, save)
+	case savesText.Has(name) && len(args) == 3:
+		change := changeIn(args[2])
+		if row, field := fieldIn(args[2]); change == nil && field != nil {
+			change = changeBefore(row, field, save)
+		}
+		if column, ok := inspect.StringConst(args[1]); ok && change != nil && !namesField(column, change.field) {
+			return nil
+		}
+		return change
+	}
+	return nil
+}
+
+// namesField reports whether column is the column of the field, as is_used for IsUsed.
+func namesField(column string, field *types.Var) bool {
+	return strings.EqualFold(strings.ReplaceAll(column, "_", ""), field.Name())
 }
 
 // An amountChange is a calculation of the new amount in a field from the old amount in the same field.
