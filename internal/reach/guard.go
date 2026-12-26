@@ -289,64 +289,47 @@ type dependence struct {
 //		c.token = newToken()
 //	}
 func (s *setters) replaces(instr ssa.Instruction, name string) dependence {
-	if d := s.locally(instr, name); d.old {
-		return d
-	}
-	return s.called(instr.Parent(), name)
+	return s.locally(instr, name).and(s.called(instr.Parent(), name))
+}
+
+// and returns the dependence of a write that needs the conditions of both d and other.
+func (d dependence) and(other dependence) dependence {
+	return dependence{old: d.old || other.old, zero: d.zero && other.zero}
 }
 
 // locally is replaces with only the conditions in the function of instr.
 func (s *setters) locally(instr ssa.Instruction, name string) dependence {
-	out := dependence{zero: true}
-	first := false // a condition surely holds for the zero value
-	for _, branch := range s.examines(instr.Parent(), name) {
-		b := branch.Block()
-		if !decides(b, instr.Block()) {
-			continue
-		}
-		out.old = true
-		if holds, known := ofZero(branch.Cond, name); known {
-			succ := b.Succs[1]
-			if holds {
-				succ = b.Succs[0]
-			}
-			first = true
-			out.zero = out.zero && reachable([]*ssa.BasicBlock{succ}, b)[instr.Block()]
-		}
+	e := s.examines(instr.Parent(), name)
+	if e == nil {
+		return dependence{zero: true}
 	}
-	out.zero = out.zero && (first || !out.old)
-	return out
+	i := instr.Block().Index
+	return dependence{old: e.decided[i], zero: !e.decided[i] || e.zero[i]}
 }
 
-// called tells how the calls of fn in the package depend on the old value of the variable with the given name.
+// called tells how the calls that lead to fn in the package depend on the old value of the variable with the given name.
 func (s *setters) called(fn *ssa.Function, name string) dependence {
+	fn = engine.Declared(fn)
 	key := setKey{fn, name}
 	known, ok := s.guarded[key]
-	if !ok {
-		known = dependence{zero: true}
-		s.eachCaller(fn, make(map[*ssa.Function]bool), func(call ssa.Instruction) bool {
-			d := s.locally(call, name)
-			if d.old {
-				known.old, known.zero = true, known.zero && d.zero
+	if ok {
+		return known
+	}
+	known = dependence{zero: true}
+	seen := map[*ssa.Function]bool{fn: true}
+	for work := []*ssa.Function{fn}; len(work) > 0; {
+		callee := work[len(work)-1]
+		work = work[:len(work)-1]
+		for _, call := range s.callsOf(callee) {
+			known = known.and(s.locally(call, name))
+			if caller := engine.Declared(call.Parent()); !seen[caller] {
+				seen[caller] = true
+				work = append(work, caller)
 			}
-			return !d.old
-		})
-		s.guarded[key] = known
-	}
-	return known
-}
-
-// eachCaller calls visit for each call of fn in the package. If visit returns true, it continues with the calls of the caller.
-func (s *setters) eachCaller(fn *ssa.Function, seen map[*ssa.Function]bool, visit func(call ssa.Instruction) bool) {
-	if fn = engine.Declared(fn); seen[fn] {
-		return
-	}
-	seen[fn] = true
-	for _, call := range s.callsOf(fn) {
-		if visit(call) {
-			s.eachCaller(call.Parent(), seen, visit)
 		}
 	}
+	s.guarded[key] = known
+	return known
 }
 
 // ofZero returns the result of cond if the variable with the given name has its zero value.
@@ -394,30 +377,6 @@ func ofZero(cond ssa.Value, name string) (holds, known bool) {
 	return constant.Compare(zero, op, k.Value), true
 }
 
-// decides reports whether the result of the condition at the end of b makes a difference for the block target: only one
-// result can lead to it, or only one result surely leads to it or to a block that each path to it runs.
-func decides(b, target *ssa.BasicBlock) bool {
-	if reachable(b.Succs[:1], b)[target] != reachable(b.Succs[1:], b)[target] {
-		return true
-	}
-	// The paths of the two results meet not later than at the first block that dominates target and that b can go around.
-	for target.Idom() != nil && !target.Idom().Dominates(b) {
-		target = target.Idom()
-	}
-	if target.Dominates(b) {
-		return false
-	}
-	surely := func(succ []*ssa.BasicBlock) bool {
-		for around := range reachable(succ, target) {
-			if len(around.Succs) == 0 {
-				return false
-			}
-		}
-		return true
-	}
-	return surely(b.Succs[:1]) != surely(b.Succs[1:])
-}
-
 // callsOf returns the calls of fn in the package.
 func (s *setters) callsOf(fn *ssa.Function) []ssa.Instruction {
 	if s.calls == nil {
@@ -436,25 +395,33 @@ func (s *setters) callsOf(fn *ssa.Function) []ssa.Instruction {
 	return s.calls[engine.Declared(fn)]
 }
 
-// examines returns the branches of fn with a condition that depends on the variable with the given name, also through the
-// functions of the package that fn calls.
-func (s *setters) examines(fn *ssa.Function, name string) []*ssa.If {
-	key := setKey{fn, name}
-	known, ok := s.branches[key]
-	if !ok {
-		known = s.dependents(fn, name)
-		s.branches[key] = known
-	}
-	return known
+// examination tells how the blocks of a function, by their index, depend on the old value of a variable.
+type examination struct {
+	// decided is true if a condition that depends on the old value decides if the block runs.
+	decided []bool
+	// zero is true if the block can run for the zero value. A condition with an unknown result for this value has no result here.
+	zero []bool
 }
 
-func (s *setters) dependents(fn *ssa.Function, name string) (branches []*ssa.If) {
+// examines returns how the blocks of fn depend on the old value of the variable with the given name, also through the
+// functions of the package that fn calls. The result is nil if fn does not read the variable.
+func (s *setters) examines(fn *ssa.Function, name string) *examination {
 	readers := s.readersOf(name)
 	if !readers[engine.Declared(fn)] {
 		return nil
 	}
-	seen := make(map[ssa.Value]bool)
+	key := setKey{fn, name}
+	known, ok := s.examined[key]
+	if !ok {
+		known = s.examine(fn, name, readers)
+		s.examined[key] = known
+	}
+	return known
+}
+
+func (s *setters) examine(fn *ssa.Function, name string, readers map[*ssa.Function]bool) *examination {
 	var work []ssa.Value
+	seen := make(map[ssa.Value]bool)
 	add := func(v ssa.Value) {
 		if !seen[v] {
 			seen[v] = true
@@ -475,39 +442,83 @@ func (s *setters) dependents(fn *ssa.Function, name string) (branches []*ssa.If)
 			}
 		}
 	}
+	if len(work) == 0 {
+		return nil
+	}
+	children := s.controlledBy(fn)
+	e := &examination{decided: make([]bool, len(fn.Blocks))}
+	examining := make([]bool, len(fn.Blocks)) // the blocks that end with a condition that depends on the old value
+	// The block that a run comes from selects the value of a phi.
+	selects := func(b *ssa.BasicBlock) {
+		for _, succ := range b.Succs {
+			for _, instr := range succ.Instrs {
+				phi, ok := instr.(*ssa.Phi)
+				if !ok {
+					break
+				}
+				add(phi)
+			}
+		}
+	}
+	decide := func(branch *ssa.BasicBlock) {
+		selects(branch)
+		for blocks := slices.Clone(children[branch.Index]); len(blocks) > 0; {
+			b := blocks[len(blocks)-1]
+			blocks = blocks[:len(blocks)-1]
+			if !e.decided[b.Index] {
+				e.decided[b.Index] = true
+				selects(b)
+				blocks = append(blocks, children[b.Index]...)
+			}
+		}
+	}
 	for len(work) > 0 {
 		v := work[len(work)-1]
 		work = work[:len(work)-1]
 		for _, ref := range *v.Referrers() {
-			if branch, ok := ref.(*ssa.If); ok {
-				branches = append(branches, branch)
-				for _, phi := range selectedBy(branch.Block()) {
-					add(phi)
-				}
+			if branch, ok := ref.(*ssa.If); ok && !examining[branch.Block().Index] {
+				examining[branch.Block().Index] = true
+				decide(branch.Block())
 			}
 			if next, ok := ref.(ssa.Value); ok {
 				add(next)
 			}
 		}
 	}
-	return branches
+	e.zero = runsForZero(fn, name, examining)
+	return e
 }
 
-// selectedBy returns the phis whose value depends on the condition at the end of b.
-func selectedBy(b *ssa.BasicBlock) (phis []*ssa.Phi) {
-	for join := range reachable(b.Succs, nil) {
-		if first := join.Idom(); first == nil || join == b || !first.Dominates(b) || join.Dominates(b) {
+// runsForZero returns the blocks of fn that a run can get to if the variable with the given name has its zero value. The
+// blocks in examining end with a condition that depends on the variable.
+func runsForZero(fn *ssa.Function, name string, examining []bool) []bool {
+	runs := make([]bool, len(fn.Blocks))
+	for work := []*ssa.BasicBlock{fn.Blocks[0]}; len(work) > 0; {
+		b := work[len(work)-1]
+		work = work[:len(work)-1]
+		if runs[b.Index] {
 			continue
 		}
-		for _, instr := range join.Instrs {
-			phi, ok := instr.(*ssa.Phi)
-			if !ok {
-				break
-			}
-			phis = append(phis, phi)
+		runs[b.Index] = true
+		if !examining[b.Index] {
+			work = append(work, b.Succs...)
+		} else if holds, known := ofZero(b.Instrs[len(b.Instrs)-1].(*ssa.If).Cond, name); known && holds {
+			work = append(work, b.Succs[0])
+		} else if known {
+			work = append(work, b.Succs[1])
 		}
 	}
-	return phis
+	return runs
+}
+
+// controlledBy returns the result of controlled for fn.
+func (s *setters) controlledBy(fn *ssa.Function) [][]*ssa.BasicBlock {
+	known, ok := s.controls[fn]
+	if !ok {
+		known = controlled(fn)
+		s.controls[fn] = known
+	}
+	return known
 }
 
 // readersOf returns the functions of the package that read the variable with the given name, or that call such a function.
@@ -673,11 +684,12 @@ type setters struct {
 	changes  map[*ssa.Function]*changes
 	known    map[setKey]bool // the results of sets
 	funcs    []*ssa.Function
-	calls    map[*ssa.Function][]ssa.Instruction // see callsOf; nil before the first use
-	guarded  map[setKey]dependence               // the results of called
-	readers  map[string]map[*ssa.Function]bool   // the results of readersOf
-	branches map[setKey][]*ssa.If                // the results of examines
-	loads    map[string][]*ssa.UnOp              // see loadsOf; nil before the first use
+	calls    map[*ssa.Function][]ssa.Instruction   // see callsOf; nil before the first use
+	guarded  map[setKey]dependence                 // the results of called
+	readers  map[string]map[*ssa.Function]bool     // the results of readersOf
+	examined map[setKey]*examination               // the results of examines
+	controls map[*ssa.Function][][]*ssa.BasicBlock // the results of controlledBy
+	loads    map[string][]*ssa.UnOp                // see loadsOf; nil before the first use
 }
 
 // changes holds what one function can change itself, and the functions that it calls.
@@ -694,7 +706,7 @@ type setKey struct {
 }
 
 func newSetters(funcs []*ssa.Function) *setters {
-	return &setters{funcs: funcs, guarded: make(map[setKey]dependence), readers: make(map[string]map[*ssa.Function]bool), branches: make(map[setKey][]*ssa.If), changes: make(map[*ssa.Function]*changes), known: make(map[setKey]bool)}
+	return &setters{funcs: funcs, guarded: make(map[setKey]dependence), readers: make(map[string]map[*ssa.Function]bool), examined: make(map[setKey]*examination), controls: make(map[*ssa.Function][][]*ssa.BasicBlock), changes: make(map[*ssa.Function]*changes), known: make(map[setKey]bool)}
 }
 
 // sets reports whether fn can change the variable with the given name, itself or

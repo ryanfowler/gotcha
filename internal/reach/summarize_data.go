@@ -282,10 +282,12 @@ func (d *data) function(fi *lockset.FuncInfo, locks guards) {
 			}
 		}
 		displayName := pkgName + "." + t.Field.String()
-		born := setsNewObject(t)
+		store, ok := t.At().(*ssa.Store)
+		stores := ok && t.Kind == facts.AccessWrite
+		born := setsNewObject(t) || stores && setsAtStart(store)
 		if born {
 			d.born[key] = true
-		} else if store, ok := t.At().(*ssa.Store); ok && t.Kind == facts.AccessWrite && d.givesValue(store) {
+		} else if stores && d.givesValue(store) {
 			d.setIn[key] = append(d.setIn[key], claim.FuncID(fi.Fn))
 		}
 		if t.Var.Exported() && (born || len(d.setIn[key]) > 0) {
@@ -539,7 +541,7 @@ func (d *data) variable(fi *lockset.FuncInfo, instr ssa.Instruction, locks guard
 	u.Again = u.Write && d.prog.InLoop(instr)
 	u.Object = claim.Object{Global: g.Pkg.Pkg.Path() + "." + g.Name()}
 	key, name, consequence := describe(g)
-	if store, ok := instr.(*ssa.Store); ok && startsProgram(fi.Fn) && !engine.IsNilConst(store.Val) {
+	if store, ok := instr.(*ssa.Store); ok && setsAtStart(store) {
 		d.noteInitial(g)
 	} else if ok && d.givesValue(store) {
 		d.setIn[key] = append(d.setIn[key], claim.FuncID(fi.Fn))
@@ -558,9 +560,10 @@ func (d *data) depends(u *use, instr ssa.Instruction, variable ssa.Value) {
 	}
 }
 
-// startsProgram reports whether fn is a function init of the source.
-func startsProgram(fn *ssa.Function) bool {
-	return fn.Parent() == nil && fn.Signature.Recv() == nil && strings.HasPrefix(fn.Name(), "init#")
+// setsAtStart reports whether a function init of the source makes the store, and the value is possibly not nil.
+func setsAtStart(store *ssa.Store) bool {
+	fn := store.Parent()
+	return fn.Parent() == nil && fn.Signature.Recv() == nil && strings.HasPrefix(fn.Name(), "init#") && !engine.IsNilConst(store.Val)
 }
 
 // changesMap reports whether instr changes the elements of a map.

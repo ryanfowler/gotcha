@@ -100,7 +100,7 @@ func SameError(first, second ssa.Value) bool {
 }
 
 // changedBetween reports whether an instruction that changes returns true for can run after
-// from and before to. It goes back from to, because the last change is usually near: a search
+// from and before to, which is not such an instruction. It goes back from to, because the last change is usually near: a search
 // from the start of a generated function with thousands of checks takes minutes.
 func changedBetween(from, to ssa.Instruction, changes func(ssa.Instruction) bool) bool {
 	changed := func(instrs []ssa.Instruction) bool {

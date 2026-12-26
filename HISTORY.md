@@ -1895,6 +1895,8 @@ The analysis changed in these ways:
   - `nil-result-use`: a function literal puts the result in a variable of the outer function, and then examines it (seaweedfs).
   - `busy-wait`: the loop starts again only if a different goroutine changed the value between two reads (frp).
   - `missing-signal`: the wait group is an optional argument, as in `wg[0].Done()` (pocketbase).
+  `goroutine-race` also took it that a field is nil in the first request, although a different function gives it a value. It now names
+  this condition.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

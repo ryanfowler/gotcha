@@ -277,7 +277,8 @@ type datum struct {
 	// SetIn holds the functions that give the field a value that is not nil, also if the
 	// object is still private there. They do this on each path that continues.
 	SetIn []string `json:"t,omitempty"`
-	// Born is true if a function gives the field a value in an object that it makes. The value is possibly nil.
+	// Born is true if code gives the datum a value before a request can use it: in an object that a function makes, in the
+	// declaration of a package variable, or in a function init. The value is possibly nil.
 	Born bool `json:"b,omitempty"`
 }
 

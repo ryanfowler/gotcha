@@ -156,7 +156,11 @@ func (p *Program) registers(fn string) bool {
 
 // changes reports whether other code than the writes that depend on the old value gives d a value.
 func (p *Program) changes(d packageDatum) bool {
-	return len(d.SetIn) > 0 || slices.ContainsFunc(d.Uses, func(u use) bool { return u.Write && !u.Lazy && !u.Renews })
+	renews := func(fn string) bool {
+		return slices.ContainsFunc(d.Uses, func(u use) bool { return u.Renews && u.Func == fn })
+	}
+	return slices.ContainsFunc(d.SetIn, func(fn string) bool { return !renews(fn) }) ||
+		slices.ContainsFunc(d.Uses, func(u use) bool { return u.Write && !u.Lazy && !u.Renews })
 }
 
 // resets reports whether a request can assign d at any time. A lazy write can

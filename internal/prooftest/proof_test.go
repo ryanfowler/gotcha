@@ -883,6 +883,98 @@ func routes() []string {
 	return []string{"/hits"}
 }
 `},
+	{name: "earlyreturn", rule: report.RuleRequestRace, code: `
+type counter struct{ left int }
+
+func (c *counter) dec() { c.left-- }
+
+func (c *counter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if c.left == 0 {
+		return
+	}
+	c.dec()
+}
+
+func routes() []string {
+	http.Handle("/hits", &counter{})
+	return []string{"/hits"}
+}
+`},
+	{name: "twolimits", rule: report.RuleRequestRace, code: `
+type counter struct{ left int }
+
+func (c *counter) add() {
+	if c.left < 10 {
+		c.left++
+	}
+}
+
+func (c *counter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if c.left > 0 {
+		c.add()
+	}
+}
+
+func routes() []string {
+	http.Handle("/hits", &counter{})
+	return []string{"/hits"}
+}
+`},
+	{name: "tokeninfieldinit", rule: report.RuleGoroutineRace, code: `
+type token struct{ usable bool }
+
+type client struct{ token *token }
+
+var shared = &client{}
+
+func init() { shared.token = &token{usable: true} }
+
+func routes() []string {
+	c := shared
+	http.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if c.token == nil || !c.token.usable {
+			c.token = &token{}
+		}
+	})
+	return []string{"/token"}
+}
+`},
+	{name: "tokenbyconstructor", rule: report.RuleGoroutineRace, code: `
+type token struct{ usable bool }
+
+type client struct{ token *token }
+
+var shared = &client{}
+
+func newClient() *client { return &client{token: &token{usable: true}} }
+
+func routes() []string {
+	c := newClient()
+	http.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if c.token == nil || !c.token.usable {
+			c.token = &token{}
+		}
+	})
+	return []string{"/token"}
+}
+`},
+	{name: "tokennotset", rule: report.RuleGoroutineRace, shows: "race", code: `
+type token struct{ usable bool }
+
+type client struct{ token *token }
+
+var shared = &client{}
+
+func routes() []string {
+	c := shared
+	http.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if c.token == nil || !c.token.usable {
+			c.token = &token{}
+		}
+	})
+	return []string{"/token"}
+}
+`},
 	{name: "emptytoken", rule: report.RuleRequestRace, shows: "race", code: tokens + `
 func routes() []string {
 	http.Handle("/token", &client{})
