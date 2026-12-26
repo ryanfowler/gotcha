@@ -22,8 +22,12 @@ var (
 	opensPort   = engine.NewFuncSet(map[string]string{"net": "Listen ListenTCP ListenUnix", "crypto/tls": "Listen", "(*net.ListenConfig)": "Listen"})
 	// opensLocalPort matches the functions whose clients are the host of a virtual machine or its guests.
 	opensLocalPort = engine.NewFuncSet(map[string]string{"github.com/mdlayher/vsock": "Listen ListenContextID"})
-	// wrapsConn matches the functions whose result reads from the connection that is the first argument.
-	wrapsConn = engine.NewFuncSet(map[string]string{"bufio": "NewReader NewReaderSize NewReadWriter", "crypto/tls": "Server"})
+	// wrapsConn matches the functions whose result uses the connection that is the first argument.
+	wrapsConn = engine.NewFuncSet(map[string]string{
+		"bufio":                      "NewReader NewReaderSize NewReadWriter NewScanner NewWriter NewWriterSize",
+		"crypto/tls":                 "Server",
+		"encoding/json encoding/gob": "NewDecoder NewEncoder",
+	})
 	// readsBytes matches the functions and methods that fill a buffer from a reader.
 	readsBytes = engine.NewFuncSet(map[string]string{
 		"io": "ReadFull ReadAtLeast",

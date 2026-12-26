@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleClientStopsServer      = "client-stops-server"
 	RuleOpenWebSocket          = "websocket-from-any-site"
 	RuleUnlimitedMessage       = "unlimited-message-length"
 	RuleReusedRequestText      = "reused-request-text"

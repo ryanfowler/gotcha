@@ -208,10 +208,10 @@ func examinesFiberText(pass *analysis.Pass, fn *ssa.Function, text *ssa.Call) bo
 
 // examinesEntryOf reports whether the code possibly examines the entry of the map data with this key. It also reports this
 // for a loop over keys, and if a function that can refuse the data gets the map or the entry.
-func examinesEntryOf(pass *analysis.Pass, data *ssa.Alloc, key string) bool {
+func examinesEntryOf(pass *analysis.Pass, data ssa.Value, key string) bool {
 	isEntry := func(v ssa.Value) bool {
 		entry, ok := engine.Origin(v).(*ssa.Lookup)
-		if !ok || rootOf(entry.X) != ssa.Value(data) {
+		if !ok || rootOf(entry.X) != data {
 			return false
 		}
 		text, isConst := inspect.StringConst(entry.Index)
@@ -222,7 +222,7 @@ func examinesEntryOf(pass *analysis.Pass, data *ssa.Alloc, key string) bool {
 		if load, ok := v.(*ssa.UnOp); ok {
 			v = load.X
 		}
-		return v == ssa.Value(data)
+		return v == data
 	}
 	return engine.AnyInstr(data.Parent(), func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
@@ -232,11 +232,11 @@ func examinesEntryOf(pass *analysis.Pass, data *ssa.Alloc, key string) bool {
 			return x.CommaOk && isEntry(x.X)
 		case *ssa.MapUpdate:
 			text, isConst := inspect.StringConst(x.Key)
-			return isConst && text == key && rootOf(x.Map) == ssa.Value(data)
+			return isConst && text == key && rootOf(x.Map) == data
 		case *ssa.BinOp:
 			return isEntry(x.X) || isEntry(x.Y)
 		case *ssa.Call:
-			if inspect.FillsFromRequest(x) || !inspect.CanRefuse(x) {
+			if inspect.FillsFromRequest(x) || decodesMessage.HasFunc(engine.CalleeOf(&x.Call)) || unmarshals.HasFunc(engine.CalleeOf(&x.Call)) || !inspect.CanRefuse(x) {
 				return false
 			}
 			args, callee := inspect.ArgsOf(&x.Call), engine.CalleeOf(&x.Call)

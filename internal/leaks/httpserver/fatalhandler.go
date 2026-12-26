@@ -10,14 +10,6 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// endsProcess matches the functions that write a message and end the process.
-var endsProcess = engine.NewFuncSet(map[string]string{
-	"log (*log.Logger) github.com/golang/glog k8s.io/klog/v* github.com/sirupsen/logrus " +
-		"(*github.com/sirupsen/logrus.Logger) (*github.com/sirupsen/logrus.Entry) " +
-		"(github.com/sirupsen/logrus.FieldLogger) (github.com/sirupsen/logrus.StdLogger) " +
-		"(github.com/sirupsen/logrus.Ext1FieldLogger) (*go.uber.org/zap.Logger) (*go.uber.org/zap.SugaredLogger)": "Fatal Fatalf Fatalln Fatalw",
-})
-
 // maxHandlerCalls is the number of calls from a handler to the function that ends the process.
 const maxHandlerCalls = 3
 
@@ -43,7 +35,7 @@ func CheckFatalHandlers(c *inspect.Checker) {
 				if !ok {
 					return false
 				}
-				if callee := engine.CalleeOf(&call.Call); endsProcess.HasFunc(callee) || inspect.LogsFatal(call) {
+				if inspect.LogsFatal(call) {
 					if !needsImpossibleError(call, path) {
 						reportFatalHandler(c, handler, fn, path, call)
 					}
@@ -75,7 +67,7 @@ var failsInTheory = engine.NewFuncSet(map[string]string{
 // the calls that lead to the function of fatal. The nearest check of an error decides. It can be in a caller.
 func needsImpossibleError(fatal *ssa.Call, path []*ssa.Call) bool {
 	for at := fatal; ; at, path = path[len(path)-1], path[:len(path)-1] {
-		if err := failureBefore(at); err != nil {
+		if err := inspect.FailureBefore(at); err != nil {
 			made := sourceOf(err, path)
 			return made != nil && failsInTheory.HasFunc(engine.CalleeOf(&made.Call))
 		}
@@ -83,18 +75,6 @@ func needsImpossibleError(fatal *ssa.Call, path []*ssa.Call) bool {
 			return false
 		}
 	}
-}
-
-// failureBefore returns the error that is not nil whenever call runs, because the nearest check of an error examines it.
-func failureBefore(call *ssa.Call) (err ssa.Value) {
-	engine.VisitConditions(call, func(branch *ssa.If, holds bool) bool {
-		check, ok := inspect.FactOf(branch.Cond, holds)
-		if ok && check.IsNilCheck() && !check.Holds && inspect.IsError(check.X.Type()) {
-			err = check.X
-		}
-		return err == nil
-	})
-	return err
 }
 
 // sourceOf returns the call that gives err. If err is a parameter, the last call of path has the argument for it.

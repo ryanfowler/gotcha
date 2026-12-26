@@ -685,8 +685,19 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-One hundred and eight more rules now also run by default:
+One hundred and nine more rules now also run by default:
 
+- `client-stops-server`: a goroutine of a server for WebSockets or TCP connections with which one client can stop the
+  server for all clients. The goroutine calls `log.Fatal`, `os.Exit`, or `panic` if the connection fails or if a message
+  is not correct JSON. Or it panics if a message does not have the expected form, as in `message["room"].(string)` or
+  `strings.Split(line, " ")[1]`. The server `net/http` recovers from a panic of a handler, but not from a panic of a
+  goroutine that a handler starts. The rule is silent if a function of the goroutine recovers from a panic, if the
+  program accepts only one connection, and if the package is also a client of WebSockets. Scans of 405 projects that
+  code searches found give 40 findings in 33 projects. gotcha could not load 92 of these projects, and could load 92
+  others only in part. Many of the projects are small or are exercises. In 38 findings, one client stops the server for
+  the other clients. 2 findings, both in the control program of a benchmark, are not clear, because the author possibly
+  wants to stop there. The scans also gave 1 finding in a server for tests. The rules of security for constant keys and
+  for servers now ignore packages with names such as `httptest`.
 - `unlimited-message-length`: a server reads a length of 32 or 64 bits from a client and makes a buffer of this size
   without a limit. In a test program, 8 short connections that each send 4 bytes increase the memory of the server to
   2.3 GB. A length of 64 bits causes a panic, which stops the process. The rule examines the direction of each
