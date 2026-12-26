@@ -1325,6 +1325,194 @@ func read(name string) (err error) {
 	return err
 }
 `},
+	// Other code changes the error, or tells about it.
+	{name: "deferredcleared", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+func read(name string) (err error) {
+	defer done(err)
+	defer func() { err = nil }()
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredother", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+func read(name string) (err error) {
+	defer done(err)
+	defer func() {
+		if err != nil {
+			done(err)
+		}
+	}()
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredotherfirst", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+func read(name string) (err error) {
+	defer func() { done(err) }()
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredpointer", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+func finish(err *error) { done(*err) }
+
+func read(name string) (err error) {
+	defer done(err)
+	defer finish(&err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredalias", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+var tell = done
+
+func read(name string) (err error) {
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		tell(err)
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredhelper", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+func call(f func(error), err error) { f(err) }
+
+func read(name string) (err error) {
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		call(done, err)
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredliteral", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+func read(name string) (err error) {
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		func() { done(err) }()
+		return err
+	}
+	return nil
+}
+`},
+	// The function does not use the error, also through a different function.
+	{name: "deferredignored", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+func ignore(error) {}
+
+func forward(err error) { ignore(err) }
+
+func read(name string) (err error) {
+	defer forward(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredbound", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+type logger struct{}
+
+func (logger) ignore(error) {}
+
+func read(name string) (err error) {
+	end := logger{}.ignore
+	defer end(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredexpression", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+type logger struct{}
+
+func (logger) ignore(error) {}
+
+func read(name string) (err error) {
+	defer logger.ignore(logger{}, err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredgeneric", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+func ignore[T any](T) {}
+
+func read(name string) (err error) {
+	defer ignore(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
 	// No caller gives the mode with the failure.
 	{name: "deferredmode", rule: report.RuleDeferredNilError, code: `
 func demo() { read("all") }

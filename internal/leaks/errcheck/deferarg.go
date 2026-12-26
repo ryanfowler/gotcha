@@ -199,45 +199,125 @@ func reportDeferredArgument(c *inspect.Checker, fn *ssa.Function, deferred *ssa.
 }
 
 // failingReturn returns the first return statement that gives variable to the caller as an error that is not nil, if a run surely
-// gets to such a statement after the defer statement. It returns nil if this is not certain, or if the deferred function does not
-// use its argument i.
+// gets to such a statement after the defer statement. It returns nil if this is not certain, if the deferred function does not
+// use its argument i, or if other code of the function possibly tells about the error or changes it.
 func failingReturn(c *inspect.Checker, deferred *ssa.Defer, i int, variable *types.Var) *ssa.Return {
 	fn := deferred.Parent()
 	results := fn.Signature.Results()
 	last := results.Len() - 1
-	if last < 0 || !inspect.IsError(results.At(last).Type()) || !usesParameter(&deferred.Call, i) {
+	if last < 0 || !inspect.IsError(results.At(last).Type()) || !usesArgument(&deferred.Call, i) {
 		return nil
-	}
-	// The code can also call the function itself before it returns the error.
-	again := func(instr ssa.Instruction) bool {
-		call, ok := instr.(*ssa.Call)
-		return ok && engine.Origin(call.Call.Value) == engine.Origin(deferred.Call.Value)
 	}
 	var failures []ssa.Instruction
 	for _, b := range fn.Blocks {
-		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !ok || b == fn.Recover || results.At(last) != variable && returnedVariable(c, ret, last) != variable {
-			continue
-		}
-		if isFailure(engine.ReturnedValue(ret, last), ret) {
+		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && b != fn.Recover &&
+			(results.At(last) == variable || returnedVariable(c, ret, last) == variable) && isFailure(engine.ReturnedValue(ret, last), ret) {
 			failures = append(failures, ret)
 		}
+		for _, instr := range b.Instrs {
+			if other, ok := instr.(*ssa.Defer); ok && other != deferred && getsError(other) {
+				return nil
+			}
+		}
 	}
-	if !c.Outcomes().GetsToOne(deferred, failures, again) {
+	// The code can call the function itself before it returns the error, also with a different name.
+	tells := func(instr ssa.Instruction) bool {
+		call, ok := instr.(ssa.CallInstruction)
+		return ok && instr != deferred && (getsError(call) || engine.Origin(call.Common().Value) == engine.Origin(deferred.Call.Value))
+	}
+	if !c.Outcomes().GetsToOne(deferred, failures, tells) {
 		return nil
 	}
 	return slices.MinFunc(failures, func(a, b ssa.Instruction) int { return cmp.Compare(a.Pos(), b.Pos()) }).(*ssa.Return)
 }
 
-// usesParameter reports whether the function of call uses its parameter for the argument i of the source. A function whose
+// getsError reports whether the function of call gets an error, or a function literal that uses the variable of one. A function that
+// makes a new error of its arguments, or examines them, does not count.
+func getsError(call ssa.CallInstruction) bool {
+	common := call.Common()
+	if callee := engine.CalleeOf(common); engine.FuncIs(callee, "fmt.Errorf") || callee != nil && callee.Pkg() != nil && callee.Pkg().Path() == "errors" {
+		return false
+	}
+	return slices.ContainsFunc(append(inspect.ArgsOf(common), common.Value), func(v ssa.Value) bool {
+		if closure, ok := engine.Origin(v).(*ssa.MakeClosure); ok {
+			return slices.ContainsFunc(closure.Bindings, func(variable ssa.Value) bool {
+				pointer, ok := variable.Type().Underlying().(*types.Pointer)
+				return ok && inspect.IsError(pointer.Elem()) || inspect.IsError(variable.Type())
+			})
+		}
+		if pointer, ok := v.Type().Underlying().(*types.Pointer); ok && inspect.IsError(pointer.Elem()) {
+			return true
+		}
+		isReceiver := common.IsInvoke() && v == common.Value // as in err.Error()
+		return !isReceiver && inspect.IsError(v.Type()) && !engine.IsNilConst(v)
+	})
+}
+
+// maxForwards is the largest number of functions that give a parameter to each other before usesArgument stops.
+const maxForwards = 4
+
+// usesArgument reports whether the function of call uses its parameter for the argument i of the source. A function whose
 // code is not known has a use for it.
-func usesParameter(call *ssa.CallCommon, i int) bool {
-	callee := call.StaticCallee()
-	if callee == nil || len(callee.Blocks) == 0 {
+func usesArgument(call *ssa.CallCommon, i int) bool {
+	callee := inspect.LiteralOf(call.Value)
+	if call.IsInvoke() || callee == nil || len(callee.Blocks) == 0 {
 		return true
 	}
-	i = min(i, call.Signature().Params().Len()-1) + len(callee.Params) - call.Signature().Params().Len()
-	return slices.ContainsFunc(*callee.Params[i].Referrers(), func(ref ssa.Instruction) bool { _, ok := ref.(*ssa.DebugRef); return !ok })
+	params := call.Signature().Params().Len()
+	return usesParameter(callee.Params[min(i, params-1)+len(callee.Params)-params], maxForwards)
+}
+
+// usesParameter reports whether the code does more with v than to give it to a function that does not use it.
+func usesParameter(v ssa.Value, depth int) bool {
+	if depth == 0 {
+		return false // not known, so no proof
+	}
+	return slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.DebugRef:
+			return false
+		case *ssa.ChangeType:
+			return usesParameter(x, depth)
+		case *ssa.ChangeInterface:
+			return usesParameter(x, depth)
+		case *ssa.MakeInterface:
+			return usesParameter(x, depth)
+		case *ssa.Store:
+			variable, ok := x.Addr.(*ssa.Alloc) // a function literal uses the parameter
+			return !ok || usesVariable(variable, depth)
+		case ssa.CallInstruction:
+			callee := inspect.LiteralOf(x.Common().Value)
+			if x.Common().IsInvoke() || callee == nil || len(callee.Blocks) == 0 {
+				return true
+			}
+			for i, arg := range x.Common().Args {
+				if arg == v && usesParameter(callee.Params[i], depth-1) {
+					return true
+				}
+			}
+			return false
+		}
+		return true
+	})
+}
+
+// usesVariable is usesParameter for the value in the variable at addr.
+func usesVariable(addr ssa.Value, depth int) bool {
+	if depth == 0 {
+		return false
+	}
+	return slices.ContainsFunc(*addr.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.DebugRef, *ssa.Store:
+			return false
+		case *ssa.UnOp:
+			return usesParameter(x, depth)
+		case *ssa.MakeClosure:
+			i := slices.Index(x.Bindings, addr)
+			return usesVariable(x.Fn.(*ssa.Function).FreeVars[i], depth-1)
+		}
+		return true
+	})
 }
 
 // returnedVariable returns the variable that a return statement gives as the result i, or nil.
