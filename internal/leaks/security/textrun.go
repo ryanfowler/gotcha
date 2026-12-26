@@ -24,7 +24,8 @@ import (
 // texts, numbers, bools, errors, and the results of url.Parse. It follows the two branches of a condition that it does not
 // know. If the condition depends on the text, it follows none: the code possibly examines the text there.
 //
-// The values are of the type string, int64, bool, *url.URL, nilValue, failure, position, or []any for more than one result.
+// The values are of the type string, int64, bool, *url.URL, *textList, nilValue, failure, position, or []any for more than one
+// result.
 // A value can also be unknown, or derived if it is unknown and depends on the text.
 type textRun struct {
 	// give returns the result of call, if the caller of the run knows it. It is not nil.
@@ -36,6 +37,8 @@ type textRun struct {
 	read  func(field ssa.Value) (value any, ok bool)
 	write func(field *ssa.FieldAddr, value any)
 	steps int // the number of instructions that the run can still use
+	// lists has the lists of texts in variables of the package, see constantLists. It can be nil.
+	lists map[*ssa.Global]*textList
 
 	start ssa.Instruction // see from
 }
@@ -47,6 +50,9 @@ type (
 	failure  struct{} // an error that is not nil
 	position int      // the next byte of a loop over a text
 
+	// textList is a list of constant texts.
+	textList struct{ texts []string }
+
 	// plain is a known value that the code calculates only from constants, such as the number of a step in a loop.
 	plain struct{ value any }
 )
@@ -55,7 +61,7 @@ const (
 	maxRunSteps   = 10000
 	maxRunDepth   = 3
 	maxRunResults = 8  // of one function
-	maxRunStates  = 16 // of one block
+	maxRunStates  = 64 // of one block
 )
 
 // complete reports whether the run did not stop too early.
@@ -110,8 +116,12 @@ func (r *textRun) call(fn *ssa.Function, args []any, depth int) (results []any) 
 func (f functionRun) enter(b, from *ssa.BasicBlock, env environment) {
 	enterBlock(b, from, env)
 	states := f.states[b]
-	if len(states) == maxRunStates || slices.ContainsFunc(states, func(known environment) bool { return reflect.DeepEqual(known, env) }) {
-		return // for example, a loop whose first steps the run already knows
+	if slices.ContainsFunc(states, func(known environment) bool { return reflect.DeepEqual(known, env) }) {
+		return
+	}
+	if len(states) == maxRunStates { // for example, a loop with many steps
+		f.steps = 0
+		return
 	}
 	f.states[b] = append(states, maps.Clone(env))
 	f.block(b, 0, env)
@@ -164,6 +174,10 @@ func (f functionRun) block(b *ssa.BasicBlock, start int, env environment) {
 			}
 			env.set(x, results[0])
 		case ssa.Value:
+			if list := f.listOf(x); list != nil {
+				env.set(x, plain{list})
+				continue
+			}
 			if f.read != nil {
 				if value, ok := f.read(x); ok {
 					env.set(x, value)
@@ -304,8 +318,11 @@ func (r *textRun) result(call *ssa.Call, env environment, depth int) []any {
 		return []any{result}
 	}
 	if inspect.IsBuiltin(&call.Call, "len") {
-		if text, ok := args[0].(string); ok {
-			return []any{int64(len(text))}
+		switch x := args[0].(type) {
+		case string:
+			return []any{int64(len(x))}
+		case *textList:
+			return []any{int64(len(x.texts))}
 		}
 		return []any{result}
 	}
@@ -315,6 +332,12 @@ func (r *textRun) result(call *ssa.Call, env environment, depth int) []any {
 	}
 	if fn := textFuncs[callee.FullName()]; fn != nil {
 		return []any{callTextFunc(fn, args)}
+	}
+	if callee.FullName() == "slices.Contains" {
+		list, isList := args[0].(*textList)
+		if text, ok := args[1].(string); ok && isList {
+			return []any{slices.Contains(list.texts, text)}
+		}
 	}
 	if fn := call.Call.StaticCallee(); fn != nil && fn.Pkg != nil && fn.Pkg == call.Parent().Pkg {
 		for i, arg := range call.Call.Args {
@@ -379,6 +402,87 @@ func callTextFunc(fn any, args []any) any {
 		return results[0]
 	}
 	return results
+}
+
+// listOf returns the list of constant texts that v is, or nil.
+func (r *textRun) listOf(v ssa.Value) *textList {
+	switch x := v.(type) {
+	case *ssa.Slice:
+		if onlyReadsList(x) {
+			return textListOf(x)
+		}
+	case *ssa.UnOp:
+		if variable, ok := x.X.(*ssa.Global); ok && x.Op == token.MUL {
+			return r.lists[variable]
+		}
+	}
+	return nil
+}
+
+// textListOf returns the list of constant texts that the code makes with slice, or nil if there is none.
+func textListOf(slice *ssa.Slice) *textList {
+	list := new(textList)
+	for _, element := range inspect.ElementsOf(slice) {
+		text, ok := inspect.StringConst(element)
+		if !ok {
+			return nil
+		}
+		list.texts = append(list.texts, text)
+	}
+	if list.texts == nil {
+		return nil
+	}
+	return list
+}
+
+// constantLists returns the variables of a package that have a list of constant texts. The functions funcs, with the
+// initializer of the package, can only read such a variable.
+func constantLists(funcs []*ssa.Function) map[*ssa.Global]*textList {
+	lists, changed := make(map[*ssa.Global]*textList), make(map[*ssa.Global]bool)
+	for _, fn := range funcs {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if store, ok := instr.(*ssa.Store); ok {
+					if variable, ok := store.Addr.(*ssa.Global); ok && lists[variable] == nil {
+						if slice, ok := store.Val.(*ssa.Slice); ok {
+							if lists[variable] = textListOf(slice); lists[variable] != nil {
+								continue
+							}
+						}
+					}
+				}
+				if load, ok := instr.(*ssa.UnOp); ok && load.Op == token.MUL && onlyReadsList(load) {
+					continue
+				}
+				for _, operand := range instr.Operands(nil) {
+					if variable, ok := (*operand).(*ssa.Global); ok {
+						changed[variable] = true
+					}
+				}
+			}
+		}
+	}
+	maps.DeleteFunc(lists, func(variable *ssa.Global, list *textList) bool { return list == nil || changed[variable] })
+	return lists
+}
+
+// onlyReadsList reports whether the code only reads the elements of list.
+func onlyReadsList(list ssa.Value) bool {
+	return !slices.ContainsFunc(*list.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.IndexAddr:
+			return slices.ContainsFunc(*x.Referrers(), func(use ssa.Instruction) bool {
+				load, ok := use.(*ssa.UnOp)
+				return !ok || load.Op != token.MUL
+			})
+		case *ssa.Call:
+			callee := engine.CalleeOf(&x.Call)
+			return !inspect.IsBuiltin(&x.Call, "len") && !engine.FuncIs(callee, "slices.Contains") && !engine.FuncIs(callee, "strings.Join")
+		case *ssa.DebugRef:
+			return false
+		}
+		return true
+	})
 }
 
 // value returns the value of v.
@@ -491,6 +595,14 @@ func (env environment) calculate(instr ssa.Value) (result any, ok bool) {
 				return nil, false
 			}
 			return int64(text[index]), true
+		}
+	case *ssa.IndexAddr:
+		list, isList := env.value(x.X).(*textList)
+		if index, ok := env.value(x.Index).(int64); ok && isList {
+			if index < 0 || index >= int64(len(list.texts)) {
+				return nil, false
+			}
+			return list.texts[index], true
 		}
 	case *ssa.Slice:
 		if text, ok := env.value(x.X).(string); ok {

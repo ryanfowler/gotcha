@@ -40,25 +40,19 @@ var sharedDomains = inspect.Words(".vercel.app .netlify.app .herokuapp.com .gith
 // The rule runs the code with an origin that the check must refuse, and collects the texts with which the code compares a
 // part of the origin. It makes an origin for each of these texts, and runs the code again.
 func CheckOriginChecks(c *inspect.Checker) {
+	var lists map[*ssa.Global]*textList
 	reported := make(map[*ssa.Function]bool)
-	examine := func(fn *ssa.Function, permits func(origin string, visit func(*ssa.Call, []any)) bool) {
-		var parts []originPart
-		for _, origin := range otherOrigins {
-			if permits(origin, func(call *ssa.Call, args []any) {
-				if part, ok := partOf(call, args); ok && !slices.Contains(parts, part) {
-					parts = append(parts, part)
-				}
-			}) {
-				return
-			}
+	examine := func(permits func(origin string, visit func(*ssa.Call, []any)) permission) {
+		if lists == nil {
+			lists = constantLists(c.FuncsAndInit())
 		}
-		for _, part := range parts {
+		for _, part := range comparedParts(otherOrigins, permits) {
 			check := part.call.Parent()
 			if reported[check] || isForTests(c, check, part.call.Pos()) {
 				continue
 			}
 			for _, origin := range part.hostileOrigins() {
-				if permits(origin, nil) {
+				if permits(origin, nil).given {
 					reported[check] = true
 					reportOriginCheck(c, part, origin)
 					break
@@ -80,26 +74,47 @@ func CheckOriginChecks(c *inspect.Checker) {
 					}
 				case *ssa.Store:
 					if check := originFunc(x); check != nil {
-						examine(check, func(origin string, visit func(*ssa.Call, []any)) bool { return returnsTrue(check, origin, visit) })
+						examine(func(origin string, visit func(*ssa.Call, []any)) permission {
+							return returnsTrue(check, origin, lists, visit)
+						})
 					}
 				}
 			}
 		}
 		if source != nil {
-			examine(fn, func(origin string, visit func(*ssa.Call, []any)) bool { return permitsOrigin(source, origin, visit) })
+			examine(func(origin string, visit func(*ssa.Call, []any)) permission {
+				return permitsOrigin(source, origin, lists, visit)
+			})
 		}
 	}
 }
 
-func reportOriginCheck(c *inspect.Checker, part originPart, origin string) {
-	why := "an attacker can register this name"
-	if slices.Contains(sharedDomains, strings.ToLower(part.text)) {
-		why = "each person can make a website below " + part.text[1:]
+// A permission tells what a run learned about a text.
+type permission struct {
+	given    bool // the code permits the text on one path
+	complete bool // the run examined all paths, so the code refuses the text if given is false
+}
+
+// comparedParts returns the comparisons that the code does with the texts others. It returns none if the code possibly
+// permits one of them.
+func comparedParts(others []string, permits func(text string, visit func(*ssa.Call, []any)) permission) (parts []hostPart) {
+	for _, other := range others {
+		if p := permits(other, func(call *ssa.Call, args []any) {
+			if part, ok := partOf(call, args); ok && !slices.Contains(parts, part) {
+				parts = append(parts, part)
+			}
+		}); p.given || !p.complete {
+			return nil
+		}
 	}
+	return parts
+}
+
+func reportOriginCheck(c *inspect.Checker, part hostPart, origin string) {
 	fn := part.call.Parent()
 	c.Emit(fn, report.RuleWeakOriginCheck, part.call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the website of an attacker can pass this check of the origin",
-		fmt.Sprintf("strings.%s with %q accepts the origin %s, and %s; compare the complete host of the origin", part.kind, part.text, origin, why),
+		fmt.Sprintf("strings.%s with %q accepts the origin %s, and %s; compare the complete host of the origin", part.kind, part.text, origin, part.why()),
 		[]report.Evidence{{Pos: part.call.Pos(), Label: "the check accepts " + origin, Kind: report.StepConflict}})
 }
 
@@ -135,7 +150,7 @@ func firstResult(fn *ssa.Function) types.Type {
 }
 
 // returnsTrue reports whether fn, which gets an origin or a request with an origin, returns true for origin.
-func returnsTrue(fn *ssa.Function, origin string, visit func(*ssa.Call, []any)) bool {
+func returnsTrue(fn *ssa.Function, origin string, lists map[*ssa.Global]*textList, visit func(*ssa.Call, []any)) permission {
 	args := make([]any, len(fn.Params))
 	for i, param := range fn.Params {
 		args[i] = unknown{}
@@ -143,18 +158,18 @@ func returnsTrue(fn *ssa.Function, origin string, visit func(*ssa.Call, []any)) 
 			args[i] = origin
 		}
 	}
-	run := originRun(origin, visit)
+	run := originRun(origin, lists, visit)
 	accepted := slices.ContainsFunc(run.call(fn, args, 0), func(result any) bool {
 		results := successfulResults(fn.Signature, result)
 		return results != nil && results[0] == any(true)
 	})
-	return accepted && run.complete()
+	return permission{accepted, run.complete()}
 }
 
 // permitsOrigin reports whether the code after source, which gives origin, puts it into the header for CORS.
-func permitsOrigin(source *ssa.Call, origin string, visit func(*ssa.Call, []any)) bool {
+func permitsOrigin(source *ssa.Call, origin string, lists map[*ssa.Global]*textList, visit func(*ssa.Call, []any)) permission {
 	permitted := false
-	run := originRun(origin, func(call *ssa.Call, args []any) {
+	run := originRun(origin, lists, func(call *ssa.Call, args []any) {
 		if visit != nil {
 			visit(call, args)
 		}
@@ -163,35 +178,43 @@ func permitsOrigin(source *ssa.Call, origin string, visit func(*ssa.Call, []any)
 		}
 	})
 	run.from(source)
-	return permitted && run.complete()
+	return permission{permitted, run.complete()}
 }
 
-func originRun(origin string, visit func(*ssa.Call, []any)) *textRun {
-	return &textRun{steps: maxRunSteps, visit: visit, give: func(call *ssa.Call, _ []any) (any, bool) {
+func originRun(origin string, lists map[*ssa.Global]*textList, visit func(*ssa.Call, []any)) *textRun {
+	return &textRun{steps: maxRunSteps, lists: lists, visit: visit, give: func(call *ssa.Call, _ []any) (any, bool) {
 		return origin, givesOrigin(call)
 	}}
 }
 
-// An originPart is a comparison of a part of an origin with a text.
-type originPart struct {
+// A hostPart is a comparison of a part of an origin, or of an address, with a text.
+type hostPart struct {
 	call *ssa.Call
 	kind string // HasPrefix, HasSuffix, or Contains
 	text string
 }
 
 // partOf returns the comparison that call does with a hostile origin or its host.
-func partOf(call *ssa.Call, args []any) (originPart, bool) {
+func partOf(call *ssa.Call, args []any) (hostPart, bool) {
 	callee := engine.CalleeOf(&call.Call)
 	if !comparesPart.HasFunc(callee) {
-		return originPart{}, false
+		return hostPart{}, false
 	}
 	origin, _ := args[0].(string)
 	text, ok := args[1].(string)
-	return originPart{call, callee.Name(), text}, ok && strings.Contains(strings.ToLower(origin), hostileDomain)
+	return hostPart{call, callee.Name(), text}, ok && strings.Contains(strings.ToLower(origin), hostileDomain)
+}
+
+// why tells why an attacker can have a host that passes the comparison.
+func (p hostPart) why() string {
+	if slices.Contains(sharedDomains, strings.ToLower(p.text)) {
+		return "each person can make a website below " + p.text[1:]
+	}
+	return "an attacker can register this name"
 }
 
 // hostileOrigins returns origins of an attacker that possibly pass the comparison.
-func (p originPart) hostileOrigins() (origins []string) {
+func (p hostPart) hostileOrigins() (origins []string) {
 	schemes := []string{"https", "http"}
 	scheme, host, complete := strings.Cut(strings.ToLower(p.text), "://")
 	if complete {
@@ -207,7 +230,9 @@ func (p originPart) hostileOrigins() (origins []string) {
 	if complete && scheme != "http" && scheme != "https" || host == "" {
 		return nil
 	}
-	switch name, port, _ := strings.Cut(host, ":"); {
+	switch name, port, hasPort := strings.Cut(host, ":"); {
+	case hasPort && !isPort(port):
+		return nil
 	case p.kind == "HasSuffix":
 		if complete || !isDomain(name) {
 			return nil
@@ -217,7 +242,7 @@ func (p originPart) hostileOrigins() (origins []string) {
 		} else if slices.Contains(sharedDomains, name) {
 			add("evil" + host)
 		}
-	case p.kind == "Contains" && name == "" && isPort(port):
+	case p.kind == "Contains" && name == "":
 		add(hostileDomain + host)
 	case name != host || !isHostText(name):
 	default:
