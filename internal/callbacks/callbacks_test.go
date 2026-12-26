@@ -345,6 +345,146 @@ func (s *Server) handle(id string, c net.Conn) {
 	s.Handlers[id].Serve(c)
 }
 `, map[string]string{"Handler.Serve": "goroutine again events"}},
+		{"sessions with a different way to the goroutine", `
+import "net"
+
+type Channel interface{ ByChannel() }
+
+type Value interface{ ByInterface() }
+
+type Method interface{ ByMethod() }
+
+type keeper struct{ open map[string]Value }
+
+func (k *keeper) Put(id string, session Value) { k.open[id] = session }
+
+type Server struct {
+	sent    chan Channel
+	keeper  *keeper
+	save    func(id string, session Method)
+	methods map[string]Method
+	channel func() Channel
+	value   func() Value
+	method  func() Method
+}
+
+func New() *Server {
+	s := &Server{sent: make(chan Channel, 10)}
+	s.save = s.keep
+	return s
+}
+
+func (s *Server) keep(id string, session Method) { s.methods[id] = session }
+
+func (s *Server) RunChannel(l net.Listener) {
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		s.sent <- s.channel()
+		go func() { (<-s.sent).ByChannel(); c.Close() }()
+	}
+}
+
+func (s *Server) RunInterface(l net.Listener) {
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		type putter interface{ Put(string, Value) }
+		var p putter = s.keeper
+		id := c.RemoteAddr().String()
+		p.Put(id, s.value())
+		go func() { s.keeper.open[id].ByInterface() }()
+	}
+}
+
+func (s *Server) RunMethod(l net.Listener) {
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		id := c.RemoteAddr().String()
+		s.save(id, s.method())
+		go func() { s.methods[id].ByMethod() }()
+	}
+}
+`, map[string]string{}},
+		{"flags for one goroutine", `
+import (
+	"net"
+	"sync"
+	"sync/atomic"
+)
+
+type Server struct {
+	mu                         sync.Mutex
+	one                        chan bool
+	busy                       atomic.Bool
+	active                     atomic.Int32
+	down                       atomic.Bool
+	locked                     bool
+	Swap, Add, Mutex, Deep, Down func(net.Conn)
+}
+
+func (s *Server) Shutdown() { s.down.Store(true) }
+
+func (s *Server) a() { s.b() }
+func (s *Server) b() { s.c() }
+func (s *Server) c() { s.d() }
+func (s *Server) d() { s.one <- true }
+
+func (s *Server) begin() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.locked {
+		return false
+	}
+	s.locked = true
+	return true
+}
+
+func (s *Server) Run(l net.Listener) {
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			if s.busy.Swap(true) {
+				return
+			}
+			s.Swap(c)
+			s.busy.Store(false)
+		}()
+		go func() {
+			if s.active.Add(1) == 1 {
+				s.Add(c)
+			}
+			s.active.Add(-1)
+		}()
+		go func() {
+			if s.begin() {
+				s.Mutex(c)
+				s.locked = false
+			}
+		}()
+		go func() { s.a(); s.Deep(c); <-s.one }()
+		go func() {
+			if !s.down.Load() {
+				s.Down(c)
+			}
+		}()
+	}
+}
+`, map[string]string{
+			"Server.Swap": "goroutine again events turn", "Server.Add": "goroutine again events turn",
+			"Server.Mutex": "goroutine again events turn", "Server.Deep": "goroutine again events turn",
+			"Server.Down": "goroutine again events",
+		}},
 		{"a pointer to a session", `
 import "net"
 

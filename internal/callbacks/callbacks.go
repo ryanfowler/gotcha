@@ -57,6 +57,7 @@ func newAnalyzer(locks *analysis.Analyzer) *analysis.Analyzer {
 					r.add(known)
 				}
 			}
+			r.changed = r.findChanges()
 			own := &facts.Callbacks{Slots: newSites(r).slots()}
 			r.add(own)
 			own.Params = r.ownParams()
@@ -79,6 +80,8 @@ type Runs struct {
 	params map[param]facts.CallbackRun // of other packages
 	slots  map[string]facts.CallbackRun
 	known  map[ssa.Value]facts.CallbackRun // the results of value
+	// changed holds what the goroutines change.
+	changed changes
 }
 
 type param struct {
@@ -100,6 +103,46 @@ func (r *Runs) add(f *facts.Callbacks) {
 
 // Method tells how the code runs a method of the values that a package converts to an interface with this method.
 func (r *Runs) Method(method *types.Func) facts.CallbackRun { return r.slots[SlotOfMethod(method)] }
+
+// supplied calls run for each function that the instruction gives to a goroutine of a dependency: the function is an argument, or
+// the method of a value that the package converts to an interface of the dependency.
+func (r *Runs) supplied(instr ssa.Instruction, run func(fn *ssa.Function, how facts.CallbackRun)) {
+	supply := func(fn *ssa.Function, how facts.CallbackRun) {
+		if fn != nil && how.Has(facts.RunInGoroutine) {
+			run(fn, how)
+		}
+	}
+	switch x := instr.(type) {
+	case ssa.CallInstruction:
+		if callee := x.Common().StaticCallee(); callee == nil || callee.Pkg == r.prog.SSA.Pkg {
+			return
+		}
+		for _, arg := range x.Common().Args {
+			if fn := engine.FunctionOf(arg); fn != nil {
+				supply(fn, r.Use(arg, x))
+			}
+		}
+	case *ssa.MakeInterface:
+		iface, ok := x.Type().Underlying().(*types.Interface)
+		if !ok {
+			return
+		}
+		for method := range iface.Methods() {
+			if how := r.Method(method); how != 0 {
+				supply(r.methodOf(x.X.Type(), method), how)
+			}
+		}
+	}
+}
+
+// methodOf returns the method of the type t that a call of the interface method runs, or nil.
+func (r *Runs) methodOf(t types.Type, method *types.Func) *ssa.Function {
+	obj, _, _ := types.LookupFieldOrMethod(t, true, method.Pkg(), method.Name())
+	if fn, ok := obj.(*types.Func); ok {
+		return r.prog.SSA.Pkg.Prog.FuncValue(fn.Origin())
+	}
+	return nil
+}
 
 // Slot returns the slot into which the instruction instr puts a function, or "".
 func Slot(instr ssa.Instruction) string {
@@ -161,7 +204,7 @@ func (r *Runs) at(call ssa.CallInstruction) facts.CallbackRun {
 	} else if r.locks.MayHoldAt(call) {
 		run |= facts.RunLocked
 	}
-	if r.prog.PossiblyAlone(call) {
+	if r.prog.PossiblyAlone(call) || r.gated(call) {
 		run |= facts.RunInTurn
 	}
 	return run

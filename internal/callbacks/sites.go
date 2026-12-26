@@ -1,6 +1,7 @@
 package callbacks
 
 import (
+	"go/token"
 	"go/types"
 	"slices"
 	"strings"
@@ -23,7 +24,6 @@ type sites struct {
 	own map[*ssa.Parameter]bool
 	// loops holds, for a function literal that is a goroutine for each event, the loop that starts it.
 	loops   map[*ssa.Function]map[*ssa.BasicBlock]bool
-	written changes
 	work    []*ssa.Function
 	methods map[string][]*ssa.Function // the results of implementations
 }
@@ -36,7 +36,6 @@ func (s *sites) slots() []facts.CallbackSlot {
 	if len(calls) == 0 {
 		return nil
 	}
-	s.written = s.changes()
 	ofEvents, ofOthers := s.runs(calls, true), s.runs(calls, false)
 	var out []facts.CallbackSlot
 	for slot := range calls {
@@ -173,46 +172,6 @@ func (s *sites) start(call ssa.CallInstruction) {
 	s.call(call)
 }
 
-// supplied calls run for each function that the instruction gives to a goroutine of a dependency: the function is an argument, or
-// the method of a value that the package converts to an interface of the dependency.
-func (s *sites) supplied(instr ssa.Instruction, run func(fn *ssa.Function, how facts.CallbackRun)) {
-	supply := func(fn *ssa.Function, how facts.CallbackRun) {
-		if fn != nil && how.Has(facts.RunInGoroutine) {
-			run(fn, how)
-		}
-	}
-	switch x := instr.(type) {
-	case ssa.CallInstruction:
-		if callee := x.Common().StaticCallee(); callee == nil || callee.Pkg == s.prog.SSA.Pkg {
-			return
-		}
-		for _, arg := range x.Common().Args {
-			if fn := engine.FunctionOf(arg); fn != nil {
-				supply(fn, s.Use(arg, x))
-			}
-		}
-	case *ssa.MakeInterface:
-		iface, ok := x.Type().Underlying().(*types.Interface)
-		if !ok {
-			return
-		}
-		for method := range iface.Methods() {
-			if how := s.Method(method); how != 0 {
-				supply(s.methodOf(x.X.Type(), method), how)
-			}
-		}
-	}
-}
-
-// methodOf returns the method of the type t that a call of the interface method runs, or nil.
-func (s *sites) methodOf(t types.Type, method *types.Func) *ssa.Function {
-	obj, _, _ := types.LookupFieldOrMethod(t, true, method.Pkg(), method.Name())
-	if fn, ok := obj.(*types.Func); ok {
-		return s.prog.SSA.Pkg.Prog.FuncValue(fn.Origin())
-	}
-	return nil
-}
-
 // call reaches the functions of the package that a call in a goroutine runs, or that a go statement starts.
 func (s *sites) call(call ssa.CallInstruction) {
 	run, common := s.runAt(call), call.Common()
@@ -321,7 +280,7 @@ func (s *sites) sharedAfter(v ssa.Value, seen map[ssa.Value]bool) bool {
 	case *ssa.Const, *ssa.Function:
 		return true
 	case *ssa.Global:
-		return !s.written.has(x)
+		return !s.changed.has(x)
 	case *ssa.Parameter:
 		return !s.own[x]
 	case *ssa.FreeVar:
@@ -344,13 +303,13 @@ func (s *sites) sharedAfter(v ssa.Value, seen map[ssa.Value]bool) bool {
 		}
 		return true
 	case *ssa.FieldAddr:
-		return !s.written.has(x) && from(x.X)
+		return !s.changed.has(x) && from(x.X)
 	case *ssa.UnOp:
-		return from(x.X)
+		return x.Op != token.ARROW && from(x.X) // each message is for one run
 	case *ssa.IndexAddr:
-		return !s.written.has(x) && from(x.X)
+		return !s.changed.has(x) && from(x.X)
 	case *ssa.Lookup:
-		return !s.written[elementOf(x.X)] && from(x.X)
+		return !s.changed[elementOf(x.X)] && from(x.X)
 	case *ssa.Extract:
 		if call, ok := x.Tuple.(*ssa.Call); ok {
 			return s.resultShared(call, x.Index, from)

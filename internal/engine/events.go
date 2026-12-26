@@ -137,9 +137,6 @@ func readsMessage(call *ssa.Call) bool {
 
 func isErrorType(t types.Type) bool { return types.Identical(t, types.Universe.Lookup("error").Type()) }
 
-// maxTurnDepth limits the calls that indexTurns follows.
-const maxTurnDepth = 3
-
 // PossiblyAlone reports whether the function of call possibly waits before the call until the goroutines that make the same call
 // end it, such as with a channel that has room for one value.
 func (p *Program) PossiblyAlone(call ssa.CallInstruction) bool {
@@ -178,7 +175,7 @@ func (p *Program) indexTurns() {
 			}
 		}
 	}
-	for range maxTurnDepth {
+	for len(found) > 0 {
 		callees := found
 		found = nil
 		for _, fn := range callees {
