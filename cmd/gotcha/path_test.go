@@ -1123,6 +1123,97 @@ func show() {
 	fmt.Println(c.text)
 }
 `},
+	// A deferred function changes a result.
+	{name: "nilresulterror", rule: report.RuleNilResultUse, code: `
+type config struct{ text string }
+
+func demo() { show("missing") }
+
+func load(name string) (c *config, err error) {
+	defer func() {
+		if c == nil && err == nil {
+			err = errors.New("missing")
+		}
+	}()
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func show(name string) {
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
+	{name: "nilresultvalue", rule: report.RuleNilResultUse, code: `
+type config struct{ text string }
+
+func demo() { show("missing") }
+
+func load(name string) (c *config, err error) {
+	defer func() {
+		if c == nil && err == nil {
+			c = &config{"default"}
+		}
+	}()
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func show(name string) {
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
+	// The function that gets the value ends the program if there is no value.
+	{name: "nilresulthelper", rule: report.RuleNilResultUse, code: `
+type config struct{ text string }
+
+func demo() { show("missing") }
+
+func load(name string) (*config, error) {
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func ensure(c *config) {
+	if c == nil {
+		os.Exit(0)
+	}
+}
+
+func show(name string) {
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	ensure(c)
+	fmt.Println(c.text)
+}
+`},
 	{name: "nilresultmode", rule: report.RuleNilResultUse, code: `
 type config struct{ text string }
 

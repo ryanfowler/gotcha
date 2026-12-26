@@ -117,7 +117,7 @@ func givesNilOrError(sig *types.Signature) bool {
 //	}
 func (n nilResults) surely(outcomes *outcome.Results, ret *ssa.Return) bool {
 	for depth := 0; ret != nil && depth < 10; depth++ {
-		if open, _, found := outcomes.WayTo(nil, ret, nil); !found || open != nil {
+		if open, _, found := outcomes.WayTo(nil, ret, nil); !found || open != nil || slices.ContainsFunc(ret.Results, inClosure) {
 			return false
 		}
 		value, ok := engine.ReturnedValue(ret, 0).(*ssa.Extract)
@@ -127,6 +127,19 @@ func (n nilResults) surely(outcomes *outcome.Results, ret *ssa.Return) bool {
 		ret, _ = n.gives(value.Tuple.(*ssa.Call).Call.StaticCallee())
 	}
 	return false
+}
+
+// inClosure reports whether result is a named result that a closure has. A deferred call of this closure can change it.
+func inClosure(result ssa.Value) bool {
+	load, ok := result.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL {
+		return false
+	}
+	variable, ok := load.X.(*ssa.Alloc)
+	return ok && slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
+		_, ok := ref.(*ssa.MakeClosure)
+		return ok
+	})
 }
 
 // nilReturn returns a return statement of fn that gives nil without an error, or nil.
@@ -332,7 +345,9 @@ func checkNilResult(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, nilRet
 	if f == nil || !c.Pass.ResultOf[NilResultAnalyzer].(nilResults).surely(c.Outcomes(), nilReturn) {
 		return
 	}
-	if open, holds, found := c.Outcomes().WayPast(call, instr, stopsNil(call, a.Value), blocked); found && open == nil {
+	// A function that gets the value can stop the program if it is nil.
+	stop := func(other ssa.Instruction) bool { return other == call || givesValue(other, a.Value) }
+	if open, holds, found := c.Outcomes().WayPast(call, instr, stop, blocked); found && open == nil {
 		f.Confirm()
 	} else if found {
 		f.Confirm(outcome.Doubt(c.Pass.Fset, open, holds))
