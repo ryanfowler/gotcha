@@ -2,7 +2,6 @@ package security
 
 import (
 	"fmt"
-	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -15,8 +14,15 @@ import (
 // ldapPackages has the paths of the package ldap without the version.
 var ldapPackages = []string{"github.com/go-ldap/ldap", "gopkg.in/ldap.v"}
 
-// makesSearch matches the function that makes a search in a directory. Its argument searchFilter is the filter.
-var makesSearch = engine.NewFuncSet(map[string]string{"github.com/go-ldap/ldap/v* gopkg.in/ldap.v2 gopkg.in/ldap.v3": "NewSearchRequest"})
+var (
+	// makesSearch matches the function that makes a search in a directory. Its argument searchFilter is the filter.
+	makesSearch = engine.NewFuncSet(map[string]string{"github.com/go-ldap/ldap/v* gopkg.in/ldap.v2 gopkg.in/ldap.v3": "NewSearchRequest"})
+	// usesName matches the functions that get a name or a filter, and do not examine it.
+	usesName = engine.NewFuncSet(map[string]string{
+		"github.com/go-ldap/ldap/v* gopkg.in/ldap.v2 gopkg.in/ldap.v3":                                                             "New*",
+		"(*github.com/go-ldap/ldap/v*.Conn) (github.com/go-ldap/ldap/v*.Client) (*gopkg.in/ldap.v2.Conn) (*gopkg.in/ldap.v3.Conn)": "*",
+	})
+)
 
 const searchFilter = 6
 
@@ -28,19 +34,11 @@ var ldapSink = textSink{
 			"strings": "TrimSpace TrimPrefix TrimSuffix ToLower ToUpper Replace ReplaceAll",
 			"fmt":     "Sprintf",
 		}),
-		// The other functions of the package, such as Bind, do not examine a name.
-		uses: func(_ *ssa.Call, name string, _ ssa.Value) bool {
-			for _, path := range ldapPackages {
-				if strings.Contains(name, path) {
-					return !strings.Contains(name, ".Escape")
-				}
-			}
-			return name == "errors.New"
-		},
+		uses: func(_ *ssa.Call, name string, _ ssa.Value) bool { return usesName.Has(name) || name == "errors.New" },
 	},
 	packages: ldapPackages,
 	inCall: func(_ *textUses, flow requestFlow, call *ssa.Call, _ string) []ssa.Value {
-		if !makesSearch.HasFunc(engine.CalleeOf(&call.Call)) {
+		if !makesSearch.HasFunc(engine.CalleeOf(&call.Call)) || len(call.Call.Args) <= searchFilter {
 			return nil
 		}
 		return sourcesOf(flow, call.Call.Args[searchFilter])
@@ -54,8 +52,8 @@ var ldapSink = textSink{
 //
 //	ldap.NewSearchRequest(base, scope, deref, 0, 0, false, "(uid="+r.FormValue("name")+")", nil, nil)
 //
-// The text "*" then matches each person, and ")(" adds a condition. The rule is silent if the code possibly examines the
-// text.
+// The text "*" then matches each person, and ")(" adds a condition. The rule is silent if the code possibly examines or
+// changes the text.
 func CheckLDAPFilters(c *inspect.Checker) {
 	eachPlaced(c, &ldapSink, func(fn *ssa.Function, call *ssa.Call, text placedText) {
 		why, label := "the filter contains "+requestTextName(text.source), "the text becomes a part of the filter here"

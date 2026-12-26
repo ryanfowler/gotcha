@@ -645,7 +645,7 @@ var securityRules = []RuleInfo{
 		Severity:    SeverityError,
 		Summary:     "A client can change an LDAP filter",
 		Finds:       "A text of a request in the filter of `ldap.NewSearchRequest`, as in `\"(uid=\" + r.FormValue(\"name\") + \")\"`. The rule also finds the text if a function puts its parameter into the filter. The rule is silent if the code possibly examines or changes the text",
-		Cause:       "A filter of an LDAP search contains a text of a request without a change. The text `*` matches all entries, and the characters `(`, `)`, `|` and `&` change the conditions. A client can then get the data of other persons, or find the values of their attributes. If a login or a group test uses the filter, the client can also pass this test.",
+		Cause:       "A filter of an LDAP search contains a text of a request without `ldap.EscapeFilter`. The text `*` matches all entries, and the characters `(`, `)`, `|` and `&` change the conditions. A client can then get the data of other persons, or find the values of their attributes. If a login or a group test uses the filter, the client can also pass this test.",
 		Fix:         "Give the text to `ldap.EscapeFilter` before you put it into the filter, as in `fmt.Sprintf(\"(uid=%s)\", ldap.EscapeFilter(name))`.",
 		Consequence: ConsequenceVulnerability,
 		Trigger:     "A client sends a text with a character such as `*` or `(`.",
