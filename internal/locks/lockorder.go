@@ -374,32 +374,8 @@ func (ds *deadlockState) blockings(direct func(*lockset.FuncInfo) []blocking) []
 // mutex is not an owner: the owner is the struct that has a field of that type.
 // In the methods of such a type itself, no other owner is known.
 func ownerOf(fn *ssa.Function, k engine.LockKey) (ownedLock, bool) {
-	id, name, ok := canonicalLockID(fn, k)
-	lock := ownedLock{id, name}
-	if !ok || k.Origin != engine.LockOriginParamField {
-		return lock, ok
-	}
-	t := engine.Frame(fn).Params[k.ParamIdx].Type()
-	path := k.FieldPath
-	for path != "" {
-		if ptr, ok := t.Underlying().(*types.Pointer); ok {
-			t = ptr.Elem()
-		}
-		st, ok := t.Underlying().(*types.Struct)
-		if !ok {
-			break
-		}
-		if named, ok := types.Unalias(t).(*types.Named); ok && named.Obj().Pkg() != nil && (st.NumFields() != 1 || !st.Field(0).Embedded() || path == k.FieldPath) {
-			obj := named.Origin().Obj()
-			lock = ownedLock{obj.Pkg().Path() + "." + obj.Name() + "." + path, obj.Name() + "." + path}
-		}
-		var step string
-		step, path, _ = strings.Cut(path, ".")
-		if f := engine.FieldNamed(st, step); f != nil {
-			t = f.Type()
-		}
-	}
-	return lock, true
+	id, name, ok := engine.OwnerLockID(fn, k)
+	return ownedLock{id, name}, ok
 }
 
 // validOrderPair reports whether the object of one lock leads to the other lock,

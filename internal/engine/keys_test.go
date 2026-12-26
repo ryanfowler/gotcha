@@ -287,3 +287,104 @@ func TestLockKeyPaths(t *testing.T) {
 		t.Errorf("String = %q", got)
 	}
 }
+
+func TestCanonicalAndOwnerLockID(t *testing.T) {
+	res := buildSSA(t, `package p
+
+import "sync"
+
+type EmbeddedMu struct {
+	sync.Mutex
+}
+
+type Inner struct {
+	mu sync.Mutex
+}
+
+type Outer struct {
+	inner *Inner
+	wrap  EmbeddedMu
+}
+
+type Generic[T any] struct {
+	mu sync.Mutex
+	v  T
+}
+
+type OuterAlias = Outer
+
+func onOuter(o *Outer)            {}
+func onAlias(o *OuterAlias)       {}
+func onGeneric(g *Generic[int])   {}
+func onSync(m *sync.Mutex)        {}
+func onEmbedded(e *EmbeddedMu)    {}
+func withClosure(o *Outer) func() { return func() { _ = o } }
+`)
+
+	// Global and global-field keys.
+	if id, disp, ok := CanonicalLockID(nil, LockKey{Origin: LockOriginGlobal, PkgPath: "example.com/p", Symbol: "globalMu"}); !ok || id != "example.com/p.globalMu" || disp != "globalMu" {
+		t.Errorf("global: got (%q, %q, %v)", id, disp, ok)
+	}
+	if id, disp, ok := CanonicalLockID(nil, LockKey{Origin: LockOriginGlobalField, PkgPath: "example.com/p", Symbol: "store", FieldPath: "mu"}); !ok || id != "example.com/p.store.mu" || disp != "store.mu" {
+		t.Errorf("global field: got (%q, %q, %v)", id, disp, ok)
+	}
+
+	// Param field: CanonicalLockID keeps outer path, OwnerLockID resolves innermost owner.
+	onOuter := srcFunc(t, res, "onOuter")
+	nestedKey := LockKey{Origin: LockOriginParamField, ParamIdx: 0, FieldPath: "inner.mu"}
+	if id, disp, ok := CanonicalLockID(onOuter, nestedKey); !ok || id != "example.com/p.Outer.inner.mu" || disp != "Outer.inner.mu" {
+		t.Errorf("CanonicalLockID(nested) = (%q, %q, %v)", id, disp, ok)
+	}
+	if id, disp, ok := OwnerLockID(onOuter, nestedKey); !ok || id != "example.com/p.Inner.mu" || disp != "Inner.mu" {
+		t.Errorf("OwnerLockID(nested) = (%q, %q, %v)", id, disp, ok)
+	}
+
+	// Embedded-only mutex wrapper inside Outer: OwnerLockID stays on Outer.wrap.Mutex.
+	wrapKey := LockKey{Origin: LockOriginParamField, ParamIdx: 0, FieldPath: "wrap.Mutex"}
+	if id, disp, ok := OwnerLockID(onOuter, wrapKey); !ok || id != "example.com/p.Outer.wrap.Mutex" || disp != "Outer.wrap.Mutex" {
+		t.Errorf("OwnerLockID(embedded wrapper) = (%q, %q, %v)", id, disp, ok)
+	}
+
+	// Outermost embedded-only mutex wrapper keeps its own type as owner.
+	onEmb := srcFunc(t, res, "onEmbedded")
+	if id, disp, ok := OwnerLockID(onEmb, LockKey{Origin: LockOriginParamField, ParamIdx: 0, FieldPath: "Mutex"}); !ok || id != "example.com/p.EmbeddedMu.Mutex" || disp != "EmbeddedMu.Mutex" {
+		t.Errorf("OwnerLockID(outermost embedded) = (%q, %q, %v)", id, disp, ok)
+	}
+
+	// Alias and generic type normalization.
+	onAlias := srcFunc(t, res, "onAlias")
+	if id, disp, ok := CanonicalLockID(onAlias, LockKey{Origin: LockOriginParamField, ParamIdx: 0, FieldPath: "inner.mu"}); !ok || id != "example.com/p.Outer.inner.mu" || disp != "Outer.inner.mu" {
+		t.Errorf("CanonicalLockID(alias) = (%q, %q, %v)", id, disp, ok)
+	}
+	onGen := srcFunc(t, res, "onGeneric")
+	if id, disp, ok := CanonicalLockID(onGen, LockKey{Origin: LockOriginParamField, ParamIdx: 0, FieldPath: "mu"}); !ok || id != "example.com/p.Generic.mu" || disp != "Generic.mu" {
+		t.Errorf("CanonicalLockID(generic) = (%q, %q, %v)", id, disp, ok)
+	}
+
+	// Closure resolves against its enclosing frame.
+	withClosure := srcFunc(t, res, "withClosure")
+	if len(withClosure.AnonFuncs) == 0 {
+		t.Fatal("expected anonymous closure in withClosure")
+	}
+	if id, disp, ok := OwnerLockID(withClosure.AnonFuncs[0], nestedKey); !ok || id != "example.com/p.Inner.mu" || disp != "Inner.mu" {
+		t.Errorf("OwnerLockID(closure) = (%q, %q, %v)", id, disp, ok)
+	}
+
+	// Rejected cases: sync package, empty FieldPath, out-of-range ParamIdx, nil fn, local origin.
+	onSync := srcFunc(t, res, "onSync")
+	if _, _, ok := CanonicalLockID(onSync, LockKey{Origin: LockOriginParamField, ParamIdx: 0, FieldPath: "state"}); ok {
+		t.Error("expected sync package param to be rejected")
+	}
+	if _, _, ok := CanonicalLockID(onOuter, LockKey{Origin: LockOriginParamField, ParamIdx: 0, FieldPath: ""}); ok {
+		t.Error("expected empty FieldPath to be rejected")
+	}
+	if _, _, ok := CanonicalLockID(onOuter, LockKey{Origin: LockOriginParamField, ParamIdx: 5, FieldPath: "inner.mu"}); ok {
+		t.Error("expected out-of-range ParamIdx to be rejected")
+	}
+	if _, _, ok := CanonicalLockID(nil, nestedKey); ok {
+		t.Error("expected nil fn for param field to be rejected")
+	}
+	if _, _, ok := CanonicalLockID(onOuter, LockKey{Origin: LockOriginUnknown, Symbol: "mu"}); ok {
+		t.Error("expected unknown lock origin to be rejected")
+	}
+}

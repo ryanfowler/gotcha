@@ -93,13 +93,13 @@ func (ds *deadlockState) scanSelfDeadlockGuards() {
 	for _, fi := range ds.r.locks.Funcs {
 		if fi.Summary != nil {
 			for _, rel := range fi.Summary.Releases {
-				if id, _, ok := canonicalLockID(fi.Fn, rel.Lock); ok {
+				if id, _, ok := engine.CanonicalLockID(fi.Fn, rel.Lock); ok {
 					ds.handoffLocks[id] = true
 				}
 			}
 			for _, unc := range fi.Summary.Uncertain {
 				if unc.Bits&facts.MustIfHeld == 0 {
-					if id, _, ok := canonicalLockID(fi.Fn, unc.Lock); ok {
+					if id, _, ok := engine.CanonicalLockID(fi.Fn, unc.Lock); ok {
 						ds.handoffLocks[id] = true
 					}
 				}
@@ -169,7 +169,7 @@ func ofNewObject(fa *ssa.FieldAddr) bool {
 
 func lockIDFromValue(fn *ssa.Function, v ssa.Value) (string, bool) {
 	if key, ok := engine.ResolveLockKey(v, fn); ok {
-		if id, _, ok := canonicalLockID(fn, key); ok {
+		if id, _, ok := engine.CanonicalLockID(fn, key); ok {
 			return id, true
 		}
 	}
@@ -239,7 +239,7 @@ func (ds *deadlockState) hasReassignedLink(v ssa.Value) bool {
 }
 
 func (ds *deadlockState) isHandoffLock(fn *ssa.Function, k engine.LockKey) bool {
-	if id, _, ok := canonicalLockID(fn, k); ok && ds.handoffLocks[id] {
+	if id, _, ok := engine.CanonicalLockID(fn, k); ok && ds.handoffLocks[id] {
 		return true
 	}
 	return false
@@ -336,36 +336,8 @@ func lockOpName(mode facts.LockMode, acquire bool) string {
 	return "Unlock"
 }
 
-func canonicalLockID(fn *ssa.Function, k engine.LockKey) (id, display string, ok bool) {
-	switch k.Origin {
-	case engine.LockOriginGlobal:
-		return k.PkgPath + "." + k.Symbol, k.Symbol, true
-	case engine.LockOriginGlobalField:
-		return k.PkgPath + "." + k.Symbol + "." + k.FieldPath, k.Symbol + "." + k.FieldPath, true
-	case engine.LockOriginParamField:
-		if k.FieldPath == "" {
-			return "", "", false
-		}
-		frame := engine.Frame(fn)
-		if k.ParamIdx < 0 || k.ParamIdx >= len(frame.Params) {
-			return "", "", false
-		}
-		t := frame.Params[k.ParamIdx].Type()
-		if ptr, isPtr := t.Underlying().(*types.Pointer); isPtr {
-			t = ptr.Elem()
-		}
-		named, isNamed := types.Unalias(t).(*types.Named)
-		if !isNamed || named.Origin().Obj().Pkg() == nil || named.Origin().Obj().Pkg().Path() == "sync" {
-			return "", "", false
-		}
-		obj := named.Origin().Obj()
-		return obj.Pkg().Path() + "." + obj.Name() + "." + k.FieldPath, obj.Name() + "." + k.FieldPath, true
-	}
-	return "", "", false
-}
-
 func lockDisplayName(fn *ssa.Function, k engine.LockKey) string {
-	if _, name, ok := canonicalLockID(fn, k); ok {
+	if _, name, ok := engine.CanonicalLockID(fn, k); ok {
 		return name
 	}
 	return k.String()
