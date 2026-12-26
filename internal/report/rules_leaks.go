@@ -1284,6 +1284,18 @@ var leaksRules = []RuleInfo{
 		Assumes:     "No unique index and no lock in other code stops the second request.",
 	},
 	{
+		ID:          RuleUncheckedDeduction,
+		Module:      ModuleLeaks,
+		Severity:    SeverityError,
+		Summary:     "A payment continues although the balance is not sufficient",
+		Finds:       "A deduction with a condition for the amount, as in `UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1`, whose result the code ignores. If the balance is not sufficient, the statement changes no row and gives no error, so the code continues: a different person gets the money, or a customer gets a product that is not in stock. The rule also knows gorm. It is silent if the function locks the row",
+		Cause:       "The condition `balance >= $1` finds no row if the amount is too small. This is not an error of the database: the statement changes no row, and the call gives a nil error. Only the number of changed rows tells that the deduction did not occur. The code ignores this number and continues.",
+		Fix:         "Examine the number of rows, as in `result, err := tx.Exec(...)` and `if n, _ := result.RowsAffected(); n == 0 { return errNotSufficient }`. With gorm, examine `result.RowsAffected`.",
+		Consequence: ConsequenceWrong,
+		Trigger:     "The amount in the database is smaller than the deduction.",
+		Assumes:     "No other code examines the amount with a lock before.",
+	},
+	{
 		ID:          RuleOutsideTransaction,
 		Module:      ModuleLeaks,
 		Severity:    SeverityError,

@@ -50,6 +50,7 @@ var factsOf = map[string][]*analysis.Analyzer{
 	report.RuleEarlyEnv:               {misuse.EnvAnalyzer},
 	report.RuleLostUpdate:             {misuse.SQLiteAnalyzer},
 	report.RuleDoublePayment:          {misuse.SQLiteAnalyzer},
+	report.RuleUncheckedDeduction:     {misuse.SQLiteAnalyzer},
 	report.RuleRequestInSQL:           {security.TextAnalyzer},
 	report.RuleRequestInPath:          {security.TextAnalyzer},
 	report.RuleRequestInCommand:       {security.TextAnalyzer},
@@ -424,6 +425,7 @@ var checks = []checkEntry{
 	{report.RuleSkippedLogin, security.CheckSkippedLogins},
 	{report.RuleMissingSecret, security.CheckMissingSecrets},
 	{report.RuleDoublePayment, misuse.CheckDoublePayments},
+	{report.RuleUncheckedDeduction, misuse.CheckUncheckedDeductions},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }

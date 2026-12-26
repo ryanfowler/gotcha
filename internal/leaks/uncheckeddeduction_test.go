@@ -1,0 +1,103 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+func TestUncheckedDeduction(t *testing.T) {
+	t.Parallel()
+	runFiles(t, report.RuleUncheckedDeduction, map[string]string{
+		"gorm.io/gorm/gorm.go": `package gorm
+
+type DB struct {
+	Error        error
+	RowsAffected int64
+}
+
+func (d *DB) Where(query any, args ...any) *DB    { return d }
+func (d *DB) Model(value any) *DB                 { return d }
+func (d *DB) Update(column string, value any) *DB { return d }
+
+func Expr(text string, args ...any) any { return text }
+`,
+		"p/p.go": `package p
+
+import (
+	"database/sql"
+	"errors"
+
+	"gorm.io/gorm"
+)
+
+var errAmount = errors.New("not sufficient")
+
+func Transfer(tx *sql.Tx, from, to, amount int) error {
+	_, err := tx.Exec("UPDATE accounts SET balance = balance - $1, updated_at = now() WHERE id = $2 AND balance >= $1", amount, from) // want "if balance is too small"
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec("UPDATE accounts SET balance = balance + $1 WHERE id = $2", amount, to)
+	return err
+}
+
+func Reserve(db *sql.DB, id, n int) {
+	db.Exec("UPDATE products SET stock = stock - ? WHERE id = ? AND stock - ? >= 0", n, id, n) // want "if stock is too small"
+}
+
+func GoodRows(tx *sql.Tx, from, amount int) error {
+	result, err := tx.Exec("UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1", amount, from)
+	if err != nil {
+		return err
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		return errAmount
+	}
+	return nil
+}
+
+func GoodReturned(tx *sql.Tx, from, amount int) (sql.Result, error) {
+	return tx.Exec("UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1", amount, from)
+}
+
+func GoodNoCondition(tx *sql.Tx, from, amount int) error {
+	_, err := tx.Exec("UPDATE accounts SET balance = balance - $1 WHERE id = $2", amount, from)
+	return err
+}
+
+func GoodLock(tx *sql.Tx, from, amount int) error {
+	var balance int
+	if err := tx.QueryRow("SELECT balance FROM accounts WHERE id = $1 FOR UPDATE", from).Scan(&balance); err != nil {
+		return err
+	}
+	if balance < amount {
+		return errAmount
+	}
+	_, err := tx.Exec("UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1", amount, from)
+	return err
+}
+
+type Product struct{ ID, Stock int }
+
+func ReserveGorm(db *gorm.DB, id, n int) error {
+	return db.Model(&Product{}).Where("id = ? AND stock >= ?", id, n).Update("stock", gorm.Expr("stock - ?", n)).Error // want "if stock is too small"
+}
+
+func GoodGorm(db *gorm.DB, id, n int) error {
+	result := db.Model(&Product{}).Where("id = ? AND stock >= ?", id, n).Update("stock", gorm.Expr("stock - ?", n))
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return errAmount
+	}
+	return nil
+}
+
+func GoodGormNoCondition(db *gorm.DB, id, n int) error {
+	return db.Model(&Product{}).Where("id = ?", id).Update("stock", gorm.Expr("stock - ?", n)).Error
+}
+`,
+	}, "p")
+}

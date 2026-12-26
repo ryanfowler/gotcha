@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleUncheckedDeduction     = "unchecked-deduction"
 	RuleDoublePayment          = "double-payment"
 	RuleMissingSecret          = "missing-secret"
 	RuleSkippedLogin           = "skipped-login"
