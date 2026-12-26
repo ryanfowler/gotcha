@@ -1276,7 +1276,7 @@ var leaksRules = []RuleInfo{
 		Module:      ModuleLeaks,
 		Severity:    SeverityError,
 		Summary:     "Two requests at the same time change an amount two times",
-		Finds:       "A function that examines the state of a row and then changes an amount, as in `SELECT status FROM orders`, `if status != \"pending\"`, `UPDATE wallets SET balance = balance + $1`, and `UPDATE orders SET status = 'paid' WHERE id = $2`. Two requests at the same time both find the old state, so a person gets the money two times. The rule is silent if the last statement examines the old state, or if the function locks the row",
+		Finds:       "A function that examines the state of a row and then changes an amount, as in `SELECT status FROM orders`, `if status != \"pending\"`, `UPDATE wallets SET balance = balance + $1`, and `UPDATE orders SET status = 'paid' WHERE id = $2`. Two requests at the same time both find the old state, so a person gets the money two times. The rule is silent if the last statement examines the old state and the code examines RowsAffected, or if the function locks the row",
 		Cause:       "The function reads a state such as `pending`, examines it, changes a balance or a stock, and then writes the new state. Two requests at the same time both read the old state, so both change the amount. A transaction does not prevent this with the usual isolation level.",
 		Fix:         "Write the state first, as in `UPDATE orders SET status = 'paid' WHERE id = $1 AND status = 'pending'`, and stop if RowsAffected is 0. Or read the row with `SELECT ... FOR UPDATE`.",
 		Consequence: ConsequenceWrong,

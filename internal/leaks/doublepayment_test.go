@@ -68,6 +68,21 @@ func PayPending(db *sql.DB, id int) error {
 	return err
 }
 
+func PayIgnored(db *sql.DB, id, user int) error {
+	var status string
+	if err := db.QueryRow("SELECT status FROM orders WHERE id = $1", id).Scan(&status); err != nil {
+		return err
+	}
+	if status != "pending" {
+		return errDone
+	}
+	if _, err := db.Exec("UPDATE orders SET status = 'paid' WHERE id = $1 AND status = 'pending'", id); err != nil {
+		return err
+	}
+	_, err := db.Exec("UPDATE wallets SET balance = balance + 1 WHERE user_id = $1", user) // want "ignores the number of changed rows"
+	return err
+}
+
 func GoodCondition(db *sql.DB, id, user int) error {
 	var status string
 	if err := db.QueryRow("SELECT status FROM orders WHERE id = $1", id).Scan(&status); err != nil {
@@ -159,7 +174,10 @@ func TestDoublePaymentGorm(t *testing.T) {
 	runFiles(t, report.RuleDoublePayment, map[string]string{
 		"gorm.io/gorm/gorm.go": `package gorm
 
-type DB struct{ Error error }
+type DB struct {
+	Error        error
+	RowsAffected int64
+}
 
 func (d *DB) First(dest any, conds ...any) *DB       { return d }
 func (d *DB) Where(query any, args ...any) *DB       { return d }
@@ -227,7 +245,7 @@ func GoodGlobal(db *gorm.DB) error {
 	return db.Model(&last).Update("status", "paid").Error
 }
 
-func GoodCondition(db *gorm.DB, id int) error {
+func IgnoredRows(db *gorm.DB, id int) error {
 	var order Order
 	if err := db.First(&order, id).Error; err != nil {
 		return err
@@ -237,6 +255,21 @@ func GoodCondition(db *gorm.DB, id int) error {
 	}
 	if err := db.Model(&order).Where("status = ?", "pending").Update("status", "paid").Error; err != nil {
 		return err
+	}
+	return db.Model(&User{}).Where("id = ?", order.UserID).Update("balance", gorm.Expr("balance + ?", order.Amount)).Error // want "ignores the number of changed rows"
+}
+
+func GoodCondition(db *gorm.DB, id int) error {
+	var order Order
+	if err := db.First(&order, id).Error; err != nil {
+		return err
+	}
+	if order.Status != "pending" {
+		return errDone
+	}
+	result := db.Model(&order).Where("status = ?", "pending").Update("status", "paid")
+	if result.Error != nil || result.RowsAffected == 0 {
+		return errDone
 	}
 	return db.Model(&User{}).Where("id = ?", order.UserID).Update("balance", gorm.Expr("balance + ?", order.Amount)).Error
 }

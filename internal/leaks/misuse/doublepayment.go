@@ -32,7 +32,7 @@ var namesState = inspect.NameWords{
 //	tx.Exec("UPDATE orders SET status = 'paid' WHERE id = $1", id)
 //
 // Two requests at the same time both read the old state, so both change the amount. The rule is silent if the condition of
-// the last statement has the state, because the statement then changes no row for the second request. It is also silent if the
+// the last statement has the state and the code examines the number of changed rows, which is 0 for the second request. It is also silent if the
 // function examines a number of changed rows first, because this can stop the second request.
 func CheckDoublePayments(c *inspect.Checker) {
 	usesSQLite, _ := c.Pass.ResultOf[SQLiteAnalyzer].(bool)
@@ -48,7 +48,8 @@ func CheckDoublePayments(c *inspect.Checker) {
 		table, values, condition := statement.Assignments()
 		for _, set := range values {
 			column := set.Column
-			if !namesState.Matches(column) || examinesRow(condition, column) {
+			limited := examinesRow(condition, column)
+			if !namesState.Matches(column) || limited && !ignoresResult(write) {
 				continue
 			}
 			reads := scansOf(c, fn, table, column)
@@ -64,16 +65,22 @@ func CheckDoublePayments(c *inspect.Checker) {
 			if change == nil || !isExamined(read, change) || countsRowsBefore(change) || protectsRow(c, fn) || locksTable(c, table) {
 				continue
 			}
-			emitDoublePayment(c, fn, strings.ToLower(column), read.scan, change, write)
+			emitDoublePayment(c, fn, strings.ToLower(column), limited, read.scan, change, write)
 			return
 		}
 	})
 }
 
-func emitDoublePayment(c *inspect.Checker, fn *ssa.Function, state string, read, change, write *ssa.Call) {
+// emitDoublePayment reports a change of an amount. limited is true if the write has a condition for the old state, but the code
+// ignores the number of changed rows.
+func emitDoublePayment(c *inspect.Checker, fn *ssa.Function, state string, limited bool, read, change, write *ssa.Call) {
+	why := "without a condition for the old value, so two requests at the same time both change the amount; write the state first, with the old value in the condition, as in WHERE id = ? AND " + state + " = ?, and stop if this changes no row"
+	if limited {
+		why = "with a condition for the old value, but ignores the number of changed rows, so two requests at the same time both change the amount; write the state first, and stop if RowsAffected is 0"
+	}
 	c.Emit(fn, report.RuleDoublePayment, change.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"two requests at the same time change an amount two times",
-		"the function reads "+state+" at "+c.At(read.Pos())+" and writes it at "+c.At(write.Pos())+" without a condition for the old value, so two requests at the same time both change the amount; write the state first, with the old value in the condition, as in WHERE id = ? AND "+state+" = ?, and stop if this changes no row",
+		"the function reads "+state+" at "+c.At(read.Pos())+" and writes it at "+c.At(write.Pos())+" "+why,
 		[]report.Evidence{
 			{Pos: read.Pos(), Label: "both requests read the old state here"},
 			{Pos: change.Pos(), Label: "each request changes the amount here", Kind: report.StepConflict},
@@ -90,7 +97,7 @@ func emitDoublePayment(c *inspect.Checker, fn *ssa.Function, state string, read,
 //	tx.Save(&order)
 func checkSavedStates(c *inspect.Checker, usesSQLite bool) {
 	c.EachNamedCall(func(fn *ssa.Function, write *ssa.Call, name string) {
-		row, state := stateWrittenBy(write, name)
+		row, state, limited := stateWrittenBy(write, name)
 		if row == nil || hasVersion(row) {
 			return
 		}
@@ -113,20 +120,20 @@ func checkSavedStates(c *inspect.Checker, usesSQLite bool) {
 			return change != nil
 		})
 		if change != nil && comparesField(read, change, row, state) && !countsRowsBefore(change) && !protectsRow(c, fn) {
-			emitDoublePayment(c, fn, state.Name(), read, change, write)
+			emitDoublePayment(c, fn, state.Name(), limited, read, change, write)
 		}
 	})
 }
 
-// stateWrittenBy returns the row and its field with a state that a call of gorm writes, or nil. The call must not have a
-// condition for this state.
-func stateWrittenBy(write *ssa.Call, name string) (row ssa.Value, state *types.Var) {
+// stateWrittenBy returns the row and its field with a state that a call of gorm writes, or nil. limited is
+// true if the call has a condition for the state. The result is nil if the code then examines the number of changed rows.
+func stateWrittenBy(write *ssa.Call, name string) (row ssa.Value, state *types.Var, limited bool) {
 	args := inspect.ArgsOf(&write.Call)
 	switch {
 	case savesRow.Has(name) && len(args) == 2:
 		row = engine.Origin(args[1])
 		if _, isAlloc := row.(*ssa.Alloc); !isAlloc {
-			return nil, nil
+			return nil, nil, false
 		}
 		for _, ref := range *row.Referrers() {
 			addr, ok := ref.(*ssa.FieldAddr)
@@ -143,11 +150,11 @@ func stateWrittenBy(write *ssa.Call, name string) (row ssa.Value, state *types.V
 	case savesText.Has(name) && len(args) == 3:
 		column, ok := inspect.StringConst(args[1])
 		if row = modelOf(args[0]); !ok || row == nil || !namesState.Matches(column) {
-			return nil, nil
+			return nil, nil, false
 		}
 		pointer, ok := row.Type().Underlying().(*types.Pointer)
 		if !ok {
-			return nil, nil
+			return nil, nil, false
 		}
 		if object, ok := pointer.Elem().Underlying().(*types.Struct); ok {
 			for field := range object.Fields() {
@@ -157,10 +164,14 @@ func stateWrittenBy(write *ssa.Call, name string) (row ssa.Value, state *types.V
 			}
 		}
 	}
-	if state == nil || hasStateCondition(args[0], state, true) {
-		return nil, nil
+	if state == nil {
+		return nil, nil, false
 	}
-	return row, state
+	limited = hasStateCondition(args[0], state, false)
+	if limited && !readsOnlyError(write) || !limited && hasStateCondition(args[0], state, true) {
+		return nil, nil, false
+	}
+	return row, state, limited
 }
 
 // modelOf returns the row that a query of gorm gets with Model, or nil.
