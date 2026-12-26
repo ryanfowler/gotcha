@@ -26,6 +26,8 @@ var (
 	replacesText = engine.NewFuncSet(map[string]string{"strings": "Replace ReplaceAll"})
 	// namesLDAPUser matches the names of parameters and fields with the name that a person gives for a login or a search.
 	namesLDAPUser = inspect.NameWords{Contains: inspect.Words("username loginname emailaddr"), Is: inspect.Words("user login uid userid email mail upn")}
+	// namesSettings matches the names of types with the settings of a program.
+	namesSettings = inspect.NameWords{Contains: inspect.Words("conf setting option env")}
 	// namesSafeText matches the names of texts and functions that tell about a check or a change of the text.
 	namesSafeText = inspect.NameWords{Contains: inspect.Words("escap safe sanit clean quot valid check match verif normal")}
 )
@@ -52,12 +54,38 @@ func isPersonName(v ssa.Value) bool {
 		name = x.Name()
 	case *ssa.UnOp:
 		if addr, ok := x.X.(*ssa.FieldAddr); ok {
-			if field, ok := engine.FieldVar(addr); ok && !strings.Contains(strings.ToLower(inspect.TypeName(addr.X.Type())), "conf") {
+			if field, ok := engine.FieldVar(addr); ok && !hasSettings(addr.X) {
 				name = field.Name()
 			}
 		}
 	}
 	return inspect.IsString(v.Type()) && namesLDAPUser.Matches(name) && !namesSafeText.Matches(name)
+}
+
+// hasSettings reports whether the struct v has the settings of the program, such as the user of its own login: its type has a
+// name such as Config, or it is the receiver of the method.
+func hasSettings(v ssa.Value) bool {
+	param, ok := engine.Origin(v).(*ssa.Parameter)
+	return ok && param.Parent().Signature.Recv() != nil && param == param.Parent().Params[0] || namesSettings.Matches(inspect.TypeName(v.Type()))
+}
+
+// examinesName reports whether the code possibly examines name, or a different value that reads the same text.
+func examinesName(flow requestFlow, name ssa.Value) bool {
+	switch x := name.(type) {
+	case *ssa.Call:
+		return flow.examines(x)
+	case *ssa.UnOp:
+		addr := x.X.(*ssa.FieldAddr)
+		return engine.AnyInstr(x.Parent(), func(instr ssa.Instruction) bool {
+			load, ok := instr.(*ssa.UnOp)
+			if !ok {
+				return false
+			}
+			other, ok := load.X.(*ssa.FieldAddr)
+			return ok && other.Field == addr.Field && inspect.SameOrigin(other.X, addr.X) && flow.examinesText(load, 0)
+		})
+	}
+	return flow.examinesText(name, 0)
 }
 
 // CheckLDAPFilters reports a search in a directory if its filter contains the name of a person without a change:
@@ -66,7 +94,7 @@ func isPersonName(v ssa.Value) bool {
 //		request := ldap.NewSearchRequest(base, scope, deref, 0, 0, false, "(uid="+username+")", nil, nil)
 //
 // The text "*" then matches each person, and ")(" adds a condition. The rule is silent if the code possibly examines or
-// changes the name, also in a function of the package that gives it.
+// changes the name, also if only one function of the package that gives it does so.
 func CheckLDAPFilters(c *inspect.Checker) {
 	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, _ string) {
 		if len(call.Call.Args) <= searchFilter || isForTests(c, fn, call.Pos()) {
@@ -75,7 +103,7 @@ func CheckLDAPFilters(c *inspect.Checker) {
 		flow := ldapFlow
 		flow.at = call
 		for _, name := range filterNames(flow, call.Call.Args[searchFilter]) {
-			if flow.examinesText(name, 0) || callerExamines(c, name) {
+			if examinesName(flow, name) || callerExamines(c, name) {
 				continue
 			}
 			c.Emit(fn, report.RuleUnescapedLDAP, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
@@ -122,6 +150,9 @@ func filterNames(flow requestFlow, filter ssa.Value) (names []ssa.Value) {
 	}
 	var sources []ssa.Value
 	text := flow.render(filter, &sources)
+	if strings.Count(text, clientText) != len(sources) {
+		return nil // a constant contains the same character
+	}
 	for i, before := range strings.SplitAfter(text, clientText)[:len(sources)] {
 		// The text before a value ends with "(uid=", or with "(uid=" and a different part of the value.
 		if last := strings.LastIndexAny(before, "=()"); last >= 0 && before[last] == '=' {

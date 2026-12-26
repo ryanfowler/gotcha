@@ -102,6 +102,24 @@ func byUser(user string) {
 	ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, "(uid="+user+")", nil, nil)
 }
 
+func isValid(name string) bool { return name != "*" }
+
+func FieldExamined(p *person) {
+	if isValid(p.Username) {
+		ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, "(uid="+p.Username+")", nil, nil)
+	}
+}
+
+func requestExamined(w http.ResponseWriter, r *http.Request) {
+	if isValid(r.FormValue("name")) {
+		ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, "(uid="+r.FormValue("name")+")", nil, nil)
+	}
+}
+
+func (p *person) ofReceiver() {
+	ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, "(uid="+p.Username+")", nil, nil)
+}
+
 func Attribute(login string, c config) {
 	ldap.NewSearchRequest("uid="+login, 2, 0, 0, 0, false, "("+login+"=a)", nil, nil)
 	ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, "(uid="+c.Username+")", nil, nil)
