@@ -421,6 +421,7 @@ var checks = []checkEntry{
 	{report.RuleUncheckedDownload, errcheck.CheckDownloads},
 	{report.RuleReadableKey, security.CheckPrivateKeys},
 	{report.RuleSkippedLogin, security.CheckSkippedLogins},
+	{report.RuleMissingSecret, security.CheckMissingSecrets},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }
