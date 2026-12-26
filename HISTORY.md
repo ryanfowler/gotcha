@@ -941,6 +941,10 @@ One hundred and thirteen more rules now also run by default:
   later learned to follow a text into other functions, also into a function that runs each command, as in `run("ping "
   + host)`. The same scan as for `request-in-path` gave 1 finding of this type, a correct one, where the text goes
   through three functions.
+  The rule later also learned the shells on a different computer and in a container: a session of
+  `golang.org/x/crypto/ssh`, `exec.Command("ssh", host, "ls "+dir)`, and `docker exec web sh -c`. It also evaluates a
+  list of arguments that the code makes with `append`. In 173 candidate projects of code searches (158 loaded), this
+  gives 18 new findings in 7 projects, and in each one a client can add a command.
 - `count-after-offset`: a count of gorm keeps the offset of a page, as in
   `db.Offset(offset).Limit(10).Find(&users).Count(&total)`. A test with SQLite shows two results from the second page
   on. The total is 0 in gorm v2 (`gorm.io/gorm`), and the count gives an error in gorm v1 (`github.com/jinzhu/gorm`).

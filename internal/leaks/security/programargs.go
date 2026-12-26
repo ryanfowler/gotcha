@@ -125,7 +125,7 @@ func (t *textUses) addRunner(fn *ssa.Function) bool {
 		return false
 	}
 	for _, param := range fn.Params {
-		if !isTextList(param.Type()) || !t.onlyPasses(param, nil) {
+		if !isTextList(param.Type()) || !t.onlyPasses(param, nil, nil) {
 			continue
 		}
 		for call := range callsIn(fn) {
@@ -184,9 +184,9 @@ func programArguments(fn *ssa.Function, args []ssa.Value) (described []facts.Pro
 	return described, true
 }
 
-// onlyPasses reports whether the code only gives list to a program, and does not examine its elements. seen has the
-// values that the search already followed.
-func (t *textUses) onlyPasses(list ssa.Value, seen []ssa.Value) bool {
+// onlyPasses reports whether the code only gives list to a program, and does not examine its elements. examines, if it
+// is not nil, reports the command lines whose program examines them. seen has the values that the search already followed.
+func (t *textUses) onlyPasses(list ssa.Value, examines func(commandLine) bool, seen []ssa.Value) bool {
 	if slices.Contains(seen, list) {
 		return true
 	}
@@ -198,25 +198,25 @@ func (t *textUses) onlyPasses(list ssa.Value, seen []ssa.Value) bool {
 		case *ssa.MakeInterface: // for a message
 			return false
 		case *ssa.Phi:
-			return !t.onlyPasses(x, seen)
+			return !t.onlyPasses(x, examines, seen)
 		case *ssa.UnOp: // a load from a variable that the code assigns
-			return x.Op != token.MUL || !t.onlyPasses(x, seen)
+			return x.Op != token.MUL || !t.onlyPasses(x, examines, seen)
 		case *ssa.Store:
-			return x.Addr != list && (!isLocal(x.Addr) || !t.onlyPasses(x.Addr, seen))
+			return x.Addr != list && (!isLocal(x.Addr) || !t.onlyPasses(x.Addr, examines, seen))
 		case *ssa.Slice:
-			return !hasZeroLength(x.High) && (x.Low != nil || x.High != nil) || !t.onlyPasses(x, seen)
+			return !hasZeroLength(x.High) && (x.Low != nil || x.High != nil) || !t.onlyPasses(x, examines, seen)
 		case *ssa.MakeClosure:
 			for i, bound := range x.Bindings {
-				if bound == list && !t.onlyPasses(x.Fn.(*ssa.Function).FreeVars[i], seen) {
+				if bound == list && !t.onlyPasses(x.Fn.(*ssa.Function).FreeVars[i], examines, seen) {
 					return true
 				}
 			}
 			return false
 		case *ssa.Call:
 			if builtin, ok := x.Call.Value.(*ssa.Builtin); ok {
-				return builtin.Name() != "len" && (builtin.Name() != "append" || !t.onlyPasses(x, seen))
+				return builtin.Name() != "len" && (builtin.Name() != "append" || !t.onlyPasses(x, examines, seen))
 			}
-			return !t.takesArguments(x, list) && inspect.CalleeName(x) != "strings.Join" && !onlyRecords(x)
+			return !t.takesArguments(x, list, examines) && inspect.CalleeName(x) != "strings.Join" && !onlyRecords(x)
 		}
 		return true
 	})
@@ -227,10 +227,10 @@ func isLocal(v ssa.Value) bool {
 	return ok
 }
 
-// takesArguments reports whether call gives list to a program that does not refuse an option in it.
-func (t *textUses) takesArguments(call *ssa.Call, list ssa.Value) bool {
+// takesArguments reports whether call gives list to a program that does not examine it.
+func (t *textUses) takesArguments(call *ssa.Call, list ssa.Value, examines func(commandLine) bool) bool {
 	callee := engine.CalleeOf(&call.Call)
-	if callee == nil || slices.ContainsFunc(t.commandLines(call), refusesOptions) {
+	if callee == nil || examines != nil && slices.ContainsFunc(t.commandLines(call), examines) {
 		return false
 	}
 	fact := t.runs(callee)

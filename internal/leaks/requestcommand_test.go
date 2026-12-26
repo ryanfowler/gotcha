@@ -75,3 +75,79 @@ func Good(ctx context.Context, r *http.Request, dir string) {
 }
 `)
 }
+
+func TestRequestInRemoteCommand(t *testing.T) {
+	t.Parallel()
+	runFiles(t, report.RuleRequestInCommand, map[string]string{
+		"golang.org/x/crypto/ssh/ssh.go": `package ssh
+
+type Session struct{}
+
+func (s *Session) Run(cmd string) error                      { return nil }
+func (s *Session) Start(cmd string) error                    { return nil }
+func (s *Session) Output(cmd string) ([]byte, error)         { return nil, nil }
+func (s *Session) CombinedOutput(cmd string) ([]byte, error) { return nil, nil }
+`,
+		"p/p.go": `package p
+
+import (
+	"fmt"
+	"net/http"
+	"os/exec"
+	"strings"
+
+	"golang.org/x/crypto/ssh"
+)
+
+func session(s *ssh.Session, r *http.Request) {
+	s.Run("systemctl restart " + r.FormValue("a"))                      // want "the command for the shell contains the text that FormValue gives"
+	s.CombinedOutput(fmt.Sprintf("docker logs %s", r.FormValue("b")))   // want "the command for the shell contains the text that FormValue gives"
+	s.Run(r.FormValue("c")) // a web shell
+}
+
+func remote(s *ssh.Session, command string) error { return s.Run(command) }
+
+func run(name string, args ...string) error { return exec.Command(name, args...).Run() }
+
+func byFunction(s *ssh.Session, r *http.Request) {
+	remote(s, "rm "+r.FormValue("a"))           // want "remote puts the text that FormValue gives into the command for a shell at p.go:18"
+	remote(s, r.FormValue("b"))
+	run("sh", "-c", "ping -c 1 "+r.FormValue("c")) // want "run puts the text that FormValue gives into the command for a shell at p.go:20"
+	run("ping", "-c", "1", r.FormValue("d"))
+	run("sh", "-c", r.FormValue("e"))
+}
+
+func program(r *http.Request, ip string) {
+	exec.Command("ssh", "-i", "key", "root@"+ip, "ls "+r.FormValue("a")).Run()             // want "the command for the shell contains"
+	exec.Command("ssh", "--", ip, "docker", "restart", r.FormValue("b")).Run()             // want "the command for the shell contains"
+	exec.Command("ssh", ip, r.FormValue("c")).Run()
+	exec.Command("ssh", "-p", r.FormValue("d"), ip, "uptime").Run()
+	exec.Command("ssh", r.FormValue("e"), "uptime").Run()
+	exec.Command("docker", "exec", "web", "sh", "-c", "cat "+r.FormValue("f")).Run()       // want "the command for the shell contains"
+	exec.Command("docker", "exec", "web", "cat", r.FormValue("g")).Run()
+	exec.Command("sudo", "bash", "-c", "useradd "+r.FormValue("h")).Run()                  // want "the command for the shell contains"
+	exec.Command("docker", "exec", "web", "sh", "-c", r.FormValue("i")).Run()
+	exec.Command("echo", "sh", "-c", "cat "+r.FormValue("j")).Run()
+	exec.Command("kubectl", "logs", "sh", "-c", "app-"+r.FormValue("l")).Run()
+	exec.Command("env", "SHELL=/bin/sh", "-c", "app-"+r.FormValue("m")).Run()
+	exec.Command("kubectl", "exec", "-it", "pod", "--", "/bin/sh", "-c", "cat "+r.FormValue("n")).Run() // want "the command for the shell contains"
+	exec.Command("docker", "exec", r.FormValue("k"), "sh", "-c", "ls").Run()
+}
+
+func list(r *http.Request, all bool) {
+	args := []string{"-c", "du " + r.FormValue("a")}
+	if all {
+		args = append(args, "sh")
+	}
+	exec.Command("sh", args...).Run() // want "the command for the shell contains"
+}
+
+func examined(s *ssh.Session, r *http.Request) {
+	name := r.FormValue("name")
+	if strings.ContainsAny(name, ";&|$") {
+		return
+	}
+	s.Run("systemctl restart " + name)
+}
+`}, "p")
+}

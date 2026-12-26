@@ -62,6 +62,9 @@ func fields(r *http.Request) {
 	exec.Command("ssh", "root@"+in.Host, "uptime").Run()
 	exec.Command("ssh", "-i", in.Host, "example.com", "uptime").Run()
 	exec.Command("ssh", "--", in.Host, "uptime").Run()
+	exec.Command("ssh", "--", "-v", in.Host, "uptime").Run()
+	exec.Command("ssh", "-tp", in.Host, "example.com", "uptime").Run()
+	exec.Command("ssh", "-oUser=bob", in.Host, "uptime").Run() // want "ssh gets the field Host"
 }
 
 func git(ctx context.Context, dir string, args ...string) error {

@@ -52,6 +52,8 @@ type textSink struct {
 	runsCommand bool
 	// runsArguments is true if inCall also knows the functions that start a program with the arguments in a parameter.
 	runsArguments bool
+	// examines reports whether the program of a command line refuses most texts. It can be nil.
+	examines func(line commandLine) bool
 	// inCall returns the texts of a request that call puts at the place.
 	inCall func(t *textUses, flow requestFlow, call *ssa.Call, name string) []ssa.Value
 	// inArgument returns the texts of a request that get to the place if the callee puts its parameter there.
@@ -147,7 +149,7 @@ func (t *textUses) flowOf(sink *textSink) requestFlow {
 	flow := sink.flow
 	flow.keeps = func(call *ssa.Call, arg ssa.Value) bool { return t.keeps(sink, call, arg) }
 	if sink.runsArguments {
-		flow.passes = func(list ssa.Value) bool { return t.onlyPasses(list, nil) }
+		flow.passes = func(list ssa.Value) bool { return t.onlyPasses(list, sink.examines, nil) }
 	}
 	return flow
 }
@@ -282,9 +284,9 @@ func (t *textUses) add(fn *types.Func, use facts.TextUse) {
 	t.known[fn].Uses = append(t.known[fn].Uses, use)
 }
 
-// of returns the fact for fn, or nil.
+// of returns the fact for fn, or nil. It is also nil for the functions in runsRemotely, which the sinks know.
 func (t *textUses) of(fn *types.Func) *facts.TextUses {
-	if fn == nil {
+	if fn == nil || runsRemotely.HasFunc(fn) {
 		return nil
 	}
 	fn = fn.Origin()
@@ -313,7 +315,7 @@ func (t *textUses) keeps(sink *textSink, call *ssa.Call, arg ssa.Value) bool {
 		}
 		args++
 		if slices.ContainsFunc(fact.Uses, func(use facts.TextUse) bool {
-			return use.Param == i && (sink.runsArguments || use.Place != facts.AsGitOption && use.Place != facts.AsSSHOption)
+			return use.Param == i && (sink.examines != nil || use.Place != facts.AsGitOption && use.Place != facts.AsSSHOption)
 		}) {
 			places++
 		}
