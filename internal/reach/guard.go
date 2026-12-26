@@ -304,7 +304,8 @@ func (s *setters) locally(instr ssa.Instruction, name string) dependence {
 		return dependence{zero: true}
 	}
 	i := instr.Block().Index
-	return dependence{old: e.decided[i], zero: !e.decided[i] || e.zero[i]}
+	old := e.decided[i] || !e.possible[i] // for example, the block is after a loop that never ends for the zero value
+	return dependence{old: old, zero: !old || e.zero[i]}
 }
 
 // called tells how the calls that lead to fn in the package depend on the old value of the variable with the given name.
@@ -377,16 +378,20 @@ func ofZero(cond ssa.Value, name string) (holds, known bool) {
 	return constant.Compare(zero, op, k.Value), true
 }
 
-// callsOf returns the calls of fn in the package.
+// callsOf returns the calls of fn in the package. An instruction that uses fn as a value, such as run(c.write) or a function
+// literal, counts as a call: the code can call fn after it.
 func (s *setters) callsOf(fn *ssa.Function) []ssa.Instruction {
 	if s.calls == nil {
 		s.calls = make(map[*ssa.Function][]ssa.Instruction)
 		for _, caller := range s.funcs {
 			for _, b := range caller.Blocks {
 				for _, instr := range b.Instrs {
-					if call, ok := instr.(ssa.CallInstruction); ok && call.Common().StaticCallee() != nil {
-						callee := engine.Declared(call.Common().StaticCallee())
-						s.calls[callee] = append(s.calls[callee], instr)
+					var buf [8]*ssa.Value
+					for _, v := range instr.Operands(buf[:0]) {
+						if callee, ok := (*v).(*ssa.Function); ok {
+							callee = declaredMethod(callee)
+							s.calls[callee] = append(s.calls[callee], instr)
+						}
 					}
 				}
 			}
@@ -395,12 +400,29 @@ func (s *setters) callsOf(fn *ssa.Function) []ssa.Instruction {
 	return s.calls[engine.Declared(fn)]
 }
 
+// declaredMethod returns the function of the source that fn calls, if fn is a wrapper that the compiler makes for a method value
+// such as c.write. If not, it returns fn itself, without type arguments.
+func declaredMethod(fn *ssa.Function) *ssa.Function {
+	if strings.HasPrefix(fn.Synthetic, "bound method") || strings.HasPrefix(fn.Synthetic, "thunk") {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if call, ok := instr.(*ssa.Call); ok && call.Call.StaticCallee() != nil {
+					return engine.Declared(call.Call.StaticCallee())
+				}
+			}
+		}
+	}
+	return engine.Declared(fn)
+}
+
 // examination tells how the blocks of a function, by their index, depend on the old value of a variable.
 type examination struct {
 	// decided is true if a condition that depends on the old value decides if the block runs.
 	decided []bool
-	// zero is true if the block can run for the zero value. A condition with an unknown result for this value has no result here.
+	// zero is true if the block surely can run for the zero value: no condition with an unknown result for this value comes first.
 	zero []bool
+	// possible is true if the block can run for the zero value, if each unknown result can occur.
+	possible []bool
 }
 
 // examines returns how the blocks of fn depend on the old value of the variable with the given name, also through the
@@ -485,13 +507,14 @@ func (s *setters) examine(fn *ssa.Function, name string, readers map[*ssa.Functi
 			}
 		}
 	}
-	e.zero = runsForZero(fn, name, examining)
+	e.zero, e.possible = runsForZero(fn, name, examining, false), runsForZero(fn, name, examining, true)
 	return e
 }
 
 // runsForZero returns the blocks of fn that a run can get to if the variable with the given name has its zero value. The
-// blocks in examining end with a condition that depends on the variable.
-func runsForZero(fn *ssa.Function, name string, examining []bool) []bool {
+// blocks in examining end with a condition that depends on the variable. If its result is not known, a run continues only if
+// guess is true.
+func runsForZero(fn *ssa.Function, name string, examining []bool, guess bool) []bool {
 	runs := make([]bool, len(fn.Blocks))
 	for work := []*ssa.BasicBlock{fn.Blocks[0]}; len(work) > 0; {
 		b := work[len(work)-1]
@@ -502,10 +525,15 @@ func runsForZero(fn *ssa.Function, name string, examining []bool) []bool {
 		runs[b.Index] = true
 		if !examining[b.Index] {
 			work = append(work, b.Succs...)
-		} else if holds, known := ofZero(b.Instrs[len(b.Instrs)-1].(*ssa.If).Cond, name); known && holds {
+			continue
+		}
+		switch holds, known := ofZero(b.Instrs[len(b.Instrs)-1].(*ssa.If).Cond, name); {
+		case known && holds:
 			work = append(work, b.Succs[0])
-		} else if known {
+		case known:
 			work = append(work, b.Succs[1])
+		case guess:
+			work = append(work, b.Succs...)
 		}
 	}
 	return runs

@@ -51,21 +51,36 @@ func newData(prog *engine.Program, sizes types.Sizes, setters *setters) *data {
 			for _, instr := range b.Instrs {
 				if store, ok := instr.(*ssa.Store); ok {
 					d.noteCapacity(store)
-					if g, ok := store.Addr.(*ssa.Global); ok && !engine.IsNilConst(store.Val) {
-						d.noteInitial(g)
+					if !engine.IsNilConst(store.Val) {
+						d.noteInitial(store.Addr)
 					}
 				}
+				engine.TakenAddresses(instr, d.noteInitial)
 			}
 		}
 	}
 	return d
 }
 
-// noteInitial records a package variable that has a value from the start.
-func (d *data) noteInitial(g *ssa.Global) {
-	key, name, consequence := describe(g)
+// noteInitial records a package variable or a field, by its address, that possibly has a value before a request uses it.
+func (d *data) noteInitial(addr ssa.Value) {
+	switch x := addr.(type) {
+	case *ssa.Global:
+		if x.Pkg != nil {
+			key, name, consequence := describe(x)
+			d.noteBorn(key, name, consequence, ast.IsExported(x.Name()))
+		}
+	case *ssa.FieldAddr:
+		field, ok := engine.ResolveFieldKey(x)
+		if v, _ := engine.FieldVar(x); ok && v != nil && v.Pkg() != nil {
+			d.noteBorn(field.PkgPath+"."+field.String(), v.Pkg().Name()+"."+field.String(), report.RaceConsequence(v.Type()), v.Exported())
+		}
+	}
+}
+
+func (d *data) noteBorn(key, name, consequence string, exported bool) {
 	d.born[key] = true
-	if ast.IsExported(g.Name()) && d.byName[key] == nil {
+	if exported && d.byName[key] == nil {
 		d.exported[key] = true
 		d.byName[key] = &datum{Key: key, Name: name, Consequence: consequence}
 	}
@@ -333,6 +348,7 @@ func (d *data) function(fi *lockset.FuncInfo, locks guards) {
 	for _, b := range fi.Fn.Blocks {
 		for _, instr := range b.Instrs {
 			d.variable(fi, instr, locks)
+			engine.TakenAddresses(instr, d.noteInitial)
 			switch x := instr.(type) {
 			case *ssa.Call:
 				d.extend(fi, x, locks)

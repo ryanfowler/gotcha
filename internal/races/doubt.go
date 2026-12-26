@@ -127,8 +127,8 @@ func (c *checker) testsFirstUse(loc engine.Location) func(branch *ssa.If, holds 
 	}
 }
 
-// setElsewhere reports whether a function of the package gives a field a value although it does not examine first if the field
-// is nil. The function of the address field does not count.
+// setElsewhere reports whether a function of the package possibly gives a field a value. The function of the address field does
+// not count.
 func (c *checker) setElsewhere(field *ssa.FieldAddr) bool {
 	key, ok := engine.ResolveFieldKey(field)
 	if !ok {
@@ -137,34 +137,24 @@ func (c *checker) setElsewhere(field *ssa.FieldAddr) bool {
 	if c.setters == nil {
 		c.setters = make(map[engine.FieldKey][]*ssa.Function)
 		for _, fn := range collectAllPkgFuncs(c.prog) {
+			set := func(addr ssa.Value) {
+				if field, ok := addr.(*ssa.FieldAddr); ok {
+					if key, ok := engine.ResolveFieldKey(field); ok {
+						c.setters[key] = append(c.setters[key], fn)
+					}
+				}
+			}
 			for _, b := range fn.Blocks {
 				for _, instr := range b.Instrs {
-					store, ok := instr.(*ssa.Store)
-					if !ok || engine.IsNilConst(store.Val) {
-						continue
+					if store, ok := instr.(*ssa.Store); ok && !engine.IsNilConst(store.Val) {
+						set(store.Addr)
 					}
-					if addr, ok := store.Addr.(*ssa.FieldAddr); ok {
-						if key, ok := engine.ResolveFieldKey(addr); ok && !onlyIfNil(store, key) {
-							c.setters[key] = append(c.setters[key], fn)
-						}
-					}
+					engine.TakenAddresses(instr, set)
 				}
 			}
 		}
 	}
 	return slices.ContainsFunc(c.setters[key], func(fn *ssa.Function) bool { return fn != field.Parent() })
-}
-
-// onlyIfNil reports whether instr runs only if the field with the given key is nil.
-func onlyIfNil(instr ssa.Instruction, key engine.FieldKey) bool {
-	found := false
-	engine.Conditions(instr, func(branch *ssa.If, holds bool) {
-		if field, ok := engine.NilField(branch.Cond, holds); ok {
-			tested, ok := engine.ResolveFieldKey(field)
-			found = found || ok && tested == key
-		}
-	})
-	return found
 }
 
 // text returns the assumption of a finding that needs the access.

@@ -278,7 +278,8 @@ type datum struct {
 	// object is still private there. They do this on each path that continues.
 	SetIn []string `json:"t,omitempty"`
 	// Born is true if code gives the datum a value before a request can use it: in an object that a function makes, in the
-	// declaration of a package variable, or in a function init. The value is possibly nil.
+	// declaration of a package variable, or in a function init. It is also true if other code gets the address of the datum.
+	// The value is possibly nil.
 	Born bool `json:"b,omitempty"`
 }
 

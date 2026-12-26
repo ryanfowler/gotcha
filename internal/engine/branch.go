@@ -15,6 +15,29 @@ func AnyInstr(fn *ssa.Function, match func(ssa.Instruction) bool) bool {
 	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool { return slices.ContainsFunc(b.Instrs, match) })
 }
 
+// TakenAddresses calls visit for each address of a field or a package variable that instr gives to other code: other code can
+// then change the variable. A load, a store, and the selection of a part do not do this.
+func TakenAddresses(instr ssa.Instruction, visit func(addr ssa.Value)) {
+	taken := func(v ssa.Value) {
+		switch v.(type) {
+		case *ssa.FieldAddr, *ssa.Global:
+			visit(v)
+		}
+	}
+	switch x := instr.(type) {
+	case *ssa.UnOp, *ssa.FieldAddr, *ssa.IndexAddr, *ssa.DebugRef:
+	case *ssa.Store:
+		taken(x.Val)
+	default:
+		var buf [8]*ssa.Value
+		for _, v := range instr.Operands(buf[:0]) {
+			if *v != nil {
+				taken(*v)
+			}
+		}
+	}
+}
+
 // Declared returns the generic origin of fn if it is an instantiation, or fn itself.
 func Declared(fn *ssa.Function) *ssa.Function {
 	if fn != nil {

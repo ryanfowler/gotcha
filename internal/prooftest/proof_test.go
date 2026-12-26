@@ -975,6 +975,124 @@ func routes() []string {
 	return []string{"/token"}
 }
 `},
+	{name: "tokenifnil", rule: report.RuleGoroutineRace, code: `
+type token struct{ usable bool }
+
+type client struct{ token *token }
+
+func newClient() *client {
+	c := &client{}
+	if c.token == nil {
+		c.token = &token{usable: true}
+	}
+	return c
+}
+
+func routes() []string {
+	c := newClient()
+	http.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if c.token == nil || !c.token.usable {
+			c.token = &token{}
+		}
+	})
+	return []string{"/token"}
+}
+`},
+	{name: "tokeninvalue", rule: report.RuleRequestRace, code: `
+type token struct{ usable bool }
+
+type client struct{ token *token }
+
+var shared = client{token: &token{usable: true}}
+
+func routes() []string {
+	c := &shared
+	http.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if c.token == nil || !c.token.usable {
+			c.token = &token{}
+		}
+	})
+	return []string{"/token"}
+}
+`},
+	{name: "tokenaddressg", rule: report.RuleGoroutineRace, code: `
+type token struct{ usable bool }
+
+type client struct{ token *token }
+
+var shared = &client{}
+
+func set(p **token) { *p = &token{usable: true} }
+
+func init() { set(&shared.token) }
+
+func routes() []string {
+	c := shared
+	http.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if c.token == nil || !c.token.usable {
+			c.token = &token{}
+		}
+	})
+	return []string{"/token"}
+}
+`},
+	{name: "tokenaddressr", rule: report.RuleRequestRace, code: `
+type token struct{ usable bool }
+
+type client struct{ token *token }
+
+var shared = &client{}
+
+func set(p **token) { *p = &token{usable: true} }
+
+func init() { set(&shared.token) }
+
+func routes() []string {
+	c := shared
+	http.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if c.token == nil || !c.token.usable {
+			c.token = &token{}
+		}
+	})
+	return []string{"/token"}
+}
+`},
+	{name: "methodvalue", rule: report.RuleRequestRace, code: `
+type counter struct{ left int }
+
+func routes() []string {
+	http.Handle("/hits", &counter{})
+	return []string{"/hits"}
+}
+
+func (c *counter) dec() { c.left-- }
+
+func run(f func()) { f() }
+
+func (c *counter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if c.left == 0 {
+		return
+	}
+	run(c.dec)
+}
+`},
+	{name: "functionliteral", rule: report.RuleRequestRace, code: `
+type counter struct{ left int }
+
+func routes() []string {
+	http.Handle("/hits", &counter{})
+	return []string{"/hits"}
+}
+
+func run(f func()) { f() }
+
+func (c *counter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if c.left == 0 {
+		return
+	}
+	run(func() { c.left-- })
+}
+`},
 	{name: "emptytoken", rule: report.RuleRequestRace, shows: "race", code: tokens + `
 func routes() []string {
 	http.Handle("/token", &client{})
