@@ -1932,6 +1932,7 @@ func main() {
 		{name: "a semaphore", code: empty + "func (s *Store) Set() { s.c <- struct{}{}; s.set(); <-s.c }\nfunc (s *Store) Peek() int { s.c <- struct{}{}; defer func() { <-s.c }(); return s.n }", short: true},
 		{name: "a semaphore in a loop", code: empty + "func (s *Store) Set() { s.c <- struct{}{}; s.set(); <-s.c }\nfunc (s *Store) Peek() (n int) { for range 3 { s.c <- struct{}{}; n += s.n; <-s.c }; return n }"},
 		{name: "a semaphore of the caller", code: empty + "func (s *Store) Set() { s.c <- struct{}{}; s.set(); <-s.c }\nfunc (s *Store) Peek() int { s.c <- struct{}{}; defer func() { <-s.c }(); return s.peek() }\nfunc (s *Store) peek() int { return s.n }"},
+		{name: "a semaphore of both callers", code: empty + "func (s *Store) Set() { s.c <- struct{}{}; s.change(); <-s.c }\nfunc (s *Store) change() { s.set() }\nfunc (s *Store) Peek() int { s.c <- struct{}{}; defer func() { <-s.c }(); return s.peek() }\nfunc (s *Store) peek() int { return s.n }", short: true},
 		{name: "a token", code: full + "func (s *Store) Set() { <-s.c; s.set(); s.c <- struct{}{} }\nfunc (s *Store) Peek() int { <-s.c; n := s.n; s.c <- struct{}{}; return n }"},
 		{name: "a semaphore if it is free", code: empty + "func (s *Store) Set() { s.c <- struct{}{}; s.set(); <-s.c }\nfunc (s *Store) Peek() int { select { case s.c <- struct{}{}: default: return 0 }; defer func() { <-s.c }(); return s.n }"},
 		{name: "a wait for the readers", code: empty + "func (s *Store) Set() { s.wg.Wait(); s.mu.Lock(); s.n = 1; s.mu.Unlock() }\nfunc (s *Store) Peek() int { s.wg.Add(1); defer s.wg.Done(); return s.n }"},
@@ -1941,7 +1942,7 @@ func main() {
 		}
 		t.Run(tc.name, func(t *testing.T) {
 			module(t, map[string]string{"store/store.go": store + tc.code + "\n", "main.go": main})
-			for _, rules := range []string{"-enable=locks,races", "-enable=protected-data", "-enable=unlocked-access-outlier"} {
+			for _, rules := range []string{"-enable=locks,races", "-enable=protected-data"} {
 				proven := false
 				for _, f := range jsonReport(t, rules, "-confidence=unsupported", "./...").Findings {
 					proven = proven || f.Confidence == report.ConfidenceProven

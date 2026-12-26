@@ -86,7 +86,7 @@ func (c *checker) mixedClaim(p *lockset.Touch, atomics, plain []*lockset.Touch) 
 	if !p.BaseOK || p.Private {
 		return nil
 	}
-	about := &claim.Claim{Use: claim.Access{Place: claim.PlaceAt(p.Fn, p.Base), Write: p.Kind == facts.AccessWrite, Ordered: c.prog.WaitsBefore(p.At())}}
+	about := &claim.Claim{Use: claim.Access{Place: claim.PlaceAt(p.Fn, p.Base), Write: p.Kind == facts.AccessWrite, After: c.prog.WaitsBefore(p.At())}}
 	for _, t := range slices.Concat(atomics, plain) {
 		if t.Kind == facts.AccessWrite && !t.Private {
 			about.Writers = append(about.Writers, claim.FuncID(t.Fn))
@@ -94,7 +94,7 @@ func (c *checker) mixedClaim(p *lockset.Touch, atomics, plain []*lockset.Touch) 
 	}
 	for _, a := range atomics {
 		if a.Kind == facts.AccessWrite && a.BaseOK && !a.Private && c.conflictsWithAtomic(p, a) {
-			about.Changes = append(about.Changes, claim.Access{Place: claim.PlaceAt(a.Fn, a.Base), Write: true, Atomic: true, Ordered: c.prog.WaitsBefore(a.At())})
+			about.Changes = append(about.Changes, claim.Access{Place: claim.PlaceAt(a.Fn, a.Base), Write: true, Atomic: true, After: c.prog.WaitsBefore(a.At())})
 		}
 	}
 	if len(about.Changes) == 0 {

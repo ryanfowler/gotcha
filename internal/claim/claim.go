@@ -39,10 +39,10 @@ type Access struct {
 	// Atomic is true for an atomic operation. The author of such a change expects
 	// that other goroutines use the data.
 	Atomic bool `json:"a,omitempty"`
-	// Ordered is true if the function shows that the other access of a claim possibly
-	// cannot come at the same time: it can wait before the access, for example. Such an
-	// access is no proof.
-	Ordered bool `json:"r,omitempty"`
+	// After tells whether the function shows that the other access of a claim possibly
+	// cannot come at the same time: it can wait before the access, for example. Only an
+	// access with engine.NoWait is a proof, and one with engine.Waits gives no support.
+	After engine.Wait `json:"r,omitempty"`
 }
 
 // FuncID names a function in the whole program: its full name, with the path of

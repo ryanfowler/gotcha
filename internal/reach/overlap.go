@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/ryanfowler/gotcha/internal/claim"
+	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
 // This file answers one question for all rules: can the program make two accesses to
@@ -38,11 +39,11 @@ func (p *Program) overlap(c *claim.Claim) overlap {
 // channel can be the lock of both accesses, for example.
 func (p *Program) proof(c *claim.Claim) overlap {
 	var out overlap
-	if c.Use.Ordered {
+	if c.Use.After != engine.NoWait {
 		return out
 	}
 	for _, change := range c.Changes {
-		if change.Ordered {
+		if change.After != engine.NoWait {
 			continue
 		}
 		for m := range p.meetings(c.Use.Place, change.Place) {

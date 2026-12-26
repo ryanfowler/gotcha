@@ -60,7 +60,7 @@ func (s starting) other(x starting) bool {
 // It gives no support if the code shows an order or a single owner:
 //
 //   - The function of the use can wait before it, or the value that it sees stays;
-//     see claim.Access.Ordered.
+//     see claim.Access.After.
 //   - The function that starts the goroutine of the use makes all the changes.
 //     Such a function sets the data before the go statement.
 //   - One of the runs waits for the other, which is its goroutine.
@@ -73,7 +73,7 @@ func (s starting) other(x starting) bool {
 // If the changes are atomic operations, the run of the change can be unknown: the
 // code itself tells that a different run makes it.
 func (p *Program) supported(c *claim.Claim) (use, change run, ok bool) {
-	if c.Use.Ordered || len(c.Changes) == 0 {
+	if c.Use.After == engine.Waits || len(c.Changes) == 0 {
 		return run{}, run{}, false
 	}
 	if p.schedule == nil {
