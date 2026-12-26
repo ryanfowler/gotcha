@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleUncheckedDownload      = "unchecked-download"
 	RuleRequestPartPanic       = "request-part-panic"
 	RuleUnescapedLDAP          = "unescaped-ldap-filter"
 	RuleUnverifiedWebhook      = "unverified-webhook"

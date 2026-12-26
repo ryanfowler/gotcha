@@ -1260,6 +1260,18 @@ var leaksRules = []RuleInfo{
 		Assumes:     "No earlier code refuses such a request.",
 	},
 	{
+		ID:          RuleUncheckedDownload,
+		Module:      ModuleLeaks,
+		Severity:    SeverityError,
+		Summary:     "A file can contain the error page of a server",
+		Finds:       "A download that saves the body of an HTTP response in a file without an examination of the status, as in `io.Copy(file, resp.Body)`. The rule is silent if the function or its callers in the package possibly examine the status, the type of the content, or a hash of the file, and if they read the file as an archive",
+		Cause:       "The code saves the body of an HTTP response in a file, and does not examine the status. For a status such as 404 or 500, `http.Get` gives no error, and the body is the error page of the server. The file then contains this page, and the program continues as if the download was successful.",
+		Fix:         "Compare `resp.StatusCode` with `http.StatusOK` before you save the body, and return an error for a different status.",
+		Consequence: ConsequenceWrong,
+		Trigger:     "The server answers with a status such as 404 or 500.",
+		Assumes:     "The program needs the file, and not the error page.",
+	},
+	{
 		ID:          RuleOutsideTransaction,
 		Module:      ModuleLeaks,
 		Severity:    SeverityError,
