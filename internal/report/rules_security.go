@@ -632,7 +632,7 @@ var securityRules = []RuleInfo{
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
 		Summary:     "A client can send a false webhook",
-		Finds:       "A handler that gives the body of a request to `github.ParseWebHook`, `gitlab.ParseWebhook`, or `slackevents.ParseEvent` with `OptionNoVerifyToken`, or that uses `github.ValidatePayload` with an empty secret. The rule is silent if a name in the package tells about a signature, a secret, or a different examination of the sender",
+		Finds:       "A handler that gives the body of a request to `github.ParseWebHook`, `gitlab.ParseWebhook`, `gitlab.ParseHook`, or `slackevents.ParseEvent` with `OptionNoVerifyToken`, or that uses `github.ValidatePayload` with an empty secret. The rule is silent if a name in the package tells about a signature, a secret, or a different examination of the sender",
 		Cause:       "The address of a webhook is open to all clients. Only the signature or the secret token tells that the message comes from the service. Without this examination, each client can send an event that it made itself. The program then starts a build, writes to its database, or runs a command for an attacker.",
 		Fix:         "Examine the sender before you use the event. For GitHub, use `github.ValidatePayload` with the secret of the webhook. For Slack, use `slack.NewSecretsVerifier`. For GitLab, compare the header `X-Gitlab-Token`.",
 		Consequence: ConsequenceVulnerability,

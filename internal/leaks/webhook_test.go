@@ -8,7 +8,10 @@ import (
 
 const githubStub = `package github
 
-import "net/http"
+import (
+	"io"
+	"net/http"
+)
 
 type PushEvent struct{ Ref string }
 
@@ -17,6 +20,10 @@ func (e *PushEvent) GetRef() string { return e.Ref }
 func WebHookType(r *http.Request) string                            { return r.Header.Get("X-GitHub-Event") }
 func ParseWebHook(kind string, payload []byte) (any, error)          { return nil, nil }
 func ValidatePayload(r *http.Request, secret []byte) ([]byte, error) { return nil, nil }
+
+func ValidatePayloadFromBody(kind string, body io.Reader, signature string, secret []byte) ([]byte, error) {
+	return nil, nil
+}
 `
 
 const slackStub = `package slackevents
@@ -55,6 +62,10 @@ import (
 
 func build(ref string) {}
 
+type config struct{ Token, ClientSecret string } // the login of the program at GitHub
+
+func login(c config) string { return c.Token + c.ClientSecret }
+
 func handle(w http.ResponseWriter, r *http.Request) {
 	payload, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -78,6 +89,26 @@ func empty(w http.ResponseWriter, r *http.Request) {
 func emptyText(w http.ResponseWriter, r *http.Request) {
 	payload, _ := github.ValidatePayload(r, []byte("")) // want "who sent the GitHub webhook"
 	build(string(payload))
+}
+
+func emptySlice(w http.ResponseWriter, r *http.Request) {
+	payload, _ := github.ValidatePayload(r, []byte{}) // want "who sent the GitHub webhook"
+	build(string(payload))
+}
+
+func emptyFromBody(w http.ResponseWriter, r *http.Request) {
+	payload, _ := github.ValidatePayloadFromBody("json", r.Body, "", nil) // want "who sent the GitHub webhook"
+	build(string(payload))
+}
+
+func oneResult(w http.ResponseWriter, r *http.Request) {
+	build(parseOne(r).(*github.PushEvent).GetRef())
+}
+
+func parseOne(r *http.Request) any {
+	payload, _ := io.ReadAll(r.Body)
+	event, _ := github.ParseWebHook(github.WebHookType(r), payload) // want "who sent the GitHub webhook"
+	return event
 }
 
 func inHelper(w http.ResponseWriter, r *http.Request) {
@@ -147,6 +178,19 @@ func action() {
 `,
 		"secret in the package": handler + `
 func checkSignature(next http.Handler) http.Handler { return next }
+`,
+		"copy of the headers": handler + `
+func send(r *http.Request, to *http.Request) {
+	for key, values := range r.Header {
+		to.Header[key] = values
+	}
+}
+`,
+		"token in the address": handler + `
+func check(r *http.Request) bool { return r.URL.Query().Get("token") == os.Getenv("T") }
+`,
+		"parameter with the secret": handler + `
+func start(webhookSecret string) {}
 `,
 		"signature header": handler + `
 func check(r *http.Request) bool { return r.Header.Get("X-Hub-Signature-256") == "" }
