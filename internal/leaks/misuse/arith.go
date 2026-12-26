@@ -256,15 +256,12 @@ var randomBelow = engine.NewFuncSet(map[string]string{"math/rand (*math/rand.Ran
 //
 //	return names[rand.Intn(len(names)-1)]
 func CheckRandomIndexes(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if !randomBelow.Has(name) {
-			return
-		}
+	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, _ string) {
 		list := oneLessThanLength(call.Call.Args[len(call.Call.Args)-1])
 		if list != nil && !endsWithEmpty(list) && onlySelects(call, list) && !usesLast(fn, list) {
 			reportRandomIndex(c, fn, call)
 		}
-	})
+	}, randomBelow)
 }
 
 // oneLessThanLength returns the list if v is len(list)-1.

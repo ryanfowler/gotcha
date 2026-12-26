@@ -34,12 +34,10 @@ var addressFlow = requestFlow{
 //
 // The rule is silent if the code possibly examines the text.
 func CheckRequestURLs(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
+	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, name string) {
 		index := 0
 		if makesRequest.Has(name) {
 			index = 1
-		} else if !getsAddress.Has(name) {
-			return
 		}
 		var texts []ssa.Value
 		for _, arg := range call.Call.Args {
@@ -61,7 +59,7 @@ func CheckRequestURLs(c *inspect.Checker) {
 				{Pos: sources[0].Pos(), Label: "the text of the request comes from here"},
 				{Pos: call.Pos(), Label: "the server uses this address", Kind: report.StepConflict},
 			})
-	})
+	}, makesRequest, getsAddress)
 }
 
 // selectsHost reports whether a text of a request is at the start of the host in address, which is a result of render.

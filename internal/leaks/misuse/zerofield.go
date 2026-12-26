@@ -32,11 +32,8 @@ var (
 
 // CheckZeroFields reports the fields with a zero value that gorm ignores.
 func CheckZeroFields(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
+	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, name string) {
 		updates := updatesWithStruct.Has(name)
-		if !updates && !findsWithStruct.Has(name) {
-			return
-		}
 		args := inspect.ArgsOf(&call.Call)[1:]
 		switch name[strings.LastIndex(name, ".")+1:] {
 		case "First", "Last", "Take", "Find": // the first argument gets the result
@@ -66,7 +63,7 @@ func CheckZeroFields(c *inspect.Checker) {
 			"gorm ignores a field that has a zero value",
 			fmt.Sprintf("the field %s has the value %s, and gorm ignores a zero value in a struct, %s", fields[0].field.Name(), fields[0].value, effect),
 			evidence)
-	})
+	}, updatesWithStruct, findsWithStruct)
 }
 
 // A zeroField is a field of a struct to which the code gives its zero value.

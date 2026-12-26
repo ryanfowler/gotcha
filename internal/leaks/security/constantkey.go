@@ -96,10 +96,7 @@ func CheckConstantKeys(c *inspect.Checker) {
 	}
 	c.EachNamedCall(examineCall)
 	// The code that examines a token is after the code that signs it, so that one key gives one finding.
-	c.EachNamedCall(func(_ *ssa.Function, call *ssa.Call, name string) {
-		if !inspect.ParsesToken.Has(name) {
-			return
-		}
+	c.EachCallIn(func(_ *ssa.Function, call *ssa.Call, _ string) {
 		gives := inspect.TokenKeyFunction(call)
 		if gives == nil {
 			return
@@ -109,7 +106,7 @@ func CheckConstantKeys(c *inspect.Checker) {
 				examine(gives, ret.Pos(), "token", engine.ReturnedValue(ret, 0))
 			}
 		}
-	})
+	}, inspect.ParsesToken)
 	for _, fn := range c.FuncsAndInit() {
 		if c.Skip(fn.Pos()) {
 			continue

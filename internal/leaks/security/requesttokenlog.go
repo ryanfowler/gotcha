@@ -44,8 +44,8 @@ func CheckRequestTokenLogs(c *inspect.Checker) {
 	if login == nil {
 		return
 	}
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if !writesValues.Has(name) || isForTests(c, fn, call.Pos()) {
+	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, name string) {
+		if isForTests(c, fn, call.Pos()) {
 			return
 		}
 		for _, arg := range writtenValues(call, name) {
@@ -67,7 +67,7 @@ func CheckRequestTokenLogs(c *inspect.Checker) {
 				})
 			return
 		}
-	})
+	}, writesValues)
 }
 
 // readsLogin reports whether call, of the function with this name, reads the token or the session of a client.

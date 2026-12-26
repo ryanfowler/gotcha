@@ -31,10 +31,7 @@ var (
 // The last line of the input can have no newline. ReadString then also gives io.EOF. Thus the
 // rule is silent if the code tests for io.EOF and then uses that line, or uses it only after a failure.
 func CheckUntrimmedLines(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, read *ssa.Call, name string) {
-		if name != "(*bufio.Reader).ReadString" {
-			return
-		}
+	c.EachCallTo(func(fn *ssa.Function, read *ssa.Call, _ string) {
 		k, ok := read.Call.Args[1].(*ssa.Const)
 		if !ok || k.Value == nil {
 			return
@@ -70,7 +67,7 @@ func CheckUntrimmedLines(c *inspect.Checker) {
 				}
 			}
 		}
-	})
+	}, "(*bufio.Reader).ReadString")
 }
 
 func reportUntrimmedLine(c *inspect.Checker, fn *ssa.Function, read *ssa.Call, use ssa.Instruction, end, what string) {

@@ -57,15 +57,15 @@ func CheckTokensWithoutEnd(c *inspect.Checker) {
 		made, sign *ssa.Call
 	}
 	var found []endless
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if !inspect.MakesToken.Has(name) || isForOtherTokens(engine.Frame(fn)) ||
+	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, _ string) {
+		if isForOtherTokens(engine.Frame(fn)) ||
 			identifiesProgram(engine.Frame(fn)) || !onlyIdentifyPerson(keysWithoutEnd(call)) || isForTests(c, fn, call.Pos()) {
 			return
 		}
 		if sign := onlySigned(call); sign != nil {
 			found = append(found, endless{fn, call, sign})
 		}
-	})
+	}, inspect.MakesToken)
 	if len(found) == 0 || slices.ContainsFunc(c.Prog.Funcs, limitsTokens) || needsEnd(c) {
 		return
 	}

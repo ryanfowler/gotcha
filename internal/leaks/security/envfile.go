@@ -46,13 +46,13 @@ var localHosts = inspect.Words("localhost 127.0.0.1 [::1]")
 func CheckServedEnvFiles(c *inspect.Checker) {
 	var loadPos token.Pos
 	file := ""
-	c.EachNamedCall(func(_ *ssa.Function, call *ssa.Call, name string) {
-		if !loadPos.IsValid() && loadsEnv.Has(name) {
+	c.EachCallIn(func(_ *ssa.Function, call *ssa.Call, _ string) {
+		if !loadPos.IsValid() {
 			if file = localEnvFile(call); file != "" {
 				loadPos = call.Pos()
 			}
 		}
-	})
+	}, loadsEnv)
 	if !loadPos.IsValid() {
 		if pos := importOf(c, "github.com/joho/godotenv/autoload"); pos.IsValid() {
 			loadPos, file = pos, ".env"

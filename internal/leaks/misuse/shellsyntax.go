@@ -51,12 +51,14 @@ func isCommandWord(text string) bool {
 	return inspect.MadeOf(text, inspect.LowerLetters+inspect.Digits+"_-") && inspect.IsLower(text[0])
 }
 
+var execCommands = engine.NewFuncSet(map[string]string{"os/exec": "Command CommandContext"})
+
 // CheckShellSyntax reports a text that only a shell understands, in a call that does not use a shell:
 //
 //	os.Open("~/.config/app.json")               // a directory with the name "~"
 //	exec.Command("ps", "aux", "|", "grep", "x") // ps gets the argument "|"
 func CheckShellSyntax(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
+	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, name string) {
 		switch {
 		case opensPath.Has(name):
 			if path := textStart(c, call.Call.Args[0]); homePath.Matches(path) {
@@ -67,7 +69,7 @@ func CheckShellSyntax(c *inspect.Checker) {
 				reportShellSyntax(c, fn, call, text, "exec.Command does not use a shell, so the program gets this text as an argument without a change")
 			}
 		}
-	})
+	}, opensPath, execCommands)
 }
 
 // shellArgument returns the argument of a command that only a shell understands, or "".

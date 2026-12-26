@@ -19,11 +19,7 @@ import (
 //
 //	strings.TrimRight("person.json", ".json") // "per"
 func CheckCutsets(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		trim, ok := trims[name]
-		if !ok {
-			return
-		}
+	inspect.EachCallInMap(c, trims, func(fn *ssa.Function, call *ssa.Call, _ string, trim trimRule) {
 		if text, ok := inspect.StringConst(call.Call.Args[1]); ok && trim.wrong(text) && !strings.Contains(strings.ToLower(text), "abc") {
 			reportCutset(c, fn, call, engine.CalleeOf(&call.Call).Name(), trim.fix, text)
 		}
@@ -61,11 +57,13 @@ func countLetters(text string) (n int) {
 	return n
 }
 
-// trims holds the functions that remove a set of characters.
-var trims = map[string]struct {
+type trimRule struct {
 	wrong func(text string) bool // accepts the sets that look like a prefix or a suffix
 	fix   string                 // the function that removes a prefix or a suffix
-}{
+}
+
+// trims holds the functions that remove a set of characters.
+var trims = map[string]trimRule{
 	"strings.TrimLeft":  {looksLikePrefix, "TrimPrefix"},
 	"strings.TrimRight": {looksLikeSuffix, "TrimSuffix"},
 	"bytes.TrimLeft":    {looksLikePrefix, "TrimPrefix"},
