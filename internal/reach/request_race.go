@@ -99,7 +99,7 @@ func (p *Program) raceWithGoroutine(d packageDatum) (report.Finding, bool) {
 			continue
 		}
 		for _, u := range d.Uses {
-			if !u.free() || u.Symbol == w.Symbol {
+			if !u.free() || (u.Symbol == w.Symbol && u.pkg == w.pkg) {
 				continue
 			}
 			for m := range p.meetings(u.Place, w.Place) {
@@ -157,7 +157,7 @@ func (p *Program) resets(d packageDatum) bool {
 // otherUse returns a use of the object o in another function than that of w.
 func (p *Program) otherUse(d packageDatum, w use, o arrival) (report.EvidenceStep, bool) {
 	for _, u := range d.Uses {
-		if u.Symbol == w.Symbol {
+		if u.Symbol == w.Symbol && u.pkg == w.pkg {
 			continue
 		}
 		for _, x := range p.arrivals(u.Place) {
@@ -190,12 +190,16 @@ func (d packageDatum) finding(w use, trigger, why string) report.Finding {
 	if w.Map {
 		impact.Consequence, what = report.ConsequenceCrash, "the map "+d.Name
 	}
+	pkg := w.pkg
+	if pkg == "" {
+		pkg = d.pkg
+	}
 	return report.Finding{
 		Rule: rule, Severity: info.Severity,
 		Message: fmt.Sprintf("%s changes %s without a lock, but %s", w.Symbol, what, why),
 		Title:   fmt.Sprintf("%s changes without a lock while requests use it", what),
 		File:    w.File, Line: w.Line, Column: w.Column,
-		Package: d.pkg, Symbol: w.Symbol,
+		Package: pkg, Symbol: w.Symbol,
 		Impact: impact,
 		Evidence: []report.EvidenceStep{{File: w.File, Line: w.Line, Column: w.Column,
 			Label: "each request changes it here", Kind: report.StepConflict}},

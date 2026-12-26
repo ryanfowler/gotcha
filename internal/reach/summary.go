@@ -184,6 +184,9 @@ type method struct {
 // datum is a field or a package variable that some code of its package changes
 // without a lock. That is correct if one goroutine at a time uses the object.
 type datum struct {
+	// Key is the package-path-qualified canonical identity of the field or
+	// variable, used to merge accesses across packages.
+	Key  string `json:"k,omitempty"`
 	Name string `json:"n"`
 	// Consequence is what two accesses at the same time can do.
 	Consequence string `json:"q"`
@@ -225,6 +228,9 @@ type use struct {
 	completes string
 	// unset holds the variables that are nil when a lazy write runs.
 	unset []string
+	// pkg is the package path of the summary that recorded this use (populated
+	// when joining summaries into a Program; not serialized).
+	pkg string
 }
 
 // rule returns the rule that reports the write u. A lazy write has its own rule,
