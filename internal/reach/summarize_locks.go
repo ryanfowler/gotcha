@@ -1,11 +1,8 @@
 package reach
 
 import (
-	"go/types"
 	"slices"
 	"strings"
-
-	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
@@ -27,7 +24,7 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 		if acq.InInit || acq.Private {
 			continue
 		}
-		toID, toName, ok := canonicalLock(fn, acq.Key)
+		toID, toName, ok := engine.OwnerLockID(fn, acq.Key)
 		if !ok {
 			continue
 		}
@@ -49,14 +46,14 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 		// Collect all canonical must-held locks at this site to derive gate locks.
 		allHeld := make(map[string]bool) // id -> exclusive
 		for k, mode := range acq.Locks {
-			if gID, _, ok := canonicalLock(fn, k); ok {
+			if gID, _, ok := engine.OwnerLockID(fn, k); ok {
 				allHeld[gID] = allHeld[gID] || mode == facts.LockExclusive
 			}
 		}
 
 		pos := s.prog.Position(acq.Pos)
 		for _, k := range ownKeys {
-			fromID, fromName, ok := canonicalLock(fn, k)
+			fromID, fromName, ok := engine.OwnerLockID(fn, k)
 			if !ok || fromID == toID {
 				continue
 			}
@@ -84,34 +81,4 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 			})
 		}
 	}
-}
-
-// canonicalLock maps a lock key in fn to a package-qualified canonical ID and a
-// short display name (matching internal/locks/deadlock.go:canonicalLockID).
-func canonicalLock(fn *ssa.Function, k engine.LockKey) (id, display string, ok bool) {
-	switch k.Origin {
-	case engine.LockOriginGlobal:
-		return k.PkgPath + "." + k.Symbol, k.Symbol, true
-	case engine.LockOriginGlobalField:
-		return k.PkgPath + "." + k.Symbol + "." + k.FieldPath, k.Symbol + "." + k.FieldPath, true
-	case engine.LockOriginParamField:
-		if k.FieldPath == "" {
-			return "", "", false
-		}
-		frame := engine.Frame(fn)
-		if k.ParamIdx < 0 || k.ParamIdx >= len(frame.Params) {
-			return "", "", false
-		}
-		t := frame.Params[k.ParamIdx].Type()
-		if ptr, isPtr := t.Underlying().(*types.Pointer); isPtr {
-			t = ptr.Elem()
-		}
-		named, isNamed := types.Unalias(t).(*types.Named)
-		if !isNamed || named.Origin().Obj().Pkg() == nil || named.Origin().Obj().Pkg().Path() == "sync" {
-			return "", "", false
-		}
-		obj := named.Origin().Obj()
-		return obj.Pkg().Path() + "." + obj.Name() + "." + k.FieldPath, obj.Name() + "." + k.FieldPath, true
-	}
-	return "", "", false
 }

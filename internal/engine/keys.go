@@ -505,3 +505,66 @@ func InlineFieldKey(fa *ssa.FieldAddr, up int) (FieldKey, bool) {
 	key.FieldName += suffix
 	return key, true
 }
+
+// CanonicalLockID maps a lock key in fn to a package-qualified canonical ID and
+// a short display name. It returns ok=false for local/unknown locks or locks
+// directly on sync package types.
+func CanonicalLockID(fn *ssa.Function, k LockKey) (id, display string, ok bool) {
+	switch k.Origin {
+	case LockOriginGlobal:
+		return k.PkgPath + "." + k.Symbol, k.Symbol, true
+	case LockOriginGlobalField:
+		return k.PkgPath + "." + k.Symbol + "." + k.FieldPath, k.Symbol + "." + k.FieldPath, true
+	case LockOriginParamField:
+		if k.FieldPath == "" || fn == nil {
+			return "", "", false
+		}
+		frame := Frame(fn)
+		if k.ParamIdx < 0 || k.ParamIdx >= len(frame.Params) {
+			return "", "", false
+		}
+		t := frame.Params[k.ParamIdx].Type()
+		if ptr, isPtr := t.Underlying().(*types.Pointer); isPtr {
+			t = ptr.Elem()
+		}
+		named, isNamed := types.Unalias(t).(*types.Named)
+		if !isNamed || named.Origin().Obj().Pkg() == nil || named.Origin().Obj().Pkg().Path() == "sync" {
+			return "", "", false
+		}
+		obj := named.Origin().Obj()
+		return obj.Pkg().Path() + "." + obj.Name() + "." + k.FieldPath, obj.Name() + "." + k.FieldPath, true
+	}
+	return "", "", false
+}
+
+// OwnerLockID names the lock with key k in the frame of fn by its innermost
+// owning struct type. A type that only embeds a mutex is not treated as an
+// owner unless it is the outermost parameter type itself.
+func OwnerLockID(fn *ssa.Function, k LockKey) (id, display string, ok bool) {
+	id, display, ok = CanonicalLockID(fn, k)
+	if !ok || k.Origin != LockOriginParamField {
+		return id, display, ok
+	}
+	t := Frame(fn).Params[k.ParamIdx].Type()
+	path := k.FieldPath
+	for path != "" {
+		if ptr, isPtr := t.Underlying().(*types.Pointer); isPtr {
+			t = ptr.Elem()
+		}
+		st, isStruct := t.Underlying().(*types.Struct)
+		if !isStruct {
+			break
+		}
+		if named, isNamed := types.Unalias(t).(*types.Named); isNamed && named.Obj().Pkg() != nil && (st.NumFields() != 1 || !st.Field(0).Embedded() || path == k.FieldPath) {
+			obj := named.Origin().Obj()
+			id = obj.Pkg().Path() + "." + obj.Name() + "." + path
+			display = obj.Name() + "." + path
+		}
+		var step string
+		step, path, _ = strings.Cut(path, ".")
+		if f := FieldNamed(st, step); f != nil {
+			t = f.Type()
+		}
+	}
+	return id, display, true
+}
