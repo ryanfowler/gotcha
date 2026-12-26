@@ -83,7 +83,17 @@ func (c *checker) checkGoroutines(s *summary) {
 	}
 
 	done := make(foundAccesses)
+	// start is the start of the goroutine, or nil if one statement starts both goroutines. second is the start of the other
+	// goroutine, or nil if the function itself makes the access y.
+	var start, second ssa.Instruction
 	found := func(x, y access, trigger, msg string, evidence []report.Evidence) {
+		var steps *doubt // about a run that does the two steps in s.fn
+		if start != nil {
+			steps = c.doubtOfSteps(start, cmp.Or(second, y.step()), second != nil, y.loc)
+			if steps == noRun && inVariable(x.loc, s.fn) {
+				return // two calls of the function have different variables
+			}
+		}
 		done.add(x)
 		// Another function can call the same code and see the same race.
 		xp, yp := x.reportPos(), y.reportPos()
@@ -116,11 +126,13 @@ func (c *checker) checkGoroutines(s *summary) {
 			}
 			if rule == report.RuleGoroutineRace {
 				f.Consequence = raceConsequence(x, y, f.Consequence)
-				if field := cmp.Or(x.nilField, y.nilField); field != "" {
-					f.Assume(fmt.Sprintf("The field %s can be nil when the goroutine runs.", field))
-				}
 			}
 			f.Trigger = cmp.Or(trigger, f.Trigger)
+			for _, d := range []*doubt{steps, x.doubt, y.doubt} {
+				if d != nil {
+					f.Assume(d.text(c))
+				}
+			}
 			if x.open || y.open {
 				f.Assume("The call through an interface or a function value runs the function that this package supplies.")
 			}
@@ -144,6 +156,7 @@ func (c *checker) checkGoroutines(s *summary) {
 		if !g.how.besideParent() {
 			continue
 		}
+		start = g.at
 		for _, y := range self {
 			if x, ok := c.useBeforeStore(s, g, y); ok && !done.has(x, y) {
 				evidence := []report.Evidence{{Pos: g.pos, Label: "timer starts"}}
@@ -207,6 +220,7 @@ func (c *checker) checkGoroutines(s *summary) {
 			}
 		}
 	}
+	start = nil
 	c.checkTestFatal(s)
 	c.checkTestEnd(s)
 	// The order of g and h matters: racesWithOther asks whether h can start after
@@ -245,6 +259,9 @@ func (c *checker) checkGoroutines(s *summary) {
 					why := c.racesWithOther(s, g, x, h, y, i == j)
 					c.meter.pair(x, y, why)
 					if why == racy {
+						if start, second = nil, nil; i != j {
+							start, second = g.at, h.at
+						}
 						// Report at a write: that is the access to change.
 						if y.write {
 							reportPair(c, g, h, x, y, i == j, found)

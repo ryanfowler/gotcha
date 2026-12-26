@@ -81,7 +81,7 @@ func (u *timerUse) find(caller *summary, call ssa.CallInstruction, t target, mov
 		if !ok || !l.Overlaps(u.y.loc) || !u.runsAtOnce(a.at, s.ctx, here) {
 			continue
 		}
-		a.nilField = u.c.nilField(a.at, l)
+		a.doubt = u.c.doubtAt(a.at, l)
 		a.loc, a.calls, a.held = l, calls, a.held.translated(here).union(held)
 		if !a.held.excludes(u.y.held) {
 			return a, true
@@ -104,7 +104,7 @@ func (u *timerUse) find(caller *summary, call ssa.CallInstruction, t target, mov
 			}
 			via := append(calls[:len(calls):len(calls)], next.Pos())
 			if a, ok := u.find(s, next, inner, here, heldAt[next].translated(here).union(held), via); ok {
-				a.nilField = cmp.Or(a.nilField, u.c.nilField(next, a.loc))
+				a.doubt = cmp.Or(a.doubt, u.c.doubtAt(next, a.loc))
 				return a, true
 			}
 		}

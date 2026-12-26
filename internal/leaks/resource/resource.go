@@ -53,6 +53,7 @@ func checkResource(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, r *insp
 	if r == inspect.WebsocketConn {
 		a.Status = http.StatusSwitchingProtocols
 	}
+	a.Outcomes = c.Outcomes()
 	out := a.AnalyzeLeak(fn)
 	if out.Witness == nil {
 		if c.Cfg.Trace != nil {
@@ -79,8 +80,13 @@ func checkResource(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, r *insp
 		fix = "call " + strings.Join(r.Releases, " or ") + " before returning on this path"
 	}
 	c.TraceAt(call.Pos(), "resource-leak: %s from %s reported (leaks%s)", r.Name, source, where)
-	c.Emit(fn, report.RuleResourceLeak, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+	f := c.Emit(fn, report.RuleResourceLeak, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		r.Name+" is not closed on each path",
 		fmt.Sprintf("the %s from %s is not closed if the function returns%s; %s", r.Name, source, where, fix),
 		evidence)
+	if f != nil {
+		for _, doubt := range c.Doubts(out.Witness) {
+			f.Assume(doubt)
+		}
+	}
 }

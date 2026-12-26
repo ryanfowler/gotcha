@@ -46,14 +46,17 @@ func DominatesAll[T ssa.Instruction](instr ssa.Instruction, ends []T) bool {
 }
 
 // NeverTaken reports whether block b does not go to its successor i, because the condition
-// is a constant, as in if debug.
+// is a constant, as in if debug, or because the step is a case of a select statement whose channel is always nil.
 func NeverTaken(b *ssa.BasicBlock, i int) bool {
 	branch, ok := lastInstr(b).(*ssa.If)
 	if !ok {
 		return false
 	}
+	if state := SelectedCase(b, b.Succs[i]); state != nil && IsNilConst(state.Chan) {
+		return true
+	}
 	cond, ok := branch.Cond.(*ssa.Const)
-	return ok && constant.BoolVal(cond.Value) == (i == 1)
+	return ok && cond.Value != nil && constant.BoolVal(cond.Value) == (i == 1)
 }
 
 // Conditions calls visit for each if statement that has one known result

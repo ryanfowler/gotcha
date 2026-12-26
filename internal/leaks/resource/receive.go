@@ -128,11 +128,12 @@ func checkStuckReceiver(c *inspect.Checker, fn *ssa.Function, ch *ssa.MakeChan) 
 			where = " at " + c.At(ret.Pos())
 			evidence = append(evidence, report.Evidence{Pos: ret.Pos(), Label: "caller can return here without " + need, Kind: report.StepConflict})
 		}
-		c.Emit(fn, report.RuleGoroutineLeak, r.waitPos(), "goroutine-leak",
+		f := c.Emit(fn, report.RuleGoroutineLeak, r.waitPos(), "goroutine-leak",
 			"goroutine leaks on a channel receive",
 			fmt.Sprintf("goroutine started at %s waits forever %s the channel created at %s if the caller returns%s without %s; %s",
 				c.At(r.start.Pos()), wait, c.At(ch.Pos()), where, need, fix),
 			evidence)
+		doubtReturn(c, f, r.start, stop, blocked)
 		return
 	}
 }

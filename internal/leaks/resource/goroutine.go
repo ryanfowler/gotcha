@@ -10,8 +10,10 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -158,7 +160,7 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 			}
 			infeasible := infeasibleEdgeFromGo(g.goInstr)
 			blocked := func(from, to *ssa.BasicBlock) bool {
-				return recvEdges[cfgEdge{from, to}] || infeasible(from, to)
+				return recvEdges[cfgEdge{from, to}] || infeasible(from, to) || engine.NeverTaken(from, slices.Index(from.Succs, to))
 			}
 			send := g.sends[0].send
 			causes := alternativesOf(g.goInstr)
@@ -171,7 +173,7 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 					if !ok || !reachesWithCause(g.goInstr, ret, stop, blocked, causes) {
 						continue
 					}
-					emitSendLeak(c, fn, mc, g.goInstr, send, ret, 0, 1, 1, 0)
+					doubtReturn(c, emitSendLeak(c, fn, mc, g.goInstr, send, ret, 0, 1, 1, 0), g.goInstr, stop, blocked)
 					return
 				}
 			}
@@ -247,14 +249,18 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 					targetGo = last.goInstr
 					targetSend = last.sends[0].send
 				}
-				emitSendLeak(c, fn, mc, targetGo, targetSend, ret, chanCap, len(domSenders), totalSends, gotRecvs)
+				f := emitSendLeak(c, fn, mc, targetGo, targetSend, ret, chanCap, len(domSenders), totalSends, gotRecvs)
+				// A path without a receive is simpler to prove than one with too few of them.
+				doubtReturn(c, f, targetGo, func(instr ssa.Instruction) bool { return recvs[instr] }, func(from, to *ssa.BasicBlock) bool {
+					return recvEdges[cfgEdge{from, to}]
+				})
 				return
 			}
 		}
 	}
 }
 
-func emitSendLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, goInstr *ssa.Go, send *ssa.Send, ret *ssa.Return, chanCap, numSenders, totalSends, gotRecvs int) {
+func emitSendLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, goInstr *ssa.Go, send *ssa.Send, ret *ssa.Return, chanCap, numSenders, totalSends, gotRecvs int) *claim.Finding {
 	retPos := ret.Pos()
 	if !retPos.IsValid() {
 		retPos = ret.Block().Instrs[len(ret.Block().Instrs)-1].Pos()
@@ -296,7 +302,21 @@ func emitSendLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, goInst
 		msg = fmt.Sprintf("goroutine started at %s blocks forever sending on unbuffered channel created at %s if caller returns%s without receiving; buffer the channel or select on context cancellation",
 			c.At(goInstr.Pos()), c.At(mc.Pos()), where)
 	}
-	c.Emit(fn, report.RuleGoroutineLeak, send.Pos(), "goroutine-leak", title, msg, evidence)
+	return c.Emit(fn, report.RuleGoroutineLeak, send.Pos(), "goroutine-leak", title, msg, evidence)
+}
+
+// doubtReturn adds an assumption to f if the function possibly never gets from start to a return on a way without stop and
+// blocked. f can be nil.
+func doubtReturn(c *inspect.Checker, f *claim.Finding, start ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) {
+	if f == nil {
+		return
+	}
+	switch open, holds, found := c.Outcomes().WayToReturn(start, stop, blocked); {
+	case !found:
+		f.Assume("The function can return before it receives all the values.")
+	case open != nil:
+		f.Assume(outcome.Doubt(c.Pass.Fset, open, holds))
+	}
 }
 
 // reachesWithFewerReceives reports whether there is a CFG path from mc to ret

@@ -28,8 +28,8 @@ code near zero.
 | Independent races found, benchmark rules | 12 of 57 |
 | Default findings in the reviewed projects | 307 |
 | Of these, in correct code | 6 |
-| Default findings that are `proven` | 98 |
-| Of these, in correct code | 1 |
+| Default findings that are `proven` | 85 |
+| Of these, in correct code | 0 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
 rules: `protected-data`, `mixed-atomic-access`, `unlocked-access-outlier`,
@@ -284,7 +284,7 @@ The default ledger marks 6 findings as wrong:
 - kubernetes, `http-body-leak` in `extractRT.RoundTrip`. The response of the test has no
   body.
 - kubernetes, `resource-leak` in `(*closeWaitClient).Run`. The test keeps the connection
-  open on purpose. The finding is `proven`.
+  open on purpose. The finding is `likely`: only one mode of the test gets there.
 - minio, two `request-sized-memory` findings in `(*storageRESTServer)`. Only a different
   node of the cluster can send these requests.
 - prometheus, `unchecked-iteration-error` in `(*WL).Repair`. The function repairs a damaged

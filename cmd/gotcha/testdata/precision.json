@@ -336,8 +336,7 @@
         "file": "interop/xds_federation/client.go",
         "symbol": "main:channelForTest",
         "code": "channelForTest = func() (*grpc.ClientConn, func()) { return c.conn, func() {} }",
-        "why": "main declares channelForTest outside the loop. The goroutine of each client assigns it and then uses it, without a lock.",
-        "proven": true
+        "why": "main declares channelForTest outside the loop. The goroutine of each client assigns it and then uses it, without a lock."
       },
       {
         "rule": "map-use-after-unlock",
@@ -351,8 +350,7 @@
         "file": "benchmark/worker/benchmark_server.go",
         "symbol": "startBenchmarkServer",
         "code": "lis, err := net.Listen(\"tcp\", fmt.Sprintf(\":%d\", port))",
-        "why": "When PayloadConfig is ComplexParams or an unknown type, startBenchmarkServer returns an error without closing lis.",
-        "proven": true
+        "why": "When PayloadConfig is ComplexParams or an unknown type, startBenchmarkServer returns an error without closing lis."
       },
       {
         "rule": "nil-error-use",
@@ -376,8 +374,7 @@
         "file": "hugolib/hugo_sites_build.go",
         "symbol": "goroutine-leak",
         "code": "to <- h.filterAndJoinErrors(errors)",
-        "why": "If writeBuildStats returns an error, the function returns before it stops the error collector and before it receives from errs.",
-        "proven": true
+        "why": "If writeBuildStats returns an error, the function returns before it stops the error collector and before it receives from errs."
       },
       {
         "rule": "short-read",
@@ -556,8 +553,7 @@
         "file": "pkg/kubelet/pluginmanager/pluginwatcher/example_plugin.go",
         "symbol": "(*examplePlugin).Serve",
         "code": "lis, err := net.Listen(\"unix\", e.endpoint)",
-        "why": "If an unsupported service name is passed, Serve returns an error without closing lis.",
-        "proven": true
+        "why": "If an unsupported service name is passed, Serve returns an error without closing lis."
       },
       {
         "rule": "http-body-leak",
@@ -596,8 +592,7 @@
         "symbol": "(*closeWaitClient).Run",
         "code": "conn, err := net.DialTCP(\"tcp\", nil, addr)",
         "why": "The closewait test intentionally omits defer conn.Close() when LeakConnection is set and retains conn in the global leakedConnection variable.",
-        "wrong": true,
-        "proven": true
+        "wrong": true
       },
       {
         "rule": "resource-leak",
@@ -782,8 +777,7 @@
         "file": "internal/http/transports.go",
         "symbol": "(ConnSettings).NewHTTPTransportWithClientCerts:Manager.duration",
         "code": "c.UpdateReloadDuration(10 * time.Second)",
-        "why": "If the certificate files are symbolic links, NewManager starts the goroutine watchSymlinks, which reads m.duration without the lock. UpdateReloadDuration then writes the field.",
-        "proven": true
+        "why": "If the certificate files are symbolic links, NewManager starts the goroutine watchSymlinks, which reads m.duration without the lock. UpdateReloadDuration then writes the field."
       },
       {
         "rule": "map-use-after-unlock",
@@ -1468,8 +1462,7 @@
         "file": "cmd/dev/stgenfiles/main.go",
         "symbol": "generateFiles",
         "code": "fd, err := os.Open(srcname)",
-        "why": "generateFiles opens srcname and never closes fd on any return path.",
-        "proven": true
+        "why": "generateFiles opens srcname and never closes fd on any return path."
       },
       {
         "rule": "resource-leak",
@@ -1484,16 +1477,14 @@
         "file": "cmd/infra/ursrv/serve/serve.go",
         "symbol": "(*CLI).Run",
         "code": "internalListener, err := net.Listen(\"tcp\", cli.ListenInternal)",
-        "why": "If initializing GeoIP fails, Run returns the error without closing internalListener.",
-        "proven": true
+        "why": "If initializing GeoIP fails, Run returns the error without closing internalListener."
       },
       {
         "rule": "resource-leak",
         "file": "lib/api/api.go",
         "symbol": "(*service).getListener",
         "code": "rawListener, err := net.Listen(guiCfg.Network(), guiCfg.Address())",
-        "why": "If os.Chmod fails on the Unix socket, getListener returns an error without closing rawListener.",
-        "proven": true
+        "why": "If os.Chmod fails on the Unix socket, getListener returns an error without closing rawListener."
       },
       {
         "rule": "resource-leak",
@@ -1913,16 +1904,14 @@
         "file": "pkg/server/socket_activation_unix.go",
         "symbol": "populateSocketActivationListeners",
         "code": "if lc, err := net.FileListener(f); err == nil {",
-        "why": "If two sockets have the same name, the function logs an error and drops the second listener. No code can close it.",
-        "proven": true
+        "why": "If two sockets have the same name, the function logs an error and drops the second listener. No code can close it."
       },
       {
         "rule": "resource-leak",
         "file": "pkg/server/socket_activation_unix.go",
         "symbol": "populateSocketActivationListeners",
         "code": "} else if pc, err := net.FilePacketConn(f); err == nil {",
-        "why": "If two sockets have the same name, the function logs an error and drops the second connection. No code can close it.",
-        "proven": true
+        "why": "If two sockets have the same name, the function logs an error and drops the second connection. No code can close it."
       },
       {
         "rule": "resource-leak",
@@ -2069,8 +2058,7 @@
         "file": "physical/etcd/etcd3.go",
         "symbol": "newEtcd3Backend",
         "code": "etcd, err := clientv3.New(cfg)",
-        "why": "If the timeout or the sync setting is not correct, or if Sync fails, the function returns and does not close the client.",
-        "proven": true
+        "why": "If the timeout or the sync setting is not correct, or if Sync fails, the function returns and does not close the client."
       },
       {
         "rule": "resource-leak",
@@ -2352,8 +2340,7 @@
         "file": "lib/proxy/dial.go",
         "symbol": "(*URL).NewDialFunc",
         "code": "proxyConn, err := netutil.DialMaybeSRV(ctx, network, proxyAddr)",
-        "why": "If getAuthHeader fails, the function returns and does not close the connection to the proxy.",
-        "proven": true
+        "why": "If getAuthHeader fails, the function returns and does not close the connection to the proxy."
       },
       {
         "rule": "http-body-leak",

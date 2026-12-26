@@ -85,6 +85,8 @@ func copyKnownFact(dst, src analysis.Fact) bool {
 		*d = *src.(*facts.NilWithError)
 	case *facts.NeverFails:
 		*d = *src.(*facts.NeverFails)
+	case *facts.CanFail:
+		*d = *src.(*facts.CanFail)
 	case *facts.NilWithoutError:
 		*d = *src.(*facts.NilWithoutError)
 	case *facts.NilPointerError:

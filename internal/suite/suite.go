@@ -18,6 +18,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/lockset"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -178,7 +179,7 @@ func New(cfg Config) (*Suite, error) {
 		depRaces := races.NewAnalyzer(depRacesCfg)
 		// Keep lockset.AccessAnalyzer as an explicit dependency analyzer so
 		// skipping depRaces on skipFactPkg packages still exports lock summaries.
-		appendDep(lockset.AccessAnalyzer, depRaces, callbacks.ForDependencies(lockset.AccessAnalyzer))
+		appendDep(lockset.AccessAnalyzer, depRaces, outcome.Analyzer, callbacks.ForDependencies(lockset.AccessAnalyzer))
 		s.depFilters[depRaces] = func(pkg *types.Package, _ *types.Info, _ func() []analysis.PackageFact) bool {
 			return races.MayExportFacts(depRacesCfg, pkg)
 		}

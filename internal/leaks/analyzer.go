@@ -29,6 +29,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/leaks/misuse"
 	"github.com/ryanfowler/gotcha/internal/leaks/resource"
 	"github.com/ryanfowler/gotcha/internal/leaks/security"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -39,8 +40,9 @@ type Config = inspect.Config
 // analyzer also runs on each dependency of a package, so an entry that is not necessary costs time.
 // TestRulesNameTheirFacts compares the table with the code.
 var factsOf = map[string][]*analysis.Analyzer{
-	report.RuleHTTPBodyLeak:           {inspect.HelperAnalyzer, inspect.FailureAnalyzer},
-	report.RuleResourceLeak:           {inspect.HelperAnalyzer, inspect.FailureAnalyzer},
+	report.RuleHTTPBodyLeak:           {inspect.HelperAnalyzer, inspect.FailureAnalyzer, outcome.Analyzer},
+	report.RuleResourceLeak:           {inspect.HelperAnalyzer, inspect.FailureAnalyzer, outcome.Analyzer},
+	report.RuleGoroutineLeak:          {outcome.Analyzer},
 	report.RuleAfterCancel:            {inspect.HelperAnalyzer},
 	report.RuleUseAfterError:          {inspect.HelperAnalyzer, inspect.FailureAnalyzer},
 	report.RuleEarlyUse:               {inspect.HelperAnalyzer, inspect.FailureAnalyzer},
