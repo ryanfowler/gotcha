@@ -22,13 +22,19 @@ const (
 // usualEscape is a path that each check of a path must refuse or change.
 var usualEscape = strings.Repeat("../", 9) + secretFile
 
-// hiddenEscapes are paths that leave the folder, but that a weak check does not find. The first ones become ../ if the code
-// removes ../ one time, or then also removes ./ one time.
-var hiddenEscapes = []string{
-	strings.Repeat("....//", 9) + secretFile,
-	strings.Repeat("..././", 9) + secretFile,
-	strings.Repeat(".....///", 9) + secretFile,
-	"a/" + strings.Repeat("../", 9) + secretFile,
+// hiddenParents are texts that become ../ if the code removes ../ one time, or then also removes ./ one time.
+var hiddenParents = []string{"....//", "..././", ".....///"}
+
+// hiddenEscapes returns paths that leave the folder, but that a weak check does not find. The code possibly examines only
+// the start of the path, or removes the dots and slashes there.
+func hiddenEscapes() (paths []string) {
+	for _, parent := range hiddenParents {
+		paths = append(paths, strings.Repeat(parent, 9)+secretFile)
+	}
+	for _, parent := range append([]string{"../"}, hiddenParents...) {
+		paths = append(paths, "a/"+strings.Repeat(parent, 9)+secretFile)
+	}
+	return paths
 }
 
 // CheckPathChecks reports the checks of a path that a text of a request or the name of a file in an archive can pass:
@@ -63,7 +69,7 @@ func CheckPathChecks(c *inspect.Checker) {
 			if usual.opens != nil || !usual.complete {
 				continue
 			}
-			for _, name := range hiddenEscapes {
+			for _, name := range hiddenEscapes() {
 				if hidden := runPath(source, name+end, lists); hidden.opens != nil {
 					reported[usual.check] = true
 					reportPathCheck(c, source, usual.check, hidden)
@@ -166,8 +172,10 @@ func isSecretFile(file string) bool {
 
 func reportPathCheck(c *inspect.Checker, source ssa.Value, check *ssa.Call, run pathRun) {
 	fn := check.Parent()
-	short := strings.NewReplacer(strings.Repeat("....//", 9), "....//....//", strings.Repeat("..././", 9), "..././..././",
-		strings.Repeat(".....///", 9), ".....///.....///", strings.Repeat("../", 9), "../../").Replace(run.name)
+	short := run.name
+	for _, parent := range append([]string{"../"}, hiddenParents...) {
+		short = strings.Replace(short, strings.Repeat(parent, 9), parent+parent, 1)
+	}
 	origin := "a client can send this text"
 	if _, ok := source.(*ssa.UnOp); ok && isEntryName(source.(*ssa.UnOp)) {
 		origin = "an archive can have a file with this name"

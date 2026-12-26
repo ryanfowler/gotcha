@@ -151,6 +151,35 @@ func extract(in io.Reader, dir string) error {
 	}
 }
 
+func sanitizedName(name string) string {
+	if len(name) > 1 && name[1] == ':' {
+		name = name[2:]
+	}
+	name = strings.TrimLeft(filepath.ToSlash(name), "/.")
+	return strings.Replace(name, "../", "", -1) // want "does not stop the path a/\\.\\.\\.\\.//\\.\\.\\.\\.//etc/passwd"
+}
+
+func extractSanitized(in io.Reader) error {
+	archive := tar.NewReader(in)
+	for {
+		header, err := archive.Next()
+		if err != nil {
+			return err
+		}
+		name := sanitizedName(header.Name)
+		switch header.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(name, 0o755); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			if _, err := os.Create(name); err != nil {
+				return err
+			}
+		}
+	}
+}
+
 func extractChecked(in io.Reader, dir string) error {
 	archive := tar.NewReader(in)
 	for {
