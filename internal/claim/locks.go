@@ -42,6 +42,14 @@ func (l Locks) With(o Locks) Locks {
 	return NamedLocks(slices.Concat(l.names(), o.names())...)
 }
 
+// Without returns the set without the lock with the name id.
+func (l Locks) Without(id string) Locks {
+	if l == "" {
+		return ""
+	}
+	return NamedLocks(slices.DeleteFunc(l.names(), func(name string) bool { return name == id })...)
+}
+
 // Meets reports whether the two sets possibly have a common lock. Then two runs with these locks possibly cannot be at the same
 // time.
 func (l Locks) Meets(o Locks) bool {

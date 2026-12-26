@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -73,7 +74,7 @@ func (p *Program) race(d packageDatum, rule string) (report.Finding, bool) {
 			if request.event {
 				why = fmt.Sprintf("connections or messages share it: each one that %s handles can do this at the same time", shortName(request.fn))
 			}
-			f := d.finding(w, trigger(request, request, false), why)
+			f := d.finding(w, trigger(request, request, &claim.Claim{}), why)
 			if request.event {
 				f.Evidence[0].Label = "the goroutine for each connection or message changes it here"
 			}
@@ -113,7 +114,7 @@ func (p *Program) raceWithGoroutine(d packageDatum) (report.Finding, bool) {
 				if use.event {
 					why = fmt.Sprintf("connections or messages use it at the same time: %s runs in %s, and %s leads to %s", w.Symbol, change, use, u.Symbol)
 				}
-				f := d.finding(w, trigger(use, change, false), why)
+				f := d.finding(w, trigger(use, change, &claim.Claim{}), why)
 				for _, what := range p.shown(m, u.Access, w.Access).Open() {
 					f.Assume(what)
 				}
