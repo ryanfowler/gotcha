@@ -126,7 +126,7 @@ func unexaminedEntry(pass *analysis.Pass, assert *ssa.TypeAssert) (key string, d
 	}
 	key, isConst := inspect.StringConst(entry.Index)
 	message, ok := rootOf(entry.X).(*ssa.Alloc)
-	if !isConst || !ok || messageCall(nil, message, assert, 0) == nil || examinesEntryOf(pass, message, key) {
+	if !isConst || !ok || messageCall(message, assert) == nil || examinesEntryOf(pass, message, key) {
 		return "", nil
 	}
 	return key, message

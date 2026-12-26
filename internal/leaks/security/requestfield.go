@@ -208,20 +208,12 @@ func onlyStored(variable *ssa.Alloc) (value ssa.Value) {
 	return value
 }
 
-// messageCall returns the call that fills data from a request before the instruction at, or nil. If data is a parameter, a
-// function of the same package fills it. depth is the number of calls between that function and at.
-func messageCall(c *inspect.Checker, data ssa.Value, at ssa.Instruction, depth int) (fill *ssa.Call) {
-	if param, ok := data.(*ssa.Parameter); ok && depth < 3 {
-		return callerMessage(c, param, depth)
-	}
-	variable, ok := data.(*ssa.Alloc)
-	if !ok {
-		return nil
-	}
+// messageCall returns the call that fills variable from a request before the instruction at, or nil.
+func messageCall(variable *ssa.Alloc, at ssa.Instruction) (fill *ssa.Call) {
 	engine.AnyInstr(variable.Parent(), func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		if ok && inspect.FillsFromRequest(call) && (call.Parent() != at.Parent() || inspect.CanFollow(call, at)) &&
-			slices.ContainsFunc(inspect.ArgsOf(&call.Call), func(arg ssa.Value) bool { return inspect.MadeFrom(arg) == data }) {
+			slices.ContainsFunc(inspect.ArgsOf(&call.Call), func(arg ssa.Value) bool { return inspect.MadeFrom(arg) == variable }) {
 			fill = call
 		}
 		return fill != nil
@@ -229,25 +221,7 @@ func messageCall(c *inspect.Checker, data ssa.Value, at ssa.Instruction, depth i
 	return fill
 }
 
-// callerMessage is messageCall for the arguments that the functions of the package give to param.
-func callerMessage(c *inspect.Checker, param *ssa.Parameter, depth int) (fill *ssa.Call) {
-	index := slices.Index(param.Parent().Params, param)
-	for _, fn := range c.Prog.Funcs {
-		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-			call, ok := instr.(ssa.CallInstruction)
-			if ok && call.Common().StaticCallee() == param.Parent() && index < len(call.Common().Args) {
-				fill = messageCall(c, rootOf(call.Common().Args[index]), call, depth+1)
-			}
-			return fill != nil
-		})
-		if fill != nil {
-			break
-		}
-	}
-	return fill
-}
-
-// rootOf returns the variable or the parameter that has v in a field or in an element, as in event.Data["status"].(string),
+// rootOf returns the variable or the parameter that has v in a field or in an element, as in body.Data["name"].(string),
 // or nil.
 func rootOf(v ssa.Value) ssa.Value {
 	for range engine.MaxSteps {
