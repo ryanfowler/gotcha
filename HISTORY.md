@@ -1502,8 +1502,13 @@ These rules of this work are opt-in:
 - `reflected-origin`: a CORS answer permits credentials for the origin of each request. The rule is silent if the code
   possibly examines the origin. On the candidate projects of a code search, it had 12 findings in 12 projects. 2 of
   them were in correct code, where a function gets the full request and examines the origin, and the rule got a
-  correction. The rule stays opt-in, because many servers know their users by a header such as `Authorization`, and
-  not by a cookie.
+  correction. Many servers know their users by a header such as `Authorization`, and not by a cookie. The rule thus now
+  reports only a program that sends a cookie with `SameSite=None`, because current browsers do not send other cookies with
+  the requests of other sites. A scan of 344 projects of code searches then gave 21 findings in 19 projects. gotcha could
+  load 87 of the projects only in part. 16 findings are correct. 1 finding is not sure. 2 findings are wrong: skia-buildbot
+  gives public data to other sites on purpose, and soundwave sends such a cookie only during development. For 2 more
+  findings, the cookie does not have `Secure`, so browsers refuse it. Thus 4 of 21 findings are not useful, which is more
+  than the limit of 5%, and the rule stays opt-in.
 - `constant-iv`: an encryption uses the same initialization vector or nonce for each message. The first scan gave 13
   findings in 13 projects. In approximately 5 of them, a different system needs this constant, such as the server of a
   car manufacturer, so the author cannot change it. The rule cannot see this difference.
