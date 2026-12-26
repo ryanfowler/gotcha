@@ -16,10 +16,10 @@ import (
 // with the same object? They do if one value of the code goes to both runs, or if the
 // program makes only one object of the type.
 
-// valueName names the value v, which the instruction at gives to a run, in the whole
+// valueName names the value v, which a run gets if the code starts it at l, in the whole
 // program. The name stands for one value for each call of the function that has v; see
-// sameValue. at can be nil.
-func valueName(v ssa.Value, at ssa.Instruction) string {
+// sameValue. It is "" if the code does not show when the run gets the value.
+func valueName(v ssa.Value, l launch) string {
 	v = engine.Origin(v)
 	fn := v.Parent()
 	if fn == nil {
@@ -35,45 +35,59 @@ func valueName(v ssa.Value, at ssa.Instruction) string {
 	} else if instr, ok := v.(ssa.Instruction); ok {
 		made = instr.Block()
 	}
-	for at != nil {
-		name += placeOf(at, made)
-		literal := makerOf(at.Parent())
-		if literal == nil {
-			break
-		}
-		if at = callOf(literal); at == nil {
-			name += fmt.Sprintf("%s%s:%s%s%s", inPlace, literal.Parent().Name(), literal.Fn.Name(), notWith, allOthers)
-		}
+	if !l.runs {
+		return ""
+	}
+	name += l.name(made)
+	// The code of a function literal needs a call of each function around it.
+	for literal := makerOf(l.at.Parent()); literal != nil; literal = makerOf(literal.Parent()) {
+		name += launchOfLiteral(literal).name(made)
 	}
 	return name
 }
 
-// inPlace comes before each place in the name of a value, and notWith before the blocks
-// that cannot run together with this place. If the code does not show when a function literal
-// runs, its place has the name of the literal, and allOthers.
-const (
-	inPlace   = " at "
-	notWith   = "!"
-	allOthers = "*"
-)
+// launch is the place in the code that starts a run.
+type launch struct {
+	at ssa.Instruction
+	// runs is true if the run starts, or gets its requests, each time that the instruction at
+	// runs. If it is false, the code does not show when this occurs: the function is in a
+	// list, for example, or a function of the package can have a condition for it.
+	runs bool
+}
 
-// placeOf names the block of at. The name has the blocks of the function that cannot run
-// together with it for one value: no path goes from one block to the other, unless it goes
-// again to the block made, which makes another value. made can be nil.
-func placeOf(at ssa.Instruction, made *ssa.BasicBlock) string {
-	block, fn := at.Block(), at.Parent()
-	after, before := reachable(block.Succs, made), make(map[*ssa.BasicBlock]bool)
-	if block != made {
-		before = walk(block.Preds, made, func(b *ssa.BasicBlock) []*ssa.BasicBlock { return b.Preds })
-		before[made] = true
-	}
-	place := fmt.Sprintf("%s%s:%d%s", inPlace, fn.Name(), block.Index, notWith)
-	for _, other := range fn.Blocks {
-		if other != block && (!after[other] && !before[other] || engine.MutuallyExclusive(at, other.Instrs[0])) {
-			place += fmt.Sprintf("%d,", other.Index)
+// launchOfUse returns the launch of a function or a handler that instr uses. literal is not nil
+// if it is a function literal, which instr can also call.
+func launchOfUse(instr ssa.Instruction, literal *ssa.MakeClosure) launch {
+	for use := instr; ; {
+		switch x := use.(type) {
+		case ssa.CallInstruction:
+			call := x.Common()
+			if literal != nil && call.Value == literal {
+				return launch{x, true}
+			}
+			if call.IsInvoke() {
+				if to := call.Method.Pkg(); to != nil && to.Path() != packagePath(x.Parent()) {
+					return launch{x, true}
+				}
+			} else if to := packagePath(call.StaticCallee()); to != "" && to != packagePath(x.Parent()) {
+				return launch{x, true}
+			}
+		case *ssa.MakeInterface, *ssa.ChangeInterface, *ssa.ChangeType:
+			if uses := *x.(ssa.Value).Referrers(); len(uses) == 1 {
+				use = uses[0]
+				continue
+			}
 		}
+		return launch{instr, false}
 	}
-	return place
+}
+
+// launchOfLiteral returns the launch of a call of literal.
+func launchOfLiteral(literal *ssa.MakeClosure) launch {
+	if uses := *literal.Referrers(); len(uses) == 1 {
+		return launchOfUse(uses[0], literal)
+	}
+	return launch{literal, false}
 }
 
 // makerOf returns the instruction that makes the function literal fn. It is nil if fn is no
@@ -89,18 +103,35 @@ func makerOf(fn *ssa.Function) *ssa.MakeClosure {
 	return nil
 }
 
-// callOf returns the only instruction that uses literal, if this instruction calls it, or
-// gives it to the standard library. Other code can have a condition for the call.
-func callOf(literal *ssa.MakeClosure) ssa.Instruction {
-	uses := *literal.Referrers()
-	if len(uses) != 1 {
-		return nil
+// inPlace comes before each place in the name of a value, and notWith before the blocks
+// that cannot run together with this place. allOthers stands for all the other places of
+// the function.
+const (
+	inPlace   = " at "
+	notWith   = "!"
+	allOthers = "*"
+)
+
+// name names the place, with the blocks of the function that cannot run together with it for
+// one value: no path goes from one block to the other, unless it goes again to the block
+// made, which makes another value. made can be nil.
+func (l launch) name(made *ssa.BasicBlock) string {
+	block, fn := l.at.Block(), l.at.Parent()
+	if !l.runs {
+		return fmt.Sprintf("%s%s:%d.%d%s%s", inPlace, fn.Name(), block.Index, slices.Index(block.Instrs, l.at), notWith, allOthers)
 	}
-	call, ok := uses[0].(ssa.CallInstruction)
-	if !ok || call.Common().Value != literal && !engine.IsStdlibPkg(packagePath(call.Common().StaticCallee())) {
-		return nil
+	after, before := reachable(block.Succs, made), make(map[*ssa.BasicBlock]bool)
+	if block != made {
+		before = walk(block.Preds, made, func(b *ssa.BasicBlock) []*ssa.BasicBlock { return b.Preds })
+		before[made] = true
 	}
-	return call
+	name := fmt.Sprintf("%s%s:%d%s", inPlace, fn.Name(), block.Index, notWith)
+	for _, other := range fn.Blocks {
+		if other != block && (!after[other] && !before[other] || engine.MutuallyExclusive(l.at, other.Instrs[0])) {
+			name += fmt.Sprintf("%d,", other.Index)
+		}
+	}
+	return name
 }
 
 // sameValue reports whether two names of valueName stand for one value. The code must be

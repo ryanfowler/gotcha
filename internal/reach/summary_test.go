@@ -130,8 +130,12 @@ func Start(s *Store[int]) adder {
 	for _, c := range sum.Calls {
 		callers[c.Caller], callees[c.Callee] = true, true
 	}
-	if len(sum.Entries) != 2 {
-		t.Errorf("entries = %+v, want 2", sum.Entries)
+	entered := make(map[string]bool)
+	for _, e := range sum.Entries {
+		entered[e.Func] = true
+	}
+	if len(entered) != 2 {
+		t.Errorf("entries = %+v, want 2 functions", sum.Entries)
 	}
 	for _, e := range sum.Entries {
 		if !callers[e.Func] {

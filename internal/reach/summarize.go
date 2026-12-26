@@ -317,23 +317,23 @@ func (s *summarizer) goroutine(in string, starter, fn *ssa.Function, args []ssa.
 }
 
 // frameOf names the objects behind the parameters of a goroutine fn that gets
-// args from starter.
+// args from starter. The instruction at starts it.
 func frameOf(starter, fn *ssa.Function, args []ssa.Value, at ssa.Instruction) []root {
 	var frame []root
 	params := engine.Frame(starter).Params
 	if fn.Parent() != nil {
 		args = nil
 		for _, p := range params {
-			frame = append(frame, root{Type: typeName(p.Type()), Of: valueName(p, at)})
+			frame = append(frame, root{Type: typeName(p.Type()), Of: valueName(p, launch{at, true})})
 		}
 	}
 	for _, arg := range args {
-		r := root{Type: typeName(arg.Type()), Of: valueName(arg, at)}
+		r := root{Type: typeName(arg.Type()), Of: valueName(arg, launch{at, true})}
 		if o, ok := objectOf(arg, starter); ok && r.Type != "" {
 			if o.Global != "" {
 				r = root{Type: "var " + o.Global, Path: o.Path}
 			} else {
-				r = root{typeName(params[o.Param].Type()), o.Path, valueName(params[o.Param], at)}
+				r = root{typeName(params[o.Param].Type()), o.Path, valueName(params[o.Param], launch{at, true})}
 			}
 		}
 		frame = append(frame, r)
@@ -402,13 +402,21 @@ func methodKey(m *types.Func) string {
 
 // box records a conversion to an interface. A value that has the method ServeHTTP is
 // then a request handler, unless the code uses it only as an io.Writer or as another
-// interface of package io. An interface of the project can lead to ServeHTTP with a
+// interface of package io, or only prints it. An interface of the project can lead to ServeHTTP with a
 // type assertion.
 func (s *summarizer) box(in string, box *ssa.MakeInterface) {
 	t := box.X.Type()
-	if handler := s.record(t); handler != "" && !fromIO(box.Type()) {
-		s.enter(entry{Func: handler, Frame: []root{{Type: typeName(t), Of: valueName(box.X, box)}}, In: in})
+	if handler := s.record(t); handler != "" && !fromIO(box.Type()) && !onlyPrinted(box) {
+		s.enter(entry{Func: handler, Frame: []root{{Type: typeName(t), Of: valueName(box.X, launchOfUse(box, nil))}}, In: in})
 	}
+}
+
+// onlyPrinted reports whether box is an argument of type any, and only of functions of the
+// standard library, such as fmt.Println. These functions do not use the value as a handler.
+func onlyPrinted(box *ssa.MakeInterface) bool {
+	iface, ok := box.Type().Underlying().(*types.Interface)
+	callees := receivers(box)
+	return ok && iface.Empty() && len(callees) > 0 && !slices.ContainsFunc(callees, func(fn *ssa.Function) bool { return !engine.IsStdlibPkg(packagePath(fn)) })
 }
 
 // record adds the methods of t to Boxed. It returns the method ServeHTTP of t if t
@@ -483,7 +491,7 @@ func (s *summarizer) value(in string, v ssa.Value, instr ssa.Instruction) {
 	e := entry{Func: claim.FuncID(target), In: in, Locked: s.wrappers.lock(v, instr)}
 	if target.Parent() != nil {
 		for _, p := range engine.Frame(target).Params {
-			e.Frame = append(e.Frame, root{Type: typeName(p.Type()), Of: valueName(p, instr)})
+			e.Frame = append(e.Frame, root{Type: typeName(p.Type()), Of: valueName(p, launchOfUse(instr, nil))})
 		}
 	} else if method, ok := target.Object().(*types.Func); ok {
 		if recv := method.Signature().Recv(); recv != nil {
@@ -492,7 +500,7 @@ func (s *summarizer) value(in string, v ssa.Value, instr ssa.Instruction) {
 			}
 			receiver := root{Type: typeName(recv.Type())}
 			if bound, ok := v.(*ssa.MakeClosure); ok && len(bound.Bindings) == 1 {
-				receiver.Of = valueName(bound.Bindings[0], instr)
+				receiver.Of = valueName(bound.Bindings[0], launchOfUse(instr, nil))
 			}
 			e.Func, e.Frame = s.methodID(method), []root{receiver}
 		}
@@ -641,7 +649,7 @@ func (s *summarizer) service(in string, c *ssa.CallCommon) {
 	for i := range iface.NumMethods() {
 		sel := s.pkg.Prog.MethodSets.MethodSet(box.X.Type()).Lookup(iface.Method(i).Pkg(), iface.Method(i).Name())
 		if sel != nil && len(sel.Index()) == 1 && ast.IsExported(sel.Obj().Name()) {
-			s.enter(entry{Func: s.methodID(sel.Obj().(*types.Func)), Frame: []root{{Type: typeName(box.X.Type()), Of: valueName(box.X, box)}}, In: in})
+			s.enter(entry{Func: s.methodID(sel.Obj().(*types.Func)), Frame: []root{{Type: typeName(box.X.Type()), Of: valueName(box.X, launchOfUse(box, nil))}}, In: in})
 		}
 	}
 }
