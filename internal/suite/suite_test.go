@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -453,4 +455,137 @@ func findRules(file *ast.File, used map[string]bool) {
 		}
 		return true
 	})
+}
+
+func TestDepMayExportFacts(t *testing.T) {
+	s, err := New(config(nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	findDep := func(name string) *analysis.Analyzer {
+		t.Helper()
+		for _, a := range s.DepAnalyzers {
+			if a.Name == name {
+				return a
+			}
+		}
+		t.Fatalf("dependency analyzer %q not found", name)
+		return nil
+	}
+
+	plainPkg := types.NewPackage("example.com/plain", "plain")
+	syncPkg := types.NewPackage("sync", "sync")
+	mathRand := types.NewPackage("math/rand", "rand")
+	usesRand := types.NewPackage("example.com/usesrand", "usesrand")
+	usesRand.SetImports([]*types.Package{mathRand})
+	mathRandV2 := types.NewPackage("math/rand/v2", "rand")
+	usesRandV2 := types.NewPackage("example.com/usesrandv2", "usesrandv2")
+	usesRandV2.SetImports([]*types.Package{mathRandV2})
+	importsUsesRand := types.NewPackage("example.com/wraprand", "wraprand")
+	importsUsesRand.SetImports([]*types.Package{usesRand})
+	fiberPkg := types.NewPackage("github.com/gofiber/fiber/v2", "fiber")
+	usesFiber := types.NewPackage("example.com/usesfiber", "usesfiber")
+	usesFiber.SetImports([]*types.Package{fiberPkg})
+	grpcPkg := types.NewPackage("google.golang.org/grpc", "grpc")
+	usesGRPC := types.NewPackage("example.com/usesgrpc", "usesgrpc")
+	usesGRPC.SetImports([]*types.Package{grpcPkg})
+	unsafePkg := types.NewPackage("unsafe", "unsafe")
+	usesUnsafe := types.NewPackage("example.com/usesunsafe", "usesunsafe")
+	usesUnsafe.SetImports([]*types.Package{unsafePkg})
+
+	noFacts := func() []analysis.PackageFact { return nil }
+	panicFacts := func() []analysis.PackageFact {
+		t.Fatal("pkgFacts should not be called when analyzer does not need package facts")
+		return nil
+	}
+
+	// provenance: skipped for plain packages, kept when unsafe is imported.
+	prov := findDep("gotchaprovenance")
+	if !s.HasDepFilter(prov) {
+		t.Error("expected provenance to have a dep filter")
+	}
+	if s.DepMayExportFacts(prov, plainPkg, nil, noFacts) {
+		t.Error("provenance should be skipped for plainPkg")
+	}
+	if !s.DepMayExportFacts(prov, usesUnsafe, nil, noFacts) {
+		t.Error("provenance should run for usesUnsafe")
+	}
+
+	// races: skipped for skipFactPkg packages like sync, kept for normal packages.
+	racesDep := findDep("gotcharaces")
+	if s.DepMayExportFacts(racesDep, syncPkg, nil, panicFacts) {
+		t.Error("races should be skipped for sync")
+	}
+	if !s.DepMayExportFacts(racesDep, plainPkg, nil, panicFacts) {
+		t.Error("races should run for plainPkg")
+	}
+
+	// security random: skipped for plainPkg, kept for direct math/rand or math/rand/v2
+	// import or direct import with a non-empty GuessableTexts fact.
+	randDep := findDep("gotcharandomtexts")
+	if s.DepMayExportFacts(randDep, plainPkg, nil, noFacts) {
+		t.Error("gotcharandomtexts should be skipped for plainPkg")
+	}
+	if !s.DepMayExportFacts(randDep, usesRand, nil, panicFacts) {
+		t.Error("gotcharandomtexts should run for usesRand without querying pkgFacts")
+	}
+	if !s.DepMayExportFacts(randDep, usesRandV2, nil, panicFacts) {
+		t.Error("gotcharandomtexts should run for usesRandV2 without querying pkgFacts")
+	}
+	if !s.DepMayExportFacts(randDep, importsUsesRand, nil, func() []analysis.PackageFact {
+		return []analysis.PackageFact{{
+			Package: usesRand,
+			Fact:    &facts.GuessableTexts{Funcs: []facts.GuessableText{{Func: "example.com/usesrand.Token"}}},
+		}}
+	}) {
+		t.Error("gotcharandomtexts should run when a direct import exports GuessableTexts")
+	}
+	if s.DepMayExportFacts(randDep, plainPkg, nil, func() []analysis.PackageFact {
+		return []analysis.PackageFact{{
+			Package: usesRand,
+			Fact:    &facts.GuessableTexts{Funcs: []facts.GuessableText{{Func: "example.com/usesrand.Token"}}},
+		}}
+	}) {
+		t.Error("gotcharandomtexts should ignore GuessableTexts from non-imported packages")
+	}
+	if s.DepMayExportFacts(randDep, importsUsesRand, nil, func() []analysis.PackageFact {
+		return []analysis.PackageFact{{
+			Package: usesRand,
+			Fact:    &facts.GuessableTexts{},
+		}}
+	}) {
+		t.Error("gotcharandomtexts should ignore empty GuessableTexts facts")
+	}
+
+	// security panic: skipped for plainPkg, kept when fiber or gRPC is imported.
+	panicDep := findDep("gotcharequestpanics")
+	if s.DepMayExportFacts(panicDep, plainPkg, nil, panicFacts) {
+		t.Error("gotcharequestpanics should be skipped for plainPkg")
+	}
+	if !s.DepMayExportFacts(panicDep, usesFiber, nil, panicFacts) {
+		t.Error("gotcharequestpanics should run for usesFiber")
+	}
+	if !s.DepMayExportFacts(panicDep, usesGRPC, nil, panicFacts) {
+		t.Error("gotcharequestpanics should run for usesGRPC")
+	}
+
+	// Unfiltered analyzer defaults to true without calling pkgFacts.
+	noRet := findDep("gotchanoreturn")
+	if s.HasDepFilter(noRet) {
+		t.Error("expected gotchanoreturn to have no dep filter")
+	}
+	if !s.DepMayExportFacts(noRet, plainPkg, nil, panicFacts) {
+		t.Error("unfiltered analyzer should default to true")
+	}
+
+	// Close-only races selection needs no races facts on any dependency.
+	closeOnly, err := New(config([]string{report.RuleDoubleClose}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range closeOnly.DepAnalyzers {
+		if a.Name == "gotcharaces" && closeOnly.DepMayExportFacts(a, plainPkg, nil, panicFacts) {
+			t.Error("gotcharaces should be skipped for double-close-only suite")
+		}
+	}
 }

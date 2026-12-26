@@ -10,6 +10,7 @@
 package leaks
 
 import (
+	"go/types"
 	"maps"
 	"reflect"
 	"slices"
@@ -75,6 +76,24 @@ func FactAnalyzers(cfg Config) []*analysis.Analyzer {
 // ModuleFactAnalyzers returns the fact analyzers needed by the enabled rules of module.
 func ModuleFactAnalyzers(cfg Config, module string) []*analysis.Analyzer {
 	return FactAnalyzers(filterModule(cfg, module))
+}
+
+// FactPreFilter returns an optional pre-filter for a fact analyzer returned by
+// FactAnalyzers or ModuleFactAnalyzers. When non-nil, returning false means the
+// analyzer cannot export any facts for pkg and may be skipped before building SSA.
+func FactPreFilter(a *analysis.Analyzer) func(*types.Package, *types.Info, func() []analysis.PackageFact) bool {
+	switch a {
+	case security.RandomAnalyzer:
+		return func(pkg *types.Package, _ *types.Info, pkgFacts func() []analysis.PackageFact) bool {
+			return security.RandomMayExportFacts(pkg, pkgFacts)
+		}
+	case security.PanicAnalyzer:
+		return func(pkg *types.Package, _ *types.Info, _ func() []analysis.PackageFact) bool {
+			return security.PanicMayExportFacts(pkg)
+		}
+	default:
+		return nil
+	}
 }
 
 func filterModule(cfg Config, module string) Config {
