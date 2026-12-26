@@ -98,7 +98,7 @@ func (m *missingSecrets) examineKeys(fn *ssa.Function, call *ssa.Call) {
 				m.examineKey(gives, ret.Pos(), engine.ReturnedValue(ret, 0), "token")
 			}
 		}
-	case makesHMAC.HasFunc(callee) && comparesSignature(fn):
+	case makesHMAC.HasFunc(callee) && comparesSignature(fn, call):
 		m.examineKey(fn, call.Pos(), args[1], "signature")
 	}
 }
@@ -136,12 +136,28 @@ func (m *missingSecrets) report(fn *ssa.Function, name string, read *ssa.Call, p
 		})
 }
 
-// comparesSignature reports whether fn compares the signature of a message, and thus does not only sign its own messages.
-func comparesSignature(fn *ssa.Function) bool {
+// comparesSignature reports whether fn compares the result of mac, and thus does not only sign its own messages.
+func comparesSignature(fn *ssa.Function, mac *ssa.Call) bool {
 	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-		call, ok := instr.(*ssa.Call)
-		return ok && comparesSecrets.HasFunc(engine.CalleeOf(&call.Call))
+		sides, ok := comparedTexts(instr)
+		return ok && (isSumOf(sides[0], mac, 0) || isSumOf(sides[1], mac, 0))
 	})
+}
+
+// isSumOf reports whether v is the sum of mac, also in a different form such as "sha256=" + hex.EncodeToString(sum).
+func isSumOf(v ssa.Value, mac *ssa.Call, depth int) bool {
+	if depth == inspect.MaxTextSteps {
+		return false
+	}
+	switch x := plainText(v).(type) {
+	case *ssa.BinOp:
+		return isSumOf(x.X, mac, depth+1) || isSumOf(x.Y, mac, depth+1)
+	case *ssa.Call:
+		receiver := inspect.ReceiverOf(&x.Call)
+		return receiver != nil && engine.Origin(receiver) == ssa.Value(mac) ||
+			slices.ContainsFunc(x.Call.Args, func(arg ssa.Value) bool { return isSumOf(arg, mac, depth+1) })
+	}
+	return false
 }
 
 // comparedTexts returns the two texts that instr compares.
@@ -271,10 +287,25 @@ func newSecretSettings(c *inspect.Checker) *secretSettings {
 	}
 	stores := make(map[*ssa.Global]int)
 	each(func(instr ssa.Instruction) {
+		for _, operand := range instr.Operands(nil) {
+			variable, ok := (*operand).(*ssa.Global)
+			if !ok {
+				continue
+			}
+			switch x := instr.(type) {
+			case *ssa.UnOp, *ssa.DebugRef:
+			case *ssa.Store:
+				if x.Val == ssa.Value(variable) {
+					stores[variable] += 2
+				}
+			default: // for example json.Unmarshal(data, &key)
+				stores[variable] += 2
+			}
+		}
 		if store, ok := instr.(*ssa.Store); ok {
 			if variable, ok := store.Addr.(*ssa.Global); ok {
 				stores[variable]++
-				if read, ok := plainText(store.Val).(*ssa.Call); ok && settingName(read) != "" {
+				if read, ok := untrimmed(store.Val).(*ssa.Call); ok && settingName(read) != "" {
 					s.reads[variable] = read
 				}
 			}
@@ -297,6 +328,9 @@ func newSecretSettings(c *inspect.Checker) *secretSettings {
 				s.examined[settingName(s.reads[variable])] = true
 			}
 		}
+		if call, ok := instr.(*ssa.Call); ok && partFlow.isText(call) { // a header can have the same name
+			return
+		}
 		for _, operand := range instr.Operands(nil) { // for example in a list of the necessary variables
 			if name, ok := inspect.StringConst(*operand); ok {
 				s.examined[name] = true
@@ -308,10 +342,7 @@ func newSecretSettings(c *inspect.Checker) *secretSettings {
 
 // of returns the name of the variable of the environment whose value is v, and the call that reads it, or nil.
 func (s *secretSettings) of(v ssa.Value) (name string, read *ssa.Call) {
-	v = plainText(v)
-	if trim, ok := v.(*ssa.Call); ok && staysEmpty.HasFunc(engine.CalleeOf(&trim.Call)) {
-		return s.of(trim.Call.Args[0])
-	}
+	v = untrimmed(v)
 	if load, ok := v.(*ssa.UnOp); ok {
 		if variable, ok := load.X.(*ssa.Global); ok {
 			read = s.reads[variable]
@@ -326,6 +357,19 @@ func (s *secretSettings) of(v ssa.Value) (name string, read *ssa.Call) {
 		return "", nil
 	}
 	return name, read
+}
+
+// untrimmed returns the text that code such as strings.TrimSpace gets for v.
+func untrimmed(v ssa.Value) ssa.Value {
+	for range inspect.MaxTextSteps {
+		v = plainText(v)
+		trim, ok := v.(*ssa.Call)
+		if !ok || !staysEmpty.HasFunc(engine.CalleeOf(&trim.Call)) {
+			break
+		}
+		v = trim.Call.Args[0]
+	}
+	return v
 }
 
 // plainText returns the text or the bytes in v without its conversions, for example to an interface.
@@ -365,7 +409,10 @@ func (s *secretSettings) examinesSetting(v ssa.Value, depth int) bool {
 			if staysEmpty.HasFunc(callee) {
 				return s.examinesSetting(x, depth+1)
 			}
-			return !comparesSecrets.HasFunc(callee) && !makesHMAC.HasFunc(callee) && !onlyRecords(x)
+			if comparesSecrets.HasFunc(callee) { // bytes.Equal(secret, nil)
+				return slices.ContainsFunc(x.Call.Args, func(arg ssa.Value) bool { return inspect.IsConst(plainText(arg)) })
+			}
+			return !makesHMAC.HasFunc(callee) && !onlyRecords(x)
 		}
 		return true
 	})

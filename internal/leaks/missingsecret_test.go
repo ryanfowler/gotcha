@@ -156,10 +156,14 @@ func Parse(text string, key Keyfunc) (*Token, error)         { return nil, nil }
 		"p/p.go": `package p
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -188,6 +192,38 @@ func verify(body, signature []byte) bool {
 	mac := hmac.New(sha256.New, []byte(os.Getenv("HOOK_SECRET"))) // want "the key of the signature is empty"
 	mac.Write(body)
 	return hmac.Equal(mac.Sum(nil), signature)
+}
+
+func verifyHex(body []byte, signature string) bool {
+	mac := hmac.New(sha256.New, hexKey) // want "has no variable HEX_SECRET"
+	mac.Write(body)
+	return hmac.Equal([]byte("sha256="+hex.EncodeToString(mac.Sum(nil))), []byte(signature))
+}
+
+var hexKey = []byte(strings.TrimSpace(os.Getenv("HEX_SECRET")))
+
+func verifyExamined(body, signature []byte) bool {
+	secret := []byte(os.Getenv("NIL_SECRET"))
+	if bytes.Equal(secret, nil) {
+		return false
+	}
+	mac := hmac.New(sha256.New, secret)
+	mac.Write(body)
+	return hmac.Equal(mac.Sum(nil), signature)
+}
+
+func otherComparison(id, a, b []byte) ([]byte, bool) {
+	mac := hmac.New(sha256.New, []byte(os.Getenv("SALT")))
+	mac.Write(id)
+	return mac.Sum(nil), bytes.Equal(a, b)
+}
+
+var loadedKey = []byte(os.Getenv("LOADED_SECRET"))
+
+func load(data []byte) error { return json.Unmarshal(data, &loadedKey) }
+
+func signLoaded() (string, error) {
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{}).SignedString(loadedKey)
 }
 
 func signOwn(body []byte) []byte {
