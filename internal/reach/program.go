@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/ryanfowler/gotcha/internal/claim"
+	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -70,7 +71,7 @@ type Program struct {
 	// makes and once tell how many objects of a type exist; see instances.go.
 	makes    map[string]making
 	reflects bool // see Summary.Reflects
-	gated    bool // see Summary.Gated
+	gated    bool // a lock is around all the handlers; see gate
 	once     map[string]bool
 	initial  map[string]int // the number of calls in the initial values of package variables
 	// commands holds the function main of each command.
@@ -107,6 +108,7 @@ type origin struct {
 	caller  symID // the function that passes the object, or 0 for an entry
 	loop    bool  // the handler is a goroutine
 	from    binding
+	tests   engine.FieldTests // the run needs these results to come to the function
 }
 
 // binding tells that parameter param of a function is the object at path from
@@ -209,7 +211,6 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		}
 		p.joinMakes(s.Makes)
 		p.reflects = p.reflects || s.Reflects
-		p.gated = p.gated || s.Gated
 		for _, fn := range s.Loops {
 			p.loops[fn] = true
 		}
@@ -333,12 +334,33 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 			p.registrars[e.In] = true
 		}
 	}
+	p.gate(summaries)
 	p.findRequests()
 	p.findServing(summaries)
 	p.findEarly()
 	p.findSetup()
 	p.findShared()
 	return p
+}
+
+// gate finds the handlers that the code calls only with a lock held, over package borders.
+func (p *Program) gate(summaries []*Summary) {
+	gates := make(map[string]bool)
+	for _, s := range summaries {
+		p.gated = p.gated || s.Gated
+		for _, fn := range s.Gates {
+			gates[fn] = true
+			p.gated = p.gated || p.values[fn] // other code can give a router to it
+		}
+	}
+	holds := func(fn string) bool { return gates[fn] }
+	for _, s := range summaries {
+		p.gated = p.gated || slices.ContainsFunc(s.Routed, holds)
+	}
+	for i := range p.entries {
+		e := &p.entries[i]
+		e.Locked = e.Locked || slices.ContainsFunc(e.Through, holds)
+	}
 }
 
 // implementation returns the method that a call through an interface runs, if
@@ -595,7 +617,7 @@ func (p *Program) findShared() {
 	}
 	for i := 0; i < len(work); i++ {
 		s := work[i]
-		from := origin{handler: p.shared[s.fn][s.b].handler, caller: s.fn, loop: s.b.loop != loop{}, from: s.b}
+		from := origin{handler: p.shared[s.fn][s.b].handler, caller: s.fn, loop: s.b.loop != loop{}, from: s.b, tests: p.shared[s.fn][s.b].tests}
 		basePath := p.syms.str(s.b.path)
 		for _, c := range p.calls[p.syms.str(s.fn)] {
 			callee, recv := p.target(c)
@@ -607,6 +629,8 @@ func (p *Program) findShared() {
 			to.locked, to.guarded = to.locked || c.Kept || c.Locked && !c.Async, to.guarded || c.Guarded
 			to.again = to.again || c.Again && to.loop != loop{}
 			to.single = c.Single || to.single && !c.Async
+			from := from
+			from.tests = from.tests.With(c.Tests)
 			if c.Same || to.param == noParam {
 				bind(calleeID, to, from)
 			}

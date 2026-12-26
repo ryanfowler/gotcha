@@ -161,7 +161,7 @@ func (d *data) extend(fi *lockset.FuncInfo, call *ssa.Call, locks guards) {
 		return
 	}
 	u := use{Append: true}
-	u.Object, u.Write = object, true
+	u.Object, u.Write, u.Tests = object, true, engine.TestsBefore(call)
 	u.Locked = !free(point)
 	u.Guarded = locks.protect(call)
 	start := object.Global[strings.LastIndex(object.Global, "/")+1:]
@@ -282,7 +282,7 @@ func (d *data) function(fi *lockset.FuncInfo, locks guards) {
 			continue
 		}
 		u := use{}
-		u.Object, u.Write = object, t.Kind == facts.AccessWrite
+		u.Object, u.Write, u.Tests = object, t.Kind == facts.AccessWrite, engine.TestsBefore(t.At())
 		u.Locked = true // if the state of the locks is not known
 		if u.Write {
 			u.completes = d.completedBy(fi.Fn)[t.Addr.X]
@@ -471,6 +471,7 @@ func (d *data) variable(fi *lockset.FuncInfo, instr ssa.Instruction, locks guard
 	}
 	var g *ssa.Global
 	u := use{}
+	u.Tests = engine.TestsBefore(instr)
 	pos := instr.Pos()
 	switch x := instr.(type) {
 	case *ssa.Store:

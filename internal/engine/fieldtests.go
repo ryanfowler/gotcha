@@ -12,9 +12,17 @@ import (
 // h.mode == 1. The key names the field. The tests of a field are in order.
 type FieldTests map[string][]string
 
-// TestsBefore returns the tests of fields that lead to instr in its function.
+// TestsBefore returns the tests of fields that lead to instr in its function, without those of
+// the field that instr itself loads or stores.
 func TestsBefore(instr ssa.Instruction) FieldTests {
 	var tests FieldTests
+	var used FieldKey
+	switch x := instr.(type) {
+	case *ssa.UnOp:
+		used, _ = loadedField(x)
+	case *ssa.Store:
+		used, _ = fieldAt(x.Addr)
+	}
 	Conditions(instr, func(branch *ssa.If, holds bool) {
 		cond, holds := PeelNot(branch.Cond, holds)
 		test := ""
@@ -24,7 +32,7 @@ func TestsBefore(instr ssa.Instruction) FieldTests {
 				cond, test = cmp.Y, cmp.X.String()+cmp.Op.String()
 			}
 		}
-		if key, ok := loadedField(cond); ok {
+		if key, ok := loadedField(cond); ok && key != used {
 			tests = tests.With(FieldTests{key.PkgPath + "." + key.String(): {fmt.Sprintf("%s %t", test, holds)}})
 		}
 	})
@@ -68,6 +76,10 @@ func loadedField(v ssa.Value) (FieldKey, bool) {
 		}
 		addr = x.Call.Args[0] // (*atomic.Bool).Load
 	}
+	return fieldAt(addr)
+}
+
+func fieldAt(addr ssa.Value) (FieldKey, bool) {
 	if fa, ok := addr.(*ssa.FieldAddr); ok {
 		return ResolveFieldKey(fa)
 	}

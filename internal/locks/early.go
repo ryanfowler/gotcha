@@ -151,6 +151,6 @@ func (p *protection) reportEarly(w, r reached, c lockClass, acq *lockset.LockAcq
 			{Pos: r.a.pos, Label: r.a.verb() + " with the lock held", Kind: report.StepConflict},
 		})
 	f.Title = fmt.Sprintf("%s is written before %s is taken", w.a.data, c)
-	early := claim.Access{Place: claim.PlaceAt(acq.Fn, owner), Write: true, After: p.prog.WaitsBefore(w.at)}
+	early := claim.Access{Place: claim.PlaceAt(acq.Fn, owner), Write: true, After: p.prog.WaitsBefore(w.at), Tests: engine.TestsBefore(w.at)}
 	p.findings = append(p.findings, claim.Of(f, &claim.Claim{Use: early, Changes: []claim.Access{early}}))
 }

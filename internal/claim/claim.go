@@ -47,6 +47,9 @@ type Access struct {
 	// cannot come at the same time: it can wait before the access, for example. Only an
 	// access with engine.NoWait is a proof, and one with engine.Waits gives no support.
 	After engine.Wait `json:"r,omitempty"`
+	// Tests are the results of the tests of fields that the function needs to make the access.
+	// If the other access needs a different result, one program possibly makes only one of them.
+	Tests engine.FieldTests `json:"ts,omitempty"`
 }
 
 // FuncID names a function in the whole program: its full name, with the path of
@@ -170,7 +173,7 @@ type LockOrder struct {
 	Func        string // see FuncID
 	Held, Taken Object
 	After       engine.Wait       // see Access
-	Tests       engine.FieldTests // the function needs these results to take the locks
+	Tests       engine.FieldTests // see Access
 }
 
 // OneRoot reports whether one object of the function leads to both locks, apart from package
@@ -189,16 +192,13 @@ func OppositeOrders(use, change LockOrder) *Claim {
 	if !use.OneRoot() || !change.OneRoot() || global(use.Taken) != global(change.Held) || global(use.Held) != global(change.Taken) {
 		return nil
 	}
-	if use.Tests.Differ(change.Tests) {
-		use.After = max(use.After, engine.MayWait) // the field can tell which order the program uses
-	}
 	useFirst, useSecond, changeFirst, changeSecond := use.Taken, use.Held, change.Held, change.Taken
 	if global(useFirst) {
 		useFirst, useSecond, changeFirst, changeSecond = useSecond, useFirst, changeSecond, changeFirst
 	}
 	return &Claim{
-		Use:     Access{Place: Place{Func: use.Func, Object: useFirst}, Also: &useSecond, After: use.After},
-		Changes: []Access{{Place: Place{Func: change.Func, Object: changeFirst}, Also: &changeSecond, After: change.After}},
+		Use:     Access{Place: Place{Func: use.Func, Object: useFirst}, Also: &useSecond, After: use.After, Tests: use.Tests},
+		Changes: []Access{{Place: Place{Func: change.Func, Object: changeFirst}, Also: &changeSecond, After: change.After, Tests: change.Tests}},
 	}
 }
 

@@ -77,13 +77,15 @@ func (p *Program) shown(m meeting, use, change claim.Access) claim.Shown {
 		_, second := p.second(m.a, use)
 		element, locked, guarded = element || hasElement(second), locked || m.b.locked, guarded || m.b.guarded
 	}
+	// The field tells which of the two the program does, such as a mode.
+	otherwise := m.a.from.tests.With(use.Tests).Differ(m.b.from.tests.With(change.Tests))
 	return claim.Shown{
 		claim.SameElement:  !element,
 		claim.SameInstance: p.sameInstance(m.a, m.b),
 		claim.SameTime:     true,
 		claim.NoLock:       !locked,
 		claim.NoGate:       !p.gated || m.a.loop != loop{} || m.b.loop != loop{},
-		claim.NoOrder:      !guarded && use.After == engine.NoWait && change.After == engine.NoWait,
+		claim.NoOrder:      !guarded && !otherwise && use.After == engine.NoWait && change.After == engine.NoWait,
 	}
 }
 

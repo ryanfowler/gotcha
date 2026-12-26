@@ -63,9 +63,13 @@ type Summary struct {
 	Made []string `json:"made,omitempty"`
 	// Makes tells where the package makes objects of the struct types; see instances.
 	Makes map[string]making `json:"makes,omitempty"`
-	// Gated is true if the package possibly holds a lock while it calls a request handler of
-	// which it does not know the function, as middleware does.
-	Gated bool `json:"gated,omitempty"`
+	// Gates names the functions that possibly hold a lock while they call the request handler
+	// that they get, as middleware does. Routed names the functions that get a router, or another
+	// handler that can call all the handlers. Gated is true if a function holds a lock while
+	// it calls such a handler that is no parameter.
+	Gates  []string `json:"gates,omitempty"`
+	Routed []string `json:"routed,omitempty"`
+	Gated  bool     `json:"gated,omitempty"`
 	// Reflects is true if the package also makes objects of types that Makes cannot tell.
 	Reflects bool `json:"reflects,omitempty"`
 	// Initial holds the function of each call in the initial value of a package variable.
@@ -144,6 +148,9 @@ type entry struct {
 	Conn bool `json:"c,omitempty"`
 	// Locked is true if the code calls Func only with a lock held.
 	Locked bool `json:"k,omitempty"`
+	// Through names the functions of other packages that get Func before it gets requests. One
+	// of them can hold a lock; see Summary.Gates.
+	Through []string `json:"th,omitempty"`
 }
 
 // root names a shared object by the type of a parameter that leads to it. An

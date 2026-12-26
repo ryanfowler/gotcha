@@ -381,7 +381,7 @@ func (p *protection) reportWay(a, w *dataAccess, c lockClass, without way, with 
 	about := p.claim(a)
 	if about != nil {
 		// Other calls of the helper can hold the lock. The claim is about this one.
-		about.Use = claim.Access{Place: claim.PlaceAt(at.Parent(), without.object), After: p.prog.WaitsBefore(at)}
+		about.Use = claim.Access{Place: claim.PlaceAt(at.Parent(), without.object), After: p.prog.WaitsBefore(at), Tests: engine.TestsBefore(at)}
 	}
 	about, ok := p.settles(report.RuleProtectedData, about)
 	if !ok {
