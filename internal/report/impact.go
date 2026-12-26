@@ -106,11 +106,18 @@ func (f *Finding) ShowRuns(trigger, answered string, open []string) {
 		}
 		answered = rule.Assumes
 	}
-	f.Replace(answered, open...)
+	f.replace(answered, open...)
 }
 
-// Replace puts the assumptions open in the place of the assumption answered. The finding is proven if no assumption is left.
-func (i *Impact) Replace(answered string, open ...string) {
+// Confirm tells that the code shows the assumption of the rule for this finding, apart from the conditions open. The finding is proven if
+// no assumption is left.
+func (f *Finding) Confirm(open ...string) {
+	rule, _ := LookupRule(f.Rule)
+	f.replace(rule.Assumes, open...)
+}
+
+// replace puts the assumptions open in the place of the assumption answered.
+func (i *Impact) replace(answered string, open ...string) {
 	i.Assumptions = slices.DeleteFunc(slices.Clone(i.Assumptions), func(a string) bool { return a == answered })
 	for _, what := range open {
 		i.Assume(what)

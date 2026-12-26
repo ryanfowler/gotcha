@@ -3,6 +3,7 @@ package resource
 import (
 	"fmt"
 	"go/token"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -35,7 +36,7 @@ func CheckHTTPBodyLeaks(c *inspect.Checker) {
 
 func checkHTTPRespCall(c *inspect.Checker, fn *ssa.Function, call *ssa.Call) {
 	got := inspect.Acquired(call)
-	if got.Value == nil {
+	if got.Value == nil || inspect.EndsAtReturn(call) {
 		return
 	}
 	bodyVals, respUnused := inspect.InspectHTTPResp(fn, got.Value, &got)
@@ -55,6 +56,9 @@ func checkHTTPRespCall(c *inspect.Checker, fn *ssa.Function, call *ssa.Call) {
 		got.Nothing = append(got.Nothing, inspect.EqualEdges(bv, true, isNoBody)...)
 	}
 	got.Nothing = append(got.Nothing, c.NotFoundEdges(call)...)
+	if !c.GetsObject(&call.Call) {
+		got.Nothing = append(got.Nothing, inspect.NoBodyEdges(got.Value)...)
+	}
 	got.Endless = endlessEdges(c, fn)
 	ret, retPos := got.LeakingReturn(fn)
 	if ret == nil {
@@ -83,8 +87,11 @@ func checkHTTPRespCall(c *inspect.Checker, fn *ssa.Function, call *ssa.Call) {
 		msg = fmt.Sprintf("HTTP response body from %s is not closed before returning; %s",
 			c.At(call.Pos()), fix)
 	}
-	c.Emit(fn, report.RuleHTTPBodyLeak, call.Pos(), "http-body-leak",
+	f := c.Emit(fn, report.RuleHTTPBodyLeak, call.Pos(), "http-body-leak",
 		"HTTP response body is not closed",
 		msg,
 		evidence)
+	if doubts, known := c.ConnectionDoubts(call); f != nil && known {
+		f.Confirm(append(slices.Clone(doubts), inspect.ReadDoubts(bodyVals, ret)...)...)
+	}
 }

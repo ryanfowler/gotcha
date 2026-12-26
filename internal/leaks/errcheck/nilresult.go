@@ -314,7 +314,7 @@ func checkNilResult(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, nilRet
 func firstNilUse(c *inspect.Checker, call *ssa.Call, v ssa.Value, blocked func(from, to *ssa.BasicBlock) bool) token.Pos {
 	for _, b := range call.Parent().Blocks {
 		for _, instr := range b.Instrs {
-			pos, _ := panicsOnNil(instr, v)
+			pos := panicsOnNil(instr, v).pos
 			if load, ok := instr.(*ssa.UnOp); ok && load.Op == token.MUL && holds(load.X, v) {
 				pos = load.Pos()
 			}

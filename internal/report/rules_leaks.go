@@ -58,8 +58,8 @@ var leaksRules = []RuleInfo{
 		Cause:       "An unclosed *http.Response.Body leaks connections, memory, and transport goroutines.",
 		Fix:         "Call defer resp.Body.Close() immediately after checking err == nil.",
 		Consequence: ConsequenceLeak,
-		Trigger:     "The request succeeds, and the function takes the marked return. Each such call keeps one connection.",
-		Assumes:     "The response has a body.",
+		Trigger:     "The server sends a body, and the function takes the marked return. Each such call keeps one connection.",
+		Assumes:     "The response keeps a connection.",
 	},
 	{
 		ID:          RuleResourceLeak,

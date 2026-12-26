@@ -68,12 +68,12 @@ func checkUseAfterError(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, wh
 		if !engine.Reaches(call, branch, inspect.Never, blocked) {
 			continue
 		}
-		pos, deferred := usesNil(c, step, &a, what)
-		if !pos.IsValid() {
+		use := usesNil(step, &a, what)
+		if !use.pos.IsValid() {
 			continue
 		}
 		consequence := "this code then panics"
-		if deferred {
+		if use.deferred {
 			consequence = "this call then panics when the function returns"
 		}
 		check := branch.(*ssa.If).Cond.Pos()
@@ -81,17 +81,28 @@ func checkUseAfterError(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, wh
 		if step.partial {
 			why, label = "the check at "+c.At(check)+" is for only one error", "the code examines only one error here"
 		}
-		c.Emit(fn, report.RuleUseAfterError, pos, engine.Frame(fn).RelString(c.Pass.Pkg),
+		f := c.Emit(fn, report.RuleUseAfterError, use.pos, engine.Frame(fn).RelString(c.Pass.Pkg),
 			"the "+what+" is used although the call failed",
 			fmt.Sprintf("the %s from %s is nil if the call fails, and %s; %s; do not use it if the error is not nil", what, engine.CalleeOf(&call.Call).Name(), consequence, why),
 			[]report.Evidence{
 				{Pos: call.Pos(), Label: "the call gives the " + what + " and an error here"},
 				{Pos: check, Label: label},
-				{Pos: pos, Label: "the code uses the " + what + " here", Kind: report.StepConflict},
+				{Pos: use.pos, Label: "the code uses the " + what + " here", Kind: report.StepConflict},
 			})
+		if f != nil && use.shown && givesNil(c, &call.Call, what) {
+			if step.partial && what != fileInfo && what != response {
+				f.Confirm(assumesOtherError)
+			} else {
+				f.Confirm()
+			}
+		}
 		return
 	}
 }
+
+// assumesOtherError is the assumption about a call whose code does not show which errors it gives. A call of the standard library
+// can fail for many reasons.
+const assumesOtherError = "The call can fail with an error for which the code continues."
 
 // neverGives has an error for a kind of result. The calls that give this result never fail with
 // this error, although code often examines it:
@@ -170,34 +181,32 @@ var examinesOneError = map[string]bool{
 // show it, for example because a logger calls a function in a field.
 var stopsByName = inspect.NameWords{Starts: inspect.Words("must check handle assert"), Contains: inspect.Words("fatal panic exit abort fail"), Ends: inspect.Words("die")}
 
-// usesNil returns the position of the code that panics because the result of a is nil, if the
+// usesNil returns the code that panics because the result of a is nil, if the
 // code always continues from step to it.
 //
 // If a check examined only one error, other code can still examine the error, as in
 // require.NoError(t, err).
-func usesNil(c *inspect.Checker, step failedStep, a *inspect.Acquisition, what string) (pos token.Pos, deferred bool) {
+func usesNil(step failedStep, a *inspect.Acquisition, what string) nilUse {
 	b := step.Edge[1]
 	if len(b.Instrs) == 0 || inspect.UnreachableBlock(b) {
-		return token.NoPos, false
+		return nilUse{}
 	}
 	for _, instr := range slices.Concat(b.Instrs[:1], alwaysAfter(b.Instrs[0])) {
-		pos, deferred := panicsOnNil(instr, a.Value)
-		if call, ok := instr.(ssa.CallInstruction); ok {
-			if pos.IsValid() && what == plainValue && !readsReceiver(call.Common()) {
+		use := panicsOnNil(instr, a.Value)
+		if use.pos.IsValid() {
+			if what == plainValue && !use.shown {
 				continue
 			}
-			if !pos.IsValid() && (mayStop(call.Common()) || step.partial && usesValue(instr, a.Err)) {
-				return token.NoPos, false
-			}
+			return use
 		}
-		if pos.IsValid() {
-			return pos, deferred
+		if call, ok := instr.(ssa.CallInstruction); ok && (mayStop(call.Common()) || step.partial && usesValue(instr, a.Err)) {
+			return nilUse{}
 		}
 		if givesValue(instr, a.Value) {
-			return token.NoPos, false // the function can examine it
+			return nilUse{} // the function can examine it
 		}
 	}
-	return token.NoPos, false
+	return nilUse{}
 }
 
 // mayStop reports whether a call possibly does not return after an error.
