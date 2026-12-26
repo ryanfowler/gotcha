@@ -178,7 +178,11 @@ func (r *Results) WayToReturn(from ssa.Instruction, stop func(ssa.Instruction) b
 
 // Doubt returns the assumption of a finding that needs the result holds of an open condition.
 func Doubt(fset *token.FileSet, open *ssa.If, holds bool) string {
-	pos := open.Cond.Pos()
+	cond, holds := engine.PeelNot(open.Cond, holds)
+	if parameter, ok := cond.(*ssa.Parameter); ok {
+		return fmt.Sprintf("The argument %s can be %t at this time.", parameter.Name(), holds)
+	}
+	pos := cond.Pos()
 	if !pos.IsValid() {
 		pos = engine.PosOf(open)
 	}
@@ -207,35 +211,60 @@ func (r *Results) loopStep(branch *ssa.If) (iteration int, ok bool) {
 		case *ssa.Next:
 			return iteration, true
 		case *ssa.UnOp:
-			return iteration, tuple.Op == token.ARROW
+			return iteration, startsLoop(b) && tuple.Op == token.ARROW
 		}
 	case *ssa.BinOp:
-		return iteration, r.isCounter(x.X) || r.isCounter(x.Y)
+		return iteration, countsUp(x, b.Succs[iteration]) || startsLoop(b) && (r.isCounter(x.X, b) || r.isCounter(x.Y, b))
 	case *ssa.Call:
 		// A method such as Next of sql.Rows, or Scan of bufio.Scanner.
 		args := len(x.Call.Args)
 		if x.Call.IsInvoke() {
 			args++
 		}
-		return iteration, x.Call.Signature().Recv() != nil && args == 1
+		return iteration, startsLoop(b) && x.Call.Signature().Recv() != nil && args == 1
 	}
 	return 0, false
 }
 
-// isCounter reports whether v is a number that each iteration of a loop changes.
-func (r *Results) isCounter(v ssa.Value) bool {
+// startsLoop reports whether each iteration of a loop starts with block b. A condition in the middle of an iteration can
+// also end the loop, but possibly it never does:
+//
+//	for i := 0; i < 3; i++ {
+//		if i == 5 {
+//			return
+//		}
+//	}
+func startsLoop(b *ssa.BasicBlock) bool {
+	return slices.ContainsFunc(b.Preds, func(pred *ssa.BasicBlock) bool { return b.Dominates(pred) })
+}
+
+// isCounter reports whether v is a number that each iteration of the loop with the first block b changes.
+func (r *Results) isCounter(v ssa.Value, b *ssa.BasicBlock) bool {
 	if sum, ok := v.(*ssa.BinOp); ok && (sum.Op == token.ADD || sum.Op == token.SUB) {
 		v = sum.X
 	}
 	phi, ok := v.(*ssa.Phi)
-	if !ok || !r.prog.LoopBlocks(phi.Parent())[phi.Block()] {
-		return false
-	}
+	return ok && phi.Block() == b && isChanged(phi)
+}
+
+// isChanged reports whether an iteration adds a number to phi, or subtracts one.
+func isChanged(phi *ssa.Phi) bool {
 	basic, ok := phi.Type().Underlying().(*types.Basic)
 	return ok && basic.Info()&types.IsInteger != 0 && slices.ContainsFunc(phi.Edges, func(edge ssa.Value) bool {
 		change, ok := edge.(*ssa.BinOp)
 		return ok && change.X == phi && (change.Op == token.ADD || change.Op == token.SUB)
 	})
+}
+
+// countsUp reports whether test is the condition at the end of an iteration of a loop such as for range n. next is the
+// first block of the next iteration.
+func countsUp(test *ssa.BinOp, next *ssa.BasicBlock) bool {
+	sum, ok := test.X.(*ssa.BinOp)
+	if !ok || test.Op != token.LSS || sum.Op != token.ADD {
+		return false
+	}
+	phi, ok := sum.X.(*ssa.Phi)
+	return ok && phi.Block() == next && isChanged(phi)
 }
 
 // returns reports whether a path from b leads to a return statement.

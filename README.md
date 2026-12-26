@@ -365,8 +365,8 @@ to it. A `likely` finding also depends on its assumptions. Each assumption is a
 condition that gotcha did not find in the code. Read the assumptions first: if one of
 them is false for your program, the code is correct.
 
-A `proven` finding also has a run that gets to the defect. If a condition must have one result, gotcha examines what
-decides it. A failed read of a file, or a time limit that ends, can occur. A setting or an argument possibly never has the
+A `proven` finding also has a run that gets from the first evidence step to the defect. gotcha takes it that the first step
+runs at some time. If a condition after it must have one result, gotcha examines what decides it. A failed read of a file, or a time limit that ends, can occur. A setting or an argument possibly never has the
 value that the defect needs. The finding is then `likely`, and an assumption names the condition:
 
 ```text

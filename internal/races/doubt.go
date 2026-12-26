@@ -40,16 +40,24 @@ func (c *checker) doubtAt(instr ssa.Instruction, loc engine.Location) *doubt {
 	return d
 }
 
-// doubtAfter returns the doubt about the run of the access a after start, in the function of start, or nil. A run that gets
-// to start already has the results of the conditions around start.
-func (c *checker) doubtAfter(start ssa.Instruction, a access) *doubt {
+// doubtOfSecond returns the doubt that one run does both a and b, which start a goroutine in the same function, or nil.
+func (c *checker) doubtOfSecond(a, b ssa.Instruction) *doubt {
+	if engine.MayPrecede(b, a, nil) && !engine.Dominates(a, b) {
+		a, b = b, a
+	}
+	return c.doubtAfter(a, b, engine.Location{})
+}
+
+// doubtAfter returns the doubt about the run of instr after start, in the function of start, or nil. A run that gets to
+// start already has the results of the conditions around start. instr leads to an access of the memory at loc.
+func (c *checker) doubtAfter(start, instr ssa.Instruction, loc engine.Location) *doubt {
 	if c.outcomes == nil {
 		return nil
 	}
 	known := make(map[*ssa.If]bool)
 	engine.Conditions(start, func(branch *ssa.If, holds bool) { known[branch] = holds })
-	firstUse := c.testsFirstUse(a.loc)
-	open, holds := c.outcomes.OpenCondition(a.at, func(branch *ssa.If, holds bool) bool {
+	firstUse := c.testsFirstUse(loc)
+	open, holds := c.outcomes.OpenCondition(instr, func(branch *ssa.If, holds bool) bool {
 		before, ok := known[branch]
 		return ok && before == holds || firstUse(branch, holds)
 	})

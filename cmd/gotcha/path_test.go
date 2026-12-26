@@ -189,6 +189,23 @@ func read(name string, users []string) {
 	}
 }
 `},
+	// The loop always ends before the return.
+	{name: "shortloop", rule: report.RuleResourceLeak, code: `
+func demo() { read(".") }
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	for i := 0; i < 3; i++ {
+		if i == 5 {
+			return nil
+		}
+	}
+	return f.Close()
+}
+`},
 	// A write to a buffer does not fail.
 	{name: "buffer", rule: report.RuleResourceLeak, code: `
 func demo() { read(".") }
@@ -269,6 +286,19 @@ func (w *waiter) wait() int {
 }
 `},
 
+	{name: "twostarts", rule: report.RuleGoroutineRace, code: `
+func demo() { start(true, false); start(false, true) }
+
+func start(first, second bool) {
+	n := 0
+	if first {
+		go func() { n++ }()
+	}
+	if second {
+		go func() { fmt.Println(n) }()
+	}
+}
+`},
 	{name: "write", rule: report.RuleGoroutineRace, shows: "race", code: `
 func demo() { count() }
 
