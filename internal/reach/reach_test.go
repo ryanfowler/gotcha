@@ -145,19 +145,20 @@ func TestFindSharedIgnoresArgsOnSameFrame(t *testing.T) {
 		},
 	}
 	prog := Join([]*Summary{sum})
-	for b := range prog.shared["p.handle$1"] {
+	closureID, _ := prog.syms.lookup("p.handle$1")
+	for b := range prog.shared[closureID] {
 		if b.param == 0 {
 			t.Errorf("unexpected param 0 binding on Same-frame closure: %+v", b)
 		}
 	}
 	foundParam1 := false
-	for b := range prog.shared["p.handle$1"] {
-		if b.param == 1 && b.root == "p.B" {
+	for b := range prog.shared[closureID] {
+		if b.param == 1 && prog.syms.str(b.root) == "p.B" {
 			foundParam1 = true
 		}
 	}
 	if !foundParam1 {
-		t.Errorf("missing enclosing frame param 1 binding in %+v", prog.shared["p.handle$1"])
+		t.Errorf("missing enclosing frame param 1 binding in %+v", prog.shared[closureID])
 	}
 }
 

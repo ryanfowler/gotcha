@@ -32,7 +32,7 @@ func TestProgramUsesOnlySummaries(t *testing.T) {
 		"go/ast", "go/token", "go/types", "golang.org/x/tools/go/analysis", "golang.org/x/tools/go/ssa",
 		"github.com/ryanfowler/gotcha/internal/facts", "github.com/ryanfowler/gotcha/internal/lockset",
 	}
-	for _, name := range []string{"summary.go", "path.go", "program.go", "overlap.go", "support.go", "private.go", "repeat.go", "request_race.go", "lock_order.go"} {
+	for _, name := range []string{"summary.go", "path.go", "intern.go", "program.go", "overlap.go", "support.go", "private.go", "repeat.go", "request_race.go", "lock_order.go"} {
 		file, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.ImportsOnly)
 		if err != nil {
 			t.Fatal(err)
