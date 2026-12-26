@@ -77,6 +77,37 @@ func queryInt(r *http.Request, name string, other int) int {
 	return n
 }
 
+func parse(text string, other int) int {
+	if text == "" {
+		return other
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(text)); err == nil && n > 0 {
+		return n
+	}
+	return other
+}
+
+func parseSmall(text string) int {
+	n, _ := strconv.Atoi(text)
+	if n > 100 {
+		return 100
+	}
+	return n
+}
+
+func byText(r *http.Request, items []item) {
+	limit := parse(r.FormValue("a"), 20)
+	list := make([]item, 0, limit) // want "the number that parse gives is the size of new memory"
+	for _, i := range items {
+		if len(list) >= limit {
+			break
+		}
+		list = append(list, i)
+	}
+	_ = make([]item, parseSmall(r.FormValue("b")))
+	_ = make([]item, parse("20", 10))
+}
+
 func smallInt(r *http.Request, name string) int {
 	n, _ := strconv.Atoi(r.URL.Query().Get(name))
 	return min(n, 100)

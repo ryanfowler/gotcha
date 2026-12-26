@@ -253,9 +253,10 @@ func limitsNumberSeen(v ssa.Value, at ssa.Instruction, seen map[ssa.Value]bool) 
 			number, isConst := inspect.IntConst(other)
 			switch x.Op {
 			case token.LSS, token.LEQ, token.GTR, token.GEQ:
-				return !isConst || number > 1 // the other tests only refuse a number that is too small
+				// The other tests only refuse a number that is too small, or come after the memory, as in a loop.
+				return (!isConst || number > 1) && inspect.CanFollow(x, at)
 			case token.EQL, token.NEQ:
-				return !isConst
+				return !isConst && inspect.CanFollow(x, at)
 			}
 			return limitsNumberSeen(x, at, seen)
 		case *ssa.Store:
@@ -268,19 +269,23 @@ func limitsNumberSeen(v ssa.Value, at ssa.Instruction, seen map[ssa.Value]bool) 
 				return captured
 			})
 		case *ssa.Slice, *ssa.IndexAddr, *ssa.Index:
-			return true // a large number causes a panic here, from which a server recovers
+			return inspect.CanFollow(ref, at) // a large number causes a panic here, from which a server recovers
 		case *ssa.Call:
 			callee := engine.CalleeOf(&x.Call)
-			return x != at && callee != nil && callee.Pkg() != nil && !engine.IsStdlibPkg(callee.Pkg().Path()) && inspect.CanRefuse(x)
+			return x != at && callee != nil && callee.Pkg() != nil && !engine.IsStdlibPkg(callee.Pkg().Path()) &&
+				inspect.CanRefuse(x) && inspect.CanFollow(x, at)
 		}
 		return false
 	})
 }
 
+// maxNumberCalls is the number of functions that the rule follows to find the request.
+const maxNumberCalls = 2
+
 // requestNumber returns the number of a request in v, if the code does not limit it before at. The result is nil if there
-// is no such number. calls is the number of functions that the search can still follow.
-func (s *sizeUses) requestNumber(v ssa.Value, at ssa.Instruction, calls int) ssa.Value {
-	number := numberIn(v, func(v ssa.Value) bool { return s.isRequestNumber(v, calls) })
+// is no such number. from has the calls that lead to this function, from the last call to the first call.
+func (s *sizeUses) requestNumber(v ssa.Value, at ssa.Instruction, from []*ssa.Call) ssa.Value {
+	number := numberIn(v, func(v ssa.Value) bool { return s.isRequestNumber(v, from) })
 	if number == nil {
 		return nil
 	}
@@ -296,8 +301,8 @@ func (s *sizeUses) requestNumber(v ssa.Value, at ssa.Instruction, calls int) ssa
 	return number
 }
 
-// isRequestNumber reports whether v is a number that a client selects.
-func (s *sizeUses) isRequestNumber(v ssa.Value, calls int) bool {
+// isRequestNumber reports whether v is a number that a client selects. from is as in requestNumber.
+func (s *sizeUses) isRequestNumber(v ssa.Value, from []*ssa.Call) bool {
 	result := 0
 	if extract, ok := v.(*ssa.Extract); ok {
 		v, result = extract.Tuple, extract.Index
@@ -318,14 +323,32 @@ func (s *sizeUses) isRequestNumber(v ssa.Value, calls int) bool {
 					return false
 				}
 			}
-			text := sizeTextFlow.source(x.Call.Args[0], 0)
-			return result == 0 && text != nil && !sizeTextFlow.examines(text)
+			return result == 0 && isRequestText(x.Call.Args[0], from)
 		}
 		if givesNumber.HasFunc(callee) {
 			return result == 0
 		}
 		fn := x.Call.StaticCallee()
-		return calls > 0 && fn != nil && fn.Pkg != nil && fn.Pkg.Pkg == s.pass.Pkg && s.returnsNumber(fn, result, calls-1)
+		return len(from) < maxNumberCalls && fn != nil && fn.Pkg != nil && fn.Pkg.Pkg == s.pass.Pkg &&
+			s.returnsNumber(fn, result, append([]*ssa.Call{x}, from...))
+	}
+	return false
+}
+
+// isRequestText reports whether v is a text of a request that the code does not examine, also in a parameter of a function
+// such as func parseLimit(text string, other int) int. from is as in requestNumber.
+func isRequestText(v ssa.Value, from []*ssa.Call) bool {
+	if text := sizeTextFlow.source(v, 0); text != nil {
+		return !sizeTextFlow.examines(text)
+	}
+	if len(from) == 0 {
+		return false
+	}
+	flow := sizeTextFlow
+	for i, param := range from[0].Call.StaticCallee().Params {
+		if flow.parameter = param; flow.source(v, 0) != nil && !flow.examines(param) {
+			return sizeTextFlow.source(from[0].Call.Args[i], 0) != nil || isRequestText(from[0].Call.Args[i], from[1:])
+		}
 	}
 	return false
 }
@@ -333,15 +356,12 @@ func (s *sizeUses) isRequestNumber(v ssa.Value, calls int) bool {
 // returnsNumber reports whether a result of fn is a number of a request without a limit, as in
 //
 //	func queryInt(r *http.Request, name string) int { n, _ := strconv.Atoi(r.URL.Query().Get(name)); return n }
-func (s *sizeUses) returnsNumber(fn *ssa.Function, result, calls int) bool {
+func (s *sizeUses) returnsNumber(fn *ssa.Function, result int, from []*ssa.Call) bool {
 	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		ret, ok := instr.(*ssa.Return)
-		return ok && len(ret.Results) > result && s.requestNumber(ret.Results[result], ret, calls) != nil
+		return ok && len(ret.Results) > result && s.requestNumber(ret.Results[result], ret, from) != nil
 	})
 }
-
-// maxNumberCalls is the number of functions that the rule follows to find the request.
-const maxNumberCalls = 2
 
 // CheckRequestSizes reports the memory whose size is a number of a request:
 //
@@ -357,7 +377,7 @@ func CheckRequestSizes(c *inspect.Checker) {
 			continue
 		}
 		for size := range s.sizesIn(fn) {
-			number := s.requestNumber(size.number, size.at, maxNumberCalls)
+			number := s.requestNumber(size.number, size.at, nil)
 			if number == nil || isForTests(c, fn, size.at.Pos()) {
 				continue
 			}
