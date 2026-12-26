@@ -1876,6 +1876,9 @@ The analysis changed in these ways:
 - `deferred-nil-error` can be `proven` if a run surely gets from the defer statement to a return statement with an error.
   `unchecked-iteration-error` can be `proven` for `database/sql` and pgx if the function surely returns no error after `Next` fails. In
   the complete corpus, this gives 5 proofs, and all are real defects (minio, vault).
+- `self-deadlock` also finds a `continue` that keeps the lock in a loop with a counter, such as `for i := 0; i < n; i++` or `for range n`.
+  Before, the statement `i++` joined the iterations with the lock and those without it. gotcha now calculates the condition of the
+  second iteration, so a loop with only one iteration has no finding, in each form of the condition.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

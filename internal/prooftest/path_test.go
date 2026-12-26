@@ -718,6 +718,229 @@ func (s *store) add(values []int) {
 	}
 }
 `},
+	// The post statement of the loop joins the ends of the iterations.
+	{name: "lockcounted", rule: report.RuleSelfDeadlock, shows: "deadlock", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for i := 0; i < len(names); i++ {
+		s.mu.Lock()
+		if os.Remove(names[i]) != nil {
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "locktimes", rule: report.RuleSelfDeadlock, shows: "deadlock", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for range 3 {
+		s.mu.Lock()
+		if os.Remove(names[0]) != nil {
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockcountedmode", rule: report.RuleSelfDeadlock, code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for i := 0; i < len(names); i++ {
+		s.mu.Lock()
+		if s.mode == "none" {
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockcountedone", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for i := 0; i < 1; i++ {
+		s.mu.Lock()
+		if os.Remove(names[i]) != nil {
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockcountedfrom", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for i := 1; i < 2; i++ {
+		s.mu.Lock()
+		if os.Remove(names[i]) != nil {
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockcountedequal", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for i := 0; i <= 0; i++ {
+		s.mu.Lock()
+		if os.Remove(names[i]) != nil {
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockcountedstep", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for i := 0; i < len(names); i += len(names) {
+		s.mu.Lock()
+		if os.Remove(names[i]) != nil {
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockcounteddown", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for i := 1; i != 0; i-- {
+		s.mu.Lock()
+		if os.Remove(names[i]) != nil {
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockrangeone", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for i := range 1 {
+		s.mu.Lock()
+		if os.Remove(names[i]) != nil {
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockrangearray", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for i := range [1]int{} {
+		s.mu.Lock()
+		if os.Remove(names[i]) != nil {
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockcountedlast", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	failed := false
+	for i := 0; i < len(names) && !failed; i++ {
+		s.mu.Lock()
+		if os.Remove(names[i]) != nil {
+			failed = true
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
 	{name: "unlockagain", rule: report.RuleDoubleUnlock, shows: "panic", code: `
 type store struct {
 	mu   sync.Mutex
