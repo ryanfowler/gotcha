@@ -1,8 +1,9 @@
 package security
 
 import (
-	"slices"
+	"go/token"
 	"strings"
+	"unicode"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -12,132 +13,168 @@ import (
 )
 
 var (
-	// namesSecret matches the names of functions that make a text that nobody must guess.
-	namesSecret = inspect.NameWords{Contains: inspect.Words("token secret password passwd apikey api_key sessionid session_id csrf credential")}
-	// makesSecret matches the words for such a function, and not for example for a parser of tokens.
+	// namesSecret matches the names of functions, fields, and parameters for a text that protects an account.
+	namesSecret = inspect.NameWords{Contains: inspect.Words("password passwd apikey api_key sessionid session_id sessionkey sessiontoken session_token " +
+		"csrf xsrf accesstoken access_token refreshtoken refresh_token authtoken auth_token bearer resettoken reset_token resetcode reset_code " +
+		"verificationcode verification_code verifycode verify_code verificationtoken verification_token confirmationcode confirmationtoken " +
+		"activationcode activationtoken recoverycode recoverytoken logincode logintoken")}
+	// namesOneTimeCode matches the names for a one-time password, such as GenerateOTP.
+	namesOneTimeCode = inspect.NameWords{MatchCase: true, Is: inspect.Words("otp"), Starts: inspect.Words("otp_ otpCode"), Contains: inspect.Words("OTP Otp _otp")}
+	// namesOtherData matches the names for data about a secret that is not secret itself.
+	namesOtherData = inspect.NameWords{Contains: inspect.Words("salt length expir count attempt captcha verifypassword checkpassword comparepassword passwordid tokenid")}
+	// makesSecret matches the words for a function that makes a secret, and not for example for a parser of tokens.
 	makesSecret = inspect.NameWords{Contains: inspect.Words("gen create make new rand issue build")}
 	// makesTestData matches names such as RandomPassword. They are normally next to RandomEmail and RandomOwner, and make data
 	// for tests.
-	makesTestData = inspect.NameWords{Starts: inspect.Words("random")}
-	// writesToArgument matches the names of functions that write to the bytes or the buffer that they get.
-	writesToArgument = inspect.NameWords{MatchCase: true, Starts: inspect.Words("Read Write Fprint")}
-	randomPaths      = inspect.Words("math/rand (*math/rand.Rand)")
+	makesTestData = inspect.NameWords{Starts: inspect.Words("random"), Contains: inspect.Words("fake mock seed dummy sample demo example test bench simulat")}
+	// namesPlainSecret and namesLoginData match a field such as Token in a struct such as Session.
+	namesPlainSecret = inspect.NameWords{Is: inspect.Words("token code secret")}
+	namesLoginData   = inspect.NameWords{Contains: inspect.Words("session verif reset login recover confirm activation")}
+	// codeTexts are parts of a message or of a key that has a one-time code.
+	codeTexts = []string{"verification code", "one-time", "one time password", "reset code", "login code", "security code", "confirmation code", "activation code"}
 )
 
-// CheckPredictableSecrets reports the functions that make a secret from random numbers with a seed that an attacker can
-// guess:
+// CheckPredictableSecrets reports the secrets that contain random numbers with a seed that an attacker can guess:
 //
 //	rand.Seed(time.Now().UnixNano())
-//	func newToken() string { ... b[i] = letters[rand.Intn(len(letters))] ... }
+//	func generateOTP() string { return strconv.Itoa(100000 + rand.Intn(900000)) }
 //
-// The rule is silent if the package does not select a seed, because Go then uses a random seed.
+// The name of the function, or a use of the result, must tell that the text protects an account. A plain token can also be
+// the name of a short link or of a lock. The rule is silent if the code does not select a seed, because Go then uses a
+// random seed.
 func CheckPredictableSecrets(c *inspect.Checker) {
-	var seeds, sources *ssa.Call // for the functions of the package math/rand, and for the methods of a rand.Rand
-	record := func(_ *ssa.Function, call *ssa.Call, name string) {
-		switch name {
-		case "math/rand.Seed":
-			seeds = call
-		case "math/rand.NewSource":
-			sources = call
-		}
+	texts := c.Pass.ResultOf[RandomAnalyzer].(*randomTexts)
+	if texts.none() || makesTestData.Matches(c.Pass.Pkg.Name()) {
+		return
 	}
-	if init := c.Prog.SSA.Pkg.Func("init"); init != nil {
-		engine.AnyInstr(init, func(instr ssa.Instruction) bool {
-			if call, ok := instr.(*ssa.Call); ok && inspect.CalleeName(call) != "" && !c.Skip(call.Pos()) {
-				record(init, call, inspect.CalleeName(call))
+	reported := make(map[token.Pos]bool)
+	emit := func(fn *ssa.Function, g *guess, pos token.Pos, msg string) {
+		if reported[g.random.Pos()] {
+			return
+		}
+		reported[g.random.Pos()] = true
+		var evidence []report.Evidence
+		if g.seed != nil {
+			evidence = append(evidence, report.Evidence{Pos: g.seed.Pos(), Label: "the code selects the seed here"})
+		}
+		label := "this random number follows from the seed"
+		if g.at != "" {
+			label = "the result has a random number of math/rand (" + g.at + ")"
+		}
+		evidence = append(evidence, report.Evidence{Pos: g.random.Pos(), Label: label})
+		if pos != g.random.Pos() {
+			evidence = append(evidence, report.Evidence{Pos: pos, Label: "the code uses it as a secret here"})
+		}
+		evidence[len(evidence)-1].Kind = report.StepConflict
+		c.Emit(fn, report.RulePredictableSecret, pos, engine.Frame(fn).RelString(c.Pass.Pkg), "an attacker can guess this secret",
+			msg+" with math/rand, and the code selects the seed, so an attacker who guesses the seed knows each result; use crypto/rand", evidence)
+	}
+	for _, fn := range c.Prog.Funcs {
+		if c.Skip(fn.Pos()) || isForTests(c, fn, fn.Pos()) || makesTestData.Matches(engine.Frame(fn).Name()) {
+			continue
+		}
+		if makesSecretText(fn) {
+			if g := texts.result(fn); g != nil && (g.at == "" || !texts.imported[inspect.CalleeName(g.random)].Named) {
+				emit(fn, g, g.random.Pos(), "the function "+fn.Name()+" makes its result")
+			}
+		}
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+			secret, what := secretIn(instr)
+			for _, v := range secret {
+				if g := texts.of(v); g != nil && !g.named {
+					emit(fn, g, instr.Pos(), engine.Frame(fn).Name()+" makes "+what)
+					break
+				}
 			}
 			return false
 		})
 	}
-	c.EachNamedCall(record)
-	if seeds == nil && sources == nil {
-		return
-	}
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) || fn.Object() == nil || !namesSecret.Matches(fn.Name()) || !makesSecret.Matches(fn.Name()) || makesTestData.Matches(fn.Name()) || isForTests(c, fn, fn.Pos()) {
-			continue
-		}
-		random := randomResult(fn, 0)
-		if random == nil {
-			continue
-		}
-		seed := seeds
-		if strings.HasPrefix(inspect.CalleeName(random), "(") {
-			seed = sources
-		}
-		if seed == nil {
-			continue
-		}
-		c.Emit(fn, report.RulePredictableSecret, random.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
-			"an attacker can guess this secret",
-			"the function "+fn.Name()+" makes its result with math/rand, and the package selects the seed, so an attacker who guesses the seed knows each result; use crypto/rand",
-			[]report.Evidence{
-				{Pos: seed.Pos(), Label: "the code selects the seed here"},
-				{Pos: random.Pos(), Label: "the result contains this random number", Kind: report.StepConflict},
-			})
-	}
 }
 
-// randomResult returns a call of math/rand that has an effect on a text or on bytes that fn returns, or nil.
-func randomResult(fn *ssa.Function, depth int) (random *ssa.Call) {
-	seen := make(map[ssa.Value]bool)
-	var visit func(v ssa.Value)
-	visit = func(v ssa.Value) {
-		if v == nil || seen[v] || random != nil {
-			return
+// makesSecretText reports whether the name of fn tells that it makes a secret.
+func makesSecretText(fn *ssa.Function) bool {
+	name := fn.Name()
+	return fn.Object() != nil && isSecretName(name) && makesSecret.Matches(name) && !makesTestData.Matches(name)
+}
+
+func isSecretName(name string) bool {
+	return (namesSecret.Matches(name) || namesOneTimeCode.Matches(name)) && !namesOtherData.Matches(name)
+}
+
+// secretIn returns the values that instr uses as a secret, and a description of them.
+func secretIn(instr ssa.Instruction) (values []ssa.Value, what string) {
+	switch x := instr.(type) {
+	case *ssa.Store:
+		addr, ok := x.Addr.(*ssa.FieldAddr)
+		if !ok || inspect.IsConst(x.Val) || !isTextOrNumber(x.Val.Type()) {
+			return nil, ""
 		}
-		seen[v] = true
-		instr, ok := v.(ssa.Instruction)
+		field, ok := engine.FieldVar(addr)
 		if !ok {
-			return
+			return nil, ""
 		}
-		if call, ok := v.(*ssa.Call); ok {
-			name := inspect.CalleeName(call)
-			if owner, _ := engine.SplitName(name); slices.Contains(randomPaths, owner) && !strings.HasPrefix(name, "math/rand.New") {
-				random = call
-				return
-			}
-			if callee := call.Call.StaticCallee(); callee != nil && callee.Pkg == fn.Pkg && depth < 2 {
-				if random = randomResult(callee, depth+1); random != nil {
-					return
-				}
-			}
+		_, owner := engine.SplitName(inspect.TypeName(addr.X.Type()))
+		if isSecretName(field.Name()) || namesPlainSecret.Matches(field.Name()) && (isSecretName(owner) || namesLoginData.Matches(owner)) {
+			return []ssa.Value{x.Val}, "the field " + field.Name()
 		}
-		for _, operand := range instr.Operands(nil) {
-			visit(*operand)
-		}
-		if refs := v.Referrers(); refs != nil {
-			for _, ref := range *refs {
-				switch x := ref.(type) {
-				case *ssa.IndexAddr: // the code fills the bytes
-					visitStores(x, visit)
-				case *ssa.Store:
-					if x.Addr == v {
-						visit(x.Val)
-					}
-				case *ssa.Call: // strings.Builder.WriteByte, or rand.Read
-					if callee := engine.CalleeOf(&x.Call); callee != nil && writesToArgument.Matches(callee.Name()) {
-						visit(x)
-					}
-				}
-			}
-		}
+	case *ssa.Call:
+		return secretArguments(x)
 	}
-	for _, block := range fn.Blocks {
-		result, ok := block.Instrs[len(block.Instrs)-1].(*ssa.Return)
-		if !ok || len(result.Results) == 0 || !inspect.IsString(result.Results[0].Type()) && !inspect.IsBytes(result.Results[0].Type()) {
-			continue
-		}
-		visit(result.Results[0])
-	}
-	return random
+	return nil, ""
 }
 
-// visitStores calls visit for each value that the code stores at addr.
-func visitStores(addr *ssa.IndexAddr, visit func(ssa.Value)) {
-	for _, ref := range *addr.Referrers() {
-		if store, ok := ref.(*ssa.Store); ok && store.Addr == ssa.Value(addr) {
-			visit(store.Val)
+// secretArguments returns the arguments of call that are secrets, and a description of them.
+func secretArguments(call *ssa.Call) (values []ssa.Value, what string) {
+	callee := engine.CalleeOf(&call.Call)
+	if callee == nil {
+		return nil, ""
+	}
+	args := argsAfterReceiver(call)
+	params := callee.Signature().Params()
+	if params.Len() == len(args) {
+		for i, arg := range args {
+			if isTextOrNumber(arg.Type()) && isSecretName(params.At(i).Name()) {
+				return []ssa.Value{arg}, "the argument " + params.At(i).Name() + " of " + callee.Name()
+			}
 		}
 	}
+	for i, arg := range args {
+		if !hasCodeText(arg) {
+			continue
+		}
+		values = append(values, args[i+1:]...)
+		if more, ok := inspect.VariadicArgs(&call.Call); ok {
+			values = append(values, more...)
+		}
+		return values, "a one-time code"
+	}
+	return nil, ""
+}
+
+// hasCodeText reports whether v is a text about a one-time code, such as "Your OTP is %s" or "otp:"+phone.
+func hasCodeText(v ssa.Value) bool {
+	v = engine.Origin(inspect.Unconverted(v))
+	for {
+		sum, ok := v.(*ssa.BinOp)
+		if !ok || sum.Op != token.ADD {
+			break
+		}
+		v = sum.X
+	}
+	text, ok := inspect.StringConst(v)
+	if !ok {
+		return false
+	}
+	text = strings.ToLower(text)
+	for _, part := range codeTexts {
+		if strings.Contains(text, part) {
+			return true
+		}
+	}
+	for word := range strings.FieldsFuncSeq(text, func(r rune) bool { return !unicode.IsLetter(r) }) {
+		if word == "otp" {
+			return true
+		}
+	}
+	return false
 }
