@@ -30,14 +30,14 @@ var signingKeys = map[string]string{
 //
 //	jwt.NewWithClaims(jwt.SigningMethodES256, claims).SignedString([]byte(secret)) // always fails
 func CheckTokenKeys(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
+	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, name string) {
 		switch {
 		case inspect.SignsToken.Has(name):
 			checkSigningKey(c, fn, call)
 		case inspect.ParsesToken.Has(name):
 			checkKeyFunction(c, call)
 		}
-	})
+	}, inspect.SignsToken, inspect.ParsesToken)
 }
 
 func checkSigningKey(c *inspect.Checker, fn *ssa.Function, call *ssa.Call) {

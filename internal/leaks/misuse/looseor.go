@@ -25,10 +25,7 @@ var (
 // gorm writes no parentheses: owner = 1 AND name LIKE 'a' OR mail LIKE 'a'. The database reads AND before OR, so the
 // result also has the rows of other owners. This is also true if the condition for the owner comes after Or.
 func CheckLooseOrs(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, or *ssa.Call, name string) {
-		if !addsOr.Has(name) {
-			return
-		}
+	c.EachCallIn(func(fn *ssa.Function, or *ssa.Call, _ string) {
 		first := firstAlternative(or.Call.Args[0], conditionText(or), make(map[ssa.Value]bool))
 		if first == nil {
 			return // for a second Or, the rule reports the first one
@@ -47,7 +44,7 @@ func CheckLooseOrs(c *inspect.Checker) {
 				{Pos: limit.Pos(), Label: "the query gets the condition here"},
 				{Pos: or.Pos(), Label: "a row with only this alternative is also in the result", Kind: report.StepConflict},
 			})
-	})
+	}, addsOr)
 }
 
 // firstAlternative returns the call that gave the query db the first alternative as its last condition, or nil. other is the

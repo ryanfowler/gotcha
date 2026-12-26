@@ -30,8 +30,8 @@ var (
 // such as Session, starts a new query.
 func CheckKeptConditions(c *inspect.Checker) {
 	reported := make(map[ssa.Value]bool)
-	c.EachNamedCall(func(fn *ssa.Function, next *ssa.Call, name string) {
-		if !addsCondition.Has(name) || runOf(next, 0) == nil {
+	c.EachCallIn(func(fn *ssa.Function, next *ssa.Call, _ string) {
+		if runOf(next, 0) == nil {
 			return
 		}
 		query := engine.Origin(next.Call.Args[0])
@@ -53,7 +53,7 @@ func CheckKeptConditions(c *inspect.Checker) {
 		}
 		c.Emit(fn, report.RuleKeptCondition, next.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 			"a query of gorm has the condition of a different query", message, evidence)
-	})
+	}, addsCondition)
 }
 
 // isQuery reports whether v is always a query that a method already changed. A later method then changes v itself.

@@ -118,15 +118,12 @@ func CheckRequestPanics(c *inspect.Checker) {
 		if recovers || len(sites) == 0 {
 			continue
 		}
-		c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, _ string) {
-			if !framework.starts.HasFunc(engine.CalleeOf(&call.Call)) {
-				return
-			}
+		c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, _ string) {
 			c.Emit(fn, report.RuleRequestStopsServer, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 				"one request can stop the server",
 				describeSites(sites)+". "+framework.name+" does not recover from a panic, so one request stops the complete server",
 				[]report.Evidence{{Pos: call.Pos(), Label: "this server has no middleware that recovers from a panic"}})
-		})
+		}, framework.starts)
 	}
 }
 

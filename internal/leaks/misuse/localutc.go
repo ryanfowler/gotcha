@@ -31,7 +31,7 @@ var (
 //	today, _ := time.Parse("2006-01-02", time.Now().Format("2006-01-02")) // midnight in UTC
 //	time.Since(today)
 func CheckLocalTimeAsUTC(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
+	c.EachCallTo(func(fn *ssa.Function, call *ssa.Call, name string) {
 		switch name {
 		case "(time.Time).Format":
 			layout, ok := inspect.StringConst(call.Call.Args[1])
@@ -50,7 +50,7 @@ func CheckLocalTimeAsUTC(c *inspect.Checker) {
 					"the text is the local time of "+engine.CalleeOf(&made.Call).Name()+" at "+c.At(made.Pos())+", but Parse gives a time in UTC if the text has no time zone, so the result is wrong by the offset of the local time zone; use ParseInLocation with time.Local")
 			}
 		}
-	})
+	}, "(time.Time).Format", "time.Parse")
 }
 
 func reportLocalTimeAsUTC(c *inspect.Checker, fn *ssa.Function, call, made *ssa.Call, title, why string) {

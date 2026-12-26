@@ -30,8 +30,8 @@ const gormV2 = "(*gorm.io/gorm.DB)."
 //
 // The database gives one row for a count, and the offset skips it.
 func CheckCounts(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if !countsRows.Has(name) || !readsTotal(call) {
+	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, name string) {
+		if !readsTotal(call) {
 			return
 		}
 		offset := offsetBefore(call.Call.Args[0], call, strings.HasPrefix(name, gormV2), make(map[ssa.Value]bool))
@@ -47,7 +47,7 @@ func CheckCounts(c *inspect.Checker) {
 				{Pos: offset.Pos(), Label: "the query gets the offset here"},
 				{Pos: call.Pos(), Label: "the count runs with this offset", Kind: report.StepConflict},
 			})
-	})
+	}, countsRows)
 }
 
 // readsTotal reports whether the function can read the total of count, before a later statement replaces it.

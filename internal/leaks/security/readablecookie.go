@@ -34,15 +34,15 @@ var (
 // and sends it in a header.
 func CheckReadableCookies(c *inspect.Checker) {
 	reads := make(map[string]*ssa.Call)
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
+	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, _ string) {
 		args := argsAfterReceiver(call)
-		if !readsCookie.Has(name) || len(args) == 0 || isForTests(c, fn, call.Pos()) {
+		if len(args) == 0 || isForTests(c, fn, call.Pos()) {
 			return
 		}
 		if cookie := constantText(args[0]); cookie != "" && reads[cookie] == nil {
 			reads[cookie] = call
 		}
-	})
+	}, readsCookie)
 	if len(reads) == 0 {
 		return
 	}

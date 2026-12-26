@@ -42,8 +42,8 @@ var stopsNext = engine.NewFuncSet(map[string]string{
 // The parser gives the claims also if the signature is wrong. Other functions can read a token that a middleware checked
 // before, so the rule examines only a middleware, and a function whose name says that it checks a token.
 func CheckUncheckedTokens(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if !inspect.ParsesToken.Has(name) || !mustCheckToken(fn, call) || c.HelpsTestsAt(call.Pos()) || !givesKey(call) || usesResult(call) || checksElsewhere(fn, call) {
+	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, _ string) {
+		if !mustCheckToken(fn, call) || c.HelpsTestsAt(call.Pos()) || !givesKey(call) || usesResult(call) || checksElsewhere(fn, call) {
 			return
 		}
 		parser := engine.CalleeOf(&call.Call).Name()
@@ -51,7 +51,7 @@ func CheckUncheckedTokens(c *inspect.Checker) {
 			"the code accepts a token with a wrong signature",
 			"the code ignores the error of "+parser+", which gives the claims also if the signature is wrong, so a client can make a token for any user; reject the token if the error is not nil",
 			[]report.Evidence{{Pos: call.Pos(), Label: "the code ignores the error of this call", Kind: report.StepConflict}})
-	})
+	}, inspect.ParsesToken)
 }
 
 // mustCheckToken reports whether the purpose of fn is to check the token of a client. parse is the call that reads it.

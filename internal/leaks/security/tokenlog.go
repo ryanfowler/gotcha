@@ -30,8 +30,8 @@ var (
 //
 // A command that makes a token for its user prints the token, but does not give it to other code. The rule is silent for it.
 func CheckTokenLogs(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if !writesValues.Has(name) || engine.Frame(fn).Name() == "main" || isForTests(c, fn, call.Pos()) {
+	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, name string) {
+		if engine.Frame(fn).Name() == "main" || isForTests(c, fn, call.Pos()) {
 			return
 		}
 		for _, arg := range writtenValues(call, name) {
@@ -48,7 +48,7 @@ func CheckTokenLogs(c *inspect.Checker) {
 				})
 			return
 		}
-	})
+	}, writesValues)
 }
 
 // hasFailed reports whether at runs only if sign gives an error. The text is then empty.
