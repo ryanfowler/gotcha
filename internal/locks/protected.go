@@ -970,7 +970,7 @@ func (p *protection) claim(a *dataAccess) *claim.Claim {
 }
 
 func (p *protection) claimWith(a *dataAccess, writes []*dataAccess) *claim.Claim {
-	use, ok := engine.ResolveLockKey(a.object(), a.fi.Fn)
+	use, ok := a.owner()
 	if !ok {
 		return nil
 	}

@@ -398,6 +398,68 @@ func routes() []string {
 	return []string{"/set", "/peek"}
 }
 `},
+	// A method gives the map itself, and the lock is free when the caller uses the map.
+	{name: "sharedmap", rule: report.RuleMapAfterUnlock, shows: "race", code: shelves + `
+func (s *shelf) put() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.items["a"]++
+}
+
+func routes() []string {
+	l := &library{main: newShelf()}
+	http.HandleFunc("/list", l.list)
+	http.HandleFunc("/add", l.add)
+	return []string{"/list", "/add"}
+}
+`},
+	{name: "twomaps", rule: report.RuleMapAfterUnlock, code: shelves + `
+func (s *shelf) put() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.items["a"]++
+}
+
+func routes() []string {
+	l := &library{main: newShelf(), old: newShelf()}
+	http.HandleFunc("/list", l.listOld)
+	http.HandleFunc("/add", l.add)
+	return []string{"/list", "/add"}
+}
+`},
+	{name: "chosenmap", rule: report.RuleMapAfterUnlock, code: shelves + `
+func (s *shelf) put() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.items["a"]++
+}
+
+func routes() []string {
+	l := &library{main: newShelf(), old: newShelf()}
+	http.HandleFunc("/list", l.listOne)
+	http.HandleFunc("/add", l.add)
+	return []string{"/list", "/add"}
+}
+`},
+	{name: "replacedmap", code: shelves + `
+func (s *shelf) put() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := map[string]int{}
+	for k, n := range s.items {
+		next[k] = n
+	}
+	s.items = next
+	s.items["a"]++
+}
+
+func routes() []string {
+	l := &library{main: newShelf()}
+	http.HandleFunc("/list", l.list)
+	http.HandleFunc("/add", l.add)
+	return []string{"/list", "/add"}
+}
+`},
 	{name: "counter", rule: report.RuleRequestRace, shows: "race", code: `
 type counter struct{ hits int }
 
@@ -641,6 +703,36 @@ type server struct{ s *store.Store }
 
 func (sv *server) set(w http.ResponseWriter, r *http.Request)  { sv.s.Set() }
 func (sv *server) peek(w http.ResponseWriter, r *http.Request) { sv.s.Peek() }
+`
+
+// shelves is a program without the method put of a shelf.
+const shelves = `
+type shelf struct {
+	mu    sync.Mutex
+	items map[string]int
+}
+
+func newShelf() *shelf { return &shelf{items: map[string]int{"a": 1}} }
+
+func (s *shelf) all() map[string]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.items
+}
+
+type library struct{ main, old *shelf }
+
+func oneOf(a, b *shelf, first bool) map[string]int {
+	if first {
+		return a.all()
+	}
+	return b.all()
+}
+
+func (l *library) list(w http.ResponseWriter, r *http.Request)    { _ = l.main.all()["a"] }
+func (l *library) listOld(w http.ResponseWriter, r *http.Request) { _ = l.old.all()["a"] }
+func (l *library) listOne(w http.ResponseWriter, r *http.Request) { _ = oneOf(l.main, l.old, false)["a"] }
+func (l *library) add(w http.ResponseWriter, r *http.Request)     { l.main.put() }
 `
 
 const orders = `
