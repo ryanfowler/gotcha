@@ -15,6 +15,7 @@
 package reach
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/ryanfowler/gotcha/internal/claim"
@@ -57,6 +58,31 @@ type Summary struct {
 	// Made holds the types of which this package makes objects with values in some fields: those
 	// of other packages, and those of the fields in Data.
 	Made []string `json:"made,omitempty"`
+	// LockOrders holds direct lock acquisition order edges (From held while
+	// acquiring To) observed in non-test, non-generated functions of this package.
+	LockOrders []lockEdge `json:"lock_orders,omitempty"`
+}
+
+// lockEdge records one site where a function acquires To while holding From.
+type lockEdge struct {
+	From     string     `json:"from"`
+	To       string     `json:"to"`
+	FromName string     `json:"fn_from"`
+	ToName   string     `json:"fn_to"`
+	FromExcl bool       `json:"fx,omitempty"`
+	ToExcl   bool       `json:"tx,omitempty"`
+	Func     string     `json:"f"`
+	Symbol   string     `json:"s"`
+	File     string     `json:"file"`
+	Line     int        `json:"l"`
+	Column   int        `json:"c"`
+	Gates    []lockGate `json:"g,omitempty"`
+}
+
+// lockGate is an additional lock held at a lockEdge acquisition site.
+type lockGate struct {
+	ID   string `json:"id"`
+	Excl bool   `json:"x,omitempty"`
 }
 
 // entry is a function that a server runs for each request, or a goroutine that
@@ -187,7 +213,7 @@ func (u use) rule() string {
 	return report.RuleRequestRace
 }
 
-// Ignore removes the writes that an ignore directive covers.
+// Ignore removes the writes and lock-order edges that an ignore directive covers.
 func (s *Summary) Ignore(covered func(file string, line int, rule string) bool) {
 	for i := range s.Data {
 		for j := range s.Data[i].Uses {
@@ -196,6 +222,9 @@ func (s *Summary) Ignore(covered func(file string, line int, rule string) bool) 
 			}
 		}
 	}
+	s.LockOrders = slices.DeleteFunc(s.LockOrders, func(e lockEdge) bool {
+		return covered(e.File, e.Line, report.RuleLockOrder)
+	})
 }
 
 // free reports whether nothing in the function of the use can protect it.
