@@ -772,6 +772,117 @@ func routes() []string {
 	return []string{"/token"}
 }
 `},
+	{name: "tokenininit", rule: report.RuleRequestRace, code: `
+type token struct{ usable bool }
+
+var current *token
+
+func init() { current = &token{usable: true} }
+
+func routes() []string {
+	http.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if current == nil || !current.usable {
+			current = &token{}
+		}
+	})
+	return []string{"/token"}
+}
+`},
+	{name: "tokenflag", rule: report.RuleRequestRace, code: `
+type token struct{ usable bool }
+
+type client struct{ token *token }
+
+func (c *client) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	need := false
+	if c.token == nil || !c.token.usable {
+		need = true
+	}
+	if need {
+		c.token = &token{}
+	}
+}
+
+func routes() []string {
+	http.Handle("/token", &client{token: &token{usable: true}})
+	return []string{"/token"}
+}
+`},
+	{name: "farsetter", rule: report.RuleRequestRace, code: `
+type token struct{ usable bool }
+
+type client struct{ token *token }
+
+func (c *client) set1() { c.set2() }
+func (c *client) set2() { c.set3() }
+func (c *client) set3() { c.set4() }
+func (c *client) set4() { c.token = &token{} }
+
+func (c *client) old1() bool { return c.old2() }
+func (c *client) old2() bool { return c.old3() }
+func (c *client) old3() bool { return c.old4() }
+func (c *client) old4() bool { return c.token == nil || !c.token.usable }
+
+func (c *client) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if c.old1() {
+		c.set1()
+	}
+}
+
+func routes() []string {
+	http.Handle("/token", &client{token: &token{usable: true}})
+	return []string{"/token"}
+}
+`},
+	{name: "generictoken", rule: report.RuleRequestRace, code: `
+type node[T any] struct {
+	val  *T
+	next *node[T]
+}
+
+func (n *node[T]) empty(depth int) bool {
+	return depth > 0 && n != nil && (n.val == nil || n.next.empty(depth-1))
+}
+
+func (n *node[T]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if n.empty(2) {
+		n.val = new(T)
+	}
+}
+
+func routes() []string {
+	http.Handle("/node", &node[int]{val: new(int)})
+	return []string{"/node"}
+}
+`},
+	{name: "zerocounter", rule: report.RuleRequestRace, code: `
+type counter struct{ left int }
+
+func (c *counter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if c.left > 0 {
+		c.left--
+	}
+}
+
+func routes() []string {
+	http.Handle("/hits", &counter{})
+	return []string{"/hits"}
+}
+`},
+	{name: "limitcounter", rule: report.RuleRequestRace, shows: "race", code: `
+type counter struct{ left int }
+
+func (c *counter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if c.left < 100 {
+		c.left--
+	}
+}
+
+func routes() []string {
+	http.Handle("/hits", &counter{})
+	return []string{"/hits"}
+}
+`},
 	{name: "emptytoken", rule: report.RuleRequestRace, shows: "race", code: tokens + `
 func routes() []string {
 	http.Handle("/token", &client{})

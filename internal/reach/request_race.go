@@ -83,6 +83,8 @@ func (p *Program) race(d packageDatum, rule string) (report.Finding, bool) {
 			}
 			if w.Renews && (d.Born || p.early[w.Func] || p.setUp(d)) {
 				f.Assume("A request replaces the value that the program sets at its start.")
+			} else if w.NotZero && !p.changes(d) {
+				f.Assume("The old value can satisfy the condition of the write.")
 			}
 			if other, ok := p.otherUse(d, w, m.a); ok {
 				f.Evidence = append(f.Evidence, other)
@@ -150,6 +152,11 @@ func (p *Program) registers(fn string) bool {
 		return false
 	}
 	return p.registrars[fn]
+}
+
+// changes reports whether other code than the writes that depend on the old value gives d a value.
+func (p *Program) changes(d packageDatum) bool {
+	return len(d.SetIn) > 0 || slices.ContainsFunc(d.Uses, func(u use) bool { return u.Write && !u.Lazy && !u.Renews })
 }
 
 // resets reports whether a request can assign d at any time. A lazy write can

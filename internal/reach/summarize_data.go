@@ -316,7 +316,7 @@ func (d *data) function(fi *lockset.FuncInfo, locks guards) {
 		u.Guarded = locks.protect(t.At())
 		u.Map = u.Write && changesMap(t.At())
 		u.Lazy = u.Write && d.setters.ifNotSet(t.At())
-		u.Renews = u.Write && !u.Lazy && !u.Map && d.setters.replaces(t.At(), variableName(t.Addr))
+		d.depends(&u, t.At(), t.Addr)
 		if u.Lazy {
 			for _, v := range unsetVariables(t.At()) {
 				u.unset = append(u.unset, variableName(v))
@@ -535,17 +535,32 @@ func (d *data) variable(fi *lockset.FuncInfo, instr ssa.Instruction, locks guard
 	u.Locked = !free(point)
 	u.Guarded = locks.protect(instr)
 	u.Lazy = u.Write && d.setters.ifNotSet(instr)
-	u.Renews = u.Write && !u.Lazy && !u.Map && d.setters.replaces(instr, variableName(g))
+	d.depends(&u, instr, g)
 	u.Again = u.Write && d.prog.InLoop(instr)
 	u.Object = claim.Object{Global: g.Pkg.Pkg.Path() + "." + g.Name()}
 	key, name, consequence := describe(g)
-	if store, ok := instr.(*ssa.Store); ok && d.givesValue(store) {
+	if store, ok := instr.(*ssa.Store); ok && startsProgram(fi.Fn) && !engine.IsNilConst(store.Val) {
+		d.noteInitial(g)
+	} else if ok && d.givesValue(store) {
 		d.setIn[key] = append(d.setIn[key], claim.FuncID(fi.Fn))
 	}
 	if obj := g.Object(); obj != nil && obj.Exported() {
 		d.exported[key] = true
 	}
 	d.add(key, name, consequence, fi.Fn, pos, u)
+}
+
+// depends records in u how instr, a use of variable, depends on the old value.
+func (d *data) depends(u *use, instr ssa.Instruction, variable ssa.Value) {
+	if u.Write && !u.Lazy && !u.Map {
+		dep := d.setters.replaces(instr, variableName(variable))
+		u.Renews, u.NotZero = dep.old, dep.old && !dep.zero
+	}
+}
+
+// startsProgram reports whether fn is a function init of the source.
+func startsProgram(fn *ssa.Function) bool {
+	return fn.Parent() == nil && fn.Signature.Recv() == nil && strings.HasPrefix(fn.Name(), "init#")
 }
 
 // changesMap reports whether instr changes the elements of a map.

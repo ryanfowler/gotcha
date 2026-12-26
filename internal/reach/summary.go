@@ -302,6 +302,8 @@ type use struct {
 	Lazy bool `json:"z,omitempty"`
 	// Renews is true for a write that depends on the old value, such as one that replaces a value that is not usable any more.
 	Renews bool `json:"rn,omitempty"`
+	// NotZero is true if Renews is true, and the write possibly does not run for the zero value.
+	NotZero bool `json:"nz,omitempty"`
 	// Filled is a field that is nil when the use runs, but the package makes no object
 	// without a value in this field. The use does not run if this is true for all packages, and
 	// one of them makes objects; see births.
