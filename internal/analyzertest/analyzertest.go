@@ -60,6 +60,9 @@ func WriteFiles(t testing.TB, files map[string]string) string {
 //
 // Run also checks that each fact survives gob encoding, and that the encoding
 // is deterministic. A package that imports a fact gets the decoded copy.
+//
+// If the result has findings, Run checks that they do not need the names that the author of the code selected; see
+// checkNames.
 func Run(t analysistest.Testing, dir string, a *analysis.Analyzer, patterns ...string) []*Result {
 	if h, ok := t.(interface{ Helper() }); ok {
 		h.Helper()
@@ -80,6 +83,7 @@ func Run(t analysistest.Testing, dir string, a *analysis.Analyzer, patterns ...s
 		return nil
 	}
 
+	failed := &failures{Testing: t}
 	var results []*Result
 	for _, u := range roots {
 		act := u.analyze(a)
@@ -89,11 +93,25 @@ func Run(t analysistest.Testing, dir string, a *analysis.Analyzer, patterns ...s
 					tb.Log(err)
 				}
 			}
-			t.Errorf("error analyzing %s@%s: %v", a, u.meta.ID, act.err)
+			failed.Errorf("error analyzing %s@%s: %v", a, u.meta.ID, act.err)
 			continue
 		}
-		check(t, dir, u, act)
+		check(failed, dir, u, act)
 		results = append(results, &Result{Pass: act.pass, Diagnostics: act.diagnostics, Result: act.result, unit: u})
 	}
+	if !failed.any {
+		checkNames(t, dir, a, results, patterns)
+	}
 	return results
+}
+
+// failures reports the errors to Testing, and tells whether there are any.
+type failures struct {
+	analysistest.Testing
+	any bool
+}
+
+func (f *failures) Errorf(format string, args ...any) {
+	f.any = true
+	f.Testing.Errorf(format, args...)
 }

@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -87,7 +88,8 @@ func checkDuration(c *inspect.Checker, fn *ssa.Function, v ssa.Value, pos token.
 	case *ssa.Convert, *ssa.ChangeType:
 		number := *x.(ssa.Instruction).Operands(nil)[0]
 		if name := inspect.SourceName(number); hasOtherUnit(name) {
-			reportDuration(c, fn, pos, user, name+" nanoseconds, although the name of the variable has a different unit", "multiply it by the unit, such as time.Second")
+			f := reportDuration(c, fn, pos, user, name+" nanoseconds, although the name of the variable has a different unit", "multiply it by the unit, such as time.Second")
+			f.Guess(name)
 		}
 	}
 }
@@ -126,8 +128,8 @@ func hasOtherUnit(name string) bool {
 	return slices.Contains(lowerUnits, last)
 }
 
-func reportDuration(c *inspect.Checker, fn *ssa.Function, pos token.Pos, user, what, fix string) {
-	c.Emit(fn, report.RuleUnitlessDuration, pos, engine.Frame(fn).RelString(c.Pass.Pkg),
+func reportDuration(c *inspect.Checker, fn *ssa.Function, pos token.Pos, user, what, fix string) *claim.Finding {
+	return c.Emit(fn, report.RuleUnitlessDuration, pos, engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the duration of "+user+" has no unit",
 		fmt.Sprintf("%s gets %s; %s", user, what, fix),
 		[]report.Evidence{{Pos: pos, Label: "the code uses a number of nanoseconds here", Kind: report.StepConflict}})

@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -42,7 +43,7 @@ var sharedDomains = inspect.Words(".vercel.app .netlify.app .herokuapp.com .gith
 func CheckOriginChecks(c *inspect.Checker) {
 	var lists map[*ssa.Global]*textList
 	reported := make(map[*ssa.Function]bool)
-	examine := func(permits func(origin string, visit func(*ssa.Call, []any)) permission) {
+	examine := func(guessed string, permits func(origin string, visit func(*ssa.Call, []any)) permission) {
 		if lists == nil {
 			lists = constantLists(c.FuncsAndInit())
 		}
@@ -54,7 +55,7 @@ func CheckOriginChecks(c *inspect.Checker) {
 			for _, origin := range part.hostileOrigins() {
 				if permits(origin, nil).given {
 					reported[check] = true
-					reportOriginCheck(c, part, origin)
+					reportOriginCheck(c, part, origin).Guess(guessed)
 					break
 				}
 			}
@@ -73,8 +74,12 @@ func CheckOriginChecks(c *inspect.Checker) {
 						source = x
 					}
 				case *ssa.Store:
-					if check := originFunc(x); check != nil {
-						examine(func(origin string, visit func(*ssa.Call, []any)) permission {
+					if check, field := originFunc(x); check != nil {
+						guessed := ""
+						if inspect.InKnownModule(c.Pass, field.Pkg()) {
+							guessed = field.Name()
+						}
+						examine(guessed, func(origin string, visit func(*ssa.Call, []any)) permission {
 							return returnsTrue(check, origin, lists, visit)
 						})
 					}
@@ -82,7 +87,7 @@ func CheckOriginChecks(c *inspect.Checker) {
 			}
 		}
 		if source != nil {
-			examine(func(origin string, visit func(*ssa.Call, []any)) permission {
+			examine("", func(origin string, visit func(*ssa.Call, []any)) permission {
 				return permitsOrigin(source, origin, lists, visit)
 			})
 		}
@@ -110,9 +115,9 @@ func comparedParts(others []string, permits func(text string, visit func(*ssa.Ca
 	return parts
 }
 
-func reportOriginCheck(c *inspect.Checker, part hostPart, origin string) {
+func reportOriginCheck(c *inspect.Checker, part hostPart, origin string) *claim.Finding {
 	fn := part.call.Parent()
-	c.Emit(fn, report.RuleWeakOriginCheck, part.call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+	return c.Emit(fn, report.RuleWeakOriginCheck, part.call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the website of an attacker can pass this check of the origin",
 		fmt.Sprintf("strings.%s with %q accepts the origin %s, and %s; compare the complete host of the origin", part.kind, part.text, origin, part.why()),
 		[]report.Evidence{{Pos: part.call.Pos(), Label: "the check accepts " + origin, Kind: report.StepConflict}})
@@ -123,23 +128,25 @@ func givesOrigin(call *ssa.Call) bool {
 	return originFlow.gives.HasFunc(engine.CalleeOf(&call.Call)) && strings.EqualFold(constantKey(call), "Origin")
 }
 
-// originFunc returns the function that store puts into a field for the check of an origin, or nil.
-func originFunc(store *ssa.Store) *ssa.Function {
+// originFunc returns the function that store puts into a field for the check of an origin, and the field. It returns nil if
+// there is none.
+func originFunc(store *ssa.Store) (*ssa.Function, *types.Var) {
 	address, ok := store.Addr.(*ssa.FieldAddr)
 	if !ok {
-		return nil
+		return nil, nil
 	}
-	if field, ok := engine.FieldVar(address); !ok || !checksOriginField.Matches(field.Name()) {
-		return nil
+	field, ok := engine.FieldVar(address)
+	if !ok || !checksOriginField.Matches(field.Name()) {
+		return nil, nil
 	}
 	fn := inspect.LiteralOf(inspect.Unconverted(store.Val))
 	if fn == nil || !inspect.IsBasic(firstResult(fn), types.IsBoolean) {
-		return nil
+		return nil, nil
 	}
 	if method, ok := fn.Object().(*types.Func); ok && fn.Synthetic != "" { // a method value, such as s.checkOrigin
-		return fn.Prog.FuncValue(method)
+		return fn.Prog.FuncValue(method), field
 	}
-	return fn
+	return fn, field
 }
 
 func firstResult(fn *ssa.Function) types.Type {

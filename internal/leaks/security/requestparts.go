@@ -63,14 +63,18 @@ func CheckRequestParts(c *inspect.Checker) {
 		reported := make(map[any]bool)
 		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			use, ok := unexaminedPart(c, instr)
-			if !ok || reported[use.group] || strings.EqualFold(use.key, "Authorization") && !examinesLogin(fn) || isForTests(c, fn, instr.Pos()) {
+			login, guessed := strings.EqualFold(use.key, "Authorization"), saysLoginCheck(fn)
+			if !ok || reported[use.group] || login && !isMiddleware(fn) && !guessed || isForTests(c, fn, instr.Pos()) {
 				return false
 			}
 			reported[use.group] = true
-			c.Emit(fn, report.RuleRequestPartPanic, instr.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+			f := c.Emit(fn, report.RuleRequestPartPanic, instr.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 				"a request can cause a panic in this handler",
 				"the code uses "+use.uses+" for "+strconv.Quote(use.key)+", and panics if "+use.unless+", so the client gets no correct answer",
 				[]report.Evidence{{Pos: instr.Pos(), Label: "the code panics here", Kind: report.StepConflict}})
+			if login && !isMiddleware(fn) {
+				f.Guess(engine.Frame(fn).Name())
+			}
 			return false
 		})
 	}
@@ -215,10 +219,15 @@ func comparesTextLength(fn *ssa.Function) bool {
 	})
 }
 
-// examinesLogin reports whether fn is a middleware, or has a name that tells that it examines the login.
-func examinesLogin(fn *ssa.Function) bool {
+// saysLoginCheck reports whether the name of fn tells that it examines the login.
+func saysLoginCheck(fn *ssa.Function) bool {
 	name := engine.Frame(fn).Name()
-	return namesLoginCheck.Matches(name) && !namesNoLogin.Matches(name) || engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return namesLoginCheck.Matches(name) && !namesNoLogin.Matches(name)
+}
+
+// isMiddleware reports whether fn runs the handler after it.
+func isMiddleware(fn *ssa.Function) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		call, ok := instr.(ssa.CallInstruction)
 		return ok && callsNext.HasFunc(engine.CalleeOf(call.Common()))
 	})

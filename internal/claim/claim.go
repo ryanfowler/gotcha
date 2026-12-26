@@ -251,6 +251,17 @@ type Finding struct {
 	Unless Setting `json:"unless,omitempty"`
 	// OnlyWith is a setting without which the code is correct, or "". The finding is wrong if no package of the program has it.
 	OnlyWith Setting `json:"onlyWith,omitempty"`
+	// Guessed is the name that is the only evidence for a part of the finding, or "". The author of the code selected the
+	// name, so the finding has no support. A name can prevent each finding, but it is no evidence for a defect.
+	Guessed string `json:"guessed,omitempty"`
+}
+
+// Guess tells that the finding depends on the meaning of name, which the author of the code selected. A nil finding is
+// correct.
+func (f *Finding) Guess(name string) {
+	if f != nil {
+		f.Guessed = name
+	}
 }
 
 // Setting names a part of the configuration of a program that changes what its code does.
@@ -281,5 +292,5 @@ func Of(f report.Finding, c *Claim) Finding { return Finding{Finding: f, Func: f
 // Final reports whether the program cannot remove the finding because evidence is
 // missing.
 func (f *Finding) Final() bool {
-	return (f.Claim == nil || f.Claim.Needs == None) && f.Repeats == ""
+	return (f.Claim == nil || f.Claim.Needs == None) && f.Repeats == "" && f.Guessed == ""
 }

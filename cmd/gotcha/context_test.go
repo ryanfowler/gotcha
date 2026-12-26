@@ -90,7 +90,7 @@ func badDB(ctx context.Context, db store.DB) error {
 	return db.Insert(ctx, "a")
 }
 
-func badCache(ctx context.Context, c store.Cache) error {
+func goodCache(ctx context.Context, c store.Cache) error {
 	<-ctx.Done()
 	return c.Put(ctx, "a")
 }
@@ -127,12 +127,12 @@ func goodInterface(ctx context.Context, s setter) error {
 	return s.Set(ctx, "a")
 }
 
-// deleter has no known implementation, so its name tells that it needs the context.
+// deleter has no known implementation. Its name is no evidence that it needs the context.
 type deleter interface {
 	Delete(ctx context.Context, name string) error
 }
 
-// schemas has no known implementation. Its name does not tell that it needs the context.
+// schemas has no known implementation.
 type schemas interface {
 	Schemas(ctx context.Context) error
 }
@@ -142,11 +142,11 @@ func goodUnknown(ctx context.Context, s schemas) error {
 	return s.Schemas(ctx)
 }
 
-func badUnknown(ctx context.Context, s deleter) error {
+func goodUnknownDelete(ctx context.Context, s deleter) error {
 	<-ctx.Done()
 	return s.Delete(ctx, "a")
 }
 `,
 	})
-	checkSymbols(t, "ended-context", "bad", "badCache", "badDB", "badInterface", "badUnknown")
+	checkSymbols(t, "ended-context", "bad", "badDB", "badInterface")
 }

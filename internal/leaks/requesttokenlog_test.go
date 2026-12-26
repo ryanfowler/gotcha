@@ -81,7 +81,7 @@ func Lengths(r *http.Request) {
 		log.Println("short token", token)
 	}
 	if !isProduction() {
-		log.Println(token) // want "the message contains the header (A|a)uthorization"
+		log.Println(token)
 	}
 	log.Println(strings.Replace(token, "Bearer ", "", 1)) // want "the message contains the header (A|a)uthorization"
 	log.Println(strings.ReplaceAll(token, token, "***"))

@@ -233,7 +233,7 @@ func (c *Checker) RetryOf(fn *ssa.Function) ssa.CallInstruction {
 				continue
 			}
 			callee := engine.CalleeOf(&call.Call)
-			if callee == nil || !retries.Matches(callee.FullName()) || callsOnce(call.Call.StaticCallee()) {
+			if callee == nil || !c.callsAgain(callee, call.Call.StaticCallee()) {
 				continue
 			}
 			if slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
@@ -250,32 +250,62 @@ func (c *Checker) RetryOf(fn *ssa.Function) ssa.CallInstruction {
 // singleTry matches the names of functions that do not try again.
 var singleTry = NameWords{Contains: Words("once noretry no_retry withoutretry without_retry")}
 
-// callsOnce reports whether fn, which gets a function as a parameter, calls it only one time. If the code of fn is not
-// known, the name tells it.
-func callsOnce(fn *ssa.Function) bool {
-	if fn == nil || singleTry.Matches(fn.Name()) {
-		return fn != nil
+// callsAgain reports whether callee calls a function that it gets as a parameter again after a failure. Its code, body,
+// tells it. For a function of a different module without code, the name is a part of the documentation.
+func (c *Checker) callsAgain(callee *types.Func, body *ssa.Function) bool {
+	return c.callsAgainWithin(callee, body, maxRetryCalls)
+}
+
+// maxRetryCalls is the largest number of functions that give their parameter to each other before one calls it.
+const maxRetryCalls = 3
+
+func (c *Checker) callsAgainWithin(callee *types.Func, body *ssa.Function, depth int) bool {
+	if body == nil || len(body.Blocks) == 0 {
+		return !InKnownModule(c.Pass, callee.Pkg()) && retries.Matches(callee.FullName()) && !singleTry.Matches(callee.Name())
 	}
-	if len(fn.Blocks) == 0 {
+	isParameter := func(v ssa.Value) bool {
+		_, isParam := engine.Origin(MadeFrom(v)).(*ssa.Parameter)
+		_, isFunc := v.Type().Underlying().(*types.Signature)
+		return isParam && isFunc
+	}
+	return depth > 0 && engine.AnyInstr(body, func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		if !ok {
+			return false
+		}
+		if !call.Call.IsInvoke() && isParameter(call.Call.Value) {
+			return repeatsAfterError(call)
+		}
+		next := engine.CalleeOf(&call.Call)
+		return next != nil && slices.ContainsFunc(call.Call.Args, isParameter) && c.callsAgainWithin(next, call.Call.StaticCallee(), depth-1)
+	})
+}
+
+// repeatsAfterError reports whether call can run again with the same arguments after it gave an error. A call with other
+// arguments does the work for the next element.
+func repeatsAfterError(call *ssa.Call) bool {
+	err := errorResult(call)
+	if err == nil || slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
+		made, ok := engine.Origin(arg).(ssa.Instruction)
+		return ok && Repeats(made)
+	}) {
 		return false
 	}
-	return !slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
-		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-			call, ok := instr.(*ssa.Call)
-			if !ok {
-				return false
-			}
-			if _, ok := engine.Origin(call.Call.Value).(*ssa.Parameter); ok && !call.Call.IsInvoke() {
-				return Repeats(call)
-			}
-			// fn can give its parameter to a different function that tries again.
-			return slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
-				_, ok := engine.Origin(arg).(*ssa.Parameter)
-				_, isFunc := arg.Type().Underlying().(*types.Signature)
-				return ok && isFunc
-			})
-		})
-	})
+	succeeded := EdgesIfNil(call.Parent(), err)
+	return engine.Reaches(call, call, Never, func(from, to *ssa.BasicBlock) bool { return slices.Contains(succeeded, Edge{from, to}) })
+}
+
+// errorResult returns the last result of call if it is an error that the code uses, or nil.
+func errorResult(call *ssa.Call) ssa.Value {
+	if IsError(call.Type()) {
+		return call
+	}
+	for _, ref := range *call.Referrers() {
+		if result, ok := ref.(*ssa.Extract); ok && IsError(result.Type()) {
+			return result
+		}
+	}
+	return nil
 }
 
 // waitName matches the names of functions that can wait for other goroutines.

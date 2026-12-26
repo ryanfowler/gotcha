@@ -1231,13 +1231,6 @@
         "symbol": "(*client).sendLeafConnect",
         "code": "return err",
         "why": "The credentials file does not have the expected content. The function logs an error and returns err, which is always nil here, so the caller continues as if it sent the CONNECT message."
-      },
-      {
-        "rule": "lost-fraction",
-        "file": "server/ocsp_responsecache.go",
-        "symbol": "(*Server).initOCSPResponseCache",
-        "code": "c.saveInterval = time.Duration(cc.SaveInterval) * time.Second",
-        "why": "SaveInterval has the type float64, and the server gets it from a duration with Seconds. For the setting 1500ms, the conversion removes the fraction, and the server saves the cache each second."
       }
     ]
   },

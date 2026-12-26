@@ -750,7 +750,7 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 		if rule, _ := report.LookupRule(f.Rule); f.Claim != nil || rule.Provable {
 			overlaps[i] = p.overlap(f.Claim)
 		}
-		if (f.Claim == nil || f.Claim.Needs == claim.None) && repeats(f) {
+		if (f.Claim == nil || f.Claim.Needs == claim.None) && repeats(f) && f.Guessed == "" {
 			places[placeOf(f)] = true
 		}
 	}
@@ -774,7 +774,7 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 			f.Assume("No other package of the program has a setting that makes this code correct.")
 		}
 		f.Gap = overlaps[i].gap
-		if !repeats(f) {
+		if !repeats(f) || f.Guessed != "" {
 			open = append(open, f)
 			continue
 		}
@@ -808,8 +808,11 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 	for _, f := range open {
 		if !places[placeOf(f)] && !symbols[symbolOf(f)] {
 			places[placeOf(f)], symbols[symbolOf(f)] = true, true
-			if f.Repeats != "" {
+			if !repeats(f) {
 				f.Assume("The program runs the function many times.")
+			}
+			if f.Guessed != "" {
+				f.Assume("The name " + f.Guessed + " tells what the code does.")
 			}
 			// The code is often correct, so nothing must change it automatically.
 			f.Confidence, f.Fixes = report.ConfidenceUnsupported, nil

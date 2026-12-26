@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -12,7 +13,9 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // bad is a fact for each function with "Bad" in its name.
@@ -508,6 +511,52 @@ func F() {
 `)
 			if len(got) > 0 {
 				t.Errorf("unexpected errors: %q", got)
+			}
+		})
+	}
+}
+
+// namedFindings is the result of an analyzer with findings.
+type namedFindings []claim.Finding
+
+func (f namedFindings) AllFindings() []claim.Finding { return f }
+
+// TestNames checks that a finding of a default run must not need a name that the author of the code selected.
+func TestNames(t *testing.T) {
+	for _, tc := range []struct {
+		name, p string
+		rule    string
+		guessed bool
+		errors  int
+	}{
+		{name: "the name of a function", p: "func UseBad() {}", rule: report.RuleSelfDeadlock, errors: 1},
+		{name: "a guess", p: "func UseBad() {}", rule: report.RuleSelfDeadlock, guessed: true},
+		{name: "an opt-in rule", p: "func UseBad() {}", rule: report.RuleSkippedLogin},
+		{name: "a name in a text", p: "func UseBad() {}\n\nvar _ = \"UseBad\"", rule: report.RuleSelfDeadlock},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &analysis.Analyzer{
+				Name:       "names",
+				Doc:        "has a finding for each function with Bad in the name",
+				Requires:   []*analysis.Analyzer{engine.Syntax},
+				ResultType: reflect.TypeFor[namedFindings](),
+				Run: func(pass *analysis.Pass) (any, error) {
+					var out namedFindings
+					for id, obj := range pass.TypesInfo.Defs {
+						if _, ok := obj.(*types.Func); ok && strings.Contains(id.Name, "Bad") {
+							at := pass.Fset.Position(id.Pos())
+							f := claim.Of(report.Finding{Rule: tc.rule, File: at.Filename, Line: at.Line, Message: "bad"}, nil)
+							if tc.guessed {
+								f.Guess(id.Name)
+							}
+							out = append(out, f)
+						}
+					}
+					return out, nil
+				},
+			}
+			if errs := run(t, a, "package p\n\n"+tc.p+"\n"); len(errs) != tc.errors {
+				t.Errorf("errors %q, want %d", errs, tc.errors)
 			}
 		})
 	}

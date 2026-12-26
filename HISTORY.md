@@ -1869,6 +1869,10 @@ The analysis changed in these ways:
   false proofs. The main causes: a function that ends the program under a condition, a lock that an alias of the owner releases,
   and a repair through a stored address. All of them are corrected. In the complete corpus, 2 findings of `resource-leak` changed
   to `likely` (kubernetes, traefik), because the program possibly ends before the leak.
+- A name that the author of the code selected is no longer evidence for a default finding. The tests analyze each test program again
+  with names that have no meaning. This showed more than ten rules that needed a name. Some of them now read what the code does,
+  for example if a function repeats a call after an error. The other findings are `unsupported`. In the complete corpus, 1
+  real finding of `lost-fraction` changed to `unsupported` (nats-server): only the names tell that the number has a fraction of a second.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

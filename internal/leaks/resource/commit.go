@@ -161,9 +161,13 @@ func readsGormError(fn *ssa.Function, commit ssa.Instruction, tx ssa.Value) bool
 }
 
 func reportCommit(c *inspect.Checker, fn *ssa.Function, commit ssa.CallInstruction) {
-	name := engine.CalleeOf(commit.Common()).Name()
-	c.Emit(fn, report.RuleCommitError, commit.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+	callee := engine.CalleeOf(commit.Common())
+	name := callee.Name()
+	f := c.Emit(fn, report.RuleCommitError, commit.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the code ignores the error of the commit",
 		"if "+name+" fails, the database does not keep the changes, and no code knows it; examine the error of "+name,
 		[]report.Evidence{{Pos: commit.Pos(), Label: "the code ignores the error of this call", Kind: report.StepConflict}})
+	if inspect.InKnownModule(c.Pass, callee.Pkg()) {
+		f.Guess(name) // a transaction of the module, for example in memory
+	}
 }

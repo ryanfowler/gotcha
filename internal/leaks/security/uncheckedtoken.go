@@ -40,32 +40,29 @@ var stopsNext = engine.NewFuncSet(map[string]string{
 //	}
 //
 // The parser gives the claims also if the signature is wrong. Other functions can read a token that a middleware checked
-// before, so the rule examines only a middleware, and a function whose name says that it checks a token.
+// before, so the rule examines only a middleware that can refuse the request. A function whose name says that it checks a token is
+// a guess.
 func CheckUncheckedTokens(c *inspect.Checker) {
 	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, _ string) {
-		if !mustCheckToken(fn, call) || c.HelpsTestsAt(call.Pos()) || !givesKey(call) || usesResult(call) || checksElsewhere(fn, call) {
+		refuses := refusesAfter(call)
+		if !refuses && !saysTokenCheck(fn) || c.HelpsTestsAt(call.Pos()) || !givesKey(call) || usesResult(call) || checksElsewhere(fn, call) {
 			return
 		}
 		parser := engine.CalleeOf(&call.Call).Name()
-		c.Emit(fn, report.RuleUncheckedToken, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+		f := c.Emit(fn, report.RuleUncheckedToken, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 			"the code accepts a token with a wrong signature",
 			"the code ignores the error of "+parser+", which gives the claims also if the signature is wrong, so a client can make a token for any user; reject the token if the error is not nil",
 			[]report.Evidence{{Pos: call.Pos(), Label: "the code ignores the error of this call", Kind: report.StepConflict}})
+		if !refuses {
+			f.Guess(engine.Frame(fn).Name())
+		}
 	}, inspect.ParsesToken)
 }
 
-// mustCheckToken reports whether the purpose of fn is to check the token of a client. parse is the call that reads it.
-func mustCheckToken(fn *ssa.Function, parse *ssa.Call) bool {
-	frame := engine.Frame(fn)
-	if saysCheck.Matches(frame.Name()) && saysToken.Matches(frame.Name()) {
-		return true
-	}
-	// The name of the package or of the receiver can say the purpose, as in auth.Middleware.
-	name := frame.Name()
-	if frame.Pkg != nil {
-		name = frame.Pkg.Pkg.Name() + "." + frame.RelString(frame.Pkg.Pkg)
-	}
-	return (saysToken.Matches(name) || saysCheck.Matches(name)) && refusesAfter(parse)
+// saysTokenCheck reports whether the name of fn says that it checks the token of a client.
+func saysTokenCheck(fn *ssa.Function) bool {
+	name := engine.Frame(fn).Name()
+	return saysCheck.Matches(name) && saysToken.Matches(name)
 }
 
 // refusesAfter reports whether parse is in a middleware that can stop the next handler after it. A different

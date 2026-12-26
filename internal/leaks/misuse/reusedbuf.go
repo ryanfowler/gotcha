@@ -142,7 +142,7 @@ func isNewSlice(v ssa.Value, fn *ssa.Function) bool {
 }
 
 // fillsArgument reports whether the function with the given full name reads data into a slice of bytes. This includes each
-// method with such a name, for example Recv of a stream.
+// method whose name starts with Read, as in package io.
 func fillsArgument(fullName string) bool {
 	switch owner, name := engine.SplitName(fullName); owner {
 	case "io":
@@ -150,7 +150,7 @@ func fillsArgument(fullName string) bool {
 	case "syscall", "golang.org/x/sys/unix":
 		return name == "Read" || name == "Recvfrom"
 	default:
-		return strings.HasPrefix(owner, "(") && inspect.StartsWithFold(name, "read", "recv", "receive")
+		return strings.HasPrefix(owner, "(") && strings.HasPrefix(name, "Read")
 	}
 }
 
