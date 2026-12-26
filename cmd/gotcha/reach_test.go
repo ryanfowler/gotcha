@@ -2001,13 +2001,33 @@ func main() {
 	http.ListenAndServe("localhost:0", nil)
 }
 `
-	// routes is a part of a program only if its main function uses it. It gives both handlers one server.
-	const routes = `
+	// A part is in a program only if its main function uses it.
+	parts := map[string]string{
+		".routes(": `
 func (sv *server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("/set", sv.set)
 	mux.HandleFunc("/peek", sv.peek)
 }
-`
+`,
+		".one(": `
+func (sv *server) one(write bool) {
+	if write {
+		http.HandleFunc("/set", sv.set)
+	} else {
+		http.HandleFunc("/peek", sv.peek)
+	}
+}
+`,
+		".some(": `
+func (sv *server) some(write bool) {
+	if write {
+		http.HandleFunc("/set", sv.set)
+	}
+	http.HandleFunc("/peek", sv.peek)
+}
+`,
+		"global.": "\nvar global = newServer()\n",
+	}
 	const twoServers = "The two runs start with the same object, although the program can make more than one object of this type."
 	for _, tc := range []struct {
 		name, code string
@@ -2019,6 +2039,11 @@ func (sv *server) routes(mux *http.ServeMux) {
 		{name: "two complete servers", code: `for range 2 { mux := http.NewServeMux(); newServer().routes(mux); go http.ListenAndServe("localhost:0", mux) }`},
 		{name: "one handler of two servers", code: `for range 2 { http.HandleFunc("/both", newServer().both) }`},
 		{name: "one server in two functions", code: `sv := newServer(); go sv.loop(); mux := http.NewServeMux(); sv.routes(mux)`},
+		{name: "one branch for each server", code: `for _, write := range []bool{true, false} { newServer().one(write) }`, open: twoServers, short: true},
+		{name: "a branch before the other handler", code: `newServer().some(len(os.Args) > 1)`},
+		{name: "a server of reflection", code: `a, b := newServer(), reflect.New(reflect.TypeFor[server]()).Interface().(*server); b.s = a.s; http.HandleFunc("/set", a.set); http.HandleFunc("/peek", b.peek)`, open: twoServers},
+		{name: "another start of the program", code: `sv := newServer(); if len(os.Args) > 1 { http.HandleFunc("/set", sv.set); os.Args = nil; main(); return }; http.HandleFunc("/peek", sv.peek)`, open: twoServers},
+		{name: "a package variable", code: `newServer(); http.HandleFunc("/set", global.set); http.HandleFunc("/peek", global.peek)`},
 		{name: "a goroutine of another server", code: `a, b := newServer(), newServer(); go a.loop(); http.HandleFunc("/peek", b.peek)`, open: twoServers},
 	} {
 		if testing.Short() && !tc.short {
@@ -2026,8 +2051,15 @@ func (sv *server) routes(mux *http.ServeMux) {
 		}
 		t.Run(tc.name, func(t *testing.T) {
 			code := fmt.Sprintf(main, tc.code)
-			if strings.Contains(tc.code, ".routes(") {
-				code += routes
+			for use, part := range parts {
+				if strings.Contains(tc.code, use) {
+					code += part
+				}
+			}
+			for _, pkg := range []string{"os", "reflect"} {
+				if strings.Contains(tc.code, pkg+".") {
+					code = strings.Replace(code, "import (", "import (\n\t\""+pkg+"\"", 1)
+				}
 			}
 			module(t, map[string]string{"store/store.go": store, "main.go": code})
 			findings := jsonReport(t, "-enable=protected-data", "./...").Findings

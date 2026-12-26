@@ -48,6 +48,11 @@ func use(a *app) { last = a }
 		{"a loop", "func init() { for range 2 { last = &part{} } }", map[string]bool{"store.Store": true, "main.app": true}},
 		{"a list", "var parts = make([]part, 3)", map[string]bool{"store.Store": true, "main.app": true}},
 		{"a package variable", "var global app", map[string]bool{"store.Store": true}},
+		{"a second run of main", "func again() { main() }", nil},
+		{"a function literal of init", "func init() { f := func() { last = &part{} }; f(); f() }", map[string]bool{"store.Store": true, "main.app": true}},
+		{"a generic function", "func makeNew[T any]() *T { return new(T) }\n\nfunc init() { last = makeNew[store.Store]() }", map[string]bool{"main.app": true, "main.part": true}},
+		{"a list of reflection", "func fill(v any) {}\n\nfunc init() { var list []store.Store; fill(&list) }", map[string]bool{"main.app": true, "main.part": true}},
+		{"an exported field", "type config struct{ S *store.Store }\n\nfunc fill(v any) {}\n\nfunc init() { fill(&config{}) }", map[string]bool{"main.app": true, "main.part": true}},
 		{"a local value", "func init() { var p part; p.n++; println(p.n) }", map[string]bool{"store.Store": true, "main.app": true, "main.part": true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

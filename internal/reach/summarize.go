@@ -25,7 +25,9 @@ var Analyzer = &analysis.Analyzer{
 	Requires:   []*analysis.Analyzer{engine.Analyzer, lockset.Analyzer},
 	ResultType: reflect.TypeFor[*Summary](),
 	Run: func(pass *analysis.Pass) (any, error) {
-		return summarize(pass.ResultOf[engine.Analyzer].(*engine.Program), pass.ResultOf[lockset.Analyzer].(*lockset.Result), pass.TypesSizes), nil
+		s := summarize(pass.ResultOf[engine.Analyzer].(*engine.Program), pass.ResultOf[lockset.Analyzer].(*lockset.Result), pass.TypesSizes)
+		s.Command = pass.Pkg.Name() == "main"
+		return s, nil
 	},
 }
 
@@ -137,6 +139,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 	id := claim.FuncID(fi.Fn)
 	called := make(map[*ssa.Function]bool)
 	starts := make(map[*ssa.Function]call) // the calls that start a function literal
+	startedAt := make(map[*ssa.Function]ssa.Instruction)
 	passes := passesLock(fi.Fn)
 	if slices.ContainsFunc(fi.Fn.Params, func(p *ssa.Parameter) bool { return requestTypes[types.TypeString(p.Type(), nil)] }) {
 		s.Serving = append(s.Serving, id)
@@ -160,7 +163,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 			start, seen := starts[fn]
 			start.Locked, start.Joined = start.Locked || c.Locked, start.Joined || joins(site.Instr)
 			start.Single = (!seen || start.Single) && s.flags.single(fi, site.Instr, fn)
-			starts[fn] = start
+			starts[fn], startedAt[fn] = start, site.Instr
 		}
 		s.call(c, fi, site, called)
 	}
@@ -196,7 +199,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 		if !called[lit] {
 			c := call{Caller: id, Callee: claim.FuncID(lit), Same: true, Kept: true}
 			if start, ok := starts[lit]; ok {
-				c.Async, c.Locked, c.Joined, c.Single, c.Frame = true, start.Locked, start.Joined, start.Single, frameOf(fi.Fn, lit, nil)
+				c.Async, c.Locked, c.Joined, c.Single, c.Frame = true, start.Locked, start.Joined, start.Single, frameOf(fi.Fn, lit, nil, startedAt[lit])
 			}
 			s.Calls = append(s.Calls, c)
 		}
@@ -289,10 +292,10 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 		callee := common.StaticCallee()
 		s.hideHidden(callee)
 		if site.Async && s.waitsInLoop(callee) {
-			s.goroutine(c.Caller, site.Caller, callee, common.Args)
+			s.goroutine(c.Caller, site.Caller, callee, common.Args, site.Instr)
 		}
 		if site.Async {
-			c.Frame = frameOf(site.Caller, callee, common.Args)
+			c.Frame = frameOf(site.Caller, callee, common.Args, site.Instr)
 			if !c.Joined && !c.Single && !c.Guarded && s.startsForConn(site.Instr) {
 				s.enter(entry{Func: claim.FuncID(callee), Frame: s.sharedFrame(site.Instr, callee, c.Frame), In: c.Caller, Conn: true})
 			}
@@ -309,28 +312,28 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 }
 
 // goroutine records a goroutine that runs for a long time.
-func (s *summarizer) goroutine(in string, starter, fn *ssa.Function, args []ssa.Value) {
-	s.enter(entry{Func: claim.FuncID(fn), Frame: frameOf(starter, fn, args), In: in, Loop: true})
+func (s *summarizer) goroutine(in string, starter, fn *ssa.Function, args []ssa.Value, at ssa.Instruction) {
+	s.enter(entry{Func: claim.FuncID(fn), Frame: frameOf(starter, fn, args, at), In: in, Loop: true})
 }
 
 // frameOf names the objects behind the parameters of a goroutine fn that gets
 // args from starter.
-func frameOf(starter, fn *ssa.Function, args []ssa.Value) []root {
+func frameOf(starter, fn *ssa.Function, args []ssa.Value, at ssa.Instruction) []root {
 	var frame []root
 	params := engine.Frame(starter).Params
 	if fn.Parent() != nil {
 		args = nil
 		for _, p := range params {
-			frame = append(frame, root{Type: typeName(p.Type()), Of: valueName(p)})
+			frame = append(frame, root{Type: typeName(p.Type()), Of: valueName(p, at)})
 		}
 	}
 	for _, arg := range args {
-		r := root{Type: typeName(arg.Type()), Of: valueName(arg)}
+		r := root{Type: typeName(arg.Type()), Of: valueName(arg, at)}
 		if o, ok := objectOf(arg, starter); ok && r.Type != "" {
 			if o.Global != "" {
 				r = root{Type: "var " + o.Global, Path: o.Path}
 			} else {
-				r = root{typeName(params[o.Param].Type()), o.Path, valueName(params[o.Param])}
+				r = root{typeName(params[o.Param].Type()), o.Path, valueName(params[o.Param], at)}
 			}
 		}
 		frame = append(frame, r)
@@ -404,7 +407,7 @@ func methodKey(m *types.Func) string {
 func (s *summarizer) box(in string, box *ssa.MakeInterface) {
 	t := box.X.Type()
 	if handler := s.record(t); handler != "" && !fromIO(box.Type()) {
-		s.enter(entry{Func: handler, Frame: []root{{Type: typeName(t), Of: valueName(box.X)}}, In: in})
+		s.enter(entry{Func: handler, Frame: []root{{Type: typeName(t), Of: valueName(box.X, box)}}, In: in})
 	}
 }
 
@@ -480,7 +483,7 @@ func (s *summarizer) value(in string, v ssa.Value, instr ssa.Instruction) {
 	e := entry{Func: claim.FuncID(target), In: in, Locked: s.wrappers.lock(v, instr)}
 	if target.Parent() != nil {
 		for _, p := range engine.Frame(target).Params {
-			e.Frame = append(e.Frame, root{Type: typeName(p.Type()), Of: valueName(p)})
+			e.Frame = append(e.Frame, root{Type: typeName(p.Type()), Of: valueName(p, instr)})
 		}
 	} else if method, ok := target.Object().(*types.Func); ok {
 		if recv := method.Signature().Recv(); recv != nil {
@@ -489,7 +492,7 @@ func (s *summarizer) value(in string, v ssa.Value, instr ssa.Instruction) {
 			}
 			receiver := root{Type: typeName(recv.Type())}
 			if bound, ok := v.(*ssa.MakeClosure); ok && len(bound.Bindings) == 1 {
-				receiver.Of = valueName(bound.Bindings[0])
+				receiver.Of = valueName(bound.Bindings[0], instr)
 			}
 			e.Func, e.Frame = s.methodID(method), []root{receiver}
 		}
@@ -580,7 +583,7 @@ func (s *summarizer) initialization(init *ssa.Function) {
 			call, isCall := instr.(ssa.CallInstruction)
 			if isCall && call.Common().StaticCallee() != nil {
 				// The init functions of this package and of its imports are no such call.
-				if fn := s.declared(call.Common().StaticCallee()); !startsProgram(fn) {
+				if fn := s.declared(call.Common().StaticCallee()); !isInit(fn) {
 					s.Initial = append(s.Initial, fn)
 				}
 			}
@@ -638,7 +641,7 @@ func (s *summarizer) service(in string, c *ssa.CallCommon) {
 	for i := range iface.NumMethods() {
 		sel := s.pkg.Prog.MethodSets.MethodSet(box.X.Type()).Lookup(iface.Method(i).Pkg(), iface.Method(i).Name())
 		if sel != nil && len(sel.Index()) == 1 && ast.IsExported(sel.Obj().Name()) {
-			s.enter(entry{Func: s.methodID(sel.Obj().(*types.Func)), Frame: []root{{Type: typeName(box.X.Type()), Of: valueName(box.X)}}, In: in})
+			s.enter(entry{Func: s.methodID(sel.Obj().(*types.Func)), Frame: []root{{Type: typeName(box.X.Type()), Of: valueName(box.X, box)}}, In: in})
 		}
 	}
 }

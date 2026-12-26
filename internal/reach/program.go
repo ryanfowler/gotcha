@@ -71,6 +71,8 @@ type Program struct {
 	makes   map[string]making
 	once    map[string]bool
 	initial map[string]int // the number of calls in the initial values of package variables
+	// commands holds the function main of each command.
+	commands map[string]bool
 	// privacy keeps the results of private; see private.go.
 	privacy *privacy
 	// loops holds the functions that wait for events in a loop.
@@ -175,6 +177,7 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		makes:       make(map[string]making),
 		once:        make(map[string]bool),
 		initial:     make(map[string]int),
+		commands:    make(map[string]bool),
 		loops:       make(map[string]bool),
 	}
 	bare, made := make(map[string]bool), make(map[string]bool)
@@ -198,6 +201,9 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		}
 		for _, fn := range s.Initial {
 			p.initial[fn]++
+		}
+		if s.Command {
+			p.commands[s.Package+".main"] = true
 		}
 		p.joinMakes(s.Makes)
 		for _, fn := range s.Loops {
@@ -386,10 +392,14 @@ func (p *Program) behindInterface(iface string) []map[string]method {
 // value of such an interface to it.
 func (p *Program) open(iface string, depth int) bool {
 	const maxWidenings = 4
-	name, _, _ := strings.Cut(iface, "[") // the type arguments
-	pkg := name[:max(strings.LastIndex(name, "."), 0)]
-	return !p.pkgs[pkg] || depth > maxWidenings ||
+	return !p.pkgs[packageOf(iface)] || depth > maxWidenings ||
 		slices.ContainsFunc(p.widened[iface], func(from string) bool { return from != iface && p.open(from, depth+1) })
+}
+
+// packageOf returns the package of a type.
+func packageOf(typ string) string {
+	name, _, _ := strings.Cut(typ, "[") // the type arguments
+	return name[:max(strings.LastIndex(name, "."), 0)]
 }
 
 // target returns the function that c calls, and the path from the first
