@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleRequestInMailHeader    = "request-in-mail-header"
 	RuleRequestAsOption        = "request-as-option"
 	RuleWeakPathCheck          = "weak-path-check"
 	RuleTokenFollowsRedirect   = "token-follows-redirect"

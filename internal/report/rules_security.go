@@ -566,4 +566,17 @@ var securityRules = []RuleInfo{
 		Trigger:     "A client sends a text such as `--output=/home/app/config`.",
 		Assumes:     "No other code examines the text of the request first.",
 	},
+	{
+		ID:          RuleRequestInMailHeader,
+		Module:      ModuleSecurity,
+		Severity:    SeverityWarning,
+		Selection:   OnRequest,
+		Summary:     "A client can add header lines to this email",
+		Finds:       "A text of a request in a header line of an email, as in `smtp.SendMail(addr, auth, from, to, []byte(\"Subject: \"+r.FormValue(\"subject\")+\"\\r\\n\\r\\n\"+body))`. With a line break in the text, a client can add header lines and replace the text of the email. The rule is silent if the code possibly examines the text, and for a text in the body. It also knows the functions that put a parameter into a header line",
+		Cause:       "A header line of the email contains a text of a request. A line break in the text ends the header line, and `smtp.SendMail` examines only the addresses. A client can then add header lines, for example a different sender or `Content-Type: text/html`, and an empty line starts a new text of the email. The email comes from the usual server, so the receiver trusts it.",
+		Fix:         "Remove `\\r` and `\\n` from the text, or encode it with `mime.QEncoding.Encode(\"utf-8\", subject)`.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A client sends a text with a line break.",
+		Assumes:     "No other code examines the text of the request first.",
+	},
 }

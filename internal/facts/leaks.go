@@ -99,6 +99,8 @@ const (
 	InServedPath                  // as InPath, but http.ServeFile sends the file
 	AsGitOption                   // an argument of git that can be the option --output
 	AsSSHOption                   // an argument of ssh that can be the option -oProxyCommand
+	InMailHeader                  // a part of a header line of an email
+	AsMail                        // a full email, with its header lines
 )
 
 // TextUses is the fact that a function puts text parameters at places where they can do harm, and does not examine them.

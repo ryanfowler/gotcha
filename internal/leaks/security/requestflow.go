@@ -301,12 +301,35 @@ func (f requestFlow) renderPart(v ssa.Value, sources *[]ssa.Value, steps *int) s
 			return otherText
 		}
 		args := inspect.ArgsOf(&x.Call)
-		if inspect.CalleeName(x) != "fmt.Sprintf" {
-			return f.renderPart(args[0], sources, steps)
+		switch inspect.CalleeName(x) {
+		case "fmt.Sprintf":
+			return f.format(args, sources, steps)
+		case "strings.Join":
+			return f.join(args, sources, steps)
 		}
-		return f.format(args, sources, steps)
+		return f.renderPart(args[0], sources, steps)
+	case *ssa.Convert: // from string to []byte
+		return f.renderPart(x.X, sources, steps)
 	}
 	return otherText
+}
+
+// join is render for the arguments of strings.Join.
+func (f requestFlow) join(args []ssa.Value, sources *[]ssa.Value, steps *int) string {
+	list, ok := args[0].(*ssa.Slice)
+	separator, isConst := inspect.StringConst(args[1])
+	if !ok || !isConst {
+		return otherText
+	}
+	elements := inspect.ElementsOf(list)
+	if elements == nil {
+		return otherText
+	}
+	texts := make([]string, len(elements))
+	for i, element := range elements {
+		texts[i] = f.renderPart(element, sources, steps)
+	}
+	return strings.Join(texts, separator)
 }
 
 // format is render for the arguments of fmt.Sprintf.

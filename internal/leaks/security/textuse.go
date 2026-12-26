@@ -48,8 +48,8 @@ type textSink struct {
 	flow  requestFlow
 	// packages has the paths of the packages with the functions that inCall knows. A path can have a version at its end.
 	packages []string
-	// runsCommand is true if inCall also knows the functions that run a parameter as a full command.
-	runsCommand bool
+	// full has the places for a full text. inCall also knows the functions that put a parameter there.
+	full []facts.TextPlace
 	// runsArguments is true if inCall also knows the functions that start a program with the arguments in a parameter.
 	runsArguments bool
 	// examines reports whether the program of a command line refuses most texts. It can be nil.
@@ -61,7 +61,7 @@ type textSink struct {
 }
 
 // textSinks has the sink for each place.
-var textSinks = []textSink{sqlSink, pathSink, servedPathSink, commandSink, fullCommandSink, gitOptionSink, sshOptionSink}
+var textSinks = []textSink{sqlSink, pathSink, servedPathSink, commandSink, fullCommandSink, gitOptionSink, sshOptionSink, mailHeaderSink, mailSink}
 
 // textUses tells where functions put their text parameters.
 type textUses struct {
@@ -87,9 +87,9 @@ func (t *textUses) placed(sink *textSink, flow requestFlow, call *ssa.Call) (tex
 	}
 	fact := t.of(callee)
 	place := placedText{at: inspect.ShortPosition(t.pass.Fset.Position(call.Pos()))}
-	if fact != nil && sink.runsCommand {
+	if fact != nil {
 		for _, use := range fact.Uses {
-			if use.Place == facts.AsCommand {
+			if slices.Contains(sink.full, use.Place) {
 				place = placedText{at: use.At, inside: true}
 			}
 		}

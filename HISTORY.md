@@ -1485,6 +1485,11 @@ files or data in memory from the package. A run on unseen projects found these 3
 
 These rules of this work are opt-in:
 
+- `request-in-mail-header`: a text of a request is in a header line of an email, as in `"Subject: " + subject`. A test
+  with a local SMTP server shows that `smtp.SendMail` refuses a line break in the addresses, but not in the header lines.
+  In 177 candidate projects of code searches (142 loaded), the rule has 15 findings in 14 projects, and all are correct.
+  But in about 11 of these projects the client also writes the complete text of the email, so a different header line
+  gives it little. For this reason, the rule is opt-in.
 - `weak-path-check`: code examines or changes a path from a request or from an archive, but a different path passes.
   `strings.ReplaceAll(name, "../", "")` changes `....//` to `../`, and `strings.HasPrefix(name, "..")` accepts
   `a/../../etc/passwd`. gotcha runs the code with some paths, as for a redirect. In the same 809 projects, it has 17
