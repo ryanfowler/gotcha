@@ -697,7 +697,7 @@ One hundred and twenty-four more rules now also run by default:
   money two times. A transaction does not prevent this without a lock of the row. The rule knows the statements of
   `database/sql`, sqlx, and pgx, and the calls of gorm. It is silent if the last statement has the old state in its condition
   and the code examines the number of changed rows, if the package locks the table, and for transactions of a database that is
-  possibly SQLite. On the projects of code searches, the rule has 53 findings in 29 projects, all correct. 13 of them are in
+  possibly SQLite. On the projects of code searches, the rule has 57 findings in 31 projects, all correct. 13 of them are in
   copies of a different project. Some are in handlers for the messages of a payment provider, which often come two times. The
   scans first gave one wrong finding, where the code claims the row with a different statement first. The rule is now silent for
   this.
