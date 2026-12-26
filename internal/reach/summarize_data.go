@@ -3,6 +3,7 @@ package reach
 import (
 	"go/token"
 	"go/types"
+	"path"
 	"slices"
 	"strings"
 
@@ -33,13 +34,15 @@ type data struct {
 	completed map[*ssa.Function]map[ssa.Value]string
 	births    *births
 	setIn     map[string][]string // see datum.SetIn
+	exported  map[string]bool     // keys visible outside the declaring package
 }
 
 func newData(prog *engine.Program, sizes types.Sizes, setters *setters) *data {
 	pkg := prog.SSA.Pkg
 	d := &data{prog: prog, pkg: pkg, sizes: sizes, byName: make(map[string]*datum), setters: setters,
 		roomy: make(map[string]bool), extended: make(map[string]string), remade: make(map[string]bool),
-		completed: make(map[*ssa.Function]map[ssa.Value]string), births: newBirths(pkg), setIn: make(map[string][]string)}
+		completed: make(map[*ssa.Function]map[ssa.Value]string), births: newBirths(pkg), setIn: make(map[string][]string),
+		exported: make(map[string]bool)}
 	// The function that sets the package variables is not in the source.
 	if init := pkg.Func("init"); init != nil {
 		for _, b := range init.Blocks {
@@ -63,31 +66,56 @@ func (d *data) noteCapacity(store *ssa.Store) {
 	}
 }
 
-// result returns the data with a write that can be a defect.
+// result returns the data with a write that can be a defect, plus compact
+// read/setup summaries for exported fields/variables so whole-program analysis
+// can pair a write in one package with reads or setup in another.
 func (d *data) result() []datum {
 	var out []datum
-	for _, name := range sorted(d.byName) {
-		if slice, ok := d.extended[name]; ok && !d.roomy[slice] {
+	for _, key := range sorted(d.byName) {
+		if slice, ok := d.extended[key]; ok && !d.roomy[slice] {
 			continue
 		}
-		d.byName[name].Uses = slices.DeleteFunc(d.byName[name].Uses, func(u use) bool {
+		dat := d.byName[key]
+		dat.Uses = slices.DeleteFunc(dat.Uses, func(u use) bool {
 			return u.completes != "" && !d.remade[u.completes]
 		})
-		for i := range d.byName[name].Uses {
-			u := &d.byName[name].Uses[i]
+		for i := range dat.Uses {
+			u := &dat.Uses[i]
 			if j := slices.IndexFunc(u.unset, d.births.canFill); j >= 0 {
 				u.Filled = u.unset[j]
 			}
 		}
-		if slices.ContainsFunc(d.byName[name].Uses, func(u use) bool { return u.Write && !u.Locked }) {
-			d.byName[name].SetIn = d.setIn[name]
-			out = append(out, *d.byName[name])
+		hasWrite := slices.ContainsFunc(dat.Uses, func(u use) bool { return u.Write && !u.Locked })
+		if hasWrite {
+			dat.SetIn = d.setIn[key]
+			out = append(out, *dat)
+			continue
+		}
+		if !d.exported[key] {
+			continue
+		}
+		// Keep at most one free read per function for exported read-only datums
+		// so cross-package goroutine writes can pair with them without bloating
+		// summaries.
+		seenFn := make(map[string]bool)
+		var reads []use
+		for _, u := range dat.Uses {
+			if !u.Write && u.free() && !seenFn[u.Func] {
+				seenFn[u.Func] = true
+				reads = append(reads, u)
+			}
+		}
+		if len(reads) > 0 || len(d.setIn[key]) > 0 {
+			copyDat := *dat
+			copyDat.Uses = reads
+			copyDat.SetIn = d.setIn[key]
+			out = append(out, copyDat)
 		}
 	}
 	return out
 }
 
-func (d *data) add(name, consequence string, fn *ssa.Function, pos token.Pos, u use) {
+func (d *data) add(key, name, consequence string, fn *ssa.Function, pos token.Pos, u use) {
 	if !pos.IsValid() {
 		return
 	}
@@ -99,10 +127,10 @@ func (d *data) add(name, consequence string, fn *ssa.Function, pos token.Pos, u 
 	}
 	u.Func, u.Symbol = claim.FuncID(fn), engine.Frame(fn).RelString(d.pkg.Pkg)
 	u.File, u.Line, u.Column = at.Filename, at.Line, at.Column
-	if d.byName[name] == nil {
-		d.byName[name] = &datum{Name: name, Consequence: consequence}
+	if d.byName[key] == nil {
+		d.byName[key] = &datum{Key: key, Name: name, Consequence: consequence}
 	}
-	d.byName[name].Uses = append(d.byName[name].Uses, u)
+	d.byName[key].Uses = append(d.byName[key].Uses, u)
 }
 
 // free reports whether the function itself holds no lock at a point, and not all
@@ -141,8 +169,9 @@ func (d *data) extend(fi *lockset.FuncInfo, call *ssa.Call, locks guards) {
 		start = engine.Frame(fi.Fn).Params[object.Param].Name()
 	}
 	name := expression(start, object.Path) + " in " + claim.FuncID(fi.Fn)
-	d.extended[name] = slice
-	d.add(name, report.ConsequenceCorruption, fi.Fn, call.Pos(), u)
+	key := d.pkg.Pkg.Path() + ":" + name
+	d.extended[key] = slice
+	d.add(key, name, report.ConsequenceCorruption, fi.Fn, call.Pos(), u)
 }
 
 // variableName names the field or the package variable that holds v, or returns
@@ -220,13 +249,31 @@ func (d *data) function(fi *lockset.FuncInfo, locks guards) {
 		return
 	}
 	for _, t := range fi.Touches {
-		if t.Field.PkgPath == d.pkg.Pkg.Path() && d.givesValue(t) {
-			name := d.pkg.Pkg.Name() + "." + t.Field.String()
-			d.setIn[name] = append(d.setIn[name], claim.FuncID(fi.Fn))
+		if t.Field.PkgPath == "" || t.Field.PkgPath == "runtime" || t.Field.PkgPath == "internal/sync" || strings.HasPrefix(t.Field.PkgPath, "internal/runtime/") {
+			continue
+		}
+		key := t.Field.PkgPath + "." + t.Field.String()
+		pkgName := d.pkg.Pkg.Name()
+		if t.Field.PkgPath != d.pkg.Pkg.Path() {
+			if t.Var.Pkg() != nil {
+				pkgName = t.Var.Pkg().Name()
+			} else {
+				pkgName = path.Base(t.Field.PkgPath)
+			}
+		}
+		displayName := pkgName + "." + t.Field.String()
+		if d.givesValue(t) {
+			d.setIn[key] = append(d.setIn[key], claim.FuncID(fi.Fn))
+			if t.Var.Exported() {
+				d.exported[key] = true
+				if d.byName[key] == nil {
+					d.byName[key] = &datum{Key: key, Name: displayName, Consequence: report.RaceConsequence(t.Var.Type())}
+				}
+			}
 		}
 		// Two workers can change different elements of one slice. A method
 		// call can be safe for concurrent use.
-		if t.Field.PkgPath != d.pkg.Pkg.Path() || t.Atomic || t.Once || t.Private || t.MaybePrivate || t.Element || t.Pointee ||
+		if t.Atomic || t.Once || t.Private || t.MaybePrivate || t.Element || t.Pointee ||
 			engine.IsSyncPrimitive(t.Var.Type()) || engine.IsSelfLocking(t.Var.Type()) {
 			continue
 		}
@@ -252,7 +299,10 @@ func (d *data) function(fi *lockset.FuncInfo, locks guards) {
 			}
 		}
 		u.Again = u.Write && d.prog.InLoop(t.At())
-		d.add(d.pkg.Pkg.Name()+"."+t.Field.String(), report.RaceConsequence(t.Var.Type()), fi.Fn, t.Pos, u)
+		if t.Var.Exported() {
+			d.exported[key] = true
+		}
+		d.add(key, displayName, report.RaceConsequence(t.Var.Type()), fi.Fn, t.Pos, u)
 	}
 	for _, b := range fi.Fn.Blocks {
 		for _, instr := range b.Instrs {
@@ -432,7 +482,10 @@ func (d *data) variable(fi *lockset.FuncInfo, instr ssa.Instruction, locks guard
 			u.Write, u.Map = true, true
 		}
 	}
-	if g == nil || g.Pkg != d.pkg || strings.HasPrefix(g.Name(), "init$") {
+	if g == nil || g.Pkg == nil || g.Pkg.Pkg == nil || strings.HasPrefix(g.Name(), "init$") {
+		return
+	}
+	if gp := g.Pkg.Pkg.Path(); gp == "runtime" || gp == "internal/sync" || strings.HasPrefix(gp, "internal/runtime/") {
 		return
 	}
 	t := engine.Deref(g.Type())
@@ -448,7 +501,11 @@ func (d *data) variable(fi *lockset.FuncInfo, instr ssa.Instruction, locks guard
 	u.Lazy = u.Write && d.setters.ifNotSet(instr)
 	u.Again = u.Write && d.prog.InLoop(instr)
 	u.Object = claim.Object{Global: g.Pkg.Pkg.Path() + "." + g.Name()}
-	d.add(g.Pkg.Pkg.Name()+"."+g.Name(), report.RaceConsequence(t), fi.Fn, pos, u)
+	key := "var:" + g.Pkg.Pkg.Path() + "." + g.Name()
+	if obj := g.Object(); obj != nil && obj.Exported() {
+		d.exported[key] = true
+	}
+	d.add(key, g.Pkg.Pkg.Name()+"."+g.Name(), report.RaceConsequence(t), fi.Fn, pos, u)
 }
 
 // changesMap reports whether instr changes the elements of a map.

@@ -1,6 +1,7 @@
 package reach
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -175,6 +176,7 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 			made[t] = true
 		}
 	}
+	dataByKey := make(map[string]*packageDatum)
 	for _, s := range summaries {
 		p.entries = append(p.entries, s.Entries...)
 		for _, fn := range s.Values {
@@ -197,10 +199,27 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 			}
 		}
 		for _, d := range s.Data {
+			uses := slices.Clone(d.Uses)
 			if complete { // other packages can make an object without the value
-				d.Uses = slices.DeleteFunc(slices.Clone(d.Uses), func(u use) bool { return made[ownerOf(u.Filled)] && !bare[ownerOf(u.Filled)] && !bare[u.Filled] })
+				uses = slices.DeleteFunc(uses, func(u use) bool { return made[ownerOf(u.Filled)] && !bare[ownerOf(u.Filled)] && !bare[u.Filled] })
 			}
-			p.data = append(p.data, packageDatum{d, s.Package})
+			for i := range uses {
+				uses[i].pkg = s.Package
+			}
+			key := d.Key
+			if key == "" {
+				key = s.Package + ":" + d.Name
+			}
+			merged := dataByKey[key]
+			if merged == nil {
+				d.Uses = uses
+				d.SetIn = slices.Clone(d.SetIn)
+				dataByKey[key] = &packageDatum{datum: d, pkg: s.Package}
+			} else {
+				merged.Uses = append(merged.Uses, uses...)
+				merged.SetIn = append(merged.SetIn, d.SetIn...)
+				merged.Consequence = report.Worse(merged.Consequence, d.Consequence)
+			}
 		}
 		for _, e := range s.LockOrders {
 			p.lockEdges = append(p.lockEdges, packageLockEdge{lockEdge: e, pkg: s.Package})
@@ -221,6 +240,27 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 			boxed[name] = methods
 		}
 	}
+	for _, key := range sorted(dataByKey) {
+		pd := dataByKey[key]
+		if !slices.ContainsFunc(pd.Uses, func(u use) bool { return u.Write && !u.Locked }) {
+			continue
+		}
+		slices.SortFunc(pd.Uses, func(a, b use) int {
+			return cmp.Or(
+				strings.Compare(a.pkg, b.pkg),
+				strings.Compare(a.File, b.File),
+				cmp.Compare(a.Line, b.Line),
+				cmp.Compare(a.Column, b.Column),
+				strings.Compare(a.Func, b.Func),
+				strings.Compare(a.Symbol, b.Symbol),
+			)
+		})
+		if len(pd.SetIn) > 1 {
+			slices.Sort(pd.SetIn)
+			pd.SetIn = slices.Compact(pd.SetIn)
+		}
+		p.data = append(p.data, *pd)
+	}
 	for _, t := range sorted(boxed) {
 		p.boxed = append(p.boxed, boxed[t])
 		for name := range boxed[t] {
@@ -237,6 +277,28 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		p.entries = slices.DeleteFunc(p.entries, func(e entry) bool {
 			return len(e.Frame) > 0 && oneClient[e.Frame[0].Type] && strings.HasSuffix(e.Func, ".ServeHTTP")
 		})
+	}
+	// Promote cross-package static async calls whose target waits in a loop
+	// (recorded in another package's Summary.Loops) into goroutine entries.
+	loopFrames := make(map[string][][]root)
+	for _, e := range p.entries {
+		if e.Loop {
+			k := e.In + "\x00" + e.Func
+			loopFrames[k] = append(loopFrames[k], e.Frame)
+		}
+	}
+	for _, caller := range sorted(p.calls) {
+		for _, c := range p.calls[caller] {
+			if !c.Async || c.Iface != "" || c.Callee == "" || !p.loops[c.Callee] {
+				continue
+			}
+			k := c.Caller + "\x00" + c.Callee
+			if slices.ContainsFunc(loopFrames[k], func(f []root) bool { return slices.Equal(f, c.Frame) }) {
+				continue
+			}
+			loopFrames[k] = append(loopFrames[k], c.Frame)
+			p.entries = append(p.entries, entry{Func: c.Callee, Frame: c.Frame, In: c.Caller, Loop: true})
+		}
 	}
 	for _, e := range p.entries {
 		if !e.Loop {
