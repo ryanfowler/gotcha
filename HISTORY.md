@@ -1836,6 +1836,10 @@ The analysis changed in these ways:
 - `http-body-leak` is silent if the function cancels the context of the request when it returns, and for the statuses 204 and 304. A
   measurement with a real server shows that no connection stays open then. This removes 3 findings in tailscale, 3 in minio, and 1
   in syncthing, which had no effect.
+- gotcha knows which functions never return an error: each return that can run gives nil. This includes `crypto/rand.Read`
+  and the methods of `bytes.Buffer`. A path that needs such an error is no leak. `goroutine-race` also ignores the code that a
+  constant condition excludes. In tailscale, syncthing, moby, caddy, prometheus, VictoriaMetrics, etcd, and proxy, this
+  removes 1 finding, which is in correct code.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

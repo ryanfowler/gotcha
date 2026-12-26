@@ -276,7 +276,7 @@ the `database/sql` driver contract.
 
 ### Default findings in correct code
 
-The default ledger marks 7 findings as wrong:
+The default ledger marks 6 findings as wrong:
 
 - nats-server, `goroutine-race` for `se.rtmr` in `server/accounts.go`. The branch that
   reads the field cannot run. The constructor invariants suppress only a reduced version
@@ -285,8 +285,6 @@ The default ledger marks 7 findings as wrong:
   body.
 - kubernetes, `resource-leak` in `(*closeWaitClient).Run`. The test keeps the connection
   open on purpose. The finding is `proven`.
-- tailscale, `resource-leak` in `NewFileServer`. The error path cannot run, because
-  `crypto/rand.Read` does not return an error in Go 1.24 and later. The finding is `proven`.
 - minio, two `request-sized-memory` findings in `(*storageRESTServer)`. Only a different
   node of the cluster can send these requests.
 - prometheus, `unchecked-iteration-error` in `(*WL).Repair`. The function repairs a damaged
@@ -425,8 +423,6 @@ the opt-in ledger. Do not lose a real defect. Possible next steps:
   `json.Decode(&store)` in moby, is not proven private.
 - Report a `lock-order-inversion` in a default run if it is `proven`. First, find 20 such
   findings in other projects and review them.
-- The `races` module also reports code that a constant condition excludes, such as
-  `if debug` with `const debug = false`. The lock analysis does not follow such code.
 - Prove a cycle of three or more locks. This needs a run for each lock.
 - For `mixed-atomic-access`, tell the objects of one type apart, as for the private
   `Tx.stats` and the shared `DB.stats` in bbolt.
