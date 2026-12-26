@@ -416,7 +416,9 @@ opposite orders. Both locks must be the same, and no caller of the two functions
 another lock. gotcha also proves this for two packages, such as a store that calls a
 listener while it holds its lock.
 
-For the best result, name all the packages of the program: use `./...`.
+For the best result, name all the packages of the program: use `./...`. If you name only a
+library or some of the packages, or if a package has an error, other code can have another
+type for an interface, or another configuration. A finding that depends on this is `likely`.
 
 #### Support for a finding
 

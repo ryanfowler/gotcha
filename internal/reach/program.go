@@ -19,6 +19,10 @@ const maxObjects = 64
 type Program struct {
 	// complete is false if packages of the program have no summary; see JoinPartial.
 	complete bool
+	// whole is true if the summaries have all the code of a program: a command, and all the
+	// packages of the module that it needs. The user can also name a library, or only some
+	// of the packages. Other code can then have a type for an interface, for example.
+	whole    bool
 	syms     interner
 	settings map[claim.Setting]bool // the settings that a package of the program makes
 
@@ -95,11 +99,13 @@ type packageLockEdge struct {
 	lockEdge
 	pkg      string
 	crossPkg bool // true when synthesized across an inter-package call
+	assumed  bool // see binding
 }
 
 type packageLockAcq struct {
 	lockAcq
-	pkg string
+	pkg     string
+	assumed bool // see binding
 }
 
 // origin tells how a function gets an object.
@@ -129,6 +135,9 @@ type binding struct {
 	// single is true if the run is in a goroutine that a request starts only if
 	// no other such goroutine runs; see flags.
 	single bool
+	// assumed is true if a call through an interface leads to the function, and code that has
+	// no summary can have another type behind the interface.
+	assumed bool
 }
 
 // loop names the goroutine that makes a run, with the function that starts it.
@@ -269,6 +278,10 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 			boxed[name] = methods
 		}
 	}
+	p.whole = complete && len(p.commands) > 0 &&
+		!slices.ContainsFunc(summaries, func(s *Summary) bool {
+			return slices.ContainsFunc(s.Needs, func(pkg string) bool { return !p.pkgs[pkg] })
+		})
 	for _, key := range sorted(dataByKey) {
 		pd := dataByKey[key]
 		if !slices.ContainsFunc(pd.Uses, func(u use) bool { return u.Write && !u.Locked }) {
@@ -438,6 +451,10 @@ func (p *Program) target(c call) (fn, path string) {
 	return m.Func, m.Path
 }
 
+// assumes reports whether target can be wrong for the call c, because code that has no summary
+// can have another type behind the interface.
+func (p *Program) assumes(c call) bool { return c.Iface != "" && !p.whole }
+
 // findRequests finds the functions that a request can run.
 func (p *Program) findRequests() {
 	var work []string
@@ -568,10 +585,12 @@ func (p *Program) knows(fn symID, b binding) bool {
 	for _, locked := range []bool{false, b.locked} {
 		for _, guarded := range []bool{false, b.guarded} {
 			for _, again := range []bool{true, b.again} {
-				k := b
-				k.locked, k.guarded, k.again = locked, guarded, again
-				if _, ok := p.shared[fn][k]; ok {
-					return true
+				for _, assumed := range []bool{false, b.assumed} {
+					k := b
+					k.locked, k.guarded, k.again, k.assumed = locked, guarded, again, assumed
+					if _, ok := p.shared[fn][k]; ok {
+						return true
+					}
 				}
 			}
 		}
@@ -631,6 +650,7 @@ func (p *Program) findShared() {
 			to.single = c.Single || to.single && !c.Async
 			from := from
 			from.tests = from.tests.With(c.Tests)
+			to.assumed = to.assumed || p.assumes(c)
 			if c.Same || to.param == noParam {
 				bind(calleeID, to, from)
 			}
@@ -646,9 +666,13 @@ func (p *Program) findShared() {
 					path = join(path, recv)
 				}
 				if arg.Global != "" && s.b.param == noParam {
-					bind(calleeID, binding{param: int32(i), root: p.syms.id("var " + arg.Global), path: p.syms.id(path), loop: s.b.loop, locked: to.locked, guarded: to.guarded, again: to.again, single: to.single}, from)
+					next := to
+					next.param, next.root, next.path = int32(i), p.syms.id("var "+arg.Global), p.syms.id(path)
+					bind(calleeID, next, from)
 				} else if arg.Global == "" && int32(arg.Param) == s.b.param {
-					bind(calleeID, binding{param: int32(i), root: s.b.root, path: p.syms.id(join(basePath, path)), of: s.b.of, loop: s.b.loop, locked: to.locked, guarded: to.guarded, again: to.again, single: to.single}, from)
+					next := to
+					next.param, next.path = int32(i), p.syms.id(join(basePath, path))
+					bind(calleeID, next, from)
 				}
 			}
 		}
@@ -703,6 +727,9 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 	for i, f := range findings {
 		if _, ok := p.requests[f.Func]; ok && f.Exposure == report.ExposureLibrary {
 			f.Exposure = report.ExposureRequest
+		}
+		if f.Unless != "" && !p.whole {
+			f.Assume("No other package of the program has a setting that makes this code correct.")
 		}
 		if !repeats(f) {
 			open = append(open, f)

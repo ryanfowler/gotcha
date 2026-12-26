@@ -103,6 +103,7 @@ func (p *Program) transitiveLockEdges() []packageLockEdge {
 				}
 				for _, acq := range collect(callee, depth+1, visiting) {
 					acq.lockAcq = acq.before(incoming{c, recv})
+					acq.assumed = acq.assumed || p.assumes(c)
 					if len(c.Held) > 0 {
 						acq.Gates = mergeGates(acq.Gates, c.Held, acq.Lock, "")
 					}
@@ -160,6 +161,7 @@ func (p *Program) transitiveLockEdges() []packageLockEdge {
 						},
 						pkg:      acq.pkg,
 						crossPkg: true,
+						assumed:  acq.assumed || p.assumes(c),
 					})
 				}
 			}
@@ -383,7 +385,9 @@ func (p *Program) crossPackageInversion(info report.RuleInfo, orders, opposite [
 					about = claim.OppositeOrders(use, change)
 				}
 			}
-			if about != nil {
+			if a.assumed || b.assumed {
+				f.Assume(claim.KnownCode.String())
+			} else if about != nil {
 				if o := p.meet(about); o.evidence == claim.Proof && len(o.open) == 0 {
 					return claim.Of(f, about), true
 				}
@@ -419,9 +423,9 @@ func (p *Program) oneRoot(o claim.LockOrder, depth int) (claim.LockOrder, bool) 
 		p.schedule = p.newSchedule()
 	}
 	for _, c := range p.schedule.callers[o.Func] {
-		// The claim does not tell the other locks of the caller.
-		// A call through an interface must have only one possible function.
-		if callee, _ := p.target(c.call); callee != o.Func || c.Locked {
+		// The claim does not tell the other locks of the caller. A call through an interface
+		// must have only one possible function.
+		if callee, _ := p.target(c.call); callee != o.Func || c.Locked || p.assumes(c.call) {
 			continue
 		}
 		held, ok := before(c, o.Held)

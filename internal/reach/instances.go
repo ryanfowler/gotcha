@@ -361,7 +361,7 @@ func (s *instances) add(t types.Type, fn *ssa.Function, many bool) {
 // the program. The packages must show all the code that makes such objects.
 func (p *Program) oneObject(typ string) bool {
 	m, ok := p.makes[typ]
-	return ok && p.complete && !p.reflects && p.pkgs[packageOf(typ)] && !m.Many && p.runsOnce(m.Func)
+	return ok && p.whole && !p.reflects && p.pkgs[packageOf(typ)] && !m.Many && p.runsOnce(m.Func)
 }
 
 // runsOnce reports whether the program calls the function fn at most one time. It is

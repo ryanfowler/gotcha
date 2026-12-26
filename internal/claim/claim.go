@@ -94,6 +94,9 @@ const (
 	SameElement Condition = iota
 	// SameInstance: both runs start with one object, and not with two objects of one type.
 	SameInstance
+	// KnownCode: the analyzed code is all the code that can be behind the interfaces on the
+	// way to the accesses.
+	KnownCode
 	// SameTime: one run can make its access during the other run.
 	SameTime
 	// NoLock: no lock of a caller protects the use.
@@ -122,30 +125,37 @@ func (s Shown) Doubts() int {
 	return n
 }
 
-// Open returns the text of each assumption that is left, one for each condition that the
-// program does not show.
-func (s Shown) Open() []string {
-	var out []string
-	for c, text := range [conditions]string{
+// String returns the text of the assumption that the condition is true.
+func (c Condition) String() string {
+	return [conditions]string{
 		SameElement:  "The two runs use the same element of a map or a slice.",
 		SameInstance: "The two runs start with the same object, although the program can make more than one object of this type.",
+		KnownCode:    "No other type is behind an interface that leads to the marked code. The analysis does not have all the code of the program.",
 		SameTime:     "The two runs can be at the same time.",
 		NoLock:       "No caller of the marked code holds a lock that protects it.",
 		NoGate:       "No middleware holds a lock while it calls the two handlers.",
 		NoOrder:      "Nothing else puts the two accesses in an order, such as an operation on a channel.",
-	} {
-		if !s[c] {
-			out = append(out, text)
+	}[c]
+}
+
+// Open returns the text of each assumption that is left, one for each condition that the
+// program does not show.
+func (s Shown) Open() []string {
+	var out []string
+	for c, shown := range s {
+		if !shown {
+			out = append(out, Condition(c).String())
 		}
 	}
 	return out
 }
 
-// Evidence returns how well two runs that meet show the defect. SameInstance and NoGate can be
-// open: a program seldom has two objects of one type with which runs start, or a lock around
-// its handlers. The finding then has an assumption, but a rule that needs a proof reports it.
+// Evidence returns how well two runs that meet show the defect. SameInstance, NoGate and
+// KnownCode can be open: a program seldom has two objects of one type with which runs start, a
+// lock around its handlers, or a type that only code outside of the analysis uses. The finding
+// then has an assumption, but a rule that needs a proof reports it.
 func (s Shown) Evidence() Evidence {
-	s[SameInstance], s[NoGate] = true, true
+	s[SameInstance], s[NoGate], s[KnownCode] = true, true, true
 	if s.Doubts() == 0 {
 		return Proof
 	}

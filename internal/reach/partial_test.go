@@ -1,6 +1,7 @@
 package reach
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/claim"
@@ -52,5 +53,34 @@ func TestJoinPartial(t *testing.T) {
 				t.Errorf("proof: findings = %+v, want one that is proven", got)
 			}
 		})
+	}
+}
+
+// TestSettingOfOtherCode checks a finding that is wrong if the program has a setting: only all the code of the
+// program shows that no package has it.
+func TestSettingOfOtherCode(t *testing.T) {
+	rule, _ := report.LookupRule(report.RuleSelfDeadlock)
+	f := claim.Of(report.Finding{Rule: rule.ID, Package: "p", Impact: rule.Impact()}, nil)
+	f.Unless = claim.FiberCopies
+	library, command := &Summary{Package: "p"}, &Summary{Package: "main", Command: true, Needs: []string{"p"}}
+	with := &Summary{Package: "main", Command: true, Settings: []claim.Setting{claim.FiberCopies}}
+	for _, tc := range []struct {
+		name string
+		p    *Program
+		want []string // the confidence of each finding
+	}{
+		{"the whole program", Join([]*Summary{library, command}), []string{report.ConfidenceProven}},
+		{"a library", Join([]*Summary{library}), []string{report.ConfidenceLikely}},
+		{"a package without a summary", Join([]*Summary{command}), []string{report.ConfidenceLikely}},
+		{"a package with an error", JoinPartial([]*Summary{library, command}), []string{report.ConfidenceLikely}},
+		{"the setting", Join([]*Summary{library, with}), nil},
+	} {
+		var got []string
+		for _, f := range tc.p.Settle([]claim.Finding{f}) {
+			got = append(got, f.Confidence)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: confidence %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
