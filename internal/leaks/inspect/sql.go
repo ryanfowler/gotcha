@@ -208,8 +208,14 @@ func (s SQLStatement) SelectedColumns() (names []string, from SQLStatement) {
 	return names, items[end+1:]
 }
 
+// An SQLAssignment is one item after SET, as in balance = balance - $1.
+type SQLAssignment struct {
+	Column string
+	Value  SQLStatement
+}
+
 // Assignments returns the new values of the columns in an UPDATE of one table, and the condition after them.
-func (s SQLStatement) Assignments() (table string, values map[string]SQLStatement, condition SQLStatement) {
+func (s SQLStatement) Assignments() (table string, values []SQLAssignment, condition SQLStatement) {
 	set := slices.Index(s, "SET")
 	if !s.startsWith("UPDATE") || set < 2 {
 		return "", nil, nil
@@ -222,10 +228,9 @@ func (s SQLStatement) Assignments() (table string, values map[string]SQLStatemen
 	if at := slices.Index(items, "WHERE"); at >= 0 {
 		items, condition = items[:at], items[at+1:]
 	}
-	values = make(map[string]SQLStatement)
 	for _, item := range items.splitItems() {
 		if at := slices.Index(item, "="); at > 0 {
-			values[item[:at].column()] = item[at+1:]
+			values = append(values, SQLAssignment{item[:at].column(), item[at+1:]})
 		}
 	}
 	return name[0], values, condition

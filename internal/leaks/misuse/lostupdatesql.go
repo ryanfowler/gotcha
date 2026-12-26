@@ -42,8 +42,9 @@ func checkSQLUpdates(c *inspect.Checker, usesSQLite bool) {
 			return
 		}
 		table, values, condition := statement.Assignments()
-		for column, value := range values {
-			index := statement.ArgumentAt(value)
+		for _, set := range values {
+			column := set.Column
+			index := statement.ArgumentAt(set.Value)
 			if index < 0 || index >= len(args) || !isAmount(column) || namesCart.Matches(table) || examinesRow(condition, column) {
 				continue
 			}

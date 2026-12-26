@@ -46,7 +46,8 @@ func CheckDoublePayments(c *inspect.Checker) {
 			return
 		}
 		table, values, condition := statement.Assignments()
-		for column := range values {
+		for _, set := range values {
+			column := set.Column
 			if !namesState.Matches(column) || examinesRow(condition, column) {
 				continue
 			}
@@ -304,9 +305,9 @@ func amountChangeAfter(c *inspect.Checker, fn *ssa.Function, read *amountRead, w
 			return false
 		}
 		table, values, _ := statement.Assignments()
-		for column, value := range values {
-			if isAmount(column) && !namesCart.Matches(table) && slices.Contains(value, column) &&
-				(slices.Contains(value, "+") || slices.Contains(value, "-")) {
+		for _, set := range values {
+			if isAmount(set.Column) && !namesCart.Matches(table) && slices.Contains(set.Value, set.Column) &&
+				(slices.Contains(set.Value, "+") || slices.Contains(set.Value, "-")) {
 				change = call
 			}
 		}

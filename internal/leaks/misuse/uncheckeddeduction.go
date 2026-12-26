@@ -48,10 +48,10 @@ func CheckUncheckedDeductions(c *inspect.Checker) {
 // deductedIn returns the column that the statement makes smaller only if its value is sufficient, or "".
 func deductedIn(statement inspect.SQLStatement) string {
 	table, values, condition := statement.Assignments()
-	for column, value := range values {
-		if isAmount(column) && !namesCart.Matches(table) && slices.Contains(value, column) && slices.Contains(value, "-") &&
-			!slices.Contains(statement, "RETURNING") && comparesAmount(condition, column) {
-			return column
+	for _, set := range values {
+		if isAmount(set.Column) && !namesCart.Matches(table) && slices.Contains(set.Value, set.Column) && slices.Contains(set.Value, "-") &&
+			!slices.Contains(statement, "RETURNING") && comparesAmount(condition, set.Column) {
+			return set.Column
 		}
 	}
 	return ""
