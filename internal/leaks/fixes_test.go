@@ -13,7 +13,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// TestSuggestedFixes compares the fixes with the golden files. It then applies them as "gotcha -fix" does. The result
+// TestSuggestedFixes compares the fixes with the golden files. It then applies them as "gotcha --fix" does. The result
 // must compile, and only the findings without a fix can stay.
 func TestSuggestedFixes(t *testing.T) {
 	t.Parallel()

@@ -65,7 +65,14 @@ sum.go:11:9: error: total is read here and written at sum.go:8 in the goroutine 
 ```
 
 Package patterns are the same as those of the `go` command. The default is `.`.
-Put the flags before the packages. Run `gotcha -h` to see all the flags.
+Run `gotcha -h` to see all the flags.
+
+The flags use the POSIX and GNU syntax:
+
+- Write `--format=json` or `--format json`. The short flags are `-f` (`--format`),
+  `-j` (`--jobs`), `-o` (`--out`), and `-h` (`--help`).
+- A boolean flag takes a value only after `=`, as in `--cache=false`.
+- Flags and packages can be in any order. All arguments after `--` are packages.
 
 ### Concurrent appends
 
@@ -78,7 +85,7 @@ when growth requires a new array or when it cannot establish overlap.
 
 ### Investigate a missing race
 
-Run `gotcha -explain-race sum.go:11 .` to see the goroutine race decisions
+Run `gotcha --explain-race sum.go:11 .` to see the goroutine race decisions
 recorded for a source line. Use a path relative to the working directory
 or an absolute path. The trace goes to standard error and bypasses the
 disk cache. Findings and exit status follow the usual rules.
@@ -91,15 +98,15 @@ decision can still race.
 
 ### See why gotcha reports nothing at a line
 
-`gotcha -explain=file:line` shows the same goroutine race decisions, and also the
+`gotcha --explain=file:line` shows the same goroutine race decisions, and also the
 decisions of the `locks` module and of the rule `resource-leak`:
 
 ```sh
-gotcha -explain=store.go:42 ./...
+gotcha --explain=store.go:42 ./...
 ```
 
 The trace goes to standard error, and the run does not use the disk cache. You cannot
-combine `-explain` with `-explain-race` or with `-serve`.
+combine `--explain` with `--explain-race` or with `--serve`.
 
 ### Exit status
 
@@ -115,7 +122,7 @@ second interrupt stops it immediately.
 
 If some packages do not compile, gotcha reports the findings of the other
 packages and then exits with status 2. A package that imports a package with
-errors is also not analyzed. The flags `-fix` and `-write-baseline` need all the
+errors is also not analyzed. The flags `--fix` and `--write-baseline` need all the
 packages.
 
 The missing packages can contain callers that show a defect. Thus, the
@@ -326,7 +333,7 @@ object, or that a field always has a value.
 <!-- The end of the table of the rules. -->
 
 An opt-in rule finds suspicious code, but the code can be correct. An opt-in
-rule runs only if you name it or use `-enable=all`.
+rule runs only if you name it or use `--enable=all`.
 
 The rules `unlocked-access-outlier`, `protected-data`, and `mixed-atomic-access` run by default, but a
 default run reports only the findings that the whole program supports. See
@@ -387,13 +394,13 @@ time. This is the case if only `init` functions change the data, if one goroutin
 the program never runs one of the accesses. The packages that you examine must contain a `main` package and all the packages
 of the module that it imports.
 
-To report only the `proven` findings, use `-confidence=proven`. This filter does
-not change a baseline that you write with `-write-baseline`.
+To report only the `proven` findings, use `--confidence=proven`. This filter does
+not change a baseline that you write with `--write-baseline`.
 
 Some findings need evidence from the whole program. If the program does not give this
 evidence, the finding is `unsupported`, and gotcha does not report it. The `pretty` format shows
-the number of these findings. To report them also, use `-confidence=unsupported`. They are
-often in correct code, so `-fix` does not change them. A baseline that you write with this
+the number of these findings. To report them also, use `--confidence=unsupported`. They are
+often in correct code, so `--fix` does not change them. A baseline that you write with this
 value also accepts them.
 
 **Consequence.** These are the values, the most severe first:
@@ -496,7 +503,7 @@ access. It does not need to know the run that makes the atomic change. A default
 not report a plain write if all the atomic operations only read the data. It also does not
 report accesses in two packages or copies of the complete struct.
 
-A finding without support is `unsupported`. Use `-confidence=unsupported` to see it.
+A finding without support is `unsupported`. Use `--confidence=unsupported` to see it.
 
 gotcha uses support only for the rules `unlocked-access-outlier`, `protected-data`, and
 `mixed-atomic-access`.
@@ -512,8 +519,8 @@ mutex of the struct. gotcha does not use this convention for a type if one of it
 
 ### Select rules
 
-The flags `-enable` and `-disable` accept a comma-separated list of modules and
-rules. If you set `-enable`, only the rules in that list run. The name `all`
+The flags `--enable` and `--disable` accept a comma-separated list of modules and
+rules. If you set `--enable`, only the rules in that list run. The name `all`
 selects every rule, with the opt-in rules.
 
 The rules about vulnerabilities, such as `request-in-sql`, are in the module
@@ -521,23 +528,23 @@ The rules about vulnerabilities, such as `request-in-sql`, are in the module
 
 ```sh
 # Run only the races module.
-gotcha -enable=races ./...
+gotcha --enable=races ./...
 
 # Run only the rules about vulnerabilities.
-gotcha -enable=security ./...
+gotcha --enable=security ./...
 
 # Run all the modules, but not one of the rules.
-gotcha -disable=atomic-align-32 ./...
+gotcha --disable=atomic-align-32 ./...
 
 # Run all the modules and one opt-in rule.
-gotcha -enable=locks,races,unsafe,leaks,security,shadowed-error ./...
+gotcha --enable=locks,races,unsafe,leaks,security,shadowed-error ./...
 
 # Run all the modules, and report all the findings of mixed-atomic-access, also those
 # that the whole program does not support.
-gotcha -enable=locks,races,unsafe,leaks,security,mixed-atomic-access ./...
+gotcha --enable=locks,races,unsafe,leaks,security,mixed-atomic-access ./...
 
 # Run every rule, with the opt-in rules.
-gotcha -enable=all ./...
+gotcha --enable=all ./...
 ```
 
 ### Tune the locks module
@@ -547,23 +554,23 @@ to the field that hold a lock. These flags control the inference:
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `-min-accesses` | `4` | The smallest number of accesses to a field for which a guard is inferred |
-| `-dominance-ratio` | `0.75` | The smallest share of the accesses that must hold the same lock |
+| `--min-accesses` | `4` | The smallest number of accesses to a field for which a guard is inferred |
+| `--dominance-ratio` | `0.75` | The smallest share of the accesses that must hold the same lock |
 
-To analyze `_test.go` files too, set `-include-tests`. This flag applies to all
+To analyze `_test.go` files too, set `--include-tests`. This flag applies to all
 the modules.
 
 ### Select build tags
 
 gotcha analyzes the files that the go command selects for a build. To select the
-files that need build tags, set `-tags` to a comma-separated list:
+files that need build tags, set `--tags` to a comma-separated list:
 
 ```sh
-gotcha -tags=integration,sqlite ./...
+gotcha --tags=integration,sqlite ./...
 ```
 
-As for the go command, `-tags` replaces the tags in the environment variable
-`GOFLAGS`. Without `-tags`, the tags in `GOFLAGS` apply.
+As for the go command, `--tags` replaces the tags in the environment variable
+`GOFLAGS`. Without `--tags`, the tags in `GOFLAGS` apply.
 
 ## Accept existing findings
 
@@ -572,10 +579,10 @@ project that already has findings.
 
 ```sh
 # Record the current findings.
-gotcha -write-baseline=gotcha-baseline.json ./...
+gotcha --write-baseline=gotcha-baseline.json ./...
 
 # Report only the findings that are not in the baseline.
-gotcha -baseline=gotcha-baseline.json ./...
+gotcha --baseline=gotcha-baseline.json ./...
 ```
 
 A baseline does not use line numbers. It stays valid when code moves in a file.
@@ -597,12 +604,12 @@ Use a comma-separated list of rule IDs, or `all`, followed by an optional reason
 gotcha automatically loads `.gotcha.json` if present in the working directory or
 a parent directory (stopping at the Git repository root if inside a repository).
 Command-line flags override the corresponding fields from the file; note that
-`-enable` does not clear a `disable` list from `.gotcha.json` (pass `-disable=""`
-to clear it). Pass `-config=path` to use another file, or `-config=""` to
-disable config loading. `gotcha -serve` applies the analysis options and `color` from
-`.gotcha.json`, and ignores `baseline`, `format`, and `confidence`. With `-from-json`,
+`--enable` does not clear a `disable` list from `.gotcha.json` (pass `--disable=""`
+to clear it). Pass `--config=path` to use another file, or `--config=""` to
+disable config loading. `gotcha --serve` applies the analysis options and `color` from
+`.gotcha.json`, and ignores `baseline`, `format`, and `confidence`. With `--from-json`,
 no analysis runs. gotcha then ignores the config file, and rejects package patterns and
-all flags other than `-port` and `-color`.
+all flags other than `--port` and `--color`.
 
 ```json
 {
@@ -625,30 +632,30 @@ all flags other than `-port` and `-color`.
 A relative `baseline` or `cache_dir` path is resolved against the directory containing
 the config file. If `cache` is `false`, or if `cache_dir` is `off`, the cache is off. See
 [Incremental analysis cache](#incremental-analysis-cache). The flags and the environment
-variable `GOTCHA_CACHE` have priority over `cache` and `cache_dir`. `color` has the values of the flag `-color`:
-`auto`, `always`, or `never`. `tags` is the list of the build tags for the flag `-tags`; see
-[Select build tags](#select-build-tags). `jobs` (or the `-jobs` command-line flag, which overrides the
+variable `GOTCHA_CACHE` have priority over `cache` and `cache_dir`. `color` has the values of the flag `--color`:
+`auto`, `always`, or `never`. `tags` is the list of the build tags for the flag `--tags`; see
+[Select build tags](#select-build-tags). `jobs` (or the `--jobs` command-line flag, which overrides the
 config file) caps the number of packages analyzed concurrently; it must be 1 or
 more and defaults to `GOMAXPROCS`.
 
 ### Check only changed files
 
 To analyze all packages (preserving cross-package facts) while reporting only
-the findings about modified files, pass `-diff-base` or `-changed-files`. gotcha
+the findings about modified files, pass `--diff-base` or `--changed-files`. gotcha
 reports a finding if its reported line or one of its evidence steps is in a
 modified file:
 
 ```sh
 # Report only findings about files changed since the merge base with origin/main
 # (including staged, unstaged, and untracked files in the working tree).
-gotcha -diff-base=origin/main ./...
+gotcha --diff-base=origin/main ./...
 
 # Report only findings about specific files (comma- or newline-separated paths
 # relative to the working directory).
-gotcha -changed-files=pkg/a.go,pkg/b.go ./...
+gotcha --changed-files=pkg/a.go,pkg/b.go ./...
 ```
 
-`-diff-base` runs `git` in the working directory. If `git` finds no merge base, for
+`--diff-base` runs `git` in the working directory. If `git` finds no merge base, for
 example in a shallow clone, gotcha gives a warning and compares the files with the
 revision itself. The report can then include files that changed only on the other
 branch.
@@ -660,18 +667,18 @@ at lines, so the finding can also be older than the edit. To omit such findings,
 [baseline](#accept-existing-findings). The filter omits a finding if neither its line
 nor its evidence is in a changed file, also if an edit caused it.
 
-`-write-baseline` still records all findings regardless of the filter, while
-`-export-ui-data` and `-format=sarif` contain only the filtered findings.
+`--write-baseline` still records all findings regardless of the filter, while
+`--export-ui-data` and `--format=sarif` contain only the filtered findings.
 
 ### Apply suggested fixes
 
-Pass `-fix` to `gotcha` to apply the mechanical fixes of these rules:
+Pass `--fix` to `gotcha` to apply the mechanical fixes of these rules:
 `mixed-atomic-access`, `trim-cutset`, `decimal-file-mode`, `swapped-error-target`,
 `wrong-letter-case`, `error-as-json`, and `ignored-tag-option`. A finding has a fix
 only if the correction is certain:
 
 ```sh
-gotcha -fix ./...
+gotcha --fix ./...
 ```
 
 For `mixed-atomic-access`, gotcha fixes simple addressable reads, single
@@ -681,13 +688,13 @@ already imported; it skips read-modify-write assignments (`x = x + 1`), and
 check-then-set patterns (`if x == 0 { x = 1 }`) still need manual review for
 atomicity.
 
-gotcha applies fixes after `-baseline`, `//gotcha:ignore`, `-changed-files`, and
-`-diff-base` filtering, and omits fixed findings from the output. With
-`-changed-files` or `-diff-base`, `-fix` edits only the selected files. gotcha
+gotcha applies fixes after `--baseline`, `//gotcha:ignore`, `--changed-files`, and
+`--diff-base` filtering, and omits fixed findings from the output. With
+`--changed-files` or `--diff-base`, `--fix` edits only the selected files. gotcha
 parses and formats each changed file with `gofmt` in memory before it writes the
 file. It skips generated files (`// Code generated ... DO NOT EDIT.`), cgo files,
-and statements with inline comments. You cannot combine `-fix` with
-`-write-baseline`.
+and statements with inline comments. You cannot combine `--fix` with
+`--write-baseline`.
 
 ### Incremental analysis cache
 
@@ -698,17 +705,17 @@ unchanged packages. Entries are stored under `os.UserCacheDir()/gotcha` (for exa
 `~/.cache/gotcha` on Linux). If gotcha cannot write to the directory, it does
 not store results, and the report is the same.
 
-To select another directory, pass `-cache-dir=path`, set `GOTCHA_CACHE` to the path, or
+To select another directory, pass `--cache-dir=path`, set `GOTCHA_CACHE` to the path, or
 set `cache_dir` in the [configuration file](#configuration-file). To turn the cache off,
 use one of these:
 
-- the flag `-cache=false` or `-cache-dir=off`
+- the flag `--cache=false` or `--cache-dir=off`
 - the environment variable `GOTCHA_CACHE=off`
 - `"cache": false` in the configuration file
 
 The flags have priority over `GOTCHA_CACHE`, which has priority over the configuration
-file. `-cache` turns the cache on again if the variable or the file turns it off. The
-flags `-explain` and `-explain-race` always run without the cache.
+file. `--cache` turns the cache on again if the variable or the file turns it off. The
+flags `--explain` and `--explain-race` always run without the cache.
 
 A run with different rules can use the stored facts of the dependencies again. It
 must compute them again if you change the rules of the module `races`, or if a
@@ -722,11 +729,11 @@ cache.
 
 gotcha collects garbage less often than other Go programs. This makes a run
 faster, but it needs more memory. If the memory is not sufficient, set the
-environment variable `GOGC=100`, or use a smaller number for `-jobs`.
+environment variable `GOGC=100`, or use a smaller number for `--jobs`.
 
 ## Output formats
 
-The flag `-format` selects the output format. The flag `-out` writes the output
+The flag `--format` selects the output format. The flag `--out` writes the output
 to a file.
 
 | Format | Use |
@@ -788,7 +795,7 @@ The notes below the code tell what to do:
 | `why` | The trigger. If more findings of the rule have the same trigger, only the first one shows it. |
 | `if` | The assumptions of a `likely` finding |
 | `gap` | The first part of the proof that gotcha did not find; see [Impact of a finding](#impact-of-a-finding) |
-| `fix` | How to correct the code. For an automatic fix, it shows the change that `-fix` makes. If more findings of the rule have the same general fix, only the first one shows it. |
+| `fix` | How to correct the code. For an automatic fix, it shows the change that `--fix` makes. If more findings of the rule have the same general fix, only the first one shows it. |
 
 On a terminal with colors, the file names are links.
 
@@ -800,7 +807,7 @@ control the terminal.
 
 `gotcha explain` lists the rules. `gotcha explain <rule>` describes one rule,
 how to turn it on or off, and how to ignore one finding. This command accepts the
-flags `-color` and `-h`. Put them before the rule.
+flags `--color` and `-h`.
 
 In the `json` format, a finding has the short `title` that the `pretty` format
 shows. An evidence step can have a `kind`: `conflict` for an operation that is
@@ -809,7 +816,7 @@ part of the defect, or `call` for a call on the way to the next step.
 ### Colors
 
 On a terminal, gotcha uses colors and bold text in the `pretty` format, in its
-messages, and in the help texts. The flag `-color` selects `auto` (the default),
+messages, and in the help texts. The flag `--color` selects `auto` (the default),
 `always`, or `never`. With `auto`, gotcha uses colors only on a terminal, and
 not if the environment variable `NO_COLOR` is set. Standard output and standard
 error are independent: a pipe on one of them does not remove the colors from the
@@ -820,21 +827,21 @@ error is a terminal.
 
 ## Browse the results
 
-`gotcha -serve` analyzes the packages and shows the results in a browser. The UI
+`gotcha --serve` analyzes the packages and shows the results in a browser. The UI
 shows the findings. For each struct, it also shows which accesses hold a lock.
 
 ```sh
-gotcha -serve ./...
+gotcha --serve ./...
 ```
 
-The server listens only on `127.0.0.1`. The default port is 8080. Use `-port`
+The server listens only on `127.0.0.1`. The default port is 8080. Use `--port`
 to change it.
 
 You can also save the results and show them later without a new analysis:
 
 ```sh
-gotcha -export-ui-data=report.json ./...
-gotcha -serve -from-json=report.json
+gotcha --export-ui-data=report.json ./...
+gotcha --serve --from-json=report.json
 ```
 
 ## Develop

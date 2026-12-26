@@ -1,4 +1,4 @@
-// Package tests checks the -include-tests flag.
+// Package tests checks the --include-tests flag.
 package tests
 
 import "sync"

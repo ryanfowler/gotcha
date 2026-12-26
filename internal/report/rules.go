@@ -211,7 +211,7 @@ const (
 	RuleDeferInLoop            = "defer-in-loop"
 )
 
-// Module names, as used by the -enable and -disable flags.
+// Module names, as used by the --enable and --disable flags.
 const (
 	ModuleLocks    = "locks"
 	ModuleUnsafe   = "unsafe"

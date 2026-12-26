@@ -247,7 +247,7 @@ function fixView(finding, fix, index) {
     el("p", null, el("strong", null, "Suggested fix: "), fix.message),
     pre,
     // The command applies only the first fix of a finding.
-    index === 0 && el("p", { class: "note" }, "Run ", el("code", null, "gotcha -fix"), " to apply the suggested fixes."),
+    index === 0 && el("p", { class: "note" }, "Run ", el("code", null, "gotcha --fix"), " to apply the suggested fixes."),
   );
 }
 

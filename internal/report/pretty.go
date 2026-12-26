@@ -238,7 +238,7 @@ func (p *pretty) notes(f Finding) {
 		notes = append(notes, note{style: tty.Dim, name: "gap", text: f.Gap.Detail})
 	}
 	if len(f.Fixes) > 0 {
-		fix := note{style: tty.Green, name: "fix", text: f.Fixes[0].Message + `; run "gotcha -fix" to apply it`}
+		fix := note{style: tty.Green, name: "fix", text: f.Fixes[0].Message + `; run "gotcha --fix" to apply it`}
 		if !p.opts.NoSource {
 			fix.lines = p.diff(f.Fixes[0])
 		}
@@ -1086,7 +1086,7 @@ func (p *pretty) summary(r *Report) {
 		hidden = append(hidden, fmt.Sprintf("%s without proof", Plural(n, "finding")))
 	}
 	if n := p.opts.Unsupported; n > 0 {
-		hidden = append(hidden, fmt.Sprintf("%s without support (-confidence=unsupported)", Plural(n, "finding")))
+		hidden = append(hidden, fmt.Sprintf("%s without support (--confidence=unsupported)", Plural(n, "finding")))
 	}
 	if len(hidden) > 0 || r.Summary.Total > 0 {
 		p.buf.WriteByte('\n')
@@ -1112,7 +1112,7 @@ func (p *pretty) summary(r *Report) {
 		if fixable == 1 {
 			verb = "has"
 		}
-		hint(tty.Green, "tip", fmt.Sprintf(`%s %s an automatic fix; run "gotcha -fix"`, Plural(fixable, "finding"), verb))
+		hint(tty.Green, "tip", fmt.Sprintf(`%s %s an automatic fix; run "gotcha --fix"`, Plural(fixable, "finding"), verb))
 	}
 	if r.Summary.Total > 0 {
 		hint(tty.Green, "tip", `"gotcha explain <rule>" describes a rule and how to ignore a finding`)

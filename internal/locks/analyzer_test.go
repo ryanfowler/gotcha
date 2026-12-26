@@ -107,7 +107,7 @@ func TestMapUse(t *testing.T) {
 }
 
 // TestIncludeTests checks that test files are skipped by default and
-// analyzed with -include-tests.
+// analyzed with --include-tests.
 func TestIncludeTests(t *testing.T) {
 	cfg := locks.DefaultConfig()
 	cfg.IncludeTests = true
@@ -116,7 +116,7 @@ func TestIncludeTests(t *testing.T) {
 	res := analyzertest.Run(discard{t}, testdata, locks.Analyzer, "inference/tests")
 	for _, r := range res {
 		if n := len(r.Diagnostics); n != 0 {
-			t.Errorf("%s: %d diagnostics without -include-tests, want 0", r.Pass.Pkg.Path(), n)
+			t.Errorf("%s: %d diagnostics without --include-tests, want 0", r.Pass.Pkg.Path(), n)
 		}
 	}
 }
@@ -243,7 +243,7 @@ func TestFlags(t *testing.T) {
 	res := analyzertest.Run(discard{t}, testdata, a, "inference/thresholds/limit")
 	for _, r := range res {
 		if n := len(r.Diagnostics); n != 0 {
-			t.Errorf("-min-accesses=5: %d diagnostics, want 0", n)
+			t.Errorf("--min-accesses=5: %d diagnostics, want 0", n)
 		}
 	}
 }

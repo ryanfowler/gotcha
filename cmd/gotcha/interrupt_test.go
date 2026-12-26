@@ -16,9 +16,9 @@ func TestCanceledRun(t *testing.T) {
 	report := filepath.Join(dir, "report.txt")
 	for _, args := range [][]string{
 		{"."},
-		{"-out=" + report, "."},
-		{"-write-baseline=" + report, "."},
-		{"-serve", "-port=0", "."},
+		{"--out=" + report, "."},
+		{"--write-baseline=" + report, "."},
+		{"--serve", "--port=0", "."},
 	} {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()

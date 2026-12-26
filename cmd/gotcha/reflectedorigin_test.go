@@ -69,7 +69,7 @@ func main() {
 }
 `,
 			})
-			rep := jsonReport(t, "-enable="+report.RuleReflectedOrigin, "./...")
+			rep := jsonReport(t, "--enable="+report.RuleReflectedOrigin, "./...")
 			if len(rep.Findings) != tc.found {
 				t.Errorf("got %d findings, want %d:\n%+v", len(rep.Findings), tc.found, rep.Findings)
 			}

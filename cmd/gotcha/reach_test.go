@@ -146,7 +146,7 @@ func TestReach(t *testing.T) {
 			// The second run gets the summaries from the cache. The first run
 			// cannot, because the module is in a new directory.
 			for range 2 {
-				_, out, errOut := gotcha(t, "-format=json", "./...")
+				_, out, errOut := gotcha(t, "--format=json", "./...")
 				var rep report.Report
 				if err := json.Unmarshal([]byte(out), &rep); err != nil {
 					t.Fatalf("%v\n%s%s", err, out, errOut)
@@ -186,11 +186,11 @@ func TestReachSelection(t *testing.T) {
 		want  bool
 		short bool
 	}{
-		{"-enable=", true, true}, {"-enable=locks", true, false}, {"-enable=all", true, false},
-		{"-enable=" + report.RuleUnlockedOutlier, true, false},
-		{"-enable=unlocked-field-access", false, true},
-		{"-disable=" + report.RuleUnlockedOutlier, false, true},
-		{"-disable=locks", false, false},
+		{"--enable=", true, true}, {"--enable=locks", true, false}, {"--enable=all", true, false},
+		{"--enable=" + report.RuleUnlockedOutlier, true, false},
+		{"--enable=unlocked-field-access", false, true},
+		{"--disable=" + report.RuleUnlockedOutlier, false, true},
+		{"--disable=locks", false, false},
 	} {
 		if testing.Short() && !tc.short {
 			continue
@@ -800,7 +800,7 @@ func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 }
 `,
 	})
-	rep := jsonReport(t, "-enable=request-race,lazy-init-race", "./...")
+	rep := jsonReport(t, "--enable=request-race,lazy-init-race", "./...")
 	lazy := map[string]bool{"(*server).tryLate": true, "(*State).Lazy": true, "(*State).UseWarm": true, "useConfig": true, "useReset": true, "usePanic": true}
 	likely := map[string]bool{"(*server).tryLate": true, "page": true, "useReset": true, "usePanic": true, "(*State).Lazy": true, "(*State).UseWarm": true, "useConfig": true, "(*server).hash": true, "(account).sum": true, "(*server).visit": true, "(*server).visitFound": true, "(*user).miss": true}
 	want := map[string]string{ // the function to the consequence
@@ -932,7 +932,7 @@ func (s *server) session(w http.ResponseWriter, r *http.Request) {
 func (x *session) count() { for { time.Sleep(time.Second); x.ticks++ } }
 `,
 	})
-	rep := jsonReport(t, "-enable=request-race", "./...")
+	rep := jsonReport(t, "--enable=request-race", "./...")
 	want := map[string]string{"(*Cache).Reload": "cache.Cache.Config", "(*server).refresh": "main.server.hosts"}
 	for _, f := range rep.Findings {
 		if what := want[f.Symbol]; what == "" || !strings.Contains(f.Message, what) || !strings.Contains(f.Trigger, "refresh") {
@@ -1121,7 +1121,7 @@ func main() {
 }
 `,
 	})
-	rep := jsonReport(t, "-enable=request-race", "./...")
+	rep := jsonReport(t, "--enable=request-race", "./...")
 	want := map[string]string{"(*job).report": "status runs the marked code while a goroutine of the handler", "(*stopped).run": "Two requests", "(*split).run": "Two requests",
 		"(*unlocked).run": "Two requests", "(*helper).run": "Two requests", "(*shared).run": "Two requests"}
 	for _, f := range rep.Findings {
@@ -1259,7 +1259,7 @@ func main() {
 }
 `,
 	})
-	rep := jsonReport(t, "-enable=locks", "-disable=unlocked-access-outlier", "./...")
+	rep := jsonReport(t, "--enable=locks", "--disable=unlocked-access-outlier", "./...")
 	if len(rep.Findings) != 1 || rep.Findings[0].Rule != report.RuleProtectedData || rep.Findings[0].Confidence != report.ConfidenceProven {
 		t.Errorf("got %+v, want one proven protected-data finding", rep.Findings)
 	}
@@ -1312,7 +1312,7 @@ func main() {
 }
 `,
 	})
-	rep := jsonReport(t, "-enable=locks", "-disable=unlocked-access-outlier", "./...")
+	rep := jsonReport(t, "--enable=locks", "--disable=unlocked-access-outlier", "./...")
 	if len(rep.Findings) != 1 || rep.Findings[0].Rule != report.RuleProtectedData || rep.Findings[0].Confidence != report.ConfidenceProven {
 		t.Errorf("got %+v, want one proven protected-data finding", rep.Findings)
 	}
@@ -1389,7 +1389,7 @@ func (l *Log) Get3() int  { l.mu.Lock(); defer l.mu.Unlock(); return l.n + 2 }
 			}
 			maps.Copy(files, tc.files)
 			module(t, files)
-			rep := jsonReport(t, "-enable="+report.RuleUnlockedOutlier, "./...")
+			rep := jsonReport(t, "--enable="+report.RuleUnlockedOutlier, "./...")
 			at := cmp.Or(tc.at, "l.n = n")
 			line := slices.IndexFunc(strings.Split(files["store/store.go"], "\n"), func(s string) bool { return strings.Contains(s, at) }) + 1
 			found := slices.ContainsFunc(rep.Findings, func(f report.Finding) bool {
@@ -1772,7 +1772,7 @@ func main() {
 // checkSymbols runs one rule and compares the functions of the findings with want.
 func checkSymbols(t *testing.T, rule string, want ...string) {
 	t.Helper()
-	rep := jsonReport(t, "-enable="+rule, "./...")
+	rep := jsonReport(t, "--enable="+rule, "./...")
 	var got []string
 	for _, f := range rep.Findings {
 		got = append(got, f.Symbol)
@@ -1879,7 +1879,7 @@ func run() { ` + tc.main + ` }
 
 ` + tc.more + "\n",
 			})
-			rep := jsonReport(t, "-enable="+report.RuleTransportPerCall, "./...")
+			rep := jsonReport(t, "--enable="+report.RuleTransportPerCall, "./...")
 			found := slices.ContainsFunc(rep.Findings, func(f report.Finding) bool { return get == "" || strings.HasSuffix(f.Symbol, "Get") })
 			if found != tc.found {
 				t.Errorf("found = %v, want %v:\n%+v", found, tc.found, rep.Findings)
@@ -1951,12 +1951,12 @@ func main() {
 		}
 		t.Run(tc.name, func(t *testing.T) {
 			module(t, map[string]string{"store/store.go": store + tc.code + "\n", "main.go": main})
-			for _, rules := range []string{"-enable=locks,races", "-enable=protected-data"} {
-				if tc.outlier && rules == "-enable=protected-data" {
+			for _, rules := range []string{"--enable=locks,races", "--enable=protected-data"} {
+				if tc.outlier && rules == "--enable=protected-data" {
 					continue
 				}
 				proven := false
-				for _, f := range jsonReport(t, rules, "-confidence=unsupported", "./...").Findings {
+				for _, f := range jsonReport(t, rules, "--confidence=unsupported", "./...").Findings {
 					proven = proven || f.Confidence == report.ConfidenceProven
 				}
 				if proven != tc.proven {
@@ -2158,7 +2158,7 @@ func another(v any) any { return reflect.New(reflect.TypeOf(v).Elem()).Interface
 				}
 			}
 			module(t, map[string]string{"store/store.go": store, "wrap/wrap.go": wrap, "main.go": code})
-			findings := jsonReport(t, "-enable=protected-data", "./...").Findings
+			findings := jsonReport(t, "--enable=protected-data", "./...").Findings
 			if len(findings) != 1 {
 				t.Fatalf("%d findings, want 1", len(findings))
 			}
@@ -2325,7 +2325,7 @@ func (sv *server) routes() []route { return []route{{"/set", sv.set}, {"/peek", 
 			}
 			files["main.go"] = code
 			module(t, files)
-			findings := jsonReport(t, "-enable=protected-data", "./...").Findings
+			findings := jsonReport(t, "--enable=protected-data", "./...").Findings
 			if len(findings) != 1 {
 				t.Fatalf("%d findings, want 1: %+v", len(findings), findings)
 			}
@@ -2468,7 +2468,7 @@ func main() {
 				routes += "\n\thttp.HandleFunc(\"/second\", " + tc.on + ".second)"
 			}
 			module(t, map[string]string{"store/store.go": store, "main.go": fmt.Sprintf(main, routes, code)})
-			findings := jsonReport(t, "-enable=lock-order-inversion", "./...").Findings
+			findings := jsonReport(t, "--enable=lock-order-inversion", "./...").Findings
 			if len(findings) != 1 {
 				t.Fatalf("%d findings, want 1: %+v", len(findings), findings)
 			}
@@ -2570,7 +2570,7 @@ func main() {
 				code["main.go"] = strings.Replace(code["main.go"], "import (", "import (\n\t_ \"example.com/demo/sub\"", 1)
 			}
 			module(t, code)
-			_, out, _ := gotcha(t, append([]string{"-enable=protected-data", "-confidence=unsupported", "-format=json"}, tc.packages...)...)
+			_, out, _ := gotcha(t, append([]string{"--enable=protected-data", "--confidence=unsupported", "--format=json"}, tc.packages...)...)
 			var rep report.Report
 			if err := json.Unmarshal([]byte(out), &rep); err != nil {
 				t.Fatal(err)

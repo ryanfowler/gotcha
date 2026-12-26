@@ -146,7 +146,7 @@ func (sv *server) show(w http.ResponseWriter, r *http.Request) {
 	for symbol, trigger := range got {
 		t.Errorf("a default run reports %s: %s", symbol, trigger)
 	}
-	if n := len(run("-enable="+report.RuleMixedAtomic, "./...")); n < 4 {
+	if n := len(run("--enable="+report.RuleMixedAtomic, "./...")); n < 4 {
 		t.Errorf("the rule by its name gives %d findings, want at least 4", n)
 	}
 }

@@ -119,15 +119,15 @@ func TestSupport(t *testing.T) {
 				t.Errorf("finding: %t, want %t", got, tc.want)
 			}
 			if !tc.want {
-				if len(outliers(t, "-confidence=unsupported")) == 0 {
+				if len(outliers(t, "--confidence=unsupported")) == 0 {
 					t.Error("no unsupported finding")
 				}
-				if _, out, _ := gotcha(t, "-format=pretty", "./..."); !strings.Contains(out, " without support") {
+				if _, out, _ := gotcha(t, "--format=pretty", "./..."); !strings.Contains(out, " without support") {
 					t.Errorf("the summary does not count the unsupported findings:\n%s", out)
 				}
 			}
 			// The rule reports all its findings if the user names it.
-			if len(outliers(t, "-enable="+report.RuleUnlockedOutlier+","+report.RuleProtectedData)) == 0 {
+			if len(outliers(t, "--enable="+report.RuleUnlockedOutlier+","+report.RuleProtectedData)) == 0 {
 				t.Error("no finding with the name of the rule")
 			}
 		})
@@ -402,7 +402,7 @@ func (s *Server) Last() int { s.mu.Lock(); defer s.mu.Unlock(); s.k.Drop("b"); r
 func (s *Server) Peek() int { return s.k.Len() }
 `,
 	}
-	named := "-enable=" + report.RuleUnlockedOutlier
+	named := "--enable=" + report.RuleUnlockedOutlier
 	module(t, maps.Clone(files))
 	if got := outliers(t, named); len(got) != 0 {
 		t.Errorf("findings %q, want none", got)

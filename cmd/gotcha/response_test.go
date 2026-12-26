@@ -251,7 +251,7 @@ func TestResponsesKeepConnections(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	confidence := make(map[string]string) // by the name of the function
-	for _, f := range jsonReport(t, "-enable=http-body-leak", ".").Findings {
+	for _, f := range jsonReport(t, "--enable=http-body-leak", ".").Findings {
 		confidence[f.Struct] = f.Confidence
 	}
 	for line := range strings.Lines(responses) {
@@ -380,7 +380,7 @@ func transport(rt http.RoundTripper) string {
 `
 	module(t, map[string]string{"main.go": code})
 	got := make(map[int]string)
-	for _, f := range jsonReport(t, "-enable=use-after-error", ".").Findings {
+	for _, f := range jsonReport(t, "--enable=use-after-error", ".").Findings {
 		got[f.Line] = f.Confidence
 	}
 	for i, line := range strings.Split(code, "\n") {

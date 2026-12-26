@@ -32,7 +32,7 @@ func TestMain(m *testing.M) {
 //
 // If a test analyzes the same package again with the same rules, the second run
 // takes the findings from the cache. A test that compares such runs, or that
-// tests the analysis without a cache, must use -cache=false. The tests of the
+// tests the analysis without a cache, must use --cache=false. The tests of the
 // corpus never use the cache, because they measure the analysis.
 func runTests(m *testing.M) int {
 	cache := os.Getenv("GOTCHA_TEST_CACHE")
@@ -126,10 +126,10 @@ func gotcha(t *testing.T, args ...string) (status int, stdout, stderr string) {
 	return status, out.String(), errOut.String()
 }
 
-// jsonReport runs gotcha with -format=json and decodes the report.
+// jsonReport runs gotcha with --format=json and decodes the report.
 func jsonReport(t *testing.T, args ...string) report.Report {
 	t.Helper()
-	_, out, errOut := gotcha(t, append([]string{"-format=json"}, args...)...)
+	_, out, errOut := gotcha(t, append([]string{"--format=json"}, args...)...)
 	var rep report.Report
 	if err := json.Unmarshal([]byte(out), &rep); err != nil {
 		t.Fatalf("%v\n%s%s", err, out, errOut)
@@ -159,7 +159,7 @@ func TestCheckText(t *testing.T) {
 // is not to a terminal has the text format and no colors.
 func TestCheckPretty(t *testing.T) {
 	module(t, map[string]string{"demo.go": demo})
-	status, out, errOut := gotcha(t, "-format=pretty", "./...")
+	status, out, errOut := gotcha(t, "--format=pretty", "./...")
 	if status != exitFindings {
 		t.Fatalf("status = %d, want %d; stderr: %s", status, exitFindings, errOut)
 	}
@@ -180,15 +180,15 @@ func TestCheckPretty(t *testing.T) {
 	if strings.Contains(out, "\x1b[") || errOut != "" {
 		t.Errorf("colors or a status line without a terminal: stdout %q, stderr %q", out, errOut)
 	}
-	if _, out, _ := gotcha(t, "-format=pretty", "-color=always", "./..."); !strings.Contains(out, "\x1b[1;31merror:\x1b[0m") {
-		t.Errorf("-color=always gives no colors:\n%q", out)
+	if _, out, _ := gotcha(t, "--format=pretty", "--color=always", "./..."); !strings.Contains(out, "\x1b[1;31merror:\x1b[0m") {
+		t.Errorf("--color=always gives no colors:\n%q", out)
 	}
 
 	// A baseline accepts the findings; the summary counts them.
-	if status, _, errOut := gotcha(t, "-write-baseline=base.json", "./..."); status != exitClean {
+	if status, _, errOut := gotcha(t, "--write-baseline=base.json", "./..."); status != exitClean {
 		t.Fatalf("write-baseline: status = %d; stderr: %s", status, errOut)
 	}
-	status, out, _ = gotcha(t, "-format=pretty", "-baseline=base.json", "./...")
+	status, out, _ = gotcha(t, "--format=pretty", "--baseline=base.json", "./...")
 	if status != exitClean || !strings.Contains(out, "✔ no findings · 1 package") || !strings.Contains(out, "not shown: 2 findings accepted by the baseline") {
 		t.Errorf("with a baseline: status = %d, output:\n%s", status, out)
 	}
@@ -217,7 +217,7 @@ func (s *Stats) Hits() int64 { return s.hits }
 	if _, out, _ := gotcha(t); strings.Contains(out, "mixed-atomic-access") {
 		t.Errorf("an opt-in rule runs by default:\n%s", out)
 	}
-	status, out, errOut := gotcha(t, "-enable=races,mixed-atomic-access")
+	status, out, errOut := gotcha(t, "--enable=races,mixed-atomic-access")
 	if status != exitFindings {
 		t.Fatalf("status = %d, want %d; stderr: %s", status, exitFindings, errOut)
 	}
@@ -258,7 +258,7 @@ func Sum(values []int) int {
 		t.Fatalf("status = %d, output = %q, stderr = %q; want clean run with inline ignore", status, out, errOut)
 	}
 	basePath := filepath.Join(dir, "base.json")
-	if status, _, errOut := gotcha(t, "-write-baseline="+basePath, "."); status != exitClean {
+	if status, _, errOut := gotcha(t, "--write-baseline="+basePath, "."); status != exitClean {
 		t.Fatalf("write-baseline status = %d, stderr = %s", status, errOut)
 	}
 	base, err := report.LoadBaseline(basePath)
@@ -273,7 +273,7 @@ func Sum(values []int) int {
 func TestCheckFormats(t *testing.T) {
 	dir := module(t, map[string]string{"demo.go": demo})
 
-	status, out, _ := gotcha(t, "-format=json", ".")
+	status, out, _ := gotcha(t, "--format=json", ".")
 	var rep report.Report
 	if err := json.Unmarshal([]byte(out), &rep); err != nil {
 		t.Fatalf("the JSON output does not parse: %v\n%s", err, out)
@@ -290,7 +290,7 @@ func TestCheckFormats(t *testing.T) {
 	// SARIF, to a file. The schema check is in package report.
 	sarif := filepath.Join(dir, "out.sarif")
 	ui := filepath.Join(dir, "ui.json")
-	status, out, _ = gotcha(t, "-format=sarif", "-out="+sarif, "-export-ui-data="+ui, ".")
+	status, out, _ = gotcha(t, "--format=sarif", "--out="+sarif, "--export-ui-data="+ui, ".")
 	if status != exitFindings || out != "" {
 		t.Errorf("status = %d, stdout = %q; want status 1 and no output on stdout", status, out)
 	}
@@ -348,7 +348,7 @@ func (b *Box) Twice() {
 }
 `})
 
-	_, out, _ := gotcha(t, "-format=json", ".")
+	_, out, _ := gotcha(t, "--format=json", ".")
 	var rep report.Report
 	if err := json.Unmarshal([]byte(out), &rep); err != nil {
 		t.Fatal(err)
@@ -366,7 +366,7 @@ func (b *Box) Twice() {
 		t.Errorf("summary: %+v", rep.Summary)
 	}
 
-	_, out, _ = gotcha(t, "-format=sarif", ".")
+	_, out, _ = gotcha(t, "--format=sarif", ".")
 	var log struct {
 		Runs []struct {
 			Results []struct {
@@ -384,14 +384,14 @@ func (b *Box) Twice() {
 		}
 	}
 
-	_, out, _ = gotcha(t, "-format=pretty", "-confidence=proven", ".")
+	_, out, _ = gotcha(t, "--format=pretty", "--confidence=proven", ".")
 	for _, text := range []string{"  proven · deadlock in library code\n", "  why  ", "not shown: 1 finding without proof"} {
 		if !strings.Contains(out, text) {
 			t.Errorf("the output does not contain %q:\n%s", text, out)
 		}
 	}
 	if strings.Contains(out, report.RuleUnlockedFieldAccess) {
-		t.Errorf("-confidence=proven shows a likely finding:\n%s", out)
+		t.Errorf("--confidence=proven shows a likely finding:\n%s", out)
 	}
 
 	// The file sets the default, and the flag replaces it.
@@ -399,13 +399,13 @@ func (b *Box) Twice() {
 	for _, tt := range []struct {
 		args   []string
 		likely bool
-	}{{[]string{"."}, false}, {[]string{"-confidence=likely", "."}, true}} {
+	}{{[]string{"."}, false}, {[]string{"--confidence=likely", "."}, true}} {
 		if _, out, _ := gotcha(t, tt.args...); strings.Contains(out, report.RuleUnlockedFieldAccess) != tt.likely {
 			t.Errorf("gotcha %v with a configuration file:\n%s", tt.args, out)
 		}
 	}
-	if status, _, errOut := gotcha(t, "-confidence=sure", "."); status != exitError || !strings.Contains(errOut, `unknown confidence "sure"`) {
-		t.Errorf("-confidence=sure: status %d, %q", status, errOut)
+	if status, _, errOut := gotcha(t, "--confidence=sure", "."); status != exitError || !strings.Contains(errOut, `unknown confidence "sure"`) {
+		t.Errorf("--confidence=sure: status %d, %q", status, errOut)
 	}
 }
 
@@ -419,15 +419,15 @@ func TestCheckModulesAndTuning(t *testing.T) {
 		want       int
 		in, absent string
 	}{
-		{[]string{"-disable=unsafe"}, exitFindings, "unlocked-field-access", "uintptr-safepoint"},
-		{[]string{"-enable=unsafe"}, exitFindings, "uintptr-safepoint", "unlocked-field-access"},
-		{[]string{"-enable=locks", "-disable=unlocked-field-access"}, exitClean, "", "unlocked-field-access"},
-		{[]string{"-enable=races"}, exitClean, "", "unlocked-field-access"},
-		{[]string{"-disable=uintptr-safepoint"}, exitFindings, "unlocked-field-access", "uintptr-safepoint"},
+		{[]string{"--disable=unsafe"}, exitFindings, "unlocked-field-access", "uintptr-safepoint"},
+		{[]string{"--enable=unsafe"}, exitFindings, "uintptr-safepoint", "unlocked-field-access"},
+		{[]string{"--enable=locks", "--disable=unlocked-field-access"}, exitClean, "", "unlocked-field-access"},
+		{[]string{"--enable=races"}, exitClean, "", "unlocked-field-access"},
+		{[]string{"--disable=uintptr-safepoint"}, exitFindings, "unlocked-field-access", "uintptr-safepoint"},
 		// Six accesses are not enough for a guard that needs seven.
-		{[]string{"-enable=locks", "-min-accesses=7"}, exitClean, "", "unlocked-field-access"},
+		{[]string{"--enable=locks", "--min-accesses=7"}, exitClean, "", "unlocked-field-access"},
 		// Five of six accesses hold the lock: 83%.
-		{[]string{"-enable=locks", "-dominance-ratio=0.9"}, exitClean, "", "unlocked-field-access"},
+		{[]string{"--enable=locks", "--dominance-ratio=0.9"}, exitClean, "", "unlocked-field-access"},
 	} {
 		status, out, errOut := gotcha(t, append(tc.args, ".")...)
 		if status != tc.want {
@@ -444,10 +444,10 @@ func TestCheckIncludeTests(t *testing.T) {
 		"demo.go":      demo,
 		"demo_test.go": "package demo\n\nimport (\n\t\"reflect\"\n\t\"unsafe\"\n)\n\nfunc bad2(p *int) *int {\n\tu := uintptr(unsafe.Pointer(p))\n\tpause()\n\treturn (*int)(unsafe.Pointer(u))\n}\n\nfunc badHeader(b []byte) []byte {\n\tvar h reflect.SliceHeader\n\th.Data = uintptr(unsafe.Pointer(&b[0]))\n\th.Len = len(b)\n\th.Cap = len(b)\n\treturn *(*[]byte)(unsafe.Pointer(&h))\n}\n",
 	})
-	if _, out, _ := gotcha(t, "-enable=unsafe", "."); strings.Contains(out, "demo_test.go") {
+	if _, out, _ := gotcha(t, "--enable=unsafe", "."); strings.Contains(out, "demo_test.go") {
 		t.Errorf("test files must not be analyzed by default:\n%s", out)
 	}
-	_, out, _ := gotcha(t, "-enable=unsafe", "-include-tests", ".")
+	_, out, _ := gotcha(t, "--enable=unsafe", "--include-tests", ".")
 	if !strings.Contains(out, "demo_test.go:11:") {
 		t.Errorf("want a provenance finding in the test file:\n%s", out)
 	}
@@ -470,7 +470,7 @@ func TestCheckIncludeTestsLocks(t *testing.T) {
 			"func (s *Store) half() { s.mu.Lock(); s.n /= 2; s.mu.Unlock() }\n",
 		"ext_test.go": "package demo_test\n\nimport \"example.com/demo\"\n\nvar _ = demo.Bad\n",
 	})
-	status, out, errOut := gotcha(t, "-enable=locks", "-include-tests", ".")
+	status, out, errOut := gotcha(t, "--enable=locks", "--include-tests", ".")
 	if status != exitFindings || strings.Count(out, "demo.go:22:81: warning") != 1 || strings.Count(out, "[unlocked-field-access]") != 1 {
 		t.Errorf("want the finding in demo.go once; status %d:\n%s%s", status, out, errOut)
 	}
@@ -494,7 +494,7 @@ func TestDeterministic(t *testing.T) {
 		runs = 2
 	}
 	for i := range runs {
-		status, out, errOut := gotcha(t, "-cache=false", "-format=json", "-export-ui-data="+ui, ".")
+		status, out, errOut := gotcha(t, "--cache=false", "--format=json", "--export-ui-data="+ui, ".")
 		if status != exitFindings {
 			t.Fatalf("status = %d: %s", status, errOut)
 		}
@@ -528,7 +528,7 @@ func TestWorkspace(t *testing.T) {
 		return dir
 	}
 	dir := checkout()
-	status, out, errOut := gotcha(t, "-format=json", "./b", "./a")
+	status, out, errOut := gotcha(t, "--format=json", "./b", "./a")
 	var rep report.Report
 	if err := json.Unmarshal([]byte(out), &rep); err != nil || status != exitFindings {
 		t.Fatalf("status %d, error %v: %s%s", status, err, out, errOut)
@@ -543,7 +543,7 @@ func TestWorkspace(t *testing.T) {
 	}
 	t.Chdir(dir)
 	data := filepath.Join(t.TempDir(), "ws.json")
-	if status, _, errOut := gotcha(t, "-write-baseline="+data, "./a", "./b"); status != exitClean {
+	if status, _, errOut := gotcha(t, "--write-baseline="+data, "./a", "./b"); status != exitClean {
 		t.Fatalf("write-baseline: status = %d: %s", status, errOut)
 	}
 	if text, _ := os.ReadFile(data); strings.Contains(string(text), dir) || !strings.Contains(string(text), `"b/demo.go"`) {
@@ -552,7 +552,7 @@ func TestWorkspace(t *testing.T) {
 
 	checkout()
 	for _, patterns := range [][]string{{"./a", "./b"}, {"./b", "./a"}, {"./b"}} {
-		if status, out, errOut := gotcha(t, append([]string{"-baseline=" + data}, patterns...)...); status != exitClean {
+		if status, out, errOut := gotcha(t, append([]string{"--baseline=" + data}, patterns...)...); status != exitClean {
 			t.Errorf("%v in a second checkout: status = %d\n%s%s", patterns, status, out, errOut)
 		}
 	}
@@ -564,26 +564,26 @@ func TestBaseline(t *testing.T) {
 	dir := module(t, map[string]string{"demo.go": demo})
 	baseline := filepath.Join(dir, "baseline.json")
 
-	status, out, errOut := gotcha(t, "-write-baseline="+baseline, ".")
+	status, out, errOut := gotcha(t, "--write-baseline="+baseline, ".")
 	if status != exitClean || out != "" {
 		t.Fatalf("write-baseline: status = %d, output = %q, stderr = %q", status, out, errOut)
 	}
-	if status, out, _ := gotcha(t, "-baseline="+baseline, "."); status != exitClean || out != "" {
+	if status, out, _ := gotcha(t, "--baseline="+baseline, "."); status != exitClean || out != "" {
 		t.Fatalf("with the baseline: status = %d, output:\n%s", status, out)
 	}
 
 	// A new baseline that is made with the old one holds all the
 	// findings, not only the new ones.
-	status, _, errOut = gotcha(t, "-baseline="+baseline, "-write-baseline="+baseline, ".")
+	status, _, errOut = gotcha(t, "--baseline="+baseline, "--write-baseline="+baseline, ".")
 	if status != exitClean || !strings.Contains(errOut, "wrote 2 findings") {
 		t.Fatalf("baseline and write-baseline: status = %d, stderr = %q", status, errOut)
 	}
-	if status, out, _ := gotcha(t, "-baseline="+baseline, "."); status != exitClean {
+	if status, out, _ := gotcha(t, "--baseline="+baseline, "."); status != exitClean {
 		t.Fatalf("the new baseline lost findings:\n%s", out)
 	}
 	// The UI data keeps the findings that the new baseline accepts.
 	ui := filepath.Join(dir, "ui.json")
-	if status, _, errOut := gotcha(t, "-write-baseline="+filepath.Join(dir, "b2.json"), "-export-ui-data="+ui, "."); status != exitClean {
+	if status, _, errOut := gotcha(t, "--write-baseline="+filepath.Join(dir, "b2.json"), "--export-ui-data="+ui, "."); status != exitClean {
 		t.Fatalf("status = %d: %s", status, errOut)
 	}
 	var exported report.Report
@@ -598,14 +598,14 @@ func TestBaseline(t *testing.T) {
 	if status, out, _ := gotcha(t, "."); status != exitFindings || !strings.Contains(out, "demo.go:32:81") {
 		t.Fatalf("without the baseline, the finding must be at line 32; status %d:\n%s", status, out)
 	}
-	if status, out, _ := gotcha(t, "-baseline="+baseline, "."); status != exitClean || out != "" {
+	if status, out, _ := gotcha(t, "--baseline="+baseline, "."); status != exitClean || out != "" {
 		t.Errorf("findings that moved by 10 lines must stay hidden; status %d:\n%s", status, out)
 	}
 
 	// A new finding in another function is reported, alone.
 	added := moved + "\nfunc Bad2(p *int) *int {\n\tu := uintptr(unsafe.Pointer(p))\n\tpause()\n\treturn (*int)(unsafe.Pointer(u))\n}\n"
 	write(t, source, added)
-	status, out, _ = gotcha(t, "-baseline="+baseline, ".")
+	status, out, _ = gotcha(t, "--baseline="+baseline, ".")
 	if status != exitFindings || !strings.Contains(out, "demo.go:45:30: error") || strings.Count(out, "[uintptr-safepoint]") != 1 || strings.Contains(out, "unlocked-field-access") {
 		t.Errorf("want only the new finding at line 45; status %d:\n%s", status, out)
 	}
@@ -618,26 +618,26 @@ func TestErrors(t *testing.T) {
 		"bad.json":      "{",
 	})
 	for name, args := range map[string][]string{
-		"unknown flag":            {"-nope"},
-		"unknown format":          {"-format=xml", "."},
-		"unknown color mode":      {"-color=blue", "."},
-		"unknown module":          {"-enable=lock", "."},
-		"nothing enabled":         {"-disable=locks,unsafe,races,leaks,security", "."},
-		"bad ratio":               {"-dominance-ratio=0.3", "."},
-		"bad min-accesses":        {"-min-accesses=0", "."},
-		"ratio is not a number":   {"-dominance-ratio=NaN", "."},
-		"flag after package":      {".", "-format=json"},
+		"unknown flag":            {"--nope"},
+		"unknown format":          {"--format=xml", "."},
+		"unknown color mode":      {"--color=blue", "."},
+		"unknown module":          {"--enable=lock", "."},
+		"nothing enabled":         {"--disable=locks,unsafe,races,leaks,security", "."},
+		"bad ratio":               {"--dominance-ratio=0.3", "."},
+		"bad min-accesses":        {"--min-accesses=0", "."},
+		"ratio is not a number":   {"--dominance-ratio=NaN", "."},
+		"old flag syntax":         {"-format=json", "."},
 		"type error":              {"./broken"},
-		"baseline with an error":  {"-write-baseline=" + filepath.Join(dir, "new.json"), "./..."},
-		"fix with an error":       {"-fix", "./..."},
+		"baseline with an error":  {"--write-baseline=" + filepath.Join(dir, "new.json"), "./..."},
+		"fix with an error":       {"--fix", "./..."},
 		"no such package":         {"./missing"},
-		"missing baseline":        {"-baseline=" + filepath.Join(dir, "none.json"), "."},
-		"broken baseline":         {"-baseline=" + filepath.Join(dir, "bad.json"), "."},
-		"unwritable output":       {"-out=" + filepath.Join(dir, "no", "such", "dir", "out.txt"), "."},
-		"port without serve":      {"-port=8080", "."},
-		"from-json without serve": {"-from-json=" + filepath.Join(dir, "bad.json")},
-		"serve with format":       {"-serve", "-format=json", "."},
-		"serve with fix":          {"-serve", "-fix", "."},
+		"missing baseline":        {"--baseline=" + filepath.Join(dir, "none.json"), "."},
+		"broken baseline":         {"--baseline=" + filepath.Join(dir, "bad.json"), "."},
+		"unwritable output":       {"--out=" + filepath.Join(dir, "no", "such", "dir", "out.txt"), "."},
+		"port without serve":      {"--port=8080", "."},
+		"from-json without serve": {"--from-json=" + filepath.Join(dir, "bad.json")},
+		"serve with format":       {"--serve", "--format=json", "."},
+		"serve with fix":          {"--serve", "--fix", "."},
 	} {
 		if status, _, errOut := gotcha(t, args...); status != exitError || errOut == "" {
 			t.Errorf("%s: status = %d, stderr = %q; want status %d and a message", name, status, errOut, exitError)
@@ -651,7 +651,7 @@ func TestBrokenPackage(t *testing.T) {
 		"demo.go":       demo,
 		"broken/bad.go": "package broken\n\nfunc F() int { return undefined }\n",
 	})
-	status, out, errOut := gotcha(t, "-cache=false", "-format=text", "./...")
+	status, out, errOut := gotcha(t, "--cache=false", "--format=text", "./...")
 	if status != exitError || !strings.Contains(out, "unlocked-field-access") {
 		t.Errorf("status = %d, want %d and the findings of demo.go:\n%s", status, exitError, out)
 	}
@@ -675,12 +675,9 @@ func TestModuleHint(t *testing.T) {
 // A wrong flag value is reported before the packages load.
 func TestFlagErrorsFirst(t *testing.T) {
 	module(t, map[string]string{"demo.go": demo})
-	_, _, errOut := gotcha(t, "-enable=nope", "./missing")
+	_, _, errOut := gotcha(t, "--enable=nope", "./missing")
 	if !strings.Contains(errOut, `"nope"`) || strings.Contains(errOut, "missing") {
 		t.Errorf("want only the error about the flag, got %q", errOut)
-	}
-	if _, _, errOut := gotcha(t, ".", "-format=json"); !strings.Contains(errOut, "before the packages") || strings.Contains(errOut, "-: ") {
-		t.Errorf("want advice about the flag order, got %q", errOut)
 	}
 }
 
@@ -708,13 +705,13 @@ func TestVersionAndHelp(t *testing.T) {
 	}
 	for _, args := range [][]string{{"help"}, {"-h"}} {
 		status, out, errOut := gotcha(t, args...)
-		if status != exitClean || !strings.Contains(out, "gotcha [flags] [packages]") || !strings.Contains(out, "-baseline") || !strings.Contains(out, "-serve") || !strings.Contains(out, "Rule selection:") || errOut != "" {
+		if status != exitClean || !strings.Contains(out, "gotcha [flags] [packages]") || !strings.Contains(out, "--baseline") || !strings.Contains(out, "--serve") || !strings.Contains(out, "Rule selection:") || errOut != "" {
 			t.Errorf("%v: status = %d, stdout = %q, stderr = %q", args, status, out, errOut)
 		}
 	}
 	// A wrong flag gives the error and a hint, not the whole help text.
-	if _, _, errOut := gotcha(t, "-nope"); !strings.Contains(errOut, "-nope") || strings.Count(errOut, "\n") != 1 {
-		t.Errorf("-nope: stderr = %q", errOut)
+	if _, _, errOut := gotcha(t, "--nope"); !strings.Contains(errOut, "--nope") || strings.Count(errOut, "\n") != 1 {
+		t.Errorf("--nope: stderr = %q", errOut)
 	}
 }
 
@@ -729,14 +726,14 @@ func TestExplain(t *testing.T) {
 	status, out, _ = gotcha(t, "explain", "mixed-atomic-access")
 	for _, want := range []string{
 		"mixed-atomic-access · races module · warning\n",
-		"gotcha -enable=races,mixed-atomic-access ./...\n",
+		"gotcha --enable=races,mixed-atomic-access ./...\n",
 		"//gotcha:ignore mixed-atomic-access <reason>\n",
 	} {
 		if status != exitClean || !strings.Contains(out, want) {
 			t.Errorf("explain mixed-atomic-access: status = %d, want %q in the output:\n%s", status, want, out)
 		}
 	}
-	if _, out, _ = gotcha(t, "explain", "goroutine-race"); !strings.Contains(out, "gotcha -disable=goroutine-race ./...\n") {
+	if _, out, _ = gotcha(t, "explain", "goroutine-race"); !strings.Contains(out, "gotcha --disable=goroutine-race ./...\n") {
 		t.Errorf("explain goroutine-race:\n%s", out)
 	}
 	if status, _, errOut := gotcha(t, "explain", "nope"); status != exitError || !strings.Contains(errOut, `unknown rule "nope"`) {
@@ -759,7 +756,7 @@ func Sum(values []int) int {
 	return total
 }
 `})
-	_, out, errOut := gotcha(t, "-format=json", ".")
+	_, out, errOut := gotcha(t, "--format=json", ".")
 	var rep report.Report
 	if err := json.Unmarshal([]byte(out), &rep); err != nil || len(rep.Findings) != 1 {
 		t.Fatalf("output: %v\n%s%s", err, out, errOut)
@@ -779,7 +776,7 @@ func TestSelfCheck(t *testing.T) {
 		t.Skip("loads and analyzes the whole module")
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if status, out, errOut := gotcha(t, "-cache=false", "./..."); status != exitClean {
+	if status, out, errOut := gotcha(t, "--cache=false", "./..."); status != exitClean {
 		t.Errorf("status = %d\n%s%s", status, out, errOut)
 	}
 }
@@ -793,7 +790,7 @@ func TestServe(t *testing.T) {
 		"user/user.go":  "package user\n\nimport \"example.com/demo/broken\"\n\nvar X = broken.F()\n",
 	})
 	ui := filepath.Join(dir, "ui.json")
-	if status, _, errOut := gotcha(t, "-out="+os.DevNull, "-export-ui-data="+ui, "."); status != exitFindings {
+	if status, _, errOut := gotcha(t, "--out="+os.DevNull, "--export-ui-data="+ui, "."); status != exitFindings {
 		t.Fatalf("status = %d: %s", status, errOut)
 	}
 	// The UI finds each lock finding through the matrix of its struct.
@@ -816,10 +813,10 @@ func TestServe(t *testing.T) {
 		}
 	}
 	for name, args := range map[string][]string{
-		"from a file":      {"-serve", "-port=0", "-from-json=" + ui},
-		"from an analysis": {"-serve", "-port=0", "-enable=unsafe", "."},
+		"from a file":      {"--serve", "--port=0", "--from-json=" + ui},
+		"from an analysis": {"--serve", "--port=0", "--enable=unsafe", "."},
 		// The server shows the packages that compile.
-		"with broken packages": {"-serve", "-port=0", "-enable=unsafe", "./..."},
+		"with broken packages": {"--serve", "--port=0", "--enable=unsafe", "./..."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -883,13 +880,13 @@ func TestServe(t *testing.T) {
 			}
 		})
 	}
-	if status, _, errOut := gotcha(t, "-serve", "-from-json="+filepath.Join(dir, "none.json")); status != exitError || errOut == "" {
+	if status, _, errOut := gotcha(t, "--serve", "--from-json="+filepath.Join(dir, "none.json")); status != exitError || errOut == "" {
 		t.Errorf("a missing file: status = %d, stderr = %q", status, errOut)
 	}
-	if status, _, errOut := gotcha(t, "-serve", "-port=0", "./broken", "./user"); status != exitError || !strings.Contains(errOut, "undefined") {
+	if status, _, errOut := gotcha(t, "--serve", "--port=0", "./broken", "./user"); status != exitError || !strings.Contains(errOut, "undefined") {
 		t.Errorf("only broken packages: status = %d, stderr = %q", status, errOut)
 	}
-	if status, _, errOut := gotcha(t, "-serve", "-port=70000", "-from-json="+ui); status != exitError || errOut == "" {
+	if status, _, errOut := gotcha(t, "--serve", "--port=70000", "--from-json="+ui); status != exitError || errOut == "" {
 		t.Errorf("an invalid port: status = %d, stderr = %q", status, errOut)
 	}
 }
@@ -921,21 +918,21 @@ func OK() int { return 1 }
 	}
 
 	// CLI flags override config values.
-	status, out, errOut = gotcha(t, "-enable=locks", "-format=text", ".")
+	status, out, errOut = gotcha(t, "--enable=locks", "--format=text", ".")
 	if status != exitFindings || !strings.Contains(out, "[unlocked-field-access]") || strings.Contains(out, "uintptr-safepoint") {
 		t.Errorf("CLI override failed: status=%d out=%q err=%q", status, out, errOut)
 	}
 
-	// -config="" disables auto-discovery.
-	status, out, errOut = gotcha(t, "-config=", ".")
+	// --config="" disables auto-discovery.
+	status, out, errOut = gotcha(t, "--config=", ".")
 	if status != exitFindings || !strings.Contains(out, "[unlocked-field-access]") || !strings.Contains(out, "[uintptr-safepoint]") {
-		t.Errorf("-config=\"\" failed: status=%d out=%q err=%q", status, out, errOut)
+		t.Errorf("--config=\"\" failed: status=%d out=%q err=%q", status, out, errOut)
 	}
 
 	// Auto-discovery walks up from a subdirectory, and resolves relative baseline
 	// paths against the config file's directory.
 	basePath := filepath.Join(dir, "base.json")
-	if status, _, errOut := gotcha(t, "-config=", "-write-baseline="+basePath, "."); status != exitClean {
+	if status, _, errOut := gotcha(t, "--config=", "--write-baseline="+basePath, "."); status != exitClean {
 		t.Fatalf("write-baseline: status=%d err=%s", status, errOut)
 	}
 	cfgWithBase := filepath.Join(dir, ".gotcha.json")
@@ -945,7 +942,7 @@ func OK() int { return 1 }
 		t.Errorf("subdir auto-discovery with relative baseline: status=%d out=%q err=%q", status, out, errOut)
 	}
 
-	// -include-tests=false overrides include_tests: true from config.
+	// --include-tests=false overrides include_tests: true from config.
 	t.Chdir(dir)
 	write(t, filepath.Join(dir, "demo_test.go"), `package demo
 
@@ -961,18 +958,18 @@ func badInTest(p *int) *int {
 	if _, out, _ := gotcha(t, "."); !strings.Contains(out, "demo_test.go:") {
 		t.Errorf("include_tests: true in config should analyze demo_test.go:\n%s", out)
 	}
-	if _, out, _ := gotcha(t, "-include-tests=false", "."); strings.Contains(out, "demo_test.go:") {
-		t.Errorf("-include-tests=false should override config:\n%s", out)
+	if _, out, _ := gotcha(t, "--include-tests=false", "."); strings.Contains(out, "demo_test.go:") {
+		t.Errorf("--include-tests=false should override config:\n%s", out)
 	}
 
-	// Config with a baseline that does not exist yet still allows -write-baseline.
+	// Config with a baseline that does not exist yet still allows --write-baseline.
 	newBase := filepath.Join(dir, "fresh-base.json")
 	write(t, filepath.Join(dir, ".gotcha.json"), `{"baseline": "fresh-base.json"}`)
-	if status, _, errOut := gotcha(t, "-write-baseline="+newBase, "."); status != exitClean {
+	if status, _, errOut := gotcha(t, "--write-baseline="+newBase, "."); status != exitClean {
 		t.Fatalf("write-baseline with missing config baseline: status=%d err=%s", status, errOut)
 	}
 
-	// Explicit -config path and error cases (errors name the config file).
+	// Explicit --config path and error cases (errors name the config file).
 	t.Chdir(dir)
 	for name, content := range map[string]string{
 		"unknown field": `{"nope": true}`,
@@ -983,22 +980,22 @@ func badInTest(p *int) *int {
 	} {
 		p := filepath.Join(dir, strings.ReplaceAll(name, " ", "_")+".json")
 		write(t, p, content)
-		if status, _, errOut := gotcha(t, "-config="+p, "."); status != exitError || !strings.Contains(errOut, p) {
+		if status, _, errOut := gotcha(t, "--config="+p, "."); status != exitError || !strings.Contains(errOut, p) {
 			t.Errorf("%s: status=%d err=%q, want exitError naming %s", name, status, errOut, p)
 		}
 	}
-	if status, _, errOut := gotcha(t, "-config="+filepath.Join(dir, "missing.json"), "."); status != exitError || errOut == "" {
+	if status, _, errOut := gotcha(t, "--config="+filepath.Join(dir, "missing.json"), "."); status != exitError || errOut == "" {
 		t.Errorf("missing config: status=%d err=%q, want exitError", status, errOut)
 	}
 
-	// serve -from-json ignores a broken .gotcha.json.
+	// serve --from-json ignores a broken .gotcha.json.
 	ui := filepath.Join(dir, "ui.json")
-	if status, _, errOut := gotcha(t, "-config=", "-out="+os.DevNull, "-export-ui-data="+ui, "."); status != exitFindings {
+	if status, _, errOut := gotcha(t, "--config=", "--out="+os.DevNull, "--export-ui-data="+ui, "."); status != exitFindings {
 		t.Fatalf("export ui data: status=%d err=%s", status, errOut)
 	}
 	write(t, filepath.Join(dir, ".gotcha.json"), `{"broken": 1}`)
-	if status, _, errOut := serveOnce(t, "-serve", "-port=0", "-from-json="+ui); status != exitClean {
-		t.Errorf("serve -from-json status = %d, stderr = %s", status, errOut)
+	if status, _, errOut := serveOnce(t, "--serve", "--port=0", "--from-json="+ui); status != exitClean {
+		t.Errorf("serve --from-json status = %d, stderr = %s", status, errOut)
 	}
 }
 
@@ -1043,44 +1040,44 @@ func BadB(p *int) *int {
 	})
 
 	// Only report findings in b.go.
-	status, out, errOut := gotcha(t, "-changed-files=b.go", ".")
+	status, out, errOut := gotcha(t, "--changed-files=b.go", ".")
 	if status != exitFindings || !strings.Contains(out, "b.go:") || strings.Contains(out, "a.go:") {
-		t.Errorf("-changed-files=b.go: status=%d out=%q err=%q", status, out, errOut)
+		t.Errorf("--changed-files=b.go: status=%d out=%q err=%q", status, out, errOut)
 	}
 
 	// Absolute path works too.
-	status, out, errOut = gotcha(t, "-changed-files="+filepath.Join(dir, "a.go"), ".")
+	status, out, errOut = gotcha(t, "--changed-files="+filepath.Join(dir, "a.go"), ".")
 	if status != exitFindings || !strings.Contains(out, "a.go:") || strings.Contains(out, "b.go:") {
-		t.Errorf("-changed-files=<abs>: status=%d out=%q err=%q", status, out, errOut)
+		t.Errorf("--changed-files=<abs>: status=%d out=%q err=%q", status, out, errOut)
 	}
 
-	// Explicit empty -changed-files reports nothing.
-	status, out, errOut = gotcha(t, "-changed-files=", ".")
+	// Explicit empty --changed-files reports nothing.
+	status, out, errOut = gotcha(t, "--changed-files=", ".")
 	if status != exitClean || out != "" {
-		t.Errorf("-changed-files=\"\": status=%d out=%q err=%q", status, out, errOut)
+		t.Errorf("--changed-files=\"\": status=%d out=%q err=%q", status, out, errOut)
 	}
 
 	// Newline-separated list works (e.g. from git diff --name-only).
-	status, out, errOut = gotcha(t, "-changed-files=b.go\n", ".")
+	status, out, errOut = gotcha(t, "--changed-files=b.go\n", ".")
 	if status != exitFindings || !strings.Contains(out, "b.go:") || strings.Contains(out, "a.go:") {
-		t.Errorf("newline-separated -changed-files: status=%d out=%q err=%q", status, out, errOut)
+		t.Errorf("newline-separated --changed-files: status=%d out=%q err=%q", status, out, errOut)
 	}
 
 	// Nonexistent path warns on stderr but does not fail.
-	status, out, errOut = gotcha(t, "-changed-files=deleted.go,b.go", ".")
+	status, out, errOut = gotcha(t, "--changed-files=deleted.go,b.go", ".")
 	if status != exitFindings || !strings.Contains(out, "b.go:") || !strings.Contains(errOut, "does not exist") {
-		t.Errorf("nonexistent -changed-files: status=%d out=%q err=%q", status, out, errOut)
+		t.Errorf("nonexistent --changed-files: status=%d out=%q err=%q", status, out, errOut)
 	}
 
 	// Directory path is rejected.
-	if status, _, errOut = gotcha(t, "-changed-files=.", "."); status != exitError || !strings.Contains(errOut, "directory") {
-		t.Errorf("directory -changed-files: status=%d err=%q", status, errOut)
+	if status, _, errOut = gotcha(t, "--changed-files=.", "."); status != exitError || !strings.Contains(errOut, "directory") {
+		t.Errorf("directory --changed-files: status=%d err=%q", status, errOut)
 	}
 
-	// -write-baseline still snapshots all findings even when -changed-files is set.
+	// --write-baseline still snapshots all findings even when --changed-files is set.
 	basePath := filepath.Join(dir, "all-base.json")
-	if status, _, errOut = gotcha(t, "-changed-files=b.go", "-write-baseline="+basePath, "."); status != exitClean {
-		t.Fatalf("write-baseline with -changed-files: status=%d err=%s", status, errOut)
+	if status, _, errOut = gotcha(t, "--changed-files=b.go", "--write-baseline="+basePath, "."); status != exitClean {
+		t.Fatalf("write-baseline with --changed-files: status=%d err=%s", status, errOut)
 	}
 	base, err := report.LoadBaseline(basePath)
 	if err != nil {
@@ -1116,7 +1113,7 @@ func Load(p *int64) int64 { return atomic.LoadInt64(p) }
 func Other() int { return 1 }
 `,
 	})
-	const enable = "-enable=mixed-atomic-access"
+	const enable = "--enable=mixed-atomic-access"
 	for _, tc := range []struct {
 		changed string
 		want    int
@@ -1125,13 +1122,13 @@ func Other() int { return 1 }
 		{"counter.go", exitFindings}, // only the evidence is in this file
 		{"other.go", exitClean},
 	} {
-		status, out, errOut := gotcha(t, enable, "-changed-files="+tc.changed, ".")
+		status, out, errOut := gotcha(t, enable, "--changed-files="+tc.changed, ".")
 		if status != tc.want || strings.HasPrefix(out, "read.go:5:") != (tc.want == exitFindings) {
 			t.Errorf("changed %s: status = %d, stdout = %q, stderr = %q", tc.changed, status, out, errOut)
 		}
 	}
 
-	// The flag -fix does not edit a file that is not selected.
+	// The flag --fix does not edit a file that is not selected.
 	source := func() string {
 		t.Helper()
 		data, err := os.ReadFile(filepath.Join(dir, "read.go"))
@@ -1141,11 +1138,11 @@ func Other() int { return 1 }
 		return string(data)
 	}
 	before := source()
-	if status, _, errOut := gotcha(t, enable, "-changed-files=counter.go", "-fix", "."); status != exitFindings || strings.Contains(errOut, "applied") || source() != before {
-		t.Errorf("-fix with counter.go: status = %d, stderr = %q, read.go:\n%s", status, errOut, source())
+	if status, _, errOut := gotcha(t, enable, "--changed-files=counter.go", "--fix", "."); status != exitFindings || strings.Contains(errOut, "applied") || source() != before {
+		t.Errorf("--fix with counter.go: status = %d, stderr = %q, read.go:\n%s", status, errOut, source())
 	}
-	if status, out, errOut := gotcha(t, enable, "-changed-files=read.go", "-fix", "."); status != exitClean || !strings.Contains(errOut, "applied 1 fix ") {
-		t.Errorf("-fix with read.go: status = %d, stdout = %q, stderr = %q", status, out, errOut)
+	if status, out, errOut := gotcha(t, enable, "--changed-files=read.go", "--fix", "."); status != exitClean || !strings.Contains(errOut, "applied 1 fix ") {
+		t.Errorf("--fix with read.go: status = %d, stdout = %q, stderr = %q", status, out, errOut)
 	}
 }
 
@@ -1180,7 +1177,7 @@ func GoodB() int { return 1 }
 	gitRun("commit", "-m", "initial")
 
 	// Clean relative to HEAD: even though a.go has a finding, nothing changed.
-	if status, out, errOut := gotcha(t, "-diff-base=HEAD", "."); status != exitClean || out != "" {
+	if status, out, errOut := gotcha(t, "--diff-base=HEAD", "."); status != exitClean || out != "" {
 		t.Fatalf("clean diff-base: status=%d out=%q err=%q", status, out, errOut)
 	}
 
@@ -1198,7 +1195,7 @@ func Bad%s(p *int) *int {
 	write(t, filepath.Join(dir, "b.go"), strings.ReplaceAll(badFile, "%s", "B"))
 	write(t, filepath.Join(dir, "c.go"), strings.ReplaceAll(badFile, "%s", "C"))
 
-	status, out, errOut := gotcha(t, "-diff-base=HEAD", ".")
+	status, out, errOut := gotcha(t, "--diff-base=HEAD", ".")
 	if status != exitFindings {
 		t.Fatalf("status=%d out=%q err=%q", status, out, errOut)
 	}
@@ -1220,7 +1217,7 @@ func Bad%s(p *int) *int {
 	write(t, filepath.Join(subDir, "s1.go"), strings.ReplaceAll(subBadFile, "%s", "S1")+"\nfunc pause() {}\n")
 	write(t, filepath.Join(subDir, "s2.go"), strings.ReplaceAll(subBadFile, "%s", "S2"))
 	t.Chdir(subDir)
-	status, out, errOut = gotcha(t, "-diff-base=HEAD", ".")
+	status, out, errOut = gotcha(t, "--diff-base=HEAD", ".")
 	if status != exitFindings || !strings.Contains(out, "s1.go:") || !strings.Contains(out, "s2.go:") {
 		t.Errorf("subdir + diff.relative=true: status=%d out=%q err=%q", status, out, errOut)
 	}
@@ -1241,18 +1238,18 @@ func Bad%s(p *int) *int {
 	gitRun("commit", "-m", "main-only commit")
 	baseBranch := strings.TrimSpace(gitRun("rev-parse", "--abbrev-ref", "HEAD"))
 	gitRun("checkout", "feature")
-	if status, out, errOut := gotcha(t, "-diff-base="+baseBranch, "."); status != exitClean || out != "" {
+	if status, out, errOut := gotcha(t, "--diff-base="+baseBranch, "."); status != exitClean || out != "" {
 		t.Errorf("merge-base should ignore main-only changes: status=%d out=%q err=%q", status, out, errOut)
 	}
 
 	// Invalid and empty diff-base return exitError.
-	if status, _, errOut := gotcha(t, "-diff-base=", "."); status != exitError || errOut == "" {
+	if status, _, errOut := gotcha(t, "--diff-base=", "."); status != exitError || errOut == "" {
 		t.Errorf("empty diff-base: status=%d err=%q", status, errOut)
 	}
-	if status, _, errOut := gotcha(t, "-diff-base=no-such-ref", "."); status != exitError || errOut == "" {
+	if status, _, errOut := gotcha(t, "--diff-base=no-such-ref", "."); status != exitError || errOut == "" {
 		t.Errorf("invalid diff-base: status=%d err=%q", status, errOut)
 	}
-	if status, _, errOut := gotcha(t, "-diff-base=--help", "."); status != exitError || errOut == "" {
+	if status, _, errOut := gotcha(t, "--diff-base=--help", "."); status != exitError || errOut == "" {
 		t.Errorf("flag-like diff-base: status=%d err=%q", status, errOut)
 	}
 }
@@ -1327,15 +1324,15 @@ func GetGlobal() int64  { return globalHits }
 		"gen.go":  genSrc,
 	})
 
-	// -fix cannot be combined with -write-baseline.
-	if status, _, errOut := gotcha(t, "-fix", "-write-baseline=b.json", "."); status != exitError || !strings.Contains(errOut, "-write-baseline") {
-		t.Fatalf("-fix + -write-baseline: status=%d err=%q", status, errOut)
+	// --fix cannot be combined with --write-baseline.
+	if status, _, errOut := gotcha(t, "--fix", "--write-baseline=b.json", "."); status != exitError || !strings.Contains(errOut, "--write-baseline") {
+		t.Fatalf("--fix + --write-baseline: status=%d err=%q", status, errOut)
 	}
 
-	// -fix scoped to stats.go via -changed-files fixes all 5 findings and exits 0.
-	status, out, errOut := gotcha(t, "-enable=mixed-atomic-access", "-changed-files=stats.go", "-fix", ".")
+	// --fix scoped to stats.go via --changed-files fixes all 5 findings and exits 0.
+	status, out, errOut := gotcha(t, "--enable=mixed-atomic-access", "--changed-files=stats.go", "--fix", ".")
 	if status != exitClean || out != "" {
-		t.Fatalf("scoped -fix status = %d, want %d; out=%q stderr=%q", status, exitClean, out, errOut)
+		t.Fatalf("scoped --fix status = %d, want %d; out=%q stderr=%q", status, exitClean, out, errOut)
 	}
 	if !strings.Contains(errOut, "applied 5 fixes in 1 file") {
 		t.Errorf("unexpected fix summary: %q", errOut)
@@ -1358,8 +1355,8 @@ func GetGlobal() int64  { return globalHits }
 		}
 	}
 
-	// Running -fix on edge.go and gen.go must leave both completely untouched.
-	if status, _, errOut := gotcha(t, "-enable=mixed-atomic-access", "-changed-files=edge.go,gen.go", "-fix", "."); status != exitFindings || strings.Contains(errOut, "applied") {
+	// Running --fix on edge.go and gen.go must leave both completely untouched.
+	if status, _, errOut := gotcha(t, "--enable=mixed-atomic-access", "--changed-files=edge.go,gen.go", "--fix", "."); status != exitFindings || strings.Contains(errOut, "applied") {
 		t.Errorf("edge/generated files should not be modified: status=%d err=%q", status, errOut)
 	}
 	gotEdge, _ := os.ReadFile(filepath.Join(dir, "edge.go"))
@@ -1372,11 +1369,11 @@ func GetGlobal() int64  { return globalHits }
 	}
 
 	// Re-checking stats.go must be completely clean and compile.
-	if status, out, errOut := gotcha(t, "-enable=mixed-atomic-access", "-changed-files=stats.go", "."); status != exitClean || out != "" {
-		t.Errorf("after -fix, stats.go should be clean: status=%d out=%q err=%q", status, out, errOut)
+	if status, out, errOut := gotcha(t, "--enable=mixed-atomic-access", "--changed-files=stats.go", "."); status != exitClean || out != "" {
+		t.Errorf("after --fix, stats.go should be clean: status=%d out=%q err=%q", status, out, errOut)
 	}
 
-	// After -fix modifies a file, remaining findings in JSON and UI data must
+	// After --fix modifies a file, remaining findings in JSON and UI data must
 	// not keep fixes with stale byte offsets.
 	overlapDir := module(t, map[string]string{
 		"overlap.go": `package overlap
@@ -1395,9 +1392,9 @@ func (c *C) Get() int64 { return c.n }
 `,
 	})
 	uiPath := filepath.Join(overlapDir, "ui.json")
-	status, out, errOut = gotcha(t, "-enable=mixed-atomic-access", "-fix", "-format=json", "-export-ui-data="+uiPath, ".")
+	status, out, errOut = gotcha(t, "--enable=mixed-atomic-access", "--fix", "--format=json", "--export-ui-data="+uiPath, ".")
 	if status != exitFindings {
-		t.Fatalf("overlap -fix status = %d, want %d; out=%q stderr=%q", status, exitFindings, out, errOut)
+		t.Fatalf("overlap --fix status = %d, want %d; out=%q stderr=%q", status, exitFindings, out, errOut)
 	}
 	if !strings.Contains(errOut, "applied 2 fixes in 1 file") {
 		t.Errorf("unexpected overlap fix summary: %q", errOut)
@@ -1443,12 +1440,12 @@ func Run() int {
 	})
 	cacheDir := filepath.Join(t.TempDir(), "cache")
 
-	// 1. Cold run with -cache-dir populates cache and matches the output without a cache.
-	status1, out1, err1 := gotcha(t, "-format=json", "-cache-dir="+cacheDir, "./...")
+	// 1. Cold run with --cache-dir populates cache and matches the output without a cache.
+	status1, out1, err1 := gotcha(t, "--format=json", "--cache-dir="+cacheDir, "./...")
 	if status1 != exitFindings {
 		t.Fatalf("cold run: status=%d err=%s", status1, err1)
 	}
-	statusNoCache, outNoCache, errNoCache := gotcha(t, "-format=json", "-cache=false", "./...")
+	statusNoCache, outNoCache, errNoCache := gotcha(t, "--format=json", "--cache=false", "./...")
 	if statusNoCache != exitFindings || out1 != outNoCache {
 		t.Fatalf("cold vs uncached mismatch: status=%d err=%s\ncold:\n%s\nuncached:\n%s", statusNoCache, errNoCache, out1, outNoCache)
 	}
@@ -1466,14 +1463,14 @@ func Run() int {
 	}
 
 	// 2. Warm run returns identical output.
-	status2, out2, err2 := gotcha(t, "-format=json", "-cache-dir="+cacheDir, "./...")
+	status2, out2, err2 := gotcha(t, "--format=json", "--cache-dir="+cacheDir, "./...")
 	if status2 != exitFindings || out2 != out1 {
 		t.Fatalf("warm run mismatch: status=%d err=%s\nwarm:\n%s\ncold:\n%s", status2, err2, out2, out1)
 	}
 
 	// 3. Corrupting a cache file recovers transparently.
 	write(t, cacheFiles[0], "{corrupt")
-	statusCorrupt, outCorrupt, errCorrupt := gotcha(t, "-format=json", "-cache-dir="+cacheDir, "./...")
+	statusCorrupt, outCorrupt, errCorrupt := gotcha(t, "--format=json", "--cache-dir="+cacheDir, "./...")
 	if statusCorrupt != exitFindings || outCorrupt != out1 {
 		t.Fatalf("corrupt cache recovery failed: status=%d err=%s", statusCorrupt, errCorrupt)
 	}
@@ -1485,27 +1482,27 @@ func Spawn(f func()) {
 	f()
 }
 `)
-	if status, out, errOut := gotcha(t, "-cache-dir="+cacheDir, "./..."); status != exitClean || out != "" {
+	if status, out, errOut := gotcha(t, "--cache-dir="+cacheDir, "./..."); status != exitClean || out != "" {
 		t.Errorf("editing dependency should invalidate cache: status=%d out=%q err=%q", status, out, errOut)
 	}
 
-	// 5. -cache=false and -cache-dir=off override GOTCHA_CACHE.
+	// 5. --cache=false and --cache-dir=off override GOTCHA_CACHE.
 	envCacheDir := filepath.Join(t.TempDir(), "env-cache")
 	t.Setenv("GOTCHA_CACHE", envCacheDir)
-	if status, _, errOut := gotcha(t, "-cache=false", "./..."); status != exitClean {
-		t.Fatalf("-cache=false: status=%d err=%s", status, errOut)
+	if status, _, errOut := gotcha(t, "--cache=false", "./..."); status != exitClean {
+		t.Fatalf("--cache=false: status=%d err=%s", status, errOut)
 	}
 	if _, err := os.Stat(envCacheDir); !os.IsNotExist(err) {
-		t.Errorf("-cache=false should not create cache dir: %v", err)
+		t.Errorf("--cache=false should not create cache dir: %v", err)
 	}
-	if status, _, errOut := gotcha(t, "-cache-dir=off", "./..."); status != exitClean {
-		t.Fatalf("-cache-dir=off: status=%d err=%s", status, errOut)
+	if status, _, errOut := gotcha(t, "--cache-dir=off", "./..."); status != exitClean {
+		t.Fatalf("--cache-dir=off: status=%d err=%s", status, errOut)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "off")); !os.IsNotExist(err) {
-		t.Errorf("-cache-dir=off must not create an 'off' directory")
+		t.Errorf("--cache-dir=off must not create an 'off' directory")
 	}
 	if _, err := os.Stat(envCacheDir); !os.IsNotExist(err) {
-		t.Errorf("-cache-dir=off should not create envCacheDir: %v", err)
+		t.Errorf("--cache-dir=off should not create envCacheDir: %v", err)
 	}
 	// Enabling via GOTCHA_CACHE=<dir> writes entries into that directory.
 	if status, _, errOut := gotcha(t, "./..."); status != exitClean {
@@ -1530,7 +1527,7 @@ func Race() int {
 	})
 	cacheDir := filepath.Join(t.TempDir(), "cache")
 	for _, label := range []string{"cold", "warm"} {
-		status, out, errOut := gotcha(t, "-cache-dir="+cacheDir, "a.go")
+		status, out, errOut := gotcha(t, "--cache-dir="+cacheDir, "a.go")
 		if status != exitFindings || !strings.Contains(out, "[goroutine-race]") {
 			t.Fatalf("file-list %s: status=%d out=%q err=%q", label, status, out, errOut)
 		}
@@ -1549,11 +1546,11 @@ func Loop() {
 	})
 	write(t, filepath.Join(loopDir, "go.mod"), "module example.com/loop\n\ngo 1.22\n")
 	loopCache := filepath.Join(t.TempDir(), "loop-cache")
-	if status, out, errOut := gotcha(t, "-cache-dir="+loopCache, "."); status != exitClean || out != "" {
+	if status, out, errOut := gotcha(t, "--cache-dir="+loopCache, "."); status != exitClean || out != "" {
 		t.Fatalf("go 1.22 should be clean: status=%d out=%q err=%q", status, out, errOut)
 	}
 	write(t, filepath.Join(loopDir, "go.mod"), "module example.com/loop\n\ngo 1.21\n")
-	if status, out, errOut := gotcha(t, "-cache-dir="+loopCache, "."); status != exitFindings || !strings.Contains(out, "[goroutine-race]") {
+	if status, out, errOut := gotcha(t, "--cache-dir="+loopCache, "."); status != exitFindings || !strings.Contains(out, "[goroutine-race]") {
 		t.Errorf("go 1.21 should invalidate cache and report loop-var race: status=%d out=%q err=%q", status, out, errOut)
 	}
 
@@ -1574,17 +1571,17 @@ func Cast() int64 {
 }
 `,
 	})
-	if status, out, errOut := gotcha(t, "-enable=unsafe-align", "-cache-dir="+archCache, "."); status != exitClean || out != "" {
+	if status, out, errOut := gotcha(t, "--enable=unsafe-align", "--cache-dir="+archCache, "."); status != exitClean || out != "" {
 		t.Fatalf("amd64 unsafe-align should be clean: status=%d out=%q err=%q", status, out, errOut)
 	}
 	write(t, envFile, "GOARCH=386\n")
-	if status, out, errOut := gotcha(t, "-enable=unsafe-align", "-cache-dir="+archCache, "."); status != exitFindings || !strings.Contains(out, "[unsafe-align]") {
+	if status, out, errOut := gotcha(t, "--enable=unsafe-align", "--cache-dir="+archCache, "."); status != exitFindings || !strings.Contains(out, "[unsafe-align]") {
 		t.Errorf("GOENV GOARCH=386 should invalidate cache and report unsafe-align: status=%d out=%q err=%q", status, out, errOut)
 	}
 	// Restore amd64 for remaining checks in this test.
 	write(t, envFile, "GOARCH=amd64\n")
 
-	// 4. -fix works from a warm cache.
+	// 4. --fix works from a warm cache.
 	fixDir := module(t, map[string]string{
 		"fix.go": `package demo
 
@@ -1597,11 +1594,11 @@ func (c *C) Get() int64 { return c.n }
 `,
 	})
 	fixCache := filepath.Join(t.TempDir(), "fix-cache")
-	if status, _, errOut := gotcha(t, "-enable=mixed-atomic-access", "-cache-dir="+fixCache, "."); status != exitFindings {
-		t.Fatalf("warm-up before -fix: status=%d err=%s", status, errOut)
+	if status, _, errOut := gotcha(t, "--enable=mixed-atomic-access", "--cache-dir="+fixCache, "."); status != exitFindings {
+		t.Fatalf("warm-up before --fix: status=%d err=%s", status, errOut)
 	}
-	if status, out, errOut := gotcha(t, "-enable=mixed-atomic-access", "-cache-dir="+fixCache, "-fix", "."); status != exitClean || out != "" || !strings.Contains(errOut, "applied 1 fix ") {
-		t.Fatalf("-fix from warm cache: status=%d out=%q err=%q", status, out, errOut)
+	if status, out, errOut := gotcha(t, "--enable=mixed-atomic-access", "--cache-dir="+fixCache, "--fix", "."); status != exitClean || out != "" || !strings.Contains(errOut, "applied 1 fix ") {
+		t.Fatalf("--fix from warm cache: status=%d out=%q err=%q", status, out, errOut)
 	}
 	gotFix, _ := os.ReadFile(filepath.Join(fixDir, "fix.go"))
 	if !strings.Contains(string(gotFix), "atomic.LoadInt64(&c.n)") {
@@ -1632,13 +1629,13 @@ func Set(s *c.S) { s.N = 3 }
 
 	// 1. Default rules do not enable mixed-atomic-access, so c's cached
 	// facts do not contain AtomicFields.
-	if status, out, errOut := gotcha(t, "-cache-dir="+cacheDir, "./a"); status != exitClean || out != "" {
+	if status, out, errOut := gotcha(t, "--cache-dir="+cacheDir, "./a"); status != exitClean || out != "" {
 		t.Fatalf("default rules: status=%d out=%q err=%q", status, out, errOut)
 	}
 
 	// 2. Enabling mixed-atomic-access must use a distinct fact cache key
 	// so c is re-analyzed with AtomicFields exported and ./a reports it.
-	if status, out, errOut := gotcha(t, "-cache-dir="+cacheDir, "-enable=locks,unsafe,races,mixed-atomic-access", "./a"); status != exitFindings || !strings.Contains(out, "[mixed-atomic-access]") {
+	if status, out, errOut := gotcha(t, "--cache-dir="+cacheDir, "--enable=locks,unsafe,races,mixed-atomic-access", "./a"); status != exitFindings || !strings.Contains(out, "[mixed-atomic-access]") {
 		t.Fatalf("with mixed-atomic-access: status=%d out=%q err=%q", status, out, errOut)
 	}
 }
@@ -1665,7 +1662,7 @@ func Set(s *b.S) { s.N = 3 }
 	cacheDir := filepath.Join(t.TempDir(), "corrupt-cache")
 
 	// Warm the cache.
-	if status, out, errOut := gotcha(t, "-cache-dir="+cacheDir, "-enable=mixed-atomic-access", "./a"); status != exitFindings || !strings.Contains(out, "[mixed-atomic-access]") {
+	if status, out, errOut := gotcha(t, "--cache-dir="+cacheDir, "--enable=mixed-atomic-access", "./a"); status != exitFindings || !strings.Contains(out, "[mixed-atomic-access]") {
 		t.Fatalf("warm-up: status=%d out=%q err=%q", status, out, errOut)
 	}
 
@@ -1698,7 +1695,7 @@ func Set(s *b.S) { s.N = 3 }
 		for _, f := range factFiles {
 			write(t, f, payload)
 		}
-		status, out, errOut := gotcha(t, "-cache-dir="+cacheDir, "-enable=mixed-atomic-access", "./a")
+		status, out, errOut := gotcha(t, "--cache-dir="+cacheDir, "--enable=mixed-atomic-access", "./a")
 		if status != exitFindings || !strings.Contains(out, "[mixed-atomic-access]") {
 			t.Fatalf("recovery (payload len=%d): status=%d out=%q err=%q", len(payload), status, out, errOut)
 		}
@@ -1769,10 +1766,10 @@ func UseEmbed(p *int) *int {
 		name string
 		args []string
 	}{
-		{"uncached-unsafe", []string{"-enable=unsafe", "-cache=false", "."}},
-		{"cold-cache-unsafe", []string{"-enable=unsafe", "-cache-dir=" + cacheDir, "."}},
-		{"warm-cache-unsafe", []string{"-enable=unsafe", "-cache-dir=" + cacheDir, "."}},
-		{"uncached-default", []string{"-cache=false", "."}},
+		{"uncached-unsafe", []string{"--enable=unsafe", "--cache=false", "."}},
+		{"cold-cache-unsafe", []string{"--enable=unsafe", "--cache-dir=" + cacheDir, "."}},
+		{"warm-cache-unsafe", []string{"--enable=unsafe", "--cache-dir=" + cacheDir, "."}},
+		{"uncached-default", []string{"--cache=false", "."}},
 	}
 	for _, r := range runs {
 		t.Run(r.name, func(t *testing.T) {
@@ -1810,40 +1807,40 @@ func RaceB() int {
 `,
 	})
 
-	// Valid -jobs values produce identical findings across multiple packages.
-	status1, out1, errOut1 := gotcha(t, "-cache=false", "-jobs=1", "./...")
+	// Valid --jobs values produce identical findings across multiple packages.
+	status1, out1, errOut1 := gotcha(t, "--cache=false", "--jobs=1", "./...")
 	if status1 != exitFindings || !strings.Contains(out1, "[goroutine-race]") {
-		t.Fatalf("-jobs=1: status=%d out=%q err=%q", status1, out1, errOut1)
+		t.Fatalf("--jobs=1: status=%d out=%q err=%q", status1, out1, errOut1)
 	}
-	status2, out2, errOut2 := gotcha(t, "-cache=false", "-jobs=2", "./...")
+	status2, out2, errOut2 := gotcha(t, "--cache=false", "--jobs=2", "./...")
 	if status2 != exitFindings || out2 != out1 {
-		t.Fatalf("-jobs=2 differed from -jobs=1: status=%d err=%q\nwant:\n%s\ngot:\n%s", status2, errOut2, out1, out2)
+		t.Fatalf("--jobs=2 differed from --jobs=1: status=%d err=%q\nwant:\n%s\ngot:\n%s", status2, errOut2, out1, out2)
 	}
 
-	// Invalid -jobs values fail with exitError on both check and serve.
+	// Invalid --jobs values fail with exitError on both check and serve.
 	for _, jobs := range []string{"0", "-2"} {
-		status, _, errOut := gotcha(t, "-cache=false", "-jobs="+jobs, "./...")
+		status, _, errOut := gotcha(t, "--cache=false", "--jobs="+jobs, "./...")
 		if status != exitError || !strings.Contains(errOut, "jobs must be 1 or more") {
-			t.Fatalf("check -jobs=%s: expected exitError, got status=%d err=%q", jobs, status, errOut)
+			t.Fatalf("check --jobs=%s: expected exitError, got status=%d err=%q", jobs, status, errOut)
 		}
 	}
-	if status, _, errOut := gotcha(t, "-cache=false", "-serve", "-jobs=0", "./..."); status != exitError || !strings.Contains(errOut, "jobs must be 1 or more") {
-		t.Fatalf("serve -jobs=0: expected exitError, got status=%d err=%q", status, errOut)
+	if status, _, errOut := gotcha(t, "--cache=false", "--serve", "--jobs=0", "./..."); status != exitError || !strings.Contains(errOut, "jobs must be 1 or more") {
+		t.Fatalf("serve --jobs=0: expected exitError, got status=%d err=%q", status, errOut)
 	}
 
-	// Valid "jobs" in .gotcha.json works, and CLI -jobs overrides it.
+	// Valid "jobs" in .gotcha.json works, and CLI --jobs overrides it.
 	cfgPath := filepath.Join(dir, ".gotcha.json")
 	write(t, cfgPath, `{"jobs": 2}`)
-	if status, out, errOut := gotcha(t, "-cache=false", "./..."); status != exitFindings || out != out1 {
+	if status, out, errOut := gotcha(t, "--cache=false", "./..."); status != exitFindings || out != out1 {
 		t.Fatalf("config jobs=2: status=%d out=%q err=%q", status, out, errOut)
 	}
-	if status, _, errOut := gotcha(t, "-cache=false", "-jobs=0", "./..."); status != exitError || !strings.Contains(errOut, "jobs must be 1 or more") {
-		t.Fatalf("CLI -jobs=0 should override config jobs=2: status=%d err=%q", status, errOut)
+	if status, _, errOut := gotcha(t, "--cache=false", "--jobs=0", "./..."); status != exitError || !strings.Contains(errOut, "jobs must be 1 or more") {
+		t.Fatalf("CLI --jobs=0 should override config jobs=2: status=%d err=%q", status, errOut)
 	}
 
 	// Invalid "jobs" in .gotcha.json fails cleanly.
 	write(t, cfgPath, `{"jobs": 0}`)
-	if status, _, errOut := gotcha(t, "-cache=false", "./..."); status != exitError || !strings.Contains(errOut, "jobs must be 1 or more") {
+	if status, _, errOut := gotcha(t, "--cache=false", "./..."); status != exitError || !strings.Contains(errOut, "jobs must be 1 or more") {
 		t.Fatalf("config jobs=0: expected exitError, got status=%d err=%q", status, errOut)
 	}
 }
@@ -1880,17 +1877,17 @@ func Use() (*c.T, time.Duration) {
 	})
 	cacheDir := t.TempDir()
 
-	// Cold cache with -enable=unsafe-align (no dep analyzers, so the dependencies give only their types).
-	if status, out, errOut := gotcha(t, "-enable=unsafe-align", "-cache-dir="+cacheDir, "./..."); status != exitClean {
+	// Cold cache with --enable=unsafe-align (no dep analyzers, so the dependencies give only their types).
+	if status, out, errOut := gotcha(t, "--enable=unsafe-align", "--cache-dir="+cacheDir, "./..."); status != exitClean {
 		t.Fatalf("cold unsafe-align cache: status=%d out=%q err=%q", status, out, errOut)
 	}
 
 	// Cold cache with default rules.
-	statusUncached, outUncached, errUncached := gotcha(t, "-cache=false", "./...")
+	statusUncached, outUncached, errUncached := gotcha(t, "--cache=false", "./...")
 	if statusUncached != exitClean {
 		t.Fatalf("uncached: status=%d out=%q err=%q", statusUncached, outUncached, errUncached)
 	}
-	if status, out, errOut := gotcha(t, "-cache-dir="+cacheDir, "./..."); status != statusUncached || out != outUncached {
+	if status, out, errOut := gotcha(t, "--cache-dir="+cacheDir, "./..."); status != statusUncached || out != outUncached {
 		t.Fatalf("cold default cache: status=%d out=%q err=%q", status, out, errOut)
 	}
 
@@ -1901,7 +1898,7 @@ func Use() (*c.T, time.Duration) {
 		t.Fatal(err)
 	}
 	write(t, bPath, string(src)+"\n// edited\n")
-	if status, out, errOut := gotcha(t, "-cache-dir="+cacheDir, "./..."); status != statusUncached || out != outUncached {
+	if status, out, errOut := gotcha(t, "--cache-dir="+cacheDir, "./..."); status != statusUncached || out != outUncached {
 		t.Fatalf("partial cache rebuild: status=%d out=%q err=%q", status, out, errOut)
 	}
 }
@@ -1934,7 +1931,7 @@ func Use(s *dep.S) int64 {
 }
 `,
 		})
-		status, out, errOut := gotcha(t, "-cache=false", "-enable=mixed-atomic-access", "./root")
+		status, out, errOut := gotcha(t, "--cache=false", "--enable=mixed-atomic-access", "./root")
 		if status != exitFindings || !strings.Contains(out, "mixed-atomic-access") {
 			t.Fatalf("expected mixed-atomic-access finding, got status=%d out=%q err=%q", status, out, errOut)
 		}
@@ -1979,14 +1976,14 @@ func Race() {
 }
 `,
 		})
-		status, out, errOut := gotcha(t, "-cache=false", "-enable=goroutine-race", "./root")
+		status, out, errOut := gotcha(t, "--cache=false", "--enable=goroutine-race", "./root")
 		if status != exitFindings || !strings.Contains(out, "goroutine-race") {
 			t.Fatalf("expected goroutine-race finding, got status=%d out=%q err=%q", status, out, errOut)
 		}
 	})
 
 	// 3. Dependency type error must still be reported when DepAnalyzers is
-	// empty (e.g. -enable=unsafe-align) and disk cache is off.
+	// empty (e.g. --enable=unsafe-align) and disk cache is off.
 	t.Run("dep-type-error-no-dep-analyzers", func(t *testing.T) {
 		module(t, map[string]string{
 			"dep/dep.go": `package dep
@@ -2003,7 +2000,7 @@ import "example.com/demo/dep"
 func Use() int { return dep.F() }
 `,
 		})
-		status, _, errOut := gotcha(t, "-cache=false", "-enable=unsafe-align", "./root")
+		status, _, errOut := gotcha(t, "--cache=false", "--enable=unsafe-align", "./root")
 		if status != exitError {
 			t.Fatalf("expected exitError for dep type error, got status=%d err=%q", status, errOut)
 		}
@@ -2035,7 +2032,7 @@ func Race() int {
 }
 `,
 		})
-		status, out, errOut := gotcha(t, "-cache=false", "-enable=goroutine-race", "./root")
+		status, out, errOut := gotcha(t, "--cache=false", "--enable=goroutine-race", "./root")
 		if status != exitFindings || !strings.Contains(out, "goroutine-race") {
 			t.Fatalf("expected goroutine-race finding, got status=%d out=%q err=%q", status, out, errOut)
 		}
@@ -2062,7 +2059,7 @@ func Race() string {
 }
 `,
 		})
-		status, out, errOut := gotcha(t, "-cache=false", "-enable=goroutine-race", "./root")
+		status, out, errOut := gotcha(t, "--cache=false", "--enable=goroutine-race", "./root")
 		if status != exitFindings || !strings.Contains(out, "goroutine-race") {
 			t.Fatalf("expected goroutine-race finding, got status=%d out=%q err=%q", status, out, errOut)
 		}
@@ -2081,7 +2078,7 @@ func F[P *T](p P) int {
 }
 `,
 		})
-		status, out, errOut := gotcha(t, "-cache=false", ".")
+		status, out, errOut := gotcha(t, "--cache=false", ".")
 		if status != exitClean {
 			t.Fatalf("expected exitClean, got status=%d out=%q err=%q", status, out, errOut)
 		}
@@ -2114,7 +2111,7 @@ import "example.com/demo/lib"
 func Read(c *lib.Counters) int64 { return c.N }
 `,
 		})
-		status, out, errOut := gotcha(t, "-cache=false", "-enable=races,mixed-atomic-access", "./use")
+		status, out, errOut := gotcha(t, "--cache=false", "--enable=races,mixed-atomic-access", "./use")
 		if status != exitFindings || !strings.Contains(out, "mixed-atomic-access") {
 			t.Fatalf("expected mixed-atomic-access finding, got status=%d out=%q err=%q", status, out, errOut)
 		}
@@ -2168,8 +2165,8 @@ func TestFlagGroupsCoverAllFlags(t *testing.T) {
 	fs := flag.NewFlagSet("gotcha", flag.ContinueOnError)
 	opts.register(fs)
 	fs.VisitAll(func(f *flag.Flag) {
-		if !strings.Contains(out, "  -"+f.Name) {
-			t.Errorf("-h does not show -%s: it is in no group", f.Name)
+		if !strings.Contains(out, "  --"+f.Name) {
+			t.Errorf("-h does not show --%s: it is in no group", f.Name)
 		}
 	})
 }
@@ -2195,12 +2192,12 @@ func Joined() int {
 		{"demo.go:10", "analysis assumes an order"},
 		{"demo.go:1", "no goroutine race decision recorded"},
 	} {
-		status, out, errOut := gotcha(t, "-format=json", "-explain-race", tc.at, ".")
+		status, out, errOut := gotcha(t, "--format=json", "--explain-race", tc.at, ".")
 		if status != exitFindings || !json.Valid([]byte(out)) || !strings.Contains(errOut, tc.want) {
 			t.Errorf("%s: status %d, stderr %q", tc.at, status, errOut)
 		}
 	}
-	if status, _, _ := gotcha(t, "-explain-race", "demo.go:0"); status != exitError {
+	if status, _, _ := gotcha(t, "--explain-race", "demo.go:0"); status != exitError {
 		t.Errorf("invalid line: status %d", status)
 	}
 }
@@ -2232,7 +2229,7 @@ func TestExplainRacePaths(t *testing.T) {
 				write(t, "demo.go", strings.Replace(src, "package demo", "package demo\nimport \"C\"", 1))
 				at = "demo.go:3"
 			}
-			status, _, trace := gotcha(t, "-explain-race", at, ".")
+			status, _, trace := gotcha(t, "--explain-race", at, ".")
 			if status != exitFindings || !strings.Contains(trace, "potential race") {
 				t.Fatalf("%d %s", status, trace)
 			}
@@ -2242,16 +2239,16 @@ func TestExplainRacePaths(t *testing.T) {
 
 func TestExplainRaceSelection(t *testing.T) {
 	module(t, map[string]string{"demo.go": demo, "other/other.go": "package other\n"})
-	for _, args := range [][]string{{"-explain-race="}, {"-explain-race=missing.go:1"}, {"-explain-race=demo.go:1", "-disable=races"}, {"-explain-race=demo.go:1", "-serve"}} {
+	for _, args := range [][]string{{"--explain-race="}, {"--explain-race=missing.go:1"}, {"--explain-race=demo.go:1", "--disable=races"}, {"--explain-race=demo.go:1", "--serve"}} {
 		if status, _, msg := gotcha(t, args...); status != exitError {
 			t.Errorf("%v: %d %s", args, status, msg)
 		}
 	}
-	if _, _, msg := gotcha(t, "-explain-race=other/other.go:1", "."); !strings.Contains(msg, "file not analyzed") {
+	if _, _, msg := gotcha(t, "--explain-race=other/other.go:1", "."); !strings.Contains(msg, "file not analyzed") {
 		t.Error(msg)
 	}
 	line := strings.Count(strings.Split(demo, "return n + s.n")[0], "\n") + 1
-	if _, _, msg := gotcha(t, "-explain-race=demo.go:"+strconv.Itoa(line), "."); !strings.Contains(msg, "Store.n: inferred") {
+	if _, _, msg := gotcha(t, "--explain-race=demo.go:"+strconv.Itoa(line), "."); !strings.Contains(msg, "Store.n: inferred") {
 		t.Error(msg)
 	}
 }
@@ -2264,7 +2261,7 @@ func (s *S) Start() {
  s.timer = time.AfterFunc(time.Millisecond, func(){ s.timer.Stop() })
 }
 `})
-	status, _, msg := gotcha(t, "-explain-race=demo.go:5", ".")
+	status, _, msg := gotcha(t, "--explain-race=demo.go:5", ".")
 	if status != exitFindings || !strings.Contains(msg, "goroutine-race candidate") {
 		t.Fatalf("%d %s", status, msg)
 	}
@@ -2291,7 +2288,7 @@ func Safe() int { var n int; dep.Skip(&n); return n }
 `,
 	})
 	for _, pattern := range []string{"./root", "./..."} {
-		status, out, errOut := gotcha(t, "-cache=false", "-enable=goroutine-race", pattern)
+		status, out, errOut := gotcha(t, "--cache=false", "--enable=goroutine-race", pattern)
 		if status != exitFindings || !strings.Contains(out, "root.go:3:") || strings.Contains(out, "root.go:4:") {
 			t.Fatalf("%s: status=%d out=%q err=%q", pattern, status, out, errOut)
 		}
@@ -2340,7 +2337,7 @@ func Returned() int {
 	})
 	cache := t.TempDir()
 	for _, pattern := range []string{"./root", "./...", "./root"} {
-		status, out, errOut := gotcha(t, "-enable=goroutine-race", "-cache-dir="+cache, pattern)
+		status, out, errOut := gotcha(t, "--enable=goroutine-race", "--cache-dir="+cache, pattern)
 		if status != exitFindings || strings.Contains(out, "root.go:11:") {
 			t.Fatalf("%s: status=%d out=%q err=%q", pattern, status, out, errOut)
 		}
@@ -2411,7 +2408,7 @@ func SafeCopyBuf() []byte {
 	})
 	cache := t.TempDir()
 	for _, pattern := range []string{"./root", "./...", "./root"} {
-		status, out, errOut := gotcha(t, "-enable=pool-use-after-put", "-cache-dir="+cache, pattern)
+		status, out, errOut := gotcha(t, "--enable=pool-use-after-put", "--cache-dir="+cache, pattern)
 		if status != exitFindings || strings.Contains(out, "root.go:22:") {
 			t.Fatalf("%s: status=%d out=%q err=%q", pattern, status, out, errOut)
 		}
@@ -2443,7 +2440,7 @@ func Run() int {
 }
 `,
 	})
-	status, _, errOut := gotcha(t, "-enable=goroutine-race", "-explain-race=root/root.go:7", "./root")
+	status, _, errOut := gotcha(t, "--enable=goroutine-race", "--explain-race=root/root.go:7", "./root")
 	if status != exitClean {
 		t.Fatalf("status=%d, want %d; err=%q", status, exitClean, errOut)
 	}
@@ -2526,15 +2523,15 @@ func (s *store) Take(k string) int {
 		forbid    string
 		wantFound bool
 	}{
-		{"atomic-signal", []string{"-enable=all"}, "demo.go:20", "mixed-atomic-access: flag silent (preceding signal)", "reported", false},
-		{"atomic-report", []string{"-enable=all"}, "demo.go:24", "mixed-atomic-access: flag reported", "silent", true},
-		{"pool-detached", []string{"-enable=all"}, "demo.go:34", "pool-use-after-put: silent (detached or caller-owned slice)", "reported", false},
-		{"pool-report", []string{"-enable=all"}, "demo.go:41", "pool-use-after-put: pooled object reported", "silent", true},
-		{"protected-take", []string{"-enable=all"}, "demo.go:61", "protected-data: demo.item.v silent (reference removed from container)", "reported", false},
+		{"atomic-signal", []string{"--enable=all"}, "demo.go:20", "mixed-atomic-access: flag silent (preceding signal)", "reported", false},
+		{"atomic-report", []string{"--enable=all"}, "demo.go:24", "mixed-atomic-access: flag reported", "silent", true},
+		{"pool-detached", []string{"--enable=all"}, "demo.go:34", "pool-use-after-put: silent (detached or caller-owned slice)", "reported", false},
+		{"pool-report", []string{"--enable=all"}, "demo.go:41", "pool-use-after-put: pooled object reported", "silent", true},
+		{"protected-take", []string{"--enable=all"}, "demo.go:61", "protected-data: demo.item.v silent (reference removed from container)", "reported", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			args := append(append([]string{}, tc.flags...), "-format=json", "-explain-race="+tc.at, ".")
+			args := append(append([]string{}, tc.flags...), "--format=json", "--explain-race="+tc.at, ".")
 			status, _, errOut := gotcha(t, args...)
 			if !strings.Contains(errOut, tc.want) {
 				t.Errorf("stderr = %q, want substring %q", errOut, tc.want)
@@ -2572,7 +2569,7 @@ func TestExplainRaceRefinedTruncation(t *testing.T) {
 			module(t, map[string]string{"demo.go": src})
 			before, _, _ := strings.Cut(src, "go touch(b)")
 			line := strings.Count(before, "\n") + 1
-			_, _, errOut := gotcha(t, "-enable=goroutine-race", fmt.Sprintf("-explain-race=demo.go:%d", line), ".")
+			_, _, errOut := gotcha(t, "--enable=goroutine-race", fmt.Sprintf("--explain-race=demo.go:%d", line), ".")
 			if !strings.Contains(errOut, tc.want) {
 				t.Errorf("expected %q, got %q", tc.want, errOut)
 			}
@@ -2612,7 +2609,7 @@ func Serve(w http.ResponseWriter, r *http.Request) {
 }
 `,
 		})
-		status, _, errOut := gotcha(t, "-enable=all", "-format=json", ".")
+		status, _, errOut := gotcha(t, "--enable=all", "--format=json", ".")
 		if status == exitError {
 			t.Fatalf("gotcha errored on generic struct constraint: %s", errOut)
 		}
@@ -2639,7 +2636,7 @@ var g box
 func Serve(w http.ResponseWriter, r *http.Request) { Make(&g) }
 `,
 		})
-		for _, args := range [][]string{{"-format=json", "."}, {"-enable=all", "-format=json", "."}} {
+		for _, args := range [][]string{{"--format=json", "."}, {"--enable=all", "--format=json", "."}} {
 			status, _, errOut := gotcha(t, args...)
 			if status == exitError {
 				t.Fatalf("gotcha %v errored on generic struct constraint: %s", args, errOut)

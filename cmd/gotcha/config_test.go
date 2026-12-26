@@ -28,7 +28,7 @@ func TestConfigValues(t *testing.T) {
 		`{"color": "blue"}`:      `unknown color "blue"`,
 	} {
 		writeConfig(t, dir, content)
-		for _, args := range [][]string{{"."}, {"-confidence=proven", "-format=text", "-color=never", "."}} {
+		for _, args := range [][]string{{"."}, {"--confidence=proven", "--format=text", "--color=never", "."}} {
 			if status, _, errOut := gotcha(t, args...); status != exitError || !strings.Contains(errOut, want) || !strings.Contains(errOut, path) {
 				t.Errorf("%s with %q: status = %d, stderr = %q; want %q and the path of the file", content, args, status, errOut, want)
 			}
@@ -40,7 +40,7 @@ type writerFunc func(p []byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
-// serveOnce starts gotcha -serve and cancels it as soon as it prints its address.
+// serveOnce starts gotcha --serve and cancels it as soon as it prints its address.
 func serveOnce(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -60,7 +60,7 @@ func serveOnce(t *testing.T, args ...string) (int, string, string) {
 func TestServeConfig(t *testing.T) {
 	dir := module(t, map[string]string{"ok.go": cleanCode})
 	serve := func() (int, string, string) {
-		return serveOnce(t, "-serve", "-port=0", "-enable=unsafe-align", ".")
+		return serveOnce(t, "--serve", "--port=0", "--enable=unsafe-align", ".")
 	}
 	writeConfig(t, dir, `{"format": "xml", "confidence": "sure", "baseline": "none.json", "color": "always"}`)
 	if status, out, errOut := serve(); status != exitClean || !strings.Contains(out, "http://127.0.0.1:") || !strings.Contains(out, "\x1b[") {
@@ -78,11 +78,11 @@ func TestConfigColor(t *testing.T) {
 	if _, out, _ := gotcha(t, "."); !strings.Contains(out, "\x1b[") {
 		t.Errorf("no colors: %q", out)
 	}
-	if _, out, _ := gotcha(t, "-color=never", "."); strings.Contains(out, "\x1b[") {
-		t.Errorf("-color=never does not replace the config file: %q", out)
+	if _, out, _ := gotcha(t, "--color=never", "."); strings.Contains(out, "\x1b[") {
+		t.Errorf("--color=never does not replace the config file: %q", out)
 	}
 	// The messages on standard error have the colors also.
-	if _, _, errOut := gotcha(t, "-baseline=none.json", "."); !strings.Contains(errOut, "\x1b[") {
+	if _, _, errOut := gotcha(t, "--baseline=none.json", "."); !strings.Contains(errOut, "\x1b[") {
 		t.Errorf("no colors in the error: %q", errOut)
 	}
 }
@@ -98,12 +98,12 @@ func TestTags(t *testing.T) {
 		want   int
 	}{
 		{`{}`, nil, exitClean},
-		{`{}`, []string{"-tags=extra"}, exitFindings},
-		{`{}`, []string{"-tags=other,extra"}, exitFindings},
+		{`{}`, []string{"--tags=extra"}, exitFindings},
+		{`{}`, []string{"--tags=other,extra"}, exitFindings},
 		{`{}`, nil, exitClean}, // not the stored result of the runs with the tag
 		{`{"tags": ["other", "extra"]}`, nil, exitFindings},
-		{`{"tags": ["extra"]}`, []string{"-tags=other"}, exitClean},
-		{`{"tags": ["extra"]}`, []string{"-tags="}, exitClean},
+		{`{"tags": ["extra"]}`, []string{"--tags=other"}, exitClean},
+		{`{"tags": ["extra"]}`, []string{"--tags="}, exitClean},
 	} {
 		writeConfig(t, dir, tc.config)
 		if status, out, errOut := gotcha(t, append(tc.args, ".")...); status != tc.want {
@@ -132,12 +132,12 @@ func TestCachePath(t *testing.T) {
 		{`{}`, "0", nil, ""},
 		{`{}`, "on", nil, standard},
 		{`{}`, "/env", nil, "/env"},
-		{`{}`, "", []string{"-cache=false"}, ""},
-		{`{}`, "/env", []string{"-cache=false"}, ""},
-		{`{}`, "", []string{"-cache-dir=off"}, ""},
-		{`{}`, "off", []string{"-cache"}, standard},
-		{`{}`, "on", []string{"-explain=a.go:1"}, ""},
-		{`{}`, "on", []string{"-explain-race=a.go:1"}, ""},
+		{`{}`, "", []string{"--cache=false"}, ""},
+		{`{}`, "/env", []string{"--cache=false"}, ""},
+		{`{}`, "", []string{"--cache-dir=off"}, ""},
+		{`{}`, "off", []string{"--cache"}, standard},
+		{`{}`, "on", []string{"--explain=a.go:1"}, ""},
+		{`{}`, "on", []string{"--explain-race=a.go:1"}, ""},
 		{`{"cache_dir": "off"}`, "", nil, ""},
 		{`{"cache": true}`, "", nil, standard},
 		{`{"cache": false}`, "", nil, ""},
@@ -151,18 +151,18 @@ func TestCachePath(t *testing.T) {
 		{`{"cache_dir": "c"}`, "/env", nil, "/env"},
 		{`{"cache": false}`, "on", nil, standard},
 		// The flags have priority over both.
-		{`{"cache_dir": "c"}`, "", []string{"-cache=false"}, ""},
-		{`{"cache_dir": "c"}`, "", []string{"-cache-dir=off"}, ""},
-		{`{"cache_dir": "c"}`, "/env", []string{"-cache-dir=/flag"}, "/flag"},
-		{`{"cache": false, "cache_dir": "c"}`, "", []string{"-cache"}, inDir},
-		{`{"cache_dir": "off"}`, "", []string{"-cache"}, standard},
+		{`{"cache_dir": "c"}`, "", []string{"--cache=false"}, ""},
+		{`{"cache_dir": "c"}`, "", []string{"--cache-dir=off"}, ""},
+		{`{"cache_dir": "c"}`, "/env", []string{"--cache-dir=/flag"}, "/flag"},
+		{`{"cache": false, "cache_dir": "c"}`, "", []string{"--cache"}, inDir},
+		{`{"cache_dir": "off"}`, "", []string{"--cache"}, standard},
 	} {
 		t.Setenv("GOTCHA_CACHE", tc.env)
 		writeConfig(t, dir, tc.config)
 		var o options
 		fs := flag.NewFlagSet("gotcha", flag.ContinueOnError)
 		o.register(fs)
-		if err := fs.Parse(tc.args); err != nil {
+		if _, err := parseFlags(fs, tc.args); err != nil {
 			t.Fatal(err)
 		}
 		set := visitedFlags(fs)
@@ -183,17 +183,17 @@ func TestCachePath(t *testing.T) {
 // An analysis flag or a package has no effect on a finished report, so it is an error.
 func TestFromJSONArguments(t *testing.T) {
 	for want, args := range map[string][]string{
-		"-enable cannot":        {"-enable=locks"},
-		"-cache cannot":         {"-cache=false"},
-		"-config cannot":        {"-config="},
+		"--enable cannot":       {"--enable=locks"},
+		"--cache cannot":        {"--cache=false"},
+		"--config cannot":       {"--config="},
 		"the package ./... can": {"./..."},
 	} {
-		if status, _, errOut := gotcha(t, append([]string{"-serve", "-from-json=none.json"}, args...)...); status != exitError || !strings.Contains(errOut, want) {
+		if status, _, errOut := gotcha(t, append([]string{"--serve", "--from-json=none.json"}, args...)...); status != exitError || !strings.Contains(errOut, want) {
 			t.Errorf("%q: status = %d, stderr = %q, want %q", args, status, errOut, want)
 		}
 	}
 	// The permitted flags lead to the error about the file.
-	if _, _, errOut := gotcha(t, "-serve", "-port=0", "-color=never", "-from-json=none.json"); !strings.Contains(errOut, "none.json") || strings.Contains(errOut, "cannot be combined") {
+	if _, _, errOut := gotcha(t, "--serve", "--port=0", "--color=never", "--from-json=none.json"); !strings.Contains(errOut, "none.json") || strings.Contains(errOut, "cannot be combined") {
 		t.Errorf("permitted flags: stderr = %q", errOut)
 	}
 }
@@ -201,17 +201,17 @@ func TestFromJSONArguments(t *testing.T) {
 func TestExplainFlags(t *testing.T) {
 	for _, arg := range []string{"-h", "--help"} {
 		status, out, errOut := gotcha(t, "explain", arg)
-		if status != exitClean || errOut != "" || !strings.Contains(out, "gotcha explain [flags] [rule]") || !strings.Contains(out, "-color") || strings.Contains(out, "-baseline") {
+		if status != exitClean || errOut != "" || !strings.Contains(out, "gotcha explain [flags] [rule]") || !strings.Contains(out, "--color") || strings.Contains(out, "--baseline") {
 			t.Errorf("explain %s: status = %d, stdout = %q, stderr = %q", arg, status, out, errOut)
 		}
 	}
 	for _, args := range [][]string{nil, {"goroutine-race"}} {
-		if _, out, _ := gotcha(t, append([]string{"explain", "-color=always"}, args...)...); !strings.Contains(out, "\x1b[") {
-			t.Errorf("explain -color=always %q has no colors", args)
+		if _, out, _ := gotcha(t, append([]string{"explain", "--color=always"}, args...)...); !strings.Contains(out, "\x1b[") {
+			t.Errorf("explain --color=always %q has no colors", args)
 		}
 	}
-	if status, _, errOut := gotcha(t, "explain", "-color=blue"); status != exitError || !strings.Contains(errOut, `"gotcha explain -h"`) {
-		t.Errorf("explain -color=blue: status = %d, stderr = %q", status, errOut)
+	if status, _, errOut := gotcha(t, "explain", "--color=blue"); status != exitError || !strings.Contains(errOut, `"gotcha explain -h"`) {
+		t.Errorf("explain --color=blue: status = %d, stderr = %q", status, errOut)
 	}
 }
 
@@ -239,7 +239,7 @@ func TestDiffBaseWithoutMergeBase(t *testing.T) {
 	if err != nil || len(files) != 1 || files[0] != filepath.Join(dir, "new.go") || len(warnings) != 1 {
 		t.Errorf("files = %q, error = %v, warnings = %q; want new.go and one warning", files, err, warnings)
 	}
-	if _, _, errOut := gotcha(t, "-enable=unsafe-align", "-diff-base=base", "."); !strings.Contains(errOut, `warning: -diff-base: found no merge base of "base" and HEAD (git merge-base:`) {
+	if _, _, errOut := gotcha(t, "--enable=unsafe-align", "--diff-base=base", "."); !strings.Contains(errOut, `warning: --diff-base: found no merge base of "base" and HEAD (git merge-base:`) {
 		t.Errorf("stderr = %q", errOut)
 	}
 

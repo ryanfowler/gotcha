@@ -34,7 +34,7 @@ func TestCacheEnvFalse(t *testing.T) {
 			t.Run(val, func(t *testing.T) {
 				t.Setenv("GOTCHA_CACHE", val)
 				if dir := (&options{cache: true, cacheExplicit: true}).cachePath(); dir != wantDir {
-					t.Fatalf("GOTCHA_CACHE=%s with -cache: got dir=%q, want %q", val, dir, wantDir)
+					t.Fatalf("GOTCHA_CACHE=%s with --cache: got dir=%q, want %q", val, dir, wantDir)
 				}
 			})
 		}
@@ -78,10 +78,10 @@ func TestCacheDefault(t *testing.T) {
 		return len(files)
 	}
 
-	const enable = "-enable=unsafe"
-	_, want, _ := gotcha(t, enable, "-cache=false", ".")
-	gotcha(t, enable, "-cache-dir=off", ".")
-	gotcha(t, enable, "-explain=demo.go:28", ".")
+	const enable = "--enable=unsafe"
+	_, want, _ := gotcha(t, enable, "--cache=false", ".")
+	gotcha(t, enable, "--cache-dir=off", ".")
+	gotcha(t, enable, "--explain=demo.go:28", ".")
 	if n := entries(); n != 0 {
 		t.Fatalf("runs without a cache stored %d results", n)
 	}
@@ -126,17 +126,17 @@ func TestCacheKeepsFactsForOtherRules(t *testing.T) {
 		return files
 	}
 	run := func(args ...string) {
-		if status, out, errOut := gotcha(t, append(args, "-cache-dir="+cacheDir, "./app")...); status != exitClean {
+		if status, out, errOut := gotcha(t, append(args, "--cache-dir="+cacheDir, "./app")...); status != exitClean {
 			t.Fatalf("%v: status=%d out=%q err=%q", args, status, out, errOut)
 		}
 	}
 	run()
 	first := facts()
-	run("-disable=time-layout")
+	run("--disable=time-layout")
 	if again := facts(); !slices.Equal(first, again) {
 		t.Errorf("a rule without facts changed the stored facts:\n%q\n%q", first, again)
 	}
-	run("-disable=goroutine-race")
+	run("--disable=goroutine-race")
 	if again := facts(); len(again) <= len(first) {
 		t.Error("a rule that changes the facts uses the old ones")
 	}

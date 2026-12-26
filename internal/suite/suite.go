@@ -130,7 +130,7 @@ func New(cfg Config) (*Suite, error) {
 		return nil, errors.New("the enable and disable lists leave no rule to run")
 	}
 	if cfg.RaceTrace != nil && !cfg.ExplainAll && !s.rules[report.RuleGoroutineRace] {
-		return nil, errors.New("-explain-race requires the goroutine-race rule")
+		return nil, errors.New("--explain-race requires the goroutine-race rule")
 	}
 	if modules[report.ModuleLocks] {
 		locksCfg := cfg.Locks

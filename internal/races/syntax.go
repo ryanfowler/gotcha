@@ -17,7 +17,7 @@ import (
 )
 
 // syntaxAnalyzer precomputes the small, AST-free metadata that the races
-// analyzer needs from syntax trees (file names for -explain-race, return
+// analyzer needs from syntax trees (file names for --explain-race, return
 // statement ranges, only-go named functions, and atomic suggested-fix
 // candidates). Requiring syntaxAnalyzer instead of engine.Syntax lets the
 // driver release ASTs and types.Info before the races analyzer runs.

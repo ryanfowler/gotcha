@@ -268,7 +268,7 @@ func TestDisableByDefaultKeepsIfSupported(t *testing.T) {
 		})
 	}
 
-	// Disabling both ByDefault and IfSupported rules of locks with -enable=locks
+	// Disabling both ByDefault and IfSupported rules of locks with --enable=locks
 	// leaves no rule to run.
 	allLocks := append(slices.Clone(locksByDefault), locksIfSupported...)
 	if _, err := New(config([]string{report.ModuleLocks}, allLocks)); err == nil {

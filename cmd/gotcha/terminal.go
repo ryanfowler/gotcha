@@ -23,7 +23,7 @@ type console struct {
 }
 
 // newConsole returns a console for w. The mode is the value of the
-// -color flag.
+// --color flag.
 func newConsole(w io.Writer, mode string) *console {
 	return &console{w: w, paint: tty.Colors(mode, w)}
 }
@@ -67,17 +67,17 @@ func writeHelp(w io.Writer, fs *flag.FlagSet, paint tty.Painter) {
 	fmt.Fprint(w, paint.Paint(tty.Bold, "gotcha")+" finds lock, data-race, leak, unsafe-pointer, and security defects in Go code.\n\n"+
 		heading("Usage:")+"\n"+
 		row("gotcha [flags] [packages]", "analyze packages and report findings")+
-		row("gotcha -serve [flags] [packages]", "analyze packages and show the results in a browser")+
+		row("gotcha --serve [flags] [packages]", "analyze packages and show the results in a browser")+
 		row("gotcha explain [rule]", "describe one rule, or list all rules")+
 		row("gotcha version", "print the version")+
 		"\n"+heading("Examples:")+"\n"+
 		row("gotcha ./...", "check all packages of the module")+
-		row("gotcha -enable=races ./internal/...", "run only the races module")+
-		row("gotcha -diff-base=main ./...", "report only findings about files changed since main")+
-		row("gotcha -format=sarif -out=out.sarif .", "write a SARIF file")+
-		row("gotcha -serve ./...", "browse the findings and the lock matrices")+
+		row("gotcha --enable=races ./internal/...", "run only the races module")+
+		row("gotcha --diff-base=main ./...", "report only findings about files changed since main")+
+		row("gotcha --format=sarif --out=out.sarif .", "write a SARIF file")+
+		row("gotcha --serve ./...", "browse the findings and the lock matrices")+
 		"\nThe package patterns are those of the go command; the default is \".\".\n"+
-		"Put the flags before the packages.\n")
+		"Flags and packages can be in any order. All arguments after \"--\" are packages.\n")
 	writeFlags(w, fs, paint)
 }
 
@@ -112,7 +112,13 @@ func writeFlags(w io.Writer, fs *flag.FlagSet, paint tty.Painter) {
 
 	writeOne := func(f *flag.Flag) {
 		kind, usage := flag.UnquoteUsage(f)
-		fmt.Fprintf(w, "  %s", paint.Paint(tty.Cyan, "-"+f.Name))
+		names := "--" + f.Name
+		for short, long := range shortFlags {
+			if long == f.Name {
+				names += ", -" + short
+			}
+		}
+		fmt.Fprintf(w, "  %s", paint.Paint(tty.Cyan, names))
 		if kind != "" {
 			fmt.Fprintf(w, " %s", paint.Paint(tty.Dim, kind))
 		}

@@ -27,7 +27,7 @@ type Config struct {
 	// Trace optionally records explanation decisions at a targeted file:line.
 	// Nil disables all explanation tracing with zero overhead.
 	Trace func(token.Position, string)
-	// MarkFile optionally records analyzed file paths for -explain diagnostics.
+	// MarkFile optionally records analyzed file paths for --explain diagnostics.
 	MarkFile func(string)
 }
 
@@ -144,7 +144,7 @@ func ShortPosition(p token.Position) string {
 	return fmt.Sprintf("%s:%d", filepath.Base(p.Filename), p.Line)
 }
 
-// TraceAt records a decision about the code at pos, for the flag -explain.
+// TraceAt records a decision about the code at pos, for the flag --explain.
 func (c *Checker) TraceAt(pos token.Pos, format string, args ...any) {
 	if c.Cfg.Trace == nil || !pos.IsValid() {
 		return

@@ -25,7 +25,7 @@ type Trace struct {
 }
 
 func NewTrace(at string) (*Trace, error) {
-	return NewTraceWithFlag("-explain-race", at)
+	return NewTraceWithFlag("--explain-race", at)
 }
 
 func NewTraceWithFlag(flagName, at string) (*Trace, error) {
@@ -46,7 +46,7 @@ func NewTraceWithFlag(flagName, at string) (*Trace, error) {
 			return &Trace{
 				file:    file,
 				info:    info,
-				general: flagName == "-explain",
+				general: flagName == "--explain",
 				line:    line,
 				entries: make(map[string]string),
 			}, nil

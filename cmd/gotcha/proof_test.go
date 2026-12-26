@@ -794,7 +794,7 @@ func TestProofsOccur(t *testing.T) {
 		t.Skipf("the race detector does not run here: %v\n%s", err, out)
 	}
 	findings := make(map[string][]report.Finding) // by the directory
-	for _, f := range jsonReport(t, "-enable=locks,races,protected-data,lock-order-inversion", "./...").Findings {
+	for _, f := range jsonReport(t, "--enable=locks,races,protected-data,lock-order-inversion", "./...").Findings {
 		dir := strings.TrimSuffix(strings.TrimSuffix(filepath.Dir(f.File), "/store"), "/events")
 		dir = filepath.Base(dir)
 		findings[dir] = append(findings[dir], f)
@@ -883,7 +883,7 @@ func (e *export) check() { %s }
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			module(t, map[string]string{"demo.go": fmt.Sprintf(code, tc.start, tc.check)})
-			findings := jsonReport(t, "-enable=goroutine-race", "./...").Findings
+			findings := jsonReport(t, "--enable=goroutine-race", "./...").Findings
 			if len(findings) != 1 {
 				t.Fatalf("%d findings, want 1: %+v", len(findings), findings)
 			}
