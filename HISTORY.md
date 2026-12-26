@@ -691,7 +691,8 @@ One hundred and twelve more rules now also run by default:
   `strings.HasPrefix(next, "/") && !strings.HasPrefix(next, "//")` accepts `/\evil.example`, and a browser reads the
   backslash as a slash. gotcha runs the code with some addresses, so a correct check gives no finding, also if it looks
   different. The rule follows the address into other functions and packages, and into a field or a cookie that a later
-  request reads, as in a login with OAuth. On the projects of code searches, it has 34 findings in 31 projects, and all
+  request reads, as in a login with OAuth. It also examines a check of the host, as in
+  `strings.Contains(next, "example.com")`. On the projects of code searches, it has 34 findings in 31 projects, and all
   are correct.
 - `weak-origin-check`: a check of the header `Origin` that the website of an attacker can pass.
   `strings.HasPrefix(origin, "http://localhost")` accepts `http://localhost.evil.example`, and
@@ -1474,6 +1475,11 @@ These rules of this work are opt-in:
   all of them. But in many of these programs, the address comes from the program, from its configuration, or from an
   answer of GitHub, so an attacker must control this source first. gotcha is silent only if all callers give a constant
   host. The rule is thus not a default rule.
+- `token-follows-redirect`: a function for `CheckRedirect` adds the header `Authorization` to the request of each redirect,
+  or copies all headers of the first request. The client of `net/http` removes the token for a different host, but the
+  function adds it again. In 105 projects of a code search (31 could not be loaded), the rule has 28 findings in 25
+  projects. In about ten of them, the server is a part of a cluster (LXD and its copies, Couchbase, Pelican), or the
+  different host needs the token (Apps Script). The developer then possibly wants this. The rule is thus opt-in.
 - `websocket-from-any-site`: a server identifies a person with a cookie and opens a WebSocket that accepts the pages of all
   sites, as in `CheckOrigin: func(r *http.Request) bool { return true }`. The page of an attacker can then use the WebSocket
   with the login of the person. In one project (overthewire), it can open a terminal in the container of the person. The
