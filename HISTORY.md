@@ -702,10 +702,6 @@ One hundred and twenty-two more rules now also run by default:
   On the projects of code searches, the rule has 93 findings in 74 projects, without those for a division. One of them is in
   correct code: the program gives the request to a middleware with a different package first (gogo-garage-opener). The
   division has 88 findings in 37 projects. In none of them does the code compare the number first.
-- `skipped-login`: a middleware does not examine the login if the full address contains a text, as in
-  `if strings.Contains(r.RequestURI, "/login") { next.ServeHTTP(w, r); return }`. This address includes the query, so
-  `/admin?x=/login` needs no login. The rule is silent if the code can refuse the request before this test, or if it
-  examines such a request in a different way. It is also silent for a function that does not read the login. @@SKIP@@
 - `missing-secret`: the code compares a text of a request with a secret from the environment, as in
   `if r.Header.Get("X-API-Key") != os.Getenv("API_KEY")`, or uses it as the key of a token, as in
   `token.SignedString([]byte(os.Getenv("JWT_SECRET")))`. If the variable is missing, both texts or the key are empty, and each
@@ -1567,6 +1563,11 @@ files or data in memory from the package. A run on unseen projects found these 3
 
 These rules of this work are opt-in:
 
+- `skipped-login`: a middleware does not examine the login if the full address contains a text, as in
+  `if strings.Contains(r.RequestURI, "/login") { next.ServeHTTP(w, r); return }`. This address includes the query, so
+  `/admin?x=/login` needs no login. The rule is silent if the code can refuse the request before this test, or if it
+  examines such a request in a different way. It is also silent for a function that does not read the login. On the projects of
+  code searches, it has 17 findings in 15 projects, and all of them are correct. A default rule needs 20 reviewed findings.
 - `unescaped-ldap-filter`: the filter of `ldap.NewSearchRequest` contains the name of a person without `ldap.EscapeFilter`,
   as in `fmt.Sprintf("(uid=%s)", username)`. A client can then match other entries of the directory with `*`, or add
   conditions. The rule is silent if the code possibly examines the name, for a login with the name before the search, and
