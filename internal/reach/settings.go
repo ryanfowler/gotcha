@@ -81,24 +81,34 @@ func (s *settings) examineSameSite(instr ssa.Instruction) {
 }
 
 // replacesSessionOptions reports whether made has new options for the cookies of gorilla/sessions, without the value None
-// for SameSite.
+// for SameSite. A copy of other options does not count, and options that remove a cookie also do not count.
 func replacesSessionOptions(made *ssa.Alloc) bool {
 	if !engine.PointsTo(made.Type(), "github.com/gorilla/sessions.Options", "github.com/gin-contrib/sessions.Options") {
 		return false
 	}
 	for _, ref := range *made.Referrers() {
+		if store, ok := ref.(*ssa.Store); ok && store.Addr == made {
+			return false
+		}
 		address, ok := ref.(*ssa.FieldAddr)
 		if !ok {
 			continue
 		}
-		if field, ok := engine.FieldVar(address); !ok || field.Name() != "SameSite" {
+		field, ok := engine.FieldVar(address)
+		if !ok {
 			continue
 		}
 		for _, use := range *address.Referrers() {
-			if store, ok := use.(*ssa.Store); ok {
-				if value, ok := store.Val.(*ssa.Const); ok && value.Value != nil && http.SameSite(value.Int64()) == http.SameSiteNoneMode {
-					return false
-				}
+			store, ok := use.(*ssa.Store)
+			if !ok {
+				continue
+			}
+			value, ok := store.Val.(*ssa.Const)
+			if !ok || value.Value == nil {
+				continue
+			}
+			if field.Name() == "SameSite" && http.SameSite(value.Int64()) == http.SameSiteNoneMode || field.Name() == "MaxAge" && value.Int64() < 0 {
+				return false
 			}
 		}
 	}

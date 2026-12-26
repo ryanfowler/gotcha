@@ -182,14 +182,14 @@ func skipsOrigin(options ssa.Value) (accepts ssa.Instruction) {
 	return accepts
 }
 
-// requestFuncs returns fn and the functions of the package to which fn gives the request, also through other functions.
+// requestFuncs returns fn and the functions of the package that fn calls with a request, also through other functions.
 func requestFuncs(fn *ssa.Function) []*ssa.Function {
 	funcs := []*ssa.Function{fn}
 	for i := 0; i < len(funcs) && len(funcs) < engine.MaxSteps; i++ {
 		engine.AnyInstr(funcs[i], func(instr ssa.Instruction) bool {
 			if call, ok := instr.(*ssa.Call); ok {
 				callee := call.Call.StaticCallee()
-				if callee != nil && callee.Pkg == fn.Pkg && !slices.Contains(funcs, callee) && slices.ContainsFunc(callee.Params, isRequestParam) {
+				if callee != nil && callee.Pkg != nil && callee.Pkg == fn.Pkg && !slices.Contains(funcs, callee) && slices.ContainsFunc(callee.Params, isRequestParam) {
 					funcs = append(funcs, callee)
 				}
 			}

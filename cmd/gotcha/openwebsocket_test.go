@@ -91,6 +91,8 @@ func TestOpenWebSocketSessions(t *testing.T) {
 		{name: "version 1.2"},
 		{name: "one field", field: partitioned, options: "store.Options.HttpOnly = true", found: 1},
 		{name: "new options", field: partitioned, options: `store.Options = &sessions.Options{Path: "/", HttpOnly: true}`},
+		{name: "options that remove", field: partitioned, options: "(&sessions.Session{}).Options = &sessions.Options{MaxAge: -1}", found: 1},
+		{name: "copy", field: partitioned, options: "options := *store.Options\n\toptions.HttpOnly = true\n\tstore.Options = &options", found: 1},
 		{name: "new options with none", options: `store.Options = &sessions.Options{Path: "/", SameSite: http.SameSiteNoneMode}`, found: 1},
 		{name: "lax", field: partitioned, options: "store.Options.SameSite = http.SameSiteLaxMode"},
 	} {
@@ -115,11 +117,15 @@ import "net/http"
 
 type Options struct {
 	Path     string
+	MaxAge   int
 	HttpOnly bool
 	SameSite http.SameSite
 	` + tc.field + `
 }
-type Session struct{ Values map[any]any }
+type Session struct {
+	Values  map[any]any
+	Options *Options
+}
 type CookieStore struct{ Options *Options }
 
 func NewCookieStore(keys ...[]byte) *CookieStore { return &CookieStore{Options: new(Options)} }
