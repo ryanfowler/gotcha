@@ -41,18 +41,8 @@ var sharedDomains = inspect.Words(".vercel.app .netlify.app .herokuapp.com .gith
 // part of the origin. It makes an origin for each of these texts, and runs the code again.
 func CheckOriginChecks(c *inspect.Checker) {
 	reported := make(map[*ssa.Function]bool)
-	examine := func(fn *ssa.Function, permits func(origin string, visit func(*ssa.Call, []any)) bool) {
-		var parts []originPart
-		for _, origin := range otherOrigins {
-			if permits(origin, func(call *ssa.Call, args []any) {
-				if part, ok := partOf(call, args); ok && !slices.Contains(parts, part) {
-					parts = append(parts, part)
-				}
-			}) {
-				return
-			}
-		}
-		for _, part := range parts {
+	examine := func(permits func(origin string, visit func(*ssa.Call, []any)) bool) {
+		for _, part := range comparedParts(otherOrigins, permits) {
 			check := part.call.Parent()
 			if reported[check] || isForTests(c, check, part.call.Pos()) {
 				continue
@@ -80,26 +70,36 @@ func CheckOriginChecks(c *inspect.Checker) {
 					}
 				case *ssa.Store:
 					if check := originFunc(x); check != nil {
-						examine(check, func(origin string, visit func(*ssa.Call, []any)) bool { return returnsTrue(check, origin, visit) })
+						examine(func(origin string, visit func(*ssa.Call, []any)) bool { return returnsTrue(check, origin, visit) })
 					}
 				}
 			}
 		}
 		if source != nil {
-			examine(fn, func(origin string, visit func(*ssa.Call, []any)) bool { return permitsOrigin(source, origin, visit) })
+			examine(func(origin string, visit func(*ssa.Call, []any)) bool { return permitsOrigin(source, origin, visit) })
 		}
 	}
 }
 
-func reportOriginCheck(c *inspect.Checker, part originPart, origin string) {
-	why := "an attacker can register this name"
-	if slices.Contains(sharedDomains, strings.ToLower(part.text)) {
-		why = "each person can make a website below " + part.text[1:]
+// comparedParts returns the comparisons that the code does with the texts others, or none if it permits one of them.
+func comparedParts(others []string, permits func(text string, visit func(*ssa.Call, []any)) bool) (parts []hostPart) {
+	for _, other := range others {
+		if permits(other, func(call *ssa.Call, args []any) {
+			if part, ok := partOf(call, args); ok && !slices.Contains(parts, part) {
+				parts = append(parts, part)
+			}
+		}) {
+			return nil
+		}
 	}
+	return parts
+}
+
+func reportOriginCheck(c *inspect.Checker, part hostPart, origin string) {
 	fn := part.call.Parent()
 	c.Emit(fn, report.RuleWeakOriginCheck, part.call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the website of an attacker can pass this check of the origin",
-		fmt.Sprintf("strings.%s with %q accepts the origin %s, and %s; compare the complete host of the origin", part.kind, part.text, origin, why),
+		fmt.Sprintf("strings.%s with %q accepts the origin %s, and %s; compare the complete host of the origin", part.kind, part.text, origin, part.why()),
 		[]report.Evidence{{Pos: part.call.Pos(), Label: "the check accepts " + origin, Kind: report.StepConflict}})
 }
 
@@ -172,26 +172,34 @@ func originRun(origin string, visit func(*ssa.Call, []any)) *textRun {
 	}}
 }
 
-// An originPart is a comparison of a part of an origin with a text.
-type originPart struct {
+// A hostPart is a comparison of a part of an origin, or of an address, with a text.
+type hostPart struct {
 	call *ssa.Call
 	kind string // HasPrefix, HasSuffix, or Contains
 	text string
 }
 
 // partOf returns the comparison that call does with a hostile origin or its host.
-func partOf(call *ssa.Call, args []any) (originPart, bool) {
+func partOf(call *ssa.Call, args []any) (hostPart, bool) {
 	callee := engine.CalleeOf(&call.Call)
 	if !comparesPart.HasFunc(callee) {
-		return originPart{}, false
+		return hostPart{}, false
 	}
 	origin, _ := args[0].(string)
 	text, ok := args[1].(string)
-	return originPart{call, callee.Name(), text}, ok && strings.Contains(strings.ToLower(origin), hostileDomain)
+	return hostPart{call, callee.Name(), text}, ok && strings.Contains(strings.ToLower(origin), hostileDomain)
+}
+
+// why tells why an attacker can have a host that passes the comparison.
+func (p hostPart) why() string {
+	if slices.Contains(sharedDomains, strings.ToLower(p.text)) {
+		return "each person can make a website below " + p.text[1:]
+	}
+	return "an attacker can register this name"
 }
 
 // hostileOrigins returns origins of an attacker that possibly pass the comparison.
-func (p originPart) hostileOrigins() (origins []string) {
+func (p hostPart) hostileOrigins() (origins []string) {
 	schemes := []string{"https", "http"}
 	scheme, host, complete := strings.Cut(strings.ToLower(p.text), "://")
 	if complete {

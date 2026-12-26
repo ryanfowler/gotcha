@@ -314,6 +314,7 @@ func CheckRedirectChecks(c *inspect.Checker) {
 	if !redirects {
 		return
 	}
+	checkHosts(c, isRedirect, report.RuleWeakRedirectCheck, redirectCheckTitle)
 	reported := make(map[any]bool) // the functions with a check, and the redirects with a check in the same function
 	c.EachNamedCall(func(fn *ssa.Function, source *ssa.Call, name string) {
 		callee := engine.CalleeOf(&source.Call)
@@ -361,6 +362,8 @@ func examineRedirects(c *inspect.Checker, checks *redirectChecks, source *ssa.Ca
 	}
 }
 
+const redirectCheckTitle = "a client can select a different website as the target of this redirect"
+
 // remember returns run, but calls it only once for each address.
 func remember(run func(address string) redirectRun) func(address string) redirectRun {
 	runs := make(map[string]redirectRun)
@@ -400,7 +403,7 @@ func reportRedirectCheck(c *inspect.Checker, reported map[any]bool, source *ssa.
 	}
 	fn := target.at.Parent()
 	c.Emit(fn, report.RuleWeakRedirectCheck, target.at.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
-		"a client can select a different website as the target of this redirect",
+		redirectCheckTitle,
 		fmt.Sprintf(`%s for %s accepts %s, and %s, so a link to this server can go to a different website; also refuse an address whose second character is / or \`,
 			who, text, hidden, why),
 		append(evidence, report.Evidence{Pos: target.at.Pos(), Label: "the redirect goes to " + hidden, Kind: report.StepConflict}))

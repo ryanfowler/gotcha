@@ -502,4 +502,17 @@ var securityRules = []RuleInfo{
 		Trigger:     "A person visits the website of an attacker, whose address passes the check.",
 		Assumes:     "The browser of the person can connect to this server.",
 	},
+	{
+		ID:          RuleWeakHostCheck,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Selection:   OnRequest,
+		Summary:     "The check of this address accepts the server of an attacker",
+		Finds:       "A check of the address for a request that a different host can pass, as in `strings.Contains(link, \"youtube.com\")`, which accepts `https://evil.example/youtube.com`. gotcha runs the check with some addresses. It reports only code that refuses `https://evil.example/`, but sends a request to an address of an attacker. For a redirect, `weak-redirect-check` reports the same defect",
+		Cause:       "The server sends a request to an address that a client selects, and permits only some hosts. But the check compares only a part of the text, so a different host can pass it. For example, `strings.Contains(link, \"youtube.com\")` accepts `https://evil.example/youtube.com`, and `strings.HasPrefix(link, \"https://example.com\")` accepts `https://example.com.evil.example`. The host of the attacker can then have an address in the network of this server.",
+		Fix:         "Get the host with `url.Parse` and `Hostname`, and compare the complete host. For subdomains, use a suffix with a dot, such as `.example.com`.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A client sends an address whose host belongs to an attacker, and which passes the check.",
+		Assumes:     "The server can connect to other servers in its network.",
+	},
 }
