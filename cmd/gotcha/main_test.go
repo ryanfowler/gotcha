@@ -165,13 +165,13 @@ func TestCheckPretty(t *testing.T) {
 	}
 	for _, want := range []string{
 		"error: uintptr is converted back to unsafe.Pointer after a GC",
-		"  demo.go:29:30 in Bad\n  proven · corruption in library code\n",
+		"  demo.go:29:30 in Bad\n  likely · corruption in library code\n",
 		"warning: Store.n is read after Store.mu was released [unlocked-field-access]\n",
 		"  28 │ pause()\n",
 		"     │ ~~~~~ 2 GC safepoint: call to demo.pause\n",
 		"4 read without Store.mu\n",
 		"  fix  Convert to uintptr and back to unsafe.Pointer in one expression",
-		"✖ 2 findings (1 error, 1 warning) in 1 file · 1 proven · 1 package",
+		"✖ 2 findings (1 error, 1 warning) in 1 file · 0 proven · 1 package",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the output does not contain %q:\n%s", want, out)
@@ -335,16 +335,25 @@ func TestCheckFormats(t *testing.T) {
 
 // TestConfidence checks the impact of the findings in each format, and the
 // filter. The race of the locks module depends on an assumption: that another
-// goroutine uses the same object. The unsafe conversion does not.
+// goroutine uses the same object. The deadlock of one goroutine does not.
 func TestConfidence(t *testing.T) {
-	module(t, map[string]string{"demo.go": demo})
+	code, _, _ := strings.Cut(strings.Replace(demo, `"unsafe"`, "", 1), "func pause()")
+	module(t, map[string]string{"demo.go": code + `
+type Box struct{ mu sync.Mutex }
+
+func (b *Box) Twice() {
+	b.mu.Lock()
+	b.mu.Lock()
+	b.mu.Unlock()
+}
+`})
 
 	_, out, _ := gotcha(t, "-format=json", ".")
 	var rep report.Report
 	if err := json.Unmarshal([]byte(out), &rep); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{report.RuleUnlockedFieldAccess: report.ConfidenceLikely, report.RuleUintptrSafepoint: report.ConfidenceProven}
+	want := map[string]string{report.RuleUnlockedFieldAccess: report.ConfidenceLikely, report.RuleSelfDeadlock: report.ConfidenceProven}
 	for _, f := range rep.Findings {
 		if f.Confidence != want[f.Rule] || (f.Confidence == report.ConfidenceLikely) != (len(f.Assumptions) > 0) {
 			t.Errorf("%s: confidence %q with the assumptions %q", f.Rule, f.Confidence, f.Assumptions)
@@ -353,7 +362,7 @@ func TestConfidence(t *testing.T) {
 			t.Errorf("%s: incomplete impact: %+v", f.Rule, f.Impact)
 		}
 	}
-	if rep.Summary.ByConfidence[report.ConfidenceLikely] != 1 || rep.Summary.ByConsequence[report.ConsequenceCorruption] != 1 {
+	if rep.Summary.ByConfidence[report.ConfidenceLikely] != 1 || rep.Summary.ByConsequence[report.ConsequenceDeadlock] != 1 {
 		t.Errorf("summary: %+v", rep.Summary)
 	}
 
@@ -376,7 +385,7 @@ func TestConfidence(t *testing.T) {
 	}
 
 	_, out, _ = gotcha(t, "-format=pretty", "-confidence=proven", ".")
-	for _, text := range []string{"  proven · corruption in library code\n", "  why  The garbage collector runs", "not shown: 1 finding without proof"} {
+	for _, text := range []string{"  proven · deadlock in library code\n", "  why  ", "not shown: 1 finding without proof"} {
 		if !strings.Contains(out, text) {
 			t.Errorf("the output does not contain %q:\n%s", text, out)
 		}

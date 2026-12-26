@@ -11,7 +11,7 @@ var unsafeRules = []RuleInfo{
 		Fix:         "Convert to uintptr and back to unsafe.Pointer in one expression, or use unsafe.Add.",
 		Consequence: ConsequenceCorruption,
 		Trigger:     "The garbage collector runs, or the stack moves, between the two conversions.",
-		Shows:       "The function shows the conversion to uintptr, the safepoint, and the conversion back.",
+		Assumes:     "No other pointer keeps the object alive and in its place.",
 	},
 	{
 		ID:          RuleUnsafeAlign,
@@ -58,7 +58,7 @@ var unsafeRules = []RuleInfo{
 		Fix:         "Use unsafe.Slice or unsafe.String.",
 		Consequence: ConsequenceCorruption,
 		Trigger:     "The garbage collector frees the data while only the header refers to it.",
-		Shows:       "The function makes the header itself, and no pointer keeps the data.",
+		Assumes:     "No other pointer keeps the data alive.",
 	},
 	{
 		ID:          RuleCgoNestedPtr,
