@@ -68,7 +68,7 @@ var (
 		place:         facts.InCommand,
 		flow:          commandFlow,
 		packages:      []string{"os/exec", "golang.org/x/crypto/ssh"},
-		runsCommand:   true,
+		full:          []facts.TextPlace{facts.AsCommand},
 		runsArguments: true,
 		inCall: func(t *textUses, flow requestFlow, call *ssa.Call, name string) (sources []ssa.Value) {
 			for _, s := range t.scripts(flow, call, name) {
@@ -89,7 +89,7 @@ var (
 		place:         facts.AsCommand,
 		flow:          commandFlow,
 		packages:      commandSink.packages,
-		runsCommand:   true,
+		full:          []facts.TextPlace{facts.AsCommand},
 		runsArguments: true,
 		inCall: func(t *textUses, flow requestFlow, call *ssa.Call, name string) []ssa.Value {
 			for _, s := range t.scripts(flow, call, name) {

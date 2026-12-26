@@ -26,8 +26,8 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 303 |
-| Of these, in correct code | 5 |
+| Default findings in the reviewed projects | 307 |
+| Of these, in correct code | 7 |
 | Default findings that are `proven` | 76 |
 | Of these, in correct code | 2 |
 

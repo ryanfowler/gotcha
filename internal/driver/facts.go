@@ -97,6 +97,8 @@ func copyKnownFact(dst, src analysis.Fact) bool {
 		*d = *src.(*facts.TextUses)
 	case *facts.RunsArguments:
 		*d = *src.(*facts.RunsArguments)
+	case *facts.SizesMemory:
+		*d = *src.(*facts.SizesMemory)
 	case *facts.PasswordResult:
 		*d = *src.(*facts.PasswordResult)
 	case *facts.JSONReply:

@@ -23,6 +23,7 @@ var (
 		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "Params Query FormValue",
 		"(github.com/julienschmidt/httprouter.Params)":                                                         "ByName",
 	})
+	parsesAddress = engine.NewFuncSet(map[string]string{"net/url": "Parse ParseRequestURI ParseQuery"})
 	// findsRows matches the methods that can search a text in a database, which refuses a text that it does not contain.
 	findsRows = engine.NewFuncSet(map[string]string{
 		"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)":                                                         "Where First Take Last Find",
@@ -125,13 +126,35 @@ func (f requestFlow) given(v ssa.Value) ssa.Value {
 	if pair, ok := v.(*ssa.Extract); ok { // the text and whether the request has it
 		v = pair.Tuple
 	}
-	if call, ok := v.(*ssa.Call); ok && (f.gives.HasFunc(engine.CalleeOf(&call.Call)) || f.givesPart != nil && f.givesPart(call)) {
+	if call, ok := v.(*ssa.Call); ok &&
+		(f.gives.HasFunc(engine.CalleeOf(&call.Call)) && !readsParsedText(call) || f.givesPart != nil && f.givesPart(call)) {
 		return call
 	}
 	if _, ok := requestFieldOf(v); ok {
 		return v
 	}
 	return nil
+}
+
+// readsParsedText reports whether call gets a parameter from a text that this function parses, such as the address of a
+// database, and not from a request:
+//
+//	params, err := url.ParseQuery(dsn[start:])
+//	size := params.Get("cache_size")
+func readsParsedText(call *ssa.Call) bool {
+	if inspect.CalleeName(call) != "(net/url.Values).Get" {
+		return false
+	}
+	values := engine.Origin(call.Call.Args[0])
+	if query, ok := values.(*ssa.Call); ok && inspect.CalleeName(query) == "(*net/url.URL).Query" {
+		values = engine.Origin(query.Call.Args[0])
+	}
+	parsed, ok := values.(*ssa.Extract)
+	if !ok {
+		return false
+	}
+	parse, ok := parsed.Tuple.(*ssa.Call)
+	return ok && parsesAddress.HasFunc(engine.CalleeOf(&parse.Call))
 }
 
 // examines reports whether the code possibly examines the text of source, or of a different call that gives the same
@@ -301,12 +324,35 @@ func (f requestFlow) renderPart(v ssa.Value, sources *[]ssa.Value, steps *int) s
 			return otherText
 		}
 		args := inspect.ArgsOf(&x.Call)
-		if inspect.CalleeName(x) != "fmt.Sprintf" {
-			return f.renderPart(args[0], sources, steps)
+		switch inspect.CalleeName(x) {
+		case "fmt.Sprintf":
+			return f.format(args, sources, steps)
+		case "strings.Join":
+			return f.join(args, sources, steps)
 		}
-		return f.format(args, sources, steps)
+		return f.renderPart(args[0], sources, steps)
+	case *ssa.Convert: // from string to []byte
+		return f.renderPart(x.X, sources, steps)
 	}
 	return otherText
+}
+
+// join is render for the arguments of strings.Join.
+func (f requestFlow) join(args []ssa.Value, sources *[]ssa.Value, steps *int) string {
+	list, ok := args[0].(*ssa.Slice)
+	separator, isConst := inspect.StringConst(args[1])
+	if !ok || !isConst {
+		return otherText
+	}
+	elements := inspect.ElementsOf(list)
+	if elements == nil {
+		return otherText
+	}
+	texts := make([]string, len(elements))
+	for i, element := range elements {
+		texts[i] = f.renderPart(element, sources, steps)
+	}
+	return strings.Join(texts, separator)
 }
 
 // format is render for the arguments of fmt.Sprintf.

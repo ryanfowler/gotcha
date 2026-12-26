@@ -685,8 +685,21 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-One hundred and thirteen more rules now also run by default:
+One hundred and fourteen more rules now also run by default:
 
+- `request-sized-memory`: a number of a request is the size of new memory, as in
+  `limit, _ := strconv.Atoi(r.URL.Query().Get("limit")); items := make([]Item, 0, limit)`. In a test, a server with this
+  code stopped after one request with `limit=4000000000`: the error `runtime: out of memory` is not a panic, so
+  `net/http` cannot recover from it. The rule also follows the number into functions of other packages, and it knows
+  functions that read the number from the request. It is silent if code before the memory possibly limits the number, also
+  with a list of permitted numbers, a map, a tag of a validator, or an unknown function that can refuse it. A test such
+  as `if limit <= 0` is not a limit. On 142 candidate projects of code searches, the rule has 61 findings in 19 projects.
+  A manual review found that all are in code without a limit. 27 of them are in one project, and 7 are in servers for
+  tests. In the reviewed projects, it has 4 more findings: 2 in syncthing are correct, and 2 in minio are in correct code,
+  because only a different node of the cluster can send the number. The reviews of the first version found 4 other
+  findings that were wrong: 2 with a list of permitted numbers, such as `days != 7 && days != 30`, 1 with a limit
+  outside the closure that gets the memory, and 1 with a number from the address of a database. The rule is now silent
+  for these.
 - `request-as-option`: a text of a request is an argument of `git` or `ssh`, and the program can interpret it as an
   option, as in `exec.Command("git", "show", r.FormValue("commit"))`. Tests with git show that `log`, `show`, `diff`,
   `diff-tree`, `rev-list`, `shortlog`, `reflog`, `format-patch`, `blame`, and `archive` write to the file in
@@ -1485,6 +1498,11 @@ files or data in memory from the package. A run on unseen projects found these 3
 
 These rules of this work are opt-in:
 
+- `request-in-mail-header`: a text of a request is in a header line of an email, as in `"Subject: " + subject`. A test
+  with a local SMTP server shows that `smtp.SendMail` refuses a line break in the addresses, but not in the header lines.
+  In 177 candidate projects of code searches (142 loaded), the rule has 15 findings in 14 projects, and all are correct.
+  But in about 11 of these projects the client also writes the complete text of the email, so a different header line
+  gives it little. For this reason, the rule is opt-in.
 - `weak-path-check`: code examines or changes a path from a request or from an archive, but a different path passes.
   `strings.ReplaceAll(name, "../", "")` changes `....//` to `../`, and `strings.HasPrefix(name, "..")` accepts
   `a/../../etc/passwd`. gotcha runs the code with some paths, as for a redirect. In the same 809 projects, it has 17

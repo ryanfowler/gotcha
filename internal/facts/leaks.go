@@ -99,6 +99,8 @@ const (
 	InServedPath                  // as InPath, but http.ServeFile sends the file
 	AsGitOption                   // an argument of git that can be the option --output
 	AsSSHOption                   // an argument of ssh that can be the option -oProxyCommand
+	InMailHeader                  // a part of a header line of an email
+	AsMail                        // a full email, with its header lines
 )
 
 // TextUses is the fact that a function puts text parameters at places where they can do harm, and does not examine them.
@@ -141,6 +143,18 @@ type ProgramArgument struct {
 }
 
 func (*RunsArguments) AFact() {}
+
+// SizesMemory is the fact that a function gets memory whose size is one of its parameters, and does not limit this number.
+// For a method of an interface, the fact is about all its implementations in the package of the interface.
+type SizesMemory struct{ Params []SizeParameter }
+
+// SizeParameter is a parameter that is the size of memory.
+type SizeParameter struct {
+	Param int    // the index of the parameter
+	At    string // the package, the file, and the line, as in web/login.go:12
+}
+
+func (*SizesMemory) AFact() {}
 
 // PasswordResult is the fact that a function reads a person from a database, and that its result has the password. For a
 // method of an interface, the fact is about all its implementations in the package of the interface.
