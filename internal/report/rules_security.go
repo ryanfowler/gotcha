@@ -31,7 +31,7 @@ var securityRules = []RuleInfo{
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
 		Summary:     "A client can leave this folder, because the path contains a text of the request",
-		Finds:       "A text of a request that becomes a part of the path of a file, as in `os.Open(filepath.Join(dir, r.FormValue(\"name\")))`. With the text `../../etc/passwd`, a client leaves the folder. The rule also knows the fields of a struct that a request fills, and the functions that put a parameter into a path. Use `os.Root`, or examine the text with `filepath.IsLocal`",
+		Finds:       "A text of a request that becomes a part of the path of a file, as in `os.Open(filepath.Join(dir, r.FormValue(\"name\")))`. With the text `../../etc/passwd`, a client leaves the folder. The rule also knows the fields of a struct that a request fills, and the functions that put a parameter into a path. A parameter of a route can also contain `../`: `r.PathValue(\"name\")` decodes `%2F`, and a route such as `/files/*path` gives all of the remaining path. Use `os.Root`, or examine the text with `filepath.IsLocal`",
 		Cause:       "The code adds a text of the request to the path of a folder. With a text such as ../../etc/passwd, a client can read, write, or remove a file in a different folder. filepath.Join does not prevent this.",
 		Fix:         "Open the file through `os.Root`, or examine the text with `filepath.IsLocal` first. If the text is only the name of a file, use `filepath.Base`.",
 		Consequence: ConsequenceVulnerability,
