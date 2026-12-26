@@ -35,7 +35,7 @@ var Analyzer = &analysis.Analyzer{
 func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, sizes types.Sizes) *Summary {
 	setters := newSetters()
 	s := &summarizer{
-		Summary:  &Summary{Ifaces: make(map[string][]string), Widened: make(map[string][]string), Boxed: make(map[string]map[string]method), Package: res.Package.Pkg.Path()},
+		Summary:  &Summary{Ifaces: make(map[string][]string), Widened: make(map[string][]string), Boxed: make(map[string]map[string]method), Shares: make(map[string][]int), Package: res.Package.Pkg.Path()},
 		prog:     prog,
 		runs:     runs,
 		pkg:      res.Package,
@@ -57,8 +57,16 @@ func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, 
 		settings.examine(res.Package.Func("init")) // a package variable can have the configuration
 		s.initialization(res.Package.Func("init"))
 	}
+	refs := references{refs: make(map[string][]string), name: s.methodID}
+	refs.function(res.Package.Func("init"))
+	for _, fn := range prog.Linked { // other code can call them at any time
+		refs.add(claim.FuncID(res.Package.Func("init")), fn)
+	}
 	for _, fi := range res.Funcs {
 		file := filepath.Base(prog.Position(fi.Fn.Pos()).Filename)
+		if !strings.HasSuffix(file, "_test.go") {
+			refs.function(fi.Fn)
+		}
 		if skipPackage || strings.HasSuffix(file, "_test.go") || strings.Contains(file, "testing") {
 			s.hide(fi)
 			continue
@@ -72,7 +80,10 @@ func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, 
 		settings.examine(fi.Fn)
 	}
 	s.Settings = settings.found
-	s.Values = sorted(s.values)
+	for _, fn := range prog.Linked {
+		s.values[fn] = true
+	}
+	s.Values, s.Refs = sorted(s.values), refs.refs
 	s.Tested = slices.DeleteFunc(sorted(s.tested), func(fn string) bool { return s.values[fn] })
 	if skipPackage {
 		s.Data = nil
@@ -190,16 +201,68 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 				if _, isCall := instr.(ssa.CallInstruction); !isCall || i > 0 {
 					s.value(id, *op, instr)
 					s.stored(id, *op, instr)
-					s.noteValue(*op)
+					if !s.launches(instr, *op) {
+						s.noteValue(*op)
+					}
 				}
 			}
 		}
 	}
+	s.shares(fi)
+	s.dynamic(fi.Fn)
 	for _, lit := range fi.Fn.AnonFuncs {
 		if !called[lit] {
 			s.Calls = append(s.Calls, call{Caller: id, Callee: claim.FuncID(lit), Same: true, Kept: true})
 		}
 	}
+}
+
+// dynamic records whether fn calls a function value, or gives one to a function of another package.
+func (s *summarizer) dynamic(fn *ssa.Function) {
+	isFunction := func(v ssa.Value) bool {
+		_, builtin := v.(*ssa.Builtin)
+		_, ok := v.Type().Underlying().(*types.Signature)
+		return ok && !builtin
+	}
+	if slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			site, ok := instr.(ssa.CallInstruction)
+			return ok && (site.Common().StaticCallee() == nil && isFunction(site.Common().Value) ||
+				callsOtherPackage(site) && slices.ContainsFunc(site.Common().Args, isFunction))
+		})
+	}) {
+		s.Dynamic = append(s.Dynamic, claim.FuncID(fn))
+	}
+}
+
+// shares records the parameters that the function of fi gives to other goroutines before it ends. A function that does not end can
+// give all of them.
+func (s *summarizer) shares(fi *lockset.FuncInfo) {
+	id := claim.FuncID(fi.Fn)
+	var ends []ssa.Instruction
+	for _, b := range fi.Fn.Blocks {
+		if len(b.Succs) == 0 {
+			ends = append(ends, b.Instrs[len(b.Instrs)-1])
+		}
+	}
+	for i, param := range fi.Fn.Params {
+		if refers(param.Type()) && (len(ends) == 0 || slices.ContainsFunc(ends, func(end ssa.Instruction) bool { return !fi.NewIfParamAt(i, param, end) })) {
+			s.Shares[id] = append(s.Shares[id], i)
+		}
+	}
+}
+
+// bornAt reports whether each run of the go statement start gets a different object v that the function makes.
+func bornAt(v ssa.Value, start ssa.Instruction) bool {
+	v = engine.Origin(v)
+	if part, ok := v.(*ssa.Extract); ok {
+		v = part.Tuple
+	}
+	switch v.(type) {
+	case *ssa.Alloc, *ssa.Call:
+		return !engine.Reaches(start, start, func(instr ssa.Instruction) bool { return instr == v.(ssa.Instruction) }, nil)
+	}
+	return false
 }
 
 // call records the targets of one call. c has the properties of the call that do
@@ -217,7 +280,13 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 			obj, last = &o, i+1
 		}
 		c.Args = append(c.Args, obj)
-		if _, deferred := site.Instr.(*ssa.Defer); site.Async || deferred || !refers(arg.Type()) {
+		if _, deferred := site.Instr.(*ssa.Defer); deferred || !refers(arg.Type()) {
+			continue
+		}
+		if site.Async {
+			if bornAt(arg, site.Instr) && fi.NewAt(arg, site.Instr) {
+				c.Born = append(c.Born, i)
+			}
 			continue
 		}
 		if fi.NewAt(arg, site.Instr) {
@@ -529,9 +598,13 @@ func (s *summarizer) hideMethods(t types.Type) {
 // initialization records the functions that the initial values of the package variables
 // call or use as values. No FuncInfo shows the code of these values.
 func (s *summarizer) initialization(init *ssa.Function) {
+	s.dynamic(init)
 	var ops []*ssa.Value
 	for _, b := range init.Blocks {
 		for _, instr := range b.Instrs {
+			if box, ok := instr.(*ssa.MakeInterface); ok {
+				s.record(box.X.Type())
+			}
 			call, isCall := instr.(ssa.CallInstruction)
 			if isCall && call.Common().StaticCallee() != nil {
 				// The init functions of this package and of its imports are no such call.

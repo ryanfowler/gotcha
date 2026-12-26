@@ -69,7 +69,14 @@ type Program struct {
 	funcPkg   map[string]string
 
 	// values holds the functions that the program uses as values.
-	values map[string]bool
+	values     map[string]bool
+	dynamic    map[string]bool     // see Summary.Dynamic
+	refs       map[string][]string // see Summary.Refs
+	duringInit map[string]bool     // see runsInInit; nil before the first use
+	running    map[string]bool     // see runsHere; nil before the first use
+	callable   map[string]bool     // see neverRuns; nil before the first use
+	given      map[privateKey]bool // the places in Summary.Shares
+	sharing    map[privateKey]bool // see findSharing; nil before the first use
 	// passed holds the functions of values that not only tests use.
 	passed map[string]bool
 	// makes and once tell how many objects of a type exist; see instances.go.
@@ -190,8 +197,11 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		makes:      make(map[string]making),
 		once:       make(map[string]bool),
 		initial:    make(map[string]int),
+		dynamic:    make(map[string]bool),
+		refs:       make(map[string][]string),
 		commands:   make(map[string]bool),
 		loops:      make(map[string]bool),
+		given:      make(map[privateKey]bool),
 	}
 	bare, made := make(map[string]bool), make(map[string]bool)
 	boxed := make(map[string]map[string]method)
@@ -209,8 +219,19 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		for _, fn := range s.Values {
 			p.values[fn], p.passed[fn] = true, true
 		}
+		for fn, params := range s.Shares {
+			for _, param := range params {
+				p.given[privateKey{fn, param}] = true
+			}
+		}
 		for _, fn := range s.Tested {
 			p.values[fn] = true
+		}
+		for _, fn := range s.Dynamic {
+			p.dynamic[fn] = true
+		}
+		for name, refs := range s.Refs {
+			p.refs[name] = append(p.refs[name], refs...)
 		}
 		for _, fn := range s.Initial {
 			p.initial[fn]++
@@ -705,6 +726,7 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 	findings = slices.DeleteFunc(slices.Clone(findings), func(f claim.Finding) bool {
 		return f.Unless != "" && p.settings[f.Unless] || f.OnlyWith != "" && !p.settings[f.OnlyWith] || f.Claim != nil && f.Claim.Private != nil && p.private(f.Claim.Private.Func, f.Claim.Private.Object.Param)
 	})
+	findings = slices.DeleteFunc(findings, func(f claim.Finding) bool { return f.Claim != nil && p.disjoint(f.Claim) })
 	repeats := func(f claim.Finding) bool { return f.Repeats == "" || p.runsAgain(f.Repeats) }
 	overlaps := make([]overlap, len(findings))
 	for i, f := range findings {

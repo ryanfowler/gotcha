@@ -77,6 +77,14 @@ type Summary struct {
 	Reflects bool `json:"reflects,omitempty"`
 	// Initial holds the function of each call in the initial value of a package variable.
 	Initial []string `json:"initial,omitempty"`
+	// Dynamic holds the functions that call a function value, or give one to a function of another package.
+	Dynamic []string `json:"dynamic,omitempty"`
+	// Refs holds, for each function, the functions and the types that its code names. For a type, it holds the methods, and the
+	// types of its parts. See references.go.
+	Refs map[string][]string `json:"refs,omitempty"`
+	// Shares holds, for each function, the parameters with an object that other goroutines can possibly see before the
+	// function returns, although the object is new when the function gets it. The calls of the function do not count.
+	Shares map[string][]int `json:"shares,omitempty"`
 	// Tested holds the functions that only the code for tests uses as values or calls,
 	// as far as Values does not have them.
 	Tested []string `json:"tested,omitempty"`
@@ -212,9 +220,13 @@ type call struct {
 	Again bool `json:"g,omitempty"`
 	// Many is true for a call in a loop that does not have a small constant number of iterations.
 	Many bool `json:"y,omitempty"`
+	// Often is true if a library makes the call, and it can make it more than one time.
+	Often bool `json:"of,omitempty"`
 	// New holds the indices of the arguments that are new objects, which no
 	// other goroutine can see yet. A go or defer statement has none.
 	New []int `json:"n,omitempty"`
+	// Born holds, for a go statement, the indices of the arguments that are new objects until the goroutine starts.
+	Born []int `json:"b0,omitempty"`
 	// Fwd holds the indices of the arguments that are parameters of Caller, as
 	// Args names them, and that are still new at the call if Caller got a new
 	// object there.

@@ -400,14 +400,6 @@
         "symbol": "(*Store).Add:plugin.Store.plugins[*]",
         "code": "ps.plugins[p.GetID()] = p",
         "why": "Add writes ps.plugins (store.go:125) under the lock. GetAll (store.go:60) returns this same map to Manager.List (backend_linux.go:337) and GC (manager.go:301), which range over it without the lock. Concurrent install and list requests race on the map."
-      },
-      {
-        "rule": "protected-data",
-        "file": "daemon/logger/factory.go",
-        "symbol": "(*logdriverFactory).list:logger.logdriverFactory.registry[*]",
-        "code": "ls := make([]string, 0, len(lf.registry))",
-        "wrong": true,
-        "why": "list reads the length of the registry before it takes lf.m. Only register changes the registry, and only the init functions of the driver packages call RegisterLogDriver. Thus no write can run at the same time."
       }
     ]
   },

@@ -63,6 +63,9 @@ type Program struct {
 	// source information.
 	GeneratedFiles map[*token.File]bool
 
+	// Linked holds the functions that a different package can call because of a comment go:linkname.
+	Linked []string
+
 	fset      *token.FileSet
 	files     []fileEntry           // sorted by base for lock-free FileOf lookups
 	singleUse map[types.Object]bool // the keys are origins of generic functions
@@ -170,6 +173,7 @@ func runSSA(pass *analysis.Pass) (any, error) {
 		SSA:            &buildssa.SSA{Pkg: ssapkg, SrcFuncs: funcs},
 		Funcs:          funcs,
 		GeneratedFiles: generatedFiles(pass.Fset, pass.Files),
+		Linked:         linked(pass.Files, pass.Pkg.Path()),
 		fset:           pass.Fset,
 		files:          files,
 		singleUse:      singleUse,
