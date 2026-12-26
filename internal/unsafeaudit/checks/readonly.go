@@ -56,7 +56,7 @@ func mixed(origin provenance.Provenance) []string {
 	if !origin.Sometimes {
 		return nil
 	}
-	return []string{"The called function returns the memory of the string. It can also return other memory."}
+	return []string{"The slice has the memory of the string at this time. On other paths, it has no such memory."}
 }
 
 // originBefore returns the instruction with the position pos that gives a value and that always runs before use. It returns

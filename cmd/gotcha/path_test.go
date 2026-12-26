@@ -986,6 +986,19 @@ func upper(s string, first, same bool) {
 	b[0] = 'T'
 }
 `},
+	{name: "writenil", rule: report.RuleReadonlyMutation, code: `
+func demo() { upper("text", false, false) }
+
+func upper(s string, first, write bool) {
+	var b []byte
+	if first {
+		b = unsafe.Slice(unsafe.StringData(s), len(s))
+	}
+	if write {
+		b[0] = 'T'
+	}
+}
+`},
 	{name: "writeown", code: `
 func demo() { upper("text") }
 

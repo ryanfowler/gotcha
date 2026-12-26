@@ -14,6 +14,7 @@ func TestJoinValues(t *testing.T) {
 	intT, strT := types.Typ[types.Int], types.Typ[types.String]
 	clean := &value{kind: ProvClean}
 	readOnly := &value{kind: ProvReadOnlyBytes, pos: 40}
+	sometimes := &value{kind: ProvReadOnlyBytes, pos: 40, sometimes: true}
 	goPtr := &value{kind: ProvGoPtr, origin: intT}
 	foreign := &value{kind: ProvForeign}
 	unknown := &value{kind: ProvUnknown}
@@ -25,7 +26,8 @@ func TestJoinValues(t *testing.T) {
 		{"same kind", goPtr, goPtr, goPtr},
 		{"no information", nil, goPtr, goPtr},
 		{"no information on both paths", nil, nil, nil},
-		{"read-only taints clean", readOnly, clean, readOnly},
+		{"read-only taints clean", readOnly, clean, sometimes},
+		{"sometimes read-only taints read-only", readOnly, sometimes, sometimes},
 		{"clean and pointer", clean, goPtr, unknown},
 		{"Go and foreign memory", goPtr, foreign, unknown},
 		{"read-only and other memory", readOnly, goPtr, unknown},
