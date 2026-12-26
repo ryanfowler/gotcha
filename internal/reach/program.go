@@ -300,10 +300,10 @@ func (p *Program) findRequests() {
 	}
 	for _, e := range p.entries {
 		if !e.Loop {
-			visit(e.Func, e.Func)
-			if e.Conn {
-				p.connections[e.Func] = true
+			if _, known := p.requests[e.Func]; !known || !e.Conn {
+				p.connections[e.Func] = e.Conn // a function can also be a request handler
 			}
+			visit(e.Func, e.Func)
 		}
 	}
 	for i := 0; i < len(work); i++ {

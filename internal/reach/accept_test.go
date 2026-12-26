@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 )
 
 var clients = map[net.Conn]bool{}
@@ -87,15 +88,139 @@ type local struct{ lines int }
 
 func (l *local) read(conn net.Conn) { l.lines++ }
 
+type buffer struct{ lines int }
+
+func (b *buffer) read(conn net.Conn) { b.lines++ }
+
+type session struct{ buffer *buffer }
+
+func RunSessions(listener net.Listener) {
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		s := &session{buffer: &buffer{}}
+		go s.buffer.read(conn)
+		all := []*buffer{{}}
+		go all[0].read(conn)
+	}
+}
+
+type limited struct {
+	busy  atomic.Bool
+	lines int
+}
+
+func (l *limited) read(conn net.Conn, slots chan struct{}) {
+	l.lines++
+	<-slots
+}
+
+func RunLimited(listener net.Listener, l *limited) {
+	slots := make(chan struct{}, 1)
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		slots <- struct{}{}
+		go l.read(conn, slots)
+	}
+}
+
+type ended struct{ lines int }
+
+func (e *ended) read(conn net.Conn, done chan struct{}) {
+	defer close(done)
+	e.lines++
+}
+
+func RunEnded(listener net.Listener, e *ended) {
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		done := make(chan struct{})
+		go e.read(conn, done)
+		<-done
+	}
+}
+
+type busy struct {
+	busy  atomic.Bool
+	lines int
+}
+
+func (b *busy) read(conn net.Conn) {
+	defer b.busy.Store(false)
+	b.lines++
+}
+
+func (b *busy) run(listener net.Listener) {
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		if !b.busy.CompareAndSwap(false, true) {
+			conn.Close()
+			continue
+		}
+		go b.read(conn)
+	}
+}
+
+type refusing struct {
+	client net.Conn
+	lines  int
+}
+
+func (r *refusing) read(conn net.Conn) { r.lines++ }
+
+func (r *refusing) run(listener net.Listener) {
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		if r.client != nil {
+			conn.Close()
+			continue
+		}
+		r.client = conn
+		go r.read(conn)
+	}
+}
+
+type reader interface{ read(conn net.Conn) }
+
+type boxed struct{ lines int }
+
+func (b *boxed) read(conn net.Conn) { b.lines++ }
+
+func use(r reader, conn net.Conn) { r.read(conn) }
+
+func RunBoxed(listener net.Listener, b *boxed) {
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		go use(b, conn)
+	}
+}
+
 type literal struct{ lines int }
 
 func (l *literal) run(listener net.Listener) {
 	for {
 		conn, _ := listener.Accept()
-		go func() {
+		go func(conn net.Conn) {
 			l.lines++
 			conn.Close()
-		}()
+		}(conn)
 	}
 }
 
@@ -135,7 +260,7 @@ func RunWaited(listener net.Listener, s *waited) {
 		got = append(got, f.Symbol)
 	}
 	slices.Sort(got)
-	if want := []string{"(*literal).run", "(*local).read", "(*server).join", "handle"}; !slices.Equal(got, want) {
+	if want := []string{"(*boxed).read", "(*literal).run", "(*local).read", "(*server).join", "handle"}; !slices.Equal(got, want) {
 		t.Errorf("races in %v, want %v", got, want)
 	}
 }

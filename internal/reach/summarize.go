@@ -283,8 +283,8 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 		}
 		if site.Async {
 			c.Frame = frameOf(site.Caller, callee, common.Args)
-			if accept := s.acceptBefore(site.Instr); accept != nil && !c.Joined && !c.Single && !c.Guarded {
-				s.enter(entry{Func: claim.FuncID(callee), Frame: s.sharedFrame(c.Frame, common.Args, accept), In: c.Caller, Conn: true})
+			if !c.Joined && !c.Single && !c.Guarded && s.startsForConn(site.Instr) {
+				s.enter(entry{Func: claim.FuncID(callee), Frame: s.sharedFrame(site.Instr, callee, c.Frame), In: c.Caller, Conn: true})
 			}
 		}
 		c.Callee = claim.FuncID(callee)
@@ -296,57 +296,6 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 		}
 		s.Calls = append(s.Calls, c)
 	}
-}
-
-// acceptBefore returns the call that accepts a connection before each run of start, or nil. A server does this in a
-// loop, and start starts the goroutine for the connection:
-//
-//	for {
-//		conn, err := listener.Accept()
-//		...
-//		go s.handle(conn)
-//
-// Two clients can connect at the same time, so the function of the goroutine is similar to a request handler.
-func (s *summarizer) acceptBefore(start ssa.Instruction) (accept *ssa.Call) {
-	loops := s.prog.LoopBlocks(start.Parent())
-	if !loops[start.Block()] {
-		return nil
-	}
-	engine.AnyInstr(start.Parent(), func(instr ssa.Instruction) bool {
-		if call, ok := instr.(*ssa.Call); ok && loops[call.Block()] && acceptsConn(call) && engine.Dominates(call, start) {
-			accept = call
-		}
-		return accept != nil
-	})
-	return accept
-}
-
-// acceptsConn reports whether call is a call of a method such as net.Listener.Accept.
-func acceptsConn(call *ssa.Call) bool {
-	results := call.Call.Signature().Results()
-	return strings.HasPrefix(calledName(&call.Call), "Accept") && results.Len() == 2 && connTypes[types.TypeString(results.At(0).Type(), nil)]
-}
-
-// connTypes are the types of the connections that a server accepts.
-var connTypes = map[string]bool{"net.Conn": true, "*net.TCPConn": true, "*net.UnixConn": true}
-
-// sharedFrame returns frame without the objects that the server makes for each connection after accept. args are the
-// arguments of the goroutine; a function literal has none.
-func (s *summarizer) sharedFrame(frame []root, args []ssa.Value, accept *ssa.Call) []root {
-	shared := slices.Clone(frame)
-	loops := s.prog.LoopBlocks(accept.Parent())
-	for i, arg := range args {
-		if made, ok := engine.Origin(arg).(ssa.Instruction); ok && i < len(shared) && made.Parent() == accept.Parent() && loops[made.Block()] && !isLoad(made) {
-			shared[i] = root{}
-		}
-	}
-	return shared
-}
-
-// isLoad reports whether instr reads a field or a variable, which can have an object that all connections share.
-func isLoad(instr ssa.Instruction) bool {
-	load, ok := instr.(*ssa.UnOp)
-	return ok && load.Op == token.MUL
 }
 
 // goroutine records a goroutine that runs for a long time.
