@@ -689,16 +689,30 @@ The rules that follow a text of a request, such as `request-in-sql` and `request
 check that runs only after the text gets to the statement or to the path cannot refuse the text, so it does not make these
 rules silent.
 
-One hundred and nineteen more rules now also run by default:
+One hundred and twenty-two more rules now also run by default:
 
 - `request-part-panic`: a handler uses a part of a header or a parameter that the request possibly does not have, as in
-  `strings.Split(r.Header.Get("Authorization"), " ")[1]`, `header[7:]`, or `r.URL.Query()["id"][0]`. The handler then
-  panics, and the client gets no answer instead of a status such as 401. The rule is silent if the code possibly examines the text,
-  its length, or the number of parts, and in a function that calls `recover`. It reports the header `Authorization` only in
-  a middleware or in a function whose name tells that it examines the login, because a middleware normally runs before the
-  other handlers. It is also silent if a function such as `CheckJWT(w, r)` gets the request first.
-  On 251 projects of code searches, the rule has 80 findings in 66 projects. One of them is in correct code:
-  the program gives the request to a middleware with a different package first (gogo-garage-opener).
+  `strings.Split(r.Header.Get("Authorization"), " ")[1]`, `header[7:]`, or `r.URL.Query()["id"][0]`. It also reports
+  `body["name"].(string)` for a map that the request fills, and `total / limit` for a number of the request that can be 0. The
+  handler then panics, and the client gets no answer instead of a status such as 401. The rule is silent if the code possibly
+  examines the text, its length, the number of parts, or the number, and in a function that calls `recover`. It reports the
+  header `Authorization` only in a middleware or in a function whose name tells that it examines the login, because a
+  middleware normally runs before the other handlers. For a header or a parameter, it is also silent if a function such as
+  `CheckJWT(w, r)` gets the request first and the code examines its result.
+  On the projects of code searches, the rule has 93 findings in 74 projects, without those for a division. One of them is in
+  correct code: @@DIV@@
+- `skipped-login`: a middleware does not examine the login if the full address contains a text, as in
+  `if strings.Contains(r.RequestURI, "/login") { next.ServeHTTP(w, r); return }`. This address includes the query, so
+  `/admin?x=/login` needs no login. The rule is silent if the code can refuse the request before this test or after it, and
+  if the function does not read the login. @@SKIP@@
+- `unchecked-download`: the code saves the body of an HTTP response in a file, but does not examine its status. The file then
+  contains the error page of the server. The rule is silent if the function or its callers in the package possibly find an
+  incorrect file, for example with a hash or because they extract an archive. On the projects of code searches, it has 57
+  findings in 46 projects, and none of the code examines the status.
+- `readable-private-key`: the code writes a private key to a file that all users of the computer can read, as in
+  `os.WriteFile("key.pem", pem.EncodeToMemory(block), 0o644)`. The rule is silent if the function limits the access in a
+  different way, and for a key with a password. On the projects of code searches, it has 41 findings in 36 projects. One of them
+  is doubtful, because a database in a container of a test library must read the key.
 - `unverified-webhook`: a handler believes a webhook of GitHub, GitLab, or Slack without an examination of the sender, as in
   `payload, _ := io.ReadAll(r.Body); event, err := github.ParseWebHook(github.WebHookType(r), payload)`. Each client can
   then send an event that it made itself. The rule also reports `github.ValidatePayload(r, nil)`, which does not examine the
@@ -985,6 +999,9 @@ One hundred and nineteen more rules now also run by default:
   The rule is silent if the code possibly examines the name or the path. On the candidate projects of a code search,
   it has 106 findings in 92 projects. A review of one finding for each project found no examination of the name in any
   of them. Two projects tell in a comment that their archive comes from a trusted source.
+  The rule also reports a link whose target comes from the archive, as in `os.Symlink(header.Linkname, path)`. A later file of
+  the archive can then have a path through this link. This part has 21 findings in 18 projects, and none of them examines the
+  target.
 - `constant-token-key`: the key that signs or examines a token or a session cookie is a constant in the source code.
   The rule is silent if other code can change the variable of the key, and in code for tests. On the candidate
   projects of code searches, it has 109 findings in 91 projects, and in each one the source code contains the key.
