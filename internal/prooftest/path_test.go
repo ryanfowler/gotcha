@@ -1159,6 +1159,103 @@ func (s *store) remove(names []string) {
 	}
 }
 `},
+	{name: "lockmaplength", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	done bool
+}
+
+func demo() { (&store{}).remove(map[string]int{"a": 1, "b": 2}) }
+
+func (s *store) remove(names map[string]int) {
+	for i := 0; i < len(names); i++ {
+		s.mu.Lock()
+		if i == 0 {
+			clear(names)
+			continue
+		}
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockqueuelength", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	done bool
+}
+
+func demo() {
+	names := make(chan string, 1)
+	names <- "a"
+	(&store{}).remove(names)
+}
+
+func (s *store) remove(names chan string) {
+	for i := 0; i < len(names); i++ {
+		s.mu.Lock()
+		if i == 0 {
+			<-names
+			continue
+		}
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockdeferfield", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	done bool
+}
+
+func demo() { (&store{}).remove(3) }
+
+func (s *store) remove(n int) {
+	for i := 0; i < n && !s.done; i++ {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.done = true
+	}
+}
+`},
+	{name: "lockdefercall", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	done bool
+}
+
+func (s *store) stopped() bool { return s.done }
+
+func demo() { (&store{}).remove(3) }
+
+func (s *store) remove(n int) {
+	for i := 0; i < n && !s.stopped(); i++ {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.done = true
+	}
+}
+`},
+	{name: "lockdeferset", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	done bool
+}
+
+func demo() { (&store{}).remove(3) }
+
+func (s *store) remove(n int) {
+	for i := 0; i < n; i++ {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		i = n
+	}
+}
+`},
 	{name: "unlockagain", rule: report.RuleDoubleUnlock, shows: "panic", code: `
 type store struct {
 	mu   sync.Mutex
@@ -1892,6 +1989,23 @@ func read(name string) (err error) {
 	_, err = os.ReadFile(name)
 	if err != nil {
 		fmt.Println(err.Error())
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredsprint", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+func show(text string) { fmt.Println(text) }
+
+func read(name string) (err error) {
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		show(fmt.Sprintf("failed: %v", err))
 		return err
 	}
 	return nil

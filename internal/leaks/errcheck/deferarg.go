@@ -246,7 +246,7 @@ func isUsedElsewhere(fn *ssa.Function, variable *types.Var) bool {
 }
 
 // tellsError reports whether instr gives an error, or a value that comes from one, such as its text, to code or memory outside
-// of the variables for errors. A function that only makes a new error or a text does not count.
+// of the variables for errors. A function that only makes a new error does not count.
 func tellsError(instr ssa.Instruction) bool {
 	comesFromError := func(v ssa.Value) bool {
 		return inspect.DependsOn(v, func(part ssa.Value) bool { return inspect.IsError(part.Type()) && !engine.IsNilConst(part) })
@@ -255,7 +255,7 @@ func tellsError(instr ssa.Instruction) bool {
 	case ssa.CallInstruction:
 		common := x.Common()
 		if callee := engine.CalleeOf(common); callee != nil {
-			if engine.FuncIs(callee, "fmt.Errorf", "fmt.Sprintf", "fmt.Sprint", "fmt.Sprintln") || callee.Pkg() != nil && callee.Pkg().Path() == "errors" ||
+			if engine.FuncIs(callee, "fmt.Errorf") || callee.Pkg() != nil && callee.Pkg().Path() == "errors" ||
 				common.IsInvoke() && callee.Name() == "Error" && len(common.Args) == 0 {
 				return false
 			}

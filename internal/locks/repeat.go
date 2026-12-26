@@ -98,16 +98,17 @@ func leavesNext(repeat *lockset.LoopRepeat, body map[*ssa.BasicBlock]bool) bool 
 		if !ok || body[b.Succs[0]] && body[b.Succs[1]] {
 			continue
 		}
-		if endsAfterFirst(branch, repeat, body) || isState(branch.Cond, repeat) {
+		if endsAfterFirst(branch, repeat, body) || isState(branch.Cond, repeat, body) {
 			return true
 		}
 	}
 	return false
 }
 
-// isState reports whether a condition examines a variable to which the end of the iteration gives a constant, or a local
-// variable in memory that has more than one value, because a closure can change it.
-func isState(cond ssa.Value, repeat *lockset.LoopRepeat) bool {
+// isState reports whether a condition examines a variable to which the end of the iteration gives a value that does not depend on
+// the iteration, a field that each such iteration sets, also through a method, or a local variable in memory that has more than
+// one value, because a closure can change it.
+func isState(cond ssa.Value, repeat *lockset.LoopRepeat, body map[*ssa.BasicBlock]bool) bool {
 	switch x := cond.(type) {
 	case *ssa.Phi:
 		if x.Block() != repeat.Header {
@@ -117,8 +118,7 @@ func isState(cond ssa.Value, repeat *lockset.LoopRepeat) bool {
 		if joined, ok := next.(*ssa.Phi); ok && joined.Block() == repeat.Back && repeat.From != repeat.Back {
 			next = joined.Edges[slices.Index(repeat.Back.Preds, repeat.From)]
 		}
-		_, constant := next.(*ssa.Const)
-		return constant
+		return isFixed(next, body)
 	case *ssa.UnOp:
 		if x.Op == token.MUL {
 			switch x.X.(type) {
@@ -126,13 +126,50 @@ func isState(cond ssa.Value, repeat *lockset.LoopRepeat) bool {
 				_, constant := engine.SoleValue(x.X)
 				return !constant
 			}
-			return false
+			return setsField(repeat, body, x.X)
 		}
-		return isState(x.X, repeat)
+		return isState(x.X, repeat, body)
 	case *ssa.BinOp:
-		return isState(x.X, repeat) || isState(x.Y, repeat)
+		return isState(x.X, repeat, body) || isState(x.Y, repeat, body)
+	case *ssa.Call:
+		callee := x.Call.StaticCallee()
+		return callee != nil && engine.AnyInstr(callee, func(instr ssa.Instruction) bool {
+			load, ok := instr.(*ssa.UnOp)
+			return ok && load.Op == token.MUL && setsField(repeat, body, load.X)
+		})
 	}
 	return false
+}
+
+// isFixed reports whether v has the same value in each iteration of the loop with the blocks body.
+func isFixed(v ssa.Value, body map[*ssa.BasicBlock]bool) bool {
+	instr, ok := v.(ssa.Instruction)
+	if !ok || !body[instr.Block()] {
+		return true
+	}
+	sum, ok := v.(*ssa.BinOp)
+	return ok && isFixed(sum.X, body) && isFixed(sum.Y, body)
+}
+
+// setsField reports whether each iteration that ends as repeat does gives the same value to the package variable or the field
+// that addr refers to. The object of the field can be a different one.
+func setsField(repeat *lockset.LoopRepeat, body map[*ssa.BasicBlock]bool, addr ssa.Value) bool {
+	field, isField := addr.(*ssa.FieldAddr)
+	return slices.ContainsFunc(repeat.Header.Parent().Blocks, func(b *ssa.BasicBlock) bool {
+		return body[b] && b.Dominates(repeat.From) && slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			store, ok := instr.(*ssa.Store)
+			if !ok || !isFixed(store.Val, body) {
+				return false
+			}
+			set, ok := store.Addr.(*ssa.FieldAddr)
+			if !ok || !isField {
+				return store.Addr == addr
+			}
+			v, ok := engine.FieldVar(set)
+			w, ok2 := engine.FieldVar(field)
+			return ok && ok2 && v == w
+		})
+	})
 }
 
 // endsAfterFirst reports whether branch, a condition of the loop of repeat, leaves the loop after its first iteration, as in
@@ -227,14 +264,17 @@ func onlyCounts(repeat *lockset.LoopRepeat, body map[*ssa.BasicBlock]bool, acq *
 			return ok && (v == counter || v == next)
 		})
 	}
-	isFixed := func(v ssa.Value) bool {
+	isLimit := func(v ssa.Value) bool {
 		if call, ok := v.(*ssa.Call); ok {
 			if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "len" {
 				v = call.Call.Args[0]
 			}
 		}
-		instr, ok := v.(ssa.Instruction)
-		return !ok || !body[instr.Block()]
+		switch v.Type().Underlying().(type) {
+		case *types.Map, *types.Chan:
+			return false // the body can change the length
+		}
+		return isFixed(v, body)
 	}
 	for b := range body {
 		branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
@@ -242,7 +282,7 @@ func onlyCounts(repeat *lockset.LoopRepeat, body map[*ssa.BasicBlock]bool, acq *
 			continue
 		}
 		cond, ok := branch.Cond.(*ssa.BinOp)
-		if !ok || !(isCounter(cond.X) && isFixed(cond.Y) || isCounter(cond.Y) && isFixed(cond.X)) {
+		if !ok || !(isCounter(cond.X) && isLimit(cond.Y) || isCounter(cond.Y) && isLimit(cond.X)) {
 			return false
 		}
 	}
@@ -292,7 +332,7 @@ func deferredRelease(fi *lockset.FuncInfo, repeat *lockset.LoopRepeat, acq *lock
 }
 
 // endOf returns the position of the last statement of the iteration, or of the condition that leads to its end if the last
-// block has no position. It returns the position of the loop if no part of the iteration has one.
+// block has no position. It returns token.NoPos if no part of the iteration has one.
 func endOf(repeat *lockset.LoopRepeat) token.Pos {
 	for b := repeat.From; b != nil && repeat.Header.Dominates(b); b = b.Idom() {
 		for _, instr := range slices.Backward(b.Instrs) {
