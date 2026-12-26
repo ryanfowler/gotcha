@@ -63,6 +63,20 @@ func read(name string) error {
 	return f.Close()
 }
 `},
+	// The program continues only if the call failed.
+	{name: "expectederror", rule: report.RuleResourceLeak, code: `
+func demo() { read("missing") }
+
+func isMissing(err error) bool { return err != nil && errors.Is(err, os.ErrNotExist) }
+
+func read(name string) {
+	_, err := os.Open(name)
+	if !isMissing(err) {
+		panic("the file exists")
+	}
+	func() { fmt.Println(err) }()
+}
+`},
 	// Each side of the condition has the defect.
 	{name: "eachside", rule: report.RuleResourceLeak, shows: "file", code: `
 func demo() { read(".", false) }

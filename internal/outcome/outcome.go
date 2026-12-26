@@ -81,7 +81,7 @@ func successStep(branch *ssa.If) (step int, ok bool) {
 	case *ssa.Extract:
 		call, _ = x.Tuple.(*ssa.Call)
 	}
-	if call == nil || alwaysFails(call.Call.StaticCallee()) {
+	if call == nil || AlwaysFails(call.Call.StaticCallee()) {
 		return 0, false
 	}
 	if isNil != (test.Op == token.EQL) {
@@ -90,8 +90,8 @@ func successStep(branch *ssa.If) (step int, ok bool) {
 	return 0, true
 }
 
-// alwaysFails reports whether each return of fn gives a new error, as in a method that is not implemented.
-func alwaysFails(fn *ssa.Function) bool {
+// AlwaysFails reports whether each return of fn gives a new error, as in a method that is not implemented.
+func AlwaysFails(fn *ssa.Function) bool {
 	if fn == nil || len(fn.Blocks) == 0 {
 		return false
 	}

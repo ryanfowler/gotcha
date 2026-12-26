@@ -160,13 +160,45 @@ func (a *Acquisition) requiresError(call *ssa.Call) bool {
 	}
 	switch callee.Object().Pkg().Path() {
 	case "github.com/stretchr/testify/require", "github.com/stretchr/testify/assert":
+	case "gopkg.in/check.v1", "github.com/go-check/check":
+		return a.checksError(&call.Call)
 	default:
 		return false
 	}
 	switch strings.TrimSuffix(callee.Name(), "f") {
 	case "Error", "ErrorIs", "ErrorAs", "ErrorContains", "EqualError":
 		// The first argument is the test, or the receiver.
-		return len(call.Call.Args) > 1 && call.Call.Args[1] == a.Err
+		return len(call.Call.Args) > 1 && a.isError(call.Call.Args[1])
+	}
+	return false
+}
+
+// isError reports whether v is the error of a. A closure can keep the variable of the error in memory.
+func (a *Acquisition) isError(v ssa.Value) bool {
+	return v == a.Err || slices.Contains(LoadsOf(a.Err), v)
+}
+
+// checksError is requiresError for the package check, as in
+//
+//	c.Assert(err, Equals, cache.ErrMiss)
+func (a *Acquisition) checksError(call *ssa.CallCommon) bool {
+	args := ArgsOf(call)
+	if name := call.StaticCallee().Name(); name != "Assert" && name != "Check" || len(args) < 3 || !a.isError(args[1]) {
+		return false
+	}
+	load, ok := args[2].(*ssa.UnOp)
+	if !ok {
+		return false
+	}
+	checker, ok := load.X.(*ssa.Global)
+	if !ok {
+		return false
+	}
+	switch checker.Name() {
+	case "NotNil", "ErrorMatches":
+		return true
+	case "Equals", "DeepEquals":
+		return len(args) > 3 && ErrorGlobal(args[3]) != nil
 	}
 	return false
 }
@@ -793,6 +825,9 @@ search:
 		first := 0
 		if a.Outcomes != nil {
 			at.Kind, first = a.Outcomes.Step(b)
+			if a.asksAboutError(b) {
+				at.Kind = outcome.All
+			}
 		}
 		for i, succ := range b.Succs {
 			if UnreachableBlock(succ) || !cur.st.again && blocked(b, succ) || slices.Contains(a.Endless, Edge{b, succ}) ||
@@ -861,6 +896,27 @@ search:
 		return nil, "unknown: ownership handed to unknown use", hitUnknownPos
 	}
 	return nil, "", token.NoPos
+}
+
+// asksAboutError reports whether the branch at the end of b asks a function about the error of a. The answer is possibly known
+// for a nil error, although one of the steps stops a test:
+//
+//	_, err := listen(addr)
+//	if !isAddrInUse(err) {
+//		t.Fatal("the address is free")
+//	}
+func (a *Acquisition) asksAboutError(b *ssa.BasicBlock) bool {
+	branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+	if !ok || a.Err == nil {
+		return false
+	}
+	cond, _ := engine.PeelNot(branch.Cond, true)
+	call, ok := cond.(*ssa.Call)
+	if !ok || !slices.ContainsFunc(call.Call.Args, a.isError) {
+		return false
+	}
+	callee := call.Call.StaticCallee()
+	return callee == nil || callee.Pkg == nil || callee.Pkg.Pkg.Path() != "os" && callee.Pkg.Pkg.Path() != "errors"
 }
 
 // initialPhiMasks propagates phi-carrying-edge masks from a.call through
