@@ -33,6 +33,27 @@ func (s *Store) Count() { s.Mu.Lock(); defer s.Mu.Unlock(); s.N++ }
 
 func (s *Store) Remove(release func(*Store)) { s.Mu.Lock(); release(s); s.Count() }
 
+func (s *Store) RemoveIn(release func(*Store)) { s.Mu.Lock(); run(release, s); s.Count() }
+
+func run(release func(*Store), s *Store) { release(s) }
+
+func (s *Store) Try(name string, release func(*Store)) {
+	s.Mu.Lock()
+	if os.Remove(name) != nil {
+		release(s)
+		return
+	}
+	s.Mu.Unlock()
+}
+
+func (s *Store) TryBlock(name string) {
+	s.Mu.Lock()
+	if os.Remove(name) != nil {
+		return
+	}
+	s.Mu.Unlock()
+}
+
 func (s *Store) Block() { s.Mu.Lock(); s.Count() }
 `,
 		"demo.go": `package main
@@ -75,13 +96,16 @@ func high(name string, l *sub.Logger) string {
 `,
 	})
 	want := map[string]string{
-		"(*Store).Remove:Store.Mu": report.ConfidenceLikely,
-		"(*Store).Block:Store.Mu":  report.ConfidenceProven,
-		"direct":                   report.ConfidenceLikely,
-		"value":                    report.ConfidenceLikely,
-		"high":                     report.ConfidenceProven,
+		"(*Store).Remove:Store.Mu":   report.ConfidenceLikely,
+		"(*Store).RemoveIn:Store.Mu": report.ConfidenceLikely,
+		"(*Store).Try:Store.Mu":      report.ConfidenceLikely,
+		"(*Store).TryBlock:Store.Mu": report.ConfidenceProven,
+		"(*Store).Block:Store.Mu":    report.ConfidenceProven,
+		"direct":                     report.ConfidenceLikely,
+		"value":                      report.ConfidenceLikely,
+		"high":                       report.ConfidenceProven,
 	}
-	for _, f := range jsonReport(t, "--enable=use-after-error,self-deadlock", "./...").Findings {
+	for _, f := range jsonReport(t, "--enable=use-after-error,self-deadlock,missing-unlock", "./...").Findings {
 		if want[f.Symbol] != f.Confidence {
 			t.Errorf("%s in %s is %s, want %q", f.Rule, f.Symbol, f.Confidence, want[f.Symbol])
 		}

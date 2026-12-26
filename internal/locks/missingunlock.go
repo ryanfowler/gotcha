@@ -407,7 +407,7 @@ func (ds *deadlockState) checkMissingUnlocks() {
 					fmt.Sprintf("lock %s was acquired with %s at %s and is released on another path, but this return leaves it locked",
 						name, acqOp, ds.r.atPos(acq.Pos)),
 					evidence)
-				assume(f, assumptions)
+				assume(f, append(assumptions, ds.heldAssumption(fi.Fn, acq.Key)...))
 				break
 			}
 		}

@@ -521,6 +521,43 @@ func (s *store) remove(name string) {
 `,
 	},
 	{
+		name: "unlockpointer", shows: "deadlock", rule: report.RuleMissingUnlock, value: "s.mu", typ: "*sync.Mutex", action: "v.Unlock()",
+		code: `
+type store struct{ mu *sync.Mutex }
+
+func demo() { s := &store{mu: new(sync.Mutex)}; s.remove("missing"); s.remove("missing") }
+
+func (s *store) remove(name string) {
+	s.mu.Lock()
+	if os.Remove(name) != nil {
+		FIX
+		return
+	}
+	s.mu.Unlock()
+}
+`,
+	},
+	{
+		name: "locknew", shows: "deadlock", rule: report.RuleSelfDeadlock, value: "s.mu", typ: "*sync.Mutex", action: "*v = sync.Mutex{}",
+		code: `
+type store struct{ mu *sync.Mutex }
+
+func (s *store) count() { s.mu.Lock(); s.mu.Unlock() }
+
+func demo() { (&store{mu: new(sync.Mutex)}).remove("missing") }
+
+func (s *store) remove(name string) {
+	s.mu.Lock()
+	if os.Remove(name) != nil {
+		FIX
+		s.count()
+		return
+	}
+	s.mu.Unlock()
+}
+`,
+	},
+	{
 		name: "lockagainembedded", shows: "deadlock", rule: report.RuleSelfDeadlock, value: "sync.Locker(s)", typ: "sync.Locker", action: "v.Unlock()",
 		code: `
 type store struct {

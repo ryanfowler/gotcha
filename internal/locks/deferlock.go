@@ -34,13 +34,12 @@ func (ds *deadlockState) checkDeferredLocks(fi *lockset.FuncInfo) {
 					continue
 				}
 				name := lockDisplayName(fi.Fn, acq.Key)
-				f := ds.emitTogether([]ssa.Instruction{acq.Instr, again}, report.RuleSelfDeadlock, again.Pos(), name, fmt.Sprintf("the deferred call locks %s again", name),
+				ds.emitTogether(acq, []ssa.Instruction{again}, report.RuleSelfDeadlock, again.Pos(), name, fmt.Sprintf("the deferred call locks %s again", name),
 					fmt.Sprintf("the deferred call acquires lock %s again when the function returns, and does not release it; defer the call of Unlock or RUnlock", name),
 					[]report.Evidence{
 						{Pos: again.Pos(), Label: "this call locks and does not unlock", Kind: report.StepConflict},
 						{Pos: acq.Pos, Label: fmt.Sprintf("%s acquired here, and no code releases it", name)},
 					})
-				assume(f, ds.heldAssumption(fi.Fn, acq.Key))
 				found = true
 				break
 			}

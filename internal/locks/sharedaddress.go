@@ -21,7 +21,7 @@ import (
 // A finding about a lock that is still held needs an assumption if the package has such code.
 
 // assumesHeld is the assumption about a lock that other code possibly releases.
-const assumesHeld = "The other code that can get the lock does not release it before."
+const assumesHeld = "The other code that can get the lock does not lock or unlock it before."
 
 // heldAssumption returns the assumption of a finding that needs the lock key of fn to stay held, or nil if the package shows all
 // the code that can release it.
@@ -30,7 +30,7 @@ func (ds *deadlockState) heldAssumption(fn *ssa.Function, key engine.LockKey) []
 		ds.findSharedLocks()
 	}
 	id, _, ok := engine.CanonicalLockID(fn, key)
-	if ok && (ds.sharedLocks[id] || isExported(key) && ds.callsUnknown(fn)) {
+	if ok && (ds.sharedLocks[id] || isExported(key) && ds.callsUnknown(fn, make(map[*ssa.Function]bool))) {
 		return []string{assumesHeld}
 	}
 	return nil
@@ -45,13 +45,17 @@ func isExported(key engine.LockKey) bool {
 	return path != "" && !slices.ContainsFunc(strings.Split(path, "."), func(name string) bool { return !token.IsExported(name) })
 }
 
-// callsUnknown reports whether fn calls a function value that the package does not know. The function can be from a package that
-// releases a lock.
-func (ds *deadlockState) callsUnknown(fn *ssa.Function) bool {
+// callsUnknown reports whether fn, or a function that it calls, calls a function value that the package does not know. The function
+// can be from a package that releases a lock. seen has the functions that need no examination.
+func (ds *deadlockState) callsUnknown(fn *ssa.Function, seen map[*ssa.Function]bool) bool {
+	seen[fn] = true
 	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
-		if !ok || call.Call.IsInvoke() || call.Call.StaticCallee() != nil {
+		if !ok || call.Call.IsInvoke() {
 			return false
+		}
+		if callee := call.Call.StaticCallee(); callee != nil {
+			return !seen[callee] && ds.callsUnknown(callee, seen)
 		}
 		_, isBuiltin := call.Call.Value.(*ssa.Builtin)
 		return !isBuiltin && !ds.r.prog.KnowsCallees(call)
@@ -96,7 +100,7 @@ func (ds *deadlockState) findSharedLocks() {
 
 func lockIDOfField(k engine.FieldKey) string { return k.PkgPath + "." + k.TypeName + "." + k.FieldName }
 
-// releasedOnly returns the lock that call releases, if the function fi did not surely acquire it before. The owner of the lock can be
+// releasedOnly returns the lock that call releases, if the function fi does not surely acquire it before. The owner of the lock can be
 // from a place such as a package variable.
 func releasedOnly(fi *lockset.FuncInfo, call ssa.CallInstruction) (engine.FieldKey, bool) {
 	callee := call.Common().StaticCallee()
@@ -104,17 +108,51 @@ func releasedOnly(fi *lockset.FuncInfo, call ssa.CallInstruction) (engine.FieldK
 		return engine.FieldKey{}, false
 	}
 	lock := call.Common().Args[0]
-	field, ok := lock.(*ssa.FieldAddr)
-	if load, isLoad := lock.(*ssa.UnOp); isLoad {
-		field, ok = load.X.(*ssa.FieldAddr)
-	}
-	if !ok {
+	field := fieldOf(lock)
+	if field == nil {
 		return engine.FieldKey{}, false
 	}
-	if key, ok := engine.ResolveLockKey(lock, fi.Fn); ok && dominatingAcquire(fi.Acquires, key, call) != nil {
+	if acquiresBefore(fi, lock, field, call) {
 		return engine.FieldKey{}, false
 	}
 	return engine.ResolveFieldKey(field)
+}
+
+// acquiresBefore reports whether the function fi acquires the lock before release, which releases it. The lock is the value lock, from
+// field.
+func acquiresBefore(fi *lockset.FuncInfo, lock ssa.Value, field *ssa.FieldAddr, release ssa.CallInstruction) bool {
+	_, isDefer := release.(*ssa.Defer)
+	before := func(acquire ssa.Instruction) bool { return isDefer || engine.Dominates(acquire, release) }
+	key, known := engine.ResolveLockKey(lock, fi.Fn)
+	if known {
+		return slices.ContainsFunc(fi.Acquires, func(acq *lockset.LockAcquire) bool { return acq.Key == key && before(acq.Instr) })
+	}
+	// The object has no name, for example in a goroutine.
+	return engine.AnyInstr(fi.Fn, func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		if !ok || !lockset.IsLockOp(&call.Call) || !before(call) {
+			return false
+		}
+		if name := call.Call.StaticCallee().Name(); name != "Lock" && name != "RLock" {
+			return false
+		}
+		acquired := fieldOf(call.Call.Args[0])
+		return acquired != nil && acquired.Field == field.Field && engine.Origin(acquired.X) == engine.Origin(field.X)
+	})
+}
+
+// fieldOf returns the address of the field that has the lock, or a pointer to it. It returns nil for a different lock.
+func fieldOf(lock ssa.Value) *ssa.FieldAddr {
+	if load, ok := lock.(*ssa.UnOp); ok {
+		lock = load.X
+	}
+	field, _ := lock.(*ssa.FieldAddr)
+	return field
+}
+
+func isMutexValue(t types.Type) bool {
+	_, isPointer := t.Underlying().(*types.Pointer)
+	return !isPointer && engine.IsMutex(t)
 }
 
 // keptPointer returns the lock whose field gets a pointer to a mutex that other code can also have.
@@ -136,7 +174,8 @@ func keptPointer(store *ssa.Store) (engine.FieldKey, bool) {
 // isKeptPointer reports whether instr gives a value to the field addr, which has a pointer to a mutex; see keptPointer.
 func isKeptPointer(instr ssa.Instruction, addr ssa.Value) bool {
 	store, ok := instr.(*ssa.Store)
-	return ok && store.Addr == addr
+	_, isField := addr.(*ssa.FieldAddr)
+	return ok && isField && store.Addr == addr && !isMutexValue(store.Val.Type())
 }
 
 // embeddedLock returns the embedded mutex of a value that becomes an interface with the method Unlock, such as sync.Locker.

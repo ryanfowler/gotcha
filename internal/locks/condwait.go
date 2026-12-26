@@ -84,7 +84,7 @@ func (ds *deadlockState) checkCondWaitUnlocked() {
 					{Pos: acq.Pos, Label: fmt.Sprintf("%s acquired with %s here", name, haveOp)},
 					{Pos: cs.Instr.Pos(), Label: fmt.Sprintf("sync.Cond.Wait requires %s on %s", wantOp, name), Kind: report.StepConflict},
 				}
-				ds.emitTogether([]ssa.Instruction{acq.Instr, cs.Instr}, report.RuleCondWaitUnlocked, cs.Instr.Pos(), name,
+				ds.emitTogether(acq, []ssa.Instruction{cs.Instr}, report.RuleCondWaitUnlocked, cs.Instr.Pos(), name,
 					fmt.Sprintf("sync.Cond.Wait called while %s is held with %s instead of %s", name, haveOp, wantOp),
 					fmt.Sprintf("sync.Cond.Wait requires %s on %s, but %s was acquired with %s at %s; Wait unlocks %s and will fail at runtime",
 						wantOp, name, name, haveOp, ds.r.atPos(acq.Pos), name),
@@ -113,7 +113,7 @@ func (ds *deadlockState) checkCondWaitUnlocked() {
 					{Pos: prev.Pos, Label: fmt.Sprintf("%s unlocked here", name), Kind: report.StepConflict},
 					{Pos: cs.Instr.Pos(), Label: fmt.Sprintf("sync.Cond.Wait called while %s is unlocked", name), Kind: report.StepConflict},
 				}
-				ds.emitTogether([]ssa.Instruction{acq.Instr, cs.Instr}, report.RuleCondWaitUnlocked, cs.Instr.Pos(), name,
+				ds.emitTogether(acq, []ssa.Instruction{cs.Instr}, report.RuleCondWaitUnlocked, cs.Instr.Pos(), name,
 					fmt.Sprintf("sync.Cond.Wait called after %s was unlocked", name),
 					fmt.Sprintf("sync.Cond.Wait is called here after %s was already unlocked at %s; Wait requires %s to be held",
 						name, ds.r.atPos(prev.Pos), name),

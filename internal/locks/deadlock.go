@@ -367,13 +367,13 @@ func (ds *deadlockState) emitWithClaim(fn *ssa.Function, rule string, pos token.
 
 // emitTogether is emit for a defect that needs several steps in one function. It reports nothing if no run does all the
 // steps, and it names the condition that possibly prevents this.
-func (ds *deadlockState) emitTogether(steps []ssa.Instruction, rule string, pos token.Pos, what, title, msg string, evidence []report.Evidence) *claim.Finding {
-	assumptions, possible := ds.r.outcomes.Together(steps...)
+func (ds *deadlockState) emitTogether(acq *lockset.LockAcquire, later []ssa.Instruction, rule string, pos token.Pos, what, title, msg string, evidence []report.Evidence) *claim.Finding {
+	assumptions, possible := ds.r.outcomes.Together(append([]ssa.Instruction{acq.Instr}, later...)...)
 	if !possible {
 		return nil
 	}
-	f := ds.emit(steps[0].Parent(), rule, pos, what, title, msg, evidence)
-	assume(f, assumptions)
+	f := ds.emit(acq.Instr.Parent(), rule, pos, what, title, msg, evidence)
+	assume(f, append(assumptions, ds.heldAssumption(acq.Instr.Parent(), acq.Key)...))
 	return f
 }
 
