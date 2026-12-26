@@ -900,7 +900,7 @@ search:
 			for i, st := range path {
 				if call := stopsAt[st]; call != nil {
 					w.Open = &outcome.Open{Call: call}
-				} else if nodes[st].Kind != outcome.Any && !sure[st] {
+				} else if i+1 < len(path) && nodes[st].Kind != outcome.Any && !sure[st] {
 					w.Open = &outcome.Open{Branch: st.block.Instrs[len(st.block.Instrs)-1].(*ssa.If), Holds: path[i+1].block == st.block.Succs[0]}
 				}
 			}

@@ -3,6 +3,8 @@ package locks
 import (
 	"go/token"
 	"go/types"
+	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -27,10 +29,33 @@ func (ds *deadlockState) heldAssumption(fn *ssa.Function, key engine.LockKey) []
 	if ds.sharedLocks == nil {
 		ds.findSharedLocks()
 	}
-	if id, _, ok := engine.CanonicalLockID(fn, key); ok && ds.sharedLocks[id] {
+	id, _, ok := engine.CanonicalLockID(fn, key)
+	if ok && (ds.sharedLocks[id] || isExported(key) && ds.callsUnknown(fn)) {
 		return []string{assumesHeld}
 	}
 	return nil
+}
+
+// isExported reports whether other packages can use the lock.
+func isExported(key engine.LockKey) bool {
+	path := key.FieldPath
+	if path == "" {
+		path = key.Symbol
+	}
+	return path != "" && !slices.ContainsFunc(strings.Split(path, "."), func(name string) bool { return !token.IsExported(name) })
+}
+
+// callsUnknown reports whether fn calls a function value that the package does not know. The function can be from a package that
+// releases a lock.
+func (ds *deadlockState) callsUnknown(fn *ssa.Function) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		if !ok || call.Call.IsInvoke() || call.Call.StaticCallee() != nil {
+			return false
+		}
+		_, isBuiltin := call.Call.Value.(*ssa.Builtin)
+		return !isBuiltin && !ds.r.prog.KnowsCallees(call)
+	})
 }
 
 // findSharedLocks finds the locks that code can release in a way that the lock state does not show.
@@ -46,15 +71,17 @@ func (ds *deadlockState) findSharedLocks() {
 					key, ok = embeddedLock(x)
 				case ssa.CallInstruction:
 					key, ok = releasedOnly(fi, x)
+				case *ssa.Store:
+					key, ok = keptPointer(x)
 				}
 				if ok {
 					ds.sharedLocks[lockIDOfField(key)] = true
 				}
 				for _, op := range instr.Operands(nil) {
 					switch (*op).(type) {
-					case *ssa.FieldAddr, *ssa.Global:
+					case *ssa.FieldAddr, *ssa.Global, *ssa.UnOp: // also a field with a pointer to a mutex
 						ptr, ok := (*op).Type().Underlying().(*types.Pointer)
-						if !ok || !engine.IsMutex(ptr.Elem()) || onlyLocks(instr, *op, 0) {
+						if !ok || !engine.IsMutex(ptr.Elem()) || onlyLocks(instr, *op, 0) || isKeptPointer(instr, *op) {
 							continue
 						}
 						if id, ok := lockIDFromValue(fi.Fn, *op); ok {
@@ -76,14 +103,40 @@ func releasedOnly(fi *lockset.FuncInfo, call ssa.CallInstruction) (engine.FieldK
 	if callee == nil || !lockset.IsLockOp(call.Common()) || callee.Name() != "Unlock" && callee.Name() != "RUnlock" {
 		return engine.FieldKey{}, false
 	}
-	field, ok := call.Common().Args[0].(*ssa.FieldAddr)
+	lock := call.Common().Args[0]
+	field, ok := lock.(*ssa.FieldAddr)
+	if load, isLoad := lock.(*ssa.UnOp); isLoad {
+		field, ok = load.X.(*ssa.FieldAddr)
+	}
 	if !ok {
 		return engine.FieldKey{}, false
 	}
-	if key, ok := engine.ResolveLockKey(field, fi.Fn); ok && dominatingAcquire(fi.Acquires, key, call) != nil {
+	if key, ok := engine.ResolveLockKey(lock, fi.Fn); ok && dominatingAcquire(fi.Acquires, key, call) != nil {
 		return engine.FieldKey{}, false
 	}
 	return engine.ResolveFieldKey(field)
+}
+
+// keptPointer returns the lock whose field gets a pointer to a mutex that other code can also have.
+func keptPointer(store *ssa.Store) (engine.FieldKey, bool) {
+	field, ok := store.Addr.(*ssa.FieldAddr)
+	ptr, ok2 := store.Val.Type().Underlying().(*types.Pointer)
+	if !ok || !ok2 || !engine.IsMutex(ptr.Elem()) {
+		return engine.FieldKey{}, false
+	}
+	if made, ok := store.Val.(*ssa.Alloc); ok && !slices.ContainsFunc(*made.Referrers(), func(ref ssa.Instruction) bool {
+		_, isDebug := ref.(*ssa.DebugRef)
+		return ref != store && !isDebug
+	}) {
+		return engine.FieldKey{}, false
+	}
+	return engine.ResolveFieldKey(field)
+}
+
+// isKeptPointer reports whether instr gives a value to the field addr, which has a pointer to a mutex; see keptPointer.
+func isKeptPointer(instr ssa.Instruction, addr ssa.Value) bool {
+	store, ok := instr.(*ssa.Store)
+	return ok && store.Addr == addr
 }
 
 // embeddedLock returns the embedded mutex of a value that becomes an interface with the method Unlock, such as sync.Locker.

@@ -36,9 +36,14 @@ func (r *Results) examineStops() {
 			if old != nil && len(old.Only) == 0 {
 				continue
 			}
-			if now := r.stopsOf(fn); now != nil && (old == nil || len(now.Only) != len(old.Only)) {
-				r.stops[fn], changed = now, true
+			now := r.stopsOf(fn)
+			if now == nil || old != nil && slices.Equal(now.Only, old.Only) {
+				continue
 			}
+			if old != nil && slices.ContainsFunc(old.Only, func(c facts.StopCondition) bool { return !slices.Contains(now.Only, c) }) {
+				now = &facts.MayStop{} // the conditions only increase, so the loop ends
+			}
+			r.stops[fn], changed = now, true
 		}
 	}
 }
@@ -173,6 +178,9 @@ func (r *Results) factOf(fn *ssa.Function) *facts.MayStop {
 	fact := new(facts.MayStop)
 	if !r.pass.ImportObjectFact(obj.Origin(), fact) {
 		return nil
+	}
+	if fn.Signature.Recv() == nil && obj.Signature().Recv() != nil {
+		return &facts.MayStop{} // a method value, as above
 	}
 	return fact
 }

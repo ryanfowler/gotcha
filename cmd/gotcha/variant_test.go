@@ -475,6 +475,52 @@ func (s *store) remove(name string) {
 `,
 	},
 	{
+		name: "lockagainpointer", shows: "deadlock", rule: report.RuleSelfDeadlock, value: "s.mu", typ: "*sync.Mutex", action: "v.Unlock()",
+		code: `
+type store struct {
+	mu *sync.Mutex
+	n  int
+}
+
+func (s *store) count() { s.mu.Lock(); defer s.mu.Unlock(); s.n++ }
+
+func demo() { (&store{mu: new(sync.Mutex)}).remove("missing") }
+
+func (s *store) remove(name string) {
+	s.mu.Lock()
+	if os.Remove(name) != nil {
+		FIX
+		s.count()
+		return
+	}
+	s.mu.Unlock()
+}
+`,
+	},
+	{
+		name: "lockagainpointerowner", shows: "deadlock", rule: report.RuleSelfDeadlock, value: "s", typ: "*store", action: "v.mu.Unlock()",
+		code: `
+type store struct {
+	mu *sync.Mutex
+	n  int
+}
+
+func (s *store) count() { s.mu.Lock(); defer s.mu.Unlock(); s.n++ }
+
+func demo() { (&store{mu: new(sync.Mutex)}).remove("missing") }
+
+func (s *store) remove(name string) {
+	s.mu.Lock()
+	if os.Remove(name) != nil {
+		FIX
+		s.count()
+		return
+	}
+	s.mu.Unlock()
+}
+`,
+	},
+	{
 		name: "lockagainembedded", shows: "deadlock", rule: report.RuleSelfDeadlock, value: "sync.Locker(s)", typ: "sync.Locker", action: "v.Unlock()",
 		code: `
 type store struct {
@@ -1017,9 +1063,10 @@ func TestRepairedPaths(t *testing.T) {
 	for _, r := range repairs {
 		cases = append(cases, r.variants()...)
 		if r.exits {
-			r.code, r.forms = strings.ReplaceAll(r.code, "DEFER", ""), calledForms
-			r.name, r.value, r.typ, r.action = r.name+"exit", "true", "bool", "if v { os.Exit(0) }"
-			cases = append(cases, r.variants()...)
+			exit := r
+			exit.code, exit.forms = strings.ReplaceAll(r.code, "DEFER", ""), calledForms
+			exit.name, exit.value, exit.typ, exit.action = r.name+"exit", "true", "bool", "if v { os.Exit(0) }"
+			cases = append(cases, exit.variants()...)
 		}
 		cases = append(cases, pathCase{name: r.name, rule: r.rule, shows: r.shows, code: strings.NewReplacer("FIX", "", "DEFER", "").Replace(r.code)})
 	}
