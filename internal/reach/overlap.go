@@ -148,13 +148,16 @@ func (p *Program) meetings(a, b claim.Place) iter.Seq[meeting] {
 		}
 		for _, x := range p.arrivals(a) {
 			for _, y := range others {
-				if x.sameObject(y) && parallel(x.loop, y.loop) && !(x.single && y.single) && !yield(meeting{x, y}) {
+				if x.sameObject(y) && together(x, y) && !yield(meeting{x, y}) {
 					return
 				}
 			}
 		}
 	}
 }
+
+// together reports whether two runs can be at the same time.
+func together(x, y arrival) bool { return parallel(x.loop, y.loop) && !(x.single && y.single) }
 
 // arrivals returns the runs that come to a place with a shared object, in a fixed
 // order. The caller must not change the result.

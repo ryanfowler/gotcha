@@ -261,6 +261,7 @@ function impactView(finding) {
     ["Confidence", finding.confidence],
     ["Trigger", finding.trigger],
     ["Assumes", (finding.assumptions || []).join(" ")],
+    ["Not proven because", finding.gap?.detail],
   ];
   return el("dl", { class: "impact" }, ...rows.filter(([, v]) => v).flatMap(([k, v]) => [el("dt", null, k), el("dd", null, v)]));
 }

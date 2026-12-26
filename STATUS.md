@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 303 default findings are in
+- gotcha is precise. In the reviewed projects, 8 of 307 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -27,7 +27,7 @@ code near zero.
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
 | Default findings in the reviewed projects | 307 |
-| Of these, in correct code | 7 |
+| Of these, in correct code | 8 |
 | Default findings that are `proven` | 76 |
 | Of these, in correct code | 2 |
 
@@ -276,7 +276,7 @@ the `database/sql` driver contract.
 
 ### Default findings in correct code
 
-The default ledger marks 5 findings as wrong:
+The default ledger marks 8 findings as wrong:
 
 - nats-server, `goroutine-race` for `se.rtmr` in `server/accounts.go`. The branch that
   reads the field cannot run. The constructor invariants suppress only a reduced version
@@ -287,8 +287,27 @@ The default ledger marks 5 findings as wrong:
   open on purpose. The finding is `proven`.
 - tailscale, `resource-leak` in `NewFileServer`. The error path cannot run, because
   `crypto/rand.Read` does not return an error in Go 1.24 and later. The finding is `proven`.
+- moby, `unlocked-field-access` in `(*logdriverFactory).list`. Only `init` functions change
+  the map, and they end before other code runs.
+- minio, two `request-sized-memory` findings in `(*storageRESTServer)`. Only a different
+  node of the cluster can send these requests.
 - prometheus, `unchecked-iteration-error` in `(*WL).Repair`. The function repairs a damaged
   file, and expects the error at the end of the loop.
+
+### Why a finding is not proven
+
+`TestPrecision` logs which part of a proof is missing; see `gap` in [README.md](README.md).
+In moby, minio, tailscale, and syncthing, the package rules give 177 candidates for a race.
+They include the ones that a default run hides:
+
+| Result | Candidates |
+| --- | --- |
+| Proven | 2 |
+| Two runs meet, but a condition is open | 5 |
+| Two runs get the object, but not at the same time | 3 |
+| No known run, or no known object, for one or both accesses | 167 |
+
+Thus the knowledge of the runs limits the proofs, and not their conditions.
 
 ### The races that gotcha misses
 

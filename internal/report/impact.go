@@ -58,6 +58,32 @@ type Impact struct {
 	Exposure    string   `json:"exposure,omitempty"`
 	// Trigger tells in one sentence what must occur for the defect to show.
 	Trigger string `json:"trigger,omitempty"`
+	// Gap tells why a finding is not proven, although its rule can give a proof with the
+	// evidence of the whole program.
+	Gap *Gap `json:"gap,omitempty"`
+}
+
+// Gap is the first part of a proof that gotcha did not find.
+type Gap struct {
+	Step   string `json:"step"`
+	Detail string `json:"detail"`
+}
+
+// The steps of a proof that two runs of the program compete, in their order.
+const (
+	GapName      = "name"      // the object of the accesses has a name in the whole program
+	GapRun       = "run"       // a request or a goroutine makes each access
+	GapObject    = "object"    // the runs get the same object
+	GapTime      = "time"      // the runs can be at the same time
+	GapCondition = "condition" // no lock, order, or different element separates the accesses
+)
+
+// GapSteps has all the steps of a proof in their order.
+var GapSteps = []string{GapName, GapRun, GapObject, GapTime, GapCondition}
+
+// CompareGaps returns a positive number if a is nearer to a proof than b.
+func CompareGaps(a, b *Gap) int {
+	return slices.Index(GapSteps, a.Step) - slices.Index(GapSteps, b.Step)
 }
 
 // Assume adds a condition that the analysis could not prove.
@@ -70,9 +96,9 @@ func (i *Impact) Assume(what string) {
 
 // ShowRuns adds what the whole program shows about the finding: the two runs of the
 // trigger. The conditions that the program does not show replace the assumption of the
-// rule. The finding is proven if no assumption is left.
+// rule, and tell more than its gap. The finding is proven if no assumption is left.
 func (f *Finding) ShowRuns(trigger string, open []string) {
-	f.Trigger = trigger
+	f.Trigger, f.Gap = trigger, nil
 	rule, _ := LookupRule(f.Rule)
 	if !rule.Provable {
 		return

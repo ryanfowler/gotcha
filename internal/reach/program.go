@@ -731,6 +731,9 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 		if f.Unless != "" && !p.whole {
 			f.Assume("No other package of the program has a setting that makes this code correct.")
 		}
+		if rule, _ := report.LookupRule(f.Rule); rule.Provable && overlaps[i].evidence != claim.Proof {
+			f.Gap = p.gap(f.Claim)
+		}
 		if !repeats(f) {
 			open = append(open, f)
 			continue

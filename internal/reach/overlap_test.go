@@ -132,6 +132,69 @@ func TestOpenConditions(t *testing.T) {
 	}
 }
 
+// TestGap checks that a finding without a proof tells the first missing part of the proof.
+func TestGap(t *testing.T) {
+	shared := []root{{Type: "p.S", Of: "p.main#s"}}
+	p := Join([]*Summary{{
+		Package: "p",
+		Entries: []entry{
+			{Func: "p.read", Frame: shared, In: "p.main"},
+			{Func: "p.write", Frame: shared, In: "p.main"},
+			{Func: "p.client", Frame: []root{{Type: "p.Client"}}, In: "p.main"},
+			{Func: "p.first", Frame: shared, In: "p.main", Loop: true},
+			{Func: "p.second", Frame: shared, In: "p.other", Loop: true},
+			{Func: "p.locked", Frame: shared, In: "p.main", Locked: true},
+		},
+		// The program shows only the type of the object that change gets.
+		Calls: []call{{Caller: "p.main", Callee: "p.change", Async: true, Frame: []root{{Type: "p.S"}}}},
+	}})
+	access := func(fn string) claim.Access { return claim.Access{Place: claim.Place{Func: fn}} }
+	pair := func(use string, changes ...string) *claim.Claim {
+		c := &claim.Claim{Use: access(use)}
+		for _, fn := range changes {
+			c.Changes = append(c.Changes, access(fn))
+		}
+		return c
+	}
+	for _, tc := range []struct {
+		name  string
+		claim *claim.Claim
+		step  string // the step of the gap, or "" for none
+		part  string // a part of the text
+	}{
+		{"no claim", nil, report.GapName, "cannot name"},
+		{"no change", pair("p.read"), report.GapName, "cannot name"},
+		{"a proof", pair("p.read", "p.write"), "", ""},
+		{"no run of the use", pair("p.unknown", "p.write"), report.GapRun, "runs p.unknown"},
+		{"no run of the change", pair("p.read", "p.unknown"), report.GapRun, "runs p.unknown"},
+		{"another object", pair("p.read", "p.client"), report.GapObject, "p.read and p.client"},
+		{"goroutines of two functions", pair("p.first", "p.second"), report.GapTime, "p.first and p.second"},
+		{"the nearest change", pair("p.read", "p.unknown", "p.client"), report.GapObject, "p.client"},
+		{"an assumption instead", pair("p.locked", "p.write"), "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rule, _ := report.LookupRule(report.RuleUnlockedFieldAccess)
+			f := claim.Of(report.Finding{Rule: rule.ID, Package: "p", Impact: rule.Impact()}, tc.claim)
+			got := p.Settle([]claim.Finding{f})
+			if len(got) != 1 {
+				t.Fatalf("%d findings, want 1", len(got))
+			}
+			gap := got[0].Gap
+			if gap == nil {
+				gap = &report.Gap{}
+			}
+			if gap.Step != tc.step || !strings.Contains(gap.Detail, tc.part) {
+				t.Errorf("gap = %+v, want the step %q with %q", gap, tc.step, tc.part)
+			}
+		})
+	}
+	// The assumption of the rule stays if the program only supports the finding. The gap then tells the open condition.
+	c := pair("p.locked", "p.write")
+	if gap := p.gap(c); gap.Step != report.GapCondition || !strings.Contains(gap.Detail, "holds a lock") {
+		t.Errorf("gap = %+v, want an open condition", gap)
+	}
+}
+
 // TestShown checks that nothing is shown by default, and that each condition has a text.
 func TestShown(t *testing.T) {
 	var shown claim.Shown

@@ -1117,7 +1117,8 @@
         "file": "daemon/logger/factory.go",
         "symbol": "(*logdriverFactory).list:logdriverFactory.registry",
         "code": "ls := make([]string, 0, len(lf.registry))",
-        "why": "list reads the length of lf.registry before it locks the mutex. register writes the map with the lock held."
+        "why": "list reads the length of lf.registry before it locks the mutex. But only the init functions of the driver packages call register, so no write can run at the same time.",
+        "wrong": true
       },
       {
         "rule": "unlocked-field-access",
