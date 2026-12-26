@@ -1,9 +1,6 @@
-// Command gotcha is a static analyzer for Go. It finds struct fields
-// that are used without the mutex that guards them, data races between
-// goroutines that use no mutex at all, and unsafe code that breaks the
-// rules of the garbage collector, of memory layout, and of cgo. It also
-// finds leaks of goroutines and resources, mistakes in the use of common
-// packages, and security vulnerabilities.
+// Command gotcha is a static analyzer for Go that catches concurrency bugs,
+// resource leaks, unsafe memory usage, common API mistakes, and security
+// vulnerabilities.
 //
 // Usage:
 //
@@ -12,9 +9,9 @@
 //	gotcha explain [flags] [rule]
 //	gotcha version
 //
-// The exit status is 0 if there are no new findings, 1 if there are
-// findings, 2 if the configuration is wrong or the packages do not load,
-// and 130 if an interrupt stops the analysis.
+// Exit status is 0 when there are no new findings, 1 when findings are
+// reported, 2 on invalid configuration or package load errors, and 130
+// when interrupted.
 package main
 
 import (
@@ -106,18 +103,18 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var output outputOptions
 	fs := flag.NewFlagSet("gotcha", flag.ContinueOnError)
 	opts.register(fs)
-	fs.StringVar(&output.format, "format", "auto", "output format: auto, pretty, text, json, or sarif; auto is pretty on a terminal and text otherwise")
-	out := fs.String("out", "", "write the output to this file; the default is standard output")
-	fs.StringVar(&output.baseline, "baseline", "", "do not report the findings that this baseline file accepts")
-	writeBaseline := fs.String("write-baseline", "", "write the current findings to this baseline file")
-	uiData := fs.String("export-ui-data", "", "write the findings and the lock matrices to this JSON file")
-	changedFilesFlag := fs.String("changed-files", "", "comma-separated file paths; report only findings that are in these files or have an evidence step there")
-	diffBase := fs.String("diff-base", "", "git revision; report only findings that are in a file changed relative to this revision, or have an evidence step there")
-	fs.StringVar(&output.confidence, "confidence", report.ConfidenceLikely, "smallest confidence of the reported findings: unsupported, likely, or proven; proven omits the findings that depend on an assumption, and unsupported adds those for which the program gives no evidence")
+	fs.StringVar(&output.format, "format", "auto", "output `format`: auto, pretty, text, json, or sarif")
+	out := fs.String("out", "", "write output to `file` instead of stdout")
+	fs.StringVar(&output.baseline, "baseline", "", "ignore findings listed in baseline `file`")
+	writeBaseline := fs.String("write-baseline", "", "save current findings to baseline `file`")
+	uiData := fs.String("export-ui-data", "", "export findings and lock matrices to JSON `file`")
+	changedFilesFlag := fs.String("changed-files", "", "report only findings touching these comma-separated `paths`")
+	diffBase := fs.String("diff-base", "", "report only findings touching files changed since git `rev`")
+	fs.StringVar(&output.confidence, "confidence", report.ConfidenceLikely, "minimum confidence `level` to report: unsupported, likely, or proven")
 	fix := fs.Bool("fix", false, "apply suggested fixes to source files")
-	serveMode := fs.Bool("serve", false, "start the web UI server to browse findings and lock matrices in a browser")
-	port := fs.Int("port", ui.DefaultPort, "port on 127.0.0.1 for --serve; if the port is in use, gotcha takes a free one")
-	fromJSON := fs.String("from-json", "", "show the report in this file, which --export-ui-data wrote, with --serve; no analysis runs")
+	serveMode := fs.Bool("serve", false, "start a local web UI to browse findings and lock matrices")
+	port := fs.Int("port", ui.DefaultPort, "port on 127.0.0.1 for --serve (falls back to a free port if in use)")
+	fromJSON := fs.String("from-json", "", "serve a saved --export-ui-data JSON `file` without running analysis")
 	patterns, status, ok := parse(fs, args, writeHelp, stdout, stderr)
 	if !ok {
 		return status
@@ -497,18 +494,18 @@ func explain(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "\n%s\n", paint.Paint(tty.Bold, "How to select it:"))
 	switch rule.Selection {
 	case report.OnRequest:
-		paragraph("This rule can report correct code, so it runs only on request.")
+		paragraph("Opt-in rule: runs only when explicitly requested.")
 		fmt.Fprintf(stdout, "  Run it:       gotcha --enable=%s,%s ./...\n", rule.Module, rule.ID)
 	case report.IfSupported:
-		paragraph(fmt.Sprintf("This rule runs by default with the %s module. It then reports only the findings for which the program shows two separate runs, such as a request and a goroutine. If you name the rule, it reports all its findings, and some of them can be in correct code.", rule.Module))
+		paragraph(fmt.Sprintf("Runs by default with the %s module, reporting only findings backed by whole-program evidence. Naming it explicitly reports all findings.", rule.Module))
 		fmt.Fprintf(stdout, "  Report all:   gotcha --enable=%s,%s ./...\n", rule.Module, rule.ID)
 		fmt.Fprintf(stdout, "  Turn it off:  gotcha --disable=%s ./...\n", rule.ID)
 	default:
-		paragraph(fmt.Sprintf("This rule runs by default with the %s module.", rule.Module))
+		paragraph(fmt.Sprintf("Runs by default with the %s module.", rule.Module))
 		fmt.Fprintf(stdout, "  Turn it off:  gotcha --disable=%s ./...\n", rule.ID)
 	}
 	fmt.Fprintf(stdout, "\n%s\n", paint.Paint(tty.Bold, "How to ignore one finding:"))
-	paragraph("Put this comment at the end of the line of the finding, or on the line before it.")
+	paragraph("Add this comment on the reported line or directly above it:")
 	fmt.Fprintf(stdout, "  //gotcha:ignore %s <reason>\n", rule.ID)
 	return exitClean
 }

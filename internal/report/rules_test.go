@@ -11,12 +11,12 @@ import (
 	"unicode/utf8"
 )
 
-var update = flag.Bool("update", false, "write the table of the rules in README.md and the golden files again")
+var update = flag.Bool("update", false, "write the table of the rules in docs/rules.md and the golden files again")
 
-// TestReadme compares the table of the rules in README.md with the catalog.
+// TestReadme compares the table of the rules in docs/rules.md with the catalog.
 func TestReadme(t *testing.T) {
 	const (
-		file  = "../../README.md"
+		file  = "../../docs/rules.md"
 		start = "<!-- The table of the rules. internal/report/rules.go has the texts. -->\n"
 		end   = "<!-- The end of the table of the rules. -->\n"
 	)

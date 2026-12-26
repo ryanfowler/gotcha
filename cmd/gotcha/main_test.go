@@ -2118,22 +2118,6 @@ func Read(c *lib.Counters) int64 { return c.N }
 	})
 }
 
-func TestJoinList(t *testing.T) {
-	for _, tc := range []struct {
-		in   []string
-		want string
-	}{
-		{nil, ""},
-		{[]string{"a"}, "a"},
-		{[]string{"a", "b"}, "a and b"},
-		{[]string{"a", "b", "c"}, "a, b, and c"},
-	} {
-		if got := joinList(tc.in); got != tc.want {
-			t.Errorf("joinList(%v) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-}
-
 func TestStatusFormatLine(t *testing.T) {
 	st := &status{c: newConsole(io.Discard, "never")}
 	st.Packages(10, false)

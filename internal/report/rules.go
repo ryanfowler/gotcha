@@ -6,7 +6,7 @@ import (
 )
 
 // This file is the catalog of the rules. The flags, the output formats, the text
-// of "gotcha explain", the UI, and the table in README.md all come from it. To add
+// of "gotcha explain", the UI, and the table in docs/rules.md all come from it. To add
 // a rule, add its identifier and its entry here, and its check to the analyzer of
 // its module. Then write the table again:
 //
