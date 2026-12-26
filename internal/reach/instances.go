@@ -350,7 +350,8 @@ func (s *instances) exposeAll(t types.Type, to string) {
 }
 
 // readers holds the packages whose functions do not keep their arguments of type any, and do not give them to other functions.
-var readers = []string{"encoding/json", "encoding/xml", "errors", "fmt", "log"}
+// The function fmt.Errorf is an exception: the error that it makes keeps an argument.
+var readers = []string{"encoding/json", "encoding/xml", "fmt", "log"}
 
 // onlyRead reports whether the code uses v only as an argument of functions of the readers, also as one of a variable number of
 // arguments.
@@ -360,7 +361,8 @@ func onlyRead(v ssa.Value) bool {
 		case *ssa.DebugRef:
 			return false
 		case ssa.CallInstruction:
-			return !slices.Contains(readers, packagePath(x.Common().StaticCallee()))
+			callee := x.Common().StaticCallee()
+			return !slices.Contains(readers, packagePath(callee)) || callee.Name() == "Errorf"
 		case *ssa.Store:
 			element, ok := x.Addr.(*ssa.IndexAddr)
 			if !ok {
@@ -427,7 +429,7 @@ func (s *instances) fill(t types.Type, fn *ssa.Function) {
 	switch x := t.Underlying().(type) {
 	case *types.Struct:
 		for field := range x.Fields() {
-			if field.Exported() {
+			if field.Exported() || field.Embedded() {
 				s.fill(field.Type(), fn)
 			}
 		}

@@ -66,6 +66,8 @@ func use(a *app) { current = a }
 		{"reflection for a function", again + "\n\nfunc init() { last = again(use) }", nil},
 		{"reflection for a type argument", "func init() { last = reflect.New(reflect.TypeFor[app]().Field(0).Type.Elem()).Interface() }", nil},
 		{"reflection for a part", again + "\n\ntype first struct{ list []second }\n\ntype second struct{ s map[string]*store.Store }\n\nfunc init() { last = again(first{}) }", map[string]bool{"main.app": true, "main.part": true}},
+		{"an embedded type that is not exported", "type holder struct{ inner }\n\ntype inner struct{ S *store.Store }\n\nfunc fill(v any) {}\n\nfunc init() { fill(&holder{}) }", map[string]bool{"main.app": true, "main.part": true}},
+		{"an error that keeps a value", again + "\n\nfunc (*app) Error() string { return \"\" }\n\nfunc init() { last = again(errors.Unwrap(fmt.Errorf(\"%w\", current))) }", nil},
 		{"a value with many levels", "type a struct{ B *b }\n\ntype b struct{ C []c }\n\ntype c struct{ D map[string]d }\n\ntype d struct{ S *store.Store }\n\nfunc fill(v any) {}\n\nfunc init() { fill(&a{}) }", map[string]bool{"main.app": true, "main.part": true}},
 		{"reflection for a value behind an interface", again + "\n\ntype thing interface{ do() }\n\nfunc (*app) do() {}\n\nfunc init() { var t thing = current; last = again(t) }", nil},
 		{"a text of a value", "func init() { fmt.Println(current) }", map[string]bool{"store.Store": true, "main.app": true, "main.part": true}},
@@ -74,7 +76,7 @@ func use(a *app) { current = a }
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			more := "package main\n"
-			for _, pkg := range []string{"fmt", "reflect", "slices", "store"} {
+			for _, pkg := range []string{"errors", "fmt", "reflect", "slices", "store"} {
 				if strings.Contains(tc.more, pkg+".") {
 					more += fmt.Sprintf("\nimport %q\n", pkg)
 				}
