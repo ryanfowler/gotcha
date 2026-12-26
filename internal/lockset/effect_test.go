@@ -25,6 +25,13 @@ func (o *optional) Lock()   { if !o.off { o.mu.Lock() } }   // want Lock:"uncert
 func (o *optional) Unlock() { if !o.off { o.mu.Unlock() } } // want Unlock:"releases\\[p0.mu:-\\]"
 func (o *optional) finish() { if !o.off { o.mu.Unlock() } } // want finish:"uncertain\\[p0.mu\\]"
 
+type shared struct {
+	mu    sync.Mutex
+	users int
+}
+
+func (s *shared) Unlock() { s.users--; if s.users == 0 { s.mu.Unlock() } } // want Unlock:"uncertain\\[p0.mu\\]"
+
 type list struct {
 	lock *optional
 	n    int

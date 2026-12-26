@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"maps"
+	"slices"
 	"testing"
 
 	"golang.org/x/tools/go/ssa"
@@ -22,6 +24,11 @@ type Store struct {
 	ptr   *Inner
 	data  map[string]int
 	anon  struct{ x int }
+}
+
+type view struct {
+	mu sync.Mutex
+	n  int
 }
 
 type Emb struct {
@@ -58,6 +65,7 @@ func globalField()              { globalStore.mu.Lock() }
 func globalPtrField()           { globalPtr.inner.mu.Lock() }
 func second(a int, s *Store)    { s.mu.Lock() }
 func paramIsLock(m *sync.Mutex) { m.Lock() }
+func converted(v *view)         { v.mu.Lock() } // code can convert an *Inner to a *view
 func mapLock(k string)          { locks[k].Lock() }
 func sliceLock(i int)           { shards[i].mu.Lock() }
 func callLock()                 { getLock().Lock() }
@@ -193,10 +201,11 @@ func TestResolveLockKey(t *testing.T) {
 // TestStoredLockID checks that a mutex has one name in all the functions, and that a mutex behind a pointer has none.
 func TestStoredLockID(t *testing.T) {
 	res := buildSSA(t, keysSrc)
+	names := make(map[string]string) // the name of the lock, by the word for it in want
 	for fn, want := range map[string]string{
-		"direct": "example.com/p.Store.mu", "second": "example.com/p.Store.mu", "globalField": "example.com/p.Store.mu", "closure": "example.com/p.Store.mu",
-		"nested": "example.com/p.Inner.mu", "nestedPtr": "example.com/p.Inner.mu", "globalPtrField": "example.com/p.Inner.mu",
-		"embedded": "example.com/p.Emb.Mutex", "global": "example.com/p.globalMu",
+		"direct": "store", "second": "store", "globalField": "store", "closure": "store",
+		"nested": "inner", "nestedPtr": "inner", "globalPtrField": "inner", "converted": "inner",
+		"embedded": "embedded", "global": "global",
 		"embeddedRW": "", "globalPointer": "", "paramIsLock": "",
 	} {
 		call, ok := findInstr(srcFunc(t, res, fn), func(c *ssa.Call) bool {
@@ -210,9 +219,20 @@ func TestStoredLockID(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s: the lock has no key", fn)
 		}
-		if got, ok := StoredLockID(call.Parent(), key); ok != (want != "") || ok && got != want {
+		got, ok := StoredLockID(call.Parent(), key)
+		if ok != (want != "") {
 			t.Errorf("%s: the name is %q, %v; want %q", fn, got, ok, want)
+		} else if ok {
+			if names[want] == "" {
+				names[want] = got
+			}
+			if names[want] != got {
+				t.Errorf("%s: the name is %q, but %s has the name %q", fn, got, want, names[want])
+			}
 		}
+	}
+	if different := slices.Compact(slices.Sorted(maps.Values(names))); len(different) != len(names) {
+		t.Errorf("different locks have the same name: %v", names)
 	}
 }
 

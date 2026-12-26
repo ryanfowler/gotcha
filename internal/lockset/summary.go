@@ -66,10 +66,27 @@ func (fa *funcAnalysis) buildSummary() *facts.LockSummary {
 	return sum
 }
 
-// isUnlock reports whether fn has the name of a method that releases a lock. If such a method does not release the lock on all paths,
-// as in a type whose lock the user can disable, the lock is not held on the other paths: its method Lock has the same condition.
+// isUnlock reports whether fn is a method Unlock or RUnlock that only releases a lock, possibly under a condition. If such a method
+// does not release the lock on all paths, the lock is not held on the other paths: its method Lock has the same condition. An example
+// is a type whose lock the user can disable. A method that changes something, such as the number of the users of the lock, can keep it.
 func isUnlock(fn *ssa.Function) bool {
-	return fn.Signature.Recv() != nil && (fn.Name() == "Unlock" || fn.Name() == "RUnlock")
+	named := func(name string) bool { return name == "Unlock" || name == "RUnlock" }
+	if fn.Signature.Recv() == nil || !named(fn.Name()) {
+		return false
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			switch x := instr.(type) {
+			case *ssa.Store, *ssa.MapUpdate, *ssa.Send, *ssa.Go, *ssa.Select:
+				return false
+			case ssa.CallInstruction:
+				if callee := engine.CalleeOf(x.Common()); callee == nil || !named(callee.Name()) {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 // returnsFresh reports whether the function returns, as its first result,

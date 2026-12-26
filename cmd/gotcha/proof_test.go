@@ -128,6 +128,51 @@ func routes() []string {
 	return []string{"/set", "/peek"}
 }
 `},
+	{name: "convertedlock", rule: report.RuleProtectedData, code: server + `
+type gate struct{ door sync.Mutex }
+type view gate
+
+var front = &gate{}
+
+func (v *view) peekWith(sv *server, w http.ResponseWriter, r *http.Request) { v.door.Lock(); defer v.door.Unlock(); sv.peek(w, r) }
+
+func (sv *server) setAlone(w http.ResponseWriter, r *http.Request)  { front.door.Lock(); defer front.door.Unlock(); sv.set(w, r) }
+func (sv *server) peekAlone(w http.ResponseWriter, r *http.Request) { (*view)(front).peekWith(sv, w, r) }
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", sv.setAlone)
+	http.HandleFunc("/peek", sv.peekAlone)
+	return []string{"/set", "/peek"}
+}
+`},
+	{name: "countedlock", rule: report.RuleProtectedData, code: server + `
+type counted struct {
+	mu    sync.Mutex
+	users int
+}
+
+func (c *counted) Unlock() { c.users--; if c.users == 0 { c.mu.Unlock() } }
+
+var gate counted
+
+func (sv *server) setTwice(w http.ResponseWriter, r *http.Request) {
+	gate.mu.Lock()
+	gate.users = 2
+	gate.Unlock()
+	sv.set(w, r)
+	gate.Unlock()
+}
+
+func (sv *server) peekAlone(w http.ResponseWriter, r *http.Request) { gate.mu.Lock(); defer gate.mu.Unlock(); sv.peek(w, r) }
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", sv.setTwice)
+	http.HandleFunc("/peek", sv.peekAlone)
+	return []string{"/set", "/peek"}
+}
+`},
 	{name: "optionallock", rule: report.RuleProtectedData, shows: "race", code: server + `
 type optional struct {
 	mu  sync.Mutex
