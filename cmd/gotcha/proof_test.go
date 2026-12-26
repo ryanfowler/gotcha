@@ -17,6 +17,8 @@ import (
 type proofCase struct {
 	name string
 	code string
+	// store is more code of the package store.
+	store string
 	// shows is what occurs if the server gets all the requests at the same time: "race", "deadlock", or "".
 	shows string
 	// rule has a proven finding, or a finding with an assumption if nothing occurs. It is "" if there is no finding.
@@ -68,6 +70,137 @@ func routes() []string {
 	return []string{"/set", "/peek"}
 }
 `},
+	{name: "lockofuse", rule: report.RuleProtectedData, store: `
+// Gate is a lock of the program. PeekAlone has only this lock.
+var Gate sync.Mutex
+
+func (s *Store) PeekAlone() int { Gate.Lock(); defer Gate.Unlock(); return s.n }
+`, code: server + `
+func (sv *server) setAlone(w http.ResponseWriter, r *http.Request)  { store.Gate.Lock(); sv.set(w, r); store.Gate.Unlock() }
+func (sv *server) peekAlone(w http.ResponseWriter, r *http.Request) { sv.s.PeekAlone() }
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", sv.setAlone)
+	http.HandleFunc("/peek", sv.peekAlone)
+	return []string{"/set", "/peek"}
+}
+`},
+	{name: "twocallerlocks", rule: report.RuleProtectedData, shows: "race", code: server + `
+var readers, writers sync.Mutex
+
+func (sv *server) setAlone(w http.ResponseWriter, r *http.Request)  { writers.Lock(); sv.set(w, r); writers.Unlock() }
+func (sv *server) peekAlone(w http.ResponseWriter, r *http.Request) { readers.Lock(); sv.peek(w, r); readers.Unlock() }
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", sv.setAlone)
+	http.HandleFunc("/peek", sv.peekAlone)
+	return []string{"/set", "/peek"}
+}
+`},
+	{name: "onelocktwonames", rule: report.RuleProtectedData, code: server + `
+type reader struct{ gate *sync.Mutex }
+type writer struct{ gate *sync.Mutex }
+
+func routes() []string {
+	sv, gate := &server{store.New()}, &sync.Mutex{}
+	in, out := &writer{gate}, &reader{gate}
+	http.HandleFunc("/set", func(w http.ResponseWriter, r *http.Request) { in.gate.Lock(); sv.set(w, r); in.gate.Unlock() })
+	http.HandleFunc("/peek", func(w http.ResponseWriter, r *http.Request) { out.gate.Lock(); sv.peek(w, r); out.gate.Unlock() })
+	return []string{"/set", "/peek"}
+}
+`},
+	{name: "onelocktwoways", rule: report.RuleProtectedData, code: server + `
+type door struct{ mu sync.Mutex }
+
+func (d *door) alone(f func()) { d.mu.Lock(); defer d.mu.Unlock(); f() }
+
+var front struct{ door }
+
+func (sv *server) setAlone(w http.ResponseWriter, r *http.Request)  { front.mu.Lock(); sv.set(w, r); front.mu.Unlock() }
+func (sv *server) peekAlone(w http.ResponseWriter, r *http.Request) { front.alone(func() { sv.peek(w, r) }) }
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", sv.setAlone)
+	http.HandleFunc("/peek", sv.peekAlone)
+	return []string{"/set", "/peek"}
+}
+`},
+	{name: "convertedlock", rule: report.RuleProtectedData, code: server + `
+type gate struct{ door sync.Mutex }
+type view gate
+
+var front = &gate{}
+
+func (v *view) peekWith(sv *server, w http.ResponseWriter, r *http.Request) { v.door.Lock(); defer v.door.Unlock(); sv.peek(w, r) }
+
+func (sv *server) setAlone(w http.ResponseWriter, r *http.Request)  { front.door.Lock(); defer front.door.Unlock(); sv.set(w, r) }
+func (sv *server) peekAlone(w http.ResponseWriter, r *http.Request) { (*view)(front).peekWith(sv, w, r) }
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", sv.setAlone)
+	http.HandleFunc("/peek", sv.peekAlone)
+	return []string{"/set", "/peek"}
+}
+`},
+	{name: "countedlock", rule: report.RuleProtectedData, code: server + `
+type counted struct {
+	mu    sync.Mutex
+	users int
+}
+
+func (c *counted) Unlock() { c.users--; if c.users == 0 { c.mu.Unlock() } }
+
+var gate counted
+
+func (sv *server) setTwice(w http.ResponseWriter, r *http.Request) {
+	gate.mu.Lock()
+	gate.users = 2
+	gate.Unlock()
+	sv.set(w, r)
+	gate.Unlock()
+}
+
+func (sv *server) peekAlone(w http.ResponseWriter, r *http.Request) { gate.mu.Lock(); defer gate.mu.Unlock(); sv.peek(w, r) }
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", sv.setTwice)
+	http.HandleFunc("/peek", sv.peekAlone)
+	return []string{"/set", "/peek"}
+}
+`},
+	{name: "optionallock", rule: report.RuleProtectedData, shows: "race", code: server + `
+type optional struct {
+	mu  sync.Mutex
+	off bool
+}
+
+func (o *optional) Lock()   { if !o.off { o.mu.Lock() } }
+func (o *optional) Unlock() { if !o.off { o.mu.Unlock() } }
+
+type counter struct {
+	optional
+	n int
+}
+
+func (c *counter) add() { c.Lock(); defer c.Unlock(); c.n++ }
+
+var requests counter
+
+func (sv *server) countSet(w http.ResponseWriter, r *http.Request)  { requests.add(); runtime.Gosched(); sv.set(w, r) }
+func (sv *server) countPeek(w http.ResponseWriter, r *http.Request) { requests.add(); runtime.Gosched(); sv.peek(w, r) }
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", sv.countSet)
+	http.HandleFunc("/peek", sv.countPeek)
+	return []string{"/set", "/peek"}
+}
+`},
 	{name: "counter", rule: report.RuleRequestRace, shows: "race", code: `
 type counter struct{ hits int }
 
@@ -99,6 +232,19 @@ var gate sync.Mutex
 
 func (h *hub) gatedAB(w http.ResponseWriter, r *http.Request) { gate.Lock(); defer gate.Unlock(); h.ab(w, r) }
 func (h *hub) gatedBA(w http.ResponseWriter, r *http.Request) { gate.Lock(); defer gate.Unlock(); h.ba(w, r) }
+
+func routes() []string {
+	h := &hub{}
+	http.HandleFunc("/ab", h.gatedAB)
+	http.HandleFunc("/ba", h.gatedBA)
+	return []string{"/ab", "/ba"}
+}
+`},
+	{name: "orderstwogates", rule: report.RuleLockOrder, shows: "deadlock", code: orders + `
+var first, second sync.Mutex
+
+func (h *hub) gatedAB(w http.ResponseWriter, r *http.Request) { first.Lock(); defer first.Unlock(); h.ab(w, r) }
+func (h *hub) gatedBA(w http.ResponseWriter, r *http.Request) { second.Lock(); defer second.Unlock(); h.ba(w, r) }
 
 func routes() []string {
 	h := &hub{}
@@ -555,7 +701,7 @@ func TestProofsOccur(t *testing.T) {
 	}
 	files := map[string]string{"go.mod": "module example.com/demo\n\ngo 1.25\n"}
 	for _, tc := range proofCases {
-		files[tc.name+"/store/store.go"] = proofStore
+		files[tc.name+"/store/store.go"] = proofStore + tc.store
 		files[tc.name+"/events/events.go"] = proofEvents
 		files[tc.name+"/main.go"] = fmt.Sprintf(proofMain, tc.name) + tc.code
 		files[tc.name+"/run_test.go"] = proofRun

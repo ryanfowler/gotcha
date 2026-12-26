@@ -169,7 +169,12 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 			c.Single = s.flags.single(fi, site.Instr, site.Instr.Common().StaticCallee())
 		} else {
 			c.Last = ifLastUser(site.Instr)
-			c.Locked, c.Guarded = c.Locked || s.setters.ifNotSet(site.Instr), locks.protect(site.Instr)
+			c.Guarded = locks.protect(site.Instr)
+			if s.setters.ifNotSet(site.Instr) {
+				c.Locked = true
+			} else if c.Locked && !passes {
+				c.Holds = site.Held.Names(fi.Fn)
+			}
 			if !fi.Opaque && (site.Held.MayHold() || len(fi.Entry.Locks) > 0) {
 				c.Held = heldCanonicalLocks(fi.Fn, fi.AtCall(site).Locks)
 			}

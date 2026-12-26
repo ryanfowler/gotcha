@@ -150,7 +150,9 @@ func (p *Program) newSchedule() *schedule {
 					s.starters[callee.Func] = append(s.starters[callee.Func], c)
 				} else {
 					// A function that gets a literal can call it under a lock.
-					c.Locked = c.Locked || c.Kept
+					if c.Kept {
+						c.Locked, c.Holds = true, ""
+					}
 					s.callers[callee.Func] = append(s.callers[callee.Func], incoming{c, callee.Path})
 				}
 			}

@@ -6,6 +6,8 @@ package engine
 import (
 	"go/token"
 	"go/types"
+	"hash/fnv"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -567,4 +569,77 @@ func OwnerLockID(fn *ssa.Function, k LockKey) (id, display string, ok bool) {
 		}
 	}
 	return id, display, true
+}
+
+// StoredLockID names the mutex with key k in the frame of fn by the struct that has it as a field, or by its package variable. Two
+// mutexes with different names are different. It returns false for a mutex behind a pointer or an interface, and for one that has no
+// owner in this frame: such a mutex can have more names.
+//
+// The name of a struct has only its fields. A conversion between two types with the same fields gives one object both types:
+//
+//	type view store
+//	(*view)(s).read()
+func StoredLockID(fn *ssa.Function, k LockKey) (string, bool) {
+	var t types.Type
+	id := ""
+	switch k.Origin {
+	case LockOriginGlobal, LockOriginGlobalField:
+		v := packageVar(fn, k)
+		if v == nil {
+			return "", false
+		}
+		t, id = v.Type(), k.PkgPath+"."+k.Symbol
+	case LockOriginParamField:
+		params := Frame(fn).Params
+		if k.ParamIdx < 0 || k.ParamIdx >= len(params) {
+			return "", false
+		}
+		t = params[k.ParamIdx].Type()
+	default:
+		return "", false
+	}
+	for path := k.FieldPath; path != ""; {
+		if ptr, ok := t.Underlying().(*types.Pointer); ok {
+			t = ptr.Elem()
+		}
+		var step string
+		step, path, _ = strings.Cut(path, ".")
+		owner, ok := t.Underlying().(*types.Struct)
+		if !ok {
+			return "", false
+		}
+		field := FieldNamed(owner, step)
+		if field == nil {
+			return "", false
+		}
+		t, id = field.Type(), fieldsID(owner)+"."+step
+	}
+	_, pointer := t.Underlying().(*types.Pointer)
+	return id, id != "" && !pointer && IsMutex(t)
+}
+
+// fieldsID returns a short text for the names of the fields of a struct. Two structs with the same fields have the same text.
+func fieldsID(t *types.Struct) string {
+	h := fnv.New64a()
+	for f := range t.Fields() {
+		if !f.Exported() {
+			io.WriteString(h, f.Pkg().Path()+".")
+		}
+		io.WriteString(h, f.Name()+" ")
+	}
+	return strconv.FormatUint(h.Sum64(), 36)
+}
+
+// packageVar returns the package variable of k, if the package of fn or one of its imports declares it.
+func packageVar(fn *ssa.Function, k LockKey) *types.Var {
+	if fn.Pkg == nil {
+		return nil
+	}
+	for _, pkg := range append([]*types.Package{fn.Pkg.Pkg}, fn.Pkg.Pkg.Imports()...) {
+		if pkg.Path() == k.PkgPath {
+			v, _ := pkg.Scope().Lookup(k.Symbol).(*types.Var)
+			return v
+		}
+	}
+	return nil
 }

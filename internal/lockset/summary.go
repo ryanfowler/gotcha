@@ -3,6 +3,7 @@ package lockset
 import (
 	"go/ast"
 	"go/constant"
+	"go/token"
 	"go/types"
 	"maps"
 	"slices"
@@ -42,7 +43,7 @@ func (fa *funcAnalysis) buildSummary() *facts.LockSummary {
 		switch bits := st.netBits(); {
 		case bits&facts.MustIfFree != 0:
 			sum.Acquires = append(sum.Acquires, facts.LockTransition{Lock: k, Mode: st.mode})
-		case bits == facts.EffectRelease:
+		case bits == facts.EffectRelease || bits == facts.MayIfHeld && isUnlock(fa.fn):
 			sum.Releases = append(sum.Releases, facts.LockTransition{Lock: k})
 		case bits != facts.EffectIdentity:
 			sum.Uncertain = append(sum.Uncertain, facts.LockEffect{Lock: k, Mode: st.mode, Bits: bits})
@@ -64,6 +65,33 @@ func (fa *funcAnalysis) buildSummary() *facts.LockSummary {
 	sum.MutatesIf = fa.mutatesIf
 	sum.MutatesChanOrWhole = fa.detectMutatesChanOrWhole()
 	return sum
+}
+
+// isUnlock reports whether fn is a method Unlock or RUnlock that only releases a lock, possibly under a condition. If such a method
+// does not release the lock on all paths, the lock is not held on the other paths: its method Lock has the same condition. An example
+// is a type whose lock the user can disable. A method that changes something, such as the number of the users of the lock, can keep it.
+func isUnlock(fn *ssa.Function) bool {
+	named := func(name string) bool { return name == "Unlock" || name == "RUnlock" }
+	if fn.Signature.Recv() == nil || !named(fn.Name()) {
+		return false
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			switch x := instr.(type) {
+			case *ssa.Store, *ssa.MapUpdate, *ssa.Send, *ssa.Go, *ssa.Select:
+				return false
+			case *ssa.UnOp:
+				if x.Op == token.ARROW {
+					return false
+				}
+			case ssa.CallInstruction:
+				if callee := engine.CalleeOf(x.Common()); callee == nil || !named(callee.Name()) {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 // returnsFresh reports whether the function returns, as its first result,
@@ -118,7 +146,7 @@ func (fa *funcAnalysis) returnsFresh() (fresh, maybe bool) {
 // frame of the caller. An effect on a lock that the caller cannot name
 // becomes an effect on an unnamed lock.
 func effectInCaller(sum *facts.LockSummary, call *ssa.CallCommon, callee, caller *ssa.Function) Effect {
-	if sum == nil {
+	if sum == nil || keepsItsLocks(callee, caller) {
 		return Effect{}
 	}
 	e := Effect{
@@ -139,6 +167,14 @@ func effectInCaller(sum *facts.LockSummary, call *ssa.CallCommon, callee, caller
 		}
 	}
 	return e
+}
+
+// keepsItsLocks reports whether callee is a function of the standard library that caller sees from the outside. Such a function does
+// not return with a lock that is important for its caller, apart from those of package sync. Its code does not always show this: os/exec
+// and math/big release a lock only if a condition is true that the analysis does not know.
+func keepsItsLocks(callee, caller *ssa.Function) bool {
+	pkg := callee.Package()
+	return pkg != nil && pkg != caller.Package() && pkg.Pkg.Path() != "sync" && engine.IsStdlibPkg(pkg.Pkg.Path())
 }
 
 // KeyInCaller translates a key from the frame of callee to the frame of

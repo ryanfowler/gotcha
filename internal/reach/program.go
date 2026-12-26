@@ -135,8 +135,8 @@ type binding struct {
 	path  symID
 	of    symID // the name of the value at root, or 0; see root.Of
 	loop  loop
-	// locked is true if a caller can hold a lock during the run.
-	locked bool
+	// held has the locks that callers can hold during the run.
+	held claim.Locks
 	// guarded is true if other runs of a caller possibly cannot make this run
 	// at the same time; see guards.
 	guarded bool
@@ -612,12 +612,12 @@ func (p *Program) findSetup() {
 // knows reports whether p.shared has b for fn, or a binding that differs from b
 // only in that it shows more: less protection, or more runs.
 func (p *Program) knows(fn symID, b binding) bool {
-	for _, locked := range []bool{false, b.locked} {
+	for _, held := range []claim.Locks{claim.NoLocks, b.held} {
 		for _, guarded := range []bool{false, b.guarded} {
 			for _, again := range []bool{true, b.again} {
 				for _, assumed := range []bool{false, b.assumed} {
 					k := b
-					k.locked, k.guarded, k.again, k.assumed = locked, guarded, again, assumed
+					k.held, k.guarded, k.again, k.assumed = held, guarded, again, assumed
 					if _, ok := p.shared[fn][k]; ok {
 						return true
 					}
@@ -647,7 +647,10 @@ func (p *Program) findShared() {
 		work = append(work, step{fn, b})
 	}
 	for _, e := range p.entries {
-		fnID := p.syms.id(e.Func)
+		fnID, held := p.syms.id(e.Func), claim.NoLocks
+		if e.Locked {
+			held = ""
+		}
 		var l loop
 		if e.Loop {
 			l = loop{fnID, p.syms.id(e.In)}
@@ -655,7 +658,7 @@ func (p *Program) findShared() {
 				l.fn = p.syms.id("a goroutine of a library") // one for all of them: they are possibly never at the same time
 			}
 		}
-		bind(fnID, binding{param: noParam, loop: l, locked: e.Locked, again: e.Again}, origin{handler: fnID, loop: e.Loop})
+		bind(fnID, binding{param: noParam, loop: l, held: held, again: e.Again}, origin{handler: fnID, loop: e.Loop})
 		// A request can make a handler for itself only. Other requests do
 		// not use the objects of such a handler.
 		if p.serving[e.In] {
@@ -663,7 +666,7 @@ func (p *Program) findShared() {
 		}
 		for i, r := range e.Frame {
 			if r.Type != "" {
-				bind(fnID, binding{param: int32(i), root: p.syms.id(r.Type), path: p.syms.id(r.Path), of: p.syms.id(r.Of), loop: l, locked: e.Locked, again: e.Again}, origin{handler: fnID, loop: e.Loop})
+				bind(fnID, binding{param: int32(i), root: p.syms.id(r.Type), path: p.syms.id(r.Path), of: p.syms.id(r.Of), loop: l, held: held, again: e.Again}, origin{handler: fnID, loop: e.Loop})
 			}
 		}
 	}
@@ -678,7 +681,12 @@ func (p *Program) findShared() {
 			}
 			calleeID := p.syms.id(callee)
 			to := s.b
-			to.locked, to.guarded = to.locked || c.Kept || c.Locked && !c.Async, to.guarded || c.Guarded
+			to.guarded = to.guarded || c.Guarded
+			if c.Kept {
+				to.held = ""
+			} else if c.Locked && !c.Async {
+				to.held = to.held.With(c.Holds)
+			}
 			to.again = to.again || c.Again && to.loop != loop{}
 			to.single = c.Single || to.single && !c.Async
 			from := from

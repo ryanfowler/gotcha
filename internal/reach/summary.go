@@ -219,6 +219,8 @@ type call struct {
 	// Locked is true if Caller can hold a lock during the call, or when it
 	// starts the goroutine.
 	Locked bool `json:"l,omitempty"`
+	// Holds names the locks that Caller can hold if Locked is true. It is empty if they have no names.
+	Holds claim.Locks `json:"ln,omitempty"`
 	// Guarded is true if other runs of Caller possibly cannot make the call at
 	// the same time; see guards.
 	Guarded bool `json:"b,omitempty"`

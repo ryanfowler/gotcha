@@ -6,6 +6,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 )
@@ -105,6 +106,25 @@ func (fi *FuncInfo) PointAt(instr ssa.Instruction) (Point, bool) {
 	p.Locks, p.Maybe, p.Unknown = fi.Entry.extend(h)
 	p.Unknown = p.Unknown || fi.Opaque
 	return p, true
+}
+
+// Names returns the names of the locks that the function fn possibly holds in this state, and that it took itself.
+func (h Held) Names(fn *ssa.Function) claim.Locks {
+	if h.unknown {
+		return ""
+	}
+	var ids []string
+	for k, st := range h.locks {
+		if st.bits&facts.MayIfFree == 0 {
+			continue
+		}
+		id, ok := engine.StoredLockID(fn, k)
+		if !ok {
+			return ""
+		}
+		ids = append(ids, id)
+	}
+	return claim.NamedLocks(ids...)
 }
 
 // AtCall returns the lock state in which the callee of a call of fi starts.
