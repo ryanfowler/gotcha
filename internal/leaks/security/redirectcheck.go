@@ -500,7 +500,7 @@ func (r *redirectChecks) targetsOf(run *textRun, start ssa.Instruction, address 
 			}
 		} else if fact := r.of(callee); fact != nil && fact.Param != facts.RedirectOfRequest && checkedArgument(callee, args, fact) == any(address) {
 			*check = callee.Origin()
-		} else if callee != nil && callee.FullName() == ginSetCookie && args[2] == any(address) {
+		} else if callee != nil && callee.FullName() == ginSetCookie && len(args) > 2 && args[2] == any(address) {
 			if name, ok := args[1].(string); ok {
 				add(textPlace{cookie: name}, call, address)
 			}
@@ -514,9 +514,9 @@ func (r *redirectChecks) targetsOf(run *textRun, start ssa.Instruction, address 
 		field, ok := engine.FieldVar(addr)
 		switch {
 		case !ok:
-		case !isCookieValue(field):
+		case isOfProject(r.pass, field):
 			add(textPlace{field: field}, addr, text)
-		default:
+		case isCookieValue(field):
 			if name := nameOfCookie(addr.X); name != "" {
 				add(textPlace{cookie: name}, addr, text)
 			}
@@ -526,12 +526,19 @@ func (r *redirectChecks) targetsOf(run *textRun, start ssa.Instruction, address 
 	return redirectRun{run.complete(), targets}
 }
 
+// isOfProject reports whether field is in a type of the project of pass. Different code uses a type such as url.URL for
+// many purposes.
+func isOfProject(pass *analysis.Pass, field *types.Var) bool {
+	pkg := field.Pkg()
+	return pkg == pass.Pkg || pkg != nil && pass.Module != nil && pass.Module.Path != "" && strings.HasPrefix(pkg.Path()+"/", pass.Module.Path+"/")
+}
+
 // isCookieValue reports whether field is the field Value of a cookie.
 func isCookieValue(field *types.Var) bool {
 	return field.Name() == "Value" && field.Pkg() != nil && writesHeaders(field.Pkg().Path())
 }
 
-// nameOfCookie returns the constant name of the cookie that a function makes at address, or "".
+// nameOfCookie returns the constant name of the cookie that a function makes at address, or "" if it is not known.
 func nameOfCookie(address ssa.Value) (name string) {
 	made, ok := address.(*ssa.Alloc)
 	if !ok {
@@ -547,7 +554,11 @@ func nameOfCookie(address ssa.Value) (name string) {
 		}
 		for _, use := range *addr.Referrers() {
 			if store, ok := use.(*ssa.Store); ok {
-				name, _ = inspect.StringConst(store.Val)
+				text, constant := inspect.StringConst(store.Val)
+				if !constant || name != "" && name != text {
+					return ""
+				}
+				name = text
 			}
 		}
 	}
@@ -584,13 +595,15 @@ func readField(v ssa.Value) (field *types.Var, object ssa.Value) {
 	return nil, nil
 }
 
-// readersOf returns the instructions that read place, at most one for each function. It ignores a function that also
-// changes the field.
+// readersOf returns the instructions that read place, at most one for each function. It ignores the functions for
+// tests, and the functions that also change the field.
 func (r *redirectChecks) readersOf(c *inspect.Checker, place textPlace) []ssa.Instruction {
 	if r.readers == nil {
 		r.readers = make(map[textPlace][]ssa.Instruction)
 		for _, fn := range c.Prog.Funcs {
-			r.addReaders(fn)
+			if !isForTests(c, fn, fn.Pos()) {
+				r.addReaders(fn)
+			}
 		}
 	}
 	return r.readers[place]

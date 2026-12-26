@@ -501,3 +501,46 @@ func TestRedirectPreFilter(t *testing.T) {
 		})
 	}
 }
+
+func TestWeakRedirectCheckKeptAddress(t *testing.T) {
+	t.Parallel()
+	const login = `package p
+
+import (
+	"net/http"
+	"net/url"
+	"strings"
+)
+
+type state struct{ ReturnTo string }
+
+var states = map[string]state{}
+
+func startLogin(w http.ResponseWriter, r *http.Request) {
+	next := r.FormValue("next")
+	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") {
+		next = "/"
+	}
+	states["x"] = state{ReturnTo: next}
+	u := &url.URL{Scheme: "https", Host: "example.com"}
+	u.Path = next
+	http.Redirect(w, r, u.String(), http.StatusFound)
+}
+
+func otherLink(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, r.URL.Path, http.StatusFound)
+}
+`
+	runFiles(t, report.RuleWeakRedirectCheck, map[string]string{
+		"p/p.go": login,
+		"p/fake.go": `package p
+
+import "net/http"
+
+func fakeFinish(w http.ResponseWriter, r *http.Request) {
+	st := states["x"]
+	http.Redirect(w, r, st.ReturnTo, http.StatusFound)
+}
+`,
+	}, "p")
+}
