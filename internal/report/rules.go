@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleSkippedLogin           = "skipped-login"
 	RuleReadableKey            = "readable-private-key"
 	RuleUncheckedDownload      = "unchecked-download"
 	RuleRequestPartPanic       = "request-part-panic"

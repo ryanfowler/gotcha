@@ -420,6 +420,7 @@ var checks = []checkEntry{
 	{report.RuleRequestPartPanic, security.CheckRequestParts},
 	{report.RuleUncheckedDownload, errcheck.CheckDownloads},
 	{report.RuleReadableKey, security.CheckPrivateKeys},
+	{report.RuleSkippedLogin, security.CheckSkippedLogins},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }

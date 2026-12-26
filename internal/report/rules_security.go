@@ -664,4 +664,16 @@ var securityRules = []RuleInfo{
 		Trigger:     "A different user or program on the same computer reads the file.",
 		Assumes:     "No other code limits the access to the file or its folder.",
 	},
+	{
+		ID:          RuleSkippedLogin,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Summary:     "A client can skip the login with a text in the query",
+		Finds:       "A middleware that does not examine the login if the address contains a text, as in `if strings.Contains(r.RequestURI, \"/login\") { next.ServeHTTP(w, r); return }`. The rule also knows `r.URL.String()` and `strings.HasSuffix`. It is silent if the code can refuse the request before or after this test",
+		Cause:       "The middleware runs the next handler without a login if the address contains a text such as `/login`. But r.RequestURI and r.URL.String() include the query, which the client selects. For `/admin?x=/login`, the code thus runs the handler for `/admin` without a login. This is a complete bypass of the login.",
+		Fix:         "Compare `r.URL.Path` with the full paths that need no login, as in `r.URL.Path == \"/login\"`. As an alternative, use the middleware only for the routes that need a login.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A client adds the text to the query of an address that needs a login.",
+		Assumes:     "No other code examines the login.",
+	},
 }
