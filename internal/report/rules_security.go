@@ -478,4 +478,17 @@ var securityRules = []RuleInfo{
 		Trigger:     "A client closes the connection, or sends a message that does not have the expected form.",
 		Assumes:     "The process serves more than one client.",
 	},
+	{
+		ID:          RuleWeakRedirectCheck,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Selection:   OnRequest,
+		Summary:     "The check of this redirect accepts a different website",
+		Finds:       "A check of the address of a redirect that accepts a different website, as in `strings.HasPrefix(next, \"/\") && !strings.HasPrefix(next, \"//\")`, which accepts `/\\evil.example`. gotcha runs the check with some addresses. It reports only code that accepts a path, refuses `https://evil.example/`, and then sends the redirect to the hidden address without a change",
+		Cause:       "The code examines the address of a redirect, and accepts only a path of the same website. But it also accepts an address such as `/\\evil.example` or `//evil.example`. A browser reads the backslash as a slash, and `//` as the start of the name of a server. A link to this server can thus lead a person to a different website, for example after the login.",
+		Fix:         "Also refuse an address whose second character is `/` or `\\`, or send the redirect to the result of `(*url.URL).String` after `url.Parse`, which escapes the backslash.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A person opens a link with an address such as `/\\evil.example` in a parameter.",
+		Assumes:     "The person uses a browser.",
+	},
 }

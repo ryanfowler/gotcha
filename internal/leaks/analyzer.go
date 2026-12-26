@@ -58,6 +58,7 @@ var factsOf = map[string][]*analysis.Analyzer{
 	report.RuleRequestStopsServer: {security.PanicAnalyzer},
 	report.RuleUnlimitedMessage:   {security.MessageAnalyzer},
 	report.RulePredictableSecret:  {security.RandomAnalyzer},
+	report.RuleWeakRedirectCheck:  {security.RedirectAnalyzer},
 }
 
 // FactAnalyzers returns the analyzers whose facts the rules of cfg need from the dependencies of a package. Most rules
@@ -393,6 +394,7 @@ var checks = []checkEntry{
 	{report.RuleUnlimitedMessage, security.CheckMessageLengths},
 	{report.RuleOpenWebSocket, security.CheckOpenWebSockets},
 	{report.RuleClientStopsServer, security.CheckClientStops},
+	{report.RuleWeakRedirectCheck, security.CheckRedirectChecks},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }

@@ -190,6 +190,14 @@ type GuessableText struct {
 
 func (*GuessableTexts) AFact() {}
 
+// RedirectCheck is the fact that a function examines the address of a redirect, but accepts an address of a different website.
+type RedirectCheck struct {
+	Param   int    // the index of the parameter with the address, without the receiver
+	Accepts string // the address that the function accepts, as in /\evil.example
+}
+
+func (*RedirectCheck) AFact() {}
+
 // UnlimitedReads is the fact that a function, or code that uses its parameters later, reads a length from a parameter and
 // makes a buffer of this size without a limit.
 type UnlimitedReads struct {

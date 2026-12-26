@@ -40,6 +40,7 @@ var factReaders = map[string]*analysis.Analyzer{
 	module + "/security.PanicAnalyzer":           security.PanicAnalyzer,
 	module + "/security.MessageAnalyzer":         security.MessageAnalyzer,
 	module + "/security.RandomAnalyzer":          security.RandomAnalyzer,
+	module + "/security.RedirectAnalyzer":        security.RedirectAnalyzer,
 }
 
 // TestRulesNameTheirFacts compares the table factsOf with the code of the checks. Without a necessary entry, a check

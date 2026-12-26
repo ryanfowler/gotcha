@@ -1,6 +1,7 @@
 package security
 
 import (
+	"go/token"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -30,7 +31,8 @@ var redirectFlow = requestFlow{
 //
 //	http.Redirect(w, r, r.FormValue("next"), http.StatusFound)
 //
-// The rule is silent if the code possibly examines the text.
+// The rule is silent if the code possibly examines the text, and if the text comes from the body of the request. A link
+// cannot have a body.
 func CheckRequestRedirects(c *inspect.Checker) {
 	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, _ string) {
 		for _, arg := range call.Call.Args {
@@ -38,7 +40,8 @@ func CheckRequestRedirects(c *inspect.Checker) {
 				continue
 			}
 			source := redirectFlow.source(arg, 0)
-			if source == nil || joinsRedirectText(arg, 0) || redirectFlow.examines(source) {
+			if source == nil || joinsRedirectText(arg, 0) || redirectFlow.examines(source) ||
+				isInBody(source, call) || isForTests(c, fn, call.Pos()) {
 				return
 			}
 			c.Emit(fn, report.RuleRequestInRedirect, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
@@ -51,6 +54,48 @@ func CheckRequestRedirects(c *inspect.Checker) {
 			return
 		}
 	}, sendsRedirect)
+}
+
+var (
+	// givesBodyText matches the functions that read only the body of a request.
+	givesBodyText = engine.NewFuncSet(map[string]string{
+		"(*net/http.Request)":                 "PostFormValue",
+		"(*github.com/gin-gonic/gin.Context)": "PostForm DefaultPostForm GetPostForm",
+	})
+	// givesFormText matches the functions that read the body of a request with the method POST, and also the link.
+	givesFormText = engine.NewFuncSet(map[string]string{
+		"(*net/http.Request)": "FormValue",
+		"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)":                         "FormValue",
+		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "FormValue",
+	})
+	// handlesPost matches the names of handlers for requests with the method POST.
+	handlesPost = inspect.NameWords{MatchCase: true, Starts: inspect.Words("post Post"), Ends: inspect.Words("POST Post")}
+)
+
+// isInBody reports whether source, a text of a request, normally comes from its body when the code sends redirect.
+func isInBody(source ssa.Value, redirect *ssa.Call) bool {
+	call, ok := source.(*ssa.Call)
+	if !ok {
+		return true // a field of a struct for the body
+	}
+	callee := engine.CalleeOf(&call.Call)
+	return givesBodyText.HasFunc(callee) || givesFormText.HasFunc(callee) && (handlesPost.Matches(engine.Frame(redirect.Parent()).Name()) || needsPost(redirect))
+}
+
+// needsPost reports whether instr runs only for a request with the method POST.
+func needsPost(instr ssa.Instruction) (needs bool) {
+	engine.Conditions(instr, func(branch *ssa.If, holds bool) {
+		compare, ok := branch.Cond.(*ssa.BinOp)
+		if !ok || compare.Op != token.EQL && compare.Op != token.NEQ || holds != (compare.Op == token.EQL) {
+			return
+		}
+		for _, side := range []ssa.Value{compare.X, compare.Y} {
+			if text, ok := inspect.StringConst(side); ok && text == "POST" {
+				needs = true
+			}
+		}
+	})
+	return needs
 }
 
 // joinsRedirectText reports whether v is possibly a text made from more than one part, also after calls in
