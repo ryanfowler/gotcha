@@ -31,9 +31,10 @@ var (
 		websocketConns: "ReadJSON",
 		"github.com/coder/websocket/wsjson nhooyr.io/websocket/wsjson": "Read",
 	})
-	unmarshals = engine.NewFuncSet(map[string]string{"encoding/json": "Unmarshal"})
-	readsLine  = engine.NewFuncSet(map[string]string{"(*bufio.Reader)": "ReadString ReadBytes ReadLine"})
-	scansLine  = engine.NewFuncSet(map[string]string{"(*bufio.Scanner)": "Text Bytes"})
+	decodesJSON = engine.NewFuncSet(map[string]string{"(*encoding/json.Decoder)": "Decode"})
+	unmarshals  = engine.NewFuncSet(map[string]string{"encoding/json": "Unmarshal"})
+	readsLine   = engine.NewFuncSet(map[string]string{"(*bufio.Reader)": "ReadString ReadBytes ReadLine"})
+	scansLine   = engine.NewFuncSet(map[string]string{"(*bufio.Scanner)": "Text Bytes"})
 	// usesMessage matches the methods of a WebSocket that fail if the client closes it.
 	usesMessage = engine.NewFuncSet(map[string]string{
 		websocketConns: "ReadMessage ReadJSON WriteMessage WriteJSON Read Write",
@@ -193,21 +194,13 @@ func (m *clientStops) panicOf(fn *ssa.Function, instr ssa.Instruction) string {
 		if root == nil {
 			return ""
 		}
-		switch entry := engine.Origin(x.X).(type) {
-		case *ssa.Lookup:
+		if entry, ok := engine.Origin(x.X).(*ssa.Lookup); ok {
 			key, ok := inspect.StringConst(entry.Index)
 			if ok && !entry.CommaOk && m.isMessage(root, x, 0) && !m.examinesEntry(root, key, 0) {
 				return "the message has no correct value for \"" + key + "\""
 			}
-		case *ssa.UnOp:
-			address, ok := entry.X.(*ssa.FieldAddr)
-			if !ok {
-				return ""
-			}
-			field, ok := engine.FieldVar(address)
-			if ok && m.isMessage(root, x, 0) && !examinesFieldType(fn, field) {
-				return "the field " + field.Name() + " of the message has a different type"
-			}
+		} else if field := messageField(x.X); field != nil && m.isMessage(root, x, 0) && !m.examinesFieldType(root, field, 0) {
+			return "the field " + field.Name() + " of the message has a different type"
 		}
 	case *ssa.IndexAddr:
 		index, ok := inspect.IntConst(x.Index)
@@ -222,6 +215,9 @@ func (m *clientStops) panicOf(fn *ssa.Function, instr ssa.Instruction) string {
 				if !words && index == 0 || countsParts(fn, split) || !m.isText(text, x) || m.examinesText(text, index == 0, 0) {
 					return ""
 				}
+				if index == 0 {
+					return "the message has no words"
+				}
 				return "the message has less than " + strconv.FormatInt(index+1, 10) + " parts"
 			}
 		}
@@ -229,19 +225,20 @@ func (m *clientStops) panicOf(fn *ssa.Function, instr ssa.Instruction) string {
 			return "the message is too short"
 		}
 	case *ssa.Slice:
-		if low, ok := inspect.IntConst(firstOf(x.Low, x.High)); ok && low > 0 && m.isWebSocketText(x.X, x) && !m.examinesText(x.X, true, 0) {
+		if (isPositive(x.Low) || isPositive(x.High)) && m.isWebSocketText(x.X, x) && !m.examinesText(x.X, true, 0) {
 			return "the message is too short"
 		}
 	}
 	return ""
 }
 
-// firstOf returns the first value that is not nil.
-func firstOf(a, b ssa.Value) ssa.Value {
-	if a != nil {
-		return a
+// isPositive reports whether v is a constant that is larger than 0. v is nil for a slice without this limit.
+func isPositive(v ssa.Value) bool {
+	if v == nil {
+		return false
 	}
-	return b
+	number, ok := inspect.IntConst(v)
+	return ok && number > 0
 }
 
 // goroutineOf returns the statement that starts a goroutine in which fn runs. If exits is false, it returns nil if a function
@@ -303,6 +300,7 @@ func (m *clientStops) isMessage(data ssa.Value, at ssa.Instruction, depth int) b
 		}
 		callee := engine.CalleeOf(&call.Call)
 		return decodesMessage.HasFunc(callee) && m.servesWebSockets() ||
+			decodesJSON.HasFunc(callee) && m.isFromClient(call.Call.Args[0]) ||
 			unmarshals.HasFunc(callee) && m.isText(call.Call.Args[0], call)
 	})
 }
@@ -422,31 +420,54 @@ func (m *clientStops) examinesEntry(data ssa.Value, key string, depth int) bool 
 	})
 }
 
-// examinesFieldType reports whether fn possibly examines the type of the value in field.
-func examinesFieldType(fn *ssa.Function, field *types.Var) bool {
-	isField := func(v ssa.Value) bool {
-		load, ok := engine.Origin(v).(*ssa.UnOp)
-		if !ok {
-			return false
-		}
-		address, ok := load.X.(*ssa.FieldAddr)
-		if !ok {
-			return false
-		}
-		other, ok := engine.FieldVar(address)
-		return ok && other == field
-	}
-	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+// examinesFieldType reports whether the function of data, or a function that gives data to it, possibly examines the type of
+// the value in field, or gives the field a different value.
+func (m *clientStops) examinesFieldType(data ssa.Value, field *types.Var, depth int) bool {
+	isField := func(v ssa.Value) bool { return messageField(v) == field }
+	isData := func(v ssa.Value) bool { return isField(v) || rootOf(v) == data }
+	examines := func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.TypeAssert:
 			return x.CommaOk && isField(x.X)
 		case *ssa.BinOp:
 			return isField(x.X) || isField(x.Y)
+		case *ssa.Store:
+			address, ok := x.Addr.(*ssa.FieldAddr)
+			if !ok {
+				return false
+			}
+			stored, ok := engine.FieldVar(address)
+			return ok && stored == field
 		case *ssa.Call:
-			return inspect.CanRefuse(x) && slices.ContainsFunc(inspect.ArgsOf(&x.Call), isField)
+			callee := engine.CalleeOf(&x.Call)
+			return inspect.CanRefuse(x) && !fillsMessage(callee) &&
+				slices.ContainsFunc(inspect.ArgsOf(&x.Call), isData)
 		}
 		return false
+	}
+	if anyInstrNear(data.Parent(), examines) {
+		return true
+	}
+	param, ok := data.(*ssa.Parameter)
+	return ok && depth < maxMessageDepth && m.eachArgument(param, func(arg ssa.Value, _ ssa.Instruction) bool {
+		root := rootOf(arg)
+		return root != nil && m.examinesFieldType(root, field, depth+1)
 	})
+}
+
+// fillsMessage reports whether callee reads a message into a variable. An error of it does not tell about a missing value.
+func fillsMessage(callee *types.Func) bool {
+	return decodesMessage.HasFunc(callee) || decodesJSON.HasFunc(callee) || unmarshals.HasFunc(callee)
+}
+
+// messageField is loadedField, also for a struct that is not a pointer.
+func messageField(v ssa.Value) *types.Var {
+	if read, ok := engine.Origin(v).(*ssa.Field); ok {
+		if owner, ok := read.X.Type().Underlying().(*types.Struct); ok {
+			return owner.Field(read.Field)
+		}
+	}
+	return loadedField(v)
 }
 
 // countsParts reports whether fn examines the number of parts of split.

@@ -79,6 +79,11 @@ func serve(w http.ResponseWriter, r *http.Request) {
 	go c.recovered()
 	go c.safeRaw()
 	go c.write()
+	go c.fieldOfCaller()
+	go c.onlyValue()
+	go c.fieldReplaced()
+	go c.fieldRefused()
+	go c.header()
 	go c.decode()
 	go func() {
 		for {
@@ -194,6 +199,59 @@ func (c *client) switched() {
 	}
 }
 
+func (c *client) fieldOfCaller() {
+	var e event
+	if c.conn.ReadJSON(&e) != nil {
+		return
+	}
+	c.useValue(e)
+	if _, ok := e.Data.(string); ok {
+		c.usePointer(&e)
+	}
+}
+
+func (c *client) useValue(e event) { use(e.Type, e.Data.(string)) }
+
+func (c *client) usePointer(e *event) { use(e.Data.(string)) }
+
+func (c *client) onlyValue() {
+	var e event
+	c.conn.ReadJSON(&e)
+	c.useOnly(e)
+}
+
+func (c *client) useOnly(e event) {
+	use(e.Data.(string)) // want "the field Data of the message has a different type"
+}
+
+func (c *client) fieldReplaced() {
+	var e event
+	c.conn.ReadJSON(&e)
+	e.Data = "text"
+	use(e.Data.(string))
+}
+
+func (c *client) fieldRefused() {
+	var e event
+	c.conn.ReadJSON(&e)
+	if isCorrect(e) {
+		use(e.Data.(string))
+	}
+}
+
+func isCorrect(e event) bool {
+	_, ok := e.Data.(string)
+	return ok
+}
+
+func (c *client) header() {
+	_, data, err := c.conn.ReadMessage()
+	if err != nil {
+		return
+	}
+	use(data[0:4]) // want "the message is too short"
+}
+
 func (c *client) recovered() {
 	defer func() { recover() }()
 	var message map[string]any
@@ -230,6 +288,7 @@ func listen() {
 		go safeLine(conn)
 		go echo(conn)
 		go packet(conn)
+		go commands(conn)
 		go checked(conn)
 		go local(conn)
 	}
@@ -243,7 +302,7 @@ func lines(conn net.Conn) {
 			return
 		}
 		use(line[0])
-		use(strings.Fields(line)[0]) // want "less than 1 parts"
+		use(strings.Fields(line)[0]) // want "the message has no words"
 	}
 }
 
@@ -279,6 +338,17 @@ func packet(conn net.Conn) {
 	}
 	use(buffer[4:])
 	use(strings.Split(string(buffer[:n]), " ")[1]) // want "less than 2 parts"
+}
+
+func commands(conn net.Conn) {
+	decoder := json.NewDecoder(conn)
+	for {
+		var command map[string]any
+		if decoder.Decode(&command) != nil {
+			return
+		}
+		use(command["name"].(string)) // want "no correct value for \"name\""
+	}
 }
 
 func check(err error) {
@@ -378,9 +448,12 @@ func line(conn net.Conn) {
 import (
 	"log"
 	"net/http"
+	"net/http/httptest"
 
 	"github.com/gorilla/websocket"
 )
+
+func start() *httptest.Server { return httptest.NewServer(http.HandlerFunc(serve)) }
 
 // A server for the tests of a different package.
 func serve(w http.ResponseWriter, r *http.Request) {

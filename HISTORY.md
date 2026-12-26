@@ -693,11 +693,11 @@ One hundred and nine more rules now also run by default:
   `strings.Split(line, " ")[1]`. The server `net/http` recovers from a panic of a handler, but not from a panic of a
   goroutine that a handler starts. The rule is silent if a function of the goroutine recovers from a panic, if the
   program accepts only one connection, and if the package is also a client of WebSockets. Scans of 405 projects that
-  code searches found give 40 findings in 33 projects. gotcha could not load 92 of these projects, and could load 92
-  others only in part. Many of the projects are small or are exercises. In 38 findings, one client stops the server for
+  code searches found give 42 findings in 33 projects. gotcha could not load 92 of these projects, and could load 92
+  others only in part. Many of the projects are small or are exercises. In 40 findings, one client stops the server for
   the other clients. 2 findings, both in the control program of a benchmark, are not clear, because the author possibly
-  wants to stop there. The scans also gave 1 finding in a server for tests. The rules of security for constant keys and
-  for servers now ignore packages with names such as `httptest`.
+  wants to stop there. The scans also gave 1 finding in a server for tests. The security rules are now silent for a
+  package such as `redistest` that uses `net/http/httptest`.
 - `unlimited-message-length`: a server reads a length of 32 or 64 bits from a client and makes a buffer of this size
   without a limit. In a test program, 8 short connections that each send 4 bytes increase the memory of the server to
   2.3 GB. A length of 64 bits causes a panic, which stops the process. The rule examines the direction of each

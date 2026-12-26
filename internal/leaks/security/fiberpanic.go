@@ -40,7 +40,7 @@ var (
 	// givesFiberText matches the methods that give a text of a request.
 	givesFiberText = engine.NewFuncSet(map[string]string{fiberContexts: "Params Query FormValue Get Cookies"})
 	readsCookies   = engine.NewFuncSet(map[string]string{fiberContexts: "Cookies"})
-	splitsParts    = engine.NewFuncSet(map[string]string{"strings": "Split SplitN SplitAfter SplitAfterN Fields"})
+	splitsParts    = engine.NewFuncSet(map[string]string{"strings bytes": "Split SplitN SplitAfter SplitAfterN Fields"})
 	parsesOrPanics = engine.NewFuncSet(map[string]string{"github.com/google/uuid": "MustParse"})
 )
 
@@ -224,7 +224,7 @@ func examinesEntryOf(pass *analysis.Pass, data ssa.Value, key string) bool {
 		}
 		return v == data
 	}
-	return engine.AnyInstr(data.Parent(), func(instr ssa.Instruction) bool {
+	return anyInstrNear(data.Parent(), func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.Lookup:
 			return x.CommaOk && isEntry(x)
@@ -236,13 +236,18 @@ func examinesEntryOf(pass *analysis.Pass, data ssa.Value, key string) bool {
 		case *ssa.BinOp:
 			return isEntry(x.X) || isEntry(x.Y)
 		case *ssa.Call:
-			if inspect.FillsFromRequest(x) || decodesMessage.HasFunc(engine.CalleeOf(&x.Call)) || unmarshals.HasFunc(engine.CalleeOf(&x.Call)) || !inspect.CanRefuse(x) {
+			args, callee := inspect.ArgsOf(&x.Call), engine.CalleeOf(&x.Call)
+			if inspect.FillsFromRequest(x) || fillsMessage(callee) || !inspect.CanRefuse(x) {
 				return false
 			}
-			args, callee := inspect.ArgsOf(&x.Call), engine.CalleeOf(&x.Call)
 			return slices.ContainsFunc(args, isEntry) ||
 				callee != nil && callee.Pkg() != nil && inspect.InModule(pass, callee.Pkg()) && slices.ContainsFunc(args, isMap)
 		}
 		return false
 	})
+}
+
+// anyInstrNear is engine.AnyInstr for fn and the functions in it, which can use the variables of fn.
+func anyInstrNear(fn *ssa.Function, match func(instr ssa.Instruction) bool) bool {
+	return engine.AnyInstr(fn, match) || slices.ContainsFunc(fn.AnonFuncs, func(inner *ssa.Function) bool { return anyInstrNear(inner, match) })
 }

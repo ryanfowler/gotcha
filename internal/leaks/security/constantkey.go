@@ -147,15 +147,14 @@ func isForTests(c *inspect.Checker, fn *ssa.Function, pos token.Pos) bool {
 		pos = fn.Pos()
 	}
 	file := strings.TrimSuffix(filepath.Base(c.Pass.Fset.Position(pos).Filename), ".go")
-	return inspect.IsTestPackage(file) || inspect.IsTestPackage(c.Pass.Pkg.Path()) || helpsTests(c.Pass.Pkg.Name()) || c.HelpsTestsAt(pos)
+	return inspect.IsTestPackage(file) || inspect.IsTestPackage(c.Pass.Pkg.Path()) || helpsTests(c.Pass.Pkg) || c.HelpsTestsAt(pos)
 }
 
-// otherTestNames matches the names that end with "test" but have a different meaning.
-var otherTestNames = inspect.NameWords{Ends: inspect.Words("latest contest attest")}
-
-// helpsTests reports whether a package has a name such as httptest, which is the usual form for the helpers of a package.
-func helpsTests(name string) bool {
-	return strings.HasSuffix(name, "test") && !otherTestNames.Matches(name)
+// helpsTests reports whether pkg has a name such as redistest, and uses a server for tests. The name alone is not
+// sufficient, as in speedtest.
+func helpsTests(pkg *types.Package) bool {
+	return strings.HasSuffix(pkg.Name(), "test") &&
+		slices.ContainsFunc(pkg.Imports(), func(used *types.Package) bool { return used.Path() == "net/http/httptest" })
 }
 
 // constantBytes returns the constant byte-slice expression that gives v its value, and its bytes. It returns nil if v
