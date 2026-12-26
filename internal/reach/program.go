@@ -288,6 +288,7 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 			} else {
 				merged.Uses = append(merged.Uses, uses...)
 				merged.SetIn = append(merged.SetIn, d.SetIn...)
+				merged.Born = merged.Born || d.Born
 				merged.Consequence = report.Worse(merged.Consequence, d.Consequence)
 			}
 		}

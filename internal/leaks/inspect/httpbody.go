@@ -655,16 +655,18 @@ func LoadsOf(v ssa.Value) []ssa.Value {
 			if !ok || st.Val != v {
 				continue
 			}
-			alloc, ok := st.Addr.(*ssa.Alloc)
-			if !ok || alloc.Referrers() == nil {
+			variable := st.Addr
+			switch variable.(type) {
+			case *ssa.Alloc, *ssa.FreeVar:
+			default:
 				continue
 			}
-			for _, ar := range *alloc.Referrers() {
+			for _, ar := range *variable.Referrers() {
 				load, ok := ar.(*ssa.UnOp)
-				if !ok || load.Op != token.MUL || load.X != alloc || load.Parent() != st.Parent() {
+				if !ok || load.Op != token.MUL || load.X != variable || load.Parent() != st.Parent() {
 					continue
 				}
-				if engine.Dominates(st, load) && !hasOtherStoreBetween(alloc, st, load) {
+				if engine.Dominates(st, load) && !hasOtherStoreBetween(variable, st, load) {
 					vals = append(vals, load)
 				}
 			}
@@ -673,14 +675,14 @@ func LoadsOf(v ssa.Value) []ssa.Value {
 	return vals
 }
 
-func hasOtherStoreBetween(alloc *ssa.Alloc, st *ssa.Store, load *ssa.UnOp) bool {
-	return AllocMutatedBetween(alloc, st, load)
+func hasOtherStoreBetween(variable ssa.Value, st *ssa.Store, load *ssa.UnOp) bool {
+	return AllocMutatedBetween(variable, st, load)
 }
 
-// AllocMutatedBetween reports whether alloc can be modified between from and to via direct
+// AllocMutatedBetween reports whether the variable with the address alloc can be modified between from and to via direct
 // stores, calls receiving its address, goroutines, or non-deferred closures that write to
 // the captured variable.
-func AllocMutatedBetween(alloc *ssa.Alloc, from, to ssa.Instruction) bool {
+func AllocMutatedBetween(alloc ssa.Value, from, to ssa.Instruction) bool {
 	if alloc.Referrers() == nil {
 		return false
 	}

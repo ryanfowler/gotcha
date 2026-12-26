@@ -277,6 +277,8 @@ type datum struct {
 	// SetIn holds the functions that give the field a value that is not nil, also if the
 	// object is still private there. They do this on each path that continues.
 	SetIn []string `json:"t,omitempty"`
+	// Born is true if a function gives the field a value in an object that it makes. The value is possibly nil.
+	Born bool `json:"b,omitempty"`
 }
 
 // use is one read or write of a datum.
@@ -298,6 +300,8 @@ type use struct {
 	Again bool `json:"g,omitempty"`
 	// Lazy is true for a write that occurs only if a variable has no value yet.
 	Lazy bool `json:"z,omitempty"`
+	// Renews is true for a write that occurs if a variable has no value yet, or if its value is not usable any more.
+	Renews bool `json:"rn,omitempty"`
 	// Filled is a field that is nil when the use runs, but the package makes no object
 	// without a value in this field. The use does not run if this is true for all packages, and
 	// one of them makes objects; see births.

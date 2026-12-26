@@ -81,6 +81,9 @@ func (p *Program) race(d packageDatum, rule string) (report.Finding, bool) {
 			for _, what := range p.shown(m, w.Access, w.Access).Open() {
 				f.Assume(what)
 			}
+			if w.Renews && (d.Born || p.early[w.Func] || p.setUp(d)) {
+				f.Assume("A request replaces the value that the program sets at its start.")
+			}
 			if other, ok := p.otherUse(d, w, m.a); ok {
 				f.Evidence = append(f.Evidence, other)
 			}

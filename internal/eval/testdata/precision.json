@@ -114,8 +114,7 @@
         "file": "agent/netutil/network.go",
         "symbol": "GetAgentBindAddrWithDTO",
         "code": "cachedBindAddr = ip.AsSlice()",
-        "why": "Each request that finds no address assigns the package variable without a lock, and other requests read it.",
-        "proven": true
+        "why": "Each request that finds no address assigns the package variable without a lock, and other requests read it."
       },
       {
         "rule": "resource-leak",

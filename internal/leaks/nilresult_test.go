@@ -429,5 +429,40 @@ func (s *store) GoodKnownError(id string) string {
 	}
 	return ""
 }
+
+// GoodOutside stores the result in a variable of the function that has the literal.
+func (s *store) GoodOutside(id string) (name string) {
+	var u *user
+	each(func() (err error) {
+		if u, err = s.find(id); err != nil {
+			return err
+		}
+		if u != nil && u.Name != "" {
+			name = "known"
+		}
+		return nil
+	})
+	if u == nil {
+		return ""
+	}
+	return name
+}
+
+func (s *store) BadOutside(id string) (name string) {
+	var u *user
+	each(func() (err error) {
+		if u, err = s.find(id); err != nil {
+			return err
+		}
+		name = u.Name // want "find can give nil and no error"
+		return nil
+	})
+	if u == nil {
+		return ""
+	}
+	return name
+}
+
+func each(f func() error) { _ = f() }
 `)
 }

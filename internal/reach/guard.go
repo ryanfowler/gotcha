@@ -274,34 +274,66 @@ func (s *setters) ifNotSet(instr ssa.Instruction) bool {
 	})
 }
 
+// replaces reports whether instr sets a variable if it has no value yet, or if a different condition
+// tells that its value is not usable any more:
+//
+//	if c.token == nil || c.token.expired() {
+//		c.token = newToken()
+//	}
+func (s *setters) replaces(instr ssa.Instruction) bool {
+	for b := instr.Block(); b != nil; b = b.Idom() {
+		first := b.Idom()
+		if len(b.Preds) < 2 || first == nil {
+			continue
+		}
+		branch, ok := first.Instrs[len(first.Instrs)-1].(*ssa.If)
+		if !ok || first.Succs[0] != b && first.Succs[1] != b {
+			continue
+		}
+		if v := unsetVariable(branch, first.Succs[0] == b); v != nil && s.sets(instr.Parent(), variableName(v)) {
+			return true
+		}
+	}
+	return false
+}
+
 // unsetVariables returns the addresses of the variables that have no value yet if
 // instr runs.
 func unsetVariables(instr ssa.Instruction) []ssa.Value {
 	var unset []ssa.Value
 	engine.Conditions(instr, func(branch *ssa.If, holds bool) {
-		if isVariable(branch.Cond) && !holds {
-			unset = append(unset, branch.Cond.(*ssa.UnOp).X) // a flag such as s.initialized
-		}
-		cmp, ok := branch.Cond.(*ssa.BinOp)
-		if !ok {
-			return
-		}
-		v := cmp.X
-		if call, ok := v.(*ssa.Call); ok && len(call.Call.Args) == 1 { // len(s.items) == 0
-			if b, ok := call.Call.Value.(*ssa.Builtin); ok && b.Name() == "len" {
-				v = call.Call.Args[0]
-			}
-		}
-		if !isVariable(v) {
-			return
-		}
-		zero, ok := cmp.Y.(*ssa.Const)
-		if ok && (zero.Value == nil || zero.Value.ExactString() == `""` || zero.Value.ExactString() == "0") &&
-			((cmp.Op == token.EQL || cmp.Op == token.LEQ) && holds || (cmp.Op == token.NEQ || cmp.Op == token.GTR) && !holds) {
-			unset = append(unset, v.(*ssa.UnOp).X)
+		if v := unsetVariable(branch, holds); v != nil {
+			unset = append(unset, v)
 		}
 	})
 	return unset
+}
+
+// unsetVariable returns the address of the variable that has no value yet if the
+// branch has the result holds, or nil.
+func unsetVariable(branch *ssa.If, holds bool) ssa.Value {
+	if isVariable(branch.Cond) && !holds {
+		return branch.Cond.(*ssa.UnOp).X // a flag such as s.initialized
+	}
+	cmp, ok := branch.Cond.(*ssa.BinOp)
+	if !ok {
+		return nil
+	}
+	v := cmp.X
+	if call, ok := v.(*ssa.Call); ok && len(call.Call.Args) == 1 { // len(s.items) == 0
+		if b, ok := call.Call.Value.(*ssa.Builtin); ok && b.Name() == "len" {
+			v = call.Call.Args[0]
+		}
+	}
+	if !isVariable(v) {
+		return nil
+	}
+	zero, ok := cmp.Y.(*ssa.Const)
+	if ok && (zero.Value == nil || zero.Value.ExactString() == `""` || zero.Value.ExactString() == "0") &&
+		((cmp.Op == token.EQL || cmp.Op == token.LEQ) && holds || (cmp.Op == token.NEQ || cmp.Op == token.GTR) && !holds) {
+		return v.(*ssa.UnOp).X
+	}
+	return nil
 }
 
 // setByOnce reports whether instr runs only if a package variable has no

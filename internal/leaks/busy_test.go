@@ -402,5 +402,51 @@ func BadSend(out chan<- int, v int) {
 		}
 	}
 }
+
+type control struct{ order sync.Mutex }
+
+type registry struct {
+	mu      sync.RWMutex
+	byID    map[string]*control
+	current *control
+}
+
+// GoodNewValue starts again only if a different goroutine changed the entry between the two reads.
+func (r *registry) GoodNewValue(id string, c *control) {
+	for {
+		r.mu.RLock()
+		old := r.byID[id]
+		r.mu.RUnlock()
+		if old != nil {
+			old.order.Lock()
+		}
+		r.mu.Lock()
+		if r.byID[id] != old {
+			r.mu.Unlock()
+			if old != nil {
+				old.order.Unlock()
+			}
+			continue
+		}
+		r.byID[id] = c
+		r.mu.Unlock()
+		return
+	}
+}
+
+// BadSameValue waits until a different goroutine changes the value.
+func (r *registry) BadSameValue() {
+	for {
+		r.mu.RLock() // want "the loop takes the lock again and again"
+		old := r.current
+		r.mu.RUnlock()
+		r.mu.RLock()
+		same := r.current == old
+		r.mu.RUnlock()
+		if !same {
+			return
+		}
+	}
+}
 `)
 }

@@ -34,6 +34,7 @@ type data struct {
 	completed map[*ssa.Function]map[ssa.Value]string
 	births    *births
 	setIn     map[string][]string // see datum.SetIn
+	born      map[string]bool     // see datum.Born
 	exported  map[string]bool     // keys visible outside the declaring package
 }
 
@@ -41,7 +42,7 @@ func newData(prog *engine.Program, sizes types.Sizes, setters *setters) *data {
 	pkg := prog.SSA.Pkg
 	d := &data{prog: prog, pkg: pkg, sizes: sizes, byName: make(map[string]*datum), setters: setters,
 		roomy: make(map[string]bool), extended: make(map[string]string), remade: make(map[string]bool),
-		completed: make(map[*ssa.Function]map[ssa.Value]string), births: newBirths(pkg), setIn: make(map[string][]string),
+		completed: make(map[*ssa.Function]map[ssa.Value]string), births: newBirths(pkg), setIn: make(map[string][]string), born: make(map[string]bool),
 		exported: make(map[string]bool)}
 	// The function that sets the package variables is not in the source.
 	if init := pkg.Func("init"); init != nil {
@@ -87,7 +88,7 @@ func (d *data) result() []datum {
 		}
 		hasWrite := slices.ContainsFunc(dat.Uses, func(u use) bool { return u.Write && !u.Locked })
 		if hasWrite {
-			dat.SetIn = d.setIn[key]
+			dat.SetIn, dat.Born = d.setIn[key], d.born[key]
 			out = append(out, *dat)
 			continue
 		}
@@ -105,10 +106,10 @@ func (d *data) result() []datum {
 				reads = append(reads, u)
 			}
 		}
-		if len(reads) > 0 || len(d.setIn[key]) > 0 {
+		if len(reads) > 0 || len(d.setIn[key]) > 0 || d.born[key] {
 			copyDat := *dat
 			copyDat.Uses = reads
-			copyDat.SetIn = d.setIn[key]
+			copyDat.SetIn, copyDat.Born = d.setIn[key], d.born[key]
 			out = append(out, copyDat)
 		}
 	}
@@ -262,13 +263,16 @@ func (d *data) function(fi *lockset.FuncInfo, locks guards) {
 			}
 		}
 		displayName := pkgName + "." + t.Field.String()
-		if d.givesValue(t) {
+		born := setsNewObject(t)
+		if born {
+			d.born[key] = true
+		} else if d.givesValue(t) {
 			d.setIn[key] = append(d.setIn[key], claim.FuncID(fi.Fn))
-			if t.Var.Exported() {
-				d.exported[key] = true
-				if d.byName[key] == nil {
-					d.byName[key] = &datum{Key: key, Name: displayName, Consequence: report.RaceConsequence(t.Var.Type())}
-				}
+		}
+		if t.Var.Exported() && (born || len(d.setIn[key]) > 0) {
+			d.exported[key] = true
+			if d.byName[key] == nil {
+				d.byName[key] = &datum{Key: key, Name: displayName, Consequence: report.RaceConsequence(t.Var.Type())}
 			}
 		}
 		// Two workers can change different elements of one slice. A method
@@ -293,6 +297,7 @@ func (d *data) function(fi *lockset.FuncInfo, locks guards) {
 		u.Guarded = locks.protect(t.At())
 		u.Map = u.Write && changesMap(t.At())
 		u.Lazy = u.Write && d.setters.ifNotSet(t.At())
+		u.Renews = u.Write && !u.Lazy && d.setters.replaces(t.At())
 		if u.Lazy {
 			for _, v := range unsetVariables(t.At()) {
 				u.unset = append(u.unset, variableName(v))
@@ -318,6 +323,16 @@ func (d *data) function(fi *lockset.FuncInfo, locks guards) {
 	}
 }
 
+// setsNewObject reports whether t is a store in an object that the function makes, and the value is possibly not nil.
+func setsNewObject(t *lockset.Touch) bool {
+	store, ok := t.At().(*ssa.Store)
+	if !ok || t.Kind != facts.AccessWrite || engine.IsNilConst(store.Val) {
+		return false
+	}
+	_, fresh := t.Addr.X.(*ssa.Alloc)
+	return fresh
+}
+
 // givesValue reports whether t is a store of a value that is not nil, and the function has no
 // path that goes around the store and then does the same as the path with the store.
 func (d *data) givesValue(t *lockset.Touch) bool {
@@ -336,9 +351,6 @@ func (d *data) givesValue(t *lockset.Touch) bool {
 		if returnsNil(value.Call.StaticCallee()) {
 			return false
 		}
-	}
-	if _, fresh := t.Addr.X.(*ssa.Alloc); fresh {
-		return false // births knows the values of new objects
 	}
 	after := reachable(store.Block().Succs, nil)
 	for b := store.Block(); b.Idom() != nil; b = b.Idom() {
@@ -505,6 +517,7 @@ func (d *data) variable(fi *lockset.FuncInfo, instr ssa.Instruction, locks guard
 	u.Locked = !free(point)
 	u.Guarded = locks.protect(instr)
 	u.Lazy = u.Write && d.setters.ifNotSet(instr)
+	u.Renews = u.Write && !u.Lazy && d.setters.replaces(instr)
 	u.Again = u.Write && d.prog.InLoop(instr)
 	u.Object = claim.Object{Global: g.Pkg.Pkg.Path() + "." + g.Name()}
 	key := "var:" + g.Pkg.Pkg.Path() + "." + g.Name()
