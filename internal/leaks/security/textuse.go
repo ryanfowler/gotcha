@@ -135,6 +135,7 @@ func eachPlaced(c *inspect.Checker, sink *textSink, visit func(fn *ssa.Function,
 	t := c.Pass.ResultOf[TextAnalyzer].(*textUses)
 	flow := t.flowOf(sink)
 	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, _ string) {
+		flow.at = call
 		for _, text := range t.placed(sink, flow, call) {
 			if !flow.examines(text.source) && !isForTests(c, fn, call.Pos()) {
 				visit(fn, call, text)
@@ -201,7 +202,7 @@ func (t *textUses) addFrom(fn *ssa.Function, call *ssa.Call) (found bool) {
 				continue
 			}
 			flow := t.flowOf(sink)
-			flow.parameter = param
+			flow.parameter, flow.at = param, call
 			if texts := t.placed(sink, flow, call); len(texts) > 0 && !flow.examines(param) {
 				t.add(obj, facts.TextUse{Param: i, Place: sink.place, At: texts[0].at})
 				found = true

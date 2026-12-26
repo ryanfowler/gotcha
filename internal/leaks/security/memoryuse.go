@@ -34,6 +34,8 @@ type memoryUses struct {
 	known map[*types.Func]*facts.UsesMemory // the functions of this package
 	// readsImageSize tells whether the package reads the size of images. Then it possibly refuses a large image.
 	readsImageSize bool
+	// readsZipSize tells whether the package reads the size of the files in a ZIP archive, for the same reason.
+	readsZipSize bool
 }
 
 // MemoryAnalyzer finds the functions that get as much memory as a parameter tells, without a limit:
@@ -52,6 +54,7 @@ var MemoryAnalyzer = &analysis.Analyzer{
 		m := &memoryUses{pass: pass, known: make(map[*types.Func]*facts.UsesMemory)}
 		funcs := pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs
 		m.readsImageSize = slices.ContainsFunc(funcs, readsImageSize)
+		m.readsZipSize = slices.ContainsFunc(funcs, readsZipSize)
 		m.find(funcs)
 		for fn, fact := range m.known {
 			if fn.Pkg() == pass.Pkg {
@@ -176,7 +179,7 @@ func (m *memoryUses) in(fn *ssa.Function) iter.Seq[memoryUse] {
 					for _, param := range fact.Params {
 						use.kind, use.value = param.Kind, argumentOf(x, param.Param)
 						use.callee, use.place = callee.Name(), param.At
-						if use.value != nil && !(use.kind == facts.MemoryImage && m.readsImageSize) && !yield(use) {
+						if use.value != nil && !m.examinesSize(use) && !yield(use) {
 							return true
 						}
 					}
@@ -187,7 +190,13 @@ func (m *memoryUses) in(fn *ssa.Function) iter.Seq[memoryUse] {
 					use.kind, use.value = facts.MemoryDecompress, expandsData(x)
 				}
 			}
-			return use.value != nil && !(use.kind == facts.MemoryImage && m.readsImageSize) && !yield(use)
+			return use.value != nil && !m.examinesSize(use) && !yield(use)
 		})
 	}
+}
+
+// examinesSize reports whether the package possibly refuses the image or the ZIP archive of use because of its size.
+func (m *memoryUses) examinesSize(use memoryUse) bool {
+	return use.kind == facts.MemoryImage && m.readsImageSize ||
+		use.kind == facts.MemoryDecompress && m.readsZipSize && isZip(inspect.MadeFrom(use.value).Type())
 }

@@ -79,12 +79,9 @@ func refusesDataSeen(data ssa.Value, at ssa.Instruction, seen map[ssa.Value]bool
 // The decoder gets the memory for the width and the height in the header of the file. In a test, a PNG file with 80 bytes, a
 // GIF file with 35 bytes, and a JPEG file with 132 bytes stopped a server: the Go runtime did not have the memory.
 func CheckRequestImages(c *inspect.Checker) {
-	isUpload := func(v ssa.Value) bool {
-		call, ok := v.(*ssa.Call)
-		return ok && opensUpload.HasFunc(engine.CalleeOf(&call.Call)) || isRequestBody(v)
-	}
+	isImage := func(v ssa.Value) bool { return isUpload(v) || isRequestBody(v) }
 	seen := make(map[ssa.Value]bool)
-	checkData(c, facts.MemoryImage, isUpload, func(use memoryUse, data ssa.Value) {
+	checkData(c, facts.MemoryImage, isImage, func(use memoryUse, data ssa.Value) {
 		if seen[data] {
 			return // the first decoder already gets the memory, and the code can then examine the size
 		}

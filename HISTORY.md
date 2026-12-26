@@ -685,6 +685,10 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
+The rules that follow a text of a request, such as `request-in-sql` and `request-in-path`, now know the order of the code. A
+check that runs only after the text gets to the statement or to the path cannot refuse the text, so it does not make these
+rules silent.
+
 One hundred and eighteen more rules now also run by default:
 
 - `unverified-webhook`: a handler believes a webhook of GitHub, GitLab, or Slack without an examination of the sender, as in
@@ -709,6 +713,10 @@ One hundred and eighteen more rules now also run by default:
   `DecodeConfig`, if an unknown function can refuse the file, or if the code reads a number from the bytes. On 46
   candidate projects of code searches and 35 projects with findings of `unlimited-decompression`, it has 39 findings in
   29 projects. A manual review found that all are correct.
+- `unlimited-decompression` also knows the files of an upload and the files in a ZIP archive, as in
+  `for _, f := range archive.File { rc, _ := f.Open(); data, _ := io.ReadAll(rc) }`. It is silent if the package reads the size
+  of the decompressed files. On 75 candidate projects of code searches, it has 36 more findings in 21 projects. A manual
+  review found that all are correct.
 - `unlimited-decompression`: code decompresses the body of a request and keeps all data in memory, as in
   `zr, err := gzip.NewReader(r.Body); data, err := io.ReadAll(zr)`. In a test, a request with 3 MB became 3 GB and stopped
   the server, also with `http.MaxBytesReader(w, r.Body, 10<<20)`. The rule is silent if the code limits the decompressed
@@ -1526,6 +1534,12 @@ files or data in memory from the package. A run on unseen projects found these 3
 
 These rules of this work are opt-in:
 
+- `unescaped-ldap-filter`: the filter of `ldap.NewSearchRequest` contains the name of a person without `ldap.EscapeFilter`,
+  as in `fmt.Sprintf("(uid=%s)", username)`. A client can then match other entries of the directory with `*`, or add
+  conditions. The rule is silent if the code possibly examines the name, for a login with the name before the search, and
+  for a function that reads the groups of a person. On 150 candidate projects of code searches, it has about 35 findings in
+  about 28 projects. In at least 3 of them, a login or an identity provider already confirmed the name, so the rule is
+  opt-in.
 - `request-in-mail-header`: a text of a request is in a header line of an email, as in `"Subject: " + subject`. A test
   with a local SMTP server shows that `smtp.SendMail` refuses a line break in the addresses, but not in the header lines.
   In 177 candidate projects of code searches (142 loaded), the rule has 15 findings in 14 projects, and all are correct.

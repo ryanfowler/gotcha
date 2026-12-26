@@ -48,6 +48,8 @@ type requestFlow struct {
 	passes func(list ssa.Value) bool
 	// parameter, if it is not nil, is the only source: the flow follows this parameter of a function, and not a request.
 	parameter *ssa.Parameter
+	// at, if it is not nil, is the call that puts the text at the place. Code that runs only after it cannot refuse the text.
+	at ssa.Instruction
 	// isText, if it is not nil, reports the only sources.
 	isText func(v ssa.Value) bool
 }
@@ -200,6 +202,9 @@ func (f requestFlow) examinesText(text ssa.Value, depth int) bool {
 		return true
 	}
 	return slices.ContainsFunc(*text.Referrers(), func(ref ssa.Instruction) bool {
+		if f.isTooLate(ref) {
+			return false
+		}
 		switch x := ref.(type) {
 		case *ssa.DebugRef:
 			return false
@@ -240,6 +245,11 @@ func (f requestFlow) examinesText(text ssa.Value, depth int) bool {
 		}
 		return true
 	})
+}
+
+// isTooLate reports whether instr can run only after the call at.
+func (f requestFlow) isTooLate(instr ssa.Instruction) bool {
+	return f.at != nil && instr != f.at && instr.Parent() == f.at.Parent() && !inspect.CanFollow(instr, f.at)
 }
 
 // listsWith returns the slices of the array that gets a text with store. It returns nil if store does not write an element

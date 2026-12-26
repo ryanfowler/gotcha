@@ -112,6 +112,9 @@ func (f requestFlow) examinesField(field requestField) bool {
 // examinesPart is examinesField for the struct at the address addr. path selects the field in this struct.
 func (f requestFlow) examinesPart(field requestField, addr ssa.Value, path []int) bool {
 	return slices.ContainsFunc(*addr.Referrers(), func(ref ssa.Instruction) bool {
+		if f.isTooLate(ref) {
+			return false
+		}
 		switch x := ref.(type) {
 		case *ssa.DebugRef:
 			return false
