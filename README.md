@@ -376,6 +376,11 @@ an assumption already tells it. Its
 A gap does not show that the code is correct. With `run`, for example, a library can start the
 function in a way that gotcha does not follow.
 
+gotcha does not report a finding about two runs if the whole program shows that the two accesses are never at the same
+time. This is the case if only `init` functions change the data, if one goroutine makes all the accesses to an object, or if
+the program never runs one of the accesses. The packages that you examine must contain a `main` package and all the packages
+of the module that it imports.
+
 To report only the `proven` findings, use `-confidence=proven`. This filter does
 not change a baseline that you write with `-write-baseline`.
 

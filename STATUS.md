@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 8 of 311 default findings are in
+- gotcha is precise. In the reviewed projects, 7 of 310 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -26,8 +26,8 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 311 |
-| Of these, in correct code | 8 |
+| Default findings in the reviewed projects | 310 |
+| Of these, in correct code | 7 |
 | Default findings that are `proven` | 76 |
 | Of these, in correct code | 2 |
 
@@ -276,7 +276,7 @@ the `database/sql` driver contract.
 
 ### Default findings in correct code
 
-The default ledger marks 8 findings as wrong:
+The default ledger marks 7 findings as wrong:
 
 - nats-server, `goroutine-race` for `se.rtmr` in `server/accounts.go`. The branch that
   reads the field cannot run. The constructor invariants suppress only a reduced version
@@ -287,8 +287,6 @@ The default ledger marks 8 findings as wrong:
   open on purpose. The finding is `proven`.
 - tailscale, `resource-leak` in `NewFileServer`. The error path cannot run, because
   `crypto/rand.Read` does not return an error in Go 1.24 and later. The finding is `proven`.
-- moby, `unlocked-field-access` in `(*logdriverFactory).list`. Only `init` functions change
-  the map, and they end before other code runs.
 - minio, two `request-sized-memory` findings in `(*storageRESTServer)`. Only a different
   node of the cluster can send these requests.
 - prometheus, `unchecked-iteration-error` in `(*WL).Repair`. The function repairs a damaged
@@ -313,6 +311,10 @@ Package `internal/callbacks` closes a part of this gap. It reads how a library r
 that it gets. A default run then reports three more real defects in tailscale: the probes in
 `prober/derp.go` read `lastDERPMap` without its lock. A function that a library runs in only one
 goroutine, such as a reconciler with one worker, gives no proof.
+
+gotcha also uses the goroutines to show that a race is not possible, and then removes the finding; see
+`internal/reach/phases.go`. This removed the wrong finding of moby in `(*logdriverFactory).list`: only `init`
+functions change the map.
 
 ### The races that gotcha misses
 

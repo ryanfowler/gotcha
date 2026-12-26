@@ -69,7 +69,10 @@ type Program struct {
 	funcPkg   map[string]string
 
 	// values holds the functions that the program uses as values.
-	values map[string]bool
+	values      map[string]bool
+	startsEarly *bool               // see startsInInit
+	given       map[privateKey]bool // the places in Summary.Shares
+	sharing     map[privateKey]bool // the results of shares
 	// passed holds the functions of values that not only tests use.
 	passed map[string]bool
 	// makes and once tell how many objects of a type exist; see instances.go.
@@ -192,6 +195,8 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		initial:    make(map[string]int),
 		commands:   make(map[string]bool),
 		loops:      make(map[string]bool),
+		given:      make(map[privateKey]bool),
+		sharing:    make(map[privateKey]bool),
 	}
 	bare, made := make(map[string]bool), make(map[string]bool)
 	boxed := make(map[string]map[string]method)
@@ -208,6 +213,11 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		p.entries = append(p.entries, s.Entries...)
 		for _, fn := range s.Values {
 			p.values[fn], p.passed[fn] = true, true
+		}
+		for fn, params := range s.Shares {
+			for _, param := range params {
+				p.given[privateKey{fn, param}] = true
+			}
 		}
 		for _, fn := range s.Tested {
 			p.values[fn] = true
@@ -705,6 +715,7 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 	findings = slices.DeleteFunc(slices.Clone(findings), func(f claim.Finding) bool {
 		return f.Unless != "" && p.settings[f.Unless] || f.OnlyWith != "" && !p.settings[f.OnlyWith] || f.Claim != nil && f.Claim.Private != nil && p.private(f.Claim.Private.Func, f.Claim.Private.Object.Param)
 	})
+	findings = slices.DeleteFunc(findings, func(f claim.Finding) bool { return f.Claim != nil && p.disjoint(f.Claim) })
 	repeats := func(f claim.Finding) bool { return f.Repeats == "" || p.runsAgain(f.Repeats) }
 	overlaps := make([]overlap, len(findings))
 	for i, f := range findings {

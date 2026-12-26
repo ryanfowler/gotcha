@@ -459,6 +459,12 @@ func StartsArgument(fn *ssa.Function) bool {
 	return SSAFuncIs(fn, "time.AfterFunc", "(*sync.WaitGroup).Go", "(*golang.org/x/sync/errgroup.Group).Go", "(*golang.org/x/sync/errgroup.Group).TryGo")
 }
 
+// StartsOnce reports whether call, one that StartsArgument knows, starts only one goroutine. A timer can start it again.
+func StartsOnce(call ssa.CallInstruction) bool {
+	callee := call.Common().StaticCallee()
+	return StartsArgument(callee) && !SSAFuncIs(callee, "time.AfterFunc")
+}
+
 // FunctionOf returns the function that the value v names, or nil. The function of a method value is a wrapper that calls the
 // method.
 func FunctionOf(v ssa.Value) *ssa.Function {

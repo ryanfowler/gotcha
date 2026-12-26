@@ -391,7 +391,7 @@ func (p *Program) calledOnce(fn string) bool {
 	case known != 1:
 		return false
 	}
-	return len(calls) == 0 || !calls[0].Again && !calls[0].Kept && p.runsOnce(calls[0].Caller)
+	return len(calls) == 0 || !calls[0].Again && !calls[0].Often && !calls[0].Kept && p.runsOnce(calls[0].Caller)
 }
 
 // isInit reports whether fn is an init function of a package, and not a function literal in one.

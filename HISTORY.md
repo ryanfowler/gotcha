@@ -1812,6 +1812,11 @@ The analysis changed in these ways:
   syncthing, moby, caddy, prometheus, VictoriaMetrics, pebble, and etcd, this gives 3 more default findings. All
   three are real. A first version also used the interfaces of the program itself, and supported a wrong finding in
   VictoriaMetrics: two methods of one interface that the program calls in different modes.
+- gotcha removes a finding about two runs if the whole program shows that the accesses are never at the same time: only
+  `init` functions change the data, one goroutine makes all the accesses, or the program never runs one of them. In
+  tailscale, syncthing, moby, caddy, prometheus, VictoriaMetrics, pebble, and etcd, this removes 1 finding, which is in
+  correct code. A first version removed 3 more, but it also removed real races in tests: it did not see that a function can
+  give a new object to a goroutine and then use it, or that a library can call an exported method with reflection.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

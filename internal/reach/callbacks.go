@@ -99,8 +99,22 @@ func (s *summarizer) arguments(site call, fi *lockset.FuncInfo, at ssa.CallInstr
 		if run.Has(facts.RunInGoroutine) {
 			c = call{Caller: site.Caller, Locked: site.Locked, Tests: site.Tests, Joined: engine.Joins(at), Guarded: reserved(at, 0), Single: s.flags.single(fi, at, target.fn)}
 		}
+		c.Often = s.prog.InLoop(at) || !engine.StartsOnce(at)
 		s.launch(c, target, run, at)
 	}
+}
+
+// launches reports whether the summary has all the runs of the function v because of its use in the instruction at. The uses of a
+// closure follow the instruction that makes it.
+func (s *summarizer) launches(at ssa.Instruction, v ssa.Value) bool {
+	switch x := at.(type) {
+	case *ssa.MakeClosure:
+		return x.Fn == v && !isWrapper(x.Fn.(*ssa.Function))
+	case ssa.CallInstruction:
+		_, ok := s.callbackOf(v)
+		return ok && s.runs.Use(v, x).Has(facts.RunKnown)
+	}
+	return false
 }
 
 // stored records the runs of the function v that the instruction at puts into a slot of a library; see package callbacks.
@@ -113,7 +127,7 @@ func (s *summarizer) stored(in string, v ssa.Value, at ssa.Instruction) {
 		return
 	}
 	if target, ok := s.callbackOf(v); ok && !isRequest(target.fn.Signature) {
-		s.launch(call{Caller: in}, target, run, at)
+		s.launch(call{Caller: in, Often: true}, target, run, at)
 	}
 }
 
@@ -134,7 +148,7 @@ func (s *summarizer) boxed(in string, box *ssa.MakeInterface) {
 			continue
 		}
 		target := callback{id: s.methodID(sel.Obj().(*types.Func)), args: []ssa.Value{box.X}}
-		s.launch(call{Caller: in}, target, run, box)
+		s.launch(call{Caller: in, Often: true}, target, run, box)
 	}
 }
 

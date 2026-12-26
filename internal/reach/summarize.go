@@ -35,7 +35,7 @@ var Analyzer = &analysis.Analyzer{
 func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, sizes types.Sizes) *Summary {
 	setters := newSetters()
 	s := &summarizer{
-		Summary:  &Summary{Ifaces: make(map[string][]string), Widened: make(map[string][]string), Boxed: make(map[string]map[string]method), Package: res.Package.Pkg.Path()},
+		Summary:  &Summary{Ifaces: make(map[string][]string), Widened: make(map[string][]string), Boxed: make(map[string]map[string]method), Shares: make(map[string][]int), Package: res.Package.Pkg.Path()},
 		prog:     prog,
 		runs:     runs,
 		pkg:      res.Package,
@@ -190,16 +190,49 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 				if _, isCall := instr.(ssa.CallInstruction); !isCall || i > 0 {
 					s.value(id, *op, instr)
 					s.stored(id, *op, instr)
-					s.noteValue(*op)
+					if !s.launches(instr, *op) {
+						s.noteValue(*op)
+					}
 				}
 			}
 		}
 	}
+	s.shares(fi)
 	for _, lit := range fi.Fn.AnonFuncs {
 		if !called[lit] {
 			s.Calls = append(s.Calls, call{Caller: id, Callee: claim.FuncID(lit), Same: true, Kept: true})
 		}
 	}
+}
+
+// shares records the parameters that the function of fi gives to other goroutines.
+func (s *summarizer) shares(fi *lockset.FuncInfo) {
+	id := claim.FuncID(fi.Fn)
+	for i, param := range fi.Fn.Params {
+		if !refers(param.Type()) {
+			continue
+		}
+		if slices.ContainsFunc(fi.Fn.Blocks, func(b *ssa.BasicBlock) bool {
+			last := b.Instrs[len(b.Instrs)-1]
+			_, returns := last.(*ssa.Return)
+			return returns && !fi.NewIfParamAt(i, param, last)
+		}) {
+			s.Shares[id] = append(s.Shares[id], i)
+		}
+	}
+}
+
+// bornAt reports whether each run of the go statement start gets a different object v that the function makes.
+func bornAt(v ssa.Value, start ssa.Instruction) bool {
+	v = engine.Origin(v)
+	if part, ok := v.(*ssa.Extract); ok {
+		v = part.Tuple
+	}
+	switch v.(type) {
+	case *ssa.Alloc, *ssa.Call:
+		return !engine.Reaches(start, start, func(instr ssa.Instruction) bool { return instr == v.(ssa.Instruction) }, nil)
+	}
+	return false
 }
 
 // call records the targets of one call. c has the properties of the call that do
@@ -217,7 +250,13 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 			obj, last = &o, i+1
 		}
 		c.Args = append(c.Args, obj)
-		if _, deferred := site.Instr.(*ssa.Defer); site.Async || deferred || !refers(arg.Type()) {
+		if _, deferred := site.Instr.(*ssa.Defer); deferred || !refers(arg.Type()) {
+			continue
+		}
+		if site.Async {
+			if bornAt(arg, site.Instr) && fi.NewAt(arg, site.Instr) {
+				c.Born = append(c.Born, i)
+			}
 			continue
 		}
 		if fi.NewAt(arg, site.Instr) {
