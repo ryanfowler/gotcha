@@ -18,6 +18,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 )
 
 func plain(url, path string) error {
@@ -130,6 +131,22 @@ func compared(url string, want [32]byte) error {
 		return errors.New("wrong data")
 	}
 	return nil
+}
+
+func unpacked(url string) error {
+	resp, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile("data.tar.gz", data, 0o600); err != nil {
+		return err
+	}
+	return exec.Command("tar", "xzf", "data.tar.gz").Run()
 }
 
 func printed(url string) error {

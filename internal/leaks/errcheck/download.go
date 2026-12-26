@@ -22,6 +22,8 @@ var (
 	namesDownloadCheck = inspect.NameWords{Contains: inspect.Words("checksum sha1 sha256 sha512 md5 hash digest verif valid signature status unzip untar extract decompress unpack")}
 	// readsKnownData matches the paths of packages that calculate a hash, or that find an error page because it is no archive.
 	readsKnownData = inspect.NameWords{Contains: inspect.Words("crypto/ hash digest checksum sha256 blake archive compress/")}
+	// readsArchive matches the programs that find an error page, because it is no archive: exec.Command("tar", "xzf", path).
+	readsArchive = inspect.NameWords{Is: inspect.Words("tar unzip gunzip gzip dpkg rpm")}
 	// namesBodyKind matches the headers that tell which kind of data the server sends.
 	namesBodyKind = inspect.NameWords{Is: inspect.Words("content-type content-range etag")}
 )
@@ -135,7 +137,7 @@ func examinesDownload(fn *ssa.Function) bool {
 			}
 			return namesDownloadCheck.Matches(callee.Name()) || callee.Pkg() != nil && readsKnownData.Matches(callee.Pkg().Path()) || slices.ContainsFunc(inspect.ArgsOf(x.Common()), func(arg ssa.Value) bool {
 				name, isConst := inspect.StringConst(arg)
-				return isConst && callee.Name() == "Get" && namesBodyKind.Matches(name) || engine.PointsTo(arg.Type(), "net/http.Response")
+				return isConst && (callee.Name() == "Get" && namesBodyKind.Matches(name) || readsArchive.Matches(name)) || engine.PointsTo(arg.Type(), "net/http.Response")
 			})
 		}
 		return false
