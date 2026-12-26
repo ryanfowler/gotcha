@@ -25,7 +25,8 @@ func CheckUncheckedDeductions(c *inspect.Checker) {
 		var column string
 		if statement, ok := statementOf(call, name); ok {
 			column = deductedIn(statement)
-			if column == "" || !ignoresResult(call) || examinedBefore(c, fn, call, statement, column, usesSQLite) {
+			table, _, _ := statement.Assignments()
+			if column == "" || !ignoresResult(call) || examinedBefore(c, fn, call, statement, column, usesSQLite) || locksTable(c, table) {
 				return
 			}
 			column = strings.ToLower(column)

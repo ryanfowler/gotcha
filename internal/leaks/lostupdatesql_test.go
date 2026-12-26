@@ -60,10 +60,10 @@ func PayField(db *sql.DB, id int, amount float64) error {
 
 func GoodLocked(tx *sql.Tx, id, amount int) error {
 	var balance int
-	if err := tx.QueryRow("SELECT balance FROM accounts WHERE id = $1 FOR UPDATE", id).Scan(&balance); err != nil {
+	if err := tx.QueryRow("SELECT balance FROM locked_accounts WHERE id = $1 FOR UPDATE", id).Scan(&balance); err != nil {
 		return err
 	}
-	_, err := tx.Exec("UPDATE accounts SET balance = $1 WHERE id = $2", balance-amount, id)
+	_, err := tx.Exec("UPDATE locked_accounts SET balance = $1 WHERE id = $2", balance-amount, id)
 	return err
 }
 

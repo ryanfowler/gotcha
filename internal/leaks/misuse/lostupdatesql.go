@@ -52,7 +52,7 @@ func checkSQLUpdates(c *inspect.Checker, usesSQLite bool) {
 				continue
 			}
 			read, change := calculatedFrom(args[index], reads, 0)
-			if read == nil || !inspect.CanFollow(change, write) || protectsRow(c, fn) ||
+			if read == nil || !inspect.CanFollow(change, write) || protectsRow(c, fn) || locksTable(c, table) ||
 				inSQLTransaction(read.query) && (usesSQLite || slices.Contains(statement, "?")) {
 				continue
 			}
@@ -173,6 +173,23 @@ func protectsRow(c *inspect.Checker, fn *ssa.Function) bool {
 			call, ok := instr.(ssa.CallInstruction)
 			return ok && call.Common().StaticCallee() == frame
 		}) && usesLock(engine.Frame(caller))
+	})
+}
+
+// locksTable reports whether a function of the package locks rows of the table, as in SELECT ... FROM accounts ... FOR UPDATE. The
+// name of the table has capital letters. A function of a different package can call it before the write.
+func locksTable(c *inspect.Checker, table string) bool {
+	return slices.ContainsFunc(c.Prog.Funcs, func(fn *ssa.Function) bool {
+		return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+			return slices.ContainsFunc(instr.Operands(nil), func(operand *ssa.Value) bool {
+				if *operand == nil {
+					return false
+				}
+				text, _ := inspect.StringConst(*operand)
+				text = strings.ToUpper(text)
+				return strings.Contains(text, " "+table+" ") && slices.ContainsFunc(locksInSQL, func(lock string) bool { return strings.Contains(text, lock) })
+			})
+		})
 	})
 }
 

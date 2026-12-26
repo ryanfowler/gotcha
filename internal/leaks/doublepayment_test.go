@@ -111,7 +111,7 @@ func GoodClaim(db *sql.DB, id, user int) error {
 
 func GoodLock(tx *sql.Tx, id, user int) error {
 	var status string
-	if err := tx.QueryRow("SELECT status FROM orders WHERE id = $1 FOR UPDATE", id).Scan(&status); err != nil {
+	if err := tx.QueryRow("SELECT status FROM locked_orders WHERE id = $1 FOR UPDATE", id).Scan(&status); err != nil {
 		return err
 	}
 	if status != "pending" {
@@ -120,7 +120,7 @@ func GoodLock(tx *sql.Tx, id, user int) error {
 	if _, err := tx.Exec("UPDATE wallets SET balance = balance + 1 WHERE user_id = $1", user); err != nil {
 		return err
 	}
-	_, err := tx.Exec("UPDATE orders SET status = 'paid' WHERE id = $1", id)
+	_, err := tx.Exec("UPDATE locked_orders SET status = 'paid' WHERE id = $1", id)
 	return err
 }
 

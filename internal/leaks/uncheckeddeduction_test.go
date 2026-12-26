@@ -68,13 +68,23 @@ func GoodNoCondition(tx *sql.Tx, from, amount int) error {
 
 func GoodLock(tx *sql.Tx, from, amount int) error {
 	var balance int
-	if err := tx.QueryRow("SELECT balance FROM accounts WHERE id = $1 FOR UPDATE", from).Scan(&balance); err != nil {
+	if err := tx.QueryRow("SELECT balance FROM locked_accounts WHERE id = $1 FOR UPDATE", from).Scan(&balance); err != nil {
 		return err
 	}
 	if balance < amount {
 		return errAmount
 	}
-	_, err := tx.Exec("UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1", amount, from)
+	_, err := tx.Exec("UPDATE locked_accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1", amount, from)
+	return err
+}
+
+func Lock(tx *sql.Tx, id int) error {
+	_, err := tx.Exec("SELECT quantity FROM items WHERE id = $1 FOR UPDATE", id)
+	return err
+}
+
+func GoodLockedBefore(tx *sql.Tx, id, n int) error {
+	_, err := tx.Exec("UPDATE items SET quantity = quantity - $1 WHERE id = $2 AND quantity >= $1", n, id)
 	return err
 }
 

@@ -60,7 +60,7 @@ func CheckDoublePayments(c *inspect.Checker) {
 			}
 			read := reads[at]
 			change := amountChangeAfter(c, fn, read, write)
-			if change == nil || !isExamined(read, change) || countsRowsBefore(change) || protectsRow(c, fn) {
+			if change == nil || !isExamined(read, change) || countsRowsBefore(change) || protectsRow(c, fn) || locksTable(c, table) {
 				continue
 			}
 			emitDoublePayment(c, fn, strings.ToLower(column), read.scan, change, write)
