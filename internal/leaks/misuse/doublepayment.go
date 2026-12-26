@@ -73,7 +73,7 @@ func CheckDoublePayments(c *inspect.Checker) {
 func emitDoublePayment(c *inspect.Checker, fn *ssa.Function, state string, read, change, write *ssa.Call) {
 	c.Emit(fn, report.RuleDoublePayment, change.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"two requests at the same time change an amount two times",
-		"the function reads "+state+" at "+c.At(read.Pos())+" and writes it at "+c.At(write.Pos())+" without a condition for the old value, so two requests at the same time both change the amount; add the old value to the condition, as in WHERE id = ? AND "+state+" = ?, and stop if this changes no row",
+		"the function reads "+state+" at "+c.At(read.Pos())+" and writes it at "+c.At(write.Pos())+" without a condition for the old value, so two requests at the same time both change the amount; write the state first, with the old value in the condition, as in WHERE id = ? AND "+state+" = ?, and stop if this changes no row",
 		[]report.Evidence{
 			{Pos: read.Pos(), Label: "both requests read the old state here"},
 			{Pos: change.Pos(), Label: "each request changes the amount here", Kind: report.StepConflict},
@@ -212,6 +212,9 @@ func queryCalls(query ssa.Value) iter.Seq[*ssa.Call] {
 func comparesField(read, change *ssa.Call, row ssa.Value, state *types.Var) bool {
 	if hasStateCondition(inspect.ArgsOf(&read.Call)[0], state, false) {
 		return true
+	}
+	if row.Referrers() == nil { // a variable of the package
+		return false
 	}
 	return slices.ContainsFunc(*row.Referrers(), func(ref ssa.Instruction) bool {
 		addr, ok := ref.(*ssa.FieldAddr)

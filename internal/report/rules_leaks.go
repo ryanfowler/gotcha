@@ -1205,7 +1205,7 @@ var leaksRules = []RuleInfo{
 		Summary:     "A change of an amount in the database that a different request can overwrite",
 		Finds:       "A function that reads an amount such as a balance or a stock, calculates the new amount, and writes it, as in `SELECT balance FROM accounts` and `UPDATE accounts SET balance = $1`, or in `db.First(&user, id); user.Balance -= amount; db.Save(&user)` of gorm. Two requests at the same time read the same balance, and one change is lost. A person can then spend the same money two times. The rule is silent if the function uses a lock, or if the row has a field `Version`. It is also silent for a transaction of SQLite, because there the second write fails. Let the database calculate the new amount, as in `SET balance = balance - $1`",
 		Cause:       "The function reads the row, calculates the new amount in the program, and writes the amount. A different request can read the same old amount before the write. The second write then replaces the first one. A transaction does not prevent this with the usual isolation level.",
-		Fix:         "Let the database calculate, as in `UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1`, or with `gorm.Expr`. Or lock the row in a transaction with `SELECT ... FOR UPDATE`.",
+		Fix:         "Let the database calculate, as in `UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1`, and examine RowsAffected. Or lock the row in a transaction with `SELECT ... FOR UPDATE`.",
 		Consequence: ConsequenceWrong,
 		Trigger:     "Two requests change the same row at the same time.",
 		Assumes:     "No other code keeps the two requests apart, such as a lock in the caller.",

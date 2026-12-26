@@ -59,15 +59,19 @@ func deductedIn(statement inspect.SQLStatement) string {
 
 // comparesAmount reports whether the condition has a limit for the column, as in balance >= $1 or balance - $1 >= 0.
 func comparesAmount(condition inspect.SQLStatement, column string) bool {
-	at := slices.Index(condition, column)
-	if at < 0 {
-		return false
+	for at, word := range condition {
+		if word != column {
+			continue
+		}
+		end := at + 1
+		if end < len(condition) && condition[end] == "-" {
+			end += 2
+		}
+		if end < len(condition) && condition[end] == ">" || at >= 2 && (condition[at-1] == "<" || condition[at-2] == "<") {
+			return true
+		}
 	}
-	end := at + 1
-	if end < len(condition) && condition[end] == "-" {
-		end += 2
-	}
-	return end < len(condition) && condition[end] == ">" || at >= 2 && (condition[at-1] == "<" || condition[at-2] == "<")
+	return false
 }
 
 // ignoresResult reports whether the code does not use the first result of a call that gives a result and an error.
@@ -112,7 +116,7 @@ func deductedByGorm(c *inspect.Checker, call *ssa.Call) string {
 			continue
 		}
 		condition, _ := inspect.StringConst(inspect.MadeFrom(inspect.ArgsOf(&part.Call)[1]))
-		if comparesAmount(strings.Fields(strings.ToUpper(strings.ReplaceAll(condition, ">", " > "))), strings.ToUpper(column)) {
+		if comparesAmount(strings.Fields(strings.ToUpper(strings.NewReplacer(">", " > ", "<", " < ", "=", " = ").Replace(condition))), strings.ToUpper(column)) {
 			return column
 		}
 	}

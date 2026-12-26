@@ -214,6 +214,19 @@ func Updated(db *gorm.DB, id int) error {
 	return db.Model(&order).Update("status", "paid").Error
 }
 
+var last Order
+
+func GoodGlobal(db *gorm.DB) error {
+	if err := db.First(&last).Error; err != nil {
+		return err
+	}
+	if last.Status != "pending" {
+		return errDone
+	}
+	db.Model(&User{}).Update("balance", gorm.Expr("balance + ?", 10))
+	return db.Model(&last).Update("status", "paid").Error
+}
+
 func GoodCondition(db *gorm.DB, id int) error {
 	var order Order
 	if err := db.First(&order, id).Error; err != nil {

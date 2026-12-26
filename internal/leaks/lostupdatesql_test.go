@@ -103,6 +103,47 @@ func GoodOtherTable(db *sql.DB, id, amount int) error {
 	return err
 }
 
+func LockSchema(tx *sql.Tx, id int) error {
+	_, err := tx.Exec("SELECT balance FROM public.shared WHERE id = $1 FOR UPDATE", id)
+	return err
+}
+
+func GoodLockedBefore(tx *sql.Tx, id, amount int) error {
+	var balance int
+	if err := tx.QueryRow("SELECT balance FROM shared WHERE id = $1", id).Scan(&balance); err != nil {
+		return err
+	}
+	_, err := tx.Exec("UPDATE shared SET balance = $1 WHERE id = $2", balance-amount, id)
+	return err
+}
+
+func GoodOtherTableInCondition(db *sql.DB, id, user, amount int) error {
+	var balance int
+	if err := db.QueryRow("SELECT balance FROM wallets WHERE id IN (SELECT wallet_id FROM members WHERE user_id = $1)", user).Scan(&balance); err != nil {
+		return err
+	}
+	_, err := db.Exec("UPDATE members SET balance = $1 WHERE id = $2", balance-amount, id)
+	return err
+}
+
+func GoodOtherRow(db *sql.DB, from, to, fee int) error {
+	var balance int
+	if err := db.QueryRow("SELECT balance FROM accounts WHERE id = $1", from).Scan(&balance); err != nil {
+		return err
+	}
+	_, err := db.Exec("UPDATE accounts SET balance = $1 WHERE id = $2", balance-fee, to)
+	return err
+}
+
+func PayReturning(db *sql.DB, amount int) error {
+	var balance int
+	if err := db.QueryRow("SELECT balance FROM bank").Scan(&balance); err != nil {
+		return err
+	}
+	_, err := db.Exec("UPDATE bank SET balance = $1 RETURNING balance", balance-amount) // want "the function reads balance"
+	return err
+}
+
 func GoodSet(db *sql.DB, id, amount int) error {
 	var balance int
 	if err := db.QueryRow("SELECT balance FROM accounts WHERE id = $1", id).Scan(&balance); err != nil {

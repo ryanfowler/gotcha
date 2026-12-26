@@ -46,6 +46,10 @@ func Reserve(db *sql.DB, id, n int) {
 	db.Exec("UPDATE products SET stock = stock - ? WHERE id = ? AND stock - ? >= 0", n, id, n) // want "if stock is too small"
 }
 
+func ReserveNotNull(db *sql.DB, id, n int) {
+	db.Exec("UPDATE products SET stock = stock - $1 WHERE stock IS NOT NULL AND id = $2 AND stock >= $1", n, id) // want "if stock is too small"
+}
+
 func GoodRows(tx *sql.Tx, from, amount int) error {
 	result, err := tx.Exec("UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1", amount, from)
 	if err != nil {
@@ -92,6 +96,10 @@ type Product struct{ ID, Stock int }
 
 func ReserveGorm(db *gorm.DB, id, n int) error {
 	return db.Model(&Product{}).Where("id = ? AND stock >= ?", id, n).Update("stock", gorm.Expr("stock - ?", n)).Error // want "if stock is too small"
+}
+
+func ReserveReversed(db *gorm.DB, id, n int) error {
+	return db.Model(&Product{}).Where("id = ? AND ?<=stock", id, n).Update("stock", gorm.Expr("stock - ?", n)).Error // want "if stock is too small"
 }
 
 func GoodGorm(db *gorm.DB, id, n int) error {

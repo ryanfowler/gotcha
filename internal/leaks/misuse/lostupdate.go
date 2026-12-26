@@ -229,6 +229,11 @@ func hasVersion(row ssa.Value) bool {
 	return !ok || slices.ContainsFunc(slices.Collect(object.Fields()), func(field *types.Var) bool { return namesVersion.Matches(field.Name()) })
 }
 
+// locksRows reports whether a text in capital letters is a statement, or an isolation level, that keeps other requests away.
+func locksRows(text string) bool {
+	return slices.ContainsFunc(locksInSQL, func(lock string) bool { return strings.Contains(text, lock) })
+}
+
 // usesLock reports whether fn or a function literal in it uses a lock: it calls a function with such a name, uses the type
 // clause.Locking of gorm, has the text FOR UPDATE, or selects a strict isolation level.
 func usesLock(fn *ssa.Function) bool {
@@ -250,7 +255,7 @@ func usesLock(fn *ssa.Function) bool {
 			}
 			text, _ := inspect.StringConst(*operand)
 			text = strings.ToUpper(text)
-			return slices.ContainsFunc(locksInSQL, func(lock string) bool { return strings.Contains(text, lock) }) || inspect.TypeIs((*operand).Type(), "gorm.io/gorm/clause.Locking")
+			return locksRows(text) || inspect.TypeIs((*operand).Type(), "gorm.io/gorm/clause.Locking")
 		})
 	})
 }

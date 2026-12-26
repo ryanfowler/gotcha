@@ -5,6 +5,7 @@ import (
 	"go/types"
 	"slices"
 	"strings"
+	"unicode"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -53,7 +54,7 @@ func checkSQLUpdates(c *inspect.Checker, usesSQLite bool) {
 				continue
 			}
 			read, change := calculatedFrom(args[index], reads, 0)
-			if read == nil || !inspect.CanFollow(change, write) || protectsRow(c, fn) || locksTable(c, table) ||
+			if read == nil || !inspect.CanFollow(change, write) || writesOtherRow(read.query, statement, condition, args) || protectsRow(c, fn) || locksTable(c, table) ||
 				inSQLTransaction(read.query) && (usesSQLite || slices.Contains(statement, "?")) {
 				continue
 			}
@@ -107,12 +108,13 @@ func scansOf(c *inspect.Checker, fn *ssa.Function, table, column string) (reads 
 		}
 		names, from := statement.SelectedColumns()
 		args, ok := inspect.VariadicArgs(&scan.Call)
-		if !ok || len(args) != len(names) || table == "x" || !slices.Contains(from, table) {
+		tables, condition := from.CutBefore("WHERE")
+		if !ok || len(args) != len(names) || table == "x" || !slices.Contains(tables, table) {
 			return false
 		}
 		if at := slices.Index(names, column); at >= 0 {
 			reads = append(reads, &amountRead{scan, query, inspect.MadeFrom(args[at])})
-		} else if where := slices.Index(from, "WHERE"); where >= 0 && slices.Contains(from[where:], column) {
+		} else if slices.Contains(condition, column) {
 			reads = append(reads, &amountRead{scan: scan, query: query})
 		}
 		return false
@@ -166,6 +168,29 @@ func calculatedFrom(v ssa.Value, reads []*amountRead, depth int) (*amountRead, *
 	return nil, nil
 }
 
+// writesOtherRow reports whether the query and the write with the condition find their rows by the same column, but with two
+// different parameters of the function, as in a copy from one account to another.
+func writesOtherRow(query *ssa.Call, write, condition inspect.SQLStatement, writeArgs []ssa.Value) bool {
+	text, _ := inspect.StringConst(query.Call.Args[len(query.Call.Args)-2])
+	read, _ := inspect.ParseSQL(text)
+	_, from := read.SelectedColumns()
+	_, readCondition := from.CutBefore("WHERE")
+	readArgs, ok := inspect.VariadicArgs(&query.Call)
+	if !ok || len(condition) != 3 || len(readCondition) != 3 || !slices.Equal(condition[:2], readCondition[:2]) {
+		return false
+	}
+	parameter := func(statement, part inspect.SQLStatement, args []ssa.Value) *ssa.Parameter {
+		index := statement.ArgumentAt(part)
+		if index < 0 || index >= len(args) {
+			return nil
+		}
+		p, _ := inspect.MadeFrom(args[index]).(*ssa.Parameter)
+		return p
+	}
+	source, to := parameter(read, readCondition[2:], readArgs), parameter(write, condition[2:], writeArgs)
+	return source != nil && to != nil && source != to
+}
+
 // protectsRow reports whether fn, or a function of the package that calls it, uses a lock.
 func protectsRow(c *inspect.Checker, fn *ssa.Function) bool {
 	frame := engine.Frame(fn)
@@ -188,7 +213,7 @@ func locksTable(c *inspect.Checker, table string) bool {
 				}
 				text, _ := inspect.StringConst(*operand)
 				text = strings.ToUpper(text)
-				return strings.Contains(text, " "+table+" ") && slices.ContainsFunc(locksInSQL, func(lock string) bool { return strings.Contains(text, lock) })
+				return locksRows(text) && slices.Contains(strings.FieldsFunc(text, func(c rune) bool { return c != '_' && !unicode.IsLetter(c) && !unicode.IsDigit(c) }), table)
 			})
 		})
 	})
