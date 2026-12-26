@@ -32,7 +32,8 @@ var namesState = inspect.NameWords{
 //	tx.Exec("UPDATE orders SET status = 'paid' WHERE id = $1", id)
 //
 // Two requests at the same time both read the old state, so both change the amount. The rule is silent if the condition of
-// the last statement has the state, because the statement then changes no row for the second request.
+// the last statement has the state, because the statement then changes no row for the second request. It is also silent if the
+// function examines a number of changed rows first, because this can stop the second request.
 func CheckDoublePayments(c *inspect.Checker) {
 	usesSQLite, _ := c.Pass.ResultOf[SQLiteAnalyzer].(bool)
 	checkSavedStates(c, usesSQLite)
@@ -51,7 +52,7 @@ func CheckDoublePayments(c *inspect.Checker) {
 			}
 			reads := scansOf(c, fn, table, column)
 			at := slices.IndexFunc(reads, func(read *amountRead) bool {
-				return engine.Dominates(read.scan, write) && isExamined(read) &&
+				return engine.Dominates(read.scan, write) &&
 					!(inSQLTransaction(read.query) && (usesSQLite || slices.Contains(statement, "?")))
 			})
 			if at < 0 {
@@ -59,7 +60,7 @@ func CheckDoublePayments(c *inspect.Checker) {
 			}
 			read := reads[at]
 			change := amountChangeAfter(c, fn, read, write)
-			if change == nil || protectsRow(c, fn) {
+			if change == nil || !isExamined(read, change) || countsRowsBefore(change) || protectsRow(c, fn) {
 				continue
 			}
 			emitDoublePayment(c, fn, strings.ToLower(column), read.scan, change, write)
@@ -100,17 +101,17 @@ func checkSavedStates(c *inspect.Checker, usesSQLite bool) {
 			}
 			return read != nil
 		})
-		if read == nil || usesSQLite && inTransaction(read) || !comparesField(read, row, state) {
+		if read == nil || usesSQLite && inTransaction(read) {
 			return
 		}
 		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			call, ok := instr.(*ssa.Call)
-			if ok && changesAmount(c, call) && inspect.CanFollow(read, call) && (inspect.CanFollow(call, write) || inspect.CanFollow(write, call)) {
+			if ok && changesAmount(c, call) && engine.Dominates(read, call) && (inspect.CanFollow(call, write) || inspect.CanFollow(write, call)) {
 				change = call
 			}
 			return change != nil
 		})
-		if change != nil && !protectsRow(c, fn) {
+		if change != nil && comparesField(read, change, row, state) && !countsRowsBefore(change) && !protectsRow(c, fn) {
 			emitDoublePayment(c, fn, state.Name(), read, change, write)
 		}
 	})
@@ -205,9 +206,9 @@ func queryCalls(query ssa.Value) iter.Seq[*ssa.Call] {
 	}
 }
 
-// comparesField reports whether the function examines the field of the row after the read, or whether the read has a condition
-// for it.
-func comparesField(read *ssa.Call, row ssa.Value, state *types.Var) bool {
+// comparesField reports whether the function examines the field of the row between the read and the change, or whether the read
+// has a condition for it.
+func comparesField(read, change *ssa.Call, row ssa.Value, state *types.Var) bool {
 	if hasStateCondition(inspect.ArgsOf(&read.Call)[0], state, false) {
 		return true
 	}
@@ -219,7 +220,7 @@ func comparesField(read *ssa.Call, row ssa.Value, state *types.Var) bool {
 		field, _ := engine.FieldVar(addr)
 		return field == state && slices.ContainsFunc(*addr.Referrers(), func(use ssa.Instruction) bool {
 			load, ok := use.(*ssa.UnOp)
-			return ok && inspect.CanFollow(read, load) && isCompared(load)
+			return ok && inspect.CanFollow(read, load) && inspect.CanFollow(load, change) && isCompared(load)
 		})
 	})
 }
@@ -239,14 +240,30 @@ func changesAmount(c *inspect.Checker, call *ssa.Call) bool {
 	return changeWrittenBy(call, name) != nil
 }
 
-// isExamined reports whether a condition possibly uses the value that the read stores, or is a part of the read.
-func isExamined(read *amountRead) bool {
+// countsRowsBefore reports whether the function always reads a number of changed rows before the change.
+func countsRowsBefore(change *ssa.Call) bool {
+	return engine.AnyInstr(change.Parent(), func(instr ssa.Instruction) bool {
+		switch x := instr.(type) {
+		case *ssa.Call:
+			callee := engine.CalleeOf(&x.Call)
+			return callee != nil && callee.Name() == "RowsAffected" && engine.Dominates(x, change)
+		case *ssa.FieldAddr:
+			field, ok := engine.FieldVar(x)
+			return ok && field.Name() == "RowsAffected" && engine.Dominates(x, change)
+		}
+		return false
+	})
+}
+
+// isExamined reports whether a condition before the change possibly uses the value that the read stores, or is a part of the
+// read.
+func isExamined(read *amountRead, change *ssa.Call) bool {
 	if read.to == nil {
 		return true
 	}
 	return engine.AnyInstr(read.scan.Parent(), func(instr ssa.Instruction) bool {
 		load, ok := instr.(*ssa.UnOp)
-		if !ok || load.Op != token.MUL || !inspect.CanFollow(read.scan, load) {
+		if !ok || load.Op != token.MUL || !inspect.CanFollow(read.scan, load) || !inspect.CanFollow(load, change) {
 			return false
 		}
 		if !engine.SameAddress(load.X, read.to) {
@@ -279,7 +296,7 @@ func isCompared(load *ssa.UnOp) bool {
 func amountChangeAfter(c *inspect.Checker, fn *ssa.Function, read *amountRead, write *ssa.Call) (change *ssa.Call) {
 	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
-		if !ok || engine.CalleeOf(&call.Call) == nil || !inspect.CanFollow(read.scan, call) || !inspect.CanFollow(call, write) && !inspect.CanFollow(write, call) {
+		if !ok || engine.CalleeOf(&call.Call) == nil || !engine.Dominates(read.scan, call) || !inspect.CanFollow(call, write) && !inspect.CanFollow(write, call) {
 			return false
 		}
 		statement, ok := statementOf(call, c.FullName(engine.CalleeOf(&call.Call)))

@@ -87,6 +87,28 @@ func GoodCondition(db *sql.DB, id, user int) error {
 	return err
 }
 
+func GoodClaim(db *sql.DB, id, user int) error {
+	result, err := db.Exec("UPDATE auctions SET ended = true WHERE id = $1 AND NOT ended", id)
+	if err != nil {
+		return err
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		return errDone
+	}
+	var status string
+	if err := db.QueryRow("SELECT status FROM bids WHERE auction_id = $1", id).Scan(&status); err != nil {
+		return err
+	}
+	if status != "active" {
+		return errDone
+	}
+	if _, err := db.Exec("UPDATE wallets SET balance = balance - 1 WHERE user_id = $1", user); err != nil {
+		return err
+	}
+	_, err = db.Exec("UPDATE bids SET status = 'won' WHERE auction_id = $1", id)
+	return err
+}
+
 func GoodLock(tx *sql.Tx, id, user int) error {
 	var status string
 	if err := tx.QueryRow("SELECT status FROM orders WHERE id = $1 FOR UPDATE", id).Scan(&status); err != nil {
