@@ -700,11 +700,19 @@ One hundred and twenty-two more rules now also run by default:
   middleware normally runs before the other handlers. For a header or a parameter, it is also silent if a function such as
   `CheckJWT(w, r)` gets the request first and the code examines its result.
   On the projects of code searches, the rule has 93 findings in 74 projects, without those for a division. One of them is in
-  correct code: @@DIV@@
+  correct code: the program gives the request to a middleware with a different package first (gogo-garage-opener). The
+  division has 88 findings in 37 projects. In none of them does the code compare the number first.
 - `skipped-login`: a middleware does not examine the login if the full address contains a text, as in
   `if strings.Contains(r.RequestURI, "/login") { next.ServeHTTP(w, r); return }`. This address includes the query, so
   `/admin?x=/login` needs no login. The rule is silent if the code can refuse the request before this test, or if it
   examines such a request in a different way. It is also silent for a function that does not read the login. @@SKIP@@
+- `missing-secret`: the code compares a text of a request with a secret from the environment, as in
+  `if r.Header.Get("X-API-Key") != os.Getenv("API_KEY")`, or uses it as the key of a token, as in
+  `token.SignedString([]byte(os.Getenv("JWT_SECRET")))`. If the variable is missing, both texts or the key are empty, and each
+  client passes. A test showed that golang-jwt v5.4.0 accepts a token with an empty key. The rule is silent if the package
+  possibly examines the variable, or if the code refuses an empty text of the request. On the projects of code searches, it has
+  38 findings for a comparison in 27 projects, and 70 findings for a key in 52 projects. A search in the complete projects
+  found two of them in correct code: a different package stops the program or refuses each request if the variable is missing.
 - `unchecked-download`: the code saves the body of an HTTP response in a file, but does not examine its status. The file then
   contains the error page of the server. The rule is silent if the function or its callers in the package possibly find an
   incorrect file, for example with a hash or because they extract an archive. On the projects of code searches, it has 57
