@@ -250,3 +250,87 @@ func answer(resp *http.Response) string {
 `,
 	}, "p")
 }
+
+func TestRequestZeroDivisor(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleRequestPartPanic, `package p
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+)
+
+func list(limit int) ([]string, int, error) { return nil, 0, nil }
+
+func validate(limit int) error {
+	if limit < 1 {
+		return errors.New("wrong limit")
+	}
+	return nil
+}
+
+func pages(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	_, total, err := list(limit)
+	if err != nil {
+		return
+	}
+	fmt.Fprintln(w, (total+limit-1)/limit) // want "the code uses the number of the request for \"limit\", and panics if the number is 0"
+}
+
+func withDefault(w http.ResponseWriter, r *http.Request) {
+	size := int64(10)
+	if text := r.FormValue("size"); text != "" {
+		number, err := strconv.ParseInt(text, 10, 64)
+		if err != nil {
+			return
+		}
+		size = number
+	}
+	fmt.Fprintln(w, 100/size) // want "for \"size\", and panics if the number is 0"
+}
+
+func floating(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	fmt.Fprintln(w, 100/float64(limit))
+}
+
+func compared(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 {
+		limit = 10
+	}
+	fmt.Fprintln(w, 100/limit)
+}
+
+func validated(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if err := validate(limit); err != nil {
+		return
+	}
+	fmt.Fprintln(w, 100/limit)
+}
+
+type page struct{ limit int }
+
+func (p *page) fill() {
+	if p.limit == 0 {
+		p.limit = 10
+	}
+}
+
+func filled(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	p := page{limit}
+	p.fill()
+	fmt.Fprintln(w, 100/p.limit)
+}
+
+func largest(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	fmt.Fprintln(w, 100/max(limit, 1))
+}
+`)
+}

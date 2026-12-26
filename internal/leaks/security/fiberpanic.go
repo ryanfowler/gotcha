@@ -80,6 +80,10 @@ func visitFiber(pass *analysis.Pass, fn *ssa.Function, add func(pos token.Pos, c
 					add(x.Pos(), "the "+partOfRequest(text)+" is not a UUID", "")
 				}
 			}
+		case *ssa.BinOp: // total / limit
+			if read := zeroDivisor(x); read != nil && hasFiberContext(fn) {
+				add(x.Pos(), "the parameter "+numberKey(read)+" is 0", "")
+			}
 		case *ssa.TypeAssert:
 			if !hasFiberContext(fn) {
 				return false

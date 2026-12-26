@@ -51,6 +51,7 @@ type partUse struct {
 //	token := r.Header.Get("Authorization")[7:]
 //	id := r.Header["X-Id"][0]
 //	name := body["name"].(string)
+//	pages := total / limit // for the parameter limit=0
 //
 // The rule is silent if the code possibly examines the text or the number of parts first. A handler normally runs after a
 // middleware that examines the header Authorization, so the rule reports this header only in code that examines the login.
@@ -102,6 +103,11 @@ func unexaminedPart(c *inspect.Checker, instr ssa.Instruction) (use partUse, ok 
 		case *ssa.Lookup: // r.Header["X-Id"][0]
 			key, _ := inspect.StringConst(list.Index)
 			return partUse{key, "value " + number, missing, key}, key != "" && isRequestValues(list.X) && !readsAgain(x.Parent(), list, key) && !checksBefore(x)
+		}
+	case *ssa.BinOp: // total / limit
+		if read := zeroDivisor(x); read != nil {
+			key := numberKey(read)
+			return partUse{key, "the number of the request", "the number is 0, because it divides by the number", key}, true
 		}
 	case *ssa.TypeAssert: // body["name"].(string)
 		if key, data := unexaminedEntry(c.Pass, x); data != nil {
