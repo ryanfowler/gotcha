@@ -1945,6 +1945,46 @@ func clean(name string) error {
 	return nil
 }
 `},
+	{name: "lostreplaced", rule: report.RuleDeferredError, code: `
+func demo() {
+	clean("missing")
+}
+
+func clean(name string) error {
+	_, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err == nil {
+			err = os.Remove(name)
+		}
+	}()
+	err = errors.New("not removed")
+	return nil
+}
+`},
+	{name: "lostkept", rule: report.RuleDeferredError, code: `
+func demo() {
+	clean("missing")
+}
+
+var failed *os.PathError
+
+func clean(name string) error {
+	_, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if failure := os.Remove(name); failure != nil {
+			errors.As(failure, &failed)
+			err = failure
+		}
+	}()
+	return nil
+}
+`},
 	{name: "lostresult", rule: report.RuleDeferredError, code: `
 func demo() {
 	clean("missing")
@@ -2305,6 +2345,23 @@ func read(name string) (err error) {
 	_, err = os.ReadFile(name)
 	if err != nil {
 		show(fmt.Sprintf("failed: %v", err))
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredas", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+var failed error
+
+func read(name string) (err error) {
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		errors.As(err, &failed)
 		return err
 	}
 	return nil

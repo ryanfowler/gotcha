@@ -280,11 +280,11 @@ func tellsError(instr ssa.Instruction) bool {
 	return false
 }
 
-// onlyMakesError reports whether call only makes a new error, or examines one.
+// onlyMakesError reports whether call only makes a new error, or examines one. errors.As also gives the error to a variable.
 func onlyMakesError(call *ssa.CallCommon) bool {
 	callee := engine.CalleeOf(call)
-	return callee != nil && (engine.FuncIs(callee, "fmt.Errorf", "os.IsNotExist", "os.IsExist", "os.IsPermission", "os.IsTimeout") ||
-		callee.Pkg() != nil && callee.Pkg().Path() == "errors" || call.IsInvoke() && callee.Name() == "Error" && len(call.Args) == 0)
+	return callee != nil && (engine.FuncIs(callee, "fmt.Errorf", "errors.New", "errors.Join", "errors.Is", "errors.Unwrap",
+		"os.IsNotExist", "os.IsExist", "os.IsPermission", "os.IsTimeout") || call.IsInvoke() && callee.Name() == "Error" && len(call.Args) == 0)
 }
 
 // maxForwards is the largest number of functions that give a parameter to each other before usesArgument stops.

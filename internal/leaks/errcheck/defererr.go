@@ -348,7 +348,7 @@ func isNilVariable(variable *ssa.Alloc, literal ssa.Value, ret *ssa.Return) bool
 	}
 	return len(stores) == 0 || slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
 		load, ok := ref.(*ssa.UnOp)
-		return ok && inspect.NilSince(load, ret.Block()) != nil &&
+		return ok && engine.Dominates(load, ret) && inspect.NilSince(load, ret.Block()) != nil &&
 			!slices.ContainsFunc(stores, func(store ssa.Instruction) bool { return engine.MayPrecede(load, store, nil) })
 	})
 }
