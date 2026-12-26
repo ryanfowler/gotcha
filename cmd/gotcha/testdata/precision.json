@@ -16,7 +16,8 @@
         "file": "table/table.go",
         "symbol": "(*Table).VerifyChecksum",
         "code": "t.Filename(), i, b.offset)",
-        "why": "block gives a nil block with some errors; the error message reads b.offset"
+        "why": "block gives a nil block with some errors; the error message reads b.offset",
+        "proven": true
       },
       {
         "rule": "deferred-nil-error",
@@ -104,7 +105,8 @@
         "file": "agent/consul/state/usage.go",
         "symbol": "(*Store).ConfigEntryUsage",
         "code": "if configEntry.Index > maxIdx {",
-        "why": "firstUsageEntry gives a nil entry with each error. The code reads the index of the entry before it examines the error, and then panics."
+        "why": "firstUsageEntry gives a nil entry with each error. The code reads the index of the entry before it examines the error, and then panics.",
+        "proven": true
       },
       {
         "rule": "request-race",
@@ -247,7 +249,8 @@
         "file": "agent/config/file_watcher.go",
         "symbol": "(*fileWatcher).isWatched",
         "code": "if os.IsNotExist(err) || (!stat.IsDir() && stat.Mode()&os.ModeSymlink == 0) {",
-        "why": "os.Stat can fail for a different reason, such as a missing permission; the FileInfo is then nil"
+        "why": "os.Stat can fail for a different reason, such as a missing permission; the FileInfo is then nil",
+        "proven": true
       },
       {
         "rule": "lost-field-write",
@@ -474,21 +477,24 @@
         "file": "test/images/agnhost/resource-consumer-controller/controller.go",
         "symbol": "http-body-leak",
         "code": "_, err := http.PostForm(query, url.Values{common.MillicoresQuery: {strconv.Itoa(millicores)}, common.DurationSecQuery: {strconv.Itoa(durationSec)}})",
-        "why": "The code discards the response of PostForm, so no code can close its body."
+        "why": "The code discards the response of PostForm, so no code can close its body.",
+        "proven": true
       },
       {
         "rule": "http-body-leak",
         "file": "test/images/agnhost/resource-consumer-controller/controller.go",
         "symbol": "http-body-leak",
         "code": "_, err := http.PostForm(query, url.Values{common.MegabytesQuery: {strconv.Itoa(megabytes)}, common.DurationSecQuery: {strconv.Itoa(durationSec)}})",
-        "why": "The code discards the response of PostForm, so no code can close its body."
+        "why": "The code discards the response of PostForm, so no code can close its body.",
+        "proven": true
       },
       {
         "rule": "http-body-leak",
         "file": "test/images/agnhost/resource-consumer-controller/controller.go",
         "symbol": "http-body-leak",
         "code": "_, err := http.PostForm(query,",
-        "why": "The code discards the response of PostForm, so no code can close its body."
+        "why": "The code discards the response of PostForm, so no code can close its body.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
@@ -662,21 +668,24 @@
         "file": "pkg/kubelet/kubelet.go",
         "symbol": "(*Kubelet).HandlePodUpdates",
         "code": "if !matchResult.IsMatch {",
-        "why": "the code only logs the error of the call and then uses the nil result"
+        "why": "the code only logs the error of the call and then uses the nil result",
+        "proven": true
       },
       {
         "rule": "use-after-error",
         "file": "test/e2e/apps/deployment.go",
         "symbol": "failureTrap",
         "code": "options := metav1.ListOptions{LabelSelector: selector.String()}",
-        "why": "the code only logs the error of the call and then uses the nil result"
+        "why": "the code only logs the error of the call and then uses the nil result",
+        "proven": true
       },
       {
         "rule": "use-after-error",
         "file": "test/e2e/storage/non_graceful_node_shutdown.go",
         "symbol": "init",
         "code": "if len(nodeList.Items) < 2 {",
-        "why": "the code only logs the error of the call and then uses the nil result"
+        "why": "the code only logs the error of the call and then uses the nil result",
+        "proven": true
       },
       {
         "rule": "lost-deferred-error",
@@ -775,13 +784,6 @@
         "code": "c.UpdateReloadDuration(10 * time.Second)",
         "why": "If the certificate files are symbolic links, NewManager starts the goroutine watchSymlinks, which reads m.duration without the lock. UpdateReloadDuration then writes the field.",
         "proven": true
-      },
-      {
-        "rule": "http-body-leak",
-        "file": "cmd/utils.go",
-        "symbol": "http-body-leak",
-        "code": "_, err = dexClient.Do(req)",
-        "why": "The code discards the response, so no code can close its body. The function is a helper for tests."
       },
       {
         "rule": "map-use-after-unlock",
@@ -924,21 +926,24 @@
         "file": "cmd/site-replication.go",
         "symbol": "(*SiteReplicationSys).PeerPolicyMappingHandler",
         "code": "entityName = foundGroupDN.NormDN",
-        "why": "the code only logs the error of the call and then uses the nil result"
+        "why": "the code only logs the error of the call and then uses the nil result",
+        "proven": true
       },
       {
         "rule": "use-after-error",
         "file": "cmd/site-replication.go",
         "symbol": "(*SiteReplicationSys).PeerPolicyMappingHandler",
         "code": "entityName = foundUserDN.NormDN",
-        "why": "the code only logs the error of the call and then uses the nil result"
+        "why": "the code only logs the error of the call and then uses the nil result",
+        "proven": true
       },
       {
         "rule": "use-after-error",
         "file": "internal/rest/client.go",
         "symbol": "NewClient",
         "code": "u.Host = removeEmptyPort(u.Host)",
-        "why": "the client only becomes offline if url.Parse fails, and the code then uses the nil URL; the failure is not probable, because the text comes from a URL"
+        "why": "the client only becomes offline if url.Parse fails, and the code then uses the nil URL; the failure is not probable, because the text comes from a URL",
+        "proven": true
       },
       {
         "rule": "deferred-nil-error",
@@ -1183,6 +1188,20 @@
         "symbol": "init",
         "code": "outputFile = flag.String(\"o\", *inputFile+\"_proxy.go\", \"output file path\")",
         "why": "The default of the flag o uses the value of the flag i at the start of the program, so it is always _proxy.go."
+      },
+      {
+        "rule": "request-race",
+        "file": "daemon/pkg/plugin/manager_linux.go",
+        "symbol": "(*Manager).enable",
+        "code": "p.Rootfs = filepath.Join(pm.config.Root, p.PluginObj.ID, \"rootfs\")",
+        "why": "Two requests that enable the same plugin assign Rootfs at the same time, before the check that the plugin is enabled. No lock protects the field."
+      },
+      {
+        "rule": "request-race",
+        "file": "daemon/pkg/plugin/manager_linux.go",
+        "symbol": "(*Manager).disable",
+        "code": "c.restart = false",
+        "why": "Two requests that disable or remove the same plugin get the same controller from the map and change it. The lock protects only the map. The code that handles the exit of the plugin also reads the field."
       }
     ]
   },
@@ -1238,7 +1257,8 @@
         "file": "nsqadmin/nsqadmin.go",
         "symbol": "(*NSQAdmin).handleAdminActions",
         "code": "if err := resp.Body.Close(); err != nil {",
-        "why": "the code only logs the error of the call and then uses the nil result"
+        "why": "the code only logs the error of the call and then uses the nil result",
+        "proven": true
       }
     ]
   },
@@ -1390,13 +1410,6 @@
         "why": "No code closes the response body. The function decodes the body and returns."
       },
       {
-        "rule": "http-body-leak",
-        "file": "cmd/syncthing/main.go",
-        "symbol": "http-body-leak",
-        "code": "_, err = http.DefaultClient.Do(req) //nolint:bodyclose // we're exiting in a millisecond",
-        "why": "The code discards the response, so no code can close its body. It has no effect: the process exits immediately after this, as a comment in the code tells."
-      },
-      {
         "rule": "resource-leak",
         "file": "cmd/dev/stgenfiles/main.go",
         "symbol": "generateOneFile",
@@ -1544,7 +1557,8 @@
         "file": "client/tailscale/dns.go",
         "symbol": "(*Client).dnsPOSTRequest",
         "code": "req.Header.Set(\"Content-Type\", \"application/json\")",
-        "why": "NewRequestWithContext gives a nil request for a URL that it cannot parse. The code sets the header before it examines the error, and then panics."
+        "why": "NewRequestWithContext gives a nil request for a URL that it cannot parse. The code sets the header before it examines the error, and then panics.",
+        "proven": true
       },
       {
         "rule": "reply-after-error",
@@ -1617,13 +1631,6 @@
         "rule": "http-body-leak",
         "file": "cmd/stunstamp/stunstamp.go",
         "symbol": "http-body-leak",
-        "code": "resp, err := client.Do(req)",
-        "why": "The return for a status that is not 2xx comes before the defer statement that closes the body."
-      },
-      {
-        "rule": "http-body-leak",
-        "file": "cmd/stunstamp/stunstamp.go",
-        "symbol": "http-body-leak",
         "code": "resp, err := r.c.Do(req)",
         "why": "No code closes the response body: the function examines only the status."
       },
@@ -1636,24 +1643,11 @@
       },
       {
         "rule": "http-body-leak",
-        "file": "control/controlclient/direct.go",
-        "symbol": "http-body-leak",
-        "code": "_, err = c.Do(req)",
-        "why": "The code discards the response, so no code can close its body."
-      },
-      {
-        "rule": "http-body-leak",
-        "file": "feature/c2n/c2n.go",
-        "symbol": "http-body-leak",
-        "code": "_, err = c.Do(req)",
-        "why": "The code discards the response, so no code can close its body."
-      },
-      {
-        "rule": "http-body-leak",
         "file": "tempfork/autocert/internal/acmetest/ca.go",
         "symbol": "http-body-leak",
         "code": "res, err := t.RoundTrip(req)",
-        "why": "The return for a status other than 200 does not close the body."
+        "why": "The return for a status other than 200 does not close the body.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
@@ -1668,14 +1662,16 @@
         "file": "cmd/k8s-nameserver/main.go",
         "symbol": "(*nameserver).lookupIP4:nameserver.ip4",
         "code": "if n.ip4 == nil {",
-        "why": "The function compares n.ip4 with nil before it takes the lock. resetRecords assigns the field with the lock held."
+        "why": "The function compares n.ip4 with nil before it takes the lock. resetRecords assigns the field with the lock held.",
+        "proven": true
       },
       {
         "rule": "unlocked-field-access",
         "file": "cmd/k8s-nameserver/main.go",
         "symbol": "(*nameserver).lookupIP6:nameserver.ip6",
         "code": "if n.ip6 == nil {",
-        "why": "The function compares n.ip6 with nil before it takes the lock. resetRecords assigns the field with the lock held."
+        "why": "The function compares n.ip6 with nil before it takes the lock. resetRecords assigns the field with the lock held.",
+        "proven": true
       },
       {
         "rule": "unlocked-field-access",
@@ -1697,15 +1693,6 @@
         "symbol": "(*Handler).Close:Handler.children",
         "code": "h.children = nil",
         "why": "Close assigns nil to h.children while it holds childrenMu with RLock. Other methods, such as GetChild, read it with the same read lock."
-      },
-      {
-        "rule": "resource-leak",
-        "file": "drive/driveimpl/fileserver.go",
-        "symbol": "NewFileServer",
-        "code": "ln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")",
-        "why": "generateSecretToken only calls crypto/rand.Read, which cannot return an error in Go 1.24+, making the error return path unreachable.",
-        "wrong": true,
-        "proven": true
       },
       {
         "rule": "defer-in-loop",
@@ -1825,7 +1812,8 @@
         "file": "cmd/testwrapper/testwrapper.go",
         "symbol": "runTests",
         "code": "defer r.Close()",
-        "why": "the code only logs the error of the call and then closes the nil pipe"
+        "why": "the code only logs the error of the call and then closes the nil pipe",
+        "proven": true
       },
       {
         "rule": "nil-result-use",
@@ -1977,14 +1965,16 @@
         "file": "builtin/credential/cert/backend.go",
         "symbol": "http-body-leak",
         "code": "response, err := http.Get(crl.CDP.Url)",
-        "why": "No code closes the response body, on the path for status 200 and on the path for each other status."
+        "why": "No code closes the response body, on the path for status 200 and on the path for each other status.",
+        "proven": true
       },
       {
         "rule": "http-body-leak",
         "file": "http/testing.go",
         "symbol": "http-body-leak",
         "code": "if _, err := http.Get(addr + \"/_test/auth?token=\" + token); err != nil {",
-        "why": "The code discards the response, so no code can close its body."
+        "why": "The code discards the response, so no code can close its body.",
+        "proven": true
       },
       {
         "rule": "request-race",
@@ -2202,21 +2192,24 @@
         "file": "builtin/logical/pki/path_intermediate.go",
         "symbol": "(*backend).pathGenerateIntermediate",
         "code": "if (entries.DeltaCRLDistributionPoints != nil && len(entries.DeltaCRLDistributionPoints) > 0) &&",
-        "why": "the code examines err only together with a different condition and then reads the fields of the nil entries"
+        "why": "the code examines err only together with a different condition and then reads the fields of the nil entries",
+        "proven": true
       },
       {
         "rule": "use-after-error",
         "file": "builtin/logical/pki/path_roles.go",
         "symbol": "validateRole",
         "code": "issuerKeyType := strings.ToLower(issuerCertificate.PublicKeyAlgorithm.String())",
-        "why": "the code keeps a warning about the error and then uses the nil certificate"
+        "why": "the code keeps a warning about the error and then uses the nil certificate",
+        "proven": true
       },
       {
         "rule": "use-after-error",
         "file": "builtin/logical/rabbitmq/path_role_create.go",
         "symbol": "(*backend).pathCredsRead",
         "code": "if !isIn200s(resp.StatusCode) {",
-        "why": "the code only logs the error of the call and then uses the nil result"
+        "why": "the code only logs the error of the call and then uses the nil result",
+        "proven": true
       },
       {
         "rule": "deferred-nil-error",
@@ -2301,6 +2294,13 @@
         "symbol": "(*MSSQL).updateUserPass",
         "code": "err = db.QueryRowContext(ctx, \"SELECT 1 FROM master.sys.server_principals where name = N'$1'\", username).Scan(&exists)",
         "why": "The placeholder $1 is between quotes, so the query looks for a login with the name $1. It never finds one, and the code ignores sql.ErrNoRows, so the check for the login has no effect."
+      },
+      {
+        "rule": "request-race",
+        "file": "builtin/logical/pki/metrics.go",
+        "symbol": "(*CertificateCounter).IncrementTotalCertificatesCount",
+        "code": "c.possibleDoubleCountedSerials = append(c.possibleDoubleCountedSerials, newSerial)",
+        "why": "Before the first count is complete, each request that issues a certificate appends to the slice without a lock. Two requests can lose a serial number."
       }
     ]
   },

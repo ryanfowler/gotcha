@@ -15,12 +15,13 @@ func TestResourceMethods(t *testing.T) {
 
 import "sync"
 
-type Pool struct{}
+type Pool struct{ err error }
 
 type Conn struct {
 	mu   sync.Mutex
 	name string
 	uses int
+	err  error
 	res  *connResource
 }
 
@@ -30,7 +31,7 @@ type poolRows struct{ c *Conn }
 
 func (r *poolRows) Close() { r.c.Release() }
 
-func (p *Pool) Acquire() (*Conn, error) { return &Conn{}, nil }
+func (p *Pool) Acquire() (*Conn, error) { return &Conn{}, p.err }
 
 func (c *Conn) Release() {}
 
@@ -38,7 +39,7 @@ func (c *Conn) Exec(query string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.uses++
-	return nil
+	return c.err
 }
 
 func (c *Conn) Name() string { return c.name }

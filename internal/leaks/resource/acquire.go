@@ -11,10 +11,10 @@ import (
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 )
 
-// endlessEdges returns the edges that end a loop over a channel that no code closes. The
-// program does not take these edges.
+// endlessEdges returns the edges that the program does not take: those that end a loop over a channel that no code
+// closes, and those that need the error of a function that never fails.
 func endlessEdges(c *inspect.Checker, fn *ssa.Function) []inspect.Edge {
-	var edges []inspect.Edge
+	edges := c.ImpossibleEdges(fn)
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			receive, ok := instr.(*ssa.UnOp)

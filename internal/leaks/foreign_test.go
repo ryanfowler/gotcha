@@ -44,7 +44,7 @@ import "net/http"
 type Conn struct{}
 type Dialer struct{}
 
-func (c *Conn) WriteMessage(kind int, data []byte) error { return nil }
+func (c *Conn) WriteMessage(kind int, data []byte) error
 func (c *Conn) Close() error                             { return nil }
 
 func (d *Dialer) Dial(url string, header http.Header) (*Conn, *http.Response, error) {
@@ -82,7 +82,7 @@ type Conn interface{ Close() error }
 type Client struct{ Conn }
 type ClientConfig struct{}
 
-func (c *Client) Run(command string) error { return nil }
+func (c *Client) Run(command string) error
 
 func Dial(network, addr string, config *ClientConfig) (*Client, error) { return nil, nil }
 `,
@@ -97,8 +97,8 @@ func Dial(url string) (*Connection, error)            { return nil, nil }
 func (c *Connection) Channel() (*Channel, error)      { return nil, nil }
 func (c *Connection) Close() error                    { return nil }
 func (c *Connection) CloseDeadline(t time.Time) error { return nil }
-func (c *Connection) Ping() error                     { return nil }
-func (c *Channel) Publish(name string) error          { return nil }
+func (c *Connection) Ping() error
+func (c *Channel) Publish(name string) error
 func (c *Channel) Close() error                       { return nil }
 `,
 		"github.com/sirupsen/logrus/logrus.go": `package logrus

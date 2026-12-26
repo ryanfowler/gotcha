@@ -120,7 +120,7 @@ func alwaysWraps(err ssa.Value) token.Pos {
 			continue
 		}
 		made, ok := value.(*ssa.Call)
-		if !ok || resultChanges(ret, result) {
+		if !ok || inspect.ChangesAfterReturn(ret, result) {
 			return token.NoPos
 		}
 		maker := engine.CalleeOf(&made.Call)

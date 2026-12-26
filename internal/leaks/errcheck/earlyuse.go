@@ -79,7 +79,7 @@ func nilOnFailure(c *inspect.Checker, call *ssa.CallCommon) string {
 	if r := c.ResourceFrom(call); r != nil {
 		return r.Name
 	}
-	if fn != nil && c.Pass.ResultOf[FailureAnalyzer].(failures)[fn] {
+	if fn != nil && c.GivesNilWithError(fn) {
 		return plainValue
 	}
 	return ""
@@ -93,7 +93,7 @@ func givesNil(c *inspect.Checker, call *ssa.CallCommon, what string) bool {
 	if standard := engine.CalleeOf(call).Pkg(); fn != nil && standard != nil && (what == response && standard.Path() == "net/http" || what == fileInfo) {
 		return true
 	}
-	return fn != nil && c.Pass.ResultOf[FailureAnalyzer].(failures)[fn]
+	return fn != nil && c.GivesNilWithError(fn)
 }
 
 // plainValue is the name of the result of a function that opens nothing, but gives nil with

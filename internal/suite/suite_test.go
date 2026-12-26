@@ -325,7 +325,8 @@ func TestDependencyFacts(t *testing.T) {
 	}{
 		{"decimal-file-mode", nil},
 		{"constant-iv", nil},
-		{"resource-leak", []string{"gotchahelpers"}},
+		{"resource-leak", []string{"gotchafailures", "gotchahelpers"}},
+		{"use-after-cancel", []string{"gotchahelpers"}},
 		{"use-before-error-check", []string{"gotchafailures", "gotchahelpers"}},
 		{"typed-nil-error", []string{"gotchanilerrors"}},
 		{"nil-result-use", []string{"gotchanilresults"}},
