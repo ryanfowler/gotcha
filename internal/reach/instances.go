@@ -3,6 +3,7 @@ package reach
 import (
 	"fmt"
 	"go/types"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -25,35 +26,77 @@ func valueName(v ssa.Value, at ssa.Instruction) string {
 		return ""
 	}
 	name := claim.FuncID(fn) + "#" + v.Name()
+	var made *ssa.BasicBlock
 	if object, ok := objectOf(v, fn); ok {
 		if object.Global != "" {
 			return "var " + join(object.Global, object.Path)
 		}
 		name = fmt.Sprintf("%s#%d.%s", claim.FuncID(engine.Frame(fn)), object.Param, object.Path)
+	} else if instr, ok := v.(ssa.Instruction); ok {
+		made = instr.Block()
 	}
-	if at != nil {
-		engine.Conditions(at, func(branch *ssa.If, holds bool) {
-			name += fmt.Sprintf("%s%s:%d=%t", inBranch, at.Parent().Name(), branch.Block().Index, holds)
-		})
+	// A function literal that has the value runs only if the code that makes the literal runs.
+	for at != nil {
+		name += placeOf(at, made)
+		at = makerOf(at.Parent())
 	}
 	return name
 }
 
-// inBranch comes before each branch of an if statement in the name of a value.
-const inBranch = " if "
+// inPlace comes before each place in the name of a value, and notWith before the blocks
+// that cannot run together with this place.
+const (
+	inPlace = " at "
+	notWith = "!"
+)
 
-// sameValue reports whether two names of valueName stand for one value. The code must give
-// it to both runs during one call of the function: two branches of one if statement belong
-// to two calls, which can have different values.
+// placeOf names the block of at. The name has the blocks of the function that cannot run
+// together with it for one value: no path goes from one block to the other, unless it goes
+// again to the block made, which makes another value. made can be nil.
+func placeOf(at ssa.Instruction, made *ssa.BasicBlock) string {
+	block, fn := at.Block(), at.Parent()
+	after, before := reachable(block.Succs, made), make(map[*ssa.BasicBlock]bool)
+	if block != made {
+		before = walk(block.Preds, made, func(b *ssa.BasicBlock) []*ssa.BasicBlock { return b.Preds })
+		before[made] = true
+	}
+	place := fmt.Sprintf("%s%s:%d%s", inPlace, fn.Name(), block.Index, notWith)
+	for _, other := range fn.Blocks {
+		if other != block && (!after[other] && !before[other] || engine.MutuallyExclusive(at, other.Instrs[0])) {
+			place += fmt.Sprintf("%d,", other.Index)
+		}
+	}
+	return place
+}
+
+// makerOf returns the instruction that makes the function literal fn. It is nil if fn is no
+// literal, or captures no variables.
+func makerOf(fn *ssa.Function) ssa.Instruction {
+	if fn.Parent() != nil && fn.Referrers() != nil {
+		for _, ref := range *fn.Referrers() {
+			if literal, ok := ref.(*ssa.MakeClosure); ok {
+				return literal
+			}
+		}
+	}
+	return nil
+}
+
+// sameValue reports whether two names of valueName stand for one value. The code must be
+// able to give it to both runs during one call of the function: two branches of one if
+// statement belong to two calls, which can have different values.
 func sameValue(a, b string) bool {
-	aSteps, bSteps := strings.Split(a, inBranch), strings.Split(b, inBranch)
-	if a == "" || aSteps[0] != bSteps[0] {
+	aPlaces, bPlaces := strings.Split(a, inPlace), strings.Split(b, inPlace)
+	if a == "" || aPlaces[0] != bPlaces[0] {
 		return false
 	}
-	for _, step := range aSteps[1:] {
-		block, holds, _ := strings.Cut(step, "=")
-		for _, other := range bSteps[1:] {
-			if otherBlock, otherHolds, _ := strings.Cut(other, "="); block == otherBlock && holds != otherHolds {
+	for _, place := range aPlaces[1:] {
+		at, not, _ := strings.Cut(place, notWith)
+		fn, _, _ := strings.Cut(at, ":")
+		for _, other := range bPlaces[1:] {
+			otherAt, _, _ := strings.Cut(other, notWith)
+			otherFn, block, _ := strings.Cut(otherAt, ":")
+			if fn == otherFn && slices.Contains(strings.Split(not, ","), block) {
 				return false
 			}
 		}
@@ -74,10 +117,12 @@ type instances struct {
 	prog   *engine.Program
 	made   map[string]making   // by the name of the type
 	filled map[types.Type]bool // the arguments of fill
+	// reflects is true if the package makes objects of types that only a run shows.
+	reflects bool
 }
 
 func newInstances(prog *engine.Program, pkg *ssa.Package) *instances {
-	s := &instances{prog, make(map[string]making), make(map[types.Type]bool)}
+	s := &instances{prog: prog, made: make(map[string]making), filled: make(map[types.Type]bool)}
 	init := pkg.Func("init")
 	for _, member := range pkg.Members {
 		if g, ok := member.(*ssa.Global); ok {
@@ -110,33 +155,75 @@ func (s *instances) function(fn *ssa.Function) {
 					s.reflected(x, fn)
 				}
 			case ssa.CallInstruction:
-				// The body of a generic function does not tell which types it makes. The code of
-				// sync/atomic makes no object.
-				if callee := x.Common().StaticCallee(); callee != nil && !inPackage(callee, "sync/atomic") {
-					for _, t := range callee.TypeArgs() {
-						s.add(t, fn, true)
-					}
-				}
+				s.call(x.Common().StaticCallee(), fn)
 			}
 		}
 	}
 }
 
+// call adds the objects that a call of callee in fn can make, although its code does not
+// tell their types here. callee can be nil.
+func (s *instances) call(callee, fn *ssa.Function) {
+	if callee == nil {
+		return
+	}
+	path := packagePath(callee)
+	s.reflects = s.reflects || path == "reflect" && slices.Contains(makers, callee.Name())
+	if path == "sync/atomic" {
+		return // makes no object
+	}
+	for _, t := range callee.TypeArgs() {
+		s.add(t, fn, true)
+		if !slices.Contains(plain, path) {
+			s.fill(t, fn, 0)
+		}
+	}
+}
+
+// plain holds the packages with generic functions that use no reflection for their types.
+var plain = []string{"cmp", "iter", "maps", "slices", "sync"}
+
+// makers are the functions and methods of reflect that make objects.
+var makers = []string{"New", "MakeSlice", "MakeMap", "MakeMapWithSize", "Append", "AppendSlice", "Grow", "Zero"}
+
 // maxFill limits the steps from a value to the objects that other code can make for it.
 const maxFill = 4
 
 // reflected adds the objects that other code can make if it gets the value of box, as
-// json.Unmarshal(data, &servers) does. The value itself is no new object, but reflect.New can
-// also make one from its type.
+// json.Unmarshal(data, &servers) does. The value itself is no new object. But a package that
+// is not in the standard library can also copy it, and reflect can make one from its type.
+// The packages of the program have the field reflects for this.
 func (s *instances) reflected(box *ssa.MakeInterface, fn *ssa.Function) {
-	t := box.X.Type()
-	elem := engine.Deref(t)
-	for _, ref := range *box.Referrers() {
-		if call, ok := ref.(ssa.CallInstruction); ok && inPackage(call.Common().StaticCallee(), "reflect") {
+	elem := engine.Deref(box.X.Type())
+	for _, callee := range receivers(box) {
+		if path := packagePath(callee); path == "reflect" || path != packagePath(fn) && !engine.IsStdlibPkg(path) {
 			s.add(elem, fn, true)
 		}
 	}
 	s.fill(elem, fn, 0)
+}
+
+// receivers returns the functions that get the value v as an argument, also as one of
+// a variable number of arguments.
+func receivers(v ssa.Value) []*ssa.Function {
+	var out []*ssa.Function
+	for _, ref := range *v.Referrers() {
+		switch x := ref.(type) {
+		case ssa.CallInstruction:
+			if callee := x.Common().StaticCallee(); callee != nil {
+				out = append(out, callee)
+			}
+		case *ssa.Store:
+			if element, ok := x.Addr.(*ssa.IndexAddr); ok {
+				for _, use := range *element.X.Referrers() {
+					if list, ok := use.(*ssa.Slice); ok {
+						out = append(out, receivers(list)...)
+					}
+				}
+			}
+		}
+	}
+	return out
 }
 
 // fill adds the objects that code can make to give a value of type t its contents.
@@ -169,9 +256,12 @@ func (s *instances) fill(t types.Type, fn *ssa.Function, depth int) {
 	s.fill(part, fn, depth+1)
 }
 
-// inPackage reports whether fn, which can be nil, is a function of the package path.
-func inPackage(fn *ssa.Function, path string) bool {
-	return fn != nil && fn.Object() != nil && fn.Object().Pkg() != nil && fn.Object().Pkg().Path() == path
+// packagePath returns the path of the package that declares fn, or "".
+func packagePath(fn *ssa.Function) string {
+	if object := engine.Frame(fn).Object(); object != nil && object.Pkg() != nil {
+		return object.Pkg().Path()
+	}
+	return ""
 }
 
 // add adds an object of type t, and the objects that are a part of it.
@@ -199,7 +289,7 @@ func (s *instances) add(t types.Type, fn *ssa.Function, many bool) {
 // the program. The packages must show all the code that makes such objects.
 func (p *Program) oneObject(typ string) bool {
 	m, ok := p.makes[typ]
-	return ok && p.complete && p.pkgs[packageOf(typ)] && !m.Many && p.runsOnce(m.Func)
+	return ok && p.complete && !p.reflects && p.pkgs[packageOf(typ)] && !m.Many && p.runsOnce(m.Func)
 }
 
 // runsOnce reports whether the program calls the function fn at most one time. It is

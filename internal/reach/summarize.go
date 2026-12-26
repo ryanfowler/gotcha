@@ -87,7 +87,7 @@ func summarize(prog *engine.Program, res *lockset.Result, sizes types.Sizes) *Su
 			}
 		}
 	}
-	s.Makes = makes.made
+	s.Makes, s.Reflects = makes.made, makes.reflects
 	return s.Summary
 }
 

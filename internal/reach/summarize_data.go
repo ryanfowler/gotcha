@@ -370,13 +370,18 @@ func returnsNil(fn *ssa.Function) bool {
 // reachable returns the blocks from start, and those that can run after them on a path without
 // the block except.
 func reachable(start []*ssa.BasicBlock, except *ssa.BasicBlock) map[*ssa.BasicBlock]bool {
+	return walk(start, except, func(b *ssa.BasicBlock) []*ssa.BasicBlock { return b.Succs })
+}
+
+// walk returns the blocks from start, and all those that next gives for them, without except.
+func walk(start []*ssa.BasicBlock, except *ssa.BasicBlock, next func(*ssa.BasicBlock) []*ssa.BasicBlock) map[*ssa.BasicBlock]bool {
 	seen := make(map[*ssa.BasicBlock]bool)
 	for work := slices.Clone(start); len(work) > 0; {
 		b := work[len(work)-1]
 		work = work[:len(work)-1]
 		if !seen[b] && b != except {
 			seen[b] = true
-			work = append(work, b.Succs...)
+			work = append(work, next(b)...)
 		}
 	}
 	return seen

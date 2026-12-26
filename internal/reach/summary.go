@@ -62,6 +62,8 @@ type Summary struct {
 	Made []string `json:"made,omitempty"`
 	// Makes tells where the package makes objects of the struct types; see instances.
 	Makes map[string]making `json:"makes,omitempty"`
+	// Reflects is true if the package also makes objects of types that Makes cannot tell.
+	Reflects bool `json:"reflects,omitempty"`
 	// Initial holds the function of each call in the initial value of a package variable.
 	Initial []string `json:"initial,omitempty"`
 	// Tested holds the functions that only the code for tests uses as values or calls,

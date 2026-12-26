@@ -68,9 +68,10 @@ type Program struct {
 	// passed holds the functions of values that not only tests use.
 	passed map[string]bool
 	// makes and once tell how many objects of a type exist; see instances.go.
-	makes   map[string]making
-	once    map[string]bool
-	initial map[string]int // the number of calls in the initial values of package variables
+	makes    map[string]making
+	reflects bool // see Summary.Reflects
+	once     map[string]bool
+	initial  map[string]int // the number of calls in the initial values of package variables
 	// commands holds the function main of each command.
 	commands map[string]bool
 	// privacy keeps the results of private; see private.go.
@@ -206,6 +207,7 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 			p.commands[s.Package+".main"] = true
 		}
 		p.joinMakes(s.Makes)
+		p.reflects = p.reflects || s.Reflects
 		for _, fn := range s.Loops {
 			p.loops[fn] = true
 		}

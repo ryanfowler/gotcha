@@ -2026,6 +2026,47 @@ func (sv *server) some(write bool) {
 	http.HandleFunc("/peek", sv.peek)
 }
 `,
+		".and(": `
+func (sv *server) and(a, b bool) {
+	if a && b {
+		http.HandleFunc("/set", sv.set)
+	} else {
+		http.HandleFunc("/peek", sv.peek)
+	}
+}
+`,
+		".mode(": `
+func (sv *server) mode(m int) {
+	switch m {
+	case 1, 2:
+		http.HandleFunc("/set", sv.set)
+	default:
+		http.HandleFunc("/peek", sv.peek)
+	}
+}
+`,
+		".twice(": `
+func (sv *server) twice(write bool) {
+	if write {
+		http.HandleFunc("/set", sv.set)
+	}
+	if !write {
+		http.HandleFunc("/peek", sv.peek)
+	}
+}
+`,
+		".literal(": `
+func (sv *server) literal(write bool) {
+	if write {
+		http.HandleFunc("/set", sv.set)
+	} else {
+		func() { http.HandleFunc("/peek", sv.peek) }()
+	}
+}
+`,
+		"another(": `
+func another(v any) any { return reflect.New(reflect.TypeOf(v).Elem()).Interface() }
+`,
 		"global.": "\nvar global = newServer()\n",
 	}
 	const twoServers = "The two runs start with the same object, although the program can make more than one object of this type."
@@ -2040,6 +2081,13 @@ func (sv *server) some(write bool) {
 		{name: "one handler of two servers", code: `for range 2 { http.HandleFunc("/both", newServer().both) }`},
 		{name: "one server in two functions", code: `sv := newServer(); go sv.loop(); mux := http.NewServeMux(); sv.routes(mux)`},
 		{name: "one branch for each server", code: `for _, write := range []bool{true, false} { newServer().one(write) }`, open: twoServers, short: true},
+		{name: "two conditions", code: `for _, a := range []bool{true, false} { newServer().and(a, true) }`, open: twoServers},
+		{name: "a case with two values", code: `for _, m := range []int{1, 3} { newServer().mode(m) }`, open: twoServers},
+		{name: "opposite conditions", code: `for _, write := range []bool{true, false} { newServer().twice(write) }`, open: twoServers},
+		{name: "a function literal in a branch", code: `for _, write := range []bool{true, false} { newServer().literal(write) }`, open: twoServers},
+		{name: "a server for each step", code: `for i := range 2 { sv := newServer(); if i == 0 { http.HandleFunc("/set", sv.set); continue }; http.HandleFunc("/peek", sv.peek) }`, open: twoServers},
+		{name: "one server for all steps", code: `sv := newServer(); for i := range 2 { if i == 0 { http.HandleFunc("/set", sv.set); continue }; http.HandleFunc("/peek", sv.peek) }`},
+		{name: "a server of a helper", code: `a := newServer(); b := another(a).(*server); b.s = a.s; http.HandleFunc("/set", a.set); http.HandleFunc("/peek", b.peek)`, open: twoServers},
 		{name: "a branch before the other handler", code: `newServer().some(len(os.Args) > 1)`},
 		{name: "a server of reflection", code: `a, b := newServer(), reflect.New(reflect.TypeFor[server]()).Interface().(*server); b.s = a.s; http.HandleFunc("/set", a.set); http.HandleFunc("/peek", b.peek)`, open: twoServers},
 		{name: "another start of the program", code: `sv := newServer(); if len(os.Args) > 1 { http.HandleFunc("/set", sv.set); os.Args = nil; main(); return }; http.HandleFunc("/peek", sv.peek)`, open: twoServers},
@@ -2057,7 +2105,7 @@ func (sv *server) some(write bool) {
 				}
 			}
 			for _, pkg := range []string{"os", "reflect"} {
-				if strings.Contains(tc.code, pkg+".") {
+				if strings.Contains(code, pkg+".") {
 					code = strings.Replace(code, "import (", "import (\n\t\""+pkg+"\"", 1)
 				}
 			}

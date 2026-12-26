@@ -1,6 +1,7 @@
 package reach
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -12,6 +13,8 @@ func TestOneObject(t *testing.T) {
 type Store struct{ n int }
 
 func New() *Store { return &Store{} }
+
+func Copy(v any) any { return v }
 `
 	const main = `package main
 
@@ -33,7 +36,9 @@ func run() {
 
 var last any
 
-func use(a *app) { last = a }
+var current *app
+
+func use(a *app) { current = a }
 `
 	for _, tc := range []struct {
 		name, more string // more is the text of another file of package main
@@ -53,13 +58,21 @@ func use(a *app) { last = a }
 		{"a generic function", "func makeNew[T any]() *T { return new(T) }\n\nfunc init() { last = makeNew[store.Store]() }", map[string]bool{"main.app": true, "main.part": true}},
 		{"a list of reflection", "func fill(v any) {}\n\nfunc init() { var list []store.Store; fill(&list) }", map[string]bool{"main.app": true, "main.part": true}},
 		{"an exported field", "type config struct{ S *store.Store }\n\nfunc fill(v any) {}\n\nfunc init() { fill(&config{}) }", map[string]bool{"main.app": true, "main.part": true}},
+		{"a generic function with pointers", "func decode[T any]() (t T) { return t }\n\nfunc init() { last = decode[[]*store.Store]() }", map[string]bool{"main.app": true, "main.part": true}},
+		{"a copy of a list", "func init() { current = slices.Clone([]*app{current})[0] }", map[string]bool{"store.Store": true, "main.app": true, "main.part": true}},
+		{"an unknown type", "func again(v any) any { return reflect.New(reflect.TypeOf(v).Elem()).Interface() }", nil},
+		{"a text of a value", "func init() { fmt.Println(current) }", map[string]bool{"store.Store": true, "main.app": true, "main.part": true}},
+		{"other code gets a value", "func init() { last = store.Copy(current) }", map[string]bool{"store.Store": true, "main.part": false}},
 		{"a local value", "func init() { var p part; p.n++; println(p.n) }", map[string]bool{"store.Store": true, "main.app": true, "main.part": true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			more := "package main\n\n" + tc.more
-			if strings.Contains(tc.more, "store.") {
-				more = "package main\n\nimport \"store\"\n\n" + tc.more
+			more := "package main\n"
+			for _, pkg := range []string{"fmt", "reflect", "slices", "store"} {
+				if strings.Contains(tc.more, pkg+".") {
+					more += fmt.Sprintf("\nimport %q\n", pkg)
+				}
 			}
+			more += "\n" + tc.more
 			files := map[string]string{"store/store.go": store, "main/main.go": main, "main/more.go": more}
 			summaries := []*Summary{analyzeSummary(t, files, "store"), analyzeSummary(t, files, "main")}
 			for typ := range map[string]bool{"store.Store": true, "main.app": true, "main.part": true} {
