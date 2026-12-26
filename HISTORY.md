@@ -689,8 +689,16 @@ The rules that follow a text of a request, such as `request-in-sql` and `request
 check that runs only after the text gets to the statement or to the path cannot refuse the text, so it does not make these
 rules silent.
 
-One hundred and twenty-two more rules now also run by default:
+One hundred and twenty-three more rules now also run by default:
 
+- `unchecked-update`: the code ignores the number of changed rows of an UPDATE that takes an amount only if the row has it, as in
+  `UPDATE items SET free = free - $1 WHERE id = $2 AND free >= $1`. If the row has less, the statement changes no row and gives
+  no error, so the code continues as if it had the amount. The rule uses no names of columns. It compares the arguments: the
+  change and the condition must have the same value for the same column. It is thus silent for
+  `SET unread = unread - 1 WHERE unread > 0`. It knows the statements of `database/sql`, sqlx, and pgx, and the calls of gorm.
+  On 110 projects of code searches, it has 49 findings in 40 projects, all correct. In many of them, the text of the error for
+  this call is "insufficient stock", although the call never gives an error for this reason. On 272 ordinary projects with a
+  database or a server, it has 1 finding. This finding is wrong: the condition only keeps a counter above 0.
 - `request-part-panic`: a handler uses a part of a header or a parameter that the request possibly does not have, as in
   `strings.Split(r.Header.Get("Authorization"), " ")[1]`, `header[7:]`, or `r.URL.Query()["id"][0]`. It also reports
   `body["name"].(string)` for a map that the request fills, and `total / limit` for a number of the request that can be 0. The
@@ -874,6 +882,14 @@ One hundred and twenty-two more rules now also run by default:
   findings in 51 projects. 5 findings (4.4%) are wrong: 4 are in transactions of SQLite, where the second write fails, but
   the package does not show the driver, and 1 is in a program that handles one message at a time. A package fact tells
   the rule about the SQLite drivers that a package needs, and the rule is then silent for transactions.
+  The rule now also knows the statements of `database/sql`, sqlx, and pgx, as in `SELECT balance FROM accounts WHERE id = $1`
+  and `UPDATE accounts SET balance = $1 WHERE id = $2`. It is silent for a transaction with the placeholder `?`, because the
+  database is possibly SQLite, and for CockroachDB. For these statements, it has 62 findings in 38 projects. One of them is in
+  correct code: a protocol between servers locks the row (2pc-demo).
+  The rule first knew only fields with a name such as `Balance` or `Stock`. It now uses no list of names, and reports each number
+  that the function reads, changes, and writes. This gave 44 more findings in 16 projects, all correct, such as the number of
+  used coupons, the paid amount of an invoice, and the number of failed logins. On 272 ordinary projects, the rule has 1
+  finding, which is correct.
 - `loose-or`: a query of gorm has a condition and then two alternatives with `Or`. gorm writes no parentheses, so the
   condition does not limit the second alternative. Scans of 31 projects of code searches gave 33 findings in 13 projects,
   all correct. 2 of the projects are copies of each other. In at least 7 projects, a search gives the rows of other companies,

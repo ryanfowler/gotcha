@@ -2,6 +2,7 @@ package inspect
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -45,6 +46,40 @@ func TestColumns(t *testing.T) {
 		got, ok := stmt.Columns()
 		if ok != tc.ok || (ok && got != tc.want) {
 			t.Errorf("Columns(%q) = (%d, %v), want (%d, %v)", tc.query, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestSelectedColumnsAndAssignments(t *testing.T) {
+	statement, _ := ParseSQL("SELECT DISTINCT a.name, COALESCE(a.balance, 0), sum(x), stock::int, id AS number, IFNULL(a, 0) + 1, COALESCE(b, 0) AS b FROM shop.accounts a WHERE id = $1")
+	names, from := statement.SelectedColumns()
+	if got, want := strings.Join(names, " "), "NAME BALANCE  STOCK ID  B"; got != want {
+		t.Errorf("the columns are %q, not %q", got, want)
+	}
+	if got, want := strings.Join(from, " "), "SHOP . ACCOUNTS A WHERE ID = $1"; got != want {
+		t.Errorf("the statement after FROM is %q, not %q", got, want)
+	}
+
+	statement, _ = ParseSQL("UPDATE shop.accounts SET name = ?, balance = ?::int, stock = stock - ?, updated = now(), a = ?::int + 1, b = (SELECT x FROM u WHERE y = 1) WHERE id = ? RETURNING id")
+	table, values, condition := statement.Assignments()
+	if table != "ACCOUNTS" || strings.Join(condition, " ") != "ID = ?" || len(values) != 6 {
+		t.Fatalf("got the table %q, the condition %q, and the values %q", table, condition, values)
+	}
+	for i, want := range []struct {
+		column string
+		index  int
+	}{{"NAME", 0}, {"BALANCE", 1}, {"STOCK", -1}, {"UPDATED", -1}, {"A", -1}, {"B", -1}} {
+		if index := statement.ArgumentAt(values[i].Value); values[i].Column != want.column || index != want.index {
+			t.Errorf("the value %d is for the column %q and has the argument %d, not %v", i, values[i].Column, index, want)
+		}
+	}
+
+	for _, text := range []string{"UPDATE", "UPDATE a", "UPDATE SET", "UPDATE a SET", "UPDATE a SET WHERE", "UPDATE a SET b =", "UPDATE a SET (b, c) = (1, 2)", "SELECT FROM", "SELECT , FROM a", "SELECT COALESCE( FROM a"} {
+		statement, _ := ParseSQL(text)
+		statement.SelectedColumns()
+		_, values, _ := statement.Assignments()
+		for _, set := range values {
+			statement.ArgumentAt(set.Value)
 		}
 	}
 }

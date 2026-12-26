@@ -49,6 +49,7 @@ var factsOf = map[string][]*analysis.Analyzer{
 	report.RuleEndedContext:           {resource.ContextAnalyzer},
 	report.RuleEarlyEnv:               {misuse.EnvAnalyzer},
 	report.RuleLostUpdate:             {misuse.SQLiteAnalyzer},
+	report.RuleUncheckedUpdate:     {misuse.SQLiteAnalyzer},
 	report.RuleRequestInSQL:           {security.TextAnalyzer},
 	report.RuleRequestInPath:          {security.TextAnalyzer},
 	report.RuleRequestInCommand:       {security.TextAnalyzer},
@@ -422,6 +423,7 @@ var checks = []checkEntry{
 	{report.RuleReadableKey, security.CheckPrivateKeys},
 	{report.RuleSkippedLogin, security.CheckSkippedLogins},
 	{report.RuleMissingSecret, security.CheckMissingSecrets},
+	{report.RuleUncheckedUpdate, misuse.CheckUncheckedUpdates},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }
