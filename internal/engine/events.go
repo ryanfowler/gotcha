@@ -30,7 +30,7 @@ var messagePrefixes = []string{"ReadFrom", "ReadMsg", "ReadUDP", "ReadPacket", "
 // false if the loop possibly permits only one such goroutine.
 func (p *Program) StartsForEvent(start ssa.CallInstruction) bool {
 	loop := LoopAround(start)
-	if len(loop) == 0 || startsOne(start) {
+	if len(loop) == 0 || startsOne(start) || slices.ContainsFunc(p.turnsOf(start.Parent()), func(turn ssa.Instruction) bool { return loop[turn.Block()] }) {
 		return false
 	}
 	accepts := false
@@ -39,9 +39,7 @@ func (p *Program) StartsForEvent(start ssa.CallInstruction) bool {
 		for _, instr := range block.Instrs {
 			switch x := instr.(type) {
 			case *ssa.Call:
-				switch name := CalledName(&x.Call); {
-				case name == "Wait" || StartsWithWord(name, "acquire"):
-					return false // possibly a wait for the end of the goroutine
+				switch {
 				case acceptsConn(x) && Dominates(x, start):
 					accepts = true
 				case readsMessage(x):
@@ -50,14 +48,6 @@ func (p *Program) StartsForEvent(start ssa.CallInstruction) bool {
 			case *ssa.UnOp:
 				if x.Op == token.ARROW {
 					return false // possibly a wait for the end of the goroutine
-				}
-			case *ssa.Send:
-				if p.permitsOne(x.Chan) {
-					return false
-				}
-			case *ssa.Select:
-				if slices.ContainsFunc(x.States, func(s *ssa.SelectState) bool { return s.Dir == types.SendOnly && p.permitsOne(s.Chan) }) {
-					return false
 				}
 			}
 		}
@@ -147,13 +137,80 @@ func readsMessage(call *ssa.Call) bool {
 
 func isErrorType(t types.Type) bool { return types.Identical(t, types.Universe.Lookup("error").Type()) }
 
-// permitsOne reports whether a loop that sends to the channel ch before each goroutine possibly permits only one goroutine at a
-// time: the channel is a semaphore, and the package does not show that it has room for more values.
+// maxTurnDepth limits the calls that indexTurns follows.
+const maxTurnDepth = 3
+
+// PossiblyAlone reports whether the function of call possibly waits before the call until the goroutines that make the same call
+// end it, such as with a channel that has room for one value.
+func (p *Program) PossiblyAlone(call ssa.CallInstruction) bool {
+	never := func(ssa.Instruction) bool { return false }
+	return slices.ContainsFunc(p.turnsOf(call.Parent()), func(turn ssa.Instruction) bool { return turn != call && Reaches(turn, call, never, nil) })
+}
+
+// turnsOf returns the instructions of fn that possibly wait until a different goroutine ends its work, or that permit only one
+// goroutine to continue.
+func (p *Program) turnsOf(fn *ssa.Function) []ssa.Instruction {
+	p.turnOnce.Do(p.indexTurns)
+	return p.turns[fn]
+}
+
+func (p *Program) indexTurns() {
+	p.turns = make(map[*ssa.Function][]ssa.Instruction)
+	calls := make(map[*ssa.Function][]*ssa.Call) // the calls of each function
+	var found []*ssa.Function
+	add := func(instr ssa.Instruction) {
+		fn := instr.Parent()
+		if len(p.turns[fn]) == 0 {
+			found = append(found, Declared(fn))
+		}
+		p.turns[fn] = append(p.turns[fn], instr)
+	}
+	for _, fn := range p.Funcs {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if p.takesTurn(instr) {
+					add(instr)
+				} else if call, ok := instr.(*ssa.Call); ok && !acceptsConn(call) && !readsMessage(call) {
+					if callee := Declared(call.Call.StaticCallee()); callee != nil && callee.Pkg == p.SSA.Pkg {
+						calls[callee] = append(calls[callee], call)
+					}
+				}
+			}
+		}
+	}
+	for range maxTurnDepth {
+		callees := found
+		found = nil
+		for _, fn := range callees {
+			for _, call := range calls[fn] {
+				add(call)
+			}
+		}
+	}
+}
+
+// takesTurn reports whether instr itself is such an instruction; see turnsOf.
+func (p *Program) takesTurn(instr ssa.Instruction) bool {
+	switch x := instr.(type) {
+	case *ssa.Send:
+		return p.permitsOne(x.Chan)
+	case *ssa.Select:
+		return slices.ContainsFunc(x.States, func(s *ssa.SelectState) bool { return s.Dir == types.SendOnly && p.permitsOne(s.Chan) })
+	case *ssa.UnOp:
+		return x.Op == token.ARROW && len(*x.Referrers()) == 0 // a token
+	case *ssa.Call:
+		name := CalledName(&x.Call)
+		return name == "Wait" || StartsWithWord(name, "acquire") || strings.HasPrefix(name, "CompareAndSwap")
+	}
+	return false
+}
+
+// permitsOne reports whether the channel ch is possibly a semaphore for one goroutine: the package does not show that it has
+// room for more values.
 func (p *Program) permitsOne(ch ssa.Value) bool {
 	ch = Origin(ch)
-	made, ok := ch.(*ssa.MakeChan)
-	if ok {
-		return isAtMostOne(made.Size)
+	if made, ok := ch.(*ssa.MakeChan); ok {
+		return !hasRoom(made)
 	}
 	load, ok := ch.(*ssa.UnOp)
 	if !ok {
@@ -168,13 +225,14 @@ func (p *Program) permitsOne(ch ssa.Value) bool {
 	stored := p.origins.fields[key]
 	return !ok || p.origins.exposedFields[key] || len(stored) == 0 || slices.ContainsFunc(stored, func(v ssa.Value) bool {
 		made, ok := Origin(v).(*ssa.MakeChan)
-		return !ok || isAtMostOne(made.Size)
+		return !ok || !hasRoom(made)
 	})
 }
 
-func isAtMostOne(size ssa.Value) bool {
-	number, ok := size.(*ssa.Const)
-	return ok && number.Value != nil && constant.Compare(number.Value, token.LEQ, constant.MakeInt64(1))
+// hasRoom reports whether the channel has room for more than one value. A size that is not constant can be 1.
+func hasRoom(made *ssa.MakeChan) bool {
+	number, ok := made.Size.(*ssa.Const)
+	return ok && number.Value != nil && constant.Compare(number.Value, token.GTR, constant.MakeInt64(1))
 }
 
 // startsOne reports whether start runs only for a value that the function changes, such as a flag that tells that the

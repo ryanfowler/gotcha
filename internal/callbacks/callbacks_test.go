@@ -250,6 +250,123 @@ func (s *Server) RunLimited(l net.Listener) {
 	}
 }
 `, map[string]string{"Server.Handler": "goroutine again turn", "Server.Limited": "goroutine again events"}},
+		{"other semaphores", `
+import (
+	"net"
+	"sync/atomic"
+)
+
+type Server struct {
+	one                        chan bool
+	busy                       atomic.Bool
+	Sized, Helper, Inner, Flag func(net.Conn)
+}
+
+func New(limit int) *Server { return &Server{one: make(chan bool, limit)} }
+
+func (s *Server) take() { s.one <- true }
+
+func (s *Server) Run(l net.Listener) {
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		s.one <- true
+		go func() { s.Sized(c); <-s.one }()
+	}
+}
+
+func (s *Server) RunHelper(l net.Listener) {
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		s.take()
+		go func() { s.Helper(c); <-s.one }()
+	}
+}
+
+func (s *Server) RunInner(l net.Listener) {
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		go func() { s.one <- true; s.Inner(c); <-s.one }()
+		go s.flag(c)
+	}
+}
+
+func (s *Server) flag(c net.Conn) {
+	if s.busy.CompareAndSwap(false, true) {
+		s.Flag(c)
+		s.busy.Store(false)
+	}
+}
+`, map[string]string{
+			"Server.Sized": "goroutine again turn", "Server.Helper": "goroutine again turn",
+			"Server.Inner": "goroutine again events turn", "Server.Flag": "goroutine again events turn",
+		}},
+		{"sessions that other functions keep", `
+import "net"
+
+type Session interface{ Data(b []byte) }
+
+type Server struct {
+	open     map[string]Session
+	list     [8]Session
+	last     Session
+	makes    func() Session
+	Handlers map[string]Handler
+}
+
+type Handler interface{ Serve(net.Conn) }
+
+func (s *Server) Handle(name string, h Handler) { s.Handlers[name] = h }
+
+func (s *Server) Run(l net.Listener) {
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		id := c.RemoteAddr().String()
+		keep(s.open, id, s.makes())
+		go s.handle(id, c)
+	}
+}
+
+func keep(open map[string]Session, id string, session Session) { open[id] = session }
+
+func (s *Server) handle(id string, c net.Conn) {
+	s.open[id].Data(nil)
+	s.Handlers[id].Serve(c)
+}
+`, map[string]string{"Handler.Serve": "goroutine again events"}},
+		{"a pointer to a session", `
+import "net"
+
+type Session interface{ Data(b []byte) }
+
+type Server struct { last Session; makes func() Session }
+
+func (s *Server) Run(l net.Listener) {
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		set(&s.last, s.makes())
+		go s.handle(c)
+	}
+}
+
+func set(to *Session, session Session) { *to = session }
+
+func (s *Server) handle(net.Conn) { s.last.Data(nil) }
+`, map[string]string{}},
 		{"two servers for one handler", `
 import "net"
 

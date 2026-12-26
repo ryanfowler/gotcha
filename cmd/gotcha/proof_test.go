@@ -180,6 +180,13 @@ func routes() []string {
 	return []string{"/send"}
 }
 `},
+	{name: "turn", code: counts + `
+func routes() []string {
+	c := &counter{}
+	events.HandleInTurn(c.count())
+	return []string{"/send"}
+}
+`},
 	{name: "period", rule: report.RuleProtectedData, shows: "race", code: watcher + `
 func (w *watch) get(http.ResponseWriter, *http.Request) { w.peek("") }
 
@@ -315,6 +322,7 @@ type server struct {
 	handler Handler
 	open    func() Session
 	alone   AloneFunc
+	turn    TurnFunc
 	token   chan bool
 	q       queue
 }
@@ -364,11 +372,15 @@ func (s *server) keepSessions() {
 		if err != nil {
 			return
 		}
-		sessionsMu.Lock()
-		sessions[id] = s.open()
-		sessionsMu.Unlock()
+		keep(sessions, id, s.open())
 		go s.use(id, message)
 	}
+}
+
+func keep(all map[int]Session, id int, session Session) {
+	sessionsMu.Lock()
+	all[id] = session
+	sessionsMu.Unlock()
 }
 
 func (s *server) use(id int, message string) {
@@ -381,8 +393,10 @@ func (s *server) use(id int, message string) {
 // AloneFunc runs in a goroutine for each message, but only one at a time.
 type AloneFunc func(message string)
 
-func HandleAlone(f AloneFunc) {
-	go (&server{alone: f, token: make(chan bool, 1), q: newQueue()}).runAlone()
+func HandleAlone(f AloneFunc) { handleSome(f, 1) }
+
+func handleSome(f AloneFunc, limit int) {
+	go (&server{alone: f, token: make(chan bool, limit), q: newQueue()}).runAlone()
 }
 
 func (s *server) runAlone() {
@@ -394,6 +408,25 @@ func (s *server) runAlone() {
 		s.token <- true
 		go func() {
 			s.alone(message)
+			<-s.token
+		}()
+	}
+}
+
+// HandleInTurn runs f in a goroutine for each message. The goroutines wait for each other.
+func HandleInTurn(f TurnFunc) { go (&server{turn: f, token: make(chan bool, 1), q: newQueue()}).runInTurn() }
+
+type TurnFunc func(message string)
+
+func (s *server) runInTurn() {
+	for {
+		message, err := s.q.Receive()
+		if err != nil {
+			return
+		}
+		go func() {
+			s.token <- true
+			s.turn(message)
 			<-s.token
 		}()
 	}

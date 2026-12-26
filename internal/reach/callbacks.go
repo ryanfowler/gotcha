@@ -140,7 +140,8 @@ func (s *summarizer) boxed(in string, box *ssa.MakeInterface) {
 
 // launch records that code runs target because of the instruction at. c has the properties of the call.
 func (s *summarizer) launch(c call, target callback, run facts.CallbackRun, at ssa.Instruction) {
-	locked := run.Has(facts.RunLocked)
+	ofLoop := run.Has(facts.RunInGoroutine) && !run.Has(facts.RunForEvents)
+	locked := run.Has(facts.RunLocked) || run.Has(facts.RunInTurn) && !ofLoop
 	if run.Has(facts.RunForEvents) {
 		s.enter(entry{Func: target.id, Frame: target.frame(at), In: c.Caller, Event: true, Locked: locked})
 		return

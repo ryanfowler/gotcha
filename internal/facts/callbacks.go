@@ -16,7 +16,8 @@ const (
 	RunForEvents
 	// RunLocked: the package can hold a lock during the run.
 	RunLocked
-	// RunInTurn: the goroutine can also run other callbacks, one after the other.
+	// RunInTurn: the package possibly runs only one callback at a time: a goroutine runs different callbacks one after the
+	// other, or a goroutine waits for the end of the callback of a different goroutine.
 	RunInTurn
 )
 

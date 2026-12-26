@@ -22,10 +22,8 @@ type sites struct {
 	// can also be for this run only, such as the handler of a session.
 	own map[*ssa.Parameter]bool
 	// loops holds, for a function literal that is a goroutine for each event, the loop that starts it.
-	loops map[*ssa.Function]map[*ssa.BasicBlock]bool
-	// written holds the fields (engine.FieldKey) and the package variables (*ssa.Global) that the goroutines change, or whose
-	// elements they change.
-	written map[any]bool
+	loops   map[*ssa.Function]map[*ssa.BasicBlock]bool
+	written changes
 	work    []*ssa.Function
 	methods map[string][]*ssa.Function // the results of implementations
 }
@@ -38,6 +36,7 @@ func (s *sites) slots() []facts.CallbackSlot {
 	if len(calls) == 0 {
 		return nil
 	}
+	s.written = s.changes()
 	ofEvents, ofOthers := s.runs(calls, true), s.runs(calls, false)
 	var out []facts.CallbackSlot
 	for slot := range calls {
@@ -133,36 +132,25 @@ func slotOfCall(common *ssa.CallCommon) string {
 
 // follow finds the functions that the goroutines run; see sites.events.
 func (s *sites) follow(events bool) {
-	s.events, s.written = events, make(map[any]bool)
-	for known := -1; known < len(s.written); {
-		known = len(s.written)
-		s.search() // again if there are new writes, because they change what is shared
-	}
-}
-
-func (s *sites) search() {
+	s.events = events
 	s.reached = make(map[*ssa.Function]facts.CallbackRun)
 	s.own = make(map[*ssa.Parameter]bool)
 	s.loops = make(map[*ssa.Function]map[*ssa.BasicBlock]bool)
 	for _, fn := range s.prog.Funcs {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
-				switch x := instr.(type) {
-				case ssa.CallInstruction:
-					if !startsGoroutine(x) || engine.Joins(x) {
-						s.give(x)
-					} else {
-						s.start(x)
-					}
-				case *ssa.MakeInterface:
-					s.box(x)
+				if start, ok := instr.(ssa.CallInstruction); ok && startsGoroutine(start) && !engine.Joins(start) {
+					s.start(start)
+					continue
 				}
+				s.supplied(instr, func(fn *ssa.Function, how facts.CallbackRun) {
+					s.reach(fn, how, func(int) bool { return false })
+				})
 			}
 		}
 	}
 	for i := 0; i < len(s.work); i++ {
 		for _, b := range s.work[i].Blocks {
-			s.noteWrites(b)
 			for _, instr := range b.Instrs {
 				if call, ok := instr.(ssa.CallInstruction); ok {
 					s.call(call)
@@ -173,89 +161,46 @@ func (s *sites) search() {
 	s.work = nil
 }
 
-// noteWrites records the fields that the block changes, or whose elements it changes.
-func (s *sites) noteWrites(b *ssa.BasicBlock) {
-	for _, instr := range b.Instrs {
-		var changed ssa.Value
-		switch x := instr.(type) {
-		case *ssa.Store:
-			changed = x.Addr
-			if element, ok := changed.(*ssa.IndexAddr); ok {
-				changed = element.X
-			}
-		case *ssa.MapUpdate:
-			changed = x.Map
-		}
-		if load, ok := changed.(*ssa.UnOp); ok {
-			changed = load.X
-		}
-		if name := variable(changed); name != nil {
-			s.written[name] = true
-		}
-	}
-}
-
-// variable returns the key of a field or a package variable in sites.written, or nil.
-func variable(addr ssa.Value) any {
-	switch x := addr.(type) {
-	case *ssa.Global:
-		return x
-	case *ssa.FieldAddr:
-		if key, ok := engine.ResolveFieldKey(x); ok {
-			return key
-		}
-	}
-	return nil
-}
-
 // start reaches the function that a goroutine starts with.
 func (s *sites) start(call ssa.CallInstruction) {
 	common := call.Common()
-	loops := engine.LoopAround(call)
-	for b := range loops {
-		s.noteWrites(b)
-	}
 	if callee := common.StaticCallee(); engine.StartsArgument(callee) {
 		s.reach(engine.FunctionOf(common.Args[len(common.Args)-1]), s.at(call)|facts.RunInGoroutine, func(int) bool { return false })
 		return
 	} else if callee != nil && callee.Parent() != nil {
-		s.loops[callee] = loops
+		s.loops[callee] = engine.LoopAround(call)
 	}
 	s.call(call)
 }
 
-// give reaches the functions that the package gives to a function of a dependency, which runs them in a goroutine.
-func (s *sites) give(call ssa.CallInstruction) {
-	common := call.Common()
-	callee := common.StaticCallee()
-	if callee == nil || callee.Pkg == s.prog.SSA.Pkg {
-		return
-	}
-	for _, arg := range common.Args {
-		if fn := engine.FunctionOf(arg); fn != nil {
-			s.supply(fn, s.Use(arg, call))
+// supplied calls run for each function that the instruction gives to a goroutine of a dependency: the function is an argument, or
+// the method of a value that the package converts to an interface of the dependency.
+func (s *sites) supplied(instr ssa.Instruction, run func(fn *ssa.Function, how facts.CallbackRun)) {
+	supply := func(fn *ssa.Function, how facts.CallbackRun) {
+		if fn != nil && how.Has(facts.RunInGoroutine) {
+			run(fn, how)
 		}
 	}
-}
-
-// box reaches the methods of a value that a dependency runs in a goroutine, because the package converts the value to an
-// interface of the dependency.
-func (s *sites) box(box *ssa.MakeInterface) {
-	iface, ok := box.Type().Underlying().(*types.Interface)
-	if !ok {
-		return
-	}
-	for method := range iface.Methods() {
-		if run := s.Method(method); run != 0 {
-			s.supply(s.methodOf(box.X.Type(), method), run)
+	switch x := instr.(type) {
+	case ssa.CallInstruction:
+		if callee := x.Common().StaticCallee(); callee == nil || callee.Pkg == s.prog.SSA.Pkg {
+			return
 		}
-	}
-}
-
-// supply reaches a function that a goroutine of a dependency runs.
-func (s *sites) supply(fn *ssa.Function, run facts.CallbackRun) {
-	if run.Has(facts.RunInGoroutine) {
-		s.reach(fn, run, func(int) bool { return false })
+		for _, arg := range x.Common().Args {
+			if fn := engine.FunctionOf(arg); fn != nil {
+				supply(fn, s.Use(arg, x))
+			}
+		}
+	case *ssa.MakeInterface:
+		iface, ok := x.Type().Underlying().(*types.Interface)
+		if !ok {
+			return
+		}
+		for method := range iface.Methods() {
+			if how := s.Method(method); how != 0 {
+				supply(s.methodOf(x.X.Type(), method), how)
+			}
+		}
 	}
 }
 
@@ -273,7 +218,10 @@ func (s *sites) call(call ssa.CallInstruction) {
 	run, common := s.runAt(call), call.Common()
 	callees, args := []*ssa.Function{engine.Declared(common.StaticCallee())}, common.Args
 	if common.IsInvoke() {
-		callees, args = s.implementations(common), append([]ssa.Value{common.Value}, args...)
+		if callees = s.implementations(common); len(callees) > maxImplementations {
+			return
+		}
+		args = append([]ssa.Value{common.Value}, args...)
 	}
 	for _, fn := range callees {
 		s.reach(fn, run, func(i int) bool { return i < len(args) && !s.sharedAt(call, args[i]) })
@@ -352,9 +300,6 @@ func (s *sites) implementations(common *ssa.CallCommon) []*ssa.Function {
 			out = append(out, fn)
 		}
 	}
-	if len(out) > maxImplementations {
-		out = nil
-	}
 	s.methods[key] = out
 	return out
 }
@@ -376,7 +321,7 @@ func (s *sites) sharedAfter(v ssa.Value, seen map[ssa.Value]bool) bool {
 	case *ssa.Const, *ssa.Function:
 		return true
 	case *ssa.Global:
-		return !s.written[x]
+		return !s.written.has(x)
 	case *ssa.Parameter:
 		return !s.own[x]
 	case *ssa.FreeVar:
@@ -399,14 +344,13 @@ func (s *sites) sharedAfter(v ssa.Value, seen map[ssa.Value]bool) bool {
 		}
 		return true
 	case *ssa.FieldAddr:
-		name := variable(x)
-		return name != nil && !s.written[name] && from(x.X)
+		return !s.written.has(x) && from(x.X)
 	case *ssa.UnOp:
 		return from(x.X)
 	case *ssa.IndexAddr:
-		return from(x.X)
+		return !s.written.has(x) && from(x.X)
 	case *ssa.Lookup:
-		return from(x.X)
+		return !s.written[elementOf(x.X)] && from(x.X)
 	case *ssa.Extract:
 		if call, ok := x.Tuple.(*ssa.Call); ok {
 			return s.resultShared(call, x.Index, from)

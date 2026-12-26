@@ -161,6 +161,9 @@ func (r *Runs) at(call ssa.CallInstruction) facts.CallbackRun {
 	} else if r.locks.MayHoldAt(call) {
 		run |= facts.RunLocked
 	}
+	if r.prog.PossiblyAlone(call) {
+		run |= facts.RunInTurn
+	}
 	return run
 }
 
