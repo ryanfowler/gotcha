@@ -35,7 +35,7 @@ var (
 // sshOptionSink finds the hosts for ssh, and gitOptionSink the arguments of the commands in writesOutput.
 var (
 	gitOptionSink = newOptionSink(facts.AsGitOption, gitArguments)
-	sshOptionSink = newOptionSink(facts.AsSSHOption, sshHost)
+	sshOptionSink = newOptionSink(facts.AsSSHOption, sshOption)
 	optionFlow    = requestFlow{
 		gives:  givesRequestText,
 		builds: sqlFlow.builds,
@@ -51,6 +51,7 @@ func newOptionSink(place facts.TextPlace, find func(args []string) []int) textSi
 		flow:          optionFlow,
 		packages:      []string{"os/exec"},
 		runsArguments: true,
+		examines:      refusesOptions,
 		inCall: func(t *textUses, flow requestFlow, call *ssa.Call, _ string) (sources []ssa.Value) {
 			for _, line := range t.commandLines(call) {
 				args := renderLine(line)
@@ -163,23 +164,36 @@ func isGitFlag(option string) bool {
 		inspect.MadeOf(option[1:], inspect.Digits) || inspect.MadeOf(option[2:], inspect.Digits)
 }
 
-// sshHost returns the argument with the host for ssh. Without a different argument after it, ssh does not start a
-// program, because it has no host if this argument is an option.
-func sshHost(args []string) []int {
+// sshOption returns the host for ssh if ssh can interpret it as an option. Without a different argument after it, ssh
+// does not start a program, because it has no host if this argument is an option.
+func sshOption(args []string) []int {
 	if path.Base(args[0]) != "ssh" {
 		return nil
 	}
-	for i := 1; i+1 < len(args); i++ {
-		switch arg := args[i]; {
-		case strings.HasPrefix(arg, otherText):
-			return []int{i}
-		case !isOption(arg) || arg == "--" || strings.HasPrefix(arg, "-"+otherText):
-			return nil
-		case len(arg) == 2 && strings.Contains(sshValues, arg[1:]):
-			i++
-		}
+	if host := sshHost(args); host > 0 && host+1 < len(args) && args[host-1] != "--" {
+		return []int{host}
 	}
 	return nil
+}
+
+// sshHost returns the index of the host in the arguments of ssh, or 0 if it is not known.
+func sshHost(args []string) int {
+	for i := 1; i < len(args); i++ {
+		switch arg := args[i]; {
+		case arg == "--":
+			if i+1 == len(args) || args[i+1] == manyArguments {
+				return 0
+			}
+			return i + 1
+		case arg == manyArguments || strings.HasPrefix(arg, "-"+otherText):
+			return 0
+		case !isOption(arg):
+			return i
+		case strings.IndexAny(arg[1:], sshValues) == len(arg)-2:
+			i++ // the last letter uses the next argument, as in -p and -tp
+		}
+	}
+	return 0
 }
 
 // isOption reports whether text is an option of a program, such as -v.
