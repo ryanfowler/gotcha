@@ -18,10 +18,11 @@ const searchFilter = 6
 
 var (
 	makesSearch = engine.NewFuncSet(map[string]string{ldapPackages: "NewSearchRequest"})
-	// getsLDAPName matches the functions that get a name or a filter, and do not examine it.
+	// getsLDAPName matches the functions that get a name or a filter, and do not examine it. Bind examines a name if it
+	// is before the search: a login with this name and the password is then correct.
 	getsLDAPName = engine.NewFuncSet(map[string]string{
 		ldapPackages: "New*",
-		"(*github.com/go-ldap/ldap/v*.Conn) (github.com/go-ldap/ldap/v*.Client) (*gopkg.in/ldap.v2.Conn) (*gopkg.in/ldap.v3.Conn)": "*",
+		"(*github.com/go-ldap/ldap/v*.Conn) (github.com/go-ldap/ldap/v*.Client) (*gopkg.in/ldap.v2.Conn) (*gopkg.in/ldap.v3.Conn)": "Search*",
 	})
 	replacesText = engine.NewFuncSet(map[string]string{"strings": "Replace ReplaceAll"})
 	// namesLDAPUser matches the names of parameters and fields with the name that a person gives for a login or a search.

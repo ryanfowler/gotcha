@@ -120,6 +120,14 @@ func (p *person) ofReceiver() {
 	ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, "(uid="+p.Username+")", nil, nil)
 }
 
+func AfterLogin(username, password string) error {
+	if err := conn.Bind("uid="+username+",dc=x", password); err != nil {
+		return err
+	}
+	ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, "(uid="+username+")", nil, nil)
+	return nil
+}
+
 func Attribute(login string, c config) {
 	ldap.NewSearchRequest("uid="+login, 2, 0, 0, 0, false, "("+login+"=a)", nil, nil)
 	ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, "(uid="+c.Username+")", nil, nil)
