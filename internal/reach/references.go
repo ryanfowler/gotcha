@@ -85,6 +85,9 @@ func (r *references) typeOf(from string, t types.Type) {
 			r.typeOf(from, field.Type())
 		}
 	case *types.Named:
+		for arg := range x.TypeArgs().Types() {
+			r.typeOf(from, arg) // the type of a library can have a part of this type
+		}
 		if types.IsInterface(x) || x.Obj().Pkg() == nil || engine.IsStdlibPkg(x.Obj().Pkg().Path()) {
 			return
 		}

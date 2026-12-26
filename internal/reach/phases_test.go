@@ -151,6 +151,9 @@ func main() { global.get(); go global.get() }
 		{"a function that other programs can run", `
 func main() { sub.Set() }
 `, false},
+		{"other programs can call the function that calls the reader", `
+func main() { sub.Set() } // unused in sub calls sub.Read
+`, false},
 		{"one goroutine of a group", `
 func main() { var wg sync.WaitGroup; wg.Go(func() { run() }); wg.Wait() }
 func run() { global.set(); global.get() }
@@ -212,6 +215,21 @@ func init() { go println(fmt.Sprint(whole{})) }
 func init() { global.set() }
 func main() {}
 `, false},
+		{"a library calls a method of a type argument", `
+type part struct{}
+func (part) String() string { return fmt.Sprint(global.get()) }
+func init() { go func() { _ = fmt.Sprint(sql.Null[part]{Valid: true}) }() }
+func init() { global.set() }
+func main() {}
+`, false},
+		{"a library calls a method of a type argument of a field", `
+type part struct{}
+func (part) String() string { return fmt.Sprint(global.get()) }
+type row struct{ val sql.Null[part] }
+func init() { go func() { _ = fmt.Sprint(row{}) }() }
+func init() { global.set() }
+func main() {}
+`, false},
 		{"only main starts a method value", `
 func init() { global.set() }
 func main() { read := global.get; go read() }
@@ -256,7 +274,7 @@ func serve(http.ResponseWriter, *http.Request) { global.set(); global.get() }
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			imports := ""
-			for _, pkg := range []string{"context", "fmt", "net/http", "runtime", "sub", "sync", "time"} {
+			for _, pkg := range []string{"context", "database/sql", "fmt", "net/http", "runtime", "sub", "sync", "time"} {
 				name := pkg[strings.LastIndex(pkg, "/")+1:]
 				if strings.Contains(tc.code, " "+name+".") || strings.Contains(tc.code, "("+name+".") {
 					imports += "\nimport \"" + pkg + "\"\n"
@@ -264,13 +282,16 @@ func serve(http.ResponseWriter, *http.Request) { global.set(); global.get() }
 			}
 			files := map[string]string{
 				"main/store.go": store, "main/main.go": "package main\n" + imports + tc.code,
-				"sub/sub.go": "package sub\n\nvar n int\n\nfunc Set() { n++ }\nfunc Get() { println(n) }\n",
+				"sub/sub.go": "package sub\n\nvar n int\n\nfunc Set() { n++ }\nfunc Get() { println(n) }\nfunc Read() { read() }\nfunc read() { println(n) }\nfunc unused() { Read() }\n",
 			}
 			summaries := []*Summary{analyzeSummary(t, files, "main")}
 			change, use := "(*main.store).set", "(*main.store).get"
 			if strings.Contains(tc.code, "sub.") {
 				summaries = append(summaries, analyzeSummary(t, files, "sub"))
 				change, use = "sub.Set", "sub.Get"
+				if strings.Contains(tc.code, "sub.Read") {
+					use = "sub.read"
+				}
 			}
 			about := &claim.Claim{
 				Use:     claim.Access{Place: claim.Place{Func: use}},

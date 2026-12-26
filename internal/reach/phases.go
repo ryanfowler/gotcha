@@ -97,14 +97,11 @@ func (p *Program) runsInInit(fn string) bool {
 	return p.duringInit[fn]
 }
 
-// neverRuns reports whether no command of the program can come to the function fn. A function without a caller also counts as a
-// start if other programs can call it.
+// neverRuns reports whether no command of the program can come to the function fn. Each function that other programs can call also
+// counts as a start.
 func (p *Program) neverRuns(fn string) bool {
 	if p.running == nil {
-		callers := p.runners()
-		starts := func(fn string) bool {
-			return isInit(fn) || p.commands[fn] || !p.onlyHere(fn) && len(callers.callers[fn])+len(callers.starters[fn]) == 0
-		}
+		starts := func(fn string) bool { return isInit(fn) || p.commands[fn] || !p.onlyHere(fn) }
 		p.running = p.named(slices.DeleteFunc(sorted(p.refs), func(fn string) bool { return strings.HasPrefix(fn, ofType) || !starts(fn) }))
 	}
 	return p.onlyHere(fn) && !p.running[fn]
@@ -134,7 +131,7 @@ func (p *Program) addThreads(at claim.Place, out threads) bool {
 			out[thread{fn: mainThread}] = true
 		case len(s.starters[at.Func]) > 0:
 			out[thread{at.Func, at.Object}] = true
-		case len(s.callers[at.Func]) == 0 && !p.neverRuns(at.Func):
+		case !p.neverRuns(at.Func) && !slices.ContainsFunc(s.callers[at.Func], func(c incoming) bool { return !p.neverRuns(c.Caller) }):
 			return false // a different program can call it, or a call that the summaries do not show
 		}
 		for _, c := range s.callers[at.Func] {
