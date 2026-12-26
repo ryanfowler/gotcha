@@ -42,7 +42,7 @@ var sharedDomains = inspect.Words(".vercel.app .netlify.app .herokuapp.com .gith
 func CheckOriginChecks(c *inspect.Checker) {
 	var lists map[*ssa.Global]*textList
 	reported := make(map[*ssa.Function]bool)
-	examine := func(permits func(origin string, visit func(*ssa.Call, []any)) bool) {
+	examine := func(permits func(origin string, visit func(*ssa.Call, []any)) permission) {
 		if lists == nil {
 			lists = constantLists(c.FuncsAndInit())
 		}
@@ -52,7 +52,7 @@ func CheckOriginChecks(c *inspect.Checker) {
 				continue
 			}
 			for _, origin := range part.hostileOrigins() {
-				if permits(origin, nil) {
+				if permits(origin, nil).given {
 					reported[check] = true
 					reportOriginCheck(c, part, origin)
 					break
@@ -74,7 +74,7 @@ func CheckOriginChecks(c *inspect.Checker) {
 					}
 				case *ssa.Store:
 					if check := originFunc(x); check != nil {
-						examine(func(origin string, visit func(*ssa.Call, []any)) bool {
+						examine(func(origin string, visit func(*ssa.Call, []any)) permission {
 							return returnsTrue(check, origin, lists, visit)
 						})
 					}
@@ -82,21 +82,28 @@ func CheckOriginChecks(c *inspect.Checker) {
 			}
 		}
 		if source != nil {
-			examine(func(origin string, visit func(*ssa.Call, []any)) bool {
+			examine(func(origin string, visit func(*ssa.Call, []any)) permission {
 				return permitsOrigin(source, origin, lists, visit)
 			})
 		}
 	}
 }
 
-// comparedParts returns the comparisons that the code does with the texts others, or none if it permits one of them.
-func comparedParts(others []string, permits func(text string, visit func(*ssa.Call, []any)) bool) (parts []hostPart) {
+// A permission tells what a run learned about a text.
+type permission struct {
+	given    bool // the code permits the text on one path
+	complete bool // the run examined all paths, so the code refuses the text if given is false
+}
+
+// comparedParts returns the comparisons that the code does with the texts others. It returns none if the code possibly
+// permits one of them.
+func comparedParts(others []string, permits func(text string, visit func(*ssa.Call, []any)) permission) (parts []hostPart) {
 	for _, other := range others {
-		if permits(other, func(call *ssa.Call, args []any) {
+		if p := permits(other, func(call *ssa.Call, args []any) {
 			if part, ok := partOf(call, args); ok && !slices.Contains(parts, part) {
 				parts = append(parts, part)
 			}
-		}) {
+		}); p.given || !p.complete {
 			return nil
 		}
 	}
@@ -143,7 +150,7 @@ func firstResult(fn *ssa.Function) types.Type {
 }
 
 // returnsTrue reports whether fn, which gets an origin or a request with an origin, returns true for origin.
-func returnsTrue(fn *ssa.Function, origin string, lists map[*ssa.Global]*textList, visit func(*ssa.Call, []any)) bool {
+func returnsTrue(fn *ssa.Function, origin string, lists map[*ssa.Global]*textList, visit func(*ssa.Call, []any)) permission {
 	args := make([]any, len(fn.Params))
 	for i, param := range fn.Params {
 		args[i] = unknown{}
@@ -156,11 +163,11 @@ func returnsTrue(fn *ssa.Function, origin string, lists map[*ssa.Global]*textLis
 		results := successfulResults(fn.Signature, result)
 		return results != nil && results[0] == any(true)
 	})
-	return accepted && run.complete()
+	return permission{accepted, run.complete()}
 }
 
 // permitsOrigin reports whether the code after source, which gives origin, puts it into the header for CORS.
-func permitsOrigin(source *ssa.Call, origin string, lists map[*ssa.Global]*textList, visit func(*ssa.Call, []any)) bool {
+func permitsOrigin(source *ssa.Call, origin string, lists map[*ssa.Global]*textList, visit func(*ssa.Call, []any)) permission {
 	permitted := false
 	run := originRun(origin, lists, func(call *ssa.Call, args []any) {
 		if visit != nil {
@@ -171,7 +178,7 @@ func permitsOrigin(source *ssa.Call, origin string, lists map[*ssa.Global]*textL
 		}
 	})
 	run.from(source)
-	return permitted && run.complete()
+	return permission{permitted, run.complete()}
 }
 
 func originRun(origin string, lists map[*ssa.Global]*textList, visit func(*ssa.Call, []any)) *textRun {

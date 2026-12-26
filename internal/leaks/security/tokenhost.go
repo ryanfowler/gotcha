@@ -42,13 +42,14 @@ func CheckTokenHosts(c *inspect.Checker) {
 		}
 		examine := func(param *ssa.Parameter) bool {
 			var token *ssa.Call
-			permits := func(address string, visit func(*ssa.Call, []any)) bool {
-				token = tokenFor(fn, param, address, lists, visit)
-				return token != nil
+			permits := func(address string, visit func(*ssa.Call, []any)) (p permission) {
+				token, p.complete = tokenFor(fn, param, address, lists, visit)
+				p.given = token != nil
+				return p
 			}
 			for _, part := range comparedParts(otherAddresses, permits) {
 				for _, address := range part.hostileAddresses() {
-					if !permits(address, nil) {
+					if !permits(address, nil).given {
 						continue
 					}
 					if param != nil && hasConstantHost(c, param, 0) || param == nil && hasConstantHost(c, requestWith(token), 0) {
@@ -99,8 +100,9 @@ func requestWith(call *ssa.Call) ssa.Value {
 }
 
 // tokenFor runs fn, and returns the call that adds a token to a request for address, or nil if there is none. The address is
-// the value of param, or of the field URL of each request if param is nil.
-func tokenFor(fn *ssa.Function, param *ssa.Parameter, address string, lists map[*ssa.Global]*textList, visit func(*ssa.Call, []any)) (token *ssa.Call) {
+// the value of param, or of the field URL of each request if param is nil. complete reports whether the run examined all
+// paths.
+func tokenFor(fn *ssa.Function, param *ssa.Parameter, address string, lists map[*ssa.Global]*textList, visit func(*ssa.Call, []any)) (token *ssa.Call, complete bool) {
 	origin := originOf(address)
 	var requests, others []*ssa.Call // the calls that make a request for the address, and for a different address
 	run := &textRun{steps: maxRunSteps, lists: lists, visit: func(call *ssa.Call, args []any) {
@@ -146,10 +148,7 @@ func tokenFor(fn *ssa.Function, param *ssa.Parameter, address string, lists map[
 		}
 	}
 	run.call(fn, args, 0)
-	if !run.complete() {
-		return nil
-	}
-	return token
+	return token, run.complete()
 }
 
 func asParameter(v ssa.Value) *ssa.Parameter {

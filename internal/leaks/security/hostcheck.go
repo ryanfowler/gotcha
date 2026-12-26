@@ -52,16 +52,17 @@ func checkHosts(c *inspect.Checker, uses func(*ssa.Call) bool, rule, title strin
 			return
 		}
 		var use *ssa.Call
-		permits := func(address string, visit func(*ssa.Call, []any)) bool {
-			use = useOf(source, address, lists, uses, visit)
-			return use != nil
+		permits := func(address string, visit func(*ssa.Call, []any)) (p permission) {
+			use, p.complete = useOf(source, address, lists, uses, visit)
+			p.given = use != nil
+			return p
 		}
 		for _, part := range comparedParts(otherAddresses, permits) {
 			check := part.call.Parent()
 			if reported[check] || isForTests(c, check, part.call.Pos()) {
 				continue
 			}
-			if i := slices.IndexFunc(part.hostileAddresses(), func(address string) bool { return permits(address, nil) }); i >= 0 {
+			if i := slices.IndexFunc(part.hostileAddresses(), func(address string) bool { return permits(address, nil).given }); i >= 0 {
 				reported[check] = true
 				reportHostCheck(c, rule, title, part, source, use, part.hostileAddresses()[i])
 			}
@@ -91,8 +92,8 @@ func givesAddress(v ssa.Value) bool {
 }
 
 // useOf runs the code after source, which gives address, and returns the first call that uses matches and that gets an
-// address with the same host.
-func useOf(source ssa.Value, address string, lists map[*ssa.Global]*textList, uses func(*ssa.Call) bool, visit func(*ssa.Call, []any)) (use *ssa.Call) {
+// address with the same host. complete reports whether the run examined all paths.
+func useOf(source ssa.Value, address string, lists map[*ssa.Global]*textList, uses func(*ssa.Call) bool, visit func(*ssa.Call, []any)) (use *ssa.Call, complete bool) {
 	origin := originOf(address)
 	run := &textRun{steps: maxRunSteps, lists: lists, visit: func(call *ssa.Call, args []any) {
 		if visit != nil {
@@ -116,10 +117,7 @@ func useOf(source ssa.Value, address string, lists map[*ssa.Global]*textList, us
 		}
 	}
 	run.from(source.(ssa.Instruction))
-	if !run.complete() {
-		return nil
-	}
-	return use
+	return use, run.complete()
 }
 
 // originOf returns the scheme and the host of address, or "" if it has none.

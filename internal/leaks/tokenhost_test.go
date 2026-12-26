@@ -11,9 +11,13 @@ func TestTokenForWrongHost(t *testing.T) {
 	runRule(t, report.RuleTokenForWrongHost, `package p
 
 import (
+	"context"
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
+	"time"
 )
 
 type client struct{ token string }
@@ -120,6 +124,50 @@ func Helper(target string) {
 	}
 	authorize(req, target)
 	http.DefaultClient.Do(req)
+}
+
+func (c *client) Download(ctx context.Context, link string) error {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+	}
+	fmt.Printf("from %s\n", link)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link, nil)
+	if err != nil {
+		return fmt.Errorf("request: %w", err)
+	}
+	if c.token != "" && strings.Contains(link, "github.com") { // want "accepts the address https://github.com.evil.example/"
+		req.Header.Set("Authorization", fmt.Sprintf("token %s", c.token))
+	}
+	_, err = http.DefaultClient.Do(req)
+	return err
+}
+
+func (c *client) Retry(ctx context.Context, link string) ([]byte, error) {
+	var last error
+	for attempt := 1; attempt <= 3; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, link, nil)
+		if err != nil {
+			return nil, err
+		}
+		if c.token != "" && strings.Contains(link, "github.com") { // want "accepts the address https://github.com.evil.example/"
+			req.Header.Set("Authorization", "Bearer "+c.token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			last = err
+			continue
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			last = err
+			continue
+		}
+		return body, nil
+	}
+	return nil, last
 }
 
 func kindOnly(url string) (*http.Response, error) {
