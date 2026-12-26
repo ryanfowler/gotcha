@@ -159,3 +159,64 @@ func (s *server) checked(w http.ResponseWriter, r *http.Request) {
 }
 `)
 }
+
+func TestRequestInPathOfWildcard(t *testing.T) {
+	t.Parallel()
+	runFiles(t, report.RuleRequestInPath, map[string]string{
+		"github.com/gin-gonic/gin/gin.go": `package gin
+
+type Context struct{}
+
+func (c *Context) Param(key string) string { return key }
+func (c *Context) File(path string)        {}
+func (c *Context) Abort()                  {}
+`,
+		"github.com/go-chi/chi/v5/chi.go": `package chi
+
+import "net/http"
+
+func URLParam(r *http.Request, key string) string { return key }
+`,
+		"p/p.go": `package p
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+)
+
+func rest(c *gin.Context, dir string) {
+	name := strings.TrimPrefix(c.Param("path"), "/")
+	if name == "" {
+		c.Abort()
+		return
+	}
+	os.ReadFile(filepath.Join(dir, name)) // want "the path contains the text that Param gives"
+}
+
+func one(c *gin.Context, dir string) { os.ReadFile(filepath.Join(dir, c.Param("id"))) }
+
+func served(c *gin.Context, dir string) {
+	c.File(filepath.Join(dir, strings.TrimPrefix(c.Param("path"), "/")))
+}
+`,
+		"q/q.go": `package q
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+
+	"github.com/go-chi/chi/v5"
+)
+
+func rest(w http.ResponseWriter, r *http.Request) {
+	os.ReadFile(filepath.Join("files", chi.URLParam(r, "*"))) // want "the path contains the text that URLParam gives"
+	os.ReadFile(filepath.Join("files", chi.URLParam(r, "name")))
+	os.ReadFile(filepath.Join("files", r.PathValue("name")))
+}
+`,
+	}, "p", "q")
+}

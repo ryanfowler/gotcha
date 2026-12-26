@@ -43,7 +43,14 @@ var (
 		"(*github.com/gin-gonic/gin.Context)": "Header",
 		"errors":                              "New",
 	})
-	joinsPath = engine.NewFuncSet(map[string]string{"path path/filepath": "Join"})
+	// givesRouteText matches the functions that give a parameter of a route. For the route /files/*path, it is the rest of
+	// the path of the URL with the slash before it.
+	givesRouteText = engine.NewFuncSet(map[string]string{
+		"(*github.com/gin-gonic/gin.Context)":          "Param",
+		"(github.com/julienschmidt/httprouter.Params)": "ByName",
+	})
+	examinesStart = engine.NewFuncSet(map[string]string{"strings": "TrimPrefix TrimLeft HasPrefix CutPrefix"})
+	joinsPath     = engine.NewFuncSet(map[string]string{"path path/filepath": "Join"})
 )
 
 // pathFlow follows a text of a request into the path of a file. It does not know most parameters of a route, because they
@@ -57,7 +64,7 @@ var pathFlow = requestFlow{
 		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "Query FormValue",
 	}),
 	builds: engine.NewFuncSet(map[string]string{
-		"strings":            "TrimSpace ToLower ToUpper TrimPrefix",
+		"strings":            "TrimSpace ToLower ToUpper TrimPrefix TrimLeft",
 		"fmt":                "Sprintf",
 		"path path/filepath": "Join",
 	}),
@@ -82,7 +89,15 @@ func givesPathPart(call *ssa.Call) bool {
 			return strings.HasPrefix(pkg.Path(), "github.com/go-chi/chi")
 		})
 	}
-	return givesPathRest.HasFunc(callee) && constantKey(call) == "*"
+	return givesPathRest.HasFunc(callee) && constantKey(call) == "*" || givesRouteText.HasFunc(callee) && expectsSlash(call)
+}
+
+// expectsSlash reports whether the code examines or removes a slash at the start of the result of call.
+func expectsSlash(call *ssa.Call) bool {
+	return slices.ContainsFunc(*call.Referrers(), func(ref ssa.Instruction) bool {
+		use, ok := ref.(*ssa.Call)
+		return ok && examinesStart.HasFunc(engine.CalleeOf(&use.Call)) && use.Call.Args[0] == ssa.Value(call) && constantKey(use) == "/"
+	})
 }
 
 // CheckRequestPaths reports the paths that contain a folder and then a text of a request:
