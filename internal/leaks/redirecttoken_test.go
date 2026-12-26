@@ -153,6 +153,31 @@ func logged(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
+var errA, errB = errors.New("a"), errors.New("b")
+
+func changing(req *http.Request, via []*http.Request) error {
+	req.Header.Set("Authorization", via[0].Header.Get("Authorization"))
+	a, b := errA, errB
+	for range via {
+		a, b = b, a
+	}
+	return a
+}
+
+func language(lang string) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		req.Header.Set("Cookie", "lang="+lang)
+		return nil
+	}
+}
+
+func copyToken(req *http.Request, chain []*http.Request) error {
+	req.Header.Set("Authorization", chain[0].Header.Get("Authorization"))
+	return nil
+}
+
+func Use(req *http.Request, chain []*http.Request) error { return copyToken(req, chain) }
+
 func socket(path, password string) *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{Dial: func(_, _ string) (net.Conn, error) { return net.Dial("unix", path) }},

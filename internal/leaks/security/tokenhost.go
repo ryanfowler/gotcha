@@ -16,6 +16,8 @@ import (
 var (
 	setsRequestHeader = engine.NewFuncSet(map[string]string{"(net/http.Header)": "Set Add"})
 	setsPassword      = engine.NewFuncSet(map[string]string{"(*net/http.Request)": "SetBasicAuth"})
+	copiesRequest     = engine.NewFuncSet(map[string]string{"(*net/http.Request)": "Clone WithContext"})
+	namesCopy         = inspect.NameWords{Contains: inspect.Words("clone copy")}
 	namesTokenHeader  = inspect.NameWords{Is: inspect.Words("Authorization Private-Token Job-Token X-Api-Key X-Auth-Token X-Access-Token")}
 )
 
@@ -105,6 +107,11 @@ func requestWith(call *ssa.Call) ssa.Value {
 func tokenFor(fn *ssa.Function, param *ssa.Parameter, address string, lists map[*ssa.Global]*textList, visit func(*ssa.Call, []any)) (token *ssa.Call, complete bool) {
 	origin := originOf(address)
 	var requests []ssa.Value // the requests for the address
+	// A request that fn gets is probably for the same address, but only if fn makes no request.
+	makes := engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		return ok && givesRequest(call) && !copiesRequest.HasFunc(engine.CalleeOf(&call.Call))
+	})
 	run := &textRun{steps: maxRunSteps, lists: lists, visit: func(call *ssa.Call, args []any) {
 		if visit != nil {
 			visit(call, args)
@@ -117,8 +124,8 @@ func tokenFor(fn *ssa.Function, param *ssa.Parameter, address string, lists map[
 		}
 		if token == nil && addsToken(call) {
 			request := firstRequest(requestWith(call))
-			_, given := request.(*ssa.Parameter) // probably a request for the same address
-			if slices.Contains(requests, request) || param != nil && len(requests) == 0 && given {
+			_, given := request.(*ssa.Parameter)
+			if slices.Contains(requests, request) || param != nil && given && !makes {
 				token = call
 			}
 		}
@@ -164,7 +171,7 @@ func firstRequest(request ssa.Value) ssa.Value {
 			return request
 		}
 		original := slices.IndexFunc(call.Call.Args, func(arg ssa.Value) bool { return engine.TypeIs(arg.Type(), "*net/http.Request") })
-		if original < 0 {
+		if original < 0 || !copiesRequest.HasFunc(engine.CalleeOf(&call.Call)) && !namesCopy.Matches(engine.CalleeOf(&call.Call).Name()) {
 			return call
 		}
 		request = call.Call.Args[original]
@@ -177,7 +184,7 @@ func hasConstantHost(c *inspect.Checker, v ssa.Value, depth int) bool {
 	if v == nil || depth == 4 {
 		return false
 	}
-	v = engine.Origin(v)
+	v = firstRequest(v)
 	if inspect.IsString(v.Type()) {
 		text := addressFlow.render(v, new([]ssa.Value))
 		if end := strings.IndexAny(text, clientText+otherText); end >= 0 {
@@ -188,9 +195,9 @@ func hasConstantHost(c *inspect.Checker, v ssa.Value, depth int) bool {
 		}
 	}
 	switch x := v.(type) {
-	case *ssa.Extract:
-		call, ok := x.Tuple.(*ssa.Call)
-		if !ok || !makesRequest.HasFunc(engine.CalleeOf(&call.Call)) {
+	case *ssa.Extract, *ssa.Call:
+		call := resultOf(v)
+		if call == nil || !makesRequest.HasFunc(engine.CalleeOf(&call.Call)) {
 			return false
 		}
 		texts := slices.DeleteFunc(slices.Clone(call.Call.Args), func(arg ssa.Value) bool { return !inspect.IsString(arg.Type()) })

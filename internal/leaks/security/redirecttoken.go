@@ -49,7 +49,7 @@ func CheckRedirectTokens(c *inspect.Checker) {
 	})
 	for _, policy := range policies {
 		added, all := policy.findToken()
-		if added == nil || all && !sendsSecret || !policy.follows(added) || policy.selectsHost() || isOptional(added) || policy.usesSocketFile() || redirectsUpload(c) {
+		if added == nil || all && !sendsSecret || !policy.follows(added) || policy.selectsHost() || isOptional(added) || isOnlyCalled(c, policy.fn) || policy.usesSocketFile() || redirectsUpload(c) {
 			continue
 		}
 		msg := "this function adds the token to the request of each redirect, also for a different host, but the HTTP client removes it there; remove this code, or compare the host of req.URL first"
@@ -77,6 +77,15 @@ type redirectPolicy struct {
 	fn   *ssa.Function
 	next *ssa.Parameter // the request of the redirect
 	via  *ssa.Parameter // the earlier requests
+}
+
+// isOnlyCalled reports whether the program calls fn, but never uses it as a value, for example for the field CheckRedirect.
+func isOnlyCalled(c *inspect.Checker, fn *ssa.Function) bool {
+	uses := c.FindCallers()[fn]
+	return len(uses) > 0 && !slices.ContainsFunc(uses, func(use ssa.Instruction) bool {
+		call, ok := use.(ssa.CallInstruction)
+		return !ok || call.Common().StaticCallee() != fn
+	})
 }
 
 func isRedirectPolicy(fn *ssa.Function) bool {
@@ -139,6 +148,10 @@ func (p redirectPolicy) findToken() (added ssa.Instruction, all bool) {
 func (p redirectPolicy) isToken(key, value ssa.Value) bool {
 	name, _ := inspect.StringConst(key)
 	_, constant := inspect.StringConst(value)
+	if strings.EqualFold(name, "Cookie") { // a cookie is often only a setting, such as a language
+		call := resultOf(value)
+		return call != nil && getsHeader.HasFunc(engine.CalleeOf(&call.Call))
+	}
 	return namesRemovedHeader.Matches(name) && !constant
 }
 
@@ -205,18 +218,21 @@ func selectsKey(use ssa.Instruction) bool {
 func (p redirectPolicy) follows(added ssa.Instruction) bool {
 	return slices.ContainsFunc(p.fn.Blocks, func(b *ssa.BasicBlock) bool {
 		end, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		return ok && canBeNil(end.Results[0]) &&
+		return ok && canBeNil(end.Results[0], 0) &&
 			engine.Reaches(added, end, func(ssa.Instruction) bool { return false }, nil)
 	})
 }
 
 // canBeNil reports whether the result err of a function is possibly nil.
-func canBeNil(err ssa.Value) bool {
+func canBeNil(err ssa.Value, depth int) bool {
+	if depth == inspect.MaxTextSteps {
+		return false
+	}
 	switch x := err.(type) {
 	case *ssa.Const:
 		return true
 	case *ssa.Phi:
-		return slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool { return edge != x && canBeNil(edge) })
+		return slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool { return canBeNil(edge, depth+1) })
 	case *ssa.Call, *ssa.Extract:
 		return true
 	}
