@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleUnverifiedWebhook      = "unverified-webhook"
 	RuleConstantOAuthState     = "constant-oauth-state"
 	RuleUnlimitedImageSize     = "unlimited-image-size"
 	RuleUnlimitedDecompression = "unlimited-decompression"
