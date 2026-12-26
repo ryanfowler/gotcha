@@ -82,6 +82,7 @@ func (p *Program) shown(m meeting, use, change claim.Access) claim.Shown {
 	return claim.Shown{
 		claim.SameElement:  !element,
 		claim.SameInstance: p.sameInstance(m.a, m.b),
+		claim.KnownCode:    !m.a.assumed && !m.b.assumed,
 		claim.SameTime:     true,
 		claim.NoLock:       !locked,
 		claim.NoGate:       !p.gated || m.a.loop != loop{} || m.b.loop != loop{},
@@ -107,6 +108,7 @@ type object struct {
 	locked     bool // see binding
 	guarded    bool // see binding
 	again      bool // see binding
+	assumed    bool // see binding
 	single     bool // see binding
 }
 
@@ -176,7 +178,7 @@ func (p *Program) findArrivals(at claim.Place) []arrival {
 	}
 	byObject := make(map[object]origin)
 	for b, from := range bindings {
-		o := object{root: b.root, base: b.path, of: b.of, locked: b.locked, guarded: b.guarded, loop: b.loop, again: b.again, single: b.single}
+		o := object{root: b.root, base: b.path, of: b.of, locked: b.locked, guarded: b.guarded, loop: b.loop, again: b.again, single: b.single, assumed: b.assumed}
 		switch {
 		case at.Object.Global != "" && b.param == noParam:
 			o.root = p.syms.id("var " + at.Object.Global)
@@ -205,6 +207,7 @@ func (p *Program) findArrivals(at claim.Place) []arrival {
 			falseFirst(a.guarded, b.guarded),
 			falseFirst(a.again, b.again),
 			falseFirst(a.single, b.single),
+			falseFirst(a.assumed, b.assumed),
 		)
 	})
 	return out

@@ -50,9 +50,11 @@ type Summary struct {
 	Loops []string `json:"loops,omitempty"`
 	// Package is the path of the package of Data.
 	Package string `json:"package"`
-	// Command is true for a package main.
-	Command bool    `json:"command,omitempty"`
-	Data    []datum `json:"data,omitempty"`
+	// Command is true for a package main, and Needs holds the packages of its module that
+	// the package imports; see Program.whole.
+	Command bool     `json:"command,omitempty"`
+	Needs   []string `json:"needs,omitempty"`
+	Data    []datum  `json:"data,omitempty"`
 	// Bare holds the types of other packages of which this package makes objects without
 	// values, and their fields that this package leaves or sets to nil.
 	Bare []string `json:"bare,omitempty"`

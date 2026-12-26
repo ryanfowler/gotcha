@@ -2466,3 +2466,99 @@ func main() {
 		})
 	}
 }
+
+// TestProofKnownCode checks that code which gotcha did not analyze is no part of a proof. Such code can have
+// another type for an interface.
+func TestProofKnownCode(t *testing.T) {
+	files := map[string]string{
+		"store/store.go": `package store
+
+import "sync"
+
+type Store interface {
+	Set()
+	Peek() int
+}
+
+type Memory struct {
+	mu sync.RWMutex
+	n  int
+}
+
+func New() Store { return &Memory{} }
+
+func (m *Memory) Get() int  { m.mu.RLock(); defer m.mu.RUnlock(); return m.n }
+func (m *Memory) Next() int { m.mu.RLock(); defer m.mu.RUnlock(); return m.n + 1 }
+func (m *Memory) Set()      { m.mu.Lock(); m.n = 1; m.mu.Unlock() }
+func (m *Memory) Peek() int { return m.n }
+`,
+		"server/server.go": `package server
+
+import (
+	"net/http"
+
+	"example.com/demo/store"
+)
+
+type Server struct{ St store.Store }
+
+func (s *Server) set(w http.ResponseWriter, r *http.Request)  { s.St.Set() }
+func (s *Server) peek(w http.ResponseWriter, r *http.Request) { _ = s.St.Peek() }
+
+func (s *Server) Routes() {
+	http.HandleFunc("/set", s.set)
+	http.HandleFunc("/peek", s.peek)
+}
+`,
+		"main.go": `package main
+
+import (
+	"net/http"
+
+	"example.com/demo/server"
+	"example.com/demo/store"
+)
+
+func main() {
+	s := &server.Server{St: store.New()}
+	s.Routes()
+	http.ListenAndServe("localhost:0", nil)
+}
+`,
+	}
+	const otherType = "does not have all the code of the program"
+	for _, tc := range []struct {
+		name     string
+		packages []string
+		broken   bool // another package does not compile
+		open     string
+	}{
+		{"all the code", []string{"./..."}, false, ""},
+		{"no command", []string{"./store", "./server"}, false, otherType},
+		{"a package that nobody named", []string{".", "./store"}, false, "Another goroutine uses the same object"},
+		{"a package with an error", []string{"./..."}, true, otherType},
+	} {
+		if testing.Short() && tc.name != "no command" {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			code := maps.Clone(files)
+			if tc.broken {
+				code["sql/sql.go"] = "package sql\n\nvar x int = \"\"\n"
+			}
+			module(t, code)
+			_, out, _ := gotcha(t, append([]string{"-enable=protected-data", "-confidence=unsupported", "-format=json"}, tc.packages...)...)
+			var rep report.Report
+			if err := json.Unmarshal([]byte(out), &rep); err != nil {
+				t.Fatal(err)
+			}
+			if len(rep.Findings) != 1 {
+				t.Fatalf("%d findings, want 1", len(rep.Findings))
+			}
+			f := rep.Findings[0]
+			if (f.Confidence == report.ConfidenceProven) != (tc.open == "") || !strings.Contains(strings.Join(f.Assumptions, " "), tc.open) {
+				t.Errorf("%s with the assumptions %q, want %q", f.Confidence, f.Assumptions, tc.open)
+			}
+		})
+	}
+}
