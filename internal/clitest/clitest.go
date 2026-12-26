@@ -1,0 +1,107 @@
+// Package clitest provides shared helpers for end-to-end tests that invoke
+// the gotcha CLI on temporary Go modules.
+package clitest
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/cli"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// Main runs the tests of a package with one analysis cache that all of them
+// share, so that they analyze the standard library only once for each set of
+// rules. The cache is new for each process, or is the directory
+// GOTCHA_TEST_CACHE. A test never sees the user's cache.
+//
+// If a test analyzes the same package again with the same rules, the second
+// run takes the findings from the cache. A test that compares such runs, or
+// that tests the analysis without a cache, must use --cache=false. Corpus and
+// holdout runs never use the cache because they measure the analysis.
+func Main(m *testing.M) int {
+	cache := os.Getenv("GOTCHA_TEST_CACHE")
+	if os.Getenv("GOTCHA_CORPUS") != "" || os.Getenv("GOTCHA_HOLDOUT") != "" {
+		cache = "off"
+	} else if cache == "" {
+		dir, err := os.MkdirTemp("", "gotcha-test-cache")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		defer os.RemoveAll(dir)
+		cache = dir
+	}
+	os.Setenv("GOTCHA_CACHE", cache)
+	return m.Run()
+}
+
+// Write writes content to path with mode 0644, failing the test on error.
+func Write(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Module writes a Go module with the given files to a new directory and makes
+// it the working directory. It adds a default go.mod only if files has none.
+func Module(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	// The go command gives the real path of the module directory.
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := files["go.mod"]; !ok {
+		Write(t, filepath.Join(dir, "go.mod"), "module example.com/demo\n\ngo 1.24\n")
+	}
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		Write(t, path, content)
+	}
+	t.Chdir(dir)
+	return dir
+}
+
+// Run executes one gotcha CLI invocation and returns the exit status and output.
+func Run(t *testing.T, args ...string) (status int, stdout, stderr string) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	status = cli.Run(t.Context(), args, &out, &errOut)
+	return status, out.String(), errOut.String()
+}
+
+// JSONReport runs gotcha with --format=json and decodes the report.
+func JSONReport(t *testing.T, args ...string) report.Report {
+	t.Helper()
+	_, out, errOut := Run(t, append([]string{"--format=json"}, args...)...)
+	var rep report.Report
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("%v\n%s%s", err, out, errOut)
+	}
+	return rep
+}
+
+// Git runs a git command in dir and returns its combined output, failing the
+// test if the command fails.
+func Git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return string(out)
+}

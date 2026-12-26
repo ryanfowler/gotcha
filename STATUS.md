@@ -90,7 +90,7 @@ result of a new first run there, at the end.
 ### Rules that the user names
 
 `TestPrecisionOptIn` names each opt-in rule, and the rules that a default run reports only with
-support, on 15 corpus projects. The file `cmd/gotcha/testdata/precision_optin.json` records the
+support, on 15 corpus projects. The file `internal/eval/testdata/precision_optin.json` records the
 review of each finding. The 2 findings whose review was not certain count as correct code.
 The rules without a line in the table have no finding there.
 
@@ -342,7 +342,7 @@ This table contains only the 75 races outside the development set.
 | `order` | 0 of 5 | 5 | A goroutine starts too early or ends too late |
 | `atomic` | 0 of 2 | 2 | It mixes atomic and plain accesses |
 
-The file `cmd/gotcha/testdata/racefixes.json` describes each race.
+The file `internal/eval/testdata/racefixes.json` describes each race.
 
 ## Limits of the evidence
 
@@ -449,14 +449,14 @@ history.
 go test ./...
 
 # Proofs. The tests run small programs with the race detector.
-go test -run 'TestProofsOccur$|Paths' -v ./cmd/gotcha
+go test -v ./internal/prooftest
 
 # Precision. The script gets the projects at their reviewed commits.
-cmd/gotcha/testdata/corpus.sh /path/to/corpus
-GOTCHA_CORPUS=/path/to/corpus go test -run 'TestPrecision$' -v -timeout 2h ./cmd/gotcha
+internal/eval/testdata/corpus.sh /path/to/corpus
+GOTCHA_CORPUS=/path/to/corpus go test -run 'TestPrecision$' -v -timeout 2h ./internal/eval
 
 # Missed races. Use full clones of the repositories in racefixes.json.
-GOTCHA_CORPUS=/path/to/repos go test -run TestRaceBench -v -timeout 110m ./cmd/gotcha
+GOTCHA_CORPUS=/path/to/repos go test -run TestRaceBench -v -timeout 110m ./internal/eval
 ```
 
 Both tests need much disk space. If the disk becomes full, packages fail to load and
@@ -478,7 +478,7 @@ For each change to a rule:
 ### Independent race fixes
 
 `TestRaceHoldout` measures gotcha on projects that did not help to develop it. The
-file `cmd/gotcha/testdata/holdout.json` lists 57 race fixes from 20 repositories.
+file `internal/eval/testdata/holdout.json` lists 57 race fixes from 20 repositories.
 None of these repositories is in another ledger; `TestHoldoutList` checks this.
 Independence is by repository. memberlist, serf, minio-go, nats.go, and ristretto
 have the same organization as a project in another ledger.
@@ -508,11 +508,11 @@ case after a measurement.
 
 ```sh
 mkdir -p /tmp/gotcha-eval
-jq -r '.repos | to_entries[] | "\(.value) \(.key)"' cmd/gotcha/testdata/holdout.json |
+jq -r '.repos | to_entries[] | "\(.value) \(.key)"' internal/eval/testdata/holdout.json |
   while read -r url name; do
     git clone --filter=blob:none --no-checkout "$url" "/tmp/gotcha-eval/$name"
   done
-GOTCHA_HOLDOUT=/tmp/gotcha-eval go test -count=1 -run '^TestRaceHoldout$' -v -timeout 2h ./cmd/gotcha
+GOTCHA_HOLDOUT=/tmp/gotcha-eval go test -count=1 -run '^TestRaceHoldout$' -v -timeout 2h ./internal/eval
 ```
 
 The test runs default and extended race benchmark selections separately,

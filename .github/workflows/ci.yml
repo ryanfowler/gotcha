@@ -21,25 +21,30 @@ jobs:
         with:
           go-version: stable
       - run: go vet ./...
-      # The job test-command runs the tests of cmd/gotcha.
+      - run: go build -o /dev/null .
+      # The job test-command runs the CLI, integration, proof, and eval suites.
       - run: |
-          packages=$(go list ./... | grep -v '/cmd/gotcha$')
+          packages=$(go list ./... | grep -Ev '/internal/(cli|integration|prooftest|eval)$')
           go test -timeout 10m $packages
         shell: bash # with pipefail, so that an error of go list stops the step
 
-  # The tests of cmd/gotcha change the working directory, so go test runs them
-  # one at a time. The script runs them at the same time.
+  # Run the CLI, integration, eval, and proof-oracle suites. The packages run
+  # in parallel and share one analysis cache for the standard library.
   test-command:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version: stable
-      - run: cmd/gotcha/testdata/parallel.sh -short
-      # Compare the proven findings with runs of small programs. These tests are not short.
-      - run: go test -run 'TestProofsOccur$|Paths' -timeout 20m ./cmd/gotcha
+      - run: |
+          export GOTCHA_TEST_CACHE="$RUNNER_TEMP/gotcha-test-cache"
+          mkdir -p "$GOTCHA_TEST_CACHE"
+          go test -short -timeout 15m ./internal/cli ./internal/integration ./internal/eval
+          # Compare the proven findings with runs of small programs. These tests are not short.
+          go test -timeout 20m ./internal/prooftest
+        shell: bash
 
   # The complete corpus is too large for a hosted runner. These modules have
   # reviewed findings of most rules, and correct code that is hard to analyze.
@@ -55,7 +60,7 @@ jobs:
           go-version: stable
           # The dependencies of the corpus are not worth a cache.
           cache: false
-      - run: cmd/gotcha/testdata/corpus.sh "$RUNNER_TEMP/corpus" bbolt caddy go-redis grpc-go nats-server nsq raft syncthing websocket
-      - run: go test -run 'TestPrecision$' -v -timeout 55m ./cmd/gotcha
+      - run: internal/eval/testdata/corpus.sh "$RUNNER_TEMP/corpus" bbolt caddy go-redis grpc-go nats-server nsq raft syncthing websocket
+      - run: go test -run 'TestPrecision$' -v -timeout 55m ./internal/eval
         env:
           GOTCHA_CORPUS: ${{ runner.temp }}/corpus
