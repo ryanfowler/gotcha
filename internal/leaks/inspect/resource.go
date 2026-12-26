@@ -204,7 +204,7 @@ func (c *Checker) ResourceFrom(call *ssa.CallCommon) *Resource {
 			return h.resource
 		}
 	}
-	if callee.Pkg() == nil || slices.ContainsFunc(call.Args, func(arg ssa.Value) bool { return isReader(arg.Type()) }) {
+	if callee.Pkg() == nil || slices.ContainsFunc(call.Args, func(arg ssa.Value) bool { return IsReader(arg.Type()) }) {
 		return nil
 	}
 	if callee.Pkg().Name() == "zip" {
@@ -252,8 +252,8 @@ func isNested(begin *ssa.CallCommon) bool {
 	return false
 }
 
-// isReader reports whether t has the method Read of an io.Reader.
-func isReader(t types.Type) bool {
+// IsReader reports whether t has the method Read of an io.Reader.
+func IsReader(t types.Type) bool {
 	m, _, _ := types.LookupFieldOrMethod(t, false, nil, "Read")
 	fn, ok := m.(*types.Func)
 	return ok && fn.Signature().Params().Len() == 1 && fn.Signature().Results().Len() == 2

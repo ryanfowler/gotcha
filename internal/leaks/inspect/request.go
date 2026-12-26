@@ -178,10 +178,13 @@ func FillsFromRequest(call *ssa.Call) bool {
 			return false
 		}
 		callee := engine.CalleeOf(&read.Call)
-		return readsBody.HasFunc(callee) || readsAll.HasFunc(callee) && isRequestBody(ArgsOf(&read.Call)[0])
+		return GivesBody(read) || readsAll.HasFunc(callee) && isRequestBody(ArgsOf(&read.Call)[0])
 	}
 	return fillsFromRequest.Has(name)
 }
+
+// GivesBody reports whether call is a method that returns the full body of a request.
+func GivesBody(call *ssa.Call) bool { return readsBody.HasFunc(engine.CalleeOf(&call.Call)) }
 
 // isRequestBody reports whether v is the field Body of an http.Request, optionally wrapped in
 // http.MaxBytesReader, io.LimitReader, or io.NopCloser.

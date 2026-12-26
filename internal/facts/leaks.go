@@ -144,17 +144,27 @@ type ProgramArgument struct {
 
 func (*RunsArguments) AFact() {}
 
-// SizesMemory is the fact that a function gets memory whose size is one of its parameters, and does not limit this number.
+// UsesMemory is the fact that a function gets as much memory as a parameter tells, and does not limit it.
 // For a method of an interface, the fact is about all its implementations in the package of the interface.
-type SizesMemory struct{ Params []SizeParameter }
+type UsesMemory struct{ Params []MemoryParameter }
 
-// SizeParameter is a parameter that is the size of memory.
-type SizeParameter struct {
-	Param int    // the index of the parameter
+// MemoryParameter is a parameter that tells the quantity of memory.
+type MemoryParameter struct {
+	Param int // the index of the parameter
+	Kind  MemoryKind
 	At    string // the package, the file, and the line, as in web/login.go:12
 }
 
-func (*SizesMemory) AFact() {}
+// MemoryKind tells how a value decides the quantity of memory.
+type MemoryKind uint8
+
+const (
+	MemorySize       MemoryKind = iota // the value is a number, the size
+	MemoryDecompress                   // the function decompresses the value
+	MemoryImage                        // the function decodes the value as an image, whose header tells the size
+)
+
+func (*UsesMemory) AFact() {}
 
 // PasswordResult is the fact that a function reads a person from a database, and that its result has the password. For a
 // method of an interface, the fact is about all its implementations in the package of the interface.
