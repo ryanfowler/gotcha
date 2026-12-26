@@ -40,8 +40,6 @@ var ldapFlow = requestFlow{
 	uses: func(call *ssa.Call, name string, arg ssa.Value) bool {
 		return getsLDAPName.Has(name) || name == "errors.New" || replacesText.Has(name) && arg == call.Call.Args[2] && arg != call.Call.Args[0]
 	},
-		return getsLDAPName.Has(name) || name == "errors.New"
-	},
 }
 
 // isPersonName reports whether v is a text of a request, or a parameter or a field with the name of a person.
