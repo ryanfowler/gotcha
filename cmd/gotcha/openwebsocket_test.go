@@ -71,7 +71,7 @@ func main() {
 }
 `,
 			})
-			rep := jsonReport(t, "-enable="+report.RuleOpenWebSocket, "./...")
+			rep := jsonReport(t, "--enable="+report.RuleOpenWebSocket, "./...")
 			if len(rep.Findings) != tc.found {
 				t.Errorf("got %d findings, want %d:\n%+v", len(rep.Findings), tc.found, rep.Findings)
 			}
@@ -159,7 +159,7 @@ func main() {
 }
 `,
 			})
-			rep := jsonReport(t, "-enable="+report.RuleOpenWebSocket, "./...")
+			rep := jsonReport(t, "--enable="+report.RuleOpenWebSocket, "./...")
 			if len(rep.Findings) != tc.found {
 				t.Errorf("got %d findings, want %d:\n%+v", len(rep.Findings), tc.found, rep.Findings)
 			}

@@ -13,15 +13,15 @@ import (
 )
 
 // loadChangedFiles builds the normalized set of file paths selected by
-// -changed-files and/or -diff-base. If neither flag is set, it returns
-// (nil, nil). An explicit -changed-files="" returns an empty non-nil
+// --changed-files and/or --diff-base. If neither flag is set, it returns
+// (nil, nil). An explicit --changed-files="" returns an empty non-nil
 // map so callers (such as CI scripts with no changed files) report zero
-// findings. An explicit -diff-base="" is rejected as an error. The
+// findings. An explicit --diff-base="" is rejected as an error. The
 // function warn reports a path that does not exist, and a revision
 // without a merge base.
 func loadChangedFiles(changedFlag string, explicitChanged bool, diffBase string, explicitDiffBase bool, warn func(format string, args ...any)) (map[string]bool, error) {
 	if explicitDiffBase && diffBase == "" {
-		return nil, fmt.Errorf("-diff-base must not be empty")
+		return nil, fmt.Errorf("--diff-base must not be empty")
 	}
 	if !explicitChanged && diffBase == "" {
 		return nil, nil
@@ -37,10 +37,10 @@ func loadChangedFiles(changedFlag string, explicitChanged bool, diffBase string,
 			}
 			info, err := os.Stat(raw)
 			if err == nil && info.IsDir() {
-				return nil, fmt.Errorf("-changed-files: %q is a directory, want a file path", raw)
+				return nil, fmt.Errorf("--changed-files: %q is a directory, want a file path", raw)
 			}
 			if os.IsNotExist(err) {
-				warn("-changed-files path %q does not exist", raw)
+				warn("--changed-files path %q does not exist", raw)
 			}
 			files[normalizePath(raw)] = true
 		}
@@ -63,7 +63,7 @@ func loadChangedFiles(changedFlag string, explicitChanged bool, diffBase string,
 // diffBase itself.
 func gitChangedFiles(diffBase string, warn func(format string, args ...any)) ([]string, error) {
 	if strings.HasPrefix(diffBase, "-") {
-		return nil, fmt.Errorf("invalid -diff-base %q: must not start with '-'", diffBase)
+		return nil, fmt.Errorf("invalid --diff-base %q: must not start with '-'", diffBase)
 	}
 	topOut, err := runGit("", "rev-parse", "--show-toplevel")
 	if err != nil {
@@ -85,7 +85,7 @@ func gitChangedFiles(diffBase string, warn func(format string, args ...any)) ([]
 	}
 	// For a revision that does not exist, the error of git diff is sufficient.
 	if mbErr != nil {
-		warn("-diff-base: found no merge base of %q and HEAD (%v); the report can include files that changed only on %q. In a shallow clone, fetch more of the history", diffBase, mbErr, diffBase)
+		warn("--diff-base: found no merge base of %q and HEAD (%v); the report can include files that changed only on %q. In a shallow clone, fetch more of the history", diffBase, mbErr, diffBase)
 	}
 	untrackedOut, err := runGit(top, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
@@ -154,7 +154,7 @@ func filterChangedFiles(findings []report.Finding, changed map[string]bool) []re
 }
 
 // dropOtherFixes returns the findings without the fixes that edit a file that is not
-// in changed. The user selected the files that -fix can edit.
+// in changed. The user selected the files that --fix can edit.
 func dropOtherFixes(findings []report.Finding, changed map[string]bool) []report.Finding {
 	if changed == nil {
 		return findings

@@ -89,7 +89,7 @@ func (r *Result) AllFindings() []claim.Finding {
 }
 
 // Analyzer is the locks module with the default configuration. Its flags
-// -min-accesses, -dominance-ratio, and -include-tests change the
+// --min-accesses, --dominance-ratio, and --include-tests change the
 // configuration.
 var Analyzer = NewAnalyzer(DefaultConfig())
 

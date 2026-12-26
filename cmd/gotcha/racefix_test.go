@@ -219,12 +219,12 @@ func findingsAt(t *testing.T, repo, revision string, files []string, rules strin
 		// installed version of Go: one complete run is enough.
 		complete := false
 		var problem error
-		modes := []string{"-include-tests=false"}
+		modes := []string{"--include-tests=false"}
 		if includeTests {
-			modes = append(modes, "-include-tests")
+			modes = append(modes, "--include-tests")
 		}
 		for _, tests := range modes {
-			got, err := runFindings(t, append([]string{tests, "-enable=" + rules}, patterns...)...)
+			got, err := runFindings(t, append([]string{tests, "--enable=" + rules}, patterns...)...)
 			if err != nil {
 				problem = err
 				continue

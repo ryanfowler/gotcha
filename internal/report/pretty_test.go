@@ -95,7 +95,7 @@ func TestPretty(t *testing.T) {
 			"     │                           ^ 2 written in the goroutine\n" +
 			"     │                           ↳ through f (line 15) → s.set (line 4)\n" +
 			"\n" +
-			"  fix  Hold the mutex; run \"gotcha -fix\" to apply it\n" +
+			"  fix  Hold the mutex; run \"gotcha --fix\" to apply it\n" +
 			"       12 - return s.n\n" +
 			"       12 + return s.get()\n" +
 			"\n" + strings.Repeat("─", prettyDefWidth) + "\n",
@@ -118,7 +118,7 @@ func TestPretty(t *testing.T) {
 			"\n" +
 			"  not shown: 2 findings accepted by the baseline · 1 finding outside the\n" +
 			"             selected files\n" +
-			"  tip: 1 finding has an automatic fix; run \"gotcha -fix\"\n" +
+			"  tip: 1 finding has an automatic fix; run \"gotcha --fix\"\n" +
 			"  tip: \"gotcha explain <rule>\" describes a rule and how to ignore a finding\n",
 	} {
 		if !strings.Contains(got, want) {

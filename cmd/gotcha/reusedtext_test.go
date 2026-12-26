@@ -58,7 +58,7 @@ func main() {
 }
 `,
 			})
-			rep := jsonReport(t, "-enable="+report.RuleReusedRequestText, "./...")
+			rep := jsonReport(t, "--enable="+report.RuleReusedRequestText, "./...")
 			if len(rep.Findings) != tc.found {
 				t.Errorf("got %d findings, want %d:\n%+v", len(rep.Findings), tc.found, rep.Findings)
 			}

@@ -64,7 +64,7 @@ func FileURL(path string) string {
 	return (&url.URL{Scheme: "file", Path: slashed}).String()
 }
 
-// Color modes: the values of a -color flag.
+// Color modes: the values of a --color flag.
 const (
 	ColorAuto   = "auto"
 	ColorAlways = "always"

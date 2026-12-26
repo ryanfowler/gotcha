@@ -93,7 +93,7 @@ func (e *export) check() {
 	})
 
 	// 1. Reported resource-leak: explanation on stderr, normal findings on stdout.
-	status, out, errOut := gotcha(t, "-config=", "-enable=resource-leak", "-explain=demo.go:6", ".")
+	status, out, errOut := gotcha(t, "--config=", "--enable=resource-leak", "--explain=demo.go:6", ".")
 	if status != exitFindings {
 		t.Fatalf("expected exitFindings, got %d (stderr=%s)", status, errOut)
 	}
@@ -105,52 +105,52 @@ func (e *export) check() {
 	}
 
 	// 2. Disproven suppression (all paths release): explains why suppressed.
-	_, _, errOut = gotcha(t, "-config=", "-enable=resource-leak", "-explain=demo.go:17", ".")
+	_, _, errOut = gotcha(t, "--config=", "--enable=resource-leak", "--explain=demo.go:17", ".")
 	if !strings.Contains(errOut, "disproven: every feasible path releases or transfers ownership") {
 		t.Errorf("expected disproven suppression explanation, got: %s", errOut)
 	}
 
 	// 3. Unknown handoff suppression: distinguishes unknown from disproven.
-	_, _, errOut = gotcha(t, "-config=", "-enable=resource-leak", "-explain=demo.go:26", ".")
+	_, _, errOut = gotcha(t, "--config=", "--enable=resource-leak", "--explain=demo.go:26", ".")
 	if !strings.Contains(errOut, "unknown: ownership handed to unknown use") || !strings.Contains(errOut, "demo.go:30") {
 		t.Errorf("expected unknown-use explanation with source location, got: %s", errOut)
 	}
 
 	// 4. Close before send: path was terminated by release, NOT unknown handoff.
-	_, _, errOut = gotcha(t, "-config=", "-enable=resource-leak", "-explain=demo.go:35", ".")
+	_, _, errOut = gotcha(t, "--config=", "--enable=resource-leak", "--explain=demo.go:35", ".")
 	if !strings.Contains(errOut, "disproven: every feasible path releases or transfers ownership") {
 		t.Errorf("expected disproven release explanation for CloseThenSend, got: %s", errOut)
 	}
 
-	// 5. -explain-race preserves race-only scope and does not emit resource-leak traces.
-	_, _, errOut = gotcha(t, "-config=", "-explain-race=demo.go:6", ".")
+	// 5. --explain-race preserves race-only scope and does not emit resource-leak traces.
+	_, _, errOut = gotcha(t, "--config=", "--explain-race=demo.go:6", ".")
 	if strings.Contains(errOut, "resource-leak:") {
-		t.Errorf("-explain-race should not emit resource-leak explanation, got: %s", errOut)
+		t.Errorf("--explain-race should not emit resource-leak explanation, got: %s", errOut)
 	}
 
 	// 6. Lock-only run still marks analyzed files (must not say "file not analyzed").
-	_, _, errOut = gotcha(t, "-config=", "-enable=locks", "-explain=demo.go:6", ".")
+	_, _, errOut = gotcha(t, "--config=", "--enable=locks", "--explain=demo.go:6", ".")
 	if strings.Contains(errOut, "file not analyzed") {
-		t.Errorf("lock-only -explain should mark analyzed file, got: %s", errOut)
+		t.Errorf("lock-only --explain should mark analyzed file, got: %s", errOut)
 	}
 
-	// 7. Constructor-invariant branch exclusion traced via -explain.
-	_, _, errOut = gotcha(t, "-config=", "-enable=goroutine-race", "-explain=inv/inv.go:26", "./inv")
+	// 7. Constructor-invariant branch exclusion traced via --explain.
+	_, _, errOut = gotcha(t, "--config=", "--enable=goroutine-race", "--explain=inv/inv.go:26", "./inv")
 	if !strings.Contains(errOut, "constructor invariant: export.acc is always non-nil") {
 		t.Errorf("expected constructor invariant explanation, got: %s", errOut)
 	}
 
 	// 8. Unanalyzed file: clearly distinguished from suppressed candidate.
-	_, _, errOut = gotcha(t, "-config=", "-enable=resource-leak", "-explain=other/skip.go:2", ".")
+	_, _, errOut = gotcha(t, "--config=", "--enable=resource-leak", "--explain=other/skip.go:2", ".")
 	if !strings.Contains(errOut, "file not analyzed") {
 		t.Errorf("expected file not analyzed, got: %s", errOut)
 	}
 
-	// 9. Validation errors: empty, serve conflict, and combining with -explain-race.
+	// 9. Validation errors: empty, serve conflict, and combining with --explain-race.
 	for _, args := range [][]string{
-		{"-explain="},
-		{"-explain=demo.go:6", "-serve"},
-		{"-explain=demo.go:6", "-explain-race=demo.go:6"},
+		{"--explain="},
+		{"--explain=demo.go:6", "--serve"},
+		{"--explain=demo.go:6", "--explain-race=demo.go:6"},
 	} {
 		if st, _, _ := gotcha(t, args...); st != exitError {
 			t.Errorf("args %v: expected exitError, got %d", args, st)

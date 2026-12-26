@@ -8,7 +8,7 @@
 // Usage:
 //
 //	gotcha [flags] [packages]
-//	gotcha -serve [flags] [packages]
+//	gotcha --serve [flags] [packages]
 //	gotcha explain [flags] [rule]
 //	gotcha version
 //
@@ -58,7 +58,7 @@ func main() {
 }
 
 // run executes gotcha and returns the exit status. The analysis and the
-// server of -serve stop when ctx is done.
+// server of --serve stop when ctx is done.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
@@ -83,14 +83,13 @@ func version() string {
 	return "(devel)"
 }
 
-// parse parses the flags of a command. It returns the other arguments
+// parse parses the flags of a command. It returns the operands
 // and true, or the exit status and false. For the flag -h, it writes
 // the text of help to stdout. For a wrong flag, it writes only the error:
 // the help text would hide it.
-func parse(fs *flag.FlagSet, args []string, help func(io.Writer, *flag.FlagSet, tty.Painter), stdout, stderr io.Writer) (rest []string, status int, ok bool) {
-	fs.SetOutput(io.Discard)
-	fs.Usage = func() {}
-	switch err := fs.Parse(args); {
+func parse(fs *flag.FlagSet, args []string, help func(io.Writer, *flag.FlagSet, tty.Painter), stdout, stderr io.Writer) (operands []string, status int, ok bool) {
+	operands, err := parseFlags(fs, args)
+	switch {
 	case errors.Is(err, flag.ErrHelp):
 		help(stdout, fs, tty.Colors(tty.ColorAuto, stdout))
 		return nil, exitClean, false
@@ -98,10 +97,10 @@ func parse(fs *flag.FlagSet, args []string, help func(io.Writer, *flag.FlagSet, 
 		newConsole(stderr, tty.ColorAuto).errorf("%v; run \"%s -h\" to see the flags", err, fs.Name())
 		return nil, exitError, false
 	}
-	return fs.Args(), 0, true
+	return operands, 0, true
 }
 
-// check implements the root "gotcha" command, including "-serve".
+// check implements the root "gotcha" command, including "--serve".
 func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var opts options
 	var output outputOptions
@@ -117,8 +116,8 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&output.confidence, "confidence", report.ConfidenceLikely, "smallest confidence of the reported findings: unsupported, likely, or proven; proven omits the findings that depend on an assumption, and unsupported adds those for which the program gives no evidence")
 	fix := fs.Bool("fix", false, "apply suggested fixes to source files")
 	serveMode := fs.Bool("serve", false, "start the web UI server to browse findings and lock matrices in a browser")
-	port := fs.Int("port", ui.DefaultPort, "port on 127.0.0.1 for -serve; if the port is in use, gotcha takes a free one")
-	fromJSON := fs.String("from-json", "", "show the report in this file, which -export-ui-data wrote, with -serve; no analysis runs")
+	port := fs.Int("port", ui.DefaultPort, "port on 127.0.0.1 for --serve; if the port is in use, gotcha takes a free one")
+	fromJSON := fs.String("from-json", "", "show the report in this file, which --export-ui-data wrote, with --serve; no analysis runs")
 	patterns, status, ok := parse(fs, args, writeHelp, stdout, stderr)
 	if !ok {
 		return status
@@ -127,10 +126,10 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fail := func(err error) int { return con.fail(err) } // con can change below
 	set := visitedFlags(fs)
 	if set["explain"] && opts.explain == "" {
-		return fail(errors.New("-explain expects file:line"))
+		return fail(errors.New("--explain expects file:line"))
 	}
 	if set["explain-race"] && opts.explainRace == "" {
-		return fail(errors.New("-explain-race expects file:line"))
+		return fail(errors.New("--explain-race expects file:line"))
 	}
 	noPatterns := len(patterns) == 0
 	if len(patterns) == 0 {
@@ -138,34 +137,34 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	if *serveMode {
 		if opts.explain != "" {
-			return fail(fmt.Errorf("-explain cannot be combined with -serve"))
+			return fail(fmt.Errorf("--explain cannot be combined with --serve"))
 		}
 		if opts.explainRace != "" {
-			return fail(fmt.Errorf("-explain-race cannot be combined with -serve"))
+			return fail(fmt.Errorf("--explain-race cannot be combined with --serve"))
 		}
 		for _, name := range []string{"format", "out", "baseline", "write-baseline", "export-ui-data", "changed-files", "diff-base", "confidence", "fix"} {
 			if set[name] {
-				return fail(fmt.Errorf("-%s cannot be combined with -serve", name))
+				return fail(fmt.Errorf("--%s cannot be combined with --serve", name))
 			}
 		}
 		if *fromJSON != "" {
 			// No analysis runs, so these arguments would have no effect.
 			for _, name := range slices.Sorted(maps.Keys(set)) {
 				if !slices.Contains([]string{"serve", "from-json", "port", "color"}, name) {
-					return fail(fmt.Errorf("-%s cannot be combined with -from-json, which runs no analysis", name))
+					return fail(fmt.Errorf("--%s cannot be combined with --from-json, which runs no analysis", name))
 				}
 			}
 			if !noPatterns {
-				return fail(fmt.Errorf("the package %s cannot be combined with -from-json, which runs no analysis", patterns[0]))
+				return fail(fmt.Errorf("the package %s cannot be combined with --from-json, which runs no analysis", patterns[0]))
 			}
 		}
 		return serve(ctx, &opts, set, *port, *fromJSON, patterns, stdout, con)
 	}
 	if set["port"] {
-		return fail(fmt.Errorf("-port can only be used with -serve"))
+		return fail(fmt.Errorf("--port can only be used with --serve"))
 	}
 	if set["from-json"] {
-		return fail(fmt.Errorf("-from-json can only be used with -serve"))
+		return fail(fmt.Errorf("--from-json can only be used with --serve"))
 	}
 	opts.cacheExplicit = set["cache"]
 	lc, err := loadConfig(opts.configPath, set["config"])
@@ -192,7 +191,7 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if *fix && *writeBaseline != "" {
-		return fail(fmt.Errorf("-fix cannot be combined with -write-baseline"))
+		return fail(fmt.Errorf("--fix cannot be combined with --write-baseline"))
 	}
 	// Find the errors in the flags, baseline, and diff selection first:
 	// an error there must not cost an analysis.
@@ -201,7 +200,7 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return fail(lc.wrapErr(err))
 	}
 	var baseline *report.Baseline
-	// When writing a new baseline without an explicit -baseline flag,
+	// When writing a new baseline without an explicit --baseline flag,
 	// do not fail if a config-specified baseline file does not exist yet.
 	if output.baseline != "" && (*writeBaseline == "" || set["baseline"]) {
 		var err error
@@ -342,7 +341,7 @@ func untilInterrupt(ctx context.Context) (_ context.Context, stop context.Cancel
 	return ctx, stop
 }
 
-// serve implements "gotcha -serve". It runs until ctx is done or the
+// serve implements "gotcha --serve". It runs until ctx is done or the
 // user interrupts it.
 func serve(ctx context.Context, opts *options, set map[string]bool, port int, fromJSON string, patterns []string, stdout io.Writer, con *console) int {
 	fail := func(err error) int { return con.fail(err) } // con can change below
@@ -463,7 +462,7 @@ func explain(args []string, stdout, stderr io.Writer) int {
 				}
 			}
 		}
-		footer := `Run "gotcha explain <rule>" to see details, or "-enable=<module>,<rule>" for opt-in rules. "-enable=all" runs every rule.`
+		footer := `Run "gotcha explain <rule>" to see details, or "--enable=<module>,<rule>" for opt-in rules. "--enable=all" runs every rule.`
 		fmt.Fprintln(stdout)
 		if wrapTTY {
 			for _, line := range tty.Wrap(footer, width) {
@@ -499,14 +498,14 @@ func explain(args []string, stdout, stderr io.Writer) int {
 	switch rule.Selection {
 	case report.OnRequest:
 		paragraph("This rule can report correct code, so it runs only on request.")
-		fmt.Fprintf(stdout, "  Run it:       gotcha -enable=%s,%s ./...\n", rule.Module, rule.ID)
+		fmt.Fprintf(stdout, "  Run it:       gotcha --enable=%s,%s ./...\n", rule.Module, rule.ID)
 	case report.IfSupported:
 		paragraph(fmt.Sprintf("This rule runs by default with the %s module. It then reports only the findings for which the program shows two separate runs, such as a request and a goroutine. If you name the rule, it reports all its findings, and some of them can be in correct code.", rule.Module))
-		fmt.Fprintf(stdout, "  Report all:   gotcha -enable=%s,%s ./...\n", rule.Module, rule.ID)
-		fmt.Fprintf(stdout, "  Turn it off:  gotcha -disable=%s ./...\n", rule.ID)
+		fmt.Fprintf(stdout, "  Report all:   gotcha --enable=%s,%s ./...\n", rule.Module, rule.ID)
+		fmt.Fprintf(stdout, "  Turn it off:  gotcha --disable=%s ./...\n", rule.ID)
 	default:
 		paragraph(fmt.Sprintf("This rule runs by default with the %s module.", rule.Module))
-		fmt.Fprintf(stdout, "  Turn it off:  gotcha -disable=%s ./...\n", rule.ID)
+		fmt.Fprintf(stdout, "  Turn it off:  gotcha --disable=%s ./...\n", rule.ID)
 	}
 	fmt.Fprintf(stdout, "\n%s\n", paint.Paint(tty.Bold, "How to ignore one finding:"))
 	paragraph("Put this comment at the end of the line of the finding, or on the line before it.")

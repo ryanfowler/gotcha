@@ -17,7 +17,7 @@ import (
 // raceBenchFile lists real data races that a person read and classified.
 const raceBenchFile = "testdata/racefixes.json"
 
-// defaultBenchRules runs only the default rule selection (empty -enable).
+// defaultBenchRules runs only the default rule selection (empty --enable).
 const defaultBenchRules = ""
 
 // benchRules are the rules that can find a data race. The benchmark also

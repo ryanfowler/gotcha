@@ -37,10 +37,10 @@ type options struct {
 	fileCacheDir  string // the directory that the config file selects, or ""
 	jobs          int
 	unsupported   bool   // report also the findings with report.ConfidenceUnsupported
-	color         string // value of the -color flag
+	color         string // value of the --color flag
 }
 
-// registerColor adds the flag -color to a flag set, and sets mode to its default.
+// registerColor adds the flag --color to a flag set, and sets mode to its default.
 func registerColor(fs *flag.FlagSet, mode *string) {
 	*mode = tty.ColorAuto
 	fs.Func("color", "`mode` of the colors in the output: auto, always, or never; the default is auto, which uses colors on a terminal if the environment variable NO_COLOR is not set",
@@ -60,9 +60,9 @@ func (o *options) register(fs *flag.FlagSet) {
 	fs.StringVar(&o.explainRace, "explain-race", "", "show goroutine race decisions at `file:line` on stderr (disables cache)")
 	registerColor(fs, &o.color)
 	fs.StringVar(&o.configPath, "config", "",
-		"path to a .gotcha.json config file; by default gotcha searches upward to the repository root; pass -config=\"\" to disable")
+		"path to a .gotcha.json config file; by default gotcha searches upward to the repository root; pass --config=\"\" to disable")
 	fs.BoolVar(&o.cache, "cache", true,
-		"keep the results of the analysis on disk for later runs, in $GOTCHA_CACHE or the user cache directory; pass -cache=false to disable")
+		"keep the results of the analysis on disk for later runs, in $GOTCHA_CACHE or the user cache directory; pass --cache=false to disable")
 	fs.StringVar(&o.cacheDir, "cache-dir", "",
 		"keep the analysis cache in this directory; pass \"off\" to disable the cache")
 	fs.IntVar(&o.jobs, "jobs", runtime.GOMAXPROCS(0),
@@ -87,10 +87,10 @@ func (o *options) register(fs *flag.FlagSet) {
 func (o *options) suite() (*suite.Suite, error) {
 	explainAll := false
 	if o.explain != "" && o.explainRace != "" {
-		return nil, errors.New("-explain and -explain-race cannot be combined")
+		return nil, errors.New("--explain and --explain-race cannot be combined")
 	}
 	if o.explain != "" {
-		trace, err := races.NewTraceWithFlag("-explain", o.explain)
+		trace, err := races.NewTraceWithFlag("--explain", o.explain)
 		if err != nil {
 			return nil, err
 		}
@@ -120,11 +120,6 @@ var errInterrupted = errors.New("the analysis stopped")
 // the console; see driver.Run. If ctx ends or the user interrupts the
 // analysis, err is errInterrupted.
 func (o *options) analyze(ctx context.Context, s *suite.Suite, patterns []string, con *console) (rep *report.Report, broken, err error) {
-	for _, pattern := range patterns {
-		if strings.HasPrefix(pattern, "-") {
-			return nil, nil, fmt.Errorf("the flag %s is after a package; put the flags before the packages", pattern)
-		}
-	}
 	status := startStatus(con)
 	defer status.stop()
 	ctx, stop := untilInterrupt(ctx)
@@ -140,7 +135,7 @@ func (o *options) analyze(ctx context.Context, s *suite.Suite, patterns []string
 	return rep, broken, err
 }
 
-// cacheDirOff reports whether a value of -cache-dir turns the cache off.
+// cacheDirOff reports whether a value of --cache-dir turns the cache off.
 func cacheDirOff(dir string) bool { return strings.EqualFold(dir, "off") || dir == "0" }
 
 // cachePath returns the directory of the cache, or "" if the cache is off. The cache

@@ -591,12 +591,12 @@ func logSilence(t *testing.T, file string) {
 	t.Logf("  %-34s %6d", "refined starter summaries", total.RefinedSummaries)
 }
 
-// runFindings runs gotcha with -config= and -format=json, returning the
+// runFindings runs gotcha with --config= and --format=json, returning the
 // decoded findings or an error if the analysis did not complete.
 func runFindings(t *testing.T, args ...string) ([]report.Finding, error) {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "findings.json")
-	status, _, errOut := gotcha(t, append([]string{"-config=", "-format=json", "-out=" + out}, args...)...)
+	status, _, errOut := gotcha(t, append([]string{"--config=", "--format=json", "--out=" + out}, args...)...)
 	if status != exitClean && status != exitFindings {
 		return nil, fmt.Errorf("status %d: %s", status, firstLine(errOut))
 	}
@@ -613,7 +613,7 @@ func runFindings(t *testing.T, args ...string) ([]report.Finding, error) {
 func rulesFindings(t *testing.T, dir, pattern, rules string) []report.Finding {
 	t.Helper()
 	t.Chdir(dir)
-	findings, err := runFindings(t, "-enable="+rules, pattern)
+	findings, err := runFindings(t, "--enable="+rules, pattern)
 	if err != nil {
 		t.Fatalf("the analysis did not complete (%v)", err)
 	}

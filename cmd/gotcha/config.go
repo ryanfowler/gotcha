@@ -17,14 +17,14 @@ import (
 
 const defaultConfigName = ".gotcha.json"
 
-// formats lists the values of the -format flag and of the format field
+// formats lists the values of the --format flag and of the format field
 // in the config file.
 var formats = []string{"auto", "pretty", "text", "json", "sarif"}
 
-// confidences are the values of the flag -confidence, the smallest first.
+// confidences are the values of the flag --confidence, the smallest first.
 var confidences = []string{report.ConfidenceUnsupported, report.ConfidenceLikely, report.ConfidenceProven}
 
-// colors are the values of the flag -color.
+// colors are the values of the flag --color.
 var colors = []string{tty.ColorAuto, tty.ColorAlways, tty.ColorNever}
 
 // checkChoice returns an error if value is not one of the choices for the
