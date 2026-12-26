@@ -148,11 +148,21 @@ func (*RunsArguments) AFact() {}
 // For a method of an interface, the fact is about all its implementations in the package of the interface.
 type UsesMemory struct{ Params []MemoryParameter }
 
-// MemoryParameter is a parameter that tells the quantity of memory: a number is the size, and a function decompresses other data.
+// MemoryParameter is a parameter that tells the quantity of memory.
 type MemoryParameter struct {
-	Param int    // the index of the parameter
+	Param int // the index of the parameter
+	Kind  MemoryKind
 	At    string // the package, the file, and the line, as in web/login.go:12
 }
+
+// MemoryKind tells how a value decides the quantity of memory.
+type MemoryKind uint8
+
+const (
+	MemorySize       MemoryKind = iota // the value is a number, the size
+	MemoryDecompress                   // the function decompresses the value
+	MemoryImage                        // the function decodes the value as an image, whose header tells the size
+)
 
 func (*UsesMemory) AFact() {}
 

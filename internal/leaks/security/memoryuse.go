@@ -21,7 +21,8 @@ var getsMemory = engine.NewFuncSet(map[string]string{
 
 // A memoryUse is a statement that gets as much memory as value tells.
 type memoryUse struct {
-	value  ssa.Value // the size, or compressed data that the statement expands
+	kind   facts.MemoryKind
+	value  ssa.Value // the size, the compressed data, or the data of the image
 	at     ssa.Instruction
 	callee string // the function that gets the memory, or ""
 	place  string // the file and the line
@@ -31,6 +32,8 @@ type memoryUse struct {
 type memoryUses struct {
 	pass  *analysis.Pass
 	known map[*types.Func]*facts.UsesMemory // the functions of this package
+	// readsImageSize tells whether the package reads the size of images. Then it possibly refuses a large image.
+	readsImageSize bool
 }
 
 // MemoryAnalyzer finds the functions that get as much memory as a parameter tells, without a limit:
@@ -47,7 +50,9 @@ var MemoryAnalyzer = &analysis.Analyzer{
 	ResultType: reflect.TypeFor[*memoryUses](),
 	Run: func(pass *analysis.Pass) (any, error) {
 		m := &memoryUses{pass: pass, known: make(map[*types.Func]*facts.UsesMemory)}
-		m.find(pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs)
+		funcs := pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs
+		m.readsImageSize = slices.ContainsFunc(funcs, readsImageSize)
+		m.find(funcs)
 		for fn, fact := range m.known {
 			if fn.Pkg() == pass.Pkg {
 				pass.ExportObjectFact(fn, fact)
@@ -77,19 +82,21 @@ func (m *memoryUses) find(funcs []*ssa.Function) {
 
 // addFrom adds the parameters of fn that tell how much memory it gets. It reports whether it found a new one.
 func (m *memoryUses) addFrom(fn *ssa.Function, obj *types.Func) (found bool) {
-	isParameter := func(v ssa.Value) bool { _, ok := v.(*ssa.Parameter); return ok }
+	isParameter := func(v ssa.Value) bool {
+		_, ok := v.(*ssa.Parameter)
+		return ok && (isLargeInteger(v.Type()) || isData(v.Type()))
+	}
 	for use := range m.in(fn) {
-		param := numberIn(use.value, isParameter)
-		if param != nil && limitsNumber(param, use.at) {
-			continue
-		}
-		if param == nil {
-			param = compressedIn(use.value, use.at, isParameter)
+		var param ssa.Value
+		if use.kind != facts.MemorySize {
+			param = dataIn(use, isParameter)
+		} else if number := numberIn(use.value, isParameter); number != nil && !limitsNumber(number, use.at) {
+			param = number
 		}
 		if param == nil || paramIndex(fn, param) < 0 {
 			continue
 		}
-		if m.add(obj, facts.MemoryParameter{Param: paramIndex(fn, param), At: use.place}) {
+		if m.add(obj, facts.MemoryParameter{Param: paramIndex(fn, param), Kind: use.kind, At: use.place}) {
 			found = true
 		}
 	}
@@ -162,22 +169,24 @@ func (m *memoryUses) in(fn *ssa.Function) iter.Seq[memoryUse] {
 				use.value = x.Size
 			case *ssa.Call:
 				callee := engine.CalleeOf(&x.Call)
-				if fact := m.of(callee); fact != nil {
+				if decodesImage.HasFunc(callee) {
+					use.kind, use.value = facts.MemoryImage, x.Call.Args[0]
+				} else if fact := m.of(callee); fact != nil {
 					for _, param := range fact.Params {
-						use.value, use.callee, use.place = argumentOf(x, param.Param), callee.Name(), param.At
-						if use.value != nil && !yield(use) {
+						use.kind, use.value = param.Kind, argumentOf(x, param.Param)
+						use.callee, use.place = callee.Name(), param.At
+						if use.value != nil && !(use.kind == facts.MemoryImage && m.readsImageSize) && !yield(use) {
 							return true
 						}
 					}
 					return false
-				}
-				if getsMemory.HasFunc(callee) {
+				} else if getsMemory.HasFunc(callee) {
 					use.value = x.Call.Args[1]
 				} else {
-					use.value = expandsData(x)
+					use.kind, use.value = facts.MemoryDecompress, expandsData(x)
 				}
 			}
-			return use.value != nil && !yield(use)
+			return use.value != nil && !(use.kind == facts.MemoryImage && m.readsImageSize) && !yield(use)
 		})
 	}
 }

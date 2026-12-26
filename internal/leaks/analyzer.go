@@ -55,6 +55,7 @@ var factsOf = map[string][]*analysis.Analyzer{
 	report.RuleRequestAsOption:        {security.TextAnalyzer},
 	report.RuleRequestSizedMemory:     {security.MemoryAnalyzer},
 	report.RuleUnlimitedDecompression: {security.MemoryAnalyzer},
+	report.RuleUnlimitedImageSize:     {security.MemoryAnalyzer},
 	report.RuleRequestInMailHeader:    {security.TextAnalyzer},
 	report.RulePasswordInReply:        {security.PasswordAnalyzer},
 	report.RuleCodeInReply:            {security.JSONAnalyzer},
@@ -412,6 +413,7 @@ var checks = []checkEntry{
 	{report.RuleRequestInMailHeader, security.CheckMailHeaders},
 	{report.RuleRequestSizedMemory, security.CheckRequestSizes},
 	{report.RuleUnlimitedDecompression, security.CheckDecompression},
+	{report.RuleUnlimitedImageSize, security.CheckRequestImages},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }

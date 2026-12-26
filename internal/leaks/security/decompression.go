@@ -9,6 +9,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -38,7 +39,7 @@ const smallCompressed = 4 << 20
 
 // isData reports whether t can have compressed data: a text, a list of bytes, or a reader.
 func isData(t types.Type) bool {
-	return !isLargeInteger(t) && (inspect.IsString(t) || inspect.IsBytes(t) || inspect.IsReader(t))
+	return inspect.IsString(t) || inspect.IsBytes(t) || inspect.IsReader(t)
 }
 
 // expandsData returns the compressed data whose full decompressed data call keeps in memory. The result is nil if there is
@@ -91,39 +92,43 @@ func compressedBy(reader ssa.Value, seen map[ssa.Value]bool) ssa.Value {
 	return nil
 }
 
-// compressedIn returns the value for which isSource is true, if data is all data of this value. The result is nil if the code
-// possibly limits the length of the data before at, because short data does not become too long.
-func compressedIn(data ssa.Value, at ssa.Instruction, isSource func(ssa.Value) bool) ssa.Value {
-	return compressedInSeen(data, at, isSource, make(map[ssa.Value]bool))
+// dataIn returns the value for which isSource is true, if use gets all data of this value. The result is nil if the code
+// possibly refuses the data before use.
+func dataIn(use memoryUse, isSource func(ssa.Value) bool) ssa.Value {
+	return dataInSeen(use.value, use, isSource, make(map[ssa.Value]bool))
 }
 
-func compressedInSeen(data ssa.Value, at ssa.Instruction, isSource func(ssa.Value) bool, seen map[ssa.Value]bool) ssa.Value {
+func dataInSeen(data ssa.Value, use memoryUse, isSource func(ssa.Value) bool, seen map[ssa.Value]bool) ssa.Value {
 	data = inspect.MadeFrom(data)
-	if seen[data] || limitsDataLength(data, at) {
+	if seen[data] {
 		return nil
 	}
 	seen[data] = true
-	if isSource(data) && isData(data.Type()) {
+	if use.kind == facts.MemoryImage && refusesData(data, use.at) || use.kind == facts.MemoryDecompress && limitsDataLength(data, use.at) {
+		return nil
+	}
+	if isSource(data) {
 		return data
 	}
 	switch x := data.(type) {
 	case *ssa.Extract:
-		return compressedInSeen(x.Tuple, at, isSource, seen)
+		return dataInSeen(x.Tuple, use, isSource, seen)
 	case *ssa.Convert:
-		return compressedInSeen(x.X, at, isSource, seen)
+		return dataInSeen(x.X, use, isSource, seen)
 	case *ssa.Phi:
 		for _, edge := range x.Edges {
-			if source := compressedInSeen(edge, at, isSource, seen); source != nil {
+			if source := dataInSeen(edge, use, isSource, seen); source != nil {
 				return source
 			}
 		}
 	case *ssa.Call:
 		callee := engine.CalleeOf(&x.Call)
 		if readsAllData.HasFunc(callee) || keepsData.HasFunc(callee) {
-			return compressedInSeen(x.Call.Args[0], at, isSource, seen)
+			return dataInSeen(x.Call.Args[0], use, isSource, seen)
 		}
-		if limitsData.HasFunc(callee) && !isSmallLimit(x) {
-			return compressedInSeen(x.Call.Args[len(x.Call.Args)-2], at, isSource, seen)
+		// The file of an image with a very large size can be very short.
+		if limitsData.HasFunc(callee) && (use.kind == facts.MemoryImage || !isSmallLimit(x)) {
+			return dataInSeen(x.Call.Args[len(x.Call.Args)-2], use, isSource, seen)
 		}
 	}
 	return nil
@@ -166,26 +171,31 @@ func hasSmallLimit(length ssa.Value, at ssa.Instruction, unknown bool) bool {
 	})
 }
 
-// isRequestData reports whether v is the body of a request that the server gets, and the function does not limit it.
-func isRequestData(v ssa.Value) bool {
+// isRequestBody reports whether v is the body of a request that the server gets.
+func isRequestBody(v ssa.Value) bool {
 	if call, ok := v.(*ssa.Call); ok {
 		return inspect.GivesBody(call)
 	}
 	request := requestOf(v, "Body")
-	if request == nil {
+	if request == nil || engine.Frame(v.Parent()).Name() == "RoundTrip" { // the request of a client
 		return false
 	}
-	body := v.(*ssa.UnOp)
-	frame := engine.Frame(body.Parent())
-	if frame.Name() == "RoundTrip" { // the request of a client
+	made, ok := engine.Origin(request).(*ssa.Extract)
+	if !ok {
+		return true
+	}
+	call, ok := made.Tuple.(*ssa.Call)
+	return !ok || !makesRequest.HasFunc(engine.CalleeOf(&call.Call))
+}
+
+// isLongBody reports whether v is the body of a request that the server gets, and the function does not limit it to a
+// small length.
+func isLongBody(v ssa.Value) bool {
+	if !isRequestBody(v) {
 		return false
 	}
-	if made, ok := engine.Origin(request).(*ssa.Extract); ok {
-		if call, ok := made.Tuple.(*ssa.Call); ok && makesRequest.HasFunc(engine.CalleeOf(&call.Call)) {
-			return false
-		}
-	}
-	return !engine.AnyInstr(frame, func(instr ssa.Instruction) bool {
+	body, ok := v.(*ssa.UnOp)
+	return !ok || !engine.AnyInstr(engine.Frame(body.Parent()), func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.Call: // r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 			return limitsData.HasFunc(engine.CalleeOf(&x.Call)) && isSmallLimit(x) &&
@@ -219,28 +229,38 @@ func requestOf(v ssa.Value, field string) ssa.Value {
 // A test showed that a request with 3 MB becomes 3 GB, and that the Go runtime stops the server if it does not have this
 // memory. A limit for the length of the body, such as http.MaxBytesReader(w, r.Body, 10<<20), does not prevent it.
 func CheckDecompression(c *inspect.Checker) {
+	checkData(c, facts.MemoryDecompress, isLongBody, func(use memoryUse, body ssa.Value) {
+		why, label := "the code decompresses the body of the request, and keeps all data in memory", "the code reads all data here"
+		if use.callee != "" {
+			why = fmt.Sprintf("%s decompresses the body of the request, and keeps all data in memory at %s", use.callee, use.place)
+			label = use.callee + " decompresses the data"
+		}
+		fn := use.at.Parent()
+		c.Emit(fn, report.RuleUnlimitedDecompression, use.at.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+			"a small compressed request can stop the server",
+			why+", without a limit, so a request of 3 MB can use 3 GB and stop the program; read the decompressed data through io.LimitReader",
+			[]report.Evidence{
+				{Pos: body.Pos(), Label: "the body of the request comes from here"},
+				{Pos: use.at.Pos(), Label: label, Kind: report.StepConflict},
+			})
+	})
+}
+
+// checkData calls emit for each statement that gets memory of this kind for the data of a request. isRequest reports whether
+// a value is such data.
+func checkData(c *inspect.Checker, kind facts.MemoryKind, isRequest func(ssa.Value) bool, emit func(use memoryUse, data ssa.Value)) {
 	m := c.Pass.ResultOf[MemoryAnalyzer].(*memoryUses)
 	for _, fn := range c.Prog.Funcs {
 		if c.Skip(fn.Pos()) {
 			continue
 		}
 		for use := range m.in(fn) {
-			body := compressedIn(use.value, use.at, isRequestData)
-			if body == nil || isForTests(c, fn, use.at.Pos()) {
+			if use.kind != kind {
 				continue
 			}
-			why, label := "the code decompresses the body of the request, and keeps all data in memory", "the code reads all data here"
-			if use.callee != "" {
-				why = fmt.Sprintf("%s decompresses the body of the request, and keeps all data in memory at %s", use.callee, use.place)
-				label = use.callee + " decompresses the data"
+			if data := dataIn(use, isRequest); data != nil && !isForTests(c, fn, use.at.Pos()) {
+				emit(use, data)
 			}
-			c.Emit(fn, report.RuleUnlimitedDecompression, use.at.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
-				"a small compressed request can stop the server",
-				why+", without a limit, so a request of 3 MB can use 3 GB and stop the program; read the decompressed data through io.LimitReader",
-				[]report.Evidence{
-					{Pos: body.Pos(), Label: "the body of the request comes from here"},
-					{Pos: use.at.Pos(), Label: label, Kind: report.StepConflict},
-				})
 		}
 	}
 }

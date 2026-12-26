@@ -603,4 +603,16 @@ var securityRules = []RuleInfo{
 		Trigger:     "A client sends some megabytes of compressed zeros.",
 		Assumes:     "The computer does not have the memory for the decompressed data, and no other code refuses the request first.",
 	},
+	{
+		ID:          RuleUnlimitedImageSize,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Summary:     "A small image file can stop the server",
+		Finds:       "Code that decodes an image of a request and does not examine its size, as in `file, _, err := r.FormFile(\"avatar\"); img, _, err := image.Decode(file)`. The rule knows the decoders of PNG, JPEG, and GIF in the standard library, `imaging.Decode`, and the functions that decode a parameter. The rule is silent if the package calls a function `DecodeConfig`, or if an unknown function can refuse the file",
+		Cause:       "The decoders of Go get the memory for the width and the height in the header of the file before they read the pixels. A file of 100 bytes can tell a size of 40000 × 40000 pixels, which is 6 GB. If the computer does not have this memory, the Go runtime stops the program. This is not a panic, so `net/http` and `recover` cannot prevent it. A limit for the length of the file does not help.",
+		Fix:         "Read the size with `image.DecodeConfig` first, and refuse an image with too many pixels. Then go back to the start of the file, as in `file.Seek(0, io.SeekStart)`, and decode it.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A client sends an image file whose header tells a very large size.",
+		Assumes:     "The computer does not have the memory for this size, and no other code examines the size first.",
+	},
 }

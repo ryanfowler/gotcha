@@ -9,6 +9,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -241,6 +242,9 @@ func CheckRequestSizes(c *inspect.Checker) {
 			continue
 		}
 		for size := range m.in(fn) {
+			if size.kind != facts.MemorySize {
+				continue
+			}
 			number := m.requestNumber(size.value, size.at, nil)
 			if number == nil || isForTests(c, fn, size.at.Pos()) {
 				continue

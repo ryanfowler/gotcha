@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleUnlimitedImageSize     = "unlimited-image-size"
 	RuleUnlimitedDecompression = "unlimited-decompression"
 	RuleRequestSizedMemory     = "request-sized-memory"
 	RuleRequestInMailHeader    = "request-in-mail-header"
