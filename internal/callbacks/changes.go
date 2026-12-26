@@ -105,7 +105,6 @@ func (r *Runs) findChanges() changes {
 				for _, fn := range methods[common.Method.Name()] {
 					add(fn)
 				}
-				return
 			case common.StaticCallee() == nil:
 				for _, fn := range values[signatureKey(common.Signature())] {
 					add(fn)
@@ -248,10 +247,16 @@ func (r *Runs) dependsOnChange(v ssa.Value, seen map[any]bool) bool {
 	case *ssa.Alloc:
 		return slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
 			store, ok := ref.(*ssa.Store)
-			return ok && store.Addr == x && from(store.Val)
+			return ok && store.Addr == x && (from(store.Val) || r.gatedIn(store, seen))
 		})
 	case *ssa.Phi:
-		return slices.ContainsFunc(x.Edges, from)
+		for i, edge := range x.Edges {
+			instrs := x.Block().Preds[i].Instrs
+			if from(edge) || r.gatedIn(instrs[len(instrs)-1], seen) {
+				return true
+			}
+		}
+		return false
 	case *ssa.Extract:
 		return from(x.Tuple)
 	case *ssa.Lookup:
@@ -261,7 +266,10 @@ func (r *Runs) dependsOnChange(v ssa.Value, seen map[any]bool) bool {
 			return r.changed.has(addr)
 		}
 		fn := engine.Declared(x.Call.StaticCallee())
-		if fn == nil || fn.Pkg != r.prog.SSA.Pkg || seen[fn] {
+		if fn == nil || fn.Pkg != r.prog.SSA.Pkg {
+			return r.tests(x)
+		}
+		if seen[fn] {
 			return false
 		}
 		seen[fn] = true
@@ -271,6 +279,20 @@ func (r *Runs) dependsOnChange(v ssa.Value, seen map[any]bool) bool {
 		})
 	}
 	return false
+}
+
+// tests reports whether the call of unknown code possibly tells the state of an object that the goroutines share, as in
+// s.limiter.TryAcquire(1).
+func (r *Runs) tests(call *ssa.Call) bool {
+	results := call.Call.Signature().Results()
+	if _, isBuiltin := call.Call.Value.(*ssa.Builtin); isBuiltin || results.Len() == 0 {
+		return false
+	}
+	if method := engine.CalleeOf(&call.Call); method != nil && method.Pkg() != nil && engine.IsStdlibPkg(method.Pkg().Path()) {
+		return false
+	}
+	basic, ok := results.At(results.Len() - 1).Type().Underlying().(*types.Basic)
+	return ok && basic.Info()&types.IsBoolean != 0
 }
 
 // gatedIn is gated for a search that already examines the values in seen.

@@ -485,6 +485,94 @@ func (s *Server) Run(l net.Listener) {
 			"Server.Mutex": "goroutine again events turn", "Server.Deep": "goroutine again events turn",
 			"Server.Down": "goroutine again events",
 		}},
+		{"other tests for one goroutine", `
+import (
+	"context"
+	"net"
+	"sync"
+)
+
+type limiter interface{ Take() bool }
+
+type Store interface{ Put(map[string]Session, string) }
+
+type Session interface{ Data() }
+
+type Server struct {
+	mu                                   sync.Mutex
+	busy                                 bool
+	tokens                               chan bool
+	limiter                              limiter
+	sessions                             map[string]Session
+	store                                Store
+	Flag, Select, Token, Limiter, Plain func(net.Conn)
+}
+
+func (s *Server) Run(l net.Listener) {
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		s.store.Put(s.sessions, c.RemoteAddr().String())
+		go func() {
+			ok := false
+			s.mu.Lock()
+			if !s.busy {
+				s.busy, ok = true, true
+			}
+			s.mu.Unlock()
+			if ok {
+				s.Flag(c)
+			}
+		}()
+		go func() {
+			select {
+			case <-s.tokens:
+				s.Select(c)
+			default:
+			}
+		}()
+		go func() {
+			token := <-s.tokens
+			defer func() { s.tokens <- token }()
+			s.Token(c)
+		}()
+		go func() {
+			if s.limiter.Take() {
+				s.Limiter(c)
+			}
+		}()
+		go func() { s.sessions[c.RemoteAddr().String()].Data() }()
+	}
+}
+
+func (s *Server) RunPlain(l net.Listener) {
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		go s.plain(context.Background(), c)
+	}
+}
+
+func (s *Server) plain(ctx context.Context, c net.Conn) {
+	select {
+	case <-ctx.Done():
+		return
+	default:
+	}
+	if _, err := c.Write(nil); err != nil || c.RemoteAddr() == nil {
+		return
+	}
+	s.Plain(c)
+}
+`, map[string]string{
+			"Server.Flag": "goroutine again events turn", "Server.Select": "goroutine again events turn",
+			"Server.Token": "goroutine again events turn", "Server.Limiter": "goroutine again events turn",
+			"Server.Plain": "goroutine again events", "limiter.Take": "goroutine again events",
+		}},
 		{"a pointer to a session", `
 import "net"
 

@@ -30,7 +30,7 @@ var messagePrefixes = []string{"ReadFrom", "ReadMsg", "ReadUDP", "ReadPacket", "
 // false if the loop possibly permits only one such goroutine.
 func (p *Program) StartsForEvent(start ssa.CallInstruction) bool {
 	loop := LoopAround(start)
-	if len(loop) == 0 || startsOne(start) || slices.ContainsFunc(p.turnsOf(start.Parent()), func(turn ssa.Instruction) bool { return loop[turn.Block()] }) {
+	if len(loop) == 0 || startsOne(start) || p.limitsGroup(start) || slices.ContainsFunc(p.turnsOf(start.Parent()), func(turn ssa.Instruction) bool { return loop[turn.Block()] }) {
 		return false
 	}
 	accepts := false
@@ -53,6 +53,17 @@ func (p *Program) StartsForEvent(start ssa.CallInstruction) bool {
 		}
 	}
 	return accepts || len(received) > 0 && slices.ContainsFunc(goroutineValues(start), func(v ssa.Value) bool { return comesFrom(v, received) })
+}
+
+// limitsGroup reports whether start uses an errgroup.Group, and the package limits the goroutines of such a group.
+func (p *Program) limitsGroup(start ssa.CallInstruction) bool {
+	return SSAFuncIs(start.Common().StaticCallee(), "(*golang.org/x/sync/errgroup.Group).Go", "(*golang.org/x/sync/errgroup.Group).TryGo") &&
+		slices.ContainsFunc(p.Funcs, func(fn *ssa.Function) bool {
+			return AnyInstr(fn, func(instr ssa.Instruction) bool {
+				call, ok := instr.(*ssa.Call)
+				return ok && SSAFuncIs(call.Call.StaticCallee(), "(*golang.org/x/sync/errgroup.Group).SetLimit")
+			})
+		})
 }
 
 // goroutineValues returns the values that the goroutine of start gets.
@@ -152,6 +163,7 @@ func (p *Program) turnsOf(fn *ssa.Function) []ssa.Instruction {
 }
 
 func (p *Program) indexTurns() {
+	p.indexSends()
 	p.turns = make(map[*ssa.Function][]ssa.Instruction)
 	calls := make(map[*ssa.Function][]*ssa.Call) // the calls of each function
 	var found []*ssa.Function
@@ -192,14 +204,83 @@ func (p *Program) takesTurn(instr ssa.Instruction) bool {
 	case *ssa.Send:
 		return p.permitsOne(x.Chan)
 	case *ssa.Select:
-		return slices.ContainsFunc(x.States, func(s *ssa.SelectState) bool { return s.Dir == types.SendOnly && p.permitsOne(s.Chan) })
+		return slices.ContainsFunc(x.States, func(s *ssa.SelectState) bool {
+			if s.Dir == types.SendOnly {
+				return p.permitsOne(s.Chan)
+			}
+			return !p.endsWait(s.Chan)
+		})
 	case *ssa.UnOp:
-		return x.Op == token.ARROW && len(*x.Referrers()) == 0 // a token
+		return x.Op == token.ARROW && !p.endsWait(x.X) // the value can be a token
 	case *ssa.Call:
 		name := CalledName(&x.Call)
 		return name == "Wait" || StartsWithWord(name, "acquire") || strings.HasPrefix(name, "CompareAndSwap")
 	}
 	return false
+}
+
+// endsWait reports whether ch is a channel that only ends a wait, such as ctx.Done(), timer.C, or a channel that the package closes
+// but to which it never sends. A channel with tokens is different: the code that gets a token also sends it back.
+func (p *Program) endsWait(ch ssa.Value) bool {
+	if t, ok := ch.Type().Underlying().(*types.Chan); ok && t.Dir() == types.RecvOnly {
+		return true
+	}
+	elem := ch.Type().Underlying().(*types.Chan).Elem()
+	if name := channelName(ch); name != nil {
+		return !p.sent[name] && !p.sent[sendType{elem.String(), false}]
+	}
+	return !p.sent[sendType{elem.String(), false}] && !p.sent[sendType{elem.String(), true}]
+}
+
+// channelName returns the field or the package variable that has the channel ch, or nil.
+func channelName(ch ssa.Value) any {
+	load, ok := Origin(ch).(*ssa.UnOp)
+	if !ok {
+		return nil
+	}
+	switch x := load.X.(type) {
+	case *ssa.Global:
+		return x
+	case *ssa.FieldAddr:
+		if key, ok := ResolveFieldKey(x); ok {
+			return key
+		}
+	}
+	return nil
+}
+
+// sendType is a send to a channel with elements of the type elem. The channel has a name or not; see channelName.
+type sendType struct {
+	elem  string
+	named bool
+}
+
+// indexSends finds the channels to which the package sends.
+func (p *Program) indexSends() {
+	p.sent = make(map[any]bool)
+	send := func(ch ssa.Value) {
+		name := channelName(ch)
+		if name != nil {
+			p.sent[name] = true
+		}
+		p.sent[sendType{ch.Type().Underlying().(*types.Chan).Elem().String(), name != nil}] = true
+	}
+	for _, fn := range p.Funcs {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				switch x := instr.(type) {
+				case *ssa.Send:
+					send(x.Chan)
+				case *ssa.Select:
+					for _, state := range x.States {
+						if state.Dir == types.SendOnly {
+							send(state.Chan)
+						}
+					}
+				}
+			}
+		}
+	}
 }
 
 // permitsOne reports whether the channel ch is possibly a semaphore for one goroutine: the package does not show that it has
