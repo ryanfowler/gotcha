@@ -14,7 +14,7 @@ import (
 // GivesResponse reports whether call sends an HTTP request and gives the response to its
 // caller. The call can be of a helper of the package.
 func (c *Checker) GivesResponse(call *ssa.Call) bool {
-	if isHTTPResponseCall(&call.Call) {
+	if IsHTTPResponseCall(&call.Call) {
 		if call.Call.IsInvoke() {
 			return !c.answersItself(call.Call.Value)
 		}
@@ -55,7 +55,8 @@ func Pointee(t types.Type) string {
 	return types.TypeString(types.Unalias(ptr.Elem()), nil)
 }
 
-func isHTTPResponseCall(common *ssa.CallCommon) bool {
+// IsHTTPResponseCall reports whether common is a call of net/http that sends a request and gives a response with a body.
+func IsHTTPResponseCall(common *ssa.CallCommon) bool {
 	if common.IsInvoke() {
 		if common.Method == nil || common.Method.Name() != "RoundTrip" || len(common.Args) < 1 {
 			return false

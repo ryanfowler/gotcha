@@ -689,8 +689,34 @@ The rules that follow a text of a request, such as `request-in-sql` and `request
 check that runs only after the text gets to the statement or to the path cannot refuse the text, so it does not make these
 rules silent.
 
-One hundred and eighteen more rules now also run by default:
+One hundred and twenty-two more rules now also run by default:
 
+- `request-part-panic`: a handler uses a part of a header or a parameter that the request possibly does not have, as in
+  `strings.Split(r.Header.Get("Authorization"), " ")[1]`, `header[7:]`, or `r.URL.Query()["id"][0]`. It also reports
+  `body["name"].(string)` for a map that the request fills, and `total / limit` for a number of the request that can be 0. The
+  handler then panics, and the client gets no answer instead of a status such as 401. The rule is silent if the code possibly
+  examines the text, its length, the number of parts, or the number, and in a function that calls `recover`. It reports the
+  header `Authorization` only in a middleware or in a function whose name tells that it examines the login, because a
+  middleware normally runs before the other handlers. For a header or a parameter, it is also silent if a function such as
+  `CheckJWT(w, r)` gets the request first and the code examines its result.
+  On the projects of code searches, the rule has 93 findings in 74 projects, without those for a division. One of them is in
+  correct code: the program gives the request to a middleware with a different package first (gogo-garage-opener). The
+  division has 88 findings in 37 projects. In none of them does the code compare the number first.
+- `missing-secret`: the code compares a text of a request with a secret from the environment, as in
+  `if r.Header.Get("X-API-Key") != os.Getenv("API_KEY")`, or uses it as the key of a token, as in
+  `token.SignedString([]byte(os.Getenv("JWT_SECRET")))`. If the variable is missing, both texts or the key are empty, and each
+  client passes. A test showed that golang-jwt v5.4.0 accepts a token with an empty key. The rule is silent if the package
+  possibly examines the variable, or if the code refuses an empty text of the request. On the projects of code searches, it has
+  38 findings for a comparison in 27 projects, and 70 findings for a key in 52 projects. A search in the complete projects
+  found two of them in correct code: a different package stops the program or refuses each request if the variable is missing.
+- `unchecked-download`: the code saves the body of an HTTP response in a file, but does not examine its status. The file then
+  contains the error page of the server. The rule is silent if the function or its callers in the package possibly find an
+  incorrect file, for example with a hash or because they extract an archive. On the projects of code searches, it has 57
+  findings in 46 projects, and none of the code examines the status.
+- `readable-private-key`: the code writes a private key to a file that all users of the computer can read, as in
+  `os.WriteFile("key.pem", pem.EncodeToMemory(block), 0o644)`. The rule is silent if the function limits the access in a
+  different way, and for a key with a password. On the projects of code searches, it has 41 findings in 36 projects. One of them
+  is doubtful, because a database in a container of a test library must read the key.
 - `unverified-webhook`: a handler believes a webhook of GitHub, GitLab, or Slack without an examination of the sender, as in
   `payload, _ := io.ReadAll(r.Body); event, err := github.ParseWebHook(github.WebHookType(r), payload)`. Each client can
   then send an event that it made itself. The rule also reports `github.ValidatePayload(r, nil)`, which does not examine the
@@ -977,6 +1003,9 @@ One hundred and eighteen more rules now also run by default:
   The rule is silent if the code possibly examines the name or the path. On the candidate projects of a code search,
   it has 106 findings in 92 projects. A review of one finding for each project found no examination of the name in any
   of them. Two projects tell in a comment that their archive comes from a trusted source.
+  The rule also reports a link whose target comes from the archive, as in `os.Symlink(header.Linkname, path)`. A later file of
+  the archive can then have a path through this link. This part has 21 findings in 18 projects, and none of them examines the
+  target.
 - `constant-token-key`: the key that signs or examines a token or a session cookie is a constant in the source code.
   The rule is silent if other code can change the variable of the key, and in code for tests. On the candidate
   projects of code searches, it has 109 findings in 91 projects, and in each one the source code contains the key.
@@ -1534,6 +1563,11 @@ files or data in memory from the package. A run on unseen projects found these 3
 
 These rules of this work are opt-in:
 
+- `skipped-login`: a middleware does not examine the login if the full address contains a text, as in
+  `if strings.Contains(r.RequestURI, "/login") { next.ServeHTTP(w, r); return }`. This address includes the query, so
+  `/admin?x=/login` needs no login. The rule is silent if the code can refuse the request before this test, or if it
+  examines such a request in a different way. It is also silent for a function that does not read the login. On the projects of
+  code searches, it has 17 findings in 15 projects, and all of them are correct. A default rule needs 20 reviewed findings.
 - `unescaped-ldap-filter`: the filter of `ldap.NewSearchRequest` contains the name of a person without `ldap.EscapeFilter`,
   as in `fmt.Sprintf("(uid=%s)", username)`. A client can then match other entries of the directory with `*`, or add
   conditions. The rule is silent if the code possibly examines the name, for a login with the name before the search, and

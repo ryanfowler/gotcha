@@ -115,6 +115,11 @@ func Auth(c *fiber.Ctx) error {
 	}
 	return c.SendString(body["name"].(string))
 }`,
+		"zero": `
+func Auth(c *fiber.Ctx) error {
+	limit, _ := strconv.Atoi(c.Query("limit"))
+	return c.SendString(strconv.Itoa(100 / limit))
+}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -142,13 +147,14 @@ func handlersFile(handlers string) string {
 	return `package web
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 )
 
-var _ = strings.Split
+var _, _ = strings.Split, strconv.Atoi
 var _ uuid.UUID
 ` + handlers
 }
