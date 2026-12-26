@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"go/token"
 	"maps"
 	"slices"
 
@@ -62,6 +63,22 @@ func (t FieldTests) Differ(o FieldTests) bool {
 		}
 	}
 	return false
+}
+
+// NilField returns the field that must be nil for cond to have the result holds.
+func NilField(cond ssa.Value, holds bool) (FieldKey, bool) {
+	cond, holds = PeelNot(cond, holds)
+	cmp, ok := cond.(*ssa.BinOp)
+	if !ok || !(cmp.Op == token.EQL && holds || cmp.Op == token.NEQ && !holds) {
+		return FieldKey{}, false
+	}
+	switch {
+	case IsNilConst(cmp.X):
+		return loadedField(cmp.Y)
+	case IsNilConst(cmp.Y):
+		return loadedField(cmp.X)
+	}
+	return FieldKey{}, false
 }
 
 // loadedField returns the field that v loads, also with sync/atomic.

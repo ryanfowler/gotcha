@@ -116,6 +116,9 @@ func (c *checker) checkGoroutines(s *summary) {
 			}
 			if rule == report.RuleGoroutineRace {
 				f.Consequence = raceConsequence(x, y, f.Consequence)
+				if field := cmp.Or(x.nilField, y.nilField); field != "" {
+					f.Assume(fmt.Sprintf("The field %s can be nil when the goroutine runs.", field))
+				}
 			}
 			f.Trigger = cmp.Or(trigger, f.Trigger)
 			if x.open || y.open {

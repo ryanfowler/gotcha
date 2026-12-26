@@ -8,7 +8,8 @@
         "file": "badger/cmd/rotate.go",
         "symbol": "getKey",
         "code": "fp, err := os.Open(path)",
-        "why": "The function reads the file and returns. No code closes the file."
+        "why": "The function reads the file and returns. No code closes the file.",
+        "proven": true
       },
       {
         "rule": "use-after-error",
@@ -62,14 +63,16 @@
         "file": "cmd/commandfuncs.go",
         "symbol": "goroutine-leak",
         "code": "exit <- err       // sending on separate line ensures select won't trigger until after Wait unblocks",
-        "why": "If the success case of the select statement runs, the function returns. When the child process stops, the goroutine sends on the unbuffered channel exit and no code receives. In the usual case the command exits first."
+        "why": "If the success case of the select statement runs, the function returns. When the child process stops, the goroutine sends on the unbuffered channel exit and no code receives. In the usual case the command exits first.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "cmd/commandfuncs.go",
         "symbol": "cmdRun",
         "code": "conn, err := net.Dial(\"tcp\", pingbackFlag)",
-        "why": "If writing confirmation bytes to conn fails, cmdRun returns without closing conn."
+        "why": "If writing confirmation bytes to conn fails, cmdRun returns without closing conn.",
+        "proven": true
       },
       {
         "rule": "http-body-leak",
@@ -83,7 +86,8 @@
         "file": "modules/logging/netwriter.go",
         "symbol": "(*redialerConn).Write",
         "code": "conn2, err2 := reconn.dial()",
-        "why": "If the write to the new connection fails, the function returns and does not close conn2."
+        "why": "If the write to the new connection fails, the function returns and does not close conn2.",
+        "proven": true
       }
     ]
   },
@@ -107,14 +111,16 @@
         "file": "agent/netutil/network.go",
         "symbol": "GetAgentBindAddrWithDTO",
         "code": "cachedBindAddr = ip.AsSlice()",
-        "why": "Each request that finds no address assigns the package variable without a lock, and other requests read it."
+        "why": "Each request that finds no address assigns the package variable without a lock, and other requests read it.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "command/debug/debug.go",
         "symbol": "(*cmd).createArchiveTemp",
         "code": "f, err := os.Open(file)",
-        "why": "If the copy into the archive fails, the function returns and does not close the file."
+        "why": "If the copy into the archive fails, the function returns and does not close the file.",
+        "proven": true
       },
       {
         "rule": "write-under-rlock",
@@ -156,7 +162,8 @@
         "file": "agent/agent.go",
         "symbol": "(*Agent).listenSocket",
         "code": "l, err := net.Listen(\"unix\", path)",
-        "why": "If setFilePermissions fails after net.Listen succeeds, listenSocket returns the error without closing l."
+        "why": "If setFilePermissions fails after net.Listen succeeds, listenSocket returns the error without closing l.",
+        "proven": true
       },
       {
         "rule": "defer-in-loop",
@@ -288,7 +295,8 @@
         "file": "contrib/lock/storage/storage.go",
         "symbol": "handler",
         "code": "data[req.Key] = &value{req.Val, req.Version}",
-        "why": "The server runs the handler for each request. Two requests can write the map at the same time, and the program then stops."
+        "why": "The server runs the handler for each request. Two requests can write the map at the same time, and the program then stops.",
+        "proven": true
       }
     ]
   },
@@ -325,7 +333,8 @@
         "file": "interop/xds_federation/client.go",
         "symbol": "main:channelForTest",
         "code": "channelForTest = func() (*grpc.ClientConn, func()) { return c.conn, func() {} }",
-        "why": "main declares channelForTest outside the loop. The goroutine of each client assigns it and then uses it, without a lock."
+        "why": "main declares channelForTest outside the loop. The goroutine of each client assigns it and then uses it, without a lock.",
+        "proven": true
       },
       {
         "rule": "map-use-after-unlock",
@@ -339,7 +348,8 @@
         "file": "benchmark/worker/benchmark_server.go",
         "symbol": "startBenchmarkServer",
         "code": "lis, err := net.Listen(\"tcp\", fmt.Sprintf(\":%d\", port))",
-        "why": "When PayloadConfig is ComplexParams or an unknown type, startBenchmarkServer returns an error without closing lis."
+        "why": "When PayloadConfig is ComplexParams or an unknown type, startBenchmarkServer returns an error without closing lis.",
+        "proven": true
       },
       {
         "rule": "nil-error-use",
@@ -363,7 +373,8 @@
         "file": "hugolib/hugo_sites_build.go",
         "symbol": "goroutine-leak",
         "code": "to <- h.filterAndJoinErrors(errors)",
-        "why": "If writeBuildStats returns an error, the function returns before it stops the error collector and before it receives from errs."
+        "why": "If writeBuildStats returns an error, the function returns before it stops the error collector and before it receives from errs.",
+        "proven": true
       },
       {
         "rule": "short-read",
@@ -418,21 +429,24 @@
         "file": "test/e2e/kubectl/portforward.go",
         "symbol": "goroutine-leak",
         "code": "done <- c.cmd.Wait()",
-        "why": "If the timer expires first, the function returns. The goroutine then sends on the unbuffered channel done and no code receives."
+        "why": "If the timer expires first, the function returns. The goroutine then sends on the unbuffered channel done and no code receives.",
+        "proven": true
       },
       {
         "rule": "goroutine-race",
         "file": "test/images/agnhost/grpc-health-checking/grpc-health-checking.go",
         "symbol": "main:forceUnhealthy",
         "code": "forceUnhealthy = new(bool)",
-        "why": "The HTTP handlers /make-not-serving and /make-serving assign the package variable forceUnhealthy without a lock. The server runs each request in its own goroutine."
+        "why": "The HTTP handlers /make-not-serving and /make-serving assign the package variable forceUnhealthy without a lock. The server runs each request in its own goroutine.",
+        "proven": true
       },
       {
         "rule": "goroutine-race",
         "file": "test/images/agnhost/guestbook/guestbook.go",
         "symbol": "startHTTPServer:replicas",
         "code": "replicas = append(replicas, ip)",
-        "why": "The handler of /register appends to the package variable replicas without a lock. Two requests can run the handler at the same time."
+        "why": "The handler of /register appends to the package variable replicas without a lock. Two requests can run the handler at the same time.",
+        "proven": true
       },
       {
         "rule": "http-body-leak",
@@ -474,35 +488,40 @@
         "file": "cmd/kube-apiserver/app/testing/testserver.go",
         "symbol": "StartTestServer",
         "code": "saSigningKeyFile, err := os.CreateTemp(\"/tmp\", \"insecure_test_key\")",
-        "why": "If Complete fails, the function returns and does not close the file."
+        "why": "If Complete fails, the function returns and does not close the file.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "pkg/controlplane/apiserver/samples/generic/server/testing/testserver.go",
         "symbol": "StartTestServer",
         "code": "saSigningKeyFile, err := os.CreateTemp(\"/tmp\", \"insecure_test_key\")",
-        "why": "If Complete fails, the function returns and does not close the file."
+        "why": "If Complete fails, the function returns and does not close the file.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "pkg/volume/util/fsquota/project.go",
         "symbol": "writeProjectFile",
         "code": "f, err := os.CreateTemp(filepath.Dir(oname), filepath.Base(oname))",
-        "why": "If Chmod fails, the function returns and does not close the file."
+        "why": "If Chmod fails, the function returns and does not close the file.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "test/e2e/framework/test_context.go",
         "symbol": "AfterReadingAllFlags",
         "code": "if tempFile, err := os.CreateTemp(os.TempDir(), \"kubeconfig-\"); err == nil {",
-        "why": "The code uses only the name of the file. No code closes the file."
+        "why": "The code uses only the name of the file. No code closes the file.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "test/e2e/kubectl/kubectl.go",
         "symbol": "init",
         "code": "tempDestination, err := os.CreateTemp(os.TempDir(), \"copy-foobar\")",
-        "why": "The test reads the file and stops. No code closes the file."
+        "why": "The test reads the file and stops. No code closes the file.",
+        "proven": true
       },
       {
         "rule": "self-deadlock",
@@ -516,14 +535,16 @@
         "file": "pkg/kubelet/cm/devicemanager/plugin/v1beta1/stub.go",
         "symbol": "(*Stub).Start",
         "code": "sock, err := net.Listen(\"unix\", m.socket)",
-        "why": "If m.kubeletRestartWatcher.Add fails, Start returns the error without closing sock."
+        "why": "If m.kubeletRestartWatcher.Add fails, Start returns the error without closing sock.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "pkg/kubelet/pluginmanager/pluginwatcher/example_plugin.go",
         "symbol": "(*examplePlugin).Serve",
         "code": "lis, err := net.Listen(\"unix\", e.endpoint)",
-        "why": "If an unsupported service name is passed, Serve returns an error without closing lis."
+        "why": "If an unsupported service name is passed, Serve returns an error without closing lis.",
+        "proven": true
       },
       {
         "rule": "http-body-leak",
@@ -545,14 +566,16 @@
         "file": "test/e2e/network/service.go",
         "symbol": "PokeUDP",
         "code": "con, err := net.Dial(\"udp\", hostPort)",
-        "why": "PokeUDP returns without closing con on error paths."
+        "why": "PokeUDP returns without closing con on error paths.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "test/images/agnhost/connect/connect.go",
         "symbol": "connectUDP",
         "code": "conn, err := net.Dial(\"udp\", dest)",
-        "why": "connectUDP never closes conn before returning."
+        "why": "connectUDP never closes conn before returning.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
@@ -560,14 +583,16 @@
         "symbol": "(*closeWaitClient).Run",
         "code": "conn, err := net.DialTCP(\"tcp\", nil, addr)",
         "why": "The closewait test intentionally omits defer conn.Close() when LeakConnection is set and retains conn in the global leakedConnection variable.",
-        "wrong": true
+        "wrong": true,
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "third_party/forked/go-kmsg-parser/kmsgparser/kmsgparser_linux.go",
         "symbol": "NewParser",
         "code": "f, err := os.Open(\"/dev/kmsg\")",
-        "why": "If getBootTime fails, NewParser returns an error without closing f."
+        "why": "If getBootTime fails, NewParser returns an error without closing f.",
+        "proven": true
       },
       {
         "rule": "lost-once-error",
@@ -741,7 +766,8 @@
         "file": "internal/http/transports.go",
         "symbol": "(ConnSettings).NewHTTPTransportWithClientCerts:Manager.duration",
         "code": "c.UpdateReloadDuration(10 * time.Second)",
-        "why": "If the certificate files are symbolic links, NewManager starts the goroutine watchSymlinks, which reads m.duration without the lock. UpdateReloadDuration then writes the field."
+        "why": "If the certificate files are symbolic links, NewManager starts the goroutine watchSymlinks, which reads m.duration without the lock. UpdateReloadDuration then writes the field.",
+        "proven": true
       },
       {
         "rule": "http-body-leak",
@@ -762,7 +788,8 @@
         "file": "cmd/batch-handlers.go",
         "symbol": "(*batchJobInfo).updateAfter:batchJobInfo.mu",
         "code": "return errInvalidArgument",
-        "why": "updateAfter locks ri.mu. The default case of the switch statement returns without an unlock."
+        "why": "updateAfter locks ri.mu. The default case of the switch statement returns without an unlock.",
+        "proven": true
       },
       {
         "rule": "protected-data",
@@ -846,7 +873,8 @@
         "file": "cmd/batch-handlers.go",
         "symbol": "(*batchJobMetrics).init:batchJobMetrics.metrics",
         "code": "m.metrics[ri.JobID] = ri",
-        "why": "The goroutine that starts the batch jobs writes the map without the lock. Handlers that report metrics can read it at the same time."
+        "why": "The goroutine that starts the batch jobs writes the map without the lock. Handlers that report metrics can read it at the same time.",
+        "proven": true
       },
       {
         "rule": "unlocked-field-access",
@@ -867,7 +895,8 @@
         "file": "internal/event/target/amqp.go",
         "symbol": "(*AMQPTarget).channel",
         "code": "conn, err = amqp091.Dial(target.args.URL.String())",
-        "why": "If Channel fails, the function returns before it keeps the connection in the target. No code closes it."
+        "why": "If Channel fails, the function returns before it keeps the connection in the target. No code closes it.",
+        "proven": true
       },
       {
         "rule": "request-use-after-return",
@@ -1027,7 +1056,8 @@
         "file": "daemon/container/monitor.go",
         "symbol": "(*Container).Reset:container.LogCopier",
         "code": "container.LogCopier = nil",
-        "why": "The goroutine reads container.LogCopier when it starts. Reset stops its wait for the goroutine when the timer fires, and then assigns nil to the field. If the goroutine did not run before the timer fired, the read and the write have no order."
+        "why": "The goroutine reads container.LogCopier when it starts. Reset stops its wait for the goroutine when the timer fires, and then assigns nil to the field. If the goroutine did not run before the timer fired, the read and the write have no order.",
+        "proven": true
       },
       {
         "rule": "map-use-after-unlock",
@@ -1048,14 +1078,16 @@
         "file": "daemon/internal/quota/testhelpers.go",
         "symbol": "PrepareQuotaTestImage",
         "code": "imageFile, err := os.CreateTemp(t.TempDir(), \"xfs-image\")",
-        "why": "If Seek fails, the function returns and does not close the file."
+        "why": "If Seek fails, the function returns and does not close the file.",
+        "proven": true
       },
       {
         "rule": "self-deadlock",
         "file": "daemon/volume/safepath/safepath.go",
         "symbol": "(*SafePath).Close:SafePath.mutex",
         "code": "\"path\":          s.Path(),",
-        "why": "Close holds the mutex and calls s.Path to write a log message. Path locks the same mutex. This occurs on each second call of Close."
+        "why": "Close holds the mutex and calls s.Path to write a log message. Path locks the same mutex. This occurs on each second call of Close.",
+        "proven": true
       },
       {
         "rule": "unlocked-field-access",
@@ -1083,14 +1115,16 @@
         "file": "daemon/containerd/migration/migration.go",
         "symbol": "(*LayerMigrator).MigrateTocontainerd",
         "code": "ts, err := l.TarStream()",
-        "why": "If content.Writer fails, the function returns and does not close the stream of the layer."
+        "why": "If content.Writer fails, the function returns and does not close the stream of the layer.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "daemon/logger/loggerutils/logfile.go",
         "symbol": "NewLogFile",
         "code": "logFile, err := openFile(logPath, os.O_WRONLY|os.O_APPEND|os.O_CREATE, perms)",
-        "why": "If Seek fails, the function returns and does not close the file."
+        "why": "If Seek fails, the function returns and does not close the file.",
+        "proven": true
       },
       {
         "rule": "lost-deferred-error",
@@ -1160,7 +1194,8 @@
         "file": "server/ocsp_responsecache.go",
         "symbol": "(*Server).initOCSPResponseCache:c.timer",
         "code": "c.timer = time.AfterFunc(c.saveInterval, func() {",
-        "why": "The function of the timer reads c.timer. No synchronization orders that read after the assignment of the result of AfterFunc. The delay of the timer is 1 second or more, so it rarely shows."
+        "why": "The function of the timer reads c.timer. No synchronization orders that read after the assignment of the result of AfterFunc. The delay of the timer is 1 second or more, so it rarely shows.",
+        "proven": true
       },
       {
         "rule": "nil-error-return",
@@ -1220,14 +1255,16 @@
         "file": "tsdb/repair.go",
         "symbol": "repairBadIndexVersion",
         "code": "repl, err := os.Create(filepath.Join(d, \"index.repaired\"))",
-        "why": "If the code cannot open the broken index, the function returns and does not close the new file."
+        "why": "If the code cannot open the broken index, the function returns and does not close the new file.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "tsdb/repair.go",
         "symbol": "repairBadIndexVersion",
         "code": "broken, err := os.Open(filepath.Join(d, indexFilename))",
-        "why": "If the copy fails, the function returns and does not close the file."
+        "why": "If the copy fails, the function returns and does not close the file.",
+        "proven": true
       },
       {
         "rule": "shutdown-without-wait",
@@ -1300,7 +1337,8 @@
         "file": "examples/example1/main.go",
         "symbol": "main1",
         "code": "rows, err := db.Query(\"select 3*i from t order by i;\")",
-        "why": "If Scan fails, the function returns and does not close the result set. The connection stays in use."
+        "why": "If Scan fails, the function returns and does not close the result set. The connection stays in use.",
+        "proven": true
       }
     ]
   },
@@ -1347,35 +1385,40 @@
         "file": "cmd/dev/stgenfiles/main.go",
         "symbol": "generateOneFile",
         "code": "dst, err := os.Create(p1)",
-        "why": "If the copy fails, the function returns and does not close the file."
+        "why": "If the copy fails, the function returns and does not close the file.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "lib/tlsutil/tlsutil.go",
         "symbol": "NewCertificate",
         "code": "certOut, err := os.Create(certFile)",
-        "why": "If Encode fails, the function returns and does not close the file."
+        "why": "If Encode fails, the function returns and does not close the file.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "lib/tlsutil/tlsutil.go",
         "symbol": "NewCertificate",
         "code": "keyOut, err := os.OpenFile(keyFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)",
-        "why": "If Encode fails, the function returns and does not close the file."
+        "why": "If Encode fails, the function returns and does not close the file.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "lib/upgrade/upgrade_supported.go",
         "symbol": "writeBinary",
         "code": "outFile, err := os.CreateTemp(dir, \"syncthing\")",
-        "why": "If the copy fails, the function returns and does not close the file."
+        "why": "If the copy fails, the function returns and does not close the file.",
+        "proven": true
       },
       {
         "rule": "unlocked-access-outlier",
         "file": "cmd/stdiscosrv/apisrv.go",
         "symbol": "(*retryAfterTracker).retryAfterS:retryAfterTracker.currentDelay",
         "code": "minD := max(notFoundRetryUnknownMinSeconds, t.currentDelay/2)",
-        "why": "The function releases the lock and then reads t.currentDelay. Another request can change the field between the reads."
+        "why": "The function releases the lock and then reads t.currentDelay. Another request can change the field between the reads.",
+        "proven": true
       },
       {
         "rule": "unlocked-field-access",
@@ -1396,42 +1439,48 @@
         "file": "cmd/dev/stgenfiles/main.go",
         "symbol": "generateFiles",
         "code": "fd, err := os.Open(srcname)",
-        "why": "generateFiles opens srcname and never closes fd on any return path."
+        "why": "generateFiles opens srcname and never closes fd on any return path.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "cmd/infra/ursrv/serve/serve.go",
         "symbol": "(*CLI).Run",
         "code": "urListener, err := net.Listen(\"tcp\", cli.Listen)",
-        "why": "If creating internalListener fails, Run returns the error without closing urListener."
+        "why": "If creating internalListener fails, Run returns the error without closing urListener.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "cmd/infra/ursrv/serve/serve.go",
         "symbol": "(*CLI).Run",
         "code": "internalListener, err := net.Listen(\"tcp\", cli.ListenInternal)",
-        "why": "If initializing GeoIP fails, Run returns the error without closing internalListener."
+        "why": "If initializing GeoIP fails, Run returns the error without closing internalListener.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "lib/api/api.go",
         "symbol": "(*service).getListener",
         "code": "rawListener, err := net.Listen(guiCfg.Network(), guiCfg.Address())",
-        "why": "If os.Chmod fails on the Unix socket, getListener returns an error without closing rawListener."
+        "why": "If os.Chmod fails on the Unix socket, getListener returns an error without closing rawListener.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "cmd/stdiscosrv/amqp.go",
         "symbol": "amqpChannel",
         "code": "conn, err := amqp.Dial(dst)",
-        "why": "If Channel or ExchangeDeclare fails, the function returns and does not close the connection."
+        "why": "If Channel or ExchangeDeclare fails, the function returns and does not close the connection.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "cmd/stdiscosrv/amqp.go",
         "symbol": "amqpChannel",
         "code": "ch, err := conn.Channel()",
-        "why": "If ExchangeDeclare fails, the function returns and does not close the channel."
+        "why": "If ExchangeDeclare fails, the function returns and does not close the channel.",
+        "proven": true
       },
       {
         "rule": "unchecked-iteration-error",
@@ -1493,28 +1542,32 @@
         "file": "cmd/fbstatus/fbstatus.go",
         "symbol": "run:uiState.lanMAC",
         "code": "st.lanMAC = bestMAC",
-        "why": "run starts pollLAN and startBreakglassAfterDHCP as goroutines. Both call updateLAN, which assigns st.lanMAC without a lock."
+        "why": "run starts pollLAN and startBreakglassAfterDHCP as goroutines. Both call updateLAN, which assigns st.lanMAC without a lock.",
+        "proven": true
       },
       {
         "rule": "goroutine-race",
         "file": "cmd/fbstatus/fbstatus.go",
         "symbol": "run:uiState.lanIP",
         "code": "st.lanIP = bestIP",
-        "why": "The goroutine pollLAN assigns st.lanIP in updateLAN while the goroutine startBreakglassAfterDHCP reads it in its loop. No lock is held."
+        "why": "The goroutine pollLAN assigns st.lanIP in updateLAN while the goroutine startBreakglassAfterDHCP reads it in its loop. No lock is held.",
+        "proven": true
       },
       {
         "rule": "goroutine-race",
         "file": "cmd/k8s-proxy/k8s-proxy.go",
         "symbol": "run:ctx",
         "code": "group, ctx = errgroup.WithContext(ctx)",
-        "why": "The goroutine that waits for a signal reads the variable ctx in its select statement. run then assigns ctx again with the result of errgroup.WithContext."
+        "why": "The goroutine that waits for a signal reads the variable ctx in its select statement. run then assigns ctx again with the result of errgroup.WithContext.",
+        "proven": true
       },
       {
         "rule": "goroutine-race",
         "file": "cmd/tsidp/tsidp.go",
         "symbol": "serveOnLocalTailscaled:err",
         "code": "err = lc.SetServeConfig(ctx, sc)",
-        "why": "The goroutine assigns the named result err in its loop. serveOnLocalTailscaled assigns err again with the result of SetServeConfig while the goroutine runs."
+        "why": "The goroutine assigns the named result err in its loop. serveOnLocalTailscaled assigns err again with the result of SetServeConfig while the goroutine runs.",
+        "proven": true
       },
       {
         "rule": "http-body-leak",
@@ -1577,7 +1630,8 @@
         "file": "tool/gocross/toolchain.go",
         "symbol": "downloadCachedgo",
         "code": "f, err := os.Create(archivePath)",
-        "why": "If the download fails, the function returns and does not close the file."
+        "why": "If the download fails, the function returns and does not close the file.",
+        "proven": true
       },
       {
         "rule": "unlocked-field-access",
@@ -1620,7 +1674,8 @@
         "symbol": "NewFileServer",
         "code": "ln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")",
         "why": "generateSecretToken only calls crypto/rand.Read, which cannot return an error in Go 1.24+, making the error return path unreachable.",
-        "wrong": true
+        "wrong": true,
+        "proven": true
       },
       {
         "rule": "defer-in-loop",
@@ -1634,7 +1689,8 @@
         "file": "tempfork/autocert/internal/acmetest/ca.go",
         "symbol": "(*CAServer).verifyALPNChallenge",
         "code": "conn, err := tls.Dial(\"tcp\", addr, &tls.Config{",
-        "why": "verifyALPNChallenge dials a TLS connection and never closes conn on any return path."
+        "why": "verifyALPNChallenge dials a TLS connection and never closes conn on any return path.",
+        "proven": true
       },
       {
         "rule": "http-body-leak",
@@ -1794,42 +1850,48 @@
         "file": "cmd/traefik/logger.go",
         "symbol": "getLogWriter",
         "code": "_, _ = os.OpenFile(staticConfiguration.Log.FilePath, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o666)",
-        "why": "The code opens the file only to see if this is possible, and discards it. No code can close the file."
+        "why": "The code opens the file only to see if this is possible, and discards it. No code can close the file.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "pkg/plugins/manager.go",
         "symbol": "(*Manager).CleanArchives",
         "code": "stateFile, err := os.Open(m.stateFile)",
-        "why": "If Decode fails, the function returns and does not close the file."
+        "why": "If Decode fails, the function returns and does not close the file.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "pkg/plugins/manager.go",
         "symbol": "computeHash",
         "code": "file, err := os.Open(filepath)",
-        "why": "If the copy fails, the function returns and does not close the file."
+        "why": "If the copy fails, the function returns and does not close the file.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "pkg/server/socket_activation_unix.go",
         "symbol": "populateSocketActivationListeners",
         "code": "if lc, err := net.FileListener(f); err == nil {",
-        "why": "If two sockets have the same name, the function logs an error and drops the second listener. No code can close it."
+        "why": "If two sockets have the same name, the function logs an error and drops the second listener. No code can close it.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "pkg/server/socket_activation_unix.go",
         "symbol": "populateSocketActivationListeners",
         "code": "} else if pc, err := net.FilePacketConn(f); err == nil {",
-        "why": "If two sockets have the same name, the function logs an error and drops the second connection. No code can close it."
+        "why": "If two sockets have the same name, the function logs an error and drops the second connection. No code can close it.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "pkg/provider/file/file.go",
         "symbol": "(*Provider).addWatcher",
         "code": "watcher, err := fsnotify.NewWatcher()",
-        "why": "If Add fails, the function returns before it starts the goroutine that closes the watcher."
+        "why": "If Add fails, the function returns before it starts the goroutine that closes the watcher.",
+        "proven": true
       },
       {
         "rule": "short-read",
@@ -1856,7 +1918,8 @@
         "file": "vault/diagnose/helpers.go",
         "symbol": "goroutine-leak",
         "code": "go func() { rch <- f(ctx) }()",
-        "why": "If the timer fires first, the function returns. The goroutine then sends on the unbuffered channel rch and no code receives."
+        "why": "If the timer fires first, the function returns. The goroutine then sends on the unbuffered channel rch and no code receives.",
+        "proven": true
       },
       {
         "rule": "http-body-leak",
@@ -1884,28 +1947,32 @@
         "file": "command/server/pki_health_check.go",
         "symbol": "(*PKIHealthCheckCommand).Run",
         "code": "contents, err := os.Open(c.flagConfig)",
-        "why": "If Decode fails, the function returns and does not close the file."
+        "why": "If Decode fails, the function returns and does not close the file.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "helper/testhelpers/testimages/hsm.go",
         "symbol": "createBuildContextWithBinary",
         "code": "f, err := os.Open(vaultBinary)",
-        "why": "The function reads the file and returns. No code closes the file."
+        "why": "The function reads the file and returns. No code closes the file.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "physical/mssql/mssql.go",
         "symbol": "(*MSSQLBackend).List",
         "code": "rows, err := m.statements[\"list\"].Query(likePrefix)",
-        "why": "If Scan fails, the function returns and does not close the result set. The connection stays in use."
+        "why": "If Scan fails, the function returns and does not close the result set. The connection stays in use.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "physical/mysql/mysql.go",
         "symbol": "(*MySQLBackend).List",
         "code": "rows, err := m.statements[\"list\"].Query(likePrefix)",
-        "why": "If Scan fails, the function returns and does not close the result set. The connection stays in use."
+        "why": "If Scan fails, the function returns and does not close the result set. The connection stays in use.",
+        "proven": true
       },
       {
         "rule": "unlocked-access-outlier",
@@ -1961,14 +2028,16 @@
         "file": "physical/etcd/etcd3.go",
         "symbol": "newEtcd3Backend",
         "code": "etcd, err := clientv3.New(cfg)",
-        "why": "If the timeout or the sync setting is not correct, or if Sync fails, the function returns and does not close the client."
+        "why": "If the timeout or the sync setting is not correct, or if Sync fails, the function returns and does not close the client.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "physical/alicloudoss/alicloudoss.go",
         "symbol": "(*AliCloudOSSBackend).Get",
         "code": "object, err := bucket.GetObject(key)",
-        "why": "The function reads the object and returns. No code closes it, so an error of io.Copy keeps the connection."
+        "why": "The function reads the object and returns. No code closes it, so an error of io.Copy keeps the connection.",
+        "proven": true
       },
       {
         "rule": "unchecked-iteration-error",
@@ -2024,14 +2093,16 @@
         "file": "physical/cockroachdb/cockroachdb_ha.go",
         "symbol": "goroutine-leak",
         "code": "for range l.renewTicker.C {",
-        "why": "Unlock stops the ticker, but Stop does not close the channel. The goroutine that renews the lock stays blocked. Each cycle of Lock and Unlock leaves one goroutine."
+        "why": "Unlock stops the ticker, but Stop does not close the channel. The goroutine that renews the lock stays blocked. Each cycle of Lock and Unlock leaves one goroutine.",
+        "proven": true
       },
       {
         "rule": "goroutine-leak",
         "file": "physical/postgresql/postgresql.go",
         "symbol": "goroutine-leak",
         "code": "for range l.renewTicker.C {",
-        "why": "Unlock stops the ticker, but Stop does not close the channel. The goroutine that renews the lock stays blocked. Each cycle of Lock and Unlock leaves one goroutine."
+        "why": "Unlock stops the ticker, but Stop does not close the channel. The goroutine that renews the lock stays blocked. Each cycle of Lock and Unlock leaves one goroutine.",
+        "proven": true
       },
       {
         "rule": "nil-error-use",
@@ -2191,28 +2262,32 @@
         "file": "app/vmctl/vm/vm.go",
         "symbol": "goroutine-leak",
         "code": "errCh <- im.do(req)",
-        "why": "The goroutine sends on the unbuffered channel errCh. If gzip.NewWriterLevel fails, the function returns and no code receives."
+        "why": "The goroutine sends on the unbuffered channel errCh. If gzip.NewWriterLevel fails, the function returns and no code receives.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "lib/backup/fsremote/fsremote.go",
         "symbol": "(*FS).CopyPart",
         "code": "srcFile, err := os.Open(srcPath)",
-        "why": "If Sync fails, the function returns and does not close the file."
+        "why": "If Sync fails, the function returns and does not close the file.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "lib/backup/fsremote/fsremote.go",
         "symbol": "(*FS).CopyPart",
         "code": "dstFile, err := os.Create(dstPath)",
-        "why": "If Sync fails, the function returns and does not close the file."
+        "why": "If Sync fails, the function returns and does not close the file.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
         "file": "lib/backup/fsremote/fsremote.go",
         "symbol": "(*FS).UploadPart",
         "code": "w, err := os.Create(path)",
-        "why": "If Sync fails, the function returns and does not close the file."
+        "why": "If Sync fails, the function returns and does not close the file.",
+        "proven": true
       },
       {
         "rule": "http-body-leak",
@@ -2226,7 +2301,8 @@
         "file": "lib/proxy/dial.go",
         "symbol": "(*URL).NewDialFunc",
         "code": "proxyConn, err := netutil.DialMaybeSRV(ctx, network, proxyAddr)",
-        "why": "If getAuthHeader fails, the function returns and does not close the connection to the proxy."
+        "why": "If getAuthHeader fails, the function returns and does not close the connection to the proxy.",
+        "proven": true
       },
       {
         "rule": "http-body-leak",

@@ -1,6 +1,7 @@
 package races
 
 import (
+	"cmp"
 	"go/constant"
 	"go/token"
 
@@ -80,6 +81,7 @@ func (u *timerUse) find(caller *summary, call ssa.CallInstruction, t target, mov
 		if !ok || !l.Overlaps(u.y.loc) || !u.runsAtOnce(a.at, s.ctx, here) {
 			continue
 		}
+		a.nilField = nilField(a.at, l)
 		a.loc, a.calls, a.held = l, calls, a.held.translated(here).union(held)
 		if !a.held.excludes(u.y.held) {
 			return a, true
@@ -102,6 +104,7 @@ func (u *timerUse) find(caller *summary, call ssa.CallInstruction, t target, mov
 			}
 			via := append(calls[:len(calls):len(calls)], next.Pos())
 			if a, ok := u.find(s, next, inner, here, heldAt[next].translated(here).union(held), via); ok {
+				a.nilField = cmp.Or(a.nilField, nilField(next, a.loc))
 				return a, true
 			}
 		}

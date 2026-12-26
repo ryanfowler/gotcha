@@ -312,3 +312,55 @@ func TestProofsOccur(t *testing.T) {
 		})
 	}
 }
+
+// TestProofNilField checks a race in a branch that needs a nil field: possibly, the program always sets the field.
+func TestProofNilField(t *testing.T) {
+	const code = `package demo
+
+import "time"
+
+type account struct{ name string }
+
+type export struct {
+	timer *time.Timer
+	acc   *account
+	n     int
+}
+
+func (e *export) attach(a *account) { e.acc = a }
+
+func (e *export) start() {
+	if e.timer != nil {
+		return
+	}
+	%s
+}
+
+func (e *export) clear() { e.timer = nil; e.n++ }
+
+func (e *export) check() { %s }
+`
+	const (
+		timer = "e.timer = time.AfterFunc(time.Second, e.check)"
+		both  = "go e.check(); e.n++"
+		open  = "The field export.acc can be nil when the goroutine runs."
+	)
+	for _, tc := range []struct{ name, start, check, open string }{
+		{"a timer", timer, "e.clear()", ""},
+		{"a timer and a nil field", timer, "acc := e.acc; if acc == nil { e.clear(); return }; println(acc.name)", open},
+		{"a timer and the same field", timer, "if e.timer == nil { return }; e.timer.Stop()", ""},
+		{"a goroutine", both, "e.clear()", ""},
+		{"a goroutine and a nil field", both, "if e.acc == nil { e.clear() }", open},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			module(t, map[string]string{"demo.go": fmt.Sprintf(code, tc.start, tc.check)})
+			findings := jsonReport(t, "-enable=goroutine-race", "./...").Findings
+			if len(findings) != 1 {
+				t.Fatalf("%d findings, want 1: %+v", len(findings), findings)
+			}
+			if f := findings[0]; (f.Confidence == report.ConfidenceProven) != (tc.open == "") || strings.Join(f.Assumptions, " ") != tc.open {
+				t.Errorf("%s with the assumptions %q, want %q", f.Confidence, f.Assumptions, tc.open)
+			}
+		})
+	}
+}

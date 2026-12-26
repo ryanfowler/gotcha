@@ -1,6 +1,7 @@
 package races
 
 import (
+	"cmp"
 	"go/constant"
 	"go/token"
 	"go/types"
@@ -132,11 +133,26 @@ func (c *checker) guarded(body *summary, accesses []access, strict bool, start *
 		}
 		out[i].guards = append(slices.Clip(out[i].guards), res.locs...)
 		out[i].blind = out[i].blind || res.blind
+		out[i].nilField = cmp.Or(out[i].nilField, nilField(a.at, a.loc))
 	}
 	if out == nil {
 		return accesses
 	}
 	return out
+}
+
+// nilField names a field that must be nil for instr to run, or returns "". Such a branch can be
+// there only for safety: possibly, the program always sets the field. A test of the memory at loc
+// does not count, as in the first use of a value.
+func nilField(instr ssa.Instruction, loc engine.Location) string {
+	name := ""
+	visitGuards(instr, func(g guard) bool {
+		if field, ok := engine.NilField(g.cond, g.holds); ok && !g.after && !strings.HasSuffix(strings.TrimRight(loc.Path, "*"), "."+field.FieldName) {
+			name = field.String()
+		}
+		return name == ""
+	})
+	return name
 }
 
 // guardReader collects the memory that the conditions of one block read.

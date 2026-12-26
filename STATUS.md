@@ -28,6 +28,8 @@ code near zero.
 | Independent races found, benchmark rules | 12 of 57 |
 | Default findings in the reviewed projects | 303 |
 | Of these, in correct code | 5 |
+| Default findings that are `proven` | 76 |
+| Of these, in correct code | 2 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
 rules: `protected-data`, `mixed-atomic-access`, `unlocked-access-outlier`,
@@ -277,15 +279,14 @@ the `database/sql` driver contract.
 The default ledger marks 5 findings as wrong:
 
 - nats-server, `goroutine-race` for `se.rtmr` in `server/accounts.go`. The branch that
-  reads the field cannot run. A check on 2026-12-21 at the reviewed commit shows that
-  gotcha still reports it. The constructor invariants suppress only a reduced version
-  of this code.
+  reads the field cannot run. The constructor invariants suppress only a reduced version
+  of this code. The finding is `likely`: a goroutine that needs a nil field is no proof.
 - kubernetes, `http-body-leak` in `extractRT.RoundTrip`. The response of the test has no
   body.
 - kubernetes, `resource-leak` in `(*closeWaitClient).Run`. The test keeps the connection
-  open on purpose.
+  open on purpose. The finding is `proven`.
 - tailscale, `resource-leak` in `NewFileServer`. The error path cannot run, because
-  `crypto/rand.Read` does not return an error in Go 1.24 and later.
+  `crypto/rand.Read` does not return an error in Go 1.24 and later. The finding is `proven`.
 - prometheus, `unchecked-iteration-error` in `(*WL).Repair`. The function repairs a damaged
   file, and expects the error at the end of the loop.
 
