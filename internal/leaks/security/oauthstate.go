@@ -1,6 +1,7 @@
 package security
 
 import (
+	"go/token"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,10 +29,12 @@ var (
 // victim the address of the callback with a code for the account of the attacker. The rule is silent for a program
 // that runs on the computer of the person: it does not start the login in a handler, or it selects a port of this computer.
 func CheckConstantStates(c *inspect.Checker) {
-	onThisComputer := sync.OnceValue(func() bool { return slices.ContainsFunc(c.Prog.Funcs, isOnThisComputer) })
+	onThisComputer := sync.OnceValue(func() bool {
+		return slices.ContainsFunc(c.FuncsAndInit(), func(fn *ssa.Function) bool { return isOnThisComputer(c, fn) })
+	})
 	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, _ string) {
 		state, ok := inspect.StringConst(declaredValue(c, call.Call.Args[1]))
-		if !ok || !inHandler(fn) || bindsOtherwise(call) || isForTests(c, fn, call.Pos()) || onThisComputer() {
+		if !ok || !inHandler(fn) || bindsOtherwise(call) || changesAddress(call) || isForTests(c, fn, call.Pos()) || onThisComputer() {
 			return
 		}
 		what := "the constant state " + strconv.Quote(state)
@@ -74,28 +77,61 @@ func bindsOtherwise(call *ssa.Call) bool {
 	})
 }
 
-// isOnThisComputer reports whether fn listens only at an address of this computer, or makes such an address with a port that
-// is not constant, as in "http://localhost:" + port. A program with a window or a command line does this to get the callback
-// of a login.
-func isOnThisComputer(fn *ssa.Function) bool {
-	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-		var text string
-		switch x := instr.(type) {
+// changesAddress reports whether the code possibly adds a state to the address that call gives, as in
+// u, err := url.Parse(conf.AuthCodeURL("")).
+func changesAddress(call *ssa.Call) bool {
+	return slices.ContainsFunc(*call.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
 		case *ssa.BinOp:
-			text, _ = inspect.StringConst(x.X)
+			return x.Op == token.ADD
 		case *ssa.Call:
-			switch inspect.CalleeName(x) {
-			case "fmt.Sprintf":
-				if text, _ = inspect.StringConst(x.Call.Args[0]); !strings.Contains(text, ":%") {
-					return false
-				}
-			case "net.Listen":
-				text, _ = inspect.StringConst(x.Call.Args[1])
-			case "net/http.ListenAndServe":
-				text, _ = inspect.StringConst(x.Call.Args[0])
-			}
+			return parsesAddress.HasFunc(engine.CalleeOf(&x.Call))
 		}
-		host, _, hasPort := strings.Cut(strings.TrimPrefix(text, "http://"), ":")
-		return hasPort && (host == "localhost" || host == "127.0.0.1")
+		return false
 	})
 }
+
+// listenAddress has the index of the address in the arguments of the functions that open a port.
+var listenAddress = map[string]int{"net.Listen": 1, "(*net.ListenConfig).Listen": 3, "net/http.ListenAndServe": 0, "net/http.ListenAndServeTLS": 0}
+
+// isOnThisComputer reports whether fn listens only at an address of this computer or at a port that is not known, or makes
+// such an address with a port that is not constant, as in "http://localhost:" + port. A program with a window or a command
+// line does this to get the callback of a login.
+func isOnThisComputer(c *inspect.Checker, fn *ssa.Function) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		var address ssa.Value
+		switch x := instr.(type) {
+		case *ssa.BinOp:
+			if x.Op == token.ADD {
+				address = x.X
+			}
+		case *ssa.Store: // http.Server{Addr: "localhost:8080"}
+			if addr, ok := x.Addr.(*ssa.FieldAddr); ok && engine.TypeIs(addr.X.Type(), "*net/http.Server") {
+				address = x.Val
+			}
+		case *ssa.Call:
+			name := inspect.CalleeName(x)
+			index, ok := listenAddress[name]
+			switch {
+			case ok:
+				address = x.Call.Args[index]
+			case name == "net.JoinHostPort":
+				host, _ := inspect.StringConst(declaredValue(c, x.Call.Args[0]))
+				return isLoopback(host)
+			case name == "fmt.Sprintf":
+				if text, _ := inspect.StringConst(x.Call.Args[0]); strings.Contains(text, ":%") {
+					address = x.Call.Args[0]
+				}
+			}
+		}
+		if address == nil {
+			return false
+		}
+		text, _ := inspect.StringConst(declaredValue(c, address))
+		text = strings.TrimPrefix(strings.TrimPrefix(text, "https://"), "http://")
+		host, port, hasPort := strings.Cut(strings.Replace(text, "[::1]", "localhost", 1), ":")
+		return hasPort && (isLoopback(host) || host == "" && port == "0")
+	})
+}
+
+func isLoopback(host string) bool { return host == "localhost" || host == "127.0.0.1" || host == "::1" }

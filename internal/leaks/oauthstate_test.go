@@ -34,6 +34,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"net/http"
+	"net/url"
 
 	"golang.org/x/oauth2"
 )
@@ -51,6 +52,22 @@ func direct(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, conf.AuthCodeURL(stateName, oauth2.AccessTypeOffline), 302) // want "the constant state .pseudo-random."
 	http.Redirect(w, r, conf.AuthCodeURL(oauthState, oauth2.SetAuthURLParam("prompt", "consent")), 302) // want "the constant state .random."
 	http.Redirect(w, r, conf.AuthCodeURL(""), 302) // want "the login starts with an empty state"
+}
+
+func otherHost(w http.ResponseWriter, r *http.Request) {
+	if "localhost:8080" == r.Host {
+		return
+	}
+	http.ListenAndServe(":8080", nil)
+}
+
+func addsState(w http.ResponseWriter, r *http.Request) {
+	u, _ := url.Parse(conf.AuthCodeURL(""))
+	q := u.Query()
+	q.Set("state", rand.Text())
+	u.RawQuery = q.Encode()
+	http.Redirect(w, r, u.String(), 302)
+	http.Redirect(w, r, conf.AuthCodeURL("")+"&state="+rand.Text(), 302)
 }
 
 func routes(mux *http.ServeMux) {
@@ -84,6 +101,13 @@ func TestConstantOAuthStateOnThisComputer(t *testing.T) {
 		`conf.RedirectURL = fmt.Sprintf("http://127.0.0.1:%s/callback", port)`,
 		`net.Listen("tcp", "localhost:0")`,
 		`http.ListenAndServe("127.0.0.1:8080", nil)`,
+		`http.ListenAndServe(address, nil)`,
+		`net.Listen("tcp", "[::1]:0")`,
+		`net.Listen("tcp", ":0")`,
+		`new(net.ListenConfig).Listen(nil, "tcp", "127.0.0.1:0")`,
+		`conf.RedirectURL = "https://localhost:" + port`,
+		`conf.RedirectURL = "http://" + net.JoinHostPort("127.0.0.1", port)`,
+		`server := &http.Server{Addr: "127.0.0.1:8080"}; server.ListenAndServe()`,
 	} {
 		runFiles(t, report.RuleConstantOAuthState, map[string]string{
 			"golang.org/x/oauth2/oauth2.go": oauth2Source,
@@ -108,6 +132,8 @@ func start(port string) {
 	http.HandleFunc("/login", login)
 	fmt.Println("open the page", port)
 }
+
+var address = "127.0.0.1:8080"
 
 var _ = net.Listen
 `,

@@ -620,7 +620,7 @@ var securityRules = []RuleInfo{
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
 		Summary:     "An attacker can log in a person to a different account",
-		Finds:       "A handler that starts an OAuth login with a constant or empty state, as in `http.Redirect(w, r, conf.AuthCodeURL(\"state\"), http.StatusFound)`. The rule is silent if an option such as `oauth2.S256ChallengeOption` connects the login to the browser, and for a program on the computer of the person, which does not start the login in a handler, or uses a local port that it selects or that only this computer can open",
+		Finds:       "A handler that starts an OAuth login with a constant or empty state, as in `http.Redirect(w, r, conf.AuthCodeURL(\"state\"), http.StatusFound)`. The rule is silent if an option such as `oauth2.S256ChallengeOption` connects the login to the browser, and for a program on the computer of the person, which does not start the login in a handler, or listens at `localhost`, or gives the login an address of `localhost` with a port that is not constant",
 		Cause:       "The state of an OAuth login must be random and secret, so that the callback knows that the same browser started the login. An attacker can read a constant state in the source code or in the address of the login page. The attacker then gives a person the address of the callback with a code for the account of the attacker. The person logs in to this account, or connects it to their own account.",
 		Fix:         "Make a random state for each login, for example with `rand.Text()`. Keep it in a cookie of the browser, and compare it with the state in the callback.",
 		Consequence: ConsequenceVulnerability,
