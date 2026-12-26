@@ -62,7 +62,7 @@ func archiveOf(v ssa.Value) ssa.Value {
 	case *ssa.UnOp: // archive.File, or files[i]
 		switch addr := x.X.(type) {
 		case *ssa.FieldAddr:
-			if isZip(addr.X.Type()) {
+			if field, ok := engine.FieldVar(addr); ok && field.Name() == "File" && isZip(addr.X.Type()) {
 				return addr.X
 			}
 		case *ssa.IndexAddr:
@@ -86,9 +86,8 @@ func readsZipSize(fn *ssa.Function) bool {
 		case *ssa.FieldAddr:
 			field, ok := engine.FieldVar(x)
 			return ok && strings.HasPrefix(field.Name(), "UncompressedSize")
-		case *ssa.Call: // file.FileInfo().Size()
-			info, ok := x.Call.Value.(*ssa.Call)
-			return ok && x.Call.IsInvoke() && x.Call.Method.Name() == "Size" && engine.CalleeOf(&info.Call) != nil && engine.CalleeOf(&info.Call).Name() == "FileInfo"
+		case *ssa.Call: // file.FileInfo().Size(), or info.Size() after info, err := opened.Stat()
+			return engine.FuncIs(engine.CalleeOf(&x.Call), "(io/fs.FileInfo).Size") && usedInExpression(x)
 		}
 		return false
 	})
@@ -101,6 +100,8 @@ func expandsData(call *ssa.Call) ssa.Value {
 	switch {
 	case readsAllData.HasFunc(callee):
 		return compressedBy(args[0], make(map[ssa.Value]bool))
+	case engine.FuncIs(callee, "io/fs.ReadFile") && isZip(inspect.MadeFrom(args[0]).Type()):
+		return args[0]
 	case engine.FuncIs(callee, "(*bytes.Buffer).ReadFrom"):
 		return compressedBy(args[1], make(map[ssa.Value]bool))
 	case engine.FuncIs(callee, "io.Copy"):
@@ -113,6 +114,17 @@ func expandsData(call *ssa.Call) ssa.Value {
 		}
 	}
 	return nil
+}
+
+// usedInExpression reports whether the code compares the number v, or calculates with it.
+func usedInExpression(v ssa.Value) bool {
+	return slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
+		if converted, ok := ref.(*ssa.Convert); ok {
+			return usedInExpression(converted)
+		}
+		_, ok := ref.(*ssa.BinOp)
+		return ok
+	})
 }
 
 // compressedBy returns the argument of the function that decompresses, if reader gives all its data. seen has the values
@@ -254,7 +266,11 @@ func isUpload(v ssa.Value) bool {
 // isUploadSize reports whether v is the length of a file of a request, as in header.Size.
 func isUploadSize(v *ssa.UnOp) bool {
 	addr, ok := v.X.(*ssa.FieldAddr)
-	return ok && engine.TypeIs(addr.X.Type(), "*mime/multipart.FileHeader") && loadedField(v).Name() == "Size"
+	if !ok || !engine.TypeIs(addr.X.Type(), "*mime/multipart.FileHeader") {
+		return false
+	}
+	field, ok := engine.FieldVar(addr)
+	return ok && field.Name() == "Size"
 }
 
 // isLongBody reports whether v is the body or a file of a request that the server gets, and the function does not limit it
@@ -271,7 +287,7 @@ func isLongBody(v ssa.Value) bool {
 				requestOf(inspect.MadeFrom(x.Call.Args[len(x.Call.Args)-2]), "Body") != nil
 		case *ssa.UnOp:
 			// A limit in a variable is often for the usual body, and larger than smallCompressed.
-			return requestOf(x, "ContentLength") != nil && hasSmallLimit(x, body, false) || isUploadSize(x) && hasSmallLimit(x, nil, false)
+			return requestOf(x, "ContentLength") != nil && hasSmallLimit(x, body, false) || isUpload(v) && isUploadSize(x) && hasSmallLimit(x, nil, false)
 		}
 		return false
 	})
@@ -290,7 +306,8 @@ func requestOf(v ssa.Value, field string) ssa.Value {
 	return addr.X
 }
 
-// CheckDecompression reports the code that decompresses the body of a request, and keeps all data in memory:
+// CheckDecompression reports the code that decompresses the body or a file of a request, also a file in a ZIP
+// archive, and keeps all data in memory:
 //
 //	zr, err := gzip.NewReader(r.Body)
 //	data, err := io.ReadAll(zr)

@@ -309,9 +309,13 @@ import (
 	"bytes"
 	"compress/gzip"
 	"io"
+	"io/fs"
 	"net/http"
+	"strings"
 )
 
+var _ = fs.ReadFile
+var _ = strings.NewReader
 var _ = gzip.NewReader
 var _ = bytes.NewReader
 
@@ -395,11 +399,44 @@ func limited(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func byName(w http.ResponseWriter, r *http.Request) {
+	file, header, _ := r.FormFile("file")
+	archive, _ := zip.NewReader(file, header.Size)
+	fs.ReadFile(archive, "a.txt") // want "the code decompresses a file of the request"
+}
+
+func comment(w http.ResponseWriter, r *http.Request) {
+	file, header, _ := r.FormFile("file")
+	archive, _ := zip.NewReader(file, header.Size)
+	zr, _ := gzip.NewReader(strings.NewReader(archive.Comment))
+	io.ReadAll(zr)
+}
+
+func otherFile(w http.ResponseWriter, r *http.Request) {
+	_, header, _ := r.FormFile("small")
+	if header.Size > 1<<20 {
+		return
+	}
+	zr, _ := gzip.NewReader(r.Body)
+	io.ReadAll(zr) // want "the code decompresses the body of the request"
+}
+
 func ofDisk(w http.ResponseWriter, name string) {
 	archive, _ := zip.OpenReader(name)
 	for _, f := range archive.File {
 		readFile(f)
 	}
+}
+`)
+	runRule(t, report.RuleUnlimitedDecompression, head+`
+func stat(w http.ResponseWriter, r *http.Request) {
+	file, header, _ := r.FormFile("file")
+	archive, _ := zip.NewReader(file, header.Size)
+	rc, _ := archive.Open("a.txt")
+	if info, _ := rc.Stat(); info.Size() > 10<<20 {
+		return
+	}
+	io.ReadAll(rc)
 }
 `)
 	for _, size := range []string{"f.UncompressedSize64", "uint64(f.FileInfo().Size())"} {
