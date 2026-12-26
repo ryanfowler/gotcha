@@ -172,36 +172,45 @@ func lockOrderClaim(a, b *lockOrder) *claim.Claim {
 		return claim.LockOrder{Func: claim.FuncID(o.fn), Held: claim.ObjectAt(o.fromKey), Taken: claim.ObjectAt(o.toKey), After: o.after}
 	}
 	use := order(b)
-	if oppositeFlags(a.instr, b.instr) {
-		use.After = max(use.After, engine.MayWait) // the flag can tell which order the program uses
+	if differentTests(a.instr, b.instr) {
+		use.After = max(use.After, engine.MayWait) // the field can tell which order the program uses
 	}
 	return claim.OppositeOrders(use, order(a))
 }
 
-// oppositeFlags reports whether one instruction runs only if a field is true, and the
-// other one only if a field with the same name of the same type is false.
-func oppositeFlags(a, b ssa.Instruction) bool {
-	flags := make(map[engine.FieldKey]bool)
-	fields := func(instr ssa.Instruction, visit func(engine.FieldKey, bool)) {
+// differentTests reports whether a and b run after different results of the tests of one
+// field, such as h.mode == 1 and h.mode == 2.
+func differentTests(a, b ssa.Instruction) bool {
+	tests := func(instr ssa.Instruction) map[engine.FieldKey][]string {
+		found := make(map[engine.FieldKey][]string)
 		engine.Conditions(instr, func(branch *ssa.If, holds bool) {
 			cond, holds := engine.PeelNot(branch.Cond, holds)
-			if key, ok := flagOf(cond); ok {
-				visit(key, holds)
+			test := ""
+			if cmp, ok := cond.(*ssa.BinOp); ok {
+				cond, test = cmp.X, cmp.Op.String()+cmp.Y.String()
+				if _, ok := cond.(*ssa.Const); ok {
+					cond, test = cmp.Y, cmp.X.String()+cmp.Op.String()
+				}
+			}
+			if key, ok := fieldOf(cond); ok {
+				found[key] = append(found[key], fmt.Sprintf("%s %t", test, holds))
 			}
 		})
+		return found
 	}
-	fields(a, func(k engine.FieldKey, holds bool) { flags[k] = holds })
-	opposite := false
-	fields(b, func(k engine.FieldKey, holds bool) {
-		if other, ok := flags[k]; ok && other != holds {
-			opposite = true
+	others := tests(b)
+	for key, found := range tests(a) {
+		slices.Sort(found)
+		slices.Sort(others[key])
+		if other, ok := others[key]; ok && !slices.Equal(found, other) {
+			return true
 		}
-	})
-	return opposite
+	}
+	return false
 }
 
-// flagOf returns the bool field that v loads, also with sync/atomic.
-func flagOf(v ssa.Value) (engine.FieldKey, bool) {
+// fieldOf returns the field that v loads, also with sync/atomic.
+func fieldOf(v ssa.Value) (engine.FieldKey, bool) {
 	var addr ssa.Value
 	switch x := v.(type) {
 	case *ssa.UnOp:

@@ -164,8 +164,8 @@ func markReachable(blocks []*ssa.BasicBlock, reachable []bool) {
 	for len(stack) > 0 {
 		b := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		for _, succ := range b.Succs {
-			if !reachable[succ.Index] {
+		for i, succ := range b.Succs {
+			if !reachable[succ.Index] && !engine.NeverTaken(b, i) {
 				reachable[succ.Index] = true
 				stack = append(stack, succ)
 			}
@@ -319,6 +319,9 @@ func (fa *funcAnalysis) fixpoint() (in []*State, converged bool) {
 		b := order[next]
 		out := fa.transfer(b, in[b.Index])
 		for i, succ := range b.Succs {
+			if engine.NeverTaken(b, i) {
+				continue
+			}
 			state := fa.edge(b, i, out)
 			if cur := in[succ.Index]; cur != nil {
 				if state == cur {

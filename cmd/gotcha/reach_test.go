@@ -2222,6 +2222,8 @@ func main() {
 		"waitAB":     "<-h.ready; h.a.Lock(); defer h.a.Unlock(); h.takeB()",
 		"ifFirst":    "h.a.Lock(); defer h.a.Unlock(); if h.first { h.takeB() }",
 		"ifNotFirst": "h.b.Lock(); defer h.b.Unlock(); if !h.first { h.takeA() }",
+		"ifMode1":    "h.a.Lock(); defer h.a.Unlock(); if h.n == 1 { h.takeB() }",
+		"ifMode2":    "h.b.Lock(); defer h.b.Unlock(); switch h.n { case 1: case 2: h.takeA() }",
 		"callAB":     "h.gate.Lock(); defer h.gate.Unlock(); h.ab()",
 	}
 	const (
@@ -2244,6 +2246,7 @@ func main() {
 		{"a lock of one caller", "callAB", "ba", "h", locked, false},
 		{"a wait", "waitAB", "ba", "h", order, false},
 		{"two values of a flag", "ifFirst", "ifNotFirst", "h", order, false},
+		{"two values of a mode", "ifMode1", "ifMode2", "h", order, false},
 		{"no handler", "ab", "", "h", rule, false},
 	} {
 		if testing.Short() && !tc.short {

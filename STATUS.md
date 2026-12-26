@@ -383,6 +383,8 @@ the opt-in ledger. Do not lose a real defect. Possible next steps:
   `json.Decode(&store)` in moby, is not proven private.
 - Report a `lock-order-inversion` in a default run if it is `proven`. First, find 20 such
   findings in other projects and review them.
+- The `races` module also reports code that a constant condition excludes, such as
+  `if debug` with `const debug = false`. The lock analysis does not follow such code.
 - Prove a cycle of three or more locks. This needs a run for each lock.
 - For `mixed-atomic-access`, tell the objects of one type apart, as for the private
   `Tx.stats` and the shared `DB.stats` in bbolt.
