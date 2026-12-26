@@ -579,4 +579,16 @@ var securityRules = []RuleInfo{
 		Trigger:     "A client sends a text with a line break.",
 		Assumes:     "No other code examines the text of the request first.",
 	},
+	{
+		ID:          RuleRequestSizedMemory,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Summary:     "A client can stop the server with a large number",
+		Finds:       "A number of a request that is the size of new memory, as in `limit, _ := strconv.Atoi(r.URL.Query().Get(\"limit\")); items := make([]Item, 0, limit)`. With `limit=4000000000`, the Go runtime stops the full program, and a server cannot recover from this error. The rule is silent if the code possibly limits the number, and for a number with 32 bits or less. It also knows the functions that use a parameter as the size, and the functions that read the number from the request",
+		Cause:       "A number from a request is the size of new memory, for example the capacity of a slice. If the computer does not have this memory, the Go runtime stops the program with the error `runtime: out of memory`. This is not a panic, so `net/http` and `recover` cannot prevent it. One request is sufficient.",
+		Fix:         "Refuse or reduce a number that is too large, as in `limit = min(limit, 100)`. As an alternative, make the slice without a capacity.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A client sends a number such as 4000000000.",
+		Assumes:     "The computer does not have the memory for this number, and no other code limits the number first.",
+	},
 }

@@ -46,7 +46,7 @@ func CheckNegativeAmounts(c *inspect.Checker) {
 		reported := make(map[*types.Var]bool)
 		report := func(amount ssa.Value, name string, at token.Pos) {
 			sent, input, fill := sentNumber(amount)
-			if fill == nil || reported[sent] || refusesNumber(engine.Frame(fn), sent, input, fill) {
+			if fill == nil || reported[sent] || refusesNumber(engine.Frame(fn), sent, input, fill, refusesNegative) {
 				return
 			}
 			reported[sent] = true
@@ -248,7 +248,7 @@ func sentNumber(v ssa.Value) (field *types.Var, input *ssa.Alloc, fill *ssa.Call
 		return nil, nil, nil
 	}
 	addr, ok := load.X.(*ssa.FieldAddr)
-	if !ok || !takesNegative(addr) {
+	if !ok || !takesNumber(addr, permitsNegative) {
 		return nil, nil, nil
 	}
 	return sentField(load, addr)
@@ -310,8 +310,8 @@ func onlyStored(variable *ssa.Alloc) (value ssa.Value) {
 	return value
 }
 
-// takesNegative reports whether the tag of the field at addr lets a request select a negative number.
-func takesNegative(addr *ssa.FieldAddr) bool {
+// takesNumber reports whether the tag of the field at addr has only the options in permitted for a validator.
+func takesNumber(addr *ssa.FieldAddr, permitted []string) bool {
 	object, ok := addr.X.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Struct)
 	if !ok {
 		return false
@@ -323,7 +323,7 @@ func takesNegative(addr *ssa.FieldAddr) bool {
 	for _, key := range []string{"binding", "validate", "valid"} {
 		for option := range strings.SplitSeq(tag.Get(key), ",") {
 			name, _, _ := strings.Cut(strings.TrimSpace(option), "=")
-			if name != "" && !slices.Contains(permitsNegative, name) {
+			if name != "" && !slices.Contains(permitted, name) {
 				return false
 			}
 		}
@@ -331,16 +331,16 @@ func takesNegative(addr *ssa.FieldAddr) bool {
 	return true
 }
 
-// refusesNumber reports whether fn, or a function literal in it, possibly refuses a negative number in the field sent, which
-// the call fill gets from a request and stores in input.
-func refusesNumber(fn *ssa.Function, sent *types.Var, input *ssa.Alloc, fill *ssa.Call) bool {
-	if slices.ContainsFunc(fn.AnonFuncs, func(inner *ssa.Function) bool { return refusesNumber(inner, sent, input, fill) }) {
+// refusesNumber reports whether fn, or a function literal in it, possibly refuses a number in the field sent, which the
+// call fill gets from a request and stores in input. refuses examines the uses of a value that the code reads from the field.
+func refusesNumber(fn *ssa.Function, sent *types.Var, input *ssa.Alloc, fill *ssa.Call, refuses func(ssa.Value) bool) bool {
+	if slices.ContainsFunc(fn.AnonFuncs, func(inner *ssa.Function) bool { return refusesNumber(inner, sent, input, fill, refuses) }) {
 		return true
 	}
 	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.UnOp:
-			return loadedField(x) == sent && refusesValue(x, make(map[ssa.Value]bool))
+			return loadedField(x) == sent && refuses(x)
 		case *ssa.Call:
 			if x == fill || inspect.FillsFromRequest(x) || examinesTags.HasFunc(engine.CalleeOf(&x.Call)) {
 				return false
@@ -360,6 +360,8 @@ func refusesNumber(fn *ssa.Function, sent *types.Var, input *ssa.Alloc, fill *ss
 		return false
 	})
 }
+
+func refusesNegative(v ssa.Value) bool { return refusesValue(v, make(map[ssa.Value]bool)) }
 
 // refusesValue reports whether the code possibly refuses a negative number v, or a number that it calculates from v. A test
 // against an amount, as in account.Balance < v, does not refuse a negative number. seen has the numbers that the search

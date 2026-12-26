@@ -1,0 +1,141 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+func TestRequestSizedMemory(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleRequestSizedMemory, `package p
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+)
+
+type item struct{ ID int }
+
+func direct(r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	_ = make([]item, 0, limit) // want "the number that Atoi gives is the size of new memory, and no code limits it"
+}
+
+func withDefault(db *sql.DB, r *http.Request) {
+	limit := 20
+	if text := r.URL.Query().Get("limit"); text != "" {
+		if n, err := strconv.Atoi(text); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	if limit <= 0 {
+		limit = 1
+	}
+	rows, err := db.Query("SELECT id FROM items LIMIT $1", limit+1)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	_ = make([]item, 0, limit+1) // want "the number that Atoi gives is the size of new memory"
+}
+
+func others(r *http.Request) {
+	n, _ := strconv.ParseInt(r.FormValue("n"), 10, 64)
+	_ = make(map[int]item, n)               // want "the number that ParseInt gives"
+	_ = strings.Repeat("a", int(n)*2)       // want "the number that ParseInt gives"
+	small, _ := strconv.ParseInt(r.FormValue("n"), 10, 32)
+	_ = make([]byte, small)
+}
+
+type input struct {
+	Count int
+	Size  int ` + "`validate:\"max=100\"`" + `
+	Limit int
+}
+
+func fields(r *http.Request) {
+	var in input
+	json.NewDecoder(r.Body).Decode(&in)
+	_ = make([]byte, in.Count) // want "the field Count of the request is the size of new memory"
+	_ = make([]byte, in.Size)
+	if in.Limit > 100 {
+		return
+	}
+	_ = make([]byte, in.Limit)
+}
+
+func queryInt(r *http.Request, name string, other int) int {
+	n, err := strconv.Atoi(r.URL.Query().Get(name))
+	if err != nil {
+		return other
+	}
+	return n
+}
+
+func smallInt(r *http.Request, name string) int {
+	n, _ := strconv.Atoi(r.URL.Query().Get(name))
+	return min(n, 100)
+}
+
+func list(limit int) []item { return make([]item, 0, limit) }
+
+func careful(limit int) []item {
+	if limit > 100 {
+		limit = 100
+	}
+	return make([]item, 0, limit)
+}
+
+type store struct{}
+
+func (*store) list(name string, limit int) []item { return list(limit) }
+
+type lister interface {
+	list(name string, limit int) []item
+}
+
+func byFunction(r *http.Request, s *store, l lister) {
+	_ = make([]item, queryInt(r, "a", 10)) // want "the number that queryInt gives is the size of new memory"
+	_ = make([]item, smallInt(r, "b"))
+	list(queryInt(r, "c", 10))       // want "list uses the number that queryInt gives as the size of new memory at p.go:"
+	s.list("x", queryInt(r, "d", 1)) // want "list uses the number that queryInt gives as the size of new memory at p.go:"
+	l.list("x", queryInt(r, "e", 1)) // want "list uses the number that queryInt gives as the size of new memory at p.go:"
+	careful(queryInt(r, "f", 10))
+}
+
+func limited(r *http.Request, items []item) {
+	a, _ := strconv.Atoi(r.FormValue("a"))
+	if a > 100 {
+		a = 100
+	}
+	_ = make([]item, a)
+	b, _ := strconv.Atoi(r.FormValue("b"))
+	_ = make([]item, min(b, 100))
+	c, _ := strconv.Atoi(r.FormValue("c"))
+	if c < 1 || c > len(items) {
+		return
+	}
+	_ = make([]item, c)
+	d, _ := strconv.Atoi(r.FormValue("d"))
+	if check(d) != nil {
+		return
+	}
+	_ = make([]item, d)
+	e, _ := strconv.Atoi(r.FormValue("e"))
+	_ = items[:e]
+	_ = make([]item, e)
+}
+
+func check(n int) error {
+	if n > 100 {
+		return errors.New("too large")
+	}
+	return nil
+}
+`)
+}
