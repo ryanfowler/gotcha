@@ -89,6 +89,24 @@ func examined(w http.ResponseWriter, r *http.Request) {
 	search("(uid=" + name + ")")
 }
 
+func find(name string) (id int, err error) { return 0, nil }
+
+func laterUse(w http.ResponseWriter, r *http.Request) {
+	name := r.FormValue("later")
+	search("(uid=" + name + ")") // want "search puts"
+	if _, err := find(name); err != nil {
+		return
+	}
+}
+
+func earlierUse(w http.ResponseWriter, r *http.Request) {
+	name := r.FormValue("earlier")
+	if _, err := find(name); err != nil {
+		return
+	}
+	search("(uid=" + name + ")")
+}
+
 func otherArgument(w http.ResponseWriter, r *http.Request) {
 	ldap.NewSearchRequest(r.FormValue("base"), 2, 0, 0, 0, false, "(uid=a)", nil, nil)
 }
