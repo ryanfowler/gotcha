@@ -189,13 +189,13 @@ func (p *protection) handedOver(param *ssa.Parameter) bool {
 // inGeneratedFile reports whether a program wrote the file of pos. Such code, for
 // example an encoder, leaves the locks to its callers.
 func (r *runner) inGeneratedFile(pos token.Pos) bool {
-	return r.prog.GeneratedFiles[r.pass.Fset.File(pos)]
+	return r.prog.GeneratedFiles[r.prog.FileOf(pos)]
 }
 
 // inTestHelper reports whether pos is in a file such as
 // activity_log_testing_util.go: only the tests of other packages use it.
 func (r *runner) inTestHelper(pos token.Pos) bool {
-	name := filepath.Base(r.pass.Fset.Position(pos).Filename)
+	name := filepath.Base(r.prog.Position(pos).Filename)
 	return name == "testing.go" || strings.Contains(name, "_testing")
 }
 

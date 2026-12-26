@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"go/token"
 	"go/types"
 	"slices"
 	"testing"
@@ -342,5 +343,73 @@ type outer struct{ *base; I }
 		if got := UnwrapMethodWrapper(tt.fn); got != tt.want {
 			t.Errorf("UnwrapMethodWrapper(%v) = %v, want %v", tt.fn, got, tt.want)
 		}
+	}
+}
+
+func TestProgramFileOfAndPosition(t *testing.T) {
+	// Multi-file FileSet with an explicit gap and a foreign file not in p.files.
+	fset := token.NewFileSet()
+	f1 := fset.AddFile("a.go", 10, 20) // [10, 30]
+	f2 := fset.AddFile("b.go", 40, 25) // [40, 65] (gap at 31..39)
+	foreign := fset.AddFile("dep.go", 100, 15)
+	prog := &Program{
+		fset: fset,
+		files: []fileEntry{
+			{base: token.Pos(f1.Base()), end: token.Pos(f1.Base() + f1.Size()), file: f1},
+			{base: token.Pos(f2.Base()), end: token.Pos(f2.Base() + f2.Size()), file: f2},
+		},
+	}
+
+	if prog.FileOf(token.NoPos) != nil {
+		t.Fatal("FileOf(NoPos) must be nil")
+	}
+	if pos := prog.Position(token.NoPos); pos.IsValid() {
+		t.Fatalf("Position(NoPos) = %+v, want invalid", pos)
+	}
+
+	// Exact inclusive boundaries, interior points, gaps, before/after, and foreign file fallback.
+	for _, pos := range []token.Pos{
+		1,                         // before f1.base
+		token.Pos(f1.Base()),      // f1 start
+		token.Pos(f1.Base() + 5),  // f1 interior
+		token.Pos(f1.Base() + 20), // f1 EOF
+		35,                        // gap between f1 and f2
+		token.Pos(f2.Base()),      // f2 start
+		token.Pos(f2.Base() + 25), // f2 EOF
+		80,                        // gap between f2 and foreign
+		token.Pos(foreign.Base()), // foreign file fallback via fset
+		token.Pos(foreign.Base() + 10),
+		200, // past all files
+	} {
+		if got, want := prog.FileOf(pos), fset.File(pos); got != want {
+			t.Errorf("FileOf(%d) = %v, want %v", pos, got, want)
+		}
+		if got, want := prog.Position(pos), fset.Position(pos); got != want {
+			t.Errorf("Position(%d) = %+v, want %+v", pos, got, want)
+		}
+	}
+
+	// End-to-end check on a built Program.
+	built := buildProgram(t, `package p
+func A() int { return 1 }
+func B() int { return A() }
+`)
+	for _, fn := range built.Funcs {
+		if got, want := built.FileOf(fn.Pos()), built.fset.File(fn.Pos()); got != want {
+			t.Errorf("built.FileOf(%s) = %v, want %v", fn.Name(), got, want)
+		}
+		if got, want := built.Position(fn.Pos()), built.fset.Position(fn.Pos()); got != want {
+			t.Errorf("built.Position(%s) = %+v, want %+v", fn.Name(), got, want)
+		}
+	}
+
+	// Nil and zero-value Program safety.
+	var nilProg *Program
+	if pos := nilProg.Position(1); nilProg.FileOf(1) != nil || pos.IsValid() {
+		t.Fatal("nil Program must return nil/invalid position")
+	}
+	zeroProg := &Program{}
+	if pos := zeroProg.Position(1); zeroProg.FileOf(1) != nil || pos.IsValid() {
+		t.Fatal("zero Program must return nil/invalid position")
 	}
 }

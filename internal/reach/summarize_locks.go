@@ -17,7 +17,7 @@ import (
 // acquiring lock B) for non-generated, non-init, non-opaque functions so
 // whole-program analysis can detect cross-package AB/BA inversions.
 func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
-	if fi.Opaque || fi.Entry.Init || s.prog.GeneratedFiles[s.pkg.Prog.Fset.File(fi.Fn.Pos())] {
+	if fi.Opaque || fi.Entry.Init || s.prog.GeneratedFiles[s.prog.FileOf(fi.Fn.Pos())] {
 		return
 	}
 	fn := fi.Fn
@@ -54,7 +54,7 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 			}
 		}
 
-		pos := s.pkg.Prog.Fset.Position(acq.Pos)
+		pos := s.prog.Position(acq.Pos)
 		for _, k := range ownKeys {
 			fromID, fromName, ok := canonicalLock(fn, k)
 			if !ok || fromID == toID {
