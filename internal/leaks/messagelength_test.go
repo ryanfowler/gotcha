@@ -406,3 +406,151 @@ func serve() {
 }
 `}, "p")
 }
+
+func TestUnlimitedMessageLengthOfOtherPackage(t *testing.T) {
+	t.Parallel()
+	runFiles(t, report.RuleUnlimitedMessage, map[string]string{
+		"p/proto/proto.go": `package proto
+
+import (
+	"bufio"
+	"encoding/binary"
+	"errors"
+	"io"
+)
+
+func ReadFrame(name string, r io.Reader) []byte {
+	header := make([]byte, 4)
+	io.ReadFull(r, header)
+	return make([]byte, binary.BigEndian.Uint32(header))
+}
+
+func ReadLimited(r io.Reader) ([]byte, error) {
+	header := make([]byte, 4)
+	io.ReadFull(r, header)
+	length := binary.BigEndian.Uint32(header)
+	if length > 1<<20 {
+		return nil, errors.New("too large")
+	}
+	return make([]byte, length), nil
+}
+
+type Decoder struct{ r *bufio.Reader }
+
+func NewDecoder(r io.Reader) *Decoder { return &Decoder{r: bufio.NewReader(r)} }
+
+func (d *Decoder) Decode() []byte {
+	var length uint32
+	binary.Read(d.r, binary.BigEndian, &length)
+	return make([]byte, length)
+}
+`,
+		"p/codec/codec.go": `package codec
+
+import (
+	"encoding/binary"
+	"io"
+)
+
+type Codec struct{ r io.Reader }
+
+func New(r io.Reader) *Codec { return &Codec{r: r} }
+
+func (c *Codec) Kind() (kind uint8) {
+	binary.Read(c.r, binary.BigEndian, &kind)
+	return kind
+}
+
+func (c *Codec) Next() []byte { return c.next() }
+
+func (c *Codec) next() []byte {
+	var length uint32
+	binary.Read(c.r, binary.BigEndian, &length)
+	return make([]byte, length)
+}
+`,
+		"p/kinds/kinds.go": `package kinds
+
+import (
+	"net"
+
+	"p/codec"
+)
+
+func serve(ln net.Listener) {
+	conn, _ := ln.Accept()
+	codec.New(conn).Kind() // not Next
+}
+`,
+		"p/messages/messages.go": `package messages
+
+import (
+	"net"
+
+	"p/codec"
+)
+
+type reader interface{ Next() []byte }
+
+func serve(ln net.Listener) {
+	conn, _ := ln.Accept()
+	read(codec.New(conn)) // want "the function New gets the connection of a client, and the buffer at codec/codec.go:22 has the size"
+}
+
+func read(r reader) { r.Next() }
+`,
+		"p/handler/handler.go": `package handler
+
+import (
+	"net"
+
+	"p/proto"
+)
+
+func Handle(conn net.Conn) { serve(conn) }
+
+func serve(conn net.Conn) { proto.ReadFrame("", conn) }
+`,
+		"p/p.go": `package p
+
+import (
+	"net"
+
+	"p/handler"
+	"p/proto"
+)
+
+func serve(ln net.Listener) {
+	conn, _ := ln.Accept()
+	proto.ReadFrame("a", conn) // want "the function ReadFrame gets the connection of a client, and the buffer at proto/proto.go:13 has the size"
+	proto.ReadLimited(conn)
+	proto.NewDecoder(conn).Decode() // want "the function NewDecoder gets the connection of a client, and the buffer at proto/proto.go:33 has the size"
+}
+
+func client() {
+	conn, _ := net.Dial("tcp", "localhost:80")
+	proto.ReadFrame("b", conn)
+}
+
+type server struct{}
+
+func (s *server) run(ln net.Listener) {
+	conn, _ := ln.Accept()
+	go handler.Handle(conn) // the finding above is about the same buffer
+}
+`,
+		"p/q/q.go": `package q
+
+import (
+	"net"
+
+	"p/handler"
+)
+
+func serve(ln net.Listener) {
+	conn, _ := ln.Accept()
+	go handler.Handle(conn) // want "the function Handle gets the connection of a client, and the buffer at proto/proto.go:13 has the size"
+}
+`,
+	}, "p", "p/q", "p/kinds", "p/messages")
+}
