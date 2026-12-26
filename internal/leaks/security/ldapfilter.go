@@ -27,6 +27,9 @@ var (
 	replacesText = engine.NewFuncSet(map[string]string{"strings": "Replace ReplaceAll"})
 	// namesLDAPUser matches the names of parameters and fields with the name that a person gives for a login or a search.
 	namesLDAPUser = inspect.NameWords{Contains: inspect.Words("username loginname emailaddr"), Is: inspect.Words("user login uid userid email mail upn")}
+	// namesLaterSearch matches the names of functions that read the groups or the attributes of a person. The program normally
+	// calls them after a login with the name.
+	namesLaterSearch = inspect.NameWords{Contains: inspect.Words("group attribute role member")}
 	// namesSettings matches the names of types with the settings of a program.
 	namesSettings = inspect.NameWords{Contains: inspect.Words("conf setting option env")}
 	// namesSafeText matches the names of texts and functions that tell about a check or a change of the text.
@@ -55,7 +58,8 @@ func isPersonName(v ssa.Value) bool {
 		name = x.Name()
 	case *ssa.UnOp:
 		if addr, ok := x.X.(*ssa.FieldAddr); ok {
-			if field, ok := engine.FieldVar(addr); ok && !hasSettings(addr.X) {
+			// A field UID normally has a value of the directory.
+			if field, ok := engine.FieldVar(addr); ok && !hasSettings(addr.X) && !strings.EqualFold(field.Name(), "uid") {
 				name = field.Name()
 			}
 		}
@@ -95,10 +99,11 @@ func examinesName(flow requestFlow, name ssa.Value) bool {
 //		request := ldap.NewSearchRequest(base, scope, deref, 0, 0, false, "(uid="+username+")", nil, nil)
 //
 // The text "*" then matches each person, and ")(" adds a condition. The rule is silent if the code possibly examines or
-// changes the name, also if only one function of the package that gives it does so.
+// changes the name, also if only one function of the package that gives it does so. It is also silent for a function that
+// reads the groups of a person.
 func CheckLDAPFilters(c *inspect.Checker) {
 	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, _ string) {
-		if len(call.Call.Args) <= searchFilter || isForTests(c, fn, call.Pos()) {
+		if len(call.Call.Args) <= searchFilter || namesLaterSearch.Matches(engine.Frame(fn).Name()) || isForTests(c, fn, call.Pos()) {
 			return
 		}
 		flow := ldapFlow

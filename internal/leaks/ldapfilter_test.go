@@ -128,6 +128,16 @@ func AfterLogin(username, password string) error {
 	return nil
 }
 
+func GetGroups(username string) {
+	ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, "(memberUid="+username+")", nil, nil)
+}
+
+type account struct{ UID string }
+
+func reload(a *account) {
+	ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, "(uid="+a.UID+")", nil, nil)
+}
+
 func Attribute(login string, c config) {
 	ldap.NewSearchRequest("uid="+login, 2, 0, 0, 0, false, "("+login+"=a)", nil, nil)
 	ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, "(uid="+c.Username+")", nil, nil)
