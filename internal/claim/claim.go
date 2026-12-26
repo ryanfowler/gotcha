@@ -39,8 +39,9 @@ type Access struct {
 	// Atomic is true for an atomic operation. The author of such a change expects
 	// that other goroutines use the data.
 	Atomic bool `json:"a,omitempty"`
-	// Ordered is true if the function shows that a change possibly cannot come at
-	// the same time: it can wait before the access, for example.
+	// Ordered is true if the function shows that the other access of a claim possibly
+	// cannot come at the same time: it can wait before the access, for example. Such an
+	// access is no proof.
 	Ordered bool `json:"r,omitempty"`
 }
 

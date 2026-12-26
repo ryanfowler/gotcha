@@ -812,7 +812,7 @@ func (r *runner) claim(a *access, others []*access) *claim.Claim {
 	c := &claim.Claim{Use: claim.Access{Place: claim.PlaceAt(a.touch.Fn, a.touch.Base), Write: a.touch.Kind == accessWrite, Ordered: r.ordersUse(a)}}
 	for _, o := range others {
 		if o.counted() && o.touch.Kind == accessWrite && o.touch.BaseOK && !r.sched.startsLater(o.touch.At(), a.touch.At()) {
-			c.Changes = append(c.Changes, claim.Access{Place: claim.PlaceAt(o.touch.Fn, o.touch.Base), Write: true})
+			c.Changes = append(c.Changes, claim.Access{Place: claim.PlaceAt(o.touch.Fn, o.touch.Base), Write: true, Ordered: r.prog.WaitsBefore(o.touch.At())})
 		}
 	}
 	for _, o := range r.fieldOf[a].accesses {

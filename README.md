@@ -391,7 +391,8 @@ object, or an element of a map.
 
 If two such runs lead to the accesses of a finding, for the same object, the
 finding is `proven`. Its trigger names the two runs. gotcha does not count a run
-in which a caller holds a lock.
+in which a caller holds a lock. There is also no proof if one of the accesses comes
+after code that can wait, such as an operation on a channel: the channel can be a lock.
 
 The proof has one limit. If your program makes two servers of one type, the two
 runs can use different servers.

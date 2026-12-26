@@ -985,7 +985,7 @@ func (p *protection) claimWith(a *dataAccess, writes []*dataAccess) *claim.Claim
 			continue
 		}
 		if object, ok := engine.ResolveLockKey(w.object(), w.fi.Fn); ok {
-			c.Changes = append(c.Changes, claim.Access{Place: claim.PlaceAt(w.fi.Fn, object), Write: true})
+			c.Changes = append(c.Changes, claim.Access{Place: claim.PlaceAt(w.fi.Fn, object), Write: true, Ordered: p.prog.WaitsBefore(w.instr)})
 		}
 	}
 	for _, w := range p.data[a.data] {

@@ -160,7 +160,7 @@ func (c *checker) globalClaim(g *ssa.Global, p globalAccess, atomics, plain []gl
 	}
 	for _, a := range atomics {
 		if a.write && !(p.mayLock && a.mayLock) {
-			about.Changes = append(about.Changes, claim.Access{Place: claim.Place{Func: claim.FuncID(a.fn), Object: object}, Write: true, Atomic: true})
+			about.Changes = append(about.Changes, claim.Access{Place: claim.Place{Func: claim.FuncID(a.fn), Object: object}, Write: true, Atomic: true, Ordered: c.prog.WaitsBefore(a.instr)})
 		}
 	}
 	if len(about.Changes) == 0 {

@@ -14,9 +14,10 @@ const maxWaitDepth = 3
 
 // WaitsBefore reports whether the function of instr, or a function of the package
 // that it calls, can wait before instr for an event or for a lock that is not of
-// package sync. The wait can put instr after the work of other goroutines. A
-// receive in a loop gets events, and does not count, unless the event is the end
-// of a goroutine.
+// package sync. The wait can put instr after the work of other goroutines. An
+// operation on a channel in a loop handles events, and does not count, unless the
+// event is the end of a goroutine or the channel is a semaphore; see
+// isSemaphore.
 //
 // Several analyzers can call WaitsBefore at the same time.
 func (p *Program) WaitsBefore(instr ssa.Instruction) bool {
@@ -148,7 +149,13 @@ func endsWith(fn *ssa.Function, ch ssa.Value) bool {
 func (p *Program) canWait(instr ssa.Instruction, depth int) bool {
 	switch x := instr.(type) {
 	case *ssa.UnOp:
-		return x.Op == token.ARROW && !p.InLoop(x)
+		return x.Op == token.ARROW && (!p.InLoop(x) || isSemaphore(x.Parent(), x.X, types.RecvOnly))
+	case *ssa.Send:
+		return !p.InLoop(x) || isSemaphore(x.Parent(), x.Chan, types.SendOnly)
+	case *ssa.Select:
+		// A select statement with a default case does not wait, but it can get a semaphore.
+		return x.Blocking && !p.InLoop(x) ||
+			slices.ContainsFunc(x.States, func(s *ssa.SelectState) bool { return isSemaphore(x.Parent(), s.Chan, s.Dir) })
 	case *ssa.Call:
 		if WorksAsLock(&x.Call) {
 			return true
@@ -169,6 +176,38 @@ func (p *Program) canWait(instr ssa.Instruction, depth int) bool {
 		}
 	}
 	return false
+}
+
+// isSemaphore reports whether fn, or a function literal in it, also does the
+// opposite of the operation dir on the channel ch. The channel is then probably a
+// semaphore, and the two operations get it and release it:
+//
+//	s.sem <- struct{}{}
+//	defer func() { <-s.sem }()
+func isSemaphore(fn *ssa.Function, ch ssa.Value, dir types.ChanDir) bool {
+	key, named := ResolveLockKey(ch, fn)
+	made := Origin(ch)
+	opposite := func(other ssa.Value, otherDir types.ChanDir) bool {
+		if otherDir == dir {
+			return false
+		}
+		if Origin(other) == made {
+			return true
+		}
+		otherKey, ok := ResolveLockKey(other, fn)
+		return named && ok && otherKey == key
+	}
+	return AnyInstr(fn, func(instr ssa.Instruction) bool {
+		switch x := instr.(type) {
+		case *ssa.UnOp:
+			return x.Op == token.ARROW && opposite(x.X, types.RecvOnly)
+		case *ssa.Send:
+			return opposite(x.Chan, types.SendOnly)
+		case *ssa.Select:
+			return slices.ContainsFunc(x.States, func(s *ssa.SelectState) bool { return opposite(s.Chan, s.Dir) })
+		}
+		return false
+	}) || slices.ContainsFunc(fn.AnonFuncs, func(lit *ssa.Function) bool { return isSemaphore(lit, ch, dir) })
 }
 
 // always reports whether each call of the function of b that returns runs b.

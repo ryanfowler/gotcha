@@ -27,6 +27,16 @@ func mutex(m *sync.Mutex) { m.Lock(); mark() }
 func group(g *sync.WaitGroup) { g.Wait(); mark() }
 func acquire(s sem)       { s.Acquire(nil); mark() }
 
+func send(c chan int)     { c <- 1; mark() }
+func sendLoop(c chan int) { for { c <- 1; mark() } }
+func sema(c chan int)     { for { c <- 1; mark(); <-c } }
+func token(c chan int)    { for { <-c; mark(); c <- 1 } }
+func released(c chan int) { for { free := func() { <-c }; c <- 1; mark(); free() } }
+func two(c, d chan int)   { for { c <- 1; mark(); <-d } }
+func choice(c, d chan int) { select { case <-c: case <-d: }; mark() }
+func notify(c chan int)   { select { case c <- 1: default: }; mark() }
+func try(c chan int)      { select { case c <- 1: default: return }; mark(); <-c }
+
 func wait(c chan int)     { <-c }
 func maybe(c chan int)    { if c != nil { <-c } }
 func helper(c chan int)   { wait(c); mark() }
@@ -75,6 +85,8 @@ func TestWaitsBefore(t *testing.T) {
 		"receive": true, "after": false, "loop": false, "mutex": false, "group": true, "acquire": true,
 		"helper": true, "maybeHelper": false, "depth3": true, "depth4": false, "recursive": false,
 		"end": true, "event": false,
+		"send": true, "sendLoop": false, "sema": true, "token": true, "released": true, "two": false,
+		"choice": true, "notify": false, "try": true,
 	} {
 		at, ok := findInstr(srcFunc(t, prog.SSA, name), func(c *ssa.Call) bool {
 			callee := c.Call.StaticCallee()

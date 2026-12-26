@@ -94,7 +94,7 @@ func (c *checker) mixedClaim(p *lockset.Touch, atomics, plain []*lockset.Touch) 
 	}
 	for _, a := range atomics {
 		if a.Kind == facts.AccessWrite && a.BaseOK && !a.Private && c.conflictsWithAtomic(p, a) {
-			about.Changes = append(about.Changes, claim.Access{Place: claim.PlaceAt(a.Fn, a.Base), Write: true, Atomic: true})
+			about.Changes = append(about.Changes, claim.Access{Place: claim.PlaceAt(a.Fn, a.Base), Write: true, Atomic: true, Ordered: c.prog.WaitsBefore(a.At())})
 		}
 	}
 	if len(about.Changes) == 0 {
