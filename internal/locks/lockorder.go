@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/lockset"
@@ -27,6 +28,7 @@ const maxTaken = 32
 // does.
 type lockOrder struct {
 	from, to         ownedLock
+	fromKey, toKey   engine.LockKey
 	fromMode, toMode facts.LockMode
 	paramIdx         int // >= 0 when both locks are fields of the same parameter; -1 otherwise
 	// gates holds the other locks that are possibly held at the same time. Two
@@ -112,19 +114,11 @@ type lockPair struct{ from, to string }
 
 // checkLockOrderInversions reports pairs of locks that the package takes in both orders.
 //
-// These findings have no claim, so package reach cannot look for the two runs that make
-// them. A claim is not able to state them now, for three reasons:
-//
-//   - A claim is about one object that one access uses and another one changes. An
-//     inversion is about two locks in each of two places, and both locks must be the same
-//     in the two runs.
-//   - Support uses rules for data races. It ignores a use after a lock of a caller and a
-//     change in the function of the use, for example. Both are usual in a deadlock.
-//   - A lock of a caller in another package can be a gate that makes the two orders safe.
-//     A summary tells only that a caller holds some lock, and not which one.
-//
-// Thus facts must first give the lock orders and the gates of the functions of other
-// packages. Until then, support for one of the locks would accept correct code.
+// Each finding carries an optional best-effort Deadlock claim naming one of the
+// shared locks so package reach can attach a concrete concurrent trigger when
+// two runs reach both orders without a caller lock. Because the claim names one
+// lock (and does not track cross-package gate locks), it has Needs == claim.None
+// and does not strip RuleLockOrder's two-lock assumption.
 func (ds *deadlockState) checkLockOrderInversions(taken []blocking) {
 	byPair := make(map[lockPair][]*lockOrder)
 	outer := callerGates{ds.r.sched, make(map[*ssa.Function]map[string]facts.LockMode)}
@@ -165,11 +159,40 @@ func (ds *deadlockState) reportInversion(orders, opposite []*lockOrder) bool {
 			msg := fmt.Sprintf("lock %s is acquired %swhile holding %s, opposite to the order at %s (%s before %s); this can cause a deadlock",
 				b.to.name, by, b.from.name, ds.r.atPos(a.instr.Pos()), a.from.name, a.to.name)
 			title := fmt.Sprintf("%s and %s are locked in opposite orders", a.from.name, a.to.name)
-			ds.emit(b.fn, report.RuleLockOrder, b.instr.Pos(), a.from.name+"<->"+a.to.name, title, msg, slices.Concat(a.evidence(), b.evidence()))
+			ds.emitWithClaim(b.fn, report.RuleLockOrder, b.instr.Pos(), a.from.name+"<->"+a.to.name, title, msg, slices.Concat(a.evidence(), b.evidence()), lockOrderClaim(a, b))
 			return true
 		}
 	}
 	return false
+}
+
+// lockOrderClaim builds a whole-program concurrency claim for opposite lock
+// orders a (L1->L2) and b (L2->L1) when both functions can name one of the
+// shared locks.
+func lockOrderClaim(a, b *lockOrder) *claim.Claim {
+	var useKey, otherKey engine.LockKey
+	switch {
+	case isClaimableLockKey(b.fn, b.fromKey) && isClaimableLockKey(a.fn, a.toKey):
+		useKey, otherKey = b.fromKey, a.toKey
+	case isClaimableLockKey(b.fn, b.toKey) && isClaimableLockKey(a.fn, a.fromKey):
+		useKey, otherKey = b.toKey, a.fromKey
+	default:
+		return nil
+	}
+	return &claim.Claim{
+		Use:      claim.Access{Place: claim.PlaceAt(b.fn, useKey)},
+		Changes:  []claim.Access{{Place: claim.PlaceAt(a.fn, otherKey)}},
+		Deadlock: true,
+	}
+}
+
+func isClaimableLockKey(fn *ssa.Function, k engine.LockKey) bool {
+	if k.Origin == engine.LockOriginGlobal || k.Origin == engine.LockOriginGlobalField {
+		return true
+	}
+	// ParamIdx on LockOriginParamField is relative to engine.Frame(fn), so only
+	// emit parameter-based claims for top-level functions (not closures).
+	return k.Origin == engine.LockOriginParamField && fn.Parent() == nil
 }
 
 // by names the called function that takes the second lock, for a message.
@@ -238,7 +261,7 @@ func lockOrders(taken []blocking) []*lockOrder {
 				continue
 			}
 			o := &lockOrder{
-				from: from, to: to, fromMode: b.at.Locks[k], toMode: b.on.mode, paramIdx: -1,
+				from: from, to: to, fromKey: k, toKey: b.on.key, fromMode: b.at.Locks[k], toMode: b.on.mode, paramIdx: -1,
 				gates: gatesAt(b.in, b.at), fn: fn, instr: b.instr, callee: b.callee, taken: b.on.pos,
 			}
 			if i := k.ParamIdx; k.Origin == engine.LockOriginParamField && b.on.key.Origin == engine.LockOriginParamField &&

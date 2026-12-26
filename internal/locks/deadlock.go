@@ -377,6 +377,10 @@ func (r *runner) atPos(pos token.Pos) string {
 }
 
 func (ds *deadlockState) emit(fn *ssa.Function, rule string, pos token.Pos, what, title, msg string, evidence []report.Evidence) *claim.Finding {
+	return ds.emitWithClaim(fn, rule, pos, what, title, msg, evidence, nil)
+}
+
+func (ds *deadlockState) emitWithClaim(fn *ssa.Function, rule string, pos token.Pos, what, title, msg string, evidence []report.Evidence, about *claim.Claim) *claim.Finding {
 	if ds.reported[pos] {
 		return nil
 	}
@@ -384,6 +388,6 @@ func (ds *deadlockState) emit(fn *ssa.Function, rule string, pos token.Pos, what
 	symbol := engine.Frame(fn).RelString(ds.r.pass.Pkg) + ":" + what
 	f := report.Emit(ds.r.pass, rule, pos, symbol, msg, evidence)
 	f.Title = title
-	ds.r.findings = append(ds.r.findings, claim.Of(f, nil))
+	ds.r.findings = append(ds.r.findings, claim.Of(f, about))
 	return &ds.r.findings[len(ds.r.findings)-1]
 }

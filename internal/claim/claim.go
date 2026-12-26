@@ -90,6 +90,9 @@ type Claim struct {
 	// every call of the function in the program passes a new object there, the use
 	// cannot race, and the finding is wrong.
 	Private *Place `json:"private,omitempty"`
+	// Deadlock is true when the claim describes two opposite lock orders
+	// rather than a data read/write conflict.
+	Deadlock bool `json:"deadlock,omitempty"`
 }
 
 // NeedSupport returns the claim c for a finding that is reported only with

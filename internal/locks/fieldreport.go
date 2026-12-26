@@ -671,9 +671,18 @@ func (r *runner) outlierClaim(f *fieldStats, a *access, others []*access) (*clai
 // object. It returns nil if there is no such parameter. Only the
 // whole program can show what the callers pass; see claim.Claim.
 func (r *runner) privateIfCalled(a *access) *claim.Place {
-	// Only a field of the object itself counts. An object that the new object
-	// points to, such as a dependency that the caller injects, can be shared.
-	var x ssa.Value = a.touch.Addr
+	return r.privateParamAt(r.sched.infos[a.touch.Fn], a.touch.Addr, a.touch.At())
+}
+
+// privateParamAt returns the parameter of fi.Fn that makes a direct field
+// access at addr private if every caller passes a new object for that
+// parameter. Only a field of the object itself counts; an object that the new
+// object points to can be shared.
+func (r *runner) privateParamAt(fi *lockset.FuncInfo, addr *ssa.FieldAddr, at ssa.Instruction) *claim.Place {
+	if fi == nil || addr == nil || at == nil {
+		return nil
+	}
+	var x ssa.Value = addr
 	for {
 		fa, ok := x.(*ssa.FieldAddr)
 		if !ok {
@@ -685,15 +694,14 @@ func (r *runner) privateIfCalled(a *access) *claim.Place {
 		x = paramIn(load.X) // a closure of the function captures the parameter
 	}
 	param, ok := x.(*ssa.Parameter)
-	fi := r.sched.infos[a.touch.Fn]
-	if !ok || fi == nil || param.Parent() != a.touch.Fn {
+	if !ok || param.Parent() != fi.Fn {
 		return nil
 	}
-	i := slices.Index(a.touch.Fn.Params, param)
-	if !fi.NewIfParamAt(i, a.touch.Addr, a.touch.At()) {
+	i := slices.Index(fi.Fn.Params, param)
+	if !fi.NewIfParamAt(i, addr, at) {
 		return nil
 	}
-	place := claim.PlaceAt(a.touch.Fn, engine.LockKey{Origin: engine.LockOriginParamField, ParamIdx: i})
+	place := claim.PlaceAt(fi.Fn, engine.LockKey{Origin: engine.LockOriginParamField, ParamIdx: i})
 	return &place
 }
 
