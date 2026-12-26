@@ -521,14 +521,14 @@ func compareGuards(a, b guardID) int {
 }
 
 func (r *runner) inTestFile(pos token.Pos) bool {
-	return strings.HasSuffix(r.pass.Fset.Position(pos).Filename, "_test.go")
+	return strings.HasSuffix(r.prog.Position(pos).Filename, "_test.go")
 }
 
 // byPosition orders accesses by file name, line, and column. The order
 // of token.Pos values is not stable: it follows the order in which the
 // loader parsed the files, which changes from run to run.
 func (r *runner) byPosition(a, b *access) int {
-	p, q := r.pass.Fset.Position(a.touch.Pos), r.pass.Fset.Position(b.touch.Pos)
+	p, q := r.prog.Position(a.touch.Pos), r.prog.Position(b.touch.Pos)
 	return cmp.Or(cmp.Compare(p.Filename, q.Filename), cmp.Compare(p.Line, q.Line), cmp.Compare(p.Column, q.Column))
 }
 

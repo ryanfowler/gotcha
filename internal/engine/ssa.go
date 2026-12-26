@@ -44,6 +44,11 @@ func sigKey(sig *types.Signature) funcSigKey {
 	}
 }
 
+type fileEntry struct {
+	base, end token.Pos
+	file      *token.File
+}
+
 // Program is the SSA view of one package. All gotcha modules share one
 // Program per analysis pass.
 type Program struct {
@@ -58,6 +63,8 @@ type Program struct {
 	// source information.
 	GeneratedFiles map[*token.File]bool
 
+	fset      *token.FileSet
+	files     []fileEntry           // sorted by base for lock-free FileOf lookups
 	singleUse map[types.Object]bool // the keys are origins of generic functions
 	noReturn  *noReturnResult       // nil without source information
 
@@ -141,13 +148,69 @@ func runSSA(pass *analysis.Pass) (any, error) {
 		}
 	}
 
+	files := make([]fileEntry, 0, len(pass.Files))
+	seenFiles := make(map[*token.File]bool, len(pass.Files))
+	for _, f := range pass.Files {
+		if tf := pass.Fset.File(f.FileStart); tf != nil && !seenFiles[tf] {
+			seenFiles[tf] = true
+			files = append(files, fileEntry{
+				base: token.Pos(tf.Base()),
+				end:  token.Pos(tf.Base() + tf.Size()),
+				file: tf,
+			})
+		}
+	}
+	slices.SortFunc(files, func(a, b fileEntry) int { return cmp.Compare(a.base, b.base) })
+
 	return &Program{
 		SSA:            &buildssa.SSA{Pkg: ssapkg, SrcFuncs: funcs},
 		Funcs:          funcs,
 		GeneratedFiles: generatedFiles(pass.Fset, pass.Files),
+		fset:           pass.Fset,
+		files:          files,
 		singleUse:      singleUse,
 		noReturn:       nr,
 	}, nil
+}
+
+// FileOf returns the *token.File for pos without locking the shared
+// token.FileSet when pos belongs to this package. It falls back to p.fset for
+// positions in imported packages.
+func (p *Program) FileOf(pos token.Pos) *token.File {
+	if !pos.IsValid() || p == nil {
+		return nil
+	}
+	if len(p.files) > 0 {
+		// Binary search for the last fileEntry with base <= pos.
+		lo, hi := 0, len(p.files)
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			if p.files[mid].base <= pos {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		if lo > 0 {
+			e := p.files[lo-1]
+			if pos <= e.end {
+				return e.file
+			}
+		}
+	}
+	if p.fset != nil {
+		return p.fset.File(pos)
+	}
+	return nil
+}
+
+// Position returns the token.Position for pos using FileOf to avoid global
+// FileSet lock contention on package-local positions.
+func (p *Program) Position(pos token.Pos) token.Position {
+	if f := p.FileOf(pos); f != nil {
+		return f.Position(pos)
+	}
+	return token.Position{}
 }
 
 // SingleUse reports whether a private function has exactly one source

@@ -91,10 +91,10 @@ func (d *data) add(name, consequence string, fn *ssa.Function, pos token.Pos, u 
 	if !pos.IsValid() {
 		return
 	}
-	at := d.pkg.Prog.Fset.Position(pos)
+	at := d.prog.Position(pos)
 	// A line directive to a file that is not Go code, such as the grammar of goyacc, tells
 	// that a person wrote this part of a generated file.
-	if d.prog.GeneratedFiles[d.pkg.Prog.Fset.File(pos)] && strings.HasSuffix(at.Filename, ".go") {
+	if d.prog.GeneratedFiles[d.prog.FileOf(pos)] && strings.HasSuffix(at.Filename, ".go") {
 		return
 	}
 	u.Func, u.Symbol = claim.FuncID(fn), engine.Frame(fn).RelString(d.pkg.Pkg)

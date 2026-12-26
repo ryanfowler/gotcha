@@ -52,7 +52,7 @@ func summarize(prog *engine.Program, res *lockset.Result, sizes types.Sizes) *Su
 		settings.examine(res.Package.Func("init")) // a package variable can have the configuration
 	}
 	for _, fi := range res.Funcs {
-		file := filepath.Base(fi.Fn.Prog.Fset.Position(fi.Fn.Pos()).Filename)
+		file := filepath.Base(prog.Position(fi.Fn.Pos()).Filename)
 		if skipPackage || strings.HasSuffix(file, "_test.go") || strings.Contains(file, "testing") {
 			s.hide(fi)
 			continue

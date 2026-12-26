@@ -84,12 +84,12 @@ func (c *Checker) Skip(pos token.Pos) bool {
 	if !pos.IsValid() {
 		return false
 	}
-	return !c.Cfg.IncludeTests && strings.HasSuffix(c.Pass.Fset.Position(pos).Filename, "_test.go")
+	return !c.Cfg.IncludeTests && strings.HasSuffix(c.Prog.Position(pos).Filename, "_test.go")
 }
 
 // At formats a position for a message, as "store.go:42".
 func (c *Checker) At(pos token.Pos) string {
-	return ShortPosition(c.Pass.Fset.Position(pos))
+	return ShortPosition(c.Prog.Position(pos))
 }
 
 // ShortPosition formats a position as "store.go:42".
@@ -102,7 +102,7 @@ func (c *Checker) TraceAt(pos token.Pos, format string, args ...any) {
 	if c.Cfg.Trace == nil || !pos.IsValid() {
 		return
 	}
-	c.Cfg.Trace(c.Pass.Fset.Position(pos), fmt.Sprintf(format, args...))
+	c.Cfg.Trace(c.Prog.Position(pos), fmt.Sprintf(format, args...))
 }
 
 // Emit reports a finding in fn. It returns nil if the run does not report the rule or the code, or if the position
