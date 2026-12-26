@@ -1893,7 +1893,7 @@ type Store struct {
 	once sync.Once
 	wg   sync.WaitGroup
 	c    chan struct{}
-	n    int
+	n, m int
 }
 
 func (s *Store) Get() int    { s.mu.RLock(); defer s.mu.RUnlock(); return s.n }
@@ -1926,9 +1926,11 @@ func main() {
 	for _, tc := range []struct {
 		name, code string
 		proven     bool
+		outlier    bool // only the outlier rule makes a claim
 		short      bool
 	}{
 		{name: "no order", code: empty + "func (s *Store) Set() { s.set() }\nfunc (s *Store) Peek() int { return s.n }", proven: true, short: true},
+		{name: "only the function itself writes", code: "\nfunc New() *Store { return &Store{} }\nfunc (s *Store) Set() {}\nfunc (s *Store) Peek() int { s.mu.Lock(); s.n++; s.m++; s.mu.Unlock(); return s.n }", proven: true, outlier: true},
 		{name: "a semaphore", code: empty + "func (s *Store) Set() { s.c <- struct{}{}; s.set(); <-s.c }\nfunc (s *Store) Peek() int { s.c <- struct{}{}; defer func() { <-s.c }(); return s.n }", short: true},
 		{name: "a semaphore in a loop", code: empty + "func (s *Store) Set() { s.c <- struct{}{}; s.set(); <-s.c }\nfunc (s *Store) Peek() (n int) { for range 3 { s.c <- struct{}{}; n += s.n; <-s.c }; return n }"},
 		{name: "a semaphore of the caller", code: empty + "func (s *Store) Set() { s.c <- struct{}{}; s.set(); <-s.c }\nfunc (s *Store) Peek() int { s.c <- struct{}{}; defer func() { <-s.c }(); return s.peek() }\nfunc (s *Store) peek() int { return s.n }"},
@@ -1943,6 +1945,9 @@ func main() {
 		t.Run(tc.name, func(t *testing.T) {
 			module(t, map[string]string{"store/store.go": store + tc.code + "\n", "main.go": main})
 			for _, rules := range []string{"-enable=locks,races", "-enable=protected-data"} {
+				if tc.outlier && rules == "-enable=protected-data" {
+					continue
+				}
 				proven := false
 				for _, f := range jsonReport(t, rules, "-confidence=unsupported", "./...").Findings {
 					proven = proven || f.Confidence == report.ConfidenceProven

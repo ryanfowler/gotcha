@@ -37,6 +37,7 @@ const (
 //     operation on the same channel after instr. This is also so in a loop.
 //   - Any other send, and any other select statement without a default case, is only
 //     MayWait, and does not count in a loop.
+//   - A wait on only some paths of a called function is also only MayWait.
 //
 // Several analyzers can call WaitsBefore at the same time.
 func (p *Program) WaitsBefore(instr ssa.Instruction) Wait {
@@ -125,7 +126,8 @@ func (p *Program) waitsOf(fn *ssa.Function) *functionWaits {
 func (w *functionWaits) holdsSemaphore(instr ssa.Instruction) bool {
 	releases := func(get channelOp) bool {
 		return slices.ContainsFunc(w.ops, func(op channelOp) bool {
-			return op.receives != get.receives && (op.deferred || MayPrecede(instr, op.at, get.at)) && sameChannel(op.ch, get.ch)
+			after := MayPrecede(instr, op.at, get.at) || op.deferred && MayPrecede(op.at, instr, nil)
+			return after && op.receives != get.receives && sameChannel(op.ch, get.ch)
 		})
 	}
 	for _, get := range w.ops {

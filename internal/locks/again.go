@@ -276,7 +276,13 @@ func writesOther(s *structStats, f *fieldStats, a *access) bool {
 //	p.closed = true
 //	p.mu.Unlock()
 //	for _, c := range p.conns { // no other code changes p.conns now
+//
+// It stops nothing if only the function of a writes: two runs of it can compete.
 func stopsWriters(s *structStats, f *fieldStats, a *access, writes []*access) bool {
+	writes = slices.DeleteFunc(slices.Clone(writes), func(w *access) bool { return w.touch.Fn == a.touch.Fn })
+	if len(writes) == 0 {
+		return false
+	}
 	for name, flag := range s.fields {
 		if flag == f || !slices.ContainsFunc(flag.accesses, func(o *access) bool {
 			return o.touch.Fn == a.touch.Fn && o.touch.Kind == accessWrite && engine.Dominates(o.touch.At(), a.touch.At())
@@ -284,7 +290,7 @@ func stopsWriters(s *structStats, f *fieldStats, a *access, writes []*access) bo
 			continue
 		}
 		isFlag := func(field string) bool { return field == name }
-		if !slices.ContainsFunc(writes, func(w *access) bool { return w.touch.Fn != a.touch.Fn && !dependsOn(s, w, isFlag) }) {
+		if !slices.ContainsFunc(writes, func(w *access) bool { return !dependsOn(s, w, isFlag) }) {
 			return true
 		}
 	}

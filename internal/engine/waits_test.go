@@ -34,6 +34,7 @@ func semaField(s *store)  { s.c <- 1; mark(); <-s.c }
 func token(c chan int)    { for { <-c; mark(); c <- 1 } }
 func released(c chan int) { for { free := func() { <-c }; c <- 1; mark(); free() } }
 func deferred(s *store)   { s.c <- 1; defer func() { <-s.c }(); mark() }
+func other(c chan int, b bool) { if b { defer func() { <-c }(); return }; for { c <- 1; mark() } }
 func started(c chan int)  { for { go func() { <-c }(); c <- 1; mark() } }
 func two(c, d chan int)   { for { c <- 1; mark(); <-d } }
 func retry(c chan int)    { for x := range c { if x == 0 { c <- x }; mark() } }
@@ -98,7 +99,7 @@ func TestWaitsBefore(t *testing.T) {
 		"helper": Waits, "maybeHelper": MayWait, "depth3": Waits, "depth4": NoWait, "recursive": NoWait,
 		"end": Waits, "event": NoWait,
 		"send": MayWait, "sendLoop": NoWait, "sema": Waits, "semaField": Waits, "token": Waits, "released": Waits,
-		"deferred": Waits, "started": NoWait, "two": NoWait, "retry": NoWait,
+		"deferred": Waits, "other": NoWait, "started": NoWait, "two": NoWait, "retry": NoWait,
 		"choice": MayWait, "received": Waits, "notify": NoWait, "try": Waits, "tryLoop": Waits, "through": NoWait,
 		"drain": NoWait, "entered": MayWait,
 	} {
