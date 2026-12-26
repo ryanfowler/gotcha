@@ -64,6 +64,30 @@ func main() {
 	http.HandleFunc("/get", (&reader{&store{}}).serve)
 	http.HandleFunc("/set", (&writer{&store{}}).serve)
 }`, false},
+		{"a package variable and a goroutine lead to the object", `
+type owner struct{ s store }
+var global owner
+var ticks chan bool
+func (o *owner) work() { for range ticks { o.s.get() } }
+func main() {
+	go global.work()
+	http.HandleFunc("/set", func(http.ResponseWriter, *http.Request) { global.s.set() })
+}`, true},
+		{"a package variable with a pointer leads to the object", `
+var global *store
+func main() {
+	global = &store{}
+	http.HandleFunc("/get", (&reader{global}).serve)
+	http.HandleFunc("/set", func(http.ResponseWriter, *http.Request) { global.set() })
+}`, true},
+		{"two package variables lead to two objects", `
+var first, second store
+var ticks chan bool
+func work(s *store) { for range ticks { s.get() } }
+func main() {
+	go work(&first)
+	http.HandleFunc("/set", func(http.ResponseWriter, *http.Request) { second.set() })
+}`, false},
 		{"another type can be behind the interface", `
 type other struct{}
 func (*other) set() {}
@@ -82,7 +106,7 @@ func main() {
 				Changes: []claim.Access{{Place: claim.Place{Func: "(*main.store).set"}, Write: true}},
 			})
 			if got := met.evidence == claim.Proof && len(met.open) == 0; got != tc.want {
-				t.Errorf("one object is %v, want %v; open: %q", got, tc.want, met.open)
+				t.Errorf("one object is %v, want %v; open: %q, gap: %+v", got, tc.want, met.open, met.gap)
 			}
 		})
 	}

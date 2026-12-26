@@ -61,7 +61,7 @@ func nilOnFailure(c *inspect.Checker, call *ssa.CallCommon) string {
 	}
 	if c.GetsObject(call) ||
 		callee.Pkg() != nil && callee.Pkg().Path() == "net/http" && results.Len() == 2 && engine.PointsTo(results.At(0).Type(), "net/http.Response") {
-		return "response"
+		return response
 	}
 	fn := call.StaticCallee()
 	if engine.SSAFuncIs(fn, "os.Stat", "os.Lstat") {
@@ -85,9 +85,23 @@ func nilOnFailure(c *inspect.Checker, call *ssa.CallCommon) string {
 	return ""
 }
 
+// givesNil reports whether the code shows that a failed call gives nil. what is the result of nilOnFailure for the call. The documentation of
+// net/http and os shows it, but a type of the program with the method RoundTrip can do something else. (*http.Client).Do also gives a
+// response with an error if the function CheckRedirect fails, but not if the network fails.
+func givesNil(c *inspect.Checker, call *ssa.CallCommon, what string) bool {
+	fn := call.StaticCallee()
+	if standard := engine.CalleeOf(call).Pkg(); fn != nil && standard != nil && (what == response && standard.Path() == "net/http" || what == fileInfo) {
+		return true
+	}
+	return fn != nil && c.Pass.ResultOf[FailureAnalyzer].(failures)[fn]
+}
+
 // plainValue is the name of the result of a function that opens nothing, but gives nil with
 // an error.
 const plainValue = "value"
+
+// response is the name of the result of a request.
+const response = "response"
 
 // fileInfo is the name of the result of os.Stat.
 const fileInfo = "file information"
@@ -131,33 +145,36 @@ func checkEarlyUse(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, what st
 		if !ignored && usesValue(instr, a.Err) {
 			return
 		}
-		pos, deferred := panicsOnNil(instr, a.Value)
-		if call, ok := instr.(ssa.CallInstruction); ok && what == plainValue && !readsReceiver(call.Common()) {
+		use := panicsOnNil(instr, a.Value)
+		if use.pos.IsValid() && what == plainValue && !use.shown {
 			continue
 		}
-		if ignored && !pos.IsValid() && givesValue(instr, a.Value) {
+		if ignored && !use.pos.IsValid() && givesValue(instr, a.Value) {
 			return // such as require.NotNil(t, resp)
 		}
-		if !pos.IsValid() || deferred && !ignored && !slices.ContainsFunc(failures, returnsAfter) {
+		if !use.pos.IsValid() || use.deferred && !ignored && !slices.ContainsFunc(failures, returnsAfter) {
 			continue
 		}
 		source := engine.CalleeOf(&call.Call).Name()
 		consequence := "this code then panics"
-		if deferred {
+		if use.deferred {
 			consequence = "this call then panics when the function returns"
 		}
 		title, fix := "the "+what+" is used, but the error of the call is ignored", "examine the error of the call first"
 		evidence := []report.Evidence{
 			{Pos: call.Pos(), Label: "the call gives the " + what + " and an error here"},
-			{Pos: pos, Label: "the code uses the " + what + " here", Kind: report.StepConflict},
+			{Pos: use.pos, Label: "the code uses the " + what + " here", Kind: report.StepConflict},
 		}
 		if !ignored {
 			test := failures[0][0].Instrs[len(failures[0][0].Instrs)-1].(*ssa.If).Cond.Pos()
 			title, fix = "the "+what+" is used before the error check", "move it after the error check at "+c.At(test)
 			evidence = append(evidence, report.Evidence{Pos: test, Label: "the code examines the error here"})
 		}
-		c.Emit(fn, report.RuleEarlyUse, pos, engine.Frame(fn).RelString(c.Pass.Pkg), title,
+		f := c.Emit(fn, report.RuleEarlyUse, use.pos, engine.Frame(fn).RelString(c.Pass.Pkg), title,
 			fmt.Sprintf("the %s from %s is nil if the call fails, and %s; %s", what, source, consequence, fix), evidence)
+		if f != nil && use.shown && givesNil(c, &call.Call, what) {
+			f.Confirm()
+		}
 		return
 	}
 }
@@ -207,50 +224,68 @@ func holds(x, v ssa.Value) bool {
 	return ok && val == v
 }
 
-// panicsOnNil returns the position of the code that panics if v is nil when instr runs. For
-// a deferred call that panics at the end of the function, deferred is true.
-func panicsOnNil(instr ssa.Instruction, v ssa.Value) (pos token.Pos, deferred bool) {
+// nilUse is code that panics if a value is nil. The zero value is no such code.
+type nilUse struct {
+	pos      token.Pos
+	deferred bool // the code is a deferred call that panics at the end of the function
+	// shown is false if the panic depends on the code of a method that is not known: a method can work for nil.
+	shown bool
+}
+
+// panicsOnNil returns the code of instr that panics if v is nil when instr runs.
+func panicsOnNil(instr ssa.Instruction, v ssa.Value) nilUse {
 	if field, ok := instr.(*ssa.FieldAddr); ok && holds(field.X, v) {
-		return field.Pos(), false
+		return nilUse{pos: field.Pos(), shown: true}
 	}
 	call, ok := instr.(ssa.CallInstruction)
 	if !ok {
-		return token.NoPos, false
+		return nilUse{}
 	}
 	common := call.Common()
 	// An interface call evaluates its method table at the defer statement,
 	// so a nil interface panics immediately rather than when the function returns.
 	if common.IsInvoke() {
 		if holds(common.Value, v) {
-			return call.Pos(), false
+			return nilUse{pos: call.Pos(), shown: true}
 		}
-		return token.NoPos, false
+		return nilUse{}
 	}
-	_, deferred = instr.(*ssa.Defer)
+	_, deferred := instr.(*ssa.Defer)
 	if callee := common.StaticCallee(); callee != nil && callee.Signature.Recv() != nil && len(common.Args) > 0 && holds(common.Args[0], v) {
-		return call.Pos(), deferred
+		return nilUse{call.Pos(), deferred, readsReceiver(common)}
 	}
 	if closure, ok := common.Value.(*ssa.MakeClosure); ok && deferred {
 		for _, inner := range closure.Fn.(*ssa.Function).Blocks[0].Instrs {
-			if at, _ := panicsOnNil(inner, v); at.IsValid() {
-				return at, true
+			if use := panicsOnNil(inner, v); use.pos.IsValid() {
+				use.deferred = true
+				return use
 			}
 		}
 	}
-	return token.NoPos, false
+	return nilUse{}
 }
 
 // readsReceiver reports whether a method always reads its receiver, so that a call of it
-// with nil panics. A method can also work for nil.
+// with nil panics. A method can also work for nil, or recover from the panic in a deferred call.
 func readsReceiver(call *ssa.CallCommon) bool {
 	if call.IsInvoke() {
 		return true
 	}
 	fn := call.StaticCallee()
-	return fn != nil && len(fn.Blocks) > 0 && fn.Signature.Recv() != nil && slices.ContainsFunc(fn.Blocks[0].Instrs, func(instr ssa.Instruction) bool {
-		field, ok := instr.(*ssa.FieldAddr)
-		return ok && field.X == fn.Params[0]
-	})
+	if fn == nil || len(fn.Blocks) == 0 || fn.Signature.Recv() == nil {
+		return false
+	}
+	for _, instr := range fn.Blocks[0].Instrs {
+		switch x := instr.(type) {
+		case *ssa.Defer:
+			return false
+		case *ssa.FieldAddr:
+			if x.X == fn.Params[0] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // returnsAfter reports whether the function can return after the edge e. A program that

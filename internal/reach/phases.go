@@ -46,9 +46,10 @@ func (t threads) all(fns ...string) bool {
 	return true
 }
 
-// disjoint reports whether the program shows that no change of a claim can be at the same time as the use.
+// disjoint reports whether the program shows that no change of a claim can be at the same time as the use. A claim about a lock does
+// not name all the calls of Lock, because another package can have some of them.
 func (p *Program) disjoint(c *claim.Claim) bool {
-	if !p.whole || c.Use.Func == "" || len(c.Changes) == 0 {
+	if !p.whole || c.Use.Func == "" || len(c.Changes) == 0 || c.Writer {
 		return false
 	}
 	changes, uses := make(threads), make(threads)

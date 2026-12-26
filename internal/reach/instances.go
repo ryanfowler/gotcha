@@ -203,6 +203,9 @@ func newInstances(prog *engine.Program, pkg *ssa.Package) *instances {
 		}
 		if g, ok := member.(*ssa.Global); ok {
 			s.add(engine.Deref(g.Type()), init, false)
+			if in := content(engine.Deref(g.Type())); in != "" {
+				s.fields["var "+pkg.Pkg.Path()+"."+g.Name()] = map[string]string{"": in}
+			}
 		}
 	}
 	s.function(init)
@@ -212,8 +215,7 @@ func newInstances(prog *engine.Program, pkg *ssa.Package) *instances {
 // behind comes before the name of an interface in Summary.Fields.
 const behind = "behind "
 
-// addFields records the fields of a struct type that have a named struct type or interface, or a pointer to one, of a package that
-// is not in the standard library.
+// addFields records the fields of a struct type; see content.
 func (s *instances) addFields(t types.Type) {
 	x, ok := t.Underlying().(*types.Struct)
 	if !ok {
@@ -221,24 +223,33 @@ func (s *instances) addFields(t types.Type) {
 	}
 	fields := make(map[string]string)
 	for field := range x.Fields() {
-		elem, pointer := field.Type(), ""
-		if p, ok := elem.Underlying().(*types.Pointer); ok {
-			elem, pointer = p.Elem(), "*"
-		}
-		named, ok := types.Unalias(elem).(*types.Named)
-		if !ok || named.Obj().Pkg() == nil || engine.IsStdlibPkg(named.Obj().Pkg().Path()) {
-			continue
-		}
-		switch named.Underlying().(type) {
-		case *types.Struct:
-			fields[field.Name()] = pointer + nameOf(named)
-		case *types.Interface:
-			fields[field.Name()] = behind + nameOf(named)
+		if in := content(field.Type()); in != "" {
+			fields[field.Name()] = in
 		}
 	}
 	if len(fields) > 0 {
 		s.fields[nameOf(t)] = fields
 	}
+}
+
+// content tells what is in a field or a variable of type t: a named struct type or interface, or a pointer to one, of a package that is not
+// in the standard library. For another type, it returns "".
+func content(t types.Type) string {
+	pointer := ""
+	if p, ok := t.Underlying().(*types.Pointer); ok {
+		t, pointer = p.Elem(), "*"
+	}
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil || engine.IsStdlibPkg(named.Obj().Pkg().Path()) {
+		return ""
+	}
+	switch named.Underlying().(type) {
+	case *types.Struct:
+		return pointer + nameOf(named)
+	case *types.Interface:
+		return behind + nameOf(named)
+	}
+	return ""
 }
 
 // function adds the objects that fn makes. An object that cannot leave fn does not count.
@@ -569,26 +580,37 @@ func (p *Program) sameInstance(a, b arrival, root string) bool {
 		sameValue(p.syms.str(a.of), p.syms.str(b.of)) || a.of == b.of && a.from.handler == b.from.handler
 }
 
-// nearest returns the shortest name of the object at a path from root. Each step of the path can come to a type of which the
-// program makes only one object. All the paths to this object then have the same name.
+// nearest returns the shortest name of the object at a path from root. The root, which can be a package variable, and each step of the path
+// can come to a type of which the program makes only one object. All the paths to this object then have the same name.
 func (p *Program) nearest(root, path string) (string, string) {
 	typ, rest := root, path
+	if in := p.fields[root][""]; in != "" {
+		if typ, _ = p.leadsTo(in); p.oneObject(typ) {
+			root = typ
+		}
+	}
 	for rest != "" {
 		step, more, _ := strings.Cut(rest, ".")
 		next := p.fields[typ][step]
 		if next == "" {
 			break
 		}
-		name, pointer := strings.CutPrefix(next, "*")
-		if iface, ok := strings.CutPrefix(next, behind); ok {
-			name, pointer = p.soleBehind(iface), true
-		}
+		name, pointer := p.leadsTo(next)
 		typ, rest = name, more
 		if pointer && p.oneObject(typ) {
 			root, path = typ, rest
 		}
 	}
 	return root, path
+}
+
+// leadsTo returns the struct type to which the content of a field or a variable leads; see content. It is "" if this is not known. pointer
+// is false if the object is a part of the field.
+func (p *Program) leadsTo(content string) (typ string, pointer bool) {
+	if iface, ok := strings.CutPrefix(content, behind); ok {
+		return p.soleBehind(iface), true
+	}
+	return strings.CutPrefix(content, "*")
 }
 
 // soleBehind returns the type T if only pointers to T can be behind an interface, or "".

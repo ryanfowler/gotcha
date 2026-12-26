@@ -178,7 +178,14 @@ type Claim struct {
 	// every call of the function in the program passes a new object there, the use
 	// cannot race, and the finding is wrong.
 	Private *Place `json:"private,omitempty"`
+	// Writer is true if the claim is about a lock, and not about data: the use gets a read lock that its run already holds, and
+	// each change is a call of Lock. A proof then answers the assumption AssumesWriter.
+	Writer bool `json:"writer,omitempty"`
 }
+
+// AssumesWriter is the assumption that two read locks in one goroutine block each other. A call of Lock that waits between them
+// lets no other reader in.
+const AssumesWriter = "Another goroutine can call Lock between the two read locks."
 
 // LockOrder is a place where a function takes one lock while it holds another one.
 type LockOrder struct {

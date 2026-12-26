@@ -322,10 +322,14 @@ run has it at a time. This proves the two findings of tailscale in `cmd/k8s-name
 which the program makes many, such as one for each container, still needs a name that leads from the run to the object.
 
 gotcha also knows the names of the locks that the callers hold; see `claim.Locks`. Two runs with different locks are a
-proof. A name is the innermost type that has the mutex in itself, with the field. Before, many functions looked as if they
+proof. A name has the fields of the struct that has the mutex, and the field. Before, many functions looked as if they
 can return with a lock: `syscall.ForkLock` in the standard library, and types whose methods `Lock` and `Unlock` do nothing if the
 user disables the lock, as in logrus. In moby, the number of functions that possibly return with a lock without a name went from 4310 to 1062.
 The others often come from a transaction of bbolt, which really keeps its locks.
+
+A package variable is the one object of its type if the program makes no other one. In minio, the 8 findings of `self-deadlock` about two
+read locks thus name both runs: the goroutine that heals the other sites, and a request that adds or removes a site. They stay `likely`,
+because both runs also wait for a channel or for other goroutines, and gotcha does not know if this gives an order.
 
 ### The races that gotcha misses
 

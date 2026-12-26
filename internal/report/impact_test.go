@@ -41,7 +41,7 @@ func TestRuleImpacts(t *testing.T) {
 // TestShowRuns checks what two runs of the program change: only the assumption of a rule that is about
 // such runs. Another assumption of the analyzer stays.
 func TestShowRuns(t *testing.T) {
-	const extra, open = "The slice has spare capacity.", "The two runs use the same element."
+	const extra, open, answered = "The slice has spare capacity.", "The two runs use the same element.", "Another goroutine calls Lock."
 	race, _ := LookupRule(RuleUnlockedFieldAccess)
 	leak, _ := LookupRule(RuleMissingSignal)
 	if !race.Provable || leak.Provable || leak.Assumes == "" {
@@ -59,12 +59,17 @@ func TestShowRuns(t *testing.T) {
 		{"another assumption", race, []string{extra}, nil, []string{extra}},
 		{"both", race, []string{extra}, []string{open}, []string{extra, open}},
 		{"not about runs", leak, nil, nil, []string{leak.Assumes}},
+		{"about another assumption", leak, []string{answered}, nil, []string{leak.Assumes}},
 	} {
 		f := Finding{Rule: tc.rule.ID, Impact: tc.rule.Impact()}
 		for _, what := range tc.extra {
 			f.Assume(what)
 		}
-		f.ShowRuns("Two requests.", tc.open)
+		about := ""
+		if slices.Contains(tc.extra, answered) {
+			about = answered
+		}
+		f.ShowRuns("Two requests.", about, tc.open)
 		if f.Trigger != "Two requests." || (f.Confidence == ConfidenceProven) != (len(tc.want) == 0) || !slices.Equal(f.Assumptions, tc.want) {
 			t.Errorf("%s: got %+v, want the assumptions %q", tc.name, f.Impact, tc.want)
 		}

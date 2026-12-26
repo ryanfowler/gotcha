@@ -58,7 +58,9 @@ func (ds *deadlockState) checkSelfDeadlocks() {
 			f := ds.emit(fi.Fn, report.RuleSelfDeadlock, acq.Pos, name, fmt.Sprintf("%s is locked while already held", name), msg, []report.Evidence{
 				{Pos: acq.Pos, Label: fmt.Sprintf("%s acquired here while already held", name), Kind: report.StepConflict},
 			})
-			noteReadLocks(f, heldMode, acq.Mode)
+			if heldMode == facts.LockShared && acq.Mode == facts.LockShared {
+				ds.needsWriter(f, fi.Fn, acq.Key, acq.Instr, acq.HeldState())
+			}
 		}
 		ds.checkRepeatedLocks(fi)
 		ds.checkDeferredLocks(fi)
@@ -162,7 +164,9 @@ func (ds *deadlockState) checkSelfDeadlocks() {
 					Kind:  report.StepConflict,
 				})
 				f := ds.emit(fi.Fn, report.RuleSelfDeadlock, pos, name, fmt.Sprintf("%s is locked while already held", name), msg, evidence)
-				noteReadLocks(f, heldMode, ua.acq.Mode)
+				if heldMode == facts.LockShared && ua.acq.Mode == facts.LockShared {
+					ds.needsWriter(f, fi.Fn, callerKey, cs.Instr, cs.Held)
+				}
 				break
 			}
 		}
@@ -325,12 +329,43 @@ func reconstructHops(uncond map[*ssa.Function][]uncondOp, start uncondOp) []call
 	return hops
 }
 
-// noteReadLocks corrects the impact of a self-deadlock finding for two read
-// locks. They block only if a writer waits between them.
-func noteReadLocks(f *claim.Finding, held, acquired facts.LockMode) {
-	if f != nil && held == facts.LockShared && acquired == facts.LockShared {
-		f.Trigger = "Another goroutine calls Lock after the first read lock and before the second."
-		f.Assume("Another goroutine can call Lock between the two read locks.")
+// needsWriter corrects the impact of the self-deadlock finding f for two read locks: they block only if a writer waits between
+// them. Function fn holds the read lock with the given key, and instr gets it again. The claim of f names the calls of Lock in
+// the package, so package reach can prove that one of them comes at this time.
+func (ds *deadlockState) needsWriter(f *claim.Finding, fn *ssa.Function, key engine.LockKey, instr ssa.Instruction, held lockset.Held) {
+	if f == nil {
+		return
+	}
+	f.Trigger = "Another goroutine calls Lock after the first read lock and before the second."
+	f.Assume(claim.AssumesWriter)
+	lock, ok := ownerOf(fn, key)
+	if !ok {
+		return
+	}
+	// access returns the operation on the lock with the given key. Its locks are the other locks that its function holds.
+	access := func(fn *ssa.Function, key engine.LockKey, instr ssa.Instruction, held lockset.Held) claim.Access {
+		a := claim.Access{Place: claim.PlaceAt(fn, key), After: ds.r.prog.WaitsBefore(instr), Tests: engine.TestsBefore(instr), Locks: held.Names(fn)}
+		if id, ok := engine.StoredLockID(fn, key); ok {
+			a.Locks = a.Locks.Without(id)
+		}
+		return a
+	}
+	c := &claim.Claim{Use: access(fn, key, instr, held), Writer: true}
+	for _, fi := range ds.r.locks.Funcs {
+		for _, acq := range fi.Acquires {
+			if acq.Mode != facts.LockExclusive || acq.InInit || acq.InTest || acq.Private {
+				continue
+			}
+			if owner, ok := ownerOf(fi.Fn, acq.Key); !ok || owner != lock {
+				continue
+			}
+			if change := access(fi.Fn, acq.Key, acq.Instr, acq.HeldState()); !change.Locks.Meets(c.Use.Locks) {
+				c.Changes = append(c.Changes, change)
+			}
+		}
+	}
+	if len(c.Changes) > 0 {
+		f.Claim = c
 	}
 }
 

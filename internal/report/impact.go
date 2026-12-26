@@ -95,20 +95,35 @@ func (i *Impact) Assume(what string) {
 }
 
 // ShowRuns adds what the whole program shows about the finding: the two runs of the
-// trigger. The conditions that the program does not show replace the assumption of the
-// rule, and tell more than its gap. The finding is proven if no assumption is left.
-func (f *Finding) ShowRuns(trigger string, open []string) {
+// trigger. The conditions that the program does not show replace the assumption
+// answered, or the one of the rule if answered is "", and tell more than the gap. The finding is
+// proven if no assumption is left.
+func (f *Finding) ShowRuns(trigger, answered string, open []string) {
 	f.Trigger, f.Gap = trigger, nil
+	if rule, _ := LookupRule(f.Rule); answered == "" {
+		if !rule.Provable {
+			return
+		}
+		answered = rule.Assumes
+	}
+	f.replace(answered, open...)
+}
+
+// Confirm tells that the code shows the assumption of the rule for this finding, apart from the conditions open. The finding is proven if
+// no assumption is left.
+func (f *Finding) Confirm(open ...string) {
 	rule, _ := LookupRule(f.Rule)
-	if !rule.Provable {
-		return
-	}
-	f.Assumptions = slices.DeleteFunc(slices.Clone(f.Assumptions), func(a string) bool { return a == rule.Assumes })
+	f.replace(rule.Assumes, open...)
+}
+
+// replace puts the assumptions open in the place of the assumption answered.
+func (i *Impact) replace(answered string, open ...string) {
+	i.Assumptions = slices.DeleteFunc(slices.Clone(i.Assumptions), func(a string) bool { return a == answered })
 	for _, what := range open {
-		f.Assume(what)
+		i.Assume(what)
 	}
-	if len(f.Assumptions) == 0 {
-		f.Assumptions, f.Confidence = nil, ConfidenceProven
+	if len(i.Assumptions) == 0 {
+		i.Assumptions, i.Confidence = nil, ConfidenceProven
 	}
 }
 

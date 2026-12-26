@@ -788,11 +788,15 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 				continue
 			}
 			if o.use.fn != "" {
-				text := trigger(o.use, o.change, c.Deadlock())
+				text := trigger(o.use, o.change, c)
 				if o.evidence == claim.Support {
 					f.Trigger = text // the assumption of the rule stays
 				} else {
-					f.ShowRuns(text, o.open)
+					answered := ""
+					if c.Writer {
+						answered = claim.AssumesWriter
+					}
+					f.ShowRuns(text, answered, o.open)
 				}
 				if o.use.goroutine && f.Exposure == report.ExposureLibrary {
 					f.Exposure = report.ExposureBackground
@@ -864,13 +868,14 @@ func (r run) String() string {
 	return "a request for the handler " + name
 }
 
-func trigger(use, change run, deadlock bool) string {
+// trigger describes two runs that make the accesses of the claim c.
+func trigger(use, change run, c *claim.Claim) string {
 	if use.fn == change.fn && !use.goroutine {
 		both := "Two requests run the handler " + use.name()
 		if use.event {
 			both = "The goroutines of two connections or messages run " + use.name()
 		}
-		if deadlock {
+		if c.Deadlock() {
 			both += " in opposite lock orders"
 		}
 		return both + " at the same time."
@@ -880,8 +885,11 @@ func trigger(use, change run, deadlock bool) string {
 		return strings.ToUpper(text[:1]) + text[1:] + " runs the marked code while other code changes the data with sync/atomic."
 	}
 	action := "changes the data"
-	if deadlock {
+	switch {
+	case c.Deadlock():
 		action = "runs the opposite lock order"
+	case c.Writer:
+		action = "calls Lock"
 	}
 	return fmt.Sprintf("%s runs the marked code while %s %s.", strings.ToUpper(text[:1])+text[1:], change, action)
 }

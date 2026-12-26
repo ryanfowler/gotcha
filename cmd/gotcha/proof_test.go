@@ -253,6 +253,64 @@ func routes() []string {
 	return []string{"/ab", "/ba"}
 }
 `},
+	{name: "readtwice", rule: report.RuleSelfDeadlock, shows: "deadlock", code: readers + `
+func routes() []string {
+	h := &hub{}
+	http.HandleFunc("/get", h.get)
+	http.HandleFunc("/put", h.put)
+	return []string{"/get", "/put"}
+}
+`},
+	{name: "readtwicetwohubs", rule: report.RuleSelfDeadlock, code: readers + `
+func routes() []string {
+	a, b := &hub{}, &hub{}
+	http.HandleFunc("/get", a.get)
+	http.HandleFunc("/put", b.put)
+	return []string{"/get", "/put"}
+}
+`},
+	{name: "readtwicegated", rule: report.RuleSelfDeadlock, code: readers + `
+var gate sync.Mutex
+
+func (h *hub) gatedGet(w http.ResponseWriter, r *http.Request) { gate.Lock(); defer gate.Unlock(); h.get(w, r) }
+func (h *hub) gatedPut(w http.ResponseWriter, r *http.Request) { gate.Lock(); defer gate.Unlock(); h.put(w, r) }
+
+func routes() []string {
+	h := &hub{}
+	http.HandleFunc("/get", h.gatedGet)
+	http.HandleFunc("/put", h.gatedPut)
+	return []string{"/get", "/put"}
+}
+`},
+	{name: "readtwiceonegate", rule: report.RuleSelfDeadlock, code: readers + `
+var gate sync.Mutex
+
+func (h *hub) gatedPut(w http.ResponseWriter, r *http.Request) { gate.Lock(); defer gate.Unlock(); h.put(w, r) }
+
+func (h *hub) sum(w http.ResponseWriter, r *http.Request) {
+	gate.Lock()
+	defer gate.Unlock()
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	runtime.Gosched()
+	h.total()
+}
+
+func routes() []string {
+	h := &hub{}
+	http.HandleFunc("/sum", h.sum)
+	http.HandleFunc("/put", h.gatedPut)
+	return []string{"/sum", "/put"}
+}
+`},
+	{name: "readtwicewithstart", rule: report.RuleSelfDeadlock, code: readers + `
+func routes() []string {
+	h := &hub{}
+	h.put(nil, nil)
+	http.HandleFunc("/get", h.get)
+	return []string{"/get"}
+}
+`},
 	{name: "callback", rule: report.RuleLockOrder, shows: "deadlock", code: `
 type hub struct {
 	mu sync.Mutex
@@ -411,6 +469,25 @@ func (h *hub) ba(w http.ResponseWriter, r *http.Request) {
 	h.n++
 	h.a.Unlock()
 }
+`
+
+// readers has a request that gets one read lock two times.
+const readers = `
+type hub struct {
+	mu sync.RWMutex
+	n  int
+}
+
+func (h *hub) total() int { h.mu.RLock(); defer h.mu.RUnlock(); return h.n }
+
+func (h *hub) get(w http.ResponseWriter, r *http.Request) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	runtime.Gosched()
+	h.total()
+}
+
+func (h *hub) put(w http.ResponseWriter, r *http.Request) { h.mu.Lock(); h.n++; h.mu.Unlock() }
 `
 
 // proofStore is a package of each case. Peek reads without the lock.

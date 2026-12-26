@@ -167,7 +167,7 @@ object, or that a field always has a value.
 | `missing-signal` | `leaks` | A goroutine that can return without the send, the close, or the `WaitGroup.Done` that other code waits for |
 | `shutdown-without-wait` | `leaks` | A call of `Shutdown` that does not wait for the active requests or for other work: its context is already done, or the main function returns while a goroutine shuts down the `http.Server` |
 | `request-use-after-return` | `leaks` | A goroutine that uses the context, the body, or the response of a request after the handler of the request can return |
-| `http-body-leak` | `leaks` | An `*http.Response.Body` that is not closed on a successful return path. Also the `Body` of an object that the code gets from S3. A helper function, also one of a different package, can send the request |
+| `http-body-leak` | `leaks` | An `*http.Response.Body` that is not closed on a successful return path. Also the `Body` of an object that the code gets from S3. A helper function, also one of a different package, can send the request. It is correct if the function cancels the context of the request when it returns, as in `defer cancel()`: this closes the connection |
 | `resource-leak` | `leaks` | A file, root directory, zip reader, network/packet connection or listener, database connection, result set, statement, or transaction, also one of gorm, that is not closed on a return path. Also a connection, client, or cursor of common packages, such as gRPC, WebSocket, SSH, MongoDB, and MinIO, and a reader that an interface method, or a function of a different package, opens and returns with an error: `(io.ReadCloser, error)`. The function can also get each of these from a helper function, also one of a different package |
 | `use-before-error-check` | `leaks` | A use of a response, a connection, a result set, or a similar value before the error check, such as `defer resp.Body.Close()`, or with an error that the code ignores. Also a use, before the error check, of the result of a function that gives nil with each error. If the call fails, the value is nil, and the code panics |
 | `use-after-error` | `leaks` | A use of the nil result of a call after its error: the code logs the error and continues, or it handles only one error, such as `os.IsNotExist` |
@@ -361,6 +361,14 @@ to it. A `likely` finding also depends on its assumptions. Each assumption is a
 condition that gotcha did not find in the code. Read the assumptions first: if one of
 them is false for your program, the code is correct.
 
+Some rules need no second run for a proof, but only a part of their findings is `proven`:
+
+- `use-before-error-check` and `use-after-error`: the source of the called function, or the documentation of the standard
+  library, shows that a failed call gives nil, and the code always panics for nil.
+- `http-body-leak`: the code shows that the response keeps its connection. The assumptions tell what it does not show:
+  the request can have the method `HEAD`, the client or the context can have a time limit, or the code possibly reads the
+  body to its end.
+
 **Gap.** The findings about two runs of the program, such as `unlocked-field-access`, can
 be `proven` with the evidence of the whole program. If one is not, `gap` tells why, unless
 an assumption already tells it. Its
@@ -458,6 +466,9 @@ A finding of `lock-order-inversion` is `proven` if two runs take the same two lo
 opposite orders. Both locks must be the same, and the two runs must not hold
 another common lock. gotcha also proves this for two packages, such as a store that calls a
 listener while it holds its lock.
+
+A finding of `self-deadlock` about two read locks is `proven` if a different run can call `Lock` between them: this
+call waits for the first read lock, and the second one waits for this call.
 
 For the best result, name all the packages of the program: use `./...`. If you name only a
 library or some of the packages, or if a package has an error, other code can have another
