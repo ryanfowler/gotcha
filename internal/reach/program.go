@@ -70,9 +70,10 @@ type Program struct {
 
 	// values holds the functions that the program uses as values.
 	values     map[string]bool
-	dynamic    map[string][]string // see Summary.Dynamic
-	signatures map[string][]string // the functions of Summary.Signatures by signature
+	dynamic    map[string]bool     // see Summary.Dynamic
+	refs       map[string][]string // see Summary.Refs
 	duringInit map[string]bool     // see runsInInit; nil before the first use
+	running    map[string]bool     // see neverRuns; nil before the first use
 	given      map[privateKey]bool // the places in Summary.Shares
 	sharing    map[privateKey]bool // see findSharing; nil before the first use
 	// passed holds the functions of values that not only tests use.
@@ -195,8 +196,8 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		makes:      make(map[string]making),
 		once:       make(map[string]bool),
 		initial:    make(map[string]int),
-		dynamic:    make(map[string][]string),
-		signatures: make(map[string][]string),
+		dynamic:    make(map[string]bool),
+		refs:       make(map[string][]string),
 		commands:   make(map[string]bool),
 		loops:      make(map[string]bool),
 		given:      make(map[privateKey]bool),
@@ -225,11 +226,11 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		for _, fn := range s.Tested {
 			p.values[fn] = true
 		}
-		for fn, signatures := range s.Dynamic {
-			p.dynamic[fn] = append(p.dynamic[fn], signatures...)
+		for _, fn := range s.Dynamic {
+			p.dynamic[fn] = true
 		}
-		for fn, signature := range s.Signatures {
-			p.signatures[signature] = append(p.signatures[signature], fn)
+		for name, refs := range s.Refs {
+			p.refs[name] = append(p.refs[name], refs...)
 		}
 		for _, fn := range s.Initial {
 			p.initial[fn]++

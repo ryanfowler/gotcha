@@ -35,7 +35,7 @@ var Analyzer = &analysis.Analyzer{
 func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, sizes types.Sizes) *Summary {
 	setters := newSetters()
 	s := &summarizer{
-		Summary:  &Summary{Ifaces: make(map[string][]string), Widened: make(map[string][]string), Boxed: make(map[string]map[string]method), Shares: make(map[string][]int), Dynamic: make(map[string][]string), Signatures: make(map[string]string), Package: res.Package.Pkg.Path()},
+		Summary:  &Summary{Ifaces: make(map[string][]string), Widened: make(map[string][]string), Boxed: make(map[string]map[string]method), Shares: make(map[string][]int), Package: res.Package.Pkg.Path()},
 		prog:     prog,
 		runs:     runs,
 		pkg:      res.Package,
@@ -57,8 +57,16 @@ func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, 
 		settings.examine(res.Package.Func("init")) // a package variable can have the configuration
 		s.initialization(res.Package.Func("init"))
 	}
+	refs := references{refs: make(map[string][]string), name: s.methodID}
+	refs.function(res.Package.Func("init"))
+	for _, fn := range prog.Linked { // other code can call them at any time
+		refs.add(claim.FuncID(res.Package.Func("init")), fn)
+	}
 	for _, fi := range res.Funcs {
 		file := filepath.Base(prog.Position(fi.Fn.Pos()).Filename)
+		if !strings.HasSuffix(file, "_test.go") {
+			refs.function(fi.Fn)
+		}
 		if skipPackage || strings.HasSuffix(file, "_test.go") || strings.Contains(file, "testing") {
 			s.hide(fi)
 			continue
@@ -75,7 +83,7 @@ func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, 
 	for _, fn := range prog.Linked {
 		s.values[fn] = true
 	}
-	s.Values = sorted(s.values)
+	s.Values, s.Refs = sorted(s.values), refs.refs
 	s.Tested = slices.DeleteFunc(sorted(s.tested), func(fn string) bool { return s.values[fn] })
 	if skipPackage {
 		s.Data = nil
@@ -209,34 +217,21 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 	}
 }
 
-// dynamic records the signatures of the function values that fn calls, or gives to a function of another package.
+// dynamic records whether fn calls a function value, or gives one to a function of another package.
 func (s *summarizer) dynamic(fn *ssa.Function) {
-	id := claim.FuncID(fn)
-	add := func(v ssa.Value) {
-		if sig, ok := v.Type().Underlying().(*types.Signature); ok {
-			if key := signatureKey(sig); !slices.Contains(s.Dynamic[id], key) {
-				s.Dynamic[id] = append(s.Dynamic[id], key)
-			}
-		}
+	isFunction := func(v ssa.Value) bool {
+		_, builtin := v.(*ssa.Builtin)
+		_, ok := v.Type().Underlying().(*types.Signature)
+		return ok && !builtin
 	}
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
+	if slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
 			site, ok := instr.(ssa.CallInstruction)
-			if !ok {
-				continue
-			}
-			if _, builtin := site.Common().Value.(*ssa.Builtin); builtin {
-				continue
-			}
-			if site.Common().StaticCallee() == nil && !site.Common().IsInvoke() {
-				add(site.Common().Value)
-			}
-			if callsOtherPackage(site) {
-				for _, arg := range site.Common().Args {
-					add(arg)
-				}
-			}
-		}
+			return ok && (site.Common().StaticCallee() == nil && isFunction(site.Common().Value) ||
+				callsOtherPackage(site) && slices.ContainsFunc(site.Common().Args, isFunction))
+		})
+	}) {
+		s.Dynamic = append(s.Dynamic, claim.FuncID(fn))
 	}
 }
 
@@ -401,12 +396,10 @@ func refers(t types.Type) bool {
 
 // methodKey names a method by the things that decide whether a type has it. The
 // names of the parameters do not count.
-func methodKey(m *types.Func) string { return m.Name() + signatureKey(m.Signature()) }
-
-// signatureKey names the types of the parameters and of the results.
-func signatureKey(sig *types.Signature) string {
+func methodKey(m *types.Func) string {
 	var key strings.Builder
-	for _, tuple := range []*types.Tuple{sig.Params(), sig.Results()} {
+	key.WriteString(m.Name())
+	for _, tuple := range []*types.Tuple{m.Signature().Params(), m.Signature().Results()} {
 		key.WriteByte('(')
 		for i := range tuple.Len() {
 			key.WriteString(types.TypeString(tuple.At(i).Type(), nil) + ",")
@@ -534,11 +527,8 @@ func (s *summarizer) noteValue(v ssa.Value) {
 	switch x := v.(type) {
 	case *ssa.Function:
 		s.values[s.declared(x)] = true
-		s.Signatures[s.declared(x)] = signatureKey(x.Signature)
 	case *ssa.MakeClosure:
-		fn := x.Fn.(*ssa.Function)
-		s.values[s.declared(fn)] = true
-		s.Signatures[s.declared(fn)] = signatureKey(fn.Signature)
+		s.values[s.declared(x.Fn.(*ssa.Function))] = true
 	}
 }
 

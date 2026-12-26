@@ -1,8 +1,6 @@
 package reach
 
 import (
-	"iter"
-	"maps"
 	"slices"
 	"strings"
 
@@ -91,64 +89,25 @@ func (p *Program) disjoint(c *claim.Claim) bool {
 	return true
 }
 
-// runsInInit reports whether a goroutine that an init function starts possibly runs the function fn. This goroutine can run
-// together with other init functions.
+// runsInInit reports whether an init function, or a goroutine that it starts, possibly runs the function fn.
 func (p *Program) runsInInit(fn string) bool {
 	if p.duringInit == nil {
-		inits := make(map[string]bool)
-		for _, functions := range []iter.Seq[string]{maps.Keys(p.calls), maps.Keys(p.dynamic), maps.Keys(p.initial)} {
-			for fn := range functions {
-				if isInit(fn) || p.initial[fn] > 0 {
-					inits[fn] = true
-				}
-			}
-		}
-		started := make(map[string]bool)
-		p.visitCallees(inits, func(callee string, direct bool) {
-			if !direct {
-				started[callee] = true
-			}
-		})
-		p.visitCallees(started, func(string, bool) {})
-		p.duringInit = started
+		p.duringInit = p.named(slices.DeleteFunc(sorted(p.refs), func(fn string) bool { return !isInit(fn) }))
 	}
 	return p.duringInit[fn]
 }
 
-// visitCallees adds all the functions that the functions in fns can possibly call or start, and calls visit for each of these
-// calls. A call of a function value can run each function with the same signature that the program uses as a value. direct is false
-// if the function possibly runs in a goroutine of its own: a library that gets a function value can start one.
-func (p *Program) visitCallees(fns map[string]bool, visit func(callee string, direct bool)) {
-	work := slices.Collect(maps.Keys(fns))
-	add := func(fn string, direct bool) {
-		visit(fn, direct)
-		if !fns[fn] {
-			fns[fn] = true
-			work = append(work, fn)
+// neverRuns reports whether no command of the program can come to the function fn. A function without a caller also counts as a
+// start if other programs can call it.
+func (p *Program) neverRuns(fn string) bool {
+	if p.running == nil {
+		callers := p.runners()
+		starts := func(fn string) bool {
+			return isInit(fn) || p.commands[fn] || !p.onlyHere(fn) && len(callers.callers[fn])+len(callers.starters[fn]) == 0
 		}
+		p.running = p.named(slices.DeleteFunc(sorted(p.refs), func(fn string) bool { return strings.HasPrefix(fn, ofType) || !starts(fn) }))
 	}
-	signatures := make(map[string]bool)
-	for i := 0; i < len(work); i++ {
-		for _, c := range p.calls[work[i]] {
-			direct := !c.Async && !c.Kept
-			if c.Iface == "" {
-				add(c.Callee, direct)
-				continue
-			}
-			for _, methods := range p.behindInterface(c.Iface) {
-				add(methods[c.Method].Func, direct)
-			}
-		}
-		for _, signature := range p.dynamic[work[i]] {
-			if signatures[signature] {
-				continue
-			}
-			signatures[signature] = true
-			for _, fn := range p.signatures[signature] {
-				add(fn, false)
-			}
-		}
-	}
+	return p.onlyHere(fn) && !p.running[fn]
 }
 
 // addThreads adds the goroutines that can come to a place with an object that other goroutines possibly know. It returns false if
@@ -175,8 +134,8 @@ func (p *Program) addThreads(at claim.Place, out threads) bool {
 			out[thread{fn: mainThread}] = true
 		case len(s.starters[at.Func]) > 0:
 			out[thread{at.Func, at.Object}] = true
-		case len(s.callers[at.Func]) == 0 && !p.onlyHere(at.Func):
-			return false // a different program can call it
+		case len(s.callers[at.Func]) == 0 && !p.neverRuns(at.Func):
+			return false // a different program can call it, or a call that the summaries do not show
 		}
 		for _, c := range s.callers[at.Func] {
 			if at.Object.Global == "" && p.passesNew(c, at.Func, at.Object.Param) {
@@ -239,7 +198,7 @@ func (p *Program) findSharing() map[privateKey]bool {
 	for at := range p.given {
 		give(call{Caller: at.fn, Same: true}, at.param)
 	}
-	for fn := range p.dynamic { // the function value can start a goroutine
+	for fn := range p.dynamic { // a function value can start a goroutine
 		give(call{Caller: fn, Same: true}, allParams)
 	}
 	callers := make(map[string][]call)
@@ -266,7 +225,7 @@ func (p *Program) passesNew(c incoming, callee string, param int) bool {
 	if c.Same || param < 0 || p.shares(privateKey{callee, param}) {
 		return false
 	}
-	if len(p.dynamic[c.Caller]) > 0 {
+	if p.dynamic[c.Caller] {
 		return false // the summary does not tell which objects a function value gets
 	}
 	if slices.Contains(c.New, param) {

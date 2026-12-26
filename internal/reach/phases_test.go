@@ -193,6 +193,29 @@ func init() { go read() }
 func init() { global.set() }
 func main() {}
 `, false},
+		{"an init function starts a method value", `
+func init() { read := global.get; go read() }
+func init() { global.set() }
+func main() {}
+`, false},
+		{"an init function gives a declared function to a library in an interface", `
+func finish(*store) { global.get() }
+func init() { runtime.SetFinalizer(&store{}, finish); runtime.GC() }
+func init() { global.set() }
+func main() {}
+`, false},
+		{"a library calls a method of a part of a value", `
+type part struct{}
+func (part) String() string { global.get(); return "" }
+type whole struct{ P *part }
+func init() { go println(fmt.Sprint(whole{})) }
+func init() { global.set() }
+func main() {}
+`, false},
+		{"only main starts a method value", `
+func init() { global.set() }
+func main() { read := global.get; go read() }
+`, true},
 		{"an init function gives a function to a library that starts it", `
 func init() { ctx, cancel := context.WithCancel(context.Background()); context.AfterFunc(ctx, func() { global.get() }); cancel() }
 func init() { global.set() }
@@ -233,8 +256,9 @@ func serve(http.ResponseWriter, *http.Request) { global.set(); global.get() }
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			imports := ""
-			for _, pkg := range []string{"context", "net/http", "sub", "sync", "time"} {
-				if strings.Contains(tc.code, pkg[strings.LastIndex(pkg, "/")+1:]+".") {
+			for _, pkg := range []string{"context", "fmt", "net/http", "runtime", "sub", "sync", "time"} {
+				name := pkg[strings.LastIndex(pkg, "/")+1:]
+				if strings.Contains(tc.code, " "+name+".") || strings.Contains(tc.code, "("+name+".") {
 					imports += "\nimport \"" + pkg + "\"\n"
 				}
 			}
