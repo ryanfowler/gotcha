@@ -35,19 +35,26 @@ func valueName(v ssa.Value, at ssa.Instruction) string {
 	} else if instr, ok := v.(ssa.Instruction); ok {
 		made = instr.Block()
 	}
-	// A function literal that has the value runs only if the code that makes the literal runs.
 	for at != nil {
 		name += placeOf(at, made)
-		at = makerOf(at.Parent())
+		literal := makerOf(at.Parent())
+		if literal == nil {
+			break
+		}
+		if at = callOf(literal); at == nil {
+			name += fmt.Sprintf("%s%s:%s%s%s", inPlace, literal.Parent().Name(), literal.Fn.Name(), notWith, allOthers)
+		}
 	}
 	return name
 }
 
 // inPlace comes before each place in the name of a value, and notWith before the blocks
-// that cannot run together with this place.
+// that cannot run together with this place. If the code does not show when a function literal
+// runs, its place has the name of the literal, and allOthers.
 const (
-	inPlace = " at "
-	notWith = "!"
+	inPlace   = " at "
+	notWith   = "!"
+	allOthers = "*"
 )
 
 // placeOf names the block of at. The name has the blocks of the function that cannot run
@@ -71,7 +78,7 @@ func placeOf(at ssa.Instruction, made *ssa.BasicBlock) string {
 
 // makerOf returns the instruction that makes the function literal fn. It is nil if fn is no
 // literal, or captures no variables.
-func makerOf(fn *ssa.Function) ssa.Instruction {
+func makerOf(fn *ssa.Function) *ssa.MakeClosure {
 	if fn.Parent() != nil && fn.Referrers() != nil {
 		for _, ref := range *fn.Referrers() {
 			if literal, ok := ref.(*ssa.MakeClosure); ok {
@@ -80,6 +87,20 @@ func makerOf(fn *ssa.Function) ssa.Instruction {
 		}
 	}
 	return nil
+}
+
+// callOf returns the only instruction that uses literal, if this instruction calls it, or
+// gives it to the standard library. Other code can have a condition for the call.
+func callOf(literal *ssa.MakeClosure) ssa.Instruction {
+	uses := *literal.Referrers()
+	if len(uses) != 1 {
+		return nil
+	}
+	call, ok := uses[0].(ssa.CallInstruction)
+	if !ok || call.Common().Value != literal && !engine.IsStdlibPkg(packagePath(call.Common().StaticCallee())) {
+		return nil
+	}
+	return call
 }
 
 // sameValue reports whether two names of valueName stand for one value. The code must be
@@ -94,9 +115,12 @@ func sameValue(a, b string) bool {
 		at, not, _ := strings.Cut(place, notWith)
 		fn, _, _ := strings.Cut(at, ":")
 		for _, other := range bPlaces[1:] {
-			otherAt, _, _ := strings.Cut(other, notWith)
+			otherAt, otherNot, _ := strings.Cut(other, notWith)
 			otherFn, block, _ := strings.Cut(otherAt, ":")
-			if fn == otherFn && slices.Contains(strings.Split(not, ","), block) {
+			if fn != otherFn || at == otherAt {
+				continue
+			}
+			if not == allOthers || otherNot == allOthers || slices.Contains(strings.Split(not, ","), block) {
 				return false
 			}
 		}
@@ -256,8 +280,11 @@ func (s *instances) fill(t types.Type, fn *ssa.Function, depth int) {
 	s.fill(part, fn, depth+1)
 }
 
-// packagePath returns the path of the package that declares fn, or "".
+// packagePath returns the path of the package that declares fn, or "". fn can be nil.
 func packagePath(fn *ssa.Function) string {
+	if fn == nil {
+		return ""
+	}
 	if object := engine.Frame(fn).Object(); object != nil && object.Pkg() != nil {
 		return object.Pkg().Path()
 	}

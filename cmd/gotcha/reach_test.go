@@ -2064,6 +2064,13 @@ func (sv *server) literal(write bool) {
 	}
 }
 `,
+		"when(": `
+func when(ok bool, f func()) {
+	if ok {
+		f()
+	}
+}
+`,
 		"another(": `
 func another(v any) any { return reflect.New(reflect.TypeOf(v).Elem()).Interface() }
 `,
@@ -2085,6 +2092,12 @@ func another(v any) any { return reflect.New(reflect.TypeOf(v).Elem()).Interface
 		{name: "a case with two values", code: `for _, m := range []int{1, 3} { newServer().mode(m) }`, open: twoServers},
 		{name: "opposite conditions", code: `for _, write := range []bool{true, false} { newServer().twice(write) }`, open: twoServers},
 		{name: "a function literal in a branch", code: `for _, write := range []bool{true, false} { newServer().literal(write) }`, open: twoServers},
+		{name: "a literal before a branch", code: `for i := range 2 { sv := newServer(); f := func() { http.HandleFunc("/set", sv.set) }; if i == 0 { f() } else { http.HandleFunc("/peek", sv.peek) } }`, open: twoServers},
+		{name: "two literals before a branch", code: `for i := range 2 { sv := newServer(); f := func() { http.HandleFunc("/set", sv.set) }; g := func() { http.HandleFunc("/peek", sv.peek) }; if i == 0 { f() } else { g() } }`, open: twoServers},
+		{name: "a literal with two calls", code: `for i := range 3 { sv := newServer(); f := func() { http.HandleFunc("/set", sv.set) }; if i == 0 { f() } else if i == 1 { defer f() } else { http.HandleFunc("/peek", sv.peek) } }`, open: twoServers},
+		{name: "a literal for a helper", code: `for i := range 2 { sv := newServer(); when(i == 0, func() { http.HandleFunc("/set", sv.set) }); when(i == 1, func() { http.HandleFunc("/peek", sv.peek) }) }`, open: twoServers},
+		{name: "one literal with both handlers", code: `sv := newServer(); when(len(os.Args) > 1, func() { http.HandleFunc("/set", sv.set); http.HandleFunc("/peek", sv.peek) })`},
+		{name: "a literal that runs", code: `sv := newServer(); func() { http.HandleFunc("/set", sv.set) }(); http.HandleFunc("/peek", sv.peek)`},
 		{name: "a server for each step", code: `for i := range 2 { sv := newServer(); if i == 0 { http.HandleFunc("/set", sv.set); continue }; http.HandleFunc("/peek", sv.peek) }`, open: twoServers},
 		{name: "one server for all steps", code: `sv := newServer(); for i := range 2 { if i == 0 { http.HandleFunc("/set", sv.set); continue }; http.HandleFunc("/peek", sv.peek) }`},
 		{name: "a server of a helper", code: `a := newServer(); b := another(a).(*server); b.s = a.s; http.HandleFunc("/set", a.set); http.HandleFunc("/peek", b.peek)`, open: twoServers},
