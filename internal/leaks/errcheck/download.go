@@ -12,15 +12,16 @@ import (
 )
 
 var (
-	copiesData = engine.NewFuncSet(map[string]string{"io": "Copy CopyBuffer"})
-	savesData  = engine.NewFuncSet(map[string]string{"os io/ioutil": "WriteFile"})
+	copiesData = engine.NewFuncSet(map[string]string{"io": "Copy CopyBuffer", "(*os.File)": "ReadFrom"})
+	savesData  = engine.NewFuncSet(map[string]string{"os io/ioutil": "WriteFile", "(*os.File)": "Write"})
 	readsAll   = engine.NewFuncSet(map[string]string{"io io/ioutil": "ReadAll"})
 	opensFile  = engine.NewFuncSet(map[string]string{"os": "Create CreateTemp OpenFile", "io/ioutil": "TempFile"})
 	// passesData matches the functions that give a reader or a writer that passes the data without a change.
 	passesData = engine.NewFuncSet(map[string]string{"io": "TeeReader LimitReader MultiWriter", "bufio": "NewReader NewReaderSize NewWriter NewWriterSize"})
-	// namesDownloadCheck matches the full names of functions that can find an incorrect file: they calculate or compare a hash, or
-	// they read an archive.
-	namesDownloadCheck = inspect.NameWords{Contains: inspect.Words("checksum sha1 sha256 sha512 md5 hash digest verif valid signature status unzip untar extract archive/ compress/ decompress unpack")}
+	// namesDownloadCheck matches the names of functions that can find an incorrect file.
+	namesDownloadCheck = inspect.NameWords{Contains: inspect.Words("checksum sha1 sha256 sha512 md5 hash digest verif valid signature status unzip untar extract decompress unpack")}
+	// readsKnownData matches the paths of packages that calculate a hash, or that find an error page because it is no archive.
+	readsKnownData = inspect.NameWords{Contains: inspect.Words("crypto/ hash digest checksum sha256 blake archive compress/")}
 	// namesBodyKind matches the headers that tell which kind of data the server sends.
 	namesBodyKind = inspect.NameWords{Is: inspect.Words("content-type content-range etag")}
 )
@@ -58,7 +59,7 @@ func CheckDownloads(c *inspect.Checker) {
 			return
 		}
 		data, ok := engine.Origin(call.Call.Args[1]).(*ssa.Extract)
-		if !ok {
+		if !ok || name == "(*os.File).Write" && !isFile(call.Call.Args[0]) {
 			return
 		}
 		if read, ok := data.Tuple.(*ssa.Call); ok && readsAll.HasFunc(engine.CalleeOf(&read.Call)) {
@@ -132,9 +133,9 @@ func examinesDownload(fn *ssa.Function) bool {
 			if callee == nil {
 				return false
 			}
-			return namesDownloadCheck.Matches(callee.FullName()) || slices.ContainsFunc(inspect.ArgsOf(x.Common()), func(arg ssa.Value) bool {
+			return namesDownloadCheck.Matches(callee.Name()) || callee.Pkg() != nil && readsKnownData.Matches(callee.Pkg().Path()) || slices.ContainsFunc(inspect.ArgsOf(x.Common()), func(arg ssa.Value) bool {
 				name, isConst := inspect.StringConst(arg)
-				return isConst && namesBodyKind.Matches(name) || engine.PointsTo(arg.Type(), "net/http.Response")
+				return isConst && callee.Name() == "Get" && namesBodyKind.Matches(name) || engine.PointsTo(arg.Type(), "net/http.Response")
 			})
 		}
 		return false

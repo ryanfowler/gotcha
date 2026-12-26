@@ -150,5 +150,44 @@ func upload(w http.ResponseWriter, r *http.Request) {
 	defer file.Close()
 	io.Copy(file, r.Body)
 }
+
+func withRequestHeader(url string) error {
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	file, err := os.Create("data")
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	_, err = file.ReadFrom(resp.Body) // want "does not examine its status"
+	return err
+}
+
+func writtenData(url string) error {
+	resp, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	file, err := os.Create("data")
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	_, err = file.Write(data) // want "does not examine its status"
+	return err
+}
 `)
 }

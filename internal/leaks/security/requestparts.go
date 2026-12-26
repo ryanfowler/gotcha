@@ -142,17 +142,33 @@ func unexaminedText(v ssa.Value, at ssa.Instruction) (key, name string) {
 }
 
 // checksBefore reports whether a function of a different package than the framework gets the full request before at, as in
-// jwtMiddleware.CheckJWT(w, r). It can refuse a request without the header or the parameter if it has a result.
+// jwtMiddleware.CheckJWT(w, r). It can refuse a request without the header or the parameter if the code
+// examines its result.
 func checksBefore(at ssa.Instruction) bool {
 	return engine.AnyInstr(at.Parent(), func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
-		if !ok || !inspect.CanFollow(call, at) || call.Call.Signature().Results().Len() == 0 {
+		if !ok || !inspect.CanFollow(call, at) || !decides(call, 0) {
 			return false
 		}
 		callee := engine.CalleeOf(&call.Call)
 		return !isRequestMethod(callee) && slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
 			return inspect.TypeIs(arg.Type(), "net/http.Request", "github.com/gin-gonic/gin.Context")
 		})
+	})
+}
+
+// decides reports whether the code possibly examines the result v of a function in a condition.
+func decides(v ssa.Value, depth int) bool {
+	return depth < inspect.MaxTextSteps && slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.If:
+			return true
+		case *ssa.Extract, *ssa.BinOp, *ssa.UnOp, *ssa.Phi, *ssa.Call, *ssa.TypeAssert, *ssa.FieldAddr, *ssa.Field:
+			return decides(x.(ssa.Value), depth+1)
+		case *ssa.Store: // a variable of a function literal, or a result with a name
+			return true
+		}
+		return false
 	})
 }
 

@@ -1,6 +1,7 @@
 package security
 
 import (
+	"os"
 	"slices"
 	"strings"
 
@@ -12,6 +13,7 @@ import (
 )
 
 var (
+	writesToFile    = engine.NewFuncSet(map[string]string{"(*os.File)": "Write WriteString"})
 	writesWholeFile = engine.NewFuncSet(map[string]string{"os io/ioutil": "WriteFile"})
 	encodesPEM      = engine.NewFuncSet(map[string]string{"encoding/pem": "Encode"})
 	// limitsReaders matches the functions that can limit who can read a new file.
@@ -35,7 +37,7 @@ func CheckPrivateKeys(c *inspect.Checker) {
 		var key *ssa.Alloc
 		var mode int64
 		at := call
-		if encodesPEM.Has(name) { // pem.Encode(file, block)
+		if !writesWholeFile.Has(name) { // pem.Encode(file, block), or file.Write(pem.EncodeToMemory(block))
 			open, ok := engine.Origin(inspect.MadeFrom(call.Call.Args[0])).(*ssa.Extract)
 			if !ok {
 				return
@@ -43,7 +45,12 @@ func CheckPrivateKeys(c *inspect.Checker) {
 			if at, ok = open.Tuple.(*ssa.Call); !ok {
 				return
 			}
-			key, mode = privateBlock(call.Call.Args[1]), newFileMode(at)
+			mode = newFileMode(at)
+			if encodesPEM.Has(name) {
+				key = privateBlock(call.Call.Args[1])
+			} else {
+				key = privateBlockIn(call.Call.Args[1])
+			}
 		} else { // os.WriteFile(path, pem.EncodeToMemory(block), 0o644)
 			key = privateBlockIn(call.Call.Args[1])
 			mode, _ = inspect.IntConst(call.Call.Args[2])
@@ -58,7 +65,7 @@ func CheckPrivateKeys(c *inspect.Checker) {
 				{Pos: key.Pos(), Label: "this block contains the private key"},
 				{Pos: at.Pos(), Label: "all users can read this file", Kind: report.StepConflict},
 			})
-	}, encodesPEM, writesWholeFile)
+	}, encodesPEM, writesToFile, writesWholeFile)
 }
 
 // newFileMode returns the mode of the file that open makes, or 0 if this is not known.
@@ -67,8 +74,11 @@ func newFileMode(open *ssa.Call) int64 {
 	case "os.Create":
 		return createdMode
 	case "os.OpenFile":
-		mode, _ := inspect.IntConst(open.Call.Args[2])
-		return mode
+		// Without os.O_CREATE, the call only opens a file that exists, and does not use the mode.
+		if flags, isConst := inspect.IntConst(open.Call.Args[1]); isConst && flags&int64(os.O_CREATE) != 0 {
+			mode, _ := inspect.IntConst(open.Call.Args[2])
+			return mode
+		}
 	}
 	return 0
 }
@@ -119,8 +129,10 @@ func privateBlock(block ssa.Value) *ssa.Alloc {
 	return nil
 }
 
+// hasPrivateType reports whether block has the type of a private key. A block with headers can have a password, as in
+// "Proc-Type: 4,ENCRYPTED".
 func hasPrivateType(block *ssa.Alloc) bool {
-	return slices.ContainsFunc(*block.Referrers(), func(ref ssa.Instruction) bool {
+	return !setsHeaders(block) && slices.ContainsFunc(*block.Referrers(), func(ref ssa.Instruction) bool {
 		addr, ok := ref.(*ssa.FieldAddr)
 		if !ok || !engine.PointsTo(addr.X.Type(), "encoding/pem.Block") {
 			return false
@@ -133,6 +145,17 @@ func hasPrivateType(block *ssa.Alloc) bool {
 			name, _ := inspect.StringConst(store.Val)
 			return strings.HasSuffix(name, "PRIVATE KEY") && !strings.Contains(name, "ENCRYPTED")
 		})
+	})
+}
+
+func setsHeaders(block *ssa.Alloc) bool {
+	return slices.ContainsFunc(*block.Referrers(), func(ref ssa.Instruction) bool {
+		addr, ok := ref.(*ssa.FieldAddr)
+		if !ok {
+			return false
+		}
+		field, ok := engine.FieldVar(addr)
+		return ok && field.Name() == "Headers"
 	})
 }
 
@@ -149,5 +172,5 @@ func limitsAccess(fn *ssa.Function) bool {
 			return !isConst || mode&openToOthers == 0
 		}
 		return limitsReaders.HasFunc(callee)
-	})
+	}) || slices.ContainsFunc(fn.AnonFuncs, limitsAccess)
 }

@@ -181,6 +181,23 @@ func prefix(w http.ResponseWriter, r *http.Request) {
 		_ = header[7:]
 	}
 }
+
+func clientAddress(r *http.Request) string { return r.RemoteAddr }
+
+func recorded(w http.ResponseWriter, r *http.Request) {
+	address := clientAddress(r) // refuses nothing
+	_ = strings.Split(r.Header.Get("X-Token"), " ")[1] // want "the code uses part 2"
+	_ = address
+}
+
+func userOf(r *http.Request) string { return r.Header.Get("X-Token") }
+
+func refused(w http.ResponseWriter, r *http.Request) {
+	if userOf(r) == "" {
+		return
+	}
+	_ = strings.Split(r.Header.Get("X-Token"), " ")[1]
+}
 `)
 }
 

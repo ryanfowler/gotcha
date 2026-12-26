@@ -223,5 +223,23 @@ func GoodParent(r *tar.Reader, dir string) error {
 }
 
 func GoodOnlyLink(header *tar.Header, dir string) { os.Symlink(header.Linkname, filepath.Join(dir, "link")) }
+
+func BadCleanTarget(r *tar.Reader, dir string) error {
+	for {
+		header, err := r.Next()
+		if err != nil {
+			return err
+		}
+		if !filepath.IsLocal(header.Name) || filepath.IsAbs(header.Linkname) {
+			return errors.New("wrong name")
+		}
+		path := filepath.Join(dir, header.Name)
+		if header.Typeflag == tar.TypeSymlink {
+			os.Symlink(filepath.Clean(header.Linkname), path) // want "the archive selects the target of this link"
+		} else {
+			os.Create(path)
+		}
+	}
+}
 `)
 }

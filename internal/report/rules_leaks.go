@@ -1256,7 +1256,7 @@ var leaksRules = []RuleInfo{
 		Cause:       "The handler uses a part of a header, a parameter, or the message, and does not examine if the request has this part. For a request without it, the handler panics. The client then gets no answer or the status 500, and not the correct status such as 401. The log gets a stack trace for each such request.",
 		Fix:         "For a text, use `strings.CutPrefix` or `strings.Cut`, which tell if the text has the expected form. For a list, compare the length first. For a value of a message, use `name, ok := body[\"name\"].(string)`.",
 		Consequence: ConsequenceWrong,
-		Trigger:     "A client sends a request without the header or the parameter, or with a different form.",
+		Trigger:     "A client sends a request without the header, the parameter, or the value, or with a different form.",
 		Assumes:     "No earlier code refuses such a request.",
 	},
 	{

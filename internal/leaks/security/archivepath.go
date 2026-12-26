@@ -34,9 +34,27 @@ var archiveFlow = requestFlow{
 	// The name is a field, and not the result of a call, so gives is empty.
 	builds: pathFlow.builds,
 	uses: func(_ *ssa.Call, name string, _ ssa.Value) bool {
-		return pathFlow.uses(nil, name, nil) || neverRefuses.Has(name)
+		return pathFlow.uses(nil, name, nil) || neverRefuses.Has(name) || findsAbsolute.Has(name)
 	},
 }
+
+var (
+	// findsAbsolute matches the functions that do not find a path such as ../../etc.
+	findsAbsolute = engine.NewFuncSet(map[string]string{"path path/filepath": "IsAbs"})
+	// cleansPath matches the functions that keep a ../ at the start of a path.
+	cleansPath = engine.NewFuncSet(map[string]string{"path": "Clean", "path/filepath": "Clean FromSlash ToSlash"})
+)
+
+// linkFlow is archiveFlow for the target of a link, which can also be the result of filepath.Clean.
+var linkFlow = func() requestFlow {
+	flow := archiveFlow
+	flow.builds = engine.NewFuncSet(map[string]string{
+		"strings":            "TrimSpace TrimPrefix TrimLeft",
+		"fmt":                "Sprintf",
+		"path path/filepath": "Join Clean FromSlash ToSlash",
+	})
+	return flow
+}()
 
 // CheckArchivePaths reports the files of an archive that the code extracts without an examination of the name:
 //
@@ -50,7 +68,7 @@ func CheckArchivePaths(c *inspect.Checker) {
 			return
 		}
 		owner := archiveEntry(entry.X.(*ssa.FieldAddr))
-		if reported[owner] || examinesEntry(entry) {
+		if reported[owner] || examinesEntry(archiveFlow, entry) {
 			return
 		}
 		reported[owner] = true
@@ -63,12 +81,16 @@ func CheckArchivePaths(c *inspect.Checker) {
 			})
 	}, writesPath)
 	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, _ string) {
-		target, ok := engine.Origin(call.Call.Args[0]).(*ssa.UnOp)
+		path := engine.Origin(call.Call.Args[0])
+		if clean, ok := path.(*ssa.Call); ok && cleansPath.HasFunc(engine.CalleeOf(&clean.Call)) {
+			path = engine.Origin(clean.Call.Args[0])
+		}
+		target, ok := path.(*ssa.UnOp)
 		if !ok || !readsEntryField(target, "Linkname") {
 			return
 		}
 		owner := archiveEntry(target.X.(*ssa.FieldAddr))
-		if reported[owner] || !writesFiles(engine.Frame(fn)) || examinesLinks(engine.Frame(fn)) || examinesEntry(target) {
+		if reported[owner] || !writesFiles(engine.Frame(fn)) || examinesLinks(engine.Frame(fn)) || examinesEntry(linkFlow, target) {
 			return
 		}
 		reported[owner] = true
@@ -176,12 +198,12 @@ func archiveEntry(entry *ssa.FieldAddr) ssa.Value {
 
 // examinesEntry reports whether the function possibly examines the field that entry reads, or gives the full entry to
 // a different function of the program.
-func examinesEntry(entry *ssa.UnOp) bool {
+func examinesEntry(flow requestFlow, entry *ssa.UnOp) bool {
 	field, _ := engine.FieldVar(entry.X.(*ssa.FieldAddr))
 	owner := archiveEntry(entry.X.(*ssa.FieldAddr))
 	return engine.AnyInstr(entry.Parent(), func(instr ssa.Instruction) bool {
 		if load, ok := instr.(*ssa.UnOp); ok && readsEntryField(load, field.Name()) {
-			return archiveEntry(load.X.(*ssa.FieldAddr)) == owner && archiveFlow.examinesText(load, 0)
+			return archiveEntry(load.X.(*ssa.FieldAddr)) == owner && flow.examinesText(load, 0)
 		}
 		call, ok := instr.(*ssa.Call)
 		return ok && slices.Contains(call.Call.Args, owner) && !strings.HasPrefix(inspect.CalleeName(call), "(*archive/")

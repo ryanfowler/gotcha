@@ -77,5 +77,41 @@ func folder(key []byte) error {
 func encrypted(key []byte) error {
 	return os.WriteFile("key.pem", pem.EncodeToMemory(&pem.Block{Type: "ENCRYPTED PRIVATE KEY", Bytes: key}), 0o644)
 }
+
+func written(key []byte) error {
+	file, err := os.OpenFile("key.pem", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644) // want "the code writes a private key"
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	_, err = file.Write(pem.EncodeToMemory(blockOf(key)))
+	return err
+}
+
+func existing(key []byte) error {
+	file, err := os.OpenFile("key.pem", os.O_WRONLY|os.O_TRUNC, 0o644) // the mode has no effect
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	return pem.Encode(file, blockOf(key))
+}
+
+func withPassword(key []byte) error {
+	block := &pem.Block{Type: "RSA PRIVATE KEY", Headers: map[string]string{"Proc-Type": "4,ENCRYPTED"}, Bytes: key}
+	return os.WriteFile("key.pem", pem.EncodeToMemory(block), 0o644)
+}
+
+func changedLater(key []byte) error {
+	file, err := os.Create("key.pem")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		file.Chmod(0o600)
+		file.Close()
+	}()
+	return pem.Encode(file, blockOf(key))
+}
 `)
 }
