@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleTokenForWrongHost      = "token-for-wrong-host"
 	RuleWeakHostCheck          = "weak-host-check"
 	RuleWeakOriginCheck        = "weak-origin-check"
 	RuleWeakRedirectCheck      = "weak-redirect-check"

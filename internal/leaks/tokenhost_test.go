@@ -1,0 +1,109 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+func TestTokenForWrongHost(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleTokenForWrongHost, `package p
+
+import (
+	"net/http"
+	"os"
+	"strings"
+)
+
+type client struct{ token string }
+
+func (c *client) Get(url string) (*http.Response, error) {
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	if c.token != "" && strings.Contains(url, "github.com") { // want "Contains with .github.com. accepts the address https://github.com.evil.example/"
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	return http.DefaultClient.Do(req)
+}
+
+func Prefix(url string) (*http.Response, error) {
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	if token := os.Getenv("GITHUB_TOKEN"); token != "" && strings.HasPrefix(url, "https://api.github.com") { // want "accepts the address https://api.github.com.evil.example/"
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	return http.DefaultClient.Do(req)
+}
+
+func PrefixWithSlash(url string) (*http.Response, error) {
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	if strings.HasPrefix(url, "https://api.github.com/") {
+		req.Header.Set("Authorization", "Bearer "+os.Getenv("GITHUB_TOKEN"))
+	}
+	return http.DefaultClient.Do(req)
+}
+
+type transport struct{ token string }
+
+func (t transport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(req.URL.Host, "github.com") { // want "accepts the address https://evilgithub.com/"
+		req.SetBasicAuth("x-access-token", t.token)
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+type correct struct{ token string }
+
+func (t correct) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Host == "github.com" || strings.HasSuffix(req.URL.Host, ".github.com") {
+		req.Header.Set("Authorization", t.token)
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+type kinds struct{ token string }
+
+func (t kinds) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.Contains(req.URL.Host, "github.com") {
+		req.SetBasicAuth("x-access-token", t.token)
+	} else {
+		req.Header.Set("Authorization", "Bearer "+t.token)
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+func fetch(url string) (*http.Response, error) {
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	if strings.Contains(url, "github.com") {
+		req.Header.Set("Authorization", os.Getenv("GITHUB_TOKEN"))
+	}
+	return http.DefaultClient.Do(req)
+}
+
+func Release(name string) { fetch("https://api.github.com/repos/" + name) }
+
+func Other(name string) { fetch("https://example.com/" + name) }
+
+func kindOnly(url string) (*http.Response, error) {
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	if strings.Contains(url, "github.com") {
+		req.Header.Set("Accept", "application/json"+url)
+	}
+	return http.DefaultClient.Do(req)
+}
+`)
+}

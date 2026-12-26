@@ -515,4 +515,17 @@ var securityRules = []RuleInfo{
 		Trigger:     "A client sends an address whose host belongs to an attacker, and which passes the check.",
 		Assumes:     "The server can connect to other servers in its network.",
 	},
+	{
+		ID:          RuleTokenForWrongHost,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Selection:   OnRequest,
+		Summary:     "The server of an attacker can get this token",
+		Finds:       "A token that the code adds to a request after a check of the host that a different host can pass, as in `if strings.Contains(url, \"github.com\") { req.Header.Set(\"Authorization\", token) }`. gotcha runs the check with some addresses. It reports only code that sends no token to `https://evil.example/`, but sends it to a different address of an attacker. It is silent if all callers give an address with a constant host",
+		Cause:       "The code adds a token to a request only if the address is of a known host. But the check compares only a part of the text, so the address of a different host can pass it. For example, `strings.Contains(url, \"github.com\")` accepts `https://evil.example/github.com`, and `strings.HasSuffix(host, \"github.com\")` accepts `evilgithub.com`. The server at this address then gets the token.",
+		Fix:         "Compare the complete host: `req.URL.Hostname() == \"github.com\"`. For subdomains, use a suffix with a dot, such as `.github.com`.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "The program gets an address of an attacker, for example from a configuration, a manifest, or an answer of a server.",
+		Assumes:     "The program has a token.",
+	},
 }

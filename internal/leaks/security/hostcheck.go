@@ -150,14 +150,18 @@ func (p hostPart) hostileAddresses() (addresses []string) {
 	return addresses
 }
 
-func reportHostCheck(c *inspect.Checker, rule, title string, part hostPart, source ssa.Value, use *ssa.Call, address string) {
-	why := part.why()
+// whyAddress tells why address, one of hostileAddresses, belongs to an attacker.
+func (p hostPart) whyAddress(address string) string {
 	if strings.HasPrefix(address, otherAddresses[0]) {
-		why = "the text is not in the host"
+		return "the text is not in the host"
 	}
+	return p.why()
+}
+
+func reportHostCheck(c *inspect.Checker, rule, title string, part hostPart, source ssa.Value, use *ssa.Call, address string) {
 	fn := part.call.Parent()
 	c.Emit(fn, rule, part.call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg), title,
-		fmt.Sprintf("strings.%s with %q accepts the address %s, and %s; compare the complete host of the address", part.kind, part.text, address, why),
+		fmt.Sprintf("strings.%s with %q accepts the address %s, and %s; compare the complete host of the address", part.kind, part.text, address, part.whyAddress(address)),
 		[]report.Evidence{
 			{Pos: source.Pos(), Label: "the text of the request comes from here"},
 			{Pos: part.call.Pos(), Label: "the check accepts " + address},
