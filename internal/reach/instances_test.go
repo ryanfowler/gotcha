@@ -40,6 +40,7 @@ var current *app
 
 func use(a *app) { current = a }
 `
+	const again = "func again(v any) any { return reflect.New(reflect.TypeOf(v).Elem()).Interface() }"
 	for _, tc := range []struct {
 		name, more string // more is the text of another file of package main
 		one        map[string]bool
@@ -60,7 +61,9 @@ func use(a *app) { current = a }
 		{"an exported field", "type config struct{ S *store.Store }\n\nfunc fill(v any) {}\n\nfunc init() { fill(&config{}) }", map[string]bool{"main.app": true, "main.part": true}},
 		{"a generic function with pointers", "func decode[T any]() (t T) { return t }\n\nfunc init() { last = decode[[]*store.Store]() }", map[string]bool{"main.app": true, "main.part": true}},
 		{"a copy of a list", "func init() { current = slices.Clone([]*app{current})[0] }", map[string]bool{"store.Store": true, "main.app": true, "main.part": true}},
-		{"an unknown type", "func again(v any) any { return reflect.New(reflect.TypeOf(v).Elem()).Interface() }", nil},
+		{"reflection for other values", again + "\n\nfunc init() { last = again(1); fmt.Println(current) }", map[string]bool{"store.Store": true, "main.app": true, "main.part": true}},
+		{"reflection for a value", again + "\n\nfunc init() { last = again(current) }", map[string]bool{"store.Store": true, "main.part": true}},
+		{"reflection for a value behind an interface", again + "\n\ntype thing interface{ do() }\n\nfunc (*app) do() {}\n\nfunc init() { var t thing = current; last = again(t) }", map[string]bool{"store.Store": true, "main.part": true}},
 		{"a text of a value", "func init() { fmt.Println(current) }", map[string]bool{"store.Store": true, "main.app": true, "main.part": true}},
 		{"other code gets a value", "func init() { last = store.Copy(current) }", map[string]bool{"store.Store": true, "main.part": false}},
 		{"a local value", "func init() { var p part; p.n++; println(p.n) }", map[string]bool{"store.Store": true, "main.app": true, "main.part": true}},

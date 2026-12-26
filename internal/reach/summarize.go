@@ -52,7 +52,8 @@ func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, 
 	skipPackage := testPackage(res.Package.Pkg.Path())
 	s.data.births.function(res.Package.Func("init"))
 	makes := newInstances(prog, res.Package)
-	settings := newSettings(res.Package.Pkg)
+	settings, commands := newSettings(res.Package.Pkg), newCommands(res.Package.Pkg, s.declared)
+	commands.function(res.Package.Func("init"))
 	if !skipPackage {
 		settings.examine(res.Package.Func("init")) // a package variable can have the configuration
 		s.initialization(res.Package.Func("init"))
@@ -76,6 +77,7 @@ func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, 
 		s.data.function(fi, locks)
 		s.data.births.function(fi.Fn)
 		makes.function(fi.Fn)
+		commands.function(fi.Fn)
 		s.lockOrders(fi)
 		settings.examine(fi.Fn)
 	}
@@ -101,7 +103,8 @@ func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, 
 	}
 	s.Routed = s.routed()
 	s.Gates, s.Gated = s.gates()
-	s.Makes, s.Reflects = makes.made, makes.reflects
+	s.Makes, s.Reflects, s.Exposed, s.Fields = makes.made, makes.reflects, makes.exposed, makes.fields
+	s.Starts = commands.starts()
 	return s.Summary
 }
 

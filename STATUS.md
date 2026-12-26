@@ -316,6 +316,11 @@ gotcha also uses the goroutines to show that a race is not possible, and then re
 `internal/reach/phases.go`. This removed the wrong finding of moby in `(*logdriverFactory).list`: only `init`
 functions change the map.
 
+If the program makes only one object of a type, all the paths of fields to an object of this type lead to the same one; see
+`nearest` in `internal/reach/instances.go`. This does not count for an object from a queue or a channel: possibly, only one
+run has it at a time. This proves the two findings of tailscale in `cmd/k8s-nameserver`. An object of
+which the program makes many, such as one for each container, still needs a name that leads from the run to the object.
+
 ### The races that gotcha misses
 
 This table contains only the 75 races outside the development set.

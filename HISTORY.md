@@ -1833,6 +1833,10 @@ The analysis changed in these ways:
   tailscale, syncthing, moby, caddy, prometheus, VictoriaMetrics, pebble, and etcd, this removes 1 finding, which is in
   correct code. A first version removed 3 more, but it also removed real races in tests: it did not see that a function can
   give a new object to a goroutine and then use it, or that a library can call an exported method with reflection.
+- gotcha gives one name to all the paths to an object if the program makes only one object of the type. Before, a program
+  that uses `reflect.New` in any package had no such type. Now the program must give a value of the type to code with an
+  empty interface. The function of a command also counts as code that runs one time. In the same eight projects, this changes 2
+  findings from `likely` to `proven`. Both are real.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

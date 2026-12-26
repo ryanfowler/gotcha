@@ -3,6 +3,7 @@ package reach
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -82,7 +83,10 @@ type Program struct {
 	// makes and once tell how many objects of a type exist; see instances.go.
 	makes    map[string]making
 	reflects bool // see Summary.Reflects
-	gated    bool // a lock is around all the handlers; see gate
+	exposed  map[string][]string
+	fields   map[string]map[string]string // see Summary.Fields
+	onStart  map[string]bool              // see Summary.Starts
+	gated    bool                         // a lock is around all the handlers; see gate
 	once     map[string]bool
 	initial  map[string]int // the number of calls in the initial values of package variables
 	// commands holds the function main of each command.
@@ -200,6 +204,9 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		dynamic:    make(map[string]bool),
 		refs:       make(map[string][]string),
 		commands:   make(map[string]bool),
+		onStart:    make(map[string]bool),
+		exposed:    make(map[string][]string),
+		fields:     make(map[string]map[string]string),
 		loops:      make(map[string]bool),
 		given:      make(map[privateKey]bool),
 	}
@@ -217,7 +224,10 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 	for _, s := range summaries {
 		p.entries = append(p.entries, s.Entries...)
 		for _, fn := range s.Values {
-			p.values[fn], p.passed[fn] = true, true
+			p.values[fn] = true
+			if !slices.Contains(s.Starts, fn) {
+				p.passed[fn] = true
+			}
 		}
 		for fn, params := range s.Shares {
 			for _, param := range params {
@@ -241,6 +251,13 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		}
 		p.joinMakes(s.Makes)
 		p.reflects = p.reflects || s.Reflects
+		maps.Copy(p.fields, s.Fields)
+		for name, ifaces := range s.Exposed {
+			p.exposed[name] = append(p.exposed[name], ifaces...)
+		}
+		for _, fn := range s.Starts {
+			p.onStart[fn] = true
+		}
 		for _, fn := range s.Loops {
 			p.loops[fn] = true
 		}

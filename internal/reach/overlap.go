@@ -84,11 +84,16 @@ func (p *Program) shown(m meeting, use, change claim.Access) claim.Shown {
 		_, second := p.second(m.a, use)
 		element, locked, guarded = element || hasElement(second), locked || m.b.locked, guarded || m.b.guarded
 	}
+	same := p.sameInstance(m.a, m.b, p.syms.str(m.a.root))
+	if use.Also != nil && same {
+		root, _ := p.second(m.a, use)
+		same = p.sameInstance(m.a, m.b, root)
+	}
 	// The field tells which of the two the program does, such as a mode.
 	otherwise := m.a.from.tests.With(use.Tests).Differ(m.b.from.tests.With(change.Tests))
 	return claim.Shown{
 		claim.SameElement:  !element,
-		claim.SameInstance: p.sameInstance(m.a, m.b),
+		claim.SameInstance: same,
 		claim.KnownCode:    !m.a.assumed && !m.b.assumed,
 		claim.SameTime:     true,
 		claim.NoLock:       !locked,
@@ -108,15 +113,16 @@ type arrival struct {
 
 // object is an object that requests share, and how a run gets it.
 type object struct {
-	root, path symID
-	base       symID // the path of the parameter, without the fields that the function adds
-	of         symID // see binding
-	loop       loop
-	locked     bool // see binding
-	guarded    bool // see binding
-	again      bool // see binding
-	assumed    bool // see binding
-	single     bool // see binding
+	root, path symID // see nearest
+	// start and base name the parameter of the function: the object with which the run starts, and the path from there.
+	start, base symID
+	of          symID // see binding
+	loop        loop
+	locked      bool // see binding
+	guarded     bool // see binding
+	again       bool // see binding
+	assumed     bool // see binding
+	single      bool // see binding
 }
 
 // free reports whether no caller can protect the object during the run.
@@ -134,7 +140,7 @@ func (p *Program) second(a arrival, access claim.Access) (root, path string) {
 	if access.Also.Global != "" {
 		return "var " + access.Also.Global, access.Also.Path
 	}
-	return p.syms.str(a.root), join(p.syms.str(a.base), access.Also.Path)
+	return p.nearest(p.syms.str(a.start), join(p.syms.str(a.base), access.Also.Path))
 }
 
 // sameLocks reports whether two runs that meet at one lock also have the same second lock.
@@ -188,16 +194,19 @@ func (p *Program) findArrivals(at claim.Place) []arrival {
 	}
 	byObject := make(map[object]origin)
 	for b, from := range bindings {
-		o := object{root: b.root, base: b.path, of: b.of, locked: b.locked, guarded: b.guarded, loop: b.loop, again: b.again, single: b.single, assumed: b.assumed}
+		o := object{of: b.of, locked: b.locked, guarded: b.guarded, loop: b.loop, again: b.again, single: b.single, assumed: b.assumed}
+		var root, path string
 		switch {
 		case at.Object.Global != "" && b.param == noParam:
-			o.root = p.syms.id("var " + at.Object.Global)
-			o.path = p.syms.id(at.Object.Path)
+			root, path = "var "+at.Object.Global, at.Object.Path
+			o.start = p.syms.id(root)
 		case at.Object.Global == "" && int32(at.Object.Param) == b.param:
-			o.path = p.syms.id(join(p.syms.str(b.path), at.Object.Path))
+			o.start, o.base = b.root, b.path
+			root, path = p.nearest(p.syms.str(b.root), join(p.syms.str(b.path), at.Object.Path))
 		default:
 			continue
 		}
+		o.root, o.path = p.syms.id(root), p.syms.id(path)
 		if prev, ok := byObject[o]; !ok || p.syms.str(from.handler)+p.syms.str(from.caller) < p.syms.str(prev.handler)+p.syms.str(prev.caller) {
 			byObject[o] = from
 		}
@@ -218,6 +227,8 @@ func (p *Program) findArrivals(at claim.Place) []arrival {
 			falseFirst(a.again, b.again),
 			falseFirst(a.single, b.single),
 			falseFirst(a.assumed, b.assumed),
+			cmp.Compare(p.syms.str(a.start), p.syms.str(b.start)),
+			cmp.Compare(p.syms.str(a.base), p.syms.str(b.base)),
 		)
 	})
 	return out

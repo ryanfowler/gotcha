@@ -11,10 +11,19 @@ type privacy struct {
 	calledBy map[string][]call
 	// hidden holds the functions that code which the summaries do not show
 	// can call: the entries, and the methods of the types that the program converts to an
-	// interface, or uses as type arguments, and of the parts of these types.
-	hidden map[string]bool
+	// interface, or uses as type arguments, and of the parts of these types. The value is
+	// reflected if only reflection finds the method, in a part of a value.
+	hidden map[string]calling
 	known  map[privateKey]bool
 }
+
+// calling tells how code that the summaries do not show can find a function.
+type calling int
+
+const (
+	reflected calling = iota + 1
+	visible
+)
 
 type privateKey struct {
 	fn    string
@@ -54,7 +63,7 @@ func (p *Program) private(fn string, param int) bool {
 
 func (p *Program) findPrivate(fn string, param int) bool {
 	calls := p.privacy.calledBy[fn]
-	if len(calls) == 0 || p.values[fn] || p.privacy.hidden[fn] {
+	if len(calls) == 0 || p.values[fn] || p.privacy.hidden[fn] > 0 {
 		return false
 	}
 	for _, c := range calls {
@@ -72,7 +81,7 @@ func (p *Program) findPrivate(fn string, param int) bool {
 func (p *Program) newPrivacy() *privacy {
 	v := &privacy{
 		calledBy: make(map[string][]call),
-		hidden:   make(map[string]bool),
+		hidden:   make(map[string]calling),
 		known:    make(map[privateKey]bool),
 	}
 	for _, calls := range p.calls {
@@ -83,17 +92,17 @@ func (p *Program) newPrivacy() *privacy {
 		}
 	}
 	for _, e := range p.entries {
-		v.hidden[e.Func] = true
+		v.hidden[e.Func] = visible
 	}
 	for _, methods := range p.boxed {
 		for _, m := range methods {
-			v.hidden[m.Func] = true
+			v.hidden[m.Func] = visible
 		}
 	}
 	for name, methods := range p.refs {
 		if strings.HasPrefix(name, ofType) {
 			for _, fn := range methods {
-				v.hidden[fn] = true // also the methods of the parts of a value, which reflection can find
+				v.hidden[fn] = max(v.hidden[fn], reflected)
 			}
 		}
 	}
