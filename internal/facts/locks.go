@@ -101,6 +101,9 @@ type LockEffect struct {
 	// the lock, or LockNone if it never does.
 	Mode LockMode
 	Bits EffectBits
+	// If has a bit for each boolean parameter that is true when the function changes the lock, as in
+	// func (db *DB) Txn(write bool). Bit 0 is the receiver, if there is one.
+	If uint64
 }
 
 func (e LockEffect) String() string { return e.Lock.String() }

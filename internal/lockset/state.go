@@ -222,6 +222,10 @@ type DeferOp struct {
 	// Maybe is true if only some of the paths that reach the current
 	// point executed the defer statement.
 	Maybe bool
+	// Again is true if a path executed the defer statement more than one time, as in a loop that takes each lock of a list.
+	Again bool
+	// Before is the smallest number of unnamed locks that a path held before it took the lock that the effect releases.
+	Before int
 }
 
 // State is the abstract lock state at one program point.
@@ -383,12 +387,13 @@ func (s *State) weaken() {
 // on the stack is not added again: a defer inside a loop must not make
 // the stack grow without bound.
 func (s *State) PushDefer(site *ssa.Defer, e Effect) {
-	for _, op := range s.DeferStack {
+	for i, op := range s.DeferStack {
 		if op.Site == site {
+			s.DeferStack[i].Again = true
 			return
 		}
 	}
-	s.DeferStack = append(s.DeferStack, DeferOp{Site: site, Effect: e})
+	s.DeferStack = append(s.DeferStack, DeferOp{Site: site, Effect: e, Before: max(s.unknown-1, 0)})
 }
 
 // RunDefers applies the deferred effects in LIFO order and clears the
@@ -402,9 +407,17 @@ func (s *State) RunDefers(visit func(site *ssa.Defer, at *State, maybe bool)) {
 		if visit != nil {
 			visit(op.Site, s, op.Maybe)
 		}
+		held := s.unknown
 		s.Apply(op.Effect, op.Maybe)
 		if op.Maybe {
 			s.settleConditional(op.Effect)
+		}
+		if op.Effect.UnknownReleased && !op.Effect.UnknownAcquired && held > 0 {
+			// The assumption of settleConditional is also true for an unnamed lock.
+			s.unknown = held - 1
+			if op.Again {
+				s.unknown = min(s.unknown, op.Before)
+			}
 		}
 	}
 }
@@ -455,6 +468,10 @@ func Join(a, b *State) *State {
 			inA[op.Site] = true
 			other, both := inB[op.Site]
 			op.Maybe = op.Maybe || !both || other.Maybe
+			if both {
+				op.Again = op.Again || other.Again
+				op.Before = min(op.Before, other.Before)
+			}
 			out.DeferStack = append(out.DeferStack, op)
 		}
 		for _, op := range b.DeferStack {
@@ -472,7 +489,7 @@ func (s *State) Equal(o *State) bool {
 	return s.weak == o.weak && s.unknown == o.unknown &&
 		maps.Equal(s.locks, o.locks) &&
 		slices.EqualFunc(s.DeferStack, o.DeferStack, func(x, y DeferOp) bool {
-			return x.Site == y.Site && x.Maybe == y.Maybe
+			return x.Site == y.Site && x.Maybe == y.Maybe && x.Again == y.Again && x.Before == y.Before
 		})
 }
 

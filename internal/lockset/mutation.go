@@ -134,26 +134,34 @@ func (fa *funcAnalysis) noteMutation(instr ssa.Instruction) {
 	fa.mutatesRecv, fa.mutatesIf = true, needs
 }
 
+// conditionParams returns the boolean parameters that a condition around instr needs to be true, as a bit for each one.
+func conditionParams(instr ssa.Instruction) (params uint64) {
+	engine.Conditions(instr, func(branch *ssa.If, holds bool) {
+		if holds {
+			params |= paramBit(instr.Parent(), branch.Cond)
+		}
+	})
+	return params
+}
+
+// paramBit returns the bit of the parameter v of fn, or 0 if v is something else.
+func paramBit(fn *ssa.Function, v ssa.Value) uint64 {
+	if i := slices.IndexFunc(fn.Params, func(p *ssa.Parameter) bool { return p == v }); i >= 0 && i < 64 {
+		return 1 << i
+	}
+	return 0
+}
+
 // trueParams returns the boolean parameters of fa.fn that are true if instr writes, as
 // the bits of LockSummary.MutatesIf.
 func (fa *funcAnalysis) trueParams(instr ssa.Instruction) uint64 {
-	var params uint64
-	add := func(v ssa.Value) {
-		if i := slices.IndexFunc(fa.fn.Params, func(p *ssa.Parameter) bool { return p == v }); i >= 0 && i < 64 {
-			params |= 1 << i
-		}
-	}
-	engine.Conditions(instr, func(branch *ssa.If, holds bool) {
-		if holds {
-			add(branch.Cond)
-		}
-	})
+	params := conditionParams(instr)
 	if call, ok := instr.(ssa.CallInstruction); ok {
 		if callee := call.Common().StaticCallee(); callee != nil {
 			if sum := fa.pkg.summary(callee); sum != nil {
 				for i, arg := range call.Common().Args {
 					if i < 64 && sum.MutatesIf&(1<<i) != 0 {
-						add(arg)
+						params |= paramBit(fa.fn, arg)
 					}
 				}
 			}

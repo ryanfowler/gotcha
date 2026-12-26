@@ -202,6 +202,202 @@ func routes() []string {
 	return []string{"/set", "/peek"}
 }
 `},
+	// The lock does not have a name, and the function releases it before it returns.
+	{name: "releasedlock", rule: report.RuleProtectedData, shows: "race", code: server + `
+var locks = map[string]*sync.Mutex{"a": new(sync.Mutex)}
+
+var hits int
+
+func count(r *http.Request) {
+	if r.URL.Path != "" {
+		mu := locks["a"]
+		mu.Lock()
+		defer mu.Unlock()
+		hits++
+	}
+}
+
+func wrap(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		count(r)
+		next(w, r)
+	}
+}
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", wrap(sv.set))
+	http.HandleFunc("/peek", wrap(sv.peek))
+	return []string{"/set", "/peek"}
+}
+`},
+	{name: "releasedlocks", rule: report.RuleProtectedData, shows: "race", code: server + `
+var locks = map[string]*sync.Mutex{"a": new(sync.Mutex)}
+
+var hits int
+
+func count() {
+	for _, mu := range locks {
+		mu.Lock()
+		defer mu.Unlock()
+		hits++
+	}
+}
+
+func wrap(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		count()
+		next(w, r)
+	}
+}
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", wrap(sv.set))
+	http.HandleFunc("/peek", wrap(sv.peek))
+	return []string{"/set", "/peek"}
+}
+`},
+	{name: "heldlock", rule: report.RuleProtectedData, code: server + `
+var locks = map[string]*sync.Mutex{"a": new(sync.Mutex)}
+
+func wrap(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "" {
+			mu := locks["a"]
+			mu.Lock()
+			defer mu.Unlock()
+		}
+		next(w, r)
+	}
+}
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", wrap(sv.set))
+	http.HandleFunc("/peek", wrap(sv.peek))
+	return []string{"/set", "/peek"}
+}
+`},
+	{name: "heldlocks", rule: report.RuleProtectedData, code: server + `
+var locks = map[string]*sync.Mutex{"a": new(sync.Mutex)}
+
+func wrap(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		for _, mu := range locks {
+			mu.Lock()
+			defer mu.Unlock()
+		}
+		next(w, r)
+	}
+}
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", wrap(sv.set))
+	http.HandleFunc("/peek", wrap(sv.peek))
+	return []string{"/set", "/peek"}
+}
+`},
+	// Only a journal that a request opens to write has a lock.
+	{name: "readjournal", rule: report.RuleProtectedData, shows: "race", code: server + `
+var locks = map[string]*sync.Mutex{"a": new(sync.Mutex)}
+
+type journal struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (j *journal) begin(write bool) {
+	if write {
+		j.mu.Lock()
+	}
+}
+
+func (j *journal) end(write bool) {
+	if write {
+		j.mu.Unlock()
+	}
+}
+
+func (j *journal) open(write bool) { j.begin(write) }
+
+var log = new(journal)
+
+func wrap(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		log.open(false)
+		defer log.end(false)
+		next(w, r)
+	}
+}
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", wrap(sv.set))
+	http.HandleFunc("/peek", wrap(sv.peek))
+	return []string{"/set", "/peek"}
+}
+`},
+	{name: "writejournal", rule: report.RuleProtectedData, code: server + `
+var locks = map[string]*sync.Mutex{"a": new(sync.Mutex)}
+
+type journal struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (j *journal) begin(write bool) {
+	if write {
+		j.mu.Lock()
+	}
+}
+
+func (j *journal) end(write bool) {
+	if write {
+		j.mu.Unlock()
+	}
+}
+
+func (j *journal) open(write bool) { j.begin(write) }
+
+var log = new(journal)
+
+func wrap(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		log.open(true)
+		defer log.end(true)
+		next(w, r)
+	}
+}
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", wrap(sv.set))
+	http.HandleFunc("/peek", wrap(sv.peek))
+	return []string{"/set", "/peek"}
+}
+`},
+	{name: "helperunderlock", rule: report.RuleProtectedData, code: server + `
+var one sync.Mutex
+
+func run(next http.HandlerFunc, w http.ResponseWriter, r *http.Request) { next(w, r) }
+
+func wrap(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		one.Lock()
+		defer one.Unlock()
+		run(next, w, r)
+	}
+}
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", wrap(sv.set))
+	http.HandleFunc("/peek", wrap(sv.peek))
+	return []string{"/set", "/peek"}
+}
+`},
 	{name: "counter", rule: report.RuleRequestRace, shows: "race", code: `
 type counter struct{ hits int }
 
