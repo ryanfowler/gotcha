@@ -693,8 +693,11 @@ One hundred and eight more rules now also run by default:
   comparison, so a minimum length is not a limit. A scan of 117 projects that a code search found gives 28 findings in
   21 projects. gotcha could load 40 of the 117 projects only in part. 27 findings are real defects. Many of these
   projects are exercises, for example a small Kafka server. 1 finding is wrong: a server in a virtual machine that only
-  its host can reach through a vsock. The rule is now silent for a vsock. The rule finds only servers that accept the
-  connection and read the length in one package.
+  its host can reach through a vsock. The rule is now silent for a vsock. A later step also finds a server that gives
+  the connection to a function of a different package in the module, such as `protocol.ReadFrame(conn)`. For a
+  constructor, such as `codec.New(conn)`, the server must also call a method that makes the buffer. A scan of 53 other
+  projects gives 13 findings in 10 projects, and all are real defects. 11 of them need this step. gotcha could load 9 of
+  the 53 projects only in part.
 - `reused-request-text`: a handler of fiber keeps a text of the request, as in `users[c.Params("id")] = user`, or uses
   it in a goroutine that can run after the handler returns. fiber uses the memory of the text again for the next
   request. A test with fiber 2.52 shows a map that has the same key two times, and a goroutine with the header of a
