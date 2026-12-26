@@ -365,6 +365,3 @@ func IsTestPackage(path string) bool {
 	}
 	return false
 }
-
-// NamesAmount matches the names of an amount in a database that many requests change, such as Balance or StockQuantity.
-var NamesAmount = NameWords{Ends: Words("balance stock quantity inventory credit credits points coins")}

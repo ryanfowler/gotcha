@@ -689,7 +689,7 @@ The rules that follow a text of a request, such as `request-in-sql` and `request
 check that runs only after the text gets to the statement or to the path cannot refuse the text, so it does not make these
 rules silent.
 
-One hundred and twenty-three more rules now also run by default:
+One hundred and twenty-one more rules now also run by default:
 
 - `unchecked-update`: the code ignores the number of changed rows of an UPDATE that takes an amount only if the row has it, as in
   `UPDATE items SET free = free - $1 WHERE id = $2 AND free >= $1`. If the row has less, the statement changes no row and gives
@@ -849,13 +849,6 @@ One hundred and twenty-three more rules now also run by default:
   the result of a method such as `Where`, because gorm changes such a value. Candidates of a code search gave 39 different
   findings in 13 projects. 1 finding (2.6%) is wrong: the field of a type `Paginator` holds a query. The rule is now silent
   for such types.
-- `unverified-payment-event`: a handler reads a message about a payment and believes a status such as
-  `checkout.session.completed` or `settlement`, but nothing examines who sent the message. An attacker sends the same message
-  and gets an order without a payment. The rule knows the messages of Stripe, Midtrans, Xendit, Paystack, and Razorpay. It is
-  silent if the handler reads a header, uses a name such as `signature` or `verify`, or asks a different server. A scan of 134
-  projects of code searches gave 30 findings in 27 projects. 4 of these projects are copies of the same course. The routes of
-  the projects have no middleware that examines the sender. 1 finding (3.3%) is wrong: the handler only sends a chat message.
-  The rule is now silent for it. The rules about requests now also know `json.Unmarshal` of the body of gin and fiber.
 - `ignored-request-error`: a handler ignores the error of a call that reads the request, such as
   `json.NewDecoder(r.Body).Decode(&user)` or `c.Bind(&user)`, and then stores the data. For wrong JSON, the program stores a
   row with empty fields and replies with a success. The rule is silent if the function examines the data, if the struct has
@@ -872,11 +865,6 @@ One hundred and twenty-three more rules now also run by default:
   are wrong: only an administrator uses one function, and one link goes to the person who sent the request. The rule does
   not know links that the code makes with `url.URL`, or that it sends through a channel. The analysis of the texts of a
   request now also ends quickly for code that adds a text to itself many times.
-- `negative-amount`: a handler subtracts a number of the request from a balance or a stock, and no code refuses a negative
-  number. A client that sends -100 then adds 100 to its balance. The usual test `account.Balance < input.Amount` does not
-  prevent this. Scans of 115 projects of code searches gave 36 findings in 31 projects. 1 finding (2.8%) is wrong: people
-  change only their own list of expenses. The scans first gave 4 other wrong findings, for a smallest number such as
-  50000, and for a subtraction that undoes an addition. The rule is now silent for them.
 - `lost-update`: a function reads a row with gorm, changes its balance or its stock in the program, and saves the row. Two
   requests at the same time read the same amount, and one change is lost. A scan of 67 projects of code searches gave 114
   findings in 51 projects. 5 findings (4.4%) are wrong: 4 are in transactions of SQLite, where the second write fails, but
