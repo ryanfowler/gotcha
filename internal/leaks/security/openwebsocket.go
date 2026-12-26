@@ -108,13 +108,16 @@ func openUpgraders(c *inspect.Checker) map[any]ssa.Instruction {
 	return open
 }
 
-// copyOf returns the address to which the code copies the struct at address, or address if there is no copy.
+// copyOf returns the address to which the code copies the struct at address, or its pointer, or address if there is no copy.
 func copyOf(address ssa.Value) ssa.Value {
 	literal, ok := address.(*ssa.Alloc)
 	if !ok {
 		return address
 	}
 	for _, ref := range *literal.Referrers() {
+		if store, ok := ref.(*ssa.Store); ok && store.Val == literal {
+			return store.Addr
+		}
 		load, ok := ref.(*ssa.UnOp)
 		if !ok {
 			continue

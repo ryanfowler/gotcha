@@ -9,13 +9,14 @@ import (
 // TestOpenWebSocketSetting tests a WebSocket in a different package than the code that sends the cookie.
 func TestOpenWebSocketSetting(t *testing.T) {
 	for _, tc := range []struct {
-		name, login string // the statements that send the cookie
+		name, login string // the statement that sends the cookie
+		mode        string // a function that login uses
 		found       int
 	}{
 		{name: "no attribute", login: `http.SetCookie(w, &http.Cookie{Name: "session"})`, found: 1},
 		{name: "none", login: `http.SetCookie(w, &http.Cookie{Name: "session", SameSite: http.SameSiteNoneMode})`, found: 1},
 		{name: "lax", login: `http.SetCookie(w, &http.Cookie{Name: "session", SameSite: http.SameSiteLaxMode})`},
-		{name: "function", login: `http.SetCookie(w, &http.Cookie{Name: "session", SameSite: mode()})`},
+		{name: "function", login: `http.SetCookie(w, &http.Cookie{Name: "session", SameSite: mode()})`, mode: "func mode() http.SameSite { return http.SameSiteStrictMode }"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			module(t, map[string]string{
@@ -57,7 +58,7 @@ import (
 	"example.com/demo/chat"
 )
 
-func mode() http.SameSite { return http.SameSiteStrictMode }
+` + tc.mode + `
 
 func login(w http.ResponseWriter, r *http.Request) {
 	` + tc.login + `
