@@ -92,7 +92,7 @@ var securityRules = []RuleInfo{
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
 		Summary:     "An archive can write a file outside of the target folder",
-		Finds:       "A file of an archive that the code extracts without an examination of its name, as in `os.Create(filepath.Join(dir, file.Name))` for a `zip.File` or a `tar.Header`. With the name `../../.ssh/authorized_keys`, the archive writes outside of the folder. Use `os.Root`, or refuse a name for which `filepath.IsLocal` gives false",
+		Finds:       "A file of an archive that the code extracts without an examination of its name, as in `os.Create(filepath.Join(dir, file.Name))` for a `zip.File` or a `tar.Header`. With the name `../../.ssh/authorized_keys`, the archive writes outside of the folder. The rule also reports `os.Symlink(header.Linkname, path)` without an examination of the target, because a later file can have a path through this link. Use `os.Root`, or refuse a name for which `filepath.IsLocal` gives false",
 		Cause:       "The name of a file in a zip or tar archive can contain ../ elements. filepath.Join does not refuse them, so an archive from a different person can replace each file that the program can write, for example a program or a key.",
 		Fix:         "Extract the files through `os.Root`, or refuse a name for which `filepath.IsLocal` gives false.",
 		Consequence: ConsequenceVulnerability,

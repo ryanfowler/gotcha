@@ -38,7 +38,7 @@ func CheckDownloads(c *inspect.Checker) {
 	}
 	reportSave := func(fn *ssa.Function, save *ssa.Call, body *ssa.FieldAddr) {
 		get := responseCall(body.X)
-		if get == nil || !c.GivesResponse(get) || get.Call.StaticCallee() == nil || get.Call.StaticCallee().Pkg.Pkg.Path() != "net/http" ||
+		if get == nil || !inspect.IsHTTPResponseCall(&get.Call) ||
 			c.HelpsTestsAt(save.Pos()) || examinesDownload(engine.Frame(fn)) || callersExamine(c, engine.Frame(fn)) {
 			return
 		}
