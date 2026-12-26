@@ -91,6 +91,9 @@ func skipsLogin(test *ssa.Call) ssa.Instruction {
 		skip, examine = examine, skip
 	}
 	next := firstNext(skip)
+	if next == nil && isGinMiddleware(fn) { // gin runs the next handler after a middleware that returns
+		next = test
+	}
 	later := refusals(examine, nil)
 	if next == nil || len(later) == 0 || len(refusals(skip, nil)) > 0 {
 		return nil
@@ -162,10 +165,7 @@ func firstNext(from *ssa.BasicBlock) (next ssa.Instruction) {
 // does not go through the block avoid, which can be nil. With gin, a middleware refuses a request only if it calls a method such
 // as Abort.
 func refusals(from, avoid *ssa.BasicBlock) map[*ssa.BasicBlock]bool {
-	ofGin := engine.AnyInstr(from.Parent(), func(instr ssa.Instruction) bool {
-		call, ok := instr.(*ssa.Call)
-		return ok && inspect.CalleeName(call) == "(*github.com/gin-gonic/gin.Context).Next"
-	})
+	ofGin := isGinMiddleware(from.Parent())
 	found := make(map[*ssa.BasicBlock]bool)
 	walkBlocks(from, avoid, func(b *ssa.BasicBlock) bool {
 		for _, instr := range b.Instrs {
@@ -186,6 +186,13 @@ func refusals(from, avoid *ssa.BasicBlock) map[*ssa.BasicBlock]bool {
 	})
 	maps.DeleteFunc(found, func(_ *ssa.BasicBlock, refuses bool) bool { return !refuses })
 	return found
+}
+
+func isGinMiddleware(fn *ssa.Function) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		return ok && inspect.CalleeName(call) == "(*github.com/gin-gonic/gin.Context).Next"
+	})
 }
 
 // endsFunction reports whether b returns, or goes to a block that only returns. Some branches share such a block.

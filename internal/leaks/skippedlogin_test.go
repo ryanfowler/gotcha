@@ -176,6 +176,17 @@ func auth() gin.HandlerFunc {
 	}
 }
 
+func returns(c *gin.Context) {
+	if strings.Contains(c.Request.RequestURI, "login") { // want "needs no login"
+		return
+	}
+	if c.GetHeader("Authorization") != "x" {
+		c.Abort()
+		return
+	}
+	c.Next()
+}
+
 func records(c *gin.Context) {
 	if strings.Contains(c.Request.RequestURI, "login") {
 		c.Next()
