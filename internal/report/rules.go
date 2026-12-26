@@ -107,7 +107,6 @@ const (
 	RuleRequestStopsServer     = "request-stops-server"
 	RuleLostQueryError         = "lost-query-error"
 	RuleIgnoredRequest         = "ignored-request-error"
-	RuleEmptyCode              = "empty-login-code"
 	RulePlainCookie            = "unsigned-login-cookie"
 	RuleHostInLink             = "host-in-secret-link"
 	RuleLostUpdate             = "lost-update"

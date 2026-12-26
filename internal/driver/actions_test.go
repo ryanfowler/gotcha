@@ -31,7 +31,7 @@ func TestNewActions(t *testing.T) {
 }
 
 func TestFilterDepAnalyzers(t *testing.T) {
-	s, err := suite.New(suite.Config{Locks: locks.DefaultConfig()})
+	s, err := suite.New(suite.Config{Locks: locks.DefaultConfig(), Enable: []string{"all"}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -689,7 +689,7 @@ The rules that follow a text of a request, such as `request-in-sql` and `request
 check that runs only after the text gets to the statement or to the path cannot refuse the text, so it does not make these
 rules silent.
 
-One hundred and twenty-one more rules now also run by default:
+One hundred and nine more rules now also run by default:
 
 - `unchecked-update`: the code ignores the number of changed rows of an UPDATE that takes an amount only if the row has it, as in
   `UPDATE items SET free = free - $1 WHERE id = $2 AND free >= $1`. If the row has less, the statement changes no row and gives
@@ -794,16 +794,6 @@ One hundred and twenty-one more rules now also run by default:
   code searches, it has 29 findings in 29 projects, and the origin passes the check in all of them. Some of these
   servers do not permit credentials, so a different website can then read only their public data. The two rules used the
   same 358 projects. 40 of them could not be loaded, and 50 others only in part.
-- `predictable-secret`: a password, a one-time code, a session ID, or a similar secret has random numbers of `math/rand`,
-  and the code selects the seed, normally from the time. An attacker who guesses the seed can calculate the secret. The
-  first version was opt-in, because it reported each function such as `newToken`, and in about 8 of 45 findings the token
-  protected nothing: it was for example a part of a short link, or the name of a lock. Now the name of the function must
-  be clear, as in `GenerateOTP`, or a use must tell that the text is a secret: a field such as `ResetToken`, a parameter
-  such as `password`, or a text such as `"Your OTP is %s"`. A fact tells which functions of other packages have such a
-  result. The rule knows that Go 1.24 ignores `rand.Seed`. It is silent for tools that make test data, and for the
-  session numbers of a network protocol. On 201 projects that code searches found, it has 72 findings in 62 projects. 32 of
-  the 201 projects could not be loaded, and 33 others only in part. In 70 findings, the text is a secret. The
-  other 2 are not clear: one is the session ID of a game, and one is a key that hides a program.
 - `client-stops-server`: a goroutine of a server for WebSockets or TCP connections with which one client can stop the
   server for all clients. The goroutine calls `log.Fatal`, `os.Exit`, or `panic` if the connection fails or if a message
   is not correct JSON. Or it panics if a message does not have the expected form, as in `message["room"].(string)` or
@@ -855,16 +845,6 @@ One hundred and twenty-one more rules now also run by default:
   data before the call, or if the code first finds a different entry with a field of the request. A scan of 117 projects of
   code searches gave 120 findings in 70 projects. 4 findings (3.3%) were in correct code: in 3 of them, a search in the
   database refuses the empty data. The rule is now silent for these 3.
-- `unsigned-login-cookie`: the server identifies a person by a cookie such as `user_id`, or gives rights with a cookie such as
-  `role`, and nothing proves that the value is correct. A client changes the cookie and uses the account of a different person.
-  The rule is silent if the package uses a session, a token, or a signature, and if the same function also makes the cookie,
-  because it then normally counts visitors. In 157 projects, it gave 82 findings in 32 projects, and all are correct.
-- `host-in-secret-link`: a message has a link that resets a password, confirms an address, or logs a person in, and the host
-  of the link comes from the request. An attacker asks for the link of a victim with the host of an own server, and a click
-  gives the token to this server. Scans of 97 projects of code searches gave 46 findings in 37 projects. 2 findings (4.3%)
-  are wrong: only an administrator uses one function, and one link goes to the person who sent the request. The rule does
-  not know links that the code makes with `url.URL`, or that it sends through a channel. The analysis of the texts of a
-  request now also ends quickly for code that adds a text to itself many times.
 - `lost-update`: a function reads a row with gorm, changes its balance or its stock in the program, and saves the row. Two
   requests at the same time read the same amount, and one change is lost. A scan of 67 projects of code searches gave 114
   findings in 51 projects. 5 findings (4.4%) are wrong: 4 are in transactions of SQLite, where the second write fails, but
@@ -892,23 +872,6 @@ One hundred and twenty-one more rules now also run by default:
   that checks the token. The rule is silent after an error or a check that failed, because the token is then possibly not
   valid. The rule also finds a message with all the headers, if the package reads a login from a request. A scan of 54
   other projects gave 12 findings in 10 projects, all correct.
-- `constant-login-password`: a login compares the user name and the password with constants in the source code. Scans of
-  280 projects of code searches for this rule and for `readable-login-cookie` gave 67 findings in 59 projects. We found
-  no correct code, but approximately half of the projects in the first scan are lessons or demos. The rule needs the two
-  comparisons as parts of one decision. It is silent for code that refuses a weak password and for packages with a word
-  such as `example` in their path. With these corrections, 62 findings in 56 projects remain.
-- `default-token-key`: a constant from the source code becomes the key of the tokens if a setting such as `JWT_SECRET`
-  is missing. Scans of 132 projects of code searches gave 78 findings in 71 projects. We found no code that refuses the
-  constant, also not in a different package. go-mall wants to refuse it in production, but compares the key with a
-  different constant. The rule is silent if the package compares the key or its length, if it reads the setting a second
-  time, or if the function examines whether the program is in production.
-  The rule also reads struct tags such as `envDefault:"my-secret"`. A scan of 18 projects gave 10 such findings
-  in 10 projects, and no code refuses the constant.
-- `one-time-code-in-reply`: a handler makes a one-time code or a token for a new password, and also sends it in its
-  reply. Scans of 188 projects of code searches gave 37 findings in 35 projects. 3 of them were wrong: the
-  code of an error, a reply for an administrator, and a field that the code clears before the reply. These patterns got
-  a correction, and the last 95 projects then gave 13 findings, all correct. Many handlers have a comment such as
-  "remove in production".
 - `public-profiler`: a package imports `net/http/pprof` and has handlers for clients on `http.DefaultServeMux`, so each
   client can use the profiler. A scan of 113 projects of a code search gave 36 findings in 33 projects, for example in
   the agent of argo-cd and in kube-dns, which starts the profiler on localhost on purpose. All these servers have the
@@ -919,10 +882,6 @@ One hundred and twenty-one more rules now also run by default:
   the hash with the error, such as `utils.HashPassword`, also in other packages. A scan of 81 projects with such
   functions gave 28 findings in 18 projects. 4 were wrong: code that fills a new database with constants, and code that
   compares the hash with an empty text. These patterns got a correction.
-- `password-in-log`: a handler prints the password of a request, or a full struct with this password. A scan of 85
-  projects of a code search gave 67 findings in 43 projects, and all print a password. Approximately 9 of these projects
-  are copies of one chat program, and 2 show security mistakes on purpose. The rule is silent if the code changes the
-  password before, and if the type selects its own text for a log.
 - `token-in-log`: a function signs a JSON web token, gives it to its caller or to the client, and also prints it. A scan
   of 75 projects of a code search gave 44 findings in 40 projects. 1 of them is a small demonstration. The rule is silent
   for a command that only prints the token, and after an error, because the token is then empty.
@@ -934,22 +893,6 @@ One hundred and twenty-one more rules now also run by default:
   projects then gave 74 findings in 69 projects. 2 of them were in copies of one server for tests, and the rule is now
   silent there. In 2 others, it is doubtful that an attacker can use the time. The rule is also silent if the code
   calculated both values, and if the key has the name of a salt.
-- `token-without-end`: the JSON web token for the login of a person has no claim `exp`, so a stolen token is valid until
-  the server gets a new key. Two scans of code searches gave 89 findings in 77 projects, for example in Crawlab. In 2 of
-  them, the code was correct, and both patterns got a correction: a credential for one request to a different service
-  (blueking-dbm), and a server that compares the token with the last token of the user (FullStack---Shopping-Cart).
-  Approximately 15 projects are solutions of one course. In 3 projects, it is possible that no code uses the function.
-  The rule is silent if the code can add the end later, if a claim such as `session_id` lets the server refuse the
-  token, or if the package requires an end or reads `iat`.
-  The rule later learned structs that embed `jwt.RegisteredClaims` or `jwt.StandardClaims`. A scan of 120 other files
-  gave 37 findings in 35 projects. 1 of them was wrong, because the server keeps an identifier for each token
-  (evolvia), and 1 was a token for an address, not for a login (starter). Both patterns got a correction. In 1 project
-  (openreader), only tests use the function.
-  The rule then learned tokens that the code makes with `jwt.New` and that get their claims later. A scan of 181 other
-  projects gave 74 findings in 68 projects, for example a claim with the misspelled name `ekp`. 7 of them were wrong:
-  tokens that a function `main` prints for the operator (rest-layer), the state of a login that is not complete
-  (rancher), and a client of a different service (CoffeeChat). These patterns got a correction. In 1 more
-  (standardfile), an old protocol has tokens without an end on purpose.
 - `served-env-file`: a server gives all files of its working folder to its clients, and the program reads its secrets
   from the file `.env` there. Two code searches and scans gave findings in 174 projects, and in each of them a client
   can get the file. 147 of these projects are solutions of one course, so only 27 are independent. The first versions
@@ -966,24 +909,6 @@ One hundred and twenty-one more rules now also run by default:
   it always fails. In all scans of unseen projects, the rule had 17 findings in 14 projects. A code search for this
   mistake gave 34 more findings in 27 projects. All of them are real. The rule now also knows the MongoDB driver,
   `sqlx`, the old GORM, and version 5 of Echo.
-- `password-in-reply`: a handler reads a user from the database, and sends the full struct as JSON with the password
-  or its hash. Scans of 150 projects of code searches gave 76 findings in 33 projects, and all of them send the
-  password. But 3 findings, in 1 project, were in the panel of a proxy server, which must show the password. The rule
-  is now silent for an account that counts its traffic. It is also silent if the code possibly removes the password,
-  or does not read it. The rule later learned that a different function can read the user, such as a method of a
-  repository, or send the reply, as in `success(c, user)`. Two scans of 228 unseen projects gave 51 findings in 27
-  projects. 1 of them was wrong, because the code sends only an empty user there, and the rule is now silent for this
-  pattern.
-- `request-sets-role`: a function for new accounts, such as `Register`, saves a record that the request fills, and the
-  record has a field such as `Role` or `IsAdmin`. A client can thus make an account with the rights of an
-  administrator. Two code searches gave 43 findings in 42 projects. In 1 of them, the program does not use the field.
-  In the others, the program examines the role, puts it in a token, or has a role for administrators. Approximately 14
-  projects are copies of one tutorial. The rule is silent if the code sets or examines the field after it reads the
-  request. It cannot know if only an administrator can use the function. The rule later learned that a person can also
-  change the own account, as in `UpdateProfile` with `c.BindJSON(&changes)` and `db.Model(&user).Updates(changes)`. A
-  scan of 81 unseen projects gave 12 findings of this type in 12 projects. All of them permit a person to select the
-  role, but 2 of the projects are deliberate examples, and 2 pairs of projects share code. The rule is silent if the
-  function uses a role or a permission before it saves the account.
 - `wrong-token-time`: the end of a JSON web token is not a number of seconds, as in `"exp":
   time.Now().Add(d).UnixMilli()`. Such a token is valid for thousands of years. A code search gave 26 findings in 23
   projects. 4 of them were in correct code, because the API of Zhipu AI needs milliseconds, and that pattern got a
@@ -996,13 +921,6 @@ One hundred and twenty-one more rules now also run by default:
   30 findings in 20 projects, and the reviewed ones were all real. Most of them use two calls of gin:
   `c.SetSameSite(http.SameSiteNoneMode)`, and `c.SetCookie` with `false` for `Secure`. The rule does not examine the
   cookies of fiber, because fasthttp makes such a cookie secure.
-- `weak-password-hash`: a password in a database has a fast hash, such as MD5 or SHA-256. The rule knows a password by
-  the name of a field or a column, and a hash by the function that calculates it, or by its name, such as `Md5Hex`. On
-  the candidate projects of a code search, it has 58 findings in 25 projects, and all are real defects.
-- `plain-password`: a query or a condition compares the stored password with the password of a request, so the
-  database has the passwords without a hash. The rule is silent if the statement or the code calculates a hash. On the
-  candidate projects of two code searches, it had 60 findings in 49 projects, and all are real defects. Some of these
-  projects are examples. The rule now gives one finding for each function.
 - `archive-path-escape`: the code extracts a file of a zip or tar archive to a path with the name from the archive.
   The rule is silent if the code possibly examines the name or the path. On the candidate projects of a code search,
   it has 106 findings in 92 projects. A review of one finding for each project found no examination of the name in any
@@ -1565,8 +1483,92 @@ with `WriteMessage` while the handler sends a message, and the library then pani
 files or data in memory from the package. A run on unseen projects found these 3 wrong patterns
 (disgo, gophertunnel, and time of meta).
 
-These rules of this work are opt-in:
+These rules of this work are opt-in. Some of them use the names that people give to their fields, functions, and settings,
+such as `otp` or `IsAdmin`, to find out what the data is. A default security rule finds the data from the flow of the code, or from a name in a
+standard, such as the header `Authorization`:
 
+- `one-time-code-in-reply`: a handler makes a one-time code or a token for a new password, and also sends it in its
+  reply. Scans of 188 projects of code searches gave 37 findings in 35 projects. 3 of them were wrong: the
+  code of an error, a reply for an administrator, and a field that the code clears before the reply. These patterns got
+  a correction, and the last 95 projects then gave 13 findings, all correct. Many handlers have a comment such as
+  "remove in production".
+- `request-sets-role`: a function for new accounts, such as `Register`, saves a record that the request fills, and the
+  record has a field such as `Role` or `IsAdmin`. A client can thus make an account with the rights of an
+  administrator. Two code searches gave 43 findings in 42 projects. In 1 of them, the program does not use the field.
+  In the others, the program examines the role, puts it in a token, or has a role for administrators. Approximately 14
+  projects are copies of one tutorial. The rule is silent if the code sets or examines the field after it reads the
+  request. It cannot know if only an administrator can use the function. The rule later learned that a person can also
+  change the own account, as in `UpdateProfile` with `c.BindJSON(&changes)` and `db.Model(&user).Updates(changes)`. A
+  scan of 81 unseen projects gave 12 findings of this type in 12 projects. All of them permit a person to select the
+  role, but 2 of the projects are deliberate examples, and 2 pairs of projects share code. The rule is silent if the
+  function uses a role or a permission before it saves the account.
+- `unsigned-login-cookie`: the server identifies a person by a cookie such as `user_id`, or gives rights with a cookie such as
+  `role`, and nothing proves that the value is correct. A client changes the cookie and uses the account of a different person.
+  The rule is silent if the package uses a session, a token, or a signature, and if the same function also makes the cookie,
+  because it then normally counts visitors. In 157 projects, it gave 82 findings in 32 projects, and all are correct.
+- `host-in-secret-link`: a message has a link that resets a password, confirms an address, or logs a person in, and the host
+  of the link comes from the request. An attacker asks for the link of a victim with the host of an own server, and a click
+  gives the token to this server. Scans of 97 projects of code searches gave 46 findings in 37 projects. 2 findings (4.3%)
+  are wrong: only an administrator uses one function, and one link goes to the person who sent the request. The rule does
+  not know links that the code makes with `url.URL`, or that it sends through a channel. The analysis of the texts of a
+  request now also ends quickly for code that adds a text to itself many times.
+- `token-without-end`: the JSON web token for the login of a person has no claim `exp`, so a stolen token is valid until
+  the server gets a new key. Two scans of code searches gave 89 findings in 77 projects, for example in Crawlab. In 2 of
+  them, the code was correct, and both patterns got a correction: a credential for one request to a different service
+  (blueking-dbm), and a server that compares the token with the last token of the user (FullStack---Shopping-Cart).
+  Approximately 15 projects are solutions of one course. In 3 projects, it is possible that no code uses the function.
+  The rule is silent if the code can add the end later, if a claim such as `session_id` lets the server refuse the
+  token, or if the package requires an end or reads `iat`.
+  The rule later learned structs that embed `jwt.RegisteredClaims` or `jwt.StandardClaims`. A scan of 120 other files
+  gave 37 findings in 35 projects. 1 of them was wrong, because the server keeps an identifier for each token
+  (evolvia), and 1 was a token for an address, not for a login (starter). Both patterns got a correction. In 1 project
+  (openreader), only tests use the function.
+  The rule then learned tokens that the code makes with `jwt.New` and that get their claims later. A scan of 181 other
+  projects gave 74 findings in 68 projects, for example a claim with the misspelled name `ekp`. 7 of them were wrong:
+  tokens that a function `main` prints for the operator (rest-layer), the state of a login that is not complete
+  (rancher), and a client of a different service (CoffeeChat). These patterns got a correction. In 1 more
+  (standardfile), an old protocol has tokens without an end on purpose.
+- `predictable-secret`: a password, a one-time code, a session ID, or a similar secret has random numbers of `math/rand`,
+  and the code selects the seed, normally from the time. An attacker who guesses the seed can calculate the secret. The
+  first version was opt-in, because it reported each function such as `newToken`, and in about 8 of 45 findings the token
+  protected nothing: it was for example a part of a short link, or the name of a lock. Now the name of the function must
+  be clear, as in `GenerateOTP`, or a use must tell that the text is a secret: a field such as `ResetToken`, a parameter
+  such as `password`, or a text such as `"Your OTP is %s"`. A fact tells which functions of other packages have such a
+  result. The rule knows that Go 1.24 ignores `rand.Seed`. It is silent for tools that make test data, and for the
+  session numbers of a network protocol. On 201 projects that code searches found, it has 72 findings in 62 projects. 32 of
+  the 201 projects could not be loaded, and 33 others only in part. In 70 findings, the text is a secret. The
+  other 2 are not clear: one is the session ID of a game, and one is a key that hides a program.
+- `password-in-reply`: a handler reads a user from the database, and sends the full struct as JSON with the password
+  or its hash. Scans of 150 projects of code searches gave 76 findings in 33 projects, and all of them send the
+  password. But 3 findings, in 1 project, were in the panel of a proxy server, which must show the password. The rule
+  is now silent for an account that counts its traffic. It is also silent if the code possibly removes the password,
+  or does not read it. The rule later learned that a different function can read the user, such as a method of a
+  repository, or send the reply, as in `success(c, user)`. Two scans of 228 unseen projects gave 51 findings in 27
+  projects. 1 of them was wrong, because the code sends only an empty user there, and the rule is now silent for this
+  pattern.
+- `password-in-log`: a handler prints the password of a request, or a full struct with this password. A scan of 85
+  projects of a code search gave 67 findings in 43 projects, and all print a password. Approximately 9 of these projects
+  are copies of one chat program, and 2 show security mistakes on purpose. The rule is silent if the code changes the
+  password before, and if the type selects its own text for a log.
+- `plain-password`: a query or a condition compares the stored password with the password of a request, so the
+  database has the passwords without a hash. The rule is silent if the statement or the code calculates a hash. On the
+  candidate projects of two code searches, it had 60 findings in 49 projects, and all are real defects. Some of these
+  projects are examples. The rule now gives one finding for each function.
+- `weak-password-hash`: a password in a database has a fast hash, such as MD5 or SHA-256. The rule knows a password by
+  the name of a field or a column, and a hash by the function that calculates it, or by its name, such as `Md5Hex`. On
+  the candidate projects of a code search, it has 58 findings in 25 projects, and all are real defects.
+- `constant-login-password`: a login compares the user name and the password with constants in the source code. Scans of
+  280 projects of code searches for this rule and for `readable-login-cookie` gave 67 findings in 59 projects. We found
+  no correct code, but approximately half of the projects in the first scan are lessons or demos. The rule needs the two
+  comparisons as parts of one decision. It is silent for code that refuses a weak password and for packages with a word
+  such as `example` in their path. With these corrections, 62 findings in 56 projects remain.
+- `default-token-key`: a constant from the source code becomes the key of the tokens if a setting such as `JWT_SECRET`
+  is missing. Scans of 132 projects of code searches gave 78 findings in 71 projects. We found no code that refuses the
+  constant, also not in a different package. go-mall wants to refuse it in production, but compares the key with a
+  different constant. The rule is silent if the package compares the key or its length, if it reads the setting a second
+  time, or if the function examines whether the program is in production.
+  The rule also reads struct tags such as `envDefault:"my-secret"`. A scan of 18 projects gave 10 such findings
+  in 10 projects, and no code refuses the constant.
 - `skipped-login`: a middleware does not examine the login if the full address contains a text, as in
   `if strings.Contains(r.RequestURI, "/login") { next.ServeHTTP(w, r); return }`. This address includes the query, so
   `/admin?x=/login` needs no login. The rule is silent if the code can refuse the request before this test, or if it
@@ -1610,12 +1612,6 @@ These rules of this work are opt-in:
   `gorilla/sessions` 1.4, and no `Lax` or `Strict`. Scans of 170 projects of code searches gave 7 findings in 7 projects,
   and all are correct. gotcha could load 51 of the projects only in part. The 20 findings that a default rule needs are not
   available. Many servers read the cookie in a middleware, which the rule does not follow.
-- `empty-login-code`: a login or a new password with a code that can be empty on the two sides, as in
-  `if user.OTP != req.OTP { return }`. The program sets the stored code to `""` after its use, so a client that sends no code
-  can use the account. The rule gave 5 correct findings in 243 projects of code searches. One more finding was wrong, because
-  the rule did not know the field with the end of the token; it now accepts each time of the row. Most programs refuse an
-  empty code or examine the time, so the 20 findings that a default rule needs are not available. The rules that follow the
-  data of a request now also know the binding of fiber v3, as in `c.Bind().Body(&body)`.
 - `readable-login-cookie`: a cookie for a login does not have `HttpOnly`, but the server itself reads it. Scans of 280
   projects gave 37 findings in 36 projects. In 2 projects (ccwt and go-traffic-forward), a script of the page reads the
   cookie, which is more than the limit of 5%. The rule cannot see the scripts, and some projects do not have them in the

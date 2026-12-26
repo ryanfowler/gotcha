@@ -115,6 +115,7 @@ var securityRules = []RuleInfo{
 	{
 		ID:          RulePlainPassword,
 		Module:      ModuleSecurity,
+		Selection:   OnRequest,
 		Severity:    SeverityError,
 		Summary:     "The database contains the passwords without a hash",
 		Finds:       "A comparison of the stored password with the password of a request, as in `db.Where(\"name = ? AND password = ?\", name, r.FormValue(\"password\"))` or `user.Password != body.Password`. The database then contains the passwords without a hash. Store a hash from `bcrypt`, and compare it with `bcrypt.CompareHashAndPassword`",
@@ -127,6 +128,7 @@ var securityRules = []RuleInfo{
 	{
 		ID:          RuleWeakPasswordHash,
 		Module:      ModuleSecurity,
+		Selection:   OnRequest,
 		Severity:    SeverityError,
 		Summary:     "A fast hash does not protect the passwords in the database",
 		Finds:       "A password in a database that has a fast hash, as in `user.Password = fmt.Sprintf(\"%x\", md5.Sum([]byte(body.Password)))`, or in a query or a condition. An attacker with a copy of the database can try billions of passwords in a second. Use `bcrypt.GenerateFromPassword` and `bcrypt.CompareHashAndPassword`",
@@ -139,6 +141,7 @@ var securityRules = []RuleInfo{
 	{
 		ID:          RulePredictableSecret,
 		Module:      ModuleSecurity,
+		Selection:   OnRequest,
 		Severity:    SeverityError,
 		Summary:     "An attacker can guess this secret",
 		Finds:       "A password, a one-time code, a session ID, or a similar secret with random numbers from a seed that an attacker can guess, as in `rand.Seed(time.Now().UnixNano())` and `rand.Intn(900000)` in a function `generateOTP`. The name of the function, or the use of the result, must tell that the text is a secret. The rule is silent if the code does not select a seed, because Go then uses a random seed. It is also silent for `rand.Seed` in a module for Go 1.24 or later, because Go then ignores the call",
@@ -201,6 +204,7 @@ var securityRules = []RuleInfo{
 	{
 		ID:          RuleRequestSetsRole,
 		Module:      ModuleSecurity,
+		Selection:   OnRequest,
 		Severity:    SeverityError,
 		Summary:     "A client can select the rights of an account",
 		Finds:       "A function that makes an account with rights that the request selects, as in `c.BindJSON(&user)` and `db.Create(&user)`, if the struct has a field such as `Role` or `IsAdmin`. A client can thus become an administrator. The rule examines functions with names such as `Register` or `SignUp`, and functions with which a person changes the own account, such as `UpdateProfile`, as in `c.BindJSON(&changes)` and `db.Model(&user).Updates(changes)`. Set the field in the code, or copy only the permitted fields",
@@ -226,6 +230,7 @@ var securityRules = []RuleInfo{
 	{
 		ID:          RulePasswordInReply,
 		Module:      ModuleSecurity,
+		Selection:   OnRequest,
 		Severity:    SeverityError,
 		Summary:     "The reply contains the password or its hash",
 		Finds:       "A handler that reads a user from the database and sends the full struct as JSON, with the password or its hash, as in `db.First(&user, id); c.JSON(200, user)`. The rule also knows the functions that give such a user to their caller, and those that send a parameter as JSON. It is silent if the code possibly removes the password, or does not read it. Give the field the tag `json:\"-\"`",
@@ -262,6 +267,7 @@ var securityRules = []RuleInfo{
 	{
 		ID:          RuleTokenWithoutEnd,
 		Module:      ModuleSecurity,
+		Selection:   OnRequest,
 		Severity:    SeverityError,
 		Summary:     "A token of a person that is valid forever",
 		Finds:       "A JSON web token for the login of a person that has no end, as in `jwt.NewWithClaims(method, jwt.MapClaims{\"user_id\": id})`, or with a struct that embeds `jwt.RegisteredClaims` and does not set `ExpiresAt`. The rule also examines the claims that the code sets after `jwt.New`. A stolen token is then valid until the server gets a new key. The rule is silent if the code can add the end later, or if a claim such as `session_id` lets the server refuse the token. Set the claim `exp`, or the field `ExpiresAt`",
@@ -274,6 +280,7 @@ var securityRules = []RuleInfo{
 	{
 		ID:          RulePasswordInLog,
 		Module:      ModuleSecurity,
+		Selection:   OnRequest,
 		Severity:    SeverityError,
 		Summary:     "A server that writes the password of a person to its log",
 		Finds:       "A handler that prints the password of a request, as in `log.Println(req.Email, req.Password)` or `fmt.Println(r.FormValue(\"password\"))`, or the full struct with the password, as in `log.Printf(\"%+v\", req)`. Each person who can read the log then knows the password. The rule is silent if the code changes the password before, for example to a hash. Omit the password from the message",
@@ -298,6 +305,7 @@ var securityRules = []RuleInfo{
 	{
 		ID:          RuleCodeInReply,
 		Module:      ModuleSecurity,
+		Selection:   OnRequest,
 		Severity:    SeverityError,
 		Summary:     "A reply that contains the code or the reset token that the server sends to a person",
 		Finds:       "A handler that makes a one-time code or a token for a new password and also sends it in its reply, as in `otp := generateOTP(); save(req.Email, otp); c.JSON(200, gin.H{\"otp\": otp})`. An attacker who knows only the address of a person can then use the account. The rule is silent for a handler that first examines a code, and for a reply that depends on a setting for development. Send the code only in the message to the person",
@@ -322,6 +330,7 @@ var securityRules = []RuleInfo{
 	{
 		ID:          RuleDefaultTokenKey,
 		Module:      ModuleSecurity,
+		Selection:   OnRequest,
 		Severity:    SeverityError,
 		Summary:     "A constant that becomes the key of the tokens if a setting is missing",
 		Finds:       "A constant that replaces a missing setting for the key of tokens or session cookies, as in `getEnv(\"JWT_SECRET\", \"my-secret\")`, or `if secret == \"\" { secret = \"my-secret\" }` after `os.Getenv(\"JWT_SECRET\")`, or a struct tag such as `envDefault:\"my-secret\"`. A server without the setting then has a key that each reader of the source code knows. The rule is silent if the package possibly refuses the constant, for example in production. Stop the program if the setting is missing",
@@ -334,6 +343,7 @@ var securityRules = []RuleInfo{
 	{
 		ID:          RuleConstantPassword,
 		Module:      ModuleSecurity,
+		Selection:   OnRequest,
 		Severity:    SeverityError,
 		Summary:     "A login that compares the password with a constant in the source code",
 		Finds:       "A login that compares the user name and the password with constants, as in `if username == \"admin\" && password == \"my-password\"`. Each person who can read the source code can log in. The rule is silent if the code compares only the password, because the constant can then have a different meaning. It is also silent in packages for examples. Store a hash of the password in the settings or in the database",
@@ -371,6 +381,7 @@ var securityRules = []RuleInfo{
 	{
 		ID:          RuleHostInLink,
 		Module:      ModuleSecurity,
+		Selection:   OnRequest,
 		Severity:    SeverityError,
 		Summary:     "The host of a link with a secret comes from the request",
 		Finds:       "A message with a link that resets a password, confirms an address, or logs a person in, and that uses the host of the request, as in `\"https://\" + r.Host + \"/reset-password?token=\" + token`. An attacker can ask for the link of a victim and send the name of an own server in the header `Host`. If the victim opens the link, the attacker gets the token and thus the account. The rule finds `r.Host`, `c.Hostname()`, and headers such as `X-Forwarded-Host` and `Origin`. It is silent if the code possibly refuses some hosts, as in `allowedHosts[r.Host]`, and for functions with `admin` or `invite` in the name",
@@ -383,6 +394,7 @@ var securityRules = []RuleInfo{
 	{
 		ID:          RulePlainCookie,
 		Module:      ModuleSecurity,
+		Selection:   OnRequest,
 		Severity:    SeverityError,
 		Summary:     "The server believes a cookie that a client can change",
 		Finds:       "A server that identifies a person by a cookie such as `user_id` or `role` without a signature, as in `cookie, _ := r.Cookie(\"user_id\")` and `db.QueryRow(\"... WHERE id = ?\", cookie.Value)`. A client can change the cookie and then use each account. The rule finds a value that goes to a database, to a function such as `GetUserByID`, or to the context of the request, and a comparison such as `role.Value == \"admin\"`. It is silent if the package also uses a session, a token, or a signature, or if the function that reads the cookie also makes it",
@@ -391,19 +403,6 @@ var securityRules = []RuleInfo{
 		Consequence: ConsequenceVulnerability,
 		Trigger:     "A client changes the value of the cookie.",
 		Assumes:     "No other code examines a signature or a session before.",
-	},
-	{
-		ID:          RuleEmptyCode,
-		Module:      ModuleSecurity,
-		Severity:    SeverityError,
-		Selection:   OnRequest,
-		Summary:     "An empty code or reset token gives access to an account",
-		Finds:       "A login or a new password with a code that can be empty, as in `if user.OTP != req.OTP { return }` or `db.Where(\"reset_token = ?\", req.Token).First(&user)`. The rule reports the code if the same package sets the stored code to an empty text, as in `user.OTP = \"\"`. It is silent if the function compares the code with a constant, examines its length or the time at which it ends, or gives the request to a function that can refuse it, and if a tag such as `binding:\"required\"` refuses an empty text",
-		Cause:       "The program sets the code to an empty text after its use. An account without a code then has the code `\"\"`. A client can also send an empty code, and the two texts are equal. A client can then log in, or set a new password, without a code.",
-		Fix:         "Refuse an empty code first: `if req.OTP == \"\" { return }`. Also store the time at which the code ends, and refuse the code after this time.",
-		Consequence: ConsequenceVulnerability,
-		Trigger:     "A client sends an empty code for an account that has no code.",
-		Assumes:     "No other code refuses an empty text before.",
 	},
 	{
 		ID:          RuleRequestStopsServer,
@@ -658,7 +657,7 @@ var securityRules = []RuleInfo{
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
 		Summary:     "Each client passes the login if a setting is missing",
-		Finds:       "A comparison of a header, a parameter, or a password of a request with a secret that is possibly empty, as in `if r.Header.Get(\"X-API-Key\") != os.Getenv(\"API_KEY\")`. Also such a secret as the key of a token, as in `token.SignedString([]byte(os.Getenv(\"JWT_SECRET\")))`, or of an HMAC that the code compares. The rule also knows `subtle.ConstantTimeCompare`, `hmac.Equal`, and `bytes.Equal`. It is silent if the package examines the variable, or if the code refuses an empty text of the request",
+		Finds:       "A comparison of a login header, such as `Authorization` or `X-API-Key`, or of the password from `r.BasicAuth()` with a variable of the environment that is possibly empty, as in `if r.Header.Get(\"X-API-Key\") != os.Getenv(\"API_KEY\")`. Also such a variable as the key of a token, as in `token.SignedString([]byte(os.Getenv(\"JWT_SECRET\")))`, or of an HMAC that the code compares. The rule also knows `subtle.ConstantTimeCompare`, `hmac.Equal`, and `bytes.Equal`. It is silent if the package examines the variable, or if the code refuses an empty text of the request",
 		Cause:       "The code compares a text of the request with a secret from the environment. If the variable is missing, `os.Getenv` gives an empty text and no error. A request without the header also gives an empty text, so the two texts are equal, and the client passes. An empty key of a token or of an HMAC also causes no error, so each client can make a valid token or signature. The defect does not show in a test, because the variable is set there.",
 		Fix:         "Stop the program at its start if the variable is empty, as in `if key == \"\" { log.Fatal(\"API_KEY is missing\") }`. As an alternative, refuse each request while the secret is empty.",
 		Consequence: ConsequenceVulnerability,

@@ -70,19 +70,19 @@ func joined(w http.ResponseWriter, r *http.Request) {
 
 func examined(w http.ResponseWriter, r *http.Request) {
 	secret := os.Getenv("EXAMINED_SECRET")
-	if secret == "" || r.Header.Get("X-Secret") != secret {
+	if secret == "" || r.Header.Get("X-API-Key") != secret {
 		w.WriteHeader(http.StatusUnauthorized)
 	}
 }
 
 func atStart(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("X-Secret") != os.Getenv("START_SECRET") {
+	if r.Header.Get("X-API-Key") != os.Getenv("START_SECRET") {
 		w.WriteHeader(http.StatusUnauthorized)
 	}
 }
 
 func inList(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("X-Secret") != os.Getenv("LIST_SECRET") {
+	if r.Header.Get("X-API-Key") != os.Getenv("LIST_SECRET") {
 		w.WriteHeader(http.StatusUnauthorized)
 	}
 }
@@ -116,6 +116,14 @@ func trimmed(w http.ResponseWriter, r *http.Request) {
 func two(r *http.Request) bool {
 	key := r.Header.Get("X-API-Key")
 	return key == os.Getenv("FIRST_API_KEY") || key == os.Getenv("SECOND_API_KEY") // want "FIRST_API_KEY" "SECOND_API_KEY"
+}
+
+func otherName(r *http.Request) bool {
+	return r.Header.Get("X-API-Key") == os.Getenv("SERVICE") // want "has no variable SERVICE"
+}
+
+func otherHeader(r *http.Request) bool {
+	return r.Header.Get("X-Region") == os.Getenv("SECRET_REGION")
 }
 
 func inPath(w http.ResponseWriter, r *http.Request) {
