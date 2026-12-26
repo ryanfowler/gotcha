@@ -51,3 +51,26 @@ func TestLinkAndFileURL(t *testing.T) {
 		t.Errorf("Link(false) = %q", got)
 	}
 }
+
+func TestColumns(t *testing.T) {
+	for text, want := range map[string]int{
+		"": 0, "naïve": 5, "e\u0301": 1, "日本": 4, "ｆ": 2, "│ …": 3, "🚀": 2, "\uFFFD": 1,
+	} {
+		if got := Columns(text); got != want {
+			t.Errorf("Columns(%q) = %d, want %d", text, got, want)
+		}
+	}
+	if got := strings.Join(Wrap("日本 語 a", 5), "|"); got != "日本|語 a" {
+		t.Errorf("Wrap = %q", got)
+	}
+}
+
+func TestPrintable(t *testing.T) {
+	const clean = "a é 日本 👩\u200d🚀"
+	if got := Printable(clean); got != clean {
+		t.Errorf("Printable(%q) = %q", clean, got)
+	}
+	if got, want := Printable("a\x1b[1m\r\x7f\u009b\u202eb"), "a\uFFFD[1m\uFFFD\uFFFD\uFFFD\uFFFDb"; got != want {
+		t.Errorf("Printable = %q, want %q", got, want)
+	}
+}

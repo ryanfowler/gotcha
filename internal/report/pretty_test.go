@@ -2,12 +2,14 @@ package report
 
 import (
 	"bytes"
+	"cmp"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/ryanfowler/gotcha/internal/tty"
 )
@@ -88,7 +90,7 @@ func TestPretty(t *testing.T) {
 			"  12 │ return s.n\n" +
 			"     │          ^ 3 read after the goroutine starts\n" +
 			"\n" +
-			"  store/store.go in Store.set\n" +
+			"  store/store.go:7 in Store.set\n" +
 			"   7 │ func (s *Store) set() { s.n = 1 }\n" +
 			"     │                           ^ 2 written in the goroutine\n" +
 			"     │                           ↳ through f (line 15) → s.set (line 4)\n" +
@@ -96,7 +98,7 @@ func TestPretty(t *testing.T) {
 			"  fix  Hold the mutex; run \"gotcha -fix\" to apply it\n" +
 			"       12 - return s.n\n" +
 			"       12 + return s.get()\n" +
-			"\n",
+			"\n" + strings.Repeat("─", prettyDefWidth) + "\n",
 		// Without a title, the message is the headline. Without an
 		// automatic fix, the rule tells how to correct the code.
 		"warning: plain access [mixed-atomic-access]\n" +
@@ -105,12 +107,14 @@ func TestPretty(t *testing.T) {
 			"   3 │ func (s *Store) fill() {\n" +
 			"     │ ^^^^\n" +
 			"\n" +
-			"  fix  " + tty.Wrap(atomic.Fix, prettyDefWidth-7)[0] + "\n",
+			"  fix  " + strings.Join(tty.Wrap(atomic.Fix, prettyDefWidth-7), "\n       ") + "\n" +
+			// The errors come last. Two empty lines separate the findings.
+			"\n\nerror: ",
 		strings.Repeat("─", prettyDefWidth) + "\n" +
 			"✖ 2 findings (1 error, 1 warning) in 1 file · 3 packages · 1.2s\n" +
 			"\n" +
-			"  1  error    goroutine-race       ━━━━━━━━━━━━\n" +
-			"  1  warning  mixed-atomic-access  ━━━━━━━━━━━━\n" +
+			"  1  error    goroutine-race       Variable shared between goroutines without s…\n" +
+			"  1  warning  mixed-atomic-access  Struct field accessed both with and without …\n" +
 			"\n" +
 			"  not shown: 2 findings accepted by the baseline · 1 finding outside the\n" +
 			"             selected files\n" +
@@ -177,8 +181,8 @@ func checkWidth(t *testing.T, out string, columns int) {
 	}
 }
 
-// The second finding with the same trigger does not repeat it, but it has
-// its assumptions and its fix.
+// The second finding with the same trigger or the same general fix does not
+// repeat it, but it has its assumptions.
 func TestPrettyRepeat(t *testing.T) {
 	root := t.TempDir()
 	file := writeSource(t, root, "a.go", "package a\n\nvar x int\n\n\n\n\n\nvar y int\n")
@@ -201,8 +205,15 @@ func TestPrettyRepeat(t *testing.T) {
 		"   9 │ var y int\n" +
 		"     │     ^ 2 second\n" +
 		"\n"
-	tail := "  if   It can.\n  fix  Hold one mutex"
-	for _, want := range []string{head + "  why  It runs.\n" + tail, head + tail, head + "  why  It stops.\n" + tail, " · 0 proven\n"} {
+	info, _ := LookupRule(RuleGoroutineRace)
+	fix := "  fix  " + strings.Join(tty.Wrap(info.Fix, prettyDefWidth-7), "\n       ") + "\n"
+	const assumption, next = "  if   It can.\n", "\n\nerror: m"
+	for _, want := range []string{
+		head + "  why  It runs.\n" + assumption + fix + next,
+		head + assumption + next,
+		head + "  why  It stops.\n" + assumption + "\n───",
+		"✖ 3 errors in 1 file · 0 proven\n",
+	} {
 		if strings.Count(got, want) != 1 {
 			t.Errorf("the output does not contain one time:\n%s\noutput:\n%s", want, got)
 		}
@@ -380,8 +391,14 @@ func TestPrettyClean(t *testing.T) {
 }
 
 func TestTabs(t *testing.T) {
-	if got := expandTabs("\ta\tbcde\tf"); got != "    a   bcde    f" {
-		t.Errorf("expandTabs = %q", got)
+	for text, want := range map[string]string{
+		"\ta\tbcde\tf": "    a   bcde    f",
+		"日\tx":         "日  x",
+		"\u202e\tx":    "\uFFFD   x", // the shown character uses a column
+	} {
+		if got := expandTabs(text); got != want {
+			t.Errorf("expandTabs(%q) = %q, want %q", text, got, want)
+		}
 	}
 }
 
@@ -463,7 +480,7 @@ func TestPrettyDeepIndentAndTwoScopes(t *testing.T) {
 			{File: adjFile, Line: 7, Column: 2, Label: "second", Kind: StepConflict},
 		},
 	})
-	if !strings.Contains(got, "^ 1 first\n\n  adj.go in b\n   7 │ y = 2\n") {
+	if !strings.Contains(got, "  adj.go:4 in a\n   4 │ x = 1\n     │ ^ 1 first\n\n  in b\n   7 │ y = 2\n") {
 		t.Errorf("no heading for the second function:\n%s", got)
 	}
 }
@@ -516,7 +533,7 @@ func TestPrettyInlineWrapViaAndNonASCII(t *testing.T) {
 		},
 	})
 	for _, want := range []string{
-		"\x1b]8;;" + tty.FileURL(fileB) + "\x1b\\b.go\x1b]8;;\x1b\\", // secondary file link
+		"\x1b]8;;" + tty.FileURL(fileB) + "\x1b\\b.go:3\x1b]8;;\x1b\\", // secondary file link
 		"\x1b[1;31mcafé\x1b[0m", // the complete non-ASCII identifier has the color
 		"↳ through",
 	} {
@@ -631,5 +648,139 @@ func TestPrettyDiffSameLine(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("diff = %q, want %q", got, want)
+	}
+}
+
+// Only a finding without assumptions stands out, and the color of the
+// confidence is not the color of a warning.
+func TestPrettyConfidence(t *testing.T) {
+	for confidence, want := range map[string]string{
+		ConfidenceProven: "  \x1b[1mproven\x1b[0m",
+		ConfidenceLikely: "  \x1b[2mlikely\x1b[0m",
+	} {
+		got := renderPretty(t, "", PrettyOptions{Color: true}, Finding{
+			Rule: RuleGoroutineRace, Severity: SeverityWarning, Message: "m", File: "a.go", Line: 1, Column: 1,
+			Impact: Impact{Confidence: confidence, Consequence: ConsequenceWrong},
+		})
+		if !strings.Contains(got, want) {
+			t.Errorf("%s: the output does not contain %q:\n%q", confidence, want, got)
+		}
+	}
+}
+
+// An automatic fix is about one finding, so each finding shows it. The general
+// fix of the rule appears with the first finding that has no automatic fix.
+func TestPrettyRepeatedFix(t *testing.T) {
+	root := t.TempDir()
+	file := writeSource(t, root, "a.go", "package a\n\nvar x int\n")
+	general := Finding{Rule: RuleGoroutineRace, Severity: SeverityError, Message: "m", File: file, Line: 3, Column: 5}
+	automatic := general
+	automatic.Fixes = []SuggestedFix{{Message: "Rename it", Edits: []TextEdit{{File: file, Start: 15, End: 16, NewText: "y"}}}}
+	got := renderPretty(t, root, PrettyOptions{Dir: root}, automatic, general, automatic, general)
+	info, _ := LookupRule(RuleGoroutineRace)
+	for want, count := range map[string]int{
+		"  fix  Rename it; run":                             2,
+		"       3 + var y int\n":                            2,
+		"  fix  " + tty.Wrap(info.Fix, prettyDefWidth-7)[0]: 1,
+	} {
+		if n := strings.Count(got, want); n != count {
+			t.Errorf("the output contains %q %d times, want %d:\n%s", want, n, count, got)
+		}
+	}
+}
+
+// A trigger with the text of the general fix does not hide the fix.
+func TestPrettySameNotes(t *testing.T) {
+	info, _ := LookupRule(RuleGoroutineRace)
+	got := renderPretty(t, "", PrettyOptions{}, Finding{
+		Rule: RuleGoroutineRace, Severity: SeverityError, Message: "m", File: "a.go", Line: 1, Column: 1,
+		Impact: Impact{Trigger: info.Fix},
+	})
+	if !strings.Contains(got, "  why  Hold") || !strings.Contains(got, "  fix  Hold") {
+		t.Errorf("a note is not in the output:\n%s", got)
+	}
+}
+
+// The packages and the time of the run stay on one line.
+func TestPrettySummaryWrap(t *testing.T) {
+	f := Finding{Rule: RuleGoroutineRace, Severity: SeverityWarning, Message: "m", File: "a.go", Line: 1, Column: 1}
+	got := renderPretty(t, "", PrettyOptions{Width: 40, Packages: 529, Elapsed: 26300 * time.Millisecond}, f)
+	if want := "✖ 1 warning in 1 file\n  529 packages · 26.3s\n"; !strings.Contains(got, want) {
+		t.Errorf("the output does not contain:\n%s\noutput:\n%s", want, got)
+	}
+}
+
+// The underline is below its expression if characters use two columns or none.
+func TestPrettyWideCharacters(t *testing.T) {
+	root := t.TempDir()
+	line := "var 名前, target = \"e\u0301\", other // " + strings.Repeat("日本", 40)
+	file := writeSource(t, root, "a.go", "package a\n\n"+line+"\n")
+	at := func(text string) EvidenceStep {
+		return EvidenceStep{File: file, Line: 3, Column: strings.Index(line, text) + 1, Label: "here"}
+	}
+	for _, width := range []int{0, 41, 50, 51} {
+		got := renderPretty(t, root, PrettyOptions{Dir: root, Width: width}, Finding{
+			Rule: RuleGoroutineRace, Severity: SeverityError, Message: "m", File: file, Line: 3, Column: 5,
+			Evidence: []EvidenceStep{at("名前"), at("target"), at("other")},
+		})
+		for _, want := range []string{
+			"     │     ^^^^ 1 here\n",
+			"     │           ~~~~~~ 2 here\n",
+			"     │                         ~~~~~",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("width %d: the output does not contain %q:\n%s", width, want, got)
+			}
+		}
+		for shown := range strings.Lines(got) {
+			if n := tty.Columns(strings.TrimRight(shown, "\n")); n > cmp.Or(width, prettyCut) {
+				t.Errorf("width %d: a line has %d columns: %q", width, n, shown)
+			}
+		}
+	}
+}
+
+// A mark after many wide characters stays visible on a narrow terminal.
+func TestPrettyFarWideMark(t *testing.T) {
+	root := t.TempDir()
+	for _, pad := range []string{"", "a"} {
+		line := "var x = \"" + pad + strings.Repeat("日本", 30) + "\" + target + \"" + strings.Repeat("語", 30) + "\""
+		file := writeSource(t, root, "a.go", "package a\n\n"+line+"\n")
+		got := renderPretty(t, root, PrettyOptions{Dir: root, Width: 50}, Finding{
+			Rule: RuleGoroutineRace, Severity: SeverityError, Message: "m",
+			File: file, Line: 3, Column: strings.Index(line, "target") + 1,
+		})
+		lines := strings.Split(got, "\n")
+		code, under := lines[3], lines[4]
+		before, _, found := strings.Cut(code, "target")
+		mark, _, _ := strings.Cut(under, "^^^^^^")
+		if !found || tty.Columns(before) != tty.Columns(mark) || tty.Columns(code) > 50 {
+			t.Errorf("the mark is not below its expression:\n%s", got)
+		}
+	}
+}
+
+// The source, its names, and its path cannot control the terminal.
+func TestPrettyControlCharacters(t *testing.T) {
+	root := t.TempDir()
+	src := "package a\n\nfunc f() {\n\tm[\"\x1b[41m\"].g(x) // \u202e\r\x07\u009b2J\n}\n"
+	file := writeSource(t, root, "a\x1b[31m.go", src)
+	finding := Finding{
+		Rule: RuleGoroutineRace, Severity: SeverityError, Title: "race on m[\"\x1b[41m\"]", File: file, Line: 4, Column: 2,
+		Evidence: []EvidenceStep{
+			{File: file, Line: 4, Column: strings.Index(src, "(x)") - strings.Index(src, "\tm[") + 1, Label: "call", Kind: StepCall},
+			{File: file, Line: 4, Column: 2, Label: "\x1b[41m written"},
+		},
+		Impact: Impact{Trigger: "\x1b[41m runs.", Assumptions: []string{"\x1b[41m"}},
+		Fixes:  []SuggestedFix{{Message: "Remove \x1b", Edits: []TextEdit{{File: file, Start: 0, End: 7, NewText: "\x1b"}}}},
+	}
+	for _, noSource := range []bool{false, true} {
+		got := renderPretty(t, root, PrettyOptions{Dir: root, NoSource: noSource}, finding)
+		if i := strings.IndexFunc(got, func(r rune) bool { return r != '\n' && (unicode.IsControl(r) || r == '\u202e') }); i >= 0 {
+			t.Errorf("a control character at %d of the output:\n%q", i, got)
+		}
+		if !noSource && !strings.Contains(got, "   4 │ m[\"\uFFFD[41m\"].g(x) // ") {
+			t.Errorf("the source line is not in the output:\n%s", got)
+		}
 	}
 }
