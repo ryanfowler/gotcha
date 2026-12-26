@@ -44,6 +44,43 @@ func withDefault(db *sql.DB, r *http.Request) {
 	_ = make([]item, 0, limit+1) // want "the number that Atoi gives is the size of new memory"
 }
 
+func permitted(w http.ResponseWriter, r *http.Request) {
+	days, err := strconv.Atoi(r.FormValue("days"))
+	if err != nil || days != 7 && days != 30 {
+		return
+	}
+	_ = make([]item, days)
+	other, _ := strconv.Atoi(r.FormValue("other"))
+	if other != 7 && other != 90 {
+		other = 30
+	}
+	_ = make([]item, other)
+	zero, _ := strconv.Atoi(r.FormValue("zero"))
+	if zero == 0 {
+		zero = 10
+	}
+	_ = make([]item, zero) // want "the number that Atoi gives is the size of new memory"
+}
+
+func inClosure(r *http.Request, run func(func())) {
+	var in input
+	json.NewDecoder(r.Body).Decode(&in)
+	if in.Count > 100 {
+		return
+	}
+	run(func() {
+		_ = make([]item, in.Count)
+	})
+}
+
+func inClosureWithoutLimit(r *http.Request, run func(func())) {
+	var in input
+	json.NewDecoder(r.Body).Decode(&in)
+	run(func() {
+		_ = make([]item, in.Count) // want "the field Count of the request is the size of new memory"
+	})
+}
+
 func others(r *http.Request) {
 	n, _ := strconv.ParseInt(r.FormValue("n"), 10, 64)
 	_ = make(map[int]item, n)               // want "the number that ParseInt gives"
@@ -54,7 +91,7 @@ func others(r *http.Request) {
 
 type input struct {
 	Count int
-	Size  int ` + "`validate:\"max=100\"`" + `
+	Size  int `+"`validate:\"max=100\"`"+`
 	Limit int
 }
 

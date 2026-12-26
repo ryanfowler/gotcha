@@ -252,11 +252,9 @@ func limitsNumberSeen(v ssa.Value, at ssa.Instruction, seen map[ssa.Value]bool) 
 			}
 			number, isConst := inspect.IntConst(other)
 			switch x.Op {
-			case token.LSS, token.LEQ, token.GTR, token.GEQ:
+			case token.LSS, token.LEQ, token.GTR, token.GEQ, token.EQL, token.NEQ:
 				// The other tests only refuse a number that is too small, or come after the memory, as in a loop.
-				return (!isConst || number > 1) && inspect.CanFollow(x, at)
-			case token.EQL, token.NEQ:
-				return !isConst && inspect.CanFollow(x, at)
+				return (!isConst || number > 1) && canPrecede(x, at)
 			}
 			return limitsNumberSeen(x, at, seen)
 		case *ssa.Store:
@@ -269,14 +267,20 @@ func limitsNumberSeen(v ssa.Value, at ssa.Instruction, seen map[ssa.Value]bool) 
 				return captured
 			})
 		case *ssa.Slice, *ssa.IndexAddr, *ssa.Index:
-			return inspect.CanFollow(ref, at) // a large number causes a panic here, from which a server recovers
+			return canPrecede(ref, at) // a large number causes a panic here, from which a server recovers
 		case *ssa.Call:
 			callee := engine.CalleeOf(&x.Call)
 			return x != at && callee != nil && callee.Pkg() != nil && !engine.IsStdlibPkg(callee.Pkg().Path()) &&
-				inspect.CanRefuse(x) && inspect.CanFollow(x, at)
+				inspect.CanRefuse(x) && canPrecede(x, at)
 		}
 		return false
 	})
+}
+
+// canPrecede reports whether at possibly runs after instr. An instruction of a different function, such as the function that
+// makes a closure, can run before at.
+func canPrecede(instr, at ssa.Instruction) bool {
+	return instr.Parent() != at.Parent() || inspect.CanFollow(instr, at)
 }
 
 // maxNumberCalls is the number of functions that the rule follows to find the request.
