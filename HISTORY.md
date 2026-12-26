@@ -685,8 +685,16 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-One hundred and seven more rules now also run by default:
+One hundred and eight more rules now also run by default:
 
+- `unlimited-message-length`: a server reads a length of 32 or 64 bits from a client and makes a buffer of this size
+  without a limit. In a test program, 8 short connections that each send 4 bytes increase the memory of the server to
+  2.3 GB. A length of 64 bits causes a panic, which stops the process. The rule examines the direction of each
+  comparison, so a minimum length is not a limit. A scan of 117 projects that a code search found gives 28 findings in
+  21 projects. gotcha could load 40 of the 117 projects only in part. 27 findings are real defects. Many of these
+  projects are exercises, for example a small Kafka server. 1 finding is wrong: a server in a virtual machine that only
+  its host can reach through a vsock. The rule is now silent for a vsock. The rule finds only servers that accept the
+  connection and read the length in one package.
 - `reused-request-text`: a handler of fiber keeps a text of the request, as in `users[c.Params("id")] = user`, or uses
   it in a goroutine that can run after the handler returns. fiber uses the memory of the text again for the next
   request. A test with fiber 2.52 shows a map that has the same key two times, and a goroutine with the header of a
