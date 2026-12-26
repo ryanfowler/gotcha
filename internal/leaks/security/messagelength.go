@@ -3,12 +3,16 @@ package security
 import (
 	"go/token"
 	"go/types"
+	"path"
+	"reflect"
 	"slices"
 	"strings"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -36,6 +40,99 @@ var (
 // number usually examines if the message is too short.
 const smallestLimit = 32
 
+// MessageAnalyzer finds the functions that read a length and then make a buffer of this size without a limit:
+//
+//	func ReadFrame(r io.Reader) ([]byte, error) {
+//		...
+//		frame := make([]byte, binary.BigEndian.Uint32(header))
+//
+// The server that accepts the connection is often in a different package, so it exports a fact for each parameter that
+// is the reader, or from which a constructor makes the reader.
+var MessageAnalyzer = &analysis.Analyzer{
+	Name:       "gotchamessages",
+	Doc:        "finds the functions that make a buffer of a size that they read, without a limit",
+	Requires:   []*analysis.Analyzer{engine.Analyzer},
+	FactTypes:  []analysis.Fact{new(facts.UnlimitedReads)},
+	ResultType: reflect.TypeFor[*messageReads](),
+	Run: func(pass *analysis.Pass) (any, error) {
+		c := inspect.NewChecker(pass, inspect.Config{})
+		m := &messageReads{all: unlimitedReads(c)}
+		if len(m.all) == 0 {
+			return m, nil
+		}
+		m.origins = connOrigins{callers: c.FindCallers(), stores: storesByField(c)}
+		known := make(map[*types.Func]*facts.UnlimitedReads)
+		for _, read := range m.all {
+			for _, origin := range m.origins.of(read.reader) {
+				param, ok := origin.(*ssa.Parameter)
+				if !ok {
+					continue
+				}
+				fn, ok := param.Parent().Object().(*types.Func)
+				if !ok || !fn.Exported() {
+					continue
+				}
+				if known[fn.Origin()] == nil {
+					known[fn.Origin()] = new(facts.UnlimitedReads)
+				}
+				known[fn.Origin()].Add(slices.Index(param.Parent().Params, param), read.at)
+			}
+		}
+		for fn, fact := range known {
+			pass.ExportObjectFact(fn, fact)
+		}
+		return m, nil
+	},
+}
+
+// messageReads has the places in a package that make a buffer of a size from a reader, without a limit.
+type messageReads struct {
+	all     []unlimitedRead
+	origins connOrigins
+}
+
+// unlimitedRead is a buffer whose size is a number from a reader, or a call of a function in a different package that
+// makes such a buffer.
+type unlimitedRead struct {
+	fn     *ssa.Function
+	reader ssa.Value
+	length ssa.Value       // nil for a call
+	use    ssa.Instruction // the buffer or the call
+	at     string          // the package, the file, and the line of the buffer
+}
+
+// unlimitedReads returns the buffers and the calls of the package.
+func unlimitedReads(c *inspect.Checker) (reads []unlimitedRead) {
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		switch x := instr.(type) {
+		case *ssa.MakeSlice:
+			length, reader := lengthFrom(x.Len, x)
+			if length == nil {
+				length, reader = lengthFrom(x.Cap, x)
+			}
+			if reader != nil && !hasLimit(c, x, length) {
+				at := path.Join(path.Base(c.Pass.Pkg.Path()), c.At(x.Pos()))
+				reads = append(reads, unlimitedRead{fn: fn, reader: reader, length: length, use: x, at: at})
+			}
+		case ssa.CallInstruction:
+			callee := x.Common().StaticCallee()
+			if callee == nil {
+				return
+			}
+			// A package that this package imports has the fact.
+			obj, ok := callee.Object().(*types.Func)
+			fact := new(facts.UnlimitedReads)
+			if !ok || obj.Pkg() == c.Pass.Pkg || !c.Pass.ImportObjectFact(obj.Origin(), fact) {
+				return
+			}
+			for _, read := range fact.Reads {
+				reads = append(reads, unlimitedRead{fn: fn, reader: x.Common().Args[read.Param], use: x, at: read.At})
+			}
+		}
+	})
+	return reads
+}
+
 // CheckMessageLengths reports the buffers of a server whose size is a number from the client:
 //
 //	conn, err := listener.Accept()
@@ -43,34 +140,48 @@ const smallestLimit = 32
 //	io.ReadFull(conn, header)
 //	length := binary.BigEndian.Uint32(header)
 //	message := make([]byte, length) // up to 4 GB for a client that sends 4 bytes
+//
+// If a function of a different package makes the buffer, the finding is at the call that gives the connection to it.
 func CheckMessageLengths(c *inspect.Checker) {
-	var m *messageServer
-	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
-		buffer, ok := instr.(*ssa.MakeSlice)
-		if !ok {
-			return
+	messages := c.Pass.ResultOf[MessageAnalyzer].(*messageReads)
+	if len(messages.all) == 0 || hasOnlyLocalClients(c) {
+		return
+	}
+	var reported []string // the buffers of other packages
+	for _, read := range messages.all {
+		if !slices.ContainsFunc(messages.origins.of(read.reader), isAccepted) {
+			continue
 		}
-		length, reader := lengthFrom(buffer.Len, buffer)
-		if length == nil {
-			length, reader = lengthFrom(buffer.Cap, buffer)
+		name, summary := engine.Frame(read.fn).RelString(c.Pass.Pkg), "a client controls the size of a buffer"
+		const effect = ", without a limit, so a client that sends a few bytes can use up the memory of the server; compare the length with the largest correct message first"
+		if read.length != nil {
+			c.Emit(read.fn, report.RuleUnlimitedMessage, read.use.Pos(), name, summary,
+				"this buffer has the size that the client sends at "+c.At(read.length.Pos())+effect,
+				[]report.Evidence{
+					{Pos: read.length.Pos(), Label: "the client sends this length"},
+					{Pos: read.use.Pos(), Label: "the server makes a buffer of this size", Kind: report.StepConflict},
+				})
+			continue
 		}
-		if length == nil || hasLimit(c, buffer, length) {
-			return
+		callee := read.use.(ssa.CallInstruction).Common().StaticCallee()
+		if slices.Contains(reported, read.at) || !inspect.InModule(c.Pass, callee.Object().Pkg()) {
+			continue
 		}
-		if m == nil {
-			m = &messageServer{callers: c.FindCallers(), stores: storesByField(c), local: hasOnlyLocalClients(c), seen: make(map[ssa.Value]bool)}
-		}
-		if m.local || !m.isClient(reader) {
-			return
-		}
-		c.Emit(fn, report.RuleUnlimitedMessage, buffer.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
-			"a client controls the size of a buffer",
-			"this buffer has the size that the client sends at "+c.At(length.Pos())+", without a limit, so a client that sends a few bytes can use up the memory of the server; compare the length with the largest correct message first",
-			[]report.Evidence{
-				{Pos: length.Pos(), Label: "the client sends this length"},
-				{Pos: buffer.Pos(), Label: "the server makes a buffer of this size", Kind: report.StepConflict},
-			})
-	})
+		reported = append(reported, read.at)
+		c.Emit(read.fn, report.RuleUnlimitedMessage, read.use.Pos(), name, summary,
+			"the function "+callee.Name()+" gets the connection of a client, and the buffer at "+read.at+" has the size that the client sends"+effect,
+			[]report.Evidence{{Pos: read.use.Pos(), Label: "the code at " + read.at + " reads from this connection"}})
+	}
+}
+
+// isAccepted reports whether v is a connection that a server accepts.
+func isAccepted(v ssa.Value) bool {
+	x, ok := v.(*ssa.Extract)
+	if !ok || x.Index != 0 {
+		return false
+	}
+	call, ok := x.Tuple.(*ssa.Call)
+	return ok && acceptsConn.HasFunc(engine.CalleeOf(&call.Call))
 }
 
 // lengthFrom returns the value that has a length from a reader, if size is this length, optionally with a constant added, and
@@ -194,7 +305,7 @@ func hasLimit(c *inspect.Checker, buffer *ssa.MakeSlice, length ssa.Value) bool 
 func isUpperLimit(comparison *ssa.BinOp, buffer *ssa.MakeSlice, length ssa.Value) bool {
 	op, side, limit := comparison.Op, comparison.X, comparison.Y
 	if !containsLength(side, length, 0) {
-		op, side, limit = mirrored(op), limit, side
+		op, side, limit = inspect.Mirrored(op), limit, side
 		if !containsLength(side, length, 0) {
 			return false
 		}
@@ -222,21 +333,6 @@ func isUpperLimit(comparison *ssa.BinOp, buffer *ssa.MakeSlice, length ssa.Value
 	}
 	number, isConst := inspect.IntConst(limit)
 	return !isConst || number >= smallestLimit || op == token.EQL && number > 0 // a case with more than one length
-}
-
-// mirrored returns the operator that gives the same result as op when its operands change places.
-func mirrored(op token.Token) token.Token {
-	switch op {
-	case token.LSS:
-		return token.GTR
-	case token.LEQ:
-		return token.GEQ
-	case token.GTR:
-		return token.LSS
-	case token.GEQ:
-		return token.LEQ
-	}
-	return op
 }
 
 // containsLength reports whether v is length, or the result of a calculation with it.
@@ -284,12 +380,10 @@ func headerOf(v ssa.Value) ssa.Value {
 	return memoryOf(v)
 }
 
-// messageServer finds the connections that a server accepts.
-type messageServer struct {
+// connOrigins finds the values from which a package makes a reader.
+type connOrigins struct {
 	callers inspect.Callers
 	stores  map[*types.Var][]ssa.Value // the values that the package gives to its fields
-	local   bool                       // only programs of the same computer can connect
-	seen    map[ssa.Value]bool         // the results of isClient
 }
 
 // storesByField returns the values that the package stores in each field of a struct.
@@ -336,44 +430,37 @@ func hasOnlyLocalClients(c *inspect.Checker) bool {
 	return local && !public
 }
 
-// isClient reports whether v reads from a connection that the server accepts.
-func (m *messageServer) isClient(v ssa.Value) bool {
-	if v == nil {
-		return false
-	}
-	v = engine.Origin(inspect.MadeFrom(v))
-	if result, ok := m.seen[v]; ok {
-		return result
-	}
-	m.seen[v] = false // for a function that calls itself
-	m.seen[v] = m.findClient(v)
-	return m.seen[v]
-}
-
-func (m *messageServer) findClient(v ssa.Value) bool {
-	switch x := v.(type) {
-	case *ssa.Extract:
-		call, ok := x.Tuple.(*ssa.Call)
-		return ok && x.Index == 0 && acceptsConn.HasFunc(engine.CalleeOf(&call.Call))
-	case *ssa.Call:
-		return wrapsConn.HasFunc(engine.CalleeOf(&x.Call)) && m.isClient(x.Call.Args[0])
-	case *ssa.TypeAssert:
-		return m.isClient(x.X)
-	case *ssa.Parameter:
-		return slices.ContainsFunc(m.argumentsFor(x), m.isClient)
-	case *ssa.UnOp:
-		address, ok := x.X.(*ssa.FieldAddr)
-		if !ok {
-			return false
+// of returns reader and all the values from which it possibly comes: the connections, the parameters, and the fields.
+func (o connOrigins) of(reader ssa.Value) (origins []ssa.Value) {
+	for work := []ssa.Value{reader}; len(work) > 0; {
+		v := engine.Origin(inspect.MadeFrom(work[len(work)-1]))
+		work = work[:len(work)-1]
+		if slices.Contains(origins, v) {
+			continue
 		}
-		field, ok := engine.FieldVar(address)
-		return ok && slices.ContainsFunc(m.stores[field], m.isClient)
+		origins = append(origins, v)
+		switch x := v.(type) {
+		case *ssa.Call:
+			if wrapsConn.HasFunc(engine.CalleeOf(&x.Call)) {
+				work = append(work, x.Call.Args[0])
+			}
+		case *ssa.TypeAssert:
+			work = append(work, x.X)
+		case *ssa.Parameter:
+			work = append(work, o.argumentsFor(x)...)
+		case *ssa.UnOp:
+			if address, ok := x.X.(*ssa.FieldAddr); ok {
+				if field, ok := engine.FieldVar(address); ok {
+					work = append(work, o.stores[field]...)
+				}
+			}
+		}
 	}
-	return false
+	return origins
 }
 
 // argumentsFor returns the values that the calls of the package give to param.
-func (m *messageServer) argumentsFor(param *ssa.Parameter) (values []ssa.Value) {
+func (o connOrigins) argumentsFor(param *ssa.Parameter) (values []ssa.Value) {
 	fn := param.Parent()
 	index := slices.Index(fn.Params, param)
 	add := func(instr ssa.Instruction) {
@@ -381,7 +468,7 @@ func (m *messageServer) argumentsFor(param *ssa.Parameter) (values []ssa.Value) 
 			values = append(values, call.Common().Args[index])
 		}
 	}
-	for _, user := range m.callers[fn] {
+	for _, user := range o.callers[fn] {
 		add(user)
 		if closure, ok := user.(*ssa.MakeClosure); ok {
 			for _, use := range *closure.Referrers() {
