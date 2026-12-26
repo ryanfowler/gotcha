@@ -278,6 +278,9 @@ func (c *checker) summary(fn *ssa.Function, ctx context) *summary {
 	s.accesses = c.takeBuffer()
 	held := c.heldIn(fn)
 	for _, b := range fn.Blocks {
+		if engine.Excluded(b) {
+			continue
+		}
 		for i, instr := range b.Instrs {
 			if a, ok := c.access(instr, ctx); ok {
 				c.recordAccess(s, b, i, instr, held, a)

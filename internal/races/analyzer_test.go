@@ -4766,3 +4766,39 @@ func (e *ExportedLock) Read() int64 {
 `,
 	}, "p")
 }
+
+// TestExcludedCode checks that code under a constant condition that is false has no race.
+func TestExcludedCode(t *testing.T) {
+	t.Parallel()
+	runFiles(t, report.RuleGoroutineRace, map[string]string{"p/p.go": `package p
+
+const debug, trace = false, true
+
+type counter struct{ hits, all int }
+
+func (c *counter) Good() {
+	go func() {
+		if debug {
+			c.hits++
+		}
+	}()
+	println(c.hits)
+}
+
+func (c *counter) GoodStart() {
+	if debug {
+		go func() { c.hits++ }()
+	}
+	c.hits++
+}
+
+func (c *counter) Bad() {
+	go func() {
+		if trace {
+			c.all++
+		}
+	}()
+	println(c.all) // want "c.all is read here"
+}
+`}, "p")
+}
