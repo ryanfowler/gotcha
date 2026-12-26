@@ -27,6 +27,7 @@ var functions = map[string]func(string){
 	"discard": discard, "status": status, "ownClient": ownClient, "helper": helper, "readAll": readAll, "decode": decode, "anyMethod": anyMethod,
 	"timeLimit": timeLimit, "background": background, "anyContext": anyContext, "canceled": canceled, "noContent": noContent, "closed": closed,
 	"headed": headed, "labeled": labeled, "canceledLoop": canceledLoop, "retried": retried, "closedLoop": closedLoop,
+	"closedFirst": closedFirst,
 }
 
 func discard(url string) { _, _ = http.Get(url) } // proven
@@ -178,6 +179,25 @@ func closedLoop(url string) { // none
 			return
 		}
 		resp.Body.Close()
+	}
+}
+
+// Only the first response of the loop is closed.
+func closedFirst(url string) { // likely
+	other := &http.Response{Body: http.NoBody}
+	for i := range 3 {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+		defer cancel()
+		req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return
+		}
+		r := other
+		if i == 0 {
+			r = resp
+		}
+		r.Body.Close()
 	}
 }
 `
