@@ -541,4 +541,17 @@ var securityRules = []RuleInfo{
 		Trigger:     "The server answers with a redirect to a different host, for example to a storage service or to an address that an attacker selects.",
 		Assumes:     "The program has a token.",
 	},
+	{
+		ID:          RuleWeakPathCheck,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Selection:   OnRequest,
+		Summary:     "A path can leave the folder in spite of a check",
+		Finds:       "A check of a path that `../` can pass, as in `os.Open(filepath.Join(dir, strings.ReplaceAll(r.FormValue(\"name\"), \"../\", \"\")))`, where `....//` becomes `../`. gotcha runs the code with some paths. It reports only code that does not open `../../etc/passwd`, but opens the same file for a different text. The text comes from a request or is the name of a file in an archive",
+		Cause:       "The code examines or changes a path from a client or from an archive, because the text `../` can leave the folder. But a different text passes. `strings.ReplaceAll(name, \"../\", \"\")` removes each `../` only one time, so `....//` becomes `../`. A comparison with the start of the name does not find `a/../../etc/passwd`. An attacker can then read or write a file outside of the folder.",
+		Fix:         "Open the file with `os.Root`, or refuse the name if `filepath.IsLocal(name)` is false. Do not try to remove `../`.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A client sends a path such as `....//....//etc/passwd`.",
+		Assumes:     "The attacker can send a request, or can select the archive.",
+	},
 }
