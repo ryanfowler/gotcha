@@ -83,6 +83,7 @@ func TestConstantOAuthStateOnThisComputer(t *testing.T) {
 		`conf.RedirectURL = "http://localhost:" + port + "/callback"`,
 		`conf.RedirectURL = fmt.Sprintf("http://127.0.0.1:%s/callback", port)`,
 		`net.Listen("tcp", "localhost:0")`,
+		`http.ListenAndServe("127.0.0.1:8080", nil)`,
 	} {
 		runFiles(t, report.RuleConstantOAuthState, map[string]string{
 			"golang.org/x/oauth2/oauth2.go": oauth2Source,
