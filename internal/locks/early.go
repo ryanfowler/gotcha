@@ -65,7 +65,7 @@ func (p *protection) checkEarly(fi *lockset.FuncInfo) {
 			if i < 0 {
 				continue
 			}
-			p.reportEarly(w, late[i], c, acq)
+			p.reportEarly(w, late[i], c, acq, owner)
 		}
 	}
 }
@@ -137,7 +137,9 @@ func paramFor(site *lockset.CallSite, object engine.LockKey) (engine.LockKey, bo
 	return engine.LockKey{}, false
 }
 
-func (p *protection) reportEarly(w, r reached, c lockClass, acq *lockset.LockAcquire) {
+// reportEarly reports the early write w to a field of owner. No lock protects the write from
+// that of another run of the function.
+func (p *protection) reportEarly(w, r reached, c lockClass, acq *lockset.LockAcquire, owner engine.LockKey) {
 	p.reported[w.at.Pos()] = true
 	f := report.Emit(p.pass, report.RuleProtectedData, w.at.Pos(),
 		fmt.Sprintf("%s:%s", acq.Fn.RelString(p.pass.Pkg), w.a.data),
@@ -149,5 +151,6 @@ func (p *protection) reportEarly(w, r reached, c lockClass, acq *lockset.LockAcq
 			{Pos: r.a.pos, Label: r.a.verb() + " with the lock held", Kind: report.StepConflict},
 		})
 	f.Title = fmt.Sprintf("%s is written before %s is taken", w.a.data, c)
-	p.findings = append(p.findings, claim.Of(f, nil))
+	early := claim.Access{Place: claim.PlaceAt(acq.Fn, owner), Write: true, After: p.prog.WaitsBefore(w.at), Tests: engine.TestsBefore(w.at)}
+	p.findings = append(p.findings, claim.Of(f, &claim.Claim{Use: early, Changes: []claim.Access{early}}))
 }

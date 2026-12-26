@@ -42,6 +42,7 @@ func summarize(prog *engine.Program, res *lockset.Result, sizes types.Sizes) *Su
 		values:   make(map[string]bool),
 		tested:   make(map[string]bool),
 		wrappers: newWrappers(res),
+		known:    make(map[ssa.CallInstruction]bool),
 		flags:    flagsOf(res),
 		setters:  setters,
 		waiting:  make(map[*ssa.Function]bool),
@@ -87,6 +88,8 @@ func summarize(prog *engine.Program, res *lockset.Result, sizes types.Sizes) *Su
 			}
 		}
 	}
+	s.Routed = s.routed()
+	s.Gates, s.Gated = s.gates()
 	s.Makes, s.Reflects = makes.made, makes.reflects
 	return s.Summary
 }
@@ -117,6 +120,8 @@ type summarizer struct {
 	values   map[string]bool
 	tested   map[string]bool
 	wrappers wrappers
+	sites    []*lockset.CallSite
+	known    map[ssa.CallInstruction]bool // the sites that get a handler which calls no other one
 	flags    flags
 	setters  *setters
 	waiting  map[*ssa.Function]bool // the results of waitsInLoop
@@ -127,7 +132,7 @@ type summarizer struct {
 // enter adds an entry that the summary does not have yet.
 func (s *summarizer) enter(e entry) {
 	if slices.ContainsFunc(s.entered[e.Func], func(o entry) bool {
-		return o.In == e.In && o.Loop == e.Loop && o.Conn == e.Conn && o.Locked == e.Locked && slices.Equal(o.Frame, e.Frame)
+		return o.In == e.In && o.Loop == e.Loop && o.Conn == e.Conn && o.Locked == e.Locked && slices.Equal(o.Through, e.Through) && slices.Equal(o.Frame, e.Frame)
 	}) {
 		return
 	}
@@ -148,7 +153,8 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 		s.Loops = append(s.Loops, id)
 	}
 	for _, site := range fi.Calls {
-		c := call{Caller: id, Async: site.Async, Again: s.prog.InLoop(site.Instr), Many: engine.RunsMany(site.Instr), Locked: passes || site.Held.MayHold()}
+		c := call{Caller: id, Async: site.Async, Again: s.prog.InLoop(site.Instr), Many: engine.RunsMany(site.Instr), Locked: passes || site.Held.MayHold(), Tests: engine.TestsBefore(site.Instr)}
+		s.sites = append(s.sites, site)
 		if site.Async {
 			c.Joined, c.Guarded = joins(site.Instr), reserved(site.Instr, 0)
 			c.Single = s.flags.single(fi, site.Instr, site.Instr.Common().StaticCallee())
@@ -407,7 +413,9 @@ func methodKey(m *types.Func) string {
 func (s *summarizer) box(in string, box *ssa.MakeInterface) {
 	t := box.X.Type()
 	if handler := s.record(t); handler != "" && !fromIO(box.Type()) && !onlyPrinted(box) {
-		s.enter(entry{Func: handler, Frame: []root{{Type: typeName(t), Of: valueName(box.X, launchOfUse(box))}}, In: in})
+		e := entry{Func: handler, Frame: []root{{Type: typeName(t), Of: valueName(box.X, launchOfUse(box))}}, In: in}
+		e.Locked, e.Through = s.lock(box.X, box)
+		s.enter(e)
 	}
 }
 
@@ -488,7 +496,8 @@ func (s *summarizer) value(in string, v ssa.Value, instr ssa.Instruction) {
 	if bound, ok := instr.(*ssa.MakeClosure); ok && bound.Fn == v && isWrapper(target) {
 		return // the instruction that uses the method value shows its receiver
 	}
-	e := entry{Func: claim.FuncID(target), In: in, Locked: s.wrappers.lock(v, instr)}
+	e := entry{Func: claim.FuncID(target), In: in}
+	e.Locked, e.Through = s.lock(v, instr)
 	if target.Parent() != nil {
 		for _, p := range engine.Frame(target).Params {
 			e.Frame = append(e.Frame, root{Type: typeName(p.Type()), Of: valueName(p, launchOfUse(instr))})

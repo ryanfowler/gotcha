@@ -2163,3 +2163,306 @@ func another(v any) any { return reflect.New(reflect.TypeOf(v).Elem()).Interface
 		})
 	}
 }
+
+// TestProofGate checks that there is no proof if middleware of another package can hold a lock while it calls the
+// handlers.
+func TestProofGate(t *testing.T) {
+	const gate = `package gate
+
+import (
+	"net/http"
+	"sync"
+)
+
+type Gate struct{ mu sync.Mutex }
+
+func (g *Gate) Wrap(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { %s }
+}
+
+func (g *Gate) with(f func())                                                    { g.mu.Lock(); defer g.mu.Unlock(); f() }
+func (g *Gate) run(next http.HandlerFunc, w http.ResponseWriter, r *http.Request) { next(w, r) }
+
+// Table is a router.
+type Table struct{ Routes map[string]http.HandlerFunc }
+
+func (t *Table) ServeHTTP(w http.ResponseWriter, r *http.Request) { t.Routes[r.URL.Path](w, r) }
+`
+	const outer = `package outer
+
+import (
+	"net/http"
+	"sync"
+
+	"example.com/demo/gate"
+)
+
+type Outer struct {
+	mu    sync.Mutex
+	Table *gate.Table
+	Next  http.Handler
+	next  http.Handler
+	other http.Handler
+}
+
+func New(next http.Handler) *Outer { return &Outer{next: next} }
+
+func NewWith(next http.Handler) *Outer { o := &Outer{}; fill(&o.other, next); return o }
+func fill(at *http.Handler, next http.Handler) { *at = next }
+
+var mux = http.NewServeMux()
+
+func Handler() http.Handler { return mux }
+
+func (o *Outer) ServeHTTP(w http.ResponseWriter, r *http.Request) { o.mu.Lock(); defer o.mu.Unlock(); %s.ServeHTTP(w, r) }
+`
+	const store = `package store
+
+import "sync"
+
+type Store struct {
+	mu sync.RWMutex
+	n  int
+}
+
+func (s *Store) Get() int    { s.mu.RLock(); defer s.mu.RUnlock(); return s.n }
+func (s *Store) Double() int { s.mu.RLock(); defer s.mu.RUnlock(); return 2 * s.n }
+func (s *Store) Set()        { s.mu.Lock(); s.n = 1; s.mu.Unlock() }
+func (s *Store) Peek() int   { return s.n }
+`
+	const main = `package main
+
+import (
+	"net/http"
+	"time"
+
+	"example.com/demo/gate"
+	"example.com/demo/store"
+)
+
+type server struct{ s *store.Store }
+
+type route struct {
+	path string
+	h    http.HandlerFunc
+}
+
+func (sv *server) set(w http.ResponseWriter, r *http.Request)  { sv.s.Set() }
+func (sv *server) peek(w http.ResponseWriter, r *http.Request) { sv.s.Peek() }
+func (sv *server) loop()                                       { for { time.Sleep(time.Second); sv.s.Set() } }
+
+func forward(w http.ResponseWriter, r *http.Request) { again(w, r) }
+func again(w http.ResponseWriter, r *http.Request)   { http.DefaultServeMux.ServeHTTP(w, r) }
+
+func main() {
+	g, s := &gate.Gate{}, &server{&store.Store{}}
+	_ = g
+	%s
+	http.ListenAndServe("localhost:0", nil)
+}
+`
+	const routes = `
+func (sv *server) routes() []route { return []route{{"/set", sv.set}, {"/peek", sv.peek}} }
+`
+	const (
+		holds    = "g.mu.Lock(); defer g.mu.Unlock(); next(w, r)"
+		releases = "g.mu.Lock(); g.mu.Unlock(); next(w, r)"
+	)
+	for _, tc := range []struct {
+		name, gate, routes string
+		open               string // a part of the assumption, or "" for a proof
+	}{
+		{"a lock around the handlers", holds, `http.HandleFunc("/set", g.Wrap(s.set)); http.HandleFunc("/peek", g.Wrap(s.peek))`, "holds a lock that protects it"},
+		{"a lock around one handler", holds, `http.HandleFunc("/set", s.set); http.HandleFunc("/peek", s.peek); http.HandleFunc("/other", g.Wrap(func(w http.ResponseWriter, r *http.Request) { println() }))`, ""},
+		{"a lock around a wrapped handler", holds, `http.Handle("/set", http.StripPrefix("/a", g.Wrap(s.set))); http.HandleFunc("/peek", g.Wrap(http.StripPrefix("/a", http.HandlerFunc(s.peek)).ServeHTTP))`, "No middleware holds a lock"},
+		{"a lock around a handler with a router", holds, `mux := http.NewServeMux(); mux.HandleFunc("/set", s.set); mux.HandleFunc("/peek", s.peek); http.HandleFunc("/", g.Wrap(func(w http.ResponseWriter, r *http.Request) { mux.ServeHTTP(w, r) }))`, "No middleware holds a lock"},
+		{"a lock around the router", holds, `http.HandleFunc("/set", s.set); http.HandleFunc("/peek", s.peek); go http.ListenAndServe("localhost:0", g.Wrap(http.DefaultServeMux.ServeHTTP))`, "No middleware holds a lock"},
+		{"a lock around a function literal", "g.with(func() { next(w, r) })", `http.HandleFunc("/set", g.Wrap(s.set)); http.HandleFunc("/peek", g.Wrap(s.peek))`, "holds a lock that protects it"},
+		{"a lock around a helper", "g.mu.Lock(); defer g.mu.Unlock(); g.run(next, w, r)", `http.HandleFunc("/set", g.Wrap(s.set)); http.HandleFunc("/peek", g.Wrap(s.peek))`, "holds a lock that protects it"},
+		{"a helper without a lock", "g.run(next, w, r)", `http.HandleFunc("/set", g.Wrap(s.set)); http.HandleFunc("/peek", g.Wrap(s.peek))`, ""},
+		{"a lock around a router of another package", releases, `http.HandleFunc("/set", s.set); http.HandleFunc("/peek", s.peek); http.Handle("/", &outer.Outer{Table: &gate.Table{Routes: map[string]http.HandlerFunc{"/": s.peek}}})`, "No middleware holds a lock"},
+		{"a lock around a handler in a field", releases, `http.HandleFunc("/set", s.set); http.HandleFunc("/peek", s.peek); http.Handle("/", &outer.Outer{Next: http.HandlerFunc(s.peek)})`, "No middleware holds a lock"},
+		{"a lock in an object around the handlers", releases, `http.Handle("/set", outer.New(http.HandlerFunc(s.set))); http.Handle("/peek", outer.New(http.HandlerFunc(s.peek)))`, "holds a lock that protects it"},
+		{"a lock in an object around another handler", releases, `http.HandleFunc("/set", s.set); http.HandleFunc("/peek", s.peek); http.Handle("/", outer.New(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { println() })))`, ""},
+		{"a lock in an object around a router", releases, `mux := http.NewServeMux(); mux.HandleFunc("/set", s.set); mux.HandleFunc("/peek", s.peek); http.Handle("/", outer.New(mux))`, "No middleware holds a lock"},
+		{"a lock around a handler of another package", "g.mu.Lock(); http.NotFoundHandler().ServeHTTP(w, r); g.mu.Unlock(); next(w, r)", `http.HandleFunc("/set", g.Wrap(s.set)); http.HandleFunc("/peek", g.Wrap(s.peek))`, ""},
+		{"a lock around a helper that calls a router", releases, `http.HandleFunc("/set", s.set); http.HandleFunc("/peek", s.peek); http.Handle("/", outer.New(http.HandlerFunc(forward)))`, "No middleware holds a lock"},
+		{"a field that a helper sets", releases, `http.HandleFunc("/set", s.set); http.HandleFunc("/peek", s.peek); http.Handle("/", outer.NewWith(http.DefaultServeMux))`, "No middleware holds a lock"},
+		{"a router that a function returns", releases, `http.HandleFunc("/set", s.set); http.HandleFunc("/peek", s.peek); http.Handle("/", &outer.Outer{}) // Handler()`, "No middleware holds a lock"},
+		{"a released lock", releases, `http.HandleFunc("/set", g.Wrap(s.set)); http.HandleFunc("/peek", g.Wrap(s.peek))`, ""},
+		{"a goroutine", holds, `go s.loop(); http.HandleFunc("/peek", s.peek)`, ""},
+		{"a list of routes", holds, `for _, r := range s.routes() { http.HandleFunc(r.path, g.Wrap(r.h)) }`, "No middleware holds a lock"},
+		{"a local list of routes", holds, `for _, r := range []route{{"/set", s.set}, {"/peek", s.peek}} { http.HandleFunc(r.path, g.Wrap(r.h)) }`, "holds a lock that protects it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{"store/store.go": store, "gate/gate.go": fmt.Sprintf(gate, tc.gate)}
+			code := fmt.Sprintf(main, tc.routes)
+			if strings.Contains(code, "s.routes()") {
+				code += routes
+			}
+			if strings.Contains(code, "outer.") {
+				code = strings.Replace(code, "import (", "import (\n\t\"example.com/demo/outer\"", 1)
+				field := "o.Table"
+				if strings.Contains(code, "Next:") {
+					field = "o.Next"
+				}
+				if strings.Contains(code, "outer.New(") {
+					field = "o.next"
+				}
+				if strings.Contains(code, "outer.NewWith(") {
+					field = "o.other"
+				}
+				if strings.Contains(code, "// Handler()") {
+					field = "Handler()"
+				}
+				files["outer/outer.go"] = fmt.Sprintf(outer, field)
+			}
+			files["main.go"] = code
+			module(t, files)
+			findings := jsonReport(t, "-enable=protected-data", "./...").Findings
+			if len(findings) != 1 {
+				t.Fatalf("%d findings, want 1: %+v", len(findings), findings)
+			}
+			f := findings[0]
+			if (f.Confidence == report.ConfidenceProven) != (tc.open == "") || !strings.Contains(strings.Join(f.Assumptions, " "), tc.open) {
+				t.Errorf("%s with the assumptions %q", f.Confidence, f.Assumptions)
+			}
+		})
+	}
+}
+
+// TestProofDeadlock checks what the program must show for a proof that two lock orders block each other: two
+// runs, the same two locks, and nothing that keeps the runs apart.
+func TestProofDeadlock(t *testing.T) {
+	const store = `package store
+
+import "sync"
+
+type Store struct {
+	mu sync.Mutex
+	n  int
+}
+
+type Listener interface{ Changed(int) }
+
+func New() *Store { return &Store{} }
+
+func (s *Store) Add()              { s.mu.Lock(); s.n++; s.mu.Unlock() }
+func (s *Store) Notify(l Listener) { s.mu.Lock(); defer s.mu.Unlock(); l.Changed(s.n) }
+`
+	const main = `package main
+
+import (
+	"net/http"
+	"sync"
+
+	"example.com/demo/store"
+)
+
+type hub struct {
+	a, b, gate sync.Mutex
+	n          int
+	first      bool
+	ready      chan bool
+	st         *store.Store
+}
+
+func newHub() *hub { return &hub{st: store.New(), ready: make(chan bool)} }
+
+func (h *hub) takeA() { h.a.Lock(); h.n++; h.a.Unlock() }
+func (h *hub) takeB() { h.b.Lock(); h.n++; h.b.Unlock() }
+
+func main() {
+	h, other := newHub(), newHub()
+	%s
+	_ = other
+	http.ListenAndServe("localhost:0", nil)
+}
+
+%s
+`
+	bodies := map[string]string{
+		"ab":         "h.a.Lock(); defer h.a.Unlock(); h.takeB()",
+		"ba":         "h.b.Lock(); defer h.b.Unlock(); h.takeA()",
+		"add":        "h.a.Lock(); defer h.a.Unlock(); h.st.Add()",
+		"notify":     "h.st.Notify(h)",
+		"waitAB":     "<-h.ready; h.a.Lock(); defer h.a.Unlock(); h.takeB()",
+		"ifFirst":    "h.a.Lock(); defer h.a.Unlock(); if h.first { h.takeB() }",
+		"ifNotFirst": "h.b.Lock(); defer h.b.Unlock(); if !h.first { h.takeA() }",
+		"ifMode1":    "h.a.Lock(); defer h.a.Unlock(); if h.n == 1 { h.takeB() }",
+		"ifMode2":    "h.b.Lock(); defer h.b.Unlock(); switch h.n { case 1: case 2: h.takeA() }",
+		"addIf":      "h.a.Lock(); defer h.a.Unlock(); if h.first { h.st.Add() }",
+		"notifyIf":   "if !h.first { h.st.Notify(h) }",
+		"callAdd":    "if h.first { h.add() }",
+		"callAB1":    "if h.first { h.ab() }",
+		"callBA1":    "if h.first { h.ba() }",
+		"callBA2":    "if !h.first { h.ba() }",
+		"callAB":     "h.gate.Lock(); defer h.gate.Unlock(); h.ab()",
+	}
+	const (
+		twoHubs = "start with the same object"
+		order   = "in an order"
+		locked  = "holds a lock"
+		rule    = "for the same two locks"
+	)
+	for _, tc := range []struct {
+		name          string
+		first, second string // the methods that the two handlers call
+		on            string // the object of the second handler
+		open          string // a part of the assumption, or "" for a proof
+		short         bool
+	}{
+		{"one hub", "ab", "ba", "h", "", true},
+		{"a callback of another package", "add", "notify", "h", "", true},
+		{"two hubs", "ab", "ba", "other", twoHubs, true},
+		{"two hubs with a callback", "add", "notify", "other", twoHubs, false},
+		{"a lock of one caller", "callAB", "ba", "h", locked, false},
+		{"a wait", "waitAB", "ba", "h", order, false},
+		{"two values of a flag", "ifFirst", "ifNotFirst", "h", order, false},
+		{"two values of a mode", "ifMode1", "ifMode2", "h", order, false},
+		{"two values of a flag with a callback", "addIf", "notifyIf", "h", order, false},
+		{"two values of a flag before a call", "callAB1", "callBA2", "h", order, false},
+		{"one value of a flag before a call", "callAB1", "callBA1", "h", "", false},
+		{"two values of a flag before a call and a callback", "callAdd", "notifyIf", "h", order, false},
+		{"no handler", "ab", "", "h", rule, false},
+	} {
+		if testing.Short() && !tc.short {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			methods := map[string]bool{"ab": true, "ba": true, tc.first: true, tc.second: true}
+			if tc.first != "ab" && !strings.HasPrefix(tc.first, "callAB") {
+				delete(methods, "ab")
+			}
+			if tc.second != "ba" && tc.second != "" && !strings.HasPrefix(tc.second, "callBA") {
+				delete(methods, "ba")
+			}
+			if tc.first == "callAdd" {
+				methods["add"] = true
+			}
+			delete(methods, "")
+			var code string
+			for name := range methods {
+				code += fmt.Sprintf("func (h *hub) %s() { %s }\n", name, bodies[name])
+			}
+			if strings.HasPrefix(tc.second, "notify") {
+				code += "func (h *hub) Changed(n int) { h.a.Lock(); h.n = n; h.a.Unlock() }\n"
+			}
+			code += fmt.Sprintf("func (h *hub) first1(w http.ResponseWriter, r *http.Request) { h.%s() }\n", tc.first)
+			routes := `http.HandleFunc("/first", h.first1)`
+			if tc.second != "" {
+				code += fmt.Sprintf("func (h *hub) second(w http.ResponseWriter, r *http.Request) { h.%s() }\n", tc.second)
+				routes += "\n\thttp.HandleFunc(\"/second\", " + tc.on + ".second)"
+			}
+			module(t, map[string]string{"store/store.go": store, "main.go": fmt.Sprintf(main, routes, code)})
+			findings := jsonReport(t, "-enable=lock-order-inversion", "./...").Findings
+			if len(findings) != 1 {
+				t.Fatalf("%d findings, want 1: %+v", len(findings), findings)
+			}
+			f := findings[0]
+			if (f.Confidence == report.ConfidenceProven) != (tc.open == "") || !strings.Contains(strings.Join(f.Assumptions, " "), tc.open) {
+				t.Errorf("%s with the assumptions %q, want %q", f.Confidence, f.Assumptions, tc.open)
+			}
+		})
+	}
+}

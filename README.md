@@ -406,6 +406,16 @@ gotcha assumes that a handler gets requests if the code gives it to a function t
 registers it, such as `http.HandleFunc`. It does not examine if the program serves the
 router or the server that has the handler.
 
+Middleware can hold a lock while it calls the next handler. There is then no proof for the
+handlers that it gets. If it gets a router, there is no proof for two requests at all. There
+is also no proof if the two runs need different values of one field, such as a mode: possibly,
+the program never does both. The finding is then `likely`.
+
+A finding of `lock-order-inversion` is `proven` if two runs take the same two locks in
+opposite orders. Both locks must be the same, and no caller of the two functions can hold
+another lock. gotcha also proves this for two packages, such as a store that calls a
+listener while it holds its lock.
+
 For the best result, name all the packages of the program: use `./...`.
 
 #### Support for a finding

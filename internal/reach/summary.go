@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/ryanfowler/gotcha/internal/claim"
+	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -62,6 +63,13 @@ type Summary struct {
 	Made []string `json:"made,omitempty"`
 	// Makes tells where the package makes objects of the struct types; see instances.
 	Makes map[string]making `json:"makes,omitempty"`
+	// Gates names the functions that possibly hold a lock while they call the request handler
+	// that they get, as middleware does. Routed names the functions that get a router, or another
+	// handler that can call all the handlers. Gated is true if a function holds a lock while
+	// it calls such a handler that is no parameter.
+	Gates  []string `json:"gates,omitempty"`
+	Routed []string `json:"routed,omitempty"`
+	Gated  bool     `json:"gated,omitempty"`
 	// Reflects is true if the package also makes objects of types that Makes cannot tell.
 	Reflects bool `json:"reflects,omitempty"`
 	// Initial holds the function of each call in the initial value of a package variable.
@@ -89,6 +97,11 @@ type lockAcq struct {
 	Line   int        `json:"l"`
 	Column int        `json:"c"`
 	Gates  []lockGate `json:"g,omitempty"`
+	// At is the lock in the frame of Func, or nil if it has no name there, or if Func also
+	// takes the lock at a place with other gates.
+	At    *claim.Object     `json:"at,omitempty"`
+	After engine.Wait       `json:"r,omitempty"`  // see claim.Access
+	Tests engine.FieldTests `json:"ts,omitempty"` // the acquisition needs these results
 }
 
 // lockEdge records one site where a function acquires To while holding From.
@@ -105,6 +118,11 @@ type lockEdge struct {
 	Line     int        `json:"l"`
 	Column   int        `json:"c"`
 	Gates    []lockGate `json:"g,omitempty"`
+	// Held and Taken are the locks From and To in the frame of Func, or nil.
+	Held  *claim.Object     `json:"h,omitempty"`
+	Taken *claim.Object     `json:"t,omitempty"`
+	After engine.Wait       `json:"r,omitempty"`  // see claim.Access
+	Tests engine.FieldTests `json:"ts,omitempty"` // see lockAcq
 }
 
 // lockGate is an additional lock held at a lock acquisition or call site.
@@ -112,6 +130,9 @@ type lockGate struct {
 	ID   string `json:"id"`
 	Name string `json:"n,omitempty"`
 	Excl bool   `json:"x,omitempty"`
+	// At is the lock in the frame of the caller, for a lock that is held at a call. It is
+	// nil if the caller holds two locks with this ID.
+	At *claim.Object `json:"at,omitempty"`
 }
 
 // entry is a function that a server runs for each request, or a goroutine that
@@ -127,6 +148,9 @@ type entry struct {
 	Conn bool `json:"c,omitempty"`
 	// Locked is true if the code calls Func only with a lock held.
 	Locked bool `json:"k,omitempty"`
+	// Through names the functions of other packages that get Func before it gets requests. One
+	// of them can hold a lock; see Summary.Gates.
+	Through []string `json:"th,omitempty"`
 }
 
 // root names a shared object by the type of a parameter that leads to it. An
@@ -148,6 +172,8 @@ type call struct {
 	Callee string `json:"f,omitempty"`
 	Iface  string `json:"i,omitempty"` // for a call of Method through an interface
 	Method string `json:"m,omitempty"`
+	// Tests are the results of the tests of fields that the call needs.
+	Tests engine.FieldTests `json:"ts,omitempty"`
 	// Args holds the objects that the call passes, by the index of the
 	// parameter. A nil entry is an object that has no name in the caller.
 	Args []*claim.Object `json:"a,omitempty"`

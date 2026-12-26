@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -479,7 +480,7 @@ func HoldGateAndAB(s *shared.State) {
 		summaries = append(summaries, r.Result.(*Summary))
 	}
 	got := Join(summaries).LockOrderInversions(map[string]bool{report.RuleLockOrder: true})
-	foundAB := slices.ContainsFunc(got, func(f report.Finding) bool {
+	foundAB := slices.ContainsFunc(got, func(f claim.Finding) bool {
 		return strings.Contains(f.Symbol, "State.A<->State.B")
 	})
 	if !foundAB {

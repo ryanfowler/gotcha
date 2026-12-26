@@ -539,7 +539,7 @@ func (s *S) BA() {
 		for _, f := range r.Result.(*locks.Result).Findings {
 			if f.Rule == report.RuleLockOrder {
 				found = true
-				if f.Claim == nil || !f.Claim.Deadlock || len(f.Claim.Changes) != 1 {
+				if f.Claim == nil || !f.Claim.Deadlock() || len(f.Claim.Changes) != 1 {
 					t.Errorf("expected Deadlock claim with 1 change, got %+v", f.Claim)
 				}
 			}

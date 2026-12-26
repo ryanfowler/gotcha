@@ -35,7 +35,11 @@ type Place struct {
 // other accesses of a claim. The lock of a caller can do this: package reach finds it.
 type Access struct {
 	Place
-	Write bool `json:"w,omitempty"`
+	// Also is set for an order of two locks only. The access gets one of the locks while
+	// it holds the other one. Object is one lock, and Also is the other one. They are in
+	// the same order for all the accesses of a claim. Also is global if Object is global.
+	Also  *Object `json:"also,omitempty"`
+	Write bool    `json:"w,omitempty"`
 	// Atomic is true for an atomic operation. The author of such a change expects
 	// that other goroutines use the data.
 	Atomic bool `json:"a,omitempty"`
@@ -43,6 +47,9 @@ type Access struct {
 	// cannot come at the same time: it can wait before the access, for example. Only an
 	// access with engine.NoWait is a proof, and one with engine.Waits gives no support.
 	After engine.Wait `json:"r,omitempty"`
+	// Tests are the results of the tests of fields that the function needs to make the access.
+	// If the other access needs a different result, one program possibly makes only one of them.
+	Tests engine.FieldTests `json:"ts,omitempty"`
 }
 
 // FuncID names a function in the whole program: its full name, with the path of
@@ -91,6 +98,9 @@ const (
 	SameTime
 	// NoLock: no lock of a caller protects the use.
 	NoLock
+	// NoGate: no code around the request handlers, such as middleware, holds a lock while it
+	// calls them. Such a lock lets only one of two requests run.
+	NoGate
 	// NoOrder: no other event puts one access after the other one.
 	NoOrder
 
@@ -121,6 +131,7 @@ func (s Shown) Open() []string {
 		SameInstance: "The two runs start with the same object, although the program can make more than one object of this type.",
 		SameTime:     "The two runs can be at the same time.",
 		NoLock:       "No caller of the marked code holds a lock that protects it.",
+		NoGate:       "No middleware holds a lock while it calls the two handlers.",
 		NoOrder:      "Nothing else puts the two accesses in an order, such as an operation on a channel.",
 	} {
 		if !s[c] {
@@ -130,11 +141,11 @@ func (s Shown) Open() []string {
 	return out
 }
 
-// Evidence returns how well two runs that meet show the defect. A program seldom has two
-// objects of one type with which runs start. Thus SameInstance can be open: the finding is
-// then an assumption, but a rule that needs a proof reports it.
+// Evidence returns how well two runs that meet show the defect. SameInstance and NoGate can be
+// open: a program seldom has two objects of one type with which runs start, or a lock around
+// its handlers. The finding then has an assumption, but a rule that needs a proof reports it.
 func (s Shown) Evidence() Evidence {
-	s[SameInstance] = true
+	s[SameInstance], s[NoGate] = true, true
 	if s.Doubts() == 0 {
 		return Proof
 	}
@@ -155,10 +166,44 @@ type Claim struct {
 	// every call of the function in the program passes a new object there, the use
 	// cannot race, and the finding is wrong.
 	Private *Place `json:"private,omitempty"`
-	// Deadlock is true when the claim describes two opposite lock orders
-	// rather than a data read/write conflict.
-	Deadlock bool `json:"deadlock,omitempty"`
 }
+
+// LockOrder is a place where a function takes one lock while it holds another one.
+type LockOrder struct {
+	Func        string // see FuncID
+	Held, Taken Object
+	After       engine.Wait       // see Access
+	Tests       engine.FieldTests // see Access
+}
+
+// OneRoot reports whether one object of the function leads to both locks, apart from package
+// variables. The run of the function then tells which two locks it takes.
+func (o LockOrder) OneRoot() bool {
+	return o.Held.Global != "" || o.Taken.Global != "" || o.Held.Param == o.Taken.Param
+}
+
+// OppositeOrders returns the claim that two runs take the same two locks at the same time,
+// one of them in the order use and the other one in the order change. The lock that one run
+// holds is the lock that the other one takes. The result is nil if the names of the locks
+// cannot show that: two parameters lead to the locks of one function, or only one of the
+// functions gets to a lock through a package variable.
+func OppositeOrders(use, change LockOrder) *Claim {
+	global := func(o Object) bool { return o.Global != "" }
+	if !use.OneRoot() || !change.OneRoot() || global(use.Taken) != global(change.Held) || global(use.Held) != global(change.Taken) {
+		return nil
+	}
+	useFirst, useSecond, changeFirst, changeSecond := use.Taken, use.Held, change.Held, change.Taken
+	if global(useFirst) {
+		useFirst, useSecond, changeFirst, changeSecond = useSecond, useFirst, changeSecond, changeFirst
+	}
+	return &Claim{
+		Use:     Access{Place: Place{Func: use.Func, Object: useFirst}, Also: &useSecond, After: use.After, Tests: use.Tests},
+		Changes: []Access{{Place: Place{Func: change.Func, Object: changeFirst}, Also: &changeSecond, After: change.After, Tests: change.Tests}},
+	}
+}
+
+// Deadlock reports whether the claim is about two opposite lock orders, and not about data.
+func (c *Claim) Deadlock() bool { return c.Use.Also != nil }
 
 // NeedSupport returns the claim c for a finding that is reported only with
 // support, as for a rule with the selection report.IfSupported. A nil claim gives a

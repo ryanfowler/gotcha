@@ -974,7 +974,7 @@ func (p *protection) claimWith(a *dataAccess, writes []*dataAccess) *claim.Claim
 	if !ok {
 		return nil
 	}
-	c := &claim.Claim{Use: claim.Access{Place: claim.PlaceAt(a.fi.Fn, use), Write: a.write, After: p.ordersData(a)}}
+	c := &claim.Claim{Use: claim.Access{Place: claim.PlaceAt(a.fi.Fn, use), Write: a.write, After: p.ordersData(a), Tests: engine.TestsBefore(a.instr)}}
 	if a.from == nil {
 		if fa, ok := a.base.(*ssa.FieldAddr); ok {
 			c.Private = p.privateParamAt(a.fi, fa, a.instr)
@@ -985,7 +985,7 @@ func (p *protection) claimWith(a *dataAccess, writes []*dataAccess) *claim.Claim
 			continue
 		}
 		if object, ok := engine.ResolveLockKey(w.object(), w.fi.Fn); ok {
-			c.Changes = append(c.Changes, claim.Access{Place: claim.PlaceAt(w.fi.Fn, object), Write: true, After: p.prog.WaitsBefore(w.instr)})
+			c.Changes = append(c.Changes, claim.Access{Place: claim.PlaceAt(w.fi.Fn, object), Write: true, After: p.prog.WaitsBefore(w.instr), Tests: engine.TestsBefore(w.instr)})
 		}
 	}
 	for _, w := range p.data[a.data] {
