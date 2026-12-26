@@ -192,9 +192,12 @@ func (*GuessableTexts) AFact() {}
 
 // RedirectCheck is the fact that a function examines the address of a redirect, but accepts an address of a different website.
 type RedirectCheck struct {
-	Param   int    // the index of the parameter with the address, without the receiver
+	Param   int    // the index of the parameter with the address, without the receiver, or RedirectOfRequest
 	Accepts string // the address that the function accepts, as in /\evil.example
 }
+
+// RedirectOfRequest is the Param of a function that reads the address from a request.
+const RedirectOfRequest = -1
 
 func (*RedirectCheck) AFact() {}
 

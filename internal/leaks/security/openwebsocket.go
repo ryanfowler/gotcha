@@ -1,6 +1,7 @@
 package security
 
 import (
+	"go/types"
 	"slices"
 	"strings"
 
@@ -200,8 +201,11 @@ func requestFuncs(fn *ssa.Function) []*ssa.Function {
 }
 
 // isRequestParam reports whether param is a request or the context of a framework that has one.
-func isRequestParam(param *ssa.Parameter) bool {
-	name := param.Type().String()
+func isRequestParam(param *ssa.Parameter) bool { return isRequestType(param.Type()) }
+
+// isRequestType reports whether t is a request or the context of a framework that has one.
+func isRequestType(t types.Type) bool {
+	name := t.String()
 	return name == "*net/http.Request" || name == "*github.com/gin-gonic/gin.Context" || strings.HasPrefix(name, "github.com/labstack/echo/") || strings.HasPrefix(name, "*github.com/labstack/echo/")
 }
 

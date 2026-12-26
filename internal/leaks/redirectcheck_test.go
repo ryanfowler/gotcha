@@ -298,6 +298,31 @@ func helper(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func targetOf(r *http.Request, fallback string) string {
+	next := strings.TrimSpace(r.FormValue("next"))
+	if strings.HasPrefix(next, "/") && !strings.HasPrefix(next, "//") {
+		return next
+	}
+	return fallback
+}
+
+func usesTargetOf(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, targetOf(r, "/"), http.StatusFound) // want "targetOf for a text of the request accepts"
+}
+
+func addsHostToTarget(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, "https://example.com"+targetOf(r, "/"), http.StatusFound)
+}
+
+func inHeader(w http.ResponseWriter, r *http.Request) {
+	next := r.FormValue("next")
+	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") {
+		next = "/"
+	}
+	w.Header().Set("Location", next) // want "the check for the text"
+	w.WriteHeader(http.StatusFound)
+}
+
 func onlyFolder(w http.ResponseWriter, r *http.Request) {
 	next := r.FormValue("next")
 	if !strings.HasPrefix(next, "/app/") {
@@ -313,7 +338,11 @@ func TestWeakRedirectCheckOfOtherPackage(t *testing.T) {
 	runFiles(t, report.RuleWeakRedirectCheck, map[string]string{
 		"auth/auth.go": `package auth
 
-import "strings"
+import (
+	"errors"
+	"net/http"
+	"strings"
+)
 
 type Auth struct{}
 
@@ -329,6 +358,14 @@ func (Auth) Next(next string) string {
 		return next
 	}
 	return "/"
+}
+
+func Target(r *http.Request) (string, error) {
+	next := r.URL.Query().Get("next")
+	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") {
+		return "", errors.New("wrong address")
+	}
+	return next, nil
 }
 
 func SafePath(next string) string {
@@ -351,6 +388,14 @@ func login(w http.ResponseWriter, r *http.Request, a auth.Auth) {
 
 func expression(w http.ResponseWriter, r *http.Request, a auth.Auth) {
 	http.Redirect(w, r, auth.Auth.Next(a, r.URL.Query().Get("next")), http.StatusFound) // want "Next for the text"
+}
+
+func target(w http.ResponseWriter, r *http.Request) {
+	next, err := auth.Target(r)
+	if err != nil {
+		return
+	}
+	http.Redirect(w, r, next, http.StatusFound) // want "Target for a text of the request accepts"
 }
 
 func logout(w http.ResponseWriter, r *http.Request) {
