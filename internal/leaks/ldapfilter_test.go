@@ -66,7 +66,7 @@ func search(filter string) {
 func direct(w http.ResponseWriter, r *http.Request) {
 	ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, "(uid="+r.FormValue("name")+")", nil, nil) // want "the filter contains the text that FormValue gives"
 	search("(cn=" + r.FormValue("cn") + ")") // want "search puts the text that FormValue gives into the filter"
-	dir.Login(conn, r.FormValue("user"), r.FormValue("password")) // want "Login puts the text that FormValue gives into the filter at dir/dir.go:"
+	dir.Login(conn, r.FormValue("user"), r.FormValue("password")) // want "Login puts the text that FormValue gives into the filter at dir.go:"
 	dir.Safe(conn, r.FormValue("other"))
 }
 
