@@ -37,7 +37,9 @@ var ldapFlow = requestFlow{
 		"strings": "TrimSpace TrimPrefix TrimSuffix ToLower ToUpper",
 		"fmt":     "Sprintf",
 	}),
-	uses: func(_ *ssa.Call, name string, _ ssa.Value) bool {
+	uses: func(call *ssa.Call, name string, arg ssa.Value) bool {
+		return getsLDAPName.Has(name) || name == "errors.New" || replacesText.Has(name) && arg == call.Call.Args[2] && arg != call.Call.Args[0]
+	},
 		return getsLDAPName.Has(name) || name == "errors.New"
 	},
 }
