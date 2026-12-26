@@ -98,6 +98,17 @@ const (
 // that does not know a condition cannot make a proof.
 type Shown [conditions]bool
 
+// Doubts returns the number of conditions that the program does not show.
+func (s Shown) Doubts() int {
+	n := 0
+	for _, shown := range s {
+		if !shown {
+			n++
+		}
+	}
+	return n
+}
+
 // Open returns the text of each assumption that is left, one for each condition that the
 // program does not show.
 func (s Shown) Open() []string {

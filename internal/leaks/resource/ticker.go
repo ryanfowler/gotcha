@@ -79,7 +79,7 @@ func CheckStoppedTickers(c *inspect.Checker) {
 		if inspect.IsPointerTo(ticker.Type(), "time.Timer") {
 			kind = "timer"
 		}
-		c.Emit(receive.Parent(), report.RuleGoroutineLeak, engine.PosOf(receive), "goroutine-leak",
+		f := c.Emit(receive.Parent(), report.RuleGoroutineLeak, engine.PosOf(receive), "goroutine-leak",
 			"the goroutine waits forever after the "+kind+" stops",
 			fmt.Sprintf("Stop at %s stops the %s but does not close its channel, so the goroutine blocks here forever; also wait for a done channel or a context in a select statement",
 				c.At(stop.Pos()), kind),
@@ -88,6 +88,9 @@ func CheckStoppedTickers(c *inspect.Checker) {
 				{Pos: stop.Pos(), Label: "the channel gets no more values after this"},
 				{Pos: engine.PosOf(receive), Label: "the goroutine blocks here", Kind: report.StepConflict},
 			})
+		if f != nil {
+			f.Trigger = "The code stops the " + kind + " while the goroutine runs."
+		}
 	}
 }
 

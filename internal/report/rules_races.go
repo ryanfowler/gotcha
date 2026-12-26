@@ -84,7 +84,7 @@ var racesRules = []RuleInfo{
 		Fix:         "Copy any needed data before calling Put, and do not return a pooled object or slice backed by it when Put is deferred.",
 		Consequence: ConsequenceCorruption,
 		Trigger:     "Another goroutine gets the object from the pool before the marked use.",
-		Shows:       "The function uses the object after it gives the object back, on one path.",
+		Shows:       "One path of the function gives the object back, and then uses it or gives it back again.",
 	},
 	{
 		ID:          RulePoolAfterFailure,

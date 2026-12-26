@@ -78,7 +78,7 @@ var locksRules = []RuleInfo{
 		Fix:         "Release the lock first, or split the locked logic into an internal helper.",
 		Consequence: ConsequenceDeadlock,
 		Trigger:     triggerPath,
-		Shows:       "The same goroutine takes both locks, and the function that has the second lock always runs it.",
+		Shows:       "One goroutine takes the lock two times on the path of the evidence, and no code releases it between them.",
 	},
 	{
 		ID:          RuleLockOrder,

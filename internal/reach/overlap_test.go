@@ -1,6 +1,7 @@
 package reach
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -85,8 +86,10 @@ func TestOpenConditions(t *testing.T) {
 			{Func: "p.read", Frame: shared, In: "p.main"},
 			{Func: "p.write", Frame: shared, In: "p.main"},
 			{Func: "p.locked", Frame: shared, In: "p.main", Locked: true},
+			{Func: "p.waiter", Frame: shared, In: "p.main"},
 			{Func: "p.loop", Frame: shared, In: "p.main", Loop: true},
 		},
+		Calls: []call{{Caller: "p.waiter", Callee: "p.guarded", Args: []*claim.Object{{}}, Guarded: true}},
 	}})
 	access := func(fn, path string, after engine.Wait) claim.Access {
 		return claim.Access{Place: claim.Place{Func: fn, Object: claim.Object{Path: path}}, After: after}
@@ -101,6 +104,7 @@ func TestOpenConditions(t *testing.T) {
 		{"all shown", access("p.read", "n", 0), []claim.Access{access("p.write", "n", 0)}, nil, "p.write"},
 		{"an element", access("p.read", "[*]", 0), []claim.Access{access("p.write", "[*]", 0)}, []string{"same element"}, "p.write"},
 		{"a caller with a lock", access("p.locked", "n", 0), []claim.Access{access("p.write", "n", 0)}, []string{"holds a lock"}, "p.write"},
+		{"a caller that waits", access("p.guarded", "n", 0), []claim.Access{access("p.write", "n", 0)}, []string{"in an order"}, "p.write"},
 		{"a wait before the use", access("p.read", "n", engine.MayWait), []claim.Access{access("p.write", "n", 0)}, []string{"in an order"}, "p.write"},
 		{"a wait before the change", access("p.read", "n", 0), []claim.Access{access("p.write", "n", engine.Waits)}, []string{"in an order"}, "p.write"},
 		{"two conditions", access("p.locked", "[*]", 0), []claim.Access{access("p.write", "[*]", 0)}, []string{"same element", "holds a lock"}, "p.write"},
@@ -122,6 +126,14 @@ func TestOpenConditions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestShown checks that nothing is shown by default, and that each condition has a text.
+func TestShown(t *testing.T) {
+	var shown claim.Shown
+	if open := shown.Open(); len(open) != len(shown) || shown.Doubts() != len(shown) || slices.Contains(open, "") {
+		t.Errorf("open conditions = %q", open)
 	}
 }
 

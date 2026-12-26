@@ -70,6 +70,6 @@ var unsafeRules = []RuleInfo{
 		Fix:         "Copy the data to C memory, or pass a runtime/cgo.Handle.",
 		Consequence: ConsequenceCrash,
 		Trigger:     "The program does the marked call to C.",
-		Shows:       "The types tell that the memory contains Go pointers.",
+		Assumes:     "The memory has a Go pointer in that place, and not nil.",
 	},
 }

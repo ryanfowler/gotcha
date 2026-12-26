@@ -43,8 +43,8 @@ func (p *Program) meet(c *claim.Claim) overlap {
 	least := math.MaxInt
 	for _, change := range c.Changes {
 		for m := range p.meetings(c.Use.Place, change.Place) {
-			open := p.shown(m, c.Use, change).Open()
-			doubt := 2 * len(open)
+			shown := p.shown(m, c.Use, change)
+			doubt := 2 * shown.Doubts()
 			if m.a.from.loop || m.b.from.loop {
 				doubt++
 			}
@@ -52,8 +52,8 @@ func (p *Program) meet(c *claim.Claim) overlap {
 				continue
 			}
 			least = doubt
-			best = overlap{use: p.path(m.a), change: p.path(m.b), open: open}
-			if len(open) == 0 {
+			best = overlap{use: p.path(m.a), change: p.path(m.b), open: shown.Open()}
+			if len(best.open) == 0 {
 				best.evidence = claim.Proof
 			}
 			if doubt == 0 {

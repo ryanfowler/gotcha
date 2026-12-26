@@ -11,7 +11,7 @@ var leaksRules = []RuleInfo{
 		Fix:         "For a send, buffer the channel with capacity 1. For a receive, defer the close of the channel. Or select on ctx.Done() in the goroutine.",
 		Consequence: ConsequenceLeak,
 		Trigger:     "The function takes the marked return. Each such call leaves a goroutine.",
-		Shows:       "The channel is local, and the function shows all the code that uses it.",
+		Shows:       "The analyzed code shows all the code that uses the channel, and none of it ends the wait.",
 	},
 	{
 		ID:          RuleMissingSignal,
