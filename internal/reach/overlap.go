@@ -82,6 +82,7 @@ func (p *Program) shown(m meeting, use, change claim.Access) claim.Shown {
 		claim.SameInstance: p.sameInstance(m.a, m.b),
 		claim.SameTime:     true,
 		claim.NoLock:       !locked,
+		claim.NoGate:       !p.gated || m.a.loop != loop{} || m.b.loop != loop{},
 		claim.NoOrder:      !guarded && use.After == engine.NoWait && change.After == engine.NoWait,
 	}
 }

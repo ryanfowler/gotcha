@@ -1,0 +1,75 @@
+package engine
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+
+	"golang.org/x/tools/go/ssa"
+)
+
+// FieldTests holds the results of the tests of fields that code needs to run, such as
+// h.mode == 1. The key names the field. The tests of a field are in order.
+type FieldTests map[string][]string
+
+// TestsBefore returns the tests of fields that lead to instr in its function.
+func TestsBefore(instr ssa.Instruction) FieldTests {
+	var tests FieldTests
+	Conditions(instr, func(branch *ssa.If, holds bool) {
+		cond, holds := PeelNot(branch.Cond, holds)
+		test := ""
+		if cmp, ok := cond.(*ssa.BinOp); ok {
+			cond, test = cmp.X, cmp.Op.String()+cmp.Y.String()
+			if _, ok := cond.(*ssa.Const); ok {
+				cond, test = cmp.Y, cmp.X.String()+cmp.Op.String()
+			}
+		}
+		if key, ok := loadedField(cond); ok {
+			tests = tests.With(FieldTests{key.PkgPath + "." + key.String(): {fmt.Sprintf("%s %t", test, holds)}})
+		}
+	})
+	return tests
+}
+
+// With returns the tests of both t and o.
+func (t FieldTests) With(o FieldTests) FieldTests {
+	if len(o) == 0 {
+		return t
+	}
+	out := maps.Clone(o)
+	for key, tests := range t {
+		all := slices.Concat(tests, o[key])
+		slices.Sort(all)
+		out[key] = slices.Compact(all)
+	}
+	return out
+}
+
+// Differ reports whether t and o need different results of the tests of one field. Possibly
+// the field then never has a value for both.
+func (t FieldTests) Differ(o FieldTests) bool {
+	for key, tests := range t {
+		if others, ok := o[key]; ok && !slices.Equal(tests, others) {
+			return true
+		}
+	}
+	return false
+}
+
+// loadedField returns the field that v loads, also with sync/atomic.
+func loadedField(v ssa.Value) (FieldKey, bool) {
+	var addr ssa.Value
+	switch x := v.(type) {
+	case *ssa.UnOp:
+		addr = x.X
+	case *ssa.Call:
+		if x.Call.IsInvoke() || len(x.Call.Args) != 1 {
+			return FieldKey{}, false
+		}
+		addr = x.Call.Args[0] // (*atomic.Bool).Load
+	}
+	if fa, ok := addr.(*ssa.FieldAddr); ok {
+		return ResolveFieldKey(fa)
+	}
+	return FieldKey{}, false
+}

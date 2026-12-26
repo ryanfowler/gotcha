@@ -148,7 +148,8 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 		s.Loops = append(s.Loops, id)
 	}
 	for _, site := range fi.Calls {
-		c := call{Caller: id, Async: site.Async, Again: s.prog.InLoop(site.Instr), Many: engine.RunsMany(site.Instr), Locked: passes || site.Held.MayHold()}
+		c := call{Caller: id, Async: site.Async, Again: s.prog.InLoop(site.Instr), Many: engine.RunsMany(site.Instr), Locked: passes || site.Held.MayHold(), Tests: engine.TestsBefore(site.Instr)}
+		s.Gated = s.Gated || !site.Async && c.Locked && runsHandler(site.Instr.Common())
 		if site.Async {
 			c.Joined, c.Guarded = joins(site.Instr), reserved(site.Instr, 0)
 			c.Single = s.flags.single(fi, site.Instr, site.Instr.Common().StaticCallee())
@@ -705,6 +706,24 @@ var requestTypes = map[string]bool{
 	"*github.com/gofiber/fiber/v2.Ctx":                            true,
 	"github.com/gofiber/fiber/v3.Ctx":                             true,
 	"*github.com/modelcontextprotocol/go-sdk/mcp.CallToolRequest": true,
+}
+
+// runsHandler reports whether the call can run a request handler that the package does not
+// know: a function value, a method of an interface, or the next handler of Gin and Fiber.
+func runsHandler(c *ssa.CallCommon) bool {
+	callee := c.StaticCallee()
+	if callee == nil {
+		_, builtin := c.Value.(*ssa.Builtin)
+		return !builtin && isRequest(c.Signature())
+	}
+	switch callee.Name() {
+	case "ServeHTTP": // of a router, such as http.ServeMux
+		return engine.IsStdlibPkg(packagePath(callee))
+	case "Next":
+		recv := callee.Signature.Recv()
+		return recv != nil && requestTypes[types.TypeString(recv.Type(), nil)]
+	}
+	return false
 }
 
 // isRequest reports whether a function has the parameters of a request

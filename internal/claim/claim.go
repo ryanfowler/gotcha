@@ -95,6 +95,9 @@ const (
 	SameTime
 	// NoLock: no lock of a caller protects the use.
 	NoLock
+	// NoGate: no code around the request handlers, such as middleware, holds a lock while it
+	// calls them. Such a lock lets only one of two requests run.
+	NoGate
 	// NoOrder: no other event puts one access after the other one.
 	NoOrder
 
@@ -125,6 +128,7 @@ func (s Shown) Open() []string {
 		SameInstance: "The two runs start with the same object, although the program can make more than one object of this type.",
 		SameTime:     "The two runs can be at the same time.",
 		NoLock:       "No caller of the marked code holds a lock that protects it.",
+		NoGate:       "No middleware holds a lock while it calls the two handlers.",
 		NoOrder:      "Nothing else puts the two accesses in an order, such as an operation on a channel.",
 	} {
 		if !s[c] {
@@ -134,11 +138,11 @@ func (s Shown) Open() []string {
 	return out
 }
 
-// Evidence returns how well two runs that meet show the defect. A program seldom has two
-// objects of one type with which runs start. Thus SameInstance can be open: the finding is
-// then an assumption, but a rule that needs a proof reports it.
+// Evidence returns how well two runs that meet show the defect. SameInstance and NoGate can be
+// open: a program seldom has two objects of one type with which runs start, or a lock around
+// its handlers. The finding then has an assumption, but a rule that needs a proof reports it.
 func (s Shown) Evidence() Evidence {
-	s[SameInstance] = true
+	s[SameInstance], s[NoGate] = true, true
 	if s.Doubts() == 0 {
 		return Proof
 	}
@@ -165,7 +169,8 @@ type Claim struct {
 type LockOrder struct {
 	Func        string // see FuncID
 	Held, Taken Object
-	After       engine.Wait // see Access
+	After       engine.Wait       // see Access
+	Tests       engine.FieldTests // the function needs these results to take the locks
 }
 
 // OneRoot reports whether one object of the function leads to both locks, apart from package
@@ -183,6 +188,9 @@ func OppositeOrders(use, change LockOrder) *Claim {
 	global := func(o Object) bool { return o.Global != "" }
 	if !use.OneRoot() || !change.OneRoot() || global(use.Taken) != global(change.Held) || global(use.Held) != global(change.Taken) {
 		return nil
+	}
+	if use.Tests.Differ(change.Tests) {
+		use.After = max(use.After, engine.MayWait) // the field can tell which order the program uses
 	}
 	useFirst, useSecond, changeFirst, changeSecond := use.Taken, use.Held, change.Held, change.Taken
 	if global(useFirst) {

@@ -169,62 +169,9 @@ func (ds *deadlockState) reportInversion(orders, opposite []*lockOrder) bool {
 // lockOrderClaim states that two runs take the locks of a and b at the same time.
 func lockOrderClaim(a, b *lockOrder) *claim.Claim {
 	order := func(o *lockOrder) claim.LockOrder {
-		return claim.LockOrder{Func: claim.FuncID(o.fn), Held: claim.ObjectAt(o.fromKey), Taken: claim.ObjectAt(o.toKey), After: o.after}
+		return claim.LockOrder{Func: claim.FuncID(o.fn), Held: claim.ObjectAt(o.fromKey), Taken: claim.ObjectAt(o.toKey), After: o.after, Tests: engine.TestsBefore(o.instr)}
 	}
-	use := order(b)
-	if differentTests(a.instr, b.instr) {
-		use.After = max(use.After, engine.MayWait) // the field can tell which order the program uses
-	}
-	return claim.OppositeOrders(use, order(a))
-}
-
-// differentTests reports whether a and b run after different results of the tests of one
-// field, such as h.mode == 1 and h.mode == 2.
-func differentTests(a, b ssa.Instruction) bool {
-	tests := func(instr ssa.Instruction) map[engine.FieldKey][]string {
-		found := make(map[engine.FieldKey][]string)
-		engine.Conditions(instr, func(branch *ssa.If, holds bool) {
-			cond, holds := engine.PeelNot(branch.Cond, holds)
-			test := ""
-			if cmp, ok := cond.(*ssa.BinOp); ok {
-				cond, test = cmp.X, cmp.Op.String()+cmp.Y.String()
-				if _, ok := cond.(*ssa.Const); ok {
-					cond, test = cmp.Y, cmp.X.String()+cmp.Op.String()
-				}
-			}
-			if key, ok := fieldOf(cond); ok {
-				found[key] = append(found[key], fmt.Sprintf("%s %t", test, holds))
-			}
-		})
-		return found
-	}
-	others := tests(b)
-	for key, found := range tests(a) {
-		slices.Sort(found)
-		slices.Sort(others[key])
-		if other, ok := others[key]; ok && !slices.Equal(found, other) {
-			return true
-		}
-	}
-	return false
-}
-
-// fieldOf returns the field that v loads, also with sync/atomic.
-func fieldOf(v ssa.Value) (engine.FieldKey, bool) {
-	var addr ssa.Value
-	switch x := v.(type) {
-	case *ssa.UnOp:
-		addr = x.X
-	case *ssa.Call:
-		if x.Call.IsInvoke() || len(x.Call.Args) != 1 {
-			return engine.FieldKey{}, false
-		}
-		addr = x.Call.Args[0] // (*atomic.Bool).Load
-	}
-	if fa, ok := addr.(*ssa.FieldAddr); ok {
-		return engine.ResolveFieldKey(fa)
-	}
-	return engine.FieldKey{}, false
+	return claim.OppositeOrders(order(b), order(a))
 }
 
 // by names the called function that takes the second lock, for a message.

@@ -63,6 +63,9 @@ type Summary struct {
 	Made []string `json:"made,omitempty"`
 	// Makes tells where the package makes objects of the struct types; see instances.
 	Makes map[string]making `json:"makes,omitempty"`
+	// Gated is true if the package possibly holds a lock while it calls a request handler of
+	// which it does not know the function, as middleware does.
+	Gated bool `json:"gated,omitempty"`
 	// Reflects is true if the package also makes objects of types that Makes cannot tell.
 	Reflects bool `json:"reflects,omitempty"`
 	// Initial holds the function of each call in the initial value of a package variable.
@@ -92,8 +95,9 @@ type lockAcq struct {
 	Gates  []lockGate `json:"g,omitempty"`
 	// At is the lock in the frame of Func, or nil if it has no name there, or if Func also
 	// takes the lock at a place with other gates.
-	At    *claim.Object `json:"at,omitempty"`
-	After engine.Wait   `json:"r,omitempty"` // see claim.Access
+	At    *claim.Object     `json:"at,omitempty"`
+	After engine.Wait       `json:"r,omitempty"`  // see claim.Access
+	Tests engine.FieldTests `json:"ts,omitempty"` // the acquisition needs these results
 }
 
 // lockEdge records one site where a function acquires To while holding From.
@@ -111,9 +115,10 @@ type lockEdge struct {
 	Column   int        `json:"c"`
 	Gates    []lockGate `json:"g,omitempty"`
 	// Held and Taken are the locks From and To in the frame of Func, or nil.
-	Held  *claim.Object `json:"h,omitempty"`
-	Taken *claim.Object `json:"t,omitempty"`
-	After engine.Wait   `json:"r,omitempty"` // see claim.Access
+	Held  *claim.Object     `json:"h,omitempty"`
+	Taken *claim.Object     `json:"t,omitempty"`
+	After engine.Wait       `json:"r,omitempty"`  // see claim.Access
+	Tests engine.FieldTests `json:"ts,omitempty"` // see lockAcq
 }
 
 // lockGate is an additional lock held at a lock acquisition or call site.
@@ -160,6 +165,8 @@ type call struct {
 	Callee string `json:"f,omitempty"`
 	Iface  string `json:"i,omitempty"` // for a call of Method through an interface
 	Method string `json:"m,omitempty"`
+	// Tests are the results of the tests of fields that the call needs.
+	Tests engine.FieldTests `json:"ts,omitempty"`
 	// Args holds the objects that the call passes, by the index of the
 	// parameter. A nil entry is an object that has no name in the caller.
 	Args []*claim.Object `json:"a,omitempty"`

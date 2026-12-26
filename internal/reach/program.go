@@ -70,6 +70,7 @@ type Program struct {
 	// makes and once tell how many objects of a type exist; see instances.go.
 	makes    map[string]making
 	reflects bool // see Summary.Reflects
+	gated    bool // see Summary.Gated
 	once     map[string]bool
 	initial  map[string]int // the number of calls in the initial values of package variables
 	// commands holds the function main of each command.
@@ -208,6 +209,7 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		}
 		p.joinMakes(s.Makes)
 		p.reflects = p.reflects || s.Reflects
+		p.gated = p.gated || s.Gated
 		for _, fn := range s.Loops {
 			p.loops[fn] = true
 		}

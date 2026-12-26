@@ -156,6 +156,7 @@ func (p *Program) transitiveLockEdges() []packageLockEdge {
 							Held:     h.At,
 							Taken:    acq.At,
 							After:    acq.After,
+							Tests:    acq.Tests,
 						},
 						pkg:      acq.pkg,
 						crossPkg: true,
@@ -169,6 +170,7 @@ func (p *Program) transitiveLockEdges() []packageLockEdge {
 
 // before returns the acquisition a of the function that c calls, as the caller sees it.
 func (a lockAcq) before(c incoming) lockAcq {
+	a.Tests = a.Tests.With(c.Tests)
 	if c.Guarded {
 		a.After = max(a.After, engine.MayWait)
 	}
@@ -402,7 +404,7 @@ func (p *Program) order(e lockEdge) (claim.LockOrder, bool) {
 	if e.Held == nil || e.Taken == nil {
 		return claim.LockOrder{}, false
 	}
-	order := claim.LockOrder{Func: e.Func, Held: *e.Held, Taken: *e.Taken, After: e.After}
+	order := claim.LockOrder{Func: e.Func, Held: *e.Held, Taken: *e.Taken, After: e.After, Tests: e.Tests}
 	return p.oneRoot(order, 0)
 }
 
@@ -431,7 +433,7 @@ func (p *Program) oneRoot(o claim.LockOrder, depth int) (claim.LockOrder, bool) 
 		if c.Guarded {
 			after = max(after, engine.MayWait)
 		}
-		if up, ok := p.oneRoot(claim.LockOrder{Func: c.Caller, Held: held, Taken: taken, After: after}, depth+1); ok {
+		if up, ok := p.oneRoot(claim.LockOrder{Func: c.Caller, Held: held, Taken: taken, After: after, Tests: o.Tests.With(c.Tests)}, depth+1); ok {
 			return up, true
 		}
 	}

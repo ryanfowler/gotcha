@@ -84,7 +84,7 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 		}
 
 		pos := s.prog.Position(acq.Pos)
-		taken, after := claim.ObjectAt(acq.Key), s.prog.WaitsBefore(acq.Instr)
+		taken, after, tests := claim.ObjectAt(acq.Key), s.prog.WaitsBefore(acq.Instr), engine.TestsBefore(acq.Instr)
 		toExcl := acq.Mode == facts.LockExclusive
 		var acqGates []lockGate
 		for gID, excl := range allHeld {
@@ -108,6 +108,7 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 				Gates:  acqGates,
 				At:     &taken,
 				After:  after,
+				Tests:  tests,
 			})
 		} else {
 			// Intersect gates across all acquisition sites of (lock, excl) so
@@ -162,6 +163,7 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 				Held:     &from,
 				Taken:    &taken,
 				After:    after,
+				Tests:    tests,
 			})
 		}
 	}

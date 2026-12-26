@@ -2164,6 +2164,85 @@ func another(v any) any { return reflect.New(reflect.TypeOf(v).Elem()).Interface
 	}
 }
 
+// TestProofGate checks that there is no proof if middleware of another package can hold a lock while it calls the
+// handlers.
+func TestProofGate(t *testing.T) {
+	const gate = `package gate
+
+import (
+	"net/http"
+	"sync"
+)
+
+type Gate struct{ mu sync.Mutex }
+
+func (g *Gate) Wrap(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { %s }
+}
+`
+	const store = `package store
+
+import "sync"
+
+type Store struct {
+	mu sync.RWMutex
+	n  int
+}
+
+func (s *Store) Get() int    { s.mu.RLock(); defer s.mu.RUnlock(); return s.n }
+func (s *Store) Double() int { s.mu.RLock(); defer s.mu.RUnlock(); return 2 * s.n }
+func (s *Store) Set()        { s.mu.Lock(); s.n = 1; s.mu.Unlock() }
+func (s *Store) Peek() int   { return s.n }
+`
+	const main = `package main
+
+import (
+	"net/http"
+	"time"
+
+	"example.com/demo/gate"
+	"example.com/demo/store"
+)
+
+type server struct{ s *store.Store }
+
+func (sv *server) set(w http.ResponseWriter, r *http.Request)  { sv.s.Set() }
+func (sv *server) peek(w http.ResponseWriter, r *http.Request) { sv.s.Peek() }
+func (sv *server) loop()                                       { for { time.Sleep(time.Second); sv.s.Set() } }
+
+func main() {
+	g, s := &gate.Gate{}, &server{&store.Store{}}
+	%s
+	http.ListenAndServe("localhost:0", nil)
+}
+`
+	const (
+		holds    = "g.mu.Lock(); defer g.mu.Unlock(); next(w, r)"
+		releases = "g.mu.Lock(); g.mu.Unlock(); next(w, r)"
+	)
+	for _, tc := range []struct {
+		name, gate, routes string
+		proven             bool
+	}{
+		{"a lock around the handlers", holds, `http.HandleFunc("/set", g.Wrap(s.set)); http.HandleFunc("/peek", g.Wrap(s.peek))`, false},
+		{"a lock around the router", holds, `http.HandleFunc("/set", s.set); http.HandleFunc("/peek", s.peek); go http.ListenAndServe("localhost:0", g.Wrap(http.DefaultServeMux.ServeHTTP))`, false},
+		{"a released lock", releases, `http.HandleFunc("/set", g.Wrap(s.set)); http.HandleFunc("/peek", g.Wrap(s.peek))`, true},
+		{"a goroutine", holds, `go s.loop(); http.HandleFunc("/peek", g.Wrap(s.peek))`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			module(t, map[string]string{"store/store.go": store, "gate/gate.go": fmt.Sprintf(gate, tc.gate), "main.go": fmt.Sprintf(main, tc.routes)})
+			findings := jsonReport(t, "-enable=protected-data", "./...").Findings
+			if len(findings) != 1 {
+				t.Fatalf("%d findings, want 1: %+v", len(findings), findings)
+			}
+			f := findings[0]
+			if (f.Confidence == report.ConfidenceProven) != tc.proven || strings.Contains(strings.Join(f.Assumptions, " "), "No middleware holds a lock") == tc.proven {
+				t.Errorf("%s with the assumptions %q", f.Confidence, f.Assumptions)
+			}
+		})
+	}
+}
+
 // TestProofDeadlock checks what the program must show for a proof that two lock orders block each other: two
 // runs, the same two locks, and nothing that keeps the runs apart.
 func TestProofDeadlock(t *testing.T) {
@@ -2224,6 +2303,8 @@ func main() {
 		"ifNotFirst": "h.b.Lock(); defer h.b.Unlock(); if !h.first { h.takeA() }",
 		"ifMode1":    "h.a.Lock(); defer h.a.Unlock(); if h.n == 1 { h.takeB() }",
 		"ifMode2":    "h.b.Lock(); defer h.b.Unlock(); switch h.n { case 1: case 2: h.takeA() }",
+		"addIf":      "h.a.Lock(); defer h.a.Unlock(); if h.first { h.st.Add() }",
+		"notifyIf":   "if !h.first { h.st.Notify(h) }",
 		"callAB":     "h.gate.Lock(); defer h.gate.Unlock(); h.ab()",
 	}
 	const (
@@ -2247,6 +2328,7 @@ func main() {
 		{"a wait", "waitAB", "ba", "h", order, false},
 		{"two values of a flag", "ifFirst", "ifNotFirst", "h", order, false},
 		{"two values of a mode", "ifMode1", "ifMode2", "h", order, false},
+		{"two values of a flag with a callback", "addIf", "notifyIf", "h", order, false},
 		{"no handler", "ab", "", "h", rule, false},
 	} {
 		if testing.Short() && !tc.short {
@@ -2265,7 +2347,7 @@ func main() {
 			for name := range methods {
 				code += fmt.Sprintf("func (h *hub) %s() { %s }\n", name, bodies[name])
 			}
-			if tc.second == "notify" {
+			if strings.HasPrefix(tc.second, "notify") {
 				code += "func (h *hub) Changed(n int) { h.a.Lock(); h.n = n; h.a.Unlock() }\n"
 			}
 			code += fmt.Sprintf("func (h *hub) first1(w http.ResponseWriter, r *http.Request) { h.%s() }\n", tc.first)
