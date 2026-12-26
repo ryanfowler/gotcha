@@ -5,6 +5,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -29,7 +30,8 @@ var setsFiberHeader = engine.NewFuncSet(map[string]string{"(*github.com/gofiber/
 //	w.Header().Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))
 //	w.Header().Set("Access-Control-Allow-Credentials", "true")
 //
-// The rule is silent if the code possibly examines the origin.
+// The rule is silent if the code possibly examines the origin, or if the browser sends no cookie of the server with the
+// requests of other sites. A server that knows its users by a header is thus correct.
 func CheckReflectedOrigins(c *inspect.Checker) {
 	eachCORSCredentials(c, func(fn *ssa.Function, credentials corsSetting, settings []corsSetting) {
 		var origin ssa.Instruction
@@ -45,13 +47,16 @@ func CheckReflectedOrigins(c *inspect.Checker) {
 		if origin == nil || engine.AnyInstr(fn, checksOrigin) {
 			return
 		}
-		c.Emit(fn, report.RuleReflectedOrigin, credentials.at.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+		finding := c.Emit(fn, report.RuleReflectedOrigin, credentials.at.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 			"each website can use the session of a user of this server",
 			"the code permits credentials, and allows the origin of each request, so a different website can send requests with the cookies of the user and read the answers; compare the origin with a list",
 			[]report.Evidence{
 				{Pos: origin.Pos(), Label: "the code allows each origin here"},
 				{Pos: credentials.at.Pos(), Label: "the code permits credentials here", Kind: report.StepConflict},
 			})
+		if finding != nil {
+			finding.Unless, finding.OnlyWith = claim.SameSiteCookies, claim.CrossSiteSessions
+		}
 	})
 }
 
