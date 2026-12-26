@@ -2530,21 +2530,31 @@ func main() {
 	for _, tc := range []struct {
 		name     string
 		packages []string
-		broken   bool // another package does not compile
+		more     string // a file of another package, if any
 		open     string
 	}{
-		{"all the code", []string{"./..."}, false, ""},
-		{"no command", []string{"./store", "./server"}, false, otherType},
-		{"a package that nobody named", []string{".", "./store"}, false, "Another goroutine uses the same object"},
-		{"a package with an error", []string{"./..."}, true, otherType},
+		{"all the code", []string{"./..."}, "", ""},
+		{"no command", []string{"./store", "./server"}, "", otherType},
+		{"a package that nobody named", []string{".", "./store"}, "", "Another goroutine uses the same object"},
+		{"an import that nobody named", []string{".", "./store", "./server"}, "sub/sub.go", otherType},
+		{"an import of a module in the directory", []string{"./..."}, "sub/go.mod", ""},
+		{"a package with an error", []string{"./..."}, "sql/sql.go", otherType},
 	} {
 		if testing.Short() && tc.name != "no command" {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
 			code := maps.Clone(files)
-			if tc.broken {
-				code["sql/sql.go"] = "package sql\n\nvar x int = \"\"\n"
+			switch tc.more {
+			case "sql/sql.go":
+				code[tc.more] = "package sql\n\nvar x int = \"\"\n"
+			case "sub/go.mod":
+				code["go.mod"] = "module example.com/demo\n\ngo 1.24\n\nrequire example.com/demo/sub v0.0.0\n\nreplace example.com/demo/sub => ./sub\n"
+				code[tc.more] = "module example.com/demo/sub\n\ngo 1.24\n"
+				fallthrough
+			case "sub/sub.go":
+				code["sub/sub.go"] = "package sub\n"
+				code["main.go"] = strings.Replace(code["main.go"], "import (", "import (\n\t_ \"example.com/demo/sub\"", 1)
 			}
 			module(t, code)
 			_, out, _ := gotcha(t, append([]string{"-enable=protected-data", "-confidence=unsupported", "-format=json"}, tc.packages...)...)

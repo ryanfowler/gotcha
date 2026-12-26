@@ -27,11 +27,6 @@ var Analyzer = &analysis.Analyzer{
 	Run: func(pass *analysis.Pass) (any, error) {
 		s := summarize(pass.ResultOf[engine.Analyzer].(*engine.Program), pass.ResultOf[lockset.Analyzer].(*lockset.Result), pass.TypesSizes)
 		s.Command = pass.Pkg.Name() == "main"
-		for _, imported := range pass.Pkg.Imports() {
-			if pass.Module != nil && pass.Module.Path != "" && strings.HasPrefix(imported.Path()+"/", pass.Module.Path+"/") {
-				s.Needs = append(s.Needs, imported.Path())
-			}
-		}
 		return s, nil
 	},
 }

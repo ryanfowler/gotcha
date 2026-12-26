@@ -70,6 +70,17 @@ func load(ctx context.Context, patterns []string, tests bool, tags string) (*loa
 	return l, nil
 }
 
+// importsOfModule returns the paths of the packages of its own module that pkg imports.
+func importsOfModule(pkg *packages.Package) []string {
+	var paths []string
+	for _, imported := range pkg.Imports {
+		if pkg.Module != nil && imported.Module != nil && imported.Module.Path == pkg.Module.Path {
+			paths = append(paths, imported.PkgPath)
+		}
+	}
+	return paths
+}
+
 // hasErrors reports whether p or one of its dependencies has an error. The map
 // known holds the results of earlier calls.
 func hasErrors(p *packages.Package, known map[*packages.Package]bool) bool {

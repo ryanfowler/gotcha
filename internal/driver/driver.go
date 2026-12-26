@@ -109,6 +109,7 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 			findings = append(findings, n.Findings...)
 			matrices = append(matrices, n.Matrices...)
 			if n.Reach != nil {
+				n.Reach.Needs = importsOfModule(n.pkg)
 				summaries = append(summaries, n.Reach)
 			}
 		}
