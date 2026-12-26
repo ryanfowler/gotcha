@@ -148,7 +148,7 @@ func New(cfg Config) (*Suite, error) {
 		depRacesCfg.FactsOnly = true
 		s.DepAnalyzers = append(s.DepAnalyzers, races.NewAnalyzer(depRacesCfg))
 	}
-	if modules[report.ModuleLeaks] || modules[report.ModuleSecurity] { // one analyzer computes the rules of both
+	if modules[report.ModuleLeaks] || modules[report.ModuleSecurity] {
 		leaksCfg := leaks.Config{
 			IncludeTests: cfg.IncludeTests,
 			Rules:        s.rules,
@@ -157,8 +157,21 @@ func New(cfg Config) (*Suite, error) {
 			leaksCfg.Trace = cfg.RaceTrace.Record
 			leaksCfg.MarkFile = cfg.RaceTrace.MarkFile
 		}
-		s.Analyzers = append(s.Analyzers, leaks.NewAnalyzer(leaksCfg))
-		s.DepAnalyzers = append(s.DepAnalyzers, leaks.FactAnalyzers(leaksCfg)...)
+		appendDep := func(list []*analysis.Analyzer) {
+			for _, a := range list {
+				if !slices.Contains(s.DepAnalyzers, a) {
+					s.DepAnalyzers = append(s.DepAnalyzers, a)
+				}
+			}
+		}
+		if modules[report.ModuleLeaks] {
+			s.Analyzers = append(s.Analyzers, leaks.NewLeaksAnalyzer(leaksCfg))
+			appendDep(leaks.ModuleFactAnalyzers(leaksCfg, report.ModuleLeaks))
+		}
+		if modules[report.ModuleSecurity] {
+			s.Analyzers = append(s.Analyzers, leaks.NewSecurityAnalyzer(leaksCfg))
+			appendDep(leaks.ModuleFactAnalyzers(leaksCfg, report.ModuleSecurity))
+		}
 	}
 	return s, nil
 }

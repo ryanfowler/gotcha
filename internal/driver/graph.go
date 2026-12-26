@@ -357,8 +357,24 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 // that a comment in the source ignores.
 func (r *run) collect(results []any, ignores *report.IgnoreSet) pkgResult {
 	var out pkgResult
+	// Preserve single-finding-per-position parity between the split leaks and
+	// security analyzers (which previously shared one inspect.Checker).
+	var leaksPos map[token.Pos]bool
 	for _, res := range results {
-		out.Findings = append(out.Findings, r.suite.Findings(res)...)
+		for _, f := range r.suite.Findings(res) {
+			if info, ok := report.LookupRule(f.Rule); ok && (info.Module == report.ModuleLeaks || info.Module == report.ModuleSecurity) {
+				if f.Pos.IsValid() {
+					if leaksPos == nil {
+						leaksPos = make(map[token.Pos]bool)
+					}
+					if leaksPos[f.Pos] {
+						continue
+					}
+					leaksPos[f.Pos] = true
+				}
+			}
+			out.Findings = append(out.Findings, f)
+		}
 		out.Matrices = append(out.Matrices, r.suite.Matrices(res)...)
 		if summary, ok := res.(*reach.Summary); ok {
 			summary.Ignore(ignores.Matches)

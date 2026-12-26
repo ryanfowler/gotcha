@@ -23,7 +23,7 @@ func config(enable, disable []string) Config {
 }
 
 func TestSelection(t *testing.T) {
-	all := []string{"gotchalocks", "gotchaunsafe", "gotcharaces", "gotchaleaks"}
+	all := []string{"gotchalocks", "gotchaunsafe", "gotcharaces", "gotchaleaks", "gotchasecurity"}
 	for _, tc := range []struct {
 		name            string
 		enable, disable []string
@@ -34,11 +34,11 @@ func TestSelection(t *testing.T) {
 		{"one module", []string{"locks"}, nil, all[:1]},
 		{"module off", nil, []string{"locks"}, all[1:]},
 		{"races", []string{"races"}, nil, all[2:3]},
-		{"leaks", []string{"leaks"}, nil, all[3:]},
-		{"security", []string{"security"}, nil, all[3:]},
+		{"leaks", []string{"leaks"}, nil, all[3:4]},
+		{"security", []string{"security"}, nil, all[4:5]},
 		{"one rule", []string{"legacy-header"}, nil, all[1:2]},
 		{"one race rule", []string{"goroutine-race"}, nil, all[2:3]},
-		{"one security rule", []string{"constant-iv"}, nil, all[3:]},
+		{"one security rule", []string{"constant-iv"}, nil, all[4:5]},
 		{"rule off", nil, []string{"legacy-header"}, all},
 		{"all rules of a module off", nil, []string{"unlocked-field-access", "unlocked-access-outlier", "protected-data", "write-under-rlock", "self-deadlock", "mismatched-unlock", "double-unlock", "missing-unlock", "cond-wait-unlocked", "map-use-after-unlock", "wait-with-lock"}, all[1:]},
 	} {
@@ -64,6 +64,9 @@ func TestSelection(t *testing.T) {
 		}
 		if err := analysis.Validate(s.Analyzers); err != nil {
 			t.Errorf("%s: the analyzers are not valid: %v", tc.name, err)
+		}
+		if err := analysis.Validate(s.DepAnalyzers); err != nil {
+			t.Errorf("%s: the dependency analyzers are not valid: %v", tc.name, err)
 		}
 	}
 
@@ -141,6 +144,37 @@ func TestSelection(t *testing.T) {
 			t.Errorf("%s: requires gotchaprovenance = %t, want %t", tc.rule, hasProv, tc.wantProv)
 		}
 	}
+
+	// Verify leaks and security scope their fact analyzers independently
+	// and deduplicate shared dependency analyzers when both are enabled.
+	leaksOnly, err := New(config([]string{report.ModuleLeaks}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	secOnly, err := New(config([]string{report.ModuleSecurity}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	both, err := New(config([]string{report.ModuleLeaks, report.ModuleSecurity}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	depNames := func(s *Suite) []string {
+		var names []string
+		for _, a := range s.DepAnalyzers {
+			names = append(names, a.Name)
+		}
+		return names
+	}
+	if names := depNames(leaksOnly); slices.Contains(names, "gotchasecuritytext") {
+		t.Errorf("leaks-only DepAnalyzers unexpectedly includes security fact analyzer: %v", names)
+	}
+	if names := depNames(secOnly); slices.Contains(names, "gotchaleakshelpers") {
+		t.Errorf("security-only DepAnalyzers unexpectedly includes leaks fact analyzer: %v", names)
+	}
+	if names := depNames(both); len(names) != len(slices.Compact(slices.Clone(names))) {
+		t.Errorf("leaks+security DepAnalyzers contains duplicates: %v", names)
+	}
 }
 
 func TestDisableByDefaultKeepsIfSupported(t *testing.T) {
@@ -174,7 +208,7 @@ func TestDisableByDefaultKeepsIfSupported(t *testing.T) {
 		{
 			name:          "default enable",
 			enable:        nil,
-			wantAnalyzers: []string{"gotchalocks", "gotchaunsafe", "gotcharaces", "gotchaleaks"},
+			wantAnalyzers: []string{"gotchalocks", "gotchaunsafe", "gotcharaces", "gotchaleaks", "gotchasecurity"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
