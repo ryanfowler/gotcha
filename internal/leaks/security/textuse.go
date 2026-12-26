@@ -23,12 +23,17 @@ var TextAnalyzer = &analysis.Analyzer{
 	Name:       "gotchatexts",
 	Doc:        "finds the functions that put a text parameter into an SQL statement, a path, or a command",
 	Requires:   []*analysis.Analyzer{engine.Analyzer},
-	FactTypes:  []analysis.Fact{new(facts.TextUses)},
+	FactTypes:  []analysis.Fact{new(facts.TextUses), new(facts.RunsArguments)},
 	ResultType: reflect.TypeFor[*textUses](),
 	Run: func(pass *analysis.Pass) (any, error) {
-		t := &textUses{pass: pass, known: make(map[*types.Func]*facts.TextUses)}
+		t := &textUses{pass: pass, known: make(map[*types.Func]*facts.TextUses), runners: make(map[*types.Func]*facts.RunsArguments)}
 		t.find(pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs)
 		for fn, fact := range t.known {
+			if fn.Pkg() == pass.Pkg {
+				pass.ExportObjectFact(fn, fact)
+			}
+		}
+		for fn, fact := range t.runners {
 			if fn.Pkg() == pass.Pkg {
 				pass.ExportObjectFact(fn, fact)
 			}
@@ -45,6 +50,8 @@ type textSink struct {
 	packages []string
 	// runsCommand is true if inCall also knows the functions that run a parameter as a full command.
 	runsCommand bool
+	// runsArguments is true if inCall also knows the functions that start a program with the arguments in a parameter.
+	runsArguments bool
 	// inCall returns the texts of a request that call puts at the place.
 	inCall func(t *textUses, flow requestFlow, call *ssa.Call, name string) []ssa.Value
 	// inArgument returns the texts of a request that get to the place if the callee puts its parameter there.
@@ -52,12 +59,13 @@ type textSink struct {
 }
 
 // textSinks has the sink for each place.
-var textSinks = []textSink{sqlSink, pathSink, servedPathSink, commandSink, fullCommandSink}
+var textSinks = []textSink{sqlSink, pathSink, servedPathSink, commandSink, fullCommandSink, gitOptionSink, sshOptionSink}
 
 // textUses tells where functions put their text parameters.
 type textUses struct {
-	pass  *analysis.Pass
-	known map[*types.Func]*facts.TextUses // the functions of this package
+	pass    *analysis.Pass
+	known   map[*types.Func]*facts.TextUses      // the functions of this package
+	runners map[*types.Func]*facts.RunsArguments // the functions of this package that start a program
 }
 
 // A placedText is a text of a request at a place where it can do harm.
@@ -71,7 +79,8 @@ type placedText struct {
 // possibly examines them.
 func (t *textUses) placed(sink *textSink, flow requestFlow, call *ssa.Call) (texts []placedText) {
 	callee := engine.CalleeOf(&call.Call)
-	if callee == nil || callee.Pkg() == nil || !takesText(callee.Signature()) && !takesAny(callee.Signature()) {
+	if callee == nil || callee.Pkg() == nil || !takesText(callee.Signature()) && !takesAny(callee.Signature()) &&
+		!(sink.runsArguments && hasParameter(callee.Signature(), isTextList)) {
 		return nil
 	}
 	fact := t.of(callee)
@@ -81,6 +90,11 @@ func (t *textUses) placed(sink *textSink, flow requestFlow, call *ssa.Call) (tex
 			if use.Place == facts.AsCommand {
 				place = placedText{at: use.At, inside: true}
 			}
+		}
+	}
+	if sink.runsArguments {
+		if fact := t.runs(callee); fact != nil {
+			place = placedText{at: fact.At, inside: true}
 		}
 	}
 	if place.inside || slices.ContainsFunc(sink.packages, func(path string) bool { return strings.HasPrefix(callee.Pkg().Path(), path) }) {
@@ -117,8 +131,7 @@ func argumentOf(call *ssa.Call, param int) ssa.Value {
 // eachPlaced calls visit for the first text of a request that a call puts at the place of sink without a check.
 func eachPlaced(c *inspect.Checker, sink *textSink, visit func(fn *ssa.Function, call *ssa.Call, text placedText)) {
 	t := c.Pass.ResultOf[TextAnalyzer].(*textUses)
-	flow := sink.flow
-	flow.keeps = t.keeps
+	flow := t.flowOf(sink)
 	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, _ string) {
 		for _, text := range t.placed(sink, flow, call) {
 			if !flow.examines(text.source) && !isForTests(c, fn, call.Pos()) {
@@ -129,8 +142,18 @@ func eachPlaced(c *inspect.Checker, sink *textSink, visit func(fn *ssa.Function,
 	})
 }
 
-// find fills known for funcs. A function can call a function that comes later, so the search continues until it finds no
-// new use.
+// flowOf returns the flow of sink, which also knows the functions with a fact.
+func (t *textUses) flowOf(sink *textSink) requestFlow {
+	flow := sink.flow
+	flow.keeps = func(call *ssa.Call, arg ssa.Value) bool { return t.keeps(sink, call, arg) }
+	if sink.runsArguments {
+		flow.passes = func(list ssa.Value) bool { return t.onlyPasses(list, nil) }
+	}
+	return flow
+}
+
+// find fills known and runners for funcs. A function can call a function that comes later, so the search continues until
+// it finds no new use.
 func (t *textUses) find(funcs []*ssa.Function) {
 	methods := implementedMethods(t.pass.Pkg, takesText)
 	for found := true; found; {
@@ -141,6 +164,9 @@ func (t *textUses) find(funcs []*ssa.Function) {
 			}
 		}
 		for _, fn := range funcs {
+			if hasParameter(fn.Signature, isTextList) && t.addRunner(fn) {
+				found = true
+			}
 			if !takesText(fn.Signature) {
 				continue
 			}
@@ -172,8 +198,8 @@ func (t *textUses) addFrom(fn *ssa.Function, call *ssa.Call) (found bool) {
 			if _, ok := t.known[obj].Find(i, sink.place); ok {
 				continue
 			}
-			flow := sink.flow
-			flow.keeps, flow.parameter = t.keeps, param
+			flow := t.flowOf(sink)
+			flow.parameter = param
 			if texts := t.placed(sink, flow, call); len(texts) > 0 && !flow.examines(param) {
 				t.add(obj, facts.TextUse{Param: i, Place: sink.place, At: texts[0].at})
 				found = true
@@ -272,8 +298,9 @@ func (t *textUses) of(fn *types.Func) *facts.TextUses {
 }
 
 // keeps reports whether the callee puts arg at the place of a sink. It is false if the callee also gets arg as a
-// parameter without a fact, because it can examine this parameter.
-func (t *textUses) keeps(call *ssa.Call, arg ssa.Value) bool {
+// parameter without a fact, because it can examine this parameter. A program such as git refuses most texts, so an option of
+// a program is only such a place if sink is also about options.
+func (t *textUses) keeps(sink *textSink, call *ssa.Call, arg ssa.Value) bool {
 	callee := engine.CalleeOf(&call.Call)
 	fact := t.of(callee)
 	if fact == nil {
@@ -285,7 +312,9 @@ func (t *textUses) keeps(call *ssa.Call, arg ssa.Value) bool {
 			continue
 		}
 		args++
-		if slices.ContainsFunc(fact.Uses, func(use facts.TextUse) bool { return use.Param == i }) {
+		if slices.ContainsFunc(fact.Uses, func(use facts.TextUse) bool {
+			return use.Param == i && (sink.runsArguments || use.Place != facts.AsGitOption && use.Place != facts.AsSSHOption)
+		}) {
 			places++
 		}
 	}

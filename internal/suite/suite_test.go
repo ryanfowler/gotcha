@@ -307,7 +307,7 @@ func TestFactKey(t *testing.T) {
 		{"locks,unsafe,races,leaks,security,mixed-atomic-access", ""},
 		{"locks,unsafe,races,leaks,security,typed-nil-error", ""},
 		{"", "nil-result-use"},
-		{"", "request-in-sql,request-in-path,request-in-command"},
+		{"", "request-in-sql,request-in-path,request-in-command,request-as-option"},
 	} {
 		if got := key(other.enable, other.disable); slices.Equal(got, all) {
 			t.Errorf("enable %q, disable %q: the key is the same, but the facts can be different", other.enable, other.disable)

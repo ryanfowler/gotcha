@@ -52,6 +52,7 @@ var factsOf = map[string][]*analysis.Analyzer{
 	report.RuleRequestInSQL:       {security.TextAnalyzer},
 	report.RuleRequestInPath:      {security.TextAnalyzer},
 	report.RuleRequestInCommand:   {security.TextAnalyzer},
+	report.RuleRequestAsOption:    {security.TextAnalyzer},
 	report.RulePasswordInReply:    {security.PasswordAnalyzer},
 	report.RuleCodeInReply:        {security.JSONAnalyzer},
 	report.RuleIgnoredHashError:   {security.HashAnalyzer},
@@ -404,6 +405,7 @@ var checks = []checkEntry{
 	{report.RuleTokenForWrongHost, security.CheckTokenHosts},
 	{report.RuleTokenFollowsRedirect, security.CheckRedirectTokens},
 	{report.RuleWeakPathCheck, security.CheckPathChecks},
+	{report.RuleRequestAsOption, security.CheckRequestOptions},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }

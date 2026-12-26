@@ -685,8 +685,18 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-One hundred and twelve more rules now also run by default:
+One hundred and thirteen more rules now also run by default:
 
+- `request-as-option`: a text of a request is an argument of `git` or `ssh`, and the program can interpret it as an
+  option, as in `exec.Command("git", "show", r.FormValue("commit"))`. Tests with git show that `log`, `show`, `diff`,
+  `diff-tree`, `rev-list`, `shortlog`, `reflog`, `format-patch`, `blame`, and `archive` write to the file in
+  `--output=<file>`, also if the command then fails. A test with ssh shows that `-oProxyCommand=<program>` as the host
+  starts this program. Other commands of git, such as `clone` with a new folder or `fetch` from an HTTPS address, did not
+  run a program in the tests, so the rule does not report them. The rule evaluates the list of the arguments, also with
+  `append` and through functions such as `git(dir string, args ...string)`. It is silent after `--` and
+  `--end-of-options`. On the candidate projects of code searches, it has 20 findings in 9 projects. A manual review found
+  that 19 are in code with the defect. 1 finding (5%) is on a line that such a text does not reach, because a different
+  command comes first. No finding was about ssh.
 - `weak-redirect-check`: the code examines the address of a redirect, but accepts a different website. The usual check
   `strings.HasPrefix(next, "/") && !strings.HasPrefix(next, "//")` accepts `/\evil.example`, and a browser reads the
   backslash as a slash. gotcha runs the code with some addresses, so a correct check gives no finding, also if it looks

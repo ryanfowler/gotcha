@@ -43,6 +43,8 @@ type requestFlow struct {
 	uses func(call *ssa.Call, name string, arg ssa.Value) bool
 	// keeps reports whether the callee puts arg at a place where it can do harm, and thus does not examine it. It can be nil.
 	keeps func(call *ssa.Call, arg ssa.Value) bool
+	// passes reports whether the code only gives list to a program, and does not examine its elements. It can be nil.
+	passes func(list ssa.Value) bool
 	// parameter, if it is not nil, is the only source: the flow follows this parameter of a function, and not a request.
 	parameter *ssa.Parameter
 	// isText, if it is not nil, reports the only sources.
@@ -205,6 +207,9 @@ func (f requestFlow) examinesText(text ssa.Value, depth int) bool {
 			second, _ := inspect.StringConst(x.Y)
 			return first != "" || second != "" || !inspect.IsConst(x.X) && !inspect.IsConst(x.Y)
 		case *ssa.Store:
+			if lists := listsWith(x); f.passes != nil && lists != nil {
+				return slices.ContainsFunc(lists, func(list *ssa.Slice) bool { return !f.passes(list) })
+			}
 			call := inspect.VariadicCall(x)
 			return call == nil || f.callExamines(call, nil, depth)
 		case *ssa.Call:
@@ -212,6 +217,21 @@ func (f requestFlow) examinesText(text ssa.Value, depth int) bool {
 		}
 		return true
 	})
+}
+
+// listsWith returns the slices of the array that gets a text with store. It returns nil if store does not write an element
+// of an array.
+func listsWith(store *ssa.Store) (lists []*ssa.Slice) {
+	if element, ok := store.Addr.(*ssa.IndexAddr); ok {
+		if array, ok := element.X.(*ssa.Alloc); ok {
+			for _, ref := range *array.Referrers() {
+				if slice, ok := ref.(*ssa.Slice); ok {
+					lists = append(lists, slice)
+				}
+			}
+		}
+	}
+	return lists
 }
 
 // callExamines reports whether a call that gets a text can examine it. arg is the text, or nil if it is a variadic argument.

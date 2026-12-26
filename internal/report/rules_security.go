@@ -554,4 +554,16 @@ var securityRules = []RuleInfo{
 		Trigger:     "A client sends a path such as `....//....//etc/passwd`.",
 		Assumes:     "The attacker can send a request, or can select the archive.",
 	},
+	{
+		ID:          RuleRequestAsOption,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Summary:     "A client can give an option to git or ssh",
+		Finds:       "A text of a request that `git` or `ssh` can interpret as an option, as in `exec.Command(\"git\", \"show\", r.FormValue(\"commit\"))`. With the text `--output=/home/app/config`, git writes to this file. With `-oProxyCommand=id` as the host, ssh runs a program. The rule knows the commands of git that have this option. It is silent after `--` and `--end-of-options`, and if the code possibly examines the text. It also knows the functions that start a program with their parameters",
+		Cause:       "A text of a request is an argument of the program, and a text that starts with a hyphen is an option. With `--output=/home/app/config`, commands such as `git log`, `git show`, and `git diff` write their result to this file. With `-oProxyCommand=id`, `ssh` runs the program `id` on this computer. A shell is not necessary for this.",
+		Fix:         "Refuse a text that starts with a hyphen. For git 2.24 or later, put `--end-of-options` before the text. For ssh, put `--` before the host.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A client sends a text such as `--output=/home/app/config`.",
+		Assumes:     "No other code examines the text of the request first.",
+	},
 }

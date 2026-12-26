@@ -97,6 +97,8 @@ const (
 	InCommand                     // a part of a command for a shell, but not the name of a program
 	AsCommand                     // a full command for a shell
 	InServedPath                  // as InPath, but http.ServeFile sends the file
+	AsGitOption                   // an argument of git that can be the option --output
+	AsSSHOption                   // an argument of ssh that can be the option -oProxyCommand
 )
 
 // TextUses is the fact that a function puts text parameters at places where they can do harm, and does not examine them.
@@ -123,6 +125,22 @@ func (t *TextUses) Find(param int, place TextPlace) (use TextUse, ok bool) {
 	}
 	return TextUse{}, false
 }
+
+// RunsArguments is the fact that a function starts a program with the arguments in a parameter with the type []string, and
+// does not examine them.
+type RunsArguments struct {
+	Param  int               // the index of the parameter
+	Before []ProgramArgument // the program, and the arguments before those of the parameter
+	At     string            // the package, the file, and the line, as in web/login.go:12
+}
+
+// ProgramArgument is a constant text, or a parameter of the function that starts the program.
+type ProgramArgument struct {
+	Text  string
+	Param int // the index of the parameter, or a negative number if Text is the argument
+}
+
+func (*RunsArguments) AFact() {}
 
 // PasswordResult is the fact that a function reads a person from a database, and that its result has the password. For a
 // method of an interface, the fact is about all its implementations in the package of the interface.
