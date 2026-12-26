@@ -692,7 +692,7 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 				continue
 			}
 			if o.use.fn != "" {
-				text := trigger(o.use, o.change, c.Deadlock)
+				text := trigger(o.use, o.change, c.Deadlock())
 				if o.evidence == claim.Support {
 					f.Trigger = text // the assumption of the rule stays
 				} else {

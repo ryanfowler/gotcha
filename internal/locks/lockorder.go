@@ -40,6 +40,7 @@ type lockOrder struct {
 	// at position taken. It is nil if instr itself takes the lock.
 	callee *ssa.Function
 	taken  token.Pos
+	after  engine.Wait // see takenLock
 }
 
 // ownedLock names a mutex by the struct type that contains it. Thus a lock has one
@@ -58,6 +59,8 @@ type takenLock struct {
 	// when holds the flags that callers must pass for the function to take the
 	// lock.
 	when []boolArg
+	// after tells whether the function can wait for an event before it takes the lock.
+	after engine.Wait
 	// owner names the lock if the function gets to it through an interface: key
 	// then does not tell the type that has the lock.
 	owner ownedLock
@@ -104,7 +107,7 @@ func passes(call *ssa.CallCommon, callee *ssa.Function, flags []boolArg) bool {
 
 // covers reports whether t blocks each goroutine that o blocks.
 func (t takenLock) covers(o takenLock) bool {
-	return t.signal == o.signal && t.owner == o.owner && (t.mode == o.mode || t.mode == facts.LockExclusive) &&
+	return t.signal == o.signal && t.owner == o.owner && t.after <= o.after && (t.mode == o.mode || t.mode == facts.LockExclusive) &&
 		!slices.ContainsFunc(t.released, func(k engine.LockKey) bool { return !slices.Contains(o.released, k) }) &&
 		!slices.ContainsFunc(t.when, func(f boolArg) bool { return !slices.Contains(o.when, f) })
 }
@@ -114,11 +117,8 @@ type lockPair struct{ from, to string }
 
 // checkLockOrderInversions reports pairs of locks that the package takes in both orders.
 //
-// Each finding carries an optional best-effort Deadlock claim naming one of the
-// shared locks so package reach can attach a concrete concurrent trigger when
-// two runs reach both orders without a caller lock. Because the claim names one
-// lock (and does not track cross-package gate locks), it has Needs == claim.None
-// and does not strip RuleLockOrder's two-lock assumption.
+// Each finding has a claim that names both locks, so package reach can prove that two
+// runs take them at the same time.
 func (ds *deadlockState) checkLockOrderInversions(taken []blocking) {
 	byPair := make(map[lockPair][]*lockOrder)
 	outer := callerGates{ds.r.sched, make(map[*ssa.Function]map[string]facts.LockMode)}
@@ -166,33 +166,56 @@ func (ds *deadlockState) reportInversion(orders, opposite []*lockOrder) bool {
 	return false
 }
 
-// lockOrderClaim builds a whole-program concurrency claim for opposite lock
-// orders a (L1->L2) and b (L2->L1) when both functions can name one of the
-// shared locks.
+// lockOrderClaim states that two runs take the locks of a and b at the same time.
 func lockOrderClaim(a, b *lockOrder) *claim.Claim {
-	var useKey, otherKey engine.LockKey
-	switch {
-	case isClaimableLockKey(b.fn, b.fromKey) && isClaimableLockKey(a.fn, a.toKey):
-		useKey, otherKey = b.fromKey, a.toKey
-	case isClaimableLockKey(b.fn, b.toKey) && isClaimableLockKey(a.fn, a.fromKey):
-		useKey, otherKey = b.toKey, a.fromKey
-	default:
-		return nil
+	order := func(o *lockOrder) claim.LockOrder {
+		return claim.LockOrder{Func: claim.FuncID(o.fn), Held: claim.ObjectAt(o.fromKey), Taken: claim.ObjectAt(o.toKey), After: o.after}
 	}
-	return &claim.Claim{
-		Use:      claim.Access{Place: claim.PlaceAt(b.fn, useKey)},
-		Changes:  []claim.Access{{Place: claim.PlaceAt(a.fn, otherKey)}},
-		Deadlock: true,
+	use := order(b)
+	if oppositeFlags(a.instr, b.instr) {
+		use.After = max(use.After, engine.MayWait) // the flag can tell which order the program uses
 	}
+	return claim.OppositeOrders(use, order(a))
 }
 
-func isClaimableLockKey(fn *ssa.Function, k engine.LockKey) bool {
-	if k.Origin == engine.LockOriginGlobal || k.Origin == engine.LockOriginGlobalField {
-		return true
+// oppositeFlags reports whether one instruction runs only if a field is true, and the
+// other one only if a field with the same name of the same type is false.
+func oppositeFlags(a, b ssa.Instruction) bool {
+	flags := make(map[engine.FieldKey]bool)
+	fields := func(instr ssa.Instruction, visit func(engine.FieldKey, bool)) {
+		engine.Conditions(instr, func(branch *ssa.If, holds bool) {
+			cond, holds := engine.PeelNot(branch.Cond, holds)
+			if key, ok := flagOf(cond); ok {
+				visit(key, holds)
+			}
+		})
 	}
-	// ParamIdx on LockOriginParamField is relative to engine.Frame(fn), so only
-	// emit parameter-based claims for top-level functions (not closures).
-	return k.Origin == engine.LockOriginParamField && fn.Parent() == nil
+	fields(a, func(k engine.FieldKey, holds bool) { flags[k] = holds })
+	opposite := false
+	fields(b, func(k engine.FieldKey, holds bool) {
+		if other, ok := flags[k]; ok && other != holds {
+			opposite = true
+		}
+	})
+	return opposite
+}
+
+// flagOf returns the bool field that v loads, also with sync/atomic.
+func flagOf(v ssa.Value) (engine.FieldKey, bool) {
+	var addr ssa.Value
+	switch x := v.(type) {
+	case *ssa.UnOp:
+		addr = x.X
+	case *ssa.Call:
+		if x.Call.IsInvoke() || len(x.Call.Args) != 1 {
+			return engine.FieldKey{}, false
+		}
+		addr = x.Call.Args[0] // (*atomic.Bool).Load
+	}
+	if fa, ok := addr.(*ssa.FieldAddr); ok {
+		return engine.ResolveFieldKey(fa)
+	}
+	return engine.FieldKey{}, false
 }
 
 // by names the called function that takes the second lock, for a message.
@@ -262,7 +285,7 @@ func lockOrders(taken []blocking) []*lockOrder {
 			}
 			o := &lockOrder{
 				from: from, to: to, fromKey: k, toKey: b.on.key, fromMode: b.at.Locks[k], toMode: b.on.mode, paramIdx: -1,
-				gates: gatesAt(b.in, b.at), fn: fn, instr: b.instr, callee: b.callee, taken: b.on.pos,
+				gates: gatesAt(b.in, b.at), fn: fn, instr: b.instr, callee: b.callee, taken: b.on.pos, after: b.on.after,
 			}
 			if i := k.ParamIdx; k.Origin == engine.LockOriginParamField && b.on.key.Origin == engine.LockOriginParamField &&
 				isValueLockPath(fn, i, k.FieldPath) && isValueLockPath(fn, i, b.on.key.FieldPath) {
@@ -307,6 +330,7 @@ func (ds *deadlockState) blockings(direct func(*lockset.FuncInfo) []blocking) []
 	var out, work []blocking
 	known := make(map[*ssa.Function][]takenLock)
 	add := func(b blocking) {
+		b.on.after = max(b.on.after, ds.r.prog.WaitsBefore(b.instr))
 		out = append(out, b)
 		released, all := b.at.Held.MayRelease()
 		if all {
@@ -353,7 +377,7 @@ func (ds *deadlockState) blockings(direct func(*lockset.FuncInfo) []blocking) []
 			if !ok || !passes(call, fn, b.on.when) {
 				continue
 			}
-			t := takenLock{signal: on, mode: b.on.mode, pos: b.on.pos, owner: b.on.owner}
+			t := takenLock{signal: on, mode: b.on.mode, pos: b.on.pos, owner: b.on.owner, after: b.on.after}
 			if call.IsInvoke() && on.local == nil {
 				if t.owner, ok = b.on.ownerIn(fn); !ok {
 					continue

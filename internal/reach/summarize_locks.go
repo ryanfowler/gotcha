@@ -24,10 +24,14 @@ func heldCanonicalLocks(fn *ssa.Function, locks map[engine.LockKey]facts.LockMod
 		if !ok {
 			continue
 		}
-		g := byID[id]
+		g, again := byID[id]
 		g.ID = id
 		if g.Name == "" {
 			g.Name = name
+		}
+		at := claim.ObjectAt(k)
+		if g.At = &at; again {
+			g.At = nil
 		}
 		g.Excl = g.Excl || mode == facts.LockExclusive
 		byID[id] = g
@@ -80,6 +84,7 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 		}
 
 		pos := s.prog.Position(acq.Pos)
+		taken, after := claim.ObjectAt(acq.Key), s.prog.WaitsBefore(acq.Instr)
 		toExcl := acq.Mode == facts.LockExclusive
 		var acqGates []lockGate
 		for gID, excl := range allHeld {
@@ -101,11 +106,18 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 				Line:   pos.Line,
 				Column: pos.Column,
 				Gates:  acqGates,
+				At:     &taken,
+				After:  after,
 			})
 		} else {
 			// Intersect gates across all acquisition sites of (lock, excl) so
 			// a gated site cannot mask an ungated acquisition of the same lock.
-			s.LockAcqs[idx].Gates = intersectGates(s.LockAcqs[idx].Gates, acqGates)
+			known := &s.LockAcqs[idx]
+			gates := intersectGates(known.Gates, acqGates)
+			if !slices.Equal(gates, known.Gates) {
+				known.At = nil // a run at the known site holds more locks
+			}
+			known.Gates = gates
 		}
 
 		held := acq.HeldState()
@@ -133,6 +145,7 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 				gates = append(gates, lockGate{ID: gID, Excl: excl})
 			}
 			slices.SortFunc(gates, func(a, b lockGate) int { return strings.Compare(a.ID, b.ID) })
+			from := claim.ObjectAt(k)
 			s.LockOrders = append(s.LockOrders, lockEdge{
 				From:     fromID,
 				To:       toID,
@@ -146,6 +159,9 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 				Line:     pos.Line,
 				Column:   pos.Column,
 				Gates:    gates,
+				Held:     &from,
+				Taken:    &taken,
+				After:    after,
 			})
 		}
 	}

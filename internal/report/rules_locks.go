@@ -92,6 +92,7 @@ var locksRules = []RuleInfo{
 		Consequence: ConsequenceDeadlock,
 		Trigger:     "Each of two goroutines holds one of the locks and waits for the other.",
 		Assumes:     "The two paths can run at the same time, for the same two locks.",
+		Provable:    true,
 	},
 	{
 		ID:          RuleWaitWithLock,

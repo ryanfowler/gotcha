@@ -306,9 +306,7 @@ func (s *Suite) finish(findings []claim.Finding, p *reach.Program) []report.Find
 		}
 	}
 	if s.rules[report.RuleLockOrder] {
-		for _, f := range p.LockOrderInversions(s.rules) {
-			findings = append(findings, claim.Of(f, nil))
-		}
+		findings = append(findings, p.LockOrderInversions(s.rules)...)
 	}
 	return p.Settle(findings)
 }

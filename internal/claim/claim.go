@@ -35,7 +35,11 @@ type Place struct {
 // other accesses of a claim. The lock of a caller can do this: package reach finds it.
 type Access struct {
 	Place
-	Write bool `json:"w,omitempty"`
+	// Also is set for an order of two locks only. The access gets one of the locks while
+	// it holds the other one. Object is one lock, and Also is the other one. They are in
+	// the same order for all the accesses of a claim. Also is global if Object is global.
+	Also  *Object `json:"also,omitempty"`
+	Write bool    `json:"w,omitempty"`
 	// Atomic is true for an atomic operation. The author of such a change expects
 	// that other goroutines use the data.
 	Atomic bool `json:"a,omitempty"`
@@ -155,10 +159,43 @@ type Claim struct {
 	// every call of the function in the program passes a new object there, the use
 	// cannot race, and the finding is wrong.
 	Private *Place `json:"private,omitempty"`
-	// Deadlock is true when the claim describes two opposite lock orders
-	// rather than a data read/write conflict.
-	Deadlock bool `json:"deadlock,omitempty"`
 }
+
+// LockOrder is a place where a function takes one lock while it holds another one.
+type LockOrder struct {
+	Func        string // see FuncID
+	Held, Taken Object
+	After       engine.Wait // see Access
+}
+
+// OneRoot reports whether one object of the function leads to both locks, apart from package
+// variables. The run of the function then tells which two locks it takes.
+func (o LockOrder) OneRoot() bool {
+	return o.Held.Global != "" || o.Taken.Global != "" || o.Held.Param == o.Taken.Param
+}
+
+// OppositeOrders returns the claim that two runs take the same two locks at the same time,
+// one of them in the order use and the other one in the order change. The lock that one run
+// holds is the lock that the other one takes. The result is nil if the names of the locks
+// cannot show that: two parameters lead to the locks of one function, or only one of the
+// functions gets to a lock through a package variable.
+func OppositeOrders(use, change LockOrder) *Claim {
+	global := func(o Object) bool { return o.Global != "" }
+	if !use.OneRoot() || !change.OneRoot() || global(use.Taken) != global(change.Held) || global(use.Held) != global(change.Taken) {
+		return nil
+	}
+	useFirst, useSecond, changeFirst, changeSecond := use.Taken, use.Held, change.Held, change.Taken
+	if global(useFirst) {
+		useFirst, useSecond, changeFirst, changeSecond = useSecond, useFirst, changeSecond, changeFirst
+	}
+	return &Claim{
+		Use:     Access{Place: Place{Func: use.Func, Object: useFirst}, Also: &useSecond, After: use.After},
+		Changes: []Access{{Place: Place{Func: change.Func, Object: changeFirst}, Also: &changeSecond, After: change.After}},
+	}
+}
+
+// Deadlock reports whether the claim is about two opposite lock orders, and not about data.
+func (c *Claim) Deadlock() bool { return c.Use.Also != nil }
 
 // NeedSupport returns the claim c for a finding that is reported only with
 // support, as for a rule with the selection report.IfSupported. A nil claim gives a

@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
+	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -17,7 +19,9 @@ const maxTransitiveLockDepth = 4
 // lock-acquisition chains and cross-package caller gate suppression.
 // Intra-package direct inversions are left to internal/locks (which has full
 // intraprocedural precision).
-func (p *Program) LockOrderInversions(rules map[string]bool) []report.Finding {
+//
+// A claim names the two locks of a finding, if the functions have names for them.
+func (p *Program) LockOrderInversions(rules map[string]bool) []claim.Finding {
 	if !rules[report.RuleLockOrder] || (len(p.lockEdges) == 0 && len(p.lockAcqs) == 0) {
 		return nil
 	}
@@ -56,7 +60,7 @@ func (p *Program) LockOrderInversions(rules map[string]bool) []report.Finding {
 	})
 
 	info, _ := report.LookupRule(report.RuleLockOrder)
-	var out []report.Finding
+	var out []claim.Finding
 	for _, k := range pairs {
 		if f, ok := p.crossPackageInversion(info, byPair[k], byPair[pair{k.to, k.from}]); ok {
 			out = append(out, f)
@@ -93,11 +97,12 @@ func (p *Program) transitiveLockEdges() []packageLockEdge {
 				if c.Async {
 					continue
 				}
-				callee, _ := p.target(c)
+				callee, recv := p.target(c)
 				if callee == "" {
 					continue
 				}
 				for _, acq := range collect(callee, depth+1, visiting) {
+					acq.lockAcq = acq.before(incoming{c, recv})
 					if len(c.Held) > 0 {
 						acq.Gates = mergeGates(acq.Gates, c.Held, acq.Lock, "")
 					}
@@ -118,7 +123,7 @@ func (p *Program) transitiveLockEdges() []packageLockEdge {
 			if c.Async || len(c.Held) == 0 {
 				continue
 			}
-			callee, _ := p.target(c)
+			callee, recv := p.target(c)
 			if callee == "" {
 				continue
 			}
@@ -128,6 +133,7 @@ func (p *Program) transitiveLockEdges() []packageLockEdge {
 				if callerPkg != "" && callerPkg == acq.pkg {
 					continue
 				}
+				acq.lockAcq = acq.before(incoming{c, recv})
 				for _, h := range c.Held {
 					if h.ID == acq.Lock {
 						continue
@@ -147,6 +153,9 @@ func (p *Program) transitiveLockEdges() []packageLockEdge {
 							Line:     acq.Line,
 							Column:   acq.Column,
 							Gates:    gates,
+							Held:     h.At,
+							Taken:    acq.At,
+							After:    acq.After,
 						},
 						pkg:      acq.pkg,
 						crossPkg: true,
@@ -156,6 +165,20 @@ func (p *Program) transitiveLockEdges() []packageLockEdge {
 		}
 	}
 	return out
+}
+
+// before returns the acquisition a of the function that c calls, as the caller sees it.
+func (a lockAcq) before(c incoming) lockAcq {
+	if c.Guarded {
+		a.After = max(a.After, engine.MayWait)
+	}
+	if a.At != nil {
+		at, ok := before(c, *a.At)
+		if a.At = &at; !ok {
+			a.At = nil
+		}
+	}
+	return a
 }
 
 // computeCallerGates computes, for each non-entry, non-interface-boxed function
@@ -293,7 +316,11 @@ func mergeGates(base, extra []lockGate, skipA, skipB string) []lockGate {
 	return out
 }
 
-func (p *Program) crossPackageInversion(info report.RuleInfo, orders, opposite []packageLockEdge) (report.Finding, bool) {
+// crossPackageInversion returns a finding for two orders of the same two locks that can block
+// each other, if there are such orders. It prefers two orders that the program proves.
+func (p *Program) crossPackageInversion(info report.RuleInfo, orders, opposite []packageLockEdge) (claim.Finding, bool) {
+	var first claim.Finding
+	found := false
 	for _, a := range orders {
 		for _, b := range opposite {
 			if a.pkg == b.pkg && !a.crossPkg && !b.crossPkg {
@@ -348,10 +375,67 @@ func (p *Program) crossPackageInversion(info report.RuleInfo, orders, opposite [
 			if _, ok := p.requests[b.Func]; ok {
 				f.Exposure = report.ExposureRequest
 			}
-			return f, true
+			var about *claim.Claim
+			if use, ok := p.order(b.lockEdge); ok {
+				if change, ok := p.order(a.lockEdge); ok {
+					about = claim.OppositeOrders(use, change)
+				}
+			}
+			if about != nil {
+				if o := p.meet(about); o.evidence == claim.Proof && len(o.open) == 0 {
+					return claim.Of(f, about), true
+				}
+			}
+			if !found {
+				first, found = claim.Of(f, about), true
+			}
 		}
 	}
-	return report.Finding{}, false
+	return first, found
+}
+
+// order returns the order of the edge e in the frame of a function in which one object leads
+// to both locks. This is the function of e, or one that calls it, as in
+//
+//	func (h *hub) notify() { h.store.Notify(h) } // Notify holds a lock of the store and takes one of h
+func (p *Program) order(e lockEdge) (claim.LockOrder, bool) {
+	if e.Held == nil || e.Taken == nil {
+		return claim.LockOrder{}, false
+	}
+	order := claim.LockOrder{Func: e.Func, Held: *e.Held, Taken: *e.Taken, After: e.After}
+	return p.oneRoot(order, 0)
+}
+
+func (p *Program) oneRoot(o claim.LockOrder, depth int) (claim.LockOrder, bool) {
+	if o.OneRoot() {
+		return o, true
+	}
+	if depth == maxTransitiveLockDepth {
+		return o, false
+	}
+	if p.schedule == nil {
+		p.schedule = p.newSchedule()
+	}
+	for _, c := range p.schedule.callers[o.Func] {
+		// The claim does not tell the other locks of the caller.
+		// A call through an interface must have only one possible function.
+		if callee, _ := p.target(c.call); callee != o.Func || c.Locked {
+			continue
+		}
+		held, ok := before(c, o.Held)
+		taken, also := before(c, o.Taken)
+		if !ok || !also {
+			continue
+		}
+		after := o.After
+		if c.Guarded {
+			after = max(after, engine.MayWait)
+		}
+		if up, ok := p.oneRoot(claim.LockOrder{Func: c.Caller, Held: held, Taken: taken, After: after}, depth+1); ok {
+			return up, true
+		}
+	}
+	return o, false
 }
 
 // setupOnly reports whether fn is only reached during startup setup and is not

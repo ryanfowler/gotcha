@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/ryanfowler/gotcha/internal/claim"
+	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -89,6 +90,10 @@ type lockAcq struct {
 	Line   int        `json:"l"`
 	Column int        `json:"c"`
 	Gates  []lockGate `json:"g,omitempty"`
+	// At is the lock in the frame of Func, or nil if it has no name there, or if Func also
+	// takes the lock at a place with other gates.
+	At    *claim.Object `json:"at,omitempty"`
+	After engine.Wait   `json:"r,omitempty"` // see claim.Access
 }
 
 // lockEdge records one site where a function acquires To while holding From.
@@ -105,6 +110,10 @@ type lockEdge struct {
 	Line     int        `json:"l"`
 	Column   int        `json:"c"`
 	Gates    []lockGate `json:"g,omitempty"`
+	// Held and Taken are the locks From and To in the frame of Func, or nil.
+	Held  *claim.Object `json:"h,omitempty"`
+	Taken *claim.Object `json:"t,omitempty"`
+	After engine.Wait   `json:"r,omitempty"` // see claim.Access
 }
 
 // lockGate is an additional lock held at a lock acquisition or call site.
@@ -112,6 +121,9 @@ type lockGate struct {
 	ID   string `json:"id"`
 	Name string `json:"n,omitempty"`
 	Excl bool   `json:"x,omitempty"`
+	// At is the lock in the frame of the caller, for a lock that is held at a call. It is
+	// nil if the caller holds two locks with this ID.
+	At *claim.Object `json:"at,omitempty"`
 }
 
 // entry is a function that a server runs for each request, or a goroutine that

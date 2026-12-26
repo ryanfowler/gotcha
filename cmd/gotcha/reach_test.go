@@ -2163,3 +2163,123 @@ func another(v any) any { return reflect.New(reflect.TypeOf(v).Elem()).Interface
 		})
 	}
 }
+
+// TestProofDeadlock checks what the program must show for a proof that two lock orders block each other: two
+// runs, the same two locks, and nothing that keeps the runs apart.
+func TestProofDeadlock(t *testing.T) {
+	const store = `package store
+
+import "sync"
+
+type Store struct {
+	mu sync.Mutex
+	n  int
+}
+
+type Listener interface{ Changed(int) }
+
+func New() *Store { return &Store{} }
+
+func (s *Store) Add()              { s.mu.Lock(); s.n++; s.mu.Unlock() }
+func (s *Store) Notify(l Listener) { s.mu.Lock(); defer s.mu.Unlock(); l.Changed(s.n) }
+`
+	const main = `package main
+
+import (
+	"net/http"
+	"sync"
+
+	"example.com/demo/store"
+)
+
+type hub struct {
+	a, b, gate sync.Mutex
+	n          int
+	first      bool
+	ready      chan bool
+	st         *store.Store
+}
+
+func newHub() *hub { return &hub{st: store.New(), ready: make(chan bool)} }
+
+func (h *hub) takeA() { h.a.Lock(); h.n++; h.a.Unlock() }
+func (h *hub) takeB() { h.b.Lock(); h.n++; h.b.Unlock() }
+
+func main() {
+	h, other := newHub(), newHub()
+	%s
+	_ = other
+	http.ListenAndServe("localhost:0", nil)
+}
+
+%s
+`
+	bodies := map[string]string{
+		"ab":         "h.a.Lock(); defer h.a.Unlock(); h.takeB()",
+		"ba":         "h.b.Lock(); defer h.b.Unlock(); h.takeA()",
+		"add":        "h.a.Lock(); defer h.a.Unlock(); h.st.Add()",
+		"notify":     "h.st.Notify(h)",
+		"waitAB":     "<-h.ready; h.a.Lock(); defer h.a.Unlock(); h.takeB()",
+		"ifFirst":    "h.a.Lock(); defer h.a.Unlock(); if h.first { h.takeB() }",
+		"ifNotFirst": "h.b.Lock(); defer h.b.Unlock(); if !h.first { h.takeA() }",
+		"callAB":     "h.gate.Lock(); defer h.gate.Unlock(); h.ab()",
+	}
+	const (
+		twoHubs = "start with the same object"
+		order   = "in an order"
+		locked  = "holds a lock"
+		rule    = "for the same two locks"
+	)
+	for _, tc := range []struct {
+		name          string
+		first, second string // the methods that the two handlers call
+		on            string // the object of the second handler
+		open          string // a part of the assumption, or "" for a proof
+		short         bool
+	}{
+		{"one hub", "ab", "ba", "h", "", true},
+		{"a callback of another package", "add", "notify", "h", "", true},
+		{"two hubs", "ab", "ba", "other", twoHubs, true},
+		{"two hubs with a callback", "add", "notify", "other", twoHubs, false},
+		{"a lock of one caller", "callAB", "ba", "h", locked, false},
+		{"a wait", "waitAB", "ba", "h", order, false},
+		{"two values of a flag", "ifFirst", "ifNotFirst", "h", order, false},
+		{"no handler", "ab", "", "h", rule, false},
+	} {
+		if testing.Short() && !tc.short {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			methods := map[string]bool{"ab": true, "ba": true, tc.first: true, tc.second: true}
+			if tc.first != "ab" && tc.first != "callAB" {
+				delete(methods, "ab")
+			}
+			if tc.second != "ba" && tc.second != "" {
+				delete(methods, "ba")
+			}
+			delete(methods, "")
+			var code string
+			for name := range methods {
+				code += fmt.Sprintf("func (h *hub) %s() { %s }\n", name, bodies[name])
+			}
+			if tc.second == "notify" {
+				code += "func (h *hub) Changed(n int) { h.a.Lock(); h.n = n; h.a.Unlock() }\n"
+			}
+			code += fmt.Sprintf("func (h *hub) first1(w http.ResponseWriter, r *http.Request) { h.%s() }\n", tc.first)
+			routes := `http.HandleFunc("/first", h.first1)`
+			if tc.second != "" {
+				code += fmt.Sprintf("func (h *hub) second(w http.ResponseWriter, r *http.Request) { h.%s() }\n", tc.second)
+				routes += "\n\thttp.HandleFunc(\"/second\", " + tc.on + ".second)"
+			}
+			module(t, map[string]string{"store/store.go": store, "main.go": fmt.Sprintf(main, routes, code)})
+			findings := jsonReport(t, "-enable=lock-order-inversion", "./...").Findings
+			if len(findings) != 1 {
+				t.Fatalf("%d findings, want 1: %+v", len(findings), findings)
+			}
+			f := findings[0]
+			if (f.Confidence == report.ConfidenceProven) != (tc.open == "") || !strings.Contains(strings.Join(f.Assumptions, " "), tc.open) {
+				t.Errorf("%s with the assumptions %q, want %q", f.Confidence, f.Assumptions, tc.open)
+			}
+		})
+	}
+}

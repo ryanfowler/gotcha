@@ -42,6 +42,9 @@ func (p *Program) meet(c *claim.Claim) overlap {
 	least := math.MaxInt
 	for _, change := range c.Changes {
 		for m := range p.meetings(c.Use.Place, change.Place) {
+			if c.Deadlock() && !p.sameLocks(m, c.Use, change) {
+				continue
+			}
 			shown := p.shown(m, c.Use, change)
 			doubt := 2 * shown.Doubts()
 			if shown.Evidence() == claim.None {
@@ -67,12 +70,19 @@ func (p *Program) meet(c *claim.Claim) overlap {
 // meet. meetings already leaves out the runs that have different objects, or that cannot
 // be at the same time.
 func (p *Program) shown(m meeting, use, change claim.Access) claim.Shown {
+	element, locked, guarded := hasElement(p.syms.str(m.a.path)), m.a.locked, m.a.guarded
+	if use.Also != nil {
+		// A lock that both callers hold lets only one of the two runs take the locks. The
+		// program does not tell which lock a caller holds.
+		_, second := p.second(m.a, use)
+		element, locked, guarded = element || hasElement(second), locked || m.b.locked, guarded || m.b.guarded
+	}
 	return claim.Shown{
-		claim.SameElement:  !hasElement(p.syms.str(m.a.path)),
+		claim.SameElement:  !element,
 		claim.SameInstance: p.sameInstance(m.a, m.b),
 		claim.SameTime:     true,
-		claim.NoLock:       !m.a.locked,
-		claim.NoOrder:      !m.a.guarded && use.After == engine.NoWait && change.After == engine.NoWait,
+		claim.NoLock:       !locked,
+		claim.NoOrder:      !guarded && use.After == engine.NoWait && change.After == engine.NoWait,
 	}
 }
 
@@ -88,6 +98,7 @@ type arrival struct {
 // object is an object that requests share, and how a run gets it.
 type object struct {
 	root, path symID
+	base       symID // the path of the parameter, without the fields that the function adds
 	of         symID // see binding
 	loop       loop
 	locked     bool // see binding
@@ -105,6 +116,21 @@ func (o object) inRequest() bool { return o.loop == loop{} && !o.single }
 // sameObject reports whether two runs have the same object. If its path goes through an
 // element, they can have different elements.
 func (a arrival) sameObject(b arrival) bool { return a.root == b.root && a.path == b.path }
+
+// second returns the root and the path of the second lock of an access that a run makes.
+func (p *Program) second(a arrival, access claim.Access) (root, path string) {
+	if access.Also.Global != "" {
+		return "var " + access.Also.Global, access.Also.Path
+	}
+	return p.syms.str(a.root), join(p.syms.str(a.base), access.Also.Path)
+}
+
+// sameLocks reports whether two runs that meet at one lock also have the same second lock.
+func (p *Program) sameLocks(m meeting, use, change claim.Access) bool {
+	useRoot, usePath := p.second(m.a, use)
+	changeRoot, changePath := p.second(m.b, change)
+	return useRoot == changeRoot && usePath == changePath
+}
 
 // meetings returns the runs that can be at the places a and b at the same time, with one
 // object. It does not look at the locks and guards of the runs. Their order is fixed, and
@@ -147,7 +173,7 @@ func (p *Program) findArrivals(at claim.Place) []arrival {
 	}
 	byObject := make(map[object]origin)
 	for b, from := range bindings {
-		o := object{root: b.root, of: b.of, locked: b.locked, guarded: b.guarded, loop: b.loop, again: b.again, single: b.single}
+		o := object{root: b.root, base: b.path, of: b.of, locked: b.locked, guarded: b.guarded, loop: b.loop, again: b.again, single: b.single}
 		switch {
 		case at.Object.Global != "" && b.param == noParam:
 			o.root = p.syms.id("var " + at.Object.Global)

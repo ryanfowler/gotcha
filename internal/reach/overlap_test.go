@@ -140,32 +140,59 @@ func TestShown(t *testing.T) {
 	}
 }
 
-func TestDeadlockTrigger(t *testing.T) {
+// TestDeadlock checks what a program must show for a proof of a deadlock.
+func TestDeadlock(t *testing.T) {
+	s := func(of string) []root { return []root{{Type: "p.S", Of: of}} }
 	p := Join([]*Summary{{
 		Package: "p",
 		Entries: []entry{
-			{Func: "p.orderAB", Frame: []root{{Type: "p.S"}}, In: "p.main"},
-			{Func: "p.orderBA", Frame: []root{{Type: "p.S"}}, In: "p.main"},
+			{Func: "p.ab", Frame: s("s"), In: "p.main"},
+			{Func: "p.ba", Frame: s("s"), In: "p.main"},
+			{Func: "p.other", Frame: s("t"), In: "p.main"},
+			{Func: "p.locked", Frame: s("s"), In: "p.main", Locked: true},
 		},
 	}})
-	c := &claim.Claim{
-		Use:      claim.Access{Place: claim.Place{Func: "p.orderBA"}},
-		Changes:  []claim.Access{{Place: claim.Place{Func: "p.orderAB"}}},
-		Deadlock: true,
+	order := func(fn, first, second string, after engine.Wait) claim.Access {
+		object := func(name string) claim.Object {
+			if strings.HasPrefix(name, "var ") {
+				return claim.Object{Global: name[len("var "):]}
+			}
+			return claim.Object{Path: name}
+		}
+		also := object(second)
+		return claim.Access{Place: claim.Place{Func: fn, Object: object(first)}, Also: &also, After: after}
 	}
-	f := claim.Of(report.Finding{
-		Rule:    report.RuleLockOrder,
-		Package: "p",
-		Symbol:  "p.orderBA:S.a<->S.b",
-		Line:    10,
-		Impact:  report.Impact{Confidence: report.ConfidenceLikely},
-	}, c)
-	got := p.Settle([]claim.Finding{f})
-	if len(got) != 1 {
-		t.Fatalf("got %d findings, want 1", len(got))
-	}
-	if !strings.Contains(got[0].Trigger, "runs the opposite lock order") {
-		t.Errorf("Trigger = %q, want substring %q", got[0].Trigger, "runs the opposite lock order")
+	for _, tc := range []struct {
+		name        string
+		use, change claim.Access
+		open        []string // a part of each assumption; none for a proof
+	}{
+		{"one object", order("p.ba", "a", "b", 0), order("p.ab", "a", "b", 0), nil},
+		{"a global lock", order("p.ba", "a", "var p.mu", 0), order("p.ab", "a", "var p.mu", 0), nil},
+		{"two global locks", order("p.ba", "var p.a", "var p.mu", 0), order("p.other", "var p.a", "var p.mu", 0), nil},
+		{"another second lock", order("p.ba", "a", "b", 0), order("p.ab", "a", "c", 0), []string{"at the same time, for the same two locks"}},
+		{"another object", order("p.ba", "a", "b", 0), order("p.other", "a", "b", 0), []string{"start with the same object"}},
+		{"an element", order("p.ba", "a", "m.[*]", 0), order("p.ab", "a", "m.[*]", 0), []string{"same element"}},
+		{"a lock of the first caller", order("p.locked", "a", "b", 0), order("p.ab", "a", "b", 0), []string{"holds a lock"}},
+		{"a lock of the second caller", order("p.ba", "a", "b", 0), order("p.locked", "a", "b", 0), []string{"holds a lock"}},
+		{"a wait", order("p.ba", "a", "b", 0), order("p.ab", "a", "b", engine.MayWait), []string{"in an order"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rule, _ := report.LookupRule(report.RuleLockOrder)
+			f := claim.Of(report.Finding{Rule: rule.ID, Package: "p", Impact: rule.Impact()}, &claim.Claim{Use: tc.use, Changes: []claim.Access{tc.change}})
+			got := p.Settle([]claim.Finding{f})
+			if len(got) != 1 || (got[0].Confidence == report.ConfidenceProven) != (len(tc.open) == 0) || len(got[0].Assumptions) != len(tc.open) {
+				t.Fatalf("got %+v", got)
+			}
+			for i, part := range tc.open {
+				if !strings.Contains(got[0].Assumptions[i], part) {
+					t.Errorf("assumption %q, want one about %q", got[0].Assumptions[i], part)
+				}
+			}
+			if len(tc.open) == 0 && !strings.Contains(got[0].Trigger, "runs the opposite lock order") {
+				t.Errorf("trigger = %q", got[0].Trigger)
+			}
+		})
 	}
 }
 

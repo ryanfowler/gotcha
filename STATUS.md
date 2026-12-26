@@ -146,6 +146,10 @@ The Go standard library gives 2 more findings. The one in `crypto/tls` is the sa
 mosn. The one in `net/http` needs a wrong use of the API, and the code then panics. Neither
 one counts as a defect.
 
+The rule can now prove a deadlock: two runs take the same two locks, and no caller holds a
+lock. In 12 local corpus projects, the rule gives only the finding in moby. It is `likely`,
+because no request handler that gotcha knows leads to the two functions. Thus the rule stays opt-in.
+
 A ninth finding, in erigon, was in correct code: a bool argument told the function that its
 caller already holds the lock. The rule now reads such arguments.
 
@@ -377,8 +381,9 @@ the opt-in ledger. Do not lose a real defect. Possible next steps:
 - Use the whole-program proof of a private object also for `protected-data`.
 - A helper of a constructor that lets the object escape through a call, such as
   `json.Decode(&store)` in moby, is not proven private.
-- Use support also for `lock-order-inversion`: look for two different runs, one for
-  each order. Follow calls into other packages too.
+- Report a `lock-order-inversion` in a default run if it is `proven`. First, find 20 such
+  findings in other projects and review them.
+- Prove a cycle of three or more locks. This needs a run for each lock.
 - For `mixed-atomic-access`, tell the objects of one type apart, as for the private
   `Tx.stats` and the shared `DB.stats` in bbolt.
 
