@@ -42,8 +42,8 @@ type Program struct {
 
 	// requests holds the functions that a request can run, with the handler.
 	requests map[string]string
-	// connections holds the handlers that are goroutines for each connection.
-	connections map[string]bool
+	// events holds the handlers that are goroutines for each connection or message.
+	events map[string]bool
 	// serving holds the functions of requests, and also the functions that work on
 	// one request but that no known handler calls. A handler can call them through
 	// a table of functions:
@@ -165,33 +165,33 @@ func JoinPartial(summaries []*Summary) *Program { return newProgram(summaries, f
 
 func newProgram(summaries []*Summary, complete bool) *Program {
 	p := &Program{
-		complete:    complete,
-		syms:        newInterner(),
-		settings:    make(map[claim.Setting]bool),
-		calls:       make(map[string][]call),
-		ifaces:      make(map[string][]string),
-		having:      make(map[string][]map[string]method),
-		behind:      make(map[string][]map[string]method),
-		widened:     make(map[string][]string),
-		pkgs:        make(map[string]bool),
-		sole:        make(map[string]method),
-		requests:    make(map[string]string),
-		connections: make(map[string]bool),
-		serving:     make(map[string]bool),
-		early:       make(map[string]bool),
-		registrars:  make(map[string]bool),
-		setup:       make(map[string]bool),
-		shared:      make(map[symID]map[binding]origin),
-		arrived:     make(map[claim.Place][]arrival),
-		lockAcqs:    make(map[string][]packageLockAcq),
-		funcPkg:     make(map[string]string),
-		values:      make(map[string]bool),
-		passed:      make(map[string]bool),
-		makes:       make(map[string]making),
-		once:        make(map[string]bool),
-		initial:     make(map[string]int),
-		commands:    make(map[string]bool),
-		loops:       make(map[string]bool),
+		complete:   complete,
+		syms:       newInterner(),
+		settings:   make(map[claim.Setting]bool),
+		calls:      make(map[string][]call),
+		ifaces:     make(map[string][]string),
+		having:     make(map[string][]map[string]method),
+		behind:     make(map[string][]map[string]method),
+		widened:    make(map[string][]string),
+		pkgs:       make(map[string]bool),
+		sole:       make(map[string]method),
+		requests:   make(map[string]string),
+		events:     make(map[string]bool),
+		serving:    make(map[string]bool),
+		early:      make(map[string]bool),
+		registrars: make(map[string]bool),
+		setup:      make(map[string]bool),
+		shared:     make(map[symID]map[binding]origin),
+		arrived:    make(map[claim.Place][]arrival),
+		lockAcqs:   make(map[string][]packageLockAcq),
+		funcPkg:    make(map[string]string),
+		values:     make(map[string]bool),
+		passed:     make(map[string]bool),
+		makes:      make(map[string]making),
+		once:       make(map[string]bool),
+		initial:    make(map[string]int),
+		commands:   make(map[string]bool),
+		loops:      make(map[string]bool),
 	}
 	bare, made := make(map[string]bool), make(map[string]bool)
 	boxed := make(map[string]map[string]method)
@@ -466,8 +466,8 @@ func (p *Program) findRequests() {
 	}
 	for _, e := range p.entries {
 		if !e.Loop {
-			if _, known := p.requests[e.Func]; !known || !e.Conn {
-				p.connections[e.Func] = e.Conn // a function can also be a request handler
+			if _, known := p.requests[e.Func]; !known || !e.Event {
+				p.events[e.Func] = e.Event // a function can also be a request handler
 			}
 			visit(e.Func, e.Func)
 		}
@@ -621,8 +621,11 @@ func (p *Program) findShared() {
 		var l loop
 		if e.Loop {
 			l = loop{fnID, p.syms.id(e.In)}
+			if e.InTurn {
+				l.fn = p.syms.id("a goroutine of a library") // one for all of them: they are possibly never at the same time
+			}
 		}
-		bind(fnID, binding{param: noParam, loop: l, locked: e.Locked}, origin{handler: fnID, loop: e.Loop})
+		bind(fnID, binding{param: noParam, loop: l, locked: e.Locked, again: e.Again}, origin{handler: fnID, loop: e.Loop})
 		// A request can make a handler for itself only. Other requests do
 		// not use the objects of such a handler.
 		if p.serving[e.In] {
@@ -630,7 +633,7 @@ func (p *Program) findShared() {
 		}
 		for i, r := range e.Frame {
 			if r.Type != "" {
-				bind(fnID, binding{param: int32(i), root: p.syms.id(r.Type), path: p.syms.id(r.Path), of: p.syms.id(r.Of), loop: l, locked: e.Locked}, origin{handler: fnID, loop: e.Loop})
+				bind(fnID, binding{param: int32(i), root: p.syms.id(r.Type), path: p.syms.id(r.Path), of: p.syms.id(r.Of), loop: l, locked: e.Locked, again: e.Again}, origin{handler: fnID, loop: e.Loop})
 			}
 		}
 	}
@@ -778,7 +781,7 @@ type run struct {
 	fn        string
 	goroutine bool
 	started   bool     // a goroutine that the request handler fn starts
-	conn      bool     // fn is a goroutine for each connection
+	event     bool     // fn is a goroutine for each connection or message
 	through   []string // the functions between fn and the access
 }
 
@@ -796,7 +799,7 @@ func (p *Program) path(a arrival) run {
 
 // run returns the run of the function fn.
 func (p *Program) run(fn string, goroutine bool) run {
-	return run{fn: fn, goroutine: goroutine, conn: !goroutine && p.connections[fn]}
+	return run{fn: fn, goroutine: goroutine, event: !goroutine && p.events[fn]}
 }
 
 // name returns the name of the function, and of the functions between it and the access.
@@ -816,8 +819,8 @@ func (r run) String() string {
 	if r.started {
 		return "a goroutine of the handler " + name
 	}
-	if r.conn {
-		return "a connection that " + name + " serves"
+	if r.event {
+		return "a connection or a message that " + name + " handles"
 	}
 	return "a request for the handler " + name
 }
@@ -825,8 +828,8 @@ func (r run) String() string {
 func trigger(use, change run, deadlock bool) string {
 	if use.fn == change.fn && !use.goroutine {
 		both := "Two requests run the handler " + use.name()
-		if use.conn {
-			both = "The goroutines of two connections run " + use.name()
+		if use.event {
+			both = "The goroutines of two connections or messages run " + use.name()
 		}
 		if deadlock {
 			both += " in opposite lock orders"

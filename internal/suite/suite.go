@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/ryanfowler/gotcha/internal/callbacks"
 	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/locks"
@@ -144,7 +145,7 @@ func New(cfg Config) (*Suite, error) {
 		if modules[report.ModuleRaces] {
 			locksetDep = lockset.AccessAnalyzer
 		}
-		appendDep(locksetDep, lockset.NoWaitAnalyzer)
+		appendDep(locksetDep, lockset.NoWaitAnalyzer, callbacks.ForDependencies(locksetDep))
 	}
 	// The summaries are necessary for more than the rules that make a claim: Finish also uses them to tell if a request
 	// runs the code of any other finding. The module leaks does without this, except for rules marked NeedsReach.
@@ -177,7 +178,7 @@ func New(cfg Config) (*Suite, error) {
 		depRaces := races.NewAnalyzer(depRacesCfg)
 		// Keep lockset.AccessAnalyzer as an explicit dependency analyzer so
 		// skipping depRaces on skipFactPkg packages still exports lock summaries.
-		appendDep(lockset.AccessAnalyzer, depRaces)
+		appendDep(lockset.AccessAnalyzer, depRaces, callbacks.ForDependencies(lockset.AccessAnalyzer))
 		s.depFilters[depRaces] = func(pkg *types.Package, _ *types.Info, _ func() []analysis.PackageFact) bool {
 			return races.MayExportFacts(depRacesCfg, pkg)
 		}

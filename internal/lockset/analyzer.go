@@ -60,7 +60,7 @@ var AccessAnalyzer = &analysis.Analyzer{
 	ResultType: reflect.TypeFor[*Accesses](),
 	Run: func(pass *analysis.Pass) (any, error) {
 		res := newPkgAnalysis(pass, modeAccesses).run()
-		out := new(Accesses)
+		out := &Accesses{CallLocks: res.CallLocks}
 		for _, fi := range res.Funcs {
 			out.Funcs = append(out.Funcs, &fi.FuncAccesses)
 		}
@@ -68,20 +68,42 @@ var AccessAnalyzer = &analysis.Analyzer{
 	},
 }
 
-// SummaryAnalyzer exports the same facts as Analyzer, and has no result.
+// SummaryAnalyzer exports the same facts as Analyzer. Its result has only the locks at the calls.
 var SummaryAnalyzer = &analysis.Analyzer{
-	Name:      "gotchalockset",
-	Doc:       "exports per-function lock summaries for dependency packages",
-	Requires:  []*analysis.Analyzer{engine.Analyzer},
-	FactTypes: []analysis.Fact{new(facts.LockSummary)},
+	Name:       "gotchalockset",
+	Doc:        "exports per-function lock summaries for dependency packages",
+	Requires:   []*analysis.Analyzer{engine.Analyzer},
+	FactTypes:  []analysis.Fact{new(facts.LockSummary)},
+	ResultType: reflect.TypeFor[CallLocks](),
 	Run: func(pass *analysis.Pass) (any, error) {
-		newPkgAnalysis(pass, modeSummaryOnly).run()
-		return nil, nil
+		return newPkgAnalysis(pass, modeSummaryOnly).run().CallLocks, nil
 	},
+}
+
+// CallLocks tells at which calls of a package the caller can hold a lock. The results of all
+// the analyzers of this file have it.
+type CallLocks struct {
+	held map[ssa.CallInstruction]bool
+}
+
+// MayHoldAt reports whether the function of call can hold a lock during the call that it took itself.
+func (l CallLocks) MayHoldAt(call ssa.CallInstruction) bool { return l.held[call] }
+
+func callLocks(infos []*FuncInfo) CallLocks {
+	l := CallLocks{make(map[ssa.CallInstruction]bool)}
+	for _, fi := range infos {
+		for _, site := range fi.Calls {
+			if site.Held.MayHold() {
+				l.held[site.Instr] = true
+			}
+		}
+	}
+	return l
 }
 
 // Accesses is the result of AccessAnalyzer.
 type Accesses struct {
+	CallLocks
 	// Funcs lists every analyzed function in source order. Their touches are only
 	// those of fields that the package declares: all writes, and the reads and
 	// atomic operations that a fact can describe.
@@ -90,6 +112,7 @@ type Accesses struct {
 
 // Result is the lock-set view of one package.
 type Result struct {
+	CallLocks
 	// Package is the analyzed package.
 	Package *ssa.Package
 	// Funcs lists every analyzed function in source order. A closure
@@ -380,6 +403,7 @@ func (a *pkgAnalysis) run() *Result {
 		a.resolveEntries(res.Funcs, false)
 	}
 	a.exportFacts(res.Funcs)
+	res.CallLocks = callLocks(res.Funcs)
 	a.done = true
 	return res
 }

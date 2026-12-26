@@ -1876,6 +1876,27 @@
         "symbol": "main",
         "code": "Transport: &http.Transport{",
         "why": "The handler makes a new transport for each request. Each one leaves a connection until the other server closes it."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "prober/derp.go",
+        "symbol": "(*derpProber).probeMesh:derpProber.lastDERPMap",
+        "code": "dm := d.lastDERPMap",
+        "why": "probeMapFn (derp.go:184) runs as its own prober probe and calls updateMap, which writes lastDERPMap under the mutex at derp.go:602. The mesh probe runs on a separate prober goroutine and reads d.lastDERPMap at derp.go:295 after getNodePair unlocks, so a map refresh can race the read."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "prober/derp.go",
+        "symbol": "(*derpProber).probeBandwidth:derpProber.lastDERPMap",
+        "code": "return derpProbeBandwidth(ctx, d.lastDERPMap, fromN, toN, size, &transferTimeSeconds, &totalBytesTransferred, d.bwTUNIPv4Prefix, d.meshKey)",
+        "why": "probeMapFn (derp.go:184) runs as its own prober probe and calls updateMap, which writes lastDERPMap under the mutex at derp.go:602. The bandwidth probe runs on a separate prober goroutine and reads d.lastDERPMap at derp.go:320 after getNodePair unlocks, so a map refresh can race the read."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "prober/derp.go",
+        "symbol": "(*derpProber).probeQueuingDelay:derpProber.lastDERPMap",
+        "code": "return derpProbeQueuingDelay(ctx, d.lastDERPMap, fromN, toN, packetsPerSecond, packetTimeout, &packetsDropped, qdh, meshKey)",
+        "why": "probeMapFn (derp.go:184) runs as its own prober probe and calls updateMap, which writes lastDERPMap under the mutex at derp.go:602. The queuing-delay probe runs on a separate prober goroutine and reads d.lastDERPMap at derp.go:361 after getNodePair unlocks, so a map refresh can race the read."
       }
     ]
   },

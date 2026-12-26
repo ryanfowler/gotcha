@@ -2,7 +2,6 @@ package reach
 
 import (
 	"go/ast"
-	"go/token"
 	"go/types"
 	"maps"
 	"path/filepath"
@@ -13,6 +12,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/callbacks"
 	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/lockset"
@@ -22,21 +22,22 @@ import (
 var Analyzer = &analysis.Analyzer{
 	Name:       "gotchareach",
 	Doc:        "summarizes the calls, the request handlers, and the shared data of a package for the analysis of the whole program",
-	Requires:   []*analysis.Analyzer{engine.Analyzer, lockset.Analyzer},
+	Requires:   []*analysis.Analyzer{engine.Analyzer, lockset.Analyzer, callbacks.Analyzer},
 	ResultType: reflect.TypeFor[*Summary](),
 	Run: func(pass *analysis.Pass) (any, error) {
-		s := summarize(pass.ResultOf[engine.Analyzer].(*engine.Program), pass.ResultOf[lockset.Analyzer].(*lockset.Result), pass.TypesSizes)
+		s := summarize(pass.ResultOf[engine.Analyzer].(*engine.Program), pass.ResultOf[lockset.Analyzer].(*lockset.Result), pass.ResultOf[callbacks.Analyzer].(*callbacks.Runs), pass.TypesSizes)
 		s.Command = pass.Pkg.Name() == "main"
 		return s, nil
 	},
 }
 
 // summarize returns the summary of a package. It ignores test code.
-func summarize(prog *engine.Program, res *lockset.Result, sizes types.Sizes) *Summary {
+func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, sizes types.Sizes) *Summary {
 	setters := newSetters()
 	s := &summarizer{
 		Summary:  &Summary{Ifaces: make(map[string][]string), Widened: make(map[string][]string), Boxed: make(map[string]map[string]method), Package: res.Package.Pkg.Path()},
 		prog:     prog,
+		runs:     runs,
 		pkg:      res.Package,
 		data:     newData(prog, sizes, setters),
 		values:   make(map[string]bool),
@@ -45,7 +46,6 @@ func summarize(prog *engine.Program, res *lockset.Result, sizes types.Sizes) *Su
 		known:    make(map[ssa.CallInstruction]bool),
 		flags:    flagsOf(res),
 		setters:  setters,
-		waiting:  make(map[*ssa.Function]bool),
 		handlers: make(map[string]string),
 		entered:  make(map[string][]entry),
 	}
@@ -115,6 +115,7 @@ var endsInTest = map[string]bool{
 type summarizer struct {
 	*Summary
 	prog     *engine.Program
+	runs     *callbacks.Runs
 	pkg      *ssa.Package
 	data     *data
 	values   map[string]bool
@@ -124,15 +125,14 @@ type summarizer struct {
 	known    map[ssa.CallInstruction]bool // the sites that get a handler which calls no other one
 	flags    flags
 	setters  *setters
-	waiting  map[*ssa.Function]bool // the results of waitsInLoop
-	handlers map[string]string      // the results of record
-	entered  map[string][]entry     // Entries by function; see enter
+	handlers map[string]string  // the results of record
+	entered  map[string][]entry // Entries by function; see enter
 }
 
 // enter adds an entry that the summary does not have yet.
 func (s *summarizer) enter(e entry) {
 	if slices.ContainsFunc(s.entered[e.Func], func(o entry) bool {
-		return o.In == e.In && o.Loop == e.Loop && o.Conn == e.Conn && o.Locked == e.Locked && slices.Equal(o.Through, e.Through) && slices.Equal(o.Frame, e.Frame)
+		return o.In == e.In && o.Loop == e.Loop && o.Event == e.Event && o.Again == e.Again && o.InTurn == e.InTurn && o.Locked == e.Locked && slices.Equal(o.Through, e.Through) && slices.Equal(o.Frame, e.Frame)
 	}) {
 		return
 	}
@@ -143,20 +143,18 @@ func (s *summarizer) enter(e entry) {
 func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 	id := claim.FuncID(fi.Fn)
 	called := make(map[*ssa.Function]bool)
-	starts := make(map[*ssa.Function]call) // the calls that start a function literal
-	startedAt := make(map[*ssa.Function]ssa.Instruction)
 	passes := passesLock(fi.Fn)
 	if slices.ContainsFunc(fi.Fn.Params, func(p *ssa.Parameter) bool { return requestTypes[types.TypeString(p.Type(), nil)] }) {
 		s.Serving = append(s.Serving, id)
 	}
-	if s.waitsInLoop(fi.Fn) {
+	if s.prog.WaitsInLoop(fi.Fn) {
 		s.Loops = append(s.Loops, id)
 	}
 	for _, site := range fi.Calls {
 		c := call{Caller: id, Async: site.Async, Again: s.prog.InLoop(site.Instr), Many: engine.RunsMany(site.Instr), Locked: passes || site.Held.MayHold(), Tests: engine.TestsBefore(site.Instr)}
 		s.sites = append(s.sites, site)
 		if site.Async {
-			c.Joined, c.Guarded = joins(site.Instr), reserved(site.Instr, 0)
+			c.Joined, c.Guarded = engine.Joins(site.Instr), reserved(site.Instr, 0)
 			c.Single = s.flags.single(fi, site.Instr, site.Instr.Common().StaticCallee())
 		} else {
 			c.Last = ifLastUser(site.Instr)
@@ -165,12 +163,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 				c.Held = heldCanonicalLocks(fi.Fn, fi.AtCall(site).Locks)
 			}
 		}
-		if fn := started(site.Instr); fn != nil {
-			start, seen := starts[fn]
-			start.Locked, start.Joined = start.Locked || c.Locked, start.Joined || joins(site.Instr)
-			start.Single = (!seen || start.Single) && s.flags.single(fi, site.Instr, fn)
-			starts[fn], startedAt[fn] = start, site.Instr
-		}
+		s.arguments(c, fi, site.Instr, called)
 		s.call(c, fi, site, called)
 	}
 	var ops []*ssa.Value
@@ -196,6 +189,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 				// The first operand of a call is the function to call.
 				if _, isCall := instr.(ssa.CallInstruction); !isCall || i > 0 {
 					s.value(id, *op, instr)
+					s.stored(id, *op, instr)
 					s.noteValue(*op)
 				}
 			}
@@ -203,56 +197,9 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 	}
 	for _, lit := range fi.Fn.AnonFuncs {
 		if !called[lit] {
-			c := call{Caller: id, Callee: claim.FuncID(lit), Same: true, Kept: true}
-			if start, ok := starts[lit]; ok {
-				c.Async, c.Locked, c.Joined, c.Single, c.Frame = true, start.Locked, start.Joined, start.Single, frameOf(fi.Fn, lit, nil, startedAt[lit])
-			}
-			s.Calls = append(s.Calls, c)
+			s.Calls = append(s.Calls, call{Caller: id, Callee: claim.FuncID(lit), Same: true, Kept: true})
 		}
 	}
-}
-
-// started returns the function that a call such as WaitGroup.Go(f) or
-// time.AfterFunc(d, f) runs in a goroutine, or nil. The summary uses only the
-// function literals. It knows only common packages: a method named Go of other
-// code can call f directly.
-func started(site ssa.CallInstruction) *ssa.Function {
-	common := site.Common()
-	callee := common.StaticCallee()
-	if !engine.SSAFuncIs(callee, "time.AfterFunc", "(*sync.WaitGroup).Go", "(*golang.org/x/sync/errgroup.Group).Go", "(*golang.org/x/sync/errgroup.Group).TryGo") {
-		return nil
-	}
-	switch f := common.Args[len(common.Args)-1].(type) {
-	case *ssa.Function:
-		return f
-	case *ssa.MakeClosure:
-		return f.Fn.(*ssa.Function)
-	}
-	return nil
-}
-
-// joins reports whether the function that starts a goroutine at start later calls
-// a method such as WaitGroup.Wait or errgroup.Group.Wait. A method Wait that waits for
-// a process or for a rate limit does not wait for a goroutine.
-func joins(start ssa.Instruction) bool {
-	return engine.AnyInstr(start.Parent(), func(instr ssa.Instruction) bool {
-		call, ok := instr.(*ssa.Call)
-		return ok && calledName(call.Common()) == "Wait" &&
-			!engine.SSAFuncIs(call.Call.StaticCallee(), "(*os/exec.Cmd).Wait", "(*os.Process).Wait", "(*golang.org/x/time/rate.Limiter).Wait") &&
-			engine.MayPrecede(start, call, nil)
-	})
-}
-
-// calledName returns the name of the function or the method that a call names,
-// or "" if the call uses a function value.
-func calledName(common *ssa.CallCommon) string {
-	if common.IsInvoke() {
-		return common.Method.Name()
-	}
-	if callee := common.StaticCallee(); callee != nil {
-		return callee.Name()
-	}
-	return ""
 }
 
 // call records the targets of one call. c has the properties of the call that do
@@ -297,13 +244,13 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 	case common.StaticCallee() != nil:
 		callee := common.StaticCallee()
 		s.hideHidden(callee)
-		if site.Async && s.waitsInLoop(callee) {
+		if site.Async && s.prog.WaitsInLoop(callee) {
 			s.goroutine(c.Caller, site.Caller, callee, common.Args, site.Instr)
 		}
 		if site.Async {
 			c.Frame = frameOf(site.Caller, callee, common.Args, site.Instr)
-			if !c.Joined && !c.Single && !c.Guarded && s.startsForConn(site.Instr) {
-				s.enter(entry{Func: claim.FuncID(callee), Frame: s.sharedFrame(site.Instr, callee, c.Frame), In: c.Caller, Conn: true})
+			if !c.Joined && !c.Single && !c.Guarded && s.prog.StartsForEvent(site.Instr) {
+				s.enter(entry{Func: claim.FuncID(callee), Frame: s.sharedFrame(site.Instr, callee, c.Frame), In: c.Caller, Event: true})
 			}
 		}
 		c.Callee = claim.FuncID(callee)
@@ -325,14 +272,20 @@ func (s *summarizer) goroutine(in string, starter, fn *ssa.Function, args []ssa.
 // frameOf names the objects behind the parameters of a goroutine fn that gets
 // args from starter. The instruction at starts it.
 func frameOf(starter, fn *ssa.Function, args []ssa.Value, at ssa.Instruction) []root {
+	if fn.Parent() == nil {
+		return rootsOf(starter, args, at)
+	}
+	var frame []root // a function literal has the frame of the starter
+	for _, p := range engine.Frame(starter).Params {
+		frame = append(frame, root{Type: typeName(p.Type()), Of: valueName(p, launch{at, true})})
+	}
+	return frame
+}
+
+// rootsOf names the objects args of starter for a run that starts at the instruction at.
+func rootsOf(starter *ssa.Function, args []ssa.Value, at ssa.Instruction) []root {
 	var frame []root
 	params := engine.Frame(starter).Params
-	if fn.Parent() != nil {
-		args = nil
-		for _, p := range params {
-			frame = append(frame, root{Type: typeName(p.Type()), Of: valueName(p, launch{at, true})})
-		}
-	}
 	for _, arg := range args {
 		r := root{Type: typeName(arg.Type()), Of: valueName(arg, launch{at, true})}
 		if o, ok := objectOf(arg, starter); ok && r.Type != "" {
@@ -347,38 +300,19 @@ func frameOf(starter, fn *ssa.Function, args []ssa.Value, at ssa.Instruction) []
 	return frame
 }
 
-// waitsInLoop reports whether fn waits for an event again and again: the usual
-// form of a goroutine that runs as long as the program.
-func (s *summarizer) waitsInLoop(fn *ssa.Function) bool {
-	known, ok := s.waiting[fn]
-	if !ok {
-		known = waitsInLoop(fn, s.prog.LoopBlocks(fn))
-		s.waiting[fn] = known
+// sharedFrame returns frame, the frame of the goroutine fn that start starts, without the objects that the server makes for
+// each event.
+func (s *summarizer) sharedFrame(start ssa.CallInstruction, fn *ssa.Function, frame []root) []root {
+	if fn.Parent() != nil {
+		return frame // it has the parameters of the function around the literal, which runs before the loop
 	}
-	return known
-}
-
-func waitsInLoop(fn *ssa.Function, loops map[*ssa.BasicBlock]bool) bool {
-	for _, b := range fn.Blocks {
-		if !loops[b] {
-			continue
-		}
-		for _, instr := range b.Instrs {
-			wait := false
-			switch x := instr.(type) {
-			case *ssa.Select:
-				wait = x.Blocking
-			case *ssa.UnOp:
-				wait = x.Op == token.ARROW
-			case *ssa.Call:
-				wait = engine.SSAFuncIs(x.Call.StaticCallee(), "time.Sleep")
-			}
-			if wait {
-				return true
-			}
+	shared := slices.Clone(frame)
+	for i, arg := range start.Common().Args {
+		if i < len(shared) && engine.MadeIn(engine.LoopAround(start), arg) {
+			shared[i] = root{}
 		}
 	}
-	return false
+	return shared
 }
 
 // refers reports whether a value of type t leads to an object that other code
@@ -412,6 +346,7 @@ func methodKey(m *types.Func) string {
 // type assertion.
 func (s *summarizer) box(in string, box *ssa.MakeInterface) {
 	t := box.X.Type()
+	s.boxed(in, box)
 	if handler := s.record(t); handler != "" && !fromIO(box.Type()) && !onlyPrinted(box) {
 		e := entry{Func: handler, Frame: []root{{Type: typeName(t), Of: valueName(box.X, launchOfUse(box))}}, In: in}
 		e.Locked, e.Through = s.lock(box.X, box)

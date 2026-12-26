@@ -126,7 +126,114 @@ func routes() []string {
 	return []string{"/add", "/notify"}
 }
 `},
+	{name: "messages", rule: report.RuleRequestRace, shows: "race", code: counts + `
+func routes() []string {
+	c := &counter{}
+	events.HandleFunc(c.count())
+	return []string{"/send"}
 }
+`},
+	{name: "sessions", code: `
+type session struct{ hits int }
+
+func (s *session) Data(string) { s.hits++ }
+
+func open() events.Session { return &session{} }
+
+func routes() []string {
+	events.HandleSessions(open)
+	return []string{"/send"}
+}
+`},
+	{name: "worker", rule: report.RuleProtectedData, code: watcher + `
+func routes() []string {
+	w := &watch{s: store.New()}
+	events.OnMessage(w.set)
+	events.OnMessage(w.peek)
+	return []string{"/send"}
+}
+`},
+	{name: "listeners", rule: report.RuleProtectedData, code: watcher + `
+func routes() []string {
+	w := &watch{s: store.New()}
+	events.Listen(w.set)
+	events.Listen(w.peek)
+	return []string{"/send"}
+}
+`},
+	{name: "opensessions", code: `
+type session struct{ hits int }
+
+func (s *session) Data(string) { s.hits++ }
+
+func open() events.Session { return &session{} }
+
+func routes() []string {
+	events.KeepSessions(open)
+	return []string{"/send"}
+}
+`},
+	{name: "token", code: counts + `
+func routes() []string {
+	c := &counter{}
+	events.HandleAlone(c.count())
+	return []string{"/send"}
+}
+`},
+	{name: "turn", code: counts + `
+func routes() []string {
+	c := &counter{}
+	events.HandleInTurn(c.count())
+	return []string{"/send"}
+}
+`},
+	{name: "period", rule: report.RuleProtectedData, shows: "race", code: watcher + `
+func (w *watch) get(http.ResponseWriter, *http.Request) { w.peek("") }
+
+func routes() []string {
+	w := &watch{s: store.New()}
+	events.Every(time.Microsecond, w.refresh)
+	http.HandleFunc("/get", w.get)
+	return []string{"/get"}
+}
+`},
+	{name: "inside", rule: report.RuleProtectedData, shows: "race", code: watcher + `
+func (w *watch) get(http.ResponseWriter, *http.Request) { events.Do(func() { w.peek("") }) }
+func (w *watch) put(http.ResponseWriter, *http.Request) { w.refresh() }
+
+func routes() []string {
+	w := &watch{s: store.New()}
+	http.HandleFunc("/get", w.get)
+	http.HandleFunc("/put", w.put)
+	return []string{"/get", "/put"}
+}
+`},
+	{name: "insidelock", rule: report.RuleProtectedData, code: watcher + `
+func (w *watch) get(http.ResponseWriter, *http.Request) { events.DoAlone(func() { w.peek("") }) }
+func (w *watch) put(http.ResponseWriter, *http.Request) { events.DoAlone(func() { w.refresh() }) }
+
+func routes() []string {
+	w := &watch{s: store.New()}
+	http.HandleFunc("/get", w.get)
+	http.HandleFunc("/put", w.put)
+	return []string{"/get", "/put"}
+}
+`},
+}
+
+const counts = `
+type counter struct{ hits int }
+
+func (c *counter) count() func(string) { return func(string) { c.hits++ } }
+`
+
+const watcher = `
+type watch struct{ s *store.Store }
+
+func (w *watch) set(string)  { w.s.Set() }
+func (w *watch) peek(string) { w.s.Peek() }
+func (w *watch) refresh()    { w.s.Set() }
+`
 
 const server = `
 type server struct{ s *store.Store }
@@ -184,6 +291,192 @@ func (s *Store) Notify(l Listener) { s.mu.Lock(); defer s.mu.Unlock(); runtime.G
 func (s *Store) Peek() int         { return s.n }
 `
 
+// proofEvents is a library of each case. It runs the functions of the other packages in different ways.
+const proofEvents = `package events
+
+import (
+	"net/http"
+	"sync"
+	"time"
+)
+
+type Handler interface{ Handle(message string) }
+
+type HandlerFunc func(message string)
+
+func (f HandlerFunc) Handle(message string) { f(message) }
+
+type Session interface{ Data(message string) }
+
+type queue chan string
+
+func (q queue) Receive() (string, error) { return <-q, nil }
+
+func newQueue() queue {
+	q := make(queue)
+	http.HandleFunc("/send", func(http.ResponseWriter, *http.Request) { q <- "message" })
+	return q
+}
+
+type server struct {
+	handler Handler
+	open    func() Session
+	alone   AloneFunc
+	turn    TurnFunc
+	token   chan bool
+	q       queue
+}
+
+// HandleFunc runs f in a goroutine for each message.
+func HandleFunc(f func(string)) { go (&server{handler: HandlerFunc(f), q: newQueue()}).run() }
+
+func (s *server) run() {
+	for {
+		message, err := s.q.Receive()
+		if err != nil {
+			return
+		}
+		go s.handler.Handle(message)
+	}
+}
+
+// HandleSessions makes a session for each message.
+func HandleSessions(open func() Session) { go (&server{open: open, q: newQueue()}).runSessions() }
+
+func (s *server) runSessions() {
+	for {
+		message, err := s.q.Receive()
+		if err != nil {
+			return
+		}
+		go s.serve(s.open(), message)
+	}
+}
+
+func (s *server) serve(session Session, message string) {
+	session.Data(message)
+	session.Data(message)
+}
+
+var (
+	sessionsMu sync.Mutex
+	sessions   = make(map[int]Session)
+)
+
+// KeepSessions makes a session for each message, and keeps it in a package variable.
+func KeepSessions(open func() Session) { go (&server{open: open, q: newQueue()}).keepSessions() }
+
+func (s *server) keepSessions() {
+	for id := 0; ; id++ {
+		message, err := s.q.Receive()
+		if err != nil {
+			return
+		}
+		keep(sessions, id, s.open())
+		go s.use(id, message)
+	}
+}
+
+func keep(all map[int]Session, id int, session Session) {
+	sessionsMu.Lock()
+	all[id] = session
+	sessionsMu.Unlock()
+}
+
+func (s *server) use(id int, message string) {
+	sessionsMu.Lock()
+	session := sessions[id]
+	sessionsMu.Unlock()
+	session.Data(message)
+}
+
+// AloneFunc runs in a goroutine for each message, but only one at a time.
+type AloneFunc func(message string)
+
+func HandleAlone(f AloneFunc) { handleSome(f, 1) }
+
+func handleSome(f AloneFunc, limit int) {
+	go (&server{alone: f, token: make(chan bool, limit), q: newQueue()}).runAlone()
+}
+
+func (s *server) runAlone() {
+	for {
+		message, err := s.q.Receive()
+		if err != nil {
+			return
+		}
+		s.token <- true
+		go func() {
+			s.alone(message)
+			<-s.token
+		}()
+	}
+}
+
+// HandleInTurn runs f in a goroutine for each message. The goroutines wait for each other.
+func HandleInTurn(f TurnFunc) { go (&server{turn: f, token: make(chan bool, 1), q: newQueue()}).runInTurn() }
+
+type TurnFunc func(message string)
+
+func (s *server) runInTurn() {
+	for {
+		message, err := s.q.Receive()
+		if err != nil {
+			return
+		}
+		go func() {
+			s.token <- true
+			s.turn(message)
+			<-s.token
+		}()
+	}
+}
+
+type MessageFunc func(message string)
+
+// Listen is OnMessage for a function without a type name.
+func Listen(f func(string)) { OnMessage(MessageFunc(f)) }
+
+var (
+	mu        sync.Mutex
+	listeners []MessageFunc
+	start     sync.Once
+)
+
+// OnMessage runs all the functions in one goroutine.
+func OnMessage(f MessageFunc) {
+	mu.Lock()
+	listeners = append(listeners, f)
+	mu.Unlock()
+	start.Do(func() { go work(newQueue()) })
+}
+
+func work(q queue) {
+	for message := range q {
+		mu.Lock()
+		all := listeners
+		mu.Unlock()
+		for _, f := range all {
+			f(message)
+		}
+	}
+}
+
+// Every runs f again and again in a goroutine.
+func Every(d time.Duration, f func()) {
+	go func() {
+		for {
+			f()
+			time.Sleep(d)
+		}
+	}()
+}
+
+// Do runs f. DoAlone does this with a lock.
+func Do(f func())      { f() }
+func DoAlone(f func()) { mu.Lock(); defer mu.Unlock(); f() }
+`
+
 // proofMain is the start of the command of each case.
 const proofMain = `package main
 
@@ -191,13 +484,17 @@ import (
 	"net/http"
 	"runtime"
 	"sync"
+	"time"
 
-	"example.com/demo/%s/store"
+	"example.com/demo/%[1]s/events"
+	"example.com/demo/%[1]s/store"
 )
 
 var (
 	_ sync.Mutex
 	_ store.Store
+	_ events.Handler
+	_ time.Time
 )
 
 func main() {
@@ -259,6 +556,7 @@ func TestProofsOccur(t *testing.T) {
 	files := map[string]string{"go.mod": "module example.com/demo\n\ngo 1.25\n"}
 	for _, tc := range proofCases {
 		files[tc.name+"/store/store.go"] = proofStore
+		files[tc.name+"/events/events.go"] = proofEvents
 		files[tc.name+"/main.go"] = fmt.Sprintf(proofMain, tc.name) + tc.code
 		files[tc.name+"/run_test.go"] = proofRun
 	}
@@ -274,7 +572,7 @@ func TestProofsOccur(t *testing.T) {
 	}
 	findings := make(map[string][]report.Finding) // by the directory
 	for _, f := range jsonReport(t, "-enable=locks,races,protected-data,lock-order-inversion", "./...").Findings {
-		dir := strings.TrimSuffix(filepath.Dir(f.File), "/store")
+		dir := strings.TrimSuffix(strings.TrimSuffix(filepath.Dir(f.File), "/store"), "/events")
 		dir = filepath.Base(dir)
 		findings[dir] = append(findings[dir], f)
 	}

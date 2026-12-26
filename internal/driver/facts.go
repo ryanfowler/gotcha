@@ -71,6 +71,8 @@ func copyKnownFact(dst, src analysis.Fact) bool {
 		*d = *src.(*facts.UnsafePkgFlags)
 	case *facts.RaceSummary:
 		*d = *src.(*facts.RaceSummary)
+	case *facts.Callbacks:
+		*d = *src.(*facts.Callbacks)
 	case *facts.NoWait:
 		*d = *src.(*facts.NoWait)
 	case *facts.AtomicFields:

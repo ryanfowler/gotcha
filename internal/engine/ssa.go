@@ -84,6 +84,9 @@ type Program struct {
 	hasTypeParamIface bool
 	funcSigs          map[funcSigKey]bool
 
+	turnOnce   sync.Once
+	turns      map[*ssa.Function][]ssa.Instruction // see turnsOf
+	sent       map[any]bool                        // see indexSends
 	originOnce sync.Once
 	origins    origins // see KnowsCallees
 }
