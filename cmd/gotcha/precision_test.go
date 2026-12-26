@@ -60,6 +60,9 @@ type ledgerFinding struct {
 	Code string `json:"code"`
 	// Wrong is set if the code is correct, and the analysis cannot see why.
 	Wrong bool `json:"wrong,omitempty"`
+	// Proven is set if the finding has the confidence "proven". The test fails if the finding
+	// loses this confidence, and for a proven finding that has only Wrong.
+	Proven bool `json:"proven,omitempty"`
 	// Why tells how the defect occurs. If Wrong is set, it tells why the
 	// defect cannot occur.
 	Why string `json:"why"`
@@ -67,6 +70,39 @@ type ledgerFinding struct {
 
 func (f ledgerFinding) key() string {
 	return f.Rule + " " + f.File + " " + f.Symbol + " `" + f.Code + "`"
+}
+
+// proofs counts the findings with the confidence "proven".
+type proofs struct{ all, wrong int }
+
+// check compares the confidence of f with its entry in the ledger, which is nil if there is no review. A proven finding in
+// correct code is a defect of the analysis. The entry says "proven" and "wrong" only while this defect is known.
+func (p *proofs) check(t *testing.T, f report.Finding, entry *ledgerFinding, sameCommit bool) {
+	t.Helper()
+	proven := f.Confidence == report.ConfidenceProven
+	if proven {
+		p.all++
+	}
+	switch {
+	case entry == nil:
+	case proven && entry.Wrong:
+		p.wrong++
+		if !entry.Proven {
+			t.Errorf("a false proof, the code is correct: %s", entry.key())
+		}
+	case proven && !entry.Proven:
+		t.Logf("a new proof, set \"proven\" in the ledger: %s", entry.key())
+	case !proven && entry.Proven && sameCommit:
+		t.Errorf("the finding is %s, and the ledger says proven: %s\n\tassumptions: %q", f.Confidence, entry.key(), f.Assumptions)
+	}
+}
+
+// find returns the entry with the key, or nil.
+func (m *ledgerModule) find(key string) *ledgerFinding {
+	if i := slices.IndexFunc(m.Findings, func(f ledgerFinding) bool { return f.key() == key }); i >= 0 {
+		return &m.Findings[i]
+	}
+	return nil
 }
 
 // TestPrecision measures how often the default rules report correct code. It
@@ -77,7 +113,8 @@ func (f ledgerFinding) key() string {
 // defect, add the finding to the ledger and say why. If the code is correct,
 // the analysis has a bug: correct it, and add the code to the tests of the
 // module. If you cannot correct it, set "wrong" in the ledger. The test logs
-// the number of these findings.
+// the number of these findings. A proven finding in correct code is worse: the
+// test fails for it.
 //
 // The same run examines the rules that run only on request, because the load of
 // a large module takes most of the time. The test logs their findings, and it
@@ -123,11 +160,13 @@ func TestPrecision(t *testing.T) {
 
 	start := time.Now()
 	var total, wrong, analyzed, skipped int
+	var proven proofs
 	byRule := make(map[string]int)
 	byRuleWrong := make(map[string]int)
 	defer func() {
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
+		t.Logf("%d proven findings, %d of them in correct code", proven.all, proven.wrong)
 		t.Logf("%d findings, %d of them in correct code (modules=%d skipped=%d elapsed=%s total_alloc=%dMiB sys=%dMiB proc_peak_rss=%dMiB)",
 			total, wrong, analyzed, skipped, time.Since(start).Round(time.Millisecond), ms.TotalAlloc>>20, ms.Sys>>20, peakRSSMiB())
 		for _, rule := range slices.Sorted(maps.Keys(byRule)) {
@@ -158,17 +197,18 @@ func TestPrecision(t *testing.T) {
 				key := ledgerFinding{Rule: f.Rule, File: filepath.ToSlash(rel), Symbol: f.Symbol, Code: sourceLine(t, f.File, f.Line)}.key()
 				seen[key] = true
 				if runsOnRequest(f.Rule) {
-					t.Logf("opt-in finding: %s:%d: %s [%s]", rel, f.Line, f.Message, f.Rule)
+					t.Logf("opt-in finding (%s): %s:%d: %s [%s]", f.Confidence, rel, f.Line, f.Message, f.Rule)
 					continue
 				}
 				total++
 				byRule[f.Rule]++
-				i := slices.IndexFunc(want.Findings, func(w ledgerFinding) bool { return w.key() == key })
+				entry := want.find(key)
+				proven.check(t, f, entry, want.Commit == m.commit)
 				switch {
-				case i >= 0 && want.Findings[i].Wrong:
+				case entry != nil && entry.Wrong:
 					wrong++
 					byRuleWrong[f.Rule]++
-				case i < 0:
+				case entry == nil:
 					t.Errorf("finding without a review: %s:%d: %s\n\tkey: %s", rel, f.Line, f.Message, key)
 				}
 			}
@@ -215,12 +255,14 @@ func TestPrecisionOptIn(t *testing.T) {
 	}
 	start := time.Now()
 	var total, wrong, unreviewed, analyzed, skipped int
+	var proven proofs
 	byRule := make(map[string]int)
 	byRuleWrong := make(map[string]int)
 	byPath := make(map[string]int) // the findings of protected-data
 	byPathWrong := make(map[string]int)
 	byPathUnreviewed := make(map[string]int)
 	defer func() {
+		t.Logf("opt-in: %d proven findings (%d wrong)", proven.all, proven.wrong)
 		t.Logf("opt-in: %d findings (%d wrong, %d unreviewed, modules=%d skipped=%d elapsed=%s proc_peak_rss=%dMiB)",
 			total, wrong, unreviewed, analyzed, skipped, time.Since(start).Round(time.Millisecond), peakRSSMiB())
 		for _, rule := range slices.Sorted(maps.Keys(byRule)) {
@@ -260,7 +302,8 @@ func TestPrecisionOptIn(t *testing.T) {
 				}
 				key := ledgerFinding{Rule: f.Rule, File: filepath.ToSlash(rel), Symbol: f.Symbol, Code: sourceLine(t, f.File, f.Line)}.key()
 				seen[key] = true
-				i := slices.IndexFunc(want.Findings, func(w ledgerFinding) bool { return w.key() == key })
+				entry := want.find(key)
+				proven.check(t, f, entry, want.Commit == commit)
 				path := ""
 				if f.Rule == report.RuleProtectedData {
 					path = protectedDataPath(f.Message)
@@ -272,18 +315,18 @@ func TestPrecisionOptIn(t *testing.T) {
 					t.Logf("protected-data path %q: %s", path, key)
 				}
 				switch {
-				case i >= 0 && want.Findings[i].Wrong:
+				case entry != nil && entry.Wrong:
 					wrong++
 					byRuleWrong[f.Rule]++
 					if path != "" {
 						byPathWrong[path]++
 					}
-				case i < 0:
+				case entry == nil:
 					unreviewed++
 					if path != "" {
 						byPathUnreviewed[path]++
 					}
-					t.Logf("unreviewed opt-in candidate: %s:%d: %s [%s]", rel, f.Line, f.Message, f.Rule)
+					t.Logf("unreviewed opt-in candidate (%s): %s:%d: %s [%s]", f.Confidence, rel, f.Line, f.Message, f.Rule)
 				}
 			}
 			for _, w := range want.Findings {

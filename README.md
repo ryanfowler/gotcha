@@ -833,6 +833,14 @@ A finding without a review is one of these:
   the module. If you cannot correct the analysis, add the finding to the ledger
   with `"wrong": true`.
 
+An entry with `"proven": true` has a finding with the confidence `proven`. The test fails
+if this finding loses its proof. It also fails if a finding is `proven` and the ledger
+says that the code is correct.
+
+The test `TestProofsOccur` compares the proofs with real runs. It analyzes small servers,
+and then runs them with the race detector. Each `proven` finding must be a race or a
+deadlock that occurs. A server without one must have no proof.
+
 ## License
 
 gotcha is available under the [Apache License 2.0](LICENSE).

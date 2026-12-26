@@ -28,6 +28,8 @@ code near zero.
 | Independent races found, benchmark rules | 12 of 57 |
 | Default findings in the reviewed projects | 303 |
 | Of these, in correct code | 5 |
+| Default findings that are `proven` | 76 |
+| Of these, in correct code | 2 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
 rules: `protected-data`, `mixed-atomic-access`, `unlocked-access-outlier`,
@@ -277,15 +279,14 @@ the `database/sql` driver contract.
 The default ledger marks 5 findings as wrong:
 
 - nats-server, `goroutine-race` for `se.rtmr` in `server/accounts.go`. The branch that
-  reads the field cannot run. A check on 2026-12-21 at the reviewed commit shows that
-  gotcha still reports it. The constructor invariants suppress only a reduced version
-  of this code.
+  reads the field cannot run. The constructor invariants suppress only a reduced version
+  of this code. The finding is `likely`: a goroutine that needs a nil field is no proof.
 - kubernetes, `http-body-leak` in `extractRT.RoundTrip`. The response of the test has no
   body.
 - kubernetes, `resource-leak` in `(*closeWaitClient).Run`. The test keeps the connection
-  open on purpose.
+  open on purpose. The finding is `proven`.
 - tailscale, `resource-leak` in `NewFileServer`. The error path cannot run, because
-  `crypto/rand.Read` does not return an error in Go 1.24 and later.
+  `crypto/rand.Read` does not return an error in Go 1.24 and later. The finding is `proven`.
 - prometheus, `unchecked-iteration-error` in `(*WL).Repair`. The function repairs a damaged
   file, and expects the error at the end of the loop.
 
@@ -410,6 +411,9 @@ history.
 ```sh
 go test ./...
 
+# Proofs. The test runs small servers with the race detector.
+go test -run 'TestProofsOccur$' -v ./cmd/gotcha
+
 # Precision. The script gets the projects at their reviewed commits.
 cmd/gotcha/testdata/corpus.sh /path/to/corpus
 GOTCHA_CORPUS=/path/to/corpus go test -run 'TestPrecision$' -v -timeout 2h ./cmd/gotcha
@@ -427,6 +431,8 @@ For each change to a rule:
 1. Run both tests.
 2. Compare the old and new versions on projects that are not in the corpus.
 3. Read the code of each finding that is new or lost.
+4. If the change is for a rule with proofs, add a server to `TestProofsOccur`: one in which
+   the defect occurs, or one in which it cannot occur.
 
 ### Independent race fixes
 

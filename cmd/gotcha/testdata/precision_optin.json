@@ -595,7 +595,8 @@
         "file": "cmd/stdiscosrv/apisrv.go",
         "symbol": "(*retryAfterTracker).retryAfterS:retryAfterTracker.currentDelay",
         "code": "minD := max(notFoundRetryUnknownMinSeconds, t.currentDelay/2)",
-        "why": "The HTTP handler (apisrv.go:226/229) calls retryAfterS for each request on the shared seenTracker/notSeenTracker. One request reads t.currentDelay at apisrv.go:590-595 after Unlock while another request writes it under mut at apisrv.go:573/576."
+        "why": "The HTTP handler (apisrv.go:226/229) calls retryAfterS for each request on the shared seenTracker/notSeenTracker. One request reads t.currentDelay at apisrv.go:590-595 after Unlock while another request writes it under mut at apisrv.go:573/576.",
+        "proven": true
       },
       {
         "rule": "unlocked-access-outlier",

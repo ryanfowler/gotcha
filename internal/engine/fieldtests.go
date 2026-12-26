@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"go/token"
 	"maps"
 	"slices"
 
@@ -62,6 +63,32 @@ func (t FieldTests) Differ(o FieldTests) bool {
 		}
 	}
 	return false
+}
+
+// NilField returns the address of the field that must be nil for cond to have the result holds.
+func NilField(cond ssa.Value, holds bool) (*ssa.FieldAddr, bool) {
+	cond, holds = PeelNot(cond, holds)
+	cmp, ok := cond.(*ssa.BinOp)
+	if !ok || !(cmp.Op == token.EQL && holds || cmp.Op == token.NEQ && !holds) {
+		return nil, false
+	}
+	value := cmp.X
+	if IsNilConst(value) {
+		value = cmp.Y
+	} else if !IsNilConst(cmp.Y) {
+		return nil, false
+	}
+	var addr ssa.Value
+	switch x := value.(type) {
+	case *ssa.UnOp:
+		addr = x.X
+	case *ssa.Call:
+		if m := CalleeOf(&x.Call); m != nil && m.Pkg() != nil && m.Pkg().Path() == "sync/atomic" && m.Name() == "Load" {
+			addr = x.Call.Args[0] // (*atomic.Pointer[T]).Load
+		}
+	}
+	field, ok := addr.(*ssa.FieldAddr)
+	return field, ok
 }
 
 // loadedField returns the field that v loads, also with sync/atomic.
