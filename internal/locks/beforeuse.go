@@ -15,13 +15,6 @@ import (
 // completes a new object. Such a write does not show which lock protects the
 // data.
 func beforeUse(addr ssa.Value, at ssa.Instruction) bool {
-	fn := engine.Frame(at.Parent())
-	if fn.Signature.Recv() != nil {
-		switch strings.ToLower(fn.Name()) {
-		case "init", "initialize", "setup":
-			return noGoBefore(at, nil)
-		}
-	}
 	return completes(addr, at)
 }
 

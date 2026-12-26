@@ -8,22 +8,39 @@ import (
 
 func TestWeakOriginCheck(t *testing.T) {
 	t.Parallel()
-	runRule(t, report.RuleWeakOriginCheck, `package p
+	runFiles(t, report.RuleWeakOriginCheck, map[string]string{
+		"github.com/gorilla/websocket/websocket.go": `package websocket
+
+import "net/http"
+
+type Upgrader struct{ CheckOrigin func(r *http.Request) bool }
+`,
+		"github.com/rs/cors/cors.go": `package cors
+
+type Options struct {
+	AllowOriginFunc  func(origin string) bool
+	AllowOriginsFunc func(origin string) (bool, error)
+	AllowedOrigins   []string
+}
+`,
+		"p/p.go": `package p
 
 import (
 	"errors"
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/gorilla/websocket"
+	"github.com/rs/cors"
 )
 
-type upgrader struct{ CheckOrigin func(r *http.Request) bool }
-
-type config struct {
-	AllowOriginFunc     func(origin string) bool
-	AllowOriginsFunc    func(origin string) (bool, error)
-	AllowedOrigins      []string
-}
+type (
+	upgrader = websocket.Upgrader
+	config   = cors.Options
+	// The fields of this type have only the names of such fields.
+	own struct{ CheckOrigin func(origin string) bool }
+)
 
 func suffix(w http.ResponseWriter, r *http.Request) {
 	origin := r.Header.Get("Origin")
@@ -111,5 +128,8 @@ var configs = []config{
 	{AllowOriginsFunc: func(origin string) (bool, error) { return strings.HasSuffix(origin, "example.com"), errOrigin }},
 	{AllowOriginsFunc: func(origin string) (bool, error) { return strings.HasSuffix(origin, "example.com"), nil }}, // want "accepts the origin https://evilexample.com"
 }
-`)
+
+var ownCheck = own{CheckOrigin: func(origin string) bool { return strings.HasSuffix(origin, "example.org") }} // want "accepts the origin https://evilexample.org"
+`,
+	}, "p")
 }

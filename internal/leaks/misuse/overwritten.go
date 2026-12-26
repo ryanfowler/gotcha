@@ -50,8 +50,8 @@ func CheckOverwritten(c *inspect.Checker) {
 					if !ok || !runsAgain(instr, hdr, body) {
 						continue
 					}
-					if variable, write := reusedBy(kept.value, body); write != nil {
-						reportOverwritten(c, fn, kept, variable, write)
+					if variable, write := reusedBy(c, kept.value, body); write != nil {
+						reportOverwritten(c, fn, kept, variable, write, body)
 					}
 				}
 			}
@@ -218,7 +218,7 @@ var pauses = inspect.NameWords{Contains: inspect.Words("wait lock acquire")}
 // reusedBy returns the variable that ref points to and the instruction that writes to it, if each iteration of the
 // loop overwrites the variable. Struct literal fields are intentionally not inspected because structs often hold a
 // pointer to a shared parent object.
-func reusedBy(ref ssa.Value, body map[*ssa.BasicBlock]bool) (*ssa.Alloc, ssa.Instruction) {
+func reusedBy(c *inspect.Checker, ref ssa.Value, body map[*ssa.BasicBlock]bool) (*ssa.Alloc, ssa.Instruction) {
 	for boxed, ok := ref.(*ssa.MakeInterface); ok; boxed, ok = ref.(*ssa.MakeInterface) {
 		ref = boxed.X
 	}
@@ -226,7 +226,7 @@ func reusedBy(ref ssa.Value, body map[*ssa.BasicBlock]bool) (*ssa.Alloc, ssa.Ins
 	if !ok || body[variable.Block()] || isArray(variable) {
 		return nil, nil
 	}
-	return variable, writesIn(variable, body)
+	return variable, writesIn(c, variable, body)
 }
 
 // madeIn reports whether v, or the object that has v as a field, can be different in each iteration.
@@ -268,11 +268,11 @@ func fillsReceiver(name string, sig *types.Signature) bool {
 }
 
 // fillsIn returns a call in the loop that writes to v, or nil.
-func fillsIn(v ssa.Value, body map[*ssa.BasicBlock]bool) ssa.Instruction {
+func fillsIn(c *inspect.Checker, v ssa.Value, body map[*ssa.BasicBlock]bool) ssa.Instruction {
 	for _, ref := range *v.Referrers() {
 		switch x := ref.(type) {
 		case *ssa.Call:
-			if callee := engine.CalleeOf(&x.Call); body[x.Block()] && callee != nil && fills.Matches(callee.Name()) {
+			if callee := engine.CalleeOf(&x.Call); body[x.Block()] && callee != nil && (fills.Matches(callee.Name()) || writesArgument(c, x, v, body)) {
 				sig := x.Call.Signature()
 				args := x.Call.Args
 				if x.Call.IsInvoke() {
@@ -290,18 +290,18 @@ func fillsIn(v ssa.Value, body map[*ssa.BasicBlock]bool) ssa.Instruction {
 				}
 			}
 		case *ssa.MakeInterface:
-			if call := fillsIn(x, body); call != nil {
+			if call := fillsIn(c, x, body); call != nil {
 				return call
 			}
 		case *ssa.Slice:
-			if call := fillsIn(x, body); x.X == v && call != nil {
+			if call := fillsIn(c, x, body); x.X == v && call != nil {
 				return call
 			}
 		case *ssa.Store:
 			// one of many arguments, as in rows.Scan(&u.id, &u.name)
 			if element, ok := x.Addr.(*ssa.IndexAddr); ok && x.Val == v {
 				if array, ok := element.X.(*ssa.Alloc); ok && array.Comment == "varargs" {
-					if call := fillsIn(array, body); call != nil {
+					if call := fillsIn(c, array, body); call != nil {
 						return call
 					}
 				}
@@ -314,15 +314,15 @@ func fillsIn(v ssa.Value, body map[*ssa.BasicBlock]bool) ssa.Instruction {
 // writesIn returns an instruction of the loop that writes a new value to variable or to one of its
 // fields, or nil. A new value that comes from the old one, as in n++, does not count: the elements then
 // share the variable on purpose.
-func writesIn(variable *ssa.Alloc, body map[*ssa.BasicBlock]bool) ssa.Instruction {
-	if call := fillsIn(variable, body); call != nil {
+func writesIn(c *inspect.Checker, variable *ssa.Alloc, body map[*ssa.BasicBlock]bool) ssa.Instruction {
+	if call := fillsIn(c, variable, body); call != nil {
 		return call
 	}
 	for _, ref := range *variable.Referrers() {
 		addr := ssa.Value(variable)
 		stores := []ssa.Instruction{ref}
 		if field, ok := ref.(*ssa.FieldAddr); ok {
-			if call := fillsIn(field, body); call != nil {
+			if call := fillsIn(c, field, body); call != nil {
 				return call
 			}
 			addr, stores = field, *field.Referrers()
@@ -348,35 +348,99 @@ func changesWithLoop(v ssa.Value, variable *ssa.Alloc, body map[*ssa.BasicBlock]
 	seen[v] = true
 	switch v.(type) {
 	case *ssa.Phi, *ssa.Next, *ssa.Call:
-		return !usesVariable(v, variable, map[ssa.Value]bool{})
+		return !usesVariable(v, variable)
 	}
-	return !usesVariable(v, variable, map[ssa.Value]bool{}) && slices.ContainsFunc(instr.Operands(nil), func(operand *ssa.Value) bool {
+	return !usesVariable(v, variable) && slices.ContainsFunc(instr.Operands(nil), func(operand *ssa.Value) bool {
 		return *operand != nil && changesWithLoop(*operand, variable, body, seen)
 	})
 }
 
 // usesVariable reports whether the code computes v from variable.
-func usesVariable(v ssa.Value, variable *ssa.Alloc, seen map[ssa.Value]bool) bool {
-	if v == variable {
-		return true
-	}
-	instr, ok := v.(ssa.Instruction)
-	if !ok || seen[v] {
-		return false
-	}
-	seen[v] = true
-	return slices.ContainsFunc(instr.Operands(nil), func(operand *ssa.Value) bool {
-		return *operand != nil && usesVariable(*operand, variable, seen)
-	})
+func usesVariable(v ssa.Value, variable *ssa.Alloc) bool {
+	return inspect.DependsOn(v, func(part ssa.Value) bool { return part == variable })
 }
 
-func reportOverwritten(c *inspect.Checker, fn *ssa.Function, kept keptValue, variable *ssa.Alloc, write ssa.Instruction) {
+func reportOverwritten(c *inspect.Checker, fn *ssa.Function, kept keptValue, variable *ssa.Alloc, write ssa.Instruction, body map[*ssa.BasicBlock]bool) {
 	pos := engine.PosOf(kept.at)
-	c.Emit(fn, report.RuleOverwrittenElement, pos, engine.Frame(fn).RelString(c.Pass.Pkg),
+	f := c.Emit(fn, report.RuleOverwrittenElement, pos, engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the next iteration overwrites an element that the loop keeps",
 		fmt.Sprintf("this code keeps a reference to the variable %s and %s, but the next iteration overwrites the same memory, so the earlier elements change; use new memory in each iteration, or keep a copy", variable.Comment, kept.how),
 		[]report.Evidence{
 			{Pos: engine.PosOf(write), Label: "each iteration writes to the variable " + variable.Comment + " here"},
 			{Pos: pos, Label: "the loop keeps a reference to it here", Kind: report.StepConflict},
 		})
+	if call, ok := write.(*ssa.Call); ok {
+		if callee := engine.CalleeOf(&call.Call); inspect.InKnownModule(c.Pass, callee.Pkg()) && !writesArgument(c, call, variable, body) {
+			f.Guess(callee.Name())
+		}
+	}
+}
+
+// maxWriteCalls is the largest number of functions that writesTo follows.
+const maxWriteCalls = 3
+
+// writesArgument reports whether the code of the function that the loop calls writes a new value to the memory at addr, or
+// to a different part of its object.
+func writesArgument(c *inspect.Checker, call *ssa.Call, addr ssa.Value, body map[*ssa.BasicBlock]bool) bool {
+	variable, ok := objectAt(addr).(*ssa.Alloc)
+	return ok && writesTo(c, &call.Call, func(v ssa.Value) bool { return objectAt(v) == variable }, func(v ssa.Value) bool {
+		return changesWithLoop(v, variable, body, map[ssa.Value]bool{})
+	}, maxWriteCalls)
+}
+
+// objectAt returns the pointer to the object that has the memory at the address v as a part.
+func objectAt(v ssa.Value) ssa.Value {
+	for {
+		v = inspect.MadeFrom(v)
+		switch x := v.(type) {
+		case *ssa.FieldAddr:
+			v = x.X
+		case *ssa.IndexAddr:
+			v = x.X
+		case *ssa.Slice:
+			v = x.X
+		default:
+			return v
+		}
+	}
+}
+
+// writesTo reports whether the function of call writes to the memory of an argument for which isTarget is true. The value
+// must come from an argument for which isNew is true, or from a function of a different module whose name says that it
+// writes its result to an argument.
+func writesTo(c *inspect.Checker, call *ssa.CallCommon, isTarget, isNew func(ssa.Value) bool, depth int) bool {
+	callee := call.StaticCallee()
+	if callee == nil || len(callee.Blocks) == 0 || depth == 0 {
+		return false
+	}
+	var targets, sources []ssa.Value // the parameters
+	for i, arg := range call.Args {
+		if isTarget(arg) {
+			targets = append(targets, callee.Params[i])
+		} else if isNew(arg) {
+			sources = append(sources, callee.Params[i])
+		}
+	}
+	if len(targets) == 0 {
+		return false
+	}
+	isTarget = func(v ssa.Value) bool { return slices.Contains(targets, objectAt(v)) }
+	// A value that also comes from the old one, as in s.sum += n, changes an object that the elements share on purpose.
+	isNew = func(v ssa.Value) bool {
+		comesFrom := func(params []ssa.Value) bool {
+			return inspect.DependsOn(v, func(part ssa.Value) bool { return slices.Contains(params, part) })
+		}
+		return comesFrom(sources) && !comesFrom(targets)
+	}
+	return engine.AnyInstr(callee, func(instr ssa.Instruction) bool {
+		switch x := instr.(type) {
+		case *ssa.Store:
+			return isTarget(x.Addr) && isNew(x.Val)
+		case *ssa.Call:
+			next := engine.CalleeOf(&x.Call)
+			return next != nil && next.Pkg() != nil && !inspect.InKnownModule(c.Pass, next.Pkg()) && fills.Matches(next.Name()) && slices.ContainsFunc(inspect.ArgsOf(&x.Call), isTarget) ||
+				writesTo(c, &x.Call, isTarget, isNew, depth-1)
+		}
+		return false
+	})
 }

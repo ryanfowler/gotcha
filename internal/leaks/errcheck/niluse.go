@@ -2,11 +2,13 @@ package errcheck
 
 import (
 	"go/constant"
+	"go/types"
 	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/outcome"
@@ -70,7 +72,10 @@ func checkNilUse(c *inspect.Checker, fn *ssa.Function, call ssa.CallInstruction)
 		}
 		if lost := otherError(first, other, call.Block()); lost != nil && describesError(common) &&
 			!slices.ContainsFunc(args, func(arg ssa.Value) bool { return describes(arg, lost) }) {
-			reportNilUse(c, fn, call, first, other, "the message then contains no cause, and the error that is not nil is not in it")
+			f := reportNilUse(c, fn, call, first, other, "the message then contains no cause, and the error that is not nil is not in it")
+			if callee := engine.CalleeOf(common); inspect.InKnownModule(c.Pass, callee.Pkg()) && !givesLogValue(callee) && !formats(args[:i]) {
+				f.Guess(callee.Name())
+			}
 			return
 		}
 	}
@@ -183,13 +188,27 @@ func wrapsArg(call *ssa.CallCommon, i int) bool {
 // errorField matches the names of functions that add an error to a log entry.
 var errorField = inspect.NameWords{MatchCase: true, Is: inspect.Words("Err Error WithErr WithError NamedErr NamedError")}
 
+// formats reports whether the arguments before an error have a format with verbs, so the function makes a text for a person.
+func formats(before []ssa.Value) bool {
+	return slices.ContainsFunc(before, func(arg ssa.Value) bool {
+		text, ok := inspect.StringConst(arg)
+		return ok && len(inspect.FormatVerbs(text)) > 0
+	})
+}
+
+// givesLogValue reports whether the result of fn is a part of a log entry.
+func givesLogValue(fn *types.Func) bool {
+	results := fn.Signature().Results()
+	return results.Len() == 1 && inspect.TypeIs(results.At(0).Type(), "log/slog.Attr")
+}
+
 // describesError reports whether call writes its arguments to a log, or makes an error of them.
 func describesError(call *ssa.CallCommon) bool {
 	callee := engine.CalleeOf(call)
 	return callee != nil && (engine.FuncIs(callee, "fmt.Errorf") || inspect.WritesLog(callee.Name()) || errorField.Matches(callee.Name()))
 }
 
-func reportNilUse(c *inspect.Checker, fn *ssa.Function, use ssa.CallInstruction, first *ssa.If, other *ssa.BasicBlock, effect string) {
+func reportNilUse(c *inspect.Checker, fn *ssa.Function, use ssa.CallInstruction, first *ssa.If, other *ssa.BasicBlock, effect string) *claim.Finding {
 	pos := use.Pos()
 	when := "this error is always nil here, because the code already examined it at " + c.At(first.Cond.Pos())
 	evidence := []report.Evidence{{Pos: first.Cond.Pos(), Label: "the code continues only if this error is nil"}}
@@ -204,7 +223,7 @@ func reportNilUse(c *inspect.Checker, fn *ssa.Function, use ssa.CallInstruction,
 		when+"; "+effect,
 		append(evidence, report.Evidence{Pos: pos, Label: "the code uses the nil error", Kind: report.StepConflict}))
 	if f == nil {
-		return
+		return nil
 	}
 	// The error is nil after the check. The use then loses the cause, or panics, if a run gets to it.
 	check := first.Block()
@@ -215,11 +234,12 @@ func reportNilUse(c *inspect.Checker, fn *ssa.Function, use ssa.CallInstruction,
 	}
 	open, found := c.Outcomes().WayPast(first, use, nil, func(from, to *ssa.BasicBlock) bool { return from == check && to == failed })
 	if !found {
-		return
+		return f
 	}
 	if open == nil {
 		f.Confirm()
 	} else {
 		f.Confirm(outcome.Doubt(c.Pass.Fset, open))
 	}
+	return f
 }

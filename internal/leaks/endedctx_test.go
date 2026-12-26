@@ -384,5 +384,25 @@ func cancelBeforeWithCancel(parent context.Context, st store) {
 		_ = st.Save(ctx, 1)
 	}
 }
+
+type dbSink struct{ db *sql.DB }
+
+func (s dbSink) Flush(ctx context.Context) error { return s.db.PingContext(ctx) }
+
+type dbStore struct{ db *sql.DB }
+
+func (s dbStore) Save(ctx context.Context, n int) error {
+	_, err := s.db.ExecContext(ctx, "INSERT INTO n VALUES (?)", n)
+	return err
+}
+func (dbStore) WrapError(ctx context.Context, n int) error { return ctx.Err() }
+
+// The code does not show what an implementation does.
+type unknownStore interface{ Keep(ctx context.Context, n int) error }
+
+func unknown(ctx context.Context, st unknownStore) error {
+	<-ctx.Done()
+	return st.Keep(ctx, 1)
+}
 `}, "p")
 }

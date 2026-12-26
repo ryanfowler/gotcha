@@ -45,7 +45,7 @@ func CheckSpins(c *inspect.Checker) {
 				continue
 			}
 			for _, succ := range b.Succs {
-				if e, ok := endSeen(b, succ); ok && !staysOpen(c, e.source) && !(e.closed && (expectsSend(e.source, b, succ) || ownsOpenChannel(c, e.source))) && !(e.signal && isEvent(e)) {
+				if e, ok := endSeen(c, b, succ); ok && !staysOpen(c, e.source) && !(e.closed && (expectsSend(e.source, b, succ) || ownsOpenChannel(c, e.source))) && !(e.signal && isEvent(e)) {
 					checkSpin(c, fn, succ, e)
 				}
 			}
@@ -61,9 +61,9 @@ type seenEnd struct {
 	what    string
 	closed  bool   // the loop examines if the channel is closed
 	name    string // the name of the channel, if signal is true
-	// signal is true if the name of the channel shows its purpose, but the loop does not
-	// examine if the channel is closed.
-	signal bool
+	// signal is true if the loop does not examine if the channel is closed. The code closes the channel, or the name of
+	// the channel shows its purpose. In the last case, guessed is true.
+	signal, guessed bool
 }
 
 // isStopSignal reports whether name is that of a channel that tells a goroutine to stop, such as stop, done_ch or
@@ -125,13 +125,14 @@ func isArgument(store *ssa.Store) bool {
 }
 
 // endSeen returns the end that the function sees when it goes from one block to the next.
-func endSeen(from, to *ssa.BasicBlock) (seenEnd, bool) {
+func endSeen(c *inspect.Checker, from, to *ssa.BasicBlock) (seenEnd, bool) {
 	if sel, st := engine.Selected(from, to); st != nil && st.Dir == types.RecvOnly {
 		if ctx := inspect.ContextOfDone(st.Chan); ctx != nil {
 			return seenEnd{receive: sel, source: ctx, pos: st.Pos, what: "the end of the context"}, true
 		}
-		name := inspect.ChannelName(st.Chan)
-		return seenEnd{receive: sel, source: inspect.ContextValue(st.Chan), pos: st.Pos, what: "the signal of " + name, name: name, signal: true}, isStopSignal(name) && ignoresSignal(to, sel)
+		name, ch := inspect.ChannelName(st.Chan), inspect.ContextValue(st.Chan)
+		closed := isOnlyClosed(c, ch)
+		return seenEnd{receive: sel, source: ch, pos: st.Pos, what: "the signal of " + name, name: name, signal: true, guessed: !closed}, (closed || isStopSignal(name)) && ignoresSignal(to, sel)
 	}
 	f, ok := inspect.FactAfter(from, to)
 	if !ok || f.Y != nil || f.Holds {
@@ -305,12 +306,15 @@ func checkSpin(c *inspect.Checker, fn *ssa.Function, arm *ssa.BasicBlock, end se
 	if end.signal {
 		consequence = "it does not stop, and if the channel is closed, it runs without a pause"
 	}
-	c.Emit(fn, report.RuleSpinAfterDone, end.pos, engine.Frame(fn).RelString(c.Pass.Pkg),
+	f := c.Emit(fn, report.RuleSpinAfterDone, end.pos, engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the loop does not stop after "+end.what,
 		"the loop sees "+end.what+", and then continues; "+consequence+"; return, or stop the loop with a label",
 		[]report.Evidence{
 			{Pos: end.pos, Label: "the loop sees " + end.what + " here, and all paths lead back to this receive", Kind: report.StepConflict},
 		})
+	if end.guessed {
+		f.Guess(end.name)
+	}
 }
 
 // closesAlways returns the instruction of the block arm that closes a channel each time, and

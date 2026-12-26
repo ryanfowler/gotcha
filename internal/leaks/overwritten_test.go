@@ -381,3 +381,61 @@ func BadReceiverScan(vals []any) []*config {
 }
 `)
 }
+
+// TestOverwrittenByOwnFunction checks that the code of a function of the module, and not its name, tells that it writes to its
+// argument.
+func TestOverwrittenByOwnFunction(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleOverwrittenElement, `package p
+
+import "encoding/json"
+
+type item struct{ id int }
+
+func decodeStore(it *item, id int) { it.id = id }
+
+func decodeJSON(it *item, data []byte) error { return json.Unmarshal(data, it) }
+
+func decodeBoth(data []byte, it *item) error { return decodeJSON(it, data) }
+
+func BadStore() (out []*item) {
+	var it item
+	for i := range 3 {
+		decodeStore(&it, i)
+		out = append(out, &it) // want "the next iteration overwrites the same memory"
+	}
+	return out
+}
+
+func BadJSON(all [][]byte) (out []*item) {
+	var it item
+	for _, data := range all {
+		decodeBoth(data, &it)
+		out = append(out, &it) // want "the next iteration overwrites the same memory"
+	}
+	return out
+}
+
+func add(it *item, n int) { it.id += n }
+
+func GoodSum(all []int) (out []*item) {
+	var it item
+	for _, n := range all {
+		add(&it, n)
+		out = append(out, &it)
+	}
+	return out
+}
+
+func decodeNothing(it *item) {}
+
+func Guess() (out []*item) {
+	var it item
+	for range 3 {
+		decodeNothing(&it)
+		out = append(out, &it) // want "the next iteration overwrites the same memory"
+	}
+	return out
+}
+`)
+}

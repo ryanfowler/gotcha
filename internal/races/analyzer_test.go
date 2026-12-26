@@ -24,8 +24,9 @@ func diagOnly(a *analysis.Analyzer) *analysis.Analyzer {
 			for _, f := range pass.ResultOf[a].(*races.Result).Findings {
 				pass.Report(analysis.Diagnostic{Pos: f.Pos, Message: f.Message})
 			}
-			return nil, nil
+			return pass.ResultOf[a], nil
 		},
+		ResultType: a.ResultType,
 	}
 }
 

@@ -658,3 +658,85 @@ func (s *hub) badLines(jobs chan int) {
 }
 `)
 }
+
+// TestSpinOnClosedChannel checks that the code, and not the name of a channel, tells that the package only closes it.
+func TestSpinOnClosedChannel(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleSpinAfterDone, `package p
+
+import "log"
+
+type worker struct {
+	over   chan struct{}
+	events chan struct{}
+	alias  chan struct{}
+	given  chan struct{}
+	Public chan struct{}
+	first  chan struct{}
+	jobs   chan int
+}
+
+var early = &worker{first: make(chan struct{}, 1)}
+
+var _ = sendFirst(early.first)
+
+func sendFirst(ch chan struct{}) int { ch <- struct{}{}; return 0 }
+
+func start(given chan struct{}) *worker {
+	alias := make(chan struct{})
+	w := &worker{over: make(chan struct{}), events: make(chan struct{}), alias: alias, given: given, Public: make(chan struct{}), jobs: make(chan int)}
+	go func() { alias <- struct{}{} }()
+	send(w.events)
+	receive(w.over)
+	return w
+}
+
+func send(ch chan struct{}) { ch <- struct{}{} }
+
+func receive(ch chan struct{}) {
+	select {
+	case <-ch:
+	default:
+	}
+}
+
+func (w *worker) stop() {
+	close(w.over)
+	close(w.events)
+	close(w.alias)
+	close(w.given)
+	close(w.Public)
+	close(w.first)
+}
+
+func (w *worker) bad() {
+	for {
+		select {
+		case <-w.over: // want "."
+			log.Print("over")
+		case n := <-w.jobs:
+			println(n)
+		}
+	}
+}
+
+func (w *worker) good() {
+	for {
+		select {
+		case <-w.events:
+			log.Print("event")
+		case <-w.alias:
+			log.Print("alias")
+		case <-w.given:
+			log.Print("given")
+		case <-w.first:
+			log.Print("first")
+		case <-w.Public:
+			log.Print("public")
+		case n := <-w.jobs:
+			println(n)
+		}
+	}
+}
+`)
+}

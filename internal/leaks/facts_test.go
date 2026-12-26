@@ -30,6 +30,7 @@ var factReaders = map[string]*analysis.Analyzer{
 	"(*" + module + "/inspect.Checker).HelperOf":          inspect.HelperAnalyzer,
 	"(*" + module + "/inspect.Checker).GivesNilWithError": inspect.FailureAnalyzer,
 	"(*" + module + "/inspect.Checker).ImpossibleEdges":   inspect.FailureAnalyzer,
+	"(*" + module + "/inspect.Checker).RetryOf":           inspect.RetryAnalyzer,
 	"(*" + module + "/inspect.Checker).Outcomes":          outcome.Analyzer,
 	module + "/errcheck.NilErrorAnalyzer":                 errcheck.NilErrorAnalyzer,
 	module + "/errcheck.NilResultAnalyzer":                errcheck.NilResultAnalyzer,

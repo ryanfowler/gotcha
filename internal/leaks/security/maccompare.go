@@ -7,6 +7,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -49,12 +50,15 @@ func CheckMACComparisons(c *inspect.Checker) {
 			continue
 		}
 		check := func(pos token.Pos, how string, a, b ssa.Value) {
-			if !checksClientIn(fn) && !isOfClient(a) && !isOfClient(b) {
-				return
+			sent, guessed := isHeader(a) || isHeader(b), ""
+			if !sent {
+				if guessed = clientName(fn, a, b); guessed == "" {
+					return
+				}
 			}
 			if mac := comparedMAC(a, b); mac != nil && !reported[c.At(pos)] && !isForTests(c, fn, pos) {
 				reported[c.At(pos)] = true
-				reportMACComparison(c, fn, pos, how, mac)
+				reportMACComparison(c, fn, pos, how, mac).Guess(guessed)
 			}
 		}
 		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
@@ -95,12 +99,22 @@ func checksClientIn(fn *ssa.Function) bool {
 	return containsAny(name, checksClient) && !containsAny(name, checksOwnData)
 }
 
-// isOfClient reports whether v is a header of a request, or has a name that shows that a client sent it: the field
-// Signature of a message, or the parameter header.
-func isOfClient(v ssa.Value) bool {
-	if isHeader(v) {
-		return true
+// clientName returns the name that tells that a client sent one of the values a and b, which fn compares, or "".
+func clientName(fn *ssa.Function, a, b ssa.Value) string {
+	switch {
+	case checksClientIn(fn):
+		return engine.Frame(fn).Name()
+	case isNamedForClient(a):
+		return inspect.PathOf(a)
+	case isNamedForClient(b):
+		return inspect.PathOf(b)
 	}
+	return ""
+}
+
+// isNamedForClient reports whether v has a name that tells that a client sent it: the field Signature of a message, or
+// the parameter header.
+func isNamedForClient(v ssa.Value) bool {
 	switch x := engine.Origin(v).(type) {
 	case *ssa.Parameter:
 		return strings.Contains(strings.ToLower(x.Name()), "header")
@@ -150,8 +164,8 @@ func isOfResponse(call *ssa.Call) bool {
 	return ok && inspect.TypeIs(addr.X.Type(), "net/http.Response")
 }
 
-func reportMACComparison(c *inspect.Checker, fn *ssa.Function, pos token.Pos, how string, mac *ssa.Call) {
-	c.Emit(fn, report.RuleTimingCompare, pos, engine.Frame(fn).RelString(c.Pass.Pkg),
+func reportMACComparison(c *inspect.Checker, fn *ssa.Function, pos token.Pos, how string, mac *ssa.Call) *claim.Finding {
+	return c.Emit(fn, report.RuleTimingCompare, pos, engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the time of this comparison tells an attacker a part of the correct signature",
 		how+" stops at the first different byte, so the time tells an attacker how many bytes of the signature are correct; use hmac.Equal",
 		[]report.Evidence{

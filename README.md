@@ -130,7 +130,8 @@ Every finding includes metadata to help you prioritize fixes (shown in `pretty`,
     the reported path.
   - `likely` — the defect depends on one or more listed assumptions (check the
     `if` notes; if an assumption is false for your program, the code is safe).
-  - `unsupported` — hidden by default; lacks whole-program evidence. Use
+  - `unsupported` — hidden by default; lacks whole-program evidence, or only a
+    name in your code (such as `pauseSeconds`) suggests the defect. Use
     `--confidence=unsupported` to include these.
 - **Consequence**: `crash`, `deadlock`, `corruption`, `vulnerability`,
   `wrong-result`, or `leak`.

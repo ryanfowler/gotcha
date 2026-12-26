@@ -26,7 +26,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 307 |
+| Default findings in the reviewed projects | 306 |
 | Of these, in correct code | 6 |
 | Default findings that are `proven` | 84 |
 | Of these, in correct code | 0 |
@@ -471,6 +471,9 @@ For each change to a rule:
 4. If the change is for a rule with proofs, add a server to `TestProofsOccur`: one in which
    the defect occurs, or one in which it cannot occur. For a defect that needs only one run, add
    the program to `pathCases` and `repairs`. The tests then write its variants.
+5. Do not use a name that the author of the code selected as evidence. `analyzertest.Run` analyzes each test
+   program again with names that have no meaning, and each finding of a default run must stay. If a finding needs
+   such a name, call `claim.Finding.Guess`. It is then `unsupported`.
 
 ### Independent race fixes
 

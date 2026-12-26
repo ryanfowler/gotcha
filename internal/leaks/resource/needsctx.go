@@ -110,10 +110,6 @@ func takesInput(name string) bool {
 	return len(name) > 2 && strings.HasPrefix(name, "In") && inspect.IsUpper(name[2])
 }
 
-// changesData matches the names of methods that store or send data. An interface of the module without
-// a known implementation has often only values in memory, such as a configuration.
-var changesData = inspect.NameWords{Starts: inspect.Words("save insert update upsert delete remove create put store write exec commit publish send upload clean mark flush")}
-
 // releases matches the names of functions that end the use of an object. With an ended
 // context, such a function often starts the end and does not wait for it, on purpose.
 var releases = inspect.NameWords{Starts: inspect.Words("close stop graceful signal kill disconnect")}
@@ -123,9 +119,8 @@ var releases = inspect.NameWords{Starts: inspect.Words("close stop graceful sign
 var receives = inspect.NameWords{Starts: inspect.Words("next recv receive")}
 
 // call reports whether a call fails if its context already ended. The code of a function in the
-// same module tells this, also for an interface that it implements. For other interfaces and
-// modules, the names tell this: such code often gives the context to other goroutines or keeps it
-// in objects.
+// same module tells this, also for an interface that it implements. For other modules, the names
+// tell this: such code often gives the context to other goroutines or keeps it in objects.
 func (n *contextNeeds) call(call *ssa.CallCommon) bool {
 	results := call.Signature().Results()
 	if contextArg(call) == nil || results.Len() == 0 || !inspect.IsError(results.At(results.Len()-1).Type()) {
@@ -142,7 +137,7 @@ func (n *contextNeeds) call(call *ssa.CallCommon) bool {
 	} else if methods := n.implementations(callee); len(methods) > 0 {
 		return n.needs(callee) || slices.ContainsFunc(methods, n.needs)
 	} else if inspect.InKnownModule(n.pass, callee.Pkg()) {
-		return n.needs(callee) || !n.ignores(callee) && changesData.Matches(callee.Name())
+		return n.needs(callee) // an interface without a known implementation often has only values in memory
 	}
 	if n.ignores(callee) {
 		return false

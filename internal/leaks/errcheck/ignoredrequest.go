@@ -49,20 +49,23 @@ func CheckIgnoredRequestErrors(c *inspect.Checker) {
 		}
 		r := requestData{c, data, fill}
 		stored, row := r.stored(fn)
-		if stored == nil || r.hasOtherData() || r.isExamined(engine.Frame(fn)) {
+		if stored == nil || r.hasOtherData() || r.examines(engine.Frame(fn), changesText) != nil {
 			return
 		}
-		if row != nil && (requestData{c, row, fill}).isExamined(engine.Frame(fn)) || r.isFound(stored) {
+		if row != nil && (requestData{c, row, fill}).examines(engine.Frame(fn), changesText) != nil || r.isFound(stored) {
 			return
 		}
 		short := engine.CalleeOf(&fill.Call).Name()
-		c.Emit(fn, report.RuleIgnoredRequest, fill.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+		f := c.Emit(fn, report.RuleIgnoredRequest, fill.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 			"the handler ignores the error of "+short+" and stores the data",
 			"the handler ignores the error of "+short+", so for a request that it cannot read it stores empty fields at "+c.At(stored.Pos())+"; examine the error and send the status 400",
 			[]report.Evidence{
 				{Pos: fill.Pos(), Label: "the handler ignores the error of this call"},
 				{Pos: stored.Pos(), Label: "the handler stores the data here", Kind: report.StepConflict},
 			})
+		if call, ok := r.examines(engine.Frame(fn), inspect.NameWords{}).(*ssa.Call); ok {
+			f.Guess(engine.CalleeOf(&call.Call).Name())
+		}
 	})
 }
 
@@ -221,10 +224,12 @@ func (r requestData) hasOtherData() bool {
 	})
 }
 
-// isExamined reports whether fn, or a function literal in it, possibly refuses the data. It compares a field, or gives the data
-// to a function that is not known and that can refuse it.
-func (r requestData) isExamined(fn *ssa.Function) bool {
-	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+// examines returns the instruction of fn, or of a function literal in it, with which the code possibly refuses the data, or nil.
+// The instruction compares a field, or gives the data to a function that is not known and that can refuse it. The functions with
+// the names accepts do not refuse it.
+func (r requestData) examines(fn *ssa.Function, accepts inspect.NameWords) (found ssa.Instruction) {
+	if engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		found = instr
 		switch x := instr.(type) {
 		case *ssa.BinOp:
 			switch x.Op {
@@ -235,14 +240,22 @@ func (r requestData) isExamined(fn *ssa.Function) bool {
 			return r.isField(x.Cond)
 		case *ssa.Call:
 			callee := engine.CalleeOf(&x.Call)
-			if x == r.fill || r.isStoredBy(x) || callee != nil && (changesText.Matches(callee.Name()) || writesData.Matches(callee.Name()) || isDatabase(callee.FullName())) {
+			if x == r.fill || r.isStoredBy(x) || callee != nil && (accepts.Matches(callee.Name()) || writesData.Matches(callee.Name()) || isDatabase(callee.FullName())) {
 				return false
 			}
 			return (inspect.IsBuiltin(&x.Call, "len") || inspect.CanRefuse(x)) &&
 				slices.ContainsFunc(inspect.ArgsOf(&x.Call), func(arg ssa.Value) bool { return r.isStruct(arg) || r.isField(arg) })
 		}
 		return false
-	}) || slices.ContainsFunc(fn.AnonFuncs, r.isExamined)
+	}) {
+		return found
+	}
+	for _, inner := range fn.AnonFuncs {
+		if found := r.examines(inner, accepts); found != nil {
+			return found
+		}
+	}
+	return nil
 }
 
 // isFound reports whether stored runs only after the code found an entry with a field of the request, as in

@@ -151,13 +151,14 @@ func settingName(v ssa.Value) string {
 
 func reportCutDuration(c *inspect.Checker, fn *ssa.Function, cut *ssa.Convert, product *ssa.BinOp) {
 	name := settingName(cut.X)
-	c.Emit(fn, report.RuleLostFraction, cut.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+	f := c.Emit(fn, report.RuleLostFraction, cut.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the conversion to a duration removes the fraction",
 		name+" is a floating-point number, and its conversion to time.Duration removes the fraction, so 0.5 becomes 0; convert the number to float64, and multiply it by the unit before the conversion to time.Duration",
 		[]report.Evidence{
 			{Pos: cut.Pos(), Label: "the conversion removes the fraction", Kind: report.StepConflict},
 			{Pos: product.Pos(), Label: "the code uses the unit only here"},
 		})
+	f.Guess(name) // other numbers never have a fraction, such as the seconds in a token
 }
 
 func isInteger(t types.Type) bool {

@@ -331,6 +331,7 @@ func TestDependencyFacts(t *testing.T) {
 		{"typed-nil-error", []string{"gotchanilerrors"}},
 		{"nil-result-use", []string{"gotchanilresults", "gotchaoutcomes"}},
 		{"ended-context", []string{"gotchacontexts"}},
+		{"failed-retry", []string{"gotcharetries"}},
 		{"early-env-read", []string{"gotchaenv"}},
 		{"request-in-sql", []string{"gotchatexts"}},
 		{"password-in-reply", []string{"gotchajson", "gotchapasswords"}},

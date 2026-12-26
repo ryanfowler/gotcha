@@ -8,6 +8,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -24,18 +25,25 @@ func CheckSwappedErrors(c *inspect.Checker) {
 			return
 		}
 		if fixed := inspect.ErrorGlobal(call.Call.Args[0]); fixed != nil && isErrorOfCall(call.Call.Args[1]) {
-			reportSwappedError(c, fn, call, fixed.Name())
+			f := reportSwappedError(c, fn, call, fixed.Name())
+			if name := inspect.VariableName(call.Call.Args[1]); !isCallResult(call.Call.Args[1]) {
+				f.Guess(name)
+			}
 		}
 	}, inspect.ComparesErrors)
 }
 
 // isErrorOfCall reports whether v is the error that a call gives, or a variable with the name of such an error.
 func isErrorOfCall(v ssa.Value) bool {
+	return isCallResult(v) || inspect.ErrorGlobal(v) == nil && isErrorName(inspect.VariableName(v))
+}
+
+func isCallResult(v ssa.Value) bool {
 	switch v.(type) {
 	case *ssa.Call, *ssa.Extract:
 		return true
 	}
-	return inspect.ErrorGlobal(v) == nil && isErrorName(inspect.VariableName(v))
+	return false
 }
 
 // errorName matches the usual names of a variable with an error.
@@ -47,8 +55,8 @@ func isErrorName(name string) bool {
 	return errorName.Matches(name) || ok && rest != "" && inspect.IsWordByte(rest[0]) && !inspect.IsLower(rest[0])
 }
 
-func reportSwappedError(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, fixed string) {
-	c.EmitWithFixes(fn, report.RuleSwappedErrorTarget, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+func reportSwappedError(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, fixed string) *claim.Finding {
+	return c.EmitWithFixes(fn, report.RuleSwappedErrorTarget, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the arguments of errors.Is are in the wrong order",
 		"the call looks for the error in the chain of "+fixed+", so it is false if the error wraps "+fixed+"; the error must be the first argument, and "+fixed+" the second",
 		[]report.Evidence{{Pos: call.Pos(), Label: "the call has the arguments in the wrong order here", Kind: report.StepConflict}}, swapFix(c, call))

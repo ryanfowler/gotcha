@@ -40,36 +40,33 @@ var stopsNext = engine.NewFuncSet(map[string]string{
 //	}
 //
 // The parser gives the claims also if the signature is wrong. Other functions can read a token that a middleware checked
-// before, so the rule examines only a middleware, and a function whose name says that it checks a token.
+// before, so the rule examines only a middleware that can refuse the request. A function whose name says that it checks a token is
+// a guess.
 func CheckUncheckedTokens(c *inspect.Checker) {
 	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, _ string) {
-		if !mustCheckToken(fn, call) || c.HelpsTestsAt(call.Pos()) || !givesKey(call) || usesResult(call) || checksElsewhere(fn, call) {
+		refuses := refusesAfter(call)
+		if !refuses && !saysTokenCheck(fn) || c.HelpsTestsAt(call.Pos()) || !givesKey(call) || usesResult(call) || checksElsewhere(fn, call) {
 			return
 		}
 		parser := engine.CalleeOf(&call.Call).Name()
-		c.Emit(fn, report.RuleUncheckedToken, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+		f := c.Emit(fn, report.RuleUncheckedToken, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 			"the code accepts a token with a wrong signature",
 			"the code ignores the error of "+parser+", which gives the claims also if the signature is wrong, so a client can make a token for any user; reject the token if the error is not nil",
 			[]report.Evidence{{Pos: call.Pos(), Label: "the code ignores the error of this call", Kind: report.StepConflict}})
+		if !refuses {
+			f.Guess(engine.Frame(fn).Name())
+		}
 	}, inspect.ParsesToken)
 }
 
-// mustCheckToken reports whether the purpose of fn is to check the token of a client. parse is the call that reads it.
-func mustCheckToken(fn *ssa.Function, parse *ssa.Call) bool {
-	frame := engine.Frame(fn)
-	if saysCheck.Matches(frame.Name()) && saysToken.Matches(frame.Name()) {
-		return true
-	}
-	// The name of the package or of the receiver can say the purpose, as in auth.Middleware.
-	name := frame.Name()
-	if frame.Pkg != nil {
-		name = frame.Pkg.Pkg.Name() + "." + frame.RelString(frame.Pkg.Pkg)
-	}
-	return (saysToken.Matches(name) || saysCheck.Matches(name)) && refusesAfter(parse)
+// saysTokenCheck reports whether the name of fn says that it checks the token of a client.
+func saysTokenCheck(fn *ssa.Function) bool {
+	name := engine.Frame(fn).Name()
+	return saysCheck.Matches(name) && saysToken.Matches(name)
 }
 
-// refusesAfter reports whether parse is in a middleware that can stop the next handler after it. A different
-// middleware only reads the data of the token.
+// refusesAfter reports whether parse is in a middleware that stops the next handler if the token does not have the correct
+// data. A different middleware only reads the data, and stops the request for a different reason.
 func refusesAfter(parse *ssa.Call) bool {
 	fn := parse.Parent()
 	var nexts []ssa.Instruction
@@ -79,13 +76,27 @@ func refusesAfter(parse *ssa.Call) bool {
 		}
 		return false
 	})
-	return len(nexts) > 0 && engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-		if call, ok := instr.(*ssa.Call); ok {
-			return stopsNext.HasFunc(engine.CalleeOf(&call.Call)) && inspect.CanFollow(parse, call)
+	if len(nexts) == 0 {
+		return false
+	}
+	if len(parse.Call.Args) == 2 && !slices.ContainsFunc(*parse.Referrers(), func(ref ssa.Instruction) bool { _, ok := ref.(*ssa.DebugRef); return !ok }) {
+		return true // the check is the only purpose of the call
+	}
+	data := []ssa.Value{parse}
+	for _, arg := range parse.Call.Args {
+		if types.IsInterface(arg.Type()) {
+			data = append(data, inspect.MadeFrom(arg)) // the parser stores the claims there
 		}
-		ret, ok := instr.(*ssa.Return)
-		return ok && inspect.CanFollow(parse, ret) &&
-			!slices.ContainsFunc(nexts, func(next ssa.Instruction) bool { return inspect.CanFollow(next, ret) })
+	}
+	continues := func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(nexts, func(next ssa.Instruction) bool {
+			return b.Instrs[0] == next || inspect.CanFollow(b.Instrs[0], next)
+		})
+	}
+	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+		return ok && inspect.CanFollow(parse, branch) && inspect.DependsOn(branch.Cond, func(part ssa.Value) bool { return slices.Contains(data, part) }) &&
+			continues(b.Succs[0]) != continues(b.Succs[1])
 	})
 }
 

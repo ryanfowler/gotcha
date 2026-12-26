@@ -218,66 +218,6 @@ func hasEntry(rng *ssa.Range) bool {
 	return added
 }
 
-// retries matches the names of functions and packages that call a function again if it fails.
-var retries = NameWords{Contains: Words("retry retries backoff untilsuccess")}
-
-// RetryOf returns the call that calls the function literal fn again after a failure, or nil.
-func (c *Checker) RetryOf(fn *ssa.Function) ssa.CallInstruction {
-	if fn.Parent() == nil {
-		return nil
-	}
-	for _, b := range fn.Parent().Blocks {
-		for _, instr := range b.Instrs {
-			call, ok := instr.(*ssa.Call)
-			if !ok {
-				continue
-			}
-			callee := engine.CalleeOf(&call.Call)
-			if callee == nil || !retries.Matches(callee.FullName()) || callsOnce(call.Call.StaticCallee()) {
-				continue
-			}
-			if slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
-				closure, ok := MadeFrom(arg).(*ssa.MakeClosure)
-				return ok && closure.Fn == fn
-			}) {
-				return call
-			}
-		}
-	}
-	return nil
-}
-
-// singleTry matches the names of functions that do not try again.
-var singleTry = NameWords{Contains: Words("once noretry no_retry withoutretry without_retry")}
-
-// callsOnce reports whether fn, which gets a function as a parameter, calls it only one time. If the code of fn is not
-// known, the name tells it.
-func callsOnce(fn *ssa.Function) bool {
-	if fn == nil || singleTry.Matches(fn.Name()) {
-		return fn != nil
-	}
-	if len(fn.Blocks) == 0 {
-		return false
-	}
-	return !slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
-		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-			call, ok := instr.(*ssa.Call)
-			if !ok {
-				return false
-			}
-			if _, ok := engine.Origin(call.Call.Value).(*ssa.Parameter); ok && !call.Call.IsInvoke() {
-				return Repeats(call)
-			}
-			// fn can give its parameter to a different function that tries again.
-			return slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
-				_, ok := engine.Origin(arg).(*ssa.Parameter)
-				_, isFunc := arg.Type().Underlying().(*types.Signature)
-				return ok && isFunc
-			})
-		})
-	})
-}
-
 // waitName matches the names of functions that can wait for other goroutines.
 var waitName = NameWords{MatchCase: true, Starts: Words("Wait Join Shutdown Stop Close Sleep Lock Run Graceful Drain")}
 

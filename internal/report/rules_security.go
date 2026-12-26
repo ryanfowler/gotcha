@@ -245,7 +245,7 @@ var securityRules = []RuleInfo{
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
 		Summary:     "A check of a token that ignores the result",
-		Finds:       "A middleware, or a function such as `ValidateToken`, that ignores the error of `jwt.Parse`, as in `token, _ := jwt.ParseWithClaims(text, claims, key)`, and does not read `token.Valid`. The parser gives the claims also if the signature is wrong, so a client can make a token for any user. Reject the token if the error is not nil",
+		Finds:       "A middleware that ignores the error of `jwt.Parse`, as in `token, _ := jwt.ParseWithClaims(text, claims, key)`, and does not read `token.Valid`. The parser gives the claims also if the signature is wrong, so a client can make a token for any user. Reject the token if the error is not nil",
 		Cause:       "The parser of a JSON Web Token gives the claims also if the signature is wrong. If the code ignores the error and token.Valid, it accepts a token that a client made without the key.",
 		Fix:         "Reject the token if the error of the parser is not nil.",
 		Consequence: ConsequenceVulnerability,

@@ -207,7 +207,7 @@ func isRefused(instr ssa.Instruction) bool {
 		}
 		compare, ok := cond.(*ssa.BinOp)
 		if !ok {
-			refused = refused || !holds && !usesName(cond, &namesProduction, 0)
+			refused = refused || !holds
 			return
 		}
 		equal := holds == (compare.Op == token.EQL)

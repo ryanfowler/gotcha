@@ -296,7 +296,7 @@ func (s *source) Reset() {
 }
 
 func (s *source) Names() []string {
-	out := make([]string, 0, len(s.pods)) // want `field source.pods is read before the function locks source.mu`
+	out := make([]string, 0, len(s.pods))
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for name := range s.pods {

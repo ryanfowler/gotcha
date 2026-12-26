@@ -184,9 +184,9 @@ func InModule(pass *analysis.Pass, pkg *types.Package) bool {
 }
 
 // InKnownModule reports whether pkg belongs to the module of the package of pass.
-// Unlike InModule, it returns false for other packages when the module is unknown.
+// Unlike InModule, it returns false for other packages when the module is unknown, and for nil, the package of error.Error.
 func InKnownModule(pass *analysis.Pass, pkg *types.Package) bool {
-	return pkg == pass.Pkg || pass.Module != nil && pass.Module.Path != "" && InModule(pass, pkg)
+	return pkg == pass.Pkg || pkg != nil && pass.Module != nil && pass.Module.Path != "" && InModule(pass, pkg)
 }
 
 // FuncsAndInit returns all functions of the package plus its initializer, if any.

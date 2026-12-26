@@ -154,12 +154,12 @@ func BadSlice(r *bufio.Reader, ch chan []byte) error {
 	}
 }
 
-type stream interface{ Recv([]byte) (int, error) }
+type stream interface{ Read([]byte) (int, error) }
 
 func BadMethod(s stream) (chunks [][]byte) {
 	buf := make([]byte, 1024)
 	for {
-		n, err := s.Recv(buf)
+		n, err := s.Read(buf)
 		if err != nil {
 			return chunks
 		}
