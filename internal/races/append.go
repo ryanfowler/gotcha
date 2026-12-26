@@ -1,7 +1,6 @@
 package races
 
 import (
-	"go/ast"
 	"go/constant"
 	"go/token"
 	"go/types"
@@ -646,38 +645,7 @@ func (c *checker) appendConflict(x, y access) (access, access, bool) {
 // makeSliceName recovers the variable on the left of a make expression.
 // SSA only carries the synthetic array type for this allocation.
 func (c *checker) makeSliceName(pos token.Pos) string {
-	file := c.fileContaining(pos)
-	if file == nil {
-		return ""
-	}
-	var name string
-	ast.Inspect(file, func(node ast.Node) bool {
-		if node == nil || pos < node.Pos() || pos >= node.End() {
-			return false
-		}
-		switch stmt := node.(type) {
-		case *ast.AssignStmt:
-			if len(stmt.Lhs) == len(stmt.Rhs) {
-				for i, rhs := range stmt.Rhs {
-					if call, ok := rhs.(*ast.CallExpr); ok && call.Lparen == pos {
-						if id, ok := stmt.Lhs[i].(*ast.Ident); ok {
-							name = id.Name
-						}
-					}
-				}
-			}
-		case *ast.ValueSpec:
-			if len(stmt.Names) == len(stmt.Values) {
-				for i, rhs := range stmt.Values {
-					if call, ok := rhs.(*ast.CallExpr); ok && call.Lparen == pos {
-						name = stmt.Names[i].Name
-					}
-				}
-			}
-		}
-		return true
-	})
-	return name
+	return c.syntax.makeSliceName(pos)
 }
 
 // An imported append can be safe in one caller and racy in another.

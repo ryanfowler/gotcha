@@ -108,7 +108,7 @@ var Analyzer = NewAnalyzer(Config{})
 func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	cfg.Rules = maps.Clone(cfg.Rules)
 	cfg.IfSupported = maps.Clone(cfg.IfSupported)
-	requires := []*analysis.Analyzer{engine.Syntax, report.MetaAnalyzer, engine.Analyzer, lockset.Analyzer}
+	requires := []*analysis.Analyzer{report.MetaAnalyzer, syntaxAnalyzer, engine.Analyzer, lockset.Analyzer}
 	if cfg.FactsOnly {
 		requires = []*analysis.Analyzer{engine.Analyzer, lockset.AccessAnalyzer}
 	}
@@ -152,6 +152,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 					c.locks[fa.Fn] = fa
 				}
 			} else {
+				c.syntax = pass.ResultOf[syntaxAnalyzer].(*syntaxMeta)
 				c.infos = make(map[*ssa.Function]*lockset.FuncInfo)
 				for _, fi := range pass.ResultOf[lockset.Analyzer].(*lockset.Result).Funcs {
 					c.locks[fi.Fn], c.infos[fi.Fn] = &fi.FuncAccesses, fi
@@ -202,8 +203,8 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 				}
 			}
 			if cfg.Trace != nil && !cfg.FactsOnly {
-				for _, file := range pass.Files {
-					cfg.Trace.markFile(pass.Fset.Position(file.Pos()).Filename)
+				for _, name := range c.syntax.fileNames {
+					cfg.Trace.markFile(name)
 				}
 				cfg.Trace.collect(pass.Fset, c.meter)
 			}
@@ -218,6 +219,7 @@ type checker struct {
 	pass   *analysis.Pass
 	cfg    Config
 	prog   *engine.Program
+	syntax *syntaxMeta // nil if the pass makes only facts
 	locks  map[*ssa.Function]*lockset.FuncAccesses
 	infos  map[*ssa.Function]*lockset.FuncInfo // nil if the pass makes only facts
 	orders *orders
