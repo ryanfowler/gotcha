@@ -228,10 +228,11 @@ type DeferOp struct {
 	Again bool
 	// Paired is true if the function surely held an unnamed lock at each execution of the defer statement.
 	Paired bool
-	// Before is the smallest number of unnamed locks that a path held before it took the lock that the effect releases.
+	// Before is the largest number of unnamed locks that a path held before it took the locks that the effect releases, and
+	// of those that it took between two executions of the defer statement and that the effect does not release.
 	Before int
-	// Since is true if a path possibly took one more unnamed lock after the defer statement.
-	Since bool
+	// Since is the largest number of unnamed locks that a path took after it last executed the defer statement.
+	Since int
 }
 
 // State is the abstract lock state at one program point.
@@ -379,7 +380,7 @@ func (s *State) Apply(e Effect, maybe bool) {
 			s.surely = min(s.surely+1, maxUnknown)
 		}
 		for i := range s.DeferStack {
-			s.DeferStack[i].Since = true
+			s.DeferStack[i].Since = min(s.DeferStack[i].Since+1, maxUnknown)
 		}
 	}
 }
@@ -405,7 +406,9 @@ func (s *State) weaken() {
 func (s *State) PushDefer(site *ssa.Defer, e Effect) {
 	for i, op := range s.DeferStack {
 		if op.Site == site {
-			op.Again, op.Since, op.Paired = true, false, op.Paired && s.surely > 0
+			// The effect releases one of the locks that the path took after the last execution.
+			op.Before = min(op.Before+max(op.Since-1, 0), maxUnknown)
+			op.Again, op.Since, op.Paired = true, 0, op.Paired && s.surely > 0
 			s.DeferStack[i] = op
 			return
 		}
@@ -432,8 +435,8 @@ func (s *State) RunDefers(visit func(site *ssa.Defer, at *State, maybe bool)) {
 		if op.Effect.UnknownReleased && !op.Effect.UnknownAcquired && op.Paired && held > 0 {
 			// Each path that executed the defer statement took the lock first.
 			s.unknown = held - 1
-			if op.Again && !op.Since {
-				s.unknown = min(s.unknown, op.Before)
+			if op.Again {
+				s.unknown = min(s.unknown, op.Before+op.Since)
 			}
 		}
 	}
@@ -489,14 +492,16 @@ func Join(a, b *State) *State {
 			if both {
 				op.Again = op.Again || other.Again
 				op.Paired = op.Paired && other.Paired
-				op.Before = min(op.Before, other.Before)
-				op.Since = op.Since || other.Since
+				op.Before = max(op.Before, other.Before)
+				op.Since = max(op.Since, other.Since)
+			} else {
+				op.Before = max(op.Before, b.unknown) // the path can execute the defer statement later
 			}
 			out.DeferStack = append(out.DeferStack, op)
 		}
 		for _, op := range b.DeferStack {
 			if !inA[op.Site] {
-				op.Maybe = true
+				op.Maybe, op.Before = true, max(op.Before, a.unknown)
 				out.DeferStack = append(out.DeferStack, op)
 			}
 		}

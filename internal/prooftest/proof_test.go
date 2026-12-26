@@ -26,6 +26,28 @@ type proofCase struct {
 	rule string
 }
 
+// underAll has two goroutines that use x with locks["all"] held. The function grab gives this lock to its caller.
+const underAll = `
+var locks = map[string]*sync.Mutex{"a": {}, "b": {}, "all": {}}
+
+var x int
+
+func routes() []string {
+	http.HandleFunc("/peek", (&server{store.New()}).peek)
+	go func() {
+		grab("a", "b")
+		x = 1
+		locks["all"].Unlock()
+	}()
+	go func() {
+		locks["all"].Lock()
+		_ = x
+		locks["all"].Unlock()
+	}()
+	return []string{"/peek"}
+}
+`
+
 var proofCases = []proofCase{
 	{name: "unlocked", rule: report.RuleProtectedData, shows: "race", code: server + `
 
@@ -490,9 +512,7 @@ func routes() []string {
 }
 `},
 	// The function returns with a different lock than those that it releases.
-	{name: "locksandone", rule: report.RuleProtectedData, code: server + `
-var locks = map[string]*sync.Mutex{"a": {}, "b": {}, "all": {}}
-
+	{name: "locksandone", code: server + `
 func grab(keys ...string) {
 	for _, k := range keys {
 		locks[k].Lock()
@@ -501,25 +521,39 @@ func grab(keys ...string) {
 	locks["all"].Lock()
 }
 
-func (sv *server) setAlone(w http.ResponseWriter, r *http.Request) {
-	grab("a", "b")
-	sv.set(w, r)
-	locks["all"].Unlock()
+` + underAll},
+	// The function takes the different lock between two of those that it releases.
+	{name: "lockbetween", code: server + `
+func grab(keys ...string) {
+	for i := 0; ; i++ {
+		locks[keys[i]].Lock()
+		defer locks[keys[i]].Unlock()
+		if keys[i] == "b" {
+			return
+		}
+		locks["all"].Lock()
+	}
 }
 
-func (sv *server) peekAlone(w http.ResponseWriter, r *http.Request) {
-	locks["all"].Lock()
-	sv.peek(w, r)
-	locks["all"].Unlock()
+` + underAll},
+	// One iteration takes the different lock, and defers nothing.
+	{name: "lockfirst", code: server + `
+func grab(keys ...string) {
+	for i := range 4 {
+		if i == 1 {
+			locks["all"].Lock()
+			continue
+		}
+		if i == 3 {
+			return
+		}
+		k := keys[i/2]
+		locks[k].Lock()
+		defer locks[k].Unlock()
+	}
 }
 
-func routes() []string {
-	sv := &server{store.New()}
-	http.HandleFunc("/set", sv.setAlone)
-	http.HandleFunc("/peek", sv.peekAlone)
-	return []string{"/set", "/peek"}
-}
-`},
+` + underAll},
 	{name: "lockorrelease", rule: report.RuleProtectedData, code: server + `
 var locks = map[string]*sync.Mutex{"a": {}, "b": {}, "all": {}}
 
