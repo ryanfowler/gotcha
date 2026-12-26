@@ -10,10 +10,14 @@
 package leaks
 
 import (
+	"go/token"
 	"go/types"
 	"maps"
 	"reflect"
+	"runtime"
 	"slices"
+	"sync"
+	"sync/atomic"
 
 	"golang.org/x/tools/go/analysis"
 
@@ -136,6 +140,10 @@ func NewSecurityAnalyzer(cfg Config) *analysis.Analyzer {
 	return newAnalyzer("gotchasecurity", "reports security vulnerabilities in Go code", filterModule(cfg, report.ModuleSecurity))
 }
 
+// parallelChecksThreshold is the minimum number of SSA functions in a package
+// before running enabled checks concurrently across worker goroutines.
+const parallelChecksThreshold = 256
+
 func newAnalyzer(name, doc string, cfg Config) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:       name,
@@ -151,23 +159,95 @@ func newAnalyzer(name, doc string, cfg Config) *analysis.Analyzer {
 					cfg.MarkFile(pass.Fset.Position(file.Pos()).Filename)
 				}
 			}
-			for _, check := range checks {
-				if cfg.Enabled(check.rule) {
-					check.run(c)
-				}
-			}
-			return &Result{Findings: c.Findings}, nil
+			findings := runChecks(c, enabledChecks(cfg), parallelChecksThreshold)
+			return &Result{Findings: findings}, nil
 		},
 	}
+}
+
+type checkEntry struct {
+	rule string
+	run  func(*inspect.Checker)
+}
+
+func enabledChecks(cfg Config) []checkEntry {
+	var out []checkEntry
+	for _, check := range checks {
+		if cfg.Enabled(check.rule) {
+			out = append(out, check)
+		}
+	}
+	return out
+}
+
+// runChecks runs enabled checks on c. For large packages (at least threshold SSA
+// functions) with tracing disabled, it fans out independent checks across up to
+// 4 workers using forked Checkers sharing a prebuilt read-only SSA index, then
+// merges findings and diagnostics in exact checks-table order. Multi-consumer
+// fact analyzers (FailureAnalyzer, TextAnalyzer, JSONAnalyzer) are read-only
+// during check execution; single-consumer analyzers with lazy caches are each
+// read by only one check.
+func runChecks(c *inspect.Checker, enabled []checkEntry, threshold int) []claim.Finding {
+	workers := min(runtime.GOMAXPROCS(0), 4, len(enabled))
+	if c.Cfg.Trace != nil || len(enabled) < 8 || len(c.Prog.Funcs) < threshold || workers <= 1 {
+		for _, check := range enabled {
+			check.run(c)
+		}
+		return c.Findings
+	}
+
+	c.PrebuildIndex()
+	type checkBatch struct {
+		findings []claim.Finding
+		diags    []analysis.Diagnostic
+	}
+	perCheck := make([]checkBatch, len(enabled))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			w := c.Fork()
+			for {
+				i := int(next.Add(1) - 1)
+				if i >= len(enabled) {
+					return
+				}
+				enabled[i].run(w)
+				f, d := w.TakeFindings()
+				perCheck[i] = checkBatch{findings: f, diags: d}
+			}
+		}()
+	}
+	wg.Wait()
+
+	// Merge in exact checks-table order so first-check-wins reported[pos]
+	// semantics, finding ordering, and Pass.Report diagnostics match sequential
+	// execution.
+	reported := make(map[token.Pos]bool)
+	var findings []claim.Finding
+	for _, batch := range perCheck {
+		for i, f := range batch.findings {
+			if f.Pos.IsValid() {
+				if reported[f.Pos] {
+					continue
+				}
+				reported[f.Pos] = true
+			}
+			findings = append(findings, f)
+			if i < len(batch.diags) && c.Pass != nil && c.Pass.Report != nil {
+				c.Pass.Report(batch.diags[i])
+			}
+		}
+	}
+	return findings
 }
 
 // checks has the code that looks for the findings of each rule. A rule can have
 // several checks. The order is important: a position has at most one finding, and
 // the first check that reports it wins.
-var checks = []struct {
-	rule string
-	run  func(*inspect.Checker)
-}{
+var checks = []checkEntry{
 	{report.RuleGoroutineLeak, resource.CheckGoroutineLeaks},
 	{report.RuleGoroutineLeak, resource.CheckStuckReceivers},
 	{report.RuleGoroutineLeak, resource.CheckStoppedTickers},
