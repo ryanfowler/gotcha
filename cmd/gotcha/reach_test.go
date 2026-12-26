@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -2001,6 +2002,18 @@ func main() {
 	http.ListenAndServe("localhost:0", nil)
 }
 `
+	const wrap = `package wrap
+
+import "net/http"
+
+type Route struct{ name string }
+
+func (r *Route) Name(name string) { r.name = name }
+
+func Handle(path string, h http.HandlerFunc) *Route { http.HandleFunc(path, h); return &Route{} }
+
+func Handler(h http.Handler) (http.Handler, error) { return h, nil }
+`
 	// A part is in a program only if its main function uses it.
 	parts := map[string]string{
 		".routes(": `
@@ -2111,6 +2124,9 @@ func another(v any) any { return reflect.New(reflect.TypeOf(v).Elem()).Interface
 		{name: "only one call for one server", code: `var once sync.Once; sv := newServer(); once.Do(func() { http.HandleFunc("/set", sv.set) }); http.HandleFunc("/peek", sv.peek)`},
 		{name: "a wrapped handler before a branch", code: `for i := range 2 { sv := newServer(); h := http.StripPrefix("/a", http.HandlerFunc(sv.set)); if i == 0 { http.Handle("/set", h) } else { http.HandleFunc("/peek", sv.peek) } }`, open: twoServers},
 		{name: "wrapped handlers of each server", code: `for range 2 { sv := newServer(); http.Handle("/set", http.StripPrefix("/a", http.HandlerFunc(sv.set))); http.HandleFunc("/peek", sv.peek) }`},
+		{name: "only one call of a literal in a literal", code: `var once sync.Once; for i := range 2 { sv := newServer(); func() { once.Do(func() { http.HandleFunc("/set", sv.set) }) }(); if i == 1 { http.HandleFunc("/peek", sv.peek) } }`, open: twoServers},
+		{name: "a wrapper with an error", code: `for i := range 2 { sv := newServer(); h, err := wrap.Handler(http.HandlerFunc(sv.set)); if err == nil && i == 0 { http.Handle("/set", h) } else { http.HandleFunc("/peek", sv.peek) } }`, open: twoServers},
+		{name: "a router with a result", code: `for range 2 { sv := newServer(); wrap.Handle("/set", sv.set); wrap.Handle("/peek", sv.peek).Name("peek") }`},
 		{name: "a server for each step", code: `for i := range 2 { sv := newServer(); if i == 0 { http.HandleFunc("/set", sv.set); continue }; http.HandleFunc("/peek", sv.peek) }`, open: twoServers},
 		{name: "one server for all steps", code: `sv := newServer(); for i := range 2 { if i == 0 { http.HandleFunc("/set", sv.set); continue }; http.HandleFunc("/peek", sv.peek) }`},
 		{name: "a server of a helper", code: `a := newServer(); b := another(a).(*server); b.s = a.s; http.HandleFunc("/set", a.set); http.HandleFunc("/peek", b.peek)`, open: twoServers},
@@ -2130,12 +2146,12 @@ func another(v any) any { return reflect.New(reflect.TypeOf(v).Elem()).Interface
 					code += part
 				}
 			}
-			for _, pkg := range []string{"os", "reflect", "sync"} {
-				if strings.Contains(code, pkg+".") {
+			for _, pkg := range []string{"os", "reflect", "sync", "example.com/demo/wrap"} {
+				if strings.Contains(code, path.Base(pkg)+".") {
 					code = strings.Replace(code, "import (", "import (\n\t\""+pkg+"\"", 1)
 				}
 			}
-			module(t, map[string]string{"store/store.go": store, "main.go": code})
+			module(t, map[string]string{"store/store.go": store, "wrap/wrap.go": wrap, "main.go": code})
 			findings := jsonReport(t, "-enable=protected-data", "./...").Findings
 			if len(findings) != 1 {
 				t.Fatalf("%d findings, want 1", len(findings))

@@ -56,8 +56,9 @@ type launch struct {
 }
 
 // launchOfUse returns the launch of a handler that instr uses. The handler gets its requests
-// if instr gives it to a function of another package, such as http.HandleFunc. If instr makes
-// another handler of it, as http.StripPrefix does, the use of this handler counts.
+// if instr gives it to a function of another package, such as http.HandleFunc. If the code
+// uses the result of this function, the result can be a handler that is not registered yet,
+// as that of http.StripPrefix. Then the use of the result counts.
 func launchOfUse(instr ssa.Instruction) launch {
 	for use := instr; ; {
 		switch x := use.(type) {
@@ -65,7 +66,7 @@ func launchOfUse(instr ssa.Instruction) launch {
 			if !callsOtherPackage(x) {
 				return launch{instr, false}
 			}
-			if x.Value() == nil || !isHandler(x.Value().Type()) {
+			if x.Value() == nil || len(*x.Value().Referrers()) == 0 {
 				return launch{x, true}
 			}
 		case *ssa.MakeInterface, *ssa.ChangeInterface, *ssa.ChangeType:
@@ -88,15 +89,6 @@ func callsOtherPackage(site ssa.CallInstruction) bool {
 		path = method.Pkg().Path()
 	}
 	return path != "" && path != own
-}
-
-// isHandler reports whether t is a function, or has the method ServeHTTP.
-func isHandler(t types.Type) bool {
-	if _, ok := t.Underlying().(*types.Signature); ok {
-		return true
-	}
-	method, _, _ := types.LookupFieldOrMethod(t, false, nil, "ServeHTTP")
-	return method != nil
 }
 
 // launchOfLiteral returns the launch of a call of literal. The code must call it itself:
@@ -124,8 +116,8 @@ func makerOf(fn *ssa.Function) *ssa.MakeClosure {
 }
 
 // inPlace comes before each place in the name of a value, and notWith before the blocks
-// that cannot run together with this place. allOthers stands for all the other places of
-// the function.
+// that cannot run together with this place. allOthers stands for all the places that are not
+// in the same function literal.
 const (
 	inPlace   = " at "
 	notWith   = "!"
@@ -159,24 +151,26 @@ func (l launch) name(made *ssa.BasicBlock) string {
 // statement belong to two calls, which can have different values.
 func sameValue(a, b string) bool {
 	aPlaces, bPlaces := strings.Split(a, inPlace), strings.Split(b, inPlace)
-	if a == "" || aPlaces[0] != bPlaces[0] {
-		return false
-	}
-	for _, place := range aPlaces[1:] {
+	return a != "" && aPlaces[0] == bPlaces[0] && !excludes(aPlaces[1:], bPlaces[1:]) && !excludes(bPlaces[1:], aPlaces[1:])
+}
+
+// excludes reports whether one of the places cannot run together with the others.
+func excludes(places, others []string) bool {
+	for _, place := range places {
 		at, not, _ := strings.Cut(place, notWith)
+		if not == allOthers && !slices.Contains(others, place) {
+			return true
+		}
 		fn, _, _ := strings.Cut(at, ":")
-		for _, other := range bPlaces[1:] {
-			otherAt, otherNot, _ := strings.Cut(other, notWith)
+		for _, other := range others {
+			otherAt, _, _ := strings.Cut(other, notWith)
 			otherFn, block, _ := strings.Cut(otherAt, ":")
-			if fn != otherFn || at == otherAt {
-				continue
-			}
-			if not == allOthers || otherNot == allOthers || slices.Contains(strings.Split(not, ","), block) {
-				return false
+			if fn == otherFn && slices.Contains(strings.Split(not, ","), block) {
+				return true
 			}
 		}
 	}
-	return true
+	return false
 }
 
 // making is the place where a package makes the objects of a type.
