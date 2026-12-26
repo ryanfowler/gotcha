@@ -251,6 +251,7 @@ var checks = []struct {
 	{report.RuleLostQueryError, resource.CheckLostQueryErrors},
 	{report.RuleRequestStopsServer, security.CheckRequestPanics},
 	{report.RuleReusedRequestText, httpserver.CheckReusedTexts},
+	{report.RuleUnlimitedMessage, security.CheckMessageLengths},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }
