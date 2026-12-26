@@ -3,7 +3,6 @@ package locks
 import (
 	"fmt"
 	"go/token"
-	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -201,29 +200,28 @@ func (ds *deadlockState) lockedBefore(fi *lockset.FuncInfo, key engine.LockKey, 
 func (ds *deadlockState) heldByCaller(fi *lockset.FuncInfo, key engine.LockKey, seen map[*ssa.Function]bool) (assumptions []string, possible bool) {
 	seen[fi.Fn] = true
 	known := false // whether a caller is known
-	for _, caller := range ds.r.locks.Funcs {
-		for _, cs := range caller.Calls {
-			if cs.Async || seen[caller.Fn] || !slices.Contains(cs.Callees, fi.Fn) {
-				continue
-			}
-			inCaller, ok := lockset.KeyInCaller(key, cs.Instr.Common(), fi.Fn, caller.Fn)
-			if !ok {
-				continue
-			}
-			var open []string
-			var can bool
-			if cs.Held.MustLocal(inCaller) {
-				open, can = ds.lockedBefore(caller, inCaller, cs.Instr, true)
-			} else {
-				open, can = ds.heldByCaller(caller, inCaller, seen)
-			}
-			if can && len(open) == 0 {
-				return nil, true
-			}
-			known, possible = true, possible || can
-			if len(assumptions) == 0 {
-				assumptions = open
-			}
+	for _, cs := range ds.r.sched.callers[fi.Fn] {
+		caller := ds.r.sched.infos[cs.Caller]
+		if caller == nil || seen[cs.Caller] {
+			continue
+		}
+		inCaller, ok := lockset.KeyInCaller(key, cs.Instr.Common(), fi.Fn, cs.Caller)
+		if !ok {
+			continue
+		}
+		var open []string
+		var can bool
+		if cs.Held.MustLocal(inCaller) {
+			open, can = ds.lockedBefore(caller, inCaller, cs.Instr, true)
+		} else {
+			open, can = ds.heldByCaller(caller, inCaller, seen)
+		}
+		if can && len(open) == 0 {
+			return nil, true
+		}
+		known, possible = true, possible || can
+		if len(assumptions) == 0 {
+			assumptions = open
 		}
 	}
 	return assumptions, possible || !known

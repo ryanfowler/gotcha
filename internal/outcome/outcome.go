@@ -57,7 +57,7 @@ func (r *Results) Step(b *ssa.BasicBlock) (kind Kind, first int) {
 		return First, 0 // the condition before the first iteration of for range n
 	}
 	// A function that always panics, or that always ends the process, has no use. Thus the other step is possible.
-	if r.outside(branch.Cond, b) || !returns(b.Succs[0]) || !returns(b.Succs[1]) {
+	if r.outside(branch.Cond, b) || r.fails(b.Succs[0]) || r.fails(b.Succs[1]) {
 		return Any, 0
 	}
 	if i, ok := successStep(branch); ok {
@@ -105,10 +105,14 @@ func alwaysFails(fn *ssa.Function) bool {
 }
 
 // WayToReturn looks for a run that gets from the instruction after from to a return statement, and that runs no instruction for
-// which stop is true and takes no step for which blocked is true. open is nil if such a run surely exists. Otherwise it is a
+// which stop is true and takes no step for which blocked is true. blocked can be nil. open is nil if such a run surely exists. Otherwise it is a
 // branch that possibly prevents this, and holds is the result that the way needs. found is false if there is no way.
 func (r *Results) WayToReturn(from ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (open *ssa.If, holds, found bool) {
-	w := way{end: isReturn, stop: stop, blocked: blocked}
+	w := r.after(from)
+	w.end, w.stop = isReturn, stop
+	if known := w.blocked; blocked != nil {
+		w.blocked = func(from, to *ssa.BasicBlock) bool { return known(from, to) || blocked(from, to) }
+	}
 	return r.find(w, from)
 }
 
@@ -318,12 +322,11 @@ func countsUp(test *ssa.BinOp, next *ssa.BasicBlock) bool {
 	return ok && phi.Block() == next && isChanged(phi)
 }
 
-// returns reports whether a path from b leads to a return statement.
-func returns(b *ssa.BasicBlock) bool {
-	return reaches(b, func(b *ssa.BasicBlock) bool {
-		_, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		return ok
-	})
+// fails reports whether each path from b ends with a panic or with the end of the process. The code of an endless loop does
+// not fail.
+func (r *Results) fails(b *ssa.BasicBlock) bool {
+	loops := r.prog.LoopBlocks(b.Parent())
+	return !reaches(b, func(b *ssa.BasicBlock) bool { return loops[b] || isReturn(b.Instrs[len(b.Instrs)-1]) })
 }
 
 func leadsTo(from, to *ssa.BasicBlock) bool {

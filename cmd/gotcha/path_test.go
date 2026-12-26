@@ -605,6 +605,44 @@ func (s *store) get() int {
 	return n
 }
 `},
+	// The deferred call is the second one that runs, but its statement comes first.
+	{name: "deferunlock", rule: report.RuleDoubleUnlock, shows: "panic", code: `
+type store struct {
+	mu sync.Mutex
+	n  int
+}
+
+func demo() { new(store).add() }
+
+func (s *store) add() {
+	defer s.mu.Unlock()
+	s.mu.Lock()
+	s.n++
+	s.mu.Unlock()
+}
+`},
+	// The loop never returns, but it always unlocks here.
+	{name: "endlessloop", rule: report.RuleSelfDeadlock, code: `
+type store struct {
+	mu sync.Mutex
+	n  int
+}
+
+func demo() { new(store).run(true) }
+
+func (s *store) run(shared bool) {
+	for {
+		s.mu.Lock()
+		s.n++
+		if s.n > 3 {
+			os.Exit(0)
+		}
+		if shared {
+			s.mu.Unlock()
+		}
+	}
+}
+`},
 	{name: "waitunlocked", rule: report.RuleCondWaitUnlocked, shows: "panic", code: `
 type queue struct {
 	mu    sync.Mutex
@@ -907,6 +945,45 @@ func upper(s string, first bool) {
 	if first {
 		b[0] = 'T'
 	}
+}
+`},
+	// Each value of b is read-only. The write is not on the path of the first one.
+	{name: "writeeach", rule: report.RuleReadonlyMutation, shows: "panic", code: `
+func demo() { upper("text", "other", false) }
+
+func upper(s, t string, first bool) {
+	var b []byte
+	if first {
+		b = unsafe.Slice(unsafe.StringData(s), len(s))
+	} else {
+		b = unsafe.Slice(unsafe.StringData(t), len(t))
+	}
+	if !first {
+		b[0] = 'T'
+	}
+}
+`},
+	// One of the results of bytesOf is always read-only. The other one is read-only only sometimes.
+	{name: "writemixed", rule: report.RuleReadonlyMutation, code: `
+func demo() { upper("text", false, false) }
+
+func bytesOf(s string) []byte { return unsafe.Slice(unsafe.StringData(s), len(s)) }
+
+func maybeBytesOf(s string, same bool) []byte {
+	if same {
+		return unsafe.Slice(unsafe.StringData(s), len(s))
+	}
+	return []byte(s)
+}
+
+func upper(s string, first, same bool) {
+	var b []byte
+	if first {
+		b = bytesOf(s)
+	} else {
+		b = maybeBytesOf(s, same)
+	}
+	b[0] = 'T'
 }
 `},
 	{name: "writeown", code: `

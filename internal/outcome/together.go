@@ -1,6 +1,8 @@
 package outcome
 
 import (
+	"slices"
+
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
@@ -9,21 +11,34 @@ import (
 // Together tells if one run does all the steps, which are instructions of one function. possible is false if no run does.
 // Otherwise, assumptions tells which condition possibly prevents this, or is empty if a run surely does all the steps.
 //
-// The steps are in the order of the run. If there are only two, the order can also be the other one. The code of the first
-// step has a use, so a run of it exists. Thus the conditions around this step are not open.
+// The steps are in the order of the run, but the second step can also come before the first one, as a defer statement can. The
+// code of the step that comes first has a use, so a run of it exists. Thus the conditions around this step are not open.
 func (r *Results) Together(steps ...ssa.Instruction) (assumptions []string, possible bool) {
 	var all []Condition
-	for i, step := range steps {
+	for _, step := range steps {
 		engine.Conditions(step, func(branch *ssa.If, holds bool) {
 			all = append(all, Condition{branch.Cond, holds})
 		})
-		if i == 0 || step == steps[i-1] {
+	}
+	if r.Contradict(all) {
+		return nil, false
+	}
+	assumptions, possible = r.inOrder(steps)
+	if !possible && len(steps) > 1 {
+		steps = slices.Clone(steps)
+		steps[0], steps[1] = steps[1], steps[0]
+		assumptions, possible = r.inOrder(steps)
+	}
+	return assumptions, possible
+}
+
+// inOrder is Together for steps in a fixed order.
+func (r *Results) inOrder(steps []ssa.Instruction) (assumptions []string, possible bool) {
+	for i := 1; i < len(steps); i++ {
+		if steps[i] == steps[i-1] {
 			continue
 		}
-		open, holds, found := r.WayTo(steps[i-1], step, nil)
-		if !found && len(steps) == 2 {
-			open, holds, found = r.WayTo(step, steps[i-1], nil)
-		}
+		open, holds, found := r.WayTo(steps[i-1], steps[i], nil)
 		if !found {
 			return nil, false
 		}
@@ -31,7 +46,7 @@ func (r *Results) Together(steps ...ssa.Instruction) (assumptions []string, poss
 			assumptions = []string{Doubt(r.pass.Fset, open, holds)}
 		}
 	}
-	return assumptions, !r.Contradict(all)
+	return assumptions, true
 }
 
 // Again is Together for a step in a loop and the same step in a later iteration, without an instruction between them for

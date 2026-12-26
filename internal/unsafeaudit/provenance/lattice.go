@@ -96,6 +96,7 @@ func joinValues(a, b *value) *value {
 		kind:       ProvUnknown,
 		stringData: a.stringData && b.stringData,
 		static:     a.static && b.static,
+		sometimes:  a.sometimes || b.sometimes,
 	}
 	if a.kind == b.kind {
 		out.kind, out.pos = a.kind, a.pos

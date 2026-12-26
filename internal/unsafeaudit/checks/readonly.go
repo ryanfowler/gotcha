@@ -29,14 +29,14 @@ func (c *checker) checkReadOnly(fn *ssa.Function, instr ssa.Instruction) {
 			return
 		}
 		if origin, ok := c.readOnly(ia.X); ok {
-			c.emitTogether(instrAt(fn, origin.OriginPos), x, mixed(origin), report.RuleReadonlyMutation, x.Pos(),
+			c.emitTogether(originBefore(x, origin.OriginPos), x, mixed(origin), report.RuleReadonlyMutation, x.Pos(),
 				"write to a byte slice that shares the memory of a string; copy the string first",
 				report.Evidence{Pos: origin.OriginPos, Label: "byte slice made from a string"})
 		}
 	case ssa.CallInstruction:
 		for _, arg := range c.prov.Mutated(x) {
 			if origin, ok := c.readOnly(arg); ok {
-				c.emitTogether(instrAt(fn, origin.OriginPos), instr, mixed(origin), report.RuleReadonlyMutation, instr.Pos(), fmt.Sprintf(
+				c.emitTogether(originBefore(instr, origin.OriginPos), instr, mixed(origin), report.RuleReadonlyMutation, instr.Pos(), fmt.Sprintf(
 					"byte slice that shares the memory of a string is passed to %s, which writes to it; copy the string first",
 					provenance.CalleeName(x)),
 					report.Evidence{Pos: origin.OriginPos, Label: "byte slice made from a string"})
@@ -59,11 +59,12 @@ func mixed(origin provenance.Provenance) []string {
 	return []string{"The called function returns the memory of the string. It can also return other memory."}
 }
 
-// instrAt returns the instruction of fn with the position pos that gives a value, or nil.
-func instrAt(fn *ssa.Function, pos token.Pos) ssa.Instruction {
-	for _, b := range fn.Blocks {
+// originBefore returns the instruction with the position pos that gives a value and that always runs before use. It returns
+// nil if there is none: the origin can be in another function, or on one of several paths to use.
+func originBefore(use ssa.Instruction, pos token.Pos) ssa.Instruction {
+	for b := use.Block(); b != nil && pos.IsValid(); b = b.Idom() {
 		for _, instr := range b.Instrs {
-			if _, ok := instr.(ssa.Value); ok && pos.IsValid() && instr.Pos() == pos {
+			if _, ok := instr.(ssa.Value); ok && instr.Pos() == pos && engine.Dominates(instr, use) {
 				return instr
 			}
 		}
