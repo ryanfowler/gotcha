@@ -34,7 +34,7 @@ func (ds *deadlockState) checkRepeatedLocks(fi *lockset.FuncInfo) {
 				continue
 			}
 			name := lockDisplayName(fi.Fn, acq.Key)
-			held := report.Evidence{Pos: endOf(repeat.From), Label: "the iteration ends here and still holds the lock"}
+			held := report.Evidence{Pos: endOf(repeat), Label: "the iteration ends here and still holds the lock"}
 			why := "an iteration of the loop can end without a release of the lock"
 			if release := deferredRelease(fi, repeat, acq); release != nil {
 				held = report.Evidence{Pos: release.Pos, Label: "this call runs only when the function returns"}
@@ -74,6 +74,9 @@ func (ds *deadlockState) locksAgain(fi *lockset.FuncInfo, repeat *lockset.LoopRe
 	if !body[acq.Instr.Block()] || slices.ContainsFunc(ends, func(end *ssa.BasicBlock) bool { return !acq.Instr.Block().Dominates(end) }) {
 		return false // an iteration can continue without this call
 	}
+	if repeat.From != repeat.Back && !onlyCounts(repeat, body, acq) {
+		return false
+	}
 	return !ds.isHandoffLock(fi.Fn, acq.Key) && !ds.hasReassignedLink(acq.Recv) &&
 		!leavesNext(repeat, body) && !releasedElsewhere(fi, acq)
 }
@@ -87,7 +90,6 @@ func (ds *deadlockState) locksAgain(fi *lockset.FuncInfo, repeat *lockset.LoopRe
 //		done = true
 //	}
 func leavesNext(repeat *lockset.LoopRepeat, body map[*ssa.BasicBlock]bool) bool {
-	from := slices.Index(repeat.Header.Preds, repeat.From)
 	for b := range body {
 		if len(b.Instrs) == 0 {
 			continue
@@ -96,24 +98,27 @@ func leavesNext(repeat *lockset.LoopRepeat, body map[*ssa.BasicBlock]bool) bool 
 		if !ok || body[b.Succs[0]] && body[b.Succs[1]] {
 			continue
 		}
-		if b == repeat.Header && isLastAtOne(branch.Cond) || isState(branch.Cond, repeat.Header, from) {
+		if endsAfterFirst(branch, repeat, body) || isState(branch.Cond, repeat, body) {
 			return true
 		}
 	}
 	return false
 }
 
-// isState reports whether a condition examines a variable to which the end of the iteration (edge
-// from of the block header) gives a constant, or a local variable in memory that has more than one
-// value, because a closure can change it.
-func isState(cond ssa.Value, header *ssa.BasicBlock, from int) bool {
+// isState reports whether a condition examines a variable to which the end of the iteration gives a value that does not depend on
+// the iteration, a field that each such iteration sets, also through a method, or a local variable in memory that has more than
+// one value, because a closure can change it.
+func isState(cond ssa.Value, repeat *lockset.LoopRepeat, body map[*ssa.BasicBlock]bool) bool {
 	switch x := cond.(type) {
 	case *ssa.Phi:
-		if x.Block() != header {
+		if x.Block() != repeat.Header {
 			return false
 		}
-		_, constant := x.Edges[from].(*ssa.Const)
-		return constant
+		next := x.Edges[slices.Index(repeat.Header.Preds, repeat.Back)]
+		if joined, ok := next.(*ssa.Phi); ok && joined.Block() == repeat.Back && repeat.From != repeat.Back {
+			next = joined.Edges[slices.Index(repeat.Back.Preds, repeat.From)]
+		}
+		return isFixed(next, body)
 	case *ssa.UnOp:
 		if x.Op == token.MUL {
 			switch x.X.(type) {
@@ -121,42 +126,189 @@ func isState(cond ssa.Value, header *ssa.BasicBlock, from int) bool {
 				_, constant := engine.SoleValue(x.X)
 				return !constant
 			}
-			return false
+			return setsField(repeat, body, x.X)
 		}
-		return isState(x.X, header, from)
+		return isState(x.X, repeat, body)
 	case *ssa.BinOp:
-		return isState(x.X, header, from) || isState(x.Y, header, from)
+		return isState(x.X, repeat, body) || isState(x.Y, repeat, body)
+	case *ssa.Call:
+		callee := x.Call.StaticCallee()
+		return callee != nil && engine.AnyInstr(callee, func(instr ssa.Instruction) bool {
+			load, ok := instr.(*ssa.UnOp)
+			return ok && load.Op == token.MUL && setsField(repeat, body, load.X)
+		})
 	}
 	return false
 }
 
-// isLastAtOne reports whether cond is the condition of a loop that runs its body one time if it
-// counts from 0: i < 1, or i < len(s) for a slice s with one element.
-func isLastAtOne(cond ssa.Value) bool {
-	less, ok := cond.(*ssa.BinOp)
-	if !ok || less.Op != token.LSS {
+// isFixed reports whether v has the same value in each iteration of the loop with the blocks body.
+func isFixed(v ssa.Value, body map[*ssa.BasicBlock]bool) bool {
+	instr, ok := v.(ssa.Instruction)
+	if !ok || !body[instr.Block()] {
+		return true
+	}
+	sum, ok := v.(*ssa.BinOp)
+	return ok && isFixed(sum.X, body) && isFixed(sum.Y, body)
+}
+
+// setsField reports whether each iteration that ends as repeat does gives the same value to the package variable or the field
+// that addr refers to. The object of the field can be a different one.
+func setsField(repeat *lockset.LoopRepeat, body map[*ssa.BasicBlock]bool, addr ssa.Value) bool {
+	field, isField := addr.(*ssa.FieldAddr)
+	return slices.ContainsFunc(repeat.Header.Parent().Blocks, func(b *ssa.BasicBlock) bool {
+		return body[b] && b.Dominates(repeat.From) && slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			store, ok := instr.(*ssa.Store)
+			if !ok || !isFixed(store.Val, body) {
+				return false
+			}
+			set, ok := store.Addr.(*ssa.FieldAddr)
+			if !ok || !isField {
+				return store.Addr == addr
+			}
+			v, ok := engine.FieldVar(set)
+			w, ok2 := engine.FieldVar(field)
+			return ok && ok2 && v == w
+		})
+	})
+}
+
+// endsAfterFirst reports whether branch, a condition of the loop of repeat, leaves the loop after its first iteration, as in
+// for i := 0; i < 1; i++, and in a loop over an array with one element. Only constants show this.
+func endsAfterFirst(branch *ssa.If, repeat *lockset.LoopRepeat, body map[*ssa.BasicBlock]bool) bool {
+	cond, ok := branch.Cond.(*ssa.BinOp)
+	if !ok || branch.Block() != repeat.Header && branch.Block() != repeat.Back {
 		return false
 	}
-	if n, ok := less.Y.(*ssa.Const); ok {
-		return n.Value != nil && n.Value.Kind() == constant.Int && constant.Compare(n.Value, token.LEQ, constant.MakeInt64(1))
+	back := slices.Index(repeat.Header.Preds, repeat.Back)
+	entry := slices.IndexFunc(repeat.Header.Preds, func(b *ssa.BasicBlock) bool { return !body[b] })
+	overflows := false
+	var valueOf func(v ssa.Value, second bool) constant.Value // in the first iteration, or in the second one
+	valueOf = func(v ssa.Value, second bool) constant.Value {
+		switch x := v.(type) {
+		case *ssa.Const:
+			if x.Value != nil && x.Value.Kind() == constant.Int {
+				return x.Value
+			}
+		case *ssa.Phi:
+			if x.Block() != repeat.Header || entry < 0 {
+				return nil
+			}
+			if second {
+				return valueOf(x.Edges[back], false)
+			}
+			return valueOf(x.Edges[entry], false)
+		case *ssa.BinOp:
+			if x.Op != token.ADD && x.Op != token.SUB {
+				return nil
+			}
+			a, b := valueOf(x.X, second), valueOf(x.Y, second)
+			if a != nil && b != nil {
+				sum := constant.BinaryOp(a, x.Op, b)
+				overflows = overflows || !fits(sum, x.Type())
+				return sum
+			}
+		case *ssa.Call:
+			if n, ok := arrayLength(x); ok {
+				return constant.MakeInt64(n)
+			}
+		}
+		return nil
 	}
-	length, ok := less.Y.(*ssa.Call)
-	if !ok || len(length.Call.Args) != 1 {
+	// The header examines the second iteration at its start. A condition at the end of the first iteration examines it there.
+	second := branch.Block() == repeat.Header
+	a, b := valueOf(cond.X, second), valueOf(cond.Y, second)
+	if a == nil || b == nil {
 		return false
 	}
-	if builtin, ok := length.Call.Value.(*ssa.Builtin); !ok || builtin.Name() != "len" {
+	switch cond.Op {
+	case token.LSS, token.LEQ, token.GTR, token.GEQ, token.EQL, token.NEQ:
+		next := 1
+		if constant.Compare(a, cond.Op, b) {
+			next = 0
+		}
+		return overflows || !body[branch.Block().Succs[next]]
+	}
+	return false
+}
+
+// fits reports whether the integer n is in the range of the type t. An int can have 32 bits.
+func fits(n constant.Value, t types.Type) bool {
+	basic, ok := t.Underlying().(*types.Basic)
+	if !ok || basic.Info()&types.IsInteger == 0 {
 		return false
 	}
-	all, ok := length.Call.Args[0].(*ssa.Slice)
+	bits := uint((&types.StdSizes{WordSize: 4, MaxAlign: 4}).Sizeof(basic) * 8)
+	low, high := constant.MakeInt64(0), constant.Shift(constant.MakeInt64(1), token.SHL, bits)
+	if basic.Info()&types.IsUnsigned == 0 {
+		high = constant.Shift(constant.MakeInt64(1), token.SHL, bits-1)
+		low = constant.UnaryOp(token.SUB, high, 0)
+	}
+	return constant.Compare(low, token.LEQ, n) && constant.Compare(n, token.LSS, high)
+}
+
+// onlyCounts reports whether only a counter ends the loop of repeat before the next iteration gets to acq. The body does not
+// change the counter or its limit, so an iteration that keeps the lock does not end the loop on purpose.
+func onlyCounts(repeat *lockset.LoopRepeat, body map[*ssa.BasicBlock]bool, acq *lockset.LockAcquire) bool {
+	back := slices.Index(repeat.Header.Preds, repeat.Back)
+	isCounter := func(v ssa.Value) bool {
+		return slices.ContainsFunc(repeat.Header.Instrs, func(instr ssa.Instruction) bool {
+			counter, ok := instr.(*ssa.Phi)
+			if !ok {
+				return false
+			}
+			next, ok := counter.Edges[back].(*ssa.BinOp)
+			if !ok || next.Block() != repeat.Back || next.Op != token.ADD && next.Op != token.SUB || next.X != counter {
+				return false
+			}
+			_, ok = next.Y.(*ssa.Const)
+			return ok && (v == counter || v == next)
+		})
+	}
+	isLimit := func(v ssa.Value) bool {
+		if call, ok := v.(*ssa.Call); ok {
+			if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "len" {
+				v = call.Call.Args[0]
+			}
+		}
+		switch v.Type().Underlying().(type) {
+		case *types.Map, *types.Chan:
+			return false // the body can change the length
+		}
+		return isFixed(v, body)
+	}
+	for b := range body {
+		branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+		if !ok || body[b.Succs[0]] && body[b.Succs[1]] || acq.Instr.Block().Dominates(b) && b != repeat.Back {
+			continue
+		}
+		cond, ok := branch.Cond.(*ssa.BinOp)
+		if !ok || !(isCounter(cond.X) && isLimit(cond.Y) || isCounter(cond.Y) && isLimit(cond.X)) {
+			return false
+		}
+	}
+	return true
+}
+
+// arrayLength returns the length of the array from which the code makes the argument of the call of len, as in
+// len([]string{"a"}).
+func arrayLength(call *ssa.Call) (int64, bool) {
+	builtin, ok := call.Call.Value.(*ssa.Builtin)
+	if !ok || builtin.Name() != "len" {
+		return 0, false
+	}
+	all, ok := call.Call.Args[0].(*ssa.Slice)
 	if !ok || all.Low != nil || all.High != nil {
-		return false
+		return 0, false
 	}
 	ptr, ok := all.X.Type().Underlying().(*types.Pointer)
 	if !ok {
-		return false
+		return 0, false
 	}
 	array, ok := ptr.Elem().Underlying().(*types.Array)
-	return ok && array.Len() <= 1
+	if !ok {
+		return 0, false
+	}
+	return array.Len(), true
 }
 
 // releasedElsewhere reports whether a different part of the function can release the lock that acq
@@ -179,15 +331,15 @@ func deferredRelease(fi *lockset.FuncInfo, repeat *lockset.LoopRepeat, acq *lock
 	return nil
 }
 
-// endOf returns the position of the last statement of a block, or of the condition that leads to
-// it if the block has no position.
-func endOf(b *ssa.BasicBlock) token.Pos {
-	for ; b != nil; b = b.Idom() {
+// endOf returns the position of the last statement of the iteration, or of the condition that leads to its end if the last
+// block has no position. It returns token.NoPos if no part of the iteration has one.
+func endOf(repeat *lockset.LoopRepeat) token.Pos {
+	for b := repeat.From; b != nil && repeat.Header.Dominates(b); b = b.Idom() {
 		for _, instr := range slices.Backward(b.Instrs) {
 			if branch, ok := instr.(*ssa.If); ok {
 				instr, _ = branch.Cond.(ssa.Instruction)
 			}
-			if instr != nil && instr.Pos().IsValid() {
+			if _, isPhi := instr.(*ssa.Phi); instr != nil && !isPhi && instr.Pos().IsValid() {
 				return instr.Pos()
 			}
 		}

@@ -718,6 +718,544 @@ func (s *store) add(values []int) {
 	}
 }
 `},
+	// The post statement of the loop joins the ends of the iterations.
+	{name: "lockcounted", rule: report.RuleSelfDeadlock, shows: "deadlock", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for i := 0; i < len(names); i++ {
+		s.mu.Lock()
+		if os.Remove(names[i]) != nil {
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "locktimes", rule: report.RuleSelfDeadlock, shows: "deadlock", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for range 3 {
+		s.mu.Lock()
+		if os.Remove(names[0]) != nil {
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockcountedmode", rule: report.RuleSelfDeadlock, code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for i := 0; i < len(names); i++ {
+		s.mu.Lock()
+		if s.mode == "none" {
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockcountedone", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for i := 0; i < 1; i++ {
+		s.mu.Lock()
+		if os.Remove(names[i]) != nil {
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockcountedfrom", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for i := 1; i < 2; i++ {
+		s.mu.Lock()
+		if os.Remove(names[i]) != nil {
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockcountedequal", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for i := 0; i <= 0; i++ {
+		s.mu.Lock()
+		if os.Remove(names[i]) != nil {
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockcountedstep", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for i := 0; i < len(names); i += len(names) {
+		s.mu.Lock()
+		if os.Remove(names[i]) != nil {
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockcounteddown", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for i := 1; i != 0; i-- {
+		s.mu.Lock()
+		if os.Remove(names[i]) != nil {
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockrangeone", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for i := range 1 {
+		s.mu.Lock()
+		if os.Remove(names[i]) != nil {
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockrangearray", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for i := range [1]int{} {
+		s.mu.Lock()
+		if os.Remove(names[i]) != nil {
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockcountedlast", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	failed := false
+	for i := 0; i < len(names) && !failed; i++ {
+		s.mu.Lock()
+		if os.Remove(names[i]) != nil {
+			failed = true
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockfieldflag", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	done bool
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for i := 0; i < len(names) && !s.done; i++ {
+		s.mu.Lock()
+		if os.Remove(names[0]) != nil {
+			s.done = true
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockcallflag", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	done bool
+}
+
+func (s *store) stopped() bool { return s.done }
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for i := 0; i < len(names) && !s.stopped(); i++ {
+		s.mu.Lock()
+		if os.Remove(names[0]) != nil {
+			s.done = true
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockbreakflag", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	done bool
+}
+
+func (s *store) stopped() bool { return s.done }
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for i := 0; i < len(names); i++ {
+		if s.stopped() {
+			break
+		}
+		s.mu.Lock()
+		if os.Remove(names[0]) != nil {
+			s.done = true
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockjoinedflag", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	done bool
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	failed := false
+	for i := 0; i < len(names) && !failed; i++ {
+		s.mu.Lock()
+		if os.Remove(names[0]) != nil {
+			failed = true
+		}
+		if failed {
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockcounterset", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	done bool
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for i := 0; i < len(names); i++ {
+		s.mu.Lock()
+		if os.Remove(names[0]) != nil {
+			i = len(names)
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "locklimitset", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	done bool
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	n := len(names)
+	for i := 0; i < n; i++ {
+		s.mu.Lock()
+		if os.Remove(names[0]) != nil {
+			n = 0
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "locknamesset", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	done bool
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for i := 0; i < len(names); i++ {
+		s.mu.Lock()
+		if os.Remove("missing") != nil {
+			names = nil
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockdoubled", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	done bool
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for i := 1; i < 2; i *= 2 {
+		s.mu.Lock()
+		if os.Remove(names[0]) != nil {
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockoverflow", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	done bool
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for i := uint8(255); i > 0; i++ {
+		s.mu.Lock()
+		if os.Remove(names[0]) != nil {
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockunderflow", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	done bool
+}
+
+func demo() { (&store{}).remove([]string{"missing", "gone"}) }
+
+func (s *store) remove(names []string) {
+	for i := uint8(0); i < 1; i-- {
+		s.mu.Lock()
+		if os.Remove(names[0]) != nil {
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockmaplength", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	done bool
+}
+
+func demo() { (&store{}).remove(map[string]int{"a": 1, "b": 2}) }
+
+func (s *store) remove(names map[string]int) {
+	for i := 0; i < len(names); i++ {
+		s.mu.Lock()
+		if i == 0 {
+			clear(names)
+			continue
+		}
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockqueuelength", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	done bool
+}
+
+func demo() {
+	names := make(chan string, 1)
+	names <- "a"
+	(&store{}).remove(names)
+}
+
+func (s *store) remove(names chan string) {
+	for i := 0; i < len(names); i++ {
+		s.mu.Lock()
+		if i == 0 {
+			<-names
+			continue
+		}
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "lockdeferfield", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	done bool
+}
+
+func demo() { (&store{}).remove(3) }
+
+func (s *store) remove(n int) {
+	for i := 0; i < n && !s.done; i++ {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.done = true
+	}
+}
+`},
+	{name: "lockdefercall", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	done bool
+}
+
+func (s *store) stopped() bool { return s.done }
+
+func demo() { (&store{}).remove(3) }
+
+func (s *store) remove(n int) {
+	for i := 0; i < n && !s.stopped(); i++ {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.done = true
+	}
+}
+`},
+	{name: "lockdeferset", rule: "", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	done bool
+}
+
+func demo() { (&store{}).remove(3) }
+
+func (s *store) remove(n int) {
+	for i := 0; i < n; i++ {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		i = n
+	}
+}
+`},
 	{name: "unlockagain", rule: report.RuleDoubleUnlock, shows: "panic", code: `
 type store struct {
 	mu   sync.Mutex
@@ -1251,6 +1789,915 @@ func size(mode string) string {
 	return dir
 }
 `},
+	// The deferred function has the only copy of an error, and it is not a result.
+	{name: "losterror", rule: report.RuleDeferredError, shows: "panic", code: `
+func demo() {
+	if clean("missing") == nil {
+		panic("the removal failed, but the error is nil")
+	}
+}
+
+func clean(name string) error {
+	var err error
+	defer func() {
+		if failure := os.Remove(name); failure != nil {
+			err = failure
+		}
+	}()
+	if err = os.Chdir("."); err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "lostjoined", rule: report.RuleDeferredError, shows: "panic", code: `
+func demo() {
+	if clean("missing") == nil {
+		panic("the removal failed, but the error is nil")
+	}
+}
+
+func clean(name string) error {
+	var err error
+	defer func() {
+		err = errors.Join(err, os.Remove(name))
+	}()
+	if err = os.Chdir("."); err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "lostwrapped", rule: report.RuleDeferredError, shows: "panic", code: `
+func demo() {
+	if clean("missing") == nil {
+		panic("the removal failed, but the error is nil")
+	}
+}
+
+func clean(name string) error {
+	var err error
+	defer func() {
+		if failure := os.Remove(name); failure != nil && err == nil {
+			err = fmt.Errorf("remove: %w", failure)
+		}
+	}()
+	if err = os.Chdir("."); err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "lostchecked", rule: report.RuleDeferredError, shows: "panic", code: `
+func demo() {
+	if clean("missing") == nil {
+		panic("the removal failed, but the error is nil")
+	}
+}
+
+func clean(name string) error {
+	dir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if failure := os.Remove(dir + "/" + name); err == nil {
+			err = failure
+		}
+	}()
+	if err = os.Chdir("."); err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "losttold", rule: report.RuleDeferredError, code: `
+func demo() {
+	clean("missing")
+}
+
+func clean(name string) error {
+	var err error
+	defer func() {
+		if failure := os.Remove(name); failure != nil {
+			fmt.Println("the removal failed")
+			err = failure
+		}
+	}()
+	if err = os.Chdir("."); err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "lostcounted", rule: report.RuleDeferredError, code: `
+func demo() {
+	clean("missing")
+}
+
+var failures int
+
+func clean(name string) error {
+	var err error
+	defer func() {
+		if failure := os.Remove(name); failure != nil {
+			failures++
+			err = failure
+		}
+	}()
+	if err = os.Chdir("."); err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "lostlater", rule: report.RuleDeferredError, code: `
+func demo() {
+	clean("missing")
+}
+
+func clean(name string) error {
+	var err error
+	defer func() {
+		defer fmt.Println("done")
+		if failure := os.Remove(name); failure != nil {
+			err = failure
+		}
+	}()
+	if err = os.Chdir("."); err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "lostrefused", rule: report.RuleDeferredError, code: `
+func demo() {
+	clean("missing")
+}
+
+func clean(name string) error {
+	_, err := os.Stat(name)
+	defer func() {
+		if failure := os.Remove(name); err == nil {
+			err = failure
+		}
+	}()
+	return nil
+}
+`},
+	{name: "lostreplaced", rule: report.RuleDeferredError, code: `
+func demo() {
+	clean("missing")
+}
+
+func clean(name string) error {
+	_, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err == nil {
+			err = os.Remove(name)
+		}
+	}()
+	err = errors.New("not removed")
+	return nil
+}
+`},
+	{name: "lostkept", rule: report.RuleDeferredError, code: `
+func demo() {
+	clean("missing")
+}
+
+var failed *os.PathError
+
+func clean(name string) error {
+	_, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if failure := os.Remove(name); failure != nil {
+			errors.As(failure, &failed)
+			err = failure
+		}
+	}()
+	return nil
+}
+`},
+	{name: "lostresult", rule: report.RuleDeferredError, code: `
+func demo() {
+	clean("missing")
+}
+
+func clean(name string) error {
+	var err error
+	defer func() {
+		if failure := os.Remove(name); failure != nil {
+			err = failure
+		}
+	}()
+	if err = os.Chdir("."); err != nil {
+		return err
+	}
+	return errors.New("not done")
+}
+`},
+	{name: "lostnever", rule: report.RuleDeferredError, code: `
+func demo() {
+	clean("missing")
+}
+
+func check(name string) error { return nil }
+
+func clean(name string) error {
+	var err error
+	defer func() {
+		if failure := check(name); failure != nil {
+			err = failure
+		}
+	}()
+	if err = os.Chdir("."); err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "lostsuccess", rule: report.RuleDeferredError, code: `
+func demo() {
+	clean("missing")
+}
+
+func clean(name string) error {
+	var err error
+	defer func() {
+		failure := os.Remove(name)
+		if failure != nil {
+			return
+		}
+		if name == "" {
+			err = failure
+		}
+	}()
+	if err = os.Chdir("."); err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "lostclosed", rule: report.RuleDeferredError, shows: "panic", code: `
+func demo() {
+	if size() == nil {
+		panic("the last Close failed, but the error is nil")
+	}
+}
+
+func size() error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if failure := f.Close(); err == nil {
+			err = failure
+		}
+	}()
+	f.Close()
+	return nil
+}
+`},
+	{name: "lostgiven", rule: report.RuleDeferredError, code: `
+func demo() {
+	f, _ := open()
+	f.Close()
+}
+
+func open() (*os.File, error) {
+	f, err := os.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if failure := f.Sync(); err == nil {
+			err = failure
+		}
+	}()
+	return f, nil
+}
+`},
+	{name: "lostparameter", rule: report.RuleDeferredError, code: `
+func demo() {
+	f, _ := os.Open(".")
+	flush(f)
+	f.Close()
+}
+
+func flush(f *os.File) error {
+	_, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if failure := f.Sync(); err == nil {
+			err = failure
+		}
+	}()
+	return nil
+}
+`},
+	{name: "lostnamed", rule: report.RuleDeferredError, code: `
+func demo() {
+	size()
+}
+
+func size() (result error) {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if _, failure := f.Stat(); failure != nil {
+			result = failure
+		}
+	}()
+	defer func() {
+		if failure := f.Close(); err == nil {
+			err = failure
+		}
+	}()
+	return nil
+}
+`},
+	// The deferred call gets the error before the function assigns it.
+	{name: "deferrederror", rule: report.RuleDeferredNilError, shows: "panic", code: `
+func demo() { read("missing") }
+
+func done(err error) {
+	if err == nil {
+		panic("the read failed, but the error is nil")
+	}
+}
+
+func read(name string) (err error) {
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredvalue", rule: report.RuleDeferredNilError, shows: "panic", code: `
+func demo() { read("missing") }
+
+func start() func(int, error) {
+	return func(n int, err error) {
+		if err == nil {
+			panic("the read failed, but the error is nil")
+		}
+	}
+}
+
+func read(name string) (int, error) {
+	var err error
+	stop := start()
+	defer stop(0, err)
+	data, err := os.ReadFile(name)
+	if err != nil {
+		return 0, err
+	}
+	return len(data), nil
+}
+`},
+	// Each way out of the function gives an error.
+	{name: "deferredsides", rule: report.RuleDeferredNilError, shows: "panic", code: `
+func demo() { read("missing") }
+
+func done(err error) {
+	if err == nil {
+		panic("the read failed, but the error is nil")
+	}
+}
+
+func read(name string) (err error) {
+	defer done(err)
+	if name == "" {
+		return errors.New("no name")
+	}
+	if _, err = os.ReadFile(name); err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	// The function does not use the error.
+	{name: "deferredunused", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(name string, _ error) { fmt.Println(name) }
+
+func read(name string) (err error) {
+	defer done(name, err)
+	_, err = os.ReadFile(name)
+	return err
+}
+`},
+	// Other code changes the error, or tells about it.
+	{name: "deferredcleared", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+func read(name string) (err error) {
+	defer done(err)
+	defer func() { err = nil }()
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredother", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+func read(name string) (err error) {
+	defer done(err)
+	defer func() {
+		if err != nil {
+			done(err)
+		}
+	}()
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredotherfirst", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+func read(name string) (err error) {
+	defer func() { done(err) }()
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredpointer", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+func finish(err *error) { done(*err) }
+
+func read(name string) (err error) {
+	defer done(err)
+	defer finish(&err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredalias", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+var tell = done
+
+func read(name string) (err error) {
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		tell(err)
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredhelper", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+func call(f func(error), err error) { f(err) }
+
+func read(name string) (err error) {
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		call(done, err)
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredliteral", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+func read(name string) (err error) {
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		func() { done(err) }()
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredtext", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+func read(name string) (err error) {
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		fmt.Println(err.Error())
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredsprint", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+func show(text string) { fmt.Println(text) }
+
+func read(name string) (err error) {
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		show(fmt.Sprintf("failed: %v", err))
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredas", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+var failed error
+
+func read(name string) (err error) {
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		errors.As(err, &failed)
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredwrapped", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+func read(name string) (err error) {
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		message := fmt.Errorf("read: %w", err).Error()
+		fmt.Println(message)
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredstruct", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+type holder struct{ err *error }
+
+func (h holder) clear() { *h.err = nil }
+
+func read(name string) (err error) {
+	defer done(err)
+	defer holder{&err}.clear()
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredchoice", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+func read(name string) (err error) {
+	defer done(err)
+	end := func() { err = nil }
+	if name == "" {
+		end = func() { done(err) }
+	}
+	defer end()
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredlist", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+func read(name string) (err error) {
+	defer done(err)
+	for _, end := range []func(){func() { err = nil }} {
+		defer end()
+	}
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredself", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+func same(err error) {
+	p := &err
+	err = *p
+}
+
+func read(name string) (err error) {
+	defer same(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredsent", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+func read(name string) (err error) {
+	defer done(err)
+	failures := make(chan error, 1)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		failures <- err
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredstored", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+var failure struct{ err error }
+
+func read(name string) (err error) {
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		failure.err = err
+		return err
+	}
+	return nil
+}
+`},
+	// The function does not use the error, also through a different function.
+	{name: "deferredignored", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+func ignore(error) {}
+
+func forward(err error) { ignore(err) }
+
+func read(name string) (err error) {
+	defer forward(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredbound", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+type logger struct{}
+
+func (logger) ignore(error) {}
+
+func read(name string) (err error) {
+	end := logger{}.ignore
+	defer end(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredexpression", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+type logger struct{}
+
+func (logger) ignore(error) {}
+
+func read(name string) (err error) {
+	defer logger.ignore(logger{}, err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredgeneric", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+func ignore[T any](T) {}
+
+func read(name string) (err error) {
+	defer ignore(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	// No caller gives the mode with the failure.
+	{name: "deferredmode", rule: report.RuleDeferredNilError, code: `
+func demo() { read("all") }
+
+func done(err error) { fmt.Println(err) }
+
+func check(mode string) error {
+	if mode == "none" {
+		return errors.New("no mode")
+	}
+	return nil
+}
+
+func read(mode string) (err error) {
+	defer done(err)
+	if mode == "none" {
+		return errors.New("no mode")
+	}
+	err = check(mode)
+	return err
+}
+`},
+	// The function reports the failure itself.
+	{name: "deferredagain", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+func read(name string) (err error) {
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		done(err)
+		return err
+	}
+	return nil
+}
+`},
+	// The connection fails after the first row.
+	{name: "failedrows", rule: report.RuleIterationError, shows: "panic", code: `
+func demo() {
+	sql.Register("failedrows", &noRows{})
+	db, err := sql.Open("failedrows", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if all, err := names(db, ""); err == nil && len(all) == 1 {
+		panic("the connection failed, but there is no error")
+	}
+}
+
+func names(db *sql.DB, mode string) (all []string, err error) {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		all = append(all, name)
+	}
+	return all, nil
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	{name: "failedrowsmode", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failedrowsmode", &noRows{})
+	db, err := sql.Open("failedrowsmode", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	fmt.Println(names(db, "first"))
+}
+
+func names(db *sql.DB, mode string) (all []string, err error) {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		all = append(all, name)
+	}
+	if mode == "all" {
+		return all, nil
+	}
+	return all, errors.New("possibly not all the names")
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
 	{name: "nilresult", rule: report.RuleNilResultUse, shows: "panic", code: `
 type config struct{ text string }
 
@@ -1585,6 +3032,8 @@ const pathFile = `package demo_%[1]s
 
 import (
 	"bytes"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io"
@@ -1611,6 +3060,8 @@ var (
 	_ time.Time
 	_ http.Client
 	_ httptest.Server
+	_ sql.DB
+	_ driver.Conn
 )
 
 func Demo() { demo() }

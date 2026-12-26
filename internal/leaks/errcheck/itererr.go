@@ -230,11 +230,45 @@ func (it iteration) examinesInCall(call *ssa.CallCommon, v ssa.Value, seen map[s
 }
 
 func reportIteration(c *inspect.Checker, fn *ssa.Function, it iteration) {
-	c.Emit(fn, report.RuleIterationError, it.next.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+	evidence := []report.Evidence{
+		{Pos: it.from.Pos(), Label: "the function gets the iterator here"},
+		{Pos: it.next.Pos(), Label: "an error also stops this loop", Kind: report.StepConflict},
+	}
+	hidden := it.hidesFailure(c, fn)
+	if hidden != nil {
+		evidence = append(evidence, report.Evidence{Pos: hidden.Pos(), Label: "the function gives no error here after the failure"})
+	}
+	f := c.Emit(fn, report.RuleIterationError, it.next.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the loop can end before the last value, and no code examines the error",
-		fmt.Sprintf("%s; examine %s() after the loop", it.stops, it.check),
-		[]report.Evidence{
-			{Pos: it.from.Pos(), Label: "the function gets the iterator here"},
-			{Pos: it.next.Pos(), Label: "an error also stops this loop", Kind: report.StepConflict},
-		})
+		fmt.Sprintf("%s; examine %s() after the loop", it.stops, it.check), evidence)
+	if f != nil && hidden != nil {
+		f.Confirm()
+	}
+}
+
+// failingRows has the iterators whose method Next gives false if the connection fails. The error of a row is only in Err.
+var failingRows = engine.NewFuncSet(map[string]string{
+	"(*database/sql.Rows)": "Next",
+	"(github.com/jackc/pgx/v4.Rows) (github.com/jackc/pgx/v5.Rows)": "Next",
+})
+
+// hidesFailure returns a return statement without an error, if a run surely gets there after a failure of the iterator. It
+// returns nil if there is no such statement, or if the package of the iterator does not tell how it fails.
+func (it iteration) hidesFailure(c *inspect.Checker, fn *ssa.Function) *ssa.Return {
+	last := fn.Signature.Results().Len() - 1
+	if last < 0 || !inspect.IsError(fn.Signature.Results().At(last).Type()) || !failingRows.HasFunc(engine.CalleeOf(&it.next.Call)) {
+		return nil
+	}
+	body := it.next.Block().Succs[0]
+	for _, b := range fn.Blocks {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || b == fn.Recover || !engine.IsNilConst(engine.ReturnedValue(ret, last)) {
+			continue
+		}
+		open, found := c.Outcomes().WayPast(it.next, ret, nil, func(from, to *ssa.BasicBlock) bool { return from == it.next.Block() && to == body })
+		if found && open == nil {
+			return ret
+		}
+	}
+	return nil
 }

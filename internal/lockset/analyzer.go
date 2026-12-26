@@ -327,9 +327,10 @@ type LockReturn struct {
 // HeldState returns the function-relative held state at this return.
 func (r *LockReturn) HeldState() Held { return r.held }
 
-// LoopRepeat is the end of a loop iteration: the jump from block From back to block Header.
+// LoopRepeat is the end of a loop iteration that still holds a lock. Block Back jumps to block Header. From is the last block of
+// the iteration. It is Back, or a block before it if Back is only the last statement of a for clause, such as i++.
 type LoopRepeat struct {
-	From, Header *ssa.BasicBlock
+	From, Back, Header *ssa.BasicBlock
 
 	held Held
 }

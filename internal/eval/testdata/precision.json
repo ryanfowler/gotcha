@@ -951,7 +951,8 @@
         "file": "cmd/ftp-server-driver.go",
         "symbol": "(*ftpDriver).ListDir",
         "code": "defer stopFn(0, err)",
-        "why": "The trace of the request never shows the error."
+        "why": "The trace of the request never shows the error.",
+        "proven": true
       },
       {
         "rule": "deferred-nil-error",
@@ -1145,7 +1146,8 @@
         "file": "daemon/internal/mounttree/switchroot_linux.go",
         "symbol": "SwitchRoot",
         "code": "err = errCleanup",
-        "why": "SwitchRoot assigns the error of Unmount or Remove to the local variable err after the return statement. The caller gets nil if the cleanup fails."
+        "why": "SwitchRoot assigns the error of Unmount or Remove to the local variable err after the return statement. The caller gets nil if the cleanup fails.",
+        "proven": true
       },
       {
         "rule": "overwritten-element",
@@ -2065,28 +2067,32 @@
         "file": "physical/cockroachdb/cockroachdb.go",
         "symbol": "(*CockroachDBBackend).List",
         "code": "for rows.Next() {",
-        "why": "The code does not examine the error of the iterator after the loop. If the read fails, it uses a part of the values as if it had all of them."
+        "why": "The code does not examine the error of the iterator after the loop. If the read fails, it uses a part of the values as if it had all of them.",
+        "proven": true
       },
       {
         "rule": "unchecked-iteration-error",
         "file": "physical/mssql/mssql.go",
         "symbol": "(*MSSQLBackend).List",
         "code": "for rows.Next() {",
-        "why": "The code does not examine the error of the iterator after the loop. If the read fails, it uses a part of the values as if it had all of them."
+        "why": "The code does not examine the error of the iterator after the loop. If the read fails, it uses a part of the values as if it had all of them.",
+        "proven": true
       },
       {
         "rule": "unchecked-iteration-error",
         "file": "physical/mysql/mysql.go",
         "symbol": "(*MySQLBackend).List",
         "code": "for rows.Next() {",
-        "why": "The code does not examine the error of the iterator after the loop. If the read fails, it uses a part of the values as if it had all of them."
+        "why": "The code does not examine the error of the iterator after the loop. If the read fails, it uses a part of the values as if it had all of them.",
+        "proven": true
       },
       {
         "rule": "unchecked-iteration-error",
         "file": "physical/postgresql/postgresql.go",
         "symbol": "(*PostgreSQLBackend).List",
         "code": "for rows.Next() {",
-        "why": "The code does not examine the error of the iterator after the loop. If the read fails, it uses a part of the values as if it had all of them."
+        "why": "The code does not examine the error of the iterator after the loop. If the read fails, it uses a part of the values as if it had all of them.",
+        "proven": true
       },
       {
         "rule": "unchecked-iteration-error",

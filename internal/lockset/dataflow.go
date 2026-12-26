@@ -109,18 +109,13 @@ func (fa *funcAnalysis) run() *FuncInfo {
 	fa.info.Opaque = !converged
 
 	fa.recording = true
+	outs := make([]*State, len(fa.fn.Blocks))
 	for _, b := range fa.fn.Blocks {
 		if in[b.Index] == nil {
 			continue // unreachable
 		}
 		out := fa.transfer(b, in[b.Index])
-		if fa.pkg.mode == modeFull && out.hasLocalHeld() {
-			for _, succ := range b.Succs {
-				if succ.Dominates(b) {
-					fa.info.Repeats = append(fa.info.Repeats, &LoopRepeat{From: b, Header: succ, held: out.Snapshot()})
-				}
-			}
-		}
+		outs[b.Index] = out
 		if ret, isReturn := b.Instrs[len(b.Instrs)-1].(*ssa.Return); isReturn {
 			if fa.pkg.mode == modeFull && out.hasLocalHeld() {
 				fa.info.Returns = append(fa.info.Returns, &LockReturn{
@@ -136,8 +131,55 @@ func (fa *funcAnalysis) run() *FuncInfo {
 			}
 		}
 	}
+	if fa.pkg.mode == modeFull {
+		fa.findRepeats(outs)
+	}
 	fa.info.Summary = fa.buildSummary()
 	return fa.info
+}
+
+// findRepeats finds the ends of loop iterations that hold a lock. outs has the state at the end of each block.
+func (fa *funcAnalysis) findRepeats(outs []*State) {
+	add := func(from, back, header *ssa.BasicBlock, state *State) {
+		if state.hasLocalHeld() {
+			fa.info.Repeats = append(fa.info.Repeats, &LoopRepeat{From: from, Back: back, Header: header, held: state.Snapshot()})
+		}
+	}
+	for _, back := range fa.fn.Blocks {
+		out := outs[back.Index]
+		if out == nil {
+			continue
+		}
+		for _, header := range back.Succs {
+			if !header.Dominates(back) {
+				continue
+			}
+			if out.hasLocalHeld() || back == header || !isPostStatement(back) {
+				add(back, back, header, out)
+				continue
+			}
+			// The iterations that end here do not all hold the same locks, so examine each one.
+			for _, from := range back.Preds {
+				if state := outs[from.Index]; state != nil {
+					if i := slices.Index(from.Succs, back); !engine.NeverTaken(from, i) {
+						add(from, back, header, fa.edge(from, i, state))
+					}
+				}
+			}
+		}
+	}
+}
+
+// isPostStatement reports whether b only calculates values, as the statement i++ of a for clause does. For a loop over an
+// integer, the block also examines the condition of the loop.
+func isPostStatement(b *ssa.BasicBlock) bool {
+	return !slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+		switch instr.(type) {
+		case ssa.CallInstruction, *ssa.Send, *ssa.Select, *ssa.RunDefers:
+			return true
+		}
+		return false
+	})
 }
 
 // runLockFreeSummaryOnly computes only ReturnsFresh/MaybeFresh and

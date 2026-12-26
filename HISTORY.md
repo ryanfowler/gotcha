@@ -1873,6 +1873,14 @@ The analysis changed in these ways:
   with names that have no meaning. This showed more than ten rules that needed a name. Some of them now read what the code does,
   for example if a function repeats a call after an error. The other findings are `unsupported`. In the complete corpus, 1
   real finding of `lost-fraction` changed to `unsupported` (nats-server): only the names tell that the number has a fraction of a second.
+- `deferred-nil-error` can be `proven` if a run surely gets from the defer statement to a return statement with an error.
+  `unchecked-iteration-error` can be `proven` for `database/sql` and pgx if the function surely returns no error after `Next` fails. In
+  the complete corpus, this gives 5 proofs, and all are real defects (minio, vault).
+- `lost-deferred-error` can be `proven` if the deferred function has the only copy of a failure, and the function surely gives a nil
+  error before. In the complete corpus, this gives 1 proof, which is a real defect (moby).
+- `self-deadlock` also finds a `continue` that keeps the lock in a loop with a counter, such as `for i := 0; i < n; i++` or `for range n`.
+  Before, the statement `i++` joined the iterations with the lock and those without it. gotcha now calculates the condition of the
+  second iteration, so a loop with only one iteration has no finding, in each form of the condition.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

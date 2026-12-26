@@ -130,6 +130,13 @@ func (r *Results) WayPast(from, to ssa.Instruction, stop func(ssa.Instruction) b
 	return r.wayPast(from, func(instr ssa.Instruction) bool { return instr == to }, stop, blocked)
 }
 
+// GetsToOne reports whether a run surely gets from the instruction from to one of the instructions ends of the same function, and
+// runs no instruction for which stop is true. The conditions of the way can select which one.
+func (r *Results) GetsToOne(from ssa.Instruction, ends []ssa.Instruction, stop func(ssa.Instruction) bool) bool {
+	open, found := r.wayPast(from, func(instr ssa.Instruction) bool { return slices.Contains(ends, instr) }, stop, nil)
+	return found && open == nil
+}
+
 func (r *Results) wayPast(from ssa.Instruction, end, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (open *Open, found bool) {
 	w := r.after(from)
 	w.end, w.stop = end, stop
@@ -469,9 +476,9 @@ func (r *Results) errorOutside(v ssa.Value, seen map[ssa.Value]bool) bool {
 	switch x := engine.LastValue(v).(type) {
 	case *ssa.Extract:
 		call, ok := x.Tuple.(*ssa.Call)
-		return ok && x.Index == call.Call.Signature().Results().Len()-1 && r.callCanFail(&call.Call)
+		return ok && x.Index == call.Call.Signature().Results().Len()-1 && r.CanFail(&call.Call)
 	case *ssa.Call:
-		return r.callCanFail(&x.Call)
+		return r.CanFail(&x.Call)
 	case *ssa.Phi:
 		for _, edge := range x.Edges {
 			if !r.errorOutside(edge, seen) {
@@ -573,8 +580,8 @@ func (r *Results) examine() {
 	}
 }
 
-// callCanFail reports whether the call can give an error for a reason outside of the program.
-func (r *Results) callCanFail(call *ssa.CallCommon) bool {
+// CanFail reports whether the call can give an error for a reason outside of the program.
+func (r *Results) CanFail(call *ssa.CallCommon) bool {
 	if results := call.Signature().Results(); results.Len() == 0 || !isError(results.At(results.Len()-1).Type()) {
 		return false
 	}
@@ -600,7 +607,7 @@ func (r *Results) givesFailure(fn *ssa.Function) bool {
 			return false
 		}
 		err := engine.ReturnedValue(ret, len(ret.Results)-1)
-		return !engine.IsNilConst(err) && (r.canBeFailure(err, make(map[ssa.Value]bool)) || r.afterFailure(ret))
+		return !engine.IsNilConst(err) && (r.canBeFailure(err, make(map[ssa.Value]bool)) || r.afterFailure(b))
 	})
 }
 
@@ -613,11 +620,15 @@ func (r *Results) canBeFailure(v ssa.Value, seen map[ssa.Value]bool) bool {
 	switch x := v.(type) {
 	case *ssa.Extract:
 		call, ok := x.Tuple.(*ssa.Call)
-		return ok && x.Index == call.Call.Signature().Results().Len()-1 && (r.callCanFail(&call.Call) || r.givesArgument(&call.Call, seen))
+		return ok && x.Index == call.Call.Signature().Results().Len()-1 && (r.CanFail(&call.Call) || r.givesArgument(&call.Call, seen))
 	case *ssa.Call:
-		return r.callCanFail(&x.Call) || r.givesArgument(&x.Call, seen)
+		return r.CanFail(&x.Call) || r.givesArgument(&x.Call, seen)
 	case *ssa.Phi:
-		return slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool { return r.canBeFailure(edge, seen) })
+		for i, edge := range x.Edges {
+			if r.canBeFailure(edge, seen) || newError(edge) && r.afterFailure(x.Block().Preds[i]) {
+				return true
+			}
+		}
 	case *ssa.UnOp:
 		variable, ok := x.X.(*ssa.Alloc)
 		if !ok || x.Op != token.MUL {
@@ -646,11 +657,11 @@ func (r *Results) givesArgument(call *ssa.CallCommon, seen map[ssa.Value]bool) b
 	})
 }
 
-// afterFailure reports whether ret runs only after a failure that has a reason outside of the program. The function then
-// possibly returns an error with more text.
-func (r *Results) afterFailure(ret *ssa.Return) bool {
+// afterFailure reports whether block b runs only after a failure that has a reason outside of the program. The function then
+// possibly makes an error with more text.
+func (r *Results) afterFailure(b *ssa.BasicBlock) bool {
 	after := false
-	engine.VisitConditions(ret, func(branch *ssa.If, holds bool) bool {
+	engine.VisitConditions(b.Instrs[len(b.Instrs)-1], func(branch *ssa.If, holds bool) bool {
 		cond, holds := engine.PeelNot(branch.Cond, holds)
 		if test, ok := cond.(*ssa.BinOp); ok && engine.IsNilConst(test.Y) && holds == (test.Op == token.NEQ) {
 			after = isError(test.X.Type()) && r.canBeFailure(test.X, make(map[ssa.Value]bool))
