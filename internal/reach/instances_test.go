@@ -72,6 +72,8 @@ func use(a *app) { current = a }
 		{"reflection for a value behind an interface", again + "\n\ntype thing interface{ do() }\n\nfunc (*app) do() {}\n\nfunc init() { var t thing = current; last = again(t) }", nil},
 		{"reflection for an error", again + "\n\nfunc (*app) Error() string { return \"\" }\n\nfunc init() { var err error = current; last = again(err) }", nil},
 		{"reflection for another interface of an error", again + "\n\nfunc (*app) Error() string { return \"\" }\n\nfunc (*app) String() string { return \"\" }\n\nfunc init() { var err error = current; last = again(err.(fmt.Stringer)) }", nil},
+		{"reflection for an alias of an interface", again + "\n\nfunc (*app) Error() string { return \"\" }\n\nfunc (*app) String() string { return \"\" }\n\ntype failure = error\n\ntype text = fmt.Stringer\n\nfunc init() { var err failure = current; last = again(err.(text)) }", nil},
+		{"an object with an alias of its type", "type same = app\n\nfunc init() { last = &same{} }", map[string]bool{"store.Store": true}},
 		{"a text of a value", "func init() { fmt.Println(current) }", map[string]bool{"store.Store": true, "main.app": true, "main.part": true}},
 		{"other code gets a value", "func init() { last = store.Copy(current) }", map[string]bool{"store.Store": true, "main.part": false}},
 		{"a local value", "func init() { var p part; p.n++; println(p.n) }", map[string]bool{"store.Store": true, "main.app": true, "main.part": true}},

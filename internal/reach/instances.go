@@ -231,13 +231,13 @@ func (s *instances) addFields(t types.Type) {
 		}
 		switch named.Underlying().(type) {
 		case *types.Struct:
-			fields[field.Name()] = pointer + types.TypeString(named, nil)
+			fields[field.Name()] = pointer + nameOf(named)
 		case *types.Interface:
-			fields[field.Name()] = behind + types.TypeString(named, nil)
+			fields[field.Name()] = behind + nameOf(named)
 		}
 	}
 	if len(fields) > 0 {
-		s.fields[types.TypeString(t, nil)] = fields
+		s.fields[nameOf(t)] = fields
 	}
 }
 
@@ -268,7 +268,7 @@ func (s *instances) function(fn *ssa.Function) {
 			case *ssa.TypeAssert:
 				from, ok := x.X.Type().Underlying().(*types.Interface)
 				if ok && !from.Empty() && types.IsInterface(x.AssertedType) {
-					s.exposeAll(x.X.Type(), types.TypeString(x.AssertedType, nil))
+					s.exposeAll(x.X.Type(), nameOf(x.AssertedType))
 				}
 			case ssa.CallInstruction:
 				s.call(x.Common().StaticCallee(), fn)
@@ -306,7 +306,7 @@ var makers = []string{"New", "MakeSlice", "MakeMap", "MakeMapWithSize", "Append"
 // expose records that code can get the type of a value from an interface: the code converts a value of type from to iface.
 func (s *instances) expose(iface ssa.Value, from types.Type) {
 	if !onlyRead(iface) {
-		s.exposeAll(from, types.TypeString(iface.Type(), nil))
+		s.exposeAll(from, nameOf(iface.Type()))
 	}
 }
 
@@ -342,13 +342,13 @@ func (s *instances) exposeAll(t types.Type, to string) {
 		if !types.IsInterface(x) && engine.IsStdlibPkg(x.Obj().Pkg().Path()) {
 			return
 		}
-		name := types.TypeString(x, nil)
+		name := nameOf(x)
 		if !slices.Contains(s.exposed[name], to) {
 			s.exposed[name] = append(s.exposed[name], to)
 			s.exposeAll(x.Underlying(), to)
 		}
 	case *types.Interface:
-		if name := types.TypeString(x, nil); name != to && !slices.Contains(s.exposed[name], to) {
+		if name := nameOf(x); name != to && !slices.Contains(s.exposed[name], to) {
 			s.exposed[name] = append(s.exposed[name], to)
 		}
 	}
@@ -425,9 +425,18 @@ func receivers(v ssa.Value) []*ssa.Function {
 	return out
 }
 
+// nameOf returns the name of t for the whole program. A type and its aliases have one name.
+func nameOf(t types.Type) string {
+	t = types.Unalias(t)
+	if ptr, ok := t.(*types.Pointer); ok {
+		return "*" + nameOf(ptr.Elem())
+	}
+	return types.TypeString(t, nil)
+}
+
 // fill adds the objects that code can make to give a value of type t its contents.
 func (s *instances) fill(t types.Type, fn *ssa.Function) {
-	name := types.TypeString(t, nil)
+	name := nameOf(t)
 	if s.filled[name] {
 		return
 	}
@@ -474,7 +483,7 @@ func (s *instances) add(t types.Type, fn *ssa.Function, many bool) {
 		s.add(x.Elem(), fn, true)
 	case *types.Struct:
 		if _, ok := types.Unalias(t).(*types.Named); ok {
-			name := types.TypeString(t, nil)
+			name := nameOf(t)
 			many = many || isController(t)
 			_, again := s.made[name]
 			if again && s.made[name].Many {
