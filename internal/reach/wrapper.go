@@ -104,19 +104,28 @@ func (s *summarizer) gates() (names []string, around bool) {
 	return sorted(found), around
 }
 
-// handlerFields returns the handlers that the package stores in each struct field.
+// handlerFields returns the handlers that the package stores in each struct field. If other code
+// gets the address of a field, it can also store a handler there: the address then stands for it.
 func (s *summarizer) handlerFields() map[engine.FieldKey][]ssa.Value {
 	fields := make(map[engine.FieldKey][]ssa.Value)
 	for fn := range s.wrappers {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
-				store, ok := instr.(*ssa.Store)
-				if !ok || !isHandler(store.Val.Type()) {
+				fa, ok := instr.(*ssa.FieldAddr)
+				if !ok || !isHandler(fa.Type().(*types.Pointer).Elem()) {
 					continue
 				}
-				if fa, ok := store.Addr.(*ssa.FieldAddr); ok {
-					if key, ok := engine.ResolveFieldKey(fa); ok {
-						fields[key] = append(fields[key], store.Val)
+				key, ok := engine.ResolveFieldKey(fa)
+				if !ok {
+					continue
+				}
+				for _, ref := range *fa.Referrers() {
+					switch ref := ref.(type) {
+					case *ssa.UnOp, *ssa.DebugRef:
+					case *ssa.Store:
+						fields[key] = append(fields[key], ref.Val)
+					default:
+						fields[key] = append(fields[key], fa)
 					}
 				}
 			}
@@ -137,27 +146,28 @@ func (s *summarizer) sources(v ssa.Value, fields map[engine.FieldKey][]ssa.Value
 			}
 		}
 	}
-	all = true
+	all = len(values) > 0
 	for _, value := range values {
 		value = engine.Origin(value)
 		if param, ok := value.(*ssa.Parameter); ok && param.Parent().Parent() == nil {
 			params = append(params, param)
 		} else {
-			all = all && (s.leaf(value) || s.readyMade(value))
+			all = all && (s.leaf(value) || readyMade(value))
 		}
 	}
 	return params, all
 }
 
-// readyMade reports whether v is a handler that a function of another package makes only for this
-// one use, as in promhttp.Handler().ServeHTTP(w, r). It then gets no handler of the program.
-func (s *summarizer) readyMade(v ssa.Value) bool {
+// readyMade reports whether v is a handler that a library makes only for this one use, as in
+// promhttp.Handler().ServeHTTP(w, r). It then gets no handler of the program.
+func readyMade(v ssa.Value) bool {
 	call, ok := v.(*ssa.Call)
 	if !ok {
 		return false
 	}
 	callee := call.Call.StaticCallee()
-	return callee != nil && s.wrappers[callee] == nil && callee.Signature.Recv() == nil && len(*call.Referrers()) == 1 &&
+	pkg := packagePath(callee)
+	return callee != nil && (pkg == "net/http" || pkg == "github.com/prometheus/client_golang/prometheus/promhttp") && callee.Signature.Recv() == nil && len(*call.Referrers()) == 1 &&
 		!slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool { return isHandler(arg.Type()) })
 }
 
@@ -243,10 +253,7 @@ func (s *summarizer) leaf(v ssa.Value) bool {
 					return false
 				}
 			}
-			return len(x.Blocks) > 0 && !engine.AnyInstr(x, func(instr ssa.Instruction) bool {
-				call, ok := instr.(ssa.CallInstruction)
-				return ok && s.runsHandler(call.Common())
-			})
+			return len(x.Blocks) > 0 && !s.forwards(x, make(map[*ssa.Function]bool))
 		}
 		sel := s.pkg.Prog.MethodSets.MethodSet(v.Type()).Lookup(nil, "ServeHTTP")
 		if sel == nil || types.IsInterface(v.Type()) {
@@ -254,6 +261,35 @@ func (s *summarizer) leaf(v ssa.Value) bool {
 		}
 		v = s.pkg.Prog.MethodValue(sel)
 	}
+}
+
+// forwards reports whether fn can give its request to another handler, also through functions of
+// the package. The code of other packages can do this if it gets the request.
+func (s *summarizer) forwards(fn *ssa.Function, seen map[*ssa.Function]bool) bool {
+	if seen[fn] {
+		return false
+	}
+	seen[fn] = true
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		if lit, ok := instr.(*ssa.MakeClosure); ok {
+			return s.forwards(lit.Fn.(*ssa.Function), seen)
+		}
+		call, ok := instr.(ssa.CallInstruction)
+		if !ok {
+			return false
+		}
+		if s.runsHandler(call.Common()) {
+			return true
+		}
+		callee := call.Common().StaticCallee()
+		if callee == nil {
+			return false
+		}
+		if s.wrappers[callee] != nil {
+			return s.forwards(callee, seen)
+		}
+		return isRequest(callee.Signature) && !engine.IsStdlibPkg(packagePath(callee))
+	})
 }
 
 // runsHandler reports whether the call can run a request handler that the package does not

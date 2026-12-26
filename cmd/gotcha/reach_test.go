@@ -2202,9 +2202,17 @@ type Outer struct {
 	Table *gate.Table
 	Next  http.Handler
 	next  http.Handler
+	other http.Handler
 }
 
 func New(next http.Handler) *Outer { return &Outer{next: next} }
+
+func NewWith(next http.Handler) *Outer { o := &Outer{}; fill(&o.other, next); return o }
+func fill(at *http.Handler, next http.Handler) { *at = next }
+
+var mux = http.NewServeMux()
+
+func Handler() http.Handler { return mux }
 
 func (o *Outer) ServeHTTP(w http.ResponseWriter, r *http.Request) { o.mu.Lock(); defer o.mu.Unlock(); %s.ServeHTTP(w, r) }
 `
@@ -2243,6 +2251,9 @@ func (sv *server) set(w http.ResponseWriter, r *http.Request)  { sv.s.Set() }
 func (sv *server) peek(w http.ResponseWriter, r *http.Request) { sv.s.Peek() }
 func (sv *server) loop()                                       { for { time.Sleep(time.Second); sv.s.Set() } }
 
+func forward(w http.ResponseWriter, r *http.Request) { again(w, r) }
+func again(w http.ResponseWriter, r *http.Request)   { http.DefaultServeMux.ServeHTTP(w, r) }
+
 func main() {
 	g, s := &gate.Gate{}, &server{&store.Store{}}
 	_ = g
@@ -2275,6 +2286,9 @@ func (sv *server) routes() []route { return []route{{"/set", sv.set}, {"/peek", 
 		{"a lock in an object around another handler", releases, `http.HandleFunc("/set", s.set); http.HandleFunc("/peek", s.peek); http.Handle("/", outer.New(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { println() })))`, ""},
 		{"a lock in an object around a router", releases, `mux := http.NewServeMux(); mux.HandleFunc("/set", s.set); mux.HandleFunc("/peek", s.peek); http.Handle("/", outer.New(mux))`, "No middleware holds a lock"},
 		{"a lock around a handler of another package", "g.mu.Lock(); http.NotFoundHandler().ServeHTTP(w, r); g.mu.Unlock(); next(w, r)", `http.HandleFunc("/set", g.Wrap(s.set)); http.HandleFunc("/peek", g.Wrap(s.peek))`, ""},
+		{"a lock around a helper that calls a router", releases, `http.HandleFunc("/set", s.set); http.HandleFunc("/peek", s.peek); http.Handle("/", outer.New(http.HandlerFunc(forward)))`, "No middleware holds a lock"},
+		{"a field that a helper sets", releases, `http.HandleFunc("/set", s.set); http.HandleFunc("/peek", s.peek); http.Handle("/", outer.NewWith(http.DefaultServeMux))`, "No middleware holds a lock"},
+		{"a router that a function returns", releases, `http.HandleFunc("/set", s.set); http.HandleFunc("/peek", s.peek); http.Handle("/", &outer.Outer{}) // Handler()`, "No middleware holds a lock"},
 		{"a released lock", releases, `http.HandleFunc("/set", g.Wrap(s.set)); http.HandleFunc("/peek", g.Wrap(s.peek))`, ""},
 		{"a goroutine", holds, `go s.loop(); http.HandleFunc("/peek", s.peek)`, ""},
 		{"a list of routes", holds, `for _, r := range s.routes() { http.HandleFunc(r.path, g.Wrap(r.h)) }`, "No middleware holds a lock"},
@@ -2294,6 +2308,12 @@ func (sv *server) routes() []route { return []route{{"/set", sv.set}, {"/peek", 
 				}
 				if strings.Contains(code, "outer.New(") {
 					field = "o.next"
+				}
+				if strings.Contains(code, "outer.NewWith(") {
+					field = "o.other"
+				}
+				if strings.Contains(code, "// Handler()") {
+					field = "Handler()"
 				}
 				files["outer/outer.go"] = fmt.Sprintf(outer, field)
 			}
