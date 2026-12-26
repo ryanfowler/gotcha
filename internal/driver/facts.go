@@ -269,11 +269,11 @@ type resolvedPkgName struct {
 // factSet is safe for concurrent use by analyzers running in parallel
 // within a single package.
 type factSet struct {
-	mu          sync.Mutex
+	mu          sync.RWMutex
 	pkg         *types.Package
 	ownObj      map[objFactKey]analysis.Fact
 	ownPkg      map[reflect.Type]analysis.Fact
-	imported    map[*types.Package]*pkgFacts
+	imported    map[*types.Package]*pkgFacts // immutable after construction
 	resolvedObj map[objFactKey]analysis.Fact
 	resolvedKey map[resolvedPkgName]bool
 }
@@ -314,10 +314,12 @@ func (s *factSet) importObjectFact(obj types.Object, ptr analysis.Fact) bool {
 	}
 	t := reflect.TypeOf(ptr)
 	pkg := obj.Pkg()
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	k := objFactKey{obj: obj, t: t}
 	if pkg == s.pkg {
-		if v, ok := s.ownObj[objFactKey{obj: obj, t: t}]; ok {
+		s.mu.RLock()
+		v, ok := s.ownObj[k]
+		s.mu.RUnlock()
+		if ok {
 			copyFact(ptr, v)
 			return true
 		}
@@ -327,16 +329,23 @@ func (s *factSet) importObjectFact(obj types.Object, ptr analysis.Fact) bool {
 	if pf == nil || len(pf.objFacts) == 0 {
 		return false
 	}
-	k := objFactKey{obj: obj, t: t}
+	rk := resolvedPkgName{pkg: pkg, t: t, name: obj.Name()}
+	s.mu.RLock()
 	if v, ok := s.resolvedObj[k]; ok {
+		s.mu.RUnlock()
 		copyFact(ptr, v)
 		return true
+	}
+	alreadyResolved := s.resolvedKey[rk]
+	s.mu.RUnlock()
+	if alreadyResolved {
+		return false
 	}
 	entries := pf.objRangeByName(t, obj.Name())
 	if len(entries) == 0 {
 		return false
 	}
-	rk := resolvedPkgName{pkg: pkg, t: t, name: obj.Name()}
+	s.mu.Lock()
 	if !s.resolvedKey[rk] {
 		if s.resolvedKey == nil {
 			s.resolvedKey = make(map[resolvedPkgName]bool)
@@ -344,7 +353,9 @@ func (s *factSet) importObjectFact(obj types.Object, ptr analysis.Fact) bool {
 		s.resolvedKey[rk] = true
 		s.resolveEntries(pkg, entries)
 	}
-	if v, ok := s.resolvedObj[k]; ok {
+	v, ok := s.resolvedObj[k]
+	s.mu.Unlock()
+	if ok {
 		copyFact(ptr, v)
 		return true
 	}
@@ -368,10 +379,11 @@ func (s *factSet) importPackageFact(pkg *types.Package, ptr analysis.Fact) bool 
 		panic("nil package")
 	}
 	t := reflect.TypeOf(ptr)
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if pkg == s.pkg {
-		if v, ok := s.ownPkg[t]; ok {
+		s.mu.RLock()
+		v, ok := s.ownPkg[t]
+		s.mu.RUnlock()
+		if ok {
 			copyFact(ptr, v)
 			return true
 		}
@@ -400,14 +412,14 @@ func (s *factSet) exportPackageFact(fact analysis.Fact) {
 }
 
 func (s *factSet) allPackageFacts(filter map[reflect.Type]bool) []analysis.PackageFact {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	var out []analysis.PackageFact
+	s.mu.RLock()
 	for t, v := range s.ownPkg {
 		if filter[t] {
 			out = append(out, analysis.PackageFact{Package: s.pkg, Fact: v})
 		}
 	}
+	s.mu.RUnlock()
 	for factPkg, pf := range s.imported {
 		if pf == nil {
 			continue

@@ -7,6 +7,7 @@ import (
 	"go/types"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
@@ -153,4 +154,79 @@ func Other() {}
 	if !importer.importPackageFact(pkg, new(facts.NoWait)) {
 		t.Error("the fact of the package is missing")
 	}
+}
+
+func TestFactSetConcurrent(t *testing.T) {
+	const src = `package p
+type T1 struct{}
+func (T1) M() {}
+type T2 struct{}
+func (T2) M() {}
+func A() {}
+func B() {}
+func C() {}
+`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "p.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	depPkg, err := new(types.Config).Check("example.com/p", fset, []*ast.File{file}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objA := depPkg.Scope().Lookup("A")
+	objB := depPkg.Scope().Lookup("B")
+	objC := depPkg.Scope().Lookup("C")
+	m1 := types.NewMethodSet(depPkg.Scope().Lookup("T1").Type()).At(0).Obj()
+	m2 := types.NewMethodSet(depPkg.Scope().Lookup("T2").Type()).At(0).Obj()
+
+	own := newFactSet(depPkg, nil)
+	own.exportObjectFact(objA, &facts.Helper{Resource: "A"})
+	own.exportObjectFact(objB, &facts.Helper{Resource: "B"})
+	own.exportObjectFact(m1, &facts.Helper{Resource: "M1"})
+	own.exportPackageFact(&facts.NoWait{Funcs: []string{"A"}})
+	exported := own.exportOwn()
+
+	curPkg := types.NewPackage("example.com/q", "q")
+	curObj := types.NewFunc(token.NoPos, curPkg, "Local", types.NewSignatureType(nil, nil, nil, nil, nil, false))
+	fs := newFactSet(curPkg, map[*types.Package]*pkgFacts{depPkg: exported})
+	filter := map[reflect.Type]bool{reflect.TypeFor[*facts.NoWait](): true}
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 100 {
+				var h facts.Helper
+				if !fs.importObjectFact(objA, &h) || h.Resource != "A" {
+					t.Errorf("unexpected fact for A: %+v", h)
+				}
+				if !fs.importObjectFact(objB, &h) || h.Resource != "B" {
+					t.Errorf("unexpected fact for B: %+v", h)
+				}
+				if fs.importObjectFact(objC, &h) {
+					t.Error("unexpected fact for C")
+				}
+				if !fs.importObjectFact(m1, &h) || h.Resource != "M1" {
+					t.Errorf("unexpected fact for T1.M: %+v", h)
+				}
+				// m2 shares short name "M" with m1 so it hits the alreadyResolved miss path.
+				if fs.importObjectFact(m2, &h) {
+					t.Error("unexpected fact for T2.M")
+				}
+				var nw facts.NoWait
+				if !fs.importPackageFact(depPkg, &nw) {
+					t.Error("missing package fact")
+				}
+				if len(fs.allPackageFacts(filter)) == 0 {
+					t.Error("expected at least one package fact")
+				}
+				fs.exportObjectFact(curObj, &facts.Helper{Resource: "Local"})
+				fs.exportPackageFact(&facts.NoWait{Funcs: []string{"Local"}})
+				_ = fs.importObjectFact(curObj, &h)
+				_ = fs.importPackageFact(curPkg, &nw)
+			}
+		})
+	}
+	wg.Wait()
 }
