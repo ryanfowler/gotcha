@@ -685,8 +685,22 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-One hundred and fourteen more rules now also run by default:
+One hundred and sixteen more rules now also run by default:
 
+- `unlimited-image-size`: code decodes an image of a request, and does not read its size first, as in
+  `file, _, err := r.FormFile("avatar"); img, _, err := image.Decode(file)`. The decoders of Go get the memory for the
+  width and the height in the header before they read the pixels. In a test, a GIF file with 35 bytes, a PNG file with 80
+  bytes, and a JPEG file with 132 bytes stopped a server that has 3 GB of memory. A limit for the length of the file does
+  not help, and a test of the size after `image.Decode` is too late. The rule is silent if the package calls a function
+  `DecodeConfig`, if an unknown function can refuse the file, or if the code reads a number from the bytes. On 46
+  candidate projects of code searches and 35 projects with findings of `unlimited-decompression`, it has 39 findings in
+  29 projects. A manual review found that all are correct.
+- `unlimited-decompression`: code decompresses the body of a request and keeps all data in memory, as in
+  `zr, err := gzip.NewReader(r.Body); data, err := io.ReadAll(zr)`. In a test, a request with 3 MB became 3 GB and stopped
+  the server, also with `http.MaxBytesReader(w, r.Body, 10<<20)`. The rule is silent if the code limits the decompressed
+  data, or if the compressed data is possibly shorter than 4 MiB. It also knows the functions that decompress a
+  parameter. On 50 candidate projects of code searches, it has 62 findings in 35 projects, for example in telegraf and
+  nightingale. A manual review found that all are correct. 28 of them are in nightingale and 3 copies of it.
 - `request-sized-memory`: a number of a request is the size of new memory, as in
   `limit, _ := strconv.Atoi(r.URL.Query().Get("limit")); items := make([]Item, 0, limit)`. In a test, a server with this
   code stopped after one request with `limit=4000000000`: the error `runtime: out of memory` is not a panic, so
