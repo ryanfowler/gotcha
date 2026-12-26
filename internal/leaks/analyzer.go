@@ -92,6 +92,14 @@ type Result struct {
 	Findings []claim.Finding
 }
 
+// AllFindings implements claim.Result.
+func (r *Result) AllFindings() []claim.Finding {
+	if r == nil {
+		return nil
+	}
+	return r.Findings
+}
+
 // NewAnalyzer returns a combined leaks and security analyzer with the given configuration.
 func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	cfg.Rules = maps.Clone(cfg.Rules)

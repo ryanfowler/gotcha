@@ -80,6 +80,14 @@ type Result struct {
 	Matrices []report.LockMatrixReport
 }
 
+// AllFindings implements claim.Result.
+func (r *Result) AllFindings() []claim.Finding {
+	if r == nil {
+		return nil
+	}
+	return r.Findings
+}
+
 // Analyzer is the locks module with the default configuration. Its flags
 // -min-accesses, -dominance-ratio, and -include-tests change the
 // configuration.

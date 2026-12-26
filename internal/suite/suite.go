@@ -210,21 +210,12 @@ func expand(names []string, every bool) ([]string, error) {
 // one of the Analyzers. The configured analyzers already skip unselected
 // rules; this check also filters results from unconfigured analyzers.
 func (s *Suite) Findings(result any) []claim.Finding {
-	var all []claim.Finding
-	switch res := result.(type) {
-	case *locks.Result:
-		all = res.Findings
-	case *checks.Result:
-		for _, f := range res.Findings {
-			all = append(all, claim.Of(f, nil))
-		}
-	case *races.Result:
-		all = res.Findings
-	case *leaks.Result:
-		all = res.Findings
+	res, ok := result.(claim.Result)
+	if !ok {
+		return nil
 	}
 	var out []claim.Finding
-	for _, f := range all {
+	for _, f := range res.AllFindings() {
 		if s.rules[f.Rule] || s.ifSupported[f.Rule] && !f.Final() {
 			out = append(out, f)
 		}

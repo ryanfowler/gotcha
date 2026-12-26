@@ -140,6 +140,11 @@ const (
 	CrossSiteSessions Setting = "cross-site-sessions"
 )
 
+// Result is implemented by module analyzer results that return findings.
+type Result interface {
+	AllFindings() []Finding
+}
+
 // Of returns the finding f with the claim c, which can be nil.
 func Of(f report.Finding, c *Claim) Finding { return Finding{Finding: f, Func: f.Func, Claim: c} }
 

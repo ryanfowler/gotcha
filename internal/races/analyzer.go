@@ -93,6 +93,14 @@ type Result struct {
 	Findings []claim.Finding
 }
 
+// AllFindings implements claim.Result.
+func (r *Result) AllFindings() []claim.Finding {
+	if r == nil {
+		return nil
+	}
+	return r.Findings
+}
+
 // Analyzer is the races module with the default configuration.
 var Analyzer = NewAnalyzer(Config{})
 

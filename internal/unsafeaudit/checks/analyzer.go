@@ -14,6 +14,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 	"golang.org/x/tools/go/types/typeutil"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/unsafeaudit/provenance"
@@ -66,6 +67,18 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 // Result lists the findings of the checks for one package.
 type Result struct {
 	Findings []report.Finding
+}
+
+// AllFindings implements claim.Result.
+func (r *Result) AllFindings() []claim.Finding {
+	if r == nil {
+		return nil
+	}
+	out := make([]claim.Finding, len(r.Findings))
+	for i, f := range r.Findings {
+		out[i] = claim.Of(f, nil)
+	}
+	return out
 }
 
 // checker holds the state of one pass.
