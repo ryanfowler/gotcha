@@ -11,7 +11,7 @@ code near zero.
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
-- The table of rules in [README.md](README.md) shows which rules run by default. A default
+- The table of rules in [docs/rules.md](docs/rules.md) shows which rules run by default. A default
   run reports the findings of `unlocked-access-outlier`, `protected-data`, and
   `mixed-atomic-access` only if the whole program supports them.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
@@ -292,7 +292,7 @@ The default ledger marks 6 findings as wrong:
 
 ### Why a finding is not proven
 
-`TestPrecision` logs which part of a proof is missing; see `gap` in [README.md](README.md).
+`TestPrecision` logs which part of a proof is missing (see `Gap` in `internal/report/impact.go`).
 In moby, minio, tailscale, and syncthing, the package rules give 177 candidates for a race.
 They include the ones that a default run hides:
 

@@ -43,7 +43,7 @@ type options struct {
 // registerColor adds the flag --color to a flag set, and sets mode to its default.
 func registerColor(fs *flag.FlagSet, mode *string) {
 	*mode = tty.ColorAuto
-	fs.Func("color", "`mode` of the colors in the output: auto, always, or never; the default is auto, which uses colors on a terminal if the environment variable NO_COLOR is not set",
+	fs.Func("color", "color output `mode`: auto, always, or never (default auto; respects NO_COLOR)",
 		func(value string) error {
 			if !slices.Contains(colors, value) {
 				return errors.New("use auto, always, or never")
@@ -56,31 +56,29 @@ func registerColor(fs *flag.FlagSet, mode *string) {
 // register adds the analysis flags to a flag set.
 func (o *options) register(fs *flag.FlagSet) {
 	o.locks = locks.DefaultConfig()
-	fs.StringVar(&o.explain, "explain", "", "show analysis decisions (races, locks, resource-leak) at `file:line` on stderr (disables cache)")
-	fs.StringVar(&o.explainRace, "explain-race", "", "show goroutine race decisions at `file:line` on stderr (disables cache)")
+	fs.StringVar(&o.explain, "explain", "", "trace analysis decisions (races, locks, resource-leak) at `file:line` on stderr (disables cache)")
+	fs.StringVar(&o.explainRace, "explain-race", "", "trace goroutine-race decisions at `file:line` on stderr (disables cache)")
 	registerColor(fs, &o.color)
 	fs.StringVar(&o.configPath, "config", "",
-		"path to a .gotcha.json config file; by default gotcha searches upward to the repository root; pass --config=\"\" to disable")
+		"path to config `file` (default: auto-discover .gotcha.json; \"\" to disable)")
 	fs.BoolVar(&o.cache, "cache", true,
-		"keep the results of the analysis on disk for later runs, in $GOTCHA_CACHE or the user cache directory; pass --cache=false to disable")
+		"cache analysis results on disk (--cache=false to disable)")
 	fs.StringVar(&o.cacheDir, "cache-dir", "",
-		"keep the analysis cache in this directory; pass \"off\" to disable the cache")
+		"directory for the analysis cache (\"off\" to disable)")
 	fs.IntVar(&o.jobs, "jobs", runtime.GOMAXPROCS(0),
 		"maximum number of packages to analyze concurrently")
 	fs.IntVar(&o.locks.MinAccesses, "min-accesses", o.locks.MinAccesses,
-		"smallest number of accesses to a field for which a guard is inferred")
+		"minimum field accesses required to infer a guarding mutex")
 	fs.Float64Var(&o.locks.DominanceRatio, "dominance-ratio", o.locks.DominanceRatio,
-		"smallest share of the accesses to a field that must hold the same lock")
+		"minimum fraction of field accesses under the same lock to infer a guard")
 	fs.BoolVar(&o.includeTests, "include-tests", false,
-		"analyze _test.go files too")
+		"include _test.go files in analysis")
 	fs.StringVar(&o.tags, "tags", "",
-		"comma-separated build `tags` that select the files to analyze, as for the go command; they replace the -tags of GOFLAGS")
+		"comma-separated build `tags` (overrides -tags in GOFLAGS)")
 	fs.StringVar(&o.enable, "enable", "",
-		"comma-separated modules ("+strings.Join(report.Modules, ", ")+") or rules to run; the default is all modules. The rules "+
-			joinList(report.RulesWith(report.OnRequest))+" can report correct code; they run only if this list names them or contains \"all\", which selects every rule. If this list names one of the rules "+
-			joinList(report.RulesWith(report.IfSupported))+", that rule reports all its findings, and not only the ones that the whole program supports")
+		"comma-separated modules ("+strings.Join(report.Modules, ", ")+"), rule IDs, or \"all\" (includes opt-in rules); default runs all modules. Run \"gotcha explain\" to list all rules")
 	fs.StringVar(&o.disable, "disable", "",
-		"comma-separated modules ("+strings.Join(report.Modules, ", ")+") or rules not to run")
+		"comma-separated modules or rule IDs to skip")
 }
 
 // suite returns the analyzers and the rules that the options select.
@@ -177,20 +175,6 @@ func (o *options) cachePath() string {
 		return ""
 	}
 	return filepath.Join(base, "gotcha")
-}
-
-// joinList formats items as an English list ("a", "a and b", or "a, b, and c").
-func joinList(items []string) string {
-	switch len(items) {
-	case 0:
-		return ""
-	case 1:
-		return items[0]
-	case 2:
-		return items[0] + " and " + items[1]
-	default:
-		return strings.Join(items[:len(items)-1], ", ") + ", and " + items[len(items)-1]
-	}
 }
 
 // repositoryRoot returns the nearest directory at or above dir that is

@@ -61,29 +61,28 @@ func (c *console) say(style tty.Style, label, format string, args ...any) {
 func writeHelp(w io.Writer, fs *flag.FlagSet, paint tty.Painter) {
 	heading := func(s string) string { return paint.Paint(tty.Bold, s) }
 	row := func(command, text string) string {
-		pad := strings.Repeat(" ", max(40-len(command), 1))
+		pad := strings.Repeat(" ", max(38-len(command), 2))
 		return "  " + paint.Paint(tty.Cyan, command) + pad + text + "\n"
 	}
-	fmt.Fprint(w, paint.Paint(tty.Bold, "gotcha")+" finds lock, data-race, leak, unsafe-pointer, and security defects in Go code.\n\n"+
+	fmt.Fprint(w, paint.Paint(tty.Bold, "gotcha")+" — static analyzer for Go concurrency, leak, unsafe, API, and security bugs.\n\n"+
 		heading("Usage:")+"\n"+
 		row("gotcha [flags] [packages]", "analyze packages and report findings")+
-		row("gotcha --serve [flags] [packages]", "analyze packages and show the results in a browser")+
-		row("gotcha explain [rule]", "describe one rule, or list all rules")+
+		row("gotcha --serve [flags] [packages]", "analyze packages and browse results in a web UI")+
+		row("gotcha explain [flags] [rule]", "list all rules, or describe a single rule")+
 		row("gotcha version", "print the version")+
 		"\n"+heading("Examples:")+"\n"+
-		row("gotcha ./...", "check all packages of the module")+
+		row("gotcha ./...", "analyze all packages in the module")+
 		row("gotcha --enable=races ./internal/...", "run only the races module")+
-		row("gotcha --diff-base=main ./...", "report only findings about files changed since main")+
-		row("gotcha --format=sarif --out=out.sarif .", "write a SARIF file")+
-		row("gotcha --serve ./...", "browse the findings and the lock matrices")+
-		"\nThe package patterns are those of the go command; the default is \".\".\n"+
-		"Flags and packages can be in any order. All arguments after \"--\" are packages.\n")
+		row("gotcha --diff-base=main ./...", "report only findings touching files changed since main")+
+		row("gotcha -f sarif -o out.sarif ./...", "write findings as SARIF")+
+		row("gotcha --serve ./...", "browse findings and lock matrices in a browser")+
+		"\nPackages use standard Go patterns (default \".\"). Flags may appear anywhere; \"--\" ends flags.\n")
 	writeFlags(w, fs, paint)
 }
 
 // writeExplainHelp writes the usage and the flags of "gotcha explain".
 func writeExplainHelp(w io.Writer, fs *flag.FlagSet, paint tty.Painter) {
-	fmt.Fprintf(w, "%s describes one rule: what it finds, what to do, and how to select and ignore it.\nWithout a rule, it lists all the rules.\n\n%s\n  %s\n",
+	fmt.Fprintf(w, "%s lists all rules, or describes a single rule in detail.\n\n%s\n  %s\n",
 		paint.Paint(tty.Bold, "gotcha explain"), paint.Paint(tty.Bold, "Usage:"), paint.Paint(tty.Cyan, "gotcha explain [flags] [rule]"))
 	writeFlags(w, fs, paint)
 }
@@ -94,11 +93,12 @@ var flagGroups = []struct {
 	names []string
 }{
 	{"Rule selection", []string{"enable", "disable", "include-tests", "tags"}},
-	{"Output", []string{"format", "out", "color", "fix", "export-ui-data", "explain", "explain-race"}},
+	{"Output", []string{"format", "out", "color", "fix", "export-ui-data"}},
 	{"Web UI", []string{"serve", "port", "from-json"}},
 	{"Filtering & baselines", []string{"baseline", "write-baseline", "diff-base", "changed-files", "confidence"}},
 	{"Performance & config", []string{"config", "cache", "cache-dir", "jobs"}},
 	{"Lock inference", []string{"min-accesses", "dominance-ratio"}},
+	{"Debugging", []string{"explain", "explain-race"}},
 }
 
 // writeFlags writes flags grouped by category, wrapped to the width of
