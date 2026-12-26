@@ -122,6 +122,13 @@ func otherName(r *http.Request) bool {
 	return r.Header.Get("X-API-Key") == os.Getenv("SERVICE") // want "has no variable SERVICE"
 }
 
+func twoTexts(r *http.Request) bool {
+	if r.FormValue("key") == os.Getenv("TWO_KEY") {
+		return false
+	}
+	return r.Header.Get("Authorization") == os.Getenv("TWO_KEY") // want "has no variable TWO_KEY"
+}
+
 func otherHeader(r *http.Request) bool {
 	return r.Header.Get("X-Region") == os.Getenv("SECRET_REGION")
 }

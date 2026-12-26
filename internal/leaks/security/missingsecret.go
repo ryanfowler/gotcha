@@ -172,6 +172,16 @@ func comparedTexts(instr ssa.Instruction) (sides [2]ssa.Value, ok bool) {
 // loginText returns the standard header with which a client logs in, or the password of a basic login, if v is this text, or a
 // part of it that is empty for an empty text. Other texts of a request can be equal to a setting without an effect on the login.
 func loginText(v ssa.Value) ssa.Value {
+	text := requestText(v)
+	if call, ok := text.(*ssa.Call); ok && !isLoginHeader(call) {
+		return nil
+	}
+	return text
+}
+
+// requestText returns the text of a request, or the password of a basic login, if v is this text, or a part of it that is
+// empty for an empty text. It returns nil for other values.
+func requestText(v ssa.Value) ssa.Value {
 	for range inspect.MaxTextSteps {
 		switch x := engine.Origin(v).(type) {
 		case *ssa.Call:
@@ -180,7 +190,7 @@ func loginText(v ssa.Value) ssa.Value {
 				v = x.Call.Args[0]
 				continue
 			}
-			if isLoginHeader(x) {
+			if partFlow.isText(x) {
 				return x
 			}
 		case *ssa.Extract: // _, password, ok := r.BasicAuth()
@@ -395,7 +405,7 @@ func (s *secretSettings) examinesSetting(v ssa.Value, depth int) bool {
 			return !ok || s.reads[variable] == nil
 		case *ssa.BinOp:
 			sides, ok := comparedTexts(x)
-			return !ok || loginText(sides[0]) == nil && loginText(sides[1]) == nil
+			return !ok || requestText(sides[0]) == nil && requestText(sides[1]) == nil
 		case *ssa.Call:
 			callee := engine.CalleeOf(&x.Call)
 			if staysEmpty.HasFunc(callee) {

@@ -70,12 +70,8 @@ func CheckRequestTokenLogs(c *inspect.Checker) {
 	}, writesValues)
 }
 
-// readsLogin reports whether call, of the function with this name, reads the token or the session of a client.
+// readsLogin reports whether call, of the function with this name, reads a standard header with a login.
 func readsLogin(call *ssa.Call, name string) bool {
-	if readsCookie.Has(name) {
-		args := argsAfterReceiver(call)
-		return len(args) > 0 && namesLoginCookie.Matches(constantText(args[0]))
-	}
 	return isLoginHeader(call) || name == "(*net/http.Request).BasicAuth"
 }
 
