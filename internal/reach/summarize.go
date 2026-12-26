@@ -61,6 +61,7 @@ func summarize(prog *engine.Program, res *lockset.Result, sizes types.Sizes) *Su
 		s.function(fi, locks)
 		s.data.function(fi, locks)
 		s.data.births.function(fi.Fn)
+		s.lockOrders(fi)
 		settings.examine(fi.Fn)
 	}
 	s.Settings = settings.found

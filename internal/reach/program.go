@@ -55,8 +55,9 @@ type Program struct {
 	// shared holds the objects that each function gets from requests.
 	shared map[string]map[binding]origin
 	// arrived keeps the results of arrivals.
-	arrived map[claim.Place][]arrival
-	data    []packageDatum
+	arrived   map[claim.Place][]arrival
+	data      []packageDatum
+	lockEdges []packageLockEdge
 
 	// values holds the functions that the program uses as values.
 	values map[string]bool
@@ -72,6 +73,11 @@ type Program struct {
 
 type packageDatum struct {
 	datum
+	pkg string
+}
+
+type packageLockEdge struct {
+	lockEdge
 	pkg string
 }
 
@@ -180,6 +186,9 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 				d.Uses = slices.DeleteFunc(slices.Clone(d.Uses), func(u use) bool { return made[ownerOf(u.Filled)] && !bare[ownerOf(u.Filled)] && !bare[u.Filled] })
 			}
 			p.data = append(p.data, packageDatum{d, s.Package})
+		}
+		for _, e := range s.LockOrders {
+			p.lockEdges = append(p.lockEdges, packageLockEdge{e, s.Package})
 		}
 		for name, methods := range s.Ifaces {
 			p.ifaces[name] = methods
