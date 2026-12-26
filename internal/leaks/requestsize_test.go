@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -60,6 +61,51 @@ func permitted(w http.ResponseWriter, r *http.Request) {
 		zero = 10
 	}
 	_ = make([]item, zero) // want "the number that Atoi gives is the size of new memory"
+}
+
+var allowed = map[int]bool{10: true, 25: true}
+
+func inList(r *http.Request, validate func(int) bool) {
+	a, _ := strconv.Atoi(r.FormValue("a"))
+	if !slices.Contains([]int{10, 25}, a) {
+		return
+	}
+	_ = make([]item, a)
+	b, _ := strconv.Atoi(r.FormValue("b"))
+	if !allowed[b] {
+		return
+	}
+	_ = make([]item, b)
+	c, _ := strconv.Atoi(r.FormValue("c"))
+	if !validate(c) {
+		return
+	}
+	_ = make([]item, c)
+}
+
+func parseText(text string) int {
+	n, _ := strconv.Atoi(text)
+	return n
+}
+
+func examinedText(r *http.Request) {
+	a := r.FormValue("a")
+	if a != "10" && a != "20" {
+		return
+	}
+	_ = make([]item, parseText(a))
+	b := r.FormValue("b")
+	if len(b) > 3 {
+		return
+	}
+	n, _ := strconv.Atoi(b)
+	_ = make([]item, n)
+	_ = make([]item, parseText(b))
+	c := r.FormValue("c")
+	if len(c) == 0 {
+		return
+	}
+	_ = make([]item, parseText(c)) // want "the number that parseText gives is the size of new memory"
 }
 
 func inClosure(r *http.Request, run func(func())) {

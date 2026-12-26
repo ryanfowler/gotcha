@@ -28,6 +28,8 @@ var (
 	getsMemory = engine.NewFuncSet(map[string]string{
 		"strings bytes": "Repeat", "slices": "Grow", "(*strings.Builder) (*bytes.Buffer)": "Grow",
 	})
+	// findsNumber matches the functions that search a number in a list of permitted numbers.
+	findsNumber = engine.NewFuncSet(map[string]string{"slices": "Contains BinarySearch"})
 	// permitsLarge has the options of a validator that each large number can satisfy.
 	permitsLarge = inspect.Words("required omitempty omitnil numeric number min gt gte dive")
 	// sizeTextFlow follows the text of a request to the function that gives its number.
@@ -268,10 +270,12 @@ func limitsNumberSeen(v ssa.Value, at ssa.Instruction, seen map[ssa.Value]bool) 
 			})
 		case *ssa.Slice, *ssa.IndexAddr, *ssa.Index:
 			return canPrecede(ref, at) // a large number causes a panic here, from which a server recovers
+		case *ssa.Lookup:
+			return canPrecede(ref, at) // a map can have the permitted numbers
 		case *ssa.Call:
-			callee := engine.CalleeOf(&x.Call)
-			return x != at && callee != nil && callee.Pkg() != nil && !engine.IsStdlibPkg(callee.Pkg().Path()) &&
-				inspect.CanRefuse(x) && canPrecede(x, at)
+			callee := engine.CalleeOf(&x.Call) // nil for a function in a variable
+			fromStdlib := callee != nil && callee.Pkg() != nil && engine.IsStdlibPkg(callee.Pkg().Path())
+			return x != at && (!fromStdlib || findsNumber.HasFunc(callee)) && inspect.CanRefuse(x) && canPrecede(x, at)
 		}
 		return false
 	})
@@ -327,7 +331,7 @@ func (s *sizeUses) isRequestNumber(v ssa.Value, from []*ssa.Call) bool {
 					return false
 				}
 			}
-			return result == 0 && isRequestText(x.Call.Args[0], from)
+			return result == 0 && isRequestText(x.Call.Args[0], x, from)
 		}
 		if givesNumber.HasFunc(callee) {
 			return result == 0
@@ -339,22 +343,34 @@ func (s *sizeUses) isRequestNumber(v ssa.Value, from []*ssa.Call) bool {
 	return false
 }
 
-// isRequestText reports whether v is a text of a request that the code does not examine, also in a parameter of a function
-// such as func parseLimit(text string, other int) int. from is as in requestNumber.
-func isRequestText(v ssa.Value, from []*ssa.Call) bool {
-	if text := sizeTextFlow.source(v, 0); text != nil {
-		return !sizeTextFlow.examines(text)
+// isRequestText reports whether v is a text of a request that the code does not examine before the call at, also in a
+// parameter of a function such as func parseLimit(text string, other int) int. from is as in requestNumber.
+func isRequestText(v ssa.Value, at *ssa.Call, from []*ssa.Call) bool {
+	flow := sizeTextFlow
+	flow.uses = func(call *ssa.Call, name string, arg ssa.Value) bool {
+		return call == at || sizeTextFlow.uses(call, name, arg)
+	}
+	if text := flow.source(v, 0); text != nil {
+		return !flow.examines(text) && !limitsTextLength(text, at)
 	}
 	if len(from) == 0 {
 		return false
 	}
-	flow := sizeTextFlow
 	for i, param := range from[0].Call.StaticCallee().Params {
-		if flow.parameter = param; flow.source(v, 0) != nil && !flow.examines(param) {
-			return sizeTextFlow.source(from[0].Call.Args[i], 0) != nil || isRequestText(from[0].Call.Args[i], from[1:])
+		if flow.parameter = param; flow.source(v, 0) != nil && !flow.examines(param) && !limitsTextLength(param, at) {
+			return isRequestText(from[0].Call.Args[i], from[0], from[1:])
 		}
 	}
 	return false
+}
+
+// limitsTextLength reports whether the code possibly refuses a long text before at, as in if len(text) > 3 { return }. A short
+// text cannot give a large number.
+func limitsTextLength(text ssa.Value, at *ssa.Call) bool {
+	return slices.ContainsFunc(*text.Referrers(), func(ref ssa.Instruction) bool {
+		call, ok := ref.(*ssa.Call)
+		return ok && inspect.IsBuiltin(&call.Call, "len") && limitsNumber(call, at)
+	})
 }
 
 // returnsNumber reports whether a result of fn is a number of a request without a limit, as in
@@ -394,19 +410,24 @@ func CheckRequestSizes(c *inspect.Checker) {
 				"a client can stop the server with a large number",
 				why+", and no code limits it, so one request can use all memory and stop the program; refuse a number that is too large",
 				[]report.Evidence{
-					{Pos: number.Pos(), Label: "the number of the request comes from here"},
+					{Pos: numberCall(number).Pos(), Label: "the number of the request comes from here"},
 					{Pos: size.at.Pos(), Label: label, Kind: report.StepConflict},
 				})
 		}
 	}
 }
 
+// numberCall returns the call that gives number, or number itself for a field of a request.
+func numberCall(number ssa.Value) ssa.Value {
+	if extract, ok := number.(*ssa.Extract); ok {
+		return extract.Tuple
+	}
+	return number
+}
+
 // numberName returns the words for number in a message.
 func numberName(number ssa.Value) string {
-	if extract, ok := number.(*ssa.Extract); ok {
-		number = extract.Tuple
-	}
-	if call, ok := number.(*ssa.Call); ok {
+	if call, ok := numberCall(number).(*ssa.Call); ok {
 		return "the number that " + engine.CalleeOf(&call.Call).Name() + " gives"
 	}
 	return "the field " + loadedField(number).Name() + " of the request"
