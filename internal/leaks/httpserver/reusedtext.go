@@ -45,7 +45,7 @@ func CheckReusedTexts(c *inspect.Checker) {
 			continue
 		}
 		reported := make(map[*ssa.Call]bool)
-		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			text, place := keptText(instr)
 			if text == nil || reported[text] || inspect.UnreachableBlock(instr.Block()) {
 				return false
@@ -55,7 +55,7 @@ func CheckReusedTexts(c *inspect.Checker) {
 			if !types.Identical(text.Type(), types.Typ[types.String]) {
 				copies = "bytes.Clone"
 			}
-			source := "c." + inspect.CalleeOf(&text.Call).Name()
+			source := "c." + engine.CalleeOf(&text.Call).Name()
 			finding := c.Emit(fn, report.RuleReusedRequestText, engine.PosOf(instr), engine.Frame(fn).RelString(c.Pass.Pkg),
 				"a text of the request is kept after the handler returns",
 				place+" keeps the result of "+source+" at "+c.At(text.Pos())+", but fiber uses the memory of this text again for the next request, so the text changes after the handler returns; copy it with "+copies,
@@ -106,7 +106,7 @@ func keptText(instr ssa.Instruction) (text *ssa.Call, place string) {
 			text = firstText(x, x.Val)
 		}
 	case *ssa.Call:
-		if place = "a map for all requests"; keepsArguments.HasFunc(inspect.CalleeOf(&x.Call)) && isSharedAddress(inspect.ReceiverOf(&x.Call)) {
+		if place = "a map for all requests"; keepsArguments.HasFunc(engine.CalleeOf(&x.Call)) && isSharedAddress(inspect.ReceiverOf(&x.Call)) {
 			text = firstText(x, inspect.ArgsOf(&x.Call)...)
 		}
 	}
@@ -186,7 +186,7 @@ func removesKey(update *ssa.MapUpdate) bool {
 		return ok && inspect.IsBuiltin(call.Common(), "delete") && types.Identical(call.Common().Args[0].Type(), update.Map.Type()) && isShared(call.Common().Args[0])
 	}
 	fn := update.Parent()
-	return inspect.AnyInstr(fn, removes) || slices.ContainsFunc(fn.AnonFuncs, func(inner *ssa.Function) bool { return inspect.AnyInstr(inner, removes) })
+	return engine.AnyInstr(fn, removes) || slices.ContainsFunc(fn.AnonFuncs, func(inner *ssa.Function) bool { return engine.AnyInstr(inner, removes) })
 }
 
 // textSearch is a search for a text of a request in the values that the instruction at uses.
@@ -213,7 +213,7 @@ func (s textSearch) find(v ssa.Value) *ssa.Call {
 	s.seen[v] = true
 	switch x := v.(type) {
 	case *ssa.Call:
-		callee := inspect.CalleeOf(&x.Call)
+		callee := engine.CalleeOf(&x.Call)
 		switch {
 		case givesReusedText.HasFunc(callee):
 			return x
@@ -226,7 +226,7 @@ func (s textSearch) find(v ssa.Value) *ssa.Call {
 			}
 		}
 	case *ssa.Extract:
-		if call, ok := x.Tuple.(*ssa.Call); ok && x.Index < 2 && sharesText.HasFunc(inspect.CalleeOf(&call.Call)) {
+		if call, ok := x.Tuple.(*ssa.Call); ok && x.Index < 2 && sharesText.HasFunc(engine.CalleeOf(&call.Call)) {
 			return s.find(call.Call.Args[0])
 		}
 	case *ssa.MakeInterface:

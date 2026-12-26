@@ -100,7 +100,7 @@ func CheckRequestPanics(c *inspect.Checker) {
 	}
 	var starts []*ssa.Call
 	c.EachNamedCall(func(_ *ssa.Function, call *ssa.Call, _ string) {
-		if startsFiber.HasFunc(inspect.CalleeOf(&call.Call)) {
+		if startsFiber.HasFunc(engine.CalleeOf(&call.Call)) {
 			starts = append(starts, call)
 		}
 	})
@@ -145,13 +145,13 @@ func recovers(fn *ssa.Function) bool {
 		call, ok := instr.(ssa.CallInstruction)
 		return ok && inspect.IsBuiltin(call.Common(), "recover")
 	}
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		deferred, ok := instr.(*ssa.Defer)
 		if !ok {
 			return callsRecover(instr)
 		}
 		callee := deferred.Call.StaticCallee()
-		return callee != nil && (namesRecover.Matches(callee.Name()) || inspect.AnyInstr(callee, callsRecover))
+		return callee != nil && (namesRecover.Matches(callee.Name()) || engine.AnyInstr(callee, callsRecover))
 	})
 }
 
@@ -160,12 +160,12 @@ func panicSites(pass *analysis.Pass, fn *ssa.Function) (sites []facts.PanicSite)
 	add := func(pos token.Pos, cause string, login bool) {
 		sites = append(sites, facts.PanicSite{At: inspect.ShortPosition(pass.Fset.Position(pos)), Cause: cause, Login: login})
 	}
-	inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.IndexAddr:
 			split, ok := engine.Origin(x.X).(*ssa.Call)
 			index, isConst := inspect.IntConst(x.Index)
-			if !ok || !isConst || index < 1 || !splitsParts.HasFunc(inspect.CalleeOf(&split.Call)) {
+			if !ok || !isConst || index < 1 || !splitsParts.HasFunc(engine.CalleeOf(&split.Call)) {
 				return false
 			}
 			text := fiberText(split.Call.Args[0])
@@ -178,7 +178,7 @@ func panicSites(pass *analysis.Pass, fn *ssa.Function) (sites []facts.PanicSite)
 			}
 			add(x.Pos(), "the "+partOfRequest(text)+" has too few parts", login)
 		case *ssa.Call:
-			if parsesOrPanics.HasFunc(inspect.CalleeOf(&x.Call)) {
+			if parsesOrPanics.HasFunc(engine.CalleeOf(&x.Call)) {
 				if text := fiberText(x.Call.Args[0]); text != nil && !isGuarded(pass, fn, text) {
 					add(x.Pos(), "the "+partOfRequest(text)+" is not a UUID", false)
 				}
@@ -210,7 +210,7 @@ func fiberText(v ssa.Value) *ssa.Call {
 		if !ok {
 			return nil
 		}
-		if callee := inspect.CalleeOf(&call.Call); givesFiberText.HasFunc(callee) {
+		if callee := engine.CalleeOf(&call.Call); givesFiberText.HasFunc(callee) {
 			return call
 		} else if !keepsMeaning.HasFunc(callee) {
 			return nil
@@ -222,34 +222,34 @@ func fiberText(v ssa.Value) *ssa.Call {
 
 // partOfRequest returns the words for the text that the call read gives.
 func partOfRequest(read *ssa.Call) string {
-	kind := map[string]string{"Get": "header", "Cookies": "cookie", "Params": "path parameter"}[inspect.CalleeOf(&read.Call).Name()]
+	kind := map[string]string{"Get": "header", "Cookies": "cookie", "Params": "path parameter"}[engine.CalleeOf(&read.Call).Name()]
 	return strings.TrimSpace(cmp.Or(kind, "parameter") + " " + constantKey(read))
 }
 
 // isLogin reports whether read gives the header Authorization or a cookie.
 func isLogin(read *ssa.Call) bool {
-	return readsCookies.HasFunc(inspect.CalleeOf(&read.Call)) || strings.EqualFold(constantKey(read), "Authorization")
+	return readsCookies.HasFunc(engine.CalleeOf(&read.Call)) || strings.EqualFold(constantKey(read), "Authorization")
 }
 
 // isLastHandler reports whether fn has the type of a handler, but does not call the next one.
 func isLastHandler(fn *ssa.Function) bool {
 	params, results := fn.Signature.Params(), fn.Signature.Results()
 	return params.Len() == 1 && isFiberContext(params.At(0).Type()) && results.Len() == 1 && inspect.IsError(results.At(0).Type()) &&
-		!inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		!engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			call, ok := instr.(ssa.CallInstruction)
-			return ok && continues.HasFunc(inspect.CalleeOf(call.Common()))
+			return ok && continues.HasFunc(engine.CalleeOf(call.Common()))
 		})
 }
 
 // measuresParts reports whether fn examines the number of parts that split, or the same call at a different place, gives.
 func measuresParts(fn *ssa.Function, split *ssa.Call) bool {
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		if !ok || !inspect.IsBuiltin(&call.Call, "len") {
 			return false
 		}
 		other, ok := engine.Origin(call.Call.Args[0]).(*ssa.Call)
-		if !ok || !splitsParts.HasFunc(inspect.CalleeOf(&other.Call)) || constantKey(other) != constantKey(split) { // the separator
+		if !ok || !splitsParts.HasFunc(engine.CalleeOf(&other.Call)) || constantKey(other) != constantKey(split) { // the separator
 			return false
 		}
 		return isSameText(fiberText(other.Call.Args[0]), fiberText(split.Call.Args[0]))
@@ -275,10 +275,10 @@ func isGuarded(pass *analysis.Pass, fn *ssa.Function, text *ssa.Call) bool {
 func examinesFiberText(pass *analysis.Pass, fn *ssa.Function, text *ssa.Call) bool {
 	key := constantKey(text)
 	same := func(v ssa.Value) bool { return isSameText(fiberText(v), text) }
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.Call:
-			callee := inspect.CalleeOf(&x.Call)
+			callee := engine.CalleeOf(&x.Call)
 			if callee == nil {
 				return inspect.IsBuiltin(&x.Call, "len") && same(x.Call.Args[0])
 			}
@@ -328,7 +328,7 @@ func examinesEntryOf(pass *analysis.Pass, data *ssa.Alloc, key string) bool {
 		}
 		return v == ssa.Value(data)
 	}
-	return inspect.AnyInstr(data.Parent(), func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(data.Parent(), func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.Lookup:
 			return x.CommaOk && isEntry(x)
@@ -343,7 +343,7 @@ func examinesEntryOf(pass *analysis.Pass, data *ssa.Alloc, key string) bool {
 			if inspect.FillsFromRequest(x) || !inspect.CanRefuse(x) {
 				return false
 			}
-			args, callee := inspect.ArgsOf(&x.Call), inspect.CalleeOf(&x.Call)
+			args, callee := inspect.ArgsOf(&x.Call), engine.CalleeOf(&x.Call)
 			return slices.ContainsFunc(args, isEntry) ||
 				callee != nil && callee.Pkg() != nil && inspect.InModule(pass, callee.Pkg()) && slices.ContainsFunc(args, isMap)
 		}
