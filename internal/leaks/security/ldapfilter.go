@@ -1,75 +1,170 @@
 package security
 
 import (
-	"fmt"
+	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
-	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// ldapPackages has the paths of the package ldap without the version.
-var ldapPackages = []string{"github.com/go-ldap/ldap", "gopkg.in/ldap.v"}
+const ldapPackages = "github.com/go-ldap/ldap/v* gopkg.in/ldap.v2 gopkg.in/ldap.v3"
 
-var (
-	// makesSearch matches the function that makes a search in a directory. Its argument searchFilter is the filter.
-	makesSearch = engine.NewFuncSet(map[string]string{"github.com/go-ldap/ldap/v* gopkg.in/ldap.v2 gopkg.in/ldap.v3": "NewSearchRequest"})
-	// onlyUsesName matches the functions that get a name or a filter, and do not examine it.
-	onlyUsesName = engine.NewFuncSet(map[string]string{
-		"github.com/go-ldap/ldap/v* gopkg.in/ldap.v2 gopkg.in/ldap.v3":                                                             "New*",
-		"(*github.com/go-ldap/ldap/v*.Conn) (github.com/go-ldap/ldap/v*.Client) (*gopkg.in/ldap.v2.Conn) (*gopkg.in/ldap.v3.Conn)": "*",
-	})
-)
-
+// searchFilter is the index of the filter in the arguments of ldap.NewSearchRequest.
 const searchFilter = 6
 
-var ldapSink = textSink{
-	place: facts.InLDAPFilter,
-	flow: requestFlow{
-		gives: givesRequestText,
-		builds: engine.NewFuncSet(map[string]string{
-			"strings": "TrimSpace TrimPrefix TrimSuffix ToLower ToUpper Replace ReplaceAll",
-			"fmt":     "Sprintf",
-		}),
-		uses: func(_ *ssa.Call, name string, _ ssa.Value) bool {
-			return onlyUsesName.Has(name) || name == "errors.New"
-		},
-	},
-	packages: ldapPackages,
-	inCall: func(_ *textUses, flow requestFlow, call *ssa.Call, _ string) []ssa.Value {
-		if !makesSearch.HasFunc(engine.CalleeOf(&call.Call)) || len(call.Call.Args) <= searchFilter {
-			return nil
-		}
-		return sourcesOf(flow, call.Call.Args[searchFilter])
-	},
-	inArgument: func(flow requestFlow, call *ssa.Call, param int) []ssa.Value {
-		return sourcesOf(flow, argumentOf(call, param))
+var (
+	makesSearch = engine.NewFuncSet(map[string]string{ldapPackages: "NewSearchRequest"})
+	// getsLDAPName matches the functions that get a name or a filter, and do not examine it.
+	getsLDAPName = engine.NewFuncSet(map[string]string{
+		ldapPackages: "New*",
+		"(*github.com/go-ldap/ldap/v*.Conn) (github.com/go-ldap/ldap/v*.Client) (*gopkg.in/ldap.v2.Conn) (*gopkg.in/ldap.v3.Conn)": "*",
+	})
+	replacesText = engine.NewFuncSet(map[string]string{"strings": "Replace ReplaceAll"})
+	// namesLDAPUser matches the names of parameters and fields with the name that a person gives for a login or a search.
+	namesLDAPUser = inspect.NameWords{Contains: inspect.Words("username loginname emailaddr"), Is: inspect.Words("user login uid userid email mail upn")}
+	// namesSafeText matches the names of texts and functions that tell about a check or a change of the text.
+	namesSafeText = inspect.NameWords{Contains: inspect.Words("escap safe sanit clean quot valid check match verif normal")}
+)
+
+// ldapFlow follows the name of a person into a filter.
+var ldapFlow = requestFlow{
+	isText: isPersonName,
+	builds: engine.NewFuncSet(map[string]string{
+		"strings": "TrimSpace TrimPrefix TrimSuffix ToLower ToUpper",
+		"fmt":     "Sprintf",
+	}),
+	uses: func(_ *ssa.Call, name string, _ ssa.Value) bool {
+		return getsLDAPName.Has(name) || name == "errors.New"
 	},
 }
 
-// CheckLDAPFilters reports the filters of a search in a directory that contain a text of a request:
+// isPersonName reports whether v is a text of a request, or a parameter or a field with the name of a person.
+func isPersonName(v ssa.Value) bool {
+	name := ""
+	switch x := v.(type) {
+	case *ssa.Call:
+		return givesRequestText.HasFunc(engine.CalleeOf(&x.Call)) && !readsParsedText(x)
+	case *ssa.Parameter:
+		name = x.Name()
+	case *ssa.UnOp:
+		if addr, ok := x.X.(*ssa.FieldAddr); ok {
+			if field, ok := engine.FieldVar(addr); ok && !strings.Contains(strings.ToLower(inspect.TypeName(addr.X.Type())), "conf") {
+				name = field.Name()
+			}
+		}
+	}
+	return inspect.IsString(v.Type()) && namesLDAPUser.Matches(name) && !namesSafeText.Matches(name)
+}
+
+// CheckLDAPFilters reports a search in a directory if its filter contains the name of a person without a change:
 //
-//	ldap.NewSearchRequest(base, scope, deref, 0, 0, false, "(uid="+r.FormValue("name")+")", nil, nil)
+//	func (d *Directory) Login(username, password string) error {
+//		request := ldap.NewSearchRequest(base, scope, deref, 0, 0, false, "(uid="+username+")", nil, nil)
 //
 // The text "*" then matches each person, and ")(" adds a condition. The rule is silent if the code possibly examines or
-// changes the text.
+// changes the name, also in a function of the package that gives it.
 func CheckLDAPFilters(c *inspect.Checker) {
-	eachPlaced(c, &ldapSink, func(fn *ssa.Function, call *ssa.Call, text placedText) {
-		why, label := "the filter contains "+requestTextName(text.source), "the text becomes a part of the filter here"
-		if text.inside {
-			callee := engine.CalleeOf(&call.Call).Name()
-			why = fmt.Sprintf("%s puts %s into the filter at %s", callee, requestTextName(text.source), text.at)
-			label = callee + " puts the text into a filter"
+	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, _ string) {
+		if len(call.Call.Args) <= searchFilter || isForTests(c, fn, call.Pos()) {
+			return
 		}
-		c.Emit(fn, report.RuleRequestInLDAP, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
-			"a client can change this LDAP filter",
-			why+", so a client can match other entries of the directory with \"*\" or add conditions; give the text to ldap.EscapeFilter first",
-			[]report.Evidence{
-				{Pos: text.source.Pos(), Label: "the text of the request comes from here"},
-				{Pos: call.Pos(), Label: label, Kind: report.StepConflict},
-			})
+		flow := ldapFlow
+		flow.at = call
+		for _, name := range filterNames(flow, call.Call.Args[searchFilter]) {
+			if flow.examinesText(name, 0) || callerExamines(c, name) {
+				continue
+			}
+			c.Emit(fn, report.RuleUnescapedLDAP, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+				"a name can change this LDAP filter",
+				"the filter contains "+personName(name)+" without ldap.EscapeFilter, so a client can match other entries of the directory with \"*\" or add conditions; use ldap.EscapeFilter",
+				[]report.Evidence{
+					{Pos: name.Pos(), Label: "the name comes from here"},
+					{Pos: call.Pos(), Label: "the name becomes a part of the filter here", Kind: report.StepConflict},
+				})
+			return
+		}
+	}, makesSearch)
+}
+
+// personName returns the words for name in a message.
+func personName(name ssa.Value) string {
+	switch x := name.(type) {
+	case *ssa.Parameter:
+		return "the parameter " + x.Name()
+	case *ssa.UnOp:
+		field, _ := engine.FieldVar(x.X.(*ssa.FieldAddr))
+		return "the field " + field.Name()
+	}
+	return requestTextName(name)
+}
+
+// filterNames returns the names of persons that are a value in filter, as in "(uid=" + name + ")". It does not return a name
+// that selects the attribute, as in "(" + name + "=x)".
+func filterNames(flow requestFlow, filter ssa.Value) (names []ssa.Value) {
+	if call, ok := engine.Origin(filter).(*ssa.Call); ok {
+		args := inspect.ArgsOf(&call.Call)
+		switch {
+		case replacesText.HasFunc(engine.CalleeOf(&call.Call)): // strings.ReplaceAll(filter, "%s", name)
+			if flow.render(args[2], &names) == clientText {
+				return names
+			}
+			return filterNames(flow, args[0])
+		case inspect.CalleeName(call) == "fmt.Sprintf" && !inspect.IsConst(args[0]): // the format is a setting of the program
+			for _, arg := range args[1:] {
+				flow.render(arg, &names)
+			}
+			return names
+		}
+	}
+	var sources []ssa.Value
+	text := flow.render(filter, &sources)
+	for i, before := range strings.SplitAfter(text, clientText)[:len(sources)] {
+		// The text before a value ends with "(uid=", or with "(uid=" and a different part of the value.
+		if last := strings.LastIndexAny(before, "=()"); last >= 0 && before[last] == '=' {
+			names = append(names, sources[i])
+		}
+	}
+	return names
+}
+
+// callerExamines reports whether a function of the package gives the parameter name, and its text is constant or a function
+// possibly made it safe.
+func callerExamines(c *inspect.Checker, name ssa.Value) bool {
+	param, ok := name.(*ssa.Parameter)
+	if !ok {
+		return false
+	}
+	index := slices.Index(param.Parent().Params, param)
+	return slices.ContainsFunc(c.Prog.Funcs, func(fn *ssa.Function) bool {
+		return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+			call, ok := instr.(*ssa.Call)
+			return ok && call.Call.StaticCallee() == param.Parent() && isSafeText(call.Call.Args[index])
+		})
 	})
+}
+
+// isSafeText reports whether text is constant, or comes from a function that possibly made it safe, or whether the code gives
+// it to a function with a name such as validateName.
+func isSafeText(text ssa.Value) bool {
+	text = engine.Origin(text)
+	if inspect.IsConst(text) || isSafeCall(text) {
+		return true
+	}
+	return text.Referrers() != nil && slices.ContainsFunc(*text.Referrers(), func(ref ssa.Instruction) bool {
+		call, ok := ref.(*ssa.Call)
+		return ok && isSafeCall(call)
+	})
+}
+
+func isSafeCall(v ssa.Value) bool {
+	call, ok := v.(*ssa.Call)
+	if !ok {
+		return false
+	}
+	callee := engine.CalleeOf(&call.Call)
+	return callee != nil && namesSafeText.Matches(callee.Name())
 }

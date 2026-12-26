@@ -6,109 +6,105 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-func TestRequestInLDAPFilter(t *testing.T) {
-	runFiles(t, report.RuleRequestInLDAP, map[string]string{
+func TestUnescapedLDAPFilter(t *testing.T) {
+	runFiles(t, report.RuleUnescapedLDAP, map[string]string{
 		"github.com/go-ldap/ldap/v3/ldap.go": `package ldap
 
 type Control interface{ String() string }
 type SearchRequest struct{ Filter string }
 type Conn struct{}
 
-func (c *Conn) Bind(name, password string) error        { return nil }
+func (c *Conn) Bind(name, password string) error          { return nil }
 func (c *Conn) Search(r *SearchRequest) ([]string, error) { return nil, nil }
-func EscapeFilter(filter string) string                  { return filter }
+func EscapeFilter(filter string) string                   { return filter }
 func NewSearchRequest(base string, scope, deref, size, time int, typesOnly bool, filter string, attributes []string, controls []Control) *SearchRequest {
 	return nil
-}
-`,
-		"dir/dir.go": `package dir
-
-import (
-	"fmt"
-
-	"github.com/go-ldap/ldap/v3"
-)
-
-func Login(c *ldap.Conn, username, password string) error {
-	if username == "" {
-		return fmt.Errorf("no name")
-	}
-	req := ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, fmt.Sprintf("(&(objectClass=person)(uid=%s))", username), nil, nil)
-	if _, err := c.Search(req); err != nil {
-		return fmt.Errorf("search %s: %w", username, err)
-	}
-	return c.Bind("uid="+username, password)
-}
-
-func Safe(c *ldap.Conn, username string) {
-	c.Search(ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, "(uid="+ldap.EscapeFilter(username)+")", nil, nil))
 }
 `,
 		"p/p.go": `package p
 
 import (
-	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
-
-	"dir"
 
 	"github.com/go-ldap/ldap/v3"
 )
 
+type person struct{ Username, Password string }
+type config struct{ UserFilter, UserAttr, Username string }
+
 var conn *ldap.Conn
-var userFilter = "(uid=%s)"
 
 func search(filter string) {
 	conn.Search(ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, filter, nil, nil))
 }
 
-func direct(w http.ResponseWriter, r *http.Request) {
-	ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, "(uid="+r.FormValue("name")+")", nil, nil) // want "the filter contains the text that FormValue gives"
-	search("(cn=" + r.FormValue("cn") + ")") // want "search puts the text that FormValue gives into the filter"
-	dir.Login(conn, r.FormValue("user"), r.FormValue("password")) // want "Login puts the text that FormValue gives into the filter at dir.go:"
-	dir.Safe(conn, r.FormValue("other"))
-}
-
-func replaced(w http.ResponseWriter, r *http.Request) {
-	search(strings.ReplaceAll(userFilter, "%s", r.FormValue("name"))) // want "search puts"
-	search("(uid=" + strings.ReplaceAll(r.FormValue("name"), "*", "") + ")")
-}
-
-func body(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Username, Password string }
-	json.NewDecoder(r.Body).Decode(&in)
-	dir.Login(conn, in.Username, in.Password) // want "Login puts the field Username of the request into the filter"
-}
-
-func examined(w http.ResponseWriter, r *http.Request) {
-	name := r.FormValue("name")
-	if strings.ContainsAny(name, "*()|&") {
-		return
-	}
-	search("(uid=" + name + ")")
-}
-
 func find(name string) (id int, err error) { return 0, nil }
 
-func laterUse(w http.ResponseWriter, r *http.Request) {
-	name := r.FormValue("later")
-	search("(uid=" + name + ")") // want "search puts"
-	if _, err := find(name); err != nil {
-		return
+func Login(username, password string) error {
+	if username == "" {
+		return errors.New("no name")
 	}
+	username = strings.TrimSpace(username)
+	req := ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, fmt.Sprintf("(&(objectClass=person)(uid=%s))", username), nil, nil) // want "the filter contains the parameter username without ldap.EscapeFilter"
+	if _, err := conn.Search(req); err != nil {
+		return fmt.Errorf("search %s: %w", username, err)
+	}
+	if _, err := find(username); err != nil { // the search is before this
+		return err
+	}
+	return conn.Bind("uid="+username, password)
 }
 
-func earlierUse(w http.ResponseWriter, r *http.Request) {
-	name := r.FormValue("earlier")
-	if _, err := find(name); err != nil {
-		return
-	}
-	search("(uid=" + name + ")")
+func (c config) byField(p *person) {
+	ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, "("+c.UserAttr+"="+p.Username+")", nil, nil) // want "the filter contains the field Username"
 }
 
-func otherArgument(w http.ResponseWriter, r *http.Request) {
-	ldap.NewSearchRequest(r.FormValue("base"), 2, 0, 0, 0, false, "(uid=a)", nil, nil)
+func (c config) byTemplate(user string) {
+	ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, strings.ReplaceAll(c.UserFilter, "%s", user), nil, nil) // want "the parameter user"
+	ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, fmt.Sprintf(c.UserFilter, user), nil, nil) // want "the parameter user"
+}
+
+func byRequest(w http.ResponseWriter, r *http.Request) {
+	ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, "(cn=*"+r.FormValue("q")+"*)", nil, nil) // want "the filter contains the text that FormValue gives"
+}
+
+func Escaped(username string) {
+	username = ldap.EscapeFilter(username)
+	ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, "(uid="+username+")", nil, nil)
+	ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, "(uid="+strings.ReplaceAll(username, "*", "")+")", nil, nil)
+}
+
+var names = regexp.MustCompile("^[a-z]+$")
+
+func Examined(username string) error {
+	if !names.MatchString(username) {
+		return errors.New("wrong name")
+	}
+	ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, "(uid="+username+")", nil, nil)
+	return nil
+}
+
+func Known(username string) error {
+	if _, err := find(username); err != nil {
+		return err
+	}
+	ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, "(uid="+username+")", nil, nil)
+	return nil
+}
+
+func Caller(name string) { byUser(ldap.EscapeFilter(name)) }
+
+func byUser(user string) {
+	ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, "(uid="+user+")", nil, nil)
+}
+
+func Attribute(login string, c config) {
+	ldap.NewSearchRequest("uid="+login, 2, 0, 0, 0, false, "("+login+"=a)", nil, nil)
+	ldap.NewSearchRequest("dc=x", 2, 0, 0, 0, false, "(uid="+c.Username+")", nil, nil)
 }
 `,
 	}, "p")

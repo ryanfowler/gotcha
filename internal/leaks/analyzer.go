@@ -57,7 +57,6 @@ var factsOf = map[string][]*analysis.Analyzer{
 	report.RuleUnlimitedDecompression: {security.MemoryAnalyzer},
 	report.RuleUnlimitedImageSize:     {security.MemoryAnalyzer},
 	report.RuleRequestInMailHeader:    {security.TextAnalyzer},
-	report.RuleRequestInLDAP:          {security.TextAnalyzer},
 	report.RulePasswordInReply:        {security.PasswordAnalyzer},
 	report.RuleCodeInReply:            {security.JSONAnalyzer},
 	report.RuleIgnoredHashError:       {security.HashAnalyzer},
@@ -417,7 +416,7 @@ var checks = []checkEntry{
 	{report.RuleUnlimitedImageSize, security.CheckRequestImages},
 	{report.RuleConstantOAuthState, security.CheckConstantStates},
 	{report.RuleUnverifiedWebhook, security.CheckWebhooks},
-	{report.RuleRequestInLDAP, security.CheckLDAPFilters},
+	{report.RuleUnescapedLDAP, security.CheckLDAPFilters},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }

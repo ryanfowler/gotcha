@@ -98,10 +98,7 @@ func (f requestFlow) sourceSeen(v ssa.Value, depth int, seen map[*ssa.Phi]bool) 
 		}
 		if f.builds.HasFunc(callee) {
 			args := inspect.ArgsOf(&x.Call)
-			switch {
-			case engine.FuncIs(callee, "strings.Replace") || engine.FuncIs(callee, "strings.ReplaceAll"):
-				args = args[2:3] // the new text; the call possibly makes the first argument safe
-			case callee.Pkg().Path() == "strings":
+			if callee.Pkg().Path() == "strings" {
 				args = args[:1] // the other arguments are not a part of the result
 			}
 			for _, arg := range args {
