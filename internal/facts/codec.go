@@ -134,7 +134,7 @@ func (s *LockSummary) IsZero() bool {
 // Normalize sorts and deduplicates the index lists, and makes the two
 // booleans agree with their lists.
 func (s *UnsafeSummary) Normalize() {
-	for _, list := range []*[]int{&s.DerivedResults, &s.ReadOnlyResults, &s.ForeignResults, &s.MutatesByteSliceParam} {
+	for _, list := range []*[]int{&s.DerivedResults, &s.ReadOnlyResults, &s.SometimesReadOnly, &s.ForeignResults, &s.MutatesByteSliceParam} {
 		slices.Sort(*list)
 		*list = slices.Compact(*list)
 		if len(*list) == 0 {

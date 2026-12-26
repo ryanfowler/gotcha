@@ -201,7 +201,7 @@ func (c *checker) checkPoolDirectUses(fn *ssa.Function, directPuts []poolPutSite
 						{Pos: p.pos, Label: fmt.Sprintf("%s put into sync.Pool here", name), Kind: report.StepConflict},
 						{Pos: pos, Label: fmt.Sprintf("%s put into sync.Pool again here", name), Kind: report.StepConflict},
 					}
-					c.emit(fn, report.RulePoolUseAfterPut, pos, name,
+					c.emitTogether([]ssa.Instruction{p.instr, instr}, report.RulePoolUseAfterPut, pos, name,
 						fmt.Sprintf("%s is put into sync.Pool more than once", name),
 						fmt.Sprintf("%s is put into sync.Pool again here after already being put at %s; two goroutines can obtain the same object concurrently",
 							name, c.at(p.pos)),
@@ -211,7 +211,7 @@ func (c *checker) checkPoolDirectUses(fn *ssa.Function, directPuts []poolPutSite
 						{Pos: p.pos, Label: fmt.Sprintf("%s put into sync.Pool here", name), Kind: report.StepConflict},
 						{Pos: pos, Label: fmt.Sprintf("%s %s here after Put", name, kind), Kind: report.StepConflict},
 					}
-					c.emit(fn, report.RulePoolUseAfterPut, pos, name,
+					c.emitTogether([]ssa.Instruction{p.instr, instr}, report.RulePoolUseAfterPut, pos, name,
 						fmt.Sprintf("%s is used after sync.Pool.Put", name),
 						fmt.Sprintf("%s is %s here after being put into sync.Pool at %s; another goroutine can obtain and modify it concurrently",
 							name, kind, c.at(p.pos)),
@@ -235,7 +235,7 @@ func (c *checker) checkPoolDeferReturns(fn *ssa.Function, deferPuts []poolPutSit
 		}
 		retAliases := collectPoolAliases(fn, d.val)
 		reportedRetPos := make(map[token.Pos]bool)
-		emitDeferReturn := func(pos token.Pos) {
+		emitDeferReturn := func(at ssa.Instruction, pos token.Pos) {
 			if !pos.IsValid() {
 				pos = d.pos
 			}
@@ -248,7 +248,7 @@ func (c *checker) checkPoolDeferReturns(fn *ssa.Function, deferPuts []poolPutSit
 				{Pos: d.pos, Label: fmt.Sprintf("deferred sync.Pool.Put of %s registered here", name), Kind: report.StepConflict},
 				{Pos: pos, Label: fmt.Sprintf("%s (or data backed by it) returned here", name), Kind: report.StepConflict},
 			}
-			c.emit(fn, report.RulePoolUseAfterPut, pos, name,
+			c.emitTogether([]ssa.Instruction{d.instr, at}, report.RulePoolUseAfterPut, pos, name,
 				fmt.Sprintf("%s is returned while deferred sync.Pool.Put is active", name),
 				fmt.Sprintf("%s (or a slice/pointer backed by it) is returned here, but deferred sync.Pool.Put at %s returns it to the pool when this function exits; copy the data before returning",
 					name, c.at(d.pos)),
@@ -266,7 +266,7 @@ func (c *checker) checkPoolDeferReturns(fn *ssa.Function, deferPuts []poolPutSit
 				for _, res := range ret.Results {
 					if engine.Dominates(d.instr, ret) {
 						if isReturnedPoolAlias(res, d.val, retAliases, ret, d.fieldDetached) {
-							emitDeferReturn(ret.Pos())
+							emitDeferReturn(ret, ret.Pos())
 							continue
 						} else if retAliases[res] {
 							c.traceAt(ret.Pos(), "pool-use-after-put: silent (detached or caller-owned slice)")
@@ -298,7 +298,7 @@ func (c *checker) checkPoolDeferReturns(fn *ssa.Function, deferPuts []poolPutSit
 							pos = ret.Pos()
 						}
 						if isReturnedPoolAlias(st.Val, d.val, retAliases, ret, d.fieldDetached) {
-							emitDeferReturn(pos)
+							emitDeferReturn(st, pos)
 						} else if retAliases[st.Val] {
 							c.traceAt(pos, "pool-use-after-put: silent (detached or caller-owned slice)")
 						}
@@ -378,7 +378,7 @@ func (c *checker) checkPoolDoublePuts(fn *ssa.Function, directPuts, deferPuts []
 				{Pos: d1.pos, Label: fmt.Sprintf("deferred sync.Pool.Put of %s registered here", name), Kind: report.StepConflict},
 				{Pos: d2.pos, Label: fmt.Sprintf("duplicate deferred sync.Pool.Put of %s registered here", name), Kind: report.StepConflict},
 			}
-			c.emit(fn, report.RulePoolUseAfterPut, d2.pos, name,
+			c.emitTogether([]ssa.Instruction{d1.instr, d2.instr}, report.RulePoolUseAfterPut, d2.pos, name,
 				fmt.Sprintf("%s is put into sync.Pool more than once", name),
 				fmt.Sprintf("%s has a duplicate deferred sync.Pool.Put here (already deferred at %s); two goroutines can obtain the same object concurrently",
 					name, c.at(d1.pos)),
@@ -410,7 +410,7 @@ func (c *checker) checkPoolDoublePuts(fn *ssa.Function, directPuts, deferPuts []
 					Kind:  report.StepConflict,
 				})
 			}
-			c.emit(fn, report.RulePoolUseAfterPut, p.pos, name,
+			c.emitTogether([]ssa.Instruction{d.instr, p.instr}, report.RulePoolUseAfterPut, p.pos, name,
 				fmt.Sprintf("%s is put into sync.Pool more than once", name),
 				fmt.Sprintf("%s is put into sync.Pool here and again by deferred Put at %s; two goroutines can obtain the same object concurrently",
 					name, c.at(d.pos)),

@@ -63,7 +63,7 @@ func (r *Result) Of(v ssa.Value) Provenance {
 		return Provenance{Kind: ProvDerivedUintptr, OriginPos: t.origin, SafepointHit: t.hit.pos}
 	}
 	val := r.a.kind(v)
-	return Provenance{Kind: val.kind, OriginType: val.origin, OriginPos: val.pos}
+	return Provenance{Kind: val.kind, OriginType: val.origin, OriginPos: val.pos, Sometimes: val.sometimes}
 }
 
 // Mutated returns the arguments of a call through which the callee
@@ -383,6 +383,8 @@ type value struct {
 	// static is true for a pointer to a package variable. The garbage
 	// collector never frees or moves such memory.
 	static bool
+	// sometimes is Provenance.Sometimes.
+	sometimes bool
 }
 
 var (
@@ -394,7 +396,7 @@ func (v *value) equal(o *value) bool {
 	if v == nil || o == nil {
 		return v == o
 	}
-	return v.kind == o.kind && v.pos == o.pos && v.stringData == o.stringData && v.static == o.static &&
+	return v.kind == o.kind && v.pos == o.pos && v.stringData == o.stringData && v.static == o.static && v.sometimes == o.sometimes &&
 		(v.origin == o.origin || (v.origin != nil && o.origin != nil && types.Identical(v.origin, o.origin)))
 }
 
@@ -872,15 +874,16 @@ func (a *pkgAnalysis) callResult(call *ssa.Call, idx int, t types.Type) *value {
 	if len(callees) == 0 {
 		return defaultValue(t)
 	}
-	readOnly, foreign := true, true
+	readOnly, foreign, sometimes := true, true, false
 	for _, callee := range callees {
 		sum := a.summary(callee)
 		readOnly = readOnly && slices.Contains(sum.ReadOnlyResults, idx)
 		foreign = foreign && slices.Contains(sum.ForeignResults, idx)
+		sometimes = sometimes || slices.Contains(sum.SometimesReadOnly, idx)
 	}
 	switch {
 	case readOnly && isByteSlice(t):
-		return &value{kind: ProvReadOnlyBytes, pos: call.Pos()}
+		return &value{kind: ProvReadOnlyBytes, pos: call.Pos(), sometimes: sometimes}
 	case foreign:
 		return &value{kind: ProvForeign, pos: call.Pos()}
 	}
@@ -892,6 +895,12 @@ func (a *pkgAnalysis) builtinResult(b *ssa.Builtin, args []ssa.Value, pos token.
 	case "Add": // unsafe.Add(ptr, len)
 		return a.lookup(args[0])
 	case "StringData":
+		if made, ok := args[0].(*ssa.Call); ok {
+			if b, ok := made.Call.Value.(*ssa.Builtin); ok && b.Name() == "String" {
+				// unsafe.StringData(unsafe.String(ptr, n)) is ptr.
+				return a.lookup(made.Call.Args[0])
+			}
+		}
 		return &value{kind: ProvGoPtr, origin: types.Typ[types.Byte], pos: pos, stringData: true}
 	case "SliceData":
 		src := a.lookup(args[0])
@@ -955,6 +964,7 @@ func (a *pkgAnalysis) summarizeKinds(fn *ssa.Function) {
 	for i := range n {
 		foreign[i] = true
 	}
+	other := make([]bool, n) // whether a return gives a slice that is not read-only
 	returns := 0
 	for _, b := range fn.Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
@@ -969,10 +979,12 @@ func (a *pkgAnalysis) summarizeKinds(fn *ssa.Function) {
 			if kind == ProvReadOnlyBytes {
 				a.addIndex(&sum.ReadOnlyResults, i)
 				a.anyReadOnlyResult = true
+				other[i] = other[i] || a.lookup(res).sometimes
 			}
 			if c, isConst := res.(*ssa.Const); isConst && c.IsNil() {
 				continue // nil on an error path
 			}
+			other[i] = other[i] || kind != ProvReadOnlyBytes
 			if kind == ProvForeign {
 				sawForeign[i] = true
 			} else {
@@ -981,6 +993,9 @@ func (a *pkgAnalysis) summarizeKinds(fn *ssa.Function) {
 		}
 	}
 	for i := range n {
+		if other[i] && slices.Contains(sum.ReadOnlyResults, i) {
+			a.addIndex(&sum.SometimesReadOnly, i)
+		}
 		t := fn.Signature.Results().At(i).Type()
 		if returns > 0 && sawForeign[i] && foreign[i] && (isPointer(t) || isUnsafePointer(t)) {
 			a.addIndex(&sum.ForeignResults, i)

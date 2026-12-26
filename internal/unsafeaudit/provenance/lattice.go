@@ -61,6 +61,8 @@ type Provenance struct {
 	OriginType types.Type
 	// OriginPos is the position where the provenance started.
 	OriginPos token.Pos
+	// Sometimes is true if a value with the kind ProvReadOnlyBytes shares the memory of a string only on some paths.
+	Sometimes bool
 	// SafepointHit is the position of a GC safepoint that a
 	// ProvDerivedUintptr value crossed, or NoPos.
 	SafepointHit token.Pos

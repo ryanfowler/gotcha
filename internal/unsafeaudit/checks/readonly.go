@@ -2,6 +2,7 @@ package checks
 
 import (
 	"fmt"
+	"go/token"
 	"go/types"
 
 	"golang.org/x/tools/go/ssa"
@@ -28,14 +29,14 @@ func (c *checker) checkReadOnly(fn *ssa.Function, instr ssa.Instruction) {
 			return
 		}
 		if origin, ok := c.readOnly(ia.X); ok {
-			c.emit(fn, report.RuleReadonlyMutation, x.Pos(),
+			c.emitTogether(instrAt(fn, origin.OriginPos), x, mixed(origin), report.RuleReadonlyMutation, x.Pos(),
 				"write to a byte slice that shares the memory of a string; copy the string first",
 				report.Evidence{Pos: origin.OriginPos, Label: "byte slice made from a string"})
 		}
 	case ssa.CallInstruction:
 		for _, arg := range c.prov.Mutated(x) {
 			if origin, ok := c.readOnly(arg); ok {
-				c.emit(fn, report.RuleReadonlyMutation, instr.Pos(), fmt.Sprintf(
+				c.emitTogether(instrAt(fn, origin.OriginPos), instr, mixed(origin), report.RuleReadonlyMutation, instr.Pos(), fmt.Sprintf(
 					"byte slice that shares the memory of a string is passed to %s, which writes to it; copy the string first",
 					provenance.CalleeName(x)),
 					report.Evidence{Pos: origin.OriginPos, Label: "byte slice made from a string"})
@@ -48,6 +49,26 @@ func (c *checker) checkReadOnly(fn *ssa.Function, instr ssa.Instruction) {
 func (c *checker) readOnly(v ssa.Value) (provenance.Provenance, bool) {
 	p := c.prov.Of(v)
 	return p, p.Kind == provenance.ProvReadOnlyBytes
+}
+
+// mixed returns the assumption about a slice that shares the memory of a string only on some paths, if there is one.
+func mixed(origin provenance.Provenance) []string {
+	if !origin.Sometimes {
+		return nil
+	}
+	return []string{"The called function returns the memory of the string. It can also return other memory."}
+}
+
+// instrAt returns the instruction of fn with the position pos that gives a value, or nil.
+func instrAt(fn *ssa.Function, pos token.Pos) ssa.Instruction {
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if _, ok := instr.(ssa.Value); ok && pos.IsValid() && instr.Pos() == pos {
+				return instr
+			}
+		}
+	}
+	return nil
 }
 
 // checkLegacyHeader implements legacy-header: a slice or a string made from

@@ -146,7 +146,7 @@ func New(cfg Config) (*Suite, error) {
 		if modules[report.ModuleRaces] {
 			locksetDep = lockset.AccessAnalyzer
 		}
-		appendDep(locksetDep, lockset.NoWaitAnalyzer, callbacks.ForDependencies(locksetDep))
+		appendDep(locksetDep, lockset.NoWaitAnalyzer, outcome.Analyzer, callbacks.ForDependencies(locksetDep))
 	}
 	// The summaries are necessary for more than the rules that make a claim: Finish also uses them to tell if a request
 	// runs the code of any other finding. The module leaks does without this, except for rules marked NeedsReach.
@@ -159,6 +159,9 @@ func New(cfg Config) (*Suite, error) {
 			Rules:        s.rules,
 		}
 		s.Analyzers = append(s.Analyzers, checks.NewAnalyzer(checksCfg))
+		if s.rules[report.RuleReadonlyMutation] || s.rules[report.RuleUnsafeAlign] {
+			appendDep(outcome.Analyzer)
+		}
 		if checksCfg.NeedsProvenance() {
 			appendDep(provenance.FactsOnlyAnalyzer)
 			s.depFilters[provenance.FactsOnlyAnalyzer] = func(pkg *types.Package, info *types.Info, pkgFacts func() []analysis.PackageFact) bool {

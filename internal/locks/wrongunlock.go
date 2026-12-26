@@ -5,6 +5,8 @@ import (
 	"go/token"
 	"slices"
 
+	"golang.org/x/tools/go/ssa"
+
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/lockset"
@@ -62,7 +64,11 @@ func (ds *deadlockState) checkMismatchedUnlocks() {
 					})
 				}
 			}
-			ds.emit(fi.Fn, report.RuleMismatchedUnlock, rel.Pos, name,
+			steps := []ssa.Instruction{acq.Instr, rel.Instr}
+			if len(fi.Releases) > 1 {
+				steps = append(steps, rel.At) // possibly, another return releases the lock correctly
+			}
+			ds.emitTogether(steps, report.RuleMismatchedUnlock, rel.Pos, name,
 				fmt.Sprintf("%s is released with %s instead of %s", name, lockOpName(rel.Mode, false), lockOpName(heldMode, false)),
 				msg, evidence)
 		}
@@ -142,7 +148,7 @@ func (ds *deadlockState) checkDoubleUnlocks() {
 					Kind:  report.StepConflict,
 				})
 			}
-			ds.emit(fi.Fn, report.RuleDoubleUnlock, pos, name,
+			ds.emitTogether([]ssa.Instruction{acq.Instr, rel.Instr, rel.At}, report.RuleDoubleUnlock, pos, name,
 				fmt.Sprintf("%s is unlocked more than once", name),
 				msg, evidence)
 		}

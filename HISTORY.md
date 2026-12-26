@@ -1848,6 +1848,10 @@ The analysis changed in these ways:
   `likely`: the 12 real ones depend on a setting, a flag, or an argument, and the other one was the last proof in correct code. A
   first version examined the phi values of an error again for each way to them. It needed more than 10 minutes for minio, and now
   needs 5 seconds.
+- The same is true for the rules about locks, closed channels, pools, wait groups, string memory, and `unsafe` casts. In the
+  complete corpus, 2 real findings changed to `likely`. A test runs a program with the defect for each rule that can be
+  `proven`, and a similar correct program. It showed that `readonly-mutation` took a string from `unsafe.String` as memory
+  that is always read-only, and that a late `t.Log` does not always panic.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

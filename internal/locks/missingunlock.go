@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -11,6 +12,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/lockset"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -396,15 +398,39 @@ func (ds *deadlockState) checkMissingUnlocks() {
 						Kind:  report.StepConflict,
 					},
 				}
-				ds.emit(fi.Fn, report.RuleMissingUnlock, pos, name,
+				assumptions, possible := ds.keepsLock(fi, acq, lr.Ret)
+				if !possible {
+					continue
+				}
+				f := ds.emit(fi.Fn, report.RuleMissingUnlock, pos, name,
 					fmt.Sprintf("%s is not released on this return path", name),
 					fmt.Sprintf("lock %s was acquired with %s at %s and is released on another path, but this return leaves it locked",
 						name, acqOp, ds.r.atPos(acq.Pos)),
 					evidence)
+				assume(f, assumptions)
 				break
 			}
 		}
 	}
+}
+
+// keepsLock tells if a run gets from acq to ret without a release of the lock; see outcome.Results.Together.
+func (ds *deadlockState) keepsLock(fi *lockset.FuncInfo, acq *lockset.LockAcquire, ret *ssa.Return) (assumptions []string, possible bool) {
+	assumptions, possible = ds.r.outcomes.Together(acq.Instr, ret)
+	if !possible || len(assumptions) == 0 {
+		return assumptions, possible
+	}
+	// Possibly, each way after a condition keeps the lock, but gets to different returns.
+	open, holds, found := ds.r.outcomes.WayToReturn(acq.Instr, func(instr ssa.Instruction) bool {
+		return slices.ContainsFunc(fi.Releases, func(rel *lockset.LockRelease) bool { return rel.Key == acq.Key && rel.Instr == instr })
+	}, nil)
+	switch {
+	case found && open == nil:
+		return nil, true
+	case found:
+		return []string{outcome.Doubt(ds.r.pass.Fset, open, holds)}, true
+	}
+	return assumptions, true
 }
 
 func isUnexportedLockKey(k engine.LockKey) bool {

@@ -120,7 +120,7 @@ func (c *checker) checkTestEnd(s *summary) {
 			}
 			evidence := []report.Evidence{{Pos: g.pos, Label: "goroutine starts"}}
 			c.emit(s.fn, report.RuleTestEnd, x.pos, x.loc.String(), fmt.Sprintf("%s is used after the test can end", x.loc), fmt.Sprintf(
-				"%s is used in the goroutine that starts at %s, and the test can end before that; the use then panics",
+				"%s is used in the goroutine that starts at %s, and the test can end before that; the use can then panic",
 				x.loc, c.at(g.pos)), addAccess(evidence, x, "in the goroutine"))
 			break
 		}

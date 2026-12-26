@@ -3,6 +3,7 @@ package locks
 import (
 	"fmt"
 	"go/token"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -53,11 +54,16 @@ func (ds *deadlockState) checkSelfDeadlocks() {
 					continue
 				}
 			}
+			assumptions, possible := ds.lockedBefore(fi, acq.Key, acq.Instr, acq.HeldState().MustLocal(acq.Key))
+			if !possible {
+				continue
+			}
 			name := lockDisplayName(fi.Fn, acq.Key)
 			msg := selfDeadlockMsg(name, heldMode, acq.Mode)
 			f := ds.emit(fi.Fn, report.RuleSelfDeadlock, acq.Pos, name, fmt.Sprintf("%s is locked while already held", name), msg, []report.Evidence{
 				{Pos: acq.Pos, Label: fmt.Sprintf("%s acquired here while already held", name), Kind: report.StepConflict},
 			})
+			assume(f, assumptions)
 			if heldMode == facts.LockShared && acq.Mode == facts.LockShared {
 				ds.needsWriter(f, fi.Fn, acq.Key, acq.Instr, acq.HeldState())
 			}
@@ -126,6 +132,10 @@ func (ds *deadlockState) checkSelfDeadlocks() {
 						continue
 					}
 				}
+				assumptions, possible := ds.lockedBefore(fi, callerKey, cs.Instr, cs.Held.MustLocal(callerKey))
+				if !possible {
+					continue
+				}
 				hops := reconstructHops(uncond, ua)
 				name := lockDisplayName(fi.Fn, callerKey)
 				pos := cs.Instr.Pos()
@@ -164,6 +174,7 @@ func (ds *deadlockState) checkSelfDeadlocks() {
 					Kind:  report.StepConflict,
 				})
 				f := ds.emit(fi.Fn, report.RuleSelfDeadlock, pos, name, fmt.Sprintf("%s is locked while already held", name), msg, evidence)
+				assume(f, assumptions)
 				if heldMode == facts.LockShared && ua.acq.Mode == facts.LockShared {
 					ds.needsWriter(f, fi.Fn, callerKey, cs.Instr, cs.Held)
 				}
@@ -171,6 +182,51 @@ func (ds *deadlockState) checkSelfDeadlocks() {
 			}
 		}
 	}
+}
+
+// lockedBefore tells if a run takes the lock key and then does at, which is an instruction of fi; see
+// outcome.Results.Together. local tells that fi takes the lock itself. Otherwise, its callers hold the lock.
+func (ds *deadlockState) lockedBefore(fi *lockset.FuncInfo, key engine.LockKey, at ssa.Instruction, local bool) (assumptions []string, possible bool) {
+	if local {
+		steps := []ssa.Instruction{at}
+		if acq := dominatingAcquire(fi.Acquires, key, at); acq != nil && acq.Instr != at {
+			steps = []ssa.Instruction{acq.Instr, at}
+		}
+		return ds.r.outcomes.Together(steps...)
+	}
+	return ds.heldByCaller(fi, key, make(map[*ssa.Function]bool))
+}
+
+// heldByCaller tells if a run calls fi while a caller holds the lock key.
+func (ds *deadlockState) heldByCaller(fi *lockset.FuncInfo, key engine.LockKey, seen map[*ssa.Function]bool) (assumptions []string, possible bool) {
+	seen[fi.Fn] = true
+	known := false // whether a caller is known
+	for _, caller := range ds.r.locks.Funcs {
+		for _, cs := range caller.Calls {
+			if cs.Async || seen[caller.Fn] || !slices.Contains(cs.Callees, fi.Fn) {
+				continue
+			}
+			inCaller, ok := lockset.KeyInCaller(key, cs.Instr.Common(), fi.Fn, caller.Fn)
+			if !ok {
+				continue
+			}
+			var open []string
+			var can bool
+			if cs.Held.MustLocal(inCaller) {
+				open, can = ds.lockedBefore(caller, inCaller, cs.Instr, true)
+			} else {
+				open, can = ds.heldByCaller(caller, inCaller, seen)
+			}
+			if can && len(open) == 0 {
+				return nil, true
+			}
+			known, possible = true, possible || can
+			if len(assumptions) == 0 {
+				assumptions = open
+			}
+		}
+	}
+	return assumptions, possible || !known
 }
 
 // buildUncondAcquires computes, for each function in the package, the locks it
