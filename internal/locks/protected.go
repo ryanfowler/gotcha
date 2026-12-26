@@ -975,6 +975,11 @@ func (p *protection) claimWith(a *dataAccess, writes []*dataAccess) *claim.Claim
 		return nil
 	}
 	c := &claim.Claim{Use: claim.Access{Place: claim.PlaceAt(a.fi.Fn, use), Write: a.write, Ordered: p.ordersData(a)}}
+	if a.from == nil {
+		if fa, ok := a.base.(*ssa.FieldAddr); ok {
+			c.Private = p.privateParamAt(a.fi, fa, a.instr)
+		}
+	}
 	for _, w := range writes {
 		if !w.write || w.private || setOnce(w) {
 			continue

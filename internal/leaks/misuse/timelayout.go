@@ -65,11 +65,7 @@ func hasOtherSyntax(layout string) bool {
 
 // CheckTimeLayouts reports the constant time layouts that have a wrong element.
 func CheckTimeLayouts(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		i, ok := layoutUsers[name]
-		if !ok {
-			return
-		}
+	inspect.EachCallInMap(c, layoutUsers, func(fn *ssa.Function, call *ssa.Call, _ string, i int) {
 		text, ok := inspect.StringConst(call.Call.Args[i])
 		if !ok {
 			return

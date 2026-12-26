@@ -1,6 +1,7 @@
 package reach
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/claim"
@@ -70,5 +71,58 @@ func TestSettle(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDeadlockTrigger(t *testing.T) {
+	p := Join([]*Summary{{
+		Package: "p",
+		Entries: []entry{
+			{Func: "p.orderAB", Frame: []root{{Type: "p.S"}}, In: "p.main"},
+			{Func: "p.orderBA", Frame: []root{{Type: "p.S"}}, In: "p.main"},
+		},
+	}})
+	c := &claim.Claim{
+		Use:      claim.Access{Place: claim.Place{Func: "p.orderBA"}},
+		Changes:  []claim.Access{{Place: claim.Place{Func: "p.orderAB"}}},
+		Deadlock: true,
+	}
+	f := claim.Of(report.Finding{
+		Rule:    report.RuleLockOrder,
+		Package: "p",
+		Symbol:  "p.orderBA:S.a<->S.b",
+		Line:    10,
+		Impact:  report.Impact{Confidence: report.ConfidenceLikely},
+	}, c)
+	got := p.Settle([]claim.Finding{f})
+	if len(got) != 1 {
+		t.Fatalf("got %d findings, want 1", len(got))
+	}
+	if !strings.Contains(got[0].Trigger, "runs the opposite lock order") {
+		t.Errorf("Trigger = %q, want substring %q", got[0].Trigger, "runs the opposite lock order")
+	}
+}
+
+func TestProtectedDataPrivateSuppressed(t *testing.T) {
+	p := Join([]*Summary{{
+		Package: "p",
+		Calls: []call{
+			{Caller: "p.New", Callee: "p.initField", New: []int{0}},
+		},
+	}})
+	c := &claim.Claim{
+		Use:     claim.Access{Place: claim.Place{Func: "p.initField"}},
+		Changes: []claim.Access{{Place: claim.Place{Func: "p.write"}}},
+		Private: &claim.Place{Func: "p.initField"},
+	}
+	f := claim.Of(report.Finding{
+		Rule:    report.RuleProtectedData,
+		Package: "p",
+		Symbol:  "p.initField:S.x",
+		Line:    20,
+		Impact:  report.Impact{Confidence: report.ConfidenceLikely},
+	}, c)
+	if got := p.Settle([]claim.Finding{f}); len(got) != 0 {
+		t.Fatalf("got %d findings for private protected-data access, want 0", len(got))
 	}
 }

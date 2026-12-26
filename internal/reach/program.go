@@ -558,7 +558,7 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 				continue
 			}
 			if o.evidence > claim.None {
-				f.Trigger = trigger(o.use, o.change)
+				f.Trigger = trigger(o.use, o.change, c.Deadlock)
 				if o.evidence == claim.Proof {
 					f.Prove(f.Trigger)
 				}
@@ -617,15 +617,22 @@ func (r run) String() string {
 	return "a request for the handler " + name
 }
 
-func trigger(use, change run) string {
+func trigger(use, change run, deadlock bool) string {
 	if use.fn == change.fn && !use.goroutine {
+		if deadlock {
+			return fmt.Sprintf("Two requests run the handler %s in opposite lock orders at the same time.", strings.TrimPrefix(use.String(), "a request for the handler "))
+		}
 		return fmt.Sprintf("Two requests run the handler %s at the same time.", strings.TrimPrefix(use.String(), "a request for the handler "))
 	}
 	text := use.String()
 	if change.fn == "" {
 		return strings.ToUpper(text[:1]) + text[1:] + " runs the marked code while other code changes the data with sync/atomic."
 	}
-	return fmt.Sprintf("%s runs the marked code while %s changes the data.", strings.ToUpper(text[:1])+text[1:], change)
+	action := "changes the data"
+	if deadlock {
+		action = "runs the opposite lock order"
+	}
+	return fmt.Sprintf("%s runs the marked code while %s %s.", strings.ToUpper(text[:1])+text[1:], change, action)
 }
 
 // shortName returns the name of a function without the directories of its

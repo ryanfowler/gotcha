@@ -93,6 +93,14 @@ type Result struct {
 	Findings []claim.Finding
 }
 
+// AllFindings implements claim.Result.
+func (r *Result) AllFindings() []claim.Finding {
+	if r == nil {
+		return nil
+	}
+	return r.Findings
+}
+
 // Analyzer is the races module with the default configuration.
 var Analyzer = NewAnalyzer(Config{})
 
@@ -100,7 +108,7 @@ var Analyzer = NewAnalyzer(Config{})
 func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	cfg.Rules = maps.Clone(cfg.Rules)
 	cfg.IfSupported = maps.Clone(cfg.IfSupported)
-	requires := []*analysis.Analyzer{engine.Syntax, engine.Analyzer, lockset.Analyzer}
+	requires := []*analysis.Analyzer{engine.Syntax, report.MetaAnalyzer, engine.Analyzer, lockset.Analyzer}
 	if cfg.FactsOnly {
 		requires = []*analysis.Analyzer{engine.Analyzer, lockset.AccessAnalyzer}
 	}

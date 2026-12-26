@@ -29,8 +29,8 @@ func CheckTruncates(c *inspect.Checker) {
 	if inspect.IsTestPackage(c.Pass.Pkg.Path()) {
 		return
 	}
-	c.EachNamedCall(func(fn *ssa.Function, open *ssa.Call, name string) {
-		if name != "os.OpenFile" || inspect.UnreachableBlock(open.Block()) || c.HelpsTestsAt(fn.Pos()) || !keepsContent(&open.Call) {
+	c.EachCallTo(func(fn *ssa.Function, open *ssa.Call, _ string) {
+		if inspect.UnreachableBlock(open.Block()) || c.HelpsTestsAt(fn.Pos()) || !keepsContent(&open.Call) {
 			return
 		}
 		file := inspect.Acquired(open).Value
@@ -41,7 +41,7 @@ func CheckTruncates(c *inspect.Checker) {
 		if onlyWrites(file, &write) && write != nil && !isNewFile(c, open, open.Call.Args[0], 0) {
 			reportTruncate(c, fn, open, write)
 		}
-	})
+	}, "os.OpenFile")
 }
 
 // keepsContent reports whether call opens a file for a write, makes the file if it does not

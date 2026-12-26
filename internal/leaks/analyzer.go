@@ -71,18 +71,56 @@ func FactAnalyzers(cfg Config) []*analysis.Analyzer {
 	return needed
 }
 
-// Result is the output of the leaks module for one package.
+// ModuleFactAnalyzers returns the fact analyzers needed by the enabled rules of module.
+func ModuleFactAnalyzers(cfg Config, module string) []*analysis.Analyzer {
+	return FactAnalyzers(filterModule(cfg, module))
+}
+
+func filterModule(cfg Config, module string) Config {
+	filtered := make(map[string]bool)
+	for _, rule := range report.Rules {
+		if rule.Module == module && cfg.Enabled(rule.ID) {
+			filtered[rule.ID] = true
+		}
+	}
+	cfg.Rules = filtered
+	return cfg
+}
+
+// Result is the output of the leaks or security module for one package.
 type Result struct {
 	Findings []claim.Finding
 }
 
-// NewAnalyzer returns a leaks analyzer with the given configuration.
+// AllFindings implements claim.Result.
+func (r *Result) AllFindings() []claim.Finding {
+	if r == nil {
+		return nil
+	}
+	return r.Findings
+}
+
+// NewAnalyzer returns a combined leaks and security analyzer with the given configuration.
 func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	cfg.Rules = maps.Clone(cfg.Rules)
+	return newAnalyzer("gotchaleaks", "reports leaks of goroutines and resources, mistakes in the use of common packages, and vulnerabilities", cfg)
+}
+
+// NewLeaksAnalyzer returns the analyzer for the leaks module only.
+func NewLeaksAnalyzer(cfg Config) *analysis.Analyzer {
+	return newAnalyzer("gotchaleaks", "reports leaks of goroutines and resources, and mistakes in the use of common packages", filterModule(cfg, report.ModuleLeaks))
+}
+
+// NewSecurityAnalyzer returns the analyzer for the security module only.
+func NewSecurityAnalyzer(cfg Config) *analysis.Analyzer {
+	return newAnalyzer("gotchasecurity", "reports security vulnerabilities in Go code", filterModule(cfg, report.ModuleSecurity))
+}
+
+func newAnalyzer(name, doc string, cfg Config) *analysis.Analyzer {
 	return &analysis.Analyzer{
-		Name:       "gotchaleaks",
-		Doc:        "reports leaks of goroutines and resources, mistakes in the use of common packages, and vulnerabilities",
-		Requires:   append([]*analysis.Analyzer{engine.Syntax, engine.Analyzer}, FactAnalyzers(cfg)...),
+		Name:       name,
+		Doc:        doc,
+		Requires:   append([]*analysis.Analyzer{engine.Syntax, report.MetaAnalyzer, engine.Analyzer}, FactAnalyzers(cfg)...),
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
 			c := inspect.NewChecker(pass, cfg)

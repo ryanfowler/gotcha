@@ -148,7 +148,7 @@ func New(cfg Config) (*Suite, error) {
 		depRacesCfg.FactsOnly = true
 		s.DepAnalyzers = append(s.DepAnalyzers, races.NewAnalyzer(depRacesCfg))
 	}
-	if modules[report.ModuleLeaks] || modules[report.ModuleSecurity] { // one analyzer computes the rules of both
+	if modules[report.ModuleLeaks] || modules[report.ModuleSecurity] {
 		leaksCfg := leaks.Config{
 			IncludeTests: cfg.IncludeTests,
 			Rules:        s.rules,
@@ -157,8 +157,21 @@ func New(cfg Config) (*Suite, error) {
 			leaksCfg.Trace = cfg.RaceTrace.Record
 			leaksCfg.MarkFile = cfg.RaceTrace.MarkFile
 		}
-		s.Analyzers = append(s.Analyzers, leaks.NewAnalyzer(leaksCfg))
-		s.DepAnalyzers = append(s.DepAnalyzers, leaks.FactAnalyzers(leaksCfg)...)
+		appendDep := func(list []*analysis.Analyzer) {
+			for _, a := range list {
+				if !slices.Contains(s.DepAnalyzers, a) {
+					s.DepAnalyzers = append(s.DepAnalyzers, a)
+				}
+			}
+		}
+		if modules[report.ModuleLeaks] {
+			s.Analyzers = append(s.Analyzers, leaks.NewLeaksAnalyzer(leaksCfg))
+			appendDep(leaks.ModuleFactAnalyzers(leaksCfg, report.ModuleLeaks))
+		}
+		if modules[report.ModuleSecurity] {
+			s.Analyzers = append(s.Analyzers, leaks.NewSecurityAnalyzer(leaksCfg))
+			appendDep(leaks.ModuleFactAnalyzers(leaksCfg, report.ModuleSecurity))
+		}
 	}
 	return s, nil
 }
@@ -197,21 +210,12 @@ func expand(names []string, every bool) ([]string, error) {
 // one of the Analyzers. The configured analyzers already skip unselected
 // rules; this check also filters results from unconfigured analyzers.
 func (s *Suite) Findings(result any) []claim.Finding {
-	var all []claim.Finding
-	switch res := result.(type) {
-	case *locks.Result:
-		all = res.Findings
-	case *checks.Result:
-		for _, f := range res.Findings {
-			all = append(all, claim.Of(f, nil))
-		}
-	case *races.Result:
-		all = res.Findings
-	case *leaks.Result:
-		all = res.Findings
+	res, ok := result.(claim.Result)
+	if !ok {
+		return nil
 	}
 	var out []claim.Finding
-	for _, f := range all {
+	for _, f := range res.AllFindings() {
 		if s.rules[f.Rule] || s.ifSupported[f.Rule] && !f.Final() {
 			out = append(out, f)
 		}

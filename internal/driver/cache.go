@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -23,7 +24,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/suite"
 )
 
-const cacheSchemaVersion = "gotcha-cache-v18"
+const cacheSchemaVersion = "gotcha-cache-v19"
 
 const factsFileMagic = "GTFA"
 
@@ -101,16 +102,98 @@ func openCache(dir string, s *suite.Suite, tags string, loadStart time.Time) *di
 	if err != nil {
 		return nil
 	}
-	hash := func(kind string, key []string) string {
-		return hashParts(slices.Concat([]string{cacheSchemaVersion, kind, program, string(goEnv), tags}, key))
+	resultSchema := schemaFingerprint(reflect.TypeFor[pkgResult]())
+	factSchema := factSchemaFingerprint(s)
+	hash := func(kind, schema string, key []string) string {
+		return hashParts(slices.Concat([]string{cacheSchemaVersion, kind, schema, program, string(goEnv), tags}, key))
 	}
 	return &diskCache{
 		dir:            dir,
-		configHash:     hash("results", s.Key()),
-		factConfigHash: hash("facts", s.FactKey()),
+		configHash:     hash("results", resultSchema, s.Key()),
+		factConfigHash: hash("facts", factSchema, s.FactKey()),
 		loadStart:      loadStart,
 		factHashes:     make(map[*packages.Package]string),
 	}
+}
+
+// factSchemaFingerprint hashes the structural layout of every fact type
+// reachable from s.Analyzers and s.DepAnalyzers, so changes to any exported
+// fact struct automatically invalidate cached .facts files.
+func factSchemaFingerprint(s *suite.Suite) string {
+	var types []reflect.Type
+	seen := make(map[reflect.Type]bool)
+	for a := range newActions(slices.Concat(s.Analyzers, s.DepAnalyzers)) {
+		for _, f := range a.FactTypes {
+			t := reflect.TypeOf(f)
+			if !seen[t] {
+				seen[t] = true
+				types = append(types, t)
+			}
+		}
+	}
+	slices.SortFunc(types, compareType)
+	return schemaFingerprint(types...)
+}
+
+// schemaFingerprint computes a deterministic SHA-256 fingerprint of the
+// recursive structural layout (kind, package path, name, exported field names,
+// field types, and struct tags) of the given Go types.
+func schemaFingerprint(roots ...reflect.Type) string {
+	h := sha256.New()
+	seen := make(map[reflect.Type]int)
+	var visit func(t reflect.Type)
+	visit = func(t reflect.Type) {
+		if t == nil {
+			writePart(h, "<nil>")
+			return
+		}
+		if id, ok := seen[t]; ok {
+			writePart(h, "ref")
+			var buf [8]byte
+			binary.LittleEndian.PutUint64(buf[:], uint64(id))
+			h.Write(buf[:])
+			return
+		}
+		id := len(seen)
+		seen[t] = id
+		writePart(h, t.Kind().String())
+		writePart(h, t.PkgPath())
+		writePart(h, t.Name())
+		switch t.Kind() {
+		case reflect.Pointer, reflect.Slice, reflect.Chan:
+			visit(t.Elem())
+		case reflect.Array:
+			var buf [8]byte
+			binary.LittleEndian.PutUint64(buf[:], uint64(t.Len()))
+			h.Write(buf[:])
+			visit(t.Elem())
+		case reflect.Map:
+			visit(t.Key())
+			visit(t.Elem())
+		case reflect.Struct:
+			for i := range t.NumField() {
+				f := t.Field(i)
+				// Include unexported anonymous (embedded) fields because
+				// encoding/json serializes their promoted exported fields.
+				if !f.IsExported() && !f.Anonymous {
+					continue
+				}
+				if f.Anonymous {
+					writePart(h, "embedded")
+				} else {
+					writePart(h, "field")
+				}
+				writePart(h, f.Name)
+				writePart(h, string(f.Tag))
+				visit(f.Type)
+			}
+			writePart(h, "end-struct")
+		}
+	}
+	for _, t := range roots {
+		visit(t)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // hashParts returns the hash of a list of texts. The hash also depends on where

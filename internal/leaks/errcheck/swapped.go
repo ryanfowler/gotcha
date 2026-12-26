@@ -18,15 +18,15 @@ import (
 //
 //	if errors.Is(sql.ErrNoRows, err) { // false if err wraps sql.ErrNoRows
 func CheckSwappedErrors(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
+	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, _ string) {
 		// A method Is gets the target as its argument.
-		if !inspect.ComparesErrors.Has(name) || engine.Frame(fn).Name() == "Is" {
+		if engine.Frame(fn).Name() == "Is" {
 			return
 		}
 		if fixed := inspect.ErrorGlobal(call.Call.Args[0]); fixed != nil && isErrorOfCall(call.Call.Args[1]) {
 			reportSwappedError(c, fn, call, fixed.Name())
 		}
-	})
+	}, inspect.ComparesErrors)
 }
 
 // isErrorOfCall reports whether v is the error that a call gives, or a variable with the name of such an error.

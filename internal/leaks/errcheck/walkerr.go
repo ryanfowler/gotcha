@@ -28,9 +28,8 @@ var walks = map[string]int{
 
 // CheckWalkErrors reports the functions for filepath.Walk that use the file information before a check of the error.
 func CheckWalkErrors(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		top, ok := walks[name]
-		if !ok || top+1 >= len(call.Call.Args) || inspect.UnreachableBlock(call.Block()) || helpsTest(fn) || existsAlready(c, call, call.Call.Args[top]) {
+	inspect.EachCallInMap(c, walks, func(fn *ssa.Function, call *ssa.Call, _ string, top int) {
+		if top+1 >= len(call.Call.Args) || inspect.UnreachableBlock(call.Block()) || helpsTest(fn) || existsAlready(c, call, call.Call.Args[top]) {
 			return
 		}
 		if visit := inspect.LiteralOf(call.Call.Args[top+1]); visit != nil && len(visit.Params) >= 3 && len(visit.Blocks) > 0 {

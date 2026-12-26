@@ -36,10 +36,7 @@ var archiveFlow = requestFlow{
 //	os.Create(filepath.Join(dir, file.Name))
 func CheckArchivePaths(c *inspect.Checker) {
 	reported := make(map[ssa.Value]bool) // one finding for each archive
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if !writesPath.Has(name) {
-			return
-		}
+	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, _ string) {
 		entry := entryInPath(call.Call.Args[0], 0, false)
 		if entry == nil {
 			return
@@ -56,7 +53,7 @@ func CheckArchivePaths(c *inspect.Checker) {
 				{Pos: entry.Pos(), Label: "the archive selects this name"},
 				{Pos: call.Pos(), Label: "the code writes to the path here", Kind: report.StepConflict},
 			})
-	})
+	}, writesPath)
 }
 
 // entryInPath returns the read of the name of a file in an archive, if v is a path with a folder and then this name.

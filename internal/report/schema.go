@@ -3,9 +3,7 @@
 package report
 
 import (
-	"go/ast"
 	"go/token"
-	"go/types"
 
 	"golang.org/x/tools/go/analysis"
 )
@@ -97,6 +95,7 @@ func Emit(pass *analysis.Pass, rule string, pos token.Pos, symbol, message strin
 // EmitWithFixes reports a finding with optional suggested fixes.
 func EmitWithFixes(pass *analysis.Pass, rule string, pos token.Pos, symbol, message string, evidence []Evidence, fixes []analysis.SuggestedFix) Finding {
 	diag := analysis.Diagnostic{Pos: pos, Category: rule, Message: message, SuggestedFixes: fixes}
+	meta := packageMeta(pass)
 	p := pass.Fset.Position(pos)
 	f := Finding{
 		Rule:     rule,
@@ -108,7 +107,7 @@ func EmitWithFixes(pass *analysis.Pass, rule string, pos token.Pos, symbol, mess
 		Package:  pass.Pkg.Path(),
 		Symbol:   symbol,
 		Pos:      pos,
-		Func:     declaredAt(pass, pos),
+		Func:     meta.declaredAt(pos),
 	}
 	positions := []token.Pos{pos}
 	for _, e := range evidence {
@@ -116,7 +115,7 @@ func EmitWithFixes(pass *analysis.Pass, rule string, pos token.Pos, symbol, mess
 			positions = append(positions, e.Pos)
 		}
 	}
-	f.Impact = impactOf(pass, rule, positions)
+	f.Impact = impactOfMeta(meta, rule, positions)
 	if info, ok := LookupRule(rule); ok {
 		f.Severity = info.Severity
 	}
@@ -164,23 +163,6 @@ func EmitWithFixes(pass *analysis.Pass, rule string, pos token.Pos, symbol, mess
 	}
 	pass.Report(diag)
 	return f
-}
-
-// declaredAt returns the full name of the declared function around pos, or "".
-func declaredAt(pass *analysis.Pass, pos token.Pos) string {
-	for _, file := range pass.Files {
-		if pos < file.FileStart || file.FileEnd < pos {
-			continue
-		}
-		for _, d := range file.Decls {
-			if fd, ok := d.(*ast.FuncDecl); ok && fd.Pos() <= pos && pos < fd.End() {
-				if fn, ok := pass.TypesInfo.Defs[fd.Name].(*types.Func); ok {
-					return fn.FullName()
-				}
-			}
-		}
-	}
-	return ""
 }
 
 // Cell status values of a LockMatrixReport.

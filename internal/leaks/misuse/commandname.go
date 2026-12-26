@@ -21,19 +21,15 @@ func isCommandName(text string) bool {
 //
 //	exec.Command("git status") // there is no program with the name "git status"
 func CheckCommandNames(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
+	c.EachCallTo(func(fn *ssa.Function, call *ssa.Call, name string) {
 		arg := 0
-		switch name {
-		case "os/exec.Command":
-		case "os/exec.CommandContext":
+		if name == "os/exec.CommandContext" {
 			arg = 1
-		default:
-			return
 		}
 		if text, ok := inspect.StringConst(call.Call.Args[arg]); ok && hasArguments(text) {
 			reportCommandName(c, fn, call, text)
 		}
-	})
+	}, "os/exec.Command", "os/exec.CommandContext")
 }
 
 // hasArguments reports whether the name of a program contains arguments. The name of a directory can contain a

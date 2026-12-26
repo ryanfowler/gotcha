@@ -80,6 +80,14 @@ type Result struct {
 	Matrices []report.LockMatrixReport
 }
 
+// AllFindings implements claim.Result.
+func (r *Result) AllFindings() []claim.Finding {
+	if r == nil {
+		return nil
+	}
+	return r.Findings
+}
+
 // Analyzer is the locks module with the default configuration. Its flags
 // -min-accesses, -dominance-ratio, and -include-tests change the
 // configuration.
@@ -96,10 +104,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 		Doc: "reports struct fields accessed without their inferred mutex\n\n" +
 			"The analyzer infers which mutex guards each struct field from the\n" +
 			"accesses that hold one, without annotations.",
-		// The analyzer itself uses no syntax trees. But report.Emit finds the
-		// function and the exposure of a finding in Files and TypesInfo of the
-		// pass, and the drivers leave both empty without engine.Syntax.
-		Requires:   []*analysis.Analyzer{engine.Syntax, engine.Analyzer, lockset.Analyzer, lockset.NoWaitAnalyzer},
+		// MetaAnalyzer precomputes the enclosing function and exposure metadata
+		// so locks does not keep syntax trees alive.
+		Requires:   []*analysis.Analyzer{report.MetaAnalyzer, engine.Analyzer, lockset.Analyzer, lockset.NoWaitAnalyzer},
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
 			r := &runner{

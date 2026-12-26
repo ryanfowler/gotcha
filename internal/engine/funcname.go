@@ -121,6 +121,15 @@ func (s FuncSet) HasSSAFunc(fn *ssa.Function) bool {
 	return fn != nil && s.last.has(fn.Name()) && s.Has(fn.String())
 }
 
+// HasPrefix reports whether s contains any wildcard prefix name (e.g. "FindAll*").
+func (s FuncSet) HasPrefix() bool { return len(s.last.starts) > 0 }
+
+// ExactShortNames iterates over the non-wildcard short function names in s.
+func (s FuncSet) ExactShortNames() iter.Seq[string] { return maps.Keys(s.last.full) }
+
+// MatchesShort reports whether shortName matches any short name or prefix in s.
+func (s FuncSet) MatchesShort(shortName string) bool { return s.last.has(shortName) }
+
 // A nameSet holds names of functions without their owners, as in the values of NewFuncSet.
 type nameSet struct {
 	full   map[string]bool

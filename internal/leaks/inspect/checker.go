@@ -50,7 +50,7 @@ type Checker struct {
 	callers       Callers                   // see FindCallers
 	initialValues map[*ssa.Global]ssa.Value // see InitialValue
 	fullNames     map[*types.Func]string    // see FullName
-	namedCalls    []namedCall               // see EachNamedCall
+	index         *ssaIndex                 // see ensureIndex
 	memos         map[reflect.Type]any      // see Memo
 }
 

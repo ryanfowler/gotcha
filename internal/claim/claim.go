@@ -90,6 +90,9 @@ type Claim struct {
 	// every call of the function in the program passes a new object there, the use
 	// cannot race, and the finding is wrong.
 	Private *Place `json:"private,omitempty"`
+	// Deadlock is true when the claim describes two opposite lock orders
+	// rather than a data read/write conflict.
+	Deadlock bool `json:"deadlock,omitempty"`
 }
 
 // NeedSupport returns the claim c for a finding that is reported only with
@@ -136,6 +139,11 @@ const (
 	// CrossSiteSessions tells that a cookie has the value None, or that the sessions of gorilla/sessions have it as the default.
 	CrossSiteSessions Setting = "cross-site-sessions"
 )
+
+// Result is implemented by module analyzer results that return findings.
+type Result interface {
+	AllFindings() []Finding
+}
 
 // Of returns the finding f with the claim c, which can be nil.
 func Of(f report.Finding, c *Claim) Finding { return Finding{Finding: f, Func: f.Func, Claim: c} }

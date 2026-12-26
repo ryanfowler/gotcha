@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -143,4 +144,67 @@ func TestCachePruneSize(t *testing.T) {
 	c.prune(now)
 	check("a large file", []string{older}, false)
 	check("a large file", slices.Concat(others, recent), true)
+}
+
+func TestSchemaFingerprint(t *testing.T) {
+	type v1 struct {
+		A int `json:"a"`
+	}
+	type v2 struct {
+		A int `json:"b"`
+	}
+	type v3 struct {
+		A int `json:"a"`
+		B string
+	}
+	type recursive struct {
+		Next *recursive
+		Val  int
+	}
+	fp1 := schemaFingerprint(reflect.TypeFor[v1]())
+	if fp1 != schemaFingerprint(reflect.TypeFor[v1]()) {
+		t.Fatal("schemaFingerprint is not deterministic")
+	}
+	if fp1 == schemaFingerprint(reflect.TypeFor[v2]()) {
+		t.Fatal("tag change did not alter schemaFingerprint")
+	}
+	if fp1 == schemaFingerprint(reflect.TypeFor[v3]()) {
+		t.Fatal("field addition did not alter schemaFingerprint")
+	}
+	if fpRec := schemaFingerprint(reflect.TypeFor[recursive]()); fpRec == "" {
+		t.Fatal("recursive type produced empty schemaFingerprint")
+	}
+	if fpRes := schemaFingerprint(reflect.TypeFor[pkgResult]()); fpRes == "" {
+		t.Fatal("pkgResult produced empty schemaFingerprint")
+	}
+
+	// Nested struct boundaries must not collide.
+	type nested1 struct {
+		A struct{ X int }
+		Y int
+	}
+	type nested2 struct {
+		A struct {
+			X int
+			Y int
+		}
+	}
+	if schemaFingerprint(reflect.TypeFor[nested1]()) == schemaFingerprint(reflect.TypeFor[nested2]()) {
+		t.Fatal("nested struct boundary collision in schemaFingerprint")
+	}
+
+	// Embedded vs named fields and unexported embedded structs must be distinguished.
+	type Foo struct{ X int }
+	type withEmbedded struct{ Foo }
+	type withNamed struct{ Foo Foo }
+	if schemaFingerprint(reflect.TypeFor[withEmbedded]()) == schemaFingerprint(reflect.TypeFor[withNamed]()) {
+		t.Fatal("embedded and named fields collided in schemaFingerprint")
+	}
+	type unexpBase1 struct{ Exported int }
+	type unexpBase2 struct{ Exported string }
+	type derived1 struct{ unexpBase1 }
+	type derived2 struct{ unexpBase2 }
+	if schemaFingerprint(reflect.TypeFor[derived1]()) == schemaFingerprint(reflect.TypeFor[derived2]()) {
+		t.Fatal("unexported embedded struct change did not alter schemaFingerprint")
+	}
 }

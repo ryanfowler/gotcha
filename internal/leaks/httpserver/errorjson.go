@@ -44,10 +44,7 @@ var (
 //
 //	c.JSON(500, gin.H{"error": err}) // {"error":{}}
 func CheckErrorsAsJSON(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if !writesJSON.Has(name) {
-			return
-		}
+	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, name string) {
 		for _, err := range errorsInJSON(writtenJSON(call, name)) {
 			if !losesMessage(c, call, err) {
 				continue
@@ -58,7 +55,7 @@ func CheckErrorsAsJSON(c *inspect.Checker) {
 				[]report.Evidence{{Pos: call.Pos(), Label: "this call writes the error as JSON", Kind: report.StepConflict}}, messageFix(c, call, err))
 			return
 		}
-	})
+	}, writesJSON)
 }
 
 // messageFix adds a call of the method Error to err, which call writes. That method panics if err is nil, so the code must

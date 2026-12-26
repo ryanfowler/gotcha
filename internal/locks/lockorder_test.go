@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
+	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -502,4 +504,48 @@ func main() {
 }
 `,
 	}, "mainmethod")
+}
+
+func TestLockOrderEmitsDeadlockClaim(t *testing.T) {
+	dir := analyzertest.WriteFiles(t, map[string]string{
+		"p/p.go": `package p
+
+import "sync"
+
+type S struct {
+	a, b sync.Mutex
+}
+
+func (s *S) AB() {
+	s.a.Lock()
+	defer s.a.Unlock()
+	s.b.Lock()
+	defer s.b.Unlock()
+}
+
+func (s *S) BA() {
+	s.b.Lock()
+	defer s.b.Unlock()
+	s.a.Lock() // want "lock S.a is acquired while holding S.b"
+	defer s.a.Unlock()
+}
+`,
+	})
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{report.RuleLockOrder: true}
+	results := analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	var found bool
+	for _, r := range results {
+		for _, f := range r.Result.(*locks.Result).Findings {
+			if f.Rule == report.RuleLockOrder {
+				found = true
+				if f.Claim == nil || !f.Claim.Deadlock || len(f.Claim.Changes) != 1 {
+					t.Errorf("expected Deadlock claim with 1 change, got %+v", f.Claim)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("expected lock-order-inversion finding")
+	}
 }
