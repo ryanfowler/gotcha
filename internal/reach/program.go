@@ -17,6 +17,7 @@ const maxObjects = 64
 type Program struct {
 	// complete is false if packages of the program have no summary; see JoinPartial.
 	complete bool
+	syms     interner
 	settings map[claim.Setting]bool // the settings that a package of the program makes
 
 	entries []entry
@@ -53,7 +54,7 @@ type Program struct {
 	// goroutines. Such a call can come before the first request.
 	setup map[string]bool
 	// shared holds the objects that each function gets from requests.
-	shared map[string]map[binding]origin
+	shared map[symID]map[binding]origin
 	// arrived keeps the results of arrivals.
 	arrived   map[claim.Place][]arrival
 	data      []packageDatum
@@ -83,24 +84,24 @@ type packageLockEdge struct {
 
 // origin tells how a function gets an object.
 type origin struct {
-	handler string // the entry where the run starts
-	loop    bool   // the handler is a goroutine
-	caller  string // the function that passes the object, or "" for an entry
+	handler symID // the entry where the run starts
+	caller  symID // the function that passes the object, or 0 for an entry
+	loop    bool  // the handler is a goroutine
 	from    binding
 }
 
 // binding tells that parameter param of a function is the object at path from
 // the shared object root. The parameter -1 stands for the run itself.
 type binding struct {
-	param int
-	root  string
-	path  string
+	param int32
+	root  symID
+	path  symID
+	loop  loop
 	// locked is true if a caller can hold a lock during the run.
 	locked bool
 	// guarded is true if other runs of a caller possibly cannot make this run
 	// at the same time; see guards.
 	guarded bool
-	loop    loop
 	// again is true if the goroutine of loop makes the run again and again.
 	again bool
 	// single is true if the run is in a goroutine that a request starts only if
@@ -110,7 +111,7 @@ type binding struct {
 
 // loop names the goroutine that makes a run, with the function that starts it.
 // It is empty for a request.
-type loop struct{ fn, in string }
+type loop struct{ fn, in symID }
 
 // parallel reports whether the runs of two entries can be at the same time. Two
 // goroutines must have the same starter: it then starts both for one object.
@@ -134,6 +135,7 @@ func JoinPartial(summaries []*Summary) *Program { return newProgram(summaries, f
 func newProgram(summaries []*Summary, complete bool) *Program {
 	p := &Program{
 		complete:    complete,
+		syms:        newInterner(),
 		settings:    make(map[claim.Setting]bool),
 		calls:       make(map[string][]call),
 		ifaces:      make(map[string][]string),
@@ -148,7 +150,7 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		early:       make(map[string]bool),
 		registrars:  make(map[string]bool),
 		setup:       make(map[string]bool),
-		shared:      make(map[string]map[binding]origin),
+		shared:      make(map[symID]map[binding]origin),
 		arrived:     make(map[claim.Place][]arrival),
 		values:      make(map[string]bool),
 		loops:       make(map[string]bool),
@@ -424,7 +426,7 @@ func (p *Program) findSetup() {
 
 // knows reports whether p.shared has b for fn, or a binding that differs from b
 // only in that it shows more: less protection, or more runs.
-func (p *Program) knows(fn string, b binding) bool {
+func (p *Program) knows(fn symID, b binding) bool {
 	for _, locked := range []bool{false, b.locked} {
 		for _, guarded := range []bool{false, b.guarded} {
 			for _, again := range []bool{true, b.again} {
@@ -443,26 +445,27 @@ func (p *Program) knows(fn string, b binding) bool {
 // to the functions that they call.
 func (p *Program) findShared() {
 	type step struct {
-		fn string
+		fn symID
 		b  binding
 	}
 	var work []step
-	bind := func(fn string, b binding, from origin) {
+	bind := func(fn symID, b binding, from origin) {
 		if p.shared[fn] == nil {
 			p.shared[fn] = make(map[binding]origin)
 		}
-		if p.knows(fn, b) || len(p.shared[fn]) >= maxObjects || tooLong(b.path) {
+		if p.knows(fn, b) || len(p.shared[fn]) >= maxObjects || tooLong(p.syms.str(b.path)) {
 			return
 		}
 		p.shared[fn][b] = from
 		work = append(work, step{fn, b})
 	}
 	for _, e := range p.entries {
+		fnID := p.syms.id(e.Func)
 		var l loop
 		if e.Loop {
-			l = loop{e.Func, e.In}
+			l = loop{fnID, p.syms.id(e.In)}
 		}
-		bind(e.Func, binding{param: noParam, loop: l, locked: e.Locked}, origin{handler: e.Func, loop: e.Loop})
+		bind(fnID, binding{param: noParam, loop: l, locked: e.Locked}, origin{handler: fnID, loop: e.Loop})
 		// A request can make a handler for itself only. Other requests do
 		// not use the objects of such a handler.
 		if p.serving[e.In] {
@@ -470,24 +473,26 @@ func (p *Program) findShared() {
 		}
 		for i, r := range e.Frame {
 			if r.Type != "" {
-				bind(e.Func, binding{param: i, root: r.Type, path: r.Path, loop: l, locked: e.Locked}, origin{handler: e.Func, loop: e.Loop})
+				bind(fnID, binding{param: int32(i), root: p.syms.id(r.Type), path: p.syms.id(r.Path), loop: l, locked: e.Locked}, origin{handler: fnID, loop: e.Loop})
 			}
 		}
 	}
 	for i := 0; i < len(work); i++ {
 		s := work[i]
-		from := origin{p.shared[s.fn][s.b].handler, s.b.loop != loop{}, s.fn, s.b}
-		for _, c := range p.calls[s.fn] {
+		from := origin{handler: p.shared[s.fn][s.b].handler, caller: s.fn, loop: s.b.loop != loop{}, from: s.b}
+		basePath := p.syms.str(s.b.path)
+		for _, c := range p.calls[p.syms.str(s.fn)] {
 			callee, recv := p.target(c)
 			if callee == "" || c.Last {
 				continue
 			}
+			calleeID := p.syms.id(callee)
 			to := s.b
 			to.locked, to.guarded = to.locked || c.Kept || c.Locked && !c.Async, to.guarded || c.Guarded
 			to.again = to.again || c.Again && to.loop != loop{}
 			to.single = c.Single || to.single && !c.Async
 			if c.Same || to.param == noParam {
-				bind(callee, to, from)
+				bind(calleeID, to, from)
 			}
 			if c.Same {
 				continue
@@ -501,9 +506,9 @@ func (p *Program) findShared() {
 					path = join(path, recv)
 				}
 				if arg.Global != "" && s.b.param == noParam {
-					bind(callee, binding{i, "var " + arg.Global, path, to.locked, to.guarded, s.b.loop, to.again, to.single}, from)
-				} else if arg.Global == "" && arg.Param == s.b.param {
-					bind(callee, binding{i, s.b.root, join(s.b.path, path), to.locked, to.guarded, s.b.loop, to.again, to.single}, from)
+					bind(calleeID, binding{param: int32(i), root: p.syms.id("var " + arg.Global), path: p.syms.id(path), loop: s.b.loop, locked: to.locked, guarded: to.guarded, again: to.again, single: to.single}, from)
+				} else if arg.Global == "" && int32(arg.Param) == s.b.param {
+					bind(calleeID, binding{param: int32(i), root: s.b.root, path: p.syms.id(join(basePath, path)), loop: s.b.loop, locked: to.locked, guarded: to.guarded, again: to.again, single: to.single}, from)
 				}
 			}
 		}
@@ -610,9 +615,9 @@ type run struct {
 // path returns the run that arrives at an object.
 func (p *Program) path(a arrival) run {
 	o := a.from
-	r := p.run(o.handler, o.loop)
-	for o.caller != "" && o.caller != o.handler {
-		r.through = append(r.through, shortName(o.caller))
+	r := p.run(p.syms.str(o.handler), o.loop)
+	for o.caller != 0 && o.caller != o.handler {
+		r.through = append(r.through, shortName(p.syms.str(o.caller)))
 		o = p.shared[o.caller][o.from]
 	}
 	slices.Reverse(r.through)

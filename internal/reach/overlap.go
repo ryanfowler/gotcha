@@ -37,7 +37,7 @@ func (p *Program) proof(c *claim.Claim) overlap {
 	var out overlap
 	for _, change := range c.Changes {
 		for m := range p.meetings(c.Use.Place, change.Place) {
-			if !m.a.free() || hasElement(m.a.path) {
+			if !m.a.free() || hasElement(p.syms.str(m.a.path)) {
 				continue
 			}
 			out = overlap{claim.Proof, p.path(m.a), p.path(m.b)}
@@ -60,10 +60,10 @@ type arrival struct {
 
 // object is an object that requests share, and how a run gets it.
 type object struct {
-	root, path string
+	root, path symID
+	loop       loop
 	locked     bool // see binding
 	guarded    bool // see binding
-	loop       loop
 	again      bool // see binding
 	single     bool // see binding
 }
@@ -109,17 +109,27 @@ func (p *Program) arrivals(at claim.Place) []arrival {
 }
 
 func (p *Program) findArrivals(at claim.Place) []arrival {
+	fnID, ok := p.syms.lookup(at.Func)
+	if !ok {
+		return nil
+	}
+	bindings := p.shared[fnID]
+	if len(bindings) == 0 {
+		return nil
+	}
 	byObject := make(map[object]origin)
-	for b, from := range p.shared[at.Func] {
-		o := object{root: b.root, path: join(b.path, at.Object.Path), locked: b.locked, guarded: b.guarded, loop: b.loop, again: b.again, single: b.single}
+	for b, from := range bindings {
+		o := object{root: b.root, locked: b.locked, guarded: b.guarded, loop: b.loop, again: b.again, single: b.single}
 		switch {
 		case at.Object.Global != "" && b.param == noParam:
-			o.root, o.path = "var "+at.Object.Global, at.Object.Path
-		case at.Object.Global == "" && at.Object.Param == b.param:
+			o.root = p.syms.id("var " + at.Object.Global)
+			o.path = p.syms.id(at.Object.Path)
+		case at.Object.Global == "" && int32(at.Object.Param) == b.param:
+			o.path = p.syms.id(join(p.syms.str(b.path), at.Object.Path))
 		default:
 			continue
 		}
-		if prev, ok := byObject[o]; !ok || from.handler+from.caller < prev.handler+prev.caller {
+		if prev, ok := byObject[o]; !ok || p.syms.str(from.handler)+p.syms.str(from.caller) < p.syms.str(prev.handler)+p.syms.str(prev.caller) {
 			byObject[o] = from
 		}
 	}
@@ -128,8 +138,16 @@ func (p *Program) findArrivals(at claim.Place) []arrival {
 		out = append(out, arrival{o, from})
 	}
 	slices.SortFunc(out, func(a, b arrival) int {
-		return cmp.Or(cmp.Compare(a.root, b.root), cmp.Compare(a.path, b.path), cmp.Compare(a.loop.fn, b.loop.fn), cmp.Compare(a.loop.in, b.loop.in),
-			falseFirst(a.locked, b.locked), falseFirst(a.guarded, b.guarded), falseFirst(a.again, b.again), falseFirst(a.single, b.single))
+		return cmp.Or(
+			cmp.Compare(p.syms.str(a.root), p.syms.str(b.root)),
+			cmp.Compare(p.syms.str(a.path), p.syms.str(b.path)),
+			cmp.Compare(p.syms.str(a.loop.fn), p.syms.str(b.loop.fn)),
+			cmp.Compare(p.syms.str(a.loop.in), p.syms.str(b.loop.in)),
+			falseFirst(a.locked, b.locked),
+			falseFirst(a.guarded, b.guarded),
+			falseFirst(a.again, b.again),
+			falseFirst(a.single, b.single),
+		)
 	})
 	return out
 }
