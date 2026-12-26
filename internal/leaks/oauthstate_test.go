@@ -6,10 +6,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-func TestConstantOAuthState(t *testing.T) {
-	t.Parallel()
-	runFiles(t, report.RuleConstantOAuthState, map[string]string{
-		"golang.org/x/oauth2/oauth2.go": `package oauth2
+const oauth2Source = `package oauth2
 
 type AuthCodeOption interface{ set() }
 
@@ -22,10 +19,15 @@ var AccessTypeOffline AuthCodeOption = option{}
 func SetAuthURLParam(key, value string) AuthCodeOption   { return option{} }
 func S256ChallengeOption(verifier string) AuthCodeOption { return option{} }
 
-type Config struct{ ClientID string }
+type Config struct{ ClientID, RedirectURL string }
 
 func (c *Config) AuthCodeURL(state string, opts ...AuthCodeOption) string { return state }
-`,
+`
+
+func TestConstantOAuthState(t *testing.T) {
+	t.Parallel()
+	runFiles(t, report.RuleConstantOAuthState, map[string]string{
+		"golang.org/x/oauth2/oauth2.go": oauth2Source,
 		"p/p.go": `package p
 
 import (
@@ -73,4 +75,41 @@ func main() {
 }
 `,
 	}, "p")
+}
+
+func TestConstantOAuthStateOnThisComputer(t *testing.T) {
+	t.Parallel()
+	for _, address := range []string{
+		`conf.RedirectURL = "http://localhost:" + port + "/callback"`,
+		`conf.RedirectURL = fmt.Sprintf("http://127.0.0.1:%s/callback", port)`,
+		`net.Listen("tcp", "localhost:0")`,
+	} {
+		runFiles(t, report.RuleConstantOAuthState, map[string]string{
+			"golang.org/x/oauth2/oauth2.go": oauth2Source,
+			"p/p.go": `package p
+
+import (
+	"fmt"
+	"net"
+	"net/http"
+
+	"golang.org/x/oauth2"
+)
+
+var conf = &oauth2.Config{}
+
+func login(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, conf.AuthCodeURL("state"), http.StatusFound)
+}
+
+func start(port string) {
+	` + address + `
+	http.HandleFunc("/login", login)
+	fmt.Println("open the page", port)
+}
+
+var _ = net.Listen
+`,
+		}, "p")
+	}
 }

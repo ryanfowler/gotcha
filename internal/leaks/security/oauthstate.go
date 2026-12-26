@@ -3,6 +3,8 @@ package security
 import (
 	"slices"
 	"strconv"
+	"strings"
+	"sync"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -23,12 +25,13 @@ var (
 //	http.Redirect(w, r, conf.AuthCodeURL("state"), http.StatusFound)
 //
 // The state must connect the callback to the browser that started the login. An attacker knows a constant, and can give a
-// victim the address of the callback with a code for the account of the attacker. The rule is silent for a program that
-// does not start the login in a handler, because it usually runs on the computer of the person.
+// victim the address of the callback with a code for the account of the attacker. The rule is silent for a program
+// that runs on the computer of the person: it does not start the login in a handler, or it selects a port of this computer.
 func CheckConstantStates(c *inspect.Checker) {
+	onThisComputer := sync.OnceValue(func() bool { return slices.ContainsFunc(c.Prog.Funcs, selectsLocalPort) })
 	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, _ string) {
 		state, ok := inspect.StringConst(declaredValue(c, call.Call.Args[1]))
-		if !ok || !inHandler(fn) || bindsOtherwise(call) || isForTests(c, fn, call.Pos()) {
+		if !ok || !inHandler(fn) || bindsOtherwise(call) || isForTests(c, fn, call.Pos()) || onThisComputer() {
 			return
 		}
 		what := "the constant state " + strconv.Quote(state)
@@ -68,5 +71,29 @@ func bindsOtherwise(call *ssa.Call) bool {
 			return !ok || slices.Contains(bindsLogin, name)
 		}
 		return true
+	})
+}
+
+// selectsLocalPort reports whether fn makes an address of this computer with a port that is not constant, as in
+// "http://localhost:" + port, or listens at such an address. A program with a window or a command line does this to get the
+// callback of a login.
+func selectsLocalPort(fn *ssa.Function) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		var text string
+		switch x := instr.(type) {
+		case *ssa.BinOp:
+			text, _ = inspect.StringConst(x.X)
+		case *ssa.Call:
+			switch inspect.CalleeName(x) {
+			case "fmt.Sprintf":
+				if text, _ = inspect.StringConst(x.Call.Args[0]); !strings.Contains(text, ":%") {
+					return false
+				}
+			case "net.Listen":
+				text, _ = inspect.StringConst(x.Call.Args[1])
+			}
+		}
+		host, _, hasPort := strings.Cut(strings.TrimPrefix(text, "http://"), ":")
+		return hasPort && (host == "localhost" || host == "127.0.0.1")
 	})
 }
