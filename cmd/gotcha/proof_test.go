@@ -1,0 +1,314 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// proofCase is a small server. Its function routes registers the handlers, and returns their paths.
+type proofCase struct {
+	name string
+	code string
+	// shows is what occurs if the server gets all the requests at the same time: "race", "deadlock", or "".
+	shows string
+	// rule has a proven finding, or a finding with an assumption if nothing occurs. It is "" if there is no finding.
+	rule string
+}
+
+var proofCases = []proofCase{
+	{name: "unlocked", rule: report.RuleProtectedData, shows: "race", code: server + `
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", sv.set)
+	http.HandleFunc("/peek", sv.peek)
+	return []string{"/set", "/peek"}
+}
+`},
+	{name: "twostores", rule: report.RuleProtectedData, code: server + `
+
+func routes() []string {
+	a, b := &server{store.New()}, &server{store.New()}
+	http.HandleFunc("/set", a.set)
+	http.HandleFunc("/peek", b.peek)
+	return []string{"/set", "/peek"}
+}
+`},
+	{name: "semaphore", rule: report.RuleProtectedData, code: server + `
+var token = make(chan bool, 1)
+
+func (sv *server) setAlone(w http.ResponseWriter, r *http.Request)  { token <- true; sv.set(w, r); <-token }
+func (sv *server) peekAlone(w http.ResponseWriter, r *http.Request) { token <- true; sv.peek(w, r); <-token }
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", sv.setAlone)
+	http.HandleFunc("/peek", sv.peekAlone)
+	return []string{"/set", "/peek"}
+}
+`},
+	{name: "callerlock", rule: report.RuleProtectedData, code: server + `
+var gate sync.Mutex
+
+func (sv *server) setAlone(w http.ResponseWriter, r *http.Request)  { gate.Lock(); sv.set(w, r); gate.Unlock() }
+func (sv *server) peekAlone(w http.ResponseWriter, r *http.Request) { gate.Lock(); sv.peek(w, r); gate.Unlock() }
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", sv.setAlone)
+	http.HandleFunc("/peek", sv.peekAlone)
+	return []string{"/set", "/peek"}
+}
+`},
+	{name: "counter", rule: report.RuleRequestRace, shows: "race", code: `
+type counter struct{ hits int }
+
+func (c *counter) ServeHTTP(w http.ResponseWriter, r *http.Request) { c.hits++ }
+
+func routes() []string {
+	http.Handle("/hits", &counter{})
+	return []string{"/hits"}
+}
+`},
+	{name: "orders", rule: report.RuleLockOrder, shows: "deadlock", code: orders + `
+func routes() []string {
+	h := &hub{}
+	http.HandleFunc("/ab", h.ab)
+	http.HandleFunc("/ba", h.ba)
+	return []string{"/ab", "/ba"}
+}
+`},
+	{name: "twohubs", rule: report.RuleLockOrder, code: orders + `
+func routes() []string {
+	first, second := &hub{}, &hub{}
+	http.HandleFunc("/ab", first.ab)
+	http.HandleFunc("/ba", second.ba)
+	return []string{"/ab", "/ba"}
+}
+`},
+	{name: "gatedorders", code: orders + `
+var gate sync.Mutex
+
+func (h *hub) gatedAB(w http.ResponseWriter, r *http.Request) { gate.Lock(); defer gate.Unlock(); h.ab(w, r) }
+func (h *hub) gatedBA(w http.ResponseWriter, r *http.Request) { gate.Lock(); defer gate.Unlock(); h.ba(w, r) }
+
+func routes() []string {
+	h := &hub{}
+	http.HandleFunc("/ab", h.gatedAB)
+	http.HandleFunc("/ba", h.gatedBA)
+	return []string{"/ab", "/ba"}
+}
+`},
+	{name: "callback", rule: report.RuleLockOrder, shows: "deadlock", code: `
+type hub struct {
+	mu sync.Mutex
+	n  int
+	s  *store.Store
+}
+
+func (h *hub) Changed(n int) { h.mu.Lock(); h.n = n; h.mu.Unlock() }
+
+func (h *hub) add(w http.ResponseWriter, r *http.Request)    { h.mu.Lock(); defer h.mu.Unlock(); runtime.Gosched(); h.s.Set() }
+func (h *hub) notify(w http.ResponseWriter, r *http.Request) { h.s.Notify(h) }
+
+func routes() []string {
+	h := &hub{s: store.New()}
+	http.HandleFunc("/add", h.add)
+	http.HandleFunc("/notify", h.notify)
+	return []string{"/add", "/notify"}
+}
+`},
+}
+
+const server = `
+type server struct{ s *store.Store }
+
+func (sv *server) set(w http.ResponseWriter, r *http.Request)  { sv.s.Set() }
+func (sv *server) peek(w http.ResponseWriter, r *http.Request) { sv.s.Peek() }
+`
+
+const orders = `
+type hub struct {
+	a, b sync.Mutex
+	n    int
+}
+
+func (h *hub) ab(w http.ResponseWriter, r *http.Request) {
+	h.a.Lock()
+	defer h.a.Unlock()
+	runtime.Gosched()
+	h.b.Lock()
+	h.n++
+	h.b.Unlock()
+}
+
+func (h *hub) ba(w http.ResponseWriter, r *http.Request) {
+	h.b.Lock()
+	defer h.b.Unlock()
+	runtime.Gosched()
+	h.a.Lock()
+	h.n++
+	h.a.Unlock()
+}
+`
+
+// proofStore is a package of each case. Peek reads without the lock.
+const proofStore = `package store
+
+import (
+	"runtime"
+	"sync"
+)
+
+type Store struct {
+	mu sync.RWMutex
+	n  int
+}
+
+type Listener interface{ Changed(int) }
+
+func New() *Store { return &Store{} }
+
+func (s *Store) Get() int          { s.mu.RLock(); defer s.mu.RUnlock(); return s.n }
+func (s *Store) Next() int         { s.mu.RLock(); defer s.mu.RUnlock(); return s.n + 1 }
+func (s *Store) Set()              { s.mu.Lock(); s.n = 1; s.mu.Unlock() }
+func (s *Store) Notify(l Listener) { s.mu.Lock(); defer s.mu.Unlock(); runtime.Gosched(); l.Changed(s.n) }
+func (s *Store) Peek() int         { return s.n }
+`
+
+// proofMain is the start of the command of each case.
+const proofMain = `package main
+
+import (
+	"net/http"
+	"runtime"
+	"sync"
+
+	"example.com/demo/%s/store"
+)
+
+var (
+	_ sync.Mutex
+	_ store.Store
+)
+
+func main() {
+	routes()
+	runtime.GC()
+	http.ListenAndServe("localhost:0", nil)
+}
+`
+
+// proofRun sends many requests to all the handlers of a case at the same time.
+const proofRun = `package main
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestRequests(t *testing.T) {
+	var requests sync.WaitGroup
+	var finished atomic.Int64
+	for _, path := range routes() {
+		for range 4 {
+			requests.Go(func() {
+				for range 2000 {
+					http.DefaultServeMux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", path, nil))
+					finished.Add(1)
+				}
+			})
+		}
+	}
+	done := make(chan bool)
+	go func() { requests.Wait(); close(done) }()
+	for last := int64(-1); ; {
+		select {
+		case <-done:
+			return
+		case <-time.After(5 * time.Second):
+		}
+		if n := finished.Load(); n == last {
+			t.Fatal("DEADLOCK")
+		} else {
+			last = n
+		}
+	}
+}
+`
+
+// TestProofsOccur compares the confidence of findings with what really occurs. It analyzes small servers, and then runs
+// them with the race detector. Each proven finding must be a race or a deadlock of its server. In a server without a
+// race or a deadlock, no finding can be proven.
+func TestProofsOccur(t *testing.T) {
+	if testing.Short() {
+		t.Skip("the test builds the standard library with the race detector")
+	}
+	files := map[string]string{"go.mod": "module example.com/demo\n\ngo 1.25\n"}
+	for _, tc := range proofCases {
+		files[tc.name+"/store/store.go"] = proofStore
+		files[tc.name+"/main.go"] = fmt.Sprintf(proofMain, tc.name) + tc.code
+		files[tc.name+"/run_test.go"] = proofRun
+	}
+	module(t, files)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	t.Cleanup(cancel) // the parallel subtests run after this function
+	if out, err := exec.CommandContext(ctx, "go", "vet", "./...").CombinedOutput(); err != nil {
+		t.Fatalf("the servers do not build: %v\n%s", err, out)
+	}
+	if out, err := exec.CommandContext(ctx, "go", "test", "-race", "-count=1", "-run=NONE", "./"+proofCases[0].name).CombinedOutput(); err != nil {
+		t.Skipf("the race detector does not run here: %v\n%s", err, out)
+	}
+	findings := make(map[string][]report.Finding) // by the directory
+	for _, f := range jsonReport(t, "-enable=locks,races,protected-data,lock-order-inversion", "./...").Findings {
+		dir := strings.TrimSuffix(filepath.Dir(f.File), "/store")
+		dir = filepath.Base(dir)
+		findings[dir] = append(findings[dir], f)
+	}
+	for _, tc := range proofCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			out, err := exec.CommandContext(ctx, "go", "test", "-race", "-count=1", "./"+tc.name).CombinedOutput()
+			shows := ""
+			switch {
+			case bytes.Contains(out, []byte("DEADLOCK")):
+				shows = "deadlock"
+			case bytes.Contains(out, []byte("DATA RACE")):
+				shows = "race"
+			case !bytes.Contains(out, []byte("ok  ")):
+				t.Fatalf("the server does not run: %v\n%s", err, out)
+			}
+			if shows != tc.shows {
+				t.Fatalf("the server shows %q, want %q:\n%s", shows, tc.shows, out)
+			}
+			found := false
+			for _, f := range findings[tc.name] {
+				proven := f.Confidence == report.ConfidenceProven
+				found = found || f.Rule == tc.rule && proven == (shows != "")
+				place := fmt.Sprintf("%s:%d", filepath.Base(f.File), f.Line)
+				switch {
+				case proven && shows == "":
+					t.Errorf("a false proof: %s: %s", place, f.Message)
+				case proven && shows == "race" && !strings.Contains(string(out), place+" "):
+					t.Errorf("the race detector does not show the proven race at %s: %s\n%s", place, f.Message, out)
+				}
+			}
+			if !found && tc.rule != "" {
+				t.Errorf("no finding of %s with the right confidence: %+v", tc.rule, findings[tc.name])
+			}
+		})
+	}
+}
