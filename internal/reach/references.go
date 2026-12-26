@@ -66,7 +66,7 @@ func (r *references) use(from string, fn *ssa.Function) {
 }
 
 // typeOf records that from names the type t, with its methods and its parts. Code can find the methods of the parts with
-// reflection, as package fmt does.
+// reflection, as package fmt does. Reflection cannot call the methods of a field that is not exported.
 func (r *references) typeOf(from string, t types.Type) {
 	switch x := types.Unalias(t).(type) {
 	case *types.Pointer:
@@ -82,7 +82,9 @@ func (r *references) typeOf(from string, t types.Type) {
 		r.typeOf(from, x.Elem())
 	case *types.Struct:
 		for field := range x.Fields() {
-			r.typeOf(from, field.Type())
+			if field.Exported() || field.Embedded() {
+				r.typeOf(from, field.Type())
+			}
 		}
 	case *types.Named:
 		for arg := range x.TypeArgs().Types() {

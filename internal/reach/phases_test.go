@@ -163,6 +163,23 @@ func main() { sub.Set() } // sub.Visit
 		{"a function of a cycle that main calls", `
 func main() { sub.Set(); sub.Visit() }
 `, true},
+		{"a library calls a recursive method of a field", `
+type part struct{}
+func (p part) String() string { if global.get() > 0 { return p.String() }; return "" }
+type row struct{ Part *part }
+func main() { go global.set(); fmt.Println(row{}) }
+`, false},
+		{"a library also calls a method of an element", `
+type part struct{}
+func (p part) String() string { global.get(); return "" }
+func main() { global.set(); _ = part{}.String(); go func() { fmt.Println([]part{{}}) }() }
+`, false},
+		{"a library cannot call a method of a field that is not exported", `
+type part struct{}
+func (p part) String() string { global.get(); return "" }
+type row struct{ part *part }
+func main() { global.set(); _ = part{}.String(); go func() { fmt.Println(row{}) }() }
+`, true},
 		{"one goroutine of a group", `
 func main() { var wg sync.WaitGroup; wg.Go(func() { run() }); wg.Wait() }
 func run() { global.set(); global.get() }
@@ -234,7 +251,7 @@ func main() {}
 		{"a library calls a method of a type argument of a field", `
 type part struct{}
 func (part) String() string { return fmt.Sprint(global.get()) }
-type row struct{ val sql.Null[part] }
+type row struct{ Val sql.Null[part] }
 func init() { go func() { _ = fmt.Sprint(row{}) }() }
 func init() { global.set() }
 func main() {}

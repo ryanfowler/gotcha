@@ -1,14 +1,17 @@
 package reach
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // privacy knows which parameters get only new objects in the whole program.
 type privacy struct {
 	// calledBy holds the static calls of each function.
 	calledBy map[string][]call
 	// hidden holds the functions that code which the summaries do not show
-	// can call: the entries, and the methods that the program converts to an
-	// interface.
+	// can call: the entries, and the methods of the types that the program converts to an
+	// interface, or uses as type arguments, and of the parts of these types.
 	hidden map[string]bool
 	known  map[privateKey]bool
 }
@@ -85,6 +88,13 @@ func (p *Program) newPrivacy() *privacy {
 	for _, methods := range p.boxed {
 		for _, m := range methods {
 			v.hidden[m.Func] = true
+		}
+	}
+	for name, methods := range p.refs {
+		if strings.HasPrefix(name, ofType) {
+			for _, fn := range methods {
+				v.hidden[fn] = true // also the methods of the parts of a value, which reflection can find
+			}
 		}
 	}
 	return v
