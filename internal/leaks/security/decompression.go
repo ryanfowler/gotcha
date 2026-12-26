@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -13,6 +14,8 @@ import (
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
+
+const zipPackages = "(*archive/zip.File) (*archive/zip.Reader) (*github.com/klauspost/compress/zip.File) (*github.com/klauspost/compress/zip.Reader)"
 
 var (
 	// decompresses matches the functions that make a reader of decompressed data from a reader, the first argument.
@@ -31,15 +34,64 @@ var (
 	// decodesData matches the methods that read a full value, and makesDecoder the functions that make their receiver.
 	decodesData  = engine.NewFuncSet(map[string]string{"(*encoding/json.Decoder) (*encoding/xml.Decoder)": "Decode"})
 	makesDecoder = engine.NewFuncSet(map[string]string{"encoding/json encoding/xml": "NewDecoder"})
+	// opensZipFile matches the methods that open one file of a ZIP archive.
+	opensZipFile = engine.NewFuncSet(map[string]string{zipPackages: "Open"})
 	limitsData   = engine.NewFuncSet(map[string]string{"io": "LimitReader", "net/http": "MaxBytesReader"})
 )
 
 // smallCompressed is the length of compressed data that is not a problem. Data can become about 1000 times as long.
 const smallCompressed = 4 << 20
 
-// isData reports whether t can have compressed data: a text, a list of bytes, or a reader.
+// isData reports whether t can have compressed data: a text, a list of bytes, a reader, or a ZIP archive.
 func isData(t types.Type) bool {
-	return inspect.IsString(t) || inspect.IsBytes(t) || inspect.IsReader(t)
+	return inspect.IsString(t) || inspect.IsBytes(t) || inspect.IsReader(t) || isZip(t)
+}
+
+// isZip reports whether t is a ZIP archive, its list of files, or one of its files.
+func isZip(t types.Type) bool {
+	if list, ok := t.Underlying().(*types.Slice); ok {
+		t = list.Elem()
+	}
+	return inspect.TypeIs(t, "archive/zip.File", "archive/zip.Reader", "github.com/klauspost/compress/zip.File", "github.com/klauspost/compress/zip.Reader")
+}
+
+// archiveOf returns the value from which the code gets v: the archive that has the file v, or the data of the archive v.
+// The result is nil if v is not of a ZIP archive.
+func archiveOf(v ssa.Value) ssa.Value {
+	switch x := v.(type) {
+	case *ssa.UnOp: // archive.File, or files[i]
+		switch addr := x.X.(type) {
+		case *ssa.FieldAddr:
+			if isZip(addr.X.Type()) {
+				return addr.X
+			}
+		case *ssa.IndexAddr:
+			if isZip(addr.X.Type()) {
+				return addr.X
+			}
+		}
+	case *ssa.Call:
+		callee := engine.CalleeOf(&x.Call)
+		if engine.FuncIs(callee, "archive/zip.NewReader") || engine.FuncIs(callee, "github.com/klauspost/compress/zip.NewReader") {
+			return x.Call.Args[0]
+		}
+	}
+	return nil
+}
+
+// readsZipSize reports whether fn reads the size of the decompressed file in a ZIP archive.
+func readsZipSize(fn *ssa.Function) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		switch x := instr.(type) {
+		case *ssa.FieldAddr:
+			field, ok := engine.FieldVar(x)
+			return ok && strings.HasPrefix(field.Name(), "UncompressedSize")
+		case *ssa.Call: // file.FileInfo().Size()
+			info, ok := x.Call.Value.(*ssa.Call)
+			return ok && x.Call.IsInvoke() && x.Call.Method.Name() == "Size" && engine.CalleeOf(&info.Call) != nil && engine.CalleeOf(&info.Call).Name() == "FileInfo"
+		}
+		return false
+	})
 }
 
 // expandsData returns the compressed data whose full decompressed data call keeps in memory. The result is nil if there is
@@ -82,7 +134,7 @@ func compressedBy(reader ssa.Value, seen map[ssa.Value]bool) ssa.Value {
 		}
 	case *ssa.Call:
 		callee := engine.CalleeOf(&x.Call)
-		if decompresses.HasFunc(callee) {
+		if decompresses.HasFunc(callee) || opensZipFile.HasFunc(callee) {
 			return x.Call.Args[0]
 		}
 		if keepsData.HasFunc(callee) {
@@ -109,6 +161,9 @@ func dataInSeen(data ssa.Value, use memoryUse, isSource func(ssa.Value) bool, se
 	}
 	if isSource(data) {
 		return data
+	}
+	if archive := archiveOf(data); archive != nil {
+		return dataInSeen(archive, use, isSource, seen)
 	}
 	switch x := data.(type) {
 	case *ssa.Extract:
@@ -142,7 +197,7 @@ func isSmallLimit(call *ssa.Call) bool {
 
 // limitsDataLength reports whether the code possibly refuses long data before at, as in if len(data) > max { return }.
 func limitsDataLength(data ssa.Value, at ssa.Instruction) bool {
-	if data.Referrers() == nil {
+	if data.Referrers() == nil || isZip(data.Type()) { // the length of a list of files
 		return false
 	}
 	return slices.ContainsFunc(*data.Referrers(), func(ref ssa.Instruction) bool {
@@ -151,15 +206,15 @@ func limitsDataLength(data ssa.Value, at ssa.Instruction) bool {
 	})
 }
 
-// hasSmallLimit reports whether the code compares length before at with a limit that is less than smallCompressed. unknown
-// tells whether a limit that is not a constant is such a limit.
+// hasSmallLimit reports whether the code compares length before at with a limit that is less than smallCompressed. If at is
+// nil, the comparison can be at any location. unknown tells whether a limit that is not a constant is such a limit.
 func hasSmallLimit(length ssa.Value, at ssa.Instruction, unknown bool) bool {
 	return slices.ContainsFunc(*length.Referrers(), func(ref ssa.Instruction) bool {
 		if converted, ok := ref.(*ssa.Convert); ok {
 			return hasSmallLimit(converted, at, unknown)
 		}
 		compare, ok := ref.(*ssa.BinOp)
-		if !ok || !slices.Contains([]token.Token{token.LSS, token.LEQ, token.GTR, token.GEQ}, compare.Op) || !canPrecede(compare, at) {
+		if !ok || !slices.Contains([]token.Token{token.LSS, token.LEQ, token.GTR, token.GEQ}, compare.Op) || at != nil && !canPrecede(compare, at) {
 			return false
 		}
 		other := compare.X
@@ -190,13 +245,25 @@ func isRequestBody(v ssa.Value) bool {
 	return true
 }
 
-// isLongBody reports whether v is the body of a request that the server gets, and the function does not limit it to a
-// small length.
+// isUpload reports whether v is a call that gives a file of a request.
+func isUpload(v ssa.Value) bool {
+	call, ok := v.(*ssa.Call)
+	return ok && opensUpload.HasFunc(engine.CalleeOf(&call.Call))
+}
+
+// isUploadSize reports whether v is the length of a file of a request, as in header.Size.
+func isUploadSize(v *ssa.UnOp) bool {
+	addr, ok := v.X.(*ssa.FieldAddr)
+	return ok && engine.TypeIs(addr.X.Type(), "*mime/multipart.FileHeader") && loadedField(v).Name() == "Size"
+}
+
+// isLongBody reports whether v is the body or a file of a request that the server gets, and the function does not limit it
+// to a small length.
 func isLongBody(v ssa.Value) bool {
-	if !isRequestBody(v) {
+	if !isRequestBody(v) && !isUpload(v) {
 		return false
 	}
-	body, ok := v.(*ssa.UnOp)
+	body, ok := v.(ssa.Instruction)
 	return !ok || !engine.AnyInstr(engine.Frame(body.Parent()), func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.Call: // r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
@@ -204,7 +271,7 @@ func isLongBody(v ssa.Value) bool {
 				requestOf(inspect.MadeFrom(x.Call.Args[len(x.Call.Args)-2]), "Body") != nil
 		case *ssa.UnOp:
 			// A limit in a variable is often for the usual body, and larger than smallCompressed.
-			return requestOf(x, "ContentLength") != nil && hasSmallLimit(x, body, false)
+			return requestOf(x, "ContentLength") != nil && hasSmallLimit(x, body, false) || isUploadSize(x) && hasSmallLimit(x, nil, false)
 		}
 		return false
 	})
@@ -232,9 +299,13 @@ func requestOf(v ssa.Value, field string) ssa.Value {
 // memory. A limit for the length of the body, such as http.MaxBytesReader(w, r.Body, 10<<20), does not prevent it.
 func CheckDecompression(c *inspect.Checker) {
 	checkData(c, facts.MemoryDecompress, isLongBody, func(use memoryUse, body ssa.Value) {
-		why, label := "the code decompresses the body of the request, and keeps all data in memory", "the code reads all data here"
+		data := "the body of the request"
+		if isUpload(body) {
+			data = "a file of the request"
+		}
+		why, label := "the code decompresses "+data+", and keeps all data in memory", "the code reads all data here"
 		if use.callee != "" {
-			why = fmt.Sprintf("%s decompresses the body of the request, and keeps all data in memory at %s", use.callee, use.place)
+			why = fmt.Sprintf("%s decompresses %s, and keeps all data in memory at %s", use.callee, data, use.place)
 			label = use.callee + " decompresses the data"
 		}
 		fn := use.at.Parent()
@@ -242,7 +313,7 @@ func CheckDecompression(c *inspect.Checker) {
 			"a small compressed request can stop the server",
 			why+", without a limit, so a request of 3 MB can use 3 GB and stop the program; read the decompressed data through io.LimitReader",
 			[]report.Evidence{
-				{Pos: body.Pos(), Label: "the body of the request comes from here"},
+				{Pos: body.Pos(), Label: data + " comes from here"},
 				{Pos: use.at.Pos(), Label: label, Kind: report.StepConflict},
 			})
 	})

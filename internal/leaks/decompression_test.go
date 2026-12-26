@@ -299,3 +299,124 @@ func serve(w http.ResponseWriter, r *http.Request, codec z.Codec) {
 `,
 	}, "p")
 }
+
+func TestUnlimitedZipFile(t *testing.T) {
+	t.Parallel()
+	const head = `package p
+
+import (
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"io"
+	"net/http"
+)
+
+var _ = gzip.NewReader
+var _ = bytes.NewReader
+
+`
+	runRule(t, report.RuleUnlimitedDecompression, head+`
+func upload(w http.ResponseWriter, r *http.Request) {
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		return
+	}
+	archive, err := zip.NewReader(file, header.Size)
+	if err != nil {
+		return
+	}
+	for _, f := range archive.File {
+		rc, err := f.Open()
+		if err != nil {
+			continue
+		}
+		data, _ := io.ReadAll(rc) // want "the code decompresses a file of the request, and keeps all data in memory"
+		w.Write(data)
+	}
+}
+
+func inMemory(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	archive, _ := zip.NewReader(bytes.NewReader(body), int64(len(body)))
+	rc, _ := archive.Open("a.txt")
+	io.ReadAll(rc) // want "the code decompresses the body of the request"
+}
+
+func readFile(f *zip.File) ([]byte, error) {
+	rc, err := f.Open()
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(rc)
+}
+
+func readFiles(data []byte) {
+	archive, _ := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	for _, f := range archive.File {
+		readFile(f)
+	}
+}
+
+func throughFunctions(w http.ResponseWriter, r *http.Request) {
+	file, _, _ := r.FormFile("file")
+	data, _ := io.ReadAll(file)
+	readFiles(data) // want "readFiles decompresses a file of the request, and keeps all data in memory at p.go:"
+}
+
+func gzipFile(w http.ResponseWriter, r *http.Request) {
+	file, _, _ := r.FormFile("file")
+	zr, _ := gzip.NewReader(file)
+	io.ReadAll(zr) // want "the code decompresses a file of the request"
+}
+
+func smallFile(w http.ResponseWriter, r *http.Request) {
+	file, header, _ := r.FormFile("file")
+	if header.Size > 1<<20 {
+		return
+	}
+	zr, _ := gzip.NewReader(file)
+	io.ReadAll(zr)
+}
+
+func smallBody(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	file, _, _ := r.FormFile("file")
+	zr, _ := gzip.NewReader(file)
+	io.ReadAll(zr)
+}
+
+func limited(w http.ResponseWriter, r *http.Request) {
+	file, header, _ := r.FormFile("file")
+	archive, _ := zip.NewReader(file, header.Size)
+	for _, f := range archive.File {
+		rc, _ := f.Open()
+		io.ReadAll(io.LimitReader(rc, 10<<20))
+	}
+}
+
+func ofDisk(w http.ResponseWriter, name string) {
+	archive, _ := zip.OpenReader(name)
+	for _, f := range archive.File {
+		readFile(f)
+	}
+}
+`)
+	for _, size := range []string{"f.UncompressedSize64", "uint64(f.FileInfo().Size())"} {
+		runRule(t, report.RuleUnlimitedDecompression, head+`
+func upload(w http.ResponseWriter, r *http.Request) {
+	file, header, _ := r.FormFile("file")
+	archive, _ := zip.NewReader(file, header.Size)
+	for _, f := range archive.File {
+		if `+size+` > 10<<20 {
+			return
+		}
+	}
+	for _, f := range archive.File {
+		rc, _ := f.Open()
+		io.ReadAll(rc)
+	}
+}
+`)
+	}
+}
