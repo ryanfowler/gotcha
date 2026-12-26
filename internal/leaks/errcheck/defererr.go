@@ -2,6 +2,7 @@ package errcheck
 
 import (
 	"fmt"
+	"go/token"
 	"go/types"
 	"slices"
 
@@ -53,10 +54,13 @@ func checkDeferredError(c *inspect.Checker, fn *ssa.Function, deferred *ssa.Defe
 			continue
 		}
 		again := c.Prog.InLoop(deferred)
-		if store := lostStore(variable, literal.Fn.(*ssa.Function).FreeVars[i], again); store != nil {
-			reportDeferredError(c, fn, deferred, variable, store)
-			return
+		stores := lostStores(variable, literal.Fn.(*ssa.Function).FreeVars[i], again)
+		if len(stores) == 0 {
+			continue
 		}
+		sure := slices.IndexFunc(stores, func(store *ssa.Store) bool { return !again && isSurelyLost(c, deferred, variable, store) })
+		reportDeferredError(c, fn, deferred, variable, stores[max(sure, 0)], sure >= 0)
+		return
 	}
 }
 
@@ -100,11 +104,10 @@ func onlyStores(fv *ssa.FreeVar) bool {
 	})
 }
 
-// lostStore returns an assignment of an error to variable, by its name fv, that no code in the function literal reads,
-// or nil. It ignores an assignment that always runs and does not depend on fv, such as
+// lostStores returns the assignments of an error to variable, by its name fv, that no code in the function literal reads. It ignores an assignment that always runs and does not depend on fv, such as
 // err = file.Close(): often, the author ignores this error on purpose. again tells that a loop defers
 // the literal more than one time, so that a later call can read the value.
-func lostStore(variable *ssa.Alloc, fv *ssa.FreeVar, again bool) *ssa.Store {
+func lostStores(variable *ssa.Alloc, fv *ssa.FreeVar, again bool) []*ssa.Store {
 	var stores []*ssa.Store
 	var loads []ssa.Instruction
 	for _, ref := range *fv.Referrers() {
@@ -124,16 +127,10 @@ func lostStore(variable *ssa.Alloc, fv *ssa.FreeVar, again bool) *ssa.Store {
 	if again && len(loads) > 0 {
 		return nil
 	}
-	i := slices.IndexFunc(stores, func(store *ssa.Store) bool {
-		if engine.IsNilConst(store.Val) || extends(store.Val, fv) && returns(variable) || store.Block() == store.Parent().Blocks[0] && len(loads) == 0 {
-			return false
-		}
-		return !slices.ContainsFunc(loads, func(load ssa.Instruction) bool { return engine.Reaches(store, load, inspect.Never, nil) })
+	return slices.DeleteFunc(stores, func(store *ssa.Store) bool {
+		return engine.IsNilConst(store.Val) || extends(store.Val, fv) && returns(variable) || store.Block() == store.Parent().Blocks[0] && len(loads) == 0 ||
+			slices.ContainsFunc(loads, func(load ssa.Instruction) bool { return engine.Reaches(store, load, inspect.Never, nil) })
 	})
-	if i < 0 {
-		return nil
-	}
-	return stores[i]
 }
 
 // extends reports whether v is the result of multierror.Append for the variable fv. The function
@@ -169,7 +166,7 @@ func returns(variable *ssa.Alloc) bool {
 	})
 }
 
-func reportDeferredError(c *inspect.Checker, fn *ssa.Function, deferred *ssa.Defer, variable *ssa.Alloc, store *ssa.Store) {
+func reportDeferredError(c *inspect.Checker, fn *ssa.Function, deferred *ssa.Defer, variable *ssa.Alloc, store *ssa.Store, sure bool) {
 	name := variable.Comment
 	when := "after the function has set its results"
 	if afterRecover(store) {
@@ -180,7 +177,7 @@ func reportDeferredError(c *inspect.Checker, fn *ssa.Function, deferred *ssa.Def
 	if results.At(results.Len()-1).Name() == name {
 		fix = fmt.Sprintf("this %s is an inner variable that hides the result with the same name, so the caller does not get this error; assign the result", name)
 	}
-	c.Emit(fn, report.RuleDeferredError, store.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+	f := c.Emit(fn, report.RuleDeferredError, store.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the caller does not get the error that a deferred function assigns",
 		fmt.Sprintf("this deferred function assigns %s %s; %s", name, when, fix),
 		[]report.Evidence{
@@ -188,6 +185,172 @@ func reportDeferredError(c *inspect.Checker, fn *ssa.Function, deferred *ssa.Def
 			{Pos: deferred.Pos(), Label: "the deferred function runs after the return statement or the panic"},
 			{Pos: store.Pos(), Label: "no code reads this value", Kind: report.StepConflict},
 		})
+	if f != nil && sure {
+		f.Confirm()
+	}
+}
+
+// isSurelyLost reports whether a run exists in which the function gives its caller a nil error, then a call in the deferred
+// function fails, and store is the only use of this failure. The caller cannot learn about it in a different way: the function
+// itself made the object of the call, and the deferred function does nothing else after the failure.
+func isSurelyLost(c *inspect.Checker, deferred *ssa.Defer, variable *ssa.Alloc, store *ssa.Store) bool {
+	cause := causeOf(c, store.Val)
+	if cause == nil || !cause.Block().Dominates(store.Block()) || !isOwn(cause, deferred.Parent()) || !onlySets(store, cause) {
+		return false
+	}
+	if inspect.NilSince(errorOf(cause), store.Block()) != nil {
+		return false
+	}
+	needsNil := false
+	open, found := c.Outcomes().WayTo(nil, store, nil, func(branch *ssa.If, holds bool) bool {
+		cond, holds := engine.PeelNot(branch.Cond, holds)
+		test, ok := cond.(*ssa.BinOp)
+		if !ok || !engine.IsNilConst(test.Y) || holds != (test.Op == token.EQL) {
+			return false
+		}
+		load, ok := test.X.(*ssa.UnOp)
+		if !ok || load.X != store.Addr || engine.MayPrecede(store, load, nil) {
+			return false
+		}
+		needsNil = true
+		return true
+	})
+	if !found || open != nil {
+		return false
+	}
+	var successes []ssa.Instruction
+	for _, b := range deferred.Parent().Blocks {
+		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && b != deferred.Parent().Recover && givesOnlySuccess(ret) &&
+			(!needsNil || isNilVariable(variable, deferred.Call.Value, ret)) {
+			successes = append(successes, ret)
+		}
+	}
+	return c.Outcomes().GetsToOne(deferred, successes, inspect.Never)
+}
+
+// causeOf returns the call that gives the error v, or an error that v contains, if the call can fail for a reason outside of the
+// program. It returns nil if there is none.
+func causeOf(c *inspect.Checker, v ssa.Value) *ssa.Call {
+	v = engine.LastValue(v)
+	if result, ok := v.(*ssa.Extract); ok {
+		v = result.Tuple
+	}
+	switch x := v.(type) {
+	case *ssa.ChangeInterface:
+		return causeOf(c, x.X)
+	case *ssa.Call:
+		if c.Outcomes().CanFail(&x.Call) {
+			return x
+		}
+		if !engine.SSAFuncIs(x.Call.StaticCallee(), "fmt.Errorf", "errors.Join") {
+			return nil
+		}
+		for _, arg := range inspect.ArgsOf(&x.Call) {
+			if cause := causeOf(c, arg); cause != nil {
+				return cause
+			}
+		}
+	}
+	return nil
+}
+
+// errorOf returns the error that call gives: its last result.
+func errorOf(call *ssa.Call) ssa.Value {
+	if call.Call.Signature().Results().Len() == 1 {
+		return call
+	}
+	for _, ref := range *call.Referrers() {
+		if result, ok := ref.(*ssa.Extract); ok && inspect.IsError(result.Type()) {
+			return result
+		}
+	}
+	return call
+}
+
+// isOwn reports whether call uses only objects that a call in fn gave, and values that are no objects, such as the name of a
+// file. The caller of fn can examine a different object after the failure.
+func isOwn(call *ssa.Call, fn *ssa.Function) bool {
+	args := call.Call.Args
+	if call.Call.IsInvoke() {
+		args = append([]ssa.Value{call.Call.Value}, args...)
+	} else if call.Call.StaticCallee() == nil {
+		return false
+	}
+	return !slices.ContainsFunc(args, func(arg ssa.Value) bool {
+		if _, ok := arg.Type().Underlying().(*types.Basic); ok {
+			return false
+		}
+		value := engine.Origin(arg)
+		if result, ok := value.(*ssa.Extract); ok {
+			value = result.Tuple
+		}
+		source, ok := value.(*ssa.Call)
+		return !ok || source.Parent() != fn
+	})
+}
+
+// onlySets reports whether the function does nothing after cause that other code can see, apart from store. It can make a
+// different error.
+func onlySets(store *ssa.Store, cause *ssa.Call) bool {
+	return !engine.AnyInstr(store.Parent(), func(instr ssa.Instruction) bool {
+		switch x := instr.(type) {
+		case *ssa.Defer:
+			return true
+		case *ssa.Call:
+			return engine.MayPrecede(cause, x, nil) && !onlyMakesError(&x.Call)
+		case *ssa.Store:
+			addr := x.Addr
+			if element, ok := addr.(*ssa.IndexAddr); ok {
+				addr = element.X
+			}
+			_, local := addr.(*ssa.Alloc)
+			return x != store && !local && engine.MayPrecede(cause, x, nil)
+		case *ssa.Go, *ssa.Panic, *ssa.Send, *ssa.Select, *ssa.MapUpdate, *ssa.MakeClosure:
+			return engine.MayPrecede(cause, x, nil)
+		}
+		return false
+	})
+}
+
+// givesOnlySuccess reports whether ret gives a nil error, and no object that the caller can examine to learn about a failure.
+func givesOnlySuccess(ret *ssa.Return) bool {
+	last := len(ret.Results) - 1
+	for i, result := range ret.Results {
+		if engine.IsNilConst(engine.ReturnedValue(ret, i)) && !changesLater(result) {
+			continue
+		}
+		t := result.Type().Underlying()
+		if list, ok := t.(*types.Slice); ok {
+			t = list.Elem().Underlying()
+		}
+		if _, ok := t.(*types.Basic); !ok || i == last {
+			return false
+		}
+	}
+	return true
+}
+
+// isNilVariable reports whether variable, which only fn and literal use, is surely nil when ret runs: the function did not assign
+// it before, or a condition shows this and the function does not assign it between the condition and ret.
+func isNilVariable(variable *ssa.Alloc, literal ssa.Value, ret *ssa.Return) bool {
+	var stores []ssa.Instruction // those that can run before ret
+	for _, ref := range *variable.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.Store:
+			if engine.MayPrecede(x, ret, nil) {
+				stores = append(stores, x)
+			}
+		case *ssa.MakeClosure:
+			if x != literal {
+				return false
+			}
+		}
+	}
+	return len(stores) == 0 || slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
+		load, ok := ref.(*ssa.UnOp)
+		return ok && inspect.NilSince(load, ret.Block()) != nil &&
+			!slices.ContainsFunc(stores, func(store ssa.Instruction) bool { return engine.MayPrecede(load, store, nil) })
+	})
 }
 
 // afterRecover reports whether store runs only if recover gave a value.

@@ -1789,6 +1789,305 @@ func size(mode string) string {
 	return dir
 }
 `},
+	// The deferred function has the only copy of an error, and it is not a result.
+	{name: "losterror", rule: report.RuleDeferredError, shows: "panic", code: `
+func demo() {
+	if clean("missing") == nil {
+		panic("the removal failed, but the error is nil")
+	}
+}
+
+func clean(name string) error {
+	var err error
+	defer func() {
+		if failure := os.Remove(name); failure != nil {
+			err = failure
+		}
+	}()
+	if err = os.Chdir("."); err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "lostjoined", rule: report.RuleDeferredError, shows: "panic", code: `
+func demo() {
+	if clean("missing") == nil {
+		panic("the removal failed, but the error is nil")
+	}
+}
+
+func clean(name string) error {
+	var err error
+	defer func() {
+		err = errors.Join(err, os.Remove(name))
+	}()
+	if err = os.Chdir("."); err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "lostwrapped", rule: report.RuleDeferredError, shows: "panic", code: `
+func demo() {
+	if clean("missing") == nil {
+		panic("the removal failed, but the error is nil")
+	}
+}
+
+func clean(name string) error {
+	var err error
+	defer func() {
+		if failure := os.Remove(name); failure != nil && err == nil {
+			err = fmt.Errorf("remove: %w", failure)
+		}
+	}()
+	if err = os.Chdir("."); err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "lostchecked", rule: report.RuleDeferredError, shows: "panic", code: `
+func demo() {
+	if clean("missing") == nil {
+		panic("the removal failed, but the error is nil")
+	}
+}
+
+func clean(name string) error {
+	dir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if failure := os.Remove(dir + "/" + name); err == nil {
+			err = failure
+		}
+	}()
+	if err = os.Chdir("."); err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "losttold", rule: report.RuleDeferredError, code: `
+func demo() {
+	clean("missing")
+}
+
+func clean(name string) error {
+	var err error
+	defer func() {
+		if failure := os.Remove(name); failure != nil {
+			fmt.Println("the removal failed")
+			err = failure
+		}
+	}()
+	if err = os.Chdir("."); err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "lostcounted", rule: report.RuleDeferredError, code: `
+func demo() {
+	clean("missing")
+}
+
+var failures int
+
+func clean(name string) error {
+	var err error
+	defer func() {
+		if failure := os.Remove(name); failure != nil {
+			failures++
+			err = failure
+		}
+	}()
+	if err = os.Chdir("."); err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "lostlater", rule: report.RuleDeferredError, code: `
+func demo() {
+	clean("missing")
+}
+
+func clean(name string) error {
+	var err error
+	defer func() {
+		defer fmt.Println("done")
+		if failure := os.Remove(name); failure != nil {
+			err = failure
+		}
+	}()
+	if err = os.Chdir("."); err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "lostrefused", rule: report.RuleDeferredError, code: `
+func demo() {
+	clean("missing")
+}
+
+func clean(name string) error {
+	_, err := os.Stat(name)
+	defer func() {
+		if failure := os.Remove(name); err == nil {
+			err = failure
+		}
+	}()
+	return nil
+}
+`},
+	{name: "lostresult", rule: report.RuleDeferredError, code: `
+func demo() {
+	clean("missing")
+}
+
+func clean(name string) error {
+	var err error
+	defer func() {
+		if failure := os.Remove(name); failure != nil {
+			err = failure
+		}
+	}()
+	if err = os.Chdir("."); err != nil {
+		return err
+	}
+	return errors.New("not done")
+}
+`},
+	{name: "lostnever", rule: report.RuleDeferredError, code: `
+func demo() {
+	clean("missing")
+}
+
+func check(name string) error { return nil }
+
+func clean(name string) error {
+	var err error
+	defer func() {
+		if failure := check(name); failure != nil {
+			err = failure
+		}
+	}()
+	if err = os.Chdir("."); err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "lostsuccess", rule: report.RuleDeferredError, code: `
+func demo() {
+	clean("missing")
+}
+
+func clean(name string) error {
+	var err error
+	defer func() {
+		failure := os.Remove(name)
+		if failure != nil {
+			return
+		}
+		if name == "" {
+			err = failure
+		}
+	}()
+	if err = os.Chdir("."); err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "lostclosed", rule: report.RuleDeferredError, shows: "panic", code: `
+func demo() {
+	if size() == nil {
+		panic("the last Close failed, but the error is nil")
+	}
+}
+
+func size() error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if failure := f.Close(); err == nil {
+			err = failure
+		}
+	}()
+	f.Close()
+	return nil
+}
+`},
+	{name: "lostgiven", rule: report.RuleDeferredError, code: `
+func demo() {
+	f, _ := open()
+	f.Close()
+}
+
+func open() (*os.File, error) {
+	f, err := os.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if failure := f.Sync(); err == nil {
+			err = failure
+		}
+	}()
+	return f, nil
+}
+`},
+	{name: "lostparameter", rule: report.RuleDeferredError, code: `
+func demo() {
+	f, _ := os.Open(".")
+	flush(f)
+	f.Close()
+}
+
+func flush(f *os.File) error {
+	_, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if failure := f.Sync(); err == nil {
+			err = failure
+		}
+	}()
+	return nil
+}
+`},
+	{name: "lostnamed", rule: report.RuleDeferredError, code: `
+func demo() {
+	size()
+}
+
+func size() (result error) {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if _, failure := f.Stat(); failure != nil {
+			result = failure
+		}
+	}()
+	defer func() {
+		if failure := f.Close(); err == nil {
+			err = failure
+		}
+	}()
+	return nil
+}
+`},
 	// The deferred call gets the error before the function assigns it.
 	{name: "deferrederror", rule: report.RuleDeferredNilError, shows: "panic", code: `
 func demo() { read("missing") }

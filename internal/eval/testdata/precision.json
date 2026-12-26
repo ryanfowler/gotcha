@@ -1146,7 +1146,8 @@
         "file": "daemon/internal/mounttree/switchroot_linux.go",
         "symbol": "SwitchRoot",
         "code": "err = errCleanup",
-        "why": "SwitchRoot assigns the error of Unmount or Remove to the local variable err after the return statement. The caller gets nil if the cleanup fails."
+        "why": "SwitchRoot assigns the error of Unmount or Remove to the local variable err after the return statement. The caller gets nil if the cleanup fails.",
+        "proven": true
       },
       {
         "rule": "overwritten-element",

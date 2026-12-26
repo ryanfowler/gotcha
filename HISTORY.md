@@ -1876,6 +1876,8 @@ The analysis changed in these ways:
 - `deferred-nil-error` can be `proven` if a run surely gets from the defer statement to a return statement with an error.
   `unchecked-iteration-error` can be `proven` for `database/sql` and pgx if the function surely returns no error after `Next` fails. In
   the complete corpus, this gives 5 proofs, and all are real defects (minio, vault).
+- `lost-deferred-error` can be `proven` if the deferred function has the only copy of a failure, and the function surely gives a nil
+  error before. In the complete corpus, this gives 1 proof, which is a real defect (moby).
 - `self-deadlock` also finds a `continue` that keeps the lock in a loop with a counter, such as `for i := 0; i < n; i++` or `for range n`.
   Before, the statement `i++` joined the iterations with the lock and those without it. gotcha now calculates the condition of the
   second iteration, so a loop with only one iteration has no finding, in each form of the condition.

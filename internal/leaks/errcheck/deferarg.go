@@ -254,13 +254,7 @@ func tellsError(instr ssa.Instruction) bool {
 	switch x := instr.(type) {
 	case ssa.CallInstruction:
 		common := x.Common()
-		if callee := engine.CalleeOf(common); callee != nil {
-			if engine.FuncIs(callee, "fmt.Errorf") || callee.Pkg() != nil && callee.Pkg().Path() == "errors" ||
-				common.IsInvoke() && callee.Name() == "Error" && len(common.Args) == 0 {
-				return false
-			}
-		}
-		return slices.ContainsFunc(append(inspect.ArgsOf(common), common.Value), comesFromError)
+		return !onlyMakesError(common) && slices.ContainsFunc(append(inspect.ArgsOf(common), common.Value), comesFromError)
 	case *ssa.Store:
 		if element, ok := x.Addr.(*ssa.IndexAddr); ok {
 			if list, ok := element.X.(*ssa.Alloc); ok && list.Comment == "varargs" {
@@ -284,6 +278,13 @@ func tellsError(instr ssa.Instruction) bool {
 		})
 	}
 	return false
+}
+
+// onlyMakesError reports whether call only makes a new error, or examines one.
+func onlyMakesError(call *ssa.CallCommon) bool {
+	callee := engine.CalleeOf(call)
+	return callee != nil && (engine.FuncIs(callee, "fmt.Errorf", "os.IsNotExist", "os.IsExist", "os.IsPermission", "os.IsTimeout") ||
+		callee.Pkg() != nil && callee.Pkg().Path() == "errors" || call.IsInvoke() && callee.Name() == "Error" && len(call.Args) == 0)
 }
 
 // maxForwards is the largest number of functions that give a parameter to each other before usesArgument stops.
