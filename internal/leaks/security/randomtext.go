@@ -6,6 +6,7 @@ import (
 	"go/types"
 	"go/version"
 	"path"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -24,11 +25,10 @@ var (
 	randomMethods = inspect.Words("(*math/rand.Rand) (*math/rand/v2.Rand)")
 	// writesToArgument matches the names of functions that write to the bytes or the buffer that they get.
 	writesToArgument = inspect.NameWords{MatchCase: true, Starts: inspect.Words("Read Write Fprint Put")}
-	// makesText matches the packages whose functions only change the form of a text or a number.
+	// makesText has the packages whose functions calculate their result only from their arguments.
 	makesText = inspect.Words("fmt strings strconv bytes encoding/hex encoding/base64 encoding/base32 encoding/binary crypto/md5 crypto/sha1 crypto/sha256 crypto/sha512 math")
-	// isRandom matches the names of packages and functions that give random numbers without a seed that an attacker can
-	// guess, or that add a proof to a text.
-	isRandom = inspect.NameWords{Contains: inspect.Words("crypto/rand crypto/hmac uuid nanoid ulid")}
+	// addsSafeData matches the names of packages and functions that give data which nobody can guess.
+	addsSafeData = inspect.NameWords{Contains: inspect.Words("crypto/rand crypto/hmac uuid nanoid ulid")}
 )
 
 // RandomAnalyzer finds the functions that make their result from random numbers with a seed that an attacker can guess:
@@ -45,8 +45,10 @@ var RandomAnalyzer = &analysis.Analyzer{
 	ResultType: reflect.TypeFor[*randomTexts](),
 	Run: func(pass *analysis.Pass) (any, error) {
 		prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
-		r := &randomTexts{pass: pass, imported: make(map[string]facts.GuessableText), results: make(map[*ssa.Function]*guess)}
-		r.findSeeds(prog)
+		r := &randomTexts{pass: pass, imported: make(map[string]facts.GuessableText), results: make(map[*ssa.Function]textOrigin)}
+		if slices.ContainsFunc(pass.Pkg.Imports(), func(pkg *types.Package) bool { return slices.Contains(randomFuncs, pkg.Path()) }) {
+			r.findSeeds(prog)
+		}
 		for _, pkg := range pass.Pkg.Imports() {
 			fact := new(facts.GuessableTexts)
 			if pass.ImportPackageFact(pkg, fact) {
@@ -64,7 +66,7 @@ var RandomAnalyzer = &analysis.Analyzer{
 			if !ok || !obj.Exported() {
 				continue
 			}
-			if g := r.result(fn); g != nil {
+			if g := r.result(fn).guess; g != nil {
 				fact.Funcs = append(fact.Funcs, facts.GuessableText{Func: obj.FullName(), At: r.at(g), Global: g.global, Named: g.named})
 			}
 		}
@@ -83,7 +85,15 @@ type randomTexts struct {
 	// source of a rand.Rand. They are nil if an attacker cannot guess the seed.
 	seed, source *ssa.Call
 	imported     map[string]facts.GuessableText // the functions of the packages that this package imports
-	results      map[*ssa.Function]*guess       // the results of the method result; nil also while it runs
+	// results has the results of the method result. The entry is empty while the method runs, so the result for functions
+	// that call each other can be incomplete.
+	results map[*ssa.Function]textOrigin
+}
+
+// textOrigin tells what random data a value contains.
+type textOrigin struct {
+	guess *guess // the data that an attacker can guess, or nil
+	safe  bool   // the value also contains data that nobody can guess; guess is then nil
 }
 
 // A guess is a reason why an attacker can guess a value.
@@ -110,25 +120,55 @@ func (r *randomTexts) findSeeds(prog *engine.Program) {
 	if init := prog.SSA.Pkg.Func("init"); init != nil {
 		funcs = append(slices.Clip(funcs), init)
 	}
+	safeSource := false
 	for _, fn := range funcs {
 		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			call, ok := instr.(*ssa.Call)
-			if !ok {
+			if !ok || r.isForTests(call.Pos()) {
 				return false
 			}
-			switch inspect.CalleeName(call) {
-			case "math/rand.Seed":
-				if r.usesSeed() && canGuess(call.Call.Args) {
+			switch {
+			case engine.FuncIs(engine.CalleeOf(&call.Call), "math/rand.Seed"):
+				if r.seed == nil && r.usesSeed() && canGuess(call.Call.Args) {
 					r.seed = call
 				}
-			case "math/rand.NewSource", "math/rand/v2.NewPCG":
-				if canGuess(call.Call.Args) {
+			case makesSource(call):
+				if !canGuess(call.Call.Args) {
+					safeSource = true
+				} else if r.source == nil {
 					r.source = call
 				}
 			}
 			return false
 		})
 	}
+	if safeSource {
+		r.source = nil // it is not known which of the sources a rand.Rand uses
+	}
+}
+
+// makesSource reports whether call makes a source for a rand.Rand from a seed.
+func makesSource(call *ssa.Call) bool {
+	return engine.FuncIs(engine.CalleeOf(&call.Call), "math/rand.NewSource", "math/rand/v2.NewPCG")
+}
+
+func (r *randomTexts) isForTests(pos token.Pos) bool {
+	file := strings.TrimSuffix(filepath.Base(r.pass.Fset.Position(pos).Filename), ".go")
+	return isTestTool.Matches(file) || inspect.IsTestPackage(file)
+}
+
+// sourceOf returns the call that makes the source of random, a rand.Rand, if an attacker can guess the seed.
+func (r *randomTexts) sourceOf(random ssa.Value) *ssa.Call {
+	made, ok := engine.Origin(random).(*ssa.Call)
+	if ok && engine.FuncIs(engine.CalleeOf(&made.Call), "math/rand.New", "math/rand/v2.New") {
+		if source, ok := engine.Origin(inspect.Unconverted(made.Call.Args[0])).(*ssa.Call); ok && makesSource(source) {
+			if canGuess(source.Call.Args) {
+				return source
+			}
+			return nil
+		}
+	}
+	return r.source
 }
 
 // usesSeed reports whether rand.Seed has an effect. A program of Go 1.24 or later ignores it.
@@ -137,7 +177,8 @@ func (r *randomTexts) usesSeed() bool {
 	return language == "" || version.Compare(language, "go1.24") < 0
 }
 
-// canGuess reports whether an attacker can guess all the values, because they are constants or come from the time.
+// canGuess reports whether an attacker can guess all the values, because they are constants, or come from the time or from
+// the ID of the process.
 func canGuess(values []ssa.Value) bool {
 	for _, v := range values {
 		switch x := engine.Origin(v).(type) {
@@ -161,44 +202,42 @@ func canGuess(values []ssa.Value) bool {
 	return true
 }
 
-// result returns the reason why an attacker can guess the first result of fn, or nil.
-func (r *randomTexts) result(fn *ssa.Function) *guess {
+// result returns the origin of the first result of fn.
+func (r *randomTexts) result(fn *ssa.Function) textOrigin {
 	if found, ok := r.results[fn]; ok {
 		return found
 	}
-	r.results[fn] = nil
+	r.results[fn] = textOrigin{}
 	if results := fn.Signature.Results(); results.Len() == 0 || !isTextOrNumber(results.At(0).Type()) {
-		return nil
+		return textOrigin{}
 	}
 	var returned []ssa.Value
-	for _, block := range fn.Blocks {
-		if ret, ok := block.Instrs[len(block.Instrs)-1].(*ssa.Return); ok {
+	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		if ret, ok := instr.(*ssa.Return); ok {
 			returned = append(returned, engine.ReturnedValue(ret, 0))
 		}
-	}
-	found := r.of(returned...)
-	if found != nil && makesSecretText(fn) && !found.named {
-		named := *found
+		return false
+	})
+	found := r.originOf(returned...)
+	if g := found.guess; g != nil && makesSecretText(fn) && !g.named {
+		named := *g
 		named.named = true
-		found = &named
+		found.guess = &named
 	}
 	r.results[fn] = found
 	return found
 }
 
 func isTextOrNumber(t types.Type) bool {
-	return inspect.IsBytes(t) || inspect.IsBasic(t, types.IsString|types.IsInteger)
+	return !inspect.TypeIs(t, "time.Duration") && (inspect.IsBytes(t) || inspect.IsBasic(t, types.IsString|types.IsInteger))
 }
 
-// of returns the reason why an attacker can guess one of the values, or nil. The result is also nil if the values contain
-// random data that nobody can guess.
-func (r *randomTexts) of(values ...ssa.Value) *guess {
+// originOf returns the origin of the values together.
+func (r *randomTexts) originOf(values ...ssa.Value) textOrigin {
 	s := textSearch{texts: r, seen: make(map[ssa.Value]bool), written: make(map[ssa.Value]bool)}
-	for _, v := range values {
-		s.visit(v)
-	}
-	if s.safe {
-		return nil
+	s.visitAll(values)
+	if s.found.safe {
+		return textOrigin{safe: true}
 	}
 	return s.found
 }
@@ -208,8 +247,7 @@ type textSearch struct {
 	texts *randomTexts
 	// seen has the values of visit, and written the values of writes.
 	seen, written map[ssa.Value]bool
-	found         *guess
-	safe          bool // the value also contains random data that nobody can guess
+	found         textOrigin
 }
 
 func (s *textSearch) visit(v ssa.Value) {
@@ -217,7 +255,7 @@ func (s *textSearch) visit(v ssa.Value) {
 		return
 	}
 	v = engine.Origin(v)
-	if s.seen[v] || s.safe {
+	if s.seen[v] || s.found.safe {
 		return
 	}
 	s.seen[v] = true
@@ -320,24 +358,23 @@ func (s *textSearch) call(call *ssa.Call) {
 	case slices.Contains(randomFuncs, owner):
 		random(r.seed, true)
 	case slices.Contains(randomMethods, owner):
-		random(r.source, false)
-	case isRandom.Matches(name) || slices.ContainsFunc(call.Call.Args, isRandomReader):
-		s.safe = true
+		random(r.sourceOf(call.Call.Args[0]), false)
+	case addsSafeData.Matches(name) || slices.ContainsFunc(call.Call.Args, isRandomReader):
+		s.found.safe = true
 	case imported:
 		if !text.Global || r.usesSeed() {
 			s.add(&guess{random: call, at: text.At, global: text.Global, named: text.Named})
 		}
 	case callee.Pkg() == r.pass.Pkg:
 		if fn := call.Call.StaticCallee(); fn != nil {
-			if g := r.result(fn); g != nil {
-				s.add(g)
+			called := r.result(fn)
+			s.found.safe = s.found.safe || called.safe
+			if called.guess != nil {
+				s.add(called.guess)
 			}
 		}
 	case callee.Pkg() != nil && slices.Contains(makesText, callee.Pkg().Path()):
-		s.visitAll(call.Call.Args)
-		if values, ok := inspect.VariadicArgs(&call.Call); ok {
-			s.visitAll(values)
-		}
+		s.visitAll(inspect.ArgsOf(&call.Call))
 	}
 }
 
@@ -348,8 +385,8 @@ func (s *textSearch) visitAll(values []ssa.Value) {
 }
 
 func (s *textSearch) add(g *guess) {
-	if s.found == nil || g.named && !s.found.named {
-		s.found = g
+	if s.found.guess == nil || g.named && !s.found.guess.named {
+		s.found.guess = g
 	}
 }
 

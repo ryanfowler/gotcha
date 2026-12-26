@@ -140,7 +140,6 @@ var securityRules = []RuleInfo{
 		ID:          RulePredictableSecret,
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
-		Selection:   OnRequest,
 		Summary:     "An attacker can guess this secret",
 		Finds:       "A password, a one-time code, a session ID, or a similar secret with random numbers from a seed that an attacker can guess, as in `rand.Seed(time.Now().UnixNano())` and `rand.Intn(900000)` in a function `generateOTP`. The name of the function, or the use of the result, must tell that the text is a secret. The rule is silent if the code does not select a seed, because Go then uses a random seed. It is also silent for `rand.Seed` in a module for Go 1.24 or later, because Go then ignores the call",
 		Cause:       "The code makes a secret from the numbers of math/rand, and selects the seed, normally from the time. Each number follows from the seed. An attacker who knows approximately when the server started, or who sees some results, can calculate the other results.",

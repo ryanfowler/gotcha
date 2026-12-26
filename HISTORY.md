@@ -685,8 +685,18 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-One hundred and nine more rules now also run by default:
+One hundred and ten more rules now also run by default:
 
+- `predictable-secret`: a password, a one-time code, a session ID, or a similar secret has random numbers of `math/rand`,
+  and the code selects the seed, normally from the time. An attacker who guesses the seed can calculate the secret. The
+  first version was opt-in, because it reported each function such as `newToken`, and in about 8 of 45 findings the token
+  protected nothing: it was for example a part of a short link, or the name of a lock. Now the name of the function must
+  be clear, as in `GenerateOTP`, or a use must tell that the text is a secret: a field such as `ResetToken`, a parameter
+  such as `password`, or a text such as `"Your OTP is %s"`. A fact tells which functions of other packages have such a
+  result. The rule knows that Go 1.24 ignores `rand.Seed`. It is silent for tools that make test data, and for the
+  session numbers of a network protocol. On 201 projects that code searches found, it has 72 findings in 62 projects. 32 of
+  the 201 projects could not be loaded, and 33 others only in part. In 70 findings, the text is a secret. The
+  other 2 are not clear: one is the session ID of a game, and one is a key that hides a program.
 - `client-stops-server`: a goroutine of a server for WebSockets or TCP connections with which one client can stop the
   server for all clients. The goroutine calls `log.Fatal`, `os.Exit`, or `panic` if the connection fails or if a message
   is not correct JSON. Or it panics if a message does not have the expected form, as in `message["room"].(string)` or
@@ -1506,10 +1516,6 @@ These rules of this work are opt-in:
   because the author of a page can write HTML on purpose. On the candidate projects of a code search, it has 20
   findings in 17 projects, and all are correct. The rule stays opt-in, because 7 of them are copies of one exercise
   from a book, and others are deliberate examples.
-- `predictable-secret`: a function such as `newToken` makes its result with `math/rand`, and the package selects the
-  seed. The rule is silent without a seed, because Go then uses a random one. On the candidate projects of a code
-  search, it has 45 findings in 44 projects. The rule stays opt-in, because in about 8 of them the token protects
-  nothing: it is for example a part of a short link, or the name of a lock.
 - `reflected-origin`: a CORS answer permits credentials for the origin of each request. The rule is silent if the code
   possibly examines the origin. On the candidate projects of a code search, it had 12 findings in 12 projects. 2 of
   them were in correct code, where a function gets the full request and examines the origin, and the rule got a

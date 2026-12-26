@@ -29,10 +29,12 @@ import (
 	crypto "crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"math/rand"
 	"strconv"
 	"strings"
 	"time"
+	"encoding/binary"
 )
 
 const letters = "abcdef"
@@ -71,6 +73,15 @@ func GenerateOTP() (string, error) {
 func newOTP() int { return 1000 + rand.Intn(9000) } // want "the function newOTP makes its result with math/rand"
 
 func digits() string { return strconv.Itoa(rand.Intn(1000000)) }
+
+func newCSRFToken() string {
+	var b [8]byte
+	binary.LittleEndian.PutUint64(b[:], rand.Uint64()) // want "the function newCSRFToken makes its result with math/rand"
+	var text strings.Builder
+	text.Write(b[:])
+	_ = text.Len()
+	return text.String()
+}
 
 type user struct {
 	ID         int
@@ -126,6 +137,36 @@ func getNewPassword(fetch func() (string, error)) string {
 	}
 }
 
+func safeText() string {
+	b := make([]byte, 20)
+	crypto.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func newSessionToken() string { return safeText() + digits() }
+
+func newSessionID() uint16 { return uint16(rand.Intn(65535)) } // the number of a session in a network protocol
+
+type settings struct{ SessionIDTTL, PasswordMinLen, OTPTimeout int }
+
+func configure(s *settings) {
+	s.SessionIDTTL = 60 + rand.Intn(30)
+	s.PasswordMinLen = 8 + rand.Intn(4)
+	s.OTPTimeout = 5 + rand.Intn(5)
+}
+
+func NewROOTPath() string { return digits() }
+
+func fail() error { return fmt.Errorf("no OTP after %d ms", rand.Intn(100)) }
+
+func ends(code string) string { return fmt.Sprintf("Your OTP %s ends in %d minutes", code, 5+rand.Intn(5)) }
+
+func keep(phone, code string, codes interface{ Set(key, value string, ttl time.Duration) }) {
+	codes.Set("otp:"+phone, code, time.Duration(rand.Intn(100)))
+}
+
+func number() float64 { return math.NaN() + rand.Float64() }
+
 func GenerateToken() string { return digits() } // possibly the name of a short link
 
 func NewHotProduct() string { return digits() }
@@ -159,6 +200,16 @@ func init() {
 }
 
 func GeneratePassword() string { return string(rune('a' + rand.Intn(26))) }
+
+func shuffle() int { return rand.New(rand.NewSource(42)).Intn(10) }
+
+func createSessionKey() string {
+	var seed int64
+	binary.Read(crypto.Reader, binary.LittleEndian, &seed)
+	return string(rune('a' + rand.New(rand.NewSource(seed)).Intn(26)))
+}
+
+func createAPIKey(random *rand.Rand) string { return string(rune('a' + random.Intn(26))) }
 `})
 	runPredictableSecret(t, "1.23", map[string]string{"p/p.go": `package p
 
@@ -179,6 +230,15 @@ func NewAPIKey() string {
 	return string(b)
 }
 `})
+}
+
+// TestPredictableSecretOfTestSeed checks that a seed in a file for tests does not change the result for other files.
+func TestPredictableSecretOfTestSeed(t *testing.T) {
+	t.Parallel()
+	runPredictableSecret(t, "1.23", map[string]string{
+		"p/fake.go": "package p\n\nimport \"math/rand\"\n\nfunc fake() { rand.Seed(1) }\n",
+		"p/p.go":    "package p\n\nimport (\n\t\"math/rand\"\n\t\"strconv\"\n)\n\nfunc newOTP() string { return strconv.Itoa(rand.Intn(1000000)) }\n",
+	})
 }
 
 // TestPredictableSecretOfNewGo checks that the rule knows that Go 1.24 ignores rand.Seed.
@@ -218,6 +278,8 @@ func init() { rand.Seed(time.Now().UnixNano()) }
 
 func Digits() string { return strconv.Itoa(rand.Intn(1000000)) }
 
+func Letter() string { return string(rune('a' + rand.Intn(26))) }
+
 func GenerateOTP() string { return Digits() }
 
 func Fixed() string { return "1" }
@@ -234,7 +296,9 @@ func reset(u *user) {
 	u.ResetToken = util.Digits() // want "reset makes the field ResetToken with math/rand"
 }
 
-func newPassword() string { return util.Digits() } // want "the function newPassword makes its result with math/rand"
+func newPassword() string { return util.Letter() } // want "the function newPassword makes its result with math/rand"
+
+func confirm(u *user) { u.ResetToken = util.Digits() } // the same function of util: one finding is sufficient
 
 func newAPIKey() string { return util.Fixed() }
 `,
