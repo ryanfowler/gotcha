@@ -1880,3 +1880,82 @@ func run() { ` + tc.main + ` }
 		})
 	}
 }
+
+// TestProofOrder checks that code which possibly puts the two accesses in an order gives no proof. A channel can be the
+// lock of both accesses, for example.
+func TestProofOrder(t *testing.T) {
+	const store = `package store
+
+import "sync"
+
+type Store struct {
+	mu   sync.RWMutex
+	once sync.Once
+	wg   sync.WaitGroup
+	c    chan struct{}
+	n, m int
+}
+
+func (s *Store) Get() int    { s.mu.RLock(); defer s.mu.RUnlock(); return s.n }
+func (s *Store) Double() int { s.mu.RLock(); defer s.mu.RUnlock(); return 2 * s.n }
+func (s *Store) Triple() int { s.mu.RLock(); defer s.mu.RUnlock(); return 3 * s.n }
+func (s *Store) set()        { s.mu.Lock(); s.n = 1; s.mu.Unlock() }
+`
+	const main = `package main
+
+import (
+	"net/http"
+
+	"example.com/demo/store"
+)
+
+type server struct{ s *store.Store }
+
+func (sv *server) set(w http.ResponseWriter, r *http.Request)  { sv.s.Set() }
+func (sv *server) peek(w http.ResponseWriter, r *http.Request) { _ = sv.s.Peek() }
+
+func main() {
+	sv := &server{s: store.New()}
+	http.HandleFunc("/set", sv.set)
+	http.HandleFunc("/peek", sv.peek)
+	http.ListenAndServe("localhost:0", nil)
+}
+`
+	const full, empty = "\nfunc New() *Store { s := &Store{c: make(chan struct{}, 1)}; s.c <- struct{}{}; return s }\n",
+		"\nfunc New() *Store { return &Store{c: make(chan struct{}, 1)} }\n"
+	for _, tc := range []struct {
+		name, code string
+		proven     bool
+		outlier    bool // only the outlier rule makes a claim
+		short      bool
+	}{
+		{name: "no order", code: empty + "func (s *Store) Set() { s.set() }\nfunc (s *Store) Peek() int { return s.n }", proven: true, short: true},
+		{name: "only the function itself writes", code: "\nfunc New() *Store { return &Store{} }\nfunc (s *Store) Set() {}\nfunc (s *Store) Peek() int { s.mu.Lock(); s.n++; s.m++; s.mu.Unlock(); return s.n }", proven: true, outlier: true},
+		{name: "a semaphore", code: empty + "func (s *Store) Set() { s.c <- struct{}{}; s.set(); <-s.c }\nfunc (s *Store) Peek() int { s.c <- struct{}{}; defer func() { <-s.c }(); return s.n }", short: true},
+		{name: "a semaphore in a loop", code: empty + "func (s *Store) Set() { s.c <- struct{}{}; s.set(); <-s.c }\nfunc (s *Store) Peek() (n int) { for range 3 { s.c <- struct{}{}; n += s.n; <-s.c }; return n }"},
+		{name: "a semaphore of the caller", code: empty + "func (s *Store) Set() { s.c <- struct{}{}; s.set(); <-s.c }\nfunc (s *Store) Peek() int { s.c <- struct{}{}; defer func() { <-s.c }(); return s.peek() }\nfunc (s *Store) peek() int { return s.n }"},
+		{name: "a semaphore of both callers", code: empty + "func (s *Store) Set() { s.c <- struct{}{}; s.change(); <-s.c }\nfunc (s *Store) change() { s.set() }\nfunc (s *Store) Peek() int { s.c <- struct{}{}; defer func() { <-s.c }(); return s.peek() }\nfunc (s *Store) peek() int { return s.n }", short: true},
+		{name: "a token", code: full + "func (s *Store) Set() { <-s.c; s.set(); s.c <- struct{}{} }\nfunc (s *Store) Peek() int { <-s.c; n := s.n; s.c <- struct{}{}; return n }"},
+		{name: "a semaphore if it is free", code: empty + "func (s *Store) Set() { s.c <- struct{}{}; s.set(); <-s.c }\nfunc (s *Store) Peek() int { select { case s.c <- struct{}{}: default: return 0 }; defer func() { <-s.c }(); return s.n }"},
+		{name: "a wait for the readers", code: empty + "func (s *Store) Set() { s.wg.Wait(); s.mu.Lock(); s.n = 1; s.mu.Unlock() }\nfunc (s *Store) Peek() int { s.wg.Add(1); defer s.wg.Done(); return s.n }"},
+	} {
+		if testing.Short() && !tc.short {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			module(t, map[string]string{"store/store.go": store + tc.code + "\n", "main.go": main})
+			for _, rules := range []string{"-enable=locks,races", "-enable=protected-data"} {
+				if tc.outlier && rules == "-enable=protected-data" {
+					continue
+				}
+				proven := false
+				for _, f := range jsonReport(t, rules, "-confidence=unsupported", "./...").Findings {
+					proven = proven || f.Confidence == report.ConfidenceProven
+				}
+				if proven != tc.proven {
+					t.Errorf("%s: proven is %v, want %v", rules, proven, tc.proven)
+				}
+			}
+		})
+	}
+}

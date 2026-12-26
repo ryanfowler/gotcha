@@ -12,34 +12,164 @@ import (
 // maxWaitDepth is the largest number of calls that WaitsBefore follows to a wait.
 const maxWaitDepth = 3
 
-// WaitsBefore reports whether the function of instr, or a function of the package
-// that it calls, can wait before instr for an event or for a lock that is not of
-// package sync. The wait can put instr after the work of other goroutines. A
-// receive in a loop gets events, and does not count, unless the event is the end
-// of a goroutine.
+// Wait tells whether code can wait for an event or for a lock that is not of package
+// sync. Such a wait can put the code after the work of other goroutines. A larger value
+// is a better sign of an order.
+type Wait int
+
+const (
+	// NoWait: the code shows no such wait.
+	NoWait Wait = iota
+	// MayWait: the code possibly waits, but most code of this form gives no order. An
+	// example is a send on a channel, which often only tells something to another
+	// goroutine.
+	MayWait
+	// Waits: the code waits, and code of this form usually gives an order.
+	Waits
+)
+
+// WaitsBefore tells whether the function of instr, or a function of the package that it
+// calls, can wait before instr. These are the operations on channels:
+//
+//   - A receive is a wait. A receive in a loop gets events, and does not count, unless
+//     the event is the end of a goroutine.
+//   - An operation that gets a semaphore is a wait: the function does the opposite
+//     operation on the same channel after instr. This is also so in a loop.
+//   - Any other send, and any other select statement without a default case, is only
+//     MayWait, and does not count in a loop.
+//   - A wait on only some paths of a called function is also only MayWait.
 //
 // Several analyzers can call WaitsBefore at the same time.
-func (p *Program) WaitsBefore(instr ssa.Instruction) bool {
-	return afterEnd(instr) || slices.ContainsFunc(p.waitsOf(instr.Parent()), func(w ssa.Instruction) bool {
-		return MayPrecede(w, instr, nil)
-	})
+func (p *Program) WaitsBefore(instr ssa.Instruction) Wait {
+	if afterEnd(instr) {
+		return Waits
+	}
+	fn := p.waitsOf(instr.Parent())
+	found := NoWait
+	for _, w := range fn.waits {
+		if w.kind > found && MayPrecede(w.at, instr, nil) {
+			found = w.kind
+		}
+	}
+	if found == Waits || fn.holdsSemaphore(instr) || p.afterReceive(instr) {
+		return Waits
+	}
+	return found
 }
 
-// waitsOf returns the instructions of fn that can wait. The program keeps the result.
-func (p *Program) waitsOf(fn *ssa.Function) []ssa.Instruction {
+// functionWaits holds the instructions of a function that can wait, and all its
+// operations on channels.
+type functionWaits struct {
+	waits []wait
+	ops   []channelOp
+}
+
+type wait struct {
+	at   ssa.Instruction
+	kind Wait // MayWait or Waits
+}
+
+// channelOp is a send or a receive. at is the call or the defer statement if a function
+// literal does the operation.
+type channelOp struct {
+	at       ssa.Instruction
+	ch       ssa.Value
+	receives bool
+	deferred bool
+}
+
+// waitsOf returns the waits of fn. The program keeps the result.
+func (p *Program) waitsOf(fn *ssa.Function) *functionWaits {
 	if known, ok := p.waits.Load(fn); ok {
-		return known.([]ssa.Instruction)
+		return known.(*functionWaits)
 	}
-	var out []ssa.Instruction
+	out := new(functionWaits)
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
-			if p.canWait(instr, 0) {
-				out = append(out, instr)
+			if kind := p.canWait(instr, 0); kind != NoWait {
+				out.waits = append(out.waits, wait{instr, kind})
+			}
+			switch x := instr.(type) {
+			case *ssa.UnOp:
+				if x.Op == token.ARROW {
+					out.ops = append(out.ops, channelOp{at: x, ch: x.X, receives: true})
+				}
+			case *ssa.Send:
+				out.ops = append(out.ops, channelOp{at: x, ch: x.Chan})
+			case *ssa.Select:
+				for _, s := range x.States {
+					out.ops = append(out.ops, channelOp{at: x, ch: s.Chan, receives: s.Dir == types.RecvOnly})
+				}
+			case *ssa.Call, *ssa.Defer:
+				lit := x.(ssa.CallInstruction).Common().StaticCallee()
+				if lit == nil || lit.Parent() != fn {
+					continue
+				}
+				_, deferred := x.(*ssa.Defer)
+				for _, op := range p.waitsOf(lit).ops {
+					out.ops = append(out.ops, channelOp{at: x, ch: op.ch, receives: op.receives, deferred: deferred})
+				}
 			}
 		}
 	}
 	known, _ := p.waits.LoadOrStore(fn, out)
-	return known.([]ssa.Instruction)
+	return known.(*functionWaits)
+}
+
+// holdsSemaphore reports whether the function gets a semaphore before instr, and releases
+// it after instr:
+//
+//	s.sem <- struct{}{}
+//	defer func() { <-s.sem }()
+//
+// The channel can also hold a token, which a receive gets and a send gives back.
+func (w *functionWaits) holdsSemaphore(instr ssa.Instruction) bool {
+	releases := func(get channelOp) bool {
+		return slices.ContainsFunc(w.ops, func(op channelOp) bool {
+			after := MayPrecede(instr, op.at, get.at) || op.deferred && MayPrecede(op.at, instr, nil)
+			return after && op.receives != get.receives && sameChannel(op.ch, get.ch)
+		})
+	}
+	for _, get := range w.ops {
+		// An operation on only some of the paths to instr often does something else, and only
+		// some paths after a select statement have done the operation.
+		if _, isSelect := get.at.(*ssa.Select); !isSelect && !get.deferred && Dominates(get.at, instr) && releases(get) {
+			return true
+		}
+	}
+	return selected(instr, func(at *ssa.Select, s *ssa.SelectState) bool {
+		return releases(channelOp{at: at, ch: s.Chan, receives: s.Dir == types.RecvOnly})
+	})
+}
+
+// afterReceive reports whether instr is in the case of a select statement that receives,
+// and that is not in a loop.
+func (p *Program) afterReceive(instr ssa.Instruction) bool {
+	return selected(instr, func(at *ssa.Select, s *ssa.SelectState) bool { return s.Dir == types.RecvOnly && !p.InLoop(at) })
+}
+
+// selected reports whether instr runs only after a case of a select statement for which
+// accept returns true.
+func selected(instr ssa.Instruction, accept func(*ssa.Select, *ssa.SelectState) bool) bool {
+	for b := instr.Block(); b.Idom() != nil; b = b.Idom() {
+		if len(b.Preds) != 1 {
+			continue
+		}
+		if at, state := Selected(b.Preds[0], b); state != nil && accept(at, state) {
+			return true
+		}
+	}
+	return false
+}
+
+// sameChannel reports whether a and b are the channel of one variable or one field.
+func sameChannel(a, b ssa.Value) bool {
+	if Origin(a) == Origin(b) {
+		return true
+	}
+	key, ok := ResolveLockKey(a, nil)
+	other, same := ResolveLockKey(b, nil)
+	return ok && same && key == other
 }
 
 // afterEnd reports whether instr is in the case of a select statement that
@@ -48,16 +178,9 @@ func (p *Program) waitsOf(fn *ssa.Function) []ssa.Instruction {
 //	case <-done:
 //		use(s.result)
 func afterEnd(instr ssa.Instruction) bool {
-	for b := instr.Block(); b.Idom() != nil; b = b.Idom() {
-		if len(b.Preds) != 1 {
-			continue
-		}
-		st := SelectedCase(b.Preds[0], b)
-		if st != nil && st.Dir == types.RecvOnly && tellsEnd(st.Chan, instr.Parent()) {
-			return true
-		}
-	}
-	return false
+	return selected(instr, func(_ *ssa.Select, s *ssa.SelectState) bool {
+		return s.Dir == types.RecvOnly && tellsEnd(s.Chan, instr.Parent())
+	})
 }
 
 // tellsEnd reports whether fn makes the channel ch, and starts a goroutine whose
@@ -143,32 +266,58 @@ func endsWith(fn *ssa.Function, ch ssa.Value) bool {
 	return false
 }
 
-// canWait reports whether instr can wait, itself or in a function of the package that it
+// canWait tells whether instr can wait, itself or in a function of the package that it
 // calls. depth is the number of calls that lead to instr.
-func (p *Program) canWait(instr ssa.Instruction, depth int) bool {
+func (p *Program) canWait(instr ssa.Instruction, depth int) Wait {
 	switch x := instr.(type) {
 	case *ssa.UnOp:
-		return x.Op == token.ARROW && !p.InLoop(x)
+		if x.Op == token.ARROW && !p.InLoop(x) {
+			return Waits
+		}
+	case *ssa.Send:
+		if !p.InLoop(x) {
+			return MayWait
+		}
+	case *ssa.Select:
+		if x.Blocking && !p.InLoop(x) {
+			return MayWait
+		}
 	case *ssa.Call:
 		if WorksAsLock(&x.Call) {
-			return true
+			return Waits
 		}
 		callee := x.Call.StaticCallee()
-		if callee == nil || callee.Pkg == nil || callee.Pkg != instr.Parent().Pkg || depth == maxWaitDepth {
-			return false
-		}
-		for _, b := range callee.Blocks {
-			if !always(b) {
-				continue // a wait on some paths can be for something else
-			}
-			for _, w := range b.Instrs {
-				if p.canWait(w, depth+1) {
-					return true
-				}
-			}
+		if callee != nil && callee.Pkg != nil && callee.Pkg == instr.Parent().Pkg && depth < maxWaitDepth {
+			return p.calleeWait(callee, depth+1)
 		}
 	}
-	return false
+	return NoWait
+}
+
+type calleeDepth struct {
+	fn    *ssa.Function
+	depth int
+}
+
+// calleeWait tells whether a call of fn can wait. The program keeps the result.
+func (p *Program) calleeWait(fn *ssa.Function, depth int) Wait {
+	key := calleeDepth{fn, depth}
+	if known, ok := p.calleeWaits.Load(key); ok {
+		return known.(Wait)
+	}
+	found := NoWait
+	for _, b := range fn.Blocks {
+		here := NoWait
+		for _, instr := range b.Instrs {
+			here = max(here, p.canWait(instr, depth))
+		}
+		if here == Waits && !always(b) {
+			here = MayWait // a wait on some paths can be for something else
+		}
+		found = max(found, here)
+	}
+	p.calleeWaits.Store(key, found)
+	return found
 }
 
 // always reports whether each call of the function of b that returns runs b.

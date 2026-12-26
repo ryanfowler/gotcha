@@ -784,13 +784,14 @@ func (r *runner) ownWrites(f *fieldStats, a *access) bool {
 	return writes > 0
 }
 
-// ordersUse reports whether the function of access a shows that a write of the
+// ordersUse tells whether the function of access a shows that a write of the
 // field possibly cannot come at the same time. The function waits before a, it
 // stops the writers, or it saw a value that no code removes, such as an error
 // that closes the object.
-func (r *runner) ordersUse(a *access) bool {
-	if r.prog.WaitsBefore(a.touch.At()) {
-		return true
+func (r *runner) ordersUse(a *access) engine.Wait {
+	waits := r.prog.WaitsBefore(a.touch.At())
+	if waits == engine.Waits {
+		return waits
 	}
 	s, f := r.structs[a.touch.Field.TypeName], r.fieldOf[a]
 	var writes []*access
@@ -799,7 +800,10 @@ func (r *runner) ordersUse(a *access) bool {
 			writes = append(writes, o)
 		}
 	}
-	return stopsWriters(s, f, a, writes) || runsIfSet(s, f, a) && !slices.ContainsFunc(writes, storesZero)
+	if stopsWriters(s, f, a, writes) || runsIfSet(s, f, a) && !slices.ContainsFunc(writes, storesZero) {
+		return engine.Waits
+	}
+	return waits
 }
 
 // claim states that access a runs while other code does one of the writes
@@ -809,10 +813,10 @@ func (r *runner) claim(a *access, others []*access) *claim.Claim {
 	if !a.touch.BaseOK {
 		return nil
 	}
-	c := &claim.Claim{Use: claim.Access{Place: claim.PlaceAt(a.touch.Fn, a.touch.Base), Write: a.touch.Kind == accessWrite, Ordered: r.ordersUse(a)}}
+	c := &claim.Claim{Use: claim.Access{Place: claim.PlaceAt(a.touch.Fn, a.touch.Base), Write: a.touch.Kind == accessWrite, After: r.ordersUse(a)}}
 	for _, o := range others {
 		if o.counted() && o.touch.Kind == accessWrite && o.touch.BaseOK && !r.sched.startsLater(o.touch.At(), a.touch.At()) {
-			c.Changes = append(c.Changes, claim.Access{Place: claim.PlaceAt(o.touch.Fn, o.touch.Base), Write: true})
+			c.Changes = append(c.Changes, claim.Access{Place: claim.PlaceAt(o.touch.Fn, o.touch.Base), Write: true, After: r.prog.WaitsBefore(o.touch.At())})
 		}
 	}
 	for _, o := range r.fieldOf[a].accesses {

@@ -27,6 +27,29 @@ func mutex(m *sync.Mutex) { m.Lock(); mark() }
 func group(g *sync.WaitGroup) { g.Wait(); mark() }
 func acquire(s sem)       { s.Acquire(nil); mark() }
 
+func send(c chan int)     { c <- 1; mark() }
+func sendLoop(c chan int) { for { c <- 1; mark() } }
+func sema(c chan int)     { for { c <- 1; mark(); <-c } }
+func semaField(s *store)  { s.c <- 1; mark(); <-s.c }
+func token(c chan int)    { for { <-c; mark(); c <- 1 } }
+func released(c chan int) { for { free := func() { <-c }; c <- 1; mark(); free() } }
+func deferred(s *store)   { s.c <- 1; defer func() { <-s.c }(); mark() }
+func other(c chan int, b bool) { if b { defer func() { <-c }(); return }; for { c <- 1; mark() } }
+func started(c chan int)  { for { go func() { <-c }(); c <- 1; mark() } }
+func two(c, d chan int)   { for { c <- 1; mark(); <-d } }
+func retry(c chan int)    { for x := range c { if x == 0 { c <- x }; mark() } }
+func choice(c, d chan int) { select { case <-c: case <-d: }; mark() }
+func received(c, d chan int) { select { case <-c: case <-d: return }; mark() }
+func notify(c chan int)   { select { case c <- 1: default: }; mark() }
+func try(c chan int)      { select { case c <- 1: default: return }; mark(); <-c }
+func tryLoop(c chan int)  { for { select { case c <- 1: mark(); <-c; default: } } }
+func through(c chan int)  { select { case c <- 1: default: }; mark(); <-c }
+func drain(c chan int)    { for { select { case <-c: default: mark() }; c <- 1 } }
+func enter(s *store)      { if s.c != nil { s.c <- 1 } }
+func entered(s *store)    { enter(s); mark() }
+
+type store struct{ c chan int }
+
 func wait(c chan int)     { <-c }
 func maybe(c chan int)    { if c != nil { <-c } }
 func helper(c chan int)   { wait(c); mark() }
@@ -71,10 +94,14 @@ func TestWaitsBefore(t *testing.T) {
 	// Several analyzers use one Program at the same time.
 	var wg sync.WaitGroup
 	defer wg.Wait()
-	for name, want := range map[string]bool{
-		"receive": true, "after": false, "loop": false, "mutex": false, "group": true, "acquire": true,
-		"helper": true, "maybeHelper": false, "depth3": true, "depth4": false, "recursive": false,
-		"end": true, "event": false,
+	for name, want := range map[string]Wait{
+		"receive": Waits, "after": NoWait, "loop": NoWait, "mutex": NoWait, "group": Waits, "acquire": Waits,
+		"helper": Waits, "maybeHelper": MayWait, "depth3": Waits, "depth4": NoWait, "recursive": NoWait,
+		"end": Waits, "event": NoWait,
+		"send": MayWait, "sendLoop": NoWait, "sema": Waits, "semaField": Waits, "token": Waits, "released": Waits,
+		"deferred": Waits, "other": NoWait, "started": NoWait, "two": NoWait, "retry": NoWait,
+		"choice": MayWait, "received": Waits, "notify": NoWait, "try": Waits, "tryLoop": Waits, "through": NoWait,
+		"drain": NoWait, "entered": MayWait,
 	} {
 		at, ok := findInstr(srcFunc(t, prog.SSA, name), func(c *ssa.Call) bool {
 			callee := c.Call.StaticCallee()

@@ -74,9 +74,10 @@ type Program struct {
 	calleesOnce sync.Once
 	callees     map[ssa.CallInstruction][]*ssa.Function // see dynamicCallees
 
-	loops sync.Map // *ssa.Function to map[*ssa.BasicBlock]bool; see LoopBlocks
-	exits sync.Map // *ssa.Function to []*ssa.Call; see AfterNoReturn
-	waits sync.Map // *ssa.Function to []ssa.Instruction; see waitsOf
+	loops       sync.Map // *ssa.Function to map[*ssa.BasicBlock]bool; see LoopBlocks
+	exits       sync.Map // *ssa.Function to []*ssa.Call; see AfterNoReturn
+	waits       sync.Map // *ssa.Function to *functionWaits; see waitsOf
+	calleeWaits sync.Map // calleeDepth to Wait; see calleeWait
 
 	dynOnce           sync.Once
 	ifaceMethods      map[string]bool

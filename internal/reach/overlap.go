@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/ryanfowler/gotcha/internal/claim"
+	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
 // This file answers one question for all rules: can the program make two accesses to
@@ -33,9 +34,18 @@ func (p *Program) overlap(c *claim.Claim) overlap {
 
 // proof looks for two runs that make the accesses of a claim to one object at the
 // same time, with no lock held by a caller of the use. It prefers two requests.
+//
+// An access that its function possibly puts after the other one proves nothing. A
+// channel can be the lock of both accesses, for example.
 func (p *Program) proof(c *claim.Claim) overlap {
 	var out overlap
+	if c.Use.After != engine.NoWait {
+		return out
+	}
 	for _, change := range c.Changes {
+		if change.After != engine.NoWait {
+			continue
+		}
 		for m := range p.meetings(c.Use.Place, change.Place) {
 			if !m.a.free() || hasElement(p.syms.str(m.a.path)) {
 				continue
