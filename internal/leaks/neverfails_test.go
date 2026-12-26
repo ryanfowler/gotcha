@@ -120,6 +120,37 @@ func BadRecovered(f func()) (*os.File, error) {
 	return file, nil
 }
 
+func remove(err *error) { *err = os.Remove("name") }
+
+// The deferred call gets the address of the result.
+func deferred(n int) (err error) {
+	defer remove(&err)
+	use(n)
+	return nil
+}
+
+func BadDeferred() (*os.File, error) {
+	file, err := os.Open("name") // want "is not closed"
+	if err != nil {
+		return nil, err
+	}
+	if err := deferred(1); err != nil {
+		return nil, err
+	}
+	return file, nil
+}
+
+func GoodLogged() (*os.File, error) {
+	file, err := os.Open("name")
+	if err != nil {
+		return nil, err
+	}
+	if err := logged(1); err != nil {
+		return nil, err
+	}
+	return file, nil
+}
+
 // A panic of f skips the last store.
 func partial(f func()) (err error) {
 	defer func() { recover() }()

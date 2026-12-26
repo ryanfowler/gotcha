@@ -133,7 +133,7 @@ func (f *failures) neverFails(fn *ssa.Function) bool {
 		}
 		seen[b] = true
 		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
-			if last := len(ret.Results) - 1; ChangesAfterReturn(ret, last) || !f.isNil(engine.ReturnedValue(ret, last)) {
+			if last := len(ret.Results) - 1; !keepsResult(ret, last) || !f.isNil(engine.ReturnedValue(ret, last)) {
 				return false
 			}
 			returns = returns || b != fn.Recover
@@ -148,6 +148,29 @@ func (f *failures) neverFails(fn *ssa.Function) bool {
 	return returns
 }
 
+// keepsResult reports whether no deferred call can change the result i of ret, also one that gets its address.
+func keepsResult(ret *ssa.Return, i int) bool {
+	load, ok := ret.Results[i].(*ssa.UnOp)
+	if !ok {
+		return true
+	}
+	variable, ok := load.X.(*ssa.Alloc)
+	return ok && ownVariable(variable)
+}
+
+// ownVariable reports whether only the function that declares the variable changes it.
+func ownVariable(variable *ssa.Alloc) bool {
+	return !slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.Store:
+			return x.Addr != variable
+		case *ssa.MakeClosure:
+			return !OnlyReads(x, variable)
+		}
+		return !OnlyLoads(ref)
+	})
+}
+
 // isNil reports whether the error err is always nil: it is the constant nil, the error of a function that never fails,
 // or a variable that gets no other value.
 func (f *failures) isNil(err ssa.Value) bool {
@@ -156,12 +179,9 @@ func (f *failures) isNil(err ssa.Value) bool {
 	}
 	if load, ok := err.(*ssa.UnOp); ok {
 		variable, ok := load.X.(*ssa.Alloc)
-		return ok && !slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
+		return ok && ownVariable(variable) && !slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
 			store, ok := ref.(*ssa.Store)
-			if ok && store.Addr == variable {
-				return store.Val == err || !engine.IsNilConst(store.Val) && !f.isErrorOfSuccess(store.Val)
-			}
-			return !OnlyLoads(ref)
+			return ok && !engine.IsNilConst(store.Val) && !f.isErrorOfSuccess(store.Val)
 		})
 	}
 	return f.isErrorOfSuccess(err)
