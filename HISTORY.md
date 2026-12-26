@@ -1465,6 +1465,15 @@ files or data in memory from the package. A run on unseen projects found these 3
 
 These rules of this work are opt-in:
 
+- `weak-host-check`: a server fetches an address of a request after a check of its host that a different host can pass, as
+  in `strings.Contains(link, "youtube.com")` or `strings.HasSuffix(host, "doubanio.com")`. gotcha runs the check with some
+  addresses, as for a redirect. In 419 projects of code searches, it has 6 findings in 6 projects, and all are correct.
+  This is not sufficient evidence for a default rule.
+- `token-for-wrong-host`: code adds a token to a request only if the address contains a known host, as in
+  `strings.Contains(url, "github.com")`. In the same projects, it has 21 findings in 21 projects. The check is incorrect in
+  all of them. But in many of these programs, the address comes from the program, from its configuration, or from an
+  answer of GitHub, so an attacker must control this source first. gotcha is silent only if all callers give a constant
+  host. The rule is thus not a default rule.
 - `websocket-from-any-site`: a server identifies a person with a cookie and opens a WebSocket that accepts the pages of all
   sites, as in `CheckOrigin: func(r *http.Request) bool { return true }`. The page of an attacker can then use the WebSocket
   with the login of the person. In one project (overthewire), it can open a terminal in the container of the person. The
