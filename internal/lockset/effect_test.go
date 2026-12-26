@@ -32,6 +32,13 @@ type shared struct {
 
 func (s *shared) Unlock() { s.users--; if s.users == 0 { s.mu.Unlock() } } // want Unlock:"uncertain\\[p0.mu\\]"
 
+type counted struct {
+	mu   sync.Mutex
+	last chan bool
+}
+
+func (c *counted) Unlock() { if <-c.last { c.mu.Unlock() } } // want Unlock:"uncertain\\[p0.mu\\]"
+
 type list struct {
 	lock *optional
 	n    int

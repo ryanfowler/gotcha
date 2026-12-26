@@ -3,6 +3,7 @@ package lockset
 import (
 	"go/ast"
 	"go/constant"
+	"go/token"
 	"go/types"
 	"maps"
 	"slices"
@@ -79,6 +80,10 @@ func isUnlock(fn *ssa.Function) bool {
 			switch x := instr.(type) {
 			case *ssa.Store, *ssa.MapUpdate, *ssa.Send, *ssa.Go, *ssa.Select:
 				return false
+			case *ssa.UnOp:
+				if x.Op == token.ARROW {
+					return false
+				}
 			case ssa.CallInstruction:
 				if callee := engine.CalleeOf(x.Common()); callee == nil || !named(callee.Name()) {
 					return false
