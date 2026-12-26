@@ -101,6 +101,22 @@ func comparisonOf(c Condition) (comparison, bool) {
 	return comparison{v, k.Value, holds == (test.Op == token.EQL)}, true
 }
 
+// implies reports whether c is true in each run in which known is true. The value of known is always the same in one run.
+func (r *Results) implies(known, c Condition) bool {
+	a, aHolds := engine.PeelNot(known.Value, known.Holds)
+	b, bHolds := engine.PeelNot(c.Value, c.Holds)
+	if a == b {
+		return aHolds == bHolds
+	}
+	x, ok := comparisonOf(known)
+	y, ok2 := comparisonOf(c)
+	if !ok || !ok2 || x.v != y.v || !r.oneValue(x.v) {
+		return false
+	}
+	same := constant.Compare(x.to, token.EQL, y.to)
+	return x.equal && same == y.equal || !x.equal && !y.equal && same
+}
+
 // canGive reports whether fn possibly has the result want if known is true for its parameters.
 func canGive(fn *ssa.Function, want wanted, known map[ssa.Value][]comparison) bool {
 	// decide returns the bool v, if known tells it.

@@ -206,6 +206,22 @@ func read(name string) error {
 	return f.Close()
 }
 `},
+	{name: "shortrange", rule: report.RuleResourceLeak, code: `
+func demo() { read(".") }
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	for i := range 3 {
+		if i == 5 {
+			return nil
+		}
+	}
+	return f.Close()
+}
+`},
 	// A write to a buffer does not fail.
 	{name: "buffer", rule: report.RuleResourceLeak, code: `
 func demo() { read(".") }
@@ -295,6 +311,19 @@ func start(first, second bool) {
 		go func() { n++ }()
 	}
 	if second {
+		go func() { fmt.Println(n) }()
+	}
+}
+`},
+	{name: "onestartoftwo", rule: report.RuleGoroutineRace, code: `
+func demo() { start("a"); start("b") }
+
+func start(mode string) {
+	n := 0
+	if mode == "a" || mode == "both" {
+		go func() { n++ }()
+	}
+	if mode == "b" || mode == "both" {
 		go func() { fmt.Println(n) }()
 	}
 }
@@ -437,7 +466,7 @@ func TestPathsOccur(t *testing.T) {
 		t.Fatalf("the cases do not build: %v\n%s", err, out)
 	}
 	findings := make(map[string][]report.Finding) // by the directory
-	for _, f := range jsonReport(t, "-enable=locks,races,leaks", "./...").Findings {
+	for _, f := range jsonReport(t, "--enable=locks,races,leaks", "./...").Findings {
 		name := filepath.Base(filepath.Dir(f.File))
 		findings[name] = append(findings[name], f)
 	}

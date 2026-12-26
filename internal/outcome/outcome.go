@@ -53,6 +53,9 @@ func (r *Results) Step(b *ssa.BasicBlock) (kind Kind, first int) {
 	if i, ok := r.loopStep(branch); ok {
 		return Loop, i
 	}
+	if b.Succs[0].Comment == "rangeint.body" {
+		return First, 0 // the condition before the first iteration of for range n
+	}
 	// A function that always panics, or that always ends the process, has no use. Thus the other step is possible.
 	if r.outside(branch.Cond, b) || !returns(b.Succs[0]) || !returns(b.Succs[1]) {
 		return Any, 0
@@ -101,34 +104,62 @@ func alwaysFails(fn *ssa.Function) bool {
 	})
 }
 
-// OpenCondition returns an if statement whose result decides if at runs, and possibly always prevents this. It ignores the
-// conditions that skip accepts, and the end of a loop, because each loop ends. It returns nil if there is none.
-func (r *Results) OpenCondition(at ssa.Instruction, skip func(branch *ssa.If, holds bool) bool) (open *ssa.If, holds bool) {
-	engine.VisitConditions(at, func(branch *ssa.If, result bool) bool {
-		if skip != nil && skip(branch, result) {
-			return true
-		}
-		if kind, first := r.Step(branch.Block()); kind == All || kind == First && (first == 0) != result {
-			open, holds = branch, result
-		}
-		return open == nil
-	})
-	return open, holds
-}
-
 // WayToReturn looks for a run that gets from the instruction after from to a return statement, and that runs no instruction for
 // which stop is true and takes no step for which blocked is true. open is nil if such a run surely exists. Otherwise it is a
 // branch that possibly prevents this, and holds is the result that the way needs. found is false if there is no way.
 func (r *Results) WayToReturn(from ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (open *ssa.If, holds, found bool) {
+	w := way{end: isReturn, stop: stop, blocked: blocked}
+	return r.find(w, from.Block(), slices.Index(from.Block().Instrs, from)+1)
+}
+
+// WayTo is WayToReturn for a run that gets from the instruction from to the instruction to of the same function. If from is
+// nil, the run starts with the function. A run that gets to from has the results of the conditions around it. free is true
+// for a branch that has the result that the way needs in some run.
+func (r *Results) WayTo(from, to ssa.Instruction, free func(branch *ssa.If, holds bool) bool) (open *ssa.If, holds, found bool) {
+	w := way{end: func(instr ssa.Instruction) bool { return instr == to }, free: free}
+	if from == nil {
+		return r.find(w, to.Parent().Blocks[0], 0)
+	}
+	var known []Condition
+	engine.Conditions(from, func(branch *ssa.If, holds bool) {
+		if r.oneValue(branch.Cond) {
+			known = append(known, Condition{branch.Cond, holds})
+		}
+	})
+	w.blocked = func(from, to *ssa.BasicBlock) bool {
+		branch, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If)
+		return ok && slices.ContainsFunc(known, func(k Condition) bool {
+			return r.implies(k, Condition{branch.Cond, from.Succs[0] != to})
+		})
+	}
+	return r.find(w, from.Block(), slices.Index(from.Block().Instrs, from)+1)
+}
+
+func isReturn(instr ssa.Instruction) bool {
+	_, ok := instr.(*ssa.Return)
+	return ok
+}
+
+// way describes the runs that find looks for. Only end is necessary.
+type way struct {
+	end     func(ssa.Instruction) bool
+	stop    func(ssa.Instruction) bool
+	blocked func(from, to *ssa.BasicBlock) bool
+	free    func(branch *ssa.If, holds bool) bool
+}
+
+// find looks for a run of w that starts with the instruction index of block.
+func (r *Results) find(w way, block *ssa.BasicBlock, index int) (open *ssa.If, holds, found bool) {
 	type place struct {
 		block *ssa.BasicBlock
 		index int // of the first instruction
 	}
-	start := place{from.Block(), slices.Index(from.Block().Instrs, from) + 1}
+	start := place{block, index}
 	nodes := make(map[place]*Node[place])
 	parent := make(map[place]place)
 	var ends []place
 	work := []place{start}
+next:
 	for len(work) > 0 {
 		p := work[0]
 		work = work[1:]
@@ -137,21 +168,26 @@ func (r *Results) WayToReturn(from ssa.Instruction, stop func(ssa.Instruction) b
 		}
 		at := &Node[place]{}
 		nodes[p] = at
-		if slices.ContainsFunc(p.block.Instrs[p.index:], stop) {
-			continue
-		}
-		if _, ok := p.block.Instrs[len(p.block.Instrs)-1].(*ssa.Return); ok {
-			at.End = true
-			ends = append(ends, p)
-			continue
+		for _, instr := range p.block.Instrs[p.index:] {
+			if w.end(instr) {
+				at.End = true
+				ends = append(ends, p)
+				continue next
+			}
+			if w.stop != nil && w.stop(instr) {
+				continue next
+			}
 		}
 		var first int
 		at.Kind, first = r.Step(p.block)
 		for i, succ := range p.block.Succs {
-			if blocked(p.block, succ) || engine.NeverTaken(p.block, i) {
+			if w.blocked != nil && w.blocked(p.block, succ) || engine.NeverTaken(p.block, i) {
 				continue
 			}
 			next := place{succ, 0}
+			if branch, ok := p.block.Instrs[len(p.block.Instrs)-1].(*ssa.If); ok && w.free != nil && w.free(branch, i == 0) {
+				at.Kind = Any
+			}
 			at.Add(next, i == first)
 			if _, seen := parent[next]; !seen && next != start {
 				parent[next] = p
@@ -214,7 +250,7 @@ func (r *Results) loopStep(branch *ssa.If) (iteration int, ok bool) {
 			return iteration, startsLoop(b) && tuple.Op == token.ARROW
 		}
 	case *ssa.BinOp:
-		return iteration, countsUp(x, b.Succs[iteration]) || startsLoop(b) && (r.isCounter(x.X, b) || r.isCounter(x.Y, b))
+		return iteration, iteration == 0 && countsUp(x, b.Succs[0]) || startsLoop(b) && (r.isCounter(x.X, b) || r.isCounter(x.Y, b))
 	case *ssa.Call:
 		// A method such as Next of sql.Rows, or Scan of bufio.Scanner.
 		args := len(x.Call.Args)
@@ -226,17 +262,15 @@ func (r *Results) loopStep(branch *ssa.If) (iteration int, ok bool) {
 	return 0, false
 }
 
-// startsLoop reports whether each iteration of a loop starts with block b. A condition in the middle of an iteration can
-// also end the loop, but possibly it never does:
+// startsLoop reports whether block b asks for each iteration of a loop statement. A condition in an iteration can also end
+// the loop, but possibly it never does:
 //
-//	for i := 0; i < 3; i++ {
+//	for i := range 3 {
 //		if i == 5 {
 //			return
 //		}
 //	}
-func startsLoop(b *ssa.BasicBlock) bool {
-	return slices.ContainsFunc(b.Preds, func(pred *ssa.BasicBlock) bool { return b.Dominates(pred) })
-}
+func startsLoop(b *ssa.BasicBlock) bool { return strings.HasSuffix(b.Comment, ".loop") }
 
 // isCounter reports whether v is a number that each iteration of the loop with the first block b changes.
 func (r *Results) isCounter(v ssa.Value, b *ssa.BasicBlock) bool {
