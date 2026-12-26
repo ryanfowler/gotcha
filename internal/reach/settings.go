@@ -5,6 +5,7 @@ import (
 	"go/types"
 	"net/http"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -36,6 +37,8 @@ func (s *settings) examine(fn *ssa.Function) {
 				s.examineSameSite(instr)
 			}
 			switch x := instr.(type) {
+			case *ssa.Store:
+				s.examineFiberCookie(x)
 			case *ssa.Alloc:
 				if replacesSessionOptions(x) {
 					s.add(claim.SameSiteCookies)
@@ -52,6 +55,29 @@ func (s *settings) examine(fn *ssa.Function) {
 func (s *settings) add(setting claim.Setting) {
 	if index, known := slices.BinarySearch(s.found, setting); !known {
 		s.found = slices.Insert(s.found, index, setting)
+	}
+}
+
+// examineFiberCookie adds the setting that store gives to a cookie or a session of fiber, for which SameSite is a text.
+func (s *settings) examineFiberCookie(store *ssa.Store) {
+	value, ok := store.Val.(*ssa.Const)
+	if !ok || value.Value == nil || value.Value.Kind() != constant.String {
+		return
+	}
+	address, ok := store.Addr.(*ssa.FieldAddr)
+	if !ok {
+		return
+	}
+	field, ok := engine.FieldVar(address)
+	if !ok || field.Name() != "SameSite" && field.Name() != "CookieSameSite" || field.Pkg() == nil || !strings.HasPrefix(field.Pkg().Path(), "github.com/gofiber/fiber") {
+		return
+	}
+	switch strings.ToLower(constant.StringVal(value.Value)) {
+	case "lax", "strict":
+		s.add(claim.SameSiteCookies)
+	case "none":
+		s.add(claim.CrossSiteCookies)
+		s.add(claim.CrossSiteSessions)
 	}
 }
 
