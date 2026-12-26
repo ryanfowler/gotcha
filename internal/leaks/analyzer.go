@@ -52,6 +52,7 @@ var factsOf = map[string][]*analysis.Analyzer{
 	report.RuleIgnoredHashError:   {security.HashAnalyzer},
 	report.RuleRequestStopsServer: {security.PanicAnalyzer},
 	report.RuleUnlimitedMessage:   {security.MessageAnalyzer},
+	report.RulePredictableSecret:  {security.RandomAnalyzer},
 }
 
 // FactAnalyzers returns the analyzers whose facts the rules of cfg need from the dependencies of a package. Most rules

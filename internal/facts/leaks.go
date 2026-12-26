@@ -174,6 +174,22 @@ type PanicSite struct {
 
 func (*RequestPanics) AFact() {}
 
+// GuessableTexts is the fact that a package has functions whose result an attacker can guess, because it contains random
+// numbers of math/rand with a seed such as the time.
+type GuessableTexts struct {
+	Funcs []GuessableText // sorted by the name
+}
+
+// GuessableText is one function of GuessableTexts.
+type GuessableText struct {
+	Func   string // the full name, as in example.com/util.RandomString
+	At     string // the package, the file, and the line of the random number, as in util/random.go:12
+	Global bool   // the number comes from the functions of math/rand, for which Go 1.24 ignores the seed
+	Named  bool   // the name of a function already tells that the result is a secret
+}
+
+func (*GuessableTexts) AFact() {}
+
 // UnlimitedReads is the fact that a function, or code that uses its parameters later, reads a length from a parameter and
 // makes a buffer of this size without a limit.
 type UnlimitedReads struct {

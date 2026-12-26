@@ -582,8 +582,12 @@ func PathOf(v ssa.Value) string {
 	return fmt.Sprint(v.Parent(), ".", v.Name())
 }
 
-// VariadicArgs returns the arguments for the variadic parameter of call. ok is false if their number is not known.
+// VariadicArgs returns the arguments for the variadic parameter of call. ok is false if their number is not known, or if
+// the function has no such parameter.
 func VariadicArgs(call *ssa.CallCommon) (args []ssa.Value, ok bool) {
+	if !call.Signature().Variadic() {
+		return nil, false
+	}
 	last := call.Args[len(call.Args)-1]
 	if engine.IsNilConst(last) {
 		return nil, true
