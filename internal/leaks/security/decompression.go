@@ -1,0 +1,220 @@
+package security
+
+import (
+	"fmt"
+	"go/token"
+	"go/types"
+	"slices"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+var (
+	// decompresses matches the functions that make a reader of decompressed data from a reader, the first argument.
+	decompresses = engine.NewFuncSet(map[string]string{
+		"compress/gzip compress/bzip2 github.com/klauspost/compress/gzip github.com/klauspost/pgzip":           "NewReader",
+		"compress/zlib compress/flate github.com/klauspost/compress/zlib github.com/klauspost/compress/flate":  "NewReader NewReaderDict",
+		"github.com/klauspost/compress/zstd github.com/andybalholm/brotli github.com/google/brotli/go/cbrotli": "NewReader",
+	})
+	// readsAllData matches the functions that keep all data of a reader, the first argument, in memory.
+	readsAllData = engine.NewFuncSet(map[string]string{"io io/ioutil": "ReadAll"})
+	// keepsData matches the functions whose result gives the full data of the first argument.
+	keepsData = engine.NewFuncSet(map[string]string{
+		"bytes": "NewReader NewBuffer NewBufferString", "strings": "NewReader", "bufio": "NewReader NewReaderSize",
+		"io io/ioutil": "NopCloser", "(*github.com/klauspost/compress/zstd.Decoder)": "IOReadCloser",
+	})
+	// decodesData matches the methods that read a full value, and makesDecoder the functions that make their receiver.
+	decodesData  = engine.NewFuncSet(map[string]string{"(*encoding/json.Decoder) (*encoding/xml.Decoder)": "Decode"})
+	makesDecoder = engine.NewFuncSet(map[string]string{"encoding/json encoding/xml": "NewDecoder"})
+	limitsData   = engine.NewFuncSet(map[string]string{"io": "LimitReader", "net/http": "MaxBytesReader"})
+)
+
+// smallCompressed is the length of compressed data that is not a problem. Data can become about 1000 times as long.
+const smallCompressed = 4 << 20
+
+// isData reports whether t can have compressed data: a text, a list of bytes, or a reader.
+func isData(t types.Type) bool {
+	return inspect.IsString(t) || inspect.IsBytes(t) || inspect.IsReader(t)
+}
+
+// expandsData returns the compressed data whose full decompressed data call keeps in memory. The result is nil if there is
+// none, or if the code limits the decompressed data.
+func expandsData(call *ssa.Call) ssa.Value {
+	callee, args := engine.CalleeOf(&call.Call), call.Call.Args
+	switch {
+	case readsAllData.HasFunc(callee):
+		return compressedBy(args[0], nil)
+	case engine.FuncIs(callee, "(*bytes.Buffer).ReadFrom"):
+		return compressedBy(args[1], nil)
+	case engine.FuncIs(callee, "io.Copy"):
+		if to := inspect.MadeFrom(args[0]).Type(); engine.TypeIs(to, "*bytes.Buffer") || engine.TypeIs(to, "*strings.Builder") {
+			return compressedBy(args[1], nil)
+		}
+	case decodesData.HasFunc(callee):
+		if decoder, ok := inspect.MadeFrom(args[0]).(*ssa.Call); ok && makesDecoder.HasFunc(engine.CalleeOf(&decoder.Call)) {
+			return compressedBy(decoder.Call.Args[0], nil)
+		}
+	}
+	return nil
+}
+
+// compressedBy returns the argument of the function that decompresses, if reader gives all its data. seen has the values
+// that the search examined before.
+func compressedBy(reader ssa.Value, seen []ssa.Value) ssa.Value {
+	reader = inspect.MadeFrom(reader)
+	if slices.Contains(seen, reader) {
+		return nil
+	}
+	seen = append(seen, reader)
+	switch x := reader.(type) {
+	case *ssa.Extract:
+		return compressedBy(x.Tuple, seen)
+	case *ssa.Phi:
+		for _, edge := range x.Edges {
+			if data := compressedBy(edge, seen); data != nil {
+				return data
+			}
+		}
+	case *ssa.Call:
+		callee := engine.CalleeOf(&x.Call)
+		if decompresses.HasFunc(callee) {
+			return x.Call.Args[0]
+		}
+		if keepsData.HasFunc(callee) {
+			return compressedBy(x.Call.Args[0], seen)
+		}
+	}
+	return nil
+}
+
+// compressedIn returns the value for which isSource is true, if data is all data of this value. The result is nil if the code
+// possibly limits the length of the data before at, because short data does not become too long.
+func compressedIn(data ssa.Value, at ssa.Instruction, isSource func(ssa.Value) bool) ssa.Value {
+	return compressedInSeen(data, at, isSource, nil)
+}
+
+func compressedInSeen(data ssa.Value, at ssa.Instruction, isSource func(ssa.Value) bool, seen []ssa.Value) ssa.Value {
+	data = inspect.MadeFrom(data)
+	if slices.Contains(seen, data) || limitsDataLength(data, at) {
+		return nil
+	}
+	seen = append(seen, data)
+	if isSource(data) && isData(data.Type()) {
+		return data
+	}
+	switch x := data.(type) {
+	case *ssa.Extract:
+		return compressedInSeen(x.Tuple, at, isSource, seen)
+	case *ssa.Convert:
+		return compressedInSeen(x.X, at, isSource, seen)
+	case *ssa.Phi:
+		for _, edge := range x.Edges {
+			if source := compressedInSeen(edge, at, isSource, seen); source != nil {
+				return source
+			}
+		}
+	case *ssa.Call:
+		callee := engine.CalleeOf(&x.Call)
+		if readsAllData.HasFunc(callee) || keepsData.HasFunc(callee) {
+			return compressedInSeen(x.Call.Args[0], at, isSource, seen)
+		}
+		if limitsData.HasFunc(callee) && !isSmallLimit(x) {
+			return compressedInSeen(x.Call.Args[len(x.Call.Args)-2], at, isSource, seen)
+		}
+	}
+	return nil
+}
+
+// isSmallLimit reports whether the limit of call, its last argument, is possibly less than smallCompressed.
+func isSmallLimit(call *ssa.Call) bool {
+	limit, ok := inspect.IntConst(call.Call.Args[len(call.Call.Args)-1])
+	return !ok || limit < smallCompressed
+}
+
+// limitsDataLength reports whether the code possibly refuses long data before at, as in if len(data) > max { return }.
+func limitsDataLength(data ssa.Value, at ssa.Instruction) bool {
+	if data.Referrers() == nil {
+		return false
+	}
+	return slices.ContainsFunc(*data.Referrers(), func(ref ssa.Instruction) bool {
+		length, ok := ref.(*ssa.Call)
+		return ok && inspect.IsBuiltin(&length.Call, "len") && slices.ContainsFunc(*length.Referrers(), func(ref ssa.Instruction) bool {
+			compare, ok := ref.(*ssa.BinOp)
+			if !ok || !slices.Contains([]token.Token{token.LSS, token.LEQ, token.GTR, token.GEQ}, compare.Op) || !canPrecede(compare, at) {
+				return false
+			}
+			other := compare.X
+			if other == ssa.Value(length) {
+				other = compare.Y
+			}
+			limit, ok := inspect.IntConst(other)
+			return !ok || limit >= smallestLimit && limit < smallCompressed
+		})
+	})
+}
+
+// isRequestData reports whether v is the body of a request that the server gets, and the function does not limit it.
+func isRequestData(v ssa.Value) bool {
+	if call, ok := v.(*ssa.Call); ok {
+		return inspect.GivesBody(call)
+	}
+	load, ok := v.(*ssa.UnOp)
+	if !ok {
+		return false
+	}
+	addr, ok := load.X.(*ssa.FieldAddr)
+	if !ok || !engine.TypeIs(addr.X.Type(), "*net/http.Request") || loadedField(load).Name() != "Body" {
+		return false
+	}
+	frame := engine.Frame(load.Parent())
+	if frame.Name() == "RoundTrip" { // the request of a client
+		return false
+	}
+	if made, ok := engine.Origin(addr.X).(*ssa.Extract); ok {
+		if call, ok := made.Tuple.(*ssa.Call); ok && makesRequest.HasFunc(engine.CalleeOf(&call.Call)) {
+			return false
+		}
+	}
+	return !engine.AnyInstr(frame, func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		return ok && engine.FuncIs(engine.CalleeOf(&call.Call), "net/http.MaxBytesReader") && isSmallLimit(call)
+	})
+}
+
+// CheckDecompression reports the code that decompresses the body of a request, and keeps all data in memory:
+//
+//	zr, err := gzip.NewReader(r.Body)
+//	data, err := io.ReadAll(zr)
+//
+// A test showed that a request with 3 MB becomes 3 GB, and that the Go runtime stops the server if it does not have this
+// memory. A limit for the length of the body, such as http.MaxBytesReader(w, r.Body, 10<<20), does not prevent it.
+func CheckDecompression(c *inspect.Checker) {
+	m := c.Pass.ResultOf[MemoryAnalyzer].(*memoryUses)
+	for _, fn := range c.Prog.Funcs {
+		if c.Skip(fn.Pos()) {
+			continue
+		}
+		for use := range m.in(fn) {
+			body := compressedIn(use.value, use.at, isRequestData)
+			if body == nil || isForTests(c, fn, use.at.Pos()) {
+				continue
+			}
+			why, label := "the code decompresses the body of the request, and keeps all data in memory", "the code reads all data here"
+			if use.callee != "" {
+				why = fmt.Sprintf("%s decompresses the body of the request, and keeps all data in memory at %s", use.callee, use.place)
+				label = use.callee + " decompresses the data"
+			}
+			c.Emit(fn, report.RuleUnlimitedDecompression, use.at.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+				"a small compressed request can stop the server",
+				why+", without a limit, so a request of 3 MB can use 3 GB and stop the program; read the decompressed data through io.LimitReader",
+				[]report.Evidence{
+					{Pos: body.Pos(), Label: "the body of the request comes from here"},
+					{Pos: use.at.Pos(), Label: label, Kind: report.StepConflict},
+				})
+		}
+	}
+}

@@ -591,4 +591,16 @@ var securityRules = []RuleInfo{
 		Trigger:     "A client sends a number such as 4000000000.",
 		Assumes:     "The computer does not have the memory for this number, and no other code limits the number first.",
 	},
+	{
+		ID:          RuleUnlimitedDecompression,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Summary:     "A small compressed request can stop the server",
+		Finds:       "Code that decompresses the body of a request and reads all data without a limit, as in `zr, err := gzip.NewReader(r.Body); data, err := io.ReadAll(zr)`. The rule knows gzip, zlib, flate, bzip2, zstd, and brotli, and the functions that do this with a parameter. The rule is silent if the code limits the decompressed data, or if the compressed data is possibly shorter than 4 MiB",
+		Cause:       "The code decompresses the body of a request and keeps all data in memory. Compressed data can become 1000 times as long. If the computer does not have this memory, the Go runtime stops the program. This is not a panic, so `net/http` and `recover` cannot prevent it. A limit for the length of the body is not sufficient.",
+		Fix:         "Limit the decompressed data, as in `io.ReadAll(io.LimitReader(zr, 10<<20))` or `http.MaxBytesReader(w, zr, 10<<20)`, and refuse data that is longer.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A client sends some megabytes of compressed zeros.",
+		Assumes:     "The computer does not have the memory for the decompressed data, and no other code refuses the request first.",
+	},
 }
