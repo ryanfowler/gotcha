@@ -424,7 +424,11 @@ func BoolEdges(v ssa.Value, value bool) []Edge {
 				edges = append(edges, BoolEdges(x, !value)...)
 			}
 		case *ssa.BinOp:
-			if other, ok := x.Y.(*ssa.Const); ok && other.Value != nil && x.X == v && (x.Op == token.EQL || x.Op == token.NEQ) {
+			other, ok := x.Y.(*ssa.Const)
+			if !ok {
+				other, ok = x.X.(*ssa.Const)
+			}
+			if ok && other.Value != nil && (x.Op == token.EQL || x.Op == token.NEQ) {
 				edges = append(edges, BoolEdges(x, value == (constant.BoolVal(other.Value) == (x.Op == token.EQL)))...)
 			}
 		case *ssa.If:

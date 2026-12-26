@@ -129,6 +129,18 @@ func read(name string, again bool) {
 	}
 }
 `},
+	{name: "expectedmissingleft", code: `
+func demo() { read("missing", false) }
+
+func isMissing(err error) bool { return err != nil && errors.Is(err, os.ErrNotExist) }
+
+func read(name string, again bool) {
+	_, err := os.Open(name)
+	if false == os.IsNotExist(err) {
+		panic("the file exists")
+	}
+}
+`},
 	// Each side of the condition has the defect.
 	{name: "eachside", rule: report.RuleResourceLeak, shows: "file", code: `
 func demo() { read(".", false) }
