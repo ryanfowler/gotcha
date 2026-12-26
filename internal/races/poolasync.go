@@ -212,11 +212,14 @@ func (c *checker) checkPoolAsyncConsumers(fn *ssa.Function, directPuts, deferPut
 				{Pos: h.pos, Label: fmt.Sprintf("alias of %s is %s here", name, h.desc), Kind: report.StepConflict},
 				{Pos: p.pos, Label: fmt.Sprintf("%s is returned to sync.Pool here while consumer may still access it", name), Kind: report.StepConflict},
 			}
-			c.emit(fn, report.RulePoolUseAfterPut, p.pos, name,
+			f := c.emit(fn, report.RulePoolUseAfterPut, p.pos, name,
 				fmt.Sprintf("%s returned to sync.Pool while still held by async consumer", name),
 				fmt.Sprintf("%s is returned to sync.Pool while an asynchronous consumer still holds an alias (%s); clone the payload or wait for completion before Put",
 					name, h.desc),
 				evidence)
+			if f != nil {
+				f.Assume("The other goroutine still uses the object when the function gives it back.")
+			}
 		}
 	}
 }

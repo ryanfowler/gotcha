@@ -661,10 +661,12 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 			if c.Needs != claim.None && !chosen[i] {
 				continue
 			}
-			if o.evidence > claim.None {
-				f.Trigger = trigger(o.use, o.change, c.Deadlock)
-				if o.evidence == claim.Proof {
-					f.Prove(f.Trigger)
+			if o.use.fn != "" {
+				text := trigger(o.use, o.change, c.Deadlock)
+				if o.evidence == claim.Support {
+					f.Trigger = text // the assumption of the rule stays
+				} else {
+					f.ShowRuns(text, o.open)
 				}
 				if o.use.goroutine && f.Exposure == report.ExposureLibrary {
 					f.Exposure = report.ExposureBackground

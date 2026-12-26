@@ -11,6 +11,7 @@ var leaksRules = []RuleInfo{
 		Fix:         "For a send, buffer the channel with capacity 1. For a receive, defer the close of the channel. Or select on ctx.Done() in the goroutine.",
 		Consequence: ConsequenceLeak,
 		Trigger:     "The function takes the marked return. Each such call leaves a goroutine.",
+		Shows:       "The analyzed code shows all the code that uses the channel, and none of it ends the wait.",
 	},
 	{
 		ID:          RuleMissingSignal,
@@ -70,6 +71,7 @@ var leaksRules = []RuleInfo{
 		Fix:         "Release it on each path, also on the paths that return an error, for example with a defer statement after the error check.",
 		Consequence: ConsequenceLeak,
 		Trigger:     "The function gets the resource, and takes the marked return. Each such call keeps one open. The garbage collector can close a file later, but it does not close a database resource.",
+		Shows:       "The function gets the resource itself, and no code on the path closes it or keeps it.",
 	},
 	{
 		ID:          RuleEarlyUse,

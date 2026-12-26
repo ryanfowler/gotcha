@@ -77,8 +77,8 @@ func (p *Program) race(d packageDatum, rule string) (report.Finding, bool) {
 			if request.conn {
 				f.Evidence[0].Label = "the goroutine for each connection changes it here"
 			}
-			if hasElement(p.syms.str(m.a.path)) {
-				f.Assume("The two requests use the same element of a map or a slice.")
+			for _, what := range p.shown(m, w.Access, w.Access).Open() {
+				f.Assume(what)
 			}
 			if other, ok := p.otherUse(d, w, m.a); ok {
 				f.Evidence = append(f.Evidence, other)
@@ -114,6 +114,9 @@ func (p *Program) raceWithGoroutine(d packageDatum) (report.Finding, bool) {
 					why = fmt.Sprintf("connections use it at the same time: %s runs in %s, and %s leads to %s", w.Symbol, change, use, u.Symbol)
 				}
 				f := d.finding(w, trigger(use, change, false), why)
+				for _, what := range p.shown(m, u.Access, w.Access).Open() {
+					f.Assume(what)
+				}
 				f.Evidence[0].Label = "the goroutine changes it here, again and again"
 				if m.b.single {
 					f.Evidence[0].Label = "the goroutine changes it here"

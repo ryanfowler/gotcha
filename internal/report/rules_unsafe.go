@@ -11,6 +11,7 @@ var unsafeRules = []RuleInfo{
 		Fix:         "Convert to uintptr and back to unsafe.Pointer in one expression, or use unsafe.Add.",
 		Consequence: ConsequenceCorruption,
 		Trigger:     "The garbage collector runs, or the stack moves, between the two conversions.",
+		Assumes:     "No other pointer keeps the object alive and in its place.",
 	},
 	{
 		ID:          RuleUnsafeAlign,
@@ -22,6 +23,7 @@ var unsafeRules = []RuleInfo{
 		Fix:         "Make the object with the target type, or use encoding/binary to read and write its bytes.",
 		Consequence: ConsequenceCorruption,
 		Trigger:     "The program runs the marked conversion and uses the pointer.",
+		Shows:       "The types tell the size and the alignment of the object and of the target.",
 	},
 	{
 		ID:          RuleAtomicAlign32,
@@ -44,6 +46,7 @@ var unsafeRules = []RuleInfo{
 		Fix:         "Copy the string to a new byte slice before you change it.",
 		Consequence: ConsequenceCrash,
 		Trigger:     triggerPath,
+		Shows:       "The function makes the slice from a string, and then writes to it.",
 	},
 	{
 		ID:          RuleLegacyHeader,
@@ -55,6 +58,7 @@ var unsafeRules = []RuleInfo{
 		Fix:         "Use unsafe.Slice or unsafe.String.",
 		Consequence: ConsequenceCorruption,
 		Trigger:     "The garbage collector frees the data while only the header refers to it.",
+		Assumes:     "No other pointer keeps the data alive.",
 	},
 	{
 		ID:          RuleCgoNestedPtr,
@@ -66,5 +70,6 @@ var unsafeRules = []RuleInfo{
 		Fix:         "Copy the data to C memory, or pass a runtime/cgo.Handle.",
 		Consequence: ConsequenceCrash,
 		Trigger:     "The program does the marked call to C.",
+		Assumes:     "The memory has a Go pointer in that place, and not nil.",
 	},
 }

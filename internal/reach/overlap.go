@@ -3,6 +3,7 @@ package reach
 import (
 	"cmp"
 	"iter"
+	"math"
 	"slices"
 
 	"github.com/ryanfowler/gotcha/internal/claim"
@@ -14,49 +15,65 @@ import (
 // proof: both runs start with the same object. The search in support.go is weaker.
 
 // overlap tells how well the program shows that two accesses can be at the same time.
-// use and change are the runs that make them. They are empty without evidence.
+// use and change are the runs that make them. They are empty if the program shows no runs.
 type overlap struct {
 	evidence    claim.Evidence
 	use, change run
+	// open has the conditions that the program does not show for two runs that meet.
+	open []string
 }
 
 // overlap returns the best evidence for a claim. It looks for support only if the
 // claim needs it.
 func (p *Program) overlap(c *claim.Claim) overlap {
-	if o := p.proof(c); o.evidence == claim.Proof || c.Needs != claim.Support {
-		return o
+	best := p.meet(c)
+	if best.evidence != claim.Proof && c.Needs == claim.Support {
+		if use, change, ok := p.supported(c); ok {
+			return overlap{evidence: claim.Support, use: use, change: change}
+		}
 	}
-	if use, change, ok := p.supported(c); ok {
-		return overlap{claim.Support, use, change}
-	}
-	return overlap{}
+	return best
 }
 
-// proof looks for two runs that make the accesses of a claim to one object at the
-// same time, with no lock held by a caller of the use. It prefers two requests.
-//
-// An access that its function possibly puts after the other one proves nothing. A
-// channel can be the lock of both accesses, for example.
-func (p *Program) proof(c *claim.Claim) overlap {
-	var out overlap
-	if c.Use.After != engine.NoWait {
-		return out
-	}
+// meet looks for two runs that make the accesses of a claim. It prefers the runs with the
+// fewest open conditions, and then two requests. The result is a proof if no condition is
+// open.
+func (p *Program) meet(c *claim.Claim) overlap {
+	var best overlap
+	least := math.MaxInt
 	for _, change := range c.Changes {
-		if change.After != engine.NoWait {
-			continue
-		}
 		for m := range p.meetings(c.Use.Place, change.Place) {
-			if !m.a.free() || hasElement(p.syms.str(m.a.path)) {
+			shown := p.shown(m, c.Use, change)
+			doubt := 2 * shown.Doubts()
+			if m.a.from.loop || m.b.from.loop {
+				doubt++
+			}
+			if doubt >= least {
 				continue
 			}
-			out = overlap{claim.Proof, p.path(m.a), p.path(m.b)}
-			if !out.use.goroutine && !out.change.goroutine {
-				return out
+			least = doubt
+			best = overlap{use: p.path(m.a), change: p.path(m.b), open: shown.Open()}
+			if len(best.open) == 0 {
+				best.evidence = claim.Proof
+			}
+			if doubt == 0 {
+				return best
 			}
 		}
 	}
-	return out
+	return best
+}
+
+// shown tells which conditions of a race or a deadlock the program shows for two runs that
+// meet. meetings already leaves out the runs that have different objects, or that cannot
+// be at the same time.
+func (p *Program) shown(m meeting, use, change claim.Access) claim.Shown {
+	return claim.Shown{
+		claim.SameObject: !hasElement(p.syms.str(m.a.path)),
+		claim.SameTime:   true,
+		claim.NoLock:     !m.a.locked,
+		claim.NoOrder:    !m.a.guarded && use.After == engine.NoWait && change.After == engine.NoWait,
+	}
 }
 
 // meeting is two runs that can be at two places at the same time, with one object.

@@ -26,8 +26,47 @@ func TestRuleImpacts(t *testing.T) {
 		if proven := i.Confidence == ConfidenceProven; proven != (len(i.Assumptions) == 0) {
 			t.Errorf("%s is %s with %d assumptions", rule.ID, i.Confidence, len(i.Assumptions))
 		}
+		if (rule.Assumes == "") == (rule.Shows == "") {
+			t.Errorf("%s must have either an assumption, or the reason why its evidence is sufficient", rule.ID)
+		}
+		if rule.Provable && rule.Assumes == "" {
+			t.Errorf("%s has no assumption that the program can show", rule.ID)
+		}
 		if rule.Selection != ByDefault && i.Confidence == ConfidenceProven {
 			t.Errorf("%s can report correct code, and thus cannot be proven", rule.ID)
+		}
+	}
+}
+
+// TestShowRuns checks what two runs of the program change: only the assumption of a rule that is about
+// such runs. Another assumption of the analyzer stays.
+func TestShowRuns(t *testing.T) {
+	const extra, open = "The slice has spare capacity.", "The two runs use the same element."
+	race, _ := LookupRule(RuleUnlockedFieldAccess)
+	leak, _ := LookupRule(RuleMissingSignal)
+	if !race.Provable || leak.Provable || leak.Assumes == "" {
+		t.Fatal("the test needs a rule with a provable assumption, and one with another assumption")
+	}
+	for _, tc := range []struct {
+		name  string
+		rule  RuleInfo
+		extra []string
+		open  []string
+		want  []string // none for a proven finding
+	}{
+		{"all shown", race, nil, nil, nil},
+		{"an open condition", race, nil, []string{open}, []string{open}},
+		{"another assumption", race, []string{extra}, nil, []string{extra}},
+		{"both", race, []string{extra}, []string{open}, []string{extra, open}},
+		{"not about runs", leak, nil, nil, []string{leak.Assumes}},
+	} {
+		f := Finding{Rule: tc.rule.ID, Impact: tc.rule.Impact()}
+		for _, what := range tc.extra {
+			f.Assume(what)
+		}
+		f.ShowRuns("Two requests.", tc.open)
+		if f.Trigger != "Two requests." || (f.Confidence == ConfidenceProven) != (len(tc.want) == 0) || !slices.Equal(f.Assumptions, tc.want) {
+			t.Errorf("%s: got %+v, want the assumptions %q", tc.name, f.Impact, tc.want)
 		}
 	}
 }

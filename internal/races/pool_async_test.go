@@ -3,8 +3,45 @@ package races_test
 import (
 	"testing"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
+	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
+
+// TestPoolAsyncConfidence checks that a finding is proven only if the function itself uses the object
+// again: it does not show when another goroutine is done with the object.
+func TestPoolAsyncConfidence(t *testing.T) {
+	dir := analyzertest.WriteFiles(t, map[string]string{"p/p.go": `package p
+
+import "sync"
+
+var pool = sync.Pool{New: func() any { return make([]byte, 0, 16) }}
+
+func Send(ch chan []byte) {
+	b := pool.Get().([]byte)
+	ch <- b
+	pool.Put(b)
+}
+
+func Twice() {
+	b := pool.Get().([]byte)
+	defer pool.Put(b)
+	pool.Put(b)
+}
+`})
+	want := map[string]string{"p.Send": report.ConfidenceLikely, "p.Twice": report.ConfidenceProven}
+	for _, r := range analyzertest.Run(discard{t}, dir, races.Analyzer, "p") {
+		findings := r.Result.(*races.Result).Findings
+		if len(findings) != len(want) {
+			t.Errorf("%d findings, want %d", len(findings), len(want))
+		}
+		for _, f := range findings {
+			if f.Confidence != want[f.Func] {
+				t.Errorf("%s is %s, want %s", f.Func, f.Confidence, want[f.Func])
+			}
+		}
+	}
+}
 
 // TestPoolAsyncConsumers tests buffers retained by asynchronous consumers:
 // early pool return, deferred return, retry, cloned payload, explicit
