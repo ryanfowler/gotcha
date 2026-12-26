@@ -174,4 +174,210 @@ func serve() {
 	_ = make([]byte, binary.BigEndian.Uint32(header))
 }
 `)
+	runRule(t, report.RuleUnlimitedMessage, `package p
+
+import (
+	"encoding/binary"
+	"errors"
+	"io"
+	"net"
+)
+
+var errSize = errors.New("the size is not correct")
+
+type header struct {
+	Kind uint16
+	Size uint32
+}
+
+func serve(ln net.Listener) {
+	conn, _ := ln.Accept()
+	read(conn)
+	unrelated(conn, 1, 2, 3, 4, 5, 6, 7)
+	late(conn)
+	notOne(conn)
+	minimum(conn)
+	aligned(conn)
+	capacity(conn)
+	constantFirst(conn)
+	written(conn)
+	smallLimit(conn)
+	fixedSizes(conn)
+	listed(conn)
+	examinedStruct(conn)
+	examinedBytes(conn)
+	inside(conn)
+	space(conn, 1<<20)
+	combined(conn, true)
+}
+
+func read(conn net.Conn) {
+	header := make([]byte, 4)
+	conn.Read(header)
+	_ = make([]byte, binary.BigEndian.Uint32(header)) // want "this buffer has the size that the client sends"
+}
+
+func unrelated(conn net.Conn, a, b, c, d, e, f, g int) {
+	if a+b+c+d+e+f+g == 100 {
+		return
+	}
+	header := make([]byte, 4)
+	io.ReadFull(conn, header)
+	_ = make([]byte, binary.BigEndian.Uint32(header)) // want "this buffer has the size that the client sends"
+}
+
+func late(conn net.Conn) {
+	var length uint32
+	binary.Read(conn, binary.BigEndian, &length)
+	message := make([]byte, length) // want "this buffer has the size that the client sends"
+	if length > 1<<20 {
+		return
+	}
+	io.ReadFull(conn, message)
+}
+
+func notOne(conn net.Conn) {
+	var length uint32
+	binary.Read(conn, binary.BigEndian, &length)
+	if length == 100 {
+		return
+	}
+	_ = make([]byte, length) // want "this buffer has the size that the client sends"
+}
+
+func minimum(conn net.Conn) {
+	var length uint32
+	binary.Read(conn, binary.BigEndian, &length)
+	if 64 > length {
+		return
+	}
+	_ = make([]byte, length) // want "this buffer has the size that the client sends"
+}
+
+func aligned(conn net.Conn) {
+	var length uint32
+	binary.Read(conn, binary.BigEndian, &length)
+	if length%64 != 0 {
+		return
+	}
+	_ = make([]byte, length) // want "this buffer has the size that the client sends"
+}
+
+func capacity(conn net.Conn) {
+	var length uint32
+	binary.Read(conn, binary.BigEndian, &length)
+	_ = make([]byte, 0, length) // want "this buffer has the size that the client sends"
+}
+
+func constantFirst(conn net.Conn) {
+	var length uint32
+	binary.Read(conn, binary.BigEndian, &length)
+	_ = make([]byte, 4+length) // want "this buffer has the size that the client sends"
+}
+
+func written(conn net.Conn) {
+	header := make([]byte, 4)
+	io.ReadAtLeast(conn, header, 4)
+	if _, err := conn.Write(header); err != nil {
+		return
+	}
+	_ = make([]byte, binary.BigEndian.Uint32(header)) // want "this buffer has the size that the client sends"
+}
+
+// Correct code.
+
+func smallLimit(conn net.Conn) {
+	var length uint32
+	binary.Read(conn, binary.BigEndian, &length)
+	if length > 16 {
+		return
+	}
+	_ = make([]byte, length)
+}
+
+func fixedSizes(conn net.Conn) {
+	var length uint32
+	binary.Read(conn, binary.BigEndian, &length)
+	switch length {
+	case 4, 8, 16:
+		_ = make([]byte, length)
+	}
+}
+
+var sizes = map[uint32]bool{4: true, 1024: true}
+
+func listed(conn net.Conn) {
+	var length uint32
+	binary.Read(conn, binary.BigEndian, &length)
+	if !sizes[length] {
+		return
+	}
+	_ = make([]byte, length)
+}
+
+func (h header) validate() error { return errSize }
+
+func examinedStruct(conn net.Conn) {
+	var h header
+	binary.Read(conn, binary.LittleEndian, &h)
+	if h.validate() != nil {
+		return
+	}
+	_ = make([]byte, h.Size)
+}
+
+func examine(header []byte) error { return errSize }
+
+func examinedBytes(conn net.Conn) {
+	header := make([]byte, 4)
+	io.ReadFull(conn, header)
+	if examine(header) != nil {
+		return
+	}
+	_ = make([]byte, binary.BigEndian.Uint32(header))
+}
+
+func inside(conn net.Conn) {
+	var length uint32
+	binary.Read(conn, binary.BigEndian, &length)
+	if length >= 4 && length <= 1<<20 {
+		_ = make([]byte, length)
+	}
+}
+
+func space(conn net.Conn, free int64) {
+	var length int64
+	binary.Read(conn, binary.BigEndian, &length)
+	if free-length < 0 {
+		return
+	}
+	_ = make([]byte, length)
+}
+
+func combined(conn net.Conn, strict bool) {
+	var length uint32
+	binary.Read(conn, binary.BigEndian, &length)
+	if length > 1<<20 && strict {
+		return
+	}
+	_ = make([]byte, length)
+}
+`)
+	runRule(t, report.RuleUnlimitedMessage, `package p
+
+import (
+	"encoding/binary"
+	"io"
+	"net"
+)
+
+func serve(address *net.UnixAddr) {
+	var ln net.Listener
+	ln, _ = net.ListenUnix("unix", address)
+	conn, _ := ln.Accept()
+	header := make([]byte, 4)
+	io.ReadFull(conn, header)
+	_ = make([]byte, binary.BigEndian.Uint32(header))
+}
+`)
 }

@@ -15,7 +15,7 @@ import (
 
 var (
 	acceptsConn = engine.NewFuncSet(map[string]string{"(net.Listener) (*net.TCPListener)": "Accept AcceptTCP"})
-	opensPort   = engine.NewFuncSet(map[string]string{"net crypto/tls": "Listen", "(*net.ListenConfig)": "Listen"})
+	opensPort   = engine.NewFuncSet(map[string]string{"net": "Listen ListenTCP ListenUnix", "crypto/tls": "Listen", "(*net.ListenConfig)": "Listen"})
 	// wrapsConn matches the functions whose result reads from the connection that is the first argument.
 	wrapsConn = engine.NewFuncSet(map[string]string{"bufio": "NewReader NewReaderSize NewReadWriter", "crypto/tls": "Server"})
 	// readsBytes matches the functions and methods that fill a buffer from a reader.
@@ -30,8 +30,8 @@ var (
 	})
 )
 
-// smallestLimit is the smallest number that can be a limit for the length of a message. A comparison with a smaller number
-// examines if the message is too short.
+// smallestLimit is the smallest number that is a limit if the effect of a comparison is not known. A comparison with a smaller
+// number usually examines if the message is too short.
 const smallestLimit = 32
 
 // CheckMessageLengths reports the buffers of a server whose size is a number from the client:
@@ -49,7 +49,10 @@ func CheckMessageLengths(c *inspect.Checker) {
 			return
 		}
 		length, reader := lengthFrom(buffer.Len, buffer)
-		if length == nil || hasLimit(fn, length) {
+		if length == nil {
+			length, reader = lengthFrom(buffer.Cap, buffer)
+		}
+		if length == nil || hasLimit(c, buffer, length) {
 			return
 		}
 		if m == nil {
@@ -75,10 +78,14 @@ func lengthFrom(size ssa.Value, at ssa.Instruction) (length, reader ssa.Value) {
 		size = engine.Origin(inspect.Unconverted(size))
 		switch x := size.(type) {
 		case *ssa.BinOp:
-			if x.Op != token.ADD && x.Op != token.SUB || !inspect.IsConst(x.Y) {
+			switch {
+			case (x.Op == token.ADD || x.Op == token.SUB) && inspect.IsConst(x.Y):
+				size = x.X
+			case x.Op == token.ADD && inspect.IsConst(x.X):
+				size = x.Y
+			default:
 				return nil, nil
 			}
-			size = x.X
 		case *ssa.Call:
 			if !decodesLength.HasFunc(engine.CalleeOf(&x.Call)) {
 				return nil, nil
@@ -114,17 +121,20 @@ func readerOf(data ssa.Value, at ssa.Instruction) (reader ssa.Value) {
 	}
 	engine.AnyInstr(at.Parent(), func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
-		if !ok || !inspect.CanFollow(call, at) {
+		if !ok {
 			return false
 		}
-		args, target := inspect.ArgsOf(&call.Call), 1
-		if callee := engine.CalleeOf(&call.Call); readsValue.HasFunc(callee) {
-			target = 2
-		} else if !readsBytes.HasFunc(callee) {
+		callee := engine.CalleeOf(&call.Call)
+		if !readsBytes.HasFunc(callee) && !readsValue.HasFunc(callee) {
 			return false
 		}
-		if target < len(args) && memoryOf(args[target]) == memory {
-			reader = args[0]
+		// The memory is the last argument, but io.ReadAtLeast has a number after it.
+		target := len(call.Call.Args) - 1
+		if callee.Name() == "ReadAtLeast" {
+			target--
+		}
+		if memoryOf(call.Call.Args[target]) == memory && inspect.CanFollow(call, at) {
+			reader = inspect.ReceiverOf(&call.Call)
 		}
 		return reader != nil
 	})
@@ -149,48 +159,127 @@ func memoryOf(v ssa.Value) ssa.Value {
 	return nil
 }
 
-// hasLimit reports whether fn possibly refuses a length that is too large.
-func hasLimit(fn *ssa.Function, length ssa.Value) bool {
-	var isLength func(v ssa.Value, depth int) bool
-	isLength = func(v ssa.Value, depth int) bool {
-		v = engine.Origin(inspect.Unconverted(v))
-		if v == length || depth == inspect.MaxTextSteps {
-			return true
+// hasLimit reports whether the code before buffer possibly refuses a length that is too large.
+func hasLimit(c *inspect.Checker, buffer *ssa.MakeSlice, length ssa.Value) bool {
+	header := headerOf(length)
+	refuses := func(call *ssa.Call) bool {
+		if !inspect.CanRefuse(call) {
+			return false
 		}
-		switch x := v.(type) {
-		case *ssa.UnOp:
-			first, ok := length.(*ssa.UnOp)
-			return ok && inspect.SameStorage(x.X, first.X)
-		case *ssa.Call:
-			first, ok := length.(*ssa.Call)
-			return ok && decodesLength.HasFunc(engine.CalleeOf(&x.Call)) && memoryOf(x.Call.Args[len(x.Call.Args)-1]) == memoryOf(first.Call.Args[len(first.Call.Args)-1])
-		case *ssa.BinOp:
-			return isLength(x.X, depth+1) || isLength(x.Y, depth+1)
-		case *ssa.Phi:
-			return slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool { return isLength(edge, depth+1) })
-		}
-		return false
+		// A function of the project can examine the header that contains the length.
+		callee := call.Call.StaticCallee()
+		ofProject := callee != nil && callee.Pkg != nil && inspect.InKnownModule(c.Pass, callee.Pkg.Pkg)
+		return slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
+			return containsLength(arg, length, 0) || ofProject && header != nil && headerOf(arg) == header
+		})
 	}
-	isLimit := func(v ssa.Value) bool {
-		number, isConst := inspect.IntConst(v)
-		return !isConst || number >= smallestLimit
-	}
-	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return engine.AnyInstr(buffer.Parent(), func(instr ssa.Instruction) bool {
+		limits := false
 		switch x := instr.(type) {
 		case *ssa.BinOp:
-			switch x.Op {
-			case token.LSS, token.LEQ, token.GTR, token.GEQ, token.EQL, token.NEQ:
-				return isLength(x.X, 0) && isLimit(x.Y) || isLength(x.Y, 0) && isLimit(x.X)
-			}
+			limits = isUpperLimit(x, buffer, length)
+		case *ssa.Lookup: // a map with the correct lengths
+			limits = containsLength(x.Index, length, 0)
 		case *ssa.Call:
-			if callee := engine.CalleeOf(&x.Call); decodesLength.HasFunc(callee) {
-				return false
-			}
-			return (inspect.IsBuiltin(&x.Call, "min") || inspect.CanRefuse(x)) &&
-				slices.ContainsFunc(x.Call.Args, func(arg ssa.Value) bool { return isLength(arg, 0) })
+			limits = !decodesLength.HasFunc(engine.CalleeOf(&x.Call)) &&
+				(refuses(x) || inspect.IsBuiltin(&x.Call, "min") && slices.ContainsFunc(x.Call.Args, func(arg ssa.Value) bool { return containsLength(arg, length, 0) }))
 		}
-		return false
+		return limits && inspect.CanFollow(instr, buffer)
 	})
+}
+
+// isUpperLimit reports whether the comparison possibly makes sure that length is not too large when the code makes buffer.
+func isUpperLimit(comparison *ssa.BinOp, buffer *ssa.MakeSlice, length ssa.Value) bool {
+	op, side, limit := comparison.Op, comparison.X, comparison.Y
+	if !containsLength(side, length, 0) {
+		op, side, limit = mirrored(op), limit, side
+		if !containsLength(side, length, 0) {
+			return false
+		}
+	}
+	if difference, ok := engine.Origin(inspect.Unconverted(side)).(*ssa.BinOp); ok && difference.Op == token.SUB && containsLength(difference.Y, length, 0) {
+		return true // such as space-length < 0
+	}
+	known, holds := false, false
+	engine.Conditions(buffer, func(branch *ssa.If, result bool) {
+		if cond, result := engine.PeelNot(branch.Cond, result); cond == comparison {
+			known, holds = true, result
+		}
+	})
+	switch op {
+	case token.LSS, token.LEQ, token.EQL:
+		if known {
+			return holds
+		}
+	case token.GTR, token.GEQ, token.NEQ:
+		if known {
+			return !holds
+		}
+	default:
+		return false
+	}
+	number, isConst := inspect.IntConst(limit)
+	return !isConst || number >= smallestLimit || op == token.EQL && number > 0 // a case with more than one length
+}
+
+// mirrored returns the operator that gives the same result as op when its operands change places.
+func mirrored(op token.Token) token.Token {
+	switch op {
+	case token.LSS:
+		return token.GTR
+	case token.LEQ:
+		return token.GEQ
+	case token.GTR:
+		return token.LSS
+	case token.GEQ:
+		return token.LEQ
+	}
+	return op
+}
+
+// containsLength reports whether v is length, or the result of a calculation with it.
+func containsLength(v, length ssa.Value, depth int) bool {
+	v = engine.Origin(inspect.Unconverted(v))
+	if v == length {
+		return true
+	}
+	if depth == maxLengthSteps {
+		return false
+	}
+	switch x := v.(type) {
+	case *ssa.UnOp:
+		first, ok := length.(*ssa.UnOp)
+		return ok && inspect.SameStorage(x.X, first.X)
+	case *ssa.Call:
+		if _, ok := length.(*ssa.Call); !ok || !decodesLength.HasFunc(engine.CalleeOf(&x.Call)) {
+			return false
+		}
+		header := headerOf(x)
+		return header != nil && header == headerOf(length)
+	case *ssa.BinOp:
+		return x.Op != token.REM && (containsLength(x.X, length, depth+1) || containsLength(x.Y, length, depth+1))
+	case *ssa.Phi:
+		return slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool { return containsLength(edge, length, depth+1) })
+	}
+	return false
+}
+
+// maxLengthSteps is the largest number of calculations that containsLength follows.
+const maxLengthSteps = 6
+
+// headerOf returns the array or the variable from which the code gets v, or to which v points, or nil.
+func headerOf(v ssa.Value) ssa.Value {
+	switch x := v.(type) {
+	case *ssa.Call:
+		if decodesLength.HasFunc(engine.CalleeOf(&x.Call)) {
+			return memoryOf(x.Call.Args[len(x.Call.Args)-1])
+		}
+	case *ssa.UnOp:
+		if x.Op == token.MUL {
+			return memoryOf(x.X)
+		}
+	}
+	return memoryOf(v)
 }
 
 // messageServer finds the connections that a server accepts.
