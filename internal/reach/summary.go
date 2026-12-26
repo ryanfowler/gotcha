@@ -76,7 +76,8 @@ type Summary struct {
 	// Reflects is true if the package also makes objects of types that Makes cannot tell.
 	Reflects bool `json:"reflects,omitempty"`
 	// Fields holds, for each struct type of the package, the types of the fields that are structs, pointers to structs with "*"
-	// before the name, or interfaces with the constant behind before the name.
+	// before the name, or interfaces with the constant behind before the name. For the content of a package variable, the key
+	// is the name of the variable after "var ", and the name of the field is "".
 	Fields map[string]map[string]string `json:"fields,omitempty"`
 	// Exposed holds, for each type, the interfaces to which the package converts a value of the type, or a value of which it is a part.
 	// The type can also be an interface. The conversions for functions that only read the value do not count.
