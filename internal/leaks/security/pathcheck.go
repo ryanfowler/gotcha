@@ -68,7 +68,7 @@ func CheckPathChecks(c *inspect.Checker) {
 			if end != "" {
 				usual = runPath(source, usualEscape+end, lists)
 			}
-			if usual.opens != nil || !usual.complete {
+			if usual.opens != nil || !usual.complete || usual.check == nil || reported[usual.check] {
 				continue
 			}
 			for _, name := range hiddenEscapes() {
@@ -133,7 +133,9 @@ func runPath(source ssa.Value, name string, lists map[*ssa.Global]*textList) pat
 		case callee.Pkg() != nil && callee.Pkg().Path() == "strings":
 			key := constantKey(call)
 			if result.check == nil && strings.Contains(key, "..") {
-				result.check = call
+				if examined, ok := args[0].(string); ok && strings.Contains(examined, secretFile) {
+					result.check = call
+				}
 			}
 			if callee.Name() == "HasSuffix" && key != "" && !slices.Contains(result.ends, key) {
 				result.ends = append(result.ends, key)

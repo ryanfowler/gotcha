@@ -66,6 +66,30 @@ func (s *server) servedRoute(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, filepath.Join(s.dir, strings.ReplaceAll(r.PathValue("name"), "../", "")))
 }
 
+func (s *server) twoChecks(w http.ResponseWriter, r *http.Request) {
+	name := r.FormValue("name")
+	if strings.HasSuffix(name, ".log") {
+		if strings.HasPrefix(name, "a/") {
+			os.Open(filepath.Join(s.dir, name))
+		}
+		return
+	}
+	if strings.Contains(name, "..") {
+		return
+	}
+	os.Open(filepath.Join(s.dir, name))
+}
+
+func (s *server) differentText(w http.ResponseWriter, r *http.Request) {
+	name := r.FormValue("name")
+	w.Header().Set("X-Title", strings.TrimRight(s.dir, ".."))
+	w.Header().Set("X-Name", strings.TrimRight("name..", ".."))
+	if strings.HasPrefix(name, "..") { // want "HasPrefix with .\\.\\.. does not stop the path"
+		return
+	}
+	os.Open(filepath.Join(s.dir, name))
+}
+
 func (s *server) startOfClean(w http.ResponseWriter, r *http.Request) {
 	name := filepath.Clean(r.FormValue("name"))
 	if strings.HasPrefix(name, "..") || filepath.IsAbs(name) {
