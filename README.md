@@ -26,7 +26,7 @@ See [docs/rules.md](docs/rules.md) for the complete rule catalog, or run
 Requires Go 1.26 or later.
 
 ```sh
-go install github.com/ryanfowler/gotcha/cmd/gotcha@latest
+go install github.com/ryanfowler/gotcha@latest
 ```
 
 ## Quick start
