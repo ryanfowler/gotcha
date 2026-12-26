@@ -66,6 +66,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/lockset"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -117,7 +118,7 @@ func MayExportFacts(cfg Config, pkg *types.Package) bool {
 func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	cfg.Rules = maps.Clone(cfg.Rules)
 	cfg.IfSupported = maps.Clone(cfg.IfSupported)
-	requires := []*analysis.Analyzer{report.MetaAnalyzer, syntaxAnalyzer, engine.Analyzer, lockset.Analyzer}
+	requires := []*analysis.Analyzer{report.MetaAnalyzer, syntaxAnalyzer, engine.Analyzer, lockset.Analyzer, outcome.Analyzer}
 	if cfg.FactsOnly {
 		requires = []*analysis.Analyzer{engine.Analyzer, lockset.AccessAnalyzer}
 	}
@@ -144,6 +145,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 				prog:   prog,
 				locks:  make(map[*ssa.Function]*lockset.FuncAccesses),
 				orders: newOrders(pass, prog),
+				doubts: make(map[doubtKey]*doubt),
 				summaryState: summaryState{
 					flows:       make(map[*ssa.Function]*flow),
 					summaries:   make(map[summaryKey]*summary),
@@ -164,6 +166,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 				}
 			} else {
 				c.syntax = pass.ResultOf[syntaxAnalyzer].(*syntaxMeta)
+				c.outcomes = pass.ResultOf[outcome.Analyzer].(*outcome.Results)
 				c.infos = make(map[*ssa.Function]*lockset.FuncInfo)
 				for _, fi := range pass.ResultOf[lockset.Analyzer].(*lockset.Result).Funcs {
 					c.locks[fi.Fn], c.infos[fi.Fn] = &fi.FuncAccesses, fi
@@ -234,6 +237,9 @@ type checker struct {
 	locks  map[*ssa.Function]*lockset.FuncAccesses
 	infos  map[*ssa.Function]*lockset.FuncInfo // nil if the pass makes only facts
 	orders *orders
+	// outcomes is nil if the pass makes only facts. doubts keeps its answers; see doubtAt.
+	outcomes *outcome.Results
+	doubts   map[doubtKey]*doubt
 
 	summaryState
 	syncState

@@ -876,7 +876,7 @@ func (e *export) check() { %s }
 		{"a timer", timer, "e.clear()", ""},
 		{"a timer and a nil field", timer, "acc := e.acc; if acc == nil { e.clear(); return }; println(acc.name)", open},
 		{"a timer and the same field", timer, "if e.timer == nil { return }; e.timer.Stop()", ""},
-		{"a timer and a method of a field", timer, "if e.held.get() == nil { e.clear() }", ""},
+		{"a timer and a method of a field", timer, "if e.held.get() == nil { e.clear() }", "The condition at demo.go:30 can be true at this time."},
 		{"a timer and a field with the same name", timer, "if e.other.timer == nil { e.clear() }", "The field export.other.timer can be nil when the goroutine runs."},
 		{"a goroutine", both, "e.clear()", ""},
 		{"a goroutine and a nil field", both, "if e.acc == nil { e.clear() }", open},

@@ -1,0 +1,631 @@
+package outcome
+
+import (
+	"fmt"
+	"go/token"
+	"go/types"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
+)
+
+// Analyzer finds the functions that can fail for a reason outside of the program, and exports a fact for each of them.
+// Its result is a *Results.
+var Analyzer = &analysis.Analyzer{
+	Name:       "gotchaoutcomes",
+	Doc:        "finds the functions that can fail for a reason outside of the program",
+	Requires:   []*analysis.Analyzer{engine.Analyzer},
+	FactTypes:  []analysis.Fact{new(facts.CanFail)},
+	ResultType: reflect.TypeFor[*Results](),
+	Run: func(pass *analysis.Pass) (any, error) {
+		r := &Results{pass: pass, prog: pass.ResultOf[engine.Analyzer].(*engine.Program), canFail: make(map[*ssa.Function]bool)}
+		r.examine()
+		for fn, can := range r.canFail {
+			if obj, ok := fn.Object().(*types.Func); can && ok && obj.Origin() == obj && obj.Pkg() == pass.Pkg {
+				pass.ExportObjectFact(obj, new(facts.CanFail))
+			}
+		}
+		return r, nil
+	},
+}
+
+// Results answers questions about the branches of the functions of a package. Several goroutines can use it at the same
+// time.
+type Results struct {
+	pass    *analysis.Pass
+	prog    *engine.Program
+	canFail map[*ssa.Function]bool // complete after the run of the analyzer
+}
+
+// Step returns who selects the step after block b. For First and Loop, first is the index of the first step.
+func (r *Results) Step(b *ssa.BasicBlock) (kind Kind, first int) {
+	branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+	if !ok || len(b.Succs) < 2 || b.Succs[0] == b.Succs[1] {
+		return Any, 0
+	}
+	if i, ok := r.loopStep(branch); ok {
+		return Loop, i
+	}
+	// A function that always panics, or that always ends the process, has no use. Thus the other step is possible.
+	if r.outside(branch.Cond, b) || !returns(b.Succs[0]) || !returns(b.Succs[1]) {
+		return Any, 0
+	}
+	if i, ok := successStep(branch); ok {
+		return First, i
+	}
+	return All, 0
+}
+
+// successStep reports whether branch examines the error of a call, and which step the function takes after a success. Each
+// call can succeed, unless its function gives only errors.
+func successStep(branch *ssa.If) (step int, ok bool) {
+	cond, isNil := engine.PeelNot(branch.Cond, true)
+	test, ok := cond.(*ssa.BinOp)
+	if !ok || !engine.IsNilConst(test.Y) || !isError(test.X.Type()) || test.Op != token.EQL && test.Op != token.NEQ {
+		return 0, false
+	}
+	var call *ssa.Call
+	switch x := engine.LastValue(test.X).(type) {
+	case *ssa.Call:
+		call = x
+	case *ssa.Extract:
+		call, _ = x.Tuple.(*ssa.Call)
+	}
+	if call == nil || alwaysFails(call.Call.StaticCallee()) {
+		return 0, false
+	}
+	if isNil != (test.Op == token.EQL) {
+		return 1, true
+	}
+	return 0, true
+}
+
+// alwaysFails reports whether each return of fn gives a new error, as in a method that is not implemented.
+func alwaysFails(fn *ssa.Function) bool {
+	if fn == nil || len(fn.Blocks) == 0 {
+		return false
+	}
+	return !slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || b == fn.Recover || len(ret.Results) == 0 {
+			return false
+		}
+		return !newError(engine.ReturnedValue(ret, len(ret.Results)-1))
+	})
+}
+
+// OpenCondition returns an if statement whose result decides if at runs, and possibly always prevents this. It ignores the
+// conditions that skip accepts, and the end of a loop, because each loop ends. It returns nil if there is none.
+func (r *Results) OpenCondition(at ssa.Instruction, skip func(branch *ssa.If, holds bool) bool) (open *ssa.If, holds bool) {
+	engine.VisitConditions(at, func(branch *ssa.If, result bool) bool {
+		if skip != nil && skip(branch, result) {
+			return true
+		}
+		if kind, first := r.Step(branch.Block()); kind == All || kind == First && (first == 0) != result {
+			open, holds = branch, result
+		}
+		return open == nil
+	})
+	return open, holds
+}
+
+// WayToReturn looks for a run that gets from the instruction after from to a return statement, and that runs no instruction for
+// which stop is true and takes no step for which blocked is true. open is nil if such a run surely exists. Otherwise it is a
+// branch that possibly prevents this, and holds is the result that the way needs. found is false if there is no way.
+func (r *Results) WayToReturn(from ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (open *ssa.If, holds, found bool) {
+	type place struct {
+		block *ssa.BasicBlock
+		index int // of the first instruction
+	}
+	start := place{from.Block(), slices.Index(from.Block().Instrs, from) + 1}
+	nodes := make(map[place]*Node[place])
+	parent := make(map[place]place)
+	var ends []place
+	work := []place{start}
+	for len(work) > 0 {
+		p := work[0]
+		work = work[1:]
+		if nodes[p] != nil {
+			continue
+		}
+		at := &Node[place]{}
+		nodes[p] = at
+		if slices.ContainsFunc(p.block.Instrs[p.index:], stop) {
+			continue
+		}
+		if _, ok := p.block.Instrs[len(p.block.Instrs)-1].(*ssa.Return); ok {
+			at.End = true
+			ends = append(ends, p)
+			continue
+		}
+		var first int
+		at.Kind, first = r.Step(p.block)
+		for i, succ := range p.block.Succs {
+			if blocked(p.block, succ) || engine.NeverTaken(p.block, i) {
+				continue
+			}
+			next := place{succ, 0}
+			at.Add(next, i == first)
+			if _, seen := parent[next]; !seen && next != start {
+				parent[next] = p
+				work = append(work, next)
+			}
+		}
+	}
+	if len(ends) == 0 {
+		return nil, false, false
+	}
+	sure := Sure(nodes)
+	if sure[start] {
+		return nil, false, true
+	}
+	// From the last branch that is not sure, the rest of the way is sure. Thus this branch decides.
+	for p := ends[0]; p != start && open == nil; p = parent[p] {
+		before := parent[p]
+		if branch, ok := before.block.Instrs[len(before.block.Instrs)-1].(*ssa.If); ok && nodes[before].Kind != Any && !sure[before] {
+			open, holds = branch, before.block.Succs[0] == p.block
+		}
+	}
+	return open, holds, true
+}
+
+// Doubt returns the assumption of a finding that needs the result holds of an open condition.
+func Doubt(fset *token.FileSet, open *ssa.If, holds bool) string {
+	pos := open.Cond.Pos()
+	if !pos.IsValid() {
+		pos = engine.PosOf(open)
+	}
+	p := fset.Position(pos)
+	return fmt.Sprintf("The condition at %s:%d can be %t at this time.", filepath.Base(p.Filename), p.Line, holds)
+}
+
+// loopStep reports whether branch asks for the next iteration of a loop, and which step starts it. The question is one
+// for an element, or one about a counter.
+func (r *Results) loopStep(branch *ssa.If) (iteration int, ok bool) {
+	b := branch.Block()
+	if !r.prog.LoopBlocks(b.Parent())[b] {
+		return 0, false
+	}
+	first, second := leadsTo(b.Succs[0], b), leadsTo(b.Succs[1], b)
+	if first == second {
+		return 0, false
+	}
+	if second {
+		iteration = 1
+	}
+	cond, _ := engine.PeelNot(branch.Cond, true)
+	switch x := cond.(type) {
+	case *ssa.Extract:
+		switch tuple := x.Tuple.(type) {
+		case *ssa.Next:
+			return iteration, true
+		case *ssa.UnOp:
+			return iteration, tuple.Op == token.ARROW
+		}
+	case *ssa.BinOp:
+		return iteration, r.isCounter(x.X) || r.isCounter(x.Y)
+	case *ssa.Call:
+		// A method such as Next of sql.Rows, or Scan of bufio.Scanner.
+		args := len(x.Call.Args)
+		if x.Call.IsInvoke() {
+			args++
+		}
+		return iteration, x.Call.Signature().Recv() != nil && args == 1
+	}
+	return 0, false
+}
+
+// isCounter reports whether v is a number that each iteration of a loop changes.
+func (r *Results) isCounter(v ssa.Value) bool {
+	if sum, ok := v.(*ssa.BinOp); ok && (sum.Op == token.ADD || sum.Op == token.SUB) {
+		v = sum.X
+	}
+	phi, ok := v.(*ssa.Phi)
+	if !ok || !r.prog.LoopBlocks(phi.Parent())[phi.Block()] {
+		return false
+	}
+	basic, ok := phi.Type().Underlying().(*types.Basic)
+	return ok && basic.Info()&types.IsInteger != 0 && slices.ContainsFunc(phi.Edges, func(edge ssa.Value) bool {
+		change, ok := edge.(*ssa.BinOp)
+		return ok && change.X == phi && (change.Op == token.ADD || change.Op == token.SUB)
+	})
+}
+
+// returns reports whether a path from b leads to a return statement.
+func returns(b *ssa.BasicBlock) bool {
+	return reaches(b, func(b *ssa.BasicBlock) bool {
+		_, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		return ok
+	})
+}
+
+func leadsTo(from, to *ssa.BasicBlock) bool {
+	return reaches(from, func(b *ssa.BasicBlock) bool { return b == to })
+}
+
+func reaches(from *ssa.BasicBlock, found func(*ssa.BasicBlock) bool) bool {
+	seen := make(map[*ssa.BasicBlock]bool)
+	work := []*ssa.BasicBlock{from}
+	for len(work) > 0 {
+		b := work[len(work)-1]
+		work = work[:len(work)-1]
+		if found(b) {
+			return true
+		}
+		if !seen[b] {
+			seen[b] = true
+			work = append(work, b.Succs...)
+		}
+	}
+	return false
+}
+
+// outside reports whether something outside of the program decides the condition cond of block b, so that each result is
+// possible.
+func (r *Results) outside(cond ssa.Value, b *ssa.BasicBlock) bool {
+	cond, _ = engine.PeelNot(cond, true)
+	switch x := cond.(type) {
+	case *ssa.BinOp:
+		if index, ok := x.X.(*ssa.Extract); ok && index.Index == 0 {
+			if sel, ok := index.Tuple.(*ssa.Select); ok {
+				return selectable(sel, x.Y)
+			}
+		}
+		switch {
+		case isError(x.X.Type()) && !engine.IsNilConst(x.X):
+			return r.errorOutside(x.X, make(map[ssa.Value]bool))
+		case isError(x.Y.Type()) && !engine.IsNilConst(x.Y):
+			return r.errorOutside(x.Y, make(map[ssa.Value]bool))
+		}
+		return isStatus(x.X) && isConst(x.Y) || isStatus(x.Y) && isConst(x.X)
+	case *ssa.Call:
+		// The error can also be a different one.
+		callee := x.Call.StaticCallee()
+		return engine.SSAFuncIs(callee, "errors.Is", "os.IsNotExist", "os.IsExist", "os.IsPermission", "os.IsTimeout") &&
+			r.errorOutside(x.Call.Args[0], make(map[ssa.Value]bool))
+	}
+	return false
+}
+
+// selectable reports whether the case of sel with the index can run: its channel is not always nil.
+func selectable(sel *ssa.Select, index ssa.Value) bool {
+	i, ok := index.(*ssa.Const)
+	return ok && i.Int64() >= 0 && i.Int64() < int64(len(sel.States)) && !engine.IsNilConst(sel.States[i.Int64()].Chan)
+}
+
+func isConst(v ssa.Value) bool {
+	_, ok := v.(*ssa.Const)
+	return ok
+}
+
+// isStatus reports whether v is the status of the response to an HTTP request that the function sends, or its class, as
+// in resp.StatusCode/100. The server selects it.
+func isStatus(v ssa.Value) bool {
+	if div, ok := v.(*ssa.BinOp); ok && div.Op == token.QUO && isConst(div.Y) {
+		v = div.X
+	}
+	load, ok := v.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL {
+		return false
+	}
+	field, ok := load.X.(*ssa.FieldAddr)
+	if !ok || types.TypeString(field.X.Type(), nil) != "*net/http.Response" {
+		return false
+	}
+	variable, ok := engine.FieldVar(field)
+	_, sent := field.X.(*ssa.Extract)
+	return ok && sent && variable.Name() == "StatusCode"
+}
+
+// errorOutside reports whether the error v can be nil or not nil for a reason outside of the program. seen has
+// the values that the caller already examines.
+func (r *Results) errorOutside(v ssa.Value, seen map[ssa.Value]bool) bool {
+	if seen[v] {
+		return true // the other values of the phi tell
+	}
+	seen[v] = true
+	switch x := engine.LastValue(v).(type) {
+	case *ssa.Extract:
+		call, ok := x.Tuple.(*ssa.Call)
+		return ok && x.Index == call.Call.Signature().Results().Len()-1 && r.callCanFail(&call.Call)
+	case *ssa.Call:
+		return r.callCanFail(&x.Call)
+	case *ssa.Phi:
+		for _, edge := range x.Edges {
+			if !r.errorOutside(edge, seen) {
+				return false
+			}
+		}
+		return true
+	case *ssa.UnOp:
+		variable, ok := x.X.(*ssa.Alloc)
+		if !ok || x.Op != token.MUL {
+			return false
+		}
+		values, known := valuesOf(variable)
+		return known && len(values) > 0 && !slices.ContainsFunc(values, func(v ssa.Value) bool { return !r.errorOutside(v, seen) })
+	}
+	return false
+}
+
+// valuesOf returns the values that the code assigns to a variable, also in function literals. known is false if other code
+// can get the address of the variable.
+func valuesOf(variable ssa.Value) (values []ssa.Value, known bool) {
+	known = true
+	for _, ref := range *variable.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.Store:
+			if x.Addr != variable {
+				known = false
+				continue
+			}
+			values = append(values, x.Val)
+		case *ssa.MakeClosure:
+			fn := x.Fn.(*ssa.Function)
+			for i, binding := range x.Bindings {
+				if binding == variable {
+					more, ok := valuesOf(fn.FreeVars[i])
+					values, known = append(values, more...), known && ok
+				}
+			}
+		case *ssa.UnOp, *ssa.DebugRef:
+		default:
+			known = false
+		}
+	}
+	return values, known
+}
+
+// examine finds which functions can fail: those of the package, and those that they call.
+func (r *Results) examine() {
+	var own []*ssa.Function // the functions whose code tells the answer
+	add := func(fn *ssa.Function) {
+		if fn == nil {
+			return
+		}
+		if _, known := r.canFail[fn]; known {
+			return
+		}
+		r.canFail[fn] = false
+		if results := fn.Signature.Results(); results.Len() == 0 || !isError(results.At(results.Len()-1).Type()) {
+			return
+		}
+		if obj, ok := engine.Declared(fn).Object().(*types.Func); ok && obj.Pkg() != nil {
+			if obj.Pkg() != r.pass.Pkg {
+				r.canFail[fn] = r.pass.ImportObjectFact(obj.Origin(), new(facts.CanFail))
+				return
+			}
+			if callsSystem(obj.Pkg().Path()) {
+				r.canFail[fn] = true
+				return
+			}
+		}
+		own = append(own, fn)
+	}
+	calls := func(fn *ssa.Function) {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if call, ok := instr.(ssa.CallInstruction); ok {
+					add(call.Common().StaticCallee())
+					for _, arg := range call.Common().Args {
+						add(engine.FuncValue(arg))
+					}
+				}
+			}
+		}
+	}
+	for _, fn := range r.prog.Funcs {
+		add(fn)
+		calls(fn)
+	}
+	for i := 0; i < len(own); i++ {
+		calls(own[i]) // also the wrappers of methods, and the instances of generic functions
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, fn := range own {
+			if !r.canFail[fn] && r.givesFailure(fn) {
+				r.canFail[fn], changed = true, true
+			}
+		}
+	}
+}
+
+// callCanFail reports whether the call can give an error for a reason outside of the program.
+func (r *Results) callCanFail(call *ssa.CallCommon) bool {
+	if results := call.Signature().Results(); results.Len() == 0 || !isError(results.At(results.Len()-1).Type()) {
+		return false
+	}
+	if onlyMemory(call) {
+		return false
+	}
+	if call.IsInvoke() {
+		return !convertsData(call.Method)
+	}
+	// A function value that the function calls has no known callee. The caller of the function knows more: a call such as
+	// retry(func() error { return os.Remove(name) }) fails if its argument fails.
+	if callee := call.StaticCallee(); callee != nil && r.canFail[callee] {
+		return true
+	}
+	return slices.ContainsFunc(call.Args, func(arg ssa.Value) bool { return r.canFail[engine.FuncValue(arg)] })
+}
+
+// givesFailure reports whether a return of fn gives the error of a call that can fail, or runs only after such an error.
+func (r *Results) givesFailure(fn *ssa.Function) bool {
+	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || b == fn.Recover || engine.Excluded(b) {
+			return false
+		}
+		err := engine.ReturnedValue(ret, len(ret.Results)-1)
+		return !engine.IsNilConst(err) && (r.canBeFailure(err, make(map[ssa.Value]bool)) || r.afterFailure(ret))
+	})
+}
+
+// canBeFailure reports whether one of the values that v can have is the error of a call that can fail.
+func (r *Results) canBeFailure(v ssa.Value, seen map[ssa.Value]bool) bool {
+	if seen[v] {
+		return false
+	}
+	seen[v] = true
+	switch x := v.(type) {
+	case *ssa.Extract:
+		call, ok := x.Tuple.(*ssa.Call)
+		return ok && x.Index == call.Call.Signature().Results().Len()-1 && (r.callCanFail(&call.Call) || r.givesArgument(&call.Call, seen))
+	case *ssa.Call:
+		return r.callCanFail(&x.Call) || r.givesArgument(&x.Call, seen)
+	case *ssa.Phi:
+		return slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool { return r.canBeFailure(edge, seen) })
+	case *ssa.UnOp:
+		variable, ok := x.X.(*ssa.Alloc)
+		if !ok || x.Op != token.MUL {
+			return false
+		}
+		values, _ := valuesOf(variable)
+		return slices.ContainsFunc(values, func(v ssa.Value) bool { return r.canBeFailure(v, seen) })
+	}
+	return false
+}
+
+// givesArgument reports whether the call gets the error of a call that can fail, and possibly gives it back, as a function
+// that adds text to an error does.
+func (r *Results) givesArgument(call *ssa.CallCommon, seen map[ssa.Value]bool) bool {
+	fn := call.StaticCallee()
+	results := call.Signature().Results()
+	if fn == nil || results.Len() == 0 || !isError(results.At(results.Len()-1).Type()) {
+		return false
+	}
+	gives := slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		return ok && b != fn.Recover && !engine.IsNilConst(engine.ReturnedValue(ret, len(ret.Results)-1))
+	})
+	return gives && slices.ContainsFunc(call.Args, func(arg ssa.Value) bool {
+		return isError(arg.Type()) && r.canBeFailure(arg, seen)
+	})
+}
+
+// afterFailure reports whether ret runs only after a failure that has a reason outside of the program. The function then
+// possibly returns an error with more text.
+func (r *Results) afterFailure(ret *ssa.Return) bool {
+	after := false
+	engine.VisitConditions(ret, func(branch *ssa.If, holds bool) bool {
+		cond, holds := engine.PeelNot(branch.Cond, holds)
+		if test, ok := cond.(*ssa.BinOp); ok && engine.IsNilConst(test.Y) && holds == (test.Op == token.NEQ) {
+			after = isError(test.X.Type()) && r.canBeFailure(test.X, make(map[ssa.Value]bool))
+		}
+		return !after
+	})
+	return after
+}
+
+// callsSystem reports whether the functions of the package with the path call the operating system.
+func callsSystem(path string) bool {
+	switch path {
+	case "syscall", "internal/poll", "internal/syscall/unix", "internal/syscall/windows", "golang.org/x/sys/unix", "golang.org/x/sys/windows":
+		return true
+	}
+	return false
+}
+
+// convertsData reports whether an interface method only converts a value, as MarshalJSON does. Most values never give an
+// error.
+func convertsData(method *types.Func) bool {
+	return strings.HasPrefix(method.Name(), "Marshal") || strings.HasPrefix(method.Name(), "Unmarshal") ||
+		strings.HasPrefix(method.Name(), "Append") || method.Pkg() != nil && method.Pkg().Path() == "encoding"
+}
+
+// memoryTypes are types of the standard library whose methods only work with memory.
+var memoryTypes = []string{"*bytes.Buffer", "*bytes.Reader", "*strings.Reader", "*strings.Builder", "hash.Hash", "hash.Hash32", "hash.Hash64"}
+
+// onlyMemory reports whether the call reads and writes only memory: each reader and each writer that it gets is one of
+// memoryTypes, or an object that works with such ones.
+func onlyMemory(call *ssa.CallCommon) bool {
+	streams := slices.Clone(call.Args)
+	if call.IsInvoke() {
+		streams = append(streams, call.Value)
+	}
+	memory := false
+	for _, arg := range streams {
+		switch inMemory(arg, 0) {
+		case streamOutside:
+			return false
+		case streamMemory:
+			memory = true
+		}
+	}
+	return memory
+}
+
+type stream int
+
+const (
+	noStream stream = iota
+	streamMemory
+	streamOutside
+)
+
+const maxStreams = 4 // readers and writers that use each other
+
+// inMemory tells which kind of reader or writer v is.
+func inMemory(v ssa.Value, depth int) stream {
+	if iface, ok := v.(*ssa.MakeInterface); ok {
+		v = iface.X
+	}
+	if change, ok := v.(*ssa.ChangeInterface); ok {
+		v = change.X
+	}
+	if slices.Contains(memoryTypes, types.TypeString(v.Type(), nil)) {
+		return streamMemory
+	}
+	var made *ssa.Call
+	switch x := v.(type) {
+	case *ssa.Call:
+		made = x
+	case *ssa.Extract:
+		made, _ = x.Tuple.(*ssa.Call)
+	}
+	if made != nil && depth < maxStreams && wrapsStreams(made.Call.StaticCallee()) {
+		kind := noStream
+		for _, arg := range made.Call.Args {
+			kind = max(kind, inMemory(arg, depth+1))
+		}
+		if kind != noStream {
+			return kind
+		}
+	}
+	if reads(v.Type()) {
+		return streamOutside
+	}
+	return noStream
+}
+
+// wrapsStreams reports whether fn is a function of the standard library, such as json.NewEncoder, whose result works with
+// the readers and the writers that the function gets.
+func wrapsStreams(fn *ssa.Function) bool {
+	if fn == nil || fn.Pkg == nil {
+		return false
+	}
+	first, _, _ := strings.Cut(fn.Pkg.Pkg.Path(), "/")
+	return slices.Contains([]string{"archive", "bufio", "compress", "encoding", "io", "text"}, first)
+}
+
+// reads reports whether a value of type t is a reader or a writer.
+func reads(t types.Type) bool {
+	for _, name := range []string{"Read", "Write"} {
+		if obj, _, _ := types.LookupFieldOrMethod(t, true, nil, name); obj != nil {
+			if _, ok := obj.(*types.Func); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isError(t types.Type) bool { return types.Identical(t, types.Universe.Lookup("error").Type()) }

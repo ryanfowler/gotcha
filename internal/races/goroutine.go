@@ -83,6 +83,7 @@ func (c *checker) checkGoroutines(s *summary) {
 	}
 
 	done := make(foundAccesses)
+	var start ssa.Instruction // the start of the goroutine, if the function itself makes the other access y
 	found := func(x, y access, trigger, msg string, evidence []report.Evidence) {
 		done.add(x)
 		// Another function can call the same code and see the same race.
@@ -116,11 +117,16 @@ func (c *checker) checkGoroutines(s *summary) {
 			}
 			if rule == report.RuleGoroutineRace {
 				f.Consequence = raceConsequence(x, y, f.Consequence)
-				if field := cmp.Or(x.nilField, y.nilField); field != "" {
-					f.Assume(fmt.Sprintf("The field %s can be nil when the goroutine runs.", field))
-				}
 			}
 			f.Trigger = cmp.Or(trigger, f.Trigger)
+			if y.doubt == nil && start != nil {
+				y.doubt = c.doubtAfter(start, y)
+			}
+			for _, a := range []access{x, y} {
+				if a.doubt != nil {
+					f.Assume(a.doubt.text(c))
+				}
+			}
 			if x.open || y.open {
 				f.Assume("The call through an interface or a function value runs the function that this package supplies.")
 			}
@@ -144,6 +150,7 @@ func (c *checker) checkGoroutines(s *summary) {
 		if !g.how.besideParent() {
 			continue
 		}
+		start = g.at
 		for _, y := range self {
 			if x, ok := c.useBeforeStore(s, g, y); ok && !done.has(x, y) {
 				evidence := []report.Evidence{{Pos: g.pos, Label: "timer starts"}}
@@ -207,6 +214,7 @@ func (c *checker) checkGoroutines(s *summary) {
 			}
 		}
 	}
+	start = nil
 	c.checkTestFatal(s)
 	c.checkTestEnd(s)
 	// The order of g and h matters: racesWithOther asks whether h can start after

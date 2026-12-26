@@ -365,8 +365,18 @@ to it. A `likely` finding also depends on its assumptions. Each assumption is a
 condition that gotcha did not find in the code. Read the assumptions first: if one of
 them is false for your program, the code is correct.
 
+A `proven` finding also has a run that gets to the defect. If a condition must have one result, gotcha examines what
+decides it. A failed read of a file, or a time limit that ends, can occur. A setting or an argument possibly never has the
+value that the defect needs. The finding is then `likely`, and an assumption names the condition:
+
+```text
+The condition at reader.go:41 can be true at this time.
+```
+
 Some rules need no second run for a proof, but only a part of their findings is `proven`:
 
+- `resource-leak`, `goroutine-leak`, and `goroutine-race`: something outside of the program decides each condition on the
+  path, or each result of the condition leads to the defect.
 - `use-before-error-check` and `use-after-error`: the source of the called function, or the documentation of the standard
   library, shows that a failed call gives nil, and the code always panics for nil.
 - `http-body-leak`: the code shows that the response keeps its connection. The assumptions tell what it does not show:
@@ -898,7 +908,9 @@ says that the code is correct.
 
 The test `TestProofsOccur` compares the proofs with real runs. It analyzes small servers,
 and then runs them with the race detector. Each `proven` finding must be a race or a
-deadlock that occurs. A server without one must have no proof.
+deadlock that occurs. A server without one must have no proof. The test `TestPathsOccur` does
+the same for defects that need only one run. It looks for a file that stays open, a goroutine
+that does not end, or a race.
 
 ## License
 

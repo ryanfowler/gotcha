@@ -10,6 +10,7 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 )
 
 // FailureAnalyzer finds what the errors of functions tell: which functions give nil for their first result when they
@@ -57,6 +58,11 @@ func (c *Checker) GivesNilWithError(fn *ssa.Function) bool {
 //	}
 func (c *Checker) ImpossibleEdges(fn *ssa.Function) []Edge {
 	return c.Pass.ResultOf[FailureAnalyzer].(*failures).impossibleEdges(fn)
+}
+
+// Outcomes returns the answers about the branches that a run surely takes.
+func (c *Checker) Outcomes() *outcome.Results {
+	return c.Pass.ResultOf[outcome.Analyzer].(*outcome.Results)
 }
 
 // failures has the answers for each function that a package has or calls.

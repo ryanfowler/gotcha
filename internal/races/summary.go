@@ -131,8 +131,8 @@ type access struct {
 	// that memory. See decided.go.
 	guards []engine.Location
 	blind  bool
-	// nilField names a field that must be nil for the access of a goroutine, or is "".
-	nilField string
+	// doubt tells why possibly no run makes the access, or is nil. It does not tell about the function that is summarized.
+	doubt *doubt
 	// nested is true for a conditional access of a callee that a wrapper
 	// keeps; see wrapper.go. Its instruction is the call, which tells
 	// nothing about the condition.

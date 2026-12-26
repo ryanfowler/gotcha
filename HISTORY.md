@@ -1843,6 +1843,11 @@ The analysis changed in these ways:
 - After these changes, the complete corpus has 98 proven default findings (before: 76), and 1 of them is in correct code (before: 2).
   The ledger lost 6 entries: 5 responses whose connection the function closes when it returns, and `NewFileServer` in tailscale.
   It has 3 new entries, which are real races between requests: 2 in moby and 1 in vault.
+- A finding of `resource-leak`, `goroutine-leak`, or `goroutine-race` is `proven` only if a run surely gets to the defect. Before,
+  a branch that the program possibly never takes was also a proof. In the complete corpus, 13 findings changed from `proven` to
+  `likely`: the 12 real ones depend on a setting, a flag, or an argument, and the other one was the last proof in correct code. A
+  first version examined the phi values of an error again for each way to them. It needed more than 10 minutes for minio, and now
+  needs 5 seconds.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

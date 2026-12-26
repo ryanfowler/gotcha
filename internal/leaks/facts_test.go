@@ -17,6 +17,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/leaks/misuse"
 	"github.com/ryanfowler/gotcha/internal/leaks/resource"
 	"github.com/ryanfowler/gotcha/internal/leaks/security"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -29,6 +30,7 @@ var factReaders = map[string]*analysis.Analyzer{
 	"(*" + module + "/inspect.Checker).HelperOf":          inspect.HelperAnalyzer,
 	"(*" + module + "/inspect.Checker).GivesNilWithError": inspect.FailureAnalyzer,
 	"(*" + module + "/inspect.Checker).ImpossibleEdges":   inspect.FailureAnalyzer,
+	"(*" + module + "/inspect.Checker).Outcomes":          outcome.Analyzer,
 	module + "/errcheck.NilErrorAnalyzer":                 errcheck.NilErrorAnalyzer,
 	module + "/errcheck.NilResultAnalyzer":                errcheck.NilResultAnalyzer,
 	module + "/resource.ContextAnalyzer":                  resource.ContextAnalyzer,
@@ -179,7 +181,7 @@ func TestFactAnalyzers(t *testing.T) {
 	}{
 		{"no facts", only(report.RuleDecimalFileMode), nil},
 		{"one", only(report.RuleTypedNil, report.RuleDecimalFileMode), []*analysis.Analyzer{errcheck.NilErrorAnalyzer}},
-		{"shared", only(report.RuleResourceLeak, report.RuleHTTPBodyLeak, report.RuleEarlyUse), []*analysis.Analyzer{inspect.HelperAnalyzer, inspect.FailureAnalyzer}},
+		{"shared", only(report.RuleResourceLeak, report.RuleHTTPBodyLeak, report.RuleEarlyUse), []*analysis.Analyzer{inspect.HelperAnalyzer, inspect.FailureAnalyzer, outcome.Analyzer}},
 		{"security", only(report.RulePasswordInReply), []*analysis.Analyzer{security.PasswordAnalyzer}},
 	} {
 		got := FactAnalyzers(tc.cfg)

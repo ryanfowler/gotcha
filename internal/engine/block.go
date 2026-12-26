@@ -1,8 +1,8 @@
 package engine
 
 import (
-	"go/constant"
 	"go/token"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 )
@@ -32,8 +32,8 @@ func ReturnPos(b *ssa.BasicBlock) token.Pos {
 	return token.NoPos
 }
 
-// Excluded reports whether a constant condition excludes block b, as in the code
-// for another word size:
+// Excluded reports whether block b never runs, because the only step to it, or to a block that dominates it, is one for
+// which NeverTaken is true. An example is the code for another word size:
 //
 //	if unsafe.Sizeof(uintptr(0)) == 4 { ... }
 func Excluded(b *ssa.BasicBlock) bool {
@@ -42,11 +42,7 @@ func Excluded(b *ssa.BasicBlock) bool {
 			continue
 		}
 		pred := b.Preds[0]
-		branch, ok := lastInstr(pred).(*ssa.If)
-		if !ok || pred.Succs[0] == pred.Succs[1] {
-			continue
-		}
-		if cond, ok := branch.Cond.(*ssa.Const); ok && cond.Value != nil && constant.BoolVal(cond.Value) != (pred.Succs[0] == b) {
+		if len(pred.Succs) == 2 && pred.Succs[0] != pred.Succs[1] && NeverTaken(pred, slices.Index(pred.Succs, b)) {
 			return true
 		}
 	}

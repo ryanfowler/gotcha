@@ -28,6 +28,12 @@ type NeverFails struct{}
 
 func (*NeverFails) AFact() {}
 
+// CanFail is the fact that a function can give an error for a reason outside of the program, such as a failure of the
+// operating system or of a server.
+type CanFail struct{}
+
+func (*CanFail) AFact() {}
+
 // NilWithoutError is the fact that a function can give nil as its first result and no error, for a reason that
 // its arguments do not show.
 type NilWithoutError struct{}

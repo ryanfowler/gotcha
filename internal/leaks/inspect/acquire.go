@@ -1,9 +1,11 @@
 package inspect
 
 import (
+	"cmp"
 	"go/constant"
 	"go/token"
 	"go/types"
+	"iter"
 	"slices"
 	"strings"
 	"sync"
@@ -11,6 +13,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 )
 
 // Edge is a step from one block of a function to the next.
@@ -114,6 +117,8 @@ type Acquisition struct {
 	Endless []Edge
 	// status is the status that the HTTP response of the call has after a success, or 0.
 	Status int64
+	// Outcomes tells which branches a run surely takes. If it is nil, no path has an open branch.
+	Outcomes *outcome.Results
 }
 
 // Accumulates reports whether the function can make the call again before it releases or gives away the value of the
@@ -180,6 +185,18 @@ type leakWitness struct {
 	ret  *ssa.Return
 	Pos  token.Pos
 	path []*ssa.BasicBlock
+	// Open is a branch of the path that possibly always goes the other way, where the defect does not occur. It is nil
+	// if a run surely takes the path. Holds is the result of its condition on the path.
+	Open  *ssa.If
+	Holds bool
+}
+
+// Doubts returns the conditions that possibly prevent the path of w, as the assumptions of a finding.
+func (c *Checker) Doubts(w *leakWitness) []string {
+	if w.Open == nil {
+		return nil
+	}
+	return []string{outcome.Doubt(c.Pass.Fset, w.Open, w.Holds)}
 }
 
 // leakOutcome describes either a proven leaking return or the reason the
@@ -193,12 +210,12 @@ type leakOutcome struct {
 // LeakingReturn returns a return of fn that the code can reach after the call
 // succeeds, without a release, transfer, or unknown escaping use. It returns nil
 // if there is none, or if the code does not show that the call can succeed.
-func (a Acquisition) LeakingReturn(fn *ssa.Function) (*ssa.Return, token.Pos) {
+func (a Acquisition) LeakingReturn(fn *ssa.Function) (*ssa.Return, *leakWitness) {
 	out := a.AnalyzeLeak(fn)
 	if out.Witness == nil {
-		return nil, token.NoPos
+		return nil, nil
 	}
-	return out.Witness.ret, out.Witness.Pos
+	return out.Witness.ret, out.Witness
 }
 
 func (a Acquisition) AnalyzeLeak(fn *ssa.Function) leakOutcome {
@@ -280,14 +297,19 @@ func (a Acquisition) AnalyzeLeak(fn *ssa.Function) leakOutcome {
 	}
 	var lastSuppress string
 	var lastPos token.Pos
+	var open *leakWitness
 	for _, sp := range starts {
 		w, sup, supPos := a.SearchLeak(sp.block, sp.startAt, sp.from, uncondStop, blocked)
-		if w != nil {
+		if w != nil && w.Open == nil {
 			return leakOutcome{Witness: w}
 		}
+		open = cmp.Or(open, w)
 		if sup != "" && lastSuppress == "" {
 			lastSuppress, lastPos = sup, supPos
 		}
+	}
+	if open != nil {
+		return leakOutcome{Witness: open}
 	}
 	if lastSuppress != "" {
 		return leakOutcome{Suppress: lastSuppress, Pos: lastPos}
@@ -404,6 +426,31 @@ func (a Acquisition) knownStatus(test statusTest) (holds, known bool) {
 		return false, false
 	}
 	return test.number == ssa.NewConst(constant.MakeInt64(a.Status), types.Typ[types.Int]).Name(), true
+}
+
+// excludedByHelper reports whether the function cannot take the step after the earlier steps of the path, because of the
+// result of a helper function before the call or on the path.
+func (a Acquisition) excludedByHelper(from, to *ssa.BasicBlock, earlier iter.Seq2[*ssa.BasicBlock, *ssa.BasicBlock]) bool {
+	if a.Outcomes == nil || a.Call == nil {
+		return false
+	}
+	var conditions []outcome.Condition
+	add := func(from, to *ssa.BasicBlock) {
+		if branch, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If); ok && from.Succs[0] != from.Succs[1] {
+			conditions = append(conditions, outcome.Condition{Value: branch.Cond, Holds: from.Succs[0] == to})
+		}
+	}
+	add(from, to)
+	if len(conditions) == 0 {
+		return false
+	}
+	for from, to := range earlier {
+		add(from, to)
+	}
+	engine.Conditions(a.Call, func(branch *ssa.If, holds bool) {
+		conditions = append(conditions, outcome.Condition{Value: branch.Cond, Holds: holds})
+	})
+	return a.Outcomes.Contradict(conditions)
 }
 
 // leakingReturnFromEntry reports whether fn can reach a return from its entry
@@ -667,6 +714,14 @@ func (a Acquisition) SearchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		if holds, known := answer(cur, after); known && holds != after.Holds {
 			return true
 		}
+		if a.excludedByHelper(cur.block, succ, func(yield func(from, to *ssa.BasicBlock) bool) {
+			child := cur
+			for prev, ok := parent[child]; ok && yield(prev.block, child.block); prev, ok = parent[child] {
+				child = prev
+			}
+		}) {
+			return true
+		}
 		// Only a fact that contradicts a branch can show that the function did
 		// not get to the call.
 		if a.Call == nil || !slices.ContainsFunc(before(), after.Contradicts) || !after.Fixed() {
@@ -687,7 +742,22 @@ func (a Acquisition) SearchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		return !possibleBefore(a.Call, known)
 	}
 
+	pathTo := func(st state) []state {
+		path := []state{st}
+		for prev, ok := parent[st]; ok; prev, ok = parent[prev] {
+			path = append(path, prev)
+		}
+		slices.Reverse(path)
+		return path
+	}
+
+	// The search continues after the first return with the resource, because the other paths tell if a run surely gets to
+	// such a return.
+	nodes := make(map[state]*outcome.Node[state])
+	var leaks []state // in the order of the search
 	var hitUnknownPos token.Pos
+	complete := true
+search:
 	for len(queue) > 0 {
 		cur := queue[0]
 		queue = queue[1:]
@@ -696,6 +766,11 @@ func (a Acquisition) SearchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 			continue
 		}
 
+		if len(leaks) > 0 && a.Outcomes == nil {
+			break
+		}
+		at := &outcome.Node[state]{}
+		nodes[cur.st] = at
 		stopped := false
 		for i := cur.startAt; i < len(b.Instrs); i++ {
 			instr := b.Instrs[i]
@@ -706,26 +781,20 @@ func (a Acquisition) SearchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 				stopped = true
 				break
 			}
-			if ret, ok := instr.(*ssa.Return); ok {
-				// Reconstruct witness path.
-				var path []*ssa.BasicBlock
-				for s := cur.st; ; {
-					path = append(path, s.block)
-					p, ok := parent[s]
-					if !ok {
-						break
-					}
-					s = p
-				}
-				slices.Reverse(path)
-				return &leakWitness{ret: ret, Pos: ret.Pos(), path: path}, "", token.NoPos
+			if _, ok := instr.(*ssa.Return); ok {
+				at.End = true
+				leaks = append(leaks, cur.st)
 			}
 		}
 		if stopped {
 			continue
 		}
 
-		for _, succ := range b.Succs {
+		first := 0
+		if a.Outcomes != nil {
+			at.Kind, first = a.Outcomes.Step(b)
+		}
+		for i, succ := range b.Succs {
 			if UnreachableBlock(succ) || !cur.st.again && blocked(b, succ) || slices.Contains(a.Endless, Edge{b, succ}) ||
 				impossible(cur.st, succ) {
 				continue
@@ -741,10 +810,15 @@ func (a Acquisition) SearchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 			next := state{block: succ, mask: nextMask, again: again, status: status, decided: DecidedStep(b, succ), phis: LearnAtStep(cur.st.phis, tested, Edge{b, succ}, func(f Fact) (bool, bool) {
 				return answer(cur.st, f)
 			})}
+			at.Add(next, i == first)
 			if visited[next] {
 				continue
 			}
 			if len(visited) >= maxVisitStates {
+				if len(leaks) > 0 {
+					complete = false
+					break search
+				}
 				// State budget exceeded: stay conservative and suppress.
 				return nil, "unknown: path-state budget exceeded", token.NoPos
 			}
@@ -752,6 +826,36 @@ func (a Acquisition) SearchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 			parent[next] = cur.st
 			queue = append(queue, node{st: next, startAt: 0})
 		}
+	}
+	if len(leaks) > 0 {
+		w := &leakWitness{}
+		end := leaks[0]
+		if a.Outcomes != nil {
+			sure := map[state]bool{}
+			if complete {
+				sure = outcome.Sure(nodes)
+			}
+			// A path is sure if the search can start at each of its places. Prefer such a path.
+			if i := slices.IndexFunc(leaks, func(st state) bool {
+				return !slices.ContainsFunc(pathTo(st), func(s state) bool { return !sure[s] })
+			}); i >= 0 {
+				end = leaks[i]
+			}
+			path := pathTo(end)
+			// From the last branch that is not sure, the rest of the path is sure. Thus this branch decides.
+			for i, st := range path[:len(path)-1] {
+				if nodes[st].Kind != outcome.Any && !sure[st] {
+					w.Open = st.block.Instrs[len(st.block.Instrs)-1].(*ssa.If)
+					w.Holds = path[i+1].block == st.block.Succs[0]
+				}
+			}
+		}
+		for _, st := range pathTo(end) {
+			w.path = append(w.path, st.block)
+		}
+		w.ret = end.block.Instrs[len(end.block.Instrs)-1].(*ssa.Return)
+		w.Pos = w.ret.Pos()
+		return w, "", token.NoPos
 	}
 	if hitUnknownPos.IsValid() {
 		return nil, "unknown: ownership handed to unknown use", hitUnknownPos

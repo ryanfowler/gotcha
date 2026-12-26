@@ -63,10 +63,12 @@ func checkHTTPRespCall(c *inspect.Checker, fn *ssa.Function, call *ssa.Call) {
 	if inspect.EndsAtReturn(call) && !got.Accumulates() {
 		return
 	}
-	ret, retPos := got.LeakingReturn(fn)
+	got.Outcomes = c.Outcomes()
+	ret, witness := got.LeakingReturn(fn)
 	if ret == nil {
 		return
 	}
+	retPos := witness.Pos
 	evidence := []report.Evidence{
 		{Pos: call.Pos(), Label: "HTTP response obtained here", Kind: report.StepConflict},
 	}
@@ -95,6 +97,6 @@ func checkHTTPRespCall(c *inspect.Checker, fn *ssa.Function, call *ssa.Call) {
 		msg,
 		evidence)
 	if doubts, known := c.ConnectionDoubts(call); f != nil && known {
-		f.Confirm(append(slices.Clone(doubts), inspect.ReadDoubts(bodyVals, ret)...)...)
+		f.Confirm(append(slices.Clone(doubts), slices.Concat(inspect.ReadDoubts(bodyVals, ret), c.Doubts(witness))...)...)
 	}
 }
