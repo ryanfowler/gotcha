@@ -101,6 +101,7 @@ const (
 	AsSSHOption                   // an argument of ssh that can be the option -oProxyCommand
 	InMailHeader                  // a part of a header line of an email
 	AsMail                        // a full email, with its header lines
+	InLDAPFilter                  // a part of the filter of a search in a directory
 )
 
 // TextUses is the fact that a function puts text parameters at places where they can do harm, and does not examine them.

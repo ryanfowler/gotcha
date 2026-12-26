@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleRequestInLDAP          = "request-in-ldap-filter"
 	RuleUnverifiedWebhook      = "unverified-webhook"
 	RuleConstantOAuthState     = "constant-oauth-state"
 	RuleUnlimitedImageSize     = "unlimited-image-size"
