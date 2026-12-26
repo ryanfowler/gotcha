@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -409,4 +410,57 @@ func eachEqualInSQL(call *ssa.Call, visit func(v ssa.Value, column string)) {
 			visit(args[argument], words[i-2])
 		}
 	}
+}
+
+// changesSQL matches the functions of gorm that get a full SQL statement, or a part of it, and its arguments.
+var changesSQL = engine.NewFuncSet(map[string]string{
+	"gorm.io/gorm github.com/jinzhu/gorm":             "Expr",
+	"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "Raw Exec",
+})
+
+// rowOf returns the struct whose field v reads. loadedField must know the field.
+func rowOf(v ssa.Value) ssa.Value {
+	return engine.Origin(engine.Origin(inspect.Unconverted(engine.Origin(v))).(*ssa.UnOp).X.(*ssa.FieldAddr).X)
+}
+
+// sqlWords returns the names, the arguments, and the operators of an SQL statement, without literal texts, comments, the
+// table before the name of a column, and the types of casts.
+func sqlWords(statement string) (words []string) {
+	isName := func(c rune) bool { return c == '_' || c == '$' || unicode.IsLetter(c) || unicode.IsDigit(c) }
+	after := func(end string) { // continues after the next end
+		_, statement, _ = strings.Cut(statement, end)
+	}
+	for statement != "" {
+		size := strings.IndexFunc(statement, func(c rune) bool { return !isName(c) })
+		if size < 0 {
+			size = len(statement)
+		}
+		if size > 0 {
+			words = append(words, statement[:size])
+			statement = statement[size:]
+			continue
+		}
+		first := statement[0]
+		switch {
+		case strings.HasPrefix(statement, "--"):
+			after("\n")
+		case strings.HasPrefix(statement, "/*"):
+			after("*/")
+		case strings.HasPrefix(statement, "::"):
+			statement = strings.TrimLeftFunc(statement[2:], isName)
+		case first == '\'':
+			statement = statement[1:]
+			after("'")
+			words = append(words, "''")
+		case first == '.' && len(words) > 0:
+			words = words[:len(words)-1]
+			statement = statement[1:]
+		default:
+			if !strings.ContainsRune(" \t\r\n\"`", rune(first)) {
+				words = append(words, statement[:1])
+			}
+			statement = statement[1:]
+		}
+	}
+	return words
 }

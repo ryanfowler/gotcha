@@ -137,3 +137,166 @@ func (f requestFlow) examinesPart(field requestField, addr ssa.Value, path []int
 		return true
 	})
 }
+
+// loadedField returns the field of a struct that v reads, or nil.
+func loadedField(v ssa.Value) *types.Var {
+	load, ok := engine.Origin(inspect.Unconverted(engine.Origin(v))).(*ssa.UnOp)
+	if !ok {
+		return nil
+	}
+	addr, ok := load.X.(*ssa.FieldAddr)
+	if !ok {
+		return nil
+	}
+	field, _ := engine.FieldVar(addr)
+	return field
+}
+
+// sentField returns the field at addr that load reads, the variable with the request, and the call that fills it, if the
+// field comes from a request and no method of the program reads it from the JSON.
+func sentField(load *ssa.UnOp, addr *ssa.FieldAddr) (field *types.Var, input *ssa.Alloc, fill *ssa.Call) {
+	if readsOwnJSON(load.Type()) {
+		return nil, nil, nil
+	}
+	field, _ = engine.FieldVar(addr)
+	var place ssa.Value = addr.X
+	for range engine.MaxSteps {
+		if readsOwnJSON(place.Type()) {
+			return nil, nil, nil
+		}
+		switch x := engine.Origin(place).(type) {
+		case *ssa.FieldAddr:
+			place = x.X
+		case *ssa.IndexAddr:
+			place = x.X
+		case *ssa.UnOp:
+			place = x.X
+		case *ssa.Alloc:
+			if fill := filledBefore(x, load); fill != nil {
+				return field, x, fill
+			}
+			element := onlyStored(x)
+			if element == nil {
+				return nil, nil, nil
+			}
+			place = element
+		default:
+			return nil, nil, nil
+		}
+	}
+	return nil, nil, nil
+}
+
+// readsOwnJSON reports whether a method of the program reads the values of type t from JSON.
+func readsOwnJSON(t types.Type) bool {
+	if _, isPointer := t.Underlying().(*types.Pointer); !isPointer {
+		t = types.NewPointer(t)
+	}
+	return inspect.HasMethod(t, "UnmarshalJSON")
+}
+
+// onlyStored returns the value that the code stores in variable, if there is exactly one such place, or nil.
+func onlyStored(variable *ssa.Alloc) (value ssa.Value) {
+	for _, ref := range *variable.Referrers() {
+		if store, ok := ref.(*ssa.Store); ok && store.Addr == ssa.Value(variable) {
+			if value != nil {
+				return nil
+			}
+			value = store.Val
+		}
+	}
+	return value
+}
+
+// messageCall returns the call that fills data from a request before the instruction at, or nil. If data is a parameter, a
+// function of the same package fills it. depth is the number of calls between that function and at.
+func messageCall(c *inspect.Checker, data ssa.Value, at ssa.Instruction, depth int) (fill *ssa.Call) {
+	if param, ok := data.(*ssa.Parameter); ok && depth < 3 {
+		return callerMessage(c, param, depth)
+	}
+	variable, ok := data.(*ssa.Alloc)
+	if !ok {
+		return nil
+	}
+	engine.AnyInstr(variable.Parent(), func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		if ok && inspect.FillsFromRequest(call) && (call.Parent() != at.Parent() || inspect.CanFollow(call, at)) &&
+			slices.ContainsFunc(inspect.ArgsOf(&call.Call), func(arg ssa.Value) bool { return inspect.MadeFrom(arg) == data }) {
+			fill = call
+		}
+		return fill != nil
+	})
+	return fill
+}
+
+// callerMessage is messageCall for the arguments that the functions of the package give to param.
+func callerMessage(c *inspect.Checker, param *ssa.Parameter, depth int) (fill *ssa.Call) {
+	index := slices.Index(param.Parent().Params, param)
+	for _, fn := range c.Prog.Funcs {
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+			call, ok := instr.(ssa.CallInstruction)
+			if ok && call.Common().StaticCallee() == param.Parent() && index < len(call.Common().Args) {
+				fill = messageCall(c, rootOf(call.Common().Args[index]), call, depth+1)
+			}
+			return fill != nil
+		})
+		if fill != nil {
+			break
+		}
+	}
+	return fill
+}
+
+// rootOf returns the variable or the parameter that has v in a field or in an element, as in event.Data["status"].(string),
+// or nil.
+func rootOf(v ssa.Value) ssa.Value {
+	for range engine.MaxSteps {
+		v = engine.Origin(inspect.Unconverted(inspect.MadeFrom(v)))
+		switch x := v.(type) {
+		case *ssa.Parameter:
+			return x
+		case *ssa.Alloc:
+			if param := copiedParam(x); param != nil {
+				return param
+			}
+			return x
+		case *ssa.ChangeType:
+			v = x.X
+		case *ssa.UnOp:
+			v = x.X
+		case *ssa.FieldAddr:
+			v = x.X
+		case *ssa.Field:
+			v = x.X
+		case *ssa.Lookup:
+			v = x.X
+		case *ssa.TypeAssert:
+			v = x.X
+		case *ssa.Extract:
+			if x.Index != 0 {
+				return nil
+			}
+			v = x.Tuple
+		case *ssa.Call:
+			if !keepsMeaning.HasFunc(engine.CalleeOf(&x.Call)) {
+				return nil
+			}
+			v = x.Call.Args[0]
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
+// copiedParam returns the parameter that variable has, or nil. go/ssa makes such a variable for a parameter that is a struct.
+func copiedParam(variable *ssa.Alloc) (param *ssa.Parameter) {
+	for _, ref := range *variable.Referrers() {
+		if store, ok := ref.(*ssa.Store); ok && store.Addr == variable {
+			if param, ok = store.Val.(*ssa.Parameter); !ok {
+				return nil // the code gives the variable a different value
+			}
+		}
+	}
+	return param
+}

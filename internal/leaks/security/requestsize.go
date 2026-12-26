@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
+	"reflect"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -279,4 +281,58 @@ func numberName(number ssa.Value) string {
 		return "the number that " + engine.CalleeOf(&call.Call).Name() + " gives"
 	}
 	return "the field " + loadedField(number).Name() + " of the request"
+}
+
+// examinesTags matches the methods that examine a struct only with the tags of its fields.
+var examinesTags = engine.NewFuncSet(map[string]string{"(*github.com/go-playground/validator/v*.Validate) (*github.com/go-playground/validator.Validate)": "Struct StructCtx"})
+
+// takesNumber reports whether the tag of the field at addr has only the options in permitted for a validator.
+func takesNumber(addr *ssa.FieldAddr, permitted []string) bool {
+	object, ok := addr.X.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Struct)
+	if !ok {
+		return false
+	}
+	tag := reflect.StructTag(object.Tag(addr.Field))
+	if isSetByOther(tag) {
+		return false
+	}
+	for _, key := range []string{"binding", "validate", "valid"} {
+		for option := range strings.SplitSeq(tag.Get(key), ",") {
+			name, _, _ := strings.Cut(strings.TrimSpace(option), "=")
+			if name != "" && !slices.Contains(permitted, name) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// refusesNumber reports whether fn, or a function literal in it, possibly refuses a number in the field sent, which the
+// call fill gets from a request and stores in input. refuses examines the uses of a value that the code reads from the field.
+func refusesNumber(fn *ssa.Function, sent *types.Var, input *ssa.Alloc, fill *ssa.Call, refuses func(ssa.Value) bool) bool {
+	if slices.ContainsFunc(fn.AnonFuncs, func(inner *ssa.Function) bool { return refusesNumber(inner, sent, input, fill, refuses) }) {
+		return true
+	}
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		switch x := instr.(type) {
+		case *ssa.UnOp:
+			return loadedField(x) == sent && refuses(x)
+		case *ssa.Call:
+			if x == fill || inspect.FillsFromRequest(x) || examinesTags.HasFunc(engine.CalleeOf(&x.Call)) {
+				return false
+			}
+			return slices.ContainsFunc(inspect.ArgsOf(&x.Call), func(arg ssa.Value) bool {
+				arg = inspect.MadeFrom(arg)
+				if load, ok := arg.(*ssa.UnOp); ok && load.X == ssa.Value(input) {
+					return true // input.Validate()
+				}
+				if addr, ok := arg.(*ssa.FieldAddr); ok {
+					field, _ := engine.FieldVar(addr)
+					return field == sent
+				}
+				return arg == ssa.Value(input)
+			})
+		}
+		return false
+	})
 }

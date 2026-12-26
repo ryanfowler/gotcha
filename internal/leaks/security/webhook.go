@@ -240,3 +240,25 @@ func examinesWebhooks(fn *ssa.Function) bool {
 		return false
 	})
 }
+
+// namesAnswer matches the names of functions that send a reply or a chat message, or make an error.
+var namesAnswer = inspect.NameWords{Contains: inspect.Words("respon reply json error sendmessage sendtochannel slack discord telegram"), Is: inspect.Words("Error String Write Success OK")}
+
+// namesFramework matches the paths of web frameworks and of libraries that write a log.
+var namesFramework = inspect.NameWords{Contains: inspect.Words("/gin /echo /fiber /fasthttp /zap /zerolog /logrus")}
+
+// changesData reports whether call possibly changes the data of the program. A function of the standard library or of a web
+// framework does not, but a database does.
+func changesData(c *inspect.Checker, call *ssa.CallCommon) bool {
+	callee := engine.CalleeOf(call)
+	if callee == nil {
+		_, isBuiltin := call.Value.(*ssa.Builtin)
+		return !isBuiltin
+	}
+	if callee.Pkg() == nil || inspect.WritesLog(callee.Name()) || namesAnswer.Matches(callee.Name()) {
+		return false
+	}
+	path := callee.Pkg().Path()
+	first, _, _ := strings.Cut(path, "/")
+	return !namesFramework.Matches(path) && (strings.Contains(first, ".") || path == "database/sql" || inspect.InModule(c.Pass, callee.Pkg()))
+}
