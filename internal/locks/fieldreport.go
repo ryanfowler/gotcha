@@ -813,10 +813,10 @@ func (r *runner) claim(a *access, others []*access) *claim.Claim {
 	if !a.touch.BaseOK {
 		return nil
 	}
-	c := &claim.Claim{Use: claim.Access{Place: claim.PlaceAt(a.touch.Fn, a.touch.Base), Write: a.touch.Kind == accessWrite, After: r.ordersUse(a), Tests: engine.TestsBefore(a.touch.At())}}
+	c := &claim.Claim{Use: claim.Access{Place: claim.PlaceAt(a.touch.Fn, a.touch.Base), Write: a.touch.Kind == accessWrite, After: r.ordersUse(a), Tests: engine.TestsBefore(a.touch.At()), Locks: a.touch.HeldState().Names(a.touch.Fn)}}
 	for _, o := range others {
 		if o.counted() && o.touch.Kind == accessWrite && o.touch.BaseOK && !r.sched.startsLater(o.touch.At(), a.touch.At()) {
-			c.Changes = append(c.Changes, claim.Access{Place: claim.PlaceAt(o.touch.Fn, o.touch.Base), Write: true, After: r.prog.WaitsBefore(o.touch.At()), Tests: engine.TestsBefore(o.touch.At())})
+			c.Changes = append(c.Changes, claim.Access{Place: claim.PlaceAt(o.touch.Fn, o.touch.Base), Write: true, After: r.prog.WaitsBefore(o.touch.At()), Tests: engine.TestsBefore(o.touch.At()), Locks: o.touch.HeldState().Names(o.touch.Fn)})
 		}
 	}
 	for _, o := range r.fieldOf[a].accesses {

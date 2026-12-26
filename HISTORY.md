@@ -1838,6 +1838,10 @@ The analysis changed in these ways:
   empty interface, also as a part of another value. In the same eight projects, this changes 2 findings from `likely` to `proven`.
   Both are real. A first version also took the function of a command of cobra as code that runs one time. This changed no
   finding, and it is not always true, so gotcha does not do this.
+- gotcha compares the names of the locks that the callers of the two accesses hold. Before, any lock of a caller of the
+  use prevented a proof. A function of the standard library does not return with a lock, and a method `Unlock` that does nothing if
+  the lock is disabled leaves no lock. In the same eight projects, this gives 2 more default findings of `request-race`. Both
+  are real: two requests that enable or disable one plugin of moby.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

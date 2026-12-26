@@ -568,3 +568,61 @@ func OwnerLockID(fn *ssa.Function, k LockKey) (id, display string, ok bool) {
 	}
 	return id, display, true
 }
+
+// StoredLockID names the mutex with key k in the frame of fn by the innermost type that has the mutex in itself, or by its package
+// variable. Two mutexes with different names are different. It returns false for a mutex behind a pointer or an interface, and for one
+// that has no owner in this frame: such a mutex can have more names.
+func StoredLockID(fn *ssa.Function, k LockKey) (string, bool) {
+	var t types.Type
+	id := ""
+	switch k.Origin {
+	case LockOriginGlobal, LockOriginGlobalField:
+		v := packageVar(fn, k)
+		if v == nil {
+			return "", false
+		}
+		t, id = v.Type(), k.PkgPath+"."+k.Symbol
+	case LockOriginParamField:
+		params := Frame(fn).Params
+		if k.ParamIdx < 0 || k.ParamIdx >= len(params) {
+			return "", false
+		}
+		t = params[k.ParamIdx].Type()
+	default:
+		return "", false
+	}
+	for path := k.FieldPath; path != ""; {
+		if ptr, ok := t.Underlying().(*types.Pointer); ok {
+			t, id = ptr.Elem(), ""
+		}
+		if named, ok := types.Unalias(t).(*types.Named); ok && named.Obj().Pkg() != nil {
+			id = named.Obj().Pkg().Path() + "." + named.Obj().Name()
+		}
+		var step string
+		step, path, _ = strings.Cut(path, ".")
+		field := FieldNamed(t, step)
+		if field == nil {
+			return "", false
+		}
+		t = field.Type()
+		if id != "" {
+			id += "." + step
+		}
+	}
+	_, pointer := t.Underlying().(*types.Pointer)
+	return id, id != "" && !pointer && IsMutex(t)
+}
+
+// packageVar returns the package variable of k, if the package of fn or one of its imports declares it.
+func packageVar(fn *ssa.Function, k LockKey) *types.Var {
+	if fn.Pkg == nil {
+		return nil
+	}
+	for _, pkg := range append([]*types.Package{fn.Pkg.Pkg}, fn.Pkg.Pkg.Imports()...) {
+		if pkg.Path() == k.PkgPath {
+			v, _ := pkg.Scope().Lookup(k.Symbol).(*types.Var)
+			return v
+		}
+	}
+	return nil
+}

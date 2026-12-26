@@ -286,6 +286,9 @@ type LockAcquire struct {
 	held Held
 }
 
+// HeldState returns the function-relative held state right before this access.
+func (t *Touch) HeldState() Held { return t.held }
+
 // HeldState returns the function-relative held state right before this acquire.
 func (a *LockAcquire) HeldState() Held { return a.held }
 

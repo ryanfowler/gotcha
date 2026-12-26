@@ -190,6 +190,32 @@ func TestResolveLockKey(t *testing.T) {
 	}
 }
 
+// TestStoredLockID checks that a mutex has one name in all the functions, and that a mutex behind a pointer has none.
+func TestStoredLockID(t *testing.T) {
+	res := buildSSA(t, keysSrc)
+	for fn, want := range map[string]string{
+		"direct": "example.com/p.Store.mu", "second": "example.com/p.Store.mu", "globalField": "example.com/p.Store.mu", "closure": "example.com/p.Store.mu",
+		"nested": "example.com/p.Inner.mu", "nestedPtr": "example.com/p.Inner.mu", "globalPtrField": "example.com/p.Inner.mu",
+		"embedded": "example.com/p.Emb.Mutex", "global": "example.com/p.globalMu",
+		"embeddedRW": "", "globalPointer": "", "paramIsLock": "",
+	} {
+		call, ok := findInstr(srcFunc(t, res, fn), func(c *ssa.Call) bool {
+			callee := c.Call.StaticCallee()
+			return callee != nil && (callee.Name() == "Lock" || callee.Name() == "RLock")
+		})
+		if !ok {
+			t.Fatalf("%s: no lock call found", fn)
+		}
+		key, ok := ResolveLockKey(call.Call.Args[0], call.Parent())
+		if !ok {
+			t.Fatalf("%s: the lock has no key", fn)
+		}
+		if got, ok := StoredLockID(call.Parent(), key); ok != (want != "") || ok && got != want {
+			t.Errorf("%s: the name is %q, %v; want %q", fn, got, ok, want)
+		}
+	}
+}
+
 func TestResolveFieldKey(t *testing.T) {
 	res := buildSSA(t, keysSrc)
 	const pkg = "example.com/p"

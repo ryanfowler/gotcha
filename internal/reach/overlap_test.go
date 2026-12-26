@@ -90,8 +90,15 @@ func TestOpenConditions(t *testing.T) {
 			{Func: "p.loop", Frame: shared, In: "p.main", Loop: true},
 			{Func: "p.elsewhere", Frame: other, In: "p.main"},
 		},
-		Calls: []call{{Caller: "p.waiter", Callee: "p.guarded", Args: []*claim.Object{{}}, Guarded: true}},
+		Calls: []call{
+			{Caller: "p.waiter", Callee: "p.guarded", Args: []*claim.Object{{}}, Guarded: true},
+			{Caller: "p.read", Callee: "p.underA", Args: []*claim.Object{{}}, Locked: true, Holds: claim.NamedLocks("p.a")},
+			{Caller: "p.write", Callee: "p.underAB", Args: []*claim.Object{{}}, Locked: true, Holds: claim.NamedLocks("p.a", "p.b")},
+			{Caller: "p.write", Callee: "p.underB", Args: []*claim.Object{{}}, Locked: true, Holds: claim.NamedLocks("p.b")},
+			{Caller: "p.write", Callee: "p.underSome", Args: []*claim.Object{{}}, Locked: true},
+		},
 	}})
+	holding := func(a claim.Access, locks claim.Locks) claim.Access { a.Locks = locks; return a }
 	access := func(fn, path string, after engine.Wait) claim.Access {
 		return claim.Access{Place: claim.Place{Func: fn, Object: claim.Object{Path: path}}, After: after}
 	}
@@ -105,6 +112,13 @@ func TestOpenConditions(t *testing.T) {
 		{"all shown", access("p.read", "n", 0), []claim.Access{access("p.write", "n", 0)}, nil, "p.write"},
 		{"an element", access("p.read", "[*]", 0), []claim.Access{access("p.write", "[*]", 0)}, []string{"same element"}, "p.write"},
 		{"a caller with a lock", access("p.locked", "n", 0), []claim.Access{access("p.write", "n", 0)}, []string{"holds a lock"}, "p.write"},
+		{"callers with different locks", holding(access("p.underA", "n", 0), claim.NoLocks), []claim.Access{holding(access("p.underB", "n", 0), claim.NoLocks)}, nil, "p.write"},
+		{"the use has the lock of the other caller", holding(access("p.read", "n", 0), claim.NamedLocks("p.b")), []claim.Access{holding(access("p.underB", "n", 0), claim.NoLocks)}, []string{"holds a lock"}, "p.write"},
+		{"the use has a different lock", holding(access("p.read", "n", 0), claim.NamedLocks("p.a")), []claim.Access{holding(access("p.underB", "n", 0), claim.NoLocks)}, nil, "p.write"},
+		{"callers with a common lock", access("p.underA", "n", 0), []claim.Access{holding(access("p.underAB", "n", 0), claim.NoLocks)}, []string{"holds a lock"}, "p.write"},
+		{"a caller with a lock without a name", access("p.underA", "n", 0), []claim.Access{holding(access("p.underSome", "n", 0), claim.NoLocks)}, []string{"holds a lock"}, "p.write"},
+		{"the change has a different lock", access("p.underA", "n", 0), []claim.Access{holding(access("p.write", "n", 0), claim.NamedLocks("p.b"))}, nil, "p.write"},
+		{"the change has the lock of the caller", access("p.underA", "n", 0), []claim.Access{holding(access("p.write", "n", 0), claim.NamedLocks("p.a"))}, []string{"holds a lock"}, "p.write"},
 		{"a caller that waits", access("p.guarded", "n", 0), []claim.Access{access("p.write", "n", 0)}, []string{"in an order"}, "p.write"},
 		{"a wait before the use", access("p.read", "n", engine.MayWait), []claim.Access{access("p.write", "n", 0)}, []string{"in an order"}, "p.write"},
 		{"a wait before the change", access("p.read", "n", 0), []claim.Access{access("p.write", "n", engine.Waits)}, []string{"in an order"}, "p.write"},

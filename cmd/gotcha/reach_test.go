@@ -50,6 +50,8 @@ type Service struct {
 func (s *Service) Change()   { s.Store.Add() }
 func (s *Service) Show() int { return s.Store.Peek() }
 
+func (s *Service) ChangeLocked() { s.mu.Lock(); defer s.mu.Unlock(); s.Store.Add() }
+
 func (s *Service) ShowLocked() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -71,6 +73,7 @@ import (
 type backend interface {
 	Change()
 	Show() int
+	ChangeLocked()
 	ShowLocked() int
 	ShowOther() int
 	ShowNew() int
@@ -104,7 +107,9 @@ func TestReach(t *testing.T) {
 	}{
 		{name: "two handlers", trigger: "A request for the handler (*demo.server).show (through (*service.Service).Show) runs the marked code while a request for the handler (*demo.server).change (through (*service.Service).Change) changes the data.", short: true},
 		{name: "one handler", old: `http.HandleFunc("/change", s.change)`, new: "", more: "s.b.Show(); s.b.Change()", trigger: "Two requests run the handler (*demo.server).show (through (*service.Service).Show) at the same time."},
-		{name: "the caller holds a lock", old: locked, new: "s.b.ShowLocked()", short: true},
+		{name: "one caller holds a lock", old: locked, new: "s.b.ShowLocked()", short: true,
+			trigger: "A request for the handler (*demo.server).show (through (*service.Service).ShowLocked) runs the marked code while a request for the handler (*demo.server).change (through (*service.Service).Change) changes the data."},
+		{name: "both callers hold a lock", old: "s.b.Change()", new: "s.b.ChangeLocked()", more: "s.b.ShowLocked()", short: true},
 		{name: "another object", old: locked, new: "s.b.ShowOther()"},
 		{name: "a new object", old: locked, new: "s.b.ShowNew()"},
 		{name: "a server for each request", old: "_ = s.b.Show()", new: "p := &server{b: s.b}; http.HandlerFunc(p.peek).ServeHTTP(w, r) }\nfunc (s *server) peek(w http.ResponseWriter, r *http.Request) { _ = s.b.Show()"},
@@ -2362,13 +2367,15 @@ import (
 
 type hub struct {
 	a, b, gate sync.Mutex
+	other      sync.Mutex
+	same       *sync.Mutex // possibly &gate
 	n          int
 	first      bool
 	ready      chan bool
 	st         *store.Store
 }
 
-func newHub() *hub { return &hub{st: store.New(), ready: make(chan bool)} }
+func newHub() *hub { h := &hub{st: store.New(), ready: make(chan bool)}; h.same = &h.gate; return h }
 
 func (h *hub) takeA() { h.a.Lock(); h.n++; h.a.Unlock() }
 func (h *hub) takeB() { h.b.Lock(); h.n++; h.b.Unlock() }
@@ -2398,6 +2405,9 @@ func main() {
 		"callAB1":    "if h.first { h.ab() }",
 		"callBA1":    "if h.first { h.ba() }",
 		"callBA2":    "if !h.first { h.ba() }",
+		"otherBA":    "h.other.Lock(); defer h.other.Unlock(); h.ba()",
+		"pointerAB":  "h.gate.Lock(); defer h.gate.Unlock(); h.ab()",
+		"pointerBA":  "h.same.Lock(); defer h.same.Unlock(); h.ba()",
 		"callAB":     "h.gate.Lock(); defer h.gate.Unlock(); h.ab()",
 	}
 	const (
@@ -2417,7 +2427,9 @@ func main() {
 		{"a callback of another package", "add", "notify", "h", "", true},
 		{"two hubs", "ab", "ba", "other", twoHubs, true},
 		{"two hubs with a callback", "add", "notify", "other", twoHubs, false},
-		{"a lock of one caller", "callAB", "ba", "h", locked, false},
+		{"a lock of one caller", "callAB", "ba", "h", "", false},
+		{"a different lock of each caller", "callAB", "otherBA", "h", "", false},
+		{"a lock behind a pointer", "pointerAB", "pointerBA", "h", locked, false},
 		{"a wait", "waitAB", "ba", "h", order, false},
 		{"two values of a flag", "ifFirst", "ifNotFirst", "h", order, false},
 		{"two values of a mode", "ifMode1", "ifMode2", "h", order, false},
@@ -2432,10 +2444,10 @@ func main() {
 		}
 		t.Run(tc.name, func(t *testing.T) {
 			methods := map[string]bool{"ab": true, "ba": true, tc.first: true, tc.second: true}
-			if tc.first != "ab" && !strings.HasPrefix(tc.first, "callAB") {
+			if tc.first != "ab" && !strings.HasPrefix(tc.first, "callAB") && tc.first != "pointerAB" {
 				delete(methods, "ab")
 			}
-			if tc.second != "ba" && tc.second != "" && !strings.HasPrefix(tc.second, "callBA") {
+			if tc.second != "ba" && tc.second != "" && !strings.HasPrefix(tc.second, "callBA") && tc.second != "otherBA" && tc.second != "pointerBA" {
 				delete(methods, "ba")
 			}
 			if tc.first == "callAdd" {

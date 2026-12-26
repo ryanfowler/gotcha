@@ -160,7 +160,10 @@ func (s *summarizer) launch(c call, target callback, run facts.CallbackRun, at s
 		s.enter(entry{Func: target.id, Frame: target.frame(at), In: c.Caller, Event: true, Locked: locked})
 		return
 	}
-	c.Callee, c.Same, c.Locked = target.id, target.same, c.Locked || locked
+	c.Callee, c.Same = target.id, target.same
+	if locked {
+		c.Locked, c.Holds = true, ""
+	}
 	c.Args = make([]*claim.Object, len(target.args))
 	for i, value := range target.args {
 		if object, ok := objectOf(value, at.Parent()); ok && refers(value.Type()) {

@@ -104,7 +104,7 @@ func (p *Program) raceWithGoroutine(d packageDatum) (report.Finding, bool) {
 			}
 			for m := range p.meetings(u.Place, w.Place) {
 				again := !m.b.inRequest() && (m.b.single || w.Again || m.b.again)
-				if !m.a.free() || !m.a.inRequest() || m.b.locked || !again || hasElement(p.syms.str(m.a.path)) {
+				if !m.a.free() || !m.a.inRequest() || m.b.locked() || !again || hasElement(p.syms.str(m.a.path)) {
 					continue
 				}
 				use, change := p.path(m.a), p.path(m.b)

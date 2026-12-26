@@ -41,6 +41,7 @@ type lockOrder struct {
 	callee *ssa.Function
 	taken  token.Pos
 	after  engine.Wait // see takenLock
+	locks  claim.Locks // see takenLock
 }
 
 // ownedLock names a mutex by the struct type that contains it. Thus a lock has one
@@ -61,6 +62,8 @@ type takenLock struct {
 	when []boolArg
 	// after tells whether the function can wait for an event before it takes the lock.
 	after engine.Wait
+	// locks has the locks that the function possibly holds when it takes the lock, also those of the functions that it calls.
+	locks claim.Locks
 	// owner names the lock if the function gets to it through an interface: key
 	// then does not tell the type that has the lock.
 	owner ownedLock
@@ -169,7 +172,7 @@ func (ds *deadlockState) reportInversion(orders, opposite []*lockOrder) bool {
 // lockOrderClaim states that two runs take the locks of a and b at the same time.
 func lockOrderClaim(a, b *lockOrder) *claim.Claim {
 	order := func(o *lockOrder) claim.LockOrder {
-		return claim.LockOrder{Func: claim.FuncID(o.fn), Held: claim.ObjectAt(o.fromKey), Taken: claim.ObjectAt(o.toKey), After: o.after, Tests: engine.TestsBefore(o.instr)}
+		return claim.LockOrder{Func: claim.FuncID(o.fn), Held: claim.ObjectAt(o.fromKey), Taken: claim.ObjectAt(o.toKey), After: o.after, Tests: engine.TestsBefore(o.instr), Locks: o.locks}
 	}
 	return claim.OppositeOrders(order(b), order(a))
 }
@@ -241,7 +244,7 @@ func lockOrders(taken []blocking) []*lockOrder {
 			}
 			o := &lockOrder{
 				from: from, to: to, fromKey: k, toKey: b.on.key, fromMode: b.at.Locks[k], toMode: b.on.mode, paramIdx: -1,
-				gates: gatesAt(b.in, b.at), fn: fn, instr: b.instr, callee: b.callee, taken: b.on.pos, after: b.on.after,
+				gates: gatesAt(b.in, b.at), fn: fn, instr: b.instr, callee: b.callee, taken: b.on.pos, after: b.on.after, locks: b.on.locks,
 			}
 			if i := k.ParamIdx; k.Origin == engine.LockOriginParamField && b.on.key.Origin == engine.LockOriginParamField &&
 				isValueLockPath(fn, i, k.FieldPath) && isValueLockPath(fn, i, b.on.key.FieldPath) {
@@ -287,6 +290,11 @@ func (ds *deadlockState) blockings(direct func(*lockset.FuncInfo) []blocking) []
 	known := make(map[*ssa.Function][]takenLock)
 	add := func(b blocking) {
 		b.on.after = max(b.on.after, ds.r.prog.WaitsBefore(b.instr))
+		if own := b.at.Held.Names(b.in.Fn); b.callee == nil {
+			b.on.locks = own
+		} else {
+			b.on.locks = own.With(b.on.locks)
+		}
 		out = append(out, b)
 		released, all := b.at.Held.MayRelease()
 		if all {
@@ -333,7 +341,7 @@ func (ds *deadlockState) blockings(direct func(*lockset.FuncInfo) []blocking) []
 			if !ok || !passes(call, fn, b.on.when) {
 				continue
 			}
-			t := takenLock{signal: on, mode: b.on.mode, pos: b.on.pos, owner: b.on.owner, after: b.on.after}
+			t := takenLock{signal: on, mode: b.on.mode, pos: b.on.pos, owner: b.on.owner, after: b.on.after, locks: b.on.locks}
 			if call.IsInvoke() && on.local == nil {
 				if t.owner, ok = b.on.ownerIn(fn); !ok {
 					continue

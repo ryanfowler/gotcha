@@ -433,8 +433,9 @@ the server, and thus the store in a field of the server. They do not share a new
 object, or an element of a map.
 
 If two such runs lead to the accesses of a finding, for the same object, the
-finding is `proven`. Its trigger names the two runs. gotcha does not count a run
-in which a caller holds a lock. There is also no proof if one of the accesses comes
+finding is `proven`. Its trigger names the two runs. If callers hold locks in both runs,
+gotcha compares the names of these locks. There is no proof if the two runs possibly hold
+the same lock, or if a lock has no name, such as one behind a pointer. There is also no proof if one of the accesses comes
 after code that can wait, such as an operation on a channel: the channel can be a lock.
 
 The program can make two objects of one type, such as two servers. Then two runs can
@@ -454,8 +455,8 @@ is also no proof if the two runs need different values of one field, such as a m
 the program never does both. The finding is then `likely`.
 
 A finding of `lock-order-inversion` is `proven` if two runs take the same two locks in
-opposite orders. Both locks must be the same, and no caller of the two functions can hold
-another lock. gotcha also proves this for two packages, such as a store that calls a
+opposite orders. Both locks must be the same, and the two runs must not hold
+another common lock. gotcha also proves this for two packages, such as a store that calls a
 listener while it holds its lock.
 
 For the best result, name all the packages of the program: use `./...`. If you name only a

@@ -42,7 +42,7 @@ func (fa *funcAnalysis) buildSummary() *facts.LockSummary {
 		switch bits := st.netBits(); {
 		case bits&facts.MustIfFree != 0:
 			sum.Acquires = append(sum.Acquires, facts.LockTransition{Lock: k, Mode: st.mode})
-		case bits == facts.EffectRelease:
+		case bits == facts.EffectRelease || bits == facts.MayIfHeld && isUnlock(fa.fn):
 			sum.Releases = append(sum.Releases, facts.LockTransition{Lock: k})
 		case bits != facts.EffectIdentity:
 			sum.Uncertain = append(sum.Uncertain, facts.LockEffect{Lock: k, Mode: st.mode, Bits: bits})
@@ -64,6 +64,12 @@ func (fa *funcAnalysis) buildSummary() *facts.LockSummary {
 	sum.MutatesIf = fa.mutatesIf
 	sum.MutatesChanOrWhole = fa.detectMutatesChanOrWhole()
 	return sum
+}
+
+// isUnlock reports whether fn has the name of a method that releases a lock. If such a method does not release the lock on all paths,
+// as in a type whose lock the user can disable, the lock is not held on the other paths: its method Lock has the same condition.
+func isUnlock(fn *ssa.Function) bool {
+	return fn.Signature.Recv() != nil && (fn.Name() == "Unlock" || fn.Name() == "RUnlock")
 }
 
 // returnsFresh reports whether the function returns, as its first result,
@@ -118,7 +124,7 @@ func (fa *funcAnalysis) returnsFresh() (fresh, maybe bool) {
 // frame of the caller. An effect on a lock that the caller cannot name
 // becomes an effect on an unnamed lock.
 func effectInCaller(sum *facts.LockSummary, call *ssa.CallCommon, callee, caller *ssa.Function) Effect {
-	if sum == nil {
+	if sum == nil || keepsItsLocks(callee, caller) {
 		return Effect{}
 	}
 	e := Effect{
@@ -139,6 +145,14 @@ func effectInCaller(sum *facts.LockSummary, call *ssa.CallCommon, callee, caller
 		}
 	}
 	return e
+}
+
+// keepsItsLocks reports whether callee is a function of the standard library that caller sees from the outside. Such a function does
+// not return with a lock that is important for its caller, apart from those of package sync. Its code does not always show this: os/exec
+// and math/big release a lock only if a condition is true that the analysis does not know.
+func keepsItsLocks(callee, caller *ssa.Function) bool {
+	pkg := callee.Package()
+	return pkg != nil && pkg != caller.Package() && pkg.Pkg.Path() != "sync" && engine.IsStdlibPkg(pkg.Pkg.Path())
 }
 
 // KeyInCaller translates a key from the frame of callee to the frame of

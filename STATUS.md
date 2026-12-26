@@ -321,6 +321,12 @@ If the program makes only one object of a type, all the paths of fields to an ob
 run has it at a time. This proves the two findings of tailscale in `cmd/k8s-nameserver`. An object of
 which the program makes many, such as one for each container, still needs a name that leads from the run to the object.
 
+gotcha also knows the names of the locks that the callers hold; see `claim.Locks`. Two runs with different locks are a
+proof. A name is the innermost type that has the mutex in itself, with the field. Before, many functions looked as if they
+can return with a lock: `syscall.ForkLock` in the standard library, and types whose methods `Lock` and `Unlock` do nothing if the
+user disables the lock, as in logrus. In moby, the number of functions that possibly return with a lock without a name went from 4310 to 1062.
+The others often come from a transaction of bbolt, which really keeps its locks.
+
 ### The races that gotcha misses
 
 This table contains only the 75 races outside the development set.

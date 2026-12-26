@@ -50,6 +50,8 @@ type Access struct {
 	// Tests are the results of the tests of fields that the function needs to make the access.
 	// If the other access needs a different result, one program possibly makes only one of them.
 	Tests engine.FieldTests `json:"ts,omitempty"`
+	// Locks has the locks that the function possibly holds during the access. A caller of the other access can hold one of them.
+	Locks Locks `json:"lk,omitempty"`
 }
 
 // FuncID names a function in the whole program: its full name, with the path of
@@ -184,6 +186,7 @@ type LockOrder struct {
 	Held, Taken Object
 	After       engine.Wait       // see Access
 	Tests       engine.FieldTests // see Access
+	Locks       Locks             // see Access
 }
 
 // OneRoot reports whether one object of the function leads to both locks, apart from package
@@ -207,8 +210,8 @@ func OppositeOrders(use, change LockOrder) *Claim {
 		useFirst, useSecond, changeFirst, changeSecond = useSecond, useFirst, changeSecond, changeFirst
 	}
 	return &Claim{
-		Use:     Access{Place: Place{Func: use.Func, Object: useFirst}, Also: &useSecond, After: use.After, Tests: use.Tests},
-		Changes: []Access{{Place: Place{Func: change.Func, Object: changeFirst}, Also: &changeSecond, After: change.After, Tests: change.Tests}},
+		Use:     Access{Place: Place{Func: use.Func, Object: useFirst}, Also: &useSecond, After: use.After, Tests: use.Tests, Locks: use.Locks},
+		Changes: []Access{{Place: Place{Func: change.Func, Object: changeFirst}, Also: &changeSecond, After: change.After, Tests: change.Tests, Locks: change.Locks}},
 	}
 }
 
