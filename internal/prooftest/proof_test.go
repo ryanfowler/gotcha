@@ -26,6 +26,28 @@ type proofCase struct {
 	rule string
 }
 
+// underAll has two goroutines that use x with locks["all"] held. The function grab gives this lock to its caller.
+const underAll = `
+var locks = map[string]*sync.Mutex{"a": {}, "b": {}, "all": {}}
+
+var x int
+
+func routes() []string {
+	http.HandleFunc("/peek", (&server{store.New()}).peek)
+	go func() {
+		grab("a", "b")
+		x = 1
+		locks["all"].Unlock()
+	}()
+	go func() {
+		locks["all"].Lock()
+		_ = x
+		locks["all"].Unlock()
+	}()
+	return []string{"/peek"}
+}
+`
+
 var proofCases = []proofCase{
 	{name: "unlocked", rule: report.RuleProtectedData, shows: "race", code: server + `
 
@@ -200,6 +222,429 @@ func routes() []string {
 	http.HandleFunc("/set", sv.countSet)
 	http.HandleFunc("/peek", sv.countPeek)
 	return []string{"/set", "/peek"}
+}
+`},
+	// The lock does not have a name, and the function releases it before it returns.
+	{name: "releasedlock", rule: report.RuleProtectedData, shows: "race", code: server + `
+var locks = map[string]*sync.Mutex{"a": new(sync.Mutex)}
+
+var hits int
+
+func count(r *http.Request) {
+	if r.URL.Path != "" {
+		mu := locks["a"]
+		mu.Lock()
+		defer mu.Unlock()
+		hits++
+	}
+}
+
+func wrap(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		count(r)
+		next(w, r)
+	}
+}
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", wrap(sv.set))
+	http.HandleFunc("/peek", wrap(sv.peek))
+	return []string{"/set", "/peek"}
+}
+`},
+	{name: "releasedlocks", rule: report.RuleProtectedData, shows: "race", code: server + `
+var locks = map[string]*sync.Mutex{"a": new(sync.Mutex)}
+
+var hits int
+
+func count() {
+	for _, mu := range locks {
+		mu.Lock()
+		defer mu.Unlock()
+		hits++
+	}
+}
+
+func wrap(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		count()
+		next(w, r)
+	}
+}
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", wrap(sv.set))
+	http.HandleFunc("/peek", wrap(sv.peek))
+	return []string{"/set", "/peek"}
+}
+`},
+	{name: "heldlock", rule: report.RuleProtectedData, code: server + `
+var locks = map[string]*sync.Mutex{"a": new(sync.Mutex)}
+
+func wrap(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "" {
+			mu := locks["a"]
+			mu.Lock()
+			defer mu.Unlock()
+		}
+		next(w, r)
+	}
+}
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", wrap(sv.set))
+	http.HandleFunc("/peek", wrap(sv.peek))
+	return []string{"/set", "/peek"}
+}
+`},
+	{name: "heldlocks", rule: report.RuleProtectedData, code: server + `
+var locks = map[string]*sync.Mutex{"a": new(sync.Mutex)}
+
+func wrap(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		for _, mu := range locks {
+			mu.Lock()
+			defer mu.Unlock()
+		}
+		next(w, r)
+	}
+}
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", wrap(sv.set))
+	http.HandleFunc("/peek", wrap(sv.peek))
+	return []string{"/set", "/peek"}
+}
+`},
+	// Only a journal that a request opens to write has a lock.
+	{name: "readjournal", rule: report.RuleProtectedData, shows: "race", code: server + `
+var locks = map[string]*sync.Mutex{"a": new(sync.Mutex)}
+
+type journal struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (j *journal) begin(write bool) {
+	if write {
+		j.mu.Lock()
+	}
+}
+
+func (j *journal) end(write bool) {
+	if write {
+		j.mu.Unlock()
+	}
+}
+
+func (j *journal) open(write bool) { j.begin(write) }
+
+var log = new(journal)
+
+func wrap(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		log.open(false)
+		defer log.end(false)
+		next(w, r)
+	}
+}
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", wrap(sv.set))
+	http.HandleFunc("/peek", wrap(sv.peek))
+	return []string{"/set", "/peek"}
+}
+`},
+	{name: "writejournal", rule: report.RuleProtectedData, code: server + `
+var locks = map[string]*sync.Mutex{"a": new(sync.Mutex)}
+
+type journal struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (j *journal) begin(write bool) {
+	if write {
+		j.mu.Lock()
+	}
+}
+
+func (j *journal) end(write bool) {
+	if write {
+		j.mu.Unlock()
+	}
+}
+
+func (j *journal) open(write bool) { j.begin(write) }
+
+var log = new(journal)
+
+func wrap(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		log.open(true)
+		defer log.end(true)
+		next(w, r)
+	}
+}
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", wrap(sv.set))
+	http.HandleFunc("/peek", wrap(sv.peek))
+	return []string{"/set", "/peek"}
+}
+`},
+	{name: "helperunderlock", rule: report.RuleProtectedData, code: server + `
+var one sync.Mutex
+
+func run(next http.HandlerFunc, w http.ResponseWriter, r *http.Request) { next(w, r) }
+
+func wrap(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		one.Lock()
+		defer one.Unlock()
+		run(next, w, r)
+	}
+}
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", wrap(sv.set))
+	http.HandleFunc("/peek", wrap(sv.peek))
+	return []string{"/set", "/peek"}
+}
+`},
+	// The middleware holds a lock, but the code does not show this for each request.
+	{name: "gatefield", rule: report.RuleProtectedData, code: server + `
+type gate struct {
+	on   bool
+	next http.HandlerFunc
+}
+
+var one sync.Mutex
+
+func (g *gate) serve(w http.ResponseWriter, r *http.Request) {
+	if g.on {
+		one.Lock()
+		defer one.Unlock()
+	}
+	g.next(w, r)
+}
+
+func wrap(next http.HandlerFunc) http.HandlerFunc { return (&gate{on: true, next: next}).serve }
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", wrap(sv.set))
+	http.HandleFunc("/peek", wrap(sv.peek))
+	return []string{"/set", "/peek"}
+}
+`},
+	{name: "gateinterface", rule: report.RuleProtectedData, code: server + `
+type wrapper interface {
+	wrap(next http.HandlerFunc) http.HandlerFunc
+}
+
+type gate struct {
+	mu sync.Mutex
+	on bool
+}
+
+func (g *gate) wrap(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if g.on {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+		}
+		next(w, r)
+	}
+}
+
+type open struct{}
+
+func (open) wrap(next http.HandlerFunc) http.HandlerFunc { return next }
+
+func newWrapper(on bool) wrapper {
+	if on {
+		return &gate{on: true}
+	}
+	return open{}
+}
+
+func routes() []string {
+	sv := &server{store.New()}
+	one := newWrapper(true)
+	http.HandleFunc("/set", one.wrap(sv.set))
+	http.HandleFunc("/peek", one.wrap(sv.peek))
+	return []string{"/set", "/peek"}
+}
+`},
+	{name: "routetable", rule: report.RuleProtectedData, code: server + `
+type route struct {
+	path  string
+	serve http.HandlerFunc
+}
+
+var one sync.Mutex
+
+func register(all []route) {
+	for _, x := range all {
+		http.HandleFunc(x.path, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "" {
+				one.Lock()
+				defer one.Unlock()
+			}
+			x.serve(w, r)
+		})
+	}
+}
+
+func routes() []string {
+	sv := &server{store.New()}
+	register([]route{{"/set", sv.set}, {"/peek", sv.peek}})
+	return []string{"/set", "/peek"}
+}
+`},
+	// The function returns with a different lock than those that it releases.
+	{name: "locksandone", code: server + `
+func grab(keys ...string) {
+	for _, k := range keys {
+		locks[k].Lock()
+		defer locks[k].Unlock()
+	}
+	locks["all"].Lock()
+}
+
+` + underAll},
+	// The function takes the different lock between two of those that it releases.
+	{name: "lockbetween", code: server + `
+func grab(keys ...string) {
+	for i := 0; ; i++ {
+		locks[keys[i]].Lock()
+		defer locks[keys[i]].Unlock()
+		if keys[i] == "b" {
+			return
+		}
+		locks["all"].Lock()
+	}
+}
+
+` + underAll},
+	// One iteration takes the different lock, and defers nothing.
+	{name: "lockfirst", code: server + `
+func grab(keys ...string) {
+	for i := range 4 {
+		if i == 1 {
+			locks["all"].Lock()
+			continue
+		}
+		if i == 3 {
+			return
+		}
+		k := keys[i/2]
+		locks[k].Lock()
+		defer locks[k].Unlock()
+	}
+}
+
+` + underAll},
+	{name: "lockorrelease", rule: report.RuleProtectedData, code: server + `
+var locks = map[string]*sync.Mutex{"a": {}, "b": {}, "all": {}}
+
+func grab(key string, hold bool) {
+	if hold {
+		locks[key].Lock()
+	}
+	if !hold {
+		defer locks[key].Unlock()
+	}
+}
+
+func (sv *server) setAlone(w http.ResponseWriter, r *http.Request) {
+	grab("all", true)
+	sv.set(w, r)
+	locks["all"].Unlock()
+}
+
+func (sv *server) peekAlone(w http.ResponseWriter, r *http.Request) {
+	locks["all"].Lock()
+	sv.peek(w, r)
+	locks["all"].Unlock()
+}
+
+func routes() []string {
+	sv := &server{store.New()}
+	http.HandleFunc("/set", sv.setAlone)
+	http.HandleFunc("/peek", sv.peekAlone)
+	return []string{"/set", "/peek"}
+}
+`},
+	// A method gives the map itself, and the lock is free when the caller uses the map.
+	{name: "sharedmap", rule: report.RuleMapAfterUnlock, shows: "race", code: shelves + `
+func (s *shelf) put() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.items["a"]++
+}
+
+func routes() []string {
+	l := &library{main: newShelf()}
+	http.HandleFunc("/list", l.list)
+	http.HandleFunc("/add", l.add)
+	return []string{"/list", "/add"}
+}
+`},
+	{name: "twomaps", rule: report.RuleMapAfterUnlock, code: shelves + `
+func (s *shelf) put() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.items["a"]++
+}
+
+func routes() []string {
+	l := &library{main: newShelf(), old: newShelf()}
+	http.HandleFunc("/list", l.listOld)
+	http.HandleFunc("/add", l.add)
+	return []string{"/list", "/add"}
+}
+`},
+	{name: "chosenmap", rule: report.RuleMapAfterUnlock, code: shelves + `
+func (s *shelf) put() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.items["a"]++
+}
+
+func routes() []string {
+	l := &library{main: newShelf(), old: newShelf()}
+	http.HandleFunc("/list", l.listOne)
+	http.HandleFunc("/add", l.add)
+	return []string{"/list", "/add"}
+}
+`},
+	{name: "replacedmap", code: shelves + `
+func (s *shelf) put() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := map[string]int{}
+	for k, n := range s.items {
+		next[k] = n
+	}
+	s.items = next
+	s.items["a"]++
+}
+
+func routes() []string {
+	l := &library{main: newShelf()}
+	http.HandleFunc("/list", l.list)
+	http.HandleFunc("/add", l.add)
+	return []string{"/list", "/add"}
 }
 `},
 	{name: "counter", rule: report.RuleRequestRace, shows: "race", code: `
@@ -445,6 +890,36 @@ type server struct{ s *store.Store }
 
 func (sv *server) set(w http.ResponseWriter, r *http.Request)  { sv.s.Set() }
 func (sv *server) peek(w http.ResponseWriter, r *http.Request) { sv.s.Peek() }
+`
+
+// shelves is a program without the method put of a shelf.
+const shelves = `
+type shelf struct {
+	mu    sync.Mutex
+	items map[string]int
+}
+
+func newShelf() *shelf { return &shelf{items: map[string]int{"a": 1}} }
+
+func (s *shelf) all() map[string]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.items
+}
+
+type library struct{ main, old *shelf }
+
+func oneOf(a, b *shelf, first bool) map[string]int {
+	if first {
+		return a.all()
+	}
+	return b.all()
+}
+
+func (l *library) list(w http.ResponseWriter, r *http.Request)    { _ = l.main.all()["a"] }
+func (l *library) listOld(w http.ResponseWriter, r *http.Request) { _ = l.old.all()["a"] }
+func (l *library) listOne(w http.ResponseWriter, r *http.Request) { _ = oneOf(l.main, l.old, false)["a"] }
+func (l *library) add(w http.ResponseWriter, r *http.Request)     { l.main.put() }
 `
 
 const orders = `

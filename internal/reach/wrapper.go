@@ -37,8 +37,9 @@ func newWrappers(res *lockset.Result) wrappers {
 
 // lock reports whether the use of the handler v in instr leads only to calls of v with a
 // lock held. The code of other packages can also hold a lock: through names their functions
-// that get v, or a handler that such a function makes of v.
-func (s *summarizer) lock(v ssa.Value, instr ssa.Instruction) (locked bool, through []string) {
+// that get v, or a handler that such a function makes of v. within names the functions of the package that get v or call it, and the
+// methods of interfaces that get it: gates tells whether they possibly hold a lock.
+func (s *summarizer) lock(v ssa.Value, instr ssa.Instruction) (locked bool, through []string, within []caller) {
 	f := &follower{wrappers: s.wrappers, seen: make(map[place]bool)}
 	locked = f.use(place{v: v}, instr) && f.called
 	if s.leaf(v) {
@@ -46,16 +47,17 @@ func (s *summarizer) lock(v ssa.Value, instr ssa.Instruction) (locked bool, thro
 			s.known[site] = true
 		}
 	}
-	return locked, f.through
+	return locked, f.through, f.within
 }
 
-// gates finds the functions that possibly hold a lock while they call a request handler that they
-// get as a parameter. around is true if the code does this with a handler from another place, such
+// gates finds the functions that possibly hold a lock while a request handler runs that they
+// get as a parameter. holders are the functions that call a handler of any origin with such a lock. around is true if the code does this with a handler from another place, such
 // as a router: it can call all the handlers of the program.
-func (s *summarizer) gates() (names []string, around bool) {
+func (s *summarizer) gates() (names, holders []string, around bool) {
 	locked, fields := s.underLock(), s.handlerFields()
 	gates := make(map[*ssa.Parameter]bool)
 	passed := make(map[*ssa.Parameter][]ssa.Value) // the arguments of the callers
+	holding := make(map[string]bool)
 	var work []*ssa.Parameter
 	// hold reports whether only the parameters of functions lead to the handler.
 	hold := func(handler ssa.Value) bool {
@@ -75,6 +77,7 @@ func (s *summarizer) gates() (names []string, around bool) {
 		switch {
 		case s.runsHandler(common):
 			if held {
+				holding[claim.FuncID(engine.Frame(site.Instr.Parent()))] = true
 				around = !hold(common.Value) || around
 			}
 		case callee == nil:
@@ -101,7 +104,7 @@ func (s *summarizer) gates() (names []string, around bool) {
 	for param := range gates {
 		found[claim.FuncID(param.Parent())] = true
 	}
-	return sorted(found), around
+	return sorted(found), sorted(holding), around
 }
 
 // handlerFields returns the handlers that the package stores in each struct field. If other code
@@ -326,6 +329,7 @@ type follower struct {
 	seen    map[place]bool
 	called  bool                  // a call was found
 	through []string              // see lock
+	within  []caller              // see lock
 	gets    []ssa.CallInstruction // the calls that pass the handler
 }
 
@@ -434,7 +438,11 @@ func (f *follower) call(p place, x ssa.CallInstruction) bool {
 		}
 		i := slices.IndexFunc(fi.Calls, func(site *lockset.CallSite) bool { return site.Instr == x })
 		f.called = true
-		return i >= 0 && !fi.Calls[i].Async && fi.Calls[i].Held.MustHold()
+		if i >= 0 && !fi.Calls[i].Async && fi.Calls[i].Held.MustHold() {
+			return true
+		}
+		f.within = append(f.within, caller{Func: claim.FuncID(engine.Frame(x.Parent()))})
+		return false
 	}
 	if b, ok := common.Value.(*ssa.Builtin); ok {
 		return b.Name() == "len"
@@ -445,11 +453,15 @@ func (f *follower) call(p place, x ssa.CallInstruction) bool {
 		if callee != nil && !engine.IsStdlibPkg(packagePath(callee)) {
 			f.through = append(f.through, claim.FuncID(callee))
 		}
+		if common.IsInvoke() {
+			f.within = append(f.within, caller{Iface: nameOf(common.Value.Type()), Method: methodKey(common.Method)})
+		}
 		if made := x.Value(); made != nil && isHandler(made.Type()) {
 			f.uses(p.in(made))
 		}
 		return false
 	}
+	f.within = append(f.within, caller{Func: claim.FuncID(callee)})
 	// The code can pass the function more than one time.
 	all := true
 	for i, arg := range common.Args {

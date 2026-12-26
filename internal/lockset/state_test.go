@@ -395,3 +395,55 @@ func TestHeldLocalModeAndDefinitelyNotLocal(t *testing.T) {
 		t.Error("after unknown release: should not be DefinitelyNotLocal")
 	}
 }
+
+// TestDeferredUnknownRelease tests locks without a name that a deferred call releases, on some paths or in a loop.
+func TestDeferredUnknownRelease(t *testing.T) {
+	lock := func(st *State, site *ssa.Defer) {
+		st.Apply(Effect{UnknownAcquired: true}, false)
+		st.PushDefer(site, Effect{UnknownReleased: true})
+	}
+	conditional := func(before *State) *State {
+		locked := before.Clone()
+		lock(locked, new(ssa.Defer))
+		return Join(before, locked)
+	}
+	loop := func(before *State) *State {
+		site := new(ssa.Defer)
+		st := before
+		for range 3 {
+			next := st.Clone()
+			lock(next, site)
+			st = Join(st, next)
+		}
+		return st
+	}
+	kept := newState()
+	kept.Apply(Effect{UnknownAcquired: true}, false)
+	// The two conditions are different.
+	unpaired := Join(newState(), kept)
+	released := unpaired.Clone()
+	released.PushDefer(new(ssa.Defer), Effect{UnknownReleased: true})
+	unpaired = Join(unpaired, released)
+	later := loop(newState())
+	later.Apply(Effect{UnknownAcquired: true}, false)
+	for _, tc := range []struct {
+		name   string
+		state  *State
+		before int
+	}{
+		{"on some paths", conditional(newState()), 0},
+		{"on some paths, with a different lock", conditional(kept), 1},
+		{"in a loop", loop(newState()), 0},
+		{"in a loop, with a different lock", loop(kept), 1},
+		{"on other paths", unpaired, 1},
+		{"in a loop before a different lock", later, 1},
+	} {
+		if !tc.state.Snapshot().MayHold() {
+			t.Errorf("%s: the function does not hold the lock before it returns", tc.name)
+		}
+		tc.state.RunDefers(nil)
+		if tc.state.unknown != tc.before || tc.state.weak {
+			t.Errorf("%s: %d locks after the deferred calls, want %d (weak: %v)", tc.name, tc.state.unknown, tc.before, tc.state.weak)
+		}
+	}
+}

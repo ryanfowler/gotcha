@@ -46,10 +46,11 @@ func (fa *funcAnalysis) buildSummary() *facts.LockSummary {
 		case bits == facts.EffectRelease || bits == facts.MayIfHeld && isUnlock(fa.fn):
 			sum.Releases = append(sum.Releases, facts.LockTransition{Lock: k})
 		case bits != facts.EffectIdentity:
-			sum.Uncertain = append(sum.Uncertain, facts.LockEffect{Lock: k, Mode: st.mode, Bits: bits})
+			sum.Uncertain = append(sum.Uncertain, facts.LockEffect{Lock: k, Mode: st.mode, Bits: bits, If: fa.changesIf(k)})
 		}
 	}
 	sum.UnknownAcquired = exit.unknown > 0
+	sum.UnknownSurely = exit.surely > 0
 	sum.UnknownReleased = exit.weak
 
 	for _, idx := range slices.Sorted(maps.Keys(fa.wrapper)) {
@@ -65,6 +66,37 @@ func (fa *funcAnalysis) buildSummary() *facts.LockSummary {
 	sum.MutatesIf = fa.mutatesIf
 	sum.MutatesChanOrWhole = fa.detectMutatesChanOrWhole()
 	return sum
+}
+
+// changesIf returns the boolean parameters that are true each time the function changes the lock k; see facts.LockEffect.
+func (fa *funcAnalysis) changesIf(k engine.LockKey) uint64 {
+	params, found := ^uint64(0), false
+	for _, b := range fa.fn.Blocks {
+		for _, instr := range b.Instrs {
+			call, ok := instr.(ssa.CallInstruction)
+			if !ok {
+				continue
+			}
+			var e Effect
+			if op, isLockOp := classifyLockOp(call.Common()); isLockOp {
+				e = fa.lockEffect(op)
+			} else if _, isGo := instr.(*ssa.Go); !isGo {
+				e = fa.calleeEffect(call)
+			}
+			if e.UnknownReleased {
+				return 0
+			}
+			for _, le := range e.Locks {
+				if le.Lock == k {
+					params, found = params&(conditionParams(instr)|le.If), true
+				}
+			}
+		}
+	}
+	if !found {
+		return 0
+	}
+	return params
 }
 
 // isUnlock reports whether fn is a method Unlock or RUnlock that only releases a lock, possibly under a condition. If such a method
@@ -151,9 +183,16 @@ func effectInCaller(sum *facts.LockSummary, call *ssa.CallCommon, callee, caller
 	}
 	e := Effect{
 		UnknownAcquired: sum.UnknownAcquired || sum.Opaque,
+		UnknownPossible: !sum.UnknownSurely,
 		UnknownReleased: sum.UnknownReleased || sum.Opaque,
 	}
 	for _, le := range sum.Effects() {
+		if le.If != 0 {
+			if call.StaticCallee() != nil && passesFalse(call, le.If) {
+				continue
+			}
+			le.If = paramsInCaller(call, le.If, caller)
+		}
 		if k, ok := keyInCaller(le.Lock, call, callee, caller); ok {
 			le.Lock = k
 			e.Locks = append(e.Locks, le)
@@ -161,12 +200,26 @@ func effectInCaller(sum *facts.LockSummary, call *ssa.CallCommon, callee, caller
 		}
 		if le.Bits&facts.MayIfFree != 0 {
 			e.UnknownAcquired = true
+			e.UnknownPossible = e.UnknownPossible && le.Bits&facts.MustIfFree == 0
 		}
 		if le.Bits&facts.MustIfHeld == 0 {
 			e.UnknownReleased = true
 		}
 	}
 	return e
+}
+
+// paramsInCaller returns the parameters of caller that call gives to the parameters params of a function.
+func paramsInCaller(call *ssa.CallCommon, params uint64, caller *ssa.Function) (bits uint64) {
+	if call.StaticCallee() == nil {
+		return 0
+	}
+	for i, arg := range call.Args {
+		if i < 64 && params&(1<<i) != 0 {
+			bits |= paramBit(caller, arg)
+		}
+	}
+	return bits
 }
 
 // keepsItsLocks reports whether callee is a function of the standard library that caller sees from the outside. Such a function does

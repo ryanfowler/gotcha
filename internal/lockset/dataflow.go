@@ -691,6 +691,7 @@ func (fa *funcAnalysis) calleeEffect(instr ssa.CallInstruction) Effect {
 func joinEffects(a, b Effect) Effect {
 	out := Effect{
 		UnknownAcquired: a.UnknownAcquired || b.UnknownAcquired,
+		UnknownPossible: !a.UnknownAcquired || a.UnknownPossible || !b.UnknownAcquired || b.UnknownPossible,
 		UnknownReleased: a.UnknownReleased || b.UnknownReleased,
 	}
 	identity := status{bits: facts.EffectIdentity}

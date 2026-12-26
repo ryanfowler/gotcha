@@ -69,10 +69,12 @@ type Summary struct {
 	// Gates names the functions that possibly hold a lock while they call the request handler
 	// that they get, as middleware does. Routed names the functions that get a router, or another
 	// handler that can call all the handlers. Gated is true if a function holds a lock while
-	// it calls such a handler that is no parameter.
-	Gates  []string `json:"gates,omitempty"`
-	Routed []string `json:"routed,omitempty"`
-	Gated  bool     `json:"gated,omitempty"`
+	// it calls such a handler that is no parameter. Holders names the functions that possibly hold a lock
+	// while they call any handler.
+	Gates   []string `json:"gates,omitempty"`
+	Holders []string `json:"holders,omitempty"`
+	Routed  []string `json:"routed,omitempty"`
+	Gated   bool     `json:"gated,omitempty"`
 	// Reflects is true if the package also makes objects of types that Makes cannot tell.
 	Reflects bool `json:"reflects,omitempty"`
 	// Fields holds, for each struct type of the package, the types of the fields that are structs, pointers to structs with "*"
@@ -174,6 +176,17 @@ type entry struct {
 	// Through names the functions of other packages that get Func before it gets requests. One
 	// of them can hold a lock; see Summary.Gates.
 	Through []string `json:"th,omitempty"`
+	// Within names the functions that get or call Func and do not surely hold a lock; see summarizer.lock.
+	Within []caller `json:"w,omitempty"`
+	// gated is true if one of them possibly holds a lock; see Program.gate.
+	gated bool
+}
+
+// caller names a function, or a method of an interface.
+type caller struct {
+	Func   string `json:"f,omitempty"`
+	Iface  string `json:"i,omitempty"`
+	Method string `json:"m,omitempty"`
 }
 
 // root names a shared object by the type of a parameter that leads to it. An

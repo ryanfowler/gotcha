@@ -142,6 +142,29 @@ func (a *dataAccess) object() ssa.Value {
 	return a.base
 }
 
+// owner names the object that the access uses in the frame of its function. If a function such as this one gives the map or the
+// slice whose contents the access uses, the object is the one with the field:
+//
+//	func (s *Store) All() map[string]int {
+//		s.mu.Lock()
+//		defer s.mu.Unlock()
+//		return s.items
+//	}
+func (a *dataAccess) owner() (engine.LockKey, bool) {
+	o := a.from
+	if o == nil || o.in == a.fi || o.recv == nil || a.data != o.data+"[*]" || strings.Contains(o.fieldPath, "[*]") {
+		return engine.ResolveLockKey(a.object(), a.fi.Fn)
+	}
+	if fn := o.recv.Parent(); fn != nil && fn != a.fi.Fn {
+		return engine.LockKey{}, false
+	}
+	key, ok := engine.ResolveLockKey(o.recv, a.fi.Fn)
+	if i := strings.LastIndex(o.fieldPath, "."); i >= 0 {
+		key.FieldPath = joinFieldPath(key.FieldPath, o.fieldPath[:i])
+	}
+	return key, ok
+}
+
 // field returns the field that a uses: the field itself, or the field with the
 // map or slice whose contents a uses. The base of an access to contents is the
 // loaded map or slice.

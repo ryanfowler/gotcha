@@ -211,7 +211,7 @@ func (p *protection) originOfIn(fi *lockset.FuncInfo, v ssa.Value, frame *origin
 			if o == nil || (found != nil && found.data != o.data) {
 				return nil
 			}
-			found = o
+			found = sameOwner(found, o)
 		}
 		return found
 	}
@@ -280,7 +280,7 @@ func (p *protection) resultOriginIn(caller *lockset.FuncInfo, call *ssa.Call, i 
 		if o == nil || (found != nil && found.data != o.data) {
 			return nil
 		}
-		found = o
+		found = sameOwner(found, o)
 	}
 	if found != nil && found.unlockAt == nil {
 		cp := *found
@@ -288,6 +288,17 @@ func (p *protection) resultOriginIn(caller *lockset.FuncInfo, call *ssa.Call, i 
 		return &cp
 	}
 	return found
+}
+
+// sameOwner returns o as one of the origins of a value. The result has no owner if a different object is the owner in prev, which
+// can be nil.
+func sameOwner(prev, o *origin) *origin {
+	if prev == nil || prev.recv == o.recv && prev.fieldPath == o.fieldPath {
+		return o
+	}
+	cp := *o
+	cp.recv = nil
+	return &cp
 }
 
 // hasRefElem reports whether a map or slice type has reference-typed elements
