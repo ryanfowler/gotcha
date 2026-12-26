@@ -26,6 +26,8 @@ var (
 	// namesLock matches the names of functions that keep other requests away, and noLock the names that only look so.
 	namesLock = inspect.NameWords{Contains: inspect.Words("lock mutex"), Is: inspect.Words("version")}
 	noLock    = inspect.NameWords{Contains: inspect.Words("block clock")}
+	// locksInSQL has the parts of a statement or of an isolation level that keep other requests away.
+	locksInSQL = []string{"FOR UPDATE", "FOR NO KEY UPDATE", "SERIALIZABLE", "REPEATABLE READ", "IMMEDIATE", "EXCLUSIVE", "LOCK TABLE", "LOCK(", "UPDLOCK"}
 	// namesVersion matches the names of a field with which gorm finds that a different request changed the row.
 	namesVersion = inspect.NameWords{Ends: inspect.Words("version")}
 	// driversSQLite has the packages that are a driver for SQLite.
@@ -44,6 +46,7 @@ var (
 // row has a version. It is also silent for a transaction of SQLite, because there the second write fails.
 func CheckLostUpdates(c *inspect.Checker) {
 	usesSQLite, _ := c.Pass.ResultOf[SQLiteAnalyzer].(bool)
+	checkSQLUpdates(c, usesSQLite)
 	c.EachNamedCall(func(fn *ssa.Function, save *ssa.Call, name string) {
 		var change *amountChange
 		switch {
@@ -239,7 +242,7 @@ func usesLock(fn *ssa.Function) bool {
 			}
 			text, _ := inspect.StringConst(*operand)
 			text = strings.ToUpper(text)
-			return strings.Contains(text, "FOR UPDATE") || strings.Contains(text, "SERIALIZABLE") || inspect.TypeIs((*operand).Type(), "gorm.io/gorm/clause.Locking")
+			return slices.ContainsFunc(locksInSQL, func(lock string) bool { return strings.Contains(text, lock) }) || inspect.TypeIs((*operand).Type(), "gorm.io/gorm/clause.Locking")
 		})
 	})
 }

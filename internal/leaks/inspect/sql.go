@@ -182,6 +182,107 @@ func (s SQLStatement) Columns() (n int, ok bool) {
 	return n, end < 0 && !star
 }
 
+// SelectedColumns returns the name of the column that each item of a simple SELECT gives, and the statement after the items.
+// The name is "" for an item that is not only the value of a column. COALESCE(balance, 0) gives the column BALANCE.
+func (s SQLStatement) SelectedColumns() (names []string, from SQLStatement) {
+	if !s.startsWith("SELECT") {
+		return nil, nil
+	}
+	items, ok := s[1:].skipSelectModifiers()
+	if !ok {
+		return nil, nil
+	}
+	_, star, end := items.countItems("FROM")
+	if star || end < 0 {
+		return nil, nil
+	}
+	for _, item := range items[:end].splitItems() {
+		if len(item) > 2 && (item[0] == "COALESCE" || item[0] == "IFNULL") && item[1] == "(" {
+			item = item[2:]
+			if at := slices.Index(item, ","); at > 0 {
+				item = item[:at]
+			}
+		}
+		names = append(names, item.column())
+	}
+	return names, items[end+1:]
+}
+
+// Assignments returns the new values of the columns in an UPDATE of one table, and the condition after them.
+func (s SQLStatement) Assignments() (table string, values map[string]SQLStatement, condition SQLStatement) {
+	set := slices.Index(s, "SET")
+	if !s.startsWith("UPDATE") || set < 2 {
+		return "", nil, nil
+	}
+	name := s[1:set]
+	for len(name) > 2 && name[1] == "." { // schema.table
+		name = name[2:]
+	}
+	items := s[set+1:]
+	if at := slices.Index(items, "WHERE"); at >= 0 {
+		items, condition = items[:at], items[at+1:]
+	}
+	values = make(map[string]SQLStatement)
+	for _, item := range items.splitItems() {
+		if at := slices.Index(item, "="); at > 0 {
+			values[item[:at].column()] = item[at+1:]
+		}
+	}
+	return name[0], values, condition
+}
+
+// ArgumentAt returns the index of the argument for the placeholder at the start of part, which must be a part of s that
+// begins at the same memory. It returns -1 if part is not only a placeholder, possibly with a cast.
+func (s SQLStatement) ArgumentAt(part SQLStatement) int {
+	if len(part) == 0 || len(part) > 1 && !part[1:].startsWith(":", ":") {
+		return -1
+	}
+	if number, ok := strings.CutPrefix(part[0], "$"); ok {
+		n, err := strconv.Atoi(number)
+		if err != nil {
+			return -1
+		}
+		return n - 1
+	}
+	if part[0] != "?" {
+		return -1
+	}
+	marks := 0
+	for i := range s {
+		if &s[i] == &part[0] {
+			return marks
+		}
+		if s[i] == "?" {
+			marks++
+		}
+	}
+	return -1
+}
+
+// splitItems returns the items of a list with commas.
+func (s SQLStatement) splitItems() (items []SQLStatement) {
+	for len(s) > 0 {
+		_, _, end := s.countItems(",")
+		if end < 0 {
+			return append(items, s)
+		}
+		items = append(items, s[:end])
+		s = s[end+1:]
+	}
+	return items
+}
+
+// column returns the name of the column that s is, as in accounts.balance, balance::int, or balance AS total, or "".
+func (s SQLStatement) column() string {
+	if len(s) > 2 && s[1] == "." {
+		s = s[2:]
+	}
+	if len(s) == 0 || !isWord(s[0]) || len(s) > 1 && s[1] != "AS" && s[1] != ":" && s[1] != ")" {
+		return ""
+	}
+	return s[0]
+}
+
 // Gives reports whether the result of a SELECT has one of the columns, which are in capital letters. It has all columns
 // if the statement selects "*".
 func (s SQLStatement) Gives(columns []string) bool {
