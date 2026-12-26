@@ -182,7 +182,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			}
 			a.uncertain = false
 			if a.doubt == nil {
-				a.doubt = c.doubtAt(a.at, a.loc)
+				a.doubt = c.doubtAt(a.step(), a.loc)
 			}
 			loc, ok := move(a.loc)
 			if !ok {

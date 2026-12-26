@@ -83,9 +83,17 @@ func (c *checker) checkGoroutines(s *summary) {
 	}
 
 	done := make(foundAccesses)
-	var start ssa.Instruction // the start of the goroutine, if the function itself makes the other access y
-	var second *doubt         // about the second start, if two statements start the two goroutines
+	// start is the start of the goroutine, or nil if one statement starts both goroutines. second is the start of the other
+	// goroutine, or nil if the function itself makes the access y.
+	var start, second ssa.Instruction
 	found := func(x, y access, trigger, msg string, evidence []report.Evidence) {
+		var steps *doubt // about a run that does the two steps in s.fn
+		if start != nil {
+			steps = c.doubtOfSteps(start, cmp.Or(second, y.step()), second != nil, y.loc)
+			if alloc, ok := x.loc.Root.(*ssa.Alloc); ok && alloc.Parent() == s.fn && steps == noRun {
+				return // two calls of the function have different variables
+			}
+		}
 		done.add(x)
 		// Another function can call the same code and see the same race.
 		xp, yp := x.reportPos(), y.reportPos()
@@ -120,10 +128,7 @@ func (c *checker) checkGoroutines(s *summary) {
 				f.Consequence = raceConsequence(x, y, f.Consequence)
 			}
 			f.Trigger = cmp.Or(trigger, f.Trigger)
-			if y.doubt == nil && start != nil {
-				y.doubt = c.doubtAfter(start, y.at, y.loc)
-			}
-			for _, d := range []*doubt{second, x.doubt, y.doubt} {
+			for _, d := range []*doubt{steps, x.doubt, y.doubt} {
 				if d != nil {
 					f.Assume(d.text(c))
 				}
@@ -254,8 +259,8 @@ func (c *checker) checkGoroutines(s *summary) {
 					why := c.racesWithOther(s, g, x, h, y, i == j)
 					c.meter.pair(x, y, why)
 					if why == racy {
-						if second = nil; i != j {
-							second = c.doubtOfSecond(g.at, h.at)
+						if start, second = nil, nil; i != j {
+							start, second = g.at, h.at
 						}
 						// Report at a write: that is the access to change.
 						if y.write {

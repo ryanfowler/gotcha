@@ -328,6 +328,32 @@ func start(mode string) {
 	}
 }
 `},
+	{name: "exclusivestarts", code: `
+func demo() { start("a"); start("b") }
+
+func start(mode string) {
+	n := 0
+	if mode == "a" {
+		go func() { n++ }()
+	}
+	if mode == "b" {
+		go func() { fmt.Println(n) }()
+	}
+}
+`},
+	{name: "deferredread", rule: report.RuleGoroutineRace, code: `
+func demo() { start(true, false); start(false, true) }
+
+func start(show, count bool) {
+	n := 0
+	if show {
+		defer func() { fmt.Println(n) }()
+	}
+	if count {
+		go func() { n++ }()
+	}
+}
+`},
 	{name: "write", rule: report.RuleGoroutineRace, shows: "race", code: `
 func demo() { count() }
 

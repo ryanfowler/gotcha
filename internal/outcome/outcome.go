@@ -180,14 +180,18 @@ next:
 		}
 		var first int
 		at.Kind, first = r.Step(p.block)
+		if branch, ok := p.block.Instrs[len(p.block.Instrs)-1].(*ssa.If); ok && w.free != nil && at.Kind != Any {
+			if w.free(branch, true) {
+				at.Kind, first = First, 0
+			} else if w.free(branch, false) {
+				at.Kind, first = First, 1
+			}
+		}
 		for i, succ := range p.block.Succs {
 			if w.blocked != nil && w.blocked(p.block, succ) || engine.NeverTaken(p.block, i) {
 				continue
 			}
 			next := place{succ, 0}
-			if branch, ok := p.block.Instrs[len(p.block.Instrs)-1].(*ssa.If); ok && w.free != nil && w.free(branch, i == 0) {
-				at.Kind = Any
-			}
 			at.Add(next, i == first)
 			if _, seen := parent[next]; !seen && next != start {
 				parent[next] = p
