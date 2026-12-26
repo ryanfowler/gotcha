@@ -1251,6 +1251,216 @@ func size(mode string) string {
 	return dir
 }
 `},
+	// The deferred call gets the error before the function assigns it.
+	{name: "deferrederror", rule: report.RuleDeferredNilError, shows: "panic", code: `
+func demo() { read("missing") }
+
+func done(err error) {
+	if err == nil {
+		panic("the read failed, but the error is nil")
+	}
+}
+
+func read(name string) (err error) {
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredvalue", rule: report.RuleDeferredNilError, shows: "panic", code: `
+func demo() { read("missing") }
+
+func start() func(int, error) {
+	return func(n int, err error) {
+		if err == nil {
+			panic("the read failed, but the error is nil")
+		}
+	}
+}
+
+func read(name string) (int, error) {
+	var err error
+	stop := start()
+	defer stop(0, err)
+	data, err := os.ReadFile(name)
+	if err != nil {
+		return 0, err
+	}
+	return len(data), nil
+}
+`},
+	// Each way out of the function gives an error.
+	{name: "deferredsides", rule: report.RuleDeferredNilError, shows: "panic", code: `
+func demo() { read("missing") }
+
+func done(err error) {
+	if err == nil {
+		panic("the read failed, but the error is nil")
+	}
+}
+
+func read(name string) (err error) {
+	defer done(err)
+	if name == "" {
+		return errors.New("no name")
+	}
+	if _, err = os.ReadFile(name); err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	// The function does not use the error.
+	{name: "deferredunused", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(name string, _ error) { fmt.Println(name) }
+
+func read(name string) (err error) {
+	defer done(name, err)
+	_, err = os.ReadFile(name)
+	return err
+}
+`},
+	// No caller gives the mode with the failure.
+	{name: "deferredmode", rule: report.RuleDeferredNilError, code: `
+func demo() { read("all") }
+
+func done(err error) { fmt.Println(err) }
+
+func check(mode string) error {
+	if mode == "none" {
+		return errors.New("no mode")
+	}
+	return nil
+}
+
+func read(mode string) (err error) {
+	defer done(err)
+	if mode == "none" {
+		return errors.New("no mode")
+	}
+	err = check(mode)
+	return err
+}
+`},
+	// The function reports the failure itself.
+	{name: "deferredagain", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) { fmt.Println(err) }
+
+func read(name string) (err error) {
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		done(err)
+		return err
+	}
+	return nil
+}
+`},
+	// The connection fails after the first row.
+	{name: "failedrows", rule: report.RuleIterationError, shows: "panic", code: `
+func demo() {
+	sql.Register("failedrows", &noRows{})
+	db, err := sql.Open("failedrows", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if all, err := names(db, ""); err == nil && len(all) == 1 {
+		panic("the connection failed, but there is no error")
+	}
+}
+
+func names(db *sql.DB, mode string) (all []string, err error) {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		all = append(all, name)
+	}
+	return all, nil
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	{name: "failedrowsmode", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failedrowsmode", &noRows{})
+	db, err := sql.Open("failedrowsmode", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	fmt.Println(names(db, "first"))
+}
+
+func names(db *sql.DB, mode string) (all []string, err error) {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		all = append(all, name)
+	}
+	if mode == "all" {
+		return all, nil
+	}
+	return all, errors.New("possibly not all the names")
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
 	{name: "nilresult", rule: report.RuleNilResultUse, shows: "panic", code: `
 type config struct{ text string }
 
@@ -1585,6 +1795,8 @@ const pathFile = `package demo_%[1]s
 
 import (
 	"bytes"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io"
@@ -1611,6 +1823,8 @@ var (
 	_ time.Time
 	_ http.Client
 	_ httptest.Server
+	_ sql.DB
+	_ driver.Conn
 )
 
 func Demo() { demo() }

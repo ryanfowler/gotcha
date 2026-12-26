@@ -1,6 +1,7 @@
 package errcheck
 
 import (
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/token"
@@ -62,7 +63,7 @@ func checkDeferredArgument(c *inspect.Checker, fn *ssa.Function, deferred *ssa.D
 			continue
 		}
 		if later := laterError(c, deferred, statement, variable); later.IsValid() {
-			reportDeferredArgument(c, fn, deferred, id, later)
+			reportDeferredArgument(c, fn, deferred, id, later, failingReturn(c, deferred, i, variable))
 			return
 		}
 	}
@@ -180,12 +181,89 @@ func runsAfter(n ast.Node, instr ssa.Instruction) bool {
 	})
 }
 
-func reportDeferredArgument(c *inspect.Checker, fn *ssa.Function, deferred *ssa.Defer, id *ast.Ident, later token.Pos) {
-	c.Emit(fn, report.RuleDeferredNilError, deferred.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+func reportDeferredArgument(c *inspect.Checker, fn *ssa.Function, deferred *ssa.Defer, id *ast.Ident, later token.Pos, failure *ssa.Return) {
+	evidence := []report.Evidence{
+		{Pos: id.Pos(), Label: "the code reads " + id.Name + " here, and it is always nil", Kind: report.StepConflict},
+		{Pos: later, Label: "the code assigns the error here"},
+	}
+	if failure != nil {
+		evidence = append(evidence, report.Evidence{Pos: failure.Pos(), Label: "the function gives an error at a return statement such as this one, and the deferred call does not see it"})
+	}
+	f := c.Emit(fn, report.RuleDeferredNilError, deferred.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"a deferred call gets the error before the code assigns it",
 		fmt.Sprintf("the defer statement gives the call the value that %s has now, which is always nil, so the call does not see the error from %s; put the call in a function literal, as in defer func() { ... }()", id.Name, c.At(later)),
-		[]report.Evidence{
-			{Pos: id.Pos(), Label: "the code reads " + id.Name + " here, and it is always nil", Kind: report.StepConflict},
-			{Pos: later, Label: "the code assigns the error here"},
-		})
+		evidence)
+	if f != nil && failure != nil {
+		f.Confirm()
+	}
+}
+
+// failingReturn returns the first return statement that gives variable to the caller as an error that is not nil, if a run surely
+// gets to such a statement after the defer statement. It returns nil if this is not certain, or if the deferred function does not
+// use its argument i.
+func failingReturn(c *inspect.Checker, deferred *ssa.Defer, i int, variable *types.Var) *ssa.Return {
+	fn := deferred.Parent()
+	results := fn.Signature.Results()
+	last := results.Len() - 1
+	if last < 0 || !inspect.IsError(results.At(last).Type()) || !usesParameter(&deferred.Call, i) {
+		return nil
+	}
+	// The code can also call the function itself before it returns the error.
+	again := func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		return ok && engine.Origin(call.Call.Value) == engine.Origin(deferred.Call.Value)
+	}
+	var failures []ssa.Instruction
+	for _, b := range fn.Blocks {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || b == fn.Recover || results.At(last) != variable && returnedVariable(c, ret, last) != variable {
+			continue
+		}
+		if isFailure(engine.ReturnedValue(ret, last), ret) {
+			failures = append(failures, ret)
+		}
+	}
+	if !c.Outcomes().GetsToOne(deferred, failures, again) {
+		return nil
+	}
+	return slices.MinFunc(failures, func(a, b ssa.Instruction) int { return cmp.Compare(a.Pos(), b.Pos()) }).(*ssa.Return)
+}
+
+// usesParameter reports whether the function of call uses its parameter for the argument i of the source. A function whose
+// code is not known has a use for it.
+func usesParameter(call *ssa.CallCommon, i int) bool {
+	callee := call.StaticCallee()
+	if callee == nil || len(callee.Blocks) == 0 {
+		return true
+	}
+	i = min(i, call.Signature().Params().Len()-1) + len(callee.Params) - call.Signature().Params().Len()
+	return slices.ContainsFunc(*callee.Params[i].Referrers(), func(ref ssa.Instruction) bool { _, ok := ref.(*ssa.DebugRef); return !ok })
+}
+
+// returnedVariable returns the variable that a return statement gives as the result i, or nil.
+func returnedVariable(c *inspect.Checker, ret *ssa.Return, i int) (variable types.Object) {
+	ast.Inspect(ret.Parent().Syntax(), func(n ast.Node) bool {
+		if statement, ok := n.(*ast.ReturnStmt); ok && statement.Return == ret.Pos() && i < len(statement.Results) {
+			if id, ok := ast.Unparen(statement.Results[i]).(*ast.Ident); ok {
+				variable = c.Pass.TypesInfo.Uses[id]
+			}
+		}
+		return variable == nil
+	})
+	return variable
+}
+
+// isFailure reports whether the error v is surely not nil at ret: the code makes it there, or examined it before.
+func isFailure(v ssa.Value, ret *ssa.Return) bool {
+	if inspect.IsNewError(v) || inspect.IsDefinitelyNonNil(v) {
+		return true
+	}
+	failed := false
+	engine.Conditions(ret, func(branch *ssa.If, holds bool) {
+		if test, ok := branch.Cond.(*ssa.BinOp); ok && (test.Op == token.NEQ) == holds && (test.Op == token.NEQ || test.Op == token.EQL) &&
+			engine.IsNilConst(test.Y) && inspect.SameError(test.X, v) {
+			failed = true
+		}
+	})
+	return failed
 }

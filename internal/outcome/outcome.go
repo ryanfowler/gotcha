@@ -130,6 +130,13 @@ func (r *Results) WayPast(from, to ssa.Instruction, stop func(ssa.Instruction) b
 	return r.wayPast(from, func(instr ssa.Instruction) bool { return instr == to }, stop, blocked)
 }
 
+// GetsToOne reports whether a run surely gets from the instruction from to one of the instructions ends of the same function, and
+// runs no instruction for which stop is true. The conditions of the way can select which one.
+func (r *Results) GetsToOne(from ssa.Instruction, ends []ssa.Instruction, stop func(ssa.Instruction) bool) bool {
+	open, found := r.wayPast(from, func(instr ssa.Instruction) bool { return slices.Contains(ends, instr) }, stop, nil)
+	return found && open == nil
+}
+
 func (r *Results) wayPast(from ssa.Instruction, end, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (open *Open, found bool) {
 	w := r.after(from)
 	w.end, w.stop = end, stop
