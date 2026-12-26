@@ -2,7 +2,9 @@ package security
 
 import (
 	"maps"
+	"net/http"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -19,8 +21,9 @@ var (
 		"(*net/url.URL)": "String RequestURI",
 		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "OriginalURL",
 	})
-	namesClientData   = inspect.NameWords{Contains: inspect.Words("authoriz authent token session jwt cookie api-key apikey login basicauth")}
-	namesForgeryCheck = inspect.NameWords{Contains: inspect.Words("csrf xsrf")}
+	namesClientData = inspect.NameWords{Contains: inspect.Words("authoriz authent token session jwt cookie api-key apikey login basicauth")}
+	// namesOtherPurpose matches the names of middleware that read the login only for a different purpose.
+	namesOtherPurpose = inspect.NameWords{Contains: inspect.Words("csrf xsrf limit throttle")}
 )
 
 // CheckSkippedLogins reports a middleware that does not examine the login if the address contains a text, and that also
@@ -44,8 +47,8 @@ func CheckSkippedLogins(c *inspect.Checker) {
 		reported[fn] = true
 		c.Emit(fn, report.RuleSkippedLogin, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 			"a client can skip the login with a text in the query",
-			"the code does not examine the login if the address contains a text, but this address includes the query, so a request such as /admin?x="+
-				exampleText(call.Call.Args[1])+" needs no login; compare r.URL.Path with the full paths that need no login",
+			"the code does not examine the login if the address contains a text, but this address includes the query, so a request such as "+
+				exampleAddress(call.Call.Args[1])+" needs no login; compare r.URL.Path with the full paths that need no login",
 			[]report.Evidence{
 				{Pos: call.Pos(), Label: "the client can put this text in the query"},
 				{Pos: next.Pos(), Label: "the code then runs the handler without a login", Kind: report.StepConflict},
@@ -53,12 +56,16 @@ func CheckSkippedLogins(c *inspect.Checker) {
 	}, findsInside)
 }
 
-// exampleText returns the text that the code searches, or a usual one if it is not constant.
-func exampleText(v ssa.Value) string {
-	if text, ok := inspect.StringConst(v); ok {
-		return text
+// exampleAddress returns an address with the text v in its query. The text is not known if v is not constant.
+func exampleAddress(v ssa.Value) string {
+	text, ok := inspect.StringConst(v)
+	if !ok {
+		text = "/login"
 	}
-	return "/login"
+	if strings.HasPrefix(text, "?") {
+		return "/admin" + text
+	}
+	return "/admin?x=" + text
 }
 
 // isFullAddress reports whether v is the address of a request with its query.
@@ -67,6 +74,9 @@ func isFullAddress(v ssa.Value) bool {
 	call, ok := v.(*ssa.Call)
 	if !ok {
 		return requestOf(v, "RequestURI") != nil
+	}
+	if keepsMeaning.HasFunc(engine.CalleeOf(&call.Call)) && inspect.IsString(call.Type()) { // strings.ToLower(r.RequestURI)
+		return isFullAddress(call.Call.Args[0])
 	}
 	if !givesFullAddress.HasFunc(engine.CalleeOf(&call.Call)) {
 		return false
@@ -79,7 +89,7 @@ func isFullAddress(v ssa.Value) bool {
 // nil if the function of test is no middleware that otherwise can refuse a request without a login.
 func skipsLogin(test *ssa.Call) ssa.Instruction {
 	fn := test.Parent()
-	if !readsClientLogin(fn) || namesForgeryCheck.Matches(engine.Frame(fn).Name()) {
+	if !readsClientLogin(fn) || namesOtherPurpose.Matches(engine.Frame(fn).Name()) || limitsRate(fn) {
 		return nil
 	}
 	branch, whenTrue := branchOf(test)
@@ -136,7 +146,7 @@ func branchOf(test *ssa.Call) (branch *ssa.If, whenTrue bool) {
 func readsClientLogin(fn *ssa.Function) bool {
 	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
-		if !ok || findsInside.HasFunc(engine.CalleeOf(&call.Call)) || onlyRecords(call) {
+		if !ok || call.Call.Signature().Results().Len() == 0 || findsInside.HasFunc(engine.CalleeOf(&call.Call)) || onlyRecords(call) {
 			return false
 		}
 		callee := engine.CalleeOf(&call.Call)
@@ -145,6 +155,17 @@ func readsClientLogin(fn *ssa.Function) bool {
 				text, ok := inspect.StringConst(arg)
 				return ok && namesClientData.Matches(text)
 			})
+	})
+}
+
+// limitsRate reports whether fn sends the status 429 to a client that sends too many requests.
+func limitsRate(fn *ssa.Function) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		return ok && slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
+			status, isConst := inspect.IntConst(arg)
+			return isConst && status == http.StatusTooManyRequests
+		})
 	})
 }
 

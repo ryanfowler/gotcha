@@ -703,8 +703,8 @@ One hundred and twenty-two more rules now also run by default:
   correct code: @@DIV@@
 - `skipped-login`: a middleware does not examine the login if the full address contains a text, as in
   `if strings.Contains(r.RequestURI, "/login") { next.ServeHTTP(w, r); return }`. This address includes the query, so
-  `/admin?x=/login` needs no login. The rule is silent if the code can refuse the request before this test or after it, and
-  if the function does not read the login. @@SKIP@@
+  `/admin?x=/login` needs no login. The rule is silent if the code can refuse the request before this test, or if it
+  examines such a request in a different way. It is also silent for a function that does not read the login. @@SKIP@@
 - `unchecked-download`: the code saves the body of an HTTP response in a file, but does not examine its status. The file then
   contains the error page of the server. The rule is silent if the function or its callers in the package possibly find an
   incorrect file, for example with a hash or because they extract an archive. On the projects of code searches, it has 57

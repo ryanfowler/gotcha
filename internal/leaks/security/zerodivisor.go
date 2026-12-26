@@ -1,6 +1,7 @@
 package security
 
 import (
+	"cmp"
 	"go/token"
 	"go/types"
 	"slices"
@@ -77,7 +78,11 @@ func examinesNumber(v ssa.Value, at ssa.Instruction, depth int) bool {
 			switch x.Op {
 			case token.LSS, token.LEQ, token.GTR, token.GEQ, token.EQL, token.NEQ:
 				return true
+			case token.SUB: // if limit-1 < 0
+				return inspect.IsConst(x.Y) && examinesNumber(x, at, depth+1)
 			}
+		case *ssa.Lookup: // a map of the permitted numbers
+			return x.Index == v
 		case *ssa.Convert, *ssa.ChangeType:
 			return examinesNumber(x.(ssa.Value), at, depth+1)
 		case *ssa.Call:
@@ -121,14 +126,14 @@ func isUsedBefore(addr ssa.Value, at ssa.Instruction) bool {
 	})
 }
 
-// numberKey returns the name of the parameter whose number read gives.
+// numberKey returns the name of the parameter whose number read gives, or words for it if the name is not constant.
 func numberKey(read *ssa.Call) string {
 	if key := constantKey(read); key != "" { // c.QueryInt("limit")
 		return key
 	}
 	flow := sizeTextFlow
 	if text, ok := flow.source(read.Call.Args[0], 0).(*ssa.Call); ok {
-		return constantKey(text)
+		return cmp.Or(constantKey(text), "a parameter")
 	}
-	return ""
+	return "a parameter"
 }

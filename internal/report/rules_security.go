@@ -669,7 +669,7 @@ var securityRules = []RuleInfo{
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
 		Summary:     "A client can skip the login with a text in the query",
-		Finds:       "A middleware that does not examine the login if the address contains a text, as in `if strings.Contains(r.RequestURI, \"/login\") { next.ServeHTTP(w, r); return }`. The rule also knows `r.URL.String()` and `strings.HasSuffix`. It is silent if the code can refuse the request before or after this test",
+		Finds:       "A middleware that does not examine the login if the address contains a text, as in `if strings.Contains(r.RequestURI, \"/login\") { next.ServeHTTP(w, r); return }`. The rule also knows `r.URL.String()`, `r.URL.RequestURI()`, `c.OriginalURL()` of fiber, and `strings.HasSuffix`. It is silent if the code can refuse the request before this test, or if it examines such a request in a different way",
 		Cause:       "The middleware runs the next handler without a login if the address contains a text such as `/login`. But r.RequestURI and r.URL.String() include the query, which the client selects. For `/admin?x=/login`, the code thus runs the handler for `/admin` without a login. This is a complete bypass of the login.",
 		Fix:         "Compare `r.URL.Path` with the full paths that need no login, as in `r.URL.Path == \"/login\"`. As an alternative, use the middleware only for the routes that need a login.",
 		Consequence: ConsequenceVulnerability,

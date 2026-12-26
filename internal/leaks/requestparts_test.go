@@ -328,6 +328,14 @@ func filled(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintln(w, 100/p.limit)
 }
 
+func permitted(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if !map[int]bool{10: true, 25: true}[limit] {
+		return
+	}
+	fmt.Fprintln(w, 100/limit)
+}
+
 func largest(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	fmt.Fprintln(w, 100/max(limit, 1))

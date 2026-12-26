@@ -111,6 +111,50 @@ func otherToken(next http.Handler) http.Handler {
 	})
 }
 
+func lowerCase(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(strings.ToLower(r.RequestURI), "/login") { // want "needs no login"
+			next.ServeHTTP(w, r)
+			return
+		}
+		if !valid(r.Header.Get("Authorization")) {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func language(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.RequestURI, "/static") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		lang := r.FormValue("lang")
+		if !valid(lang) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		http.SetCookie(w, &http.Cookie{Name: "lang", Value: lang})
+		next.ServeHTTP(w, r)
+	})
+}
+
+func eachClient(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.RequestURI, "/health") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if !valid(r.Header.Get("Authorization")) {
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func logger(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.RequestURI, "/health") {
