@@ -46,8 +46,9 @@ var Analyzer = NewAnalyzer(Config{})
 // NewAnalyzer returns an unsafe analyzer with the given configuration.
 func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	cfg.Rules = maps.Clone(cfg.Rules)
-	// report.Emit reads the syntax to find the function and the exposure of a finding.
-	reqs := []*analysis.Analyzer{engine.Syntax, engine.Analyzer}
+	// report.MetaAnalyzer precomputes the enclosing function and exposure metadata
+	// so unsafe checks do not keep syntax trees alive.
+	reqs := []*analysis.Analyzer{report.MetaAnalyzer, engine.Analyzer}
 	if cfg.NeedsProvenance() {
 		reqs = append(reqs, provenance.Analyzer)
 	}

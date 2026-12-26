@@ -82,7 +82,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:       "gotchaleaks",
 		Doc:        "reports leaks of goroutines and resources, mistakes in the use of common packages, and vulnerabilities",
-		Requires:   append([]*analysis.Analyzer{engine.Syntax, engine.Analyzer}, FactAnalyzers(cfg)...),
+		Requires:   append([]*analysis.Analyzer{engine.Syntax, report.MetaAnalyzer, engine.Analyzer}, FactAnalyzers(cfg)...),
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
 			c := inspect.NewChecker(pass, cfg)

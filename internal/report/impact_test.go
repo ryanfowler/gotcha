@@ -166,3 +166,80 @@ func TestRaceConsequence(t *testing.T) {
 		t.Error("Worse does not return the more severe consequence")
 	}
 }
+
+func TestMetaAnalyzerWithoutSyntax(t *testing.T) {
+	const src = `package main
+
+import "net/http"
+
+func serve(w http.ResponseWriter, r *http.Request) {
+	fn := func() { helper() }
+	fn()
+}
+func helper() { _ = 1 }
+func Start() {
+	go func() { _ = 2 }()
+	go bg()
+}
+func bg() { _ = 3 }
+`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "p.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testFile, err := parser.ParseFile(fset, "p_test.go", "package main\nfunc helperTest() { _ = 4 }\n", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
+	pkg, err := (&types.Config{Importer: importer.ForCompiler(fset, "source", nil)}).Check("main", fset, []*ast.File{file, testFile}, info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaPass := &analysis.Pass{Fset: fset, Files: []*ast.File{file, testFile}, Pkg: pkg, TypesInfo: info}
+	res, err := MetaAnalyzer.Run(metaPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Downstream pass has no Files or TypesInfo, only MetaAnalyzer's result.
+	emitPass := &analysis.Pass{
+		Fset:     fset,
+		Pkg:      pkg,
+		ResultOf: map[*analysis.Analyzer]any{MetaAnalyzer: res},
+		Report:   func(analysis.Diagnostic) {},
+	}
+	// Nested FuncLit in HTTP handler -> request-handler
+	helperDecl := file.Decls[2].(*ast.FuncDecl)
+	f := Emit(emitPass, RuleGoroutineRace, helperDecl.Body.List[0].Pos(), "helper", "msg", nil)
+	if f.Func != "main.helper" || f.Exposure != ExposureRequest {
+		t.Errorf("helper: Func=%q Exposure=%q, want main.helper / %q", f.Func, f.Exposure, ExposureRequest)
+	}
+	// Own background literal inside Start -> library (not background)
+	startDecl := file.Decls[3].(*ast.FuncDecl)
+	goLit := startDecl.Body.List[0].(*ast.GoStmt).Call.Fun.(*ast.FuncLit)
+	f = Emit(emitPass, RuleGoroutineRace, goLit.Body.List[0].Pos(), "Start", "msg", nil)
+	if f.Func != "main.Start" || f.Exposure != ExposureLibrary {
+		t.Errorf("own go lit: Func=%q Exposure=%q, want main.Start / %q", f.Func, f.Exposure, ExposureLibrary)
+	}
+	// Named goroutine function -> background
+	bgDecl := file.Decls[4].(*ast.FuncDecl)
+	f = Emit(emitPass, RuleGoroutineRace, bgDecl.Body.List[0].Pos(), "bg", "msg", nil)
+	if f.Func != "main.bg" || f.Exposure != ExposureBackground {
+		t.Errorf("bg: Func=%q Exposure=%q, want main.bg / %q", f.Func, f.Exposure, ExposureBackground)
+	}
+	// Test file -> test
+	testDecl := testFile.Decls[0].(*ast.FuncDecl)
+	f = Emit(emitPass, RuleGoroutineRace, testDecl.Body.List[0].Pos(), "helperTest", "msg", nil)
+	if f.Exposure != ExposureTest {
+		t.Errorf("test file: Exposure=%q, want %q", f.Exposure, ExposureTest)
+	}
+	// Nil/empty metadata edge cases
+	var nilMeta *PackageMeta
+	if nilMeta.declaredAt(helperDecl.Pos()) != "" || nilMeta.exposure(nil) != "" {
+		t.Error("nil PackageMeta should return empty results")
+	}
+	if res.(*PackageMeta).exposure(nil) != "" {
+		t.Error("empty positions should return empty exposure")
+	}
+}

@@ -43,14 +43,14 @@ type RecPtrField struct{ P RecPtr }
 		path, kind string
 		found      bool
 	}{
-		"Flat":   {},
-		"Str":    {"Name", "string", true},
-		"Deep":   {"In.Tags[i]", "slice", true},
-		"CPtrs":  {},
-		"Ptr":    {"P", "pointer", true},
-		"Zero":   {},
-		"List":   {"Next", "pointer", true},
-		"Iface":  {"V", "interface", true},
+		"Flat":        {},
+		"Str":         {"Name", "string", true},
+		"Deep":        {"In.Tags[i]", "slice", true},
+		"CPtrs":       {},
+		"Ptr":         {"P", "pointer", true},
+		"Zero":        {},
+		"List":        {"Next", "pointer", true},
+		"Iface":       {"V", "interface", true},
 		"GenInt":      {},
 		"GenStr":      {"V", "string", true},
 		"RecPtrField": {"P", "pointer", true},

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
+	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/unsafeaudit/checks"
 )
@@ -176,4 +177,10 @@ func BadAddSliceNoDoubleReport() []*int {
 `,
 	})
 	analyzertest.Run(t, dir, checks.Analyzer, "p")
+}
+
+func TestAnalyzerDoesNotNeedSyntax(t *testing.T) {
+	if engine.NeedsSyntax(checks.Analyzer) {
+		t.Fatal("checks.Analyzer must not require engine.Syntax")
+	}
 }

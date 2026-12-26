@@ -8,6 +8,7 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/claim"
+	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -21,6 +22,14 @@ func runFiles(t *testing.T, rule string, files map[string]string, pkgs ...string
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{rule: true}
 	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), pkgs...)
+}
+
+// TestAnalyzerDoesNotNeedSyntax checks that the locks analyzer does not
+// keep syntax trees alive.
+func TestAnalyzerDoesNotNeedSyntax(t *testing.T) {
+	if engine.NeedsSyntax(locks.Analyzer) {
+		t.Fatal("locks.Analyzer must not require engine.Syntax")
+	}
 }
 
 // TestPositives checks the accesses that must be reported.
