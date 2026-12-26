@@ -116,6 +116,8 @@ type Finding struct {
 	Repeats string `json:"repeats,omitempty"`
 	// Unless is a setting with which the code is correct, or "". The finding is wrong if any package of the program has it.
 	Unless Setting `json:"unless,omitempty"`
+	// OnlyWith is a setting without which the code is correct, or "". The finding is wrong if no package of the program has it.
+	OnlyWith Setting `json:"onlyWith,omitempty"`
 }
 
 // Setting names a part of the configuration of a program that changes what its code does.
@@ -123,6 +125,17 @@ type Setting string
 
 // FiberCopies is the setting `Immutable` of fiber, with which the texts of a request are copies.
 const FiberCopies Setting = "fiber-copies"
+
+// The attribute SameSite of a cookie tells whether a browser sends the cookie with the requests of other sites. The current
+// browsers send only a cookie that has the value None.
+const (
+	// SameSiteCookies tells that a cookie has a different value than None, or that the options of the sessions have none.
+	SameSiteCookies Setting = "same-site-cookies"
+	// CrossSiteCookies tells that a cookie has the value None.
+	CrossSiteCookies Setting = "cross-site-cookies"
+	// CrossSiteSessions tells that the cookies of gorilla/sessions have the value None, also as the default of the package.
+	CrossSiteSessions Setting = "cross-site-sessions"
+)
 
 // Of returns the finding f with the claim c, which can be nil.
 func Of(f report.Finding, c *Claim) Finding { return Finding{Finding: f, Func: f.Func, Claim: c} }

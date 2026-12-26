@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleOpenWebSocket          = "websocket-from-any-site"
 	RuleUnlimitedMessage       = "unlimited-message-length"
 	RuleReusedRequestText      = "reused-request-text"
 	RuleRequestStopsServer     = "request-stops-server"
@@ -2415,6 +2416,19 @@ var Rules = []RuleInfo{
 		Consequence: ConsequenceVulnerability,
 		Trigger:     "A client sends a very large length.",
 		Assumes:     "The clients of the server are not all trusted.",
+	},
+	{
+		ID:          RuleOpenWebSocket,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Selection:   OnRequest,
+		Summary:     "A WebSocket that uses a login cookie accepts connections from the pages of all sites",
+		Finds:       "A server that identifies a person with a cookie and then opens a WebSocket that accepts the pages of all sites, as in `websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}`. The page of an attacker can thus use the WebSocket with the login of the person. The rule knows the packages `gorilla/websocket`, `coder/websocket`, and `nhooyr.io/websocket`. It reports only a program that sets `SameSite=None` for a cookie, or that has the sessions of `gorilla/sessions` 1.4 with this default, because current browsers do not send other cookies. It is silent if the handler reads the header `Origin`",
+		Cause:       "A page can open a WebSocket to each server. The attribute `SameSite=None` lets the browser send the cookie of the server with a request from the page of a different site, and the server accepts all sites. If a person opens the page of an attacker, this page can thus use the WebSocket with the login of the person: it can read the messages and send commands.",
+		Fix:         "Remove `CheckOrigin` or `InsecureSkipVerify`, because the default accepts only pages of the same host. If other sites must connect, compare the header `Origin` with a list of these sites.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A person who is logged in opens the page of an attacker.",
+		Assumes:     "The browser sends a cookie with `SameSite=None` to a page of a different site.",
 	},
 	{
 		ID:          RuleOutsideTransaction,

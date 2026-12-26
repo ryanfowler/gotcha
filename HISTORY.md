@@ -1431,6 +1431,14 @@ files or data in memory from the package. A run on unseen projects found these 3
 
 These rules of this work are opt-in:
 
+- `websocket-from-any-site`: a server identifies a person with a cookie and opens a WebSocket that accepts the pages of all
+  sites, as in `CheckOrigin: func(r *http.Request) bool { return true }`. The page of an attacker can then use the WebSocket
+  with the login of the person. In one project (overthewire), it can open a terminal in the container of the person. The
+  first version also reported cookies without `SameSite`, but current browsers do not send them with the requests of other
+  sites. The rule thus reports only a program that uses `SameSiteNoneMode`, or that has the default options of
+  `gorilla/sessions` 1.4, and no `Lax` or `Strict`. Scans of 170 projects of code searches gave 7 findings in 7 projects,
+  and all are correct. gotcha could load 51 of the projects only in part. The 20 findings that a default rule needs are not
+  available. Many servers read the cookie in a middleware, which the rule does not follow.
 - `empty-login-code`: a login or a new password with a code that can be empty on the two sides, as in
   `if user.OTP != req.OTP { return }`. The program sets the stored code to `""` after its use, so a client that sends no code
   can use the account. The rule gave 5 correct findings in 243 projects of code searches. One more finding was wrong, because
