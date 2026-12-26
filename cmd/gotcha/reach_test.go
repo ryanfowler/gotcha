@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -1955,6 +1956,209 @@ func main() {
 				if proven != tc.proven {
 					t.Errorf("%s: proven is %v, want %v", rules, proven, tc.proven)
 				}
+			}
+		})
+	}
+}
+
+// TestProofObject checks that a proof needs one object. Two runs with different values of one type can have two objects.
+func TestProofObject(t *testing.T) {
+	const store = `package store
+
+import "sync"
+
+type Store struct {
+	mu sync.RWMutex
+	n  int
+}
+
+func New() *Store { return &Store{} }
+
+func (s *Store) Get() int    { s.mu.RLock(); defer s.mu.RUnlock(); return s.n }
+func (s *Store) Double() int { s.mu.RLock(); defer s.mu.RUnlock(); return 2 * s.n }
+func (s *Store) Set()        { s.mu.Lock(); s.n = 1; s.mu.Unlock() }
+func (s *Store) Peek() int   { return s.n }
+`
+	const main = `package main
+
+import (
+	"net/http"
+	"time"
+
+	"example.com/demo/store"
+)
+
+type server struct{ s *store.Store }
+
+func newServer() *server { return &server{s: store.New()} }
+
+func (sv *server) set(w http.ResponseWriter, r *http.Request)  { sv.s.Set() }
+func (sv *server) peek(w http.ResponseWriter, r *http.Request) { _ = sv.s.Peek() }
+func (sv *server) both(w http.ResponseWriter, r *http.Request) { sv.s.Set(); _ = sv.s.Peek() }
+func (sv *server) loop()                                       { for { time.Sleep(time.Second); sv.s.Set() } }
+
+func main() {
+	%s
+	http.ListenAndServe("localhost:0", nil)
+}
+`
+	const wrap = `package wrap
+
+import "net/http"
+
+type Route struct{ name string }
+
+func (r *Route) Name(name string) { r.name = name }
+
+func Handle(path string, h http.HandlerFunc) *Route { http.HandleFunc(path, h); return &Route{} }
+
+func Handler(h http.Handler) (http.Handler, error) { return h, nil }
+`
+	// A part is in a program only if its main function uses it.
+	parts := map[string]string{
+		".routes(": `
+func (sv *server) routes(mux *http.ServeMux) {
+	mux.HandleFunc("/set", sv.set)
+	mux.HandleFunc("/peek", sv.peek)
+}
+`,
+		".one(": `
+func (sv *server) one(write bool) {
+	if write {
+		http.HandleFunc("/set", sv.set)
+	} else {
+		http.HandleFunc("/peek", sv.peek)
+	}
+}
+`,
+		".some(": `
+func (sv *server) some(write bool) {
+	if write {
+		http.HandleFunc("/set", sv.set)
+	}
+	http.HandleFunc("/peek", sv.peek)
+}
+`,
+		".and(": `
+func (sv *server) and(a, b bool) {
+	if a && b {
+		http.HandleFunc("/set", sv.set)
+	} else {
+		http.HandleFunc("/peek", sv.peek)
+	}
+}
+`,
+		".mode(": `
+func (sv *server) mode(m int) {
+	switch m {
+	case 1, 2:
+		http.HandleFunc("/set", sv.set)
+	default:
+		http.HandleFunc("/peek", sv.peek)
+	}
+}
+`,
+		".twice(": `
+func (sv *server) twice(write bool) {
+	if write {
+		http.HandleFunc("/set", sv.set)
+	}
+	if !write {
+		http.HandleFunc("/peek", sv.peek)
+	}
+}
+`,
+		".literal(": `
+func (sv *server) literal(write bool) {
+	if write {
+		http.HandleFunc("/set", sv.set)
+	} else {
+		func() { http.HandleFunc("/peek", sv.peek) }()
+	}
+}
+`,
+		"when(": `
+func when(ok bool, f func()) {
+	if ok {
+		f()
+	}
+}
+`,
+		"another(": `
+func another(v any) any { return reflect.New(reflect.TypeOf(v).Elem()).Interface() }
+`,
+		"global.": "\nvar global = newServer()\n",
+	}
+	const twoServers = "The two runs start with the same object, although the program can make more than one object of this type."
+	for _, tc := range []struct {
+		name, code string
+		open       string // the assumption, or "" for a proof
+		short      bool
+	}{
+		{name: "one value", code: `sv := newServer(); http.HandleFunc("/set", sv.set); http.HandleFunc("/peek", sv.peek)`, short: true},
+		{name: "two servers", code: `a, b := newServer(), newServer(); http.HandleFunc("/set", a.set); http.HandleFunc("/peek", b.peek)`, open: twoServers, short: true},
+		{name: "two complete servers", code: `for range 2 { mux := http.NewServeMux(); newServer().routes(mux); go http.ListenAndServe("localhost:0", mux) }`},
+		{name: "one handler of two servers", code: `for range 2 { http.HandleFunc("/both", newServer().both) }`},
+		{name: "one server in two functions", code: `sv := newServer(); go sv.loop(); mux := http.NewServeMux(); sv.routes(mux)`},
+		{name: "one branch for each server", code: `for _, write := range []bool{true, false} { newServer().one(write) }`, open: twoServers, short: true},
+		{name: "two conditions", code: `for _, a := range []bool{true, false} { newServer().and(a, true) }`, open: twoServers},
+		{name: "a case with two values", code: `for _, m := range []int{1, 3} { newServer().mode(m) }`, open: twoServers},
+		{name: "opposite conditions", code: `for _, write := range []bool{true, false} { newServer().twice(write) }`, open: twoServers},
+		{name: "a function literal in a branch", code: `for _, write := range []bool{true, false} { newServer().literal(write) }`, open: twoServers},
+		{name: "a literal before a branch", code: `for i := range 2 { sv := newServer(); f := func() { http.HandleFunc("/set", sv.set) }; if i == 0 { f() } else { http.HandleFunc("/peek", sv.peek) } }`, open: twoServers},
+		{name: "two literals before a branch", code: `for i := range 2 { sv := newServer(); f := func() { http.HandleFunc("/set", sv.set) }; g := func() { http.HandleFunc("/peek", sv.peek) }; if i == 0 { f() } else { g() } }`, open: twoServers},
+		{name: "a literal with two calls", code: `for i := range 3 { sv := newServer(); f := func() { http.HandleFunc("/set", sv.set) }; if i == 0 { f() } else if i == 1 { defer f() } else { http.HandleFunc("/peek", sv.peek) } }`, open: twoServers},
+		{name: "a literal for a helper", code: `for i := range 2 { sv := newServer(); when(i == 0, func() { http.HandleFunc("/set", sv.set) }); when(i == 1, func() { http.HandleFunc("/peek", sv.peek) }) }`, open: twoServers},
+		{name: "a literal for a helper in a literal", code: `for i := range 2 { sv := newServer(); if i == 0 { func() { when(true, func() { http.HandleFunc("/set", sv.set) }) }() } else { http.HandleFunc("/peek", sv.peek) } }`, open: twoServers},
+		{name: "a literal for a helper in a literal before a branch", code: `for i := range 2 { sv := newServer(); f := func() { when(true, func() { http.HandleFunc("/set", sv.set) }) }; if i == 0 { f() } else { http.HandleFunc("/peek", sv.peek) } }`, open: twoServers},
+		{name: "a literal for a helper in a goroutine", code: `for i := range 2 { sv := newServer(); if i == 0 { go func() { func() { when(true, func() { http.HandleFunc("/set", sv.set) }) }() }() } else { http.HandleFunc("/peek", sv.peek) } }`, open: twoServers},
+		{name: "a literal for a helper with both handlers in a literal", code: `sv := newServer(); func() { when(true, func() { http.HandleFunc("/set", sv.set); http.HandleFunc("/peek", sv.peek) }) }()`},
+		{name: "one literal with both handlers", code: `sv := newServer(); when(len(os.Args) > 1, func() { http.HandleFunc("/set", sv.set); http.HandleFunc("/peek", sv.peek) })`},
+		{name: "a literal that runs", code: `sv := newServer(); func() { http.HandleFunc("/set", sv.set) }(); http.HandleFunc("/peek", sv.peek)`},
+		{name: "a converted handler before a branch", code: `for i := range 2 { sv := newServer(); h := http.HandlerFunc(sv.set); if i == 0 { http.Handle("/set", h) } else { http.HandleFunc("/peek", sv.peek) } }`, open: twoServers},
+		{name: "a variable with two handlers", code: `for i := range 2 { sv := newServer(); h := sv.set; if i == 0 { h = sv.peek }; http.HandleFunc("/x", h) }`, open: twoServers},
+		{name: "one handler of a list", code: `for i := range 2 { sv := newServer(); list := []http.HandlerFunc{sv.set, sv.peek}; http.HandleFunc("/x", list[i]) }`, open: twoServers},
+		{name: "a list of one server", code: `sv := newServer(); for _, h := range []http.HandlerFunc{sv.set, sv.peek} { http.Handle("/x", h) }`},
+		{name: "converted handlers of each server", code: `for range 2 { sv := newServer(); http.Handle("/set", http.HandlerFunc(sv.set)); http.Handle("/peek", http.HandlerFunc(sv.peek)) }`},
+		{name: "only one call of a literal", code: `var once sync.Once; for i := range 2 { sv := newServer(); once.Do(func() { http.HandleFunc("/set", sv.set) }); if i == 1 { http.HandleFunc("/peek", sv.peek) } }`, open: twoServers},
+		{name: "only one call for one server", code: `var once sync.Once; sv := newServer(); once.Do(func() { http.HandleFunc("/set", sv.set) }); http.HandleFunc("/peek", sv.peek)`},
+		{name: "a wrapped handler before a branch", code: `for i := range 2 { sv := newServer(); h := http.StripPrefix("/a", http.HandlerFunc(sv.set)); if i == 0 { http.Handle("/set", h) } else { http.HandleFunc("/peek", sv.peek) } }`, open: twoServers},
+		{name: "wrapped handlers of each server", code: `for range 2 { sv := newServer(); http.Handle("/set", http.StripPrefix("/a", http.HandlerFunc(sv.set))); http.HandleFunc("/peek", sv.peek) }`},
+		{name: "only one call of a literal in a literal", code: `var once sync.Once; for i := range 2 { sv := newServer(); func() { once.Do(func() { http.HandleFunc("/set", sv.set) }) }(); if i == 1 { http.HandleFunc("/peek", sv.peek) } }`, open: twoServers},
+		{name: "a wrapper with an error", code: `for i := range 2 { sv := newServer(); h, err := wrap.Handler(http.HandlerFunc(sv.set)); if err == nil && i == 0 { http.Handle("/set", h) } else { http.HandleFunc("/peek", sv.peek) } }`, open: twoServers},
+		{name: "a router with a result", code: `for range 2 { sv := newServer(); wrap.Handle("/set", sv.set); wrap.Handle("/peek", sv.peek).Name("peek") }`},
+		{name: "a server for each step", code: `for i := range 2 { sv := newServer(); if i == 0 { http.HandleFunc("/set", sv.set); continue }; http.HandleFunc("/peek", sv.peek) }`, open: twoServers},
+		{name: "one server for all steps", code: `sv := newServer(); for i := range 2 { if i == 0 { http.HandleFunc("/set", sv.set); continue }; http.HandleFunc("/peek", sv.peek) }`},
+		{name: "a server of a helper", code: `a := newServer(); b := another(a).(*server); b.s = a.s; http.HandleFunc("/set", a.set); http.HandleFunc("/peek", b.peek)`, open: twoServers},
+		{name: "a branch before the other handler", code: `newServer().some(len(os.Args) > 1)`},
+		{name: "a server of reflection", code: `a, b := newServer(), reflect.New(reflect.TypeFor[server]()).Interface().(*server); b.s = a.s; http.HandleFunc("/set", a.set); http.HandleFunc("/peek", b.peek)`, open: twoServers},
+		{name: "another start of the program", code: `sv := newServer(); if len(os.Args) > 1 { http.HandleFunc("/set", sv.set); os.Args = nil; main(); return }; http.HandleFunc("/peek", sv.peek)`, open: twoServers},
+		{name: "a package variable", code: `newServer(); http.HandleFunc("/set", global.set); http.HandleFunc("/peek", global.peek)`},
+		{name: "a goroutine of another server", code: `a, b := newServer(), newServer(); go a.loop(); http.HandleFunc("/peek", b.peek)`, open: twoServers},
+	} {
+		if testing.Short() && !tc.short {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			code := fmt.Sprintf(main, tc.code)
+			for use, part := range parts {
+				if strings.Contains(tc.code, use) {
+					code += part
+				}
+			}
+			for _, pkg := range []string{"os", "reflect", "sync", "example.com/demo/wrap"} {
+				if strings.Contains(code, path.Base(pkg)+".") {
+					code = strings.Replace(code, "import (", "import (\n\t\""+pkg+"\"", 1)
+				}
+			}
+			module(t, map[string]string{"store/store.go": store, "wrap/wrap.go": wrap, "main.go": code})
+			findings := jsonReport(t, "-enable=protected-data", "./...").Findings
+			if len(findings) != 1 {
+				t.Fatalf("%d findings, want 1", len(findings))
+			}
+			f := findings[0]
+			if (f.Confidence == report.ConfidenceProven) != (tc.open == "") || strings.Join(f.Assumptions, " ") != tc.open {
+				t.Errorf("%s with the assumptions %q, want %q", f.Confidence, f.Assumptions, tc.open)
 			}
 		})
 	}

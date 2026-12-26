@@ -396,8 +396,14 @@ finding is `proven`. Its trigger names the two runs. gotcha does not count a run
 in which a caller holds a lock. There is also no proof if one of the accesses comes
 after code that can wait, such as an operation on a channel: the channel can be a lock.
 
-The proof has one limit. If your program makes two servers of one type, the two
-runs can use different servers.
+The program can make two objects of one type, such as two servers. Then two runs can
+use different objects. The object is the same if the code gives one value to both runs, or
+if the program has only one place that makes such an object, and runs it one time.
+Otherwise, the finding is `likely`, and an assumption tells this.
+
+gotcha assumes that a handler gets requests if the code gives it to a function that
+registers it, such as `http.HandleFunc`. It does not examine if the program serves the
+router or the server that has the handler.
 
 For the best result, name all the packages of the program: use `./...`.
 

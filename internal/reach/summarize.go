@@ -25,7 +25,9 @@ var Analyzer = &analysis.Analyzer{
 	Requires:   []*analysis.Analyzer{engine.Analyzer, lockset.Analyzer},
 	ResultType: reflect.TypeFor[*Summary](),
 	Run: func(pass *analysis.Pass) (any, error) {
-		return summarize(pass.ResultOf[engine.Analyzer].(*engine.Program), pass.ResultOf[lockset.Analyzer].(*lockset.Result), pass.TypesSizes), nil
+		s := summarize(pass.ResultOf[engine.Analyzer].(*engine.Program), pass.ResultOf[lockset.Analyzer].(*lockset.Result), pass.TypesSizes)
+		s.Command = pass.Pkg.Name() == "main"
+		return s, nil
 	},
 }
 
@@ -38,6 +40,7 @@ func summarize(prog *engine.Program, res *lockset.Result, sizes types.Sizes) *Su
 		pkg:      res.Package,
 		data:     newData(prog, sizes, setters),
 		values:   make(map[string]bool),
+		tested:   make(map[string]bool),
 		wrappers: newWrappers(res),
 		flags:    flagsOf(res),
 		setters:  setters,
@@ -47,9 +50,11 @@ func summarize(prog *engine.Program, res *lockset.Result, sizes types.Sizes) *Su
 	}
 	skipPackage := testPackage(res.Package.Pkg.Path())
 	s.data.births.function(res.Package.Func("init"))
+	makes := newInstances(prog, res.Package)
 	settings := newSettings(res.Package.Pkg)
 	if !skipPackage {
 		settings.examine(res.Package.Func("init")) // a package variable can have the configuration
+		s.initialization(res.Package.Func("init"))
 	}
 	for _, fi := range res.Funcs {
 		file := filepath.Base(prog.Position(fi.Fn.Pos()).Filename)
@@ -61,13 +66,15 @@ func summarize(prog *engine.Program, res *lockset.Result, sizes types.Sizes) *Su
 		s.function(fi, locks)
 		s.data.function(fi, locks)
 		s.data.births.function(fi.Fn)
+		makes.function(fi.Fn)
 		s.lockOrders(fi)
 		settings.examine(fi.Fn)
 	}
 	s.Settings = settings.found
+	s.Values = sorted(s.values)
+	s.Tested = slices.DeleteFunc(sorted(s.tested), func(fn string) bool { return s.values[fn] })
 	if skipPackage {
 		s.Data = nil
-		s.Values = sorted(s.values)
 		return s.Summary
 	}
 	s.Data = s.data.result()
@@ -80,7 +87,7 @@ func summarize(prog *engine.Program, res *lockset.Result, sizes types.Sizes) *Su
 			}
 		}
 	}
-	s.Values = sorted(s.values)
+	s.Makes, s.Reflects = makes.made, makes.reflects
 	return s.Summary
 }
 
@@ -108,6 +115,7 @@ type summarizer struct {
 	pkg      *ssa.Package
 	data     *data
 	values   map[string]bool
+	tested   map[string]bool
 	wrappers wrappers
 	flags    flags
 	setters  *setters
@@ -131,6 +139,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 	id := claim.FuncID(fi.Fn)
 	called := make(map[*ssa.Function]bool)
 	starts := make(map[*ssa.Function]call) // the calls that start a function literal
+	startedAt := make(map[*ssa.Function]ssa.Instruction)
 	passes := passesLock(fi.Fn)
 	if slices.ContainsFunc(fi.Fn.Params, func(p *ssa.Parameter) bool { return requestTypes[types.TypeString(p.Type(), nil)] }) {
 		s.Serving = append(s.Serving, id)
@@ -154,7 +163,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 			start, seen := starts[fn]
 			start.Locked, start.Joined = start.Locked || c.Locked, start.Joined || joins(site.Instr)
 			start.Single = (!seen || start.Single) && s.flags.single(fi, site.Instr, fn)
-			starts[fn] = start
+			starts[fn], startedAt[fn] = start, site.Instr
 		}
 		s.call(c, fi, site, called)
 	}
@@ -190,7 +199,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 		if !called[lit] {
 			c := call{Caller: id, Callee: claim.FuncID(lit), Same: true, Kept: true}
 			if start, ok := starts[lit]; ok {
-				c.Async, c.Locked, c.Joined, c.Single, c.Frame = true, start.Locked, start.Joined, start.Single, frameOf(fi.Fn, lit, nil)
+				c.Async, c.Locked, c.Joined, c.Single, c.Frame = true, start.Locked, start.Joined, start.Single, frameOf(fi.Fn, lit, nil, startedAt[lit])
 			}
 			s.Calls = append(s.Calls, c)
 		}
@@ -283,10 +292,10 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 		callee := common.StaticCallee()
 		s.hideHidden(callee)
 		if site.Async && s.waitsInLoop(callee) {
-			s.goroutine(c.Caller, site.Caller, callee, common.Args)
+			s.goroutine(c.Caller, site.Caller, callee, common.Args, site.Instr)
 		}
 		if site.Async {
-			c.Frame = frameOf(site.Caller, callee, common.Args)
+			c.Frame = frameOf(site.Caller, callee, common.Args, site.Instr)
 			if !c.Joined && !c.Single && !c.Guarded && s.startsForConn(site.Instr) {
 				s.enter(entry{Func: claim.FuncID(callee), Frame: s.sharedFrame(site.Instr, callee, c.Frame), In: c.Caller, Conn: true})
 			}
@@ -303,28 +312,28 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 }
 
 // goroutine records a goroutine that runs for a long time.
-func (s *summarizer) goroutine(in string, starter, fn *ssa.Function, args []ssa.Value) {
-	s.enter(entry{Func: claim.FuncID(fn), Frame: frameOf(starter, fn, args), In: in, Loop: true})
+func (s *summarizer) goroutine(in string, starter, fn *ssa.Function, args []ssa.Value, at ssa.Instruction) {
+	s.enter(entry{Func: claim.FuncID(fn), Frame: frameOf(starter, fn, args, at), In: in, Loop: true})
 }
 
 // frameOf names the objects behind the parameters of a goroutine fn that gets
-// args from starter.
-func frameOf(starter, fn *ssa.Function, args []ssa.Value) []root {
+// args from starter. The instruction at starts it.
+func frameOf(starter, fn *ssa.Function, args []ssa.Value, at ssa.Instruction) []root {
 	var frame []root
 	params := engine.Frame(starter).Params
 	if fn.Parent() != nil {
 		args = nil
 		for _, p := range params {
-			frame = append(frame, root{Type: typeName(p.Type())})
+			frame = append(frame, root{Type: typeName(p.Type()), Of: valueName(p, launch{at, true})})
 		}
 	}
 	for _, arg := range args {
-		r := root{Type: typeName(arg.Type())}
+		r := root{Type: typeName(arg.Type()), Of: valueName(arg, launch{at, true})}
 		if o, ok := objectOf(arg, starter); ok && r.Type != "" {
 			if o.Global != "" {
-				r = root{"var " + o.Global, o.Path}
+				r = root{Type: "var " + o.Global, Path: o.Path}
 			} else {
-				r = root{typeName(params[o.Param].Type()), o.Path}
+				r = root{typeName(params[o.Param].Type()), o.Path, valueName(params[o.Param], launch{at, true})}
 			}
 		}
 		frame = append(frame, r)
@@ -393,13 +402,21 @@ func methodKey(m *types.Func) string {
 
 // box records a conversion to an interface. A value that has the method ServeHTTP is
 // then a request handler, unless the code uses it only as an io.Writer or as another
-// interface of package io. An interface of the project can lead to ServeHTTP with a
+// interface of package io, or only prints it. An interface of the project can lead to ServeHTTP with a
 // type assertion.
 func (s *summarizer) box(in string, box *ssa.MakeInterface) {
 	t := box.X.Type()
-	if handler := s.record(t); handler != "" && !fromIO(box.Type()) {
-		s.enter(entry{Func: handler, Frame: []root{{Type: typeName(t)}}, In: in})
+	if handler := s.record(t); handler != "" && !fromIO(box.Type()) && !onlyPrinted(box) {
+		s.enter(entry{Func: handler, Frame: []root{{Type: typeName(t), Of: valueName(box.X, launchOfUse(box))}}, In: in})
 	}
+}
+
+// onlyPrinted reports whether box is an argument of type any, and only of functions of the
+// standard library, such as fmt.Println. These functions do not use the value as a handler.
+func onlyPrinted(box *ssa.MakeInterface) bool {
+	iface, ok := box.Type().Underlying().(*types.Interface)
+	callees := receivers(box)
+	return ok && iface.Empty() && len(callees) > 0 && !slices.ContainsFunc(callees, func(fn *ssa.Function) bool { return !engine.IsStdlibPkg(packagePath(fn)) })
 }
 
 // record adds the methods of t to Boxed. It returns the method ServeHTTP of t if t
@@ -468,17 +485,24 @@ func (s *summarizer) value(in string, v ssa.Value, instr ssa.Instruction) {
 	if !isRequest(target.Signature) {
 		return
 	}
+	if bound, ok := instr.(*ssa.MakeClosure); ok && bound.Fn == v && isWrapper(target) {
+		return // the instruction that uses the method value shows its receiver
+	}
 	e := entry{Func: claim.FuncID(target), In: in, Locked: s.wrappers.lock(v, instr)}
 	if target.Parent() != nil {
 		for _, p := range engine.Frame(target).Params {
-			e.Frame = append(e.Frame, root{Type: typeName(p.Type())})
+			e.Frame = append(e.Frame, root{Type: typeName(p.Type()), Of: valueName(p, launchOfUse(instr))})
 		}
 	} else if method, ok := target.Object().(*types.Func); ok {
 		if recv := method.Signature().Recv(); recv != nil {
 			if types.IsInterface(recv.Type()) {
 				return
 			}
-			e.Func, e.Frame = s.methodID(method), []root{{Type: typeName(recv.Type())}}
+			receiver := root{Type: typeName(recv.Type())}
+			if bound, ok := v.(*ssa.MakeClosure); ok && len(bound.Bindings) == 1 {
+				receiver.Of = valueName(bound.Bindings[0], launchOfUse(instr))
+			}
+			e.Func, e.Frame = s.methodID(method), []root{receiver}
 		}
 	}
 	s.enter(e)
@@ -558,9 +582,35 @@ func (s *summarizer) hideMethods(t types.Type) {
 	}
 }
 
+// initialization records the functions that the initial values of the package variables
+// call or use as values. No FuncInfo shows the code of these values.
+func (s *summarizer) initialization(init *ssa.Function) {
+	var ops []*ssa.Value
+	for _, b := range init.Blocks {
+		for _, instr := range b.Instrs {
+			call, isCall := instr.(ssa.CallInstruction)
+			if isCall && call.Common().StaticCallee() != nil {
+				// The init functions of this package and of its imports are no such call.
+				if fn := s.declared(call.Common().StaticCallee()); !isInit(fn) {
+					s.Initial = append(s.Initial, fn)
+				}
+			}
+			ops = instr.Operands(ops[:0])
+			for i, op := range ops {
+				if !isCall || i > 0 {
+					s.noteValue(*op)
+				}
+			}
+		}
+	}
+}
+
 // hide records what code that the summary skips can call: its callees and
 // the functions that it uses as values.
 func (s *summarizer) hide(fi *lockset.FuncInfo) {
+	values := s.values
+	s.values = s.tested
+	defer func() { s.values = values }()
 	for _, site := range fi.Calls {
 		for _, callee := range site.Callees {
 			s.values[s.declared(callee)] = true
@@ -599,7 +649,7 @@ func (s *summarizer) service(in string, c *ssa.CallCommon) {
 	for i := range iface.NumMethods() {
 		sel := s.pkg.Prog.MethodSets.MethodSet(box.X.Type()).Lookup(iface.Method(i).Pkg(), iface.Method(i).Name())
 		if sel != nil && len(sel.Index()) == 1 && ast.IsExported(sel.Obj().Name()) {
-			s.enter(entry{Func: s.methodID(sel.Obj().(*types.Func)), Frame: []root{{Type: typeName(box.X.Type())}}, In: in})
+			s.enter(entry{Func: s.methodID(sel.Obj().(*types.Func)), Frame: []root{{Type: typeName(box.X.Type()), Of: valueName(box.X, launchOfUse(box))}}, In: in})
 		}
 	}
 }

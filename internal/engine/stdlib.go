@@ -345,3 +345,26 @@ func IsTimerChannel(ch ssa.Value) bool {
 	}
 	return false
 }
+
+// IsStdlibPkg reports whether pkgPath is a Go standard library package.
+func IsStdlibPkg(pkgPath string) bool {
+	if pkgPath == "" {
+		return false
+	}
+	first := pkgPath
+	if i := strings.IndexByte(first, '/'); i >= 0 {
+		first = first[:i]
+	}
+	switch first {
+	case "archive", "bufio", "bytes", "cmp", "compress", "container",
+		"context", "crypto", "database", "debug", "embed", "encoding",
+		"errors", "expvar", "flag", "fmt", "go", "hash", "html", "image",
+		"index", "internal", "io", "iter", "log", "maps", "math", "mime",
+		"net", "os", "path", "plugin", "reflect", "regexp", "runtime",
+		"slices", "sort", "strconv", "strings", "structs", "sync",
+		"syscall", "testing", "text", "time", "unicode", "unique",
+		"unsafe", "weak":
+		return true
+	}
+	return false
+}

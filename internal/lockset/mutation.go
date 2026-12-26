@@ -562,7 +562,7 @@ func (fa *funcAnalysis) mutatingCallArg(call *ssa.CallCommon) (ssa.Value, bool) 
 		callee = target
 	}
 	callee = engine.Declared(callee)
-	if obj, ok := callee.Object().(*types.Func); ok && obj.Pkg() != nil && obj.Pkg() != fa.pkg.pass.Pkg && isStdlibPkg(obj.Pkg().Path()) {
+	if obj, ok := callee.Object().(*types.Func); ok && obj.Pkg() != nil && obj.Pkg() != fa.pkg.pass.Pkg && engine.IsStdlibPkg(obj.Pkg().Path()) {
 		return nil, false
 	}
 	if sum := fa.pkg.summary(callee); sum != nil && !sum.Opaque && sum.MutatesRecv && !passesFalse(call, sum.MutatesIf) && !ReadsConnection(callee, fa.pkg.pass.Pkg) {
@@ -591,29 +591,6 @@ func ReadsConnection(fn *ssa.Function, pkg *types.Package) bool {
 		}
 	}
 	return true
-}
-
-// isStdlibPkg reports whether pkgPath is a Go standard library package.
-func isStdlibPkg(pkgPath string) bool {
-	if pkgPath == "" {
-		return false
-	}
-	first := pkgPath
-	if i := strings.IndexByte(first, '/'); i >= 0 {
-		first = first[:i]
-	}
-	switch first {
-	case "archive", "bufio", "bytes", "cmp", "compress", "container",
-		"context", "crypto", "database", "debug", "embed", "encoding",
-		"errors", "expvar", "flag", "fmt", "go", "hash", "html", "image",
-		"index", "internal", "io", "iter", "log", "maps", "math", "mime",
-		"net", "os", "path", "plugin", "reflect", "regexp", "runtime",
-		"slices", "sort", "strconv", "strings", "structs", "sync",
-		"syscall", "testing", "text", "time", "unicode", "unique",
-		"unsafe", "weak":
-		return true
-	}
-	return false
 }
 
 // heapInterfaceMutates reports whether concrete type t implements

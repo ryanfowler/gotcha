@@ -65,6 +65,15 @@ type Program struct {
 
 	// values holds the functions that the program uses as values.
 	values map[string]bool
+	// passed holds the functions of values that not only tests use.
+	passed map[string]bool
+	// makes and once tell how many objects of a type exist; see instances.go.
+	makes    map[string]making
+	reflects bool // see Summary.Reflects
+	once     map[string]bool
+	initial  map[string]int // the number of calls in the initial values of package variables
+	// commands holds the function main of each command.
+	commands map[string]bool
 	// privacy keeps the results of private; see private.go.
 	privacy *privacy
 	// loops holds the functions that wait for events in a loop.
@@ -105,6 +114,7 @@ type binding struct {
 	param int32
 	root  symID
 	path  symID
+	of    symID // the name of the value at root, or 0; see root.Of
 	loop  loop
 	// locked is true if a caller can hold a lock during the run.
 	locked bool
@@ -164,6 +174,11 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		lockAcqs:    make(map[string][]packageLockAcq),
 		funcPkg:     make(map[string]string),
 		values:      make(map[string]bool),
+		passed:      make(map[string]bool),
+		makes:       make(map[string]making),
+		once:        make(map[string]bool),
+		initial:     make(map[string]int),
+		commands:    make(map[string]bool),
 		loops:       make(map[string]bool),
 	}
 	bare, made := make(map[string]bool), make(map[string]bool)
@@ -180,8 +195,19 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 	for _, s := range summaries {
 		p.entries = append(p.entries, s.Entries...)
 		for _, fn := range s.Values {
+			p.values[fn], p.passed[fn] = true, true
+		}
+		for _, fn := range s.Tested {
 			p.values[fn] = true
 		}
+		for _, fn := range s.Initial {
+			p.initial[fn]++
+		}
+		if s.Command {
+			p.commands[s.Package+".main"] = true
+		}
+		p.joinMakes(s.Makes)
+		p.reflects = p.reflects || s.Reflects
 		for _, fn := range s.Loops {
 			p.loops[fn] = true
 		}
@@ -368,10 +394,14 @@ func (p *Program) behindInterface(iface string) []map[string]method {
 // value of such an interface to it.
 func (p *Program) open(iface string, depth int) bool {
 	const maxWidenings = 4
-	name, _, _ := strings.Cut(iface, "[") // the type arguments
-	pkg := name[:max(strings.LastIndex(name, "."), 0)]
-	return !p.pkgs[pkg] || depth > maxWidenings ||
+	return !p.pkgs[packageOf(iface)] || depth > maxWidenings ||
 		slices.ContainsFunc(p.widened[iface], func(from string) bool { return from != iface && p.open(from, depth+1) })
+}
+
+// packageOf returns the package of a type.
+func packageOf(typ string) string {
+	name, _, _ := strings.Cut(typ, "[") // the type arguments
+	return name[:max(strings.LastIndex(name, "."), 0)]
 }
 
 // target returns the function that c calls, and the path from the first
@@ -557,7 +587,7 @@ func (p *Program) findShared() {
 		}
 		for i, r := range e.Frame {
 			if r.Type != "" {
-				bind(fnID, binding{param: int32(i), root: p.syms.id(r.Type), path: p.syms.id(r.Path), loop: l, locked: e.Locked}, origin{handler: fnID, loop: e.Loop})
+				bind(fnID, binding{param: int32(i), root: p.syms.id(r.Type), path: p.syms.id(r.Path), of: p.syms.id(r.Of), loop: l, locked: e.Locked}, origin{handler: fnID, loop: e.Loop})
 			}
 		}
 	}
@@ -592,7 +622,7 @@ func (p *Program) findShared() {
 				if arg.Global != "" && s.b.param == noParam {
 					bind(calleeID, binding{param: int32(i), root: p.syms.id("var " + arg.Global), path: p.syms.id(path), loop: s.b.loop, locked: to.locked, guarded: to.guarded, again: to.again, single: to.single}, from)
 				} else if arg.Global == "" && int32(arg.Param) == s.b.param {
-					bind(calleeID, binding{param: int32(i), root: s.b.root, path: p.syms.id(join(basePath, path)), loop: s.b.loop, locked: to.locked, guarded: to.guarded, again: to.again, single: to.single}, from)
+					bind(calleeID, binding{param: int32(i), root: s.b.root, path: p.syms.id(join(basePath, path)), of: s.b.of, loop: s.b.loop, locked: to.locked, guarded: to.guarded, again: to.again, single: to.single}, from)
 				}
 			}
 		}

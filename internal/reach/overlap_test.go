@@ -16,8 +16,8 @@ func TestSettle(t *testing.T) {
 	p := Join([]*Summary{{
 		Package: "p",
 		Entries: []entry{
-			{Func: "p.read", Frame: []root{{Type: "p.S"}}, In: "p.main"},
-			{Func: "p.write", Frame: []root{{Type: "p.S"}}, In: "p.main"},
+			{Func: "p.read", Frame: []root{{Type: "p.S", Of: "p.main#s"}}, In: "p.main"},
+			{Func: "p.write", Frame: []root{{Type: "p.S", Of: "p.main#s"}}, In: "p.main"},
 		},
 		Calls: []call{{Caller: "p.main", Callee: "p.change", Async: true, Frame: []root{{Type: "p.S"}}}},
 	}})
@@ -79,7 +79,7 @@ func TestSettle(t *testing.T) {
 // TestOpenConditions checks that a condition which the program does not show becomes an assumption, and
 // that it replaces the one of the rule.
 func TestOpenConditions(t *testing.T) {
-	shared := []root{{Type: "p.S"}}
+	shared, other := []root{{Type: "p.S", Of: "p.main#s"}}, []root{{Type: "p.S", Of: "p.main#other"}}
 	p := Join([]*Summary{{
 		Package: "p",
 		Entries: []entry{
@@ -88,6 +88,7 @@ func TestOpenConditions(t *testing.T) {
 			{Func: "p.locked", Frame: shared, In: "p.main", Locked: true},
 			{Func: "p.waiter", Frame: shared, In: "p.main"},
 			{Func: "p.loop", Frame: shared, In: "p.main", Loop: true},
+			{Func: "p.elsewhere", Frame: other, In: "p.main"},
 		},
 		Calls: []call{{Caller: "p.waiter", Callee: "p.guarded", Args: []*claim.Object{{}}, Guarded: true}},
 	}})
@@ -110,7 +111,9 @@ func TestOpenConditions(t *testing.T) {
 		{"two conditions", access("p.locked", "[*]", 0), []claim.Access{access("p.write", "[*]", 0)}, []string{"same element", "holds a lock"}, "p.write"},
 		{"the best of two changes", access("p.read", "n", 0), []claim.Access{access("p.write", "n", engine.Waits), access("p.loop", "n", 0)}, nil, "p.loop"},
 		{"two requests before a goroutine", access("p.read", "n", 0), []claim.Access{access("p.loop", "n", 0), access("p.write", "n", 0)}, nil, "p.write"},
-		{"another object", access("p.read", "n", 0), []claim.Access{access("p.write", "m", 0)}, []string{"Another goroutine uses"}, ""},
+		{"another object of the type", access("p.read", "n", 0), []claim.Access{access("p.elsewhere", "n", 0)}, []string{"the program can make more"}, "p.elsewhere"},
+		{"an object without a doubt", access("p.read", "n", 0), []claim.Access{access("p.elsewhere", "n", 0), access("p.write", "n", 0)}, nil, "p.write"},
+		{"another field", access("p.read", "n", 0), []claim.Access{access("p.write", "m", 0)}, []string{"Another goroutine uses"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rule, _ := report.LookupRule(report.RuleUnlockedFieldAccess)

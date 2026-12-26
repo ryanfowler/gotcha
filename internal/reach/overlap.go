@@ -36,8 +36,7 @@ func (p *Program) overlap(c *claim.Claim) overlap {
 }
 
 // meet looks for two runs that make the accesses of a claim. It prefers the runs with the
-// fewest open conditions, and then two requests. The result is a proof if no condition is
-// open.
+// best evidence, then those with the fewest open conditions, and then two requests.
 func (p *Program) meet(c *claim.Claim) overlap {
 	var best overlap
 	least := math.MaxInt
@@ -45,6 +44,9 @@ func (p *Program) meet(c *claim.Claim) overlap {
 		for m := range p.meetings(c.Use.Place, change.Place) {
 			shown := p.shown(m, c.Use, change)
 			doubt := 2 * shown.Doubts()
+			if shown.Evidence() == claim.None {
+				doubt += 2 * len(shown) // SameInstance is a smaller doubt than all the others
+			}
 			if m.a.from.loop || m.b.from.loop {
 				doubt++
 			}
@@ -52,10 +54,7 @@ func (p *Program) meet(c *claim.Claim) overlap {
 				continue
 			}
 			least = doubt
-			best = overlap{use: p.path(m.a), change: p.path(m.b), open: shown.Open()}
-			if len(best.open) == 0 {
-				best.evidence = claim.Proof
-			}
+			best = overlap{evidence: shown.Evidence(), use: p.path(m.a), change: p.path(m.b), open: shown.Open()}
 			if doubt == 0 {
 				return best
 			}
@@ -69,10 +68,11 @@ func (p *Program) meet(c *claim.Claim) overlap {
 // be at the same time.
 func (p *Program) shown(m meeting, use, change claim.Access) claim.Shown {
 	return claim.Shown{
-		claim.SameObject: !hasElement(p.syms.str(m.a.path)),
-		claim.SameTime:   true,
-		claim.NoLock:     !m.a.locked,
-		claim.NoOrder:    !m.a.guarded && use.After == engine.NoWait && change.After == engine.NoWait,
+		claim.SameElement:  !hasElement(p.syms.str(m.a.path)),
+		claim.SameInstance: p.sameInstance(m.a, m.b),
+		claim.SameTime:     true,
+		claim.NoLock:       !m.a.locked,
+		claim.NoOrder:      !m.a.guarded && use.After == engine.NoWait && change.After == engine.NoWait,
 	}
 }
 
@@ -88,6 +88,7 @@ type arrival struct {
 // object is an object that requests share, and how a run gets it.
 type object struct {
 	root, path symID
+	of         symID // see binding
 	loop       loop
 	locked     bool // see binding
 	guarded    bool // see binding
@@ -146,7 +147,7 @@ func (p *Program) findArrivals(at claim.Place) []arrival {
 	}
 	byObject := make(map[object]origin)
 	for b, from := range bindings {
-		o := object{root: b.root, locked: b.locked, guarded: b.guarded, loop: b.loop, again: b.again, single: b.single}
+		o := object{root: b.root, of: b.of, locked: b.locked, guarded: b.guarded, loop: b.loop, again: b.again, single: b.single}
 		switch {
 		case at.Object.Global != "" && b.param == noParam:
 			o.root = p.syms.id("var " + at.Object.Global)
@@ -168,6 +169,7 @@ func (p *Program) findArrivals(at claim.Place) []arrival {
 		return cmp.Or(
 			cmp.Compare(p.syms.str(a.root), p.syms.str(b.root)),
 			cmp.Compare(p.syms.str(a.path), p.syms.str(b.path)),
+			cmp.Compare(p.syms.str(a.of), p.syms.str(b.of)),
 			cmp.Compare(p.syms.str(a.loop.fn), p.syms.str(b.loop.fn)),
 			cmp.Compare(p.syms.str(a.loop.in), p.syms.str(b.loop.in)),
 			falseFirst(a.locked, b.locked),
