@@ -10,16 +10,37 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
+const maxTransitiveLockDepth = 4
+
 // LockOrderInversions reports cross-package AB/BA lock-order inversions found
-// across the summaries of the whole program. Intra-package inversions are left
-// to internal/locks (which has full intraprocedural precision).
+// across the summaries of the whole program, including transitive cross-package
+// lock-acquisition chains and cross-package caller gate suppression.
+// Intra-package direct inversions are left to internal/locks (which has full
+// intraprocedural precision).
 func (p *Program) LockOrderInversions(rules map[string]bool) []report.Finding {
-	if !rules[report.RuleLockOrder] || len(p.lockEdges) < 2 {
+	if !rules[report.RuleLockOrder] || (len(p.lockEdges) == 0 && len(p.lockAcqs) == 0) {
 		return nil
 	}
+	allEdges := make([]packageLockEdge, 0, len(p.lockEdges))
+	allEdges = append(allEdges, p.lockEdges...)
+	allEdges = append(allEdges, p.transitiveLockEdges()...)
+	if len(allEdges) < 2 {
+		return nil
+	}
+
+	// Propagate caller gate locks onto edges when the full program is known.
+	if p.complete {
+		gates := p.computeCallerGates()
+		for i := range allEdges {
+			if cg := gates[allEdges[i].Func]; len(cg) > 0 {
+				allEdges[i].Gates = mergeGates(allEdges[i].Gates, cg, allEdges[i].From, allEdges[i].To)
+			}
+		}
+	}
+
 	type pair struct{ from, to string }
 	byPair := make(map[pair][]packageLockEdge)
-	for _, e := range p.lockEdges {
+	for _, e := range allEdges {
 		k := pair{e.From, e.To}
 		byPair[k] = append(byPair[k], e)
 	}
@@ -44,11 +65,239 @@ func (p *Program) LockOrderInversions(rules map[string]bool) []report.Finding {
 	return out
 }
 
+// transitiveLockEdges composes lock-order edges across inter-package
+// synchronous call chains: if caller holds H and calls callee (directly or
+// through up to maxTransitiveLockDepth synchronous calls) which acquires L in
+// another package, this synthesizes a cross-package edge H -> L.
+func (p *Program) transitiveLockEdges() []packageLockEdge {
+	if len(p.lockAcqs) == 0 {
+		return nil
+	}
+	reachableAcqs := make(map[string][]packageLockAcq)
+	var collect func(fn string, depth int, visiting map[string]bool) []packageLockAcq
+	collect = func(fn string, depth int, visiting map[string]bool) []packageLockAcq {
+		if depth == 0 && len(visiting) == 0 {
+			if cached, ok := reachableAcqs[fn]; ok {
+				return cached
+			}
+		}
+		if depth > maxTransitiveLockDepth || visiting[fn] {
+			return nil
+		}
+		visiting[fn] = true
+		defer delete(visiting, fn)
+
+		out := slices.Clone(p.lockAcqs[fn])
+		if depth < maxTransitiveLockDepth {
+			for _, c := range p.calls[fn] {
+				if c.Async {
+					continue
+				}
+				callee, _ := p.target(c)
+				if callee == "" {
+					continue
+				}
+				for _, acq := range collect(callee, depth+1, visiting) {
+					if len(c.Held) > 0 {
+						acq.Gates = mergeGates(acq.Gates, c.Held, acq.Lock, "")
+					}
+					out = append(out, acq)
+				}
+			}
+		}
+		if depth == 0 && len(visiting) == 1 {
+			reachableAcqs[fn] = out
+		}
+		return out
+	}
+
+	var out []packageLockEdge
+	for _, caller := range sorted(p.calls) {
+		callerPkg := p.funcPkg[caller]
+		for _, c := range p.calls[caller] {
+			if c.Async || len(c.Held) == 0 {
+				continue
+			}
+			callee, _ := p.target(c)
+			if callee == "" {
+				continue
+			}
+			acqs := collect(callee, 0, make(map[string]bool))
+			for _, acq := range acqs {
+				// Same-package transitive calls are already analyzed by internal/locks.
+				if callerPkg != "" && callerPkg == acq.pkg {
+					continue
+				}
+				for _, h := range c.Held {
+					if h.ID == acq.Lock {
+						continue
+					}
+					gates := mergeGates(acq.Gates, c.Held, h.ID, acq.Lock)
+					out = append(out, packageLockEdge{
+						lockEdge: lockEdge{
+							From:     h.ID,
+							To:       acq.Lock,
+							FromName: h.Name,
+							ToName:   acq.Name,
+							FromExcl: h.Excl,
+							ToExcl:   acq.Excl,
+							Func:     caller,
+							Symbol:   acq.Symbol,
+							File:     acq.File,
+							Line:     acq.Line,
+							Column:   acq.Column,
+							Gates:    gates,
+						},
+						pkg:      acq.pkg,
+						crossPkg: true,
+					})
+				}
+			}
+		}
+	}
+	return out
+}
+
+// computeCallerGates computes, for each non-entry, non-interface-boxed function
+// that has at least one known caller, the locks held across EVERY incoming
+// synchronous call path.
+func (p *Program) computeCallerGates() map[string][]lockGate {
+	if p.schedule == nil {
+		p.schedule = p.newSchedule()
+	}
+	// Methods of types boxed into interfaces can be invoked through open or
+	// high-fan-out interfaces that p.schedule.callers omits, so do not assume
+	// p.schedule.callers is exhaustive for them.
+	boxedMethods := make(map[string]bool)
+	for _, methods := range p.boxed {
+		for _, m := range methods {
+			if m.Func != "" {
+				boxedMethods[m.Func] = true
+			}
+		}
+	}
+	memo := make(map[string][]lockGate)
+	var gatesOf func(fn string, depth int, visiting map[string]bool) []lockGate
+	gatesOf = func(fn string, depth int, visiting map[string]bool) []lockGate {
+		if g, ok := memo[fn]; ok {
+			return g
+		}
+		if depth > maxTransitiveLockDepth || visiting[fn] || p.values[fn] || boxedMethods[fn] || len(p.schedule.entries[fn]) > 0 || len(p.schedule.starters[fn]) > 0 {
+			return nil
+		}
+		callers := p.schedule.callers[fn]
+		if len(callers) == 0 {
+			return nil
+		}
+		visiting[fn] = true
+		defer delete(visiting, fn)
+
+		var common map[string]bool // lock ID -> exclusive across all callers
+		for i, c := range callers {
+			if c.Async {
+				return nil
+			}
+			held := make(map[string]bool, len(c.Held))
+			for _, h := range c.Held {
+				held[h.ID] = held[h.ID] || h.Excl
+			}
+			for _, g := range gatesOf(c.Caller, depth+1, visiting) {
+				held[g.ID] = held[g.ID] || g.Excl
+			}
+			if len(held) == 0 {
+				return nil
+			}
+			if i == 0 {
+				common = held
+				continue
+			}
+			for id, excl := range common {
+				otherExcl, ok := held[id]
+				if !ok {
+					delete(common, id)
+				} else {
+					common[id] = excl && otherExcl
+				}
+			}
+			if len(common) == 0 {
+				return nil
+			}
+		}
+		out := make([]lockGate, 0, len(common))
+		for id, excl := range common {
+			out = append(out, lockGate{ID: id, Excl: excl})
+		}
+		slices.SortFunc(out, func(a, b lockGate) int { return strings.Compare(a.ID, b.ID) })
+		if depth == 0 {
+			memo[fn] = out
+		}
+		return out
+	}
+
+	result := make(map[string][]lockGate)
+	for fn := range p.schedule.callers {
+		if g := gatesOf(fn, 0, make(map[string]bool)); len(g) > 0 {
+			result[fn] = g
+		}
+	}
+	return result
+}
+
+// intersectGates returns the sorted intersection of a and b, keeping a gate
+// exclusive only when it is exclusive in both slices.
+func intersectGates(a, b []lockGate) []lockGate {
+	if len(a) == 0 || len(b) == 0 {
+		return nil
+	}
+	inB := make(map[string]bool, len(b))
+	for _, g := range b {
+		inB[g.ID] = inB[g.ID] || g.Excl
+	}
+	var out []lockGate
+	for _, g := range a {
+		if exclB, ok := inB[g.ID]; ok {
+			out = append(out, lockGate{ID: g.ID, Excl: g.Excl && exclB})
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	slices.SortFunc(out, func(x, y lockGate) int { return strings.Compare(x.ID, y.ID) })
+	return out
+}
+
+// mergeGates returns the sorted union of base and extra, excluding skipA and skipB.
+func mergeGates(base, extra []lockGate, skipA, skipB string) []lockGate {
+	if len(base) == 0 && len(extra) == 0 {
+		return nil
+	}
+	byID := make(map[string]bool, len(base)+len(extra))
+	for _, g := range base {
+		if g.ID != "" && g.ID != skipA && g.ID != skipB {
+			byID[g.ID] = byID[g.ID] || g.Excl
+		}
+	}
+	for _, g := range extra {
+		if g.ID != "" && g.ID != skipA && g.ID != skipB {
+			byID[g.ID] = byID[g.ID] || g.Excl
+		}
+	}
+	if len(byID) == 0 {
+		return nil
+	}
+	out := make([]lockGate, 0, len(byID))
+	for id, excl := range byID {
+		out = append(out, lockGate{ID: id, Excl: excl})
+	}
+	slices.SortFunc(out, func(a, b lockGate) int { return strings.Compare(a.ID, b.ID) })
+	return out
+}
+
 func (p *Program) crossPackageInversion(info report.RuleInfo, orders, opposite []packageLockEdge) (report.Finding, bool) {
 	for _, a := range orders {
 		for _, b := range opposite {
-			if a.pkg == b.pkg {
-				continue // intra-package pairs are reported by internal/locks
+			if a.pkg == b.pkg && !a.crossPkg && !b.crossPkg {
+				continue // intra-package direct pairs are reported by internal/locks
 			}
 			// Each direction needs at least one exclusive acquisition to block.
 			if (!a.ToExcl && !b.FromExcl) || (!b.ToExcl && !a.FromExcl) {

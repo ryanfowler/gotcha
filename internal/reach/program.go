@@ -59,6 +59,8 @@ type Program struct {
 	arrived   map[claim.Place][]arrival
 	data      []packageDatum
 	lockEdges []packageLockEdge
+	lockAcqs  map[string][]packageLockAcq
+	funcPkg   map[string]string
 
 	// values holds the functions that the program uses as values.
 	values map[string]bool
@@ -79,6 +81,12 @@ type packageDatum struct {
 
 type packageLockEdge struct {
 	lockEdge
+	pkg      string
+	crossPkg bool // true when synthesized across an inter-package call
+}
+
+type packageLockAcq struct {
+	lockAcq
 	pkg string
 }
 
@@ -152,6 +160,8 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		setup:       make(map[string]bool),
 		shared:      make(map[symID]map[binding]origin),
 		arrived:     make(map[claim.Place][]arrival),
+		lockAcqs:    make(map[string][]packageLockAcq),
+		funcPkg:     make(map[string]string),
 		values:      make(map[string]bool),
 		loops:       make(map[string]bool),
 	}
@@ -182,6 +192,9 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		}
 		for _, c := range s.Calls {
 			p.calls[c.Caller] = append(p.calls[c.Caller], c)
+			if s.Package != "" {
+				p.funcPkg[c.Caller] = s.Package
+			}
 		}
 		for _, d := range s.Data {
 			if complete { // other packages can make an object without the value
@@ -190,7 +203,16 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 			p.data = append(p.data, packageDatum{d, s.Package})
 		}
 		for _, e := range s.LockOrders {
-			p.lockEdges = append(p.lockEdges, packageLockEdge{e, s.Package})
+			p.lockEdges = append(p.lockEdges, packageLockEdge{lockEdge: e, pkg: s.Package})
+			if s.Package != "" {
+				p.funcPkg[e.Func] = s.Package
+			}
+		}
+		for _, a := range s.LockAcqs {
+			p.lockAcqs[a.Func] = append(p.lockAcqs[a.Func], packageLockAcq{lockAcq: a, pkg: s.Package})
+			if s.Package != "" {
+				p.funcPkg[a.Func] = s.Package
+			}
 		}
 		for name, methods := range s.Ifaces {
 			p.ifaces[name] = methods

@@ -61,6 +61,23 @@ type Summary struct {
 	// LockOrders holds direct lock acquisition order edges (From held while
 	// acquiring To) observed in non-test, non-generated functions of this package.
 	LockOrders []lockEdge `json:"lock_orders,omitempty"`
+	// LockAcqs holds canonical locks acquired in non-test, non-generated
+	// functions of this package, used to compose transitive cross-package
+	// lock-order edges.
+	LockAcqs []lockAcq `json:"lock_acqs,omitempty"`
+}
+
+// lockAcq records one canonical lock acquired in a function of this package.
+type lockAcq struct {
+	Lock   string     `json:"id"`
+	Name   string     `json:"n"`
+	Excl   bool       `json:"x,omitempty"`
+	Func   string     `json:"f"`
+	Symbol string     `json:"s"`
+	File   string     `json:"file"`
+	Line   int        `json:"l"`
+	Column int        `json:"c"`
+	Gates  []lockGate `json:"g,omitempty"`
 }
 
 // lockEdge records one site where a function acquires To while holding From.
@@ -79,9 +96,10 @@ type lockEdge struct {
 	Gates    []lockGate `json:"g,omitempty"`
 }
 
-// lockGate is an additional lock held at a lockEdge acquisition site.
+// lockGate is an additional lock held at a lock acquisition or call site.
 type lockGate struct {
 	ID   string `json:"id"`
+	Name string `json:"n,omitempty"`
 	Excl bool   `json:"x,omitempty"`
 }
 
@@ -152,6 +170,9 @@ type call struct {
 	// Args names them, and that are still new at the call if Caller got a new
 	// object there.
 	Fwd []int `json:"w,omitempty"`
+	// Held holds canonical must-held locks at a synchronous call site, used for
+	// transitive cross-package lock-order edges and caller gate propagation.
+	Held []lockGate `json:"hl,omitempty"`
 }
 
 // method is a method of a type that the package converts to an interface.
@@ -226,6 +247,9 @@ func (s *Summary) Ignore(covered func(file string, line int, rule string) bool) 
 	}
 	s.LockOrders = slices.DeleteFunc(s.LockOrders, func(e lockEdge) bool {
 		return covered(e.File, e.Line, report.RuleLockOrder)
+	})
+	s.LockAcqs = slices.DeleteFunc(s.LockAcqs, func(a lockAcq) bool {
+		return covered(a.File, a.Line, report.RuleLockOrder)
 	})
 }
 

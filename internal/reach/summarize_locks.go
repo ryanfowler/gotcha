@@ -4,15 +4,49 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/tools/go/ssa"
+
 	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/lockset"
 )
 
+// heldCanonicalLocks extracts sorted canonical must-held locks (with display
+// names) at a synchronous call site.
+func heldCanonicalLocks(fn *ssa.Function, locks map[engine.LockKey]facts.LockMode) []lockGate {
+	if len(locks) == 0 {
+		return nil
+	}
+	byID := make(map[string]lockGate, len(locks))
+	for k, mode := range locks {
+		id, name, ok := engine.OwnerLockID(fn, k)
+		if !ok {
+			continue
+		}
+		g := byID[id]
+		g.ID = id
+		if g.Name == "" {
+			g.Name = name
+		}
+		g.Excl = g.Excl || mode == facts.LockExclusive
+		byID[id] = g
+	}
+	if len(byID) == 0 {
+		return nil
+	}
+	out := make([]lockGate, 0, len(byID))
+	for _, g := range byID {
+		out = append(out, g)
+	}
+	slices.SortFunc(out, func(a, b lockGate) int { return strings.Compare(a.ID, b.ID) })
+	return out
+}
+
 // lockOrders records direct lock-acquisition order edges (holding lock A while
-// acquiring lock B) for non-generated, non-init, non-opaque functions so
-// whole-program analysis can detect cross-package AB/BA inversions.
+// acquiring lock B) and canonical lock acquisitions for non-generated,
+// non-init, non-opaque functions so whole-program analysis can detect direct
+// and transitive cross-package AB/BA inversions.
 func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 	if fi.Opaque || fi.Entry.Init || s.prog.GeneratedFiles[s.prog.FileOf(fi.Fn.Pos())] {
 		return
@@ -20,6 +54,11 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 	fn := fi.Fn
 	id := claim.FuncID(fn)
 	symbol := engine.Frame(fn).RelString(s.pkg.Pkg)
+	type acqKey struct {
+		lock string
+		excl bool
+	}
+	seenAcq := make(map[acqKey]int) // (lock, excl) -> index in s.LockAcqs
 	for _, acq := range fi.Acquires {
 		if acq.InInit || acq.Private {
 			continue
@@ -31,6 +70,44 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 		if _, again := acq.Locks[acq.Key]; again {
 			continue
 		}
+
+		// Collect all canonical must-held locks at this site to derive gate locks.
+		allHeld := make(map[string]bool) // id -> exclusive
+		for k, mode := range acq.Locks {
+			if gID, _, ok := engine.OwnerLockID(fn, k); ok {
+				allHeld[gID] = allHeld[gID] || mode == facts.LockExclusive
+			}
+		}
+
+		pos := s.prog.Position(acq.Pos)
+		toExcl := acq.Mode == facts.LockExclusive
+		var acqGates []lockGate
+		for gID, excl := range allHeld {
+			if gID == toID {
+				continue
+			}
+			acqGates = append(acqGates, lockGate{ID: gID, Excl: excl})
+		}
+		slices.SortFunc(acqGates, func(a, b lockGate) int { return strings.Compare(a.ID, b.ID) })
+		if idx, exists := seenAcq[acqKey{toID, toExcl}]; !exists {
+			seenAcq[acqKey{toID, toExcl}] = len(s.LockAcqs)
+			s.LockAcqs = append(s.LockAcqs, lockAcq{
+				Lock:   toID,
+				Name:   toName,
+				Excl:   toExcl,
+				Func:   id,
+				Symbol: symbol,
+				File:   pos.Filename,
+				Line:   pos.Line,
+				Column: pos.Column,
+				Gates:  acqGates,
+			})
+		} else {
+			// Intersect gates across all acquisition sites of (lock, excl) so
+			// a gated site cannot mask an ungated acquisition of the same lock.
+			s.LockAcqs[idx].Gates = intersectGates(s.LockAcqs[idx].Gates, acqGates)
+		}
+
 		held := acq.HeldState()
 		var ownKeys []engine.LockKey
 		for k := range acq.Locks {
@@ -43,15 +120,6 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 		}
 		slices.SortFunc(ownKeys, func(a, b engine.LockKey) int { return strings.Compare(a.String(), b.String()) })
 
-		// Collect all canonical must-held locks at this site to derive gate locks.
-		allHeld := make(map[string]bool) // id -> exclusive
-		for k, mode := range acq.Locks {
-			if gID, _, ok := engine.OwnerLockID(fn, k); ok {
-				allHeld[gID] = allHeld[gID] || mode == facts.LockExclusive
-			}
-		}
-
-		pos := s.prog.Position(acq.Pos)
 		for _, k := range ownKeys {
 			fromID, fromName, ok := engine.OwnerLockID(fn, k)
 			if !ok || fromID == toID {
@@ -71,7 +139,7 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 				FromName: fromName,
 				ToName:   toName,
 				FromExcl: acq.Locks[k] == facts.LockExclusive,
-				ToExcl:   acq.Mode == facts.LockExclusive,
+				ToExcl:   toExcl,
 				Func:     id,
 				Symbol:   symbol,
 				File:     pos.Filename,

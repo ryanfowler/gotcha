@@ -1,6 +1,7 @@
 package reach
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -253,5 +254,298 @@ func LockBA(s *shared.State) {
 	}
 	if got[0].Rule != report.RuleLockOrder {
 		t.Errorf("rule = %q, want %q", got[0].Rule, report.RuleLockOrder)
+	}
+}
+
+func TestTransitiveCrossPackageLockOrder(t *testing.T) {
+	dir := analyzertest.WriteFiles(t, map[string]string{
+		"shared/shared.go": `package shared
+
+import "sync"
+
+type State struct {
+	A sync.Mutex
+	B sync.Mutex
+}
+`,
+		"pkga/a.go": `package pkga
+
+import "shared"
+
+func TouchA(s *shared.State) {
+	s.A.Lock()
+	s.A.Unlock()
+}
+`,
+		"pkgb/b.go": `package pkgb
+
+import (
+	"pkga"
+	"shared"
+)
+
+func TouchB(s *shared.State) {
+	s.B.Lock()
+	s.B.Unlock()
+}
+
+func HoldBCallA(s *shared.State) {
+	s.B.Lock()
+	defer s.B.Unlock()
+	pkga.TouchA(s)
+}
+`,
+		"pkgc/c.go": `package pkgc
+
+import (
+	"pkgb"
+	"shared"
+)
+
+func HoldACallB(s *shared.State) {
+	s.A.Lock()
+	defer s.A.Unlock()
+	pkgb.TouchB(s)
+}
+`,
+	})
+	var summaries []*Summary
+	for _, r := range analyzertest.Run(t, dir, Analyzer, "shared", "pkga", "pkgb", "pkgc") {
+		summaries = append(summaries, r.Result.(*Summary))
+	}
+	p := Join(summaries)
+	got := p.LockOrderInversions(map[string]bool{report.RuleLockOrder: true})
+	if len(got) != 1 {
+		t.Fatalf("got %d transitive cross-package lock-order findings, want 1: %+v", len(got), got)
+	}
+	if got[0].Rule != report.RuleLockOrder {
+		t.Errorf("rule = %q, want %q", got[0].Rule, report.RuleLockOrder)
+	}
+}
+
+func TestCrossPackageCallerGateSuppression(t *testing.T) {
+	dir := analyzertest.WriteFiles(t, map[string]string{
+		"shared/shared.go": `package shared
+
+import "sync"
+
+type State struct {
+	Gate sync.Mutex
+	A    sync.Mutex
+	B    sync.Mutex
+}
+`,
+		"pkga/a.go": `package pkga
+
+import "shared"
+
+func LockAB(s *shared.State) {
+	s.A.Lock()
+	defer s.A.Unlock()
+	s.B.Lock()
+	defer s.B.Unlock()
+}
+`,
+		"pkgb/b.go": `package pkgb
+
+import "shared"
+
+func LockBA(s *shared.State) {
+	s.B.Lock()
+	defer s.B.Unlock()
+	s.A.Lock()
+	defer s.A.Unlock()
+}
+`,
+		"app/app.go": `package app
+
+import (
+	"pkga"
+	"pkgb"
+	"shared"
+)
+
+func RunBoth(s *shared.State) {
+	s.Gate.Lock()
+	defer s.Gate.Unlock()
+	pkga.LockAB(s)
+	pkgb.LockBA(s)
+}
+
+func Start(s *shared.State) {
+	go RunBoth(s)
+}
+`,
+	})
+	var summaries []*Summary
+	for _, r := range analyzertest.Run(t, dir, Analyzer, "shared", "pkga", "pkgb", "app") {
+		summaries = append(summaries, r.Result.(*Summary))
+	}
+	// Complete program: every caller of LockAB and LockBA holds s.Gate, so
+	// the cross-package inversion is suppressed.
+	if got := Join(summaries).LockOrderInversions(map[string]bool{report.RuleLockOrder: true}); len(got) != 0 {
+		t.Errorf("complete program: got %d findings, want 0 (gated by caller s.Gate): %+v", len(got), got)
+	}
+	// Partial program: unknown callers may not hold s.Gate, so do NOT suppress.
+	if got := JoinPartial(summaries).LockOrderInversions(map[string]bool{report.RuleLockOrder: true}); len(got) != 1 {
+		t.Errorf("partial program: got %d findings, want 1: %+v", len(got), got)
+	}
+}
+
+func TestAsyncCallerDoesNotPropagateGate(t *testing.T) {
+	rules := map[string]bool{report.RuleLockOrder: true}
+	sA := &Summary{
+		Package: "example.com/a",
+		LockOrders: []lockEdge{{
+			From: "L1", To: "L2", FromName: "L1", ToName: "L2",
+			FromExcl: true, ToExcl: true, Func: "a.AB", Symbol: "AB", File: "a.go", Line: 10,
+		}},
+	}
+	sB := &Summary{
+		Package: "example.com/b",
+		LockOrders: []lockEdge{{
+			From: "L2", To: "L1", FromName: "L2", ToName: "L1",
+			FromExcl: true, ToExcl: true, Func: "b.BA", Symbol: "BA", File: "b.go", Line: 20,
+		}},
+	}
+	sMain := &Summary{
+		Package: "example.com/main",
+		Calls: []call{
+			{Caller: "main.Run", Callee: "a.AB", Async: true, Held: []lockGate{{ID: "Gate", Excl: true}}},
+			{Caller: "main.Run", Callee: "b.BA", Async: false, Held: []lockGate{{ID: "Gate", Excl: true}}},
+		},
+	}
+	if got := Join([]*Summary{sA, sB, sMain}).LockOrderInversions(rules); len(got) != 1 {
+		t.Fatalf("async caller must not propagate gate; got %d findings, want 1", len(got))
+	}
+}
+
+func TestGatedAndUngatedAcquireInSameFunc(t *testing.T) {
+	// If TouchA acquires A once under Gate and once without Gate, the
+	// summarized acquisition must NOT carry Gate, so a cross-package inversion
+	// with another edge gated by Gate is still reported.
+	dir := analyzertest.WriteFiles(t, map[string]string{
+		"shared/shared.go": `package shared
+
+import "sync"
+
+type State struct {
+	Gate sync.Mutex
+	A    sync.Mutex
+	B    sync.Mutex
+}
+`,
+		"pkga/a.go": `package pkga
+
+import "shared"
+
+func TouchA(s *shared.State, gated bool) {
+	if gated {
+		s.Gate.Lock()
+		s.A.Lock()
+		s.A.Unlock()
+		s.Gate.Unlock()
+		return
+	}
+	s.A.Lock()
+	s.A.Unlock()
+}
+`,
+		"pkgb/b.go": `package pkgb
+
+import (
+	"pkga"
+	"shared"
+)
+
+func HoldBCallA(s *shared.State) {
+	s.B.Lock()
+	defer s.B.Unlock()
+	pkga.TouchA(s, false)
+}
+
+func HoldGateAndAB(s *shared.State) {
+	s.Gate.Lock()
+	defer s.Gate.Unlock()
+	s.A.Lock()
+	defer s.A.Unlock()
+	s.B.Lock()
+	defer s.B.Unlock()
+}
+`,
+	})
+	var summaries []*Summary
+	for _, r := range analyzertest.Run(t, dir, Analyzer, "shared", "pkga", "pkgb") {
+		summaries = append(summaries, r.Result.(*Summary))
+	}
+	got := Join(summaries).LockOrderInversions(map[string]bool{report.RuleLockOrder: true})
+	foundAB := slices.ContainsFunc(got, func(f report.Finding) bool {
+		return strings.Contains(f.Symbol, "State.A<->State.B")
+	})
+	if !foundAB {
+		t.Fatalf("missing State.A<->State.B finding (ungated acquire must not be masked by gated acquire); got: %+v", got)
+	}
+}
+
+func TestCyclicCallsAndSharedGateIntersection(t *testing.T) {
+	rules := map[string]bool{report.RuleLockOrder: true}
+
+	// Cyclic call graph in transitiveLockEdges and computeCallerGates must terminate
+	// and detect the inversion (a.StepA holds L1 -> calls b.StepB acquiring L2,
+	// and b.StepB holds L2 -> calls a.StepA acquiring L1).
+	sA := &Summary{
+		Package: "example.com/a",
+		LockAcqs: []lockAcq{{
+			Lock: "L1", Name: "L1", Excl: true, Func: "a.StepA", Symbol: "StepA", File: "a.go", Line: 10,
+		}},
+		Calls: []call{
+			{Caller: "a.StepA", Callee: "b.StepB", Held: []lockGate{{ID: "L1", Name: "L1", Excl: true}}},
+		},
+	}
+	sB := &Summary{
+		Package: "example.com/b",
+		LockAcqs: []lockAcq{{
+			Lock: "L2", Name: "L2", Excl: true, Func: "b.StepB", Symbol: "StepB", File: "b.go", Line: 20,
+		}},
+		Calls: []call{
+			{Caller: "b.StepB", Callee: "a.StepA", Held: []lockGate{{ID: "L2", Name: "L2", Excl: true}}},
+		},
+	}
+	if got := Join([]*Summary{sA, sB}).LockOrderInversions(rules); len(got) != 1 {
+		t.Fatalf("cyclic transitive lock order: got %d findings, want 1", len(got))
+	}
+
+	// Two callers hold Gate with RLock and Lock respectively -> intersection is
+	// shared (Excl=false). If both AB and BA only have shared Gate, they are NOT
+	// serialized and the inversion MUST still be reported.
+	s1 := &Summary{
+		Package: "example.com/p1",
+		LockOrders: []lockEdge{{
+			From: "L1", To: "L2", FromName: "L1", ToName: "L2",
+			FromExcl: true, ToExcl: true, Func: "p1.AB", Symbol: "AB", File: "p1.go", Line: 10,
+		}},
+	}
+	s2 := &Summary{
+		Package: "example.com/p2",
+		LockOrders: []lockEdge{{
+			From: "L2", To: "L1", FromName: "L2", ToName: "L1",
+			FromExcl: true, ToExcl: true, Func: "p2.BA", Symbol: "BA", File: "p2.go", Line: 20,
+		}},
+	}
+	sApp := &Summary{
+		Package: "example.com/app",
+		Calls: []call{
+			{Caller: "app.R1", Callee: "p1.AB", Held: []lockGate{{ID: "Gate", Excl: true}}},
+			{Caller: "app.R2", Callee: "p1.AB", Held: []lockGate{{ID: "Gate", Excl: false}}},
+			{Caller: "app.R3", Callee: "p2.BA", Held: []lockGate{{ID: "Gate", Excl: false}}},
+		},
+		Entries: []entry{
+			{Func: "app.R1"},
+			{Func: "app.R2"},
+			{Func: "app.R3"},
+		},
+	}
+	if got := Join([]*Summary{s1, s2, sApp}).LockOrderInversions(rules); len(got) != 1 {
+		t.Fatalf("shared-only caller gate intersection must not suppress; got %d findings, want 1", len(got))
 	}
 }
