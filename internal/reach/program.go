@@ -65,6 +65,12 @@ type Program struct {
 
 	// values holds the functions that the program uses as values.
 	values map[string]bool
+	// passed holds the functions of values that not only tests use.
+	passed map[string]bool
+	// makes and once tell how many objects of a type exist; see instances.go.
+	makes   map[string]making
+	once    map[string]bool
+	initial map[string]int // the number of calls in the initial values of package variables
 	// privacy keeps the results of private; see private.go.
 	privacy *privacy
 	// loops holds the functions that wait for events in a loop.
@@ -105,6 +111,7 @@ type binding struct {
 	param int32
 	root  symID
 	path  symID
+	of    symID // the name of the value at root, or 0; see root.Of
 	loop  loop
 	// locked is true if a caller can hold a lock during the run.
 	locked bool
@@ -164,6 +171,10 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		lockAcqs:    make(map[string][]packageLockAcq),
 		funcPkg:     make(map[string]string),
 		values:      make(map[string]bool),
+		passed:      make(map[string]bool),
+		makes:       make(map[string]making),
+		once:        make(map[string]bool),
+		initial:     make(map[string]int),
 		loops:       make(map[string]bool),
 	}
 	bare, made := make(map[string]bool), make(map[string]bool)
@@ -180,8 +191,15 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 	for _, s := range summaries {
 		p.entries = append(p.entries, s.Entries...)
 		for _, fn := range s.Values {
+			p.values[fn], p.passed[fn] = true, true
+		}
+		for _, fn := range s.Tested {
 			p.values[fn] = true
 		}
+		for _, fn := range s.Initial {
+			p.initial[fn]++
+		}
+		p.joinMakes(s.Makes)
 		for _, fn := range s.Loops {
 			p.loops[fn] = true
 		}
@@ -557,7 +575,7 @@ func (p *Program) findShared() {
 		}
 		for i, r := range e.Frame {
 			if r.Type != "" {
-				bind(fnID, binding{param: int32(i), root: p.syms.id(r.Type), path: p.syms.id(r.Path), loop: l, locked: e.Locked}, origin{handler: fnID, loop: e.Loop})
+				bind(fnID, binding{param: int32(i), root: p.syms.id(r.Type), path: p.syms.id(r.Path), of: p.syms.id(r.Of), loop: l, locked: e.Locked}, origin{handler: fnID, loop: e.Loop})
 			}
 		}
 	}
@@ -592,7 +610,7 @@ func (p *Program) findShared() {
 				if arg.Global != "" && s.b.param == noParam {
 					bind(calleeID, binding{param: int32(i), root: p.syms.id("var " + arg.Global), path: p.syms.id(path), loop: s.b.loop, locked: to.locked, guarded: to.guarded, again: to.again, single: to.single}, from)
 				} else if arg.Global == "" && int32(arg.Param) == s.b.param {
-					bind(calleeID, binding{param: int32(i), root: s.b.root, path: p.syms.id(join(basePath, path)), loop: s.b.loop, locked: to.locked, guarded: to.guarded, again: to.again, single: to.single}, from)
+					bind(calleeID, binding{param: int32(i), root: s.b.root, path: p.syms.id(join(basePath, path)), of: s.b.of, loop: s.b.loop, locked: to.locked, guarded: to.guarded, again: to.again, single: to.single}, from)
 				}
 			}
 		}

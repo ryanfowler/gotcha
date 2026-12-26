@@ -73,7 +73,8 @@ const (
 	// Support: two separate runs of the program, such as a request and a goroutine,
 	// make the two accesses. A run is one execution of a handler or of a goroutine.
 	Support
-	// Proof: two such runs do this for the same object.
+	// Proof: two such runs do this for the same object, or for objects of one type with
+	// which they start. Shown tells whether the finding still has an assumption.
 	Proof
 )
 
@@ -82,8 +83,10 @@ const (
 type Condition int
 
 const (
-	// SameObject: both runs use one object.
-	SameObject Condition = iota
+	// SameElement: both runs use one element, if they get the object from a map or a slice.
+	SameElement Condition = iota
+	// SameInstance: both runs start with one object, and not with two objects of one type.
+	SameInstance
 	// SameTime: one run can make its access during the other run.
 	SameTime
 	// NoLock: no lock of a caller protects the use.
@@ -114,16 +117,28 @@ func (s Shown) Doubts() int {
 func (s Shown) Open() []string {
 	var out []string
 	for c, text := range [conditions]string{
-		SameObject: "The two runs use the same element of a map or a slice.",
-		SameTime:   "The two runs can be at the same time.",
-		NoLock:     "No caller of the marked code holds a lock that protects it.",
-		NoOrder:    "Nothing else puts the two accesses in an order, such as an operation on a channel.",
+		SameElement:  "The two runs use the same element of a map or a slice.",
+		SameInstance: "The two runs start with the same object, although the program can make more than one object of this type.",
+		SameTime:     "The two runs can be at the same time.",
+		NoLock:       "No caller of the marked code holds a lock that protects it.",
+		NoOrder:      "Nothing else puts the two accesses in an order, such as an operation on a channel.",
 	} {
 		if !s[c] {
 			out = append(out, text)
 		}
 	}
 	return out
+}
+
+// Evidence returns how well two runs that meet show the defect. A program seldom has two
+// objects of one type with which runs start. Thus SameInstance can be open: the finding is
+// then an assumption, but a rule that needs a proof reports it.
+func (s Shown) Evidence() Evidence {
+	s[SameInstance] = true
+	if s.Doubts() == 0 {
+		return Proof
+	}
+	return None
 }
 
 // Claim states that code uses an object while other code changes it.

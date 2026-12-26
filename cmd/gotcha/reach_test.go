@@ -1959,3 +1959,85 @@ func main() {
 		})
 	}
 }
+
+// TestProofObject checks that a proof needs one object. Two runs with different values of one type can have two objects.
+func TestProofObject(t *testing.T) {
+	const store = `package store
+
+import "sync"
+
+type Store struct {
+	mu sync.RWMutex
+	n  int
+}
+
+func New() *Store { return &Store{} }
+
+func (s *Store) Get() int    { s.mu.RLock(); defer s.mu.RUnlock(); return s.n }
+func (s *Store) Double() int { s.mu.RLock(); defer s.mu.RUnlock(); return 2 * s.n }
+func (s *Store) Set()        { s.mu.Lock(); s.n = 1; s.mu.Unlock() }
+func (s *Store) Peek() int   { return s.n }
+`
+	const main = `package main
+
+import (
+	"net/http"
+	"time"
+
+	"example.com/demo/store"
+)
+
+type server struct{ s *store.Store }
+
+func newServer() *server { return &server{s: store.New()} }
+
+func (sv *server) set(w http.ResponseWriter, r *http.Request)  { sv.s.Set() }
+func (sv *server) peek(w http.ResponseWriter, r *http.Request) { _ = sv.s.Peek() }
+func (sv *server) both(w http.ResponseWriter, r *http.Request) { sv.s.Set(); _ = sv.s.Peek() }
+func (sv *server) loop()                                       { for { time.Sleep(time.Second); sv.s.Set() } }
+
+func main() {
+	%s
+	http.ListenAndServe("localhost:0", nil)
+}
+`
+	// routes is a part of a program only if its main function uses it. It gives both handlers one server.
+	const routes = `
+func (sv *server) routes(mux *http.ServeMux) {
+	mux.HandleFunc("/set", sv.set)
+	mux.HandleFunc("/peek", sv.peek)
+}
+`
+	const twoServers = "The two runs start with the same object, although the program can make more than one object of this type."
+	for _, tc := range []struct {
+		name, code string
+		open       string // the assumption, or "" for a proof
+		short      bool
+	}{
+		{name: "one value", code: `sv := newServer(); http.HandleFunc("/set", sv.set); http.HandleFunc("/peek", sv.peek)`, short: true},
+		{name: "two servers", code: `a, b := newServer(), newServer(); http.HandleFunc("/set", a.set); http.HandleFunc("/peek", b.peek)`, open: twoServers, short: true},
+		{name: "two complete servers", code: `for range 2 { mux := http.NewServeMux(); newServer().routes(mux); go http.ListenAndServe("localhost:0", mux) }`},
+		{name: "one handler of two servers", code: `for range 2 { http.HandleFunc("/both", newServer().both) }`},
+		{name: "one server in two functions", code: `sv := newServer(); go sv.loop(); mux := http.NewServeMux(); sv.routes(mux)`},
+		{name: "a goroutine of another server", code: `a, b := newServer(), newServer(); go a.loop(); http.HandleFunc("/peek", b.peek)`, open: twoServers},
+	} {
+		if testing.Short() && !tc.short {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			code := fmt.Sprintf(main, tc.code)
+			if strings.Contains(tc.code, ".routes(") {
+				code += routes
+			}
+			module(t, map[string]string{"store/store.go": store, "main.go": code})
+			findings := jsonReport(t, "-enable=protected-data", "./...").Findings
+			if len(findings) != 1 {
+				t.Fatalf("%d findings, want 1", len(findings))
+			}
+			f := findings[0]
+			if (f.Confidence == report.ConfidenceProven) != (tc.open == "") || strings.Join(f.Assumptions, " ") != tc.open {
+				t.Errorf("%s with the assumptions %q, want %q", f.Confidence, f.Assumptions, tc.open)
+			}
+		})
+	}
+}

@@ -58,6 +58,13 @@ type Summary struct {
 	// Made holds the types of which this package makes objects with values in some fields: those
 	// of other packages, and those of the fields in Data.
 	Made []string `json:"made,omitempty"`
+	// Makes tells where the package makes objects of the struct types; see instances.
+	Makes map[string]making `json:"makes,omitempty"`
+	// Initial holds the function of each call in the initial value of a package variable.
+	Initial []string `json:"initial,omitempty"`
+	// Tested holds the functions that only the code for tests uses as values or calls,
+	// as far as Values does not have them.
+	Tested []string `json:"tested,omitempty"`
 	// LockOrders holds direct lock acquisition order edges (From held while
 	// acquiring To) observed in non-test, non-generated functions of this package.
 	LockOrders []lockEdge `json:"lock_orders,omitempty"`
@@ -125,6 +132,10 @@ type entry struct {
 type root struct {
 	Type string `json:"t,omitempty"`
 	Path string `json:"p,omitempty"`
+	// Of names the value that Path starts from, in the function that registers or starts
+	// the run; see valueName. Two roots with the same Of are one object for each call of
+	// that function. It is empty if the value has no name.
+	Of string `json:"o,omitempty"`
 }
 
 // call is one call, or the creation of a function literal.

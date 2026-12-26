@@ -295,9 +295,9 @@ func (p *Program) starts(a claim.Place, locked bool) []starting {
 	add := func(goroutine bool, frame []root) {
 		run := starting{fn: a.Func, goroutine: goroutine}
 		if a.Object.Global != "" {
-			run.object = root{"var " + a.Object.Global, a.Object.Path}
+			run.object = root{Type: "var " + a.Object.Global, Path: a.Object.Path}
 		} else if i := a.Object.Param; i < len(frame) && frame[i].Type != "" {
-			run.object = root{frame[i].Type, join(frame[i].Path, a.Object.Path)}
+			run.object = root{Type: frame[i].Type, Path: join(frame[i].Path, a.Object.Path)}
 		}
 		if run.object.Type != "" && !hasElement(run.object.Path) {
 			out = append(out, run)
