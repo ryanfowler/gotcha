@@ -7,9 +7,12 @@ import (
 	"slices"
 	"testing"
 
+	"golang.org/x/tools/go/analysis"
+
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/driver"
+	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -77,6 +80,22 @@ func reference(t *testing.T, s *suite.Suite, dir, pattern string) *report.Report
 	var findings []claim.Finding
 	var matrices []report.LockMatrixReport
 	var summaries []*reach.Summary
+	ignores := &report.IgnoreSet{}
+	ignoreReader := &analysis.Analyzer{
+		Name:     "parityignores",
+		Doc:      "collects ignore comments for TestParity",
+		Requires: []*analysis.Analyzer{engine.Syntax},
+		Run:      func(*analysis.Pass) (any, error) { return nil, nil },
+	}
+	var syntaxRes *analyzertest.Result
+	for _, r := range analyzertest.Run(ignoreWants{}, dir, ignoreReader, pattern) {
+		if r.Pass.Pkg.Name() == "app" && (syntaxRes == nil || len(r.Pass.Files) > len(syntaxRes.Pass.Files)) {
+			syntaxRes = r
+		}
+	}
+	if syntaxRes != nil {
+		ignores.AddFiles(syntaxRes.Pass.Fset, syntaxRes.Pass.Files)
+	}
 	for _, a := range s.Analyzers {
 		// The results also have the package without its tests, and the main package
 		// of the tests.
@@ -89,8 +108,6 @@ func reference(t *testing.T, s *suite.Suite, dir, pattern string) *report.Report
 		if res == nil {
 			t.Fatalf("%s: no result", a)
 		}
-		ignores := &report.IgnoreSet{}
-		ignores.AddFiles(res.Pass.Fset, res.Pass.Files)
 		for _, f := range s.Findings(res.Result) {
 			if !ignores.Matches(f.File, f.Line, f.Rule) {
 				findings = append(findings, f)
