@@ -230,7 +230,7 @@ func canRunTogether(sched *schedule, a, b *lockOrder) bool {
 	return !sharesGate(a.gates, b.gates) &&
 		!sharesGate(a.gates, map[string]facts.LockMode{b.from.id: b.fromMode}) &&
 		!sharesGate(b.gates, map[string]facts.LockMode{a.from.id: a.fromMode}) &&
-		!(a.fn == b.fn && mutuallyExclusiveBranches(a.instr, b.instr)) &&
+		!(a.fn == b.fn && engine.MutuallyExclusive(a.instr, b.instr)) &&
 		!serializedInMain(sched, a.instr, b.instr)
 }
 
@@ -400,23 +400,6 @@ func ownerOf(fn *ssa.Function, k engine.LockKey) (ownedLock, bool) {
 		}
 	}
 	return lock, true
-}
-
-func mutuallyExclusiveBranches(a, b ssa.Instruction) bool {
-	if a == nil || b == nil || a == b {
-		return false
-	}
-	condsA := make(map[ssa.Value]bool)
-	engine.Conditions(a, func(branch *ssa.If, holds bool) {
-		condsA[branch.Cond] = holds
-	})
-	exclusive := false
-	engine.Conditions(b, func(branch *ssa.If, holds bool) {
-		if h, ok := condsA[branch.Cond]; ok && h != holds {
-			exclusive = true
-		}
-	})
-	return exclusive
 }
 
 // validOrderPair reports whether the object of one lock leads to the other lock,
