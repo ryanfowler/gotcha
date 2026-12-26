@@ -224,10 +224,11 @@ const (
 // RuleInfo describes one rule: how to select it, what it finds, and what a finding
 // means. All texts are in the catalog Rules, and only there.
 type RuleInfo struct {
-	ID        string
-	Module    string
-	Severity  string
-	Selection Selection
+	ID         string
+	Module     string
+	Severity   string
+	Selection  Selection
+	NeedsReach bool // requires whole-program reach.Analyzer summaries (e.g. Repeats or Settings)
 	// Summary is the title of the defect. It starts with a capital letter or a digit, and has
 	// no period at the end.
 	Summary string

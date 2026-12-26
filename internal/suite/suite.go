@@ -88,16 +88,23 @@ func New(cfg Config) (*Suite, error) {
 	}
 	s := &Suite{IncludeTests: cfg.IncludeTests, cfg: cfg, rules: make(map[string]bool), ifSupported: make(map[string]bool)}
 	modules := make(map[string]bool)
+	needsReach := false
 	for _, rule := range report.Rules {
 		if slices.Contains(enabled, rule.ID) && !slices.Contains(disabled, rule.ID) {
 			s.rules[rule.ID] = true
 			modules[rule.Module] = true
+			if rule.NeedsReach {
+				needsReach = true
+			}
 		}
 	}
 	for _, rule := range report.Rules {
 		if rule.Selection == report.IfSupported && !s.rules[rule.ID] && !slices.Contains(disabled, rule.ID) && selectsModule(cfg.Enable, rule.Module) {
 			s.ifSupported[rule.ID] = true
 			modules[rule.Module] = true
+			if rule.NeedsReach {
+				needsReach = true
+			}
 		}
 	}
 	if len(s.rules) == 0 && len(s.ifSupported) == 0 {
@@ -122,8 +129,8 @@ func New(cfg Config) (*Suite, error) {
 		s.DepAnalyzers = append(s.DepAnalyzers, locksetDep, lockset.NoWaitAnalyzer)
 	}
 	// The summaries are necessary for more than the rules that make a claim: Finish also uses them to tell if a request
-	// runs the code of any other finding. The module leaks does without this, except for the rules that need the callers or the settings.
-	if modules[report.ModuleLocks] || modules[report.ModuleRaces] || modules[report.ModuleSecurity] || s.rules[report.RuleTransportPerCall] || s.rules[report.RuleReusedRequestText] {
+	// runs the code of any other finding. The module leaks does without this, except for rules marked NeedsReach.
+	if modules[report.ModuleLocks] || modules[report.ModuleRaces] || modules[report.ModuleSecurity] || needsReach {
 		s.Analyzers = append(s.Analyzers, reach.Analyzer)
 	}
 	if modules[report.ModuleUnsafe] {

@@ -175,6 +175,25 @@ func TestSelection(t *testing.T) {
 	if names := depNames(both); len(names) != len(slices.Compact(slices.Clone(names))) {
 		t.Errorf("leaks+security DepAnalyzers contains duplicates: %v", names)
 	}
+
+	// Verify NeedsReach rules schedule reach.Analyzer while other leaks rules do not.
+	for _, tc := range []struct {
+		rule      string
+		wantReach bool
+	}{
+		{report.RuleDecimalFileMode, false},
+		{report.RuleTransportPerCall, true},
+		{report.RuleReusedRequestText, true},
+	} {
+		s, err := New(config([]string{tc.rule}, nil))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.rule, err)
+		}
+		gotReach := slices.Contains(s.Analyzers, reach.Analyzer)
+		if gotReach != tc.wantReach {
+			t.Errorf("%s: schedules reach.Analyzer = %t, want %t", tc.rule, gotReach, tc.wantReach)
+		}
+	}
 }
 
 func TestDisableByDefaultKeepsIfSupported(t *testing.T) {
