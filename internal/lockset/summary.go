@@ -50,6 +50,7 @@ func (fa *funcAnalysis) buildSummary() *facts.LockSummary {
 		}
 	}
 	sum.UnknownAcquired = exit.unknown > 0
+	sum.UnknownSurely = exit.surely > 0
 	sum.UnknownReleased = exit.weak
 
 	for _, idx := range slices.Sorted(maps.Keys(fa.wrapper)) {
@@ -182,6 +183,7 @@ func effectInCaller(sum *facts.LockSummary, call *ssa.CallCommon, callee, caller
 	}
 	e := Effect{
 		UnknownAcquired: sum.UnknownAcquired || sum.Opaque,
+		UnknownPossible: !sum.UnknownSurely,
 		UnknownReleased: sum.UnknownReleased || sum.Opaque,
 	}
 	for _, le := range sum.Effects() {
@@ -198,6 +200,7 @@ func effectInCaller(sum *facts.LockSummary, call *ssa.CallCommon, callee, caller
 		}
 		if le.Bits&facts.MayIfFree != 0 {
 			e.UnknownAcquired = true
+			e.UnknownPossible = e.UnknownPossible && le.Bits&facts.MustIfFree == 0
 		}
 		if le.Bits&facts.MustIfHeld == 0 {
 			e.UnknownReleased = true

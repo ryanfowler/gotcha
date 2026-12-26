@@ -399,13 +399,24 @@ func (p *Program) gate(summaries []*Summary) {
 		}
 	}
 	holds := func(fn string) bool { return gates[fn] }
+	holders := maps.Clone(gates)
+	for _, s := range summaries {
+		for _, fn := range s.Holders {
+			holders[fn] = true
+		}
+	}
+	possiblyHolds := func(c caller) bool {
+		return holders[c.Func] || c.Iface != "" && slices.ContainsFunc(p.behindInterface(c.Iface), func(methods map[string]method) bool {
+			return holders[methods[c.Method].Func]
+		})
+	}
 	for _, s := range summaries {
 		p.gated = p.gated || slices.ContainsFunc(s.Routed, holds)
 	}
 	for i := range p.entries {
 		e := &p.entries[i]
 		e.Locked = e.Locked || slices.ContainsFunc(e.Through, holds)
-		e.gated = slices.ContainsFunc(e.Within, holds)
+		e.gated = slices.ContainsFunc(e.Within, possiblyHolds)
 	}
 }
 

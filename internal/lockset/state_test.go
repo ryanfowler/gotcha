@@ -419,6 +419,13 @@ func TestDeferredUnknownRelease(t *testing.T) {
 	}
 	kept := newState()
 	kept.Apply(Effect{UnknownAcquired: true}, false)
+	// The two conditions are different.
+	unpaired := Join(newState(), kept)
+	released := unpaired.Clone()
+	released.PushDefer(new(ssa.Defer), Effect{UnknownReleased: true})
+	unpaired = Join(unpaired, released)
+	later := loop(newState())
+	later.Apply(Effect{UnknownAcquired: true}, false)
 	for _, tc := range []struct {
 		name   string
 		state  *State
@@ -428,6 +435,8 @@ func TestDeferredUnknownRelease(t *testing.T) {
 		{"on some paths, with a different lock", conditional(kept), 1},
 		{"in a loop", loop(newState()), 0},
 		{"in a loop, with a different lock", loop(kept), 1},
+		{"on other paths", unpaired, 1},
+		{"in a loop before a different lock", later, 3},
 	} {
 		if !tc.state.Snapshot().MayHold() {
 			t.Errorf("%s: the function does not hold the lock before it returns", tc.name)

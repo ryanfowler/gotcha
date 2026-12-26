@@ -607,11 +607,11 @@ func (r *Results) givesFailure(fn *ssa.Function) bool {
 			return false
 		}
 		err := engine.ReturnedValue(ret, len(ret.Results)-1)
-		return !engine.IsNilConst(err) && (r.canBeFailure(err, make(map[ssa.Value]bool)) || r.afterFailure(b))
+		return !engine.IsNilConst(err) && (r.canBeFailure(err, make(map[ssa.Value]bool)) || r.afterFailure(b, make(map[ssa.Value]bool)))
 	})
 }
 
-// canBeFailure reports whether one of the values that v can have is the error of a call that can fail.
+// canBeFailure reports whether one of the values that v can have is the error of a call that can fail. It adds v to seen.
 func (r *Results) canBeFailure(v ssa.Value, seen map[ssa.Value]bool) bool {
 	if seen[v] {
 		return false
@@ -625,7 +625,7 @@ func (r *Results) canBeFailure(v ssa.Value, seen map[ssa.Value]bool) bool {
 		return r.CanFail(&x.Call) || r.givesArgument(&x.Call, seen)
 	case *ssa.Phi:
 		for i, edge := range x.Edges {
-			if r.canBeFailure(edge, seen) || newError(edge) && r.afterFailure(x.Block().Preds[i]) {
+			if r.canBeFailure(edge, seen) || newError(edge) && r.afterFailure(x.Block().Preds[i], seen) {
 				return true
 			}
 		}
@@ -658,13 +658,14 @@ func (r *Results) givesArgument(call *ssa.CallCommon, seen map[ssa.Value]bool) b
 }
 
 // afterFailure reports whether block b runs only after a failure that has a reason outside of the program. The function then
-// possibly makes an error with more text.
-func (r *Results) afterFailure(b *ssa.BasicBlock) bool {
+// possibly makes an error with more text. The search does not look again at the values in seen: in a loop, an error can come
+// from the error of the iteration before.
+func (r *Results) afterFailure(b *ssa.BasicBlock, seen map[ssa.Value]bool) bool {
 	after := false
 	engine.VisitConditions(b.Instrs[len(b.Instrs)-1], func(branch *ssa.If, holds bool) bool {
 		cond, holds := engine.PeelNot(branch.Cond, holds)
 		if test, ok := cond.(*ssa.BinOp); ok && engine.IsNilConst(test.Y) && holds == (test.Op == token.NEQ) {
-			after = isError(test.X.Type()) && r.canBeFailure(test.X, make(map[ssa.Value]bool))
+			after = isError(test.X.Type()) && r.canBeFailure(test.X, seen)
 		}
 		return !after
 	})

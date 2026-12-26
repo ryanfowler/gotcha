@@ -1964,6 +1964,26 @@ func clean(name string) error {
 	return nil
 }
 `},
+	// The error of each iteration comes from the error of the iteration before.
+	{name: "failedagain", code: `
+func demo() {
+	if err := remove("missing", "other"); err != nil {
+		fmt.Println(err)
+	}
+}
+
+func remove(names ...string) error {
+	var err error
+	for _, name := range names {
+		if err != nil {
+			err = errors.New("again: " + name)
+		} else {
+			err = os.Remove(name)
+		}
+	}
+	return err
+}
+`},
 	{name: "lostkept", rule: report.RuleDeferredError, code: `
 func demo() {
 	clean("missing")

@@ -149,6 +149,8 @@ type LockSummary struct {
 	// UnknownAcquired is true if the function may return while it holds
 	// a lock that the summary cannot name, such as locks[key].
 	UnknownAcquired bool
+	// UnknownSurely is true if the function holds such a lock each time it returns.
+	UnknownSurely bool
 	// UnknownReleased is true if the function may release a lock that
 	// the summary cannot name. The caller cannot rely on any lock that
 	// it held before the call.

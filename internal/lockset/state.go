@@ -192,6 +192,8 @@ type Effect struct {
 	Locks []facts.LockEffect
 	// UnknownAcquired: a lock without a canonical key may now be held.
 	UnknownAcquired bool
+	// UnknownPossible: it is not sure that UnknownAcquired takes a lock.
+	UnknownPossible bool
 	// UnknownReleased: a lock without a canonical key was released.
 	UnknownReleased bool
 }
@@ -224,8 +226,12 @@ type DeferOp struct {
 	Maybe bool
 	// Again is true if a path executed the defer statement more than one time, as in a loop that takes each lock of a list.
 	Again bool
+	// Paired is true if the function surely held an unnamed lock at each execution of the defer statement.
+	Paired bool
 	// Before is the smallest number of unnamed locks that a path held before it took the lock that the effect releases.
 	Before int
+	// Since is true if a path possibly took one more unnamed lock after the defer statement.
+	Since bool
 }
 
 // State is the abstract lock state at one program point.
@@ -254,6 +260,8 @@ type State struct {
 	// locks[key]. While it is positive, the function may hold a lock
 	// that no key names.
 	unknown int
+	// surely is the number of these locks that the function holds on every path.
+	surely int
 	// DeferStack models the deferred lock effects active on this path.
 	// Each defer statement appears at most once, in first-execution
 	// order; RunDefers applies the stack in reverse.
@@ -338,6 +346,7 @@ func (s *State) Clone() *State {
 		locksShared: shared,
 		weak:        s.weak,
 		unknown:     s.unknown,
+		surely:      s.surely,
 		DeferStack:  slices.Clone(s.DeferStack),
 	}
 }
@@ -355,6 +364,7 @@ func (s *State) Apply(e Effect, maybe bool) {
 		s.set(le.Lock, next)
 	}
 	if e.UnknownReleased {
+		s.surely = max(s.surely-1, 0)
 		// The release most likely matches an earlier acquire of an
 		// unnamed lock. Without one, it can have released any lock.
 		if s.unknown > 0 && !maybe {
@@ -365,6 +375,12 @@ func (s *State) Apply(e Effect, maybe bool) {
 	}
 	if e.UnknownAcquired {
 		s.unknown = min(s.unknown+1, maxUnknown)
+		if !maybe && !e.UnknownPossible {
+			s.surely = min(s.surely+1, maxUnknown)
+		}
+		for i := range s.DeferStack {
+			s.DeferStack[i].Since = true
+		}
 	}
 }
 
@@ -389,11 +405,12 @@ func (s *State) weaken() {
 func (s *State) PushDefer(site *ssa.Defer, e Effect) {
 	for i, op := range s.DeferStack {
 		if op.Site == site {
-			s.DeferStack[i].Again = true
+			op.Again, op.Since, op.Paired = true, false, op.Paired && s.surely > 0
+			s.DeferStack[i] = op
 			return
 		}
 	}
-	s.DeferStack = append(s.DeferStack, DeferOp{Site: site, Effect: e, Before: max(s.unknown-1, 0)})
+	s.DeferStack = append(s.DeferStack, DeferOp{Site: site, Effect: e, Paired: s.surely > 0, Before: max(s.unknown-1, 0)})
 }
 
 // RunDefers applies the deferred effects in LIFO order and clears the
@@ -412,10 +429,10 @@ func (s *State) RunDefers(visit func(site *ssa.Defer, at *State, maybe bool)) {
 		if op.Maybe {
 			s.settleConditional(op.Effect)
 		}
-		if op.Effect.UnknownReleased && !op.Effect.UnknownAcquired && held > 0 {
-			// The assumption of settleConditional is also true for an unnamed lock.
+		if op.Effect.UnknownReleased && !op.Effect.UnknownAcquired && op.Paired && held > 0 {
+			// Each path that executed the defer statement took the lock first.
 			s.unknown = held - 1
-			if op.Again {
+			if op.Again && !op.Since {
 				s.unknown = min(s.unknown, op.Before)
 			}
 		}
@@ -456,6 +473,7 @@ func Join(a, b *State) *State {
 	out := &State{
 		weak:    a.weak || b.weak,
 		unknown: max(a.unknown, b.unknown),
+		surely:  min(a.surely, b.surely),
 		locks:   Held{locks: a.locks, weak: a.weak}.join(Held{locks: b.locks, weak: b.weak}).locks,
 	}
 	if len(a.DeferStack) > 0 || len(b.DeferStack) > 0 {
@@ -470,7 +488,9 @@ func Join(a, b *State) *State {
 			op.Maybe = op.Maybe || !both || other.Maybe
 			if both {
 				op.Again = op.Again || other.Again
+				op.Paired = op.Paired && other.Paired
 				op.Before = min(op.Before, other.Before)
+				op.Since = op.Since || other.Since
 			}
 			out.DeferStack = append(out.DeferStack, op)
 		}
@@ -486,10 +506,10 @@ func Join(a, b *State) *State {
 
 // Equal reports whether two states are the same lattice element.
 func (s *State) Equal(o *State) bool {
-	return s.weak == o.weak && s.unknown == o.unknown &&
+	return s.weak == o.weak && s.unknown == o.unknown && s.surely == o.surely &&
 		maps.Equal(s.locks, o.locks) &&
 		slices.EqualFunc(s.DeferStack, o.DeferStack, func(x, y DeferOp) bool {
-			return x.Site == y.Site && x.Maybe == y.Maybe && x.Again == y.Again && x.Before == y.Before
+			return x.Site == y.Site && x.Maybe == y.Maybe && x.Again == y.Again && x.Paired == y.Paired && x.Before == y.Before && x.Since == y.Since
 		})
 }
 

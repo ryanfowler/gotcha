@@ -111,7 +111,7 @@ func (r *runner) checkProtectedData() {
 	for _, accesses := range p.byFn {
 		p.addContext(accesses)
 	}
-	escaped := make(map[datum]bool) // the maps that have a finding for all their uses
+	escaped := make(map[datum]bool) // the maps that have a finding for all the uses of an escaped reference
 	for _, d := range slices.Sorted(maps.Keys(p.data)) {
 		escaped[d] = p.checkMapUse(d)
 	}
@@ -119,9 +119,7 @@ func (r *runner) checkProtectedData() {
 		return
 	}
 	for _, d := range slices.Sorted(maps.Keys(p.data)) {
-		if !escaped[d] {
-			p.check(d)
-		}
+		p.check(d, escaped[d])
 		p.checkWays(d)
 	}
 	if !p.cfg.enabled(report.RuleProtectedData) {
@@ -455,8 +453,10 @@ func (p *protection) traceAt(pos token.Pos, format string, args ...any) {
 }
 
 // check reports the accesses to d that do not hold its lock. They are one
-// defect, and thus one finding, with at most one place in each function.
-func (p *protection) check(d datum) {
+// defect, and thus one finding, with at most one place in each function. If
+// escaped is true, a different finding is about the references to d that the
+// code uses after the release of the lock.
+func (p *protection) check(d datum, escaped bool) {
 	locks := p.guards(d)
 	if len(locks) == 0 {
 		return
@@ -481,6 +481,11 @@ func (p *protection) check(d datum) {
 					silentReasons = append(silentReasons, fmt.Sprintf("protected-data: %s silent (may hold %s)", d, c))
 				}
 				continue
+			}
+			if escaped {
+				if ref, _ := p.escaped(a, c); ref != nil {
+					break
+				}
 			}
 			v, reason, ok := p.violates(a, c, locks)
 			if ok {

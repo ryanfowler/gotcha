@@ -100,7 +100,7 @@ func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, 
 		}
 	}
 	s.Routed = s.routed()
-	s.Gates, s.Gated = s.gates()
+	s.Gates, s.Holders, s.Gated = s.gates()
 	s.Makes, s.Reflects, s.Exposed, s.Fields = makes.made, makes.reflects, makes.exposed, makes.fields
 	return s.Summary
 }

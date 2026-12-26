@@ -146,6 +146,10 @@ func (a *dataAccess) object() ssa.Value {
 // slice whose contents the access uses, the object is the one with the field:
 //
 //	func (s *Store) All() map[string]int {
+//		s.mu.Lock()
+//		defer s.mu.Unlock()
+//		return s.items
+//	}
 func (a *dataAccess) owner() (engine.LockKey, bool) {
 	o := a.from
 	if o == nil || o.in == a.fi || o.recv == nil || a.data != o.data+"[*]" || strings.Contains(o.fieldPath, "[*]") {

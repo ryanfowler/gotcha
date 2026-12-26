@@ -1884,9 +1884,10 @@ The analysis changed in these ways:
 - The proofs of data races know more about locks. A deferred `Unlock` in a condition releases the lock that the caller cannot
   name. A boolean parameter can decide if a function gets a lock, as in `db.Txn(write bool)`. In the complete corpus, 8 more
   findings are `proven`, and all are real defects (minio, vault). A race is not `proven` if a middleware possibly holds a lock
-  around the handler.
+  around the handler, also if the middleware is a method of an interface, keeps the handler in a field, or gets a list of routes.
 - `map-use-after-unlock` can be `proven` if a method returns the map, as in `for k := range s.store.All()`. gotcha now knows which
   object has the map. `protected-data` gives no second finding for the same map.
+- gotcha does not stop with a stack overflow if a loop makes an error from the error of the iteration before (gitea).
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.
