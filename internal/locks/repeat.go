@@ -49,7 +49,7 @@ func (ds *deadlockState) checkRepeatedLocks(fi *lockset.FuncInfo) {
 			f := ds.emit(fi.Fn, report.RuleSelfDeadlock, acq.Pos, name, fmt.Sprintf("%s is locked again in the next iteration", name),
 				fmt.Sprintf("lock %s is acquired in a loop, and the next iteration acquires it again while it is held: %s", name, why),
 				[]report.Evidence{{Pos: acq.Pos, Label: fmt.Sprintf("%s acquired here in each iteration", name), Kind: report.StepConflict}, held})
-			assume(f, assumptions)
+			assume(f, append(assumptions, ds.heldAssumption(fi.Fn, acq.Key)...))
 		}
 	}
 }

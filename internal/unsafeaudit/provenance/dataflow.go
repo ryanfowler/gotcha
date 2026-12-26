@@ -895,7 +895,13 @@ func (a *pkgAnalysis) builtinResult(b *ssa.Builtin, args []ssa.Value, pos token.
 	case "Add": // unsafe.Add(ptr, len)
 		return a.lookup(args[0])
 	case "StringData":
-		if made, ok := args[0].(*ssa.Call); ok {
+		text := args[0]
+		if load, ok := text.(*ssa.UnOp); ok && load.Op == token.MUL {
+			if sole, ok := engine.SoleValue(load.X); ok {
+				text = sole
+			}
+		}
+		if made, ok := text.(*ssa.Call); ok {
 			if b, ok := made.Call.Value.(*ssa.Builtin); ok && b.Name() == "String" {
 				// unsafe.StringData(unsafe.String(ptr, n)) is ptr.
 				return a.lookup(made.Call.Args[0])

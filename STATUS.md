@@ -28,7 +28,7 @@ code near zero.
 | Independent races found, benchmark rules | 12 of 57 |
 | Default findings in the reviewed projects | 307 |
 | Of these, in correct code | 6 |
-| Default findings that are `proven` | 86 |
+| Default findings that are `proven` | 84 |
 | Of these, in correct code | 0 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -448,8 +448,8 @@ history.
 ```sh
 go test ./...
 
-# Proofs. The test runs small servers with the race detector.
-go test -run 'TestProofsOccur$' -v ./cmd/gotcha
+# Proofs. The tests run small programs with the race detector.
+go test -run 'TestProofsOccur$|Paths' -v ./cmd/gotcha
 
 # Precision. The script gets the projects at their reviewed commits.
 cmd/gotcha/testdata/corpus.sh /path/to/corpus
@@ -469,7 +469,8 @@ For each change to a rule:
 2. Compare the old and new versions on projects that are not in the corpus.
 3. Read the code of each finding that is new or lost.
 4. If the change is for a rule with proofs, add a server to `TestProofsOccur`: one in which
-   the defect occurs, or one in which it cannot occur.
+   the defect occurs, or one in which it cannot occur. For a defect that needs only one run, add
+   the program to `pathCases` and `repairs`. The tests then write its variants.
 
 ### Independent race fixes
 

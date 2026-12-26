@@ -90,9 +90,12 @@ func checkUseAfterError(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, wh
 				{Pos: use.pos, Label: "the code uses the " + what + " here", Kind: report.StepConflict},
 			})
 		if f != nil && use.shown && givesNil(c, &call.Call, what) {
-			if step.partial && what != fileInfo && what != response {
+			switch {
+			case step.partial && what != fileInfo && what != response:
 				f.Confirm(assumesOtherError)
-			} else {
+			case c.Outcomes().CanStop(call, use.instr):
+				f.Confirm(assumesReturn)
+			default:
 				f.Confirm()
 			}
 		}
@@ -103,6 +106,9 @@ func checkUseAfterError(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, wh
 // assumesOtherError is the assumption about a call whose code does not show which errors it gives. A call of the standard library
 // can fail for many reasons.
 const assumesOtherError = "The call can fail with an error for which the code continues."
+
+// assumesReturn is the assumption about a use after a call that possibly ends the program because of the failure.
+const assumesReturn = "The calls between the failure and this use return, and do not end the program."
 
 // neverGives has an error for a kind of result. The calls that give this result never fail with
 // this error, although code often examines it:

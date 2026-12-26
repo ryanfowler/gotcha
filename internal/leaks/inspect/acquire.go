@@ -217,10 +217,8 @@ type leakWitness struct {
 	ret  *ssa.Return
 	Pos  token.Pos
 	path []*ssa.BasicBlock
-	// Open is a branch of the path that possibly always goes the other way, where the defect does not occur. It is nil
-	// if a run surely takes the path. Holds is the result of its condition on the path.
-	Open  *ssa.If
-	Holds bool
+	// Open is a step of the path that possibly no run takes. It is nil if a run surely takes the path.
+	Open *outcome.Open
 }
 
 // Doubts returns the conditions that possibly prevent the path of w, as the assumptions of a finding.
@@ -228,7 +226,7 @@ func (c *Checker) Doubts(w *leakWitness) []string {
 	if w.Open == nil {
 		return nil
 	}
-	return []string{outcome.Doubt(c.Pass.Fset, w.Open, w.Holds)}
+	return []string{outcome.Doubt(c.Pass.Fset, w.Open)}
 }
 
 // leakOutcome describes either a proven leaking return or the reason the
@@ -796,7 +794,12 @@ func (a Acquisition) SearchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 	// The search continues after the first return with the resource, because the other paths tell if a run surely gets to
 	// such a return.
 	nodes := make(map[state]*outcome.Node[state])
-	var leaks []state // in the order of the search
+	stops := func(ssa.Instruction) bool { return false }
+	if a.Outcomes != nil {
+		stops = a.Outcomes.StopsAfter(startBlock)
+	}
+	stopsAt := make(map[state]ssa.CallInstruction) // calls that possibly do not return
+	var leaks []state                              // in the order of the search
 	var hitUnknownPos token.Pos
 	complete := true
 search:
@@ -822,6 +825,9 @@ search:
 				}
 				stopped = true
 				break
+			}
+			if stopsAt[cur.st] == nil && stops(instr) {
+				stopsAt[cur.st] = instr.(ssa.CallInstruction)
 			}
 			if _, ok := instr.(*ssa.Return); ok {
 				at.End = true
@@ -878,6 +884,9 @@ search:
 		if a.Outcomes != nil {
 			sure := map[state]bool{}
 			if complete {
+				for st := range stopsAt {
+					nodes[st] = &outcome.Node[state]{}
+				}
 				sure = outcome.Sure(nodes)
 			}
 			// A path is sure if the search can start at each of its places. Prefer such a path.
@@ -887,11 +896,12 @@ search:
 				end = leaks[i]
 			}
 			path := pathTo(end)
-			// From the last branch that is not sure, the rest of the path is sure. Thus this branch decides.
-			for i, st := range path[:len(path)-1] {
-				if nodes[st].Kind != outcome.Any && !sure[st] {
-					w.Open = st.block.Instrs[len(st.block.Instrs)-1].(*ssa.If)
-					w.Holds = path[i+1].block == st.block.Succs[0]
+			// From the last step that is not sure, the rest of the path is sure. Thus this step decides.
+			for i, st := range path {
+				if call := stopsAt[st]; call != nil {
+					w.Open = &outcome.Open{Call: call}
+				} else if i+1 < len(path) && nodes[st].Kind != outcome.Any && !sure[st] {
+					w.Open = &outcome.Open{Branch: st.block.Instrs[len(st.block.Instrs)-1].(*ssa.If), Holds: path[i+1].block == st.block.Succs[0]}
 				}
 			}
 		}
@@ -908,8 +918,8 @@ search:
 	return nil, "", token.NoPos
 }
 
-// asksAboutError reports whether the branch at the end of b asks a function about the error of a. The answer is possibly known
-// for a nil error, although one of the steps stops a test:
+// asksAboutError reports whether the branch at the end of b depends on the error of a in a way that FailedEdges does not know. The
+// answer is possibly known for a nil error, although one of the steps stops a test:
 //
 //	_, err := listen(addr)
 //	if !isAddrInUse(err) {
@@ -917,28 +927,64 @@ search:
 //	}
 func (a *Acquisition) asksAboutError(b *ssa.BasicBlock) bool {
 	branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
-	return ok && a.Err != nil && a.isAnswer(branch.Cond, 5)
+	return ok && a.Err != nil && !a.knownAnswer(branch.Cond) && a.dependsOnError(branch.Cond, make(map[ssa.Value]bool))
 }
 
-// isAnswer reports whether v is the answer of a function to a question about the error of a. FailedEdges knows the answers of the
-// packages os and errors. depth limits the search.
-func (a *Acquisition) isAnswer(v ssa.Value, depth int) bool {
-	if depth == 0 {
-		return false
-	}
-	switch x := v.(type) {
+// knownAnswer reports whether FailedEdges knows for which results of cond the error of a is not nil.
+func (a *Acquisition) knownAnswer(cond ssa.Value) bool {
+	switch x := cond.(type) {
 	case *ssa.UnOp:
-		return x.Op == token.NOT && a.isAnswer(x.X, depth-1)
+		return x.Op == token.NOT && a.knownAnswer(x.X)
 	case *ssa.BinOp:
-		return IsBasic(x.X.Type(), types.IsBoolean) && (a.isAnswer(x.X, depth-1) || a.isAnswer(x.Y, depth-1))
-	case *ssa.Phi:
-		return slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool { return a.isAnswer(edge, depth-1) })
+		_, isConst := x.Y.(*ssa.Const)
+		return isConst && (a.isError(x.X) || a.knownAnswer(x.X))
 	case *ssa.Call:
 		callee := x.Call.StaticCallee()
-		known := callee != nil && callee.Pkg != nil && (callee.Pkg.Pkg.Path() == "os" || callee.Pkg.Pkg.Path() == "errors")
-		return !known && slices.ContainsFunc(x.Call.Args, a.isError)
+		return callee != nil && callee.Pkg != nil && (callee.Pkg.Pkg.Path() == "os" || callee.Pkg.Pkg.Path() == "errors")
 	}
 	return false
+}
+
+// dependsOnError reports whether the code calculates v from the error of a. A closure or a variable can hold the error. seen has the
+// values that the search already examined.
+func (a *Acquisition) dependsOnError(v ssa.Value, seen map[ssa.Value]bool) bool {
+	if a.isError(v) {
+		return true
+	}
+	instr, ok := v.(ssa.Instruction)
+	if !ok || seen[v] || v == a.Call {
+		return false
+	}
+	seen[v] = true
+	switch x := v.(type) {
+	case *ssa.Alloc:
+		return a.holdsError(v, seen)
+	case *ssa.UnOp:
+		if variable, ok := x.X.(*ssa.Alloc); ok && x.Op == token.MUL {
+			// The variable can have only the value of one store here.
+			for _, ref := range *variable.Referrers() {
+				if store, ok := ref.(*ssa.Store); ok && store.Addr == variable && slices.Contains(LoadsOf(store.Val), v) {
+					return a.dependsOnError(store.Val, seen)
+				}
+			}
+		}
+	}
+	return slices.ContainsFunc(instr.Operands(nil), func(op *ssa.Value) bool { return *op != nil && a.dependsOnError(*op, seen) })
+}
+
+// holdsError reports whether the code stores a value that depends on the error of a at the address addr, or in a part of it.
+func (a *Acquisition) holdsError(addr ssa.Value, seen map[ssa.Value]bool) bool {
+	return slices.ContainsFunc(*addr.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.Store:
+			return x.Addr == addr && a.dependsOnError(x.Val, seen)
+		case *ssa.FieldAddr:
+			return a.holdsError(x, seen)
+		case *ssa.IndexAddr:
+			return x.X == addr && a.holdsError(x, seen)
+		}
+		return false
+	})
 }
 
 // initialPhiMasks propagates phi-carrying-edge masks from a.call through

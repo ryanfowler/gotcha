@@ -340,7 +340,10 @@ func (c *checker) applyCall(call *ssa.Call, held *heldLocks, shared *bool) bool 
 				}
 			}
 		}
-		found = acquires(callee)
+		found = acquires(callee) || slices.ContainsFunc(common.Args, func(arg ssa.Value) bool {
+			fn := engine.FuncValue(arg) // the callee can call it
+			return fn != nil && c.locks[fn] != nil && acquires(fn)
+		})
 	} else if callees := c.prog.Callees(call); len(callees) > 0 {
 		found = slices.ContainsFunc(callees, acquires)
 	} else {

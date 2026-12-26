@@ -38,12 +38,12 @@ func (r *Results) inOrder(steps []ssa.Instruction) (assumptions []string, possib
 		if steps[i] == steps[i-1] {
 			continue
 		}
-		open, holds, found := r.WayTo(steps[i-1], steps[i], nil)
+		open, found := r.WayTo(steps[i-1], steps[i], nil, nil)
 		if !found {
 			return nil, false
 		}
 		if open != nil && len(assumptions) == 0 {
-			assumptions = []string{Doubt(r.pass.Fset, open, holds)}
+			assumptions = []string{Doubt(r.pass.Fset, open)}
 		}
 	}
 	return assumptions, true
@@ -55,9 +55,9 @@ func (r *Results) Again(step ssa.Instruction, stop func(ssa.Instruction) bool) (
 	w := r.after(step)
 	w.end = func(instr ssa.Instruction) bool { return instr == step }
 	w.stop = stop
-	open, holds, found := r.find(w, step)
+	open, found := r.find(w, step)
 	if open != nil {
-		assumptions = []string{Doubt(r.pass.Fset, open, holds)}
+		assumptions = []string{Doubt(r.pass.Fset, open)}
 	}
 	return assumptions, found
 }

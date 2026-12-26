@@ -173,7 +173,11 @@ func checkEarlyUse(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, what st
 		f := c.Emit(fn, report.RuleEarlyUse, use.pos, engine.Frame(fn).RelString(c.Pass.Pkg), title,
 			fmt.Sprintf("the %s from %s is nil if the call fails, and %s; %s", what, source, consequence, fix), evidence)
 		if f != nil && use.shown && givesNil(c, &call.Call, what) {
-			f.Confirm()
+			if c.Outcomes().CanStop(call, use.instr) {
+				f.Confirm(assumesReturn)
+			} else {
+				f.Confirm()
+			}
 		}
 		return
 	}
@@ -226,6 +230,7 @@ func holds(x, v ssa.Value) bool {
 
 // nilUse is code that panics if a value is nil. The zero value is no such code.
 type nilUse struct {
+	instr    ssa.Instruction
 	pos      token.Pos
 	deferred bool // the code is a deferred call that panics at the end of the function
 	// shown is false if the panic depends on the code of a method that is not known: a method can work for nil.
@@ -235,7 +240,7 @@ type nilUse struct {
 // panicsOnNil returns the code of instr that panics if v is nil when instr runs.
 func panicsOnNil(instr ssa.Instruction, v ssa.Value) nilUse {
 	if field, ok := instr.(*ssa.FieldAddr); ok && holds(field.X, v) {
-		return nilUse{pos: field.Pos(), shown: true}
+		return nilUse{instr: instr, pos: field.Pos(), shown: true}
 	}
 	call, ok := instr.(ssa.CallInstruction)
 	if !ok {
@@ -246,18 +251,18 @@ func panicsOnNil(instr ssa.Instruction, v ssa.Value) nilUse {
 	// so a nil interface panics immediately rather than when the function returns.
 	if common.IsInvoke() {
 		if holds(common.Value, v) {
-			return nilUse{pos: call.Pos(), shown: true}
+			return nilUse{instr: instr, pos: call.Pos(), shown: true}
 		}
 		return nilUse{}
 	}
 	_, deferred := instr.(*ssa.Defer)
 	if callee := common.StaticCallee(); callee != nil && callee.Signature.Recv() != nil && len(common.Args) > 0 && holds(common.Args[0], v) {
-		return nilUse{call.Pos(), deferred, readsReceiver(common)}
+		return nilUse{instr: instr, pos: call.Pos(), deferred: deferred, shown: readsReceiver(common)}
 	}
 	if closure, ok := common.Value.(*ssa.MakeClosure); ok && deferred {
 		for _, inner := range closure.Fn.(*ssa.Function).Blocks[0].Instrs {
 			if use := panicsOnNil(inner, v); use.pos.IsValid() {
-				use.deferred = true
+				use.instr, use.deferred = instr, true
 				return use
 			}
 		}

@@ -373,6 +373,9 @@ value that the defect needs. The finding is then `likely`, and an assumption nam
 The condition at reader.go:41 can be true at this time.
 ```
 
+A step that possibly ends the program, such as `os.Exit` under a condition, has the same effect. gotcha takes it that a function
+returns if it cannot see the source, such as the method of an interface. The exceptions are names such as `Fatal` and `Panic`.
+
 Some rules need no second run for a proof, but only a part of their findings is `proven`:
 
 - Rules about several steps in one function, such as `resource-leak`, `goroutine-race`, `missing-unlock`, or `double-close`:
@@ -916,6 +919,11 @@ deadlock that occurs. A server without one must have no proof. The test `TestPat
 the same for defects that need only one run. It looks for a file that stays open, a goroutine
 that does not end, a race, a deadlock, or a panic. The two tests have a program with the defect for
 each rule that can be `proven`, and a similar program without a proof.
+
+Two tests write more programs. `TestRewrittenPathsOccur` writes each correct program in other ways
+that do the same, for example with a negated condition or with a function literal. `TestRepairedPaths`
+takes programs with a defect and adds the missing step in many ways, for example in a helper
+function or in a deferred call. The tests run each program. If the defect does not occur, gotcha must have no proof.
 
 ## License
 

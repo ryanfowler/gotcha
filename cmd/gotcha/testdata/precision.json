@@ -524,8 +524,7 @@
         "file": "test/e2e/framework/test_context.go",
         "symbol": "AfterReadingAllFlags",
         "code": "if tempFile, err := os.CreateTemp(os.TempDir(), \"kubeconfig-\"); err == nil {",
-        "why": "The code uses only the name of the file. No code closes the file.",
-        "proven": true
+        "why": "The code uses only the name of the file. No code closes the file."
       },
       {
         "rule": "resource-leak",
@@ -1919,8 +1918,7 @@
         "file": "pkg/provider/file/file.go",
         "symbol": "(*Provider).addWatcher",
         "code": "watcher, err := fsnotify.NewWatcher()",
-        "why": "If Add fails, the function returns before it starts the goroutine that closes the watcher.",
-        "proven": true
+        "why": "If Add fails, the function returns before it starts the goroutine that closes the watcher."
       },
       {
         "rule": "short-read",
