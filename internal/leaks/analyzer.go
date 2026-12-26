@@ -394,7 +394,6 @@ var checks = []checkEntry{
 	{report.RuleLostUpdate, misuse.CheckLostUpdates},
 	{report.RuleHostInLink, security.CheckHostLinks},
 	{report.RulePlainCookie, security.CheckPlainCookies},
-	{report.RuleEmptyCode, security.CheckEmptyCodes},
 	{report.RuleIgnoredRequest, errcheck.CheckIgnoredRequestErrors},
 	{report.RuleLostQueryError, resource.CheckLostQueryErrors},
 	{report.RuleRequestStopsServer, security.CheckRequestPanics},

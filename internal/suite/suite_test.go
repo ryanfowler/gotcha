@@ -458,7 +458,7 @@ func findRules(file *ast.File, used map[string]bool) {
 }
 
 func TestDepMayExportFacts(t *testing.T) {
-	s, err := New(config(nil, nil))
+	s, err := New(config([]string{"all"}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -17,15 +17,6 @@ var (
 	makesHMAC = engine.NewFuncSet(map[string]string{"crypto/hmac": "New"})
 	// comparesSecrets matches the functions that compare two texts, also two empty texts.
 	comparesSecrets = engine.NewFuncSet(map[string]string{"crypto/subtle": "ConstantTimeCompare", "crypto/hmac": "Equal", "bytes": "Equal"})
-	// namesSecretSetting matches the names of variables of the environment for a secret, without underscores. CACHE_KEY is not
-	// one of them. A handler only repeats a text of the request after it compares a verify token, so namesNoSecret has it.
-	namesSecretSetting = inspect.NameWords{
-		Is:       inspect.Words("key"),
-		Contains: inspect.Words("secret passw token apikey authkey adminkey accesskey masterkey servicekey internalkey"),
-	}
-	namesNoSecret = inspect.NameWords{Contains: inspect.Words("public verif url host mode type enable")}
-	// readsPathPart has the names of the methods that read a part of the path.
-	readsPathPart = inspect.Words("PathValue Param Params ByName")
 	// staysEmpty matches the functions that give an empty text for an empty text.
 	staysEmpty = engine.NewFuncSet(map[string]string{"strings": "TrimSpace TrimPrefix TrimSuffix Trim ToLower ToUpper"})
 )
@@ -51,7 +42,7 @@ func CheckMissingSecrets(c *inspect.Checker) {
 		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			if sides, ok := comparedTexts(instr); ok {
 				for i, side := range sides {
-					if text := requestSecret(side); text != nil && !examinesEmpty(text, instr) {
+					if text := loginText(side); text != nil && !examinesEmpty(text, instr) {
 						m.examineCompared(fn, instr, sides[1-i])
 					}
 				}
@@ -74,7 +65,7 @@ type missingSecrets struct {
 // examineCompared reports the secret v if it can be empty. instr compares it with a text of a request.
 func (m *missingSecrets) examineCompared(fn *ssa.Function, instr ssa.Instruction, v ssa.Value) {
 	name, read := m.missing(v)
-	if !namesSecretSetting.Matches(strings.ReplaceAll(name, "_", "")) || namesNoSecret.Matches(name) {
+	if name == "" {
 		return
 	}
 	m.report(fn, name, read, instr.Pos(), "each client can log in if a setting is missing",
@@ -178,8 +169,19 @@ func comparedTexts(instr ssa.Instruction) (sides [2]ssa.Value, ok bool) {
 	return sides, false
 }
 
-// requestSecret returns the text of a request, if v is this text, or a part of it that is empty for an empty text.
-func requestSecret(v ssa.Value) ssa.Value {
+// loginText returns the standard header with which a client logs in, or the password of a basic login, if v is this text, or a
+// part of it that is empty for an empty text. Other texts of a request can be equal to a setting without an effect on the login.
+func loginText(v ssa.Value) ssa.Value {
+	text := requestText(v)
+	if call, ok := text.(*ssa.Call); ok && !isLoginHeader(call) {
+		return nil
+	}
+	return text
+}
+
+// requestText returns the text of a request, or the password of a basic login, if v is this text, or a part of it that is
+// empty for an empty text. It returns nil for other values.
+func requestText(v ssa.Value) ssa.Value {
 	for range inspect.MaxTextSteps {
 		switch x := engine.Origin(v).(type) {
 		case *ssa.Call:
@@ -188,7 +190,7 @@ func requestSecret(v ssa.Value) ssa.Value {
 				v = x.Call.Args[0]
 				continue
 			}
-			if partFlow.isText(x) && !slices.Contains(readsPathPart, callee.Name()) { // a route does not match an empty part of a path
+			if partFlow.isText(x) {
 				return x
 			}
 		case *ssa.Extract: // _, password, ok := r.BasicAuth()
@@ -403,7 +405,7 @@ func (s *secretSettings) examinesSetting(v ssa.Value, depth int) bool {
 			return !ok || s.reads[variable] == nil
 		case *ssa.BinOp:
 			sides, ok := comparedTexts(x)
-			return !ok || requestSecret(sides[0]) == nil && requestSecret(sides[1]) == nil
+			return !ok || requestText(sides[0]) == nil && requestText(sides[1]) == nil
 		case *ssa.Call:
 			callee := engine.CalleeOf(&x.Call)
 			if staysEmpty.HasFunc(callee) {
