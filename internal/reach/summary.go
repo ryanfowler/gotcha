@@ -75,6 +75,12 @@ type Summary struct {
 	Gated  bool     `json:"gated,omitempty"`
 	// Reflects is true if the package also makes objects of types that Makes cannot tell.
 	Reflects bool `json:"reflects,omitempty"`
+	// Fields holds, for each struct type of the package, the types of the fields that are structs, pointers to structs with "*"
+	// before the name, or interfaces with the constant behind before the name.
+	Fields map[string]map[string]string `json:"fields,omitempty"`
+	// Exposed holds, for each type, the interfaces to which the package converts a value of the type, or a value of which it is a part.
+	// The type can also be an interface. The conversions for functions that only read the value do not count.
+	Exposed map[string][]string `json:"exposed,omitempty"`
 	// Initial holds the function of each call in the initial value of a package variable.
 	Initial []string `json:"initial,omitempty"`
 	// Dynamic holds the functions that call a function value, or give one to a function of another package.

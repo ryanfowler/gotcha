@@ -440,6 +440,8 @@ after code that can wait, such as an operation on a channel: the channel can be 
 The program can make two objects of one type, such as two servers. Then two runs can
 use different objects. The object is the same if the code gives one value to both runs, or
 if the program has only one place that makes such an object, and runs it one time.
+gotcha then knows the object also if the two runs get it through the fields of different
+objects.
 Otherwise, the finding is `likely`, and an assumption tells this.
 
 gotcha assumes that a handler gets requests if the code gives it to a function that

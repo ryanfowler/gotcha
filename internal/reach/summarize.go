@@ -101,7 +101,7 @@ func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, 
 	}
 	s.Routed = s.routed()
 	s.Gates, s.Gated = s.gates()
-	s.Makes, s.Reflects = makes.made, makes.reflects
+	s.Makes, s.Reflects, s.Exposed, s.Fields = makes.made, makes.reflects, makes.exposed, makes.fields
 	return s.Summary
 }
 
@@ -184,7 +184,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 				s.box(id, box)
 			}
 			if x, ok := instr.(*ssa.ChangeInterface); ok {
-				from, to := types.TypeString(x.X.Type(), nil), types.TypeString(x.Type(), nil)
+				from, to := nameOf(x.X.Type()), nameOf(x.Type())
 				if !slices.Contains(s.Widened[to], from) {
 					s.Widened[to] = append(s.Widened[to], from)
 				}
@@ -302,7 +302,7 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 		if !ok {
 			return // a type parameter
 		}
-		c.Iface = types.TypeString(common.Value.Type(), nil)
+		c.Iface = nameOf(common.Value.Type())
 		c.Method = methodKey(common.Method)
 		if s.Ifaces[c.Iface] == nil {
 			for i := range iface.NumMethods() {
@@ -434,7 +434,7 @@ func onlyPrinted(box *ssa.MakeInterface) bool {
 // record adds the methods of t to Boxed. It returns the method ServeHTTP of t if t
 // itself has one that handles a request, or "".
 func (s *summarizer) record(t types.Type) (handler string) {
-	name := types.TypeString(t, nil)
+	name := nameOf(t)
 	if known, ok := s.handlers[name]; ok {
 		return known
 	}
@@ -686,7 +686,7 @@ func typeName(t types.Type) string {
 	if !refers(t) || isController(engine.Deref(t)) {
 		return ""
 	}
-	return types.TypeString(engine.Deref(t), nil)
+	return nameOf(engine.Deref(t))
 }
 
 // isController reports whether t embeds the controller type of Beego, which

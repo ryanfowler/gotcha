@@ -184,22 +184,61 @@ type making struct {
 // instances finds where a package makes objects of the struct types.
 type instances struct {
 	prog   *engine.Program
-	made   map[string]making   // by the name of the type
-	filled map[types.Type]bool // the arguments of fill
+	made   map[string]making // by the name of the type
+	filled map[string]bool   // the names of the arguments of fill
+	// exposed holds, for the name of a type, the interfaces to which the package converts its values; see Summary.Exposed.
+	exposed map[string][]string
 	// reflects is true if the package makes objects of types that only a run shows.
 	reflects bool
+	// fields holds the types of the fields of the struct types; see Summary.Fields.
+	fields map[string]map[string]string
 }
 
 func newInstances(prog *engine.Program, pkg *ssa.Package) *instances {
-	s := &instances{prog: prog, made: make(map[string]making), filled: make(map[types.Type]bool)}
+	s := &instances{prog: prog, made: make(map[string]making), filled: make(map[string]bool), exposed: make(map[string][]string), fields: make(map[string]map[string]string)}
 	init := pkg.Func("init")
 	for _, member := range pkg.Members {
+		if t, ok := member.(*ssa.Type); ok {
+			s.addFields(t.Type())
+		}
 		if g, ok := member.(*ssa.Global); ok {
 			s.add(engine.Deref(g.Type()), init, false)
 		}
 	}
 	s.function(init)
 	return s
+}
+
+// behind comes before the name of an interface in Summary.Fields.
+const behind = "behind "
+
+// addFields records the fields of a struct type that have a named struct type or interface, or a pointer to one, of a package that
+// is not in the standard library.
+func (s *instances) addFields(t types.Type) {
+	x, ok := t.Underlying().(*types.Struct)
+	if !ok {
+		return
+	}
+	fields := make(map[string]string)
+	for field := range x.Fields() {
+		elem, pointer := field.Type(), ""
+		if p, ok := elem.Underlying().(*types.Pointer); ok {
+			elem, pointer = p.Elem(), "*"
+		}
+		named, ok := types.Unalias(elem).(*types.Named)
+		if !ok || named.Obj().Pkg() == nil || engine.IsStdlibPkg(named.Obj().Pkg().Path()) {
+			continue
+		}
+		switch named.Underlying().(type) {
+		case *types.Struct:
+			fields[field.Name()] = pointer + nameOf(named)
+		case *types.Interface:
+			fields[field.Name()] = behind + nameOf(named)
+		}
+	}
+	if len(fields) > 0 {
+		s.fields[nameOf(t)] = fields
+	}
 }
 
 // function adds the objects that fn makes. An object that cannot leave fn does not count.
@@ -223,6 +262,14 @@ func (s *instances) function(fn *ssa.Function) {
 				if iface, ok := x.Type().Underlying().(*types.Interface); ok && iface.Empty() {
 					s.reflected(x, fn)
 				}
+				s.expose(x, x.X.Type())
+			case *ssa.ChangeInterface:
+				s.expose(x, x.X.Type())
+			case *ssa.TypeAssert:
+				from, ok := x.X.Type().Underlying().(*types.Interface)
+				if ok && !from.Empty() && types.IsInterface(x.AssertedType) {
+					s.exposeAll(x.X.Type(), nameOf(x.AssertedType))
+				}
 			case ssa.CallInstruction:
 				s.call(x.Common().StaticCallee(), fn)
 			}
@@ -244,7 +291,8 @@ func (s *instances) call(callee, fn *ssa.Function) {
 	for _, t := range callee.TypeArgs() {
 		s.add(t, fn, true)
 		if !slices.Contains(plain, path) {
-			s.fill(t, fn, 0)
+			s.fill(t, fn)
+			s.exposeAll(t, "any") // the function can use reflect.TypeFor
 		}
 	}
 }
@@ -255,13 +303,95 @@ var plain = []string{"cmp", "iter", "maps", "slices", "sync"}
 // makers are the functions and methods of reflect that make objects.
 var makers = []string{"New", "MakeSlice", "MakeMap", "MakeMapWithSize", "Append", "AppendSlice", "Grow", "Zero"}
 
-// maxFill limits the steps from a value to the objects that other code can make for it.
-const maxFill = 4
+// expose records that code can get the type of a value from an interface: the code converts a value of type from to iface.
+func (s *instances) expose(iface ssa.Value, from types.Type) {
+	if !onlyRead(iface) {
+		s.exposeAll(from, nameOf(iface.Type()))
+	}
+}
+
+// exposeAll records that the interface with the name to leads to the type t, and to all the types that code can find in t with
+// reflection. This includes the types of fields that are not exported, and those of the parameters and the results of a function.
+func (s *instances) exposeAll(t types.Type, to string) {
+	switch x := types.Unalias(t).(type) {
+	case *types.Pointer:
+		s.exposeAll(x.Elem(), to)
+	case *types.Slice:
+		s.exposeAll(x.Elem(), to)
+	case *types.Array:
+		s.exposeAll(x.Elem(), to)
+	case *types.Chan:
+		s.exposeAll(x.Elem(), to)
+	case *types.Map:
+		s.exposeAll(x.Key(), to)
+		s.exposeAll(x.Elem(), to)
+	case *types.Struct:
+		for field := range x.Fields() {
+			s.exposeAll(field.Type(), to)
+		}
+	case *types.Signature:
+		for _, tuple := range []*types.Tuple{x.Params(), x.Results()} {
+			for v := range tuple.Variables() {
+				s.exposeAll(v.Type(), to)
+			}
+		}
+	case *types.Named:
+		for arg := range x.TypeArgs().Types() {
+			s.exposeAll(arg, to)
+		}
+		if !types.IsInterface(x) && engine.IsStdlibPkg(x.Obj().Pkg().Path()) {
+			return
+		}
+		name := nameOf(x)
+		if !slices.Contains(s.exposed[name], to) {
+			s.exposed[name] = append(s.exposed[name], to)
+			s.exposeAll(x.Underlying(), to)
+		}
+	case *types.Interface:
+		if name := nameOf(x); name != to && !slices.Contains(s.exposed[name], to) {
+			s.exposed[name] = append(s.exposed[name], to)
+		}
+	}
+}
+
+// readers holds the packages whose functions do not keep their arguments of type any, and do not give them to other functions.
+// The function fmt.Errorf is an exception: the error that it makes keeps an argument.
+// An error of encoding/json or encoding/xml can have the type of an argument. The analysis does not follow this type: programs only
+// put it into messages.
+var readers = []string{"encoding/json", "encoding/xml", "fmt", "log"}
+
+// onlyRead reports whether the code uses v only as an argument of functions of the readers, also as one of a variable number of
+// arguments.
+func onlyRead(v ssa.Value) bool {
+	return !slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.DebugRef:
+			return false
+		case ssa.CallInstruction:
+			callee := x.Common().StaticCallee()
+			return !slices.Contains(readers, packagePath(callee)) || callee.Name() == "Errorf"
+		case *ssa.Store:
+			element, ok := x.Addr.(*ssa.IndexAddr)
+			if !ok {
+				return true
+			}
+			list, ok := element.X.(*ssa.Alloc)
+			return !ok || slices.ContainsFunc(*list.Referrers(), func(use ssa.Instruction) bool {
+				if _, ok := use.(*ssa.IndexAddr); ok {
+					return false
+				}
+				arguments, ok := use.(*ssa.Slice)
+				return !ok || !onlyRead(arguments)
+			})
+		}
+		return true
+	})
+}
 
 // reflected adds the objects that other code can make if it gets the value of box, as
 // json.Unmarshal(data, &servers) does. The value itself is no new object. But a package that
 // is not in the standard library can also copy it, and reflect can make one from its type.
-// The packages of the program have the field reflects for this.
+// The packages of the program have the fields exposed and reflects for this.
 func (s *instances) reflected(box *ssa.MakeInterface, fn *ssa.Function) {
 	elem := engine.Deref(box.X.Type())
 	for _, callee := range receivers(box) {
@@ -269,7 +399,7 @@ func (s *instances) reflected(box *ssa.MakeInterface, fn *ssa.Function) {
 			s.add(elem, fn, true)
 		}
 	}
-	s.fill(elem, fn, 0)
+	s.fill(elem, fn)
 }
 
 // receivers returns the functions that get the value v as an argument, also as one of
@@ -295,18 +425,28 @@ func receivers(v ssa.Value) []*ssa.Function {
 	return out
 }
 
+// nameOf returns the name of t for the whole program. A type and its aliases have one name.
+func nameOf(t types.Type) string {
+	t = types.Unalias(t)
+	if ptr, ok := t.(*types.Pointer); ok {
+		return "*" + nameOf(ptr.Elem())
+	}
+	return types.TypeString(t, nil)
+}
+
 // fill adds the objects that code can make to give a value of type t its contents.
-func (s *instances) fill(t types.Type, fn *ssa.Function, depth int) {
-	if depth > maxFill || s.filled[t] {
+func (s *instances) fill(t types.Type, fn *ssa.Function) {
+	name := nameOf(t)
+	if s.filled[name] {
 		return
 	}
-	s.filled[t] = true
+	s.filled[name] = true
 	var part types.Type
 	switch x := t.Underlying().(type) {
 	case *types.Struct:
 		for field := range x.Fields() {
-			if field.Exported() {
-				s.fill(field.Type(), fn, depth+1)
+			if field.Exported() || field.Embedded() {
+				s.fill(field.Type(), fn)
 			}
 		}
 		return
@@ -322,7 +462,7 @@ func (s *instances) fill(t types.Type, fn *ssa.Function, depth int) {
 		return
 	}
 	s.add(part, fn, true)
-	s.fill(part, fn, depth+1)
+	s.fill(part, fn)
 }
 
 // packagePath returns the path of the package that declares fn, or "". fn can be nil.
@@ -343,7 +483,8 @@ func (s *instances) add(t types.Type, fn *ssa.Function, many bool) {
 		s.add(x.Elem(), fn, true)
 	case *types.Struct:
 		if _, ok := types.Unalias(t).(*types.Named); ok {
-			name := types.TypeString(t, nil)
+			name := nameOf(t)
+			many = many || isController(t)
 			_, again := s.made[name]
 			if again && s.made[name].Many {
 				return // this is also true for its parts
@@ -361,7 +502,28 @@ func (s *instances) add(t types.Type, fn *ssa.Function, many bool) {
 // the program. The packages must show all the code that makes such objects.
 func (p *Program) oneObject(typ string) bool {
 	m, ok := p.makes[typ]
-	return ok && p.whole && !p.reflects && p.pkgs[packageOf(typ)] && !m.Many && p.runsOnce(m.Func)
+	return ok && p.whole && p.pkgs[packageOf(typ)] && !m.Many && !p.copies(typ) && p.runsOnce(m.Func)
+}
+
+// copies reports whether the program can possibly make objects of a type with package reflect. The code for this needs a value of
+// the type in an empty interface. The value can come there through other interfaces.
+func (p *Program) copies(typ string) bool {
+	if !p.reflects {
+		return false
+	}
+	seen, work := map[string]bool{typ: true}, []string{typ}
+	for i := 0; i < len(work); i++ {
+		if work[i] == "any" || work[i] == "interface{}" {
+			return true
+		}
+		for _, iface := range p.exposed[work[i]] {
+			if !seen[iface] {
+				seen[iface] = true
+				work = append(work, iface)
+			}
+		}
+	}
+	return false
 }
 
 // runsOnce reports whether the program calls the function fn at most one time. It is
@@ -400,11 +562,52 @@ func isInit(fn string) bool {
 	return name == "init" && !strings.HasPrefix(fn, "(") && !strings.Contains(fn, "$")
 }
 
-// sameInstance reports whether two arrivals at one path start with one object. Two
-// requests for one handler do, although its object can have no name.
-func (p *Program) sameInstance(a, b arrival) bool {
-	root := p.syms.str(a.root)
-	return sameValue(p.syms.str(a.of), p.syms.str(b.of)) || a.of == b.of && a.from.handler == b.from.handler || strings.HasPrefix(root, "var ") || p.oneObject(root)
+// sameInstance reports whether the objects of two arrivals at one path are one object, if the paths start at root. They are if
+// the runs start with one object: two requests for one handler do, although its object can have no name.
+func (p *Program) sameInstance(a, b arrival, root string) bool {
+	return strings.HasPrefix(root, "var ") || p.oneObject(root) ||
+		sameValue(p.syms.str(a.of), p.syms.str(b.of)) || a.of == b.of && a.from.handler == b.from.handler
+}
+
+// nearest returns the shortest name of the object at a path from root. Each step of the path can come to a type of which the
+// program makes only one object. All the paths to this object then have the same name.
+func (p *Program) nearest(root, path string) (string, string) {
+	typ, rest := root, path
+	for rest != "" {
+		step, more, _ := strings.Cut(rest, ".")
+		next := p.fields[typ][step]
+		if next == "" {
+			break
+		}
+		name, pointer := strings.CutPrefix(next, "*")
+		if iface, ok := strings.CutPrefix(next, behind); ok {
+			name, pointer = p.soleBehind(iface), true
+		}
+		typ, rest = name, more
+		if pointer && p.oneObject(typ) {
+			root, path = typ, rest
+		}
+	}
+	return root, path
+}
+
+// soleBehind returns the type T if only pointers to T can be behind an interface, or "".
+func (p *Program) soleBehind(iface string) string {
+	if len(p.ifaces[iface]) == 0 || p.open(iface, 0) {
+		return ""
+	}
+	types := p.behindInterface(iface)
+	if len(types) != 1 {
+		return ""
+	}
+	for _, name := range p.ifaces[iface] {
+		m := types[0][name]
+		if receiver, ok := strings.CutPrefix(m.Func, "(*"); ok && m.Path == "" { // T itself has the method
+			typ, _, _ := strings.Cut(receiver, ")")
+			return typ
+		}
+	}
+	return ""
 }
 
 // joinMakes adds the places of one package to those of the program.
