@@ -812,7 +812,7 @@
         "file": "cmd/config-current.go",
         "symbol": "lookupConfigs",
         "code": "globalBucketFederation = etcdCfg.PathPrefix == \"\" && etcdCfg.Enabled",
-        "why": "Each change of the configuration through the admin API assigns globalDNSConfig. Other requests read it without a lock.",
+        "why": "Each change of the configuration through the admin API assigns globalBucketFederation. Other requests read it without a lock.",
         "proven": true
       },
       {
