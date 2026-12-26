@@ -341,6 +341,22 @@ func start(mode string) {
 	}
 }
 `},
+	// Two calls can share the number.
+	{name: "exclusiveshared", rule: report.RuleGoroutineRace, code: `
+type box struct{ n *int }
+
+func demo() { n := 0; start("a", &n); start("c", &n) }
+
+func start(mode string, n *int) {
+	b := box{n}
+	if mode == "a" {
+		go func() { *b.n++ }()
+	}
+	if mode == "b" {
+		go func() { fmt.Println(*b.n) }()
+	}
+}
+`},
 	{name: "deferredread", rule: report.RuleGoroutineRace, code: `
 func demo() { start(true, false); start(false, true) }
 

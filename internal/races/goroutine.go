@@ -90,7 +90,7 @@ func (c *checker) checkGoroutines(s *summary) {
 		var steps *doubt // about a run that does the two steps in s.fn
 		if start != nil {
 			steps = c.doubtOfSteps(start, cmp.Or(second, y.step()), second != nil, y.loc)
-			if alloc, ok := x.loc.Root.(*ssa.Alloc); ok && alloc.Parent() == s.fn && steps == noRun {
+			if steps == noRun && inVariable(x.loc, s.fn) {
 				return // two calls of the function have different variables
 			}
 		}

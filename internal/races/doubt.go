@@ -63,6 +63,13 @@ func (c *checker) doubtOfSteps(start, other ssa.Instruction, anyOrder bool, loc 
 	return &doubt{open, holds}
 }
 
+// inVariable reports whether the memory at loc is a part of a variable of fn. Memory behind a pointer or in a slice is not:
+// it can be from outside.
+func inVariable(loc engine.Location, fn *ssa.Function) bool {
+	alloc, ok := loc.Root.(*ssa.Alloc)
+	return ok && alloc.Parent() == fn && !strings.ContainsAny(loc.Path, "*[")
+}
+
 // step returns the instruction of the function that decides if the access runs: a defer statement for an access at the end
 // of the function.
 func (a *access) step() ssa.Instruction {
