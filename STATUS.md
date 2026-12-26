@@ -410,6 +410,9 @@ history.
 ```sh
 go test ./...
 
+# Proofs. The test runs small servers with the race detector.
+go test -run 'TestProofsOccur$' -v ./cmd/gotcha
+
 # Precision. The script gets the projects at their reviewed commits.
 cmd/gotcha/testdata/corpus.sh /path/to/corpus
 GOTCHA_CORPUS=/path/to/corpus go test -run 'TestPrecision$' -v -timeout 2h ./cmd/gotcha
@@ -427,6 +430,8 @@ For each change to a rule:
 1. Run both tests.
 2. Compare the old and new versions on projects that are not in the corpus.
 3. Read the code of each finding that is new or lost.
+4. If the change is for a rule with proofs, add a server to `TestProofsOccur`: one in which
+   the defect occurs, or one in which it cannot occur.
 
 ### Independent race fixes
 
