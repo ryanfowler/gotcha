@@ -80,17 +80,16 @@ func visitFiber(pass *analysis.Pass, fn *ssa.Function, add func(pos token.Pos, c
 					add(x.Pos(), "the "+partOfRequest(text)+" is not a UUID", "")
 				}
 			}
+		case *ssa.BinOp: // total / limit
+			if read := zeroDivisor(x); read != nil && hasFiberContext(fn) {
+				add(x.Pos(), "the parameter "+numberKey(read)+" is 0", "")
+			}
 		case *ssa.TypeAssert:
-			if x.CommaOk || !hasFiberContext(fn) {
+			if !hasFiberContext(fn) {
 				return false
 			}
-			entry, ok := engine.Origin(x.X).(*ssa.Lookup)
-			if !ok {
-				return false
-			}
-			key, isConst := inspect.StringConst(entry.Index)
-			data, ok := rootOf(entry.X).(*ssa.Alloc)
-			if !isConst || !ok || messageCall(nil, data, x, 0) == nil || examinesEntryOf(pass, data, key) {
+			key, data := unexaminedEntry(pass, x)
+			if data == nil {
 				return false
 			}
 			add(x.Pos(), "the request has no correct value for \""+key+"\"", "")

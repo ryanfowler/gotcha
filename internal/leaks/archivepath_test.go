@@ -143,3 +143,103 @@ func GoodRoot(r *zip.Reader, root *os.Root) {
 func GoodWrite(header *tar.Header, w *tar.Writer) { w.WriteHeader(header) }
 `)
 }
+
+func TestArchiveLinkEscape(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleArchivePath, `package p
+
+import (
+	"archive/tar"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+func Bad(r *tar.Reader, dir string) error {
+	for {
+		header, err := r.Next()
+		if err != nil {
+			return err
+		}
+		path := filepath.Join(dir, header.Name)
+		if !strings.HasPrefix(path, dir+"/") {
+			return errors.New("wrong name")
+		}
+		switch header.Typeflag {
+		case tar.TypeSymlink:
+			if err := os.Symlink(header.Linkname, path); err != nil { // want "the archive selects the target of this link, and a later file of the archive can have a path through the link"
+				return err
+			}
+		case tar.TypeReg:
+			file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o644)
+			if err != nil {
+				return err
+			}
+			io.Copy(file, r)
+			file.Close()
+		}
+	}
+}
+
+func GoodTarget(r *tar.Reader, dir string) error {
+	for {
+		header, err := r.Next()
+		if err != nil {
+			return err
+		}
+		path := filepath.Join(dir, header.Name)
+		if !strings.HasPrefix(path, dir+"/") || !strings.HasPrefix(filepath.Join(filepath.Dir(path), header.Linkname), dir+"/") {
+			return errors.New("wrong name")
+		}
+		if header.Typeflag == tar.TypeSymlink {
+			os.Symlink(header.Linkname, path)
+		} else {
+			os.Create(path)
+		}
+	}
+}
+
+func GoodParent(r *tar.Reader, dir string) error {
+	for {
+		header, err := r.Next()
+		if err != nil {
+			return err
+		}
+		if !filepath.IsLocal(header.Name) {
+			return errors.New("wrong name")
+		}
+		path := filepath.Join(dir, header.Name)
+		if parent, err := filepath.EvalSymlinks(filepath.Dir(path)); err != nil || !strings.HasPrefix(parent, dir) {
+			return errors.New("wrong name")
+		}
+		if header.Typeflag == tar.TypeSymlink {
+			os.Symlink(header.Linkname, path)
+		} else {
+			os.Create(path)
+		}
+	}
+}
+
+func GoodOnlyLink(header *tar.Header, dir string) { os.Symlink(header.Linkname, filepath.Join(dir, "link")) }
+
+func BadCleanTarget(r *tar.Reader, dir string) error {
+	for {
+		header, err := r.Next()
+		if err != nil {
+			return err
+		}
+		if !filepath.IsLocal(header.Name) || filepath.IsAbs(header.Linkname) {
+			return errors.New("wrong name")
+		}
+		path := filepath.Join(dir, header.Name)
+		if header.Typeflag == tar.TypeSymlink {
+			os.Symlink(filepath.Clean(header.Linkname), path) // want "the archive selects the target of this link"
+		} else {
+			os.Create(path)
+		}
+	}
+}
+`)
+}

@@ -89,7 +89,7 @@ func givesPath(v ssa.Value) bool {
 	case *ssa.Call:
 		return (pathFlow.gives.HasFunc(engine.CalleeOf(&x.Call)) || givesPathPart(x)) && !followsSameText(x, inspect.CalleeName(x))
 	case *ssa.UnOp:
-		if isEntryName(x) {
+		if readsEntryField(x, "Name") {
 			return !engine.AnyInstr(x.Parent(), func(instr ssa.Instruction) bool {
 				return instr != ssa.Instruction(x) && isSameEntryName(instr, x) && engine.Dominates(instr, x)
 			})
@@ -102,7 +102,7 @@ func givesPath(v ssa.Value) bool {
 // isSameEntryName reports whether instr reads the name of the same file in an archive as load.
 func isSameEntryName(instr ssa.Instruction, load *ssa.UnOp) bool {
 	other, ok := instr.(*ssa.UnOp)
-	return ok && isEntryName(other) && archiveEntry(other.X.(*ssa.FieldAddr)) == archiveEntry(load.X.(*ssa.FieldAddr))
+	return ok && readsEntryField(other, "Name") && archiveEntry(other.X.(*ssa.FieldAddr)) == archiveEntry(load.X.(*ssa.FieldAddr))
 }
 
 // A pathRun is what the code after a source does with a path.
@@ -193,7 +193,7 @@ func reportPathCheck(c *inspect.Checker, source ssa.Value, check *ssa.Call, run 
 		short = strings.Replace(short, strings.Repeat(parent, 9), parent+parent, 1)
 	}
 	origin := "a client can send this text"
-	if _, ok := source.(*ssa.UnOp); ok && isEntryName(source.(*ssa.UnOp)) {
+	if _, ok := source.(*ssa.UnOp); ok && readsEntryField(source.(*ssa.UnOp), "Name") {
 		origin = "an archive can have a file with this name"
 	}
 	c.Emit(fn, report.RuleWeakPathCheck, check.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),

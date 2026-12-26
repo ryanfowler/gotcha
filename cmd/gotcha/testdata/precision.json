@@ -417,6 +417,13 @@
         "symbol": "cleanFork",
         "code": "if info.IsDir() || len(path) <= 10 {",
         "why": "The script that copies the Go templates panics if the directory of the fork does not exist, although must has a message for the error."
+      },
+      {
+        "rule": "unchecked-download",
+        "file": "livereload/gen/main.go",
+        "symbol": "main",
+        "code": "err = os.WriteFile(\"../livereload.js\", b, 0o644)",
+        "why": "The program does not examine the status of the response, so it replaces the file livereload.js with the error page if the server refuses the request."
       }
     ]
   },

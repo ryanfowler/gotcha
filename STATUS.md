@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 8 of 310 default findings are in
+- gotcha is precise. In the reviewed projects, 8 of 311 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -26,7 +26,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 310 |
+| Default findings in the reviewed projects | 311 |
 | Of these, in correct code | 8 |
 | Default findings that are `proven` | 76 |
 | Of these, in correct code | 2 |

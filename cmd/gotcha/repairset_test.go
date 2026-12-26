@@ -471,6 +471,7 @@ func Sign(token *jwt.Token) (string, error) {
 		after: `package sample
 
 import (
+	"errors"
 	"os"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -479,7 +480,11 @@ import (
 func Issuer() string { return os.Getenv("ISSUER") }
 
 func Sign(token *jwt.Token) (string, error) {
-	return token.SignedString([]byte(os.Getenv("TOKEN_KEY")))
+	key := os.Getenv("TOKEN_KEY")
+	if key == "" {
+		return "", errors.New("TOKEN_KEY is missing")
+	}
+	return token.SignedString([]byte(key))
 }
 `,
 		others: map[string]string{
