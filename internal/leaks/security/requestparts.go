@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
@@ -24,7 +25,9 @@ var partFlow = requestFlow{
 		return readsHeader.HasFunc(callee) && !isOfResponse(call) || givesRequestText.HasFunc(callee) && !readsParsedText(call)
 	},
 	builds: engine.NewFuncSet(map[string]string{"strings": "TrimSpace ToLower ToUpper"}),
-	uses:   func(_ *ssa.Call, name string, _ ssa.Value) bool { return splitsParts.Has(name) || name == "errors.New" },
+	uses: func(_ *ssa.Call, name string, _ ssa.Value) bool {
+		return splitsParts.Has(name) || name == "errors.New"
+	},
 }
 
 var (
@@ -34,11 +37,20 @@ var (
 	namesNoLogin    = inspect.NameWords{Contains: inspect.Words("invalid"), Is: inspect.Words("author authors"), Ends: inspect.Words("author authors")}
 )
 
+// A partUse is a statement that panics if a request does not have the expected form.
+type partUse struct {
+	key    string // the name of the header, of the parameter, or of the value in a message
+	uses   string // the words for what the statement uses
+	unless string // the words for the condition of the panic
+	group  any    // the rule reports a function only one time for each group
+}
+
 // CheckRequestParts reports the code of a handler that panics if a request does not have the expected form:
 //
 //	token := strings.Split(r.Header.Get("Authorization"), " ")[1]
 //	token := r.Header.Get("Authorization")[7:]
 //	id := r.Header["X-Id"][0]
+//	name := body["name"].(string)
 //
 // The rule is silent if the code possibly examines the text or the number of parts first. A handler normally runs after a
 // middleware that examines the header Authorization, so the rule reports this header only in code that examines the login.
@@ -47,75 +59,90 @@ func CheckRequestParts(c *inspect.Checker) {
 		if c.Skip(fn.Pos()) || recovers(fn) || hasFiberContext(fn) { // CheckRequestPanics knows fiber
 			continue
 		}
-		reported := make(map[string]bool) // one time for each header and parameter
+		reported := make(map[any]bool)
 		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-			key, part := unexaminedPart(instr)
-			if key == "" || reported[key] || strings.EqualFold(key, "Authorization") && !examinesLogin(fn) || isForTests(c, fn, instr.Pos()) {
+			use, ok := unexaminedPart(c, instr)
+			if !ok || reported[use.group] || strings.EqualFold(use.key, "Authorization") && !examinesLogin(fn) || isForTests(c, fn, instr.Pos()) {
 				return false
 			}
-			reported[key] = true
+			reported[use.group] = true
 			c.Emit(fn, report.RuleRequestPartPanic, instr.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 				"a request can cause a panic in this handler",
-				"the code uses "+part+" for "+strconv.Quote(key)+", and panics if the request does not have it, so the client gets no correct answer; examine the length first, or use strings.CutPrefix",
+				"the code uses "+use.uses+" for "+strconv.Quote(use.key)+", and panics if "+use.unless+", so the client gets no correct answer",
 				[]report.Evidence{{Pos: instr.Pos(), Label: "the code panics here", Kind: report.StepConflict}})
 			return false
 		})
 	}
 }
 
-// unexaminedPart returns the name of the header or the parameter of which instr uses a part, and the words for the part. The
-// name is empty if instr uses no such part, or if the code possibly examines before that the request has it.
-func unexaminedPart(instr ssa.Instruction) (key, part string) {
+// unexaminedPart returns the part of a request that instr uses, if instr panics without this part and the code does not
+// examine before that the request has it.
+func unexaminedPart(c *inspect.Checker, instr ssa.Instruction) (use partUse, ok bool) {
+	const missing = "the request does not have it"
 	switch x := instr.(type) {
 	case *ssa.Slice: // text[7:], but not text[1:], which is correct after a test for an empty text
 		size := max(positiveConst(x.Low), positiveConst(x.High))
 		if size < 2 || !inspect.IsString(x.X.Type()) {
-			return "", ""
+			return partUse{}, false
 		}
-		return unexaminedText(x.X, x, strconv.FormatInt(size, 10)+" bytes of ")
+		key, text := unexaminedText(x.X, x)
+		return partUse{key, strconv.FormatInt(size, 10) + " bytes of " + text, missing, key}, key != ""
 	case *ssa.IndexAddr:
 		index, isConst := inspect.IntConst(x.Index)
 		if !isConst {
-			return "", ""
+			return partUse{}, false
 		}
 		number := strconv.FormatInt(index+1, 10)
 		switch list := engine.Origin(x.X).(type) {
 		case *ssa.Call: // strings.Split(text, " ")[1]
 			if index > 0 && splitsParts.HasFunc(engine.CalleeOf(&list.Call)) && !countsAnyParts(x.Parent()) {
-				return unexaminedText(list.Call.Args[0], x, "part "+number+" of ")
+				key, text := unexaminedText(list.Call.Args[0], x)
+				return partUse{key, "part " + number + " of " + text, missing, key}, key != ""
 			}
 		case *ssa.Lookup: // r.Header["X-Id"][0]
-			key, _ = inspect.StringConst(list.Index)
-			if key != "" && isRequestValues(list.X) && !readsAgain(x.Parent(), list, key) {
-				return key, "value " + number
-			}
+			key, _ := inspect.StringConst(list.Index)
+			return partUse{key, "value " + number, missing, key}, key != "" && isRequestValues(list.X) && !readsAgain(x.Parent(), list, key) && !checksBefore(x)
+		}
+	case *ssa.TypeAssert: // body["name"].(string)
+		if key, data := unexaminedEntry(c.Pass, x); data != nil {
+			return partUse{key, "the value of the message", "the message has no value with the type " + types.TypeString(x.AssertedType, types.RelativeTo(c.Pass.Pkg)), data}, true
 		}
 	}
-	return "", ""
+	return partUse{}, false
 }
 
-// unexaminedText returns the name of the header or the parameter with the text v, and prefix with the words for the text.
-// The name is empty if v is no such text, or if the code possibly examines it before the instruction at.
-func unexaminedText(v ssa.Value, at ssa.Instruction, prefix string) (key, part string) {
+// unexaminedEntry returns the key and the map of the value that assert reads, if the map comes from a request and the code
+// does not examine the value. The map is nil if this is not so.
+func unexaminedEntry(pass *analysis.Pass, assert *ssa.TypeAssert) (key string, data ssa.Value) {
+	entry, ok := engine.Origin(assert.X).(*ssa.Lookup)
+	if assert.CommaOk || !ok {
+		return "", nil
+	}
+	key, isConst := inspect.StringConst(entry.Index)
+	message, ok := rootOf(entry.X).(*ssa.Alloc)
+	if !isConst || !ok || messageCall(nil, message, assert, 0) == nil || examinesEntryOf(pass, message, key) {
+		return "", nil
+	}
+	return key, message
+}
+
+// unexaminedText returns the name of the header or the parameter with the text v, and the words for the text. The name is
+// empty if v is no such text, or if the code possibly examines it before the instruction at.
+func unexaminedText(v ssa.Value, at ssa.Instruction) (key, name string) {
 	if _, joined := engine.Origin(v).(*ssa.BinOp); joined { // strings.Split(text+" ", " ") always has two parts
 		return "", ""
 	}
 	flow := partFlow
 	flow.at = at
 	text := flow.source(v, 0)
-	if text == nil || flow.examines(text) || comparesTextLength(at.Parent()) {
+	if text == nil || flow.examines(text) || comparesTextLength(at.Parent()) || checksBefore(at) {
 		return "", ""
 	}
-	key = constantKey(text.(*ssa.Call))
-	if strings.EqualFold(key, "Authorization") && checksBefore(at) {
-		return "", ""
-	}
-	return key, prefix + requestTextName(text)
+	return constantKey(text.(*ssa.Call)), requestTextName(text)
 }
 
 // checksBefore reports whether a function of a different package than the framework gets the full request before at, as in
-// jwtMiddleware.CheckJWT(w, r). It can refuse a request without a login, if it has a
-// result.
+// jwtMiddleware.CheckJWT(w, r). It can refuse a request without the header or the parameter if it has a result.
 func checksBefore(at ssa.Instruction) bool {
 	return engine.AnyInstr(at.Parent(), func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)

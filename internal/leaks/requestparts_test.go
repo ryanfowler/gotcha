@@ -64,6 +64,15 @@ func firstByte(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func helperExamines(w http.ResponseWriter, r *http.Request) {
+	if !hasOneID(r) {
+		return
+	}
+	_ = r.URL.Query()["id"][0]
+}
+
+func hasOneID(r *http.Request) bool { return len(r.URL.Query()["id"]) == 1 }
+
 func setsDefault(w http.ResponseWriter, r *http.Request) {
 	r.Header["X-Id"] = []string{"default"}
 	_ = r.Header["X-Id"][0]
@@ -173,4 +182,54 @@ func prefix(w http.ResponseWriter, r *http.Request) {
 	}
 }
 `)
+}
+
+func TestRequestValuePanic(t *testing.T) {
+	t.Parallel()
+	runFiles(t, report.RuleRequestPartPanic, map[string]string{
+		"github.com/gin-gonic/gin/gin.go": `package gin
+
+type Context struct{}
+
+func (c *Context) ShouldBindJSON(obj any) error { return nil }
+`,
+		"p/p.go": `package p
+
+import (
+	"encoding/json"
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+)
+
+func values(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		return
+	}
+	name := body["name"].(string) // want "the code uses the value of the message for \"name\", and panics if the message has no value with the type string"
+	count := body["count"].(float64)
+	_, _ = name, count
+}
+
+func examinedValues(c *gin.Context) {
+	var body map[string]any
+	if c.ShouldBindJSON(&body) != nil {
+		return
+	}
+	if name, ok := body["name"].(string); ok {
+		_ = name
+	}
+	if body["count"] != nil {
+		_ = body["count"].(float64)
+	}
+}
+
+func answer(resp *http.Response) string {
+	var body map[string]any
+	json.NewDecoder(resp.Body).Decode(&body)
+	return body["name"].(string)
+}
+`,
+	}, "p")
 }
