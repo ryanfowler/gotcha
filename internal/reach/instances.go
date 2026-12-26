@@ -265,6 +265,11 @@ func (s *instances) function(fn *ssa.Function) {
 				s.expose(x, x.X.Type())
 			case *ssa.ChangeInterface:
 				s.expose(x, x.X.Type())
+			case *ssa.TypeAssert:
+				from, ok := x.X.Type().Underlying().(*types.Interface)
+				if ok && !from.Empty() && types.IsInterface(x.AssertedType) {
+					s.exposeAll(x.X.Type(), types.TypeString(x.AssertedType, nil))
+				}
 			case ssa.CallInstruction:
 				s.call(x.Common().StaticCallee(), fn)
 			}
@@ -334,7 +339,7 @@ func (s *instances) exposeAll(t types.Type, to string) {
 		for arg := range x.TypeArgs().Types() {
 			s.exposeAll(arg, to)
 		}
-		if x.Obj().Pkg() == nil || engine.IsStdlibPkg(x.Obj().Pkg().Path()) && !types.IsInterface(x) {
+		if !types.IsInterface(x) && engine.IsStdlibPkg(x.Obj().Pkg().Path()) {
 			return
 		}
 		name := types.TypeString(x, nil)
@@ -351,6 +356,8 @@ func (s *instances) exposeAll(t types.Type, to string) {
 
 // readers holds the packages whose functions do not keep their arguments of type any, and do not give them to other functions.
 // The function fmt.Errorf is an exception: the error that it makes keeps an argument.
+// An error of encoding/json or encoding/xml can have the type of an argument. The analysis does not follow this type: programs only
+// put it into messages.
 var readers = []string{"encoding/json", "encoding/xml", "fmt", "log"}
 
 // onlyRead reports whether the code uses v only as an argument of functions of the readers, also as one of a variable number of

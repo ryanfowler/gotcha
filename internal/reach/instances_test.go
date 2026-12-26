@@ -70,6 +70,8 @@ func use(a *app) { current = a }
 		{"an error that keeps a value", again + "\n\nfunc (*app) Error() string { return \"\" }\n\nfunc init() { last = again(errors.Unwrap(fmt.Errorf(\"%w\", current))) }", nil},
 		{"a value with many levels", "type a struct{ B *b }\n\ntype b struct{ C []c }\n\ntype c struct{ D map[string]d }\n\ntype d struct{ S *store.Store }\n\nfunc fill(v any) {}\n\nfunc init() { fill(&a{}) }", map[string]bool{"main.app": true, "main.part": true}},
 		{"reflection for a value behind an interface", again + "\n\ntype thing interface{ do() }\n\nfunc (*app) do() {}\n\nfunc init() { var t thing = current; last = again(t) }", nil},
+		{"reflection for an error", again + "\n\nfunc (*app) Error() string { return \"\" }\n\nfunc init() { var err error = current; last = again(err) }", nil},
+		{"reflection for another interface of an error", again + "\n\nfunc (*app) Error() string { return \"\" }\n\nfunc (*app) String() string { return \"\" }\n\nfunc init() { var err error = current; last = again(err.(fmt.Stringer)) }", nil},
 		{"a text of a value", "func init() { fmt.Println(current) }", map[string]bool{"store.Store": true, "main.app": true, "main.part": true}},
 		{"other code gets a value", "func init() { last = store.Copy(current) }", map[string]bool{"store.Store": true, "main.part": false}},
 		{"a local value", "func init() { var p part; p.n++; println(p.n) }", map[string]bool{"store.Store": true, "main.app": true, "main.part": true}},
