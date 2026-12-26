@@ -75,13 +75,30 @@ func (r *Report) WritePretty(w io.Writer, o PrettyOptions) error {
 	if o.Width > 0 {
 		p.width = min(max(o.Width, prettyMinWidth), prettyMaxWidth)
 	}
-	for _, f := range r.Findings {
+	for i, f := range errorsLast(r.Findings) {
+		// A finding has empty lines in it, so one line does not separate two.
+		if i > 0 {
+			p.buf.WriteByte('\n')
+		}
 		p.finding(f)
 		p.buf.WriteByte('\n')
 	}
 	p.summary(r)
 	_, err := w.Write(p.buf.Bytes())
 	return err
+}
+
+// errorsLast returns the findings with the errors after the other ones. The end
+// of the output is the part that a terminal shows, and the errors are the most
+// important findings.
+func errorsLast(findings []Finding) []Finding {
+	rank := func(f Finding) int {
+		if f.Severity == SeverityError {
+			return 1
+		}
+		return 0
+	}
+	return slices.SortedStableFunc(slices.Values(findings), func(a, b Finding) int { return cmp.Compare(rank(a), rank(b)) })
 }
 
 // pretty is the state of one WritePretty call.
@@ -91,7 +108,22 @@ type pretty struct {
 	width     int // paragraphs wrap at this column
 	buf       bytes.Buffer
 	sources   sourceColumns
-	explained map[string]bool // the triggers that are already shown, with their rules
+	explained map[string]bool // the notes that are already shown, with their rules
+}
+
+// wrap splits text into lines of at most width columns. The text can contain
+// parts of the source, so wrap makes it safe for a terminal.
+func (p *pretty) wrap(text string, width int) []string {
+	return tty.Wrap(tty.Printable(text), width)
+}
+
+// firstTime reports whether the output did not show a note before. The name
+// of the note is "why" or "fix".
+func (p *pretty) firstTime(rule, name, text string) bool {
+	key := rule + "\n" + name + "\n" + text
+	seen := p.explained[key]
+	p.explained[key] = true
+	return !seen
 }
 
 // severityStyle returns the color of a severity.
@@ -110,8 +142,8 @@ func (p *pretty) finding(f Finding) {
 	p.heading(fmt.Sprintf("%s:%d:%d", RelPath(f.File, p.opts.Dir), f.Line, f.Column), at)
 	if f.Confidence != "" {
 		style := tty.Dim
-		if f.Confidence != ConfidenceProven {
-			style = tty.Yellow
+		if f.Confidence == ConfidenceProven {
+			style = tty.Bold
 		}
 		p.buf.WriteString("  " + p.paint.Paint(style, f.Confidence) + p.paint.Paint(tty.Dim, " · "+f.effect()) + "\n")
 	}
@@ -126,9 +158,12 @@ func (p *pretty) finding(f Finding) {
 		if i > 0 {
 			p.buf.WriteByte('\n')
 		}
-		// The reader is already at the scope of the finding.
-		if i > 0 || e.scope != at {
-			p.heading(RelPath(e.scope.file, p.opts.Dir), e.scope)
+		switch {
+		case e.scope != at || i > 0 && at.function == "":
+			p.heading(fmt.Sprintf("%s:%d", RelPath(e.scope.file, p.opts.Dir), e.first), e.scope)
+		case i > 0:
+			// The finding starts with the path of this function.
+			p.buf.WriteString("  " + p.paint.Paint(tty.Dim, "in "+at.function) + "\n")
 		}
 		p.excerpt(e, digits, severityStyle(f.Severity))
 	}
@@ -139,7 +174,7 @@ func (p *pretty) finding(f Finding) {
 func (p *pretty) headline(f Finding) {
 	label := f.Severity + ":"
 	rule := "[" + f.Rule + "]"
-	for i, line := range tty.Wrap(cmp.Or(f.Title, f.Message)+" "+rule, p.width-len(label)-1) {
+	for i, line := range p.wrap(cmp.Or(f.Title, f.Message)+" "+rule, p.width-len(label)-1) {
 		if i == 0 {
 			p.buf.WriteString(p.paint.Paint(severityStyle(f.Severity), label))
 		} else {
@@ -159,6 +194,7 @@ func (p *pretty) headline(f Finding) {
 // heading writes a position in the file of a scope, and the function of
 // the scope.
 func (p *pretty) heading(position string, s scope) {
+	position = tty.Printable(position)
 	shown := position
 	if p.opts.Hyperlinks {
 		shown = tty.Painter(true).Link(tty.FileURL(s.file), position)
@@ -167,7 +203,7 @@ func (p *pretty) heading(position string, s scope) {
 	if s.function != "" {
 		in := "in " + s.function
 		sep := " "
-		if 3+utf8.RuneCountInString(position)+utf8.RuneCountInString(in) > p.lineWidth() {
+		if 3+tty.Columns(position)+tty.Columns(in) > p.lineWidth() {
 			sep = "\n  "
 		}
 		p.buf.WriteString(sep + p.paint.Paint(tty.Dim, in))
@@ -190,9 +226,9 @@ func (p *pretty) notes(f Finding) {
 		lines []string // lines below the text, shown as they are
 	}
 	var notes []note
-	// Many findings of a rule have the same trigger. The first one shows it.
-	if key := f.Rule + "\n" + f.Trigger; f.Trigger != "" && !p.explained[key] {
-		p.explained[key] = true
+	// Many findings of a rule have the same trigger and the same general fix.
+	// The first one shows them.
+	if f.Trigger != "" && p.firstTime(f.Rule, "why", f.Trigger) {
 		notes = append(notes, note{style: tty.Bold, name: "why", text: f.Trigger})
 	}
 	if len(f.Assumptions) > 0 {
@@ -204,7 +240,7 @@ func (p *pretty) notes(f Finding) {
 			fix.lines = p.diff(f.Fixes[0])
 		}
 		notes = append(notes, fix)
-	} else if info, ok := LookupRule(f.Rule); ok {
+	} else if info, ok := LookupRule(f.Rule); ok && p.firstTime(f.Rule, "fix", info.Fix) {
 		notes = append(notes, note{style: tty.Green, name: "fix", text: info.Fix})
 	}
 	if len(notes) > 0 {
@@ -213,7 +249,7 @@ func (p *pretty) notes(f Finding) {
 	const indent = "       " // the texts start in one column
 	for _, n := range notes {
 		lead := "  " + p.paint.Paint(n.style, n.name) + strings.Repeat(" ", len(indent)-2-len(n.name))
-		for _, line := range tty.Wrap(n.text, p.width-len(indent)) {
+		for _, line := range p.wrap(n.text, p.width-len(indent)) {
 			p.buf.WriteString(lead + line + "\n")
 			lead = indent
 		}
@@ -418,6 +454,7 @@ func (p *pretty) scopeAt(file string, line int) scope {
 // excerpt is the part of one scope that a finding shows.
 type excerpt struct {
 	scope scope
+	first int           // the line of its first event
 	lines []excerptLine // in the order of the file
 	loose []mark        // the marks whose source line is not available
 }
@@ -450,7 +487,7 @@ func (p *pretty) excerpts(marks []mark, digits int) []excerpt {
 		i := slices.IndexFunc(out, func(e excerpt) bool { return e.scope == s })
 		if i < 0 {
 			i = len(out)
-			out = append(out, excerpt{scope: s})
+			out = append(out, excerpt{scope: s, first: m.step.Line})
 		}
 		e := &out[i]
 		raw, ok := p.sources.line(m.step.File, m.step.Line)
@@ -505,7 +542,7 @@ func (e *excerpt) line(p *pretty, number int) *excerptLine {
 	if i < 0 {
 		i = len(e.lines)
 		raw, _ := p.sources.line(e.scope.file, number)
-		e.lines = append(e.lines, excerptLine{number: number, text: []rune(strings.TrimRight(expandTabs(raw), " \r"))})
+		e.lines = append(e.lines, excerptLine{number: number, text: []rune(displayLine(raw))})
 	}
 	return &e.lines[i]
 }
@@ -548,34 +585,59 @@ func (l *excerptLine) dropLeft(n int) {
 	}
 }
 
-// fit cuts a line to at most limit characters. If a mark is too far to the
+// span returns the column of a mark in the text of its line, and the number
+// of columns below its expression.
+func (l *excerptLine) span(m placedMark) (column, columns int) {
+	end := min(m.end, len(l.text))
+	start := min(m.start, end)
+	return tty.Columns(string(l.text[:start])), max(tty.Columns(string(l.text[start:end])), 1)
+}
+
+// fit cuts a line to at most limit columns. If a mark is too far to the
 // right, the line loses its start also.
 func (l *excerptLine) fit(limit int) {
-	if len(l.text) <= limit {
+	if tty.Columns(string(l.text)) <= limit {
 		return
 	}
 	first, last := len(l.text), 0
 	for _, m := range l.marks {
-		first, last = min(first, m.start), max(last, m.end)
+		first, last = min(first, m.start), max(last, min(m.end, len(l.text)))
 	}
 	// Keep one column for the sign at the end.
-	if over := last + 1 - limit; over > 0 && len(l.marks) > 0 {
+	if over := tty.Columns(string(l.text[:last])) + 1 - limit; over > 0 {
 		if n := leadingSpaces(l.text); over <= n {
 			l.dropLeft(n)
-		} else if over = min(over+1, first); over > 1 {
-			l.dropLeft(over - 1)
+		} else if n := min(prefixOf(l.text, over+1), first); n > 1 {
+			// The sign for the lost start replaces the last lost character.
+			l.dropLeft(n - 1)
 			l.text = slices.Clone(l.text)
 			l.text[0] = '…'
 		}
 	}
-	if len(l.text) > limit {
-		l.text = append(l.text[:limit-1:limit-1], '…')
+	if tty.Columns(string(l.text)) <= limit {
+		return
 	}
+	kept := 0
+	for columns := tty.RuneColumns(l.text[0]); columns < limit; columns += tty.RuneColumns(l.text[kept]) {
+		kept++
+	}
+	l.text = append(l.text[:kept:kept], '…')
 	for i := range l.marks {
 		m := &l.marks[i]
-		m.start = min(m.start, limit-1)
-		m.end = min(m.end, limit)
+		m.start = min(m.start, kept)
+		m.end = min(m.end, kept+1)
 	}
+}
+
+// prefixOf returns the number of characters at the start of text that use at
+// least the given number of columns.
+func prefixOf(text []rune, columns int) int {
+	n := 0
+	for n < len(text) && columns > 0 {
+		columns -= tty.RuneColumns(text[n])
+		n++
+	}
+	return n
 }
 
 // expression returns the start and the end of the expression that a finding
@@ -710,7 +772,7 @@ func (p *pretty) excerpt(e excerpt, digits int, severity tty.Style) {
 			if i > 0 {
 				style = tty.Dim
 			}
-			for _, line := range tty.Wrap(text, p.lineWidth()-2) {
+			for _, line := range p.wrap(text, p.lineWidth()-2) {
 				p.buf.WriteString("  " + p.paint.Paint(style, line) + "\n")
 			}
 		}
@@ -726,14 +788,15 @@ func (p *pretty) excerpt(e excerpt, digits int, severity tty.Style) {
 		}
 		p.buf.WriteByte('\n')
 		for _, m := range line.marks {
-			p.label(m, margin+p.paint.Paint(tty.Dim, "│")+" ", p.lineWidth()-prefixWidth(digits), severity)
+			p.label(line, m, margin+p.paint.Paint(tty.Dim, "│")+" ", p.lineWidth()-prefixWidth(digits), severity)
 		}
 	}
 }
 
 // label writes the underline of a mark, its label, and its details. Each row
 // starts with gutter, and has room for the given number of columns after it.
-func (p *pretty) label(m placedMark, gutter string, room int, severity tty.Style) {
+func (p *pretty) label(line excerptLine, m placedMark, gutter string, room int, severity tty.Style) {
+	column, columns := line.span(m)
 	row := func(indent int, style tty.Style, text string) {
 		p.buf.WriteString(gutter + strings.Repeat(" ", indent) + p.paint.Paint(style, text) + "\n")
 	}
@@ -741,30 +804,30 @@ func (p *pretty) label(m placedMark, gutter string, room int, severity tty.Style
 	// space at the right is small.
 	block := func(style tty.Style, text string) {
 		const least = 30
-		avail := room - m.start
+		avail := room - column
 		if avail < least {
 			avail = room
 		}
-		lines := tty.Wrap(text, avail)
+		lines := p.wrap(text, avail)
 		longest := 0
 		for _, line := range lines {
-			longest = max(longest, utf8.RuneCountInString(line))
+			longest = max(longest, tty.Columns(line))
 		}
 		for _, line := range lines {
-			row(max(min(m.start, room-longest), 0), style, line)
+			row(max(min(column, room-longest), 0), style, line)
 		}
 	}
 	sign := "~"
 	if m.conflict {
 		sign = "^"
 	}
-	underline := strings.Repeat(sign, m.end-m.start)
-	text := m.text()
+	underline := strings.Repeat(sign, columns)
+	text := tty.Printable(m.text())
 	style := m.style(severity)
-	if m.end+1+utf8.RuneCountInString(text) <= room {
-		row(m.start, style, strings.TrimSpace(underline+" "+text))
+	if column+columns+1+tty.Columns(text) <= room {
+		row(column, style, strings.TrimSpace(underline+" "+text))
 	} else {
-		row(m.start, style, underline)
+		row(column, style, underline)
 		if text != "" {
 			block(style, text)
 		}
@@ -858,11 +921,11 @@ func (p *pretty) diff(fix SuggestedFix) []string {
 				}
 			}
 			for i, line := range h.Before {
-				expBefore[i] = strings.TrimRight(expandTabs(line), " \r")
+				expBefore[i] = displayLine(line)
 				updateShared(expBefore[i])
 			}
 			for i, line := range h.After {
-				expAfter[i] = strings.TrimRight(expandTabs(line), " \r")
+				expAfter[i] = displayLine(line)
 				updateShared(expAfter[i])
 			}
 			if shared < 0 {
@@ -915,13 +978,13 @@ func isIdent(r rune) bool {
 	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
-// widthOf returns the number of characters of text, without the
+// widthOf returns the number of columns of text, without the
 // sequences that the methods of tty.Painter add.
 func widthOf(text string) int {
 	width := 0
 	for {
 		before, after, found := strings.Cut(text, "\x1b")
-		width += utf8.RuneCountInString(before)
+		width += tty.Columns(before)
 		if !found {
 			return width
 		}
@@ -965,21 +1028,29 @@ func (p *pretty) summary(r *Report) {
 		if r.Summary.BySeverity[SeverityError] > 0 {
 			style = tty.Red
 		}
-		parts = append(parts, fmt.Sprintf("%s (%s) in %s", p.paint.Paint(style, "✖ "+Plural(n, "finding")),
-			strings.Join(severities, ", "), Plural(len(files), "file")))
+		count := p.paint.Paint(style, "✖ ") + severities[0]
+		if len(severities) > 1 {
+			count = fmt.Sprintf("%s (%s)", p.paint.Paint(style, "✖ "+Plural(n, "finding")), strings.Join(severities, ", "))
+		}
+		parts = append(parts, count+" in "+Plural(len(files), "file"))
 		if rated > 0 {
 			parts = append(parts, fmt.Sprintf("%d proven", proven))
 		}
 	}
+	var run []string // about the run; these stay on one line
 	if p.opts.Packages > 0 {
-		parts = append(parts, Plural(p.opts.Packages, "package"))
+		run = append(run, Plural(p.opts.Packages, "package"))
 	}
 	if p.opts.Elapsed > 0 {
 		if d := p.opts.Elapsed; d < time.Minute {
-			parts = append(parts, fmt.Sprintf("%.1fs", d.Seconds()))
+			run = append(run, fmt.Sprintf("%.1fs", d.Seconds()))
 		} else {
-			parts = append(parts, d.Round(time.Second).String())
+			run = append(run, d.Round(time.Second).String())
 		}
+	}
+	dot := p.paint.Paint(tty.Dim, " · ")
+	if len(run) > 0 {
+		parts = append(parts, strings.Join(run, dot))
 	}
 	column := 0
 	for i, part := range parts {
@@ -987,7 +1058,7 @@ func (p *pretty) summary(r *Report) {
 		switch {
 		case i == 0:
 		case column+3+width <= p.width:
-			p.buf.WriteString(p.paint.Paint(tty.Dim, " · "))
+			p.buf.WriteString(dot)
 			column += 3
 		default:
 			p.buf.WriteString("\n  ")
@@ -1019,7 +1090,7 @@ func (p *pretty) summary(r *Report) {
 	}
 	// hint writes a named paragraph below the counts.
 	hint := func(style tty.Style, name, text string) {
-		for i, line := range tty.Wrap(text, p.width-len(name)-4) {
+		for i, line := range p.wrap(text, p.width-len(name)-4) {
 			if style == tty.Dim {
 				line = p.paint.Paint(tty.Dim, line)
 			}
@@ -1046,41 +1117,36 @@ func (p *pretty) summary(r *Report) {
 }
 
 // ruleTable writes one line for each rule: the number of findings, the
-// severity, the name, and a proportional bar when space allows. The rules
+// severity, the name, and what the rule finds if there is space. The rules
 // with the most findings come first.
 func (p *pretty) ruleTable(byRule map[string]int) {
 	rules := slices.SortedFunc(maps.Keys(byRule), func(a, b string) int {
 		return cmp.Or(cmp.Compare(byRule[b], byRule[a]), cmp.Compare(a, b))
 	})
-	most := byRule[rules[0]]
-	countW := len(fmt.Sprint(most))
-	sevW := len(SeverityWarning)
+	countW := len(fmt.Sprint(byRule[rules[0]]))
 	nameW := 0
 	for _, rule := range rules {
 		nameW = max(nameW, len(rule))
 	}
-	const maxBar = 12
-	showBar := 2+countW+2+sevW+2+nameW+2+maxBar <= p.width
+	const least = 20 // a shorter part of a summary tells nothing
+	room := p.lineWidth() - (2 + countW + 2 + len(SeverityWarning) + 2 + nameW + 2)
 	p.buf.WriteByte('\n')
 	for _, rule := range rules {
+		info, ok := LookupRule(rule)
 		severity := SeverityWarning
-		if info, ok := LookupRule(rule); ok {
+		if ok {
 			severity = info.Severity
 		}
-		st := severityStyle(severity)
-		count := fmt.Sprintf("%*d", countW, byRule[rule])
-		sevPad := strings.Repeat(" ", sevW-len(severity))
-		if showBar {
-			barLen := max(1, (byRule[rule]*maxBar+most/2)/most)
-			namePad := strings.Repeat(" ", nameW-len(rule))
-			bar := strings.Repeat("━", barLen)
-			fmt.Fprintf(&p.buf, "  %s  %s%s  %s%s  %s\n",
-				p.paint.Paint(st, count), p.paint.Paint(st, severity), sevPad,
-				rule, namePad, p.paint.Paint(st, bar))
-		} else {
-			fmt.Fprintf(&p.buf, "  %s  %s%s  %s\n",
-				p.paint.Paint(st, count), p.paint.Paint(st, severity), sevPad, rule)
+		style := severityStyle(severity)
+		fmt.Fprintf(&p.buf, "  %s  %s%*s  %s",
+			p.paint.Paint(style, fmt.Sprintf("%*d", countW, byRule[rule])),
+			p.paint.Paint(style, severity), len(SeverityWarning)-len(severity), "", rule)
+		if ok && room >= least {
+			summary := excerptLine{text: []rune(info.Summary)}
+			summary.fit(room)
+			fmt.Fprintf(&p.buf, "%*s  %s", nameW-len(rule), "", p.paint.Paint(tty.Dim, string(summary.text)))
 		}
+		p.buf.WriteByte('\n')
 	}
 }
 
@@ -1095,22 +1161,26 @@ func Plural(n int, noun string) string {
 	return fmt.Sprintf("%d %ss", n, noun)
 }
 
-// expandTabs replaces each tab in s with spaces up to the next tab stop.
+// displayLine returns a source line as the output shows it.
+func displayLine(raw string) string {
+	return expandTabs(strings.TrimRight(raw, " \t\r"))
+}
+
+// expandTabs replaces each tab in s with spaces up to the next tab stop, and
+// makes the other characters safe for a terminal. Each character other than a
+// tab stays one character.
 func expandTabs(s string) string {
-	if !strings.Contains(s, "\t") {
-		return s
-	}
 	var b strings.Builder
 	column := 0
-	for _, r := range s {
-		if r != '\t' {
-			b.WriteRune(r)
-			column++
-			continue
+	for i, part := range strings.Split(s, "\t") {
+		if i > 0 {
+			n := prettyTab - column%prettyTab
+			b.WriteString(strings.Repeat(" ", n))
+			column += n
 		}
-		n := prettyTab - column%prettyTab
-		b.WriteString(strings.Repeat(" ", n))
-		column += n
+		part = tty.Printable(part)
+		b.WriteString(part)
+		column += tty.Columns(part)
 	}
 	return b.String()
 }

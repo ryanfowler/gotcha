@@ -9,9 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"unicode/utf8"
+	"unicode"
 
 	"golang.org/x/term"
+	"golang.org/x/text/width"
 )
 
 // Style is an ANSI text attribute.
@@ -103,7 +104,44 @@ func Width(w io.Writer) int {
 	return width
 }
 
-// Wrap splits text into lines of at most width characters. A word that
+// Columns returns the number of terminal columns that plain text uses. A
+// character can use no column, as a combining accent, or two, as "語".
+func Columns(text string) int {
+	n := 0
+	for _, r := range text {
+		n += RuneColumns(r)
+	}
+	return n
+}
+
+// RuneColumns returns the number of terminal columns of one character.
+func RuneColumns(r rune) int {
+	if r < 0x300 { // the first combining character
+		return 1
+	}
+	if unicode.In(r, unicode.Mn, unicode.Me, unicode.Cf) {
+		return 0
+	}
+	switch width.LookupRune(r).Kind() {
+	case width.EastAsianWide, width.EastAsianFullwidth:
+		return 2
+	}
+	return 1
+}
+
+// Printable replaces each character of text that controls the terminal or
+// changes the direction of the text. Text from a source file can contain them:
+// they could change or hide the output.
+func Printable(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+			return unicode.ReplacementChar
+		}
+		return r
+	}, text)
+}
+
+// Wrap splits text into lines of at most width columns. A word that
 // is longer than width gets a line of its own.
 func Wrap(text string, width int) []string {
 	var lines []string
@@ -112,7 +150,7 @@ func Wrap(text string, width int) []string {
 		switch {
 		case line == "":
 			line = word
-		case utf8.RuneCountInString(line)+1+utf8.RuneCountInString(word) <= width:
+		case Columns(line)+1+Columns(word) <= width:
 			line += " " + word
 		default:
 			lines = append(lines, line)

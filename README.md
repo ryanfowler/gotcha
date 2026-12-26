@@ -683,12 +683,13 @@ error: data race on total [goroutine-race]
        for the goroutine before the next access.
 
 ────────────────────────────────────────────────────────────────────────────────
-✖ 1 finding (1 error) in 1 file · 1 proven · 1 package · 0.4s
+✖ 1 error in 1 file · 1 proven · 1 package · 0.4s
 
   tip: "gotcha explain <rule>" describes a rule and how to ignore a finding
 ```
 
-Each finding starts with the defect and its rule, the position, and the
+The errors come after the warnings, so that they are near the summary. Each
+finding starts with the defect and its rule, the position, and the
 [impact](#impact-of-a-finding). Then it shows the source lines of its evidence
 steps:
 
@@ -698,7 +699,8 @@ steps:
   as `return`, the output also shows the condition of its block.
 - The sign `^` in the color of the severity marks a part of the defect. The sign
   `~` in blue marks a step that gives context.
-- If the steps are in more than one function, each function has a heading.
+- If the steps are in more than one function, each function has a heading with
+  the line of its first step.
 - A line that starts with `↳ through` names the calls that lead to a step.
 - If three or more steps in sequence have the same label, the output shows one
   of them, and the lines of the other ones.
@@ -709,12 +711,15 @@ The notes below the code tell what to do:
 | --- | --- |
 | `why` | The trigger. If more findings of the rule have the same trigger, only the first one shows it. |
 | `if` | The assumptions of a `likely` finding |
-| `fix` | How to correct the code. For an automatic fix, it shows the change that `-fix` makes. |
+| `fix` | How to correct the code. For an automatic fix, it shows the change that `-fix` makes. If more findings of the rule have the same general fix, only the first one shows it. |
 
 On a terminal with colors, the file names are links.
 
 The output fits the width of the terminal. If the findings are of more than one
-rule, the summary has a severity and count table with proportional bars.
+rule, the summary has a table with the number of findings, the severity, and a
+description of each rule. The output replaces control characters, and characters
+that change the direction of the text, with `�`. Thus the analyzed code cannot
+control the terminal.
 
 `gotcha explain` lists the rules. `gotcha explain <rule>` describes one rule,
 how to turn it on or off, and how to ignore one finding. This command accepts the
