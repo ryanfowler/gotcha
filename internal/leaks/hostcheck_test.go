@@ -72,6 +72,64 @@ func body(w http.ResponseWriter, r *http.Request) {
 	http.Get(in.URL)
 }
 
+var hosts = []string{"img.example.com", "cdn.example.com"}
+
+func list(w http.ResponseWriter, r *http.Request) {
+	u, err := url.Parse(r.FormValue("url"))
+	if err != nil {
+		return
+	}
+	allowed := false
+	for _, host := range hosts {
+		if strings.Contains(u.Host, host) { // want "with .img.example.com. accepts the address https://img.example.com.evil.example/"
+			allowed = true
+			break
+		}
+	}
+	if allowed {
+		http.Get(u.String())
+	}
+}
+
+func fullList(w http.ResponseWriter, r *http.Request) {
+	u, err := url.Parse(r.FormValue("url"))
+	if err != nil {
+		return
+	}
+	for _, host := range []string{"example.com", "example.org"} {
+		if u.Host == host || strings.HasSuffix(u.Host, "."+host) {
+			http.Get(u.String())
+			return
+		}
+	}
+}
+
+func suffixList(w http.ResponseWriter, r *http.Request) {
+	u, err := url.Parse(r.FormValue("url"))
+	if err != nil {
+		return
+	}
+	for _, host := range []string{"example.com", "example.org"} {
+		if strings.HasSuffix(u.Host, host) { // want "accepts the address https://evilexample.com/"
+			http.Get(u.String())
+			return
+		}
+	}
+}
+
+var changing = []string{"example.com"}
+
+func setHosts(list []string) { changing = list }
+
+func changingList(w http.ResponseWriter, r *http.Request) {
+	link := r.FormValue("url")
+	for _, host := range changing {
+		if strings.Contains(link, host) {
+			http.Get(link)
+		}
+	}
+}
+
 func kind(w http.ResponseWriter, r *http.Request) {
 	link := r.FormValue("url")
 	if strings.Contains(link, "youtube.com") {

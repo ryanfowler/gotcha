@@ -40,8 +40,12 @@ var sharedDomains = inspect.Words(".vercel.app .netlify.app .herokuapp.com .gith
 // The rule runs the code with an origin that the check must refuse, and collects the texts with which the code compares a
 // part of the origin. It makes an origin for each of these texts, and runs the code again.
 func CheckOriginChecks(c *inspect.Checker) {
+	var lists map[*ssa.Global]*textList
 	reported := make(map[*ssa.Function]bool)
 	examine := func(permits func(origin string, visit func(*ssa.Call, []any)) bool) {
+		if lists == nil {
+			lists = constantLists(c.FuncsAndInit())
+		}
 		for _, part := range comparedParts(otherOrigins, permits) {
 			check := part.call.Parent()
 			if reported[check] || isForTests(c, check, part.call.Pos()) {
@@ -70,13 +74,17 @@ func CheckOriginChecks(c *inspect.Checker) {
 					}
 				case *ssa.Store:
 					if check := originFunc(x); check != nil {
-						examine(func(origin string, visit func(*ssa.Call, []any)) bool { return returnsTrue(check, origin, visit) })
+						examine(func(origin string, visit func(*ssa.Call, []any)) bool {
+							return returnsTrue(check, origin, lists, visit)
+						})
 					}
 				}
 			}
 		}
 		if source != nil {
-			examine(func(origin string, visit func(*ssa.Call, []any)) bool { return permitsOrigin(source, origin, visit) })
+			examine(func(origin string, visit func(*ssa.Call, []any)) bool {
+				return permitsOrigin(source, origin, lists, visit)
+			})
 		}
 	}
 }
@@ -135,7 +143,7 @@ func firstResult(fn *ssa.Function) types.Type {
 }
 
 // returnsTrue reports whether fn, which gets an origin or a request with an origin, returns true for origin.
-func returnsTrue(fn *ssa.Function, origin string, visit func(*ssa.Call, []any)) bool {
+func returnsTrue(fn *ssa.Function, origin string, lists map[*ssa.Global]*textList, visit func(*ssa.Call, []any)) bool {
 	args := make([]any, len(fn.Params))
 	for i, param := range fn.Params {
 		args[i] = unknown{}
@@ -143,7 +151,7 @@ func returnsTrue(fn *ssa.Function, origin string, visit func(*ssa.Call, []any)) 
 			args[i] = origin
 		}
 	}
-	run := originRun(origin, visit)
+	run := originRun(origin, lists, visit)
 	accepted := slices.ContainsFunc(run.call(fn, args, 0), func(result any) bool {
 		results := successfulResults(fn.Signature, result)
 		return results != nil && results[0] == any(true)
@@ -152,9 +160,9 @@ func returnsTrue(fn *ssa.Function, origin string, visit func(*ssa.Call, []any)) 
 }
 
 // permitsOrigin reports whether the code after source, which gives origin, puts it into the header for CORS.
-func permitsOrigin(source *ssa.Call, origin string, visit func(*ssa.Call, []any)) bool {
+func permitsOrigin(source *ssa.Call, origin string, lists map[*ssa.Global]*textList, visit func(*ssa.Call, []any)) bool {
 	permitted := false
-	run := originRun(origin, func(call *ssa.Call, args []any) {
+	run := originRun(origin, lists, func(call *ssa.Call, args []any) {
 		if visit != nil {
 			visit(call, args)
 		}
@@ -166,8 +174,8 @@ func permitsOrigin(source *ssa.Call, origin string, visit func(*ssa.Call, []any)
 	return permitted && run.complete()
 }
 
-func originRun(origin string, visit func(*ssa.Call, []any)) *textRun {
-	return &textRun{steps: maxRunSteps, visit: visit, give: func(call *ssa.Call, _ []any) (any, bool) {
+func originRun(origin string, lists map[*ssa.Global]*textList, visit func(*ssa.Call, []any)) *textRun {
+	return &textRun{steps: maxRunSteps, lists: lists, visit: visit, give: func(call *ssa.Call, _ []any) (any, bool) {
 		return origin, givesOrigin(call)
 	}}
 }

@@ -45,6 +45,7 @@ func sendsRequest(call *ssa.Call) bool {
 // checkHosts reports, with the given rule and title, the checks of an address that the host of an attacker can pass before
 // a call that uses matches.
 func checkHosts(c *inspect.Checker, uses func(*ssa.Call) bool, rule, title string) {
+	lists := constantLists(c.FuncsAndInit())
 	reported := make(map[*ssa.Function]bool)
 	examine := func(source ssa.Value) {
 		if isForTests(c, source.Parent(), source.Pos()) {
@@ -52,7 +53,7 @@ func checkHosts(c *inspect.Checker, uses func(*ssa.Call) bool, rule, title strin
 		}
 		var use *ssa.Call
 		permits := func(address string, visit func(*ssa.Call, []any)) bool {
-			use = useOf(source, address, uses, visit)
+			use = useOf(source, address, lists, uses, visit)
 			return use != nil
 		}
 		for _, part := range comparedParts(otherAddresses, permits) {
@@ -91,9 +92,9 @@ func givesAddress(v ssa.Value) bool {
 
 // useOf runs the code after source, which gives address, and returns the first call that uses matches and that gets an
 // address with the same host.
-func useOf(source ssa.Value, address string, uses func(*ssa.Call) bool, visit func(*ssa.Call, []any)) (use *ssa.Call) {
+func useOf(source ssa.Value, address string, lists map[*ssa.Global]*textList, uses func(*ssa.Call) bool, visit func(*ssa.Call, []any)) (use *ssa.Call) {
 	origin := originOf(address)
-	run := &textRun{steps: maxRunSteps, visit: func(call *ssa.Call, args []any) {
+	run := &textRun{steps: maxRunSteps, lists: lists, visit: func(call *ssa.Call, args []any) {
 		if visit != nil {
 			visit(call, args)
 		}
