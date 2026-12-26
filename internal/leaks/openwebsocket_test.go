@@ -141,6 +141,29 @@ func examines(w http.ResponseWriter, r *http.Request) {
 	}
 	open.Upgrade(w, r, nil)
 }
+
+func examinesMap(w http.ResponseWriter, r *http.Request) {
+	r.Cookie("jwt")
+	if len(r.Header["Origin"]) == 0 {
+		return
+	}
+	open.Upgrade(w, r, nil)
+}
+
+func examinesFetch(w http.ResponseWriter, r *http.Request) {
+	r.Cookie("jwt")
+	if r.Header.Get("Sec-Fetch-Site") != "same-origin" {
+		return
+	}
+	open.Upgrade(w, r, nil)
+}
+
+func changed(w http.ResponseWriter, r *http.Request, skip bool) {
+	r.Cookie("jwt")
+	options := &coder.AcceptOptions{InsecureSkipVerify: true}
+	options.InsecureSkipVerify = skip
+	coder.Accept(w, r, options)
+}
 `,
 	}, "p")
 }

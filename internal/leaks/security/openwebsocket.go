@@ -56,7 +56,7 @@ func CheckOpenWebSockets(c *inspect.Checker) {
 		}
 		handler := requestFuncs(fn)
 		read := findCall(handler, readsPersonCookie)
-		if read == nil || findCall(handler, readsOrigin) != nil {
+		if read == nil || slices.ContainsFunc(handler, examinesSite) {
 			return
 		}
 		finding := c.Emit(fn, report.RuleOpenWebSocket, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
@@ -68,7 +68,10 @@ func CheckOpenWebSockets(c *inspect.Checker) {
 				{Pos: call.Pos(), Label: "the handler opens the WebSocket here", Kind: report.StepConflict},
 			})
 		if finding != nil {
-			finding.Unless = claim.SameSiteCookies
+			finding.Unless, finding.OnlyWith = claim.SameSiteCookies, claim.CrossSiteCookies
+			if readsSession.HasFunc(engine.CalleeOf(&read.Call)) {
+				finding.OnlyWith = claim.CrossSiteSessions
+			}
 		}
 	})
 }
@@ -89,6 +92,9 @@ func openUpgraders(c *inspect.Checker) map[any]ssa.Instruction {
 			return
 		}
 		upgrader := c.FindCallers().Object(copyOf(address.X))
+		if upgrader == nil {
+			return
+		}
 		if fn := inspect.LiteralOf(inspect.Unconverted(store.Val)); fn != nil && alwaysTrue(fn) {
 			open[upgrader] = store
 		} else {
@@ -150,8 +156,8 @@ func alwaysTrue(fn *ssa.Function) bool {
 	return found
 }
 
-// skipsOrigin returns the store that lets options accept all sites, or nil.
-func skipsOrigin(options ssa.Value) ssa.Instruction {
+// skipsOrigin returns the store that lets options accept all sites, or nil if there is none, or if a store changes this.
+func skipsOrigin(options ssa.Value) (accepts ssa.Instruction) {
 	made, ok := engine.Origin(options).(*ssa.Alloc)
 	if !ok {
 		return nil
@@ -166,13 +172,14 @@ func skipsOrigin(options ssa.Value) ssa.Instruction {
 		}
 		for _, use := range *address.Referrers() {
 			if store, ok := use.(*ssa.Store); ok {
-				if skips, known := inspect.BoolConstVal(store.Val); known && skips {
-					return store
+				if skips, known := inspect.BoolConstVal(store.Val); !known || !skips {
+					return nil
 				}
+				accepts = store
 			}
 		}
 	}
-	return nil
+	return accepts
 }
 
 // requestFuncs returns fn and the functions of the package to which fn gives the request, also through other functions.
@@ -227,7 +234,16 @@ func readsPersonCookie(call *ssa.Call) bool {
 	return (namesLoginCookie.Matches(name) || namesPersonCookie.Matches(name)) && !namesOpenCookie.Matches(name)
 }
 
-// readsOrigin reports whether call reads the header Origin.
-func readsOrigin(call *ssa.Call) bool {
-	return readsHeader.HasFunc(engine.CalleeOf(&call.Call)) && strings.EqualFold(constantKey(call), "Origin")
+// examinesSite reports whether fn uses the name of a header that tells from which site a request comes.
+func examinesSite(fn *ssa.Function) bool {
+	var operands [8]*ssa.Value
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		return slices.ContainsFunc(instr.Operands(operands[:0]), func(operand *ssa.Value) bool {
+			if operand == nil || *operand == nil {
+				return false
+			}
+			name, ok := inspect.StringConst(*operand)
+			return ok && (strings.EqualFold(name, "Origin") || strings.EqualFold(name, "Sec-Fetch-Site"))
+		})
+	})
 }

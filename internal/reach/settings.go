@@ -3,8 +3,8 @@ package reach
 import (
 	"go/constant"
 	"go/types"
+	"net/http"
 	"slices"
-	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -14,23 +14,12 @@ import (
 
 // settings finds the settings that the functions of a package make.
 type settings struct {
-	makers map[claim.Setting]func(ssa.Instruction) bool // the code that finds each setting that the package can make
-	found  []claim.Setting                              // sorted
+	usesHTTP bool            // only a package that imports net/http can have the constants for SameSite
+	found    []claim.Setting // sorted
 }
 
-// newSettings returns the settings of pkg, without the settings of its functions. A package can make a setting only if it
-// imports the package that has the setting.
 func newSettings(pkg *types.Package) *settings {
-	s := &settings{makers: make(map[claim.Setting]func(ssa.Instruction) bool)}
-	for _, imported := range pkg.Imports() {
-		switch path := imported.Path(); {
-		case path == "net/http":
-			s.makers[claim.SameSiteCookies] = limitsCookie
-		case strings.HasPrefix(path, "github.com/gofiber/fiber"):
-			s.makers[claim.FiberCopies] = copiesFiberTexts
-		}
-	}
-	return s
+	return &settings{usesHTTP: slices.ContainsFunc(pkg.Imports(), func(imported *types.Package) bool { return imported.Path() == "net/http" })}
 }
 
 // examine adds the settings that fn makes. fn can be nil.
@@ -38,11 +27,130 @@ func (s *settings) examine(fn *ssa.Function) {
 	if fn == nil {
 		return
 	}
-	for setting, makes := range s.makers {
-		if index, known := slices.BinarySearch(s.found, setting); !known && engine.AnyInstr(fn, makes) {
-			s.found = slices.Insert(s.found, index, setting)
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if copiesFiberTexts(instr) {
+				s.add(claim.FiberCopies)
+			}
+			if s.usesHTTP {
+				s.examineSameSite(instr)
+			}
+			switch x := instr.(type) {
+			case *ssa.Alloc:
+				if replacesSessionOptions(x) {
+					s.add(claim.SameSiteCookies)
+				}
+			case *ssa.Call:
+				if makesCrossSiteSessions(x) {
+					s.add(claim.CrossSiteSessions)
+				}
+			}
 		}
 	}
+}
+
+func (s *settings) add(setting claim.Setting) {
+	if index, known := slices.BinarySearch(s.found, setting); !known {
+		s.found = slices.Insert(s.found, index, setting)
+	}
+}
+
+// examineSameSite adds the settings for the constants SameSiteLaxMode, SameSiteStrictMode, and SameSiteNoneMode that instr
+// uses. A comparison with one of them does not count, because a function that writes any cookie has one.
+func (s *settings) examineSameSite(instr ssa.Instruction) {
+	if _, compares := instr.(*ssa.BinOp); compares {
+		return
+	}
+	var operands [8]*ssa.Value
+	for _, operand := range instr.Operands(operands[:0]) {
+		if operand == nil {
+			continue
+		}
+		value, ok := (*operand).(*ssa.Const)
+		if !ok || value.Value == nil || !engine.TypeIs(value.Type(), "net/http.SameSite") {
+			continue
+		}
+		switch http.SameSite(value.Int64()) {
+		case http.SameSiteLaxMode, http.SameSiteStrictMode:
+			s.add(claim.SameSiteCookies)
+		case http.SameSiteNoneMode:
+			s.add(claim.CrossSiteCookies)
+			s.add(claim.CrossSiteSessions)
+		}
+	}
+}
+
+// replacesSessionOptions reports whether made has new options for the cookies of gorilla/sessions, without the value None
+// for SameSite.
+func replacesSessionOptions(made *ssa.Alloc) bool {
+	if !engine.PointsTo(made.Type(), "github.com/gorilla/sessions.Options", "github.com/gin-contrib/sessions.Options") {
+		return false
+	}
+	for _, ref := range *made.Referrers() {
+		address, ok := ref.(*ssa.FieldAddr)
+		if !ok {
+			continue
+		}
+		if field, ok := engine.FieldVar(address); !ok || field.Name() != "SameSite" {
+			continue
+		}
+		for _, use := range *address.Referrers() {
+			if store, ok := use.(*ssa.Store); ok {
+				if value, ok := store.Val.(*ssa.Const); ok && value.Value != nil && http.SameSite(value.Int64()) == http.SameSiteNoneMode {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// makesCrossSiteSessions reports whether call makes a store whose cookies have the value None for SameSite. This is the
+// default of NewCookieStore since the version 1.3 of gorilla/sessions. The field Partitioned shows the version 1.4.
+func makesCrossSiteSessions(call *ssa.Call) bool {
+	callee := engine.CalleeOf(&call.Call)
+	if callee == nil || callee.Pkg() == nil {
+		return false
+	}
+	sessions := callee.Pkg()
+	switch {
+	case sessions.Path() == "github.com/gorilla/sessions" && callee.Name() == "NewCookieStore":
+	case sessions.Path() == "github.com/gin-contrib/sessions/cookie" && callee.Name() == "NewStore":
+		if sessions = importOf(sessions, "github.com/gorilla/sessions"); sessions == nil {
+			return false
+		}
+	default:
+		return false
+	}
+	options := sessions.Scope().Lookup("Options")
+	if options == nil {
+		return false
+	}
+	fields, ok := options.Type().Underlying().(*types.Struct)
+	if !ok {
+		return false
+	}
+	for field := range fields.Fields() {
+		if field.Name() == "Partitioned" {
+			return true
+		}
+	}
+	return false
+}
+
+// importOf returns the package with this path that pkg imports, also through one other package, or nil.
+func importOf(pkg *types.Package, path string) *types.Package {
+	for _, imported := range pkg.Imports() {
+		if imported.Path() == path {
+			return imported
+		}
+		for _, indirect := range imported.Imports() {
+			if indirect.Path() == path {
+				return indirect
+			}
+		}
+	}
+	return nil
 }
 
 // fiberConfigs has the types of the configuration of fiber.
@@ -64,21 +172,4 @@ func copiesFiberTexts(instr ssa.Instruction) bool {
 	}
 	value, ok := store.Val.(*ssa.Const)
 	return !ok || value.Value != nil && constant.BoolVal(value.Value)
-}
-
-// limitsCookie reports whether instr uses the constant SameSiteLaxMode or SameSiteStrictMode of net/http. A comparison
-// with it does not count, because a function that writes any cookie has one.
-func limitsCookie(instr ssa.Instruction) bool {
-	if _, compares := instr.(*ssa.BinOp); compares {
-		return false
-	}
-	const lax, strict = 2, 3
-	var operands [8]*ssa.Value
-	return slices.ContainsFunc(instr.Operands(operands[:0]), func(operand *ssa.Value) bool {
-		if operand == nil {
-			return false
-		}
-		value, ok := (*operand).(*ssa.Const)
-		return ok && value.Value != nil && engine.TypeIs(value.Type(), "net/http.SameSite") && (value.Int64() == lax || value.Int64() == strict)
-	})
 }
