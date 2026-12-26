@@ -813,21 +813,24 @@
         "file": "cmd/config-current.go",
         "symbol": "lookupConfigs",
         "code": "globalDNSConfig, err = dns.NewOperatorDNS(dnsURL,",
-        "why": "Each change of the configuration through the admin API assigns globalDNSConfig. Other requests read it without a lock."
+        "why": "Each change of the configuration through the admin API assigns globalDNSConfig. Other requests read it without a lock.",
+        "proven": true
       },
       {
         "rule": "request-race",
         "file": "cmd/erasure-server-pool-rebalance.go",
         "symbol": "(*erasureServerPools).initRebalanceMeta",
         "code": "z.rebalMeta = r",
-        "why": "Two requests to start a rebalance can assign z.rebalMeta at the same time. Other methods read it with z.rebalMu held."
+        "why": "Two requests to start a rebalance can assign z.rebalMeta at the same time. Other methods read it with z.rebalMu held.",
+        "proven": true
       },
       {
         "rule": "request-race",
         "file": "cmd/site-replication.go",
         "symbol": "(*SiteReplicationSys).PeerEditReq",
         "code": "c.state.UpdatedAt = currTime",
-        "why": "PeerEditReq changes the state without the lock. Two requests from peers can run at the same time."
+        "why": "PeerEditReq changes the state without the lock. Two requests from peers can run at the same time.",
+        "proven": true
       },
       {
         "rule": "self-deadlock",
@@ -1964,7 +1967,8 @@
         "file": "builtin/logical/aws/path_static_roles.go",
         "symbol": "(*backend).validateIAMUserExists",
         "code": "b.iamClient = c",
-        "why": "Each request that writes a static role assigns b.iamClient without clientMutex. Other requests use the field with the mutex held."
+        "why": "Each request that writes a static role assigns b.iamClient without clientMutex. Other requests use the field with the mutex held.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
@@ -2010,7 +2014,8 @@
         "file": "builtin/logical/aws/backend.go",
         "symbol": "(*backend).clientIAM:backend.iamClient",
         "code": "return b.iamClient, nil",
-        "why": "The function releases the lock and then reads b.iamClient again. clearClients can assign nil between the two."
+        "why": "The function releases the lock and then reads b.iamClient again. clearClients can assign nil between the two.",
+        "proven": true
       },
       {
         "rule": "unlocked-field-access",
@@ -2024,7 +2029,8 @@
         "file": "builtin/logical/rabbitmq/backend.go",
         "symbol": "(*backend).Client:backend.client",
         "code": "return b.client, nil",
-        "why": "The function releases the lock and then reads b.client again. resetClient can assign nil between the two."
+        "why": "The function releases the lock and then reads b.client again. resetClient can assign nil between the two.",
+        "proven": true
       },
       {
         "rule": "write-under-rlock",
@@ -2038,7 +2044,8 @@
         "file": "builtin/logical/transit/backend.go",
         "symbol": "(*backend).GetPolicy:backend.lm",
         "code": "err = b.lm.InitCache(storedCacheSize)",
-        "why": "GetPolicy calls b.lm.InitCache (which mutates lm.cache without a lock) while holding only b.configMutex.RLock(), before upgrading to b.configMutex.Lock()."
+        "why": "GetPolicy calls b.lm.InitCache (which mutates lm.cache without a lock) while holding only b.configMutex.RLock(), before upgrading to b.configMutex.Lock().",
+        "proven": true
       },
       {
         "rule": "unlocked-access-outlier",
@@ -2286,7 +2293,8 @@
         "file": "builtin/logical/pki/metrics.go",
         "symbol": "(*CertificateCounter).IncrementTotalCertificatesCount",
         "code": "c.possibleDoubleCountedSerials = append(c.possibleDoubleCountedSerials, newSerial)",
-        "why": "Before the first count is complete, each request that issues a certificate appends to the slice without a lock. Two requests can lose a serial number."
+        "why": "Before the first count is complete, each request that issues a certificate appends to the slice without a lock. Two requests can lose a serial number.",
+        "proven": true
       }
     ]
   },

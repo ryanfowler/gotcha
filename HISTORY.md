@@ -1881,6 +1881,10 @@ The analysis changed in these ways:
 - `self-deadlock` also finds a `continue` that keeps the lock in a loop with a counter, such as `for i := 0; i < n; i++` or `for range n`.
   Before, the statement `i++` joined the iterations with the lock and those without it. gotcha now calculates the condition of the
   second iteration, so a loop with only one iteration has no finding, in each form of the condition.
+- The proofs of data races know more about locks. A deferred `Unlock` in a condition releases the lock that the caller cannot
+  name. A boolean parameter can decide if a function gets a lock, as in `db.Txn(write bool)`. In the complete corpus, 8 more
+  findings are `proven`, and all are real defects (minio, vault). A race is not `proven` if a middleware possibly holds a lock
+  around the handler.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.
