@@ -13,6 +13,7 @@ func TestTokenFollowsRedirect(t *testing.T) {
 import (
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -152,6 +153,16 @@ func logged(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
+func socket(path, password string) *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{Dial: func(_, _ string) (net.Conn, error) { return net.Dial("unix", path) }},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			req.SetBasicAuth("root", password)
+			return nil
+		},
+	}
+}
+
 func (c *client) get(link string) {
 	req, _ := http.NewRequest("GET", link, nil)
 	req.Header.Set("Authorization", c.token)
@@ -176,6 +187,7 @@ func all(req *http.Request, via []*http.Request) error {
 func get(link string) {
 	req, _ := http.NewRequest("GET", link, nil)
 	req.Header.Set("User-Agent", "p")
+	req.Header.Set("Cookie", "license=accepted")
 	client := &http.Client{CheckRedirect: all}
 	client.Do(req)
 }

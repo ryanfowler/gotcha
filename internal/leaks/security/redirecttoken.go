@@ -49,7 +49,7 @@ func CheckRedirectTokens(c *inspect.Checker) {
 	})
 	for _, policy := range policies {
 		added, all := policy.findToken()
-		if added == nil || all && !sendsSecret || !policy.follows(added) || policy.selectsHost() || isOptional(added) || redirectsUpload(c) {
+		if added == nil || all && !sendsSecret || !policy.follows(added) || policy.selectsHost() || isOptional(added) || policy.usesSocketFile() || redirectsUpload(c) {
 			continue
 		}
 		msg := "this function adds the token to the request of each redirect, also for a different host, but the HTTP client removes it there; remove this code, or compare the host of req.URL first"
@@ -65,8 +65,11 @@ func CheckRedirectTokens(c *inspect.Checker) {
 // addsSecret reports whether call adds a secret, which the client removes for a different host, to a request.
 func addsSecret(call *ssa.Call) bool {
 	callee := engine.CalleeOf(&call.Call)
-	return setsPassword.HasFunc(callee) || addsCookie.HasFunc(callee) ||
-		setsRequestHeader.HasFunc(callee) && namesRemovedHeader.Matches(constantKey(call))
+	if setsRequestHeader.HasFunc(callee) {
+		_, constant := inspect.StringConst(call.Call.Args[2])
+		return !constant && namesRemovedHeader.Matches(constantKey(call))
+	}
+	return setsPassword.HasFunc(callee) || addsCookie.HasFunc(callee)
 }
 
 // A redirectPolicy is a function for the field CheckRedirect of http.Client.
@@ -297,17 +300,30 @@ func isOptional(instr ssa.Instruction) bool {
 // redirectsUpload reports whether the package uses the stream load of Doris or StarRocks. The server there sends each upload
 // to a different server of the cluster, which needs the password.
 func redirectsUpload(c *inspect.Checker) bool {
-	for _, fn := range c.FuncsAndInit() {
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				if slices.ContainsFunc(instr.Operands(nil), func(operand *ssa.Value) bool {
-					text, ok := inspect.StringConst(*operand)
-					return ok && strings.Contains(text, "_stream_load")
-				}) {
-					return true
-				}
-			}
-		}
+	return slices.ContainsFunc(c.FuncsAndInit(), func(fn *ssa.Function) bool {
+		return usesText(fn, func(text string) bool { return strings.Contains(text, "_stream_load") })
+	})
+}
+
+// usesSocketFile reports whether the function that makes the client connects to a Unix socket. A redirect cannot change the
+// server then.
+func (p redirectPolicy) usesSocketFile() bool {
+	maker := p.fn.Parent()
+	if maker == nil {
+		return false
 	}
-	return false
+	isUnix := func(text string) bool { return text == "unix" }
+	return usesText(maker, isUnix) || slices.ContainsFunc(maker.AnonFuncs, func(fn *ssa.Function) bool { return usesText(fn, isUnix) })
+}
+
+// usesText reports whether matches is true for a constant text in fn.
+func usesText(fn *ssa.Function, matches func(string) bool) bool {
+	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			return slices.ContainsFunc(instr.Operands(nil), func(operand *ssa.Value) bool {
+				text, ok := inspect.StringConst(*operand)
+				return ok && matches(text)
+			})
+		})
+	})
 }
