@@ -528,4 +528,17 @@ var securityRules = []RuleInfo{
 		Trigger:     "The program gets an address of an attacker, for example from a configuration, a manifest, or an answer of a server.",
 		Assumes:     "The program has a token.",
 	},
+	{
+		ID:          RuleTokenFollowsRedirect,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Selection:   OnRequest,
+		Summary:     "A redirect sends the token to a different host",
+		Finds:       "A function for `CheckRedirect` that adds the token to the request of each redirect, as in `req.Header.Set(\"Authorization\", via[0].Header.Get(\"Authorization\"))`. It is silent if the function uses the address of the request or gives the request to a different function, because this can be a check of the host. It is also silent if a setting of the program permits it",
+		Cause:       "The function for `CheckRedirect` adds the header `Authorization` or `Cookie` to the request of each redirect. The client of `net/http` keeps this header only for the same host and its subdomains, and removes it for a different host. The function adds it again, but does not examine the host. The server at the new address then gets the token.",
+		Fix:         "Remove this code, because the client keeps the header for the same host. If the redirect goes to a different known host, compare `req.URL.Host` with this host before you add the token.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "The server answers with a redirect to a different host, for example to a storage service or to an address that an attacker selects.",
+		Assumes:     "The program has a token.",
+	},
 }

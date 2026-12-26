@@ -402,6 +402,7 @@ var checks = []checkEntry{
 	{report.RuleWeakOriginCheck, security.CheckOriginChecks},
 	{report.RuleWeakHostCheck, security.CheckHostChecks},
 	{report.RuleTokenForWrongHost, security.CheckTokenHosts},
+	{report.RuleTokenFollowsRedirect, security.CheckRedirectTokens},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }
