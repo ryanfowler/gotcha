@@ -2410,7 +2410,7 @@ var Rules = []RuleInfo{
 		Severity:    SeverityError,
 		Summary:     "A TCP server makes a buffer with a length from the client, without a limit",
 		Finds:       "A server that accepts connections, reads a length of 32 or 64 bits from a client, and makes a buffer of this size without a limit, as in `io.ReadFull(conn, header)` and `make([]byte, binary.BigEndian.Uint32(header))`. A client that sends a few bytes can thus use the memory of the server. The rule is silent if the code compares the length with a limit, or if the server only listens on a Unix socket or on the local computer",
-		Cause:       "The server reads a length of 32 or 64 bits from a connection and makes a buffer of this size before the data arrives. A client that sends only this length can make the server use gigabytes of memory. A length of 64 bits that is too large causes a panic, which stops the process.",
+		Cause:       "The server reads a length of 32 or 64 bits from a connection and makes a buffer of this size before the data arrives. A client that sends only this length can make the server use gigabytes of memory. A negative length, or a very large length of 64 bits, causes a panic, which stops the process.",
 		Fix:         "Compare the length with the largest message that is correct before `make`, and close the connection if it is larger, as in `if length > maxMessage { return errTooLarge }`.",
 		Consequence: ConsequenceVulnerability,
 		Trigger:     "A client sends a very large length.",
