@@ -52,6 +52,7 @@ type Checker struct {
 	fullNames     map[*types.Func]string    // see FullName
 	index         *ssaIndex                 // see ensureIndex
 	memos         map[reflect.Type]any      // see Memo
+	diags         []analysis.Diagnostic     // buffered diagnostics on Fork()
 }
 
 // NewChecker returns a Checker without findings for the package of pass.
@@ -65,6 +66,52 @@ func NewChecker(pass *analysis.Pass, cfg Config) *Checker {
 		fullNames: make(map[*types.Func]string),
 		memos:     make(map[reflect.Type]any),
 	}
+}
+
+// PrebuildIndex eagerly constructs the shared read-only SSA instruction index.
+// Call before Fork so forked Checkers share the same index without rebuilding it.
+func (c *Checker) PrebuildIndex() {
+	c.ensureIndex()
+}
+
+// Fork returns an independent Checker for concurrent execution of checks on the
+// same package. It shares immutable inputs (Cfg, Prog, Helpers) and any prebuilt
+// SSA index, while giving the fork its own mutable caches, finding state, and
+// buffered Pass.Report callback so the parent Pass.Report is never called
+// concurrently.
+func (c *Checker) Fork() *Checker {
+	helpers := c.Helpers
+	if !c.HelpersFound {
+		helpers = make(Helpers)
+	}
+	w := &Checker{
+		Cfg:          c.Cfg,
+		Prog:         c.Prog,
+		reported:     make(map[token.Pos]bool),
+		Helpers:      helpers,
+		HelpersFound: c.HelpersFound,
+		fullNames:    make(map[*types.Func]string),
+		index:        c.index,
+		memos:        make(map[reflect.Type]any),
+	}
+	if c.Pass != nil {
+		passCopy := *c.Pass
+		passCopy.Report = func(d analysis.Diagnostic) {
+			w.diags = append(w.diags, d)
+		}
+		w.Pass = &passCopy
+	}
+	return w
+}
+
+// TakeFindings returns the findings and buffered diagnostics accumulated on c
+// and resets c's finding, diagnostic, and reported-position state so c can be
+// reused for another check.
+func (c *Checker) TakeFindings() ([]claim.Finding, []analysis.Diagnostic) {
+	findings, diags := c.Findings, c.diags
+	c.Findings, c.diags = nil, nil
+	clear(c.reported)
+	return findings, diags
 }
 
 // Memo returns the result of find, and calls find only one time for each Checker. The type T is the key, so each user
