@@ -28,7 +28,7 @@ code near zero.
 | Independent races found, benchmark rules | 12 of 57 |
 | Default findings in the reviewed projects | 306 |
 | Of these, in correct code | 6 |
-| Default findings that are `proven` | 98 |
+| Default findings that are `proven` | 97 |
 | Of these, in correct code | 0 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -91,13 +91,13 @@ result of a new first run there, at the end.
 
 `TestPrecisionOptIn` names each opt-in rule, and the rules that a default run reports only with
 support, on 15 corpus projects. The file `internal/eval/testdata/precision_optin.json` records the
-review of each finding. The 2 findings whose review was not certain count as correct code.
+review of each finding. The 3 findings whose review was not certain count as correct code.
 The rules without a line in the table have no finding there.
 
 | Rule | Findings | Real defects |
 | --- | --- | --- |
-| `protected-data` | 30 | 10 |
-| `unlocked-access-outlier` | 71 | 18 |
+| `protected-data` | 28 | 10 |
+| `unlocked-access-outlier` | 78 | 18 |
 | `mixed-atomic-access` | 8 | 0 |
 | `lock-order-inversion` | 1 | 1 |
 | `lazy-init-race` | 0 | 0 |
@@ -106,7 +106,7 @@ The rules without a line in the table have no finding there.
 | `append-to-package-slice` | 0 | 0 |
 | `lost-map-entry` | 1 | 1 |
 
-The counts are of distinct ledger entries. Thus about 2 of 3 of these findings are
+The counts are of distinct ledger entries. Thus about 3 of 4 of these findings are
 in correct code. This is the reason that a default run needs support.
 
 A default run reports `mixed-atomic-access` findings only with support. All the findings
@@ -164,9 +164,9 @@ The precision of `protected-data` depends on the check that makes the finding.
 
 | Check | Findings | Real defects |
 | --- | --- | --- |
-| After release: code reads a reference under the lock and uses it later | 10 | 4 |
+| After release: code reads a reference under the lock and uses it later | 7 | 4 |
 | Wrong lock: the access holds a different lock | 6 | 1 |
-| No lock: the access holds no lock | 13 | 4 |
+| No lock: the access holds no lock | 14 | 4 |
 | Handout: a writer changes an object that a function returned | 1 | 1 |
 
 These totals apply only when all the opt-in rules run. Only one rule
@@ -176,9 +176,9 @@ tailscale. The no-lock check makes all three findings. The opt-in ledger contain
 them as outlier findings.
 
 The after-release check needs support, as all the checks of the rule do. To report without
-support, a check needs at least 20 reviewed findings from 5 projects, with at most 5% in correct code. This check has 10
-findings, and 6 of them are in correct code. All 6 are in moby, and the analysis cannot
-remove them (see below). Thus the check needs at least 120 findings, all the new ones
+support, a check needs at least 20 reviewed findings from 5 projects, with at most 5% in correct code. This check has 7
+findings, and 3 of them are in correct code. All 3 are in moby, and the analysis cannot
+remove them (see below). Thus the check needs at least 60 findings, all the new ones
 real.
 
 Three rules are new. Each one has one benchmark race, and no finding in correct code:

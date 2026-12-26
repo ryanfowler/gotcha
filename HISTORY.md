@@ -1888,6 +1888,13 @@ The analysis changed in these ways:
 - `map-use-after-unlock` can be `proven` if a method returns the map, as in `for k := range s.store.All()`. gotcha now knows which
   object has the map. `protected-data` gives no second finding for the same map.
 - gotcha does not stop with a stack overflow if a loop makes an error from the error of the iteration before (gitea).
+- A run on 30 projects that gotcha did not know gave 93 `proven` findings. One was false: hydra makes a tracer at its start, and a
+  request replaces it only if it is not usable. `request-race` now names this condition, and is then only `likely`. The same is
+  true for a finding in consul, so the corpus has 97 `proven` findings. These causes of false `likely` findings are also corrected:
+  - `ended-context`: a function literal makes a new context in each run (dgraph, loki).
+  - `nil-result-use`: a function literal puts the result in a variable of the outer function, and then examines it (seaweedfs).
+  - `busy-wait`: the loop starts again only if a different goroutine changed the value between two reads (frp).
+  - `missing-signal`: the wait group is an optional argument, as in `wg[0].Done()` (pocketbase).
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

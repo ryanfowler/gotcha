@@ -277,11 +277,22 @@ func callsAdd(call *ssa.Call, group any) bool {
 	return isWaitGroupCall(&call.Call, "Add") && groupOf(call.Call.Args[0], nil) == group
 }
 
-// groupOf returns a key for the WaitGroup that addr points to: the field, or the
-// variable. If start is not nil, addr is in the function that start runs, and the
+// element is the key of an element of a slice with a constant index, such as an optional last argument.
+type element struct {
+	list  any // see groupOf
+	index int64
+}
+
+// groupOf returns a key for the WaitGroup that addr points to: the field, the
+// variable, or the element. If start is not nil, addr is in the function that start runs, and the
 // key is that of the starter.
 func groupOf(addr ssa.Value, start *ssa.Go) any {
 	addr = inspect.VariableOf(addr)
+	if elem, ok := addr.(*ssa.IndexAddr); ok {
+		if i, ok := elem.Index.(*ssa.Const); ok {
+			return element{groupOf(elem.X, start), i.Int64()}
+		}
+	}
 	if start != nil {
 		switch x := addr.(type) {
 		case *ssa.FreeVar:

@@ -114,8 +114,7 @@
         "file": "agent/netutil/network.go",
         "symbol": "GetAgentBindAddrWithDTO",
         "code": "cachedBindAddr = ip.AsSlice()",
-        "why": "Each request that finds no address assigns the package variable without a lock, and other requests read it.",
-        "proven": true
+        "why": "Each request that finds no address assigns the package variable without a lock, and other requests read it."
       },
       {
         "rule": "resource-leak",
@@ -812,8 +811,8 @@
         "rule": "request-race",
         "file": "cmd/config-current.go",
         "symbol": "lookupConfigs",
-        "code": "globalDNSConfig, err = dns.NewOperatorDNS(dnsURL,",
-        "why": "Each change of the configuration through the admin API assigns globalDNSConfig. Other requests read it without a lock.",
+        "code": "globalBucketFederation = etcdCfg.PathPrefix == \"\" && etcdCfg.Enabled",
+        "why": "Each change of the configuration through the admin API assigns globalBucketFederation. Other requests read it without a lock.",
         "proven": true
       },
       {

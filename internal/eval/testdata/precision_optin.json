@@ -261,6 +261,14 @@
         "why": "children() at links.go:55-58 returns the inner idx[parent] map after it releases mu. `docker rm --link /parent/alias` runs rmLink (delete.go:82), which calls unlink and deletes from that same inner map (links.go:48) without the parent's container lock. Meanwhile a start of the parent iterates the map in addLegacyLinks (container_operations_unix.go:90), so a map iteration races with a map delete."
       },
       {
+        "rule": "protected-data",
+        "file": "daemon/internal/image/store.go",
+        "symbol": "(*store).restore:image.store.images[*]",
+        "code": "is.images[ID(dgst)] = &imageMeta{",
+        "wrong": true,
+        "why": "restore runs only in NewImageStore (store.go:65), before the function returns the store. No other goroutine can see the object yet."
+      },
+      {
         "rule": "unlocked-access-outlier",
         "file": "daemon/internal/refstore/store.go",
         "symbol": "(*refStore).reload:refStore.Repositories",
@@ -294,30 +302,6 @@
       },
       {
         "rule": "protected-data",
-        "file": "daemon/libnetwork/drivers/bridge/bridge_linux.go",
-        "symbol": "(*driver).EndpointOperInfo:bridge.bridgeEndpoint.portMapping",
-        "code": "if ep.portMapping != nil {",
-        "wrong": true,
-        "why": "EndpointOperInfo (bridge_linux.go:1413) is reached only through getPortMapInfo (daemon/network.go:1078). Its callers (connect, disconnect, start, restore) hold the container lock. The writers ProgramExternalConnectivity and Leave/releasePorts for the same endpoint run only from sbJoin/sbLeave, also under the container lock and sb.joinLeaveMu, so the accesses do not overlap."
-      },
-      {
-        "rule": "protected-data",
-        "file": "daemon/libnetwork/drivers/bridge/bridge_linux.go",
-        "symbol": "(*driver).Leave:bridge.bridgeEndpoint.ephemeralPortMapping",
-        "code": "if endpoint.portMapping != nil || endpoint.ephemeralPortMapping != nil {",
-        "wrong": true,
-        "why": "Unconfirmed, counted as wrong. Leave (bridge_linux.go:1528) runs under sb.joinLeaveMu and reads ephemeralPortMapping without configNetwork. AddEphemeralPorts/DelEphemeralPorts (bridge_linux.go:1736) write the field under configNetwork only, and releasePorts (port_mapping_linux.go:389) writes it under n.Lock only, so the two lock sets do not overlap. Missing fact: whether Swarm can change ingress ports (service_linux.go:418/444) on the LB gateway endpoint while that sandbox leaves the endpoint."
-      },
-      {
-        "rule": "protected-data",
-        "file": "daemon/libnetwork/drivers/bridge/bridge_linux.go",
-        "symbol": "(*driver).ProgramExternalConnectivity:bridge.bridgeEndpoint.portBindingState",
-        "code": "if endpoint.portBindingState == pbmReq {",
-        "wrong": true,
-        "why": "ProgramExternalConnectivity (bridge_linux.go:1603) and Leave/releasePorts (port_mapping_linux.go:390) are called for an endpoint only from sbJoin/sbLeave/Delete. These hold the same sandbox's joinLeaveMu (libnetwork/endpoint.go:450,768,980). AddEphemeralPorts reads the field under the configNetwork lock that ProgramExternalConnectivity also holds."
-      },
-      {
-        "rule": "protected-data",
         "file": "daemon/libnetwork/endpoint.go",
         "symbol": "(*Endpoint).Network:libnetwork.Endpoint.network",
         "code": "if ep.network == nil {",
@@ -341,12 +325,68 @@
         "why": "In Leave and Delete, sbLeave runs on storedEp, a fresh private copy from getEndpointFromStore (endpoint.go:777,962). The only write (endpoint.go:814) is later in the same goroutine. In the sbJoin rollback, sb.joinLeaveMu serializes all join and leave calls."
       },
       {
+        "rule": "unlocked-access-outlier",
+        "file": "daemon/libnetwork/endpoint.go",
+        "symbol": "(*Endpoint).sbLeave:Endpoint.id",
+        "code": "if err := d.Leave(n.id, ep.id); err != nil {",
+        "wrong": true,
+        "why": "Only CreateEndpoint, UnmarshalJSON, and CopyTo write ep.id (network.go:1189, endpoint.go:140,268), each to an object that they make and that no other goroutine has. The ID does not change after that."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "daemon/libnetwork/endpoint.go",
+        "symbol": "(*Controller).cleanupLocalEndpoints:Endpoint.name",
+        "code": "log.G(context.TODO()).Infof(\"Removing stale endpoint %s (%s)\", ep.name, ep.id)",
+        "wrong": true,
+        "why": "The endpoints of cleanupLocalEndpoints come from getEndpointsFromStore, which makes new copies. Only this function has them."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "daemon/libnetwork/endpoint.go",
+        "symbol": "(*Controller).cleanupLocalEndpoints:Endpoint.name",
+        "code": "log.G(context.TODO()).Warnf(\"Could not delete local endpoint %s during endpoint cleanup: %v\", ep.name, err)",
+        "wrong": true,
+        "why": "The endpoints of cleanupLocalEndpoints come from getEndpointsFromStore, which makes new copies. Only this function has them."
+      },
+      {
         "rule": "protected-data",
         "file": "daemon/libnetwork/network.go",
         "symbol": "(*Network).MarshalJSON:libnetwork.Network.scope",
         "code": "netMap[\"scope\"] = n.scope",
         "wrong": true,
         "why": "MarshalJSON is called only by json.Marshal inside Network.Value (network.go:303-306), which holds n.mu. The write in driver() (network.go:978) holds the same mutex."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "daemon/libnetwork/network.go",
+        "symbol": "(*Network).addEndpoint:Endpoint.generic",
+        "code": "err = d.CreateEndpoint(ctx, n.id, ep.id, ep.Iface(), ep.generic)",
+        "wrong": true,
+        "why": "The only caller of Network.addEndpoint is CreateEndpoint (network.go:1239), and it made the endpoint. No other goroutine has it yet."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "daemon/libnetwork/networkdb/cluster.go",
+        "symbol": "(*NetworkDB).clusterInit:NetworkDB.keyring",
+        "code": "nDB.keyring, err = memberlist.NewKeyring(nDB.config.Keys, nDB.config.Keys[0])",
+        "wrong": true,
+        "why": "clusterInit runs only in the constructor New (networkdb.go:359), and it sets the keyring before it starts memberlist and the other goroutines."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "daemon/libnetwork/osl/namespace_linux.go",
+        "symbol": "(*Namespace).Interfaces:Namespace.iFaces",
+        "code": "ifaces := make([]*Interface, len(n.iFaces))",
+        "wrong": true,
+        "why": "Unconfirmed, counted as wrong. Most callers of Interfaces hold sb.joinLeaveMu, and so do the writers AddInterface and RemoveInterface. But findIfaceDstName (service_linux.go:100) reads the interfaces of the load balancer sandbox for an event of the cluster, without this lock. Missing fact: whether the sandbox can still get or lose an interface when such an event comes."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "daemon/libnetwork/osl/namespace_linux.go",
+        "symbol": "(*Namespace).Interfaces:Namespace.iFaces",
+        "code": "copy(ifaces, n.iFaces)",
+        "wrong": true,
+        "why": "Unconfirmed, counted as wrong. Most callers of Interfaces hold sb.joinLeaveMu, and so do the writers AddInterface and RemoveInterface. But findIfaceDstName (service_linux.go:100) reads the interfaces of the load balancer sandbox for an event of the cluster, without this lock. Missing fact: whether the sandbox can still get or lose an interface when such an event comes."
       },
       {
         "rule": "unlocked-access-outlier",
@@ -379,6 +419,14 @@
         "code": "ifaceOptions = append(ifaceOptions, osl.WithIPv4Address(i.addr), osl.WithRoutes(i.routes))",
         "wrong": true,
         "why": "AddStaticRoute (endpoint_info.go:316) is called only by drivers inside d.Join (remote, overlay, ipvlan), so the caller holds sb.joinLeaveMu. populateNetworkResourcesOS (sandbox_linux.go:376) runs from sbJoin or SetKey under the same joinLeaveMu."
+      },
+      {
+        "rule": "protected-data",
+        "file": "daemon/libnetwork/sandbox_linux.go",
+        "symbol": "(*Sandbox).restoreOslSandbox:libnetwork.Sandbox.osSbox",
+        "code": "if err := sb.osSbox.RestoreInterfaces(context.WithoutCancel(ctx), interfaces); err != nil {",
+        "wrong": true,
+        "why": "restoreOslSandbox runs only in sandboxRestore (sandbox_store.go:261), while the controller starts. No request can use the sandbox yet."
       },
       {
         "rule": "protected-data",

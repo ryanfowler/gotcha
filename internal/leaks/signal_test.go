@@ -769,5 +769,28 @@ func (s *looper) Loop() {
 	defer s.wg.Done()
 	work()
 }
+
+// GoodOptional has a group only if the caller gives one.
+func GoodOptional(f func(), wg ...*sync.WaitGroup) {
+	if len(wg) > 0 && wg[0] != nil {
+		wg[0].Add(1)
+	}
+	go func() {
+		if len(wg) > 0 && wg[0] != nil {
+			defer wg[0].Done()
+		}
+		f()
+	}()
+}
+
+func BadElement(wg []*sync.WaitGroup) {
+	wg[0].Add(1)
+	go func() {
+		if _, err := work(); err != nil {
+			return // want "can return here without WaitGroup.Done"
+		}
+		wg[0].Done()
+	}()
+}
 `)
 }
