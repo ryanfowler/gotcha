@@ -380,4 +380,29 @@ func serve(address *net.UnixAddr) {
 	_ = make([]byte, binary.BigEndian.Uint32(header))
 }
 `)
+	runFiles(t, report.RuleUnlimitedMessage, map[string]string{
+		"github.com/mdlayher/vsock/vsock.go": `package vsock
+
+import "net"
+
+type Config struct{}
+
+func Listen(port uint32, config *Config) (net.Listener, error) { return nil, nil }
+`,
+		"p/p.go": `package p
+
+import (
+	"encoding/binary"
+
+	"github.com/mdlayher/vsock"
+)
+
+func serve() {
+	ln, _ := vsock.Listen(1024, nil)
+	conn, _ := ln.Accept()
+	var length uint32
+	binary.Read(conn, binary.BigEndian, &length)
+	_ = make([]byte, length)
+}
+`}, "p")
 }

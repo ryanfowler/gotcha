@@ -16,6 +16,8 @@ import (
 var (
 	acceptsConn = engine.NewFuncSet(map[string]string{"(net.Listener) (*net.TCPListener)": "Accept AcceptTCP"})
 	opensPort   = engine.NewFuncSet(map[string]string{"net": "Listen ListenTCP ListenUnix", "crypto/tls": "Listen", "(*net.ListenConfig)": "Listen"})
+	// opensLocalPort matches the functions whose clients are the host of a virtual machine or its guests.
+	opensLocalPort = engine.NewFuncSet(map[string]string{"github.com/mdlayher/vsock": "Listen ListenContextID"})
 	// wrapsConn matches the functions whose result reads from the connection that is the first argument.
 	wrapsConn = engine.NewFuncSet(map[string]string{"bufio": "NewReader NewReaderSize NewReadWriter", "crypto/tls": "Server"})
 	// readsBytes matches the functions and methods that fill a buffer from a reader.
@@ -305,12 +307,16 @@ func storesByField(c *inspect.Checker) map[*types.Var][]ssa.Value {
 	return stores
 }
 
-// hasOnlyLocalClients reports whether each address on which the package listens is a Unix socket or the local computer. An
+// hasOnlyLocalClients reports whether each address on which the package listens is a Unix socket, a vsock, or the local computer. An
 // address that is not constant can be public.
 func hasOnlyLocalClients(c *inspect.Checker) bool {
 	local, public := false, false
 	c.EachNamedCall(func(_ *ssa.Function, call *ssa.Call, _ string) {
-		if !opensPort.HasFunc(engine.CalleeOf(&call.Call)) {
+		callee := engine.CalleeOf(&call.Call)
+		if opensLocalPort.HasFunc(callee) {
+			local = true
+		}
+		if !opensPort.HasFunc(callee) {
 			return
 		}
 		texts := make([]string, 0, 2)
