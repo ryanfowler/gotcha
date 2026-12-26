@@ -6,6 +6,7 @@ import (
 	"go/constant"
 	"go/types"
 	"maps"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -113,6 +114,8 @@ func mayCheckText(signature *types.Signature) bool {
 type redirectChecks struct {
 	pass  *analysis.Pass
 	known map[*types.Func]*facts.RedirectCheck // the functions of this package
+
+	readers map[textPlace][]ssa.Instruction // see readersOf
 }
 
 // namesSlash reports whether fn compares something with a slash.
@@ -305,39 +308,69 @@ func CheckRedirectChecks(c *inspect.Checker) {
 		if isForTests(c, fn, source.Pos()) || followsSameText(source, name) {
 			return
 		}
-		runs := make(map[string]redirectRun)
-		run := func(address string) redirectRun {
-			result, ok := runs[address]
-			if !ok {
-				result = checks.redirectsTo(source, address)
-				runs[address] = result
-			}
-			return result
-		}
-		own := run(ownAddress).redirects
-		for _, redirect := range slices.SortedFunc(maps.Keys(own), func(a, b *ssa.Call) int { return cmp.Compare(a.Pos(), b.Pos()) }) {
-			hidden := acceptedAddress(func(address string) bool {
-				_, sent := run(address).redirects[redirect]
-				return sent
-			})
-			if hidden == "" || !run(otherAddress).complete || !run(hidden).complete {
-				continue
-			}
-			var place any = redirect
-			who := "the check"
-			if check := run(hidden).redirects[redirect]; check != nil {
-				place, who = check, check.Name()
-			}
-			if reported[place] {
-				continue
-			}
-			reported[place] = true
-			reportRedirectCheck(c, fn, source, redirect, hidden, who)
-		}
+		examineRedirects(c, checks, source, reported)
 	})
 }
 
-func reportRedirectCheck(c *inspect.Checker, fn *ssa.Function, source, redirect *ssa.Call, hidden, who string) {
+// examineRedirects runs the code after source, which gives a text of a request. If this code keeps the text for a later
+// request, examineRedirects also runs the code that reads it.
+func examineRedirects(c *inspect.Checker, checks *redirectChecks, source *ssa.Call, reported map[any]bool) {
+	run := remember(func(address string) redirectRun { return checks.runAfter(source, address) })
+	for _, key := range run(ownAddress).keys() {
+		place, kept := key.(textPlace)
+		if !kept {
+			hidden := acceptedAddress(func(address string) bool { return run(address).targets[key].at != nil })
+			if hidden != "" && run(otherAddress).complete && run(hidden).complete {
+				reportRedirectCheck(c, reported, source, run(hidden).targets[key], nil)
+			}
+			continue
+		}
+		for _, reader := range checks.readersOf(c, place) {
+			later := remember(func(address string) redirectRun {
+				if target := run(address).targets[key]; target.at != nil {
+					return checks.runAfterRead(reader, place, target.text, address)
+				}
+				return redirectRun{complete: true}
+			})
+			for _, redirect := range later(ownAddress).keys() {
+				hidden := acceptedAddress(func(address string) bool { return later(address).targets[redirect].at != nil })
+				if _, kept := redirect.(textPlace); kept || hidden == "" || !run(otherAddress).complete || !run(hidden).complete ||
+					!later(otherAddress).complete || !later(hidden).complete {
+					continue
+				}
+				target := later(hidden).targets[redirect]
+				target.check = cmp.Or(target.check, run(hidden).targets[key].check)
+				reportRedirectCheck(c, reported, source, target, run(hidden).targets[key].at)
+			}
+		}
+	}
+}
+
+// remember returns run, but calls it only once for each address.
+func remember(run func(address string) redirectRun) func(address string) redirectRun {
+	runs := make(map[string]redirectRun)
+	return func(address string) redirectRun {
+		result, ok := runs[address]
+		if !ok {
+			result = run(address)
+			runs[address] = result
+		}
+		return result
+	}
+}
+
+// reportRedirectCheck reports the check of target. store, if it is not nil, keeps the address for a later request.
+func reportRedirectCheck(c *inspect.Checker, reported map[any]bool, source *ssa.Call, target redirectTarget, store ssa.Instruction) {
+	var place any = target.at
+	who := "the check"
+	if target.check != nil {
+		place, who = target.check, target.check.Name()
+	}
+	if reported[place] {
+		return
+	}
+	reported[place] = true
+	hidden := target.text
 	text := requestTextName(source)
 	if !redirectFlow.gives.HasFunc(engine.CalleeOf(&source.Call)) {
 		text = "a text of the request"
@@ -346,14 +379,16 @@ func reportRedirectCheck(c *inspect.Checker, fn *ssa.Function, source, redirect 
 	if hidden != hiddenAddresses[0] {
 		why = "a browser reads the backslash as a slash"
 	}
-	c.Emit(fn, report.RuleWeakRedirectCheck, redirect.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+	evidence := []report.Evidence{{Pos: source.Pos(), Label: "the text of the request comes from here"}}
+	if store != nil {
+		evidence = append(evidence, report.Evidence{Pos: store.Pos(), Label: "the code keeps the address for a later request here"})
+	}
+	fn := target.at.Parent()
+	c.Emit(fn, report.RuleWeakRedirectCheck, target.at.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"a client can select a different website as the target of this redirect",
 		fmt.Sprintf(`%s for %s accepts %s, and %s, so a link to this server can go to a different website; also refuse an address whose second character is / or \`,
 			who, text, hidden, why),
-		[]report.Evidence{
-			{Pos: source.Pos(), Label: "the text of the request comes from here"},
-			{Pos: redirect.Pos(), Label: "the redirect goes to " + hidden, Kind: report.StepConflict},
-		})
+		append(evidence, report.Evidence{Pos: target.at.Pos(), Label: "the redirect goes to " + hidden, Kind: report.StepConflict}))
 }
 
 // followsSameText reports whether an earlier call gives the same text as source, as in a second r.FormValue("next").
@@ -388,17 +423,32 @@ func isRedirect(call *ssa.Call) bool {
 // redirectRun is what the code after a source does with an address.
 type redirectRun struct {
 	complete bool
-	// redirects has the redirects that go to the address without a change. The value is the last function with an incomplete
-	// check that got the address before, or nil.
-	redirects map[*ssa.Call]*types.Func
+	// targets has what gets the address without a change: the redirects (*ssa.Call), and each textPlace that keeps it.
+	targets map[any]redirectTarget
 }
 
-// redirectsTo runs the code after source, if source gives address.
-func (r *redirectChecks) redirectsTo(source *ssa.Call, address string) redirectRun {
-	redirects := make(map[*ssa.Call]*types.Func)
-	var check *types.Func
+// keys returns the keys of the targets in the order of the source code.
+func (r redirectRun) keys() []any {
+	return slices.SortedFunc(maps.Keys(r.targets), func(a, b any) int { return cmp.Compare(r.targets[a].at.Pos(), r.targets[b].at.Pos()) })
+}
+
+type redirectTarget struct {
+	at    ssa.Instruction
+	check *types.Func // the last function with an incomplete check that got the address before, or nil
+	text  string      // the address, or the text from which a different function gets it
+}
+
+// A textPlace is a place where the code keeps a text for a later request: a field, or a cookie.
+type textPlace struct {
+	field  *types.Var
+	cookie string
+}
+
+// runAfter runs the code after source, if source gives address.
+func (r *redirectChecks) runAfter(source *ssa.Call, address string) redirectRun {
 	callee := engine.CalleeOf(&source.Call)
 	helper := r.of(callee)
+	var check *types.Func
 	run := r.newRun(func(call *ssa.Call) (any, bool) {
 		if helper != nil && call == source {
 			check = callee.Origin()
@@ -406,16 +456,177 @@ func (r *redirectChecks) redirectsTo(source *ssa.Call, address string) redirectR
 		}
 		return textOfRequest(call, source, address)
 	})
+	return r.targetsOf(run, source, address, &check)
+}
+
+// runAfterRead runs the code after reader, which gets text from place. A redirect must go to address.
+func (r *redirectChecks) runAfterRead(reader ssa.Instruction, place textPlace, text, address string) redirectRun {
+	run := r.newRun(func(call *ssa.Call) (any, bool) {
+		if place.cookie == "" || cookieOf(call) != place.cookie {
+			return nil, false
+		}
+		results, several := call.Type().(*types.Tuple)
+		switch {
+		case !several:
+			return text, true
+		case inspect.IsString(results.At(0).Type()):
+			return []any{text, nilValue{}}, true
+		}
+		return []any{unknown{}, nilValue{}}, true
+	})
+	run.read = func(v ssa.Value) (any, bool) {
+		field, object := readField(v)
+		if field == nil || field != place.field && (place.cookie == "" || !isCookieValue(field) || cookieOf(resultOf(object)) != place.cookie) {
+			return nil, false
+		}
+		return text, true
+	}
+	return r.targetsOf(run, reader, address, new(*types.Func))
+}
+
+// targetsOf does run from start, and collects the targets. check is the last function that got the address.
+func (r *redirectChecks) targetsOf(run *textRun, start ssa.Instruction, address string, check **types.Func) redirectRun {
+	targets := make(map[any]redirectTarget)
+	add := func(key any, at ssa.Instruction, text string) {
+		if _, known := targets[key]; !known {
+			targets[key] = redirectTarget{at, *check, text}
+		}
+	}
 	run.visit = func(call *ssa.Call, args []any) {
 		callee := engine.CalleeOf(&call.Call)
 		if isRedirect(call) {
-			if _, known := redirects[call]; !known && slices.Contains(args, any(address)) {
-				redirects[call] = check
+			if slices.Contains(args, any(address)) {
+				add(call, call, address)
 			}
 		} else if fact := r.of(callee); fact != nil && fact.Param != facts.RedirectOfRequest && checkedArgument(callee, args, fact) == any(address) {
-			check = callee.Origin()
+			*check = callee.Origin()
+		} else if callee != nil && callee.FullName() == ginSetCookie && args[2] == any(address) {
+			if name, ok := args[1].(string); ok {
+				add(textPlace{cookie: name}, call, address)
+			}
 		}
 	}
-	run.from(source)
-	return redirectRun{run.complete(), redirects}
+	run.write = func(addr *ssa.FieldAddr, value any) {
+		text, ok := value.(string)
+		if !ok || text != address && text != url.QueryEscape(address) && text != url.PathEscape(address) {
+			return
+		}
+		field, ok := engine.FieldVar(addr)
+		switch {
+		case !ok:
+		case !isCookieValue(field):
+			add(textPlace{field: field}, addr, text)
+		default:
+			if name := nameOfCookie(addr.X); name != "" {
+				add(textPlace{cookie: name}, addr, text)
+			}
+		}
+	}
+	run.from(start)
+	return redirectRun{run.complete(), targets}
+}
+
+// isCookieValue reports whether field is the field Value of a cookie.
+func isCookieValue(field *types.Var) bool {
+	return field.Name() == "Value" && field.Pkg() != nil && writesHeaders(field.Pkg().Path())
+}
+
+// nameOfCookie returns the constant name of the cookie that a function makes at address, or "".
+func nameOfCookie(address ssa.Value) (name string) {
+	made, ok := address.(*ssa.Alloc)
+	if !ok {
+		return ""
+	}
+	for _, ref := range *made.Referrers() {
+		addr, ok := ref.(*ssa.FieldAddr)
+		if !ok {
+			continue
+		}
+		if field, ok := engine.FieldVar(addr); !ok || field.Name() != "Name" {
+			continue
+		}
+		for _, use := range *addr.Referrers() {
+			if store, ok := use.(*ssa.Store); ok {
+				name, _ = inspect.StringConst(store.Val)
+			}
+		}
+	}
+	return name
+}
+
+// cookieOf returns the constant name of the cookie that call reads, or "".
+func cookieOf(call *ssa.Call) string {
+	if call == nil || !readsCookie.HasFunc(engine.CalleeOf(&call.Call)) {
+		return ""
+	}
+	return constantKey(call)
+}
+
+// resultOf returns the call whose result v is, or nil.
+func resultOf(v ssa.Value) *ssa.Call {
+	v = engine.Origin(v)
+	if result, ok := v.(*ssa.Extract); ok {
+		v = result.Tuple
+	}
+	call, _ := v.(*ssa.Call)
+	return call
+}
+
+// readField returns the field that v reads, and the object with this field. The field is nil if v is something else.
+func readField(v ssa.Value) (field *types.Var, object ssa.Value) {
+	switch x := v.(type) {
+	case *ssa.FieldAddr:
+		field, _ = engine.FieldVar(x)
+		return field, x.X
+	case *ssa.Field:
+		return x.X.Type().Underlying().(*types.Struct).Field(x.Field), x.X
+	}
+	return nil, nil
+}
+
+// readersOf returns the instructions that read place, at most one for each function. It ignores a function that also
+// changes the field.
+func (r *redirectChecks) readersOf(c *inspect.Checker, place textPlace) []ssa.Instruction {
+	if r.readers == nil {
+		r.readers = make(map[textPlace][]ssa.Instruction)
+		for _, fn := range c.Prog.Funcs {
+			r.addReaders(fn)
+		}
+	}
+	return r.readers[place]
+}
+
+func (r *redirectChecks) addReaders(fn *ssa.Function) {
+	first := make(map[textPlace]ssa.Instruction)
+	changed := make(map[textPlace]bool)
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			var place textPlace
+			if call, ok := instr.(*ssa.Call); ok {
+				place.cookie = cookieOf(call)
+			} else if v, ok := instr.(ssa.Value); ok {
+				place.field, _ = readField(v)
+				if place.field != nil && !inspect.IsString(place.field.Type()) {
+					place.field = nil
+				}
+			}
+			if place == (textPlace{}) {
+				continue
+			}
+			if first[place] == nil {
+				first[place] = instr
+			}
+			if addr, ok := instr.(*ssa.FieldAddr); ok {
+				changed[place] = changed[place] || slices.ContainsFunc(*addr.Referrers(), func(ref ssa.Instruction) bool {
+					_, stores := ref.(*ssa.Store)
+					return stores
+				})
+			}
+		}
+	}
+	for place, instr := range first {
+		if !changed[place] {
+			r.readers[place] = append(r.readers[place], instr)
+		}
+	}
 }

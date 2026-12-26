@@ -31,6 +31,10 @@ type textRun struct {
 	give func(call *ssa.Call, args []any) (result any, ok bool)
 	// visit gets each call that the run arrives at. It can be nil.
 	visit func(call *ssa.Call, args []any)
+	// read returns the value of a field, if the caller of the run knows it, and write gets each value that the code stores
+	// in a field. They can be nil.
+	read  func(field ssa.Value) (value any, ok bool)
+	write func(field *ssa.FieldAddr, value any)
 	steps int // the number of instructions that the run can still use
 }
 
@@ -68,10 +72,10 @@ type functionRun struct {
 	states map[*ssa.BasicBlock][]environment
 }
 
-// from runs the code of a function from start. The run gives start its result with the function give.
-func (r *textRun) from(start *ssa.Call) {
+// from runs the code of a function from start. The run gives start its result with the function give or read.
+func (r *textRun) from(start ssa.Instruction) {
 	f := functionRun{r, 0, func(any) {}, make(map[*ssa.BasicBlock][]environment)}
-	f.block(start.Block(), slices.Index(start.Block().Instrs, ssa.Instruction(start)), make(environment))
+	f.block(start.Block(), slices.Index(start.Block().Instrs, start), make(environment))
 }
 
 // call runs fn and returns the possible results without duplicates. A result is derived if the code possibly examines the
@@ -139,6 +143,9 @@ func (f functionRun) block(b *ssa.BasicBlock, start int, env environment) {
 		case *ssa.Return:
 			f.returns(env.results(x))
 		case *ssa.Store:
+			if field, ok := x.Addr.(*ssa.FieldAddr); ok && f.write != nil {
+				f.write(field, env.value(x.Val))
+			}
 			env.store(x)
 		case *ssa.Call:
 			results := f.result(x, env, f.depth)
@@ -153,6 +160,12 @@ func (f functionRun) block(b *ssa.BasicBlock, start int, env environment) {
 			}
 			env.set(x, results[0])
 		case ssa.Value:
+			if f.read != nil {
+				if value, ok := f.read(x); ok {
+					env.set(x, value)
+					continue
+				}
+			}
 			result, ok := env.calculate(x)
 			if !ok {
 				return // the code panics here

@@ -323,6 +323,72 @@ func inHeader(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusFound)
 }
 
+type state struct {
+	ReturnTo string
+	Other    string
+	Checked  string
+	Changed  string
+}
+
+var states = map[string]state{}
+
+func startLogin(w http.ResponseWriter, r *http.Request) {
+	next := r.FormValue("next")
+	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") {
+		next = "/"
+	}
+	states["x"] = state{ReturnTo: next, Other: "https://example.com" + next, Checked: next, Changed: next}
+	http.SetCookie(w, &http.Cookie{Name: "return_to", Value: url.QueryEscape(next)})
+	http.SetCookie(w, &http.Cookie{Name: "other", Value: "x"})
+}
+
+func finishLogin(w http.ResponseWriter, r *http.Request) {
+	st := states["x"]
+	if st.ReturnTo == "" {
+		st.ReturnTo = "/"
+	}
+	st = states["y"]
+	http.Redirect(w, r, st.Other, http.StatusFound)
+}
+
+func finishState(w http.ResponseWriter, r *http.Request) {
+	st, ok := states["x"]
+	if !ok {
+		return
+	}
+	http.Redirect(w, r, st.ReturnTo, http.StatusFound) // want "the check for the text that FormValue gives accepts"
+}
+
+func finishChecked(w http.ResponseWriter, r *http.Request) {
+	if st := states["x"]; !strings.Contains(st.Checked, "\\") {
+		http.Redirect(w, r, st.Checked, http.StatusFound)
+	}
+}
+
+func finishChanged(w http.ResponseWriter, r *http.Request) {
+	st := states["x"]
+	st.Changed = "https://example.com" + st.Changed
+	http.Redirect(w, r, st.Changed, http.StatusFound)
+}
+
+func finishCookie(w http.ResponseWriter, r *http.Request) {
+	cookie, err := r.Cookie("return_to")
+	if err != nil {
+		return
+	}
+	next, err := url.QueryUnescape(cookie.Value)
+	if err != nil {
+		return
+	}
+	http.Redirect(w, r, next, http.StatusFound) // want "the check for the text that FormValue gives accepts"
+}
+
+func finishOtherCookie(w http.ResponseWriter, r *http.Request) {
+	if cookie, err := r.Cookie("other"); err == nil {
+		http.Redirect(w, r, cookie.Value, http.StatusFound)
+	}
+}
+
 func onlyFolder(w http.ResponseWriter, r *http.Request) {
 	next := r.FormValue("next")
 	if !strings.HasPrefix(next, "/app/") {
