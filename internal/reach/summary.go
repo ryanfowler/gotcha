@@ -68,6 +68,8 @@ type entry struct {
 	Frame []root `json:"t,omitempty"`
 	In    string `json:"in"` // the function that registers or starts Func
 	Loop  bool   `json:"l,omitempty"`
+	// Conn is true if Func is a goroutine for each connection that a server accepts.
+	Conn bool `json:"c,omitempty"`
 	// Locked is true if the code calls Func only with a lock held.
 	Locked bool `json:"k,omitempty"`
 }

@@ -69,8 +69,14 @@ func (p *Program) race(d packageDatum, rule string) (report.Finding, bool) {
 				continue
 			}
 			request := p.path(m.a)
-			f := d.finding(w, trigger(request, request, false),
-				fmt.Sprintf("requests share it: each request for the handler %s can do this at the same time", shortName(request.fn)))
+			why := fmt.Sprintf("requests share it: each request for the handler %s can do this at the same time", shortName(request.fn))
+			if request.conn {
+				why = fmt.Sprintf("connections share it: each connection that %s serves can do this at the same time", shortName(request.fn))
+			}
+			f := d.finding(w, trigger(request, request, false), why)
+			if request.conn {
+				f.Evidence[0].Label = "the goroutine for each connection changes it here"
+			}
 			if hasElement(m.a.path) {
 				f.Assume("The two requests use the same element of a map or a slice.")
 			}

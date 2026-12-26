@@ -143,7 +143,7 @@ object, or that a field always has a value.
 | `missing-unlock` | `locks` | A mutex acquired in a function and not released on a return path |
 | `cond-wait-unlocked` | `locks` | `sync.Cond.Wait` called without holding its associated mutex |
 | `goroutine-race` | `races` | A variable that goroutines share without synchronization. Also two goroutines that write at the same time to a websocket connection (`gorilla/websocket` and `fasthttp/websocket`), to a gRPC stream, or to an `http.ResponseWriter`, which permit only one writer. For the first two, the same is true for readers |
-| `request-race` | `races` | Data of a server that requests, or a goroutine in the background, change without a lock while other requests use it |
+| `request-race` | `races` | Data of a server that requests, or a goroutine in the background, change without a lock while other requests use it. A goroutine that a TCP server starts for each connection is also a request |
 | `lazy-init-race` (opt-in) | `races` | Data of a server that the first request sets without a lock. The code is correct if other code always sets the data before the first request |
 | `close-send-race` | `races` | A channel that is closed while another goroutine can send on it or close it |
 | `double-close` | `races` | A channel that is closed more than once on the same execution path |

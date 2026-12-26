@@ -35,6 +35,8 @@ type Program struct {
 
 	// requests holds the functions that a request can run, with the handler.
 	requests map[string]string
+	// connections holds the handlers that are goroutines for each connection.
+	connections map[string]bool
 	// serving holds the functions of requests, and also the functions that work on
 	// one request but that no known handler calls. A handler can call them through
 	// a table of functions:
@@ -125,24 +127,25 @@ func JoinPartial(summaries []*Summary) *Program { return newProgram(summaries, f
 
 func newProgram(summaries []*Summary, complete bool) *Program {
 	p := &Program{
-		complete:   complete,
-		settings:   make(map[claim.Setting]bool),
-		calls:      make(map[string][]call),
-		ifaces:     make(map[string][]string),
-		having:     make(map[string][]map[string]method),
-		behind:     make(map[string][]map[string]method),
-		widened:    make(map[string][]string),
-		pkgs:       make(map[string]bool),
-		sole:       make(map[string]method),
-		requests:   make(map[string]string),
-		serving:    make(map[string]bool),
-		early:      make(map[string]bool),
-		registrars: make(map[string]bool),
-		setup:      make(map[string]bool),
-		shared:     make(map[string]map[binding]origin),
-		arrived:    make(map[claim.Place][]arrival),
-		values:     make(map[string]bool),
-		loops:      make(map[string]bool),
+		complete:    complete,
+		settings:    make(map[claim.Setting]bool),
+		calls:       make(map[string][]call),
+		ifaces:      make(map[string][]string),
+		having:      make(map[string][]map[string]method),
+		behind:      make(map[string][]map[string]method),
+		widened:     make(map[string][]string),
+		pkgs:        make(map[string]bool),
+		sole:        make(map[string]method),
+		requests:    make(map[string]string),
+		connections: make(map[string]bool),
+		serving:     make(map[string]bool),
+		early:       make(map[string]bool),
+		registrars:  make(map[string]bool),
+		setup:       make(map[string]bool),
+		shared:      make(map[string]map[binding]origin),
+		arrived:     make(map[claim.Place][]arrival),
+		values:      make(map[string]bool),
+		loops:       make(map[string]bool),
 	}
 	bare, made := make(map[string]bool), make(map[string]bool)
 	boxed := make(map[string]map[string]method)
@@ -298,6 +301,9 @@ func (p *Program) findRequests() {
 	for _, e := range p.entries {
 		if !e.Loop {
 			visit(e.Func, e.Func)
+			if e.Conn {
+				p.connections[e.Func] = true
+			}
 		}
 	}
 	for i := 0; i < len(work); i++ {
@@ -588,13 +594,14 @@ type run struct {
 	fn        string
 	goroutine bool
 	started   bool     // a goroutine that the request handler fn starts
+	conn      bool     // fn is a goroutine for each connection
 	through   []string // the functions between fn and the access
 }
 
 // path returns the run that arrives at an object.
 func (p *Program) path(a arrival) run {
 	o := a.from
-	r := run{fn: o.handler, goroutine: o.loop}
+	r := p.run(o.handler, o.loop)
 	for o.caller != "" && o.caller != o.handler {
 		r.through = append(r.through, shortName(o.caller))
 		o = p.shared[o.caller][o.from]
@@ -603,26 +610,44 @@ func (p *Program) path(a arrival) run {
 	return r
 }
 
-func (r run) String() string {
+// run returns the run of the function fn.
+func (p *Program) run(fn string, goroutine bool) run {
+	return run{fn: fn, goroutine: goroutine, conn: !goroutine && p.connections[fn]}
+}
+
+// name returns the name of the function, and of the functions between it and the access.
+func (r run) name() string {
 	name := shortName(r.fn)
 	if len(r.through) > 0 {
 		name += " (through " + strings.Join(r.through, ", ") + ")"
 	}
+	return name
+}
+
+func (r run) String() string {
+	name := r.name()
 	if r.goroutine {
 		return "the goroutine " + name
 	}
 	if r.started {
 		return "a goroutine of the handler " + name
 	}
+	if r.conn {
+		return "a connection that " + name + " serves"
+	}
 	return "a request for the handler " + name
 }
 
 func trigger(use, change run, deadlock bool) string {
 	if use.fn == change.fn && !use.goroutine {
-		if deadlock {
-			return fmt.Sprintf("Two requests run the handler %s in opposite lock orders at the same time.", strings.TrimPrefix(use.String(), "a request for the handler "))
+		both := "Two requests run the handler " + use.name()
+		if use.conn {
+			both = "The goroutines of two connections run " + use.name()
 		}
-		return fmt.Sprintf("Two requests run the handler %s at the same time.", strings.TrimPrefix(use.String(), "a request for the handler "))
+		if deadlock {
+			both += " in opposite lock orders"
+		}
+		return both + " at the same time."
 	}
 	text := use.String()
 	if change.fn == "" {
