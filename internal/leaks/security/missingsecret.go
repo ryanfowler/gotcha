@@ -40,6 +40,7 @@ var (
 // silent if the package possibly examines the variable, or if the code refuses an empty text of the request.
 func CheckMissingSecrets(c *inspect.Checker) {
 	var settings *secretSettings // it is only necessary for few packages
+	reported := make(map[string]bool) // many handlers can use one secret
 	for _, fn := range c.Prog.Funcs {
 		if c.Skip(fn.Pos()) {
 			continue
@@ -58,9 +59,10 @@ func CheckMissingSecrets(c *inspect.Checker) {
 					settings = newSecretSettings(c)
 				}
 				name, read := settings.of(sides[1-i])
-				if read == nil || settings.examined[name] || examinesEmpty(text, instr) || isForTests(c, fn, instr.Pos()) {
+				if read == nil || reported[name] || settings.examined[name] || examinesEmpty(text, instr) || isForTests(c, fn, instr.Pos()) {
 					continue
 				}
+				reported[name] = true
 				c.Emit(fn, report.RuleMissingSecret, instr.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 					"each client can log in if a setting is missing",
 					"if the environment has no variable "+name+", a request without the secret passes this comparison, because both texts are empty; stop the program if the variable is empty, or refuse an empty text",

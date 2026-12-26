@@ -27,6 +27,12 @@ func direct(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintln(w, "secret")
 }
 
+func again(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("X-API-Key") != os.Getenv("API_KEY") {
+		w.WriteHeader(http.StatusUnauthorized)
+	}
+}
+
 var adminToken = os.Getenv("ADMIN_TOKEN")
 
 func isAdmin(r *http.Request) bool {
