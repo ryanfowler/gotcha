@@ -124,6 +124,10 @@ type Setting string
 // FiberCopies is the setting `Immutable` of fiber, with which the texts of a request are copies.
 const FiberCopies Setting = "fiber-copies"
 
+// SameSiteCookies is the attribute SameSite of a cookie, with which a browser does not send the cookie with the requests of
+// other sites.
+const SameSiteCookies Setting = "same-site-cookies"
+
 // Of returns the finding f with the claim c, which can be nil.
 func Of(f report.Finding, c *Claim) Finding { return Finding{Finding: f, Func: f.Func, Claim: c} }
 

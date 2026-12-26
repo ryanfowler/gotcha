@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleOpenWebSocket          = "websocket-from-any-site"
 	RuleUnlimitedMessage       = "unlimited-message-length"
 	RuleReusedRequestText      = "reused-request-text"
 	RuleRequestStopsServer     = "request-stops-server"
@@ -2415,6 +2416,18 @@ var Rules = []RuleInfo{
 		Consequence: ConsequenceVulnerability,
 		Trigger:     "A client sends a very large length.",
 		Assumes:     "The clients of the server are not all trusted.",
+	},
+	{
+		ID:          RuleOpenWebSocket,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Summary:     "A WebSocket that uses a login cookie accepts connections from the pages of all sites",
+		Finds:       "A server that identifies a person with a cookie and then opens a WebSocket that accepts the pages of all sites, as in `websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}`. The page of an attacker can thus use the WebSocket with the login of the person. The rule knows the packages `gorilla/websocket` and `coder/websocket`. It is silent if the handler reads the header `Origin`, or if the program sets `SameSite` to `Lax` or `Strict` for a cookie",
+		Cause:       "A browser permits each page to open a WebSocket to each server, and sends the cookies of the server with the request. The function `CheckOrigin` accepts all sites. If a person opens the page of an attacker, this page can thus use the WebSocket with the login of the person: it can read the messages and send commands.",
+		Fix:         "Remove `CheckOrigin`, because the default accepts only pages of the same host. If other sites must connect, compare the header `Origin` with a list of these sites.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A person who is logged in opens the page of an attacker.",
+		Assumes:     "The browser sends the cookie with a request from a different site. The cookie has no `SameSite` attribute that prevents this.",
 	},
 	{
 		ID:          RuleOutsideTransaction,
