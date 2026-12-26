@@ -26,6 +26,35 @@ func Bad(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, strings.TrimSpace(r.FormValue("trimmed")), http.StatusFound) // want "the address of the redirect is the text that FormValue gives"
 }
 
+func SaveGET(w http.ResponseWriter, r *http.Request) {
+	if r.Method == "POST" {
+		http.Redirect(w, r, r.FormValue("next5"), http.StatusFound) // the text comes from a form
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Redirect(w, r, r.FormValue("next6"), http.StatusFound) // want "the text that FormValue gives"
+		return
+	}
+	http.Redirect(w, r, r.FormValue("next7"), http.StatusFound)
+}
+
+func SavePOST(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, r.FormValue("next8"), http.StatusFound)
+	http.Redirect(w, r, r.PostFormValue("next9"), http.StatusFound)
+	http.Redirect(w, r, r.URL.Query().Get("next10"), http.StatusFound) // want "the text that Get gives"
+}
+
+func VulnerableRedirect(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, r.URL.Query().Get("next11"), http.StatusFound) // an example of a mistake
+}
+
+func viewPost(w http.ResponseWriter, r *http.Request) {
+	if r.Host == "POST" {
+		http.Redirect(w, r, r.FormValue("next12"), http.StatusFound) // want "the text that FormValue gives"
+	}
+	http.Redirect(w, r, r.FormValue("next13"), http.StatusFound) // want "the text that FormValue gives"
+}
+
 func safe(next string) string { return "/" }
 
 func Good(w http.ResponseWriter, r *http.Request) {

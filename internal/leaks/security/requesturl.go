@@ -49,7 +49,7 @@ func CheckRequestURLs(c *inspect.Checker) {
 			return
 		}
 		var sources []ssa.Value
-		if !selectsHost(addressFlow.render(texts[index], &sources)) || len(sources) == 0 || addressFlow.examines(sources[0]) {
+		if !selectsHost(addressFlow.render(texts[index], &sources)) || len(sources) == 0 || addressFlow.examines(sources[0]) || isForTests(c, fn, call.Pos()) {
 			return
 		}
 		c.Emit(fn, report.RuleRequestInURL, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),

@@ -187,6 +187,9 @@ func hasTag(text string) bool {
 }
 
 func reportRequestHTML(c *inspect.Checker, fn *ssa.Function, at ssa.Value, source ssa.Value, why string) {
+	if isForTests(c, fn, at.Pos()) {
+		return
+	}
 	c.Emit(fn, report.RuleRequestInHTML, at.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"a client can add a script to this page",
 		why+", so a link can contain a script that runs in the browser of a different person; use html/template, or html.EscapeString",

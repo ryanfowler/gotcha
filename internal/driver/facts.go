@@ -107,6 +107,8 @@ func copyKnownFact(dst, src analysis.Fact) bool {
 		*d = *src.(*facts.UsesSQLite)
 	case *facts.GuessableTexts:
 		*d = *src.(*facts.GuessableTexts)
+	case *facts.RedirectCheck:
+		*d = *src.(*facts.RedirectCheck)
 	case *facts.UnlimitedReads:
 		*d = *src.(*facts.UnlimitedReads)
 	default:

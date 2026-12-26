@@ -121,7 +121,7 @@ func eachPlaced(c *inspect.Checker, sink *textSink, visit func(fn *ssa.Function,
 	flow.keeps = t.keeps
 	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, _ string) {
 		for _, text := range t.placed(sink, flow, call) {
-			if !flow.examines(text.source) {
+			if !flow.examines(text.source) && !isForTests(c, fn, call.Pos()) {
 				visit(fn, call, text)
 				return
 			}

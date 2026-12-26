@@ -138,12 +138,20 @@ func isTokenKeyField(addr ssa.Value) bool {
 	return ok && keyFields.Has(inspect.TypeName(named)+"."+field.Name())
 }
 
-// isForTests reports whether the code of fn at pos probably helps tests, as in the files fake.go and testutil.go.
+// isTarget matches the paths of packages, and the names of files and functions, with a server that is a target for tests or
+// for exercises. It has mistakes on purpose.
+var isTarget = inspect.NameWords{Contains: inspect.Words("fixture playground vulnerab testbed testdata")}
+
+// isForTests reports whether the code of fn at pos probably helps tests, as in the files fake.go and testutil.go, or is a
+// target for tests.
 func isForTests(c *inspect.Checker, fn *ssa.Function, pos token.Pos) bool {
 	if !pos.IsValid() && fn != nil {
 		pos = fn.Pos()
 	}
 	file := strings.TrimSuffix(filepath.Base(c.Pass.Fset.Position(pos).Filename), ".go")
+	if isTarget.Matches(file) || isTarget.Matches(pathInProject(c.Pass)) || fn != nil && isTarget.Matches(engine.Frame(fn).Name()) {
+		return true
+	}
 	return inspect.IsTestPackage(file) || inspect.IsTestPackage(c.Pass.Pkg.Path()) || helpsTests(c.Pass.Pkg) || c.HelpsTestsAt(pos)
 }
 

@@ -685,8 +685,21 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-One hundred and ten more rules now also run by default:
+One hundred and twelve more rules now also run by default:
 
+- `weak-redirect-check`: the code examines the address of a redirect, but accepts a different website. The usual check
+  `strings.HasPrefix(next, "/") && !strings.HasPrefix(next, "//")` accepts `/\evil.example`, and a browser reads the
+  backslash as a slash. gotcha runs the code with some addresses, so a correct check gives no finding, also if it looks
+  different. The rule follows the address into other functions and packages, and into a field or a cookie that a later
+  request reads, as in a login with OAuth. On the projects of code searches, it has 34 findings in 31 projects, and all
+  are correct.
+- `weak-origin-check`: a check of the header `Origin` that the website of an attacker can pass.
+  `strings.HasPrefix(origin, "http://localhost")` accepts `http://localhost.evil.example`, and
+  `strings.HasSuffix(origin, "qq.com")` accepts `https://evilqq.com`. A suffix such as `.vercel.app` accepts the website
+  of each person. gotcha makes such an origin from the text in the check, and runs the code with it. On the projects of
+  code searches, it has 29 findings in 29 projects, and the origin passes the check in all of them. Some of these
+  servers do not permit credentials, so a different website can then read only their public data. The two rules used the
+  same 358 projects. 40 of them could not be loaded, and 50 others only in part.
 - `predictable-secret`: a password, a one-time code, a session ID, or a similar secret has random numbers of `math/rand`,
   and the code selects the seed, normally from the time. An attacker who guesses the seed can calculate the secret. The
   first version was opt-in, because it reported each function such as `newToken`, and in about 8 of 45 findings the token
@@ -1511,6 +1524,8 @@ These rules of this work are opt-in:
   r.FormValue("next"), 302)`. The rule is silent if the code possibly examines the text. On the candidate projects of
   code searches, it has 15 findings in 14 projects. This is not sufficient for a default rule, and 3 of the projects
   are copies of one program.
+  A later scan gave 54 findings in 37 projects, but 11 of them are copies of one program, and many are servers for
+  tests. The rules for texts of a request now ignore the targets for tests of security tools.
 - `request-in-html`: a text of a request becomes a part of an HTML page. The rule is silent if the code possibly
   examines the text, and if the response is possibly not an HTML page. It is also silent if the code stores the HTML,
   because the author of a page can write HTML on purpose. On the candidate projects of a code search, it has 20
