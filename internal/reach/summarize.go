@@ -146,6 +146,9 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 		} else {
 			c.Last = ifLastUser(site.Instr)
 			c.Locked, c.Guarded = c.Locked || s.setters.ifNotSet(site.Instr), locks.protect(site.Instr)
+			if !fi.Opaque && (site.Held.MayHold() || len(fi.Entry.Locks) > 0) {
+				c.Held = heldCanonicalLocks(fi.Fn, fi.AtCall(site).Locks)
+			}
 		}
 		if fn := started(site.Instr); fn != nil {
 			start, seen := starts[fn]
