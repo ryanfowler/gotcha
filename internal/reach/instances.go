@@ -287,6 +287,7 @@ func (s *instances) call(callee, fn *ssa.Function) {
 		s.add(t, fn, true)
 		if !slices.Contains(plain, path) {
 			s.fill(t, fn)
+			s.exposeAll(t, "any") // the function can use reflect.TypeFor
 		}
 	}
 }
