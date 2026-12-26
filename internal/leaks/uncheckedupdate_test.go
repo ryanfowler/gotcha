@@ -72,6 +72,34 @@ func Fill(db *sql.DB, id int, u usage) error {
 	return err
 }
 
+func FillReversed(db *sql.DB, id, n int) error {
+	_, err := db.Exec("UPDATE disks SET used = used + $1 WHERE id = $2 AND size >= (disks.used + $1)", n, id) // want "if used does not agree"
+	if err != nil {
+		return errors.New("the disk needs an exclusive and immediate deadlock()")
+	}
+	return nil
+}
+
+func TakeInParentheses(db *sql.DB, id, n int) error {
+	_, err := db.Exec("UPDATE rooms SET free = free - $1 WHERE id = $2 AND (free - $1) >= 0", n, id) // want "if free does not agree"
+	return err
+}
+
+func UnrelatedLock(tx *sql.Tx, id int) error {
+	_, err := tx.Exec("SELECT id FROM orders x WHERE id = $1 FOR UPDATE", id)
+	return err
+}
+
+func GoodConstant(db *sql.DB, id int) error {
+	_, err := db.Exec("UPDATE users SET unread = unread - $1 WHERE id = $2 AND unread >= $1", 1, id)
+	return err
+}
+
+func GoodDebt(db *sql.DB, id, n int) error {
+	_, err := db.Exec("UPDATE users SET credit = credit - $1 WHERE id = $2 AND credit - $1 < 0", n, id)
+	return err
+}
+
 func GoodCounter(db *sql.DB, id int) error {
 	_, err := db.Exec("UPDATE users SET unread = unread - 1 WHERE id = $1 AND unread > 0", id)
 	return err

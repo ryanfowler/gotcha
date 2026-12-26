@@ -82,42 +82,66 @@ func (u limitedUpdate) limitedColumn() string {
 
 // limits reports whether the condition compares the column with the amount, or the result of the change with a limit.
 func (u limitedUpdate) limits(condition inspect.SQLStatement, column, operator string, amount ssa.Value) bool {
-	isAmount := func(at int) bool {
-		return at >= 0 && at < len(condition) && sameValue(u.argument(condition[at:at+1]), amount)
+	token := func(at int) string {
+		if at < 0 || at >= len(condition) {
+			return ""
+		}
+		return condition[at]
 	}
-	is := func(at int, tokens string) bool {
-		return at >= 0 && at < len(condition) && strings.Contains(tokens, condition[at])
+	isAmount := func(at int) bool {
+		return token(at) != "" && sameValue(u.argument(condition[at:at+1]), amount)
+	}
+	// The change must not go below or above the limit. after and before are the operators on the two sides of the result.
+	after, before := ">", "<"
+	if operator == "+" {
+		after, before = before, after
 	}
 	for at, word := range condition {
 		if word != column {
 			continue
 		}
-		if is(at+1, operator) && isAmount(at+2) && is(at+3, "<>") { // free - $1 >= 0
-			return true
+		start, end := at-1, at+1
+		if token(start) == "." { // items.free
+			start -= 2
+		}
+		if token(end) == operator && isAmount(end+1) { // free - $1 >= 0
+			end += 2
+			if token(start) == "(" && token(end) == ")" {
+				start, end = start-1, end+1
+			}
+			if token(start) == "=" {
+				start--
+			}
+			if token(end) == after || token(start) == before {
+				return true
+			}
+			continue
 		}
 		if operator == "+" {
 			continue
 		}
-		if is(at+1, ">") && (isAmount(at+2) || is(at+2, "=") && isAmount(at+3)) { // free >= $1
+		if token(end) == ">" && (isAmount(end+1) || token(end+1) == "=" && isAmount(end+2)) { // free >= $1
 			return true
 		}
-		if at >= 2 && condition[at-1] == "." {
-			at -= 2
-		}
-		if is(at-1, "<") && isAmount(at-2) || is(at-1, "=") && is(at-2, "<") && isAmount(at-3) { // $1 <= free
+		if token(start) == "<" && isAmount(start-1) || token(start) == "=" && token(start-1) == "<" && isAmount(start-2) { // $1 <= free
 			return true
 		}
 	}
 	return false
 }
 
-// argument returns the value for the placeholder that part is, or nil.
+// argument returns the value for the placeholder that part is, or nil. It returns nil also for a constant: a change by 1 with
+// the condition that the value is 1 or more usually only keeps a counter above 0.
 func (u limitedUpdate) argument(part inspect.SQLStatement) ssa.Value {
 	index := u.statement.ArgumentAt(part)
 	if index < 0 || index >= len(u.args) {
 		return nil
 	}
-	return engine.Origin(inspect.Unconverted(inspect.MadeFrom(u.args[index])))
+	value := engine.Origin(inspect.Unconverted(inspect.MadeFrom(u.args[index])))
+	if _, ok := value.(*ssa.Const); ok {
+		return nil
+	}
+	return value
 }
 
 // sameValue reports whether a and b are the same value, or are read from the same variable.
@@ -149,7 +173,7 @@ func examinedBefore(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, update
 	})
 }
 
-// updateOfGorm returns the statement that a call such as this one runs, with the name X for its table:
+// updateOfGorm returns the statement that a call such as this one runs, with an empty name for its table:
 //
 //	db.Model(&Product{}).Where("id = ? AND stock >= ?", id, n).Update("stock", gorm.Expr("stock - ?", n))
 func updateOfGorm(call *ssa.Call) limitedUpdate {
@@ -164,7 +188,7 @@ func updateOfGorm(call *ssa.Call) limitedUpdate {
 	}
 	value, _ := inspect.StringConst(inspect.ArgsOf(&expr.Call)[0])
 	values, ok := inspect.VariadicArgs(&expr.Call)
-	if !ok {
+	if !ok || strings.Count(value, "?") != len(values) {
 		return limitedUpdate{}
 	}
 	var conditions []string
@@ -181,7 +205,7 @@ func updateOfGorm(call *ssa.Call) limitedUpdate {
 	if len(conditions) == 0 {
 		return limitedUpdate{}
 	}
-	statement, _ := inspect.ParseSQL("UPDATE x SET " + column + " = " + value + " WHERE " + strings.Join(conditions, " AND "))
+	statement, _ := inspect.ParseSQL(`UPDATE "" SET ` + column + " = " + value + " WHERE " + strings.Join(conditions, " AND "))
 	return limitedUpdate{statement, values}
 }
 

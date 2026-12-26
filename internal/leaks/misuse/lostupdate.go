@@ -27,7 +27,8 @@ var (
 	namesLock = inspect.NameWords{Contains: inspect.Words("lock mutex"), Is: inspect.Words("version")}
 	noLock    = inspect.NameWords{Contains: inspect.Words("block clock")}
 	// locksInSQL has the parts of a statement or of an isolation level that keep other requests away.
-	locksInSQL = []string{"FOR UPDATE", "FOR NO KEY UPDATE", "SERIALIZABLE", "REPEATABLE READ", "IMMEDIATE", "EXCLUSIVE", "LOCK TABLE", "LOCK(", "UPDLOCK"}
+	locksInSQL = []string{"FOR UPDATE", "FOR NO KEY UPDATE", "SERIALIZABLE", "REPEATABLE READ", "BEGIN IMMEDIATE", "BEGIN EXCLUSIVE",
+		"TXLOCK=", "EXCLUSIVE MODE", "LOCK TABLE", "_LOCK(", "UPDLOCK"}
 	// namesVersion matches the names of a field with which gorm finds that a different request changed the row.
 	namesVersion = inspect.NameWords{Ends: inspect.Words("version")}
 	// driversSQLite has the packages that are a driver for SQLite.
