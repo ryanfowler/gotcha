@@ -3,6 +3,7 @@ package resource
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -110,15 +111,21 @@ func refusesServer(call *ssa.Call) bool {
 	if !ok {
 		return false
 	}
-	_, callback, ok := engine.SoleFieldStoreValue(config, "HostKeyCallback")
+	// Other code that has the configuration can change the callback.
+	if slices.ContainsFunc(*config.Referrers(), func(ref ssa.Instruction) bool {
+		_, isField := ref.(*ssa.FieldAddr)
+		return !isField && ref != call
+	}) {
+		return false
+	}
+	_, value, ok := engine.SoleFieldStoreValue(config, "HostKeyCallback")
 	if !ok {
 		return false
 	}
-	switch x := engine.Origin(callback).(type) {
-	case *ssa.Function:
-		return outcome.AlwaysFails(x)
-	case *ssa.MakeClosure:
-		return outcome.AlwaysFails(x.Fn.(*ssa.Function))
+	value = engine.Origin(value)
+	if closure, ok := value.(*ssa.MakeClosure); ok {
+		value = closure.Fn
 	}
-	return false
+	callback, ok := value.(*ssa.Function)
+	return ok && callback.Recover == nil && outcome.AlwaysFails(callback) // a function that recovers can give nil
 }

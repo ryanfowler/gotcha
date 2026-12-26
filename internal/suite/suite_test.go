@@ -329,7 +329,7 @@ func TestDependencyFacts(t *testing.T) {
 		{"use-after-cancel", []string{"gotchahelpers"}},
 		{"use-before-error-check", []string{"gotchafailures", "gotchahelpers"}},
 		{"typed-nil-error", []string{"gotchanilerrors"}},
-		{"nil-result-use", []string{"gotchanilresults"}},
+		{"nil-result-use", []string{"gotchanilresults", "gotchaoutcomes"}},
 		{"ended-context", []string{"gotchacontexts"}},
 		{"early-env-read", []string{"gotchaenv"}},
 		{"request-in-sql", []string{"gotchatexts"}},

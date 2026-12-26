@@ -117,7 +117,7 @@ func givesNilOrError(sig *types.Signature) bool {
 //	}
 func (n nilResults) surely(outcomes *outcome.Results, ret *ssa.Return) bool {
 	for depth := 0; ret != nil && depth < 10; depth++ {
-		if open, _, found := outcomes.WayTo(nil, ret, nil); !found || open != nil || slices.ContainsFunc(ret.Results, inClosure) {
+		if open, _, found := outcomes.WayTo(nil, ret, nil); !found || open != nil || slices.ContainsFunc(ret.Results, changesLater) {
 			return false
 		}
 		value, ok := engine.ReturnedValue(ret, 0).(*ssa.Extract)
@@ -129,16 +129,22 @@ func (n nilResults) surely(outcomes *outcome.Results, ret *ssa.Return) bool {
 	return false
 }
 
-// inClosure reports whether result is a named result that a closure has. A deferred call of this closure can change it.
-func inClosure(result ssa.Value) bool {
+// changesLater reports whether result is a named result that other code can have, such as a closure or a function that gets its
+// address. A deferred call of this code can change it.
+func changesLater(result ssa.Value) bool {
 	load, ok := result.(*ssa.UnOp)
 	if !ok || load.Op != token.MUL {
 		return false
 	}
 	variable, ok := load.X.(*ssa.Alloc)
 	return ok && slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
-		_, ok := ref.(*ssa.MakeClosure)
-		return ok
+		switch x := ref.(type) {
+		case *ssa.UnOp, *ssa.DebugRef:
+			return false
+		case *ssa.Store:
+			return x.Addr != variable
+		}
+		return true
 	})
 }
 
@@ -345,8 +351,8 @@ func checkNilResult(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, nilRet
 	if f == nil || !c.Pass.ResultOf[NilResultAnalyzer].(nilResults).surely(c.Outcomes(), nilReturn) {
 		return
 	}
-	// A function that gets the value can stop the program if it is nil.
-	stop := func(other ssa.Instruction) bool { return other == call || givesValue(other, a.Value) }
+	// Other code that gets the value can stop the program if it is nil.
+	stop := func(other ssa.Instruction) bool { return other == call || shares(other, a.Value) }
 	if open, holds, found := c.Outcomes().WayPast(call, instr, stop, blocked); found && open == nil {
 		f.Confirm()
 	} else if found {
@@ -372,6 +378,15 @@ func firstNilUse(c *inspect.Checker, call *ssa.Call, v ssa.Value, blocked func(f
 		}
 	}
 	return nil, token.NoPos
+}
+
+// shares reports whether instr can give v to other code: it uses v, and does not only compare it or read from it.
+func shares(instr ssa.Instruction, v ssa.Value) bool {
+	switch instr.(type) {
+	case *ssa.BinOp, *ssa.UnOp, *ssa.FieldAddr, *ssa.DebugRef:
+		return false
+	}
+	return slices.ContainsFunc(instr.Operands(nil), func(op *ssa.Value) bool { return *op == v })
 }
 
 // stopsNil returns a function that reports whether an instruction gives v again, or examines it.

@@ -641,7 +641,7 @@ Of the opt-in rules, `typed-nil-error` had 70 findings in correct code of one pr
 the empty elements belong to a different list. Both patterns got a correction.
 
 A twenty-first first run used 84 other projects with few dependencies, and only the rules whose findings can be
-`proven`. 10 of the projects have packages that do not compile. The review covered all 133 `proven` findings, in 39
+`proven`. 10 of the projects have packages that do not compile. The review covered all 133 `proven` findings, in 38
 projects. 7 were in correct code, all in tests that expect an error. These are 3 patterns, and each got a correction:
 
 - `resource-leak`: an assertion of the package `check`, such as `c.Assert(err, Equals, ErrMiss)`, shows that the call

@@ -266,6 +266,14 @@ func GoodKeyOnly(addr string) (found ssh.PublicKey) {
 	return found
 }
 
+func BadChangedConfig(addr string) {
+	config := &ssh.ClientConfig{HostKeyCallback: func(_ string, _ ssh.PublicKey) error { return errors.New("refuse") }}
+	allow(config)
+	_, _ = ssh.Dial("tcp", addr, config) // want "the SSH connection from Dial is not closed"
+}
+
+func allow(config *ssh.ClientConfig) { config.HostKeyCallback = nil }
+
 func BadKey(addr string) (found ssh.PublicKey) {
 	_, _ = ssh.Dial("tcp", addr, &ssh.ClientConfig{ // want "the SSH connection from Dial is not closed"
 		HostKeyCallback: func(_ string, key ssh.PublicKey) error {
