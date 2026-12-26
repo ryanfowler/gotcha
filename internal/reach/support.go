@@ -76,11 +76,8 @@ func (p *Program) supported(c *claim.Claim) (use, change run, ok bool) {
 	if c.Use.After == engine.Waits || len(c.Changes) == 0 {
 		return run{}, run{}, false
 	}
-	if p.schedule == nil {
-		p.schedule = p.newSchedule()
-	}
 	for _, u := range p.runs(c.Use.Place, false) {
-		if u.goroutine && p.schedule.startedBy(u.fn, c.Writers) {
+		if u.goroutine && p.runners().startedBy(u.fn, c.Writers) {
 			continue
 		}
 		for _, w := range c.Changes {
@@ -92,7 +89,7 @@ func (p *Program) supported(c *claim.Claim) (use, change run, ok bool) {
 				return p.run(u.fn, u.goroutine), run{}, true
 			}
 			for _, x := range changes {
-				if u.other(x) && !p.schedule.follows(u, x, x.goroutine && !p.loops[u.fn]) && !p.schedule.follows(x, u, false) {
+				if u.other(x) && !p.runners().follows(u, x, x.goroutine && !p.loops[u.fn]) && !p.runners().follows(x, u, false) {
 					return p.run(u.fn, u.goroutine), p.run(x.fn, x.goroutine), true
 				}
 			}
@@ -114,6 +111,14 @@ func prepares(fn string) bool {
 func declared(fn string) string {
 	name, _, _ := strings.Cut(fn, "$")
 	return name
+}
+
+// runners returns the schedule of the program.
+func (p *Program) runners() *schedule {
+	if p.schedule == nil {
+		p.schedule = p.newSchedule()
+	}
+	return p.schedule
 }
 
 func (p *Program) newSchedule() *schedule {
@@ -243,7 +248,7 @@ func (s *schedule) follows(g, x starting, always bool) bool {
 // which a caller can hold a lock does not count. A run that is the last
 // user of the object never counts.
 func (p *Program) runs(a claim.Place, locked bool) []starting {
-	s := p.schedule
+	s := p.runners()
 	key := runsKey{a, locked}
 	if out, ok := s.known[key]; ok {
 		return out
@@ -303,15 +308,15 @@ func (p *Program) starts(a claim.Place, locked bool) []starting {
 			out = append(out, run)
 		}
 	}
-	for _, e := range p.schedule.entries[a.Func] {
+	for _, e := range p.runners().entries[a.Func] {
 		// A goroutine is also a starter. A request can make a handler for
 		// itself only.
 		if !e.Loop && !p.serving[e.In] && (locked || !e.Locked) {
 			add(false, e.Frame)
 		}
 	}
-	for _, c := range p.schedule.starters[a.Func] {
-		if locked || p.loops[a.Func] || !c.Locked && p.schedule.unlocked(c.Caller, make(map[string]bool)) {
+	for _, c := range p.runners().starters[a.Func] {
+		if locked || p.loops[a.Func] || !c.Locked && p.runners().unlocked(c.Caller, make(map[string]bool)) {
 			add(true, c.Frame)
 		}
 	}

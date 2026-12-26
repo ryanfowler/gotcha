@@ -144,6 +144,8 @@ func TestGap(t *testing.T) {
 			{Func: "p.first", Frame: shared, In: "p.main", Loop: true},
 			{Func: "p.second", Frame: shared, In: "p.other", Loop: true},
 			{Func: "p.locked", Frame: shared, In: "p.main", Locked: true},
+			{Func: "p.both", Frame: shared, In: "p.main"},
+			{Func: "p.both", Frame: shared, In: "p.other", Loop: true},
 		},
 		// The program shows only the type of the object that change gets.
 		Calls: []call{{Caller: "p.main", Callee: "p.change", Async: true, Frame: []root{{Type: "p.S"}}}},
@@ -155,6 +157,12 @@ func TestGap(t *testing.T) {
 			c.Changes = append(c.Changes, access(fn))
 		}
 		return c
+	}
+	order := func(use, first, second, change, changeFirst, changeSecond string) *claim.Claim {
+		lock := func(fn, first, second string) claim.Access {
+			return claim.Access{Place: claim.Place{Func: fn, Object: claim.Object{Path: first}}, Also: &claim.Object{Path: second}}
+		}
+		return &claim.Claim{Use: lock(use, first, second), Changes: []claim.Access{lock(change, changeFirst, changeSecond)}}
 	}
 	for _, tc := range []struct {
 		name  string
@@ -171,6 +179,10 @@ func TestGap(t *testing.T) {
 		{"goroutines of two functions", pair("p.first", "p.second"), report.GapTime, "p.first and p.second"},
 		{"the nearest change", pair("p.read", "p.unknown", "p.client"), report.GapObject, "p.client"},
 		{"an assumption instead", pair("p.locked", "p.write"), "", ""},
+		{"a goroutine that ends", pair("p.read", "p.change"), report.GapObject, "p.read and p.change"},
+		{"a goroutine that ends, with support", claim.NeedSupport(pair("p.read", "p.change")), report.GapObject, "p.read and p.change"},
+		{"other locks", order("p.read", "a", "b", "p.write", "a", "c"), report.GapObject, "the same two locks"},
+		{"other locks, and goroutines that do not meet", order("p.first", "a", "b", "p.both", "a", "c"), report.GapObject, "the same two locks"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rule, _ := report.LookupRule(report.RuleUnlockedFieldAccess)
@@ -188,10 +200,11 @@ func TestGap(t *testing.T) {
 			}
 		})
 	}
-	// The assumption of the rule stays if the program only supports the finding. The gap then tells the open condition.
-	c := pair("p.locked", "p.write")
-	if gap := p.gap(c); gap.Step != report.GapCondition || !strings.Contains(gap.Detail, "holds a lock") {
-		t.Errorf("gap = %+v, want an open condition", gap)
+	// The assumption of the rule stays if the program only supports the finding. The gap then tells the open condition
+	// of the best meeting.
+	o := p.overlap(claim.NeedSupport(pair("p.locked", "p.write")))
+	if o.gap == nil || o.gap.Step != report.GapCondition || !strings.Contains(o.gap.Detail, "holds a lock") {
+		t.Errorf("gap = %+v, want an open condition", o.gap)
 	}
 }
 

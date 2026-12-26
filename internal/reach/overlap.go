@@ -8,6 +8,7 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // This file answers one question for all rules: can the program make two accesses to
@@ -21,15 +22,21 @@ type overlap struct {
 	use, change run
 	// open has the conditions that the program does not show for two runs that meet.
 	open []string
+	// gap is the missing part of the proof. It is nil for a proof.
+	gap *report.Gap
 }
 
 // overlap returns the best evidence for a claim. It looks for support only if the
-// claim needs it.
+// claim needs it. The claim can be nil.
 func (p *Program) overlap(c *claim.Claim) overlap {
+	if c == nil || c.Use.Func == "" || len(c.Changes) == 0 {
+		return overlap{gap: &report.Gap{Step: report.GapName, Detail: "The analysis cannot name the object of the two accesses in the whole program."}}
+	}
 	best := p.meet(c)
+	best.gap = p.gap(c, best)
 	if best.evidence != claim.Proof && c.Needs == claim.Support {
 		if use, change, ok := p.supported(c); ok {
-			return overlap{evidence: claim.Support, use: use, change: change}
+			return overlap{evidence: claim.Support, use: use, change: change, gap: best.gap}
 		}
 	}
 	return best

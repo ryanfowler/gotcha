@@ -705,7 +705,7 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 	repeats := func(f claim.Finding) bool { return f.Repeats == "" || p.runsAgain(f.Repeats) }
 	overlaps := make([]overlap, len(findings))
 	for i, f := range findings {
-		if f.Claim != nil {
+		if rule, _ := report.LookupRule(f.Rule); f.Claim != nil || rule.Provable {
 			overlaps[i] = p.overlap(f.Claim)
 		}
 		if (f.Claim == nil || f.Claim.Needs == claim.None) && repeats(f) {
@@ -731,9 +731,7 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 		if f.Unless != "" && !p.whole {
 			f.Assume("No other package of the program has a setting that makes this code correct.")
 		}
-		if rule, _ := report.LookupRule(f.Rule); rule.Provable && overlaps[i].evidence != claim.Proof {
-			f.Gap = p.gap(f.Claim)
-		}
+		f.Gap = overlaps[i].gap
 		if !repeats(f) {
 			open = append(open, f)
 			continue

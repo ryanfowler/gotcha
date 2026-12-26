@@ -356,7 +356,8 @@ condition that gotcha did not find in the code. Read the assumptions first: if o
 them is false for your program, the code is correct.
 
 **Gap.** The findings about two runs of the program, such as `unlocked-field-access`, can
-be `proven` with the evidence of the whole program. If one is not, `gap` tells why. Its
+be `proven` with the evidence of the whole program. If one is not, `gap` tells why, unless
+an assumption already tells it. Its
 `step` is the first part of the proof that gotcha did not find:
 
 | Step | What a proof needs |
