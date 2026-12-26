@@ -180,26 +180,6 @@ func expectsSend(ch ssa.Value, from, closed *ssa.BasicBlock) bool {
 	return ok && content.NumFields() == 0
 }
 
-// isOnlyClosed reports whether functions of the package close the channel ch, or the channel in the same field of an object, and
-// none of them sends to it. Then the only purpose of the channel is to tell that something ended.
-func isOnlyClosed(c *inspect.Checker, ch ssa.Value) bool {
-	is := func(v ssa.Value) bool { return sameChannel(inspect.ContextValue(v), ch) }
-	closed := false
-	return !slices.ContainsFunc(c.Prog.Funcs, func(fn *ssa.Function) bool {
-		return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-			switch x := instr.(type) {
-			case *ssa.Send:
-				return is(x.Chan)
-			case *ssa.Select:
-				return slices.ContainsFunc(x.States, func(st *ssa.SelectState) bool { return st.Dir == types.SendOnly && is(st.Chan) })
-			case ssa.CallInstruction:
-				closed = closed || inspect.IsBuiltin(x.Common(), "close") && is(x.Common().Args[0])
-			}
-			return false
-		})
-	}) && closed
-}
-
 // ownsOpenChannel reports whether this package makes the channel ch, and closes no channel with
 // the same type of elements. A loop then examines if ch is closed only as a precaution.
 func ownsOpenChannel(c *inspect.Checker, ch ssa.Value) bool {

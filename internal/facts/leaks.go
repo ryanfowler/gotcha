@@ -52,6 +52,11 @@ type NilPointerError struct {
 
 func (*NilPointerError) AFact() {}
 
+// CallsAgain is the fact that a function calls a function that it gets as a parameter again after it gave an error.
+type CallsAgain struct{}
+
+func (*CallsAgain) AFact() {}
+
 // NeedsContext is the fact that a function fails if its context already ended.
 type NeedsContext struct{}
 

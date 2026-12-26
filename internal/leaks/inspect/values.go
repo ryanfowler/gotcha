@@ -480,6 +480,24 @@ func ContextOfDone(ch ssa.Value) ssa.Value {
 	return ContextValue(call.Call.Value)
 }
 
+// DependsOn reports whether the function calculates v from a value for which is reports true.
+func DependsOn(v ssa.Value, is func(ssa.Value) bool) bool {
+	seen := make(map[ssa.Value]bool)
+	var visit func(v ssa.Value) bool
+	visit = func(v ssa.Value) bool {
+		if is(v) {
+			return true
+		}
+		instr, ok := v.(ssa.Instruction)
+		if !ok || seen[v] {
+			return false
+		}
+		seen[v] = true
+		return slices.ContainsFunc(instr.Operands(nil), func(operand *ssa.Value) bool { return *operand != nil && visit(*operand) })
+	}
+	return visit(v)
+}
+
 // SameStorage reports whether the addresses a and b are those of one variable, or of one field
 // of a type. The objects can be different.
 func SameStorage(a, b ssa.Value) bool {

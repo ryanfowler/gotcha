@@ -7,6 +7,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,7 +26,7 @@ import (
 //
 // The names of other modules, and the methods of their interfaces, do not change: they tell what the code does. This is
 // also true for conventions of Go, such as Fatalf, and for generated code. A package belongs to a different module if its
-// path starts with a domain.
+// path starts with a domain other than example.com.
 func checkNames(t analysistest.Testing, dir string, a *analysis.Analyzer, results []*Result, patterns []string) {
 	type place struct {
 		file, rule string
@@ -100,6 +101,18 @@ func rename(to, from string, results []*Result) error {
 		}
 		return os.WriteFile(path, content, 0o600)
 	}
+	if err := filepath.WalkDir(from, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.Name() != "go.mod" {
+			return err
+		}
+		mod, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return write(relativeName(from, path), mod)
+	}); err != nil {
+		return err
+	}
 	units := make(map[*unit]bool)
 	var visit func(u *unit)
 	visit = func(u *unit) {
@@ -120,6 +133,7 @@ func rename(to, from string, results []*Result) error {
 	for _, name := range conventions {
 		kept[name] = true
 	}
+	keptMethods := make(map[string]bool)
 	foreign := make(map[string]bool) // the methods of the types of other modules
 	var texts []string
 	seen := make(map[*types.Package]bool)
@@ -135,7 +149,7 @@ func rename(to, from string, results []*Result) error {
 				case *types.Named:
 					if iface, ok := t.Underlying().(*types.Interface); ok {
 						for m := range iface.Methods() {
-							kept[m.Name()] = true
+							keptMethods[m.Name()] = true
 						}
 					}
 					for m := range t.Methods() {
@@ -162,7 +176,7 @@ func rename(to, from string, results []*Result) error {
 		for _, obj := range u.info.Defs {
 			// A type of a different module can implement an interface of the user.
 			if m, ok := obj.(*types.Func); ok && foreign[m.Name()] && m.Signature().Recv() != nil && types.IsInterface(m.Signature().Recv().Type()) {
-				kept[m.Name()] = true
+				keptMethods[m.Name()] = true
 			}
 			if v, ok := obj.(*types.Var); ok && v.Embedded() {
 				t := types.Unalias(v.Type())
@@ -180,9 +194,13 @@ func rename(to, from string, results []*Result) error {
 	inText := func(name string) bool {
 		return slices.ContainsFunc(texts, func(text string) bool { return strings.EqualFold(text, name) })
 	}
-	newName := func(name string) string {
-		if kept[name] || strings.HasPrefix(name, "Test") || strings.HasPrefix(name, "Unimplemented") || strings.HasSuffix(name, "Locked") ||
-			strings.HasPrefix(name, "_C") || inText(name) {
+	newName := func(name string, obj types.Object) string {
+		fn, _ := obj.(*types.Func)
+		isMethod := fn != nil && fn.Signature().Recv() != nil
+		variable, _ := obj.(*types.Var)
+		isField := variable != nil && variable.IsField() && !variable.Embedded() // the name of an embedded field is the one of its type
+		if kept[name] || isMethod && keptMethods[name] || strings.HasPrefix(name, "Test") || strings.HasPrefix(name, "Benchmark") || strings.HasPrefix(name, "Fuzz") || strings.HasPrefix(name, "Unimplemented") || strings.HasSuffix(name, "Locked") ||
+			strings.HasPrefix(name, "_C") || isField && inText(name) {
 			return name
 		}
 		if names[name] == "" {
@@ -208,16 +226,12 @@ func rename(to, from string, results []*Result) error {
 				}
 				return errGenerated
 			}
-			if mod, err := os.ReadFile(filepath.Join(filepath.Dir(file), "go.mod")); err == nil {
-				if err := write(filepath.Join(filepath.Dir(rel), "go.mod"), mod); err != nil {
-					return err
-				}
-			}
 			src, err := os.ReadFile(file)
 			if err != nil {
 				return err
 			}
 			var ids []*ast.Ident
+			objs := make(map[*ast.Ident]types.Object)
 			ast.Inspect(f, func(n ast.Node) bool {
 				id, ok := n.(*ast.Ident)
 				if !ok || id == f.Name {
@@ -228,7 +242,7 @@ func rename(to, from string, results []*Result) error {
 					obj = u.info.Uses[id]
 				}
 				if _, isPkg := obj.(*types.PkgName); own && !isPkg && (obj == nil && defined || obj != nil && ownPackage(obj.Pkg())) {
-					ids = append(ids, id)
+					ids, objs[id] = append(ids, id), obj
 				}
 				return true
 			})
@@ -238,7 +252,7 @@ func rename(to, from string, results []*Result) error {
 			for _, id := range ids {
 				at := fset.PositionFor(id.Pos(), false).Offset
 				out.Write(src[last:at])
-				out.WriteString(newName(id.Name))
+				out.WriteString(newName(id.Name, objs[id]))
 				last = at + len(id.Name)
 			}
 			out.Write(src[last:])
@@ -251,7 +265,7 @@ func rename(to, from string, results []*Result) error {
 }
 
 // ownPackage reports whether the user wrote the package. The universe and the standard library, and a path that
-// starts with a domain, belong to other persons. The names of a package pb come from a protocol.
+// starts with a domain, belong to other persons. The domain example.com is the one of the tests. The names of a package pb come from a protocol.
 func ownPackage(pkg *types.Package) bool {
 	if pkg == nil {
 		return false
@@ -260,5 +274,5 @@ func ownPackage(pkg *types.Package) bool {
 	_, isStd := std.units[pkg.Path()]
 	std.Unlock()
 	first, _, _ := strings.Cut(pkg.Path(), "/")
-	return !isStd && pkg != types.Unsafe && !strings.Contains(first, ".") && pkg.Name() != "pb"
+	return !isStd && pkg != types.Unsafe && (!strings.Contains(first, ".") || first == "example.com") && pkg.Name() != "pb"
 }

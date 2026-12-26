@@ -65,8 +65,8 @@ func saysTokenCheck(fn *ssa.Function) bool {
 	return saysCheck.Matches(name) && saysToken.Matches(name)
 }
 
-// refusesAfter reports whether parse is in a middleware that can stop the next handler after it. A different
-// middleware only reads the data of the token.
+// refusesAfter reports whether parse is in a middleware that stops the next handler if the token does not have the correct
+// data. A different middleware only reads the data, and stops the request for a different reason.
 func refusesAfter(parse *ssa.Call) bool {
 	fn := parse.Parent()
 	var nexts []ssa.Instruction
@@ -76,13 +76,27 @@ func refusesAfter(parse *ssa.Call) bool {
 		}
 		return false
 	})
-	return len(nexts) > 0 && engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-		if call, ok := instr.(*ssa.Call); ok {
-			return stopsNext.HasFunc(engine.CalleeOf(&call.Call)) && inspect.CanFollow(parse, call)
+	if len(nexts) == 0 {
+		return false
+	}
+	if len(parse.Call.Args) == 2 && !slices.ContainsFunc(*parse.Referrers(), func(ref ssa.Instruction) bool { _, ok := ref.(*ssa.DebugRef); return !ok }) {
+		return true // the check is the only purpose of the call
+	}
+	data := []ssa.Value{parse}
+	for _, arg := range parse.Call.Args {
+		if types.IsInterface(arg.Type()) {
+			data = append(data, inspect.MadeFrom(arg)) // the parser stores the claims there
 		}
-		ret, ok := instr.(*ssa.Return)
-		return ok && inspect.CanFollow(parse, ret) &&
-			!slices.ContainsFunc(nexts, func(next ssa.Instruction) bool { return inspect.CanFollow(next, ret) })
+	}
+	continues := func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(nexts, func(next ssa.Instruction) bool {
+			return b.Instrs[0] == next || inspect.CanFollow(b.Instrs[0], next)
+		})
+	}
+	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+		return ok && inspect.CanFollow(parse, branch) && inspect.DependsOn(branch.Cond, func(part ssa.Value) bool { return slices.Contains(data, part) }) &&
+			continues(b.Succs[0]) != continues(b.Succs[1])
 	})
 }
 

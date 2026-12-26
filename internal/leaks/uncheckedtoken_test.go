@@ -105,6 +105,40 @@ func AuthOptions(next http.Handler) http.Handler {
 	})
 }
 
+// Limit refuses a request, but not because of the token.
+func Limit(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if text := r.Header.Get("Token"); text != "" {
+			token, _ := jwt.Parse(text, key)
+			if token != nil {
+				println(token.Claims)
+			}
+		}
+		if r.Header.Get("Block") != "" {
+			http.Error(w, "no", http.StatusTooManyRequests)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+type role struct {
+	jwt.MapClaims
+	admin bool
+}
+
+func OnlyAdmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var data role
+		jwt.ParseWithClaims(r.Header.Get("Token"), &data, key) // want "ignores the error of ParseWithClaims"
+		if !data.admin {
+			http.Error(w, "no", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // ReadToken refuses no request, because a different server checks the token.
 func ReadToken(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

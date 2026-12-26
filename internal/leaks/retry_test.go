@@ -1,8 +1,12 @@
 package leaks_test
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
+	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -566,4 +570,60 @@ func (v valHook) add(k string) {
 	}
 }
 `)
+}
+
+// TestRetryOfOtherPackage checks that the code of a function in a different package of the module tells that it calls its
+// parameter again.
+func TestRetryOfOtherPackage(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for name, text := range map[string]string{
+		"go.mod": "module m\n\ngo 1.24\n",
+		"again/again.go": `package again
+
+func Do(f func() error) (err error) {
+	for range 3 {
+		if err = f(); err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
+func Give(f func() error) error { return Do(f) }
+
+func Retry(f func() error) error { return f() }
+`,
+		"p/p.go": `package p
+
+import (
+	"os/exec"
+
+	"m/again"
+)
+
+func Bad() error {
+	cmd := exec.Command("ls")
+	return again.Do(func() error { return cmd.Run() }) // want "each later try fails"
+}
+
+func BadGiven() error {
+	cmd := exec.Command("ls")
+	return again.Give(func() error { return cmd.Run() }) // want "each later try fails"
+}
+
+func Good() error {
+	cmd := exec.Command("ls")
+	return again.Retry(func() error { return cmd.Run() })
+}
+`} {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleFailedRetry: true}}), "./p")
 }

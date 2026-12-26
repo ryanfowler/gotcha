@@ -532,7 +532,7 @@ func TestNames(t *testing.T) {
 		{name: "the name of a function", p: "func UseBad() {}", rule: report.RuleSelfDeadlock, errors: 1},
 		{name: "a guess", p: "func UseBad() {}", rule: report.RuleSelfDeadlock, guessed: true},
 		{name: "an opt-in rule", p: "func UseBad() {}", rule: report.RuleSkippedLogin},
-		{name: "a name in a text", p: "func UseBad() {}\n\nvar _ = \"UseBad\"", rule: report.RuleSelfDeadlock},
+		{name: "a name in a text", p: "func UseBad() {}\n\nvar _ = \"UseBad\"", rule: report.RuleSelfDeadlock, errors: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := &analysis.Analyzer{

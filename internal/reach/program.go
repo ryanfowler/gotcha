@@ -758,7 +758,7 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 	chosen := make(map[int]bool)
 	for _, evidence := range []claim.Evidence{claim.Proof, claim.Support} {
 		for i, f := range findings {
-			if overlaps[i].evidence == evidence && f.Claim.Needs != claim.None && evidence >= f.Claim.Needs && repeats(f) &&
+			if overlaps[i].evidence == evidence && f.Claim.Needs != claim.None && evidence >= f.Claim.Needs && repeats(f) && f.Guessed == "" &&
 				!places[placeOf(f)] && !symbols[symbolOf(f)] {
 				places[placeOf(f)], symbols[symbolOf(f)] = true, true
 				chosen[i] = true

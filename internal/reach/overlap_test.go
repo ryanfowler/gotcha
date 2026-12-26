@@ -40,6 +40,8 @@ func TestSettle(t *testing.T) {
 	again.Repeats = "p.read"
 	fixable := finding("a", 1, open(claim.Support))
 	fixable.Fixes = []report.SuggestedFix{{Message: "use the lock"}}
+	guessed := finding("a", 1, supported)
+	guessed.Guess("a")
 	for _, tc := range []struct {
 		name     string
 		findings []claim.Finding
@@ -56,6 +58,8 @@ func TestSettle(t *testing.T) {
 		{"repeated runs at the place", []claim.Finding{finding("a", 1, open(claim.Support)), again}, []string{report.ConfidenceLikely}},
 		{"a better finding at the place", []claim.Finding{finding("a", 1, open(claim.Support)), finding("b", 1, nil)}, []string{report.ConfidenceLikely}},
 		{"a proven finding after a supported one", []claim.Finding{finding("a", 1, supported), finding("a", 2, proven(claim.Support))}, []string{report.ConfidenceProven}},
+		{"a guess", []claim.Finding{guessed}, []string{report.ConfidenceUnsupported}},
+		{"a guess before a supported finding", []claim.Finding{guessed, finding("a", 2, supported)}, []string{report.ConfidenceLikely}},
 		{"a supported finding", []claim.Finding{finding("a", 1, supported)}, []string{report.ConfidenceLikely}},
 		{"a better finding in the function", []claim.Finding{finding("a", 1, open(claim.Support)), finding("a", 2, proven(claim.Support))}, []string{report.ConfidenceProven}},
 	} {
