@@ -118,7 +118,7 @@ type summarizer struct {
 // enter adds an entry that the summary does not have yet.
 func (s *summarizer) enter(e entry) {
 	if slices.ContainsFunc(s.entered[e.Func], func(o entry) bool {
-		return o.In == e.In && o.Loop == e.Loop && o.Locked == e.Locked && slices.Equal(o.Frame, e.Frame)
+		return o.In == e.In && o.Loop == e.Loop && o.Conn == e.Conn && o.Locked == e.Locked && slices.Equal(o.Frame, e.Frame)
 	}) {
 		return
 	}
@@ -283,6 +283,9 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 		}
 		if site.Async {
 			c.Frame = frameOf(site.Caller, callee, common.Args)
+			if !c.Joined && !c.Single && !c.Guarded && s.startsForConn(site.Instr) {
+				s.enter(entry{Func: claim.FuncID(callee), Frame: s.sharedFrame(site.Instr, callee, c.Frame), In: c.Caller, Conn: true})
+			}
 		}
 		c.Callee = claim.FuncID(callee)
 		if c.Same = callee.Parent() != nil; c.Same {

@@ -89,11 +89,11 @@ func (p *Program) supported(c *claim.Claim) (use, change run, ok bool) {
 			}
 			changes := p.runs(w.Place, true)
 			if w.Atomic && len(changes) == 0 {
-				return run{fn: u.fn, goroutine: u.goroutine}, run{}, true
+				return p.run(u.fn, u.goroutine), run{}, true
 			}
 			for _, x := range changes {
 				if u.other(x) && !p.schedule.follows(u, x, x.goroutine && !p.loops[u.fn]) && !p.schedule.follows(x, u, false) {
-					return run{fn: u.fn, goroutine: u.goroutine}, run{fn: x.fn, goroutine: x.goroutine}, true
+					return p.run(u.fn, u.goroutine), p.run(x.fn, x.goroutine), true
 				}
 			}
 		}

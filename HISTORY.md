@@ -1648,6 +1648,11 @@ The analysis changed in these ways:
   that they hold the main mutex of the receiver.
 - `request-race` also reports data that a background goroutine changes again and
   again while requests use it.
+- `request-race` also knows the goroutine that a TCP server starts for each connection, as in
+  `conn, err := listener.Accept()` and `go s.handle(conn)`. Two clients can connect at the same time, so
+  such a function is similar to a request handler. The rule is silent if the loop permits only one client at
+  a time. In 209 TCP servers that gotcha had not seen before, this gives 20 more findings in 12 projects. All
+  20 are races: most of them are a map or a slice of clients without a lock.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

@@ -69,8 +69,14 @@ func (p *Program) race(d packageDatum, rule string) (report.Finding, bool) {
 				continue
 			}
 			request := p.path(m.a)
-			f := d.finding(w, trigger(request, request, false),
-				fmt.Sprintf("requests share it: each request for the handler %s can do this at the same time", shortName(request.fn)))
+			why := fmt.Sprintf("requests share it: each request for the handler %s can do this at the same time", shortName(request.fn))
+			if request.conn {
+				why = fmt.Sprintf("connections share it: each connection that %s serves can do this at the same time", shortName(request.fn))
+			}
+			f := d.finding(w, trigger(request, request, false), why)
+			if request.conn {
+				f.Evidence[0].Label = "the goroutine for each connection changes it here"
+			}
 			if hasElement(m.a.path) {
 				f.Assume("The two requests use the same element of a map or a slice.")
 			}
@@ -103,8 +109,11 @@ func (p *Program) raceWithGoroutine(d packageDatum) (report.Finding, bool) {
 				}
 				use, change := p.path(m.a), p.path(m.b)
 				change.started = m.b.single
-				f := d.finding(w, trigger(use, change, false),
-					fmt.Sprintf("requests use it at the same time: %s runs in %s, and the handler %s leads to %s", w.Symbol, change, shortName(use.fn), u.Symbol))
+				why := fmt.Sprintf("requests use it at the same time: %s runs in %s, and the handler %s leads to %s", w.Symbol, change, shortName(use.fn), u.Symbol)
+				if use.conn {
+					why = fmt.Sprintf("connections use it at the same time: %s runs in %s, and %s leads to %s", w.Symbol, change, use, u.Symbol)
+				}
+				f := d.finding(w, trigger(use, change, false), why)
 				f.Evidence[0].Label = "the goroutine changes it here, again and again"
 				if m.b.single {
 					f.Evidence[0].Label = "the goroutine changes it here"
