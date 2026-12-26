@@ -45,21 +45,30 @@ func isExported(key engine.LockKey) bool {
 	return path != "" && !slices.ContainsFunc(strings.Split(path, "."), func(name string) bool { return !token.IsExported(name) })
 }
 
-// callsUnknown reports whether fn, or a function that it calls, calls a function value that the package does not know. The function
-// can be from a package that releases a lock. seen has the functions that need no examination.
+// callsUnknown reports whether fn, or a function that it calls, calls a function value that the package does not know, or gives one to
+// a different package. The function can be from a package that releases a lock. seen has the functions that need no examination.
 func (ds *deadlockState) callsUnknown(fn *ssa.Function, seen map[*ssa.Function]bool) bool {
 	seen[fn] = true
 	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-		call, ok := instr.(*ssa.Call)
-		if !ok || call.Call.IsInvoke() {
+		call, ok := instr.(ssa.CallInstruction)
+		if !ok || call.Common().IsInvoke() {
 			return false
 		}
-		if callee := call.Call.StaticCallee(); callee != nil {
+		if callee := call.Common().StaticCallee(); callee != nil {
+			if len(callee.Blocks) == 0 {
+				return slices.ContainsFunc(call.Common().Args, isUnknownFunc)
+			}
 			return !seen[callee] && ds.callsUnknown(callee, seen)
 		}
-		_, isBuiltin := call.Call.Value.(*ssa.Builtin)
+		_, isBuiltin := call.Common().Value.(*ssa.Builtin)
 		return !isBuiltin && !ds.r.prog.KnowsCallees(call)
 	})
+}
+
+// isUnknownFunc reports whether v is a function, but the code does not show which one.
+func isUnknownFunc(v ssa.Value) bool {
+	_, isFunc := v.Type().Underlying().(*types.Signature)
+	return isFunc && engine.FuncValue(v) == nil && !engine.IsNilConst(v)
 }
 
 // findSharedLocks finds the locks that code can release in a way that the lock state does not show.
@@ -121,8 +130,9 @@ func releasedOnly(fi *lockset.FuncInfo, call ssa.CallInstruction) (engine.FieldK
 // acquiresBefore reports whether the function fi acquires the lock before release, which releases it. The lock is the value lock, from
 // field.
 func acquiresBefore(fi *lockset.FuncInfo, lock ssa.Value, field *ssa.FieldAddr, release ssa.CallInstruction) bool {
-	_, isDefer := release.(*ssa.Defer)
-	before := func(acquire ssa.Instruction) bool { return isDefer || engine.Dominates(acquire, release) }
+	before := func(acquire ssa.Instruction) bool {
+		return engine.Dominates(acquire, release) || isDeferredUntil(release, acquire)
+	}
 	key, known := engine.ResolveLockKey(lock, fi.Fn)
 	if known {
 		return slices.ContainsFunc(fi.Acquires, func(acq *lockset.LockAcquire) bool { return acq.Key == key && before(acq.Instr) })
@@ -138,6 +148,17 @@ func acquiresBefore(fi *lockset.FuncInfo, lock ssa.Value, field *ssa.FieldAddr, 
 		}
 		acquired := fieldOf(call.Call.Args[0])
 		return acquired != nil && acquired.Field == field.Field && engine.Origin(acquired.X) == engine.Origin(field.X)
+	})
+}
+
+// isDeferredUntil reports whether call is a deferred call that runs only after the instruction at.
+func isDeferredUntil(call ssa.CallInstruction, at ssa.Instruction) bool {
+	if _, ok := call.(*ssa.Defer); !ok || !engine.Dominates(call, at) {
+		return false
+	}
+	return !engine.AnyInstr(call.Parent(), func(instr ssa.Instruction) bool {
+		_, isReturn := instr.(*ssa.Return)
+		return isReturn && engine.Dominates(call, instr) && !engine.Dominates(at, instr)
 	})
 }
 

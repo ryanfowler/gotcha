@@ -629,6 +629,58 @@ func (s *store) remove(mode string) {
 	}
 }
 `},
+	// The helper releases the lock of its caller.
+	{name: "lockreleased", rule: report.RuleSelfDeadlock, code: `
+type store struct {
+	mu sync.Mutex
+	n  int
+}
+
+func demo() { (&store{}).remove("missing") }
+
+func (s *store) release(lock bool) {
+	if lock {
+		s.mu.Lock()
+	}
+	defer s.mu.Unlock()
+}
+
+func (s *store) remove(name string) {
+	s.mu.Lock()
+	if os.Remove(name) != nil {
+		s.release(false)
+		s.mu.Lock()
+		s.n++
+	}
+	s.mu.Unlock()
+}
+`},
+	{name: "lockreleasedearly", rule: report.RuleSelfDeadlock, code: `
+type store struct {
+	mu sync.Mutex
+	n  int
+}
+
+func demo() { (&store{}).remove("missing") }
+
+func (s *store) release(lock bool) {
+	defer s.mu.Unlock()
+	if !lock {
+		return
+	}
+	s.mu.Lock()
+}
+
+func (s *store) remove(name string) {
+	s.mu.Lock()
+	if os.Remove(name) != nil {
+		s.release(false)
+		s.mu.Lock()
+		s.n++
+	}
+	s.mu.Unlock()
+}
+`},
 	{name: "lockloop", rule: report.RuleSelfDeadlock, shows: "deadlock", code: `
 type store struct {
 	mu   sync.Mutex
