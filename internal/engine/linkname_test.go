@@ -20,7 +20,7 @@ func own() {}
 // A comment about go:linkname other.
 func other() {}
 
-//go:linkname pull example.com/q.push
+//go:linkname	pull  example.com/q.push
 func pull()
 `
 	file, err := parser.ParseFile(token.NewFileSet(), "p.go", code, parser.ParseComments)

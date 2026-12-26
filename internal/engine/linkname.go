@@ -12,11 +12,11 @@ func linked(files []*ast.File, pkg string) []string {
 	for _, file := range files {
 		for _, group := range file.Comments {
 			for _, comment := range group.List {
-				names, ok := strings.CutPrefix(comment.Text, "//go:linkname ")
-				if !ok {
+				names := strings.Fields(comment.Text)
+				if names[0] != "//go:linkname" {
 					continue
 				}
-				for i, name := range strings.Fields(names) {
+				for i, name := range names[1:] {
 					if i == 0 {
 						name = pkg + "." + name
 					}

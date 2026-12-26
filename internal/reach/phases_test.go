@@ -178,6 +178,35 @@ func init() { first.start() }
 func init() { global.set() }
 func main() {}
 `, false},
+		{"an init function starts a method of an interface", `
+type runner interface{ run() }
+type reader struct{}
+func (reader) run() { global.get() }
+var first runner = reader{}
+func init() { go first.run() }
+func init() { global.set() }
+func main() {}
+`, false},
+		{"an init function starts a function value", `
+var read = func() { global.get() }
+func init() { go read() }
+func init() { global.set() }
+func main() {}
+`, false},
+		{"an init function gives a function to a library that starts it", `
+func init() { ctx, cancel := context.WithCancel(context.Background()); context.AfterFunc(ctx, func() { global.get() }); cancel() }
+func init() { global.set() }
+func main() {}
+`, false},
+		{"a function value gets the new object", `
+var hook = func(s *store) { go s.get() }
+func main() { for range 2 { s := &store{}; hook(s); s.set() } }
+`, false},
+		{"a function value gets a parameter with a new object", `
+var hook = func(s *store) { go s.get() }
+func main() { for range 2 { s := &store{}; prepare(s); s.set() } }
+func prepare(s *store) { hook(s) }
+`, false},
 		{"a method of an interface starts a goroutine for the new object", `
 type starter interface{ start(s *store) }
 type reader struct{}
@@ -204,7 +233,7 @@ func serve(http.ResponseWriter, *http.Request) { global.set(); global.get() }
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			imports := ""
-			for _, pkg := range []string{"net/http", "sub", "sync", "time"} {
+			for _, pkg := range []string{"context", "net/http", "sub", "sync", "time"} {
 				if strings.Contains(tc.code, pkg[strings.LastIndex(pkg, "/")+1:]+".") {
 					imports += "\nimport \"" + pkg + "\"\n"
 				}

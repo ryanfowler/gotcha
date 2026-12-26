@@ -240,23 +240,18 @@ func (s *summarizer) dynamic(fn *ssa.Function) {
 	}
 }
 
-// shares records the parameters that the function of fi gives to other goroutines. A function that does not return can give all of
-// them.
+// shares records the parameters that the function of fi gives to other goroutines before it ends. A function that does not end can
+// give all of them.
 func (s *summarizer) shares(fi *lockset.FuncInfo) {
 	id := claim.FuncID(fi.Fn)
-	returns := slices.ContainsFunc(fi.Fn.Blocks, func(b *ssa.BasicBlock) bool {
-		_, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		return ok
-	})
-	for i, param := range fi.Fn.Params {
-		if !refers(param.Type()) {
-			continue
+	var ends []ssa.Instruction
+	for _, b := range fi.Fn.Blocks {
+		if len(b.Succs) == 0 {
+			ends = append(ends, b.Instrs[len(b.Instrs)-1])
 		}
-		if !returns || slices.ContainsFunc(fi.Fn.Blocks, func(b *ssa.BasicBlock) bool {
-			last := b.Instrs[len(b.Instrs)-1]
-			_, returns := last.(*ssa.Return)
-			return returns && !fi.NewIfParamAt(i, param, last)
-		}) {
+	}
+	for i, param := range fi.Fn.Params {
+		if refers(param.Type()) && (len(ends) == 0 || slices.ContainsFunc(ends, func(end ssa.Instruction) bool { return !fi.NewIfParamAt(i, param, end) })) {
 			s.Shares[id] = append(s.Shares[id], i)
 		}
 	}

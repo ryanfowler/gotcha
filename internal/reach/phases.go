@@ -95,7 +95,6 @@ func (p *Program) disjoint(c *claim.Claim) bool {
 // together with other init functions.
 func (p *Program) runsInInit(fn string) bool {
 	if p.duringInit == nil {
-		p.duringInit = make(map[string]bool)
 		inits := make(map[string]bool)
 		for _, functions := range []iter.Seq[string]{maps.Keys(p.calls), maps.Keys(p.dynamic), maps.Keys(p.initial)} {
 			for fn := range functions {
@@ -104,42 +103,49 @@ func (p *Program) runsInInit(fn string) bool {
 				}
 			}
 		}
-		p.visitCallees(inits)
-		for fn := range inits {
-			for _, c := range p.calls[fn] {
-				if c.Async {
-					p.duringInit[c.Callee] = true
-				}
+		started := make(map[string]bool)
+		p.visitCallees(inits, func(callee string, direct bool) {
+			if !direct {
+				started[callee] = true
 			}
-		}
-		p.visitCallees(p.duringInit)
+		})
+		p.visitCallees(started, func(string, bool) {})
+		p.duringInit = started
 	}
 	return p.duringInit[fn]
 }
 
-// visitCallees adds all the functions that the functions in fns can possibly call. A call of a function value can run each function
-// with the same signature that the program uses as a value.
-func (p *Program) visitCallees(fns map[string]bool) {
+// visitCallees adds all the functions that the functions in fns can possibly call or start, and calls visit for each of these
+// calls. A call of a function value can run each function with the same signature that the program uses as a value. direct is false
+// if the function possibly runs in a goroutine of its own: a library that gets a function value can start one.
+func (p *Program) visitCallees(fns map[string]bool, visit func(callee string, direct bool)) {
 	work := slices.Collect(maps.Keys(fns))
-	add := func(fn string) {
+	add := func(fn string, direct bool) {
+		visit(fn, direct)
 		if !fns[fn] {
 			fns[fn] = true
 			work = append(work, fn)
 		}
 	}
+	signatures := make(map[string]bool)
 	for i := 0; i < len(work); i++ {
 		for _, c := range p.calls[work[i]] {
+			direct := !c.Async && !c.Kept
 			if c.Iface == "" {
-				add(c.Callee)
+				add(c.Callee, direct)
 				continue
 			}
 			for _, methods := range p.behindInterface(c.Iface) {
-				add(methods[c.Method].Func)
+				add(methods[c.Method].Func, direct)
 			}
 		}
 		for _, signature := range p.dynamic[work[i]] {
+			if signatures[signature] {
+				continue
+			}
+			signatures[signature] = true
 			for _, fn := range p.signatures[signature] {
-				add(fn)
+				add(fn, false)
 			}
 		}
 	}
@@ -233,6 +239,9 @@ func (p *Program) findSharing() map[privateKey]bool {
 	for at := range p.given {
 		give(call{Caller: at.fn, Same: true}, at.param)
 	}
+	for fn := range p.dynamic { // the function value can start a goroutine
+		give(call{Caller: fn, Same: true}, allParams)
+	}
 	callers := make(map[string][]call)
 	for _, calls := range p.calls {
 		for _, c := range calls {
@@ -256,6 +265,9 @@ func (p *Program) findSharing() map[privateKey]bool {
 func (p *Program) passesNew(c incoming, callee string, param int) bool {
 	if c.Same || param < 0 || p.shares(privateKey{callee, param}) {
 		return false
+	}
+	if len(p.dynamic[c.Caller]) > 0 {
+		return false // the summary does not tell which objects a function value gets
 	}
 	if slices.Contains(c.New, param) {
 		// The summary does not tell which new object another call gets, and which call is the first one.

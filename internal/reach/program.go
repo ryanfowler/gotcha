@@ -3,7 +3,6 @@ package reach
 import (
 	"cmp"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -226,7 +225,9 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		for _, fn := range s.Tested {
 			p.values[fn] = true
 		}
-		maps.Copy(p.dynamic, s.Dynamic)
+		for fn, signatures := range s.Dynamic {
+			p.dynamic[fn] = append(p.dynamic[fn], signatures...)
+		}
 		for fn, signature := range s.Signatures {
 			p.signatures[signature] = append(p.signatures[signature], fn)
 		}
