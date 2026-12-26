@@ -417,6 +417,7 @@ var checks = []checkEntry{
 	{report.RuleConstantOAuthState, security.CheckConstantStates},
 	{report.RuleUnverifiedWebhook, security.CheckWebhooks},
 	{report.RuleUnescapedLDAP, security.CheckLDAPFilters},
+	{report.RuleRequestPartPanic, security.CheckRequestParts},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }

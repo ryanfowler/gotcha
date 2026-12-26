@@ -1,0 +1,176 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+func TestRequestPartPanic(t *testing.T) {
+	runRule(t, report.RuleRequestPartPanic, `package p
+
+import (
+	"errors"
+	"net/http"
+	"regexp"
+	"strings"
+)
+
+func auth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		header := r.Header.Get("Authorization")
+		if header == "" {
+			http.Error(w, "no login", http.StatusUnauthorized)
+			return
+		}
+		token := strings.Split(header, " ")[1] // want "the code uses part 2 of the text that Get gives for \"Authorization\", and panics"
+		if token == "secret" {
+			next.ServeHTTP(w, r)
+		}
+	})
+}
+
+func checked(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := checkLogin(w, r); err != nil {
+			return
+		}
+		if strings.Split(r.Header.Get("Authorization"), " ")[1] != "" {
+			next.ServeHTTP(w, r)
+		}
+	})
+}
+
+func long(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(r.Header.Get("Authorization")) > 7 {
+			_ = r.Header["Authorization"][0][7:]
+			next.ServeHTTP(w, r)
+		}
+	})
+}
+
+func author(w http.ResponseWriter, r *http.Request) {
+	_ = strings.Split(r.Header.Get("Authorization"), " ")[1]
+}
+
+func invalidateCache(w http.ResponseWriter, r *http.Request) {
+	_ = strings.Split(r.Header.Get("Authorization"), " ")[1]
+}
+
+func firstByte(w http.ResponseWriter, r *http.Request) {
+	if header := r.Header.Get("X-Token"); header != "" {
+		_ = header[1:]
+	}
+}
+
+func setsDefault(w http.ResponseWriter, r *http.Request) {
+	r.Header["X-Id"] = []string{"default"}
+	_ = r.Header["X-Id"][0]
+}
+
+func checkLogin(w http.ResponseWriter, r *http.Request) error { return errors.New("no login") }
+
+func verifyToken(r *http.Request) error {
+	parts := strings.SplitN(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ", 2)
+	if parts[1] != "secret" { // want "the code uses part 2"
+		return errors.New("wrong token")
+	}
+	return nil
+}
+
+func stream(w http.ResponseWriter, r *http.Request) {
+	_ = strings.Split(r.Header.Get("Range"), "=")[1] // want "for \"Range\""
+	_ = r.URL.Query()["id"][0] // want "the code uses value 1 for \"id\""
+	_ = r.Header["X-Id"][0]    // want "the code uses value 1 for \"X-Id\""
+}
+
+// The middleware examines the header first.
+func user(w http.ResponseWriter, r *http.Request) {
+	_ = strings.Split(r.Header.Get("Authorization"), " ")[1]
+}
+
+func counted(w http.ResponseWriter, r *http.Request) {
+	parts := strings.Split(r.Header.Get("Range"), "=")
+	if len(parts) != 2 {
+		return
+	}
+	_ = parts[1]
+}
+
+func examined(w http.ResponseWriter, r *http.Request) {
+	header := r.Header.Get("X-Key")
+	if !strings.HasPrefix(header, "Bearer ") {
+		return
+	}
+	_ = strings.Split(header, " ")[1]
+}
+
+var form = regexp.MustCompile("a=b")
+
+func matched(w http.ResponseWriter, r *http.Request) {
+	if form.MatchString(r.Header.Get("X-Key")) {
+		_ = strings.Split(r.Header.Get("X-Key"), "=")[1]
+	}
+}
+
+func hasValue(w http.ResponseWriter, r *http.Request) {
+	if ids, ok := r.URL.Query()["id"]; ok {
+		_ = ids[0]
+	}
+	if len(r.Header["X-Id"]) > 0 {
+		_ = r.Header["X-Id"][0]
+	}
+	if r.Header.Get("X-Other") != "" {
+		_ = r.Header["X-Other"][0]
+	}
+	_ = strings.Split(r.Header.Get("X-First"), ",")[0]
+}
+
+func response(r *http.Response) string { return strings.Split(r.Header.Get("Location"), "/")[3] }
+
+func recovered(w http.ResponseWriter, r *http.Request) {
+	defer func() {
+		if recover() != nil {
+			http.Error(w, "wrong request", http.StatusBadRequest)
+		}
+	}()
+	_ = strings.Split(r.Header.Get("Range"), "=")[1]
+}
+
+
+func cut(w http.ResponseWriter, r *http.Request) {
+	header := r.Header.Get("X-Token")
+	if len(header) == 0 {
+		return
+	}
+	_ = header[len("Bearer "):] // want "the code uses 7 bytes of the text that Get gives for \"X-Token\""
+}
+
+func cutStart(w http.ResponseWriter, r *http.Request) {
+	header := r.Header.Get("X-Token")
+	if header[:7] != "Bearer " { // want "the code uses 7 bytes"
+		return
+	}
+	_ = header[7:]
+}
+
+func measured(w http.ResponseWriter, r *http.Request) {
+	header := r.Header.Get("X-Token")
+	if len(header) > 7 && strings.ToUpper(header[:6]) == "BEARER" {
+		_ = header[7:]
+	}
+	_ = header[:]
+}
+
+func filled(w http.ResponseWriter, r *http.Request) {
+	_ = strings.Split(r.Header.Get("X-Token")+"  ", " ")[1]
+}
+
+func prefix(w http.ResponseWriter, r *http.Request) {
+	if header := r.Header.Get("X-Token"); strings.HasPrefix(header, "Bearer ") {
+		_ = header[7:]
+	}
+}
+`)
+}

@@ -689,8 +689,16 @@ The rules that follow a text of a request, such as `request-in-sql` and `request
 check that runs only after the text gets to the statement or to the path cannot refuse the text, so it does not make these
 rules silent.
 
-One hundred and eighteen more rules now also run by default:
+One hundred and nineteen more rules now also run by default:
 
+- `request-part-panic`: a handler uses a part of a header or a parameter that the request possibly does not have, as in
+  `strings.Split(r.Header.Get("Authorization"), " ")[1]`, `header[7:]`, or `r.URL.Query()["id"][0]`. The handler then
+  panics, and the client gets no answer instead of a status such as 401. The rule is silent if the code possibly examines the text,
+  its length, or the number of parts, and in a function that calls `recover`. It reports the header `Authorization` only in
+  a middleware or in a function whose name tells that it examines the login, because a middleware normally runs before the
+  other handlers. For the same reason, it is silent if a function such as `CheckJWT(w, r)` gets the request first.
+  On 251 projects of code searches, the rule has 80 findings in 66 projects. One of them is in correct code:
+  the program gives the request to a middleware with a different package first (gogo-garage-opener).
 - `unverified-webhook`: a handler believes a webhook of GitHub, GitLab, or Slack without an examination of the sender, as in
   `payload, _ := io.ReadAll(r.Body); event, err := github.ParseWebHook(github.WebHookType(r), payload)`. Each client can
   then send an event that it made itself. The rule also reports `github.ValidatePayload(r, nil)`, which does not examine the

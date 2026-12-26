@@ -1248,6 +1248,18 @@ var leaksRules = []RuleInfo{
 		Assumes:     "The configuration of fiber does not set `Immutable`.",
 	},
 	{
+		ID:          RuleRequestPartPanic,
+		Module:      ModuleLeaks,
+		Severity:    SeverityError,
+		Summary:     "A request can cause a panic in its handler",
+		Finds:       "A part of a request without an examination, as in `strings.Split(r.Header.Get(\"Authorization\"), \" \")[1]`, `header[7:]`, or `r.Header[\"X-Id\"][0]`. The rule reports the header `Authorization` only in a middleware or in a function that examines the login. For fiber, see `request-stops-server`",
+		Cause:       "The handler uses a part of a header or of a parameter, and does not examine if the request has this part. For a request without it, the handler panics. The client then gets no answer or the status 500, and not the correct status such as 401. The log gets a stack trace for each such request.",
+		Fix:         "For a text, use `strings.CutPrefix` or `strings.Cut`, which tell if the text has the expected form. For a list, compare the length with the necessary number of parts first.",
+		Consequence: ConsequenceWrong,
+		Trigger:     "A client sends a request without the header or the parameter, or with a different form.",
+		Assumes:     "No earlier code refuses such a request.",
+	},
+	{
 		ID:          RuleOutsideTransaction,
 		Module:      ModuleLeaks,
 		Severity:    SeverityError,

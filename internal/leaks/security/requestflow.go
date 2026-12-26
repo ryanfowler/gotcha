@@ -48,7 +48,8 @@ type requestFlow struct {
 	passes func(list ssa.Value) bool
 	// parameter, if it is not nil, is the only source: the flow follows this parameter of a function, and not a request.
 	parameter *ssa.Parameter
-	// at, if it is not nil, is the call that puts the text at the place. Code that runs only after it cannot refuse the text.
+	// at, if it is not nil, is the statement that puts the text at the place, or uses it. Code that runs only after it cannot
+	// refuse the text.
 	at ssa.Instruction
 	// isText, if it is not nil, reports the only sources.
 	isText func(v ssa.Value) bool
@@ -214,6 +215,8 @@ func (f requestFlow) examinesText(text ssa.Value, depth int) bool {
 			return f.examinesText(x, depth+1)
 		case *ssa.Phi:
 			return f.examinesText(x, depth+1)
+		case *ssa.Slice:
+			return ref != f.at
 		case *ssa.ChangeType:
 			return x.Type().String() != "html/template.HTML" // code does not examine a text with this type
 		case *ssa.MakeInterface:
