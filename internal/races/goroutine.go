@@ -3,7 +3,6 @@ package races
 import (
 	"cmp"
 	"fmt"
-	"go/ast"
 	"go/constant"
 	"go/token"
 	"go/types"
@@ -973,20 +972,5 @@ func (c *checker) waitsInReturn(y access, after channel) bool {
 // sameReturn reports whether one return statement contains both
 // positions.
 func (c *checker) sameReturn(a, b token.Pos) bool {
-	found := false
-	for _, file := range c.pass.Files {
-		if a < file.FileStart || file.FileEnd < a {
-			continue
-		}
-		ast.Inspect(file, func(n ast.Node) bool {
-			if n == nil || found || a < n.Pos() || n.End() <= a {
-				return false
-			}
-			if ret, ok := n.(*ast.ReturnStmt); ok {
-				found = ret.Pos() <= b && b < ret.End()
-			}
-			return true
-		})
-	}
-	return found
+	return c.syntax.sameReturn(a, b)
 }
