@@ -379,6 +379,10 @@ Some rules need no second run for a proof, but only a part of their findings is 
   something outside of the program decides each condition between the steps, or each result of the condition leads to the defect.
 - `use-before-error-check` and `use-after-error`: the source of the called function, or the documentation of the standard
   library, shows that a failed call gives nil, and the code always panics for nil.
+- `nil-error-use`: an earlier check shows that the error is nil, and each condition between the check and the use is as in the
+  first point.
+- `nil-result-use`: the called function gives nil because of the error of a call that something outside of the program decides,
+  such as `os.ErrNotExist`. The caller then cannot know that there is a value.
 - `http-body-leak`: the code shows that the response keeps its connection. The assumptions tell what it does not show:
   the request can have the method `HEAD`, the client or the context can have a time limit, or the code possibly reads the
   body to its end.

@@ -1852,6 +1852,9 @@ The analysis changed in these ways:
   complete corpus, 2 real findings changed to `likely`. A test runs a program with the defect for each rule that can be
   `proven`, and a similar correct program. It showed that `readonly-mutation` took a string from `unsafe.String` as memory
   that is always read-only, and that a late `t.Log` does not always panic.
+- `nil-error-use` and `nil-result-use` can be `proven`. In the complete corpus, this gives 3 proofs, and all are real defects
+  (bbolt, grpc-go, syncthing). The other findings of `nil-error-use` now name the condition that is not certain. One of them
+  never occurs (consul): `fmt.Fprint` gives an error for each short write.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

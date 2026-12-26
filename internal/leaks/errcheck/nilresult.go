@@ -15,6 +15,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -42,20 +43,20 @@ var NilResultAnalyzer = &analysis.Analyzer{
 	FactTypes:  []analysis.Fact{new(facts.NilWithoutError)},
 	ResultType: reflect.TypeFor[nilResults](),
 	Run: func(pass *analysis.Pass) (any, error) {
-		n := nilResults{pass, map[*ssa.Function]token.Pos{}}
+		n := nilResults{pass, map[*ssa.Function]*ssa.Return{}}
 		// A function can pass on the results of a different one, so the search continues until it finds no new
 		// function.
 		for found := true; found; {
 			found = false
 			for _, fn := range pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs {
-				if n.known[fn].IsValid() {
+				if n.known[fn] != nil {
 					continue
 				}
-				pos := n.nilReturn(fn)
-				if !pos.IsValid() {
+				ret := n.nilReturn(fn)
+				if ret == nil {
 					continue
 				}
-				n.known[fn], found = pos, true
+				n.known[fn], found = ret, true
 				if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj {
 					pass.ExportObjectFact(obj, new(facts.NilWithoutError))
 				}
@@ -68,24 +69,23 @@ var NilResultAnalyzer = &analysis.Analyzer{
 // nilResults tells which functions can give nil as their first result, and no error.
 type nilResults struct {
 	pass *analysis.Pass
-	// known holds the position of a return statement that gives nil without an error.
-	known map[*ssa.Function]token.Pos
+	// known holds a return statement that gives nil without an error.
+	known map[*ssa.Function]*ssa.Return
 }
 
 // sendsData matches the names of functions that send data to a server. The server then usually gives an answer, and
 // the client library gives nil only for an unusual server.
 var sendsData = inspect.NameWords{MatchCase: true, Starts: inspect.Words("Write Create Update Put Post Patch Save Add Delete Set Send")}
 
-// gives reports whether fn can give nil without an error. pos is the return statement, or token.NoPos if fn is
-// in a different package.
-func (n nilResults) gives(fn *ssa.Function) (pos token.Pos, ok bool) {
+// gives reports whether fn can give nil without an error. ret is the return statement, or nil if fn is in a different package.
+func (n nilResults) gives(fn *ssa.Function) (ret *ssa.Return, ok bool) {
 	fn = engine.Declared(fn)
 	obj, ok := fn.Object().(*types.Func)
 	if !ok || obj.Pkg() == n.pass.Pkg {
-		pos = n.known[fn]
-		return pos, pos.IsValid()
+		ret = n.known[fn]
+		return ret, ret != nil
 	}
-	return token.NoPos, obj.Pkg() != nil && !sendsData.Matches(obj.Name()) && givesNilOrError(fn.Signature) && n.pass.ImportObjectFact(obj.Origin(), new(facts.NilWithoutError))
+	return nil, obj.Pkg() != nil && !sendsData.Matches(obj.Name()) && givesNilOrError(fn.Signature) && n.pass.ImportObjectFact(obj.Origin(), new(facts.NilWithoutError))
 }
 
 // givesNilOrError reports whether a function has a first result that panics if it is nil, a last result for the
@@ -109,15 +109,36 @@ func givesNilOrError(sig *types.Signature) bool {
 	return true
 }
 
-// nilReturn returns the position of a return statement of fn that gives nil without an error, or token.NoPos.
+// surely reports whether ret, which gives nil without an error, runs because of a failure outside of the program. A caller
+// then cannot know that there is a value:
+//
+//	if errors.Is(err, sql.ErrNoRows) {
+//		return nil, nil
+//	}
+func (n nilResults) surely(outcomes *outcome.Results, ret *ssa.Return) bool {
+	for depth := 0; ret != nil && depth < 10; depth++ {
+		if open, _, found := outcomes.WayTo(nil, ret, nil); !found || open != nil {
+			return false
+		}
+		value, ok := engine.ReturnedValue(ret, 0).(*ssa.Extract)
+		if !ok {
+			return outcomes.Fails(ret)
+		}
+		ret, _ = n.gives(value.Tuple.(*ssa.Call).Call.StaticCallee())
+	}
+	return false
+}
+
+// nilReturn returns a return statement of fn that gives nil without an error, or nil.
 //
 // It ignores a return statement that only depends on the arguments: the caller knows them. It also ignores a
 // function that always gives nil, because this is a function without an implementation.
-func (n nilResults) nilReturn(fn *ssa.Function) token.Pos {
+func (n nilResults) nilReturn(fn *ssa.Function) *ssa.Return {
 	if !givesNilOrError(fn.Signature) {
-		return token.NoPos
+		return nil
 	}
-	found, other := token.NoPos, false
+	var found *ssa.Return
+	other := false
 	for _, b := range fn.Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
 		if !ok || inspect.UnreachableBlock(b) {
@@ -125,25 +146,25 @@ func (n nilResults) nilReturn(fn *ssa.Function) token.Pos {
 		}
 		value, err := engine.ReturnedValue(ret, 0), engine.ReturnedValue(ret, len(ret.Results)-1)
 		if engine.IsNilConst(value) && engine.IsNilConst(err) {
-			if !found.IsValid() && !knownToCaller(ret) && !callsArgument(ret) && !neverRuns(ret) {
-				found = ret.Pos()
+			if found == nil && !knownToCaller(ret) && !callsArgument(ret) && !neverRuns(ret) {
+				found = ret
 			}
 			continue
 		}
 		other = true
 		first, ok := value.(*ssa.Extract)
 		last, ok2 := err.(*ssa.Extract)
-		if !ok || !ok2 || first.Tuple != last.Tuple || first.Index != 0 || found.IsValid() {
+		if !ok || !ok2 || first.Tuple != last.Tuple || first.Index != 0 || found != nil {
 			continue
 		}
 		if call, ok := first.Tuple.(*ssa.Call); ok && call.Call.StaticCallee() != nil && len(inspect.NilCheckEdges(first, true)) == 0 {
 			if _, ok := n.gives(call.Call.StaticCallee()); ok {
-				found = ret.Pos()
+				found = ret
 			}
 		}
 	}
 	if !other {
-		return token.NoPos
+		return nil
 	}
 	return found
 }
@@ -274,8 +295,8 @@ func CheckNilResults(c *inspect.Checker) {
 			}
 			for _, instr := range b.Instrs {
 				if call, ok := instr.(*ssa.Call); ok && call.Call.StaticCallee() != nil {
-					if pos, ok := c.Pass.ResultOf[NilResultAnalyzer].(nilResults).gives(call.Call.StaticCallee()); ok && !helpsTest(fn) {
-						checkNilResult(c, fn, call, pos)
+					if ret, ok := c.Pass.ResultOf[NilResultAnalyzer].(nilResults).gives(call.Call.StaticCallee()); ok && !helpsTest(fn) {
+						checkNilResult(c, fn, call, ret)
 					}
 				}
 			}
@@ -283,7 +304,7 @@ func CheckNilResults(c *inspect.Checker) {
 	}
 }
 
-func checkNilResult(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, nilReturn token.Pos) {
+func checkNilResult(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, nilReturn *ssa.Return) {
 	a := inspect.Acquired(call)
 	if a.Value == nil || a.Err == nil || len(*a.Err.Referrers()) == 0 {
 		return
@@ -294,24 +315,33 @@ func checkNilResult(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, nilRet
 			known = append(known, step.Edge)
 		}
 	}
-	use := firstNilUse(c, call, a.Value, func(from, to *ssa.BasicBlock) bool { return slices.Contains(known, inspect.Edge{from, to}) })
+	blocked := func(from, to *ssa.BasicBlock) bool { return slices.Contains(known, inspect.Edge{from, to}) }
+	instr, use := firstNilUse(c, call, a.Value, blocked)
 	if !use.IsValid() {
 		return
 	}
 	name := engine.CalleeOf(&call.Call).Name()
 	evidence := []report.Evidence{{Pos: call.Pos(), Label: "the call gives the value here"}}
-	if nilReturn.IsValid() {
-		evidence = append(evidence, report.Evidence{Pos: nilReturn, Label: name + " gives nil without an error here"})
+	if nilReturn != nil {
+		evidence = append(evidence, report.Evidence{Pos: nilReturn.Pos(), Label: name + " gives nil without an error here"})
 	}
-	c.Emit(fn, report.RuleNilResultUse, use, engine.Frame(fn).RelString(c.Pass.Pkg),
+	f := c.Emit(fn, report.RuleNilResultUse, use, engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the result of "+name+" can be nil without an error",
 		fmt.Sprintf("%s can give nil and no error, and this code then panics; examine if the result is nil, or let %s give an error", name, name),
 		append(evidence, report.Evidence{Pos: use, Label: "the code uses the value without a check", Kind: report.StepConflict}))
+	if f == nil || !c.Pass.ResultOf[NilResultAnalyzer].(nilResults).surely(c.Outcomes(), nilReturn) {
+		return
+	}
+	if open, holds, found := c.Outcomes().WayPast(call, instr, stopsNil(call, a.Value), blocked); found && open == nil {
+		f.Confirm()
+	} else if found {
+		f.Confirm(outcome.Doubt(c.Pass.Fset, open, holds))
+	}
 }
 
-// firstNilUse returns the position of code that panics if v is nil, and that a path from call reaches without a
-// blocked edge. It returns token.NoPos if there is none.
-func firstNilUse(c *inspect.Checker, call *ssa.Call, v ssa.Value, blocked func(from, to *ssa.BasicBlock) bool) token.Pos {
+// firstNilUse returns the instruction, and its position, that panics if v is nil, and that a path from call reaches without a
+// blocked edge. pos is not valid if there is none.
+func firstNilUse(c *inspect.Checker, call *ssa.Call, v ssa.Value, blocked func(from, to *ssa.BasicBlock) bool) (use ssa.Instruction, pos token.Pos) {
 	for _, b := range call.Parent().Blocks {
 		for _, instr := range b.Instrs {
 			pos := panicsOnNil(instr, v).pos
@@ -321,12 +351,17 @@ func firstNilUse(c *inspect.Checker, call *ssa.Call, v ssa.Value, blocked func(f
 			if use, ok := instr.(ssa.CallInstruction); ok && pos.IsValid() && !readsReceiver(use.Common()) {
 				continue
 			}
-			if pos.IsValid() && !dependsOnOther(instr, call, v) && reachesDecided(call, instr, func(other ssa.Instruction) bool { return other == call || examinesValue(other, v) }, blocked) {
-				return pos
+			if pos.IsValid() && !dependsOnOther(instr, call, v) && reachesDecided(call, instr, stopsNil(call, v), blocked) {
+				return instr, pos
 			}
 		}
 	}
-	return token.NoPos
+	return nil, token.NoPos
+}
+
+// stopsNil returns a function that reports whether an instruction gives v again, or examines it.
+func stopsNil(call *ssa.Call, v ssa.Value) func(ssa.Instruction) bool {
+	return func(instr ssa.Instruction) bool { return instr == call || examinesValue(instr, v) }
 }
 
 // reachesDecided is like engine.Reaches, but a step into a block can decide the branch at the end of the block, as

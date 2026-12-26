@@ -1039,6 +1039,116 @@ func get(last bool) int64 {
 	return p.a
 }
 `},
+
+	{name: "nilerror", rule: report.RuleNilUse, shows: "panic", code: `
+func demo() { size("missing") }
+
+func size(name string) string {
+	dir, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	info, statErr := os.Stat(dir + "/" + name)
+	if statErr != nil {
+		return err.Error()
+	}
+	return info.Name()
+}
+`},
+	{name: "nilerrormode", rule: report.RuleNilUse, code: `
+func demo() { size("all") }
+
+func size(mode string) string {
+	dir, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	if mode == "none" {
+		return err.Error()
+	}
+	return dir
+}
+`},
+	{name: "nilresult", rule: report.RuleNilResultUse, shows: "panic", code: `
+type config struct{ text string }
+
+func demo() { show("missing") }
+
+func load(name string) (*config, error) {
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func find(name string) (*config, error) { return load("./" + name) }
+
+func show(name string) {
+	c, err := find(name)
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
+	// The caller knows that the list has the name.
+	{name: "nilresultknown", rule: report.RuleNilResultUse, code: `
+type config struct{ name, text string }
+
+var configs = []*config{{"first", "text"}}
+
+func demo() { show() }
+
+func find(name string) (*config, error) {
+	if _, err := os.Getwd(); err != nil {
+		return nil, err
+	}
+	for _, c := range configs {
+		if c.name == name {
+			return c, nil
+		}
+	}
+	return nil, nil
+}
+
+func show() {
+	c, err := find("first")
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
+	{name: "nilresultmode", rule: report.RuleNilResultUse, code: `
+type config struct{ text string }
+
+func demo() { show("missing", "none") }
+
+func load(name string) (*config, error) {
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func show(name, mode string) {
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	if mode == "all" {
+		fmt.Println(c.text)
+	}
+}
+`},
 }
 
 // pathFile is the file of a case.
