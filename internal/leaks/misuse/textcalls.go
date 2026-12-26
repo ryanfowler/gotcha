@@ -26,10 +26,7 @@ func hasScheme(text string, schemes []string) bool {
 //
 //	path.Join("https://example.com", name) // https:/example.com/name
 func CheckJoinedURLs(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if name != "path.Join" && name != "path/filepath.Join" {
-			return
-		}
+	c.EachCallTo(func(fn *ssa.Function, call *ssa.Call, name string) {
 		args := inspect.ArgsOf(&call.Call)
 		if len(args) < 2 || !isURL(c, args[0]) || repairsURL(call) {
 			return
@@ -38,7 +35,7 @@ func CheckJoinedURLs(c *inspect.Checker) {
 			name[strings.LastIndex(name, "/")+1:]+" gets a URL",
 			"the call replaces the two slashes after the scheme with one, as in https:/example.com, so the URL has no host; use url.JoinPath",
 			[]report.Evidence{{Pos: call.Pos(), Label: "the URL loses a slash here", Kind: report.StepConflict}})
-	})
+	}, "path.Join", "path/filepath.Join")
 }
 
 // isURL reports whether v is the text of a URL with a scheme.
@@ -79,7 +76,7 @@ var uselessCounts = []struct {
 //
 //	parts := strings.SplitN(line, "=", 1) // always one element
 func CheckUselessCounts(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
+	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, name string) {
 		for _, useless := range uselessCounts {
 			if !useless.calls.Has(name) {
 				continue
@@ -92,7 +89,7 @@ func CheckUselessCounts(c *inspect.Checker) {
 				engine.CalleeOf(&call.Call).Name()+" with a limit of "+limit.Value.String()+" is useless", useless.effect,
 				[]report.Evidence{{Pos: call.Pos(), Label: "the limit is too small here", Kind: report.StepConflict}})
 		}
-	})
+	}, uselessCounts[0].calls, uselessCounts[1].calls, uselessCounts[2].calls)
 }
 
 // isOnlyPrinted reports whether the code only gives the complete list from call to a function such as fmt.Println. A

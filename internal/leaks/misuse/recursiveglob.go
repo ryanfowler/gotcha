@@ -18,9 +18,8 @@ var findsFiles = map[string]int{"path/filepath.Glob": 0, "path/filepath.Match": 
 //
 //	filepath.Glob("src/**/*.go") // the same as src/*/*.go
 func CheckRecursiveGlobs(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		i, ok := findsFiles[name]
-		if !ok || !hasDoubleStar(patternPart{call.Call.Args[i], true, true}, make(map[patternPart]bool)) {
+	inspect.EachCallInMap(c, findsFiles, func(fn *ssa.Function, call *ssa.Call, _ string, i int) {
+		if !hasDoubleStar(patternPart{call.Call.Args[i], true, true}, make(map[patternPart]bool)) {
 			return
 		}
 		c.Emit(fn, report.RuleRecursiveGlob, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),

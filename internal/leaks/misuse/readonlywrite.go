@@ -31,8 +31,8 @@ var (
 //	f, err := os.OpenFile(name, os.O_CREATE|os.O_APPEND, 0o644) // without os.O_WRONLY
 //	f.WriteString(line) // always fails
 func CheckReadOnlyWrites(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if name != "os.Open" && !(name == "os.OpenFile" && isReadOnly(call.Call.Args[1])) {
+	c.EachCallTo(func(fn *ssa.Function, call *ssa.Call, name string) {
+		if name == "os.OpenFile" && !isReadOnly(call.Call.Args[1]) {
 			return
 		}
 		for _, file := range inspect.ResultsOf(call, 0) {
@@ -50,7 +50,7 @@ func CheckReadOnlyWrites(c *inspect.Checker) {
 					})
 			}
 		}
-	})
+	}, "os.Open", "os.OpenFile")
 }
 
 // isReadOnly reports whether the constant flags of os.OpenFile permit only reads.

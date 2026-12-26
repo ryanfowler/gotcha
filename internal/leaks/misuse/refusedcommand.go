@@ -34,10 +34,7 @@ var commandStreams = map[string][]string{
 //	cmd.Stdout = os.Stdout
 //	out, err := cmd.Output() // "exec: Stdout already set"
 func CheckRefusedCommands(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if name != "os/exec.Command" && name != "os/exec.CommandContext" {
-			return
-		}
+	c.EachCallTo(func(fn *ssa.Function, call *ssa.Call, _ string) {
 		uses := commandUses(call)
 		if slices.ContainsFunc(uses, func(use ssa.Instruction) bool {
 			store, ok := use.(*ssa.Store)
@@ -53,7 +50,7 @@ func CheckRefusedCommands(c *inspect.Checker) {
 				checkRetriedCommand(c, call, x.Fn.(*ssa.Function))
 			}
 		}
-	})
+	}, "os/exec.Command", "os/exec.CommandContext")
 }
 
 // checkCommandCall reports call if one of the uses of the command that made makes always runs before it and refuses it.

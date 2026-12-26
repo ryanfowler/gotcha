@@ -40,8 +40,8 @@ var (
 //	log.Println(req.Email, req.Password)
 //	log.Printf("%+v", req)
 func CheckPasswordLogs(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if !writesValues.Has(name) || isForTests(c, fn, call.Pos()) {
+	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, name string) {
+		if isForTests(c, fn, call.Pos()) {
 			return
 		}
 		for _, arg := range writtenValues(call, name) {
@@ -54,7 +54,7 @@ func CheckPasswordLogs(c *inspect.Checker) {
 				return
 			}
 		}
-	})
+	}, writesValues)
 }
 
 // writtenValues returns the values that call, a function with this name of writesValues, writes. It omits a value of which

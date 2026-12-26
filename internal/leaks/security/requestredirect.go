@@ -32,10 +32,7 @@ var redirectFlow = requestFlow{
 //
 // The rule is silent if the code possibly examines the text.
 func CheckRequestRedirects(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if !sendsRedirect.Has(name) {
-			return
-		}
+	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, _ string) {
 		for _, arg := range call.Call.Args {
 			if !inspect.IsString(arg.Type()) {
 				continue
@@ -53,7 +50,7 @@ func CheckRequestRedirects(c *inspect.Checker) {
 				})
 			return
 		}
-	})
+	}, sendsRedirect)
 }
 
 // joinsRedirectText reports whether v is possibly a text made from more than one part, also after calls in

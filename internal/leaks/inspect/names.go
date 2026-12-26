@@ -47,6 +47,54 @@ type namedCall struct {
 	name string // the full name of the callee
 }
 
+type goSite struct {
+	in  *ssa.Function
+	go_ *ssa.Go
+}
+
+type deferSite struct {
+	in *ssa.Function
+	d  *ssa.Defer
+}
+
+// ssaIndex holds per-package indexed SSA instructions built in a single pass.
+type ssaIndex struct {
+	namedCalls   []namedCall
+	callsByFull  map[string][]int // FullName -> sorted indices into namedCalls
+	callsByShort map[string][]int // callee.Name() -> sorted indices into namedCalls
+	gos          []goSite
+	defers       []deferSite
+}
+
+func (c *Checker) ensureIndex() *ssaIndex {
+	if c.index != nil {
+		return c.index
+	}
+	idx := &ssaIndex{
+		callsByFull:  make(map[string][]int),
+		callsByShort: make(map[string][]int),
+	}
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		switch x := instr.(type) {
+		case *ssa.Call:
+			if callee := engine.CalleeOf(&x.Call); callee != nil {
+				i := len(idx.namedCalls)
+				full := c.FullName(callee)
+				short := callee.Name()
+				idx.namedCalls = append(idx.namedCalls, namedCall{fn, x, full})
+				idx.callsByFull[full] = append(idx.callsByFull[full], i)
+				idx.callsByShort[short] = append(idx.callsByShort[short], i)
+			}
+		case *ssa.Go:
+			idx.gos = append(idx.gos, goSite{fn, x})
+		case *ssa.Defer:
+			idx.defers = append(idx.defers, deferSite{fn, x})
+		}
+	})
+	c.index = idx
+	return idx
+}
+
 // EachInstr calls visit for each instruction of each non-skipped function.
 func (c *Checker) EachInstr(visit func(fn *ssa.Function, instr ssa.Instruction)) {
 	for _, fn := range c.Prog.Funcs {
@@ -62,18 +110,103 @@ func (c *Checker) EachInstr(visit func(fn *ssa.Function, instr ssa.Instruction))
 }
 
 // EachNamedCall calls visit for each call of a function or method that the code calls by name.
-// To compare the name with many names, use an engine.FuncSet.
+// To match specific names or an engine.FuncSet, prefer EachCallTo, EachCallIn, or EachCallInMap.
 func (c *Checker) EachNamedCall(visit func(fn *ssa.Function, call *ssa.Call, name string)) {
-	if c.namedCalls == nil {
-		c.namedCalls = []namedCall{} // not nil, also without calls
-		c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
-			if call, ok := instr.(*ssa.Call); ok && engine.CalleeOf(&call.Call) != nil {
-				c.namedCalls = append(c.namedCalls, namedCall{fn, call, c.FullName(engine.CalleeOf(&call.Call))})
-			}
-		})
-	}
-	for _, x := range c.namedCalls {
+	for _, x := range c.ensureIndex().namedCalls {
 		visit(x.in, x.call, x.name)
+	}
+}
+
+// EachCallTo calls visit in source order for each named call whose callee full name is one of names.
+func (c *Checker) EachCallTo(visit func(fn *ssa.Function, call *ssa.Call, name string), names ...string) {
+	idx := c.ensureIndex()
+	if len(names) == 1 {
+		for _, i := range idx.callsByFull[names[0]] {
+			x := idx.namedCalls[i]
+			visit(x.in, x.call, x.name)
+		}
+		return
+	}
+	var positions []int
+	for _, name := range names {
+		positions = append(positions, idx.callsByFull[name]...)
+	}
+	if len(positions) == 0 {
+		return
+	}
+	slices.Sort(positions)
+	positions = slices.Compact(positions)
+	for _, i := range positions {
+		x := idx.namedCalls[i]
+		visit(x.in, x.call, x.name)
+	}
+}
+
+// EachCallIn calls visit in source order for each named call matching any of sets.
+func (c *Checker) EachCallIn(visit func(fn *ssa.Function, call *ssa.Call, name string), sets ...engine.FuncSet) {
+	idx := c.ensureIndex()
+	var positions []int
+	for _, set := range sets {
+		if set.HasPrefix() {
+			for short, list := range idx.callsByShort {
+				if !set.MatchesShort(short) {
+					continue
+				}
+				for _, i := range list {
+					if set.Has(idx.namedCalls[i].name) {
+						positions = append(positions, i)
+					}
+				}
+			}
+			continue
+		}
+		for short := range set.ExactShortNames() {
+			for _, i := range idx.callsByShort[short] {
+				if set.Has(idx.namedCalls[i].name) {
+					positions = append(positions, i)
+				}
+			}
+		}
+	}
+	if len(positions) == 0 {
+		return
+	}
+	slices.Sort(positions)
+	positions = slices.Compact(positions)
+	for _, i := range positions {
+		x := idx.namedCalls[i]
+		visit(x.in, x.call, x.name)
+	}
+}
+
+// EachCallInMap calls visit in source order for each named call whose callee full name is a key in table.
+func EachCallInMap[V any](c *Checker, table map[string]V, visit func(fn *ssa.Function, call *ssa.Call, name string, val V)) {
+	idx := c.ensureIndex()
+	var positions []int
+	for name := range table {
+		positions = append(positions, idx.callsByFull[name]...)
+	}
+	if len(positions) == 0 {
+		return
+	}
+	slices.Sort(positions)
+	for _, i := range positions {
+		x := idx.namedCalls[i]
+		visit(x.in, x.call, x.name, table[x.name])
+	}
+}
+
+// EachGo calls visit in source order for each go statement in non-skipped functions.
+func (c *Checker) EachGo(visit func(fn *ssa.Function, g *ssa.Go)) {
+	for _, x := range c.ensureIndex().gos {
+		visit(x.in, x.go_)
+	}
+}
+
+// EachDefer calls visit in source order for each defer statement in non-skipped functions.
+func (c *Checker) EachDefer(visit func(fn *ssa.Function, d *ssa.Defer)) {
+	for _, x := range c.ensureIndex().defers {
+		visit(x.in, x.d)
 	}
 }
 

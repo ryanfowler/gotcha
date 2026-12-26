@@ -25,8 +25,8 @@ var usesIV = engine.NewFuncSet(map[string]string{
 // The rule does not report a vector of zeros, which is correct for a key that encrypts only one message. It is silent in
 // code for tests.
 func CheckConstantIVs(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if !usesIV.Has(name) || len(call.Call.Args) < 2 {
+	c.EachCallIn(func(fn *ssa.Function, call *ssa.Call, _ string) {
+		if len(call.Call.Args) < 2 {
 			return
 		}
 		iv := call.Call.Args[1]
@@ -50,5 +50,5 @@ func CheckConstantIVs(c *inspect.Checker) {
 			"an encryption uses the same initialization vector for each message",
 			"the initialization vector or the nonce is a constant, so an attacker can compare the encrypted messages, or can read them for some modes; make a new value with crypto/rand for each message, and store it with the message",
 			evidence)
-	})
+	}, usesIV)
 }

@@ -37,9 +37,8 @@ var argumentPairs = map[string][2]string{
 //
 //	parts := strings.Split(",", list) // must be strings.Split(list, ",")
 func CheckSwappedArguments(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		names, ok := argumentPairs[name]
-		if !ok || len(call.Call.Args) < 2 || inspect.UnreachableBlock(call.Block()) {
+	inspect.EachCallInMap(c, argumentPairs, func(fn *ssa.Function, call *ssa.Call, name string, names [2]string) {
+		if len(call.Call.Args) < 2 || inspect.UnreachableBlock(call.Block()) {
 			return
 		}
 		pair := call.Call.Args[len(call.Call.Args)-2:]
