@@ -1885,6 +1885,8 @@ The analysis changed in these ways:
   name. A boolean parameter can decide if a function gets a lock, as in `db.Txn(write bool)`. In the complete corpus, 8 more
   findings are `proven`, and all are real defects (minio, vault). A race is not `proven` if a middleware possibly holds a lock
   around the handler.
+- `map-use-after-unlock` can be `proven` if a method returns the map, as in `for k := range s.store.All()`. gotcha now knows which
+  object has the map. `protected-data` gives no second finding for the same map.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

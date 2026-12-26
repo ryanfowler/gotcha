@@ -111,14 +111,17 @@ func (r *runner) checkProtectedData() {
 	for _, accesses := range p.byFn {
 		p.addContext(accesses)
 	}
+	escaped := make(map[datum]bool) // the maps that have a finding for all their uses
 	for _, d := range slices.Sorted(maps.Keys(p.data)) {
-		p.checkMapUse(d)
+		escaped[d] = p.checkMapUse(d)
 	}
 	if !p.cfg.wants(report.RuleProtectedData) {
 		return
 	}
 	for _, d := range slices.Sorted(maps.Keys(p.data)) {
-		p.check(d)
+		if !escaped[d] {
+			p.check(d)
+		}
 		p.checkWays(d)
 	}
 	if !p.cfg.enabled(report.RuleProtectedData) {

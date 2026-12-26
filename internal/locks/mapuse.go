@@ -27,10 +27,10 @@ import (
 // runtime stops the program if it sees the two accesses at the same time.
 //
 // Each write to the map must hold the lock. One finding contains all the
-// uses of the map.
-func (p *protection) checkMapUse(d datum) {
+// uses of the map. checkMapUse reports whether it has one.
+func (p *protection) checkMapUse(d datum) bool {
 	if !strings.HasSuffix(string(d), "[*]") {
-		return
+		return false
 	}
 	locks := p.guards(d)
 	for _, c := range slices.Sorted(maps.Keys(locks)) {
@@ -56,8 +56,7 @@ func (p *protection) checkMapUse(d datum) {
 				evidence: []report.Evidence{{Pos: ref.at.Pos(), Label: fmt.Sprintf("the map is read with %s held, but not copied", c)}}})
 		}
 		if len(found) > 0 {
-			p.reportMapUse(found)
-			return
+			return p.reportMapUse(found)
 		}
 	}
 
@@ -85,9 +84,7 @@ func (p *protection) checkMapUse(d datum) {
 			evidence:   []report.Evidence{{Pos: ref.at.Pos(), Label: fmt.Sprintf("the map is returned after releasing %s, without copying", c)}},
 		})
 	}
-	if len(foreignFound) > 0 {
-		p.reportMapUse(foreignFound)
-	}
+	return len(foreignFound) > 0 && p.reportMapUse(foreignFound)
 }
 
 func (p *protection) escapedMap(a *dataAccess, c lockClass) *origin {
@@ -167,7 +164,8 @@ func (p *protection) registers(w *dataAccess) bool {
 	return isRegistry(w.from) && p.calledByOthers(w.fi.Fn) && len(p.sched.callers[w.fi.Fn]) == 0
 }
 
-func (p *protection) reportMapUse(found []violation) {
+// reportMapUse reports one finding for the uses found of a map, and returns false if the rule is not enabled.
+func (p *protection) reportMapUse(found []violation) bool {
 	v := found[0]
 	var evidence []report.Evidence
 	if v.write != nil {
@@ -181,7 +179,7 @@ func (p *protection) reportMapUse(found []violation) {
 		}
 	}
 	if !p.cfg.enabled(report.RuleMapAfterUnlock) {
-		return
+		return false
 	}
 	name := strings.TrimSuffix(string(v.data), "[*]")
 	var detail, traceSuffix string
@@ -197,4 +195,5 @@ func (p *protection) reportMapUse(found []violation) {
 	f.Title = fmt.Sprintf("map %s is %s after %s was released", name, v.verb(), v.c)
 	p.findings = append(p.findings, claim.Of(f, p.claim(v.dataAccess)))
 	p.traceAt(v.pos, "map-use-after-unlock: %s reported%s", name, traceSuffix)
+	return true
 }
