@@ -274,6 +274,330 @@ func (s *setters) ifNotSet(instr ssa.Instruction) bool {
 	})
 }
 
+// dependence tells how a write depends on the old value of its variable.
+type dependence struct {
+	// old is true if a condition that decides if the write runs examines the old value.
+	old bool
+	// zero is true if the write also runs for the value that the variable has before the program sets it.
+	zero bool
+}
+
+// replaces tells how instr, a write of the variable with the given name, depends on the old value. The condition can also be
+// in a function that leads to the function of instr.
+//
+//	if c.token == nil || c.token.expired() {
+//		c.token = newToken()
+//	}
+func (s *setters) replaces(instr ssa.Instruction, name string) dependence {
+	return s.locally(instr, name).and(s.called(instr.Parent(), name))
+}
+
+// and returns the dependence of a write that needs the conditions of both d and other.
+func (d dependence) and(other dependence) dependence {
+	return dependence{old: d.old || other.old, zero: d.zero && other.zero}
+}
+
+// locally is replaces with only the conditions in the function of instr.
+func (s *setters) locally(instr ssa.Instruction, name string) dependence {
+	e := s.examines(instr.Parent(), name)
+	if e == nil {
+		return dependence{zero: true}
+	}
+	i := instr.Block().Index
+	old := e.decided[i] || !e.possible[i] // for example, the block is after a loop that never ends for the zero value
+	return dependence{old: old, zero: !old || e.zero[i]}
+}
+
+// called tells how the calls that lead to fn in the package depend on the old value of the variable with the given name.
+func (s *setters) called(fn *ssa.Function, name string) dependence {
+	fn = engine.Declared(fn)
+	key := setKey{fn, name}
+	known, ok := s.guarded[key]
+	if ok {
+		return known
+	}
+	known = dependence{zero: true}
+	seen := map[*ssa.Function]bool{fn: true}
+	for work := []*ssa.Function{fn}; len(work) > 0; {
+		callee := work[len(work)-1]
+		work = work[:len(work)-1]
+		for _, call := range s.callsOf(callee) {
+			known = known.and(s.locally(call, name))
+			if caller := engine.Declared(call.Parent()); !seen[caller] {
+				seen[caller] = true
+				work = append(work, caller)
+			}
+		}
+	}
+	s.guarded[key] = known
+	return known
+}
+
+// ofZero returns the result of cond if the variable with the given name has its zero value.
+func ofZero(cond ssa.Value, name string) (holds, known bool) {
+	isOld := func(v ssa.Value) bool { return isVariable(v) && variableName(v) == name }
+	if isOld(cond) {
+		return false, true
+	}
+	if not, ok := cond.(*ssa.UnOp); ok && not.Op == token.NOT {
+		holds, known = ofZero(not.X, name)
+		return !holds, known
+	}
+	cmp, ok := cond.(*ssa.BinOp)
+	if !ok {
+		return false, false
+	}
+	x, limit := cmp.X, cmp.Y
+	op := cmp.Op
+	if _, ok := x.(*ssa.Const); ok {
+		x, limit = limit, x
+		op = map[token.Token]token.Token{token.LSS: token.GTR, token.GTR: token.LSS, token.LEQ: token.GEQ, token.GEQ: token.LEQ,
+			token.EQL: token.EQL, token.NEQ: token.NEQ}[op]
+	}
+	if call, ok := x.(*ssa.Call); ok && len(call.Call.Args) == 1 { // len(s.items) == 0
+		if b, ok := call.Call.Value.(*ssa.Builtin); ok && b.Name() == "len" {
+			x = call.Call.Args[0]
+		}
+	}
+	k, ok := limit.(*ssa.Const)
+	if !ok || !isOld(x) {
+		return false, false
+	}
+	if k.Value == nil { // nil, or the zero value of a struct
+		return op == token.EQL, true
+	}
+	var zero constant.Value
+	switch k.Value.Kind() {
+	case constant.Bool:
+		zero = constant.MakeBool(false)
+	case constant.String:
+		zero = constant.MakeString("")
+	default:
+		zero = constant.MakeInt64(0)
+	}
+	return constant.Compare(zero, op, k.Value), true
+}
+
+// callsOf returns the calls of fn in the package. An instruction that uses fn as a value, such as run(c.write) or a function
+// literal, counts as a call: the code can call fn after it.
+func (s *setters) callsOf(fn *ssa.Function) []ssa.Instruction {
+	if s.calls == nil {
+		s.calls = make(map[*ssa.Function][]ssa.Instruction)
+		for _, caller := range s.funcs {
+			for _, b := range caller.Blocks {
+				for _, instr := range b.Instrs {
+					var buf [8]*ssa.Value
+					for _, v := range instr.Operands(buf[:0]) {
+						if callee, ok := (*v).(*ssa.Function); ok {
+							callee = declaredMethod(callee)
+							s.calls[callee] = append(s.calls[callee], instr)
+						}
+					}
+				}
+			}
+		}
+	}
+	return s.calls[engine.Declared(fn)]
+}
+
+// declaredMethod returns the function of the source that fn calls, if fn is a wrapper that the compiler makes for a method value
+// such as c.write. If not, it returns fn itself, without type arguments.
+func declaredMethod(fn *ssa.Function) *ssa.Function {
+	if strings.HasPrefix(fn.Synthetic, "bound method") || strings.HasPrefix(fn.Synthetic, "thunk") {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if call, ok := instr.(*ssa.Call); ok && call.Call.StaticCallee() != nil {
+					return engine.Declared(call.Call.StaticCallee())
+				}
+			}
+		}
+	}
+	return engine.Declared(fn)
+}
+
+// examination tells how the blocks of a function, by their index, depend on the old value of a variable.
+type examination struct {
+	// decided is true if a condition that depends on the old value decides if the block runs.
+	decided []bool
+	// zero is true if the block surely can run for the zero value: no condition with an unknown result for this value comes first.
+	zero []bool
+	// possible is true if the block can run for the zero value, if each unknown result can occur.
+	possible []bool
+}
+
+// examines returns how the blocks of fn depend on the old value of the variable with the given name, also through the
+// functions of the package that fn calls. The result is nil if fn does not read the variable.
+func (s *setters) examines(fn *ssa.Function, name string) *examination {
+	readers := s.readersOf(name)
+	if !readers[engine.Declared(fn)] {
+		return nil
+	}
+	key := setKey{fn, name}
+	known, ok := s.examined[key]
+	if !ok {
+		known = s.examine(fn, name, readers)
+		s.examined[key] = known
+	}
+	return known
+}
+
+func (s *setters) examine(fn *ssa.Function, name string, readers map[*ssa.Function]bool) *examination {
+	var work []ssa.Value
+	seen := make(map[ssa.Value]bool)
+	add := func(v ssa.Value) {
+		if !seen[v] {
+			seen[v] = true
+			work = append(work, v)
+		}
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			switch x := instr.(type) {
+			case *ssa.UnOp:
+				if isVariable(x) && variableName(x) == name {
+					add(x)
+				}
+			case *ssa.Call:
+				if callee := x.Call.StaticCallee(); callee != nil && readers[engine.Declared(callee)] {
+					add(x)
+				}
+			}
+		}
+	}
+	if len(work) == 0 {
+		return nil
+	}
+	children := s.controlledBy(fn)
+	e := &examination{decided: make([]bool, len(fn.Blocks))}
+	examining := make([]bool, len(fn.Blocks)) // the blocks that end with a condition that depends on the old value
+	// The block that a run comes from selects the value of a phi.
+	selects := func(b *ssa.BasicBlock) {
+		for _, succ := range b.Succs {
+			for _, instr := range succ.Instrs {
+				phi, ok := instr.(*ssa.Phi)
+				if !ok {
+					break
+				}
+				add(phi)
+			}
+		}
+	}
+	decide := func(branch *ssa.BasicBlock) {
+		selects(branch)
+		for blocks := slices.Clone(children[branch.Index]); len(blocks) > 0; {
+			b := blocks[len(blocks)-1]
+			blocks = blocks[:len(blocks)-1]
+			if !e.decided[b.Index] {
+				e.decided[b.Index] = true
+				selects(b)
+				blocks = append(blocks, children[b.Index]...)
+			}
+		}
+	}
+	for len(work) > 0 {
+		v := work[len(work)-1]
+		work = work[:len(work)-1]
+		for _, ref := range *v.Referrers() {
+			if branch, ok := ref.(*ssa.If); ok && !examining[branch.Block().Index] {
+				examining[branch.Block().Index] = true
+				decide(branch.Block())
+			}
+			if next, ok := ref.(ssa.Value); ok {
+				add(next)
+			}
+		}
+	}
+	e.zero, e.possible = runsForZero(fn, name, examining, false), runsForZero(fn, name, examining, true)
+	return e
+}
+
+// runsForZero returns the blocks of fn that a run can get to if the variable with the given name has its zero value. The
+// blocks in examining end with a condition that depends on the variable. If its result is not known, a run continues only if
+// guess is true.
+func runsForZero(fn *ssa.Function, name string, examining []bool, guess bool) []bool {
+	runs := make([]bool, len(fn.Blocks))
+	for work := []*ssa.BasicBlock{fn.Blocks[0]}; len(work) > 0; {
+		b := work[len(work)-1]
+		work = work[:len(work)-1]
+		if runs[b.Index] {
+			continue
+		}
+		runs[b.Index] = true
+		if !examining[b.Index] {
+			work = append(work, b.Succs...)
+			continue
+		}
+		switch holds, known := ofZero(b.Instrs[len(b.Instrs)-1].(*ssa.If).Cond, name); {
+		case known && holds:
+			work = append(work, b.Succs[0])
+		case known:
+			work = append(work, b.Succs[1])
+		case guess:
+			work = append(work, b.Succs...)
+		}
+	}
+	return runs
+}
+
+// controlledBy returns the result of controlled for fn.
+func (s *setters) controlledBy(fn *ssa.Function) [][]*ssa.BasicBlock {
+	known, ok := s.controls[fn]
+	if !ok {
+		known = controlled(fn)
+		s.controls[fn] = known
+	}
+	return known
+}
+
+// readersOf returns the functions of the package that read the variable with the given name, or that call such a function.
+func (s *setters) readersOf(name string) map[*ssa.Function]bool {
+	if known, ok := s.readers[name]; ok {
+		return known
+	}
+	readers := make(map[*ssa.Function]bool)
+	s.readers[name] = readers
+	last := name[strings.LastIndex(name, ".")+1:]
+	var work []*ssa.Function
+	add := func(fn *ssa.Function) {
+		if fn = engine.Declared(fn); !readers[fn] {
+			readers[fn] = true
+			work = append(work, fn)
+		}
+	}
+	for _, load := range s.loadsOf(last) {
+		if !readers[engine.Declared(load.Parent())] && variableName(load) == name {
+			add(load.Parent())
+		}
+	}
+	for len(work) > 0 {
+		fn := work[len(work)-1]
+		work = work[:len(work)-1]
+		for _, call := range s.callsOf(fn) {
+			add(call.Parent())
+		}
+	}
+	return readers
+}
+
+// loadsOf returns the reads of the variables with the given last part of the name in the package.
+func (s *setters) loadsOf(last string) []*ssa.UnOp {
+	if s.loads == nil {
+		s.loads = make(map[string][]*ssa.UnOp)
+		for _, fn := range s.funcs {
+			for _, b := range fn.Blocks {
+				for _, instr := range b.Instrs {
+					if load, ok := instr.(*ssa.UnOp); ok && isVariable(load) {
+						if owner, last := variableParts(load); owner != nil {
+							s.loads[last] = append(s.loads[last], load)
+						}
+					}
+				}
+			}
+		}
+	}
+	return s.loads[last]
+}
+
 // unsetVariables returns the addresses of the variables that have no value yet if
 // instr runs.
 func unsetVariables(instr ssa.Instruction) []ssa.Value {
@@ -385,8 +709,15 @@ const callDepth = 3
 
 // setters knows which variables the functions of a package can change.
 type setters struct {
-	changes map[*ssa.Function]*changes
-	known   map[setKey]bool // the results of sets
+	changes  map[*ssa.Function]*changes
+	known    map[setKey]bool // the results of sets
+	funcs    []*ssa.Function
+	calls    map[*ssa.Function][]ssa.Instruction   // see callsOf; nil before the first use
+	guarded  map[setKey]dependence                 // the results of called
+	readers  map[string]map[*ssa.Function]bool     // the results of readersOf
+	examined map[setKey]*examination               // the results of examines
+	controls map[*ssa.Function][][]*ssa.BasicBlock // the results of controlledBy
+	loads    map[string][]*ssa.UnOp                // see loadsOf; nil before the first use
 }
 
 // changes holds what one function can change itself, and the functions that it calls.
@@ -402,8 +733,8 @@ type setKey struct {
 	name string
 }
 
-func newSetters() *setters {
-	return &setters{changes: make(map[*ssa.Function]*changes), known: make(map[setKey]bool)}
+func newSetters(funcs []*ssa.Function) *setters {
+	return &setters{funcs: funcs, guarded: make(map[setKey]dependence), readers: make(map[string]map[*ssa.Function]bool), examined: make(map[setKey]*examination), controls: make(map[*ssa.Function][][]*ssa.BasicBlock), changes: make(map[*ssa.Function]*changes), known: make(map[setKey]bool)}
 }
 
 // sets reports whether fn can change the variable with the given name, itself or

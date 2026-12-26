@@ -240,6 +240,8 @@ type checker struct {
 	// outcomes is nil if the pass makes only facts. doubts keeps its answers; see doubtAt.
 	outcomes *outcome.Results
 	doubts   map[doubtKey]*doubt
+	// setters holds the functions that give each field a value; see setElsewhere. It is nil before the first use.
+	setters map[engine.FieldKey][]*ssa.Function
 
 	summaryState
 	syncState

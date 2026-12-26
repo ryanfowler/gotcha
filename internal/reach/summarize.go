@@ -33,7 +33,7 @@ var Analyzer = &analysis.Analyzer{
 
 // summarize returns the summary of a package. It ignores test code.
 func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, sizes types.Sizes) *Summary {
-	setters := newSetters()
+	setters := newSetters(prog.Funcs)
 	s := &summarizer{
 		Summary:  &Summary{Ifaces: make(map[string][]string), Widened: make(map[string][]string), Boxed: make(map[string]map[string]method), Shares: make(map[string][]int), Package: res.Package.Pkg.Path()},
 		prog:     prog,

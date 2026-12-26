@@ -186,8 +186,43 @@ func neverTaken(b *ssa.BasicBlock, i int, reached map[*ssa.BasicBlock]bool) bool
 	if !ok {
 		return false
 	}
+	if changed, ok := seesChange(branch.Cond); ok {
+		return changed == (i == 0)
+	}
 	value, known := constantIn(branch.Cond, reached, 0)
 	return known && value == (i == 1)
+}
+
+// seesChange reports whether cond compares two reads of one variable. They differ only if a different goroutine
+// changed the variable between them, so the loop does not wait: it starts again because there is a new value. changed is the
+// result of cond after such a change.
+//
+//	for {
+//		s.mu.RLock()
+//		old := s.current
+//		s.mu.RUnlock()
+//		s.mu.Lock()
+//		if s.current != old {
+//			s.mu.Unlock()
+//			continue
+//		}
+func seesChange(cond ssa.Value) (changed, ok bool) {
+	op, ok := cond.(*ssa.BinOp)
+	if !ok || op.Op != token.EQL && op.Op != token.NEQ || op.X == op.Y || !sameRead(op.X, op.Y) {
+		return false, false
+	}
+	return op.Op == token.NEQ, true
+}
+
+// sameRead reports whether a and b read the same variable, or the same element of one map.
+func sameRead(a, b ssa.Value) bool {
+	x, ok := a.(*ssa.Lookup)
+	y, also := b.(*ssa.Lookup)
+	if ok && also {
+		return !x.CommaOk && !y.CommaOk && engine.SameAddress(x.X, y.X) && (inspect.SameOrigin(x.Index, y.Index) || engine.SameAddress(x.Index, y.Index))
+	}
+	_, ok = a.(*ssa.UnOp)
+	return ok && engine.SameAddress(a, b)
 }
 
 // maxPhiDepth is the number of phis that constantIn follows.

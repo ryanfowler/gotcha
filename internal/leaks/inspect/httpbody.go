@@ -655,16 +655,21 @@ func LoadsOf(v ssa.Value) []ssa.Value {
 			if !ok || st.Val != v {
 				continue
 			}
-			alloc, ok := st.Addr.(*ssa.Alloc)
-			if !ok || alloc.Referrers() == nil {
+			variable := st.Addr
+			switch variable.(type) {
+			case *ssa.Alloc, *ssa.FreeVar:
+			default:
 				continue
 			}
-			for _, ar := range *alloc.Referrers() {
+			for _, ar := range *variable.Referrers() {
 				load, ok := ar.(*ssa.UnOp)
-				if !ok || load.Op != token.MUL || load.X != alloc || load.Parent() != st.Parent() {
+				if !ok || load.Op != token.MUL || load.X != variable || load.Parent() != st.Parent() {
 					continue
 				}
-				if engine.Dominates(st, load) && !hasOtherStoreBetween(alloc, st, load) {
+				if fv, ok := variable.(*ssa.FreeVar); ok && writtenElsewhere(fv, nil) && hasCallBetween(st, load) {
+					continue // the call can run the other function that sets the variable
+				}
+				if engine.Dominates(st, load) && !hasOtherStoreBetween(variable, st, load) {
 					vals = append(vals, load)
 				}
 			}
@@ -673,14 +678,43 @@ func LoadsOf(v ssa.Value) []ssa.Value {
 	return vals
 }
 
-func hasOtherStoreBetween(alloc *ssa.Alloc, st *ssa.Store, load *ssa.UnOp) bool {
-	return AllocMutatedBetween(alloc, st, load)
+// writtenElsewhere reports whether a different function literal can set the variable that fv captures. except is the
+// literal of an inner variable, or nil.
+func writtenElsewhere(fv *ssa.FreeVar, except *ssa.Function) bool {
+	fn := fv.Parent()
+	return slices.ContainsFunc(*fn.Referrers(), func(ref ssa.Instruction) bool {
+		mc, ok := ref.(*ssa.MakeClosure)
+		if !ok || mc.Fn != fn {
+			return false
+		}
+		cell := mc.Bindings[slices.Index(fn.FreeVars, fv)]
+		if outer, ok := cell.(*ssa.FreeVar); ok && writtenElsewhere(outer, fn) {
+			return true
+		}
+		return slices.ContainsFunc(*cell.Referrers(), func(ref ssa.Instruction) bool {
+			switch x := ref.(type) {
+			case *ssa.DebugRef, *ssa.UnOp:
+				return false
+			case *ssa.Store:
+				return x.Val == cell
+			case *ssa.MakeClosure:
+				lit := x.Fn.(*ssa.Function)
+				i := slices.Index(x.Bindings, cell)
+				return lit != fn && lit != except && i >= 0 && freeVarCanWrite(lit.FreeVars[i], nil)
+			}
+			return true
+		})
+	})
 }
 
-// AllocMutatedBetween reports whether alloc can be modified between from and to via direct
+func hasOtherStoreBetween(variable ssa.Value, st *ssa.Store, load *ssa.UnOp) bool {
+	return AllocMutatedBetween(variable, st, load)
+}
+
+// AllocMutatedBetween reports whether the variable with the address alloc can be modified between from and to via direct
 // stores, calls receiving its address, goroutines, or non-deferred closures that write to
 // the captured variable.
-func AllocMutatedBetween(alloc *ssa.Alloc, from, to ssa.Instruction) bool {
+func AllocMutatedBetween(alloc ssa.Value, from, to ssa.Instruction) bool {
 	if alloc.Referrers() == nil {
 		return false
 	}

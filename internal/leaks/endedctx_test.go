@@ -404,5 +404,49 @@ func unknown(ctx context.Context, st unknownStore) error {
 	<-ctx.Done()
 	return st.Keep(ctx, 1)
 }
+
+// eachTime makes a new context in each run of the function literal.
+func eachTime(ctx context.Context, st store, t trace.Tracer, ticks <-chan int) {
+	save := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		ctx, span := t.Start(ctx, "save")
+		defer span.End()
+		_ = st.Save(ctx, 1)
+	}
+	for range ticks {
+		save()
+	}
+	for range 3 {
+		func() {
+			if ctx.Err() != nil {
+				defer println("ended")
+			}
+			ctx, cancel := context.WithTimeout(ctx, time.Second)
+			_ = st.Save(ctx, 1)
+			cancel()
+		}()
+	}
+}
+
+// ownEnd cancels the context after the last use.
+func ownEnd(st store) {
+	ctx, cancel := context.WithCancel(context.Background())
+	func() {
+		defer cancel()
+		_ = st.Save(ctx, 1)
+	}()
+}
+
+func endedOutside(st store) {
+	ctx, cancel := context.WithCancel(context.Background())
+	_ = st.Save(ctx, 1)
+	cancel()
+	func() {
+		ctx, stop := context.WithTimeout(ctx, time.Second)
+		defer stop()
+		_ = st.Save(ctx, 1) // want "Save with a context that ended"
+	}()
+}
 `}, "p")
 }

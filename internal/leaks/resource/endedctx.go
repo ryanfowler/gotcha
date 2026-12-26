@@ -85,12 +85,25 @@ func endsBefore(ctx ssa.Value, call ssa.CallInstruction) (ending, bool) {
 		return end, true
 	}
 	if outer := inspect.SoleCall(fn); outer != nil {
-		if param, ok := ctx.(*ssa.Parameter); ok {
-			ctx = outer.Common().Args[slices.Index(fn.Params, param)]
+		if ctx = contextOutside(fn, ctx, outer); ctx != nil {
+			return endsBefore(ctx, outer)
 		}
-		return endsBefore(ctx, outer)
 	}
 	return ending{}, false
+}
+
+// contextOutside returns the nearest parent of ctx, or ctx itself, that exists before call runs the function literal fn.
+// It returns nil if fn makes ctx from no such context.
+func contextOutside(fn *ssa.Function, ctx ssa.Value, call ssa.CallInstruction) ssa.Value {
+	for _, parent := range contextChain(ctx) {
+		if param, ok := parent.(*ssa.Parameter); ok && param.Parent() == fn {
+			return call.Common().Args[slices.Index(fn.Params, param)]
+		}
+		if parent.Parent() != fn {
+			return parent
+		}
+	}
+	return nil
 }
 
 // endedAt returns the point where ctx, or one of its parents, ended before instr.
@@ -170,7 +183,7 @@ func lastEnding(ctx ssa.Value, instr ssa.Instruction) (ending, bool) {
 					why = "the function waits for the end of the context"
 				}
 			case *ssa.Call:
-				if made == nil {
+				if made == nil || x == instr { // the function that instr runs can cancel the context at its end
 					break
 				}
 				if endsGroup(x, made) {

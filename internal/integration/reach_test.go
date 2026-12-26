@@ -2338,6 +2338,41 @@ func (sv *server) routes() []route { return []route{{"/set", sv.set}, {"/peek", 
 	}
 }
 
+// TestProofAfterEndlessLoop checks that a write has an open condition if a loop never ends for the zero value. The server
+// tests cannot run this program.
+func TestProofAfterEndlessLoop(t *testing.T) {
+	clitest.Module(t, map[string]string{"main.go": `package main
+
+import "net/http"
+
+type counter struct{ left int }
+
+func (c *counter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	for {
+		if c.left == 0 {
+			continue
+		}
+		if r.Method == "GET" {
+			c.left--
+			return
+		}
+	}
+}
+
+func main() {
+	http.Handle("/", &counter{})
+	http.ListenAndServe("localhost:0", nil)
+}
+`})
+	findings := clitest.JSONReport(t, "--enable=request-race", "./...").Findings
+	if len(findings) != 1 {
+		t.Fatalf("%d findings, want 1: %+v", len(findings), findings)
+	}
+	if want := "The old value can satisfy the condition of the write."; strings.Join(findings[0].Assumptions, " ") != want {
+		t.Errorf("assumptions %q, want %q", findings[0].Assumptions, want)
+	}
+}
+
 // TestProofDeadlock checks what the program must show for a proof that two lock orders block each other: two
 // runs, the same two locks, and nothing that keeps the runs apart.
 func TestProofDeadlock(t *testing.T) {

@@ -96,12 +96,39 @@ func SameError(first, second ssa.Value) bool {
 	if !ok || !ok2 || variable != same {
 		return false
 	}
-	changes := ChangesOf(variable)
-	return !slices.ContainsFunc(to.Parent().Blocks, func(b *ssa.BasicBlock) bool {
-		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-			return changes(instr) && engine.MayPrecede(from, instr, nil) && engine.MayPrecede(instr, to, nil)
-		})
-	})
+	return !changedBetween(from, to, ChangesOf(variable))
+}
+
+// changedBetween reports whether an instruction that changes returns true for can run after
+// from and before to, which is not such an instruction. It goes back from to, because the last change is usually near: a search
+// from the start of a generated function with thousands of checks takes minutes.
+func changedBetween(from, to ssa.Instruction, changes func(ssa.Instruction) bool) bool {
+	changed := func(instrs []ssa.Instruction) bool {
+		for _, instr := range slices.Backward(instrs) {
+			if changes(instr) && engine.MayPrecede(from, instr, nil) {
+				return true
+			}
+		}
+		return false
+	}
+	block := to.Block()
+	if changed(block.Instrs[:slices.Index(block.Instrs, to)]) {
+		return true
+	}
+	seen := make([]bool, len(block.Parent().Blocks))
+	for work := slices.Clone(block.Preds); len(work) > 0; {
+		b := work[len(work)-1]
+		work = work[:len(work)-1]
+		if seen[b.Index] {
+			continue
+		}
+		seen[b.Index] = true
+		if changed(b.Instrs) {
+			return true
+		}
+		work = append(work, b.Preds...)
+	}
+	return false
 }
 
 // ComparesErrors matches the functions that look for an error in the chain of a different error.

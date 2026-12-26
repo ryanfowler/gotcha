@@ -2,6 +2,7 @@ package races
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -106,17 +107,54 @@ func (a *access) step() ssa.Instruction {
 }
 
 // testsFirstUse returns a function that reports whether a condition asks if the memory at loc is still nil, as in the first
-// use of a value. The memory has this value at first.
+// use of a value. The memory has this value at first, if no other code of the package gives the field a value:
+//
+//	srv := &server{token: newToken()}
+//	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+//		if srv.token == nil { // possibly never true
+//			srv.token = newToken()
+//		}
+//	})
 func (c *checker) testsFirstUse(loc engine.Location) func(branch *ssa.If, holds bool) bool {
 	return func(branch *ssa.If, holds bool) bool {
 		field, ok := engine.NilField(branch.Cond, holds)
-		if !ok {
+		if !ok || c.setElsewhere(field) {
 			return false
 		}
 		// The caller can know a longer path to the same memory.
 		tested, ok := c.locator().Locate(field)
 		return ok && strings.HasSuffix(loc.Path, tested.Path)
 	}
+}
+
+// setElsewhere reports whether a function of the package possibly gives a field a value. The function of the address field does
+// not count.
+func (c *checker) setElsewhere(field *ssa.FieldAddr) bool {
+	key, ok := engine.ResolveFieldKey(field)
+	if !ok {
+		return true // possibly
+	}
+	if c.setters == nil {
+		c.setters = make(map[engine.FieldKey][]*ssa.Function)
+		for _, fn := range collectAllPkgFuncs(c.prog) {
+			set := func(addr ssa.Value) {
+				if field, ok := addr.(*ssa.FieldAddr); ok {
+					if key, ok := engine.ResolveFieldKey(field); ok {
+						c.setters[key] = append(c.setters[key], fn)
+					}
+				}
+			}
+			for _, b := range fn.Blocks {
+				for _, instr := range b.Instrs {
+					if store, ok := instr.(*ssa.Store); ok && !engine.IsNilConst(store.Val) {
+						set(store.Addr)
+					}
+					engine.TakenAddresses(instr, set)
+				}
+			}
+		}
+	}
+	return slices.ContainsFunc(c.setters[key], func(fn *ssa.Function) bool { return fn != field.Parent() })
 }
 
 // text returns the assumption of a finding that needs the access.

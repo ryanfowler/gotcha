@@ -48,6 +48,19 @@ func routes() []string {
 }
 `
 
+// tokens has a handler that makes a token if there is none, or if the old one is not usable.
+const tokens = `
+type token struct{ usable bool }
+
+type client struct{ token *token }
+
+func (c *client) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if c.token == nil || !c.token.usable {
+		c.token = &token{}
+	}
+}
+`
+
 var proofCases = []proofCase{
 	{name: "unlocked", rule: report.RuleProtectedData, shows: "race", code: server + `
 
@@ -655,6 +668,435 @@ func (c *counter) ServeHTTP(w http.ResponseWriter, r *http.Request) { c.hits++ }
 func routes() []string {
 	http.Handle("/hits", &counter{})
 	return []string{"/hits"}
+}
+`},
+	// A request replaces the token only if it is not usable any more.
+	{name: "usabletoken", rule: report.RuleRequestRace, code: tokens + `
+func routes() []string {
+	c := &client{}
+	c.token = &token{usable: true}
+	http.Handle("/token", c)
+	return []string{"/token"}
+}
+`},
+	{name: "giventoken", rule: report.RuleRequestRace, code: tokens + `
+func newClient(t *token) *client { return &client{token: t} }
+
+func routes() []string {
+	http.Handle("/token", newClient(&token{usable: true}))
+	return []string{"/token"}
+}
+`},
+	{name: "tokenvariable", rule: report.RuleRequestRace, code: `
+type token struct{ usable bool }
+
+var current = &token{usable: true}
+
+func routes() []string {
+	http.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if current == nil || !current.usable {
+			current = &token{}
+		}
+	})
+	return []string{"/token"}
+}
+`},
+	{name: "tokeninmain", rule: report.RuleRequestRace, code: `
+type token struct{ usable bool }
+
+var current *token
+
+func routes() []string {
+	current = &token{usable: true}
+	http.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if current == nil || !current.usable {
+			current = &token{}
+		}
+	})
+	return []string{"/token"}
+}
+`},
+	{name: "tokensetter", rule: report.RuleRequestRace, code: `
+type token struct{ usable bool }
+
+type client struct{ token *token }
+
+func (c *client) set(t *token) { c.token = t }
+
+func (c *client) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if c.token == nil || !c.token.usable {
+		c.set(&token{})
+	}
+}
+
+func routes() []string {
+	http.Handle("/token", &client{token: &token{usable: true}})
+	return []string{"/token"}
+}
+`},
+	{name: "tokenfirst", rule: report.RuleRequestRace, code: `
+type token struct{ usable bool }
+
+type client struct{ token *token }
+
+func (c *client) ready() bool { return c.token != nil && c.token.usable }
+
+func (c *client) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !c.ready() || c.token == nil {
+		c.token = &token{}
+	}
+}
+
+func routes() []string {
+	http.Handle("/token", &client{token: &token{usable: true}})
+	return []string{"/token"}
+}
+`},
+	{name: "cachedtoken", rule: report.RuleRequestRace, code: `
+type token struct{ usable bool }
+
+type client struct{ token *token }
+
+func (c *client) get(cached bool) *token {
+	if c.token != nil && cached {
+		return c.token
+	}
+	c.token = &token{}
+	return c.token
+}
+
+func (c *client) ServeHTTP(w http.ResponseWriter, r *http.Request) { c.get(true) }
+
+func routes() []string {
+	http.Handle("/token", &client{token: &token{usable: true}})
+	return []string{"/token"}
+}
+`},
+	{name: "tokenininit", rule: report.RuleRequestRace, code: `
+type token struct{ usable bool }
+
+var current *token
+
+func init() { current = &token{usable: true} }
+
+func routes() []string {
+	http.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if current == nil || !current.usable {
+			current = &token{}
+		}
+	})
+	return []string{"/token"}
+}
+`},
+	{name: "tokenflag", rule: report.RuleRequestRace, code: `
+type token struct{ usable bool }
+
+type client struct{ token *token }
+
+func (c *client) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	need := false
+	if c.token == nil || !c.token.usable {
+		need = true
+	}
+	if need {
+		c.token = &token{}
+	}
+}
+
+func routes() []string {
+	http.Handle("/token", &client{token: &token{usable: true}})
+	return []string{"/token"}
+}
+`},
+	{name: "farsetter", rule: report.RuleRequestRace, code: `
+type token struct{ usable bool }
+
+type client struct{ token *token }
+
+func (c *client) set1() { c.set2() }
+func (c *client) set2() { c.set3() }
+func (c *client) set3() { c.set4() }
+func (c *client) set4() { c.token = &token{} }
+
+func (c *client) old1() bool { return c.old2() }
+func (c *client) old2() bool { return c.old3() }
+func (c *client) old3() bool { return c.old4() }
+func (c *client) old4() bool { return c.token == nil || !c.token.usable }
+
+func (c *client) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if c.old1() {
+		c.set1()
+	}
+}
+
+func routes() []string {
+	http.Handle("/token", &client{token: &token{usable: true}})
+	return []string{"/token"}
+}
+`},
+	{name: "generictoken", rule: report.RuleRequestRace, code: `
+type node[T any] struct {
+	val  *T
+	next *node[T]
+}
+
+func (n *node[T]) empty(depth int) bool {
+	return depth > 0 && n != nil && (n.val == nil || n.next.empty(depth-1))
+}
+
+func (n *node[T]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if n.empty(2) {
+		n.val = new(T)
+	}
+}
+
+func routes() []string {
+	http.Handle("/node", &node[int]{val: new(int)})
+	return []string{"/node"}
+}
+`},
+	{name: "zerocounter", rule: report.RuleRequestRace, code: `
+type counter struct{ left int }
+
+func (c *counter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if c.left > 0 {
+		c.left--
+	}
+}
+
+func routes() []string {
+	http.Handle("/hits", &counter{})
+	return []string{"/hits"}
+}
+`},
+	{name: "limitcounter", rule: report.RuleRequestRace, shows: "race", code: `
+type counter struct{ left int }
+
+func (c *counter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if c.left < 100 {
+		c.left--
+	}
+}
+
+func routes() []string {
+	http.Handle("/hits", &counter{})
+	return []string{"/hits"}
+}
+`},
+	{name: "earlyreturn", rule: report.RuleRequestRace, code: `
+type counter struct{ left int }
+
+func (c *counter) dec() { c.left-- }
+
+func (c *counter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if c.left == 0 {
+		return
+	}
+	c.dec()
+}
+
+func routes() []string {
+	http.Handle("/hits", &counter{})
+	return []string{"/hits"}
+}
+`},
+	{name: "twolimits", rule: report.RuleRequestRace, code: `
+type counter struct{ left int }
+
+func (c *counter) add() {
+	if c.left < 10 {
+		c.left++
+	}
+}
+
+func (c *counter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if c.left > 0 {
+		c.add()
+	}
+}
+
+func routes() []string {
+	http.Handle("/hits", &counter{})
+	return []string{"/hits"}
+}
+`},
+	{name: "tokeninfieldinit", rule: report.RuleGoroutineRace, code: `
+type token struct{ usable bool }
+
+type client struct{ token *token }
+
+var shared = &client{}
+
+func init() { shared.token = &token{usable: true} }
+
+func routes() []string {
+	c := shared
+	http.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if c.token == nil || !c.token.usable {
+			c.token = &token{}
+		}
+	})
+	return []string{"/token"}
+}
+`},
+	{name: "tokenbyconstructor", rule: report.RuleGoroutineRace, code: `
+type token struct{ usable bool }
+
+type client struct{ token *token }
+
+var shared = &client{}
+
+func newClient() *client { return &client{token: &token{usable: true}} }
+
+func routes() []string {
+	c := newClient()
+	http.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if c.token == nil || !c.token.usable {
+			c.token = &token{}
+		}
+	})
+	return []string{"/token"}
+}
+`},
+	{name: "tokennotset", rule: report.RuleGoroutineRace, shows: "race", code: `
+type token struct{ usable bool }
+
+type client struct{ token *token }
+
+var shared = &client{}
+
+func routes() []string {
+	c := shared
+	http.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if c.token == nil || !c.token.usable {
+			c.token = &token{}
+		}
+	})
+	return []string{"/token"}
+}
+`},
+	{name: "tokenifnil", rule: report.RuleGoroutineRace, code: `
+type token struct{ usable bool }
+
+type client struct{ token *token }
+
+func newClient() *client {
+	c := &client{}
+	if c.token == nil {
+		c.token = &token{usable: true}
+	}
+	return c
+}
+
+func routes() []string {
+	c := newClient()
+	http.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if c.token == nil || !c.token.usable {
+			c.token = &token{}
+		}
+	})
+	return []string{"/token"}
+}
+`},
+	{name: "tokeninvalue", rule: report.RuleRequestRace, code: `
+type token struct{ usable bool }
+
+type client struct{ token *token }
+
+var shared = client{token: &token{usable: true}}
+
+func routes() []string {
+	c := &shared
+	http.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if c.token == nil || !c.token.usable {
+			c.token = &token{}
+		}
+	})
+	return []string{"/token"}
+}
+`},
+	{name: "tokenaddressg", rule: report.RuleGoroutineRace, code: `
+type token struct{ usable bool }
+
+type client struct{ token *token }
+
+var shared = &client{}
+
+func set(p **token) { *p = &token{usable: true} }
+
+func init() { set(&shared.token) }
+
+func routes() []string {
+	c := shared
+	http.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if c.token == nil || !c.token.usable {
+			c.token = &token{}
+		}
+	})
+	return []string{"/token"}
+}
+`},
+	{name: "tokenaddressr", rule: report.RuleRequestRace, code: `
+type token struct{ usable bool }
+
+type client struct{ token *token }
+
+var shared = &client{}
+
+func set(p **token) { *p = &token{usable: true} }
+
+func init() { set(&shared.token) }
+
+func routes() []string {
+	c := shared
+	http.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if c.token == nil || !c.token.usable {
+			c.token = &token{}
+		}
+	})
+	return []string{"/token"}
+}
+`},
+	{name: "methodvalue", rule: report.RuleRequestRace, code: `
+type counter struct{ left int }
+
+func routes() []string {
+	http.Handle("/hits", &counter{})
+	return []string{"/hits"}
+}
+
+func (c *counter) dec() { c.left-- }
+
+func run(f func()) { f() }
+
+func (c *counter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if c.left == 0 {
+		return
+	}
+	run(c.dec)
+}
+`},
+	{name: "functionliteral", rule: report.RuleRequestRace, code: `
+type counter struct{ left int }
+
+func routes() []string {
+	http.Handle("/hits", &counter{})
+	return []string{"/hits"}
+}
+
+func run(f func()) { f() }
+
+func (c *counter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if c.left == 0 {
+		return
+	}
+	run(func() { c.left-- })
+}
+`},
+	{name: "emptytoken", rule: report.RuleRequestRace, shows: "race", code: tokens + `
+func routes() []string {
+	http.Handle("/token", &client{})
+	return []string{"/token"}
 }
 `},
 	{name: "orders", rule: report.RuleLockOrder, shows: "deadlock", code: orders + `
