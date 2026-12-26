@@ -140,7 +140,7 @@ func isTokenKeyField(addr ssa.Value) bool {
 
 // isTarget matches the paths of packages, and the names of files and functions, with a server that is a target for tests or
 // for exercises. It has mistakes on purpose.
-var isTarget = inspect.NameWords{Contains: inspect.Words("fixture playground vulnerab insecure testbed testdata")}
+var isTarget = inspect.NameWords{Contains: inspect.Words("fixture playground vulnerab testbed testdata")}
 
 // isForTests reports whether the code of fn at pos probably helps tests, as in the files fake.go and testutil.go, or is a
 // target for tests.

@@ -1,8 +1,10 @@
 package security
 
 import (
+	"cmp"
 	"fmt"
 	"go/types"
+	"maps"
 	"reflect"
 	"slices"
 
@@ -43,7 +45,7 @@ var RedirectAnalyzer = &analysis.Analyzer{
 		r := &redirectChecks{pass: pass, known: make(map[*types.Func]*facts.RedirectCheck)}
 		for _, fn := range pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs {
 			obj, ok := fn.Object().(*types.Func)
-			if !ok || !namesSlash(fn) {
+			if !ok || r.known[obj.Origin()] != nil {
 				continue
 			}
 			if fact := r.examine(fn); fact != nil {
@@ -79,7 +81,7 @@ func namesSlash(fn *ssa.Function) bool {
 // examine returns the fact for fn, or nil.
 func (r *redirectChecks) examine(fn *ssa.Function) *facts.RedirectCheck {
 	answer := answerOf(fn.Signature)
-	if answer < 0 {
+	if answer < 0 || !hasTextParameter(fn.Signature) || !namesSlash(fn) {
 		return nil
 	}
 	receivers := len(fn.Params) - fn.Signature.Params().Len()
@@ -87,6 +89,7 @@ func (r *redirectChecks) examine(fn *ssa.Function) *facts.RedirectCheck {
 		if !inspect.IsString(param.Type()) {
 			continue
 		}
+		complete := true
 		accepts := func(address string) bool {
 			run := r.newRun(nil)
 			args := make([]any, len(fn.Params))
@@ -94,7 +97,7 @@ func (r *redirectChecks) examine(fn *ssa.Function) *facts.RedirectCheck {
 				args[i] = unknown{}
 			}
 			args[receivers+i] = address
-			return slices.ContainsFunc(run.call(fn, args, 0), func(result any) bool {
+			accepted := slices.ContainsFunc(run.call(fn, args, 0), func(result any) bool {
 				results, ok := result.([]any)
 				if !ok {
 					results = []any{result}
@@ -103,13 +106,24 @@ func (r *redirectChecks) examine(fn *ssa.Function) *facts.RedirectCheck {
 					return false
 				}
 				return results[answer] == any(address) || results[answer] == any(true)
-			}) || !run.complete()
+			})
+			complete = complete && run.complete()
+			return accepted
 		}
-		if hidden := acceptedAddress(accepts); hidden != "" {
+		if hidden := acceptedAddress(accepts); hidden != "" && complete {
 			return &facts.RedirectCheck{Param: i, Accepts: hidden}
 		}
 	}
 	return nil
+}
+
+func hasTextParameter(signature *types.Signature) bool {
+	for param := range signature.Params().Variables() {
+		if inspect.IsString(param.Type()) {
+			return true
+		}
+	}
+	return false
 }
 
 // acceptedAddress returns the address of a different website that a check accepts, or "". It is also "" if accepts is not a
@@ -168,7 +182,7 @@ func (r *redirectChecks) newRun(give func(call *ssa.Call) (any, bool)) *textRun 
 		if fact == nil {
 			return nil, false
 		}
-		address, ok := checkedArgument(call, args, fact).(string)
+		address, ok := checkedArgument(callee, args, fact).(string)
 		if !ok {
 			return nil, false
 		}
@@ -176,29 +190,24 @@ func (r *redirectChecks) newRun(give func(call *ssa.Call) (any, bool)) *textRun 
 	}}
 }
 
-// checkedArgument returns the value of the argument that call gives to the check of fact.
-func checkedArgument(call *ssa.Call, args []any, fact *facts.RedirectCheck) any {
-	i := fact.Param
-	if !call.Call.IsInvoke() && call.Call.Signature().Recv() != nil {
-		i++
-	}
-	if i >= len(args) {
-		return unknown{}
-	}
-	return args[i]
+// checkedArgument returns the value that a call with args gives to the check of fact, which is in callee.
+func checkedArgument(callee *types.Func, args []any, fact *facts.RedirectCheck) any {
+	receivers := len(args) - callee.Signature().Params().Len()
+	return args[receivers+fact.Param]
 }
 
 // resultOfCheck returns the results of a function with a check that accepts or refuses address.
 func resultOfCheck(signature *types.Signature, address string, accepted bool) any {
+	answer := answerOf(signature)
 	var results []any
 	for i := range signature.Results().Len() {
 		t := signature.Results().At(i).Type()
 		var result any = unknown{}
 		switch {
-		case inspect.IsString(t) && accepted:
+		case i == answer && inspect.IsString(t) && accepted:
 			result = address
-		case inspect.IsString(t):
-			result = "/"
+		case i == answer && inspect.IsString(t):
+			result = ownAddress
 		case inspect.IsBasic(t, types.IsBoolean):
 			result = accepted
 		case inspect.IsError(t) && accepted:
@@ -244,14 +253,18 @@ func CheckRedirectChecks(c *inspect.Checker) {
 			}
 			return result
 		}
-		for _, redirect := range run(ownAddress).redirects {
-			hidden := acceptedAddress(func(address string) bool { return slices.Contains(run(address).redirects, redirect) })
-			if hidden == "" {
+		own := run(ownAddress).redirects
+		for _, redirect := range slices.SortedFunc(maps.Keys(own), func(a, b *ssa.Call) int { return cmp.Compare(a.Pos(), b.Pos()) }) {
+			hidden := acceptedAddress(func(address string) bool {
+				_, sent := run(address).redirects[redirect]
+				return sent
+			})
+			if hidden == "" || !run(otherAddress).complete || !run(hidden).complete {
 				continue
 			}
 			var place any = redirect
 			who := "the check"
-			if check := run(hidden).check; check != nil {
+			if check := run(hidden).redirects[redirect]; check != nil {
 				place, who = check, check.Name()
 			}
 			if reported[place] {
@@ -292,12 +305,16 @@ func givesSameText(instr ssa.Instruction, source *ssa.Call, name string) bool {
 
 // redirectRun is what the code after a source does with an address.
 type redirectRun struct {
-	redirects []*ssa.Call // the redirects that go to the address without a change
-	check     *types.Func // a function with an incomplete check that gets the address, or nil
+	complete bool
+	// redirects has the redirects that go to the address without a change. The value is the last function with an incomplete
+	// check that got the address before, or nil.
+	redirects map[*ssa.Call]*types.Func
 }
 
 // redirectsTo runs the code after source, if source gives address.
-func (r *redirectChecks) redirectsTo(source *ssa.Call, name, address string) (result redirectRun) {
+func (r *redirectChecks) redirectsTo(source *ssa.Call, name, address string) redirectRun {
+	redirects := make(map[*ssa.Call]*types.Func)
+	var check *types.Func
 	run := r.newRun(func(call *ssa.Call) (any, bool) {
 		if !givesSameText(call, source, name) {
 			return nil, false
@@ -310,18 +327,13 @@ func (r *redirectChecks) redirectsTo(source *ssa.Call, name, address string) (re
 	run.visit = func(call *ssa.Call, args []any) {
 		callee := engine.CalleeOf(&call.Call)
 		if sendsRedirect.HasFunc(callee) {
-			if slices.Contains(args, any(address)) && !slices.Contains(result.redirects, call) {
-				result.redirects = append(result.redirects, call)
+			if _, known := redirects[call]; !known && slices.Contains(args, any(address)) {
+				redirects[call] = check
 			}
-		} else if fact := r.of(callee); fact != nil && checkedArgument(call, args, fact) == any(address) {
-			result.check = callee.Origin()
+		} else if fact := r.of(callee); fact != nil && checkedArgument(callee, args, fact) == any(address) {
+			check = callee.Origin()
 		}
 	}
-	block := source.Block()
-	env := environment{make(map[ssa.Value]any), make(map[*ssa.BasicBlock]int)}
-	run.block(block, slices.Index(block.Instrs, ssa.Instruction(source)), env, 0, func(any) {})
-	if !run.complete() {
-		return redirectRun{}
-	}
-	return result
+	run.from(source)
+	return redirectRun{run.complete(), redirects}
 }

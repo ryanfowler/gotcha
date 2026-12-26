@@ -146,6 +146,152 @@ func noCheck(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, r.FormValue("next"), http.StatusFound) // a different rule reports this
 }
 
+func finishes(w http.ResponseWriter, r *http.Request, next string) { http.Redirect(w, r, next, http.StatusFound) } // want "the check for the text"
+
+func closure(next string) string {
+	ok := true
+	check := func() {
+		if strings.Contains(next, "\\") {
+			ok = false
+		}
+	}
+	check()
+	if !ok || !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") {
+		return "/"
+	}
+	return next
+}
+
+func refuse(next string, ok *bool) {
+	if strings.Contains(next, "\\") {
+		*ok = false
+	}
+}
+
+func pointer(next string) string {
+	ok := true
+	refuse(next, &ok)
+	if !ok || !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") {
+		return "/"
+	}
+	return next
+}
+
+func deferred(next string) (out string) {
+	defer func() {
+		if strings.Contains(out, "\\") {
+			out = "/"
+		}
+	}()
+	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") {
+		return "/"
+	}
+	return next
+}
+
+func changesPath(next string) string {
+	u, err := url.Parse(next)
+	if err != nil || u.Host != "" || u.Scheme != "" {
+		return "/"
+	}
+	u.Path = strings.ReplaceAll(u.Path, "\\", "")
+	return u.Path
+}
+
+type refusal struct{}
+
+func (*refusal) Error() string { return "" }
+
+func typedNil(next string) string {
+	var none *refusal
+	var err error = none
+	if err != nil && strings.Contains(next, "\\") || !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") {
+		return "/"
+	}
+	return next
+}
+
+func manyBranches(next string, flags [20]*int) string {
+	n := 0
+	for _, flag := range []*int{flags[0], flags[1]} {
+		if flag != nil {
+			n++
+		}
+	}
+	if flags[2] != nil {
+		n += 2
+	}
+	if flags[3] != nil {
+		n += 4
+	}
+	if flags[4] != nil {
+		n += 8
+	}
+	if flags[5] != nil {
+		n += 16
+	}
+	if strings.Contains(next, "\\") || !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") {
+		return "/"
+	}
+	println(n)
+	return next
+}
+
+func correct(w http.ResponseWriter, r *http.Request) {
+	next := r.FormValue("next")
+	http.Redirect(w, r, closure(next), http.StatusFound)
+	http.Redirect(w, r, pointer(next), http.StatusFound)
+	http.Redirect(w, r, deferred(next), http.StatusFound)
+	http.Redirect(w, r, changesPath(next), http.StatusFound)
+	http.Redirect(w, r, typedNil(next), http.StatusFound)
+	http.Redirect(w, r, manyBranches(next, [20]*int{}), http.StatusFound)
+}
+
+func cuts(next string) string {
+	if rest, ok := strings.CutPrefix(next, "/"); !ok || strings.HasPrefix(rest, "/") {
+		return "/"
+	}
+	return next
+}
+
+func refuses(next string) (string, error) {
+	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") {
+		return next, errors.New("not a path")
+	}
+	return next, nil
+}
+
+func manyConditions(w http.ResponseWriter, r *http.Request) {
+	next := r.FormValue("next")
+	for _, name := range []string{"a", "b", "c", "d", "e", "f"} {
+		if r.Header.Get(name) != "" {
+			println(name)
+		}
+	}
+	if r.Host == "a" {
+		println("a")
+	}
+	if r.Host == "b" {
+		println("b")
+	}
+	if r.Host == "c" {
+		println("c")
+	}
+	http.Redirect(w, r, cuts(next), http.StatusFound) // want "cuts for the text"
+	target, err := refuses(next)
+	if err != nil {
+		return
+	}
+	http.Redirect(w, r, target, http.StatusFound) // want "refuses for the text"
+}
+
+func helper(w http.ResponseWriter, r *http.Request) {
+	next := r.FormValue("next")
+	if strings.HasPrefix(next, "/") && !strings.HasPrefix(next, "//") {
+		finishes(w, r, next)
+	}
+}
+
 func onlyFolder(w http.ResponseWriter, r *http.Request) {
 	next := r.FormValue("next")
 	if !strings.HasPrefix(next, "/app/") {
@@ -172,6 +318,13 @@ func (Auth) SafeNext(fallback, next string) string {
 	return fallback
 }
 
+func (Auth) Next(next string) string {
+	if strings.HasPrefix(next, "/") && !strings.HasPrefix(next, "//") {
+		return next
+	}
+	return "/"
+}
+
 func SafePath(next string) string {
 	if strings.HasPrefix(next, "/") && !strings.HasPrefix(next, "//") && !strings.HasPrefix(next, "/\\") {
 		return next
@@ -188,6 +341,10 @@ import (
 
 func login(w http.ResponseWriter, r *http.Request, a auth.Auth) {
 	http.Redirect(w, r, a.SafeNext("/", r.URL.Query().Get("next")), http.StatusFound) // want "SafeNext for the text that Get gives accepts /.evil.example"
+}
+
+func expression(w http.ResponseWriter, r *http.Request, a auth.Auth) {
+	http.Redirect(w, r, auth.Auth.Next(a, r.URL.Query().Get("next")), http.StatusFound) // want "Next for the text"
 }
 
 func logout(w http.ResponseWriter, r *http.Request) {

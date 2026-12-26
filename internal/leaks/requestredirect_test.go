@@ -44,8 +44,15 @@ func SavePOST(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, r.URL.Query().Get("next10"), http.StatusFound) // want "the text that Get gives"
 }
 
-func InsecureRedirect(w http.ResponseWriter, r *http.Request) {
+func VulnerableRedirect(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, r.URL.Query().Get("next11"), http.StatusFound) // an example of a mistake
+}
+
+func viewPost(w http.ResponseWriter, r *http.Request) {
+	if r.Host == "POST" {
+		http.Redirect(w, r, r.FormValue("next12"), http.StatusFound) // want "the text that FormValue gives"
+	}
+	http.Redirect(w, r, r.FormValue("next13"), http.StatusFound) // want "the text that FormValue gives"
 }
 
 func safe(next string) string { return "/" }

@@ -3,6 +3,7 @@ package security
 import (
 	"go/token"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -68,8 +69,6 @@ var (
 		"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)":                         "FormValue",
 		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "FormValue",
 	})
-	// handlesPost matches the names of handlers for requests with the method POST.
-	handlesPost = inspect.NameWords{MatchCase: true, Starts: inspect.Words("post Post"), Ends: inspect.Words("POST Post")}
 )
 
 // isInBody reports whether source, a text of a request, normally comes from its body when the code sends redirect.
@@ -79,7 +78,7 @@ func isInBody(source ssa.Value, redirect *ssa.Call) bool {
 		return true // a field of a struct for the body
 	}
 	callee := engine.CalleeOf(&call.Call)
-	return givesBodyText.HasFunc(callee) || givesFormText.HasFunc(callee) && (handlesPost.Matches(engine.Frame(redirect.Parent()).Name()) || needsPost(redirect))
+	return givesBodyText.HasFunc(callee) || givesFormText.HasFunc(callee) && (strings.HasSuffix(engine.Frame(redirect.Parent()).Name(), "POST") || needsPost(redirect))
 }
 
 // needsPost reports whether instr runs only for a request with the method POST.
@@ -89,13 +88,35 @@ func needsPost(instr ssa.Instruction) (needs bool) {
 		if !ok || compare.Op != token.EQL && compare.Op != token.NEQ || holds != (compare.Op == token.EQL) {
 			return
 		}
-		for _, side := range []ssa.Value{compare.X, compare.Y} {
-			if text, ok := inspect.StringConst(side); ok && text == "POST" {
+		for _, sides := range [][2]ssa.Value{{compare.X, compare.Y}, {compare.Y, compare.X}} {
+			if text, ok := inspect.StringConst(sides[1]); ok && text == "POST" && isMethod(sides[0]) {
 				needs = true
 			}
 		}
 	})
 	return needs
+}
+
+// isMethod reports whether v is the method of a request, as in r.Method or strings.ToUpper(r.Method).
+func isMethod(v ssa.Value) bool {
+	v = engine.Origin(v)
+	if call, ok := v.(*ssa.Call); ok {
+		callee := engine.CalleeOf(&call.Call)
+		if engine.FuncIs(callee, "strings.ToUpper") {
+			return isMethod(call.Call.Args[0])
+		}
+		return callee != nil && callee.Name() == "Method"
+	}
+	load, ok := v.(*ssa.UnOp)
+	if !ok {
+		return false
+	}
+	addr, ok := load.X.(*ssa.FieldAddr)
+	if !ok {
+		return false
+	}
+	field, ok := engine.FieldVar(addr)
+	return ok && field.Name() == "Method"
 }
 
 // joinsRedirectText reports whether v is possibly a text made from more than one part, also after calls in
