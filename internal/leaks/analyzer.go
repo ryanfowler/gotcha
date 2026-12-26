@@ -419,6 +419,7 @@ var checks = []checkEntry{
 	{report.RuleUnescapedLDAP, security.CheckLDAPFilters},
 	{report.RuleRequestPartPanic, security.CheckRequestParts},
 	{report.RuleUncheckedDownload, errcheck.CheckDownloads},
+	{report.RuleReadableKey, security.CheckPrivateKeys},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }

@@ -652,4 +652,16 @@ var securityRules = []RuleInfo{
 		Trigger:     "A client sends a name with a character such as `*` or `(`.",
 		Assumes:     "The name comes from a client, and no other package examines it first.",
 	},
+	{
+		ID:          RuleReadableKey,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Summary:     "Each user of the computer can read a private key",
+		Finds:       "A private key in a file that all users can read, as in `os.WriteFile(\"key.pem\", pem.EncodeToMemory(&pem.Block{Type: \"RSA PRIVATE KEY\", Bytes: key}), 0o644)`. The rule also knows `pem.Encode` with a file of `os.Create`. It is silent if the function calls `Chmod`, or makes a folder that only one user can open",
+		Cause:       "The code writes a private key to a file with a mode such as 0644, or with `os.Create`, which uses 0666 without the bits of the umask. Each user and each program on the computer can then read the key. With the key, they can sign as the owner or read encrypted data. SSH also refuses such a key.",
+		Fix:         "Write the key with `os.WriteFile(name, data, 0o600)`, or open the file with `os.OpenFile` and the mode 0o600.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A different user or program on the same computer reads the file.",
+		Assumes:     "No other code limits the access to the file or its folder.",
+	},
 }
