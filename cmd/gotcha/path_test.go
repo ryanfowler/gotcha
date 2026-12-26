@@ -63,6 +63,84 @@ func read(name string) error {
 	return f.Close()
 }
 `},
+	// The program continues only if the call failed.
+	{name: "expectederror", rule: report.RuleResourceLeak, code: `
+func demo() { read("missing") }
+
+func isMissing(err error) bool { return err != nil && errors.Is(err, os.ErrNotExist) }
+
+func read(name string) {
+	_, err := os.Open(name)
+	if !isMissing(err) {
+		panic("the file exists")
+	}
+	func() { fmt.Println(err) }()
+}
+`},
+	{name: "expectedfalse", rule: report.RuleResourceLeak, code: `
+func demo() { read("missing", false) }
+
+func isMissing(err error) bool { return err != nil && errors.Is(err, os.ErrNotExist) }
+
+func read(name string, again bool) {
+	_, err := os.Open(name)
+	if isMissing(err) == false {
+		panic("the file exists")
+	}
+}
+`},
+	{name: "expectedvariable", rule: report.RuleResourceLeak, code: `
+func demo() { read("missing", false) }
+
+func isMissing(err error) bool { return err != nil && errors.Is(err, os.ErrNotExist) }
+
+func read(name string, again bool) {
+	_, err := os.Open(name)
+	ok := isMissing(err)
+	if again {
+		ok = isMissing(err)
+	}
+	if !ok {
+		panic("the file exists")
+	}
+}
+`},
+	{name: "expectedmissing", code: `
+func demo() { read("missing", false) }
+
+func isMissing(err error) bool { return err != nil && errors.Is(err, os.ErrNotExist) }
+
+func read(name string, again bool) {
+	_, err := os.Open(name)
+	if !os.IsNotExist(err) {
+		panic("the file exists")
+	}
+}
+`},
+	{name: "expectedmissingfalse", code: `
+func demo() { read("missing", false) }
+
+func isMissing(err error) bool { return err != nil && errors.Is(err, os.ErrNotExist) }
+
+func read(name string, again bool) {
+	_, err := os.Open(name)
+	if os.IsNotExist(err) == false {
+		panic("the file exists")
+	}
+}
+`},
+	{name: "expectedmissingleft", code: `
+func demo() { read("missing", false) }
+
+func isMissing(err error) bool { return err != nil && errors.Is(err, os.ErrNotExist) }
+
+func read(name string, again bool) {
+	_, err := os.Open(name)
+	if false == os.IsNotExist(err) {
+		panic("the file exists")
+	}
+}
+`},
 	// Each side of the condition has the defect.
 	{name: "eachside", rule: report.RuleResourceLeak, shows: "file", code: `
 func demo() { read(".", false) }
@@ -1037,6 +1115,363 @@ func get(last bool) int64 {
 		return p.d
 	}
 	return p.a
+}
+`},
+
+	{name: "nilerror", rule: report.RuleNilUse, shows: "panic", code: `
+func demo() { size("missing") }
+
+func size(name string) string {
+	dir, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	info, statErr := os.Stat(dir + "/" + name)
+	if statErr != nil {
+		return err.Error()
+	}
+	return info.Name()
+}
+`},
+	{name: "nilerrormode", rule: report.RuleNilUse, code: `
+func demo() { size("all") }
+
+func size(mode string) string {
+	dir, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	if mode == "none" {
+		return err.Error()
+	}
+	return dir
+}
+`},
+	{name: "nilresult", rule: report.RuleNilResultUse, shows: "panic", code: `
+type config struct{ text string }
+
+func demo() { show("missing") }
+
+func load(name string) (*config, error) {
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func find(name string) (*config, error) { return load("./" + name) }
+
+func show(name string) {
+	c, err := find(name)
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
+	// The caller knows that the list has the name.
+	{name: "nilresultknown", rule: report.RuleNilResultUse, code: `
+type config struct{ name, text string }
+
+var configs = []*config{{"first", "text"}}
+
+func demo() { show() }
+
+func find(name string) (*config, error) {
+	if _, err := os.Getwd(); err != nil {
+		return nil, err
+	}
+	for _, c := range configs {
+		if c.name == name {
+			return c, nil
+		}
+	}
+	return nil, nil
+}
+
+func show() {
+	c, err := find("first")
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
+	// A deferred function changes a result.
+	{name: "nilresulterror", rule: report.RuleNilResultUse, code: `
+type config struct{ text string }
+
+func demo() { show("missing") }
+
+func load(name string) (c *config, err error) {
+	defer func() {
+		if c == nil && err == nil {
+			err = errors.New("missing")
+		}
+	}()
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func show(name string) {
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
+	{name: "nilresultvalue", rule: report.RuleNilResultUse, code: `
+type config struct{ text string }
+
+func demo() { show("missing") }
+
+func load(name string) (c *config, err error) {
+	defer func() {
+		if c == nil && err == nil {
+			c = &config{"default"}
+		}
+	}()
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func show(name string) {
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
+	{name: "nilresultaddress", rule: report.RuleNilResultUse, code: `
+type config struct{ text string }
+
+func demo() { show("missing") }
+
+func complete(err *error) {
+	if *err == nil {
+		*err = errors.New("missing")
+	}
+}
+
+func load(name string) (c *config, err error) {
+	defer complete(&err)
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func show(name string) {
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
+	{name: "nilresultalias", rule: report.RuleNilResultUse, code: `
+type config struct{ text string }
+
+func demo() { show("missing") }
+
+func load(name string) (c *config, err error) {
+	p := &err
+	defer func() {
+		if *p == nil {
+			*p = errors.New("missing")
+		}
+	}()
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func show(name string) {
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
+	{name: "nilresultfield", rule: report.RuleNilResultUse, code: `
+type config struct{ text string }
+
+func demo() { show("missing") }
+
+type holder struct{ c *config }
+
+func ensure(h holder) {
+	if h.c == nil {
+		os.Exit(0)
+	}
+}
+
+func load(name string) (*config, error) {
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func show(name string) {
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	ensure(holder{c})
+	fmt.Println(c.text)
+}
+`},
+	{name: "nilresultclosure", rule: report.RuleNilResultUse, code: `
+type config struct{ text string }
+
+func demo() { show("missing") }
+
+func load(name string) (*config, error) {
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func show(name string) {
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	ensure := func() {
+		if c == nil {
+			os.Exit(0)
+		}
+	}
+	ensure()
+	fmt.Println(c.text)
+}
+`},
+	{name: "nilresultmethod", rule: report.RuleNilResultUse, code: `
+type config struct{ text string }
+
+func demo() { show("missing") }
+
+func (c *config) ensure() {
+	if c == nil {
+		os.Exit(0)
+	}
+}
+
+func load(name string) (*config, error) {
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func show(name string) {
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	ensure := c.ensure
+	ensure()
+	fmt.Println(c.text)
+}
+`},
+	// The function that gets the value ends the program if there is no value.
+	{name: "nilresulthelper", rule: report.RuleNilResultUse, code: `
+type config struct{ text string }
+
+func demo() { show("missing") }
+
+func load(name string) (*config, error) {
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func ensure(c *config) {
+	if c == nil {
+		os.Exit(0)
+	}
+}
+
+func show(name string) {
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	ensure(c)
+	fmt.Println(c.text)
+}
+`},
+	{name: "nilresultmode", rule: report.RuleNilResultUse, code: `
+type config struct{ text string }
+
+func demo() { show("missing", "none") }
+
+func load(name string) (*config, error) {
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func show(name, mode string) {
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	if mode == "all" {
+		fmt.Println(c.text)
+	}
 }
 `},
 }

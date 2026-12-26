@@ -3,12 +3,14 @@ package resource
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -45,6 +47,10 @@ func checkResource(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, r *insp
 	a.Unused = len(*a.Value.Referrers()) == 0
 	if a.Unused && r == inspect.OpenReader {
 		c.TraceAt(call.Pos(), "resource-leak: %s from %s silent (the code does not use the reader, so it can know that there is nothing to read)", r.Name, source)
+		return
+	}
+	if refusesServer(call) {
+		c.TraceAt(call.Pos(), "resource-leak: %s from %s silent (the code refuses the key of each server)", r.Name, source)
 		return
 	}
 	c.InspectResource(fn, &a, r)
@@ -89,4 +95,37 @@ func checkResource(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, r *insp
 			f.Assume(doubt)
 		}
 	}
+}
+
+// refusesServer reports whether call is an SSH login that never succeeds, because the code only wants the key of the server:
+//
+//	ssh.Dial("tcp", addr, &ssh.ClientConfig{HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+//		found = key
+//		return errors.New("only the key is wanted")
+//	}})
+func refusesServer(call *ssa.Call) bool {
+	if !engine.FuncIs(engine.CalleeOf(&call.Call), "golang.org/x/crypto/ssh.Dial") {
+		return false
+	}
+	config, ok := engine.Origin(call.Call.Args[2]).(*ssa.Alloc)
+	if !ok {
+		return false
+	}
+	// Other code that has the configuration can change the callback.
+	if slices.ContainsFunc(*config.Referrers(), func(ref ssa.Instruction) bool {
+		_, isField := ref.(*ssa.FieldAddr)
+		return !isField && ref != call
+	}) {
+		return false
+	}
+	_, value, ok := engine.SoleFieldStoreValue(config, "HostKeyCallback")
+	if !ok {
+		return false
+	}
+	value = engine.Origin(value)
+	if closure, ok := value.(*ssa.MakeClosure); ok {
+		value = closure.Fn
+	}
+	callback, ok := value.(*ssa.Function)
+	return ok && callback.Recover == nil && outcome.AlwaysFails(callback) // a function that recovers can give nil
 }

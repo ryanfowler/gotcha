@@ -81,7 +81,7 @@ func successStep(branch *ssa.If) (step int, ok bool) {
 	case *ssa.Extract:
 		call, _ = x.Tuple.(*ssa.Call)
 	}
-	if call == nil || alwaysFails(call.Call.StaticCallee()) {
+	if call == nil || AlwaysFails(call.Call.StaticCallee()) {
 		return 0, false
 	}
 	if isNil != (test.Op == token.EQL) {
@@ -90,8 +90,8 @@ func successStep(branch *ssa.If) (step int, ok bool) {
 	return 0, true
 }
 
-// alwaysFails reports whether each return of fn gives a new error, as in a method that is not implemented.
-func alwaysFails(fn *ssa.Function) bool {
+// AlwaysFails reports whether each return of fn gives a new error, as in a method that is not implemented.
+func AlwaysFails(fn *ssa.Function) bool {
 	if fn == nil || len(fn.Blocks) == 0 {
 		return false
 	}
@@ -108,8 +108,17 @@ func alwaysFails(fn *ssa.Function) bool {
 // which stop is true and takes no step for which blocked is true. blocked can be nil. open is nil if such a run surely exists. Otherwise it is a
 // branch that possibly prevents this, and holds is the result that the way needs. found is false if there is no way.
 func (r *Results) WayToReturn(from ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (open *ssa.If, holds, found bool) {
+	return r.wayPast(from, isReturn, stop, blocked)
+}
+
+// WayPast is WayToReturn for a run that gets from the instruction from to the instruction to of the same function.
+func (r *Results) WayPast(from, to ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (open *ssa.If, holds, found bool) {
+	return r.wayPast(from, func(instr ssa.Instruction) bool { return instr == to }, stop, blocked)
+}
+
+func (r *Results) wayPast(from ssa.Instruction, end, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (open *ssa.If, holds, found bool) {
 	w := r.after(from)
-	w.end, w.stop = isReturn, stop
+	w.end, w.stop = end, stop
 	if known := w.blocked; blocked != nil {
 		w.blocked = func(from, to *ssa.BasicBlock) bool { return known(from, to) || blocked(from, to) }
 	}
@@ -129,6 +138,18 @@ func (r *Results) WayTo(from, to ssa.Instruction, free func(branch *ssa.If, hold
 		return r.search(w, to.Parent().Blocks[0], 0)
 	}
 	return r.find(w, from)
+}
+
+// Fails reports whether the instruction runs only after a result of a call that something outside of the program decides, such as
+// the error of a query. The nearest condition around the instruction tells this.
+func (r *Results) Fails(instr ssa.Instruction) bool {
+	for b := instr.Block(); len(b.Preds) == 1; b = b.Preds[0] {
+		from := b.Preds[0]
+		if branch, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If); ok {
+			return r.outside(branch.Cond, from)
+		}
+	}
+	return false
 }
 
 // after returns a way that takes no step against the conditions around the instruction from.

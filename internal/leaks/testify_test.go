@@ -97,3 +97,56 @@ func Other(t require.TestingT, name string, other error) {
 		report.RuleHTTPBodyLeak: true,
 	}}), "p")
 }
+
+// TestChecksError is TestRequiresError for the package check.
+func TestChecksError(t *testing.T) {
+	t.Parallel()
+	dir := analyzertest.WriteFiles(t, map[string]string{
+		"gopkg.in/check.v1/check.go": `package check
+
+type C struct{}
+
+type Checker interface{ Check() bool }
+
+var Equals, IsNil, NotNil, ErrorMatches Checker
+
+func (c *C) Assert(obtained any, checker Checker, args ...any)     {}
+func (c *C) Check(obtained any, checker Checker, args ...any) bool { return true }
+`,
+		"p/p.go": `package p
+
+import (
+	"os"
+
+	. "gopkg.in/check.v1"
+)
+
+func Missing(c *C, name string) {
+	_, err := os.Open(name)
+	c.Assert(err, Equals, os.ErrNotExist)
+	_, err = os.Open(name + "2")
+	c.Check(err, NotNil)
+	_, err = os.Open(name + "3")
+	c.Assert(err, ErrorMatches, ".*missing")
+}
+
+func Found(c *C, name string) {
+	_, err := os.Open(name) // want "is not closed"
+	c.Assert(err, IsNil)
+}
+
+func FoundEqual(c *C, name string) {
+	_, err := os.Open(name) // want "is not closed"
+	c.Assert(err, Equals, nil)
+}
+
+// The assertion is about another error.
+func Other(c *C, name string, other error) {
+	_, err := os.Open(name) // want "is not closed"
+	c.Assert(err, IsNil)
+	c.Assert(other, NotNil)
+}
+`,
+	})
+	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleResourceLeak: true}}), "p")
+}

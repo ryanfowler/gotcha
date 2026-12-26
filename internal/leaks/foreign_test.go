@@ -80,7 +80,11 @@ func (p *Pool) Begin() (pgx.Tx, error)               { return nil, nil }
 
 type Conn interface{ Close() error }
 type Client struct{ Conn }
-type ClientConfig struct{}
+type PublicKey interface{ Type() string }
+type ClientConfig struct {
+	User            string
+	HostKeyCallback func(host string, key PublicKey) error
+}
 
 func (c *Client) Run(command string) error
 
@@ -248,6 +252,36 @@ func GoodRemoteInLiteral(addr string) error {
 		}
 	}()
 	return client.Run("true")
+}
+
+// The login never succeeds.
+func GoodKeyOnly(addr string) (found ssh.PublicKey) {
+	_, _ = ssh.Dial("tcp", addr, &ssh.ClientConfig{
+		User: "test",
+		HostKeyCallback: func(_ string, key ssh.PublicKey) error {
+			found = key
+			return errors.New("only the key is wanted")
+		},
+	})
+	return found
+}
+
+func BadChangedConfig(addr string) {
+	config := &ssh.ClientConfig{HostKeyCallback: func(_ string, _ ssh.PublicKey) error { return errors.New("refuse") }}
+	allow(config)
+	_, _ = ssh.Dial("tcp", addr, config) // want "the SSH connection from Dial is not closed"
+}
+
+func allow(config *ssh.ClientConfig) { config.HostKeyCallback = nil }
+
+func BadKey(addr string) (found ssh.PublicKey) {
+	_, _ = ssh.Dial("tcp", addr, &ssh.ClientConfig{ // want "the SSH connection from Dial is not closed"
+		HostKeyCallback: func(_ string, key ssh.PublicKey) error {
+			found = key
+			return nil
+		},
+	})
+	return found
 }
 
 func BadRemote(addr string) error {

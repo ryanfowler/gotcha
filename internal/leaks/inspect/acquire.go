@@ -160,13 +160,45 @@ func (a *Acquisition) requiresError(call *ssa.Call) bool {
 	}
 	switch callee.Object().Pkg().Path() {
 	case "github.com/stretchr/testify/require", "github.com/stretchr/testify/assert":
+	case "gopkg.in/check.v1", "github.com/go-check/check":
+		return a.checksError(&call.Call)
 	default:
 		return false
 	}
 	switch strings.TrimSuffix(callee.Name(), "f") {
 	case "Error", "ErrorIs", "ErrorAs", "ErrorContains", "EqualError":
 		// The first argument is the test, or the receiver.
-		return len(call.Call.Args) > 1 && call.Call.Args[1] == a.Err
+		return len(call.Call.Args) > 1 && a.isError(call.Call.Args[1])
+	}
+	return false
+}
+
+// isError reports whether v is the error of a. A closure can keep the variable of the error in memory.
+func (a *Acquisition) isError(v ssa.Value) bool {
+	return v == a.Err || slices.Contains(LoadsOf(a.Err), v)
+}
+
+// checksError is requiresError for the package check, as in
+//
+//	c.Assert(err, Equals, cache.ErrMiss)
+func (a *Acquisition) checksError(call *ssa.CallCommon) bool {
+	args := ArgsOf(call)
+	if name := call.StaticCallee().Name(); name != "Assert" && name != "Check" || len(args) < 3 || !a.isError(args[1]) {
+		return false
+	}
+	load, ok := args[2].(*ssa.UnOp)
+	if !ok {
+		return false
+	}
+	checker, ok := load.X.(*ssa.Global)
+	if !ok || checker.Pkg != call.StaticCallee().Pkg {
+		return false
+	}
+	switch checker.Name() {
+	case "NotNil", "ErrorMatches":
+		return true
+	case "Equals", "DeepEquals":
+		return len(args) > 3 && ErrorGlobal(args[3]) != nil
 	}
 	return false
 }
@@ -347,6 +379,8 @@ func FailedEdges(err ssa.Value) []Edge {
 				if !engine.IsNilConst(call.Call.Args[1]) {
 					edges = append(edges, BoolEdges(call, true)...)
 				}
+			case "os.IsNotExist", "os.IsExist", "os.IsPermission", "os.IsTimeout":
+				edges = append(edges, BoolEdges(call, true)...)
 			case "errors.As":
 				edges = append(edges, BoolEdges(call, true)...)
 				if target, ok := call.Call.Args[1].(*ssa.MakeInterface); ok {
@@ -388,6 +422,14 @@ func BoolEdges(v ssa.Value, value bool) []Edge {
 		case *ssa.UnOp:
 			if x.Op == token.NOT {
 				edges = append(edges, BoolEdges(x, !value)...)
+			}
+		case *ssa.BinOp:
+			other, ok := x.Y.(*ssa.Const)
+			if !ok {
+				other, ok = x.X.(*ssa.Const)
+			}
+			if ok && other.Value != nil && (x.Op == token.EQL || x.Op == token.NEQ) {
+				edges = append(edges, BoolEdges(x, value == (constant.BoolVal(other.Value) == (x.Op == token.EQL)))...)
 			}
 		case *ssa.If:
 			side := 1
@@ -793,6 +835,9 @@ search:
 		first := 0
 		if a.Outcomes != nil {
 			at.Kind, first = a.Outcomes.Step(b)
+			if a.asksAboutError(b) {
+				at.Kind = outcome.All
+			}
 		}
 		for i, succ := range b.Succs {
 			if UnreachableBlock(succ) || !cur.st.again && blocked(b, succ) || slices.Contains(a.Endless, Edge{b, succ}) ||
@@ -861,6 +906,39 @@ search:
 		return nil, "unknown: ownership handed to unknown use", hitUnknownPos
 	}
 	return nil, "", token.NoPos
+}
+
+// asksAboutError reports whether the branch at the end of b asks a function about the error of a. The answer is possibly known
+// for a nil error, although one of the steps stops a test:
+//
+//	_, err := listen(addr)
+//	if !isAddrInUse(err) {
+//		t.Fatal("the address is free")
+//	}
+func (a *Acquisition) asksAboutError(b *ssa.BasicBlock) bool {
+	branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+	return ok && a.Err != nil && a.isAnswer(branch.Cond, 5)
+}
+
+// isAnswer reports whether v is the answer of a function to a question about the error of a. FailedEdges knows the answers of the
+// packages os and errors. depth limits the search.
+func (a *Acquisition) isAnswer(v ssa.Value, depth int) bool {
+	if depth == 0 {
+		return false
+	}
+	switch x := v.(type) {
+	case *ssa.UnOp:
+		return x.Op == token.NOT && a.isAnswer(x.X, depth-1)
+	case *ssa.BinOp:
+		return IsBasic(x.X.Type(), types.IsBoolean) && (a.isAnswer(x.X, depth-1) || a.isAnswer(x.Y, depth-1))
+	case *ssa.Phi:
+		return slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool { return a.isAnswer(edge, depth-1) })
+	case *ssa.Call:
+		callee := x.Call.StaticCallee()
+		known := callee != nil && callee.Pkg != nil && (callee.Pkg.Pkg.Path() == "os" || callee.Pkg.Pkg.Path() == "errors")
+		return !known && slices.ContainsFunc(x.Call.Args, a.isError)
+	}
+	return false
 }
 
 // initialPhiMasks propagates phi-carrying-edge masks from a.call through

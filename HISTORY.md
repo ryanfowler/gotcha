@@ -640,6 +640,16 @@ Of the opt-in rules, `typed-nil-error` had 70 findings in correct code of one pr
 `Newf` gives nil only for one code, and the callers give a different constant. `append-after-zeros` had 1 (caddyui):
 the empty elements belong to a different list. Both patterns got a correction.
 
+A twenty-first first run used 84 other projects with few dependencies, and only the rules whose findings can be
+`proven`. 10 of the projects have packages that do not compile. The review covered all 133 `proven` findings, in 38
+projects. 7 were in correct code, all in tests that expect an error. These are 3 patterns, and each got a correction:
+
+- `resource-leak`: an assertion of the package `check`, such as `c.Assert(err, Equals, ErrMiss)`, shows that the call
+  failed (chisel, 5 findings).
+- `resource-leak`: an SSH login never succeeds if its `HostKeyCallback` always gives an error (sake).
+- `resource-leak`: the test continues only if a function such as `isAddrInUse` accepts the error (gonc). The finding is
+  now `likely`.
+
 `resource-leak` also knows the connections, clients, and cursors of common packages, such as
 gRPC, WebSocket, SSH, AMQP, etcd, and MongoDB. On 24 local projects and 84 projects of the
 earlier first runs, these resources gave 31 findings. The rule now knows the correct code of
@@ -1852,6 +1862,9 @@ The analysis changed in these ways:
   complete corpus, 2 real findings changed to `likely`. A test runs a program with the defect for each rule that can be
   `proven`, and a similar correct program. It showed that `readonly-mutation` took a string from `unsafe.String` as memory
   that is always read-only, and that a late `t.Log` does not always panic.
+- `nil-error-use` and `nil-result-use` can be `proven`. In the complete corpus, this gives 3 proofs, and all are real defects
+  (bbolt, grpc-go, syncthing). The other findings of `nil-error-use` now name the condition that is not certain. One of them
+  never occurs (consul): `fmt.Fprint` gives an error for each short write.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

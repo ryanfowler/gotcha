@@ -44,7 +44,8 @@
         "file": "db.go",
         "symbol": "Open",
         "code": "lg.Errorf(\"failed to get db file's stats (%s): %v\", path, err)",
-        "why": "Stat gives statErr, but the log gets err, which is nil. The log does not show the cause."
+        "why": "Stat gives statErr, but the log gets err, which is nil. The log does not show the cause.",
+        "proven": true
       },
       {
         "rule": "lost-deferred-error",
@@ -357,7 +358,8 @@
         "file": "interop/grpclb_fallback/client_linux.go",
         "symbol": "dialTCPUserTimeout",
         "code": "errorLog.Fatalf(\"control error setting sockopt TCP_USER_TIMEOUT: %v\", syscallErr)",
-        "why": "The code examines controlErr, but the log gets syscallErr, which is nil here."
+        "why": "The code examines controlErr, but the log gets syscallErr, which is nil here.",
+        "proven": true
       }
     ]
   },
@@ -1512,7 +1514,8 @@
         "file": "cmd/strelaysrv/pool.go",
         "symbol": "poolHandler",
         "code": "log.Printf(\"Joined pool %s, failed to deserialize response: %v\", pool, err)",
-        "why": "The error of json.Unmarshal is in an inner variable. The log gets the outer err, which is nil."
+        "why": "The error of json.Unmarshal is in an inner variable. The log gets the outer err, which is nil.",
+        "proven": true
       },
       {
         "rule": "nil-error-use",
