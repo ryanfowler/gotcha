@@ -174,6 +174,10 @@ type entry struct {
 	// Through names the functions of other packages that get Func before it gets requests. One
 	// of them can hold a lock; see Summary.Gates.
 	Through []string `json:"th,omitempty"`
+	// Within names the functions of the package that call Func and do not surely hold a lock.
+	Within []string `json:"w,omitempty"`
+	// gated is true if one of them possibly holds a lock; see Program.gate.
+	gated bool
 }
 
 // root names a shared object by the type of a parameter that leads to it. An

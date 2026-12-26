@@ -803,7 +803,7 @@ func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 	})
 	rep := clitest.JSONReport(t, "--enable=request-race,lazy-init-race", "./...")
 	lazy := map[string]bool{"(*server).tryLate": true, "(*State).Lazy": true, "(*State).UseWarm": true, "useConfig": true, "useReset": true, "usePanic": true}
-	likely := map[string]bool{"(*server).tryLate": true, "page": true, "useReset": true, "usePanic": true, "(*State).Lazy": true, "(*State).UseWarm": true, "useConfig": true, "(*server).hash": true, "(account).sum": true, "(*server).visit": true, "(*server).visitFound": true, "(*user).miss": true}
+	likely := map[string]bool{"(*server).tryLate": true, "(*server).sometimes": true, "page": true, "useReset": true, "usePanic": true, "(*State).Lazy": true, "(*State).UseWarm": true, "useConfig": true, "(*server).hash": true, "(account).sum": true, "(*server).visit": true, "(*server).visitFound": true, "(*user).miss": true}
 	want := map[string]string{ // the function to the consequence
 		"(*server).hash":        report.ConsequenceCorruption,
 		"(account).sum":         report.ConsequenceCorruption,

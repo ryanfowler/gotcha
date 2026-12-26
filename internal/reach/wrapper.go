@@ -37,9 +37,9 @@ func newWrappers(res *lockset.Result) wrappers {
 
 // lock reports whether the use of the handler v in instr leads only to calls of v with a
 // lock held. The code of other packages can also hold a lock: through names their functions
-// that get v, or a handler that such a function makes of v. It also names the functions of the package that call v without a
+// that get v, or a handler that such a function makes of v. within names the functions of the package that call v without a
 // lock that they surely hold: gates tells whether they, or their callers, possibly hold one.
-func (s *summarizer) lock(v ssa.Value, instr ssa.Instruction) (locked bool, through []string) {
+func (s *summarizer) lock(v ssa.Value, instr ssa.Instruction) (locked bool, through, within []string) {
 	f := &follower{wrappers: s.wrappers, seen: make(map[place]bool)}
 	locked = f.use(place{v: v}, instr) && f.called
 	if s.leaf(v) {
@@ -47,7 +47,7 @@ func (s *summarizer) lock(v ssa.Value, instr ssa.Instruction) (locked bool, thro
 			s.known[site] = true
 		}
 	}
-	return locked, f.through
+	return locked, f.through, f.within
 }
 
 // gates finds the functions that possibly hold a lock while they call a request handler that they
@@ -327,6 +327,7 @@ type follower struct {
 	seen    map[place]bool
 	called  bool                  // a call was found
 	through []string              // see lock
+	within  []string              // see lock
 	gets    []ssa.CallInstruction // the calls that pass the handler
 }
 
@@ -438,7 +439,7 @@ func (f *follower) call(p place, x ssa.CallInstruction) bool {
 		if i >= 0 && !fi.Calls[i].Async && fi.Calls[i].Held.MustHold() {
 			return true
 		}
-		f.through = append(f.through, claim.FuncID(engine.Frame(x.Parent())))
+		f.within = append(f.within, claim.FuncID(engine.Frame(x.Parent())))
 		return false
 	}
 	if b, ok := common.Value.(*ssa.Builtin); ok {

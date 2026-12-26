@@ -140,6 +140,8 @@ type binding struct {
 	// guarded is true if other runs of a caller possibly cannot make this run
 	// at the same time; see guards.
 	guarded bool
+	// gated is true if the code around the handler possibly holds a lock during the run.
+	gated bool
 	// again is true if the goroutine of loop makes the run again and again.
 	again bool
 	// single is true if the run is in a goroutine that a request starts only if
@@ -403,6 +405,7 @@ func (p *Program) gate(summaries []*Summary) {
 	for i := range p.entries {
 		e := &p.entries[i]
 		e.Locked = e.Locked || slices.ContainsFunc(e.Through, holds)
+		e.gated = slices.ContainsFunc(e.Within, holds)
 	}
 }
 
@@ -616,10 +619,12 @@ func (p *Program) knows(fn symID, b binding) bool {
 		for _, guarded := range []bool{false, b.guarded} {
 			for _, again := range []bool{true, b.again} {
 				for _, assumed := range []bool{false, b.assumed} {
-					k := b
-					k.held, k.guarded, k.again, k.assumed = held, guarded, again, assumed
-					if _, ok := p.shared[fn][k]; ok {
-						return true
+					for _, gated := range []bool{false, b.gated} {
+						k := b
+						k.held, k.guarded, k.again, k.assumed, k.gated = held, guarded, again, assumed, gated
+						if _, ok := p.shared[fn][k]; ok {
+							return true
+						}
 					}
 				}
 			}
@@ -658,7 +663,7 @@ func (p *Program) findShared() {
 				l.fn = p.syms.id("a goroutine of a library") // one for all of them: they are possibly never at the same time
 			}
 		}
-		bind(fnID, binding{param: noParam, loop: l, held: held, again: e.Again}, origin{handler: fnID, loop: e.Loop})
+		bind(fnID, binding{param: noParam, loop: l, held: held, gated: e.gated, again: e.Again}, origin{handler: fnID, loop: e.Loop})
 		// A request can make a handler for itself only. Other requests do
 		// not use the objects of such a handler.
 		if p.serving[e.In] {
@@ -666,7 +671,7 @@ func (p *Program) findShared() {
 		}
 		for i, r := range e.Frame {
 			if r.Type != "" {
-				bind(fnID, binding{param: int32(i), root: p.syms.id(r.Type), path: p.syms.id(r.Path), of: p.syms.id(r.Of), loop: l, held: held, again: e.Again}, origin{handler: fnID, loop: e.Loop})
+				bind(fnID, binding{param: int32(i), root: p.syms.id(r.Type), path: p.syms.id(r.Path), of: p.syms.id(r.Of), loop: l, held: held, gated: e.gated, again: e.Again}, origin{handler: fnID, loop: e.Loop})
 			}
 		}
 	}

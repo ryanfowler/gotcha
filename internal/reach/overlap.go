@@ -97,7 +97,7 @@ func (p *Program) shown(m meeting, use, change claim.Access) claim.Shown {
 		claim.KnownCode:    !m.a.assumed && !m.b.assumed,
 		claim.SameTime:     true,
 		claim.NoLock:       !excluded,
-		claim.NoGate:       !p.gated || m.a.loop != loop{} || m.b.loop != loop{},
+		claim.NoGate:       !(p.gated || m.a.gated && m.b.gated) || m.a.loop != loop{} || m.b.loop != loop{},
 		claim.NoOrder:      !guarded && !otherwise && use.After == engine.NoWait && change.After == engine.NoWait,
 	}
 }
@@ -120,6 +120,7 @@ type object struct {
 	loop        loop
 	held        claim.Locks // see binding
 	guarded     bool        // see binding
+	gated       bool        // see binding
 	again       bool        // see binding
 	assumed     bool        // see binding
 	single      bool        // see binding
@@ -197,7 +198,7 @@ func (p *Program) findArrivals(at claim.Place) []arrival {
 	}
 	byObject := make(map[object]origin)
 	for b, from := range bindings {
-		o := object{of: b.of, held: b.held, guarded: b.guarded, loop: b.loop, again: b.again, single: b.single, assumed: b.assumed}
+		o := object{of: b.of, held: b.held, guarded: b.guarded, gated: b.gated, loop: b.loop, again: b.again, single: b.single, assumed: b.assumed}
 		var root, path string
 		switch {
 		case at.Object.Global != "" && b.param == noParam:
@@ -228,6 +229,7 @@ func (p *Program) findArrivals(at claim.Place) []arrival {
 			falseFirst(a.locked(), b.locked()),
 			cmp.Compare(a.held, b.held),
 			falseFirst(a.guarded, b.guarded),
+			falseFirst(a.gated, b.gated),
 			falseFirst(a.again, b.again),
 			falseFirst(a.single, b.single),
 			falseFirst(a.assumed, b.assumed),

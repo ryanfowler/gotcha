@@ -143,7 +143,7 @@ type summarizer struct {
 // enter adds an entry that the summary does not have yet.
 func (s *summarizer) enter(e entry) {
 	if slices.ContainsFunc(s.entered[e.Func], func(o entry) bool {
-		return o.In == e.In && o.Loop == e.Loop && o.Event == e.Event && o.Again == e.Again && o.InTurn == e.InTurn && o.Locked == e.Locked && slices.Equal(o.Through, e.Through) && slices.Equal(o.Frame, e.Frame)
+		return o.In == e.In && o.Loop == e.Loop && o.Event == e.Event && o.Again == e.Again && o.InTurn == e.InTurn && o.Locked == e.Locked && slices.Equal(o.Through, e.Through) && slices.Equal(o.Within, e.Within) && slices.Equal(o.Frame, e.Frame)
 	}) {
 		return
 	}
@@ -423,7 +423,7 @@ func (s *summarizer) box(in string, box *ssa.MakeInterface) {
 	s.boxed(in, box)
 	if handler := s.record(t); handler != "" && !fromIO(box.Type()) && !onlyPrinted(box) {
 		e := entry{Func: handler, Frame: []root{{Type: typeName(t), Of: valueName(box.X, launchOfUse(box))}}, In: in}
-		e.Locked, e.Through = s.lock(box.X, box)
+		e.Locked, e.Through, e.Within = s.lock(box.X, box)
 		s.enter(e)
 	}
 }
@@ -506,7 +506,7 @@ func (s *summarizer) value(in string, v ssa.Value, instr ssa.Instruction) {
 		return // the instruction that uses the method value shows its receiver
 	}
 	e := entry{Func: claim.FuncID(target), In: in}
-	e.Locked, e.Through = s.lock(v, instr)
+	e.Locked, e.Through, e.Within = s.lock(v, instr)
 	if target.Parent() != nil {
 		for _, p := range engine.Frame(target).Params {
 			e.Frame = append(e.Frame, root{Type: typeName(p.Type()), Of: valueName(p, launchOfUse(instr))})
