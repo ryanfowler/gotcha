@@ -132,19 +132,23 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
 			c := &checker{
-				pass:        pass,
-				cfg:         cfg,
-				prog:        prog,
-				locks:       make(map[*ssa.Function]*lockset.FuncAccesses),
-				orders:      newOrders(pass, prog),
-				reported:    make(map[token.Pos]bool),
-				pairs:       make(map[[2]token.Pos]bool),
-				flows:       make(map[*ssa.Function]*flow),
-				summaries:   make(map[summaryKey]*summary),
-				contexts:    make(map[*ssa.Function]int),
-				sameResults: make(map[*ssa.Function]*engine.Location),
-				meter:       newMeter(cfg),
-				reached:     make(map[summaryKey]map[*ssa.Function]bool),
+				pass:   pass,
+				cfg:    cfg,
+				prog:   prog,
+				locks:  make(map[*ssa.Function]*lockset.FuncAccesses),
+				orders: newOrders(pass, prog),
+				summaryState: summaryState{
+					flows:       make(map[*ssa.Function]*flow),
+					summaries:   make(map[summaryKey]*summary),
+					contexts:    make(map[*ssa.Function]int),
+					sameResults: make(map[*ssa.Function]*engine.Location),
+					reached:     make(map[summaryKey]map[*ssa.Function]bool),
+				},
+				reportState: reportState{
+					reported: make(map[token.Pos]bool),
+					pairs:    make(map[[2]token.Pos]bool),
+					meter:    newMeter(cfg),
+				},
 			}
 			c.baseLocator = engine.Locator{Stable: c.stable, StableMap: c.stableMap, Result: c.resultLocation}
 			if cfg.FactsOnly {
@@ -214,7 +218,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	}
 }
 
-// checker holds the state of one pass.
+// checker holds the state of one pass, grouped by subsystem.
 type checker struct {
 	pass   *analysis.Pass
 	cfg    Config
@@ -224,45 +228,56 @@ type checker struct {
 	infos  map[*ssa.Function]*lockset.FuncInfo // nil if the pass makes only facts
 	orders *orders
 
+	summaryState
+	syncState
+	cacheState
+	reportState
+}
+
+// summaryState holds per-function flow, interprocedural summary, and selective
+// refinement caches.
+type summaryState struct {
+	flows            map[*ssa.Function]*flow
+	summaries        map[summaryKey]*summary
+	buffers          [][]access            // see takeBuffer
+	contexts         map[*ssa.Function]int // the number of contexts of each function in summaries
+	refinedContexts  map[*ssa.Function]int // same for refinedSummaries
+	sameResults      map[*ssa.Function]*engine.Location
+	reached          map[summaryKey]map[*ssa.Function]bool // see runs
+	special          []*summary                            // summaries that have a context and goroutines
+	refined          bool                                  // true while selectively refining a truncated starter
+	refinements      int                                   // number of selective refinements performed in this package
+	refinedSummaries map[summaryKey]*summary               // shared refined summary cache per package
+}
+
+// syncState holds lazily computed channel, WaitGroup, pool, confinement, and
+// goroutine-starter metadata for the package.
+type syncState struct {
+	fieldChans   map[engine.FieldKey]*fieldChanInfo       // closed-world unexported channel fields
+	starterFns   map[*ssa.Function]bool                   // functions that start a goroutine, directly or via callees
+	singleCalls  map[*ssa.Function]*ssa.Call              // lazy direct call index; nil entries have multiple calls
+	stableMaps   map[*ssa.MakeMap]bool                    // cached immutable-after-init local maps
+	localWGs     map[*ssa.Alloc]*localWGInfo              // cached local WaitGroup inspections
+	fieldWGs     map[engine.FieldKey]*fieldWGInfo         // closed-world unexported WaitGroup fields
+	initInv      *initInvariants                          // constructor invariants for unexported structs
+	poolWrappers map[*ssa.Function]int                    // local sync.Pool.Put wrappers -> param index
+	confinedObjs map[*ssa.Function]*confined              // see confinedIn
+	called       map[*ssa.Function]map[*ssa.Function]bool // see calls
+	audiences    map[audienceKey]*audience                // see audience
+	idle         *bool                                    // see waitsForIdle
+}
+
+// cacheState holds memoized lookup tables for stability, locks, branches, and
+// FileSet positions.
+type cacheState struct {
 	// reassigned and reassignedGlobals hold the fields and package
 	// variables that the package changes after construction. Memory
 	// behind such a pointer is not the same memory at two times.
 	reassigned        map[engine.FieldKey]bool
 	reassignedGlobals map[*ssa.Global]bool
-
-	flows     map[*ssa.Function]*flow
-	summaries map[summaryKey]*summary
-	buffers   [][]access            // see takeBuffer
-	contexts  map[*ssa.Function]int // the number of contexts of each function in summaries
-	// refinedContexts is the same for refinedSummaries.
-	refinedContexts map[*ssa.Function]int
-	sameResults     map[*ssa.Function]*engine.Location // see sameResult
-	meter           *meter                             // nil if the measurement is off; see silence.go
 	// looseGlobals and looseFields are filled by findLooseCells.
-	looseGlobals     map[*ssa.Global]bool
-	looseFields      map[engine.FieldKey]bool
-	reached          map[summaryKey]map[*ssa.Function]bool // see runs
-	special          []*summary                            // the summaries that have a context and goroutines
-	fieldChans       map[engine.FieldKey]*fieldChanInfo    // lazily computed closed-world unexported channel fields
-	starterFns       map[*ssa.Function]bool                // functions that start a goroutine, directly or via callees
-	singleCalls      map[*ssa.Function]*ssa.Call           // lazy direct call index; nil entries have multiple calls
-	stableMaps       map[*ssa.MakeMap]bool                 // cached immutable-after-init local maps
-	localWGs         map[*ssa.Alloc]*localWGInfo           // cached local WaitGroup inspections
-	fieldWGs         map[engine.FieldKey]*fieldWGInfo      // lazily computed closed-world unexported WaitGroup fields
-	initInv          *initInvariants                       // lazily computed constructor invariants for unexported structs
-	poolWrappers     map[*ssa.Function]int                 // local sync.Pool.Put wrappers -> param index
-	refined          bool                                  // true while selectively refining a truncated starter
-	refinements      int                                   // number of selective refinements performed in this package
-	refinedSummaries map[summaryKey]*summary               // shared refined summary cache per package
-
-	confinedObjs map[*ssa.Function]*confined              // see confinedIn
-	called       map[*ssa.Function]map[*ssa.Function]bool // see calls
-	audiences    map[audienceKey]*audience                // see audience
-	idle         *bool                                    // see waitsForIdle
-
-	reported map[token.Pos]bool
-	pairs    map[[2]token.Pos]bool // the races that have a finding
-	findings []claim.Finding
+	looseGlobals map[*ssa.Global]bool
+	looseFields  map[engine.FieldKey]bool
 
 	// Cached base locator for ctx == nil, avoiding per-call method-value
 	// closure allocations for c.stable and c.stableMap.
@@ -284,6 +299,14 @@ type checker struct {
 	lastFile *token.File
 	lastBase token.Pos
 	lastEnd  token.Pos
+}
+
+// reportState holds deduplication sets, collected findings, and silence metrics.
+type reportState struct {
+	meter    *meter // nil if the measurement is off; see silence.go
+	reported map[token.Pos]bool
+	pairs    map[[2]token.Pos]bool // the races that have a finding
+	findings []claim.Finding
 }
 
 // findReassigned fills reassigned and reassignedGlobals.
