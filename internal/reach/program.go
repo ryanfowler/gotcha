@@ -73,7 +73,8 @@ type Program struct {
 	dynamic    map[string]bool     // see Summary.Dynamic
 	refs       map[string][]string // see Summary.Refs
 	duringInit map[string]bool     // see runsInInit; nil before the first use
-	running    map[string]bool     // see neverRuns; nil before the first use
+	running    map[string]bool     // see runsHere; nil before the first use
+	callable   map[string]bool     // see neverRuns; nil before the first use
 	given      map[privateKey]bool // the places in Summary.Shares
 	sharing    map[privateKey]bool // see findSharing; nil before the first use
 	// passed holds the functions of values that not only tests use.

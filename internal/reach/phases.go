@@ -92,19 +92,31 @@ func (p *Program) disjoint(c *claim.Claim) bool {
 // runsInInit reports whether an init function, or a goroutine that it starts, possibly runs the function fn.
 func (p *Program) runsInInit(fn string) bool {
 	if p.duringInit == nil {
-		p.duringInit = p.named(slices.DeleteFunc(sorted(p.refs), func(fn string) bool { return !isInit(fn) }))
+		p.duringInit = p.named(p.functions(isInit))
 	}
 	return p.duringInit[fn]
 }
 
-// neverRuns reports whether no command of the program can come to the function fn. Each function that other programs can call also
-// counts as a start.
-func (p *Program) neverRuns(fn string) bool {
+// runsHere reports whether a command of the program, or an init function, can come to the function fn. The program then shows the
+// calls of fn that count: a function that only other programs run has callers that no summary shows.
+func (p *Program) runsHere(fn string) bool {
 	if p.running == nil {
-		starts := func(fn string) bool { return isInit(fn) || p.commands[fn] || !p.onlyHere(fn) }
-		p.running = p.named(slices.DeleteFunc(sorted(p.refs), func(fn string) bool { return strings.HasPrefix(fn, ofType) || !starts(fn) }))
+		p.running = p.named(p.functions(func(fn string) bool { return isInit(fn) || p.commands[fn] }))
 	}
-	return p.onlyHere(fn) && !p.running[fn]
+	return p.running[fn]
+}
+
+// neverRuns reports whether no command, no init function and no other program can come to the function fn.
+func (p *Program) neverRuns(fn string) bool {
+	if p.callable == nil {
+		p.callable = p.named(p.functions(func(fn string) bool { return !p.onlyHere(fn) }))
+	}
+	return !p.callable[fn] && !p.runsHere(fn) && p.onlyHere(fn)
+}
+
+// functions returns the functions that name other functions and for which keep is true, in a fixed order.
+func (p *Program) functions(keep func(fn string) bool) []string {
+	return slices.DeleteFunc(sorted(p.refs), func(fn string) bool { return strings.HasPrefix(fn, ofType) || !keep(fn) })
 }
 
 // addThreads adds the goroutines that can come to a place with an object that other goroutines possibly know. It returns false if
@@ -131,7 +143,7 @@ func (p *Program) addThreads(at claim.Place, out threads) bool {
 			out[thread{fn: mainThread}] = true
 		case len(s.starters[at.Func]) > 0:
 			out[thread{at.Func, at.Object}] = true
-		case !p.neverRuns(at.Func) && !slices.ContainsFunc(s.callers[at.Func], func(c incoming) bool { return !p.neverRuns(c.Caller) }):
+		case !p.neverRuns(at.Func) && (len(s.callers[at.Func]) == 0 || !p.runsHere(at.Func)):
 			return false // a different program can call it, or a call that the summaries do not show
 		}
 		for _, c := range s.callers[at.Func] {

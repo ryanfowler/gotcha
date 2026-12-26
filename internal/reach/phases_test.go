@@ -154,6 +154,15 @@ func main() { sub.Set() }
 		{"other programs can call the function that calls the reader", `
 func main() { sub.Set() } // unused in sub calls sub.Read
 `, false},
+		{"other programs can call a recursive function", `
+func main() { sub.Set() } // sub.Walk
+`, false},
+		{"other programs can call a function of a cycle", `
+func main() { sub.Set() } // sub.Visit
+`, false},
+		{"a function of a cycle that main calls", `
+func main() { sub.Set(); sub.Visit() }
+`, true},
 		{"one goroutine of a group", `
 func main() { var wg sync.WaitGroup; wg.Go(func() { run() }); wg.Wait() }
 func run() { global.set(); global.get() }
@@ -282,15 +291,18 @@ func serve(http.ResponseWriter, *http.Request) { global.set(); global.get() }
 			}
 			files := map[string]string{
 				"main/store.go": store, "main/main.go": "package main\n" + imports + tc.code,
-				"sub/sub.go": "package sub\n\nvar n int\n\nfunc Set() { n++ }\nfunc Get() { println(n) }\nfunc Read() { read() }\nfunc read() { println(n) }\nfunc unused() { Read() }\n",
+				"sub/sub.go": "package sub\n\nvar n int\n\nfunc Set() { n++ }\nfunc Get() { println(n) }\nfunc Read() { read() }\nfunc read() { println(n) }\nfunc unused() { Read() }\n" +
+					"func Walk(i int) { if i > 0 { Walk(i - 1) }; println(n) }\nfunc Visit() { visit() }\nfunc visit() { if n > 0 { Visit() } }\n",
 			}
 			summaries := []*Summary{analyzeSummary(t, files, "main")}
 			change, use := "(*main.store).set", "(*main.store).get"
 			if strings.Contains(tc.code, "sub.") {
 				summaries = append(summaries, analyzeSummary(t, files, "sub"))
 				change, use = "sub.Set", "sub.Get"
-				if strings.Contains(tc.code, "sub.Read") {
-					use = "sub.read"
+				for name, reader := range map[string]string{"sub.Read": "sub.read", "sub.Walk": "sub.Walk", "sub.Visit": "sub.visit"} {
+					if strings.Contains(tc.code, name) {
+						use = reader
+					}
 				}
 			}
 			about := &claim.Claim{
