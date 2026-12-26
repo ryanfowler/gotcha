@@ -132,7 +132,7 @@ type summarizer struct {
 // enter adds an entry that the summary does not have yet.
 func (s *summarizer) enter(e entry) {
 	if slices.ContainsFunc(s.entered[e.Func], func(o entry) bool {
-		return o.In == e.In && o.Loop == e.Loop && o.Event == e.Event && o.Again == e.Again && o.Runner == e.Runner && o.Locked == e.Locked && slices.Equal(o.Through, e.Through) && slices.Equal(o.Frame, e.Frame)
+		return o.In == e.In && o.Loop == e.Loop && o.Event == e.Event && o.Again == e.Again && o.InTurn == e.InTurn && o.Locked == e.Locked && slices.Equal(o.Through, e.Through) && slices.Equal(o.Frame, e.Frame)
 	}) {
 		return
 	}
@@ -307,9 +307,8 @@ func (s *summarizer) sharedFrame(start ssa.CallInstruction, fn *ssa.Function, fr
 		return frame // it has the parameters of the function around the literal, which runs before the loop
 	}
 	shared := slices.Clone(frame)
-	loops := s.prog.LoopBlocks(start.Parent())
 	for i, arg := range start.Common().Args {
-		if i < len(shared) && engine.MadeIn(loops, arg) {
+		if i < len(shared) && engine.MadeIn(engine.LoopAround(start), arg) {
 			shared[i] = root{}
 		}
 	}

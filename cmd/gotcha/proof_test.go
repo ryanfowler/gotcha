@@ -153,6 +153,33 @@ func routes() []string {
 	return []string{"/send"}
 }
 `},
+	{name: "listeners", rule: report.RuleProtectedData, code: watcher + `
+func routes() []string {
+	w := &watch{s: store.New()}
+	events.Listen(w.set)
+	events.Listen(w.peek)
+	return []string{"/send"}
+}
+`},
+	{name: "opensessions", code: `
+type session struct{ hits int }
+
+func (s *session) Data(string) { s.hits++ }
+
+func open() events.Session { return &session{} }
+
+func routes() []string {
+	events.KeepSessions(open)
+	return []string{"/send"}
+}
+`},
+	{name: "token", code: counts + `
+func routes() []string {
+	c := &counter{}
+	events.HandleAlone(c.count())
+	return []string{"/send"}
+}
+`},
 	{name: "period", rule: report.RuleProtectedData, shows: "race", code: watcher + `
 func (w *watch) get(http.ResponseWriter, *http.Request) { w.peek("") }
 
@@ -287,6 +314,8 @@ func newQueue() queue {
 type server struct {
 	handler Handler
 	open    func() Session
+	alone   AloneFunc
+	token   chan bool
 	q       queue
 }
 
@@ -321,7 +350,59 @@ func (s *server) serve(session Session, message string) {
 	session.Data(message)
 }
 
+var (
+	sessionsMu sync.Mutex
+	sessions   = make(map[int]Session)
+)
+
+// KeepSessions makes a session for each message, and keeps it in a package variable.
+func KeepSessions(open func() Session) { go (&server{open: open, q: newQueue()}).keepSessions() }
+
+func (s *server) keepSessions() {
+	for id := 0; ; id++ {
+		message, err := s.q.Receive()
+		if err != nil {
+			return
+		}
+		sessionsMu.Lock()
+		sessions[id] = s.open()
+		sessionsMu.Unlock()
+		go s.use(id, message)
+	}
+}
+
+func (s *server) use(id int, message string) {
+	sessionsMu.Lock()
+	session := sessions[id]
+	sessionsMu.Unlock()
+	session.Data(message)
+}
+
+// AloneFunc runs in a goroutine for each message, but only one at a time.
+type AloneFunc func(message string)
+
+func HandleAlone(f AloneFunc) {
+	go (&server{alone: f, token: make(chan bool, 1), q: newQueue()}).runAlone()
+}
+
+func (s *server) runAlone() {
+	for {
+		message, err := s.q.Receive()
+		if err != nil {
+			return
+		}
+		s.token <- true
+		go func() {
+			s.alone(message)
+			<-s.token
+		}()
+	}
+}
+
 type MessageFunc func(message string)
+
+// Listen is OnMessage for a function without a type name.
+func Listen(f func(string)) { OnMessage(MessageFunc(f)) }
 
 var (
 	mu        sync.Mutex

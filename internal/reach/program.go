@@ -620,7 +620,10 @@ func (p *Program) findShared() {
 		fnID := p.syms.id(e.Func)
 		var l loop
 		if e.Loop {
-			l = loop{p.syms.id(cmp.Or(e.Runner, e.Func)), p.syms.id(e.In)}
+			l = loop{fnID, p.syms.id(e.In)}
+			if e.InTurn {
+				l.fn = p.syms.id("a goroutine of a library") // one for all of them: they are possibly never at the same time
+			}
 		}
 		bind(fnID, binding{param: noParam, loop: l, locked: e.Locked, again: e.Again}, origin{handler: fnID, loop: e.Loop})
 		// A request can make a handler for itself only. Other requests do

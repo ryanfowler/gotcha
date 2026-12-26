@@ -16,6 +16,8 @@ const (
 	RunForEvents
 	// RunLocked: the package can hold a lock during the run.
 	RunLocked
+	// RunInTurn: the goroutine can also run other callbacks, one after the other.
+	RunInTurn
 )
 
 // Has reports whether r has all the properties of run.
@@ -27,7 +29,7 @@ func (r CallbackRun) Then(inner CallbackRun) CallbackRun {
 	case !r.Has(RunKnown) || !inner.Has(RunKnown):
 		return 0
 	case inner.Has(RunInGoroutine):
-		return r&^RunLocked | inner // a new goroutine holds no lock
+		return r&^(RunLocked|RunInTurn) | inner // a new goroutine holds no lock
 	}
 	return r | inner
 }
@@ -38,7 +40,8 @@ func (r CallbackRun) Both(o CallbackRun) CallbackRun {
 	if !r.Has(RunKnown) || r&kind != o&kind {
 		return 0
 	}
-	return r&o | (r|o)&RunLocked
+	const doubt = RunLocked | RunInTurn
+	return r&o | (r|o)&doubt
 }
 
 // CallbackSlot tells how a package runs the functions that code puts in a slot: a named function type "pkg.T", a method of

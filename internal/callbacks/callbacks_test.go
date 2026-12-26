@@ -34,7 +34,7 @@ func runsOf(t *testing.T, code string, exports bool) map[string]string {
 
 func describe(run facts.CallbackRun) string {
 	var words []string
-	for i, word := range []string{"", "goroutine", "again", "events", "locked"} {
+	for i, word := range []string{"", "goroutine", "again", "events", "locked", "turn"} {
 		if word != "" && run.Has(1<<i) {
 			words = append(words, word)
 		}
@@ -177,7 +177,115 @@ func (s *Server) handle(c *conn, name string) {
 	c.session.Data(nil)
 	s.open[name].Data(nil)
 }
-`, map[string]string{"Server.Hook": "goroutine again events", "Backend.NewSession": "goroutine again"}},
+`, map[string]string{"Server.Hook": "goroutine again events", "Backend.NewSession": "goroutine again turn"}},
+		{"sessions in a package variable", `
+import "net"
+
+type Session interface{ Data(b []byte) }
+
+var open = map[string]Session{}
+var last Session
+
+func Run(l net.Listener, makes func() Session) {
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		id := c.RemoteAddr().String()
+		open[id] = makes()
+		go handle(id)
+	}
+}
+
+func handle(id string) { open[id].Data(nil) }
+`, map[string]string{"Run": "again"}},
+		{"a field that a later function changes", `
+import "net"
+
+type Hook interface{ Run() }
+
+type Server struct { hook Hook; makes func() Hook }
+
+func (s *Server) Run(l net.Listener) {
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		go s.handle(c)
+	}
+}
+
+func (s *Server) handle(c net.Conn) { s.use(s.hook); s.next() }
+func (s *Server) use(h Hook)        { h.Run() }
+func (s *Server) next()             { s.hook = s.makes() }
+`, map[string]string{"Server.makes": "goroutine again events"}},
+		{"a semaphore in a field", `
+import "net"
+
+type Server struct { one, many chan bool; Handler, Limited func(net.Conn) }
+
+func New() *Server { return &Server{one: make(chan bool, 1), many: make(chan bool, 8)} }
+
+func (s *Server) Run(l net.Listener) {
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		s.one <- true
+		go func() { s.Handler(c); <-s.one }()
+	}
+}
+
+func (s *Server) RunLimited(l net.Listener) {
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		s.many <- true
+		go func() { s.Limited(c); <-s.many }()
+	}
+}
+`, map[string]string{"Server.Handler": "goroutine again turn", "Server.Limited": "goroutine again events"}},
+		{"two servers for one handler", `
+import "net"
+
+type Handler interface{ Serve(net.Conn) }
+
+func Run(l net.Listener, h Handler) {
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		go serve(h, c)
+	}
+}
+
+func RunOne(c net.Conn, h Handler) { go serve(h, c) }
+
+func serve(h Handler, c net.Conn) { h.Serve(c) }
+`, map[string]string{}},
+		{"two loops", `
+func Run(functions []func(), wait chan bool) {
+	for _, f := range functions {
+		f()
+	}
+	for range wait {
+	}
+}
+
+func First(f func(), wait chan bool) {
+	for range 2 {
+		f()
+	}
+	for range wait {
+	}
+}
+`, map[string]string{"First": ""}},
 		{"one goroutine", `
 import "sync"
 
@@ -199,7 +307,7 @@ func (p *Pool) run() {
 }
 
 func (p *Pool) Fail() { p.OnError() }
-`, map[string]string{"Task": "goroutine again", "Pool.OnIdle": "goroutine again locked", "Pool.OnStop": "goroutine"}},
+`, map[string]string{"Task": "goroutine again turn", "Pool.OnIdle": "goroutine again locked turn", "Pool.OnStop": "goroutine turn"}},
 		{"services", `
 import "context"
 
@@ -224,7 +332,7 @@ func (s *service) Serve(ctx context.Context) error { return s.run(ctx) }
 func (s *service) String() string                 { return "" }
 
 func AsService(run func(context.Context) error) Named { return &service{run} }
-`, map[string]string{"Service.Serve": "goroutine", "service.run": "goroutine", "AsService": "goroutine"}},
+`, map[string]string{"Service.Serve": "goroutine turn", "service.run": "goroutine turn", "AsService": "goroutine turn"}},
 		{"one connection at a time", `
 import "net"
 
@@ -241,7 +349,7 @@ func (s *Server) Run(l net.Listener) {
 		go func() { s.Handler(c); <-one }()
 	}
 }
-`, map[string]string{"Server.Handler": "goroutine again"}},
+`, map[string]string{"Server.Handler": "goroutine again turn"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := runsOf(t, tc.code, len(tc.want) > 0)

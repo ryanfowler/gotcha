@@ -23,49 +23,72 @@ type sites struct {
 	own map[*ssa.Parameter]bool
 	// loops holds, for a function literal that is a goroutine for each event, the loop that starts it.
 	loops map[*ssa.Function]map[*ssa.BasicBlock]bool
-	// written holds the fields that the goroutines change.
-	written map[engine.FieldKey]bool
+	// written holds the fields (engine.FieldKey) and the package variables (*ssa.Global) that the goroutines change, or whose
+	// elements they change.
+	written map[any]bool
 	work    []*ssa.Function
 	methods map[string][]*ssa.Function // the results of implementations
 }
 
 func newSites(r *Runs) *sites { return &sites{Runs: r, methods: make(map[string][]*ssa.Function)} }
 
-// slots returns the known runs of the slots. All the calls of a slot must agree.
+// slots returns the known runs of the slots. All the goroutines that run the functions of a slot must agree.
 func (s *sites) slots() []facts.CallbackSlot {
 	calls := s.slotCalls()
 	if len(calls) == 0 {
 		return nil
 	}
-	found := make(map[string]facts.CallbackRun)
-	// A server also starts goroutines that are not for an event. Thus, the events have priority.
-	for _, events := range []bool{true, false} {
-		s.follow(events)
-		for slot, calls := range calls {
-			if found[slot] != 0 {
-				continue
-			}
-			var run facts.CallbackRun
-			for i, call := range calls {
-				next := s.runAt(call)
-				if events && !s.sharedAt(call, call.Common().Value) || !next.Has(facts.RunInGoroutine) || next.Has(facts.RunForEvents) != events {
-					next = 0
-				}
-				if i > 0 {
-					next = run.Both(next)
-				}
-				run = next
-			}
-			if run != 0 {
-				found[slot] = run
-			}
+	ofEvents, ofOthers := s.runs(calls, true), s.runs(calls, false)
+	var out []facts.CallbackSlot
+	for slot := range calls {
+		events, isEvent := ofEvents[slot]
+		others, isOther := ofOthers[slot]
+		run := events
+		switch {
+		case isEvent && isOther:
+			run = 0
+		case isOther:
+			run = others
+		}
+		if run != 0 {
+			out = append(out, facts.CallbackSlot{Slot: slot, Run: run})
 		}
 	}
-	out := make([]facts.CallbackSlot, 0, len(found))
-	for slot, run := range found {
-		out = append(out, facts.CallbackSlot{Slot: slot, Run: run})
-	}
 	slices.SortFunc(out, func(a, b facts.CallbackSlot) int { return strings.Compare(a.Slot, b.Slot) })
+	return out
+}
+
+// runs tells how the goroutines for each event, or the other ones, run the slots. A slot that these goroutines do not run is
+// not in the result. The value is 0 if the runs do not agree.
+func (s *sites) runs(calls map[string][]ssa.CallInstruction, events bool) map[string]facts.CallbackRun {
+	s.follow(events)
+	out := make(map[string]facts.CallbackRun)
+	for slot, calls := range calls {
+		var runs []facts.CallbackRun
+		found := false
+		for _, call := range calls {
+			run := s.runAt(call)
+			if !run.Has(facts.RunInGoroutine) || run.Has(facts.RunForEvents) != events {
+				run = 0
+			}
+			found = found || run != 0
+			if run != 0 && events && !s.sharedAt(call, call.Common().Value) {
+				run = 0
+			}
+			runs = append(runs, run)
+		}
+		if !found {
+			continue
+		}
+		run := runs[0]
+		for _, next := range runs[1:] {
+			run = run.Both(next)
+		}
+		if run != 0 && !events {
+			run |= facts.RunInTurn // the slot can have many functions
+		}
+		out[slot] = run
+	}
 	return out
 }
 
@@ -110,11 +133,17 @@ func slotOfCall(common *ssa.CallCommon) string {
 
 // follow finds the functions that the goroutines run; see sites.events.
 func (s *sites) follow(events bool) {
-	s.events = events
+	s.events, s.written = events, make(map[any]bool)
+	for known := -1; known < len(s.written); {
+		known = len(s.written)
+		s.search() // again if there are new writes, because they change what is shared
+	}
+}
+
+func (s *sites) search() {
 	s.reached = make(map[*ssa.Function]facts.CallbackRun)
 	s.own = make(map[*ssa.Parameter]bool)
 	s.loops = make(map[*ssa.Function]map[*ssa.BasicBlock]bool)
-	s.written = make(map[engine.FieldKey]bool)
 	for _, fn := range s.prog.Funcs {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
@@ -160,18 +189,29 @@ func (s *sites) noteWrites(b *ssa.BasicBlock) {
 		if load, ok := changed.(*ssa.UnOp); ok {
 			changed = load.X
 		}
-		if field, ok := changed.(*ssa.FieldAddr); ok {
-			if key, ok := engine.ResolveFieldKey(field); ok {
-				s.written[key] = true
-			}
+		if name := variable(changed); name != nil {
+			s.written[name] = true
 		}
 	}
+}
+
+// variable returns the key of a field or a package variable in sites.written, or nil.
+func variable(addr ssa.Value) any {
+	switch x := addr.(type) {
+	case *ssa.Global:
+		return x
+	case *ssa.FieldAddr:
+		if key, ok := engine.ResolveFieldKey(x); ok {
+			return key
+		}
+	}
+	return nil
 }
 
 // start reaches the function that a goroutine starts with.
 func (s *sites) start(call ssa.CallInstruction) {
 	common := call.Common()
-	loops := s.prog.LoopBlocks(call.Parent())
+	loops := engine.LoopAround(call)
 	for b := range loops {
 		s.noteWrites(b)
 	}
@@ -254,7 +294,7 @@ func (s *sites) runAt(call ssa.CallInstruction) facts.CallbackRun {
 // sharedAt reports whether v, which call uses, is shared. The loop that starts the goroutines can make an object for each of
 // them.
 func (s *sites) sharedAt(call ssa.CallInstruction, v ssa.Value) bool {
-	if _, ok := call.(*ssa.Go); ok && engine.MadeIn(s.prog.LoopBlocks(call.Parent()), v) {
+	if _, ok := call.(*ssa.Go); ok && engine.MadeIn(engine.LoopAround(call), v) {
 		return false
 	}
 	return s.shared(v)
@@ -290,10 +330,10 @@ const maxImplementations = 16
 // implementations returns the methods of the package that a call through an interface can run.
 func (s *sites) implementations(common *ssa.CallCommon) []*ssa.Function {
 	iface, ok := common.Value.Type().Underlying().(*types.Interface)
-	key := slotOfCall(common)
-	if !ok || key == "" {
+	if !ok || slotOfCall(common) == "" {
 		return nil
 	}
+	key := types.TypeString(common.Value.Type(), nil) + "." + common.Method.Name()
 	if known, ok := s.methods[key]; ok {
 		return known
 	}
@@ -333,8 +373,10 @@ func (s *sites) sharedAfter(v ssa.Value, seen map[ssa.Value]bool) bool {
 	seen[v] = true
 	from := func(v ssa.Value) bool { return s.sharedAfter(v, seen) }
 	switch x := v.(type) {
-	case *ssa.Global, *ssa.Const, *ssa.Function:
+	case *ssa.Const, *ssa.Function:
 		return true
+	case *ssa.Global:
+		return !s.written[x]
 	case *ssa.Parameter:
 		return !s.own[x]
 	case *ssa.FreeVar:
@@ -357,8 +399,8 @@ func (s *sites) sharedAfter(v ssa.Value, seen map[ssa.Value]bool) bool {
 		}
 		return true
 	case *ssa.FieldAddr:
-		key, ok := engine.ResolveFieldKey(x)
-		return ok && !s.written[key] && from(x.X)
+		name := variable(x)
+		return name != nil && !s.written[name] && from(x.X)
 	case *ssa.UnOp:
 		return from(x.X)
 	case *ssa.IndexAddr:

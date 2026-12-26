@@ -29,18 +29,18 @@ var messagePrefixes = []string{"ReadFrom", "ReadMsg", "ReadUDP", "ReadPacket", "
 // Two events can come at the same time, so the function of the goroutine is similar to a request handler. The result is
 // false if the loop possibly permits only one such goroutine.
 func (p *Program) StartsForEvent(start ssa.CallInstruction) bool {
-	loops := p.LoopBlocks(start.Parent())
-	if !loops[start.Block()] || startsOne(start) {
+	loop := LoopAround(start)
+	if len(loop) == 0 || startsOne(start) {
 		return false
 	}
 	accepts := false
 	var received []ssa.Value // the messages of the loop
-	for block := range loops {
+	for block := range loop {
 		for _, instr := range block.Instrs {
 			switch x := instr.(type) {
 			case *ssa.Call:
 				switch name := CalledName(&x.Call); {
-				case name == "Wait" || name == "Acquire":
+				case name == "Wait" || StartsWithWord(name, "acquire"):
 					return false // possibly a wait for the end of the goroutine
 				case acceptsConn(x) && Dominates(x, start):
 					accepts = true
@@ -52,8 +52,12 @@ func (p *Program) StartsForEvent(start ssa.CallInstruction) bool {
 					return false // possibly a wait for the end of the goroutine
 				}
 			case *ssa.Send:
-				if ch, ok := Origin(x.Chan).(*ssa.MakeChan); ok && isAtMostOne(ch.Size) {
-					return false // a semaphore for one goroutine
+				if p.permitsOne(x.Chan) {
+					return false
+				}
+			case *ssa.Select:
+				if slices.ContainsFunc(x.States, func(s *ssa.SelectState) bool { return s.Dir == types.SendOnly && p.permitsOne(s.Chan) }) {
+					return false
 				}
 			}
 		}
@@ -143,6 +147,31 @@ func readsMessage(call *ssa.Call) bool {
 
 func isErrorType(t types.Type) bool { return types.Identical(t, types.Universe.Lookup("error").Type()) }
 
+// permitsOne reports whether a loop that sends to the channel ch before each goroutine possibly permits only one goroutine at a
+// time: the channel is a semaphore, and the package does not show that it has room for more values.
+func (p *Program) permitsOne(ch ssa.Value) bool {
+	ch = Origin(ch)
+	made, ok := ch.(*ssa.MakeChan)
+	if ok {
+		return isAtMostOne(made.Size)
+	}
+	load, ok := ch.(*ssa.UnOp)
+	if !ok {
+		return true
+	}
+	field, ok := load.X.(*ssa.FieldAddr)
+	if !ok {
+		return true
+	}
+	key, ok := ResolveFieldKey(field)
+	p.originOnce.Do(p.indexOrigins)
+	stored := p.origins.fields[key]
+	return !ok || p.origins.exposedFields[key] || len(stored) == 0 || slices.ContainsFunc(stored, func(v ssa.Value) bool {
+		made, ok := Origin(v).(*ssa.MakeChan)
+		return !ok || isAtMostOne(made.Size)
+	})
+}
+
 func isAtMostOne(size ssa.Value) bool {
 	number, ok := size.(*ssa.Const)
 	return ok && number.Value != nil && constant.Compare(number.Value, token.LEQ, constant.MakeInt64(1))
@@ -227,8 +256,11 @@ func MadeIn(blocks map[*ssa.BasicBlock]bool, v ssa.Value) bool {
 
 // WaitsInLoop reports whether fn waits for an event again and again: the usual form of a goroutine that runs as long as the
 // program.
-func (p *Program) WaitsInLoop(fn *ssa.Function) bool {
-	for block := range p.LoopBlocks(fn) {
+func (p *Program) WaitsInLoop(fn *ssa.Function) bool { return WaitsIn(p.LoopBlocks(fn)) }
+
+// WaitsIn reports whether the code in blocks waits for an event.
+func WaitsIn(blocks map[*ssa.BasicBlock]bool) bool {
+	for block := range blocks {
 		for _, instr := range block.Instrs {
 			switch x := instr.(type) {
 			case *ssa.Select:
@@ -247,6 +279,37 @@ func (p *Program) WaitsInLoop(fn *ssa.Function) bool {
 		}
 	}
 	return false
+}
+
+// LoopAround returns the blocks of the outermost loop that has instr, or nil if there is no such loop.
+func LoopAround(instr ssa.Instruction) map[*ssa.BasicBlock]bool {
+	after := reachableBlocks(instr.Block(), func(b *ssa.BasicBlock) []*ssa.BasicBlock { return b.Succs })
+	if !after[instr.Block()] {
+		return nil
+	}
+	before := reachableBlocks(instr.Block(), func(b *ssa.BasicBlock) []*ssa.BasicBlock { return b.Preds })
+	for b := range after {
+		if !before[b] {
+			delete(after, b)
+		}
+	}
+	return after
+}
+
+// reachableBlocks returns the blocks that one or more steps of next lead to.
+func reachableBlocks(from *ssa.BasicBlock, next func(*ssa.BasicBlock) []*ssa.BasicBlock) map[*ssa.BasicBlock]bool {
+	seen := make(map[*ssa.BasicBlock]bool)
+	for work := []*ssa.BasicBlock{from}; len(work) > 0; {
+		b := work[len(work)-1]
+		work = work[:len(work)-1]
+		for _, to := range next(b) {
+			if !seen[to] {
+				seen[to] = true
+				work = append(work, to)
+			}
+		}
+	}
+	return seen
 }
 
 // StartsArgument reports whether fn runs its last argument in a new goroutine. It knows only common packages: a method named

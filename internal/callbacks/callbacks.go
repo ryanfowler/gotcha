@@ -151,7 +151,7 @@ func (r *Runs) operand(v ssa.Value, call *ssa.CallCommon) facts.CallbackRun {
 // at tells how the function of call runs the callee.
 func (r *Runs) at(call ssa.CallInstruction) facts.CallbackRun {
 	run := facts.RunKnown
-	if r.prog.InLoop(call) && r.prog.WaitsInLoop(call.Parent()) {
+	if engine.WaitsIn(engine.LoopAround(call)) {
 		run |= facts.RunAgain
 	}
 	if _, ok := call.(*ssa.Go); ok {
@@ -351,5 +351,5 @@ func slotOfField(field *ssa.FieldAddr) string {
 func InRepository(slot, pkg string) bool {
 	parts := strings.SplitN(pkg, "/", 4)
 	rest, ok := strings.CutPrefix(slot, strings.Join(parts[:min(len(parts), 3)], "/"))
-	return ok && (rest[0] == '/' || rest[0] == '.')
+	return ok && (strings.HasPrefix(rest, "/") || strings.HasPrefix(rest, "."))
 }

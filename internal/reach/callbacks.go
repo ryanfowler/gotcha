@@ -99,7 +99,7 @@ func (s *summarizer) arguments(site call, fi *lockset.FuncInfo, at ssa.CallInstr
 		if run.Has(facts.RunInGoroutine) {
 			c = call{Caller: site.Caller, Locked: site.Locked, Tests: site.Tests, Joined: engine.Joins(at), Guarded: reserved(at, 0), Single: s.flags.single(fi, at, target.fn)}
 		}
-		s.launch(c, target, run, at, "")
+		s.launch(c, target, run, at)
 	}
 }
 
@@ -113,7 +113,7 @@ func (s *summarizer) stored(in string, v ssa.Value, at ssa.Instruction) {
 		return
 	}
 	if target, ok := s.callbackOf(v); ok && !isRequest(target.fn.Signature) {
-		s.launch(call{Caller: in}, target, run, at, callbacks.Slot(at))
+		s.launch(call{Caller: in}, target, run, at)
 	}
 }
 
@@ -125,8 +125,8 @@ func (s *summarizer) boxed(in string, box *ssa.MakeInterface) {
 		return
 	}
 	for method := range iface.Methods() {
-		run, slot := s.runs.Method(method), callbacks.SlotOfMethod(method)
-		if !run.Has(facts.RunInGoroutine) || isRequest(method.Signature()) || callbacks.InRepository(slot, s.Package) {
+		run := s.runs.Method(method)
+		if !run.Has(facts.RunInGoroutine) || isRequest(method.Signature()) || callbacks.InRepository(callbacks.SlotOfMethod(method), s.Package) {
 			continue
 		}
 		sel := s.pkg.Prog.MethodSets.MethodSet(box.X.Type()).Lookup(method.Pkg(), method.Name())
@@ -134,13 +134,12 @@ func (s *summarizer) boxed(in string, box *ssa.MakeInterface) {
 			continue
 		}
 		target := callback{id: s.methodID(sel.Obj().(*types.Func)), args: []ssa.Value{box.X}}
-		s.launch(call{Caller: in}, target, run, box, slot)
+		s.launch(call{Caller: in}, target, run, box)
 	}
 }
 
-// launch records that code runs target because of the instruction at. c has the properties of the call. slot names the slot that
-// has the function, or is empty.
-func (s *summarizer) launch(c call, target callback, run facts.CallbackRun, at ssa.Instruction, slot string) {
+// launch records that code runs target because of the instruction at. c has the properties of the call.
+func (s *summarizer) launch(c call, target callback, run facts.CallbackRun, at ssa.Instruction) {
 	locked := run.Has(facts.RunLocked)
 	if run.Has(facts.RunForEvents) {
 		s.enter(entry{Func: target.id, Frame: target.frame(at), In: c.Caller, Event: true, Locked: locked})
@@ -158,7 +157,6 @@ func (s *summarizer) launch(c call, target callback, run facts.CallbackRun, at s
 	}
 	s.Calls = append(s.Calls, c)
 	if run.Has(facts.RunInGoroutine | facts.RunAgain) {
-		// The goroutine can also run the other functions of the slot, but only one at a time.
-		s.enter(entry{Func: target.id, Frame: c.Frame, In: c.Caller, Loop: true, Again: true, Runner: slot, Locked: locked})
+		s.enter(entry{Func: target.id, Frame: c.Frame, In: c.Caller, Loop: true, Again: true, InTurn: run.Has(facts.RunInTurn), Locked: locked})
 	}
 }

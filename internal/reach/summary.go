@@ -151,8 +151,9 @@ type entry struct {
 	Event bool `json:"c,omitempty"`
 	// Again is true if a goroutine of Loop calls Func again and again.
 	Again bool `json:"g,omitempty"`
-	// Runner names the goroutine of a library that calls Func, if it can also call the functions of other entries.
-	Runner string `json:"r,omitempty"`
+	// InTurn is true if the goroutine is one of a library, which can also run the functions of other entries, one after the
+	// other.
+	InTurn bool `json:"r,omitempty"`
 	// Locked is true if the code calls Func only with a lock held.
 	Locked bool `json:"k,omitempty"`
 	// Through names the functions of other packages that get Func before it gets requests. One
