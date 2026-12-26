@@ -2107,6 +2107,10 @@ func another(v any) any { return reflect.New(reflect.TypeOf(v).Elem()).Interface
 		{name: "one handler of a list", code: `for i := range 2 { sv := newServer(); list := []http.HandlerFunc{sv.set, sv.peek}; http.HandleFunc("/x", list[i]) }`, open: twoServers},
 		{name: "a list of one server", code: `sv := newServer(); for _, h := range []http.HandlerFunc{sv.set, sv.peek} { http.Handle("/x", h) }`},
 		{name: "converted handlers of each server", code: `for range 2 { sv := newServer(); http.Handle("/set", http.HandlerFunc(sv.set)); http.Handle("/peek", http.HandlerFunc(sv.peek)) }`},
+		{name: "only one call of a literal", code: `var once sync.Once; for i := range 2 { sv := newServer(); once.Do(func() { http.HandleFunc("/set", sv.set) }); if i == 1 { http.HandleFunc("/peek", sv.peek) } }`, open: twoServers},
+		{name: "only one call for one server", code: `var once sync.Once; sv := newServer(); once.Do(func() { http.HandleFunc("/set", sv.set) }); http.HandleFunc("/peek", sv.peek)`},
+		{name: "a wrapped handler before a branch", code: `for i := range 2 { sv := newServer(); h := http.StripPrefix("/a", http.HandlerFunc(sv.set)); if i == 0 { http.Handle("/set", h) } else { http.HandleFunc("/peek", sv.peek) } }`, open: twoServers},
+		{name: "wrapped handlers of each server", code: `for range 2 { sv := newServer(); http.Handle("/set", http.StripPrefix("/a", http.HandlerFunc(sv.set))); http.HandleFunc("/peek", sv.peek) }`},
 		{name: "a server for each step", code: `for i := range 2 { sv := newServer(); if i == 0 { http.HandleFunc("/set", sv.set); continue }; http.HandleFunc("/peek", sv.peek) }`, open: twoServers},
 		{name: "one server for all steps", code: `sv := newServer(); for i := range 2 { if i == 0 { http.HandleFunc("/set", sv.set); continue }; http.HandleFunc("/peek", sv.peek) }`},
 		{name: "a server of a helper", code: `a := newServer(); b := another(a).(*server); b.s = a.s; http.HandleFunc("/set", a.set); http.HandleFunc("/peek", b.peek)`, open: twoServers},
@@ -2126,7 +2130,7 @@ func another(v any) any { return reflect.New(reflect.TypeOf(v).Elem()).Interface
 					code += part
 				}
 			}
-			for _, pkg := range []string{"os", "reflect"} {
+			for _, pkg := range []string{"os", "reflect", "sync"} {
 				if strings.Contains(code, pkg+".") {
 					code = strings.Replace(code, "import (", "import (\n\t\""+pkg+"\"", 1)
 				}

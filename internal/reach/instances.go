@@ -55,37 +55,57 @@ type launch struct {
 	runs bool
 }
 
-// launchOfUse returns the launch of a function or a handler that instr uses. literal is not nil
-// if it is a function literal, which instr can also call.
-func launchOfUse(instr ssa.Instruction, literal *ssa.MakeClosure) launch {
+// launchOfUse returns the launch of a handler that instr uses. The handler gets its requests
+// if instr gives it to a function of another package, such as http.HandleFunc. If instr makes
+// another handler of it, as http.StripPrefix does, the use of this handler counts.
+func launchOfUse(instr ssa.Instruction) launch {
 	for use := instr; ; {
 		switch x := use.(type) {
 		case ssa.CallInstruction:
-			call := x.Common()
-			if literal != nil && call.Value == literal {
-				return launch{x, true}
+			if !callsOtherPackage(x) {
+				return launch{instr, false}
 			}
-			if call.IsInvoke() {
-				if to := call.Method.Pkg(); to != nil && to.Path() != packagePath(x.Parent()) {
-					return launch{x, true}
-				}
-			} else if to := packagePath(call.StaticCallee()); to != "" && to != packagePath(x.Parent()) {
+			if x.Value() == nil || !isHandler(x.Value().Type()) {
 				return launch{x, true}
 			}
 		case *ssa.MakeInterface, *ssa.ChangeInterface, *ssa.ChangeType:
-			if uses := *x.(ssa.Value).Referrers(); len(uses) == 1 {
-				use = uses[0]
-				continue
-			}
+		default:
+			return launch{instr, false}
 		}
-		return launch{instr, false}
+		uses := *use.(ssa.Value).Referrers()
+		if len(uses) != 1 {
+			return launch{instr, false}
+		}
+		use = uses[0]
 	}
 }
 
-// launchOfLiteral returns the launch of a call of literal.
+// callsOtherPackage reports whether site calls a function, or a method of an interface, that
+// another package declares.
+func callsOtherPackage(site ssa.CallInstruction) bool {
+	own, path := packagePath(site.Parent()), packagePath(site.Common().StaticCallee())
+	if method := site.Common().Method; method != nil && method.Pkg() != nil {
+		path = method.Pkg().Path()
+	}
+	return path != "" && path != own
+}
+
+// isHandler reports whether t is a function, or has the method ServeHTTP.
+func isHandler(t types.Type) bool {
+	if _, ok := t.Underlying().(*types.Signature); ok {
+		return true
+	}
+	method, _, _ := types.LookupFieldOrMethod(t, false, nil, "ServeHTTP")
+	return method != nil
+}
+
+// launchOfLiteral returns the launch of a call of literal. The code must call it itself:
+// another function can omit the call, as sync.Once.Do does.
 func launchOfLiteral(literal *ssa.MakeClosure) launch {
 	if uses := *literal.Referrers(); len(uses) == 1 {
-		return launchOfUse(uses[0], literal)
+		if call, ok := uses[0].(ssa.CallInstruction); ok && call.Common().Value == literal {
+			return launch{call, true}
+		}
 	}
 	return launch{literal, false}
 }

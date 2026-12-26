@@ -407,7 +407,7 @@ func methodKey(m *types.Func) string {
 func (s *summarizer) box(in string, box *ssa.MakeInterface) {
 	t := box.X.Type()
 	if handler := s.record(t); handler != "" && !fromIO(box.Type()) && !onlyPrinted(box) {
-		s.enter(entry{Func: handler, Frame: []root{{Type: typeName(t), Of: valueName(box.X, launchOfUse(box, nil))}}, In: in})
+		s.enter(entry{Func: handler, Frame: []root{{Type: typeName(t), Of: valueName(box.X, launchOfUse(box))}}, In: in})
 	}
 }
 
@@ -491,7 +491,7 @@ func (s *summarizer) value(in string, v ssa.Value, instr ssa.Instruction) {
 	e := entry{Func: claim.FuncID(target), In: in, Locked: s.wrappers.lock(v, instr)}
 	if target.Parent() != nil {
 		for _, p := range engine.Frame(target).Params {
-			e.Frame = append(e.Frame, root{Type: typeName(p.Type()), Of: valueName(p, launchOfUse(instr, nil))})
+			e.Frame = append(e.Frame, root{Type: typeName(p.Type()), Of: valueName(p, launchOfUse(instr))})
 		}
 	} else if method, ok := target.Object().(*types.Func); ok {
 		if recv := method.Signature().Recv(); recv != nil {
@@ -500,7 +500,7 @@ func (s *summarizer) value(in string, v ssa.Value, instr ssa.Instruction) {
 			}
 			receiver := root{Type: typeName(recv.Type())}
 			if bound, ok := v.(*ssa.MakeClosure); ok && len(bound.Bindings) == 1 {
-				receiver.Of = valueName(bound.Bindings[0], launchOfUse(instr, nil))
+				receiver.Of = valueName(bound.Bindings[0], launchOfUse(instr))
 			}
 			e.Func, e.Frame = s.methodID(method), []root{receiver}
 		}
@@ -649,7 +649,7 @@ func (s *summarizer) service(in string, c *ssa.CallCommon) {
 	for i := range iface.NumMethods() {
 		sel := s.pkg.Prog.MethodSets.MethodSet(box.X.Type()).Lookup(iface.Method(i).Pkg(), iface.Method(i).Name())
 		if sel != nil && len(sel.Index()) == 1 && ast.IsExported(sel.Obj().Name()) {
-			s.enter(entry{Func: s.methodID(sel.Obj().(*types.Func)), Frame: []root{{Type: typeName(box.X.Type()), Of: valueName(box.X, launchOfUse(box, nil))}}, In: in})
+			s.enter(entry{Func: s.methodID(sel.Obj().(*types.Func)), Frame: []root{{Type: typeName(box.X.Type()), Of: valueName(box.X, launchOfUse(box))}}, In: in})
 		}
 	}
 }
