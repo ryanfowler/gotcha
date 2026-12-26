@@ -234,6 +234,9 @@ func (p *pretty) notes(f Finding) {
 	if len(f.Assumptions) > 0 {
 		notes = append(notes, note{style: tty.Yellow, name: "if", text: strings.Join(f.Assumptions, " ")})
 	}
+	if f.Gap != nil {
+		notes = append(notes, note{style: tty.Dim, name: "gap", text: f.Gap.Detail})
+	}
 	if len(f.Fixes) > 0 {
 		fix := note{style: tty.Green, name: "fix", text: f.Fixes[0].Message + `; run "gotcha -fix" to apply it`}
 		if !p.opts.NoSource {

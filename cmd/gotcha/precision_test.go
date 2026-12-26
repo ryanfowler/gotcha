@@ -72,8 +72,20 @@ func (f ledgerFinding) key() string {
 	return f.Rule + " " + f.File + " " + f.Symbol + " `" + f.Code + "`"
 }
 
-// proofs counts the findings with the confidence "proven".
-type proofs struct{ all, wrong int }
+// proofs counts the findings with the confidence "proven", and the findings that have a gap, by its step.
+type proofs struct {
+	all, wrong int
+	gaps       map[string]int
+}
+
+// log shows how many findings are proven, and which parts of the other proofs are missing.
+func (p *proofs) log(t *testing.T, kind string) {
+	t.Helper()
+	t.Logf("%s findings: %d proven, %d of them in correct code", kind, p.all, p.wrong)
+	for _, step := range report.GapSteps {
+		t.Logf("  proof without the step %-10s %4d", step, p.gaps[step])
+	}
+}
 
 // check compares the confidence of f with its entry in the ledger, which is nil if there is no review. A proven finding in
 // correct code is a defect of the analysis. The entry says "proven" and "wrong" only while this defect is known.
@@ -82,6 +94,12 @@ func (p *proofs) check(t *testing.T, f report.Finding, entry *ledgerFinding, sam
 	proven := f.Confidence == report.ConfidenceProven
 	if proven {
 		p.all++
+	}
+	if f.Gap != nil {
+		if p.gaps == nil {
+			p.gaps = make(map[string]int)
+		}
+		p.gaps[f.Gap.Step]++
 	}
 	switch {
 	case entry == nil:
@@ -113,7 +131,7 @@ func (m *ledgerModule) find(key string) *ledgerFinding {
 // defect, add the finding to the ledger and say why. If the code is correct,
 // the analysis has a bug: correct it, and add the code to the tests of the
 // module. If you cannot correct it, set "wrong" in the ledger. The test logs
-// the number of these findings. A proven finding in correct code is worse: the
+// the number of these findings. It also logs which part of a proof is missing; see report.Gap. A proven finding in correct code is worse: the
 // test fails for it.
 //
 // The same run examines the rules that run only on request, because the load of
@@ -166,7 +184,7 @@ func TestPrecision(t *testing.T) {
 	defer func() {
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
-		t.Logf("%d proven findings, %d of them in correct code", proven.all, proven.wrong)
+		proven.log(t, "default")
 		t.Logf("%d findings, %d of them in correct code (modules=%d skipped=%d elapsed=%s total_alloc=%dMiB sys=%dMiB proc_peak_rss=%dMiB)",
 			total, wrong, analyzed, skipped, time.Since(start).Round(time.Millisecond), ms.TotalAlloc>>20, ms.Sys>>20, peakRSSMiB())
 		for _, rule := range slices.Sorted(maps.Keys(byRule)) {
@@ -262,7 +280,7 @@ func TestPrecisionOptIn(t *testing.T) {
 	byPathWrong := make(map[string]int)
 	byPathUnreviewed := make(map[string]int)
 	defer func() {
-		t.Logf("opt-in: %d proven findings (%d wrong)", proven.all, proven.wrong)
+		proven.log(t, "opt-in")
 		t.Logf("opt-in: %d findings (%d wrong, %d unreviewed, modules=%d skipped=%d elapsed=%s proc_peak_rss=%dMiB)",
 			total, wrong, unreviewed, analyzed, skipped, time.Since(start).Round(time.Millisecond), peakRSSMiB())
 		for _, rule := range slices.Sorted(maps.Keys(byRule)) {

@@ -343,6 +343,7 @@ contain them.
 | --- | --- |
 | `confidence` | `proven`, `likely`, or `unsupported` |
 | `assumptions` | For a `likely` finding: what gotcha could not see in the code |
+| `gap` | For a finding about two runs of the program: the first part of the proof that is missing |
 | `consequence` | What the defect can do |
 | `exposure` | Which code of the package leads to the defect |
 | `trigger` | What must occur for the defect to show |
@@ -353,6 +354,22 @@ not tell you that such a run is frequent, or that the input of your program lead
 to it. A `likely` finding also depends on its assumptions. Each assumption is a
 condition that gotcha did not find in the code. Read the assumptions first: if one of
 them is false for your program, the code is correct.
+
+**Gap.** The findings about two runs of the program, such as `unlocked-field-access`, can
+be `proven` with the evidence of the whole program. If one is not, `gap` tells why, unless
+an assumption already tells it. Its
+`step` is the first part of the proof that gotcha did not find:
+
+| Step | What a proof needs |
+| --- | --- |
+| `name` | The object of the two accesses has a name in the whole program |
+| `run` | A request or a goroutine makes each access |
+| `object` | The two runs get the same object |
+| `time` | The two runs can be at the same time |
+| `condition` | Nothing separates the accesses, such as a lock of a caller |
+
+A gap does not show that the code is correct. With `run`, for example, a server framework
+that gotcha does not know can start the function.
 
 To report only the `proven` findings, use `-confidence=proven`. This filter does
 not change a baseline that you write with `-write-baseline`.
@@ -743,6 +760,7 @@ The notes below the code tell what to do:
 | --- | --- |
 | `why` | The trigger. If more findings of the rule have the same trigger, only the first one shows it. |
 | `if` | The assumptions of a `likely` finding |
+| `gap` | The first part of the proof that gotcha did not find; see [Impact of a finding](#impact-of-a-finding) |
 | `fix` | How to correct the code. For an automatic fix, it shows the change that `-fix` makes. If more findings of the rule have the same general fix, only the first one shows it. |
 
 On a terminal with colors, the file names are links.

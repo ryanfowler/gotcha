@@ -189,12 +189,9 @@ func (a lockAcq) before(c incoming) lockAcq {
 // that has at least one known caller, the locks held across EVERY incoming
 // synchronous call path.
 func (p *Program) computeCallerGates() map[string][]lockGate {
-	if p.schedule == nil {
-		p.schedule = p.newSchedule()
-	}
 	// Methods of types boxed into interfaces can be invoked through open or
-	// high-fan-out interfaces that p.schedule.callers omits, so do not assume
-	// p.schedule.callers is exhaustive for them.
+	// high-fan-out interfaces that p.runners().callers omits, so do not assume
+	// p.runners().callers is exhaustive for them.
 	boxedMethods := make(map[string]bool)
 	for _, methods := range p.boxed {
 		for _, m := range methods {
@@ -209,10 +206,10 @@ func (p *Program) computeCallerGates() map[string][]lockGate {
 		if g, ok := memo[fn]; ok {
 			return g
 		}
-		if depth > maxTransitiveLockDepth || visiting[fn] || p.values[fn] || boxedMethods[fn] || len(p.schedule.entries[fn]) > 0 || len(p.schedule.starters[fn]) > 0 {
+		if depth > maxTransitiveLockDepth || visiting[fn] || p.values[fn] || boxedMethods[fn] || len(p.runners().entries[fn]) > 0 || len(p.runners().starters[fn]) > 0 {
 			return nil
 		}
-		callers := p.schedule.callers[fn]
+		callers := p.runners().callers[fn]
 		if len(callers) == 0 {
 			return nil
 		}
@@ -262,7 +259,7 @@ func (p *Program) computeCallerGates() map[string][]lockGate {
 	}
 
 	result := make(map[string][]lockGate)
-	for fn := range p.schedule.callers {
+	for fn := range p.runners().callers {
 		if g := gatesOf(fn, 0, make(map[string]bool)); len(g) > 0 {
 			result[fn] = g
 		}
@@ -419,10 +416,7 @@ func (p *Program) oneRoot(o claim.LockOrder, depth int) (claim.LockOrder, bool) 
 	if depth == maxTransitiveLockDepth {
 		return o, false
 	}
-	if p.schedule == nil {
-		p.schedule = p.newSchedule()
-	}
-	for _, c := range p.schedule.callers[o.Func] {
+	for _, c := range p.runners().callers[o.Func] {
 		// The claim does not tell the other locks of the caller. A call through an interface
 		// must have only one possible function.
 		if callee, _ := p.target(c.call); callee != o.Func || c.Locked || p.assumes(c.call) {
@@ -450,18 +444,15 @@ func (p *Program) setupOnly(fn string) bool {
 	if !p.setup[fn] {
 		return false
 	}
-	if p.schedule == nil {
-		p.schedule = p.newSchedule()
-	}
 	seen := map[string]bool{fn: true}
 	work := []string{fn}
 	for len(work) > 0 {
 		cur := work[len(work)-1]
 		work = work[:len(work)-1]
-		if _, ok := p.requests[cur]; ok || len(p.schedule.starters[cur]) > 0 || len(p.schedule.entries[cur]) > 0 {
+		if _, ok := p.requests[cur]; ok || len(p.runners().starters[cur]) > 0 || len(p.runners().entries[cur]) > 0 {
 			return false
 		}
-		for _, c := range p.schedule.callers[cur] {
+		for _, c := range p.runners().callers[cur] {
 			if !seen[c.Caller] {
 				seen[c.Caller] = true
 				work = append(work, c.Caller)
