@@ -1,6 +1,9 @@
 package facts
 
-import "slices"
+import (
+	"cmp"
+	"slices"
+)
 
 // Helper is the fact that a function gets something and gives it to its caller, who must
 // release it.
@@ -174,21 +177,26 @@ func (*RequestPanics) AFact() {}
 // UnlimitedReads is the fact that a function, or code that uses its parameters later, reads a length from a parameter and
 // makes a buffer of this size without a limit.
 type UnlimitedReads struct {
-	Reads []UnlimitedRead // in the sequence of the parameters
+	Reads []UnlimitedRead // sorted by the parameter and the buffer
 }
 
-// UnlimitedRead is one such parameter.
+// UnlimitedRead is one buffer for one parameter.
 type UnlimitedRead struct {
 	Param int    // the index of the parameter; the receiver of a method has the index 0
-	At    string // the package, the file, and the line of a buffer, as in proto/frame.go:12
+	At    string // the path of the package, the file, and the line of the buffer, as in example.com/proto/frame.go:12
+	// After has the sorted names of the exported functions that make the buffer, if the function with the parameter only
+	// keeps the reader for them. An example is Decode for the parameter of NewDecoder.
+	After []string
 }
 
 func (*UnlimitedReads) AFact() {}
 
-// Add adds a buffer for a parameter. The fact keeps only the first buffer of each parameter.
-func (u *UnlimitedReads) Add(param int, at string) {
-	index, found := slices.BinarySearchFunc(u.Reads, param, func(read UnlimitedRead, param int) int { return read.Param - param })
+// Add adds read, if the fact does not have this buffer for this parameter.
+func (u *UnlimitedReads) Add(read UnlimitedRead) {
+	index, found := slices.BinarySearchFunc(u.Reads, read, func(a, b UnlimitedRead) int {
+		return cmp.Or(cmp.Compare(a.Param, b.Param), cmp.Compare(a.At, b.At))
+	})
 	if !found {
-		u.Reads = slices.Insert(u.Reads, index, UnlimitedRead{Param: param, At: at})
+		u.Reads = slices.Insert(u.Reads, index, read)
 	}
 }

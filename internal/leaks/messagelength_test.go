@@ -445,6 +445,60 @@ func (d *Decoder) Decode() []byte {
 	return make([]byte, length)
 }
 `,
+		"p/codec/codec.go": `package codec
+
+import (
+	"encoding/binary"
+	"io"
+)
+
+type Codec struct{ r io.Reader }
+
+func New(r io.Reader) *Codec { return &Codec{r: r} }
+
+func (c *Codec) Kind() (kind uint8) {
+	binary.Read(c.r, binary.BigEndian, &kind)
+	return kind
+}
+
+func (c *Codec) Next() []byte { return c.next() }
+
+func (c *Codec) next() []byte {
+	var length uint32
+	binary.Read(c.r, binary.BigEndian, &length)
+	return make([]byte, length)
+}
+`,
+		"p/kinds/kinds.go": `package kinds
+
+import (
+	"net"
+
+	"p/codec"
+)
+
+func serve(ln net.Listener) {
+	conn, _ := ln.Accept()
+	codec.New(conn).Kind() // not Next
+}
+`,
+		"p/messages/messages.go": `package messages
+
+import (
+	"net"
+
+	"p/codec"
+)
+
+type reader interface{ Next() []byte }
+
+func serve(ln net.Listener) {
+	conn, _ := ln.Accept()
+	read(codec.New(conn)) // want "the function New gets the connection of a client, and the buffer at codec/codec.go:22 has the size"
+}
+
+func read(r reader) { r.Next() }
+`,
 		"p/handler/handler.go": `package handler
 
 import (
@@ -498,5 +552,5 @@ func serve(ln net.Listener) {
 	go handler.Handle(conn) // want "the function Handle gets the connection of a client, and the buffer at proto/proto.go:13 has the size"
 }
 `,
-	}, "p", "p/q")
+	}, "p", "p/q", "p/kinds", "p/messages")
 }

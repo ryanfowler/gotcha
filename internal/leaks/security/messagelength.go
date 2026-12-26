@@ -63,6 +63,7 @@ var MessageAnalyzer = &analysis.Analyzer{
 		m.origins = connOrigins{callers: c.FindCallers(), stores: storesByField(c)}
 		known := make(map[*types.Func]*facts.UnlimitedReads)
 		for _, read := range m.all {
+			starts := startsOf(read.fn, m.origins.callers)
 			for _, origin := range m.origins.of(read.reader) {
 				param, ok := origin.(*ssa.Parameter)
 				if !ok {
@@ -75,7 +76,11 @@ var MessageAnalyzer = &analysis.Analyzer{
 				if known[fn.Origin()] == nil {
 					known[fn.Origin()] = new(facts.UnlimitedReads)
 				}
-				known[fn.Origin()].Add(slices.Index(param.Parent().Params, param), read.at)
+				read := facts.UnlimitedRead{Param: slices.Index(param.Parent().Params, param), At: read.at}
+				if !slices.Contains(starts, param.Parent()) {
+					read.After = exportedNames(starts)
+				}
+				known[fn.Origin()].Add(read)
 			}
 		}
 		for fn, fact := range known {
@@ -83,6 +88,34 @@ var MessageAnalyzer = &analysis.Analyzer{
 		}
 		return m, nil
 	},
+}
+
+// startsOf returns fn and the functions of the package that call it, also through other functions.
+func startsOf(fn *ssa.Function, callers inspect.Callers) []*ssa.Function {
+	starts := []*ssa.Function{fn}
+	add := func(fn *ssa.Function) {
+		if fn != nil && !slices.Contains(starts, fn) {
+			starts = append(starts, fn)
+		}
+	}
+	for i := 0; i < len(starts); i++ {
+		add(starts[i].Parent())
+		for _, user := range callers[starts[i]] {
+			add(user.Parent())
+		}
+	}
+	return starts
+}
+
+// exportedNames returns the sorted names of the exported functions and methods in funcs.
+func exportedNames(funcs []*ssa.Function) (names []string) {
+	for _, fn := range funcs {
+		if obj, ok := fn.Object().(*types.Func); ok && obj.Exported() {
+			names = append(names, obj.Name())
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 // messageReads has the places in a package that make a buffer of a size from a reader, without a limit.
@@ -98,7 +131,7 @@ type unlimitedRead struct {
 	reader ssa.Value
 	length ssa.Value       // nil for a call
 	use    ssa.Instruction // the buffer or the call
-	at     string          // the package, the file, and the line of the buffer
+	at     string          // the path of the package, the file, and the line of the buffer
 }
 
 // unlimitedReads returns the buffers and the calls of the package.
@@ -111,7 +144,7 @@ func unlimitedReads(c *inspect.Checker) (reads []unlimitedRead) {
 				length, reader = lengthFrom(x.Cap, x)
 			}
 			if reader != nil && !hasLimit(c, x, length) {
-				at := path.Join(path.Base(c.Pass.Pkg.Path()), c.At(x.Pos()))
+				at := path.Join(c.Pass.Pkg.Path(), c.At(x.Pos()))
 				reads = append(reads, unlimitedRead{fn: fn, reader: reader, length: length, use: x, at: at})
 			}
 		case ssa.CallInstruction:
@@ -126,11 +159,28 @@ func unlimitedReads(c *inspect.Checker) (reads []unlimitedRead) {
 				return
 			}
 			for _, read := range fact.Reads {
+				if len(read.After) > 0 && !callsOneOf(c, obj.Pkg(), read.After) {
+					continue // the package uses only the other methods of the object
+				}
 				reads = append(reads, unlimitedRead{fn: fn, reader: x.Common().Args[read.Param], use: x, at: read.At})
 			}
 		}
 	})
 	return reads
+}
+
+// callsOneOf reports whether the package calls a function of pkg, or a method of an interface, that has one of the names.
+func callsOneOf(c *inspect.Checker, pkg *types.Package, names []string) bool {
+	return slices.ContainsFunc(c.Prog.Funcs, func(fn *ssa.Function) bool {
+		return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+			call, ok := instr.(ssa.CallInstruction)
+			if !ok {
+				return false
+			}
+			callee := engine.CalleeOf(call.Common())
+			return callee != nil && slices.Contains(names, callee.Name()) && (call.Common().IsInvoke() || callee.Pkg() == pkg)
+		})
+	})
 }
 
 // CheckMessageLengths reports the buffers of a server whose size is a number from the client:
@@ -168,9 +218,10 @@ func CheckMessageLengths(c *inspect.Checker) {
 			continue
 		}
 		reported = append(reported, read.at)
+		at := path.Join(path.Base(path.Dir(read.at)), path.Base(read.at))
 		c.Emit(read.fn, report.RuleUnlimitedMessage, read.use.Pos(), name, summary,
-			"the function "+callee.Name()+" gets the connection of a client, and the buffer at "+read.at+" has the size that the client sends"+effect,
-			[]report.Evidence{{Pos: read.use.Pos(), Label: "the code at " + read.at + " reads from this connection"}})
+			"the function "+callee.Name()+" gets the connection of a client, and the buffer at "+at+" has the size that the client sends"+effect,
+			[]report.Evidence{{Pos: read.use.Pos(), Label: "the code at " + at + " reads from this connection"}})
 	}
 }
 
@@ -432,12 +483,14 @@ func hasOnlyLocalClients(c *inspect.Checker) bool {
 
 // of returns reader and all the values from which it possibly comes: the connections, the parameters, and the fields.
 func (o connOrigins) of(reader ssa.Value) (origins []ssa.Value) {
+	seen := make(map[ssa.Value]bool)
 	for work := []ssa.Value{reader}; len(work) > 0; {
 		v := engine.Origin(inspect.MadeFrom(work[len(work)-1]))
 		work = work[:len(work)-1]
-		if slices.Contains(origins, v) {
+		if seen[v] {
 			continue
 		}
+		seen[v] = true
 		origins = append(origins, v)
 		switch x := v.(type) {
 		case *ssa.Call:
