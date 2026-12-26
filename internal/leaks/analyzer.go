@@ -399,6 +399,7 @@ var checks = []checkEntry{
 	{report.RuleOpenWebSocket, security.CheckOpenWebSockets},
 	{report.RuleClientStopsServer, security.CheckClientStops},
 	{report.RuleWeakRedirectCheck, security.CheckRedirectChecks},
+	{report.RuleWeakOriginCheck, security.CheckOriginChecks},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }

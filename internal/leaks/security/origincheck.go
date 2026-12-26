@@ -1,0 +1,265 @@
+package security
+
+import (
+	"fmt"
+	"go/types"
+	"slices"
+	"strings"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+const hostileDomain = "evil.example"
+
+// otherOrigins are origins that a check must refuse.
+var otherOrigins = []string{"https://" + hostileDomain, "http://" + hostileDomain}
+
+// comparesPart matches the functions that compare only a part of a text.
+var comparesPart = engine.NewFuncSet(map[string]string{"strings": "HasPrefix HasSuffix Contains"})
+
+// checksOriginField matches the names of the fields whose function tells if an origin is correct, as in websocket.Upgrader
+// and in the configurations of the packages for CORS.
+var checksOriginField = inspect.NameWords{Is: inspect.Words("CheckOrigin"), Starts: inspect.Words("AllowOrigin")}
+
+// sharedDomains are domains below which each person can make a website.
+var sharedDomains = inspect.Words(".vercel.app .netlify.app .herokuapp.com .github.io .gitlab.io .pages.dev .workers.dev " +
+	".web.app .firebaseapp.com .run.app .onrender.com .fly.dev .surge.sh .ngrok.io .ngrok-free.app .azurewebsites.net " +
+	".cloudfront.net .amazonaws.com .trycloudflare.com .loca.lt")
+
+// CheckOriginChecks reports the checks of the header Origin that the website of an attacker can pass:
+//
+//	if origin := r.Header.Get("Origin"); strings.HasSuffix(origin, "example.com") { // also for https://evilexample.com
+//		w.Header().Set("Access-Control-Allow-Origin", origin)
+//	}
+//
+// The rule runs the code with an origin that the check must refuse, and collects the texts with which the code compares a
+// part of the origin. It makes an origin for each of these texts, and runs the code again.
+func CheckOriginChecks(c *inspect.Checker) {
+	reported := make(map[*ssa.Function]bool)
+	examine := func(fn *ssa.Function, permits func(origin string, visit func(*ssa.Call, []any)) bool) {
+		var parts []originPart
+		for _, origin := range otherOrigins {
+			if permits(origin, func(call *ssa.Call, args []any) {
+				if part, ok := partOf(call, args); ok && !slices.Contains(parts, part) {
+					parts = append(parts, part)
+				}
+			}) {
+				return
+			}
+		}
+		for _, part := range parts {
+			check := part.call.Parent()
+			if reported[check] || isForTests(c, check, part.call.Pos()) {
+				continue
+			}
+			for _, origin := range part.hostileOrigins() {
+				if permits(origin, nil) {
+					reported[check] = true
+					reportOriginCheck(c, part, origin)
+					break
+				}
+			}
+		}
+	}
+	for _, fn := range c.FuncsAndInit() {
+		if isForTests(c, fn, fn.Pos()) {
+			continue
+		}
+		var source *ssa.Call
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				switch x := instr.(type) {
+				case *ssa.Call:
+					if source == nil && givesOrigin(x) {
+						source = x
+					}
+				case *ssa.Store:
+					if check := originFunc(x); check != nil {
+						examine(check, func(origin string, visit func(*ssa.Call, []any)) bool { return returnsTrue(check, origin, visit) })
+					}
+				}
+			}
+		}
+		if source != nil {
+			examine(fn, func(origin string, visit func(*ssa.Call, []any)) bool { return permitsOrigin(source, origin, visit) })
+		}
+	}
+}
+
+func reportOriginCheck(c *inspect.Checker, part originPart, origin string) {
+	why := "an attacker can register this name"
+	if slices.Contains(sharedDomains, strings.ToLower(part.text)) {
+		why = "each person can make a website below " + part.text[1:]
+	}
+	fn := part.call.Parent()
+	c.Emit(fn, report.RuleWeakOriginCheck, part.call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+		"the website of an attacker can pass this check of the origin",
+		fmt.Sprintf("strings.%s with %q accepts the origin %s, and %s; compare the complete host of the origin", part.kind, part.text, origin, why),
+		[]report.Evidence{{Pos: part.call.Pos(), Label: "the check accepts " + origin, Kind: report.StepConflict}})
+}
+
+// givesOrigin reports whether call reads the header Origin of a request.
+func givesOrigin(call *ssa.Call) bool {
+	return originFlow.gives.HasFunc(engine.CalleeOf(&call.Call)) && strings.EqualFold(constantKey(call), "Origin")
+}
+
+// originFunc returns the function that store puts into a field for the check of an origin, or nil.
+func originFunc(store *ssa.Store) *ssa.Function {
+	address, ok := store.Addr.(*ssa.FieldAddr)
+	if !ok {
+		return nil
+	}
+	if field, ok := engine.FieldVar(address); !ok || !checksOriginField.Matches(field.Name()) {
+		return nil
+	}
+	fn := inspect.LiteralOf(inspect.Unconverted(store.Val))
+	if fn == nil || !inspect.IsBasic(firstResult(fn), types.IsBoolean) {
+		return nil
+	}
+	if method, ok := fn.Object().(*types.Func); ok && fn.Synthetic != "" { // a method value, such as s.checkOrigin
+		return fn.Prog.FuncValue(method)
+	}
+	return fn
+}
+
+func firstResult(fn *ssa.Function) types.Type {
+	if results := fn.Signature.Results(); results.Len() > 0 {
+		return results.At(0).Type()
+	}
+	return types.Typ[types.Invalid]
+}
+
+// returnsTrue reports whether fn, which gets an origin or a request with an origin, returns true for origin.
+func returnsTrue(fn *ssa.Function, origin string, visit func(*ssa.Call, []any)) bool {
+	args := make([]any, len(fn.Params))
+	for i, param := range fn.Params {
+		args[i] = unknown{}
+		if inspect.IsString(param.Type()) {
+			args[i] = origin
+		}
+	}
+	run := originRun(origin, visit)
+	accepted := slices.ContainsFunc(run.call(fn, args, 0), func(result any) bool {
+		if results, ok := result.([]any); ok {
+			result = results[0]
+		}
+		return result == any(true)
+	})
+	return accepted && run.complete()
+}
+
+// permitsOrigin reports whether the code after source, which gives origin, puts it into the header for CORS.
+func permitsOrigin(source *ssa.Call, origin string, visit func(*ssa.Call, []any)) bool {
+	permitted := false
+	run := originRun(origin, func(call *ssa.Call, args []any) {
+		if visit != nil {
+			visit(call, args)
+		}
+		if slices.Contains(args, any(origin)) && corsHeader(call).kind == corsOther {
+			permitted = true
+		}
+	})
+	run.from(source)
+	return permitted && run.complete()
+}
+
+func originRun(origin string, visit func(*ssa.Call, []any)) *textRun {
+	return &textRun{steps: maxRunSteps, visit: visit, give: func(call *ssa.Call, _ []any) (any, bool) {
+		return origin, givesOrigin(call)
+	}}
+}
+
+// An originPart is a comparison of a part of an origin with a text.
+type originPart struct {
+	call *ssa.Call
+	kind string // HasPrefix, HasSuffix, or Contains
+	text string
+}
+
+// partOf returns the comparison that call does with a hostile origin or its host.
+func partOf(call *ssa.Call, args []any) (originPart, bool) {
+	callee := engine.CalleeOf(&call.Call)
+	if !comparesPart.HasFunc(callee) {
+		return originPart{}, false
+	}
+	origin, _ := args[0].(string)
+	text, ok := args[1].(string)
+	return originPart{call, callee.Name(), text}, ok && strings.Contains(strings.ToLower(origin), hostileDomain)
+}
+
+// hostileOrigins returns origins of an attacker that possibly pass the comparison.
+func (p originPart) hostileOrigins() (origins []string) {
+	schemes := []string{"https", "http"}
+	scheme, host, complete := strings.Cut(strings.ToLower(p.text), "://")
+	if complete {
+		schemes = []string{scheme}
+	} else {
+		host = scheme
+	}
+	add := func(host string) {
+		for _, scheme := range schemes {
+			origins = append(origins, scheme+"://"+host)
+		}
+	}
+	if complete && scheme != "http" && scheme != "https" || host == "" {
+		return nil
+	}
+	switch name, port, _ := strings.Cut(host, ":"); {
+	case p.kind == "HasSuffix":
+		if complete || !isDomain(name) {
+			return nil
+		}
+		if !strings.HasPrefix(name, ".") {
+			add("evil" + host)
+		} else if slices.Contains(sharedDomains, name) {
+			add("evil" + host)
+		}
+	case p.kind == "Contains" && name == "" && port != "":
+		add(hostileDomain + host)
+	case name != host || !isHostText(name):
+	default:
+		if !isLetterOrDigit(name[0]) {
+			name = "x" + name
+		}
+		if last := name[len(name)-1]; last == '.' {
+			name += hostileDomain
+		} else if last == '-' {
+			name += "x." + hostileDomain
+		} else {
+			name += "." + hostileDomain
+		}
+		add(name)
+	}
+	return origins
+}
+
+// isDomain reports whether name ends like a domain that a person can register, such as example.com or .example.com. An
+// address such as 0.0.1 and a name such as localhost are different.
+func isDomain(name string) bool {
+	dot := strings.LastIndexByte(name, '.')
+	if dot < 0 || !isHostText(name) || len(name)-dot < 3 {
+		return false
+	}
+	return !strings.ContainsAny(name[dot:], "0123456789-") && !slices.Contains(localDomains, name[dot+1:])
+}
+
+// localDomains are domains that the public name servers do not know.
+var localDomains = inspect.Words("local localhost internal lan test invalid home corp")
+
+// isHostText reports whether text, which is not empty, can be a part of the name of a host.
+func isHostText(text string) bool {
+	for i := range len(text) {
+		if !isLetterOrDigit(text[i]) && text[i] != '.' && text[i] != '-' {
+			return false
+		}
+	}
+	return text != ""
+}
+
+func isLetterOrDigit(char byte) bool {
+	return 'a' <= char && char <= 'z' || '0' <= char && char <= '9'
+}

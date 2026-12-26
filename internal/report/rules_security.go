@@ -491,4 +491,17 @@ var securityRules = []RuleInfo{
 		Trigger:     "A person opens a link with an address such as `/\\evil.example` in a parameter.",
 		Assumes:     "The person uses a browser.",
 	},
+	{
+		ID:          RuleWeakOriginCheck,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Selection:   OnRequest,
+		Summary:     "The check of this origin accepts a different website",
+		Finds:       "A check of the header `Origin` that a different website can pass, as in `strings.HasSuffix(origin, \"example.com\")`, which accepts `https://evilexample.com`. gotcha runs the check with some origins. It reports only code that refuses `https://evil.example`, but accepts an origin that an attacker can register. The check must be for a CORS header, or in a function such as `CheckOrigin` or `AllowOriginFunc`",
+		Cause:       "The server examines the header `Origin` to permit only some websites. But the check compares only a part of the text, so the website of an attacker can pass it. For example, `strings.HasSuffix(origin, \"example.com\")` accepts `https://evilexample.com`, and `strings.HasPrefix(origin, \"http://localhost\")` accepts `http://localhost.evil.example`.",
+		Fix:         "Get the host with `url.Parse` and `Hostname`, and compare the complete host. For subdomains, use a suffix with a dot, such as `.example.com`.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A person visits the website of an attacker, whose address passes the check.",
+		Assumes:     "The browser of the person can connect to this server.",
+	},
 }
