@@ -222,14 +222,11 @@ func (p *Program) takesTurn(instr ssa.Instruction) bool {
 // endsWait reports whether ch is a channel that only ends a wait, such as ctx.Done(), timer.C, or a channel that the package closes
 // but to which it never sends. A channel with tokens is different: the code that gets a token also sends it back.
 func (p *Program) endsWait(ch ssa.Value) bool {
-	if t, ok := ch.Type().Underlying().(*types.Chan); ok && t.Dir() == types.RecvOnly {
-		return true
-	}
-	elem := ch.Type().Underlying().(*types.Chan).Elem()
+	elem := elementOf(ch)
 	if name := channelName(ch); name != nil {
-		return !p.sent[name] && !p.sent[sendType{elem.String(), false}]
+		return !p.sent[name] && !p.sent[sendType{elem, false}]
 	}
-	return !p.sent[sendType{elem.String(), false}] && !p.sent[sendType{elem.String(), true}]
+	return !p.sent[sendType{elem, false}] && !p.sent[sendType{elem, true}]
 }
 
 // channelName returns the field or the package variable that has the channel ch, or nil.
@@ -249,6 +246,14 @@ func channelName(ch ssa.Value) any {
 	return nil
 }
 
+// elementOf returns the type of the elements of the channel ch. It is "" for a type parameter.
+func elementOf(ch ssa.Value) string {
+	if t, ok := ch.Type().Underlying().(*types.Chan); ok {
+		return t.Elem().String()
+	}
+	return ""
+}
+
 // sendType is a send to a channel with elements of the type elem. The channel has a name or not; see channelName.
 type sendType struct {
 	elem  string
@@ -263,7 +268,7 @@ func (p *Program) indexSends() {
 		if name != nil {
 			p.sent[name] = true
 		}
-		p.sent[sendType{ch.Type().Underlying().(*types.Chan).Elem().String(), name != nil}] = true
+		p.sent[sendType{elementOf(ch), name != nil}] = true
 	}
 	for _, fn := range p.Funcs {
 		for _, b := range fn.Blocks {

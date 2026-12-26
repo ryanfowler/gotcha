@@ -285,14 +285,18 @@ func (r *Runs) dependsOnChange(v ssa.Value, seen map[any]bool) bool {
 // s.limiter.TryAcquire(1).
 func (r *Runs) tests(call *ssa.Call) bool {
 	results := call.Call.Signature().Results()
-	if _, isBuiltin := call.Call.Value.(*ssa.Builtin); isBuiltin || results.Len() == 0 {
+	if _, isBuiltin := call.Call.Value.(*ssa.Builtin); isBuiltin {
 		return false
 	}
 	if method := engine.CalleeOf(&call.Call); method != nil && method.Pkg() != nil && engine.IsStdlibPkg(method.Pkg().Path()) {
 		return false
 	}
-	basic, ok := results.At(results.Len() - 1).Type().Underlying().(*types.Basic)
-	return ok && basic.Info()&types.IsBoolean != 0
+	for result := range results.Variables() {
+		if basic, ok := result.Type().Underlying().(*types.Basic); ok && basic.Info()&types.IsBoolean != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // gatedIn is gated for a search that already examines the values in seen.

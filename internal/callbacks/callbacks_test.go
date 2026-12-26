@@ -492,7 +492,7 @@ import (
 	"sync"
 )
 
-type limiter interface{ Take() bool }
+type limiter interface{ Take() (bool, error) }
 
 type Store interface{ Put(map[string]Session, string) }
 
@@ -539,7 +539,7 @@ func (s *Server) Run(l net.Listener) {
 			s.Token(c)
 		}()
 		go func() {
-			if s.limiter.Take() {
+			if ok, err := s.limiter.Take(); ok && err == nil {
 				s.Limiter(c)
 			}
 		}()
