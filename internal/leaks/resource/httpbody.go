@@ -36,7 +36,7 @@ func CheckHTTPBodyLeaks(c *inspect.Checker) {
 
 func checkHTTPRespCall(c *inspect.Checker, fn *ssa.Function, call *ssa.Call) {
 	got := inspect.Acquired(call)
-	if got.Value == nil || inspect.EndsAtReturn(call) {
+	if got.Value == nil {
 		return
 	}
 	bodyVals, respUnused := inspect.InspectHTTPResp(fn, got.Value, &got)
@@ -60,6 +60,9 @@ func checkHTTPRespCall(c *inspect.Checker, fn *ssa.Function, call *ssa.Call) {
 		got.Nothing = append(got.Nothing, inspect.NoBodyEdges(got.Value)...)
 	}
 	got.Endless = endlessEdges(c, fn)
+	if inspect.EndsAtReturn(call) && !got.Accumulates() {
+		return
+	}
 	ret, retPos := got.LeakingReturn(fn)
 	if ret == nil {
 		return

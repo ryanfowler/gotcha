@@ -26,6 +26,7 @@ func main() {}
 var functions = map[string]func(string){
 	"discard": discard, "status": status, "ownClient": ownClient, "helper": helper, "readAll": readAll, "decode": decode, "anyMethod": anyMethod,
 	"timeLimit": timeLimit, "background": background, "anyContext": anyContext, "canceled": canceled, "noContent": noContent, "closed": closed,
+	"headed": headed, "labeled": labeled, "canceledLoop": canceledLoop, "retried": retried, "closedLoop": closedLoop,
 }
 
 func discard(url string) { _, _ = http.Get(url) } // proven
@@ -123,6 +124,62 @@ func closed(url string) { // none
 		resp.Body.Close()
 	}
 }
+
+func setHead(req *http.Request) { req.Method = "HEAD" }
+
+func headed(url string) { // likely
+	req, _ := http.NewRequest("GET", url, nil)
+	setHead(req)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func label(req *http.Request) { req.Header.Set("X-Label", req.Method) }
+
+func labeled(url string) { // proven
+	req, _ := http.NewRequest("GET", url, nil)
+	label(req)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+// The connections accumulate while the loop runs.
+func canceledLoop(url string) { // likely
+	for range 3 {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+		defer cancel()
+		req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+		_, _ = http.DefaultClient.Do(req)
+	}
+}
+
+func retried(url string) { // none
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	for range 3 {
+		req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			continue
+		}
+		println(resp.Status)
+		return
+	}
+}
+
+func closedLoop(url string) { // none
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	for range 3 {
+		req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return
+		}
+		if resp.StatusCode == http.StatusTeapot {
+			return
+		}
+		resp.Body.Close()
+	}
+}
 `
 
 // responseRun prints the names of the functions that keep connections.
@@ -210,6 +267,11 @@ func (i *item) name() string { return i.key }
 
 func (i *item) id() string { return prefix + key(i) }
 
+func (i *item) safe() (s string) {
+	defer func() { recover() }()
+	return i.key
+}
+
 func key(i *item) string {
 	if i == nil {
 		return ""
@@ -236,6 +298,7 @@ func main() {
 	one("")
 	two("")
 	oneError("")
+	three("")
 	transport(nil)
 }
 
@@ -269,6 +332,14 @@ func two(string) string {
 		log.Println(err)
 	}
 	return i.name() // proven
+}
+
+func three(string) string {
+	i, err := pop()
+	if err != nil {
+		log.Println(err)
+	}
+	return i.safe()
 }
 
 func oneError(string) string {

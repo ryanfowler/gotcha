@@ -116,6 +116,18 @@ type Acquisition struct {
 	Status int64
 }
 
+// Accumulates reports whether the function can make the call again before it releases or gives away the value of the
+// last call.
+func (a *Acquisition) Accumulates() bool {
+	ends := func(instr ssa.Instruction) bool {
+		return slices.ContainsFunc(slices.Concat(a.Releases, a.Transfers, a.Unknowns), func(action ownedAction) bool { return action.Instr == instr })
+	}
+	nothing := a.NothingAfter()
+	return engine.Reaches(a.Call, a.Call, ends, func(from, to *ssa.BasicBlock) bool {
+		return nothing(from, to) || slices.Contains(a.Endless, Edge{from, to})
+	})
+}
+
 func (a *Acquisition) AddRelease(instr ssa.Instruction, scope *phiScope) {
 	a.Releases = append(a.Releases, ownedAction{Instr: instr, scope: scope})
 }

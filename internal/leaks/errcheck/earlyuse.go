@@ -266,16 +266,26 @@ func panicsOnNil(instr ssa.Instruction, v ssa.Value) nilUse {
 }
 
 // readsReceiver reports whether a method always reads its receiver, so that a call of it
-// with nil panics. A method can also work for nil.
+// with nil panics. A method can also work for nil, or recover from the panic in a deferred call.
 func readsReceiver(call *ssa.CallCommon) bool {
 	if call.IsInvoke() {
 		return true
 	}
 	fn := call.StaticCallee()
-	return fn != nil && len(fn.Blocks) > 0 && fn.Signature.Recv() != nil && slices.ContainsFunc(fn.Blocks[0].Instrs, func(instr ssa.Instruction) bool {
-		field, ok := instr.(*ssa.FieldAddr)
-		return ok && field.X == fn.Params[0]
-	})
+	if fn == nil || len(fn.Blocks) == 0 || fn.Signature.Recv() == nil {
+		return false
+	}
+	for _, instr := range fn.Blocks[0].Instrs {
+		switch x := instr.(type) {
+		case *ssa.Defer:
+			return false
+		case *ssa.FieldAddr:
+			if x.X == fn.Params[0] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // returnsAfter reports whether the function can return after the edge e. A program that
