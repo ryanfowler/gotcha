@@ -689,8 +689,24 @@ The rules that follow a text of a request, such as `request-in-sql` and `request
 check that runs only after the text gets to the statement or to the path cannot refuse the text, so it does not make these
 rules silent.
 
-One hundred and twenty-two more rules now also run by default:
+One hundred and twenty-four more rules now also run by default:
 
+- `double-payment`: a function examines the state of a row, changes an amount, and then writes the state, as in
+  `SELECT status FROM orders WHERE id = $1`, `UPDATE wallets SET balance = balance + $1`, and
+  `UPDATE orders SET status = 'paid' WHERE id = $1`. Two requests at the same time both find the old state, so a person gets the
+  money two times. A transaction does not prevent this without a lock of the row. The rule knows the statements of
+  `database/sql`, sqlx, and pgx, and the calls of gorm. It is silent if the last statement has the old state in its condition
+  and the code examines the number of changed rows, if the package locks the table, and for transactions of a database that is
+  possibly SQLite. On the projects of code searches, the rule has 53 findings in 29 projects, all correct. 13 of them are in
+  copies of a different project. Some are in handlers for the messages of a payment provider, which often come two times. The
+  scans first gave one wrong finding, where the code claims the row with a different statement first. The rule is now silent for
+  this.
+- `unchecked-deduction`: the code ignores the number of changed rows of a deduction with a condition, as in
+  `UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1`. If the balance is not sufficient, the statement
+  changes no row and gives no error, so the code continues, and for example gives the money to the receiver. The rule knows the
+  same packages. On the projects of code searches, it has 49 findings in 41 projects, all correct. In many of them, the
+  text of the error for this call is "insufficient stock", although the call never gives an error for this reason. The scans
+  first gave one wrong finding, where a different function of the package locks the row. The rule is now silent for this.
 - `request-part-panic`: a handler uses a part of a header or a parameter that the request possibly does not have, as in
   `strings.Split(r.Header.Get("Authorization"), " ")[1]`, `header[7:]`, or `r.URL.Query()["id"][0]`. It also reports
   `body["name"].(string)` for a map that the request fills, and `total / limit` for a number of the request that can be 0. The
@@ -874,6 +890,10 @@ One hundred and twenty-two more rules now also run by default:
   findings in 51 projects. 5 findings (4.4%) are wrong: 4 are in transactions of SQLite, where the second write fails, but
   the package does not show the driver, and 1 is in a program that handles one message at a time. A package fact tells
   the rule about the SQLite drivers that a package needs, and the rule is then silent for transactions.
+  The rule now also knows the statements of `database/sql`, sqlx, and pgx, as in `SELECT balance FROM accounts WHERE id = $1`
+  and `UPDATE accounts SET balance = $1 WHERE id = $2`. It is silent for a transaction with the placeholder `?`, because the
+  database is possibly SQLite, for CockroachDB, and for shopping carts. For these statements, it has 51 findings in 34
+  projects. One of them is in correct code: a protocol between servers locks the row (2pc-demo).
 - `loose-or`: a query of gorm has a condition and then two alternatives with `Or`. gorm writes no parentheses, so the
   condition does not limit the second alternative. Scans of 31 projects of code searches gave 33 findings in 13 projects,
   all correct. 2 of the projects are copies of each other. In at least 7 projects, a search gives the rows of other companies,
