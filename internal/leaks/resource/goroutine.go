@@ -311,11 +311,11 @@ func doubtReturn(c *inspect.Checker, f *claim.Finding, start ssa.Instruction, st
 	if f == nil {
 		return
 	}
-	switch open, holds, found := c.Outcomes().WayToReturn(start, stop, blocked); {
+	switch open, found := c.Outcomes().WayToReturn(start, stop, blocked); {
 	case !found:
 		f.Assume("The function can return before it receives all the values.")
 	case open != nil:
-		f.Assume(outcome.Doubt(c.Pass.Fset, open, holds))
+		f.Assume(outcome.Doubt(c.Pass.Fset, open))
 	}
 }
 

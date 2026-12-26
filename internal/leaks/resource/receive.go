@@ -247,7 +247,12 @@ func (u *feed) visit(ch ssa.Value) {
 func (u *feed) visitCell(cell *ssa.Alloc) {
 	for _, ref := range *cell.Referrers() {
 		switch x := ref.(type) {
-		case *ssa.DebugRef, *ssa.Store:
+		case *ssa.DebugRef:
+		case *ssa.Store:
+			if x.Addr != cell { // the code keeps the address of the variable
+				u.escapes = true
+				return
+			}
 		case *ssa.UnOp:
 			u.visit(x)
 		case *ssa.MakeClosure:

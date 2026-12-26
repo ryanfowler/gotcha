@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -154,6 +155,56 @@ func read(name string, verbose bool) string {
 		fmt.Println("open")
 	}
 	return f.Name()
+}
+`},
+	// The level tells that the call returns.
+	{name: "loglevel", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(".") }
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if _, err := io.ReadAll(f); err != nil {
+		logf(3, err)
+		return err
+	}
+	return f.Close()
+}
+
+func logf(level int, err error) { write(level, err.Error()) }
+
+func write(level int, text string) {
+	fmt.Println(text)
+	if level <= 1 {
+		os.Exit(0)
+	}
+}
+`},
+	// The level tells that the call ends the program.
+	{name: "fatallevel", rule: report.RuleResourceLeak, code: `
+func demo() { read(".") }
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if _, err := io.ReadAll(f); err != nil {
+		logf(1, err)
+		return err
+	}
+	return f.Close()
+}
+
+func logf(level int, err error) { write(level, err.Error()) }
+
+func write(level int, text string) {
+	fmt.Println(text)
+	if level <= 1 {
+		os.Exit(0)
+	}
 }
 `},
 	// An iteration fails, or the loop ends.
@@ -1484,6 +1535,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
@@ -1503,6 +1556,8 @@ var (
 	_ testing.T
 	_ unsafe.Pointer
 	_ time.Time
+	_ http.Client
+	_ httptest.Server
 )
 
 func Demo() { demo() }
@@ -1557,9 +1612,16 @@ func main() {
 }
 `
 
-// TestPathsOccur compares the proofs about one run with real runs, as TestProofsOccur does for two runs. Each proven finding
-// must be a defect that occurs. A case without a defect must have no proof.
-func TestPathsOccur(t *testing.T) {
+// pathRuns has the programs of cases, and the findings of gotcha about them.
+type pathRuns struct {
+	ctx      context.Context
+	binary   string
+	findings map[string][]report.Finding // by the name of the case
+}
+
+// newPathRuns builds and analyzes the programs of cases.
+func newPathRuns(t *testing.T, cases []pathCase) *pathRuns {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("the test builds the standard library with the race detector")
 	}
@@ -1568,8 +1630,8 @@ func TestPathsOccur(t *testing.T) {
 	}
 	files := map[string]string{"go.mod": "module example.com/demo\n\ngo 1.25\n"}
 	var imports, table strings.Builder
-	for _, tc := range pathCases {
-		files[tc.name+"/case.go"] = fmt.Sprintf(pathFile, tc.name, tc.code)
+	for _, tc := range cases {
+		files[tc.name+"/case.go"] = tc.file()
 		fmt.Fprintf(&imports, "\t%s %q\n", "demo_"+tc.name, "example.com/demo/"+tc.name)
 		fmt.Fprintf(&table, "\t%q: demo_%s.Demo,\n", tc.name, tc.name)
 	}
@@ -1578,49 +1640,75 @@ func TestPathsOccur(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	t.Cleanup(cancel) // the parallel subtests run after this function
-	binary := filepath.Join(dir, "cases")
-	if out, err := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-race", "-o", binary, "./run").CombinedOutput(); err != nil {
+	r := &pathRuns{ctx, filepath.Join(dir, "cases"), make(map[string][]report.Finding)}
+	if out, err := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-race", "-o", r.binary, "./run").CombinedOutput(); err != nil {
 		if strings.Contains(string(out), "-race ") {
 			t.Skipf("the race detector does not run here: %s", out)
 		}
 		t.Fatalf("the cases do not build: %v\n%s", err, out)
 	}
-	findings := make(map[string][]report.Finding) // by the directory
 	for _, f := range jsonReport(t, "--enable=locks,races,leaks,unsafe", "./...").Findings {
 		name := filepath.Base(filepath.Dir(f.File))
-		findings[name] = append(findings[name], f)
+		r.findings[name] = append(r.findings[name], f)
 	}
+	return r
+}
+
+// file returns the source file of the case.
+func (tc pathCase) file() string { return fmt.Sprintf(pathFile, tc.name, tc.code) }
+
+// shows runs the program of a case, and returns what occurs; see pathCase.shows.
+func (r *pathRuns) shows(name string) (shows, output string) {
+	cmd := exec.CommandContext(r.ctx, r.binary, name)
+	cmd.Env = append(os.Environ(), "GORACE=atexit_sleep_ms=0") // the programs wait for their goroutines
+	out, _ := cmd.CombinedOutput()
+	switch output = string(out); {
+	case strings.Contains(output, "DATA RACE"):
+		shows = "race"
+	case strings.Contains(output, "fatal error: "), strings.Contains(output, "panic: "):
+		shows = "panic"
+	default:
+		if _, after, ok := strings.Cut(output, "SHOWS "); ok {
+			shows, _, _ = strings.Cut(after, "\n")
+		}
+	}
+	return shows, output
+}
+
+// falseProofs reports the proven findings of a case in which nothing occurs.
+func (r *pathRuns) falseProofs(t *testing.T, name string) {
+	t.Helper()
+	for _, f := range r.findings[name] {
+		if f.Confidence == report.ConfidenceProven {
+			t.Errorf("a false proof: %s:%d: %s [%s]", filepath.Base(f.File), f.Line, f.Message, f.Rule)
+		}
+	}
+}
+
+// TestPathsOccur compares the proofs about one run with real runs, as TestProofsOccur does for two runs. Each proven finding
+// must be a defect that occurs. A case without a defect must have no proof.
+func TestPathsOccur(t *testing.T) {
+	runs := newPathRuns(t, pathCases)
 	for _, tc := range pathCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			out, _ := exec.CommandContext(ctx, binary, tc.name).CombinedOutput()
-			shows := ""
-			switch {
-			case strings.Contains(string(out), "DATA RACE"):
-				shows = "race"
-			case strings.Contains(string(out), "fatal error: "), strings.Contains(string(out), "panic: "):
-				shows = "panic"
-			default:
-				if _, after, ok := strings.Cut(string(out), "SHOWS "); ok {
-					shows, _, _ = strings.Cut(after, "\n")
-				}
-			}
+			shows, out := runs.shows(tc.name)
 			if shows != tc.shows {
 				t.Fatalf("the case shows %q, want %q:\n%s", shows, tc.shows, out)
 			}
+			if shows == "" {
+				runs.falseProofs(t, tc.name)
+			}
 			found := false
-			for _, f := range findings[tc.name] {
+			for _, f := range runs.findings[tc.name] {
 				proven := f.Confidence == report.ConfidenceProven
 				found = found || f.Rule == tc.rule && proven == (shows != "")
-				if proven && shows == "" {
-					t.Errorf("a false proof: %s:%d: %s", filepath.Base(f.File), f.Line, f.Message)
-				}
 				if tc.rule == "" {
 					t.Errorf("a finding in correct code: %s:%d: %s [%s]", filepath.Base(f.File), f.Line, f.Message, f.Rule)
 				}
 			}
 			if !found && tc.rule != "" {
-				t.Errorf("no finding of %s with the right confidence: %+v", tc.rule, findings[tc.name])
+				t.Errorf("no finding of %s with the right confidence: %+v", tc.rule, runs.findings[tc.name])
 			}
 		})
 	}

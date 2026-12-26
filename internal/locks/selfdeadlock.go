@@ -191,7 +191,11 @@ func (ds *deadlockState) lockedBefore(fi *lockset.FuncInfo, key engine.LockKey, 
 		if acq := dominatingAcquire(fi.Acquires, key, at); acq != nil && acq.Instr != at {
 			steps = []ssa.Instruction{acq.Instr, at}
 		}
-		return ds.r.outcomes.Together(steps...)
+		assumptions, possible = ds.r.outcomes.Together(steps...)
+		if len(assumptions) == 0 {
+			assumptions = ds.heldAssumption(fi.Fn, key)
+		}
+		return assumptions, possible
 	}
 	return ds.heldByCaller(fi, key, make(map[*ssa.Function]bool))
 }

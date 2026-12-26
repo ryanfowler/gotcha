@@ -2,6 +2,7 @@ package facts
 
 import (
 	"cmp"
+	"go/token"
 	"slices"
 )
 
@@ -280,4 +281,17 @@ func (u *UnlimitedReads) Add(read UnlimitedRead) {
 	if !found {
 		u.Reads = slices.Insert(u.Reads, index, read)
 	}
+}
+
+// MayStop is the fact that a run of a function can end the program or the goroutine, or panic, so that the function does not
+// return. If Only is not empty, this needs one of its conditions.
+type MayStop struct{ Only []StopCondition }
+
+func (*MayStop) AFact() {}
+
+// StopCondition compares a parameter of a function with a constant: a number, or a bool with the value 0 or 1.
+type StopCondition struct {
+	Param int // the receiver is the first one
+	Op    token.Token
+	Value int64
 }

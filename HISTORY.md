@@ -1865,6 +1865,10 @@ The analysis changed in these ways:
 - `nil-error-use` and `nil-result-use` can be `proven`. In the complete corpus, this gives 3 proofs, and all are real defects
   (bbolt, grpc-go, syncthing). The other findings of `nil-error-use` now name the condition that is not certain. One of them
   never occurs (consul): `fmt.Fprint` gives an error for each short write.
+- Tests now write variants of the programs for the proofs, run them, and compare the result with gotcha. The first run showed 78
+  false proofs. The main causes: a function that ends the program under a condition, a lock that an alias of the owner releases,
+  and a repair through a stored address. All of them are corrected. In the complete corpus, 2 findings of `resource-leak` changed
+  to `likely` (kubernetes, traefik), because the program possibly ends before the leak.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

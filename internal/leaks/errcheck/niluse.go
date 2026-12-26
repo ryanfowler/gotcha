@@ -213,13 +213,13 @@ func reportNilUse(c *inspect.Checker, fn *ssa.Function, use ssa.CallInstruction,
 	if fact.Holds {
 		failed = check.Succs[1]
 	}
-	open, holds, found := c.Outcomes().WayPast(first, use, nil, func(from, to *ssa.BasicBlock) bool { return from == check && to == failed })
+	open, found := c.Outcomes().WayPast(first, use, nil, func(from, to *ssa.BasicBlock) bool { return from == check && to == failed })
 	if !found {
 		return
 	}
 	if open == nil {
 		f.Confirm()
 	} else {
-		f.Confirm(outcome.Doubt(c.Pass.Fset, open, holds))
+		f.Confirm(outcome.Doubt(c.Pass.Fset, open))
 	}
 }

@@ -1,0 +1,348 @@
+package outcome
+
+import (
+	"go/constant"
+	"go/token"
+	"go/types"
+	"slices"
+	"strings"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
+)
+
+// This file finds the functions that possibly do not return. A defect after a call of such a function has no proof if the function
+// can know about the condition that leads to the defect:
+//
+//	if err := run(); err != nil {
+//		usage(true) // ends the process if the argument is true
+//		return      // the lock stays locked
+//	}
+//
+// Many functions that write a log can also stop, but only for a level that the caller selects. Thus the fact about a function
+// keeps the condition about a parameter.
+
+const maxStopConditions = 8 // of one function; a function with more of them has no condition
+
+// examineStops finds the functions of the package that possibly do not return.
+func (r *Results) examineStops() {
+	r.stops = make(map[*ssa.Function]*facts.MayStop)
+	for changed := true; changed; {
+		changed = false
+		for _, fn := range r.prog.Funcs {
+			old := r.stops[fn]
+			if old != nil && len(old.Only) == 0 {
+				continue
+			}
+			if now := r.stopsOf(fn); now != nil && (old == nil || len(now.Only) != len(old.Only)) {
+				r.stops[fn], changed = now, true
+			}
+		}
+	}
+}
+
+// stopsOf returns the fact about fn, or nil. It uses the facts about the functions that fn calls.
+func (r *Results) stopsOf(fn *ssa.Function) *facts.MayStop {
+	if engine.SSAFuncIs(fn, "os.Exit", "syscall.Exit", "runtime.Goexit") {
+		return &facts.MayStop{}
+	}
+	// The other functions of the standard library panic only for a wrong use.
+	panics := !r.standard() || r.pass.Pkg.Path() == "log"
+	var only []facts.StopCondition
+	for _, b := range fn.Blocks {
+		if engine.Excluded(b) {
+			continue
+		}
+		for _, instr := range b.Instrs {
+			var conditions []facts.StopCondition
+			switch x := instr.(type) {
+			case *ssa.Panic:
+				if !panics {
+					continue
+				}
+			case ssa.CallInstruction:
+				stop := r.mayStop(x)
+				if stop == nil {
+					continue
+				}
+				conditions = fromArguments(fn, x.Common(), stop.Only)
+			default:
+				continue
+			}
+			if len(conditions) == 0 {
+				condition, ok := conditionAt(instr)
+				if !ok {
+					return &facts.MayStop{}
+				}
+				conditions = append(conditions, condition)
+			}
+			for _, c := range conditions {
+				if !slices.Contains(only, c) {
+					only = append(only, c)
+				}
+			}
+		}
+	}
+	switch {
+	case len(only) == 0:
+		return nil
+	case len(only) > maxStopConditions:
+		return &facts.MayStop{}
+	}
+	return &facts.MayStop{Only: only}
+}
+
+// standard reports whether the package is one of the standard library.
+func (r *Results) standard() bool { return engine.IsStdlibPkg(r.pass.Pkg.Path()) }
+
+// mayStop returns the fact about the function that call runs, or nil if the call surely returns. The fact has only the conditions
+// that the arguments do not exclude. A function that this package does not know, such as a method of an interface or a function
+// value, returns, if the name of the method does not tell something different.
+func (r *Results) mayStop(call ssa.CallInstruction) *facts.MayStop {
+	common := call.Common()
+	if _, ok := common.Value.(*ssa.Builtin); ok {
+		return nil
+	}
+	// The called function can run a function that it gets.
+	if slices.ContainsFunc(common.Args, func(arg ssa.Value) bool {
+		fn := engine.FuncValue(arg)
+		return fn != nil && r.factOf(fn) != nil
+	}) {
+		return &facts.MayStop{}
+	}
+	if callee := common.StaticCallee(); callee != nil {
+		if x, ok := call.(*ssa.Call); ok && !r.standard() && r.prog.NeverReturns(x) {
+			return &facts.MayStop{}
+		}
+		fact := r.factOf(callee)
+		if fact == nil || len(fact.Only) == 0 {
+			return fact
+		}
+		var open []facts.StopCondition
+		for _, c := range fact.Only {
+			if c.Param < len(common.Args) {
+				if value, ok := numberOf(common.Args[c.Param]); ok && !constant.Compare(constant.MakeInt64(value), c.Op, constant.MakeInt64(c.Value)) {
+					continue
+				}
+			}
+			open = append(open, c)
+		}
+		if len(open) == 0 {
+			return nil
+		}
+		return &facts.MayStop{Only: open}
+	}
+	callees := r.prog.Callees(call)
+	if slices.ContainsFunc(callees, func(fn *ssa.Function) bool { return r.factOf(fn) != nil }) {
+		return &facts.MayStop{}
+	}
+	if common.IsInvoke() {
+		if stopsByName(common.Method.Name()) {
+			return &facts.MayStop{}
+		}
+	} else if len(callees) == 0 && !r.standard() && r.prog.KnowsCallees(call) {
+		return &facts.MayStop{} // the package makes the function, but in a form without a name, such as a method value
+	}
+	return nil
+}
+
+// stopsByName reports whether a method has the name of one that stops a test or the program, as in testing.TB and log.Logger.
+func stopsByName(name string) bool {
+	return strings.HasPrefix(name, "Fatal") || strings.HasPrefix(name, "Panic") || strings.HasPrefix(name, "Skip") || name == "FailNow" || name == "Exit"
+}
+
+// factOf returns the fact about fn, or nil.
+func (r *Results) factOf(fn *ssa.Function) *facts.MayStop {
+	fn = engine.Declared(fn)
+	if known, ok := r.stops[fn]; ok {
+		return known
+	}
+	obj, ok := fn.Object().(*types.Func)
+	if !ok || obj.Pkg() == nil {
+		return nil
+	}
+	if obj.Pkg() == r.pass.Pkg {
+		// A method value or a method expression has a function that calls the method. Its parameters can be different.
+		if method := fn.Prog.FuncValue(obj.Origin()); method != nil && method != fn && r.stops[method] != nil {
+			return &facts.MayStop{}
+		}
+		return nil
+	}
+	fact := new(facts.MayStop)
+	if !r.pass.ImportObjectFact(obj.Origin(), fact) {
+		return nil
+	}
+	return fact
+}
+
+// fromArguments returns the conditions of a called function as conditions about the parameters of fn, or nil if fn can fulfil one of
+// them in a different way.
+func fromArguments(fn *ssa.Function, call *ssa.CallCommon, conditions []facts.StopCondition) []facts.StopCondition {
+	var own []facts.StopCondition
+	for _, c := range conditions {
+		if c.Param >= len(call.Args) {
+			return nil
+		}
+		i := parameterOf(fn, call.Args[c.Param])
+		if i < 0 {
+			return nil
+		}
+		own = append(own, facts.StopCondition{Param: i, Op: c.Op, Value: c.Value})
+	}
+	return own
+}
+
+// conditionAt returns the nearest condition around instr that compares a parameter with a constant.
+func conditionAt(instr ssa.Instruction) (condition facts.StopCondition, ok bool) {
+	fn := instr.Parent()
+	engine.VisitConditions(instr, func(branch *ssa.If, holds bool) bool {
+		cond, holds := engine.PeelNot(branch.Cond, holds)
+		if i := parameterOf(fn, cond); i >= 0 {
+			condition, ok = facts.StopCondition{Param: i, Op: token.EQL}, true
+			if holds {
+				condition.Value = 1
+			}
+			return false
+		}
+		test, isTest := cond.(*ssa.BinOp)
+		if !isTest {
+			return true
+		}
+		i, op := parameterOf(fn, test.X), test.Op
+		value, isNumber := numberOf(test.Y)
+		if i < 0 || !isNumber {
+			i, op = parameterOf(fn, test.Y), mirrored[test.Op]
+			value, isNumber = numberOf(test.X)
+		}
+		if !holds {
+			op = negated[op]
+		}
+		if i >= 0 && isNumber && op != token.ILLEGAL {
+			condition, ok = facts.StopCondition{Param: i, Op: op, Value: value}, true
+		}
+		return !ok
+	})
+	return condition, ok
+}
+
+var (
+	mirrored = map[token.Token]token.Token{
+		token.EQL: token.EQL, token.NEQ: token.NEQ, token.LSS: token.GTR, token.GTR: token.LSS, token.LEQ: token.GEQ, token.GEQ: token.LEQ,
+	}
+	negated = map[token.Token]token.Token{
+		token.EQL: token.NEQ, token.NEQ: token.EQL, token.LSS: token.GEQ, token.GEQ: token.LSS, token.GTR: token.LEQ, token.LEQ: token.GTR,
+	}
+)
+
+// parameterOf returns the index of the parameter v of fn, or -1.
+func parameterOf(fn *ssa.Function, v ssa.Value) int {
+	if change, ok := v.(*ssa.ChangeType); ok {
+		v = change.X
+	}
+	p, ok := v.(*ssa.Parameter)
+	if !ok {
+		return -1
+	}
+	return slices.Index(fn.Params, p)
+}
+
+// numberOf returns the value of an integer constant, or of a bool constant as 0 or 1.
+func numberOf(v ssa.Value) (int64, bool) {
+	k, ok := v.(*ssa.Const)
+	if !ok || k.Value == nil {
+		return 0, false
+	}
+	switch k.Value.Kind() {
+	case constant.Bool:
+		if constant.BoolVal(k.Value) {
+			return 1, true
+		}
+		return 0, true
+	case constant.Int:
+		return constant.Int64Val(k.Value)
+	}
+	return 0, false
+}
+
+// CanStop reports whether a call between the instructions from and to possibly does not return. Such a call can know about a failure at
+// from, because the code gives it the error, or keeps the error in a place that the function reads. If from gives an error, a proof
+// that a run gets to to after a failure must exclude this.
+func (r *Results) CanStop(from, to ssa.Instruction) bool {
+	return engine.AnyInstr(from.Parent(), func(instr ssa.Instruction) bool {
+		call, ok := stopping(instr)
+		return ok && instr != to && r.mayStop(call) != nil && engine.MayPrecede(from, instr, nil) && engine.MayPrecede(instr, to, from)
+	})
+}
+
+// stopping returns instr as a call that runs at once, or in a new goroutine.
+func stopping(instr ssa.Instruction) (ssa.CallInstruction, bool) {
+	if _, ok := instr.(*ssa.Defer); ok {
+		return nil, false
+	}
+	call, ok := instr.(ssa.CallInstruction)
+	return call, ok
+}
+
+// StopsAfter returns a function that reports whether an instruction after start possibly does not return on the way that a search
+// examines. A call that always runs returns in some run, because its function has a use. But a call that runs only under a condition,
+// or that gets an error that the code then also examines, can know that this is the way to the defect. start is the first block of
+// the way.
+func (r *Results) StopsAfter(start *ssa.BasicBlock) func(ssa.Instruction) bool {
+	always := make(map[*ssa.BasicBlock]bool)
+	return func(instr ssa.Instruction) bool {
+		call, ok := stopping(instr)
+		if !ok || r.mayStop(call) == nil {
+			return false
+		}
+		if slices.ContainsFunc(call.Common().Args, func(arg ssa.Value) bool { return isError(arg.Type()) && isExamined(arg) }) {
+			return true
+		}
+		b := instr.Block()
+		runs, known := always[b]
+		if !known {
+			runs = b == start || !returnsWithout(start, b)
+			always[b] = runs
+		}
+		return !runs
+	}
+}
+
+// isExamined reports whether the function possibly compares the error err.
+func isExamined(err ssa.Value) bool {
+	if load, ok := err.(*ssa.UnOp); ok {
+		_, sole := engine.SoleValue(load.X)
+		return !sole || slices.ContainsFunc(*load.X.Referrers(), func(ref ssa.Instruction) bool {
+			other, ok := ref.(*ssa.UnOp)
+			return ok && isCompared(other)
+		})
+	}
+	return isCompared(err)
+}
+
+func isCompared(err ssa.Value) bool {
+	return err.Referrers() != nil && slices.ContainsFunc(*err.Referrers(), func(ref ssa.Instruction) bool {
+		_, ok := ref.(*ssa.BinOp)
+		return ok
+	})
+}
+
+// returnsWithout reports whether the function can get from block start to a return statement and not to block b.
+func returnsWithout(start, b *ssa.BasicBlock) bool {
+	seen := map[*ssa.BasicBlock]bool{b: true}
+	work := []*ssa.BasicBlock{start}
+	for len(work) > 0 {
+		next := work[len(work)-1]
+		work = work[:len(work)-1]
+		if seen[next] {
+			continue
+		}
+		seen[next] = true
+		if isReturn(next.Instrs[len(next.Instrs)-1]) {
+			return true
+		}
+		work = append(work, next.Succs...)
+	}
+	return false
+}

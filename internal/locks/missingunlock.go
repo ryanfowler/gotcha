@@ -421,14 +421,14 @@ func (ds *deadlockState) keepsLock(fi *lockset.FuncInfo, acq *lockset.LockAcquir
 		return assumptions, possible
 	}
 	// Possibly, each way after a condition keeps the lock, but gets to different returns.
-	open, holds, found := ds.r.outcomes.WayToReturn(acq.Instr, func(instr ssa.Instruction) bool {
+	open, found := ds.r.outcomes.WayToReturn(acq.Instr, func(instr ssa.Instruction) bool {
 		return slices.ContainsFunc(fi.Releases, func(rel *lockset.LockRelease) bool { return rel.Key == acq.Key && rel.Instr == instr })
 	}, nil)
 	switch {
 	case found && open == nil:
 		return nil, true
 	case found:
-		return []string{outcome.Doubt(ds.r.pass.Fset, open, holds)}, true
+		return []string{outcome.Doubt(ds.r.pass.Fset, open)}, true
 	}
 	return assumptions, true
 }

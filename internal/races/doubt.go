@@ -10,12 +10,9 @@ import (
 	"github.com/ryanfowler/gotcha/internal/outcome"
 )
 
-// doubt is a reason why possibly no run makes an access: the access needs the result holds of the condition of open. See
+// doubt is a reason why possibly no run makes an access: the access needs the step open. See
 // package outcome. If open is nil, a function of another package makes the access under a condition.
-type doubt struct {
-	open  *ssa.If
-	holds bool
-}
+type doubt struct{ open *outcome.Open }
 
 // doubtKey selects a known answer of doubtAt: the block of the instruction, and the path of the memory.
 type doubtKey struct {
@@ -32,16 +29,48 @@ func (c *checker) doubtAt(instr ssa.Instruction, loc engine.Location) *doubt {
 	if known, ok := c.doubts[key]; ok {
 		return known
 	}
-	var d *doubt
-	if open, holds, _ := c.outcomes.WayTo(nil, instr, c.testsFirstUse(loc)); open != nil {
-		d = &doubt{open, holds}
-	}
+	d, _ := c.doubtOfWay(nil, instr, c.testsFirstUse(loc))
 	c.doubts[key] = d
 	return d
 }
 
+// doubtOfWay returns the doubt that a run gets from the instruction from, or from the start of the function, to the instruction
+// to, and does not wait before that under a condition:
+//
+//	if several {
+//		<-done
+//	}
+//	n++
+//
+// The search for races knows that a wait that always runs does not order the accesses. It finds a race if one path has no wait, but
+// possibly no run takes this path. from can be nil. found is false if there is no way.
+func (c *checker) doubtOfWay(from, to ssa.Instruction, free func(branch *ssa.If, holds bool) bool) (d *doubt, found bool) {
+	open, found := c.outcomes.WayTo(from, to, nil, free)
+	if open == nil && found && len(to.Parent().Blocks) > 1 {
+		waits := func(instr ssa.Instruction) bool {
+			return c.orders.of(instr).acquire != 0 && !alwaysBetween(from, instr, to)
+		}
+		if open, found = c.outcomes.WayTo(from, to, waits, free); !found {
+			return waitsFirst, true
+		}
+	}
+	if open == nil {
+		return nil, found
+	}
+	return &doubt{open}, true
+}
+
+// alwaysBetween reports whether each path from the instruction from, or from the start of the function, to the instruction to goes
+// through instr.
+func alwaysBetween(from, instr, to ssa.Instruction) bool {
+	return engine.Dominates(instr, to) || from != nil && !engine.Reaches(from, to, func(other ssa.Instruction) bool { return other == instr }, nil)
+}
+
 // noRun is the doubt about two steps that no run of the function does together. Two runs with the same object can do them.
 var noRun = &doubt{}
+
+// waitsFirst is the doubt about code in which each path has a wait, but not the same one.
+var waitsFirst = &doubt{}
 
 // doubtOfSteps returns the doubt that a run of the function does start and then other, or nil. If anyOrder is true, or if
 // other is a defer statement, other can also be the first step. other leads to an access of the memory at loc.
@@ -50,17 +79,14 @@ func (c *checker) doubtOfSteps(start, other ssa.Instruction, anyOrder bool, loc 
 		return nil
 	}
 	firstUse := c.testsFirstUse(loc)
-	open, holds, found := c.outcomes.WayTo(start, other, firstUse)
+	d, found := c.doubtOfWay(start, other, firstUse)
 	if _, isDefer := other.(*ssa.Defer); !found && (anyOrder || isDefer) {
-		open, holds, found = c.outcomes.WayTo(other, start, firstUse)
+		d, found = c.doubtOfWay(other, start, firstUse)
 	}
-	switch {
-	case !found:
+	if !found {
 		return noRun
-	case open == nil:
-		return nil
 	}
-	return &doubt{open, holds}
+	return d
 }
 
 // inVariable reports whether the memory at loc is a part of a variable of fn. Memory behind a pointer or in a slice is not:
@@ -95,16 +121,22 @@ func (c *checker) testsFirstUse(loc engine.Location) func(branch *ssa.If, holds 
 
 // text returns the assumption of a finding that needs the access.
 func (d *doubt) text(c *checker) string {
-	if d == noRun {
+	switch d {
+	case noRun:
 		return "Two calls of the function work with the same object at the same time."
+	case waitsFirst:
+		return "The code does not wait for the other access before this one."
 	}
 	if d.open == nil {
 		return "The called function makes the access, which has a condition."
 	}
-	if field, ok := engine.NilField(d.open.Cond, d.holds); ok {
+	if d.open.Call != nil {
+		return outcome.Doubt(c.pass.Fset, d.open)
+	}
+	if field, ok := engine.NilField(d.open.Branch.Cond, d.open.Holds); ok {
 		if key, ok := engine.ResolveFieldKey(field); ok {
 			return fmt.Sprintf("The field %s can be nil when the goroutine runs.", key)
 		}
 	}
-	return outcome.Doubt(c.pass.Fset, d.open, d.holds)
+	return outcome.Doubt(c.pass.Fset, d.open)
 }
