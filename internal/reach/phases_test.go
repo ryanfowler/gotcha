@@ -163,6 +163,40 @@ func run() { global.set(); global.get() }
 func main() { time.AfterFunc(1, func() { run() }).Reset(1) }
 func run() { global.set(); global.get() }
 `, false},
+		{"an init function calls a function value that starts a goroutine", `
+var start = func() { go func() { global.get() }() }
+func init() { start() }
+func init() { global.set() }
+func main() {}
+`, false},
+		{"an init function calls a method of an interface that starts a goroutine", `
+type starter interface{ start() }
+type reader struct{}
+func (reader) start() { go global.get() }
+var first starter = reader{}
+func init() { first.start() }
+func init() { global.set() }
+func main() {}
+`, false},
+		{"a method of an interface starts a goroutine for the new object", `
+type starter interface{ start(s *store) }
+type reader struct{}
+func (reader) start(s *store) { go s.get() }
+func main() { run(reader{}) }
+func run(r starter) { s := &store{}; r.start(s); s.set() }
+`, false},
+		{"recursive functions start a goroutine for the new object", `
+func main() { for range 2 { s := &store{}; b(s, 3); s.set() }; s := &store{}; a(s, 3); s.set() }
+func a(s *store, n int) { if n > 0 { b(s, n-1); c(s, n-1) } }
+func b(s *store, n int) { if n > 0 { a(s, n-1) } }
+func c(s *store, n int) { b(s, n); go s.get() }
+`, false},
+		{"a function that does not return gives the new object away", `
+var last chan *store
+func main() { go receive(); go receive(); s := &store{}; defer func() { recover(); s.set() }(); give(s) }
+func give(s *store) { last <- s; panic("done") }
+func receive() { s := <-last; s.get() }
+`, false},
 		{"a request", `
 func main() { http.HandleFunc("/", serve); http.ListenAndServe("", nil) }
 func serve(http.ResponseWriter, *http.Request) { global.set(); global.get() }

@@ -3,6 +3,7 @@ package reach
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -69,10 +70,12 @@ type Program struct {
 	funcPkg   map[string]string
 
 	// values holds the functions that the program uses as values.
-	values      map[string]bool
-	startsEarly *bool               // see startsInInit
-	given       map[privateKey]bool // the places in Summary.Shares
-	sharing     map[privateKey]bool // the results of shares
+	values     map[string]bool
+	dynamic    map[string][]string // see Summary.Dynamic
+	signatures map[string][]string // the functions of Summary.Signatures by signature
+	duringInit map[string]bool     // see runsInInit; nil before the first use
+	given      map[privateKey]bool // the places in Summary.Shares
+	sharing    map[privateKey]bool // see findSharing; nil before the first use
 	// passed holds the functions of values that not only tests use.
 	passed map[string]bool
 	// makes and once tell how many objects of a type exist; see instances.go.
@@ -193,10 +196,11 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		makes:      make(map[string]making),
 		once:       make(map[string]bool),
 		initial:    make(map[string]int),
+		dynamic:    make(map[string][]string),
+		signatures: make(map[string][]string),
 		commands:   make(map[string]bool),
 		loops:      make(map[string]bool),
 		given:      make(map[privateKey]bool),
-		sharing:    make(map[privateKey]bool),
 	}
 	bare, made := make(map[string]bool), make(map[string]bool)
 	boxed := make(map[string]map[string]method)
@@ -221,6 +225,10 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		}
 		for _, fn := range s.Tested {
 			p.values[fn] = true
+		}
+		maps.Copy(p.dynamic, s.Dynamic)
+		for fn, signature := range s.Signatures {
+			p.signatures[signature] = append(p.signatures[signature], fn)
 		}
 		for _, fn := range s.Initial {
 			p.initial[fn]++

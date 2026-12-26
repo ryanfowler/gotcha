@@ -77,6 +77,10 @@ type Summary struct {
 	Reflects bool `json:"reflects,omitempty"`
 	// Initial holds the function of each call in the initial value of a package variable.
 	Initial []string `json:"initial,omitempty"`
+	// Dynamic holds, for each function, the signatures of the function values that it calls, or that it gives to a function of
+	// another package. Signatures holds the signatures of the functions that the package uses as values.
+	Dynamic    map[string][]string `json:"dynamic,omitempty"`
+	Signatures map[string]string   `json:"signatures,omitempty"`
 	// Shares holds, for each function, the parameters with an object that other goroutines can possibly see before the
 	// function returns, although the object is new when the function gets it. The calls of the function do not count.
 	Shares map[string][]int `json:"shares,omitempty"`

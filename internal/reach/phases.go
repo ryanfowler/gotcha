@@ -1,6 +1,8 @@
 package reach
 
 import (
+	"iter"
+	"maps"
 	"slices"
 	"strings"
 
@@ -69,7 +71,7 @@ func (p *Program) disjoint(c *claim.Claim) bool {
 	case len(changes) == 0 || usesKnown && len(uses) == 0:
 		return true // the program does not run one of the two
 	case changes.all(initThread):
-		return !p.startsInInit()
+		return !p.runsInInit(c.Use.Func)
 	case !usesKnown:
 		return false
 	case changes.all(initThread, mainThread) && uses.all(initThread, mainThread):
@@ -89,21 +91,58 @@ func (p *Program) disjoint(c *claim.Claim) bool {
 	return true
 }
 
-// startsInInit reports whether an init function possibly starts a goroutine. This goroutine can run together with other init
-// functions.
-func (p *Program) startsInInit() bool {
-	if p.startsEarly == nil {
-		early := false
-		for _, starts := range p.runners().starters {
-			early = early || slices.ContainsFunc(starts, func(start call) bool {
-				from := make(threads)
-				p.addThreads(claim.Place{Func: start.Caller, Object: unnamed}, from)
-				return from[thread{fn: initThread}]
-			})
+// runsInInit reports whether a goroutine that an init function starts possibly runs the function fn. This goroutine can run
+// together with other init functions.
+func (p *Program) runsInInit(fn string) bool {
+	if p.duringInit == nil {
+		p.duringInit = make(map[string]bool)
+		inits := make(map[string]bool)
+		for _, functions := range []iter.Seq[string]{maps.Keys(p.calls), maps.Keys(p.dynamic), maps.Keys(p.initial)} {
+			for fn := range functions {
+				if isInit(fn) || p.initial[fn] > 0 {
+					inits[fn] = true
+				}
+			}
 		}
-		p.startsEarly = &early
+		p.visitCallees(inits)
+		for fn := range inits {
+			for _, c := range p.calls[fn] {
+				if c.Async {
+					p.duringInit[c.Callee] = true
+				}
+			}
+		}
+		p.visitCallees(p.duringInit)
 	}
-	return *p.startsEarly
+	return p.duringInit[fn]
+}
+
+// visitCallees adds all the functions that the functions in fns can possibly call. A call of a function value can run each function
+// with the same signature that the program uses as a value.
+func (p *Program) visitCallees(fns map[string]bool) {
+	work := slices.Collect(maps.Keys(fns))
+	add := func(fn string) {
+		if !fns[fn] {
+			fns[fn] = true
+			work = append(work, fn)
+		}
+	}
+	for i := 0; i < len(work); i++ {
+		for _, c := range p.calls[work[i]] {
+			if c.Iface == "" {
+				add(c.Callee)
+				continue
+			}
+			for _, methods := range p.behindInterface(c.Iface) {
+				add(methods[c.Method].Func)
+			}
+		}
+		for _, signature := range p.dynamic[work[i]] {
+			for _, fn := range p.signatures[signature] {
+				add(fn)
+			}
+		}
+	}
 }
 
 // addThreads adds the goroutines that can come to a place with an object that other goroutines possibly know. It returns false if
@@ -155,25 +194,61 @@ func (p *Program) addThreads(at claim.Place, out threads) bool {
 	return true
 }
 
+// allParams stands for all the parameters of a function. Its function literals can use each of them.
+const allParams = noParam - 1
+
 // shares reports whether the function gives the object of a parameter to another goroutine, also with the functions that it calls.
 // Then the function can use a new object while the other goroutine uses it.
 func (p *Program) shares(at privateKey) bool {
-	if known, ok := p.sharing[at]; ok {
-		return known
+	if p.sharing == nil {
+		p.sharing = p.findSharing()
 	}
-	p.sharing[at] = false // for a recursive call
-	p.sharing[at] = p.given[at] || slices.ContainsFunc(p.calls[at.fn], func(c call) bool {
-		if c.Same {
-			return c.Async || c.Kept || p.shares(privateKey{c.Callee, at.param})
-		}
-		for i, arg := range c.Args {
-			if arg != nil && arg.Global == "" && arg.Param == at.param && (c.Async || p.shares(privateKey{c.Callee, i})) {
-				return true
+	return p.sharing[at] || p.sharing[privateKey{at.fn, allParams}]
+}
+
+// findSharing goes from the functions that give a parameter to a goroutine to their callers.
+func (p *Program) findSharing() map[privateKey]bool {
+	sharing := make(map[privateKey]bool)
+	var work []privateKey
+	// give adds the parameters of the caller that c passes as parameter param.
+	give := func(c call, param int) {
+		var given []int
+		switch {
+		case c.Same:
+			given = append(given, param)
+		default:
+			for i, arg := range c.Args {
+				if arg != nil && arg.Global == "" && (i == param || param == allParams) {
+					given = append(given, arg.Param)
+				}
 			}
 		}
-		return false
-	})
-	return p.sharing[at]
+		for _, param := range given {
+			if at := (privateKey{c.Caller, param}); !sharing[at] {
+				sharing[at] = true
+				work = append(work, at)
+			}
+		}
+	}
+	for at := range p.given {
+		give(call{Caller: at.fn, Same: true}, at.param)
+	}
+	callers := make(map[string][]call)
+	for _, calls := range p.calls {
+		for _, c := range calls {
+			if c.Async || c.Kept || c.Iface != "" { // the function behind an interface can start a goroutine
+				give(c, allParams)
+			} else {
+				callers[c.Callee] = append(callers[c.Callee], c)
+			}
+		}
+	}
+	for i := 0; i < len(work); i++ {
+		for _, c := range callers[work[i].fn] {
+			give(c, work[i].param)
+		}
+	}
+	return sharing
 }
 
 // passesNew reports whether the call c of the function callee passes a new object as parameter param, which no other goroutine
@@ -185,7 +260,7 @@ func (p *Program) passesNew(c incoming, callee string, param int) bool {
 	if slices.Contains(c.New, param) {
 		// The summary does not tell which new object another call gets, and which call is the first one.
 		return !slices.ContainsFunc(p.calls[c.Caller], func(other call) bool {
-			return slices.ContainsFunc(other.New, func(i int) bool { return p.shares(privateKey{other.Callee, i}) })
+			return slices.ContainsFunc(other.New, func(i int) bool { return other.Iface != "" || p.shares(privateKey{other.Callee, i}) })
 		})
 	}
 	if !slices.Contains(c.Fwd, param) || param >= len(c.Args) || c.Args[param] == nil {
@@ -225,6 +300,9 @@ func (p *Program) oneRun(t thread) bool {
 // commands and templates do. C code calls the functions that cgo makes, whose names start with "_".
 func (p *Program) onlyHere(fn string) bool {
 	name := declared(fn)
+	if !strings.HasPrefix(name, "(") {
+		name, _, _ = strings.Cut(name, "[") // the type arguments
+	}
 	base := name[strings.LastIndex(name, ".")+1:]
 	switch {
 	case base[0] == '_':

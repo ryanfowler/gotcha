@@ -35,7 +35,7 @@ var Analyzer = &analysis.Analyzer{
 func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, sizes types.Sizes) *Summary {
 	setters := newSetters()
 	s := &summarizer{
-		Summary:  &Summary{Ifaces: make(map[string][]string), Widened: make(map[string][]string), Boxed: make(map[string]map[string]method), Shares: make(map[string][]int), Package: res.Package.Pkg.Path()},
+		Summary:  &Summary{Ifaces: make(map[string][]string), Widened: make(map[string][]string), Boxed: make(map[string]map[string]method), Shares: make(map[string][]int), Dynamic: make(map[string][]string), Signatures: make(map[string]string), Package: res.Package.Pkg.Path()},
 		prog:     prog,
 		runs:     runs,
 		pkg:      res.Package,
@@ -72,6 +72,9 @@ func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, 
 		settings.examine(fi.Fn)
 	}
 	s.Settings = settings.found
+	for _, fn := range prog.Linked {
+		s.values[fn] = true
+	}
 	s.Values = sorted(s.values)
 	s.Tested = slices.DeleteFunc(sorted(s.tested), func(fn string) bool { return s.values[fn] })
 	if skipPackage {
@@ -198,6 +201,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 		}
 	}
 	s.shares(fi)
+	s.dynamic(fi.Fn)
 	for _, lit := range fi.Fn.AnonFuncs {
 		if !called[lit] {
 			s.Calls = append(s.Calls, call{Caller: id, Callee: claim.FuncID(lit), Same: true, Kept: true})
@@ -205,14 +209,50 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 	}
 }
 
-// shares records the parameters that the function of fi gives to other goroutines.
+// dynamic records the signatures of the function values that fn calls, or gives to a function of another package.
+func (s *summarizer) dynamic(fn *ssa.Function) {
+	id := claim.FuncID(fn)
+	add := func(v ssa.Value) {
+		if sig, ok := v.Type().Underlying().(*types.Signature); ok {
+			if key := signatureKey(sig); !slices.Contains(s.Dynamic[id], key) {
+				s.Dynamic[id] = append(s.Dynamic[id], key)
+			}
+		}
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			site, ok := instr.(ssa.CallInstruction)
+			if !ok {
+				continue
+			}
+			if _, builtin := site.Common().Value.(*ssa.Builtin); builtin {
+				continue
+			}
+			if site.Common().StaticCallee() == nil && !site.Common().IsInvoke() {
+				add(site.Common().Value)
+			}
+			if callsOtherPackage(site) {
+				for _, arg := range site.Common().Args {
+					add(arg)
+				}
+			}
+		}
+	}
+}
+
+// shares records the parameters that the function of fi gives to other goroutines. A function that does not return can give all of
+// them.
 func (s *summarizer) shares(fi *lockset.FuncInfo) {
 	id := claim.FuncID(fi.Fn)
+	returns := slices.ContainsFunc(fi.Fn.Blocks, func(b *ssa.BasicBlock) bool {
+		_, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		return ok
+	})
 	for i, param := range fi.Fn.Params {
 		if !refers(param.Type()) {
 			continue
 		}
-		if slices.ContainsFunc(fi.Fn.Blocks, func(b *ssa.BasicBlock) bool {
+		if !returns || slices.ContainsFunc(fi.Fn.Blocks, func(b *ssa.BasicBlock) bool {
 			last := b.Instrs[len(b.Instrs)-1]
 			_, returns := last.(*ssa.Return)
 			return returns && !fi.NewIfParamAt(i, param, last)
@@ -366,10 +406,12 @@ func refers(t types.Type) bool {
 
 // methodKey names a method by the things that decide whether a type has it. The
 // names of the parameters do not count.
-func methodKey(m *types.Func) string {
+func methodKey(m *types.Func) string { return m.Name() + signatureKey(m.Signature()) }
+
+// signatureKey names the types of the parameters and of the results.
+func signatureKey(sig *types.Signature) string {
 	var key strings.Builder
-	key.WriteString(m.Name())
-	for _, tuple := range []*types.Tuple{m.Signature().Params(), m.Signature().Results()} {
+	for _, tuple := range []*types.Tuple{sig.Params(), sig.Results()} {
 		key.WriteByte('(')
 		for i := range tuple.Len() {
 			key.WriteString(types.TypeString(tuple.At(i).Type(), nil) + ",")
@@ -497,8 +539,11 @@ func (s *summarizer) noteValue(v ssa.Value) {
 	switch x := v.(type) {
 	case *ssa.Function:
 		s.values[s.declared(x)] = true
+		s.Signatures[s.declared(x)] = signatureKey(x.Signature)
 	case *ssa.MakeClosure:
-		s.values[s.declared(x.Fn.(*ssa.Function))] = true
+		fn := x.Fn.(*ssa.Function)
+		s.values[s.declared(fn)] = true
+		s.Signatures[s.declared(fn)] = signatureKey(fn.Signature)
 	}
 }
 
@@ -568,9 +613,13 @@ func (s *summarizer) hideMethods(t types.Type) {
 // initialization records the functions that the initial values of the package variables
 // call or use as values. No FuncInfo shows the code of these values.
 func (s *summarizer) initialization(init *ssa.Function) {
+	s.dynamic(init)
 	var ops []*ssa.Value
 	for _, b := range init.Blocks {
 		for _, instr := range b.Instrs {
+			if box, ok := instr.(*ssa.MakeInterface); ok {
+				s.record(box.X.Type())
+			}
 			call, isCall := instr.(ssa.CallInstruction)
 			if isCall && call.Common().StaticCallee() != nil {
 				// The init functions of this package and of its imports are no such call.
