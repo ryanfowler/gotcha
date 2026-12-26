@@ -211,7 +211,12 @@ func rootOf(v ssa.Value) ssa.Value {
 	for range engine.MaxSteps {
 		v = engine.Origin(inspect.Unconverted(inspect.MadeFrom(v)))
 		switch x := v.(type) {
-		case *ssa.Alloc, *ssa.Parameter:
+		case *ssa.Parameter:
+			return x
+		case *ssa.Alloc:
+			if param := copiedParam(x); param != nil {
+				return param
+			}
 			return x
 		case *ssa.ChangeType:
 			v = x.X
@@ -240,6 +245,18 @@ func rootOf(v ssa.Value) ssa.Value {
 		}
 	}
 	return nil
+}
+
+// copiedParam returns the parameter that variable has, or nil. go/ssa makes such a variable for a parameter that is a struct.
+func copiedParam(variable *ssa.Alloc) (param *ssa.Parameter) {
+	for _, ref := range *variable.Referrers() {
+		if store, ok := ref.(*ssa.Store); ok && store.Addr == variable {
+			if param, ok = store.Val.(*ssa.Parameter); !ok {
+				return nil // the code gives the variable a different value
+			}
+		}
+	}
+	return param
 }
 
 // messageCall returns the call that fills data from a request before the instruction at, or nil. If data is a parameter, a

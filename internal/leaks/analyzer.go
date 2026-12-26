@@ -292,6 +292,7 @@ var checks = []struct {
 	{report.RuleReusedRequestText, httpserver.CheckReusedTexts},
 	{report.RuleUnlimitedMessage, security.CheckMessageLengths},
 	{report.RuleOpenWebSocket, security.CheckOpenWebSockets},
+	{report.RuleClientStopsServer, security.CheckClientStops},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }

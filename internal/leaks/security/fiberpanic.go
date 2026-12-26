@@ -40,7 +40,7 @@ var (
 	// givesFiberText matches the methods that give a text of a request.
 	givesFiberText = engine.NewFuncSet(map[string]string{fiberContexts: "Params Query FormValue Get Cookies"})
 	readsCookies   = engine.NewFuncSet(map[string]string{fiberContexts: "Cookies"})
-	splitsParts    = engine.NewFuncSet(map[string]string{"strings": "Split SplitN SplitAfter SplitAfterN Fields"})
+	splitsParts    = engine.NewFuncSet(map[string]string{"strings bytes": "Split SplitN SplitAfter SplitAfterN Fields"})
 	parsesOrPanics = engine.NewFuncSet(map[string]string{"github.com/google/uuid": "MustParse"})
 )
 
@@ -208,10 +208,10 @@ func examinesFiberText(pass *analysis.Pass, fn *ssa.Function, text *ssa.Call) bo
 
 // examinesEntryOf reports whether the code possibly examines the entry of the map data with this key. It also reports this
 // for a loop over keys, and if a function that can refuse the data gets the map or the entry.
-func examinesEntryOf(pass *analysis.Pass, data *ssa.Alloc, key string) bool {
+func examinesEntryOf(pass *analysis.Pass, data ssa.Value, key string) bool {
 	isEntry := func(v ssa.Value) bool {
 		entry, ok := engine.Origin(v).(*ssa.Lookup)
-		if !ok || rootOf(entry.X) != ssa.Value(data) {
+		if !ok || rootOf(entry.X) != data {
 			return false
 		}
 		text, isConst := inspect.StringConst(entry.Index)
@@ -222,9 +222,9 @@ func examinesEntryOf(pass *analysis.Pass, data *ssa.Alloc, key string) bool {
 		if load, ok := v.(*ssa.UnOp); ok {
 			v = load.X
 		}
-		return v == ssa.Value(data)
+		return v == data
 	}
-	return engine.AnyInstr(data.Parent(), func(instr ssa.Instruction) bool {
+	return anyInstrNear(data.Parent(), func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.Lookup:
 			return x.CommaOk && isEntry(x)
@@ -232,17 +232,22 @@ func examinesEntryOf(pass *analysis.Pass, data *ssa.Alloc, key string) bool {
 			return x.CommaOk && isEntry(x.X)
 		case *ssa.MapUpdate:
 			text, isConst := inspect.StringConst(x.Key)
-			return isConst && text == key && rootOf(x.Map) == ssa.Value(data)
+			return isConst && text == key && rootOf(x.Map) == data
 		case *ssa.BinOp:
 			return isEntry(x.X) || isEntry(x.Y)
 		case *ssa.Call:
-			if inspect.FillsFromRequest(x) || !inspect.CanRefuse(x) {
+			args, callee := inspect.ArgsOf(&x.Call), engine.CalleeOf(&x.Call)
+			if inspect.FillsFromRequest(x) || fillsMessage(callee) || !inspect.CanRefuse(x) {
 				return false
 			}
-			args, callee := inspect.ArgsOf(&x.Call), engine.CalleeOf(&x.Call)
 			return slices.ContainsFunc(args, isEntry) ||
 				callee != nil && callee.Pkg() != nil && inspect.InModule(pass, callee.Pkg()) && slices.ContainsFunc(args, isMap)
 		}
 		return false
 	})
+}
+
+// anyInstrNear is engine.AnyInstr for fn and the functions in it, which can use the variables of fn.
+func anyInstrNear(fn *ssa.Function, match func(instr ssa.Instruction) bool) bool {
+	return engine.AnyInstr(fn, match) || slices.ContainsFunc(fn.AnonFuncs, func(inner *ssa.Function) bool { return anyInstrNear(inner, match) })
 }

@@ -467,4 +467,16 @@ var securityRules = []RuleInfo{
 		Trigger:     "A person who is logged in opens the page of an attacker.",
 		Assumes:     "The browser sends a cookie with `SameSite=None` to a page of a different site.",
 	},
+	{
+		ID:          RuleClientStopsServer,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Summary:     "One client can stop the server for all clients",
+		Finds:       "A goroutine of a server for WebSockets or TCP connections with which one client can stop the server for all clients. It calls `log.Fatal` or panics if the connection fails, or it panics if a message does not have the expected form, as in `message[\"room\"].(string)` or `strings.Split(line, \" \")[1]`. The rule is silent if the code examines the message, or if the package is also a client of WebSockets",
+		Cause:       "The goroutine that serves a client ends the process if the client closes the connection, or panics if a message does not have the expected form. The server `net/http` recovers from a panic of a handler, but not from a panic of a goroutine that a handler starts. The process thus stops, and all other clients lose their connections.",
+		Fix:         "Close only the connection of this client and return. Examine each message first, for example with `value, ok := message[\"room\"].(string)` or `len(parts)`.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A client closes the connection, or sends a message that does not have the expected form.",
+		Assumes:     "The process serves more than one client.",
+	},
 }

@@ -412,9 +412,20 @@ func Changes(fn *ssa.Function, addr ssa.Value) bool {
 	})
 }
 
-// LogsFatal reports whether call writes a message of zerolog that ends the program, as in
+// endsProcess matches the functions that write a message and end the process.
+var endsProcess = engine.NewFuncSet(map[string]string{
+	"log (*log.Logger) github.com/golang/glog k8s.io/klog/v* github.com/sirupsen/logrus " +
+		"(*github.com/sirupsen/logrus.Logger) (*github.com/sirupsen/logrus.Entry) " +
+		"(github.com/sirupsen/logrus.FieldLogger) (github.com/sirupsen/logrus.StdLogger) " +
+		"(github.com/sirupsen/logrus.Ext1FieldLogger) (*go.uber.org/zap.Logger) (*go.uber.org/zap.SugaredLogger)": "Fatal Fatalf Fatalln Fatalw",
+})
+
+// LogsFatal reports whether call writes a message and ends the program, as in log.Fatal(err). With zerolog, this is
 // log.Fatal().Err(err).Msg("server").
 func LogsFatal(call *ssa.Call) bool {
+	if endsProcess.HasFunc(engine.CalleeOf(&call.Call)) {
+		return true
+	}
 	if last := call.Call.StaticCallee(); last == nil || !slices.Contains([]string{"Msg", "Msgf", "Send"}, last.Name()) {
 		return false
 	}
@@ -436,6 +447,18 @@ func LogsFatal(call *ssa.Call) bool {
 		call = event
 	}
 	return false
+}
+
+// FailureBefore returns the error that is not nil whenever instr runs, because the nearest check of an error examines it.
+func FailureBefore(instr ssa.Instruction) (err ssa.Value) {
+	engine.VisitConditions(instr, func(branch *ssa.If, holds bool) bool {
+		check, ok := FactOf(branch.Cond, holds)
+		if ok && check.IsNilCheck() && !check.Holds && IsError(check.X.Type()) {
+			err = check.X
+		}
+		return err == nil
+	})
+	return err
 }
 
 // VariableOf returns the address of the variable that v is loaded from, or v.

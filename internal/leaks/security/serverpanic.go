@@ -164,7 +164,7 @@ func describeSites(sites []facts.PanicSite) string {
 }
 
 // namesRecover matches the names of functions that recover from a panic.
-var namesRecover = inspect.NameWords{Contains: inspect.Words("recover panic")}
+var namesRecover = inspect.NameWords{Contains: inspect.Words("recover panic crash")}
 
 // recovers reports whether fn, or a function that it defers, calls recover.
 func recovers(fn *ssa.Function) bool {
