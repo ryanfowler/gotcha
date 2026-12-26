@@ -114,7 +114,15 @@ type Finding struct {
 	// Repeats is the FuncID of a function that the program must run many times for
 	// the defect, or "".
 	Repeats string `json:"repeats,omitempty"`
+	// Unless is a setting with which the code is correct, or "". The finding is wrong if any package of the program has it.
+	Unless Setting `json:"unless,omitempty"`
 }
+
+// Setting names a part of the configuration of a program that changes what its code does.
+type Setting string
+
+// FiberCopies is the setting `Immutable` of fiber, with which the texts of a request are copies.
+const FiberCopies Setting = "fiber-copies"
 
 // Of returns the finding f with the claim c, which can be nil.
 func Of(f report.Finding, c *Claim) Finding { return Finding{Finding: f, Func: f.Func, Claim: c} }

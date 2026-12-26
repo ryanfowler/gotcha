@@ -52,6 +52,8 @@ type Summary struct {
 	// Bare holds the types of other packages of which this package makes objects without
 	// values, and their fields that this package leaves or sets to nil.
 	Bare []string `json:"bare,omitempty"`
+	// Settings holds the settings that the package makes.
+	Settings []claim.Setting `json:"settings,omitempty"`
 	// Made holds the types of which this package makes objects with values in some fields: those
 	// of other packages, and those of the fields in Data.
 	Made []string `json:"made,omitempty"`

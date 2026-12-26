@@ -122,8 +122,8 @@ func New(cfg Config) (*Suite, error) {
 		s.DepAnalyzers = append(s.DepAnalyzers, locksetDep, lockset.NoWaitAnalyzer)
 	}
 	// The summaries are necessary for more than the rules that make a claim: Finish also uses them to tell if a request
-	// runs the code of any other finding. The module leaks does without this, except for the rule that needs the callers.
-	if modules[report.ModuleLocks] || modules[report.ModuleRaces] || modules[report.ModuleSecurity] || s.rules[report.RuleTransportPerCall] {
+	// runs the code of any other finding. The module leaks does without this, except for the rules that need the callers or the settings.
+	if modules[report.ModuleLocks] || modules[report.ModuleRaces] || modules[report.ModuleSecurity] || s.rules[report.RuleTransportPerCall] || s.rules[report.RuleReusedRequestText] {
 		s.Analyzers = append(s.Analyzers, reach.Analyzer)
 	}
 	if modules[report.ModuleUnsafe] {

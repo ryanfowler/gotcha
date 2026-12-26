@@ -80,6 +80,8 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleReusedRequestText      = "reused-request-text"
+	RuleRequestStopsServer     = "request-stops-server"
 	RuleLostQueryError         = "lost-query-error"
 	RuleUnverifiedPayment      = "unverified-payment-event"
 	RuleIgnoredRequest         = "ignored-request-error"
@@ -2376,6 +2378,30 @@ var Rules = []RuleInfo{
 		Consequence: ConsequenceWrong,
 		Trigger:     "The query fails, for example because the row exists.",
 		Assumes:     "The variable has the connection or a new session, and not a query such as `db.Where(...)`.",
+	},
+	{
+		ID:          RuleRequestStopsServer,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Summary:     "One request can stop a complete server of fiber",
+		Finds:       "A server of the framework fiber without the middleware `recover`, with a handler in which a request can cause a panic. Examples are `strings.Split(c.Get(\"Authorization\"), \" \")[1]`, `body[\"name\"].(string)` for a map that the request fills, and `uuid.MustParse(c.Params(\"id\"))`. fiber does not recover from a panic, so one request stops the server. The rule reports the call of `app.Listen`, and also finds handlers in other packages of the program",
+		Cause:       "A panic in a handler of `net/http` or gin ends only this request. But fiber does not recover from a panic, so the process stops, and all clients lose the connection. A handler uses a part of the request without a check, and a client can send a request without this part.",
+		Fix:         "Add the middleware `app.Use(recover.New())` before the routes. Also examine the data of the request, for example with `value, ok := body[\"name\"].(string)`.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A client sends a request without the expected header, parameter, or field.",
+		Assumes:     "No other code recovers from the panic.",
+	},
+	{
+		ID:          RuleReusedRequestText,
+		Module:      ModuleLeaks,
+		Severity:    SeverityError,
+		Summary:     "Text of a request of fiber is kept after the handler returns",
+		Finds:       "A handler of the framework fiber that keeps a text of the request, as in `users[c.Params(\"id\")] = user` for a map that all requests use, or that uses it in a goroutine that can run after the handler returns. fiber uses the memory of the text again for the next request, so the text changes. The rule is silent for a copy, such as `strings.Clone(text)`, and if the program sets `Immutable` in the configuration of fiber",
+		Cause:       "fiber returns texts such as `c.Params(\"id\")` without a copy, and uses their memory again for the next request. After the handler returns, the text thus changes to a part of a different request. A map then has wrong keys, and a goroutine works with the data of a different client.",
+		Fix:         "Copy the text with `strings.Clone`, or the bytes with `bytes.Clone`, before you keep it or start the goroutine. Or set `Immutable: true` in `fiber.Config`.",
+		Consequence: ConsequenceCorruption,
+		Trigger:     "The server gets another request after the handler returns.",
+		Assumes:     "The configuration of fiber does not set `Immutable`.",
 	},
 	{
 		ID:          RuleOutsideTransaction,

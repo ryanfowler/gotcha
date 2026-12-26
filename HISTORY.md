@@ -685,8 +685,21 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-One hundred and five more rules now also run by default:
+One hundred and seven more rules now also run by default:
 
+- `reused-request-text`: a handler of fiber keeps a text of the request, as in `users[c.Params("id")] = user`, or uses
+  it in a goroutine that can run after the handler returns. fiber uses the memory of the text again for the next
+  request. A test with fiber 2.52 shows a map that has the same key two times, and a goroutine with the header of a
+  different client. The scans of 59 projects, and later of 62 other projects with fiber, gave 74 findings in 36
+  projects. 3 of them were wrong (4%), because two projects set `Immutable` in a different package. For this, a finding
+  can now name a setting with which the code is correct (`claim.Setting`), and package reach removes the finding if any
+  package of the program makes this setting. The 3 findings are now silent.
+- `request-stops-server`: a handler of fiber panics if a request has no correct value, as in
+  `strings.Split(c.Get("Authorization"), " ")[1]`, `body["name"].(string)`, or `uuid.MustParse(c.Params("id"))`. fiber
+  does not recover from a panic, so one request without the header stops the server. The rule is silent if the program
+  has a middleware that recovers. The scans gave 59 findings in 58 projects. 5 of them, in 4 projects, were wrong,
+  because a helper or an earlier middleware examines the value. After the corrections, a scan of 42 new projects gave
+  22 findings, and none of them is wrong. Approximately 10 of these projects have code from the same tutorial.
 - `lost-query-error`: the code ignores the result of a query of gorm, and then examines `db.Error` or `db.RowsAffected`.
   gorm does not change a shared connection, so the error is always nil and the number of rows is always 0. The program thus
   sees each query as successful, for example when it creates a user with a name that exists. The rule is silent if `db` is
