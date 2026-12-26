@@ -52,7 +52,7 @@ func CheckTokenHosts(c *inspect.Checker) {
 					if !permits(address, nil).given {
 						continue
 					}
-					if param != nil && hasConstantHost(c, param, 0) || param == nil && hasConstantHost(c, requestWith(token), 0) {
+					if param != nil && hasConstantHost(c, param, 0) || hasConstantHost(c, requestWith(token), 0) {
 						return false
 					}
 					reportTokenHost(c, part, token, address)
@@ -104,25 +104,21 @@ func requestWith(call *ssa.Call) ssa.Value {
 // paths.
 func tokenFor(fn *ssa.Function, param *ssa.Parameter, address string, lists map[*ssa.Global]*textList, visit func(*ssa.Call, []any)) (token *ssa.Call, complete bool) {
 	origin := originOf(address)
-	var requests, others []*ssa.Call // the calls that make a request for the address, and for a different address
+	var requests []ssa.Value // the requests for the address
 	run := &textRun{steps: maxRunSteps, lists: lists, visit: func(call *ssa.Call, args []any) {
 		if visit != nil {
 			visit(call, args)
 		}
-		if makesRequest.HasFunc(engine.CalleeOf(&call.Call)) {
-			if origin != "" && slices.ContainsFunc(args, func(arg any) bool {
-				text, ok := arg.(string)
-				return ok && originOf(text) == origin
-			}) {
-				requests = append(requests, call)
-			} else {
-				others = append(others, call)
-			}
+		if param != nil && origin != "" && givesRequest(call) && slices.ContainsFunc(args, func(arg any) bool {
+			text, ok := arg.(string)
+			return ok && originOf(text) == origin
+		}) {
+			requests = append(requests, call)
 		}
 		if token == nil && addsToken(call) {
-			request := requestWith(call)
-			given := slices.Contains(fn.Params, asParameter(request)) // probably a request for the same address
-			if param == nil || slices.Contains(requests, resultOf(request)) || len(others) == 0 && (len(requests) > 0 || given) {
+			request := firstRequest(requestWith(call))
+			_, given := request.(*ssa.Parameter) // probably a request for the same address
+			if slices.Contains(requests, request) || param != nil && len(requests) == 0 && given {
 				token = call
 			}
 		}
@@ -143,6 +139,7 @@ func tokenFor(fn *ssa.Function, param *ssa.Parameter, address string, lists map[
 			if field == nil || field.Name() != "URL" || !engine.TypeIs(object.Type(), "*net/http.Request") {
 				return nil, false
 			}
+			requests = append(requests, firstRequest(object))
 			link, err := url.Parse(address)
 			return link, err == nil
 		}
@@ -151,9 +148,28 @@ func tokenFor(fn *ssa.Function, param *ssa.Parameter, address string, lists map[
 	return token, run.complete()
 }
 
-func asParameter(v ssa.Value) *ssa.Parameter {
-	param, _ := v.(*ssa.Parameter)
-	return param
+// givesRequest reports whether call returns a request.
+func givesRequest(call *ssa.Call) bool {
+	results := call.Call.Signature().Results()
+	return results.Len() > 0 && engine.TypeIs(results.At(0).Type(), "*net/http.Request")
+}
+
+// firstRequest returns the request that request is a copy of, as in req.Clone(ctx). For a new request, it returns the call
+// that makes it.
+func firstRequest(request ssa.Value) ssa.Value {
+	for range 8 {
+		request = engine.Origin(request)
+		call := resultOf(request)
+		if call == nil || !givesRequest(call) {
+			return request
+		}
+		original := slices.IndexFunc(call.Call.Args, func(arg ssa.Value) bool { return engine.TypeIs(arg.Type(), "*net/http.Request") })
+		if original < 0 {
+			return call
+		}
+		request = call.Call.Args[original]
+	}
+	return request
 }
 
 // hasConstantHost reports whether v, an address or a request, surely has a host that the program selects.

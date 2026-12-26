@@ -111,6 +111,78 @@ func OtherRequest(target string) {
 	http.DefaultClient.Do(other)
 }
 
+func OtherRequestParam(target string, other *http.Request) {
+	if !strings.Contains(target, "github.com") {
+		return
+	}
+	req, _ := http.NewRequest("GET", target, nil)
+	http.DefaultClient.Do(req)
+	other.Header.Set("Authorization", "Bearer "+os.Getenv("GITHUB_TOKEN"))
+}
+
+func userRequest() *http.Request {
+	req, _ := http.NewRequest("GET", os.Getenv("GITHUB_API"), nil)
+	return req
+}
+
+func OtherRequestOfHelper(target string) {
+	if !strings.Contains(target, "github.com") {
+		return
+	}
+	other := userRequest()
+	other.Header.Set("Authorization", "Bearer "+os.Getenv("GITHUB_TOKEN"))
+	http.DefaultClient.Do(other)
+}
+
+func (c *client) request(method, link string) (*http.Request, error) {
+	return http.NewRequest(method, link, nil)
+}
+
+func (c *client) OfHelper(target string) {
+	req, err := c.request("GET", target)
+	if err != nil {
+		return
+	}
+	if strings.Contains(target, "github.com") { // want "accepts the address https://github.com.evil.example/"
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	http.DefaultClient.Do(req)
+}
+
+type otherTransport struct{ token, api string }
+
+func (t otherTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !strings.Contains(req.URL.Host, "github.com") {
+		return nil, http.ErrNotSupported
+	}
+	other, _ := http.NewRequest("GET", t.api, nil)
+	other.Header.Set("Authorization", "Bearer "+t.token)
+	http.DefaultClient.Do(other)
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+type cloning struct{ token string }
+
+func (t cloning) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(req.URL.Host, "github.com") { // want "accepts the address https://evilgithub.com/"
+		req = req.Clone(req.Context())
+		req.Header.Set("Authorization", "Bearer "+t.token)
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+func authorizeUser(req *http.Request, label string) {
+	if strings.Contains(label, "github.com") {
+		req.Header.Set("Authorization", os.Getenv("GITHUB_TOKEN"))
+	}
+}
+
+func User(label string) {
+	req, _ := http.NewRequest("GET", "https://api.github.com/user", nil)
+	authorizeUser(req, label)
+	http.DefaultClient.Do(req)
+}
+
 func authorize(req *http.Request, target string) {
 	if strings.Contains(target, "github.com") { // want "accepts the address https://github.com.evil.example/"
 		req.Header.Set("Authorization", os.Getenv("GITHUB_TOKEN"))

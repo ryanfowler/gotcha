@@ -408,7 +408,9 @@ func callTextFunc(fn any, args []any) any {
 func (r *textRun) listOf(v ssa.Value) *textList {
 	switch x := v.(type) {
 	case *ssa.Slice:
-		return textListOf(x)
+		if onlyReadsList(x) {
+			return textListOf(x)
+		}
 	case *ssa.UnOp:
 		if variable, ok := x.X.(*ssa.Global); ok && x.Op == token.MUL {
 			return r.lists[variable]

@@ -134,6 +134,27 @@ var mutated = []string{"example.com"}
 
 func init() { mutated[0] = "example.com/" }
 
+func changedLocalList(w http.ResponseWriter, r *http.Request) {
+	link := r.FormValue("url")
+	hosts := []string{"example.com"}
+	hosts[0] = "example.com/"
+	for _, host := range hosts {
+		if strings.HasPrefix(link, "https://"+host) {
+			http.Get(link)
+		}
+	}
+}
+
+func localList(w http.ResponseWriter, r *http.Request) {
+	link := r.FormValue("url")
+	hosts := []string{"example.com"}
+	for _, host := range hosts {
+		if strings.HasPrefix(link, "https://"+host) { // want "accepts the address https://example.com.evil.example/"
+			http.Get(link)
+		}
+	}
+}
+
 func mutatedList(w http.ResponseWriter, r *http.Request) {
 	link := r.FormValue("url")
 	for _, host := range mutated {
