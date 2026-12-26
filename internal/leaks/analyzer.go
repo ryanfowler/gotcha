@@ -39,11 +39,12 @@ type Config = inspect.Config
 // analyzer also runs on each dependency of a package, so an entry that is not necessary costs time.
 // TestRulesNameTheirFacts compares the table with the code.
 var factsOf = map[string][]*analysis.Analyzer{
-	report.RuleHTTPBodyLeak:           {inspect.HelperAnalyzer},
-	report.RuleResourceLeak:           {inspect.HelperAnalyzer},
+	report.RuleHTTPBodyLeak:           {inspect.HelperAnalyzer, inspect.FailureAnalyzer},
+	report.RuleResourceLeak:           {inspect.HelperAnalyzer, inspect.FailureAnalyzer},
 	report.RuleAfterCancel:            {inspect.HelperAnalyzer},
-	report.RuleUseAfterError:          {inspect.HelperAnalyzer, errcheck.FailureAnalyzer},
-	report.RuleEarlyUse:               {inspect.HelperAnalyzer, errcheck.FailureAnalyzer},
+	report.RuleUseAfterError:          {inspect.HelperAnalyzer, inspect.FailureAnalyzer},
+	report.RuleEarlyUse:               {inspect.HelperAnalyzer, inspect.FailureAnalyzer},
+	report.RuleUnclosedPipe:           {inspect.FailureAnalyzer},
 	report.RuleTypedNil:               {errcheck.NilErrorAnalyzer},
 	report.RuleNilResultUse:           {errcheck.NilResultAnalyzer},
 	report.RuleEndedContext:           {resource.ContextAnalyzer},

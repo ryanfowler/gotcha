@@ -45,7 +45,7 @@ func CheckNilErrors(c *inspect.Checker) {
 				continue
 			}
 			ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-			if !ok || !returnsOnlyZeros(ret) || changesAfterReturn(ret) {
+			if !ok || !returnsOnlyZeros(ret) || inspect.ChangesAfterReturn(ret, len(ret.Results)-1) {
 				continue
 			}
 			err := engine.ReturnedValue(ret, len(ret.Results)-1)
@@ -123,22 +123,6 @@ func isZeroValue(v ssa.Value) bool {
 		return ok && x.Op == token.MUL && !slices.ContainsFunc(*literal.Referrers(), func(ref ssa.Instruction) bool { return !inspect.OnlyLoads(ref) })
 	}
 	return false
-}
-
-// changesAfterReturn reports whether a deferred closure can change the error of ret, which is the last result.
-func changesAfterReturn(ret *ssa.Return) bool { return resultChanges(ret, len(ret.Results)-1) }
-
-// resultChanges reports whether a deferred closure can change the result i of ret.
-func resultChanges(ret *ssa.Return, i int) bool {
-	load, ok := ret.Results[i].(*ssa.UnOp)
-	if !ok {
-		return false
-	}
-	variable, ok := load.X.(*ssa.Alloc)
-	return ok && slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
-		closure, ok := ref.(*ssa.MakeClosure)
-		return ok && !inspect.OnlyReads(closure, variable)
-	})
 }
 
 // failureSign looks for a sign that ret runs because of a failure, and returns its position and

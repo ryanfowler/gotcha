@@ -24,24 +24,25 @@ import (
 const module = "github.com/ryanfowler/gotcha/internal/leaks"
 
 // factReaders maps each declaration that gives access to the result of a fact analyzer to the analyzer. The checks read
-// the result of a fact analyzer through its variable, but they get the helpers from a method of the Checker.
+// the result of a fact analyzer through its variable, but they get the helpers and the failures from methods of the Checker.
 var factReaders = map[string]*analysis.Analyzer{
-	"(*" + module + "/inspect.Checker).HelperOf": inspect.HelperAnalyzer,
-	module + "/errcheck.FailureAnalyzer":         errcheck.FailureAnalyzer,
-	module + "/errcheck.NilErrorAnalyzer":        errcheck.NilErrorAnalyzer,
-	module + "/errcheck.NilResultAnalyzer":       errcheck.NilResultAnalyzer,
-	module + "/resource.ContextAnalyzer":         resource.ContextAnalyzer,
-	module + "/misuse.EnvAnalyzer":               misuse.EnvAnalyzer,
-	module + "/misuse.SQLiteAnalyzer":            misuse.SQLiteAnalyzer,
-	module + "/security.TextAnalyzer":            security.TextAnalyzer,
-	module + "/security.JSONAnalyzer":            security.JSONAnalyzer,
-	module + "/security.PasswordAnalyzer":        security.PasswordAnalyzer,
-	module + "/security.HashAnalyzer":            security.HashAnalyzer,
-	module + "/security.MemoryAnalyzer":          security.MemoryAnalyzer,
-	module + "/security.PanicAnalyzer":           security.PanicAnalyzer,
-	module + "/security.MessageAnalyzer":         security.MessageAnalyzer,
-	module + "/security.RandomAnalyzer":          security.RandomAnalyzer,
-	module + "/security.RedirectAnalyzer":        security.RedirectAnalyzer,
+	"(*" + module + "/inspect.Checker).HelperOf":          inspect.HelperAnalyzer,
+	"(*" + module + "/inspect.Checker).GivesNilWithError": inspect.FailureAnalyzer,
+	"(*" + module + "/inspect.Checker).ImpossibleEdges":   inspect.FailureAnalyzer,
+	module + "/errcheck.NilErrorAnalyzer":                 errcheck.NilErrorAnalyzer,
+	module + "/errcheck.NilResultAnalyzer":                errcheck.NilResultAnalyzer,
+	module + "/resource.ContextAnalyzer":                  resource.ContextAnalyzer,
+	module + "/misuse.EnvAnalyzer":                        misuse.EnvAnalyzer,
+	module + "/misuse.SQLiteAnalyzer":                     misuse.SQLiteAnalyzer,
+	module + "/security.TextAnalyzer":                     security.TextAnalyzer,
+	module + "/security.JSONAnalyzer":                     security.JSONAnalyzer,
+	module + "/security.PasswordAnalyzer":                 security.PasswordAnalyzer,
+	module + "/security.HashAnalyzer":                     security.HashAnalyzer,
+	module + "/security.MemoryAnalyzer":                   security.MemoryAnalyzer,
+	module + "/security.PanicAnalyzer":                    security.PanicAnalyzer,
+	module + "/security.MessageAnalyzer":                  security.MessageAnalyzer,
+	module + "/security.RandomAnalyzer":                   security.RandomAnalyzer,
+	module + "/security.RedirectAnalyzer":                 security.RedirectAnalyzer,
 }
 
 // TestRulesNameTheirFacts compares the table factsOf with the code of the checks. Without a necessary entry, a check
@@ -178,7 +179,7 @@ func TestFactAnalyzers(t *testing.T) {
 	}{
 		{"no facts", only(report.RuleDecimalFileMode), nil},
 		{"one", only(report.RuleTypedNil, report.RuleDecimalFileMode), []*analysis.Analyzer{errcheck.NilErrorAnalyzer}},
-		{"shared", only(report.RuleResourceLeak, report.RuleHTTPBodyLeak, report.RuleEarlyUse), []*analysis.Analyzer{inspect.HelperAnalyzer, errcheck.FailureAnalyzer}},
+		{"shared", only(report.RuleResourceLeak, report.RuleHTTPBodyLeak, report.RuleEarlyUse), []*analysis.Analyzer{inspect.HelperAnalyzer, inspect.FailureAnalyzer}},
 		{"security", only(report.RulePasswordInReply), []*analysis.Analyzer{security.PasswordAnalyzer}},
 	} {
 		got := FactAnalyzers(tc.cfg)

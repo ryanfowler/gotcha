@@ -23,6 +23,11 @@ type NilWithError struct{}
 
 func (*NilWithError) AFact() {}
 
+// NeverFails is the fact that the last result of a function is an error, but that this error is always nil.
+type NeverFails struct{}
+
+func (*NeverFails) AFact() {}
+
 // NilWithoutError is the fact that a function can give nil as its first result and no error, for a reason that
 // its arguments do not show.
 type NilWithoutError struct{}

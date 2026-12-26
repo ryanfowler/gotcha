@@ -57,7 +57,7 @@ func CheckShadowedErrors(c *inspect.Checker) {
 				continue
 			}
 			ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-			if !ok || returned[ret.Pos()] == nil || changesAfterReturn(ret) {
+			if !ok || returned[ret.Pos()] == nil || inspect.ChangesAfterReturn(ret, len(ret.Results)-1) {
 				continue
 			}
 			err := engine.ReturnedValue(ret, len(ret.Results)-1)
