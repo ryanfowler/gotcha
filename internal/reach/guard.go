@@ -274,27 +274,98 @@ func (s *setters) ifNotSet(instr ssa.Instruction) bool {
 	})
 }
 
-// replaces reports whether instr sets a variable if it has no value yet, or if a different condition
-// tells that its value is not usable any more:
+// replaces reports whether the store instr of the variable with the given name depends on the old value: a condition that
+// decides if instr runs examines the variable. The condition can also be in a function that calls the function of instr.
 //
 //	if c.token == nil || c.token.expired() {
 //		c.token = newToken()
 //	}
-func (s *setters) replaces(instr ssa.Instruction) bool {
-	for b := instr.Block(); b != nil; b = b.Idom() {
-		first := b.Idom()
-		if len(b.Preds) < 2 || first == nil {
-			continue
+func (s *setters) replaces(instr ssa.Instruction, name string) bool {
+	return s.replacesIn(instr, name, 0)
+}
+
+func (s *setters) replacesIn(instr ssa.Instruction, name string, depth int) bool {
+	for _, b := range instr.Parent().Blocks {
+		if branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If); ok && examines(branch.Cond, name, 0, make(map[ssa.Value]bool)) &&
+			decides(b, instr.Block()) {
+			return true
 		}
-		branch, ok := first.Instrs[len(first.Instrs)-1].(*ssa.If)
-		if !ok || first.Succs[0] != b && first.Succs[1] != b {
-			continue
-		}
-		if v := unsetVariable(branch, first.Succs[0] == b); v != nil && s.sets(instr.Parent(), variableName(v)) {
+	}
+	return depth < callDepth && slices.ContainsFunc(s.callsOf(instr.Parent()), func(call ssa.Instruction) bool {
+		return s.replacesIn(call, name, depth+1)
+	})
+}
+
+// decides reports whether the result of the condition at the end of b makes a difference for the block target: only one
+// result can lead to it, or only one result surely leads to it or to a block that each path to it runs.
+func decides(b, target *ssa.BasicBlock) bool {
+	differs := func(leads func(succ *ssa.BasicBlock) bool) bool { return leads(b.Succs[0]) != leads(b.Succs[1]) }
+	if differs(func(succ *ssa.BasicBlock) bool { return reachable([]*ssa.BasicBlock{succ}, b)[target] }) {
+		return true
+	}
+	for ; target != nil && target != b; target = target.Idom() {
+		if differs(func(succ *ssa.BasicBlock) bool {
+			for around := range reachable([]*ssa.BasicBlock{succ}, target) {
+				if len(around.Succs) == 0 {
+					return false
+				}
+			}
+			return true
+		}) {
 			return true
 		}
 	}
 	return false
+}
+
+// callsOf returns the calls of fn in the package.
+func (s *setters) callsOf(fn *ssa.Function) []ssa.Instruction {
+	if s.calls == nil {
+		s.calls = make(map[*ssa.Function][]ssa.Instruction)
+		for _, caller := range s.funcs {
+			for _, b := range caller.Blocks {
+				for _, instr := range b.Instrs {
+					if call, ok := instr.(ssa.CallInstruction); ok && call.Common().StaticCallee() != nil {
+						callee := call.Common().StaticCallee()
+						s.calls[callee] = append(s.calls[callee], instr)
+					}
+				}
+			}
+		}
+	}
+	return s.calls[fn]
+}
+
+// examines reports whether v depends on the variable with the given name, also in the functions of the package that give v.
+// depth is the number of calls that lead to v.
+func examines(v ssa.Value, name string, depth int, seen map[ssa.Value]bool) bool {
+	if v == nil || seen[v] {
+		return false
+	}
+	seen[v] = true
+	if isVariable(v) && variableName(v) == name {
+		return true
+	}
+	instr, ok := v.(ssa.Instruction)
+	if !ok {
+		return false
+	}
+	if call, ok := v.(*ssa.Call); ok && depth < callDepth {
+		if callee := call.Call.StaticCallee(); callee != nil && callee.Pkg == call.Parent().Pkg && slices.ContainsFunc(callee.Blocks, func(b *ssa.BasicBlock) bool {
+			return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+				v, ok := instr.(ssa.Value)
+				return ok && (isVariable(v) || isCall(v)) && examines(v, name, depth+1, seen)
+			})
+		}) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(instr.Operands(nil), func(op *ssa.Value) bool { return examines(*op, name, depth, seen) })
+}
+
+func isCall(v ssa.Value) bool {
+	_, ok := v.(*ssa.Call)
+	return ok
 }
 
 // unsetVariables returns the addresses of the variables that have no value yet if
@@ -302,38 +373,29 @@ func (s *setters) replaces(instr ssa.Instruction) bool {
 func unsetVariables(instr ssa.Instruction) []ssa.Value {
 	var unset []ssa.Value
 	engine.Conditions(instr, func(branch *ssa.If, holds bool) {
-		if v := unsetVariable(branch, holds); v != nil {
-			unset = append(unset, v)
+		if isVariable(branch.Cond) && !holds {
+			unset = append(unset, branch.Cond.(*ssa.UnOp).X) // a flag such as s.initialized
+		}
+		cmp, ok := branch.Cond.(*ssa.BinOp)
+		if !ok {
+			return
+		}
+		v := cmp.X
+		if call, ok := v.(*ssa.Call); ok && len(call.Call.Args) == 1 { // len(s.items) == 0
+			if b, ok := call.Call.Value.(*ssa.Builtin); ok && b.Name() == "len" {
+				v = call.Call.Args[0]
+			}
+		}
+		if !isVariable(v) {
+			return
+		}
+		zero, ok := cmp.Y.(*ssa.Const)
+		if ok && (zero.Value == nil || zero.Value.ExactString() == `""` || zero.Value.ExactString() == "0") &&
+			((cmp.Op == token.EQL || cmp.Op == token.LEQ) && holds || (cmp.Op == token.NEQ || cmp.Op == token.GTR) && !holds) {
+			unset = append(unset, v.(*ssa.UnOp).X)
 		}
 	})
 	return unset
-}
-
-// unsetVariable returns the address of the variable that has no value yet if the
-// branch has the result holds, or nil.
-func unsetVariable(branch *ssa.If, holds bool) ssa.Value {
-	if isVariable(branch.Cond) && !holds {
-		return branch.Cond.(*ssa.UnOp).X // a flag such as s.initialized
-	}
-	cmp, ok := branch.Cond.(*ssa.BinOp)
-	if !ok {
-		return nil
-	}
-	v := cmp.X
-	if call, ok := v.(*ssa.Call); ok && len(call.Call.Args) == 1 { // len(s.items) == 0
-		if b, ok := call.Call.Value.(*ssa.Builtin); ok && b.Name() == "len" {
-			v = call.Call.Args[0]
-		}
-	}
-	if !isVariable(v) {
-		return nil
-	}
-	zero, ok := cmp.Y.(*ssa.Const)
-	if ok && (zero.Value == nil || zero.Value.ExactString() == `""` || zero.Value.ExactString() == "0") &&
-		((cmp.Op == token.EQL || cmp.Op == token.LEQ) && holds || (cmp.Op == token.NEQ || cmp.Op == token.GTR) && !holds) {
-		return v.(*ssa.UnOp).X
-	}
-	return nil
 }
 
 // setByOnce reports whether instr runs only if a package variable has no
@@ -419,6 +481,8 @@ const callDepth = 3
 type setters struct {
 	changes map[*ssa.Function]*changes
 	known   map[setKey]bool // the results of sets
+	funcs   []*ssa.Function
+	calls   map[*ssa.Function][]ssa.Instruction // see callsOf; nil before the first use
 }
 
 // changes holds what one function can change itself, and the functions that it calls.
@@ -434,8 +498,8 @@ type setKey struct {
 	name string
 }
 
-func newSetters() *setters {
-	return &setters{changes: make(map[*ssa.Function]*changes), known: make(map[setKey]bool)}
+func newSetters(funcs []*ssa.Function) *setters {
+	return &setters{funcs: funcs, changes: make(map[*ssa.Function]*changes), known: make(map[setKey]bool)}
 }
 
 // sets reports whether fn can change the variable with the given name, itself or

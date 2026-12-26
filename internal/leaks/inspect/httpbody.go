@@ -666,6 +666,9 @@ func LoadsOf(v ssa.Value) []ssa.Value {
 				if !ok || load.Op != token.MUL || load.X != variable || load.Parent() != st.Parent() {
 					continue
 				}
+				if fv, ok := variable.(*ssa.FreeVar); ok && writtenElsewhere(fv, nil) && hasCallBetween(st, load) {
+					continue // the call can run the other function that sets the variable
+				}
 				if engine.Dominates(st, load) && !hasOtherStoreBetween(variable, st, load) {
 					vals = append(vals, load)
 				}
@@ -673,6 +676,35 @@ func LoadsOf(v ssa.Value) []ssa.Value {
 		}
 	}
 	return vals
+}
+
+// writtenElsewhere reports whether a different function literal can set the variable that fv captures. except is the
+// literal of an inner variable, or nil.
+func writtenElsewhere(fv *ssa.FreeVar, except *ssa.Function) bool {
+	fn := fv.Parent()
+	return slices.ContainsFunc(*fn.Referrers(), func(ref ssa.Instruction) bool {
+		mc, ok := ref.(*ssa.MakeClosure)
+		if !ok || mc.Fn != fn {
+			return false
+		}
+		cell := mc.Bindings[slices.Index(fn.FreeVars, fv)]
+		if outer, ok := cell.(*ssa.FreeVar); ok && writtenElsewhere(outer, fn) {
+			return true
+		}
+		return slices.ContainsFunc(*cell.Referrers(), func(ref ssa.Instruction) bool {
+			switch x := ref.(type) {
+			case *ssa.DebugRef, *ssa.UnOp:
+				return false
+			case *ssa.Store:
+				return x.Val == cell
+			case *ssa.MakeClosure:
+				lit := x.Fn.(*ssa.Function)
+				i := slices.Index(x.Bindings, cell)
+				return lit != fn && lit != except && i >= 0 && freeVarCanWrite(lit.FreeVars[i], nil)
+			}
+			return true
+		})
+	})
 }
 
 func hasOtherStoreBetween(variable ssa.Value, st *ssa.Store, load *ssa.UnOp) bool {

@@ -1,6 +1,7 @@
 package reach
 
 import (
+	"go/ast"
 	"go/token"
 	"go/types"
 	"path"
@@ -50,11 +51,29 @@ func newData(prog *engine.Program, sizes types.Sizes, setters *setters) *data {
 			for _, instr := range b.Instrs {
 				if store, ok := instr.(*ssa.Store); ok {
 					d.noteCapacity(store)
+					if g, ok := store.Addr.(*ssa.Global); ok && !engine.IsNilConst(store.Val) {
+						d.noteInitial(g)
+					}
 				}
 			}
 		}
 	}
 	return d
+}
+
+// noteInitial records a package variable that has a value from the start.
+func (d *data) noteInitial(g *ssa.Global) {
+	key, name, consequence := describe(g)
+	d.born[key] = true
+	if ast.IsExported(g.Name()) && d.byName[key] == nil {
+		d.exported[key] = true
+		d.byName[key] = &datum{Key: key, Name: name, Consequence: consequence}
+	}
+}
+
+// describe returns the key, the name, and the consequence of a race for the datum of a package variable.
+func describe(g *ssa.Global) (key, name, consequence string) {
+	return "var:" + g.Pkg.Pkg.Path() + "." + g.Name(), g.Pkg.Pkg.Name() + "." + g.Name(), report.RaceConsequence(engine.Deref(g.Type()))
 }
 
 // noteCapacity records a variable that gets a slice with spare capacity.
@@ -266,7 +285,7 @@ func (d *data) function(fi *lockset.FuncInfo, locks guards) {
 		born := setsNewObject(t)
 		if born {
 			d.born[key] = true
-		} else if d.givesValue(t) {
+		} else if store, ok := t.At().(*ssa.Store); ok && t.Kind == facts.AccessWrite && d.givesValue(store) {
 			d.setIn[key] = append(d.setIn[key], claim.FuncID(fi.Fn))
 		}
 		if t.Var.Exported() && (born || len(d.setIn[key]) > 0) {
@@ -297,7 +316,7 @@ func (d *data) function(fi *lockset.FuncInfo, locks guards) {
 		u.Guarded = locks.protect(t.At())
 		u.Map = u.Write && changesMap(t.At())
 		u.Lazy = u.Write && d.setters.ifNotSet(t.At())
-		u.Renews = u.Write && !u.Lazy && d.setters.replaces(t.At())
+		u.Renews = u.Write && !u.Lazy && !u.Map && d.setters.replaces(t.At(), variableName(t.Addr))
 		if u.Lazy {
 			for _, v := range unsetVariables(t.At()) {
 				u.unset = append(u.unset, variableName(v))
@@ -333,11 +352,10 @@ func setsNewObject(t *lockset.Touch) bool {
 	return fresh
 }
 
-// givesValue reports whether t is a store of a value that is not nil, and the function has no
+// givesValue reports whether store has a value that is not nil, and the function has no
 // path that goes around the store and then does the same as the path with the store.
-func (d *data) givesValue(t *lockset.Touch) bool {
-	store, ok := t.At().(*ssa.Store)
-	if !ok || t.Kind != facts.AccessWrite || d.setters.ifNotSet(store) {
+func (d *data) givesValue(store *ssa.Store) bool {
+	if d.setters.ifNotSet(store) {
 		return false
 	}
 	switch value := store.Val.(type) {
@@ -517,14 +535,17 @@ func (d *data) variable(fi *lockset.FuncInfo, instr ssa.Instruction, locks guard
 	u.Locked = !free(point)
 	u.Guarded = locks.protect(instr)
 	u.Lazy = u.Write && d.setters.ifNotSet(instr)
-	u.Renews = u.Write && !u.Lazy && d.setters.replaces(instr)
+	u.Renews = u.Write && !u.Lazy && !u.Map && d.setters.replaces(instr, variableName(g))
 	u.Again = u.Write && d.prog.InLoop(instr)
 	u.Object = claim.Object{Global: g.Pkg.Pkg.Path() + "." + g.Name()}
-	key := "var:" + g.Pkg.Pkg.Path() + "." + g.Name()
+	key, name, consequence := describe(g)
+	if store, ok := instr.(*ssa.Store); ok && d.givesValue(store) {
+		d.setIn[key] = append(d.setIn[key], claim.FuncID(fi.Fn))
+	}
 	if obj := g.Object(); obj != nil && obj.Exported() {
 		d.exported[key] = true
 	}
-	d.add(key, g.Pkg.Pkg.Name()+"."+g.Name(), report.RaceConsequence(t), fi.Fn, pos, u)
+	d.add(key, name, consequence, fi.Fn, pos, u)
 }
 
 // changesMap reports whether instr changes the elements of a map.

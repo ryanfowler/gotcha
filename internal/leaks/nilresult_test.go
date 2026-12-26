@@ -448,6 +448,21 @@ func (s *store) GoodOutside(id string) (name string) {
 	return name
 }
 
+// GoodOtherLiteral sets the variable again in a different function literal.
+func (s *store) GoodOtherLiteral(id string) (name string) {
+	var u *user
+	fill := func() { u = &user{Name: id} }
+	each(func() (err error) {
+		if u, err = s.find(id); err != nil {
+			return err
+		}
+		fill()
+		name = u.Name
+		return nil
+	})
+	return name
+}
+
 func (s *store) BadOutside(id string) (name string) {
 	var u *user
 	each(func() (err error) {
