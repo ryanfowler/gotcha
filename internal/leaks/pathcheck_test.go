@@ -189,6 +189,56 @@ func extractSanitized(in io.Reader) error {
 	}
 }
 
+func createWithFolder(path string, mode os.FileMode) (*os.File, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
+	return os.OpenFile(path, os.O_CREATE|os.O_RDWR, mode)
+}
+
+func extractAll(file, folder string) error {
+	reader, err := os.Open(file)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(folder); os.IsNotExist(err) {
+		if err = os.MkdirAll(folder, os.ModePerm); err != nil {
+			return err
+		}
+	}
+	archive := tar.NewReader(reader)
+	for {
+		header, err := archive.Next()
+		switch {
+		case err == io.EOF:
+			return nil
+		case err != nil:
+			return err
+		case header == nil:
+			continue
+		}
+		header.Name = strings.ReplaceAll(header.Name, "../", "") // want "does not stop the path"
+		target := filepath.Join(folder, header.Name)
+		switch header.Typeflag {
+		case tar.TypeDir:
+			if _, err := os.Stat(target); err != nil {
+				if err := os.MkdirAll(target, 0o755); err != nil {
+					return err
+				}
+			}
+		case tar.TypeReg:
+			f, err := createWithFolder(target, os.FileMode(header.Mode))
+			if err != nil {
+				return err
+			}
+			if _, err := io.Copy(f, archive); err != nil {
+				return err
+			}
+			f.Close()
+		}
+	}
+}
+
 func extractChecked(in io.Reader, dir string) error {
 	archive := tar.NewReader(in)
 	for {

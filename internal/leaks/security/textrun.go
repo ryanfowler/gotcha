@@ -43,7 +43,9 @@ type textRun struct {
 	// is empty, the full text is derived.
 	folder string
 
-	start ssa.Instruction // see from
+	start   ssa.Instruction // see from
+	started bool
+	stopped bool // the run stopped at a condition that depends on the text
 }
 
 type (
@@ -84,9 +86,9 @@ type functionRun struct {
 }
 
 // from runs the code of a function from start. The run gives start its result with the function give or read, or follows
-// the function that start calls.
+// the function that start calls. If a loop comes back to start, the run stops there, because the text is then a new one.
 func (r *textRun) from(start ssa.Instruction) {
-	r.start = start
+	r.start, r.started = start, false
 	f := functionRun{r, 0, func(any) {}, make(map[*ssa.BasicBlock][]environment)}
 	f.block(start.Block(), slices.Index(start.Block().Instrs, start), make(environment))
 }
@@ -137,6 +139,12 @@ func (f functionRun) block(b *ssa.BasicBlock, start int, env environment) {
 		if f.steps <= 0 {
 			return
 		}
+		if b.Instrs[i] == f.start {
+			if f.started {
+				return
+			}
+			f.started = true
+		}
 		switch x := b.Instrs[i].(type) {
 		case *ssa.Phi:
 		case *ssa.If:
@@ -148,6 +156,7 @@ func (f functionRun) block(b *ssa.BasicBlock, start int, env environment) {
 				}
 				f.enter(next, b, env)
 			case derived:
+				f.stopped = true
 				f.returns(derived{})
 			default:
 				f.enter(b.Succs[0], b, maps.Clone(env))

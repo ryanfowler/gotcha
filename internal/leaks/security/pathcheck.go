@@ -37,6 +37,8 @@ func hiddenEscapes() (paths []string) {
 	return paths
 }
 
+var filePackages = []string{"os", "io", "io/ioutil", "bufio"}
+
 // CheckPathChecks reports the checks of a path that a text of a request or the name of a file in an archive can pass:
 //
 //	name := strings.ReplaceAll(r.FormValue("name"), "../", "") // "....//" becomes "../"
@@ -110,7 +112,7 @@ type pathRun struct {
 	path     string    // the path in this call
 	check    *ssa.Call // the first call that examines the text .., or nil
 	ends     []string  // the texts that the end of the path is compared with
-	complete bool      // the run examined all paths
+	complete bool      // the run examined all paths of the code
 }
 
 // runPath runs the code after source, which gives name.
@@ -138,10 +140,20 @@ func runPath(source ssa.Value, name string, lists map[*ssa.Global]*textList) pat
 			}
 		}
 	}}
-	run.give = func(*ssa.Call, []any) (any, bool) { return nil, false }
+	// These packages do not examine a path. Their functions fail if there is no such file.
+	fileFunction := func(call *ssa.Call) (any, bool) {
+		callee := engine.CalleeOf(&call.Call)
+		return unknown{}, callee != nil && callee.Pkg() != nil && slices.Contains(filePackages, callee.Pkg().Path())
+	}
+	run.give = func(call *ssa.Call, _ []any) (any, bool) { return fileFunction(call) }
 	switch x := source.(type) {
 	case *ssa.Call:
-		run.give = func(other *ssa.Call, _ []any) (any, bool) { return textOfRequest(other, x, name) }
+		run.give = func(other *ssa.Call, _ []any) (any, bool) {
+			if text, ok := textOfRequest(other, x, name); ok {
+				return text, true
+			}
+			return fileFunction(other)
+		}
 	case *ssa.UnOp:
 		if field, ok := requestFieldOf(x); ok {
 			run.read = func(v ssa.Value) (any, bool) {
@@ -162,7 +174,7 @@ func runPath(source ssa.Value, name string, lists map[*ssa.Global]*textList) pat
 		}
 	}
 	run.from(source.(ssa.Instruction))
-	result.complete = run.complete()
+	result.complete = run.complete() && !run.stopped
 	return result
 }
 
