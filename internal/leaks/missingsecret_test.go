@@ -135,3 +135,66 @@ func setting(w http.ResponseWriter, r *http.Request) {
 }
 `)
 }
+
+func TestMissingTokenKey(t *testing.T) {
+	t.Parallel()
+	runFiles(t, report.RuleMissingSecret, map[string]string{
+		"github.com/golang-jwt/jwt/v5/jwt.go": `package jwt
+
+type Token struct{ Valid bool }
+type Claims interface{}
+type MapClaims map[string]any
+type SigningMethod interface{}
+type Keyfunc func(*Token) (any, error)
+
+var SigningMethodHS256 SigningMethod
+
+func NewWithClaims(method SigningMethod, claims Claims) *Token { return nil }
+func (t *Token) SignedString(key any) (string, error)        { return "", nil }
+func Parse(text string, key Keyfunc) (*Token, error)         { return nil, nil }
+`,
+		"p/p.go": `package p
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"errors"
+	"os"
+
+	"github.com/golang-jwt/jwt/v5"
+)
+
+func sign() (string, error) {
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{}).SignedString([]byte(os.Getenv("SIGN_SECRET"))) // want "has no variable SIGN_SECRET, the key of the token is empty"
+}
+
+var jwtKey = []byte(os.Getenv("VAR_SECRET"))
+
+func parse(text string) (*jwt.Token, error) {
+	return jwt.Parse(text, func(*jwt.Token) (any, error) {
+		return jwtKey, nil // want "has no variable VAR_SECRET, the key of the token is empty"
+	})
+}
+
+func signExamined() (string, error) {
+	secret := os.Getenv("EXAMINED_SECRET")
+	if secret == "" {
+		return "", errors.New("no secret")
+	}
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{}).SignedString([]byte(secret))
+}
+
+func verify(body, signature []byte) bool {
+	mac := hmac.New(sha256.New, []byte(os.Getenv("HOOK_SECRET"))) // want "the key of the signature is empty"
+	mac.Write(body)
+	return hmac.Equal(mac.Sum(nil), signature)
+}
+
+func signOwn(body []byte) []byte {
+	mac := hmac.New(sha256.New, []byte(os.Getenv("OWN_SECRET")))
+	mac.Write(body)
+	return mac.Sum(nil)
+}
+`,
+	}, "p")
+}

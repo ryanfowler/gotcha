@@ -13,7 +13,8 @@ import (
 )
 
 var (
-	getsEnv = engine.NewFuncSet(map[string]string{"os": "Getenv"})
+	getsEnv   = engine.NewFuncSet(map[string]string{"os": "Getenv"})
+	makesHMAC = engine.NewFuncSet(map[string]string{"crypto/hmac": "New"})
 	// comparesSecrets matches the functions that compare two texts, also two empty texts.
 	comparesSecrets = engine.NewFuncSet(map[string]string{"crypto/subtle": "ConstantTimeCompare", "crypto/hmac": "Equal", "bytes": "Equal"})
 	// namesSecretSetting matches the names of variables of the environment for a secret, without underscores. CACHE_KEY is not
@@ -36,45 +37,111 @@ var (
 //		return
 //	}
 //
-// Without the variable API_KEY, a request without the header has the correct key, because both texts are empty. The rule is
-// silent if the package possibly examines the variable, or if the code refuses an empty text of the request.
+//	token.SignedString([]byte(os.Getenv("JWT_SECRET")))
+//
+// Without the variable API_KEY, a request without the header has the correct key, because both texts are empty. Without
+// JWT_SECRET, the key is empty, and each client can make a valid token. A test showed that golang-jwt v5.4.0 accepts such a
+// token. The rule is silent if the package possibly examines the variable, or if the code refuses an empty text of the request.
 func CheckMissingSecrets(c *inspect.Checker) {
-	var settings *secretSettings // it is only necessary for few packages
-	reported := make(map[string]bool) // many handlers can use one secret
+	m := &missingSecrets{c: c, reported: make(map[string]bool)}
 	for _, fn := range c.Prog.Funcs {
 		if c.Skip(fn.Pos()) {
 			continue
 		}
 		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-			sides, ok := comparedTexts(instr)
-			if !ok {
-				return false
+			if sides, ok := comparedTexts(instr); ok {
+				for i, side := range sides {
+					if text := requestSecret(side); text != nil && !examinesEmpty(text, instr) {
+						m.examineCompared(fn, instr, sides[1-i])
+					}
+				}
 			}
-			for i, side := range sides {
-				text := requestSecret(side)
-				if text == nil {
-					continue
-				}
-				if settings == nil {
-					settings = newSecretSettings(c)
-				}
-				name, read := settings.of(sides[1-i])
-				if read == nil || reported[name] || settings.examined[name] || examinesEmpty(text, instr) || isForTests(c, fn, instr.Pos()) {
-					continue
-				}
-				reported[name] = true
-				c.Emit(fn, report.RuleMissingSecret, instr.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
-					"each client can log in if a setting is missing",
-					"if the environment has no variable "+name+", a request without the secret passes this comparison, because both texts are empty; stop the program if the variable is empty, or refuse an empty text",
-					[]report.Evidence{
-						{Pos: read.Pos(), Label: "this text is empty if the variable is missing"},
-						{Pos: instr.Pos(), Label: "two empty texts are equal here", Kind: report.StepConflict},
-					})
-				return false
+			if call, ok := instr.(*ssa.Call); ok {
+				m.examineKeys(fn, call)
 			}
 			return false
 		})
 	}
+}
+
+// missingSecrets has the state of CheckMissingSecrets for a package.
+type missingSecrets struct {
+	c        *inspect.Checker
+	settings *secretSettings // nil before the first use, because only few packages need it
+	reported map[string]bool // many handlers can use one secret
+}
+
+// examineCompared reports the secret v if it can be empty. instr compares it with a text of a request.
+func (m *missingSecrets) examineCompared(fn *ssa.Function, instr ssa.Instruction, v ssa.Value) {
+	name, read := m.missing(v)
+	if !namesSecretSetting.Matches(strings.ReplaceAll(name, "_", "")) || namesNoSecret.Matches(name) {
+		return
+	}
+	m.report(fn, name, read, instr.Pos(), "each client can log in if a setting is missing",
+		"a request without the secret passes this comparison, because both texts are empty; stop the program if the variable is empty, or refuse an empty text",
+		"two empty texts are equal here")
+}
+
+// examineKeys reports the key that call uses for a token, or for the signature of a message, if the key can be empty.
+func (m *missingSecrets) examineKeys(fn *ssa.Function, call *ssa.Call) {
+	callee, args := engine.CalleeOf(&call.Call), inspect.ArgsOf(&call.Call)
+	switch {
+	case inspect.SignsToken.HasFunc(callee) && len(args) > 1:
+		m.examineKey(fn, call.Pos(), args[1], "token")
+	case inspect.ParsesToken.HasFunc(callee):
+		gives := inspect.TokenKeyFunction(call)
+		if gives == nil {
+			return
+		}
+		for _, b := range gives.Blocks {
+			if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && len(ret.Results) == 2 {
+				m.examineKey(gives, ret.Pos(), engine.ReturnedValue(ret, 0), "token")
+			}
+		}
+	case makesHMAC.HasFunc(callee) && comparesSignature(fn):
+		m.examineKey(fn, call.Pos(), args[1], "signature")
+	}
+}
+
+func (m *missingSecrets) examineKey(fn *ssa.Function, pos token.Pos, key ssa.Value, what string) {
+	if name, read := m.missing(key); name != "" {
+		m.report(fn, name, read, pos, "each client can make a valid "+what+" if a setting is missing",
+			"the key of the "+what+" is empty, so each client can make a valid "+what+"; stop the program if the variable is empty",
+			"the code uses the empty key here")
+	}
+}
+
+// missing returns the name of the variable of the environment whose value is v, and the call that reads it, if no code of the
+// package examines the variable.
+func (m *missingSecrets) missing(v ssa.Value) (name string, read *ssa.Call) {
+	if m.settings == nil {
+		m.settings = newSecretSettings(m.c)
+	}
+	if name, read = m.settings.of(v); m.settings.examined[name] {
+		return "", nil
+	}
+	return name, read
+}
+
+func (m *missingSecrets) report(fn *ssa.Function, name string, read *ssa.Call, pos token.Pos, title, effect, label string) {
+	if m.reported[name] || isForTests(m.c, fn, pos) {
+		return
+	}
+	m.reported[name] = true
+	m.c.Emit(fn, report.RuleMissingSecret, pos, engine.Frame(fn).RelString(m.c.Pass.Pkg), title,
+		"if the environment has no variable "+name+", "+effect,
+		[]report.Evidence{
+			{Pos: read.Pos(), Label: "this text is empty if the variable is missing"},
+			{Pos: pos, Label: label, Kind: report.StepConflict},
+		})
+}
+
+// comparesSignature reports whether fn compares the signature of a message, and thus does not only sign its own messages.
+func comparesSignature(fn *ssa.Function) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		return ok && comparesSecrets.HasFunc(engine.CalleeOf(&call.Call))
+	})
 }
 
 // comparedTexts returns the two texts that instr compares.
@@ -207,7 +274,7 @@ func newSecretSettings(c *inspect.Checker) *secretSettings {
 		if store, ok := instr.(*ssa.Store); ok {
 			if variable, ok := store.Addr.(*ssa.Global); ok {
 				stores[variable]++
-				if read, ok := engine.Origin(store.Val).(*ssa.Call); ok && settingName(read) != "" {
+				if read, ok := plainText(store.Val).(*ssa.Call); ok && settingName(read) != "" {
 					s.reads[variable] = read
 				}
 			}
@@ -241,7 +308,7 @@ func newSecretSettings(c *inspect.Checker) *secretSettings {
 
 // of returns the name of the variable of the environment whose value is v, and the call that reads it, or nil.
 func (s *secretSettings) of(v ssa.Value) (name string, read *ssa.Call) {
-	v = engine.Origin(v)
+	v = plainText(v)
 	if trim, ok := v.(*ssa.Call); ok && staysEmpty.HasFunc(engine.CalleeOf(&trim.Call)) {
 		return s.of(trim.Call.Args[0])
 	}
@@ -255,11 +322,15 @@ func (s *secretSettings) of(v ssa.Value) (name string, read *ssa.Call) {
 	if read == nil {
 		return "", nil
 	}
-	name = settingName(read)
-	if !namesSecretSetting.Matches(strings.ReplaceAll(name, "_", "")) || namesNoSecret.Matches(name) {
+	if name = settingName(read); name == "" {
 		return "", nil
 	}
 	return name, read
+}
+
+// plainText returns the text or the bytes in v without its conversions, for example to an interface.
+func plainText(v ssa.Value) ssa.Value {
+	return engine.Origin(inspect.Unconverted(engine.Origin(inspect.MadeFrom(v))))
 }
 
 // settingName returns the name of the variable of the environment that call reads, or "".
@@ -294,7 +365,7 @@ func (s *secretSettings) examinesSetting(v ssa.Value, depth int) bool {
 			if staysEmpty.HasFunc(callee) {
 				return s.examinesSetting(x, depth+1)
 			}
-			return !comparesSecrets.HasFunc(callee) && !onlyRecords(x)
+			return !comparesSecrets.HasFunc(callee) && !makesHMAC.HasFunc(callee) && !onlyRecords(x)
 		}
 		return true
 	})
