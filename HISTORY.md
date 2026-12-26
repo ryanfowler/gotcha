@@ -1835,8 +1835,9 @@ The analysis changed in these ways:
   give a new object to a goroutine and then use it, or that a library can call an exported method with reflection.
 - gotcha gives one name to all the paths to an object if the program makes only one object of the type. Before, a program
   that uses `reflect.New` in any package had no such type. Now the program must give a value of the type to code with an
-  empty interface. The function of a command also counts as code that runs one time. In the same eight projects, this changes 2
-  findings from `likely` to `proven`. Both are real.
+  empty interface, also as a part of another value. In the same eight projects, this changes 2 findings from `likely` to `proven`.
+  Both are real. A first version also took the function of a command of cobra as code that runs one time. This changed no
+  finding, and it is not always true, so gotcha does not do this.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

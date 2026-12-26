@@ -62,8 +62,11 @@ func use(a *app) { current = a }
 		{"a generic function with pointers", "func decode[T any]() (t T) { return t }\n\nfunc init() { last = decode[[]*store.Store]() }", map[string]bool{"main.app": true, "main.part": true}},
 		{"a copy of a list", "func init() { current = slices.Clone([]*app{current})[0] }", map[string]bool{"store.Store": true, "main.app": true, "main.part": true}},
 		{"reflection for other values", again + "\n\nfunc init() { last = again(1); fmt.Println(current) }", map[string]bool{"store.Store": true, "main.app": true, "main.part": true}},
-		{"reflection for a value", again + "\n\nfunc init() { last = again(current) }", map[string]bool{"store.Store": true, "main.part": true}},
-		{"reflection for a value behind an interface", again + "\n\ntype thing interface{ do() }\n\nfunc (*app) do() {}\n\nfunc init() { var t thing = current; last = again(t) }", map[string]bool{"store.Store": true, "main.part": true}},
+		{"reflection for a value", again + "\n\nfunc init() { last = again(current) }", nil}, // also for the parts of the value
+		{"reflection for a function", again + "\n\nfunc init() { last = again(use) }", nil},
+		{"reflection for a part", again + "\n\ntype first struct{ list []second }\n\ntype second struct{ s map[string]*store.Store }\n\nfunc init() { last = again(first{}) }", map[string]bool{"main.app": true, "main.part": true}},
+		{"a value with many levels", "type a struct{ B *b }\n\ntype b struct{ C []c }\n\ntype c struct{ D map[string]d }\n\ntype d struct{ S *store.Store }\n\nfunc fill(v any) {}\n\nfunc init() { fill(&a{}) }", map[string]bool{"main.app": true, "main.part": true}},
+		{"reflection for a value behind an interface", again + "\n\ntype thing interface{ do() }\n\nfunc (*app) do() {}\n\nfunc init() { var t thing = current; last = again(t) }", nil},
 		{"a text of a value", "func init() { fmt.Println(current) }", map[string]bool{"store.Store": true, "main.app": true, "main.part": true}},
 		{"other code gets a value", "func init() { last = store.Copy(current) }", map[string]bool{"store.Store": true, "main.part": false}},
 		{"a local value", "func init() { var p part; p.n++; println(p.n) }", map[string]bool{"store.Store": true, "main.app": true, "main.part": true}},

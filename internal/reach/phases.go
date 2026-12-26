@@ -133,7 +133,7 @@ func (p *Program) addThreads(at claim.Place, out threads) bool {
 		if len(work) > maxCallers {
 			return false
 		}
-		if p.values[at.Func] || p.privacy.hidden[at.Func] > 0 {
+		if p.values[at.Func] || p.privacy.hidden[at.Func] {
 			return false // code that is not known can call it
 		}
 		switch {
