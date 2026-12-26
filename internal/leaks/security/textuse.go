@@ -52,7 +52,7 @@ type textSink struct {
 }
 
 // textSinks has the sink for each place.
-var textSinks = []textSink{sqlSink, pathSink, commandSink, fullCommandSink}
+var textSinks = []textSink{sqlSink, pathSink, servedPathSink, commandSink, fullCommandSink}
 
 // textUses tells where functions put their text parameters.
 type textUses struct {

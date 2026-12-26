@@ -39,8 +39,13 @@ type textRun struct {
 	steps int // the number of instructions that the run can still use
 	// lists has the lists of texts in variables of the package, see constantLists. It can be nil.
 	lists map[*ssa.Global]*textList
+	// folder is the text that the run uses for an unknown text before the given text, as in filepath.Join(dir, name). If it
+	// is empty, the full text is derived.
+	folder string
 
-	start ssa.Instruction // see from
+	start   ssa.Instruction // see from
+	started bool
+	stopped bool // the run stopped at a condition that depends on the text
 }
 
 type (
@@ -81,9 +86,9 @@ type functionRun struct {
 }
 
 // from runs the code of a function from start. The run gives start its result with the function give or read, or follows
-// the function that start calls.
+// the function that start calls. If a loop comes back to start, the run stops there, because the text is then a new one.
 func (r *textRun) from(start ssa.Instruction) {
-	r.start = start
+	r.start, r.started = start, false
 	f := functionRun{r, 0, func(any) {}, make(map[*ssa.BasicBlock][]environment)}
 	f.block(start.Block(), slices.Index(start.Block().Instrs, start), make(environment))
 }
@@ -134,6 +139,12 @@ func (f functionRun) block(b *ssa.BasicBlock, start int, env environment) {
 		if f.steps <= 0 {
 			return
 		}
+		if b.Instrs[i] == f.start {
+			if f.started {
+				return
+			}
+			f.started = true
+		}
 		switch x := b.Instrs[i].(type) {
 		case *ssa.Phi:
 		case *ssa.If:
@@ -145,6 +156,7 @@ func (f functionRun) block(b *ssa.BasicBlock, start int, env environment) {
 				}
 				f.enter(next, b, env)
 			case derived:
+				f.stopped = true
 				f.returns(derived{})
 			default:
 				f.enter(b.Succs[0], b, maps.Clone(env))
@@ -183,6 +195,10 @@ func (f functionRun) block(b *ssa.BasicBlock, start int, env environment) {
 					env.set(x, value)
 					continue
 				}
+			}
+			if text, ok := f.joinedText(x, env); ok {
+				env.set(x, text)
+				continue
 			}
 			result, ok := env.calculate(x)
 			if !ok {
@@ -313,6 +329,9 @@ func (r *textRun) result(call *ssa.Call, env environment, depth int) []any {
 	if inspect.IsNewError(call) {
 		return []any{failure{}}
 	}
+	if text, ok := r.joinedText(call, env); ok {
+		return []any{text}
+	}
 	result := env.combine(append([]ssa.Value{call.Call.Value}, call.Call.Args...)...)
 	if result == (unknown{}) && ssa.Instruction(call) != r.start {
 		return []any{result}
@@ -348,6 +367,83 @@ func (r *textRun) result(call *ssa.Call, env environment, depth int) []any {
 	return []any{result}
 }
 
+// joinedText returns the path that v makes from the given text and from other texts, which are possibly not known. ok is
+// false if v is something else, or if the run has no folder.
+func (r *textRun) joinedText(v ssa.Value, env environment) (text any, ok bool) {
+	if r.folder == "" {
+		return nil, false
+	}
+	switch x := v.(type) {
+	case *ssa.BinOp:
+		if x.Op == token.ADD && inspect.IsString(x.Type()) {
+			return r.join([]ssa.Value{x.X, x.Y}, env, func(texts []string) string { return texts[0] + texts[1] })
+		}
+	case *ssa.Call:
+		name := inspect.CalleeName(x)
+		switch {
+		case joinsPath.Has(name) && len(x.Call.Args) == 1:
+			if list, ok := x.Call.Args[0].(*ssa.Slice); ok {
+				return r.join(inspect.ElementsOf(list), env, func(texts []string) string { return path.Join(texts...) })
+			}
+		case name == "fmt.Sprintf":
+			format, known := inspect.StringConst(x.Call.Args[0])
+			list, ok := x.Call.Args[1].(*ssa.Slice)
+			if parts := strings.Split(format, "%s"); known && ok && !strings.Contains(strings.Join(parts, ""), "%") {
+				elements := inspect.ElementsOf(list)
+				if len(elements) != len(parts)-1 {
+					return nil, false
+				}
+				return r.join(elements, env, func(texts []string) string {
+					text := parts[0]
+					for i, element := range texts {
+						text += element + parts[i+1]
+					}
+					return text
+				})
+			}
+		}
+	}
+	return nil, false
+}
+
+// join returns the text that together makes from the values of elements. ok is false if no element depends on the given
+// text, or if one of them is derived.
+func (r *textRun) join(elements []ssa.Value, env environment, together func([]string) string) (text any, ok bool) {
+	if !env.dependent(elements...) {
+		return nil, false
+	}
+	texts := make([]string, len(elements))
+	for i, element := range elements {
+		switch value := env.value(element).(type) {
+		case string:
+			texts[i] = value
+		case unknown:
+			if i == 0 {
+				texts[i] = r.folder
+			}
+		default:
+			return derived{}, true
+		}
+	}
+	return together(texts), true
+}
+
+// absolutePath is filepath.Abs in a folder that is not important.
+func absolutePath(name string) (string, error) {
+	if path.IsAbs(name) {
+		return path.Clean(name), nil
+	}
+	return path.Join("/folder", name), nil
+}
+
+// isLocalPath is filepath.IsLocal for a path with slashes.
+func isLocalPath(name string) bool {
+	clean := path.Clean(name)
+	return name != "" && !path.IsAbs(name) && clean != ".." && !strings.HasPrefix(clean, "../")
+}
+
+func sameText(text string) string { return text }
+
 // textFuncs has the functions that a run calls itself.
 var textFuncs = map[string]any{
 	"strings.HasPrefix": strings.HasPrefix, "strings.HasSuffix": strings.HasSuffix, "strings.Contains": strings.Contains,
@@ -358,7 +454,13 @@ var textFuncs = map[string]any{
 	"strings.TrimRight": strings.TrimRight, "strings.TrimPrefix": strings.TrimPrefix, "strings.TrimSuffix": strings.TrimSuffix,
 	"strings.CutPrefix": strings.CutPrefix, "strings.CutSuffix": strings.CutSuffix, "strings.Cut": strings.Cut,
 	"strings.ToLower": strings.ToLower, "strings.ToUpper": strings.ToUpper, "strings.ReplaceAll": strings.ReplaceAll,
-	"path.Clean": path.Clean, "net/url.Parse": url.Parse, "net/url.ParseRequestURI": url.ParseRequestURI,
+	"strings.Replace": strings.Replace,
+	"path.Clean":      path.Clean, "path.Base": path.Base, "path.Dir": path.Dir, "path.Ext": path.Ext, "path.IsAbs": path.IsAbs,
+	// The program possibly runs on a different system, so the functions of path/filepath are those of path.
+	"path/filepath.Clean": path.Clean, "path/filepath.Base": path.Base, "path/filepath.Dir": path.Dir, "path/filepath.Ext": path.Ext,
+	"path/filepath.IsAbs": path.IsAbs, "path/filepath.IsLocal": isLocalPath, "path/filepath.Abs": absolutePath,
+	"path/filepath.ToSlash": sameText, "path/filepath.FromSlash": sameText,
+	"net/url.Parse": url.Parse, "net/url.ParseRequestURI": url.ParseRequestURI,
 	"net/url.PathUnescape": url.PathUnescape, "net/url.QueryUnescape": url.QueryUnescape,
 	"net/url.PathEscape": url.PathEscape, "net/url.QueryEscape": url.QueryEscape,
 	"(*net/url.URL).IsAbs": (*url.URL).IsAbs, "(*net/url.URL).String": (*url.URL).String, "(*net/url.URL).Hostname": (*url.URL).Hostname,

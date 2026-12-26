@@ -3,6 +3,7 @@ package security
 import (
 	"fmt"
 	"go/token"
+	"go/types"
 	"slices"
 	"strings"
 
@@ -17,10 +18,23 @@ import (
 var (
 	// opensRequestPath matches the functions that use the file of a path. The path is their first text argument.
 	opensRequestPath = engine.NewFuncSet(map[string]string{
-		"os io/ioutil":                        "Open OpenFile ReadFile WriteFile Create Remove RemoveAll ReadDir Mkdir MkdirAll",
+		"os io/ioutil":                       "Open OpenFile ReadFile WriteFile Create Remove RemoveAll ReadDir Mkdir MkdirAll",
+		"(*github.com/gofiber/fiber/v2.Ctx)": "SendFile Download",
+	})
+	// servesRequestPath matches the functions that use http.ServeFile, which refuses a request if the path of its URL
+	// contains two dots between slashes.
+	servesRequestPath = engine.NewFuncSet(map[string]string{
 		"net/http":                            "ServeFile",
 		"(*github.com/gin-gonic/gin.Context)": "File FileAttachment",
-		"(*github.com/gofiber/fiber/v2.Ctx)":  "SendFile Download",
+	})
+	// givesPathValue matches the function that gives a part of the path of the URL. The part can contain a slash, because
+	// the router splits the path before it decodes %2F.
+	givesPathValue = engine.NewFuncSet(map[string]string{"(*net/http.Request)": "PathValue"})
+	// givesPathRest matches the functions that give the rest of the path of the URL if the name of the parameter is *.
+	givesPathRest = engine.NewFuncSet(map[string]string{
+		"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)":                         "Param",
+		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "Params",
+		"github.com/go-chi/chi github.com/go-chi/chi/v5":                                                       "URLParam",
 	})
 	// keepsPath matches the functions that get a path or a name, but cannot refuse it.
 	keepsPath = engine.NewFuncSet(map[string]string{
@@ -29,11 +43,18 @@ var (
 		"(*github.com/gin-gonic/gin.Context)": "Header",
 		"errors":                              "New",
 	})
-	joinsPath = engine.NewFuncSet(map[string]string{"path path/filepath": "Join"})
+	// givesRouteText matches the functions that give a parameter of a route. For the route /files/*path, it is the rest of
+	// the path of the URL with the slash before it.
+	givesRouteText = engine.NewFuncSet(map[string]string{
+		"(*github.com/gin-gonic/gin.Context)":          "Param",
+		"(github.com/julienschmidt/httprouter.Params)": "ByName",
+	})
+	examinesStart = engine.NewFuncSet(map[string]string{"strings": "TrimPrefix TrimLeft HasPrefix CutPrefix"})
+	joinsPath     = engine.NewFuncSet(map[string]string{"path path/filepath": "Join"})
 )
 
-// pathFlow follows a text of a request into the path of a file. It does not know the parameters of a route, because
-// they normally cannot contain a slash.
+// pathFlow follows a text of a request into the path of a file. It does not know most parameters of a route, because they
+// normally cannot contain a slash.
 var pathFlow = requestFlow{
 	gives: engine.NewFuncSet(map[string]string{
 		"(net/url.Values)":                    "Get",
@@ -43,13 +64,40 @@ var pathFlow = requestFlow{
 		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "Query FormValue",
 	}),
 	builds: engine.NewFuncSet(map[string]string{
-		"strings":            "TrimSpace ToLower ToUpper",
+		"strings":            "TrimSpace ToLower ToUpper TrimPrefix TrimLeft",
 		"fmt":                "Sprintf",
 		"path path/filepath": "Join",
 	}),
 	uses: func(_ *ssa.Call, name string, _ ssa.Value) bool {
-		return opensRequestPath.Has(name) || keepsPath.Has(name)
+		return opensRequestPath.Has(name) || servesRequestPath.Has(name) || keepsPath.Has(name)
 	},
+}
+
+// openedPathFlow is pathFlow with the parameters of a route that can contain a slash.
+var openedPathFlow = func() requestFlow {
+	flow := pathFlow
+	flow.givesPart = givesPathPart
+	return flow
+}()
+
+// givesPathPart reports whether call gives a parameter of a route that can contain a slash.
+func givesPathPart(call *ssa.Call) bool {
+	callee := engine.CalleeOf(&call.Call)
+	if givesPathValue.HasFunc(callee) {
+		// The router chi also sets this value, but does not decode it.
+		return !slices.ContainsFunc(call.Parent().Pkg.Pkg.Imports(), func(pkg *types.Package) bool {
+			return strings.HasPrefix(pkg.Path(), "github.com/go-chi/chi")
+		})
+	}
+	return givesPathRest.HasFunc(callee) && constantKey(call) == "*" || givesRouteText.HasFunc(callee) && expectsSlash(call)
+}
+
+// expectsSlash reports whether the code examines or removes a slash at the start of the result of call.
+func expectsSlash(call *ssa.Call) bool {
+	return slices.ContainsFunc(*call.Referrers(), func(ref ssa.Instruction) bool {
+		use, ok := ref.(*ssa.Call)
+		return ok && examinesStart.HasFunc(engine.CalleeOf(&use.Call)) && use.Call.Args[0] == ssa.Value(call) && constantKey(use) == "/"
+	})
 }
 
 // CheckRequestPaths reports the paths that contain a folder and then a text of a request:
@@ -61,7 +109,7 @@ var pathFlow = requestFlow{
 // because a file manager can open each file on purpose.
 func CheckRequestPaths(c *inspect.Checker) {
 	reported := make(map[ssa.Value]bool) // the code often uses one path many times
-	eachPlaced(c, &pathSink, func(fn *ssa.Function, call *ssa.Call, text placedText) {
+	emit := func(fn *ssa.Function, call *ssa.Call, text placedText) {
 		if reported[text.source] {
 			return
 		}
@@ -79,15 +127,32 @@ func CheckRequestPaths(c *inspect.Checker) {
 				{Pos: text.source.Pos(), Label: "the text of the request comes from here"},
 				{Pos: call.Pos(), Label: label, Kind: report.StepConflict},
 			})
-	})
+	}
+	eachPlaced(c, &pathSink, emit)
+	eachPlaced(c, &servedPathSink, emit)
 }
 
-var pathSink = textSink{
-	place:    facts.InPath,
-	flow:     pathFlow,
-	packages: []string{"os", "io/ioutil", "net/http", "github.com/gin-gonic/gin", "github.com/gofiber/fiber"},
-	inCall: func(_ *textUses, flow requestFlow, call *ssa.Call, name string) []ssa.Value {
-		if !opensRequestPath.Has(name) {
+var (
+	pathSink = textSink{
+		place:      facts.InPath,
+		flow:       openedPathFlow,
+		packages:   []string{"os", "io/ioutil", "github.com/gofiber/fiber"},
+		inCall:     textInPathOf(opensRequestPath),
+		inArgument: pathArgument,
+	}
+	servedPathSink = textSink{
+		place:      facts.InServedPath,
+		flow:       pathFlow,
+		packages:   []string{"net/http", "github.com/gin-gonic/gin"},
+		inCall:     textInPathOf(servesRequestPath),
+		inArgument: pathArgument,
+	}
+)
+
+// textInPathOf returns the function inCall for a sink with the functions uses, whose first text argument is a path.
+func textInPathOf(uses engine.FuncSet) func(*textUses, requestFlow, *ssa.Call, string) []ssa.Value {
+	return func(_ *textUses, flow requestFlow, call *ssa.Call, name string) []ssa.Value {
+		if !uses.Has(name) {
 			return nil
 		}
 		for _, arg := range call.Call.Args {
@@ -100,19 +165,21 @@ var pathSink = textSink{
 			return nil
 		}
 		return nil
-	},
-	inArgument: func(flow requestFlow, call *ssa.Call, param int) []ssa.Value {
-		path := argumentOf(call, param)
-		for i := range engine.CalleeOf(&call.Call).Signature().Params().Len() {
-			if i != param && flow.dependsOnRequest(argumentOf(call, i), 0) {
-				return nil // the client possibly selects the folder
-			}
+	}
+}
+
+// pathArgument is the function inArgument for the path of a file.
+func pathArgument(flow requestFlow, call *ssa.Call, param int) []ssa.Value {
+	path := argumentOf(call, param)
+	for i := range engine.CalleeOf(&call.Call).Signature().Params().Len() {
+		if i != param && flow.dependsOnRequest(argumentOf(call, i), 0) {
+			return nil // the client possibly selects the folder
 		}
-		if source := flow.textAtStart(path, 0); source != nil && !cleansStart(path) {
-			return []ssa.Value{source}
-		}
-		return nil
-	},
+	}
+	if source := flow.textAtStart(path, 0); source != nil && !cleansStart(path) {
+		return []ssa.Value{source}
+	}
+	return nil
 }
 
 // textInFolder returns the value that is a text of a request, if the path v has a folder and then this text.

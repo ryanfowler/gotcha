@@ -947,6 +947,11 @@ One hundred and twelve more rules now also run by default:
   one a client can leave the folder. 3 of these projects contain the defect on purpose, as an example for security
   tools. The rule later learned to follow a text into other functions, as in `files.Open(c.Query("name"))`. A scan of
   110 projects gave 5 findings of this type in 2 projects, and all are correct.
+  The rule later also learned the parameters of a route that can contain `../`. A test with real servers shows that
+  `GET /f/..%2F..%2Fetc%2Fpasswd` gives `r.PathValue("name")` the text `../../etc/passwd`, and that a wildcard route of
+  chi, echo, fiber, gin, and httprouter gives `../` to the handler. `http.ServeFile` refuses such a request, so the rule
+  is silent for it. In 809 projects of code searches (117 could not be loaded), the rule has 30 findings in 20 projects,
+  most of them with a parameter of a route, and all are correct.
 - `request-in-sql`: a text of a request becomes a part of an SQL statement, as in `db.First(&user, c.Param("id"))`. A
   test with gorm v1.31.2 shows that the text `1 OR 1=1` gives `WHERE 1 OR 1=1`, and that a UUID gives incorrect SQL.
   The rule is silent if the code gives the text to a function that it does not know, or compares it with a different
@@ -1466,6 +1471,11 @@ files or data in memory from the package. A run on unseen projects found these 3
 
 These rules of this work are opt-in:
 
+- `weak-path-check`: code examines or changes a path from a request or from an archive, but a different path passes.
+  `strings.ReplaceAll(name, "../", "")` changes `....//` to `../`, and `strings.HasPrefix(name, "..")` accepts
+  `a/../../etc/passwd`. gotcha runs the code with some paths, as for a redirect. In the same 809 projects, it has 17
+  findings in 15 projects, and all are correct. But about ten of these projects contain the defect on purpose, as a task
+  for security training, and two others use the same code. This is not sufficient evidence for a default rule.
 - `weak-host-check`: a server fetches an address of a request after a check of its host that a different host can pass, as
   in `strings.Contains(link, "youtube.com")` or `strings.HasSuffix(host, "doubanio.com")`. gotcha runs the check with some
   addresses, as for a redirect. In 419 projects of code searches, it has 6 findings in 6 projects, and all are correct.
