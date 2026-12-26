@@ -58,8 +58,8 @@ func (c *checker) checkAlign(fn *ssa.Function, instr ssa.Instruction) {
 	qual := types.RelativeTo(c.pass.Pkg)
 	from, target := types.TypeString(src, qual), types.TypeString(to, qual)
 	toAlign := c.pass.TypesSizes.Alignof(to)
-	if end := c.accessEnd(back); end > 0 && end > mem.size {
-		c.emit(fn, report.RuleUnsafeAlign, back.Pos(), fmt.Sprintf(
+	if end, access := c.accessEnd(back); end > 0 && end > mem.size {
+		c.emitTogether(back, access, nil, report.RuleUnsafeAlign, back.Pos(), fmt.Sprintf(
 			"cast from *%s to *%s: the code uses %d bytes at this address, but the object has only %d",
 			from, target, end, max(mem.size, 0)))
 	} else if toAlign > mem.align() && hasPointers(to) && !hasAlignCheck(fn, back) {
@@ -166,14 +166,18 @@ func isCheckedCast(ptr ssa.Value) bool {
 
 // accessEnd returns the number of bytes from the address ptr to the end
 // of the last byte that the function loads or stores through ptr. It is
-// 0 if the function only computes addresses or passes ptr on.
-func (c *checker) accessEnd(ptr ssa.Value) int64 {
+// 0 if the function only computes addresses or passes ptr on. access is the load or the store.
+func (c *checker) accessEnd(ptr ssa.Value) (end int64, access ssa.Instruction) {
 	sizes := c.pass.TypesSizes
 	elem := pointee(ptr.Type())
 	if elem == nil || !engine.Sized(elem) {
-		return 0
+		return 0, nil
 	}
-	end := int64(0)
+	add := func(to int64, instr ssa.Instruction) {
+		if to > end {
+			end, access = to, instr
+		}
+	}
 	for _, ref := range *ptr.Referrers() {
 		if engine.Excluded(ref.Block()) {
 			continue
@@ -182,10 +186,10 @@ func (c *checker) accessEnd(ptr ssa.Value) int64 {
 		var part ssa.Value
 		switch x := ref.(type) {
 		case *ssa.UnOp: // the only unary operation on a pointer is a load
-			end = max(end, sizes.Sizeof(elem))
+			add(sizes.Sizeof(elem), x)
 		case *ssa.Store:
 			if x.Addr == ptr {
-				end = max(end, sizes.Sizeof(elem))
+				add(sizes.Sizeof(elem), x)
 			}
 		case *ssa.FieldAddr:
 			st, ok := elem.Underlying().(*types.Struct)
@@ -202,12 +206,12 @@ func (c *checker) accessEnd(ptr ssa.Value) int64 {
 			part = x
 		}
 		if part != nil {
-			if n := c.accessEnd(part); n > 0 {
-				end = max(end, offset+n)
+			if n, at := c.accessEnd(part); n > 0 {
+				add(offset+n, at)
 			}
 		}
 	}
-	return end
+	return end, access
 }
 
 // memory describes the memory at an address.

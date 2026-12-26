@@ -61,6 +61,8 @@ type Provenance struct {
 	OriginType types.Type
 	// OriginPos is the position where the provenance started.
 	OriginPos token.Pos
+	// Sometimes is true if a value with the kind ProvReadOnlyBytes shares the memory of a string only on some paths.
+	Sometimes bool
 	// SafepointHit is the position of a GC safepoint that a
 	// ProvDerivedUintptr value crossed, or NoPos.
 	SafepointHit token.Pos
@@ -72,7 +74,7 @@ type Provenance struct {
 //
 //   - Two values of the same kind keep the kind.
 //   - Read-only bytes joined with a clean value, such as a nil slice,
-//     stay read-only: one bad path is enough.
+//     stay read-only, but only sometimes: one bad path is enough.
 //   - Any other pair of kinds gives ProvUnknown. Read-only bytes joined
 //     with a slice that the code allocated are therefore unknown: code
 //     that copies a string before the first write is valid.
@@ -86,14 +88,15 @@ func joinValues(a, b *value) *value {
 	case b == nil || a.equal(b):
 		return a
 	case a.kind == ProvReadOnlyBytes && b.kind == ProvClean:
-		return a
+		return a.onSomePaths()
 	case b.kind == ProvReadOnlyBytes && a.kind == ProvClean:
-		return b
+		return b.onSomePaths()
 	}
 	out := &value{
 		kind:       ProvUnknown,
 		stringData: a.stringData && b.stringData,
 		static:     a.static && b.static,
+		sometimes:  a.sometimes || b.sometimes,
 	}
 	if a.kind == b.kind {
 		out.kind, out.pos = a.kind, a.pos
@@ -105,4 +108,11 @@ func joinValues(a, b *value) *value {
 		}
 	}
 	return out
+}
+
+// onSomePaths returns v for a value that is v only on some paths.
+func (v *value) onSomePaths() *value {
+	some := *v
+	some.sometimes = true
+	return &some
 }

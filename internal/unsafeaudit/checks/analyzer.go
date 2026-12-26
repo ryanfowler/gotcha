@@ -16,6 +16,7 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/unsafeaudit/provenance"
 )
@@ -50,6 +51,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	// report.MetaAnalyzer precomputes the enclosing function and exposure metadata
 	// so unsafe checks do not keep syntax trees alive.
 	reqs := []*analysis.Analyzer{report.MetaAnalyzer, engine.Analyzer}
+	if cfg.enabled(report.RuleReadonlyMutation) || cfg.enabled(report.RuleUnsafeAlign) {
+		reqs = append(reqs, outcome.Analyzer)
+	}
 	if cfg.NeedsProvenance() {
 		reqs = append(reqs, provenance.Analyzer)
 	}
@@ -86,6 +90,8 @@ type checker struct {
 	pass *analysis.Pass
 	cfg  Config
 	prov *provenance.Result
+	// outcomes is nil if no enabled rule needs it.
+	outcomes *outcome.Results
 	// reported holds the findings by source line, so that one source
 	// construct gives a message once.
 	reported map[reportKey]bool
@@ -114,6 +120,7 @@ func run(pass *analysis.Pass, cfg Config) (any, error) {
 		misaligned: make(map[string][]atomicUse),
 		for32:      make(map[string]bool),
 	}
+	c.outcomes, _ = pass.ResultOf[outcome.Analyzer].(*outcome.Results)
 	if cfg.NeedsProvenance() {
 		c.prov = pass.ResultOf[provenance.Analyzer].(*provenance.Result)
 	}
@@ -164,21 +171,41 @@ func (c *checker) emit(fn *ssa.Function, rule string, pos token.Pos, msg string,
 
 // emitTitled reports one finding. The title is a short form of the message;
 // see report.Finding. A message is reported once for each source line.
-func (c *checker) emitTitled(fn *ssa.Function, rule string, pos token.Pos, title, msg string, evidence ...report.Evidence) {
+// The result is nil if there is no new finding.
+func (c *checker) emitTitled(fn *ssa.Function, rule string, pos token.Pos, title, msg string, evidence ...report.Evidence) *report.Finding {
 	if !pos.IsValid() {
-		return
+		return nil
 	}
 	p := c.pass.Fset.Position(pos)
 	if !c.cfg.IncludeTests && strings.HasSuffix(p.Filename, "_test.go") {
-		return
+		return nil
 	}
 	key := reportKey{rule, msg, p.Filename, p.Line}
 	if c.reported[key] {
-		return
+		return nil
 	}
 	c.reported[key] = true
 	symbol := engine.Frame(fn).RelString(c.pass.Pkg)
 	f := report.Emit(c.pass, rule, pos, symbol, msg, evidence)
 	f.Title = title
 	c.findings = append(c.findings, f)
+	return &c.findings[len(c.findings)-1]
+}
+
+// emitTogether is emit for a defect that needs two steps of fn. It reports nothing if no run does both, and it names the
+// condition that possibly prevents this. first can be nil if the first step is not in fn. more has other assumptions.
+func (c *checker) emitTogether(first, second ssa.Instruction, more []string, rule string, pos token.Pos, msg string, evidence ...report.Evidence) {
+	assumptions := more
+	if first != nil && first != second {
+		conditions, possible := c.outcomes.Together(first, second)
+		if !possible {
+			return
+		}
+		assumptions = append(conditions, more...)
+	}
+	if f := c.emitTitled(second.Parent(), rule, pos, "", msg, evidence...); f != nil {
+		for _, text := range assumptions {
+			f.Assume(text)
+		}
+	}
 }

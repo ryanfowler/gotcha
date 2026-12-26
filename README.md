@@ -375,8 +375,8 @@ The condition at reader.go:41 can be true at this time.
 
 Some rules need no second run for a proof, but only a part of their findings is `proven`:
 
-- `resource-leak`, `goroutine-leak`, and `goroutine-race`: something outside of the program decides each condition on the
-  path, or each result of the condition leads to the defect.
+- Rules about several steps in one function, such as `resource-leak`, `goroutine-race`, `missing-unlock`, or `double-close`:
+  something outside of the program decides each condition between the steps, or each result of the condition leads to the defect.
 - `use-before-error-check` and `use-after-error`: the source of the called function, or the documentation of the standard
   library, shows that a failed call gives nil, and the code always panics for nil.
 - `http-body-leak`: the code shows that the response keeps its connection. The assumptions tell what it does not show:
@@ -910,7 +910,8 @@ The test `TestProofsOccur` compares the proofs with real runs. It analyzes small
 and then runs them with the race detector. Each `proven` finding must be a race or a
 deadlock that occurs. A server without one must have no proof. The test `TestPathsOccur` does
 the same for defects that need only one run. It looks for a file that stays open, a goroutine
-that does not end, or a race.
+that does not end, a race, a deadlock, or a panic. The two tests have a program with the defect for
+each rule that can be `proven`, and a similar program without a proof.
 
 ## License
 

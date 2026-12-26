@@ -791,8 +791,7 @@
         "file": "cmd/batch-handlers.go",
         "symbol": "(*batchJobInfo).updateAfter:batchJobInfo.mu",
         "code": "return errInvalidArgument",
-        "why": "updateAfter locks ri.mu. The default case of the switch statement returns without an unlock.",
-        "proven": true
+        "why": "updateAfter locks ri.mu. The default case of the switch statement returns without an unlock."
       },
       {
         "rule": "protected-data",
@@ -1108,8 +1107,7 @@
         "file": "daemon/volume/safepath/safepath.go",
         "symbol": "(*SafePath).Close:SafePath.mutex",
         "code": "\"path\":          s.Path(),",
-        "why": "Close holds the mutex and calls s.Path to write a log message. Path locks the same mutex. This occurs on each second call of Close.",
-        "proven": true
+        "why": "Close holds the mutex and calls s.Path to write a log message. Path locks the same mutex. This occurs on each second call of Close."
       },
       {
         "rule": "unlocked-field-access",

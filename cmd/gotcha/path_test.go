@@ -19,7 +19,7 @@ type pathCase struct {
 	name string
 	code string
 	// shows is what occurs: "file" (a file stays open), "goroutine" (a goroutine never ends), "race", "deadlock", "panic",
-	// or "".
+	// "continues" (a test function runs after a call of Fatal), "early" (Wait does not wait), or "".
 	shows string
 	// rule has a proven finding, or a finding with an assumption if nothing occurs. It is "" if there is no finding.
 	rule string
@@ -400,6 +400,645 @@ func count(o *options) int {
 	return 0
 }
 `},
+
+	{name: "unlockerror", rule: report.RuleMissingUnlock, shows: "deadlock", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { s := &store{}; s.remove("missing"); s.remove("missing") }
+
+func (s *store) remove(name string) error {
+	s.mu.Lock()
+	if err := os.Remove(name); err != nil {
+		return err
+	}
+	s.mu.Unlock()
+	return nil
+}
+`},
+	{name: "unlockempty", rule: report.RuleMissingUnlock, code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { s := &store{}; s.add([]int{1}); s.add([]int{1}) }
+
+func (s *store) add(values []int) error {
+	s.mu.Lock()
+	if len(values) == 0 {
+		return errors.New("no values")
+	}
+	s.n += values[0]
+	s.mu.Unlock()
+	return nil
+}
+`},
+	{name: "lockagain", rule: report.RuleSelfDeadlock, shows: "deadlock", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).remove("missing") }
+
+func (s *store) count() { s.mu.Lock(); defer s.mu.Unlock(); s.n++ }
+
+func (s *store) remove(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if os.Remove(name) != nil {
+		s.count()
+	}
+}
+`},
+	{name: "lockagainmode", rule: report.RuleSelfDeadlock, code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{mode: "all"}).remove() }
+
+func (s *store) count() { s.mu.Lock(); defer s.mu.Unlock(); s.n++ }
+
+func (s *store) remove() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.mode == "none" {
+		s.count()
+	}
+}
+`},
+	{name: "lockagainchecked", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).remove("all"); (&store{}).remove("none") }
+
+func valid(mode string) bool { return mode == "all" || mode == "some" }
+
+func (s *store) count() { s.mu.Lock(); defer s.mu.Unlock(); s.n++ }
+
+func (s *store) remove(mode string) {
+	if !valid(mode) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if mode == "none" {
+		s.count()
+	}
+}
+`},
+	{name: "lockloop", rule: report.RuleSelfDeadlock, shows: "deadlock", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).add([]int{1, 2}) }
+
+func (s *store) add(values []int) {
+	for _, v := range values {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.n += v
+	}
+}
+`},
+	{name: "lockloopmode", rule: report.RuleSelfDeadlock, code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{mode: "all"}).add([]int{1, 2}) }
+
+func (s *store) add(values []int) {
+	for range values {
+		s.mu.Lock()
+		if s.mode == "none" {
+			continue
+		}
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "unlockagain", rule: report.RuleDoubleUnlock, shows: "panic", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).add() }
+
+func (s *store) add() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.n++
+	s.mu.Unlock()
+}
+`},
+	{name: "unlockagainmode", rule: report.RuleDoubleUnlock, code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{mode: "all"}).add() }
+
+func (s *store) add() {
+	s.mu.Lock()
+	s.n++
+	s.mu.Unlock()
+	if s.mode == "none" {
+		s.mu.Unlock()
+	}
+}
+`},
+	{name: "otherunlock", rule: report.RuleMismatchedUnlock, shows: "panic", code: `
+type store struct {
+	mu   sync.RWMutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{}).get() }
+
+func (s *store) get() int {
+	s.mu.RLock()
+	defer s.mu.Unlock()
+	return s.n
+}
+`},
+	{name: "otherunlockmode", rule: report.RuleMismatchedUnlock, code: `
+type store struct {
+	mu   sync.RWMutex
+	n    int
+	mode string
+}
+
+func demo() { (&store{mode: "all"}).get() }
+
+func (s *store) get() int {
+	s.mu.RLock()
+	n := s.n
+	if s.mode == "none" {
+		s.mu.Unlock()
+		return 0
+	}
+	s.mu.RUnlock()
+	return n
+}
+`},
+	// The deferred call is the second one that runs, but its statement comes first.
+	{name: "deferunlock", rule: report.RuleDoubleUnlock, shows: "panic", code: `
+type store struct {
+	mu sync.Mutex
+	n  int
+}
+
+func demo() { new(store).add() }
+
+func (s *store) add() {
+	defer s.mu.Unlock()
+	s.mu.Lock()
+	s.n++
+	s.mu.Unlock()
+}
+`},
+	// The loop never returns, but it always unlocks here.
+	{name: "endlessloop", rule: report.RuleSelfDeadlock, code: `
+type store struct {
+	mu sync.Mutex
+	n  int
+}
+
+func demo() { new(store).run(true) }
+
+func (s *store) run(shared bool) {
+	for {
+		s.mu.Lock()
+		s.n++
+		if s.n > 3 {
+			os.Exit(0)
+		}
+		if shared {
+			s.mu.Unlock()
+		}
+	}
+}
+`},
+	{name: "waitunlocked", rule: report.RuleCondWaitUnlocked, shows: "panic", code: `
+type queue struct {
+	mu    sync.Mutex
+	ready *sync.Cond
+	n     int
+	mode  string
+}
+
+func newQueue(mode string) *queue {
+	q := &queue{mode: mode}
+	q.ready = sync.NewCond(&q.mu)
+	return q
+}
+
+func demo() { newQueue("all").wait() }
+
+func (q *queue) wait() {
+	q.mu.Lock()
+	q.n++
+	q.mu.Unlock()
+	q.ready.Wait()
+}
+`},
+	{name: "waitunlockedmode", rule: report.RuleCondWaitUnlocked, code: `
+type queue struct {
+	mu    sync.Mutex
+	ready *sync.Cond
+	n     int
+	mode  string
+}
+
+func newQueue(mode string) *queue {
+	q := &queue{mode: mode}
+	q.ready = sync.NewCond(&q.mu)
+	return q
+}
+
+func demo() { newQueue("all").wait() }
+
+func (q *queue) wait() {
+	q.mu.Lock()
+	q.n++
+	q.mu.Unlock()
+	if q.mode == "none" {
+		q.ready.Wait()
+	}
+}
+`},
+
+	{name: "closeagain", rule: report.RuleDoubleClose, shows: "panic", code: `
+func demo() { remove("missing") }
+
+func remove(name string) {
+	done := make(chan int, 1)
+	close(done)
+	if os.Remove(name) != nil {
+		close(done)
+	}
+}
+`},
+	{name: "closeagainmode", rule: report.RuleDoubleClose, code: `
+func demo() { remove("all") }
+
+func remove(mode string) {
+	done := make(chan int, 1)
+	close(done)
+	if mode == "none" {
+		close(done)
+	}
+}
+`},
+	{name: "sendclosed", rule: report.RuleSendAfterClose, shows: "panic", code: `
+func demo() { remove("missing") }
+
+func remove(name string) {
+	done := make(chan int, 1)
+	close(done)
+	if os.Remove(name) != nil {
+		done <- 1
+	}
+}
+`},
+	{name: "sendclosedmode", rule: report.RuleSendAfterClose, code: `
+func demo() { remove("all") }
+
+func remove(mode string) {
+	done := make(chan int, 1)
+	close(done)
+	if mode == "none" {
+		done <- 1
+	}
+}
+`},
+
+	{name: "useafterput", rule: report.RulePoolUseAfterPut, shows: "race", code: `
+type buffer struct{ n int }
+
+var pool = sync.Pool{New: func() any { return new(buffer) }}
+
+func demo() {
+	for range 100 {
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() { count("missing") })
+		}
+		wg.Wait()
+	}
+}
+
+func count(name string) int {
+	b := pool.Get().(*buffer)
+	b.n++
+	pool.Put(b)
+	if err := os.Remove(name); err != nil {
+		return b.n
+	}
+	return 0
+}
+`},
+	{name: "useafterputmode", rule: report.RulePoolUseAfterPut, code: `
+type buffer struct{ n int }
+
+var pool = sync.Pool{New: func() any { return new(buffer) }}
+
+func demo() {
+	for range 100 {
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() { count("all") })
+		}
+		wg.Wait()
+	}
+}
+
+func count(mode string) int {
+	b := pool.Get().(*buffer)
+	b.n++
+	pool.Put(b)
+	if mode == "none" {
+		return b.n
+	}
+	return 0
+}
+`},
+	{name: "addingoroutine", rule: report.RuleWGAddInGoroutine, shows: "early", code: `
+func demo() { run(make(chan int, 1)) }
+
+func run(result chan int) {
+	var wg sync.WaitGroup
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		wg.Add(1)
+		defer wg.Done()
+		result <- 1
+	}()
+	wg.Wait()
+	if len(result) == 0 {
+		fmt.Println("SHOWS early") // the goroutine did not do its work
+	}
+	time.Sleep(20 * time.Millisecond)
+}
+`},
+	{name: "addingoroutinemode", rule: report.RuleWGAddInGoroutine, code: `
+func demo() { run(false) }
+
+func run(wait bool) {
+	var wg sync.WaitGroup
+	go func() {
+		wg.Add(1)
+		defer wg.Done()
+	}()
+	if wait {
+		wg.Wait()
+	}
+	time.Sleep(10 * time.Millisecond)
+}
+`},
+	{name: "addaftergo", rule: report.RuleWGAddAfterGo, shows: "panic", code: `
+func demo() { run() }
+
+func run() {
+	var wg sync.WaitGroup
+	go func() { wg.Done() }()
+	time.Sleep(10 * time.Millisecond)
+	wg.Add(1)
+	wg.Wait()
+}
+`},
+	{name: "addaftergowait", code: `
+func demo() { run() }
+
+func run() {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { wg.Done() }()
+	wg.Add(1)
+	go func() { wg.Done() }()
+	wg.Wait()
+}
+`},
+	{name: "sendwhileclosed", rule: report.RuleCloseRace, shows: "race", code: `
+func demo() { run() }
+
+func run() {
+	ch := make(chan int, 1)
+	go func() { ch <- 1 }()
+	time.Sleep(10 * time.Millisecond)
+	close(ch)
+}
+`},
+	{name: "sendwhileclosedmode", rule: report.RuleCloseRace, code: `
+func demo() { run(false) }
+
+func run(stop bool) {
+	ch := make(chan int, 1)
+	go func() { ch <- 1 }()
+	time.Sleep(10 * time.Millisecond)
+	if stop {
+		close(ch)
+	}
+}
+`},
+
+	{name: "latelog", rule: report.RuleTestEnd, shows: "panic", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) {
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		t.Error("late")
+	}()
+}
+`},
+	{name: "waitlog", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) {
+	done := make(chan int)
+	go func() {
+		defer close(done)
+		t.Log("in time")
+	}()
+	<-done
+}
+`},
+	{name: "fatalingoroutine", rule: report.RuleTestFatal, shows: "continues", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestStop", F: TestStop}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestStop(t *testing.T) {
+	done := make(chan int)
+	go func() {
+		defer close(done)
+		t.Fatal("stop")
+	}()
+	<-done
+	fmt.Println("SHOWS continues") // the test function does not stop
+}
+`},
+	{name: "fatalaftergoroutine", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestStop", F: TestStop}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestStop(t *testing.T) {
+	failed := make(chan bool)
+	go func() { failed <- false }()
+	if <-failed {
+		t.Fatal("stop")
+	}
+}
+`},
+
+	{name: "writestring", rule: report.RuleReadonlyMutation, shows: "panic", code: `
+func demo() { upper("text") }
+
+func bytesOf(s string) []byte { return unsafe.Slice(unsafe.StringData(s), len(s)) }
+
+func upper(s string) {
+	b := bytesOf(s)
+	b[0] = 'T'
+}
+`},
+	{name: "writestringmode", rule: report.RuleReadonlyMutation, code: `
+func demo() { upper("text", false) }
+
+func bytesOf(s string) []byte { return unsafe.Slice(unsafe.StringData(s), len(s)) }
+
+func upper(s string, first bool) {
+	b := bytesOf(s)
+	if first {
+		b[0] = 'T'
+	}
+}
+`},
+	// Each value of b is read-only. The write is not on the path of the first one.
+	{name: "writeeach", rule: report.RuleReadonlyMutation, shows: "panic", code: `
+func demo() { upper("text", "other", false) }
+
+func upper(s, t string, first bool) {
+	var b []byte
+	if first {
+		b = unsafe.Slice(unsafe.StringData(s), len(s))
+	} else {
+		b = unsafe.Slice(unsafe.StringData(t), len(t))
+	}
+	if !first {
+		b[0] = 'T'
+	}
+}
+`},
+	// One of the results of bytesOf is always read-only. The other one is read-only only sometimes.
+	{name: "writemixed", rule: report.RuleReadonlyMutation, code: `
+func demo() { upper("text", false, false) }
+
+func bytesOf(s string) []byte { return unsafe.Slice(unsafe.StringData(s), len(s)) }
+
+func maybeBytesOf(s string, same bool) []byte {
+	if same {
+		return unsafe.Slice(unsafe.StringData(s), len(s))
+	}
+	return []byte(s)
+}
+
+func upper(s string, first, same bool) {
+	var b []byte
+	if first {
+		b = bytesOf(s)
+	} else {
+		b = maybeBytesOf(s, same)
+	}
+	b[0] = 'T'
+}
+`},
+	{name: "writenil", rule: report.RuleReadonlyMutation, code: `
+func demo() { upper("text", false, false) }
+
+func upper(s string, first, write bool) {
+	var b []byte
+	if first {
+		b = unsafe.Slice(unsafe.StringData(s), len(s))
+	}
+	if write {
+		b[0] = 'T'
+	}
+}
+`},
+	{name: "writeown", code: `
+func demo() { upper("text") }
+
+func upper(s string) {
+	own := []byte(s)
+	text := unsafe.String(&own[0], len(own))
+	b := unsafe.Slice(unsafe.StringData(text), len(text))
+	b[0] = 'T'
+}
+`},
+	{name: "largecast", rule: report.RuleUnsafeAlign, shows: "panic", code: `
+func demo() { last() }
+
+var heap any
+
+type large struct{ a, b, c, d int64 }
+
+func last() int64 {
+	b := new([8]byte)
+	heap = b
+	return (*large)(unsafe.Pointer(b)).d
+}
+`},
+	{name: "largecastmode", rule: report.RuleUnsafeAlign, code: `
+func demo() { get(false) }
+
+type large struct{ a, b, c, d int64 }
+
+func get(last bool) int64 {
+	var b struct {
+		first int64
+		large bool
+	}
+	p := (*large)(unsafe.Pointer(&b))
+	if last {
+		return p.d
+	}
+	return p.a
+}
+`},
 }
 
 // pathFile is the file of a case.
@@ -413,7 +1052,9 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"testing"
 	"time"
+	"unsafe"
 )
 
 var (
@@ -424,6 +1065,8 @@ var (
 	_ = os.Open
 	_ strings.Builder
 	_ sync.Mutex
+	_ testing.T
+	_ unsafe.Pointer
 	_ time.Time
 )
 
@@ -508,7 +1151,7 @@ func TestPathsOccur(t *testing.T) {
 		t.Fatalf("the cases do not build: %v\n%s", err, out)
 	}
 	findings := make(map[string][]report.Finding) // by the directory
-	for _, f := range jsonReport(t, "--enable=locks,races,leaks", "./...").Findings {
+	for _, f := range jsonReport(t, "--enable=locks,races,leaks,unsafe", "./...").Findings {
 		name := filepath.Base(filepath.Dir(f.File))
 		findings[name] = append(findings[name], f)
 	}
@@ -520,7 +1163,7 @@ func TestPathsOccur(t *testing.T) {
 			switch {
 			case strings.Contains(string(out), "DATA RACE"):
 				shows = "race"
-			case strings.Contains(string(out), "fatal error: "):
+			case strings.Contains(string(out), "fatal error: "), strings.Contains(string(out), "panic: "):
 				shows = "panic"
 			default:
 				if _, after, ok := strings.Cut(string(out), "SHOWS "); ok {

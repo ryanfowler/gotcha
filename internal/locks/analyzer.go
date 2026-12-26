@@ -18,6 +18,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/lockset"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -106,15 +107,16 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"accesses that hold one, without annotations.",
 		// MetaAnalyzer precomputes the enclosing function and exposure metadata
 		// so locks does not keep syntax trees alive.
-		Requires:   []*analysis.Analyzer{report.MetaAnalyzer, engine.Analyzer, lockset.Analyzer, lockset.NoWaitAnalyzer},
+		Requires:   []*analysis.Analyzer{report.MetaAnalyzer, engine.Analyzer, lockset.Analyzer, lockset.NoWaitAnalyzer, outcome.Analyzer},
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
 			r := &runner{
-				pass:  pass,
-				cfg:   *c,
-				prog:  pass.ResultOf[engine.Analyzer].(*engine.Program),
-				locks: pass.ResultOf[lockset.Analyzer].(*lockset.Result),
-				waits: pass.ResultOf[lockset.NoWaitAnalyzer].(*lockset.WaitResult),
+				pass:     pass,
+				cfg:      *c,
+				prog:     pass.ResultOf[engine.Analyzer].(*engine.Program),
+				locks:    pass.ResultOf[lockset.Analyzer].(*lockset.Result),
+				waits:    pass.ResultOf[lockset.NoWaitAnalyzer].(*lockset.WaitResult),
+				outcomes: pass.ResultOf[outcome.Analyzer].(*outcome.Results),
 			}
 			return r.run(), nil
 		},

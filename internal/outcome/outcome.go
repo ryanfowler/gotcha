@@ -57,7 +57,7 @@ func (r *Results) Step(b *ssa.BasicBlock) (kind Kind, first int) {
 		return First, 0 // the condition before the first iteration of for range n
 	}
 	// A function that always panics, or that always ends the process, has no use. Thus the other step is possible.
-	if r.outside(branch.Cond, b) || !returns(b.Succs[0]) || !returns(b.Succs[1]) {
+	if r.outside(branch.Cond, b) || r.fails(b.Succs[0]) || r.fails(b.Succs[1]) {
 		return Any, 0
 	}
 	if i, ok := successStep(branch); ok {
@@ -105,34 +105,46 @@ func alwaysFails(fn *ssa.Function) bool {
 }
 
 // WayToReturn looks for a run that gets from the instruction after from to a return statement, and that runs no instruction for
-// which stop is true and takes no step for which blocked is true. open is nil if such a run surely exists. Otherwise it is a
+// which stop is true and takes no step for which blocked is true. blocked can be nil. open is nil if such a run surely exists. Otherwise it is a
 // branch that possibly prevents this, and holds is the result that the way needs. found is false if there is no way.
 func (r *Results) WayToReturn(from ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (open *ssa.If, holds, found bool) {
-	w := way{end: isReturn, stop: stop, blocked: blocked}
-	return r.find(w, from.Block(), slices.Index(from.Block().Instrs, from)+1)
+	w := r.after(from)
+	w.end, w.stop = isReturn, stop
+	if known := w.blocked; blocked != nil {
+		w.blocked = func(from, to *ssa.BasicBlock) bool { return known(from, to) || blocked(from, to) }
+	}
+	return r.find(w, from)
 }
 
 // WayTo is WayToReturn for a run that gets from the instruction from to the instruction to of the same function. If from is
 // nil, the run starts with the function. A run that gets to from has the results of the conditions around it. free is true
 // for a branch that has the result that the way needs in some run.
 func (r *Results) WayTo(from, to ssa.Instruction, free func(branch *ssa.If, holds bool) bool) (open *ssa.If, holds, found bool) {
-	w := way{end: func(instr ssa.Instruction) bool { return instr == to }, free: free}
-	if from == nil {
-		return r.find(w, to.Parent().Blocks[0], 0)
+	var w way
+	if from != nil {
+		w = r.after(from)
 	}
+	w.end, w.free = func(instr ssa.Instruction) bool { return instr == to }, free
+	if from == nil {
+		return r.search(w, to.Parent().Blocks[0], 0)
+	}
+	return r.find(w, from)
+}
+
+// after returns a way that takes no step against the conditions around the instruction from.
+func (r *Results) after(from ssa.Instruction) way {
 	var known []Condition
 	engine.Conditions(from, func(branch *ssa.If, holds bool) {
 		if r.oneValue(branch.Cond) {
 			known = append(known, Condition{branch.Cond, holds})
 		}
 	})
-	w.blocked = func(from, to *ssa.BasicBlock) bool {
+	return way{blocked: func(from, to *ssa.BasicBlock) bool {
 		branch, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If)
 		return ok && slices.ContainsFunc(known, func(k Condition) bool {
 			return r.implies(k, Condition{branch.Cond, from.Succs[0] != to})
 		})
-	}
-	return r.find(w, from.Block(), slices.Index(from.Block().Instrs, from)+1)
+	}}
 }
 
 func isReturn(instr ssa.Instruction) bool {
@@ -140,7 +152,7 @@ func isReturn(instr ssa.Instruction) bool {
 	return ok
 }
 
-// way describes the runs that find looks for. Only end is necessary.
+// way describes the runs that search looks for. Only end is necessary.
 type way struct {
 	end     func(ssa.Instruction) bool
 	stop    func(ssa.Instruction) bool
@@ -148,8 +160,13 @@ type way struct {
 	free    func(branch *ssa.If, holds bool) bool
 }
 
-// find looks for a run of w that starts with the instruction index of block.
-func (r *Results) find(w way, block *ssa.BasicBlock, index int) (open *ssa.If, holds, found bool) {
+// find looks for a run of w that starts after the instruction from.
+func (r *Results) find(w way, from ssa.Instruction) (open *ssa.If, holds, found bool) {
+	return r.search(w, from.Block(), slices.Index(from.Block().Instrs, from)+1)
+}
+
+// search is find for a run that starts with the instruction index of block.
+func (r *Results) search(w way, block *ssa.BasicBlock, index int) (open *ssa.If, holds, found bool) {
 	type place struct {
 		block *ssa.BasicBlock
 		index int // of the first instruction
@@ -305,12 +322,11 @@ func countsUp(test *ssa.BinOp, next *ssa.BasicBlock) bool {
 	return ok && phi.Block() == next && isChanged(phi)
 }
 
-// returns reports whether a path from b leads to a return statement.
-func returns(b *ssa.BasicBlock) bool {
-	return reaches(b, func(b *ssa.BasicBlock) bool {
-		_, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		return ok
-	})
+// fails reports whether each path from b ends with a panic or with the end of the process. The code of an endless loop does
+// not fail.
+func (r *Results) fails(b *ssa.BasicBlock) bool {
+	loops := r.prog.LoopBlocks(b.Parent())
+	return !reaches(b, func(b *ssa.BasicBlock) bool { return loops[b] || isReturn(b.Instrs[len(b.Instrs)-1]) })
 }
 
 func leadsTo(from, to *ssa.BasicBlock) bool {

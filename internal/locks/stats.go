@@ -16,6 +16,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/lockset"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -170,6 +171,8 @@ type runner struct {
 	prog  *engine.Program
 	locks *lockset.Result
 	waits *lockset.WaitResult
+	// outcomes tells if one run does all the steps of a defect.
+	outcomes *outcome.Results
 
 	structs  map[string]*structStats
 	byTouch  map[*lockset.Touch]*access

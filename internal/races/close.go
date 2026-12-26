@@ -121,7 +121,7 @@ func (c *checker) checkChannelClose() {
 						{Pos: c1.pos, Label: fmt.Sprintf("%s closed here", loc), Kind: report.StepConflict},
 						{Pos: s.pos, Label: fmt.Sprintf("send on closed %s here", loc), Kind: report.StepConflict},
 					}
-					c.emit(fn, report.RuleSendAfterClose, s.pos, loc.String(),
+					c.emitTogether([]ssa.Instruction{c1.instr, s.instr}, report.RuleSendAfterClose, s.pos, loc.String(),
 						fmt.Sprintf("send on channel %s after it was closed", loc),
 						fmt.Sprintf("channel %s is sent on here after already being closed at %s; sending on a closed channel panics",
 							loc, c.at(c1.pos)),
@@ -177,7 +177,7 @@ func (c *checker) checkChannelClose() {
 							Kind:  report.StepConflict,
 						})
 					}
-					c.emit(fn, report.RuleSendAfterClose, ds.pos, loc.String(),
+					c.emitTogether([]ssa.Instruction{ds.instr, c1.instr}, report.RuleSendAfterClose, ds.pos, loc.String(),
 						fmt.Sprintf("deferred send on channel %s after it was closed", loc),
 						fmt.Sprintf("deferred send on channel %s runs after %s was closed at %s; sending on a closed channel panics",
 							loc, loc, c.at(c1.pos)),
@@ -213,7 +213,7 @@ func (c *checker) checkChannelClose() {
 							Kind:  report.StepConflict,
 						})
 					}
-					c.emit(fn, report.RuleSendAfterClose, ds.pos, loc.String(),
+					c.emitTogether([]ssa.Instruction{ds.instr, dc.instr}, report.RuleSendAfterClose, ds.pos, loc.String(),
 						fmt.Sprintf("deferred send on channel %s runs after deferred close", loc),
 						fmt.Sprintf("deferred send on channel %s is registered before deferred close at %s; because defers run in LIFO order, the channel is closed before the send executes",
 							loc, c.at(dc.pos)),
@@ -247,7 +247,7 @@ func (c *checker) checkChannelClose() {
 					{Pos: c1.pos, Label: fmt.Sprintf("%s already closed here", loc), Kind: report.StepConflict},
 					{Pos: c2.pos, Label: fmt.Sprintf("%s closed again here", loc), Kind: report.StepConflict},
 				}
-				c.emit(fn, report.RuleDoubleClose, c2.pos, loc.String(),
+				c.emitTogether([]ssa.Instruction{c1.instr, c2.instr}, report.RuleDoubleClose, c2.pos, loc.String(),
 					fmt.Sprintf("channel %s is closed more than once", loc),
 					fmt.Sprintf("channel %s is closed again here after already being closed at %s; closing a closed channel panics",
 						loc, c.at(c1.pos)),
@@ -282,7 +282,7 @@ func (c *checker) checkChannelClose() {
 					{Pos: d1.pos, Label: fmt.Sprintf("deferred close of %s registered here", loc), Kind: report.StepConflict},
 					{Pos: d2.pos, Label: fmt.Sprintf("duplicate deferred close of %s registered here", loc), Kind: report.StepConflict},
 				}
-				c.emit(fn, report.RuleDoubleClose, d2.pos, loc.String(),
+				c.emitTogether([]ssa.Instruction{d1.instr, d2.instr}, report.RuleDoubleClose, d2.pos, loc.String(),
 					fmt.Sprintf("channel %s is closed more than once", loc),
 					fmt.Sprintf("channel %s has a duplicate deferred close here (already deferred at %s); closing a closed channel panics",
 						loc, c.at(d1.pos)),
@@ -321,7 +321,7 @@ func (c *checker) checkChannelClose() {
 						Kind:  report.StepConflict,
 					})
 				}
-				c.emit(fn, report.RuleDoubleClose, c1.pos, loc.String(),
+				c.emitTogether([]ssa.Instruction{d.instr, c1.instr}, report.RuleDoubleClose, c1.pos, loc.String(),
 					fmt.Sprintf("channel %s is closed more than once", loc),
 					fmt.Sprintf("channel %s is closed here and again by deferred close at %s; closing a closed channel panics",
 						loc, c.at(d.pos)),

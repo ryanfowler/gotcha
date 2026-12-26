@@ -8,6 +8,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/ryanfowler/gotcha/internal/locks"
+	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/suite"
 )
 
@@ -74,8 +75,8 @@ func TestFilterDepAnalyzers(t *testing.T) {
 		t.Errorf("expected gotchalockset to be kept for sync, kept=%v", syncNames)
 	}
 
-	// Unsafe-only suite skips all dep analyzers for a plain package.
-	unsafeSuite, err := suite.New(suite.Config{Locks: locks.DefaultConfig(), Enable: []string{"unsafe"}})
+	// A suite of unsafe rules without conditions skips all dep analyzers for a plain package.
+	unsafeSuite, err := suite.New(suite.Config{Locks: locks.DefaultConfig(), Enable: []string{report.RuleUintptrSafepoint, report.RuleCgoNestedPtr}})
 	if err != nil {
 		t.Fatal(err)
 	}

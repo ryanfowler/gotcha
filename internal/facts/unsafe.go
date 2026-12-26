@@ -19,6 +19,8 @@ type UnsafeSummary struct {
 	// the memory of a string. ReadOnlyResults lists those results.
 	ReturnsReadOnlyBytes bool
 	ReadOnlyResults      []int
+	// SometimesReadOnly lists those of ReadOnlyResults for which a different return gives other memory.
+	SometimesReadOnly []int
 	// ForeignResults lists the results that point to memory that Go
 	// does not manage, such as the result of a wrapper of C.malloc.
 	ForeignResults []int

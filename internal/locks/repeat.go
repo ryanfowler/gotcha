@@ -42,10 +42,24 @@ func (ds *deadlockState) checkRepeatedLocks(fi *lockset.FuncInfo) {
 			} else if held.Pos.IsValid() {
 				why = fmt.Sprintf("the iteration that ends at %s does not release the lock", ds.r.atPos(held.Pos))
 			}
-			ds.emit(fi.Fn, report.RuleSelfDeadlock, acq.Pos, name, fmt.Sprintf("%s is locked again in the next iteration", name),
+			assumptions, possible := ds.r.outcomes.Again(acq.Instr, releases(fi, acq.Key))
+			if !possible {
+				continue
+			}
+			f := ds.emit(fi.Fn, report.RuleSelfDeadlock, acq.Pos, name, fmt.Sprintf("%s is locked again in the next iteration", name),
 				fmt.Sprintf("lock %s is acquired in a loop, and the next iteration acquires it again while it is held: %s", name, why),
 				[]report.Evidence{{Pos: acq.Pos, Label: fmt.Sprintf("%s acquired here in each iteration", name), Kind: report.StepConflict}, held})
+			assume(f, assumptions)
 		}
+	}
+}
+
+// releases returns a function that reports whether an instruction of fi releases the lock key at once.
+func releases(fi *lockset.FuncInfo, key engine.LockKey) func(ssa.Instruction) bool {
+	return func(instr ssa.Instruction) bool {
+		return slices.ContainsFunc(fi.Releases, func(rel *lockset.LockRelease) bool {
+			return rel.Key == key && rel.Instr == instr && !rel.IsDefer
+		})
 	}
 }
 

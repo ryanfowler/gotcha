@@ -2,6 +2,7 @@ package checks
 
 import (
 	"fmt"
+	"go/token"
 	"go/types"
 
 	"golang.org/x/tools/go/ssa"
@@ -28,14 +29,14 @@ func (c *checker) checkReadOnly(fn *ssa.Function, instr ssa.Instruction) {
 			return
 		}
 		if origin, ok := c.readOnly(ia.X); ok {
-			c.emit(fn, report.RuleReadonlyMutation, x.Pos(),
+			c.emitTogether(originBefore(x, origin.OriginPos), x, mixed(origin), report.RuleReadonlyMutation, x.Pos(),
 				"write to a byte slice that shares the memory of a string; copy the string first",
 				report.Evidence{Pos: origin.OriginPos, Label: "byte slice made from a string"})
 		}
 	case ssa.CallInstruction:
 		for _, arg := range c.prov.Mutated(x) {
 			if origin, ok := c.readOnly(arg); ok {
-				c.emit(fn, report.RuleReadonlyMutation, instr.Pos(), fmt.Sprintf(
+				c.emitTogether(originBefore(instr, origin.OriginPos), instr, mixed(origin), report.RuleReadonlyMutation, instr.Pos(), fmt.Sprintf(
 					"byte slice that shares the memory of a string is passed to %s, which writes to it; copy the string first",
 					provenance.CalleeName(x)),
 					report.Evidence{Pos: origin.OriginPos, Label: "byte slice made from a string"})
@@ -48,6 +49,27 @@ func (c *checker) checkReadOnly(fn *ssa.Function, instr ssa.Instruction) {
 func (c *checker) readOnly(v ssa.Value) (provenance.Provenance, bool) {
 	p := c.prov.Of(v)
 	return p, p.Kind == provenance.ProvReadOnlyBytes
+}
+
+// mixed returns the assumption about a slice that shares the memory of a string only on some paths, if there is one.
+func mixed(origin provenance.Provenance) []string {
+	if !origin.Sometimes {
+		return nil
+	}
+	return []string{"The slice has the memory of the string at this time. On other paths, it has no such memory."}
+}
+
+// originBefore returns the instruction with the position pos that gives a value and that always runs before use. It returns
+// nil if there is none: the origin can be in another function, or on one of several paths to use.
+func originBefore(use ssa.Instruction, pos token.Pos) ssa.Instruction {
+	for b := use.Block(); b != nil && pos.IsValid(); b = b.Idom() {
+		for _, instr := range b.Instrs {
+			if _, ok := instr.(ssa.Value); ok && instr.Pos() == pos && engine.Dominates(instr, use) {
+				return instr
+			}
+		}
+	}
+	return nil
 }
 
 // checkLegacyHeader implements legacy-header: a slice or a string made from
