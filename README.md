@@ -143,7 +143,7 @@ object, or that a field always has a value.
 | `missing-unlock` | `locks` | A mutex acquired in a function and not released on a return path |
 | `cond-wait-unlocked` | `locks` | `sync.Cond.Wait` called without holding its associated mutex |
 | `goroutine-race` | `races` | A variable that goroutines share without synchronization. Also two goroutines that write at the same time to a websocket connection (`gorilla/websocket` and `fasthttp/websocket`), to a gRPC stream, or to an `http.ResponseWriter`, which permit only one writer. For the first two, the same is true for readers |
-| `request-race` | `races` | Data of a server that requests, or a goroutine in the background, change without a lock while other requests use it. A goroutine that a TCP server starts for each connection is also a request |
+| `request-race` | `races` | Data of a server that requests, or a goroutine in the background, change without a lock while other requests use it. A goroutine that a server starts for each connection or message is also a request, also if a library starts it |
 | `lazy-init-race` (opt-in) | `races` | Data of a server that the first request sets without a lock. The code is correct if other code always sets the data before the first request |
 | `close-send-race` | `races` | A channel that is closed while another goroutine can send on it or close it |
 | `double-close` | `races` | A channel that is closed more than once on the same execution path |
@@ -368,8 +368,8 @@ an assumption already tells it. Its
 | `time` | The two runs can be at the same time |
 | `condition` | Nothing separates the accesses, such as a lock of a caller |
 
-A gap does not show that the code is correct. With `run`, for example, a server framework
-that gotcha does not know can start the function.
+A gap does not show that the code is correct. With `run`, for example, a library can start the
+function in a way that gotcha does not follow.
 
 To report only the `proven` findings, use `-confidence=proven`. This filter does
 not change a baseline that you write with `-write-baseline`.
@@ -410,6 +410,11 @@ the packages that you name, and follows these runs:
   Echo, Fiber, and fasthttp, and the paths of a Vault plugin.
 - A goroutine that waits for events in a loop runs at the same time as the
   requests.
+- A library can run a function that you give to it. gotcha reads the source of the library
+  to see how: during the call, in a goroutine, or in a goroutine for each event, such as a
+  message. Thus gotcha knows the handlers of a DNS server (`miekg/dns`) or the function of a
+  timer without a list of these libraries. If the source does not show how the library runs the
+  function, there is no proof.
 
 From there, gotcha follows the calls, also through an interface that has only one
 implementation in the program. It also follows the object. Two requests share

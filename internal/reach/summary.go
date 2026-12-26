@@ -147,8 +147,12 @@ type entry struct {
 	Frame []root `json:"t,omitempty"`
 	In    string `json:"in"` // the function that registers or starts Func
 	Loop  bool   `json:"l,omitempty"`
-	// Conn is true if Func is a goroutine for each connection that a server accepts.
-	Conn bool `json:"c,omitempty"`
+	// Event is true if Func is a goroutine for each connection or message that a server gets.
+	Event bool `json:"c,omitempty"`
+	// Again is true if a goroutine of Loop calls Func again and again.
+	Again bool `json:"g,omitempty"`
+	// Runner names the goroutine of a library that calls Func, if it can also call the functions of other entries.
+	Runner string `json:"r,omitempty"`
 	// Locked is true if the code calls Func only with a lock held.
 	Locked bool `json:"k,omitempty"`
 	// Through names the functions of other packages that get Func before it gets requests. One

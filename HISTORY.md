@@ -1773,6 +1773,11 @@ The analysis changed in these ways:
   such a function is similar to a request handler. The rule is silent if the loop permits only one client at
   a time. In 209 TCP servers that gotcha had not seen before, this gives 20 more findings in 12 projects. All
   20 are races: most of them are a map or a slice of clients without a lock.
+- gotcha reads the source of the libraries to see how they run the functions that the program gives to them.
+  Thus a handler of `miekg/dns`, a service of `thejerf/suture`, or a probe of tailscale is a known run. In tailscale,
+  syncthing, moby, caddy, prometheus, VictoriaMetrics, pebble, and etcd, this gives 3 more default findings. All
+  three are real. A first version also used the interfaces of the program itself, and supported a wrong finding in
+  VictoriaMetrics: two methods of one interface that the program calls in different modes.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

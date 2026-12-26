@@ -18,7 +18,7 @@ var racesRules = []RuleInfo{
 		Module:      ModuleRaces,
 		Severity:    SeverityError,
 		Summary:     "Data of a server that changes without a lock while requests use it",
-		Finds:       `Data of a server that requests, or a goroutine in the background, change without a lock while other requests use it. A goroutine that a TCP server starts for each connection is also a request`,
+		Finds:       `Data of a server that requests, or a goroutine in the background, change without a lock while other requests use it. A goroutine that a server starts for each connection or message is also a request, also if a library starts it`,
 		Cause:       "A server runs its handlers at the same time, and at the same time as the goroutines in the background. They use the same object.",
 		Fix:         "Hold one mutex for each access to the data, or keep the data in the request.",
 		Consequence: ConsequenceWrong,

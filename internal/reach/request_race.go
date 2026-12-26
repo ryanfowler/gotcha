@@ -70,12 +70,12 @@ func (p *Program) race(d packageDatum, rule string) (report.Finding, bool) {
 			}
 			request := p.path(m.a)
 			why := fmt.Sprintf("requests share it: each request for the handler %s can do this at the same time", shortName(request.fn))
-			if request.conn {
-				why = fmt.Sprintf("connections share it: each connection that %s serves can do this at the same time", shortName(request.fn))
+			if request.event {
+				why = fmt.Sprintf("connections or messages share it: each one that %s handles can do this at the same time", shortName(request.fn))
 			}
 			f := d.finding(w, trigger(request, request, false), why)
-			if request.conn {
-				f.Evidence[0].Label = "the goroutine for each connection changes it here"
+			if request.event {
+				f.Evidence[0].Label = "the goroutine for each connection or message changes it here"
 			}
 			for _, what := range p.shown(m, w.Access, w.Access).Open() {
 				f.Assume(what)
@@ -110,8 +110,8 @@ func (p *Program) raceWithGoroutine(d packageDatum) (report.Finding, bool) {
 				use, change := p.path(m.a), p.path(m.b)
 				change.started = m.b.single
 				why := fmt.Sprintf("requests use it at the same time: %s runs in %s, and the handler %s leads to %s", w.Symbol, change, shortName(use.fn), u.Symbol)
-				if use.conn {
-					why = fmt.Sprintf("connections use it at the same time: %s runs in %s, and %s leads to %s", w.Symbol, change, use, u.Symbol)
+				if use.event {
+					why = fmt.Sprintf("connections or messages use it at the same time: %s runs in %s, and %s leads to %s", w.Symbol, change, use, u.Symbol)
 				}
 				f := d.finding(w, trigger(use, change, false), why)
 				for _, what := range p.shown(m, u.Access, w.Access).Open() {
