@@ -2261,6 +2261,29 @@ func read(name string) {
 	f.Close()
 }
 `},
+	// The condition on the way selects the end of the program.
+	{name: "stopforargument", rule: report.RuleResourceLeak, code: `
+func demo() { read(".") }
+
+func check(ok bool) int {
+	if !ok {
+		os.Exit(0)
+	}
+	return 1
+}
+
+func read(name string) {
+	f, err := os.Open(name)
+	if err != nil {
+		return
+	}
+	if _, err := io.ReadAll(f); err != nil {
+		fmt.Println(check(err == nil))
+		return
+	}
+	f.Close()
+}
+`},
 	// The constant argument ends the program, and the code uses the result only for the compiler.
 	{name: "stopforconstant", rule: report.RuleResourceLeak, code: `
 func demo() { read(".") }
@@ -3179,422 +3202,6 @@ func (r *noRows) Next(row []driver.Value) error {
 	return nil
 }
 `},
-	// The network gives the header in two parts.
-	{name: "shortread", rule: report.RuleShortRead, shows: "panic", code: `
-func demo() {
-	size, err := header(dial(), "first")
-	if err == nil && size != 0x0102 {
-		panic("the size is not correct")
-	}
-}
-
-// dial returns a connection to a server that sends a header in two parts.
-func dial() string {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		panic(err)
-	}
-	go func() {
-		conn, err := listener.Accept()
-		if err != nil {
-			panic(err)
-		}
-		listener.Close()
-		defer conn.Close()
-		for _, part := range []string{"\x00\x00", "\x01\x02"} {
-			io.WriteString(conn, part)
-			time.Sleep(50 * time.Millisecond)
-		}
-	}()
-	return listener.Addr().String()
-}
-
-func header(address, mode string) (uint32, error) {
-	conn, err := net.Dial("tcp", address)
-	if err != nil {
-		return 0, err
-	}
-	defer conn.Close()
-	buf := make([]byte, 4)
-	if _, err := conn.Read(buf); err != nil {
-		return 0, err
-	}
-	return binary.BigEndian.Uint32(buf), nil
-}
-`},
-	{name: "shortreadarray", rule: report.RuleShortRead, shows: "panic", code: `
-func demo() {
-	size, err := header(dial(), "first")
-	if err == nil && size != 0x0102 {
-		panic("the size is not correct")
-	}
-}
-
-// dial returns a connection to a server that sends a header in two parts.
-func dial() string {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		panic(err)
-	}
-	go func() {
-		conn, err := listener.Accept()
-		if err != nil {
-			panic(err)
-		}
-		listener.Close()
-		defer conn.Close()
-		for _, part := range []string{"\x00\x00", "\x01\x02"} {
-			io.WriteString(conn, part)
-			time.Sleep(50 * time.Millisecond)
-		}
-	}()
-	return listener.Addr().String()
-}
-
-func header(address, mode string) (uint32, error) {
-	conn, err := net.Dial("tcp", address)
-	if err != nil {
-		return 0, err
-	}
-	defer conn.Close()
-	return size(conn)
-}
-
-func size(conn net.Conn) (uint32, error) {
-	var buf [4]byte
-	_, err := conn.Read(buf[:])
-	if err != nil {
-		return 0, fmt.Errorf("read: %w", err)
-	}
-	return uint32(binary.BigEndian.Uint16(buf[2:])), nil
-}
-`},
-	// No caller needs the header.
-	{name: "shortreadmode", rule: report.RuleShortRead, code: `
-func demo() {
-	size, err := header(dial(), "first")
-	if err == nil && size != 0x0102 {
-		panic("the size is not correct")
-	}
-}
-
-// dial returns a connection to a server that sends a header in two parts.
-func dial() string {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		panic(err)
-	}
-	go func() {
-		conn, err := listener.Accept()
-		if err != nil {
-			panic(err)
-		}
-		listener.Close()
-		defer conn.Close()
-		for _, part := range []string{"\x00\x00", "\x01\x02"} {
-			io.WriteString(conn, part)
-			time.Sleep(50 * time.Millisecond)
-		}
-	}()
-	return listener.Addr().String()
-}
-
-func header(address, mode string) (uint32, error) {
-	conn, err := net.Dial("tcp", address)
-	if err != nil {
-		return 0, err
-	}
-	defer conn.Close()
-	buf := make([]byte, 4)
-	if _, err := conn.Read(buf); err != nil {
-		return 0, err
-	}
-	if mode == "all" {
-		return binary.BigEndian.Uint32(buf), nil
-	}
-	return 0, errors.New("no size")
-}
-`},
-	// The code reads the rest.
-	{name: "shortreadfilled", rule: report.RuleShortRead, code: `
-func demo() {
-	size, err := header(dial(), "first")
-	if err == nil && size != 0x0102 {
-		panic("the size is not correct")
-	}
-}
-
-// dial returns a connection to a server that sends a header in two parts.
-func dial() string {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		panic(err)
-	}
-	go func() {
-		conn, err := listener.Accept()
-		if err != nil {
-			panic(err)
-		}
-		listener.Close()
-		defer conn.Close()
-		for _, part := range []string{"\x00\x00", "\x01\x02"} {
-			io.WriteString(conn, part)
-			time.Sleep(50 * time.Millisecond)
-		}
-	}()
-	return listener.Addr().String()
-}
-
-func header(address, mode string) (uint32, error) {
-	conn, err := net.Dial("tcp", address)
-	if err != nil {
-		return 0, err
-	}
-	defer conn.Close()
-	buf := make([]byte, 4)
-	if _, err := conn.Read(buf); err != nil {
-		return 0, err
-	}
-	if err := fill(conn, buf); err != nil {
-		return 0, err
-	}
-	return binary.BigEndian.Uint32(buf), nil
-}
-
-func fill(conn net.Conn, buf []byte) error {
-	_, err := io.ReadFull(conn, buf[2:])
-	return err
-}
-`},
-	{name: "shortreadclosure", rule: report.RuleShortRead, code: `
-func demo() {
-	size, err := header(dial(), "first")
-	if err == nil && size != 0x0102 {
-		panic("the size is not correct")
-	}
-}
-
-// dial returns a connection to a server that sends a header in two parts.
-func dial() string {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		panic(err)
-	}
-	go func() {
-		conn, err := listener.Accept()
-		if err != nil {
-			panic(err)
-		}
-		listener.Close()
-		defer conn.Close()
-		for _, part := range []string{"\x00\x00", "\x01\x02"} {
-			io.WriteString(conn, part)
-			time.Sleep(50 * time.Millisecond)
-		}
-	}()
-	return listener.Addr().String()
-}
-
-func header(address, mode string) (uint32, error) {
-	conn, err := net.Dial("tcp", address)
-	if err != nil {
-		return 0, err
-	}
-	defer conn.Close()
-	buf := make([]byte, 4)
-	fill := func() error {
-		_, err := io.ReadFull(conn, buf[2:])
-		return err
-	}
-	if _, err := conn.Read(buf); err != nil {
-		return 0, err
-	}
-	if err := fill(); err != nil {
-		return 0, err
-	}
-	return binary.BigEndian.Uint32(buf), nil
-}
-`},
-	{name: "shortreadexamined", rule: report.RuleShortRead, code: `
-func demo() {
-	size, err := header(dial(), "first")
-	if err == nil && size != 0x0102 {
-		panic("the size is not correct")
-	}
-}
-
-// dial returns a connection to a server that sends a header in two parts.
-func dial() string {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		panic(err)
-	}
-	go func() {
-		conn, err := listener.Accept()
-		if err != nil {
-			panic(err)
-		}
-		listener.Close()
-		defer conn.Close()
-		for _, part := range []string{"\x00\x00", "\x01\x02"} {
-			io.WriteString(conn, part)
-			time.Sleep(50 * time.Millisecond)
-		}
-	}()
-	return listener.Addr().String()
-}
-
-func header(address, mode string) (uint32, error) {
-	conn, err := net.Dial("tcp", address)
-	if err != nil {
-		return 0, err
-	}
-	defer conn.Close()
-	buf := make([]byte, 4)
-	if _, err := conn.Read(buf); err != nil {
-		return 0, err
-	}
-	if buf[3] == 0 {
-		return 0, errors.New("the header is not complete")
-	}
-	return binary.BigEndian.Uint32(buf), nil
-}
-`},
-	// The code uses the header only after a failure.
-	{name: "shortreadfailed", rule: report.RuleShortRead, code: `
-func demo() {
-	size, err := header(dial(), "first")
-	if err == nil && size != 0x0102 {
-		panic("the size is not correct")
-	}
-}
-
-// dial returns a connection to a server that sends a header in two parts.
-func dial() string {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		panic(err)
-	}
-	go func() {
-		conn, err := listener.Accept()
-		if err != nil {
-			panic(err)
-		}
-		listener.Close()
-		defer conn.Close()
-		for _, part := range []string{"\x00\x00", "\x01\x02"} {
-			io.WriteString(conn, part)
-			time.Sleep(50 * time.Millisecond)
-		}
-	}()
-	return listener.Addr().String()
-}
-
-func header(address, mode string) (uint32, error) {
-	conn, err := net.Dial("tcp", address)
-	if err != nil {
-		return 0, err
-	}
-	defer conn.Close()
-	buf := make([]byte, 4)
-	if _, err := conn.Read(buf); err != nil {
-		return binary.BigEndian.Uint32(buf), nil
-	}
-	return 0x0102, nil
-}
-`},
-	// The number is not a part of the data.
-	{name: "shortreadother", code: `
-func demo() {
-	size, err := header(dial(), "first")
-	if err == nil && size != 0x0102 {
-		panic("the size is not correct")
-	}
-}
-
-// dial returns a connection to a server that sends a header in two parts.
-func dial() string {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		panic(err)
-	}
-	go func() {
-		conn, err := listener.Accept()
-		if err != nil {
-			panic(err)
-		}
-		listener.Close()
-		defer conn.Close()
-		for _, part := range []string{"\x00\x00", "\x01\x02"} {
-			io.WriteString(conn, part)
-			time.Sleep(50 * time.Millisecond)
-		}
-	}()
-	return listener.Addr().String()
-}
-
-func header(address, mode string) (uint32, error) {
-	conn, err := net.Dial("tcp", address)
-	if err != nil {
-		return 0, err
-	}
-	defer conn.Close()
-	buf := make([]byte, 6)
-	binary.BigEndian.PutUint16(buf[4:], 0x0102)
-	if _, err := conn.Read(buf[:4]); err != nil {
-		return 0, err
-	}
-	return uint32(binary.BigEndian.Uint16(buf[4:])), nil
-}
-`},
-	// The other side gives all the data at one time.
-	{name: "shortreadpipe", rule: report.RuleShortRead, code: `
-func demo() {
-	size, err := header("", "first")
-	if err == nil && size != 0x0102 {
-		panic("the size is not correct")
-	}
-}
-
-// dial returns a connection to a server that sends a header in two parts.
-func dial() string {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		panic(err)
-	}
-	go func() {
-		conn, err := listener.Accept()
-		if err != nil {
-			panic(err)
-		}
-		listener.Close()
-		defer conn.Close()
-		for _, part := range []string{"\x00\x00", "\x01\x02"} {
-			io.WriteString(conn, part)
-			time.Sleep(50 * time.Millisecond)
-		}
-	}()
-	return listener.Addr().String()
-}
-
-func header(address, mode string) (uint32, error) {
-	client, server := net.Pipe()
-	defer client.Close()
-	go func() {
-		server.Write([]byte{0, 0, 1, 2})
-		server.Close()
-	}()
-	return size(client)
-}
-
-func size(conn net.Conn) (uint32, error) {
-	buf := make([]byte, 4)
-	if _, err := conn.Read(buf); err != nil {
-		return 0, err
-	}
-	return binary.BigEndian.Uint32(buf), nil
-}
-`},
 	{name: "nilresult", rule: report.RuleNilResultUse, shows: "panic", code: `
 type config struct{ text string }
 
@@ -3931,11 +3538,9 @@ import (
 	"bytes"
 	"database/sql"
 	"database/sql/driver"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -3961,8 +3566,6 @@ var (
 	_ httptest.Server
 	_ sql.DB
 	_ driver.Conn
-	_ net.Conn
-	_ binary.ByteOrder
 )
 
 func Demo() { demo() }

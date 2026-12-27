@@ -49,7 +49,6 @@ var factsOf = map[string][]*analysis.Analyzer{
 	report.RuleUnclosedPipe:           {inspect.FailureAnalyzer},
 	report.RuleTypedNil:               {errcheck.NilErrorAnalyzer},
 	report.RuleIterationError:         {outcome.Analyzer},
-	report.RuleShortRead:              {outcome.Analyzer},
 	report.RuleDeferredNilError:       {outcome.Analyzer},
 	report.RuleDeferredError:          {outcome.Analyzer},
 	report.RuleNilUse:                 {outcome.Analyzer},

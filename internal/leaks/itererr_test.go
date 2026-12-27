@@ -306,6 +306,32 @@ func BadWords(cmd *exec.Cmd) {
 	cmd.Wait()
 }
 
+func BadClosedLater(cmd *exec.Cmd) {
+	out, _ := cmd.StdoutPipe()
+	defer closeQuietly(out)
+	cmd.Start()
+	s := bufio.NewScanner(out)
+	for s.Scan() { // want "the command then waits forever"
+		fmt.Println(s.Text())
+	}
+	cmd.Wait()
+}
+
+func closeQuietly(c io.Closer) { _ = c.Close() }
+
+func BadSomeBytes(cmd *exec.Cmd, bytes bool) {
+	out, _ := cmd.StdoutPipe()
+	cmd.Start()
+	s := bufio.NewScanner(out)
+	if bytes {
+		s.Split(bufio.ScanBytes)
+	}
+	for s.Scan() { // want "the command then waits forever"
+		fmt.Println(s.Text())
+	}
+	cmd.Wait()
+}
+
 func BadBodyLimit(resp *http.Response) (n int) {
 	s := bufio.NewScanner(resp.Body)
 	s.Buffer(nil, 1<<30)

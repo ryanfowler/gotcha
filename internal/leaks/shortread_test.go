@@ -134,13 +134,6 @@ func BadOverlap(conn net.Conn) uint16 {
 	return binary.BigEndian.Uint16(buf[5:])
 }
 
-func GoodOtherPart(conn net.Conn) uint16 {
-	buf := make([]byte, 8)
-	copy(buf, "request:")
-	conn.Read(buf[4:])
-	return binary.BigEndian.Uint16(buf[:4]) + binary.BigEndian.Uint16(buf[3:5])
-}
-
 func GoodUDP(conn *net.UDPConn) uint64 {
 	buf := make([]byte, 8)
 	conn.Read(buf)

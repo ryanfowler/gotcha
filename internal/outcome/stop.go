@@ -313,7 +313,7 @@ func (r *Results) StopsAfter(start *ssa.BasicBlock) func(ssa.Instruction) bool {
 			return true
 		}
 		b := instr.Block()
-		if start.Dominates(b) && hasUsedResult(call) && !r.selectsStop(call, stop) {
+		if len(stop.Only) == 0 && start.Dominates(b) && hasUsedResult(call) && !r.neverReturns(call) {
 			return false
 		}
 		runs, known := always[b]
@@ -339,17 +339,9 @@ func hasUsedResult(call ssa.CallInstruction) bool {
 	})
 }
 
-// selectsStop reports whether the call never returns, or whether one of its constant arguments has the value for which the called
-// function possibly stops. stop is the result of mayStop.
-func (r *Results) selectsStop(call ssa.CallInstruction, stop *facts.MayStop) bool {
+func (r *Results) neverReturns(call ssa.CallInstruction) bool {
 	made, ok := call.(*ssa.Call)
-	return ok && r.prog.NeverReturns(made) || slices.ContainsFunc(stop.Only, func(c facts.StopCondition) bool {
-		if c.Param >= len(call.Common().Args) {
-			return false
-		}
-		_, constant := numberOf(call.Common().Args[c.Param])
-		return constant
-	})
+	return ok && r.prog.NeverReturns(made)
 }
 
 // isExamined reports whether the function possibly compares the error err.

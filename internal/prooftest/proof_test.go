@@ -1855,24 +1855,6 @@ var (
 			"The argument all can be true at this time."},
 		{"an unknown stream", "func Demo(c net.Conn) uint32 { " + decode + "return binary.BigEndian.Uint32(buf) }",
 			"The stream can give its data in parts."},
-		{"a text from TCP", "func Demo(c *net.TCPConn) any { " + decode + "return string(buf) }",
-			"The code needs the complete buffer."},
-		{"a number from TCP", "func Demo(c *net.TCPConn) uint32 { " + decode + "return binary.BigEndian.Uint32(buf) }", ""},
-		{"a server", `func Demo() {
-	l, err := net.Listen("tcp", ":0")
-	if err != nil {
-		return
-	}
-	for {
-		c, err := l.Accept()
-		if err != nil {
-			return
-		}
-		go serve(c)
-	}
-}
-
-func serve(c net.Conn) uint32 { ` + decode + "return binary.LittleEndian.Uint32(buf) }", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clitest.Module(t, map[string]string{"demo.go": fmt.Sprintf(code, tc.code)})

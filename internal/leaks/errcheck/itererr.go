@@ -102,7 +102,7 @@ func (it *iteration) stopsScanner() {
 	switch x := reader.(type) {
 	case *ssa.Extract:
 		pipe, ok := x.Tuple.(*ssa.Call)
-		if !ok || !inspect.IsCmdMethod(&pipe.Call, "StdoutPipe", "StderrPipe") || !hasLimit(made) || it.readsLater(x, make(map[ssa.Value]bool)) {
+		if !ok || !inspect.IsCmdMethod(&pipe.Call, "StdoutPipe", "StderrPipe") || !it.hasLimit() || it.readsLater(x, make(map[ssa.Value]bool)) {
 			return
 		}
 		it.stops = "Scan also gives false for a line of more than 64 KB, and the command then waits forever because no code reads the rest of its output"
@@ -117,7 +117,7 @@ func (it *iteration) stopsScanner() {
 		}
 		line := ""
 		it.assumes = "The connection can fail while the loop reads the response."
-		if hasLimit(made) {
+		if it.hasLimit() {
 			line = ", or for a line of more than 64 KB"
 			it.assumes = "The connection can fail while the loop reads the response, or the response can have a line of more than 64 KB."
 		}
@@ -125,16 +125,16 @@ func (it *iteration) stopsScanner() {
 	}
 }
 
-// hasLimit reports whether a line of more than 64 KB stops a scanner. The code can change this limit, or can ask for parts that
-// always have only some bytes.
-func hasLimit(scanner *ssa.Call) bool {
-	return !slices.ContainsFunc(*scanner.Referrers(), func(ref ssa.Instruction) bool {
+// hasLimit reports whether a line of more than 64 KB possibly stops the scanner of the loop. The code can change this limit, or can
+// ask for parts that always have only some bytes.
+func (it iteration) hasLimit() bool {
+	return !slices.ContainsFunc(*it.from.Referrers(), func(ref ssa.Instruction) bool {
 		call, ok := ref.(*ssa.Call)
-		if !ok {
+		if !ok || !engine.Dominates(call, it.next) {
 			return false
 		}
 		method, on := inspect.MethodCall(&call.Call)
-		return on == ssa.Value(scanner) && (method == "Buffer" ||
+		return on == ssa.Value(it.from) && (method == "Buffer" ||
 			method == "Split" && engine.SSAFuncIs(engine.FuncValue(engine.Origin(call.Call.Args[1])), "bufio.ScanBytes", "bufio.ScanRunes"))
 	})
 }
@@ -151,6 +151,9 @@ func (it iteration) readsLater(pipe ssa.Value, seen map[ssa.Value]bool) bool {
 		case ssa.CallInstruction:
 			if method, on := inspect.MethodCall(x.Common()); method == "Close" && on == pipe || x == ssa.CallInstruction(it.from) {
 				return false
+			}
+			if _, deferred := x.(*ssa.Defer); deferred {
+				return false // it runs after the wait for the command
 			}
 			_, isCall := x.(*ssa.Call)
 			return !isCall || x.Parent() != it.next.Parent() || engine.MayPrecede(it.next, x, it.from)
