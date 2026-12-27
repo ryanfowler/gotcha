@@ -7616,6 +7616,1057 @@ func (r *noRows) Next(row []driver.Value) error {
 	return errors.New("the connection failed")
 }
 `},
+	// The check of the query shows that the result err is nil.
+	{name: "failednamed", rule: report.RuleIterationError, shows: "panic", code: `
+func demo() {
+	sql.Register("failednamed", &noRows{})
+	db, err := sql.Open("failednamed", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if all, err := names(db); err == nil && len(all) == 1 {
+		panic("the connection failed, but there is no error")
+	}
+}
+
+func names(db *sql.DB) (all []string, err error) {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		_ = rows.Scan(&name)
+		all = append(all, name)
+	}
+	return
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	// The names are only for a message.
+	{name: "failedonlylog", code: `
+func demo() {
+	sql.Register("failedonlylog", &noRows{})
+	db, err := sql.Open("failedonlylog", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	fmt.Println(show(db))
+}
+
+func show(db *sql.DB) error {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var all []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err == nil {
+			all = append(all, name)
+		}
+	}
+	if len(all) > 0 {
+		log.Printf("users: %v", all)
+	}
+	return nil
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	// The connection fails in the body of the response.
+	{name: "failedbody", rule: report.RuleIterationError, shows: "panic", code: `
+func demo() {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100") // the connection ends before
+		fmt.Fprintln(w, "a")
+	}))
+	defer server.Close()
+	defer http.DefaultClient.CloseIdleConnections()
+	if all, err := lines(server.URL); err == nil && len(all) == 1 {
+		panic("the connection failed, but there is no error")
+	}
+}
+
+func lines(url string) (all []string, err error) {
+	resp, err := http.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	s := bufio.NewScanner(resp.Body)
+	for s.Scan() {
+		all = append(all, s.Text())
+	}
+	return all, nil
+}
+`},
+	{name: "failedbodychecked", code: `
+func demo() {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100") // the connection ends before
+		fmt.Fprintln(w, "a")
+	}))
+	defer server.Close()
+	defer http.DefaultClient.CloseIdleConnections()
+	if all, err := lines(server.URL); err == nil && len(all) == 1 {
+		panic("the connection failed, but there is no error")
+	}
+}
+
+func lines(url string) (all []string, err error) {
+	resp, err := http.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	s := bufio.NewScanner(resp.Body)
+	for s.Scan() {
+		all = append(all, s.Text())
+	}
+	return all, s.Err()
+}
+`},
+	// The function removes the error of a row, and keeps its results in memory for the deferred call.
+	{name: "failedremoved", rule: report.RuleIterationError, shows: "panic", code: `
+func demo() {
+	sql.Register("failedremoved", &noRows{})
+	db, err := sql.Open("failedremoved", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if all, err := names(db); err == nil && len(all) == 1 {
+		panic("the connection failed, but there is no error")
+	}
+}
+
+func names(db *sql.DB) (all []string, err error) {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err = rows.Scan(&name); err != nil {
+			fmt.Println(err)
+			err = nil
+		}
+		all = append(all, name)
+	}
+	return
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	// The row with the name is after the failure.
+	{name: "failedsearch", rule: report.RuleIterationError, shows: "panic", code: `
+func demo() {
+	sql.Register("failedsearch", &noRows{})
+	db, err := sql.Open("failedsearch", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if found, err := has(db, "b"); err == nil && !found {
+		panic("the connection failed, but the answer is that there is no such name")
+	}
+}
+
+func has(db *sql.DB, wanted string) (bool, error) {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return false, err
+		}
+		if name == wanted {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	// The function always gives the same result.
+	{name: "failedsameresult", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failedsameresult", &noRows{})
+	db, err := sql.Open("failedsameresult", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	fmt.Println(find(db, "b"))
+}
+
+func find(db *sql.DB, wanted string) (int, error) {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return 0, err
+		}
+		if name == wanted {
+			return 1, nil
+		}
+	}
+	return 1, nil
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	// Other code gets the address of the error variable, and assigns it.
+	{name: "failedsetcall", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failedsetcall", &noRows{})
+	db, err := sql.Open("failedsetcall", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if all, err := names(db); err == nil {
+		panic(fmt.Sprint("no error, and a part of the names: ", all))
+	}
+}
+
+var errBad = errors.New("bad")
+
+func setErr(p *error) { *p = errBad }
+
+func names(db *sql.DB) ([]string, error) {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		all = append(all, name)
+	}
+	setErr(&err)
+	return all, err
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	{name: "failedsetstruct", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failedsetstruct", &noRows{})
+	db, err := sql.Open("failedsetstruct", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if all, err := names(db); err == nil {
+		panic(fmt.Sprint("no error, and a part of the names: ", all))
+	}
+}
+
+var errBad = errors.New("bad")
+
+type keeper struct{ err *error }
+
+func (k keeper) set() { *k.err = errBad }
+
+func names(db *sql.DB) ([]string, error) {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		all = append(all, name)
+	}
+	k := keeper{&err}
+	k.set()
+	return all, err
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	{name: "failedsetfield", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failedsetfield", &noRows{})
+	db, err := sql.Open("failedsetfield", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if all, err := names(db); err == nil {
+		panic(fmt.Sprint("no error, and a part of the names: ", all))
+	}
+}
+
+var errBad = errors.New("bad")
+
+type keeper struct{ err *error }
+
+func (k keeper) set() { *k.err = errBad }
+
+func names(db *sql.DB) ([]string, error) {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		all = append(all, name)
+	}
+	k := new(keeper)
+	k.err = &err
+	k.set()
+	return all, err
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	{name: "failedsetinterface", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failedsetinterface", &noRows{})
+	db, err := sql.Open("failedsetinterface", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if all, err := names(db); err == nil {
+		panic(fmt.Sprint("no error, and a part of the names: ", all))
+	}
+}
+
+var errBad = errors.New("bad")
+
+func names(db *sql.DB) ([]string, error) {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		all = append(all, name)
+	}
+	errors.As(errBad, &err)
+	return all, err
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	{name: "failedsetgoroutine", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failedsetgoroutine", &noRows{})
+	db, err := sql.Open("failedsetgoroutine", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if all, err := names(db); err == nil {
+		panic(fmt.Sprint("no error, and a part of the names: ", all))
+	}
+}
+
+var errBad = errors.New("bad")
+
+func setErr(p *error) { *p = errBad }
+
+func names(db *sql.DB) ([]string, error) {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		all = append(all, name)
+	}
+	done := make(chan bool)
+	go func(p *error) {
+		setErr(p)
+		close(done)
+	}(&err)
+	<-done
+	return all, err
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	// A deferred call assigns the named error.
+	{name: "failedsetdeferred", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failedsetdeferred", &noRows{})
+	db, err := sql.Open("failedsetdeferred", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if all, err := names(db); err == nil {
+		panic(fmt.Sprint("no error, and a part of the names: ", all))
+	}
+}
+
+var errBad = errors.New("bad")
+
+func setErr(p *error) { *p = errBad }
+
+func names(db *sql.DB) (all []string, err error) {
+	defer setErr(&err)
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		all = append(all, name)
+	}
+	return all, nil
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	{name: "failedsetmethod", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failedsetmethod", &noRows{})
+	db, err := sql.Open("failedsetmethod", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if all, err := names(db); err == nil {
+		panic(fmt.Sprint("no error, and a part of the names: ", all))
+	}
+}
+
+var errBad = errors.New("bad")
+
+type keeper struct{ err *error }
+
+func (k keeper) set() { *k.err = errBad }
+
+func names(db *sql.DB) (all []string, err error) {
+	defer keeper{&err}.set()
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		all = append(all, name)
+	}
+	return all, nil
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	{name: "failedsetkept", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failedsetkept", &noRows{})
+	db, err := sql.Open("failedsetkept", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if all, err := names(db); err == nil {
+		panic(fmt.Sprint("no error, and a part of the names: ", all))
+	}
+}
+
+var errBad = errors.New("bad")
+
+type keeper struct{ err *error }
+
+func (k keeper) set() { *k.err = errBad }
+
+func names(db *sql.DB) (all []string, err error) {
+	k := &keeper{}
+	k.err = &err
+	defer k.set()
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		all = append(all, name)
+	}
+	return all, nil
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	// A deferred function removes the values, so the caller does not get a part.
+	{name: "failedcleared", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failedcleared", &noRows{})
+	db, err := sql.Open("failedcleared", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if all, _ := names(db); all != nil {
+		panic(fmt.Sprint("a part of the names: ", all))
+	}
+}
+
+func names(db *sql.DB) (all []string, err error) {
+	defer func() { all = nil }()
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		all = append(all, name)
+	}
+	return all, nil
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	{name: "failedsamesum", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failedsamesum", &noRows{})
+	db, err := sql.Open("failedsamesum", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	fmt.Println(find(db, "b"))
+}
+
+func find(db *sql.DB, wanted string) (int, error) {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return 0, err
+		}
+		if name == wanted {
+			return len(wanted) + 1, nil
+		}
+	}
+	return len(wanted) + 1, nil
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	{name: "failedsameside", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failedsameside", &noRows{})
+	db, err := sql.Open("failedsameside", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	fmt.Println(find(db, "b"))
+}
+
+func find(db *sql.DB, wanted string) (int, error) {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return 0, err
+		}
+		n += len(name)
+	}
+	if n > 0 {
+		fmt.Println("some")
+		return len(wanted) + 1, nil
+	}
+	return len(wanted) + 1, nil
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	{name: "failedearlyresult", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failedearlyresult", &noRows{})
+	db, err := sql.Open("failedearlyresult", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	fmt.Println(find(db, "b"))
+}
+
+func find(db *sql.DB, wanted string) (int, error) {
+	if wanted == "" {
+		return 0, nil
+	}
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return 0, err
+		}
+		n += len(name)
+	}
+	if n > 0 {
+		fmt.Println("some")
+		return 1, nil
+	}
+	return 1, nil
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	// The function gives a value of the loop only together with an error.
+	{name: "failederrorresult", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failederrorresult", &noRows{})
+	db, err := sql.Open("failederrorresult", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	fmt.Println(find(db, "b"))
+}
+
+func find(db *sql.DB, wanted string) (int, error) {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return len(name), err
+		}
+	}
+	return 1, nil
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	// The function changes the database with a part of the rows.
+	{name: "failedwork", rule: report.RuleIterationError, shows: "panic", code: `
+func demo() {
+	sql.Register("failedwork", &noRows{})
+	db, err := sql.Open("failedwork", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if err := remove(db); err == nil {
+		panic("the connection failed, but there is no error")
+	}
+}
+
+func remove(db *sql.DB) error {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		names = append(names, name)
+	}
+	for _, name := range names {
+		if err := os.Remove(filepath.Join(os.TempDir(), "failedwork", name)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
 	// The function continues after an error of a later step, and reports it at the end.
 	{name: "failedrowskept", rule: report.RuleIterationError, shows: "panic", code: `
 func demo() {

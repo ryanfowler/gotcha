@@ -112,6 +112,7 @@ func queryWith(db *sql.DB) (*sql.Rows, func(), error) { return nil, nil, nil }
 func BadSecondResult(db *sql.DB) func() {
 	rows, cancel, _ := queryWith(db)
 	for rows.Next() { // want "Next also gives false"
+		fmt.Println("a row")
 	}
 	return cancel
 }
@@ -945,6 +946,225 @@ func (l *store) GoodNotFound(db *sql.DB, wanted int, ch chan int, m map[int]bool
 	}
 	
 	return errors.New("not found")
+}
+
+// The caller takes a part of the rows as all of them. A check shows that err is nil.
+func BadNamedNil(db *sql.DB) (names []string, err error) {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() { // want "Next also gives false"
+		var name string
+		if err = rows.Scan(&name); err != nil {
+			err = nil
+		}
+		names = append(names, name)
+	}
+	return
+}
+
+func GoodOnlyLog(db *sql.DB, wanted string)  {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	var names []string
+	n := 0
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			log.Println(err)
+			continue
+		}
+		names = append(names, name)
+	}
+	if len(names) > 0 {
+		log.Printf("removes %v", names)
+	} else {
+		log.Println("nothing")
+	}
+	_, _ = n, names
+	return
+}
+
+func GoodCountLog(db *sql.DB, wanted string) error {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var names []string
+	n := 0
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			log.Println(err)
+			continue
+		}
+		n++; log.Println(name)
+	}
+	log.Println(n)
+	_, _ = n, names
+	return nil
+}
+
+func BadCount(db *sql.DB, wanted string) int {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return 0
+	}
+	defer rows.Close()
+	var names []string
+	n := 0
+	for rows.Next() { // want "Next also gives false"
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			log.Println(err)
+			continue
+		}
+		n++
+	}
+	log.Println(n)
+	_, _ = n, names
+	return n
+}
+
+func BadBranch(db *sql.DB, wanted string) bool {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	var names []string
+	n := 0
+	for rows.Next() { // want "Next also gives false"
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			log.Println(err)
+			continue
+		}
+		names = append(names, name)
+	}
+	if len(names) > 0 {
+		return true
+	}
+	_, _ = n, names
+	return false
+}
+
+func BadBranchVariable(db *sql.DB, wanted string) bool {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	var names []string
+	n := 0
+	for rows.Next() { // want "Next also gives false"
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			log.Println(err)
+			continue
+		}
+		names = append(names, name)
+	}
+	found := false
+	if len(names) > 0 {
+		found = true
+	}
+	_, _ = n, names
+	return found
+}
+
+func BadFound(db *sql.DB, wanted string) bool {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	var names []string
+	n := 0
+	for rows.Next() { // want "Next also gives false"
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			log.Println(err)
+			continue
+		}
+		if name == wanted {
+			return true
+		}
+	}
+	
+	_, _ = n, names
+	return false
+}
+
+func BadExec(db *sql.DB, wanted string)  {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	var names []string
+	n := 0
+	for rows.Next() { // want "Next also gives false"
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			log.Println(err)
+			continue
+		}
+		names = append(names, name)
+	}
+	if len(names) > 0 {
+		db.Exec("DELETE FROM users")
+	}
+	_, _ = n, names
+	return
+}
+
+func BadPointer(db *sql.DB, wanted string)  {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	var names []string
+	n := 0
+	for rows.Next() { // want "Next also gives false"
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			log.Println(err)
+			continue
+		}
+		names = append(names, name)
+	}
+	p := &names
+	fmt.Println(*p)
+	_, _ = n, names
+	return
+}
+
+func BadInLoop(db *sql.DB, wanted string)  {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	var names []string
+	n := 0
+	for rows.Next() { // want "Next also gives false"
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			log.Println(err)
+			continue
+		}
+		db.Exec("UPDATE users")
+	}
+	
+	_, _ = n, names
+	return
 }
 `)
 }

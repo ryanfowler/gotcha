@@ -46,6 +46,8 @@ type iteration struct {
 	assumes string
 	// blocks reports that a command waits forever after an early end of the loop, whatever the function returns.
 	blocks bool
+	// readsBody reports that a scanner reads the body of a response. The connection can fail, as for a result set.
+	readsBody bool
 }
 
 // CheckIterations reports a loop over an iterator if no code examines the error of the
@@ -131,6 +133,7 @@ func (it *iteration) stopsScanner() {
 			it.assumes = "The connection can fail while the loop reads the response, or the response can have a line of more than 64 KB."
 		}
 		it.stops, it.uses = "Scan also gives false if the connection fails"+line, "the response"
+		it.readsBody = true
 	}
 }
 
@@ -311,7 +314,7 @@ func reportIteration(c *inspect.Checker, fn *ssa.Function, it iteration, end end
 		{Pos: it.from.Pos(), Label: "the function gets the iterator here"},
 		{Pos: it.next.Pos(), Label: "an error also stops this loop", Kind: report.StepConflict},
 	}
-	hidden, open := it.hidesFailure(c, fn)
+	hidden, use, open := it.hidesFailure(c, fn)
 	message := it.stops
 	switch {
 	case end.ret != nil:
@@ -335,10 +338,12 @@ func reportIteration(c *inspect.Checker, fn *ssa.Function, it iteration, end end
 		f.Confirm("Code that gets the error " + end.says.Name() + " examines it.")
 	case end.step != nil:
 		f.Confirm(outcome.Doubt(c.Pass.Fset, end.step))
-	case hidden != nil:
+	case use == used:
 		f.Confirm()
-	case open != nil:
+	case hidden == nil && open != nil:
 		f.Confirm(outcome.Doubt(c.Pass.Fset, open))
+	case use == unread && !it.readsBody:
+		f.Confirm("The query changes data, such as INSERT with RETURNING.")
 	case it.assumes != "":
 		f.Confirm(it.assumes)
 	}
@@ -350,13 +355,13 @@ var failingRows = engine.NewFuncSet(map[string]string{
 	"(github.com/jackc/pgx/v4.Rows) (github.com/jackc/pgx/v5.Rows)": "Next",
 })
 
-// hidesFailure returns a return statement without an error, if a run surely gets there after a failure of the iterator. If
-// possibly no run gets there, hidden is nil, and open is the step that can prevent this. Both are nil if there is no such
-// statement, or if the package of the iterator does not tell how it fails.
-func (it iteration) hidesFailure(c *inspect.Checker, fn *ssa.Function) (hidden *ssa.Return, open *outcome.Open) {
+// hidesFailure returns a return statement without an error, if a run surely gets there after a failure of the iterator. use is the use of
+// the values of the loop in this run. If possibly no run gets there, hidden is nil, and open is the step that can prevent this.
+// Both are nil if there is no such statement, or if the package of the iterator does not tell how it fails.
+func (it iteration) hidesFailure(c *inspect.Checker, fn *ssa.Function) (hidden *ssa.Return, use loopUse, open *outcome.Open) {
 	last := fn.Signature.Results().Len() - 1
-	if last < 0 || !inspect.IsError(fn.Signature.Results().At(last).Type()) || !failingRows.HasFunc(engine.CalleeOf(&it.next.Call)) {
-		return nil, nil
+	if last < 0 || !inspect.IsError(fn.Signature.Results().At(last).Type()) || !it.readsBody && !failingRows.HasFunc(engine.CalleeOf(&it.next.Call)) {
+		return nil, unclearUse, nil
 	}
 	body := it.next.Block().Succs[0]
 	kept := it.keptErrors(fn)
@@ -378,25 +383,94 @@ func (it iteration) hidesFailure(c *inspect.Checker, fn *ssa.Function) (hidden *
 			}
 		}
 		if found && step == nil {
-			return ret, nil
+			hidden, use = ret, it.useOf(c, fn, ret)
+			if use == used {
+				return hidden, use, nil
+			}
 		}
 		if open == nil {
 			open = step
 		}
 	}
-	return nil, open
+	return hidden, use, open
 }
 
-// returnsNil reports whether ret surely gives nil as result i. A deferred function can change a named result.
+// returnsNil reports whether ret surely gives nil as result i, an error. A deferred function can change a named result.
 func returnsNil(ret *ssa.Return, i int) bool {
-	if !engine.IsNilConst(engine.ReturnedValue(ret, i)) {
+	if !isNilIn(engine.ReturnedValue(ret, i), ret.Block(), make(map[*ssa.Phi]bool)) {
 		return false
 	}
 	load, ok := ret.Results[i].(*ssa.UnOp)
 	return !ok || literalsOnlyRead(load.X, true)
 }
 
-// literalsOnlyRead reports whether the function literals that get the address of a variable only read it. The function that declares the
+// nilSince is inspect.NilSince, but it also knows a check directly before a loop. The step from the check is then not the only one to the
+// block, but the other ones come from the loop.
+func nilSince(err ssa.Value, b *ssa.BasicBlock) bool {
+	for from := b.Idom(); from != nil; b, from = from, from.Idom() {
+		if !slices.Contains(b.Preds, from) || slices.ContainsFunc(b.Preds, func(pred *ssa.BasicBlock) bool { return pred != from && !b.Dominates(pred) }) {
+			continue
+		}
+		if check, ok := inspect.FactAfter(from, b); ok && check.IsNilCheck() && inspect.SameError(check.X, err) {
+			return check.Holds
+		}
+	}
+	return false
+}
+
+// isNilIn reports whether the error err is nil in block b, because it is the constant nil, or because a check before b shows this.
+func isNilIn(err ssa.Value, b *ssa.BasicBlock, seen map[*ssa.Phi]bool) bool {
+	if engine.IsNilConst(err) || nilSince(err, b) {
+		return true
+	}
+	if load, ok := err.(*ssa.UnOp); ok {
+		variable, ok := load.X.(*ssa.Alloc)
+		return ok && literalsOnlyRead(variable, true) && holdsNil(variable, load, make(map[*ssa.BasicBlock]bool))
+	}
+	phi, ok := err.(*ssa.Phi)
+	if !ok || seen[phi] {
+		return ok
+	}
+	seen[phi] = true
+	for i, value := range phi.Edges {
+		from := phi.Block().Preds[i]
+		check, ok := inspect.FactAfter(from, phi.Block())
+		isChecked := ok && check.IsNilCheck() && check.Holds && check.X == value
+		if !isChecked && !isNilIn(value, from, seen) {
+			return false
+		}
+	}
+	return true
+}
+
+// holdsNil reports whether the variable, which only its function assigns, holds nil when instr runs. It goes back to each assignment, or to
+// a check of the variable.
+func holdsNil(variable *ssa.Alloc, instr ssa.Instruction, seen map[*ssa.BasicBlock]bool) bool {
+	b := instr.Block()
+	for _, earlier := range slices.Backward(b.Instrs[:slices.Index(b.Instrs, instr)]) {
+		if store, ok := earlier.(*ssa.Store); ok && store.Addr == variable {
+			return isNilIn(store.Val, b, make(map[*ssa.Phi]bool))
+		}
+	}
+	if seen[b] {
+		return true
+	}
+	seen[b] = true
+	return len(b.Preds) > 0 && !slices.ContainsFunc(b.Preds, func(pred *ssa.BasicBlock) bool {
+		last := pred.Instrs[len(pred.Instrs)-1]
+		if check, ok := inspect.FactAfter(pred, b); ok && check.IsNilCheck() && check.Holds {
+			if load, ok := check.X.(*ssa.UnOp); ok && load.X == variable && load.Block() == pred && !slices.ContainsFunc(pred.Instrs[slices.Index(pred.Instrs, ssa.Instruction(load)):], func(later ssa.Instruction) bool {
+				store, ok := later.(*ssa.Store)
+				return ok && store.Addr == variable
+			}) {
+				return false
+			}
+		}
+		return !holdsNil(variable, last, seen)
+	})
+}
+
+// literalsOnlyRead reports whether only function literals get the address of a variable, and only read it. The function that declares the
 // variable can also assign it.
 func literalsOnlyRead(variable ssa.Value, declares bool) bool {
 	return !slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {

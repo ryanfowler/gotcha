@@ -1907,7 +1907,7 @@ var (
 		{"rows", "func Demo(query func() *sql.Rows) (n int) { rows := query(); for rows.Next() { n++ }; return n }",
 			"The function needs all the rows."},
 		{"rows and a condition", "func Demo(query func() *sql.Rows, all bool) error { rows := query(); for rows.Next() {}; if all { return nil }; return io.EOF }",
-			""},
+			"The query changes data, such as INSERT with RETURNING."},
 		{"an unknown stream", "func Demo(c net.Conn) uint32 { " + decode + "return binary.BigEndian.Uint32(buf) }",
 			"The stream can give its data in parts."},
 	} {

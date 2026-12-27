@@ -34,6 +34,9 @@ type ending struct {
 // endingOf examines each statement that a run can get to after an early end of the loop. If the query asks for only one row, an end after
 // this row is not early.
 func (it iteration) endingOf(c *inspect.Checker, fn *ssa.Function) (end ending) {
+	if !it.blocks && it.useOf(c, fn, nil) == onlyLogged {
+		return end
+	}
 	isSingle := it.asksForOne()
 	if it.blocks || !isSingle && it.givesAway(c, fn) {
 		return ending{hides: true}
