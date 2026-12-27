@@ -121,6 +121,32 @@ func CreateBridge(conn net.Conn) uint64 {
 	return binary.BigEndian.Uint64(buf)
 }
 
+// BadTCP reads with a method that *net.TCPConn has from a part of it.
+func BadTCP(conn *net.TCPConn) uint64 {
+	buf := make([]byte, 8)
+	conn.Read(buf) // want "can fill only a part of the buffer"
+	return binary.BigEndian.Uint64(buf)
+}
+
+func BadOverlap(conn net.Conn) uint16 {
+	buf := make([]byte, 8)
+	conn.Read(buf[2:6]) // want "can fill only a part of the buffer"
+	return binary.BigEndian.Uint16(buf[5:])
+}
+
+func GoodOtherPart(conn net.Conn) uint16 {
+	buf := make([]byte, 8)
+	copy(buf, "request:")
+	conn.Read(buf[4:])
+	return binary.BigEndian.Uint16(buf[:4]) + binary.BigEndian.Uint16(buf[3:5])
+}
+
+func GoodUDP(conn *net.UDPConn) uint64 {
+	buf := make([]byte, 8)
+	conn.Read(buf)
+	return binary.BigEndian.Uint64(buf)
+}
+
 // GoodWait waits for the other side to close the connection.
 func GoodWait(conn net.Conn) {
 	buf := make([]byte, 64)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -38,6 +39,8 @@ type iteration struct {
 	check string
 	// stops tells what else than the end of the values stops the loop.
 	stops string
+	// assumes is the assumption about stops, or "" for the assumption of the rule.
+	assumes string
 }
 
 // CheckIterations reports a loop over an iterator if no code examines the error of the
@@ -77,17 +80,20 @@ func iterationOf(instr ssa.Instruction) (it iteration, ok bool) {
 		return it, false
 	}
 	if method == "Scan" {
-		it.stops = stopsScanner(it.from)
+		it.stopsScanner()
+	} else if failingRows.HasFunc(engine.CalleeOf(&next.Call)) {
+		it.assumes = "The function needs all the rows."
 	}
 	return it, it.stops != ""
 }
 
-// stopsScanner tells what can stop the scanner that a call of bufio.NewScanner makes before
-// the end of its data. It returns "" if the scanner does not read the output of a command or
-// the body of a response.
-func stopsScanner(made *ssa.Call) string {
+// stopsScanner sets what can stop a scanner before the end of its data. It sets "" if no call of bufio.NewScanner made the
+// scanner, or if the scanner does not read the output of a command or the body of a response.
+func (it *iteration) stopsScanner() {
+	it.stops = ""
+	made := it.from
 	if callee := engine.CalleeOf(&made.Call); !engine.FuncIs(callee, "bufio.NewScanner") {
-		return ""
+		return
 	}
 	reader := engine.Origin(made.Call.Args[0])
 	if change, ok := reader.(*ssa.ChangeInterface); ok {
@@ -96,31 +102,72 @@ func stopsScanner(made *ssa.Call) string {
 	switch x := reader.(type) {
 	case *ssa.Extract:
 		pipe, ok := x.Tuple.(*ssa.Call)
-		if !ok || !inspect.IsCmdMethod(&pipe.Call, "StdoutPipe", "StderrPipe") || setsBuffer(made) {
-			return ""
+		if !ok || !inspect.IsCmdMethod(&pipe.Call, "StdoutPipe", "StderrPipe") || !hasLimit(made) || it.readsLater(x, make(map[ssa.Value]bool)) {
+			return
 		}
-		return "Scan also gives false for a line of more than 64 KB, and the command then waits forever because no code reads the rest of its output"
+		it.stops = "Scan also gives false for a line of more than 64 KB, and the command then waits forever because no code reads the rest of its output"
+		it.assumes = "The command can write a line of more than 64 KB."
 	case *ssa.UnOp:
 		field, ok := x.X.(*ssa.FieldAddr)
 		if !ok || x.Op != token.MUL || !engine.PointsTo(field.X.Type(), "net/http.Response") {
-			return ""
+			return
 		}
-		if v, ok := engine.FieldVar(field); ok && v.Name() == "Body" {
-			return "Scan also gives false if the connection fails, or for a line of more than 64 KB, and the function then uses only a part of the response"
+		if v, ok := engine.FieldVar(field); !ok || v.Name() != "Body" {
+			return
 		}
+		line := ""
+		it.assumes = "The connection can fail while the loop reads the response."
+		if hasLimit(made) {
+			line = ", or for a line of more than 64 KB"
+			it.assumes = "The connection can fail while the loop reads the response, or the response can have a line of more than 64 KB."
+		}
+		it.stops = "Scan also gives false if the connection fails" + line + ", and the function then uses only a part of the response"
 	}
-	return ""
 }
 
-// setsBuffer reports whether the code changes the limit of a scanner.
-func setsBuffer(scanner *ssa.Call) bool {
-	return slices.ContainsFunc(*scanner.Referrers(), func(ref ssa.Instruction) bool {
+// hasLimit reports whether a line of more than 64 KB stops a scanner. The code can change this limit, or can ask for parts that
+// always have only some bytes.
+func hasLimit(scanner *ssa.Call) bool {
+	return !slices.ContainsFunc(*scanner.Referrers(), func(ref ssa.Instruction) bool {
 		call, ok := ref.(*ssa.Call)
 		if !ok {
 			return false
 		}
 		method, on := inspect.MethodCall(&call.Call)
-		return method == "Buffer" && on == ssa.Value(scanner)
+		return on == ssa.Value(scanner) && (method == "Buffer" ||
+			method == "Split" && engine.SSAFuncIs(engine.FuncValue(engine.Origin(call.Call.Args[1])), "bufio.ScanBytes", "bufio.ScanRunes"))
+	})
+}
+
+// readsLater reports whether other code possibly reads the output pipe of a command after the loop, as
+// io.Copy(io.Discard, pipe) does. The command then does not wait forever.
+func (it iteration) readsLater(pipe ssa.Value, seen map[ssa.Value]bool) bool {
+	if seen[pipe] {
+		return false
+	}
+	seen[pipe] = true
+	return slices.ContainsFunc(*pipe.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case ssa.CallInstruction:
+			if method, on := inspect.MethodCall(x.Common()); method == "Close" && on == pipe || x == ssa.CallInstruction(it.from) {
+				return false
+			}
+			_, isCall := x.(*ssa.Call)
+			return !isCall || x.Parent() != it.next.Parent() || engine.MayPrecede(it.next, x, it.from)
+		case *ssa.MakeClosure:
+			for i, bound := range x.Bindings {
+				if bound == pipe && it.readsLater(x.Fn.(*ssa.Function).FreeVars[i], seen) {
+					return true
+				}
+			}
+			return false
+		case *ssa.Store:
+			variable, ok := x.Addr.(*ssa.Alloc)
+			return ok && x.Val == pipe && it.readsLater(variable, seen)
+		case *ssa.UnOp, *ssa.Phi, *ssa.MakeInterface, *ssa.ChangeInterface:
+			return it.readsLater(x.(ssa.Value), seen)
+		}
+		return false
 	})
 }
 
@@ -234,15 +281,21 @@ func reportIteration(c *inspect.Checker, fn *ssa.Function, it iteration) {
 		{Pos: it.from.Pos(), Label: "the function gets the iterator here"},
 		{Pos: it.next.Pos(), Label: "an error also stops this loop", Kind: report.StepConflict},
 	}
-	hidden := it.hidesFailure(c, fn)
+	hidden, open := it.hidesFailure(c, fn)
 	if hidden != nil {
 		evidence = append(evidence, report.Evidence{Pos: hidden.Pos(), Label: "the function gives no error here after the failure"})
 	}
 	f := c.Emit(fn, report.RuleIterationError, it.next.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the loop can end before the last value, and no code examines the error",
 		fmt.Sprintf("%s; examine %s() after the loop", it.stops, it.check), evidence)
-	if f != nil && hidden != nil {
+	switch {
+	case f == nil:
+	case hidden != nil:
 		f.Confirm()
+	case open != nil:
+		f.Confirm(outcome.Doubt(c.Pass.Fset, open))
+	case it.assumes != "":
+		f.Confirm(it.assumes)
 	}
 }
 
@@ -252,23 +305,148 @@ var failingRows = engine.NewFuncSet(map[string]string{
 	"(github.com/jackc/pgx/v4.Rows) (github.com/jackc/pgx/v5.Rows)": "Next",
 })
 
-// hidesFailure returns a return statement without an error, if a run surely gets there after a failure of the iterator. It
-// returns nil if there is no such statement, or if the package of the iterator does not tell how it fails.
-func (it iteration) hidesFailure(c *inspect.Checker, fn *ssa.Function) *ssa.Return {
+// hidesFailure returns a return statement without an error, if a run surely gets there after a failure of the iterator. If
+// possibly no run gets there, hidden is nil, and open is the step that can prevent this. Both are nil if there is no such
+// statement, or if the package of the iterator does not tell how it fails.
+func (it iteration) hidesFailure(c *inspect.Checker, fn *ssa.Function) (hidden *ssa.Return, open *outcome.Open) {
 	last := fn.Signature.Results().Len() - 1
 	if last < 0 || !inspect.IsError(fn.Signature.Results().At(last).Type()) || !failingRows.HasFunc(engine.CalleeOf(&it.next.Call)) {
-		return nil
+		return nil, nil
 	}
 	body := it.next.Block().Succs[0]
+	kept := it.keptErrors(fn)
 	for _, b := range fn.Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !ok || b == fn.Recover || !engine.IsNilConst(engine.ReturnedValue(ret, last)) {
+		if !ok || b == fn.Recover || !returnsNil(ret, last) {
 			continue
 		}
-		open, found := c.Outcomes().WayPast(it.next, ret, nil, func(from, to *ssa.BasicBlock) bool { return from == it.next.Block() && to == body })
-		if found && open == nil {
-			return ret
+		step, found := c.Outcomes().WayPast(it.next, ret, nil, func(from, to *ssa.BasicBlock) bool { return from == it.next.Block() && to == body })
+		if found && step != nil {
+			// A different run has no other failure, so the variables that keep an error stay nil.
+			other, found := c.Outcomes().WayTo(it.next, ret, func(instr ssa.Instruction) bool {
+				return instr == body.Instrs[0] || kept.assigns[instr]
+			}, func(branch *ssa.If, holds bool) bool {
+				return branch.Block() == it.next.Block() && !holds || kept.isNil(branch, holds)
+			})
+			if found && other == nil {
+				step = nil
+			}
+		}
+		if found && step == nil {
+			return ret, nil
+		}
+		if open == nil {
+			open = step
 		}
 	}
-	return nil
+	return nil, open
+}
+
+// returnsNil reports whether ret surely gives nil as result i. A deferred function can change a named result.
+func returnsNil(ret *ssa.Return, i int) bool {
+	if !engine.IsNilConst(engine.ReturnedValue(ret, i)) {
+		return false
+	}
+	load, ok := ret.Results[i].(*ssa.UnOp)
+	return !ok || literalsOnlyRead(load.X, true)
+}
+
+// literalsOnlyRead reports whether the function literals that get the address of a variable only read it. The function that declares the
+// variable can also assign it.
+func literalsOnlyRead(variable ssa.Value, declares bool) bool {
+	return !slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.UnOp, *ssa.DebugRef:
+			return false
+		case *ssa.Store:
+			return !declares || x.Addr != variable
+		case *ssa.MakeClosure:
+			for i, bound := range x.Bindings {
+				if bound == variable && !literalsOnlyRead(x.Fn.(*ssa.Function).FreeVars[i], false) {
+					return true
+				}
+			}
+			return false
+		}
+		return true
+	})
+}
+
+// keptErrors has the variables that keep an error of the code after a loop, such as last here:
+//
+//	var last error
+//	for _, name := range names {
+//		if err := remove(name); err != nil {
+//			last = err
+//		}
+//	}
+//	if last != nil {
+//		return last
+//	}
+//
+// Such a variable is nil in a run that does not run the instructions assigns.
+type keptErrors struct {
+	assigns map[ssa.Instruction]bool // the last instructions of the blocks that assign an error
+	whenNil map[*ssa.If]bool         // the result of a branch if its variable is nil
+}
+
+func (k keptErrors) isNil(branch *ssa.If, holds bool) bool {
+	result, ok := k.whenNil[branch]
+	return ok && result == holds
+}
+
+// keptErrors returns the variables that are nil when the loop starts.
+func (it iteration) keptErrors(fn *ssa.Function) keptErrors {
+	kept := keptErrors{make(map[ssa.Instruction]bool), make(map[*ssa.If]bool)}
+	for _, b := range fn.Blocks {
+		branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+		if !ok {
+			continue
+		}
+		cond, holds := engine.PeelNot(branch.Cond, true)
+		test, ok := cond.(*ssa.BinOp)
+		if !ok || test.Op != token.EQL && test.Op != token.NEQ || !engine.IsNilConst(test.Y) || !inspect.IsError(test.X.Type()) {
+			continue
+		}
+		variable, ok := test.X.(*ssa.Phi)
+		if !ok {
+			continue
+		}
+		if assigns, ok := it.assignsLater(variable, make(map[*ssa.Phi]bool)); ok {
+			kept.whenNil[branch] = holds == (test.Op == token.EQL)
+			for _, instr := range assigns {
+				kept.assigns[instr] = true
+			}
+		}
+	}
+	return kept
+}
+
+// assignsLater returns the last instruction of each block that gives variable a value that is possibly not nil. ok is false if such a
+// block can run before the loop, or if it does more than this step.
+func (it iteration) assignsLater(variable *ssa.Phi, seen map[*ssa.Phi]bool) (assigns []ssa.Instruction, ok bool) {
+	if seen[variable] {
+		return nil, true
+	}
+	seen[variable] = true
+	for i, value := range variable.Edges {
+		if engine.IsNilConst(value) {
+			continue
+		}
+		if inner, isPhi := value.(*ssa.Phi); isPhi {
+			more, ok := it.assignsLater(inner, seen)
+			if !ok {
+				return nil, false
+			}
+			assigns = append(assigns, more...)
+			continue
+		}
+		from := variable.Block().Preds[i]
+		jump, single := from.Instrs[len(from.Instrs)-1].(*ssa.Jump)
+		if !single || engine.MayPrecede(jump, it.next, nil) {
+			return nil, false
+		}
+		assigns = append(assigns, jump)
+	}
+	return assigns, true
 }

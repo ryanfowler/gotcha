@@ -103,7 +103,16 @@ func ignoresCount(c *inspect.Checker, call *ssa.Call) bool {
 	name, on := inspect.MethodCall(&call.Call)
 	results := call.Call.Signature().Results()
 	return name == "Read" && on != nil && results.Len() == 2 && inspect.IsError(results.At(1).Type()) &&
-		!isRead(inspect.Acquired(call).Value) && isStream(c, on, call)
+		!isRead(inspect.Acquired(call).Value) && isStream(c, readerOf(on), call)
+}
+
+// readerOf returns the value with the method Read that a call runs on the receiver on. *net.TCPConn has this method from a part of it.
+func readerOf(on ssa.Value) ssa.Value {
+	from := inspect.MadeFrom(on)
+	if field, ok := from.(*ssa.FieldAddr); ok && inspect.IsEmbedded(field) && engine.PointsTo(field.X.Type(), "net.TCPConn") {
+		return inspect.MadeFrom(field.X)
+	}
+	return from
 }
 
 // isRead reports whether the code uses a value. The value can be nil.
@@ -119,9 +128,8 @@ func isRead(v ssa.Value) bool {
 	return false
 }
 
-// isStream reports whether the reader of a read can give a part of the data at any time.
-func isStream(c *inspect.Checker, reader ssa.Value, read *ssa.Call) bool {
-	from := inspect.MadeFrom(reader)
+// isStream reports whether a reader, which is a result of readerOf, can give a part of the data at any time.
+func isStream(c *inspect.Checker, from ssa.Value, read *ssa.Call) bool {
 	kind := inspect.TypeName(from.Type())
 	if !streams[kind] || kind == "io.Reader" && readsRandom(read.Parent()) || randomSource.Matches(inspect.NameOf(from)) ||
 		isPacketConn(c, from, read.Parent()) || isFirstRead(from, read) {
@@ -334,7 +342,7 @@ func usedAfter(buffer ssa.Value, made ssa.Instruction, read *ssa.Call, seen map[
 		switch ref := ref.(type) {
 		case *ssa.DebugRef:
 		case *ssa.Slice:
-			if !atMostOne(ref) {
+			if !atMostOne(ref) && !isOutside(ref, read) {
 				pos = usedAfter(ref, made, read, seen)
 			}
 		case *ssa.Phi, *ssa.ChangeType:
@@ -369,6 +377,14 @@ func usedAfter(buffer ssa.Value, made ssa.Instruction, read *ssa.Call, seen map[
 	return token.NoPos
 }
 
+// isOutside reports whether a slice has no byte that a successful read possibly did not fill: only the first byte, or bytes that are
+// not in the part of the buffer for the read.
+func isOutside(slice *ssa.Slice, read *ssa.Call) bool {
+	filled, ok := partOf(read.Call.Args[len(read.Call.Args)-1])
+	used, ok2 := partOf(slice)
+	return ok && ok2 && !filled.hasRest(used)
+}
+
 func isLoaded(addr *ssa.IndexAddr) bool {
 	for _, ref := range *addr.Referrers() {
 		if load, ok := ref.(*ssa.UnOp); ok && load.Op == token.MUL {
@@ -394,8 +410,232 @@ func isFill(call *ssa.CallCommon, buffer ssa.Value) bool {
 	return callee != nil && (strings.HasPrefix(callee.Name(), "Read") || callee.Name() == "Put")
 }
 
+// tcpNetworks are the networks of net.Dial and net.Listen whose connections are streams of the type *net.TCPConn.
+var tcpNetworks = []string{"tcp", "tcp4", "tcp6"}
+
+// isTCP reports whether the code shows that conn is a TCP connection or a TLS connection. The network then decides how many bytes one
+// Read gives. For a parameter, one call of the function with such a connection is sufficient.
+func isTCP(c *inspect.Checker, conn ssa.Value) bool {
+	if p, ok := conn.(*ssa.Parameter); ok && !isStreamConn(p.Type()) {
+		i := slices.Index(p.Parent().Params, p)
+		return slices.ContainsFunc(c.FindCallers()[p.Parent()], func(use ssa.Instruction) bool {
+			call, ok := use.(ssa.CallInstruction)
+			return ok && call.Common().Value == p.Parent() && i < len(call.Common().Args) && !c.Skip(call.Pos()) &&
+				opensTCP(inspect.MadeFrom(call.Common().Args[i]))
+		})
+	}
+	return opensTCP(conn)
+}
+
+func isStreamConn(t types.Type) bool {
+	return engine.PointsTo(t, "net.TCPConn") || engine.PointsTo(t, "crypto/tls.Conn")
+}
+
+// opensTCP reports whether conn has the type of a TCP connection or a TLS connection, or a function of the standard library gives it
+// such a value.
+func opensTCP(conn ssa.Value) bool {
+	if isStreamConn(conn.Type()) {
+		return true
+	}
+	call, ok := firstResult(conn)
+	if !ok {
+		return false
+	}
+	callee := engine.CalleeOf(&call.Call)
+	switch {
+	case engine.FuncIs(callee, "net.Dial", "net.DialTimeout", "(*net.Dialer).Dial", "(*net.Dialer).DialContext"):
+		return usesTCP(call) // each result is a *net.TCPConn
+	case engine.FuncIs(callee, "(*crypto/tls.Dialer).Dial", "(*crypto/tls.Dialer).DialContext", "(*net.TCPListener).Accept"):
+		return true
+	case engine.FuncIs(callee, "(net.Listener).Accept"):
+		listener := inspect.MadeFrom(inspect.ReceiverOf(&call.Call))
+		if engine.PointsTo(listener.Type(), "net.TCPListener") {
+			return true
+		}
+		listen, ok := firstResult(listener)
+		return ok && engine.FuncIs(engine.CalleeOf(&listen.Call), "net.Listen", "(*net.ListenConfig).Listen", "crypto/tls.Listen") && usesTCP(listen)
+	}
+	return false
+}
+
+// firstResult returns the call that gives v as the first of its results.
+func firstResult(v ssa.Value) (*ssa.Call, bool) {
+	ext, ok := v.(*ssa.Extract)
+	if !ok || ext.Index != 0 {
+		return nil, false
+	}
+	call, ok := ext.Tuple.(*ssa.Call)
+	return call, ok
+}
+
+// usesTCP reports whether the first text that a function of the package net gets, which is the name of the network, is a constant for TCP.
+func usesTCP(call *ssa.Call) bool {
+	for _, arg := range call.Call.Args {
+		if basic, ok := arg.Type().Underlying().(*types.Basic); ok && basic.Kind() == types.String {
+			k, ok := arg.(*ssa.Const)
+			return ok && slices.Contains(tcpNetworks, constant.StringVal(k.Value))
+		}
+	}
+	return false
+}
+
+// numberSizes has the number of bytes that the methods of the byte orders in encoding/binary decode.
+var numberSizes = map[string]int64{"Uint16": 2, "Uint32": 4, "Uint64": 8}
+
+// decodesRest returns a call that surely decodes a number from bytes that a successful read possibly did not fill, or nil. A number
+// has no value for a missing byte, so the code cannot see that a byte is missing. The other uses of the buffer must also be such
+// calls: thus no code fills the rest, and no code examines it.
+func decodesRest(c *inspect.Checker, read *ssa.Call) *ssa.Call {
+	filled, ok := partOf(read.Call.Args[len(read.Call.Args)-1])
+	if !ok {
+		return nil
+	}
+	decodes, ok := decodesOf(filled.array, read)
+	fails, known := failureOf(read)
+	if !ok || !known {
+		return nil
+	}
+	for _, decode := range decodes {
+		used, _ := partOf(decode.Call.Args[len(decode.Call.Args)-1])
+		used.high = min(used.high, used.low+numberSizes[engine.CalleeOf(&decode.Call).Name()])
+		if !filled.hasRest(used) || !isRead(decode) {
+			continue
+		}
+		if open, found := c.Outcomes().WayPast(read, decode, nil, fails); found && open == nil {
+			return decode
+		}
+	}
+	return nil
+}
+
+// part is a part of an array with constant limits.
+type part struct {
+	array     *ssa.Alloc
+	low, high int64
+}
+
+// hasRest reports whether the part used has a byte that a successful read into p possibly did not fill: one after the first byte.
+func (p part) hasRest(used part) bool {
+	return p.array == used.array && max(used.low, p.low+1) < min(used.high, p.high)
+}
+
+// partOf returns the part of an array that the slice v has. ok is false if a limit is not constant.
+func partOf(v ssa.Value) (p part, ok bool) {
+	if array, isArray := v.(*ssa.Alloc); isArray {
+		of, ok := array.Type().(*types.Pointer).Elem().Underlying().(*types.Array)
+		if !ok {
+			return p, false
+		}
+		return part{array, 0, of.Len()}, true
+	}
+	slice, ok := v.(*ssa.Slice)
+	if !ok {
+		return p, false
+	}
+	if p, ok = partOf(slice.X); !ok {
+		return p, false
+	}
+	start := p.low
+	if slice.Low != nil {
+		low, ok := inspect.IntConst(slice.Low)
+		if !ok {
+			return p, false
+		}
+		p.low = start + low
+	}
+	if slice.High != nil {
+		high, ok := inspect.IntConst(slice.High)
+		if !ok {
+			return p, false
+		}
+		p.high = start + high
+	}
+	return p, true
+}
+
+// decodesOf returns the calls that decode a number from buffer, an array or a slice of it. ok is false if an instruction other than
+// these calls and read uses the buffer.
+func decodesOf(buffer ssa.Value, read *ssa.Call) (decodes []*ssa.Call, ok bool) {
+	for _, ref := range *buffer.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.DebugRef:
+		case *ssa.Slice:
+			if _, ok := partOf(x); !ok {
+				return nil, false
+			}
+			more, ok := decodesOf(x, read)
+			if !ok {
+				return nil, false
+			}
+			decodes = append(decodes, more...)
+		case *ssa.Call:
+			if x == read || inspect.IsBuiltin(&x.Call, "len") {
+				continue
+			}
+			method, _ := inspect.MethodCall(&x.Call)
+			if numberSizes[method] == 0 || engine.CalleeOf(&x.Call).Pkg().Path() != "encoding/binary" {
+				return nil, false
+			}
+			decodes = append(decodes, x)
+		default:
+			return nil, false
+		}
+	}
+	return decodes, true
+}
+
+// failureOf returns a function that reports whether the function takes a step only after a failure of read. known is false if the code
+// uses the error in a different way than in a comparison with nil, and not only after a failure.
+func failureOf(read *ssa.Call) (fails func(from, to *ssa.BasicBlock) bool, known bool) {
+	failed := make(map[*ssa.BasicBlock]*ssa.BasicBlock) // the step after a failure, by the block of the comparison
+	fails = func(from, to *ssa.BasicBlock) bool { return failed[from] == to }
+	err := inspect.Acquired(read).Err
+	if err == nil {
+		return fails, true
+	}
+	var others []*ssa.BasicBlock
+	for _, ref := range *err.Referrers() {
+		test, ok := ref.(*ssa.BinOp)
+		if !ok || !engine.IsNilConst(test.Y) {
+			if _, debug := ref.(*ssa.DebugRef); !debug {
+				others = append(others, ref.Block())
+			}
+			continue
+		}
+		for _, use := range *test.Referrers() {
+			branch, ok := use.(*ssa.If)
+			if !ok {
+				if _, debug := use.(*ssa.DebugRef); !debug {
+					return nil, false
+				}
+				continue
+			}
+			step := branch.Block().Succs[0]
+			if test.Op == token.EQL {
+				step = branch.Block().Succs[1]
+			}
+			failed[branch.Block()] = step
+		}
+	}
+	return fails, !slices.ContainsFunc(others, func(b *ssa.BasicBlock) bool {
+		for _, step := range failed {
+			if len(step.Preds) == 1 && step.Dominates(b) {
+				return false
+			}
+		}
+		return true
+	})
+}
+
 func reportShortRead(c *inspect.Checker, fn *ssa.Function, read *ssa.Call, use token.Pos) {
-	c.Emit(fn, report.RuleShortRead, read.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+	var decode *ssa.Call
+	tcp := isTCP(c, readerOf(inspect.ReceiverOf(&read.Call)))
+	if tcp {
+		if decode = decodesRest(c, read); decode != nil {
+			use = decode.Pos()
+		}
+	}
+	f := c.Emit(fn, report.RuleShortRead, read.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the code ignores the number of bytes that Read gives",
 		"one call of Read can fill only a part of the buffer, and the code uses the buffer at "+c.At(use)+
 			"; use io.ReadFull to fill the buffer, or use only the first n bytes",
@@ -403,4 +643,11 @@ func reportShortRead(c *inspect.Checker, fn *ssa.Function, read *ssa.Call, use t
 			{Pos: read.Pos(), Label: "the code ignores the number of bytes of this read", Kind: report.StepConflict},
 			{Pos: use, Label: "the code uses the buffer"},
 		})
+	switch {
+	case f == nil || !tcp:
+	case decode != nil:
+		f.Confirm()
+	default:
+		f.Confirm("The code needs the complete buffer.")
+	}
 }

@@ -2786,6 +2786,350 @@ func (r *noRows) Next(row []driver.Value) error {
 	return nil
 }
 `},
+	// The function continues after an error of a later step, and reports it at the end.
+	{name: "failedrowskept", rule: report.RuleIterationError, shows: "panic", code: `
+func demo() {
+	sql.Register("failedrowskept", &noRows{})
+	db, err := sql.Open("failedrowskept", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if all, err := names(db, "first"); err == nil && len(all) == 1 {
+		panic("the connection failed, but there is no error")
+	}
+}
+
+func names(db *sql.DB, mode string) (all []string, err error) {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		all = append(all, name)
+	}
+	var last error
+	for range all {
+		if _, err := os.Stat("."); err != nil {
+			last = err
+		}
+	}
+	if last != nil {
+		return nil, fmt.Errorf("possibly not all the names: %w", last)
+	}
+	return all, nil
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	// The function gets to the last statement only if the call failed.
+	{name: "failedrowskeptsure", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failedrowskeptsure", &noRows{})
+	db, err := sql.Open("failedrowskeptsure", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if all, err := names(db, "first"); err == nil && len(all) == 1 {
+		panic("the connection failed, but there is no error")
+	}
+}
+
+func names(db *sql.DB, mode string) (all []string, err error) {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		all = append(all, name)
+	}
+	var last error
+	if _, err := os.Stat("missing"); err != nil {
+		last = err
+	} else if mode == "first" {
+		return nil, errors.New("the file exists")
+	}
+	if last != nil {
+		return nil, last
+	}
+	return all, nil
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	{name: "failedrowskeptbefore", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failedrowskeptbefore", &noRows{})
+	db, err := sql.Open("failedrowskeptbefore", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if all, err := names(db, "first"); err == nil && len(all) == 1 {
+		panic("the connection failed, but there is no error")
+	}
+}
+
+func names(db *sql.DB, mode string) (all []string, err error) {
+	var last error
+	if _, err := os.Stat("missing"); err != nil {
+		last = err
+	} else if mode == "first" {
+		return nil, errors.New("the file exists")
+	}
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		all = append(all, name)
+	}
+	if last != nil {
+		return nil, last
+	}
+	return all, nil
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	{name: "failedrowskeptafter", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failedrowskeptafter", &noRows{})
+	db, err := sql.Open("failedrowskeptafter", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if all, err := names(db, "first"); err == nil && len(all) == 1 {
+		panic("the connection failed, but there is no error")
+	}
+}
+
+func names(db *sql.DB, mode string) (all []string, err error) {
+	var last error
+	_, err = os.Stat("missing")
+	if err == nil {
+		return nil, errors.New("the file exists")
+	}
+	for range 2 {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		all = append(all, name)
+	}
+		if last != nil {
+			return nil, last
+		}
+		if mode == "all" {
+			return all, nil
+		}
+		last = errors.New("possibly not all the names")
+	}
+	return nil, last
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	// A deferred function gives the error.
+	{name: "failedrowsdeferred", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failedrowsdeferred", &noRows{})
+	db, err := sql.Open("failedrowsdeferred", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if all, err := names(db, "first"); err == nil && len(all) == 1 {
+		panic("the connection failed, but there is no error")
+	}
+}
+
+func names(db *sql.DB, mode string) (all []string, err error) {
+	defer func() {
+		if err == nil && len(all) < 2 {
+			err = errors.New("possibly not all the names")
+		}
+	}()
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		all = append(all, name)
+	}
+	return all, nil
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	{name: "failedrowspointer", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failedrowspointer", &noRows{})
+	db, err := sql.Open("failedrowspointer", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if all, err := names(db, "first"); err == nil && len(all) == 1 {
+		panic("the connection failed, but there is no error")
+	}
+}
+
+func complete(all *[]string, err *error) {
+	if *err == nil && len(*all) < 2 {
+		*err = errors.New("possibly not all the names")
+	}
+}
+
+func names(db *sql.DB, mode string) (all []string, err error) {
+	defer complete(&all, &err)
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		all = append(all, name)
+	}
+	return all, nil
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
 	{name: "failedrowsmode", rule: report.RuleIterationError, code: `
 func demo() {
 	sql.Register("failedrowsmode", &noRows{})
@@ -2833,6 +3177,422 @@ func (r *noRows) Next(row []driver.Value) error {
 	}
 	r.read, row[0] = true, "a"
 	return nil
+}
+`},
+	// The network gives the header in two parts.
+	{name: "shortread", rule: report.RuleShortRead, shows: "panic", code: `
+func demo() {
+	size, err := header(dial(), "first")
+	if err == nil && size != 0x0102 {
+		panic("the size is not correct")
+	}
+}
+
+// dial returns a connection to a server that sends a header in two parts.
+func dial() string {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		panic(err)
+	}
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			panic(err)
+		}
+		listener.Close()
+		defer conn.Close()
+		for _, part := range []string{"\x00\x00", "\x01\x02"} {
+			io.WriteString(conn, part)
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	return listener.Addr().String()
+}
+
+func header(address, mode string) (uint32, error) {
+	conn, err := net.Dial("tcp", address)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	buf := make([]byte, 4)
+	if _, err := conn.Read(buf); err != nil {
+		return 0, err
+	}
+	return binary.BigEndian.Uint32(buf), nil
+}
+`},
+	{name: "shortreadarray", rule: report.RuleShortRead, shows: "panic", code: `
+func demo() {
+	size, err := header(dial(), "first")
+	if err == nil && size != 0x0102 {
+		panic("the size is not correct")
+	}
+}
+
+// dial returns a connection to a server that sends a header in two parts.
+func dial() string {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		panic(err)
+	}
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			panic(err)
+		}
+		listener.Close()
+		defer conn.Close()
+		for _, part := range []string{"\x00\x00", "\x01\x02"} {
+			io.WriteString(conn, part)
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	return listener.Addr().String()
+}
+
+func header(address, mode string) (uint32, error) {
+	conn, err := net.Dial("tcp", address)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	return size(conn)
+}
+
+func size(conn net.Conn) (uint32, error) {
+	var buf [4]byte
+	_, err := conn.Read(buf[:])
+	if err != nil {
+		return 0, fmt.Errorf("read: %w", err)
+	}
+	return uint32(binary.BigEndian.Uint16(buf[2:])), nil
+}
+`},
+	// No caller needs the header.
+	{name: "shortreadmode", rule: report.RuleShortRead, code: `
+func demo() {
+	size, err := header(dial(), "first")
+	if err == nil && size != 0x0102 {
+		panic("the size is not correct")
+	}
+}
+
+// dial returns a connection to a server that sends a header in two parts.
+func dial() string {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		panic(err)
+	}
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			panic(err)
+		}
+		listener.Close()
+		defer conn.Close()
+		for _, part := range []string{"\x00\x00", "\x01\x02"} {
+			io.WriteString(conn, part)
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	return listener.Addr().String()
+}
+
+func header(address, mode string) (uint32, error) {
+	conn, err := net.Dial("tcp", address)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	buf := make([]byte, 4)
+	if _, err := conn.Read(buf); err != nil {
+		return 0, err
+	}
+	if mode == "all" {
+		return binary.BigEndian.Uint32(buf), nil
+	}
+	return 0, errors.New("no size")
+}
+`},
+	// The code reads the rest.
+	{name: "shortreadfilled", rule: report.RuleShortRead, code: `
+func demo() {
+	size, err := header(dial(), "first")
+	if err == nil && size != 0x0102 {
+		panic("the size is not correct")
+	}
+}
+
+// dial returns a connection to a server that sends a header in two parts.
+func dial() string {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		panic(err)
+	}
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			panic(err)
+		}
+		listener.Close()
+		defer conn.Close()
+		for _, part := range []string{"\x00\x00", "\x01\x02"} {
+			io.WriteString(conn, part)
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	return listener.Addr().String()
+}
+
+func header(address, mode string) (uint32, error) {
+	conn, err := net.Dial("tcp", address)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	buf := make([]byte, 4)
+	if _, err := conn.Read(buf); err != nil {
+		return 0, err
+	}
+	if err := fill(conn, buf); err != nil {
+		return 0, err
+	}
+	return binary.BigEndian.Uint32(buf), nil
+}
+
+func fill(conn net.Conn, buf []byte) error {
+	_, err := io.ReadFull(conn, buf[2:])
+	return err
+}
+`},
+	{name: "shortreadclosure", rule: report.RuleShortRead, code: `
+func demo() {
+	size, err := header(dial(), "first")
+	if err == nil && size != 0x0102 {
+		panic("the size is not correct")
+	}
+}
+
+// dial returns a connection to a server that sends a header in two parts.
+func dial() string {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		panic(err)
+	}
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			panic(err)
+		}
+		listener.Close()
+		defer conn.Close()
+		for _, part := range []string{"\x00\x00", "\x01\x02"} {
+			io.WriteString(conn, part)
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	return listener.Addr().String()
+}
+
+func header(address, mode string) (uint32, error) {
+	conn, err := net.Dial("tcp", address)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	buf := make([]byte, 4)
+	fill := func() error {
+		_, err := io.ReadFull(conn, buf[2:])
+		return err
+	}
+	if _, err := conn.Read(buf); err != nil {
+		return 0, err
+	}
+	if err := fill(); err != nil {
+		return 0, err
+	}
+	return binary.BigEndian.Uint32(buf), nil
+}
+`},
+	{name: "shortreadexamined", rule: report.RuleShortRead, code: `
+func demo() {
+	size, err := header(dial(), "first")
+	if err == nil && size != 0x0102 {
+		panic("the size is not correct")
+	}
+}
+
+// dial returns a connection to a server that sends a header in two parts.
+func dial() string {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		panic(err)
+	}
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			panic(err)
+		}
+		listener.Close()
+		defer conn.Close()
+		for _, part := range []string{"\x00\x00", "\x01\x02"} {
+			io.WriteString(conn, part)
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	return listener.Addr().String()
+}
+
+func header(address, mode string) (uint32, error) {
+	conn, err := net.Dial("tcp", address)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	buf := make([]byte, 4)
+	if _, err := conn.Read(buf); err != nil {
+		return 0, err
+	}
+	if buf[3] == 0 {
+		return 0, errors.New("the header is not complete")
+	}
+	return binary.BigEndian.Uint32(buf), nil
+}
+`},
+	// The code uses the header only after a failure.
+	{name: "shortreadfailed", rule: report.RuleShortRead, code: `
+func demo() {
+	size, err := header(dial(), "first")
+	if err == nil && size != 0x0102 {
+		panic("the size is not correct")
+	}
+}
+
+// dial returns a connection to a server that sends a header in two parts.
+func dial() string {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		panic(err)
+	}
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			panic(err)
+		}
+		listener.Close()
+		defer conn.Close()
+		for _, part := range []string{"\x00\x00", "\x01\x02"} {
+			io.WriteString(conn, part)
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	return listener.Addr().String()
+}
+
+func header(address, mode string) (uint32, error) {
+	conn, err := net.Dial("tcp", address)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	buf := make([]byte, 4)
+	if _, err := conn.Read(buf); err != nil {
+		return binary.BigEndian.Uint32(buf), nil
+	}
+	return 0x0102, nil
+}
+`},
+	// The number is not a part of the data.
+	{name: "shortreadother", code: `
+func demo() {
+	size, err := header(dial(), "first")
+	if err == nil && size != 0x0102 {
+		panic("the size is not correct")
+	}
+}
+
+// dial returns a connection to a server that sends a header in two parts.
+func dial() string {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		panic(err)
+	}
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			panic(err)
+		}
+		listener.Close()
+		defer conn.Close()
+		for _, part := range []string{"\x00\x00", "\x01\x02"} {
+			io.WriteString(conn, part)
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	return listener.Addr().String()
+}
+
+func header(address, mode string) (uint32, error) {
+	conn, err := net.Dial("tcp", address)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	buf := make([]byte, 6)
+	binary.BigEndian.PutUint16(buf[4:], 0x0102)
+	if _, err := conn.Read(buf[:4]); err != nil {
+		return 0, err
+	}
+	return uint32(binary.BigEndian.Uint16(buf[4:])), nil
+}
+`},
+	// The other side gives all the data at one time.
+	{name: "shortreadpipe", rule: report.RuleShortRead, code: `
+func demo() {
+	size, err := header("", "first")
+	if err == nil && size != 0x0102 {
+		panic("the size is not correct")
+	}
+}
+
+// dial returns a connection to a server that sends a header in two parts.
+func dial() string {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		panic(err)
+	}
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			panic(err)
+		}
+		listener.Close()
+		defer conn.Close()
+		for _, part := range []string{"\x00\x00", "\x01\x02"} {
+			io.WriteString(conn, part)
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	return listener.Addr().String()
+}
+
+func header(address, mode string) (uint32, error) {
+	client, server := net.Pipe()
+	defer client.Close()
+	go func() {
+		server.Write([]byte{0, 0, 1, 2})
+		server.Close()
+	}()
+	return size(client)
+}
+
+func size(conn net.Conn) (uint32, error) {
+	buf := make([]byte, 4)
+	if _, err := conn.Read(buf); err != nil {
+		return 0, err
+	}
+	return binary.BigEndian.Uint32(buf), nil
 }
 `},
 	{name: "nilresult", rule: report.RuleNilResultUse, shows: "panic", code: `
@@ -3171,9 +3931,11 @@ import (
 	"bytes"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -3199,6 +3961,8 @@ var (
 	_ httptest.Server
 	_ sql.DB
 	_ driver.Conn
+	_ net.Conn
+	_ binary.ByteOrder
 )
 
 func Demo() { demo() }
