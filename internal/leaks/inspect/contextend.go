@@ -444,11 +444,16 @@ func (c *Checker) contextOf(call *ssa.CallCommon) (ctx ssa.Value, onlyContext bo
 		return nil, true // see the comment of this file about pgx
 	}
 	// Without a context, these functions use context.Background().
-	if i := slices.IndexFunc(call.Args, func(arg ssa.Value) bool { return engine.TypeIs(types.Unalias(arg.Type()), "context.Context") }); i >= 0 {
+	if i := contextArg(call.Args); i >= 0 {
 		ctx = call.Args[i]
 	}
 	isStatement := engine.PointsTo(call.Args[0].Type(), "database/sql.Stmt")
 	return ctx, !isStatement || c.isDatabaseStatement(call.Args[0], make(map[ssa.Value]bool))
+}
+
+// contextArg returns the index of the first context in args, or -1.
+func contextArg(args []ssa.Value) int {
+	return slices.IndexFunc(args, func(arg ssa.Value) bool { return engine.TypeIs(types.Unalias(arg.Type()), "context.Context") })
 }
 
 // gormContext returns the context of the *gorm.DB db, or nil if the code does not show it. Each method for a query keeps the context.

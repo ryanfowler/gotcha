@@ -129,6 +129,9 @@ func (c *Checker) findHelper(fn *ssa.Function) *helper {
 		found.connects = found.connects.or(h.connects)
 		if found.context != h.context {
 			found.context = contextUnknown
+			if found.connects != nil && !slices.Contains(found.connects.doubts, doubtContext) {
+				found.connects.doubts = append(slices.Clip(found.connects.doubts), doubtContext)
+			}
 		}
 	}
 	if found == nil {
@@ -241,9 +244,6 @@ func (c *Checker) passedOn(fn *ssa.Function, call *ssa.Call) *helper {
 	}
 	h := &helper{pos: call.Pos()}
 	if c.GivesResponse(call) {
-		if cancelsAtReturn(fn) {
-			return nil // the end of the context closes the connection
-		}
 		InspectHTTPResp(fn, a.Value, &a)
 		h.connects = c.connectionIn(&a)
 	} else {
@@ -252,11 +252,11 @@ func (c *Checker) passedOn(fn *ssa.Function, call *ssa.Call) *helper {
 		}
 		c.InspectResource(fn, &a, h.resource)
 		c.InspectContext(&a, h.resource)
-		if a.given != nil {
-			h.context = slices.Index(fn.Params, a.given) + 1
-		} else if len(a.Assumes) > 0 || a.givenMore {
-			h.context = contextUnknown
-		}
+	}
+	if a.given != nil {
+		h.context = slices.Index(fn.Params, a.given) + 1
+	} else if len(a.Assumes) > 0 || a.givenMore {
+		h.context = contextUnknown
 	}
 	if a.Ended || a.HasUnknowns() || !a.HasTransfers() || slices.ContainsFunc(a.Releases, func(release ownedAction) bool {
 		if _, ok := release.Instr.(*ssa.Defer); ok {
@@ -289,18 +289,6 @@ func Acquired(call *ssa.Call) Acquisition {
 		}
 	}
 	return a
-}
-
-// cancelsAtReturn reports whether fn defers a call of a context.CancelFunc.
-func cancelsAtReturn(fn *ssa.Function) bool {
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			if d, ok := instr.(*ssa.Defer); ok && engine.TypeIs(types.Unalias(d.Call.Value.Type()), "context.CancelFunc") {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // HelperPos returns the position where the helper that call calls gets its value, or
