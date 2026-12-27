@@ -9,7 +9,6 @@ import (
 	"path"
 	"slices"
 	"strconv"
-	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -905,7 +904,7 @@ func (d *draft) sameError(a, b int) answer {
 	}
 	hasOwn := func(t int) bool {
 		global, ok := d.terms[t].key.v.(*ssa.Global)
-		return !ok || makesError(global) // most variables of the standard library have their own error
+		return !ok || d.outcomes.makesError(global) // most variables of the standard library have their own error
 	}
 	if !hasOwn(a) || !hasOwn(b) {
 		return unknown
@@ -916,25 +915,18 @@ func (d *draft) sameError(a, b int) answer {
 	return no
 }
 
-// makesError reports whether the declaration of a package variable makes its error, and no function init replaces it.
-func makesError(global *ssa.Global) bool {
-	for name, member := range global.Pkg.Members {
-		init, ok := member.(*ssa.Function)
-		if ok && strings.HasPrefix(name, "init#") && engine.AnyInstr(init, func(instr ssa.Instruction) bool {
-			store, ok := instr.(*ssa.Store)
-			return ok && store.Addr == global
-		}) {
-			return false
-		}
+// makesError reports whether the declaration of a package variable makes its error, and no code of the package, such as a function
+// init, replaces it.
+func (r *Results) makesError(global *ssa.Global) bool {
+	if r == nil {
+		return false
 	}
-	return engine.AnyInstr(global.Pkg.Func("init"), func(instr ssa.Instruction) bool {
-		store, ok := instr.(*ssa.Store)
-		if !ok || store.Addr != global {
-			return false
-		}
-		call, ok := store.Val.(*ssa.Call)
-		return ok && engine.SSAFuncIs(call.Call.StaticCallee(), "errors.New", "fmt.Errorf")
-	})
+	values := r.failures.globals[place{base: global}]
+	if len(values) != 1 {
+		return false
+	}
+	call, ok := values[0].(*ssa.Call)
+	return ok && engine.SSAFuncIs(call.Call.StaticCallee(), "errors.New", "fmt.Errorf")
 }
 
 func (d *draft) isNil(t int) answer {

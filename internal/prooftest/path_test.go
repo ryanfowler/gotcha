@@ -2655,6 +2655,25 @@ func get(url string) error {
 	return resp.Body.Close()
 }
 `},
+	{name: "errorsdiffer", code: `
+var errOne, errTwo = errors.New("one"), errors.New("two")
+
+func demo() { read(os.DevNull) }
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	_, err = f.Read(make([]byte, 1))
+	if err == errOne {
+		if err == errTwo {
+			return nil
+		}
+	}
+	return f.Close()
+}
+`},
 	{name: "errorreplaced", rule: report.RuleResourceLeak, code: `
 var errEnd = errors.New("end")
 
@@ -2663,6 +2682,30 @@ func init() {
 		errEnd = io.EOF
 	}
 }
+
+func demo() { read(os.DevNull) }
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	_, err = f.Read(make([]byte, 1))
+	if err == io.EOF {
+		if err == errEnd {
+			return f.Close()
+		}
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "errorreplacedbyhelper", rule: report.RuleResourceLeak, code: `
+var errEnd = errors.New("end")
+
+func init() { setEnd(io.EOF) }
+
+func setEnd(err error) { errEnd = err }
 
 func demo() { read(os.DevNull) }
 

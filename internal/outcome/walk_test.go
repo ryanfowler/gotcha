@@ -100,13 +100,10 @@ func neverSmallType(x uint8) { if int(x) > 3 { return }; if x > 100 && x < 100 {
 func neverBeyondType(x, y uint8) { if x < 0 || y > 255 { end() } }
 
 var ErrAlias = io.EOF
-var ErrOwn = errors.New("own")
-var ErrOther = errors.New("other")
 
 func wayAlias(err error) { if err == io.EOF { if err == ErrAlias { end() } } }
 func wayStandardAlias(err error) { if err == http.ErrLineTooLong { if err == httputil.ErrLineTooLong { end() } } }
 func neverFileAlias(err error) { if errors.Is(err, fs.ErrNotExist) { return }; if errors.Is(err, os.ErrNotExist) { end() } }
-func neverOwn(err error) { if err == ErrOwn { if err == ErrOther || err == io.EOF { end() } } }
 func wayNilTarget(err, target error) { if errors.Is(err, target) { if err == nil { end() } } }
 func wayNotEqual(x any) { if x != x { end() } }
 func neverUnequal(p *int) { if p != p { end() } }
