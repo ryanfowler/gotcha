@@ -413,7 +413,8 @@ func (p *Program) CallsInMain(fn *ssa.Function) (calls []ssa.CallInstruction, kn
 		return calls, known
 	}
 	obj, ok := fn.Object().(*types.Func)
-	return calls, len(calls) > 0 && ok && (obj.Signature().Recv() == nil || !p.calledByInterface(obj.Name()))
+	p.scanDynamicTargets()
+	return calls, len(calls) > 0 && ok && (obj.Signature().Recv() == nil || !p.hasTypeParamIface && !p.usedMethods[obj.Name()])
 }
 
 // IsUnused reports whether no code can call fn: it is not exported, and the package has neither a call nor another use of it.

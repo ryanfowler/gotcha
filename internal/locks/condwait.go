@@ -131,7 +131,7 @@ func (ds *deadlockState) checkCondWaitUnlocked() {
 				evidence := []report.Evidence{
 					{Pos: cs.Instr.Pos(), Label: fmt.Sprintf("sync.Cond.Wait called without holding %s", name), Kind: report.StepConflict},
 				}
-				ds.emit(fi.Fn, report.RuleCondWaitUnlocked, cs.Instr.Pos(), name,
+				ds.emitAt(cs.Instr, report.RuleCondWaitUnlocked, cs.Instr.Pos(), name,
 					fmt.Sprintf("sync.Cond.Wait called without holding %s", name),
 					fmt.Sprintf("sync.Cond.Wait is called here without holding %s (%s required); Wait unlocks its locker and will fail at runtime",
 						name, wantOp),

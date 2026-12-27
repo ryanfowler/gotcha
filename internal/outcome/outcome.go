@@ -65,6 +65,7 @@ type Results struct {
 	chains      sync.Map     // see chainsTo
 	stacks      sync.Map     // stack to the only object for it
 	ordered     sync.Map     // the instruction to its ways; see waysTo
+	runners     sync.Map     // the question to map[*ssa.Function]bool; see runnersOf
 	changers    sync.Map     // the place to map[*ssa.Function]bool; see changersOf
 	callersOnce sync.Once
 	callers     map[*ssa.Function][]*ssa.Function // see callersOf

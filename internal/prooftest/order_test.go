@@ -52,6 +52,12 @@ func (b *box) Use() {
 	}
 }
 
+type user interface{ Use() }
+
+type outer struct{ *box }
+
+func call(f func()) { f() }
+
 func run(b *box) {
 	%s
 }
@@ -92,6 +98,21 @@ func TestOrderOfCalls(t *testing.T) {
 		{name: "methodvalueagain", main: "use := b.Use; b.Use(); use(); b.Close()"},
 		{name: "methodvaluelast", main: "use := b.Use; b.Close(); use()", deadlock: true},
 		{name: "methodexpression", main: "use := (*box).Use; use(b); b.Close()"},
+		{name: "methodvaluetwice", main: "use := b.Use; use(); use(); b.Close()"},
+		{name: "methodvaluebetween", main: "use := b.Use; use(); b.Close(); use()", deadlock: true},
+		{name: "methodpromoted", main: "o := outer{b}; use := o.Use; use(); b.Close()"},
+		{name: "methodpromotedlast", main: "o := outer{b}; use := o.Use; o.Close(); use()", deadlock: true},
+		{name: "methodargument", main: "call(b.Use); b.Close()"},
+		{name: "methodargumentlast", main: "b.Close(); call(b.Use)", deadlock: true},
+		{name: "methodcaptured", main: "use := b.Use; again := func() { use() }; again(); again(); b.Close()"},
+		{name: "methodcapturedlast", main: "use := b.Use; again := func() { use() }; again(); b.Close(); again()", deadlock: true},
+		{name: "methodfield", main: "x := struct{ f func() }{b.Use}; x.f(); b.Close()"},
+		{name: "methodchosen", main: "use := b.Use; if len(os.Args) > 5 { use = func() {} }; use(); b.Close()"},
+		{name: "methodinterface", main: "var u user = b; u.Use(); b.Close()"},
+		{name: "methodinterfacelast", main: "var u user = b; b.Close(); u.Use()", deadlock: true},
+		{name: "methodgiven", main: "var once sync.Once; b.Use(); once.Do(b.Close)"},
+		{name: "methodgivenfirst", main: "var once sync.Once; once.Do(b.Close); b.Use()", deadlock: true},
+		{name: "methodgoroutine", main: "var wg sync.WaitGroup; wg.Go(func() { for !b.done.Load() {}; b.Use() }); b.Close(); wg.Wait()", deadlock: true},
 		{name: "interface", run: "var c interface{ Close() } = b; c.Close()", main: "run(b); b.Use(); b.Close()", deadlock: true},
 	}
 	files := map[string]string{"go.mod": "module example.com/demo\n\ngo 1.25\n"}
