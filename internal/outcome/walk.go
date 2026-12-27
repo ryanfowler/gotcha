@@ -96,6 +96,15 @@ const (
 //
 // If the way has an open step, Walk also looks for the sources of the values that the conditions need. This needs more time.
 func Walk[M comparable](r *Results, w Way, start M, steps Steps[M]) *Found {
+	found := walkAlone(r, w, start, steps)
+	if r == nil || w.blind || found == nil || found.Open != nil || steps.kindOf != nil || steps.decide != nil {
+		return found
+	}
+	return underCallers(r, w, start, steps, found)
+}
+
+// walkAlone is Walk for a search that does not know the calls of the function.
+func walkAlone[M comparable](r *Results, w Way, start M, steps Steps[M]) *Found {
 	found, limited := walkOnce(r, w, start, steps)
 	if r != nil && !w.blind && found != nil && found.Open == nil && steps.kindOf == nil && steps.decide == nil {
 		if open := r.doubtAround(w.Start); open != nil {

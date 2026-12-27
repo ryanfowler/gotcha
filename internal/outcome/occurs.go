@@ -462,7 +462,7 @@ func oppositeOf(want []test) []test {
 func anyOf(t types.Type, want []test) source {
 	var equal constant.Value
 	nums := numbersOf(t)
-	ordered := 0
+	ordered, isTruth := 0, false
 	for _, w := range want {
 		switch {
 		case w.typ != nil:
@@ -482,22 +482,22 @@ func anyOf(t types.Type, want []test) source {
 		case w.op != token.NEQ && w.op != token.EQL:
 			ordered++
 		}
-		if n, exact := constant.Int64Val(constant.ToInt(w.value)); exact && isInteger(t) {
+		isTruth = isTruth || w.value.Kind() == constant.Bool
+		if n, exact := constant.Int64Val(constant.ToInt(w.value)); exact {
 			nums = nums.and(numbersFor(w.op, n))
 		} else if isInteger(t) {
 			return give(Unclear)
 		}
 	}
 	switch {
+	case len(nums) == 0:
+		return give(Unclear)
 	case isInteger(t):
-		if len(nums) == 0 {
-			return give(Unclear)
-		}
 	case equal != nil:
 		if fits(equal, want) != Possible {
 			return give(Unclear)
 		}
-	case isBool(t) && len(want) > 1 && fits(constant.MakeBool(true), want) != Possible && fits(constant.MakeBool(false), want) != Possible:
+	case isTruth && len(want) > 1 && fits(constant.MakeBool(true), want) != Possible && fits(constant.MakeBool(false), want) != Possible:
 		return give(Unclear)
 	case ordered > 1:
 		return give(Unclear)

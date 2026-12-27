@@ -396,6 +396,8 @@ func (s *sources) after(p *relations, v ssa.Value, earlier string) (known []test
 		case v != nil && s.isFree(v, e.cond, e.holds):
 		case !ok || v == nil:
 			return nil, false
+		case s.areSeparate(other, v):
+			// The way knows a field of a different struct.
 		case sameExpression(other, v):
 			known = append(known, tests...)
 		case isElementOf(v, other) && fitsAll(tests, 1):
@@ -454,6 +456,29 @@ func (s *sources) isFree(v, cond ssa.Value, holds bool) bool {
 		}
 		return false
 	})
+}
+
+// areSeparate reports whether a and b are fields of two struct parameters, or two fields of one. Code of other packages can call the function
+// with any value for each of them.
+func (s *sources) areSeparate(a, b ssa.Value) bool {
+	x, fieldsX := copiedParameter(a)
+	y, fieldsY := copiedParameter(b)
+	if x == nil || y == nil || x.Parent() != y.Parent() || x == y && slices.Equal(fieldsX, fieldsY) {
+		return false
+	}
+	_, known := s.r.prog.CallsOf(x.Parent())
+	return !known
+}
+
+// copiedParameter returns the struct parameter from which the code copied the value v, and the path of fields in it, or nil.
+func copiedParameter(v ssa.Value) (*ssa.Parameter, []int) {
+	variable, fields, ok := engine.UnchangedVariable(v)
+	if !ok {
+		return nil, nil
+	}
+	original, fields := originalOf(variable, fields)
+	parameter, _ := original.(*ssa.Parameter)
+	return parameter, fields
 }
 
 // isElementOf reports whether v is an element of a list, and size the length of this list.
