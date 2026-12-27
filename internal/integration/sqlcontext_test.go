@@ -127,6 +127,16 @@ var functions = map[string]func(*sql.DB){
 	"goCloses": goCloses,
 	"rawNested": rawNested,
 	"rawNestedMaybe": rawNestedMaybe,
+	"deadlineUTC": deadlineUTC,
+	"deadlineTruncated": deadlineTruncated,
+	"deadlineChain": deadlineChain,
+	"deadlineRounded": deadlineRounded,
+	"deadlineDate": deadlineDate,
+	"deadlineLaterUTC": deadlineLaterUTC,
+	"deadlineBackAgain": deadlineBackAgain,
+	"deadlineLaterTruncated": deadlineLaterTruncated,
+	"deadlineAfterTruncated": deadlineAfterTruncated,
+	"deadlineEither": deadlineEither,
 }
 
 func query(db *sql.DB) { // proven
@@ -1910,6 +1920,110 @@ func rawNestedMaybe(db *sql.DB) { // likely
 	if _, err := conn.PrepareContext(context.Background(), "x"); err != nil {
 		return
 	}
+}
+
+func deadlineUTC(db *sql.DB) { // none
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().UTC())
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func deadlineTruncated(db *sql.DB) { // none
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Truncate(time.Second))
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func deadlineChain(db *sql.DB) { // none
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().In(time.UTC).Add(-time.Second).Local().Truncate(time.Hour).Add(0))
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func deadlineRounded(db *sql.DB) { // likely: ended before the call
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Round(2 * time.Hour))
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func deadlineDate(db *sql.DB) { // likely, released: ended before the call
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().AddDate(0, 0, -1))
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func deadlineLaterUTC(db *sql.DB) { // proven
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().UTC().Add(time.Hour).Local())
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func deadlineBackAgain(db *sql.DB) { // likely, released: ended before the call
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(time.Hour).Add(-2 * time.Hour))
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func deadlineLaterTruncated(db *sql.DB) { // likely: ended before the call
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(time.Hour).Truncate(time.Second))
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func deadlineAfterTruncated(db *sql.DB) { // likely, released: ended before the call
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Truncate(1000000 * time.Hour).Add(time.Second))
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func deadlineEither(db *sql.DB) { // likely, released: ended before the call
+	end := time.Now()
+	if os.Getenv("NO_SUCH_NAME") != "" {
+		end = end.Add(time.Hour)
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), end)
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
 }
 `
 
