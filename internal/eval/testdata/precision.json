@@ -550,7 +550,8 @@
         "file": "pkg/kubelet/pluginmanager/pluginwatcher/example_plugin.go",
         "symbol": "(*examplePlugin).Serve",
         "code": "lis, err := net.Listen(\"unix\", e.endpoint)",
-        "why": "If an unsupported service name is passed, Serve returns an error without closing lis."
+        "why": "If an unsupported service name is passed, Serve returns an error without closing lis.",
+        "proven": true
       },
       {
         "rule": "http-body-leak",
