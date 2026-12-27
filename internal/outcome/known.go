@@ -422,6 +422,44 @@ func (m *memory) constTerm(value constant.Value, typ string) int {
 
 func (m *memory) number(n int64) int { return m.constTerm(constant.MakeInt64(n), "") }
 
+// originalOf returns the value, and the path of fields in it, from which the code copied the fields of a variable that does not change: after
+// a := c and b := c, a.mode and b.mode are both c.mode. leavesOf has the same values.
+func originalOf(variable *ssa.Alloc, fields []int) (ssa.Value, []int) {
+	for range maxCopies {
+		copied := storedStruct(variable)
+		if copied == nil {
+			break
+		}
+		original, outer, ok := engine.UnchangedVariable(copied)
+		if !ok {
+			if _, isLoad := copied.(*ssa.UnOp); isLoad {
+				break // each load of a variable that changes is a different value
+			}
+			return copied, fields
+		}
+		variable, fields = original, slices.Concat(fields, outer)
+	}
+	return variable, fields
+}
+
+// storedStruct returns the struct that the code stores in the variable, or nil.
+func storedStruct(variable *ssa.Alloc) ssa.Value {
+	if _, isStruct := engine.Deref(variable.Type()).Underlying().(*types.Struct); !isStruct {
+		return nil
+	}
+	for _, ref := range *variable.Referrers() {
+		if store, ok := ref.(*ssa.Store); ok && store.Addr == variable {
+			if _, isConst := store.Val.(*ssa.Const); !isConst {
+				return store.Val
+			}
+		}
+	}
+	return nil
+}
+
+// maxCopies is the number of copies that originalOf follows.
+const maxCopies = 8
+
 // term returns the term of v at this place of the way.
 func (d *draft) term(v ssa.Value) int {
 	if _, ok := v.(*ssa.Alloc); ok {
@@ -454,11 +492,12 @@ func (d *draft) term(v ssa.Value) int {
 			return d.termOf(errorKey(global), nil)
 		}
 		if variable, fields, ok := engine.UnchangedVariable(x); ok && (len(fields) > 0 || !tracked(variable)) {
+			original, fields := originalOf(variable, fields)
 			path := ""
 			for _, field := range fields {
 				path += "." + strconv.Itoa(field)
 			}
-			return d.termOf(termKey{op: opField, v: variable, s: path}, nil)
+			return d.termOf(termKey{op: opField, v: original, s: path}, nil)
 		}
 		if field, ok := x.X.(*ssa.FieldAddr); ok && engine.TypeIs(field.X.Type(), "*net/http.Response") {
 			if variable, ok := engine.FieldVar(field); ok && variable.Name() == "StatusCode" && !d.setsStatus {
@@ -1165,7 +1204,7 @@ func (d *draft) mark(q question) {
 			results = storedTo(variable)
 		}
 		for _, v := range results {
-			// The number that a function such as Read gives does not tell if there is an error. See the documentation of io.Reader.
+			// The number that a method such as Read gives does not tell if there is an error. See the documentation of io.Reader.
 			if result, ok := v.(*ssa.Extract); ok && !(q.ask == asksNumber && givesCount(result)) {
 				d.markErrors(result)
 			}
@@ -1173,10 +1212,18 @@ func (d *draft) mark(q question) {
 	}
 }
 
-// givesCount reports whether result is the first result, a number, of a function without source here.
+// givesCount reports whether result is the first result, a number, of a function without source here, and does not tell if there is an error.
+// A function that writes, or that reads a given number of bytes, gives an error exactly if the number is too small.
 func givesCount(result *ssa.Extract) bool {
 	call, ok := result.Tuple.(*ssa.Call)
-	return ok && result.Index == 0 && isInteger(result.Type()) && (call.Call.IsInvoke() || fromStandard(call.Call.StaticCallee()))
+	if !ok || result.Index != 0 || !isInteger(result.Type()) {
+		return false
+	}
+	name := engine.CalleeOf(&call.Call)
+	if name == nil || strings.HasPrefix(name.Name(), "Write") || engine.FuncIs(name, "io.ReadFull", "io.ReadAtLeast", "io.CopyN") {
+		return false
+	}
+	return call.Call.IsInvoke() || fromStandard(call.Call.StaticCallee())
 }
 
 // markErrors marks the errors of the call that gives result: its other results often tell if there is an error.

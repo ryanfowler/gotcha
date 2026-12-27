@@ -979,7 +979,8 @@
         "file": "cmd/ftp-server-driver.go",
         "symbol": "(*ftpDriver).PutFile",
         "code": "defer stopFn(n, err)",
-        "why": "The trace of the request never shows the error."
+        "why": "The trace of the request never shows the error.",
+        "proven": true
       },
       {
         "rule": "deferred-nil-error",
@@ -993,14 +994,16 @@
         "file": "cmd/sftp-server-driver.go",
         "symbol": "(*sftpDriver).Filecmd",
         "code": "defer stopFn(0, err)",
-        "why": "The trace of the request never shows the error."
+        "why": "The trace of the request never shows the error.",
+        "proven": true
       },
       {
         "rule": "deferred-nil-error",
         "file": "cmd/sftp-server-driver.go",
         "symbol": "(*sftpDriver).Filelist",
         "code": "defer stopFn(0, err)",
-        "why": "The trace of the request never shows the error."
+        "why": "The trace of the request never shows the error.",
+        "proven": true
       },
       {
         "rule": "lost-field-write",
@@ -1270,16 +1273,14 @@
         "file": "tsdb/repair.go",
         "symbol": "repairBadIndexVersion",
         "code": "repl, err := os.Create(filepath.Join(d, \"index.repaired\"))",
-        "why": "If the code cannot open the broken index, the function returns and does not close the new file.",
-        "proven": true
+        "why": "If the code cannot open the broken index, the function returns and does not close the new file."
       },
       {
         "rule": "resource-leak",
         "file": "tsdb/repair.go",
         "symbol": "repairBadIndexVersion",
         "code": "broken, err := os.Open(filepath.Join(d, indexFilename))",
-        "why": "If the copy fails, the function returns and does not close the file.",
-        "proven": true
+        "why": "If the copy fails, the function returns and does not close the file."
       },
       {
         "rule": "shutdown-without-wait",
@@ -1447,7 +1448,8 @@
         "file": "cmd/dev/stgenfiles/main.go",
         "symbol": "generateFiles",
         "code": "fd, err := os.Open(srcname)",
-        "why": "generateFiles opens srcname and never closes fd on any return path."
+        "why": "generateFiles opens srcname and never closes fd on any return path.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
@@ -1462,7 +1464,8 @@
         "file": "cmd/infra/ursrv/serve/serve.go",
         "symbol": "(*CLI).Run",
         "code": "internalListener, err := net.Listen(\"tcp\", cli.ListenInternal)",
-        "why": "If initializing GeoIP fails, Run returns the error without closing internalListener."
+        "why": "If initializing GeoIP fails, Run returns the error without closing internalListener.",
+        "proven": true
       },
       {
         "rule": "resource-leak",

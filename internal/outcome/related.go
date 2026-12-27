@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -114,39 +115,72 @@ func (p *relations) relates(to *ssa.BasicBlock) bool {
 	return false
 }
 
+// resultsBefore returns the results of the earlier branches in passed that have a relation to branch.
+func (p *relations) resultsBefore(branch *ssa.If, passed string) map[*ssa.If]bool {
+	var results map[*ssa.If]bool
+	for at := 0; at < len(passed); at += 2 {
+		number := int(passed[at])<<8 | int(passed[at+1])
+		if p.before(number>>1, branch.Block().Index) {
+			if results == nil {
+				results = make(map[*ssa.If]bool)
+			}
+			b := p.fn.Blocks[number>>1]
+			results[b.Instrs[len(b.Instrs)-1].(*ssa.If)] = number&1 == 0
+		}
+	}
+	return results
+}
+
 // maxRelated is the number of blocks of a function for which a state has an index of two bytes.
 const maxRelated = 1 << 15
 
 func (s *sources) relatedOf(fn *ssa.Function) *relations {
-	if known, ok := s.r.related.Load(fn); ok {
+	return s.relationsIn(stack{fn: fn}, &s.r.related, s.originsOf)
+}
+
+// relatedWithErrors is relatedOf for a search that also goes into the calls whose errors the branches examine.
+func (s *sources) relatedWithErrors(fn *ssa.Function) *relations {
+	calls := s.calls
+	if calls != nil && calls.fn != fn {
+		calls = nil
+	}
+	return s.relationsIn(stack{fn: fn, up: calls}, &s.r.withErrors, func(cond ssa.Value) []any {
+		state := s.stateOfCondition(cond)
+		return append(slices.Clip(state), s.rootsOf(cond, calls)...)
+	})
+}
+
+func (s *sources) relationsIn(key stack, all *sync.Map, stateOf func(cond ssa.Value) []any) *relations {
+	fn := key.fn
+	if known, ok := all.Load(key); ok {
 		return known.(*relations)
 	}
 	known := &relations{fn: fn, origins: make(map[int][]any), uses: make(map[int][]bool)}
 	if len(fn.Blocks) < maxRelated {
-		all, readers := make(map[int][]any), make(map[any][]int)
+		origins, readers := make(map[int][]any), make(map[any][]int)
 		for _, b := range fn.Blocks {
 			if branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If); ok {
-				all[b.Index] = s.originsOf(branch.Cond)
-				for _, origin := range all[b.Index] {
+				origins[b.Index] = stateOf(branch.Cond)
+				for _, origin := range origins[b.Index] {
 					readers[origin] = append(readers[origin], b.Index)
 				}
 			}
 		}
-		for i, origins := range all {
+		for i, own := range origins {
 			related := make(map[int]bool)
-			for _, origin := range origins {
+			for _, origin := range own {
 				for _, j := range readers[origin] {
 					related[j] = true
 				}
 			}
 			delete(related, i)
 			if len(related) > 0 {
-				known.origins[i] = origins
+				known.origins[i] = own
 				known.uses[i] = leading(fn, func(b *ssa.BasicBlock) bool { return related[b.Index] })
 			}
 		}
 	}
-	s.r.related.Store(fn, known)
+	all.Store(key, known)
 	return known
 }
 
@@ -177,6 +211,35 @@ func (p *relations) with(state string, from, to *ssa.BasicBlock) string {
 	}
 	out.WriteString(entry)
 	return out.String()
+}
+
+// earlier returns the part of the state with the branches that have a relation to branch.
+func (p *relations) earlier(state string, branch *ssa.If) string {
+	out := ""
+	for at := 0; at < len(state); at += 2 {
+		index := (int(state[at])<<8 | int(state[at+1])) >> 1
+		if p.before(index, branch.Block().Index) {
+			out += state[at : at+2]
+		}
+	}
+	return out
+}
+
+// result is the result of a condition.
+type result struct {
+	cond  ssa.Value
+	holds bool
+}
+
+// results returns the results of the branches in a state.
+func (p *relations) results(state string) []result {
+	var out []result
+	for at := 0; at < len(state); at += 2 {
+		number := int(state[at])<<8 | int(state[at+1])
+		b := p.fn.Blocks[number>>1]
+		out = append(out, result{b.Instrs[len(b.Instrs)-1].(*ssa.If).Cond, number&1 == 0})
+	}
+	return out
 }
 
 // around returns the state of a run that gets to the block from: the results of the conditions around it. open is a later branch on the way
@@ -254,7 +317,8 @@ func (s *sources) decide(p *relations, branch *ssa.If, state string, d *draft, q
 	if isFromRequest(cond) {
 		return none
 	}
-	if step, list := iteration(cond); list != nil && isTrue {
+	earlier := p.earlier(state, branch)
+	if step, list := iterationOf(cond); list != nil && isTrue {
 		// The first iteration needs an element, and the loop ends after the last one.
 		b := branch.Block()
 		var can [2]Possibility
@@ -263,19 +327,12 @@ func (s *sources) decide(p *relations, branch *ssa.If, state string, d *draft, q
 				can[1-step] = Possible
 				break
 			}
-			found := s.length(list, []test{{op: op, value: constant.MakeInt64(0)}})
+			found := s.lengthAfter(p, list, op, earlier)
 			if can[(step+i)%2] = max(found.can, Unclear); found.can == Possible {
 				s.needs = slices.Concat(s.needs, found.needs)
 			}
 		}
 		return can
-	}
-	earlier := ""
-	for at := 0; at < len(state); at += 2 {
-		index := (int(state[at])<<8 | int(state[at+1])) >> 1
-		if p.before(index, branch.Block().Index) {
-			earlier += state[at : at+2]
-		}
 	}
 	var can [2]Possibility
 	for i := range can {
@@ -290,10 +347,10 @@ func (s *sources) decide(p *relations, branch *ssa.If, state string, d *draft, q
 // condition tells if cond can have the result holds after the earlier branches of the way.
 func (s *sources) condition(p *relations, cond ssa.Value, holds bool, earlier string) source {
 	cond, holds = engine.PeelNot(cond, holds)
-	key := asked{v: cond, want: strconv.FormatBool(holds) + earlier, in: s.calls}
+	key := asked{v: cond, want: strconv.FormatBool(holds) + earlier, in: s.calls, now: s.now}
 	known, ok := s.known(key)
 	if !ok {
-		inner := &sources{r: s.r, active: make(map[asked]bool), level: s.level, calls: s.calls, brief: s.brief}
+		inner := s.inside(s.calls)
 		known = costed{source: inner.examine(p, cond, holds, earlier)}
 		known.low = inner.low
 		s.keep(key, known)
@@ -304,18 +361,12 @@ func (s *sources) condition(p *relations, cond ssa.Value, holds bool, earlier st
 
 func (s *sources) examine(p *relations, cond ssa.Value, holds bool, earlier string) source {
 	v, want, isTest := testOf(cond, holds)
-	for at := 0; at < len(earlier); at += 2 {
-		number := int(earlier[at])<<8 | int(earlier[at+1])
-		block := p.fn.Blocks[number>>1]
-		other, known, ok := testOf(block.Instrs[len(block.Instrs)-1].(*ssa.If).Cond, number&1 == 0)
-		switch {
-		case !ok || !isTest:
-			return give(Unclear)
-		case sameExpression(other, v):
-			want = append(slices.Clone(want), known...)
-		case !s.isSibling(other, v, known):
+	if earlier != "" {
+		known, ok := s.after(p, v, earlier)
+		if !ok || !isTest {
 			return give(Unclear)
 		}
+		want = append(want, known...)
 	}
 	var found source
 	if isTest {
@@ -331,11 +382,74 @@ func (s *sources) examine(p *relations, cond ssa.Value, holds bool, earlier stri
 	return found
 }
 
-// iteration returns the list, or the map, for the condition of a statement such as for range list, and the step to an iteration.
-func iteration(cond ssa.Value) (step int, list ssa.Value) {
+// startsRange reports whether the condition of the block b starts an iteration of a statement such as for range list. The block has a different
+// name if the statement has at most one iteration.
+func startsRange(b *ssa.BasicBlock) bool {
+	return b.Comment == "rangeindex.loop" || len(b.Succs) == 2 && b.Succs[0].Comment == "rangeindex.body"
+}
+
+// after returns the tests that v fulfills after the earlier branches of the way. ok is false if one of them tells something else about v.
+func (s *sources) after(p *relations, v ssa.Value, earlier string) (known []test, ok bool) {
+	for _, e := range p.results(earlier) {
+		other, tests, ok := testOf(e.cond, e.holds)
+		switch {
+		case !ok || v == nil:
+			return nil, false
+		case s.areSeparate(other, v):
+			// The way knows a field of a different struct.
+		case sameExpression(other, v):
+			known = append(known, tests...)
+		case isElementOf(v, other) && fitsAll(tests, 1):
+			// The list has an element, and this tells nothing about the element.
+		case !s.isSibling(other, v, tests):
+			return nil, false
+		}
+	}
+	return known, true
+}
+
+// areSeparate reports whether a and b are fields of two struct parameters, or two fields of one. Code of other packages can call the function
+// with any value for each of them.
+func (s *sources) areSeparate(a, b ssa.Value) bool {
+	x, fieldsX := copiedParameter(a)
+	y, fieldsY := copiedParameter(b)
+	if x == nil || y == nil || x.Parent() != y.Parent() || x == y && slices.Equal(fieldsX, fieldsY) {
+		return false
+	}
+	_, known := s.r.prog.CallsOf(x.Parent())
+	return !known
+}
+
+// copiedParameter returns the struct parameter from which the code copied the value v, and the path of fields in it, or nil.
+func copiedParameter(v ssa.Value) (*ssa.Parameter, []int) {
+	variable, fields, ok := engine.UnchangedVariable(v)
+	if !ok {
+		return nil, nil
+	}
+	original, fields := originalOf(variable, fields)
+	parameter, _ := original.(*ssa.Parameter)
+	return parameter, fields
+}
+
+// isElementOf reports whether v is an element of a list, and size the length of this list.
+func isElementOf(v, size ssa.Value) bool {
+	call, ok := size.(*ssa.Call)
+	load, ok2 := v.(*ssa.UnOp)
+	if !ok || !ok2 || load.Op != token.MUL {
+		return false
+	}
+	builtin, ok := call.Call.Value.(*ssa.Builtin)
+	element, ok2 := load.X.(*ssa.IndexAddr)
+	return ok && ok2 && builtin.Name() == "len" && sameExpression(element.X, call.Call.Args[0])
+}
+
+func fitsAll(want []test, n int64) bool { return fits(constant.MakeInt64(n), want) == Possible }
+
+// iterationOf returns the list, or the map, for the condition of a statement such as for range list, and the step to an iteration.
+func iterationOf(cond ssa.Value) (step int, list ssa.Value) {
 	switch x := cond.(type) {
 	case *ssa.BinOp:
-		if call, ok := x.Y.(*ssa.Call); ok && x.Op == token.LSS && x.Block().Comment == "rangeindex.loop" {
+		if call, ok := x.Y.(*ssa.Call); ok && x.Op == token.LSS && startsRange(x.Block()) {
 			if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "len" {
 				return 0, call.Call.Args[0]
 			}
@@ -369,17 +483,20 @@ func (s *sources) isSibling(other, v ssa.Value, known []test) bool {
 // maxCalled is the number of calls through which originsOf looks for the state that a function reads.
 const maxCalled = 2
 
-func (s *sources) originsOf(v ssa.Value) []any {
-	if known, ok := s.r.origins.Load(v); ok {
+func (s *sources) originsOf(v ssa.Value) []any { return s.r.originsOf(v) }
+
+func (r *Results) originsOf(v ssa.Value) []any {
+	if known, ok := r.origins.Load(v); ok {
 		return known.([]any)
 	}
-	origins := originsOf(v)
-	s.r.origins.Store(v, origins)
+	origins := originsOf(v, nil)
+	r.origins.Store(v, origins)
 	return origins
 }
 
-// originsOf returns the state from which the code calculates v: the places that it reads, the values that calls give, and parameters.
-func originsOf(v ssa.Value) []any {
+// originsOf returns the state from which the code calculates v: the places that it reads, the values that calls give, and parameters. It does
+// not look at a call for which free is true. free can be nil.
+func originsOf(v ssa.Value, free func(*ssa.Call) bool) []any {
 	var origins []any
 	add := func(origin any) {
 		if !slices.Contains(origins, origin) {
@@ -414,14 +531,25 @@ func originsOf(v ssa.Value) []any {
 		case *ssa.Extract:
 			if call, ok := x.Tuple.(*ssa.Call); ok {
 				visit(call, depth)
+			} else if next, ok := x.Tuple.(*ssa.Next); ok && x.Index == 0 && !next.IsString {
+				visit(next.Iter.(*ssa.Range).X, depth) // the map decides if there is an element
+			} else if lookup, ok := x.Tuple.(*ssa.Lookup); ok {
+				add(originOfLookup(lookup))
 			} else {
 				add(x.Tuple)
 			}
+		case *ssa.Lookup:
+			add(originOfLookup(x))
+			visit(x.X, depth)
+			visit(x.Index, depth)
 		case *ssa.Phi:
 			for _, edge := range x.Edges {
 				visit(edge, depth)
 			}
 		case *ssa.Call:
+			if free != nil && free(x) {
+				return
+			}
 			if place := atomicLoad(x); place != nil {
 				add(place)
 				return
@@ -474,6 +602,24 @@ func localOf(addr ssa.Value) *ssa.Alloc {
 			return nil
 		}
 	}
+}
+
+// lookupOrigin is the entry of a map with a key: one lookup can tell if there is an entry, and a different one can give its value.
+type lookupOrigin struct{ list, key any }
+
+func originOfLookup(x *ssa.Lookup) lookupOrigin {
+	identity := func(v ssa.Value) any {
+		switch x := v.(type) {
+		case *ssa.Const:
+			return x.String()
+		case *ssa.UnOp:
+			if place := loadedPlace(x); place != nil {
+				return place
+			}
+		}
+		return v
+	}
+	return lookupOrigin{identity(x.X), identity(x.Index)}
 }
 
 // callOrigin is a function or a method with the constants in its arguments: data.GetOk("name") and data.GetOk("period") give different

@@ -80,13 +80,13 @@ func selected(v ssa.Value) []premise {
 	return premises
 }
 
-// given is value for a value that a different place gives to the one that a condition reads.
-func (s *sources) given(v ssa.Value, want []test) source {
-	found := s.value(v, want)
-	if _, isConst := v.(*ssa.Const); found.can == Possible && !isConst {
-		own := premise{v: v, want: want}
-		if isBool(v.Type()) && len(want) == 1 {
-			own = premiseOf(v, fits(constant.MakeBool(true), want) == Possible) // the value that a comparison examines
+// given is valueOfHeld for a value that a different place gives to the one that a condition reads.
+func (s *sources) given(h held, want []test) source {
+	found := s.valueOfHeld(h, want)
+	if _, isConst := h.v.(*ssa.Const); found.can == Possible && !isConst {
+		own := premise{v: h.v, want: want}
+		if isBool(h.v.Type()) && len(want) == 1 {
+			own = premiseOf(h.v, fits(constant.MakeBool(true), want) == Possible) // the value that a comparison examines
 		}
 		found.premises = append(slices.Clip(found.premises), own)
 	}
@@ -142,14 +142,11 @@ func iterations(cond ssa.Value) (size ssa.Value, start constant.Value, ok bool) 
 	if !ok {
 		return nil, nil, false
 	}
-	for _, edge := range phi.Edges {
-		k, isConst := edge.(*ssa.Const)
-		if !isConst || k.Value == nil || k.Value.Kind() != constant.Int {
-			continue
-		}
-		return x.Y, constant.BinaryOp(k.Value, token.ADD, before), true
+	first := firstValue(phi)
+	if first == nil || first.Value == nil || first.Value.Kind() != constant.Int {
+		return nil, nil, false
 	}
-	return nil, nil, false
+	return x.Y, constant.BinaryOp(first.Value, token.ADD, before), true
 }
 
 // Exclude reports whether the conditions around the instructions of the way a, and those of the way b, possibly exclude each other: they
@@ -258,7 +255,7 @@ func (s *sources) madeWith(object *ssa.Alloc, key engine.FieldKey, value premise
 	found := give(Impossible)
 	for _, store := range s.r.uses().stores[key] {
 		if store.Addr.(*ssa.FieldAddr).X == ssa.Value(object) {
-			found = found.or(s.under(in(s, nil, func() source { return s.given(store.Val, value.want) }), around(store)))
+			found = found.or(s.under(s.given(held{store.Val, store, s.startOf(store.Parent())}, value.want), around(store)))
 		}
 	}
 	if zero := zeroValue(value.v.Type()); zero != nil && !setsNext(object, key) {

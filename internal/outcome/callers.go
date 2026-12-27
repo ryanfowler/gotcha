@@ -1,0 +1,351 @@
+package outcome
+
+import (
+	"go/constant"
+	"go/token"
+	"slices"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+)
+
+// This file compares the conditions on a way with those around the calls of its function. If other code cannot call the function, one of
+// the known calls must permit the way:
+//
+//	func Run(c *config) {
+//		if c.enabled {
+//			open(c)
+//		}
+//	}
+//
+//	func open(c *config) {
+//		f, err := os.Open(c.name)
+//		...
+//		if !c.enabled {
+//			return // no run gets here
+//		}
+
+// callFact is what a run knows at a call: the result of a condition, or the value that the caller stores in a field of an argument.
+type callFact struct {
+	value   ssa.Value // that the tests are about, or nil if the search does not know what the condition tells
+	tests   []test
+	origins []any
+}
+
+// chain has the calls that lead to a function, the last one first, and what a run then knows.
+type chain struct {
+	calls []*ssa.CallCommon
+	in    []*ssa.Function // that each of the calls runs
+	facts []callFact
+}
+
+const (
+	maxChains = 64 // for one function
+	maxChain  = 6  // calls
+)
+
+// chainsTo returns the chains of calls to fn, or nil if other code can call fn, or if no run gets to fn.
+func (r *Results) chainsTo(fn *ssa.Function) []chain {
+	if known, ok := r.chains.Load(fn); ok {
+		return known.([]chain)
+	}
+	var chains []chain
+	var add func(fn *ssa.Function, c chain) bool
+	add = func(fn *ssa.Function, c chain) bool {
+		calls, known := r.prog.CallsOf(fn)
+		if !known || len(c.calls) == maxChain {
+			if !r.prog.IsUnused(fn) {
+				chains = append(chains, c)
+			}
+			return len(chains) < maxChains
+		}
+		for _, call := range calls {
+			caller := call.Parent()
+			if caller == fn || slices.Contains(c.in, caller) {
+				continue // a different call starts the recursion
+			}
+			next := chain{append(slices.Clip(c.calls), call.Common()), append(slices.Clip(c.in), fn), nil}
+			next.facts = slices.Concat(c.facts, r.factsAt(call, next))
+			if !add(caller, next) {
+				return false
+			}
+		}
+		return true
+	}
+	if _, known := r.prog.CallsOf(fn); known {
+		add(fn, chain{})
+	}
+	r.chains.Store(fn, chains)
+	return chains
+}
+
+// factsAt returns what a run knows at the call, the last one of the chain c.
+func (r *Results) factsAt(call ssa.CallInstruction, c chain) []callFact {
+	var facts []callFact
+	stored := make(map[any]bool)
+	for b := call.Block(); b != nil; b = b.Idom() {
+		for _, instr := range slices.Backward(b.Instrs) {
+			store, ok := instr.(*ssa.Store)
+			if !ok || !engine.Dominates(store, call) {
+				continue
+			}
+			field, ok := store.Addr.(*ssa.FieldAddr)
+			if place := placeAt(store.Addr); ok && place != nil && !stored[place] && slices.Contains(call.Common().Args, field.X) {
+				stored[place] = true
+				if k, ok := store.Val.(*ssa.Const); ok && (k.Value != nil || k.IsNil()) {
+					facts = append(facts, callFact{nil, []test{{op: token.EQL, value: k.Value}}, []any{place}})
+				}
+			}
+		}
+	}
+	conditionsAt(call, func(branch *ssa.If, holds bool) {
+		origins := r.outerOrigins(c, call.Parent(), branch.Cond)
+		if len(origins) == 0 || slices.ContainsFunc(origins, func(origin any) bool { return stored[origin] }) {
+			return
+		}
+		known := callFact{origins: origins}
+		if step, list := iterationOf(branch.Cond); list != nil {
+			if holds != (step == 0) {
+				return // the end of a loop tells nothing
+			}
+			known.value, known.tests = list, []test{{op: token.GTR, value: constant.MakeInt64(0)}}
+		} else if v, tests, ok := testOf(branch.Cond, holds); ok {
+			known.value, known.tests = v, tests
+		}
+		facts = append(facts, known)
+	})
+	return facts
+}
+
+// conditionsAt is engine.Conditions, but also knows a condition directly before a loop around the call.
+func conditionsAt(call ssa.Instruction, visit func(branch *ssa.If, holds bool)) {
+	engine.Conditions(call, visit)
+	for b := call.Block(); b != nil; b = b.Idom() {
+		var before []*ssa.BasicBlock
+		for _, pred := range b.Preds {
+			if !b.Dominates(pred) {
+				before = append(before, pred)
+			}
+		}
+		if len(b.Preds) == 1 || len(before) != 1 {
+			continue
+		}
+		if branch, ok := before[0].Instrs[len(before[0].Instrs)-1].(*ssa.If); ok && branch.Block().Succs[0] != branch.Block().Succs[1] {
+			visit(branch, branch.Block().Succs[0] == b)
+		}
+	}
+}
+
+// outerOrigins returns the state that decides v, a value of the function fn: the fields and the variables, and the parameters of the first
+// function of the chain. The result of a call has no place, because a different call can give a different one. The arguments do not decide
+// the data that a file or a server gives.
+func (r *Results) outerOrigins(c chain, fn *ssa.Function, v ssa.Value) []any {
+	return r.outerOf(c, fn, originsOf(v, r.givesOutsideData))
+}
+
+// givesOutsideData reports whether the call gives data from outside of the program, as os.ReadFile does.
+func (r *Results) givesOutsideData(call *ssa.Call) bool {
+	named := engine.CalleeOf(&call.Call)
+	return named != nil && named.Pkg() != nil && engine.IsStdlibPkg(named.Pkg().Path()) && r.failures.canFail(&call.Call)
+}
+
+// outerOf returns the places of outerOrigins for the origins of a value.
+func (r *Results) outerOf(c chain, fn *ssa.Function, all []any) []any {
+	var origins []any
+	for _, origin := range all {
+		switch x := origin.(type) {
+		case engine.FieldKey, *ssa.Global:
+			origins = append(origins, x)
+		case *ssa.Parameter:
+			if x.Parent() != fn {
+				continue // of a function that v calls
+			}
+			if arg := c.argument(x); arg != nil {
+				origins = append(origins, r.outerOrigins(c, arg.Parent(), arg)...)
+			} else {
+				origins = append(origins, x)
+			}
+		}
+	}
+	return origins
+}
+
+// argument returns the value that the calls of the chain give to the parameter x, or nil.
+func (c chain) argument(x *ssa.Parameter) ssa.Value {
+	i := slices.Index(c.in, x.Parent())
+	if i < 0 {
+		return nil
+	}
+	call, ok := c.calls[i], false
+	at := slices.Index(x.Parent().Params, x)
+	if ok = !call.IsInvoke() && at < len(call.Args); !ok {
+		return nil
+	}
+	if _, isConst := call.Args[at].(*ssa.Const); isConst {
+		return nil
+	}
+	return call.Args[at]
+}
+
+// permits reports whether the branch of the called function can have the result holds in a run with the facts of the chain.
+func (r *Results) permits(c chain, branch *ssa.If, holds bool) bool {
+	if len(c.facts) == 0 {
+		return true
+	}
+	var origins []any
+	switch free, isError := r.isFreeError(c, branch, holds); {
+	case free, !isError && r.outside(branch.Cond, branch.Block()):
+		return true
+	case isError:
+		origins = r.outerOf(c, branch.Parent(), r.originsOf(branch.Cond))
+	default:
+		origins = r.outerOrigins(c, branch.Parent(), branch.Cond)
+	}
+	var needed []test
+	v, tests, isTest := testOf(branch.Cond, holds)
+	if step, list := iterationOf(branch.Cond); list != nil {
+		if holds != (step == 0) {
+			return true
+		}
+		v, tests, isTest = list, []test{{op: token.GTR, value: constant.MakeInt64(0)}}, true
+	}
+	for _, known := range c.facts {
+		if !share(known.origins, origins) {
+			continue
+		}
+		if !isTest || known.value != nil && !r.sameInChain(c, known.value, v) || known.value == nil && (len(known.tests) == 0 || !slices.Contains(known.origins, loadedPlace(v))) {
+			return false // the search does not know what the one condition tells about the other
+		}
+		needed = append(needed, known.tests...)
+	}
+	if len(needed) == 0 || !slices.ContainsFunc(tests, func(t test) bool { return !containsTest(needed, t) }) {
+		return true
+	}
+	return r.newSources().value(v, append(needed, tests...)).can == Possible
+}
+
+// isFreeError reports whether the test of an error in the branch can have the result holds for each argument that the facts of the chain
+// permit. A file can always be missing. The caller can exclude a success only if it knows more about the arguments than which value they do
+// not have. isError is false if the branch tests no error.
+func (r *Results) isFreeError(c chain, branch *ssa.If, holds bool) (free, isError bool) {
+	fails, other, otherStep, isError := r.errorSides(nil, branch, question{})
+	if !isError || holds != (otherStep == 0) {
+		return fails, isError
+	}
+	cond, _ := engine.PeelNot(branch.Cond, true)
+	test, _ := errorTestOf(cond)
+	call := callOf(lastValue(test.err))
+	if !other || call == nil || !r.givesOutsideData(call) {
+		return false, true
+	}
+	origins := r.outerOf(c, branch.Parent(), r.originsOf(cond))
+	return !slices.ContainsFunc(c.facts, func(known callFact) bool { return share(known.origins, origins) && !known.permitsSuccess() }), true
+}
+
+// permitsSuccess reports whether the fact only excludes some values, or tells that a call succeeded.
+func (f callFact) permitsSuccess() bool {
+	if f.value == nil || len(f.tests) == 0 {
+		return false
+	}
+	succeeded := isError(f.value.Type())
+	return every(f.tests, func(t test) bool { return (t.op == token.EQL) == succeeded })
+}
+
+func containsTest(tests []test, t test) bool {
+	return slices.ContainsFunc(tests, func(other test) bool {
+		return other.op == t.op && other.typ == t.typ && (other.value == t.value ||
+			other.value != nil && t.value != nil && other.value.Kind() == t.value.Kind() && constant.Compare(other.value, token.EQL, t.value))
+	})
+}
+
+// sameInChain is sameExpression for values of two functions of the chain.
+func (r *Results) sameInChain(c chain, a, b ssa.Value) bool {
+	resolve := func(v ssa.Value) ssa.Value {
+		for range maxChain {
+			p, ok := v.(*ssa.Parameter)
+			if !ok {
+				break
+			}
+			arg := c.argument(p)
+			if arg == nil {
+				break
+			}
+			v = arg
+		}
+		return v
+	}
+	return sameExpression(resolve(a), resolve(b))
+}
+
+// excludes returns the first condition of a run to the instruction to that no call of its function permits, or nil.
+func (r *Results) excludes(to ssa.Instruction) *Open {
+	var open *Open
+	for _, c := range r.chainsTo(to.Parent()) {
+		excluded := r.excludedAt(c, to)
+		if excluded == nil {
+			return nil
+		}
+		open = excluded
+	}
+	return open
+}
+
+// excludedAt is excludes for one chain.
+func (r *Results) excludedAt(c chain, to ssa.Instruction) *Open {
+	var open *Open
+	engine.Conditions(to, func(branch *ssa.If, holds bool) {
+		if !r.permits(c, branch, holds) {
+			open = &Open{Branch: branch, Holds: holds}
+		}
+	})
+	return open
+}
+
+// underCallers returns found, a run of the way w, if one of the calls of its function permits it. Otherwise it looks for a different run,
+// and adds an open step if there is none.
+func underCallers[M comparable](r *Results, w Way, start M, steps Steps[M], found *Found) *Found {
+	var open *Open
+	b := w.Start.Block
+	for _, c := range r.chainsTo(b.Parent()) {
+		if excluded := r.excludedAt(c, b.Instrs[0]); excluded != nil {
+			open = excluded
+			continue
+		}
+		var blocked *Open
+		permitted := make(map[[2]int]bool)
+		permits := func(from, to *ssa.BasicBlock) bool {
+			branch, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If)
+			if !ok || from.Succs[0] == from.Succs[1] {
+				return true
+			}
+			key := [2]int{from.Index, to.Index}
+			can, ok := permitted[key]
+			if !ok {
+				can = r.permits(c, branch, from.Succs[0] == to)
+				permitted[key] = can
+			}
+			return can
+		}
+		for i := 1; i < len(found.Path) && blocked == nil; i++ {
+			if from, to := found.Path[i-1], found.Path[i]; slices.Contains(from.Succs, to) && !permits(from, to) {
+				blocked = &Open{Branch: from.Instrs[len(from.Instrs)-1].(*ssa.If), Holds: from.Succs[0] == to}
+			}
+		}
+		if blocked == nil {
+			return found
+		}
+		other := w
+		other.Blocked = func(from, to *ssa.BasicBlock) bool {
+			return w.Blocked != nil && w.Blocked(from, to) || !permits(from, to)
+		}
+		if again := walkAlone(r, other, start, steps); again != nil && again.Open == nil {
+			return again
+		}
+		open = blocked
+	}
+	if open != nil {
+		found.Open = open
+	}
+	return found
+}

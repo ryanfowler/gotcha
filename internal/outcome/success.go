@@ -49,7 +49,7 @@ func (f *failures) updateSuccess(fn *ssa.Function) bool {
 	common := newAnswers()
 	find := func(allows func(facts.FailureNeed) bool) bool {
 		return (&runs{view: &view{f: f, fn: fn, depth: 1, allows: allows}, fn: fn, succeeds: true, answers: common}).
-			reach(Place{fn.Blocks[0], 0}, nil, nil, true)
+			reach(Place{fn.Blocks[0], 0}, before{}, nil, true)
 	}
 	found := success{possible: true}
 	// Most functions need nothing. For the others, the second search finds the conditions that can be necessary.
@@ -91,7 +91,7 @@ func (w *view) findSuccess(fn *ssa.Function, allows func(need facts.FailureNeed)
 		defer w.f.r.keepMemory(s.memory)
 	}
 	// Without an answer from the second search, the one from the first search counts.
-	return s.reach(Place{fn.Blocks[0], 0}, nil, nil, true) || s.limited
+	return s.reach(Place{fn.Blocks[0], 0}, before{}, nil, true) || s.limited
 }
 
 // givesNil reports whether ret can give no error, if the run gets to it by the step at and knows known at the start of the block.
@@ -103,7 +103,7 @@ func (s *runs) givesNil(ret *ssa.Return, at step, known *Known) bool {
 	if load, ok := v.(*ssa.UnOp); ok && !s.keepsAfter(load.X, (*runs).isAvoidable) {
 		return false
 	}
-	if s.memory != nil {
+	if s.memory != nil && known != nil {
 		d := s.memory.atEnd(known, ret.Block())
 		if a := d.isNil(d.term(v)); a != unknown {
 			return a == yes
@@ -228,6 +228,10 @@ func (s *runs) successKind(branch *ssa.If, at step) (kind Kind, first, blocked i
 			return First, 1 - otherStep, -1
 		}
 		return All, 0, -1
+	}
+	if s.view.sources != nil {
+		kind, first = s.usualKind(branch, nil, question{})
+		return kind, first, -1 // the walk then asks for the sources of the values
 	}
 	if test, ok := cond.(*ssa.BinOp); ok && (test.Op == token.EQL || test.Op == token.NEQ) {
 		if values, compared := s.compare(test); compared {
@@ -420,6 +424,10 @@ func (w *view) valueSucceeds(v ssa.Value, method string, args []ssa.Value) bool 
 	if p, ok := v.(*ssa.Parameter); ok && !w.checked {
 		// A field can have the parameter of a helper, which nobody knows.
 		return p.Parent() != w.fn && p.Parent() != w.fn.Parent() || w.asks(facts.FailureNeed{Kind: facts.NeedsFailure, Method: method}, p)
+	}
+	if _, isParam := types.Unalias(t).(*types.TypeParam); method != "" && !isParam && !types.IsInterface(t) {
+		// The values of the field can have a type without the method.
+		return w.functionSucceeds(methodOfType(w.f.r.prog.SSA.Pkg, t, method), append([]ssa.Value{v}, args...))
 	}
 	if values := inField(v); len(values) > 0 {
 		if slices.Contains(w.fields, v) || len(w.fields) >= maxObjectDepth {

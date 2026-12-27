@@ -193,6 +193,8 @@ func (s *S) Fatal(tb testing.TB) int {
 	return 0
 }
 
+func New(n int) *S { return &S{n: n} }
+
 func (s *S) Log(tb testing.TB) int {
 	s.mu.Lock()
 	if s.n > 0 {

@@ -1983,7 +1983,21 @@ The analysis changed in these ways:
   analyzes the packages of these conditions again, and decides them. Thus no finding depends on a condition that gotcha did not examine.
 - Four races of the corpus had a proof before, and are now `likely`. All four are real defects. In three of them (minio), gotcha cannot
   follow the check of the signature of a request. In nats-server, the way compares two values from a map. gotcha also does not follow a
-  pointer to a package variable that the code gives to a helper. In total, 83 findings of the corpus are `proven`.
+  pointer to a package variable that the code gives to a helper.
+- The leak and error rules use this definition too. Before, a condition on the way prevented a proof unless something outside of the program
+  decided it. Now, gotcha looks for a source of each value that the way needs, also in the functions that the way calls. It follows the one
+  object of the run, through the callers and the stores, and compares the conditions that depend on each other: two results of one call,
+  the parts of one response, or the length of one list.
+- A way that cannot occur does not count: a loop over a list that is always empty, a step for which the results of one call exclude each
+  other, or a function that never succeeds for these values. A leak of a response that needs a rare status names this status.
+- If other code cannot call a function, one of its known calls must permit the way: gotcha compares the conditions around the call with the
+  conditions in the function. What a caller knows about a name does not tell if a file or a server gives an error, or which data it gives.
+  Two copies of a struct have the same fields, and a loop over a list has no iterations directly after the code
+  removes all elements from it.
+- With these changes, the corpus has the same findings, and 86 of them are `proven`. Five proofs are new: three `deferred-nil-error` findings
+  in minio, and two `resource-leak` findings in syncthing. Two proofs of real leaks in prometheus (`tsdb/repair.go`) are lost: gotcha does
+  not show that the list from `blockDirs` can have an element. The analysis executes 1.4% more instructions for badger, 3.8% more for
+  prometheus, and 0.9% fewer for gotcha.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

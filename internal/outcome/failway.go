@@ -35,6 +35,11 @@ type view struct {
 	fields []ssa.Value
 	// wider has the answers of a view that allows more, or is nil. A call that cannot fail there cannot fail here.
 	wider map[callAt]bool
+	// sources has the calls through which the search came to the function, if it knows the sources of the values, or is nil; see possible.go.
+	sources *sources
+	at      *ssa.Call // the call that callFails examines, or nil
+	// passed has the results of the branches before the call that have a relation to it. It is only for a view with sources.
+	passed map[*ssa.If]bool
 }
 
 type callAt struct {
@@ -213,6 +218,10 @@ func isEmpty(v ssa.Value) bool {
 
 // fulfils reports whether the argument v fulfils the condition need of a called function.
 func (w *view) fulfils(v ssa.Value, need facts.FailureNeed) bool {
+	return w.surelyFulfils(v, need) || w.sources != nil && w.at != nil && w.sources.isPossible(v, need, w.at)
+}
+
+func (w *view) surelyFulfils(v ssa.Value, need facts.FailureNeed) bool {
 	switch need.Kind {
 	case facts.NeedsFailure:
 		return w.fails(v, need.Field, need.Method)

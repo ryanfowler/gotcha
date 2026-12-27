@@ -324,6 +324,8 @@ func leavesOf(v ssa.Value) []ssa.Value {
 			}
 		case *ssa.FieldAddr:
 			visit(x.X)
+		case *ssa.Alloc:
+			visit(storedStruct(x))
 		case *ssa.Convert:
 			visit(x.X)
 		case *ssa.MakeInterface:

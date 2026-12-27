@@ -2,6 +2,7 @@ package outcome
 
 import (
 	"fmt"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"path/filepath"
@@ -62,9 +63,17 @@ type Results struct {
 	usesOnce    sync.Once
 	packageUses *packageUses // see uses
 	sources     sync.Map     // asked to costed
+	exact       sync.Map     // sources for an exact search; see held.go
+	chains      sync.Map     // see chainsTo
 	stacks      sync.Map     // stack to the only object for it
-	origins     sync.Map     // ssa.Value to []any; see originsOf
-	related     sync.Map     // *ssa.Function to *relations
+	changers    sync.Map     // the place to map[*ssa.Function]bool; see changersOf
+	callersOnce sync.Once
+	callers     map[*ssa.Function][]*ssa.Function // see callersOf
+	dynamic     map[string][]*ssa.Function        // the functions that call an interface or a function value; see dynamicKey
+	origins     sync.Map                          // ssa.Value to []any; see originsOf
+	related     sync.Map                          // *ssa.Function to *relations
+	states      sync.Map                          // *ssa.Call to []any; see stateOf
+	withErrors  sync.Map                          // *ssa.Function to *relations; see relatedWithErrors
 
 	replaced sync.Map // ssa.Instruction to bool; see isReplaced
 
@@ -75,6 +84,8 @@ type Results struct {
 type branchInfo struct {
 	first       int  // the step that starts an iteration, if isLoop is true
 	isLoop      bool // see iterates
+	isExamined  bool // see isExaminedLoop
+	isEmpty     bool // the loop never has an iteration; see isAlwaysEmpty and isEmptied
 	stopsAt     int  // the step that always ends with a panic or with the end of the process, or -1
 	alwaysAsked bool // each run of the function gets to the branch
 	never       int  // the step that the package never takes, because its code settles the condition, or -1; see engine.Program.Settled
@@ -91,9 +102,16 @@ func (r *Results) branchOf(branch *ssa.If) *branchInfo {
 	} else if ok {
 		info.never = 0
 	}
-	info.first, info.isLoop = r.iterates(branch)
-	if step, list := iteration(branch.Cond); list != nil && info.never < 0 && r.isNeverSet(list) {
-		info.never = step
+	if info.first, info.isLoop = r.iterates(branch); info.isLoop {
+		info.isExamined = r.isExaminedLoop(branch)
+	}
+	list := listOfLoop(branch)
+	info.isEmpty = list != nil && isAlwaysEmpty(list)
+	if step, list := iterationOf(branch.Cond); list != nil {
+		info.isEmpty = info.isEmpty || isEmptied(list)
+		if info.never < 0 && r.isNeverSet(list) {
+			info.never = step
+		}
 	}
 	if first, second := r.fails(b.Succs[0]), r.fails(b.Succs[1]); first != second {
 		if second {
@@ -131,7 +149,7 @@ type Open struct {
 func (r *Results) kindOf(d *draft, branch *ssa.If, q question) (kind Kind, first int) {
 	b := branch.Block()
 	if i, ok := r.loopStep(branch); ok {
-		if d != nil && !d.hasFreeSource(branch.Cond) {
+		if d != nil && (r.branchOf(branch).isExamined || !d.hasFreeSource(branch.Cond)) {
 			return Ends, i
 		}
 		return Loop, i
@@ -237,12 +255,12 @@ func search[M comparable](r *Results, w Way, end func(ssa.Instruction) bool, sta
 }
 
 // usualStatus returns the only answer to the question q for a usual status, if q is about the status of a response. A server can also send
-// a different status, such as 101, thus the other answer is possible. But a way with it has no proof.
+// a different status, thus the other answer is possible. See status.go for the runs that need it.
 func (d *draft) usualStatus(q question) (holds, ok bool) {
 	if key := d.terms[q.about].key; q.ask != asksNumber || key.op != opStatus || !d.isServerStatus(key) {
 		return false, false
 	}
-	usual := d.numbers(q.about).and(numbers{{200, 999}})
+	usual := d.numbers(q.about).and(usualStatuses)
 	in, out := len(usual.and(q.nums)) > 0, len(usual.and(q.nums.others())) > 0
 	return in != q.inverse, in != out
 }
@@ -438,7 +456,10 @@ func (r *Results) doubtOf(b *ssa.BasicBlock, isBrief bool) doubtOfBlock {
 		} else {
 			open, d.found = s.wayInto(nil, b.Instrs[0], nil, nil)
 		}
-		if d.needs = s.needs; open != nil {
+		if d.needs = s.needs; open == nil && d.found {
+			open = r.excludes(b.Instrs[0])
+		}
+		if open != nil {
 			d.text = Doubt(r.pass.Fset, open)
 		}
 	}
@@ -500,6 +521,91 @@ func (r *Results) iterates(branch *ssa.If) (iteration int, ok bool) {
 		return iteration, startsLoop(b) && x.Call.Signature().Recv() != nil && args == 1
 	}
 	return 0, false
+}
+
+// isExaminedLoop reports whether a condition before the loop with the branch reads the field or the package variable that decides if the loop has
+// an iteration. A walk knows the conditions about local values; see hasFreeSource.
+func (r *Results) isExaminedLoop(branch *ssa.If) bool {
+	if _, isCall := branch.Cond.(*ssa.Call); isCall {
+		return false
+	}
+	places := slices.DeleteFunc(slices.Clone(r.originsOf(branch.Cond)), func(origin any) bool {
+		switch origin.(type) {
+		case engine.FieldKey, *ssa.Global, *ssa.Parameter:
+			return false
+		}
+		return true
+	})
+	if len(places) == 0 {
+		return false
+	}
+	loop := branch.Block()
+	return slices.ContainsFunc(loop.Parent().Blocks, func(b *ssa.BasicBlock) bool {
+		other, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+		return ok && b != loop && share(places, r.originsOf(other.Cond)) && leadsTo(b, loop) && !leadsTo(loop, b)
+	})
+}
+
+// listOfLoop returns the call that gives the list, or the number, for a statement such as for range list, if a function gives it directly.
+func listOfLoop(branch *ssa.If) *ssa.Call {
+	cond := branch.Cond
+	if _, list := iterationOf(cond); list != nil {
+		call, _ := list.(*ssa.Call)
+		return call
+	}
+	if x, ok := cond.(*ssa.BinOp); ok && x.Op == token.LSS && branch.Block().Succs[0].Comment == "rangeint.body" {
+		call, _ := x.Y.(*ssa.Call)
+		return call
+	}
+	return nil
+}
+
+// isAlwaysEmpty reports whether each return statement of the function that the call runs gives an empty list, or the number 0.
+func isAlwaysEmpty(call *ssa.Call) bool {
+	callee := call.Call.StaticCallee()
+	return callee != nil && callee.Recover == nil && len(callee.Blocks) > 0 && callee.Signature.Results().Len() == 1 && every(callee.Blocks, func(b *ssa.BasicBlock) bool {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok {
+			return true
+		}
+		if x, ok := ret.Results[0].(*ssa.MakeMap); ok {
+			return len(*x.Referrers()) == 1 && len(*call.Referrers()) == 1 // no code adds an entry
+		}
+		return isEmptyList(ret.Results[0])
+	})
+}
+
+// isEmptyList reports whether v is a slice without elements, a nil map, or a number that is not positive.
+func isEmptyList(v ssa.Value) bool {
+	switch x := v.(type) {
+	case *ssa.Const:
+		return x.IsNil() || x.Value != nil && x.Value.Kind() == constant.Int && constant.Sign(x.Value) <= 0
+	case *ssa.Slice:
+		if end, ok := x.High.(*ssa.Const); ok {
+			return end.Int64() == 0
+		}
+		array, ok := engine.Deref(x.X.Type()).Underlying().(*types.Array)
+		return ok && array.Len() == 0
+	}
+	return false
+}
+
+// isEmptied reports whether the code removes all elements from the list directly before it reads the list, as in s.items = s.items[:0].
+func isEmptied(list ssa.Value) bool {
+	load, ok := list.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL {
+		return false
+	}
+	before := load.Block().Instrs
+	for _, instr := range slices.Backward(before[:slices.Index(before, ssa.Instruction(load))]) {
+		switch x := instr.(type) {
+		case *ssa.Store:
+			return sameExpression(x.Addr, load.X) && isEmptyList(x.Val)
+		case ssa.CallInstruction:
+			return false // the call can add elements
+		}
+	}
+	return false
 }
 
 // startsLoop reports whether block b asks for each iteration of a loop statement. A condition in an iteration can also end

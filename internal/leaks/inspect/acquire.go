@@ -226,6 +226,8 @@ type leakWitness struct {
 	path []*ssa.BasicBlock
 	// Open is a step of the path that possibly no run takes. It is nil if a run surely takes the path.
 	Open *outcome.Open
+	// Status names the unusual status that the server must send, or is ""; see outcome.Found.
+	Status string
 }
 
 // Doubts returns the conditions that possibly prevent the path of w, as the assumptions of a finding.
@@ -563,7 +565,7 @@ func (a Acquisition) SearchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 	switch {
 	case found != nil:
 		ret := found.End.(*ssa.Return)
-		return &leakWitness{ret: ret, Pos: ret.Pos(), path: found.Path, Open: found.Open}, "", token.NoPos
+		return &leakWitness{ret: ret, Pos: ret.Pos(), path: found.Path, Open: found.Open, Status: found.Status}, "", token.NoPos
 	case unknownUse.IsValid():
 		return nil, "unknown: ownership handed to unknown use", unknownUse
 	}
