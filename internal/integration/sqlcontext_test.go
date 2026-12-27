@@ -2207,10 +2207,13 @@ func TestOpen(t *testing.T) {
 
 // TestContextsReleaseSQL compares the confidence of resource-leak with what really occurs when the context of a query or of a transaction ends.
 func TestContextsReleaseSQL(t *testing.T) {
-	clitest.Module(t, map[string]string{"main.go": sqlContexts, "main_test.go": sqlContextRun, "dep/dep.go": sqlContextsDep})
-	out, err := exec.Command("go", "test", "-count=1", "-vet=off", "-parallel=64", "-v", ".").CombinedOutput()
+	t.Parallel()
+	dir := clitest.WriteModule(t, map[string]string{"main.go": sqlContexts, "main_test.go": sqlContextRun, "dep/dep.go": sqlContextsDep})
+	cmd := exec.Command("go", "test", "-count=1", "-vet=off", "-parallel=64", "-v", ".")
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	compareKept(t, sqlContexts, string(out), clitest.JSONReport(t, "--enable=resource-leak", ".").Findings)
+	compareKept(t, sqlContexts, string(out), clitest.JSONReportIn(t, dir, "--enable=resource-leak", ".").Findings)
 }

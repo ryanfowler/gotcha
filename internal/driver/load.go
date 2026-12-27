@@ -31,19 +31,23 @@ func normalTags(tags string) string {
 
 // load asks the go command for the packages and their dependencies. The text tags
 // is a result of normalTags.
-func load(ctx context.Context, patterns []string, tests bool, tags string) (*loaded, error) {
+func load(ctx context.Context, dir string, patterns []string, tests bool, tags string) (*loaded, error) {
 	var flags []string
 	if tags != "" { // an empty flag would hide the tags of GOFLAGS
 		flags = []string{"-tags=" + tags}
 	}
 	mode := packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
 		packages.NeedImports | packages.NeedDeps | packages.NeedModule | packages.NeedTypesSizes
-	all, err := packages.Load(&packages.Config{Context: ctx, Mode: mode, Env: goListEnv(), BuildFlags: flags, Tests: tests}, patterns...)
+	all, err := packages.Load(&packages.Config{Context: ctx, Dir: dir, Mode: mode, Env: goListEnv(), BuildFlags: flags, Tests: tests}, patterns...)
 	if err != nil {
 		return nil, err
 	}
 	if len(all) == 0 {
-		return nil, fmt.Errorf("no packages match %s%s", strings.Join(patterns, " "), moduleHint("."))
+		hintDir := dir
+		if hintDir == "" {
+			hintDir = "."
+		}
+		return nil, fmt.Errorf("no packages match %s%s", strings.Join(patterns, " "), moduleHint(hintDir))
 	}
 
 	// With tests, the loader gives a package p two times: alone, and
@@ -168,7 +172,7 @@ func loadErrors(pkgs []*packages.Package) string {
 //
 // The modules of dependencies do not count: the root must not change
 // when the user also names a package of a dependency.
-func sourceRoot(pkgs []*packages.Package) string {
+func sourceRoot(pkgs []*packages.Package, dir string) string {
 	root := ""
 	for _, pkg := range pkgs {
 		if pkg.Module == nil || !pkg.Module.Main || pkg.Module.Dir == "" {
@@ -184,7 +188,11 @@ func sourceRoot(pkgs []*packages.Package) string {
 		}
 	}
 	if root == "" {
-		root, _ = os.Getwd()
+		if dir != "" {
+			root = dir
+		} else {
+			root, _ = os.Getwd()
+		}
 	}
 	return root
 }

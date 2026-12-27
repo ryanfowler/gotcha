@@ -50,9 +50,10 @@ func Write(t *testing.T, path, content string) {
 	}
 }
 
-// Module writes a Go module with the given files to a new directory and makes
-// it the working directory. It adds a default go.mod only if files has none.
-func Module(t *testing.T, files map[string]string) string {
+// WriteModule writes a Go module with the given files to a new directory and
+// returns its path without changing the process working directory, so tests can
+// run in parallel. It adds a default go.mod only if files has none.
+func WriteModule(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
 	// The go command gives the real path of the module directory.
@@ -70,6 +71,14 @@ func Module(t *testing.T, files map[string]string) string {
 		}
 		Write(t, path, content)
 	}
+	return dir
+}
+
+// Module writes a Go module with the given files to a new directory and makes
+// it the working directory. It adds a default go.mod only if files has none.
+func Module(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := WriteModule(t, files)
 	t.Chdir(dir)
 	return dir
 }
@@ -77,15 +86,27 @@ func Module(t *testing.T, files map[string]string) string {
 // Run executes one gotcha CLI invocation and returns the exit status and output.
 func Run(t *testing.T, args ...string) (status int, stdout, stderr string) {
 	t.Helper()
+	return RunIn(t, "", args...)
+}
+
+// RunIn executes one gotcha CLI invocation in dir and returns the exit status and output.
+func RunIn(t *testing.T, dir string, args ...string) (status int, stdout, stderr string) {
+	t.Helper()
 	var out, errOut bytes.Buffer
-	status = cli.Run(t.Context(), args, &out, &errOut)
+	status = cli.RunInDir(t.Context(), dir, args, &out, &errOut)
 	return status, out.String(), errOut.String()
 }
 
 // JSONReport runs gotcha with --format=json and decodes the report.
 func JSONReport(t *testing.T, args ...string) report.Report {
 	t.Helper()
-	_, out, errOut := Run(t, append([]string{"--format=json"}, args...)...)
+	return JSONReportIn(t, "", args...)
+}
+
+// JSONReportIn runs gotcha in dir with --format=json and decodes the report.
+func JSONReportIn(t *testing.T, dir string, args ...string) report.Report {
+	t.Helper()
+	_, out, errOut := RunIn(t, dir, append([]string{"--format=json"}, args...)...)
 	var rep report.Report
 	if err := json.Unmarshal([]byte(out), &rep); err != nil {
 		t.Fatalf("%v\n%s%s", err, out, errOut)
