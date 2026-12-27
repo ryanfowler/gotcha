@@ -40,11 +40,11 @@ func demo() {
 }
 
 func open() (*box, error) {
-	path, err := os.Getwd()
+	path, err := os.ReadFile("/proc/self/stat")
 	if err != nil {
 		return nil, err
 	}
-	return &box{path: path}, nil
+	return &box{path: string(path)}, nil
 }
 `},
 	{name: "withsuccesshelper", rule: report.RuleSelfDeadlock, shows: "deadlock", code: `
@@ -84,7 +84,13 @@ func open() (*box, error) {
 	return &box{path: path}, nil
 }
 
-func temp() (string, error) { return os.Getwd() }
+func temp() (string, error) {
+	path, err := os.ReadFile("/proc/self/stat")
+	if err != nil {
+		return "", err
+	}
+	return string(path), nil
+}
 `},
 	{name: "withsuccessinner", rule: report.RuleSelfDeadlock, shows: "deadlock", code: `
 type box struct {
@@ -123,8 +129,15 @@ func open() (*box, error) {
 	return &box{path: path}, nil
 }
 
-func inner() (string, error) { return os.Getwd() }
-func temp() (string, error)  { return inner() }
+func inner() (string, error) {
+	path, err := os.ReadFile("/proc/self/stat")
+	if err != nil {
+		return "", err
+	}
+	return string(path), nil
+}
+
+func temp() (string, error) { return inner() }
 `},
 	{name: "withsuccesschecked", rule: report.RuleSelfDeadlock, shows: "deadlock", code: `
 type box struct {
@@ -160,18 +173,18 @@ func open() (*box, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Chdir(path); err != nil {
+	if err := os.Chdir("."); err != nil {
 		return nil, err
 	}
 	return &box{path: path}, nil
 }
 
 func temp() (string, error) {
-	path, err := os.Getwd()
+	path, err := os.ReadFile("/proc/self/stat")
 	if err != nil {
 		return "", err
 	}
-	return path, nil
+	return string(path), nil
 }
 `},
 	// The helper gives the value only together with an error.
@@ -351,11 +364,8 @@ func open() (*box, error) {
 }
 
 func temp() (string, error) {
-	info, err := os.Stat(".")
-	if err != nil {
-		return "", err
-	}
-	if uint32(info.Mode())&0o700 == 0o700 {
+	number, _ := strconv.Atoi(os.Getenv("NUMBER"))
+	if uint32(number)&0o700 != 0o700 {
 		return "all", nil
 	}
 	return "", nil

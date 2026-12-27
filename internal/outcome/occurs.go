@@ -1253,30 +1253,15 @@ func (s *sources) result(call *ssa.Call, index int, want []test) source {
 	if index := textIndexes[nameOf(callee)]; index != nil {
 		return s.textIndex(call, index, want)
 	}
-	if !s.outsideCall(call, make(map[ssa.Value]bool)) || !s.from(call) {
-		return give(Unclear)
-	}
-	switch call.Type().Underlying().(type) {
-	case *types.Tuple, *types.Basic, *types.Slice, *types.Map:
-	default:
-		if callee != nil && notNil(want) != Possible {
-			return give(Unclear) // most functions, such as a constructor, never give nil without an error
-		}
-	}
 	t := typeOfResult(call, index)
-	if len(s.siblings(call, index)) > 0 {
-		if isInteger(t) && !parsesNumber(call) {
-			return give(Unclear) // the error often tells about a count, as for io.ReadFull
-		}
-		if len(want) == 1 && want[0].op == token.EQL && fits(zeroConstant(t), want) == Possible {
-			return give(Unclear) // the other results tell if there is a value
-		}
+	if !isError(t) && inputs.HasSSAFunc(callee) && slices.ContainsFunc(want, func(t test) bool { return t.value == nil }) {
+		return give(Unclear) // flag.Int never gives nil, and os.ReadFile does this only with an error
+	}
+	if !s.outsideCall(call, index, make(map[ssa.Value]bool)) || !s.from(call) {
+		return give(Unclear)
 	}
 	if parsesNumber(call) && index == 0 {
 		return ofSize(call, t, want)
-	}
-	if index == 0 && isCount(call) && !hasNumber(numbers{{0, 1}}, want) {
-		return give(Unclear) // the count has limits, such as the length of a buffer
 	}
 	return anyOf(t, want)
 }
@@ -1304,13 +1289,6 @@ func ofSize(call *ssa.Call, t types.Type, want []test) source {
 		}
 	}
 	return anyOf(t, want)
-}
-
-// isCount reports whether the first result of the call is a number with an error, from the standard library or from an interface, as for a
-// method Read.
-func isCount(call *ssa.Call) bool {
-	results := call.Call.Signature().Results()
-	return results.Len() == 2 && isInteger(results.At(0).Type()) && isError(results.At(1).Type()) && (call.Call.IsInvoke() || fromStandard(call.Call.StaticCallee()))
 }
 
 // siblings returns what the way knows about the other results of the call.
@@ -1871,7 +1849,8 @@ func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
 	case *ssa.ChangeInterface:
 		return is(x.X)
 	case *ssa.Convert:
-		return is(x.X)
+		// float64(n) is never 0.5, and string(r) is never "ab".
+		return (isInteger(x.Type()) || !isInteger(x.X.Type())) && is(x.X)
 	case *ssa.Slice:
 		if s.ofLength && x.High == nil && isArray(engine.Deref(x.X.Type())) {
 			return false // the elements can have any value, but not the length
@@ -1897,7 +1876,7 @@ func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
 			if own := s.calleesOf(tuple); len(own) > 0 {
 				return s.wideResult(tuple, own, x.Index, seen)
 			}
-			return s.outsideCall(tuple, seen) && s.from(tuple)
+			return s.outsideCall(tuple, x.Index, seen) && s.from(tuple)
 		case *ssa.Next:
 			iter, ok := tuple.Iter.(*ssa.Range)
 			return ok && x.Index > 0 && is(iter.X)
@@ -1915,7 +1894,7 @@ func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
 		if own := s.calleesOf(x); len(own) > 0 {
 			return s.wideResult(x, own, 0, seen)
 		}
-		return s.outsideCall(x, seen) && s.from(x)
+		return s.outsideCall(x, 0, seen) && s.from(x)
 	case *ssa.UnOp:
 		if x.Op == token.ARROW {
 			return is(x.X)
@@ -2007,69 +1986,40 @@ func (s *sources) wideStore(place any, seen map[ssa.Value]bool) bool {
 	})
 }
 
-// The packages of the standard library whose functions give data from outside of the program. The other ones calculate with their
-// arguments.
-var outsidePackages = []string{"os", "io", "bufio", "net", "time", "math/rand", "crypto/rand", "database/sql", "encoding", "flag", "syscall"}
+// inputs has the functions of the standard library that give data from outside of the program, and whose result can have each value of its type.
+// A function with a limited result is not here: time.Now().Month() is never 13. Also not here are the functions with a reader, because the
+// reader possibly has a fixed text. The functions of package flag give a pointer to the value.
+var inputs = engine.NewFuncSet(map[string]string{
+	"os":   "Getenv LookupEnv ReadFile",
+	"flag": "Arg String Bool Int Int64 Uint Uint64 Float64 Duration",
+})
 
-// outsideCall reports whether a function of a different package, or one that the package does not know, gives the results of the call.
-// seen has the values that the search examines now, because an argument can depend on the call.
-func (s *sources) outsideCall(call *ssa.Call, seen map[ssa.Value]bool) bool {
-	outside := func(v ssa.Value) bool { return s.wide(v, seen) }
-	if slices.ContainsFunc(call.Call.Args, isFromRequest) || call.Call.IsInvoke() && isFromRequest(call.Call.Value) {
+// outsideCall reports whether the result of the call with the index can have each value, because the function reads it from outside, or
+// calculates it from an argument from outside in a way that the search knows. seen has the values that the search examines now, because an
+// argument can depend on the call.
+func (s *sources) outsideCall(call *ssa.Call, index int, seen map[ssa.Value]bool) bool {
+	if slices.ContainsFunc(call.Call.Args, isFromRequest) {
 		return false // see isAboutRequest
 	}
-	if slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool { return isError(arg.Type()) }) {
-		return false // the result depends on the error, about which the way knows more
-	}
-	if slices.ContainsFunc(call.Call.Args, readsResponse) {
-		return false // such as http.StatusText
-	}
-	named := engine.CalleeOf(&call.Call)
-	if call.Call.StaticCallee() == nil {
-		if named != nil && named.Pkg() != nil && named.Pkg().Path() == "context" {
-			return outside(call.Call.Value)
+	for _, other := range s.siblings(call, index) {
+		// Without a success, the call gives no value. The way knows about the success only from a test of the last result.
+		success := constant.Value(nil)
+		if !isError(typeOfResult(call, other.index)) {
+			success = constant.MakeBool(true)
 		}
-		return !s.r.prog.KnowsCallees(call)
-	}
-	if named == nil || named.Pkg() == nil || call.Call.StaticCallee().Origin() != nil && s.isOwnCall(call) {
-		return false // the search does not go into a generic function of the package
-	}
-	path := named.Pkg().Path()
-	if !engine.IsStdlibPkg(path) {
-		return true
-	}
-	if engine.SSAFuncIs(call.Call.StaticCallee(), "strconv.ParseBool", "strconv.Atoi", "strconv.ParseInt", "strconv.ParseUint") {
-		return outside(call.Call.Args[0])
-	}
-	if path == "strings" {
-		return s.textCall(call, seen)
-	}
-	if !s.canRead(call) {
-		return false
-	}
-	if named.Name() == "IsZero" {
-		return false
-	}
-	return slices.ContainsFunc(outsidePackages, func(from string) bool { return path == from || strings.HasPrefix(path, from+"/") })
-}
-
-// readsResponse reports whether the code calculates v from a field of a response, and not from its body.
-func readsResponse(v ssa.Value) bool {
-	seen := make(map[ssa.Value]bool)
-	var visit func(v ssa.Value) bool
-	visit = func(v ssa.Value) bool {
-		if seen[v] || len(seen) > maxDepth {
+		if index > 0 || fits(success, other.want) != Possible {
 			return false
 		}
-		seen[v] = true
-		if addr, ok := v.(*ssa.FieldAddr); ok {
-			if key, ok := engine.ResolveFieldKey(addr); ok && isResponseField(key) {
-				return key.FieldName != "Body"
-			}
-		}
-		return slices.ContainsFunc(operandsOf(v), visit)
 	}
-	return visit(v)
+	switch callee := call.Call.StaticCallee(); {
+	case inputs.HasSSAFunc(callee):
+		return true
+	case parsesNumber(call) || nameOf(callee) == "strconv.ParseBool":
+		return s.wide(call.Call.Args[0], seen)
+	case call.Call.IsInvoke() && engine.TypeIs(call.Call.Value.Type(), "context.Context"):
+		return s.wide(call.Call.Value, seen)
+	}
+	return s.textCall(call, seen)
 }
 
 // isFromRequest reports whether the code calculates v from an HTTP request.

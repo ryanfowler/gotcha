@@ -210,8 +210,8 @@ func (s *sources) partOf(x *ssa.Slice, outside func(ssa.Value) bool) bool {
 	return s.withText(changed(s.text, func(text string) string { return strings.Repeat("x", int(low)) + text }), func() bool { return outside(x.X) })
 }
 
-// boundOf returns the constant place v of a part, and 0 for nil. n is -1 if a function that read the text gives the place. ok is false for a
-// different place.
+// boundOf returns the constant place v of a part, and 0 for nil. n is -1 if a function that reads into a []byte gives the place: a different
+// function possibly finds the place in the text. ok is false for each other place.
 func boundOf(v ssa.Value) (n int64, ok bool) {
 	switch x := v.(type) {
 	case nil:
@@ -220,9 +220,16 @@ func boundOf(v ssa.Value) (n int64, ok bool) {
 		return x.Int64(), true
 	case *ssa.Extract:
 		call, _ := resultOf(x)
-		return -1, call != nil && x.Index == 0 && isInteger(x.Type()) && givesError(call.Call.Signature())
+		return -1, call != nil && x.Index == 0 && isInteger(x.Type()) && givesError(call.Call.Signature()) && readsInto(call)
 	}
 	return 0, false
+}
+
+// readsInto reports whether call gives a []byte to a method of an interface or to a function of the standard library.
+func readsInto(call *ssa.Call) bool {
+	return (call.Call.IsInvoke() || fromStandard(call.Call.StaticCallee())) && slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
+		return !isString(arg.Type()) && isCharacters(arg.Type())
+	})
 }
 
 func changed(text *string, change func(string) string) *string {
@@ -287,19 +294,4 @@ func (s *sources) textIndex(call *ssa.Call, index func(text, part string) int, w
 		}
 	}
 	return give(Unclear)
-}
-
-// canRead reports whether call, which reads a line from a reader, can give the example. Other functions can give each text.
-func (s *sources) canRead(call *ssa.Call) bool {
-	if s.text == nil {
-		return true
-	}
-	switch nameOf(call.Call.StaticCallee()) {
-	case "(*bufio.Scanner).Text", "(*bufio.Scanner).Bytes", "(*bufio.Reader).ReadLine":
-		return s.text != eachText && !strings.ContainsAny(*s.text, "\r\n")
-	case "(*bufio.Reader).ReadString", "(*bufio.Reader).ReadBytes", "(*bufio.Reader).ReadSlice":
-		end, ok := call.Call.Args[1].(*ssa.Const)
-		return ok && s.text != eachText && strings.IndexByte(*s.text, byte(end.Int64())) == len(*s.text)-1 && *s.text != ""
-	}
-	return true
 }
