@@ -1789,6 +1789,637 @@ func size(mode string) string {
 	return dir
 }
 `},
+	// After a panic, a result without a name is nil.
+	{name: "lostpanic", rule: report.RuleDeferredError, shows: "panic", code: `
+func demo() {
+	if Run(func() { panic("failed") }) == nil {
+		panic("there was a panic, but the error is nil")
+	}
+}
+
+func Run(f func()) error {
+	var err error
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	f()
+	return err
+}
+`},
+	{name: "lostpanicresult", rule: report.RuleDeferredError, shows: "panic", code: `
+func demo() {
+	if Run(func() error { panic("failed") }) == nil {
+		panic("there was a panic, but the error is nil")
+	}
+}
+
+func Run(f func() error) error {
+	if f == nil {
+		return nil
+	}
+	var err error
+	defer func() {
+		r := recover()
+		if r == nil {
+			return
+		}
+		err = fmt.Errorf("panic: %v, %s", r, debug.Stack())
+	}()
+	if err := f(); err != nil {
+		return fmt.Errorf("run: %w", err)
+	}
+	return err
+}
+`},
+	{name: "lostpanicnever", rule: report.RuleDeferredError, code: `
+func demo() { run(func() {}) }
+
+func run(f func()) error {
+	var err error
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	f()
+	return err
+}
+`},
+	{name: "lostpanictold", rule: report.RuleDeferredError, code: `
+func demo() { Run(func() { panic("failed") }) }
+
+func Run(f func()) error {
+	var err error
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Println("stopped", r)
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	f()
+	return err
+}
+`},
+	{name: "lostpanicrethrown", rule: report.RuleDeferredError, code: `
+func demo() {
+	defer func() { recover() }()
+	Run(func() { panic("failed") })
+}
+
+func Run(f func()) error {
+	var err error
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+			panic(r)
+		}
+	}()
+	f()
+	return err
+}
+`},
+	{name: "lostpanicflag", rule: report.RuleDeferredError, code: `
+func demo() {
+	var done bool
+	if Run(func() { panic("failed") }, &done); !done {
+		fmt.Println("not done")
+	}
+}
+
+func Run(f func(), done *bool) error {
+	var err error
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	f()
+	*done = true
+	return err
+}
+`},
+	{name: "lostpanicbefore", rule: report.RuleDeferredError, code: `
+func demo() {
+	var failed bool
+	Run(func() { panic("failed") }, &failed)
+	fmt.Println(failed)
+}
+
+func Run(f func(), failed *bool) error {
+	var err error
+	done := false
+	defer func() {
+		*failed = !done
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	f()
+	done = true
+	return err
+}
+`},
+	{name: "lostpanicother", rule: report.RuleDeferredError, code: `
+func demo() { Run(func() { panic("failed") }) }
+
+func Run(f func()) error {
+	var err error
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	finished := false
+	defer func() {
+		if !finished {
+			fmt.Println("the function did not finish")
+		}
+	}()
+	f()
+	finished = true
+	return err
+}
+`},
+	{name: "lostpanicvalue", rule: report.RuleDeferredError, code: `
+func demo() {
+	if ok, _ := Run(func() { panic("failed") }); !ok {
+		fmt.Println("not ok")
+	}
+}
+
+func Run(f func()) (bool, error) {
+	var err error
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	f()
+	return true, err
+}
+`},
+	{name: "lostpanicreplaced", rule: report.RuleDeferredError, code: `
+func demo() { fmt.Println(Run(func() { panic("failed") })) }
+
+func Run(f func()) (result error) {
+	result = errors.New("not finished")
+	var err error
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	f()
+	return err
+}
+`},
+	{name: "lostpanicchecked", rule: report.RuleDeferredError, code: `
+func demo() { Run(func() { panic("failed") }) }
+
+func Run(f func()) error {
+	var err error
+	defer func() {
+		if r := recover(); r != nil && os.Getenv("DEBUG") == "never" {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	f()
+	return err
+}
+`},
+	// The function itself makes the object, and no other code has it.
+	{name: "lostown", rule: report.RuleDeferredError, shows: "panic", code: `
+func demo() {
+	if size(".") == nil {
+		panic("the Close failed, but the error is nil")
+	}
+}
+
+type file struct {
+	f      *os.File
+	failed *bool
+}
+
+func (f *file) Close() error {
+	f.f.Close()
+	err := f.f.Close()
+	if f.failed != nil {
+		*f.failed = err != nil
+	}
+	return err
+}
+
+func open(name string) (*file, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return &file{f: f}, nil
+}
+
+func size(name string) error {
+	f, err := open(name)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if failure := f.Close(); err == nil {
+			err = failure
+		}
+	}()
+	return nil
+}
+`},
+	{name: "loststatus", rule: report.RuleDeferredError, code: `
+func demo() {
+	var failed bool
+	size(".", &failed)
+	fmt.Println(failed)
+}
+
+type file struct {
+	f      *os.File
+	failed *bool
+}
+
+func (f *file) Close() error {
+	f.f.Close()
+	err := f.f.Close()
+	if f.failed != nil {
+		*f.failed = err != nil
+	}
+	return err
+}
+
+func open(name string, failed *bool) (*file, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return &file{f, failed}, nil
+}
+
+func size(name string, failed *bool) error {
+	f, err := open(name, failed)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if failure := f.Close(); err == nil {
+			err = failure
+		}
+	}()
+	return nil
+}
+`},
+	{name: "lostregistered", rule: report.RuleDeferredError, code: `
+var last *file
+
+func demo() {
+	size(".")
+	fmt.Println(*last.failed)
+}
+
+type file struct {
+	f      *os.File
+	failed *bool
+}
+
+func (f *file) Close() error {
+	f.f.Close()
+	err := f.f.Close()
+	if f.failed != nil {
+		*f.failed = err != nil
+	}
+	return err
+}
+
+func open(name string, failed *bool) (*file, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return &file{f, failed}, nil
+}
+
+func size(name string) error {
+	f, err := openFile(name)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if failure := f.Close(); err == nil {
+			err = failure
+		}
+	}()
+	last = f
+	return nil
+}
+
+func openFile(name string) (*file, error) { return open(name, new(bool)) }
+`},
+	{name: "lostgivenaway", rule: report.RuleDeferredError, code: `
+var last *file
+
+func keep(f *file) { last = f }
+
+func demo() {
+	size(".")
+	fmt.Println(*last.failed)
+}
+
+type file struct {
+	f      *os.File
+	failed *bool
+}
+
+func (f *file) Close() error {
+	f.f.Close()
+	err := f.f.Close()
+	if f.failed != nil {
+		*f.failed = err != nil
+	}
+	return err
+}
+
+func open(name string, failed *bool) (*file, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return &file{f, failed}, nil
+}
+
+func size(name string) error {
+	f, err := openFile(name)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if failure := f.Close(); err == nil {
+			err = failure
+		}
+	}()
+	keep(f)
+	return nil
+}
+
+func openFile(name string) (*file, error) { return open(name, new(bool)) }
+`},
+	// The first Close tells about each failure.
+	{name: "losttwice", rule: report.RuleDeferredError, code: `
+func demo() {
+	if err := write(os.TempDir() + "/gotcha-lost-twice"); err != nil {
+		panic(err)
+	}
+}
+
+func write(name string) error {
+	f, err := os.Create(name)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(name)
+	defer func() {
+		if failure := f.Close(); failure != nil && err == nil {
+			err = failure
+		}
+	}()
+	if _, err := f.WriteString("text"); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	// Walk gives no information for a file that it cannot examine.
+	{name: "walkmissing", rule: report.RuleUncheckedWalkError, shows: "panic", code: `
+func demo() { size("missing") }
+
+func size(dir string) (total int64, err error) {
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		total += info.Size()
+		return nil
+	})
+	return total, err
+}
+`},
+	{name: "walklate", rule: report.RuleUncheckedWalkError, shows: "panic", code: `
+func demo() { size("missing") }
+
+func size(dir string) (total int64, err error) {
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		name := filepath.Base(path)
+		if err != nil {
+			fmt.Println(name)
+		}
+		if info.IsDir() {
+			return nil
+		}
+		total += info.Size()
+		return nil
+	})
+	return total, err
+}
+`},
+	// The directory exists, but a file disappears.
+	{name: "walkremoved", rule: report.RuleUncheckedWalkError, shows: "panic", code: `
+func demo() {
+	dir, _ := os.MkdirTemp("", "")
+	defer os.RemoveAll(dir)
+	os.WriteFile(dir+"/a", nil, 0o600)
+	os.WriteFile(dir+"/b", nil, 0o600)
+	size(dir)
+}
+
+func size(dir string) (total int64, err error) {
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if !info.IsDir() {
+			os.Remove(filepath.Dir(path) + "/b")
+		}
+		return nil
+	})
+	return total, err
+}
+`},
+	// WalkDir always has the information of a file in the directory.
+	{name: "walkentry", rule: report.RuleUncheckedWalkError, code: `
+func demo() {
+	if _, err := os.Stat("."); err == nil {
+		size(".")
+	}
+}
+
+func size(dir string) (total int64, err error) {
+	err = filepath.WalkDir(dir, func(path string, info os.DirEntry, err error) error {
+		if !info.IsDir() {
+			total++
+		}
+		return nil
+	})
+	return total, err
+}
+`},
+	{name: "walkroot", code: `
+func demo() { size("missing") }
+
+func size(dir string) (total int64, err error) {
+	err = filepath.WalkDir(dir, func(path string, info os.DirEntry, err error) error {
+		if path == dir {
+			return err
+		}
+		if !info.IsDir() {
+			total++
+		}
+		return nil
+	})
+	return total, err
+}
+`},
+	{name: "walkfilter", rule: report.RuleUncheckedWalkError, code: `
+func demo() { size("missing") }
+
+func size(dir string) (total int64, err error) {
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if filepath.Ext(path) != ".go" {
+			return nil
+		}
+		total += info.Size()
+		return nil
+	})
+	return total, err
+}
+`},
+	{name: "walkread", code: `
+func demo() { size("missing") }
+
+func size(dir string) (total int64, err error) {
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if _, failure := os.ReadFile(path); failure != nil {
+			return failure
+		}
+		total += info.Size()
+		return nil
+	})
+	return total, err
+}
+`},
+	{name: "walkexists", rule: report.RuleUncheckedWalkError, code: `
+func demo() { size("missing") }
+
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+func size(dir string) (total int64, err error) {
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if !exists(path) {
+			return nil
+		}
+		total += info.Size()
+		return nil
+	})
+	return total, err
+}
+`},
+	{name: "walkjoined", rule: report.RuleUncheckedWalkError, code: `
+func demo() { size("missing") }
+
+func size(dir string) (total int64, err error) {
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if _, failure := os.Stat("./" + path); failure != nil {
+			return failure
+		}
+		total += info.Size()
+		return nil
+	})
+	return total, err
+}
+`},
+	{name: "walkends", rule: report.RuleUncheckedWalkError, code: `
+func demo() { size("missing") }
+
+func mustExist(path string) {
+	if _, err := os.Lstat(path); err != nil {
+		runtime.Goexit()
+	}
+}
+
+func size(dir string) (total int64, err error) {
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		mustExist(path)
+		total += info.Size()
+		return nil
+	})
+	return total, err
+}
+`},
+	{name: "walkasked", rule: report.RuleUncheckedWalkError, code: `
+func demo() { size("missing") }
+
+func size(dir string) (total int64, err error) {
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		failed := func() bool { return err != nil }
+		if failed() {
+			return nil
+		}
+		total += info.Size()
+		return nil
+	})
+	return total, err
+}
+`},
+	{name: "walkrecovered", rule: report.RuleUncheckedWalkError, code: `
+func demo() { fmt.Println(size("missing")) }
+
+func size(dir string) (total int64, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("size: %v", r)
+		}
+	}()
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		total += info.Size()
+		return nil
+	})
+	return total, err
+}
+`},
+	{name: "walkinside", rule: report.RuleUncheckedWalkError, code: `
+func demo() { fmt.Println(size("missing")) }
+
+func size(dir string) (total int64, err error) {
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		defer func() { recover() }()
+		total += info.Size()
+		return nil
+	})
+	return total, err
+}
+`},
+	{name: "walksafe", rule: report.RuleUncheckedWalkError, code: `
+func demo() { size("missing") }
+
+func safe(f func()) {
+	defer func() { recover() }()
+	f()
+}
+
+func size(dir string) (total int64) {
+	safe(func() {
+		filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+			total += info.Size()
+			return nil
+		})
+	})
+	return total
+}
+`},
 	// The deferred function has the only copy of an error, and it is not a result.
 	{name: "losterror", rule: report.RuleDeferredError, shows: "panic", code: `
 func demo() {
@@ -3544,6 +4175,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"testing"
@@ -3557,6 +4191,9 @@ var (
 	_ = fmt.Sprint
 	_ io.Reader
 	_ = os.Open
+	_ = filepath.Join
+	_ = runtime.GC
+	_ = debug.Stack
 	_ strings.Builder
 	_ sync.Mutex
 	_ testing.T
