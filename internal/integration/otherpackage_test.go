@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/clitest"
@@ -127,5 +128,223 @@ func high(name string, l *sub.Logger) string {
 	}
 	for symbol := range want {
 		t.Errorf("no finding in %s", symbol)
+	}
+}
+
+// TestTurnOfOtherPackage checks that a race of two requests is no proof if the code of a different package possibly lets
+// only one of them run.
+func TestTurnOfOtherPackage(t *testing.T) {
+	const gate = `package gate
+
+import "sync"
+
+type Gate struct{ c chan bool }
+
+func New() *Gate { return &Gate{make(chan bool, 1)} }
+
+func (g *Gate) Enter() { g.push() }
+func (g *Gate) push()  { g.c <- true }
+func (g *Gate) Leave() { <-g.c }
+func (g *Gate) Size() int { return cap(g.c) }
+
+type Ticket chan bool
+
+var (
+	mu      sync.Mutex
+	tickets []Ticket
+)
+
+func (t Ticket) Register() {
+	mu.Lock()
+	defer mu.Unlock()
+	tickets = append(tickets, t)
+}
+`
+	const main = `package main
+
+import (
+	"net/http"
+
+	"example.com/demo/gate"
+	"example.com/demo/sub"
+)
+
+type entry interface{ Enter() }
+
+type server struct {
+	g *gate.Gate
+	e entry
+	n int
+}
+
+func (s *server) count(w http.ResponseWriter, r *http.Request) {
+	BEFORE
+	s.add()
+	s.g.Leave()
+}
+
+func (s *server) add() { s.n++ }
+
+func far1(f func()) { far2(f) }
+func far2(f func()) { far3(f) }
+func far3(f func()) { f() }
+
+func ticket() {
+	c := make(chan bool)
+	gate.Ticket(c).Register()
+	<-c
+}
+
+func main() {
+	g := gate.New()
+	s := &server{g: g, e: g}
+	sub.Default = g
+	http.HandleFunc("/", s.count)
+	http.ListenAndServe("localhost:0", nil)
+}
+`
+	const sub = `package sub
+
+type Entry interface { Enter(); Size() int }
+
+var Default Entry
+
+func Enter(e Entry) { e.Enter() }
+func Size(e Entry)  { println(e.Size()) }
+`
+	for _, tc := range []struct {
+		name, before string
+		proven       bool
+	}{
+		{name: "no wait", before: "println(s.g.Size())", proven: true},
+		{name: "method", before: "s.g.Enter()"},
+		{name: "method value", before: "enter := s.g.Enter; enter()"},
+		{name: "interface", before: "s.e.Enter()"},
+		{name: "channel that a different package keeps", before: "far1(ticket)"},
+		{name: "function literal", before: "func() { s.g.Enter() }()"},
+		{name: "object of a different package", before: "sub.Enter(sub.Default)"},
+		{name: "no wait of a different package", before: "sub.Size(sub.Default)", proven: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clitest.Module(t, map[string]string{"gate/gate.go": gate, "sub/sub.go": sub, "main.go": strings.Replace(main, "BEFORE", tc.before, 1)})
+			findings := clitest.JSONReport(t, "--enable=request-race", "./...").Findings
+			if len(findings) != 1 || (findings[0].Confidence == report.ConfidenceProven) != tc.proven {
+				t.Errorf("proven should be %v: %+v", tc.proven, findings)
+			}
+		})
+	}
+}
+
+// TestHiddenTurn has more forms in which a request possibly waits for its turn, and real races that look similar.
+func TestHiddenTurn(t *testing.T) {
+	const main = `package main
+
+import (
+	"context"
+	"net/http"
+	"sync"
+)
+
+type key struct{}
+
+type server struct {
+	mu, initMu, other sync.Mutex
+	enter    func()
+	ops      map[string]func()
+	ctx      context.Context
+	waiting  []chan bool
+	busy     bool
+	ready, n int
+}
+
+type gate struct{ mu sync.Mutex }
+
+func (g *gate) Lock()   { g.mu.Lock() }
+func (g *gate) Unlock() { g.mu.Unlock() }
+
+var turn = make(chan bool, 1)
+
+func shared() chan bool                      { return turn }
+func fromContext(c context.Context) chan bool { return c.Value(key{}).(chan bool) }
+func made() chan bool                        { c := make(chan bool, 1); return c }
+
+func lock(mu *sync.Mutex)   { mu.Lock() }
+func unlock(mu *sync.Mutex) { mu.Unlock() }
+
+func run(f func())  { f() }
+func far1(f func()) { far2(f) }
+func far2(f func()) { far3(f) }
+func far3(f func()) { f() }
+
+func (s *server) register(c chan bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.busy {
+		s.busy = true
+		close(c)
+	} else {
+		s.waiting = append(s.waiting, c)
+	}
+}
+
+CODE
+
+func (s *server) count(w http.ResponseWriter, r *http.Request) {
+	BEFORE
+	s.n++
+}
+
+func main() {
+	s := &server{ctx: context.WithValue(context.Background(), key{}, turn)}
+	s.enter = s.mu.Lock
+	s.ops = map[string]func(){"enter": s.mu.Lock}
+	http.HandleFunc("/", s.count)
+	http.ListenAndServe("localhost:0", nil)
+}
+`
+	for _, tc := range []struct {
+		name, code, before string
+		proven             bool
+		locked             bool // the lock sets show the lock, and there is no finding
+	}{
+		{name: "channel of a package variable", code: "func (s *server) wait() { c := shared(); c <- true }", before: "far1(s.wait)"},
+		{name: "channel of a context", code: "func (s *server) wait() { c := fromContext(s.ctx); c <- true }", before: "far1(s.wait)"},
+		{name: "channel in a list", code: "func (s *server) wait() { c := make(chan bool); s.register(c); <-c }", before: "far1(s.wait)"},
+		{name: "channel in a list from a goroutine", code: "func (s *server) wait() { c := make(chan bool); go s.register(c); <-c }", before: "far1(s.wait)"},
+		{name: "channel in a list from a function", code: "func with(l []chan bool, c chan bool) []chan bool { return append(l, c) }\nfunc (s *server) wait() { c := make(chan bool, 1); s.waiting = with(s.waiting, c); <-c }", before: "far1(s.wait)"},
+		{name: "channel in a list from a deferred call", code: "func (s *server) wait() { c := make(chan bool); go func() { defer s.register(c) }(); <-c }", before: "far1(s.wait)"},
+		{name: "channel in an error", code: "type queued struct{ c chan bool }\nfunc (queued) Error() string { return \"\" }\nfunc wrap(c chan bool) error { return queued{c} }\nfunc (s *server) wait() { c := make(chan bool); s.register(wrap(c).(queued).c); <-c }", before: "far1(s.wait)"},
+		{name: "channel of a function in a list", code: "var later []func()\nfunc (s *server) enqueue(f func()) { s.mu.Lock(); defer s.mu.Unlock(); if !s.busy { s.busy = true; f() } else { later = append(later, f) } }\nfunc (s *server) wait() { c := make(chan bool); s.enqueue(func() { close(c) }); <-c }", before: "far1(s.wait)"},
+		{name: "unlock on one path", code: "func maybe(mu *sync.Mutex, done bool) { if done { mu.Unlock() } }\nfunc (s *server) wait() { s.mu.Lock(); maybe(&s.mu, false) }", before: "far1(s.wait)"},
+		{name: "locks in two branches", code: "func both(g *gate, first bool) { if first { g.mu.Lock() } else { g.mu.Lock() }; g.mu.Unlock() }\nvar one, two gate\nfunc (s *server) wait() { one.mu.Lock(); both(&two, false) }", before: "far1(s.wait)"},
+		{name: "two locks without a name", code: "var locks = []*sync.Mutex{{}}\nfunc (s *server) wait() { tmp := []*sync.Mutex{{}}; tmp[0].Lock(); locks[0].Lock(); tmp[0].Unlock() }", before: "far1(s.wait)"},
+		{name: "two locks", code: "func (s *server) wait() { s.initMu.Lock(); s.ready = 1; s.initMu.Unlock(); s.mu.Lock() }", before: "far1(s.wait)"},
+		{name: "unlock on an error", code: "func (s *server) wait() { s.mu.Lock(); if s.ready > 0 { s.mu.Unlock(); return } }", before: "far1(s.wait)"},
+		{name: "unlock before lock", code: "func (g *gate) enter(again bool) { if again { g.Unlock() }; g.Lock() }\n\nvar g gate", before: "g.enter(false)", locked: true},
+		{name: "function in a field", before: "s.enter()"},
+		{name: "function in a map", before: `s.ops["enter"]()`},
+		{name: "a different lock", code: "func (s *server) work() { lock(&s.other); s.ready++; unlock(&s.other) }", before: "s.work()", proven: true},
+		{name: "lock and unlock far away", code: "func (s *server) work() { s.other.Lock(); defer s.other.Unlock(); s.ready++ }", before: "far1(s.work)", proven: true},
+		{name: "lock helpers far away", code: "func (s *server) work() { lock(&s.other); defer unlock(&s.other); s.ready++ }", before: "far1(s.work)", proven: true},
+		{name: "pointer to a lock", code: "type part struct{ mu *sync.Mutex }\nvar one = part{mu: new(sync.Mutex)}\nfunc (s *server) work() { one.mu.Lock(); defer one.mu.Unlock(); s.other.Lock(); s.other.Unlock() }", before: "far1(s.work)", proven: true},
+		{name: "own channel", code: "func work() { c := make(chan bool); go func() { c <- true }(); <-c }", before: "work()", proven: true},
+		{name: "own channel of a function", code: "func work() { c := made(); go func() { c <- true }(); <-c }", before: "work()", proven: true},
+		{name: "own channel of a function literal", code: "func work() { c := make(chan bool); done := func() { close(c) }; go func() { defer done() }(); select { case <-c: } }", before: "work()", proven: true},
+		{name: "own wait group", code: "func work() { var g sync.WaitGroup; g.Add(1); go part(&g); g.Wait() }\nfunc part(g *sync.WaitGroup) { defer g.Done() }", before: "work()", proven: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clitest.Module(t, map[string]string{"main.go": strings.NewReplacer("CODE", tc.code, "BEFORE", tc.before).Replace(main)})
+			findings := clitest.JSONReport(t, "--enable=races", "./...").Findings
+			if tc.locked != (len(findings) == 0) {
+				t.Errorf("locked should be %v: %+v", tc.locked, findings)
+			}
+			proven := false
+			for _, f := range findings {
+				proven = proven || f.Confidence == report.ConfidenceProven && f.Rule == report.RuleRequestRace && f.Symbol == "(*server).count"
+			}
+			if proven != tc.proven {
+				t.Errorf("proven should be %v: %+v", tc.proven, findings)
+			}
+		})
 	}
 }

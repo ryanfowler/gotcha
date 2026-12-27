@@ -104,6 +104,9 @@ type Summary struct {
 	// functions of this package, used to compose transitive cross-package
 	// lock-order edges.
 	LockAcqs []lockAcq `json:"lock_acqs,omitempty"`
+	// Waits holds the functions after which their caller possibly has its turn, if it calls them
+	// through an interface; see engine.Program.TakesTurn.
+	Waits []string `json:"waits,omitempty"`
 }
 
 // lockAcq records one canonical lock acquired in a function of this package.
@@ -235,9 +238,12 @@ type call struct {
 	Locked bool `json:"l,omitempty"`
 	// Holds names the locks that Caller can hold if Locked is true. It is empty if they have no names.
 	Holds claim.Locks `json:"ln,omitempty"`
-	// Guarded is true if other runs of Caller possibly cannot make the call at
+	// After tells whether other runs of Caller possibly cannot make the call at
 	// the same time; see guards.
-	Guarded bool `json:"b,omitempty"`
+	After engine.Wait `json:"b,omitempty"`
+	// Unknown is true if a method of a different package can be behind the interface, and possibly
+	// waits; see findTurns.
+	Unknown bool `json:"u,omitempty"`
 	// Again is true for a call in a loop.
 	Again bool `json:"g,omitempty"`
 	// Many is true for a call in a loop that does not have a small constant number of iterations.
@@ -288,11 +294,8 @@ type use struct {
 	claim.Access // tells who uses what
 	// Locked is true if the function possibly holds any lock. The lock of a caller does
 	// not count: the calls tell which callers hold one.
-	Locked bool `json:"k,omitempty"`
-	// Guarded is true if other runs of the same function possibly cannot make the use at
-	// the same time, although the function holds no lock; see guards.
-	Guarded bool   `json:"b,omitempty"`
-	Symbol  string `json:"s"` // the declared function, without the path of the package
+	Locked bool   `json:"k,omitempty"`
+	Symbol string `json:"s"` // the declared function, without the path of the package
 	// Map is true for a change of the elements of a map.
 	Map bool `json:"m,omitempty"`
 	// Append is true for a call of append that does not assign its result to the
@@ -351,7 +354,7 @@ func (s *Summary) Ignore(covered func(file string, line int, rule string) bool) 
 }
 
 // free reports whether nothing in the function of the use can protect it.
-func (u use) free() bool { return !u.Locked && !u.Guarded }
+func (u use) free() bool { return !u.Locked && u.After != engine.Waits }
 
 // ownerOf returns the type of the field that variableName names.
 func ownerOf(field string) string { return field[:max(strings.LastIndex(field, "."), 0)] }

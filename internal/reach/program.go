@@ -96,6 +96,9 @@ type Program struct {
 	loops map[string]bool
 	// schedule tells which runs execute a function; see support.go.
 	schedule *schedule
+	// turns holds the functions that possibly wait in a way that their package does not show; see
+	// findTurns.
+	turns map[string]bool
 	// callers holds the calls of each function; see repeat.go.
 	callers map[string][]call
 }
@@ -137,9 +140,9 @@ type binding struct {
 	loop  loop
 	// held has the locks that callers can hold during the run.
 	held claim.Locks
-	// guarded is true if other runs of a caller possibly cannot make this run
+	// after tells whether other runs of a caller possibly cannot make this run
 	// at the same time; see guards.
-	guarded bool
+	after engine.Wait
 	// gated is true if the code around the handler possibly holds a lock during the run.
 	gated bool
 	// again is true if the goroutine of loop makes the run again and again.
@@ -381,6 +384,7 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		}
 	}
 	p.gate(summaries)
+	p.findTurns(summaries)
 	p.findRequests()
 	p.findServing(summaries)
 	p.findEarly()
@@ -418,6 +422,54 @@ func (p *Program) gate(summaries []*Summary) {
 		e := &p.entries[i]
 		e.Locked = e.Locked || slices.ContainsFunc(e.Through, holds)
 		e.gated = slices.ContainsFunc(e.Within, possiblyHolds)
+	}
+}
+
+// findTurns finds the functions that call an interface method which possibly waits, and the
+// functions that call them. Only the whole program knows which objects are behind the interface.
+// The calls do not tell their order, so the wait can also come after the other work of the function.
+func (p *Program) findTurns(summaries []*Summary) {
+	waits := make(map[string]bool)
+	for _, s := range summaries {
+		for _, fn := range s.Waits {
+			waits[fn] = true
+		}
+	}
+	p.turns = make(map[string]bool)
+	if len(waits) == 0 {
+		return
+	}
+	callers := make(map[string][]string)
+	var work []string
+	add := func(fn string) {
+		if !p.turns[fn] {
+			p.turns[fn] = true
+			work = append(work, fn)
+		}
+	}
+	for fn, calls := range p.calls {
+		for _, c := range calls {
+			if c.Async {
+				continue
+			}
+			if c.Iface == "" {
+				callers[c.Callee] = append(callers[c.Callee], fn)
+				continue
+			}
+			// An interface of a library, such as io.Reader, is for data and not for a turn.
+			if c.Unknown && p.pkgs[packageOf(c.Iface)] && slices.ContainsFunc(p.behindInterface(c.Iface), func(methods map[string]method) bool {
+				return waits[methods[c.Method].Func]
+			}) {
+				add(fn)
+			}
+		}
+	}
+	for len(work) > 0 {
+		fn := work[len(work)-1]
+		work = work[:len(work)-1]
+		for _, caller := range callers[fn] {
+			add(caller)
+		}
 	}
 }
 
@@ -628,12 +680,12 @@ func (p *Program) findSetup() {
 // only in that it shows more: less protection, or more runs.
 func (p *Program) knows(fn symID, b binding) bool {
 	for _, held := range []claim.Locks{claim.NoLocks, b.held} {
-		for _, guarded := range []bool{false, b.guarded} {
+		for after := range b.after + 1 {
 			for _, again := range []bool{true, b.again} {
 				for _, assumed := range []bool{false, b.assumed} {
 					for _, gated := range []bool{false, b.gated} {
 						k := b
-						k.held, k.guarded, k.again, k.assumed, k.gated = held, guarded, again, assumed, gated
+						k.held, k.after, k.again, k.assumed, k.gated = held, after, again, assumed, gated
 						if _, ok := p.shared[fn][k]; ok {
 							return true
 						}
@@ -698,7 +750,10 @@ func (p *Program) findShared() {
 			}
 			calleeID := p.syms.id(callee)
 			to := s.b
-			to.guarded = to.guarded || c.Guarded
+			to.after = max(to.after, c.After)
+			if p.turns[c.Caller] {
+				to.after = max(to.after, engine.MayWait)
+			}
 			if c.Kept {
 				to.held = ""
 			} else if c.Locked && !c.Async {
