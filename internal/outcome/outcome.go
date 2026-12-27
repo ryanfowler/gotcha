@@ -64,6 +64,7 @@ type Results struct {
 	packageUses *packageUses // see uses
 	sources     sync.Map     // asked to costed
 	exact       sync.Map     // sources for an exact search; see held.go
+	chains      sync.Map     // see chainsTo
 	stacks      sync.Map     // stack to the only object for it
 	changers    sync.Map     // the place to map[*ssa.Function]bool; see changersOf
 	callersOnce sync.Once
@@ -84,7 +85,7 @@ type branchInfo struct {
 	first       int  // the step that starts an iteration, if isLoop is true
 	isLoop      bool // see iterates
 	isExamined  bool // see isExaminedLoop
-	isEmpty     bool // the loop never has an iteration; see isAlwaysEmpty
+	isEmpty     bool // the loop never has an iteration; see isAlwaysEmpty and isEmptied
 	stopsAt     int  // the step that always ends with a panic or with the end of the process, or -1
 	alwaysAsked bool // each run of the function gets to the branch
 	never       int  // the step that the package never takes, because its code settles the condition, or -1; see engine.Program.Settled
@@ -106,8 +107,11 @@ func (r *Results) branchOf(branch *ssa.If) *branchInfo {
 	}
 	list := listOfLoop(branch)
 	info.isEmpty = list != nil && isAlwaysEmpty(list)
-	if step, list := iterationOf(branch.Cond); list != nil && info.never < 0 && r.isNeverSet(list) {
-		info.never = step
+	if step, list := iterationOf(branch.Cond); list != nil {
+		info.isEmpty = info.isEmpty || isEmptied(list)
+		if info.never < 0 && r.isNeverSet(list) {
+			info.never = step
+		}
 	}
 	if first, second := r.fails(b.Succs[0]), r.fails(b.Succs[1]); first != second {
 		if second {
@@ -452,7 +456,10 @@ func (r *Results) doubtOf(b *ssa.BasicBlock, isBrief bool) doubtOfBlock {
 		} else {
 			open, d.found = s.wayInto(nil, b.Instrs[0], nil, nil)
 		}
-		if d.needs = s.needs; open != nil {
+		if d.needs = s.needs; open == nil && d.found {
+			open = r.excludes(b.Instrs[0])
+		}
+		if open != nil {
 			d.text = Doubt(r.pass.Fset, open)
 		}
 	}
@@ -561,20 +568,44 @@ func isAlwaysEmpty(call *ssa.Call) bool {
 		if !ok {
 			return true
 		}
-		switch x := ret.Results[0].(type) {
-		case *ssa.Const:
-			return x.IsNil() || x.Value != nil && x.Value.Kind() == constant.Int && constant.Sign(x.Value) <= 0
-		case *ssa.MakeMap:
+		if x, ok := ret.Results[0].(*ssa.MakeMap); ok {
 			return len(*x.Referrers()) == 1 && len(*call.Referrers()) == 1 // no code adds an entry
-		case *ssa.Slice:
-			if end, ok := x.High.(*ssa.Const); ok {
-				return end.Int64() == 0
-			}
-			array, ok := engine.Deref(x.X.Type()).Underlying().(*types.Array)
-			return ok && array.Len() == 0
 		}
-		return false
+		return isEmptyList(ret.Results[0])
 	})
+}
+
+// isEmptyList reports whether v is a slice without elements, a nil map, or a number that is not positive.
+func isEmptyList(v ssa.Value) bool {
+	switch x := v.(type) {
+	case *ssa.Const:
+		return x.IsNil() || x.Value != nil && x.Value.Kind() == constant.Int && constant.Sign(x.Value) <= 0
+	case *ssa.Slice:
+		if end, ok := x.High.(*ssa.Const); ok {
+			return end.Int64() == 0
+		}
+		array, ok := engine.Deref(x.X.Type()).Underlying().(*types.Array)
+		return ok && array.Len() == 0
+	}
+	return false
+}
+
+// isEmptied reports whether the code removes all elements from the list directly before it reads the list, as in s.items = s.items[:0].
+func isEmptied(list ssa.Value) bool {
+	load, ok := list.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL {
+		return false
+	}
+	before := load.Block().Instrs
+	for _, instr := range slices.Backward(before[:slices.Index(before, ssa.Instruction(load))]) {
+		switch x := instr.(type) {
+		case *ssa.Store:
+			return sameExpression(x.Addr, load.X) && isEmptyList(x.Val)
+		case ssa.CallInstruction:
+			return false // the call can add elements
+		}
+	}
+	return false
 }
 
 // startsLoop reports whether block b asks for each iteration of a loop statement. A condition in an iteration can also end
