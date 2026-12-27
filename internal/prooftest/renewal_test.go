@@ -163,6 +163,7 @@ func TestRenewalsOccur(t *testing.T) {
 	if testing.Short() {
 		t.Skip("the test builds the standard library with the race detector")
 	}
+	t.Parallel()
 	files := map[string]string{"go.mod": "module example.com/demo\n\ngo 1.25\n"}
 	var names []string
 	var imports, routes, paths strings.Builder
@@ -181,11 +182,14 @@ func TestRenewalsOccur(t *testing.T) {
 		}
 	}
 	files["run/main.go"] = fmt.Sprintf(renewalMain, imports.String(), routes.String(), paths.String())
-	binary := filepath.Join(clitest.Module(t, files), "servers")
+	dir := clitest.WriteModule(t, files)
+	binary := filepath.Join(dir, "servers")
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
-	if out, err := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-race", "-o", binary, "./run").CombinedOutput(); err != nil {
+	buildCmd := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-race", "-o", binary, "./run")
+	buildCmd.Dir = dir
+	if out, err := buildCmd.CombinedOutput(); err != nil {
 		if strings.Contains(string(out), "-race ") {
 			t.Skipf("the race detector does not run here: %s", out)
 		}
@@ -196,7 +200,7 @@ func TestRenewalsOccur(t *testing.T) {
 		t.Fatalf("no server has a race:\n%s", out)
 	}
 	proven, found := make(map[string]string), make(map[string]bool)
-	for _, f := range clitest.JSONReport(t, "--enable=races", "./...").Findings {
+	for _, f := range clitest.JSONReportIn(t, dir, "--enable=races", "./...").Findings {
 		name := filepath.Base(filepath.Dir(f.File))
 		found[name] = true
 		if f.Confidence == report.ConfidenceProven {

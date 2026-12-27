@@ -150,7 +150,10 @@ func (t *task) run() {
 }
 
 // TestSources is TestPathsOccur for sourceCases.
-func TestSources(t *testing.T) { checkPaths(t, sourceCases) }
+func TestSources(t *testing.T) {
+	t.Parallel()
+	checkPaths(t, sourceCases)
+}
 
 // examinedCases are about code that examines or changes a request before the condition on the way to a race.
 var examinedCases = []pathCase{
@@ -242,4 +245,7 @@ func (s *server) handle(w http.ResponseWriter, r *http.Request) {
 }
 
 // TestExaminedRequests is TestPathsOccur for examinedCases.
-func TestExaminedRequests(t *testing.T) { checkPaths(t, examinedCases) }
+func TestExaminedRequests(t *testing.T) {
+	t.Parallel()
+	checkPaths(t, examinedCases)
+}

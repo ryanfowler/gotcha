@@ -135,90 +135,123 @@ func (e *export) check() {
 	}
 }
 `
-	clitest.Module(t, map[string]string{
+	dir := clitest.WriteModule(t, map[string]string{
 		"demo.go":       src,
 		"inv/inv.go":    invSrc,
 		"other/skip.go": "package other\nfunc F() {}\n",
 	})
 
-	// 1. Reported resource-leak: explanation on stderr, normal findings on stdout.
-	status, out, errOut := clitest.Run(t, "--config=", "--enable=resource-leak", "--explain=demo.go:6", ".")
-	if status != cli.ExitFindings {
-		t.Fatalf("expected cli.ExitFindings, got %d (stderr=%s)", status, errOut)
-	}
-	if !strings.Contains(out, "resource-leak") {
-		t.Errorf("expected normal finding on stdout, got: %s", out)
-	}
-	if !strings.Contains(errOut, "resource-leak: file from Open reported") || !strings.Contains(errOut, "demo.go:11") {
-		t.Errorf("expected resource-leak explanation with leaking exit on stderr, got: %s", errOut)
-	}
-
-	// 2. Disproven suppression (all paths release): explains why suppressed.
-	_, _, errOut = clitest.Run(t, "--config=", "--enable=resource-leak", "--explain=demo.go:17", ".")
-	if !strings.Contains(errOut, "disproven: every feasible path releases or transfers ownership") {
-		t.Errorf("expected disproven suppression explanation, got: %s", errOut)
-	}
-
-	// 3. Unknown handoff suppression: distinguishes unknown from disproven.
-	_, _, errOut = clitest.Run(t, "--config=", "--enable=resource-leak", "--explain=demo.go:26", ".")
-	if !strings.Contains(errOut, "unknown: ownership handed to unknown use") || !strings.Contains(errOut, "demo.go:30") {
-		t.Errorf("expected unknown-use explanation with source location, got: %s", errOut)
-	}
-
-	// 4. Close before send: path was terminated by release, NOT unknown handoff.
-	_, _, errOut = clitest.Run(t, "--config=", "--enable=resource-leak", "--explain=demo.go:35", ".")
-	if !strings.Contains(errOut, "disproven: every feasible path releases or transfers ownership") {
-		t.Errorf("expected disproven release explanation for CloseThenSend, got: %s", errOut)
-	}
-
-	// 5. --explain-race preserves race-only scope and does not emit resource-leak traces.
-	_, _, errOut = clitest.Run(t, "--config=", "--explain-race=demo.go:6", ".")
-	if strings.Contains(errOut, "resource-leak:") {
-		t.Errorf("--explain-race should not emit resource-leak explanation, got: %s", errOut)
-	}
-
-	// 6. Lock-only run still marks analyzed files (must not say "file not analyzed").
-	_, _, errOut = clitest.Run(t, "--config=", "--enable=locks", "--explain=demo.go:6", ".")
-	if strings.Contains(errOut, "file not analyzed") {
-		t.Errorf("lock-only --explain should mark analyzed file, got: %s", errOut)
-	}
-
-	// 7. Constructor-invariant branch exclusion traced via --explain.
-	_, _, errOut = clitest.Run(t, "--config=", "--enable=goroutine-race", "--explain=inv/inv.go:26", "./inv")
-	if !strings.Contains(errOut, "constructor invariant: export.acc is always non-nil") {
-		t.Errorf("expected constructor invariant explanation, got: %s", errOut)
-	}
-
-	// 8. Unanalyzed file: clearly distinguished from suppressed candidate.
-	_, _, errOut = clitest.Run(t, "--config=", "--enable=resource-leak", "--explain=other/skip.go:2", ".")
-	if !strings.Contains(errOut, "file not analyzed") {
-		t.Errorf("expected file not analyzed, got: %s", errOut)
-	}
-
-	// 9. Validation errors: empty, serve conflict, and combining with --explain-race.
-	for _, args := range [][]string{
-		{"--explain="},
-		{"--explain=demo.go:6", "--serve"},
-		{"--explain=demo.go:6", "--explain-race=demo.go:6"},
-	} {
-		if st, _, _ := clitest.Run(t, args...); st != cli.ExitError {
-			t.Errorf("args %v: expected cli.ExitError, got %d", args, st)
+	t.Run("reported-leak", func(t *testing.T) {
+		t.Parallel()
+		// 1. Reported resource-leak: explanation on stderr, normal findings on stdout.
+		status, out, errOut := clitest.RunIn(t, dir, "--config=", "--enable=resource-leak", "--explain=demo.go:6", ".")
+		if status != cli.ExitFindings {
+			t.Fatalf("expected cli.ExitFindings, got %d (stderr=%s)", status, errOut)
 		}
-	}
+		if !strings.Contains(out, "resource-leak") {
+			t.Errorf("expected normal finding on stdout, got: %s", out)
+		}
+		if !strings.Contains(errOut, "resource-leak: file from Open reported") || !strings.Contains(errOut, "demo.go:11") {
+			t.Errorf("expected resource-leak explanation with leaking exit on stderr, got: %s", errOut)
+		}
+	})
+
+	t.Run("disproven-suppression", func(t *testing.T) {
+		t.Parallel()
+		// 2. Disproven suppression (all paths release): explains why suppressed.
+		_, _, errOut := clitest.RunIn(t, dir, "--config=", "--enable=resource-leak", "--explain=demo.go:17", ".")
+		if !strings.Contains(errOut, "disproven: every feasible path releases or transfers ownership") {
+			t.Errorf("expected disproven suppression explanation, got: %s", errOut)
+		}
+	})
+
+	t.Run("unknown-handoff", func(t *testing.T) {
+		t.Parallel()
+		// 3. Unknown handoff suppression: distinguishes unknown from disproven.
+		_, _, errOut := clitest.RunIn(t, dir, "--config=", "--enable=resource-leak", "--explain=demo.go:26", ".")
+		if !strings.Contains(errOut, "unknown: ownership handed to unknown use") || !strings.Contains(errOut, "demo.go:30") {
+			t.Errorf("expected unknown-use explanation with source location, got: %s", errOut)
+		}
+	})
+
+	t.Run("close-before-send", func(t *testing.T) {
+		t.Parallel()
+		// 4. Close before send: path was terminated by release, NOT unknown handoff.
+		_, _, errOut := clitest.RunIn(t, dir, "--config=", "--enable=resource-leak", "--explain=demo.go:35", ".")
+		if !strings.Contains(errOut, "disproven: every feasible path releases or transfers ownership") {
+			t.Errorf("expected disproven release explanation for CloseThenSend, got: %s", errOut)
+		}
+	})
+
+	t.Run("explain-race-scope", func(t *testing.T) {
+		t.Parallel()
+		// 5. --explain-race preserves race-only scope and does not emit resource-leak traces.
+		_, _, errOut := clitest.RunIn(t, dir, "--config=", "--explain-race=demo.go:6", ".")
+		if strings.Contains(errOut, "resource-leak:") {
+			t.Errorf("--explain-race should not emit resource-leak explanation, got: %s", errOut)
+		}
+	})
+
+	t.Run("lock-only-analyzed", func(t *testing.T) {
+		t.Parallel()
+		// 6. Lock-only run still marks analyzed files (must not say "file not analyzed").
+		_, _, errOut := clitest.RunIn(t, dir, "--config=", "--enable=locks", "--explain=demo.go:6", ".")
+		if strings.Contains(errOut, "file not analyzed") {
+			t.Errorf("lock-only --explain should mark analyzed file, got: %s", errOut)
+		}
+	})
+
+	t.Run("constructor-invariant", func(t *testing.T) {
+		t.Parallel()
+		// 7. Constructor-invariant branch exclusion traced via --explain.
+		_, _, errOut := clitest.RunIn(t, dir, "--config=", "--enable=goroutine-race", "--explain=inv/inv.go:26", "./inv")
+		if !strings.Contains(errOut, "constructor invariant: export.acc is always non-nil") {
+			t.Errorf("expected constructor invariant explanation, got: %s", errOut)
+		}
+	})
+
+	t.Run("unanalyzed-file", func(t *testing.T) {
+		t.Parallel()
+		// 8. Unanalyzed file: clearly distinguished from suppressed candidate.
+		_, _, errOut := clitest.RunIn(t, dir, "--config=", "--enable=resource-leak", "--explain=other/skip.go:2", ".")
+		if !strings.Contains(errOut, "file not analyzed") {
+			t.Errorf("expected file not analyzed, got: %s", errOut)
+		}
+	})
+
+	t.Run("validation-errors", func(t *testing.T) {
+		t.Parallel()
+		// 9. Validation errors: empty, serve conflict, and combining with --explain-race.
+		for _, args := range [][]string{
+			{"--explain="},
+			{"--explain=demo.go:6", "--serve"},
+			{"--explain=demo.go:6", "--explain-race=demo.go:6"},
+		} {
+			if st, _, _ := clitest.RunIn(t, dir, args...); st != cli.ExitError {
+				t.Errorf("args %v: expected cli.ExitError, got %d", args, st)
+			}
+		}
+	})
 }
 
 func TestExplainRaceSelection(t *testing.T) {
-	clitest.Module(t, map[string]string{"demo.go": demo, "other/other.go": "package other\n"})
+	dir := clitest.WriteModule(t, map[string]string{"demo.go": demo, "other/other.go": "package other\n"})
 	for _, args := range [][]string{{"--explain-race="}, {"--explain-race=missing.go:1"}, {"--explain-race=demo.go:1", "--disable=races"}, {"--explain-race=demo.go:1", "--serve"}} {
-		if status, _, msg := clitest.Run(t, args...); status != cli.ExitError {
+		if status, _, msg := clitest.RunIn(t, dir, args...); status != cli.ExitError {
 			t.Errorf("%v: %d %s", args, status, msg)
 		}
 	}
-	if _, _, msg := clitest.Run(t, "--explain-race=other/other.go:1", "."); !strings.Contains(msg, "file not analyzed") {
-		t.Error(msg)
-	}
-	line := strings.Count(strings.Split(demo, "return n + s.n")[0], "\n") + 1
-	if _, _, msg := clitest.Run(t, "--explain-race=demo.go:"+strconv.Itoa(line), "."); !strings.Contains(msg, "Store.n: inferred") {
-		t.Error(msg)
-	}
+	t.Run("unanalyzed", func(t *testing.T) {
+		t.Parallel()
+		if _, _, msg := clitest.RunIn(t, dir, "--explain-race=other/other.go:1", "."); !strings.Contains(msg, "file not analyzed") {
+			t.Error(msg)
+		}
+	})
+	t.Run("inferred", func(t *testing.T) {
+		t.Parallel()
+		line := strings.Count(strings.Split(demo, "return n + s.n")[0], "\n") + 1
+		if _, _, msg := clitest.RunIn(t, dir, "--explain-race=demo.go:"+strconv.Itoa(line), "."); !strings.Contains(msg, "Store.n: inferred") {
+			t.Error(msg)
+		}
+	})
 }

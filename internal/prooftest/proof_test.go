@@ -1,12 +1,15 @@
 package prooftest
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1626,16 +1629,14 @@ import (
 	"runtime"
 	"sync"
 	"time"
-
-	"example.com/demo/%[1]s/events"
+%[2]s
 	"example.com/demo/%[1]s/store"
 )
 
 var (
 	_ sync.Mutex
 	_ store.Store
-	_ events.Handler
-	_ time.Time
+%[3]s	_ time.Time
 )
 
 func main() {
@@ -1672,16 +1673,19 @@ func TestRequests(t *testing.T) {
 	}
 	done := make(chan bool)
 	go func() { requests.Wait(); close(done) }()
-	for last := int64(-1); ; {
+	for last, idle := int64(-1), 0; ; {
 		select {
 		case <-done:
 			return
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Second):
 		}
 		if n := finished.Load(); n == last {
-			t.Fatal("DEADLOCK")
+			idle++
+			if idle >= 2 {
+				t.Fatal("DEADLOCK")
+			}
 		} else {
-			last = n
+			last, idle = n, 0
 		}
 	}
 }
@@ -1694,41 +1698,101 @@ func TestProofsOccur(t *testing.T) {
 	if testing.Short() {
 		t.Skip("the test builds the standard library with the race detector")
 	}
+	t.Parallel()
 	files := map[string]string{"go.mod": "module example.com/demo\n\ngo 1.25\n"}
+	pkgArgs := make([]string, 0, len(proofCases))
 	for _, tc := range proofCases {
 		files[tc.name+"/store/store.go"] = proofStore + tc.store
-		files[tc.name+"/events/events.go"] = proofEvents
-		files[tc.name+"/main.go"] = fmt.Sprintf(proofMain, tc.name) + tc.code
+		eventsImp, eventsRef := "", ""
+		if strings.Contains(tc.code, "events.") {
+			files[tc.name+"/events/events.go"] = proofEvents
+			eventsImp = fmt.Sprintf("\n\t\"example.com/demo/%s/events\"", tc.name)
+			eventsRef = "\t_ events.Handler\n"
+		}
+		files[tc.name+"/main.go"] = fmt.Sprintf(proofMain, tc.name, eventsImp, eventsRef) + tc.code
 		files[tc.name+"/run_test.go"] = proofRun
+		pkgArgs = append(pkgArgs, "./"+tc.name)
 	}
-	clitest.Module(t, files)
+	dir := clitest.WriteModule(t, files)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	t.Cleanup(cancel) // the parallel subtests run after this function
-	if out, err := exec.CommandContext(ctx, "go", "vet", "./...").CombinedOutput(); err != nil {
-		t.Fatalf("the servers do not build: %v\n%s", err, out)
-	}
-	if out, err := exec.CommandContext(ctx, "go", "test", "-race", "-count=1", "-run=NONE", "./"+proofCases[0].name).CombinedOutput(); err != nil {
-		t.Skipf("the race detector does not run here: %v\n%s", err, out)
-	}
+	defer cancel()
+
+	// Run all servers with the race detector in one go test invocation so go shares
+	// the build graph and skips redundant vet passes, overlapping with gotcha analysis.
+	var (
+		raceOut []byte
+		raceErr error
+		wg      sync.WaitGroup
+	)
+	wg.Go(func() {
+		args := append([]string{"test", "-race", "-vet=off", "-count=1", "-json"}, pkgArgs...)
+		cmd := exec.CommandContext(ctx, "go", args...)
+		cmd.Dir = dir
+		raceOut, raceErr = cmd.CombinedOutput()
+	})
 	findings := make(map[string][]report.Finding) // by the directory
-	for _, f := range clitest.JSONReport(t, "--enable=locks,races,protected-data,lock-order-inversion", "./...").Findings {
+	for _, f := range clitest.JSONReportIn(t, dir, "--enable=locks,races,protected-data,lock-order-inversion", "./...").Findings {
 		dir := strings.TrimSuffix(strings.TrimSuffix(filepath.Dir(f.File), "/store"), "/events")
 		dir = filepath.Base(dir)
 		findings[dir] = append(findings[dir], f)
 	}
+	wg.Wait()
+
+	outByCase := make(map[string]*bytes.Buffer, len(proofCases))
+	passed := make(map[string]bool, len(proofCases))
+	var nonJSON bytes.Buffer
+	scanner := bufio.NewScanner(bytes.NewReader(raceOut))
+	scanner.Buffer(make([]byte, 64<<10), 4<<20)
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		var ev struct {
+			Action  string
+			Package string
+			Test    string
+			Output  string
+		}
+		if err := json.Unmarshal(line, &ev); err != nil || ev.Package == "" {
+			nonJSON.Write(line)
+			nonJSON.WriteByte('\n')
+			continue
+		}
+		name := filepath.Base(ev.Package)
+		switch ev.Action {
+		case "output", "build-output":
+			buf := outByCase[name]
+			if buf == nil {
+				buf = new(bytes.Buffer)
+				outByCase[name] = buf
+			}
+			buf.WriteString(ev.Output)
+		case "pass":
+			if ev.Test == "" {
+				passed[name] = true
+			}
+		}
+	}
+	if len(outByCase) == 0 && len(passed) == 0 && raceErr != nil {
+		if strings.Contains(string(raceOut), "-race ") {
+			t.Skipf("the race detector does not run here: %v\n%s", raceErr, raceOut)
+		}
+		t.Fatalf("the servers do not build: %v\n%s", raceErr, raceOut)
+	}
+
 	for _, tc := range proofCases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			out, err := exec.CommandContext(ctx, "go", "test", "-race", "-count=1", "./"+tc.name).CombinedOutput()
+			var out []byte
+			if buf := outByCase[tc.name]; buf != nil {
+				out = buf.Bytes()
+			}
 			shows := ""
 			switch {
 			case bytes.Contains(out, []byte("DEADLOCK")):
 				shows = "deadlock"
 			case bytes.Contains(out, []byte("DATA RACE")):
 				shows = "race"
-			case !bytes.Contains(out, []byte("ok  ")):
-				t.Fatalf("the server does not run: %v\n%s", err, out)
+			case !passed[tc.name]:
+				t.Fatalf("the server does not run: %v\n%s%s", raceErr, out, nonJSON.String())
 			}
 			if shows != tc.shows {
 				t.Fatalf("the server shows %q, want %q:\n%s", shows, tc.shows, out)
@@ -1754,6 +1818,7 @@ func TestProofsOccur(t *testing.T) {
 
 // TestProofNilField checks a race in a branch that needs a nil field: possibly, the program always sets the field.
 func TestProofNilField(t *testing.T) {
+	t.Parallel()
 	const code = `package demo
 
 import "time"
@@ -1800,8 +1865,9 @@ func (e *export) check() { %s }
 		{"a goroutine and a nil field", both, "if e.acc == nil { e.clear() }", open},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			clitest.Module(t, map[string]string{"demo.go": fmt.Sprintf(code, tc.start, tc.check)})
-			findings := clitest.JSONReport(t, "--enable=goroutine-race", "./...").Findings
+			t.Parallel()
+			dir := clitest.WriteModule(t, map[string]string{"demo.go": fmt.Sprintf(code, tc.start, tc.check)})
+			findings := clitest.JSONReportIn(t, dir, "--enable=goroutine-race", "./...").Findings
 			if len(findings) != 1 {
 				t.Fatalf("%d findings, want 1: %+v", len(findings), findings)
 			}
@@ -1814,6 +1880,7 @@ func (e *export) check() { %s }
 
 // TestReadAssumptions checks what gotcha tells about an incomplete read that has no proof.
 func TestReadAssumptions(t *testing.T) {
+	t.Parallel()
 	const code = `package demo
 
 import (
@@ -1857,8 +1924,9 @@ var (
 			"The stream can give its data in parts."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			clitest.Module(t, map[string]string{"demo.go": fmt.Sprintf(code, tc.code)})
-			findings := clitest.JSONReport(t, "--enable=unchecked-iteration-error,short-read", "./...").Findings
+			t.Parallel()
+			dir := clitest.WriteModule(t, map[string]string{"demo.go": fmt.Sprintf(code, tc.code)})
+			findings := clitest.JSONReportIn(t, dir, "--enable=unchecked-iteration-error,short-read", "./...").Findings
 			if len(findings) != 1 {
 				t.Fatalf("%d findings, want 1: %+v", len(findings), findings)
 			}

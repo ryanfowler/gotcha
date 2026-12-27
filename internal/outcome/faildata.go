@@ -38,15 +38,15 @@ var readers = map[string]int{
 	"time.ParseDuration":                       0,
 }
 
-// textSources are the functions of the standard library whose first result is a complete text that the program did not make, if the function
+// dataSources are the functions of the standard library whose first result is a complete text that the program did not make, if the function
 // can fail: a reader of a text in the memory never fails.
-var textSources = []string{
+var dataSources = []string{
 	"os.ReadFile", "io.ReadAll", "io/ioutil.ReadFile", "io/ioutil.ReadAll",
 	"(*os/exec.Cmd).Output", "(*os/exec.Cmd).CombinedOutput",
 }
 
-// textIndex returns the index of the parameter with the text if fn is one of the readers, or -1.
-func textIndex(fn *ssa.Function) int {
+// textOf returns the index of the parameter with the text if fn is one of the readers, or -1.
+func textOf(fn *ssa.Function) int {
 	if fromStandard(fn) {
 		if i, ok := readers[fn.String()]; ok {
 			return i
@@ -69,7 +69,7 @@ func (w *view) isData(v ssa.Value) bool {
 		return trimsText(x) && w.isData(x.Call.Args[0])
 	case *ssa.Extract:
 		call, ok := x.Tuple.(*ssa.Call)
-		return ok && x.Index == 0 && engine.SSAFuncIs(call.Call.StaticCallee(), textSources...) && !readsNothing(call) &&
+		return ok && x.Index == 0 && engine.SSAFuncIs(call.Call.StaticCallee(), dataSources...) && !readsNothing(call) &&
 			w.canFail(&call.Call) && w.isFirstUse(x)
 	}
 	return false
