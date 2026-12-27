@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/types"
+	"iter"
 	"maps"
 	"path/filepath"
 	"reflect"
@@ -51,7 +52,7 @@ func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, 
 		firsts:   firstsOf(res, flagsOf(res)),
 		setters:  setters,
 		handlers: make(map[string]string),
-		entered:  make(map[string][]entry),
+		entered:  make(map[string][]entry), starting: make(map[*ssa.Function]bool), leaves: make(map[*ssa.Function]bool),
 		branches: make(map[*ssa.Function][]*ssa.If),
 	}
 	skipPackage := testPackage(res.Package.Pkg.Path())
@@ -107,6 +108,7 @@ func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, 
 			}
 		}
 	}
+	s.Sets = s.setsBefore()
 	s.Routed, s.Opposed = s.routed(), s.opposed()
 	s.Gates, s.Holders, s.Gated = s.gates()
 	s.Summary.doubts = s
@@ -148,6 +150,8 @@ type summarizer struct {
 	setters  *setters
 	handlers map[string]string           // the results of record
 	entered  map[string][]entry          // Entries by function; see enter
+	starting map[*ssa.Function]bool      // the results of starts
+	leaves   map[*ssa.Function]bool      // the functions with a call for which call.Leaves is true
 	noted    []ssa.Instruction           // see note
 	branches map[*ssa.Function][]*ssa.If // the if statements that sidesOf names
 }
@@ -306,6 +310,9 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 				c.Held = heldCanonicalLocks(fi.Fn, fi.AtCall(site).Locks)
 			}
 		}
+		if (site.Async || s.starts(site.Instr.Common().StaticCallee())) && !ifLastUser(site.Instr) {
+			s.handOver(&c, site.Instr)
+		}
 		s.arguments(c, fi, site.Instr, called)
 		s.call(c, fi, site, called)
 	}
@@ -345,6 +352,162 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 	for _, lit := range fi.Fn.AnonFuncs {
 		if !called[lit] {
 			s.Calls = append(s.Calls, call{Caller: id, Callee: claim.FuncID(lit), Same: true, Kept: true})
+		}
+	}
+}
+
+// starts reports whether fn, a function of the package, or a function of the package that it calls has a go statement.
+func (s *summarizer) starts(fn *ssa.Function) bool {
+	if fn == nil || fn.Pkg != s.pkg {
+		return false
+	}
+	known, ok := s.starting[fn]
+	if ok {
+		return known
+	}
+	s.starting[fn] = false // for a recursive call
+	s.starting[fn] = engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		switch x := instr.(type) {
+		case *ssa.Go:
+			return true
+		case *ssa.Call:
+			return s.starts(x.Call.StaticCallee())
+		}
+		return false
+	})
+	return s.starting[fn]
+}
+
+// handOver sets Leaves, Results, and Returned of the call c at site.
+func (s *summarizer) handOver(c *call, site ssa.CallInstruction) {
+	add := func(list *[]handedBack, h handedBack) {
+		if !slices.Contains(*list, h) {
+			*list = append(*list, h)
+		}
+	}
+	for _, b := range site.Parent().Blocks {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || !engine.MayPrecede(site, ret, nil) || s.prog.WaitsAtReturn(ret) {
+			continue
+		}
+		c.Leaves, s.leaves[site.Parent()] = true, true
+		for i := range ret.Results {
+			for from, back := range returnedIn(engine.ReturnedValue(ret, i)) {
+				back.Out = i
+				if call, ok := from.value.(*ssa.Call); ok && ssa.CallInstruction(call) == site {
+					back.In = from.result
+					add(&c.Results, back)
+				}
+				for j, arg := range site.Common().Args {
+					if refers(arg.Type()) && sourceOf(arg) == from && bornAt(arg, site) {
+						back.In = j
+						if back.Path == "" {
+							back.Type = typeName(arg.Type())
+						}
+						add(&c.Returned, back)
+					}
+				}
+			}
+		}
+	}
+}
+
+// setsBefore returns Summary.Sets: the functions that start a goroutine and then return, and those that they call. The values that a
+// function literal sets belong to the function that makes it, apart from a literal that a go statement starts.
+func (s *summarizer) setsBefore() map[string][]string {
+	sets := make(map[string][]string)
+	seen := make(map[*ssa.Function]bool)
+	var add func(fn *ssa.Function) []string
+	add = func(fn *ssa.Function) []string {
+		if fn == nil || fn.Pkg != s.pkg || seen[fn] {
+			return nil
+		}
+		seen[fn] = true
+		places := engine.PlacesSet(fn)
+		started := make(map[*ssa.Function]bool)
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				switch x := instr.(type) {
+				case *ssa.Go:
+					started[x.Call.StaticCallee()] = true
+				case ssa.CallInstruction:
+					if callee := x.Common().StaticCallee(); callee != nil && callee.Parent() != fn {
+						add(callee)
+					}
+				}
+			}
+		}
+		for _, literal := range fn.AnonFuncs {
+			if !started[literal] {
+				places = append(places, add(literal)...)
+			}
+		}
+		if len(places) > 0 {
+			slices.Sort(places)
+			sets[claim.FuncID(fn)] = slices.Compact(places)
+		}
+		return places
+	}
+	for fn := range s.leaves {
+		add(fn)
+	}
+	return sets
+}
+
+// source names an object of a function: the value that makes it, and the index of the result if the value is a call.
+type source struct {
+	value  ssa.Value
+	result int
+}
+
+// sourceOf returns the source of v, also if v is an interface with the object.
+func sourceOf(v ssa.Value) source {
+	for {
+		switch x := engine.Origin(v).(type) {
+		case *ssa.MakeInterface:
+			v = x.X
+		case *ssa.Extract:
+			return source{x.Tuple, x.Index}
+		default:
+			return source{value: x}
+		}
+	}
+}
+
+// returnedIn yields the objects that a function gives to its caller with the result v: v itself, and the objects in the fields of a
+// new struct. A field that gets two values possibly has a different object.
+func returnedIn(v ssa.Value) iter.Seq2[source, handedBack] {
+	return func(yield func(source, handedBack) bool) {
+		object := sourceOf(v)
+		if !yield(object, handedBack{}) {
+			return
+		}
+		cell, ok := object.value.(*ssa.Alloc)
+		if !ok {
+			return
+		}
+		values := make(map[string][]ssa.Value) // by field
+		var names []string
+		for _, ref := range *cell.Referrers() {
+			field, ok := ref.(*ssa.FieldAddr)
+			if !ok {
+				continue
+			}
+			name, ok := fieldName(engine.Deref(cell.Type()), field.Field)
+			if !ok {
+				continue
+			}
+			for _, use := range *field.Referrers() {
+				if store, ok := use.(*ssa.Store); ok && store.Addr == field {
+					values[name] = append(values[name], store.Val)
+					names = append(names, name)
+				}
+			}
+		}
+		for _, name := range names {
+			if set := values[name]; len(set) == 1 && !yield(sourceOf(set[0]), handedBack{Type: typeName(cell.Type()), Path: name}) {
+				return
+			}
 		}
 	}
 }

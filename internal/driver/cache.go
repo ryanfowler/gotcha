@@ -28,8 +28,6 @@ import (
 	"github.com/ryanfowler/gotcha/internal/suite"
 )
 
-const cacheSchemaVersion = "gotcha-cache-v78"
-
 const (
 	factsFileMagic = "GTFA"
 	typesFileMagic = "GTTY"
@@ -43,6 +41,7 @@ var (
 	binHashVal  string
 )
 
+// binaryHash returns the hash of the running program, or "". It is a part of each key, thus a new version of gotcha never uses an old result.
 func binaryHash() string {
 	binHashOnce.Do(func() {
 		exe, err := os.Executable()
@@ -169,7 +168,7 @@ func openCache(dir string, s *suite.Suite, tags string, loadStart time.Time) *di
 	resultSchema := schemaFingerprint(reflect.TypeFor[pkgResult]())
 	factSchema := factSchemaFingerprint(s)
 	hash := func(kind, schema string, key []string) string {
-		return hashParts(slices.Concat([]string{cacheSchemaVersion, kind, schema, program, string(goEnv), tags}, key))
+		return hashParts(slices.Concat([]string{kind, schema, program, string(goEnv), tags}, key))
 	}
 	return &diskCache{
 		dir:            dir,

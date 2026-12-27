@@ -516,6 +516,11 @@ func (r *Results) failureStep(branch *ssa.If) (step int, ok bool) {
 	return 0, true
 }
 
+// NeverNil reports whether the error v is never nil in a run that gets to the instruction at.
+func (r *Results) NeverNil(v ssa.Value, at ssa.Instruction) bool {
+	return r.failures.neverNil(v, at.Block())
+}
+
 // neverNil reports whether the error v is never nil in block b.
 func (f *failures) neverNil(v ssa.Value, b *ssa.BasicBlock) bool {
 	w := &view{f: f, fn: b.Parent(), allows: func(facts.FailureNeed) bool { return false }}

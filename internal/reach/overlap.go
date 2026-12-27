@@ -20,7 +20,7 @@ import (
 type overlap struct {
 	evidence    claim.Evidence
 	use, change run
-	// open has the conditions that the program does not show for two runs that meet.
+	// open has the conditions that the program does not show for two runs that meet, or the assumption about a client.
 	open []string
 	// gap is the missing part of the proof. It is nil for a proof.
 	gap *report.Gap
@@ -35,8 +35,9 @@ func (p *Program) overlap(c *claim.Claim) overlap {
 	best := p.meet(c)
 	best.gap = p.gap(c, best)
 	if best.evidence != claim.Proof && c.Needs == claim.Support {
-		if use, change, ok := p.supported(c); ok {
-			return overlap{evidence: claim.Support, use: use, change: change, gap: best.gap}
+		if shown, ok := p.supported(c); ok {
+			shown.gap = best.gap
+			return shown
 		}
 	}
 	return best
