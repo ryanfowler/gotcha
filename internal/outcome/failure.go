@@ -82,10 +82,10 @@ func (f *failures) export(pass *analysis.Pass) {
 	}
 	for fn := range f.ways {
 		obj, ok := fn.Object().(*types.Func)
-		if !ok || obj.Origin() != obj || obj.Pkg() != pass.Pkg || !givesError(fn.Signature) || f.r.standard() {
+		if !ok || obj.Origin() != obj || obj.Pkg() != pass.Pkg || !givesError(fn.Signature) || f.usuallySucceeds() {
 			continue
 		}
-		if known := f.successes[fn]; !known.possible || len(known.needs) > 0 {
+		if known := f.successOf(fn); !known.possible || len(known.needs) > 0 {
 			pass.ExportObjectFact(obj, &facts.SeldomSucceeds{Never: !known.possible, Needs: known.needs})
 		}
 	}

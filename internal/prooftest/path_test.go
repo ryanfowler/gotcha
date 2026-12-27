@@ -7521,6 +7521,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -7567,6 +7568,7 @@ var (
 	_ httptest.Server
 	_ sql.DB
 	_ driver.Conn
+	_ json.Decoder
 )
 
 func Demo() { demo() }

@@ -289,13 +289,8 @@ func (w *view) methodCanFail(call *ssa.CallCommon) bool {
 	if boxed, ok := unchanged(call.Value).(*ssa.MakeInterface); ok {
 		return w.anyWay(methodOf(boxed, call.Method.Name()), append([]ssa.Value{boxed.X}, call.Args...)...)
 	}
-	for _, ref := range *call.Value.Referrers() {
-		site, ok := ref.(ssa.CallInstruction)
-		if !ok || site.Common() != call || !w.f.r.prog.KnowsCallees(site) {
-			continue
-		}
-		// The package shows all the objects. Each of them must fail, because the search does not know which one the call gets.
-		callees := w.f.r.prog.Callees(site)
+	if callees, known := w.f.methodsOf(call); known {
+		// Each of the objects must fail, because the search does not know which one the call gets.
 		if len(callees) == 0 || slices.ContainsFunc(callees, func(fn *ssa.Function) bool { return len(w.f.waysOf(fn)) == 0 }) {
 			return false
 		}
@@ -305,6 +300,21 @@ func (w *view) methodCanFail(call *ssa.CallCommon) bool {
 		}
 	}
 	return w.fails(call.Value, "", call.Method.Name())
+}
+
+// methodsOf returns the methods that call, a call of an interface method, can invoke. known is false if the package does not show all the
+// objects.
+func (f *failures) methodsOf(call *ssa.CallCommon) (methods []*ssa.Function, known bool) {
+	users := call.Value.Referrers()
+	if users == nil {
+		return nil, false // a constant
+	}
+	for _, ref := range *users {
+		if site, ok := ref.(ssa.CallInstruction); ok && site.Common() == call && f.r.prog.KnowsCallees(site) {
+			return f.r.prog.Callees(site), true
+		}
+	}
+	return nil, false
 }
 
 // concreteFails reports whether the method with the name of the value in boxed can fail.

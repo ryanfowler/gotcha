@@ -671,7 +671,11 @@ func (s *runs) kindOf(branch *ssa.If, errs string, d *draft, q question) (kind K
 	if kind != Any && kind != First || blocked >= 0 || d == nil || d.isFree(q) {
 		return kind, first, blocked
 	}
-	return All, 0, -1 // the conditions on the way possibly decide this one
+	// The conditions on the way possibly decide this one. But each loop ends.
+	if i, ok := s.f.r.loopStep(branch); ok {
+		return Ends, i, -1
+	}
+	return All, 0, -1
 }
 
 func (s *runs) kindAt(branch *ssa.If, at step, d *draft, q question) (kind Kind, first, blocked int) {

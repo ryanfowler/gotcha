@@ -223,7 +223,10 @@ func (k *walk[M]) add(n node[M], parent int) int {
 	isUsual := k.blind && n.Block != nil && n.Index == 0 && n.stage == k.ready && n.state == none
 	if isUsual {
 		if k.usual == nil {
-			k.usual = make([]int, len(n.Block.Parent().Blocks))
+			// Most walks get to most blocks.
+			size := len(n.Block.Parent().Blocks)
+			k.usual = make([]int, size)
+			k.places, k.nodes, k.parent = slices.Grow(k.places, size), slices.Grow(k.nodes, size), slices.Grow(k.parent, size)
 		}
 		if id := k.usual[n.Block.Index]; id > 0 {
 			return id - 1
@@ -337,7 +340,7 @@ func (k *walk[M]) leave(id int, n node[M]) {
 	}
 	var after *ending
 	if k.blind {
-		after = k.blindEnding(b)
+		after = blindEnding(b)
 	} else {
 		after = k.endingOf(n.known, b)
 	}
@@ -384,9 +387,18 @@ func (k *walk[M]) kindOf(n node[M], b *ssa.BasicBlock, after *ending) (kind Kind
 	return kind, first, -1
 }
 
+// The endings of a walk that knows nothing. No code changes them.
+var (
+	blindBranch = &ending{possible: [2]bool{true, true}, isOpen: true}
+	blindStep   = &ending{possible: [2]bool{true, true}}
+)
+
 // blindEnding is endingOf for a walk that knows nothing.
-func (k *walk[M]) blindEnding(b *ssa.BasicBlock) *ending {
-	return &ending{possible: [2]bool{true, true}, isOpen: len(b.Succs) == 2 && b.Succs[0] != b.Succs[1]}
+func blindEnding(b *ssa.BasicBlock) *ending {
+	if len(b.Succs) == 2 && b.Succs[0] != b.Succs[1] {
+		return blindBranch
+	}
+	return blindStep
 }
 
 // step returns the node after the step from n to the next block with the index i. after tells what the way then knows.

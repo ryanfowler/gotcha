@@ -2935,6 +2935,389 @@ if err := run(name); err != nil && !errors.Is(err, errOne) {
 }
 return f.Close()
 `),
+	// A call succeeds only if a run of the function gives nil for these arguments.
+	nilCase("spassed", occurs, `
+func check(prev error, s string) error {
+	if prev != nil {
+		return prev
+	}
+	if s == "x" {
+		return errOne
+	}
+	return nil
+}
+
+func open(prev error, s string) (err error) {
+	if err = check(prev, s); err != nil {
+		return err
+	}
+	if s == "x" {
+		return errTwo
+	}
+	return nil
+}
+
+func again(s string, prev error) error {
+	if err := open(prev, s); err != nil {
+		return err
+	}
+	if err := check(prev, s); err != nil {
+		return err
+	}
+	return nil
+}
+`, "again(name, nil)"),
+	nilCase("sconstmethod", "", `
+type namer interface {
+	name() error
+}
+
+func run() (err error) {
+	defer func() {
+		if recover() != nil {
+			err = errOne
+		}
+	}()
+	return namer(nil).name()
+}
+`, "run()"),
+	nilCase("sparserend", occurs, `
+type parser struct {
+	left []string
+}
+
+var errDone = errors.New("done")
+
+func (p *parser) next() (string, error) {
+	if len(p.left) == 0 {
+		return "", errDone
+	}
+	word := p.left[0]
+	p.left = p.left[1:]
+	if word == "" {
+		return "", errOne
+	}
+	return word, nil
+}
+
+func run() error {
+	p := &parser{left: os.Args}
+	for {
+		_, err := p.next()
+		if err == errDone {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+`, "run()"),
+	nilCase("sparsernoend", "", `
+type parser struct {
+	left []string
+}
+
+var errDone = errors.New("done")
+
+func (p *parser) next() (string, error) {
+	if len(p.left) == 0 {
+		return "", errTwo
+	}
+	word := p.left[0]
+	p.left = p.left[1:]
+	if word == "" {
+		return "", errOne
+	}
+	return word, nil
+}
+
+func run() error {
+	p := &parser{left: os.Args}
+	for {
+		_, err := p.next()
+		if err == errDone {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+`, "run()"),
+	nilCase("sreadend", occurs, `
+func run(r io.Reader) error {
+	buf := make([]byte, 8)
+	for {
+		_, err := r.Read(buf)
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+`, "run(strings.NewReader(name))"),
+	nilCase("sreadendfails", "", `
+func run(r io.Reader) error {
+	buf := make([]byte, 8)
+	for {
+		_, err := r.Read(buf)
+		if err == io.EOF {
+			return errOne
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+`, "run(strings.NewReader(name))"),
+	nilCase("smissing", occurs, `
+func run() error {
+	var missing []string
+	if os.Getenv("DEMO_ONE") != "" {
+		missing = append(missing, "one")
+	}
+	if os.Getenv("DEMO_TWO") != "" {
+		missing = append(missing, "two")
+	}
+	if len(missing) > 0 {
+		return errOne
+	}
+	return nil
+}
+`, "run()"),
+	nilCase("smissingalways", "", `
+func run() error {
+	var missing []string
+	if os.Getenv("DEMO_ONE") != "" {
+		missing = append(missing, "one")
+	}
+	if os.Getenv("DEMO_TWO") != "" {
+		missing = append(missing, "two")
+	}
+	if len(missing) >= 0 {
+		return errOne
+	}
+	return nil
+}
+`, "run()"),
+	nilCase("sflag", occurs, `
+func run() error {
+	found := false
+	for _, arg := range os.Args {
+		if arg != "" {
+			found = true
+		}
+	}
+	if !found {
+		return errOne
+	}
+	return nil
+}
+`, "run()"),
+	nilCase("sflagnever", "", `
+func run() error {
+	found := false
+	for _, arg := range os.Args {
+		if arg != "" {
+			found = false
+		}
+	}
+	if !found {
+		return errOne
+	}
+	return nil
+}
+`, "run()"),
+	nilCase("svariadic", occurs, `
+func run(names ...string) error {
+	for _, n := range names {
+		if n != os.Args[0] {
+			return nil
+		}
+	}
+	return errOne
+}
+`, `run("a", "b")`),
+	nilCase("svariadicempty", "", `
+func run(names ...string) error {
+	for _, n := range names {
+		if n != os.Args[0] {
+			return nil
+		}
+	}
+	return errOne
+}
+`, "run()"),
+	nilCase("swrapafter", occurs, `
+func run() error {
+	_, err := os.Stat(os.Args[0])
+	if err != nil {
+		err = fmt.Errorf("stat: %w", err)
+	}
+	return err
+}
+`, "run()"),
+	nilCase("swrapalways", "", `
+func run() error {
+	_, err := os.Stat(os.Args[0])
+	if err != nil {
+		err = fmt.Errorf("stat: %w", err)
+	} else {
+		err = errOne
+	}
+	return err
+}
+`, "run()"),
+	nilCase("sfilled", occurs, `
+func run() error {
+	var v struct {
+		Code int
+	}
+	if err := json.Unmarshal([]byte("{}"), &v); err != nil {
+		return err
+	}
+	if v.Code != 0 {
+		return errOne
+	}
+	return nil
+}
+`, "run()"),
+	nilCase("sfilledfails", "", `
+func run() error {
+	var v struct {
+		Code int
+	}
+	if err := json.Unmarshal([]byte("{}"), &v); err != nil {
+		return err
+	}
+	if v.Code != 0 {
+		return errOne
+	}
+	return errTwo
+}
+`, "run()"),
+	nilCase("sconstfunc", "", `
+func run() (err error) {
+	defer func() {
+		if recover() != nil {
+			err = errOne
+		}
+	}()
+	var act func() error
+	return act()
+}
+`, "run()"),
+	nilCase("svariadicpass", occurs, `
+func run(names ...string) error {
+	for _, n := range names {
+		if n != os.Args[0] {
+			return nil
+		}
+	}
+	return errOne
+}
+
+func pass(names ...string) error {
+	return run(names...)
+}
+`, `pass("a", "b")`),
+	nilCase("svariadicpassempty", "", `
+func run(names ...string) error {
+	for _, n := range names {
+		if n != os.Args[0] {
+			return nil
+		}
+	}
+	return errOne
+}
+
+func pass(names ...string) error {
+	return run(names...)
+}
+`, "pass()"),
+	nilCase("scount", occurs, `
+func run(n int) error {
+	for i := 0; i < n; i++ {
+		if _, err := os.Stat(os.Args[0]); err == nil {
+			return nil
+		}
+	}
+	return errOne
+}
+`, "run(3)"),
+	nilCase("scountzero", "", `
+func run(n int) error {
+	for i := 0; i < n; i++ {
+		if _, err := os.Stat(os.Args[0]); err == nil {
+			return nil
+		}
+	}
+	return errOne
+}
+`, "run(0)"),
+	nilCase("sindex", occurs, `
+func run() error {
+	at := -1
+	for i, arg := range os.Args {
+		if arg != "" {
+			at = i
+		}
+	}
+	if at < 0 {
+		return errOne
+	}
+	return nil
+}
+`, "run()"),
+	nilCase("scountdata", occurs, `
+func run() error {
+	n := 0
+	for i := 0; i < 3; i++ {
+		if os.Getenv("DEMO") != "" {
+			n++
+		}
+	}
+	if n != 0 {
+		return errOne
+	}
+	return nil
+}
+`, "run()"),
+	nilCase("scountall", "", `
+func run() error {
+	n := 0
+	for i := 0; i < 3; i++ {
+		n++
+	}
+	if n != 0 {
+		return errOne
+	}
+	return nil
+}
+`, "run()"),
+	nilCase("sparamerror", occurs, `
+func keep(err error) error {
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func run(prev error) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := keep(prev); err != nil {
+		return err
+	}
+	return nil
+}
+`, "run(nil)"),
 }
 
 // nilCase returns the case in which read does not close the file if call gives nil.

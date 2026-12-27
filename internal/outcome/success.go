@@ -37,9 +37,13 @@ type success struct {
 	possible bool // the code has such a run
 }
 
+// usuallySucceeds reports whether the package is one whose functions succeed for the usual arguments: the standard library, or a package that
+// calls the operating system. The search does not examine them.
+func (f *failures) usuallySucceeds() bool { return f.r.standard() || callsSystem(f.r.pass.Pkg.Path()) }
+
 // updateSuccess looks for a run of fn that gives no error, and reports whether it is new.
 func (f *failures) updateSuccess(fn *ssa.Function) bool {
-	if f.successes[fn].possible || f.r.standard() {
+	if f.successes[fn].possible || f.usuallySucceeds() {
 		return false
 	}
 	common := newAnswers()
@@ -131,10 +135,30 @@ func (s *runs) canBeNilAt(v ssa.Value, at step, seen map[ssa.Value]bool) bool {
 	case *ssa.UnOp:
 		if _, ok := x.X.(*ssa.Alloc); ok && x.Op == token.MUL {
 			values, known := s.storedIn(x.X, x)
-			return !known || every(values, func(value ssa.Value) bool { return s.canBeNilAt(value, step{block: x.Block()}, seen) })
+			some := false
+			return !known || every(values, func(value ssa.Value) bool {
+				canBeNil := s.canBeNilAt(value, step{block: x.Block()}, seen)
+				some = some || canBeNil
+				return canBeNil || s.isOnlyAfterFailure(value, x.X)
+			}) && some
 		}
 	}
 	return s.view.canBeNil(v)
+}
+
+// isOnlyAfterFailure reports whether the code stores v to the variable only if this one already has an error:
+//
+//	if err != nil {
+//		err = wrap(err)
+//	}
+func (s *runs) isOnlyAfterFailure(v, variable ssa.Value) bool {
+	return every(*variable.Referrers(), func(ref ssa.Instruction) bool {
+		store, ok := ref.(*ssa.Store)
+		return !ok || store.Val != v || slices.ContainsFunc(s.testsAround(store.Block()), func(known testResult) bool {
+			load, ok := known.test.err.(*ssa.UnOp)
+			return ok && load.X == variable && known.test.isNil && known.holds == (known.test.op == token.NEQ)
+		})
+	})
 }
 
 // testedAt returns the result of the nearest condition around the block b that compares the error v with nil.
@@ -191,8 +215,17 @@ func (s *runs) successKind(branch *ssa.If, at step) (kind Kind, first, blocked i
 		if engine.IsNilConst(v) && test.isNil {
 			return Any, 0, index(test.op == token.NEQ)
 		}
-		if s.canBeNilAt(v, at, make(map[ssa.Value]bool)) {
-			return First, index((test.op == token.EQL) == test.isNil), -1
+		// The data of the call can also lead to the error for which the test looks, such as one for the end of a list.
+		finds := !test.isNil && s.f.canGive(v, test)
+		other := s.canBeNilAt(v, at, make(map[ssa.Value]bool)) || !test.isNil && s.isOther(test, at)
+		otherStep := index((test.op == token.EQL) == test.isNil)
+		switch {
+		case finds && other:
+			return Any, 0, -1
+		case other:
+			return First, otherStep, -1
+		case finds:
+			return First, 1 - otherStep, -1
 		}
 		return All, 0, -1
 	}
@@ -207,7 +240,13 @@ func (s *runs) successKind(branch *ssa.If, at step) (kind Kind, first, blocked i
 	if values, compared := s.compareField(cond); compared {
 		return chosenStep(values, index)
 	}
-	known := true // the code tells the result
+	if result := emptyList(cond); result != unknown {
+		return Any, 0, index(result == no)
+	}
+	known := !isSelected(cond) // the code tells the result
+	if test, ok := cond.(*ssa.BinOp); ok {
+		known = !isSelected(test.X) && !isSelected(test.Y)
+	}
 	for _, source := range s.sourcesOf(cond) {
 		if s.undecided(source.base, source.field, make(map[ssa.Value]bool)) {
 			known = false
@@ -216,17 +255,52 @@ func (s *runs) successKind(branch *ssa.If, at step) (kind Kind, first, blocked i
 	isCount := branch.Block().Succs[0].Comment == "rangeint.body"
 	if i, ok := s.f.r.loopStep(branch); ok || isCount {
 		if known {
+			if list, empty := listOf(cond); list != nil && !s.isNotEmpty(list, empty) {
+				if ok {
+					return Ends, i, -1
+				}
+				return All, 0, -1 // the loop possibly does nothing
+			}
 			if isCount && !ok {
 				return First, 0, -1
 			}
 			return Loop, i, -1
 		}
-		return First, 1 - i, -1 // the loop ends at some time
+		return Any, 0, -1
 	}
 	if known {
 		return All, 0, -1
 	}
 	return Any, 0, -1
+}
+
+// emptyList returns the result of a condition that compares the length of an empty list, such as []error{}, with a constant.
+func emptyList(cond ssa.Value) answer {
+	test, ok := cond.(*ssa.BinOp)
+	if !ok {
+		return unknown
+	}
+	size, ok := test.X.(*ssa.Call)
+	limit, ok2 := test.Y.(*ssa.Const)
+	if !ok || !ok2 || limit.Value == nil || limit.Value.Kind() != constant.Int {
+		return unknown
+	}
+	if builtin, ok := size.Call.Value.(*ssa.Builtin); !ok || builtin.Name() != "len" {
+		return unknown
+	}
+	list := size.Call.Args[0]
+	if slice, ok := list.(*ssa.Slice); ok {
+		pointer, ok := slice.X.Type().Underlying().(*types.Pointer)
+		if !ok {
+			return unknown
+		}
+		if array, ok := pointer.Elem().Underlying().(*types.Array); !ok || array.Len() > 0 {
+			return unknown
+		}
+	} else if !engine.IsNilConst(list) {
+		return unknown
+	}
+	return answerOf(constant.Compare(constant.MakeInt64(0), test.Op, limit.Value))
 }
 
 // compareField returns the results of a condition that compares a field of a parameter with a constant. compared is false for a different
@@ -262,7 +336,7 @@ func (s *runs) compareField(cond ssa.Value) (values results, compared bool) {
 
 // canSucceed reports whether the call can give no error.
 func (w *view) canSucceed(call *ssa.CallCommon) bool {
-	if !givesError(call.Signature()) || w.f.r.standard() {
+	if !givesError(call.Signature()) || w.f.usuallySucceeds() {
 		return true
 	}
 	if w.exact {
@@ -320,15 +394,16 @@ func (w *view) examineSuccess(call *ssa.CallCommon) bool {
 	if callee := call.StaticCallee(); callee != nil {
 		return w.functionSucceeds(callee, call.Args)
 	}
+	if engine.IsNilConst(call.Value) {
+		return false // the call always panics
+	}
 	if !call.IsInvoke() {
 		return w.valueSucceeds(call.Value, "", call.Args)
 	}
-	for _, ref := range *call.Value.Referrers() {
-		if site, ok := ref.(ssa.CallInstruction); ok && site.Common() == call && w.f.r.prog.KnowsCallees(site) {
-			args := append([]ssa.Value{nil}, call.Args...)
-			if !every(w.f.r.prog.Callees(site), func(fn *ssa.Function) bool { return w.functionSucceeds(fn, args) }) {
-				return false
-			}
+	if callees, known := w.f.methodsOf(call); known {
+		args := append([]ssa.Value{nil}, call.Args...)
+		if !every(callees, func(fn *ssa.Function) bool { return w.functionSucceeds(fn, args) }) {
+			return false
 		}
 	}
 	return w.valueSucceeds(call.Value, call.Method.Name(), call.Args)
@@ -474,7 +549,8 @@ func (w *view) accepts(v ssa.Value, need facts.FailureNeed) bool {
 	}
 	if need.Kind != facts.NeedsUnknown && need.Value == noValue && need.Field == "" {
 		if isError(v.Type()) {
-			return !isEqual || w.canBeNil(v)
+			_, isParam := v.(*ssa.Parameter) // nobody knows this one
+			return !isEqual || isParam || w.canBeNil(v)
 		}
 		switch v.(type) {
 		case *ssa.Alloc, *ssa.MakeInterface, *ssa.MakeClosure, *ssa.Function, *ssa.FieldAddr, *ssa.IndexAddr, *ssa.Global,
@@ -483,7 +559,14 @@ func (w *view) accepts(v ssa.Value, need facts.FailureNeed) bool {
 		}
 		return true
 	}
-	return w.undecided(v, need.Field, make(map[ssa.Value]bool))
+	seen := make(map[ssa.Value]bool)
+	if object, ok := v.(*ssa.Alloc); ok && need.Field != "" && !isFilledByCall(object, 1) {
+		// The function that examines the field gets the object, but no other one does.
+		return slices.ContainsFunc(slices.Concat(assignedTo(object, need.Field), storedTo(object)), func(value ssa.Value) bool {
+			return w.undecided(value, "", seen)
+		})
+	}
+	return w.undecided(v, need.Field, seen)
 }
 
 // fieldConstant returns the text of the constant in the field of an object that the function makes. ok is false if other code possibly
@@ -566,11 +649,7 @@ func (w *view) undecided(v ssa.Value, field string, seen map[ssa.Value]bool) boo
 		if array, ok := x.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Array); ok && array != nil {
 			return some(elementsOf(x)...)
 		}
-		calls := 0
-		if x != v || field != "" {
-			calls = 1 // the function that examines the field gets the object
-		}
-		return isFilledByCall(x, calls) || some(assignedTo(x, at.field)...) || some(storedTo(x)...)
+		return isFilledByCall(x, 0) || some(assignedTo(x, at.field)...) || some(storedTo(x)...)
 	case *ssa.MakeMap:
 		for _, ref := range *x.Referrers() {
 			if update, ok := ref.(*ssa.MapUpdate); ok && some(update.Key, update.Value) {
@@ -581,12 +660,7 @@ func (w *view) undecided(v ssa.Value, field string, seen map[ssa.Value]bool) boo
 	case *ssa.MakeInterface:
 		return w.undecided(x.X, at.field, seen)
 	case *ssa.Phi:
-		// The way selects one of several constants.
-		return some(x.Edges...) || slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool {
-			k, ok := edge.(*ssa.Const)
-			first, ok2 := x.Edges[0].(*ssa.Const)
-			return ok && ok2 && constantText(k) != constantText(first)
-		})
+		return isSelected(x) || some(x.Edges...)
 	case *ssa.BinOp:
 		return some(x.X, x.Y)
 	case *ssa.UnOp:
@@ -606,6 +680,28 @@ func (w *view) undecided(v ssa.Value, field string, seen map[ssa.Value]bool) boo
 		return w.callUndecided(x, 0, seen)
 	}
 	return true
+}
+
+// isSelected reports whether v has one of several values, and the way to its block selects the one. This is not true for the counter of a
+// loop, which gets a new value in each iteration.
+func isSelected(v ssa.Value) bool {
+	phi, ok := v.(*ssa.Phi)
+	if !ok {
+		return false
+	}
+	startsLoop := slices.ContainsFunc(phi.Block().Preds, phi.Block().Dominates)
+	keeps := slices.Contains(phi.Edges, v) // an iteration possibly does not change the value
+	return slices.ContainsFunc(phi.Edges, func(edge ssa.Value) bool {
+		k, ok := edge.(*ssa.Const)
+		first, ok2 := phi.Edges[0].(*ssa.Const)
+		if ok && ok2 {
+			return constantText(k) != constantText(first)
+		}
+		if inner, ok := edge.(*ssa.Phi); startsLoop && !keeps {
+			return ok && !slices.ContainsFunc(inner.Block().Preds, inner.Block().Dominates) && isSelected(inner)
+		}
+		return edge != phi.Edges[0] && edge != v
+	})
 }
 
 // callUndecided reports whether the code does not tell the result of the call with the index.
@@ -761,11 +857,9 @@ func (w *view) differs(call *ssa.CallCommon, tests []errorTest) bool {
 		if boxed, ok := w.f.unchanged(call.Value).(*ssa.MakeInterface); ok {
 			return w.functionDiffers(methodOf(boxed, call.Method.Name()), append([]ssa.Value{boxed.X}, call.Args...), tests)
 		}
-		for _, ref := range *call.Value.Referrers() {
-			if site, ok := ref.(ssa.CallInstruction); ok && site.Common() == call && w.f.r.prog.KnowsCallees(site) {
-				args := append([]ssa.Value{nil}, call.Args...)
-				return every(w.f.r.prog.Callees(site), func(fn *ssa.Function) bool { return w.functionDiffers(fn, args, tests) })
-			}
+		if callees, known := w.f.methodsOf(call); known {
+			args := append([]ssa.Value{nil}, call.Args...)
+			return every(callees, func(fn *ssa.Function) bool { return w.functionDiffers(fn, args, tests) })
 		}
 		return true
 	}
