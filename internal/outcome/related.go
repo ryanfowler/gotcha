@@ -489,13 +489,14 @@ func (r *Results) originsOf(v ssa.Value) []any {
 	if known, ok := r.origins.Load(v); ok {
 		return known.([]any)
 	}
-	origins := originsOf(v)
+	origins := originsOf(v, nil)
 	r.origins.Store(v, origins)
 	return origins
 }
 
-// originsOf returns the state from which the code calculates v: the places that it reads, the values that calls give, and parameters.
-func originsOf(v ssa.Value) []any {
+// originsOf returns the state from which the code calculates v: the places that it reads, the values that calls give, and parameters. It does
+// not look at a call for which free is true. free can be nil.
+func originsOf(v ssa.Value, free func(*ssa.Call) bool) []any {
 	var origins []any
 	add := func(origin any) {
 		if !slices.Contains(origins, origin) {
@@ -546,6 +547,9 @@ func originsOf(v ssa.Value) []any {
 				visit(edge, depth)
 			}
 		case *ssa.Call:
+			if free != nil && free(x) {
+				return
+			}
 			if place := atomicLoad(x); place != nil {
 				add(place)
 				return
