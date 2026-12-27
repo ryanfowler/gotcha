@@ -1,11 +1,10 @@
 package outcome
 
 import (
-	"fmt"
+	"encoding/binary"
 	"go/token"
 	"go/types"
 	"slices"
-	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -33,7 +32,7 @@ func (f *failures) updateWays(fn *ssa.Function) bool {
 	}
 	// The first search accepts each condition, and thus finds those that can be necessary.
 	var all []facts.FailureNeed
-	s := &runs{view: &view{f: f, fn: fn}, fn: fn, steps: make(map[*ssa.BasicBlock]blockStep), sources: make(map[ssa.Value][]place)}
+	s := &runs{view: &view{f: f, fn: fn}, fn: fn}
 	s.allows = func(need facts.FailureNeed) bool {
 		if !slices.Contains(all, need) {
 			all = append(all, need)
@@ -50,7 +49,7 @@ func (f *failures) updateWays(fn *ssa.Function) bool {
 	var searches []search
 	first := s
 	find := func(needs []facts.FailureNeed, way func(s *runs) bool) bool {
-		s := &runs{view: &view{f: f, fn: fn, wider: first.known}, fn: fn, needs: needs, steps: first.steps, sources: first.sources}
+		s := &runs{view: &view{f: f, fn: fn, wider: first.known}, fn: fn, needs: needs, answers: first.shared()}
 		s.allows = s.has
 		return way(s)
 	}
@@ -170,7 +169,7 @@ func hasRelated(fn *ssa.Function) bool {
 				isSame = !isChanged(x)
 			case *ssa.UnOp:
 				_, isVariable := variableOf(x)
-				isSame = isSame || isVariable || isStatus(x)
+				isSame = isSame || isVariable || statusOf(x) != nil
 			}
 			if isSame {
 				return true
@@ -309,15 +308,59 @@ type runs struct {
 	results map[runAt]bool
 	// variable is the captured variable whose error the search examines at the end of a function literal, or nil for the last result.
 	variable *ssa.FreeVar
+	succeeds bool // the runs must give no error; see success.go
+	limited  bool // the search for a success has too many places
+	// excluded has the tests that must not find the error of the runs, or is nil. argumentDiffers tells this for an argument, or is nil.
+	excluded        []errorTest
+	argumentDiffers func(p *ssa.Parameter) bool
 	// chosen has the values of the phis of a run; see step.
-	chosen map[string][]choice
-	// steps has the answers of Results.kindOf for all the searches of one function, or is nil.
-	steps map[*ssa.BasicBlock]blockStep
-	// sources has the answers of sourcesOf for them.
-	sources map[ssa.Value][]place
+	chosen  map[string][]choice
+	numbers map[ssa.Value]int // see number
+	answers *answers          // for all the searches of one function
 	// memory is that of a search that knows the conditions on the way, or nil; see isPossible.
 	memory *memory
 	places *int // the number of the places of such a search
+}
+
+// answers has the answers of functions that do not depend on the needs of a search.
+type answers struct {
+	steps   map[*ssa.BasicBlock]blockStep    // of Results.kindOf
+	sources map[ssa.Value][]place            // of sourcesOf
+	tests   map[*ssa.BasicBlock][]testResult // of testsAround
+}
+
+// testResult is an error test, and the result that it has.
+type testResult struct {
+	test  errorTest
+	holds bool
+}
+
+func newAnswers() *answers {
+	return &answers{make(map[*ssa.BasicBlock]blockStep), make(map[ssa.Value][]place), make(map[*ssa.BasicBlock][]testResult)}
+}
+
+// shared returns the answers for the searches of the function.
+func (s *runs) shared() *answers {
+	if s.answers == nil {
+		s.answers = newAnswers()
+	}
+	return s.answers
+}
+
+// testsAround returns the error tests around the end of block b. The nearest one is the first.
+func (s *runs) testsAround(b *ssa.BasicBlock) []testResult {
+	tests, ok := s.shared().tests[b]
+	if !ok {
+		engine.VisitConditions(b.Instrs[len(b.Instrs)-1], func(branch *ssa.If, holds bool) bool {
+			cond, holds := engine.PeelNot(branch.Cond, holds)
+			if test, ok := errorTestOf(cond); ok {
+				tests = append(tests, testResult{test, holds})
+			}
+			return true
+		})
+		s.answers.tests[b] = tests
+	}
+	return tests
 }
 
 type blockStep struct {
@@ -327,12 +370,10 @@ type blockStep struct {
 
 // sourcesOf returns the places that decide the condition; see the function sourcesOf.
 func (s *runs) sourcesOf(cond ssa.Value) []place {
-	places, ok := s.sources[cond]
+	places, ok := s.shared().sources[cond]
 	if !ok {
 		places = sourcesOf(cond, func(*ssa.Call) bool { return false })
-		if s.sources != nil {
-			s.sources[cond] = places
-		}
+		s.shared().sources[cond] = places
 	}
 	return places
 }
@@ -342,12 +383,10 @@ func (s *runs) usualKind(branch *ssa.If, d *draft, q question) (kind Kind, first
 	if d != nil {
 		return s.f.r.kindOf(d, branch, q)
 	}
-	known, ok := s.steps[branch.Block()]
+	known, ok := s.shared().steps[branch.Block()]
 	if !ok {
 		known.kind, known.first = s.f.r.kindOf(nil, branch, question{})
-		if s.steps != nil {
-			s.steps[branch.Block()] = known
-		}
+		s.shared().steps[branch.Block()] = known
 	}
 	return known.kind, known.first
 }
@@ -404,16 +443,33 @@ func (s *runs) next(at step, to *ssa.BasicBlock) step {
 	if !copied {
 		return step{to, at.errs}
 	}
-	slices.SortFunc(values, func(a, b choice) int { return strings.Compare(a.phi.Name(), b.phi.Name()) })
-	var key strings.Builder
+	slices.SortFunc(values, func(a, b choice) int { return s.number(a.phi) - s.number(b.phi) })
+	var key []byte
 	for _, c := range values {
-		fmt.Fprintf(&key, "%s=%s;", c.phi.Name(), c.value.Name()) // a constant has its value as its name
+		key = binary.AppendUvarint(binary.AppendUvarint(key, uint64(s.number(c.phi))), uint64(s.number(c.value)))
 	}
+	errs := string(key)
 	if s.chosen == nil {
 		s.chosen = make(map[string][]choice)
 	}
-	s.chosen[key.String()] = values
-	return step{to, key.String()}
+	s.chosen[errs] = values
+	return step{to, errs}
+}
+
+// number returns the number that a key of chosen has for the value. All constants for nil have one number.
+func (s *runs) number(v ssa.Value) int {
+	if engine.IsNilConst(v) {
+		return 0
+	}
+	n, ok := s.numbers[v]
+	if !ok {
+		if s.numbers == nil {
+			s.numbers = make(map[ssa.Value]int)
+		}
+		n = len(s.numbers) + 1
+		s.numbers[v] = n
+	}
+	return n
 }
 
 // canFail reports whether a run surely gives an error for a reason outside of the program. The first search is fast, because it does not
@@ -436,7 +492,7 @@ func (s *runs) isPossible() bool {
 	case tooMany:
 		return false
 	}
-	s.memory, s.places = s.f.r.memoryOf(s.fn), new(int)
+	s.memory, s.places = s.f.r.memoryOf(s.fn, true), new(int)
 	can := s.findFailure()
 	s.f.r.keepMemory(s.memory)
 	s.memory = nil
@@ -473,7 +529,8 @@ func (s *runs) leadsToError(instr ssa.Instruction, known *Known) bool {
 	}
 	after := &runs{
 		variable: s.variable, view: s.view, fn: s.fn, needs: s.needs,
-		steps: s.steps, sources: s.sources, memory: s.memory, places: s.places,
+		answers: s.shared(), memory: s.memory, places: s.places,
+		excluded: s.excluded, argumentDiffers: s.argumentDiffers,
 	}
 	if call, ok := instr.(*ssa.Call); ok {
 		s.results[at] = false
@@ -571,8 +628,11 @@ func (s *runs) reach(start Place, known *Known, end func(instr ssa.Instruction, 
 		Visit: func(instr ssa.Instruction, errs string) (string, Verdict) {
 			if ret, ok := instr.(*ssa.Return); ok {
 				b := ret.Block()
-				if returns && b != s.fn.Recover && s.givesFailure(ret, step{b, errs}) {
-					return errs, Occurs
+				if returns && b != s.fn.Recover {
+					at := step{b, errs}
+					if s.succeeds && s.givesNil(ret, at, k.now.known) || !s.succeeds && s.givesFailure(ret, at) {
+						return errs, Occurs
+					}
 				}
 				return errs, Prevented
 			}
@@ -586,7 +646,9 @@ func (s *runs) reach(start Place, known *Known, end func(instr ssa.Instruction, 
 	})
 	k.run("")
 	if !w.blind {
-		if *s.places += len(k.places); k.limited {
+		if *s.places += len(k.places); s.succeeds {
+			s.limited = k.limited
+		} else if k.limited {
 			s.f.conditions.Store(s.fn, tooMany)
 		}
 	}
@@ -601,7 +663,11 @@ func (s *runs) follow(from, to *ssa.BasicBlock, errs string) (string, bool) {
 // kindOf returns who selects the step after branch for the errors errs. blocked is the index of a step that no run takes, or -1. d and q
 // are for a search that knows the conditions on the way; see Results.kindOf.
 func (s *runs) kindOf(branch *ssa.If, errs string, d *draft, q question) (kind Kind, first, blocked int) {
-	kind, first, blocked = s.kindAt(branch, step{branch.Block(), errs}, d, q)
+	if s.succeeds {
+		kind, first, blocked = s.successKind(branch, step{branch.Block(), errs})
+	} else {
+		kind, first, blocked = s.kindAt(branch, step{branch.Block(), errs}, d, q)
+	}
 	if kind != Any && kind != First || blocked >= 0 || d == nil || d.isFree(q) {
 		return kind, first, blocked
 	}
@@ -625,14 +691,15 @@ func (s *runs) kindAt(branch *ssa.If, at step, d *draft, q question) (kind Kind,
 			return Any, 0, index(test.op == token.NEQ)
 		}
 		// The objects of the standard library keep errors in their fields; see failkept.go.
-		if s.outsideTest(test, at) || s.f.r.standard() && s.derived(test.err, false) {
+		fails, other := s.outsideTest(test, at), s.isOther(test, at)
+		otherStep := index((test.op == token.EQL) == test.isNil)
+		switch {
+		case fails && other || s.f.r.standard() && s.derived(test.err, false):
 			return Any, 0, -1
-		}
-		if test.isNil && callOf(v) != nil {
-			return First, index(test.op == token.EQL), -1 // the call can succeed
-		}
-		if callOf(v) != nil && test.targetName() != "" {
-			return First, index(test.op != token.EQL), -1 // the error can also be nil, or a different one
+		case other:
+			return First, otherStep, -1
+		case fails:
+			return First, 1 - otherStep, -1
 		}
 		return All, 0, -1
 	}
@@ -872,6 +939,27 @@ func (s *runs) outsideTest(test errorTest, at step) bool {
 	})
 }
 
+// isOther reports whether the error of the test can also be nil, or an error that the test does not find.
+func (s *runs) isOther(test errorTest, at step) bool {
+	// The needs for a success are also needs of the failure. The data of an argument are usually correct.
+	w := &view{f: s.f, fn: s.view.fn, depth: s.view.depth, exact: s.view.exact, allows: func(need facts.FailureNeed) bool {
+		return need.Kind != facts.NeedsEqual && need.Kind != facts.NeedsOther || s.view.allows(need)
+	}}
+	isOther := func(v ssa.Value) bool {
+		call := callOf(v)
+		if call == nil {
+			return false
+		}
+		isNil, isTested := s.testedAt(v, at.block)
+		return (isNil || !isTested) && w.canSucceed(&call.Call) || !test.isNil && s.view.differs(&call.Call, []errorTest{test})
+	}
+	v := s.valueAt(test.err, at)
+	if phi, ok := v.(*ssa.Phi); ok {
+		return every(phi.Edges, func(edge ssa.Value) bool { return edge == v || isOther(edge) })
+	}
+	return isOther(v)
+}
+
 // neverNil reports whether each return of the function gives an error that is not nil. A function that never returns has no such error.
 func (s *runs) neverNil() bool {
 	returns := false
@@ -946,6 +1034,14 @@ func (s *runs) givesFailure(ret *ssa.Return, at step) bool {
 		return false
 	}
 	v := ret.Results[len(ret.Results)-1]
+	if s.excluded != nil {
+		if load, ok := v.(*ssa.UnOp); ok && !s.keepsAfter(load.X, func(inner *runs, store *ssa.Store) bool {
+			inner.excluded = s.excluded
+			return inner.differsAt(store.Val, step{block: store.Block()}, make(map[ssa.Value]bool))
+		}) || !s.differsAt(v, at, make(map[ssa.Value]bool)) {
+			return false
+		}
+	}
 	return s.neverNilAt(v, at) && s.keeps(v)
 }
 
@@ -955,9 +1051,25 @@ func (s *runs) keeps(v ssa.Value) bool {
 	return !ok || s.keepsVariable(load.X)
 }
 
-// keepsVariable is keeps for the variable with the result. Each use that the search does not know possibly gives the address of the
-// variable to a deferred function.
+// keepsVariable is keeps for the variable with the result.
 func (s *runs) keepsVariable(variable ssa.Value) bool {
+	return s.keepsAfter(variable, func(inner *runs, store *ssa.Store) bool {
+		// The function possibly assigns an error only if there is none.
+		onlyNil := false
+		engine.Conditions(store, func(branch *ssa.If, holds bool) {
+			cond, holds := engine.PeelNot(branch.Cond, holds)
+			if test, ok := errorTestOf(cond); ok && test.isNil && holds == (test.op == token.EQL) {
+				load, ok := test.err.(*ssa.UnOp)
+				onlyNil = onlyNil || ok && load.X == store.Addr
+			}
+		})
+		return onlyNil || inner.neverNilAt(store.Val, step{block: store.Block()})
+	})
+}
+
+// keepsAfter reports whether allows is true for each store of a deferred function to the variable with the result. allows gets the runs of
+// this function. Each use that the search does not know possibly gives the address of the variable to a deferred function.
+func (s *runs) keepsAfter(variable ssa.Value, allows func(inner *runs, store *ssa.Store) bool) bool {
 	if !engine.AnyInstr(s.fn, func(instr ssa.Instruction) bool { _, ok := instr.(*ssa.Defer); return ok }) {
 		return true
 	}
@@ -997,16 +1109,7 @@ func (s *runs) keepsVariable(variable ssa.Value) bool {
 					if x.Addr != fn.FreeVars[i] {
 						return false
 					}
-					// The function possibly assigns an error only if there is none.
-					onlyNil := false
-					engine.Conditions(x, func(branch *ssa.If, holds bool) {
-						cond, holds := engine.PeelNot(branch.Cond, holds)
-						if test, ok := errorTestOf(cond); ok && test.isNil && holds == (test.op == token.EQL) {
-							load, ok := test.err.(*ssa.UnOp)
-							onlyNil = onlyNil || ok && load.X == fn.FreeVars[i]
-						}
-					})
-					if !onlyNil && !inner.neverNilAt(x.Val, step{block: x.Block()}) {
+					if !allows(inner, x) {
 						return false
 					}
 				default:
@@ -1223,19 +1326,13 @@ func (s *runs) knownNonNil(v ssa.Value, b *ssa.BasicBlock) bool {
 	if _, ok := v.(*ssa.Const); ok {
 		return false
 	}
-	found := false
-	engine.VisitConditions(b.Instrs[len(b.Instrs)-1], func(branch *ssa.If, holds bool) bool {
-		cond, holds := engine.PeelNot(branch.Cond, holds)
-		if test, ok := errorTestOf(cond); ok && s.sameError(test.err, v) {
-			if test.isNil {
-				found = holds == (test.op == token.NEQ)
-			} else {
-				found = holds == (test.op == token.EQL) && s.f.isKnown(test)
-			}
+	return slices.ContainsFunc(s.testsAround(b), func(known testResult) bool {
+		test := known.test
+		if test.isNil {
+			return known.holds == (test.op == token.NEQ) && s.sameError(test.err, v)
 		}
-		return !found
+		return known.holds == (test.op == token.EQL) && s.sameError(test.err, v) && s.f.isKnown(test)
 	})
-	return found
 }
 
 // sameError reports whether x and y are the same error: one value, or two loads of a variable without a store between them.
@@ -1438,7 +1535,8 @@ type errorTest struct {
 	name   string      // the function of os
 	exact  bool        // the test does not look into the error
 	// finding is the name of the error in target, for a test that has no value for it; see errorName.
-	finding string
+	finding  string
+	variable *ssa.Global // the package variable of finding, or nil
 }
 
 // isKnown reports whether the target of the test is surely not nil.

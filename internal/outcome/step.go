@@ -179,9 +179,13 @@ func (d *draft) valueOf(t int) (f fact) {
 	}
 	if empty := d.constTerm(constant.MakeString(""), ""); f.text == 0 && isString(key.v.Type()) && !slices.Contains(f.not, empty) && d.isEqual(t, empty) == no {
 		f.not = append(slices.Clone(f.not), empty)
+		slices.Sort(f.not) // finish needs one order
 	}
 	if isError(key.v.Type()) && f.truth == unknown && !f.outside && d.outcomes != nil && d.outcomes.failures.isComplete() {
-		f.outside = d.isFree(question{ask: asksNil, about: t}) && d.outcomes.isOpen(errorTest{err: key.v, isNil: true, op: token.EQL})
+		if d.isFree(question{ask: asksNil, about: t}) {
+			fails, other := d.outcomes.sidesOf(d, errorTest{err: key.v, isNil: true, op: token.EQL})
+			f.outside = fails && other
+		}
 	}
 	return f
 }

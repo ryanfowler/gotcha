@@ -29,4 +29,8 @@
 // callee that starts at a failure and returns an error, and it adds what the arguments of the call decide. The first search does
 // not know the conditions on the way, because it is fast. If the conditions of the callee relate to each other, a second search
 // that knows them must also find the run.
+//
+// A test of the error of a call has two sides. One side needs a failure. The other side needs a success, or a failure with a different
+// error. A run exists for a side only if the code of the callee shows such a result for these arguments; see success.go. A callee
+// without source, such as an interface method, can always succeed.
 package outcome

@@ -1557,3 +1557,1427 @@ func read(name string) error {
 }
 `}
 }
+
+// successCases are about the calls that can succeed, or that can fail with a different error. read gets a return without a call of Close only
+// if such a call does this.
+var successCases = []pathCase{
+	// A test for a given error does not hold only if the function can also give a different one.
+	differentCase("dwrapped", "", `
+func run() error {
+	return fmt.Errorf("wrap: %w", errOne)
+}
+`, "run()", "errors.Is(err, errOne)"),
+	differentCase("dcustomwrap", "", `
+type multiWrap struct {
+	inner error
+}
+
+func (m *multiWrap) Error() string {
+	return "m"
+}
+
+func (m *multiWrap) Unwrap() error {
+	return m.inner
+}
+
+func run() error {
+	return &multiWrap{inner: errOne}
+}
+`, "run()", "errors.Is(err, errOne)"),
+	differentCase("dindexed", "", `
+func run() error {
+	return fmt.Errorf("%s %[1]w", errOne)
+}
+`, "run()", "errors.Is(err, errOne)"),
+	differentCase("dexact", "", `
+func run() error {
+	return errOne
+}
+`, "run()", "err == errOne"),
+	differentCase("djoin", "", `
+func run() error {
+	return errors.Join(errOne, errors.New("other"))
+}
+`, "run()", "errors.Is(err, errOne)"),
+	differentCase("doswrapped", occurs, `
+func run() error {
+	if _, err := os.Stat("missing"); err != nil {
+		return fmt.Errorf("missing: %w", os.ErrNotExist)
+	}
+	return nil
+}
+`, "run()", "os.IsNotExist(err)"),
+	differentCase("doswrappedis", "", `
+func run() error {
+	if _, err := os.Stat("missing"); err != nil {
+		return fmt.Errorf("missing: %w", os.ErrNotExist)
+	}
+	return nil
+}
+`, "run()", "errors.Is(err, os.ErrNotExist)"),
+	differentCase("doswrappedalways", "", `
+func run() error {
+	return fmt.Errorf("missing: %w", os.ErrNotExist)
+}
+`, "run()", "errors.Is(err, os.ErrNotExist)"),
+	// A call succeeds only if a run of the function gives nil for these arguments.
+	nilCase("salwaysvar", "", `
+func run() error {
+	return os.ErrInvalid
+}
+`, "run()"),
+	nilCase("salwaysdefer", "", `
+func run() (err error) {
+	defer func() {
+		err = errors.New("override")
+	}()
+	return nil
+}
+`, "run()"),
+	nilCase("sconstant", "", `
+func run(fail bool) error {
+	if fail {
+		return errOne
+	}
+	return nil
+}
+`, "run(true)"),
+	nilCase("sconstantnew", "", `
+func run(fail bool) error {
+	if fail {
+		return errors.New("bad")
+	}
+	return nil
+}
+`, "run(true)"),
+	nilCase("sconstantother", occurs, `
+func run(fail bool) error {
+	if fail {
+		return errOne
+	}
+	return nil
+}
+`, "run(false)"),
+	// The results of one call come from one run of the function.
+	successCase("rstatus", "", `
+func fetch(s string) (*http.Response, error) {
+	if s == "" {
+		return &http.Response{StatusCode: 500, Body: http.NoBody}, errors.New("bad")
+	}
+	return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+}
+`, `
+resp, err := fetch(name)
+if resp.StatusCode == 200 {
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+if err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("rstatusempty", "", `
+func fetch(s string) (*http.Response, error) {
+	if s == "" {
+		return &http.Response{StatusCode: 500, Body: http.NoBody}, errors.New("bad")
+	}
+	return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+}
+`, `
+resp, err := fetch("")
+if resp.StatusCode == 200 {
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+if err == nil {
+	return nil
+}
+return f.Close()
+`),
+	// A test for a given error does not hold only if the function can also give a different one.
+	differentCase("dtwinos", occurs, `
+func run() error {
+	if err := stat(); err != nil {
+		return err
+	}
+	return errOne
+}
+`, "run()", "errors.Is(err, errOne)"),
+	differentCase("dtwinwrap", occurs, `
+func run() error {
+	if err := stat(); err != nil {
+		return fmt.Errorf("a: %w", err)
+	}
+	return nil
+}
+`, "run()", "errors.Is(err, errOne)"),
+	differentCase("dtwinnew", occurs, `
+func run() error {
+	if err := stat(); err != nil {
+		return errors.New("a")
+	}
+	return nil
+}
+`, "run()", "errors.Is(err, errOne)"),
+	differentCase("dtwintwo", occurs, `
+func run() error {
+	if err := stat(); err != nil {
+		return errTwo
+	}
+	return nil
+}
+`, "run()", "errors.Is(err, errOne)"),
+	differentCase("dtwinwraptwo", occurs, `
+func run() error {
+	if err := stat(); err != nil {
+		return fmt.Errorf("a: %w", errTwo)
+	}
+	return nil
+}
+`, "run()", "errors.Is(err, errOne)"),
+	differentCase("dtwinjoin", occurs, `
+func run() error {
+	if err := stat(); err != nil {
+		return errors.Join(errTwo, err)
+	}
+	return nil
+}
+`, "run()", "errors.Is(err, errOne)"),
+	differentCase("dtwincustom", occurs, `
+type multiWrap struct {
+	inner error
+}
+
+func (m *multiWrap) Error() string {
+	return "m"
+}
+
+func (m *multiWrap) Unwrap() error {
+	return m.inner
+}
+
+func run() error {
+	if err := stat(); err != nil {
+		return &multiWrap{inner: err}
+	}
+	return nil
+}
+`, "run()", "errors.Is(err, errOne)"),
+	differentCase("dtwinexact", occurs, `
+func run() error {
+	if err := stat(); err != nil {
+		return fmt.Errorf("a: %w", errOne)
+	}
+	return nil
+}
+`, "run()", "err == errOne"),
+	differentCase("dtwindirect", occurs, "", `os.Remove("missing/x")`, "errors.Is(err, errOne)"),
+	differentCase("dtwinread", occurs, "", `os.Chdir("missing/x")`, "errors.Is(err, io.EOF)"),
+	differentCase("donlytarget", "", `
+func run() error {
+	if err := stat(); err != nil {
+		return errOne
+	}
+	return nil
+}
+`, "run()", "errors.Is(err, errOne)"),
+	differentCase("donlytargeteq", "", `
+func run() error {
+	if err := stat(); err != nil {
+		return errOne
+	}
+	return nil
+}
+`, "run()", "err == errOne"),
+	differentCase("donlytargetwrap", "", `
+func run() error {
+	if err := stat(); err != nil {
+		return fmt.Errorf("a: %w: %w", errOne, err)
+	}
+	return nil
+}
+`, "run()", "errors.Is(err, errOne)"),
+	differentCase("donlytargetjoin", "", `
+func run() error {
+	if err := stat(); err != nil {
+		return errors.Join(err, errOne)
+	}
+	return nil
+}
+`, "run()", "errors.Is(err, errOne)"),
+	differentCase("donlytargetnamed", "", `
+func run() (err error) {
+	if err = stat(); err != nil {
+		err = errOne
+	}
+	return
+}
+`, "run()", "errors.Is(err, errOne)"),
+	differentCase("donlytargetdefer", "", `
+func run() (err error) {
+	defer func() {
+		if err != nil {
+			err = errOne
+		}
+	}()
+	return stat()
+}
+`, "run()", "errors.Is(err, errOne)"),
+	differentCase("donlytargethelper", "", `
+func wrap(err error) error {
+	return fmt.Errorf("a: %w", err)
+}
+
+func run() error {
+	if err := stat(); err != nil {
+		return wrap(errOne)
+	}
+	return nil
+}
+`, "run()", "errors.Is(err, errOne)"),
+	differentCase("dtwinhelper", occurs, `
+func wrap(err error) error {
+	return fmt.Errorf("a: %w", err)
+}
+
+func run() error {
+	if err := stat(); err != nil {
+		return wrap(err)
+	}
+	return nil
+}
+`, "run()", "errors.Is(err, errOne)"),
+	differentCase("donlytargetismethod", "", `
+type isErr struct {
+	a int
+}
+
+func (e *isErr) Error() string {
+	return "m"
+}
+
+func (e *isErr) Is(t error) bool {
+	return t == errOne
+}
+
+func run() error {
+	if err := stat(); err != nil {
+		return &isErr{}
+	}
+	return nil
+}
+`, "run()", "errors.Is(err, errOne)"),
+	differentCase("dtwintype", occurs, `
+type isErr struct {
+	a int
+}
+
+func (e *isErr) Error() string {
+	return "m"
+}
+
+func run() error {
+	if err := stat(); err != nil {
+		return &isErr{}
+	}
+	return nil
+}
+`, "run()", "errors.Is(err, errOne)"),
+	differentCase("dvalueerr", "", `
+type vErr struct{}
+
+func (e vErr) Error() string {
+	return "m"
+}
+
+var errV error = vErr{}
+
+func run() error {
+	if err := stat(); err != nil {
+		return vErr{}
+	}
+	return nil
+}
+`, "run()", "errors.Is(err, errV)"),
+	differentCase("dvarwraps", "", `
+var errBoth = fmt.Errorf("both: %w", errOne)
+
+func run() error {
+	if err := stat(); err != nil {
+		return errBoth
+	}
+	return nil
+}
+`, "run()", "errors.Is(err, errOne)"),
+	differentCase("dalias", "", `
+var errAlias = errOne
+
+func run() error {
+	if err := stat(); err != nil {
+		return errAlias
+	}
+	return nil
+}
+`, "run()", "errors.Is(err, errOne)"),
+	differentCase("dconstarg", "", `
+func run(one bool) error {
+	if err := stat(); err != nil {
+		if one {
+			return errOne
+		}
+		return err
+	}
+	return nil
+}
+`, "run(true)", "errors.Is(err, errOne)"),
+	differentCase("dtwinconstarg", occurs, `
+func run(one bool) error {
+	if err := stat(); err != nil {
+		if one {
+			return errOne
+		}
+		return err
+	}
+	return nil
+}
+`, "run(false)", "errors.Is(err, errOne)"),
+	differentCase("derrarg", "", `
+func run(e error) error {
+	if err := stat(); err != nil {
+		return e
+	}
+	return nil
+}
+`, "run(errOne)", "errors.Is(err, errOne)"),
+	differentCase("dtwinerrarg", occurs, `
+func run(e error) error {
+	if err := stat(); err != nil {
+		return e
+	}
+	return nil
+}
+`, "run(errTwo)", "errors.Is(err, errOne)"),
+	differentCase("dtwotargets", "", `
+func run() error {
+	if err := stat(); err != nil {
+		return errTwo
+	}
+	return nil
+}
+`, "run()", "errors.Is(err, errOne) || errors.Is(err, errTwo)"),
+	differentCase("dtwotargetsos", occurs, `
+func run() error {
+	if err := stat(); err != nil {
+		return err
+	}
+	return nil
+}
+`, "run()", "errors.Is(err, errOne) || errors.Is(err, errTwo)"),
+	successCase("dvarbase", "", `
+var errBoth = fmt.Errorf("both: %w", errOne)
+
+func run() error {
+	if err := stat(); err != nil {
+		return errBoth
+	}
+	return nil
+}
+`, `
+if err := run(); err != nil {
+	if errors.Is(err, errOne) {
+		return f.Close()
+	}
+	if errors.Is(err, errBoth) {
+		return nil
+	}
+}
+return f.Close()
+`),
+	successCase("dnilok", occurs, `
+func run() error {
+	if _, err := os.Stat("."); err != nil {
+		return errOne
+	}
+	return nil
+}
+`, `
+if err := run(); !errors.Is(err, errOne) {
+	return nil
+}
+return f.Close()
+`),
+	successCase("dnilnever", "", `
+func run() error {
+	if err := stat(); err != nil {
+		return errOne
+	}
+	return fmt.Errorf("b: %w", errOne)
+}
+`, `
+if err := run(); !errors.Is(err, errOne) {
+	return nil
+}
+return f.Close()
+`),
+	// A call succeeds only if a run of the function gives nil for these arguments.
+	nilCase("siface", "", `
+type doer interface {
+	do() error
+}
+
+type bad struct {
+	n int
+}
+
+func (b *bad) do() error {
+	return errOne
+}
+`, "doer(&bad{}).do()"),
+	successCase("sifacevar", "", `
+type doer interface {
+	do() error
+}
+
+type bad struct {
+	n int
+}
+
+func (b *bad) do() error {
+	return errOne
+}
+`, `
+var d doer = &bad{}
+if err := d.do(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	nilCase("sifacefn", "", `
+type doer interface {
+	do() error
+}
+
+type bad struct {
+	n int
+}
+
+func (b *bad) do() error {
+	return errOne
+}
+
+func run(d doer) error {
+	return d.do()
+}
+`, "run(&bad{})"),
+	nilCase("sifacefngood", occurs, `
+type doer interface {
+	do() error
+}
+
+type bad struct {
+	n int
+}
+
+func (b *bad) do() error {
+	return errOne
+}
+
+type good struct {
+	n int
+}
+
+func (b *good) do() error {
+	return nil
+}
+
+func run(d doer) error {
+	return d.do()
+}
+`, "run(&good{})"),
+	successCase("smethodvalue", "", `
+type doer interface {
+	do() error
+}
+
+type bad struct {
+	n int
+}
+
+func (b *bad) do() error {
+	return errOne
+}
+`, `
+do := (&bad{}).do
+if err := do(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("smethodexpr", "", `
+type doer interface {
+	do() error
+}
+
+type bad struct {
+	n int
+}
+
+func (b *bad) do() error {
+	return errOne
+}
+`, `
+do := (*bad).do
+if err := do(&bad{}); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	nilCase("sfuncarg", "", `
+func bad() error {
+	return errOne
+}
+
+func run(do func() error) error {
+	return do()
+}
+`, "run(bad)"),
+	nilCase("sfuncarggood", occurs, `
+func good() error {
+	return nil
+}
+
+func run(do func() error) error {
+	return do()
+}
+`, "run(good)"),
+	successCase("sliteral", "", `
+func run(do func() error) error {
+	if err := do(); err != nil {
+		return err
+	}
+	return nil
+}
+`, `
+if err := run(func() error {
+	return errOne
+}); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	nilCase("sfuncvar", "", `
+var do = func() error {
+	return errOne
+}
+`, "do()"),
+	nilCase("sgeneric", "", `
+func run[T any](v T) error {
+	return errOne
+}
+`, "run(3)"),
+	nilCase("sgenericconst", "", `
+func run[T any](v T, fail bool) error {
+	if fail {
+		return errOne
+	}
+	return nil
+}
+`, "run(3, true)"),
+	nilCase("sgenericgood", occurs, `
+func run[T any](v T, fail bool) error {
+	if fail {
+		return errOne
+	}
+	return nil
+}
+`, "run(3, false)"),
+	nilCase("srecursion", "", `
+func run(n int) error {
+	if n > 0 {
+		return run(n - 1)
+	}
+	return errOne
+}
+`, "run(len(name))"),
+	nilCase("srecursiongood", occurs, `
+func run(n int) error {
+	if n > 0 {
+		return run(n - 1)
+	}
+	return nil
+}
+`, "run(len(name))"),
+	nilCase("smutual", "", `
+func a(n int) error {
+	if n > 0 {
+		return b(n - 1)
+	}
+	return errOne
+}
+
+func b(n int) error {
+	if n > 0 {
+		return a(n - 1)
+	}
+	return errTwo
+}
+`, "a(len(name))"),
+	nilCase("snamed", "", `
+func run() (err error) {
+	err = errOne
+	return
+}
+`, "run()"),
+	nilCase("snamedgood", occurs, `
+func run() (err error) {
+	return
+}
+`, "run()"),
+	nilCase("sdeferwrap", occurs, `
+func run() (err error) {
+	defer func() {
+		if err != nil {
+			err = errOne
+		}
+	}()
+	return nil
+}
+`, "run()"),
+	nilCase("sdeferclose", occurs, `
+func run() (err error) {
+	g, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := g.Close(); err == nil {
+			err = cerr
+		}
+	}()
+	return nil
+}
+`, "run()"),
+	nilCase("sdeferalwaysnil", "", `
+func run() (err error) {
+	defer func() {
+		if err == nil {
+			err = errOne
+		}
+	}()
+	return nil
+}
+`, "run()"),
+	nilCase("sdeferfunc", "", `
+func set(err *error) {
+	*err = errOne
+}
+
+func run() (err error) {
+	defer set(&err)
+	return nil
+}
+`, "run()"),
+	nilCase("sdeferrecover", occurs, `
+func run() (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = errOne
+		}
+	}()
+	return nil
+}
+`, "run()"),
+	nilCase("scontradict", "", `
+func run(x *int) error {
+	if x == nil {
+		return errOne
+	}
+	if x != nil {
+		return errTwo
+	}
+	return nil
+}
+`, "run(nil)"),
+	nilCase("sglobal", "", `
+const enabled = false
+
+var ready bool
+
+func run() error {
+	if !ready {
+		return errOne
+	}
+	return nil
+}
+`, "run()"),
+	nilCase("sglobalset", occurs, `
+func run() error {
+	if !on {
+		return errOne
+	}
+	return nil
+}
+`, "run()"),
+	nilCase("sfield", "", `
+type opts struct {
+	strict bool
+}
+
+func run(o *opts) error {
+	if o.strict {
+		return errOne
+	}
+	return nil
+}
+`, "run(&opts{strict: true})"),
+	nilCase("sfieldgood", occurs, `
+type opts struct {
+	strict bool
+}
+
+func run(o *opts) error {
+	if o.strict {
+		return errOne
+	}
+	return nil
+}
+`, "run(&opts{strict: false})"),
+	nilCase("sfieldunset", "", `
+type opts struct {
+	name string
+}
+
+func run(o opts) error {
+	if o.name == "" {
+		return errOne
+	}
+	return nil
+}
+`, "run(opts{})"),
+	nilCase("sempty", "", `
+func run(s string) error {
+	if s == "" {
+		return errOne
+	}
+	return nil
+}
+`, `run("")`),
+	nilCase("snotempty", occurs, `
+func run(s string) error {
+	if s == "" {
+		return errOne
+	}
+	return nil
+}
+`, `run("a")`),
+	nilCase("sunknown", occurs, `
+func run(s string) error {
+	if s == "" {
+		return errOne
+	}
+	return nil
+}
+`, "run(name)"),
+	nilCase("sprefix", "", `
+func run(s string) error {
+	if !strings.HasPrefix(s, "/") {
+		return errOne
+	}
+	return nil
+}
+`, `run("a")`),
+	nilCase("snil", "", `
+func run(p *int) error {
+	if p == nil {
+		return errOne
+	}
+	return nil
+}
+`, "run(nil)"),
+	nilCase("snotnil", occurs, `
+func run(p *int) error {
+	if p == nil {
+		return errOne
+	}
+	return nil
+}
+`, "run(new(int))"),
+	nilCase("sdeep", "", `
+func in(fail bool) error {
+	if fail {
+		return errOne
+	}
+	return nil
+}
+
+func run() error {
+	return in(true)
+}
+`, "run()"),
+	nilCase("sdeeper", "", `
+func in(fail bool) error {
+	if fail {
+		return errOne
+	}
+	return nil
+}
+
+func mid(fail bool) error {
+	if err := in(fail); err != nil {
+		return fmt.Errorf("a: %w", err)
+	}
+	return nil
+}
+
+func run() error {
+	return mid(true)
+}
+`, "run()"),
+	nilCase("sdeepgood", occurs, `
+func in(fail bool) error {
+	if fail {
+		return errOne
+	}
+	return nil
+}
+
+func mid(fail bool) error {
+	if err := in(fail); err != nil {
+		return fmt.Errorf("a: %w", err)
+	}
+	return nil
+}
+
+func run() error {
+	return mid(false)
+}
+`, "run()"),
+	successCase("sexamined", "", `
+func run(s string) error {
+	if s != "a" {
+		return errOne
+	}
+	return nil
+}
+`, `
+if name == "a" {
+	return f.Close()
+}
+if err := run(name); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sexaminedlen", "", `
+func run(s string) error {
+	if len(s)%2 == 0 {
+		return errOne
+	}
+	return nil
+}
+`, `
+if len(name)%2 != 0 {
+	return f.Close()
+}
+if err := run(name); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	nilCase("swraponly", "", `
+func wrap(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("a: %w", err)
+}
+`, "wrap(errOne)"),
+	nilCase("sloop", occurs, `
+func run(l []string) error {
+	for _, x := range l {
+		if x == "" {
+			return errOne
+		}
+	}
+	return nil
+}
+`, "run(strings.Fields(name))"),
+	nilCase("spanic", "", `
+func run() error {
+	panic("no")
+}
+
+func safe() (err error) {
+	defer func() {
+		if recover() != nil {
+			err = errOne
+		}
+	}()
+	return run()
+}
+`, "safe()"),
+	nilCase("sstat", occurs, `
+func run() error {
+	if _, err := os.Stat("."); err != nil {
+		return err
+	}
+	return nil
+}
+`, "run()"),
+	nilCase("sthenalways", "", `
+func run() error {
+	if err := stat(); err != nil {
+		return err
+	}
+	return os.ErrInvalid
+}
+`, "run()"),
+	nilCase("sjoin", "", `
+func run() error {
+	return errors.Join(nil, errOne)
+}
+`, "run()"),
+	nilCase("sswitch", "", `
+func run(k string) error {
+	switch k {
+	case "a":
+		return nil
+	case "b":
+		return nil
+	}
+	return errOne
+}
+`, `run("c")`),
+	nilCase("sswitchgood", occurs, `
+func run(k string) error {
+	switch k {
+	case "a":
+		return nil
+	case "b":
+		return nil
+	}
+	return errOne
+}
+`, `run("b")`),
+	// The results of one call come from one run of the function.
+	successCase("rnumber", "", `
+func run(s string) (int, error) {
+	if s == "" {
+		return 0, errOne
+	}
+	return 5, nil
+}
+`, `
+n, err := run(name)
+if n > 0 {
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+if err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("rlen", "", `
+func run(s string) ([]byte, error) {
+	if s == "" {
+		return nil, errOne
+	}
+	return []byte("a"), nil
+}
+`, `
+b, err := run(name)
+if len(b) > 0 {
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+if err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("rnumberos", "", `
+func run(s string) (int, error) {
+	if _, err := os.Stat(s); err != nil {
+		return 0, err
+	}
+	return 5, nil
+}
+`, `
+n, err := run(name)
+if n > 0 {
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+if err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("rbool", "", `
+func run(s string) (bool, error) {
+	if _, err := os.Stat(s); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+`, `
+ok, err := run(name)
+if ok {
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+if err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("rtext", "", `
+func run(s string) (string, error) {
+	if _, err := os.Stat(s); err != nil {
+		return "", err
+	}
+	return "a", nil
+}
+`, `
+t, err := run(name)
+if t == "a" {
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+if err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("rpointer", "", `
+func run(s string) (*int, error) {
+	if _, err := os.Stat(s); err != nil {
+		return nil, err
+	}
+	return new(int), nil
+}
+`, `
+p, err := run(name)
+if p != nil {
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+if err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("rstruct", "", `
+type res struct {
+	n int
+}
+
+func run(s string) (res, error) {
+	if _, err := os.Stat(s); err != nil {
+		return res{}, err
+	}
+	return res{1}, nil
+}
+`, `
+p, err := run(name)
+if p.n == 1 {
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+if err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("rtwoerrors", "", `
+func run(s string) (error, error) {
+	if _, err := os.Stat(s); err != nil {
+		return err, err
+	}
+	return nil, nil
+}
+`, `
+a, err := run("missing")
+if a == nil {
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+if err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("rnumbertwin", occurs, "", `
+n, err := f.Read(make([]byte, 4))
+if n > 0 {
+	println(n)
+}
+if err != nil {
+	return err
+}
+return f.Close()
+`),
+	successCase("rstatustwin", occurs, `
+func fetch(u string) (*http.Response, error) {
+	return http.Get(u)
+}
+`, `
+srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(404)
+}))
+defer srv.Close()
+resp, err := fetch(srv.URL)
+if err != nil {
+	f.Close()
+	return err
+}
+defer resp.Body.Close()
+if resp.StatusCode != 200 {
+	return nil
+}
+return f.Close()
+`),
+	successCase("rstatuschecked", "", `
+func fetch(u string) (*http.Response, error) {
+	resp, err := http.Get(u)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != 200 {
+		resp.Body.Close()
+		return nil, errOne
+	}
+	return resp, nil
+}
+`, `
+resp, err := fetch("http://127.0.0.1:1/")
+if err != nil {
+	f.Close()
+	return err
+}
+defer resp.Body.Close()
+if resp.StatusCode != 200 {
+	return nil
+}
+return f.Close()
+`),
+	successCase("rstatusfake", "", `
+func fetch(u string) (*http.Response, error) {
+	return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+}
+`, `
+resp, err := fetch("x")
+if err != nil {
+	f.Close()
+	return err
+}
+defer resp.Body.Close()
+if resp.StatusCode != 200 {
+	return nil
+}
+return f.Close()
+`),
+	// The code does not change io.Discard, thus it has the type of its first value. Its method ReadFrom gives the errors of the source.
+	successCase("discard", occurs, "", `
+if _, err := io.Copy(io.Discard, f); err != nil {
+	return err
+}
+return f.Close()
+`),
+	successCase("discardn", occurs, "", `
+if _, err := io.CopyN(io.Discard, f, 3); err != nil {
+	return err
+}
+return f.Close()
+`),
+	successCase("discardwrite", "", "", `
+if _, err := io.WriteString(io.Discard, "a"); err != nil {
+	return err
+}
+return f.Close()
+`),
+	successCase("discardcopy", "", "", `
+if _, err := io.Copy(io.Discard, strings.NewReader("a")); err != nil {
+	return err
+}
+return f.Close()
+`),
+	successCase("discardown", occurs, `
+type sink struct{}
+
+func (sink) Write(b []byte) (int, error) {
+	return len(b), nil
+}
+
+var null io.Writer = sink{}
+`, `
+if _, err := io.Copy(null, f); err != nil {
+	return err
+}
+return f.Close()
+`),
+	// A call succeeds only if a run of the function gives nil for these arguments.
+	nilCase("smutualkept", occurs, `
+var depth int
+
+func next(s string) error {
+	if s == "" {
+		return nil
+	}
+	return run(s[1:])
+}
+
+func run(s string) (err error) {
+	if s == "x" {
+		return errTwo
+	}
+	depth++
+	defer func() {
+		depth--
+	}()
+	if len(s) > 100 {
+		return errOne
+	}
+	if err = next(s); err != nil {
+		return err
+	}
+	if len(s) > 200 {
+		return errTwo
+	}
+	return nil
+}
+`, "run(name)"),
+	nilCase("smutualnever", "", `
+var depth int
+
+func next(s string) error {
+	if s == "" {
+		return nil
+	}
+	return run(s[1:])
+}
+
+func run(s string) (err error) {
+	if s == "x" {
+		return errTwo
+	}
+	depth++
+	defer func() {
+		depth--
+	}()
+	if len(s) > 100 {
+		return errOne
+	}
+	if err = next(s); err != nil {
+		return err
+	}
+	if len(s) > 200 {
+		return errTwo
+	}
+	return errOne
+}
+`, "run(name)"),
+	// A test for a given error does not hold only if the function can also give a different one.
+	successCase("dmutualonly", "", `
+var depth int
+
+func next(s string) error {
+	if s == "" {
+		return errOne
+	}
+	return run(s[1:])
+}
+
+func run(s string) (err error) {
+	if s == "x" {
+		return errOne
+	}
+	depth++
+	defer func() {
+		depth--
+	}()
+	if len(s) > 100 {
+		return errOne
+	}
+	if err = next(s); err != nil && !errors.Is(err, errOne) {
+		return err
+	}
+	if len(s) > 200 {
+		return errOne
+	}
+	return nil
+}
+`, `
+if err := run(name); err != nil && !errors.Is(err, errOne) {
+	return err
+}
+return f.Close()
+`),
+}
+
+// nilCase returns the case in which read does not close the file if call gives nil.
+func nilCase(name, shows, code, call string) pathCase {
+	return successCase(name, shows, code, `
+if err := `+call+`; err == nil {
+	return nil
+}
+return f.Close()
+`)
+}
+
+// differentCase returns the case in which read does not close the file if call gives an error for which test does not hold.
+func differentCase(name, shows, code, call, test string) pathCase {
+	return successCase(name, shows, code, `
+if err := `+call+`; err != nil {
+	if `+test+` {
+		return f.Close()
+	}
+	return nil
+}
+return f.Close()
+`)
+}
+
+// successCase returns the case in which read runs the statements body while it has an open file.
+func successCase(name, shows, code, body string) pathCase {
+	return pathCase{name: name, rule: report.RuleResourceLeak, shows: shows, code: `
+var errOne = errors.New("one")
+var errTwo = errors.New("two")
+var on = len(os.Args) > 0
+
+func stat() error {
+	_, err := os.Stat("missing")
+	return err
+}
+` + code + `
+func demo() { read(".") }
+
+func read(name string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}` + body + `}
+`}
+}

@@ -24,6 +24,9 @@ type view struct {
 	depth   int
 	// known has the earlier answers of canFail. An answer also depends on the depth.
 	known map[callAt]bool
+	// knows tells whether an argument fulfils a condition, if the way to the call shows it, or is nil. See success.go.
+	knows func(v ssa.Value, need facts.FailureNeed) answer
+	exact bool // the search for a success knows the conditions on the way; see success.go
 	// wider has the answers of a view that allows more, or is nil. A call that cannot fail there cannot fail here.
 	wider map[callAt]bool
 }
@@ -42,7 +45,7 @@ type place struct {
 // ask returns the view of the function that has the call: nobody knows its arguments. An unknown reader or writer can fail,
 // but a function or an error that the function gets possibly never does.
 func (f *failures) ask() *view {
-	v := &view{f: f, checked: true}
+	v := &view{f: f, checked: true, exact: f.isComplete()}
 	v.allows = func(need facts.FailureNeed) bool {
 		return need.Kind == facts.NeedsUnknown || need.Kind == facts.NeedsOther || need.Kind == facts.NeedsFailure
 	}
@@ -119,14 +122,21 @@ func (w *view) anyWay(fn *ssa.Function, args ...ssa.Value) bool {
 		return false
 	}
 	found := false
-	for _, way := range w.f.waysOf(fn) {
+	ways := w.f.waysOf(fn)
+	for _, way := range ways {
 		if !slices.ContainsFunc(way.Needs, func(need facts.FailureNeed) bool {
 			arg := argument(need.Param, fn, args)
 			if arg == nil {
 				return need.Kind == facts.NeedsFailure || need.Kind == facts.NeedsEqual
 			}
-			if need.Kind == facts.NeedsUnknown && need.Field == "" && fromStandard(fn) && isFilled(arg, w.f.r.standard()) {
-				return false
+			if need.Kind == facts.NeedsUnknown && need.Field == "" && fromStandard(fn) {
+				if isFilled(arg, w.f.r.standard()) {
+					return false
+				}
+				if object := w.f.objectOf(arg); object != nil {
+					method := usesMethod(ways, need.Param, object.Methods)
+					return method != "" && !slices.Contains(object.Failing, method)
+				}
 			}
 			return !w.fulfils(arg, need)
 		}) {
@@ -578,6 +588,9 @@ func (w *view) isFailure(v ssa.Value) bool {
 		return true
 	case *ssa.Parameter:
 		return !w.checked && w.asks(facts.FailureNeed{Kind: facts.NeedsFailure}, x)
+	case *ssa.UnOp:
+		variable, ok := x.X.(*ssa.Global)
+		return ok && x.Op == token.MUL && !w.f.r.standard() && w.f.hasError(variable)
 	}
 	return false
 }

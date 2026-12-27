@@ -13,6 +13,7 @@ import (
 // shape tells which values the branches of a function need, and where. A way must know about a value only while a later branch
 // needs it. Otherwise, ways that differ only in such a value are the same.
 type shape struct {
+	fn     *ssa.Function
 	values []ssa.Value       // the values and the variables that a branch needs
 	index  map[ssa.Value]int // in values
 	blocks []blockShape      // by the index of the block
@@ -49,7 +50,7 @@ const maxShape = 1 << 27
 
 // shapeOf examines fn.
 func shapeOf(fn *ssa.Function) *shape {
-	s := &shape{index: make(map[ssa.Value]int), blocks: make([]blockShape, len(fn.Blocks))}
+	s := &shape{fn: fn, index: make(map[ssa.Value]int), blocks: make([]blockShape, len(fn.Blocks))}
 	add := func(v ssa.Value) {
 		if _, ok := s.index[v]; !ok {
 			s.index[v] = len(s.values)
@@ -114,7 +115,6 @@ func setsStatus(fn *ssa.Function, depth int) bool {
 	if depth > maxStatusCalls {
 		return len(fn.Blocks) > 0
 	}
-	isResponse := func(v ssa.Value) bool { return engine.TypeIs(v.Type(), "*net/http.Response") }
 	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.FieldAddr:

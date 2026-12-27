@@ -89,6 +89,12 @@ func copyKnownFact(dst, src analysis.Fact) bool {
 		*d = *src.(*facts.CanFail)
 	case *facts.AlwaysFails:
 		*d = *src.(*facts.AlwaysFails)
+	case *facts.SeldomSucceeds:
+		*d = *src.(*facts.SeldomSucceeds)
+	case *facts.ForwardsResponse:
+		*d = *src.(*facts.ForwardsResponse)
+	case *facts.HoldsObject:
+		*d = *src.(*facts.HoldsObject)
 	case *facts.GivesErrors:
 		*d = *src.(*facts.GivesErrors)
 	case *facts.MayStop:

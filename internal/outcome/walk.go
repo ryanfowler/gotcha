@@ -109,7 +109,7 @@ func newWalk[M comparable](r *Results, w Way, steps Steps[M]) *walk[M] {
 	k := &walk[M]{r: r, w: w, steps: steps, blind: w.blind, memory: w.memory}
 	if !k.blind {
 		if k.memory == nil {
-			k.memory = r.memoryOf(w.Start.Block.Parent())
+			k.memory = r.memoryOf(w.Start.Block.Parent(), false)
 		}
 		k.blind = !k.branches
 	}
@@ -372,9 +372,12 @@ func (k *walk[M]) kindOf(n node[M], b *ssa.BasicBlock, after *ending) (kind Kind
 		kind, first = after.kindOf(k.r, branch)
 	}
 	if after.isOpen && k.w.Free != nil && kind != Any {
-		if k.w.Free(branch, true) {
+		switch yes, no := k.w.Free(branch, true), k.w.Free(branch, false); {
+		case yes && no:
+			return Any, 0, -1
+		case yes:
 			return First, 0, -1
-		} else if k.w.Free(branch, false) {
+		case no:
 			return First, 1, -1
 		}
 	}

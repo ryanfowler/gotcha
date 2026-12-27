@@ -43,6 +43,13 @@ type failures struct {
 	ways   map[*ssa.Function][]facts.FailureWay
 	always map[*ssa.Function]*facts.AlwaysFails
 	given  map[*ssa.Function][]facts.GivenError
+	// successes has the functions with a run that gives no error, and the needs of this run; see success.go.
+	successes   map[*ssa.Function]success
+	called      map[*ssa.CallCommon]success // for examine; see canSucceed
+	calledLater sync.Map                    // successOfCall to success; after examine
+	isSettled   bool                        // successes does not change anymore
+	succeeding  sync.Map                    // *ssa.CallCommon to bool; see succeedsAfter
+	possible    sync.Map                    // successAt to bool; see isPossible
 	// variables are the package variables with an error that the code of the package sets one time, and to which no code assigns nil.
 	variables map[*ssa.Global]bool
 	// globals has the values that the package assigns to its variables and to their fields. A value that the search does not know is nil.
@@ -65,7 +72,7 @@ func (f *failures) isComplete() bool { return f.asked != nil }
 func (f *failures) export(pass *analysis.Pass) {
 	for fn, ways := range f.ways {
 		if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj && obj.Pkg() == pass.Pkg && len(ways) > 0 {
-			pass.ExportObjectFact(obj, &facts.CanFail{Ways: ways})
+			pass.ExportObjectFact(obj, &facts.CanFail{Ways: ways, OnlyNamed: !obj.Exported() || f.givesOnlyNamed(fn)})
 		}
 	}
 	for fn, always := range f.always {
@@ -73,11 +80,22 @@ func (f *failures) export(pass *analysis.Pass) {
 			pass.ExportObjectFact(obj, always)
 		}
 	}
+	for fn := range f.ways {
+		obj, ok := fn.Object().(*types.Func)
+		if !ok || obj.Origin() != obj || obj.Pkg() != pass.Pkg || !givesError(fn.Signature) || f.r.standard() {
+			continue
+		}
+		if known := f.successes[fn]; !known.possible || len(known.needs) > 0 {
+			pass.ExportObjectFact(obj, &facts.SeldomSucceeds{Never: !known.possible, Needs: known.needs})
+		}
+	}
 	for fn, given := range f.given {
 		if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj && obj.Pkg() == pass.Pkg {
 			pass.ExportObjectFact(obj, &facts.GivesErrors{Errors: exported(given)})
 		}
 	}
+	f.exportObjects()
+	f.exportResponses()
 	for variable := range f.variables {
 		if obj := variable.Object(); obj != nil && obj.Pkg() == pass.Pkg && obj.Exported() {
 			pass.ExportObjectFact(obj, &facts.AlwaysFails{})
@@ -102,6 +120,8 @@ func (f *failures) examine(r *Results) {
 	f.ways = make(map[*ssa.Function][]facts.FailureWay)
 	f.always = make(map[*ssa.Function]*facts.AlwaysFails)
 	f.given = make(map[*ssa.Function][]facts.GivenError)
+	f.successes = make(map[*ssa.Function]success)
+	f.called = make(map[*ssa.CallCommon]success)
 	f.tested = make(map[*ssa.Function]map[place]bool)
 	f.examineGlobals()
 
@@ -201,6 +221,8 @@ func (f *failures) examine(r *Results) {
 		return
 	}
 	again(f.updateGiven)
+	again(f.updateSuccess)
+	f.isSettled = true
 	again(f.updateWays)
 }
 
@@ -453,15 +475,10 @@ func (r *Results) CanGiveError(call *ssa.CallCommon) bool {
 func (r *Results) CanMatch(cond ssa.Value) bool {
 	cond, _ = engine.PeelNot(cond, true)
 	test, ok := errorTestOf(cond)
-	return ok && r.isOpen(test)
+	return ok && r.failures.isOpen(test.err, test, make(map[ssa.Value]bool))
 }
 
-// isOpen reports whether something outside of the program decides the result of the test.
-func (r *Results) isOpen(test errorTest) bool {
-	return r.failures.isOpen(test.err, test, make(map[ssa.Value]bool))
-}
-
-// isOpen is Results.isOpen for the error v. seen has the values that the caller already examines.
+// isOpen reports whether a failure outside of the program can give the error that the test looks for. For a test for nil, this is each error.
 func (f *failures) isOpen(v ssa.Value, test errorTest, seen map[ssa.Value]bool) bool {
 	if seen[v] {
 		return true // the other values of the phi tell
@@ -508,21 +525,6 @@ func nilTest(branch *ssa.If) (test errorTest, isFirst, ok bool) {
 	cond, holds := engine.PeelNot(branch.Cond, true)
 	test, ok = errorTestOf(cond)
 	return test, holds == (test.op == token.EQL), ok && test.isNil
-}
-
-// successStep reports whether branch examines the error of a call, and which step the function takes after a success. Each
-// call can succeed, unless its function gives only errors. An error is then not equal to a given one.
-func (r *Results) successStep(branch *ssa.If) (step int, ok bool) {
-	cond, holds := engine.PeelNot(branch.Cond, true)
-	test, ok := errorTestOf(cond)
-	isFirst := holds == ((test.op == token.EQL) == test.isNil)
-	if !ok || callOf(lastValue(test.err)) == nil {
-		return 0, false
-	}
-	if isFirst {
-		return 0, true
-	}
-	return 1, true
 }
 
 // AlwaysFails reports whether fn never gives a nil error, as a method that is not implemented.
