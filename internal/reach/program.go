@@ -942,6 +942,9 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 					}
 					f.ShowRuns(text, answered, o.open)
 				}
+				if o.element {
+					f.Assume(claim.SameElement.String())
+				}
 				if o.use.goroutine && f.Exposure == report.ExposureLibrary {
 					f.Exposure = report.ExposureBackground
 				}

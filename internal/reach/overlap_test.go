@@ -80,6 +80,41 @@ func TestSettle(t *testing.T) {
 	}
 }
 
+// TestElementAssumption checks that support for two runs that use an element of a map tells that they possibly use different elements.
+func TestElementAssumption(t *testing.T) {
+	p := Join([]*Summary{{
+		Package: "p",
+		Entries: []entry{
+			{Func: "p.read", Frame: []root{{Type: "p.S"}}, In: "p.main"},
+			{Func: "p.write", Frame: []root{{Type: "p.S"}}, In: "p.main"},
+		},
+	}})
+	access := func(fn, path string) claim.Access {
+		return claim.Access{Place: claim.Place{Func: fn, Object: claim.Object{Path: path}}}
+	}
+	atomic := func(a claim.Access) claim.Access { a.Atomic = true; return a }
+	const element = "items" + claim.Element
+	for _, tc := range []struct {
+		name        string
+		use, change claim.Access
+		want        bool
+	}{
+		{"two requests", access("p.read", element), access("p.write", element), true},
+		{"two requests with one object", access("p.read", "item"), access("p.write", "item"), false},
+		{"an atomic change in an unknown run", access("p.read", element), atomic(access("p.unknown", "")), true},
+		{"an atomic change of one object in an unknown run", access("p.read", "item"), atomic(access("p.unknown", "")), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := claim.Of(report.Finding{Rule: report.RuleProtectedData, Package: "p", Impact: report.Impact{Confidence: report.ConfidenceLikely}},
+				&claim.Claim{Use: tc.use, Changes: []claim.Access{tc.change}, Needs: claim.Support})
+			got := p.Settle([]claim.Finding{f})
+			if len(got) != 1 || got[0].Confidence != report.ConfidenceLikely || slices.Contains(got[0].Assumptions, claim.SameElement.String()) != tc.want {
+				t.Fatalf("got %+v", got)
+			}
+		})
+	}
+}
+
 // TestOpenConditions checks that a condition which the program does not show becomes an assumption, and
 // that it replaces the one of the rule.
 func TestOpenConditions(t *testing.T) {

@@ -107,3 +107,58 @@ func (m *List) Leave(name string) int {
 		})
 	}
 }
+
+// TestElementHandlers checks that a finding about two requests also tells that they possibly use different elements.
+func TestElementHandlers(t *testing.T) {
+	t.Parallel()
+	const program = `package main
+
+import (
+	"net/http"
+	"sync"
+)
+
+type item struct{ enabled bool }
+
+type server struct {
+	mu    sync.RWMutex
+	items map[string]*item
+}
+
+func (s *server) getAll() map[string]*item { s.mu.RLock(); defer s.mu.RUnlock(); return s.items }
+
+func (s *server) list(w http.ResponseWriter, r *http.Request) {
+	for _, it := range s.getAll() {
+		println(it.enabled)
+	}
+}
+
+func (s *server) enable(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if it := s.items[r.URL.Path]; it != nil {
+		it.enabled = true
+	}
+}
+
+func main() {
+	s := &server{items: map[string]*item{"/a": {}}}
+	http.HandleFunc("/list", s.list)
+	http.HandleFunc("/", s.enable)
+	http.ListenAndServe(":80", nil)
+}
+`
+	found := false
+	for _, f := range clitest.JSONReportIn(t, clitest.WriteModule(t, map[string]string{"main.go": program}), "./...").Findings {
+		if f.Rule != report.RuleProtectedData {
+			continue
+		}
+		found = true
+		if f.Confidence != report.ConfidenceLikely || !slices.Contains(f.Assumptions, "The two runs use the same element of a map or a slice.") {
+			t.Errorf("confidence %s, assumptions %q", f.Confidence, f.Assumptions)
+		}
+	}
+	if !found {
+		t.Error("no finding")
+	}
+}

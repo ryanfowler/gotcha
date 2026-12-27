@@ -82,7 +82,8 @@ func (s starting) other(x starting) bool {
 //   - The access is a part of the start of the program; see prepares.
 //
 // One of the two runs can also be the call of a client; see besideClient. The result then
-// has an assumption, which replaces the one of the rule.
+// has an assumption, which replaces the one of the rule. If a run gets the object from a
+// map or a slice, the finding also assumes that the two runs use the same element.
 //
 // If the changes are atomic operations, the run of the change can be unknown: the
 // code itself tells that a different run makes it.
@@ -102,7 +103,7 @@ func (p *Program) supported(c *claim.Claim) (overlap, bool) {
 			}
 			changes := p.runs(w.Place, true)
 			if w.Atomic && !u.client && !slices.ContainsFunc(changes, func(x starting) bool { return !x.client }) {
-				return overlap{evidence: claim.Support, use: p.run(u.fn, u.goroutine)}, true
+				return overlap{evidence: claim.Support, use: p.run(u.fn, u.goroutine), element: u.element()}, true
 			}
 			for _, x := range changes {
 				if u.client || x.client {
@@ -114,17 +115,20 @@ func (p *Program) supported(c *claim.Claim) (overlap, bool) {
 						client, g = x, u
 					}
 					found = true
-					withClient = overlap{evidence: claim.Support, use: u.run(p), change: x.run(p), open: assumesClient(client, g)}
+					withClient = overlap{evidence: claim.Support, use: u.run(p), change: x.run(p), open: []string{assumesClient(client, g)}, element: u.element()}
 					continue
 				}
 				if u.other(x) && !p.runners().follows(u, x, x.goroutine && !p.loops[u.fn]) && !p.runners().follows(x, u, false) {
-					return overlap{evidence: claim.Support, use: p.run(u.fn, u.goroutine), change: p.run(x.fn, x.goroutine)}, true
+					return overlap{evidence: claim.Support, use: p.run(u.fn, u.goroutine), change: p.run(x.fn, x.goroutine), element: u.element() || x.element()}, true
 				}
 			}
 		}
 	}
 	return withClient, found
 }
+
+// element reports whether the run gets the object from a map or a slice.
+func (s starting) element() bool { return claim.HasElement(s.object.Path) }
 
 // run returns the run that starts at s.
 func (s starting) run(p *Program) run {

@@ -22,6 +22,8 @@ type overlap struct {
 	use, change run
 	// open has the conditions that the program does not show for two runs that meet, or the assumption about a client.
 	open []string
+	// element is true for support if a run gets the object from a map or a slice. The other run can use a different element.
+	element bool
 	// gap is the missing part of the proof. It is nil for a proof.
 	gap *report.Gap
 }
