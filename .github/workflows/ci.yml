@@ -62,13 +62,25 @@ jobs:
           go test -vet=off -timeout 20m ./internal/prooftest
         shell: bash
 
-  # The complete corpus is too large for a hosted runner. These modules have
-  # reviewed findings of most rules, and correct code that is hard to analyze.
-  # Run TestPrecision on the complete corpus before a release.
+  # Compare the findings in the complete corpus with the reviewed findings of the ledgers. Each group of modules has its own runner.
   precision:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        modules:
+          - vault
+          - minio
+          - consul
+          - kubernetes
+          - go-sqlite3 traefik
+          - nats-server tailscale
+          - VictoriaMetrics prometheus pebble
+          - moby hugo caddy sqlite
+          - std etcd go-redis grpc-go websocket proxy syncthing badger nsq raft bbolt
+    env:
+      MODULES: ${{ matrix.modules }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -76,7 +88,12 @@ jobs:
           go-version: stable
           # The dependencies of the corpus are not worth a cache.
           cache: false
-      - run: internal/eval/testdata/corpus.sh "$RUNNER_TEMP/corpus" bbolt caddy go-redis grpc-go nats-server nsq raft syncthing websocket
-      - run: go test -run 'TestPrecision$' -v -timeout 55m ./internal/eval
-        env:
-          GOTCHA_CORPUS: ${{ runner.temp }}/corpus
+      - run: internal/eval/testdata/corpus.sh "$RUNNER_TEMP/corpus" ${MODULES#std }
+      - run: |
+          export GOTCHA_CORPUS="$RUNNER_TEMP/corpus"
+          go test -run "TestPrecision(OptIn)?\$/^(${MODULES// /|})\$" -v -timeout 35m ./internal/eval | tee "$RUNNER_TEMP/log"
+          # A module that the test does not find gives no failure.
+          for module in $MODULES; do
+            grep -q -e "--- PASS: TestPrecision/$module " "$RUNNER_TEMP/log" || { echo "no result for $module"; exit 1; }
+          done
+        shell: bash # with pipefail

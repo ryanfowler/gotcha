@@ -2199,7 +2199,7 @@ func TestOpen(t *testing.T) {
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
-			fmt.Println("KEEPS", name)
+			fmt.Print("\nKEEPS ", name, "\n") // one write, because println of a function can stop in the middle of a line
 		})
 	}
 }
