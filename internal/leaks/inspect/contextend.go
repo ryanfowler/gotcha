@@ -26,21 +26,67 @@ const (
 
 // contextEnd is what the code of a function shows about the end of a context.
 type contextEnd struct {
-	ends     []ssa.Instruction // after these, the context has ended: calls and deferred calls of the cancel function, and receives from Done
-	ended    []Edge            // the context has also ended after these steps
+	ends     []endOfOne        // the ends of the context, and of each context from which the code makes it
+	limit    timeLimit         // tells if the context has ended when the code makes it
 	atReturn bool              // the context ends when the function returns, because it is the one of a request to a server
 	open     []ssa.Value       // the values that can end the context in a way that the code does not show
+	given    []*ssa.Parameter  // the parameters of the function from which the context possibly comes
+	hidden   []ssa.Instruction // these possibly end the context before the function returns
+}
+
+// endOfOne has the ends of one context.
+type endOfOne struct {
+	made  ssa.Instruction   // makes the context; nil if it exists when the function starts
+	at    []ssa.Instruction // after these, the context has ended: calls and deferred calls of the cancel function, and receives from Done
+	after []Edge            // the context has also ended after these steps
+}
+
+// before tells about an end before call: always is true if each run of call gets an ended context, and possible if a run can get one.
+func (e endOfOne) before(call *ssa.Call) (always, possible bool) {
+	at := slices.DeleteFunc(slices.Clone(e.at), func(end ssa.Instruction) bool { _, deferred := end.(*ssa.Defer); return deferred })
+	if len(at)+len(e.after) == 0 {
+		return false, false
+	}
+	start := e.made
+	if start == nil {
+		start = call.Parent().Blocks[0].Instrs[0]
+	}
+	always = start != call && !engine.Reaches(start, call, func(instr ssa.Instruction) bool { return slices.Contains(at, instr) },
+		func(from, to *ssa.BasicBlock) bool { return slices.Contains(e.after, Edge{from, to}) })
+	return always, slices.ContainsFunc(at, func(end ssa.Instruction) bool { return engine.MayPrecede(end, call, e.made) })
+}
+
+// contextOfCall examines ctx, the context that the call of a uses. If it has ended before the call, the call gives an error and nothing to
+// release: a.Ended is then true. If only some runs end it before, a.Assumes gets the condition.
+func (c *Checker) contextOfCall(a *Acquisition, ctx ssa.Value) contextEnd {
+	s := contextSearch{c: c, fn: a.Call.Parent(), seen: make(map[ssa.Value]bool)}
+	s.follow(ctx)
+	a.Ended = a.Ended || s.limit.past
+	a.givenMore = a.givenMore || s.limit.given
+	possible := s.limit.possiblyPast
+	for _, end := range s.ends {
+		always, sometimes := end.before(a.Call)
+		a.Ended = a.Ended || always
+		possible = possible || sometimes
+	}
+	if possible {
+		a.Assumes = append(a.Assumes, doubtLive)
+	}
+	return s.contextEnd
 }
 
 // endWithContext adds the ends of ctx, a context whose end releases the value of a, to a. The other actions of a must be known. If the only
 // open question is the context that the function gets in a parameter, given is this parameter.
 func (c *Checker) endWithContext(a *Acquisition, ctx ssa.Value) (life contextLife, given *ssa.Parameter) {
-	s := contextSearch{c: c, fn: a.Call.Parent(), seen: make(map[ssa.Value]bool)}
-	s.follow(ctx)
-	a.Nothing = append(a.Nothing, s.ended...)
+	s := c.contextOfCall(a, ctx)
 	atReturn, conditional := s.atReturn, false
 	var later []ssa.Instruction // the deferred calls after the call of a
+	var ends []ssa.Instruction
 	for _, end := range s.ends {
+		a.Nothing = append(a.Nothing, end.after...)
+		ends = append(ends, end.at...)
+	}
+	for _, end := range ends {
 		_, deferred := end.(*ssa.Defer)
 		switch {
 		case !deferred:
@@ -66,7 +112,7 @@ func (c *Checker) endWithContext(a *Acquisition, ctx ssa.Value) (life contextLif
 	if len(s.open) == 0 {
 		return neverEnds, nil
 	}
-	if p, ok := s.open[0].(*ssa.Parameter); ok && len(s.open) == 1 && p.Parent() == s.fn && len(s.ends) == 0 {
+	if p, ok := s.open[0].(*ssa.Parameter); ok && len(s.open) == 1 && p.Parent() == a.Call.Parent() && len(ends) == 0 {
 		given = p
 	}
 	return possiblyEnds, given
@@ -86,11 +132,20 @@ func (s *contextSearch) follow(ctx ssa.Value) {
 		return
 	}
 	s.seen[ctx] = true
-	s.examine(ctx)
+	end := endOfOne{}
+	if made, ok := ctx.(ssa.Instruction); ok && made.Parent() == s.fn {
+		end.made = made
+	}
+	s.examine(ctx, &end)
+	defer func() { s.ends = append(s.ends, end) }()
 	values, known := s.c.Prog.ValuesOf(ctx)
 	switch x := ctx.(type) {
 	case *ssa.Const:
 		return // a nil context causes a panic
+	case *ssa.Parameter:
+		if x.Parent() == s.fn {
+			s.given = append(s.given, x)
+		}
 	case *ssa.Phi:
 		values, known = x.Edges, true
 	case *ssa.Call:
@@ -115,8 +170,11 @@ func (s *contextSearch) follow(ctx ssa.Value) {
 		}
 		for _, ref := range *call.Referrers() {
 			if cancel, ok := ref.(*ssa.Extract); ok && cancel.Index == 1 {
-				s.cancel(cancel)
+				s.cancel(cancel, &end)
 			}
+		}
+		if !onlyCancel {
+			s.limit = s.limit.or(s.limitOf(call))
 		}
 		s.follow(call.Call.Args[0])
 		if onlyCancel {
@@ -133,7 +191,17 @@ func (s *contextSearch) neverEnd(contexts []ssa.Value) bool {
 	return !slices.ContainsFunc(contexts, func(ctx ssa.Value) bool {
 		one := contextSearch{c: s.c, fn: s.fn, seen: s.seen}
 		one.follow(ctx)
-		return one.atReturn || len(one.ends) > 0 || len(one.open) > 0
+		s.given = append(s.given, one.given...)
+		s.hidden = append(s.hidden, one.hidden...)
+		s.limit = s.limit.or(timeLimit{possiblyPast: one.limit.past || one.limit.possiblyPast, given: one.limit.given})
+		ends := one.atReturn || one.limit.past || len(one.open) > 0
+		for _, end := range one.ends {
+			for _, instr := range end.at {
+				s.addHidden(instr)
+			}
+			ends = ends || len(end.at)+len(end.after) > 0
+		}
+		return ends
 	})
 }
 
@@ -161,15 +229,15 @@ func (s *contextSearch) isServerRequest(v ssa.Value) bool {
 	return false
 }
 
-// cancel adds the calls of the cancel function v. Each use of v must be one of the known forms.
-func (s *contextSearch) cancel(v ssa.Value) {
+// cancel adds the calls of the cancel function v to end. Each use of v must be one of the known forms.
+func (s *contextSearch) cancel(v ssa.Value, end *endOfOne) {
 	for _, ref := range *v.Referrers() {
 		switch x := ref.(type) {
 		case *ssa.DebugRef, *ssa.BinOp:
 			continue
 		case *ssa.Call, *ssa.Defer:
 			if ref.(ssa.CallInstruction).Common().Value == v && ref.Parent() == s.fn {
-				s.ends = append(s.ends, ref)
+				end.at = append(end.at, ref)
 				continue
 			}
 		case *ssa.Store:
@@ -178,33 +246,50 @@ func (s *contextSearch) cancel(v ssa.Value) {
 				break
 			}
 			if sole, ok := engine.SoleValue(variable); ok && sole == v {
-				s.cancelIn(variable, v)
+				s.cancelIn(variable, v, end)
 				continue
 			}
 		}
-		s.open = append(s.open, v)
+		s.unknownUse(ref, v)
 	}
 }
 
-// cancelIn adds the calls of the cancel function v that variable keeps.
-func (s *contextSearch) cancelIn(variable *ssa.Alloc, v ssa.Value) {
+// unknownUse records that instr possibly calls the cancel function v, or gives it to code that does.
+func (s *contextSearch) unknownUse(instr ssa.Instruction, v ssa.Value) {
+	s.open = append(s.open, v)
+	if literal, ok := instr.(*ssa.MakeClosure); ok {
+		if call := SoleCallOf(literal); call != nil {
+			instr = call
+		}
+	}
+	s.addHidden(instr)
+}
+
+func (s *contextSearch) addHidden(instr ssa.Instruction) {
+	if _, deferred := instr.(*ssa.Defer); !deferred {
+		s.hidden = append(s.hidden, instr)
+	}
+}
+
+// cancelIn adds the calls of the cancel function v that variable keeps to end.
+func (s *contextSearch) cancelIn(variable *ssa.Alloc, v ssa.Value, end *endOfOne) {
 	for _, ref := range *variable.Referrers() {
 		switch x := ref.(type) {
 		case *ssa.DebugRef, *ssa.Store:
 			continue
 		case *ssa.UnOp:
-			s.cancel(x)
+			s.cancel(x, end)
 			continue
 		case *ssa.MakeClosure:
 			call := SoleCallOf(x)
 			_, starts := call.(*ssa.Go)
 			literal := x.Fn.(*ssa.Function)
 			if call != nil && !starts && call.Parent() == s.fn && alwaysCalls(literal, literal.FreeVars[slices.Index(x.Bindings, ssa.Value(variable))]) {
-				s.ends = append(s.ends, call)
+				end.at = append(end.at, call)
 				continue
 			}
 		}
-		s.open = append(s.open, v)
+		s.unknownUse(ref, v)
 	}
 }
 
@@ -227,8 +312,8 @@ func alwaysCalls(literal *ssa.Function, captured ssa.Value) bool {
 	return always
 }
 
-// examine adds the places where the function learns that ctx has ended.
-func (s *contextSearch) examine(ctx ssa.Value) {
+// examine adds the places where the function learns that ctx has ended to end.
+func (s *contextSearch) examine(ctx ssa.Value, end *endOfOne) {
 	engine.AnyInstr(s.fn, func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		if !ok {
@@ -237,25 +322,25 @@ func (s *contextSearch) examine(ctx ssa.Value) {
 		switch {
 		case call.Call.IsInvoke() && call.Call.Method.Name() == "Err" && engine.Origin(call.Call.Value) == ctx,
 			IsContextFunc(call, "Cause") && engine.Origin(call.Call.Args[0]) == ctx:
-			s.ended = append(s.ended, FailedEdges(call)...)
+			end.after = append(end.after, FailedEdges(call)...)
 		case call.Call.IsInvoke() && call.Call.Method.Name() == "Done" && engine.Origin(call.Call.Value) == ctx:
-			s.receives(call)
+			s.receives(call, end)
 		}
 		return false
 	})
 }
 
-// receives adds the places after a receive from done, the channel of a context.
-func (s *contextSearch) receives(done *ssa.Call) {
+// receives adds the places after a receive from done, the channel of a context, to end.
+func (s *contextSearch) receives(done *ssa.Call, end *endOfOne) {
 	for _, b := range s.fn.Blocks {
 		for _, instr := range b.Instrs {
 			if receive, ok := instr.(*ssa.UnOp); ok && receive.Op == token.ARROW && engine.Origin(receive.X) == done {
-				s.ends = append(s.ends, receive)
+				end.at = append(end.at, receive)
 			}
 		}
 		for _, succ := range b.Succs {
 			if state := engine.SelectedCase(b, succ); state != nil && engine.Origin(state.Chan) == done {
-				s.ended = append(s.ended, Edge{b, succ})
+				end.after = append(end.after, Edge{b, succ})
 			}
 		}
 	}
@@ -264,17 +349,20 @@ func (s *contextSearch) receives(done *ssa.Call) {
 // The conditions about the context of a result set or of a transaction that the code does not always show.
 const (
 	doubtRowsEnd = "No context or transaction of the query ends soon after the function returns: this end closes the result set."
+	doubtLive    = "The context has not ended before the call: with an ended context, the call gives only an error."
 	doubtTxEnd   = "The context of the transaction does not end soon after the function returns: this end rolls back the transaction."
 	doubtGetLoop = "The loop gets many: their contexts end only when the function returns."
 )
 
-// InspectContext adds the ends of the context that releases a, the result set or the transaction r, to a. The other actions of a must be known.
-// a.Assumes then has the conditions about the context that the code does not show. Another resource needs no context.
+// InspectContext tells what the context of the call of a, which gives the resource r, does: a call with an ended context gives nothing, and the
+// later end of the context releases a result set, a row, and a transaction. It adds these ends to a. The other actions of a must be known. a.Assumes
+// then has the conditions about the context that the code does not show.
 func (c *Checker) InspectContext(a *Acquisition, r *Resource) {
-	if r != Rows && r != Transaction && r != gormTransaction {
+	ctx, onlyContext := c.contextOf(&a.Call.Call)
+	if r != Rows && r != row && r != Transaction && r != gormTransaction {
+		c.inspectStart(a, ctx, onlyContext)
 		return
 	}
-	ctx, onlyContext := c.contextOf(&a.Call.Call)
 	life := neverEnds
 	if ctx != nil {
 		life, a.given = c.endWithContext(a, ctx)
@@ -289,7 +377,7 @@ func (c *Checker) InspectContext(a *Acquisition, r *Resource) {
 	case endsAfterLoop:
 		a.Assumes = append(a.Assumes, doubtGetLoop)
 	case possiblyEnds:
-		if r == Rows {
+		if r == Rows || r == row {
 			a.Assumes = append(a.Assumes, doubtRowsEnd)
 		} else {
 			a.Assumes = append(a.Assumes, doubtTxEnd)
@@ -297,17 +385,52 @@ func (c *Checker) InspectContext(a *Acquisition, r *Resource) {
 	}
 }
 
-// contextOf returns the context whose end releases the result set or the transaction that call gives, or nil if there is none. onlyContext is
-// false if a different context or a transaction possibly releases it too.
+// inspectStart is InspectContext for a resource that only the start of the call needs ctx for, such as a sql.Conn. known is false if the call
+// possibly uses a different context.
+func (c *Checker) inspectStart(a *Acquisition, ctx ssa.Value, known bool) {
+	if ctx == nil {
+		if !known {
+			a.Assumes = append(a.Assumes, doubtLive)
+		}
+		return
+	}
+	before := len(a.Assumes)
+	end := c.contextOfCall(a, ctx)
+	inCallers := func(instr ssa.Instruction) bool { return instr.Parent() != a.Call.Parent() }
+	if len(a.Assumes) == before && slices.ContainsFunc(end.hidden, func(instr ssa.Instruction) bool {
+		return !inCallers(instr) && engine.MayPrecede(instr, a.Call, nil)
+	}) {
+		a.Assumes = append(a.Assumes, doubtLive)
+	}
+	if len(a.Assumes) > before {
+		return
+	}
+	if len(end.given) > 0 {
+		a.given = end.given[0]
+		if slices.ContainsFunc(end.given, func(p *ssa.Parameter) bool { return p != a.given }) {
+			a.given, a.givenMore = nil, true
+		}
+	}
+	// A helper leaves this question to its callers: see a.given.
+	if slices.ContainsFunc(end.hidden, inCallers) {
+		a.Assumes = append(a.Assumes, doubtLive)
+	}
+}
+
+// contextOf returns the context that call uses, or nil if there is none whose end changes the result of the call. onlyContext is false if the
+// call possibly also uses a different context, or if a transaction possibly releases the result.
 func (c *Checker) contextOf(call *ssa.CallCommon) (ctx ssa.Value, onlyContext bool) {
 	callee := call.StaticCallee()
+	if callee == nil {
+		return nil, true // an interface method that opens a reader
+	}
 	if _, direct := Acquirers.Of(callee); !direct {
 		h := c.HelperOf(callee)
 		switch {
-		case h == nil || h.context == contextUnknown:
-			return nil, false
-		case h.context == contextNone:
+		case h == nil || h.context == contextNone:
 			return nil, true
+		case h.context == contextUnknown:
+			return nil, false
 		}
 		return call.Args[h.context-1], true
 	}
@@ -316,15 +439,24 @@ func (c *Checker) contextOf(call *ssa.CallCommon) (ctx ssa.Value, onlyContext bo
 		ctx = gormContext(call.Args[0])
 		return ctx, ctx != nil
 	case "database/sql", "github.com/jmoiron/sqlx", "github.com/jinzhu/gorm":
+	case "net", "crypto/tls":
+		if callee.Name() != "DialContext" {
+			return nil, true // a ListenConfig uses the context only to look for the address
+		}
 	default:
 		return nil, true // see the comment of this file about pgx
 	}
 	// Without a context, these functions use context.Background().
-	if i := slices.IndexFunc(call.Args, func(arg ssa.Value) bool { return engine.TypeIs(types.Unalias(arg.Type()), "context.Context") }); i >= 0 {
+	if i := contextArg(call.Args); i >= 0 {
 		ctx = call.Args[i]
 	}
 	isStatement := engine.PointsTo(call.Args[0].Type(), "database/sql.Stmt")
 	return ctx, !isStatement || c.isDatabaseStatement(call.Args[0], make(map[ssa.Value]bool))
+}
+
+// contextArg returns the index of the first context in args, or -1.
+func contextArg(args []ssa.Value) int {
+	return slices.IndexFunc(args, func(arg ssa.Value) bool { return engine.TypeIs(types.Unalias(arg.Type()), "context.Context") })
 }
 
 // gormContext returns the context of the *gorm.DB db, or nil if the code does not show it. Each method for a query keeps the context.
