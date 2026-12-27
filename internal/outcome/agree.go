@@ -130,9 +130,13 @@ func iterations(cond ssa.Value) (size ssa.Value, start constant.Value, ok bool) 
 	if !ok || x.Op != token.LSS {
 		return nil, nil, false
 	}
-	counter := x.X
+	counter, before := x.X, constant.MakeInt64(0)
 	if next, isNext := counter.(*ssa.BinOp); isNext && next.Op == token.ADD {
-		counter = next.X // for range list adds 1 before the comparison
+		step, isConst := next.Y.(*ssa.Const)
+		if !isConst || step.Value == nil || step.Value.Kind() != constant.Int {
+			return nil, nil, false
+		}
+		counter, before = next.X, step.Value // for range list adds 1 before the comparison
 	}
 	phi, ok := counter.(*ssa.Phi)
 	if !ok {
@@ -143,10 +147,7 @@ func iterations(cond ssa.Value) (size ssa.Value, start constant.Value, ok bool) 
 		if !isConst || k.Value == nil || k.Value.Kind() != constant.Int {
 			continue
 		}
-		if start = k.Value; counter != x.X {
-			start = constant.BinaryOp(start, token.ADD, x.X.(*ssa.BinOp).Y.(*ssa.Const).Value)
-		}
-		return x.Y, start, true
+		return x.Y, constant.BinaryOp(k.Value, token.ADD, before), true
 	}
 	return nil, nil, false
 }
