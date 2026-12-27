@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"fmt"
 	"go/token"
 	"maps"
 	"slices"
@@ -36,13 +35,24 @@ func TestsBefore(instr ssa.Instruction) FieldTests {
 			}
 		}
 		if key, ok := loadedField(cond); ok && key != used {
-			test := ""
-			if isSecond {
-				test = compared.X.String() + compared.Op.String()
-			} else if isTest {
-				test = compared.Op.String() + compared.Y.String()
+			suffix := " false"
+			if holds {
+				suffix = " true"
 			}
-			tests = tests.With(FieldTests{key.PkgPath + "." + key.String(): {fmt.Sprintf("%s %t", test, holds)}})
+			var val string
+			switch {
+			case isSecond:
+				val = compared.X.String() + compared.Op.String() + suffix
+			case isTest:
+				val = compared.Op.String() + compared.Y.String() + suffix
+			default:
+				val = suffix
+			}
+			if tests == nil {
+				tests = make(FieldTests, 1)
+			}
+			name := key.PkgPath + "." + key.TypeName + "." + key.FieldName
+			tests[name] = insertSorted(tests[name], val)
 		}
 	})
 	return tests
@@ -53,12 +63,85 @@ func (t FieldTests) With(o FieldTests) FieldTests {
 	if len(o) == 0 {
 		return t
 	}
-	out := maps.Clone(o)
-	for key, tests := range t {
-		all := slices.Concat(tests, o[key])
-		slices.Sort(all)
-		out[key] = slices.Compact(all)
+	if len(t) == 0 {
+		return o
 	}
+	// If the smaller map is already in the larger one, return the larger map.
+	small, large := o, t
+	if len(t) < len(o) {
+		small, large = t, o
+	}
+	contained := true
+	for key, tests := range small {
+		cur, ok := large[key]
+		if !ok || !containsAllSorted(cur, tests) {
+			contained = false
+			break
+		}
+	}
+	if contained {
+		return large
+	}
+	out := maps.Clone(large)
+	for key, tests := range small {
+		other, ok := out[key]
+		if !ok {
+			out[key] = tests
+			continue
+		}
+		if !containsAllSorted(other, tests) {
+			out[key] = mergeSorted(other, tests)
+		}
+	}
+	return out
+}
+
+func insertSorted(s []string, v string) []string {
+	i, found := slices.BinarySearch(s, v)
+	if found {
+		return s
+	}
+	return slices.Insert(s, i, v)
+}
+
+func containsAllSorted(sup, sub []string) bool {
+	if len(sub) > len(sup) {
+		return false
+	}
+	i, j := 0, 0
+	for i < len(sup) && j < len(sub) {
+		switch {
+		case sup[i] == sub[j]:
+			i++
+			j++
+		case sup[i] < sub[j]:
+			i++
+		default:
+			return false
+		}
+	}
+	return j == len(sub)
+}
+
+func mergeSorted(a, b []string) []string {
+	out := make([]string, 0, len(a)+len(b))
+	i, j := 0, 0
+	for i < len(a) && j < len(b) {
+		switch {
+		case a[i] < b[j]:
+			out = append(out, a[i])
+			i++
+		case b[j] < a[i]:
+			out = append(out, b[j])
+			j++
+		default:
+			out = append(out, a[i])
+			i++
+			j++
+		}
+	}
+	out = append(out, a[i:]...)
+	out = append(out, b[j:]...)
 	return out
 }
 
