@@ -336,6 +336,9 @@ func (s *sources) valueOf(v ssa.Value, want []test) source {
 	if isError(v.Type()) {
 		return give(Unclear) // see errorSides
 	}
+	if _, object := readFrom(v); object != nil && isUsedBefore(v) && s.outside(object) {
+		return give(Unclear)
+	}
 	defer func(before *string) { s.text = before }(s.text)
 	s.text = textFor(v, want)
 	switch x := v.(type) {
@@ -738,7 +741,7 @@ func (s *sources) comparison(x *ssa.BinOp, holds bool) source {
 	if s.exact {
 		depends = !examinesElement(x.X, x.Y) && share(s.rootsOf(x.X, s.calls), s.rootsOf(x.Y, s.calls))
 	}
-	if depends || isError(x.X.Type()) || !isEqualToItself(x.X.Type()) || sameExpression(x.X, x.Y) || share(tuplesOf(x.X), tuplesOf(x.Y)) {
+	if depends || isUsedBefore(x.X) || isUsedBefore(x.Y) || isError(x.X.Type()) || !isEqualToItself(x.X.Type()) || sameExpression(x.X, x.Y) || share(tuplesOf(x.X), tuplesOf(x.Y)) {
 		return give(Unclear)
 	}
 	// If something outside of the package selects one of the two values, it can be equal to the other one, or different.
@@ -1211,7 +1214,7 @@ func (s *sources) entry(lookup *ssa.Lookup, want []test) source {
 		}
 	}
 	if fits(constant.MakeBool(false), want) == Possible {
-		if s.outside(lookup.Index) {
+		if s.outside(lookup.Index) && !isUsedBefore(lookup) {
 			return give(Possible) // the key can be a new one
 		}
 		return give(Unclear)
@@ -1330,7 +1333,7 @@ func (s *sources) atomic(call *ssa.Call, want []test) source {
 		found = found.or(value)
 		early = early || u.isEarly(place, change.Parent())
 	}
-	if found.can != Possible && fits(zeroConstant(call.Type()), want) == Possible && !early {
+	if found.can != Possible && fits(zeroConstant(call.Type()), want) == Possible && !early && !isUsedBefore(call) {
 		return give(Possible)
 	}
 	return found.or(give(Unclear)) // code can also change the variable without sync/atomic
@@ -1810,7 +1813,7 @@ func (s *sources) from(at ssa.Value) bool {
 }
 
 func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
-	if seen[v] || len(seen) > maxDepth || isRequest(v.Type()) || isError(v.Type()) {
+	if seen[v] || len(seen) > maxDepth || isRequest(v.Type()) || isError(v.Type()) || isUsedBefore(v) {
 		return false
 	}
 	seen[v] = true
