@@ -51,7 +51,7 @@ var functions = map[string]func(string){
 	"endedBefore": endedBefore, "endedOnePath": endedOnePath, "endedOther": endedOther, "endedInHelper": endedInHelper, "endedInLoop": endedInLoop,
 	"inSlice": inSlice, "inSliceClosed": inSliceClosed, "inSliceRead": inSliceRead,
 	"methodValue": methodValue, "ignoredGet": ignoredGet, "ignoredHead": ignoredHead, "ignoredCanceled": ignoredCanceled, "ignoredBackground": ignoredBackground,
-	"constructed": constructed, "constructedHead": constructedHead, "constructedCanceled": constructedCanceled, "constructedBackground": constructedBackground, "constructedEnded": constructedEnded, "constructedOwn": constructedOwn, "constructedChanged": constructedChanged, "constructedLater": constructedLater, "constructedEither": constructedEither, "constructedTwice": constructedTwice, "constructedCopy": constructedCopy, "sendsBoth": sendsBoth, "givesBackground": givesBackground, "givesCanceled": givesCanceled, "givesMethod": givesMethod, "emptyLength": emptyLength, "emptyBody": emptyBody, "noContentLength": noContentLength, "failedCall": failedCall,
+	"constructed": constructed, "constructedHead": constructedHead, "constructedCanceled": constructedCanceled, "constructedBackground": constructedBackground, "constructedEnded": constructedEnded, "constructedOwn": constructedOwn, "constructedChanged": constructedChanged, "constructedLater": constructedLater, "constructedEither": constructedEither, "constructedTwice": constructedTwice, "constructedCopy": constructedCopy, "constructedFixed": constructedFixed, "constructedOuter": constructedOuter, "mixedA": mixedA, "mixedB": mixedB, "conditions": conditions, "givesHeads": givesHeads, "answered": answered, "answeredHead": answeredHead, "answeredGet": answeredGet, "sendsBoth": sendsBoth, "givesBackground": givesBackground, "givesCanceled": givesCanceled, "givesMethod": givesMethod, "emptyLength": emptyLength, "emptyBody": emptyBody, "noContentLength": noContentLength, "failedCall": failedCall,
 	"unrelatedCancel": unrelatedCancel, "helperCancels": helperCancels, "helperCancelsCopy": helperCancelsCopy, "helperCancelsMade": helperCancelsMade, "callerCancels": callerCancels, "callerNeverCancels": callerNeverCancels, "callerConstructs": callerConstructs, "tripperCancels": tripperCancels, "copiedNever": copiedNever, "copiedCanceled": copiedCanceled, "copiedHead": copiedHead, "otherPackage": otherPackage, "otherPackageCanceled": otherPackageCanceled,
 }
 
@@ -725,6 +725,78 @@ func constructedCopy(url string) { // likely, released
 	_, _ = http.DefaultClient.Do(req.WithContext(context.Background()))
 }
 
+// The function gives a request only for one method.
+func newFixed(method, url string) (*http.Request, error) {
+	if method != "HEAD" {
+		return nil, errors.New("only HEAD")
+	}
+	return http.NewRequest(method, url, nil)
+}
+
+func constructedFixed(url string) { // likely, released: not HEAD
+	req, err := newFixed("GET", url)
+	if err != nil {
+		return
+	}
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func outerRequest(ctx context.Context, method, url string) { // likely
+	req, _ := http.NewRequestWithContext(ctx, method, url, nil)
+	get := func() (*http.Request, error) { return req, nil }
+	same, _ := get()
+	_, _ = http.DefaultClient.Do(same)
+}
+
+func constructedOuter(url string) { outerRequest(context.Background(), "HEAD", url) }
+
+// No call gives both a method with a body and a context that does not end.
+func mixed(ctx context.Context, method, url string) { // likely
+	req, _ := http.NewRequestWithContext(ctx, method, url, nil)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func mixedA(url string) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	mixed(ctx, "GET", url)
+}
+
+func mixedB(url string) { mixed(context.Background(), "HEAD", url) }
+
+func conditions(url string) {
+	for _, method := range []string{"GET", "HEAD"} {
+		dep.OnlyHead(method, url)
+		dep.SwitchHead(method, url)
+		dep.FoldHead(method, url)
+		dep.HeadInHelper(method, url)
+		dep.HeadInCaller(method, url)
+		dep.NewUnexported().SendHidden(method, url)
+	}
+}
+
+func givesHeads(url string) { dep.NewUnexported().SendHidden("HEAD", url) }
+
+func answer(method, url string) (*http.Response, error) {
+	req, err := http.NewRequest(method, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	return http.DefaultClient.Do(req)
+}
+
+func answered(url string) { // likely, released: not HEAD
+	_, _ = answer(askMethod, url)
+}
+
+func answeredHead(url string) { // none
+	_, _ = answer("HEAD", url)
+}
+
+func answeredGet(url string) { // likely: not HEAD
+	_, _ = answer("GET", url)
+}
+
 func newOuter(path, url string) (*http.Request, error) { return build("POST", url+path) }
 
 func constructedTwice(url string) { // proven
@@ -740,7 +812,10 @@ func givesCanceled(url string) {
 	cancel()
 }
 
-func givesMethod(url string) { dep.Send("GET", url) }
+func givesMethod(url string) {
+	dep.Send("GET", url)
+	dep.Exported{}.SendAny("GET", url)
+}
 
 // No connection waits for a body without content.
 func emptyLength(url string) { // none
@@ -1207,6 +1282,7 @@ const responsesDep = `package dep
 import (
 	"context"
 	"net/http"
+	"strings"
 )
 
 func Get(ctx context.Context, url string) (*http.Response, error) {
@@ -1224,6 +1300,72 @@ func SendWith(ctx context.Context, url string) { // proven by givesBackground
 }
 
 func Send(method, url string) { // proven by givesMethod
+	req, _ := http.NewRequest(method, url, nil)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func OnlyHead(method, url string) { // likely
+	if method != "HEAD" {
+		return
+	}
+	req, _ := http.NewRequest(method, url, nil)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func SwitchHead(method, url string) { // likely
+	switch method {
+	case "GET", "POST":
+		return
+	}
+	req, _ := http.NewRequest(method, url, nil)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func FoldHead(method, url string) { // likely
+	if !strings.EqualFold(method, "HEAD") {
+		return
+	}
+	req, _ := http.NewRequest(method, url, nil)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func newHead(method, url string) *http.Request {
+	if method != "HEAD" {
+		panic("only HEAD")
+	}
+	req, _ := http.NewRequest(method, url, nil)
+	return req
+}
+
+func HeadInHelper(method, url string) { // likely
+	defer func() { recover() }()
+	_, _ = http.DefaultClient.Do(newHead(method, url))
+}
+
+func HeadInCaller(method, url string) {
+	if method == "HEAD" {
+		sendMethod(method, url)
+	}
+}
+
+func sendMethod(method, url string) { // likely
+	req, _ := http.NewRequest(method, url, nil)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+type unexported struct{}
+
+func NewUnexported() *unexported { return &unexported{} }
+
+// The rule does not know if a different package gets the object.
+func (*unexported) SendHidden(method, url string) { // likely
+	req, _ := http.NewRequest(method, url, nil)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+type Exported struct{}
+
+func (Exported) SendAny(method, url string) { // proven by givesMethod
 	req, _ := http.NewRequest(method, url, nil)
 	_, _ = http.DefaultClient.Do(req)
 }
