@@ -1700,7 +1700,7 @@ func TestProofsOccur(t *testing.T) {
 		t.Skip("the test builds the standard library with the race detector")
 	}
 	t.Parallel()
-	proofCases := slices.Concat(proofCases, firstCases)
+	proofCases := slices.Concat(proofCases, firstCases, objectCases)
 	files := map[string]string{"go.mod": "module example.com/demo\n\ngo 1.25\n"}
 	pkgArgs := make([]string, 0, len(proofCases))
 	for _, tc := range proofCases {

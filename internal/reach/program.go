@@ -84,7 +84,9 @@ type Program struct {
 	// passed holds the functions of values that not only tests use.
 	passed map[string]bool
 	// makes and once tell how many objects of a type exist; see instances.go.
-	makes    map[string]making
+	makes    map[string][]making
+	ways     map[startKey][]way           // see Program.waysTo
+	runBy    map[string]commandSet        // see Program.commandsOf
 	reflects bool                         // see Summary.Reflects
 	exposed  map[string][]string          // see Summary.Exposed
 	fields   map[string]map[string]string // see Summary.Fields
@@ -213,7 +215,8 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		funcPkg:    make(map[string]string),
 		values:     make(map[string]bool),
 		passed:     make(map[string]bool),
-		makes:      make(map[string]making),
+		makes:      make(map[string][]making),
+		ways:       make(map[startKey][]way),
 		once:       make(map[string]bool),
 		initial:    make(map[string]int),
 		dynamic:    make(map[string]bool),

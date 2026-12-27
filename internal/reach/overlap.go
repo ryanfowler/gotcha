@@ -247,7 +247,7 @@ func (p *Program) meetings(a, b claim.Place) iter.Seq[meeting] {
 
 // together reports whether two runs can be at the same time.
 func (p *Program) together(x, y arrival) bool {
-	return parallel(x.loop, y.loop) && !(x.single && y.single) &&
+	return parallel(x.loop, y.loop) && !(x.single && y.single) && !p.selects(x, y) &&
 		!(x.first != variableID{} && x.first == y.first && p.sameInstance(x, y, p.syms.str(x.first.root)))
 }
 

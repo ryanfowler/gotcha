@@ -67,7 +67,7 @@ type Summary struct {
 	// of other packages, and those of the fields in Data.
 	Made []string `json:"made,omitempty"`
 	// Makes tells where the package makes objects of the struct types; see instances.
-	Makes map[string]making `json:"makes,omitempty"`
+	Makes map[string][]making `json:"makes,omitempty"`
 	// Gates names the functions that possibly hold a lock while they call the request handler
 	// that they get, as middleware does. Routed names the functions that get a router, or another
 	// handler that can call all the handlers. Gated is true if a function holds a lock while
@@ -168,6 +168,8 @@ type entry struct {
 	// these objects.
 	Frame []root `json:"t,omitempty"`
 	In    string `json:"in"` // the function that registers or starts Func
+	// Sides names the if statements around the place that registers or starts Func; see sidesOf.
+	Sides string `json:"si,omitempty"`
 	Loop  bool   `json:"l,omitempty"`
 	// Event is true if Func is a goroutine for each connection or message that a server gets.
 	Event bool `json:"c,omitempty"`
@@ -217,6 +219,8 @@ type root struct {
 // call is one call, or the creation of a function literal.
 type call struct {
 	Caller string `json:"c"`
+	// Sides names the if statements around the call; see sidesOf.
+	Sides  string `json:"si,omitempty"`
 	Callee string `json:"f,omitempty"`
 	Iface  string `json:"i,omitempty"` // for a call of Method through an interface
 	Method string `json:"m,omitempty"`

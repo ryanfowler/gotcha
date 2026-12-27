@@ -304,7 +304,7 @@ func (s *summarizer) decideDoubts(asked map[string]bool) bool {
 // enter adds an entry that the summary does not have yet.
 func (s *summarizer) enter(e entry) {
 	if i := slices.IndexFunc(s.entered[e.Func], func(o entry) bool {
-		return o.In == e.In && o.Loop == e.Loop && o.Event == e.Event && o.Again == e.Again && o.InTurn == e.InTurn && o.Locked == e.Locked && slices.Equal(o.Through, e.Through) && slices.Equal(o.Within, e.Within) && slices.Equal(o.Frame, e.Frame)
+		return o.In == e.In && o.Sides == e.Sides && o.Loop == e.Loop && o.Event == e.Event && o.Again == e.Again && o.InTurn == e.InTurn && o.Locked == e.Locked && slices.Equal(o.Through, e.Through) && slices.Equal(o.Within, e.Within) && slices.Equal(o.Frame, e.Frame)
 	}); i >= 0 {
 		known := &s.Entries[s.entered[e.Func][i].index]
 		if len(known.at) > 0 {
@@ -331,7 +331,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 		s.Loops = append(s.Loops, id)
 	}
 	for _, site := range fi.Calls {
-		c := call{Caller: id, Async: site.Async, Again: s.prog.InLoop(site.Instr), Many: engine.RunsMany(site.Instr), Locked: passes || site.Held.MayHold(), Tests: s.prog.TestsBefore(site.Instr)}
+		c := call{Caller: id, Sides: sidesOf(s.prog, site.Instr), Async: site.Async, Again: s.prog.InLoop(site.Instr), Many: engine.RunsMany(site.Instr), Locked: passes || site.Held.MayHold(), Tests: s.prog.TestsBefore(site.Instr)}
 		c.at = s.note(site.Instr)
 		s.sites = append(s.sites, site)
 		if site.Async {
@@ -495,7 +495,7 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 		if site.Async {
 			c.Frame = frameOf(site.Caller, callee, common.Args, site.Instr)
 			if !c.Joined && !c.Single && c.After != engine.Waits && s.prog.StartsForEvent(site.Instr) {
-				s.enter(entry{Func: claim.FuncID(callee), Frame: s.sharedFrame(site.Instr, callee, c.Frame), In: c.Caller, Event: true, at: []int{c.at}})
+				s.enter(entry{Func: claim.FuncID(callee), Frame: s.sharedFrame(site.Instr, callee, c.Frame), In: c.Caller, Sides: c.Sides, Event: true, at: []int{c.at}})
 			}
 		}
 		c.Callee = claim.FuncID(callee)
@@ -511,7 +511,7 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 
 // goroutine records a goroutine that runs for a long time. c is the call that starts it.
 func (s *summarizer) goroutine(c call, starter, fn *ssa.Function, args []ssa.Value, at ssa.Instruction) {
-	s.enter(entry{Func: claim.FuncID(fn), Frame: frameOf(starter, fn, args, at), In: c.Caller, Loop: true, at: []int{c.at}})
+	s.enter(entry{Func: claim.FuncID(fn), Frame: frameOf(starter, fn, args, at), In: c.Caller, Sides: c.Sides, Loop: true, at: []int{c.at}})
 }
 
 // frameOf names the objects behind the parameters of a goroutine fn that gets
@@ -593,7 +593,7 @@ func (s *summarizer) box(in string, box *ssa.MakeInterface) {
 	t := box.X.Type()
 	s.boxed(in, box)
 	if handler := s.record(t); handler != "" && !fromIO(box.Type()) && !onlyPrinted(box) {
-		e := entry{Func: handler, Frame: []root{{Type: typeName(t), Of: valueName(box.X, launchOfUse(box))}}, In: in}
+		e := entry{Func: handler, Frame: []root{{Type: typeName(t), Of: valueName(box.X, launchOfUse(box))}}, In: in, Sides: sidesOf(s.prog, box)}
 		s.follow(&e, box.X, box)
 		s.enter(e)
 	}
@@ -676,7 +676,7 @@ func (s *summarizer) value(in string, v ssa.Value, instr ssa.Instruction) {
 	if bound, ok := instr.(*ssa.MakeClosure); ok && bound.Fn == v && isWrapper(target) {
 		return // the instruction that uses the method value shows its receiver
 	}
-	e := entry{Func: claim.FuncID(target), In: in}
+	e := entry{Func: claim.FuncID(target), In: in, Sides: sidesOf(s.prog, instr)}
 	s.follow(&e, v, instr)
 	if target.Parent() != nil {
 		for _, p := range engine.Frame(target).Params {
@@ -842,7 +842,7 @@ func (s *summarizer) service(in string, c *ssa.CallCommon) {
 	for i := range iface.NumMethods() {
 		sel := s.pkg.Prog.MethodSets.MethodSet(box.X.Type()).Lookup(iface.Method(i).Pkg(), iface.Method(i).Name())
 		if sel != nil && len(sel.Index()) == 1 && ast.IsExported(sel.Obj().Name()) {
-			s.enter(entry{Func: s.methodID(sel.Obj().(*types.Func)), Frame: []root{{Type: typeName(box.X.Type()), Of: valueName(box.X, launchOfUse(box))}}, In: in})
+			s.enter(entry{Func: s.methodID(sel.Obj().(*types.Func)), Frame: []root{{Type: typeName(box.X.Type()), Of: valueName(box.X, launchOfUse(box))}}, In: in, Sides: sidesOf(s.prog, box)})
 		}
 	}
 }
