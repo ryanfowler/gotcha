@@ -42,6 +42,30 @@ var functions = map[string]func(*sql.DB){
 	"otherDeferred": otherDeferred, "otherParameter": otherParameter, "givenAway": givenAway, "literalMaybe": literalMaybe, "parameterStatement": parameterStatement,
 	"goCancel": goCancel, "ignoredCancel": ignoredCancel, "variable": variable, "changedVariable": changedVariable, "outerContext": outerContext,
 	"fieldStatement": fieldStatement, "either": either, "expired": expired, "mapStatement": mapStatement, "mapOfTransaction": mapOfTransaction,
+	"endedBefore": endedBefore,
+	"endedBegin": endedBegin,
+	"endedConnection": endedConnection,
+	"endedStatement": endedStatement,
+	"endedParent": endedParent,
+	"endedReceive": endedReceive,
+	"endedSelect": endedSelect,
+	"endedBothPaths": endedBothPaths,
+	"noTime": noTime,
+	"endedOnePath": endedOnePath,
+	"endedOnePathConnection": endedOnePathConnection,
+	"endedOther": endedOther,
+	"endedReplaced": endedReplaced,
+	"endedNewCancel": endedNewCancel,
+	"endedVariable": endedVariable,
+	"endedLoop": endedLoop,
+	"endedSecond": endedSecond,
+	"endedGoroutine": endedGoroutine,
+	"endedHelper": endedHelper,
+	"endedInCaller": endedInCaller,
+	"openInCaller": openInCaller,
+	"endedInHelper": endedInHelper,
+	"eitherEnded": eitherEnded,
+	"endedOuter": endedOuter,
 }
 
 func query(db *sql.DB) { // proven
@@ -759,6 +783,302 @@ func ignoredCancel(db *sql.DB) { // proven
 		return
 	}
 	rows.Close()
+}
+
+func endedBefore(db *sql.DB) { // none
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rows, err := db.QueryContext(ctx, "x")
+	if err != nil || work() != nil {
+		return
+	}
+	rows.Close()
+}
+
+func endedBegin(db *sql.DB) { // none
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	cancel()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil || work() != nil {
+		return
+	}
+	tx.Rollback()
+}
+
+func endedConnection(db *sql.DB) { // none
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	conn, err := db.Conn(context.WithValue(ctx, "key", 1))
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func endedStatement(db *sql.DB) { // none
+	ctx, cancel := context.WithCancel(context.Background())
+	func() { cancel() }()
+	st, err := db.PrepareContext(ctx, "x")
+	if err != nil || work() != nil {
+		return
+	}
+	st.Close()
+}
+
+func endedParent(db *sql.DB) { // none
+	ctx, cancel := context.WithCancel(context.Background())
+	inner, stop := context.WithTimeout(ctx, time.Hour)
+	defer time.AfterFunc(time.Hour, stop)
+	cancel()
+	conn, err := db.Conn(inner)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func endedReceive(db *sql.DB) { // none
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(time.Millisecond, cancel)
+	<-ctx.Done()
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func endedSelect(db *sql.DB) { // none
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(time.Millisecond, cancel)
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Hour):
+		return
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func endedBothPaths(db *sql.DB) { // none
+	ctx, cancel := context.WithCancel(context.Background())
+	if work() != nil {
+		cancel()
+	} else {
+		cancel()
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func noTime(db *sql.DB) { // none
+	ctx, _ := context.WithTimeout(context.Background(), 0)
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func endedOnePath(db *sql.DB) { // likely, released: ended before the call
+	ctx, cancel := context.WithCancel(context.Background())
+	if os.Getenv("NO_SUCH_NAME") == "" {
+		cancel()
+	}
+	rows, err := db.QueryContext(ctx, "x")
+	if err != nil || work() != nil {
+		return
+	}
+	rows.Close()
+}
+
+func endedOnePathConnection(db *sql.DB) { // likely, released: ended before the call
+	ctx, cancel := context.WithCancel(context.Background())
+	if os.Getenv("NO_SUCH_NAME") == "" {
+		cancel()
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func endedOther(db *sql.DB) { // proven
+	ctx := context.Background()
+	other, cancel := context.WithCancel(ctx)
+	cancel()
+	if other.Err() == nil {
+		return
+	}
+	rows, err := db.QueryContext(ctx, "x")
+	if err != nil || work() != nil {
+		return
+	}
+	rows.Close()
+}
+
+func endedReplaced(db *sql.DB) { // proven
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	ctx, cancel = context.WithCancel(context.Background())
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+	cancel()
+}
+
+// The cancel function belongs to the second context.
+func endedNewCancel(db *sql.DB) { // proven
+	ctx, cancel := context.WithCancel(context.Background())
+	_, cancel = context.WithCancel(context.Background())
+	cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func endedVariable(db *sql.DB) { // likely, released: ended before the call
+	ctx, cancel := context.WithCancel(context.Background())
+	use := func() { cancel() }
+	if work() == nil {
+		cancel = func() {}
+	}
+	use()
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func endedLoop(db *sql.DB) { // proven
+	for range 3 {
+		ctx, cancel := context.WithCancel(context.Background())
+		conn, err := db.Conn(ctx)
+		cancel()
+		if err != nil || work() != nil {
+			return
+		}
+		conn.Close()
+	}
+}
+
+// Only the first iteration can get a connection, but the return is in the second one.
+func endedSecond(db *sql.DB) { // likely, released: ended before the call
+	ctx, cancel := context.WithCancel(context.Background())
+	for i := range 3 {
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			continue
+		}
+		if i == 1 {
+			return
+		}
+		conn.Close()
+		cancel()
+	}
+}
+
+func endedGoroutine(db *sql.DB) { // likely, released: ended before the call
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan bool)
+	go func() { cancel(); close(stopped) }()
+	<-stopped
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func stop(cancel context.CancelFunc) { cancel() }
+
+func endedHelper(db *sql.DB) { // likely, released: ended before the call
+	ctx, cancel := context.WithCancel(context.Background())
+	stop(cancel)
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func connect(ctx context.Context, db *sql.DB) (*sql.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Hour)
+	defer cancel()
+	return db.Conn(ctx)
+}
+
+func endedInCaller(db *sql.DB) { // none
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	conn, err := connect(ctx, db)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func openInCaller(db *sql.DB) { // proven
+	conn, err := connect(context.Background(), db)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func connectEnded(db *sql.DB, end bool) (*sql.Conn, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	if end {
+		cancel()
+	}
+	return db.Conn(ctx)
+}
+
+func endedInHelper(db *sql.DB) { // likely, released: ended before the call
+	conn, err := connectEnded(db, true)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func eitherEnded(db *sql.DB) { // likely, released: ended before the call
+	ctx, cancel := context.WithCancel(context.Background())
+	other, cancelOther := context.WithCancel(context.Background())
+	if work() == nil {
+		ctx = other
+	}
+	cancel()
+	cancelOther()
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func endedOuter(db *sql.DB) { // likely, released
+	ctx, cancel := context.WithCancel(context.Background())
+	func() {
+		cancel()
+		conn, err := db.Conn(ctx)
+		if err != nil || work() != nil {
+			return
+		}
+		conn.Close()
+	}()
 }
 `
 

@@ -29,6 +29,69 @@ type pathCase struct {
 }
 
 var pathCases = []pathCase{
+	// A dialer gives no connection for a context that has ended. A listener does.
+	{name: "dialended", code: `
+func demo() {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return
+	}
+	defer ln.Close()
+	dial(ln.Addr().String())
+}
+
+func dial(addr string) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	conn, err := new(net.Dialer).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat("missing"); err != nil {
+		return err
+	}
+	return conn.Close()
+}
+`},
+	{name: "dialcanceledlater", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return
+	}
+	defer ln.Close()
+	dial(ln.Addr().String())
+}
+
+func dial(addr string) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	conn, err := new(net.Dialer).DialContext(ctx, "tcp", addr)
+	cancel()
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat("missing"); err != nil {
+		return err
+	}
+	return conn.Close()
+}
+`},
+	{name: "listenended", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { listen() }
+
+func listen() error {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	ln, err := new(net.ListenConfig).Listen(ctx, "tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat("missing"); err != nil {
+		return err
+	}
+	return ln.Close()
+}
+`},
 	// The read of a folder fails.
 	{name: "failedread", rule: report.RuleResourceLeak, shows: "file", code: `
 func demo() { read(".") }

@@ -46,6 +46,7 @@ var functions = map[string]func(string){
 	"copyFails": copyFails, "copyChecked": copyChecked, "readPart": readPart, "decodeLarge": decodeLarge, "readLine": readLine,
 	"canceledLiteral": canceledLiteral, "canceledOnPath": canceledOnPath, "neverCanceled": neverCanceled, "receivedDone": receivedDone, "inHandler": inHandler, "onlyBackground": onlyBackground,
 	"readOneOfTwo": readOneOfTwo, "readChoice": readChoice, "readInHelper": readInHelper, "readInBranch": readInBranch,
+	"endedBefore": endedBefore, "endedOnePath": endedOnePath, "endedOther": endedOther, "endedInHelper": endedInHelper, "endedInLoop": endedInLoop,
 }
 
 func ownTransport(url string) { // proven
@@ -736,6 +737,48 @@ func closedFirst(url string) { // likely
 			r = resp
 		}
 		r.Body.Close()
+	}
+}
+
+func endedBefore(url string) { // none
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func endedOnePath(url string) { // likely, released: ended before the call
+	ctx, cancel := context.WithCancel(context.Background())
+	if len(url) > 3 {
+		cancel()
+	}
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func endedOther(url string) { // proven
+	other, cancel := context.WithCancel(context.Background())
+	cancel()
+	req, _ := http.NewRequestWithContext(context.WithoutCancel(other), "GET", url, nil)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func endedInHelper(url string) { // none
+	ctx, cancel := context.WithCancel(context.Background())
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	cancel()
+	_, _ = do(req)
+}
+
+func endedInLoop(url string) { // proven
+	for range 3 {
+		ctx, cancel := context.WithCancel(context.Background())
+		req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err == nil && resp.StatusCode == http.StatusOK {
+			return
+		}
+		cancel()
 	}
 }
 `

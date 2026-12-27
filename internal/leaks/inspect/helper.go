@@ -254,7 +254,7 @@ func (c *Checker) passedOn(fn *ssa.Function, call *ssa.Call) *helper {
 		c.InspectContext(&a, h.resource)
 		if a.given != nil {
 			h.context = slices.Index(fn.Params, a.given) + 1
-		} else if len(a.Assumes) > 0 {
+		} else if len(a.Assumes) > 0 || a.givenMore {
 			h.context = contextUnknown
 		}
 	}
