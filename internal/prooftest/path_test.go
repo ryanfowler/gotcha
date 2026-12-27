@@ -29,6 +29,286 @@ type pathCase struct {
 }
 
 var pathCases = []pathCase{
+	// A slice of the function keeps the files.
+	{name: "slicekeeps", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { open([]string{".", "."}) }
+
+func open(names []string) error {
+	var files []*os.File
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		files = append(files, f)
+	}
+	for _, f := range files {
+		println(f.Name())
+	}
+	return nil
+}
+`},
+	{name: "slicecloses", code: `
+func demo() { open([]string{".", "."}) }
+
+func open(names []string) error {
+	var files []*os.File
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		files = append(files, f)
+	}
+	for _, f := range files {
+		f.Close()
+	}
+	return nil
+}
+`},
+	{name: "sliceclosesdefer", code: `
+func demo() { open([]string{".", "."}) }
+
+func open(names []string) error {
+	var files []*os.File
+	defer func() {
+		for _, f := range files {
+			f.Close()
+		}
+	}()
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		files = append(files, f)
+	}
+	return nil
+}
+`},
+	{name: "slicegiven", code: `
+func demo() { open([]string{".", "."}) }
+
+func closeAll(files []*os.File) {
+	for _, f := range files {
+		f.Close()
+	}
+}
+
+func open(names []string) error {
+	var files []*os.File
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		files = append(files, f)
+	}
+	closeAll(files)
+	return nil
+}
+`},
+	{name: "sliceelementgiven", code: `
+func demo() { open([]string{".", "."}) }
+
+func end(f *os.File) { f.Close() }
+
+func open(names []string) error {
+	var files []*os.File
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		files = append(files, f)
+	}
+	for len(files) > 0 {
+		last := files[len(files)-1]
+		files = files[:len(files)-1]
+		end(last)
+	}
+	return nil
+}
+`},
+	{name: "sliceinterface", code: `
+func demo() { open([]string{".", "."}) }
+
+func open(names []string) error {
+	var closers []io.Closer
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		closers = append(closers, f)
+	}
+	for i := range closers {
+		defer closers[i].Close()
+	}
+	return nil
+}
+`},
+	{name: "slicecopied", code: `
+func demo() { open([]string{".", "."}) }
+
+func open(names []string) error {
+	var files []*os.File
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		files = append(files, f)
+	}
+	all := append([]*os.File{nil}, files...)
+	for _, f := range all[1:] {
+		f.Close()
+	}
+	return nil
+}
+`},
+	{name: "sliceshared", code: `
+func demo() { open([]string{".", "."}) }
+
+func open(names []string) error {
+	all := make([]*os.File, 0, len(names))
+	files := all
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		files = append(files, f)
+	}
+	for _, f := range all[:len(names)] { // the array has the elements
+		f.Close()
+	}
+	return nil
+}
+`},
+	{name: "slicereadded", code: `
+func demo() { open([]string{".", "."}) }
+
+func open(names []string) error {
+	var files []*os.File
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		files = append(files, f)
+	}
+	var again []*os.File
+	for _, f := range files {
+		again = append(again, f)
+	}
+	for _, f := range again {
+		f.Close()
+	}
+	return nil
+}
+`},
+	{name: "slicecalled", code: `
+func demo() { open([]string{".", "."}) }
+
+func open(names []string) error {
+	var files []*os.File
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		files = append(files, f)
+	}
+	func(list ...*os.File) {
+		for _, f := range list {
+			f.Close()
+		}
+	}(files...)
+	return nil
+}
+`},
+	{name: "sliceindex", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { open([]string{".", "."}) }
+
+func open(names []string) error {
+	files := make([]*os.File, len(names))
+	for i, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		files[i] = f
+	}
+	println(len(files), files[0].Name())
+	return nil
+}
+`},
+	{name: "sliceindexcloses", code: `
+func demo() { open([]string{".", "."}) }
+
+func open(names []string) error {
+	files := make([]*os.File, len(names))
+	for i, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		files[i] = f
+	}
+	for i := range files {
+		files[i].Close()
+	}
+	return nil
+}
+`},
+	{name: "slicefield", code: `
+func demo() { open([]string{".", "."}) }
+
+type set struct{ files []*os.File }
+
+func (s *set) close() {
+	for _, f := range s.files {
+		f.Close()
+	}
+}
+
+func open(names []string) error {
+	s := new(set)
+	defer s.close()
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		s.files = append(s.files, f)
+	}
+	return nil
+}
+`},
+	{name: "sliceparameter", rule: report.RuleLostResult, code: `
+func demo() { open([]string{".", "."}) }
+
+func open(names []string) error {
+	files := make([]*os.File, 0, len(names))
+	fill(files, names)
+	for _, f := range files[:len(names)] {
+		f.Close()
+	}
+	return nil
+}
+
+func fill(files []*os.File, names []string) error {
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		files = append(files, f)
+	}
+	return nil
+}
+`},
 	// A dialer gives no connection for a context that has ended. A listener does.
 	{name: "dialended", code: `
 func demo() {

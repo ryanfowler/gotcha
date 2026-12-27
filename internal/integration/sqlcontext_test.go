@@ -88,6 +88,10 @@ var functions = map[string]func(*sql.DB){
 	"connectionDatabaseClosed": connectionDatabaseClosed,
 	"connectionHelperDatabaseClosed": connectionHelperDatabaseClosed,
 	"connectionDiscarded": connectionDiscarded,
+	"rowsInSlice": rowsInSlice,
+	"statementsInSlice": statementsInSlice,
+	"rowsInSliceRead": rowsInSliceRead,
+	"canceledInSlice": canceledInSlice,
 }
 
 func query(db *sql.DB) { // proven
@@ -1352,6 +1356,60 @@ func connectionDiscarded(db *sql.DB) { // none
 		return
 	}
 	conn.Raw(func(any) error { return driver.ErrBadConn })
+}
+
+func rowsInSlice(db *sql.DB) { // proven
+	var all []*sql.Rows
+	for range 3 {
+		rows, err := db.Query("x")
+		if err != nil {
+			return
+		}
+		all = append(all, rows)
+	}
+	println(len(all))
+}
+
+func statementsInSlice(db *sql.DB) { // none
+	var all []*sql.Stmt
+	defer func() {
+		for _, st := range all {
+			st.Close()
+		}
+	}()
+	for range 3 {
+		st, err := db.Prepare("x")
+		if err != nil {
+			return
+		}
+		all = append(all, st)
+	}
+}
+
+// Next closes a result set after its last row.
+func rowsInSliceRead(db *sql.DB) { // none
+	var all []*sql.Rows
+	for range 3 {
+		if rows, err := db.Query("x"); err == nil {
+			all = append(all, rows)
+		}
+	}
+	for _, rows := range all {
+		for rows.Next() {
+		}
+	}
+}
+
+func canceledInSlice(db *sql.DB) { // likely, released: The loop gets many
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var all []*sql.Rows
+	for range 3 {
+		if rows, err := db.QueryContext(ctx, "x"); err == nil {
+			all = append(all, rows)
+		}
+	}
+	println(len(all))
 }
 `
 

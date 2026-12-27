@@ -424,6 +424,8 @@ type resourceUses struct {
 	// inMethod is true in a method of the resource and in the functions that it calls. A
 	// method can use the fields of its receiver, and this does not keep the receiver.
 	inMethod bool
+	// inSlice is true for an element of a slice.
+	inSlice bool
 }
 
 // The number of nested calls that classifyHelperCall follows. The methods of a resource
@@ -515,6 +517,9 @@ func (u *resourceUses) visit(v ssa.Value, own bool) {
 				u.acquisition.AddUnknown(x, u.activePhi)
 			}
 		case *ssa.Store:
+			if own && x.Val == v && u.staysInSlice(x) {
+				continue
+			}
 			cell, ok := x.Addr.(*ssa.Alloc)
 			if !ok || x.Val != v || SoleAllocStore(u.fn, cell) != x {
 				u.acquisition.AddUnknown(x, u.activePhi)
@@ -540,6 +545,24 @@ func (u *resourceUses) visit(v ssa.Value, own bool) {
 			u.acquisition.AddUnknown(ref, u.activePhi)
 		}
 	}
+}
+
+// staysInSlice reports whether store only puts the resource into a slice of the function, and no use of an element releases it or gives it away.
+func (u *resourceUses) staysInSlice(store *ssa.Store) bool {
+	if u.inSlice {
+		return false
+	}
+	elements, private := elementsOfSlice(store)
+	if !private {
+		return false
+	}
+	uses, acq := *u, Acquisition{}
+	uses.acquisition, uses.activePhi, uses.implicitRelease, uses.inSlice = &acq, nil, false, true
+	uses.seen, uses.phiScopes = make(map[ssa.Value]bool), make(map[*ssa.Phi]*phiScope)
+	for _, element := range elements {
+		uses.visit(element, true)
+	}
+	return !uses.implicitRelease && len(acq.Releases)+len(acq.Transfers)+len(acq.Unknowns) == 0
 }
 
 func (u *resourceUses) isRelease(call *ssa.CallCommon, v ssa.Value) bool {

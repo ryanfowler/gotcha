@@ -288,6 +288,21 @@ func (c *Checker) isOwnType(t types.Type) bool {
 // InspectHTTPResp traces resp and resp.Body within fn, recording releases,
 // transfers, and unknown escaping uses on acq.
 func InspectHTTPResp(fn *ssa.Function, resp ssa.Value, acq *Acquisition) (bodyVals []ssa.Value, respUnused bool) {
+	return inspectResponse(fn, resp, acq, false)
+}
+
+// responseStaysInSlice reports whether store only puts a response into a slice of fn, and no code uses the body of an element.
+func responseStaysInSlice(fn *ssa.Function, store *ssa.Store) bool {
+	elements, private := elementsOfSlice(store)
+	return private && !slices.ContainsFunc(elements, func(element ssa.Value) bool {
+		acq := Acquisition{}
+		bodies, _ := inspectResponse(fn, element, &acq, true)
+		return len(bodies)+len(acq.Releases)+len(acq.Transfers)+len(acq.Unknowns) > 0
+	})
+}
+
+// inspectResponse is InspectHTTPResp. inSlice is true for an element of a slice.
+func inspectResponse(fn *ssa.Function, resp ssa.Value, acq *Acquisition, inSlice bool) (bodyVals []ssa.Value, respUnused bool) {
 	seen := make(map[ssa.Value]bool)
 	respUnused = true
 	if refs := resp.Referrers(); refs != nil {
@@ -463,6 +478,9 @@ func InspectHTTPResp(fn *ssa.Function, resp ssa.Value, acq *Acquisition) (bodyVa
 				}
 				acq.AddUnknown(x, activePhi)
 			case *ssa.Store:
+				if x.Val == v && !inSlice && responseStaysInSlice(fn, x) {
+					continue
+				}
 				if x.Val == v && x.Parent() == fn {
 					if alloc, ok := x.Addr.(*ssa.Alloc); ok && SoleAllocStore(fn, alloc) == x {
 						visitCell(fn, alloc, x, acq, activePhi, visitResp)

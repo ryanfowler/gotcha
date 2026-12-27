@@ -49,6 +49,7 @@ var functions = map[string]func(string){
 	"canceledLiteral": canceledLiteral, "canceledOnPath": canceledOnPath, "neverCanceled": neverCanceled, "receivedDone": receivedDone, "inHandler": inHandler, "onlyBackground": onlyBackground,
 	"readOneOfTwo": readOneOfTwo, "readChoice": readChoice, "readInHelper": readInHelper, "readInBranch": readInBranch,
 	"endedBefore": endedBefore, "endedOnePath": endedOnePath, "endedOther": endedOther, "endedInHelper": endedInHelper, "endedInLoop": endedInLoop,
+	"inSlice": inSlice, "inSliceClosed": inSliceClosed, "inSliceRead": inSliceRead,
 	"unrelatedCancel": unrelatedCancel, "helperCancels": helperCancels, "helperCancelsCopy": helperCancelsCopy, "helperCancelsMade": helperCancelsMade, "callerCancels": callerCancels, "callerNeverCancels": callerNeverCancels, "callerUnknown": callerUnknown, "tripperCancels": tripperCancels, "copiedNever": copiedNever, "copiedCanceled": copiedCanceled, "copiedHead": copiedHead, "otherPackage": otherPackage, "otherPackageCanceled": otherPackageCanceled,
 }
 
@@ -952,6 +953,46 @@ func otherPackageCanceled(url string) { // none
 	resp, err := getThere(url)
 	if err == nil {
 		println(resp.Status)
+	}
+}
+
+func inSlice(url string) { // proven
+	var all []*http.Response
+	for range 2 {
+		resp, err := http.Get(url)
+		if err != nil {
+			return
+		}
+		all = append(all, resp)
+	}
+	for _, resp := range all {
+		println(resp.Status)
+	}
+}
+
+func inSliceClosed(url string) { // none
+	var all []*http.Response
+	for range 2 {
+		resp, err := http.Get(url)
+		if err != nil {
+			return
+		}
+		all = append(all, resp)
+	}
+	for _, resp := range all {
+		resp.Body.Close()
+	}
+}
+
+func inSliceRead(url string) { // none
+	var all []*http.Response
+	for range 2 {
+		if resp, err := http.Get(url); err == nil {
+			all = append(all, resp)
+		}
+	}
+	for _, resp := range all {
+		io.ReadAll(resp.Body)
 	}
 }
 `
