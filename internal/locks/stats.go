@@ -272,7 +272,7 @@ func (r *runner) collect() {
 				r.releases[fi.Fn] = append(r.releases[fi.Fn], release)
 			}
 		}
-		r.releases[fi.Fn] = append(r.releases[fi.Fn], fi.InterfaceReleases...)
+		r.releases[fi.Fn] = append(r.releases[fi.Fn], fi.OtherReleases...)
 		for _, t := range fi.Touches {
 			if t.Field.PkgPath != r.pass.Pkg.Path() {
 				continue

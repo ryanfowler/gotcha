@@ -190,6 +190,7 @@ func (fa *funcAnalysis) runLockFreeSummaryOnly() *FuncInfo {
 	fa.info.Summary = &facts.LockSummary{
 		ReturnsFresh:       fresh,
 		MaybeFresh:         maybe,
+		LockMethod:         isLockMethod(fa.fn),
 		MutatesRecv:        fa.detectMutatesRecv(),
 		MutatesIf:          fa.mutatesIf,
 		MutatesChanOrWhole: fa.detectMutatesChanOrWhole(),
@@ -282,6 +283,7 @@ func (fa *funcAnalysis) runLockFree() *FuncInfo {
 	fa.info.Summary = &facts.LockSummary{
 		ReturnsFresh:       fresh,
 		MaybeFresh:         maybe,
+		LockMethod:         isLockMethod(fa.fn),
 		MutatesRecv:        mutatesRecv,
 		MutatesIf:          fa.mutatesIf,
 		MutatesChanOrWhole: fa.detectMutatesChanOrWhole(),
@@ -445,6 +447,9 @@ func (fa *funcAnalysis) edge(b *ssa.BasicBlock, i int, out *State) *State {
 		return out
 	}
 	op, ok := classifyLockOp(&call.Call)
+	if !ok {
+		op, ok = fa.projectLockOp(&call.Call)
+	}
 	if !ok || !op.try {
 		return out
 	}
@@ -487,18 +492,9 @@ func (fa *funcAnalysis) step(stp **State, cloned *bool, instr ssa.Instruction) {
 					} else {
 						releases := &fa.info.Releases
 						if x.Call.IsInvoke() {
-							releases = &fa.info.InterfaceReleases
+							releases = &fa.info.OtherReleases
 						}
-						*releases = append(*releases, &LockRelease{
-							Fn:    fa.fn,
-							Instr: x,
-							At:    x,
-							Recv:  op.recv,
-							Pos:   x.Pos(),
-							Key:   key,
-							Mode:  op.mode,
-							held:  (*stp).Snapshot(),
-						})
+						*releases = append(*releases, fa.release(x, op, key, *stp))
 					}
 				}
 				own().Apply(fa.lockEffect(op), false)
@@ -512,6 +508,13 @@ func (fa *funcAnalysis) step(stp **State, cloned *bool, instr ssa.Instruction) {
 				fa.addCallSite(x, (*stp).Snapshot())
 			}
 			fa.noteWrapperCall(x, *stp)
+			if fa.pkg.mode == modeFull {
+				if op, ok := fa.projectLockOp(&x.Call); ok && !op.acquire {
+					if key, ok := engine.ResolveLockKey(op.recv, fa.fn); ok {
+						fa.info.OtherReleases = append(fa.info.OtherReleases, fa.release(x, op, key, *stp))
+					}
+				}
+			}
 		}
 		e := fa.calleeEffect(x)
 		if e.acquires() && returnsFunc(x) {
@@ -577,6 +580,11 @@ func (fa *funcAnalysis) step(stp **State, cloned *bool, instr ssa.Instruction) {
 	}
 }
 
+// release describes the call that releases the lock key in state st.
+func (fa *funcAnalysis) release(call *ssa.Call, op lockOp, key engine.LockKey, st *State) *LockRelease {
+	return &LockRelease{Fn: fa.fn, Instr: call, At: call, Recv: op.recv, Pos: call.Pos(), Key: key, Mode: op.mode, held: st.Snapshot()}
+}
+
 // onlyBranchedOn reports whether every use of the call result is the
 // condition of a branch.
 func onlyBranchedOn(call *ssa.Call) bool {
@@ -632,11 +640,47 @@ func classifyLockOp(call *ssa.CallCommon) (lockOp, bool) {
 	if !ok {
 		return lockOp{}, false
 	}
+	return newLockOp(recv, op), true
+}
+
+func newLockOp(recv ssa.Value, op engine.LockOp) lockOp {
 	mode := facts.LockExclusive
 	if op.Shared {
 		mode = facts.LockShared
 	}
-	return lockOp{recv: recv, acquire: op.Acquire, mode: mode, try: op.Try}, true
+	return lockOp{recv: recv, acquire: op.Acquire, mode: mode, try: op.Try}
+}
+
+// projectLockOp returns the operation of a static call of a method of a lock type that is not in package sync, such as a mutex that is
+// a channel. See facts.LockSummary.LockMethod.
+//
+// The analysis does not know the behavior of such a lock: a semaphore can let two goroutines in, and one goroutine can possibly take the
+// lock two times. Thus the lock is only a protection. It changes the lock state, and the function records no LockAcquire or Releases for
+// it, which are the base of the rules about deadlocks and wrong unlocks.
+func (fa *funcAnalysis) projectLockOp(call *ssa.CallCommon) (lockOp, bool) {
+	op, callee, ok := lockMethodCall(call)
+	if !ok {
+		return lockOp{}, false
+	}
+	if sum := fa.pkg.summary(callee); sum == nil || !sum.LockMethod {
+		return lockOp{}, false
+	}
+	return newLockOp(call.Args[0], op), true
+}
+
+// lockMethodCall returns the method that a static call starts, and its operation, if the method belongs to a lock type; see
+// engine.IsLockMethod.
+func lockMethodCall(call *ssa.CallCommon) (op engine.LockOp, callee *ssa.Function, ok bool) {
+	callee = call.StaticCallee()
+	if callee == nil || len(call.Args) == 0 {
+		return engine.LockOp{}, nil, false
+	}
+	method, isFunc := callee.Object().(*types.Func)
+	if !isFunc {
+		return engine.LockOp{}, nil, false
+	}
+	op, ok = engine.LockOpOf(method)
+	return op, callee, ok && engine.IsLockMethod(method)
 }
 
 // lockEffect returns the effect of a lock operation. A lock that has no
@@ -662,6 +706,16 @@ func (fa *funcAnalysis) lockEffect(op lockOp) Effect {
 // their effects.
 func (fa *funcAnalysis) calleeEffect(instr ssa.CallInstruction) Effect {
 	if instr.Common().StaticCallee() != nil {
+		if op, ok := fa.projectLockOp(instr.Common()); ok {
+			e := fa.lockEffect(op)
+			if op.try {
+				if call, ok := instr.(*ssa.Call); ok && onlyBranchedOn(call) {
+					return Effect{} // see edge
+				}
+				e = joinEffects(e, Effect{})
+			}
+			return e
+		}
 		callee := fa.pkg.prog.SoleCallee(instr)
 		if callee == nil {
 			return Effect{}

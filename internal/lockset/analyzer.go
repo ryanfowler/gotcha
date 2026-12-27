@@ -170,9 +170,10 @@ type FuncInfo struct {
 	Acquires []*LockAcquire
 	// Releases lists concrete lock releases (Unlock/RUnlock, direct or deferred).
 	Releases []*LockRelease
-	// InterfaceReleases lists the releases of locks that an interface such
-	// as sync.Locker holds, except for deferred releases.
-	InterfaceReleases []*LockRelease
+	// OtherReleases lists the releases of locks that are possibly no mutex of
+	// package sync: those that an interface such as sync.Locker holds, and
+	// those of a lock type of the project. It has no deferred releases.
+	OtherReleases []*LockRelease
 	// Returns lists reachable Return instructions where at least one locally
 	// acquired lock is still held.
 	Returns []*LockReturn
@@ -459,7 +460,7 @@ func hasLockEffect(s *facts.LockSummary) bool {
 	}
 	return len(s.Acquires) > 0 || len(s.Releases) > 0 || len(s.Uncertain) > 0 ||
 		len(s.ReturnedAliases) > 0 || s.UnknownAcquired || s.UnknownReleased ||
-		s.IsLockWrapper || s.Opaque
+		s.IsLockWrapper || s.LockMethod || s.Opaque
 }
 
 // foreignLockSummary returns the cached LockSummary fact for a foreign
@@ -523,6 +524,9 @@ func (a *pkgAnalysis) detectLocks() bool {
 						return true
 					}
 					if sc := common.StaticCallee(); sc != nil {
+						if _, callee, isLock := lockMethodCall(common); isLock && callee.Package() == pkg {
+							return true
+						}
 						if onceKind(sc) != 0 {
 							return true
 						}

@@ -112,6 +112,24 @@ func LockOpOf(m *types.Func) (op LockOp, ok bool) {
 	return op, true
 }
 
+// IsLockMethod reports whether m is a lock method, see LockOpOf, of a type that has the methods Lock and Unlock, as sync.Locker does.
+func IsLockMethod(m *types.Func) bool {
+	if _, ok := LockOpOf(m); !ok || m.Signature().Recv() == nil {
+		return false
+	}
+	named, ok := types.Unalias(Deref(m.Signature().Recv().Type())).(*types.Named)
+	if !ok {
+		return false
+	}
+	var lock, unlock bool
+	for method := range named.Methods() {
+		if op, ok := LockOpOf(method); ok && !op.Shared && !op.Try {
+			lock, unlock = lock || op.Acquire, unlock || !op.Acquire
+		}
+	}
+	return lock && unlock
+}
+
 // MutexOpOf is like LockOpOf, but only for the methods of sync.Mutex and sync.RWMutex.
 func MutexOpOf(m *types.Func) (op LockOp, ok bool) {
 	if !IsMutexMethod(m) {

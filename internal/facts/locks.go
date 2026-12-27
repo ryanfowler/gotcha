@@ -164,6 +164,12 @@ type LockSummary struct {
 	WrapperParam  int
 	WrapperLocks  []LockTransition
 
+	// LockMethod is true for a method such as Lock or Unlock of a lock type
+	// of which the other fields do not show the lock: a mutex that is a
+	// channel, or one that a method of another module takes. The caller can
+	// rely on the lock as a protection, and on nothing else.
+	LockMethod bool
+
 	// ReturnsFresh is true if the function returns, as its first
 	// result, a new allocation that no other goroutine can see.
 	ReturnsFresh bool
@@ -256,6 +262,9 @@ func (s *LockSummary) String() string {
 	}
 	if s.IsLockWrapper {
 		add(fmt.Sprintf("wrapper(p%d)", s.WrapperParam), s.WrapperLocks)
+	}
+	if s.LockMethod {
+		parts = append(parts, "lock-method")
 	}
 	if s.ReturnsFresh {
 		parts = append(parts, "fresh")

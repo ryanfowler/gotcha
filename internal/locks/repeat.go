@@ -318,7 +318,7 @@ func releasedElsewhere(fi *lockset.FuncInfo, acq *lockset.LockAcquire) bool {
 	elsewhere := func(rel *lockset.LockRelease) bool {
 		return rel.Key == acq.Key && !engine.Dominates(acq.Instr, rel.Instr) && engine.MayPrecede(acq.Instr, rel.Instr, nil)
 	}
-	return slices.ContainsFunc(fi.Releases, elsewhere) || slices.ContainsFunc(fi.InterfaceReleases, elsewhere)
+	return slices.ContainsFunc(fi.Releases, elsewhere) || slices.ContainsFunc(fi.OtherReleases, elsewhere)
 }
 
 // deferredRelease returns the deferred release that follows acq in the iteration of repeat, or nil.

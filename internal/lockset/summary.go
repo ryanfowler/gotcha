@@ -61,11 +61,32 @@ func (fa *funcAnalysis) buildSummary() *facts.LockSummary {
 			break
 		}
 	}
+	sum.LockMethod = !hasLockEffect(sum) && isLockMethod(fa.fn)
 	sum.ReturnsFresh, sum.MaybeFresh = fa.returnsFresh()
 	sum.MutatesRecv = fa.mutatesRecv && !fnUsesChanSync(fa.fn)
 	sum.MutatesIf = fa.mutatesIf
 	sum.MutatesChanOrWhole = fa.detectMutatesChanOrWhole()
 	return sum
+}
+
+// isLockMethod reports whether fn is a method of a lock type, see engine.IsLockMethod, and possibly waits for a different goroutine or
+// lets one continue. A method without a call and without an operation on a channel does not: such a type only has the methods, for
+// example to tell go vet that a struct must not be copied.
+func isLockMethod(fn *ssa.Function) bool {
+	method, ok := fn.Object().(*types.Func)
+	if !ok || !engine.IsLockMethod(method) {
+		return false
+	}
+	return fnUsesChanSync(fn) || slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			call, ok := instr.(ssa.CallInstruction)
+			if !ok {
+				return false
+			}
+			_, isBuiltin := call.Common().Value.(*ssa.Builtin)
+			return !isBuiltin
+		})
+	})
 }
 
 // changesIf returns the boolean parameters that are true each time the function changes the lock k; see facts.LockEffect.
