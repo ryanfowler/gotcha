@@ -391,6 +391,9 @@ func (k *success) record(need facts.FailureNeed) bool {
 
 // examineSuccess is canSucceed for a call without a known answer.
 func (w *view) examineSuccess(call *ssa.CallCommon) bool {
+	if _, _, ok := boundMethod(call.Value); ok {
+		return w.valueSucceeds(call.Value, "", call.Args)
+	}
 	if callee := call.StaticCallee(); callee != nil {
 		return w.functionSucceeds(callee, call.Args)
 	}
@@ -411,13 +414,20 @@ func (w *view) examineSuccess(call *ssa.CallCommon) bool {
 
 // valueSucceeds reports whether the function v, or the method with the name of the object v, can succeed. args are nil if they are not known.
 func (w *view) valueSucceeds(v ssa.Value, method string, args []ssa.Value) bool {
+	t := v.Type() // unchanged can give a value of a different type, without the method
 	v = w.f.unchanged(v)
 	if p, ok := v.(*ssa.Parameter); ok && !w.checked {
 		return w.asks(facts.FailureNeed{Kind: facts.NeedsFailure, Method: method}, p)
 	}
 	if method != "" {
-		boxed, ok := v.(*ssa.MakeInterface)
-		return !ok || w.functionSucceeds(methodOf(boxed, method), append([]ssa.Value{boxed.X}, args...))
+		if boxed, ok := v.(*ssa.MakeInterface); ok {
+			v, t = boxed.X, boxed.X.Type()
+		}
+		// A generic function gets the object without an interface.
+		return w.functionSucceeds(methodOfType(w.f.r.prog.SSA.Pkg, t, method), append([]ssa.Value{v}, args...))
+	}
+	if object, name, ok := boundMethod(v); ok {
+		return w.valueSucceeds(object, name, args)
 	}
 	if load, ok := v.(*ssa.UnOp); ok {
 		if variable, ok := load.X.(*ssa.Global); ok {
@@ -425,6 +435,19 @@ func (w *view) valueSucceeds(v ssa.Value, method string, args []ssa.Value) bool 
 		}
 	}
 	return w.functionSucceeds(engine.FuncValue(v), args)
+}
+
+// boundMethod returns the object and the name of the method value v, as in object.Close without a call.
+func boundMethod(v ssa.Value) (object ssa.Value, name string, ok bool) {
+	closure, ok := v.(*ssa.MakeClosure)
+	if !ok {
+		return nil, "", false
+	}
+	fn := closure.Fn.(*ssa.Function)
+	if !strings.HasPrefix(fn.Synthetic, "bound method") {
+		return nil, "", false
+	}
+	return closure.Bindings[0], fn.Object().Name(), true
 }
 
 // functionSucceeds reports whether fn can succeed with the arguments args. An argument that is nil is not known. The answer is true if fn is
