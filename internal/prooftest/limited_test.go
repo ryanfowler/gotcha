@@ -9,7 +9,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// limitedCases have a condition about the result of a function of the standard library, or about a conversion.
+// limitedCases have a condition about the result of a function of the standard library, about a conversion, or about the content of an object.
 var limitedCases = []struct {
 	params, before, cond string
 	canOccur             bool
@@ -84,6 +84,24 @@ var limitedCases = []struct {
 	{``, `c := bufio.NewScanner(strings.NewReader("a")); c.Scan()`, `c.Text() == "b"`, false},
 	{``, `b, e := io.ReadAll(strings.NewReader("a")); if e != nil { return nil }`, `len(b) == 5`, false},
 	{``, ``, `time.Since(time.Now()) < 0`, false},
+	// An earlier use of the object tells about its content.
+	{`m map[string]int`, `if m != nil { return nil }; _, ok := m[s]`, `ok`, false},
+	{`m map[string]int`, `if len(m) > 0 { return nil }; _, ok := m[s]`, `ok`, false},
+	{`m map[string]int`, `delete(m, s); _, ok := m[s]`, `ok`, false},
+	{`m map[string]int`, `if m == nil { return nil }; m[s] = 1; _, ok := m[s]`, `!ok`, false},
+	{`m map[string]int`, `if m == nil { return nil }; m[s] = 1`, `m[s] == 2`, false},
+	{`m map[string]int`, `clear(m)`, `len(m) > 0`, false},
+	{`m map[string]int`, `func() { delete(m, s) }(); _, ok := m[s]`, `ok`, false},
+	{`b *struct{ m map[string]int }`, `delete(b.m, s); _, ok := b.m[s]`, `ok`, false},
+	{`b *struct{ m map[string]int }`, `b.m[s] = 1; _, ok := b.m[s]`, `!ok`, false},
+	{`b *struct{ m map[string]int }`, `clear(b.m)`, `len(b.m) > 0`, false},
+	{``, `c := make(chan int, 1); c <- n; v := <-c`, `v != n`, false},
+	{`m map[string]int`, `drop := func() { delete(m, s) }; drop(); _, ok := m[s]`, `ok`, false},
+	{`c chan int`, `for len(c) > 0 { <-c }`, `len(c) > 0`, false},
+	{``, `var p atomic.Pointer[int]; p.Store(&n)`, `p.Load() == nil`, false},
+	{`p *atomic.Int64`, `p.Store(1)`, `p.Load() == 2`, false},
+	{`v any`, `_, ok := v.(int); _, ok2 := v.(string)`, `ok && ok2`, false},
+	{`v any`, `if v != nil { return nil }; _, ok := v.(int)`, `ok`, false},
 	// The value comes from outside of the program, and some run fulfills the condition.
 	{``, ``, `os.Getenv("X") == "a"`, true},
 	{``, `v, ok := os.LookupEnv("X"); if !ok { return nil }`, `v == "a"`, true},
@@ -95,6 +113,14 @@ var limitedCases = []struct {
 	{``, `x := flag.Duration("d", 1, ""); flag.Parse()`, `*x > time.Hour`, true},
 	{``, `flag.Parse()`, `flag.Arg(0) == "a"`, true},
 	{``, `n, e := strconv.Atoi(s); if e != nil { return nil }`, `n == 7`, true},
+	// This is the first use of the object.
+	{`m map[string]int`, `_, ok := m[s]`, `ok`, true},
+	{`m map[string]int`, `_, ok := m[s]`, `!ok`, true},
+	{`m map[string]int`, ``, `len(m) > 3`, true},
+	{`m map[string]int`, `v := m[s]; delete(m, s)`, `v == 2`, true},
+	{`m map[string]int`, `defer delete(m, s); _, ok := m[s]`, `ok`, true},
+	{`c chan int`, ``, `<-c == 2`, true},
+	{`v any`, `_, ok := v.(int)`, `ok`, true},
 }
 
 // TestLimitedResults checks that a finding is proven only if some run fulfills the condition for the error. All cases are functions of one
@@ -154,6 +180,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
