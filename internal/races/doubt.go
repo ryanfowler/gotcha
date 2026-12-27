@@ -16,46 +16,56 @@ import (
 // package outcome. If open is nil, a function of another package makes the access under a condition.
 type doubt struct{ open *outcome.Open }
 
-// doubtKey selects a known answer of doubtAt or doubtOfStart: the block of the instruction, and the path of the memory. A wait has no
-// effect on the start of a goroutine.
-type doubtKey struct {
-	block   *ssa.BasicBlock
-	path    string
-	isStart bool
+// accessStep is an instruction that makes an access or starts a goroutine, or a call that leads to it. Only the few accesses of a finding
+// need a doubt, thus the search for races keeps the steps, and doubtOf examines them.
+type accessStep struct {
+	at    ssa.Instruction // nil for a function of another package that makes the access under a condition
+	loc   engine.Location // the memory, as the function of at names it, or no location
+	inner *accessStep     // the step in the called function, or nil
+	// starts is true for the start of a goroutine. A wait before it has no effect on a race.
+	starts bool
 }
 
-// doubtAt returns the doubt about the run of instr in its function, or nil. instr leads to an access of the memory at loc.
-func (c *checker) doubtAt(instr ssa.Instruction, loc engine.Location) *doubt {
-	return c.knownDoubt(instr, loc, false)
-}
-
-func (c *checker) knownDoubt(instr ssa.Instruction, loc engine.Location, isStart bool) *doubt {
-	if c.outcomes == nil || instr.Block() == nil {
+// doubtOf returns the doubt that the steps of an access run, or nil. The innermost one counts, but dead code comes first.
+func (c *checker) doubtOf(step *accessStep) *doubt {
+	if step == nil || c.outcomes == nil {
 		return nil
 	}
-	key := doubtKey{instr.Block(), "", isStart}
-	var free func(*ssa.If, bool) bool
-	if c.testsField(instr.Parent()) {
-		key.path, free = loc.Path, c.testsFirstUse(loc)
-	}
-	if known, ok := c.doubts[key]; ok {
-		return known
+	inner := c.doubtOf(step.inner)
+	switch {
+	case inner == neverRuns:
+		return inner
+	case step.at == nil:
+		return cmp.Or(inner, &doubt{})
+	case step.at.Block() == nil:
+		return inner
 	}
 	var d *doubt
 	var found bool
-	if isStart {
+	if free := c.testsFirstUse(step.loc); step.starts {
 		var open *outcome.Open
-		if open, found = c.outcomes.WayInto(instr, free); open != nil {
+		if open, found = c.outcomes.WayInto(step.at, free); open != nil {
 			d = &doubt{open}
 		}
 	} else {
-		d, found = c.doubtOfWay(nil, instr, free)
+		d, found = c.doubtOfWay(nil, step.at, free)
 	}
 	if !found {
-		d = neverRuns
+		return neverRuns
 	}
-	c.doubts[key] = d
-	return d
+	return cmp.Or(inner, d)
+}
+
+// steps returns the steps to the start of g, a goroutine that makes an access of the memory at loc. g can be nil.
+func (g *spawn) steps(loc engine.Location) *accessStep {
+	if g == nil {
+		return nil
+	}
+	at := g.at
+	if g.deferred != nil {
+		at = g.deferred
+	}
+	return &accessStep{at: at, loc: loc, inner: g.inner, starts: true}
 }
 
 // doubtOfWay returns the doubt that a run gets from the instruction from, or from the start of the function, to the instruction
@@ -125,24 +135,6 @@ func (c *checker) doubtOfSteps(start, other ssa.Instruction, anyOrder bool, loc 
 	return d
 }
 
-// doubtOfStart returns the doubt that a run of the summarized function starts the goroutine g, or nil. The goroutine makes an access of
-// the memory at loc. g can be nil.
-func (c *checker) doubtOfStart(g *spawn, loc engine.Location) *doubt {
-	if g == nil {
-		return nil
-	}
-	at := g.at
-	if g.deferred != nil {
-		at = g.deferred
-	}
-	return cmp.Or(c.knownDoubt(at, loc, true), g.doubt)
-}
-
-// startedIn returns the goroutine g of a called function with the doubt that the function starts it.
-func (c *checker) startedIn(g spawn) *doubt {
-	return c.doubtOfStart(&g, engine.Location{})
-}
-
 // doubtOfClaim returns the assumption with which a run makes the access instr of a claim, or "".
 func (c *checker) doubtOfClaim(instr ssa.Instruction) string {
 	if c.outcomes == nil {
@@ -196,24 +188,6 @@ func (c *checker) testsFirstUse(loc engine.Location) func(branch *ssa.If, holds 
 		tested, ok := c.locator().Locate(field)
 		return ok && strings.HasSuffix(loc.Path, tested.Path)
 	}
-}
-
-// testsField reports whether a condition of fn compares a field with nil, and testsFirstUse can thus be true.
-func (c *checker) testsField(fn *ssa.Function) bool {
-	tests, ok := c.fieldTests[fn]
-	if !ok {
-		tests = engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-			branch, ok := instr.(*ssa.If)
-			if !ok {
-				return false
-			}
-			_, isNil := engine.NilField(branch.Cond, true)
-			_, isNotNil := engine.NilField(branch.Cond, false)
-			return isNil || isNotNil
-		})
-		c.fieldTests[fn] = tests
-	}
-	return tests
 }
 
 // setElsewhere reports whether a function of the package possibly gives a field a value. The function of the address field does

@@ -262,7 +262,7 @@ func noProofs(t *testing.T, cases []pathCase) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if shows, out := runs.shows(tc.name); shows != tc.shows {
+			if shows, out := runs.shows(t, tc.name); shows != tc.shows {
 				t.Fatalf("the case shows %q, want %q:\n%s\n%s", shows, tc.shows, out, tc.code)
 			}
 			if tc.shows == "" {

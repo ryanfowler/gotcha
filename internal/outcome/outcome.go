@@ -21,10 +21,13 @@ import (
 // Analyzer finds the functions that can fail for a reason outside of the program, and exports a fact for each of them.
 // Its result is a *Results.
 var Analyzer = &analysis.Analyzer{
-	Name:       "gotchaoutcomes",
-	Doc:        "finds the functions that can fail for a reason outside of the program, and those that possibly do not return",
-	Requires:   []*analysis.Analyzer{engine.Analyzer},
-	FactTypes:  []analysis.Fact{new(facts.CanFail), new(facts.AlwaysFails), new(facts.GivesErrors), new(facts.MayStop)},
+	Name:     "gotchaoutcomes",
+	Doc:      "finds the functions that can fail for a reason outside of the program, and those that possibly do not return",
+	Requires: []*analysis.Analyzer{engine.Analyzer},
+	FactTypes: []analysis.Fact{
+		new(facts.CanFail), new(facts.AlwaysFails), new(facts.GivesErrors), new(facts.SeldomSucceeds), new(facts.HoldsObject),
+		new(facts.ForwardsResponse), new(facts.MayStop),
+	},
 	ResultType: reflect.TypeFor[*Results](),
 	Run: func(pass *analysis.Pass) (any, error) {
 		r := &Results{pass: pass, prog: pass.ResultOf[engine.Analyzer].(*engine.Program)}
@@ -55,7 +58,6 @@ type Results struct {
 	pure sync.Map // *ssa.Function to bool; see isPure
 
 	routes routes   // see restricts
-	ways   sync.Map // *ssa.BasicBlock to wayInto, for a search without conditions that are free
 	doubts sync.Map // *ssa.BasicBlock to doubtOfBlock; see DoubtAt
 }
 
@@ -139,7 +141,8 @@ func (r *Results) kindOf(d *draft, branch *ssa.If, q question) (kind Kind, first
 			return First, 1
 		}
 	}
-	if free && (r.outside(branch.Cond, b) || d != nil && d.isOutside(q)) {
+	fails, other, otherStep, isError := r.errorSides(d, branch, q)
+	if free && (fails && other || d != nil && d.isAboutRequest(q) || !isError && (r.outside(branch.Cond, b) || d != nil && d.isOutside(q))) {
 		return Any, 0
 	}
 	// A function that always panics, or that always ends the process, has no use. Thus the other step is possible, if each run of the
@@ -147,8 +150,11 @@ func (r *Results) kindOf(d *draft, branch *ssa.If, q question) (kind Kind, first
 	if info := r.branchOf(branch); info.stopsAt >= 0 && info.alwaysAsked && (d == nil || !d.isExamined(d.term(branch.Cond), true)) {
 		return First, 1 - info.stopsAt
 	}
-	if i, ok := r.successStep(branch); ok && free {
-		return First, i
+	if free && other {
+		return First, otherStep
+	}
+	if free && fails {
+		return First, 1 - otherStep
 	}
 	return All, 0
 }
@@ -191,23 +197,8 @@ func (r *Results) WayTo(from, to ssa.Instruction, stop func(ssa.Instruction) boo
 // call before it returns in some run. But found is false if the package gives a condition around instr always the other result, see
 // engine.Program.Settled: then, instr is dead code. The other searches do not know this. free can be nil.
 func (r *Results) WayInto(instr ssa.Instruction, free func(branch *ssa.If, holds bool) bool) (open *Open, found bool) {
-	b := instr.Block()
-	if free == nil { // the answer is the same for each instruction of the block
-		if known, ok := r.ways.Load(b); ok {
-			way := known.(wayInto)
-			return way.open, way.found
-		}
-		defer func() { r.ways.Store(b, wayInto{open, found}) }()
-		instr = b.Instrs[0]
-	}
-	w := Way{Free: free, Start: Place{b.Parent().Blocks[0], 0}, into: b}
+	w := Way{Free: free, Start: Place{instr.Parent().Blocks[0], 0}, into: instr.Block()}
 	return r.search(w, func(other ssa.Instruction) bool { return other == instr })
-}
-
-// wayInto is an answer of WayInto.
-type wayInto struct {
-	open  *Open
-	found bool
 }
 
 // search looks for a run of w that gets to an instruction for which end is true.
@@ -238,7 +229,7 @@ func (r *Results) search(w Way, end func(ssa.Instruction) bool) (open *Open, fou
 // usualStatus returns the only answer to the question q for a usual status, if q is about the status of a response. A server can also send
 // a different status, such as 101, thus the other answer is possible. But a way with it has no proof.
 func (d *draft) usualStatus(q question) (holds, ok bool) {
-	if q.ask != asksNumber || d.terms[q.about].key.op != opStatus {
+	if key := d.terms[q.about].key; q.ask != asksNumber || key.op != opStatus || !d.isServerStatus(key) {
 		return false, false
 	}
 	usual := d.numbers(q.about).and(numbers{{200, 999}})
@@ -248,35 +239,79 @@ func (d *draft) usualStatus(q question) (holds, ok bool) {
 
 // isOutside reports whether something outside of the program decides the question q, so that each answer is possible.
 func (d *draft) isOutside(q question) bool {
-	if d.isAboutRequest(q) {
-		return true
-	}
 	key := d.terms[q.about].key
 	switch key.op {
-	case opIs, opEqual:
-		return d.isOpenError(key.a, errorTest{op: token.EQL, finding: d.errorName(key.b), exact: key.op == opEqual})
-	case opKind:
-		return d.isOpenError(key.a, errorTest{op: token.EQL, name: key.s})
 	case opStatus:
-		result, ok := d.terms[key.a].key.v.(*ssa.Extract)
-		return ok && isCall(result.Tuple)
-	case opValue, opContent:
+		return d.isServerStatus(key)
+	case opValue:
 		if result, ok := key.v.(*ssa.Extract); ok && result.Index == 0 && q.ask == asksNumber {
 			_, ok := result.Tuple.(*ssa.Select)
 			return ok
 		}
-		return q.ask == asksNil && d.isOpenError(q.about, errorTest{op: token.EQL, isNil: true})
 	}
 	return false
 }
 
-// isOpenError reports whether something outside of the program decides the result of the test for the error t.
-func (d *draft) isOpenError(t int, test errorTest) bool {
-	if key := d.terms[t].key; key.op == opValue && isError(key.v.Type()) {
-		test.err = key.v
-		return d.outcomes.isOpen(test)
+// isServerStatus reports whether a server selects the status with the key.
+func (d *draft) isServerStatus(key termKey) bool {
+	response := d.terms[key.a].key.v
+	return response != nil && d.outcomes.failures.givesResponse(response, 0)
+}
+
+// errorTestOf returns the test of an error that is the term with the key. The error of the test is a value, or nil if the way does not know
+// which value it is.
+func (d *draft) errorTestOf(key termKey) (test errorTest, ok bool) {
+	test.op = token.EQL
+	switch key.op {
+	case opIs, opEqual:
+		if test.finding, test.exact = d.errorName(key.b), key.op == opEqual; test.finding == "" {
+			return errorTest{}, false
+		}
+		test.variable, _ = d.terms[key.b].key.v.(*ssa.Global)
+	case opKind:
+		test.name = key.s
+	default:
+		return errorTest{}, false
 	}
-	return test.isNil && d.get(t).outside
+	if err := d.terms[key.a].key; err.op == opValue && isError(err.v.Type()) {
+		test.err = err.v
+	}
+	return test, true
+}
+
+// errorSides tells which results a condition about an error can have. fails tells that a failure outside of the program gives an error, or
+// the error that the condition looks for. other tells that the call can succeed, or that it can also fail with a different error; the
+// function then takes otherStep. ok is false if the condition is not about an error.
+func (r *Results) errorSides(d *draft, branch *ssa.If, q question) (fails, other bool, otherStep int, ok bool) {
+	cond, holds := engine.PeelNot(branch.Cond, true)
+	test, ok := errorTestOf(cond)
+	if ok {
+		if fails, other = r.sidesOf(d, test); holds != ((test.op == token.EQL) == test.isNil) {
+			otherStep = 1
+		}
+	}
+	if d == nil || fails && other || q.known != unknown {
+		return fails, other, otherStep, ok
+	}
+	// The way can know which error a variable holds.
+	held, isTest := d.errorTestOf(d.terms[q.about].key)
+	if q.ask == asksNil {
+		key := d.terms[q.about].key
+		if held = (errorTest{op: token.EQL, isNil: true}); key.op == opValue && isError(key.v.Type()) {
+			held.err, isTest = key.v, true
+		} else if d.get(q.about).outside {
+			return true, true, 0, true
+		}
+	}
+	if !isTest || held.err == nil || held.err == test.err {
+		return fails, other, otherStep, ok
+	}
+	otherStep = 0
+	if q.inverse == held.isNil {
+		otherStep = 1
+	}
+	heldFails, heldOther := r.sidesOf(d, held)
+	return fails || heldFails, other || heldOther, otherStep, true
 }
 
 // errorName returns the name of the error in the package variable t, as errorName does, or "".
@@ -290,11 +325,6 @@ func (d *draft) errorName(t int) string {
 	}
 	dot := strings.LastIndex(key.s, ".")
 	return errorNameIn(key.s[:dot], key.s[dot+1:])
-}
-
-func isCall(v ssa.Value) bool {
-	_, ok := v.(*ssa.Call)
-	return ok
 }
 
 // hasFreeSource reports whether no earlier condition examined the values that decide if a loop with the condition cond has an
@@ -500,7 +530,7 @@ func reaches(from *ssa.BasicBlock, found func(*ssa.BasicBlock) bool) bool {
 func (r *Results) outside(cond ssa.Value, b *ssa.BasicBlock) bool {
 	cond, _ = engine.PeelNot(cond, true)
 	if test, ok := errorTestOf(cond); ok {
-		return r.isOpen(test)
+		return r.failures.isOpen(test.err, test, make(map[ssa.Value]bool))
 	}
 	switch x := cond.(type) {
 	case *ssa.BinOp:
@@ -509,7 +539,13 @@ func (r *Results) outside(cond ssa.Value, b *ssa.BasicBlock) bool {
 				return selectable(sel, x.Y)
 			}
 		}
-		return (isStatus(x.X) && isConst(x.Y) || isStatus(x.Y) && isConst(x.X)) && !r.shape(x.Parent()).setsStatus
+		response := statusOf(x.X)
+		if response == nil || !isConst(x.Y) {
+			if response = statusOf(x.Y); !isConst(x.X) {
+				return false
+			}
+		}
+		return response != nil && r.failures.givesResponse(response, 0) && !r.shape(x.Parent()).setsStatus
 	}
 	return false
 }
@@ -525,30 +561,32 @@ func isConst(v ssa.Value) bool {
 	return ok
 }
 
-// isStatus reports whether v is the status of the response to an HTTP request that the function sends, or its class, as
-// in resp.StatusCode/100. The server selects it.
-func isStatus(v ssa.Value) bool {
+// statusOf returns the response whose status v is, or whose class of the status, as in resp.StatusCode/100. It returns nil for a different
+// value.
+func statusOf(v ssa.Value) ssa.Value {
 	if div, ok := v.(*ssa.BinOp); ok && div.Op == token.QUO && isConst(div.Y) {
 		v = div.X
 	}
 	load, ok := v.(*ssa.UnOp)
 	if !ok || load.Op != token.MUL {
-		return false
+		return nil
 	}
 	field, ok := load.X.(*ssa.FieldAddr)
-	if !ok || types.TypeString(field.X.Type(), nil) != "*net/http.Response" {
-		return false
+	if !ok || !isResponse(field.X) {
+		return nil
 	}
-	variable, ok := engine.FieldVar(field)
-	resp := field.X
-	if load, isLoad := resp.(*ssa.UnOp); isLoad && load.Op == token.MUL {
-		if only, isOne := engine.SoleValue(load.X); isOne {
-			resp = only // a function literal captures the variable of the response
+	if variable, ok := engine.FieldVar(field); !ok || variable.Name() != "StatusCode" {
+		return nil
+	}
+	if load, ok := field.X.(*ssa.UnOp); ok && load.Op == token.MUL {
+		if only, ok := engine.SoleValue(load.X); ok {
+			return only // a function literal captures the variable of the response
 		}
 	}
-	_, sent := resp.(*ssa.Extract)
-	return ok && sent && variable.Name() == "StatusCode"
+	return field.X
 }
+
+func isResponse(v ssa.Value) bool { return engine.TypeIs(v.Type(), "*net/http.Response") }
 
 // valuesOf returns the values that the code assigns to a variable, also in function literals. known is false if other code
 // can get the address of the variable.
@@ -578,4 +616,6 @@ func valuesOf(variable ssa.Value) (values []ssa.Value, known bool) {
 	return values, known
 }
 
-func isError(t types.Type) bool { return types.Identical(t, types.Universe.Lookup("error").Type()) }
+var errorType = types.Universe.Lookup("error").Type()
+
+func isError(t types.Type) bool { return types.Identical(t, errorType) }

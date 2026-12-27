@@ -14,8 +14,9 @@ type Helper struct {
 	// Found is the index of the result that is false if the function gives nothing and
 	// no error, or 0.
 	Found int
-	// Context tells which end of a context releases a result set or a transaction. It is 0 if there is none, i+1 for the
-	// context in the parameter i, with the receiver, and -1 if the function does not show it.
+	// Context tells which context the function uses to get the resource. After its end, the function gives only an error, and
+	// this end also releases a result set or a transaction. It is 0 if there is none, i+1 for the context in the parameter i,
+	// with the receiver, and -1 if the function does not show it.
 	Context int
 }
 
@@ -35,7 +36,12 @@ func (*NeverFails) AFact() {}
 // CanFail is the fact that a function can give an error for a reason outside of the program, such as a failure of the
 // operating system or of a server. A failure needs all the conditions of one of the ways. For a way without a condition, each
 // call can fail.
-type CanFail struct{ Ways []FailureWay }
+type CanFail struct {
+	Ways []FailureWay
+	// OnlyNamed is true if the code shows no failure with an error that is not in a package variable. It is also true for a function that is
+	// not exported, because nobody examines this.
+	OnlyNamed bool
+}
 
 func (*CanFail) AFact() {}
 
@@ -78,6 +84,28 @@ type AlwaysFails struct{ Params, Nils []int }
 func (a *AlwaysFails) ForAll() bool { return len(a.Params) == 0 && len(a.Nils) == 0 }
 
 func (*AlwaysFails) AFact() {}
+
+// SeldomSucceeds is the fact that a function with an error as its last result does not give nil for all arguments. If Never is true, the
+// code shows no run that gives nil. Else, a run with the needs does. In them, NeedsFailure is about a function, or an object with
+// a method, that must be able to succeed.
+type SeldomSucceeds struct {
+	Never bool
+	Needs []FailureNeed
+}
+
+func (*SeldomSucceeds) AFact() {}
+
+// HoldsObject is the fact that a package variable with an interface type always holds one object without data, such as io.Discard. Methods
+// has its methods that give an error, and Failing those that can fail if their arguments do.
+type HoldsObject struct{ Methods, Failing []string }
+
+func (*HoldsObject) AFact() {}
+
+// ForwardsResponse is the fact that a function gives the response of an HTTP server as its result with the index Result, and does not examine
+// it: the server selects its status.
+type ForwardsResponse struct{ Result int }
+
+func (*ForwardsResponse) AFact() {}
 
 // GivesErrors is the fact that a function can give these errors.
 type GivesErrors struct{ Errors []GivenError }

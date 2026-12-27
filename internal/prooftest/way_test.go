@@ -1356,6 +1356,32 @@ func (s *server) handle(w http.ResponseWriter, r *http.Request) {
 	s.n++
 }
 `},
+	{name: "waycookie", rule: report.RuleRequestRace, shows: "race", code: asks + `
+func demo() {
+	s := &server{}
+	http.HandleFunc("/", s.handle)
+	ask("POST", "/")
+}
+
+type server struct{ n int }
+
+func (s *server) handle(w http.ResponseWriter, r *http.Request) {
+	if _, err := r.Cookie("session"); err != nil { s.n++ }
+}
+`},
+	{name: "wayauth", rule: report.RuleRequestRace, shows: "race", code: asks + `
+func demo() {
+	s := &server{}
+	http.HandleFunc("/", s.handle)
+	ask("POST", "/")
+}
+
+type server struct{ n int }
+
+func (s *server) handle(w http.ResponseWriter, r *http.Request) {
+	if _, _, ok := r.BasicAuth(); !ok { s.n++ }
+}
+`},
 	{name: "waylog", code: `
 func demo() {
 	all := func(_, _ string) (bool, error) { return true, nil }

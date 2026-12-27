@@ -94,14 +94,17 @@ func (c *checker) checkGoroutines(s *summary) {
 				return // two calls of the function have different variables
 			}
 		}
-		doubts := []*doubt{c.doubtOfStart(g, y.loc), c.doubtOfStart(h, y.loc), steps, x.doubt, y.doubt}
-		if slices.Contains(doubts, neverRuns) {
-			return
-		}
-		done.add(x)
 		// Another function can call the same code and see the same race.
 		xp, yp := x.reportPos(), y.reportPos()
 		pair := [2]token.Pos{min(xp, yp), max(xp, yp)}
+		var doubts []*doubt
+		if !c.pairs[pair] {
+			doubts = []*doubt{c.doubtOf(g.steps(y.loc)), c.doubtOf(h.steps(y.loc)), steps, c.doubtOf(x.steps), c.doubtOf(y.steps)}
+			if slices.Contains(doubts, neverRuns) {
+				return
+			}
+		}
+		done.add(x)
 		if !c.pairs[pair] {
 			c.pairs[pair] = true
 			rule, title := report.RuleGoroutineRace, fmt.Sprintf("data race on %s", x.loc)

@@ -181,12 +181,12 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 				continue
 			}
 			a.uncertain = false
-			if a.doubt == nil {
-				a.doubt = c.doubtAt(a.step(), a.loc)
-			}
 			loc, ok := move(a.loc)
 			if !ok {
 				continue
+			}
+			if c.outcomes != nil {
+				a.steps = &accessStep{at: a.step(), loc: a.loc, inner: a.steps}
 			}
 			if recordBody {
 				a.bodyAt = a.at
@@ -300,7 +300,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 				accesses[i].claimed = accesses[i].claimed || claimed
 			}
 			s.spawns = append(s.spawns, spawn{
-				at: call, pos: g.pos, doubt: c.startedIn(g), body: g.body, ctx: g.ctx, starts: everySignal, leaves: everySignal,
+				at: call, pos: g.pos, inner: g.steps(engine.Location{}), body: g.body, ctx: g.ctx, starts: everySignal, leaves: everySignal,
 				quiet: g.quiet, how: g.how, once: movedOnce(g.once, nil, move),
 				outer:    append(slices.Clone(g.outer), launch{inner.fn, g.at}),
 				accesses: accesses,
@@ -345,7 +345,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 				break
 			}
 			s.addSpawnAtEnd(c, d, spawn{
-				pos: g.pos, doubt: c.startedIn(g), body: g.body, ctx: g.ctx,
+				pos: g.pos, inner: g.steps(engine.Location{}), body: g.body, ctx: g.ctx,
 				starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
 				quiet: g.quiet, how: g.how, once: movedOnce(g.once, guard, move),
 				outer:    g.outer,
@@ -414,7 +414,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		}
 		scope, scoped := movedScope(g, move)
 		s.spawns = append(s.spawns, spawn{
-			at: call, pos: g.pos, doubt: c.startedIn(g), body: g.body, ctx: g.ctx, starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
+			at: call, pos: g.pos, inner: g.steps(engine.Location{}), body: g.body, ctx: g.ctx, starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
 			always: g.always && inner.alwaysRuns(g.at),
 			quiet:  g.quiet,
 			how:    g.how, scope: scope, scoped: scoped, once: once,
@@ -496,7 +496,7 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 		if len(out) > 0 {
 			scope, scoped := movedScope(g, move)
 			s.spawns = append(s.spawns, spawn{
-				at: call, pos: g.pos, doubt: c.startedIn(g), body: g.body, ctx: g.ctx,
+				at: call, pos: g.pos, inner: g.steps(engine.Location{}), body: g.body, ctx: g.ctx,
 				starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
 				quiet: g.quiet, how: g.how, scope: scope, scoped: scoped, once: once,
 				outer:    g.outer,

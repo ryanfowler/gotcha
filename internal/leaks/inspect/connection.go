@@ -3,6 +3,7 @@ package inspect
 import (
 	"go/token"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -33,28 +34,47 @@ func (c *Checker) InspectConnection(a *Acquisition) (known bool) {
 func (c *Checker) inspectConnection(a *Acquisition) (conn connection, known bool) {
 	conn, known = c.connectionOf(a.Call)
 	a.Assumes = append(a.Assumes, conn.doubts...)
-	if conn.request != nil {
+	switch {
+	case conn.request != nil:
 		c.inspectRequest(a, conn.request)
+	case conn.context != nil:
+		c.inspectRequestContext(a, conn.context, false)
 	}
 	return conn, known
 }
 
 // connection is what the code shows about the connection of a response.
 type connection struct {
-	doubts  []string  // see InspectConnection; without the doubts about request
+	doubts  []string  // see InspectConnection; without the doubts about request and context
 	request ssa.Value // the *http.Request that the function of the call sends, or nil if a different function makes the request
+	context ssa.Value // the context of a request that a different function makes, or nil if the code does not show it
 }
 
 func (c *Checker) connectionOf(call *ssa.Call) (conn connection, known bool) {
 	common := &call.Call
 	fn := common.StaticCallee()
+	if c.GetsObject(common) {
+		if i := contextArg(common.Args); i >= 0 {
+			conn.context = common.Args[i]
+		}
+		return conn, false
+	}
 	if fn == nil {
-		return connection{}, false
+		if len(common.Args) > 0 && IsRequest(common.Args[0].Type()) {
+			conn.request = common.Args[0] // the method RoundTrip of an interface
+		}
+		return conn, false
 	}
 	if !IsHTTPResponseCall(common) {
 		h := c.HelperOf(fn)
-		if h == nil || h.connects == nil {
+		if h == nil {
 			return connection{}, false
+		}
+		if h.context > 0 {
+			conn.context = common.Args[h.context-1]
+		}
+		if h.connects == nil {
+			return conn, false
 		}
 		conn.doubts = h.connects.doubts
 		if i := h.connects.request; i >= 0 {
@@ -63,9 +83,12 @@ func (c *Checker) connectionOf(call *ssa.Call) (conn connection, known bool) {
 		return conn, true
 	}
 	client := plainClient
-	if fn.Signature.Recv() == nil {
+	switch {
+	case strings.HasPrefix(fn.Synthetic, "bound method"):
+		client = unknownClient // a method value: the arguments do not have the client
+	case fn.Signature.Recv() == nil:
 		client = c.defaultClient() // such as http.Get
-	} else {
+	default:
 		if engine.PointsTo(common.Args[0].Type(), "net/http.Client") {
 			client = c.clientOf(common.Args[0])
 		}
@@ -100,7 +123,11 @@ func (c *Checker) connectionIn(a *Acquisition) *helperConnection {
 			return &helperConnection{conn.doubts, slices.Index(p.Parent().Params, p)}
 		}
 	}
-	return &helperConnection{a.Assumes, -1}
+	doubts := a.Assumes
+	if a.given != nil { // the caller knows this context
+		doubts = slices.DeleteFunc(slices.Clone(doubts), func(doubt string) bool { return doubt == doubtContext })
+	}
+	return &helperConnection{doubts, -1}
 }
 
 // or returns the connection of a helper that gives the response of h or of other.
@@ -136,20 +163,30 @@ func (a Acquisition) LeakingBody(fn *ssa.Function, bodies []ssa.Value) (ret *ssa
 
 // inspectRequest adds to a the ends of the context of its request req, and the conditions about the request that the function does not show.
 func (c *Checker) inspectRequest(a *Acquisition, req ssa.Value) {
-	method, ctx, ok := madeRequest(req)
-	if !ok {
-		a.Assumes = append(a.Assumes, doubtMethod, doubtContext)
-		return
-	}
-	if text, known := StringConst(method); !known || text == "HEAD" || assigns(loaded(req), "Method", 0) {
+	made := madeRequest(req)
+	if text, known := StringConst(made.method); !known || text == "HEAD" {
 		a.Assumes = append(a.Assumes, doubtMethod)
 	}
+	if !made.knowsContext {
+		if made.context != nil {
+			life, _ := c.endWithContext(a, made.context)
+			a.Ended = a.Ended || life == endsAtReturn
+		}
+		a.Assumes = append(a.Assumes, doubtContext)
+		return
+	}
+	c.inspectRequestContext(a, made.context, made.setsCancel)
+}
+
+// inspectRequestContext adds to a the ends of ctx, the context of its request, or nil if there is none. If setsCancel is true, the channel in
+// the field Cancel of the request can also end it.
+func (c *Checker) inspectRequestContext(a *Acquisition, ctx ssa.Value, setsCancel bool) {
 	life := neverEnds
 	if ctx != nil {
-		life, _ = c.endWithContext(a, ctx)
+		life, a.given = c.endWithContext(a, ctx)
 	}
-	if life == neverEnds && assigns(loaded(req), "Cancel", 0) {
-		life = possiblyEnds
+	if setsCancel {
+		life, a.given = max(life, possiblyEnds), nil
 	}
 	switch life {
 	case endsAtReturn:
@@ -161,21 +198,59 @@ func (c *Checker) inspectRequest(a *Acquisition, req ssa.Value) {
 	}
 }
 
-// madeRequest returns the method and the context with which the function of req makes it. The context is nil for a request without one.
-func madeRequest(req ssa.Value) (method, ctx ssa.Value, ok bool) {
-	made, isResult := loaded(req).(*ssa.Extract)
-	if !isResult || made.Index != 0 {
-		return nil, nil, false
+// requestParts is what the function of a request shows about it.
+type requestParts struct {
+	method       ssa.Value // nil if the function does not show it
+	context      ssa.Value // nil for a request without one
+	knowsContext bool      // false if the function does not show that the request has the context
+	setsCancel   bool      // code possibly assigns the field Cancel
+}
+
+// madeRequest examines how the function of req makes it: with a function of net/http, and then possibly a copy with a different context.
+func madeRequest(req ssa.Value) (made requestParts) {
+	methodChanges := false
+	for range engine.MaxSteps {
+		req = loaded(req)
+		made.setsCancel = made.setsCancel || assigns(req, "Cancel", 0)
+		methodChanges = methodChanges || assigns(req, "Method", 0)
+		result, isResult := req.(*ssa.Extract)
+		if isResult {
+			req = result.Tuple
+		}
+		call, ok := req.(*ssa.Call)
+		if !ok {
+			return made
+		}
+		callee, args := call.Call.StaticCallee(), call.Call.Args
+		if engine.SSAFuncIs(callee, "(*net/http.Request).WithContext", "(*net/http.Request).Clone") {
+			if !made.knowsContext {
+				made.context, made.knowsContext = args[1], true
+			}
+			req = args[0]
+			continue
+		}
+		var method, ctx ssa.Value
+		switch {
+		case engine.SSAFuncIs(callee, "net/http.NewRequest"):
+			method = args[0]
+		case engine.SSAFuncIs(callee, "net/http.NewRequestWithContext"):
+			method, ctx = args[1], args[0]
+		default:
+			// Other code that gets a context and gives a request puts the context in it, or a context that ends with it.
+			if i := contextArg(args); i >= 0 && !made.knowsContext {
+				made.context = args[i]
+			}
+			return made
+		}
+		if !methodChanges {
+			made.method = method
+		}
+		if !made.knowsContext {
+			made.context, made.knowsContext = ctx, true
+		}
+		return made
 	}
-	call, isCall := made.Tuple.(*ssa.Call)
-	switch {
-	case !isCall:
-	case engine.SSAFuncIs(call.Call.StaticCallee(), "net/http.NewRequest"):
-		return call.Call.Args[0], nil, true
-	case engine.SSAFuncIs(call.Call.StaticCallee(), "net/http.NewRequestWithContext"):
-		return call.Call.Args[1], call.Call.Args[0], true
-	}
-	return nil, nil, false
+	return made
 }
 
 // loaded returns the value of the variable that v loads, if the variable gets only one value. Otherwise, it returns v.

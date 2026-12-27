@@ -131,8 +131,8 @@ type access struct {
 	// that memory. See decided.go.
 	guards []engine.Location
 	blind  bool
-	// doubt tells why possibly no run makes the access, or is nil. It does not tell about the function that is summarized.
-	doubt *doubt
+	// steps lead to the access in the called functions, or are nil. They do not tell about the function that is summarized.
+	steps *accessStep
 	// nested is true for a conditional access of a callee that a wrapper
 	// keeps; see wrapper.go. Its instruction is the call, which tells
 	// nothing about the condition.
@@ -175,9 +175,8 @@ type spawn struct {
 	pos token.Pos // the go statement
 	// deferred is the defer statement of the summarized function that starts the goroutine at its end, or nil.
 	deferred *ssa.Defer
-	// doubt tells why possibly no run of a called function starts the goroutine, or is nil. It does not tell about the function that is
-	// summarized.
-	doubt *doubt
+	// inner has the steps to the start in the called functions, or is nil. They do not tell about the function that is summarized.
+	inner *accessStep
 	// body is the function that the goroutine runs, in the context ctx.
 	body *ssa.Function
 	ctx  context

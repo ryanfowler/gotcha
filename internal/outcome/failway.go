@@ -24,6 +24,11 @@ type view struct {
 	depth   int
 	// known has the earlier answers of canFail. An answer also depends on the depth.
 	known map[callAt]bool
+	// knows tells whether an argument fulfils a condition, if the way to the call shows it, or is nil. See success.go.
+	knows func(v ssa.Value, need facts.FailureNeed) answer
+	exact bool // the search for a success knows the conditions on the way; see success.go
+	// fields has the values of fields for which valueSucceeds looks at this time.
+	fields []ssa.Value
 	// wider has the answers of a view that allows more, or is nil. A call that cannot fail there cannot fail here.
 	wider map[callAt]bool
 }
@@ -42,7 +47,7 @@ type place struct {
 // ask returns the view of the function that has the call: nobody knows its arguments. An unknown reader or writer can fail,
 // but a function or an error that the function gets possibly never does.
 func (f *failures) ask() *view {
-	v := &view{f: f, checked: true}
+	v := &view{f: f, checked: true, exact: f.isComplete()}
 	v.allows = func(need facts.FailureNeed) bool {
 		return need.Kind == facts.NeedsUnknown || need.Kind == facts.NeedsOther || need.Kind == facts.NeedsFailure
 	}
@@ -119,14 +124,21 @@ func (w *view) anyWay(fn *ssa.Function, args ...ssa.Value) bool {
 		return false
 	}
 	found := false
-	for _, way := range w.f.waysOf(fn) {
+	ways := w.f.waysOf(fn)
+	for _, way := range ways {
 		if !slices.ContainsFunc(way.Needs, func(need facts.FailureNeed) bool {
 			arg := argument(need.Param, fn, args)
 			if arg == nil {
 				return need.Kind == facts.NeedsFailure || need.Kind == facts.NeedsEqual
 			}
-			if need.Kind == facts.NeedsUnknown && need.Field == "" && fromStandard(fn) && isFilled(arg, w.f.r.standard()) {
-				return false
+			if need.Kind == facts.NeedsUnknown && need.Field == "" && fromStandard(fn) {
+				if isFilled(arg, w.f.r.standard()) {
+					return false
+				}
+				if object := w.f.objectOf(arg); object != nil {
+					method := usesMethod(ways, need.Param, object.Methods)
+					return method != "" && !slices.Contains(object.Failing, method)
+				}
 			}
 			return !w.fulfils(arg, need)
 		}) {
@@ -279,13 +291,8 @@ func (w *view) methodCanFail(call *ssa.CallCommon) bool {
 	if boxed, ok := unchanged(call.Value).(*ssa.MakeInterface); ok {
 		return w.anyWay(methodOf(boxed, call.Method.Name()), append([]ssa.Value{boxed.X}, call.Args...)...)
 	}
-	for _, ref := range *call.Value.Referrers() {
-		site, ok := ref.(ssa.CallInstruction)
-		if !ok || site.Common() != call || !w.f.r.prog.KnowsCallees(site) {
-			continue
-		}
-		// The package shows all the objects. Each of them must fail, because the search does not know which one the call gets.
-		callees := w.f.r.prog.Callees(site)
+	if callees, known := w.f.methodsOf(call); known {
+		// Each of the objects must fail, because the search does not know which one the call gets.
 		if len(callees) == 0 || slices.ContainsFunc(callees, func(fn *ssa.Function) bool { return len(w.f.waysOf(fn)) == 0 }) {
 			return false
 		}
@@ -297,6 +304,21 @@ func (w *view) methodCanFail(call *ssa.CallCommon) bool {
 	return w.fails(call.Value, "", call.Method.Name())
 }
 
+// methodsOf returns the methods that call, a call of an interface method, can invoke. known is false if the package does not show all the
+// objects.
+func (f *failures) methodsOf(call *ssa.CallCommon) (methods []*ssa.Function, known bool) {
+	users := call.Value.Referrers()
+	if users == nil {
+		return nil, false // a constant
+	}
+	for _, ref := range *users {
+		if site, ok := ref.(ssa.CallInstruction); ok && site.Common() == call && f.r.prog.KnowsCallees(site) {
+			return f.r.prog.Callees(site), true
+		}
+	}
+	return nil, false
+}
+
 // concreteFails reports whether the method with the name of the value in boxed can fail.
 func (w *view) concreteFails(boxed *ssa.MakeInterface, name string) bool {
 	return w.anyWay(methodOf(boxed, name), boxed.X)
@@ -304,12 +326,19 @@ func (w *view) concreteFails(boxed *ssa.MakeInterface, name string) bool {
 
 // methodOf returns the method with the name of the concrete value in boxed, or nil.
 func methodOf(boxed *ssa.MakeInterface, name string) *ssa.Function {
-	prog := boxed.Parent().Prog
-	sel := prog.MethodSets.MethodSet(boxed.X.Type()).Lookup(boxed.Parent().Pkg.Pkg, name)
-	if sel == nil || types.IsInterface(boxed.X.Type()) {
+	return methodOfType(boxed.Parent().Package(), boxed.X.Type(), name)
+}
+
+// methodOfType returns the method of the concrete type t that the code of pkg calls with the name, or nil.
+func methodOfType(pkg *ssa.Package, t types.Type, name string) *ssa.Function {
+	if _, ok := types.Unalias(t).(*types.TypeParam); ok || pkg == nil || types.IsInterface(t) {
 		return nil
 	}
-	return prog.MethodValue(sel)
+	sel := pkg.Prog.MethodSets.MethodSet(t).Lookup(pkg.Pkg, name)
+	if sel == nil {
+		return nil
+	}
+	return pkg.Prog.MethodValue(sel)
 }
 
 // failingMethods returns the methods that can give an error of the concrete value in boxed.
@@ -578,6 +607,9 @@ func (w *view) isFailure(v ssa.Value) bool {
 		return true
 	case *ssa.Parameter:
 		return !w.checked && w.asks(facts.FailureNeed{Kind: facts.NeedsFailure}, x)
+	case *ssa.UnOp:
+		variable, ok := x.X.(*ssa.Global)
+		return ok && x.Op == token.MUL && !w.f.r.standard() && w.f.hasError(variable)
 	}
 	return false
 }

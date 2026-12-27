@@ -26,6 +26,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"time"
+
+	"example.com/demo/dep"
 )
 
 func main() {}
@@ -46,6 +48,43 @@ var functions = map[string]func(string){
 	"copyFails": copyFails, "copyChecked": copyChecked, "readPart": readPart, "decodeLarge": decodeLarge, "readLine": readLine,
 	"canceledLiteral": canceledLiteral, "canceledOnPath": canceledOnPath, "neverCanceled": neverCanceled, "receivedDone": receivedDone, "inHandler": inHandler, "onlyBackground": onlyBackground,
 	"readOneOfTwo": readOneOfTwo, "readChoice": readChoice, "readInHelper": readInHelper, "readInBranch": readInBranch,
+	"endedBefore": endedBefore, "endedOnePath": endedOnePath, "endedOther": endedOther, "endedInHelper": endedInHelper, "endedInLoop": endedInLoop,
+	"inSlice": inSlice, "inSliceClosed": inSliceClosed, "inSliceRead": inSliceRead,
+	"methodValue": methodValue, "ignoredGet": ignoredGet, "ignoredHead": ignoredHead, "ignoredCanceled": ignoredCanceled, "ignoredBackground": ignoredBackground,
+	"unrelatedCancel": unrelatedCancel, "helperCancels": helperCancels, "helperCancelsCopy": helperCancelsCopy, "helperCancelsMade": helperCancelsMade, "callerCancels": callerCancels, "callerNeverCancels": callerNeverCancels, "callerUnknown": callerUnknown, "tripperCancels": tripperCancels, "copiedNever": copiedNever, "copiedCanceled": copiedCanceled, "copiedHead": copiedHead, "otherPackage": otherPackage, "otherPackageCanceled": otherPackageCanceled,
+}
+
+func methodValue(url string) { // likely, released: over the network
+	client := &http.Client{Timeout: 20 * time.Millisecond}
+	get := client.Get
+	_, _ = get(url)
+}
+
+// A statement that ignores each result also gets a response.
+func ignoredGet(url string) { // proven
+	http.Get(url)
+}
+
+func ignoredHead(url string) { // none
+	http.Head(url)
+}
+
+func ignoredCanceled(url string) { // none
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return
+	}
+	http.DefaultClient.Do(req)
+}
+
+func ignoredBackground(url string) { // proven
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return
+	}
+	http.DefaultClient.Do(req)
 }
 
 func ownTransport(url string) { // proven
@@ -738,6 +777,274 @@ func closedFirst(url string) { // likely
 		r.Body.Close()
 	}
 }
+
+func endedBefore(url string) { // none
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func endedOnePath(url string) { // likely, released: ended before the call
+	ctx, cancel := context.WithCancel(context.Background())
+	if len(url) > 3 {
+		cancel()
+	}
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func endedOther(url string) { // proven
+	other, cancel := context.WithCancel(context.Background())
+	cancel()
+	req, _ := http.NewRequestWithContext(context.WithoutCancel(other), "GET", url, nil)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func endedInHelper(url string) { // none
+	ctx, cancel := context.WithCancel(context.Background())
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	cancel()
+	_, _ = do(req)
+}
+
+func endedInLoop(url string) { // proven
+	for range 3 {
+		ctx, cancel := context.WithCancel(context.Background())
+		req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err == nil && resp.StatusCode == http.StatusOK {
+			return
+		}
+		cancel()
+	}
+}
+
+// An other context ends at the return.
+func getOther(url string) (*http.Response, error) {
+	_, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	return http.Get(url)
+}
+
+func unrelatedCancel(url string) { // proven
+	resp, err := getOther(url)
+	if err == nil {
+		println(resp.Status)
+	}
+}
+
+func getCanceled(url string) (*http.Response, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() { cancel() }()
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	return http.DefaultClient.Do(req)
+}
+
+func helperCancels(url string) { // none
+	resp, err := getCanceled(url)
+	if err == nil {
+		println(resp.Status)
+	}
+}
+
+func getCopy(url string) (*http.Response, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	return http.DefaultClient.Do(req)
+}
+
+func helperCancelsCopy(url string) { // none
+	resp, err := getCopy(url)
+	if err == nil {
+		println(resp.Status)
+	}
+}
+
+func newRequest(ctx context.Context, url string) (*http.Request, error) {
+	return http.NewRequestWithContext(ctx, "GET", url, nil)
+}
+
+func getMade(url string) (*http.Response, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	req, err := newRequest(ctx, url)
+	if err != nil {
+		return nil, err
+	}
+	return http.DefaultClient.Do(req)
+}
+
+func helperCancelsMade(url string) { // none
+	resp, err := getMade(url)
+	if err == nil {
+		println(resp.Status)
+	}
+}
+
+func getWith(ctx context.Context, url string) (*http.Response, error) {
+	req, err := newRequest(ctx, url)
+	if err != nil {
+		return nil, err
+	}
+	return http.DefaultClient.Do(req)
+}
+
+func getIn(ctx context.Context, url string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	return http.DefaultClient.Do(req)
+}
+
+func getIn2(ctx context.Context, url string) (*http.Response, error) {
+	return getIn(context.WithValue(ctx, "key", 1), url)
+}
+
+func callerCancels(url string) { // none
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	resp, err := getIn2(ctx, url)
+	if err == nil {
+		println(resp.Status)
+	}
+}
+
+func callerNeverCancels(url string) { // proven
+	resp, err := getIn2(context.Background(), url)
+	if err == nil {
+		println(resp.Status)
+	}
+}
+
+func callerUnknown(url string) { // likely
+	resp, err := getWith(context.Background(), url)
+	if err == nil {
+		println(resp.Status)
+	}
+}
+
+func getTripped(url string, over http.RoundTripper) (*http.Response, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	return over.RoundTrip(req)
+}
+
+func tripperCancels(url string) { // none
+	resp, err := getTripped(url, http.DefaultTransport)
+	if err == nil {
+		println(resp.Status)
+	}
+}
+
+func copiedNever(url string) { // proven
+	ctx, cancel := context.WithCancel(context.Background())
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	_, _ = http.DefaultClient.Do(req.WithContext(context.Background()))
+	cancel()
+}
+
+func copiedCanceled(url string) { // none
+	ctx, cancel := context.WithCancel(context.Background())
+	req, _ := http.NewRequest("GET", url, nil)
+	_, _ = http.DefaultClient.Do(req.Clone(ctx))
+	cancel()
+}
+
+func copiedHead(url string) { // likely, released: not HEAD
+	req, _ := http.NewRequest("GET", url, nil)
+	req.Method = askMethod
+	_, _ = http.DefaultClient.Do(req.WithContext(context.Background()))
+}
+
+func otherPackage(url string) { // likely
+	resp, err := dep.Get(context.Background(), url)
+	if err == nil {
+		println(resp.Status)
+	}
+}
+
+func getThere(url string) (*http.Response, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	return dep.Get(ctx, url)
+}
+
+func otherPackageCanceled(url string) { // none
+	resp, err := getThere(url)
+	if err == nil {
+		println(resp.Status)
+	}
+}
+
+func inSlice(url string) { // proven
+	var all []*http.Response
+	for range 2 {
+		resp, err := http.Get(url)
+		if err != nil {
+			return
+		}
+		all = append(all, resp)
+	}
+	for _, resp := range all {
+		println(resp.Status)
+	}
+}
+
+func inSliceClosed(url string) { // none
+	var all []*http.Response
+	for range 2 {
+		resp, err := http.Get(url)
+		if err != nil {
+			return
+		}
+		all = append(all, resp)
+	}
+	for _, resp := range all {
+		resp.Body.Close()
+	}
+}
+
+func inSliceRead(url string) { // none
+	var all []*http.Response
+	for range 2 {
+		if resp, err := http.Get(url); err == nil {
+			all = append(all, resp)
+		}
+	}
+	for _, resp := range all {
+		io.ReadAll(resp.Body)
+	}
+}
+`
+
+const responsesDep = `package dep
+
+import (
+	"context"
+	"net/http"
+)
+
+func Get(ctx context.Context, url string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	return http.DefaultClient.Do(req)
+}
 `
 
 // responseRun prints the names of the functions that keep connections. Each function has its own server, which counts them.
@@ -801,7 +1108,7 @@ func TestConnections(t *testing.T) {
 // TestResponsesKeepConnections compares the confidence of http-body-leak with what really occurs: each function with a proven finding
 // keeps a connection for each call, and a function without a finding keeps none.
 func TestResponsesKeepConnections(t *testing.T) {
-	clitest.Module(t, map[string]string{"main.go": responses, "main_test.go": responseRun})
+	clitest.Module(t, map[string]string{"main.go": responses, "main_test.go": responseRun, "dep/dep.go": responsesDep})
 	out, err := exec.Command("go", "test", "-count=1", "-parallel=32", "-v", ".").CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)

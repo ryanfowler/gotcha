@@ -1933,6 +1933,14 @@ The analysis changed in these ways:
 - The end of a context closes the rows of `database/sql` and rolls back its transactions, but it does not release a connection or a
   statement. `resource-leak` and `http-body-leak` now use one search for this end. They give no finding if the function always causes the
   end, and a proof if the context surely never ends. A test with a counting driver compares about 50 functions with what really occurs.
+- A call with a context that already ended gives only an error, so these two rules no longer report it. This includes a time limit in the
+  past. An unrelated `defer cancel()` does not hide a leak.
+- `resource-leak` also finds a `QueryRow` without `Scan`, a transaction that the code uses with `tx.Stmt`, a statement that stays open
+  after the close of its `sql.Conn`, and values that only a slice of the function keeps.
+- A call as a statement, such as `db.Query("x")` or `http.Get(url)`, now has a finding. Before, only the form with blank variables had
+  one. A garbage collection closes an ignored file, but not a result set, a transaction, a statement, or a response.
+- The client of a method value, as in `get := client.Get`, is now unknown. Before, the rule could prove a leak for a client with a time
+  limit. The findings of the corpus did not change.
 - `nil-result-use` gives no proof if a caller already knows that the value exists.
 - `deferred-nil-error` is `proven` only if the deferred code surely uses the error for an effect. `lost-deferred-error` has no proof if an
   earlier call possibly released the same object and the deferred code selects some errors. The corpus did not change.
@@ -1941,8 +1949,20 @@ The analysis changed in these ways:
   facts exclude. If it cannot express an earlier condition about a value, a later condition about this value gives `likely`.
 - The same search examines the functions that a call runs. A call can fail only if a run of the function gets to the failure and returns
   the error with these arguments. A package variable, a deferred function, a wrapped error, or a loop counts only if the code shows it.
+- A call can succeed, or fail with a different error, only if a run of its function shows this for the arguments. The results of one call
+  are related to its error. The search knows the object in a package variable that no code replaces, such as `io.Discard`.
 - Each form that the search does not know gives `likely`. The 309 findings of the corpus stay, but only 85 of them are `proven`, and not
   106: 22 proofs had no sure run, and one proof is new. Some of the 22 are real defects that the search cannot show yet.
+- The search does less work that no rule uses, with the same findings. In comparison with the older proofs, it needs about 6 % more CPU
+  time on badger, 3 % more on pebble, and 37 % less on sqlite.
+- The search knows a function or an object that the code keeps in a field of a local struct, also for a method value. This removes three
+  forms of false proofs.
+- The race rules now examine the complete way to both accesses: from the start of the handler or the function, through the calls and the
+  `go` statement. Before, a request that never gets to the write could have a proof. A condition that the code does not settle gives
+  `likely`, and a condition that is always false in the package gives no finding. The client of a server decides the method, the path,
+  the headers, the form, and the fields of a JSON body; the user decides an environment variable. These conditions do not prevent a proof.
+- Of the 85 proofs in the corpus, 14 became `likely`. All 14 are real defects, but they need a state, a configuration, or data of a
+  third-party package. The other 71 stay `proven`.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

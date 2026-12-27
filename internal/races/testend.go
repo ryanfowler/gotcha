@@ -119,7 +119,7 @@ func (c *checker) checkTestEnd(s *summary) {
 			if x.release != 0 && c.hasCleanup(s.fn, x.release) {
 				continue
 			}
-			start := c.doubtOfStart(&g, x.loc)
+			start := c.doubtOf(g.steps(x.loc))
 			if start == neverRuns {
 				continue
 			}

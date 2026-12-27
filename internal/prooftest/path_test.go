@@ -29,6 +29,381 @@ type pathCase struct {
 }
 
 var pathCases = []pathCase{
+	// A statement that ignores the file and the error.
+	{name: "ignoredfile", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { os.Open(".") }
+`},
+	{name: "ignoredfileonpath", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { check(".") }
+
+func check(name string) bool {
+	if name == "" {
+		return false
+	}
+	os.Open(name)
+	return true
+}
+`},
+	// The function of the call gives only an error.
+	{name: "ignoredfailure", code: `
+func demo() { open(".") }
+
+func open(name string) (*os.File, error) { return nil, os.ErrPermission }
+`},
+	{name: "ignoredclosed", code: `
+func demo() { open(".") }
+
+func open(name string) (*os.File, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return f, f.Close()
+}
+`},
+	// A slice of the function keeps the files.
+	{name: "slicekeeps", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { open([]string{".", "."}) }
+
+func open(names []string) error {
+	var files []*os.File
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		files = append(files, f)
+	}
+	for _, f := range files {
+		println(f.Name())
+	}
+	return nil
+}
+`},
+	{name: "slicecloses", code: `
+func demo() { open([]string{".", "."}) }
+
+func open(names []string) error {
+	var files []*os.File
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		files = append(files, f)
+	}
+	for _, f := range files {
+		f.Close()
+	}
+	return nil
+}
+`},
+	{name: "sliceclosesdefer", code: `
+func demo() { open([]string{".", "."}) }
+
+func open(names []string) error {
+	var files []*os.File
+	defer func() {
+		for _, f := range files {
+			f.Close()
+		}
+	}()
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		files = append(files, f)
+	}
+	return nil
+}
+`},
+	{name: "slicegiven", code: `
+func demo() { open([]string{".", "."}) }
+
+func closeAll(files []*os.File) {
+	for _, f := range files {
+		f.Close()
+	}
+}
+
+func open(names []string) error {
+	var files []*os.File
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		files = append(files, f)
+	}
+	closeAll(files)
+	return nil
+}
+`},
+	{name: "sliceelementgiven", code: `
+func demo() { open([]string{".", "."}) }
+
+func end(f *os.File) { f.Close() }
+
+func open(names []string) error {
+	var files []*os.File
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		files = append(files, f)
+	}
+	for len(files) > 0 {
+		last := files[len(files)-1]
+		files = files[:len(files)-1]
+		end(last)
+	}
+	return nil
+}
+`},
+	{name: "sliceinterface", code: `
+func demo() { open([]string{".", "."}) }
+
+func open(names []string) error {
+	var closers []io.Closer
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		closers = append(closers, f)
+	}
+	for i := range closers {
+		defer closers[i].Close()
+	}
+	return nil
+}
+`},
+	{name: "slicecopied", code: `
+func demo() { open([]string{".", "."}) }
+
+func open(names []string) error {
+	var files []*os.File
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		files = append(files, f)
+	}
+	all := append([]*os.File{nil}, files...)
+	for _, f := range all[1:] {
+		f.Close()
+	}
+	return nil
+}
+`},
+	{name: "sliceshared", code: `
+func demo() { open([]string{".", "."}) }
+
+func open(names []string) error {
+	all := make([]*os.File, 0, len(names))
+	files := all
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		files = append(files, f)
+	}
+	for _, f := range all[:len(names)] { // the array has the elements
+		f.Close()
+	}
+	return nil
+}
+`},
+	{name: "slicereadded", code: `
+func demo() { open([]string{".", "."}) }
+
+func open(names []string) error {
+	var files []*os.File
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		files = append(files, f)
+	}
+	var again []*os.File
+	for _, f := range files {
+		again = append(again, f)
+	}
+	for _, f := range again {
+		f.Close()
+	}
+	return nil
+}
+`},
+	{name: "slicecalled", code: `
+func demo() { open([]string{".", "."}) }
+
+func open(names []string) error {
+	var files []*os.File
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		files = append(files, f)
+	}
+	func(list ...*os.File) {
+		for _, f := range list {
+			f.Close()
+		}
+	}(files...)
+	return nil
+}
+`},
+	{name: "sliceindex", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { open([]string{".", "."}) }
+
+func open(names []string) error {
+	files := make([]*os.File, len(names))
+	for i, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		files[i] = f
+	}
+	println(len(files), files[0].Name())
+	return nil
+}
+`},
+	{name: "sliceindexcloses", code: `
+func demo() { open([]string{".", "."}) }
+
+func open(names []string) error {
+	files := make([]*os.File, len(names))
+	for i, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		files[i] = f
+	}
+	for i := range files {
+		files[i].Close()
+	}
+	return nil
+}
+`},
+	{name: "slicefield", code: `
+func demo() { open([]string{".", "."}) }
+
+type set struct{ files []*os.File }
+
+func (s *set) close() {
+	for _, f := range s.files {
+		f.Close()
+	}
+}
+
+func open(names []string) error {
+	s := new(set)
+	defer s.close()
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		s.files = append(s.files, f)
+	}
+	return nil
+}
+`},
+	{name: "sliceparameter", rule: report.RuleLostResult, code: `
+func demo() { open([]string{".", "."}) }
+
+func open(names []string) error {
+	files := make([]*os.File, 0, len(names))
+	fill(files, names)
+	for _, f := range files[:len(names)] {
+		f.Close()
+	}
+	return nil
+}
+
+func fill(files []*os.File, names []string) error {
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		files = append(files, f)
+	}
+	return nil
+}
+`},
+	// A dialer gives no connection for a context that has ended. A listener does.
+	{name: "dialended", code: `
+func demo() {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return
+	}
+	defer ln.Close()
+	dial(ln.Addr().String())
+}
+
+func dial(addr string) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	conn, err := new(net.Dialer).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat("missing"); err != nil {
+		return err
+	}
+	return conn.Close()
+}
+`},
+	{name: "dialcanceledlater", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return
+	}
+	defer ln.Close()
+	dial(ln.Addr().String())
+}
+
+func dial(addr string) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	conn, err := new(net.Dialer).DialContext(ctx, "tcp", addr)
+	cancel()
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat("missing"); err != nil {
+		return err
+	}
+	return conn.Close()
+}
+`},
+	{name: "listenended", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { listen() }
+
+func listen() error {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	ln, err := new(net.ListenConfig).Listen(ctx, "tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat("missing"); err != nil {
+		return err
+	}
+	return ln.Close()
+}
+`},
 	// The read of a folder fails.
 	{name: "failedread", rule: report.RuleResourceLeak, shows: "file", code: `
 func demo() { read(".") }
@@ -7668,10 +8043,10 @@ func newPathRuns(t *testing.T, cases []pathCase) *pathRuns {
 // file returns the source file of the case.
 func (tc pathCase) file() string { return fmt.Sprintf(pathFile, tc.name, tc.code) }
 
-// shows runs the program of a case, and returns what occurs; see pathCase.shows.
-func (r *pathRuns) shows(name string) (shows, output string) {
+// shows runs the program of a case, and returns what occurs; see pathCase.shows. Each run has its own directory for temporary files.
+func (r *pathRuns) shows(t *testing.T, name string) (shows, output string) {
 	cmd := exec.CommandContext(r.ctx, r.binary, name)
-	cmd.Env = append(os.Environ(), "GORACE=atexit_sleep_ms=0") // the programs wait for their goroutines
+	cmd.Env = append(os.Environ(), "TMPDIR="+t.TempDir(), "GORACE=atexit_sleep_ms=0") // the programs wait for their goroutines
 	out, _ := cmd.CombinedOutput()
 	switch output = string(out); {
 	case strings.Contains(output, "DATA RACE"):
@@ -7698,7 +8073,9 @@ func (r *pathRuns) falseProofs(t *testing.T, name string) {
 
 // TestPathsOccur compares the proofs about one run with real runs, as TestProofsOccur does for two runs. Each proven finding
 // must be a defect that occurs. A case without a defect must have no proof.
-func TestPathsOccur(t *testing.T) { checkPaths(t, slices.Concat(pathCases, failureCases)) }
+func TestPathsOccur(t *testing.T) {
+	checkPaths(t, slices.Concat(pathCases, failureCases, successCases))
+}
 
 func checkPaths(t *testing.T, cases []pathCase) {
 	t.Helper()
@@ -7706,7 +8083,7 @@ func checkPaths(t *testing.T, cases []pathCase) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			shows, out := runs.shows(tc.name)
+			shows, out := runs.shows(t, tc.name)
 			if shows != tc.shows {
 				t.Fatalf("the case shows %q, want %q:\n%s", shows, tc.shows, out)
 			}

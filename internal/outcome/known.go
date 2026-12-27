@@ -112,6 +112,9 @@ type memory struct {
 	known    map[string]*Known
 	answers  map[string]*ssa.Call // the first call of each term with opAnswer
 	endings  map[endingKey]*ending
+	// isInner is true for a search in a callee, which tells about a call on the way of a different search. Such a search does not start one
+	// more for each call that it finds: a function that calls itself has no end of them.
+	isInner bool
 }
 
 func newMemory(outcomes *Results, s *shape) *memory {
@@ -122,15 +125,17 @@ func newMemory(outcomes *Results, s *shape) *memory {
 }
 
 // memoryOf returns a memory for a search in fn: the one that the last search used, if it was in the same function and no other search
-// uses the memory now. The caller must call keepMemory after the search. r can be nil.
-func (r *Results) memoryOf(fn *ssa.Function) *memory {
+// uses the memory now. The caller must call keepMemory after the search. r can be nil. See memory.isInner.
+func (r *Results) memoryOf(fn *ssa.Function, isInner bool) *memory {
 	s := r.shape(fn)
 	if r != nil {
-		if m := r.last.Swap(nil); m != nil && m.shape == s {
+		if m := r.last.Swap(nil); m != nil && m.shape == s && m.isInner == isInner {
 			return m
 		}
 	}
-	return newMemory(r, s)
+	m := newMemory(r, s)
+	m.isInner = isInner
+	return m
 }
 
 func (r *Results) keepMemory(m *memory) {
@@ -939,8 +944,8 @@ func (d *draft) sameError(a, b int) answer {
 	return no
 }
 
-// makesError reports whether the declaration of a package variable makes its error, and no code of the package, such as a function
-// init, replaces it.
+// makesError reports whether the declaration of a package variable makes its error, and no code of the package, such as a function init,
+// replaces it. The error wraps no other one.
 func (r *Results) makesError(global *ssa.Global) bool {
 	if r == nil {
 		return false
@@ -950,7 +955,8 @@ func (r *Results) makesError(global *ssa.Global) bool {
 		return false
 	}
 	call, ok := values[0].(*ssa.Call)
-	return ok && engine.SSAFuncIs(call.Call.StaticCallee(), "errors.New", "fmt.Errorf")
+	return ok && (engine.SSAFuncIs(call.Call.StaticCallee(), "errors.New") ||
+		engine.SSAFuncIs(call.Call.StaticCallee(), "fmt.Errorf") && wrapsOnly(&call.Call, func(ssa.Value) bool { return false }))
 }
 
 func (d *draft) isNil(t int) answer {
@@ -1117,14 +1123,35 @@ func (d *draft) mark(q question) {
 			}
 		}
 	}
-	// The other results of a call often tell if there is an error.
-	if result, ok := info.key.v.(*ssa.Extract); ok && info.key.op == opValue && q.ask != asksNumber {
-		if call, ok := result.Tuple.(*ssa.Call); ok {
-			for _, ref := range *call.Referrers() {
-				if other, ok := ref.(*ssa.Extract); ok && other != result && isError(other.Type()) {
-					note(d.term(other))
-				}
+	for _, i := range info.leaves {
+		results := []ssa.Value{d.values[i]}
+		if variable, ok := d.values[i].(*ssa.Alloc); ok {
+			results = storedTo(variable)
+		}
+		for _, v := range results {
+			// The number that a function such as Read gives does not tell if there is an error. See the documentation of io.Reader.
+			if result, ok := v.(*ssa.Extract); ok && !(q.ask == asksNumber && givesCount(result)) {
+				d.markErrors(result)
 			}
+		}
+	}
+}
+
+// givesCount reports whether result is the first result, a number, of a function without source here.
+func givesCount(result *ssa.Extract) bool {
+	call, ok := result.Tuple.(*ssa.Call)
+	return ok && result.Index == 0 && isInteger(result.Type()) && (call.Call.IsInvoke() || fromStandard(call.Call.StaticCallee()))
+}
+
+// markErrors marks the errors of the call that gives result: its other results often tell if there is an error.
+func (d *draft) markErrors(result *ssa.Extract) {
+	call, ok := result.Tuple.(*ssa.Call)
+	if !ok {
+		return
+	}
+	for _, ref := range *call.Referrers() {
+		if other, ok := ref.(*ssa.Extract); ok && other != result && isError(other.Type()) {
+			d.update(d.term(other), func(f *fact) { f.marked, f.outside = true, false })
 		}
 	}
 }
