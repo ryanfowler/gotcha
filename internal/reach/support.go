@@ -13,6 +13,9 @@ import (
 // call through an interface.
 const maxImplementations = 4
 
+// maxWays limits the ways to one place that runs keeps apart.
+const maxWays = 8
+
 // schedule knows which requests and goroutines can execute each function.
 type schedule struct {
 	callers map[string][]incoming
@@ -34,12 +37,19 @@ type runsKey struct {
 	locked bool
 }
 
-// starting is the function where a request or a goroutine starts. object is the
-// object of the access in the frame of that function.
+// starting is the function where a request, a goroutine, or the call of a client starts.
+// object is the object of the access in the frame of that function.
 type starting struct {
 	fn        string
 	goroutine bool
+	client    bool // see client.go
 	object    root
+	// after tells whether the run can wait on the way to the function of the access, and
+	// tests names the fields whose tests decide if it gets there; see withTests. Only
+	// the runs of clients depend on them.
+	after  engine.Wait
+	tests  string
+	handed handing // of the object of a goroutine
 }
 
 // other reports whether x is a different run than s that can use the same
@@ -70,12 +80,17 @@ func (s starting) other(x starting) bool {
 //   - Only the function of the use makes a change. It then often owns the data.
 //   - The access is a part of the start of the program; see prepares.
 //
+// One of the two runs can also be the call of a client; see besideClient. The result then
+// has an assumption, which replaces the one of the rule.
+//
 // If the changes are atomic operations, the run of the change can be unknown: the
 // code itself tells that a different run makes it.
-func (p *Program) supported(c *claim.Claim) (use, change run, ok bool) {
+func (p *Program) supported(c *claim.Claim) (overlap, bool) {
 	if c.Use.After == engine.Waits || len(c.Changes) == 0 {
-		return run{}, run{}, false
+		return overlap{}, false
 	}
+	var withClient overlap
+	found := false
 	for _, u := range p.runs(c.Use.Place, false) {
 		if u.goroutine && p.runners().startedBy(u.fn, c.Writers) {
 			continue
@@ -85,17 +100,36 @@ func (p *Program) supported(c *claim.Claim) (use, change run, ok bool) {
 				continue
 			}
 			changes := p.runs(w.Place, true)
-			if w.Atomic && len(changes) == 0 {
-				return p.run(u.fn, u.goroutine), run{}, true
+			if w.Atomic && !u.client && !slices.ContainsFunc(changes, func(x starting) bool { return !x.client }) {
+				return overlap{evidence: claim.Support, use: p.run(u.fn, u.goroutine)}, true
 			}
 			for _, x := range changes {
+				if u.client || x.client {
+					if found || !p.besideClient(u, c.Use, x, w) && !p.besideClient(x, w, u, c.Use) {
+						continue
+					}
+					client, g := u, x
+					if x.client {
+						client, g = x, u
+					}
+					found = true
+					withClient = overlap{evidence: claim.Support, use: u.run(p), change: x.run(p), open: []string{assumesClient(client, g)}}
+					continue
+				}
 				if u.other(x) && !p.runners().follows(u, x, x.goroutine && !p.loops[u.fn]) && !p.runners().follows(x, u, false) {
-					return p.run(u.fn, u.goroutine), p.run(x.fn, x.goroutine), true
+					return overlap{evidence: claim.Support, use: p.run(u.fn, u.goroutine), change: p.run(x.fn, x.goroutine)}, true
 				}
 			}
 		}
 	}
-	return run{}, run{}, false
+	return withClient, found
+}
+
+// run returns the run that starts at s.
+func (s starting) run(p *Program) run {
+	r := p.run(s.fn, s.goroutine)
+	r.client = s.client
+	return r
 }
 
 // prepares reports whether the name of a function tells that it makes an object
@@ -256,13 +290,22 @@ func (p *Program) runs(a claim.Place, locked bool) []starting {
 		return out
 	}
 	var out []starting
-	seen := map[claim.Place]bool{a: true}
+	type step struct {
+		claim.Place
+		after engine.Wait
+		tests string
+	}
+	seen := map[step]bool{{Place: a}: true}
+	ways := map[claim.Place]int{a: 1}
 	objects := make(map[string]int) // the number of objects by function
-	work := []claim.Place{a}
+	work := []step{{Place: a}}
 	for len(work) > 0 {
 		at := work[len(work)-1]
 		work = work[:len(work)-1]
-		out = append(out, p.starts(at, locked)...)
+		for _, run := range p.starts(at.Place, locked) {
+			run.after, run.tests = at.after, at.tests
+			out = append(out, run)
+		}
 		if prepares(at.Func) {
 			continue
 		}
@@ -271,11 +314,16 @@ func (p *Program) runs(a claim.Place, locked bool) []starting {
 				continue
 			}
 			from, ok := before(c, at.Object)
-			if next := (claim.Place{Func: c.Caller, Object: from}); ok && !seen[next] && objects[c.Caller] < maxObjects {
-				seen[next] = true
-				objects[c.Caller]++
-				work = append(work, next)
+			next := step{claim.Place{Func: c.Caller, Object: from}, max(at.after, c.After), withTests(at.tests, c.Tests)}
+			if !ok || seen[next] || ways[next.Place] == 0 && objects[c.Caller] >= maxObjects || ways[next.Place] >= maxWays {
+				continue
 			}
+			if ways[next.Place] == 0 {
+				objects[c.Caller]++
+			}
+			ways[next.Place]++
+			seen[next] = true
+			work = append(work, next)
 		}
 	}
 	slices.SortFunc(out, func(a, b starting) int {
@@ -285,7 +333,10 @@ func (p *Program) runs(a claim.Place, locked bool) []starting {
 			}
 			return -1
 		}
-		return cmp.Or(cmp.Compare(a.fn, b.fn), cmp.Compare(a.object.Type, b.object.Type), cmp.Compare(a.object.Path, b.object.Path))
+		return cmp.Or(cmp.Compare(a.fn, b.fn), cmp.Compare(a.object.Type, b.object.Type), cmp.Compare(a.object.Path, b.object.Path),
+			cmp.Compare(a.object.Of, b.object.Of), falseFirst(b.client, a.client), cmp.Compare(a.after, b.after), cmp.Compare(a.tests, b.tests),
+			cmp.Compare(a.handed.by, b.handed.by), falseFirst(a.handed.made, b.handed.made),
+			cmp.Compare(a.handed.object.Type, b.handed.object.Type), cmp.Compare(a.handed.object.Path, b.handed.object.Path))
 	})
 	out = slices.Compact(out)
 	s.known[key] = out
@@ -293,14 +344,14 @@ func (p *Program) runs(a claim.Place, locked bool) []starting {
 }
 
 // starts returns the runs that start in the function of access a, and that can
-// name its object. If locked is false, a goroutine does not count if a lock is
+// name its object. The runs of clients are among them. If locked is false, a goroutine does not count if a lock is
 // possibly held at its start, unless the goroutine waits for events in a loop:
 // the starter often waits for the end of such a goroutine, and holds the lock
 // for it.
 func (p *Program) starts(a claim.Place, locked bool) []starting {
 	var out []starting
-	add := func(goroutine bool, frame []root) {
-		run := starting{fn: a.Func, goroutine: goroutine}
+	add := func(run starting, frame []root) {
+		run.fn = a.Func
 		if a.Object.Global != "" {
 			run.object = root{Type: "var " + a.Object.Global, Path: a.Object.Path}
 		} else if i := a.Object.Param; i < len(frame) && frame[i].Type != "" {
@@ -314,13 +365,16 @@ func (p *Program) starts(a claim.Place, locked bool) []starting {
 		// A goroutine is also a starter. A request can make a handler for
 		// itself only.
 		if !e.Loop && !p.serving[e.In] && (locked || !e.Locked) {
-			add(false, e.Frame)
+			add(starting{}, e.Frame)
 		}
 	}
 	for _, c := range p.runners().starters[a.Func] {
 		if locked || p.loops[a.Func] || !c.Locked && p.runners().unlocked(c.Caller, make(map[string]bool)) {
-			add(true, c.Frame)
+			add(starting{goroutine: true, handed: p.handedOver(c, a.Object)}, c.Frame)
 		}
+	}
+	if typ := p.clientOf(a.Func); typ != "" && a.Object.Param == 0 && !prepares(a.Func) {
+		add(starting{client: true}, []root{{Type: typ}})
 	}
 	return out
 }

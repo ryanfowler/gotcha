@@ -225,7 +225,7 @@ func CanWait(call *ssa.CallCommon, depth int) bool {
 	}
 	callee := call.StaticCallee()
 	if callee == nil {
-		return !isCancelFunc(engine.Origin(call.Value))
+		return !engine.IsCancelFunc(engine.Origin(call.Value))
 	}
 	if len(callee.Blocks) == 0 {
 		return waitName.Matches(callee.Name()) && !closesFile(callee) && !stopsTicker(callee)
@@ -274,17 +274,6 @@ func SoleCall(fn *ssa.Function) ssa.CallInstruction {
 		}
 	}
 	return sole
-}
-
-// isCancelFunc reports whether v is the cancel function of a context.
-func isCancelFunc(v ssa.Value) bool {
-	result, ok := v.(*ssa.Extract)
-	if !ok || result.Index != 1 {
-		return false
-	}
-	call, ok := result.Tuple.(*ssa.Call)
-	return ok && (IsContextFunc(call, "WithCancel", "WithCancelCause", "WithTimeout", "WithTimeoutCause", "WithDeadline", "WithDeadlineCause") ||
-		engine.SSAFuncIs(call.Call.StaticCallee(), "os/signal.NotifyContext"))
 }
 
 func IsContextFunc(call *ssa.Call, names ...string) bool {

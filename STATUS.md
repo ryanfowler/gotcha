@@ -14,8 +14,10 @@ code near zero.
 - The table of rules in [docs/rules.md](docs/rules.md) shows which rules run by default. A default
   run reports the findings of `unlocked-access-outlier`, `protected-data`, and
   `mixed-atomic-access` only if the whole program supports them.
-- On independent projects, the default rules find 2 of 57 races (4%). With the
-  opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
+- On independent projects, the default rules found 3 of 57 races (5%) in the last
+  independent measurement. With the opt-in rules of the benchmark, gotcha found 12
+  of 57 (21%). These 57 races are now a development set. See
+  [Last independent measurement](#last-independent-measurement).
 
 ## Measurements
 
@@ -24,8 +26,8 @@ code near zero.
 | Benchmark races found, all | 37 of 106 |
 | Benchmark races found, development set (the first 31) | 21 of 31 |
 | Benchmark races found, other races | 16 of 75 |
-| Independent races found, default rules | 2 of 57 |
-| Independent races found, benchmark rules | 12 of 57 |
+| Last independent measurement, default rules (f4f129a6) | 3 of 57 |
+| Last independent measurement, benchmark rules (f4f129a6) | 12 of 57 |
 | Default findings in the reviewed projects | 306 |
 | Of these, in correct code | 7 |
 | Default findings that are `proven` | 87 |
@@ -347,9 +349,12 @@ The file `internal/eval/testdata/racefixes.json` describes each race.
 ## Limits of the evidence
 
 - **The benchmark is not independent.** Many of the 75 other races were studied
-  during this work. Use the independent races to estimate the rate on new code.
-- **The independent set is small.** It has 57 races, and only 3 of class `order`. It
-  has only small fixes, so it does not represent all races.
+  during this work.
+- **There is no independent set now.** On 2026-12-27, the misses of the 57 other races
+  were examined to develop rules. Until there is a new set, no measurement shows the
+  rate of a newer version on new code.
+- **The last independent set was small.** It has 57 races, and only 3 of class `order`.
+  It has only small fixes, so it does not represent all races.
 - **There are few findings on new projects.** The final version gave 12 new findings
   on 16 other projects (argo-cd, cubefs, and seaweedfs). All are real, but they are
   about only 8 different fields. The target was 20 findings before new behavior
@@ -475,10 +480,15 @@ For each change to a rule:
    program again with names that have no meaning, and each finding of a default run must stay. If a finding needs
    such a name, call `claim.Finding.Guess`. It is then `unsupported`.
 
-### Independent race fixes
+### Last independent measurement
 
-`TestRaceHoldout` measures gotcha on projects that did not help to develop it. The
-file `internal/eval/testdata/holdout.json` lists 57 race fixes from 20 repositories.
+`TestRaceHoldout` measures gotcha on 57 race fixes. They were independent until
+2026-12-27. Then their misses were examined to find the most frequent causes. From now
+on, they are a development set. A result of a version after f4f129a6 is not independent,
+so do not record it here. The table has the results of f4f129a6, before any change that
+used the misses. An independent measurement needs a new set.
+
+The file `internal/eval/testdata/holdout.json` lists 57 race fixes from 20 repositories.
 None of these repositories is in another ledger; `TestHoldoutList` checks this.
 Independence is by repository. memberlist, serf, minio-go, nats.go, and ristretto
 have the same organization as a project in another ledger.
@@ -492,18 +502,17 @@ them, because their revisions do not load with the current version of Go.
 
 | Class | Default rules | Benchmark rules |
 | --- | --- | --- |
-| `guard` | 2 of 25 | 9 of 25 |
+| `guard` | 3 of 25 | 9 of 25 |
 | `none` | 0 of 22 | 0 of 22 |
 | `escape` | 0 of 7 | 3 of 7 |
 | `order` | 0 of 3 | 0 of 3 |
-| All | 2 of 57 | 12 of 57 |
+| All | 3 of 57 | 12 of 57 |
 
 The fix removes the report in all cases but one. The read of protected elements without
 a lock added one race of class `guard`. The rules `pool-put-after-failed-request`,
 `write-through-shallow-copy`, and `append-to-package-slice` added none.
 
-Do not use the misses to develop rules. If you must use a case, move it to the
-regression tests and add a different case. Do not change the class or the lines of a
+Do not use the misses of a new independent set to develop rules. Do not change the class or the lines of a
 case after a measurement.
 
 ```sh
