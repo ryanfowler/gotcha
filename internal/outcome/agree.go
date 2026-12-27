@@ -24,17 +24,23 @@ import (
 // Thus the source of a value has premises: conditions that are true if the value comes from it. They must agree with the conditions around the place
 // to which the way leads.
 
-// premise is the value of v in a run: it fulfills the tests. Without a test, nothing is known about the value.
+// premise is the value of v in a run: it fulfills the tests. Without a test, v is a condition with the result holds that compares two
+// variables, or a value about which nothing is known.
 type premise struct {
-	v    ssa.Value
-	want []test
+	v     ssa.Value
+	want  []test
+	holds bool
 }
 
 func premiseOf(cond ssa.Value, holds bool) premise {
+	cond, holds = engine.PeelNot(cond, holds)
 	if v, want, ok := testOf(cond, holds); ok {
-		return premise{v, want}
+		return premise{v: v, want: want}
 	}
-	return premise{v: cond}
+	if size, more, ok := iterations(cond); ok && holds {
+		return premise{v: size, want: []test{{op: token.GTR, value: more}}}
+	}
+	return premise{v: cond, holds: holds}
 }
 
 // around returns the premises of each run that gets to instr.
@@ -78,7 +84,7 @@ func selected(v ssa.Value) []premise {
 func (s *sources) given(v ssa.Value, want []test) source {
 	found := s.value(v, want)
 	if _, isConst := v.(*ssa.Const); found.can == Possible && !isConst {
-		own := premise{v, want}
+		own := premise{v: v, want: want}
 		if isBool(v.Type()) && len(want) == 1 {
 			own = premiseOf(v, fits(constant.MakeBool(true), want) == Possible) // the value that a comparison examines
 		}
@@ -103,13 +109,60 @@ func (s *sources) under(value source, premises []premise) source {
 func (s *sources) agree(a, b []premise) bool {
 	return every(a, func(a premise) bool {
 		return every(b, func(b premise) bool {
-			if a.want == nil || b.want == nil || !sameExpression(a.v, b.v) {
+			if !sameExpression(a.v, b.v) || (a.want == nil) != (b.want == nil) {
 				return !share(s.originsOf(a.v), s.originsOf(b.v))
+			}
+			if a.want == nil {
+				return a.holds == b.holds
 			}
 			if testsText(a.want) == testsText(b.want) {
 				return true
 			}
 			return anyOf(a.v.Type(), slices.Concat(a.want, b.want)).can == Possible
+		})
+	})
+}
+
+// iterations returns the number that the condition of a loop such as for i := 0; i < size; i++, or for range list, compares with the
+// counter. The first iteration needs a size that is more than the start value.
+func iterations(cond ssa.Value) (size ssa.Value, start constant.Value, ok bool) {
+	x, ok := cond.(*ssa.BinOp)
+	if !ok || x.Op != token.LSS {
+		return nil, nil, false
+	}
+	counter := x.X
+	if next, isNext := counter.(*ssa.BinOp); isNext && next.Op == token.ADD {
+		counter = next.X // for range list adds 1 before the comparison
+	}
+	phi, ok := counter.(*ssa.Phi)
+	if !ok {
+		return nil, nil, false
+	}
+	for _, edge := range phi.Edges {
+		k, isConst := edge.(*ssa.Const)
+		if !isConst || k.Value == nil || k.Value.Kind() != constant.Int {
+			continue
+		}
+		if start = k.Value; counter != x.X {
+			start = constant.BinaryOp(start, token.ADD, x.X.(*ssa.BinOp).Y.(*ssa.Const).Value)
+		}
+		return x.Y, start, true
+	}
+	return nil, nil, false
+}
+
+// Exclude reports whether the conditions around the instructions a and b possibly exclude each other: they examine one variable, and it is
+// not clear that one value fulfills both. isShared tells if both read the same variable, or the same parameter.
+func (r *Results) Exclude(a, b ssa.Instruction, isShared func(variable ssa.Value) bool) bool {
+	s := r.newSources()
+	return slices.ContainsFunc(around(a), func(a premise) bool {
+		return slices.ContainsFunc(around(b), func(b premise) bool {
+			other := s.originsOf(b.v)
+			relates := slices.ContainsFunc(s.originsOf(a.v), func(origin any) bool {
+				variable, ok := origin.(ssa.Value)
+				return ok && isShared(variable) && slices.Contains(other, origin)
+			})
+			return relates && !s.agree([]premise{a}, []premise{b})
 		})
 	})
 }

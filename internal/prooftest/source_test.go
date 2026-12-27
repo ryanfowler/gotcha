@@ -147,6 +147,15 @@ func (n *mode) second() bool { if n.name == "b" { return true }; return false }`
 	// Two goroutines need opposite values of one field: one directly, and the other one through a variable.
 	twoSides("", "decidedgoroutine", `if size > 0 { x = 1 }`, `!n.on`),
 	twoSides(report.RuleGoroutineRace, "decidedgoroutinestart", `if !n.on { x = 1 }`, `size > 0`),
+	// The two goroutines need different values of one variable, which gotcha cannot always compare.
+	together("togethercall", "", `isRead(name)`, `isWrite(name)`),
+	together("togethercallnot", "", `isRead(name)`, `!isRead(name)`),
+	together("togetherlen", "", `len(list) == 0`, `len(list) > 0`),
+	together("togetherlenrange", "", `len(list) == 0`, `any(list)`),
+	together("togetherprefix", "", `strings.HasPrefix(name, "a")`, `strings.HasPrefix(name, "b")`),
+	// These two agree.
+	together("togethersame", "race", `isLong(name)`, `isLong(name)`),
+	together("togetherloops", "race", `any(list)`, `any(list)`),
 	// The two conditions agree, so the race occurs.
 	agreed("agreedbefore", `size := 0; if n.on { size = len(n.name) }`, `n.on`, `size > 0`),
 	agreed("agreedcallee", `ready := false; if n.on { ready = n.fast }`, `n.onAnd(ready)`, `true`),
@@ -154,6 +163,11 @@ func (n *mode) second() bool { if n.name == "b" { return true }; return false }`
 	agreed("agreedconstructor", `n = newMode(n.on, n.fast)`, `n.on`, `n.set`),
 	agreed("agreednot", `isLong := !(len(n.name) < len(os.Args))`, `n.on`, `isLong`),
 	agreed("agreedother", `size := 0; if n.on { size = len(n.name) }`, `n.fast`, `size > 0`),
+	needsOn("srctaken", "race", `ready = true; t.on = take()`, `func take() bool { old := ready; ready = false; return old }
+var ready bool`),
+	needsOn("srcfuncresult", "race", `t.on = askWith(func() bool { return true })`, `func askWith(f func() bool) bool { return f() }`),
+	needsOn("srcfuncresultoff", "", `t.on = askWith(func() bool { return false }); if !t.on { askWith(func() bool { return true }) }`, `func askWith(f func() bool) bool { return f() }`),
+	needsOn("srcstructcopy", "race", `*t = made()`, `func made() task { return task{on: true, names: map[string]bool{"a": true}} }`),
 	// A program can change all the fields of a struct together.
 	needsOn("srcwhole", "race", `set(t)`, `func set(t *task) { *t = other[0] }
 var other = []task{{on: true}}`),
@@ -192,6 +206,43 @@ func run(n *mode, name string) {
 }
 
 ` + code + "\n"}}
+}
+
+// together returns a case with two goroutines that write x. Each one needs its condition. any(list) stands for a loop over list. If shows is
+// "", no run fulfills both conditions.
+func together(name, shows, first, second string) []pathCase {
+	write := func(cond, value string) string {
+		if cond == "any(list)" {
+			return `for range list { x = ` + value + ` }`
+		}
+		return `if ` + cond + ` { x = ` + value + ` }`
+	}
+	return []pathCase{{name: name, rule: report.RuleGoroutineRace, shows: shows, code: `
+func demo() {
+	run(os.Getenv("PATH"), strings.Split(os.Getenv("PATH"), ":"))
+}
+
+func isRead(name string) bool  { return name == "read" }
+func isWrite(name string) bool { return name == "write" }
+func isLong(name string) bool  { return len(name) > 1 }
+
+func run(name string, list []string) {
+	x := 0
+	size := len(name)
+	var all sync.WaitGroup
+	all.Add(2)
+	go func() {
+		defer all.Done()
+		` + write(first, "1") + `
+	}()
+	go func() {
+		defer all.Done()
+		` + write(second, "2") + `
+	}()
+	all.Wait()
+	_, _ = &x, size
+}
+`}}
 }
 
 // twoSides returns a case without a race: size is not 0 only if n.on. The goroutine runs write, and the code that reads x needs reads.

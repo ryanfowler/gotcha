@@ -399,9 +399,11 @@ func originsOf(v ssa.Value) []any {
 				add(place)
 				return
 			}
-			if local := localOf(x.X); local != nil && x.Op == token.MUL {
-				add(local)
-				return
+			if x.Op == token.MUL {
+				if local := localOf(captured(x.X)); local != nil {
+					add(local)
+					return
+				}
 			}
 			visit(x.X, depth)
 		case *ssa.Field:
@@ -517,7 +519,7 @@ func tuplesOf(v ssa.Value) []any {
 // sameExpression reports whether a and b read the same state in the same way. They have the same value if no code changes the state between
 // them.
 func sameExpression(a, b ssa.Value) bool {
-	if a == b {
+	if a, b = captured(a), captured(b); a == b {
 		return true
 	}
 	switch x := a.(type) {
@@ -552,6 +554,14 @@ func sameExpression(a, b ssa.Value) bool {
 		return !x.Call.IsInvoke() || sameExpression(x.Call.Value, y.Call.Value)
 	}
 	return false
+}
+
+// captured returns the variable of an outer function for one that a function literal captures, or v.
+func captured(v ssa.Value) ssa.Value {
+	if variable, ok := engine.Variable(v); ok {
+		return variable
+	}
+	return v
 }
 
 func sameBuiltin(x, y *ssa.Call) bool {

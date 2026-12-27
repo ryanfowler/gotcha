@@ -140,7 +140,18 @@ func (c *checker) doubtOfState(fn *ssa.Function, repeats bool, sides ...*accessS
 		instr, ok := v.(ssa.Instruction)
 		return ok && again && c.prog.InLoop(instr)
 	}
-	for _, step := range sides {
+	isShared := func(variable ssa.Value) bool {
+		if param, ok := variable.(*ssa.Parameter); ok {
+			return param.Parent() == fn
+		}
+		return !isChanging(variable)
+	}
+	for i, step := range sides {
+		for _, other := range sides[:i] {
+			if !repeats && c.exclude(step, other, isShared) {
+				return otherState
+			}
+		}
 		arguments := make(map[*ssa.Parameter]ssa.Value)
 		for ; step != nil; step = step.inner {
 			if step.at == nil || step.at.Block() == nil {
@@ -179,6 +190,18 @@ func (c *checker) doubtOfState(fn *ssa.Function, repeats bool, sides ...*accessS
 		}
 	}
 	return nil
+}
+
+// exclude reports whether the conditions around the steps a and b, or around one of their inner steps, possibly exclude each other.
+func (c *checker) exclude(a, b *accessStep, isShared func(variable ssa.Value) bool) bool {
+	for ; a != nil; a = a.inner {
+		for other := b; other != nil; other = other.inner {
+			if a.at != nil && other.at != nil && a.at.Block() != nil && other.at.Block() != nil && c.outcomes.Exclude(a.at, other.at, isShared) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // maxStoreCalls is the number of calls through which runsAfter looks for a store.

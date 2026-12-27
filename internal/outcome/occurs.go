@@ -307,6 +307,9 @@ func (s *sources) valueOf(v ssa.Value, want []test) source {
 	case *ssa.UnOp:
 		switch x.Op {
 		case token.NOT:
+			if slices.ContainsFunc(want, func(t test) bool { return t.value == nil }) {
+				return give(Unclear)
+			}
 			return s.value(x.X, oppositeOf(want))
 		case token.MUL:
 			return s.load(x, want)
@@ -592,7 +595,7 @@ func (s *sources) binary(x *ssa.BinOp, want []test) source {
 			return s.value(number, before)
 		}
 	case token.REM:
-		if k, ok := x.Y.(*ssa.Const); ok && len(want) == 1 && s.outside(x.X) && k.Value != nil && want[0].value.Kind() == constant.Int &&
+		if k, ok := x.Y.(*ssa.Const); ok && len(want) == 1 && s.outside(x.X) && k.Value != nil && want[0].value != nil && want[0].value.Kind() == constant.Int &&
 			(want[0].op == token.EQL || want[0].op == token.NEQ) && k.Int64() > 1 && constant.Sign(want[0].value) >= 0 && constant.Compare(want[0].value, token.LSS, k.Value) {
 			return give(Possible)
 		}
@@ -1150,6 +1153,11 @@ func (s *sources) calleesOf(call *ssa.Call) []*ssa.Function {
 		case *ssa.ChangeType:
 			return add(x.X)
 		case *ssa.UnOp, *ssa.Parameter:
+			if param, ok := x.(*ssa.Parameter); ok {
+				if arg, calls, ok := s.argument(param); ok {
+					return arg != nil && in(s, calls, func() bool { return add(arg) })
+				}
+			}
 			values, known := s.r.prog.ValuesOf(x)
 			return known && len(values) > 0 && every(values, add)
 		}
