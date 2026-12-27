@@ -396,7 +396,7 @@ func (s *sources) narrow(v ssa.Value, at ssa.Instruction, want []test) (all []te
 		}
 		if other, known, isTest := testOf(branch.Cond, holds); isTest && sameExpression(other, v) {
 			all = append(slices.Clip(all), known...)
-		} else if isTest && isElementOf(v, other) && fitsAll(known, 1) {
+		} else if isTest && isElementOf(v, other) && fitsAll(known, 1) || s.isAnswer(branch.Cond, holds, v, want) {
 			return
 		} else if share(origins, s.originsOf(branch.Cond)) {
 			ok = false

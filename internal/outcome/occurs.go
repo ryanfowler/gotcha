@@ -1246,6 +1246,9 @@ func (s *sources) result(call *ssa.Call, index int, want []test) source {
 	if atomicLoad(call) != nil {
 		return s.atomic(call, want)
 	}
+	if _, ok := textIndexes[nameOf(callee)]; ok {
+		return s.textIndex(call, want)
+	}
 	if !s.outsideCall(call, s.outside) || !s.from(call) {
 		return give(Unclear)
 	}
@@ -2034,6 +2037,10 @@ func (s *sources) outsideCall(call *ssa.Call, outside func(ssa.Value) bool) bool
 			}
 		}
 		return outside(call.Call.Args[0])
+	}
+	if engine.SSAFuncIs(call.Call.StaticCallee(), "strings.TrimPrefix", "strings.TrimSuffix") {
+		_, ok := s.fixedText(call.Call.Args[1])
+		return ok && outside(call.Call.Args[0]) // each text is the rest of a longer text
 	}
 	if named.Name() == "IsZero" {
 		return false

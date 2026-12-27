@@ -188,6 +188,127 @@ func Start(w *watcher, dir string) error {
 	return socket.Close()
 }
 `},
+	// minio cmd/ftp-server-driver.go:445: the path has no bucket.
+	{name: "possibletextempty", rule: report.RuleDeferredNilError, shows: "panic", code: `
+func demo() { Remove("/") }
+
+func done(err error) {
+	if err == nil {
+		panic("no error")
+	}
+}
+
+func Remove(path string) (err error) {
+	defer done(err)
+	if bucket, _ := split(path); bucket == "" {
+		return errors.New("the bucket has no name")
+	}
+	_, err = os.ReadFile("missing")
+	return nil
+}
+
+func split(path string) (bucket, object string) { return splitBase("", path) }
+
+func splitBase(base, path string) (bucket, object string) {
+	path = strings.TrimPrefix(path, base)
+	path = strings.TrimPrefix(path, "/")
+	i := strings.Index(path, "/")
+	if i < 0 {
+		return path, ""
+	}
+	return path[:i], path[i+1:]
+}
+`},
+	{name: "possibletextindex", rule: report.RuleDeferredNilError, shows: "panic", code: `
+func demo() { Remove("a/b") }
+
+func done(err error) {
+	if err == nil {
+		panic("no error")
+	}
+}
+
+func Remove(path string) (err error) {
+	defer done(err)
+	if strings.LastIndex(path, "/") >= 0 {
+		return errors.New("the bucket has no name")
+	}
+	_, err = os.ReadFile("missing")
+	return nil
+}
+`},
+	// No text gives these results.
+	{name: "possibletextother", rule: report.RuleDeferredNilError, code: `
+func demo() { Remove("/") }
+
+func done(err error) { fmt.Println(err) }
+
+func Remove(path string) (err error) {
+	defer done(err)
+	if bucket := first(path); bucket == "" {
+		return errors.New("the bucket has no name")
+	}
+	_, err = os.ReadFile("missing")
+	return nil
+}
+
+func first(path string) string {
+	if strings.Contains(path, "/") {
+		return path
+	}
+	return "x"
+}
+`},
+	{name: "possibletextknown", rule: report.RuleDeferredNilError, code: `
+func demo() { Remove("/") }
+
+func done(err error) { fmt.Println(err) }
+
+func Remove(path string) (err error) {
+	defer done(err)
+	if bucket := first(path); bucket == "" {
+		return errors.New("the bucket has no name")
+	}
+	_, err = os.ReadFile("missing")
+	return nil
+}
+
+func first(path string) string {
+	i := strings.Index(path, "/")
+	if i < 1 {
+		return "none"
+	}
+	return path[:i]
+}
+`},
+	{name: "possibletextsame", rule: report.RuleDeferredNilError, code: `
+func demo() { Remove("/") }
+
+func done(err error) { fmt.Println(err) }
+
+func Remove(path string) (err error) {
+	defer done(err)
+	if strings.TrimPrefix(path, path) != "" {
+		return errors.New("the bucket has no name")
+	}
+	_, err = os.ReadFile("missing")
+	return nil
+}
+`},
+	{name: "possibletextsmall", rule: report.RuleDeferredNilError, code: `
+func demo() { Remove("/") }
+
+func done(err error) { fmt.Println(err) }
+
+func Remove(path string) (err error) {
+	defer done(err)
+	if strings.Index(path, "") < 0 || strings.Index(path, "/")+1 < 0 {
+		return errors.New("the bucket has no name")
+	}
+	_, err = os.ReadFile("missing")
+	return nil
+}
+`},
 	// minio cmd/ftp-server-driver.go:203: an administrator removes the user during the session.
 	{name: "possibleuserlist", rule: report.RuleDeferredNilError, shows: "panic", code: `
 type users struct {
