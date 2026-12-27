@@ -2244,18 +2244,22 @@ func size(name string) int {
 	return c.size
 }
 `},
-	{name: "eachstatus", rule: report.RuleHTTPBodyLeak, code: `
+	{name: "eachstatus", rule: report.RuleHTTPBodyLeak, shows: "file", code: `
 func demo() {
-	for _, code := range []int{200, 201, 204, 206, 304, 404, 500, 503} {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(code)
-			if code != 204 && code != 304 {
-				io.WriteString(w, "text")
-			}
-		}))
-		get(server.URL)
-		server.Close()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return
 	}
+	defer listener.Close()
+	go func() {
+		c, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		c.Read(make([]byte, 512))
+		fmt.Fprint(c, "HTTP/1.1 101 Unusual\r\n\r\n")
+	}()
+	get("http://" + listener.Addr().String())
 }
 
 func get(url string) error {
@@ -2269,18 +2273,22 @@ func get(url string) error {
 	return errors.New("status")
 }
 `},
-	{name: "statusorder", rule: report.RuleHTTPBodyLeak, code: `
+	{name: "statusorder", rule: report.RuleHTTPBodyLeak, shows: "file", code: `
 func demo() {
-	for _, code := range []int{200, 201, 204, 206, 304, 404, 500, 503} {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(code)
-			if code != 204 && code != 304 {
-				io.WriteString(w, "text")
-			}
-		}))
-		get(server.URL)
-		server.Close()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return
 	}
+	defer listener.Close()
+	go func() {
+		c, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		c.Read(make([]byte, 512))
+		fmt.Fprint(c, "HTTP/1.1 101 Unusual\r\n\r\n")
+	}()
+	get("http://" + listener.Addr().String())
 }
 
 func get(url string) error {
@@ -2301,18 +2309,22 @@ func get(url string) error {
 	return errors.New("status")
 }
 `},
-	{name: "smallstatus", rule: report.RuleHTTPBodyLeak, code: `
+	{name: "smallstatus", rule: report.RuleHTTPBodyLeak, shows: "file", code: `
 func demo() {
-	for _, code := range []int{200, 201, 204, 206, 304, 404, 500, 503} {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(code)
-			if code != 204 && code != 304 {
-				io.WriteString(w, "text")
-			}
-		}))
-		get(server.URL)
-		server.Close()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return
 	}
+	defer listener.Close()
+	go func() {
+		c, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		c.Read(make([]byte, 512))
+		fmt.Fprint(c, "HTTP/1.1 099 Unusual\r\n\r\n")
+	}()
+	get("http://" + listener.Addr().String())
 }
 
 func get(url string) error {
@@ -2351,18 +2363,22 @@ func get(url string) error {
 	return resp.Body.Close()
 }
 `},
-	{name: "leftnocontent", rule: report.RuleHTTPBodyLeak, code: `
+	{name: "leftnocontent", rule: report.RuleHTTPBodyLeak, shows: "file", code: `
 func demo() {
-	for _, code := range []int{200, 201, 204, 206, 304, 404, 500, 503} {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(code)
-			if code != 204 && code != 304 {
-				io.WriteString(w, "text")
-			}
-		}))
-		get(server.URL)
-		server.Close()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return
 	}
+	defer listener.Close()
+	go func() {
+		c, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		c.Read(make([]byte, 512))
+		fmt.Fprint(c, "HTTP/1.1 101 Unusual\r\n\r\n")
+	}()
+	get("http://" + listener.Addr().String())
 }
 
 func get(url string) error {
@@ -2658,7 +2674,7 @@ func read(name string, names []string) error {
 	return f.Close()
 }
 `},
-	{name: "panicafterfailure", rule: report.RuleResourceLeak, code: `
+	{name: "panicafterfailure", code: `
 func demo() {
 	defer func() { recover() }()
 	read(".", true)
@@ -2838,7 +2854,7 @@ func read(name string, x uint64) error {
 	return f.Close()
 }
 `},
-	{name: "largeunsignedleak", rule: report.RuleResourceLeak, code: `
+	{name: "largeunsignedleak", code: `
 func demo() { read(".", 1) }
 
 func read(name string, x uint64) error {
@@ -2852,7 +2868,7 @@ func read(name string, x uint64) error {
 	return f.Close()
 }
 `},
-	{name: "largeunsignedclosed", rule: report.RuleResourceLeak, code: `
+	{name: "largeunsignedclosed", code: `
 func demo() { read(".", 1<<63) }
 
 func read(name string, x uint64) error {
@@ -3503,7 +3519,7 @@ func (s *store) remove(name string) {
 	}
 }
 `},
-	{name: "lockagainmode", rule: report.RuleSelfDeadlock, code: `
+	{name: "lockagainmode", code: `
 type store struct {
 	mu   sync.Mutex
 	n    int
@@ -3615,7 +3631,7 @@ func (s *store) add(values []int) {
 	}
 }
 `},
-	{name: "lockloopmode", rule: report.RuleSelfDeadlock, code: `
+	{name: "lockloopmode", code: `
 type store struct {
 	mu   sync.Mutex
 	n    int
@@ -3675,7 +3691,7 @@ func (s *store) remove(names []string) {
 	}
 }
 `},
-	{name: "lockcountedmode", rule: report.RuleSelfDeadlock, code: `
+	{name: "lockcountedmode", code: `
 type store struct {
 	mu   sync.Mutex
 	n    int
@@ -4188,7 +4204,7 @@ func (s *store) add() {
 	s.mu.Unlock()
 }
 `},
-	{name: "unlockagainmode", rule: report.RuleDoubleUnlock, code: `
+	{name: "unlockagainmode", code: `
 type store struct {
 	mu   sync.Mutex
 	n    int
@@ -4221,7 +4237,7 @@ func (s *store) get() int {
 	return s.n
 }
 `},
-	{name: "otherunlockmode", rule: report.RuleMismatchedUnlock, code: `
+	{name: "otherunlockmode", code: `
 type store struct {
 	mu   sync.RWMutex
 	n    int
@@ -4258,7 +4274,7 @@ func (s *store) add() {
 }
 `},
 	// The loop never returns, but it always unlocks here.
-	{name: "endlessloop", rule: report.RuleSelfDeadlock, code: `
+	{name: "endlessloop", code: `
 type store struct {
 	mu sync.Mutex
 	n  int
@@ -4302,7 +4318,7 @@ func (q *queue) wait() {
 	q.ready.Wait()
 }
 `},
-	{name: "waitunlockedmode", rule: report.RuleCondWaitUnlocked, code: `
+	{name: "waitunlockedmode", code: `
 type queue struct {
 	mu    sync.Mutex
 	ready *sync.Cond
@@ -4571,7 +4587,7 @@ func upper(s string) {
 	b[0] = 'T'
 }
 `},
-	{name: "writestringmode", rule: report.RuleReadonlyMutation, code: `
+	{name: "writestringmode", code: `
 func demo() { upper("text", false) }
 
 func bytesOf(s string) []byte { return unsafe.Slice(unsafe.StringData(s), len(s)) }
@@ -4658,7 +4674,7 @@ func last() int64 {
 	return (*large)(unsafe.Pointer(b)).d
 }
 `},
-	{name: "largecastmode", rule: report.RuleUnsafeAlign, code: `
+	{name: "largecastmode", code: `
 func demo() { get(false) }
 
 type large struct{ a, b, c, d int64 }

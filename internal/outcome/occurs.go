@@ -150,6 +150,14 @@ func (r *Results) startOf(fn *ssa.Function) *stack {
 	return r.stackOf(stack{fn: fn})
 }
 
+// startOf is Results.startOf for a store in fn, which is nil if the search is not exact: the other object of a race is one that the package makes.
+func (s *sources) startOf(fn *ssa.Function) *stack {
+	if !s.exact {
+		return nil
+	}
+	return s.r.startOf(fn)
+}
+
 func (r *Results) stackOf(key stack) *stack {
 	known, ok := r.stacks.Load(key)
 	if !ok {
@@ -904,7 +912,7 @@ func (s *sources) stored(place any, load ssa.Value, want []test) source {
 		if runs.can == Impossible {
 			continue
 		}
-		value := in(s, s.r.startOf(store.Parent()), func() source { return s.value(store.Val, want) }).and(runs)
+		value := in(s, s.startOf(store.Parent()), func() source { return s.value(store.Val, want) }).and(runs)
 		if value.can == Possible {
 			value.needs = append(slices.Clone(value.needs), Source{store, true})
 			value = s.seen(store, value)
@@ -1572,7 +1580,7 @@ func (s *sources) wideField(key engine.FieldKey, load ssa.Value, seen map[ssa.Va
 // wideStore reports whether a store gives the place a value from outside.
 func (s *sources) wideStore(place any, seen map[ssa.Value]bool) bool {
 	return slices.ContainsFunc(s.r.uses().stores[place], func(store *ssa.Store) bool {
-		if !in(s, s.r.startOf(store.Parent()), func() bool { return s.wide(store.Val, seen) }) || s.passable(store).can != Possible {
+		if !in(s, s.startOf(store.Parent()), func() bool { return s.wide(store.Val, seen) }) || s.passable(store).can != Possible {
 			return false
 		}
 		s.needs = append(slices.Clone(s.needs), Source{store, true})
@@ -1589,6 +1597,9 @@ var outsidePackages = []string{"os", "io", "bufio", "net", "time", "math/rand", 
 func (s *sources) outsideCall(call *ssa.Call, outside func(ssa.Value) bool) bool {
 	if slices.ContainsFunc(call.Call.Args, isFromRequest) || call.Call.IsInvoke() && isFromRequest(call.Call.Value) {
 		return false // see isAboutRequest
+	}
+	if slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool { return isError(arg.Type()) }) {
+		return false // the result depends on the error, about which the way knows more
 	}
 	named := engine.CalleeOf(&call.Call)
 	if call.Call.StaticCallee() == nil {

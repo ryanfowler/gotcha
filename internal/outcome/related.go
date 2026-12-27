@@ -224,11 +224,14 @@ func (s *sources) decide(p *relations, branch *ssa.If, state string, d *draft, q
 			return none
 		}
 		cond, isTrue = key.v, !q.inverse
+		if _, ok := cond.(*ssa.Phi); ok && s.exact && state != "" {
+			return none // an earlier condition possibly decided which value it has
+		}
 	}
 	if isFromRequest(cond) {
 		return none
 	}
-	if step, list := iteration(cond); list != nil && isTrue {
+	if step, list := iterationOf(cond); list != nil && isTrue {
 		// The first iteration needs an element, and the loop ends after the last one.
 		b := branch.Block()
 		var can [2]Possibility
@@ -320,8 +323,8 @@ func isElementOf(v, size ssa.Value) bool {
 
 func fitsAll(want []test, n int64) bool { return fits(constant.MakeInt64(n), want) == Possible }
 
-// iteration returns the list, or the map, for the condition of a statement such as for range list, and the step to an iteration.
-func iteration(cond ssa.Value) (step int, list ssa.Value) {
+// iterationOf returns the list, or the map, for the condition of a statement such as for range list, and the step to an iteration.
+func iterationOf(cond ssa.Value) (step int, list ssa.Value) {
 	switch x := cond.(type) {
 	case *ssa.BinOp:
 		if call, ok := x.Y.(*ssa.Call); ok && x.Op == token.LSS && x.Block().Comment == "rangeindex.loop" {

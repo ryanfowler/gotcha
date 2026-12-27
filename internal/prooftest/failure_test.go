@@ -2844,7 +2844,7 @@ if resp.StatusCode != 200 {
 }
 return f.Close()
 `),
-	successCase("rstatusfake", "", `
+	withoutFinding(successCase("rstatusfake", "", `
 func fetch(u string) (*http.Response, error) {
 	return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
 }
@@ -2859,7 +2859,7 @@ if resp.StatusCode != 200 {
 	return nil
 }
 return f.Close()
-`),
+`)),
 	// The code does not change io.Discard, thus it has the type of its first value. Its method ReadFrom gives the errors of the source.
 	successCase("discard", occurs, "", `
 if _, err := io.Copy(io.Discard, f); err != nil {
@@ -3920,6 +3920,12 @@ func do(f func() error) error { return f() }
 `
 
 // successCase returns the case in which read runs the statements body while it has an open file.
+// withoutFinding is for a case about which gotcha knows that no run has the defect.
+func withoutFinding(tc pathCase) pathCase {
+	tc.rule = ""
+	return tc
+}
+
 func successCase(name, shows, code, body string) pathCase {
 	return pathCase{name: name, rule: report.RuleResourceLeak, shows: shows, code: `
 var errOne = errors.New("one")

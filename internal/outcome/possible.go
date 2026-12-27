@@ -85,6 +85,9 @@ func (s *sources) stateOfCondition(cond ssa.Value) []any {
 		}
 	}
 	state := s.originsOf(cond)
+	for _, v := range copiedTo(cond) {
+		state = append(slices.Clip(state), s.originsOf(v)...)
+	}
 	// The function possibly gives a place its value, and then examines both.
 	for _, origin := range state {
 		for _, store := range s.r.uses().stores[origin] {
@@ -94,6 +97,34 @@ func (s *sources) stateOfCondition(cond ssa.Value) []any {
 		}
 	}
 	return state
+}
+
+// copiedTo returns the structs that the function copies to the local variables whose fields v reads.
+func copiedTo(v ssa.Value) []ssa.Value {
+	var copies []ssa.Value
+	seen := make(map[ssa.Value]bool)
+	var visit func(v ssa.Value)
+	visit = func(v ssa.Value) {
+		if seen[v] || len(seen) > maxValues {
+			return
+		}
+		seen[v] = true
+		if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
+			if local := localOf(load.X); local != nil {
+				for _, ref := range *local.Referrers() {
+					if store, ok := ref.(*ssa.Store); ok && store.Addr == ssa.Value(local) {
+						copies = append(copies, store.Val)
+					}
+				}
+				return
+			}
+		}
+		for _, operand := range operandsOf(v) {
+			visit(operand)
+		}
+	}
+	visit(v)
+	return copies
 }
 
 // stateOf returns the state that decides the result of the call: the arguments, the places that the called functions read, and the conditions
@@ -177,7 +208,10 @@ func (w *view) callFails(call *ssa.Call) bool {
 	if w.sources == nil || !givesError(call.Call.Signature()) {
 		return false
 	}
-	return len(w.passed) == 0 && w.enters(call, (*runs).findFailure) || w.isPart(call.Call.Value, func(v ssa.Value) bool {
+	return len(w.passed) == 0 && w.enters(call, func(s *runs) bool {
+		// After a panic, a function that recovers gives no error.
+		return (s.fn.Recover == nil || !s.recovers()) && s.findFailure()
+	}) || w.isPart(call.Call.Value, func(v ssa.Value) bool {
 		if call.Call.IsInvoke() {
 			return w.fails(v, "", call.Call.Method.Name())
 		}
@@ -200,6 +234,9 @@ func (w *view) callSucceeds(call *ssa.Call) bool {
 		return false
 	}
 	return len(w.passed) == 0 && w.enters(call, func(s *runs) bool {
+		if !w.f.successOf(s.fn).possible {
+			return false
+		}
 		s.succeeds = true
 		return s.reach(Place{s.fn.Blocks[0], 0}, before{}, nil, true)
 	}) || w.isPart(call.Call.Value, func(v ssa.Value) bool {
@@ -470,7 +507,7 @@ func (s *sources) isExamined(v ssa.Value, at ssa.Instruction) bool {
 			return false
 		}
 		cond, isTrue := engine.PeelNot(branch.Cond, true)
-		if _, list := iteration(cond); list != nil {
+		if _, list := iterationOf(cond); list != nil {
 			return false
 		}
 		_, want, ok := testOf(cond, true)
@@ -486,17 +523,113 @@ func (s *sources) isExamined(v ssa.Value, at ssa.Instruction) bool {
 	})
 }
 
+// examinesAgain reports whether one of the earlier branches examined a result of the call whose error the branch tests. The two answers can
+// depend on each other. The way itself knows if an error is nil.
+func examinesAgain(branch *ssa.If, passed map[*ssa.If]bool) bool {
+	cond, _ := engine.PeelNot(branch.Cond, true)
+	test, ok := errorTestOf(cond)
+	if !ok {
+		return len(passed) > 0
+	}
+	err := lastValue(test.err)
+	call := callOf(err)
+	for earlier := range passed {
+		cond, _ := engine.PeelNot(earlier.Cond, true)
+		if other, ok := errorTestOf(cond); ok && other.isNil && lastValue(other.err) == err {
+			continue
+		}
+		if call == nil || dependsOn(cond, call) {
+			return true
+		}
+	}
+	return false
+}
+
+// dependsOn reports whether the code of the function calculates v from the call.
+func dependsOn(v ssa.Value, call *ssa.Call) bool {
+	seen := make(map[ssa.Value]bool)
+	var visit func(v ssa.Value) bool
+	visit = func(v ssa.Value) bool {
+		if v == ssa.Value(call) || seen[v] || len(seen) > maxValues {
+			return v == ssa.Value(call)
+		}
+		seen[v] = true
+		if last := lastValue(v); last != v && visit(last) {
+			return true
+		}
+		switch x := v.(type) {
+		case *ssa.Phi:
+			return slices.ContainsFunc(x.Edges, visit) || slices.ContainsFunc(x.Block().Preds, func(b *ssa.BasicBlock) bool {
+				branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+				return ok && visit(branch.Cond)
+			})
+		case *ssa.Alloc:
+			return slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
+				store, ok := ref.(*ssa.Store)
+				return ok && visit(store.Val)
+			})
+		}
+		return slices.ContainsFunc(operandsOf(v), visit)
+	}
+	return visit(v)
+}
+
+// startsLoop tells if some run gets to the first iteration of the loop with the branch, and if some run ends the loop without one. iteration is the
+// step that starts an iteration.
+func (s *sources) startsLoop(p *relations, branch *ssa.If, iteration int) (starts, skips bool) {
+	cond, isTrue := engine.PeelNot(branch.Cond, true)
+	if _, list := iterationOf(cond); list != nil {
+		has := func(op token.Token) bool {
+			return s.length(list, []test{{op: op, value: constant.MakeInt64(0)}}).can == Possible
+		}
+		return has(token.GTR), has(token.EQL)
+	}
+	can := func(holds bool) bool { return s.condition(p, cond, holds, "").can == Possible }
+	if x, ok := cond.(*ssa.BinOp); ok {
+		if counter, ok := x.X.(*ssa.Phi); ok && counter.Block() == branch.Block() {
+			first := firstValue(counter)
+			if first == nil {
+				return false, false
+			}
+			compared := *x
+			compared.X = first
+			can = func(holds bool) bool {
+				v, want, ok := testOf(&compared, holds)
+				return ok && s.value(v, want).can == Possible
+			}
+		}
+	}
+	holds := isTrue == (iteration == 0)
+	return can(holds), can(!holds)
+}
+
+// firstValue returns the constant that the counter of a loop has before the first iteration, or nil.
+func firstValue(counter *ssa.Phi) *ssa.Const {
+	for i, pred := range counter.Block().Preds {
+		if k, ok := counter.Edges[i].(*ssa.Const); ok && !leadsTo(counter.Block(), pred) {
+			return k
+		}
+	}
+	return nil
+}
+
 // sidesOf adds the results that the test of an error in the branch can have to those that the usual search knows; see Results.errorSides.
 func (s *sources) sidesOf(d *draft, branch *ssa.If, q question, passed map[*ssa.If]bool) (can [2]Possibility, isError bool) {
 	fails, other, otherStep, isError := s.r.errorSides(d, branch, q)
+	can = [2]Possibility{Unclear, Unclear}
+	if _, isNever := s.r.failureStep(branch); isError && (isNever || examinesAgain(branch, passed)) {
+		return can, true
+	}
 	if key := d.terms[q.about].key; isError && q.ask == asksNil && key.op == opValue && d.isFree(q) {
 		if call := callOf(key.v); call != nil {
 			w := s.ask(passed)
+			if d.isExaminedBefore(&call.Call) {
+				w.knows = d.knowsArgument
+			}
 			fails = fails || w.callFails(call)
 			other = other || w.callSucceeds(call)
 		}
 	}
-	can = [2]Possibility{Unclear, Unclear}
 	if other {
 		can[otherStep] = Possible
 	}

@@ -236,7 +236,7 @@ func (k *walk[M]) run(start M) {
 	if k.w.sources != nil {
 		k.related = k.w.sources.relatedWithErrors(begin.Parent())
 	}
-	if k.r != nil && k.steps.kindOf == nil {
+	if k.r != nil && (k.steps.kindOf == nil || k.w.sources != nil) {
 		k.stops = k.r.StopsAfter(begin, k.w.into)
 	}
 	for id := 0; id < len(k.places) && !k.limited; id++ {
@@ -404,7 +404,7 @@ func (k *walk[M]) kindOf(n node[M], b *ssa.BasicBlock, after *ending) (kind Kind
 	}
 	switch {
 	case k.steps.kindOf != nil:
-		if kind, first, blocked = k.steps.kindOf(branch, n.state, after.at, after.question); kind != All || blocked >= 0 {
+		if kind, first, blocked = k.steps.kindOf(branch, n.state, after.at, after.question); kind != All && kind != Ends && kind != Loop || blocked >= 0 {
 			return kind, first, blocked
 		}
 	case k.blind:
@@ -423,6 +423,18 @@ func (k *walk[M]) kindOf(n node[M], b *ssa.BasicBlock, after *ending) (kind Kind
 			return First, 0, -1
 		case no:
 			return First, 1, -1
+		}
+	}
+	if k.w.sources != nil {
+		isCount := b.Succs[0].Comment == "rangeint.body" // the condition before the first iteration of for range n
+		if kind == Loop || kind == Ends || isCount {
+			switch starts, skips := k.w.sources.startsLoop(k.related, branch, first); {
+			case starts:
+			case skips:
+				return First, 1 - first, -1
+			default:
+				return All, 0, -1
+			}
 		}
 	}
 	if can, ok := k.decide(branch, n, kind, after); ok {

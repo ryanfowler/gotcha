@@ -342,7 +342,7 @@ func (s *sources) narrow(v ssa.Value, at ssa.Instruction, want []test) (all []te
 	}
 	origins := s.originsOf(v)
 	engine.Conditions(at, func(branch *ssa.If, holds bool) {
-		if _, list := iteration(branch.Cond); list != nil {
+		if _, list := iterationOf(branch.Cond); list != nil {
 			return // a loop that starts an iteration tells nothing about the element
 		}
 		if s.isOutsideSuccess(branch.Cond, holds) {
