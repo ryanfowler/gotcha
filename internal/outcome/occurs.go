@@ -127,6 +127,8 @@ type sources struct {
 	earlier []sibling
 	// ofLength tells that outside is about the length of a list, and not about its elements.
 	ofLength bool
+	// text is the text that outside looks for, eachText, or nil; see text.go.
+	text *string
 }
 
 // stack has the calls through which the search came to the function fn. The parameters of fn then have the values of the call. The same calls
@@ -334,6 +336,8 @@ func (s *sources) valueOf(v ssa.Value, want []test) source {
 	if isError(v.Type()) {
 		return give(Unclear) // see errorSides
 	}
+	defer func(before *string) { s.text = before }(s.text)
+	s.text = textFor(v, want)
 	switch x := v.(type) {
 	case *ssa.Const:
 		return give(fits(x.Value, want))
@@ -738,7 +742,7 @@ func (s *sources) comparison(x *ssa.BinOp, holds bool) source {
 		return give(Unclear)
 	}
 	// If something outside of the package selects one of the two values, it can be equal to the other one, or different.
-	if s.outside(x.X) || s.outside(x.Y) {
+	if s.withText(eachText, func() bool { return s.outside(x.X) || s.outside(x.Y) }) {
 		return give(Possible)
 	}
 	return give(Unclear)
@@ -1246,7 +1250,10 @@ func (s *sources) result(call *ssa.Call, index int, want []test) source {
 	if atomicLoad(call) != nil {
 		return s.atomic(call, want)
 	}
-	if !s.outsideCall(call, s.outside) || !s.from(call) {
+	if index := textIndexes[nameOf(callee)]; index != nil {
+		return s.textIndex(call, index, want)
+	}
+	if !s.outsideCall(call, make(map[ssa.Value]bool)) || !s.from(call) {
 		return give(Unclear)
 	}
 	switch call.Type().Underlying().(type) {
@@ -1455,7 +1462,7 @@ func (s *sources) length(v ssa.Value, want []test) source {
 		return give(fits(constant.MakeInt64(array.Len()), want)) // []string{"a", "b"}
 	}
 	before := len(s.needs)
-	if s.aboutLength(func() bool { return s.outside(v) }) {
+	if s.withText(textOfLength(v, want), func() bool { return s.aboutLength(func() bool { return s.outside(v) }) }) {
 		if fits(constant.MakeInt64(0), want) != Possible || !slices.ContainsFunc(s.needs[before:], isProgramName) {
 			return anyOf(types.Typ[types.Uint], want)
 		}
@@ -1830,6 +1837,10 @@ func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
 	}
 	seen[v] = true
 	is := func(v ssa.Value) bool { return s.wide(v, seen) }
+	if s.text == nil && isCharacter(v) {
+		defer func() { s.text = nil }()
+		s.text = eachText
+	}
 	switch x := v.(type) {
 	case *ssa.Parameter:
 		if arg, up, ok := s.argument(x); ok {
@@ -1865,7 +1876,7 @@ func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
 		if s.ofLength && x.High == nil && isArray(engine.Deref(x.X.Type())) {
 			return false // the elements can have any value, but not the length
 		}
-		return is(x.X)
+		return s.partOf(x, is)
 	case *ssa.TypeAssert:
 		return is(x.X)
 	case *ssa.Lookup:
@@ -1886,7 +1897,7 @@ func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
 			if own := s.calleesOf(tuple); len(own) > 0 {
 				return s.wideResult(tuple, own, x.Index, seen)
 			}
-			return s.outsideCall(tuple, is) && s.from(tuple)
+			return s.outsideCall(tuple, seen) && s.from(tuple)
 		case *ssa.Next:
 			iter, ok := tuple.Iter.(*ssa.Range)
 			return ok && x.Index > 0 && is(iter.X)
@@ -1904,7 +1915,7 @@ func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
 		if own := s.calleesOf(x); len(own) > 0 {
 			return s.wideResult(x, own, 0, seen)
 		}
-		return s.outsideCall(x, is) && s.from(x)
+		return s.outsideCall(x, seen) && s.from(x)
 	case *ssa.UnOp:
 		if x.Op == token.ARROW {
 			return is(x.X)
@@ -2001,8 +2012,9 @@ func (s *sources) wideStore(place any, seen map[ssa.Value]bool) bool {
 var outsidePackages = []string{"os", "io", "bufio", "net", "time", "math/rand", "crypto/rand", "database/sql", "encoding", "flag", "syscall"}
 
 // outsideCall reports whether a function of a different package, or one that the package does not know, gives the results of the call.
-// outside tells this about a value: the caller gives it, because an argument can depend on the call.
-func (s *sources) outsideCall(call *ssa.Call, outside func(ssa.Value) bool) bool {
+// seen has the values that the search examines now, because an argument can depend on the call.
+func (s *sources) outsideCall(call *ssa.Call, seen map[ssa.Value]bool) bool {
+	outside := func(v ssa.Value) bool { return s.wide(v, seen) }
 	if slices.ContainsFunc(call.Call.Args, isFromRequest) || call.Call.IsInvoke() && isFromRequest(call.Call.Value) {
 		return false // see isAboutRequest
 	}
@@ -2026,14 +2038,14 @@ func (s *sources) outsideCall(call *ssa.Call, outside func(ssa.Value) bool) bool
 	if !engine.IsStdlibPkg(path) {
 		return true
 	}
-	if engine.SSAFuncIs(call.Call.StaticCallee(), "strings.HasPrefix", "strings.HasSuffix", "strings.Contains", "strings.EqualFold", "strings.TrimSpace", "strings.Split", "strings.Fields",
-		"strconv.ParseBool", "strconv.Atoi", "strconv.ParseInt", "strconv.ParseUint") {
-		if len(call.Call.Args) == 2 && isBool(call.Type()) {
-			if text, ok := constantString(call.Call.Args[1]); !ok || text == "" {
-				return false
-			}
-		}
+	if engine.SSAFuncIs(call.Call.StaticCallee(), "strconv.ParseBool", "strconv.Atoi", "strconv.ParseInt", "strconv.ParseUint") {
 		return outside(call.Call.Args[0])
+	}
+	if path == "strings" {
+		return s.textCall(call, seen)
+	}
+	if !s.canRead(call) {
+		return false
 	}
 	if named.Name() == "IsZero" {
 		return false
