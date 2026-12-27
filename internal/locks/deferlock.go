@@ -67,7 +67,7 @@ func (ds *deadlockState) heldAtReturn(fi *lockset.FuncInfo, acq *lockset.LockAcq
 		slices.ContainsFunc(fi.Releases, func(rel *lockset.LockRelease) bool { return rel.Key == acq.Key }) {
 		return false
 	}
-	if ds.r.callsRelease(fi, func(*lockset.LockRelease) bool { return true }) {
+	if ds.callsRelease(fi, make(map[*ssa.Function]bool)) {
 		return false
 	}
 	held := false
@@ -80,27 +80,22 @@ func (ds *deadlockState) heldAtReturn(fi *lockset.FuncInfo, acq *lockset.LockAcq
 	return held
 }
 
-// callsRelease reports whether a call of fi releases a lock for its caller; see releasesForCaller.
-func (r *runner) callsRelease(fi *lockset.FuncInfo, counts func(*lockset.LockRelease) bool) bool {
-	seen := make(map[*ssa.Function]bool)
-	return slices.ContainsFunc(fi.Calls, func(call *lockset.CallSite) bool { return r.releasesForCaller(call, counts, seen) })
-}
-
-// releasesForCaller reports whether a function that call runs, directly or through other functions, releases a lock that it
-// does not acquire first. Only the releases for which counts is true count. seen holds the functions that the search already examined.
-func (r *runner) releasesForCaller(call *lockset.CallSite, counts func(*lockset.LockRelease) bool, seen map[*ssa.Function]bool) bool {
-	for _, fn := range call.Callees {
-		callee := r.sched.infos[fn]
-		if callee == nil || seen[fn] {
-			continue
-		}
-		seen[fn] = true
-		if slices.ContainsFunc(callee.Releases, func(rel *lockset.LockRelease) bool {
-			return counts(rel) && !slices.ContainsFunc(callee.Acquires, func(acq *lockset.LockAcquire) bool {
-				return acq.Key == rel.Key && engine.MayPrecede(acq.Instr, rel.Instr, nil)
+// callsRelease reports whether a function that fi calls, directly or through other functions, releases a lock that it
+// does not acquire.
+func (ds *deadlockState) callsRelease(fi *lockset.FuncInfo, seen map[*ssa.Function]bool) bool {
+	for _, call := range fi.Calls {
+		for _, fn := range call.Callees {
+			callee := ds.r.sched.infos[fn]
+			if callee == nil || seen[fn] {
+				continue
+			}
+			seen[fn] = true
+			releases := slices.ContainsFunc(callee.Releases, func(rel *lockset.LockRelease) bool {
+				return !slices.ContainsFunc(callee.Acquires, func(acq *lockset.LockAcquire) bool { return acq.Key == rel.Key })
 			})
-		}) || slices.ContainsFunc(callee.Calls, func(call *lockset.CallSite) bool { return r.releasesForCaller(call, counts, seen) }) {
-			return true
+			if releases || ds.callsRelease(callee, seen) {
+				return true
+			}
 		}
 	}
 	return false

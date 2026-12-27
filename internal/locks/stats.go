@@ -189,8 +189,9 @@ type runner struct {
 	selected   map[*types.Var][]*ssa.FieldAddr // made on first use; see addressesOf
 	// stored holds the types of the whole-struct stores. It is made on first
 	// use; see structHasWholeStore.
-	stored map[types.Type]bool
-	finals map[*structStats][]finalFlag // the results of finalFlags
+	stored       map[types.Type]bool
+	finals       map[*structStats][]finalFlag // the results of finalFlags
+	privateLocks map[string]bool              // by the name of the lock; see searchRelease
 }
 
 // staticCalleeOrigin returns call's static callee unwrapped to its generic
@@ -263,7 +264,7 @@ func (r *runner) collect() {
 	r.fieldOf = make(map[*access]*fieldStats)
 	r.reported = make(map[token.Pos]bool)
 	r.suppressed = make(map[token.Pos]bool)
-	r.finals = make(map[*structStats][]finalFlag)
+	r.finals, r.privateLocks = make(map[*structStats][]finalFlag), make(map[string]bool)
 	r.releases = make(map[*ssa.Function][]*lockset.LockRelease)
 	for _, fi := range r.locks.Funcs {
 		for _, release := range fi.Releases {
