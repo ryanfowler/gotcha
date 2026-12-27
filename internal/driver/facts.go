@@ -163,7 +163,7 @@ type pkgFactEntry struct {
 // fact values concurrently.
 type pkgFacts struct {
 	pkgFacts []pkgFactEntry
-	// objFacts is sorted by (compareType, name).
+	// objFacts is sorted by name, and then with compareType, which is slower.
 	objFacts []objFactEntry
 }
 
@@ -193,10 +193,10 @@ func buildPkgFacts(pkgFactsList []pkgFactEntry, objFactsList []objFactEntry) *pk
 	}
 	if len(objFactsList) > 1 {
 		slices.SortFunc(objFactsList, func(a, b objFactEntry) int {
-			if c := compareType(a.typ, b.typ); c != 0 {
+			if c := strings.Compare(a.name, b.name); c != 0 {
 				return c
 			}
-			return strings.Compare(a.name, b.name)
+			return compareType(a.typ, b.typ)
 		})
 	}
 	return &pkgFacts{
@@ -210,10 +210,10 @@ func buildPkgFacts(pkgFactsList []pkgFactEntry, objFactsList []objFactEntry) *pk
 func (pf *pkgFacts) objRangeByName(t reflect.Type, name string) []objFactEntry {
 	objs := pf.objFacts
 	lo, _ := slices.BinarySearchFunc(objs, name, func(e objFactEntry, target string) int {
-		if c := compareType(e.typ, t); c != 0 {
+		if c := strings.Compare(e.name, target); c != 0 {
 			return c
 		}
-		return strings.Compare(e.name, target)
+		return compareType(e.typ, t)
 	})
 	hi := lo
 	for hi < len(objs) && objs[hi].typ == t && objs[hi].name == name {
