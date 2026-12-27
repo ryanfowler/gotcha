@@ -40,7 +40,7 @@ func BadName(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	out, jsonErr := json.Marshal(string(data))
+	out, jsonErr := json.Marshal([]any{string(data)})
 	if err != nil { // want "the code ignores the error of Marshal"
 		return nil, jsonErr
 	}
@@ -52,7 +52,7 @@ func BadBlank(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	out, _ := json.Marshal(string(data))
+	out, _ := json.Marshal([]any{string(data)})
 	log.Print("done")
 	if err != nil { // want "the code ignores the error of Marshal"
 		return nil, err
