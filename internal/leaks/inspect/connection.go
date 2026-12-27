@@ -3,7 +3,6 @@ package inspect
 import (
 	"go/constant"
 	"go/token"
-	"go/types"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -23,19 +22,27 @@ const (
 	doubtRead    = "The code does not read the body to its end: a complete read also releases the connection."
 )
 
-// ConnectionDoubts returns the conditions that the code does not show, but that are necessary so that the response of call keeps a
-// connection until the code closes the body. If the code tells nothing about them, known is false. An example is a RoundTripper.
-func (c *Checker) ConnectionDoubts(call *ssa.Call) (doubts []string, known bool) {
-	conn, known := c.connectionOf(call)
+// InspectConnection adds the ends of the context of the request to a, the acquisition of an HTTP response: this end closes the connection. The
+// other actions of a must be known. a.Assumes then has the conditions that the code does not show, but that are necessary so that the response
+// keeps a connection until the code closes the body. If the code tells nothing about them, known is false. An example is a RoundTripper.
+func (c *Checker) InspectConnection(a *Acquisition) (known bool) {
+	_, known = c.inspectConnection(a)
+	return known
+}
+
+// inspectConnection is InspectConnection. conn.doubts has the conditions without those about conn.request.
+func (c *Checker) inspectConnection(a *Acquisition) (conn connection, known bool) {
+	conn, known = c.connectionOf(a.Call)
+	a.Assumes = append(a.Assumes, conn.doubts...)
 	if conn.request != nil {
-		conn.doubts = append(slices.Clip(conn.doubts), requestDoubts(call, conn.request)...)
+		c.inspectRequest(a, conn.request)
 	}
-	return conn.doubts, known
+	return conn, known
 }
 
 // connection is what the code shows about the connection of a response.
 type connection struct {
-	doubts  []string  // see ConnectionDoubts; without the doubts about request
+	doubts  []string  // see InspectConnection; without the doubts about request
 	request ssa.Value // the *http.Request that the function of the call sends, or nil if a different function makes the request
 }
 
@@ -82,9 +89,10 @@ type helperConnection struct {
 	request int // the index of the parameter with the request of each response, or -1; doubts has no doubt about this request
 }
 
-// connectionIn returns the connection of call for the callers of its function. It returns nil if the code shows nothing.
-func (c *Checker) connectionIn(call *ssa.Call) *helperConnection {
-	conn, known := c.connectionOf(call)
+// connectionIn is InspectConnection for a function that gives the response of a to its callers. It returns the connection for them, or nil if
+// the code shows nothing.
+func (c *Checker) connectionIn(a *Acquisition) *helperConnection {
+	conn, known := c.inspectConnection(a)
 	if !known {
 		return nil
 	}
@@ -93,8 +101,7 @@ func (c *Checker) connectionIn(call *ssa.Call) *helperConnection {
 			return &helperConnection{conn.doubts, slices.Index(p.Parent().Params, p)}
 		}
 	}
-	doubts, _ := c.ConnectionDoubts(call)
-	return &helperConnection{doubts, -1}
+	return &helperConnection{a.Assumes, -1}
 }
 
 // or returns the connection of a helper that gives the response of h or of other.
@@ -128,24 +135,31 @@ func (a Acquisition) LeakingBody(fn *ssa.Function, bodies []ssa.Value) (ret *ssa
 	return ret, witness, []string{doubtRead}
 }
 
-// requestDoubts returns the conditions about the method and the context of the request req of call that its function does not show.
-func requestDoubts(call *ssa.Call, req ssa.Value) []string {
+// inspectRequest adds to a the ends of the context of its request req, and the conditions about the request that the function does not show.
+func (c *Checker) inspectRequest(a *Acquisition, req ssa.Value) {
 	method, ctx, ok := madeRequest(req)
 	if !ok {
-		return []string{doubtMethod, doubtContext}
+		a.Assumes = append(a.Assumes, doubtMethod, doubtContext)
+		return
 	}
-	var doubts []string
 	if text, known := StringConst(method); !known || text == "HEAD" || assigns(loaded(req), "Method", 0) {
-		doubts = append(doubts, doubtMethod)
+		a.Assumes = append(a.Assumes, doubtMethod)
 	}
-	switch {
-	case (ctx == nil || neverEnds(ctx)) && !assigns(loaded(req), "Cancel", 0):
-	case defersCancel(ctx, call):
-		doubts = append(doubts, doubtLoop)
-	default:
-		doubts = append(doubts, doubtContext)
+	life := neverEnds
+	if ctx != nil {
+		life, _ = c.endWithContext(a, ctx)
 	}
-	return doubts
+	if life == neverEnds && assigns(loaded(req), "Cancel", 0) {
+		life = possiblyEnds
+	}
+	switch life {
+	case endsAtReturn:
+		a.Ended = true
+	case endsAfterLoop:
+		a.Assumes = append(a.Assumes, doubtLoop)
+	case possiblyEnds:
+		a.Assumes = append(a.Assumes, doubtContext)
+	}
 }
 
 // madeRequest returns the method and the context with which the function of req makes it. The context is nil for a request without one.
@@ -211,45 +225,6 @@ func assigns(req ssa.Value, name string, depth int) bool {
 			return false
 		}
 		return true
-	})
-}
-
-// neverEnds reports whether ctx is a context without an end.
-func neverEnds(ctx ssa.Value) bool {
-	call, ok := ctx.(*ssa.Call)
-	if !ok {
-		return false
-	}
-	callee := call.Call.StaticCallee()
-	return engine.SSAFuncIs(callee, "context.Background", "context.TODO", "context.WithoutCancel") ||
-		engine.SSAFuncIs(callee, "context.WithValue") && neverEnds(call.Call.Args[0])
-}
-
-// EndsAtReturn reports whether the function of call cancels the context of the request when it returns. This closes the connection, so the
-// response needs no other release:
-//
-//	ctx, cancel := context.WithTimeout(ctx, time.Second)
-//	defer cancel()
-//
-// The connections of a loop accumulate until then; see Acquisition.Accumulates.
-func (c *Checker) EndsAtReturn(call *ssa.Call) bool {
-	conn, known := c.connectionOf(call)
-	if !known || conn.request == nil {
-		return false
-	}
-	_, ctx, ok := madeRequest(conn.request)
-	return ok && defersCancel(ctx, call)
-}
-
-// defersCancel reports whether the function of call defers the cancel function of the context ctx before the call.
-func defersCancel(ctx ssa.Value, call *ssa.Call) bool {
-	made, ok := ctx.(*ssa.Extract)
-	return ok && slices.ContainsFunc(*made.Tuple.Referrers(), func(ref ssa.Instruction) bool {
-		cancel, ok := ref.(*ssa.Extract)
-		return ok && engine.TypeIs(types.Unalias(cancel.Type()), "context.CancelFunc") && slices.ContainsFunc(*cancel.Referrers(), func(use ssa.Instruction) bool {
-			d, ok := use.(*ssa.Defer)
-			return ok && d.Call.Value == cancel && engine.Dominates(d, call)
-		})
 	})
 }
 

@@ -28,7 +28,7 @@ func (p *Program) KnowsCallees(call ssa.CallInstruction) bool {
 type origins struct {
 	// calls holds the direct calls of each function. A function that the
 	// code also uses as a value is in asValue.
-	calls   map[*ssa.Function][]*ssa.CallCommon
+	calls   map[*ssa.Function][]ssa.CallInstruction
 	asValue map[*ssa.Function]bool
 	// fields and globals hold the stored values. A variable whose address
 	// goes to other code is in exposed*.
@@ -40,7 +40,7 @@ type origins struct {
 
 func (p *Program) indexOrigins() {
 	o := origins{
-		calls:          make(map[*ssa.Function][]*ssa.CallCommon),
+		calls:          make(map[*ssa.Function][]ssa.CallInstruction),
 		asValue:        make(map[*ssa.Function]bool),
 		fields:         make(map[FieldKey][]ssa.Value),
 		exposedFields:  make(map[FieldKey]bool),
@@ -70,7 +70,7 @@ func (o *origins) add(instr ssa.Instruction, operands []*ssa.Value) {
 	callInstr, _ := instr.(ssa.CallInstruction)
 	if callInstr != nil {
 		if direct := Declared(callInstr.Common().StaticCallee()); direct != nil {
-			o.calls[direct] = append(o.calls[direct], callInstr.Common())
+			o.calls[direct] = append(o.calls[direct], callInstr)
 		}
 	}
 	mc, _ := instr.(*ssa.MakeClosure)
@@ -162,7 +162,8 @@ func (p *Program) madeHere(v ssa.Value, seen map[ssa.Value]bool) bool {
 		val, ok := CapturedValue(x)
 		return ok && p.madeHere(val, seen)
 	case *ssa.Parameter:
-		return p.argsMadeHere(x, seen)
+		values, known := p.valuesOf(x)
+		return known && all(values)
 	case *ssa.Call:
 		return p.resultMadeHere(x, 0, seen)
 	case *ssa.Extract:
@@ -172,14 +173,10 @@ func (p *Program) madeHere(v ssa.Value, seen map[ssa.Value]bool) bool {
 		if !isLoad(x) {
 			return false
 		}
-		switch addr := x.X.(type) {
-		case *ssa.FieldAddr:
-			key, ok := ResolveFieldKey(addr)
-			return ok && p.ownsField(addr, key) && !p.origins.exposedFields[key] && all(p.origins.fields[key])
-		case *ssa.Global:
-			obj := addr.Object()
-			return obj != nil && !obj.Exported() && p.SSA != nil && addr.Pkg == p.SSA.Pkg &&
-				!p.origins.exposedGlobals[addr] && all(p.origins.globals[addr])
+		switch x.X.(type) {
+		case *ssa.FieldAddr, *ssa.Global:
+			values, known := p.valuesOf(x)
+			return known && all(values)
 		}
 		val, ok := SoleValue(x.X)
 		return ok && p.madeHere(val, seen)
@@ -278,36 +275,66 @@ func (p *Program) ownsField(addr *ssa.FieldAddr, key FieldKey) bool {
 	return key.PkgPath == p.SSA.Pkg.Pkg.Path() && !st.Field(addr.Field).Exported()
 }
 
-// argsMadeHere reports whether the package makes each argument that param
-// can receive.
-func (p *Program) argsMadeHere(param *ssa.Parameter, seen map[ssa.Value]bool) bool {
+// ValuesOf returns each value that the code of the package gives to v: a parameter, or a load of a field or of a package
+// variable. known is false if a different package can also give it a value, or if v is something else. A field or a variable
+// can also have its zero value.
+func (p *Program) ValuesOf(v ssa.Value) (values []ssa.Value, known bool) {
+	p.originOnce.Do(p.indexOrigins)
+	return p.valuesOf(v)
+}
+
+func (p *Program) valuesOf(v ssa.Value) (values []ssa.Value, known bool) {
+	switch x := v.(type) {
+	case *ssa.Parameter:
+		return p.argumentsOf(x)
+	case *ssa.UnOp:
+		if !isLoad(x) {
+			return nil, false
+		}
+		switch addr := x.X.(type) {
+		case *ssa.FieldAddr:
+			key, ok := ResolveFieldKey(addr)
+			return p.origins.fields[key], ok && p.ownsField(addr, key) && !p.origins.exposedFields[key]
+		case *ssa.Global:
+			obj := addr.Object()
+			return p.origins.globals[addr], obj != nil && !obj.Exported() && p.SSA != nil && addr.Pkg == p.SSA.Pkg && !p.origins.exposedGlobals[addr]
+		}
+	}
+	return nil, false
+}
+
+// argumentsOf returns each argument that param can receive, if the package has each call of its function.
+func (p *Program) argumentsOf(param *ssa.Parameter) (args []ssa.Value, known bool) {
 	fn := param.Parent()
+	calls, known := p.callsOf(fn)
+	i := slices.Index(fn.Params, param)
+	for _, call := range calls {
+		if len(call.Common().Args) != len(fn.Params) {
+			return nil, false
+		}
+		args = append(args, call.Common().Args[i])
+	}
+	return args, known
+}
+
+// CallsOf returns the calls of fn in the package. known is false if other code can also call fn, or if there is no call.
+func (p *Program) CallsOf(fn *ssa.Function) (calls []ssa.CallInstruction, known bool) {
+	p.originOnce.Do(p.indexOrigins)
+	return p.callsOf(fn)
+}
+
+func (p *Program) callsOf(fn *ssa.Function) (calls []ssa.CallInstruction, known bool) {
 	if p.origins.asValue[fn] {
-		return false
+		return nil, false
 	}
 	if fn.Parent() == nil {
 		// A method can also implement an interface.
 		obj, ok := fn.Object().(*types.Func)
 		if !ok || obj.Exported() || obj.Signature().Recv() != nil && p.calledByInterface(obj.Name()) {
-			return false
+			return nil, false
 		}
 	}
-	calls := p.origins.calls[fn]
-	if len(calls) == 0 {
-		return false
-	}
-	for i, q := range fn.Params {
-		if q != param {
-			continue
-		}
-		for _, common := range calls {
-			if len(common.Args) != len(fn.Params) || !p.madeHere(common.Args[i], seen) {
-				return false
-			}
-		}
-		return true
-	}
-	return false
+	return p.origins.calls[fn], len(p.origins.calls[fn]) > 0
 }
 
 // calledByInterface reports whether an interface of the package can have a

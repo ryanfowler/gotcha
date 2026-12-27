@@ -56,10 +56,17 @@ type helper struct {
 	found    int       // see facts.Helper
 	// connects tells about the connection of the HTTP response. It is nil if the code shows nothing, and for another package.
 	connects *helperConnection
+	context  int // see facts.Helper
 }
 
+// The values of facts.Helper.Context that are no parameters.
+const (
+	contextNone    = 0
+	contextUnknown = -1
+)
+
 func (h *helper) fact() *facts.Helper {
-	fact := &facts.Helper{Found: h.found}
+	fact := &facts.Helper{Found: h.found, Context: h.context}
 	if h.resource != nil {
 		fact.Resource = h.resource.Name
 	}
@@ -80,7 +87,7 @@ func (c *Checker) HelperOf(fn *ssa.Function) *helper {
 		h = c.findHelper(fn)
 	} else if fact := new(facts.Helper); c.Pass.ImportObjectFact(obj.Origin(), fact) {
 		if r, ok := resourceNamed[fact.Resource]; ok {
-			h = &helper{resource: r, found: fact.Found}
+			h = &helper{resource: r, found: fact.Found, context: fact.Context}
 		}
 	}
 	c.Helpers[fn] = h
@@ -111,22 +118,17 @@ func (c *Checker) findHelper(fn *ssa.Function) *helper {
 	}
 	var found *helper
 	for _, call := range sources {
-		h := &helper{pos: call.Pos()}
-		if !c.GivesResponse(call) {
-			if h.resource = c.ResourceFrom(&call.Call); h.resource == nil {
-				return nil
-			}
-		}
-		if found != nil && found.resource != h.resource || !c.passesOn(fn, call, h.resource) {
+		h := c.passedOn(fn, call)
+		if h == nil || found != nil && found.resource != h.resource {
 			return nil
-		}
-		if h.resource == nil {
-			h.connects = c.connectionIn(call)
 		}
 		if found == nil {
 			found = h
-		} else {
-			found.connects = found.connects.or(h.connects)
+			continue
+		}
+		found.connects = found.connects.or(h.connects)
+		if found.context != h.context {
+			found.context = contextUnknown
 		}
 	}
 	if found == nil {
@@ -230,32 +232,43 @@ func returnedCalls(fn *ssa.Function) (calls []*ssa.Call, ok bool) {
 	return calls, true
 }
 
-// passesOn reports whether fn only gives the value of call to its caller: fn does not
-// keep it, and does not release it on a path to a return of the value.
-func (c *Checker) passesOn(fn *ssa.Function, call *ssa.Call, r *Resource) bool {
+// passedOn returns what fn gets with call and only gives to its caller. It returns nil if fn keeps the value, or releases it on a path to a
+// return of the value.
+func (c *Checker) passedOn(fn *ssa.Function, call *ssa.Call) *helper {
 	a := Acquired(call)
 	if a.Value == nil {
-		return false
+		return nil
 	}
-	if r == nil {
+	h := &helper{pos: call.Pos()}
+	if c.GivesResponse(call) {
 		if cancelsAtReturn(fn) {
-			return false // the end of the context closes the connection
+			return nil // the end of the context closes the connection
 		}
 		InspectHTTPResp(fn, a.Value, &a)
+		h.connects = c.connectionIn(&a)
 	} else {
-		c.InspectResource(fn, &a, r)
+		if h.resource = c.ResourceFrom(&call.Call); h.resource == nil {
+			return nil
+		}
+		c.InspectResource(fn, &a, h.resource)
+		c.InspectContext(&a, h.resource)
+		if a.given != nil {
+			h.context = slices.Index(fn.Params, a.given) + 1
+		} else if len(a.Assumes) > 0 {
+			h.context = contextUnknown
+		}
 	}
-	if a.HasUnknowns() || !a.HasTransfers() {
-		return false
-	}
-	return !slices.ContainsFunc(a.Releases, func(release ownedAction) bool {
+	if a.Ended || a.HasUnknowns() || !a.HasTransfers() || slices.ContainsFunc(a.Releases, func(release ownedAction) bool {
 		if _, ok := release.Instr.(*ssa.Defer); ok {
 			return true
 		}
 		return slices.ContainsFunc(a.Transfers, func(ret ownedAction) bool {
 			return engine.Reaches(release.Instr, ret.Instr, Never, nil)
 		})
-	})
+	}) {
+		return nil
+	}
+	return h
 }
 
 // Acquired returns the acquisition that call makes, with its value and its error.
