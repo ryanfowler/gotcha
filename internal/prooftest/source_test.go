@@ -1,6 +1,7 @@
 package prooftest
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -109,6 +110,49 @@ func (n *mode) second() bool { if n.name == "b" { return true }; return false }`
 	oneMode("modeargument", `writes(async)`, `!async`, `func writes(async bool) bool { return async }`),
 	oneMode("modeglobal", `current == "a"`, `current == "b"`, ``),
 	oneMode("modeglobalcall", `isCurrent("a")`, `isCurrent("b")`, `func isCurrent(name string) bool { return current == name }`),
+	// An earlier condition gives the value that the later condition reads.
+	decided("", "decidedbefore", `ready := false; if n.on { ready = n.fast }`, ``, `!n.on`, `ready`),
+	decided(report.RuleGoroutineRace, "decidedbeforetext", `text := ""; if n.on { text = n.name }`, ``, `!n.on`, `text == "a"`),
+	decided("", "decidedafter", ``, `ready := false; if n.on { ready = n.fast }`, `!n.on`, `ready`),
+	decided(report.RuleGoroutineRace, "decidedaftertext", ``, `text := ""; if n.on { text = n.name }`, `!n.on`, `text == "a"`),
+	decided("", "decidedlocal", `on := n.on; ready := false; if on { ready = n.fast }`, ``, `!on`, `ready`),
+	decided("", "decidedlocaltext", `on := n.on; text := ""; if on { text = n.name }`, ``, `!on`, `text == "a"`),
+	decided("", "decidedlen", `on := n.on; var list []string; if on { list = strings.Fields(n.name) }`, ``, `!on`, `len(list) > 0`),
+	decided("", "decidedcall", `on := n.isOn(); ready := false; if on { ready = n.fast }`, ``, `!on`, `ready`),
+	decided("", "decidedcallagain", `ready := false; if n.isOn() { ready = n.fast }`, ``, `!n.isOn()`, `ready`),
+	decided(report.RuleGoroutineRace, "decidedparam", `ready := false; if n.on { ready = n.fast }; onto := func(ok bool) bool { return !n.on && ok }`, ``, `onto(ready)`, `true`),
+	decided(report.RuleGoroutineRace, "decidedcallee", `ready := false; if n.on { ready = n.fast }`, ``, `n.offAnd(ready)`, `true`),
+	decided(report.RuleGoroutineRace, "decidedcalleetext", `text := ""; if n.on { text = n.name }`, ``, `n.offAndText(text)`, `true`),
+	decided(report.RuleGoroutineRace, "decidedresult", ``, ``, `!n.on`, `n.ready()`),
+	decided(report.RuleGoroutineRace, "decidedresulttext", ``, ``, `!n.on`, `n.text() == "a"`),
+	decided(report.RuleGoroutineRace, "decidedresultnil", ``, ``, `!n.on`, `n.made() != nil`),
+	decided(report.RuleGoroutineRace, "decidedclosure", `ready := false; if n.on { ready = n.fast }; onto := func() bool { return !n.on && ready }`, ``, `onto()`, `true`),
+	decided("", "decidedloop", `ready := false; for i := 0; i < 3; i++ { if n.on { ready = n.fast } }`, ``, `!n.on`, `ready`),
+	decided(report.RuleGoroutineRace, "decidedlooptext", `text := ""; for i := 0; i < 3; i++ { if n.on { text = n.name } }`, ``, `!n.on`, `text == "a"`),
+	decided(report.RuleGoroutineRace, "decidedswitch", `text := ""; switch { case n.on: text = n.name; default: text = "none" }`, ``, `!n.on`, `text == "a"`),
+	decided(report.RuleGoroutineRace, "decidedcopy", `text := ""; if n.on { text = n.name }; other := text + "b"`, ``, `!n.on`, `other == "ab"`),
+	decided(report.RuleGoroutineRace, "decidednumber", `size := 0; if n.on { size = len(n.name) }`, ``, `!n.on`, `size > 0`),
+	decided(report.RuleGoroutineRace, "decidednumberplus", `size := 0; if n.on { size = len(n.name) }; size++`, ``, `!n.on`, `size > 1`),
+	decided(report.RuleGoroutineRace, "decidedpointer", `var p *mode; if n.on { p = n }`, ``, `!n.on`, `p != nil`),
+	decided(report.RuleGoroutineRace, "decidedpointerfield", `p := &mode{}; if n.on { p = n }`, ``, `!n.on`, `p.fast`),
+	decided(report.RuleGoroutineRace, "decidedfield", `var m mode; if n.on { m.fast = n.fast }`, ``, `!n.on`, `m.fast`),
+	decided(report.RuleGoroutineRace, "decidedfieldpointer", `m := &mode{}; if n.on { m.fast = n.fast }`, ``, `!n.on`, `m.fast`),
+	decided(report.RuleGoroutineRace, "decidedargument", ``, ``, `n.slowAnd(n.fast)`, `true`),
+	decided(report.RuleGoroutineRace, "decidedstore", `if n.on { n.set = n.fast }`, ``, `!n.on`, `n.set`),
+	decided(report.RuleGoroutineRace, "decidedconstructor", `n = newMode(n.on, n.fast)`, ``, `!n.on`, `n.set`),
+	decided(report.RuleGoroutineRace, "decidedobjects", `n = map[bool]*mode{true: {on: true, set: false}, false: {set: n.fast}}[n.on]`, ``, `n.on`, `n.set`),
+	decided(report.RuleGoroutineRace, "decidedconstructorfield", `n = copyMode(n)`, ``, `!n.on`, `n.set`),
+	decided(report.RuleGoroutineRace, "decidedatomic", `if n.on { n.count.Store(int64(len(n.name))) }`, ``, `!n.on`, `n.count.Load() > 0`),
+	decided("", "decidedswap", `ready := false; if n.on { ready = n.fast }`, ``, `ready`, `!n.on`),
+	// Two goroutines need opposite values of one field: one directly, and the other one through a variable.
+	twoSides("", "decidedgoroutine", `if size > 0 { x = 1 }`, `!n.on`),
+	twoSides(report.RuleGoroutineRace, "decidedgoroutinestart", `if !n.on { x = 1 }`, `size > 0`),
+	// The two conditions agree, so the race occurs.
+	agreed("agreedbefore", `size := 0; if n.on { size = len(n.name) }`, `n.on`, `size > 0`),
+	agreed("agreedcallee", `ready := false; if n.on { ready = n.fast }`, `n.onAnd(ready)`, `true`),
+	agreed("agreedstore", `if n.on { n.set = n.fast }`, `n.on`, `n.set`),
+	agreed("agreedconstructor", `n = newMode(n.on, n.fast)`, `n.on`, `n.set`),
+	agreed("agreedother", `size := 0; if n.on { size = len(n.name) }`, `n.fast`, `size > 0`),
 	// A program can change all the fields of a struct together.
 	needsOn("srcwhole", "race", `set(t)`, `func set(t *task) { *t = other[0] }
 var other = []task{{on: true}}`),
@@ -147,6 +191,96 @@ func run(n *mode, name string) {
 }
 
 ` + code + "\n"}}
+}
+
+// twoSides returns a case without a race: size is not 0 only if n.on. The goroutine runs write, and the code that reads x needs reads.
+func twoSides(rule, name, write, reads string) []pathCase {
+	c := decided(rule, name, `size := 0; if n.on { size = len(n.name) }`, "", reads, "true")[0]
+	c.code = strings.Replace(c.code, "\t\tx = 1\n", "\t\t"+write+"\n", 1)
+	return []pathCase{c}
+}
+
+// agreed returns a case with a race; see decided.
+func agreed(name, before, first, second string) []pathCase {
+	c := decided(report.RuleGoroutineRace, name, before, "", first, second)[0]
+	c.shows = "race"
+	c.code = strings.ReplaceAll(c.code, `os.Getenv("NO_MODE")`, `os.Getenv("PATH")`)
+	return []pathCase{c}
+}
+
+// decided returns a case without a race: before and after give a variable a value only if n.on, and the code that reads x needs the
+// conditions first and second, one of which is !n.on.
+func decided(rule, name, before, after, first, second string) []pathCase {
+	return []pathCase{{name: name, rule: rule, code: `
+func demo() {
+	name := os.Getenv("NO_MODE")
+	run(&mode{on: name != "", fast: name != "b", name: name})
+}
+
+type mode struct {
+	on, fast, set bool
+	name          string
+	count         atomic.Int64
+}
+
+func (n *mode) onAnd(ok bool) bool { return n.on && ok }
+
+func (n *mode) isOn() bool { return n.on }
+
+func (n *mode) offAnd(ok bool) bool { return !n.on && ok }
+
+func (n *mode) offAndText(text string) bool { return !n.on && text == "a" }
+
+func (n *mode) slowAnd(ok bool) bool { return !n.fast && ok }
+
+func newMode(on, fast bool) *mode {
+	n := &mode{on: on, fast: fast}
+	if on {
+		n.set = fast
+	}
+	return n
+}
+
+func copyMode(from *mode) *mode {
+	n := &mode{on: from.on, fast: from.fast}
+	if n.on {
+		n.set = n.fast
+	}
+	return n
+}
+
+func (n *mode) ready() bool { return n.on && n.fast }
+
+func (n *mode) text() string {
+	if n.on {
+		return n.name
+	}
+	return ""
+}
+
+func (n *mode) made() *mode {
+	if n.on {
+		return n
+	}
+	return nil
+}
+
+func run(n *mode) {
+	x := 0
+	done := make(chan bool)
+	` + before + `
+	go func() {
+		x = 1
+		done <- true
+	}()
+	` + after + `
+	if ` + first + ` {
+		if ` + second + ` { fmt.Println(x) }
+	}
+	<-done
+	_ = strings.Fields
+}
+`}}
 }
 
 func concat(lists ...[]pathCase) []pathCase {

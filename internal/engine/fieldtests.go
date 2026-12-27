@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"go/constant"
 	"go/token"
 	"maps"
 	"slices"
@@ -25,7 +26,7 @@ func (p *Program) TestsBefore(instr ssa.Instruction) FieldTests {
 	case *ssa.Store:
 		used = placeName(x.Addr)
 	}
-	Conditions(instr, func(branch *ssa.If, holds bool) {
+	necessaryConditions(instr, func(branch *ssa.If, holds bool) {
 		add := func(place, test string) {
 			if place != "" && place != used && !slices.Contains(tests[place], test) {
 				tests[place] = append(tests[place], test)
@@ -54,6 +55,69 @@ func (p *Program) TestsBefore(instr ssa.Instruction) FieldTests {
 		slices.Sort(all)
 	}
 	return tests
+}
+
+// necessaryConditions is Conditions with the conditions around the only assignment that gives a variable the value that a condition needs:
+//
+//	size := 0
+//	if h.on {
+//		size = len(h.name)
+//	}
+//	if size > 0 { // also needs h.on
+func necessaryConditions(instr ssa.Instruction, visit func(branch *ssa.If, holds bool)) {
+	var seen []*ssa.Phi
+	var visitAll func(branch *ssa.If, holds bool)
+	visitAll = func(branch *ssa.If, holds bool) {
+		visit(branch, holds)
+		cond, holds := PeelNot(branch.Cond, holds)
+		x, ok := testedValue(cond).(*ssa.Phi)
+		if !ok || slices.Contains(seen, x) {
+			return
+		}
+		seen = append(seen, x)
+		var from *ssa.BasicBlock
+		for i, edge := range x.Edges {
+			if k, ok := edge.(*ssa.Const); ok && excludes(cond, k, holds) {
+				continue
+			}
+			if from != nil {
+				return
+			}
+			from = x.Block().Preds[i]
+		}
+		if from == nil || x.Block().Dominates(from) {
+			return
+		}
+		end := lastInstr(from)
+		if last, ok := end.(*ssa.If); ok && from.Succs[0] != from.Succs[1] {
+			visitAll(last, from.Succs[0] == x.Block())
+		}
+		Conditions(end, visitAll)
+	}
+	Conditions(instr, visitAll)
+}
+
+// excludes reports whether cond does not have the result holds if the value that it tests is k.
+func excludes(cond ssa.Value, k *ssa.Const, holds bool) bool {
+	compared, ok := cond.(*ssa.BinOp)
+	if !ok {
+		return k.Value != nil && k.Value.Kind() == constant.Bool && constant.BoolVal(k.Value) != holds
+	}
+	x, isConst := compared.X.(*ssa.Const)
+	y := k
+	if !isConst {
+		x = k
+		if y, isConst = compared.Y.(*ssa.Const); !isConst {
+			return false
+		}
+	}
+	switch {
+	case x.IsNil() && y.IsNil():
+		return (compared.Op == token.EQL) != holds
+	case x.Value == nil || y.Value == nil || x.Value.Kind() != y.Value.Kind():
+		return false
+	}
+	return constant.Compare(x.Value, compared.Op, y.Value) != holds
 }
 
 // maxGetters is the number of calls through which TestsBefore follows a value.

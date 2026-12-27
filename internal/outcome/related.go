@@ -56,8 +56,11 @@ func (s *sources) wayInto(from, to ssa.Instruction, stop func(ssa.Instruction) b
 			return s.decide(passed, branch, "", d, q)
 		},
 	})
-	if open != nil || !found || !passed.relates(to.Block()) {
+	if open != nil || !found {
 		return open, found
+	}
+	if !passed.relates(to.Block()) {
+		return s.disagreement(to.Block()), true
 	}
 	s.needs = nil
 	if fromStart {
@@ -72,12 +75,16 @@ func (s *sources) wayInto(from, to ssa.Instruction, stop func(ssa.Instruction) b
 			return open, true
 		}
 	}
-	return search(s.r, w, end, state, Steps[string]{
+	open, found = search(s.r, w, end, state, Steps[string]{
 		Step: func(from, to *ssa.BasicBlock, state string) (string, bool) { return passed.with(state, from, to), true },
 		decide: func(branch *ssa.If, state string, d *draft, q question) [2]Possibility {
 			return s.decide(passed, branch, state, d, q)
 		},
 	})
+	if open == nil && found {
+		open = s.disagreement(to.Block())
+	}
+	return open, found
 }
 
 // relations has the branches of a function that read a state that a different branch also reads. The state of a way has one of these

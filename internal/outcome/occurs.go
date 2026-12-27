@@ -60,10 +60,11 @@ type test struct {
 
 func isTrue(b bool) []test { return []test{{op: token.EQL, value: constant.MakeBool(b)}} }
 
-// source is the answer for one value. needs has the sources of a value that occurs.
+// source is the answer for one value. needs has the sources of a value that occurs, and premises what is then also true; see agree.go.
 type source struct {
-	can   Possibility
-	needs []Source
+	can      Possibility
+	needs    []Source
+	premises []premise
 }
 
 func give(can Possibility) source { return source{can: can} }
@@ -84,7 +85,7 @@ func (s source) and(o source) source {
 	case s.can == Unclear || o.can == Unclear:
 		return give(Unclear)
 	}
-	return source{Possible, slices.Concat(s.needs, o.needs)}
+	return source{Possible, slices.Concat(s.needs, o.needs), slices.Concat(s.premises, o.premises)}
 }
 
 // The limits of one search. All that it did not examine is unclear.
@@ -95,7 +96,8 @@ const (
 	// maxLevel limits the instructions on which a value depends: a store needs a way, and a condition of the way needs a store. A walk
 	// counts for two of them, and a call for one.
 	maxLevel = 6
-	// briefLevel is maxLevel for a brief search, and maxBrief is the number of blocks of a function in which a brief search looks for a way to a value; see Results.BriefDoubtAt.
+	// briefLevel is maxLevel for a brief search, and maxBrief is the number of blocks of a function in which a brief search looks for a
+	// way to a value; see Results.BriefDoubtAt.
 	briefLevel = 2
 	maxBrief   = 30
 )
@@ -490,7 +492,7 @@ func (s *sources) phi(x *ssa.Phi, want []test) source {
 		if !isClear {
 			value.can = min(value.can, Unclear)
 		}
-		if found = found.or(value); found.can == Possible {
+		if found = found.or(s.under(value, chosen(x, i))); found.can == Possible {
 			break
 		}
 	}
@@ -504,7 +506,7 @@ func (s *sources) parameter(x *ssa.Parameter, want []test) source {
 		if arg == nil {
 			return give(Unclear)
 		}
-		return in(s, up, func() source { return s.value(arg, want) })
+		return in(s, up, func() source { return s.given(arg, want) })
 	}
 	calls, known := s.r.prog.CallsOf(fn)
 	if !known && !(s.getsOutside(x) && s.from(x)) {
@@ -523,8 +525,11 @@ func (s *sources) parameter(x *ssa.Parameter, want []test) source {
 		if arg == ssa.Value(x) {
 			continue // the function calls itself
 		}
-		value := in(s, nil, func() source { return s.value(arg, want) })
+		value := in(s, nil, func() source { return s.given(arg, want) })
 		none = none && value.can == Impossible
+		if len(calls) == 1 {
+			found.premises = value.premises
+		}
 		if found.can = min(found.can, max(value.can, Unclear)); found.can == Possible {
 			found.needs = slices.Concat(found.needs, value.needs)
 		}
@@ -736,7 +741,7 @@ func (s *sources) fieldAt(addr *ssa.FieldAddr, load ssa.Value, want []test) sour
 	if !ok {
 		return give(Unclear)
 	}
-	return s.field(key, load, want)
+	return s.under(s.field(key, load, want), selected(addr.X))
 }
 
 // setBefore tells if a function that makes an object sets the field at addr to such a value, and loads it after this.
@@ -874,7 +879,7 @@ func (s *sources) stored(place any, load ssa.Value, want []test) source {
 		if runs.can == Impossible {
 			continue
 		}
-		value := in(s, nil, func() source { return s.value(store.Val, want) }).and(runs)
+		value := s.under(in(s, nil, func() source { return s.given(store.Val, want) }).and(runs), around(store))
 		if value.can == Possible {
 			value.needs = append(slices.Clone(value.needs), Source{store, true})
 			value = s.seen(store, value)
@@ -1104,16 +1109,16 @@ func (s *sources) atomic(call *ssa.Call, want []test) source {
 		}
 		value := give(Unclear)
 		name, args := engine.CalleeOf(&change.Call).Name(), change.Call.Args
-		given := func(i int) source { return in(s, nil, func() source { return s.value(args[i], want) }) }
+		argument := func(i int) source { return in(s, nil, func() source { return s.given(args[i], want) }) }
 		switch {
 		case (strings.HasPrefix(name, "Store") || strings.HasPrefix(name, "Swap")) && len(args) == 2:
-			value = given(1)
+			value = argument(1)
 		case strings.HasPrefix(name, "CompareAndSwap") && len(args) == 3:
-			value = given(2)
+			value = argument(2)
 		case strings.HasPrefix(name, "Add") && len(args) == 2:
-			value = given(1) // the first change of a counter that starts with zero
+			value = argument(1) // the first change of a counter that starts with zero
 		}
-		if value = value.and(runs); value.can == Possible {
+		if value = s.under(value.and(runs), around(change)); value.can == Possible {
 			value.needs = append(slices.Clone(value.needs), Source{change, true})
 			value = s.seen(change, value)
 		}
@@ -1360,7 +1365,7 @@ func (s *sources) returned(call *ssa.Call, callee *ssa.Function, index int, want
 			if !s.fitsOthers(ret, call, index) {
 				value.can = min(value.can, Unclear)
 			}
-			value = value.and(s.passable(ret))
+			value = s.under(value.and(s.passable(ret)), around(ret))
 		}
 		found = found.or(value)
 	}
