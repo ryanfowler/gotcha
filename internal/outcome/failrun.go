@@ -28,7 +28,7 @@ func (f *failures) updateWays(fn *ssa.Function) bool {
 	}
 	// The first search accepts each condition, and thus finds those that can be necessary.
 	var all []facts.FailureNeed
-	s := &runs{view: &view{f: f, fn: fn}, fn: fn, steps: make(map[*ssa.BasicBlock]blockStep)}
+	s := &runs{view: &view{f: f, fn: fn}, fn: fn, steps: make(map[*ssa.BasicBlock]blockStep), sources: make(map[ssa.Value][]place)}
 	s.allows = func(need facts.FailureNeed) bool {
 		if !slices.Contains(all, need) {
 			all = append(all, need)
@@ -38,12 +38,12 @@ func (f *failures) updateWays(fn *ssa.Function) bool {
 	if !s.canFail() {
 		return false
 	}
-	known, steps := make(map[string]bool), s.steps
+	known, first := make(map[string]bool), s
 	works := func(needs []facts.FailureNeed) bool {
 		key := fmt.Sprint(needs)
 		can, ok := known[key]
-		if !ok {
-			s := &runs{view: &view{f: f, fn: fn}, fn: fn, needs: needs, steps: steps}
+		if !ok && len(known) < maxFailureSearches {
+			s := &runs{view: &view{f: f, fn: fn}, fn: fn, needs: needs, steps: first.steps, sources: first.sources}
 			s.allows = s.has
 			can = s.canFail()
 			known[key] = can
@@ -219,11 +219,25 @@ type runs struct {
 	chosen map[string][]choice
 	// steps has the answers of Results.Step for all the searches of one function, or is nil.
 	steps map[*ssa.BasicBlock]blockStep
+	// sources has the answers of sourcesOf for them.
+	sources map[ssa.Value][]place
 }
 
 type blockStep struct {
 	kind  Kind
 	first int
+}
+
+// sourcesOf returns the places that decide the condition; see the function sourcesOf.
+func (s *runs) sourcesOf(cond ssa.Value) []place {
+	places, ok := s.sources[cond]
+	if !ok {
+		places = sourcesOf(cond, func(*ssa.Call) bool { return false })
+		if s.sources != nil {
+			s.sources[cond] = places
+		}
+	}
+	return places
 }
 
 // stepOf is Results.Step for the block b.
@@ -326,7 +340,7 @@ func (s *runs) leadsToError(instr ssa.Instruction) bool {
 	if known, ok := s.results[instr]; ok {
 		return known
 	}
-	after := &runs{variable: s.variable, view: s.view, fn: s.fn, needs: s.needs, steps: s.steps}
+	after := &runs{variable: s.variable, view: s.view, fn: s.fn, needs: s.needs, steps: s.steps, sources: s.sources}
 	if call, ok := instr.(*ssa.Call); ok {
 		s.results[instr] = false
 		after.failed, after.variables = call, s.assignedBy(call)
@@ -412,6 +426,7 @@ func (s *runs) reach(first *ssa.BasicBlock, index int, end func(ssa.Instruction)
 		isStart bool
 	}
 	nodes := make(map[place]*Node[place])
+	ends := false
 	start := place{step{first, ""}, true}
 	work := []place{start}
 next:
@@ -433,10 +448,11 @@ next:
 		for _, instr := range instrs {
 			if ret, ok := instr.(*ssa.Return); ok {
 				node.End = returns && at.block != s.fn.Recover && s.givesFailure(ret, at.step)
+				ends = ends || node.End
 				continue next
 			}
 			if end != nil && end(instr) {
-				node.End = true
+				node.End, ends = true, true
 				continue next
 			}
 		}
@@ -451,7 +467,7 @@ next:
 			work = append(work, to)
 		}
 	}
-	return Sure(nodes)[start]
+	return ends && Sure(nodes)[start]
 }
 
 // kindOf returns who selects the step after at; see Step. blocked is the index of a step that no run takes, or -1.
@@ -576,14 +592,17 @@ func (s *runs) derived(cond ssa.Value, objects bool) bool {
 		return call == s.failed || s.view.canFail(&call.Call) || standard && objects && givesObject(call)
 	}
 	if s.needs == nil { // the search for the possible needs: also those that a call without a failure has
-		for _, at := range sourcesOf(cond, func(*ssa.Call) bool { return false }) {
+		for _, at := range s.sourcesOf(cond) {
 			if p, ok := at.base.(*ssa.Parameter); ok {
 				s.asks(facts.FailureNeed{Kind: facts.NeedsUnknown, Field: at.field}, p)
 			}
 		}
 	}
 	found := standard
-	sources := sourcesOf(cond, fails)
+	sources := s.sourcesOf(cond)
+	if slices.ContainsFunc(sources, func(at place) bool { call, ok := at.base.(*ssa.Call); return ok && fails(call) }) {
+		sources = sourcesOf(cond, fails) // without the arguments of the calls that fail
+	}
 	// The library compares the data of an object, or of a call, with a number or a text that it gets, as ReadString does with the
 	// delimiter. Each result is then possible, also for a constant.
 	object := standard && slices.ContainsFunc(sources, func(at place) bool {

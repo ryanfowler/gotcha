@@ -78,7 +78,10 @@ func Sure[N comparable](nodes map[N]*Node[N]) map[N]bool {
 		}
 	}
 	for {
-		iteration := solve(func(node *Node[N], n N, sure map[N]bool) bool { return loops[n] || step(node, sure) })
+		var iteration map[N]bool
+		if len(loops) > 0 {
+			iteration = solve(func(node *Node[N], n N, sure map[N]bool) bool { return loops[n] || step(node, sure) })
+		}
 		sure := solve(func(node *Node[N], n N, sure map[N]bool) bool {
 			if !loops[n] {
 				return step(node, sure)

@@ -31,7 +31,9 @@ const (
 	maxFailureWays   = 6  // of one function; the other ways are not known
 	maxFailureNeeds  = 32 // conditions that the search for the ways of a function tries
 	maxFailureChoice = 16 // combinations of constants that it tries
-	maxObjectDepth   = 5  // objects that contain each other
+	// maxFailureSearches is the number of searches for the ways of a function. Then, the ways have conditions that are not necessary.
+	maxFailureSearches = 12
+	maxObjectDepth     = 5 // objects that contain each other
 )
 
 // failures has the facts about the functions that a package has or calls.
@@ -46,8 +48,10 @@ type failures struct {
 	globals   map[*ssa.Global][]ssa.Value // the values that the package assigns to its variables
 	kept      keptErrors                  // the errors that it assigns to fields
 
-	// tested has the places that the conditions of a function examine. The rules also ask for them, at the same time.
-	mu     sync.Mutex
+	// asked has the answers of canFail after the end of examine, or is nil. The rules use it and tested at the same time.
+	mu    sync.Mutex
+	asked map[*ssa.CallCommon]bool
+	// tested has the places that the conditions of a function examine.
 	tested map[*ssa.Function]map[place]bool
 }
 
@@ -83,6 +87,7 @@ func exported(given []facts.GivenError) []facts.GivenError {
 
 // examine finds the facts about the functions of the package, and about the wrappers and the instances that they call.
 func (f *failures) examine(r *Results) {
+	defer func() { f.asked = make(map[*ssa.CallCommon]bool) }()
 	f.r = r
 	f.ways = make(map[*ssa.Function][]facts.FailureWay)
 	f.always = make(map[*ssa.Function]*facts.AlwaysFails)
@@ -119,7 +124,7 @@ func (f *failures) examine(r *Results) {
 					continue
 				}
 				callees := []*ssa.Function{call.Common().StaticCallee()}
-				if call.Common().IsInvoke() {
+				if call.Common().IsInvoke() && givesError(call.Common().Signature()) {
 					callees = r.prog.Callees(call)
 				}
 				for _, arg := range call.Common().Args {
@@ -349,7 +354,24 @@ func (f *failures) reachesSystem(fn *ssa.Function) bool {
 
 // CanFail reports whether the call can give an error for a reason outside of the program.
 func (r *Results) CanFail(call *ssa.CallCommon) bool {
-	return r.failures.ask().canFail(call)
+	return r.failures.canFail(call)
+}
+
+// canFail is Results.CanFail. In examine, a later answer can be different.
+func (f *failures) canFail(call *ssa.CallCommon) bool {
+	f.mu.Lock()
+	can, ok := f.asked[call]
+	f.mu.Unlock()
+	if ok {
+		return can
+	}
+	can = f.ask().canFail(call)
+	if f.asked != nil {
+		f.mu.Lock()
+		f.asked[call] = can
+		f.mu.Unlock()
+	}
+	return can
 }
 
 // CanGiveError is CanFail, but also true for a function that always gives an error, such as a method that is not implemented.
@@ -371,7 +393,7 @@ func (f *failures) isOpen(v ssa.Value, test errorTest, seen map[ssa.Value]bool) 
 	seen[v] = true
 	v = engine.LastValue(v)
 	if call := callOf(v); call != nil {
-		return f.ask().canFail(&call.Call) && f.canGive(v, test)
+		return f.canFail(&call.Call) && f.canGive(v, test)
 	}
 	switch x := v.(type) {
 	case *ssa.Phi:
