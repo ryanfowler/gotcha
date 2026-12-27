@@ -38,16 +38,25 @@ func (f *failures) updateWays(fn *ssa.Function) bool {
 	if !s.canFail() {
 		return false
 	}
-	known, first := make(map[string]bool), s
+	type search struct {
+		needs []facts.FailureNeed
+		can   bool
+	}
+	var searches []search
+	first := s
 	works := func(needs []facts.FailureNeed) bool {
-		key := fmt.Sprint(needs)
-		can, ok := known[key]
-		if !ok && len(known) < maxFailureSearches {
-			s := &runs{view: &view{f: f, fn: fn}, fn: fn, needs: needs, steps: first.steps, sources: first.sources}
-			s.allows = s.has
-			can = s.canFail()
-			known[key] = can
+		for _, old := range searches {
+			if slices.Equal(needs, old.needs) {
+				return old.can
+			}
 		}
+		if len(searches) >= maxFailureSearches {
+			return false
+		}
+		s := &runs{view: &view{f: f, fn: fn, wider: first.known}, fn: fn, needs: needs, steps: first.steps, sources: first.sources}
+		s.allows = s.has
+		can := s.canFail()
+		searches = append(searches, search{needs, can})
 		return can
 	}
 	if works(nil) {

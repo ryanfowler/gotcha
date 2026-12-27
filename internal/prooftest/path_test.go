@@ -5474,9 +5474,11 @@ func (memory) RoundTrip(req *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}")), Request: req}, nil
 }
 
-func init() { http.DefaultTransport = memory{} }
-
-func demo() { ask("http://localhost/") }
+// The other cases of the program need the usual transport, so init does not do this.
+func demo() {
+	http.DefaultTransport = memory{}
+	ask("http://localhost/")
+}
 
 func ask(url string) { _, _ = http.Get(url) }
 `},

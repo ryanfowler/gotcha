@@ -25,6 +25,8 @@ type view struct {
 	depth   int
 	// known has the earlier answers of canFail. An answer also depends on the depth.
 	known map[callAt]bool
+	// wider has the answers of a view that allows more, or is nil. A call that cannot fail there cannot fail here.
+	wider map[callAt]bool
 }
 
 type callAt struct {
@@ -81,6 +83,9 @@ func (w *view) canFail(call *ssa.CallCommon) bool {
 		return false
 	}
 	at := callAt{call, w.depth}
+	if can, ok := w.wider[at]; ok && !can {
+		return false
+	}
 	can, ok := w.known[at]
 	if !ok {
 		w.depth++

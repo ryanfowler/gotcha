@@ -32,7 +32,7 @@ const (
 	maxFailureNeeds  = 32 // conditions that the search for the ways of a function tries
 	maxFailureChoice = 16 // combinations of constants that it tries
 	// maxFailureSearches is the number of searches for the ways of a function. Then, the ways have conditions that are not necessary.
-	maxFailureSearches = 12
+	maxFailureSearches = 16
 	maxObjectDepth     = 5 // objects that contain each other
 )
 
