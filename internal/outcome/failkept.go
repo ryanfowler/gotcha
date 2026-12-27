@@ -136,8 +136,8 @@ func (w *view) loadsFailure(instr ssa.Instruction) bool {
 	})
 }
 
-// keepsFailure reports whether the error v is that of a call that can fail. The function that has the call knows the object as inner, and the
-// function of the view knows it as outer.
+// keepsFailure reports whether the error v is that of a call that can fail. The function that has the call knows the object as inner, and
+// the function of the view knows it as outer.
 func (w *view) keepsFailure(v, inner, outer ssa.Value) bool {
 	at := placeOf(inner)
 	fn := inner.Parent()

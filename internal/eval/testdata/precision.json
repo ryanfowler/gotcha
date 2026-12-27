@@ -919,7 +919,8 @@
         "file": "cmd/site-replication.go",
         "symbol": "(*SiteReplicationSys).PeerPolicyMappingHandler",
         "code": "entityName = foundGroupDN.NormDN",
-        "why": "the code only logs the error of the call and then uses the nil result"
+        "why": "the code only logs the error of the call and then uses the nil result",
+        "proven": true
       },
       {
         "rule": "use-after-error",
@@ -955,24 +956,21 @@
         "file": "cmd/ftp-server-driver.go",
         "symbol": "(*ftpDriver).DeleteDir",
         "code": "defer stopFn(0, err)",
-        "why": "The trace of the request never shows the error.",
-        "proven": true
+        "why": "The trace of the request never shows the error."
       },
       {
         "rule": "deferred-nil-error",
         "file": "cmd/ftp-server-driver.go",
         "symbol": "(*ftpDriver).DeleteFile",
         "code": "defer stopFn(0, err)",
-        "why": "The trace of the request never shows the error.",
-        "proven": true
+        "why": "The trace of the request never shows the error."
       },
       {
         "rule": "deferred-nil-error",
         "file": "cmd/ftp-server-driver.go",
         "symbol": "(*ftpDriver).MakeDir",
         "code": "defer stopFn(0, err)",
-        "why": "The trace of the request never shows the error.",
-        "proven": true
+        "why": "The trace of the request never shows the error."
       },
       {
         "rule": "deferred-nil-error",
@@ -986,8 +984,7 @@
         "file": "cmd/ftp-server-driver.go",
         "symbol": "(*ftpDriver).PutFile",
         "code": "defer stopFn(n, err)",
-        "why": "The trace of the request never shows the error.",
-        "proven": true
+        "why": "The trace of the request never shows the error."
       },
       {
         "rule": "deferred-nil-error",
