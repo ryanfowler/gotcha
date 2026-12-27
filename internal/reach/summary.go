@@ -50,6 +50,8 @@ type Summary struct {
 	Serving []string `json:"serving,omitempty"`
 	// Loops holds the functions that wait for events in a loop.
 	Loops []string `json:"loops,omitempty"`
+	// Opposed holds, for each function, the pairs of sides that possibly exclude each other; see opposite.
+	Opposed map[string][]opposite `json:"opposed,omitempty"`
 	// Package is the path of the package of Data.
 	Package string `json:"package"`
 	// Command is true for a package main.
@@ -170,7 +172,9 @@ type entry struct {
 	In    string `json:"in"` // the function that registers or starts Func
 	// Sides names the if statements around the place that registers or starts Func; see sidesOf.
 	Sides string `json:"si,omitempty"`
-	Loop  bool   `json:"l,omitempty"`
+	// Tests are the results of the tests of fields and variables that the code needs to do this.
+	Tests engine.FieldTests `json:"ts,omitempty"`
+	Loop  bool              `json:"l,omitempty"`
 	// Event is true if Func is a goroutine for each connection or message that a server gets.
 	Event bool `json:"c,omitempty"`
 	// Again is true if a goroutine of Loop calls Func again and again.

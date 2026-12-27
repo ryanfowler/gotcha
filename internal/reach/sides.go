@@ -7,6 +7,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
@@ -22,19 +23,56 @@ import (
 
 // sidesOf names the if statements around instr whose result the instruction needs, such as "3+,7-": the number of the block and the result.
 // A statement in a loop has more than one result.
-func sidesOf(prog *engine.Program, instr ssa.Instruction) string {
+func (s *summarizer) sidesOf(instr ssa.Instruction) string {
 	var sides []string
 	engine.Conditions(instr, func(branch *ssa.If, holds bool) {
-		if prog.InLoop(branch) {
+		if s.prog.InLoop(branch) {
 			return
 		}
-		side := "-"
-		if holds {
-			side = "+"
+		sides = append(sides, side(branch, holds))
+		if fn := instr.Parent(); !slices.Contains(s.branches[fn], branch) {
+			s.branches[fn] = append(s.branches[fn], branch)
 		}
-		sides = append(sides, strconv.Itoa(branch.Block().Index)+side)
 	})
 	return strings.Join(sides, ",")
+}
+
+func side(branch *ssa.If, holds bool) string {
+	if holds {
+		return strconv.Itoa(branch.Block().Index) + "+"
+	}
+	return strconv.Itoa(branch.Block().Index) + "-"
+}
+
+// opposite is two sides of different if statements that possibly exclude each other:
+//
+//	if *local {
+//		go s.refresh()
+//	}
+//	if !*local {
+//		http.HandleFunc("/get", s.get)
+//	}
+type opposite [2]string
+
+// opposed returns the pairs of opposite sides in each function.
+func (s *summarizer) opposed() map[string][]opposite {
+	all := make(map[string][]opposite)
+	for fn, branches := range s.branches {
+		var pairs []opposite
+		for i, a := range branches {
+			for _, b := range branches[:i] {
+				for _, holds := range [][2]bool{{true, true}, {true, false}, {false, true}, {false, false}} {
+					if s.outcomes.MayExclude(a, holds[0], b, holds[1]) {
+						pairs = append(pairs, opposite{side(a, holds[0]), side(b, holds[1])})
+					}
+				}
+			}
+		}
+		if id := claim.FuncID(fn); len(pairs) > 0 {
+			all[id] = append(all[id], pairs...)
+		}
+	}
+	return all
 }
 
 // contradict reports whether two results of sidesOf for one function need different results of one if statement.
@@ -52,6 +90,19 @@ func contradict(a, b string) bool {
 	})
 }
 
+// mayContradict reports whether two results of sidesOf for the function fn possibly need different results of related if statements. A side
+// of both does not count, because each of the two has it together with its other sides.
+func (p *Program) mayContradict(fn, a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	first, second := strings.Split(a, ","), strings.Split(b, ",")
+	apart := func(x, y string) bool {
+		return slices.Contains(first, x) && slices.Contains(second, y) && !slices.Contains(first, y) && !slices.Contains(second, x)
+	}
+	return slices.ContainsFunc(p.opposed[fn], func(pair opposite) bool { return apart(pair[0], pair[1]) || apart(pair[1], pair[0]) })
+}
+
 // startKey names the entries that can start a run.
 type startKey struct {
 	handler symID
@@ -65,24 +116,33 @@ type way struct {
 	in string // the function that registers the handler or starts the goroutine
 	// sides has the if statements around each function that runs once: in, and those that lead to it.
 	sides map[string]string
+	tests engine.FieldTests // the results of tests that this needs, in all these functions
 }
 
-// selects reports whether the program starts at most one of the runs a and b.
-func (p *Program) selects(a, b arrival) bool {
-	ways := p.waysTo(startOf(b))
-	return !slices.ContainsFunc(p.waysTo(startOf(a)), func(x way) bool {
-		return slices.ContainsFunc(ways, func(y way) bool { return p.fit(x, y) })
-	})
-}
-
-// fit reports whether one run of the program can start two runs in these ways.
-func (p *Program) fit(a, b way) bool {
-	for fn, sides := range a.sides {
-		if contradict(sides, b.sides[fn]) {
-			return false
+// startsBoth tells if one run of the program can start both of the runs a and b. isSure is false if this is possible only for values that
+// the conditions around the two starts possibly exclude.
+func (p *Program) startsBoth(a, b arrival) (can, isSure bool) {
+	for _, x := range p.waysTo(startOf(a)) {
+		for _, y := range p.waysTo(startOf(b)) {
+			fits, sure := p.fit(x, y)
+			if can = can || fits; fits && sure {
+				return true, true
+			}
 		}
 	}
-	return a.in == b.in || p.commandsOf(a.in).meets(p.commandsOf(b.in))
+	return can, false
+}
+
+// fit is startsBoth for two ways to start a run.
+func (p *Program) fit(a, b way) (can, isSure bool) {
+	isSure = !a.tests.Differ(b.tests)
+	for fn, sides := range a.sides {
+		if contradict(sides, b.sides[fn]) {
+			return false, false
+		}
+		isSure = isSure && !p.mayContradict(fn, sides, b.sides[fn])
+	}
+	return a.in == b.in || p.commandsOf(a.in).meets(p.commandsOf(b.in)), isSure
 }
 
 // waysTo returns the ways to start a run.
@@ -98,14 +158,14 @@ func (p *Program) waysTo(start startKey) []way {
 	}
 	var out []way
 	for _, e := range here(p, entries, func(e entry) string { return e.In }) {
-		w := way{e.In, make(map[string]string)}
-		for fn, sides := e.In, e.Sides; p.runsOnce(fn); {
-			w.sides[fn] = sides
+		w := way{in: e.In, sides: make(map[string]string)}
+		for fn, sides, tests := e.In, e.Sides, e.Tests; p.runsOnce(fn); {
+			w.sides[fn], w.tests = sides, w.tests.With(tests)
 			calls := p.callsOf(fn)
 			if len(calls) == 0 {
 				break
 			}
-			fn, sides = calls[0].Caller, calls[0].Sides
+			fn, sides, tests = calls[0].Caller, calls[0].Sides, calls[0].Tests
 		}
 		out = append(out, w)
 	}

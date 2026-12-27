@@ -1,13 +1,15 @@
 package reach
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/claim"
 )
 
-// TestSelects checks that two runs do not meet if the program starts only one of them.
-func TestSelects(t *testing.T) {
+// TestStartsBoth checks that two runs do not meet if the program starts only one of them, and that there is a doubt if the conditions around the
+// two starts possibly exclude each other.
+func TestStartsBoth(t *testing.T) {
 	const lib = `package lib
 
 import "net/http"
@@ -15,43 +17,66 @@ import "net/http"
 type Store struct{ n int }
 
 var (
+	_       http.Handler
 	Default Store
 	ticks   chan bool
 )
 
-func get(http.ResponseWriter, *http.Request) { Default.get() }
-func loop()                                   { for range ticks { Default.set() } }
-
 func (s *Store) get() int { return s.n }
 func (s *Store) set()     { s.n++ }
+`
+	const starts = `
+func get(http.ResponseWriter, *http.Request) { Default.get() }
+func loop()                                   { for range ticks { Default.set() } }
 
 func Serve() { http.HandleFunc("/get", get) }
 func Work()  { go loop() }
 `
+	const functions = `
+func Get(http.ResponseWriter, *http.Request) { Default.get() }
+func Loop()                                   { for range ticks { Default.set() } }
+`
 	const again = "func start(serve bool) { if serve { lib.Serve() } else { lib.Work() } }"
+	const elsewhere = "func serve() { http.HandleFunc(\"/get\", lib.Get) }\nfunc work() { go lib.Loop() }"
 	for _, tc := range []struct {
 		name, first, second string // the code of two commands; second can be empty
 		more                string // more code of the first command
-		meet                bool
+		meet, doubt         bool
 	}{
 		{name: "both", first: "lib.Serve(); lib.Work()", meet: true},
 		{name: "a selection", first: "if local { lib.Serve() } else { lib.Work() }"},
 		{name: "a return", first: "if local { lib.Serve(); return }; lib.Work()"},
-		{name: "two selections", first: "if local { lib.Serve() }; if !local { lib.Work() }", meet: true}, // the conditions are for package outcome
+		{name: "two selections", first: "if local { lib.Serve() }; if !local { lib.Work() }", meet: true, doubt: true},
+		{name: "one selection of both", first: "if local { lib.Serve() }; if local { lib.Work() }", meet: true},
+		{name: "two selections of different variables", first: "if local { lib.Serve() }; if !long { lib.Work() }", meet: true},
+		{name: "a start in the first of two selections", first: "if !local { lib.Serve() }; if !local { println() }; lib.Work()", meet: true},
+		{name: "two modes", first: `if mode == "a" { lib.Serve() }; if mode == "b" { lib.Work() }`, meet: true, doubt: true},
+		{name: "two selections after one", first: "if local { lib.Serve(); if !local { println() }; lib.Work() }", meet: true},
+		{name: "two selections in two functions", first: "if local { lib.Serve() }; work()", more: "func work() { if !local { lib.Work() } }", meet: true, doubt: true},
+		{name: "one selection in two functions", first: "if local { lib.Serve() }; work()", more: "func work() { if local { lib.Work() } }", meet: true},
+		{name: "a handler of a different package", first: "serve(); work()", more: elsewhere, meet: true},
+		{name: "a selection of a handler of a different package", first: "if local { serve() } else { work() }", more: elsewhere},
+		{name: "two selections of a handler of a different package", first: "if local { serve() }; if !local { work() }", more: elsewhere, meet: true, doubt: true},
 		{name: "a selection in a loop", first: "for range 2 { if local { lib.Serve() } else { lib.Work() } }", meet: true},
 		{name: "a selection in a function", first: "start(local)", more: again},
 		{name: "a selection in a function with two calls", first: "start(true); start(false)", more: again, meet: true},
 		{name: "a second registration", first: "if local { lib.Serve() } else { lib.Work(); lib.Serve() }", meet: true},
 		{name: "two commands", first: "lib.Serve()", second: "lib.Work()"},
+		{name: "two commands with a handler of a different package", first: `http.HandleFunc("/get", lib.Get)`, second: "go lib.Loop()"},
+		{name: "one command with a handler of a different package", first: `http.HandleFunc("/get", lib.Get); go lib.Loop()`, second: "go lib.Loop()", meet: true},
 		{name: "two commands, one with both", first: "lib.Serve()", second: "lib.Work(); lib.Serve()", meet: true},
 		{name: "an init function", first: "lib.Serve()", more: "func init() { lib.Work() }", meet: true},
 		{name: "code that no command runs", first: "if local { lib.Serve() } else { lib.Work() }", more: "func other() { lib.Serve(); lib.Work() }"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			command := func(code string) string {
-				return "package main\n\nimport \"lib\"\n\nvar local = len(lib.Default.String()) > 0\n\nfunc main() { " + code + " }\n"
+				return "package main\n\nimport (\n\"lib\"\n\"net/http\"\n)\n\nvar _ http.Handler\nvar mode = lib.Default.String()\nvar local, long = len(mode) > 0, len(mode) > 1\n\nfunc main() { " + code + " }\n"
 			}
-			files := map[string]string{"lib/lib.go": lib + "\nfunc (s *Store) String() string { return \"\" }\n", "a/main.go": command(tc.first) + tc.more}
+			more := starts
+			if strings.Contains(tc.first+tc.more, "lib.Get") { // the package lib gives its functions to the command
+				more = functions
+			}
+			files := map[string]string{"lib/lib.go": lib + more + "\nfunc (s *Store) String() string { return \"\" }\n", "a/main.go": command(tc.first) + tc.more}
 			packages := []string{"lib", "a"}
 			if tc.second != "" {
 				files["b/main.go"], packages = command(tc.second), append(packages, "b")
@@ -60,9 +85,14 @@ func Work()  { go loop() }
 			for _, pkg := range packages {
 				summaries = append(summaries, analyzeSummary(t, files, pkg))
 			}
-			meet := false
-			for range Join(summaries).meetings(claim.Place{Func: "(*lib.Store).get"}, claim.Place{Func: "(*lib.Store).set"}) {
-				meet = true
+			meet, doubt := false, true
+			p := Join(summaries)
+			for m := range p.meetings(claim.Place{Func: "(*lib.Store).get"}, claim.Place{Func: "(*lib.Store).set"}) {
+				_, isSure := p.startsBoth(m.a, m.b)
+				meet, doubt = true, doubt && !isSure
+			}
+			if doubt = doubt && meet; doubt != tc.doubt {
+				t.Errorf("a doubt about the starts: %v, want %v", doubt, tc.doubt)
 			}
 			if meet != tc.meet {
 				t.Errorf("the runs meet: %v, want %v", meet, tc.meet)

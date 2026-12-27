@@ -111,8 +111,12 @@ func (p *Program) doubts(m meeting, use, change claim.Access) []string {
 		p.ask(use)
 		p.ask(change)
 	}
+	started := ""
+	if _, isSure := p.startsBoth(m.a, m.b); !isSure {
+		started = "The conditions around the starts of the two runs can be true together."
+	}
 	var out []string
-	for _, text := range []string{p.syms.str(m.a.from.doubt), use.Doubt, p.syms.str(m.b.from.doubt), change.Doubt} {
+	for _, text := range []string{p.syms.str(m.a.from.doubt), use.Doubt, p.syms.str(m.b.from.doubt), change.Doubt, started} {
 		if text != "" && !slices.Contains(out, text) {
 			out = append(out, text)
 		}
@@ -247,7 +251,8 @@ func (p *Program) meetings(a, b claim.Place) iter.Seq[meeting] {
 
 // together reports whether two runs can be at the same time.
 func (p *Program) together(x, y arrival) bool {
-	return parallel(x.loop, y.loop) && !(x.single && y.single) && !p.selects(x, y) &&
+	starts, _ := p.startsBoth(x, y)
+	return starts && parallel(x.loop, y.loop) && !(x.single && y.single) &&
 		!(x.first != variableID{} && x.first == y.first && p.sameInstance(x, y, p.syms.str(x.first.root)))
 }
 

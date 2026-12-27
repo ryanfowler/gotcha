@@ -135,6 +135,57 @@ func routes() []string {
 	return []string{"/write"}
 }
 `},
+	{name: "sidesopposite", rule: report.RuleProtectedData, code: books + `
+var onlyRead = time.Now().Year() > 2000
+
+func routes() []string {
+	b := newBook()
+	var paths []string
+	if onlyRead {
+		addReader(b)
+		paths = append(paths, "/read")
+	}
+	if !onlyRead {
+		addWriter(b)
+		paths = append(paths, "/write")
+	}
+	return paths
+}
+` + adders},
+	{name: "sidesoppositeinside", rule: report.RuleProtectedData, code: books + `
+var onlyRead = time.Now().Year() > 2000
+
+func routes() []string {
+	b := newBook()
+	if onlyRead {
+		http.Handle("/read", &reader{b})
+	}
+	return append(writes(b), "/read")
+}
+
+func writes(b *book) []string {
+	if onlyRead {
+		http.HandleFunc("/other", func(http.ResponseWriter, *http.Request) {})
+		return []string{"/other"}
+	}
+	http.Handle("/write", &writer{b})
+	return []string{"/write"}
+}
+`},
+	{name: "sidessame", rule: report.RuleProtectedData, shows: "race", code: books + `
+var isReady = time.Now().Year() > 2000
+
+func routes() []string {
+	b := newBook()
+	if isReady {
+		addReader(b)
+	}
+	if isReady {
+		addWriter(b)
+	}
+	return []string{"/read", "/write"}
+}
+` + adders},
 	{name: "sidesloop", rule: report.RuleProtectedData, shows: "race", code: books + `
 func routes() []string {
 	b := newBook()

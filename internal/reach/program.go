@@ -86,6 +86,7 @@ type Program struct {
 	// makes and once tell how many objects of a type exist; see instances.go.
 	makes    map[string][]making
 	ways     map[startKey][]way           // see Program.waysTo
+	opposed  map[string][]opposite        // see Summary.Opposed
 	runBy    map[string]commandSet        // see Program.commandsOf
 	reflects bool                         // see Summary.Reflects
 	exposed  map[string][]string          // see Summary.Exposed
@@ -217,6 +218,7 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		passed:     make(map[string]bool),
 		makes:      make(map[string][]making),
 		ways:       make(map[startKey][]way),
+		opposed:    make(map[string][]opposite),
 		once:       make(map[string]bool),
 		initial:    make(map[string]int),
 		dynamic:    make(map[string]bool),
@@ -268,6 +270,9 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		maps.Copy(p.fields, s.Fields)
 		for name, ifaces := range s.Exposed {
 			p.exposed[name] = append(p.exposed[name], ifaces...)
+		}
+		for fn, pairs := range s.Opposed {
+			p.opposed[fn] = append(p.opposed[fn], pairs...)
 		}
 		for _, fn := range s.Loops {
 			p.loops[fn] = true
