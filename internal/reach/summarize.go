@@ -399,7 +399,7 @@ func (s *summarizer) handOver(c *call, site ssa.CallInstruction) {
 					add(&c.Results, back)
 				}
 				for j, arg := range site.Common().Args {
-					if refers(arg.Type()) && sourceOf(arg) == from && bornAt(arg, site) {
+					if claim.Refers(arg.Type()) && sourceOf(arg) == from && bornAt(arg, site) {
 						back.In = j
 						if back.Path == "" {
 							back.Type = typeName(arg.Type())
@@ -493,7 +493,7 @@ func returnedIn(v ssa.Value) iter.Seq2[source, handedBack] {
 			if !ok {
 				continue
 			}
-			name, ok := fieldName(engine.Deref(cell.Type()), field.Field)
+			name, ok := claim.FieldName(engine.Deref(cell.Type()), field.Field)
 			if !ok {
 				continue
 			}
@@ -541,7 +541,7 @@ func (s *summarizer) shares(fi *lockset.FuncInfo) {
 		}
 	}
 	for i, param := range fi.Fn.Params {
-		if refers(param.Type()) && (len(ends) == 0 || slices.ContainsFunc(ends, func(end ssa.Instruction) bool { return !fi.NewIfParamAt(i, param, end) })) {
+		if claim.Refers(param.Type()) && (len(ends) == 0 || slices.ContainsFunc(ends, func(end ssa.Instruction) bool { return !fi.NewIfParamAt(i, param, end) })) {
 			s.Shares[id] = append(s.Shares[id], i)
 		}
 	}
@@ -571,11 +571,11 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 	last := 0
 	for i, arg := range args {
 		var obj *claim.Object
-		if o, ok := objectOf(arg, site.Caller); ok && refers(arg.Type()) {
+		if o, ok := claim.ObjectOf(arg, site.Caller); ok && claim.Refers(arg.Type()) {
 			obj, last = &o, i+1
 		}
 		c.Args = append(c.Args, obj)
-		if _, deferred := site.Instr.(*ssa.Defer); deferred || !refers(arg.Type()) {
+		if _, deferred := site.Instr.(*ssa.Defer); deferred || !claim.Refers(arg.Type()) {
 			continue
 		}
 		if site.Async {
@@ -653,7 +653,7 @@ func rootsOf(starter *ssa.Function, args []ssa.Value, at ssa.Instruction) []root
 	params := engine.Frame(starter).Params
 	for _, arg := range args {
 		r := root{Type: typeName(arg.Type()), Of: valueName(arg, launch{at, true})}
-		if o, ok := objectOf(arg, starter); ok && r.Type != "" {
+		if o, ok := claim.ObjectOf(arg, starter); ok && r.Type != "" {
 			if o.Global != "" {
 				r = root{Type: "var " + o.Global, Path: o.Path}
 			} else {
@@ -678,16 +678,6 @@ func (s *summarizer) sharedFrame(start ssa.CallInstruction, fn *ssa.Function, fr
 		}
 	}
 	return shared
-}
-
-// refers reports whether a value of type t leads to an object that other code
-// can share.
-func refers(t types.Type) bool {
-	switch t.Underlying().(type) {
-	case *types.Pointer, *types.Interface, *types.Map, *types.Slice, *types.Struct:
-		return true // the copy of a struct has the same maps and pointers
-	}
-	return false
 }
 
 // methodKey names a method by the things that decide whether a type has it. The
@@ -979,7 +969,7 @@ func (s *summarizer) connection(store *ssa.Store) {
 // typeName names the type of a shared object, or returns "" for a value that
 // each run has for itself.
 func typeName(t types.Type) string {
-	if !refers(t) || isController(engine.Deref(t)) {
+	if !claim.Refers(t) || isController(engine.Deref(t)) {
 		return ""
 	}
 	return nameOf(engine.Deref(t))

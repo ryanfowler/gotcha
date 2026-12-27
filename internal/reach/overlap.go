@@ -79,12 +79,12 @@ func (p *Program) meet(c *claim.Claim) overlap {
 // meet. meetings already leaves out the runs that have different objects, or that cannot
 // be at the same time.
 func (p *Program) shown(m meeting, use, change claim.Access) claim.Shown {
-	element, after := hasElement(p.syms.str(m.a.path)), m.a.after
+	element, after := claim.HasElement(p.syms.str(m.a.path)), m.a.after
 	// The rule compared the locks of the two functions. The callers can also hold a lock that the other run holds.
 	excluded := m.a.held.Meets(m.b.held.With(change.Locks)) || m.b.held.Meets(use.Locks)
 	if use.Also != nil {
 		_, second := p.second(m.a, use)
-		element, after = element || hasElement(second), max(after, m.b.after)
+		element, after = element || claim.HasElement(second), max(after, m.b.after)
 	}
 	same := p.sameInstance(m.a, m.b, p.syms.str(m.a.root))
 	if use.Also != nil && same {
@@ -221,7 +221,7 @@ func (p *Program) second(a arrival, access claim.Access) (root, path string) {
 	if access.Also.Global != "" {
 		return "var " + access.Also.Global, access.Also.Path
 	}
-	return p.nearest(p.syms.str(a.start), join(p.syms.str(a.base), access.Also.Path))
+	return p.nearest(p.syms.str(a.start), claim.Join(p.syms.str(a.base), access.Also.Path))
 }
 
 // sameLocks reports whether two runs that meet at one lock also have the same second lock.
@@ -287,7 +287,7 @@ func (p *Program) findArrivals(at claim.Place) []arrival {
 			o.start = p.syms.id(root)
 		case at.Object.Global == "" && int32(at.Object.Param) == b.param:
 			o.start, o.base = b.root, b.path
-			root, path = p.nearest(p.syms.str(b.root), join(p.syms.str(b.path), at.Object.Path))
+			root, path = p.nearest(p.syms.str(b.root), claim.Join(p.syms.str(b.path), at.Object.Path))
 		default:
 			continue
 		}

@@ -1,9 +1,11 @@
-package reach
+package claim
 
 import (
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
 // givesOnce reports whether only one call of a function gets the object v that ret
@@ -46,7 +48,7 @@ func givesOnce(v ssa.Value, ret *ssa.Return, depth int) bool {
 // claims reports whether the store sets a flag of the object v that was not set.
 func claims(store *ssa.Store, v ssa.Value) bool {
 	flag, ok := store.Addr.(*ssa.FieldAddr)
-	return ok && flag.X == v && isTrue(store.Val) && freeCheck(store) != nil
+	return ok && flag.X == v && engine.IsTrue(store.Val) && engine.FreeCheck(store) != nil
 }
 
 // drops reports whether rest is the queue without its first or its last element.
@@ -108,5 +110,5 @@ func sameObject(a, b ssa.Value, depth int) bool {
 	}
 	x, ok := resolve(a, a.Parent(), depth+1)
 	y, same := resolve(b, b.Parent(), depth+1)
-	return ok && same && x == y && !hasElement(x.Path)
+	return ok && same && x == y && !HasElement(x.Path)
 }

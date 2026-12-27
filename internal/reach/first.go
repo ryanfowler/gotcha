@@ -76,7 +76,7 @@ func (f firsts) call(fi *lockset.FuncInfo, at ssa.Instruction) *claim.Object {
 // staysSet reports whether no code of the package removes the value of a field that has one.
 func (f firsts) staysSet(field *types.Var) bool {
 	for _, set := range f.flags[field] {
-		if store, ok := set.At().(*ssa.Store); !set.Private && (!ok || !isTrue(store.Val) && !engine.NeverNil(store.Val, store)) {
+		if store, ok := set.At().(*ssa.Store); !set.Private && (!ok || !engine.IsTrue(store.Val) && !engine.NeverNil(store.Val, store)) {
 			return false
 		}
 	}
@@ -98,8 +98,8 @@ func (f firsts) once(at ssa.CallInstruction) *claim.Object {
 
 // variable names the variable at addr, or returns nil. An element has no name of its own.
 func variable(addr ssa.Value, fn *ssa.Function) *claim.Object {
-	object, ok := objectOf(addr, fn)
-	if !ok || hasElement(object.Path) {
+	object, ok := claim.ObjectOf(addr, fn)
+	if !ok || claim.HasElement(object.Path) {
 		return nil
 	}
 	return &object

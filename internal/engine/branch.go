@@ -390,3 +390,27 @@ func Origin(v ssa.Value) ssa.Value {
 	}
 	return v
 }
+
+// FreeCheck returns the instruction that reads the variable of store, if store runs only if the variable was false.
+func FreeCheck(store *ssa.Store) (read ssa.Instruction) {
+	field, ok := store.Addr.(*ssa.FieldAddr)
+	if !ok {
+		return nil
+	}
+	Conditions(store, func(branch *ssa.If, holds bool) {
+		load, ok := branch.Cond.(*ssa.UnOp)
+		if !ok || holds || load.Op != token.MUL {
+			return
+		}
+		if from, ok := load.X.(*ssa.FieldAddr); ok && from.X == field.X && from.Field == field.Field {
+			read = load
+		}
+	})
+	return read
+}
+
+// IsTrue reports whether v is the constant true.
+func IsTrue(v ssa.Value) bool {
+	c, ok := v.(*ssa.Const)
+	return ok && c.Value != nil && c.Value.Kind() == constant.Bool && constant.BoolVal(c.Value)
+}

@@ -314,7 +314,7 @@ func (h handedBack) within(o root) root {
 	if h.Type == "" {
 		return o
 	}
-	return root{Type: h.Type, Path: join(h.Path, o.Path)}
+	return root{Type: h.Type, Path: claim.Join(h.Path, o.Path)}
 }
 
 // method is a method of a type that the package converts to an interface.

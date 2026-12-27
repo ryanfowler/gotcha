@@ -355,9 +355,9 @@ func (p *Program) starts(a claim.Place, locked bool) []starting {
 		if a.Object.Global != "" {
 			run.object = root{Type: "var " + a.Object.Global, Path: a.Object.Path}
 		} else if i := a.Object.Param; i < len(frame) && frame[i].Type != "" {
-			run.object = root{Type: frame[i].Type, Path: join(frame[i].Path, a.Object.Path)}
+			run.object = root{Type: frame[i].Type, Path: claim.Join(frame[i].Path, a.Object.Path)}
 		}
-		if run.object.Type != "" && !hasElement(run.object.Path) {
+		if run.object.Type != "" && !claim.HasElement(run.object.Path) {
 			out = append(out, run)
 		}
 	}
@@ -391,8 +391,8 @@ func before(c incoming, o claim.Object) (claim.Object, bool) {
 	}
 	from := *c.Args[o.Param]
 	if o.Param == 0 {
-		from.Path = join(from.Path, c.recv)
+		from.Path = claim.Join(from.Path, c.recv)
 	}
-	from.Path = join(from.Path, o.Path)
+	from.Path = claim.Join(from.Path, o.Path)
 	return from, !tooLong(from.Path)
 }

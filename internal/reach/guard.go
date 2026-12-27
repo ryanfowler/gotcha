@@ -185,7 +185,7 @@ func reserves(fn *ssa.Function, depth int) bool {
 		if !ok || result.Value == nil {
 			return false
 		}
-		if !isTrue(result) {
+		if !engine.IsTrue(result) {
 			continue
 		}
 		gives = true
@@ -218,10 +218,10 @@ func setsFreeFlag(fn *ssa.Function) (sets []*ssa.Store) {
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			store, ok := instr.(*ssa.Store)
-			if !ok || !isTrue(store.Val) {
+			if !ok || !engine.IsTrue(store.Val) {
 				continue
 			}
-			read := freeCheck(store)
+			read := engine.FreeCheck(store)
 			if read != nil && slices.ContainsFunc(locks, func(lock ssa.Instruction) bool {
 				return engine.Dominates(lock, read) && !slices.ContainsFunc(unlocks, func(unlock ssa.Instruction) bool {
 					return engine.MayPrecede(lock, unlock, nil) && engine.MayPrecede(unlock, store, nil)
@@ -232,24 +232,6 @@ func setsFreeFlag(fn *ssa.Function) (sets []*ssa.Store) {
 		}
 	}
 	return sets
-}
-
-// freeCheck returns the instruction that reads the variable of store, if store runs only if the variable was false.
-func freeCheck(store *ssa.Store) (read ssa.Instruction) {
-	field, ok := store.Addr.(*ssa.FieldAddr)
-	if !ok {
-		return nil
-	}
-	engine.Conditions(store, func(branch *ssa.If, holds bool) {
-		load, ok := branch.Cond.(*ssa.UnOp)
-		if !ok || holds || load.Op != token.MUL {
-			return
-		}
-		if from, ok := load.X.(*ssa.FieldAddr); ok && from.X == field.X && from.Field == field.Field {
-			read = load
-		}
-	})
-	return read
 }
 
 // removes reports whether fn, or a function of the package that it calls, deletes

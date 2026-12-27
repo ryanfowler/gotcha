@@ -1,7 +1,6 @@
 package reach
 
 import (
-	"go/constant"
 	"go/types"
 	"slices"
 
@@ -95,9 +94,9 @@ func (f flags) single(fi *lockset.FuncInfo, start ssa.Instruction, fn *ssa.Funct
 		for _, t := range f[test.Var] {
 			store, ok := t.At().(*ssa.Store)
 			switch {
-			case ok && t.Fn == fi.Fn && isTrue(store.Val):
+			case ok && t.Fn == fi.Fn && engine.IsTrue(store.Val):
 				isSet = isSet || engine.Dominates(store, start) && inOneSection(fi, test, t)
-			case t.Private || ok && isTrue(store.Val) || within(t.Fn, fn):
+			case t.Private || ok && engine.IsTrue(store.Val) || within(t.Fn, fn):
 			default:
 				return // other code can clear the flag during the run
 			}
@@ -105,11 +104,6 @@ func (f flags) single(fi *lockset.FuncInfo, start ssa.Instruction, fn *ssa.Funct
 		found = isSet
 	})
 	return found
-}
-
-func isTrue(v ssa.Value) bool {
-	c, ok := v.(*ssa.Const)
-	return ok && c.Value != nil && c.Value.Kind() == constant.Bool && constant.BoolVal(c.Value)
 }
 
 // within reports whether fn is outer or a function literal in outer.

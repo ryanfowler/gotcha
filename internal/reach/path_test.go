@@ -23,9 +23,9 @@ func TestExpression(t *testing.T) {
 }
 
 func TestTooLong(t *testing.T) {
-	path := strings.Repeat("a.", maxDepth-1) + "a"
-	if tooLong(path) || !tooLong(join(path, "a")) {
-		t.Errorf("the longest path does not have %d steps", maxDepth)
+	path := strings.Repeat("a.", claim.MaxDepth-1) + "a"
+	if tooLong(path) || !tooLong(claim.Join(path, "a")) {
+		t.Errorf("the longest path does not have %d steps", claim.MaxDepth)
 	}
 }
 

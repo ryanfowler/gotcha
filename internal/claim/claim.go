@@ -20,7 +20,7 @@ import (
 type Object struct {
 	Param  int    `json:"p,omitempty"`
 	Global string `json:"g,omitempty"` // the package variable, or "" for a parameter
-	// Path has the names of the fields, with dots between them. In package reach, the step
+	// Path has the names of the fields, with dots between them. With ObjectOf, the step
 	// "[*]" also leads to an element of a map or a slice.
 	Path string `json:"o,omitempty"`
 }
