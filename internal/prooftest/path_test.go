@@ -7302,7 +7302,7 @@ func load(name string) (*config, error) {
 }
 
 func demo() {
-	name := os.TempDir() + "/gotcha-nil-literal"
+	name := os.TempDir() + fmt.Sprint("/gotcha-nil-literal-", os.Getpid())
 	if err := os.WriteFile(name, nil, 0o600); err != nil {
 		return
 	}
