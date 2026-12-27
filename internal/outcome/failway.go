@@ -985,16 +985,34 @@ func (f *failures) testedIn(fn *ssa.Function) map[place]bool {
 // sourcesOf returns the places that decide the value v. The arguments of a call decide its results, unless outside is true for it.
 func sourcesOf(v ssa.Value, outside func(*ssa.Call) bool) []place {
 	var out []place
-	seen := make(map[ssa.Value]bool)
+	// Bit 1 marks a visited value; bit 2 marks an expanded base so distinct
+	// wrappers sharing one base do not walk its inputs again.
+	seen := make(map[ssa.Value]uint8)
 	var visit func(v ssa.Value)
 	visit = func(v ssa.Value) {
-		if v == nil || seen[v] {
+		if v == nil || seen[v]&1 != 0 {
 			return
 		}
-		seen[v] = true
+		seen[v] |= 1
 		at := placeOf(v)
 		switch x := at.base.(type) {
 		case *ssa.Const, *ssa.Builtin, *ssa.Function:
+			return
+		case *ssa.Call:
+			out = append(out, at)
+			if outside(x) {
+				return
+			}
+		case *ssa.BinOp, *ssa.UnOp, *ssa.Phi, *ssa.MakeInterface, *ssa.Lookup, *ssa.Extract, *ssa.Next:
+		default:
+			out = append(out, at)
+			return
+		}
+		if seen[at.base]&2 != 0 {
+			return
+		}
+		seen[at.base] |= 2
+		switch x := at.base.(type) {
 		case *ssa.BinOp:
 			visit(x.X)
 			visit(x.Y)
@@ -1014,10 +1032,6 @@ func sourcesOf(v ssa.Value, outside func(*ssa.Call) bool) []place {
 		case *ssa.Next:
 			visit(x.Iter.(*ssa.Range).X)
 		case *ssa.Call:
-			out = append(out, at)
-			if outside(x) {
-				return
-			}
 			if x.Call.IsInvoke() {
 				visit(x.Call.Value) // an unknown object
 				return
@@ -1028,8 +1042,6 @@ func sourcesOf(v ssa.Value, outside func(*ssa.Call) bool) []place {
 			if x.Call.StaticCallee() == nil {
 				visit(x.Call.Value)
 			}
-		default:
-			out = append(out, at)
 		}
 	}
 	visit(v)
