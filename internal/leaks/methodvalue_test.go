@@ -92,7 +92,7 @@ func A(w http.ResponseWriter, r *http.Request, db *sql.DB, mu *sync.RWMutex, wg 
 	y := http.DefaultClient.Do
 	y(r)
 	z := http.DefaultClient.Get
-	z("x")
+	z("x") // want "HTTP response body from p.go:[0-9]+ is not closed"
 }
 
 func B(ctx context.Context, f *os.File, rows *sql.Rows, u *url.URL, srv *http.Server) {

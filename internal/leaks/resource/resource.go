@@ -40,11 +40,6 @@ func CheckResources(c *inspect.Checker) {
 func checkResource(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, r *inspect.Resource) {
 	source := engine.CalleeOf(&call.Call).Name()
 	a := inspect.Acquired(call)
-	if a.Value == nil {
-		c.TraceAt(call.Pos(), "resource-leak: %s from %s silent (disproven: return value ignored)", r.Name, source)
-		return
-	}
-	a.Unused = len(*a.Value.Referrers()) == 0
 	if a.Unused && r == inspect.OpenReader {
 		c.TraceAt(call.Pos(), "resource-leak: %s from %s silent (the code does not use the reader, so it can know that there is nothing to read)", r.Name, source)
 		return
@@ -82,7 +77,7 @@ func checkResource(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, r *insp
 		where = " at " + c.At(pos)
 		evidence = append(evidence, report.Evidence{Pos: pos, Label: "the function can return here without a call of " + strings.Join(r.Releases, " or "), Kind: report.StepConflict})
 	}
-	fix := r.Fix
+	fix := r.FixFor(&a)
 	if a.HasTransfers() || a.HasUnknowns() {
 		fix = "call " + strings.Join(r.Releases, " or ") + " before returning on this path"
 	}

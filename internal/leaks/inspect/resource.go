@@ -22,6 +22,14 @@ type Resource struct {
 	Fix    string
 }
 
+// FixFor returns the correction for a, a leak of r. Code that ignores a result set usually wants no result.
+func (r *Resource) FixFor(a *Acquisition) string {
+	if a.Unused && (r == Rows || r == PgxRows) {
+		return r.Fix + "; use Exec for a statement without a result"
+	}
+	return r.Fix
+}
+
 var (
 	file        = &Resource{"file", []string{"Close"}, "", nil, "call defer Close after the error check"}
 	rootDir     = &Resource{"root directory", []string{"Close"}, "", nil, "call defer Close after the error check"}
@@ -31,6 +39,8 @@ var (
 	packetConn  = &Resource{"packet connection", []string{"Close"}, "", nil, "call defer conn.Close() after the error check"}
 	netListener = &Resource{"network listener", []string{"Close"}, "", nil, "call defer ln.Close() after the error check"}
 	Rows        = &Resource{"result set", []string{"Close"}, "Next", []string{"Err"}, "call defer rows.Close() after the error check"}
+	// A sql.Row keeps its result set and the connection until Scan. Its method Err does not release them.
+	row         = &Resource{"row", []string{"Scan"}, "", []string{"Err"}, "call Scan, which also closes the row; use Exec for a statement without a result"}
 	statement   = &Resource{"prepared statement", []string{"Close"}, "", nil, "call defer Close after the error check"}
 	Transaction = &Resource{"transaction", []string{"Commit", "Rollback"}, "", nil, "call defer tx.Rollback() after the error check; it does nothing after a Commit"}
 )
@@ -60,8 +70,9 @@ var (
 )
 
 // Acquirers maps a function to the resource that it returns. The end of a
-// transaction also closes its result sets and statements, so the methods of
-// sql.Tx are not here.
+// transaction also closes its result sets, rows, and statements, so the methods of
+// sql.Tx are not here. A function that does not end the transaction has a finding
+// about the transaction itself.
 var Acquirers = engine.NewFuncTable(map[string]*Resource{
 	"os.Open":             file,
 	"os.Create":           file,
@@ -103,18 +114,23 @@ var Acquirers = engine.NewFuncTable(map[string]*Resource{
 	"(*crypto/tls.Dialer).DialContext": netConn,
 	"crypto/tls.Listen":                netListener,
 
-	"(*database/sql.DB).Conn":             dbConn,
-	"(*database/sql.DB).Query":            Rows,
-	"(*database/sql.DB).QueryContext":     Rows,
-	"(*database/sql.Conn).QueryContext":   Rows,
-	"(*database/sql.Stmt).Query":          Rows,
-	"(*database/sql.Stmt).QueryContext":   Rows,
-	"(*database/sql.DB).Prepare":          statement,
-	"(*database/sql.DB).PrepareContext":   statement,
-	"(*database/sql.Conn).PrepareContext": statement,
-	"(*database/sql.DB).Begin":            Transaction,
-	"(*database/sql.DB).BeginTx":          Transaction,
-	"(*database/sql.Conn).BeginTx":        Transaction,
+	"(*database/sql.DB).Conn":              dbConn,
+	"(*database/sql.DB).Query":             Rows,
+	"(*database/sql.DB).QueryContext":      Rows,
+	"(*database/sql.Conn).QueryContext":    Rows,
+	"(*database/sql.Stmt).Query":           Rows,
+	"(*database/sql.Stmt).QueryContext":    Rows,
+	"(*database/sql.DB).QueryRow":          row,
+	"(*database/sql.DB).QueryRowContext":   row,
+	"(*database/sql.Conn).QueryRowContext": row,
+	"(*database/sql.Stmt).QueryRow":        row,
+	"(*database/sql.Stmt).QueryRowContext": row,
+	"(*database/sql.DB).Prepare":           statement,
+	"(*database/sql.DB).PrepareContext":    statement,
+	"(*database/sql.Conn).PrepareContext":  statement,
+	"(*database/sql.DB).Begin":             Transaction,
+	"(*database/sql.DB).BeginTx":           Transaction,
+	"(*database/sql.Conn).BeginTx":         Transaction,
 
 	"io/ioutil.TempFile":                                 file,
 	"debug/elf.Open":                                     file,
@@ -195,7 +211,7 @@ func (c *Checker) ResourceFrom(call *ssa.CallCommon) *Resource {
 	}
 	if fn := call.StaticCallee(); fn != nil {
 		if r, ok := Acquirers.Of(fn); ok {
-			if r == gormTransaction && isNested(call) || r == Rows && isTransactionStatement(call.Args[0]) {
+			if r == gormTransaction && isNested(call) || (r == Rows || r == row) && isTransactionStatement(call.Args[0]) {
 				return nil
 			}
 			return r
@@ -269,9 +285,16 @@ func (c *Checker) InspectResource(fn *ssa.Function, a *Acquisition, r *Resource)
 		phiScopes:   make(map[*ssa.Phi]*phiScope),
 		visitedFn:   map[*ssa.Function]bool{fn: true},
 	}
-	uses.visit(a.Value, true)
-	if r == statement || r == brokerChannel {
-		a.addCloses(a.Call.Call.Args[0])
+	if a.Value != nil {
+		uses.visit(a.Value, true)
+	}
+	if r != statement && r != brokerChannel {
+		return
+	}
+	if maker := a.Call.Call.Args[0]; engine.PointsTo(maker.Type(), "database/sql.Conn") {
+		a.inspectPooled(fn, maker)
+	} else {
+		a.addCloses(maker)
 	}
 }
 
@@ -375,6 +398,8 @@ type resourceUses struct {
 	// inMethod is true in a method of the resource and in the functions that it calls. A
 	// method can use the fields of its receiver, and this does not keep the receiver.
 	inMethod bool
+	// inSlice is true for an element of a slice.
+	inSlice bool
 }
 
 // The number of nested calls that classifyHelperCall follows. The methods of a resource
@@ -466,6 +491,9 @@ func (u *resourceUses) visit(v ssa.Value, own bool) {
 				u.acquisition.AddUnknown(x, u.activePhi)
 			}
 		case *ssa.Store:
+			if own && x.Val == v && u.staysInSlice(x) {
+				continue
+			}
 			cell, ok := x.Addr.(*ssa.Alloc)
 			if !ok || x.Val != v || SoleAllocStore(u.fn, cell) != x {
 				u.acquisition.AddUnknown(x, u.activePhi)
@@ -491,6 +519,24 @@ func (u *resourceUses) visit(v ssa.Value, own bool) {
 			u.acquisition.AddUnknown(ref, u.activePhi)
 		}
 	}
+}
+
+// staysInSlice reports whether store only puts the resource into a slice of the function, and no use of an element releases it or gives it away.
+func (u *resourceUses) staysInSlice(store *ssa.Store) bool {
+	if u.inSlice {
+		return false
+	}
+	elements, private := elementsOfSlice(store)
+	if !private {
+		return false
+	}
+	uses, acq := *u, Acquisition{}
+	uses.acquisition, uses.activePhi, uses.implicitRelease, uses.inSlice = &acq, nil, false, true
+	uses.seen, uses.phiScopes = make(map[ssa.Value]bool), make(map[*ssa.Phi]*phiScope)
+	for _, element := range elements {
+		uses.visit(element, true)
+	}
+	return !uses.implicitRelease && len(acq.Releases)+len(acq.Transfers)+len(acq.Unknowns) == 0
 }
 
 func (u *resourceUses) isRelease(call *ssa.CallCommon, v ssa.Value) bool {
@@ -658,7 +704,7 @@ func (u *resourceUses) call(x *ssa.Call, v ssa.Value, own bool) {
 			u.visit(x, false)
 		case own && u.Resource == zipReader && name == "Open":
 			u.visit(x, false) // the opened fs.File reads from the zip reader
-		case own && (name == "Fd" || name == "File" || name == "SyscallConn" || name == "NextResultSet" || name == "Stmt" || name == "NetConn" || name == "UnderlyingConn"):
+		case own && (name == "Fd" || name == "File" || name == "SyscallConn" || name == "NextResultSet" || name == "NetConn" || name == "UnderlyingConn"):
 			// Conservatively treat raw FD/connection handoff (including File(),
 			// e.g. UnixListener socket lifecycle) as escaping.
 			u.acquisition.AddUnknown(x, u.activePhi)

@@ -1933,6 +1933,14 @@ The analysis changed in these ways:
 - The end of a context closes the rows of `database/sql` and rolls back its transactions, but it does not release a connection or a
   statement. `resource-leak` and `http-body-leak` now use one search for this end. They give no finding if the function always causes the
   end, and a proof if the context surely never ends. A test with a counting driver compares about 50 functions with what really occurs.
+- A call with a context that already ended gives only an error, so these two rules no longer report it. This includes a time limit in the
+  past. An unrelated `defer cancel()` does not hide a leak.
+- `resource-leak` also finds a `QueryRow` without `Scan`, a transaction that the code uses with `tx.Stmt`, a statement that stays open
+  after the close of its `sql.Conn`, and values that only a slice of the function keeps.
+- A call as a statement, such as `db.Query("x")` or `http.Get(url)`, now has a finding. Before, only the form with blank variables had
+  one. A garbage collection closes an ignored file, but not a result set, a transaction, a statement, or a response.
+- The client of a method value, as in `get := client.Get`, is now unknown. Before, the rule could prove a leak for a client with a time
+  limit. The findings of the corpus did not change.
 - `nil-result-use` gives no proof if a caller already knows that the value exists.
 - `deferred-nil-error` is `proven` only if the deferred code surely uses the error for an effect. `lost-deferred-error` has no proof if an
   earlier call possibly released the same object and the deferred code selects some errors. The corpus did not change.

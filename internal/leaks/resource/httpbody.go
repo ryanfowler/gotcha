@@ -36,11 +36,10 @@ func CheckHTTPBodyLeaks(c *inspect.Checker) {
 
 func checkHTTPRespCall(c *inspect.Checker, fn *ssa.Function, call *ssa.Call) {
 	got := inspect.Acquired(call)
-	if got.Value == nil {
-		return
+	var bodyVals []ssa.Value
+	if got.Value != nil {
+		bodyVals, got.Unused = inspect.InspectHTTPResp(fn, got.Value, &got)
 	}
-	bodyVals, respUnused := inspect.InspectHTTPResp(fn, got.Value, &got)
-	got.Unused = respUnused
 	isNoBody := func(val ssa.Value) bool {
 		load, ok := inspect.MadeFrom(val).(*ssa.UnOp)
 		if !ok || load.Op != token.MUL {
