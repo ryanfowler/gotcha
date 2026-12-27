@@ -397,7 +397,7 @@ func (d *draft) isAboutRequest(q question) bool {
 		case asksNumber:
 			sent := d.numbers(part)
 			if key.s == partLength {
-				sent = sent.and(numbers{{0, 1 << 40}})
+				sent = sent.and(numbers{{-1, 1 << 40}}) // -1 is for a body without a known length
 			}
 			if len(sent.and(q.nums)) == 0 || len(sent.and(q.nums.others())) == 0 {
 				return false

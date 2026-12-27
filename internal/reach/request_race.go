@@ -59,7 +59,7 @@ func (p *Program) Races(rules map[string]bool) []report.Finding {
 }
 
 // race returns a finding of the rule for the first write to d that two requests
-// make at the same time. Such a write competes with itself. A write that needs no assumption comes before the others.
+// make at the same time. Such a write competes with itself. The write with the fewest assumptions is the best one.
 func (p *Program) race(d packageDatum, rule string) (report.Finding, bool) {
 	var best report.Finding
 	found := false
@@ -94,7 +94,7 @@ func (p *Program) race(d packageDatum, rule string) (report.Finding, bool) {
 			if len(f.Assumptions) == 0 {
 				return f, true
 			}
-			if !found {
+			if !found || len(f.Assumptions) < len(best.Assumptions) {
 				best, found = f, true
 			}
 		}
@@ -141,7 +141,7 @@ func (p *Program) raceWithGoroutine(d packageDatum) (report.Finding, bool) {
 				if len(f.Assumptions) == 0 {
 					return f, true
 				}
-				if !found {
+				if !found || len(f.Assumptions) < len(best.Assumptions) {
 					best, found = f, true
 				}
 			}

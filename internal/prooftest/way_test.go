@@ -1340,6 +1340,22 @@ func (s *state) start() {
 	s.n++
 }
 `},
+	{name: "waylength", rule: report.RuleRequestRace, shows: "race", code: asks + `
+func demo() {
+	s := &server{}
+	http.HandleFunc("/", s.handle)
+	ask("POST", "/")
+}
+
+type server struct{ n int }
+
+func (s *server) handle(w http.ResponseWriter, r *http.Request) {
+	if r.ContentLength > 1000 || r.ContentLength == -1 {
+		return
+	}
+	s.n++
+}
+`},
 	{name: "waylog", code: `
 func demo() {
 	all := func(_, _ string) (bool, error) { return true, nil }
