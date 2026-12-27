@@ -304,6 +304,22 @@ func (s *Suite) FinishPartial(findings []claim.Finding, summaries []*reach.Summa
 	return s.finish(findings, reach.JoinPartial(summaries))
 }
 
+// Examine completes the summary of a package after its analysis, when the program still has the code of the package. findings are those of the
+// package. See reach.Summary.Examine.
+func (s *Suite) Examine(findings []claim.Finding, summary *reach.Summary) {
+	if !s.usesRuns() {
+		return
+	}
+	summary.Examine(findings, func(p *reach.Program) { s.finish(findings, p) })
+}
+
+// usesRuns reports whether a selected rule asks which runs of the program make two accesses at the same time.
+func (s *Suite) usesRuns() bool {
+	return slices.ContainsFunc(report.Rules, func(rule report.RuleInfo) bool {
+		return (s.rules[rule.ID] || s.ifSupported[rule.ID]) && (rule.Module == report.ModuleRaces || rule.Module == report.ModuleLocks)
+	})
+}
+
 func (s *Suite) finish(findings []claim.Finding, p *reach.Program) []report.Finding {
 	if s.findsRequestRaces() {
 		for _, f := range p.Races(s.rules) {

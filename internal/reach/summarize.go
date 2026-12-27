@@ -1,6 +1,7 @@
 package reach
 
 import (
+	"cmp"
 	"go/ast"
 	"go/types"
 	"maps"
@@ -106,6 +107,7 @@ func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, 
 	}
 	s.Routed = s.routed()
 	s.Gates, s.Holders, s.Gated = s.gates()
+	s.Summary.examine = s.examine
 	s.Makes, s.Reflects, s.Exposed, s.Fields = makes.made, makes.reflects, makes.exposed, makes.fields
 	return s.Summary
 }
@@ -144,15 +146,75 @@ type summarizer struct {
 	setters  *setters
 	handlers map[string]string  // the results of record
 	entered  map[string][]entry // Entries by function; see enter
+	noted    []ssa.Instruction  // see note
+}
+
+// note returns the number of instr for call.at and entry.at.
+func (s *summarizer) note(instr ssa.Instruction) int {
+	s.noted = append(s.noted, instr)
+	return len(s.noted)
+}
+
+// doubtOf returns the doubt about a run that makes one of the calls with the numbers at. found is false if no run does.
+func (s *summarizer) doubtOf(at []int, ask func(ssa.Instruction) (string, bool)) (doubt string, found bool) {
+	for _, number := range at {
+		text, runs := ask(s.noted[number-1])
+		if found = found || runs; runs && text == "" {
+			return "", true
+		}
+		doubt = cmp.Or(doubt, text)
+	}
+	return doubt, found
+}
+
+// examine is the function for Summary.examine. relevant has the functions for which a doubt matters.
+func (s *summarizer) examine(relevant map[string]bool, asked map[string]bool) {
+	ask := s.outcomes.BriefDoubtAt
+	if asked != nil {
+		ask = s.outcomes.DoubtAt
+	}
+	// isAsked reports whether the summary needs a new answer for the instructions with the numbers at.
+	isAsked := func(doubt string, at ...int) bool {
+		return len(at) > 0 && at[0] != 0 && (asked == nil || doubt != "" && asked[doubt])
+	}
+	for i := range s.Calls {
+		if c := &s.Calls[i]; isAsked(c.Doubt, c.at) && (c.Callee == "" || relevant[c.Callee]) {
+			doubt, found := ask(s.noted[c.at-1])
+			c.Doubt, c.Dead = doubt, !found
+		}
+	}
+	s.Entries = slices.DeleteFunc(s.Entries, func(e entry) bool {
+		found := true
+		if (e.Loop || e.Event) && isAsked(e.Doubt, e.at...) {
+			_, found = s.doubtOf(e.at, ask)
+		}
+		return !found
+	})
+	for i := range s.Entries {
+		if e := &s.Entries[i]; isAsked(e.Doubt, e.at...) {
+			e.Doubt, _ = s.doubtOf(e.at, ask)
+		}
+	}
+	for i := range s.Data {
+		s.data.examine(&s.Data[i], ask, asked)
+	}
 }
 
 // enter adds an entry that the summary does not have yet.
 func (s *summarizer) enter(e entry) {
-	if slices.ContainsFunc(s.entered[e.Func], func(o entry) bool {
-		return (o.Doubt == "" || o.Doubt == e.Doubt) && o.In == e.In && o.Loop == e.Loop && o.Event == e.Event && o.Again == e.Again && o.InTurn == e.InTurn && o.Locked == e.Locked && slices.Equal(o.Through, e.Through) && slices.Equal(o.Within, e.Within) && slices.Equal(o.Frame, e.Frame)
-	}) {
+	if i := slices.IndexFunc(s.entered[e.Func], func(o entry) bool {
+		return o.In == e.In && o.Loop == e.Loop && o.Event == e.Event && o.Again == e.Again && o.InTurn == e.InTurn && o.Locked == e.Locked && slices.Equal(o.Through, e.Through) && slices.Equal(o.Within, e.Within) && slices.Equal(o.Frame, e.Frame)
+	}); i >= 0 {
+		known := &s.Entries[s.entered[e.Func][i].index]
+		if len(known.at) > 0 {
+			known.at = append(known.at, e.at...)
+		}
+		if len(e.at) == 0 {
+			known.at = nil // no known call has a condition
+		}
 		return
 	}
+	e.index = len(s.Entries)
 	s.entered[e.Func] = append(s.entered[e.Func], e)
 	s.Entries = append(s.Entries, e)
 }
@@ -169,8 +231,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 	}
 	for _, site := range fi.Calls {
 		c := call{Caller: id, Async: site.Async, Again: s.prog.InLoop(site.Instr), Many: engine.RunsMany(site.Instr), Locked: passes || site.Held.MayHold(), Tests: engine.TestsBefore(site.Instr)}
-		doubt, found := s.outcomes.DoubtAt(site.Instr)
-		c.Doubt, c.Dead = doubt, !found
+		c.at = s.note(site.Instr)
 		s.sites = append(s.sites, site)
 		if site.Async {
 			c.Joined, c.After = engine.Joins(site.Instr), reservedBefore(site.Instr)
@@ -332,8 +393,8 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 		}
 		if site.Async {
 			c.Frame = frameOf(site.Caller, callee, common.Args, site.Instr)
-			if !c.Dead && !c.Joined && !c.Single && c.After != engine.Waits && s.prog.StartsForEvent(site.Instr) {
-				s.enter(entry{Func: claim.FuncID(callee), Frame: s.sharedFrame(site.Instr, callee, c.Frame), In: c.Caller, Event: true, Doubt: c.Doubt})
+			if !c.Joined && !c.Single && c.After != engine.Waits && s.prog.StartsForEvent(site.Instr) {
+				s.enter(entry{Func: claim.FuncID(callee), Frame: s.sharedFrame(site.Instr, callee, c.Frame), In: c.Caller, Event: true, at: []int{c.at}})
 			}
 		}
 		c.Callee = claim.FuncID(callee)
@@ -349,9 +410,7 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 
 // goroutine records a goroutine that runs for a long time. c is the call that starts it.
 func (s *summarizer) goroutine(c call, starter, fn *ssa.Function, args []ssa.Value, at ssa.Instruction) {
-	if !c.Dead {
-		s.enter(entry{Func: claim.FuncID(fn), Frame: frameOf(starter, fn, args, at), In: c.Caller, Loop: true, Doubt: c.Doubt})
-	}
+	s.enter(entry{Func: claim.FuncID(fn), Frame: frameOf(starter, fn, args, at), In: c.Caller, Loop: true, at: []int{c.at}})
 }
 
 // frameOf names the objects behind the parameters of a goroutine fn that gets

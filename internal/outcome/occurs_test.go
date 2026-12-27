@@ -72,6 +72,7 @@ func Run() {
 
 func words(text string) {
 	noArguments()
+	narrowOwn()
 	arguments()
 	list(text)
 	oneWord(text)
@@ -86,6 +87,9 @@ func numbers(size, n int) {
 	previousSize(size)
 }
 
+func Narrow(n int)          { if int8(n) > 3 { print() } }
+func narrowed() int64       { return 300 }
+func narrowOwn()            { if int8(narrowed()) == 44 { print() } }
 func noArguments()          { if len(os.Args) == 0 { print() } }
 func arguments()            { if len(os.Args[1:]) == 0 { print() } }
 func list(text string)      { if len(strings.Split(text, " ")) == 0 { print() } }
@@ -123,7 +127,7 @@ func none() string     { return "" }
 		"stored": Possible, "off": Impossible, "unset": Impossible, "unused": Impossible, "dead": Impossible, "mode": Possible, "otherMode": Impossible,
 		"fromEnv": Possible, "argument": Impossible, "Param": Possible, "Field": Unclear, "constant": Possible, "result": Possible, "resultOff": Impossible,
 		"noArguments": Impossible, "arguments": Possible, "list": Impossible, "oneWord": Possible, "twoWords": Possible, "trimmed": Possible,
-		"difference": Unclear, "nextNumber": Possible, "nextSize": Impossible, "previousSize": Possible,
+		"Narrow": Possible, "narrowOwn": Unclear, "difference": Unclear, "nextNumber": Possible, "nextSize": Impossible, "previousSize": Possible,
 	}
 	lines := sourceLines(src)
 	asked := 0

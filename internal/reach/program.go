@@ -18,6 +18,7 @@ const maxObjects = 64
 
 // Program is the union of the summaries of some packages.
 type Program struct {
+	asked map[string]bool // the doubts about the runs of a possible finding for Summary.Examine, or nil
 	// complete is false if packages of the program have no summary; see JoinPartial.
 	complete bool
 	// whole is true if the summaries have all the code of a program: a command, and all the
@@ -128,6 +129,7 @@ type origin struct {
 	loop    bool  // the handler is a goroutine
 	from    binding
 	doubt   symID             // the assumption with which the run comes to the function, or 0; see binding.doubtful
+	last    symID             // the assumption with which caller makes the call, or 0
 	tests   engine.FieldTests // the run needs these results to come to the function
 }
 
@@ -682,19 +684,30 @@ func (p *Program) findSetup() {
 // knows reports whether p.shared has b for fn, or a binding that differs from b
 // only in that it shows more: less protection, or more runs.
 func (p *Program) knows(fn symID, b binding) bool {
-	for _, held := range []claim.Locks{claim.NoLocks, b.held} {
-		for after := range b.after + 1 {
-			for _, again := range []bool{true, b.again} {
-				for _, assumed := range []bool{false, b.assumed} {
-					for _, gated := range []bool{false, b.gated} {
-						k := b
-						k.held, k.after, k.again, k.assumed, k.gated = held, after, again, assumed, gated
-						if _, ok := p.shared[fn][k]; ok {
-							return true
-						}
-						if b.doubtful {
-							k.doubtful = false
-							if _, ok := p.shared[fn][k]; ok {
+	known := p.shared[fn]
+	if _, ok := known[b]; ok || len(known) == 0 {
+		return ok
+	}
+	helds := []claim.Locks{claim.NoLocks, b.held}
+	if b.held == claim.NoLocks {
+		helds = helds[1:]
+	}
+	// options returns the other value first if it shows more than the value of b.
+	options := func(value, more bool) []bool {
+		if value == more {
+			return []bool{value}
+		}
+		return []bool{more, value}
+	}
+	agains, assumes, gates, doubts := options(b.again, true), options(b.assumed, false), options(b.gated, false), options(b.doubtful, false)
+	k := b
+	for _, k.held = range helds {
+		for k.after = range b.after + 1 {
+			for _, k.again = range agains {
+				for _, k.assumed = range assumes {
+					for _, k.gated = range gates {
+						for _, k.doubtful = range doubts {
+							if _, ok := known[k]; ok {
 								return true
 							}
 						}
@@ -739,6 +752,7 @@ func (p *Program) findShared() {
 		start := origin{handler: fnID, loop: e.Loop}
 		if e.Doubt != "" {
 			start.doubt = p.syms.id(e.Doubt)
+			start.last = start.doubt
 		}
 		bind(fnID, binding{param: noParam, loop: l, held: held, gated: e.gated, again: e.Again, doubtful: e.Doubt != ""}, start)
 		// A request can make a handler for itself only. Other requests do
@@ -777,8 +791,11 @@ func (p *Program) findShared() {
 			from := from
 			from.tests = from.tests.With(c.Tests)
 			to.assumed = to.assumed || p.assumes(c)
-			if c.Doubt != "" && !to.doubtful {
-				to.doubtful, from.doubt = true, p.syms.id(c.Doubt)
+			if c.Doubt != "" {
+				from.last = p.syms.id(c.Doubt)
+				if !to.doubtful {
+					to.doubtful, from.doubt = true, from.last
+				}
 			}
 			if c.Same || to.param == noParam {
 				bind(calleeID, to, from)

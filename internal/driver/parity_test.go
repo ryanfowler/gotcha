@@ -119,6 +119,9 @@ func reference(t *testing.T, s *suite.Suite, dir, pattern string) *report.Report
 			summaries = append(summaries, r)
 		}
 	}
+	for _, summary := range summaries {
+		s.Examine(findings, summary)
+	}
 	return report.NewReport(report.Prepare(s.Finish(findings, summaries)), matrices, dir)
 }
 

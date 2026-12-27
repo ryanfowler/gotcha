@@ -118,9 +118,6 @@ func (d *data) result() []datum {
 		dat.Uses = slices.DeleteFunc(dat.Uses, func(u use) bool {
 			return u.completes != "" && !d.remade[u.completes]
 		})
-		if d.exported[key] || slices.ContainsFunc(dat.Uses, func(u use) bool { return u.Write && !u.Locked }) {
-			d.examineWays(dat)
-		}
 		for i := range dat.Uses {
 			u := &dat.Uses[i]
 			if j := slices.IndexFunc(u.unset, d.births.canFill); j >= 0 {
@@ -178,17 +175,22 @@ func (d *data) add(key, name, consequence string, fn *ssa.Function, pos token.Po
 	d.byName[key].Uses = append(d.byName[key].Uses, u)
 }
 
-// examineWays adds the doubts of the uses, and removes those that no run makes.
-func (d *data) examineWays(dat *datum) {
+// examine adds the doubts about the uses of dat, and removes the uses that no run makes. ask is a function of package outcome. If asked is not
+// nil, it has the doubts to examine again.
+func (d *data) examine(dat *datum, ask func(ssa.Instruction) (string, bool), asked map[string]bool) {
 	uses := dat.Uses[:0]
 	for _, u := range dat.Uses {
-		instr := d.instrs[u.at]
-		var found bool
-		if u.Doubt, found = d.outcomes.DoubtAt(instr); found && u.Doubt != "" && u.Write {
-			// The doubt can also be about a condition before the ones that exclude the use.
-			var open *outcome.Open
-			if open, _, found = d.outcomes.WayInto(nil, instr, nil, d.firstWrite(instr)); open == nil {
-				u.Doubt = ""
+		found := true
+		switch instr := d.instrs[u.at]; {
+		case asked == nil:
+			u.Doubt, found = ask(instr)
+		case u.Doubt != "" && asked[u.Doubt]:
+			if u.Doubt, found = ask(instr); found && u.Doubt != "" && u.Write {
+				// The doubt can also be about a condition before the ones that exclude the use.
+				var open *outcome.Open
+				if open, _, found = d.outcomes.WayInto(nil, instr, nil, d.firstWrite(instr)); open == nil {
+					u.Doubt = ""
+				}
 			}
 		}
 		if found {
