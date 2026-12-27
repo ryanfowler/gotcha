@@ -21,7 +21,7 @@ import (
 //	port, err := strconv.Atoi("x" + name)
 
 // samples are the texts for the parts that the program does not know. A text with one of them shows that a run can succeed.
-var samples = []string{"", "0", "a"}
+var samples = []string{"", "0", "a", "127.0.0.1"}
 
 // acceptsText reports whether fn, one of the readers, can give no error for the text in args. A text without a constant part can have each
 // value.

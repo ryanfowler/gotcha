@@ -46,6 +46,17 @@ func read(text string) error {
 	return nil
 }
 `},
+	{name: "readtextaddress", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read("10.0.0.1") }
+
+func read(text string) error {
+	if _, _, err := net.ParseCIDR(text + "/24"); err != nil {
+		return err
+	}
+	os.Open(".")
+	return nil
+}
+`},
 	// The other programs show nothing.
 	{name: "readtextletter", rule: report.RuleResourceLeak, code: `
 func demo() { read("7") }

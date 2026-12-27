@@ -1994,6 +1994,10 @@ The analysis changed in these ways:
   in minio, and two `resource-leak` findings in syncthing. Two proofs of real leaks in prometheus (`tsdb/repair.go`) are lost: gotcha does
   not show that the list from `blockDirs` can have an element. The analysis executes 1.4% more instructions for badger, 3.8% more for
   prometheus, and 0.9% fewer for gotcha.
+- gotcha knows that the list from a function of the package can have an element: it looks for a run of the function that gives one. The two
+  leaks in prometheus stay `likely`, because the list needs a text that the function `ulid.ParseStrict` accepts, and gotcha cannot name one.
+- A function such as `strconv.Atoi` can fail for each text with some constant part, such as `"x" + name`. The code after it has no proof
+  then: gotcha calls the function with sample texts for the parts that it does not know.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.
