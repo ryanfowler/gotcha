@@ -18,7 +18,8 @@ const maxObjects = 64
 
 // Program is the union of the summaries of some packages.
 type Program struct {
-	asked map[string]bool // the doubts about the runs of a possible finding for Summary.Examine, or nil
+	asked   map[string]bool // the doubts about the runs of a possible finding for Summary.Examine, or nil
+	leading map[string]bool // the functions whose runs asked has
 	// complete is false if packages of the program have no summary; see JoinPartial.
 	complete bool
 	// whole is true if the summaries have all the code of a program: a command, and all the
@@ -129,7 +130,6 @@ type origin struct {
 	loop    bool  // the handler is a goroutine
 	from    binding
 	doubt   symID             // the assumption with which the run comes to the function, or 0; see binding.doubtful
-	last    symID             // the assumption with which caller makes the call, or 0
 	tests   engine.FieldTests // caller needs these results to make the call; see Program.testsOf
 }
 
@@ -752,7 +752,6 @@ func (p *Program) findShared() {
 		start := origin{handler: fnID, loop: e.Loop}
 		if e.Doubt != "" {
 			start.doubt = p.syms.id(e.Doubt)
-			start.last = start.doubt
 		}
 		bind(fnID, binding{param: noParam, loop: l, held: held, gated: e.gated, again: e.Again, doubtful: e.Doubt != ""}, start)
 		// A request can make a handler for itself only. Other requests do
@@ -792,9 +791,8 @@ func (p *Program) findShared() {
 			from.tests = c.Tests
 			to.assumed = to.assumed || p.assumes(c)
 			if c.Doubt != "" {
-				from.last = p.syms.id(c.Doubt)
 				if !to.doubtful {
-					to.doubtful, from.doubt = true, from.last
+					to.doubtful, from.doubt = true, p.syms.id(c.Doubt)
 				}
 			}
 			if c.Same || to.param == noParam {

@@ -392,7 +392,7 @@ func (s *Summary) Examine(findings []claim.Finding, finish func(p *Program)) {
 	}
 	for range maxRounds {
 		p := JoinPartial([]*Summary{s})
-		p.asked = make(map[string]bool)
+		p.asked, p.leading = make(map[string]bool), make(map[string]bool)
 		if finish(p); !doubts.decideDoubts(p.asked) {
 			return
 		}

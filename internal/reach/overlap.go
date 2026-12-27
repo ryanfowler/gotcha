@@ -71,6 +71,11 @@ func (p *Program) meet(c *claim.Claim) overlap {
 			}
 		}
 	}
+	if p.asked != nil && least < math.MaxInt {
+		for _, access := range append(slices.Clone(c.Changes), c.Use) {
+			p.ask(access)
+		}
+	}
 	return best
 }
 
@@ -107,10 +112,6 @@ func (p *Program) shown(m meeting, use, change claim.Access) claim.Shown {
 // doubts returns the assumptions about the conditions on the ways of two runs that meet to their accesses. Each run has its own way: the
 // two ways do not need the same results of conditions about one request.
 func (p *Program) doubts(m meeting, use, change claim.Access) []string {
-	if p.asked != nil {
-		p.ask(m.a.from, use)
-		p.ask(m.b.from, change)
-	}
 	var out []string
 	for _, text := range []string{p.syms.str(m.a.from.doubt), use.Doubt, p.syms.str(m.b.from.doubt), change.Doubt} {
 		if text != "" && !slices.Contains(out, text) {
@@ -132,15 +133,28 @@ func (p *Program) testsOf(from origin, access claim.Access) engine.FieldTests {
 	}
 }
 
-// ask notes each assumption of a run that makes the access; see Summary.Examine.
-func (p *Program) ask(from origin, access claim.Access) {
+// ask notes the assumption about the access, and those about all the calls that lead to its function; see Summary.Examine. The program keeps
+// only one run for each object of a function, but a different run possibly needs no assumption.
+func (p *Program) ask(access claim.Access) {
 	p.asked[access.Doubt] = true
-	for {
-		p.asked[p.syms.str(from.last)] = true
-		if from.caller == 0 {
-			return
+	work := []string{access.Func}
+	for i := 0; i < len(work); i++ {
+		fn := work[i]
+		if p.leading[fn] {
+			continue
 		}
-		from = p.shared[from.caller][from.from]
+		p.leading[fn] = true
+		for _, e := range p.entries {
+			if e.Func == fn {
+				p.asked[e.Doubt] = true
+			}
+		}
+		for _, c := range p.runners().callers[fn] {
+			if id, ok := p.syms.lookup(c.Caller); ok && len(p.shared[id]) > 0 {
+				p.asked[c.Doubt] = true
+				work = append(work, c.Caller)
+			}
+		}
 	}
 }
 
