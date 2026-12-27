@@ -1,7 +1,6 @@
 package races
 
 import (
-	"cmp"
 	"go/constant"
 	"go/token"
 
@@ -81,7 +80,7 @@ func (u *timerUse) find(caller *summary, call ssa.CallInstruction, t target, mov
 		if !ok || !l.Overlaps(u.y.loc) || !u.runsAtOnce(a.at, s.ctx, here) {
 			continue
 		}
-		a.doubt = u.c.doubtAt(a.at, l)
+		a.steps = &accessStep{at: a.at, loc: l}
 		a.loc, a.calls, a.held = l, calls, a.held.translated(here).union(held)
 		if !a.held.excludes(u.y.held) {
 			return a, true
@@ -104,7 +103,7 @@ func (u *timerUse) find(caller *summary, call ssa.CallInstruction, t target, mov
 			}
 			via := append(calls[:len(calls):len(calls)], next.Pos())
 			if a, ok := u.find(s, next, inner, here, heldAt[next].translated(here).union(held), via); ok {
-				a.doubt = cmp.Or(a.doubt, u.c.doubtAt(next, a.loc))
+				a.steps = &accessStep{at: next, loc: a.loc, inner: a.steps}
 				return a, true
 			}
 		}
