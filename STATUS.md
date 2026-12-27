@@ -1,6 +1,6 @@
 # Status and next tasks
 
-Date: 2026-12-23.
+Date: 2026-12-27.
 
 The current goal is to find more real data races, and to keep reports of correct
 code near zero.
@@ -28,7 +28,7 @@ code near zero.
 | Independent races found, benchmark rules | 12 of 57 |
 | Default findings in the reviewed projects | 305 |
 | Of these, in correct code | 6 |
-| Default findings that are `proven` | 82 |
+| Default findings that are `proven` | 85 |
 | Of these, in correct code | 0 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these

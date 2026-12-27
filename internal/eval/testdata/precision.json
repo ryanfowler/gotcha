@@ -1104,8 +1104,7 @@
         "file": "daemon/volume/safepath/safepath.go",
         "symbol": "(*SafePath).Close:SafePath.mutex",
         "code": "\"path\":          s.Path(),",
-        "why": "Close holds the mutex and calls s.Path to write a log message. Path locks the same mutex. This occurs on each second call of Close.",
-        "proven": true
+        "why": "Close holds the mutex and calls s.Path to write a log message. Path locks the same mutex. This occurs on each second call of Close."
       },
       {
         "rule": "unlocked-field-access",
@@ -1274,16 +1273,14 @@
         "file": "tsdb/repair.go",
         "symbol": "repairBadIndexVersion",
         "code": "repl, err := os.Create(filepath.Join(d, \"index.repaired\"))",
-        "why": "If the code cannot open the broken index, the function returns and does not close the new file.",
-        "proven": true
+        "why": "If the code cannot open the broken index, the function returns and does not close the new file."
       },
       {
         "rule": "resource-leak",
         "file": "tsdb/repair.go",
         "symbol": "repairBadIndexVersion",
         "code": "broken, err := os.Open(filepath.Join(d, indexFilename))",
-        "why": "If the copy fails, the function returns and does not close the file.",
-        "proven": true
+        "why": "If the copy fails, the function returns and does not close the file."
       },
       {
         "rule": "shutdown-without-wait",
@@ -1467,7 +1464,8 @@
         "file": "cmd/infra/ursrv/serve/serve.go",
         "symbol": "(*CLI).Run",
         "code": "internalListener, err := net.Listen(\"tcp\", cli.ListenInternal)",
-        "why": "If initializing GeoIP fails, Run returns the error without closing internalListener."
+        "why": "If initializing GeoIP fails, Run returns the error without closing internalListener.",
+        "proven": true
       },
       {
         "rule": "resource-leak",
