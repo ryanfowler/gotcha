@@ -1108,12 +1108,15 @@ func TestConnections(t *testing.T) {
 // TestResponsesKeepConnections compares the confidence of http-body-leak with what really occurs: each function with a proven finding
 // keeps a connection for each call, and a function without a finding keeps none.
 func TestResponsesKeepConnections(t *testing.T) {
-	clitest.Module(t, map[string]string{"main.go": responses, "main_test.go": responseRun, "dep/dep.go": responsesDep})
-	out, err := exec.Command("go", "test", "-count=1", "-parallel=32", "-v", ".").CombinedOutput()
+	t.Parallel()
+	dir := clitest.WriteModule(t, map[string]string{"main.go": responses, "main_test.go": responseRun, "dep/dep.go": responsesDep})
+	cmd := exec.Command("go", "test", "-count=1", "-vet=off", "-parallel=32", "-v", ".")
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	compareKept(t, responses, string(out), clitest.JSONReport(t, "--enable=http-body-leak", ".").Findings)
+	compareKept(t, responses, string(out), clitest.JSONReportIn(t, dir, "--enable=http-body-leak", ".").Findings)
 }
 
 // compareKept compares the comments of the functions in source with the findings, and with output, which has a line such as "KEEPS name" for each
@@ -1157,6 +1160,7 @@ func compareKept(t *testing.T, source, output string, list []report.Finding) {
 // TestDefaultClient checks which changes of the default client prevent a proof. Each case is a program, because a change is valid for each
 // request of the program.
 func TestDefaultClient(t *testing.T) {
+	t.Parallel()
 	const send = `package main
 
 import (
@@ -1196,9 +1200,10 @@ func own(url string) {
 		"clone":     {`t := http.DefaultTransport.(*http.Transport).Clone(); t.DisableKeepAlives = true`, proven, proven},
 	} {
 		t.Run(name, func(t *testing.T) {
-			clitest.Module(t, map[string]string{"main.go": send + "\nvar other *http.Client\n\nfunc main() {\n\t" + tc.code + "\n\tget(\"\")\n\town(\"\")\n}\n"})
+			t.Parallel()
+			dir := clitest.WriteModule(t, map[string]string{"main.go": send + "\nvar other *http.Client\n\nfunc main() {\n\t" + tc.code + "\n\tget(\"\")\n\town(\"\")\n}\n"})
 			got := make(map[string]string)
-			for _, f := range clitest.JSONReport(t, "--enable=http-body-leak", ".").Findings {
+			for _, f := range clitest.JSONReportIn(t, dir, "--enable=http-body-leak", ".").Findings {
 				got[f.Struct] = f.Confidence
 			}
 			if got["get"] != tc.get || got["own"] != tc.own {
@@ -1210,6 +1215,7 @@ func own(url string) {
 
 // TestNilResults checks which uses of a nil result are proven.
 func TestNilResults(t *testing.T) {
+	t.Parallel()
 	const code = `package main
 
 import (
@@ -1334,9 +1340,9 @@ func transport(rt http.RoundTripper) string {
 	return resp.Status // likely
 }
 `
-	clitest.Module(t, map[string]string{"main.go": code})
+	dir := clitest.WriteModule(t, map[string]string{"main.go": code})
 	got := make(map[int]string)
-	for _, f := range clitest.JSONReport(t, "--enable=use-after-error", ".").Findings {
+	for _, f := range clitest.JSONReportIn(t, dir, "--enable=use-after-error", ".").Findings {
 		got[f.Line] = f.Confidence
 	}
 	for i, line := range strings.Split(code, "\n") {

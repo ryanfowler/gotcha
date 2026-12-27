@@ -463,8 +463,10 @@ func SafeCopyBuf() []byte {
 }
 
 func TestGenericStructTypeParamNoPanic(t *testing.T) {
+	t.Parallel()
 	t.Run("locks-all", func(t *testing.T) {
-		clitest.Module(t, map[string]string{
+		t.Parallel()
+		dir := clitest.WriteModule(t, map[string]string{
 			"demo.go": `package demo
 
 import (
@@ -494,13 +496,14 @@ func Serve(w http.ResponseWriter, r *http.Request) {
 }
 `,
 		})
-		status, _, errOut := clitest.Run(t, "--enable=all", "--format=json", ".")
+		status, _, errOut := clitest.RunIn(t, dir, "--enable=all", "--format=json", ".")
 		if status == cli.ExitError {
 			t.Fatalf("gotcha errored on generic struct constraint: %s", errOut)
 		}
 	})
 	t.Run("reach-guard", func(t *testing.T) {
-		clitest.Module(t, map[string]string{
+		t.Parallel()
+		dir := clitest.WriteModule(t, map[string]string{
 			"demo.go": `package demo
 
 import "net/http"
@@ -522,7 +525,7 @@ func Serve(w http.ResponseWriter, r *http.Request) { Make(&g) }
 `,
 		})
 		for _, args := range [][]string{{"--format=json", "."}, {"--enable=all", "--format=json", "."}} {
-			status, _, errOut := clitest.Run(t, args...)
+			status, _, errOut := clitest.RunIn(t, dir, args...)
 			if status == cli.ExitError {
 				t.Fatalf("gotcha %v errored on generic struct constraint: %s", args, errOut)
 			}

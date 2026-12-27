@@ -63,9 +63,11 @@ type loadedConfig struct {
 // used as given (and an empty path disables auto-discovery). Otherwise,
 // gotcha walks up from the working directory to the repository root
 // looking for .gotcha.json.
-func loadConfig(path string, explicit bool) (*loadedConfig, error) {
+func loadConfig(workDir, path string, explicit bool) (*loadedConfig, error) {
 	if !explicit {
-		path = discoverConfig()
+		path = discoverConfig(workDir)
+	} else {
+		path = resolvePath(workDir, path)
 	}
 	if path == "" {
 		return nil, nil
@@ -81,13 +83,17 @@ func loadConfig(path string, explicit bool) (*loadedConfig, error) {
 	return &loadedConfig{cfg: cfg, path: abs}, nil
 }
 
-// discoverConfig walks up from the working directory looking for
-// .gotcha.json, stopping after checking the repository root (if any) or
-// the filesystem root.
-func discoverConfig() string {
-	dir, err := os.Getwd()
-	if err != nil {
-		return ""
+// discoverConfig walks up from workDir (or the working directory if empty)
+// looking for .gotcha.json, stopping after checking the repository root (if
+// any) or the filesystem root.
+func discoverConfig(workDir string) string {
+	dir := workDir
+	if dir == "" {
+		var err error
+		dir, err = os.Getwd()
+		if err != nil {
+			return ""
+		}
 	}
 	for {
 		candidate := filepath.Join(dir, defaultConfigName)

@@ -9,6 +9,7 @@ import (
 
 // TestReflectedOriginSetting tests a CORS answer in a different package than the code that sends the cookie.
 func TestReflectedOriginSetting(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, login string // the statement that sends the cookie
 		found       int
@@ -24,7 +25,8 @@ func TestReflectedOriginSetting(t *testing.T) {
 		{name: "fiber csrf", login: `_ = &csrf.Config{CookieSameSite: "None"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			clitest.Module(t, map[string]string{
+			t.Parallel()
+			dir := clitest.WriteModule(t, map[string]string{
 				"go.mod":                              "module example.com/demo\n\ngo 1.24\n\nrequire github.com/gofiber/fiber/v2 v2.0.0\n\nreplace github.com/gofiber/fiber/v2 => ./fiber\n",
 				"fiber/go.mod":                        "module github.com/gofiber/fiber/v2\n\ngo 1.24\n",
 				"fiber/fiber.go":                      "package fiber\n\ntype Cookie struct{ Name, SameSite string }\n",
@@ -70,7 +72,7 @@ func main() {
 }
 `,
 			})
-			rep := clitest.JSONReport(t, "--enable="+report.RuleReflectedOrigin, "./...")
+			rep := clitest.JSONReportIn(t, dir, "--enable="+report.RuleReflectedOrigin, "./...")
 			if len(rep.Findings) != tc.found {
 				t.Errorf("got %d findings, want %d:\n%+v", len(rep.Findings), tc.found, rep.Findings)
 			}

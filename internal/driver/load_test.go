@@ -20,7 +20,7 @@ func TestSourceRoot(t *testing.T) {
 		// The module of a dependency does not move the root.
 		"/w/m": {dep, in("/w/m")},
 	} {
-		if got := sourceRoot(pkgs); got != filepath.FromSlash(want) {
+		if got := sourceRoot(pkgs, ""); got != filepath.FromSlash(want) {
 			t.Errorf("sourceRoot = %q, want %q", got, want)
 		}
 	}

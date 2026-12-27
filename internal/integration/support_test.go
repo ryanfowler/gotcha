@@ -73,6 +73,7 @@ var _, _ = atomic.AddInt32, time.Sleep
 // support. A case with want false differs in one point from a case with want
 // true.
 func TestSupport(t *testing.T) {
+	t.Parallel()
 	const (
 		change = "func (s *server) change(w http.ResponseWriter, r *http.Request) { s.t.Add() }\n"
 		none   = "func (s *server) change(w http.ResponseWriter, r *http.Request) {}\n"
@@ -115,31 +116,32 @@ func TestSupport(t *testing.T) {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
-			clitest.Module(t, map[string]string{"table/table.go": supportTable, "main.go": supportPrelude + tc.code})
-			if got := len(outliers(t)) > 0; got != tc.want {
+			t.Parallel()
+			dir := clitest.WriteModule(t, map[string]string{"table/table.go": supportTable, "main.go": supportPrelude + tc.code})
+			if got := len(outliersIn(t, dir)) > 0; got != tc.want {
 				t.Errorf("finding: %t, want %t", got, tc.want)
 			}
 			if !tc.want {
-				if len(outliers(t, "--confidence=unsupported")) == 0 {
+				if len(outliersIn(t, dir, "--confidence=unsupported")) == 0 {
 					t.Error("no unsupported finding")
 				}
-				if _, out, _ := clitest.Run(t, "--format=pretty", "./..."); !strings.Contains(out, " without support") {
+				if _, out, _ := clitest.RunIn(t, dir, "--format=pretty", "./..."); !strings.Contains(out, " without support") {
 					t.Errorf("the summary does not count the unsupported findings:\n%s", out)
 				}
 			}
 			// The rule reports all its findings if the user names it.
-			if len(outliers(t, "--enable="+report.RuleUnlockedOutlier+","+report.RuleProtectedData)) == 0 {
+			if len(outliersIn(t, dir, "--enable="+report.RuleUnlockedOutlier+","+report.RuleProtectedData)) == 0 {
 				t.Error("no finding with the name of the rule")
 			}
 		})
 	}
 }
 
-// outliers returns the messages of the findings for the lock rules that need
-// support.
-func outliers(t *testing.T, args ...string) []string {
+// outliersIn returns the messages of the findings for the lock rules that need
+// support when run in dir.
+func outliersIn(t *testing.T, dir string, args ...string) []string {
 	t.Helper()
-	rep := clitest.JSONReport(t, append(args, "./...")...)
+	rep := clitest.JSONReportIn(t, dir, append(args, "./...")...)
 	var got []string
 	for _, f := range rep.Findings {
 		if f.Rule == report.RuleUnlockedOutlier || f.Rule == report.RuleProtectedData {
@@ -152,6 +154,7 @@ func outliers(t *testing.T, args ...string) []string {
 // TestSupportImplementations checks that support does not follow a call through
 // an interface with many types.
 func TestSupportImplementations(t *testing.T) {
+	t.Parallel()
 	const code = `
 type viewer interface{ view() }
 
@@ -184,8 +187,9 @@ func (s *server) show(v viewer) { v.view() }
 		{"five types", strings.Replace(code, "v3{s}}", "v3{s}, v4{s}}", 1), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			clitest.Module(t, map[string]string{"table/table.go": supportTable, "main.go": supportPrelude + tc.code})
-			if got := len(outliers(t)) > 0; got != tc.want {
+			t.Parallel()
+			dir := clitest.WriteModule(t, map[string]string{"table/table.go": supportTable, "main.go": supportPrelude + tc.code})
+			if got := len(outliersIn(t, dir)) > 0; got != tc.want {
 				t.Errorf("finding: %t, want %t", got, tc.want)
 			}
 		})
@@ -195,6 +199,7 @@ func (s *server) show(v viewer) { v.view() }
 // TestSupportPlace checks that the program must run the call that a finding is
 // about, and not only the helper that the call runs.
 func TestSupportPlace(t *testing.T) {
+	t.Parallel()
 	files := map[string]string{
 		"box/box.go": `package box
 
@@ -236,19 +241,20 @@ func main() {
 }
 `,
 	}
-	clitest.Module(t, files)
-	if got := outliers(t); len(got) != 1 || !strings.Contains(got[0], "this call reads") {
+	dir := clitest.WriteModule(t, files)
+	if got := outliersIn(t, dir); len(got) != 1 || !strings.Contains(got[0], "this call reads") {
 		t.Errorf("findings %q, want the call in Bad", got)
 	}
 	files["main.go"] = strings.Replace(files["main.go"], "\thttp.HandleFunc(\"/bad\", s.bad)\n", "", 1)
-	clitest.Module(t, files)
-	if got := outliers(t); len(got) != 0 {
+	dir = clitest.WriteModule(t, files)
+	if got := outliersIn(t, dir); len(got) != 0 {
 		t.Errorf("findings %q, want none: no request calls Bad", got)
 	}
 }
 
 // TestSupportWaits checks a use after a wait in its own function.
 func TestSupportWaits(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, body string
 		want       bool
@@ -260,11 +266,12 @@ func TestSupportWaits(t *testing.T) {
 		{"a lock of another package", "t.gate.lockGate(); return t.n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			table := strings.Replace(supportTable, "{ return t.n }", "{ "+tc.body+" }", 1)
 			table = strings.Replace(table, "	n  int\n}", "	n  int\n	done chan bool\n	gate gate\n}\n\ntype gate chan bool\n\nfunc (g gate) lockGate() { <-g }", 1)
-			clitest.Module(t, map[string]string{"table/table.go": table, "main.go": supportPrelude +
+			dir := clitest.WriteModule(t, map[string]string{"table/table.go": table, "main.go": supportPrelude +
 				"func (s *server) change(w http.ResponseWriter, r *http.Request) { s.t.Add() }\nfunc (s *server) launch() { go s.t.Peek() }"})
-			if got := len(outliers(t)) > 0; got != tc.want {
+			if got := len(outliersIn(t, dir)) > 0; got != tc.want {
 				t.Errorf("finding: %t, want %t", got, tc.want)
 			}
 		})
@@ -274,6 +281,7 @@ func TestSupportWaits(t *testing.T) {
 // TestSupportOrder checks reads after the release of a lock where the function
 // under the lock shows that no write can follow.
 func TestSupportOrder(t *testing.T) {
+	t.Parallel()
 	const pool = `package pool
 
 import "sync"
@@ -352,8 +360,9 @@ func main() {
 		{"the function did not see the error", "if p.err != nil {", "if p.n > 5 {", "err"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			clitest.Module(t, map[string]string{"pool/pool.go": strings.Replace(pool, tc.old, tc.new, 1), "main.go": main})
-			got := outliers(t)
+			t.Parallel()
+			dir := clitest.WriteModule(t, map[string]string{"pool/pool.go": strings.Replace(pool, tc.old, tc.new, 1), "main.go": main})
+			got := outliersIn(t, dir)
 			if tc.want == "" && len(got) > 0 || tc.want != "" && (len(got) != 1 || !strings.Contains(got[0], "ool."+tc.want)) {
 				t.Errorf("findings %q, want %q", got, tc.want)
 			}
@@ -364,6 +373,7 @@ func main() {
 // TestLocksItself checks calls without the lock on an object of another package
 // that has a lock of its own.
 func TestLocksItself(t *testing.T) {
+	t.Parallel()
 	files := map[string]string{
 		"keep/keep.go": `package keep
 
@@ -404,15 +414,15 @@ func (s *Server) Peek() int { return s.k.Len() }
 `,
 	}
 	named := "--enable=" + report.RuleUnlockedOutlier
-	clitest.Module(t, maps.Clone(files))
-	if got := outliers(t, named); len(got) != 0 {
+	dir := clitest.WriteModule(t, maps.Clone(files))
+	if got := outliersIn(t, dir, named); len(got) != 0 {
 		t.Errorf("findings %q, want none", got)
 	}
 	// Without its own lock, the keeper depends on the lock of the server.
 	files["keep/keep.go"] = strings.NewReplacer("k.mu.Lock(); ", "", "defer k.mu.Unlock(); ", "", "; k.mu.Unlock()", "",
 		"\tmu    sync.Mutex\n", "", "import \"sync\"\n", "").Replace(files["keep/keep.go"])
-	clitest.Module(t, files)
-	if got := outliers(t, named); !slices.ContainsFunc(got, func(m string) bool { return strings.Contains(m, "Server.k") }) {
+	dir = clitest.WriteModule(t, files)
+	if got := outliersIn(t, dir, named); !slices.ContainsFunc(got, func(m string) bool { return strings.Contains(m, "Server.k") }) {
 		t.Errorf("findings %q, want the call in Peek", got)
 	}
 }
@@ -420,6 +430,7 @@ func (s *Server) Peek() int { return s.k.Len() }
 // TestSupportStartsLater has a goroutine that prepares a table without the lock,
 // and then starts the goroutine that changes it.
 func TestSupportStartsLater(t *testing.T) {
+	t.Parallel()
 	const tables = `package table
 
 import (
@@ -469,9 +480,10 @@ func (t *Table) Dec() int { t.mu.Lock(); defer t.mu.Unlock(); t.n--; return t.n 
 		{"a function that stores a different table", "go single.prepare()", "replace()\n\tgo single.prepare()", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			code := strings.Replace(tables, tc.old, tc.new, 1) + "\nvar other = &Table{}\n\nfunc replace() { single = other }\n"
-			clitest.Module(t, map[string]string{"table/table.go": code, "main.go": main})
-			if got := outliers(t); len(got) > 0 != tc.want {
+			dir := clitest.WriteModule(t, map[string]string{"table/table.go": code, "main.go": main})
+			if got := outliersIn(t, dir); len(got) > 0 != tc.want {
 				t.Errorf("findings %q, want one: %t", got, tc.want)
 			}
 		})
