@@ -212,6 +212,62 @@ func ReturnedValue(ret *ssa.Return, i int) ssa.Value {
 	return v
 }
 
+// ChangesAfterReturn reports whether a deferred call can change the result i of the function of ret.
+func ChangesAfterReturn(ret *ssa.Return, i int) bool {
+	return changesResult(ret, i, func(*ssa.Store) bool { return true })
+}
+
+// ChangesReturned is ChangesAfterReturn for a run that gets to ret. A change that only follows a panic does not count.
+func ChangesReturned(ret *ssa.Return, i int) bool {
+	return changesResult(ret, i, func(store *ssa.Store) bool { return !isAfterPanic(store) })
+}
+
+// changesResult is ChangesAfterReturn for the stores of a closure for which counts is true.
+func changesResult(ret *ssa.Return, i int, counts func(store *ssa.Store) bool) bool {
+	load, ok := ret.Results[i].(*ssa.UnOp)
+	if !ok {
+		return false
+	}
+	variable, ok := load.X.(*ssa.Alloc)
+	if !ok {
+		return false
+	}
+	changes := func(ref ssa.Instruction) bool {
+		store, isStore := ref.(*ssa.Store)
+		return !OnlyLoads(ref) && (!isStore || counts(store))
+	}
+	return slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.Defer:
+			return true
+		case *ssa.MakeClosure:
+			for i, captured := range x.Bindings {
+				if captured == variable && slices.ContainsFunc(*x.Fn.(*ssa.Function).FreeVars[i].Referrers(), changes) {
+					return true
+				}
+			}
+		}
+		return false
+	})
+}
+
+// isAfterPanic reports whether instr runs only if a call of recover gives the value of a panic.
+func isAfterPanic(instr ssa.Instruction) bool {
+	found := false
+	Conditions(instr, func(branch *ssa.If, holds bool) {
+		cond, holds := PeelNot(branch.Cond, holds)
+		test, ok := cond.(*ssa.BinOp)
+		if !ok || !IsNilConst(test.Y) || holds != (test.Op == token.NEQ) {
+			return
+		}
+		if call, ok := test.X.(*ssa.Call); ok {
+			builtin, ok := call.Call.Value.(*ssa.Builtin)
+			found = found || ok && builtin.Name() == "recover"
+		}
+	})
+	return found
+}
+
 // LastValue returns the value that v loads, if the block of v stores this
 // value before the load. Otherwise, it returns v.
 func LastValue(v ssa.Value) ssa.Value {

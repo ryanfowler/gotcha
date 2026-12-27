@@ -246,7 +246,9 @@ func (r *Results) permits(c chain, branch *ssa.If, holds bool) Possibility {
 	if r.newSources().value(v, all).can == Possible {
 		return Possible
 	}
-	if every(r.originsOf(v), isParameter) && slices.ContainsFunc(all, func(t test) bool { return t.typ == nil && t.op == token.EQL && fits(t.value, all) == Impossible }) {
+	excluded := isInteger(v.Type()) && !hasNumberFor(v.Type(), all) ||
+		slices.ContainsFunc(all, func(t test) bool { return t.typ == nil && t.op == token.EQL && fits(t.value, all) == Impossible })
+	if excluded && every(r.originsOf(v), isParameter) {
 		return Impossible // no value fulfills both conditions, and no other code can change it between them
 	}
 	return Unclear
