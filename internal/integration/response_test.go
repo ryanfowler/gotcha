@@ -51,7 +51,7 @@ var functions = map[string]func(string){
 	"endedBefore": endedBefore, "endedOnePath": endedOnePath, "endedOther": endedOther, "endedInHelper": endedInHelper, "endedInLoop": endedInLoop,
 	"inSlice": inSlice, "inSliceClosed": inSliceClosed, "inSliceRead": inSliceRead,
 	"methodValue": methodValue, "ignoredGet": ignoredGet, "ignoredHead": ignoredHead, "ignoredCanceled": ignoredCanceled, "ignoredBackground": ignoredBackground,
-	"constructed": constructed, "constructedHead": constructedHead, "constructedCanceled": constructedCanceled, "constructedBackground": constructedBackground, "constructedEnded": constructedEnded, "constructedOwn": constructedOwn, "constructedChanged": constructedChanged, "constructedLater": constructedLater, "constructedEither": constructedEither, "constructedTwice": constructedTwice, "constructedCopy": constructedCopy, "constructedFixed": constructedFixed, "constructedOuter": constructedOuter, "mixedA": mixedA, "mixedB": mixedB, "conditions": conditions, "givesHeads": givesHeads, "answered": answered, "answeredHead": answeredHead, "answeredGet": answeredGet, "sendsBoth": sendsBoth, "givesBackground": givesBackground, "givesCanceled": givesCanceled, "givesMethod": givesMethod, "emptyLength": emptyLength, "emptyBody": emptyBody, "noContentLength": noContentLength, "failedCall": failedCall,
+	"constructed": constructed, "constructedHead": constructedHead, "constructedCanceled": constructedCanceled, "constructedBackground": constructedBackground, "constructedEnded": constructedEnded, "constructedOwn": constructedOwn, "constructedChanged": constructedChanged, "constructedLater": constructedLater, "constructedEither": constructedEither, "constructedTwice": constructedTwice, "constructedCopy": constructedCopy, "constructedFixed": constructedFixed, "constructedChecked": constructedChecked, "constructedOuter": constructedOuter, "mixedA": mixedA, "mixedB": mixedB, "conditions": conditions, "givesHeads": givesHeads, "answered": answered, "answeredHead": answeredHead, "answeredGet": answeredGet, "sendsBoth": sendsBoth, "givesBackground": givesBackground, "givesCanceled": givesCanceled, "givesMethod": givesMethod, "emptyLength": emptyLength, "emptyBody": emptyBody, "noContentLength": noContentLength, "failedCall": failedCall,
 	"unrelatedCancel": unrelatedCancel, "helperCancels": helperCancels, "helperCancelsCopy": helperCancelsCopy, "helperCancelsMade": helperCancelsMade, "callerCancels": callerCancels, "callerNeverCancels": callerNeverCancels, "callerConstructs": callerConstructs, "tripperCancels": tripperCancels, "copiedNever": copiedNever, "copiedCanceled": copiedCanceled, "copiedHead": copiedHead, "otherPackage": otherPackage, "otherPackageCanceled": otherPackageCanceled,
 }
 
@@ -617,8 +617,8 @@ func sendsBoth(url string) {
 }
 
 func build(method, url string) (*http.Request, error) {
-	if method == "" {
-		return nil, errors.New("no method")
+	if url == "" {
+		return nil, errors.New("no URL")
 	}
 	req, err := http.NewRequest(method, url, nil)
 	if err != nil {
@@ -725,7 +725,19 @@ func constructedCopy(url string) { // likely, released
 	_, _ = http.DefaultClient.Do(req.WithContext(context.Background()))
 }
 
-// The function gives a request only for one method.
+// The rule does not follow a method that the function examines.
+func newChecked(method, url string) (*http.Request, error) {
+	if method == "" {
+		return nil, errors.New("no method")
+	}
+	return http.NewRequest(method, url, nil)
+}
+
+func constructedChecked(url string) { // likely: not HEAD
+	req, _ := newChecked("GET", url)
+	_, _ = http.DefaultClient.Do(req)
+}
+
 func newFixed(method, url string) (*http.Request, error) {
 	if method != "HEAD" {
 		return nil, errors.New("only HEAD")

@@ -335,7 +335,7 @@ func constructedRequest(call *ssa.Call, depth int) (made requestParts) {
 	args := call.Call.Args
 	if p, ok := made.method.(*ssa.Parameter); ok {
 		// A function literal can also give a request that uses a parameter of the function around it.
-		if i := slices.Index(fn.Params, p); i >= 0 && admits(p, made.user, args[i]) {
+		if i := slices.Index(fn.Params, p); i >= 0 && !isExamined(p, made.user) {
 			made.method = args[i]
 		} else {
 			made.method = nil
@@ -356,38 +356,6 @@ func constructedRequest(call *ssa.Call, depth int) (made requestParts) {
 		made.knowsContext = false // the function possibly ends it
 	}
 	return made
-}
-
-// admits reports whether a run of the function of p gets to user if p has the value arg. If arg is a constant, the result of a comparison with
-// a different constant is known.
-func admits(p *ssa.Parameter, user ssa.Instruction, arg ssa.Value) bool {
-	if !isExamined(p, user) {
-		return true
-	}
-	text, known := StringConst(arg)
-	if !known || slices.ContainsFunc(*p.Referrers(), func(ref ssa.Instruction) bool {
-		cmp, ok := ref.(*ssa.BinOp)
-		if !ok {
-			_, isCall := ref.(ssa.CallInstruction)
-			return isCall && ref != user // such as strings.EqualFold
-		}
-		_, constX := StringConst(cmp.X)
-		_, constY := StringConst(cmp.Y)
-		return !constX && !constY || cmp.Op != token.EQL && cmp.Op != token.NEQ ||
-			slices.ContainsFunc(*cmp.Referrers(), func(use ssa.Instruction) bool { _, isBranch := use.(*ssa.If); return !isBranch })
-	}) {
-		return false
-	}
-	isText := func(same bool) func(v ssa.Value) bool {
-		return func(v ssa.Value) bool {
-			other, _ := StringConst(v)
-			return (other == text) == same
-		}
-	}
-	never := slices.Concat(EqualEdges(p, false, isText(true)), EqualEdges(p, true, isText(false)))
-	first := p.Parent().Blocks[0].Instrs[0]
-	return first == user || engine.Reaches(first, user, func(ssa.Instruction) bool { return false },
-		func(from, to *ssa.BasicBlock) bool { return slices.Contains(never, Edge{from, to}) })
 }
 
 // loaded returns the value of the variable that v loads, if the variable gets only one value. Otherwise, it returns v.
