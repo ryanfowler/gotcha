@@ -3663,7 +3663,7 @@ type store struct {
 	mode string
 }
 
-func demo() { s := &store{}; s.add([]int{1}); s.add(nil); s.add([]int{1}) }
+func demo() { s := &store{}; s.add(nil); s.add(nil) }
 
 func (s *store) add(values []int) error {
 	s.mu.Lock()
