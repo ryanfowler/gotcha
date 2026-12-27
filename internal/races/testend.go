@@ -119,12 +119,18 @@ func (c *checker) checkTestEnd(s *summary) {
 			if x.release != 0 && c.hasCleanup(s.fn, x.release) {
 				continue
 			}
+			start := c.doubtOf(g.steps(x.loc))
+			if start == neverRuns {
+				continue
+			}
 			evidence := []report.Evidence{{Pos: g.pos, Label: "goroutine starts"}}
 			f := c.emit(s.fn, report.RuleTestEnd, x.pos, x.loc.String(), fmt.Sprintf("%s is used after the test can end", x.loc), fmt.Sprintf(
 				"%s is used in the goroutine that starts at %s, and the test can end before that; the use can then panic",
 				x.loc, c.at(g.pos)), addAccess(evidence, x, "in the goroutine"))
-			if d := c.doubtOfEnd(g.at, late); f != nil && d != nil {
-				f.Assume(d.text(c))
+			for _, d := range []*doubt{start, c.doubtOfEnd(g.at, late)} {
+				if f != nil && d != nil {
+					f.Assume(d.text(c))
+				}
 			}
 			break
 		}

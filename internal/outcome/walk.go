@@ -41,9 +41,10 @@ type Way struct {
 	Blocked func(from, to *ssa.BasicBlock) bool
 	Free    func(branch *ssa.If, holds bool) bool
 
-	blind bool   // the walk knows nothing about the conditions
-	limit int    // of the places, or 0 for the usual one
-	from  *Known // what the run knows at Start, for a walk that has no way to Start, or nil
+	into  *ssa.BasicBlock // the block of the instruction for WayInto, or nil
+	blind bool            // the walk knows nothing about the conditions
+	limit int             // of the places, or 0 for the usual one
+	from  *Known          // what the run knows at Start, for a walk that has no way to Start, or nil
 	// memory is the one of the walk that asks for this one, or nil.
 	memory *memory
 	leads  []bool // the blocks from which a run possibly gets to an end, by index, or nil if this is not known
@@ -65,6 +66,8 @@ type Steps[M comparable] struct {
 	// kindOf replaces Results.kindOf, or is nil. blocked is the index of a step that no run takes, or -1. d and q are only for a walk
 	// that knows the conditions.
 	kindOf func(branch *ssa.If, state M, d *draft, q question) (kind Kind, first, blocked int)
+	// decide tells for each step after a branch of the kind All if the value that it needs can occur; see sources. It can be nil.
+	decide func(branch *ssa.If, state M, d *draft, q question) [2]Possibility
 }
 
 // Found is a way to an end.
@@ -207,7 +210,7 @@ func (k *walk[M]) run(start M) {
 		begin = k.w.Begin[1]
 	}
 	if k.r != nil && k.steps.kindOf == nil {
-		k.stops = k.r.StopsAfter(begin)
+		k.stops = k.r.StopsAfter(begin, k.w.into)
 	}
 	for id := 0; id < len(k.places) && !k.limited; id++ {
 		k.visit(id)
@@ -346,8 +349,9 @@ func (k *walk[M]) leave(id int, n node[M]) {
 	}
 	kind, first, blocked := k.kindOf(n, b, after)
 	k.nodes[id].Kind = kind
+	never := k.neverTaken(b)
 	for i, succ := range b.Succs {
-		if i == blocked || engine.NeverTaken(b, i) || i == 1 && succ == b.Succs[0] || !after.possible[i] {
+		if i == blocked || i == never || engine.NeverTaken(b, i) || i == 1 && succ == b.Succs[0] || !after.possible[i] {
 			continue
 		}
 		if next, ok := k.step(n, i, after); ok {
@@ -355,6 +359,14 @@ func (k *walk[M]) leave(id int, n node[M]) {
 			k.nodes[id].Add(to, i == first)
 		}
 	}
+}
+
+// neverTaken returns the index of the step after b that the package never takes, or -1. Only WayInto asks for it.
+func (k *walk[M]) neverTaken(b *ssa.BasicBlock) int {
+	if branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If); ok && k.w.into != nil {
+		return k.r.branchOf(branch).never
+	}
+	return -1
 }
 
 // kindOf returns who selects the step from n, a place in the block b. blocked is the index of a step that no run takes, or -1.
@@ -381,6 +393,21 @@ func (k *walk[M]) kindOf(n node[M], b *ssa.BasicBlock, after *ending) (kind Kind
 		case yes:
 			return First, 0, -1
 		case no:
+			return First, 1, -1
+		}
+	}
+	if kind == All && k.steps.decide != nil && !k.blind {
+		switch can := k.steps.decide(branch, n.state, after.at, after.question); {
+		case can[0] == Impossible && can[1] == Impossible:
+		case can[0] == Impossible:
+			return Any, 0, 0
+		case can[1] == Impossible:
+			return Any, 0, 1
+		case can[0] == Possible && can[1] == Possible:
+			return Any, 0, -1
+		case can[0] == Possible:
+			return First, 0, -1
+		case can[1] == Possible:
 			return First, 1, -1
 		}
 	}

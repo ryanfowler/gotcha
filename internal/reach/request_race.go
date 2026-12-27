@@ -59,8 +59,10 @@ func (p *Program) Races(rules map[string]bool) []report.Finding {
 }
 
 // race returns a finding of the rule for the first write to d that two requests
-// make at the same time. Such a write competes with itself.
+// make at the same time. Such a write competes with itself. The write with the fewest assumptions is the best one.
 func (p *Program) race(d packageDatum, rule string) (report.Finding, bool) {
+	var best report.Finding
+	found := false
 	for _, w := range d.Uses {
 		if !w.Write || !w.free() || w.rule() != rule || w.Lazy && (p.early[w.Func] || p.setUp(d)) && !p.resets(d) {
 			continue
@@ -78,7 +80,7 @@ func (p *Program) race(d packageDatum, rule string) (report.Finding, bool) {
 			if request.event {
 				f.Evidence[0].Label = "the goroutine for each connection or message changes it here"
 			}
-			for _, what := range p.shown(m, w.Access, w.Access).Open() {
+			for _, what := range append(p.shown(m, w.Access, w.Access).Open(), p.doubts(m, w.Access, w.Access)...) {
 				f.Assume(what)
 			}
 			if w.Renews && (d.Born || p.early[w.Func] || p.setUp(d)) {
@@ -89,10 +91,15 @@ func (p *Program) race(d packageDatum, rule string) (report.Finding, bool) {
 			if other, ok := p.otherUse(d, w, m.a); ok {
 				f.Evidence = append(f.Evidence, other)
 			}
-			return f, true
+			if len(f.Assumptions) == 0 {
+				return f, true
+			}
+			if !found || len(f.Assumptions) < len(best.Assumptions) {
+				best, found = f, true
+			}
 		}
 	}
-	return report.Finding{}, false
+	return best, found
 }
 
 // raceWithGoroutine returns a finding for a write to d that a goroutine makes
@@ -100,6 +107,8 @@ func (p *Program) race(d packageDatum, rule string) (report.Finding, bool) {
 // guards of the goroutine do not count: there is one such goroutine. A goroutine
 // that a request starts runs while other requests run, and one write is sufficient.
 func (p *Program) raceWithGoroutine(d packageDatum) (report.Finding, bool) {
+	var best report.Finding
+	found := false
 	for _, w := range d.Uses {
 		if !w.Write || w.Locked || w.Lazy || w.Append {
 			continue
@@ -120,7 +129,7 @@ func (p *Program) raceWithGoroutine(d packageDatum) (report.Finding, bool) {
 					why = fmt.Sprintf("connections or messages use it at the same time: %s runs in %s, and %s leads to %s", w.Symbol, change, use, u.Symbol)
 				}
 				f := d.finding(w, trigger(use, change, &claim.Claim{}), why)
-				for _, what := range p.shown(m, u.Access, w.Access).Open() {
+				for _, what := range append(p.shown(m, u.Access, w.Access).Open(), p.doubts(m, u.Access, w.Access)...) {
 					f.Assume(what)
 				}
 				f.Evidence[0].Label = "the goroutine changes it here, again and again"
@@ -129,11 +138,16 @@ func (p *Program) raceWithGoroutine(d packageDatum) (report.Finding, bool) {
 				}
 				f.Evidence = append(f.Evidence, report.EvidenceStep{File: u.File, Line: u.Line, Column: u.Column,
 					Label: u.Symbol + " uses it without a lock", Kind: report.StepConflict})
-				return f, true
+				if len(f.Assumptions) == 0 {
+					return f, true
+				}
+				if !found || len(f.Assumptions) < len(best.Assumptions) {
+					best, found = f, true
+				}
 			}
 		}
 	}
-	return report.Finding{}, false
+	return best, found
 }
 
 // setUp reports whether the setup code gives d its value. A lazy write in a request is

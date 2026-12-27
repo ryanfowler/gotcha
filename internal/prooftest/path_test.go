@@ -8076,7 +8076,11 @@ func (r *pathRuns) falseProofs(t *testing.T, name string) {
 // TestPathsOccur compares the proofs about one run with real runs, as TestProofsOccur does for two runs. Each proven finding
 // must be a defect that occurs. A case without a defect must have no proof.
 func TestPathsOccur(t *testing.T) {
-	cases := slices.Concat(pathCases, failureCases, successCases, dataCases)
+	checkPaths(t, slices.Concat(pathCases, failureCases, successCases, dataCases))
+}
+
+func checkPaths(t *testing.T, cases []pathCase) {
+	t.Helper()
 	runs := newPathRuns(t, cases)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

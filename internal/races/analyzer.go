@@ -428,6 +428,15 @@ func (c *checker) emitTogether(steps []ssa.Instruction, rule string, pos token.P
 	if !possible {
 		return
 	}
+	for _, step := range steps { // Together takes it that a run gets to the first step
+		doubt, found := c.outcomes.DoubtAt(step)
+		if !found {
+			return
+		}
+		if doubt != "" && !slices.Contains(assumptions, doubt) {
+			assumptions = append(assumptions, doubt)
+		}
+	}
 	if f := c.emit(steps[0].Parent(), rule, pos, what, title, msg, evidence); f != nil {
 		for _, text := range assumptions {
 			f.Assume(text)

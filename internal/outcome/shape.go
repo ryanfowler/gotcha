@@ -21,6 +21,8 @@ type shape struct {
 	branches bool
 	// setsStatus is true if the function can change the status of an HTTP response.
 	setsStatus bool
+	// request is the parameter with the request of a server, or nil; see requestOf.
+	request *ssa.Parameter
 }
 
 type blockShape struct {
@@ -88,6 +90,9 @@ func shapeOf(fn *ssa.Function) *shape {
 		}
 	}
 	s.setsStatus = setsStatus(fn, 0)
+	if s.request = requestOf(fn); s.request != nil {
+		add(s.request) // a condition can read a part of it from a different variable, see decodedField
+	}
 	if len(s.values)*len(fn.Blocks) > maxShape {
 		s.branches = false
 		return s
@@ -179,6 +184,9 @@ func (s *shape) examine(b *ssa.BasicBlock, changes map[int]func(ssa.Instruction)
 		case *ssa.If:
 			for _, leaf := range leavesOf(x.Cond) {
 				out.keys = append(out.keys, s.index[leaf])
+			}
+			if s.request != nil {
+				out.keys = append(out.keys, s.index[s.request])
 			}
 			continue
 		case *ssa.Store, *ssa.Call, *ssa.Select, *ssa.Send, *ssa.RunDefers:

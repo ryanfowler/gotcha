@@ -1,6 +1,7 @@
 package races
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -15,30 +16,56 @@ import (
 // package outcome. If open is nil, a function of another package makes the access under a condition.
 type doubt struct{ open *outcome.Open }
 
-// accessStep is an instruction that makes an access, or a call that leads to it. Only the few accesses of a finding need a doubt, thus
-// the search for races keeps the steps, and doubtOf examines them.
+// accessStep is an instruction that makes an access or starts a goroutine, or a call that leads to it. Only the few accesses of a finding
+// need a doubt, thus the search for races keeps the steps, and doubtOf examines them.
 type accessStep struct {
 	at    ssa.Instruction // nil for a function of another package that makes the access under a condition
-	loc   engine.Location // the memory, as the function of at names it
+	loc   engine.Location // the memory, as the function of at names it, or no location
 	inner *accessStep     // the step in the called function, or nil
+	// starts is true for the start of a goroutine. A wait before it has no effect on a race.
+	starts bool
 }
 
-// doubtOf returns the doubt that the steps of an access run, or nil. The innermost one counts.
+// doubtOf returns the doubt that the steps of an access run, or nil. The innermost one counts, but dead code comes first.
 func (c *checker) doubtOf(step *accessStep) *doubt {
 	if step == nil || c.outcomes == nil {
 		return nil
 	}
-	if d := c.doubtOf(step.inner); d != nil {
-		return d
+	inner := c.doubtOf(step.inner)
+	switch {
+	case inner == neverRuns:
+		return inner
+	case step.at == nil:
+		return cmp.Or(inner, &doubt{})
+	case step.at.Block() == nil:
+		return inner
 	}
-	if step.at == nil {
-		return &doubt{}
+	var d *doubt
+	var found bool
+	if free := c.testsFirstUse(step.loc); step.starts {
+		var open *outcome.Open
+		if open, _, found = c.outcomes.WayInto(nil, step.at, nil, free); open != nil {
+			d = &doubt{open}
+		}
+	} else {
+		d, found = c.doubtOfWay(nil, step.at, free)
 	}
-	if step.at.Block() == nil {
+	if !found {
+		return neverRuns
+	}
+	return cmp.Or(inner, d)
+}
+
+// steps returns the steps to the start of g, a goroutine that makes an access of the memory at loc. g can be nil.
+func (g *spawn) steps(loc engine.Location) *accessStep {
+	if g == nil {
 		return nil
 	}
-	d, _ := c.doubtOfWay(nil, step.at, c.testsFirstUse(step.loc))
-	return d
+	at := g.at
+	if g.deferred != nil {
+		at = g.deferred
+	}
+	return &accessStep{at: at, loc: loc, inner: g.inner, starts: true}
 }
 
 // doubtOfWay returns the doubt that a run gets from the instruction from, or from the start of the function, to the instruction
@@ -52,7 +79,12 @@ func (c *checker) doubtOf(step *accessStep) *doubt {
 // The search for races knows that a wait that always runs does not order the accesses. It finds a race if one path has no wait, but
 // possibly no run takes this path. from can be nil. found is false if there is no way.
 func (c *checker) doubtOfWay(from, to ssa.Instruction, free func(branch *ssa.If, holds bool) bool) (d *doubt, found bool) {
-	open, found := c.outcomes.WayTo(from, to, nil, free)
+	var open *outcome.Open
+	if from == nil {
+		open, _, found = c.outcomes.WayInto(nil, to, nil, free)
+	} else {
+		open, found = c.outcomes.WayTo(from, to, nil, free)
+	}
 	if open == nil && found && len(to.Parent().Blocks) > 1 {
 		waits := func(instr ssa.Instruction) bool {
 			return c.orders.of(instr).acquire != 0 && !alwaysBetween(from, instr, to)
@@ -80,6 +112,9 @@ func alwaysBetween(from, instr, to ssa.Instruction) bool {
 // noRun is the doubt about two steps that no run of the function does together. Two runs with the same object can do them.
 var noRun = &doubt{}
 
+// neverRuns is the doubt about dead code: the code of the package gives a condition around it always the other result.
+var neverRuns = &doubt{}
+
 // waitsFirst is the doubt about code in which each path has a wait, but not the same one.
 var waitsFirst = &doubt{}
 
@@ -98,6 +133,24 @@ func (c *checker) doubtOfSteps(start, other ssa.Instruction, anyOrder bool, loc 
 		return noRun
 	}
 	return d
+}
+
+// doubtOfClaim returns the assumption with which a run makes the access instr of a claim, or "".
+func (c *checker) doubtOfClaim(instr ssa.Instruction) string {
+	if c.outcomes == nil {
+		return ""
+	}
+	text, _ := c.outcomes.DoubtAt(instr)
+	return text
+}
+
+// isDead reports whether no run makes the access instr.
+func (c *checker) isDead(instr ssa.Instruction) bool {
+	if c.outcomes == nil {
+		return false
+	}
+	_, found := c.outcomes.DoubtAt(instr)
+	return !found
 }
 
 // inVariable reports whether the memory at loc is a part of a variable of fn. Memory behind a pointer or in a slice is not:

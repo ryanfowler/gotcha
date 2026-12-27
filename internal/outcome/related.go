@@ -1,0 +1,487 @@
+package outcome
+
+import (
+	"go/constant"
+	"go/token"
+	"go/types"
+	"slices"
+	"strconv"
+	"strings"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+)
+
+// This file relates the conditions of one way that read the same state: two loads of one field, or two results of one call. The way then
+// needs a value for both conditions:
+//
+//	if s.on {
+//		if !s.on { // possibly no run gets here
+//			s.count++
+//		}
+//	}
+
+// WayInto looks for a run that gets from the instruction from to the instruction to, and runs no instruction for which stop is true. If from is
+// nil, the run starts with the function. The conditions on the way have the necessary results if their values can occur; see sources. open is
+// nil if each of them can, and needs then has the sources of the values. found is false if there is
+// no way, also because the package never gives a condition the necessary result: then, to is dead code. The code of to has a use, so a call before it returns in some run. free is as for WayTo. stop and free can be nil.
+func (r *Results) WayInto(from, to ssa.Instruction, stop func(ssa.Instruction) bool, free func(branch *ssa.If, holds bool) bool) (open *Open, needs []Source, found bool) {
+	s := r.newSources()
+	open, found = s.wayInto(from, to, stop, free)
+	return open, s.needs, found
+}
+
+func (s *sources) wayInto(from, to ssa.Instruction, stop func(ssa.Instruction) bool, free func(branch *ssa.If, holds bool) bool) (open *Open, found bool) {
+	w := Way{Stop: stop, Free: free, Start: Place{to.Parent().Blocks[0], 0}, into: to.Block()}
+	if from != nil {
+		w.Start = After(from)
+	}
+	end := func(instr ssa.Instruction) bool { return instr == to }
+	passed := s.relatedOf(to.Parent())
+	// The first walk takes each condition alone. It is much faster, because it has fewer places. A run that it finds can need two values of one
+	// state, but if it finds none, there is none.
+	open, found = search(s.r, w, end, Steps[struct{}]{
+		decide: func(branch *ssa.If, _ struct{}, d *draft, q question) [2]Possibility {
+			return s.decide(passed, branch, "", d, q)
+		},
+	})
+	if open != nil || !found || !passed.relates(to.Block()) {
+		return open, found
+	}
+	s.needs = nil
+	if from == nil && stop == nil && s.getsTo(to.Block()) == Possible {
+		return nil, true
+	}
+	s.needs = nil
+	return search(s.r, w, end, Steps[string]{
+		Step: func(from, to *ssa.BasicBlock, state string) (string, bool) { return passed.with(state, from, to), true },
+		decide: func(branch *ssa.If, state string, d *draft, q question) [2]Possibility {
+			return s.decide(passed, branch, state, d, q)
+		},
+	})
+}
+
+// relations has the branches of a function that read a state that a different branch also reads. The state of a way has one of these branches
+// for each two bytes: two times the index of the block, and 1 more if the condition is false. It has only the branches that a later branch of the
+// way needs.
+type relations struct {
+	fn      *ssa.Function
+	origins map[int][]any // by the index of the block
+	// uses tells for each such branch, by its index, from which blocks a run possibly gets to a branch that is related to it.
+	uses map[int][]bool
+}
+
+// before reports whether the branch of the block i has a relation to that of the block j.
+func (p *relations) before(i, j int) bool { return i != j && share(p.origins[i], p.origins[j]) }
+
+// relates reports whether two branches from which a run possibly gets to the block to have a relation.
+func (p *relations) relates(to *ssa.BasicBlock) bool {
+	if len(p.origins) == 0 {
+		return false
+	}
+	leads := leading(p.fn, func(b *ssa.BasicBlock) bool { return b == to })
+	for i := range p.origins {
+		if leads[i] && slices.ContainsFunc(p.fn.Blocks, func(b *ssa.BasicBlock) bool { return leads[b.Index] && p.before(i, b.Index) }) {
+			return true
+		}
+	}
+	return false
+}
+
+// maxRelated is the number of blocks of a function for which a state has an index of two bytes.
+const maxRelated = 1 << 15
+
+func (s *sources) relatedOf(fn *ssa.Function) *relations {
+	if known, ok := s.r.related.Load(fn); ok {
+		return known.(*relations)
+	}
+	known := &relations{fn: fn, origins: make(map[int][]any), uses: make(map[int][]bool)}
+	if len(fn.Blocks) < maxRelated {
+		all, readers := make(map[int][]any), make(map[any][]int)
+		for _, b := range fn.Blocks {
+			if branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If); ok {
+				all[b.Index] = s.originsOf(branch.Cond)
+				for _, origin := range all[b.Index] {
+					readers[origin] = append(readers[origin], b.Index)
+				}
+			}
+		}
+		for i, origins := range all {
+			related := make(map[int]bool)
+			for _, origin := range origins {
+				for _, j := range readers[origin] {
+					related[j] = true
+				}
+			}
+			delete(related, i)
+			if len(related) > 0 {
+				known.origins[i] = origins
+				known.uses[i] = leading(fn, func(b *ssa.BasicBlock) bool { return related[b.Index] })
+			}
+		}
+	}
+	s.r.related.Store(fn, known)
+	return known
+}
+
+// with returns the state after the step from the block from to the block to.
+func (p *relations) with(state string, from, to *ssa.BasicBlock) string {
+	entry := ""
+	if _, ok := p.origins[from.Index]; ok && len(from.Succs) == 2 && from.Succs[0] != from.Succs[1] && p.uses[from.Index][to.Index] {
+		number := 2 * from.Index
+		if to == from.Succs[1] {
+			number++
+		}
+		entry = string([]byte{byte(number >> 8), byte(number)})
+	} else if state == "" {
+		return ""
+	}
+	var out strings.Builder
+	for i := 0; i < len(state); i += 2 {
+		other := state[i : i+2]
+		index := (int(other[0])<<8 | int(other[1])) >> 1
+		if index == from.Index || !p.uses[index][to.Index] {
+			continue // an earlier iteration of a loop, or no later branch needs it
+		}
+		if entry != "" && other > entry {
+			out.WriteString(entry)
+			entry = ""
+		}
+		out.WriteString(other)
+	}
+	out.WriteString(entry)
+	return out.String()
+}
+
+// decide tells for each step after branch if the value that its condition needs can occur. state has the earlier results.
+func (s *sources) decide(p *relations, branch *ssa.If, state string, d *draft, q question) [2]Possibility {
+	none := [2]Possibility{Unclear, Unclear}
+	key := d.terms[q.about].key
+	if q.known != unknown || !d.isFree(q) {
+		return none
+	}
+	if key.op == opRequest {
+		if q.ask == asksEqual && strings.HasPrefix(key.s, partEnv) && s.r.isUserOf(key.s, true) {
+			return [2]Possibility{Possible, Possible}
+		}
+		return none // see isAboutRequest
+	}
+	for _, part := range []int{key.a, key.b} {
+		if part != 0 && d.terms[part].key.op == opRequest {
+			return none // see isAboutRequest
+		}
+	}
+	cond, isTrue := engine.PeelNot(branch.Cond, true)
+	if _, ok := cond.(*ssa.Phi); ok { // the way knows which value it is
+		if q.ask != asksTruth || key.op != opValue || !isBool(key.v.Type()) {
+			return none
+		}
+		cond, isTrue = key.v, !q.inverse
+	}
+	if isFromRequest(cond) {
+		return none
+	}
+	if step, list := iteration(cond); list != nil && isTrue {
+		// The first iteration needs an element, and the loop ends after the last one.
+		b := branch.Block()
+		var can [2]Possibility
+		for i, op := range []token.Token{token.GTR, token.EQL} {
+			if i == 1 && leadsTo(b.Succs[step], b) {
+				can[1-step] = Possible
+				break
+			}
+			found := s.length(list, []test{{op: op, value: constant.MakeInt64(0)}})
+			if can[(step+i)%2] = max(found.can, Unclear); found.can == Possible {
+				s.needs = slices.Concat(s.needs, found.needs)
+			}
+		}
+		return can
+	}
+	earlier := ""
+	for at := 0; at < len(state); at += 2 {
+		index := (int(state[at])<<8 | int(state[at+1])) >> 1
+		if p.before(index, branch.Block().Index) {
+			earlier += state[at : at+2]
+		}
+	}
+	var can [2]Possibility
+	for i := range can {
+		found := s.condition(p, cond, (i == 0) == isTrue, earlier)
+		if can[i] = found.can; can[i] == Possible {
+			s.needs = slices.Concat(s.needs, found.needs)
+		}
+	}
+	return can
+}
+
+// condition tells if cond can have the result holds after the earlier branches of the way.
+func (s *sources) condition(p *relations, cond ssa.Value, holds bool, earlier string) source {
+	key := asked{v: cond, want: strconv.FormatBool(holds) + earlier, in: s.calls}
+	known, ok := s.known(key)
+	if !ok {
+		inner := &sources{r: s.r, active: make(map[asked]bool), level: s.level, calls: s.calls}
+		known = costed{source: inner.examine(p, cond, holds, earlier)}
+		known.low = inner.low
+		s.keep(key, known)
+	}
+	s.low = s.low || known.low
+	return known.source
+}
+
+func (s *sources) examine(p *relations, cond ssa.Value, holds bool, earlier string) source {
+	v, want, isTest := testOf(cond, holds)
+	for at := 0; at < len(earlier); at += 2 {
+		number := int(earlier[at])<<8 | int(earlier[at+1])
+		block := p.fn.Blocks[number>>1]
+		other, known, ok := testOf(block.Instrs[len(block.Instrs)-1].(*ssa.If).Cond, number&1 == 0)
+		switch {
+		case !ok || !isTest:
+			return give(Unclear)
+		case sameExpression(other, v):
+			want = append(slices.Clone(want), known...)
+		case !s.isSibling(other, v, known):
+			return give(Unclear)
+		}
+	}
+	var found source
+	if isTest {
+		found = s.value(v, want)
+	} else {
+		found = s.comparison(cond.(*ssa.BinOp), holds)
+	}
+	if found.can == Possible {
+		found.needs = slices.Concat(found.needs, s.needs)
+	} else if found.can == Impossible && len(want) > 1 {
+		found.can = Unclear // the state can change between the two conditions
+	}
+	return found
+}
+
+// iteration returns the list, or the map, for the condition of a statement such as for range list, and the step to an iteration.
+func iteration(cond ssa.Value) (step int, list ssa.Value) {
+	switch x := cond.(type) {
+	case *ssa.BinOp:
+		if call, ok := x.Y.(*ssa.Call); ok && x.Op == token.LSS && x.Block().Comment == "rangeindex.loop" {
+			if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "len" {
+				return 0, call.Call.Args[0]
+			}
+		}
+	case *ssa.Extract:
+		if next, ok := x.Tuple.(*ssa.Next); ok && !next.IsString && x.Index == 0 {
+			if iter, ok := next.Iter.(*ssa.Range); ok {
+				return 0, iter.X
+			}
+		}
+	}
+	return 0, nil
+}
+
+// isSibling notes what the way knows about other, if v and other are two results of one call. v can also be the length of a result.
+func (s *sources) isSibling(other, v ssa.Value, known []test) bool {
+	if call, ok := v.(*ssa.Call); ok {
+		if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "len" {
+			v = call.Call.Args[0]
+		}
+	}
+	a, okA := other.(*ssa.Extract)
+	b, okB := v.(*ssa.Extract)
+	if !okA || !okB || a.Index == b.Index || !sameExpression(a.Tuple, b.Tuple) {
+		return false
+	}
+	s.earlier = append(s.earlier, sibling{a.Tuple, a.Index, known})
+	return true
+}
+
+// maxCalled is the number of calls through which originsOf looks for the state that a function reads.
+const maxCalled = 2
+
+func (s *sources) originsOf(v ssa.Value) []any {
+	if known, ok := s.r.origins.Load(v); ok {
+		return known.([]any)
+	}
+	origins := originsOf(v)
+	s.r.origins.Store(v, origins)
+	return origins
+}
+
+// originsOf returns the state from which the code calculates v: the places that it reads, the values that calls give, and parameters.
+func originsOf(v ssa.Value) []any {
+	var origins []any
+	add := func(origin any) {
+		if !slices.Contains(origins, origin) {
+			origins = append(origins, origin)
+		}
+	}
+	seen := make(map[ssa.Value]bool)
+	var visit func(v ssa.Value, depth int)
+	visit = func(v ssa.Value, depth int) {
+		if seen[v] || len(seen) > maxValues {
+			return
+		}
+		seen[v] = true
+		switch x := v.(type) {
+		case *ssa.UnOp:
+			if place := loadedPlace(x); place != nil {
+				add(place)
+				return
+			}
+			if local := localOf(x.X); local != nil && x.Op == token.MUL {
+				add(local)
+				return
+			}
+			visit(x.X, depth)
+		case *ssa.Field:
+			add(fieldOfValue(x))
+		case *ssa.BinOp:
+			visit(x.X, depth)
+			visit(x.Y, depth)
+		case *ssa.Extract:
+			if call, ok := x.Tuple.(*ssa.Call); ok {
+				visit(call, depth)
+			} else {
+				add(x.Tuple)
+			}
+		case *ssa.Phi:
+			for _, edge := range x.Edges {
+				visit(edge, depth)
+			}
+		case *ssa.Call:
+			if place := atomicLoad(x); place != nil {
+				add(place)
+				return
+			}
+			if callee := x.Call.StaticCallee(); callee == nil {
+				add(callOrigin{callName(x), constantsIn(x)})
+			} else if _, ok := x.Call.Value.(*ssa.Builtin); !ok {
+				add(callOrigin{callee, constantsIn(x)})
+				if callee.Package() == x.Parent().Package() && depth < maxCalled {
+					for _, b := range callee.Blocks {
+						for _, instr := range b.Instrs {
+							if load, ok := instr.(*ssa.UnOp); ok && load.Op == token.MUL {
+								if place := loadedPlace(load); place != nil {
+									add(place)
+								}
+							} else if call, ok := instr.(*ssa.Call); ok {
+								visit(call, depth+1)
+							}
+						}
+					}
+				}
+			}
+			for _, arg := range x.Call.Args {
+				visit(arg, depth)
+			}
+		case *ssa.Parameter:
+			if _, isPointer := x.Type().Underlying().(*types.Pointer); !isPointer {
+				add(x)
+			}
+		case *ssa.Const:
+		default:
+			for _, operand := range operandsOf(v) {
+				visit(operand, depth)
+			}
+		}
+	}
+	visit(v, 0)
+	return origins
+}
+
+// localOf returns the local struct variable of which addr is a part, or nil.
+func localOf(addr ssa.Value) *ssa.Alloc {
+	for {
+		switch x := addr.(type) {
+		case *ssa.FieldAddr:
+			addr = x.X
+		case *ssa.Alloc:
+			return x
+		default:
+			return nil
+		}
+	}
+}
+
+// callOrigin is a function or a method with the constants in its arguments: data.GetOk("name") and data.GetOk("period") give different data.
+type callOrigin struct {
+	name      any
+	constants string
+}
+
+func constantsIn(call *ssa.Call) string {
+	text := ""
+	for i, arg := range call.Call.Args {
+		if boxed, ok := arg.(*ssa.MakeInterface); ok {
+			arg = boxed.X
+		}
+		if k, ok := arg.(*ssa.Const); ok && k.Value != nil {
+			text += strconv.Itoa(i) + " " + k.Value.ExactString() + " "
+		}
+	}
+	return text
+}
+
+// callName identifies the method or the function value of a call that has no known function.
+func callName(call *ssa.Call) any {
+	if call.Call.IsInvoke() {
+		return call.Call.Method
+	}
+	return call.Call.Value
+}
+
+func share(a, b []any) bool {
+	return slices.ContainsFunc(a, func(origin any) bool { return slices.Contains(b, origin) })
+}
+
+// tuplesOf returns the calls of which v is a result.
+func tuplesOf(v ssa.Value) []any {
+	if result, ok := v.(*ssa.Extract); ok {
+		return []any{result.Tuple}
+	}
+	return nil
+}
+
+// sameExpression reports whether a and b read the same state in the same way. They have the same value if no code changes the state between
+// them.
+func sameExpression(a, b ssa.Value) bool {
+	if a == b {
+		return true
+	}
+	switch x := a.(type) {
+	case *ssa.Const:
+		y, ok := b.(*ssa.Const)
+		return ok && (sameConstant(x, y) || x.Value == nil && y.Value == nil)
+	case *ssa.UnOp:
+		y, ok := b.(*ssa.UnOp)
+		if !ok || x.Op != y.Op {
+			return false
+		}
+		if place := loadedPlace(x); place != nil {
+			return place == loadedPlace(y)
+		}
+		return sameExpression(x.X, y.X)
+	case *ssa.FieldAddr:
+		y, ok := b.(*ssa.FieldAddr)
+		return ok && x.Field == y.Field && sameExpression(x.X, y.X)
+	case *ssa.Extract:
+		y, ok := b.(*ssa.Extract)
+		return ok && x.Index == y.Index && sameExpression(x.Tuple, y.Tuple)
+	case *ssa.Call:
+		y, ok := b.(*ssa.Call)
+		if !ok || len(x.Call.Args) != len(y.Call.Args) || callName(x) != callName(y) && !sameBuiltin(x, y) {
+			return false
+		}
+		for i, arg := range x.Call.Args {
+			if !sameExpression(arg, y.Call.Args[i]) {
+				return false
+			}
+		}
+		return !x.Call.IsInvoke() || sameExpression(x.Call.Value, y.Call.Value)
+	}
+	return false
+}
+
+func sameBuiltin(x, y *ssa.Call) bool {
+	a, okA := x.Call.Value.(*ssa.Builtin)
+	b, okB := y.Call.Value.(*ssa.Builtin)
+	return okA && okB && a.Name() == b.Name()
+}

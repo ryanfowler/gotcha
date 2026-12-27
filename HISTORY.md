@@ -1953,6 +1953,16 @@ The analysis changed in these ways:
   are related to its error. The search knows the object in a package variable that no code replaces, such as `io.Discard`.
 - Each form that the search does not know gives `likely`. The 309 findings of the corpus stay, but only 85 of them are `proven`, and not
   106: 22 proofs had no sure run, and one proof is new. Some of the 22 are real defects that the search cannot show yet.
+- The search does less work that no rule uses, with the same findings. In comparison with the older proofs, it needs about 6 % more CPU
+  time on badger, 3 % more on pebble, and 37 % less on sqlite.
+- The search knows a function or an object that the code keeps in a field of a local struct, also for a method value. This removes three
+  forms of false proofs.
+- The race rules now examine the complete way to both accesses: from the start of the handler or the function, through the calls and the
+  `go` statement. Before, a request that never gets to the write could have a proof. A condition that the code does not settle gives
+  `likely`, and a condition that is always false in the package gives no finding. The client of a server decides the method, the path,
+  the headers, the form, and the fields of a JSON body; the user decides an environment variable. These conditions do not prevent a proof.
+- Of the 85 proofs in the corpus, 14 became `likely`. All 14 are real defects, but they need a state, a configuration, or data of a
+  third-party package. The other 71 stay `proven`.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

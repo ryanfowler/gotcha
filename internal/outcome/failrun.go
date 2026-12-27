@@ -30,7 +30,7 @@ func (f *failures) updateWays(fn *ssa.Function) bool {
 		f.ways[fn] = []facts.FailureWay{{Needs: []facts.FailureNeed{{Kind: facts.NeedsFailure, Field: "Transport", Method: "RoundTrip"}}}}
 		return len(old) == 0
 	}
-	if i := textOf(fn); i >= 0 {
+	if i := textIndex(fn); i >= 0 {
 		f.ways[fn] = []facts.FailureWay{{Needs: []facts.FailureNeed{{Kind: facts.NeedsData, Param: i}}}}
 		return len(old) == 0
 	}

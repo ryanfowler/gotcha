@@ -803,7 +803,7 @@ func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 	})
 	rep := clitest.JSONReport(t, "--enable=request-race,lazy-init-race", "./...")
 	lazy := map[string]bool{"(*server).tryLate": true, "(*State).Lazy": true, "(*State).UseWarm": true, "useConfig": true, "useReset": true, "usePanic": true}
-	likely := map[string]bool{"(*server).tryLate": true, "(*server).sometimes": true, "page": true, "useReset": true, "usePanic": true, "(*State).Lazy": true, "(*State).UseWarm": true, "useConfig": true, "(*server).hash": true, "(account).sum": true, "(*server).visit": true, "(*server).visitFound": true, "(*user).miss": true}
+	likely := map[string]bool{"(*server).tryLate": true, "(*server).addIdle": true, "(*server).lateRun": true, "(*server).checkRun": true, "(*server).sometimes": true, "page": true, "useReset": true, "usePanic": true, "(*State).Lazy": true, "(*State).UseWarm": true, "useConfig": true, "(*server).hash": true, "(account).sum": true, "(*server).visit": true, "(*server).visitFound": true, "(*user).miss": true}
 	want := map[string]string{ // the function to the consequence
 		"(*server).hash":        report.ConsequenceCorruption,
 		"(account).sum":         report.ConsequenceCorruption,
@@ -2368,7 +2368,7 @@ func main() {
 	if len(findings) != 1 {
 		t.Fatalf("%d findings, want 1: %+v", len(findings), findings)
 	}
-	if want := "The old value can satisfy the condition of the write."; strings.Join(findings[0].Assumptions, " ") != want {
+	if want := "The condition at main.go:9 can be false at this time. The old value can satisfy the condition of the write."; strings.Join(findings[0].Assumptions, " ") != want {
 		t.Errorf("assumptions %q, want %q", findings[0].Assumptions, want)
 	}
 }
@@ -2412,6 +2412,8 @@ type hub struct {
 }
 
 func newHub() *hub { h := &hub{st: store.New(), ready: make(chan bool)}; h.same = &h.gate; return h }
+
+func (h *hub) setFirst(on bool) { h.first = on }
 
 func (h *hub) takeA() { h.a.Lock(); h.n++; h.a.Unlock() }
 func (h *hub) takeB() { h.b.Lock(); h.n++; h.b.Unlock() }
@@ -2471,7 +2473,7 @@ func main() {
 		{"two values of a mode", "ifMode1", "ifMode2", "h", order, false},
 		{"two values of a flag with a callback", "addIf", "notifyIf", "h", order, false},
 		{"two values of a flag before a call", "callAB1", "callBA2", "h", order, false},
-		{"one value of a flag before a call", "callAB1", "callBA1", "h", "", false},
+		{"one value of a flag before a call", "callAB1", "callBA1", "h", "can be true at this time", false},
 		{"two values of a flag before a call and a callback", "callAdd", "notifyIf", "h", order, false},
 		{"no handler", "ab", "", "h", rule, false},
 	} {
