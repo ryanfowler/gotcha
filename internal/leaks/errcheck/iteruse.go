@@ -3,6 +3,7 @@ package errcheck
 import (
 	"go/token"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -24,7 +25,7 @@ type loopUse int
 
 const (
 	unclearUse loopUse = iota
-	unread             // the loop gets no values, and possibly runs the query for its effect, such as INSERT with RETURNING
+	forEffect          // no use, but the code possibly runs the query for its effect, such as INSERT with RETURNING
 	onlyLogged         // or not used at all
 	used               // surely for a result without an error, or for work outside of the program
 )
@@ -68,10 +69,53 @@ func (it iteration) useOf(c *inspect.Checker, fn *ssa.Function, success *ssa.Ret
 		return used
 	case s.unclear:
 		return unclearUse
-	case !reads:
-		return unread
+	case !reads || failingRows.HasFunc(engine.CalleeOf(&it.next.Call)) && !it.onlySelects():
+		return forEffect
 	}
 	return onlyLogged
+}
+
+// onlySelects reports whether the text of the query is surely one SELECT statement.
+func (it iteration) onlySelects() bool {
+	return slices.ContainsFunc(it.from.Call.Args, func(arg ssa.Value) bool {
+		if text, ok := inspect.StringConst(arg); ok {
+			return startsWithSelect(strings.TrimSuffix(strings.TrimSpace(text), ";"))
+		}
+		return isSelect(arg, make(map[ssa.Value]bool))
+	})
+}
+
+// isSelect reports whether the text v starts with SELECT, and no constant part of it can start a second statement:
+//
+//	query := "SELECT name FROM users WHERE id IN ("
+//	for i := range ids {
+//		query += fmt.Sprintf("$%d,", i+1)
+//	}
+func isSelect(v ssa.Value, seen map[ssa.Value]bool) bool {
+	if seen[v] {
+		return true
+	}
+	seen[v] = true
+	if text, ok := inspect.StringConst(v); ok {
+		return startsWithSelect(text)
+	}
+	switch x := v.(type) {
+	case *ssa.BinOp:
+		text, _ := inspect.StringConst(x.Y)
+		return isSelect(x.X, seen) && !strings.Contains(text, ";")
+	case *ssa.Slice:
+		return x.Low == nil && isSelect(x.X, seen)
+	case *ssa.Phi:
+		return !slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool { return !isSelect(edge, seen) })
+	case *ssa.Call:
+		return engine.SSAFuncIs(x.Call.StaticCallee(), "fmt.Sprintf") && isSelect(x.Call.Args[0], seen)
+	}
+	return false
+}
+
+// startsWithSelect reports whether text starts with SELECT, and has no semicolon.
+func startsWithSelect(text string) bool {
+	return strings.EqualFold(inspect.FirstWord(strings.TrimSpace(text)), "SELECT") && !strings.Contains(text, ";")
 }
 
 // follow examines the instructions that use v, which depends on the loop.

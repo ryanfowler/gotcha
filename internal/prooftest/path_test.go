@@ -7758,6 +7758,56 @@ func (r *noRows) Next(row []driver.Value) error {
 	return nil
 }
 `},
+	// The names are only for a message, but the query changes data.
+	{name: "failedinsertlog", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failedinsertlog", &noRows{})
+	db, err := sql.Open("failedinsertlog", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	fmt.Println(show(db))
+}
+
+func show(db *sql.DB) error {
+	rows, err := db.Query("INSERT INTO users (name) VALUES (1) RETURNING name")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var all []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err == nil {
+			all = append(all, name)
+		}
+	}
+	if len(all) > 0 {
+		log.Printf("users: %v", all)
+	}
+	return nil
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
 	// The connection fails in the body of the response.
 	{name: "failedbody", rule: report.RuleIterationError, shows: "panic", code: `
 func demo() {
