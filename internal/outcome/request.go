@@ -4,6 +4,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"path"
 	"reflect"
 	"slices"
 	"strings"
@@ -24,7 +25,8 @@ import (
 // The user of a program decides its environment variables in the same way.
 //
 // Other code can limit the requests before the function gets them: a caller that examines the same part, or a router with a pattern such
-// as "POST /count". A condition about this part is then open.
+// as "POST /count". Code that gets the request before the condition can also change it. The search knows the functions that do neither. If
+// code is not known, a condition about the part is open.
 
 const (
 	partMethod = "Method"
@@ -54,23 +56,59 @@ func requestOf(fn *ssa.Function) *ssa.Parameter {
 	return request
 }
 
-// changesRequest reports whether fn stores to a request, or gives the address of one of its parts to other code.
+// changesRequest reports whether fn possibly changes a request before one of its conditions, or gives it to code that is not known.
 func changesRequest(fn *ssa.Function) bool {
 	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-		switch x := instr.(type) {
-		case *ssa.FieldAddr:
-			field, ok := engine.FieldVar(x)
-			isPart := engine.TypeIs(x.X.Type(), "*net/url.URL") ||
-				engine.TypeIs(x.X.Type(), "*net/http.Request") && (!ok || field.Name() != "Body" && field.Name() != "Form" && field.Name() != "PostForm")
-			return isPart && !engine.OnlyLoads(x)
-		case *ssa.MapUpdate:
-			return engine.TypeIs(x.Map.Type(), "net/http.Header") || engine.TypeIs(x.Map.Type(), "net/url.Values")
-		case *ssa.Call:
-			return engine.SSAFuncIs(x.Call.StaticCallee(), "(net/http.Header).Set", "(net/http.Header).Del", "(net/http.Header).Add") &&
-				fieldOf(x.Call.Args[0], "*net/http.Request", "Header") != nil
-		}
-		return false
+		return changes(instr, maxCallers) && slices.ContainsFunc(instr.Block().Parent().Blocks, func(b *ssa.BasicBlock) bool {
+			branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+			return ok && (b == instr.Block() || leadsTo(instr.Block(), branch.Block()))
+		})
 	}) || slices.ContainsFunc(fn.AnonFuncs, changesRequest)
+}
+
+// changes reports whether instr changes a request, or possibly gives a part of it to code that does. depth limits the calls that it follows.
+func changes(instr ssa.Instruction, depth int) bool {
+	switch x := instr.(type) {
+	case *ssa.FieldAddr:
+		field, ok := engine.FieldVar(x)
+		isPart := engine.TypeIs(x.X.Type(), "*net/url.URL") ||
+			engine.TypeIs(x.X.Type(), "*net/http.Request") && (!ok || field.Name() != "Body" && field.Name() != "Form" && field.Name() != "PostForm")
+		return isPart && !engine.OnlyLoads(x)
+	case *ssa.Store:
+		return engine.TypeIs(x.Addr.Type(), "*net/http.Request") || engine.TypeIs(x.Addr.Type(), "*net/url.URL") // *r = *other
+	case *ssa.MapUpdate:
+		return engine.TypeIs(x.Map.Type(), "net/http.Header") || engine.TypeIs(x.Map.Type(), "net/url.Values")
+	case ssa.CallInstruction:
+		common := x.Common()
+		callee := common.StaticCallee()
+		if engine.SSAFuncIs(callee, "(net/http.Header).Set", "(net/http.Header).Del", "(net/http.Header).Add") {
+			_, isResponse := common.Args[0].(*ssa.Call) // w.Header()
+			return !isResponse
+		}
+		if engine.SSAFuncIs(callee, "(*net/http.Request).SetBasicAuth", "(*net/http.Request).AddCookie", "(*net/http.Request).SetPathValue",
+			"(net/url.Values).Set", "(net/url.Values).Del", "(net/url.Values).Add") {
+			return true
+		}
+		if _, ok := common.Value.(*ssa.Builtin); ok || !slices.ContainsFunc(common.Args, func(arg ssa.Value) bool { return holdsRequest(arg.Type()) }) {
+			return false
+		}
+		switch {
+		case callee == nil:
+			return true
+		case len(callee.Blocks) == 0 || callee.Package() != instr.Parent().Package():
+			named := engine.CalleeOf(common)
+			return named == nil || named.Pkg() == nil || !engine.IsStdlibPkg(named.Pkg().Path())
+		case depth == 0:
+			return true
+		}
+		return engine.AnyInstr(callee, func(instr ssa.Instruction) bool { return changes(instr, depth/2) })
+	}
+	return false
+}
+
+// holdsRequest reports whether t is a request, or a part of one that code can change.
+func holdsRequest(t types.Type) bool {
+	return engine.TypeIs(t, "*net/http.Request") || engine.TypeIs(t, "*net/url.URL")
 }
 
 // fieldOf returns the object of which v is the field with the name, or nil. typ is the type of the object.
@@ -452,7 +490,7 @@ func (d *draft) isAboutRequest(q question) bool {
 	}
 	name := d.terms[part].key.s
 	if strings.HasPrefix(name, partEnv) {
-		return d.outcomes.isUserOf(name)
+		return d.outcomes.isUserOf(name, false)
 	}
 	return !d.outcomes.restricts(d.request.Parent(), name, compared)
 }
@@ -489,30 +527,51 @@ func (d *draft) isExaminedPart(t int) bool {
 
 // routes knows how the package gives request handlers to a router. It is empty before the first use.
 type routes struct {
-	once  sync.Once
-	index map[*ssa.Function][]route
-	paths map[string]bool // the paths of all the patterns
+	once     sync.Once
+	index    map[*ssa.Function][]route
+	patterns map[string]bool // the paths of all the patterns
+	methods  map[string]bool // the paths of the patterns with a method
+	// isNested is true if one router possibly gets its requests from a different one.
+	isNested bool
+	// forwarders are the functions that give their request to a handler, such as middleware.
+	forwarders []*ssa.Function
 }
 
 // route is one call that gives a handler to other code.
 type route struct {
-	method bool   // the router selects the requests by the method
-	path   string // the path of the pattern, or "" if the code selects no path
-	// around is the function of the package that gets the handler, such as middleware, or nil.
-	around *ssa.Function
+	isUnknown bool   // the code that gets the handler possibly examines each part of a request
+	method    bool   // the router selects the requests by the method
+	path      string // the path of the pattern, or "" if the code selects no path
+	anyPath   bool   // the search does not know which paths the router selects
+	prefix    string // that http.StripPrefix removes from the path
 }
 
 // allows reports whether the router can give the handler requests for which the question about the part has each answer. text is the text
 // that the question compares with the part, or "".
-func (to route) allows(part, text string) bool {
-	if to.around != nil && (examines(to.around, part) || slices.ContainsFunc(to.around.AnonFuncs, func(fn *ssa.Function) bool { return examines(fn, part) })) {
+func (all *routes) allows(to route, part, text string) bool {
+	switch {
+	case to.isUnknown:
 		return false
+	case part == partMethod:
+		return !to.method && !all.isNested && !all.methods[to.path]
+	case part != partPath:
+		return true
+	case to.anyPath || all.isNested:
+		return false
+	case to.path == "":
+		return true
 	}
-	switch part {
-	case partMethod:
-		return !to.method
-	case partPath:
-		return to.path == "" || to.path == "/" || strings.HasSuffix(to.path, "/") && strings.HasPrefix(text, to.path) && text != to.path
+	// A client sends the complete path. http.ServeMux does not give a path such as "/a//b" to a handler.
+	sent := to.prefix + text
+	if text == "" || !strings.HasSuffix(to.path, "/") || !strings.HasPrefix(sent, to.path) ||
+		sent != "/" && strings.TrimSuffix(sent, "/") != path.Clean(sent) {
+		return to.path == "/" && text == ""
+	}
+	for pattern := range all.patterns {
+		isBetter := pattern == sent && pattern != to.path || strings.HasSuffix(pattern, "/") && strings.HasPrefix(sent, pattern) && len(pattern) > len(to.path)
+		if isBetter || strings.Contains(pattern, "{") {
+			return false // the router possibly gives this path to a different handler
+		}
 	}
 	return true
 }
@@ -520,39 +579,39 @@ func (to route) allows(part, text string) bool {
 // maxCallers is the number of functions before a handler that restricts examines.
 const maxCallers = 32
 
-// restricts reports whether code before fn possibly examined the part with the name of each request that fn gets, and thus decided a
-// question that compares the part with text.
+// restricts reports whether code before fn possibly examined or changed the part with the name of each request that fn gets, and thus decided
+// a question that compares the part with text.
 func (r *Results) restricts(fn *ssa.Function, part, text string) bool {
 	r.routes.once.Do(r.findRoutes)
-	isOther := part == partPath && r.routes.paths[text] // the router possibly gives this path to a different handler
+	if slices.ContainsFunc(r.routes.forwarders, func(other *ssa.Function) bool { return other != fn && usesPart(other, nil, part, maxCallers) }) {
+		return true
+	}
 	seen := map[*ssa.Function]bool{fn: true}
 	for work := []*ssa.Function{fn}; len(work) > 0; {
 		fn, work = work[0], work[1:]
-		routes := r.routes.index[engine.Declared(fn)]
-		if slices.ContainsFunc(routes, func(to route) bool { return !to.allows(part, text) }) {
+		if slices.ContainsFunc(r.routes.index[engine.Declared(fn)], func(to route) bool { return !r.routes.allows(to, part, text) }) {
 			return true
 		}
-		isOther = isOther && !slices.ContainsFunc(routes, func(to route) bool { return to.path == text })
 		calls, _ := r.prog.CallsOf(fn)
 		for _, call := range calls {
 			caller := call.Parent()
 			if seen[caller] {
 				continue
 			}
-			if len(seen) == maxCallers || examines(caller, part) {
+			if len(seen) == maxCallers || usesPart(caller, call, part, maxCallers) {
 				return true
 			}
 			seen[caller] = true
 			work = append(work, caller)
 		}
 	}
-	return isOther
+	return false
 }
 
 // isUserOf reports whether only one place of a program reads the environment variable with the name of the part, and no code changes the
-// environment. A different place possibly ends the program for some values.
-func (r *Results) isUserOf(part string) bool {
-	if r.pass.Pkg.Name() != "main" {
+// environment. A different place possibly ends the program for some values. inPackage limits this to the package.
+func (r *Results) isUserOf(part string, inPackage bool) bool {
+	if !inPackage && r.pass.Pkg.Name() != "main" {
 		return false
 	}
 	reads := 0
@@ -578,52 +637,188 @@ func (r *Results) isUserOf(part string) bool {
 	return reads == 1
 }
 
-// examines reports whether fn uses the part of a request with the name. A function that uses the body possibly examines each field of it.
-func examines(fn *ssa.Function, part string) bool {
+// usesPart reports whether fn possibly examines or changes the part of a request with the name. A function that uses the body possibly
+// examines each field of it. Code that only prints the part, or that gives the request to the next handler, does not count. depth limits the
+// calls that the search follows. If end is not nil, only the code that possibly runs before this instruction of fn counts.
+func usesPart(fn *ssa.Function, end ssa.Instruction, part string, depth int) bool {
+	var next ssa.Value // the handler that gets the request
 	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		if end != nil && !isBefore(instr, end) {
+			return false
+		}
+		if call, ok := instr.(ssa.CallInstruction); ok {
+			if handler := nextHandler(call); handler != nil {
+				other := next != nil && !sameExpression(next, handler)
+				next = handler
+				return other // the first handler possibly examines the request
+			}
+			if callee := call.Common().StaticCallee(); callee != nil && len(callee.Blocks) > 0 && callee.Package() == fn.Package() {
+				return slices.ContainsFunc(call.Common().Args, func(arg ssa.Value) bool { return holdsRequest(arg.Type()) || isPartType(arg.Type()) }) &&
+					(depth == 0 || usesPart(callee, nil, part, depth/2))
+			}
+		}
+		if changes(instr, depth) {
+			return true
+		}
 		v, ok := instr.(ssa.Value)
 		if !ok {
 			return false
 		}
-		if load, ok := v.(*ssa.UnOp); ok && strings.HasPrefix(part, partBody) && fieldOf(load, "*net/http.Request", "Body") != nil {
-			return true
+		if load, ok := v.(*ssa.UnOp); ok {
+			if fieldOf(load, "*net/http.Request", "Body") != nil {
+				return strings.HasPrefix(part, partBody)
+			}
+			// All the headers, or all the values of a form.
+			if isPartType(load.Type()) {
+				return !every(*load.Referrers(), func(ref ssa.Instruction) bool {
+					call, ok := ref.(*ssa.Call)
+					if _, isDebug := ref.(*ssa.DebugRef); isDebug || !ok {
+						return isDebug
+					}
+					name, _ := partOf(call)
+					return name != ""
+				})
+			}
+			for _, name := range []string{"RequestURI", "RawQuery", "RawPath"} {
+				if fieldOf(load, "*net/http.Request", name) != nil || fieldOf(load, "*net/url.URL", name) != nil {
+					return true
+				}
+			}
+		}
+		if call, ok := v.(*ssa.Call); ok && engine.SSAFuncIs(call.Call.StaticCallee(), "(*net/url.URL).String", "(*net/url.URL).EscapedPath", "(*net/http.Request).Cookies",
+			"(*net/url.URL).Query") {
+			return !every(*call.Referrers(), func(ref ssa.Instruction) bool {
+				value, ok := ref.(ssa.Value)
+				if !ok {
+					return false
+				}
+				name, _ := partOf(value)
+				return name != "" || isPrinted(value)
+			})
 		}
 		name, _ := partOf(v)
-		return name == part
+		return name == part && !isPrinted(v)
+	}) || slices.ContainsFunc(fn.AnonFuncs, func(inner *ssa.Function) bool { return usesPart(inner, nil, part, depth) })
+}
+
+// isBefore reports whether some run possibly gets from a to a different instruction b.
+func isBefore(a, b ssa.Instruction) bool {
+	if a == b {
+		return false
+	}
+	if a.Block() == b.Block() && slices.Index(a.Block().Instrs, a) < slices.Index(b.Block().Instrs, b) {
+		return true
+	}
+	return slices.ContainsFunc(a.Block().Succs, func(next *ssa.BasicBlock) bool { return leadsTo(next, b.Block()) })
+}
+
+func isPartType(t types.Type) bool {
+	return engine.TypeIs(t, "net/http.Header") || engine.TypeIs(t, "net/url.Values")
+}
+
+// nextHandler returns the handler to which call gives a request, or nil: a function value without a result, or the method ServeHTTP of an
+// interface.
+func nextHandler(call ssa.CallInstruction) ssa.Value {
+	common := call.Common()
+	if common.StaticCallee() != nil || !slices.ContainsFunc(common.Args, func(arg ssa.Value) bool { return holdsRequest(arg.Type()) }) ||
+		common.Signature().Results().Len() > 0 || common.IsInvoke() && common.Method.Name() != "ServeHTTP" {
+		return nil
+	}
+	return common.Value
+}
+
+// isPrinted reports whether the code gives v only to functions that print it.
+func isPrinted(v ssa.Value) bool {
+	prints := func(call *ssa.CallCommon) bool {
+		named := engine.CalleeOf(call)
+		return named != nil && named.Pkg() != nil && (named.Pkg().Path() == "log" || named.Pkg().Path() == "log/slog" || named.Pkg().Path() == "fmt" && strings.Contains(named.Name(), "rint"))
+	}
+	return every(*v.Referrers(), func(ref ssa.Instruction) bool {
+		boxed, ok := ref.(*ssa.MakeInterface)
+		if !ok {
+			_, isDebug := ref.(*ssa.DebugRef)
+			return isDebug
+		}
+		return every(*boxed.Referrers(), func(ref ssa.Instruction) bool {
+			store, ok := ref.(*ssa.Store)
+			if !ok {
+				call, ok := ref.(ssa.CallInstruction)
+				return ok && prints(call.Common())
+			}
+			element, ok := store.Addr.(*ssa.IndexAddr)
+			return ok && every(*element.X.Referrers(), func(ref ssa.Instruction) bool {
+				list, ok := ref.(*ssa.Slice)
+				return !ok || every(*list.Referrers(), func(ref ssa.Instruction) bool {
+					call, ok := ref.(ssa.CallInstruction)
+					return ok && prints(call.Common()) && call.Value().Type() != nil && len(*call.Value().Referrers()) == 0
+				})
+			})
+		})
 	})
 }
 
 // findRoutes looks for the calls that get a handler, such as mux.HandleFunc("POST /count", s.count). The methods of http.ServeMux select
 // the method only if the pattern has one, and a pattern that ends with a slash has many paths. A different router possibly also selects the
-// method.
+// method. A handler in a field, a map, or a slice has a route that the search does not know.
 func (r *Results) findRoutes() {
-	r.routes.index, r.routes.paths = make(map[*ssa.Function][]route), make(map[string]bool)
+	all := &r.routes
+	all.index, all.patterns, all.methods = make(map[*ssa.Function][]route), make(map[string]bool), make(map[string]bool)
 	for _, fn := range r.prog.Funcs {
+		forwards := false
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
-				if call, ok := instr.(ssa.CallInstruction); ok {
-					r.addRoute(call)
+				switch x := instr.(type) {
+				case ssa.CallInstruction:
+					forwards = forwards || nextHandler(x) != nil
+					r.addRoute(x)
+				case *ssa.Store:
+					if _, isLocal := x.Addr.(*ssa.Alloc); !isLocal && isHandler(x.Val.Type()) {
+						r.route(x.Val, route{method: true, anyPath: true})
+					}
+				case *ssa.MapUpdate:
+					if isHandler(x.Value.Type()) {
+						r.route(x.Value, route{method: true, anyPath: true})
+					}
 				}
 			}
+		}
+		if forwards {
+			all.forwarders = append(all.forwarders, fn)
 		}
 	}
 }
 
+func isHandler(t types.Type) bool { return isFunction(t) || hasServeHTTP(t) }
+
+// route notes that v goes to the code of the route.
+func (r *Results) route(v ssa.Value, to route) {
+	r.handlersOf(v, 0, func(fn *ssa.Function) {
+		fn = engine.Declared(fn)
+		r.routes.index[fn] = append(r.routes.index[fn], to)
+	})
+}
+
 func (r *Results) addRoute(call ssa.CallInstruction) {
-	args := call.Common().Args
-	if !slices.ContainsFunc(args, func(arg ssa.Value) bool { return isFunction(arg.Type()) || hasServeHTTP(arg.Type()) }) {
+	common := call.Common()
+	args := common.Args
+	if !slices.ContainsFunc(args, func(arg ssa.Value) bool { return isHandler(arg.Type()) }) {
 		return
 	}
-	var to route
-	callee, named := call.Common().StaticCallee(), engine.CalleeOf(call.Common())
-	if callee != nil && len(callee.Blocks) > 0 {
-		to.around = callee
-	}
+	callee, named := common.StaticCallee(), engine.CalleeOf(common)
+	isOwn := callee != nil && len(callee.Blocks) > 0
 	isMux := named != nil && (named.Name() == "HandleFunc" || named.Name() == "Handle")
 	isPrefix := engine.SSAFuncIs(callee, "net/http.StripPrefix")
-	if !isMux && !isPrefix && named != nil && named.Pkg() != nil && named.Pkg().Path() == "net/http" {
-		return // such as TimeoutHandler, which does not examine the request
+	isHTTP := !isOwn && named != nil && named.Pkg() != nil && (named.Pkg().Path() == "net/http" || named.Pkg().Path() == "net/http/httptest")
+	if isHTTP && !isMux && !isPrefix {
+		return // such as TimeoutHandler or ListenAndServe, which do not examine the request
 	}
+	if !isOwn && slices.ContainsFunc(args, func(arg ssa.Value) bool {
+		boxed, ok := arg.(*ssa.MakeInterface)
+		return ok && !engine.TypeIs(arg.Type(), "*net/http.ServeMux") && engine.TypeIs(boxed.X.Type(), "*net/http.ServeMux")
+	}) {
+		r.routes.isNested = true
+	}
+	var to route
 	for _, arg := range args {
 		pattern, ok := constantString(arg)
 		method, path, hasMethod := strings.Cut(pattern, " ")
@@ -634,18 +829,54 @@ func (r *Results) addRoute(call ssa.CallInstruction) {
 			continue
 		}
 		to.method, to.path = hasMethod, path
-		r.routes.paths[path] = true
-		if to.around == nil && !isPrefix {
-			result, _ := call.(*ssa.Call) // a router can have more conditions, as in Handle("/count", h).Methods("POST")
-			to.method = hasMethod || !isMux || result != nil && len(*result.Referrers()) > 0
+	}
+	switch {
+	case isPrefix:
+		// The pattern of the router is in the call that gets the result.
+		to = stripped(call, to.path)
+	case to.path != "":
+		r.routes.patterns[to.path] = true
+		if to.method {
+			r.routes.methods[to.path] = true
 		}
+		if !isOwn && !isHTTP {
+			result, _ := call.(*ssa.Call) // a router can have more conditions, as in Handle("/count", h).Methods("POST")
+			to.method = to.method || !isMux || result != nil && len(*result.Referrers()) > 0
+		}
+	case isMux:
+		to.method, to.anyPath = true, true // the pattern is not known
+	case !isOwn:
+		to.isUnknown = callee != nil || !r.prog.KnowsCallees(call)
 	}
 	for _, arg := range args {
-		r.handlersOf(arg, 0, func(fn *ssa.Function) {
-			fn = engine.Declared(fn)
-			r.routes.index[fn] = append(r.routes.index[fn], to)
-		})
+		if strip, ok := engine.Origin(arg).(*ssa.Call); ok && engine.SSAFuncIs(strip.Call.StaticCallee(), "net/http.StripPrefix") {
+			continue // see stripped
+		}
+		r.route(arg, to)
 	}
+}
+
+// stripped returns the route for the handler that the call of http.StripPrefix gets, if the call gives its result directly to a router.
+func stripped(call ssa.CallInstruction, prefix string) route {
+	unknown := route{anyPath: true, method: true}
+	result, ok := call.(*ssa.Call)
+	if !ok || prefix == "" || len(*result.Referrers()) != 1 {
+		return unknown
+	}
+	outer, ok := (*result.Referrers())[0].(ssa.CallInstruction)
+	if !ok || !engine.SSAFuncIs(outer.Common().StaticCallee(), "net/http.Handle", "(*net/http.ServeMux).Handle") {
+		return unknown
+	}
+	for _, arg := range outer.Common().Args {
+		if pattern, ok := constantString(arg); ok {
+			method, path, hasMethod := strings.Cut(pattern, " ")
+			if !hasMethod {
+				path = method
+			}
+			return route{method: hasMethod, path: path, prefix: prefix}
+		}
+	}
+	return unknown
 }
 
 func hasServeHTTP(t types.Type) bool {

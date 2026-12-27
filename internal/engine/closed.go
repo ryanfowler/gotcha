@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 )
@@ -48,12 +49,7 @@ func (p *Program) indexOrigins() {
 		globals:        make(map[*ssa.Global][]ssa.Value),
 		exposedGlobals: make(map[*ssa.Global]bool),
 	}
-	funcs := p.Funcs
-	if p.SSA != nil && p.SSA.Pkg != nil {
-		if init := p.SSA.Pkg.Func("init"); init != nil {
-			funcs = append(funcs[:len(funcs):len(funcs)], init)
-		}
-	}
+	funcs := p.withInit()
 	var operands []*ssa.Value // memory that the instructions share
 	for _, fn := range funcs {
 		for _, b := range fn.Blocks {
@@ -64,6 +60,16 @@ func (p *Program) indexOrigins() {
 		}
 	}
 	p.origins = o
+}
+
+// withInit returns the functions of the package, and also the function that gives the variables of the package their first values.
+func (p *Program) withInit() []*ssa.Function {
+	if p.SSA != nil && p.SSA.Pkg != nil {
+		if init := p.SSA.Pkg.Func("init"); init != nil {
+			return append(p.Funcs[:len(p.Funcs):len(p.Funcs)], init)
+		}
+	}
+	return p.Funcs
 }
 
 // add records the uses of functions and variables in instr, which has the given operands.
@@ -130,13 +136,15 @@ func (o *origins) add(instr ssa.Instruction, operands []*ssa.Value) {
 
 // addConversion records that the fields of a struct also get their values through another type, as in worker(options).
 func (o *origins) addConversion(change *ssa.ChangeType) {
-	named, ok := types.Unalias(Deref(change.Type())).(*types.Named)
-	if !ok || named.Obj().Pkg() == nil {
-		return
-	}
-	if st, ok := named.Underlying().(*types.Struct); ok {
-		for field := range st.Fields() {
-			o.exposedFields[FieldKey{PkgPath: named.Obj().Pkg().Path(), TypeName: named.Obj().Name(), FieldName: field.Name()}] = true
+	for _, t := range []types.Type{change.Type(), change.X.Type()} {
+		named, ok := types.Unalias(Deref(t)).(*types.Named)
+		if !ok || named.Obj().Pkg() == nil {
+			continue
+		}
+		if st, ok := named.Underlying().(*types.Struct); ok {
+			for field := range st.Fields() {
+				o.exposedFields[FieldKey{PkgPath: named.Obj().Pkg().Path(), TypeName: named.Obj().Name(), FieldName: field.Name()}] = true
+			}
 		}
 	}
 }
@@ -300,6 +308,23 @@ func (p *Program) ValuesOf(v ssa.Value) (values []ssa.Value, known bool) {
 	return p.valuesOf(v)
 }
 
+// KnowsValues reports whether ValuesOf returns each value of v, also if code copies a complete struct, or gives it to other code.
+func (p *Program) KnowsValues(v ssa.Value) bool {
+	if _, known := p.ValuesOf(v); !known {
+		return false
+	}
+	if load, ok := v.(*ssa.UnOp); ok {
+		switch addr := load.X.(type) {
+		case *ssa.Global:
+			basic, ok := v.Type().Underlying().(*types.Basic)
+			return !ok || basic.Info()&types.IsString == 0 // the linker can set a text with the flag -X
+		case *ssa.FieldAddr:
+			return !p.isOpen(Deref(addr.X.Type()))
+		}
+	}
+	return true
+}
+
 func (p *Program) valuesOf(v ssa.Value) (values []ssa.Value, known bool) {
 	switch x := v.(type) {
 	case *ssa.Parameter:
@@ -353,6 +378,19 @@ func (p *Program) callsOf(fn *ssa.Function) (calls []ssa.CallInstruction, known 
 		}
 	}
 	return calls, len(calls) > 0
+}
+
+// IsUnused reports whether no code can call fn: it is not exported, and the package has neither a call nor another use of it.
+func (p *Program) IsUnused(fn *ssa.Function) bool {
+	calls, _ := p.CallsOf(fn)
+	if len(calls) > 0 || p.origins.asValue[fn] || fn.Name() == "main" || strings.HasPrefix(fn.Name(), "init") {
+		return false
+	}
+	if fn.Parent() != nil {
+		return true
+	}
+	obj, ok := fn.Object().(*types.Func)
+	return ok && !obj.Exported() && (obj.Signature().Recv() == nil || !p.calledByInterface(obj.Name()))
 }
 
 // calledByInterface reports whether an interface of the package can have a
@@ -420,20 +458,12 @@ func (p *Program) constantsOf(v ssa.Value, values *[]constant.Value, seen map[ss
 		*values = append(*values, k.Value)
 		return k.Value != nil || k.IsNil()
 	}
-	given, known := p.ValuesOf(v)
-	if !known || len(seen) > MaxSteps {
+	given, _ := p.ValuesOf(v)
+	if !p.KnowsValues(v) || len(seen) > MaxSteps {
 		return false
 	}
-	if load, ok := v.(*ssa.UnOp); ok {
+	if _, ok := v.(*ssa.UnOp); ok {
 		basic, isBasic := v.Type().Underlying().(*types.Basic)
-		if _, ok := load.X.(*ssa.Global); ok && isBasic && basic.Info()&types.IsString != 0 {
-			return false // the linker can set it with the flag -X
-		}
-		if field, ok := load.X.(*ssa.FieldAddr); ok {
-			if _, ok := types.Unalias(Deref(field.X.Type())).(*types.Named); !ok {
-				return false // the code can also store a complete struct without a name, which has no keys for its fields
-			}
-		}
 		zero := ssa.NewConst(nil, v.Type()) // before the first store, or without one
 		if isBasic {
 			switch {

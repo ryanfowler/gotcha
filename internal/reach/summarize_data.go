@@ -189,7 +189,7 @@ func (d *data) examineWays(dat *datum) {
 		instr := d.instrs[u.at]
 		u.Doubt, _ = d.outcomes.DoubtAt(instr)
 		if u.Doubt != "" && u.Write {
-			if open, _ := d.outcomes.WayInto(instr, d.firstWrite(instr)); open == nil {
+			if open, _, _ := d.outcomes.WayInto(nil, instr, nil, d.firstWrite(instr)); open == nil {
 				u.Doubt = ""
 			}
 		}

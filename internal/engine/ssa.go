@@ -95,6 +95,8 @@ type Program struct {
 	sent       map[any]bool                        // see indexSends
 	originOnce sync.Once
 	origins    origins // see KnowsCallees
+	openOnce   sync.Once
+	structs    *openStructs // see isOpen
 }
 
 // Analyzer builds the shared Program for a package.

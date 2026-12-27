@@ -44,7 +44,7 @@ func (c *checker) doubtOf(step *accessStep) *doubt {
 	var found bool
 	if free := c.testsFirstUse(step.loc); step.starts {
 		var open *outcome.Open
-		if open, found = c.outcomes.WayInto(step.at, free); open != nil {
+		if open, _, found = c.outcomes.WayInto(nil, step.at, nil, free); open != nil {
 			d = &doubt{open}
 		}
 	} else {
@@ -81,7 +81,7 @@ func (g *spawn) steps(loc engine.Location) *accessStep {
 func (c *checker) doubtOfWay(from, to ssa.Instruction, free func(branch *ssa.If, holds bool) bool) (d *doubt, found bool) {
 	var open *outcome.Open
 	if from == nil {
-		open, found = c.outcomes.WayInto(to, free)
+		open, _, found = c.outcomes.WayInto(nil, to, nil, free)
 	} else {
 		open, found = c.outcomes.WayTo(from, to, nil, free)
 	}

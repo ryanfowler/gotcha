@@ -57,7 +57,15 @@ type Results struct {
 
 	pure sync.Map // *ssa.Function to bool; see isPure
 
-	routes routes   // see restricts
+	routes routes // see restricts
+
+	usesOnce    sync.Once
+	packageUses *packageUses // see uses
+	sources     sync.Map     // asked to costed
+	stacks      sync.Map     // stack to the only object for it
+	origins     sync.Map     // ssa.Value to []any; see originsOf
+	related     sync.Map     // *ssa.Function to *relations
+
 	doubts sync.Map // *ssa.BasicBlock to doubtOfBlock; see DoubtAt
 }
 
@@ -193,17 +201,14 @@ func (r *Results) WayTo(from, to ssa.Instruction, stop func(ssa.Instruction) boo
 	return r.search(w, func(instr ssa.Instruction) bool { return instr == to })
 }
 
-// WayInto is WayTo for a run of the function of instr from its start, where instr is no return statement. The code of instr has a use, so a
-// call before it returns in some run. But found is false if the package gives a condition around instr always the other result, see
-// engine.Program.Settled: then, instr is dead code. The other searches do not know this. free can be nil.
-func (r *Results) WayInto(instr ssa.Instruction, free func(branch *ssa.If, holds bool) bool) (open *Open, found bool) {
-	w := Way{Free: free, Start: Place{instr.Parent().Blocks[0], 0}, into: instr.Block()}
-	return r.search(w, func(other ssa.Instruction) bool { return other == instr })
-}
-
 // search looks for a run of w that gets to an instruction for which end is true.
 func (r *Results) search(w Way, end func(ssa.Instruction) bool) (open *Open, found bool) {
-	steps := Steps[struct{}]{Visit: func(instr ssa.Instruction, at struct{}) (struct{}, Verdict) {
+	return search(r, w, end, Steps[struct{}]{})
+}
+
+// search is Results.search with a state. steps has no function Visit.
+func search[M comparable](r *Results, w Way, end func(ssa.Instruction) bool, steps Steps[M]) (open *Open, found bool) {
+	steps.Visit = func(instr ssa.Instruction, at M) (M, Verdict) {
 		switch {
 		case end(instr):
 			return at, Occurs
@@ -211,15 +216,16 @@ func (r *Results) search(w Way, end func(ssa.Instruction) bool) (open *Open, fou
 			return at, Prevented
 		}
 		return at, Continues
-	}}
+	}
 	w.leads = leading(w.Start.Block.Parent(), func(b *ssa.BasicBlock) bool { return slices.ContainsFunc(b.Instrs, end) })
 	// If a run gets to an end for each result of the conditions, or for none, it is not necessary to know about the conditions.
 	blind := w
 	blind.blind, blind.Free = true, nil
-	if way := Walk(r, blind, struct{}{}, steps); way == nil || way.Open == nil {
+	var none M
+	if way := Walk(r, blind, none, Steps[M]{Visit: steps.Visit}); way == nil || way.Open == nil {
 		return nil, way != nil
 	}
-	way := Walk(r, w, struct{}{}, steps)
+	way := Walk(r, w, none, steps)
 	if way == nil {
 		return nil, false
 	}
@@ -386,6 +392,11 @@ func (r *Results) DoubtAt(instr ssa.Instruction) (doubt string, found bool) {
 	return d.text, d.found
 }
 
+// NeedsAt returns the sources of the values that the way to instr needs. It is only for a way without a doubt; see DoubtAt.
+func (r *Results) NeedsAt(instr ssa.Instruction) []Source {
+	return r.doubtOf(instr.Block()).needs
+}
+
 func (r *Results) doubtOf(b *ssa.BasicBlock) doubtOfBlock {
 	if b.Index == 0 {
 		return doubtOfBlock{found: true}
@@ -398,9 +409,9 @@ func (r *Results) doubtOf(b *ssa.BasicBlock) doubtOfBlock {
 	if around := b.Idom(); around != nil {
 		d = r.doubtOf(around)
 	}
-	if d == (doubtOfBlock{found: true}) || b.Idom() == nil {
+	if d.found && d.text == "" || b.Idom() == nil {
 		var open *Open
-		if open, d.found = r.WayInto(b.Instrs[0], nil); open != nil {
+		if open, d.needs, d.found = r.WayInto(nil, b.Instrs[0], nil, nil); open != nil {
 			d.text = Doubt(r.pass.Fset, open)
 		}
 	}
@@ -411,6 +422,7 @@ func (r *Results) doubtOf(b *ssa.BasicBlock) doubtOfBlock {
 type doubtOfBlock struct {
 	text  string
 	found bool
+	needs []Source
 }
 
 // loopStep is iterates with a memory. r can be nil.

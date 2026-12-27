@@ -66,6 +66,8 @@ type Steps[M comparable] struct {
 	// kindOf replaces Results.kindOf, or is nil. blocked is the index of a step that no run takes, or -1. d and q are only for a walk
 	// that knows the conditions.
 	kindOf func(branch *ssa.If, state M, d *draft, q question) (kind Kind, first, blocked int)
+	// decide tells for each step after a branch of the kind All if the value that it needs can occur; see sources. It can be nil.
+	decide func(branch *ssa.If, state M, d *draft, q question) [2]Possibility
 }
 
 // Found is a way to an end.
@@ -391,6 +393,21 @@ func (k *walk[M]) kindOf(n node[M], b *ssa.BasicBlock, after *ending) (kind Kind
 		case yes:
 			return First, 0, -1
 		case no:
+			return First, 1, -1
+		}
+	}
+	if kind == All && k.steps.decide != nil && !k.blind {
+		switch can := k.steps.decide(branch, n.state, after.at, after.question); {
+		case can[0] == Impossible && can[1] == Impossible:
+		case can[0] == Impossible:
+			return Any, 0, 0
+		case can[1] == Impossible:
+			return Any, 0, 1
+		case can[0] == Possible && can[1] == Possible:
+			return Any, 0, -1
+		case can[0] == Possible:
+			return First, 0, -1
+		case can[1] == Possible:
 			return First, 1, -1
 		}
 	}

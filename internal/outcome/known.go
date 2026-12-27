@@ -9,6 +9,7 @@ import (
 	"path"
 	"slices"
 	"strconv"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -1182,7 +1183,8 @@ func errorsBehind(variable *ssa.Alloc) []ssa.Value {
 func (d *draft) isFree(q question) bool {
 	key := d.terms[q.about].key
 	for _, t := range []int{q.about, key.a, key.b} {
-		if f, _ := d.facts.get(t); f.marked {
+		// The conditions about a different part of the request tell nothing about a field of the body, which the code decodes only one time.
+		if f, _ := d.facts.get(t); f.marked && !(t == key.a && key.op == opRequest && strings.HasPrefix(key.s, partBody)) {
 			return false
 		}
 	}
