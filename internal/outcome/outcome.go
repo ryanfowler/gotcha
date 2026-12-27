@@ -66,6 +66,7 @@ type Results struct {
 	exact       sync.Map     // sources for an exact search; see held.go
 	chains      sync.Map     // see chainsTo
 	stacks      sync.Map     // stack to the only object for it
+	ordered     sync.Map     // the instruction to its ways; see waysTo
 	changers    sync.Map     // the place to map[*ssa.Function]bool; see changersOf
 	callersOnce sync.Once
 	callers     map[*ssa.Function][]*ssa.Function // see callersOf

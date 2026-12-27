@@ -989,7 +989,7 @@ func (s *sources) stored(place any, load ssa.Value, want []test) source {
 	zero := zeroValue(load.Type())
 	for _, store := range stores {
 		early = early || !dependsOnLoad(store, load) && u.isEarly(place, store.Parent())
-		if needsBefore(store, place, want) {
+		if needsBefore(store, place, want) || s.isTooLate(store, load) {
 			continue
 		}
 		runs := s.passable(store)
@@ -1073,6 +1073,12 @@ func dependsOnLoad(store *ssa.Store, load ssa.Value) bool {
 		depends = depends || ok && v == load
 	})
 	return depends
+}
+
+// isTooLate reports whether each run of the program loads the value before the change.
+func (s *sources) isTooLate(change ssa.Instruction, load ssa.Value) bool {
+	at, ok := load.(ssa.Instruction)
+	return ok && s.r.runsOnlyAfter(change, at)
 }
 
 // needsBefore reports whether each run that gets to the store needs a value at place for which the tests are true. Such a store never gives
@@ -1297,7 +1303,7 @@ func (s *sources) atomic(call *ssa.Call, want []test) source {
 	found, early := give(Impossible), false
 	for _, change := range u.atomics[place] {
 		runs := s.passable(change)
-		if runs.can == Impossible {
+		if runs.can == Impossible || s.isTooLate(change, call) {
 			continue
 		}
 		value := give(Unclear)

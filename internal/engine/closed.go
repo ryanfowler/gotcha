@@ -395,6 +395,17 @@ func (p *Program) callsOf(fn *ssa.Function) (calls []ssa.CallInstruction, known 
 	return calls, len(calls) > 0
 }
 
+// CallsInMain is CallsOf for a function of a main package. No other package can import it, so other code can call an exported function only
+// as a value or through an interface.
+func (p *Program) CallsInMain(fn *ssa.Function) (calls []ssa.CallInstruction, known bool) {
+	calls, known = p.CallsOf(fn)
+	if known || p.origins.asValue[fn] || fn.Parent() != nil {
+		return calls, known
+	}
+	obj, ok := fn.Object().(*types.Func)
+	return calls, len(calls) > 0 && ok && (obj.Signature().Recv() == nil || !p.calledByInterface(obj.Name()))
+}
+
 // IsUnused reports whether no code can call fn: it is not exported, and the package has neither a call nor another use of it.
 func (p *Program) IsUnused(fn *ssa.Function) bool {
 	calls, _ := p.CallsOf(fn)
