@@ -637,14 +637,14 @@ func (s *sources) eachCall(x *ssa.Parameter, calls []ssa.CallInstruction, canBe 
 	return found
 }
 
-// getsOutside reports whether code outside of the package gives the parameter its value.
+// getsOutside reports whether code that gotcha does not see gives the parameter its value.
 func (s *sources) getsOutside(x *ssa.Parameter) bool {
 	fn := x.Parent()
 	if isRequest(x.Type()) {
 		return false // see isAboutRequest
 	}
 	if isExported(fn) {
-		return s.r.pass.Pkg.Name() != "main"
+		return s.r.isCallable(fn)
 	}
 	if s.r.prog.IsUnused(fn) {
 		return false
