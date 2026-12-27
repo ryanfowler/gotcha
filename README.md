@@ -123,7 +123,7 @@ gotcha --include-tests --tags=integration,sqlite ./...
 ## Understanding findings
 
 Every finding includes metadata to help you prioritize fixes (shown in `pretty`,
-`json`, `sarif`, and the web UI):
+`text`, `json`, `sarif`, and the web UI):
 
 - **Confidence**:
   - `proven` — the code allows at least one real run in which the bug happens,
@@ -259,7 +259,7 @@ Select an output format with `--format` (`-f`) and write to a file with `--out`
 | --- | --- |
 | `auto` | Default: `pretty` on a terminal, `text` when piped or written to a file |
 | `pretty` | Human-readable source snippets, evidence traces, and fix hints |
-| `text` | Compiler-style `file:line:col` lines for editors and scripts |
+| `text` | Compiler-style `file:line:col` diagnostics with impact, evidence, and fix hints for editors, scripts, and AI agents |
 | `json` | Structured findings and summary |
 | `sarif` | SARIF 2.1.0 for GitHub Code Scanning and other code hosts (includes suggested fixes) |
 
