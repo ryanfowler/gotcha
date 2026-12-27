@@ -1211,4 +1211,86 @@ func Read(name string, b bool) error {
 	return nil
 }
 `},
+	{name: "copystore", rule: report.RuleSelfDeadlock, code: `
+type store struct {
+	mu   sync.Mutex
+	full bool
+	n    int
+}
+
+func demo() {
+	s := &store{}
+	s.fill()
+	s.show()
+}
+
+// fill changes only its own copy of the store.
+func (s store) fill() { s.full = true }
+
+func (s *store) show() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.full {
+		s.clear()
+	}
+}
+
+func (s *store) clear() { s.mu.Lock(); s.n = 0; s.mu.Unlock() }
+`},
+	{name: "copystorelocal", code: `
+type store struct {
+	mu   sync.Mutex
+	full bool
+	n    int
+}
+
+func demo() {
+	s := &store{}
+	fill()
+	s.show()
+}
+
+func fill() {
+	var local store
+	local.full = true
+}
+
+func (s *store) show() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.full {
+		s.clear()
+	}
+}
+
+func (s *store) clear() { s.mu.Lock(); s.n = 0; s.mu.Unlock() }
+`},
+	{name: "copystoreback", rule: report.RuleSelfDeadlock, shows: "deadlock", code: `
+type store struct {
+	mu   sync.Mutex
+	full bool
+	n    int
+}
+
+func demo() {
+	s := &store{}
+	*s = s.filled()
+	s.show()
+}
+
+func (s store) filled() store {
+	s.full = true
+	return s
+}
+
+func (s *store) show() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.full {
+		s.clear()
+	}
+}
+
+func (s *store) clear() { s.mu.Lock(); s.n = 0; s.mu.Unlock() }
+`},
 }
