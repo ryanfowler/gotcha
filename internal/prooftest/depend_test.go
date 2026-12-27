@@ -2786,6 +2786,36 @@ func read(list []string) error {
 	return f.Close()
 }
 `},
+	{name: "dependsguardmap", rule: report.RuleResourceLeak, code: `
+func demo() { GuardMap(nil) }
+func GuardMap(m map[string]string) {
+	if len(m) > 0 {
+		return
+	}
+	for k := range m {
+		f, err := os.Open(k)
+		if err != nil {
+			return
+		}
+		_ = f
+	}
+}
+`},
+	{name: "dependsguardnil", rule: report.RuleResourceLeak, code: `
+func demo() { GuardNil(nil) }
+func GuardNil(items []string) {
+	if items != nil {
+		return
+	}
+	for _, it := range items {
+		f, err := os.Open(it)
+		if err != nil {
+			return
+		}
+		_ = f
+	}
+}
+`},
 }
 
 // outerPackage calls a method of a value that a different package possibly changes before.

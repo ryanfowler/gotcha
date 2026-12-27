@@ -313,9 +313,6 @@ func (s *sources) decide(p *relations, branch *ssa.If, state string, d *draft, q
 			return none
 		}
 		cond, isTrue = key.v, !q.inverse
-		if _, ok := cond.(*ssa.Phi); ok && s.exact && state != "" {
-			return none // an earlier condition possibly decided which value it has
-		}
 	}
 	if isFromRequest(cond) {
 		return none
