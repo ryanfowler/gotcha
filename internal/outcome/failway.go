@@ -23,6 +23,13 @@ type view struct {
 	// checked reports whether only the code of the function tells about the arguments: they are then unknown.
 	checked bool
 	depth   int
+	// known has the earlier answers of canFail. An answer also depends on the depth.
+	known map[callAt]bool
+}
+
+type callAt struct {
+	call  *ssa.CallCommon
+	depth int
 }
 
 // place is a value, or a field of an object that a function gets.
@@ -73,8 +80,22 @@ func (w *view) canFail(call *ssa.CallCommon) bool {
 	if !givesError(call.Signature()) || w.depth >= maxObjectDepth {
 		return false
 	}
-	w.depth++
-	defer func() { w.depth-- }()
+	at := callAt{call, w.depth}
+	can, ok := w.known[at]
+	if !ok {
+		w.depth++
+		can = w.examineCall(call)
+		w.depth--
+		if w.known == nil {
+			w.known = make(map[callAt]bool)
+		}
+		w.known[at] = can
+	}
+	return can
+}
+
+// examineCall is canFail for a call that the view does not know.
+func (w *view) examineCall(call *ssa.CallCommon) bool {
 	if call.IsInvoke() {
 		return w.methodCanFail(call)
 	}
