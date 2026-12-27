@@ -1961,6 +1961,9 @@ The analysis changed in these ways:
   function must not change or examine the text before. One finding of the corpus is `proven` again (syncthing), so 86 are now `proven`.
 - The search sees which function a field or a variable has after a helper, a function literal, or a copy of the pointer changes it. If
   this function always fails, the call cannot succeed.
+- The search also follows an object from a constructor of the package that returns a pointer.
+- `use-after-error` knows a function of the package that returns the response of a request, as it knows `http.Get`. This gives one new
+  finding in the corpus, a real defect in tailscale: 310 findings, and 87 of them are `proven`.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

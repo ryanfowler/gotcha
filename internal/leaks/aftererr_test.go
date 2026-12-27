@@ -253,3 +253,119 @@ func GoodFile(name string) {
 }
 `)
 }
+
+// A function of the same package can give the response of the client. It is nil after a failure only if the function gives nothing else.
+func TestUseAfterErrorOfHelper(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleUseAfterError, `package p
+
+import (
+	"log"
+	"net"
+	"net/http"
+	"os"
+)
+
+type api struct{ address string }
+
+func (a *api) send() (*http.Response, error) {
+	resp, err := http.Get(a.address)
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+func (a *api) forward() (*http.Response, error) { return http.Get(a.address) }
+
+func (a *api) replace() (*http.Response, error) {
+	resp, err := http.Get(a.address)
+	if err != nil {
+		return &http.Response{StatusCode: 502, Body: http.NoBody}, err
+	}
+	return resp, nil
+}
+
+func (a *api) complete() (*http.Response, error) {
+	resp, err := http.Get(a.address)
+	if resp == nil {
+		resp = &http.Response{StatusCode: 502, Body: http.NoBody}
+	}
+	return resp, err
+}
+
+func (a *api) dial() (net.Conn, error) {
+	conn, err := net.Dial("tcp", a.address)
+	if err != nil {
+		return nil, err
+	}
+	return conn, nil
+}
+
+func (a *api) open() (*os.File, error) {
+	f, err := os.Open(a.address)
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
+}
+
+func BadSend(a *api) {
+	resp, err := a.send()
+	if err != nil {
+		log.Print(err)
+	}
+	resp.Body.Close() // want "the response from send is nil if the call fails"
+}
+
+func BadForward(a *api) {
+	resp, err := a.forward()
+	if err != nil {
+		log.Print(err)
+	}
+	resp.Body.Close() // want "the response from forward is nil if the call fails"
+}
+
+func BadDial(a *api) {
+	conn, err := a.dial()
+	if err != nil {
+		log.Print(err)
+	}
+	conn.Close() // want "the value from dial is nil if the call fails"
+}
+
+func GoodReplace(a *api) {
+	resp, err := a.replace()
+	if err != nil {
+		log.Print(err)
+	}
+	resp.Body.Close()
+}
+
+func GoodComplete(a *api) {
+	resp, err := a.complete()
+	if err != nil {
+		log.Print(err)
+	}
+	resp.Body.Close()
+}
+
+func GoodCompare(a *api) {
+	resp, err := a.send()
+	if err != nil {
+		log.Print(err)
+	}
+	if resp != nil {
+		resp.Body.Close()
+	}
+}
+
+func GoodFile(a *api) {
+	f, err := a.open()
+	if err != nil {
+		log.Print(err)
+	}
+	f.Close()
+}
+`)
+}

@@ -52,15 +52,14 @@ func eachNilOnFailure(c *inspect.Checker, check func(c *inspect.Checker, fn *ssa
 }
 
 // nilOnFailure returns the name of the thing that a call opens if the call gives nil for
-// it when it fails, and nil has no methods that work. It returns "" for other calls. A
-// helper function can give something else with its error.
+// it when it fails, and nil has no methods that work. It returns "" for other calls, and for
+// a helper function that possibly gives something else with its error.
 func nilOnFailure(c *inspect.Checker, call *ssa.CallCommon) string {
 	callee, results := engine.CalleeOf(call), call.Signature().Results()
 	if callee == nil {
 		return ""
 	}
-	if c.GetsObject(call) ||
-		callee.Pkg() != nil && callee.Pkg().Path() == "net/http" && results.Len() == 2 && engine.PointsTo(results.At(0).Type(), "net/http.Response") {
+	if c.GetsObject(call) || inspect.GivesResponse(call) {
 		return response
 	}
 	fn := call.StaticCallee()
@@ -72,8 +71,17 @@ func nilOnFailure(c *inspect.Checker, call *ssa.CallCommon) string {
 		if r != nil && !nilWorks[types.TypeString(call.Signature().Results().At(0).Type(), nil)] {
 			return r.Name
 		}
-		if r != nil || c.HelperOf(fn) != nil {
+		if r != nil {
 			return ""
+		}
+		if c.HelperOf(fn) != nil {
+			switch result := results.At(0).Type(); {
+			case nilWorks[types.TypeString(result, nil)] || !c.GivesNilWithError(fn):
+				return ""
+			case engine.PointsTo(result, "net/http.Response"):
+				return response
+			}
+			return plainValue
 		}
 	}
 	if r := c.ResourceFrom(call); r != nil {

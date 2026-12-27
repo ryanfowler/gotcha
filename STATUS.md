@@ -26,9 +26,9 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 304 |
+| Default findings in the reviewed projects | 305 |
 | Of these, in correct code | 6 |
-| Default findings that are `proven` | 86 |
+| Default findings that are `proven` | 87 |
 | Of these, in correct code | 0 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
