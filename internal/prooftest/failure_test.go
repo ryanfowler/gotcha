@@ -3379,6 +3379,195 @@ func run(prev error) error {
 	return nil
 }
 `, "run(nil)"),
+	// The function knows the objects in the fields of its own objects.
+	successCase("sfieldbound", "", fieldObjects, `
+b := box{w: failing{}}
+act := b.w.work
+if err := act(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldboundgood", occurs, fieldObjects, `
+b := box{w: good{}}
+act := b.w.work
+if err := act(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfielddirect", "", fieldObjects, `
+b := box{w: failing{}}
+if err := b.w.work(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfielddirectgood", occurs, fieldObjects, `
+b := box{w: good{}}
+if err := b.w.work(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldfunc", "", fieldObjects, `
+h := holder{fn: failing{}.work}
+if err := h.fn(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldfuncgood", occurs, fieldObjects, `
+h := holder{fn: good{}.work}
+if err := h.fn(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldliteral", "", fieldObjects, `
+h := &holder{}
+h.fn = failing{}.work
+if err := do(h.fn); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldliteralgood", occurs, fieldObjects, `
+h := &holder{}
+h.fn = good{}.work
+if err := do(h.fn); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldembedded", "", fieldObjects, `
+o := outer{worker: failing{}}
+if err := do(o.work); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldembeddedgood", occurs, fieldObjects, `
+o := outer{worker: good{}}
+if err := do(o.work); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldpassed", "", fieldObjects, `
+o := outer{worker: failing{}}
+b := box{w: o}
+if err := b.w.work(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldpassedgood", occurs, fieldObjects, `
+o := outer{worker: good{}}
+b := box{w: o}
+if err := b.w.work(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldnested", "", fieldObjects, `
+type both struct {
+	b box
+}
+x := both{b: box{w: failing{}}}
+act := x.b.w.work
+if err := act(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldnestedgood", occurs, fieldObjects, `
+type both struct {
+	b box
+}
+x := both{b: box{w: good{}}}
+act := x.b.w.work
+if err := act(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldcopy", "", fieldObjects, `
+b := box{w: failing{}}
+c := b
+act := c.w.work
+if err := act(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldcopygood", occurs, fieldObjects, `
+b := box{w: good{}}
+c := b
+act := c.w.work
+if err := act(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldinner", "", fieldObjects, `
+type both struct {
+	b box
+}
+var x both
+x.b.w = failing{}
+y := x
+if err := y.b.w.work(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldinnergood", occurs, fieldObjects, `
+type both struct {
+	b box
+}
+var x both
+x.b.w = good{}
+y := x
+if err := y.b.w.work(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldswap", "", fieldObjects, `
+a, b := box{w: failing{}}, box{w: failing{}}
+a, b = b, a
+act := b.w.work
+if err := act(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldswapgood", occurs, fieldObjects, `
+a, b := box{w: good{}}, box{w: good{}}
+a, b = b, a
+act := b.w.work
+if err := act(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldpointer", "", fieldObjects, `
+b := &box{w: failing{}}
+act := b.w.work
+if err := act(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldpointergood", occurs, fieldObjects, `
+b := &box{w: good{}}
+act := b.w.work
+if err := act(); err == nil {
+	return nil
+}
+return f.Close()
+`),
 }
 
 // nilCase returns the case in which read does not close the file if call gives nil.
@@ -3454,3 +3643,38 @@ func read(name string) error {
 	}` + body + `}
 `}
 }
+
+// fieldObjects has types with an object or a function in a field.
+const fieldObjects = `
+type worker interface {
+	work() error
+}
+
+type failing struct{}
+
+func (failing) work() error {
+	return errOne
+}
+
+type good struct{}
+
+func (good) work() error {
+	return nil
+}
+
+type box struct {
+	w worker
+}
+
+type holder struct {
+	fn func() error
+}
+
+type outer struct {
+	worker
+}
+
+func do(fn func() error) error {
+	return fn()
+}
+`

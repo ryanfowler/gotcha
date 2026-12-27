@@ -419,6 +419,9 @@ func (w *view) valueSucceeds(v ssa.Value, method string, args []ssa.Value) bool 
 	if p, ok := v.(*ssa.Parameter); ok && !w.checked {
 		return w.asks(facts.FailureNeed{Kind: facts.NeedsFailure, Method: method}, p)
 	}
+	if values := inField(v); len(values) > 0 {
+		return every(values, func(value ssa.Value) bool { return w.valueSucceeds(value, method, args) })
+	}
 	if method != "" {
 		if boxed, ok := v.(*ssa.MakeInterface); ok {
 			v, t = boxed.X, boxed.X.Type()
@@ -435,6 +438,69 @@ func (w *view) valueSucceeds(v ssa.Value, method string, args []ssa.Value) bool 
 		}
 	}
 	return w.functionSucceeds(engine.FuncValue(v), args)
+}
+
+// part is a field of an object that a function makes. path has the indexes of the fields that lead to it.
+type part struct {
+	object *ssa.Alloc
+	path   []int
+}
+
+// partOf returns the part that v loads, or that v is the address of. ok is false for a different value.
+func partOf(v ssa.Value) (p part, ok bool) {
+	for {
+		switch x := v.(type) {
+		case *ssa.UnOp:
+			v = x.X
+		case *ssa.Field:
+			v, p.path = x.X, append([]int{x.Field}, p.path...)
+		case *ssa.FieldAddr:
+			v, p.path = x.X, append([]int{x.Field}, p.path...)
+		case *ssa.Alloc:
+			p.object = x
+			return p, true
+		default:
+			return part{}, false
+		}
+	}
+}
+
+// inField returns the values that the function assigns to the field v of its own object, or of an object of which this one is a copy. It
+// returns nothing for a different value.
+func inField(v ssa.Value) []ssa.Value {
+	first, ok := partOf(v)
+	if !ok || len(first.path) == 0 {
+		return nil
+	}
+	var values []ssa.Value
+	parts := []part{first}
+	var visit func(addr ssa.Value, path []int)
+	visit = func(addr ssa.Value, path []int) {
+		for _, ref := range *addr.Referrers() {
+			switch x := ref.(type) {
+			case *ssa.FieldAddr:
+				if len(path) > 0 && x.Field == path[0] {
+					visit(x, path[1:])
+				}
+			case *ssa.Store:
+				if x.Addr != addr {
+					continue
+				}
+				if len(path) == 0 {
+					values = append(values, x.Val)
+				} else if source, ok := partOf(x.Val); ok {
+					source.path = append(source.path, path...)
+					if !slices.ContainsFunc(parts, func(p part) bool { return p.object == source.object && slices.Equal(p.path, source.path) }) {
+						parts = append(parts, source)
+					}
+				}
+			}
+		}
+	}
+	for i := 0; i < len(parts); i++ { // the list becomes longer
+		visit(parts[i].object, parts[i].path)
+	}
+	return values
 }
 
 // boundMethod returns the object and the name of the method value v, as in object.Close without a call.
