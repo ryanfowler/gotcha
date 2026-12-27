@@ -220,6 +220,7 @@ func (s *summarizer) decideDoubts(asked map[string]bool) bool {
 			return false
 		}
 		_, found := s.doubtOf(e.at, s.outcomes.ShortDoubtAt)
+		isNew = isNew || !found
 		return !found
 	})
 	for i := range s.Entries {
@@ -234,6 +235,7 @@ func (s *summarizer) decideDoubts(asked map[string]bool) bool {
 				return false
 			}
 			_, found := s.data.doubtOf(u)
+			isNew = isNew || !found
 			return !found
 		})
 		for i := range dat.Uses {

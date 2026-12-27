@@ -71,11 +71,6 @@ func (p *Program) meet(c *claim.Claim) overlap {
 			}
 		}
 	}
-	if p.asked != nil && least < math.MaxInt {
-		for _, access := range append(slices.Clone(c.Changes), c.Use) {
-			p.ask(access)
-		}
-	}
 	return best
 }
 
@@ -112,6 +107,10 @@ func (p *Program) shown(m meeting, use, change claim.Access) claim.Shown {
 // doubts returns the assumptions about the conditions on the ways of two runs that meet to their accesses. Each run has its own way: the
 // two ways do not need the same results of conditions about one request.
 func (p *Program) doubts(m meeting, use, change claim.Access) []string {
+	if p.asked != nil {
+		p.ask(use)
+		p.ask(change)
+	}
 	var out []string
 	for _, text := range []string{p.syms.str(m.a.from.doubt), use.Doubt, p.syms.str(m.b.from.doubt), change.Doubt} {
 		if text != "" && !slices.Contains(out, text) {
@@ -149,13 +148,28 @@ func (p *Program) ask(access claim.Access) {
 				p.asked[e.Doubt] = true
 			}
 		}
-		for _, c := range p.runners().callers[fn] {
+		for _, c := range p.callsTo(fn) {
 			if id, ok := p.syms.lookup(c.Caller); ok && len(p.shared[id]) > 0 {
 				p.asked[c.Doubt] = true
 				work = append(work, c.Caller)
 			}
 		}
 	}
+}
+
+// callsTo returns the calls and the go statements through which findShared comes to fn.
+func (p *Program) callsTo(fn string) []call {
+	if p.callsBy == nil {
+		p.callsBy = make(map[string][]call)
+		for _, calls := range p.calls {
+			for _, c := range calls {
+				if callee, _ := p.target(c); callee != "" && !c.Last && !c.Dead {
+					p.callsBy[callee] = append(p.callsBy[callee], c)
+				}
+			}
+		}
+	}
+	return p.callsBy[fn]
 }
 
 // meeting is two runs that can be at two places at the same time, with one object.
