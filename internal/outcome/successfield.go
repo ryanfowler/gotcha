@@ -1,6 +1,7 @@
 package outcome
 
 import (
+	"go/constant"
 	"go/token"
 	"slices"
 
@@ -196,12 +197,75 @@ func lastBefore(stores []storeTo, end ssa.Instruction) []storeTo {
 	var last []storeTo
 	for _, s := range stores {
 		if comesBefore(s.at, end) && !slices.ContainsFunc(stores, func(later storeTo) bool {
-			return later.always && later.at != s.at && engine.Dominates(s.at, later.at) && engine.Dominates(later.at, end)
+			return later.always && later.at != s.at && !canAvoid(s.at, later.at, end)
 		}) {
 			last = append(last, s)
 		}
 	}
 	return last
+}
+
+// canAvoid reports whether a run can get from the instruction start to the instruction end, and not through the instruction avoided. A
+// condition with constants has one result, for example in the first iteration of a loop.
+func canAvoid(start, avoided, end ssa.Instruction) bool {
+	type edge struct{ from, to *ssa.BasicBlock }
+	seen := make(map[edge]bool)
+	var enter func(e edge) bool
+	// visit continues after the first instructions of the block, which the run entered by the edge.
+	visit := func(e edge, instrs []ssa.Instruction) bool {
+		for _, instr := range instrs {
+			switch instr {
+			case avoided:
+				return false
+			case end:
+				return true
+			}
+		}
+		next := e.to.Succs
+		if branch, ok := e.to.Instrs[len(e.to.Instrs)-1].(*ssa.If); ok {
+			if holds := constantAt(branch.Cond, e.from, e.to); holds != nil && holds.Kind() == constant.Bool {
+				if next = next[:1]; !constant.BoolVal(holds) {
+					next = e.to.Succs[1:]
+				}
+			}
+		}
+		return slices.ContainsFunc(next, func(to *ssa.BasicBlock) bool { return enter(edge{e.to, to}) })
+	}
+	enter = func(e edge) bool {
+		if seen[e] {
+			return false
+		}
+		seen[e] = true
+		return visit(e, e.to.Instrs)
+	}
+	b := start.Block()
+	return visit(edge{nil, b}, b.Instrs[slices.Index(b.Instrs, start)+1:])
+}
+
+// constantAt returns the value that v has in the block b if a run enters it from the block from, or nil if it is not a constant.
+func constantAt(v ssa.Value, from, b *ssa.BasicBlock) constant.Value {
+	switch x := v.(type) {
+	case *ssa.Const:
+		return x.Value
+	case *ssa.Phi:
+		if i := slices.Index(b.Preds, from); x.Block() == b && i >= 0 {
+			if k, ok := x.Edges[i].(*ssa.Const); ok {
+				return k.Value
+			}
+		}
+	case *ssa.BinOp:
+		left, right := constantAt(x.X, from, b), constantAt(x.Y, from, b)
+		if left == nil || right == nil || left.Kind() != constant.Int || right.Kind() != constant.Int {
+			return nil
+		}
+		switch x.Op {
+		case token.LSS, token.LEQ, token.GTR, token.GEQ, token.EQL, token.NEQ:
+			return constant.MakeBool(constant.Compare(left, x.Op, right))
+		case token.ADD, token.SUB:
+			return constant.BinaryOp(left, x.Op, right)
+		}
+	}
+	return nil
 }
 
 // comesBefore reports whether a run can get from the instruction first to the instruction second of the same function.

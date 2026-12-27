@@ -3810,6 +3810,41 @@ b := defaultBox()
 a, b := newBox(good{}), newBox(good{})
 spoilWorker(a)
 `, "b.w.work()"),
+	// A loop changes the function. It surely has an iteration.
+	fieldCase("sfieldrange", occurs, `
+h := holder{fn: failing{}.work}
+for range 3 {
+	set(&h)
+}
+`, "h.fn()"),
+	fieldCase("sfieldrangebad", "", `
+h := holder{fn: good{}.work}
+for range 3 {
+	spoil(&h)
+}
+`, "h.fn()"),
+	fieldCase("sfieldcount", occurs, `
+h := holder{fn: failing{}.work}
+for i := 0; i < 3; i++ {
+	h.fn = good{}.work
+}
+`, "h.fn()"),
+	fieldCase("sfieldcountbad", "", `
+h := holder{fn: good{}.work}
+for i := 3; i > 0; i-- {
+	h.fn = failing{}.work
+}
+`, "h.fn()"),
+	// The loop ends before the change.
+	fieldCase("sfieldbreak", "", `
+h := holder{fn: failing{}.work}
+for range 3 {
+	if on {
+		break
+	}
+	set(&h)
+}
+`, "h.fn()"),
 	// The change is after the call.
 	successCase("sfieldspoilafter", occurs, fieldObjects, `
 h := holder{fn: good{}.work}
