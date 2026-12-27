@@ -324,12 +324,19 @@ func (w *view) concreteFails(boxed *ssa.MakeInterface, name string) bool {
 
 // methodOf returns the method with the name of the concrete value in boxed, or nil.
 func methodOf(boxed *ssa.MakeInterface, name string) *ssa.Function {
-	prog := boxed.Parent().Prog
-	sel := prog.MethodSets.MethodSet(boxed.X.Type()).Lookup(boxed.Parent().Pkg.Pkg, name)
-	if sel == nil || types.IsInterface(boxed.X.Type()) {
+	return methodOfType(boxed.Parent().Package(), boxed.X.Type(), name)
+}
+
+// methodOfType returns the method of the concrete type t that the code of pkg calls with the name, or nil.
+func methodOfType(pkg *ssa.Package, t types.Type, name string) *ssa.Function {
+	if _, ok := types.Unalias(t).(*types.TypeParam); ok || pkg == nil || types.IsInterface(t) {
 		return nil
 	}
-	return prog.MethodValue(sel)
+	sel := pkg.Prog.MethodSets.MethodSet(t).Lookup(pkg.Pkg, name)
+	if sel == nil {
+		return nil
+	}
+	return pkg.Prog.MethodValue(sel)
 }
 
 // failingMethods returns the methods that can give an error of the concrete value in boxed.

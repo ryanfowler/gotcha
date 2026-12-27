@@ -416,8 +416,11 @@ func (w *view) valueSucceeds(v ssa.Value, method string, args []ssa.Value) bool 
 		return w.asks(facts.FailureNeed{Kind: facts.NeedsFailure, Method: method}, p)
 	}
 	if method != "" {
-		boxed, ok := v.(*ssa.MakeInterface)
-		return !ok || w.functionSucceeds(methodOf(boxed, method), append([]ssa.Value{boxed.X}, args...))
+		if boxed, ok := v.(*ssa.MakeInterface); ok {
+			v = boxed.X
+		}
+		// A generic function gets the object without an interface.
+		return w.functionSucceeds(methodOfType(w.f.r.prog.SSA.Pkg, v.Type(), method), append([]ssa.Value{v}, args...))
 	}
 	if load, ok := v.(*ssa.UnOp); ok {
 		if variable, ok := load.X.(*ssa.Global); ok {

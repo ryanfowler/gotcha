@@ -2175,6 +2175,35 @@ var do = func() error {
 	return errOne
 }
 `, "do()"),
+	nilCase("sgenericmethod", "", `
+type worker interface{ work() error }
+
+type failing struct{}
+
+func (failing) work() error { return errors.New("fail") }
+
+func run[T worker](t T) error { return t.work() }
+`, "run(failing{})"),
+	nilCase("sgenericpointer", "", `
+type worker interface{ work() error }
+
+type failing struct{ n int }
+
+func (f *failing) work() error { return fmt.Errorf("fail %d", f.n) }
+
+func run[T worker](t T) error { return t.work() }
+
+func again[T worker](t T) error { return run(t) }
+`, "again(&failing{})"),
+	nilCase("sgenericmethodgood", occurs, `
+type worker interface{ work() error }
+
+type good struct{}
+
+func (good) work() error { return nil }
+
+func run[T worker](t T) error { return t.work() }
+`, "run(good{})"),
 	nilCase("sgeneric", "", `
 func run[T any](v T) error {
 	return errOne
