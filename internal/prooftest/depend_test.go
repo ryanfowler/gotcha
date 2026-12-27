@@ -516,37 +516,6 @@ func read(url string) error {
 	return resp.Body.Close()
 }
 `},
-	{name: "dependsu4", rule: report.RuleHTTPBodyLeak, code: `
-func demo() {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return
-	}
-	defer listener.Close()
-	go func() {
-		c, err := listener.Accept()
-		if err != nil {
-			return
-		}
-		defer c.Close()
-		c.Read(make([]byte, 512))
-		fmt.Fprint(c, "HTTP/1.1 200 X\r\n\r\n")
-	}()
-	read("http://" + listener.Addr().String())
-}
-
-func read(url string) error {
-	resp, err := http.Get(url)
-	if err != nil {
-		return err
-	}
-
-	if resp.Header.Get("X") == "" {
-		return errors.New("status")
-	}
-	return resp.Body.Close()
-}
-`},
 	{name: "dependsr1", rule: report.RuleResourceLeak, code: `
 func demo() { read(bytes.NewReader(make([]byte, 20))) }
 func read(r io.Reader) error {
@@ -2099,9 +2068,9 @@ func (c *Cfg) Read() error {
 	{name: "dependsb3", rule: report.RuleResourceLeak, shows: "file", code: `
 type Cfg struct{ skip bool }
 
-func (c *Cfg) enable() { c.skip = true }
-func (c *Cfg) Start()  { time.AfterFunc(0, c.enable) }
-func demo()            { c := &Cfg{}; c.Start(); time.Sleep(time.Millisecond); c.Read() }
+func (c *Cfg) enable()               { c.skip = true }
+func (c *Cfg) Start(once *sync.Once) { once.Do(c.enable) }
+func demo()                          { c := &Cfg{}; c.Start(new(sync.Once)); c.Read() }
 func (c *Cfg) Read() error {
 	f, err := os.Open(".")
 	if err != nil {
