@@ -1908,6 +1908,19 @@ The analysis changed in these ways:
 - An experiment with `request-race` made a finding `proven` only if the program explains each condition on the way to the write. All 6
   proofs of this rule in the corpus changed to `likely`, and all 6 are real defects. Their conditions are about other data, such as
   the role of a user. Thus only a condition on the changed variable, or a possible wait, prevents a proof.
+- A call that has a result which the code uses returns in some run. Thus more `deferred-nil-error` findings can be `proven`: 4 more in the
+  corpus, and all are real defects (minio). A function that stops for one value of a parameter still prevents a proof.
+- `unchecked-iteration-error` can be `proven` if the function keeps the error of a later step in a variable, as in the mssql plugin of
+  vault. It gives no proof if a deferred function can change the error result. For a scanner, the assumption tells what can stop it: a
+  line of more than 64 KB, or the connection.
+- `unchecked-walk-error` can be `proven` for `filepath.Walk`: it gives no file information for a file that it cannot examine, so it is
+  not important if the top directory exists. The rule ignores a function for `WalkDir` that returns for the top directory first, and a
+  function that first returns the error of a read of the same file.
+- `lost-deferred-error` can be `proven` for a panic of a function that the caller supplies, if a nil error is the only thing that the
+  caller gets. A lost failure has no proof if other code can have the object, or if the function already examined an earlier call of the
+  same method. With the two rules above, 4 more findings in the corpus are `proven`, and all are real defects (vault, kubernetes, hugo).
+- The lock sets know a lock that a deferred call takes, and the locks of functions that call each other. Before, a race or a deadlock
+  could get a false proof if a request waits for its turn in such a function.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.
