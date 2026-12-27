@@ -66,8 +66,8 @@ func newSchedule(funcs []*lockset.FuncInfo) *schedule {
 
 		replicas: make(map[*types.TypeName]*ssa.Function),
 
-		goInvokes: make(map[string]bool),
-		taken:     make(map[*ssa.Function]bool),
+		goInvokes:      make(map[string]bool),
+		taken:          make(map[*ssa.Function]bool),
 		values:         make(map[types.Object]bool),
 		invokes:        make(map[string]bool),
 		runs:           make(map[*ssa.Function]onlyRunResult),
