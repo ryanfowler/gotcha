@@ -1736,6 +1736,8 @@ type NilCheckedPtrMu struct {
 	bad bool
 }
 
+func NewNilCheckedPtrMu(bad bool) *NilCheckedPtrMu { return &NilCheckedPtrMu{lk: new(sync.Mutex), bad: bad} }
+
 func (p *NilCheckedPtrMu) LeakAfterNilCheck() bool {
 	if p.lk == nil {
 		return false
