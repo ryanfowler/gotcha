@@ -2,7 +2,6 @@ package report
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -88,23 +87,6 @@ func (r *Report) WriteJSON(w io.Writer) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	return enc.Encode(r)
-}
-
-// WriteText writes one line for each finding, in the form of a compiler
-// message, and one indented line for each evidence step. Paths below
-// the directory dir are relative to it.
-func (r *Report) WriteText(w io.Writer, dir string) error {
-	for _, f := range r.Findings {
-		if _, err := fmt.Fprintf(w, "%s:%d:%d: %s: %s [%s]\n", RelPath(f.File, dir), f.Line, f.Column, f.Severity, f.Message, f.Rule); err != nil {
-			return err
-		}
-		for _, e := range f.Evidence {
-			if _, err := fmt.Fprintf(w, "\t%s:%d:%d: %s\n", RelPath(e.File, dir), e.Line, e.Column, e.Label); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 // The SARIF 2.1.0 object model, limited to the properties that gotcha
