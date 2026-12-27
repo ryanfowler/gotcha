@@ -997,7 +997,7 @@ func (s *sources) stored(place any, load ssa.Value, want []test) source {
 	zero := zeroValue(load.Type())
 	for _, store := range stores {
 		early = early || !dependsOnLoad(store, load) && u.isEarly(place, store.Parent())
-		if needsBefore(store, place, want) || s.isTooLate(store, load) {
+		if needsBefore(store, place, want) || s.isTooLate(store, load) || changesCopy(store) {
 			continue
 		}
 		runs := s.passable(store)
@@ -1023,10 +1023,28 @@ func (s *sources) stored(place any, load ssa.Value, want []test) source {
 	} else {
 		found = found.or(give(atStart))
 	}
+	if load, ok := load.(*ssa.UnOp); ok && found.can != Possible {
+		if grown := s.grows(growth{place: place}, load, want, 0); grown.can == Possible {
+			return grown
+		}
+	}
 	if load, ok := load.(*ssa.UnOp); found.can == Impossible && !(ok && s.r.prog.KnowsValues(load)) {
 		return give(Unclear)
 	}
 	return found
+}
+
+// changesCopy reports whether the store changes only a local copy of a struct that no other code gets, as in a method with a value receiver.
+func changesCopy(store *ssa.Store) bool {
+	root := store.Addr
+	for field, ok := root.(*ssa.FieldAddr); ok; field, ok = root.(*ssa.FieldAddr) {
+		root = field.X
+	}
+	local, ok := root.(*ssa.Alloc)
+	return ok && root != store.Addr && !local.Heap && !slices.ContainsFunc(*local.Referrers(), func(ref ssa.Instruction) bool {
+		load, ok := ref.(*ssa.UnOp)
+		return ok && load.Op == token.MUL
+	})
 }
 
 // made tells if a run makes an object whose field with the key has the zero value. The function that makes it can need a condition, also one
@@ -1470,6 +1488,11 @@ func (s *sources) length(v ssa.Value, want []test) source {
 			found = found.or(s.value(v, []test{{op: token.EQL, value: empty}}))
 		}
 		return found
+	}
+	if load, ok := v.(*ssa.UnOp); ok && s.exact && loadedPlace(v) != nil {
+		if grown := s.lengthInTime(load, want); grown.can == Possible {
+			return grown
+		}
 	}
 	if place := loadedPlace(v); place != nil && fits(constant.MakeInt64(1), want) == Possible {
 		if fits(constant.MakeInt64(0), want) != Possible && s.r.isNeverSet(v) {

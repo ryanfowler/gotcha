@@ -510,7 +510,7 @@ func (s *sources) loadOf(x *ssa.UnOp, want []test) (found source, ok bool) {
 	case otherObject:
 		return source{}, false
 	case unclearObject:
-		return give(Unclear), true
+		return s.growsBefore(growth{place: placeAt(x.X)}, x, want), true
 	}
 	found = give(Impossible)
 	for _, h := range values {
