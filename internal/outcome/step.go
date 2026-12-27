@@ -372,7 +372,7 @@ func (d *draft) isNeeded(t int, live bitset) bool {
 	if i, ok := d.index[key.v]; ok && live.has(i) {
 		return true
 	}
-	return isCalculated(key.v) && slices.ContainsFunc(d.terms[t].leaves, func(leaf int) bool {
+	return (key.op == opAnswer || isCalculated(key.v)) && slices.ContainsFunc(d.terms[t].leaves, func(leaf int) bool {
 		if isCalculated(d.values[leaf]) {
 			return false
 		}

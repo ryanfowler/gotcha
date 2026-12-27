@@ -485,7 +485,7 @@ func (a Acquisition) SearchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		return true
 	}
 	if !addActions(a.Releases, false) || !addActions(a.Transfers, false) || !addActions(a.Unknowns, true) {
-		return nil, tooManyPaths, token.NoPos
+		return nil, "unknown: path-state budget exceeded", token.NoPos
 	}
 
 	// ownership is what the search knows about the resource.
@@ -545,21 +545,16 @@ func (a Acquisition) SearchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 	if a.Status != 0 || a.NoBody {
 		way.Response, way.Status = a.response(), a.Status
 	}
-	found, limited := outcome.Walk(a.Outcomes, way, ownership{}, outcome.Steps[ownership]{Visit: visit, Step: step})
+	found := outcome.Walk(a.Outcomes, way, ownership{}, outcome.Steps[ownership]{Visit: visit, Step: step})
 	switch {
 	case found != nil:
 		ret := found.End.(*ssa.Return)
 		return &leakWitness{ret: ret, Pos: ret.Pos(), path: found.Path, Open: found.Open}, "", token.NoPos
-	case limited:
-		return nil, tooManyPaths, token.NoPos
 	case unknownUse.IsValid():
 		return nil, "unknown: ownership handed to unknown use", unknownUse
 	}
 	return nil, "", token.NoPos
 }
-
-// tooManyPaths tells that the search does not know the answer.
-const tooManyPaths = "unknown: path-state budget exceeded"
 
 // response returns the HTTP response that the call gives, or nil.
 func (a *Acquisition) response() ssa.Value {

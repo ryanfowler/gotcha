@@ -761,7 +761,7 @@ func size(name string) int {
 	return c.size
 }
 `},
-	{name: "eachstatus", code: `
+	{name: "eachstatus", rule: report.RuleHTTPBodyLeak, code: `
 func demo() {
 	for _, code := range []int{200, 201, 204, 206, 304, 404, 500, 503} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -786,7 +786,7 @@ func get(url string) error {
 	return errors.New("status")
 }
 `},
-	{name: "statusorder", code: `
+	{name: "statusorder", rule: report.RuleHTTPBodyLeak, code: `
 func demo() {
 	for _, code := range []int{200, 201, 204, 206, 304, 404, 500, 503} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -818,7 +818,7 @@ func get(url string) error {
 	return errors.New("status")
 }
 `},
-	{name: "smallstatus", code: `
+	{name: "smallstatus", rule: report.RuleHTTPBodyLeak, code: `
 func demo() {
 	for _, code := range []int{200, 201, 204, 206, 304, 404, 500, 503} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -868,7 +868,7 @@ func get(url string) error {
 	return resp.Body.Close()
 }
 `},
-	{name: "leftnocontent", code: `
+	{name: "leftnocontent", rule: report.RuleHTTPBodyLeak, code: `
 func demo() {
 	for _, code := range []int{200, 201, 204, 206, 304, 404, 500, 503} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -921,7 +921,7 @@ func get(url string) error {
 	return resp.Body.Close()
 }
 `},
-	{name: "statusclasses", code: `
+	{name: "statusclasses", rule: report.RuleHTTPBodyLeak, code: `
 func demo() {
 	for _, code := range []int{200, 201, 204, 206, 304, 404, 500, 503} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1340,6 +1340,204 @@ func read(name string) error {
 }
 
 func try(f func() error) error { return f() }
+`},
+	{name: "largeunsigned", code: `
+func demo() { read(".", 1<<63) }
+
+func read(name string, x uint64) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if x > 1<<63-1 {
+		return f.Close()
+	}
+	return f.Close()
+}
+`},
+	{name: "largeunsignedleak", rule: report.RuleResourceLeak, code: `
+func demo() { read(".", 1) }
+
+func read(name string, x uint64) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if x > 1<<63-1 {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "largeunsignedclosed", rule: report.RuleResourceLeak, code: `
+func demo() { read(".", 1<<63) }
+
+func read(name string, x uint64) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if x > 1<<63-1 {
+		return f.Close()
+	}
+	return nil
+}
+`},
+	{name: "lasthalf", rule: report.RuleResourceLeak, code: `
+func demo() { read(".", 1) }
+
+func read(name string, x int64) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if x/2 == (1<<63-1)/2 && x == 1<<63-2 {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "fourloops", rule: report.RuleResourceLeak, code: `
+func demo() { read(".", 1) }
+
+func read(name string, n int) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	for i := 0; i < n; i++ {
+		for j := 0; j < n; j++ {
+			for k := 0; k < n; k++ {
+				for l := 0; l < n; l++ {
+					if i == 1 && j == 2 && k == 3 && l == 4 {
+						return nil
+					}
+				}
+			}
+		}
+	}
+	return f.Close()
+}
+`},
+	{name: "tworuns", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(".") }
+
+func read(name string) {
+	free := make(chan int, 1)
+	var wg sync.WaitGroup
+	for range 3 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			f, err := os.Open(name)
+			if err != nil {
+				return
+			}
+			select {
+			case free <- 1:
+				f.Close()
+			default:
+			}
+		}()
+	}
+	wg.Wait()
+}
+`},
+	{name: "twocalls", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(".") }
+
+func read(name string) {
+	free := make(chan int, 1)
+	open := func() {
+		f, err := os.Open(name)
+		if err != nil {
+			return
+		}
+		select {
+		case free <- 1:
+			f.Close()
+		default:
+		}
+	}
+	open()
+	open()
+}
+`},
+	{name: "sameprefix", code: `
+func demo() { read(".", "b") }
+
+func read(name, mode string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if strings.HasPrefix(mode, "a") {
+		f.Close()
+	}
+	if strings.HasPrefix(mode, "a") {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "erroralias", rule: report.RuleResourceLeak, code: `
+var ErrAlias = io.EOF
+
+func demo() { read(".", nil) }
+
+func read(name string, last error) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if last == io.EOF && last == ErrAlias {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "changedstatus", rule: report.RuleResourceLeak, code: `
+func demo() { read(".", &http.Response{StatusCode: 200}) }
+
+func read(name string, resp *http.Response) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode == 200 {
+		return f.Close()
+	}
+	resp.StatusCode = 200
+	if resp.StatusCode == 200 {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "changedanswer", rule: report.RuleResourceLeak, code: `
+func demo() { read(".", ".") }
+
+func exists(name string) bool {
+	_, err := os.Stat(name)
+	return err == nil
+}
+
+func read(name, lock string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if exists(lock) {
+		return f.Close()
+	}
+	if err := os.WriteFile(lock, nil, 0o600); err != nil {
+		return f.Close()
+	}
+	if exists(lock) {
+		return nil
+	}
+	return f.Close()
+}
 `},
 	// An iteration fails, or the loop ends.
 	{name: "loop", rule: report.RuleResourceLeak, shows: "file", code: `

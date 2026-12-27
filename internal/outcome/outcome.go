@@ -55,6 +55,8 @@ type Results struct {
 	shapes   sync.Map               // *ssa.Function to *shape
 	branches sync.Map               // *ssa.If to *branchInfo
 	last     atomic.Pointer[memory] // of the last search; see memoryOf
+
+	pure sync.Map // *ssa.Function to bool; see isPure
 }
 
 // branchInfo has what is the same for each way to a branch.
@@ -120,6 +122,12 @@ func (r *Results) kindOf(d *draft, branch *ssa.If, q question) (kind Kind, first
 			return All, 0
 		}
 		return First, 0
+	}
+	if holds, ok := d.usualStatus(q); ok && free {
+		if holds {
+			return First, 0
+		}
+		return First, 1
 	}
 	info := r.branchOf(branch)
 	if free && (info.outside || d.isOutside(q)) {
@@ -223,18 +231,25 @@ func (r *Results) search(w Way, end func(ssa.Instruction) bool) (open *Open, fou
 	// If a run gets to an end for each result of the conditions, or for none, it is not necessary to know about the conditions.
 	blind := w
 	blind.blind, blind.Free = true, nil
-	way, limited := Walk(r, blind, struct{}{}, steps)
-	if !limited && (way == nil || way.Open == nil) {
+	if way := Walk(r, blind, struct{}{}, steps); way == nil || way.Open == nil {
 		return nil, way != nil
 	}
-	if way, limited = Walk(r, w, struct{}{}, steps); limited {
-		w.blind = true
-		way, _ = Walk(r, w, struct{}{}, steps)
-	}
+	way := Walk(r, w, struct{}{}, steps)
 	if way == nil {
 		return nil, false
 	}
 	return way.Open, true
+}
+
+// usualStatus returns the only answer to the question q for a usual status, if q is about the status of a response. A server can also send
+// a different status, such as 101, thus the other answer is possible. But a way with it has no proof.
+func (d *draft) usualStatus(q question) (holds, ok bool) {
+	if q.ask != asksNumber || d.terms[q.about].key.op != opStatus {
+		return false, false
+	}
+	usual := d.numbers(q.about).and(numbers{{200, 999}})
+	in, out := len(usual.and(q.nums)) > 0, len(usual.and(q.nums.others())) > 0
+	return in != q.inverse, in != out
 }
 
 // isOutside reports whether something outside of the program decides the question q, so that each answer is possible.

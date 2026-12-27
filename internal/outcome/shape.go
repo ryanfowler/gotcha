@@ -3,6 +3,7 @@ package outcome
 import (
 	"go/token"
 	"go/types"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -17,6 +18,8 @@ type shape struct {
 	blocks []blockShape      // by the index of the block
 	// branches is false for a function without a branch that a way can know about.
 	branches bool
+	// setsStatus is true if the function can change the status of an HTTP response.
+	setsStatus bool
 }
 
 type blockShape struct {
@@ -87,6 +90,7 @@ func shapeOf(fn *ssa.Function) *shape {
 		s.branches = false
 		return s
 	}
+	s.setsStatus = setsStatus(fn, 0)
 	changes := make(map[int]func(ssa.Instruction) bool)
 	for i, v := range s.values {
 		if variable, ok := v.(*ssa.Alloc); ok && tracked(variable) {
@@ -98,6 +102,33 @@ func shapeOf(fn *ssa.Function) *shape {
 	}
 	s.findLive(fn)
 	return s
+}
+
+// maxStatusCalls is the number of calls that setsStatus follows.
+const maxStatusCalls = 3
+
+// setsStatus reports whether fn, or a function that gets a response from it, stores to the status of an HTTP response. Code of a different
+// package, and of a function value or an interface, is taken not to do this. At the limit, the code possibly does.
+func setsStatus(fn *ssa.Function, depth int) bool {
+	if depth > maxStatusCalls {
+		return len(fn.Blocks) > 0
+	}
+	isResponse := func(v ssa.Value) bool { return engine.TypeIs(v.Type(), "*net/http.Response") }
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		switch x := instr.(type) {
+		case *ssa.Store:
+			if field, ok := x.Addr.(*ssa.FieldAddr); ok && isResponse(field.X) {
+				variable, ok := engine.FieldVar(field)
+				return !ok || variable.Name() == "StatusCode"
+			}
+			_, isNew := x.Addr.(*ssa.Alloc)
+			return !isNew && isResponse(x.Addr)
+		case ssa.CallInstruction:
+			callee := x.Common().StaticCallee()
+			return callee != nil && callee != fn && slices.ContainsFunc(x.Common().Args, isResponse) && setsStatus(callee, depth+1)
+		}
+		return false
+	}) || slices.ContainsFunc(fn.AnonFuncs, func(literal *ssa.Function) bool { return setsStatus(literal, depth+1) })
 }
 
 // variableOf returns the variable that load reads, if a way can know its value.

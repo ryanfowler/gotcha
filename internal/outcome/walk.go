@@ -67,13 +67,26 @@ type Found struct {
 	Open *Open             // a step that possibly prevents the end, or nil if a run surely gets to an end
 }
 
-// maxNodes limits the places of a walk. Only the functions of a code generator need more.
-const maxNodes = 2048
+// maxNodes limits the places of a walk that knows the conditions, and maxBlindNodes those of a walk that knows nothing. The second limit
+// is only for the memory: such a walk has few places for each block.
+const (
+	maxNodes      = 2048
+	maxBlindNodes = 1 << 18
+)
 
-// Walk looks for a run of the way w. It returns nil if there is none. limited is true if the function has too many different ways;
-// then, the result is not complete, and a way has no Open only if this does not matter. Without r, Walk returns the first way, and
-// does not look for an open step.
-func Walk[M comparable](r *Results, w Way, start M, steps Steps[M]) (found *Found, limited bool) {
+// Walk looks for a run of the way w. It returns nil if there is none. If the function has too many different ways, Walk searches again,
+// and knows nothing about the conditions: each way through the blocks then counts, and a condition that depends on data is open. Thus the
+// limit never hides a way. Without r, Walk returns the first way, and does not look for an open step.
+func Walk[M comparable](r *Results, w Way, start M, steps Steps[M]) *Found {
+	found, limited := walkOnce(r, w, start, steps)
+	if limited && !w.blind && (r != nil || found == nil) {
+		w.blind = true
+		found, _ = walkOnce(r, w, start, steps)
+	}
+	return found
+}
+
+func walkOnce[M comparable](r *Results, w Way, start M, steps Steps[M]) (found *Found, limited bool) {
 	k := &walk[M]{r: r, w: w, steps: steps, ids: make(map[node[M]]int)}
 	k.memory = r.memoryOf(w.Start.Block.Parent())
 	defer r.keepMemory(k.memory)
@@ -173,7 +186,7 @@ func (k *walk[M]) add(n node[M], parent int) int {
 		return id
 	}
 	id := len(k.places)
-	if id >= maxNodes {
+	if id >= maxBlindNodes || id >= maxNodes && !k.blind {
 		k.limited = true
 		return 0
 	}

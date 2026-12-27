@@ -167,7 +167,8 @@ func neverDone(ch ssa.Value) bool {
 }
 
 // surelyReady reports whether the case state of sel can run each time that the function gets to sel, so that the default case does
-// not run: the function closed the channel before, or the channel has a value or a free place that no other code uses.
+// not run: the function closed the channel before, or the channel has a value or a free place that no other code uses. For the second
+// condition, the same run of the function makes the channel: a function literal can run more than one time with one channel.
 func surelyReady(sel *ssa.Select, state *ssa.SelectState) bool {
 	made, uses, ok := localChannel(state.Chan)
 	if !ok {
@@ -178,7 +179,7 @@ func surelyReady(sel *ssa.Select, state *ssa.SelectState) bool {
 		_, isGo := instr.(*ssa.Go)
 		return !isDefer && !isGo && instr.Parent() == sel.Parent() && engine.Dominates(instr, sel)
 	}
-	once := !engine.Reaches(sel, sel, func(instr ssa.Instruction) bool { return instr == made }, nil)
+	once := made.Parent() == sel.Parent() && !engine.Reaches(sel, sel, func(instr ssa.Instruction) bool { return instr == made }, nil)
 	if state.Dir == types.SendOnly {
 		size, isConst := made.Size.(*ssa.Const)
 		return isConst && size.Int64() > 0 && once && len(uses.sends) == 1 && len(uses.closes) == 0
@@ -192,8 +193,8 @@ func surelyReady(sel *ssa.Select, state *ssa.SelectState) bool {
 	})
 }
 
-// received tells what the receive get of the form v, ok := <-ch gives for ok: never tells that ok is always false, because the
-// function closed the channel before, and no code sends. always tells that ok is always true, because no code closes the channel.
+// received tells what the receive get of the form v, ok := <-ch gives for ok: always tells that ok is always true, because no code closes
+// the channel. never tells that ok is always false, because no code sends. The receive then waits until code closes the channel.
 func received(get *ssa.UnOp) (always, never bool) {
 	_, uses, ok := localChannel(get.X)
 	if !ok {

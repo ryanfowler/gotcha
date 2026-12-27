@@ -6,9 +6,9 @@ import (
 	"go/token"
 	"go/types"
 	"math"
+	"path"
 	"slices"
 	"strconv"
-	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -83,7 +83,7 @@ const (
 	opValue   operation = iota // v
 	opContent                  // the value in the variable v
 	opConst                    // the constant s, or nil
-	opError                    // the error in the package variable s, such as io.EOF
+	opError                    // the error in the package variable v, or in the variable s of the standard library, such as io.EOF
 	opField                    // the field with the path s of the variable v, which does not change
 	opStatus                   // the status of the response a
 	opLen                      // the length of a
@@ -188,7 +188,8 @@ func (d *draft) finish() *Known {
 	return k
 }
 
-func (m *memory) termOf(key termKey, value constant.Value) int {
+// termOf returns the term with the given key. args are terms from which the code calculates it, and that are not in the key.
+func (m *memory) termOf(key termKey, value constant.Value, args ...int) int {
 	if t, ok := m.byKey[key]; ok {
 		return t
 	}
@@ -207,7 +208,7 @@ func (m *memory) termOf(key termKey, value constant.Value) int {
 			}
 		}
 	}
-	for _, part := range []int{key.a, key.b} {
+	for _, part := range append(args, key.a, key.b) {
 		if part != 0 {
 			add(m.terms[part].leaves...)
 		}
@@ -223,21 +224,10 @@ func (m *memory) termOf(key termKey, value constant.Value) int {
 func (m *memory) startOf(key termKey) fact {
 	switch key.op {
 	case opLen:
-		least := int64(0)
-		if call, ok := m.terms[key.a].key.v.(*ssa.Call); ok {
-			if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "append" && len(call.Call.Args) == 2 {
-				least, _ = lengthOf(call.Call.Args[1])
-			}
-		}
-		return fact{nums: numbers{{least, math.MaxInt64}}}
-	case opStatus:
-		return fact{nums: numbers{{200, 999}}}
+		return fact{nums: numbers{{0, math.MaxInt64}}}
 	case opValue:
 	default:
 		return fact{}
-	}
-	if basic, ok := key.v.Type().Underlying().(*types.Basic); ok && basic.Info()&types.IsUnsigned != 0 {
-		return fact{nums: numbers{{0, math.MaxInt64}}}
 	}
 	switch x := key.v.(type) {
 	case *ssa.Call:
@@ -267,6 +257,9 @@ func (m *memory) startOf(key termKey) fact {
 			}
 		}
 	}
+	if nums := numbersOf(key.v.Type()); !nums.equal(allNumbers) {
+		return fact{nums: nums}
+	}
 	return fact{}
 }
 
@@ -283,10 +276,15 @@ func casesOf(sel *ssa.Select) numbers {
 	if !sel.Blocking && !surely {
 		cases = append(numbers{{-1, -1}}, cases...)
 	}
-	if len(cases) == 0 {
-		cases = numbers{} // not nil: the select statement waits forever
+	joined := numbers{} // not nil: without a case, the select statement waits forever
+	for _, s := range cases {
+		if last := len(joined) - 1; last >= 0 && joined[last].high+1 == s.low {
+			joined[last].high = s.high
+		} else {
+			joined = append(joined, s)
+		}
 	}
-	return cases
+	return joined
 }
 
 // neverHasEntry reports whether the map or the text v never has an entry.
@@ -348,7 +346,7 @@ func boolsOf(fn *ssa.Function, depth int) (canBeTrue, canBeFalse bool) {
 	}
 	for _, b := range fn.Blocks {
 		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
-			add(engine.ReturnedValue(ret, 0))
+			add(ret.Results[0]) // a deferred function can change a variable with the result
 		}
 	}
 	return canBeTrue, canBeFalse
@@ -356,27 +354,16 @@ func boolsOf(fn *ssa.Function, depth int) (canBeTrue, canBeFalse bool) {
 
 // lengthOf returns the length of the slice v, if the code tells it.
 func lengthOf(v ssa.Value) (int64, bool) {
-	switch x := v.(type) {
-	case *ssa.Const:
-		if x.Value == nil {
-			return 0, true
-		}
-		if x.Value.Kind() == constant.String {
-			return int64(len(constant.StringVal(x.Value))), true
-		}
-	case *ssa.MakeSlice:
-		return engine.ConstantLen(x.Len)
-	case *ssa.Slice:
-		if x.Low != nil {
-			return 0, false
-		}
-		if x.High != nil {
-			return engine.ConstantLen(x.High)
-		}
-		if pointer, ok := x.X.Type().Underlying().(*types.Pointer); ok {
-			if array, ok := pointer.Elem().Underlying().(*types.Array); ok {
-				return array.Len(), true
-			}
+	x, ok := v.(*ssa.Slice)
+	if !ok || x.Low != nil {
+		return 0, false
+	}
+	if x.High != nil {
+		return engine.ConstantLen(x.High)
+	}
+	if pointer, ok := x.X.Type().Underlying().(*types.Pointer); ok {
+		if array, ok := pointer.Elem().Underlying().(*types.Array); ok {
+			return array.Len(), true
 		}
 	}
 	return 0, false
@@ -412,14 +399,14 @@ func (d *draft) term(v ssa.Value) int {
 		return d.term(x.X)
 	case *ssa.MakeInterface:
 		if k, ok := x.X.(*ssa.Const); ok && k.Value != nil {
-			return d.constTerm(k.Value, types.TypeString(k.Type(), nil))
+			return d.constTerm(k.Value, typeName(k.Type()))
 		}
 	case *ssa.UnOp:
 		if x.Op != token.MUL {
 			break
 		}
 		if global := engine.SentinelError(x); global != nil {
-			return d.termOf(termKey{op: opError, s: errorName(global)}, nil)
+			return d.termOf(errorKey(global), nil)
 		}
 		if variable, fields, ok := engine.UnchangedVariable(x); ok && (len(fields) > 0 || !tracked(variable)) {
 			path := ""
@@ -429,7 +416,7 @@ func (d *draft) term(v ssa.Value) int {
 			return d.termOf(termKey{op: opField, v: variable, s: path}, nil)
 		}
 		if field, ok := x.X.(*ssa.FieldAddr); ok && engine.TypeIs(field.X.Type(), "*net/http.Response") {
-			if variable, ok := engine.FieldVar(field); ok && variable.Name() == "StatusCode" {
+			if variable, ok := engine.FieldVar(field); ok && variable.Name() == "StatusCode" && !d.setsStatus {
 				return d.termOf(termKey{op: opStatus, a: d.term(field.X)}, nil)
 			}
 		}
@@ -439,15 +426,17 @@ func (d *draft) term(v ssa.Value) int {
 				return t
 			}
 		}
-		if engine.ExaminesArguments(x) {
+		if engine.ExaminesArguments(x) && d.outcomes.isPure(x.Call.StaticCallee()) {
 			s := x.Call.StaticCallee().String()
+			var args []int
 			for _, arg := range x.Call.Args {
-				s += " " + strconv.Itoa(d.term(arg))
+				args = append(args, d.term(arg))
+				s += " " + strconv.Itoa(args[len(args)-1])
 			}
 			if d.answers[s] == nil {
 				d.answers[s] = x
 			}
-			return d.termOf(termKey{op: opAnswer, v: d.answers[s], s: s}, nil)
+			return d.termOf(termKey{op: opAnswer, v: d.answers[s], s: s}, nil, args...)
 		}
 	case *ssa.BinOp:
 		if x.Op == token.ADD || x.Op == token.SUB {
@@ -489,6 +478,25 @@ func (d *draft) part(leaf int) int {
 	return d.term(d.values[leaf])
 }
 
+// typeName returns a name that only identical types have.
+func typeName(t types.Type) string {
+	if basic, ok := types.Unalias(t).(*types.Basic); ok {
+		return types.Typ[basic.Kind()].Name() // byte is uint8
+	}
+	return types.TypeString(t, nil)
+}
+
+// isEqualToItself reports whether v == v is true for each v of the type t. An interface or a struct can have the number NaN.
+func isEqualToItself(t types.Type) bool {
+	switch t := t.Underlying().(type) {
+	case *types.Basic:
+		return t.Info()&(types.IsFloat|types.IsComplex) == 0
+	case *types.Pointer, *types.Chan:
+		return true
+	}
+	return isError(t)
+}
+
 // integer returns the value of a constant that is an integer. If the term has a different value, the result is not exact.
 func (m *memory) integer(t int) constant.Value {
 	if value := m.terms[t].value; value != nil && value.Kind() == constant.Int {
@@ -507,16 +515,19 @@ func isUnsigned(t types.Type) bool {
 	return ok && basic.Info()&types.IsUnsigned != 0
 }
 
-// errorName returns the name of the package variable of an error. The package os has other names for the errors of io/fs.
-func errorName(global *ssa.Global) string {
+// errorKey returns the key of the error in a package variable. The package os has other names for the errors of io/fs.
+func errorKey(global *ssa.Global) termKey {
 	pkg := global.Pkg.Pkg.Path()
+	if !engine.IsStdlibPkg(pkg) {
+		return termKey{op: opError, v: global}
+	}
 	if pkg == "os" {
 		switch global.Name() {
 		case "ErrInvalid", "ErrPermission", "ErrExist", "ErrNotExist", "ErrClosed":
 			pkg = "io/fs"
 		}
 	}
-	return pkg + "." + global.Name()
+	return termKey{op: opError, s: pkg + "." + global.Name()}
 }
 
 // length returns the term of the length of v. ok is false for a map or a channel, whose length can change.
@@ -565,8 +576,12 @@ func (d *draft) update(t int, change func(*fact)) {
 func (d *draft) numbers(t int) numbers {
 	info := d.terms[t]
 	if info.key.op == opConst {
-		if n, exact := constant.Int64Val(d.integer(t)); exact {
+		value := d.integer(t)
+		if n, exact := constant.Int64Val(value); exact {
 			return numbers{{n, n}}
+		}
+		if value.Kind() == constant.Int {
+			return numbers{{math.MaxInt64, math.MaxInt64}} // no type has a smaller number than an int64
 		}
 		return allNumbers
 	}
@@ -705,7 +720,7 @@ func (d *draft) compare(op token.Token, a, b int, x *ssa.BinOp) (question, bool)
 		return d.compareNumbers(op, a, b, x), true
 	case op == token.LSS:
 		return question{about: d.termOf(termKey{op: opLess, a: a, b: b}, nil)}, true
-	case a == b:
+	case a == b && isEqualToItself(x.X.Type()):
 		return settled(true), true
 	case constA:
 		a, b = b, a
@@ -768,7 +783,9 @@ func (d *draft) compareNumbers(op token.Token, a, b int, x *ssa.BinOp) question 
 func (d *draft) asksNumber(t int, nums numbers) question {
 	if quotient, ok := d.terms[t].key.v.(*ssa.BinOp); ok && d.terms[t].key.op == opValue && quotient.Op == token.QUO {
 		if divisor, exact := constant.Int64Val(d.integer(d.term(quotient.Y))); exact && divisor > 0 {
-			return d.asksNumber(d.term(quotient.X), nums.dividedBy(divisor))
+			if dividends, ok := nums.dividedBy(divisor); ok {
+				return d.asksNumber(d.term(quotient.X), dividends)
+			}
 		}
 	}
 	return question{ask: asksNumber, about: t, nums: nums}
@@ -842,7 +859,7 @@ func (d *draft) isTrue(t int) answer {
 	}
 	switch key.op {
 	case opIs, opAs, opKind:
-		if d.isNil(key.a) == yes {
+		if d.isNil(key.a) == yes && !d.canFindNil(key) {
 			return no
 		}
 		if key.op != opIs {
@@ -876,16 +893,38 @@ func (d *draft) isTrue(t int) answer {
 	return unknown
 }
 
-// sameError reports whether two package variables have the same error. Two variables with one name possibly have.
+// canFindNil reports whether the function of a term about an error possibly gives true for a nil error: errors.Is does if its target is nil.
+func (d *draft) canFindNil(key termKey) bool { return key.op == opIs && d.isNil(key.b) != no }
+
+// sameError reports whether two package variables have the same error. They have different ones only if each of them has its own error, and
+// not, for example, the error of the other one.
 func (d *draft) sameError(a, b int) answer {
-	nameA, nameB := d.terms[a].key.s, d.terms[b].key.s
-	if nameA[strings.LastIndexByte(nameA, '.'):] == nameB[strings.LastIndexByte(nameB, '.'):] {
-		if a == b {
-			return yes
-		}
+	if a == b {
+		return yes
+	}
+	hasOwn := func(t int) bool {
+		global, ok := d.terms[t].key.v.(*ssa.Global)
+		return !ok || makesError(global) // most variables of the standard library have their own error
+	}
+	if !hasOwn(a) || !hasOwn(b) {
 		return unknown
 	}
+	if nameA, nameB := d.terms[a].key.s, d.terms[b].key.s; nameA != "" && path.Ext(nameA) == path.Ext(nameB) {
+		return unknown // net/http and net/http/httputil have one ErrLineTooLong
+	}
 	return no
+}
+
+// makesError reports whether the declaration of a package variable makes its error.
+func makesError(global *ssa.Global) bool {
+	return engine.AnyInstr(global.Pkg.Func("init"), func(instr ssa.Instruction) bool {
+		store, ok := instr.(*ssa.Store)
+		if !ok || store.Addr != global {
+			return false
+		}
+		call, ok := store.Val.(*ssa.Call)
+		return ok && engine.SSAFuncIs(call.Call.StaticCallee(), "errors.New", "fmt.Errorf")
+	})
 }
 
 func (d *draft) isNil(t int) answer {
@@ -929,7 +968,7 @@ func (d *draft) learn(q question, holds bool) bool {
 		d.update(t, func(f *fact) { f.truth = answerOf(holds) })
 		switch key := d.terms[t].key; key.op {
 		case opIs, opAs, opKind:
-			if holds {
+			if holds && !d.canFindNil(key) {
 				return d.learn(question{ask: asksNil, about: key.a}, false)
 			}
 		case opEqual:
@@ -940,7 +979,7 @@ func (d *draft) learn(q question, holds bool) bool {
 		}
 	case asksNil:
 		for other, f := range d.facts.all() {
-			if key := d.terms[other].key; holds && f.truth == yes && key.a == t && (key.op == opIs || key.op == opAs || key.op == opKind) {
+			if key := d.terms[other].key; holds && f.truth == yes && key.a == t && (key.op == opIs || key.op == opAs || key.op == opKind) && !d.canFindNil(key) {
 				return false
 			}
 		}
@@ -1013,13 +1052,6 @@ func (d *draft) comparisons(t int, p *ssa.Parameter) []comparison {
 	}
 	if n, ok := f.nums.one(); ok {
 		return []comparison{{p, constant.MakeInt64(n), true}}
-	}
-	if f.nums != nil {
-		for _, gap := range f.nums.others() {
-			if gap.low == gap.high {
-				out = append(out, comparison{p, constant.MakeInt64(gap.low), false})
-			}
-		}
 	}
 	return out
 }
@@ -1107,23 +1139,17 @@ func (d *draft) isFree(q question) bool {
 		if other.a != key.a || other.op != opIs && other.op != opAs && other.op != opKind && other.op != opEqual || f.truth == unknown {
 			continue
 		}
-		// Two different errors can exclude each other, or one can contain the other one.
-		if f.truth == yes || other.op == opKind || key.op == opKind || other.op == opIs && key.op == opIs && d.sameTarget(other.b, key.b) != no {
+		// Two different errors can exclude each other, one can contain the other one, and two variables can have one error.
+		if f.truth == yes || other.op == opKind || key.op == opKind || other.op != opAs && key.op != opAs && !d.differ(other.b, key.b) {
 			return false
 		}
 	}
 	return true
 }
 
-// sameTarget is sameError for terms that are possibly no package variables.
-func (d *draft) sameTarget(a, b int) answer {
-	if d.terms[a].key.op == opError && d.terms[b].key.op == opError {
-		return d.sameError(a, b)
-	}
-	if d.terms[a].key.op == opConst && d.terms[b].key.op == opConst {
-		return answerOf(a == b)
-	}
-	return unknown
+// differ reports whether two terms are surely two different errors.
+func (d *draft) differ(a, b int) bool {
+	return d.terms[a].key.op == opError && d.terms[b].key.op == opError && d.sameError(a, b) == no
 }
 
 // isExamined reports whether an earlier condition of the way examined the term t, or one of the values from which the code calculates

@@ -334,7 +334,7 @@ func reachesWithFewerReceives(
 	recvEdges map[cfgEdge]bool,
 ) (int, bool) {
 	received := 0
-	found, _ := outcome.Walk(nil, outcome.Way{Start: outcome.After(mc)}, 0, outcome.Steps[int]{
+	found := outcome.Walk(nil, outcome.Way{Start: outcome.After(mc)}, 0, outcome.Steps[int]{
 		Visit: func(instr ssa.Instruction, recvs int) (int, outcome.Verdict) {
 			if instr == ret {
 				received = recvs

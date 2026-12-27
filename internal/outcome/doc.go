@@ -22,5 +22,6 @@
 // The conditions of a function relate to each other. Walk is the one search for a way through a function: each place of the search
 // has the facts that the way to it knows, such as "err is nil" or "the status is not 204". A step that these facts exclude is no step
 // of the way. If an earlier condition examined a value in a way that the facts cannot express, a later branch about this value is
-// open. The search has a limit for the number of its places. In a function with more of them, each branch is open.
+// open. The search has a limit for the number of its places. In a function with more of them, Walk searches
+// again without the facts: it finds each way, and each branch about data is open.
 package outcome
