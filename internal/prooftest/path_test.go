@@ -2167,6 +2167,123 @@ func read(name string) (err error) {
 	return nil
 }
 `},
+	// The function can end the program, but only if the system fails. The code uses its result, so it returns in some run.
+	{name: "usedresult", rule: report.RuleDeferredNilError, shows: "panic", code: `
+type client struct{ dir string }
+
+func newClient(dir string) (*client, error) {
+	if len(os.Args) == 0 {
+		os.Exit(0)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		return nil, err
+	}
+	return &client{dir}, nil
+}
+
+func finish(err error) {
+	if err == nil {
+		panic("no error")
+	}
+}
+
+func demo() { remove("x") }
+
+func remove(name string) (err error) {
+	defer finish(err)
+	if name == "" {
+		return errors.New("no name")
+	}
+	c, err := newClient("missing")
+	if err != nil {
+		return err
+	}
+	return os.Remove(c.dir + name)
+}
+`},
+	// The call after the failure ends the program, and nothing uses a result.
+	{name: "stopafterfailure", rule: report.RuleResourceLeak, code: `
+var failed bool
+
+func demo() { read(".") }
+
+func check() int {
+	if failed {
+		os.Exit(0)
+	}
+	return 1
+}
+
+func read(name string) {
+	f, err := os.Open(name)
+	if err != nil {
+		return
+	}
+	if _, err := io.ReadAll(f); err != nil {
+		failed = true
+		check()
+		return
+	}
+	f.Close()
+}
+`},
+	// Runs without a failure also use the result, and the call ends the program after a failure.
+	{name: "stopafterboth", code: `
+var failed bool
+
+func demo() { read(".") }
+
+func check() int {
+	if failed {
+		os.Exit(0)
+	}
+	return 1
+}
+
+func read(name string) {
+	f, err := os.Open(name)
+	if err != nil {
+		return
+	}
+	_, err = io.ReadAll(f)
+	if err != nil {
+		failed = true
+	}
+	info, statErr := f.Stat()
+	if statErr != nil {
+		f.Close()
+		return
+	}
+	fmt.Println(info.Name(), check())
+	if err != nil {
+		return
+	}
+	f.Close()
+}
+`},
+	// The constant argument ends the program, and the code uses the result only for the compiler.
+	{name: "stopforconstant", rule: report.RuleResourceLeak, code: `
+func demo() { read(".") }
+
+func report(code int) int {
+	if code > 0 {
+		os.Exit(0)
+	}
+	return code
+}
+
+func read(name string) int {
+	f, err := os.Open(name)
+	if err != nil {
+		return 0
+	}
+	if _, err := io.ReadAll(f); err != nil {
+		return report(1)
+	}
+	f.Close()
+	return 0
+}
+`},
 	{name: "deferredvalue", rule: report.RuleDeferredNilError, shows: "panic", code: `
 func demo() { read("missing") }
 
