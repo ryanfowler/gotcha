@@ -282,46 +282,10 @@ func (c *Checker) InspectResource(fn *ssa.Function, a *Acquisition, r *Resource)
 		return
 	}
 	if maker := a.Call.Call.Args[0]; engine.PointsTo(maker.Type(), "database/sql.Conn") {
-		a.addClosesOfDatabase(fn, maker)
+		a.inspectPooled(fn, maker)
 	} else {
 		a.addCloses(maker)
 	}
-}
-
-// doubtPool is the condition for a statement of a sql.Conn. SetMaxIdleConns and SetConnMaxLifetime change it.
-const doubtPool = "The pool keeps the connection after the close of the sql.Conn: only the end of the connection ends the statement."
-
-// addClosesOfDatabase adds the ends of the statement a, which the sql.Conn conn made. The method Close of conn only gives the connection back
-// to the database, and the connection keeps its statements. The close of the database closes them. The code of Raw can discard the connection.
-func (a *Acquisition) addClosesOfDatabase(fn *ssa.Function, conn ssa.Value) {
-	a.Assumes = append(a.Assumes, doubtPool)
-	if result, ok := engine.Origin(conn).(*ssa.Extract); ok {
-		if made, ok := result.Tuple.(*ssa.Call); ok && engine.SSAFuncIs(made.Call.StaticCallee(), "(*database/sql.DB).Conn") {
-			a.addCloses(made.Call.Args[0])
-		}
-	}
-	isCall := func(instr ssa.Instruction, name string) bool {
-		call, ok := instr.(ssa.CallInstruction)
-		return ok && engine.SSAFuncIs(call.Common().StaticCallee(), name)
-	}
-	// If a helper made conn, the code does not show the database. Then, each close of a database counts.
-	closes := func(instr ssa.Instruction) bool { return isCall(instr, "(*database/sql.DB).Close") }
-	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-		literal, isLiteral := instr.(*ssa.MakeClosure)
-		switch {
-		case closes(instr):
-			a.AddRelease(instr, nil)
-		case isCall(instr, "(*database/sql.Conn).Raw"):
-			a.AddUnknown(instr, nil)
-		case isLiteral && engine.AnyInstr(literal.Fn.(*ssa.Function), closes):
-			if call, ok := SoleCallOf(literal).(*ssa.Defer); ok {
-				a.AddRelease(call, nil)
-			} else {
-				a.AddUnknown(literal, nil)
-			}
-		}
-		return false
-	})
 }
 
 // addCloses adds each close of db, the database that made the statement a, or the

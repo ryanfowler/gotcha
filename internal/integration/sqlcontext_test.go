@@ -92,6 +92,17 @@ var functions = map[string]func(*sql.DB){
 	"statementsInSlice": statementsInSlice,
 	"rowsInSliceRead": rowsInSliceRead,
 	"canceledInSlice": canceledInSlice,
+	"otherClosed": otherClosed,
+	"otherClosedDefer": otherClosedDefer,
+	"otherClosedLiteral": otherClosedLiteral,
+	"otherClosedHelper": otherClosedHelper,
+	"databaseClosedLiteral": databaseClosedLiteral,
+	"rawNil": rawNil,
+	"rawError": rawError,
+	"rawPanic": rawPanic,
+	"rawOther": rawOther,
+	"eitherClosed": eitherClosed,
+	"fieldClosed": fieldClosed,
 }
 
 func query(db *sql.DB) { // proven
@@ -1334,7 +1345,7 @@ func connectionDatabaseClosed(db *sql.DB) { // none
 	}
 }
 
-func connectionHelperDatabaseClosed(db *sql.DB) { // none
+func connectionHelperDatabaseClosed(db *sql.DB) { // likely, released
 	defer func() { db.Close() }()
 	conn, err := connect(context.Background(), db)
 	if err != nil {
@@ -1346,7 +1357,7 @@ func connectionHelperDatabaseClosed(db *sql.DB) { // none
 	}
 }
 
-func connectionDiscarded(db *sql.DB) { // none
+func connectionDiscarded(db *sql.DB) { // likely, released
 	conn, err := db.Conn(context.Background())
 	if err != nil {
 		return
@@ -1410,6 +1421,163 @@ func canceledInSlice(db *sql.DB) { // likely, released: The loop gets many
 		}
 	}
 	println(len(all))
+}
+
+func otherDatabase(db *sql.DB) *sql.DB { return sql.OpenDB(new(noDatabase)) }
+
+type noDatabase struct{}
+
+func (*noDatabase) Connect(context.Context) (driver.Conn, error) { return nil, errors.New("no connection") }
+func (*noDatabase) Driver() driver.Driver                        { return nil }
+
+func otherClosed(db *sql.DB) { // likely: pool keeps the connection
+	other := otherDatabase(db)
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if _, err := conn.PrepareContext(context.Background(), "x"); err != nil {
+		return
+	}
+	other.Close()
+}
+
+func otherClosedDefer(db *sql.DB) { // likely: pool keeps the connection
+	other := otherDatabase(db)
+	defer other.Close()
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if _, err := conn.PrepareContext(context.Background(), "x"); err != nil {
+		return
+	}
+}
+
+func otherClosedLiteral(db *sql.DB) { // likely: pool keeps the connection
+	other := otherDatabase(db)
+	defer func() { other.Close() }()
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if _, err := conn.PrepareContext(context.Background(), "x"); err != nil {
+		return
+	}
+}
+
+func otherClosedHelper(db *sql.DB) { // likely
+	other := otherDatabase(db)
+	defer other.Close()
+	conn, err := connect(context.Background(), db)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if _, err := conn.PrepareContext(context.Background(), "x"); err != nil {
+		return
+	}
+}
+
+func databaseClosedLiteral(db *sql.DB) { // none
+	defer func() { db.Close() }()
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if _, err := conn.PrepareContext(context.Background(), "x"); err != nil {
+		return
+	}
+}
+
+func rawNil(db *sql.DB) { // likely: pool keeps the connection
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if _, err := conn.PrepareContext(context.Background(), "x"); err != nil {
+		return
+	}
+	conn.Raw(func(c any) error { _, _ = c.(driver.Pinger); return nil })
+}
+
+func rawError(db *sql.DB) { // likely
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if _, err := conn.PrepareContext(context.Background(), "x"); err != nil {
+		return
+	}
+	conn.Raw(func(any) error { return work() })
+}
+
+func rawPanic(db *sql.DB) { // likely, released
+	defer func() { recover() }()
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if _, err := conn.PrepareContext(context.Background(), "x"); err != nil {
+		return
+	}
+	conn.Raw(func(any) error { panic("stop") })
+}
+
+func rawOther(db *sql.DB) { // likely: pool keeps the connection
+	other, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer other.Close()
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if _, err := conn.PrepareContext(context.Background(), "x"); err != nil {
+		return
+	}
+	other.Raw(func(any) error { return driver.ErrBadConn })
+}
+
+func eitherClosed(db *sql.DB) { // likely
+	other := otherDatabase(db)
+	if os.Getenv("NO_SUCH_NAME") != "" {
+		other = db
+	}
+	defer other.Close()
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if _, err := conn.PrepareContext(context.Background(), "x"); err != nil {
+		return
+	}
+}
+
+type holder struct{ db *sql.DB }
+
+func fieldClosed(db *sql.DB) { (&holder{db}).use() }
+
+func (h *holder) use() { // none by fieldClosed
+	defer h.db.Close()
+	conn, err := h.db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if _, err := conn.PrepareContext(context.Background(), "x"); err != nil {
+		return
+	}
 }
 `
 
