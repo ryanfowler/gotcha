@@ -285,7 +285,11 @@ func constantAt(v ssa.Value, from, b *ssa.BasicBlock) constant.Value {
 		case token.LSS, token.LEQ, token.GTR, token.GEQ, token.EQL, token.NEQ:
 			return constant.MakeBool(constant.Compare(left, x.Op, right))
 		case token.ADD, token.SUB:
-			return constant.BinaryOp(left, x.Op, right)
+			sum := constant.BinaryOp(left, x.Op, right)
+			if n, exact := constant.Int64Val(sum); !exact || len(numbersOf(x.Type()).and(numbers{{n, n}})) == 0 {
+				return nil // the type cannot hold the number
+			}
+			return sum
 		}
 	}
 	return nil

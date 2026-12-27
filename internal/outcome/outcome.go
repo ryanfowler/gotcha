@@ -2,6 +2,7 @@ package outcome
 
 import (
 	"fmt"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"path/filepath"
@@ -67,6 +68,7 @@ type Results struct {
 	changers    sync.Map     // the place to map[*ssa.Function]bool; see changersOf
 	callersOnce sync.Once
 	callers     map[*ssa.Function][]*ssa.Function // see callersOf
+	dynamic     map[string][]*ssa.Function        // the functions that call an interface or a function value; see dynamicKey
 	origins     sync.Map                          // ssa.Value to []any; see originsOf
 	related     sync.Map                          // *ssa.Function to *relations
 	states      sync.Map                          // *ssa.Call to []any; see stateOf
@@ -81,6 +83,8 @@ type Results struct {
 type branchInfo struct {
 	first       int  // the step that starts an iteration, if isLoop is true
 	isLoop      bool // see iterates
+	isExamined  bool // see isExaminedLoop
+	isEmpty     bool // the loop never has an iteration; see isAlwaysEmpty
 	stopsAt     int  // the step that always ends with a panic or with the end of the process, or -1
 	alwaysAsked bool // each run of the function gets to the branch
 	never       int  // the step that the package never takes, because its code settles the condition, or -1; see engine.Program.Settled
@@ -97,7 +101,11 @@ func (r *Results) branchOf(branch *ssa.If) *branchInfo {
 	} else if ok {
 		info.never = 0
 	}
-	info.first, info.isLoop = r.iterates(branch)
+	if info.first, info.isLoop = r.iterates(branch); info.isLoop {
+		info.isExamined = r.isExaminedLoop(branch)
+	}
+	list := listOfLoop(branch)
+	info.isEmpty = list != nil && isAlwaysEmpty(list)
 	if first, second := r.fails(b.Succs[0]), r.fails(b.Succs[1]); first != second {
 		if second {
 			info.stopsAt = 1
@@ -134,7 +142,7 @@ type Open struct {
 func (r *Results) kindOf(d *draft, branch *ssa.If, q question) (kind Kind, first int) {
 	b := branch.Block()
 	if i, ok := r.loopStep(branch); ok {
-		if d != nil && !d.hasFreeSource(branch.Cond) {
+		if d != nil && (r.branchOf(branch).isExamined || !d.hasFreeSource(branch.Cond)) {
 			return Ends, i
 		}
 		return Loop, i
@@ -502,6 +510,62 @@ func (r *Results) iterates(branch *ssa.If) (iteration int, ok bool) {
 		return iteration, startsLoop(b) && x.Call.Signature().Recv() != nil && args == 1
 	}
 	return 0, false
+}
+
+// isExaminedLoop reports whether a condition before the loop with the branch reads the field or the package variable that decides if the loop has
+// an iteration. A walk knows the conditions about local values; see hasFreeSource.
+func (r *Results) isExaminedLoop(branch *ssa.If) bool {
+	if _, isCall := branch.Cond.(*ssa.Call); isCall {
+		return false
+	}
+	places := slices.DeleteFunc(slices.Clone(r.originsOf(branch.Cond)), func(origin any) bool {
+		switch origin.(type) {
+		case engine.FieldKey, *ssa.Global:
+			return false
+		}
+		return true
+	})
+	if len(places) == 0 {
+		return false
+	}
+	loop := branch.Block()
+	return slices.ContainsFunc(loop.Parent().Blocks, func(b *ssa.BasicBlock) bool {
+		other, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+		return ok && b != loop && share(places, r.originsOf(other.Cond)) && leadsTo(b, loop) && !leadsTo(loop, b)
+	})
+}
+
+// listOfLoop returns the call that gives the list, or the number, for a statement such as for range list, if a function gives it directly.
+func listOfLoop(branch *ssa.If) *ssa.Call {
+	cond := branch.Cond
+	if _, list := iterationOf(cond); list != nil {
+		call, _ := list.(*ssa.Call)
+		return call
+	}
+	if x, ok := cond.(*ssa.BinOp); ok && x.Op == token.LSS && branch.Block().Succs[0].Comment == "rangeint.body" {
+		call, _ := x.Y.(*ssa.Call)
+		return call
+	}
+	return nil
+}
+
+// isAlwaysEmpty reports whether each return statement of the function that the call runs gives an empty list, or the number 0.
+func isAlwaysEmpty(call *ssa.Call) bool {
+	callee := call.Call.StaticCallee()
+	return callee != nil && callee.Recover == nil && len(callee.Blocks) > 0 && callee.Signature.Results().Len() == 1 && every(callee.Blocks, func(b *ssa.BasicBlock) bool {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok {
+			return true
+		}
+		switch x := ret.Results[0].(type) {
+		case *ssa.Const:
+			return x.IsNil() || x.Value != nil && x.Value.Kind() == constant.Int && constant.Sign(x.Value) <= 0
+		case *ssa.Slice:
+			array, ok := engine.Deref(x.X.Type()).Underlying().(*types.Array)
+			return ok && array.Len() == 0
+		}
+		return false
+	})
 }
 
 // startsLoop reports whether block b asks for each iteration of a loop statement. A condition in an iteration can also end

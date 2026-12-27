@@ -23,10 +23,10 @@ import (
 //	return errStatus // a server that sends the status 099 gets here
 //
 // The run exists, thus the leak has a proof. The finding must tell which status the run needs; see Found.Status. Only a walk with
-// Way.Response can tell it. For all other questions, an unusual status is unclear.
+// Way.Response can tell it, and it also knows that a response with the status 204 has no body. It understands a condition that compares the
+// status with a constant. For all other questions, only a usual status with a body is possible; see ofResponse.
 
 var (
-	statusField   = engine.FieldKey{PkgPath: "net/http", TypeName: "Response", FieldName: "StatusCode"}
 	usualStatuses = numbers{{200, 999}}
 	// emptyStatuses are the statuses without a body. A client does not even give its caller a status from 100 to 199. The exception is 101:
 	// the body of such a response is the connection, if the server also sends the header Upgrade.
@@ -35,9 +35,30 @@ var (
 	sentStatuses = numbers{{0, 999}}.and(emptyStatuses.others())
 )
 
-// hasUsualStatus reports whether a usual status fulfills the tests.
-func hasUsualStatus(want []test) bool {
-	nums := usualStatuses
+// ofResponse tells if the field of a response from a server can have such a value. The fields are not independent, and most of them can tell
+// that there is no body: the length 0, the status 204, or the text "204 No Content".
+func (s *sources) ofResponse(field string, load ssa.Value, want []test) source {
+	can := false
+	switch field {
+	case "StatusCode":
+		can = hasNumber(usualStatuses.and(sentStatuses), want)
+	case "ContentLength":
+		can = hasNumber(numbers{{-1, -1}, {1, math.MaxInt64}}, want)
+	}
+	if !can {
+		return give(Unclear)
+	}
+	s.from(load)
+	return give(Possible)
+}
+
+// isResponseField reports whether the key is one of a field of http.Response.
+func isResponseField(key engine.FieldKey) bool {
+	return key.PkgPath == "net/http" && key.TypeName == "Response"
+}
+
+// hasNumber reports whether one of the numbers fulfills the tests.
+func hasNumber(nums numbers, want []test) bool {
 	for _, t := range want {
 		if t.value == nil {
 			return false

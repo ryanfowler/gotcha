@@ -200,6 +200,35 @@ func (p *relations) with(state string, from, to *ssa.BasicBlock) string {
 	return out.String()
 }
 
+// earlier returns the part of the state with the branches that have a relation to branch.
+func (p *relations) earlier(state string, branch *ssa.If) string {
+	out := ""
+	for at := 0; at < len(state); at += 2 {
+		index := (int(state[at])<<8 | int(state[at+1])) >> 1
+		if p.before(index, branch.Block().Index) {
+			out += state[at : at+2]
+		}
+	}
+	return out
+}
+
+// result is the result of a condition.
+type result struct {
+	cond  ssa.Value
+	holds bool
+}
+
+// results returns the results of the branches in a state.
+func (p *relations) results(state string) []result {
+	var out []result
+	for at := 0; at < len(state); at += 2 {
+		number := int(state[at])<<8 | int(state[at+1])
+		b := p.fn.Blocks[number>>1]
+		out = append(out, result{b.Instrs[len(b.Instrs)-1].(*ssa.If).Cond, number&1 == 0})
+	}
+	return out
+}
+
 // decide tells for each step after branch if the value that its condition needs can occur. state has the earlier results.
 func (s *sources) decide(p *relations, branch *ssa.If, state string, d *draft, q question) [2]Possibility {
 	none := [2]Possibility{Unclear, Unclear}
@@ -231,6 +260,7 @@ func (s *sources) decide(p *relations, branch *ssa.If, state string, d *draft, q
 	if isFromRequest(cond) {
 		return none
 	}
+	earlier := p.earlier(state, branch)
 	if step, list := iterationOf(cond); list != nil && isTrue {
 		// The first iteration needs an element, and the loop ends after the last one.
 		b := branch.Block()
@@ -240,19 +270,12 @@ func (s *sources) decide(p *relations, branch *ssa.If, state string, d *draft, q
 				can[1-step] = Possible
 				break
 			}
-			found := s.length(list, []test{{op: op, value: constant.MakeInt64(0)}})
+			found := s.lengthAfter(p, list, op, earlier)
 			if can[(step+i)%2] = max(found.can, Unclear); found.can == Possible {
 				s.needs = slices.Concat(s.needs, found.needs)
 			}
 		}
 		return can
-	}
-	earlier := ""
-	for at := 0; at < len(state); at += 2 {
-		index := (int(state[at])<<8 | int(state[at+1])) >> 1
-		if p.before(index, branch.Block().Index) {
-			earlier += state[at : at+2]
-		}
 	}
 	var can [2]Possibility
 	for i := range can {
@@ -280,20 +303,12 @@ func (s *sources) condition(p *relations, cond ssa.Value, holds bool, earlier st
 
 func (s *sources) examine(p *relations, cond ssa.Value, holds bool, earlier string) source {
 	v, want, isTest := testOf(cond, holds)
-	for at := 0; at < len(earlier); at += 2 {
-		number := int(earlier[at])<<8 | int(earlier[at+1])
-		block := p.fn.Blocks[number>>1]
-		other, known, ok := testOf(block.Instrs[len(block.Instrs)-1].(*ssa.If).Cond, number&1 == 0)
-		switch {
-		case !ok || !isTest:
-			return give(Unclear)
-		case sameExpression(other, v):
-			want = append(slices.Clone(want), known...)
-		case isElementOf(v, other) && fitsAll(known, 1):
-			// The list has an element, and this tells nothing about the element.
-		case !s.isSibling(other, v, known):
+	if earlier != "" {
+		known, ok := s.after(p, v, earlier)
+		if !ok || !isTest {
 			return give(Unclear)
 		}
+		want = append(want, known...)
 	}
 	var found source
 	if isTest {
@@ -307,6 +322,30 @@ func (s *sources) examine(p *relations, cond ssa.Value, holds bool, earlier stri
 		found.can = Unclear // the state can change between the two conditions
 	}
 	return found
+}
+
+// startsRange reports whether the condition of the block b starts an iteration of a statement such as for range list. The block has a different
+// name if the statement has at most one iteration.
+func startsRange(b *ssa.BasicBlock) bool {
+	return b.Comment == "rangeindex.loop" || len(b.Succs) == 2 && b.Succs[0].Comment == "rangeindex.body"
+}
+
+// after returns the tests that v fulfills after the earlier branches of the way. ok is false if one of them tells something else about v.
+func (s *sources) after(p *relations, v ssa.Value, earlier string) (known []test, ok bool) {
+	for _, e := range p.results(earlier) {
+		other, tests, ok := testOf(e.cond, e.holds)
+		switch {
+		case !ok || v == nil:
+			return nil, false
+		case sameExpression(other, v):
+			known = append(known, tests...)
+		case isElementOf(v, other) && fitsAll(tests, 1):
+			// The list has an element, and this tells nothing about the element.
+		case !s.isSibling(other, v, tests):
+			return nil, false
+		}
+	}
+	return known, true
 }
 
 // isElementOf reports whether v is an element of a list, and size the length of this list.
@@ -327,7 +366,7 @@ func fitsAll(want []test, n int64) bool { return fits(constant.MakeInt64(n), wan
 func iterationOf(cond ssa.Value) (step int, list ssa.Value) {
 	switch x := cond.(type) {
 	case *ssa.BinOp:
-		if call, ok := x.Y.(*ssa.Call); ok && x.Op == token.LSS && x.Block().Comment == "rangeindex.loop" {
+		if call, ok := x.Y.(*ssa.Call); ok && x.Op == token.LSS && startsRange(x.Block()) {
 			if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "len" {
 				return 0, call.Call.Args[0]
 			}
@@ -361,12 +400,14 @@ func (s *sources) isSibling(other, v ssa.Value, known []test) bool {
 // maxCalled is the number of calls through which originsOf looks for the state that a function reads.
 const maxCalled = 2
 
-func (s *sources) originsOf(v ssa.Value) []any {
-	if known, ok := s.r.origins.Load(v); ok {
+func (s *sources) originsOf(v ssa.Value) []any { return s.r.originsOf(v) }
+
+func (r *Results) originsOf(v ssa.Value) []any {
+	if known, ok := r.origins.Load(v); ok {
 		return known.([]any)
 	}
 	origins := originsOf(v)
-	s.r.origins.Store(v, origins)
+	r.origins.Store(v, origins)
 	return origins
 }
 
@@ -404,6 +445,8 @@ func originsOf(v ssa.Value) []any {
 		case *ssa.Extract:
 			if call, ok := x.Tuple.(*ssa.Call); ok {
 				visit(call, depth)
+			} else if next, ok := x.Tuple.(*ssa.Next); ok && x.Index == 0 && !next.IsString {
+				visit(next.Iter.(*ssa.Range).X, depth) // the map decides if there is an element
 			} else {
 				add(x.Tuple)
 			}

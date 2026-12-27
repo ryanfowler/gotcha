@@ -95,7 +95,7 @@ func (o *origins) add(instr ssa.Instruction, operands []*ssa.Value) {
 			if callInstr != nil && op == &callInstr.Common().Value {
 				continue
 			}
-			o.asValue[Declared(x)] = true
+			o.asValue[Declared(MethodOf(x))] = true
 		case *ssa.FieldAddr:
 			key, ok := ResolveFieldKey(x)
 			switch {
@@ -122,7 +122,7 @@ func (o *origins) add(instr ssa.Instruction, operands []*ssa.Value) {
 	}
 	// A closure is called directly if the call uses its MakeClosure only as the callee.
 	if mc != nil {
-		fn := Declared(mc.Fn.(*ssa.Function))
+		fn := Declared(MethodOf(mc.Fn.(*ssa.Function)))
 		for _, ref := range *mc.Referrers() {
 			if call, ok := ref.(ssa.CallInstruction); ok && call.Common().Value == mc && !slices.Contains(call.Common().Args, ssa.Value(mc)) {
 				continue
@@ -132,6 +132,20 @@ func (o *origins) add(instr ssa.Instruction, operands []*ssa.Value) {
 			}
 		}
 	}
+}
+
+// MethodOf returns the method that fn calls if the compiler made fn for a method value such as c.enable, or for a method expression such as
+// (*Cfg).enable. For a different function, and for a method of an interface, it returns fn.
+func MethodOf(fn *ssa.Function) *ssa.Function {
+	if !strings.HasPrefix(fn.Synthetic, "bound method") && !strings.HasPrefix(fn.Synthetic, "thunk for") {
+		return fn
+	}
+	if obj, ok := fn.Object().(*types.Func); ok {
+		if method := fn.Prog.FuncValue(obj); method != nil {
+			return method
+		}
+	}
+	return fn
 }
 
 // addConversion records that the fields of a struct also get their values through another type, as in worker(options).

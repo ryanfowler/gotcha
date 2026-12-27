@@ -1161,7 +1161,7 @@ func (d *draft) mark(q question) {
 			results = storedTo(variable)
 		}
 		for _, v := range results {
-			// The number that a function such as Read gives does not tell if there is an error. See the documentation of io.Reader.
+			// The number that a method such as Read gives does not tell if there is an error. See the documentation of io.Reader.
 			if result, ok := v.(*ssa.Extract); ok && !(q.ask == asksNumber && givesCount(result)) {
 				d.markErrors(result)
 			}
@@ -1169,10 +1169,18 @@ func (d *draft) mark(q question) {
 	}
 }
 
-// givesCount reports whether result is the first result, a number, of a function without source here.
+// givesCount reports whether result is the first result, a number, of a function without source here, and does not tell if there is an error.
+// A function that writes, or that reads a given number of bytes, gives an error exactly if the number is too small.
 func givesCount(result *ssa.Extract) bool {
 	call, ok := result.Tuple.(*ssa.Call)
-	return ok && result.Index == 0 && isInteger(result.Type()) && (call.Call.IsInvoke() || fromStandard(call.Call.StaticCallee()))
+	if !ok || result.Index != 0 || !isInteger(result.Type()) {
+		return false
+	}
+	name := engine.CalleeOf(&call.Call)
+	if name == nil || strings.HasPrefix(name.Name(), "Write") || engine.FuncIs(name, "io.ReadFull", "io.ReadAtLeast", "io.CopyN") {
+		return false
+	}
+	return call.Call.IsInvoke() || fromStandard(call.Call.StaticCallee())
 }
 
 // markErrors marks the errors of the call that gives result: its other results often tell if there is an error.

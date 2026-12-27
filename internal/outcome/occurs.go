@@ -189,10 +189,21 @@ func (s *sources) argument(x *ssa.Parameter) (arg ssa.Value, calls *stack, known
 	if s.calls.call == nil {
 		return nil, nil, false // a call from outside
 	}
-	if i := slices.Index(x.Parent().Params, x); i < len(s.calls.call.Call.Args) {
-		arg = s.calls.call.Call.Args[i]
+	return argumentOf(s.calls.call, x), s.calls.up, true
+}
+
+// argumentOf returns the argument of the call for the parameter x of a function that it runs, or nil if the call does not show it, as for the
+// receiver of a bound method.
+func argumentOf(call *ssa.Call, x *ssa.Parameter) ssa.Value {
+	params, args := x.Parent().Params, call.Call.Args
+	i := slices.Index(params, x)
+	if call.Call.IsInvoke() {
+		i--
 	}
-	return arg, s.calls.up, true
+	if missing := len(params) - len(args); i < 0 || missing != 0 && !(call.Call.IsInvoke() && missing == 1) {
+		return nil
+	}
+	return args[i]
 }
 
 // outer returns the calls for the function around fn, whose variables fn reads.
@@ -361,7 +372,7 @@ func (s *sources) valueOf(v ssa.Value, want []test) source {
 			return s.value(x.X, want)
 		}
 	case *ssa.Field:
-		if s.outside(x.X) {
+		if !isResponseField(fieldOfValue(x)) && s.outside(x.X) {
 			return anyOf(x.Type(), want)
 		}
 		return s.field(fieldOfValue(x), x, want)
@@ -509,7 +520,22 @@ func (s *sources) phi(x *ssa.Phi, want []test) source {
 		// The conditions on the way to the edge can also examine the value.
 		end := pred.Instrs[len(pred.Instrs)-1]
 		all, isClear := slices.Clone(want), true
-		if _, isConst := edge.(*ssa.Const); !isConst {
+		if _, isConst := edge.(*ssa.Const); isConst {
+			if branch, ok := end.(*ssa.If); ok && pred.Succs[0] != pred.Succs[1] {
+				// Only this result of the condition leads to the constant.
+				value := s.value(edge, all)
+				if value.can == Possible {
+					value = value.and(s.condition(&relations{}, branch.Cond, pred.Succs[0] == x.Block(), ""))
+				}
+				if value.can != Impossible {
+					value = value.and(s.passable(end))
+				}
+				if found = found.or(value); found.can == Possible {
+					break
+				}
+				continue
+			}
+		} else {
 			from := s.originsOf(edge)
 			examine := func(branch *ssa.If, holds bool) {
 				if v, known, ok := testOf(branch.Cond, holds); ok && sameExpression(v, edge) {
@@ -784,6 +810,9 @@ func (s *sources) fieldAt(addr *ssa.FieldAddr, load ssa.Value, want []test) sour
 	if local, ok := addr.X.(*ssa.Alloc); ok {
 		// The variable has the complete struct of a different place, or the function makes a new struct.
 		values, _ := valuesOf(local)
+		if key, ok := engine.ResolveFieldKey(addr); ok && isResponseField(key) && len(values) > 0 {
+			return s.ofResponse(key.FieldName, load, want) // a copy
+		}
 		if len(values) > 0 && every(values, s.outside) || s.isDecodedLocal(local, addr) && s.from(addr) {
 			return anyOf(load.Type(), want)
 		}
@@ -864,11 +893,11 @@ func (s *sources) field(key engine.FieldKey, load ssa.Value, want []test) source
 	if key == (engine.FieldKey{}) {
 		return give(Unclear)
 	}
+	if isResponseField(key) {
+		return s.ofResponse(key.FieldName, load, want)
+	}
 	u := s.r.uses()
 	if u.given[key] || u.isDecoded(key) || s.setsOutside(key) {
-		if key == statusField && !hasUsualStatus(want) {
-			return give(Unclear) // a finding must tell which status its run needs, see status.go
-		}
 		s.from(load)
 		return anyOf(load.Type(), want)
 	}
@@ -1088,10 +1117,53 @@ func (s *sources) result(call *ssa.Call, index int, want []test) source {
 		}
 	}
 	t := typeOfResult(call, index)
-	if len(s.siblings(call, index)) > 0 && len(want) == 1 && want[0].op == token.EQL && fits(zeroConstant(t), want) == Possible {
-		return give(Unclear) // the other results tell if there is a value
+	if len(s.siblings(call, index)) > 0 {
+		if isInteger(t) && !parsesNumber(call) {
+			return give(Unclear) // the error often tells about a count, as for io.ReadFull
+		}
+		if len(want) == 1 && want[0].op == token.EQL && fits(zeroConstant(t), want) == Possible {
+			return give(Unclear) // the other results tell if there is a value
+		}
+	}
+	if parsesNumber(call) && index == 0 {
+		return ofSize(call, t, want)
+	}
+	if index == 0 && isCount(call) && !hasNumber(numbers{{0, 1}}, want) {
+		return give(Unclear) // the count has limits, such as the length of a buffer
 	}
 	return anyOf(t, want)
+}
+
+// parsesNumber reports whether the call gives a number from a text. Each number is then possible without an error.
+func parsesNumber(call *ssa.Call) bool {
+	return engine.SSAFuncIs(call.Call.StaticCallee(), "strconv.Atoi", "strconv.ParseInt", "strconv.ParseUint")
+}
+
+// ofSize is anyOf for the result of a function such as strconv.ParseInt. Its last argument is the size of the number in bits.
+func ofSize(call *ssa.Call, t types.Type, want []test) source {
+	if args := call.Call.Args; len(args) == 3 {
+		size, ok := args[2].(*ssa.Const)
+		if !ok {
+			return give(Unclear)
+		}
+		if bits := size.Int64(); bits > 0 && bits < 64 {
+			nums := numbers{{0, 1<<bits - 1}}
+			if !isUnsigned(t) {
+				nums = numbers{{-1 << (bits - 1), 1<<(bits-1) - 1}}
+			}
+			if !hasNumber(nums, want) {
+				return give(Unclear)
+			}
+		}
+	}
+	return anyOf(t, want)
+}
+
+// isCount reports whether the first result of the call is a number with an error, from the standard library or from an interface, as for a
+// method Read.
+func isCount(call *ssa.Call) bool {
+	results := call.Call.Signature().Results()
+	return results.Len() == 2 && isInteger(results.At(0).Type()) && isError(results.At(1).Type()) && (call.Call.IsInvoke() || fromStandard(call.Call.StaticCallee()))
 }
 
 // siblings returns what the way knows about the other results of the call.
@@ -1213,6 +1285,14 @@ func (s *sources) length(v ssa.Value, want []test) source {
 			return anyOf(types.Typ[types.Uint], want)
 		}
 		return give(Unclear)
+	}
+	if result, ok := v.(*ssa.Extract); ok && fits(constant.MakeInt64(0), want) == Possible {
+		if call, ok := result.Tuple.(*ssa.Call); ok && len(s.siblings(call, result.Index)) > 0 && !hasNumber(numbers{{1, 1}}, want) {
+			return give(Unclear) // the other results tell if there is a value
+		}
+	}
+	if call, ok := v.(*ssa.Call); ok && isAlwaysEmpty(call) {
+		return give(fits(constant.MakeInt64(0), want))
 	}
 	before := len(s.needs)
 	if s.outside(v) {
@@ -1475,7 +1555,7 @@ func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
 	case *ssa.Index:
 		return is(x.X)
 	case *ssa.Field:
-		return is(x.X) || s.wideField(fieldOfValue(x), x, seen)
+		return !isResponseField(fieldOfValue(x)) && is(x.X) || s.wideField(fieldOfValue(x), x, seen)
 	case *ssa.BinOp:
 		number, _, ok := changedNumber(x)
 		return ok && !isLength(number) && is(number)
@@ -1521,7 +1601,7 @@ func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
 		}
 		switch addr := x.X.(type) {
 		case *ssa.FieldAddr:
-			if isRequest(addr.X.Type()) {
+			if key, ok := engine.ResolveFieldKey(addr); isRequest(addr.X.Type()) || ok && isResponseField(key) && key.FieldName != "Body" {
 				return false
 			}
 			if local, ok := addr.X.(*ssa.Alloc); ok {
@@ -1573,7 +1653,7 @@ func (s *sources) wideResult(call *ssa.Call, callees []*ssa.Function, index int,
 }
 
 func (s *sources) wideField(key engine.FieldKey, load ssa.Value, seen map[ssa.Value]bool) bool {
-	if key == (engine.FieldKey{}) {
+	if key == (engine.FieldKey{}) || isResponseField(key) && key.FieldName != "Body" {
 		return false
 	}
 	u := s.r.uses()
@@ -1604,6 +1684,9 @@ func (s *sources) outsideCall(call *ssa.Call, outside func(ssa.Value) bool) bool
 	if slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool { return isError(arg.Type()) }) {
 		return false // the result depends on the error, about which the way knows more
 	}
+	if slices.ContainsFunc(call.Call.Args, readsResponse) {
+		return false // such as http.StatusText
+	}
 	named := engine.CalleeOf(&call.Call)
 	if call.Call.StaticCallee() == nil {
 		if named != nil && named.Pkg() != nil && named.Pkg().Path() == "context" {
@@ -1631,6 +1714,25 @@ func (s *sources) outsideCall(call *ssa.Call, outside func(ssa.Value) bool) bool
 		return false
 	}
 	return slices.ContainsFunc(outsidePackages, func(from string) bool { return path == from || strings.HasPrefix(path, from+"/") })
+}
+
+// readsResponse reports whether the code calculates v from a field of a response, and not from its body.
+func readsResponse(v ssa.Value) bool {
+	seen := make(map[ssa.Value]bool)
+	var visit func(v ssa.Value) bool
+	visit = func(v ssa.Value) bool {
+		if seen[v] || len(seen) > maxDepth {
+			return false
+		}
+		seen[v] = true
+		if addr, ok := v.(*ssa.FieldAddr); ok {
+			if key, ok := engine.ResolveFieldKey(addr); ok && isResponseField(key) {
+				return key.FieldName != "Body"
+			}
+		}
+		return slices.ContainsFunc(operandsOf(v), visit)
+	}
+	return visit(v)
 }
 
 // isFromRequest reports whether the code calculates v from an HTTP request.

@@ -97,6 +97,14 @@ const (
 // If the way has an open step, Walk also looks for the sources of the values that the conditions need. This needs more time.
 func Walk[M comparable](r *Results, w Way, start M, steps Steps[M]) *Found {
 	found, limited := walkOnce(r, w, start, steps)
+	if r != nil && !w.blind && found != nil && found.Open == nil && steps.kindOf == nil && steps.decide == nil {
+		if loop := r.examinedLoopAround(w.Start); loop != nil {
+			if w.sources = r.sourcesFor(w.Start.Block.Parent()); !w.starts() {
+				found.Open = &Open{Branch: loop, Holds: true}
+			}
+			return found
+		}
+	}
 	if limited && !w.blind && (r != nil || found == nil) {
 		w.blind = true
 		found, _ = walkOnce(r, w, start, steps)
@@ -110,6 +118,24 @@ func Walk[M comparable](r *Results, w Way, start M, steps Steps[M]) *Found {
 		return found
 	}
 	return again
+}
+
+// examinedLoopAround returns the branch of a loop around the place if a condition before the loop possibly tells that the list has no element:
+//
+//	if len(s.items) > 0 {
+//		return nil
+//	}
+//	for _, item := range s.items { // no iteration
+func (r *Results) examinedLoopAround(at Place) *ssa.If {
+	var loop *ssa.If
+	engine.Conditions(at.Block.Instrs[0], func(branch *ssa.If, holds bool) {
+		_, list := iterationOf(branch.Cond)
+		isLoop := list != nil || slices.Contains([]string{"for.body", "rangeint.body"}, branch.Block().Succs[0].Comment)
+		if isLoop && holds && loop == nil && r.isExaminedLoop(branch) {
+			loop = branch
+		}
+	})
+	return loop
 }
 
 // starts reports whether some run gets to Start: the walk itself does not ask for the conditions before it.
@@ -392,10 +418,18 @@ func (k *walk[M]) leave(id int, n node[M]) {
 	}
 }
 
-// neverTaken returns the index of the step after b that the package never takes, or -1. Only WayInto asks for it.
+// neverTaken returns the index of the step after b that the package never takes, or -1. Only WayInto asks for more than an empty loop.
 func (k *walk[M]) neverTaken(b *ssa.BasicBlock) int {
-	if branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If); ok && k.w.into != nil {
-		return k.r.branchOf(branch).never
+	branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+	if !ok || k.r == nil {
+		return -1
+	}
+	info := k.r.branchOf(branch)
+	if info.isEmpty {
+		return 0
+	}
+	if k.w.into != nil {
+		return info.never
 	}
 	return -1
 }
@@ -432,7 +466,7 @@ func (k *walk[M]) kindOf(n node[M], b *ssa.BasicBlock, after *ending) (kind Kind
 	if k.w.sources != nil {
 		isCount := b.Succs[0].Comment == "rangeint.body" // the condition before the first iteration of for range n
 		if kind == Loop || kind == Ends || isCount {
-			switch starts, skips := k.w.sources.startsLoop(k.related, branch, first); {
+			switch starts, skips := k.w.sources.startsLoop(k.related, branch, first, n.passed); {
 			case starts:
 			case skips:
 				return First, 1 - first, -1

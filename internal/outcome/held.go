@@ -77,11 +77,11 @@ func (t *tracer) address(addr ssa.Value, path []int, at ssa.Instruction, calls *
 		case *ssa.Global:
 		case *ssa.Parameter:
 			if calls != nil && calls.call != nil && calls.fn == x.Parent() {
-				i := slices.Index(x.Parent().Params, x)
-				if t.s.changesBefore(place, at) || i >= len(calls.call.Call.Args) {
+				arg := argumentOf(calls.call, x)
+				if arg == nil || t.s.changesBefore(place, at) {
 					return unclearObject
 				}
-				addr, at, calls = calls.call.Call.Args[i], calls.call, calls.up
+				addr, at, calls = arg, calls.call, calls.up
 				continue
 			}
 		case *ssa.FreeVar:
@@ -195,7 +195,10 @@ func (t *tracer) part(v ssa.Value, path []int, at ssa.Instruction, calls *stack)
 			continue
 		case *ssa.Parameter:
 			if calls != nil && calls.call != nil && calls.fn == x.Parent() {
-				v, at, calls = calls.call.Call.Args[slices.Index(x.Parent().Params, x)], calls.call, calls.up
+				if v = argumentOf(calls.call, x); v == nil {
+					return false
+				}
+				at, calls = calls.call, calls.up
 				continue
 			}
 		case *ssa.UnOp:
@@ -264,18 +267,28 @@ func (s *sources) changes(call *ssa.Call, place any) bool {
 		return false
 	}
 	if callee := call.Call.StaticCallee(); callee != nil {
-		if changers[callee] {
+		if changers[engine.Declared(engine.MethodOf(callee))] {
 			return true
 		}
 		// A different function can call a function value that it gets.
-		return slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool { fn := engine.FuncValue(arg); return fn != nil && changers[fn] })
+		return slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
+			fn := engine.FuncValue(arg)
+			return fn != nil && changers[engine.Declared(engine.MethodOf(fn))]
+		})
 	}
+	key := dynamicKey(&call.Call)
 	for fn := range changers {
-		if call.Call.IsInvoke() && fn.Name() == call.Call.Method.Name() || !call.Call.IsInvoke() && types.Identical(fn.Signature, call.Call.Signature()) {
+		if call.Call.IsInvoke() && fn.Name() == key || !call.Call.IsInvoke() && (signatureKey(fn.Signature) == key || isExpression(fn, call.Call.Signature())) {
 			return true
 		}
 	}
 	return false
+}
+
+// isExpression reports whether a function value with the signature can be the method expression of fn, such as (*Cfg).enable.
+func isExpression(fn *ssa.Function, sig *types.Signature) bool {
+	recv := fn.Signature.Recv()
+	return recv != nil && sig.Params().Len() == fn.Signature.Params().Len()+1 && types.Identical(sig.Params().At(0).Type(), recv.Type())
 }
 
 // changersOf returns the functions of the package that change the place, or that call such a function.
@@ -312,25 +325,52 @@ func (r *Results) changersOf(place any) map[*ssa.Function]bool {
 	return changers
 }
 
-// callersOf returns the functions with a call that possibly runs fn. A function with a literal possibly runs it.
+// callersOf returns the functions with a call that possibly runs fn. A function that uses fn as a value, such as one with a literal, possibly
+// runs it, or gives it to other code that runs it at once. For a call of a function value from a field, see changes.
 func (r *Results) callersOf(fn *ssa.Function) []*ssa.Function {
 	r.callersOnce.Do(func() {
-		r.callers = make(map[*ssa.Function][]*ssa.Function)
+		r.callers, r.dynamic = make(map[*ssa.Function][]*ssa.Function), make(map[string][]*ssa.Function)
+		var operands []*ssa.Value // memory that the instructions share
 		for _, caller := range r.prog.Funcs {
 			engine.AnyInstr(caller, func(instr ssa.Instruction) bool {
 				if call, ok := instr.(ssa.CallInstruction); ok {
 					for _, callee := range r.prog.Callees(call) {
 						r.callers[callee] = append(r.callers[callee], caller)
 					}
+					if call.Common().StaticCallee() == nil {
+						key := dynamicKey(call.Common())
+						r.dynamic[key] = append(r.dynamic[key], caller)
+					}
+				}
+				operands = instr.Operands(operands[:0])
+				for _, op := range operands {
+					if used, ok := (*op).(*ssa.Function); ok {
+						used = engine.Declared(engine.MethodOf(used))
+						r.callers[used] = append(r.callers[used], caller)
+					}
 				}
 				return false
 			})
-			if outer := caller.Parent(); outer != nil {
-				r.callers[caller] = append(r.callers[caller], outer)
-			}
 		}
 	})
-	return r.callers[fn]
+	callers := r.callers[fn]
+	if obj, ok := fn.Object().(*types.Func); ok && obj.Signature().Recv() != nil {
+		callers = slices.Concat(callers, r.dynamic[obj.Name()])
+	}
+	return slices.Concat(callers, r.dynamic[signatureKey(fn.Signature)])
+}
+
+// dynamicKey returns the name of the method that the call of an interface runs, or the signature of the function value.
+func dynamicKey(call *ssa.CallCommon) string {
+	if call.IsInvoke() {
+		return call.Method.Name()
+	}
+	return signatureKey(call.Signature())
+}
+
+// signatureKey returns the types of the parameters and the results, which are the same for a method value.
+func signatureKey(sig *types.Signature) string {
+	return types.TypeString(types.NewSignatureType(nil, nil, nil, sig.Params(), sig.Results(), sig.Variadic()), nil)
 }
 
 // narrow adds to want what the conditions around the instruction at tell about v. ok is false if a condition reads the same state, but the
@@ -465,8 +505,8 @@ func (s *sources) rootsOf(v ssa.Value, calls *stack) []any {
 		var outer []any
 		for _, origin := range origins {
 			if p, ok := origin.(*ssa.Parameter); ok && p.Parent() == calls.fn {
-				if i := slices.Index(calls.fn.Params, p); i < len(calls.call.Call.Args) {
-					outer = append(outer, s.originsOf(calls.call.Call.Args[i])...)
+				if arg := argumentOf(calls.call, p); arg != nil {
+					outer = append(outer, s.originsOf(arg)...)
 				}
 			} else {
 				outer = append(outer, origin)

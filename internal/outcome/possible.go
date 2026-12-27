@@ -4,6 +4,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"math"
 	"slices"
 	"strconv"
 
@@ -575,16 +576,15 @@ func dependsOn(v ssa.Value, call *ssa.Call) bool {
 }
 
 // startsLoop tells if some run gets to the first iteration of the loop with the branch, and if some run ends the loop without one. iteration is the
-// step that starts an iteration.
-func (s *sources) startsLoop(p *relations, branch *ssa.If, iteration int) (starts, skips bool) {
+// step that starts an iteration. passed has the earlier results of the way.
+func (s *sources) startsLoop(p *relations, branch *ssa.If, iteration int, passed string) (starts, skips bool) {
+	earlier := p.earlier(passed, branch)
 	cond, isTrue := engine.PeelNot(branch.Cond, true)
 	if _, list := iterationOf(cond); list != nil {
-		has := func(op token.Token) bool {
-			return s.length(list, []test{{op: op, value: constant.MakeInt64(0)}}).can == Possible
-		}
+		has := func(op token.Token) bool { return s.lengthAfter(p, list, op, earlier).can == Possible }
 		return has(token.GTR), has(token.EQL)
 	}
-	can := func(holds bool) bool { return s.condition(p, cond, holds, "").can == Possible }
+	can := func(holds bool) bool { return s.condition(p, cond, holds, earlier).can == Possible }
 	if x, ok := cond.(*ssa.BinOp); ok {
 		if counter, ok := x.X.(*ssa.Phi); ok && counter.Block() == branch.Block() {
 			first := firstValue(counter)
@@ -595,12 +595,66 @@ func (s *sources) startsLoop(p *relations, branch *ssa.If, iteration int) (start
 			compared.X = first
 			can = func(holds bool) bool {
 				v, want, ok := testOf(&compared, holds)
-				return ok && s.value(v, want).can == Possible
+				if !ok {
+					return false
+				}
+				known, ok := s.after(p, v, earlier)
+				return ok && (implies(known, want) || s.value(v, append(known, want...)).can == Possible)
 			}
 		}
 	}
 	holds := isTrue == (iteration == 0)
 	return can(holds), can(!holds)
+}
+
+// lengthAfter tells if the length of the list can have the relation op to 0 after the earlier branches of the way.
+func (s *sources) lengthAfter(p *relations, list ssa.Value, op token.Token, earlier string) source {
+	var known []test
+	for _, e := range p.results(earlier) {
+		other, tests, ok := testOf(e.cond, e.holds)
+		if !ok {
+			return give(Unclear)
+		}
+		size, _ := other.(*ssa.Call)
+		switch {
+		case size != nil && isLength(size) && sameExpression(size.Call.Args[0], list):
+			known = append(known, tests...)
+		case sameExpression(other, list): // the comparison with nil
+			if tests[0].op == token.EQL {
+				known = append(known, test{op: token.EQL, value: constant.MakeInt64(0)})
+			}
+		case !s.isSibling(other, list, tests):
+			return give(Unclear)
+		}
+	}
+	want := []test{{op: op, value: constant.MakeInt64(0)}}
+	if implies(known, want) {
+		return give(Possible) // the run got here
+	}
+	return s.length(list, append(known, want...))
+}
+
+// implies reports whether each length or number that fulfills the tests known also fulfills want, and there is one.
+func implies(known, want []test) bool {
+	if len(known) == 0 {
+		return false
+	}
+	nums, wanted := numbers{{0, math.MaxInt64}}, allNumbers
+	for i, t := range slices.Concat(known, want) {
+		if t.value == nil {
+			return false
+		}
+		n, exact := constant.Int64Val(constant.ToInt(t.value))
+		if !exact {
+			return false
+		}
+		if i < len(known) {
+			nums = nums.and(numbersFor(t.op, n))
+		} else {
+			wanted = wanted.and(numbersFor(t.op, n))
+		}
+	}
+	return len(nums) > 0 && len(nums.and(wanted.others())) == 0
 }
 
 // firstValue returns the constant that the counter of a loop has before the first iteration, or nil.
