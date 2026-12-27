@@ -49,7 +49,7 @@ func checkResource(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, r *insp
 		c.TraceAt(call.Pos(), "resource-leak: %s from %s silent (the code does not use the reader, so it can know that there is nothing to read)", r.Name, source)
 		return
 	}
-	if refusesServer(call) {
+	if refusesServer(c.Outcomes(), call) {
 		c.TraceAt(call.Pos(), "resource-leak: %s from %s silent (the code refuses the key of each server)", r.Name, source)
 		return
 	}
@@ -103,7 +103,7 @@ func checkResource(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, r *insp
 //		found = key
 //		return errors.New("only the key is wanted")
 //	}})
-func refusesServer(call *ssa.Call) bool {
+func refusesServer(outcomes *outcome.Results, call *ssa.Call) bool {
 	if !engine.FuncIs(engine.CalleeOf(&call.Call), "golang.org/x/crypto/ssh.Dial") {
 		return false
 	}
@@ -127,5 +127,5 @@ func refusesServer(call *ssa.Call) bool {
 		value = closure.Fn
 	}
 	callback, ok := value.(*ssa.Function)
-	return ok && callback.Recover == nil && outcome.AlwaysFails(callback) // a function that recovers can give nil
+	return ok && callback.Recover == nil && outcomes.AlwaysFails(callback) // a function that recovers can give nil
 }

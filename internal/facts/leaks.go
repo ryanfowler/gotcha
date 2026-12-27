@@ -30,10 +30,60 @@ type NeverFails struct{}
 func (*NeverFails) AFact() {}
 
 // CanFail is the fact that a function can give an error for a reason outside of the program, such as a failure of the
-// operating system or of a server.
-type CanFail struct{}
+// operating system or of a server. A failure needs all the conditions of one of the ways. For a way without a condition, each
+// call can fail.
+type CanFail struct{ Ways []FailureWay }
 
 func (*CanFail) AFact() {}
+
+// FailureWay is one way to a failure.
+type FailureWay struct{ Needs []FailureNeed }
+
+// FailureNeed is a condition about an argument.
+type FailureNeed struct {
+	Kind FailureKind
+	// Param is the index of the parameter. The receiver is the first one. For a function literal, -1 is the first parameter of the
+	// function around it, -2 is the second one, and so on.
+	Param int
+	Field string // the condition is about this field of the argument, if it is not empty
+	// Method is the method that must fail, for the kind NeedsFailure and an interface. It is empty if it is not known.
+	Method string
+	Value  string // the constant of the kinds NeedsEqual and NeedsOther, as constant.Value.ExactString gives it
+}
+
+// FailureKind is the kind of a FailureNeed.
+type FailureKind uint8
+
+const (
+	// NeedsFailure: the argument is an object that works with something outside of the program, a function that can fail, or an
+	// error that is not nil.
+	NeedsFailure FailureKind = iota
+	// NeedsUnknown: the function has a condition about the data of the argument. Thus the caller must not know these data.
+	NeedsUnknown
+	// NeedsEqual: the argument is equal to the constant Value.
+	NeedsEqual
+	// NeedsOther: the argument is not equal to the constant Value.
+	NeedsOther
+)
+
+// AlwaysFails is the fact that a function never gives a nil error, or that a package variable always has an error. If Params is
+// not empty, one of these parameters must be an error that is not nil, as for a function that adds text to an error. See
+// FailureNeed.Param for the numbers.
+type AlwaysFails struct{ Params []int }
+
+func (*AlwaysFails) AFact() {}
+
+// GivesErrors is the fact that a function can give these errors.
+type GivesErrors struct{ Errors []GivenError }
+
+func (*GivesErrors) AFact() {}
+
+// GivenError is an error with a name, such as io.EOF, or the error that a function gets as its parameter Param if Name is empty.
+type GivenError struct {
+	Name    string
+	Param   int
+	Wrapped bool // the function gives an error that contains this one
+}
 
 // NilWithoutError is the fact that a function can give nil as its first result and no error, for a reason that
 // its arguments do not show.

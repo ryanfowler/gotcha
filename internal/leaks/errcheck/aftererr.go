@@ -91,6 +91,8 @@ func checkUseAfterError(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, wh
 			})
 		if f != nil && use.shown && givesNil(c, &call.Call, what) {
 			switch {
+			case !c.Outcomes().CanGiveError(&call.Call):
+				f.Confirm(assumesFailure)
 			case step.partial && what != fileInfo && what != response:
 				f.Confirm(assumesOtherError)
 			case c.Outcomes().CanStop(call, use.instr):
@@ -106,6 +108,10 @@ func checkUseAfterError(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, wh
 // assumesOtherError is the assumption about a call whose code does not show which errors it gives. A call of the standard library
 // can fail for many reasons.
 const assumesOtherError = "The call can fail with an error for which the code continues."
+
+// assumesFailure is the assumption about a call whose code does not show a failure with a reason outside of the program: it possibly
+// fails only for other arguments.
+const assumesFailure = "The call can fail with these arguments."
 
 // assumesReturn is the assumption about a use after a call that possibly ends the program because of the failure.
 const assumesReturn = "The calls between the failure and this use return, and do not end the program."
