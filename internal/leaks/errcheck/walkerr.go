@@ -194,8 +194,7 @@ func runsDirectly(fn *ssa.Function) bool {
 		return true
 	}
 	return !engine.AnyInstr(fn.Parent(), func(instr ssa.Instruction) bool {
-		literal, ok := instr.(ssa.Value)
-		if _, closure := instr.(*ssa.MakeClosure); closure && ok && engine.FuncValue(literal) == fn {
+		if literal, ok := instr.(*ssa.MakeClosure); ok && engine.FuncValue(literal) == fn {
 			return slices.ContainsFunc(*literal.Referrers(), func(ref ssa.Instruction) bool { return !isCallOf(ref, literal) })
 		}
 		return slices.ContainsFunc(instr.Operands(nil), func(op *ssa.Value) bool { return *op == fn }) && !isCallOf(instr, fn)

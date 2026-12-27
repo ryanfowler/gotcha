@@ -362,8 +362,7 @@ type objectUses struct {
 	seen    map[ssa.Value]bool
 }
 
-// stayIn reports whether each use of the object v is a call of one of its methods, a call of a function of the standard library that
-// does not keep it, or the literal.
+// stayIn reports whether each use of the object v is a call that does not keep it, or the literal.
 func (u objectUses) stayIn(v ssa.Value) bool {
 	if u.seen[v] {
 		return true
@@ -392,16 +391,17 @@ func (u objectUses) stayIn(v ssa.Value) bool {
 	})
 }
 
-// returns reports whether call does not keep the object v, and does not tell the function the result of the method.
+// returns reports whether call does not keep the object v, and does not tell the function the result of the method. The methods of the
+// program can keep their object, and so can many functions of the standard library, such as log.SetOutput and atomic.Pointer.Store.
 func (u objectUses) returns(call *ssa.Call, v ssa.Value) bool {
 	callee := engine.CalleeOf(&call.Call)
-	if callee == nil {
+	if !isStandard(callee) {
 		return false
 	}
 	if call.Call.IsInvoke() && call.Call.Value == v || !call.Call.IsInvoke() && callee.Signature().Recv() != nil && call.Call.Args[0] == v {
 		return callee != u.method || len(*call.Referrers()) == 0
 	}
-	return isStandard(callee) && givesNoObject(call.Call.Signature().Results())
+	return callee.Signature().Recv() == nil && slices.Contains([]string{"io", "fmt"}, callee.Pkg().Path()) && givesNoObject(call.Call.Signature().Results())
 }
 
 // givesNoObject reports whether each of the results is an error, or a value such as a number.

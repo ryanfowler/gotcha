@@ -2168,6 +2168,100 @@ func size(name string) error {
 
 func openFile(name string) (*file, error) { return open(name, new(bool)) }
 `},
+	{name: "lostsavesitself", rule: report.RuleDeferredError, code: `
+var last *file
+
+func (f *file) keep() { last = f }
+
+func demo() {
+	size(".")
+	fmt.Println(*last.failed)
+}
+
+type file struct {
+	f      *os.File
+	failed *bool
+}
+
+func (f *file) Close() error {
+	f.f.Close()
+	err := f.f.Close()
+	if f.failed != nil {
+		*f.failed = err != nil
+	}
+	return err
+}
+
+func open(name string, failed *bool) (*file, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return &file{f, failed}, nil
+}
+
+func size(name string) error {
+	f, err := openFile(name)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if failure := f.Close(); err == nil {
+			err = failure
+		}
+	}()
+	f.keep()
+	return nil
+}
+
+func openFile(name string) (*file, error) { return open(name, new(bool)) }
+`},
+	{name: "lostatomic", rule: report.RuleDeferredError, code: `
+var last atomic.Pointer[file]
+
+func demo() {
+	size(".")
+	fmt.Println(*last.Load().failed)
+}
+
+type file struct {
+	f      *os.File
+	failed *bool
+}
+
+func (f *file) Close() error {
+	f.f.Close()
+	err := f.f.Close()
+	if f.failed != nil {
+		*f.failed = err != nil
+	}
+	return err
+}
+
+func open(name string, failed *bool) (*file, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return &file{f, failed}, nil
+}
+
+func size(name string) error {
+	f, err := openFile(name)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if failure := f.Close(); err == nil {
+			err = failure
+		}
+	}()
+	last.Store(f)
+	return nil
+}
+
+func openFile(name string) (*file, error) { return open(name, new(bool)) }
+`},
 	// The first Close tells about each failure.
 	{name: "losttwice", rule: report.RuleDeferredError, code: `
 func demo() {
@@ -4180,6 +4274,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
@@ -4196,6 +4291,7 @@ var (
 	_ = debug.Stack
 	_ strings.Builder
 	_ sync.Mutex
+	_ atomic.Int32
 	_ testing.T
 	_ unsafe.Pointer
 	_ time.Time
