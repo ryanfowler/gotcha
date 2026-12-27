@@ -102,7 +102,7 @@ func (p *Program) transitiveLockEdges() []packageLockEdge {
 					continue
 				}
 				for _, acq := range collect(callee, depth+1, visiting) {
-					acq.lockAcq = acq.before(incoming{c, recv})
+					acq.lockAcq = acq.before(incoming{call: c, recv: recv})
 					acq.assumed = acq.assumed || p.assumes(c)
 					if len(c.Held) > 0 {
 						acq.Gates = mergeGates(acq.Gates, c.Held, acq.Lock, "")
@@ -134,7 +134,7 @@ func (p *Program) transitiveLockEdges() []packageLockEdge {
 				if callerPkg != "" && callerPkg == acq.pkg {
 					continue
 				}
-				acq.lockAcq = acq.before(incoming{c, recv})
+				acq.lockAcq = acq.before(incoming{call: c, recv: recv})
 				for _, h := range c.Held {
 					if h.ID == acq.Lock {
 						continue

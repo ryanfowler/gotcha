@@ -128,25 +128,33 @@ func (p *Program) besideClient(client starting, access claim.Access, g starting,
 		return false
 	}
 	// If the code before the call of the client sets a field that the method tests, the method possibly does nothing.
-	if tests := withTests(client.tests, access.Tests); tests != "" && (!g.handed.made || p.setsAny(g.handed.by, strings.Split(tests, "\n"))) {
+	if tests := p.runners().withTests(client.tests, testNames(access.Tests)); tests != "" && (!g.handed.made || p.setsAny(g.handed.by, strings.Split(tests, "\n"))) {
 		return false
 	}
 	// The lock of the client, or its atomic operation, tells that its call is not only for the time before the start.
 	return g.handed.made || access.Atomic || access.Write && access.Locks != claim.NoLocks
 }
 
-// withTests adds the names of the fields of tests to names, which has them in order, one on each line.
-func withTests(names string, tests engine.FieldTests) string {
-	if len(tests) == 0 {
-		return names
+// testNames returns the names of the fields of tests in order, one on each line.
+func testNames(tests engine.FieldTests) string { return strings.Join(sorted(tests), "\n") }
+
+// withTests joins two results of testNames. The ways to one place join the same tests again and again, so the schedule keeps the results.
+func (s *schedule) withTests(a, b string) string {
+	if a == "" || a == b {
+		return b
 	}
-	all := sorted(tests)
-	if names != "" {
-		all = append(all, strings.Split(names, "\n")...)
+	if b == "" {
+		return a
+	}
+	key := [2]string{a, b}
+	joined, ok := s.tests[key]
+	if !ok {
+		all := append(strings.Split(a, "\n"), strings.Split(b, "\n")...)
 		slices.Sort(all)
-		all = slices.Compact(all)
+		joined = strings.Join(slices.Compact(all), "\n")
+		s.tests[key] = joined
 	}
-	return strings.Join(all, "\n")
+	return joined
 }
 
 // setsAny reports whether fn, or a function that it calls before it returns, possibly gives a value to one of the places.

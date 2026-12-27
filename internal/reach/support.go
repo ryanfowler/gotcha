@@ -23,13 +23,16 @@ type schedule struct {
 	starters map[string][]call
 	entries  map[string][]entry
 	known    map[runsKey][]starting
+	tests    map[[2]string]string // see withTests
 }
 
 // incoming is a call that runs a function. recv is the path from the first
-// argument to the receiver, for a method of an embedded field.
+// argument to the receiver, for a method of an embedded field. tests has the names
+// of the fields that decide if the call runs; see testNames.
 type incoming struct {
 	call
-	recv string
+	recv  string
+	tests string
 }
 
 type runsKey struct {
@@ -166,6 +169,7 @@ func (p *Program) newSchedule() *schedule {
 		starters: make(map[string][]call),
 		entries:  make(map[string][]entry),
 		known:    make(map[runsKey][]starting),
+		tests:    make(map[[2]string]string),
 	}
 	for _, e := range p.entries {
 		s.entries[e.Func] = append(s.entries[e.Func], e)
@@ -181,6 +185,7 @@ func (p *Program) newSchedule() *schedule {
 				}
 				callees = dispatch[key]
 			}
+			tests := testNames(c.Tests)
 			for _, callee := range callees {
 				if callee.Func == "" {
 					continue
@@ -192,7 +197,7 @@ func (p *Program) newSchedule() *schedule {
 					if c.Kept {
 						c.Locked, c.Holds = true, ""
 					}
-					s.callers[callee.Func] = append(s.callers[callee.Func], incoming{c, callee.Path})
+					s.callers[callee.Func] = append(s.callers[callee.Func], incoming{c, callee.Path, tests})
 				}
 			}
 		}
@@ -319,7 +324,7 @@ func (p *Program) runs(a claim.Place, locked bool) []starting {
 				continue
 			}
 			from, ok := before(c, at.Object)
-			next := step{claim.Place{Func: c.Caller, Object: from}, max(at.after, c.After), withTests(at.tests, c.Tests)}
+			next := step{claim.Place{Func: c.Caller, Object: from}, max(at.after, c.After), s.withTests(at.tests, c.tests)}
 			if !ok || seen[next] || ways[next.Place] == 0 && objects[c.Caller] >= maxObjects || ways[next.Place] >= maxWays {
 				continue
 			}

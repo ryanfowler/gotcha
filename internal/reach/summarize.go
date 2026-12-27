@@ -384,23 +384,31 @@ func failsAfter(call ssa.CallInstruction) bool {
 	if _, ok := call.(*ssa.Call); !ok {
 		return false // a deferred call runs at each return
 	}
-	found := false
+	var fails, gives []*ssa.Return // the returns with only nil, and with a different pointer
 	for _, b := range call.Parent().Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !ok || !engine.MayPrecede(call, ret, nil) {
+		if !ok {
 			continue
 		}
+		pointers, nils := 0, 0
 		for i, result := range ret.Results {
-			if _, ok := result.Type().Underlying().(*types.Pointer); !ok {
-				continue
+			if _, ok := result.Type().Underlying().(*types.Pointer); ok {
+				pointers++
+				if engine.IsNilConst(engine.ReturnedValue(ret, i)) {
+					nils++
+				}
 			}
-			if !engine.IsNilConst(engine.ReturnedValue(ret, i)) {
-				return false
-			}
-			found = true
+		}
+		switch {
+		case pointers > nils:
+			gives = append(gives, ret)
+		case pointers > 0:
+			fails = append(fails, ret)
 		}
 	}
-	return found
+	// Most functions have no return that fails. The search for a path costs more than the look at the results.
+	follows := func(ret *ssa.Return) bool { return engine.MayPrecede(call, ret, nil) }
+	return len(fails) > 0 && !slices.ContainsFunc(gives, follows) && slices.ContainsFunc(fails, follows)
 }
 
 // handOver sets Leaves, Results, and Returned of the call c at site.
