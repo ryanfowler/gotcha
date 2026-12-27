@@ -33,7 +33,8 @@ func (c *checker) knownDoubt(instr ssa.Instruction, loc engine.Location, isStart
 	if c.outcomes == nil || instr.Block() == nil {
 		return nil
 	}
-	key, free := doubtKey{instr.Block(), "", isStart}, func(*ssa.If, bool) bool { return false }
+	key := doubtKey{instr.Block(), "", isStart}
+	var free func(*ssa.If, bool) bool
 	if c.testsField(instr.Parent()) {
 		key.path, free = loc.Path, c.testsFirstUse(loc)
 	}

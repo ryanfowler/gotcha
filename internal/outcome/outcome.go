@@ -55,6 +55,7 @@ type Results struct {
 	pure sync.Map // *ssa.Function to bool; see isPure
 
 	routes routes   // see restricts
+	ways   sync.Map // *ssa.BasicBlock to wayInto, for a search without conditions that are free
 	doubts sync.Map // *ssa.BasicBlock to doubtOfBlock; see DoubtAt
 }
 
@@ -190,8 +191,23 @@ func (r *Results) WayTo(from, to ssa.Instruction, stop func(ssa.Instruction) boo
 // call before it returns in some run. But found is false if the package gives a condition around instr always the other result, see
 // engine.Program.Settled: then, instr is dead code. The other searches do not know this. free can be nil.
 func (r *Results) WayInto(instr ssa.Instruction, free func(branch *ssa.If, holds bool) bool) (open *Open, found bool) {
-	w := Way{Free: free, Start: Place{instr.Parent().Blocks[0], 0}, into: instr.Block()}
+	b := instr.Block()
+	if free == nil { // the answer is the same for each instruction of the block
+		if known, ok := r.ways.Load(b); ok {
+			way := known.(wayInto)
+			return way.open, way.found
+		}
+		defer func() { r.ways.Store(b, wayInto{open, found}) }()
+		instr = b.Instrs[0]
+	}
+	w := Way{Free: free, Start: Place{b.Parent().Blocks[0], 0}, into: b}
 	return r.search(w, func(other ssa.Instruction) bool { return other == instr })
+}
+
+// wayInto is an answer of WayInto.
+type wayInto struct {
+	open  *Open
+	found bool
 }
 
 // search looks for a run of w that gets to an instruction for which end is true.
