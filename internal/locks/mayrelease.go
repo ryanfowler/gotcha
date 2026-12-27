@@ -98,8 +98,8 @@ func (s *releaseSearch) mayRelease(call ssa.CallInstruction, isKnown bool) bool 
 	if callees := s.r.prog.Callees(call); len(callees) > 0 {
 		return slices.ContainsFunc(callees, func(fn *ssa.Function) bool { return s.functionMayRelease(fn, true) })
 	}
-	if common.StaticCallee() != nil {
-		return false // a different package does not know the lock
+	if callee := common.StaticCallee(); callee != nil {
+		return s.functionMayRelease(callee, true)
 	}
 	_, isParameter := common.Value.(*ssa.Parameter)
 	return !s.isPrivate && (!isKnown || !isParameter || common.IsInvoke())
@@ -113,7 +113,7 @@ func (s *releaseSearch) argumentMayRelease(v ssa.Value) bool {
 	case *ssa.ChangeType:
 		return s.argumentMayRelease(x.X)
 	case *ssa.MakeInterface:
-		return isLockOrCond(x.X.Type()) || canRelease(x.X.Type()) || s.argumentMayRelease(x.X)
+		return isLockOrCond(x.X.Type()) || canRelease(x.X.Type()) || s.methodMayRelease(x) || s.argumentMayRelease(x.X)
 	case *ssa.Slice:
 		return slices.ContainsFunc(elementsOf(x), s.argumentMayRelease)
 	}
@@ -125,6 +125,21 @@ func (s *releaseSearch) argumentMayRelease(v ssa.Value) bool {
 		return !s.isPrivate && canRelease(v.Type())
 	}
 	return isLockOrCond(v.Type())
+}
+
+// methodMayRelease reports whether code that gets the interface value can release the lock with a method of the object in it.
+func (s *releaseSearch) methodMayRelease(box *ssa.MakeInterface) bool {
+	if s.isPrivate {
+		return false
+	}
+	prog := box.Parent().Prog
+	methods := prog.MethodSets.MethodSet(box.X.Type())
+	for i := range methods.Len() {
+		if fn := prog.MethodValue(methods.At(i)); fn != nil && s.functionMayRelease(fn, false) {
+			return true
+		}
+	}
+	return false
 }
 
 // functionMayRelease reports whether a run of fn possibly releases the lock of its caller. isKnown is true if the search already examined the
@@ -144,7 +159,10 @@ func (s *releaseSearch) functionMayRelease(fn *ssa.Function, isKnown bool) bool 
 				return s.functionMayRelease(source, isKnown)
 			}
 		}
-		return len(fn.Blocks) > 0 && !s.isPrivate // the package has no result for the code
+		// The package has no result for the code. A different package does not know the lock, but it can call a function of this package: with
+		// an object that it got before, or with an argument of a type parameter. The standard library calls only what its arguments give.
+		named := fn.Object()
+		return !s.isPrivate && (len(fn.Blocks) > 0 || named == nil || named.Pkg() == nil || !engine.IsStdlibPkg(named.Pkg().Path()))
 	}
 	if givesLock(fn, s.name) || releasesForCaller(info, s.counts) {
 		return true

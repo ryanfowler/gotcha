@@ -148,9 +148,76 @@ func (s *Store) Close() *int         { s.mu.Lock(); s.closed = true; s.mu.Unlock
 	}
 }
 
+// TestCallOfOtherPackageKeepsLock checks a writer that calls a different package. This package can release the lock only with a method of the
+// object that releases it for a caller.
+func TestCallOfOtherPackageKeepsLock(t *testing.T) {
+	const ext = `package ext
+
+type Dropper interface{ Drop() }
+
+var saved Dropper
+
+func Save(d Dropper)            { saved = d }
+func DropSaved()                { saved.Drop() }
+func Drop(d Dropper)            { d.Drop() }
+func DropAny[T Dropper](d T)    { d.Drop() }
+func DropAll(all ...Dropper)    { for _, d := range all { d.Drop() } }
+`
+	const code = `package store
+
+import (
+	"ext"
+	"fmt"
+	"sync"
+)
+
+var _ = fmt.Sprint
+var _ = ext.Save
+
+type Store struct {
+	mu     sync.Mutex
+	closed bool
+	n      *int
+}
+
+func (s *Store) Get() *int   { s.mu.Lock(); defer s.mu.Unlock(); return s.n }
+func (s *Store) Next() *int  { s.mu.Lock(); defer s.mu.Unlock(); return s.n }
+func (s *Store) Close() *int { s.mu.Lock(); s.closed = true; s.mu.Unlock(); return s.n }
+`
+	const (
+		releases = "func (s *Store) Drop() { s.mu.Unlock(); s.mu.Lock() }\n"
+		keeps    = "func (s *Store) Drop() { s.mu.TryLock() }\n"
+		text     = "func (s *Store) String() string { s.mu.Unlock(); s.mu.Lock(); return \"\" }\n"
+	)
+	for _, tc := range []struct {
+		name, method, call string
+		found              bool
+	}{
+		{"the function calls a method that releases the lock", releases, "ext.Drop(s)", true},
+		{"a generic function calls the method", releases, "ext.DropAny(s)", true},
+		{"a function with a variable number of arguments calls the method", releases, "ext.DropAll(s)", true},
+		{"the package has the object from an earlier call", releases + "func (s *Store) Init() { ext.Save(s) }\n", "ext.DropSaved()", true},
+		{"no method releases the lock", keeps, "ext.Drop(s)", false},
+		{"the standard library calls the method", text, "_ = fmt.Sprint(s)", true},
+		{"the standard library does not get the object", text, "_ = fmt.Sprint(1)", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			set := "func (s *Store) Set(n *int) { s.mu.Lock(); defer s.mu.Unlock(); if !s.closed { " + tc.call + "; s.n = n } }\n"
+			dir := analyzertest.WriteFiles(t, map[string]string{"ext/ext.go": ext, "store/store.go": code + tc.method + set})
+			if found := findingIn(t, dir); found != tc.found {
+				t.Errorf("a finding: %v, want %v", found, tc.found)
+			}
+		})
+	}
+}
+
 // hasFinding reports whether the analysis of the package store with this code has a finding.
-func hasFinding(t *testing.T, code string) (found bool) {
-	dir := analyzertest.WriteFiles(t, map[string]string{"store/store.go": code})
+func hasFinding(t *testing.T, code string) bool {
+	return findingIn(t, analyzertest.WriteFiles(t, map[string]string{"store/store.go": code}))
+}
+
+// findingIn reports whether the analysis of the package store in dir has a finding.
+func findingIn(t *testing.T, dir string) (found bool) {
 	for _, r := range analyzertest.Run(discard{t}, dir, locks.Analyzer, "store") {
 		for _, f := range r.Result.(*locks.Result).Findings {
 			found = true
