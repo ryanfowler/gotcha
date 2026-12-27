@@ -90,7 +90,7 @@ func (f *failures) nilWithError(fn *ssa.Function) bool {
 		if !ok || b == fn.Recover {
 			continue
 		}
-		if ChangesAfterReturn(ret, 0) || ChangesAfterReturn(ret, len(ret.Results)-1) {
+		if engine.ChangesAfterReturn(ret, 0) || engine.ChangesAfterReturn(ret, len(ret.Results)-1) {
 			return false
 		}
 		value, err := engine.ReturnedValue(ret, 0), engine.ReturnedValue(ret, len(ret.Results)-1)
@@ -253,17 +253,4 @@ func canBeNil(t types.Type) bool {
 		return true
 	}
 	return false
-}
-
-// ChangesAfterReturn reports whether a deferred closure can change the result i of ret.
-func ChangesAfterReturn(ret *ssa.Return, i int) bool {
-	load, ok := ret.Results[i].(*ssa.UnOp)
-	if !ok {
-		return false
-	}
-	variable, ok := load.X.(*ssa.Alloc)
-	return ok && slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
-		closure, ok := ref.(*ssa.MakeClosure)
-		return ok && !engine.OnlyReads(closure, variable)
-	})
 }
