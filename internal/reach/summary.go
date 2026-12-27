@@ -327,6 +327,8 @@ type use struct {
 	// completes is the channel field that the function of a write closes; see
 	// completedBy.
 	completes string
+	// at is the index in data.instrs of the instruction that makes the use.
+	at int
 	// unset holds the variables that are nil when a lazy write runs.
 	unset []string
 	// pkg is the package path of the summary that recorded this use (populated

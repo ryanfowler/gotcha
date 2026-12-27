@@ -122,7 +122,7 @@ func partOf(v ssa.Value) (name string, request ssa.Value) {
 		}
 	case *ssa.Call:
 		callee, args := x.Call.StaticCallee(), x.Call.Args
-		if engine.SSAFuncIs(callee, "os.Getenv") {
+		if isEnv(x) {
 			if key, ok := constantString(args[0]); ok {
 				return partEnv + key, nil
 			}
@@ -152,6 +152,12 @@ func partOf(v ssa.Value) (name string, request ssa.Value) {
 		}
 	}
 	return "", nil
+}
+
+// isEnv reports whether v is the value of an environment variable.
+func isEnv(v ssa.Value) bool {
+	call, ok := v.(*ssa.Call)
+	return ok && engine.SSAFuncIs(call.Call.StaticCallee(), "os.Getenv")
 }
 
 // decodedField returns the path of the field that load reads, and the request, if the field is in a local variable that gets its value only
@@ -279,11 +285,14 @@ func constantString(v ssa.Value) (string, bool) {
 // requestPart returns the key of the term for v, if v is a part of the request that the function gets. Each use of one part then has the
 // same term.
 func (d *draft) requestPart(v ssa.Value) (termKey, bool) {
+	if d.request == nil && !isEnv(v) {
+		return termKey{}, false // the usual case
+	}
 	name, from := partOf(v)
 	if from == nil {
 		return termKey{op: opRequest, s: name}, name != ""
 	}
-	if d.request == nil || !isCopy(from, d.request, make(map[ssa.Value]bool)) {
+	if !isCopy(from, d.request, make(map[ssa.Value]bool)) {
 		return termKey{}, false
 	}
 	return termKey{op: opRequest, a: d.termOf(termKey{op: opValue, v: d.request}, nil), s: name}, true

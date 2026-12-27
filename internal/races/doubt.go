@@ -44,7 +44,7 @@ func (c *checker) knownDoubt(instr ssa.Instruction, loc engine.Location, isStart
 	var found bool
 	if isStart {
 		var open *outcome.Open
-		if open, found = c.outcomes.WayTo(nil, instr, nil, free); open != nil {
+		if open, found = c.outcomes.WayInto(instr, free); open != nil {
 			d = &doubt{open}
 		}
 	} else {
@@ -68,7 +68,12 @@ func (c *checker) knownDoubt(instr ssa.Instruction, loc engine.Location, isStart
 // The search for races knows that a wait that always runs does not order the accesses. It finds a race if one path has no wait, but
 // possibly no run takes this path. from can be nil. found is false if there is no way.
 func (c *checker) doubtOfWay(from, to ssa.Instruction, free func(branch *ssa.If, holds bool) bool) (d *doubt, found bool) {
-	open, found := c.outcomes.WayTo(from, to, nil, free)
+	var open *outcome.Open
+	if from == nil {
+		open, found = c.outcomes.WayInto(to, free)
+	} else {
+		open, found = c.outcomes.WayTo(from, to, nil, free)
+	}
 	if open == nil && found && len(to.Parent().Blocks) > 1 {
 		waits := func(instr ssa.Instruction) bool {
 			return c.orders.of(instr).acquire != 0 && !alwaysBetween(from, instr, to)

@@ -182,10 +182,16 @@ func (r *Results) WayTo(from, to ssa.Instruction, stop func(ssa.Instruction) boo
 	w := Way{Stop: stop, Free: free, Start: Place{to.Parent().Blocks[0], 0}}
 	if from != nil {
 		w.Start = After(from)
-	} else if _, isReturn := to.(*ssa.Return); !isReturn { // the compiler can need a return statement that no run gets to
-		w.to = to.Block()
 	}
 	return r.search(w, func(instr ssa.Instruction) bool { return instr == to })
+}
+
+// WayInto is WayTo for a run of the function of instr from its start, where instr is no return statement. The code of instr has a use, so a
+// call before it returns in some run. But found is false if the package gives a condition around instr always the other result, see
+// engine.Program.Settled: then, instr is dead code. The other searches do not know this. free can be nil.
+func (r *Results) WayInto(instr ssa.Instruction, free func(branch *ssa.If, holds bool) bool) (open *Open, found bool) {
+	w := Way{Free: free, Start: Place{instr.Parent().Blocks[0], 0}, into: instr.Block()}
+	return r.search(w, func(other ssa.Instruction) bool { return other == instr })
 }
 
 // search looks for a run of w that gets to an instruction for which end is true.
@@ -330,21 +336,30 @@ func Doubt(fset *token.FileSet, open *Open) string {
 // DoubtAt returns the assumption with which a run of the function of instr gets to instr, or "" if one surely does. found is false if no run
 // does: then, instr is dead code.
 func (r *Results) DoubtAt(instr ssa.Instruction) (doubt string, found bool) {
-	b := instr.Block()
+	d := r.doubtOf(instr.Block())
+	return d.text, d.found
+}
+
+func (r *Results) doubtOf(b *ssa.BasicBlock) doubtOfBlock {
 	if b.Index == 0 {
-		return "", true
+		return doubtOfBlock{found: true}
 	}
-	known, ok := r.doubts.Load(b)
-	if !ok {
-		answer := doubtOfBlock{}
+	if known, ok := r.doubts.Load(b); ok {
+		return known.(doubtOfBlock)
+	}
+	// Each run to the block also gets to the block that dominates it.
+	var d doubtOfBlock
+	if around := b.Idom(); around != nil {
+		d = r.doubtOf(around)
+	}
+	if d == (doubtOfBlock{found: true}) || b.Idom() == nil {
 		var open *Open
-		if open, answer.found = r.WayTo(nil, instr, nil, nil); open != nil {
-			answer.text = Doubt(r.pass.Fset, open)
+		if open, d.found = r.WayInto(b.Instrs[0], nil); open != nil {
+			d.text = Doubt(r.pass.Fset, open)
 		}
-		known, _ = r.doubts.LoadOrStore(b, answer)
 	}
-	answer := known.(doubtOfBlock)
-	return answer.text, answer.found
+	r.doubts.Store(b, d)
+	return d
 }
 
 type doubtOfBlock struct {

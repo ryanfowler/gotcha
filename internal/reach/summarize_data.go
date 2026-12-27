@@ -25,6 +25,7 @@ type data struct {
 	pkg      *ssa.Package
 	sizes    types.Sizes
 	byName   map[string]*datum
+	instrs   []ssa.Instruction // see use.at
 	setters  *setters
 	// roomy holds the slices that get a value with spare capacity.
 	roomy map[string]bool
@@ -117,6 +118,9 @@ func (d *data) result() []datum {
 		dat.Uses = slices.DeleteFunc(dat.Uses, func(u use) bool {
 			return u.completes != "" && !d.remade[u.completes]
 		})
+		if d.exported[key] || slices.ContainsFunc(dat.Uses, func(u use) bool { return u.Write && !u.Locked }) {
+			d.examineWays(dat)
+		}
 		for i := range dat.Uses {
 			u := &dat.Uses[i]
 			if j := slices.IndexFunc(u.unset, d.births.canFill); j >= 0 {
@@ -158,29 +162,38 @@ func (d *data) add(key, name, consequence string, fn *ssa.Function, pos token.Po
 	if !pos.IsValid() {
 		return
 	}
-	doubt, found := d.outcomes.DoubtAt(instr)
-	if !found {
-		return
-	}
-	if doubt != "" && u.Write {
-		open, _ := d.outcomes.WayTo(nil, instr, nil, d.firstWrite(instr))
-		if open == nil {
-			doubt = ""
-		}
-	}
-	u.Doubt = doubt
 	at := d.prog.Position(pos)
 	// A line directive to a file that is not Go code, such as the grammar of goyacc, tells
 	// that a person wrote this part of a generated file.
 	if d.prog.GeneratedFiles[d.prog.FileOf(pos)] && strings.HasSuffix(at.Filename, ".go") {
 		return
 	}
+	u.at = len(d.instrs)
+	d.instrs = append(d.instrs, instr)
 	u.Func, u.Symbol = claim.FuncID(fn), engine.Frame(fn).RelString(d.pkg.Pkg)
 	u.File, u.Line, u.Column = at.Filename, at.Line, at.Column
 	if d.byName[key] == nil {
 		d.byName[key] = &datum{Key: key, Name: name, Consequence: consequence}
 	}
 	d.byName[key].Uses = append(d.byName[key].Uses, u)
+}
+
+// examineWays adds the doubts of the uses, and removes those that no run makes.
+func (d *data) examineWays(dat *datum) {
+	dat.Uses = slices.DeleteFunc(dat.Uses, func(u use) bool {
+		_, found := d.outcomes.DoubtAt(d.instrs[u.at])
+		return !found
+	})
+	for i := range dat.Uses {
+		u := &dat.Uses[i]
+		instr := d.instrs[u.at]
+		u.Doubt, _ = d.outcomes.DoubtAt(instr)
+		if u.Doubt != "" && u.Write {
+			if open, _ := d.outcomes.WayInto(instr, d.firstWrite(instr)); open == nil {
+				u.Doubt = ""
+			}
+		}
+	}
 }
 
 // firstWrite returns a function that reports whether a condition has the given result when instr changes a variable for the first time. The

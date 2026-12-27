@@ -41,7 +41,7 @@ type Way struct {
 	Blocked func(from, to *ssa.BasicBlock) bool
 	Free    func(branch *ssa.If, holds bool) bool
 
-	to    *ssa.BasicBlock // see StopsAfter, or nil
+	into  *ssa.BasicBlock // the block of the instruction for WayInto, or nil
 	blind bool            // the walk knows nothing about the conditions
 	limit int             // of the places, or 0 for the usual one
 	from  *Known          // what the run knows at Start, for a walk that has no way to Start, or nil
@@ -208,7 +208,7 @@ func (k *walk[M]) run(start M) {
 		begin = k.w.Begin[1]
 	}
 	if k.r != nil && k.steps.kindOf == nil {
-		k.stops = k.r.StopsAfter(begin, k.w.to)
+		k.stops = k.r.StopsAfter(begin, k.w.into)
 	}
 	for id := 0; id < len(k.places) && !k.limited; id++ {
 		k.visit(id)
@@ -356,9 +356,9 @@ func (k *walk[M]) leave(id int, n node[M]) {
 	}
 }
 
-// neverTaken returns the index of the step after b that the package never takes, or -1.
+// neverTaken returns the index of the step after b that the package never takes, or -1. Only WayInto asks for it.
 func (k *walk[M]) neverTaken(b *ssa.BasicBlock) int {
-	if branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If); ok && k.r != nil {
+	if branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If); ok && k.w.into != nil {
 		return k.r.branchOf(branch).never
 	}
 	return -1
