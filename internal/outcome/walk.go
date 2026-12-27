@@ -306,7 +306,8 @@ func (k *walk[M]) step(n node[M], i int, after *ending) (next node[M], ok bool) 
 	begins := false
 	if n.stage == 0 {
 		if !k.leadsTo(succ, k.w.Start.Block) {
-			return next, false // the run gets to Start
+			// Possibly, the runs that get to Start need a value that they do not have together with the rest of the way.
+			return node[M]{stage: noEnd}, true
 		}
 	} else {
 		if k.w.Blocked != nil && k.w.Blocked(n.Block, succ) {

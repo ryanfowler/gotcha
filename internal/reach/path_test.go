@@ -31,10 +31,10 @@ func TestTooLong(t *testing.T) {
 
 // TestUseFormat checks the names in the JSON form of a use, which the cache keeps.
 func TestUseFormat(t *testing.T) {
-	const text = `{"f":"p.f","at":{"p":1,"o":"a.[*].b"},"w":true,"k":true,"b":true,"s":"f","a":true,"file":"p.go","l":2,"c":3}`
+	const text = `{"f":"p.f","at":{"p":1,"o":"a.[*].b"},"w":true,"k":true,"s":"f","a":true,"file":"p.go","l":2,"c":3}`
 	want := use{
 		Access: claim.Access{Place: claim.Place{Func: "p.f", Object: claim.Object{Param: 1, Path: "a.[*].b"}}, Write: true},
-		Locked: true, Guarded: true, Symbol: "f", Append: true, File: "p.go", Line: 2, Column: 3,
+		Locked: true, Symbol: "f", Append: true, File: "p.go", Line: 2, Column: 3,
 	}
 	got, err := json.Marshal(want)
 	if err != nil {

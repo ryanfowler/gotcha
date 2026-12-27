@@ -2194,7 +2194,7 @@ func LeakHTTPUnusedBoundClose(url string) error {
 		return err
 	}
 	_ = resp.Body.Close
-	_, err = io.ReadAll(resp.Body)
+	_, err = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	return err
 }
 

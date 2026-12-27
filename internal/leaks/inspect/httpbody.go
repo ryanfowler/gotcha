@@ -368,6 +368,11 @@ func InspectHTTPResp(fn *ssa.Function, resp ssa.Value, acq *Acquisition) (bodyVa
 					}
 				}
 				if IsSafeNonClosingBodyReader(&x.Call) {
+					if always, err := endsBody(x); always {
+						acq.AddRelease(x, activePhi)
+					} else if err != nil && activePhi == nil {
+						acq.Nothing = append(acq.Nothing, NilCheckEdges(err, true)...)
+					}
 					continue
 				}
 				acq.AddUnknown(x, activePhi)
@@ -592,6 +597,34 @@ var safeNonClosingBodyReaders = engine.NewFuncSet(map[string]string{
 // that reads from body without closing it.
 func IsSafeNonClosingBodyReader(common *ssa.CallCommon) bool {
 	return !common.IsInvoke() && safeNonClosingBodyReaders.HasSSAFunc(common.StaticCallee())
+}
+
+// endsBody examines a call that reads the body of a response. always is true if the call reads the body to its end, or gets an error from it:
+// in the two cases, net/http releases the connection. An io.Copy to a writer that can fail reads the complete body only if its result err is
+// nil: also a method ReadFrom of the writer must read to the end, or give an error. For each other call, err is nil.
+//
+// After an error in the compressed data that the transport decodes, the connection stays open. The rule does not report this.
+func endsBody(call *ssa.Call) (always bool, err ssa.Value) {
+	callee := call.Call.StaticCallee()
+	if readsAll.HasSSAFunc(callee) {
+		return true, nil
+	}
+	if !engine.SSAFuncIs(callee, "io.Copy", "io.CopyBuffer") {
+		return false, nil
+	}
+	writer := MadeFrom(call.Call.Args[0])
+	if load, ok := writer.(*ssa.UnOp); ok {
+		if global, ok := load.X.(*ssa.Global); ok && global.Pkg != nil && global.Pkg.Pkg.Path() == "io" && global.Name() == "Discard" {
+			return true, nil
+		}
+	}
+	if engine.PointsTo(writer.Type(), "bytes.Buffer", "strings.Builder") {
+		return true, nil
+	}
+	if failed := Acquired(call).Err; failed != nil {
+		return false, failed
+	}
+	return false, nil
 }
 
 // EqualEdges returns the CFG edges where v is compared equal (equal=true) or

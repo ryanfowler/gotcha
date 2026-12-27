@@ -483,7 +483,13 @@ func isStatus(v ssa.Value) bool {
 		return false
 	}
 	variable, ok := engine.FieldVar(field)
-	_, sent := field.X.(*ssa.Extract)
+	resp := field.X
+	if load, isLoad := resp.(*ssa.UnOp); isLoad && load.Op == token.MUL {
+		if only, isOne := engine.SoleValue(load.X); isOne {
+			resp = only // a function literal captures the variable of the response
+		}
+	}
+	_, sent := resp.(*ssa.Extract)
 	return ok && sent && variable.Name() == "StatusCode"
 }
 

@@ -97,7 +97,7 @@ func (s *summarizer) arguments(site call, fi *lockset.FuncInfo, at ssa.CallInstr
 		}
 		c := site
 		if run.Has(facts.RunInGoroutine) {
-			c = call{Caller: site.Caller, Locked: site.Locked, Tests: site.Tests, Joined: engine.Joins(at), Guarded: reserved(at, 0), Single: s.flags.single(fi, at, target.fn)}
+			c = call{Caller: site.Caller, Locked: site.Locked, Tests: site.Tests, Joined: engine.Joins(at), After: reservedBefore(at), Single: s.flags.single(fi, at, target.fn)}
 		}
 		c.Often = s.prog.InLoop(at) || !engine.StartsOnce(at)
 		s.launch(c, target, run, at)

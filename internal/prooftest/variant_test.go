@@ -1052,7 +1052,155 @@ func show(name string) {
 }
 `,
 	},
+	{
+		name: "requestturn", shows: "race", rule: report.RuleRequestRace, value: "s.turn", typ: "chan bool", action: "v <- true",
+		code: requests + `
+func demo() {
+	s := &server{turn: make(chan bool, 1)}
+	http.HandleFunc("/count", s.count)
+	send("/count")
 }
+
+func (s *server) count(w http.ResponseWriter, r *http.Request) {
+	FIX
+	s.n++
+	select {
+	case <-s.turn:
+	default:
+	}
+}
+`,
+	},
+	{
+		name: "requestcaller", shows: "race", rule: report.RuleRequestRace, value: "s.turn", typ: "chan bool", action: "v <- true",
+		code: requests + `
+func demo() {
+	s := &server{turn: make(chan bool, 1)}
+	http.HandleFunc("/count", s.count)
+	send("/count")
+}
+
+func (s *server) count(w http.ResponseWriter, r *http.Request) {
+	FIX
+	s.add()
+	select {
+	case <-s.turn:
+	default:
+	}
+}
+
+func (s *server) add() { s.n++ }
+`,
+	},
+	{
+		name: "requestlock", shows: "race", rule: report.RuleRequestRace, value: "s", typ: "*server", action: "v.mu.Lock(); v.held = true",
+		code: requests + `
+func demo() {
+	s := &server{}
+	http.HandleFunc("/count", s.count)
+	send("/count")
+}
+
+func (s *server) count(w http.ResponseWriter, r *http.Request) {
+	FIX
+	s.n++
+	if s.held {
+		s.held = false
+		s.mu.Unlock()
+	}
+}
+`,
+	},
+	{
+		name: "requestread", shows: "race", rule: report.RuleGoroutineRace, value: "s", typ: "*server", action: "v.mu.Lock(); v.held = true",
+		code: requests + `
+func demo() {
+	s := &server{}
+	http.HandleFunc("/get", s.get)
+	http.HandleFunc("/set", s.set)
+	http.HandleFunc("/peek", s.peek)
+	send("/get", "/set", "/peek")
+}
+
+func (s *server) get(w http.ResponseWriter, r *http.Request) { s.mu.Lock(); defer s.mu.Unlock(); _ = s.n }
+func (s *server) set(w http.ResponseWriter, r *http.Request) { s.mu.Lock(); s.n = 1; s.mu.Unlock() }
+
+func (s *server) peek(w http.ResponseWriter, r *http.Request) {
+	FIX
+	_ = s.n
+	if s.held {
+		s.held = false
+		s.mu.Unlock()
+	}
+}
+`,
+	},
+	{
+		name: "requestorder", shows: "deadlock", rule: report.RuleLockOrder, value: "s.turn", typ: "chan bool", action: "v <- true",
+		code: requests + `
+func demo() {
+	s := &server{turn: make(chan bool, 1)}
+	http.HandleFunc("/first", s.first)
+	http.HandleFunc("/second", s.second)
+	send("/first", "/second")
+}
+
+func (s *server) first(w http.ResponseWriter, r *http.Request) {
+	FIX
+	s.mu.Lock()
+	time.Sleep(time.Millisecond)
+	s.other.Lock()
+	s.other.Unlock()
+	s.mu.Unlock()
+	select {
+	case <-s.turn:
+	default:
+	}
+}
+
+func (s *server) second(w http.ResponseWriter, r *http.Request) {
+	FIX
+	s.other.Lock()
+	time.Sleep(time.Millisecond)
+	s.mu.Lock()
+	s.mu.Unlock()
+	s.other.Unlock()
+	select {
+	case <-s.turn:
+	default:
+	}
+}
+`,
+	},
+}
+
+// requests has a server, and sends many requests to it at the same time.
+const requests = `
+type server struct {
+	mu, other sync.Mutex
+	turn      chan bool // a semaphore
+	held      bool      // mu is locked, and its owner can release it
+	n         int
+}
+
+func send(paths ...string) {
+	server := httptest.NewServer(nil)
+	defer server.Close()
+	var all sync.WaitGroup
+	for _, path := range paths {
+		for range 4 {
+			all.Go(func() {
+				for range 20 {
+					if resp, err := http.Get(server.URL + path); err == nil {
+						resp.Body.Close()
+					}
+				}
+			})
+		}
+	}
+	all.Wait()
+}
+`
 
 const nilConfig = `
 type config struct{ text string }
@@ -1091,7 +1239,9 @@ func (r repair) variants() []pathCase {
 		}
 	}
 	// The package variable of this form has a data race if several goroutines run the program.
-	return slices.DeleteFunc(cases, func(tc pathCase) bool { return tc.name == "useafterput_shared" })
+	return slices.DeleteFunc(cases, func(tc pathCase) bool {
+		return strings.HasSuffix(tc.name, "_shared") && (r.name == "useafterput" || strings.HasPrefix(r.name, "request"))
+	})
 }
 
 // TestRepairedPaths looks for proofs in programs with a repair. The programs without the repair have a proof.

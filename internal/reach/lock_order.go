@@ -173,9 +173,7 @@ func (p *Program) transitiveLockEdges() []packageLockEdge {
 // before returns the acquisition a of the function that c calls, as the caller sees it.
 func (a lockAcq) before(c incoming) lockAcq {
 	a.Tests = a.Tests.With(c.Tests)
-	if c.Guarded {
-		a.After = max(a.After, engine.MayWait)
-	}
+	a.After = max(a.After, min(c.After, engine.MayWait))
 	if a.At != nil {
 		at, ok := before(c, *a.At)
 		if a.At = &at; !ok {
@@ -427,10 +425,7 @@ func (p *Program) oneRoot(o claim.LockOrder, depth int) (claim.LockOrder, bool) 
 		if !ok || !also {
 			continue
 		}
-		after := o.After
-		if c.Guarded {
-			after = max(after, engine.MayWait)
-		}
+		after := max(o.After, min(c.After, engine.MayWait))
 		if up, ok := p.oneRoot(claim.LockOrder{Func: c.Caller, Held: held, Taken: taken, After: after, Tests: o.Tests.With(c.Tests)}, depth+1); ok {
 			return up, true
 		}

@@ -95,7 +95,7 @@ func TestOpenConditions(t *testing.T) {
 			{Func: "p.elsewhere", Frame: other, In: "p.main"},
 		},
 		Calls: []call{
-			{Caller: "p.waiter", Callee: "p.guarded", Args: []*claim.Object{{}}, Guarded: true},
+			{Caller: "p.waiter", Callee: "p.guarded", Args: []*claim.Object{{}}, After: engine.Waits},
 			{Caller: "p.read", Callee: "p.underA", Args: []*claim.Object{{}}, Locked: true, Holds: claim.NamedLocks("p.a")},
 			{Caller: "p.write", Callee: "p.underAB", Args: []*claim.Object{{}}, Locked: true, Holds: claim.NamedLocks("p.a", "p.b")},
 			{Caller: "p.write", Callee: "p.underB", Args: []*claim.Object{{}}, Locked: true, Holds: claim.NamedLocks("p.b")},

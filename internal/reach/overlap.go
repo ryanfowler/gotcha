@@ -77,18 +77,19 @@ func (p *Program) meet(c *claim.Claim) overlap {
 // meet. meetings already leaves out the runs that have different objects, or that cannot
 // be at the same time.
 func (p *Program) shown(m meeting, use, change claim.Access) claim.Shown {
-	element, guarded := hasElement(p.syms.str(m.a.path)), m.a.guarded
+	element, after := hasElement(p.syms.str(m.a.path)), m.a.after
 	// The rule compared the locks of the two functions. The callers can also hold a lock that the other run holds.
 	excluded := m.a.held.Meets(m.b.held.With(change.Locks)) || m.b.held.Meets(use.Locks)
 	if use.Also != nil {
 		_, second := p.second(m.a, use)
-		element, guarded = element || hasElement(second), guarded || m.b.guarded
+		element, after = element || hasElement(second), max(after, m.b.after)
 	}
 	same := p.sameInstance(m.a, m.b, p.syms.str(m.a.root))
 	if use.Also != nil && same {
 		root, _ := p.second(m.a, use)
 		same = p.sameInstance(m.a, m.b, root)
 	}
+	turn := p.turns[use.Func] || p.turns[change.Func]
 	// The field tells which of the two the program does, such as a mode.
 	otherwise := m.a.from.tests.With(use.Tests).Differ(m.b.from.tests.With(change.Tests))
 	return claim.Shown{
@@ -98,7 +99,7 @@ func (p *Program) shown(m meeting, use, change claim.Access) claim.Shown {
 		claim.SameTime:     true,
 		claim.NoLock:       !excluded,
 		claim.NoGate:       !(p.gated || m.a.gated && m.b.gated) || m.a.loop != loop{} || m.b.loop != loop{},
-		claim.NoOrder:      !guarded && !otherwise && use.After == engine.NoWait && change.After == engine.NoWait,
+		claim.NoOrder:      !otherwise && !turn && max(after, use.After, change.After) == engine.NoWait,
 	}
 }
 
@@ -119,7 +120,7 @@ type object struct {
 	of          symID // see binding
 	loop        loop
 	held        claim.Locks // see binding
-	guarded     bool        // see binding
+	after       engine.Wait // see binding
 	gated       bool        // see binding
 	again       bool        // see binding
 	assumed     bool        // see binding
@@ -127,7 +128,7 @@ type object struct {
 }
 
 // free reports whether no caller can protect the object during the run.
-func (o object) free() bool { return !o.locked() && !o.guarded }
+func (o object) free() bool { return !o.locked() && o.after != engine.Waits }
 
 // locked reports whether a caller can hold a lock during the run.
 func (o object) locked() bool { return o.held != claim.NoLocks }
@@ -198,7 +199,7 @@ func (p *Program) findArrivals(at claim.Place) []arrival {
 	}
 	byObject := make(map[object]origin)
 	for b, from := range bindings {
-		o := object{of: b.of, held: b.held, guarded: b.guarded, gated: b.gated, loop: b.loop, again: b.again, single: b.single, assumed: b.assumed}
+		o := object{of: b.of, held: b.held, after: b.after, gated: b.gated, loop: b.loop, again: b.again, single: b.single, assumed: b.assumed}
 		var root, path string
 		switch {
 		case at.Object.Global != "" && b.param == noParam:
@@ -228,7 +229,7 @@ func (p *Program) findArrivals(at claim.Place) []arrival {
 			cmp.Compare(p.syms.str(a.loop.in), p.syms.str(b.loop.in)),
 			falseFirst(a.locked(), b.locked()),
 			cmp.Compare(a.held, b.held),
-			falseFirst(a.guarded, b.guarded),
+			cmp.Compare(a.after, b.after),
 			falseFirst(a.gated, b.gated),
 			falseFirst(a.again, b.again),
 			falseFirst(a.single, b.single),

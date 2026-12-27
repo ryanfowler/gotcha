@@ -1811,3 +1811,60 @@ func (e *export) check() { %s }
 		})
 	}
 }
+
+// TestReadAssumptions checks what gotcha tells about an incomplete read that has no proof.
+func TestReadAssumptions(t *testing.T) {
+	const code = `package demo
+
+import (
+	"bufio"
+	"database/sql"
+	"encoding/binary"
+	"io"
+	"net"
+	"net/http"
+	"os/exec"
+)
+
+var (
+	_ bufio.Scanner
+	_ sql.Rows
+	_ binary.ByteOrder
+	_ io.Reader
+	_ net.Conn
+	_ http.Response
+	_ exec.Cmd
+)
+
+%s
+`
+	const (
+		scan   = "for s.Scan() { n += len(s.Text()) }; return n }"
+		decode = "buf := make([]byte, 4); if _, err := c.Read(buf); err != nil { return 0 }; "
+	)
+	for _, tc := range []struct{ name, code, open string }{
+		{"a command", "func Demo(cmd *exec.Cmd) (n int) { out, _ := cmd.StdoutPipe(); s := bufio.NewScanner(out); " + scan,
+			"The command can write a line of more than 64 KB."},
+		{"a response", "func Demo(resp *http.Response) (n int) { s := bufio.NewScanner(resp.Body); " + scan,
+			"The connection can fail while the loop reads the response, or the response can have a line of more than 64 KB."},
+		{"a response with a limit", "func Demo(resp *http.Response) (n int) { s := bufio.NewScanner(resp.Body); s.Buffer(nil, 1<<20); " + scan,
+			"The connection can fail while the loop reads the response."},
+		{"rows", "func Demo(query func() *sql.Rows) (n int) { rows := query(); for rows.Next() { n++ }; return n }",
+			"The function needs all the rows."},
+		{"rows and a condition", "func Demo(query func() *sql.Rows, all bool) error { rows := query(); for rows.Next() {}; if all { return nil }; return io.EOF }",
+			"The argument all can be true at this time."},
+		{"an unknown stream", "func Demo(c net.Conn) uint32 { " + decode + "return binary.BigEndian.Uint32(buf) }",
+			"The stream can give its data in parts."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clitest.Module(t, map[string]string{"demo.go": fmt.Sprintf(code, tc.code)})
+			findings := clitest.JSONReport(t, "--enable=unchecked-iteration-error,short-read", "./...").Findings
+			if len(findings) != 1 {
+				t.Fatalf("%d findings, want 1: %+v", len(findings), findings)
+			}
+			if f := findings[0]; (f.Confidence == report.ConfidenceProven) != (tc.open == "") || strings.Join(f.Assumptions, " ") != tc.open {
+				t.Errorf("%s with the assumptions %q, want %q", f.Confidence, f.Assumptions, tc.open)
+			}
+		})
+	}
+}
