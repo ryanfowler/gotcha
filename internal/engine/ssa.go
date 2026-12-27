@@ -88,6 +88,7 @@ type Program struct {
 
 	dynOnce           sync.Once
 	ifaceMethods      map[string]bool
+	usedMethods       map[string]bool // see addUsedMethods
 	hasTypeParamIface bool
 	funcSigs          map[funcSigKey]bool
 
@@ -235,6 +236,24 @@ func (p *Program) SingleUse(fn *ssa.Function) bool {
 	return ok && p.singleUse[obj.Origin()]
 }
 
+// addUsedMethods records the methods that code can call through the interface t. all has the methods of a value that the code converts to t:
+// if a different package has the interface, or if it has no method, code can also find the other methods of the value.
+func (p *Program) addUsedMethods(t types.Type, all *types.MethodSet) {
+	if p.usedMethods == nil {
+		p.usedMethods = make(map[string]bool)
+	}
+	iface := t.Underlying().(*types.Interface)
+	for method := range iface.Methods() {
+		p.usedMethods[method.Name()] = true
+	}
+	named, ok := types.Unalias(t).(*types.Named)
+	if all != nil && (iface.NumMethods() == 0 || ok && (p.SSA == nil || named.Obj().Pkg() != p.SSA.Pkg.Pkg)) {
+		for method := range all.Methods() {
+			p.usedMethods[method.Obj().Name()] = true
+		}
+	}
+}
+
 // scanDynamicTargets inspects the package's SSA once to collect the method
 // names of all concrete types boxed into interfaces via MakeInterface and
 // the signature shapes of all functions/closures used as first-class values.
@@ -264,6 +283,7 @@ func (p *Program) scanDynamicTargets() {
 				for _, instr := range b.Instrs {
 					if mi, ok := instr.(*ssa.MakeInterface); ok {
 						t := mi.X.Type()
+						p.addUsedMethods(mi.Type(), fn.Prog.MethodSets.MethodSet(t))
 						if _, isTP := types.Unalias(t).(*types.TypeParam); isTP {
 							p.hasTypeParamIface = true
 						} else if !seenTypes[t] {
@@ -276,6 +296,9 @@ func (p *Program) scanDynamicTargets() {
 								ifaceMethods[mset.At(i).Obj().Name()] = true
 							}
 						}
+					}
+					if assert, ok := instr.(*ssa.TypeAssert); ok && types.IsInterface(assert.AssertedType) {
+						p.addUsedMethods(assert.AssertedType, nil)
 					}
 					if ci, ok := instr.(ssa.CallInstruction); ok {
 						c := ci.Common()

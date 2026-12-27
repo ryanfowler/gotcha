@@ -260,26 +260,30 @@ func isPartOf(at, place any) bool { return at != nil && at == place }
 
 // changes reports whether the call possibly changes the place.
 func (s *sources) changes(call *ssa.Call, place any) bool {
-	changers := s.r.changersOf(place)
-	if len(changers) == 0 {
+	return possiblyRuns(&call.Call, s.r.changersOf(place))
+}
+
+// possiblyRuns reports whether the call possibly runs one of the functions, which also has the callers of each one.
+func possiblyRuns(call *ssa.CallCommon, fns map[*ssa.Function]bool) bool {
+	if len(fns) == 0 {
 		return false
 	}
-	if _, ok := call.Call.Value.(*ssa.Builtin); ok {
+	if _, ok := call.Value.(*ssa.Builtin); ok {
 		return false
 	}
-	if callee := call.Call.StaticCallee(); callee != nil {
-		if changers[engine.Declared(engine.MethodOf(callee))] {
+	if callee := call.StaticCallee(); callee != nil {
+		if fns[engine.Declared(engine.MethodOf(callee))] {
 			return true
 		}
 		// A different function can call a function value that it gets.
-		return slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
+		return slices.ContainsFunc(call.Args, func(arg ssa.Value) bool {
 			fn := engine.FuncValue(arg)
-			return fn != nil && changers[engine.Declared(engine.MethodOf(fn))]
+			return fn != nil && fns[engine.Declared(engine.MethodOf(fn))]
 		})
 	}
-	key := dynamicKey(&call.Call)
-	for fn := range changers {
-		if call.Call.IsInvoke() && fn.Name() == key || !call.Call.IsInvoke() && (signatureKey(fn.Signature) == key || isExpression(fn, call.Call.Signature())) {
+	key := dynamicKey(call)
+	for fn := range fns {
+		if call.IsInvoke() && fn.Name() == key || !call.IsInvoke() && (signatureKey(fn.Signature) == key || isExpression(fn, call.Signature())) {
 			return true
 		}
 	}
@@ -297,33 +301,34 @@ func (r *Results) changersOf(place any) map[*ssa.Function]bool {
 	if known, ok := r.changers.Load(place); ok {
 		return known.(map[*ssa.Function]bool)
 	}
-	changers := make(map[*ssa.Function]bool)
-	var work []*ssa.Function
-	add := func(fn *ssa.Function) {
-		if !changers[fn] {
-			changers[fn] = true
-			work = append(work, fn)
-		}
-	}
+	var fns []*ssa.Function
 	u := r.uses()
 	for _, store := range u.stores[place] {
-		add(store.Parent())
+		fns = append(fns, store.Parent())
 	}
 	for _, put := range u.puts[place] {
-		add(put.Parent())
+		fns = append(fns, put.Parent())
 	}
 	for _, call := range u.atomics[place] {
-		add(call.Parent())
+		fns = append(fns, call.Parent())
 	}
+	changers := r.withCallers(fns)
+	r.changers.Store(place, changers)
+	return changers
+}
+
+// withCallers returns the functions, and all functions of the package that possibly run one of them.
+func (r *Results) withCallers(work []*ssa.Function) map[*ssa.Function]bool {
+	all := make(map[*ssa.Function]bool)
 	for len(work) > 0 {
 		fn := work[len(work)-1]
 		work = work[:len(work)-1]
-		for _, caller := range r.callersOf(fn) {
-			add(caller)
+		if !all[fn] {
+			all[fn] = true
+			work = append(work, r.callersOf(fn)...)
 		}
 	}
-	r.changers.Store(place, changers)
-	return changers
+	return all
 }
 
 // callersOf returns the functions with a call that possibly runs fn. A function that uses fn as a value, such as one with a literal, possibly

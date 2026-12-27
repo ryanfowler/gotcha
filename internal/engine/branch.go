@@ -238,16 +238,48 @@ func changesResult(ret *ssa.Return, i int, counts func(store *ssa.Store) bool) b
 	}
 	return slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
 		switch x := ref.(type) {
-		case *ssa.Defer:
-			return true
 		case *ssa.MakeClosure:
 			for i, captured := range x.Bindings {
 				if captured == variable && slices.ContainsFunc(*x.Fn.(*ssa.Function).FreeVars[i].Referrers(), changes) {
 					return true
 				}
 			}
+			return false
 		}
+		return givesAddress(variable, ref) && defersCode(variable.Parent())
+	})
+}
+
+// givesAddress reports whether instr, a use of the address addr, gives it to other code or keeps it: it is not a load, a store to addr, or
+// such a use of a part.
+func givesAddress(addr ssa.Value, instr ssa.Instruction) bool {
+	switch x := instr.(type) {
+	case *ssa.DebugRef:
 		return false
+	case *ssa.Store:
+		return x.Val == addr
+	case *ssa.UnOp:
+		return x.Op != token.MUL
+	case *ssa.FieldAddr, *ssa.IndexAddr:
+		part := x.(ssa.Value)
+		return slices.ContainsFunc(*part.Referrers(), func(use ssa.Instruction) bool { return givesAddress(part, use) })
+	}
+	return true
+}
+
+// defersCode reports whether fn has a deferred call that can change a variable whose address other code has. A method of the standard library
+// without an argument, such as Unlock or Close of a file, does not do this.
+func defersCode(fn *ssa.Function) bool {
+	return AnyInstr(fn, func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Defer)
+		if !ok {
+			return false
+		}
+		if builtin, ok := call.Call.Value.(*ssa.Builtin); ok {
+			return builtin.Name() != "close" && builtin.Name() != "delete"
+		}
+		callee := call.Call.StaticCallee()
+		return callee == nil || callee.Signature.Recv() == nil || len(call.Call.Args) != 1 || callee.Pkg == nil || !IsStdlibPkg(callee.Pkg.Pkg.Path())
 	})
 }
 

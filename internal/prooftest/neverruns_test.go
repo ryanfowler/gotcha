@@ -838,6 +838,164 @@ func inner(size int) {
 	}
 }
 `},
+	{name: "neveroncenone", rule: report.RuleSelfDeadlock, code: `
+type cache struct {
+	once  sync.Once
+	reset bool
+	n     int
+}
+
+func demo() { (&cache{}).open() }
+
+func (c *cache) open() {
+	if c.reset {
+		c.once.Do(c.fill)
+	}
+}
+
+func (c *cache) fill() { c.once.Do(func() { c.n++ }) }
+`},
+	{name: "neveronce", rule: report.RuleSelfDeadlock, shows: "deadlock", code: `
+type cache struct {
+	once  sync.Once
+	reset bool
+	n     int
+}
+
+func demo() { (&cache{reset: true}).open() }
+
+func (c *cache) open() {
+	if c.reset {
+		c.once.Do(c.fill)
+	}
+}
+
+func (c *cache) fill() { c.once.Do(func() { c.n++ }) }
+`},
+	{name: "neveroncelocalnone", rule: report.RuleSelfDeadlock, code: `
+func demo() { fill(false) }
+
+func fill(again bool) {
+	if again {
+		var once sync.Once
+		once.Do(func() {
+			once.Do(func() { println("filled") })
+		})
+	}
+}
+`},
+	{name: "neveroncelocal", rule: report.RuleSelfDeadlock, shows: "deadlock", code: `
+func demo() { fill(true) }
+
+func fill(again bool) {
+	if again {
+		var once sync.Once
+		once.Do(func() {
+			once.Do(func() { println("filled") })
+		})
+	}
+}
+`},
+	{name: "nevercondnone", rule: report.RuleCondWaitUnlocked, code: `
+type queue struct {
+	mu    sync.Mutex
+	ready *sync.Cond
+	block bool
+}
+
+func demo() {
+	q := &queue{}
+	q.ready = sync.NewCond(&q.mu)
+	q.next()
+}
+
+func (q *queue) next() {
+	if q.block {
+		q.ready.Wait()
+	}
+}
+`},
+	{name: "nevercond", rule: report.RuleCondWaitUnlocked, shows: "panic", code: `
+type queue struct {
+	mu    sync.Mutex
+	ready *sync.Cond
+	block bool
+}
+
+func demo() {
+	q := &queue{block: true}
+	q.ready = sync.NewCond(&q.mu)
+	q.next()
+}
+
+func (q *queue) next() {
+	if q.block {
+		q.ready.Wait()
+	}
+}
+`},
+	{name: "neverdeferaddressnone", rule: report.RuleResourceLeak, code: `
+func demo() { Run("."); Run("") }
+
+func Run(name string) {
+	names, err := namesOf(name)
+	if err != nil {
+		return
+	}
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return
+		}
+		f.Stat()
+	}
+}
+
+type clearer struct{ names *[]string }
+
+func (c clearer) run() { *c.names = nil }
+
+func namesOf(name string) (names []string, err error) {
+	c := clearer{&names}
+	defer c.run()
+	if name != "" {
+		return []string{name}, nil
+	}
+	return []string{"x"}, os.ErrInvalid
+}
+`},
+	// The address goes to other code, but the only deferred call does not change the result.
+	{name: "neverdeferaddress", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { Run("."); Run("") }
+
+func Run(name string) {
+	names, err := namesOf(name)
+	if err != nil {
+		return
+	}
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return
+		}
+		f.Stat()
+	}
+}
+
+var mu sync.Mutex
+
+func add(names *[]string, name string) { *names = append(*names, name) }
+
+func namesOf(name string) (names []string, err error) {
+	mu.Lock()
+	defer mu.Unlock()
+	add(&names, name)
+	if name != "" {
+		return []string{name}, nil
+	}
+	return names, os.ErrInvalid
+}
+`},
 }
 
 // TestCodeRuns is TestPathsOccur for neverRunsCases.

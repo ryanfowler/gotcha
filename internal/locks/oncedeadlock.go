@@ -75,7 +75,7 @@ func (ds *deadlockState) checkSyncOnceDeadlocks() {
 						{Pos: s.instr.Pos(), Label: "sync.Once.Do entered here"},
 						{Pos: innerPos, Label: "same sync.Once.Do called recursively here", Kind: report.StepConflict},
 					}
-					ds.emit(s.fi.Fn, report.RuleSelfDeadlock, innerPos, "once",
+					ds.emitAt(s.instr, report.RuleSelfDeadlock, innerPos, "once",
 						"sync.Once.Do is called recursively on the same sync.Once",
 						fmt.Sprintf("sync.Once.Do entered at %s recursively calls Do on the same sync.Once here, causing a self-deadlock",
 							ds.r.atPos(s.instr.Pos())),
@@ -119,7 +119,7 @@ func (ds *deadlockState) checkSyncOnceDeadlocks() {
 				Label: fmt.Sprintf("%s.Do called recursively here", name),
 				Kind:  report.StepConflict,
 			})
-			ds.emit(s.fi.Fn, report.RuleSelfDeadlock, uo.pos, name,
+			ds.emitAt(s.instr, report.RuleSelfDeadlock, uo.pos, name,
 				fmt.Sprintf("%s.Do is called recursively", name),
 				fmt.Sprintf("%s.Do entered at %s recursively calls %s.Do here, causing a self-deadlock",
 					name, ds.r.atPos(s.instr.Pos()), name),
