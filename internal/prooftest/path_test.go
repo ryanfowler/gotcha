@@ -2912,14 +2912,14 @@ func finish(err error) {
 	}
 }
 
-func demo() { remove("x") }
+func demo() { remove("missing", "x") }
 
-func remove(name string) (err error) {
+func remove(dir, name string) (err error) {
 	defer finish(err)
 	if name == "" {
 		return errors.New("no name")
 	}
-	c, err := newClient("missing")
+	c, err := newClient(dir)
 	if err != nil {
 		return err
 	}
@@ -3027,6 +3027,29 @@ func read(name string) int {
 	}
 	if _, err := io.ReadAll(f); err != nil {
 		return report(1)
+	}
+	f.Close()
+	return 0
+}
+`},
+	// The text of the argument ends the program.
+	{name: "stopfortext", rule: report.RuleResourceLeak, code: `
+func demo() { read(".") }
+
+func status(text string) int {
+	if strings.HasPrefix(text, "failed") {
+		os.Exit(0)
+	}
+	return len(text)
+}
+
+func read(name string) int {
+	f, err := os.Open(name)
+	if err != nil {
+		return 0
+	}
+	if _, err := io.ReadAll(f); err != nil {
+		return status("failed: " + name)
 	}
 	f.Close()
 	return 0

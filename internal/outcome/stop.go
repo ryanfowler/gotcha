@@ -295,9 +295,9 @@ func stopping(instr ssa.Instruction) (ssa.CallInstruction, bool) {
 
 // StopsAfter returns a function that reports whether an instruction after start possibly does not return on the way that a search
 // examines. A call that always runs returns in some run, because its function has a use. If the code uses a result of the call, this
-// is also true under a condition, if each run that gets to the call is on the way: the code for the result has a use. But a different
-// call that runs only under a condition, or a call that gets an error that the code then also examines, can know that this is the way
-// to the defect. start is the first block of the way.
+// is also true under a condition, if each run that gets to the call is on the way, and the arguments do not tell this to the called
+// function: the code for the result has a use. But a different call that runs only under a condition, or a call that gets an error that
+// the code then also examines, can know that this is the way to the defect. start is the first block of the way.
 func (r *Results) StopsAfter(start *ssa.BasicBlock) func(ssa.Instruction) bool {
 	always := make(map[*ssa.BasicBlock]bool)
 	return func(instr ssa.Instruction) bool {
@@ -313,7 +313,7 @@ func (r *Results) StopsAfter(start *ssa.BasicBlock) func(ssa.Instruction) bool {
 			return true
 		}
 		b := instr.Block()
-		if len(stop.Only) == 0 && start.Dominates(b) && hasUsedResult(call) && !r.neverReturns(call) {
+		if len(stop.Only) == 0 && start.Dominates(b) && hasUsedResult(call) && onlyGetsParameters(call) && !r.neverReturns(call) {
 			return false
 		}
 		runs, known := always[b]
@@ -336,6 +336,25 @@ func hasUsedResult(call ssa.CallInstruction) bool {
 			return slices.ContainsFunc(*x.Referrers(), func(use ssa.Instruction) bool { _, debug := use.(*ssa.DebugRef); return !debug })
 		}
 		return true
+	})
+}
+
+// onlyGetsParameters reports whether each argument of the call is a parameter of the calling function. Other values, also constants,
+// can tell the called function on which way it runs:
+//
+//	if err := run(); err != nil {
+//		return exitCode("failed")
+//	}
+func onlyGetsParameters(call ssa.CallInstruction) bool {
+	common := call.Common()
+	if common.IsInvoke() {
+		if _, ok := engine.Origin(common.Value).(*ssa.Parameter); !ok {
+			return false
+		}
+	}
+	return !slices.ContainsFunc(common.Args, func(arg ssa.Value) bool {
+		_, ok := engine.Origin(arg).(*ssa.Parameter)
+		return !ok
 	})
 }
 
