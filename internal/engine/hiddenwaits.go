@@ -112,8 +112,9 @@ type waiters struct {
 type lockChange struct{ takes, releases []lockName }
 
 // lockName names a lock by its field or its package variable. The locks of two objects of one
-// type have one name. It is nil if the code does not show a name.
-type lockName any
+// type have one name. If the code does not show such a name, it is a value that only the
+// function of the lock has, so no other function can release the lock.
+type lockName struct{ is any }
 
 // reachesWait is hiddenWait for the functions that findWaiters knows.
 func (p *Program) reachesWait(call ssa.CallInstruction) bool {
@@ -209,16 +210,12 @@ func (p *Program) findLockChange(fn *ssa.Function, callers map[*ssa.Function][]s
 	var change lockChange
 	if obj, ok := fn.Object().(*types.Func); ok && len(fn.Blocks) == 0 {
 		if p.waiters.foreign(obj).Locks {
-			change.takes = []lockName{nil}
+			change.takes = []lockName{{fn}}
 		}
 		p.waiters.holds[fn] = change
 		return change
 	}
-	type use struct {
-		at   ssa.Instruction
-		lock lockName
-	}
-	var takes, releases []use
+	takes, releases := make(map[lockName][]ssa.Instruction), make(map[lockName][]ssa.Instruction)
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			switch instr.(type) {
@@ -228,74 +225,90 @@ func (p *Program) findLockChange(fn *ssa.Function, callers map[*ssa.Function][]s
 			}
 			call := instr.(ssa.CallInstruction)
 			if op, ok := mutexOp(call.Common()); ok {
-				if name := nameOfLock(call.Common()); op.Acquire {
-					takes = append(takes, use{instr, name})
+				if name := nameOfLock(lockOf(call.Common())); op.Acquire {
+					takes[name] = append(takes[name], instr)
 				} else {
-					releases = append(releases, use{instr, name})
+					releases[name] = append(releases[name], instr)
 				}
 				continue
 			}
-			p.eachTarget(call, func(target *ssa.Function, _ bool) {
+			p.eachTarget(call, func(target *ssa.Function, direct bool) {
 				callers[target] = append(callers[target], call)
 				inner := p.findLockChange(target, callers)
 				for _, lock := range inner.takes {
-					takes = append(takes, use{instr, lock})
+					lock = lock.atCall(call.Common(), target, direct)
+					takes[lock] = append(takes[lock], instr)
 				}
 				for _, lock := range inner.releases {
-					releases = append(releases, use{instr, lock})
+					lock = lock.atCall(call.Common(), target, direct)
+					releases[lock] = append(releases[lock], instr)
 				}
 			})
 		}
 	}
-	for _, take := range takes {
-		if !slices.Contains(change.takes, take.lock) && staysAtReturn(take.at, func(instr ssa.Instruction) bool {
-			return slices.Contains(releases, use{instr, take.lock})
-		}) {
-			change.takes = append(change.takes, take.lock)
+	for lock, at := range takes {
+		ends := make(map[ssa.Instruction]bool, len(releases[lock]))
+		for _, release := range releases[lock] {
+			ends[release] = true
+		}
+		if stayAtReturn(at, func(instr ssa.Instruction) bool { return ends[instr] }) {
+			change.takes = append(change.takes, lock)
 		}
 	}
-	for _, release := range releases {
-		if !slices.Contains(change.releases, release.lock) && !slices.ContainsFunc(takes, func(take use) bool {
-			_, deferred := release.at.(*ssa.Defer)
-			return take.lock == release.lock && (deferred || MayPrecede(take.at, release.at, nil))
+	for lock, at := range releases {
+		if len(takes[lock]) == 0 || !slices.ContainsFunc(at, func(release ssa.Instruction) bool {
+			_, deferred := release.(*ssa.Defer)
+			return deferred || Dominates(takes[lock][0], release)
 		}) {
-			change.releases = append(change.releases, release.lock)
+			change.releases = append(change.releases, lock)
 		}
 	}
 	p.waiters.holds[fn] = change
 	return change
 }
 
-// nameOfLock returns the name of the lock of a call for which mutexOp finds an operation.
-func nameOfLock(call *ssa.CallCommon) lockName {
-	addr := receiverOf(call)
+// lockOf returns the address of the lock of a call for which mutexOp finds an operation.
+func lockOf(call *ssa.CallCommon) ssa.Value {
 	if made, ok := call.Value.(*ssa.MakeClosure); ok { // a method value
-		addr = made.Bindings[0]
+		return made.Bindings[0]
 	}
-	switch x := addr.(type) {
-	case *ssa.Global:
-		return x
-	case *ssa.FieldAddr:
-		if key, ok := ResolveFieldKey(x); ok {
-			return key
-		}
-	}
-	return nil
+	return receiverOf(call)
 }
 
-// staysAtReturn reports whether the function of the instruction at can return after it without an
-// instruction for which ends returns true. A defer statement for which it does counts too, also
-// if it always comes before at.
-func staysAtReturn(at ssa.Instruction, ends func(ssa.Instruction) bool) bool {
-	for _, b := range at.Parent().Blocks {
-		for _, instr := range b.Instrs {
-			if _, deferred := instr.(*ssa.Defer); deferred && Dominates(instr, at) && ends(instr) {
-				return false
-			}
+// nameOfLock returns the name of the lock at an address. If the field or the variable has a
+// pointer to the lock, each use loads it again, thus the name comes from the field.
+func nameOfLock(addr ssa.Value) lockName {
+	from := addr
+	if load, ok := addr.(*ssa.UnOp); ok && isLoad(load) {
+		from = load.X
+	}
+	switch x := from.(type) {
+	case *ssa.Global:
+		return lockName{x}
+	case *ssa.FieldAddr:
+		if key, ok := ResolveFieldKey(x); ok {
+			return lockName{key}
 		}
 	}
-	// through reports whether the instructions lead to the end of their block.
+	return lockName{Origin(addr)}
+}
+
+// atCall returns the name that a lock of the function target has in a function that calls it.
+func (l lockName) atCall(call *ssa.CallCommon, target *ssa.Function, direct bool) lockName {
+	if param, ok := l.is.(*ssa.Parameter); ok && direct {
+		if i := slices.Index(target.Params, param); i >= 0 && i < len(call.Args) {
+			return nameOfLock(call.Args[i])
+		}
+	}
+	return l
+}
+
+// stayAtReturn reports whether the function can return after one of the instructions, without an
+// instruction for which ends returns true. A defer statement for which it does counts too, also
+// if it always comes before.
+func stayAtReturn(at []ssa.Instruction, ends func(ssa.Instruction) bool) bool {
 	returns := false
+	// through reports whether the instructions lead to the end of their block.
 	through := func(instrs []ssa.Instruction) bool {
 		for _, instr := range instrs {
 			if ends(instr) {
@@ -307,17 +320,37 @@ func staysAtReturn(at ssa.Instruction, ends func(ssa.Instruction) bool) bool {
 		}
 		return !returns
 	}
-	b := at.Block()
-	seen := make([]bool, len(b.Parent().Blocks))
-	var work []*ssa.BasicBlock
-	if through(b.Instrs[slices.Index(b.Instrs, at)+1:]) {
-		work = append(work, b.Succs...)
+	deferredIn := func(instrs []ssa.Instruction) bool {
+		return slices.ContainsFunc(instrs, func(instr ssa.Instruction) bool {
+			_, deferred := instr.(*ssa.Defer)
+			return deferred && ends(instr)
+		})
 	}
+	// always tells which blocks have such a defer statement before them on each path.
+	always := make(map[*ssa.BasicBlock]bool)
+	var before func(b *ssa.BasicBlock) bool
+	before = func(b *ssa.BasicBlock) bool {
+		known, ok := always[b]
+		if !ok {
+			known = b.Idom() != nil && (deferredIn(b.Idom().Instrs) || before(b.Idom()))
+			always[b] = known
+		}
+		return known
+	}
+	var work []*ssa.BasicBlock
+	for _, instr := range at {
+		b := instr.Block()
+		i := slices.Index(b.Instrs, instr)
+		if !before(b) && !deferredIn(b.Instrs[:i]) && through(b.Instrs[i+1:]) {
+			work = append(work, b.Succs...)
+		}
+	}
+	seen := make(map[*ssa.BasicBlock]bool)
 	for len(work) > 0 && !returns {
 		b := work[len(work)-1]
 		work = work[:len(work)-1]
-		if !seen[b.Index] {
-			seen[b.Index] = true
+		if !seen[b] {
+			seen[b] = true
 			if through(b.Instrs) {
 				work = append(work, b.Succs...)
 			}
@@ -405,7 +438,7 @@ func (p *Program) endsHere(call ssa.CallInstruction) bool {
 // before each return.
 func unlocksToo(call ssa.CallInstruction) bool {
 	object := receiverOf(call.Common())
-	return object != nil && WorksAsLock(call.Common()) && !staysAtReturn(call, func(instr ssa.Instruction) bool {
+	return object != nil && WorksAsLock(call.Common()) && !stayAtReturn([]ssa.Instruction{call}, func(instr ssa.Instruction) bool {
 		other, ok := instr.(ssa.CallInstruction)
 		if !ok || !StartsWithWord(calledName(other.Common()), "unlock", "runlock") {
 			return false
@@ -475,6 +508,12 @@ func (p *Program) staysOwn(v ssa.Value, depth int) bool {
 		}
 		if callee = Declared(callee); len(callee.Blocks) == 0 {
 			return i == 0 && callee.Signature.Recv() != nil // such as (*sync.WaitGroup).Done
+		}
+		results := callee.Signature.Results()
+		for i := range results.Len() {
+			if t := results.At(i).Type(); canCarryPointer(t) && !types.Identical(t, types.Universe.Lookup("error").Type()) {
+				return false // the function possibly gives the object back, for example in a list
+			}
 		}
 		return depth < maxOwnDepth && i < len(callee.Params) && p.staysOwn(callee.Params[i], depth+1)
 	}
