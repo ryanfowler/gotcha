@@ -23,6 +23,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"time"
 )
@@ -43,6 +44,7 @@ var functions = map[string]func(string){
 	"canceledTwice": canceledTwice, "headHelper": headHelper, "mixedHelper": mixedHelper, "unreadPath": unreadPath,
 	"readBefore": readBefore, "requestCancel": requestCancel, "lateDefer": lateDefer, "readFailure": readFailure, "copyDiscard": copyDiscard, "copyBuffer": copyBuffer, "copyBuilder": copyBuilder,
 	"copyFails": copyFails, "copyChecked": copyChecked, "readPart": readPart, "decodeLarge": decodeLarge, "readLine": readLine,
+	"canceledLiteral": canceledLiteral, "canceledOnPath": canceledOnPath, "neverCanceled": neverCanceled, "receivedDone": receivedDone, "inHandler": inHandler, "onlyBackground": onlyBackground,
 	"readOneOfTwo": readOneOfTwo, "readChoice": readChoice, "readInHelper": readInHelper, "readInBranch": readInBranch,
 }
 
@@ -617,6 +619,67 @@ func labeled(url string) { // proven
 	_, _ = http.DefaultClient.Do(req)
 }
 
+func canceledLiteral(url string) { // none
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer func() { cancel() }()
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func canceledOnPath(url string) { // none
+	ctx, cancel := context.WithCancel(context.Background())
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode == http.StatusOK {
+		cancel()
+		return
+	}
+	resp.Body.Close()
+	cancel()
+}
+
+func neverCanceled(url string) { // proven
+	ctx, cancel := context.WithCancel(context.Background())
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		cancel()
+		return
+	}
+	if resp.StatusCode == http.StatusOK {
+		return
+	}
+	resp.Body.Close()
+	cancel()
+}
+
+func receivedDone(url string) { // none
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(10*time.Millisecond, cancel)
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	_, _ = http.DefaultClient.Do(req)
+	<-ctx.Done()
+}
+
+func inHandler(url string) { // none
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req, _ := http.NewRequestWithContext(r.Context(), "GET", url, nil)
+		_, _ = http.DefaultClient.Do(req)
+	}))
+	defer server.Close()
+	resp, err := http.Get(server.URL)
+	if err == nil {
+		resp.Body.Close()
+	}
+}
+
+func onlyBackground(url string) { askWith(context.Background(), url) }
+
+func askWith(ctx context.Context, url string) { // proven by onlyBackground
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	_, _ = http.DefaultClient.Do(req)
+}
+
 // The connections accumulate while the loop runs.
 func canceledLoop(url string) { // likely
 	for range 3 {
@@ -743,27 +806,43 @@ func TestResponsesKeepConnections(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
+	compareKept(t, responses, string(out), clitest.JSONReport(t, "--enable=http-body-leak", ".").Findings)
+}
+
+// compareKept compares the comments of the functions in source with the findings, and with output, which has a line such as "KEEPS name" for each
+// function that keeps something. For "proven by run", the function run calls the function.
+func compareKept(t *testing.T, source, output string, list []report.Finding) {
+	t.Helper()
 	findings := make(map[string]report.Finding) // by the name of the function
-	for _, f := range clitest.JSONReport(t, "--enable=http-body-leak", ".").Findings {
-		findings[f.Struct] = f
+	for _, f := range list {
+		findings[f.Struct[strings.LastIndex(f.Struct, ".")+1:]] = f
 	}
-	for line := range strings.Lines(responses) {
+	for line := range strings.Lines(source) {
 		decl, want, ok := strings.Cut(line, " // ")
-		if name, isFunc := strings.CutPrefix(decl, "func "); ok && isFunc {
-			name, _, _ = strings.Cut(name, "(")
-			want, assumption, _ := strings.Cut(strings.TrimSpace(want), ": ")
-			want, released := strings.CutSuffix(want, ", released")
-			f := findings[name]
-			if f.Confidence != want && (f.Confidence != "" || want != "none") {
-				t.Errorf("%s: the confidence is %q, want %q; assumptions %q", name, f.Confidence, want, f.Assumptions)
-			}
-			if assumption != "" && (len(f.Assumptions) != 1 || !strings.Contains(f.Assumptions[0], assumption)) {
-				t.Errorf("%s: the assumptions are %q, want only one with %q", name, f.Assumptions, assumption)
-			}
-			keeps := slices.Contains(strings.Split(string(out), "\n"), "KEEPS "+name)
-			if keeps != (want == report.ConfidenceProven) && (want != report.ConfidenceLikely || released) {
-				t.Errorf("%s: want %s, but the function keeps connections: %v", name, want, keeps)
-			}
+		name, isFunc := strings.CutPrefix(decl, "func ")
+		if !ok || !isFunc {
+			continue
+		}
+		if strings.HasPrefix(name, "(") {
+			_, name, _ = strings.Cut(name, ") ")
+		}
+		name, _, _ = strings.Cut(name, "(")
+		want, runner, _ := strings.Cut(strings.TrimSpace(want), " by ")
+		want, assumption, _ := strings.Cut(want, ": ")
+		want, released := strings.CutSuffix(want, ", released")
+		f := findings[name]
+		if f.Confidence != want && (f.Confidence != "" || want != "none") {
+			t.Errorf("%s: the confidence is %q, want %q; assumptions %q", name, f.Confidence, want, f.Assumptions)
+		}
+		if assumption != "" && (len(f.Assumptions) != 1 || !strings.Contains(f.Assumptions[0], assumption)) {
+			t.Errorf("%s: the assumptions are %q, want only one with %q", name, f.Assumptions, assumption)
+		}
+		if runner == "" {
+			runner = name
+		}
+		keeps := slices.Contains(strings.Split(output, "\n"), "KEEPS "+runner)
+		if keeps != (want == report.ConfidenceProven) && (want != report.ConfidenceLikely || released) {
+			t.Errorf("%s: want %s, but the function keeps its resource: %v", name, want, keeps)
 		}
 	}
 }

@@ -53,9 +53,10 @@ func checkResource(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, r *insp
 		c.TraceAt(call.Pos(), "resource-leak: %s from %s silent (the code refuses the key of each server)", r.Name, source)
 		return
 	}
-	c.InspectResource(fn, &a, r)
 	a.Nothing = append(a.Nothing, c.NotFoundEdges(call)...)
 	a.Endless = endlessEdges(c, fn)
+	c.InspectResource(fn, &a, r)
+	c.InspectContext(&a, r)
 	if r == inspect.WebsocketConn {
 		a.Status = http.StatusSwitchingProtocols
 	}
@@ -91,7 +92,7 @@ func checkResource(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, r *insp
 		fmt.Sprintf("the %s from %s is not closed if the function returns%s; %s", r.Name, source, where, fix),
 		evidence)
 	if f != nil {
-		for _, doubt := range c.Doubts(out.Witness) {
+		for _, doubt := range slices.Concat(a.Assumes, c.Doubts(out.Witness)) {
 			f.Assume(doubt)
 		}
 	}

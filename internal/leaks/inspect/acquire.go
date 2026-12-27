@@ -118,6 +118,12 @@ type Acquisition struct {
 	NoBody bool
 	// Outcomes tells which branches a run surely takes. If it is nil, no path has an open branch.
 	Outcomes *outcome.Results
+	// Ended is true if the value needs no release: its context ends when the function returns.
+	Ended bool
+	// Assumes has the conditions that the code does not show, but that are necessary so that nothing else releases the value.
+	Assumes []string
+	// given is the parameter with the context whose end is the only such condition, or nil.
+	given *ssa.Parameter
 }
 
 // Accumulates reports whether the function can make the call again before it releases or gives away the value of the
@@ -248,6 +254,9 @@ func (a Acquisition) LeakingReturn(fn *ssa.Function) (*ssa.Return, *leakWitness)
 }
 
 func (a Acquisition) AnalyzeLeak(fn *ssa.Function) leakOutcome {
+	if a.Ended {
+		return leakOutcome{Suppress: "disproven: the context ends when the function returns"}
+	}
 	// A deferred function that captures the variable also releases a value that
 	// the variable gets later:
 	//

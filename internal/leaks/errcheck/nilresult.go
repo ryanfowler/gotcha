@@ -348,7 +348,7 @@ func checkNilResult(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, nilRet
 		"the result of "+name+" can be nil without an error",
 		fmt.Sprintf("%s can give nil and no error, and this code then panics; examine if the result is nil, or let %s give an error", name, name),
 		append(evidence, report.Evidence{Pos: use, Label: "the code uses the value without a check", Kind: report.StepConflict}))
-	if f == nil || !c.Pass.ResultOf[NilResultAnalyzer].(nilResults).surely(c.Outcomes(), nilReturn) {
+	if f == nil || !c.Pass.ResultOf[NilResultAnalyzer].(nilResults).surely(c.Outcomes(), nilReturn) || possiblyExists(c, call, instr, maxCallers) {
 		return
 	}
 	again := func(other ssa.Instruction) bool { return other == call }
@@ -363,6 +363,90 @@ func checkNilResult(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, nilRet
 	default:
 		f.Confirm()
 	}
+}
+
+// maxCallers is the largest number of functions, each the caller of the next, that possiblyExists examines.
+const maxCallers = 3
+
+// possiblyExists reports whether the program possibly knows before the instruction use that call gives a value: different code made the value
+// or looked for it, or the name of the value comes from a place that possibly has only names of existing values:
+//
+//	if err := save(name); err != nil {
+//		return err
+//	}
+//	c, err := load(name)
+func possiblyExists(c *inspect.Checker, call ssa.CallInstruction, use ssa.Instruction, depth int) bool {
+	if depth == 0 {
+		return true
+	}
+	hasName := false // a different value can have a different name
+	for _, arg := range objectsOf(call) {
+		switch arg.Type().Underlying().(type) {
+		case *types.Pointer, *types.Interface, *types.Signature, *types.Chan:
+			continue
+		}
+		if !isInput(arg, make(map[ssa.Value]bool)) {
+			return true
+		}
+		_, fixed := arg.(*ssa.Const)
+		hasName = hasName || !fixed
+	}
+	prepares := func(instr ssa.Instruction) bool {
+		if hasName {
+			return concerns(instr, call)
+		}
+		other, ok := instr.(ssa.CallInstruction)
+		return ok && other != call && !changesNothing(other)
+	}
+	fn := call.Parent()
+	if engine.AnyInstr(fn, func(instr ssa.Instruction) bool { return prepares(instr) && engine.MayPrecede(instr, use, nil) }) {
+		return true
+	}
+	if outer := fn.Parent(); outer != nil && engine.AnyInstr(outer, prepares) {
+		return true
+	}
+	calls, known := c.Prog.CallsOf(fn)
+	return known && !slices.ContainsFunc(calls, func(call ssa.CallInstruction) bool { return !possiblyExists(c, call, call, depth-1) })
+}
+
+// isInput reports whether v can be any value: it depends only on constants, parameters, package variables, and the input of the program.
+func isInput(v ssa.Value, seen map[ssa.Value]bool) bool {
+	v = engine.Origin(v)
+	if seen[v] {
+		return true
+	}
+	seen[v] = true
+	all := func(values ...ssa.Value) bool {
+		return !slices.ContainsFunc(values, func(v ssa.Value) bool { return v != nil && !isInput(v, seen) })
+	}
+	switch x := v.(type) {
+	case *ssa.Const, *ssa.Parameter, *ssa.Global:
+		return true
+	case *ssa.UnOp:
+		return x.Op != token.ARROW && all(x.X)
+	case *ssa.BinOp:
+		return all(x.X, x.Y)
+	case *ssa.FieldAddr:
+		return all(x.X)
+	case *ssa.Field:
+		return all(x.X)
+	case *ssa.IndexAddr:
+		return all(x.X, x.Index)
+	case *ssa.Index:
+		return all(x.X, x.Index)
+	case *ssa.Slice:
+		return all(x.X, x.Low, x.High)
+	case *ssa.Convert:
+		return all(x.X)
+	case *ssa.Phi:
+		return all(x.Edges...)
+	case *ssa.Call:
+		callee := engine.CalleeOf(&x.Call)
+		return callee != nil && !x.Call.IsInvoke() && (onlyMakesText(callee) || engine.SSAFuncIs(x.Call.StaticCallee(), "os.Getenv", "flag.Arg", "(*net/http.Request).FormValue",
+			"(*net/http.Request).PostFormValue", "(*net/http.Request).PathValue", "(*net/url.URL).Query", "(net/url.Values).Get", "(net/http.Header).Get")) &&
+			all(inspect.ArgsOf(&x.Call)...)
+	}
+	return false
 }
 
 // checksOther reports whether the code between call and use compares a value with nil that has the type of v, but is not v. It can be

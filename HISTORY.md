@@ -1930,6 +1930,19 @@ The analysis changed in these ways:
   then releases the connection, also after a read error. Real servers show this. A copy to a writer that can fail is complete only after
   a success, and a JSON decoder, `bufio`, or `io.LimitReader` can leave data unread. This removed 2 false findings in tailscale. The
   rule does not report the one exception, corrupt gzip data.
+- The end of a context closes the rows of `database/sql` and rolls back its transactions, but it does not release a connection or a
+  statement. `resource-leak` and `http-body-leak` now use one search for this end. They give no finding if the function always causes the
+  end, and a proof if the context surely never ends. A test with a counting driver compares about 50 functions with what really occurs.
+- `nil-result-use` gives no proof if a caller already knows that the value exists.
+- `deferred-nil-error` is `proven` only if the deferred code surely uses the error for an effect. `lost-deferred-error` has no proof if an
+  earlier call possibly released the same object and the deferred code selects some errors. The corpus did not change.
+- One search now makes each proof. A finding is `proven` only if one run can take its complete way. The search keeps what each way
+  knows: nil checks, bools, numbers, lengths, the status of a response, `errors.Is`, and variables. It does not take a step that these
+  facts exclude. If it cannot express an earlier condition about a value, a later condition about this value gives `likely`.
+- The same search examines the functions that a call runs. A call can fail only if a run of the function gets to the failure and returns
+  the error with these arguments. A package variable, a deferred function, a wrapped error, or a loop counts only if the code shows it.
+- Each form that the search does not know gives `likely`. The 309 findings of the corpus stay, but only 85 of them are `proven`, and not
+  106: 22 proofs had no sure run, and one proof is new. Some of the 22 are real defects that the search cannot show yet.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

@@ -58,9 +58,7 @@ func checkHTTPRespCall(c *inspect.Checker, fn *ssa.Function, call *ssa.Call) {
 	got.Nothing = append(got.Nothing, c.NotFoundEdges(call)...)
 	got.NoBody = !c.GetsObject(&call.Call)
 	got.Endless = endlessEdges(c, fn)
-	if c.EndsAtReturn(call) && !got.Accumulates() {
-		return
-	}
+	known := c.InspectConnection(&got)
 	got.Outcomes = c.Outcomes()
 	ret, witness, unread := got.LeakingBody(fn, bodyVals)
 	if ret == nil {
@@ -94,7 +92,7 @@ func checkHTTPRespCall(c *inspect.Checker, fn *ssa.Function, call *ssa.Call) {
 		"HTTP response body is not closed",
 		msg,
 		evidence)
-	if doubts, known := c.ConnectionDoubts(call); f != nil && known {
-		f.Confirm(append(slices.Clone(doubts), slices.Concat(unread, c.Doubts(witness))...)...)
+	if f != nil && known {
+		f.Confirm(slices.Concat(got.Assumes, unread, c.Doubts(witness))...)
 	}
 }
