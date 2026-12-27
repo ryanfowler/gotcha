@@ -377,6 +377,12 @@ func (ds *deadlockState) emitTogether(acq *lockset.LockAcquire, later []ssa.Inst
 	return f
 }
 
+// emitAt is emit for a defect that each run with the instruction at has. It names the condition because of which no run gets to at.
+func (ds *deadlockState) emitAt(at ssa.Instruction, rule string, pos token.Pos, what, title, msg string, evidence []report.Evidence) {
+	assumptions, _ := ds.r.outcomes.Together(at)
+	assume(ds.emit(at.Parent(), rule, pos, what, title, msg, evidence), assumptions)
+}
+
 // assume adds assumptions to f, which can be nil.
 func assume(f *claim.Finding, assumptions []string) {
 	if f == nil {
