@@ -7907,6 +7907,7 @@ var pathImports = []struct {
 	{"net", "net", "_ net.Conn"},
 	{"http", "net/http", "_ http.Client"},
 	{"httptest", "net/http/httptest", "_ httptest.Server"},
+	{"url", "net/url", "_ url.URL"},
 	{"os", "os", "_ = os.Open"},
 	{"filepath", "path/filepath", "_ = filepath.Join"},
 	{"runtime", "runtime", "_ = runtime.GC"},
@@ -8322,7 +8323,7 @@ func (r *pathRuns) falseProofs(t *testing.T, name string) {
 // must be a defect that occurs. A case without a defect must have no proof.
 func TestPathsOccur(t *testing.T) {
 	t.Parallel()
-	cases := slices.Concat(pathCases, failureCases, successCases)
+	cases := slices.Concat(pathCases, failureCases, successCases, dataCases)
 	runs := newPathRuns(t, cases)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

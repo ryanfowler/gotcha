@@ -22,6 +22,10 @@ type view struct {
 	// checked reports whether only the code of the function tells about the arguments: they are then unknown.
 	checked bool
 	depth   int
+	// outer reports whether no other view started this one. active has the calls that the view examines as new questions; see gives.
+	outer  bool
+	active []*ssa.CallCommon
+	call   *ssa.CallCommon // the call that examineCall examines
 	// known has the earlier answers of canFail. An answer also depends on the depth.
 	known map[callAt]bool
 	// knows tells whether an argument fulfils a condition, if the way to the call shows it, or is nil. See success.go.
@@ -47,7 +51,7 @@ type place struct {
 // ask returns the view of the function that has the call: nobody knows its arguments. An unknown reader or writer can fail,
 // but a function or an error that the function gets possibly never does.
 func (f *failures) ask() *view {
-	v := &view{f: f, checked: true, exact: f.isComplete()}
+	v := &view{f: f, checked: true, outer: true, exact: f.isComplete()}
 	v.allows = func(need facts.FailureNeed) bool {
 		return need.Kind == facts.NeedsUnknown || need.Kind == facts.NeedsOther || need.Kind == facts.NeedsFailure
 	}
@@ -103,8 +107,25 @@ func (w *view) canFail(call *ssa.CallCommon) bool {
 	return can
 }
 
+// gives reports whether call, a call of the standard library that gives an object, can give an error. The object then works with something
+// outside of the program. The function around the call examines the error, thus this is a new question with its own depth:
+//
+//	resp, err := client.Get(url)
+//	data, err := io.ReadAll(resp.Body)
+func (w *view) gives(call *ssa.CallCommon) bool {
+	if !w.outer || slices.Contains(w.active, call) {
+		return w.canFail(call)
+	}
+	depth, active := w.depth, w.active
+	defer func() { w.depth, w.active = depth, active }()
+	w.depth, w.active = 0, append(slices.Clip(active), call)
+	return w.canFail(call)
+}
+
 // examineCall is canFail for a call that the view does not know.
 func (w *view) examineCall(call *ssa.CallCommon) bool {
+	defer func(outer *ssa.CallCommon) { w.call = outer }(w.call)
+	w.call = call
 	if call.IsInvoke() {
 		return w.methodCanFail(call)
 	}
@@ -129,7 +150,7 @@ func (w *view) anyWay(fn *ssa.Function, args ...ssa.Value) bool {
 		if !slices.ContainsFunc(way.Needs, func(need facts.FailureNeed) bool {
 			arg := argument(need.Param, fn, args)
 			if arg == nil {
-				return need.Kind == facts.NeedsFailure || need.Kind == facts.NeedsEqual
+				return need.Kind == facts.NeedsFailure || need.Kind == facts.NeedsEqual || need.Kind == facts.NeedsData
 			}
 			if need.Kind == facts.NeedsUnknown && need.Field == "" && fromStandard(fn) {
 				if isFilled(arg, w.f.r.standard()) {
@@ -197,6 +218,8 @@ func (w *view) fulfils(v ssa.Value, need facts.FailureNeed) bool {
 		return w.fails(v, need.Field, need.Method)
 	case facts.NeedsUnknown:
 		return w.unknown(v, need.Field, make(map[ssa.Value]bool))
+	case facts.NeedsData:
+		return w.isData(v)
 	}
 	if k, ok := v.(*ssa.Const); ok {
 		return (constantText(k) == need.Value) == (need.Kind == facts.NeedsEqual)
@@ -515,9 +538,10 @@ func (w *view) fails(v ssa.Value, field, method string) bool {
 		}
 		return true
 	case *ssa.Call:
-		return w.madeByCall(x, 0, field == "" && isInterface, at.field, method)
+		// The package possibly replaced the field, as in resp.Body = io.NopCloser(bytes.NewReader(data)).
+		return !w.f.isReassigned(x.Type(), at.field) && w.madeByCall(x, 0, field == "" && isInterface, at.field, method)
 	case *ssa.Extract:
-		if call, ok := x.Tuple.(*ssa.Call); ok {
+		if call, ok := x.Tuple.(*ssa.Call); ok && !w.f.isReassigned(x.Type(), at.field) {
 			return w.madeByCall(call, x.Index, field == "" && isInterface, at.field, method)
 		}
 	case *ssa.Phi:
@@ -696,7 +720,7 @@ func (w *view) madeByCall(call *ssa.Call, index int, isInterface bool, field, me
 		}
 		return returns
 	}
-	if (fromStandard(callee) || common.IsInvoke()) && w.canFail(common) {
+	if fromStandard(callee) && w.gives(common) || common.IsInvoke() && w.canFail(common) {
 		return true // such as net.Dial
 	}
 	if common.IsInvoke() {
