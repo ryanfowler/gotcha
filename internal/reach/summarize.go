@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"go/ast"
+	"go/token"
 	"go/types"
 	"maps"
 	"path/filepath"
@@ -196,6 +197,59 @@ func (s *summarizer) markDoubts(relevant map[string]bool) {
 			u.Doubt, _ = s.possibleDoubt(s.data.instrs[u.at])
 		}
 	}
+}
+
+// requestDoubts returns the doubts on the ways from the handlers that only a different package can register to the data that this package
+// changes without a lock.
+func (s *summarizer) requestDoubts() map[string]bool {
+	calls, callers := make(map[string][]string), make(map[string][]string)
+	for _, c := range s.Calls {
+		calls[c.Caller] = append(calls[c.Caller], c.Callee)
+		callers[c.Callee] = append(callers[c.Callee], c.Caller)
+	}
+	inRequest := ledTo(slices.DeleteFunc(slices.Clone(s.Serving), func(fn string) bool {
+		return !isVisible(fn) || slices.ContainsFunc(s.Entries, func(e entry) bool { return e.Func == fn })
+	}), calls)
+	asked := make(map[string]bool)
+	var users []string
+	for _, d := range s.Data {
+		if !slices.ContainsFunc(d.Uses, func(u use) bool { return u.Write && u.free() }) {
+			continue
+		}
+		for _, u := range d.Uses {
+			if u.free() && inRequest[u.Func] {
+				asked[u.Doubt] = true
+				users = append(users, u.Func)
+			}
+		}
+	}
+	leads := ledTo(users, callers)
+	for _, c := range s.Calls {
+		if inRequest[c.Caller] && leads[c.Callee] {
+			asked[c.Doubt] = true
+		}
+	}
+	return asked
+}
+
+// isVisible reports whether a different package can get the function with the ID fn: its name, or that of the function around a literal, is
+// exported.
+func isVisible(fn string) bool {
+	name := declared(fn)
+	return token.IsExported(name[strings.LastIndex(name, ".")+1:])
+}
+
+// ledTo returns the functions to which the steps lead from start, with start itself.
+func ledTo(start []string, steps map[string][]string) map[string]bool {
+	seen := make(map[string]bool)
+	work := slices.Clone(start)
+	for i := 0; i < len(work); i++ {
+		if fn := work[i]; fn != "" && !seen[fn] {
+			seen[fn] = true
+			work = append(work, steps[fn]...)
+		}
+	}
+	return seen
 }
 
 // decideDoubts asks package outcome about the possible doubts in asked, and removes the runs that never occur. It reports whether it asked
