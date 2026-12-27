@@ -1093,6 +1093,13 @@
         "why": "GetAll releases the lock and returns the map itself. Add can write the same map during the range."
       },
       {
+        "rule": "protected-data",
+        "file": "daemon/pkg/plugin/backend_linux.go",
+        "symbol": "(*Manager).List:plugin.Plugin.Enabled",
+        "code": "if enabledOnly && !p.PluginObj.Enabled {",
+        "why": "GetAll releases the lock and returns the map with the pointers to the plugins. List then reads Enabled without a lock. A request that enables or disables a plugin gets the same pointer from the map, and SetState writes Enabled under the lock."
+      },
+      {
         "rule": "resource-leak",
         "file": "daemon/internal/quota/testhelpers.go",
         "symbol": "PrepareQuotaTestImage",

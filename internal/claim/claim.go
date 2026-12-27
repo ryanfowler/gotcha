@@ -20,7 +20,7 @@ import (
 type Object struct {
 	Param  int    `json:"p,omitempty"`
 	Global string `json:"g,omitempty"` // the package variable, or "" for a parameter
-	// Path has the names of the fields, with dots between them. In package reach, the step
+	// Path has the names of the fields, with dots between them. With ObjectOf, the step
 	// "[*]" also leads to an element of a map or a slice.
 	Path string `json:"o,omitempty"`
 }
@@ -68,6 +68,12 @@ func ObjectAt(key engine.LockKey) Object {
 		return Object{Global: key.PkgPath + "." + key.Symbol, Path: key.FieldPath}
 	}
 	return Object{Param: key.ParamIdx, Path: key.FieldPath}
+}
+
+// PlaceOf names the object that v points to in fn, also an element of a map or a slice; see ObjectOf.
+func PlaceOf(fn *ssa.Function, v ssa.Value) (Place, bool) {
+	object, ok := ObjectOf(v, fn)
+	return Place{Func: FuncID(fn), Object: object}, ok
 }
 
 // PlaceAt returns the object that has the key in fn.

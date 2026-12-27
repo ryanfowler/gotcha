@@ -23,13 +23,16 @@ type schedule struct {
 	starters map[string][]call
 	entries  map[string][]entry
 	known    map[runsKey][]starting
+	tests    map[[2]string]string // see withTests
 }
 
 // incoming is a call that runs a function. recv is the path from the first
-// argument to the receiver, for a method of an embedded field.
+// argument to the receiver, for a method of an embedded field. tests has the names
+// of the fields that decide if the call runs; see testNames.
 type incoming struct {
 	call
-	recv string
+	recv  string
+	tests string
 }
 
 type runsKey struct {
@@ -63,9 +66,10 @@ func (s starting) other(x starting) bool {
 // supported looks for two separate runs that make the accesses of a claim: a
 // request or a goroutine that makes the use, with no lock held by a caller, and
 // a different one that makes a change. Each run must get the object from the
-// object that it starts with, or from a package variable, through fields only. A
-// program seldom has two such objects of one type. This is weaker than
-// proof, which shows that the two runs start with the same object.
+// object that it starts with, or from a package variable. A program seldom has
+// two such objects of one type. This is weaker than proof, which shows that the
+// two runs start with the same object, and that they use the same element of a
+// map or a slice.
 //
 // It gives no support if the code shows an order or a single owner:
 //
@@ -81,7 +85,8 @@ func (s starting) other(x starting) bool {
 //   - The access is a part of the start of the program; see prepares.
 //
 // One of the two runs can also be the call of a client; see besideClient. The result then
-// has an assumption, which replaces the one of the rule.
+// has an assumption, which replaces the one of the rule. If a run gets the object from a
+// map or a slice, the finding also assumes that the two runs use the same element.
 //
 // If the changes are atomic operations, the run of the change can be unknown: the
 // code itself tells that a different run makes it.
@@ -101,7 +106,7 @@ func (p *Program) supported(c *claim.Claim) (overlap, bool) {
 			}
 			changes := p.runs(w.Place, true)
 			if w.Atomic && !u.client && !slices.ContainsFunc(changes, func(x starting) bool { return !x.client }) {
-				return overlap{evidence: claim.Support, use: p.run(u.fn, u.goroutine)}, true
+				return overlap{evidence: claim.Support, use: p.run(u.fn, u.goroutine), element: u.element()}, true
 			}
 			for _, x := range changes {
 				if u.client || x.client {
@@ -113,17 +118,20 @@ func (p *Program) supported(c *claim.Claim) (overlap, bool) {
 						client, g = x, u
 					}
 					found = true
-					withClient = overlap{evidence: claim.Support, use: u.run(p), change: x.run(p), open: []string{assumesClient(client, g)}}
+					withClient = overlap{evidence: claim.Support, use: u.run(p), change: x.run(p), open: []string{assumesClient(client, g)}, element: u.element()}
 					continue
 				}
 				if u.other(x) && !p.runners().follows(u, x, x.goroutine && !p.loops[u.fn]) && !p.runners().follows(x, u, false) {
-					return overlap{evidence: claim.Support, use: p.run(u.fn, u.goroutine), change: p.run(x.fn, x.goroutine)}, true
+					return overlap{evidence: claim.Support, use: p.run(u.fn, u.goroutine), change: p.run(x.fn, x.goroutine), element: u.element() || x.element()}, true
 				}
 			}
 		}
 	}
 	return withClient, found
 }
+
+// element reports whether the run gets the object from a map or a slice.
+func (s starting) element() bool { return claim.HasElement(s.object.Path) }
 
 // run returns the run that starts at s.
 func (s starting) run(p *Program) run {
@@ -161,6 +169,7 @@ func (p *Program) newSchedule() *schedule {
 		starters: make(map[string][]call),
 		entries:  make(map[string][]entry),
 		known:    make(map[runsKey][]starting),
+		tests:    make(map[[2]string]string),
 	}
 	for _, e := range p.entries {
 		s.entries[e.Func] = append(s.entries[e.Func], e)
@@ -176,6 +185,7 @@ func (p *Program) newSchedule() *schedule {
 				}
 				callees = dispatch[key]
 			}
+			tests := testNames(c.Tests)
 			for _, callee := range callees {
 				if callee.Func == "" {
 					continue
@@ -187,7 +197,7 @@ func (p *Program) newSchedule() *schedule {
 					if c.Kept {
 						c.Locked, c.Holds = true, ""
 					}
-					s.callers[callee.Func] = append(s.callers[callee.Func], incoming{c, callee.Path})
+					s.callers[callee.Func] = append(s.callers[callee.Func], incoming{c, callee.Path, tests})
 				}
 			}
 		}
@@ -314,7 +324,7 @@ func (p *Program) runs(a claim.Place, locked bool) []starting {
 				continue
 			}
 			from, ok := before(c, at.Object)
-			next := step{claim.Place{Func: c.Caller, Object: from}, max(at.after, c.After), withTests(at.tests, c.Tests)}
+			next := step{claim.Place{Func: c.Caller, Object: from}, max(at.after, c.After), s.withTests(at.tests, c.tests)}
 			if !ok || seen[next] || ways[next.Place] == 0 && objects[c.Caller] >= maxObjects || ways[next.Place] >= maxWays {
 				continue
 			}
@@ -355,9 +365,9 @@ func (p *Program) starts(a claim.Place, locked bool) []starting {
 		if a.Object.Global != "" {
 			run.object = root{Type: "var " + a.Object.Global, Path: a.Object.Path}
 		} else if i := a.Object.Param; i < len(frame) && frame[i].Type != "" {
-			run.object = root{Type: frame[i].Type, Path: join(frame[i].Path, a.Object.Path)}
+			run.object = root{Type: frame[i].Type, Path: claim.Join(frame[i].Path, a.Object.Path)}
 		}
-		if run.object.Type != "" && !hasElement(run.object.Path) {
+		if run.object.Type != "" {
 			out = append(out, run)
 		}
 	}
@@ -391,8 +401,8 @@ func before(c incoming, o claim.Object) (claim.Object, bool) {
 	}
 	from := *c.Args[o.Param]
 	if o.Param == 0 {
-		from.Path = join(from.Path, c.recv)
+		from.Path = claim.Join(from.Path, c.recv)
 	}
-	from.Path = join(from.Path, o.Path)
+	from.Path = claim.Join(from.Path, o.Path)
 	return from, !tooLong(from.Path)
 }

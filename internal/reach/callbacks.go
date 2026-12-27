@@ -169,7 +169,7 @@ func (s *summarizer) launch(c call, target callback, run facts.CallbackRun, at s
 	}
 	c.Args = make([]*claim.Object, len(target.args))
 	for i, value := range target.args {
-		if object, ok := objectOf(value, at.Parent()); ok && refers(value.Type()) {
+		if object, ok := claim.ObjectOf(value, at.Parent()); ok && claim.Refers(value.Type()) {
 			c.Args[i] = &object
 		}
 	}

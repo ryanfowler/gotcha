@@ -817,7 +817,7 @@ func (p *Program) findShared() {
 			} else if v := c.First; v != nil && v.Global != "" {
 				to.first = p.variable("var "+v.Global, v.Path)
 			} else if v != nil && int32(v.Param) == s.b.param {
-				to.first = p.variable(p.syms.str(s.b.root), join(basePath, v.Path))
+				to.first = p.variable(p.syms.str(s.b.root), claim.Join(basePath, v.Path))
 			}
 			from := from
 			from.tests = c.Tests
@@ -839,7 +839,7 @@ func (p *Program) findShared() {
 				}
 				path := arg.Path
 				if i == 0 {
-					path = join(path, recv)
+					path = claim.Join(path, recv)
 				}
 				if arg.Global != "" && s.b.param == noParam {
 					next := to
@@ -847,7 +847,7 @@ func (p *Program) findShared() {
 					bind(calleeID, next, from)
 				} else if arg.Global == "" && int32(arg.Param) == s.b.param {
 					next := to
-					next.param, next.path = int32(i), p.syms.id(join(basePath, path))
+					next.param, next.path = int32(i), p.syms.id(claim.Join(basePath, path))
 					bind(calleeID, next, from)
 				}
 			}
@@ -857,7 +857,7 @@ func (p *Program) findShared() {
 
 // variable names the variable at a path from root, if this is one variable for each object at root.
 func (p *Program) variable(root, path string) variableID {
-	if hasElement(path) {
+	if claim.HasElement(path) {
 		return variableID{}
 	}
 	root, path = p.nearest(root, path)
@@ -941,6 +941,9 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 						answered = claim.AssumesWriter
 					}
 					f.ShowRuns(text, answered, o.open)
+				}
+				if o.element {
+					f.Assume(claim.SameElement.String())
 				}
 				if o.use.goroutine && f.Exposure == report.ExposureLibrary {
 					f.Exposure = report.ExposureBackground

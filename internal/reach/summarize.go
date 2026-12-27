@@ -313,6 +313,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 		if (site.Async || s.starts(site.Instr.Common().StaticCallee())) && !ifLastUser(site.Instr) {
 			s.handOver(&c, site.Instr)
 		}
+		c.Fails = !site.Async && failsAfter(site.Instr)
 		s.arguments(c, fi, site.Instr, called)
 		s.call(c, fi, site, called)
 	}
@@ -378,6 +379,38 @@ func (s *summarizer) starts(fn *ssa.Function) bool {
 	return s.starting[fn]
 }
 
+// failsAfter reports whether the function of call returns pointers, but only nil in each return after call.
+func failsAfter(call ssa.CallInstruction) bool {
+	if _, ok := call.(*ssa.Call); !ok {
+		return false // a deferred call runs at each return
+	}
+	var fails, gives []*ssa.Return // the returns with only nil, and with a different pointer
+	for _, b := range call.Parent().Blocks {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok {
+			continue
+		}
+		pointers, nils := 0, 0
+		for i, result := range ret.Results {
+			if _, ok := result.Type().Underlying().(*types.Pointer); ok {
+				pointers++
+				if engine.IsNilConst(engine.ReturnedValue(ret, i)) {
+					nils++
+				}
+			}
+		}
+		switch {
+		case pointers > nils:
+			gives = append(gives, ret)
+		case pointers > 0:
+			fails = append(fails, ret)
+		}
+	}
+	// Most functions have no return that fails. The search for a path costs more than the look at the results.
+	follows := func(ret *ssa.Return) bool { return engine.MayPrecede(call, ret, nil) }
+	return len(fails) > 0 && !slices.ContainsFunc(gives, follows) && slices.ContainsFunc(fails, follows)
+}
+
 // handOver sets Leaves, Results, and Returned of the call c at site.
 func (s *summarizer) handOver(c *call, site ssa.CallInstruction) {
 	add := func(list *[]handedBack, h handedBack) {
@@ -387,7 +420,7 @@ func (s *summarizer) handOver(c *call, site ssa.CallInstruction) {
 	}
 	for _, b := range site.Parent().Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !ok || !engine.MayPrecede(site, ret, nil) || s.prog.WaitsAtReturn(ret) {
+		if !ok || !engine.MayPrecede(site, ret, nil) || s.prog.WaitsAfter(site, ret) {
 			continue
 		}
 		c.Leaves, s.leaves[site.Parent()] = true, true
@@ -399,7 +432,7 @@ func (s *summarizer) handOver(c *call, site ssa.CallInstruction) {
 					add(&c.Results, back)
 				}
 				for j, arg := range site.Common().Args {
-					if refers(arg.Type()) && sourceOf(arg) == from && bornAt(arg, site) {
+					if claim.Refers(arg.Type()) && sourceOf(arg) == from && bornAt(arg, site) {
 						back.In = j
 						if back.Path == "" {
 							back.Type = typeName(arg.Type())
@@ -493,7 +526,7 @@ func returnedIn(v ssa.Value) iter.Seq2[source, handedBack] {
 			if !ok {
 				continue
 			}
-			name, ok := fieldName(engine.Deref(cell.Type()), field.Field)
+			name, ok := claim.FieldName(engine.Deref(cell.Type()), field.Field)
 			if !ok {
 				continue
 			}
@@ -541,7 +574,7 @@ func (s *summarizer) shares(fi *lockset.FuncInfo) {
 		}
 	}
 	for i, param := range fi.Fn.Params {
-		if refers(param.Type()) && (len(ends) == 0 || slices.ContainsFunc(ends, func(end ssa.Instruction) bool { return !fi.NewIfParamAt(i, param, end) })) {
+		if claim.Refers(param.Type()) && (len(ends) == 0 || slices.ContainsFunc(ends, func(end ssa.Instruction) bool { return !fi.NewIfParamAt(i, param, end) })) {
 			s.Shares[id] = append(s.Shares[id], i)
 		}
 	}
@@ -571,11 +604,11 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 	last := 0
 	for i, arg := range args {
 		var obj *claim.Object
-		if o, ok := objectOf(arg, site.Caller); ok && refers(arg.Type()) {
+		if o, ok := claim.ObjectOf(arg, site.Caller); ok && claim.Refers(arg.Type()) {
 			obj, last = &o, i+1
 		}
 		c.Args = append(c.Args, obj)
-		if _, deferred := site.Instr.(*ssa.Defer); deferred || !refers(arg.Type()) {
+		if _, deferred := site.Instr.(*ssa.Defer); deferred || !claim.Refers(arg.Type()) {
 			continue
 		}
 		if site.Async {
@@ -653,7 +686,7 @@ func rootsOf(starter *ssa.Function, args []ssa.Value, at ssa.Instruction) []root
 	params := engine.Frame(starter).Params
 	for _, arg := range args {
 		r := root{Type: typeName(arg.Type()), Of: valueName(arg, launch{at, true})}
-		if o, ok := objectOf(arg, starter); ok && r.Type != "" {
+		if o, ok := claim.ObjectOf(arg, starter); ok && r.Type != "" {
 			if o.Global != "" {
 				r = root{Type: "var " + o.Global, Path: o.Path}
 			} else {
@@ -678,16 +711,6 @@ func (s *summarizer) sharedFrame(start ssa.CallInstruction, fn *ssa.Function, fr
 		}
 	}
 	return shared
-}
-
-// refers reports whether a value of type t leads to an object that other code
-// can share.
-func refers(t types.Type) bool {
-	switch t.Underlying().(type) {
-	case *types.Pointer, *types.Interface, *types.Map, *types.Slice, *types.Struct:
-		return true // the copy of a struct has the same maps and pointers
-	}
-	return false
 }
 
 // methodKey names a method by the things that decide whether a type has it. The
@@ -979,7 +1002,7 @@ func (s *summarizer) connection(store *ssa.Store) {
 // typeName names the type of a shared object, or returns "" for a value that
 // each run has for itself.
 func typeName(t types.Type) string {
-	if !refers(t) || isController(engine.Deref(t)) {
+	if !claim.Refers(t) || isController(engine.Deref(t)) {
 		return ""
 	}
 	return nameOf(engine.Deref(t))

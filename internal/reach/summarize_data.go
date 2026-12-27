@@ -300,7 +300,7 @@ func (d *data) extend(fi *lockset.FuncInfo, call *ssa.Call, locks guards) {
 	if s, ok := call.Call.Args[0].(*ssa.Slice); ok && s.Max != nil {
 		return
 	}
-	object, ok := objectOf(call.Call.Args[0], fi.Fn)
+	object, ok := claim.ObjectOf(call.Call.Args[0], fi.Fn)
 	slice := variableName(call.Call.Args[0])
 	point, known := fi.PointAt(call)
 	if !ok || slice == "" || !known || object.Path == "" && object.Global == "" || assignsBack(call, object, map[ssa.Value]bool{}) {
@@ -347,11 +347,11 @@ func variableParts(v ssa.Value) (owner any, last string) {
 	case *ssa.Global:
 		return x, x.Name()
 	case *ssa.FieldAddr:
-		if name, ok := fieldName(engine.Deref(x.X.Type()), x.Field); ok {
+		if name, ok := claim.FieldName(engine.Deref(x.X.Type()), x.Field); ok {
 			return engine.Deref(x.X.Type()), name
 		}
 	case *ssa.Field:
-		if name, ok := fieldName(x.X.Type(), x.Field); ok {
+		if name, ok := claim.FieldName(x.X.Type(), x.Field); ok {
 			return x.X.Type(), name
 		}
 	}
@@ -367,11 +367,11 @@ func assignsBack(v ssa.Value, object claim.Object, seen map[ssa.Value]bool) bool
 	for _, ref := range *v.Referrers() {
 		switch x := ref.(type) {
 		case *ssa.Store:
-			if o, ok := objectOf(x.Addr, x.Parent()); ok && o == object {
+			if o, ok := claim.ObjectOf(x.Addr, x.Parent()); ok && o == object {
 				return true
 			}
 		case *ssa.MapUpdate:
-			if o, ok := objectOf(x.Map, x.Parent()); ok && join(o.Path, element) == object.Path {
+			if o, ok := claim.ObjectOf(x.Map, x.Parent()); ok && claim.Join(o.Path, claim.Element) == object.Path {
 				return true
 			}
 		case *ssa.Call: // another append
@@ -428,7 +428,7 @@ func (d *data) function(fi *lockset.FuncInfo, locks guards) {
 			engine.IsSyncPrimitive(t.Var.Type()) || engine.IsSelfLocking(t.Var.Type()) {
 			continue
 		}
-		object, ok := objectOf(t.Addr.X, fi.Fn)
+		object, ok := claim.ObjectOf(t.Addr.X, fi.Fn)
 		if !ok || isCopy(t.Addr.X) {
 			continue
 		}
@@ -703,4 +703,19 @@ func changesMap(instr ssa.Instruction) bool {
 		return ok && (b.Name() == "delete" || b.Name() == "clear" && engine.IsMap(x.Call.Args[0].Type()))
 	}
 	return false
+}
+
+// isCopy reports whether addr is a part of a local copy of a struct. Other
+// goroutines do not see a change of the copy.
+func isCopy(addr ssa.Value) bool {
+	for {
+		switch x := addr.(type) {
+		case *ssa.FieldAddr:
+			addr = x.X
+		case *ssa.Alloc:
+			return true
+		default:
+			return false
+		}
+	}
 }

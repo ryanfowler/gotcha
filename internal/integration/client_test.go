@@ -99,6 +99,9 @@ func TestClientRuns(t *testing.T) {
 			"A client calls (*server.Server).Stop while the goroutine that server.New started"},
 		{"a flag that only the method sets", clientNew + clientListen + "\nfunc (s *Server) Shutdown() { s.mu.Lock(); defer s.mu.Unlock(); if s.started { return }; s.started = true; s.stop = true }\n",
 			"A client calls (*server.Server).Shutdown"},
+		{"a constructor that sets the flag only before it fails", strings.Replace(strings.Replace(usual, "\treturn s\n", "\tif l == nil {\n\t\ts.Shutdown()\n\t\treturn nil\n\t}\n\treturn s\n", 1), "s.stop = true;", "if s.started { return }; s.started = true; s.stop = true;", 1),
+			"A client calls (*server.Server).Shutdown"},
+		{"a wait before the start", strings.Replace(usual, "go s.listen()", "<-s.ready\n\tgo s.listen()", 1), "that server.New started"},
 		{"a test of a channel", strings.Replace(clientNew, "l: l, ", "l: l, done: make(chan struct{}), ", 1) + clientListen +
 			"\nfunc (s *Server) closed() bool { select { case <-s.done: return true; default: return false } }\nfunc (s *Server) Shutdown() { if s.closed() { return }; s.mu.Lock(); s.stop = true; s.mu.Unlock() }\n",
 			"A client calls (*server.Server).Shutdown"},
@@ -148,6 +151,7 @@ func TestClientRuns(t *testing.T) {
 			"func (s *Server) Shutdown() { if s.started { return }; s.mu.Lock(); s.stop = true; s.mu.Unlock() }\n", ""},
 		{"a flag that a function literal of the constructor sets", strings.Replace(clientNew, "go s.listen()", "set := func() { s.started = true }; set(); go s.listen()", 1) + clientListen +
 			"\nfunc (s *Server) Shutdown() { if s.started { return }; s.mu.Lock(); s.stop = true; s.mu.Unlock() }\n", ""},
+		{"a flag that a method sets before the constructor returns the object", strings.Replace(strings.Replace(usual, "\treturn s\n", "\ts.Shutdown()\n\treturn s\n", 1), "s.stop = true;", "if s.started { return }; s.started = true; s.stop = true;", 1), ""},
 		{"a method that panics after the start", strings.Replace(started, "go s.listen()", "s.started = true; go s.listen()", 1) + clientListen +
 			"\nfunc (s *Server) Shutdown() { if s.started { panic(\"started\") }; s.end() }\nfunc (s *Server) end() { s.mu.Lock(); s.stop = true; s.mu.Unlock() }\n", ""},
 		{"a test of a flag that the client possibly sets before Start", started + clientListen +

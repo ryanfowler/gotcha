@@ -142,6 +142,14 @@ func (a *dataAccess) object() ssa.Value {
 	return a.base
 }
 
+// place names the object that the access uses for the whole program: the owner, or an element of a map or a slice.
+func (a *dataAccess) place() (claim.Place, bool) {
+	if key, ok := a.owner(); ok {
+		return claim.PlaceAt(a.fi.Fn, key), true
+	}
+	return claim.PlaceOf(a.fi.Fn, a.object())
+}
+
 // owner names the object that the access uses in the frame of its function. If a function such as this one gives the map or the
 // slice whose contents the access uses, the object is the one with the field:
 //

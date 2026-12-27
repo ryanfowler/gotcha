@@ -27,9 +27,9 @@ func valueName(v ssa.Value, l launch) string {
 	}
 	name := claim.FuncID(fn) + "#" + v.Name()
 	var made *ssa.BasicBlock
-	if object, ok := objectOf(v, fn); ok {
+	if object, ok := claim.ObjectOf(v, fn); ok {
 		if object.Global != "" {
-			return "var " + join(object.Global, object.Path)
+			return "var " + claim.Join(object.Global, object.Path)
 		}
 		name = fmt.Sprintf("%s#%d.%s", claim.FuncID(engine.Frame(fn)), object.Param, object.Path)
 	} else if instr, ok := v.(ssa.Instruction); ok {
