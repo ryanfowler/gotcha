@@ -28,7 +28,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/suite"
 )
 
-const cacheSchemaVersion = "gotcha-cache-v66"
+const cacheSchemaVersion = "gotcha-cache-v67"
 
 const (
 	factsFileMagic = "GTFA"

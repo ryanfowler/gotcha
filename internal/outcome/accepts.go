@@ -12,57 +12,48 @@ import (
 	"time"
 
 	"golang.org/x/tools/go/ssa"
-
-	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
-// This file is about texts with a constant part. A function that reads a value from such a text possibly never succeeds:
+// This file is about texts with a constant part. A function that reads a value from such a text possibly never succeeds, see refused.go:
 //
 //	port, err := strconv.Atoi("x" + name)
 
 // samples are the texts for the parts that the program does not know. A text with one of them shows that a run can succeed.
 var samples = []string{"", "0", "a", "127.0.0.1"}
 
-// acceptsText reports whether fn, one of the readers, can give no error for the text in args. A text without a constant part can have each
-// value.
-func acceptsText(fn *ssa.Function, args []ssa.Value) bool {
-	text := argument(textOf(fn), fn, args)
+// acceptsText reports whether fn, one of the readers, or of the functions that need a name, can give no error for the text in args. A
+// text without a constant part can have each value. sourceOf gives the source of a part of the text.
+func acceptsText(fn *ssa.Function, args []ssa.Value, sourceOf func(ssa.Value) ssa.Value) bool {
+	at := textOf(fn)
+	if i, ok := nameParams[fn.String()]; ok {
+		at = i
+	}
+	text := argument(at, fn, args)
 	if text == nil {
 		return true
 	}
-	if _, isConstant := textWith(text, ""); !isConstant {
+	if _, isConstant := textWith(text, "", sourceOf); !isConstant {
 		return true
 	}
 	return slices.ContainsFunc(samples, func(sample string) bool {
-		complete, _ := textWith(text, sample)
+		complete, _ := textWith(text, sample, sourceOf)
 		return reads(fn, args, complete)
 	})
 }
 
-// isRejected reports whether cond needs, for the result holds, the success of a call that possibly accepts no text of this form.
-func isRejected(cond ssa.Value, holds bool) bool {
-	cond, holds = engine.PeelNot(cond, holds)
-	test, ok := errorTestOf(cond)
-	if !ok || !test.isNil || holds != (test.op == token.EQL) {
-		return false
-	}
-	call := callOf(lastValue(test.err))
-	return call != nil && call.Call.StaticCallee() != nil && !acceptsText(call.Call.StaticCallee(), call.Call.Args)
-}
-
 // textWith returns the text v with the sample in the place of each part that is not constant, and whether v has a constant part.
-func textWith(v ssa.Value, sample string) (text string, isConstant bool) {
-	switch x := v.(type) {
+func textWith(v ssa.Value, sample string, sourceOf func(ssa.Value) ssa.Value) (text string, isConstant bool) {
+	switch x := sourceOf(v).(type) {
 	case *ssa.Const:
 		return constantString(x)
 	case *ssa.Convert:
-		return textWith(x.X, sample)
+		return textWith(x.X, sample, sourceOf)
 	case *ssa.ChangeType:
-		return textWith(x.X, sample)
+		return textWith(x.X, sample, sourceOf)
 	case *ssa.BinOp:
 		if x.Op == token.ADD {
-			left, first := textWith(x.X, sample)
-			right, second := textWith(x.Y, sample)
+			left, first := textWith(x.X, sample, sourceOf)
+			right, second := textWith(x.Y, sample, sourceOf)
 			return left + right, first || second
 		}
 	}
@@ -109,7 +100,8 @@ func reads(fn *ssa.Function, args []ssa.Value, text string) bool {
 	case "time.ParseDuration":
 		_, err = time.ParseDuration(text)
 	default:
-		return false
+		_, isNamed := nameParams[fn.String()]
+		return isNamed && text != ""
 	}
 	return err == nil
 }

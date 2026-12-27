@@ -35,7 +35,7 @@ type callFact struct {
 
 // chain has the calls that lead to a function, the last one first, and what a run then knows.
 type chain struct {
-	calls []*ssa.CallCommon
+	calls []ssa.CallInstruction
 	in    []*ssa.Function // that each of the calls runs
 	facts []callFact
 }
@@ -65,7 +65,7 @@ func (r *Results) chainsTo(fn *ssa.Function) []chain {
 			if caller == fn || slices.Contains(c.in, caller) {
 				continue // a different call starts the recursion
 			}
-			next := chain{append(slices.Clip(c.calls), call.Common()), append(slices.Clip(c.in), fn), nil}
+			next := chain{append(slices.Clip(c.calls), call), append(slices.Clip(c.in), fn), nil}
 			next.facts = slices.Concat(c.facts, r.factsAt(call, next))
 			if !add(caller, next) {
 				return false
@@ -78,6 +78,14 @@ func (r *Results) chainsTo(fn *ssa.Function) []chain {
 	}
 	r.chains.Store(fn, chains)
 	return chains
+}
+
+// runsOf is chainsTo, but has a chain without calls if there is none: the function itself then tells about its runs.
+func (r *Results) runsOf(fn *ssa.Function) []chain {
+	if chains := r.chainsTo(fn); len(chains) > 0 {
+		return chains
+	}
+	return []chain{{}}
 }
 
 // factsAt returns what a run knows at the call, the last one of the chain c.
@@ -175,25 +183,33 @@ func (r *Results) outerOf(c chain, fn *ssa.Function, all []any) []any {
 	return origins
 }
 
-// argument returns the value that the calls of the chain give to the parameter x, or nil.
-func (c chain) argument(x *ssa.Parameter) ssa.Value {
+// given returns the value that the calls of the chain give to the parameter x, and the call that does, or nil.
+func (c chain) given(x *ssa.Parameter) (ssa.Value, ssa.CallInstruction) {
 	i := slices.Index(c.in, x.Parent())
 	if i < 0 {
+		return nil, nil
+	}
+	args, at := c.calls[i].Common().Args, slices.Index(x.Parent().Params, x)
+	if c.calls[i].Common().IsInvoke() || at >= len(args) {
+		return nil, nil
+	}
+	return args[at], c.calls[i]
+}
+
+// argument is given for a value that is not a constant.
+func (c chain) argument(x *ssa.Parameter) ssa.Value {
+	arg, _ := c.given(x)
+	if _, isConst := arg.(*ssa.Const); isConst {
 		return nil
 	}
-	call, ok := c.calls[i], false
-	at := slices.Index(x.Parent().Params, x)
-	if ok = !call.IsInvoke() && at < len(call.Args); !ok {
-		return nil
-	}
-	if _, isConst := call.Args[at].(*ssa.Const); isConst {
-		return nil
-	}
-	return call.Args[at]
+	return arg
 }
 
 // permits reports whether the branch of the called function can have the result holds in a run with the facts of the chain.
 func (r *Results) permits(c chain, branch *ssa.If, holds bool) bool {
+	if r.needsRefused(c, branch.Cond, holds) {
+		return false
+	}
 	if len(c.facts) == 0 {
 		return true
 	}
@@ -285,7 +301,7 @@ func (r *Results) sameInChain(c chain, a, b ssa.Value) bool {
 // excludes returns the first condition of a run to the instruction to that no call of its function permits, or nil.
 func (r *Results) excludes(to ssa.Instruction) *Open {
 	var open *Open
-	for _, c := range r.chainsTo(to.Parent()) {
+	for _, c := range r.runsOf(to.Parent()) {
 		excluded := r.excludedAt(c, to)
 		if excluded == nil {
 			return nil
@@ -311,7 +327,11 @@ func (r *Results) excludedAt(c chain, to ssa.Instruction) *Open {
 func underCallers[M comparable](r *Results, w Way, start M, steps Steps[M], found *Found) *Found {
 	var open *Open
 	b := w.Start.Block
-	for _, c := range r.chainsTo(b.Parent()) {
+	path := found.Path
+	if w.Begin != nil {
+		path = append([]*ssa.BasicBlock{w.Begin[0]}, path...)
+	}
+	for _, c := range r.runsOf(b.Parent()) {
 		if excluded := r.excludedAt(c, b.Instrs[0]); excluded != nil {
 			open = excluded
 			continue
@@ -331,8 +351,8 @@ func underCallers[M comparable](r *Results, w Way, start M, steps Steps[M], foun
 			}
 			return can
 		}
-		for i := 1; i < len(found.Path) && blocked == nil; i++ {
-			if from, to := found.Path[i-1], found.Path[i]; slices.Contains(from.Succs, to) && !permits(from, to) {
+		for i := 1; i < len(path) && blocked == nil; i++ {
+			if from, to := path[i-1], path[i]; slices.Contains(from.Succs, to) && !permits(from, to) {
 				blocked = &Open{Branch: from.Instrs[len(from.Instrs)-1].(*ssa.If), Holds: from.Succs[0] == to}
 			}
 		}

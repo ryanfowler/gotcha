@@ -130,17 +130,12 @@ func walkAlone[M comparable](r *Results, w Way, start M, steps Steps[M]) *Found 
 }
 
 // doubtAround returns a condition around the place that possibly excludes each run, or nil. It is a loop if a condition before the loop
-// possibly tells that the list has no element, or the test of an error if the call possibly accepts no text of this form:
+// possibly tells that the list has no element:
 //
 //	if len(s.items) > 0 {
 //		return nil
 //	}
 //	for _, item := range s.items { // no iteration
-//
-//	port, err := strconv.Atoi("x" + name)
-//	if err != nil {
-//		return err
-//	}
 func (r *Results) doubtAround(at Place) *Open {
 	var open *Open
 	engine.Conditions(at.Block.Instrs[0], func(branch *ssa.If, holds bool) {
@@ -149,7 +144,7 @@ func (r *Results) doubtAround(at Place) *Open {
 		}
 		_, list := iterationOf(branch.Cond)
 		isLoop := list != nil || slices.Contains([]string{"for.body", "rangeint.body"}, branch.Block().Succs[0].Comment)
-		if isLoop && holds && r.isExaminedLoop(branch) || isRejected(branch.Cond, holds) {
+		if isLoop && holds && r.isExaminedLoop(branch) {
 			open = &Open{Branch: branch, Holds: holds}
 		}
 	})

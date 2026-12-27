@@ -84,7 +84,7 @@ func (f *failures) successOf(fn *ssa.Function) success {
 
 // findSuccess looks for a run of fn that surely gives no error, for a call in the view. allows tells which conditions the arguments fulfil.
 func (w *view) findSuccess(fn *ssa.Function, allows func(need facts.FailureNeed) bool) bool {
-	inner := &view{f: w.f, fn: fn, depth: w.depth + 1, exact: w.exact && w.depth < maxExactDepth, allows: allows}
+	inner := &view{f: w.f, fn: fn, depth: w.depth + 1, exact: w.exact && w.depth < maxExactDepth, allows: allows, refused: w.refused}
 	s := &runs{view: inner, fn: fn, succeeds: true}
 	if w.exact && w.f.conditionsOf(fn) != separate {
 		s.memory, s.places = w.f.r.memoryOf(fn, innerSearch), new(int)
@@ -340,6 +340,9 @@ func (s *runs) compareField(cond ssa.Value) (values results, compared bool) {
 
 // canSucceed reports whether the call can give no error.
 func (w *view) canSucceed(call *ssa.CallCommon) bool {
+	if w.refused[call] {
+		return false
+	}
 	if !givesError(call.Signature()) || w.f.usuallySucceeds() {
 		return true
 	}
@@ -526,7 +529,7 @@ func (w *view) libraryCallSucceeds(fn *ssa.Function, args []ssa.Value) bool {
 			}
 		}
 		return true
-	case w.exact && !acceptsText(fn, args):
+	case w.exact && !acceptsText(fn, args, engine.Origin):
 		return false
 	}
 	always := w.f.alwaysOf(fn)
