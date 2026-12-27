@@ -872,8 +872,7 @@
         "file": "cmd/batch-handlers.go",
         "symbol": "(*batchJobMetrics).init:batchJobMetrics.metrics",
         "code": "m.metrics[ri.JobID] = ri",
-        "why": "The goroutine that starts the batch jobs writes the map without the lock. Handlers that report metrics can read it at the same time.",
-        "proven": true
+        "why": "The goroutine that starts the batch jobs writes the map without the lock. Handlers that report metrics can read it at the same time."
       },
       {
         "rule": "unlocked-field-access",
@@ -1608,8 +1607,7 @@
         "file": "cmd/tsidp/tsidp.go",
         "symbol": "serveOnLocalTailscaled:err",
         "code": "err = lc.SetServeConfig(ctx, sc)",
-        "why": "The goroutine assigns the named result err in its loop. serveOnLocalTailscaled assigns err again with the result of SetServeConfig while the goroutine runs.",
-        "proven": true
+        "why": "The goroutine assigns the named result err in its loop. serveOnLocalTailscaled assigns err again with the result of SetServeConfig while the goroutine runs."
       },
       {
         "rule": "http-body-leak",
@@ -1971,8 +1969,7 @@
         "file": "builtin/logical/aws/path_static_roles.go",
         "symbol": "(*backend).validateIAMUserExists",
         "code": "b.iamClient = c",
-        "why": "Each request that writes a static role assigns b.iamClient without clientMutex. Other requests use the field with the mutex held.",
-        "proven": true
+        "why": "Each request that writes a static role assigns b.iamClient without clientMutex. Other requests use the field with the mutex held."
       },
       {
         "rule": "resource-leak",
@@ -2298,8 +2295,7 @@
         "file": "builtin/logical/pki/metrics.go",
         "symbol": "(*CertificateCounter).IncrementTotalCertificatesCount",
         "code": "c.possibleDoubleCountedSerials = append(c.possibleDoubleCountedSerials, newSerial)",
-        "why": "Before the first count is complete, each request that issues a certificate appends to the slice without a lock. Two requests can lose a serial number.",
-        "proven": true
+        "why": "Before the first count is complete, each request that issues a certificate appends to the slice without a lock. Two requests can lose a serial number."
       }
     ]
   },
