@@ -107,13 +107,14 @@ func TestOrderOfCalls(t *testing.T) {
 			proven[filepath.Join(filepath.Base(filepath.Dir(program)), filepath.Base(program))] = true
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	t.Cleanup(cancel) // the parallel subtests run after this function
 	for _, kind := range []string{"field", "atomic"} {
 		for _, tc := range cases {
 			name := filepath.Join(kind, tc.name)
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
+				// The limit starts here, because a parallel subtest can wait a long time for the other tests.
+				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+				defer cancel()
 				binary := filepath.Join(t.TempDir(), "program")
 				build := exec.CommandContext(ctx, "go", "build", "-o", binary, "./"+name)
 				build.Dir = dir
