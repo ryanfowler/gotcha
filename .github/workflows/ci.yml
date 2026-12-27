@@ -63,7 +63,9 @@ jobs:
         shell: bash
 
   # Compare the findings in the complete corpus with the reviewed findings of the ledgers. Each group of modules has its own runner.
+  # A push to main does not need this job, because its pull request ran it.
   precision:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:

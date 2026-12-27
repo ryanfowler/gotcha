@@ -186,3 +186,45 @@ func sourceLines(src string) map[string][]int {
 	}
 	return lines
 }
+
+// TestFailuresLookForNoValue checks that the search for the functions that can fail does not start the search for the value of a condition.
+// That one needs the complete result of the first, and had a panic without it.
+func TestFailuresLookForNoValue(t *testing.T) {
+	dir := analyzertest.WriteFiles(t, map[string]string{"p/p.go": `package p
+
+import "os"
+
+type config struct{ names, unset []string }
+
+var kinds = map[int]string{1: "one"}
+
+func load() (*config, error) {
+	c := &config{}
+	if err := c.read(os.Args); err != nil { return nil, err }
+	return c, nil
+}
+
+func (c *config) read(names []string) error {
+	for _, name := range names { c.names = append(c.names, name) }
+	for _, name := range c.names {
+		if name == kinds[1] { return os.Remove(name) }
+	}
+	for _, name := range c.unset {
+		if err := os.Remove(name); err != nil { return err }
+	}
+	return nil
+}
+`})
+	analyzertest.Run(t, dir, &analysis.Analyzer{
+		Name:     "testnovalue",
+		Doc:      "asks if the analysis looked for a value",
+		Requires: []*analysis.Analyzer{Analyzer},
+		Run: func(pass *analysis.Pass) (any, error) {
+			pass.ResultOf[Analyzer].(*Results).sources.Range(func(key, _ any) bool {
+				t.Errorf("the analysis looked for the value of %v", key.(asked).v)
+				return true
+			})
+			return nil, nil
+		},
+	}, "p")
+}
