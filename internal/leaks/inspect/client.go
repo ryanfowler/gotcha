@@ -106,8 +106,10 @@ func (u *clientUses) add(instr ssa.Instruction) {
 		u.opens(x.X.Type())
 	case *ssa.ChangeType:
 		u.opens(x.X.Type(), x.Type())
+		u.changesType(x.X.Type()) // through a pointer to a different type
 	case *ssa.Convert:
 		u.opens(x.X.Type(), x.Type())
+		u.changesType(x.X.Type())
 	case *ssa.Store:
 		u.changes(x.Addr)
 	}
@@ -149,8 +151,13 @@ func (u *clientUses) changes(v ssa.Value) {
 			return
 		}
 	}
-	u.client.changes = u.client.changes || engine.PointsTo(v.Type(), "net/http.Client")
-	u.transport.changes = u.transport.changes || engine.PointsTo(v.Type(), "net/http.Transport")
+	u.changesType(v.Type())
+}
+
+// changesType records a change of a client or a transport if t is a pointer to one.
+func (u *clientUses) changesType(t types.Type) {
+	u.client.changes = u.client.changes || engine.PointsTo(t, "net/http.Client")
+	u.transport.changes = u.transport.changes || engine.PointsTo(t, "net/http.Transport")
 }
 
 // usedOnlyBy reports whether each use of v is a comparison or an instruction that match accepts.

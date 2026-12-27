@@ -3058,6 +3058,36 @@ func read(name string, c *config) int {
 	return 0
 }
 `},
+	// The code compares only the old error, before the function ends the program.
+	{name: "stopcomparedbefore", rule: report.RuleResourceLeak, code: `
+func demo() { read(".", new(config)) }
+
+type config struct{ failed bool }
+
+func (c *config) check() error {
+	if c.failed {
+		os.Exit(0)
+	}
+	return nil
+}
+
+func read(name string, c *config) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	var last error
+	defer func() { _ = last }()
+	if _, err := io.ReadAll(f); err != nil {
+		c.failed = true
+		fmt.Println(last != nil)
+		last = c.check()
+		return last
+	}
+	f.Close()
+	return nil
+}
+`},
 	// The text of the argument ends the program.
 	{name: "stopfortext", rule: report.RuleResourceLeak, code: `
 func demo() { read(".") }

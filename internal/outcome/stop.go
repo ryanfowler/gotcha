@@ -347,7 +347,7 @@ func givesComparedError(call ssa.CallInstruction) bool {
 			variable, ok := store.Addr.(*ssa.Alloc)
 			return ok && slices.ContainsFunc(*variable.Referrers(), func(use ssa.Instruction) bool {
 				load, ok := use.(*ssa.UnOp)
-				return ok && load.Block() == store.Block() && isCompared(load)
+				return ok && load.Block() == store.Block() && engine.Dominates(store, load) && isCompared(load)
 			})
 		}))
 	})
