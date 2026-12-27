@@ -44,10 +44,14 @@ type Way struct {
 	into  *ssa.BasicBlock // the block of the instruction for WayInto, or nil
 	blind bool            // the walk knows nothing about the conditions
 	limit int             // of the places, or 0 for the usual one
-	from  *Known          // what the run knows at Start, for a walk that has no way to Start, or nil
+	// from is what the run knows at Start, for a walk that has no way to Start, or nil. passed is also only for this walk; see node.
+	from   *Known
+	passed string
 	// memory is the one of the walk that asks for this one, or nil.
 	memory *memory
 	leads  []bool // the blocks from which a run possibly gets to an end, by index, or nil if this is not known
+	// sources tells if the value that a condition needs can occur, or is nil if the walk does not ask for this.
+	sources *sources
 }
 
 // Verdict tells what an instruction means for the run.
@@ -87,13 +91,29 @@ const (
 // Walk looks for a run of the way w. It returns nil if there is none. If the function has too many different ways, Walk searches again,
 // and knows nothing about the conditions: each way through the blocks then counts, and a condition that depends on data is open. Thus the
 // limit never hides a way. Without r, Walk returns the first way, and does not look for an open step.
+//
+// If the way has an open step, Walk also looks for the sources of the values that the conditions need. This needs more time.
 func Walk[M comparable](r *Results, w Way, start M, steps Steps[M]) *Found {
 	found, limited := walkOnce(r, w, start, steps)
 	if limited && !w.blind && (r != nil || found == nil) {
 		w.blind = true
 		found, _ = walkOnce(r, w, start, steps)
 	}
-	return found
+	if found == nil || found.Open == nil || w.blind || steps.kindOf != nil || steps.decide != nil {
+		return found
+	}
+	w.sources = r.sourcesFor(w.Start.Block.Parent())
+	again, limited := walkOnce(r, w, start, steps)
+	if limited || again != nil && again.Open == nil && !w.starts() {
+		return found
+	}
+	return again
+}
+
+// starts reports whether some run gets to Start: the walk itself does not ask for the conditions before it.
+func (w *Way) starts() bool {
+	b := w.Start.Block
+	return w.sources.passable(b.Instrs[min(w.Start.Index, len(b.Instrs)-1)]).can == Possible
 }
 
 func walkOnce[M comparable](r *Results, w Way, start M, steps Steps[M]) (found *Found, limited bool) {
@@ -168,6 +188,8 @@ type node[M comparable] struct {
 	stage int // 0 before Start, then the number of the instructions Through that the run did, plus 1, and 1 more after Begin
 	known *Known
 	state M
+	// passed has the branches before the place that have a relation to a later one; see relations. It is only for a walk with sources.
+	passed string
 }
 
 type walk[M comparable] struct {
@@ -192,6 +214,8 @@ type walk[M comparable] struct {
 	stops  func(ssa.Instruction) bool  // reports a call that possibly does not return
 	calls  map[int]ssa.CallInstruction // the call before a node
 	leads  map[*ssa.BasicBlock][]bool  // the blocks that lead to a block, by index
+	// related is only for a walk with sources.
+	related *relations
 }
 
 func (k *walk[M]) run(start M) {
@@ -201,13 +225,16 @@ func (k *walk[M]) run(start M) {
 		empty = (&draft{memory: k.memory}).finish()
 	}
 	if k.w.from != nil || k.steps.kindOf != nil || k.w.Start == (Place{entry, 0}) || !k.leadsTo(entry, k.w.Start.Block) {
-		k.add(node[M]{Place: k.w.Start, stage: 1, known: k.atStart(empty), state: start}, -1)
+		k.add(node[M]{Place: k.w.Start, stage: 1, known: k.atStart(empty), state: start, passed: k.w.passed}, -1)
 	} else {
 		k.add(node[M]{Place: Place{entry, 0}, known: empty, state: start}, -1)
 	}
 	begin := k.w.Start.Block
 	if k.w.Begin != nil {
 		begin = k.w.Begin[1]
+	}
+	if k.w.sources != nil {
+		k.related = k.w.sources.relatedWithErrors(begin.Parent())
 	}
 	if k.r != nil && k.steps.kindOf == nil {
 		k.stops = k.r.StopsAfter(begin, k.w.into)
@@ -284,7 +311,7 @@ func (k *walk[M]) visit(id int) {
 	n := k.places[id]
 	if n.stage == 0 && n.Place == (Place{k.w.Start.Block, 0}) {
 		// The rest of the way starts now, or the next time that the run gets here.
-		after := node[M]{Place: k.w.Start, stage: 1, known: k.atStart(n.known), state: n.state}
+		after := node[M]{Place: k.w.Start, stage: 1, known: k.atStart(n.known), state: n.state, passed: n.passed}
 		next := []int{k.add(after, id)}
 		if slices.ContainsFunc(n.Block.Succs, func(succ *ssa.BasicBlock) bool { return k.leadsTo(succ, n.Block) }) {
 			later := n
@@ -377,7 +404,9 @@ func (k *walk[M]) kindOf(n node[M], b *ssa.BasicBlock, after *ending) (kind Kind
 	}
 	switch {
 	case k.steps.kindOf != nil:
-		return k.steps.kindOf(branch, n.state, after.at, after.question)
+		if kind, first, blocked = k.steps.kindOf(branch, n.state, after.at, after.question); kind != All || blocked >= 0 {
+			return kind, first, blocked
+		}
 	case k.blind:
 		kind = All
 		if i, ok := k.r.loopStep(branch); ok {
@@ -396,8 +425,12 @@ func (k *walk[M]) kindOf(n node[M], b *ssa.BasicBlock, after *ending) (kind Kind
 			return First, 1, -1
 		}
 	}
-	if kind == All && k.steps.decide != nil && !k.blind {
-		switch can := k.steps.decide(branch, n.state, after.at, after.question); {
+	if can, ok := k.decide(branch, n, kind, after); ok {
+		if kind == First {
+			can[first] = Possible
+		}
+
+		switch {
 		case can[0] == Impossible && can[1] == Impossible:
 		case can[0] == Impossible:
 			return Any, 0, 0
@@ -412,6 +445,27 @@ func (k *walk[M]) kindOf(n node[M], b *ssa.BasicBlock, after *ending) (kind Kind
 		}
 	}
 	return kind, first, -1
+}
+
+// decide tells for each step after the branch if the value that it needs can occur. ok is false if the walk does not ask for this, because
+// something that is not the program selects the step.
+func (k *walk[M]) decide(branch *ssa.If, n node[M], kind Kind, after *ending) (can [2]Possibility, ok bool) {
+	switch {
+	case k.blind:
+		return can, false
+	case k.steps.decide != nil:
+		if kind == All {
+			return k.steps.decide(branch, n.state, after.at, after.question), true
+		}
+	case k.w.sources != nil && k.steps.kindOf == nil && (kind == All || kind == First):
+		if can, isError := k.w.sources.sidesOf(after.at, branch, after.question, k.related.resultsBefore(branch, n.passed)); isError {
+			return can, true
+		}
+		fallthrough
+	case k.w.sources != nil && kind == All:
+		return k.w.sources.decide(k.related, branch, n.passed, after.at, after.question), true
+	}
+	return can, false
 }
 
 // The endings of a walk that knows nothing. No code changes them.
@@ -432,6 +486,9 @@ func blindEnding(b *ssa.BasicBlock) *ending {
 func (k *walk[M]) step(n node[M], i int, after *ending) (next node[M], ok bool) {
 	succ := n.Block.Succs[i]
 	next = node[M]{Place: Place{succ, 0}, stage: n.stage, state: n.state, known: n.known}
+	if k.related != nil {
+		next.passed = k.related.with(n.passed, n.Block, succ)
+	}
 	begins := false
 	if n.stage == 0 {
 		if !k.leadsTo(succ, k.w.Start.Block) {

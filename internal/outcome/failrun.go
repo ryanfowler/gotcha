@@ -77,8 +77,8 @@ func (f *failures) updateWays(fn *ssa.Function) bool {
 		return true
 	}
 	// This search does not stop at a failure. The calls after it can have other conditions.
-	s.reach(Place{fn.Blocks[0], 0}, nil, func(instr ssa.Instruction, known *Known) bool {
-		s.leadsToError(instr, known)
+	s.reach(Place{fn.Blocks[0], 0}, before{}, func(instr ssa.Instruction, at before) bool {
+		s.leadsToError(instr, at)
 		return false
 	}, true)
 	if !s.outside && len(s.nonNil) == 0 || len(all) > maxFailureNeeds {
@@ -395,10 +395,17 @@ func (s *runs) usualKind(branch *ssa.If, d *draft, q question) (kind Kind, first
 	return known.kind, known.first
 }
 
-// runAt is a place of a run: an instruction, and what the way to its block knows, or nil.
+// before is what a run knows at the start of a block. known is nil if the search does not know the conditions, and passed is for a walk with
+// sources; see node.
+type before struct {
+	known  *Known
+	passed string
+}
+
+// runAt is a place of a run: an instruction, and what the way to its block knows.
 type runAt struct {
 	instr ssa.Instruction
-	known *Known
+	before
 }
 
 // choice is the value that a phi has.
@@ -510,7 +517,8 @@ func (s *runs) findFailure() bool {
 	data := len(s.nonNil) > 0 || !slices.ContainsFunc(s.needs, func(need facts.FailureNeed) bool {
 		return need.Kind == facts.NeedsUnknown || need.Kind == facts.NeedsOther && need.Value != noValue
 	})
-	return s.reach(Place{s.fn.Blocks[0], 0}, nil, s.leadsToError, data) && (s.outside || len(s.nonNil) > 0)
+	// With the sources, each error is a failure.
+	return s.reach(Place{s.fn.Blocks[0], 0}, before{}, s.leadsToError, data || s.view.sources != nil) && (s.outside || len(s.nonNil) > 0 || s.view.sources != nil)
 }
 
 // hasFailure reports whether the function gets an error that is not nil, or has an instruction that can fail. It prepares the runs for a
@@ -522,27 +530,27 @@ func (s *runs) hasFailure() bool {
 			s.nonNil = append(s.nonNil, p)
 		}
 	}
-	return len(s.nonNil) > 0 || engine.AnyInstr(s.fn, func(instr ssa.Instruction) bool {
+	return len(s.nonNil) > 0 || s.view.sources != nil || engine.AnyInstr(s.fn, func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		return ok && (s.view.canFail(&call.Call) || len(s.assignedBy(call)) > 0) || s.view.loadsFailure(instr)
 	})
 }
 
 // leadsToError reports whether instr gets an error, because it is a call that can fail, or a load of the error of an earlier call, and a
-// run then surely returns an error. known is what the run knows at the start of the block.
-func (s *runs) leadsToError(instr ssa.Instruction, known *Known) bool {
+// run then surely returns an error.
+func (s *runs) leadsToError(instr ssa.Instruction, before before) bool {
 	call, isCall := instr.(*ssa.Call)
 	if _, isLoad := instr.(*ssa.UnOp); !isCall && !isLoad {
 		return false
 	}
-	at := runAt{instr, known}
+	at := runAt{instr, before}
 	if leads, ok := s.results[at]; ok {
 		return leads
 	}
 	var nonNil, variables []ssa.Value
 	switch {
 	case isCall:
-		if variables = s.assignedBy(call); len(variables) == 0 && !s.view.canFail(&call.Call) {
+		if variables = s.assignedBy(call); len(variables) == 0 && !s.view.callFails(call) {
 			return false
 		}
 		nonNil = errorsOf(call)
@@ -556,7 +564,7 @@ func (s *runs) leadsToError(instr ssa.Instruction, known *Known) bool {
 		failed: call, variables: variables, answers: s.shared(), memory: s.memory, places: s.places,
 		excluded: s.excluded, argumentDiffers: s.argumentDiffers,
 	}
-	leads := after.reach(After(instr), known, nil, true)
+	leads := after.reach(After(instr), before, nil, true)
 	s.results[at] = leads
 	s.outside = s.outside || leads
 	return leads
@@ -627,9 +635,9 @@ const (
 )
 
 // reach reports whether a run surely gets from start to an instruction for which end is true, or to a return statement with an error that
-// is not nil, if returns is true. known is what the run knows at the start of the block. The state of the walk is step.errs.
-func (s *runs) reach(start Place, known *Known, end func(instr ssa.Instruction, known *Known) bool, returns bool) bool {
-	w := Way{Start: start, from: known, memory: s.memory, blind: s.memory == nil, NotNil: s.nonNil}
+// is not nil, if returns is true. The state of the walk is step.errs.
+func (s *runs) reach(start Place, at before, end func(instr ssa.Instruction, at before) bool, returns bool) bool {
+	w := Way{Start: start, from: at.known, passed: at.passed, sources: s.view.sources, memory: s.memory, blind: s.memory == nil, NotNil: s.nonNil}
 	if w.blind {
 		w.limit = maxRunSteps
 	} else if w.limit = min(maxNodes, maxPossibleSteps-*s.places); w.limit <= 0 {
@@ -648,7 +656,7 @@ func (s *runs) reach(start Place, known *Known, end func(instr ssa.Instruction, 
 				}
 				return errs, Prevented
 			}
-			if end != nil && end(instr, k.now.known) {
+			if end != nil && end(instr, before{k.now.known, k.now.passed}) {
 				return errs, Occurs
 			}
 			return errs, Continues
@@ -718,6 +726,10 @@ func (s *runs) kindAt(branch *ssa.If, at step, d *draft, q question) (kind Kind,
 			return First, 1 - otherStep, -1
 		}
 		return All, 0, -1
+	}
+	if s.view.sources != nil {
+		kind, first = s.usualKind(branch, d, q)
+		return kind, first, -1 // the walk then asks for the sources of the values
 	}
 	if test, ok := cond.(*ssa.BinOp); ok && (test.Op == token.EQL || test.Op == token.NEQ) {
 		if values, compared := s.compare(test); compared {
@@ -841,7 +853,7 @@ func (s *runs) derived(cond ssa.Value, objects bool) bool {
 		}
 	}
 	fails := func(call *ssa.Call) bool {
-		return call == s.failed || s.view.canFail(&call.Call) || standard && objects && givesObject(call)
+		return call == s.failed || s.view.callFails(call) || standard && objects && givesObject(call)
 	}
 	if s.needs == nil { // the search for the possible needs: also those that a call without a failure has
 		for _, at := range s.sourcesOf(cond) {
@@ -946,7 +958,7 @@ func callOf(v ssa.Value) *ssa.Call {
 func (s *runs) outsideTest(test errorTest, at step) bool {
 	v := s.valueAt(test.err, at)
 	if call := callOf(v); call != nil {
-		return s.view.canFail(&call.Call) && s.f.canGive(v, test)
+		return s.view.callFails(call) && s.f.canGive(v, test)
 	}
 	phi, ok := v.(*ssa.Phi)
 	return ok && !slices.ContainsFunc(phi.Edges, func(edge ssa.Value) bool {

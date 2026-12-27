@@ -7911,6 +7911,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -7934,6 +7935,7 @@ var (
 	_ = filepath.Join
 	_ = runtime.GC
 	_ = debug.Stack
+	_ = strconv.Itoa
 	_ strings.Builder
 	_ sync.Mutex
 	_ atomic.Int32
@@ -8076,7 +8078,7 @@ func (r *pathRuns) falseProofs(t *testing.T, name string) {
 // TestPathsOccur compares the proofs about one run with real runs, as TestProofsOccur does for two runs. Each proven finding
 // must be a defect that occurs. A case without a defect must have no proof.
 func TestPathsOccur(t *testing.T) {
-	checkPaths(t, slices.Concat(pathCases, failureCases, successCases, dataCases))
+	checkPaths(t, slices.Concat(pathCases, failureCases, successCases, dataCases, possibleCases, enteredCases()))
 }
 
 func checkPaths(t *testing.T, cases []pathCase) {

@@ -1,0 +1,507 @@
+package outcome
+
+import (
+	"go/constant"
+	"go/token"
+	"go/types"
+	"slices"
+	"strconv"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
+)
+
+// This file tells if a call can give an error, or none, for the values that its arguments and the state of the program can have. The search of
+// failrun.go knows only the reasons outside of the program, and gives needs about the parameters. Here, the search goes into the called function
+// with the values of this call, and also accepts an error that the function makes for them:
+//
+//	if port > 65535 {
+//		return fmt.Errorf("%d is not a port", port)
+//	}
+//
+// The search needs more time. Thus only a rule that has a finding, or a walk with an open step, asks for it.
+
+// CouldFail reports whether some run gets to the call, and the call then gives an error.
+func (r *Results) CouldFail(call *ssa.Call) bool {
+	if r.CanGiveError(&call.Call) {
+		return true
+	}
+	if r.failures.usuallySucceeds() || !givesError(call.Call.Signature()) {
+		return false
+	}
+	s := r.sourcesFor(call.Parent())
+	return s.possiblyFails(call) && !s.isRestricted(call) && s.passable(call).can == Possible
+}
+
+// maxPossibleLevel is maxLevel for the questions of this file, which are rare.
+const maxPossibleLevel = maxLevel + 2
+
+// sourcesFor returns the sources for a run that starts with fn.
+func (r *Results) sourcesFor(fn *ssa.Function) *sources {
+	s := r.newSources()
+	s.exact, s.level, s.calls = true, maxPossibleLevel, r.startOf(fn)
+	s.now = s.calls
+	return s
+}
+
+// inside returns new sources for a search in code that has the calls.
+func (s *sources) inside(calls *stack) *sources {
+	return &sources{r: s.r, active: make(map[asked]bool), exact: s.exact, now: calls, level: s.level, calls: calls, brief: s.brief}
+}
+
+// possiblyFails reports whether the call can give an error, if no condition on the way to it tells something about its arguments or about the
+// state that the function reads.
+func (s *sources) possiblyFails(call *ssa.Call) bool { return s.ask(nil).callFails(call) }
+
+// ask returns a view for a call after the branches with the results in passed, which have a relation to the call.
+func (s *sources) ask(passed map[*ssa.If]bool) *view {
+	w := s.r.failures.ask()
+	w.sources, w.passed = s, passed
+	return w
+}
+
+// isRestricted reports whether a condition from which a run gets to the call reads a state that the call also uses.
+func (s *sources) isRestricted(call *ssa.Call) bool {
+	origins := s.stateOf(call)
+	leads := leading(call.Parent(), func(b *ssa.BasicBlock) bool { return b == call.Block() })
+	return slices.ContainsFunc(call.Parent().Blocks, func(b *ssa.BasicBlock) bool {
+		branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+		if !ok || !slices.ContainsFunc(b.Succs, func(succ *ssa.BasicBlock) bool { return leads[succ.Index] }) || !share(s.stateOfCondition(branch.Cond), origins) {
+			return false
+		}
+		test, isError := errorTestOf(branch.Cond)
+		return !isError || callOf(lastValue(test.err)) != call // the test of the call itself, in a loop
+	})
+}
+
+// stateOfCondition is originsOf for a condition. If it examines the error of a call, the result also has all the state that the call uses.
+func (s *sources) stateOfCondition(cond ssa.Value) []any {
+	peeled, _ := engine.PeelNot(cond, true)
+	if test, ok := errorTestOf(peeled); ok {
+		if call := callOf(lastValue(test.err)); call != nil {
+			return s.stateOf(call)
+		}
+	}
+	state := s.originsOf(cond)
+	// The function possibly gives a place its value, and then examines both.
+	for _, origin := range state {
+		for _, store := range s.r.uses().stores[origin] {
+			if parent, ok := cond.(ssa.Instruction); ok && store.Parent() == parent.Parent() {
+				state = append(slices.Clip(state), s.originsOf(store.Val)...)
+			}
+		}
+	}
+	return state
+}
+
+// stateOf returns the state that decides the result of the call: the arguments, the places that the called functions read, and the conditions
+// that select the function in a field or a variable.
+func (s *sources) stateOf(call *ssa.Call) []any {
+	if known, ok := s.r.states.Load(call); ok {
+		return known.([]any)
+	}
+	state := slices.Clone(s.originsOf(call))
+	add := func(origins []any) {
+		for _, origin := range origins {
+			if !slices.Contains(state, origin) {
+				state = append(state, origin)
+			}
+		}
+	}
+	seen := make(map[*ssa.Function]bool)
+	var enter func(call *ssa.Call, depth int)
+	enter = func(call *ssa.Call, depth int) {
+		for _, callee := range s.calleesOf(call) {
+			if seen[callee] || depth >= maxStack {
+				continue
+			}
+			seen[callee] = true
+			for _, b := range callee.Blocks {
+				for _, instr := range b.Instrs {
+					switch x := instr.(type) {
+					case *ssa.UnOp:
+						if place := loadedPlace(x); place != nil {
+							add([]any{place})
+						}
+					case *ssa.Call:
+						enter(x, depth+1)
+					}
+				}
+			}
+		}
+	}
+	enter(call, 0)
+	for _, p := range partsIn(call.Call.Value) {
+		for _, chosen := range p.through {
+			for _, store := range chosen.stores {
+				add(s.selectorsOf(store, chosen.load))
+			}
+		}
+	}
+	s.r.states.Store(call, state)
+	return state
+}
+
+// selectorsOf returns the state that decides if a run that gets to the load does the store. For a store in a called function, this includes the
+// arguments of the call.
+func (s *sources) selectorsOf(store storeTo, load ssa.Instruction) []any {
+	var state []any
+	always := make(map[*ssa.If]bool)
+	engine.Conditions(load, func(branch *ssa.If, _ bool) { always[branch] = true })
+	add := func(instr ssa.Instruction) {
+		engine.Conditions(instr, func(branch *ssa.If, _ bool) {
+			if !always[branch] {
+				state = append(state, s.stateOfCondition(branch.Cond)...)
+			}
+		})
+	}
+	add(store.store)
+	for _, call := range store.calls {
+		add(call)
+		for _, arg := range call.Call.Args {
+			state = append(state, s.originsOf(arg)...)
+		}
+	}
+	return state
+}
+
+// callFails is canFail for a view that knows the sources of the values of the call.
+func (w *view) callFails(call *ssa.Call) bool {
+	defer func(before *ssa.Call) { w.at = before }(w.at)
+	w.at = call
+	if w.canFail(&call.Call) {
+		return true
+	}
+	if w.sources == nil || !givesError(call.Call.Signature()) {
+		return false
+	}
+	return len(w.passed) == 0 && w.enters(call, (*runs).findFailure) || w.isPart(call.Call.Value, func(v ssa.Value) bool {
+		if call.Call.IsInvoke() {
+			return w.fails(v, "", call.Call.Method.Name())
+		}
+		return w.functionFails(v) || w.f.r.AlwaysFails(engine.FuncValue(v)) || alwaysFailsMethod(w, v)
+	})
+}
+
+// alwaysFailsMethod reports whether v is a method value, as in object.Close without a call, of a method that always fails.
+func alwaysFailsMethod(w *view, v ssa.Value) bool {
+	object, name, ok := boundMethod(v)
+	return ok && !types.IsInterface(object.Type()) && w.f.r.AlwaysFails(methodOfType(w.f.r.prog.SSA.Pkg, object.Type(), name))
+}
+
+// callSucceeds is canSucceed for a view that knows the sources of the values of the call.
+func (w *view) callSucceeds(call *ssa.Call) bool {
+	if w.canSucceed(&call.Call) {
+		return true
+	}
+	if w.sources == nil {
+		return false
+	}
+	return len(w.passed) == 0 && w.enters(call, func(s *runs) bool {
+		s.succeeds = true
+		return s.reach(Place{s.fn.Blocks[0], 0}, before{}, nil, true)
+	}) || w.isPart(call.Call.Value, func(v ssa.Value) bool {
+		method := ""
+		if call.Call.IsInvoke() {
+			method = call.Call.Method.Name()
+		}
+		return w.valueSucceeds(v, method, call.Call.Args)
+	})
+}
+
+// enters reports whether search finds a run in each function of the package that the call can run.
+func (w *view) enters(call *ssa.Call, search func(s *runs) bool) bool {
+	if w.depth >= maxObjectDepth {
+		return false
+	}
+	callees := w.sources.calleesOf(call)
+	return len(callees) > 0 && every(callees, func(callee *ssa.Function) bool {
+		calls, ok := w.sources.enter(call, callee)
+		if !ok {
+			return false
+		}
+		inner := &view{f: w.f, fn: callee, depth: w.depth + 1, exact: w.exact && w.depth < maxExactDepth, allows: func(need facts.FailureNeed) bool {
+			arg := argument(need.Param, callee, call.Call.Args)
+			return arg != nil && w.fulfils(arg, need)
+		}}
+		inner.sources = w.sources.inside(calls)
+		s := &runs{view: inner, fn: callee, memory: w.f.r.memoryOf(callee, innerSearch), places: new(int)}
+		defer w.f.r.keepMemory(s.memory)
+		return search(s)
+	})
+}
+
+// isPart reports whether v, a field or a variable of the function, can have a value for which holds is true: some run does the stores that
+// give it this value, and no store that replaces it.
+func (w *view) isPart(v ssa.Value, holds func(ssa.Value) bool) bool {
+	return slices.ContainsFunc(partsIn(v), func(p part) bool {
+		if len(w.passed) > 0 && len(p.through) != 1 {
+			// The branches possibly tell about a different store.
+			p.through = slices.DeleteFunc(slices.Clone(p.through), func(c selection) bool { return len(c.stores) == 1 })
+		}
+		// Two loads can have more than one value, and the conditions for these values possibly exclude each other.
+		choices := 0
+		for _, chosen := range p.through {
+			if len(chosen.stores) > 1 {
+				choices++
+			}
+		}
+		return choices <= 1 && every(p.through, w.isSelected) && holds(p.v)
+	})
+}
+
+// isSelected reports whether some run does the store of c, and then loads its value.
+func (w *view) isSelected(c selection) bool {
+	return c.in == nil && w.sources.gives(c, c.load, w.passed)
+}
+
+// gives reports whether some run does the store of c, and then gets to the instruction load with its value. passed has the results of branches
+// before load that have a relation to it.
+func (s *sources) gives(c selection, load ssa.Instruction, passed map[*ssa.If]bool) bool {
+	if !s.runsStore(c.store) {
+		return false
+	}
+	// A related branch before the load must select one of the stores, and not decide something else.
+	explained := make(map[*ssa.If]bool)
+	excludes := func(store storeTo) bool {
+		excluded := false
+		engine.Conditions(store.at, func(branch *ssa.If, holds bool) {
+			if result, ok := passed[branch]; ok {
+				explained[branch] = true
+				excluded = excluded || result != holds
+			}
+		})
+		return excluded
+	}
+	if excludes(c.store) {
+		return false
+	}
+	var others []storeTo
+	for _, other := range c.stores {
+		if !excludes(other) && other.store != c.store.store && comesBefore(other.at, load) && (other.at == c.store.at || comesBefore(c.store.at, other.at)) {
+			others = append(others, other)
+		}
+	}
+	if len(explained) < len(passed) {
+		return false
+	}
+	switch len(others) {
+	case 0:
+		return true
+	case 1:
+		return others[0].at != c.store.at && !share(s.selectorsOf(c.store, load), s.selectorsOf(others[0], load)) && s.avoids(c.store.at, others[0], load)
+	}
+	return false
+}
+
+// runsStore reports whether a run does the store.
+func (s *sources) runsStore(store storeTo) bool {
+	at := s
+	for _, call := range store.calls {
+		if at.passable(call).can != Possible {
+			return false
+		}
+		calls, ok := at.enter(call, engine.FuncValue(call.Call.Value))
+		if !ok {
+			return false
+		}
+		at = at.inside(calls)
+	}
+	return at.passable(store.store).can == Possible
+}
+
+// avoids reports whether a run gets from the instruction from to the instruction to of the same function, and does not do the store.
+func (s *sources) avoids(from ssa.Instruction, store storeTo, to ssa.Instruction) bool {
+	isTo := func(instr ssa.Instruction) bool { return instr == to }
+	if s.hasWay(After(from), isTo, func(instr ssa.Instruction) bool { return instr == store.at }) {
+		return true
+	}
+	if len(store.calls) != 1 || !s.hasWay(After(from), isTo, nil) {
+		return false
+	}
+	callee := engine.FuncValue(store.calls[0].Call.Value)
+	calls, ok := s.enter(store.calls[0], callee)
+	return ok && s.inside(calls).hasWay(Place{callee.Blocks[0], 0}, isReturn, func(instr ssa.Instruction) bool { return instr == store.store })
+}
+
+// hasWay reports whether a run surely gets from start to an instruction for which end is true, and not to one for which stop is true.
+func (s *sources) hasWay(start Place, end, stop func(ssa.Instruction) bool) bool {
+	if s.level <= 0 {
+		return false
+	}
+	inner := s.inside(s.calls)
+	inner.level--
+	found, limited := walkOnce(s.r, Way{Start: start, sources: inner}, struct{}{}, Steps[struct{}]{
+		Visit: func(instr ssa.Instruction, at struct{}) (struct{}, Verdict) {
+			switch {
+			case end(instr):
+				return at, Occurs
+			case stop != nil && stop(instr):
+				return at, Prevented
+			}
+			return at, Continues
+		},
+	})
+	return found != nil && !limited && found.Open == nil
+}
+
+// isPossible reports whether the argument v can fulfil the condition need, which the usual search does not know. at is the call that gets v.
+func (s *sources) isPossible(v ssa.Value, need facts.FailureNeed, at ssa.Instruction) bool {
+	if need.Field != "" {
+		return false
+	}
+	switch need.Kind {
+	case facts.NeedsData:
+		return s.isFreeText(v, at, make(map[ssa.Value]bool))
+	case facts.NeedsEqual, facts.NeedsOther:
+		value, ok := constantOf(need.Value)
+		op := token.EQL
+		if need.Kind == facts.NeedsOther {
+			op = token.NEQ
+		}
+		return ok && s.valueOfHeld(held{v, at, s.calls}, []test{{op: op, value: value}}).can == Possible
+	}
+	return false
+}
+
+// constantOf returns the constant with the text of a need. It is nil for the constant nil.
+func constantOf(text string) (value constant.Value, ok bool) {
+	switch text {
+	case noValue:
+		return nil, true
+	case "true", "false":
+		return constant.MakeBool(text == "true"), true
+	}
+	if value, err := strconv.Unquote(text); err == nil {
+		return constant.MakeString(value), true
+	}
+	value = constant.MakeFromLiteral(text, token.INT, 0)
+	return value, value.Kind() == constant.Int
+}
+
+// isFreeText reports whether something outside of the program selects the text v, or a part of it, and no condition before the instruction at
+// tells more about it than that it is not equal to a constant. Then, it can be a text that a reader does not accept.
+func (s *sources) isFreeText(v ssa.Value, at ssa.Instruction, seen map[ssa.Value]bool) bool {
+	if seen[v] || len(seen) > maxDepth || isRequest(v.Type()) || s.isExamined(v, at) || isWritten(v, at) {
+		return false
+	}
+	seen[v] = true
+	is := func(v ssa.Value) bool { return s.isFreeText(v, at, seen) }
+	switch x := v.(type) {
+	case *ssa.Convert:
+		return is(x.X)
+	case *ssa.ChangeType:
+		return is(x.X)
+	case *ssa.BinOp:
+		return x.Op == token.ADD && (is(x.X) || is(x.Y))
+	case *ssa.Slice:
+		return is(x.X)
+	case *ssa.Call:
+		if engine.SSAFuncIs(x.Call.StaticCallee(), "strings.TrimSpace", "strings.Split", "strings.Fields") {
+			return is(x.Call.Args[0])
+		}
+	case *ssa.Parameter:
+		if arg, up, ok := s.argument(x); ok {
+			return arg != nil && s.inside(up).isFreeText(arg, s.calls.call, seen)
+		}
+	case *ssa.UnOp:
+		if x.Op != token.MUL {
+			break
+		}
+		switch addr := x.X.(type) {
+		case *ssa.IndexAddr:
+			return is(addr.X)
+		case *ssa.FieldAddr:
+			if key, ok := engine.ResolveFieldKey(addr); ok && !s.setsOutside(key) && !s.r.uses().given[key] && !s.r.uses().isDecoded(key) {
+				return slices.ContainsFunc(s.r.uses().stores[key], func(store *ssa.Store) bool {
+					inner := s.r.sourcesFor(store.Parent())
+					return inner.isFreeText(store.Val, store, seen) && inner.passable(store).can == Possible
+				})
+			}
+		}
+	}
+	return s.outside(v)
+}
+
+// isWritten reports whether some code before the instruction at possibly changes an element of the list v.
+func isWritten(v ssa.Value, at ssa.Instruction) bool {
+	if _, isList := v.Type().Underlying().(*types.Slice); !isList || v.Referrers() == nil {
+		return false
+	}
+	writes := func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.IndexAddr:
+			return slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool { return !engine.OnlyLoads(ref) })
+		case *ssa.Call:
+			builtin, ok := x.Call.Value.(*ssa.Builtin)
+			return !ok || builtin.Name() != "len"
+		case *ssa.Convert, *ssa.Range, *ssa.BinOp, *ssa.DebugRef:
+			return false
+		}
+		return true
+	}
+	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
+		// A different load of the variable gives the same list.
+		switch addr := load.X.(type) {
+		case *ssa.Alloc:
+			return slices.ContainsFunc(*addr.Referrers(), func(ref ssa.Instruction) bool {
+				other, isLoad := ref.(*ssa.UnOp)
+				if _, isStore := ref.(*ssa.Store); isStore {
+					return false
+				}
+				return !isLoad || slices.ContainsFunc(*other.Referrers(), func(ref ssa.Instruction) bool { return ref != at && comesBefore(ref, at) && writes(ref) })
+			})
+		case *ssa.FreeVar:
+			return true
+		}
+	}
+	return slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool { return ref != at && comesBefore(ref, at) && writes(ref) })
+}
+
+// isExamined reports whether a condition before the instruction at tells something about the text v.
+func (s *sources) isExamined(v ssa.Value, at ssa.Instruction) bool {
+	origins := s.originsOf(v)
+	leads := leading(at.Parent(), func(b *ssa.BasicBlock) bool { return b == at.Block() })
+	return slices.ContainsFunc(at.Parent().Blocks, func(b *ssa.BasicBlock) bool {
+		branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+		if !ok || !slices.ContainsFunc(b.Succs, func(succ *ssa.BasicBlock) bool { return leads[succ.Index] }) || !share(s.originsOf(branch.Cond), origins) {
+			return false
+		}
+		cond, isTrue := engine.PeelNot(branch.Cond, true)
+		if _, list := iteration(cond); list != nil {
+			return false
+		}
+		_, want, ok := testOf(cond, true)
+		if !ok || len(want) != 1 || want[0].op != token.EQL && want[0].op != token.NEQ {
+			return true
+		}
+		// The run must be able to take the step for a text that is not equal to the constant.
+		other := 0
+		if isTrue == (want[0].op == token.EQL) {
+			other = 1
+		}
+		return !leads[b.Succs[other].Index]
+	})
+}
+
+// sidesOf adds the results that the test of an error in the branch can have to those that the usual search knows; see Results.errorSides.
+func (s *sources) sidesOf(d *draft, branch *ssa.If, q question, passed map[*ssa.If]bool) (can [2]Possibility, isError bool) {
+	fails, other, otherStep, isError := s.r.errorSides(d, branch, q)
+	if key := d.terms[q.about].key; isError && q.ask == asksNil && key.op == opValue && d.isFree(q) {
+		if call := callOf(key.v); call != nil {
+			w := s.ask(passed)
+			fails = fails || w.callFails(call)
+			other = other || w.callSucceeds(call)
+		}
+	}
+	can = [2]Possibility{Unclear, Unclear}
+	if other {
+		can[otherStep] = Possible
+	}
+	if fails {
+		can[1-otherStep] = Possible
+	}
+	return can, isError
+}

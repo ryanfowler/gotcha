@@ -62,9 +62,15 @@ type Results struct {
 	usesOnce    sync.Once
 	packageUses *packageUses // see uses
 	sources     sync.Map     // asked to costed
+	exact       sync.Map     // sources for an exact search; see held.go
 	stacks      sync.Map     // stack to the only object for it
-	origins     sync.Map     // ssa.Value to []any; see originsOf
-	related     sync.Map     // *ssa.Function to *relations
+	changers    sync.Map     // the place to map[*ssa.Function]bool; see changersOf
+	callersOnce sync.Once
+	callers     map[*ssa.Function][]*ssa.Function // see callersOf
+	origins     sync.Map                          // ssa.Value to []any; see originsOf
+	related     sync.Map                          // *ssa.Function to *relations
+	states      sync.Map                          // *ssa.Call to []any; see stateOf
+	withErrors  sync.Map                          // *ssa.Function to *relations; see relatedWithErrors
 
 	doubts sync.Map // askedDoubt to doubtOfBlock; see DoubtAt
 }

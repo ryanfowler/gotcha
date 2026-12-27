@@ -183,7 +183,7 @@ func checkEarlyUse(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, what st
 			fmt.Sprintf("the %s from %s is nil if the call fails, and %s; %s", what, source, consequence, fix), evidence)
 		if f != nil && use.shown && givesNil(c, &call.Call, what) {
 			switch {
-			case !c.Outcomes().CanGiveError(&call.Call):
+			case !c.Outcomes().CouldFail(call):
 				f.Confirm(assumesFailure)
 			case c.Outcomes().CanStop(call, use.instr):
 				f.Confirm(assumesReturn)

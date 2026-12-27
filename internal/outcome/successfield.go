@@ -28,6 +28,16 @@ type part struct {
 	v    ssa.Value
 	path []int
 	in   *frame // the call of the function that has v, or nil for the function in which the search starts
+	// through are the stores by which the value came here.
+	through []selection
+}
+
+// selection is a store that gives a value to a load, in the function of the frame in. stores has all the stores to the part.
+type selection struct {
+	load   *ssa.UnOp
+	store  storeTo
+	stores []storeTo
+	in     *frame
 }
 
 // frame is a call that the search entered.
@@ -52,10 +62,20 @@ func (in *frame) enter(call *ssa.Call) *frame {
 // one is a copy. It returns nothing for a different value, and if code that it does not know possibly assigns one.
 func inField(v ssa.Value) []ssa.Value {
 	var values []ssa.Value
+	for _, p := range partsIn(v) {
+		values = append(values, p.v)
+	}
+	return values
+}
+
+// partsIn is inField with the way of each value.
+func partsIn(v ssa.Value) []part {
+	var values []part
 	parts := []part{{v: v}}
+	var through []selection
 	add := func(v ssa.Value, path []int, in *frame) {
 		if !slices.ContainsFunc(parts, func(p part) bool { return p.v == v && p.in == in && slices.Equal(p.path, path) }) {
-			parts = append(parts, part{v, path, in})
+			parts = append(parts, part{v, path, in, through})
 		}
 	}
 	for i := 0; i < len(parts); i++ { // the list becomes longer
@@ -63,6 +83,7 @@ func inField(v ssa.Value) []ssa.Value {
 			return nil
 		}
 		path, in := parts[i].path, parts[i].in
+		through = parts[i].through
 		switch x := parts[i].v.(type) {
 		case *ssa.Field:
 			add(x.X, append([]int{x.Field}, path...), in)
@@ -100,6 +121,7 @@ func inField(v ssa.Value) []ssa.Value {
 							return nil
 						}
 					}
+					through = append(slices.Clip(parts[i].through), selection{x, s, stores, in})
 					add(s.value, s.path, from)
 				}
 				continue
@@ -108,7 +130,7 @@ func inField(v ssa.Value) []ssa.Value {
 		if i == 0 || len(path) > 0 {
 			return nil // the code does not show the object
 		}
-		values = append(values, parts[i].v)
+		values = append(values, parts[i])
 	}
 	return values
 }
@@ -164,7 +186,7 @@ func storesOf(object ssa.Value, path []int, depth int) (stores []storeTo, known 
 			return nil, false
 		}
 		for _, s := range lastBefore(inner, ret) {
-			stores = append(stores, storeTo{s.value, s.path, call, false, append([]*ssa.Call{call}, s.calls...)})
+			stores = append(stores, storeTo{s.value, s.path, call, false, append([]*ssa.Call{call}, s.calls...), s.store})
 		}
 	}
 	return stores, true
@@ -189,6 +211,7 @@ type storeTo struct {
 	at     ssa.Instruction
 	always bool        // each run through at does the store
 	calls  []*ssa.Call // the calls from that function to the function of the store
+	store  ssa.Instruction
 }
 
 // lastBefore returns the stores whose value the part can have at the instruction end: they come before it, and none of the later ones always
@@ -294,7 +317,7 @@ func storesTo(addr ssa.Value, path []int, depth int) (stores []storeTo, known bo
 		switch x := ref.(type) {
 		case *ssa.Store:
 			if x.Addr == addr {
-				known = add([]storeTo{{value: x.Val, path: path, at: x, always: true}}, true)
+				known = add([]storeTo{{value: x.Val, path: path, at: x, always: true, store: x}}, true)
 			} else {
 				known = add(storesByCopy(x, path, depth))
 			}
@@ -461,7 +484,7 @@ func seenFrom(call *ssa.Call, fn *ssa.Function, stores []storeTo) []storeTo {
 		if slices.ContainsFunc(stores, func(later storeTo) bool { return later.at != s.at && atEnd(later) && engine.Dominates(s.at, later.at) }) {
 			continue // the function replaces this value
 		}
-		seen = append(seen, storeTo{s.value, s.path, call, atEnd(s), append([]*ssa.Call{call}, s.calls...)})
+		seen = append(seen, storeTo{s.value, s.path, call, atEnd(s), append([]*ssa.Call{call}, s.calls...), s.store})
 	}
 	return seen
 }

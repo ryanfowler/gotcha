@@ -1,0 +1,478 @@
+package outcome
+
+import (
+	"go/token"
+	"go/types"
+	"slices"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+)
+
+// This file finds the values that a place has at a load in one run. The usual search for sources looks at each store of the program to a field. This
+// is right for two goroutines, but one run has one object, and an order of its calls:
+//
+//	s := &server{}       // no other object counts
+//	s.start()            // sets s.ready
+//	err := s.serve()     // fails if s.ready is false
+//
+// Thus an exact search follows the object through the calls to the code that made it. If it is an object from outside, no code between the start
+// of the run and the load may change the place.
+
+// held is a value that a place can have. v is its value in the function that has the calls, and the run uses it there at the instruction at.
+type held struct {
+	v     ssa.Value
+	at    ssa.Instruction
+	calls *stack
+}
+
+// tracing tells what a search for the values of a place found.
+type tracing int
+
+const (
+	unclearObject tracing = iota
+	otherObject           // the object is older than the run, and the run does not change the place
+	ownObject             // the run made the object: the values are complete
+)
+
+// maxTraced is the number of values that a tracer examines.
+const maxTraced = 32
+
+type tracer struct {
+	s      *sources
+	values []held
+	steps  int
+}
+
+// valuesAt returns the values that the load can give.
+func (s *sources) valuesAt(load *ssa.UnOp) ([]held, tracing) {
+	t := &tracer{s: s}
+	kind := t.address(load.X, nil, load, s.calls)
+	return t.values, kind
+}
+
+// address finds the values in the part with the path of the object at addr, at the instruction at.
+func (t *tracer) address(addr ssa.Value, path []int, at ssa.Instruction, calls *stack) tracing {
+	place := placeAt(addr)
+	if place == nil {
+		return unclearObject
+	}
+	for {
+		if t.steps++; t.steps > maxTraced {
+			return unclearObject
+		}
+		switch x := addr.(type) {
+		case *ssa.FieldAddr:
+			addr, path = x.X, append([]int{x.Field}, path...)
+			continue
+		case *ssa.Alloc, *ssa.Extract, *ssa.Call:
+			if call := tupleCall(x); call != nil && !t.s.isOwnCall(call) {
+				break // an object from outside
+			}
+			if x.(ssa.Instruction).Parent() != at.Parent() {
+				return unclearObject
+			}
+			return t.stored(x, path, at, calls)
+		case *ssa.Global:
+		case *ssa.Parameter:
+			if calls != nil && calls.call != nil && calls.fn == x.Parent() {
+				i := slices.Index(x.Parent().Params, x)
+				if t.s.changesBefore(place, at) || i >= len(calls.call.Call.Args) {
+					return unclearObject
+				}
+				addr, at, calls = calls.call.Call.Args[i], calls.call, calls.up
+				continue
+			}
+		case *ssa.FreeVar:
+			bound, ok := engine.CapturedValue(x)
+			if !ok || calls == nil || calls.up == nil || calls.call == nil || calls.up.fn != x.Parent().Parent() || t.s.changesBefore(place, at) {
+				return unclearObject
+			}
+			addr, at, calls = bound, calls.call, calls.up
+			continue
+		case *ssa.UnOp:
+			if x.Op != token.MUL {
+				return unclearObject
+			}
+			if only, ok := engine.SoleValue(x.X); ok {
+				addr = only
+				continue
+			}
+			inner := &tracer{s: t.s, steps: t.steps}
+			switch inner.address(x.X, nil, x, calls) {
+			case unclearObject:
+				return unclearObject
+			case ownObject:
+				if len(inner.values) != 1 || inner.values[0].at.Parent() != at.Parent() {
+					return unclearObject
+				}
+				addr, t.steps = inner.values[0].v, inner.steps
+				continue
+			}
+		default:
+			return unclearObject
+		}
+		// The object is older than the run.
+		for t.s.unchangedBefore(place, at) {
+			if calls == nil || calls.call == nil {
+				return otherObject
+			}
+			at, calls = calls.call, calls.up
+		}
+		return unclearObject
+	}
+}
+
+func tupleCall(v ssa.Value) *ssa.Call {
+	if result, ok := v.(*ssa.Extract); ok {
+		v = result.Tuple
+	}
+	call, _ := v.(*ssa.Call)
+	return call
+}
+
+// isOwnCall reports whether the call runs a function of the package.
+func (s *sources) isOwnCall(call *ssa.Call) bool {
+	callee := call.Call.StaticCallee()
+	return callee == nil || callee.Package() == s.r.prog.SSA.Pkg || callee.Parent() != nil
+}
+
+// stored finds the values in an object that the function of at made.
+func (t *tracer) stored(object ssa.Value, path []int, at ssa.Instruction, calls *stack) tracing {
+	stores, known := storesOf(object, path, 0)
+	if !known {
+		return unclearObject
+	}
+	in := t.s.inside(calls)
+	last := lastBefore(stores, at)
+	if len(last) == 0 {
+		if _, isNew := object.(*ssa.Alloc); !isNew {
+			return unclearObject
+		}
+		zero := zeroAt(object.Type(), path)
+		if zero == nil {
+			return unclearObject
+		}
+		t.values = append(t.values, held{zero, at, calls})
+		return ownObject
+	}
+	for _, store := range last {
+		if !in.gives(selection{store: store, stores: stores}, at, nil) {
+			return unclearObject
+		}
+		frame := calls
+		for _, call := range store.calls {
+			next, ok := in.inside(frame).enter(call, engine.FuncValue(call.Call.Value))
+			if !ok {
+				return unclearObject
+			}
+			frame = next
+		}
+		if !t.part(store.value, store.path, store.store, frame) {
+			return unclearObject
+		}
+	}
+	return ownObject
+}
+
+// part finds the values in the part with the path of the struct v, or v itself if the path is empty.
+func (t *tracer) part(v ssa.Value, path []int, at ssa.Instruction, calls *stack) bool {
+	for len(path) > 0 {
+		if t.steps++; t.steps > maxTraced {
+			return false
+		}
+		switch x := v.(type) {
+		case *ssa.Const:
+			zero := zeroIn(x.Type(), path)
+			if zero == nil {
+				return false
+			}
+			t.values = append(t.values, held{zero, at, calls})
+			return true
+		case *ssa.Field:
+			v, path = x.X, append([]int{x.Field}, path...)
+			continue
+		case *ssa.Parameter:
+			if calls != nil && calls.call != nil && calls.fn == x.Parent() {
+				v, at, calls = calls.call.Call.Args[slices.Index(x.Parent().Params, x)], calls.call, calls.up
+				continue
+			}
+		case *ssa.UnOp:
+			if x.Op == token.MUL {
+				return t.addressOf(x.X, path, x, calls)
+			}
+		}
+		// A complete struct from outside: each of its fields can have each value.
+		if !in(t.s, calls, func() bool { return t.s.outside(v) }) {
+			return false
+		}
+		break
+	}
+	t.values = append(t.values, held{v, at, calls})
+	return true
+}
+
+func (t *tracer) addressOf(addr ssa.Value, path []int, at ssa.Instruction, calls *stack) bool {
+	object, inObject := objectAt(addr, path)
+	return object != nil && object.(ssa.Instruction).Parent() == at.Parent() && t.stored(object, inObject, at, calls) == ownObject
+}
+
+// zeroAt returns the zero value of the part with the path of the object with the pointer type t.
+func zeroAt(t types.Type, path []int) *ssa.Const { return zeroIn(engine.Deref(t), path) }
+
+func zeroIn(t types.Type, path []int) *ssa.Const {
+	for _, i := range path {
+		object, ok := t.Underlying().(*types.Struct)
+		if !ok {
+			return nil
+		}
+		t = object.Field(i).Type()
+	}
+	return zeroValue(t)
+}
+
+// unchangedBefore reports whether no code of the function of at changes the place before at.
+func (s *sources) unchangedBefore(place any, at ssa.Instruction) bool {
+	return !s.changesBefore(place, at)
+}
+
+func (s *sources) changesBefore(place any, at ssa.Instruction) bool {
+	return engine.AnyInstr(at.Parent(), func(instr ssa.Instruction) bool {
+		switch x := instr.(type) {
+		case *ssa.Store:
+			return isPartOf(placeAt(x.Addr), place) && comesBefore(x, at)
+		case *ssa.MapUpdate:
+			return loadedPlace(x.Map) == place && comesBefore(x, at)
+		case *ssa.Call:
+			return instr != at && comesBefore(x, at) && s.changes(x, place)
+		}
+		return false
+	})
+}
+
+// isPartOf reports whether a store to the place at changes the place.
+func isPartOf(at, place any) bool { return at != nil && at == place }
+
+// changes reports whether the call possibly changes the place.
+func (s *sources) changes(call *ssa.Call, place any) bool {
+	changers := s.r.changersOf(place)
+	if len(changers) == 0 {
+		return false
+	}
+	if _, ok := call.Call.Value.(*ssa.Builtin); ok {
+		return false
+	}
+	if callee := call.Call.StaticCallee(); callee != nil {
+		if changers[callee] {
+			return true
+		}
+		// A different function can call a function value that it gets.
+		return slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool { fn := engine.FuncValue(arg); return fn != nil && changers[fn] })
+	}
+	for fn := range changers {
+		if call.Call.IsInvoke() && fn.Name() == call.Call.Method.Name() || !call.Call.IsInvoke() && types.Identical(fn.Signature, call.Call.Signature()) {
+			return true
+		}
+	}
+	return false
+}
+
+// changersOf returns the functions of the package that change the place, or that call such a function.
+func (r *Results) changersOf(place any) map[*ssa.Function]bool {
+	if known, ok := r.changers.Load(place); ok {
+		return known.(map[*ssa.Function]bool)
+	}
+	changers := make(map[*ssa.Function]bool)
+	var work []*ssa.Function
+	add := func(fn *ssa.Function) {
+		if !changers[fn] {
+			changers[fn] = true
+			work = append(work, fn)
+		}
+	}
+	u := r.uses()
+	for _, store := range u.stores[place] {
+		add(store.Parent())
+	}
+	for _, put := range u.puts[place] {
+		add(put.Parent())
+	}
+	for _, call := range u.atomics[place] {
+		add(call.Parent())
+	}
+	for len(work) > 0 {
+		fn := work[len(work)-1]
+		work = work[:len(work)-1]
+		for _, caller := range r.callersOf(fn) {
+			add(caller)
+		}
+	}
+	r.changers.Store(place, changers)
+	return changers
+}
+
+// callersOf returns the functions with a call that possibly runs fn. A function with a literal possibly runs it.
+func (r *Results) callersOf(fn *ssa.Function) []*ssa.Function {
+	r.callersOnce.Do(func() {
+		r.callers = make(map[*ssa.Function][]*ssa.Function)
+		for _, caller := range r.prog.Funcs {
+			engine.AnyInstr(caller, func(instr ssa.Instruction) bool {
+				if call, ok := instr.(ssa.CallInstruction); ok {
+					for _, callee := range r.prog.Callees(call) {
+						r.callers[callee] = append(r.callers[callee], caller)
+					}
+				}
+				return false
+			})
+			if outer := caller.Parent(); outer != nil {
+				r.callers[caller] = append(r.callers[caller], outer)
+			}
+		}
+	})
+	return r.callers[fn]
+}
+
+// narrow adds to want what the conditions around the instruction at tell about v. ok is false if a condition reads the same state, but the
+// search does not know what it tells about v.
+func (s *sources) narrow(v ssa.Value, at ssa.Instruction, want []test) (all []test, ok bool) {
+	all, ok = want, true
+	if _, isConst := v.(*ssa.Const); isConst || at == nil {
+		return all, true
+	}
+	origins := s.originsOf(v)
+	engine.Conditions(at, func(branch *ssa.If, holds bool) {
+		if _, list := iteration(branch.Cond); list != nil {
+			return // a loop that starts an iteration tells nothing about the element
+		}
+		if s.isOutsideSuccess(branch.Cond, holds) {
+			return
+		}
+		if other, known, isTest := testOf(branch.Cond, holds); isTest && sameExpression(other, v) {
+			all = append(slices.Clip(all), known...)
+		} else if isTest && isElementOf(v, other) && fitsAll(known, 1) {
+			return
+		} else if share(origins, s.originsOf(branch.Cond)) {
+			ok = false
+		}
+	})
+	return all, ok
+}
+
+// isOutsideSuccess reports whether cond, with the given result, tells only that a function of another package gave no error. Its other results can
+// then have each value. This is not so for a number: n, err := io.ReadFull(r, buf) gives an error if n is not len(buf).
+func (s *sources) isOutsideSuccess(cond ssa.Value, holds bool) bool {
+	cond, holds = engine.PeelNot(cond, holds)
+	test, ok := errorTestOf(cond)
+	if !ok || !test.isNil || holds != (test.op == token.EQL) {
+		return false
+	}
+	call := callOf(lastValue(test.err))
+	if call == nil || call.Call.StaticCallee() == nil || s.isOwnCall(call) {
+		return false
+	}
+	results := call.Call.Signature().Results()
+	for i := range results.Len() {
+		if isInteger(results.At(i).Type()) {
+			return engine.CalleeOf(&call.Call).Pkg().Path() == "strconv"
+		}
+	}
+	return true
+}
+
+// narrowNow is narrow for the conditions around h.at, and for those around the place that the run gets to later, with the question: the call
+// that leads from the function of h to the code that reads the value.
+func (s *sources) narrowNow(h held, want []test) (all []test, ok bool) {
+	if all, ok = s.narrow(h.v, h.at, want); !ok {
+		return nil, false
+	}
+	for now := s.now; now != nil && now.call != nil; now = now.up {
+		if now.up == h.calls && ssa.Instruction(now.call) != h.at && h.v.Parent() == now.call.Parent() {
+			return s.narrow(h.v, now.call, all)
+		}
+	}
+	return all, true
+}
+
+// valueOfHeld is value for a value that the run uses at an instruction. The answer Impossible needs that no condition around it counts.
+func (s *sources) valueOfHeld(h held, want []test) source {
+	return in(s, h.calls, func() source {
+		all, ok := s.narrowNow(h, want)
+		if !ok {
+			return give(Unclear)
+		}
+		found := s.value(h.v, all)
+		if len(all) > len(want) && found.can == Impossible && s.value(h.v, want).can != Impossible {
+			return give(Unclear)
+		}
+		return found
+	})
+}
+
+// loadOf is load for an exact search. ok is false if the object is older than the run: then, the usual search knows the values.
+func (s *sources) loadOf(x *ssa.UnOp, want []test) (found source, ok bool) {
+	values, kind := s.valuesAt(x)
+	switch kind {
+	case otherObject:
+		return source{}, false
+	case unclearObject:
+		return give(Unclear), true
+	}
+	found = give(Impossible)
+	for _, h := range values {
+		found = found.or(s.valueOfHeld(h, want))
+	}
+	return found, true
+}
+
+// isExact reports whether the exact search knows the place at addr: a field, or a package variable.
+func isExact(addr ssa.Value) bool {
+	switch x := addr.(type) {
+	case *ssa.FieldAddr:
+		return !isRequest(x.X.Type())
+	case *ssa.Global:
+		return true
+	}
+	return false
+}
+
+// examinesElement reports whether one of the values is an element of a list, and the code calculates the other one from the length of the list
+// and a constant. They are independent.
+func examinesElement(x, y ssa.Value) bool {
+	base := func(v ssa.Value) ssa.Value {
+		for {
+			switch next := v.(type) {
+			case *ssa.Convert:
+				v = next.X
+				continue
+			case *ssa.BinOp:
+				if _, ok := next.Y.(*ssa.Const); ok && (next.Op == token.ADD || next.Op == token.SUB) {
+					v = next.X
+					continue
+				}
+			}
+			return v
+		}
+	}
+	x, y = base(x), base(y)
+	return isElementOf(x, y) || isElementOf(y, x)
+}
+
+// rootsOf returns the state from which the code calculates v, in the function at the start of the calls.
+func (s *sources) rootsOf(v ssa.Value, calls *stack) []any {
+	origins := s.originsOf(v)
+	for calls != nil && calls.call != nil {
+		var outer []any
+		for _, origin := range origins {
+			if p, ok := origin.(*ssa.Parameter); ok && p.Parent() == calls.fn {
+				if i := slices.Index(calls.fn.Params, p); i < len(calls.call.Call.Args) {
+					outer = append(outer, s.originsOf(calls.call.Call.Args[i])...)
+				}
+			} else {
+				outer = append(outer, origin)
+			}
+		}
+		origins, calls = outer, calls.up
+	}
+	return origins
+}
