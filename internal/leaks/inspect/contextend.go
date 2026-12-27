@@ -353,11 +353,11 @@ const (
 )
 
 // InspectContext tells what the context of the call of a, which gives the resource r, does: a call with an ended context gives nothing, and the
-// later end of the context releases a result set and a transaction. It adds these ends to a. The other actions of a must be known. a.Assumes
+// later end of the context releases a result set, a row, and a transaction. It adds these ends to a. The other actions of a must be known. a.Assumes
 // then has the conditions about the context that the code does not show.
 func (c *Checker) InspectContext(a *Acquisition, r *Resource) {
 	ctx, onlyContext := c.contextOf(&a.Call.Call)
-	if r != Rows && r != Transaction && r != gormTransaction {
+	if r != Rows && r != row && r != Transaction && r != gormTransaction {
 		c.inspectStart(a, ctx, onlyContext)
 		return
 	}
@@ -375,7 +375,7 @@ func (c *Checker) InspectContext(a *Acquisition, r *Resource) {
 	case endsAfterLoop:
 		a.Assumes = append(a.Assumes, doubtGetLoop)
 	case possiblyEnds:
-		if r == Rows {
+		if r == Rows || r == row {
 			a.Assumes = append(a.Assumes, doubtRowsEnd)
 		} else {
 			a.Assumes = append(a.Assumes, doubtTxEnd)
@@ -392,14 +392,15 @@ func (c *Checker) inspectStart(a *Acquisition, ctx ssa.Value, known bool) {
 		}
 		return
 	}
+	before := len(a.Assumes)
 	end := c.contextOfCall(a, ctx)
 	inCallers := func(instr ssa.Instruction) bool { return instr.Parent() != a.Call.Parent() }
-	if len(a.Assumes) == 0 && slices.ContainsFunc(end.hidden, func(instr ssa.Instruction) bool {
+	if len(a.Assumes) == before && slices.ContainsFunc(end.hidden, func(instr ssa.Instruction) bool {
 		return !inCallers(instr) && engine.MayPrecede(instr, a.Call, nil)
 	}) {
 		a.Assumes = append(a.Assumes, doubtLive)
 	}
-	if len(a.Assumes) > 0 {
+	if len(a.Assumes) > before {
 		return
 	}
 	if len(end.given) > 0 {

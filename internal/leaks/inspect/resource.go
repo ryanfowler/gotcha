@@ -31,6 +31,8 @@ var (
 	packetConn  = &Resource{"packet connection", []string{"Close"}, "", nil, "call defer conn.Close() after the error check"}
 	netListener = &Resource{"network listener", []string{"Close"}, "", nil, "call defer ln.Close() after the error check"}
 	Rows        = &Resource{"result set", []string{"Close"}, "Next", []string{"Err"}, "call defer rows.Close() after the error check"}
+	// A sql.Row keeps its result set and the connection until Scan. Its method Err does not release them.
+	row         = &Resource{"row", []string{"Scan"}, "", []string{"Err"}, "call Scan, which also closes the row; use Exec for a statement without a result"}
 	statement   = &Resource{"prepared statement", []string{"Close"}, "", nil, "call defer Close after the error check"}
 	Transaction = &Resource{"transaction", []string{"Commit", "Rollback"}, "", nil, "call defer tx.Rollback() after the error check; it does nothing after a Commit"}
 )
@@ -60,8 +62,9 @@ var (
 )
 
 // Acquirers maps a function to the resource that it returns. The end of a
-// transaction also closes its result sets and statements, so the methods of
-// sql.Tx are not here.
+// transaction also closes its result sets, rows, and statements, so the methods of
+// sql.Tx are not here. A function that does not end the transaction has a finding
+// about the transaction itself.
 var Acquirers = engine.NewFuncTable(map[string]*Resource{
 	"os.Open":             file,
 	"os.Create":           file,
@@ -103,18 +106,23 @@ var Acquirers = engine.NewFuncTable(map[string]*Resource{
 	"(*crypto/tls.Dialer).DialContext": netConn,
 	"crypto/tls.Listen":                netListener,
 
-	"(*database/sql.DB).Conn":             dbConn,
-	"(*database/sql.DB).Query":            Rows,
-	"(*database/sql.DB).QueryContext":     Rows,
-	"(*database/sql.Conn).QueryContext":   Rows,
-	"(*database/sql.Stmt).Query":          Rows,
-	"(*database/sql.Stmt).QueryContext":   Rows,
-	"(*database/sql.DB).Prepare":          statement,
-	"(*database/sql.DB).PrepareContext":   statement,
-	"(*database/sql.Conn).PrepareContext": statement,
-	"(*database/sql.DB).Begin":            Transaction,
-	"(*database/sql.DB).BeginTx":          Transaction,
-	"(*database/sql.Conn).BeginTx":        Transaction,
+	"(*database/sql.DB).Conn":              dbConn,
+	"(*database/sql.DB).Query":             Rows,
+	"(*database/sql.DB).QueryContext":      Rows,
+	"(*database/sql.Conn).QueryContext":    Rows,
+	"(*database/sql.Stmt).Query":           Rows,
+	"(*database/sql.Stmt).QueryContext":    Rows,
+	"(*database/sql.DB).QueryRow":          row,
+	"(*database/sql.DB).QueryRowContext":   row,
+	"(*database/sql.Conn).QueryRowContext": row,
+	"(*database/sql.Stmt).QueryRow":        row,
+	"(*database/sql.Stmt).QueryRowContext": row,
+	"(*database/sql.DB).Prepare":           statement,
+	"(*database/sql.DB).PrepareContext":    statement,
+	"(*database/sql.Conn).PrepareContext":  statement,
+	"(*database/sql.DB).Begin":             Transaction,
+	"(*database/sql.DB).BeginTx":           Transaction,
+	"(*database/sql.Conn).BeginTx":         Transaction,
 
 	"io/ioutil.TempFile":                                 file,
 	"debug/elf.Open":                                     file,
@@ -195,7 +203,7 @@ func (c *Checker) ResourceFrom(call *ssa.CallCommon) *Resource {
 	}
 	if fn := call.StaticCallee(); fn != nil {
 		if r, ok := Acquirers.Of(fn); ok {
-			if r == gormTransaction && isNested(call) || r == Rows && isTransactionStatement(call.Args[0]) {
+			if r == gormTransaction && isNested(call) || (r == Rows || r == row) && isTransactionStatement(call.Args[0]) {
 				return nil
 			}
 			return r
@@ -270,9 +278,50 @@ func (c *Checker) InspectResource(fn *ssa.Function, a *Acquisition, r *Resource)
 		visitedFn:   map[*ssa.Function]bool{fn: true},
 	}
 	uses.visit(a.Value, true)
-	if r == statement || r == brokerChannel {
-		a.addCloses(a.Call.Call.Args[0])
+	if r != statement && r != brokerChannel {
+		return
 	}
+	if maker := a.Call.Call.Args[0]; engine.PointsTo(maker.Type(), "database/sql.Conn") {
+		a.addClosesOfDatabase(fn, maker)
+	} else {
+		a.addCloses(maker)
+	}
+}
+
+// doubtPool is the condition for a statement of a sql.Conn. SetMaxIdleConns and SetConnMaxLifetime change it.
+const doubtPool = "The pool keeps the connection after the close of the sql.Conn: only the end of the connection ends the statement."
+
+// addClosesOfDatabase adds the ends of the statement a, which the sql.Conn conn made. The method Close of conn only gives the connection back
+// to the database, and the connection keeps its statements. The close of the database closes them. The code of Raw can discard the connection.
+func (a *Acquisition) addClosesOfDatabase(fn *ssa.Function, conn ssa.Value) {
+	a.Assumes = append(a.Assumes, doubtPool)
+	if result, ok := engine.Origin(conn).(*ssa.Extract); ok {
+		if made, ok := result.Tuple.(*ssa.Call); ok && engine.SSAFuncIs(made.Call.StaticCallee(), "(*database/sql.DB).Conn") {
+			a.addCloses(made.Call.Args[0])
+		}
+	}
+	isCall := func(instr ssa.Instruction, name string) bool {
+		call, ok := instr.(ssa.CallInstruction)
+		return ok && engine.SSAFuncIs(call.Common().StaticCallee(), name)
+	}
+	// If a helper made conn, the code does not show the database. Then, each close of a database counts.
+	closes := func(instr ssa.Instruction) bool { return isCall(instr, "(*database/sql.DB).Close") }
+	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		literal, isLiteral := instr.(*ssa.MakeClosure)
+		switch {
+		case closes(instr):
+			a.AddRelease(instr, nil)
+		case isCall(instr, "(*database/sql.Conn).Raw"):
+			a.AddUnknown(instr, nil)
+		case isLiteral && engine.AnyInstr(literal.Fn.(*ssa.Function), closes):
+			if call, ok := SoleCallOf(literal).(*ssa.Defer); ok {
+				a.AddRelease(call, nil)
+			} else {
+				a.AddUnknown(literal, nil)
+			}
+		}
+		return false
+	})
 }
 
 // addCloses adds each close of db, the database that made the statement a, or the
@@ -658,7 +707,7 @@ func (u *resourceUses) call(x *ssa.Call, v ssa.Value, own bool) {
 			u.visit(x, false)
 		case own && u.Resource == zipReader && name == "Open":
 			u.visit(x, false) // the opened fs.File reads from the zip reader
-		case own && (name == "Fd" || name == "File" || name == "SyscallConn" || name == "NextResultSet" || name == "Stmt" || name == "NetConn" || name == "UnderlyingConn"):
+		case own && (name == "Fd" || name == "File" || name == "SyscallConn" || name == "NextResultSet" || name == "NetConn" || name == "UnderlyingConn"):
 			// Conservatively treat raw FD/connection handoff (including File(),
 			// e.g. UnixListener socket lifecycle) as escaping.
 			u.acquisition.AddUnknown(x, u.activePhi)

@@ -14,6 +14,7 @@ const sqlContexts = `package main
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -66,6 +67,27 @@ var functions = map[string]func(*sql.DB){
 	"endedInHelper": endedInHelper,
 	"eitherEnded": eitherEnded,
 	"endedOuter": endedOuter,
+	"transactionRows": transactionRows,
+	"transactionParts": transactionParts,
+	"transactionHelper": transactionHelper,
+	"transactionOpen": transactionOpen,
+	"transactionStatement": transactionStatement,
+	"transactionStatementEnds": transactionStatementEnds,
+	"unusedRow": unusedRow,
+	"rowError": rowError,
+	"rowCondition": rowCondition,
+	"scannedRow": scannedRow,
+	"scannedByHelper": scannedByHelper,
+	"canceledRow": canceledRow,
+	"statementRow": statementRow,
+	"connectionRow": connectionRow,
+	"connectionStatement": connectionStatement,
+	"connectionNoPool": connectionNoPool,
+	"connectionOpen": connectionOpen,
+	"connectionStatementClosed": connectionStatementClosed,
+	"connectionDatabaseClosed": connectionDatabaseClosed,
+	"connectionHelperDatabaseClosed": connectionHelperDatabaseClosed,
+	"connectionDiscarded": connectionDiscarded,
 }
 
 func query(db *sql.DB) { // proven
@@ -1080,6 +1102,257 @@ func endedOuter(db *sql.DB) { // likely, released
 		conn.Close()
 	}()
 }
+
+// The end of a transaction closes its result sets, rows, and statements.
+func transactionRows(db *sql.DB) { // none
+	tx, err := db.Begin()
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query("x")
+	if err != nil || work() != nil {
+		return
+	}
+	rows.Close()
+}
+
+func transactionParts(db *sql.DB) { // none
+	tx, err := db.Begin()
+	if err != nil {
+		return
+	}
+	defer tx.Commit()
+	if _, err := tx.Prepare("x"); err != nil {
+		return
+	}
+	tx.QueryRow("x")
+	work()
+}
+
+func fromTransaction(tx *sql.Tx) (*sql.Rows, error) { return tx.Query("x") }
+
+func transactionHelper(db *sql.DB) { // none
+	tx, err := db.Begin()
+	if err != nil {
+		return
+	}
+	if rows, err := fromTransaction(tx); err == nil && work() == nil {
+		rows.Close()
+	}
+	tx.Commit()
+}
+
+// The finding is about the transaction.
+func transactionOpen(db *sql.DB) { // proven
+	tx, err := db.Begin()
+	if err != nil {
+		return
+	}
+	rows, err := tx.Query("x")
+	if err != nil || work() != nil {
+		return
+	}
+	rows.Close()
+	tx.Commit()
+}
+
+func transactionStatement(db *sql.DB) { // proven
+	st, err := db.Prepare("x")
+	if err != nil {
+		return
+	}
+	defer st.Close()
+	tx, err := db.Begin()
+	if err != nil {
+		return
+	}
+	if _, err := tx.Stmt(st).Exec(); err != nil {
+		return
+	}
+	tx.Commit()
+}
+
+func transactionStatementEnds(db *sql.DB) { // none
+	st, err := db.Prepare("x")
+	if err != nil {
+		return
+	}
+	defer st.Close()
+	tx, err := db.Begin()
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	inner := tx.Stmt(st)
+	inner.QueryRow()
+	if _, err := inner.Query(); err != nil {
+		return
+	}
+	tx.Commit()
+}
+
+func unusedRow(db *sql.DB) { // proven
+	db.QueryRow("x")
+}
+
+func rowError(db *sql.DB) { // proven
+	if err := db.QueryRow("x").Err(); err != nil {
+		println(err)
+	}
+}
+
+func rowCondition(db *sql.DB) { // proven
+	row := db.QueryRowContext(context.Background(), "x")
+	if work() != nil {
+		return
+	}
+	row.Scan()
+}
+
+func scannedRow(db *sql.DB) { // none
+	var name string
+	row := db.QueryRow("x")
+	if row.Err() != nil {
+		return
+	}
+	if err := row.Scan(&name); err != nil {
+		return
+	}
+	work()
+}
+
+type scanner interface{ Scan(...any) error }
+
+func scan(s scanner) (name string, err error) {
+	err = s.Scan(&name)
+	return name, err
+}
+
+func scannedByHelper(db *sql.DB) { // none
+	scan(db.QueryRow("x"))
+}
+
+func canceledRow(db *sql.DB) { // none
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	db.QueryRowContext(ctx, "x")
+}
+
+func statementRow(db *sql.DB) { // proven
+	st, err := db.Prepare("x")
+	if err != nil {
+		return
+	}
+	defer st.Close()
+	st.QueryRow()
+}
+
+func connectionRow(db *sql.DB) { // none
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	var name string
+	conn.QueryRowContext(context.Background(), "x").Scan(&name)
+}
+
+// The connection goes back to the pool with its statement.
+func connectionStatement(db *sql.DB) { // likely: pool keeps the connection
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	st, err := conn.PrepareContext(context.Background(), "x")
+	if err != nil || work() != nil {
+		return
+	}
+	st.Close()
+}
+
+func connectionNoPool(db *sql.DB) { // likely, released: pool keeps the connection
+	db.SetMaxIdleConns(-1)
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer func() { conn.Close() }()
+	if _, err := conn.PrepareContext(context.Background(), "x"); err != nil {
+		return
+	}
+}
+
+func connectionOpen(db *sql.DB) {
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	prepare(conn)
+}
+
+func prepare(conn *sql.Conn) error { // likely: pool keeps the connection
+	st, err := conn.PrepareContext(context.Background(), "x")
+	if err != nil {
+		return err
+	}
+	if err := work(); err != nil {
+		return err
+	}
+	return st.Close()
+}
+
+func connectionStatementClosed(db *sql.DB) { // none
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	st, err := conn.PrepareContext(context.Background(), "x")
+	if err != nil {
+		return
+	}
+	defer st.Close()
+	st.Exec()
+}
+
+func connectionDatabaseClosed(db *sql.DB) { // none
+	defer db.Close()
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if _, err := conn.PrepareContext(context.Background(), "x"); err != nil {
+		return
+	}
+}
+
+func connectionHelperDatabaseClosed(db *sql.DB) { // none
+	defer func() { db.Close() }()
+	conn, err := connect(context.Background(), db)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if _, err := conn.PrepareContext(context.Background(), "x"); err != nil {
+		return
+	}
+}
+
+func connectionDiscarded(db *sql.DB) { // none
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if _, err := conn.PrepareContext(context.Background(), "x"); err != nil {
+		return
+	}
+	conn.Raw(func(any) error { return driver.ErrBadConn })
+}
 `
 
 const sqlContextsDep = `package dep
@@ -1123,15 +1396,30 @@ func (c *counter) add() *resource {
 	return &resource{counter: c}
 }
 
-func (c *counter) Connect(context.Context) (driver.Conn, error) { return conn{c}, nil }
+func (c *counter) Connect(context.Context) (driver.Conn, error) { return &conn{c: c}, nil }
 func (c *counter) Driver() driver.Driver                        { return nil }
 
-type conn struct{ c *counter }
+// conn is a connection. As on a real server, its end also ends its statements.
+type conn struct {
+	c     *counter
+	stmts []stmt
+}
 
-func (c conn) Prepare(string) (driver.Stmt, error) { return stmt{c.c.add()}, nil }
-func (c conn) Begin() (driver.Tx, error)           { return tx{c.c.add()}, nil }
-func (c conn) Close() error                        { return nil }
-func (c conn) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) { return c.Begin() }
+func (c *conn) Prepare(string) (driver.Stmt, error) {
+	s := stmt{c.c.add()}
+	c.stmts = append(c.stmts, s)
+	return s, nil
+}
+
+func (c *conn) Close() error {
+	for _, s := range c.stmts {
+		s.Close()
+	}
+	return nil
+}
+
+func (c *conn) Begin() (driver.Tx, error) { return tx{c.c.add()}, nil }
+func (c *conn) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) { return c.Begin() }
 
 type resource struct {
 	*counter
