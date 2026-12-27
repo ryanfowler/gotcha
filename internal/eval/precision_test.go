@@ -62,6 +62,9 @@ type ledgerFinding struct {
 	Code string `json:"code"`
 	// Wrong is set if the code is correct, and the analysis cannot see why.
 	Wrong bool `json:"wrong,omitempty"`
+	// OnlyWithCaller is set if the defect needs a caller from a different goroutine, and the module has no such caller. The finding
+	// can be correct for a user of the module, but no run of the module shows the defect. It thus must not be proven.
+	OnlyWithCaller bool `json:"onlyWithCaller,omitempty"`
 	// Proven is set if the finding has the confidence "proven". The test fails if the finding
 	// loses this confidence, and for a proven finding that has only Wrong.
 	Proven bool `json:"proven,omitempty"`
@@ -77,13 +80,14 @@ func (f ledgerFinding) key() string {
 // proofs counts the findings with the confidence "proven", and the findings that have a gap, by its step.
 type proofs struct {
 	all, wrong int
+	callers    int // findings with ledgerFinding.OnlyWithCaller
 	gaps       map[string]int
 }
 
 // log shows how many findings are proven, and which parts of the other proofs are missing.
 func (p *proofs) log(t *testing.T, kind string) {
 	t.Helper()
-	t.Logf("%s findings: %d proven, %d of them in correct code", kind, p.all, p.wrong)
+	t.Logf("%s findings: %d proven, %d of them in correct code; %d are defects only with a concurrent caller", kind, p.all, p.wrong, p.callers)
 	for _, step := range report.GapSteps {
 		t.Logf("  proof without the step %-10s %4d", step, p.gaps[step])
 	}
@@ -103,8 +107,13 @@ func (p *proofs) check(t *testing.T, f report.Finding, entry *ledgerFinding, sam
 		}
 		p.gaps[f.Gap.Step]++
 	}
+	if entry != nil && entry.OnlyWithCaller {
+		p.callers++
+	}
 	switch {
 	case entry == nil:
+	case proven && entry.OnlyWithCaller:
+		t.Errorf("a false proof, no code of the module makes the concurrent call: %s", entry.key())
 	case proven && entry.Wrong:
 		p.wrong++
 		if !entry.Proven {
@@ -538,6 +547,9 @@ func validateLedger(t *testing.T, l ledger) {
 		for _, f := range m.Findings {
 			if f.Why == "" {
 				t.Errorf("%s: no reason: %s", name, f.key())
+			}
+			if f.OnlyWithCaller && (f.Wrong || f.Proven) {
+				t.Errorf("%s: a defect that needs a concurrent caller is not wrong, and has no proof: %s", name, f.key())
 			}
 			if seen[f.key()] {
 				t.Errorf("%s: two entries: %s", name, f.key())

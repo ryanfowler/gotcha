@@ -40,6 +40,11 @@ var current *app
 
 func use(a *app) { current = a }
 `
+	// many has more functions that make an object than the summary names. A command runs only the last one.
+	many := "func init() { last = &app{} }"
+	for i := range 2 * maxMakings {
+		many = fmt.Sprintf("func other%d() { last = &app{} }\n\n", i) + many
+	}
 	const again = "func again(v any) any { return reflect.New(reflect.TypeOf(v).Elem()).Interface() }"
 	for _, tc := range []struct {
 		name, more string // more is the text of another file of package main
@@ -49,6 +54,11 @@ func use(a *app) { current = a }
 		{"a second call", "func init() { last = store.New() }", map[string]bool{"main.app": true, "main.part": true}},
 		{"a call for a package variable", "var again = store.New()", map[string]bool{"main.app": true, "main.part": true}},
 		{"a second place", "func init() { last = &app{} }", map[string]bool{"store.Store": true}},
+		{"a second call that no command runs", "func other() { last = store.New() }", map[string]bool{"store.Store": true, "main.app": true, "main.part": true}},
+		{"a second place that no command runs", "func other() { last = &app{} }", map[string]bool{"store.Store": true, "main.app": true, "main.part": true}},
+		{"a list that no command makes", "func other() { last = make([]app, 3) }", map[string]bool{"store.Store": true, "main.app": true, "main.part": true}},
+		{"a method that a command possibly runs", "type maker struct{}\n\nfunc (maker) String() string { last = &app{}; return \"\" }\n\nfunc init() { last = maker{} }", map[string]bool{"store.Store": true}},
+		{"many places", many, map[string]bool{"store.Store": true}},
 		{"a call in a loop", "func init() { for range 2 { run() } }", nil},
 		{"a value", "var f = run", nil},
 		{"a loop", "func init() { for range 2 { last = &part{} } }", map[string]bool{"store.Store": true, "main.app": true}},

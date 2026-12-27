@@ -1664,6 +1664,7 @@
         "file": "tstest/clock.go",
         "symbol": "(*Ticker).Stop:Ticker.nextTrigger",
         "code": "t.em.Reschedule(t, t.nextTrigger)",
+        "onlyWithCaller": true,
         "why": "Stop releases the lock and then reads t.nextTrigger. Fire can change the field between the two."
       },
       {
@@ -1671,6 +1672,7 @@
         "file": "tstest/clock.go",
         "symbol": "(*Timer).reset:Timer.nextTrigger",
         "code": "t.em.Reschedule(t, t.nextTrigger)",
+        "onlyWithCaller": true,
         "why": "reset releases the lock and then reads t.nextTrigger. Fire can change the field between the two."
       },
       {
@@ -2027,7 +2029,8 @@
         "file": "vault/quotas/quotas_rate_limit.go",
         "symbol": "(*RateLimitQuota).purgeBlockedClients:RateLimitQuota.purgeInterval",
         "code": "rlq.purgeInterval = DefaultRateLimitPurgeInterval",
-        "why": "purgeBlockedClients assigns the default to rlq.purgeInterval while it holds only the read lock. Another reader can read the field at the same time."
+        "wrong": true,
+        "why": "The assignment cannot run. Only quotas_rate_limit.go sets the private field purgeInterval, always to the default of 1 minute (lines 132, 208, and 249). An object from the storage has the value 0, and initialize replaces it (line 207) with the lock held, before it starts the goroutine. Thus the condition purgeInterval <= 0 is false here."
       },
       {
         "rule": "write-under-rlock",

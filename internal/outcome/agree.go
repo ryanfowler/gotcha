@@ -173,6 +173,12 @@ func (r *Results) Exclude(a, b []ssa.Instruction, isShared func(variable ssa.Val
 	})
 }
 
+// MayExclude reports whether two results of if statements in one function possibly exclude each other: the conditions read one state, and it
+// is not clear that one value of it gives both results.
+func (r *Results) MayExclude(a *ssa.If, holdsA bool, b *ssa.If, holdsB bool) bool {
+	return !r.newSources().agree([]premise{premiseOf(a.Cond, holdsA)}, []premise{premiseOf(b.Cond, holdsB)})
+}
+
 // without returns the premises that others does not have.
 func without(premises, others []premise) []premise {
 	return slices.DeleteFunc(slices.Clone(premises), func(p premise) bool {

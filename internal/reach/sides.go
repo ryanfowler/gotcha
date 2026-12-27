@@ -1,0 +1,234 @@
+package reach
+
+import (
+	"slices"
+	"strconv"
+	"strings"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/claim"
+	"github.com/ryanfowler/gotcha/internal/engine"
+)
+
+// This file answers one question: can the program start two runs, or does it select one of them?
+//
+//	if *local {
+//		go s.refresh()
+//	} else {
+//		http.HandleFunc("/get", s.get)
+//	}
+//
+// Code that runs again can select the other run the next time. Thus only code that runs once counts.
+
+// sidesOf names the if statements around instr whose result the instruction needs, such as "3+,7-": the number of the block and the result.
+// A statement in a loop has more than one result.
+func (s *summarizer) sidesOf(instr ssa.Instruction) string {
+	var sides []string
+	engine.Conditions(instr, func(branch *ssa.If, holds bool) {
+		if s.prog.InLoop(branch) {
+			return
+		}
+		sides = append(sides, side(branch, holds))
+		if fn := instr.Parent(); !slices.Contains(s.branches[fn], branch) {
+			s.branches[fn] = append(s.branches[fn], branch)
+		}
+	})
+	return strings.Join(sides, ",")
+}
+
+func side(branch *ssa.If, holds bool) string {
+	if holds {
+		return strconv.Itoa(branch.Block().Index) + "+"
+	}
+	return strconv.Itoa(branch.Block().Index) + "-"
+}
+
+// opposite is two sides of different if statements that possibly exclude each other:
+//
+//	if *local {
+//		go s.refresh()
+//	}
+//	if !*local {
+//		http.HandleFunc("/get", s.get)
+//	}
+type opposite [2]string
+
+// opposed returns the pairs of opposite sides in each function.
+func (s *summarizer) opposed() map[string][]opposite {
+	all := make(map[string][]opposite)
+	for fn, branches := range s.branches {
+		var pairs []opposite
+		for i, a := range branches {
+			for _, b := range branches[:i] {
+				for _, holds := range [][2]bool{{true, true}, {true, false}, {false, true}, {false, false}} {
+					if s.outcomes.MayExclude(a, holds[0], b, holds[1]) {
+						pairs = append(pairs, opposite{side(a, holds[0]), side(b, holds[1])})
+					}
+				}
+			}
+		}
+		if id := claim.FuncID(fn); len(pairs) > 0 {
+			all[id] = append(all[id], pairs...)
+		}
+	}
+	return all
+}
+
+// contradict reports whether two results of sidesOf for one function need different results of one if statement.
+func contradict(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	others := strings.Split(b, ",")
+	return slices.ContainsFunc(strings.Split(a, ","), func(side string) bool {
+		opposite := strings.TrimSuffix(side, "+") + "-"
+		if strings.HasSuffix(side, "-") {
+			opposite = strings.TrimSuffix(side, "-") + "+"
+		}
+		return slices.Contains(others, opposite)
+	})
+}
+
+// mayContradict reports whether two results of sidesOf for the function fn possibly need different results of related if statements. A side
+// of both does not count, because each of the two has it together with its other sides.
+func (p *Program) mayContradict(fn, a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	first, second := strings.Split(a, ","), strings.Split(b, ",")
+	apart := func(x, y string) bool {
+		return slices.Contains(first, x) && slices.Contains(second, y) && !slices.Contains(first, y) && !slices.Contains(second, x)
+	}
+	return slices.ContainsFunc(p.opposed[fn], func(pair opposite) bool { return apart(pair[0], pair[1]) || apart(pair[1], pair[0]) })
+}
+
+// startKey names the entries that can start a run.
+type startKey struct {
+	handler symID
+	loop    loop
+}
+
+func startOf(a arrival) startKey { return startKey{a.from.handler, a.loop} }
+
+// way is how the program starts a run.
+type way struct {
+	in string // the function that registers the handler or starts the goroutine
+	// sides has the if statements around each function that runs once: in, and those that lead to it.
+	sides map[string]string
+	tests engine.FieldTests // the results of tests that this needs, in all these functions
+}
+
+// startsBoth tells if one run of the program can start both of the runs a and b. isSure is false if this is possible only for values that
+// the conditions around the two starts possibly exclude.
+func (p *Program) startsBoth(a, b arrival) (can, isSure bool) {
+	for _, x := range p.waysTo(startOf(a)) {
+		for _, y := range p.waysTo(startOf(b)) {
+			fits, sure := p.fit(x, y)
+			if can = can || fits; fits && sure {
+				return true, true
+			}
+		}
+	}
+	return can, false
+}
+
+// fit is startsBoth for two ways to start a run.
+func (p *Program) fit(a, b way) (can, isSure bool) {
+	isSure = !a.tests.Differ(b.tests)
+	for fn, sides := range a.sides {
+		if contradict(sides, b.sides[fn]) {
+			return false, false
+		}
+		isSure = isSure && !p.mayContradict(fn, sides, b.sides[fn])
+	}
+	return a.in == b.in || p.commandsOf(a.in).meets(p.commandsOf(b.in)), isSure
+}
+
+// waysTo returns the ways to start a run.
+func (p *Program) waysTo(start startKey) []way {
+	if known, ok := p.ways[start]; ok {
+		return known
+	}
+	var entries []entry
+	for _, e := range p.entries {
+		if e.Func == p.syms.str(start.handler) && e.Loop == (start.loop != loop{}) && (!e.Loop || e.In == p.syms.str(start.loop.in)) {
+			entries = append(entries, e)
+		}
+	}
+	var out []way
+	for _, e := range here(p, entries, func(e entry) string { return e.In }) {
+		w := way{in: e.In, sides: make(map[string]string)}
+		for fn, sides, tests := e.In, e.Sides, e.Tests; p.runsOnce(fn); {
+			w.sides[fn], w.tests = sides, w.tests.With(tests)
+			calls := p.callsOf(fn)
+			if len(calls) == 0 {
+				break
+			}
+			fn, sides, tests = calls[0].Caller, calls[0].Sides, calls[0].Tests
+		}
+		out = append(out, w)
+	}
+	p.ways[start] = out
+	return out
+}
+
+// commandSet is a set of commands of the program. All the commands after the first ones have one element.
+type commandSet [4]uint64
+
+const maxCommands = len(commandSet{}) * 64
+
+func setOf(i int) (s commandSet) {
+	i = min(i, maxCommands-1)
+	s[i/64] = 1 << (i % 64)
+	return s
+}
+
+// add adds the commands of other. It returns false if s already has them.
+func (s *commandSet) add(other commandSet) (isNew bool) {
+	for i, bits := range other {
+		isNew = isNew || bits&^s[i] != 0
+		s[i] |= bits
+	}
+	return isNew
+}
+
+// meets reports whether one program can have both functions. A function that no command of the program runs is for other programs.
+func (s commandSet) meets(other commandSet) bool {
+	if s == (commandSet{}) || other == (commandSet{}) {
+		return true
+	}
+	for i, bits := range other {
+		if s[i]&bits != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// commandsOf returns the commands that can run the function fn. An init function can be in all of them.
+func (p *Program) commandsOf(fn string) commandSet {
+	if p.runBy == nil {
+		p.runBy = make(map[string]commandSet)
+		mark := func(root string, commands commandSet) {
+			for work := []string{root}; len(work) > 0; {
+				fn := work[len(work)-1]
+				work = work[:len(work)-1]
+				known := p.runBy[fn]
+				if known.add(commands) {
+					p.runBy[fn] = known
+					work = append(work, p.refs[fn]...)
+				}
+			}
+		}
+		var all commandSet
+		for i, main := range sorted(p.commands) {
+			all.add(setOf(i))
+			mark(main, setOf(i))
+		}
+		for _, init := range p.functions(isInit) {
+			mark(init, all)
+		}
+	}
+	return p.runBy[fn]
+}
