@@ -309,6 +309,12 @@ func (s *sources) valueOf(v ssa.Value, want []test) source {
 	case *ssa.Convert:
 		from, isBasic := x.X.Type().Underlying().(*types.Basic)
 		if to, ok := x.Type().Underlying().(*types.Basic); ok && isBasic && (from.Info()&to.Info()&types.IsInteger != 0 || from.Info()&to.Info()&types.IsString != 0) {
+			if !keepsValue(from, to) {
+				if s.outside(x.X) {
+					return anyOf(x.Type(), want)
+				}
+				return give(Unclear)
+			}
 			return s.value(x.X, want)
 		}
 	case *ssa.Field:
@@ -321,6 +327,11 @@ func (s *sources) valueOf(v ssa.Value, want []test) source {
 		return anyOf(v.Type(), want)
 	}
 	return give(Unclear)
+}
+
+// keepsValue reports whether each value of the type from has the same value in the type to.
+func keepsValue(from, to *types.Basic) bool {
+	return from.Info()&types.IsInteger == 0 || len(numbersOf(from).and(numbersOf(to).others())) == 0
 }
 
 // fits tells if the constant value fulfills the tests.
