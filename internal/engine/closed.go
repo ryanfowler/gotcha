@@ -32,6 +32,9 @@ type origins struct {
 	// code also uses as a value is in asValue.
 	calls   map[*ssa.Function][]ssa.CallInstruction
 	asValue map[*ssa.Function]bool
+	// methodCalls holds the direct calls of a method through a value of it, as in run := s.run; run(), or through a method expression. They
+	// possibly have no argument for the receiver.
+	methodCalls map[*ssa.Function][]ssa.CallInstruction
 	// fields and globals hold the stored values. A variable whose address
 	// goes to other code is in exposed*.
 	fields         map[FieldKey][]ssa.Value
@@ -44,6 +47,7 @@ func (p *Program) indexOrigins() {
 	o := origins{
 		calls:          make(map[*ssa.Function][]ssa.CallInstruction),
 		asValue:        make(map[*ssa.Function]bool),
+		methodCalls:    make(map[*ssa.Function][]ssa.CallInstruction),
 		fields:         make(map[FieldKey][]ssa.Value),
 		exposedFields:  make(map[FieldKey]bool),
 		globals:        make(map[*ssa.Global][]ssa.Value),
@@ -76,8 +80,11 @@ func (p *Program) withInit() []*ssa.Function {
 func (o *origins) add(instr ssa.Instruction, operands []*ssa.Value) {
 	callInstr, _ := instr.(ssa.CallInstruction)
 	if callInstr != nil {
-		if direct := Declared(callInstr.Common().StaticCallee()); direct != nil {
-			o.calls[direct] = append(o.calls[direct], callInstr)
+		if direct := callInstr.Common().StaticCallee(); direct != nil {
+			o.calls[Declared(direct)] = append(o.calls[Declared(direct)], callInstr)
+			if method := MethodOf(direct); method != direct {
+				o.methodCalls[Declared(method)] = append(o.methodCalls[Declared(method)], callInstr)
+			}
 		}
 	}
 	if change, ok := instr.(*ssa.ChangeType); ok {
@@ -120,12 +127,11 @@ func (o *origins) add(instr ssa.Instruction, operands []*ssa.Value) {
 			}
 		}
 	}
-	// A closure is called directly if the call uses its MakeClosure only as the callee. The call of a method value has no argument for the
-	// receiver, thus it does not count as a direct call of the method.
+	// A closure is called directly if the call uses its MakeClosure only as the callee.
 	if mc != nil {
 		fn := Declared(MethodOf(mc.Fn.(*ssa.Function)))
 		for _, ref := range *mc.Referrers() {
-			if call, ok := ref.(ssa.CallInstruction); ok && mc.Fn.(*ssa.Function).Synthetic == "" && call.Common().Value == mc && !slices.Contains(call.Common().Args, ssa.Value(mc)) {
+			if call, ok := ref.(ssa.CallInstruction); ok && call.Common().Value == mc && !slices.Contains(call.Common().Args, ssa.Value(mc)) {
 				continue
 			}
 			if _, ok := ref.(*ssa.DebugRef); !ok {
@@ -134,6 +140,9 @@ func (o *origins) add(instr ssa.Instruction, operands []*ssa.Value) {
 		}
 	}
 }
+
+// isValue reports whether the code uses fn as a value, also if it only calls the value of a method.
+func (o *origins) isValue(fn *ssa.Function) bool { return o.asValue[fn] || len(o.methodCalls[fn]) > 0 }
 
 // MethodOf returns the method that fn calls if the compiler made fn for a method value such as c.enable, or for a method expression such as
 // (*Cfg).enable. For a different function, and for a method of an interface, it returns fn.
@@ -382,7 +391,7 @@ func (p *Program) CallsOf(fn *ssa.Function) (calls []ssa.CallInstruction, known 
 
 func (p *Program) callsOf(fn *ssa.Function) (calls []ssa.CallInstruction, known bool) {
 	calls = p.origins.calls[fn]
-	if p.origins.asValue[fn] {
+	if p.origins.isValue(fn) {
 		return calls, false
 	}
 	if fn.Parent() == nil {
@@ -396,9 +405,10 @@ func (p *Program) callsOf(fn *ssa.Function) (calls []ssa.CallInstruction, known 
 }
 
 // CallsInMain is CallsOf for a function of a main package. No other package can import it, so other code can call an exported function only
-// as a value or through an interface.
+// as a value or through an interface. The calls of a method value have no argument for the receiver.
 func (p *Program) CallsInMain(fn *ssa.Function) (calls []ssa.CallInstruction, known bool) {
 	calls, known = p.CallsOf(fn)
+	calls = append(slices.Clip(calls), p.origins.methodCalls[fn]...)
 	if known || p.origins.asValue[fn] || fn.Parent() != nil {
 		return calls, known
 	}
@@ -409,7 +419,7 @@ func (p *Program) CallsInMain(fn *ssa.Function) (calls []ssa.CallInstruction, kn
 // IsUnused reports whether no code can call fn: it is not exported, and the package has neither a call nor another use of it.
 func (p *Program) IsUnused(fn *ssa.Function) bool {
 	calls, _ := p.CallsOf(fn)
-	if len(calls) > 0 || p.origins.asValue[fn] || fn.Name() == "main" || strings.HasPrefix(fn.Name(), "init") {
+	if len(calls) > 0 || p.origins.isValue(fn) || fn.Name() == "main" || strings.HasPrefix(fn.Name(), "init") {
 		return false
 	}
 	if fn.Parent() != nil {

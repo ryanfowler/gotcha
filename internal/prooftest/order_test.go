@@ -88,6 +88,10 @@ func TestOrderOfCalls(t *testing.T) {
 		{name: "recursive", run: "b.Use(); if !b.closed { b.Close(); run(b) }", main: "run(b)", deadlock: true},
 		{name: "goroutine", run: "go b.Close(); for !b.done.Load() {}", main: "run(b); b.Use()", deadlock: true},
 		{name: "function", run: "f := b.Close; f()", main: "run(b); b.Use(); b.Close()", deadlock: true},
+		{name: "methodvalue", main: "use := b.Use; use(); b.Close()"},
+		{name: "methodvalueagain", main: "use := b.Use; b.Use(); use(); b.Close()"},
+		{name: "methodvaluelast", main: "use := b.Use; b.Close(); use()", deadlock: true},
+		{name: "methodexpression", main: "use := (*box).Use; use(b); b.Close()"},
 		{name: "interface", run: "var c interface{ Close() } = b; c.Close()", main: "run(b); b.Use(); b.Close()", deadlock: true},
 	}
 	files := map[string]string{"go.mod": "module example.com/demo\n\ngo 1.25\n"}
@@ -112,7 +116,7 @@ func TestOrderOfCalls(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 				defer cancel()
 				binary := filepath.Join(t.TempDir(), "program")
-				build := exec.CommandContext(ctx, "go", "build", "-o", binary, "./"+name)
+				build := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-o", binary, "./"+name)
 				build.Dir = dir
 				if out, err := build.CombinedOutput(); err != nil {
 					t.Fatalf("the program does not build: %v\n%s", err, out)

@@ -1607,8 +1607,11 @@ func isLength(v ssa.Value) bool {
 }
 
 // hasLength reports whether a length can fulfill all the tests.
-func hasLength(want []test) bool {
-	nums := numbersOf(types.Typ[types.Uint])
+func hasLength(want []test) bool { return hasNumberFor(types.Typ[types.Uint], want) }
+
+// hasNumberFor reports whether a number of the integer type t can fulfill all the tests.
+func hasNumberFor(t types.Type, want []test) bool {
+	nums := numbersOf(t)
 	for _, t := range want {
 		n, exact := constant.Int64Val(constant.ToInt(t.value))
 		if !exact {
@@ -1773,9 +1776,16 @@ func (s *sources) passedOn(ret *ssa.Return, others []sibling, index int) []sibli
 	return passed
 }
 
-// fitsOthers reports whether the other results of ret can be those that others has, if the result with the index has the value want.
+// fitsOthers reports whether the other results of ret can be those that others has, if the result with the index has the value want. It is
+// false if a deferred call can change one of the results.
 func (s *sources) fitsOthers(ret *ssa.Return, others []sibling, index int, want []test) bool {
+	if engine.ChangesReturned(ret, index) {
+		return false
+	}
 	return every(others, func(other sibling) bool {
+		if engine.ChangesReturned(ret, other.index) {
+			return false
+		}
 		v := engine.ReturnedValue(ret, other.index)
 		if isError(v.Type()) {
 			return engine.IsNilConst(v) && fits(nil, other.want) == Possible || len(s.passedOn(ret, []sibling{other}, index)) > 0 ||

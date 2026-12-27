@@ -662,6 +662,94 @@ func run(names []string) {
 	}
 }
 `},
+	// A deferred function changes the list after the return statement.
+	{name: "neverdefernone", rule: report.RuleResourceLeak, code: `
+func demo() { Run("."); Run("") }
+
+func Run(name string) {
+	names, err := namesOf(name)
+	if err != nil {
+		return
+	}
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return
+		}
+		f.Stat()
+	}
+}
+
+func namesOf(name string) (names []string, err error) {
+	defer func() {
+		if err == nil {
+			names = nil
+		}
+	}()
+	if name != "" {
+		return []string{name}, nil
+	}
+	return []string{"x"}, os.ErrInvalid
+}
+`},
+	{name: "neverdefer", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { Run("."); Run("") }
+
+func Run(name string) {
+	names, err := namesOf(name)
+	if err != nil {
+		return
+	}
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return
+		}
+		f.Stat()
+	}
+}
+
+func namesOf(name string) (names []string, err error) {
+	defer func() {
+		if err == nil {
+			println(len(names))
+		}
+	}()
+	if name != "" {
+		return []string{name}, nil
+	}
+	return []string{"x"}, os.ErrInvalid
+}
+`},
+	{name: "neverdeferpanic", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { Run("."); Run("") }
+
+func Run(name string) {
+	names, err := namesOf(name)
+	if err != nil {
+		return
+	}
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return
+		}
+		f.Stat()
+	}
+}
+
+func namesOf(name string) (names []string, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			names, err = nil, os.ErrInvalid
+		}
+	}()
+	if name != "" {
+		return []string{name}, nil
+	}
+	return []string{"x"}, os.ErrInvalid
+}
+`},
 	// The caller and the function examine the same text. gotcha does not know what one condition tells about the other one, and this is no
 	// reason against a proof.
 	{name: "neverexaminedagain", rule: report.RuleUseAfterError, shows: "panic", code: `
@@ -704,6 +792,50 @@ func forward(path string) {
 		println(err.Error())
 	}
 	println(info.Size())
+}
+`},
+	{name: "neverrangenone", rule: report.RuleUseAfterError, code: `
+func demo() { Top(7); Top(20) }
+
+func Top(size int) {
+	if size <= 10 {
+		return
+	}
+	middle(size)
+}
+
+func middle(size int) { inner(size) }
+
+func inner(size int) {
+	if size < 5 {
+		info, err := os.Stat("missing")
+		if err != nil {
+			println(err.Error())
+		}
+		println(info.Size())
+	}
+}
+`},
+	{name: "neverrange", rule: report.RuleUseAfterError, shows: "panic", code: `
+func demo() { Top(7); Top(20) }
+
+func Top(size int) {
+	if size <= 10 {
+		return
+	}
+	middle(size)
+}
+
+func middle(size int) { inner(size) }
+
+func inner(size int) {
+	if size < 50 {
+		info, err := os.Stat("missing")
+		if err != nil {
+			println(err.Error())
+		}
+		println(info.Size())
+	}
 }
 `},
 }
