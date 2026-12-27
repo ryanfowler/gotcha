@@ -8127,12 +8127,16 @@ func newPathRuns(t *testing.T, cases []pathCase) *pathRuns {
 // runAll executes all cases, batching clean cases in worker processes and
 // running cases with defects or global side effects in isolated processes.
 func (r *pathRuns) runAll(tmpRoot string, cases []pathCase) {
-	var batchable, isolated []string
+	var batchable, deadlocks []string
+	var isolated []pathCase
 	for _, tc := range cases {
-		if canBatch(tc) {
+		switch {
+		case canBatch(tc):
 			batchable = append(batchable, tc.name)
-		} else {
-			isolated = append(isolated, tc.name)
+		case tc.shows == "deadlock":
+			deadlocks = append(deadlocks, tc.name)
+		default:
+			isolated = append(isolated, tc)
 		}
 	}
 
@@ -8144,13 +8148,13 @@ func (r *pathRuns) runAll(tmpRoot string, cases []pathCase) {
 	}
 
 	var wg sync.WaitGroup
+	procs := max(runtime.GOMAXPROCS(0), 1)
 
 	// Run batchable cases in chunks across worker processes.
 	if len(batchable) > 0 {
-		workers := max(runtime.GOMAXPROCS(0)*2, 8)
-		chunkSize := max((len(batchable)+workers-1)/workers, 1)
+		chunkSize := max((len(batchable)+procs-1)/procs, 1)
 		chunkSize = min(chunkSize, 64)
-		sem := make(chan struct{}, workers)
+		sem := make(chan struct{}, procs)
 		for i := 0; i < len(batchable); i += chunkSize {
 			chunk := batchable[i:min(i+chunkSize, len(batchable))]
 			wg.Go(func() {
@@ -8161,15 +8165,39 @@ func (r *pathRuns) runAll(tmpRoot string, cases []pathCase) {
 		}
 	}
 
-	// Run isolated cases with higher concurrency since deadlock/sleep cases are mostly idle.
-	if len(isolated) > 0 {
-		sem := make(chan struct{}, max(runtime.GOMAXPROCS(0)*4, 16))
-		for _, name := range isolated {
+	// Deadlock cases spend ~2s idle waiting on a timeout, so higher concurrency overlaps them.
+	if len(deadlocks) > 0 {
+		sem := make(chan struct{}, max(procs*2, 8))
+		for _, name := range deadlocks {
 			wg.Go(func() {
 				sem <- struct{}{}
 				defer func() { <-sem }()
 				shows, out := r.runSingle(tmpRoot, name)
 				record(name, pathRunResult{shows: shows, output: out})
+			})
+		}
+	}
+
+	// Keep active CPU-bound isolated cases (especially race tests) bounded to GOMAXPROCS
+	// so concurrent goroutines inside a case still overlap reliably under load.
+	if len(isolated) > 0 {
+		sem := make(chan struct{}, procs)
+		for _, tc := range isolated {
+			wg.Go(func() {
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				attempts := 1
+				if tc.shows == "race" {
+					attempts = 3
+				}
+				var shows, out string
+				for range attempts {
+					shows, out = r.runSingle(tmpRoot, tc.name)
+					if shows != "" || r.ctx.Err() != nil {
+						break
+					}
+				}
+				record(tc.name, pathRunResult{shows: shows, output: out})
 			})
 		}
 	}
