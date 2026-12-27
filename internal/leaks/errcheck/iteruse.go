@@ -24,6 +24,7 @@ type loopUse int
 
 const (
 	unclearUse loopUse = iota
+	unread             // the loop gets no values, and possibly runs the query for its effect, such as INSERT with RETURNING
 	onlyLogged         // or not used at all
 	used               // surely for a result without an error, or for work outside of the program
 )
@@ -41,6 +42,7 @@ type useSearch struct {
 // useOf returns the use of the values in a run that ends at success, which gives no error. It is nil if only onlyLogged is of interest.
 func (it iteration) useOf(c *inspect.Checker, fn *ssa.Function, success *ssa.Return) loopUse {
 	s := &useSearch{c: c, it: it, success: success, seen: make(map[ssa.Value]bool)}
+	reads := false
 	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		call, isCall := instr.(*ssa.Call)
 		isOwn := isCall && it.isOwnCall(&call.Call)
@@ -48,6 +50,7 @@ func (it iteration) useOf(c *inspect.Checker, fn *ssa.Function, success *ssa.Ret
 		case instr == it.next:
 		case it.body[instr.Block()]:
 			if isOwn { // Scan changes the variables that it gets
+				reads = reads || !slices.Contains([]string{"Close", it.check}, engine.CalleeOf(&call.Call).Name())
 				for _, arg := range inspect.ArgsOf(&call.Call) {
 					if _, ok := engine.ObjectRoot(arg).(*ssa.Alloc); ok {
 						s.followObject(arg)
@@ -65,6 +68,8 @@ func (it iteration) useOf(c *inspect.Checker, fn *ssa.Function, success *ssa.Ret
 		return used
 	case s.unclear:
 		return unclearUse
+	case !reads:
+		return unread
 	}
 	return onlyLogged
 }
@@ -81,10 +86,10 @@ func (s *useSearch) follow(v ssa.Value) {
 			s.followBranch(x)
 			continue
 		case *ssa.Return:
-			s.returns(v, x)
+			s.returns(x, func(result ssa.Value) bool { return result == v })
 		case *ssa.Store:
 			if ret := setsResult(x); ret != nil && x.Val == v {
-				s.returns(v, ret)
+				s.returns(ret, func(result ssa.Value) bool { return isLoadOf(result, x.Addr) })
 			}
 		case *ssa.Call:
 			s.used = s.used || s.success != nil && !s.it.isOwnCall(&x.Call) && worksOutside(s.c, x) && engine.MayPrecede(x, s.success, nil)
@@ -93,9 +98,17 @@ func (s *useSearch) follow(v ssa.Value) {
 	}
 }
 
-// returns examines v as a result of ret.
-func (s *useSearch) returns(v ssa.Value, ret *ssa.Return) {
-	s.used = s.used || ret == s.success && !inspect.IsError(v.Type())
+// returns examines the results of ret for which depends is true: they depend on the loop.
+func (s *useSearch) returns(ret *ssa.Return, depends func(result ssa.Value) bool) {
+	for i, result := range ret.Results {
+		s.used = s.used || ret == s.success && depends(result) && !inspect.IsError(result.Type()) && !engine.ChangesReturned(ret, i)
+	}
+}
+
+// isLoadOf reports whether v is the value of the variable at address.
+func isLoadOf(v, address ssa.Value) bool {
+	load, ok := v.(*ssa.UnOp)
+	return ok && load.Op == token.MUL && load.X == address
 }
 
 // setsResult returns the return statement that store sets a result for, or nil. SSA keeps the results of a function with a defer statement
@@ -104,8 +117,7 @@ func setsResult(store *ssa.Store) *ssa.Return {
 	b := store.Block()
 	ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
 	if ok && slices.ContainsFunc(ret.Results, func(result ssa.Value) bool {
-		load, ok := result.(*ssa.UnOp)
-		return ok && load.Block() == b && load.X == store.Addr
+		return isLoadOf(result, store.Addr) && result.(*ssa.UnOp).Block() == b
 	}) {
 		return ret
 	}
@@ -199,7 +211,7 @@ func (s *useSearch) decides(branch *ssa.If, ret *ssa.Return) bool {
 		for i := range last {
 			x, isConst := engine.ReturnedValue(ret, i).(*ssa.Const)
 			y, isConst2 := engine.ReturnedValue(other, i).(*ssa.Const)
-			if isConst && isConst2 && x.String() != y.String() {
+			if isConst && isConst2 && x.String() != y.String() && !engine.ChangesReturned(ret, i) && !engine.ChangesReturned(other, i) {
 				return returnsNil(ret, last) && returnsNil(other, last)
 			}
 		}

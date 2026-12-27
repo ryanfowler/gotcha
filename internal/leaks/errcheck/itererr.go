@@ -314,7 +314,7 @@ func reportIteration(c *inspect.Checker, fn *ssa.Function, it iteration, end end
 		{Pos: it.from.Pos(), Label: "the function gets the iterator here"},
 		{Pos: it.next.Pos(), Label: "an error also stops this loop", Kind: report.StepConflict},
 	}
-	hidden, isUsed, open := it.hidesFailure(c, fn)
+	hidden, use, open := it.hidesFailure(c, fn)
 	message := it.stops
 	switch {
 	case end.ret != nil:
@@ -338,10 +338,12 @@ func reportIteration(c *inspect.Checker, fn *ssa.Function, it iteration, end end
 		f.Confirm("Code that gets the error " + end.says.Name() + " examines it.")
 	case end.step != nil:
 		f.Confirm(outcome.Doubt(c.Pass.Fset, end.step))
-	case isUsed:
+	case use == used:
 		f.Confirm()
 	case hidden == nil && open != nil:
 		f.Confirm(outcome.Doubt(c.Pass.Fset, open))
+	case use == unread && !it.readsBody:
+		f.Confirm("The query changes data, such as INSERT with RETURNING.")
 	case it.assumes != "":
 		f.Confirm(it.assumes)
 	}
@@ -353,13 +355,13 @@ var failingRows = engine.NewFuncSet(map[string]string{
 	"(github.com/jackc/pgx/v4.Rows) (github.com/jackc/pgx/v5.Rows)": "Next",
 })
 
-// hidesFailure returns a return statement without an error, if a run surely gets there after a failure of the iterator. isUsed tells that
-// this run surely uses the values of the loop. If possibly no run gets there, hidden is nil, and open is the step that can prevent this.
+// hidesFailure returns a return statement without an error, if a run surely gets there after a failure of the iterator. use is the use of
+// the values of the loop in this run. If possibly no run gets there, hidden is nil, and open is the step that can prevent this.
 // Both are nil if there is no such statement, or if the package of the iterator does not tell how it fails.
-func (it iteration) hidesFailure(c *inspect.Checker, fn *ssa.Function) (hidden *ssa.Return, isUsed bool, open *outcome.Open) {
+func (it iteration) hidesFailure(c *inspect.Checker, fn *ssa.Function) (hidden *ssa.Return, use loopUse, open *outcome.Open) {
 	last := fn.Signature.Results().Len() - 1
 	if last < 0 || !inspect.IsError(fn.Signature.Results().At(last).Type()) || !it.readsBody && !failingRows.HasFunc(engine.CalleeOf(&it.next.Call)) {
-		return nil, false, nil
+		return nil, unclearUse, nil
 	}
 	body := it.next.Block().Succs[0]
 	kept := it.keptErrors(fn)
@@ -381,16 +383,16 @@ func (it iteration) hidesFailure(c *inspect.Checker, fn *ssa.Function) (hidden *
 			}
 		}
 		if found && step == nil {
-			if it.useOf(c, fn, ret) == used {
-				return ret, true, nil
+			hidden, use = ret, it.useOf(c, fn, ret)
+			if use == used {
+				return hidden, use, nil
 			}
-			hidden = ret
 		}
 		if open == nil {
 			open = step
 		}
 	}
-	return hidden, false, open
+	return hidden, use, open
 }
 
 // returnsNil reports whether ret surely gives nil as result i, an error. A deferred function can change a named result.
@@ -423,7 +425,7 @@ func isNilIn(err ssa.Value, b *ssa.BasicBlock, seen map[*ssa.Phi]bool) bool {
 	}
 	if load, ok := err.(*ssa.UnOp); ok {
 		variable, ok := load.X.(*ssa.Alloc)
-		return ok && holdsNil(variable, load, make(map[*ssa.BasicBlock]bool))
+		return ok && literalsOnlyRead(variable, true) && holdsNil(variable, load, make(map[*ssa.BasicBlock]bool))
 	}
 	phi, ok := err.(*ssa.Phi)
 	if !ok || seen[phi] {
@@ -468,7 +470,7 @@ func holdsNil(variable *ssa.Alloc, instr ssa.Instruction, seen map[*ssa.BasicBlo
 	})
 }
 
-// literalsOnlyRead reports whether the function literals that get the address of a variable only read it. The function that declares the
+// literalsOnlyRead reports whether only function literals get the address of a variable, and only read it. The function that declares the
 // variable can also assign it.
 func literalsOnlyRead(variable ssa.Value, declares bool) bool {
 	return !slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
