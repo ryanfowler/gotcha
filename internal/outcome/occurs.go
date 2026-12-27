@@ -651,6 +651,9 @@ func (s *sources) binary(x *ssa.BinOp, want []test) source {
 		if statusOf(x.X) == nil && statusOf(x.Y) == nil && s.r.outside(x, x.Block()) {
 			return give(Possible)
 		}
+		if test, ok := errorTestOf(x); ok {
+			return s.errorTest(test, yes)
+		}
 		return s.comparison(x, yes)
 	case token.ADD, token.SUB:
 		if number, change, ok := changedNumber(x); ok && s.outside(number) {
@@ -1378,10 +1381,7 @@ func (s *sources) length(v ssa.Value, want []test) source {
 	}
 	if p, ok := v.(*ssa.Parameter); ok && s.exact {
 		if arg, up, ok := s.argument(p); ok && arg != nil {
-			if _, ok := s.narrow(arg, s.calls.call, nil); !ok {
-				return give(Unclear)
-			}
-			return in(s, up, func() source { return s.length(arg, want) })
+			return s.lengthAt(held{arg, s.calls.call, up}, want)
 		}
 	}
 	if !hasLength(want) {
@@ -1457,6 +1457,19 @@ func (s *sources) length(v ssa.Value, want []test) source {
 		}
 		return found
 	}
+	if list, ok := v.(*ssa.Slice); ok && hasElement(list) {
+		array := engine.Deref(list.X.Type()).Underlying().(*types.Array)
+		return give(fits(constant.MakeInt64(array.Len()), want)) // []string{"a", "b"}
+	}
+	if call, index := resultOf(v); call != nil {
+		if callees := s.calleesOf(call); len(callees) > 0 {
+			found := give(Impossible)
+			for _, callee := range callees {
+				found = found.or(s.anyReturn(call, callee, index, func(h held) source { return s.lengthAt(h, want) }))
+			}
+			return found
+		}
+	}
 	if fits(constant.MakeInt64(1), want) == Possible {
 		if found := s.filled(v, make(map[ssa.Value]bool)); found.can == Possible {
 			return found
@@ -1468,6 +1481,18 @@ func (s *sources) length(v ssa.Value, want []test) source {
 		}
 	}
 	return give(Unclear)
+}
+
+// lengthAt is length for a list that the run uses at an instruction.
+func (s *sources) lengthAt(h held, want []test) source {
+	return in(s, h.calls, func() source {
+		if s.exact {
+			if _, ok := s.narrow(h.v, h.at, nil); !ok {
+				return give(Unclear)
+			}
+		}
+		return s.length(h.v, want)
+	})
 }
 
 // isNeverSet reports whether list is the value of a field or a variable that is always nil, because no code sets it. It looks for no way,
@@ -1580,6 +1605,11 @@ func (s *sources) filled(v ssa.Value, seen map[ssa.Value]bool) source {
 
 // returned tells if a function of the package can return such a value to the call.
 func (s *sources) returned(call *ssa.Call, callee *ssa.Function, index int, want []test) source {
+	return s.anyReturn(call, callee, index, func(h held) source { return s.valueOfHeld(h, want) })
+}
+
+// anyReturn tells if a run of callee can return a result to the call for which can gives Possible.
+func (s *sources) anyReturn(call *ssa.Call, callee *ssa.Function, index int, can func(held) source) source {
 	calls, ok := s.enter(call, callee)
 	if !ok {
 		return give(Unclear)
@@ -1592,7 +1622,7 @@ func (s *sources) returned(call *ssa.Call, callee *ssa.Function, index int, want
 		if !ok || b == callee.Recover || index >= len(ret.Results) {
 			continue
 		}
-		value := s.valueOfHeld(held{engine.ReturnedValue(ret, index), ret, calls}, want)
+		value := can(held{engine.ReturnedValue(ret, index), ret, calls})
 		if value.can != Impossible {
 			if !s.fitsOthers(ret, call, index) {
 				value.can = min(value.can, Unclear)

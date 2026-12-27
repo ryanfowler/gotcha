@@ -393,6 +393,7 @@ func (s *sources) after(p *relations, v ssa.Value, earlier string) (known []test
 	for _, e := range p.results(earlier) {
 		other, tests, ok := testOf(e.cond, e.holds)
 		switch {
+		case v != nil && s.isFree(v, e.cond, e.holds):
 		case !ok || v == nil:
 			return nil, false
 		case sameExpression(other, v):
@@ -404,6 +405,55 @@ func (s *sources) after(p *relations, v ssa.Value, earlier string) (known []test
 		}
 	}
 	return known, true
+}
+
+// isFree reports whether v can still have each of its values if cond has the result holds, because v depends only on data about which cond
+// tells nothing: the elements of the list of a loop, or of a list from a call that gives no error. The list itself does not count, because
+// some functions give an error if there is no element.
+//
+//	files, err := os.ReadDir(dir)
+//	if err != nil {
+//		return err
+//	}
+//	for _, file := range files {
+//		if isLog(file) {
+func (s *sources) isFree(v, cond ssa.Value, holds bool) bool {
+	var examined []any
+	var isList func(ssa.Value) bool
+	if _, list := iterationOf(cond); list != nil && holds {
+		examined = s.originsOf(list)
+		isList = func(x ssa.Value) bool { return sameExpression(x, list) }
+	} else if s.isOutsideSuccess(cond, holds) {
+		peeled, _ := engine.PeelNot(cond, holds)
+		test, _ := errorTestOf(peeled)
+		call := callOf(lastValue(test.err))
+		examined = s.originsOf(call)
+		isList = func(x ssa.Value) bool {
+			from, _ := resultOf(x)
+			return from == call
+		}
+	} else {
+		return false
+	}
+	others := originsOf(v, func(x ssa.Value) bool {
+		switch x := x.(type) {
+		case *ssa.IndexAddr:
+			return isList(x.X)
+		case *ssa.Next:
+			return isList(x.Iter.(*ssa.Range).X)
+		}
+		return false
+	})
+	return !share(examined, others) && every(others, func(origin any) bool {
+		// A variable can have the value that cond examines.
+		switch x := origin.(type) {
+		case callOrigin:
+			return true
+		case *ssa.Parameter:
+			return x.Parent() != cond.Parent() // of a function that v calls
+		}
+		return false
+	})
 }
 
 // isElementOf reports whether v is an element of a list, and size the length of this list.
@@ -464,13 +514,14 @@ func (r *Results) originsOf(v ssa.Value) []any {
 	if known, ok := r.origins.Load(v); ok {
 		return known.([]any)
 	}
-	origins := originsOf(v)
+	origins := originsOf(v, nil)
 	r.origins.Store(v, origins)
 	return origins
 }
 
-// originsOf returns the state from which the code calculates v: the places that it reads, the values that calls give, and parameters.
-func originsOf(v ssa.Value) []any {
+// originsOf returns the state from which the code calculates v: the places that it reads, the values that calls give, and parameters. The
+// parts of v for which skip is true do not count; skip can be nil.
+func originsOf(v ssa.Value, skip func(ssa.Value) bool) []any {
 	var origins []any
 	add := func(origin any) {
 		if !slices.Contains(origins, origin) {
@@ -480,7 +531,7 @@ func originsOf(v ssa.Value) []any {
 	seen := make(map[ssa.Value]bool)
 	var visit func(v ssa.Value, depth int)
 	visit = func(v ssa.Value, depth int) {
-		if seen[v] || len(seen) > maxValues {
+		if seen[v] || len(seen) > maxValues || skip != nil && skip(v) {
 			return
 		}
 		seen[v] = true

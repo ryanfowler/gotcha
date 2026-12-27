@@ -468,6 +468,9 @@ func (k *walk[M]) kindOf(n node[M], b *ssa.BasicBlock, after *ending) (kind Kind
 		if kind == Loop || kind == Ends || isCount {
 			switch starts, skips := k.w.sources.startsLoop(k.related, branch, first, n.passed); {
 			case starts:
+				if kind == Ends {
+					kind = Loop // the search found a run in which the list has an element
+				}
 			case skips:
 				return First, 1 - first, -1
 			default:
