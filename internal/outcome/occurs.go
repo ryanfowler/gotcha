@@ -681,6 +681,14 @@ func (s *sources) binary(x *ssa.BinOp, want []test) source {
 			}
 			return s.value(number, before)
 		}
+	case token.AND:
+		// Some number has exactly the bits of the constant, and a different one has none, or one more.
+		if mask, ok := x.Y.(*ssa.Const); ok && mask.Value != nil && len(want) == 1 && want[0].value != nil && want[0].value.Kind() == constant.Int && s.outside(x.X) {
+			bits, isPart := constant.ToInt(mask.Value), constant.BinaryOp(want[0].value, token.AND, mask.Value)
+			if want[0].op == token.EQL && constant.Compare(isPart, token.EQL, want[0].value) || want[0].op == token.NEQ && constant.Sign(bits) != 0 {
+				return give(Possible)
+			}
+		}
 	case token.REM:
 		if k, ok := x.Y.(*ssa.Const); ok && len(want) == 1 && s.outside(x.X) && k.Value != nil && want[0].value != nil && want[0].value.Kind() == constant.Int &&
 			(want[0].op == token.EQL || want[0].op == token.NEQ) && k.Int64() > 1 && constant.Sign(want[0].value) >= 0 && constant.Compare(want[0].value, token.LSS, k.Value) {
@@ -1492,7 +1500,7 @@ func (s *sources) length(v ssa.Value, want []test) source {
 		if callees := s.calleesOf(call); len(callees) > 0 {
 			found := give(Impossible)
 			for _, callee := range callees {
-				found = found.or(s.anyReturn(call, callee, index, func(h held) source { return s.lengthAt(h, want) }))
+				found = found.or(s.anyReturn(call, callee, index, nil, func(h held) source { return s.lengthAt(h, want) }))
 			}
 			return found
 		}
@@ -1657,29 +1665,48 @@ func (s *sources) filled(v ssa.Value, seen map[ssa.Value]bool) source {
 
 // returned tells if a function of the package can return such a value to the call.
 func (s *sources) returned(call *ssa.Call, callee *ssa.Function, index int, want []test) source {
-	return s.anyReturn(call, callee, index, func(h held) source { return s.valueOfHeld(h, want) })
+	return s.anyReturn(call, callee, index, want, func(h held) source { return s.valueOfHeld(h, want) })
 }
 
-// anyReturn tells if a run of callee can return a result to the call for which can gives Possible.
-func (s *sources) anyReturn(call *ssa.Call, callee *ssa.Function, index int, can func(held) source) source {
+// anyReturn tells if a run of callee can return a result to the call for which can gives Possible. want has the tests of the result, or is nil
+// if can asks for something else.
+func (s *sources) anyReturn(call *ssa.Call, callee *ssa.Function, index int, want []test, can func(held) source) source {
 	calls, ok := s.enter(call, callee)
 	if !ok {
 		return give(Unclear)
 	}
-	defer func(before *stack) { s.calls = before }(s.calls)
-	s.calls = calls
+	others := s.siblings(call, index)
+	defer func(calls *stack, earlier []sibling) { s.calls, s.earlier = calls, earlier }(s.calls, s.earlier)
+	s.calls, s.earlier = calls, nil
+	succeeds := slices.ContainsFunc(others, func(other sibling) bool {
+		return isError(typeOfResult(call, other.index)) && fits(nil, other.want) == Possible
+	})
 	found := give(Impossible)
 	for _, b := range callee.Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
 		if !ok || b == callee.Recover || index >= len(ret.Results) {
 			continue
 		}
+		if s.earlier = nil; succeeds {
+			s.earlier = s.passedOn(ret, others, index)
+		}
 		value := can(held{engine.ReturnedValue(ret, index), ret, calls})
 		if value.can != Impossible {
-			if !s.fitsOthers(ret, call, index) {
+			if !s.fitsOthers(ret, others, index, want) {
 				value.can = min(value.can, Unclear)
 			}
+			for _, other := range others {
+				if v := engine.ReturnedValue(ret, other.index); isError(v.Type()) && !engine.IsNilConst(v) {
+					value = s.under(value, []premise{{v: v, want: other.want}})
+				}
+			}
 			value = s.under(value.and(s.passable(ret)), around(ret))
+			if succeeds {
+				value.premises = slices.Clone(value.premises)
+				for i := range value.premises {
+					value.premises[i].with = call
+				}
+			}
 		}
 		found = found.or(value)
 	}
@@ -1706,12 +1733,28 @@ func (s *sources) isMissing(x *ssa.Extract) bool {
 	})
 }
 
-// fitsOthers reports whether the other results of ret can be those that the caller knows.
-func (s *sources) fitsOthers(ret *ssa.Return, call *ssa.Call, index int) bool {
-	return every(s.siblings(call, index), func(other sibling) bool {
+// passedOn returns what others tells about the call of the package whose results ret returns, as in return open(name).
+func (s *sources) passedOn(ret *ssa.Return, others []sibling, index int) []sibling {
+	call, _ := resultOf(engine.ReturnedValue(ret, index))
+	if call == nil || len(s.calleesOf(call)) == 0 {
+		return nil
+	}
+	var passed []sibling
+	for _, other := range others {
+		if from, i := resultOf(engine.ReturnedValue(ret, other.index)); from == call {
+			passed = append(passed, sibling{call, i, other.want})
+		}
+	}
+	return passed
+}
+
+// fitsOthers reports whether the other results of ret can be those that others has, if the result with the index has the value want.
+func (s *sources) fitsOthers(ret *ssa.Return, others []sibling, index int, want []test) bool {
+	return every(others, func(other sibling) bool {
 		v := engine.ReturnedValue(ret, other.index)
 		if isError(v.Type()) {
-			return engine.IsNilConst(v) && fits(nil, other.want) == Possible
+			return engine.IsNilConst(v) && fits(nil, other.want) == Possible || len(s.passedOn(ret, []sibling{other}, index)) > 0 ||
+				s.isWithSuccess(premise{v: engine.ReturnedValue(ret, index), want: want}, premise{v: v, want: other.want})
 		}
 		return s.value(v, other.want).can == Possible
 	})
@@ -1880,7 +1923,7 @@ func (s *sources) wideResult(call *ssa.Call, callees []*ssa.Function, index int,
 			return slices.ContainsFunc(callee.Blocks, func(b *ssa.BasicBlock) bool {
 				ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
 				return ok && b != callee.Recover && index < len(ret.Results) && (!s.exact && s.wide(engine.ReturnedValue(ret, index), seen) || s.exact && s.isWideAt(held{engine.ReturnedValue(ret, index), ret, calls}, seen)) &&
-					s.fitsOthers(ret, call, index) && s.passable(ret).can == Possible
+					s.fitsOthers(ret, s.siblings(call, index), index, nil) && s.passable(ret).can == Possible
 			})
 		})
 	})
@@ -2008,6 +2051,9 @@ func (s *sources) passable(instr ssa.Instruction) source {
 	known, ok := s.known(key)
 	if !ok {
 		if s.level <= 0 {
+			if key.in != nil && s.needsOnlyErrors(b) {
+				return give(Possible)
+			}
 			s.low = true
 			return give(Unclear)
 		}
@@ -2016,6 +2062,24 @@ func (s *sources) passable(instr ssa.Instruction) source {
 	}
 	s.low = s.low || known.low
 	return known.source
+}
+
+// needsOnlyErrors reports whether each condition around b is about the error of a different call to another package. These calls decide
+// nothing about each other, so a run gets to b.
+func (s *sources) needsOnlyErrors(b *ssa.BasicBlock) bool {
+	seen, isOnly := make(map[*ssa.Call]bool), true
+	engine.Conditions(b.Instrs[0], func(branch *ssa.If, holds bool) {
+		cond, _ := engine.PeelNot(branch.Cond, holds)
+		test, ok := errorTestOf(cond)
+		if !ok || !s.isOutsideSuccess(branch.Cond, holds) && !(test.isNil && s.r.outside(branch.Cond, branch.Block())) {
+			isOnly = false
+			return
+		}
+		call := callOf(lastValue(test.err))
+		isOnly = isOnly && call != nil && !seen[call] && !s.isOwnCall(call)
+		seen[call] = true
+	})
+	return isOnly
 }
 
 // wayTo looks for a run that gets to b, which starts with one of the calls of the function, or with the last of the calls in.
