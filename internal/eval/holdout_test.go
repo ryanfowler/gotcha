@@ -15,7 +15,9 @@ import (
 
 // holdoutFile lists race fixes in projects that no ledger uses. A person
 // recorded the class and both accesses of each race before gotcha ran on it.
-// Do not use the misses to develop rules: that makes the measurement useless.
+// The list was independent until 2026-12-27. Then its misses were used to develop
+// rules, so it is a development set now, and its results are not independent.
+// STATUS.md has the last independent results. A new measurement needs a new list.
 const holdoutFile = "testdata/holdout.json"
 
 type holdoutList struct {

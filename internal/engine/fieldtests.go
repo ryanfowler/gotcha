@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/constant"
 	"go/token"
+	"go/types"
 	"maps"
 	"slices"
 	"strconv"
@@ -275,6 +276,65 @@ func placeName(addr ssa.Value) string {
 		}
 	}
 	return ""
+}
+
+// PlacesSet returns the names of the fields and the package variables, as in FieldTests, to which fn possibly gives a value, in
+// order. Each use of the address counts, apart from a load. A new channel does not count: a test of it asks if other code closed it.
+func PlacesSet(fn *ssa.Function) []string {
+	var places []string
+	note := func(addr ssa.Value, use ssa.Instruction) {
+		switch x := use.(type) {
+		case *ssa.DebugRef, *ssa.UnOp, *ssa.FieldAddr, *ssa.IndexAddr:
+			return
+		case *ssa.Store:
+			if _, isNew := x.Val.(*ssa.MakeChan); isNew && x.Addr == addr {
+				return
+			}
+		case *ssa.Call:
+			if testedPlace(x) != "" && CalledName(x.Common()) == "Load" {
+				return
+			}
+		}
+		if place := placeName(addr); place != "" {
+			places = append(places, place)
+		}
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if field, ok := instr.(*ssa.FieldAddr); ok {
+				for _, use := range *field.Referrers() {
+					note(field, use)
+				}
+			}
+			for _, op := range instr.Operands(nil) {
+				if g, ok := (*op).(*ssa.Global); ok {
+					note(g, instr)
+				}
+			}
+			if store, ok := instr.(*ssa.Store); ok {
+				places = append(places, fieldsOf(store.Val.Type())...)
+			}
+		}
+	}
+	slices.Sort(places)
+	return slices.Compact(places)
+}
+
+// fieldsOf returns the names of the fields that a store of a struct of the type t changes.
+func fieldsOf(t types.Type) []string {
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil {
+		return nil
+	}
+	st, ok := named.Underlying().(*types.Struct)
+	if !ok {
+		return nil
+	}
+	var names []string
+	for field := range st.Fields() {
+		names = append(names, named.Obj().Pkg().Path()+"."+named.Obj().Name()+"."+field.Name())
+	}
+	return names
 }
 
 // With returns the tests of both t and o.
