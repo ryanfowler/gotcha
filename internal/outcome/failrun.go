@@ -28,7 +28,7 @@ func (f *failures) updateWays(fn *ssa.Function) bool {
 	}
 	// The first search accepts each condition, and thus finds those that can be necessary.
 	var all []facts.FailureNeed
-	s := &runs{view: &view{f: f, fn: fn}, fn: fn}
+	s := &runs{view: &view{f: f, fn: fn}, fn: fn, steps: make(map[*ssa.BasicBlock]blockStep)}
 	s.allows = func(need facts.FailureNeed) bool {
 		if !slices.Contains(all, need) {
 			all = append(all, need)
@@ -38,10 +38,17 @@ func (f *failures) updateWays(fn *ssa.Function) bool {
 	if !s.canFail() {
 		return false
 	}
+	known, steps := make(map[string]bool), s.steps
 	works := func(needs []facts.FailureNeed) bool {
-		s := &runs{view: &view{f: f, fn: fn}, fn: fn, needs: needs}
-		s.allows = s.has
-		return s.canFail()
+		key := fmt.Sprint(needs)
+		can, ok := known[key]
+		if !ok {
+			s := &runs{view: &view{f: f, fn: fn}, fn: fn, needs: needs, steps: steps}
+			s.allows = s.has
+			can = s.canFail()
+			known[key] = can
+		}
+		return can
 	}
 	if works(nil) {
 		f.ways[fn] = []facts.FailureWay{{}}
@@ -56,22 +63,23 @@ func (f *failures) updateWays(fn *ssa.Function) bool {
 		return false
 	}
 	ways := slices.Clone(old)
-	try := func(needs []facts.FailureNeed) {
+	try := func(choice []facts.FailureNeed) (way []facts.FailureNeed) {
+		needs := choice
 		if len(ways) >= maxFailureWays || !works(needs) {
-			return
+			return nil
 		}
-		for i := len(needs) - 1; i >= 0; i-- { // keep only the necessary ones
-			if fewer := slices.Delete(slices.Clone(needs), i, i+1); works(fewer) {
-				needs = fewer
-			}
-		}
+		needs = necessary(needs, works)
 		if !slices.ContainsFunc(ways, func(way facts.FailureWay) bool {
 			return every(way.Needs, func(need facts.FailureNeed) bool { return slices.Contains(needs, need) })
 		}) {
 			ways = append(ways, facts.FailureWay{Needs: needs})
 		}
+		return needs
 	}
 	for _, choice := range choices(all) {
+		if !works(choice) {
+			continue
+		}
 		// One stream outside of the program is often sufficient.
 		var streams, others []facts.FailureNeed
 		for _, need := range choice {
@@ -86,13 +94,34 @@ func (f *failures) updateWays(fn *ssa.Function) bool {
 				try(append(slices.Clone(others), one))
 			}
 		}
-		try(choice)
+		// A different way possibly needs less knowledge about the arguments.
+		for _, need := range try(choice) {
+			if need.Kind == facts.NeedsUnknown {
+				try(slices.DeleteFunc(slices.Clone(choice), func(other facts.FailureNeed) bool { return other == need }))
+			}
+		}
 	}
 	if len(ways) == len(old) {
 		return false
 	}
 	f.ways[fn] = ways
 	return true
+}
+
+// necessary returns needs without those that works does not need. It first tries to remove many of them in one step.
+func necessary(needs []facts.FailureNeed, works func([]facts.FailureNeed) bool) []facts.FailureNeed {
+	for end, size := len(needs), len(needs); end > 0; {
+		size = min(size, end)
+		if fewer := slices.Delete(slices.Clone(needs), end-size, end); works(fewer) {
+			needs, end = fewer, end-size
+			size *= 2
+		} else if size > 1 {
+			size /= 2
+		} else {
+			end-- // this one is necessary
+		}
+	}
+	return needs
 }
 
 // choices returns the sets of the conditions that can be true at the same time: a parameter is equal to one constant, or to none.
@@ -188,6 +217,25 @@ type runs struct {
 	variable *ssa.FreeVar
 	// chosen has the values of the phis of a run; see step.
 	chosen map[string][]choice
+	// steps has the answers of Results.Step for all the searches of one function, or is nil.
+	steps map[*ssa.BasicBlock]blockStep
+}
+
+type blockStep struct {
+	kind  Kind
+	first int
+}
+
+// stepOf is Results.Step for the block b.
+func (s *runs) stepOf(b *ssa.BasicBlock) (kind Kind, first int) {
+	known, ok := s.steps[b]
+	if !ok {
+		known.kind, known.first = s.f.r.Step(b)
+		if s.steps != nil {
+			s.steps[b] = known
+		}
+	}
+	return known.kind, known.first
 }
 
 // choice is the value that a phi has.
@@ -278,7 +326,7 @@ func (s *runs) leadsToError(instr ssa.Instruction) bool {
 	if known, ok := s.results[instr]; ok {
 		return known
 	}
-	after := &runs{variable: s.variable, view: s.view, fn: s.fn, needs: s.needs}
+	after := &runs{variable: s.variable, view: s.view, fn: s.fn, needs: s.needs, steps: s.steps}
 	if call, ok := instr.(*ssa.Call); ok {
 		s.results[instr] = false
 		after.failed, after.variables = call, s.assignedBy(call)
@@ -448,7 +496,7 @@ func (s *runs) kindOf(at step) (kind Kind, first, blocked int) {
 	if list := listOf(cond); list != nil && !s.asks(facts.FailureNeed{Kind: facts.NeedsOther, Value: noValue}, list) {
 		return All, 0, -1 // the loop does nothing for a nil slice
 	}
-	if kind, first := s.f.r.Step(at.block); kind != All {
+	if kind, first := s.stepOf(at.block); kind != All {
 		return kind, first, -1
 	}
 	if s.derived(cond, true) {
@@ -968,11 +1016,11 @@ func (s *runs) storedIn(addr ssa.Value, at ssa.Instruction) (values []ssa.Value,
 		return nil, false
 	}
 	seen := make(map[*ssa.BasicBlock]bool)
-	if s.failed != nil && slices.Contains(s.variables, addr) {
-		// The runs start at the call. They do not go through the blocks that only other runs get to.
-		after := blocksAfter(s.failed.Block())
-		for _, b := range s.fn.Blocks {
-			seen[b] = !after[b]
+	// The runs start at the failed call. Between it and the end, they go only through the blocks after it.
+	var after map[*ssa.BasicBlock]bool
+	if s.failed != nil {
+		if after = blocksAfter(s.failed.Block()); !after[at.Block()] {
+			after = nil
 		}
 	}
 	known = true
@@ -1006,8 +1054,11 @@ func (s *runs) storedIn(addr ssa.Value, at ssa.Instruction) (values []ssa.Value,
 		if len(b.Preds) == 0 {
 			known = false // the value before the function
 		}
+		if s.failed != nil && b == s.failed.Block() {
+			after = nil // before the call, the runs come from each block
+		}
 		for _, pred := range b.Preds {
-			if !seen[pred] {
+			if !seen[pred] && (after == nil || after[pred]) {
 				seen[pred] = true
 				visit(pred, len(pred.Instrs))
 			}

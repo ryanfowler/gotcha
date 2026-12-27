@@ -212,6 +212,40 @@ func read(name string) error {
 	return f.Close()
 }
 `},
+	// The error of the last call is in a variable that the other branch also sets.
+	{name: "failnamed", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(".") }
+
+func remove(names []string) (err error) {
+	if len(names) > 1 {
+		defer func() {
+			if err == nil {
+				err = os.Remove("missing")
+			}
+		}()
+		for _, name := range names {
+			if err = os.Remove(name); err != nil {
+				return
+			}
+		}
+		err = nil
+	} else {
+		err = os.Remove("missing")
+	}
+	return
+}
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := remove([]string{name}); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
 	// The function opens something only for the argument nil.
 	{name: "failnil", rule: report.RuleResourceLeak, shows: "file", code: `
 func demo() { read(".") }

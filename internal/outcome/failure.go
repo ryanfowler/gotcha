@@ -140,11 +140,10 @@ func (f *failures) examine(r *Results) {
 	if r.standard() {
 		f.kept.addCallers(callers)
 	}
-	own = slices.DeleteFunc(own, func(fn *ssa.Function) bool { return !givesError(fn.Signature) })
+	own = slices.DeleteFunc(calleesFirst(own, callers), func(fn *ssa.Function) bool { return !givesError(fn.Signature) })
 	// again calls update for each function until no answer changes. An answer can only add a failure, so this ends.
 	again := func(update func(fn *ssa.Function) bool) {
 		work, waits := slices.Clone(own), make(map[*ssa.Function]bool)
-		slices.Reverse(work) // the callee of a function is often the later one
 		for _, fn := range work {
 			waits[fn] = true
 		}
@@ -183,6 +182,28 @@ func (f *failures) examine(r *Results) {
 	}
 	again(f.updateGiven)
 	again(f.updateWays)
+}
+
+// calleesFirst returns the functions in an order in which a function comes after those that it calls, if they do not call each other.
+func calleesFirst(funcs []*ssa.Function, callers map[*ssa.Function][]*ssa.Function) []*ssa.Function {
+	var order []*ssa.Function
+	seen := make(map[*ssa.Function]bool)
+	var visit func(fn *ssa.Function)
+	visit = func(fn *ssa.Function) {
+		if seen[fn] {
+			return
+		}
+		seen[fn] = true
+		for _, caller := range callers[fn] {
+			visit(caller)
+		}
+		order = append(order, fn)
+	}
+	for _, fn := range funcs {
+		visit(fn)
+	}
+	slices.Reverse(order)
+	return order
 }
 
 // objectOf returns the declaration of fn, or nil for a function without one, such as a function literal.
