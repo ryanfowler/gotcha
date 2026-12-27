@@ -21,6 +21,7 @@ import (
 	"log"
 	"net/http"
 	"os/exec"
+	"strconv"
 )
 
 func Bad(db *sql.DB) ([]string, error) {
@@ -474,6 +475,455 @@ func BadCommandError(cmd *exec.Cmd) error {
 	}
 	cmd.Wait()
 	return errors.New("not ready")
+}
+
+var (
+	errNotFound = errors.New("not found")
+	errInTable  = errors.New("in table")
+	ErrNoUser   = errors.New("no user")
+)
+
+var statusOf = map[error]int{errInTable: 404}
+
+type missingError struct{ id int }
+
+func (*missingError) Error() string { return "missing" }
+
+type otherError struct{}
+
+func (*otherError) Error() string { return "other" }
+
+func status(err error) int {
+	var missing *missingError
+	if errors.Is(err, errNotFound) || errors.As(err, &missing) {
+		return 404
+	}
+	return statusOf[err]
+}
+
+func notFound(id int) error { return fmt.Errorf("user %d: %w", id, errNotFound) }
+
+type store struct {
+	ids     []int
+	current int
+	last    struct{ id int }
+}
+
+func save(id int) error {
+	_, err := fmt.Println(id)
+	return err
+}
+
+// name only calculates its result.
+func name(id int) string { return "user " + strconv.Itoa(id) }
+
+var total int
+
+func BadCompared(ctx context.Context, tx *sql.Tx, db *sql.DB) (id int, err error) {
+	rows, err := db.Query("SELECT id FROM users LIMIT 1")
+	if err != nil {
+		return 0, err
+	}
+	found := false
+	for rows.Next() { // want "reports a failure of the read as errNotFound"
+		rows.Scan(&id)
+		found = true
+	}
+	if !found {
+		return 0, errNotFound
+	}
+	return id, nil
+}
+
+func BadComparedContext(ctx context.Context, tx *sql.Tx, db *sql.DB) (id int, err error) {
+	rows, err := db.QueryContext(ctx, "SELECT id FROM users LIMIT 1")
+	if err != nil {
+		return 0, err
+	}
+	found := false
+	for rows.Next() { // want "reports a failure of the read as errNotFound"
+		rows.Scan(&id)
+		found = true
+	}
+	if !found {
+		return 0, errNotFound
+	}
+	return id, nil
+}
+
+func BadComparedTx(ctx context.Context, tx *sql.Tx, db *sql.DB) (id int, err error) {
+	rows, err := tx.Query("SELECT id FROM users LIMIT 1")
+	if err != nil {
+		return 0, err
+	}
+	found := false
+	for rows.Next() { // want "reports a failure of the read as errNotFound"
+		rows.Scan(&id)
+		found = true
+	}
+	if !found {
+		return 0, errNotFound
+	}
+	return id, nil
+}
+
+func BadComparedUnion(ctx context.Context, tx *sql.Tx, db *sql.DB) (id int, err error) {
+	rows, err := db.Query("SELECT id FROM a UNION SELECT id FROM b LIMIT 1")
+	if err != nil {
+		return 0, err
+	}
+	found := false
+	for rows.Next() { // want "reports a failure of the read as errNotFound"
+		rows.Scan(&id)
+		found = true
+	}
+	if !found {
+		return 0, errNotFound
+	}
+	return id, nil
+}
+
+func BadWrapped(ctx context.Context, tx *sql.Tx, db *sql.DB) (id int, err error) {
+	rows, err := db.Query("SELECT id FROM users LIMIT 1")
+	if err != nil {
+		return 0, err
+	}
+	found := false
+	for rows.Next() { // want "reports a failure of the read as errNotFound"
+		rows.Scan(&id)
+		found = true
+	}
+	if !found {
+		return 0, notFound(id)
+	}
+	return id, nil
+}
+
+func BadExported(ctx context.Context, tx *sql.Tx, db *sql.DB) (id int, err error) {
+	rows, err := db.Query("SELECT id FROM users LIMIT 1")
+	if err != nil {
+		return 0, err
+	}
+	found := false
+	for rows.Next() { // want "reports a failure of the read as ErrNoUser"
+		rows.Scan(&id)
+		found = true
+	}
+	if !found {
+		return 0, ErrNoUser
+	}
+	return id, nil
+}
+
+func BadStandard(ctx context.Context, tx *sql.Tx, db *sql.DB) (id int, err error) {
+	rows, err := db.Query("SELECT id FROM users LIMIT 1")
+	if err != nil {
+		return 0, err
+	}
+	found := false
+	for rows.Next() { // want "reports a failure of the read as ErrNoRows"
+		rows.Scan(&id)
+		found = true
+	}
+	if !found {
+		return 0, sql.ErrNoRows
+	}
+	return id, nil
+}
+
+func BadInTable(ctx context.Context, tx *sql.Tx, db *sql.DB) (id int, err error) {
+	rows, err := db.Query("SELECT id FROM users LIMIT 1")
+	if err != nil {
+		return 0, err
+	}
+	found := false
+	for rows.Next() { // want "reports a failure of the read as errInTable"
+		rows.Scan(&id)
+		found = true
+	}
+	if !found {
+		return 0, errInTable
+	}
+	return id, nil
+}
+
+func BadType(ctx context.Context, tx *sql.Tx, db *sql.DB) (id int, err error) {
+	rows, err := db.Query("SELECT id FROM users LIMIT 1")
+	if err != nil {
+		return 0, err
+	}
+	found := false
+	for rows.Next() { // want "reports a failure of the read as missingError"
+		rows.Scan(&id)
+		found = true
+	}
+	if !found {
+		return 0, &missingError{id}
+	}
+	return id, nil
+}
+
+func GoodOtherType(ctx context.Context, tx *sql.Tx, db *sql.DB) (id int, err error) {
+	rows, err := db.Query("SELECT id FROM users LIMIT 1")
+	if err != nil {
+		return 0, err
+	}
+	found := false
+	for rows.Next() {
+		rows.Scan(&id)
+		found = true
+	}
+	if !found {
+		return 0, &otherError{}
+	}
+	return id, nil
+}
+
+func GoodText(ctx context.Context, tx *sql.Tx, db *sql.DB) (id int, err error) {
+	rows, err := db.Query("SELECT id FROM users LIMIT 1")
+	if err != nil {
+		return 0, err
+	}
+	found := false
+	for rows.Next() {
+		rows.Scan(&id)
+		found = true
+	}
+	if !found {
+		return 0, fmt.Errorf("find: %v", errNotFound)
+	}
+	return id, nil
+}
+
+func (l *store) BadField(db *sql.DB, wanted int, ch chan int, m map[int]bool) error {
+	rows, err := db.Query("SELECT id FROM users")
+	if err != nil {
+		return err
+	}
+	var ids []int
+	for rows.Next() { // want "uses only a part of the result"
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		if id == wanted {
+			l.current = id
+			return nil
+		}
+		ids = append(ids, id)
+	}
+	l.ids = ids
+	return errors.New("not found")
+}
+
+func (l *store) BadScan(db *sql.DB, wanted int, ch chan int, m map[int]bool) error {
+	rows, err := db.Query("SELECT id FROM users")
+	if err != nil {
+		return err
+	}
+	
+	for rows.Next() { // want "uses only a part of the result"
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		if id == wanted {
+			l.current = id
+			return nil
+		}
+		rows.Scan(&l.last.id)
+	}
+	
+	return errors.New("not found")
+}
+
+func (l *store) BadMap(db *sql.DB, wanted int, ch chan int, m map[int]bool) error {
+	rows, err := db.Query("SELECT id FROM users")
+	if err != nil {
+		return err
+	}
+	
+	for rows.Next() { // want "uses only a part of the result"
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		if id == wanted {
+			l.current = id
+			return nil
+		}
+		m[id] = true
+	}
+	
+	return errors.New("not found")
+}
+
+func (l *store) BadSend(db *sql.DB, wanted int, ch chan int, m map[int]bool) error {
+	rows, err := db.Query("SELECT id FROM users")
+	if err != nil {
+		return err
+	}
+	
+	for rows.Next() { // want "uses only a part of the result"
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		if id == wanted {
+			l.current = id
+			return nil
+		}
+		ch <- id
+	}
+	
+	return errors.New("not found")
+}
+
+func (l *store) BadCall(db *sql.DB, wanted int, ch chan int, m map[int]bool) error {
+	rows, err := db.Query("SELECT id FROM users")
+	if err != nil {
+		return err
+	}
+	
+	for rows.Next() { // want "uses only a part of the result"
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		if id == wanted {
+			l.current = id
+			return nil
+		}
+		save(id)
+	}
+	
+	return errors.New("not found")
+}
+
+func (l *store) BadVariable(db *sql.DB, wanted int, ch chan int, m map[int]bool) error {
+	rows, err := db.Query("SELECT id FROM users")
+	if err != nil {
+		return err
+	}
+	
+	for rows.Next() { // want "uses only a part of the result"
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		if id == wanted {
+			l.current = id
+			return nil
+		}
+		total++
+	}
+	
+	return errors.New("not found")
+}
+
+func (l *store) BadAlias(db *sql.DB, wanted int, ch chan int, m map[int]bool) error {
+	rows, err := db.Query("SELECT id FROM users")
+	if err != nil {
+		return err
+	}
+	ids := make([]int, 1); l.ids = ids
+	for rows.Next() { // want "uses only a part of the result"
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		if id == wanted {
+			l.current = id
+			return nil
+		}
+		ids[0] = id
+	}
+	
+	return errors.New("not found")
+}
+
+func (l *store) BadLiteral(db *sql.DB, wanted int, ch chan int, m map[int]bool) error {
+	rows, err := db.Query("SELECT id FROM users")
+	if err != nil {
+		return err
+	}
+	n := 0; defer func() { total = n }()
+	for rows.Next() { // want "uses only a part of the result"
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		if id == wanted {
+			l.current = id
+			return nil
+		}
+		n += id
+	}
+	
+	return errors.New("not found")
+}
+
+func (l *store) BadSentinel(db *sql.DB, wanted int, ch chan int, m map[int]bool) error {
+	rows, err := db.Query("SELECT id FROM users")
+	if err != nil {
+		return err
+	}
+	
+	for rows.Next() { // want "reports a failure of the read as errNotFound"
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		if id == wanted {
+			l.current = id
+			return nil
+		}
+		
+	}
+	
+	return errNotFound
+}
+
+func (l *store) GoodLocal(db *sql.DB, wanted int, ch chan int, m map[int]bool) error {
+	rows, err := db.Query("SELECT id FROM users")
+	if err != nil {
+		return err
+	}
+	var ids []int; seen := make(map[int]bool)
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		if id == wanted {
+			l.current = id
+			return nil
+		}
+		ids, seen[id] = append(ids, id), true; log.Println(name(id))
+	}
+	log.Println(len(ids))
+	return errors.New("not found")
+}
+
+func (l *store) GoodNotFound(db *sql.DB, wanted int, ch chan int, m map[int]bool) error {
+	rows, err := db.Query("SELECT id FROM users")
+	if err != nil {
+		return err
+	}
+	
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		if id == wanted {
+			l.current = id
+			return nil
+		}
+		
+	}
+	
+	return errors.New("not found")
 }
 `)
 }

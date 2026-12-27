@@ -40,6 +40,8 @@ type iteration struct {
 	check string
 	// stops tells what else than the end of the values stops the loop.
 	stops string
+	// uses is the thing that the function has only a part of after an early end, or "".
+	uses string
 	// assumes is the assumption about stops, or "" for the assumption of the rule.
 	assumes string
 	// blocks reports that a command waits forever after an early end of the loop, whatever the function returns.
@@ -50,8 +52,10 @@ type iteration struct {
 // iterator after the loop.
 func CheckIterations(c *inspect.Checker) {
 	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
-		if it, ok := iterationOf(instr); ok && !it.isChecked() && it.canHide(c, fn) {
-			reportIteration(c, fn, it)
+		if it, ok := iterationOf(instr); ok && !it.isChecked() {
+			if end := it.endingOf(c, fn); end.hides || end.ret != nil {
+				reportIteration(c, fn, it, end)
+			}
 		}
 	})
 }
@@ -68,7 +72,8 @@ func iterationOf(instr ssa.Instruction) (it iteration, ok bool) {
 		return it, false
 	}
 	it.next, it.check = next, errorMethod(iterator.Type())
-	it.stops = "Next also gives false if the read fails or its context ends, and the function then uses only a part of the result"
+	it.stops = "Next also gives false if the read fails or its context ends"
+	it.uses = "the result"
 	branch, ok := next.Block().Instrs[len(next.Block().Instrs)-1].(*ssa.If)
 	if it.check == "" || !ok || branch.Cond != ssa.Value(next) {
 		return it, false
@@ -110,7 +115,7 @@ func (it *iteration) stopsScanner() {
 		}
 		it.stops = "Scan also gives false for a line of more than 64 KB, and the command then waits forever because no code reads the rest of its output"
 		it.assumes = "The command can write a line of more than 64 KB."
-		it.blocks = true
+		it.uses, it.blocks = "", true
 	case *ssa.UnOp:
 		field, ok := x.X.(*ssa.FieldAddr)
 		if !ok || x.Op != token.MUL || !engine.PointsTo(field.X.Type(), "net/http.Response") {
@@ -125,7 +130,7 @@ func (it *iteration) stopsScanner() {
 			line = ", or for a line of more than 64 KB"
 			it.assumes = "The connection can fail while the loop reads the response, or the response can have a line of more than 64 KB."
 		}
-		it.stops = "Scan also gives false if the connection fails" + line + ", and the function then uses only a part of the response"
+		it.stops, it.uses = "Scan also gives false if the connection fails"+line, "the response"
 	}
 }
 
@@ -283,56 +288,6 @@ func (it iteration) examinesInCall(call *ssa.CallCommon, v ssa.Value, seen map[s
 	return false
 }
 
-// canHide reports whether the caller possibly takes the result after an early end of the loop as a success. It does not if each run after
-// this end returns an error, or stops:
-//
-//	for rows.Next() {
-//		rows.Scan(&oldest)
-//		found = true
-//	}
-//	if !found {
-//		return 0, errNoRow // also after a failure of the read
-//	}
-//	return oldest, nil
-//
-// Here, an early end after the first row gives a success. But if the query asks for only one row, an end after this row is not early.
-func (it iteration) canHide(c *inspect.Checker, fn *ssa.Function) bool {
-	if it.blocks {
-		return true
-	}
-	body := it.next.Block().Succs[0]
-	stops := func(instr ssa.Instruction) bool {
-		call, ok := instr.(*ssa.Call)
-		return ok && c.Prog.NeverReturns(call)
-	}
-	isSingle := it.asksForOne()
-	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
-		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !ok || b == fn.Recover || returnsError(c, ret) {
-			return false
-		}
-		_, found := c.Outcomes().WayPast(it.next, ret, stops, func(from, to *ssa.BasicBlock) bool { return from == it.next.Block() && to == body })
-		if found && isSingle {
-			_, found = c.Outcomes().WayTo(nil, ret, func(instr ssa.Instruction) bool { return instr == body.Instrs[0] || stops(instr) }, nil)
-		}
-		return found
-	})
-}
-
-// returnsError reports whether the last result of ret is surely an error. A deferred function can change a named result.
-func returnsError(c *inspect.Checker, ret *ssa.Return) bool {
-	last := len(ret.Results) - 1
-	if last < 0 || !inspect.IsError(ret.Results[last].Type()) || !c.Outcomes().NeverNil(engine.ReturnedValue(ret, last), ret) {
-		return false
-	}
-	load, ok := ret.Results[last].(*ssa.UnOp)
-	if !ok {
-		return true
-	}
-	_, isLocal := load.X.(*ssa.Alloc)
-	return !isLocal || literalsOnlyRead(load.X, true)
-}
-
 // asksForOne reports whether the iterator has the rows of a query that asks for at most one row: its text ends with LIMIT 1. The method
 // that runs the query must be of the package of the iterator, because a different function possibly changes the text.
 func (it iteration) asksForOne() bool {
@@ -351,20 +306,35 @@ func (it iteration) asksForOne() bool {
 	})
 }
 
-func reportIteration(c *inspect.Checker, fn *ssa.Function, it iteration) {
+func reportIteration(c *inspect.Checker, fn *ssa.Function, it iteration, end ending) {
 	evidence := []report.Evidence{
 		{Pos: it.from.Pos(), Label: "the function gets the iterator here"},
 		{Pos: it.next.Pos(), Label: "an error also stops this loop", Kind: report.StepConflict},
 	}
 	hidden, open := it.hidesFailure(c, fn)
-	if hidden != nil {
+	message := it.stops
+	switch {
+	case end.ret != nil:
+		message += ", and the function then reports a failure of the read as " + end.says.Name()
+		evidence = append(evidence, report.Evidence{Pos: end.ret.Pos(), Label: "the function gives " + end.says.Name() + " here after the failure"})
+		if end.usage.at.IsValid() {
+			evidence = append(evidence, report.Evidence{Pos: end.usage.at, Label: "the package compares an error with " + end.says.Name() + " here"})
+		}
+	case it.uses != "":
+		message += ", and the function then uses only a part of " + it.uses
+	}
+	if hidden != nil && end.ret == nil {
 		evidence = append(evidence, report.Evidence{Pos: hidden.Pos(), Label: "the function gives no error here after the failure"})
 	}
 	f := c.Emit(fn, report.RuleIterationError, it.next.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the loop can end before the last value, and no code examines the error",
-		fmt.Sprintf("%s; examine %s() after the loop", it.stops, it.check), evidence)
+		fmt.Sprintf("%s; examine %s() after the loop", message, it.check), evidence)
 	switch {
 	case f == nil:
+	case end.ret != nil && end.usage.level < compared:
+		f.Confirm("Code that gets the error " + end.says.Name() + " examines it.")
+	case end.step != nil:
+		f.Confirm(outcome.Doubt(c.Pass.Fset, end.step))
 	case hidden != nil:
 		f.Confirm()
 	case open != nil:
