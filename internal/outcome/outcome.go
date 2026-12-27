@@ -565,4 +565,6 @@ func valuesOf(variable ssa.Value) (values []ssa.Value, known bool) {
 	return values, known
 }
 
-func isError(t types.Type) bool { return types.Identical(t, types.Universe.Lookup("error").Type()) }
+var errorType = types.Universe.Lookup("error").Type()
+
+func isError(t types.Type) bool { return types.Identical(t, errorType) }

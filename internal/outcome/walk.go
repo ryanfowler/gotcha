@@ -241,7 +241,7 @@ func (k *walk[M]) add(n node[M], parent int) int {
 	}
 	if isUsual {
 		k.usual[n.Block.Index] = id + 1
-	} else {
+	} else if parent >= 0 || n.Index == 0 { // no step leads to the start inside a block again
 		if k.ids == nil {
 			k.ids = make(map[node[M]]int)
 		}
