@@ -317,7 +317,7 @@ func reportIteration(c *inspect.Checker, fn *ssa.Function, it iteration, end end
 	case end.ret != nil:
 		message += ", and the function then reports a failure of the read as " + end.says.Name()
 		evidence = append(evidence, report.Evidence{Pos: end.ret.Pos(), Label: "the function gives " + end.says.Name() + " here after the failure"})
-		if end.usage.at.IsValid() {
+		if end.usage.level == compared {
 			evidence = append(evidence, report.Evidence{Pos: end.usage.at, Label: "the package compares an error with " + end.says.Name() + " here"})
 		}
 	case it.uses != "":

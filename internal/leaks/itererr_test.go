@@ -493,6 +493,15 @@ type otherError struct{}
 
 func (*otherError) Error() string { return "other" }
 
+var errDead = errors.New("dead")
+
+func dead(err error) bool {
+	if false {
+		return errors.Is(err, errDead)
+	}
+	return false
+}
+
 func status(err error) int {
 	var missing *missingError
 	if errors.Is(err, errNotFound) || errors.As(err, &missing) {
@@ -693,6 +702,18 @@ func GoodText(ctx context.Context, tx *sql.Tx, db *sql.DB) (id int, err error) {
 		return 0, fmt.Errorf("find: %v", errNotFound)
 	}
 	return id, nil
+}
+
+func GoodDead(db *sql.DB) (id int, err error) {
+	rows, err := db.Query("SELECT id FROM users LIMIT 1")
+	if err != nil {
+		return 0, err
+	}
+	for rows.Next() {
+		err := rows.Scan(&id)
+		return id, err
+	}
+	return 0, errDead
 }
 
 func (l *store) BadField(db *sql.DB, wanted int, ch chan int, m map[int]bool) error {
