@@ -69,9 +69,22 @@ func (w *view) isData(v ssa.Value) bool {
 		return trimsText(x) && w.isData(x.Call.Args[0])
 	case *ssa.Extract:
 		call, ok := x.Tuple.(*ssa.Call)
-		return ok && x.Index == 0 && engine.SSAFuncIs(call.Call.StaticCallee(), sources...) && w.canFail(&call.Call) && w.isFirstUse(x)
+		return ok && x.Index == 0 && engine.SSAFuncIs(call.Call.StaticCallee(), sources...) && !readsNothing(call) &&
+			w.canFail(&call.Call) && w.isFirstUse(x)
 	}
 	return false
+}
+
+// readsNothing reports whether the source reads from an io.LimitReader with a limit that is never positive. Its text is always empty.
+func readsNothing(source *ssa.Call) bool {
+	return slices.ContainsFunc(source.Call.Args, func(arg ssa.Value) bool {
+		reader, ok := engine.Origin(arg).(*ssa.Call)
+		if !ok || !engine.SSAFuncIs(reader.Call.StaticCallee(), "io.LimitReader") {
+			return false
+		}
+		limit, ok := reader.Call.Args[1].(*ssa.Const)
+		return ok && limit.Int64() <= 0
+	})
 }
 
 // trimsText reports whether the call only removes the space around a text.

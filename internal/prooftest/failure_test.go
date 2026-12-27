@@ -3705,6 +3705,85 @@ b := box{w: failing{}}
 setWorker(&b)
 act := b.w.work
 `, "act()"),
+	// The change always occurs, and its function always fails.
+	fieldCase("sfieldspoil", "", `
+h := holder{fn: good{}.work}
+spoil(&h)
+`, "h.fn()"),
+	fieldCase("sfieldspoiltwo", "", `
+h := holder{fn: good{}.work}
+spoilLater(&h)
+`, "h.fn()"),
+	fieldCase("sfieldspoilliteral", "", `
+h := holder{fn: good{}.work}
+func() { h.fn = failing{}.work }()
+`, "h.fn()"),
+	fieldCase("sfieldspoilresult", "", `
+h := holder{fn: good{}.work}
+h = same(holder{fn: failing{}.work})
+`, "h.fn()"),
+	fieldCase("sfieldspoilparameter", "", `
+h := holder{fn: good{}.work}
+func(other holder) { h = other }(holder{fn: failing{}.work})
+`, "h.fn()"),
+	fieldCase("sfieldspoilnested", "", `
+h := holder{fn: good{}.work}
+n := struct{ p *holder }{&h}
+spoil(n.p)
+`, "h.fn()"),
+	fieldCase("sfieldspoilpointer", "", `
+h := holder{fn: good{}.work}
+n := struct{ p *holder }{&h}
+n.p.fn = failing{}.work
+`, "h.fn()"),
+	fieldCase("sfieldspoilbound", "", `
+b := box{w: good{}}
+spoilWorker(&b)
+act := b.w.work
+`, "act()"),
+	fieldCase("sfieldspoilvariable", "", `
+act := good{}.work
+func() { act = failing{}.work }()
+`, "act()"),
+	// The first function always fails, but not the one after the change.
+	fieldCase("sfieldsetdirect", occurs, `
+b := box{w: failing{}}
+setWorker(&b)
+`, "b.w.work()"),
+	fieldCase("sfieldsetpointer", occurs, `
+h := holder{fn: failing{}.work}
+n := struct{ p *holder }{&h}
+n.p.fn = good{}.work
+`, "h.fn()"),
+	fieldCase("sfieldsetvariable", occurs, `
+act := failing{}.work
+func() { act = good{}.work }()
+`, "act()"),
+	fieldCase("sfieldsetagain", occurs, `
+h := holder{fn: good{}.work}
+spoil(&h)
+set(&h)
+`, "h.fn()"),
+	fieldCase("sfieldspoilother", occurs, `
+h := holder{fn: good{}.work}
+other := h
+spoil(&other)
+`, "h.fn()"),
+	// Not each way through the helper changes the function.
+	fieldCase("sfieldsetsometimes", "", `
+h := holder{fn: failing{}.work}
+setUnless(on, &h)
+`, "h.fn()"),
+	// The change is after the call.
+	successCase("sfieldspoilafter", occurs, fieldObjects, `
+h := holder{fn: good{}.work}
+err = h.fn()
+spoil(&h)
+if err == nil {
+	return nil
+}
+return f.Close()
+`),
 }
 
 // nilCase returns the case in which read does not close the file if call gives nil.
@@ -3832,6 +3911,22 @@ func (fn wrapped) work() error { return fn() }
 func set(h *holder) { h.fn = good{}.work }
 
 func setWorker(b *box) { b.w = good{} }
+
+func setUnless(skip bool, h *holder) {
+	if skip {
+		return
+	}
+	set(h)
+}
+
+func spoil(h *holder) { h.fn = failing{}.work }
+
+func spoilLater(h *holder) {
+	set(h)
+	spoil(h)
+}
+
+func spoilWorker(b *box) { b.w = failing{} }
 
 func same(h holder) holder { return h }
 `

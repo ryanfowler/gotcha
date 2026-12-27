@@ -403,7 +403,8 @@ func (w *view) examineSuccess(call *ssa.CallCommon) bool {
 	if !call.IsInvoke() {
 		return w.valueSucceeds(call.Value, "", call.Args)
 	}
-	if callees, known := w.f.methodsOf(call); known {
+	// The objects that the function assigns tell more than those of the complete program.
+	if callees, known := w.f.methodsOf(call); known && len(inField(w.f.unchanged(call.Value))) == 0 {
 		args := append([]ssa.Value{nil}, call.Args...)
 		if !every(callees, func(fn *ssa.Function) bool { return w.functionSucceeds(fn, args) }) {
 			return false
@@ -417,10 +418,11 @@ func (w *view) valueSucceeds(v ssa.Value, method string, args []ssa.Value) bool 
 	t := v.Type() // unchanged can give a value of a different type, without the method
 	v = w.f.unchanged(v)
 	if p, ok := v.(*ssa.Parameter); ok && !w.checked {
-		return w.asks(facts.FailureNeed{Kind: facts.NeedsFailure, Method: method}, p)
+		// A field can have the parameter of a helper, which nobody knows.
+		return p.Parent() != w.fn && p.Parent() != w.fn.Parent() || w.asks(facts.FailureNeed{Kind: facts.NeedsFailure, Method: method}, p)
 	}
 	if values := inField(v); len(values) > 0 {
-		if slices.Contains(w.fields, v) {
+		if slices.Contains(w.fields, v) || len(w.fields) >= maxObjectDepth {
 			return true // the field gets a function that uses it: the other values tell
 		}
 		w.fields = append(w.fields, v)
@@ -443,100 +445,6 @@ func (w *view) valueSucceeds(v ssa.Value, method string, args []ssa.Value) bool 
 		}
 	}
 	return w.functionSucceeds(engine.FuncValue(v), args)
-}
-
-// part is a field of the struct value v, or v itself if path is empty. path has the indexes of the fields that lead to it.
-type part struct {
-	v    ssa.Value
-	path []int
-}
-
-// inField returns the values that the function assigns to the field v of its own object, or of an object of which this one is a copy. It
-// returns nothing for a different value, and if other code possibly changes the field.
-func inField(v ssa.Value) []ssa.Value {
-	var values []ssa.Value
-	parts := []part{{v: v}}
-	add := func(v ssa.Value, path []int) {
-		if !slices.ContainsFunc(parts, func(p part) bool { return p.v == v && slices.Equal(p.path, path) }) {
-			parts = append(parts, part{v, path})
-		}
-	}
-	for i := 0; i < len(parts); i++ { // the list becomes longer
-		path := parts[i].path
-		switch x := parts[i].v.(type) {
-		case *ssa.Field:
-			add(x.X, append([]int{x.Field}, path...))
-			continue
-		case *ssa.Phi:
-			if i > 0 {
-				for _, edge := range x.Edges {
-					add(edge, path)
-				}
-				continue
-			}
-		case *ssa.UnOp:
-			addr, inObject := x.X, path
-			for {
-				field, ok := addr.(*ssa.FieldAddr)
-				if !ok {
-					break
-				}
-				addr, inObject = field.X, append([]int{field.Field}, inObject...)
-			}
-			if object, ok := addr.(*ssa.Alloc); ok && len(inObject) > 0 {
-				stores, known := storesTo(object, inObject)
-				if !known {
-					return nil
-				}
-				for _, s := range stores {
-					// A later store that is always before the load replaces the value.
-					if !slices.ContainsFunc(stores, func(later storeTo) bool {
-						return later.instr != s.instr && engine.Dominates(s.instr, later.instr) && engine.Dominates(later.instr, x)
-					}) {
-						add(s.instr.Val, s.path)
-					}
-				}
-				continue
-			}
-		}
-		if i == 0 || len(path) > 0 {
-			return nil // the code does not show the object
-		}
-		values = append(values, parts[i].v)
-	}
-	return values
-}
-
-// storeTo is a store to a part of an object, or to a struct around it. path leads from the stored value to the part.
-type storeTo struct {
-	instr *ssa.Store
-	path  []int
-}
-
-// storesTo returns the stores to the part with the path of the object at addr. known is false if the code uses the address in a different
-// way: other code then possibly changes the part.
-func storesTo(addr ssa.Value, path []int) (stores []storeTo, known bool) {
-	for _, ref := range *addr.Referrers() {
-		if store, ok := ref.(*ssa.Store); ok && store.Addr == addr {
-			stores = append(stores, storeTo{store, path})
-			continue
-		}
-		if engine.OnlyLoads(ref) {
-			continue
-		}
-		field, ok := ref.(*ssa.FieldAddr)
-		if !ok || len(path) == 0 {
-			return nil, false
-		}
-		if field.Field == path[0] {
-			inner, ok := storesTo(field, path[1:])
-			if !ok {
-				return nil, false
-			}
-			stores = append(stores, inner...)
-		}
-	}
-	return stores, true
 }
 
 // boundMethod returns the object and the name of the method value v, as in object.Close without a call.

@@ -142,6 +142,23 @@ if err := json.Unmarshal(data, &x); err != nil {
 }
 return f.Close()
 `),
+	dataCase("datanothing", "", `
+func isAddress(b []byte) error { _, err := url.Parse(string(b)); return err }
+`, `
+in, err := os.Open(name)
+if err != nil {
+	return f.Close()
+}
+defer in.Close()
+data, err := io.ReadAll(io.LimitReader(in, 0))
+if err != nil {
+	return f.Close()
+}
+if err := isAddress(data); err != nil {
+	return err
+}
+return f.Close()
+`),
 	dataCase("dataparameter", "", `
 func parse(b []byte, to any) error { return json.Unmarshal(b, to) }
 `, `

@@ -7906,6 +7906,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -7941,6 +7942,7 @@ var (
 	_ time.Time
 	_ http.Client
 	_ httptest.Server
+	_ url.URL
 	_ sql.DB
 	_ driver.Conn
 	_ json.Decoder

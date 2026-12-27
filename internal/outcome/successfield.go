@@ -1,0 +1,352 @@
+package outcome
+
+import (
+	"go/token"
+	"slices"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+)
+
+// This file finds the values that a field or a variable of a function can have at a load, also if a helper or a function literal changes it:
+//
+//	h := holder{fn: open}
+//	useOther(&h) // assigns a different function to h.fn
+//	err := h.fn()
+//
+// The search accepts only instructions that it knows. If the code uses the address in a different way, the values are not known.
+
+const (
+	maxFieldParts = 64 // the values that one search visits
+	maxFieldCalls = 4  // the functions that it enters, one from the other
+)
+
+// part is a field of the struct value v, or v itself if path is empty. path has the indexes of the fields that lead to it.
+type part struct {
+	v    ssa.Value
+	path []int
+	in   *frame // the call of the function that has v, or nil for the function in which the search starts
+}
+
+// frame is a call that the search entered.
+type frame struct {
+	call  *ssa.Call
+	outer *frame
+	depth int
+}
+
+// enter returns the frame for a call in the function of the frame in. It returns nil if there are too many of them.
+func (in *frame) enter(call *ssa.Call) *frame {
+	if in == nil {
+		return &frame{call: call, depth: 1}
+	}
+	if in.depth >= maxFieldCalls {
+		return nil
+	}
+	return &frame{call, in, in.depth + 1}
+}
+
+// inField returns the values that the program assigns to v, a field of an object or a variable of the function, or of an object of which this
+// one is a copy. It returns nothing for a different value, and if code that it does not know possibly assigns one.
+func inField(v ssa.Value) []ssa.Value {
+	var values []ssa.Value
+	parts := []part{{v: v}}
+	add := func(v ssa.Value, path []int, in *frame) {
+		if !slices.ContainsFunc(parts, func(p part) bool { return p.v == v && p.in == in && slices.Equal(p.path, path) }) {
+			parts = append(parts, part{v, path, in})
+		}
+	}
+	for i := 0; i < len(parts); i++ { // the list becomes longer
+		if i >= maxFieldParts {
+			return nil
+		}
+		path, in := parts[i].path, parts[i].in
+		switch x := parts[i].v.(type) {
+		case *ssa.Field:
+			add(x.X, append([]int{x.Field}, path...), in)
+			continue
+		case *ssa.Phi:
+			if i > 0 {
+				for _, edge := range x.Edges {
+					add(edge, path, in)
+				}
+				continue
+			}
+		case *ssa.Parameter:
+			if in != nil {
+				add(in.call.Call.Args[slices.Index(x.Parent().Params, x)], path, in.outer)
+				continue
+			}
+		case *ssa.Call:
+			callee, inner := x.Call.StaticCallee(), in.enter(x)
+			if len(path) > 0 && callee != nil && len(callee.Blocks) > 0 && callee.Recover == nil && inner != nil {
+				for _, ret := range returnsOf(callee) {
+					add(ret.Results[0], path, inner)
+				}
+				continue
+			}
+		case *ssa.UnOp:
+			object, inObject := objectAt(x.X, path)
+			if object != nil && x.Op == token.MUL {
+				stores, known := storesTo(object, inObject, 0)
+				if !known {
+					return nil
+				}
+				for _, s := range stores {
+					if !comesBefore(s.at, x) || s.isReplaced(stores, x) {
+						continue
+					}
+					from := in
+					for _, call := range s.calls {
+						if from = from.enter(call); from == nil {
+							return nil
+						}
+					}
+					add(s.value, s.path, from)
+				}
+				continue
+			}
+		}
+		if i == 0 || len(path) > 0 {
+			return nil // the code does not show the object
+		}
+		values = append(values, parts[i].v)
+	}
+	return values
+}
+
+// objectAt returns the variable of a function that has the field at addr, and the path in it to the part of the field with the path. It
+// returns nil for a different address.
+func objectAt(addr ssa.Value, path []int) (*ssa.Alloc, []int) {
+	for {
+		field, ok := addr.(*ssa.FieldAddr)
+		if !ok {
+			object, _ := addr.(*ssa.Alloc)
+			return object, path
+		}
+		addr, path = field.X, append([]int{field.Field}, path...)
+	}
+}
+
+// returnsOf returns the return statements of fn.
+func returnsOf(fn *ssa.Function) []*ssa.Return {
+	var returns []*ssa.Return
+	for _, b := range fn.Blocks {
+		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && b != fn.Recover {
+			returns = append(returns, ret)
+		}
+	}
+	return returns
+}
+
+// storeTo is a store to a part of an object, or to a struct around it. path leads from the stored value to the part.
+type storeTo struct {
+	value ssa.Value
+	path  []int
+	// at is the place of the store in the function that has the address: the store, or the call of the function that contains it.
+	at     ssa.Instruction
+	always bool        // each run through at does the store
+	calls  []*ssa.Call // the calls from that function to the function of the store
+}
+
+// isReplaced reports whether a later one of the stores always replaces the value before the instruction end.
+func (s storeTo) isReplaced(stores []storeTo, end ssa.Instruction) bool {
+	return slices.ContainsFunc(stores, func(later storeTo) bool {
+		return later.always && later.at != s.at && engine.Dominates(s.at, later.at) && engine.Dominates(later.at, end)
+	})
+}
+
+// comesBefore reports whether a run can get from the instruction first to the instruction second of the same function.
+func comesBefore(first, second ssa.Instruction) bool {
+	if first.Block() == second.Block() && engine.Dominates(first, second) {
+		return true
+	}
+	return slices.ContainsFunc(first.Block().Succs, func(next *ssa.BasicBlock) bool { return reachesWithout(next, second.Block(), nil) })
+}
+
+// storesTo returns the stores to the part with the path of the object at addr. known is false if the code uses the address in a different
+// way: other code then possibly changes the part.
+func storesTo(addr ssa.Value, path []int, depth int) (stores []storeTo, known bool) {
+	if depth > maxFieldCalls {
+		return nil, false
+	}
+	add := func(inner []storeTo, ok bool) bool {
+		stores = append(stores, inner...)
+		return ok
+	}
+	for _, ref := range *addr.Referrers() {
+		if engine.OnlyLoads(ref) {
+			continue
+		}
+		known := false
+		switch x := ref.(type) {
+		case *ssa.Store:
+			if x.Addr == addr {
+				known = add([]storeTo{{value: x.Val, path: path, at: x, always: true}}, true)
+			} else {
+				known = add(storesByCopy(x, path, depth))
+			}
+		case *ssa.FieldAddr:
+			if len(path) > 0 {
+				known = x.Field != path[0] || add(storesTo(x, path[1:], depth))
+			}
+		case *ssa.Call:
+			known = add(storesByCall(x, addr, path, depth))
+		case *ssa.MakeClosure:
+			known = add(storesByLiteral(x, addr, path, depth))
+		}
+		if !known {
+			return nil, false
+		}
+	}
+	return stores, true
+}
+
+// storesByCopy is storesTo for the copies of the address: store puts it into a variable, or into a field.
+//
+//	n := node{p: &h}
+//	n.p.fn = open
+func storesByCopy(store *ssa.Store, path []int, depth int) (stores []storeTo, known bool) {
+	copies, known := copiesIn(store.Addr, nil, depth+1)
+	if !known {
+		return nil, false
+	}
+	for _, pointer := range copies {
+		inner, ok := storesTo(pointer, path, depth+1)
+		if !ok {
+			return nil, false
+		}
+		stores = append(stores, inner...)
+	}
+	return stores, true
+}
+
+// copiesIn returns the loads of the pointer that the function keeps in a variable: at addr, or in the field with the path. known is false
+// if the variable can also have a different pointer, or if a different function gets it.
+func copiesIn(addr ssa.Value, path []int, depth int) (copies []ssa.Value, known bool) {
+	object, inObject := objectAt(addr, path)
+	if object == nil {
+		return nil, false
+	}
+	stores, known := storesTo(object, inObject, depth)
+	if !known || len(stores) != 1 || len(stores[0].calls) > 0 {
+		return nil, false
+	}
+	return loadsOf(object, inObject, depth)
+}
+
+// loadsOf returns the pointers that the function loads from the part with the path of the object at addr.
+func loadsOf(addr ssa.Value, path []int, depth int) (pointers []ssa.Value, known bool) {
+	for _, ref := range *addr.Referrers() {
+		var inner []ssa.Value
+		known := true
+		switch x := ref.(type) {
+		case *ssa.UnOp:
+			inner, known = pointersOf(x, path, depth)
+		case *ssa.FieldAddr:
+			if len(path) > 0 && x.Field == path[0] {
+				inner, known = loadsOf(x, path[1:], depth)
+			}
+		case *ssa.Store, *ssa.DebugRef:
+		default:
+			known = false
+		}
+		if !known {
+			return nil, false
+		}
+		pointers = append(pointers, inner...)
+	}
+	return pointers, true
+}
+
+// pointersOf returns the copies of the pointer in the part with the path of the value v. An empty path is for v itself.
+func pointersOf(v ssa.Value, path []int, depth int) (pointers []ssa.Value, known bool) {
+	if len(path) == 0 {
+		return []ssa.Value{v}, true
+	}
+	for _, ref := range *v.Referrers() {
+		var inner []ssa.Value
+		known := false
+		switch x := ref.(type) {
+		case *ssa.DebugRef:
+			known = true
+		case *ssa.Field:
+			if known = x.Field != path[0]; !known {
+				inner, known = pointersOf(x, path[1:], depth)
+			}
+		case *ssa.Store:
+			inner, known = copiesIn(x.Addr, path, depth+1)
+		}
+		if !known {
+			return nil, false
+		}
+		pointers = append(pointers, inner...)
+	}
+	return pointers, true
+}
+
+// storesByCall is storesTo for a function that gets the address as an argument.
+func storesByCall(call *ssa.Call, addr ssa.Value, path []int, depth int) (stores []storeTo, known bool) {
+	callee := call.Call.StaticCallee()
+	if callee == nil || len(callee.Blocks) == 0 {
+		return nil, false
+	}
+	for i, arg := range call.Call.Args {
+		if arg != addr {
+			continue
+		}
+		inner, ok := storesTo(callee.Params[i], path, depth+1)
+		if !ok {
+			return nil, false
+		}
+		stores = append(stores, seenFrom(call, callee, inner)...)
+	}
+	return stores, true
+}
+
+// storesByLiteral is storesTo for a function literal that uses the variable at addr.
+func storesByLiteral(closure *ssa.MakeClosure, addr ssa.Value, path []int, depth int) (stores []storeTo, known bool) {
+	fn := closure.Fn.(*ssa.Function)
+	var inner []storeTo
+	for i, binding := range closure.Bindings {
+		if binding != addr {
+			continue
+		}
+		found, ok := storesTo(fn.FreeVars[i], path, depth+1)
+		if !ok {
+			return nil, false
+		}
+		inner = append(inner, found...)
+	}
+	if len(inner) == 0 {
+		return nil, true
+	}
+	for _, ref := range *closure.Referrers() {
+		if _, ok := ref.(*ssa.DebugRef); ok {
+			continue
+		}
+		call, ok := ref.(*ssa.Call)
+		if !ok || call.Call.Value != closure || slices.Contains(call.Call.Args, ssa.Value(closure)) {
+			return nil, false // nobody knows when the literal runs, and with which arguments
+		}
+		stores = append(stores, seenFrom(call, fn, inner)...)
+	}
+	return stores, true
+}
+
+// seenFrom returns the stores of fn as the function with the call sees them.
+func seenFrom(call *ssa.Call, fn *ssa.Function, stores []storeTo) []storeTo {
+	returns := returnsOf(fn)
+	atEnd := func(s storeTo) bool {
+		return s.always && fn.Recover == nil && every(returns, func(ret *ssa.Return) bool { return engine.Dominates(s.at, ret) })
+	}
+	var seen []storeTo
+	for _, s := range stores {
+		if slices.ContainsFunc(stores, func(later storeTo) bool { return later.at != s.at && atEnd(later) && engine.Dominates(s.at, later.at) }) {
+			continue // the function replaces this value
+		}
+		seen = append(seen, storeTo{s.value, s.path, call, atEnd(s), append([]*ssa.Call{call}, s.calls...)})
+	}
+	return seen
+}
