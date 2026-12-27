@@ -8,13 +8,13 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// hiddenWait reports whether a call can wait in a function that canWait does not follow, or
+// HiddenWait reports whether a call can wait in a function that canWait does not follow, or
 // can leave a lock that the lock sets do not show. Such a function is far away, or the call
 // gets to it through a value: an interface, a method value, a generic function, or an
 // argument that the called function runs.
-func (p *Program) hiddenWait(call *ssa.Call) bool {
+func (p *Program) HiddenWait(call ssa.CallInstruction) bool {
 	p.needWaiters()
-	return p.reachesWait(call) || p.unknownValue(&call.Call)
+	return p.reachesWait(call) || p.unknownValue(call.Common())
 }
 
 // unknownValue reports whether a call runs a function value that possibly comes from a different
@@ -29,11 +29,23 @@ func (p *Program) unknownValue(call *ssa.CallCommon) bool {
 	if _, ok := call.Value.(*ssa.Builtin); ok || call.IsInvoke() || call.StaticCallee() != nil {
 		return false
 	}
-	switch Origin(call.Value).(type) {
+	value := Origin(call.Value)
+	switch value.(type) {
 	case *ssa.Function, *ssa.MakeClosure:
 		return false // eachTarget knows it
 	}
-	return true
+	return !IsCancelFunc(value) // a cancel function does not wait
+}
+
+// IsCancelFunc reports whether v is the cancel function that a function of the standard library made for a context.
+func IsCancelFunc(v ssa.Value) bool {
+	result, ok := v.(*ssa.Extract)
+	if !ok || result.Index != 1 {
+		return false
+	}
+	call, ok := result.Tuple.(*ssa.Call)
+	return ok && SSAFuncIs(call.Call.StaticCallee(), "context.WithCancel", "context.WithCancelCause", "context.WithTimeout",
+		"context.WithTimeoutCause", "context.WithDeadline", "context.WithDeadlineCause", "os/signal.NotifyContext")
 }
 
 // ForeignCall tells what a function of another package does.
@@ -52,18 +64,23 @@ func (p *Program) FindWaiters(foreign func(*types.Func) ForeignCall) {
 
 // TurnBefore reports whether the function of instr possibly waits for a different run of the
 // code before instr, in a way that only its calls or a loop show. A wait for the goroutines of
-// the same run does not count. For a defer statement, the result is for the deferred call; see RunsAt.
+// the same run does not count. For a defer statement, the result is for the deferred call; see BeforeRun.
 func (p *Program) TurnBefore(instr ssa.Instruction) bool {
-	if p.waitsBetweenDefers(instr) != NoWait {
-		return true
+	return p.BeforeRun(instr, p.turnBefore, func(call ssa.CallInstruction) Wait {
+		if p.HiddenWait(call) {
+			return MayWait
+		}
+		return NoWait
+	}) != NoWait
+}
+
+func (p *Program) turnBefore(instr ssa.Instruction) Wait {
+	for _, at := range p.waitsOf(instr.Parent()).turns {
+		if _, isCall := at.(*ssa.Call); MayPrecede(at, instr, nil) && (isCall || !MayPrecede(instr, at, nil)) {
+			return MayWait
+		}
 	}
-	runs := RunsAt(instr)
-	return slices.ContainsFunc(p.waitsOf(instr.Parent()).turns, func(at ssa.Instruction) bool {
-		_, isCall := at.(*ssa.Call)
-		return slices.ContainsFunc(runs, func(run ssa.Instruction) bool {
-			return MayPrecede(at, run, nil) && (isCall || !MayPrecede(run, at, nil))
-		})
-	})
+	return NoWait
 }
 
 // MayWait reports whether a function of the package possibly waits for another goroutine before
@@ -127,7 +144,7 @@ type lockChange struct {
 // function of the lock has, so no other function can release the lock.
 type lockName struct{ is any }
 
-// reachesWait is hiddenWait for the functions that findWaiters knows.
+// reachesWait is HiddenWait for the functions that findWaiters knows.
 func (p *Program) reachesWait(call ssa.CallInstruction) bool {
 	found := p.unknownWaits(call)
 	p.eachTarget(call, func(fn *ssa.Function, direct bool) {

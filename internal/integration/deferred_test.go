@@ -14,12 +14,19 @@ func TestDeferredTurn(t *testing.T) {
 	t.Parallel()
 	const program = `package main
 
-import "net/http"
+import (
+	"context"
+	"net/http"
+	"sync"
+)
 
 type server struct {
 	n    int
 	turn chan struct{}
+	wg   sync.WaitGroup
 }
+
+var _ = context.WithCancel
 
 func (s *server) handle(w http.ResponseWriter, r *http.Request) { %s }
 func (s *server) enter()                                       { <-s.turn }
@@ -42,6 +49,8 @@ func main() {
 		{"a wait in a helper", "defer s.leave(); s.enter()", false},
 		{"a wait in a later defer statement", "defer s.leave(); defer s.enter()", false},
 		{"no wait", "defer s.add(); w.WriteHeader(200)", true},
+		{"a cancel function", "_, cancel := context.WithCancel(r.Context()); defer func() { s.n++ }(); defer cancel()", true},
+		{"an end without a wait", "defer s.add(); if r.Method == \"GET\" { return }; s.wg.Wait()", true},
 		{"no wait before a function literal", "defer func() { s.n++ }(); w.WriteHeader(200)", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

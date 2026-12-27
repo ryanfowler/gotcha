@@ -38,64 +38,83 @@ const (
 //   - Any other send, and any other select statement without a default case, is only
 //     MayWait, and does not count in its loop.
 //   - A wait on only some paths of a called function is also only MayWait. This is also so
-//     for a wait or a lock that the call hides; see hiddenWait.
+//     for a wait or a lock that the call hides; see HiddenWait.
 //   - After its loop, an operation in a loop is also only MayWait.
 //
-// For a defer statement, the result is for the deferred call; see RunsAt.
+// For a defer statement, the result is for the deferred call; see BeforeRun.
 //
 // Several analyzers can call WaitsBefore at the same time.
 func (p *Program) WaitsBefore(instr ssa.Instruction) Wait {
-	found := p.waitsBetweenDefers(instr)
-	for _, at := range RunsAt(instr) {
-		found = max(found, p.waitsBefore(at))
-	}
-	return found
+	return p.BeforeRun(instr, p.waitsBefore, func(call ssa.CallInstruction) Wait { return p.callWait(call, 0) })
 }
 
-// RunsAt returns the instructions of the function of instr that run instr: instr itself, or, for a defer statement, the ends of the
-// function that run the deferred call. The code between the two can wait:
+// BeforeRun returns the result of before for instr. It is for functions such as WaitsBefore, which look for a wait before an
+// instruction. A deferred call runs only at an end of its function, so the code between the two can wait too:
 //
 //	defer s.finish()
 //	s.wg.Wait()
-func RunsAt(instr ssa.Instruction) []ssa.Instruction {
-	if _, ok := instr.(*ssa.Defer); !ok {
-		return []ssa.Instruction{instr}
+//
+// Thus for a defer statement, BeforeRun also calls before for each end that runs the deferred call. The ends are alternatives: one
+// run without a wait is sufficient, so the end with the smallest result counts. A later defer statement runs its call first. The
+// function call gives the result for such a call.
+func (p *Program) BeforeRun(instr ssa.Instruction, before func(ssa.Instruction) Wait, call func(ssa.CallInstruction) Wait) Wait {
+	found := before(instr)
+	if _, ok := instr.(*ssa.Defer); !ok || found == Waits {
+		return found
 	}
 	var ends []ssa.Instruction
-	for _, b := range instr.Parent().Blocks {
-		for _, end := range b.Instrs {
-			if _, ok := end.(*ssa.RunDefers); ok && MayPrecede(instr, end, nil) {
-				ends = append(ends, end)
-			}
-		}
-	}
-	if len(ends) == 0 { // the function ends only with a panic
-		return []ssa.Instruction{instr}
-	}
-	return ends
-}
-
-// waitsBetweenDefers tells whether a later defer statement has a call that waits. This call runs before the deferred call of instr.
-func (p *Program) waitsBetweenDefers(instr ssa.Instruction) Wait {
-	if _, ok := instr.(*ssa.Defer); !ok {
-		return NoWait
-	}
-	p.needWaiters()
-	found := NoWait
+	var later []*ssa.Defer
 	for _, b := range instr.Parent().Blocks {
 		for _, other := range b.Instrs {
-			later, ok := other.(*ssa.Defer)
-			if !ok || later == instr || !MayPrecede(instr, later, nil) {
-				continue
-			}
-			if WorksAsLock(&later.Call) {
-				return Waits
-			}
-			if p.reachesWait(later) || p.unknownValue(&later.Call) {
-				found = MayWait
+			switch x := other.(type) {
+			case *ssa.RunDefers:
+				if MayPrecede(instr, x, nil) && !onOtherSide(instr, x) {
+					ends = append(ends, x)
+				}
+			case *ssa.Defer:
+				if MayPrecede(instr, x, nil) {
+					later = append(later, x)
+				}
 			}
 		}
 	}
+	atEnd := Waits
+	for _, end := range ends {
+		here := before(end)
+		for _, x := range later {
+			if here == Waits {
+				break
+			}
+			if !MayPrecede(x, end, nil) {
+				continue
+			}
+			kind := call(x)
+			if kind == Waits && Reaches(instr, end, func(at ssa.Instruction) bool { return at == x }, nil) {
+				kind = MayWait // a run can come to the end without this defer statement
+			}
+			here = max(here, kind)
+		}
+		atEnd = min(atEnd, here)
+	}
+	if len(ends) == 0 { // the function ends only with a panic
+		return found
+	}
+	return max(found, atEnd)
+}
+
+// onOtherSide reports whether a and b are on different sides of one condition, so that no run has both.
+func onOtherSide(a, b ssa.Instruction) bool {
+	sides := make(map[ssa.Value]bool)
+	Conditions(a, func(branch *ssa.If, holds bool) {
+		cond, holds := PeelNot(branch.Cond, holds)
+		sides[cond] = holds
+	})
+	found := false
+	Conditions(b, func(branch *ssa.If, holds bool) {
+		cond, holds := PeelNot(branch.Cond, holds)
+		side, known := sides[cond]
+		found = found || known && side != holds
+	})
 	return found
 }
 
@@ -153,7 +172,7 @@ func (p *Program) waitsOf(fn *ssa.Function) *functionWaits {
 			} else if p.waitsForChannel(instr) {
 				out.waits = append(out.waits, wait{at: instr, kind: MayWait, loop: true})
 			}
-			if call, ok := instr.(*ssa.Call); ok && p.hiddenWait(call) || p.waitsForOthers(instr) {
+			if call, ok := instr.(*ssa.Call); ok && p.HiddenWait(call) || p.waitsForOthers(instr) {
 				out.turns = append(out.turns, instr)
 			}
 			switch x := instr.(type) {
@@ -350,21 +369,27 @@ func (p *Program) canWait(instr ssa.Instruction, depth int) Wait {
 			return MayWait
 		}
 	case *ssa.Call:
-		callee := x.Call.StaticCallee()
-		if depth > 0 && (examinesCallers(callee) || unlocksToo(x)) {
-			return NoWait // this has no effect after the called function
+		return p.callWait(x, depth)
+	}
+	return NoWait
+}
+
+// callWait is canWait for a call.
+func (p *Program) callWait(call ssa.CallInstruction, depth int) Wait {
+	callee := call.Common().StaticCallee()
+	if depth > 0 && (examinesCallers(callee) || unlocksToo(call)) {
+		return NoWait // this has no effect after the called function
+	}
+	if WorksAsLock(call.Common()) {
+		return Waits
+	}
+	if callee != nil && callee.Pkg != nil && callee.Pkg == call.Parent().Pkg && depth < maxWaitDepth {
+		if known := p.calleeWait(callee, depth+1); known != NoWait {
+			return known
 		}
-		if WorksAsLock(&x.Call) {
-			return Waits
-		}
-		if callee != nil && callee.Pkg != nil && callee.Pkg == instr.Parent().Pkg && depth < maxWaitDepth {
-			if known := p.calleeWait(callee, depth+1); known != NoWait {
-				return known
-			}
-		}
-		if p.hiddenWait(x) {
-			return MayWait
-		}
+	}
+	if p.HiddenWait(call) {
+		return MayWait
 	}
 	return NoWait
 }
