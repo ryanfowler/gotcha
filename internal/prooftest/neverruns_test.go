@@ -662,6 +662,50 @@ func run(names []string) {
 	}
 }
 `},
+	// The caller and the function examine the same text. gotcha does not know what one condition tells about the other one, and this is no
+	// reason against a proof.
+	{name: "neverexaminedagain", rule: report.RuleUseAfterError, shows: "panic", code: `
+func demo() { Serve("/api/logout") }
+
+func Serve(path string) {
+	if path == "/api/logout" {
+		forward(path)
+	}
+}
+
+func forward(path string) {
+	name := strings.TrimPrefix(path, "/api")
+	if name == path {
+		return
+	}
+	info, err := os.Stat("missing" + name)
+	if err != nil {
+		println(err.Error())
+	}
+	println(info.Size())
+}
+`},
+	{name: "neverexaminedagainnone", rule: report.RuleUseAfterError, code: `
+func demo() { Serve("/api/logout") }
+
+func Serve(path string) {
+	if path == "/api/logout" {
+		forward(path)
+	}
+}
+
+func forward(path string) {
+	name := strings.TrimPrefix(path, "/api")
+	if path != "/api/other" {
+		return
+	}
+	info, err := os.Stat("missing" + name)
+	if err != nil {
+		println(err.Error())
+	}
+	println(info.Size())
+}
+`},
 }
 
 // TestCodeRuns is TestPathsOccur for neverRunsCases.

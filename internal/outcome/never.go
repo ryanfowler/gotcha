@@ -24,7 +24,7 @@ import (
 // noRunTo returns a condition because of which no run gets to instr, or nil. An unclear condition is no reason: the author wrote the code for
 // some run.
 func (r *Results) noRunTo(instr ssa.Instruction) *Open {
-	if open := r.excludes(instr); open != nil {
+	if open := r.neverAbove(instr, Impossible); open != nil {
 		return open
 	}
 	return r.deadBy(instr, nil)
