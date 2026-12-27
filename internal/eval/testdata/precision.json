@@ -499,16 +499,14 @@
         "file": "cmd/kube-apiserver/app/testing/testserver.go",
         "symbol": "StartTestServer",
         "code": "saSigningKeyFile, err := os.CreateTemp(\"/tmp\", \"insecure_test_key\")",
-        "why": "If Complete fails, the function returns and does not close the file.",
-        "proven": true
+        "why": "If Complete fails, the function returns and does not close the file."
       },
       {
         "rule": "resource-leak",
         "file": "pkg/controlplane/apiserver/samples/generic/server/testing/testserver.go",
         "symbol": "StartTestServer",
         "code": "saSigningKeyFile, err := os.CreateTemp(\"/tmp\", \"insecure_test_key\")",
-        "why": "If Complete fails, the function returns and does not close the file.",
-        "proven": true
+        "why": "If Complete fails, the function returns and does not close the file."
       },
       {
         "rule": "resource-leak",
@@ -2185,8 +2183,7 @@
         "file": "builtin/logical/rabbitmq/path_role_create.go",
         "symbol": "(*backend).pathCredsRead",
         "code": "if !isIn200s(resp.StatusCode) {",
-        "why": "the code only logs the error of the call and then uses the nil result",
-        "proven": true
+        "why": "the code only logs the error of the call and then uses the nil result"
       },
       {
         "rule": "deferred-nil-error",

@@ -268,6 +268,14 @@ func (f *failures) examineGlobals() {
 	}
 	f.reassigned = make(map[*types.Var]bool)
 	f.kept = makeKeptErrors(funcs)
+	taken := func(addr ssa.Value) {
+		if variable, ok := addr.(*ssa.Global); ok {
+			changed[variable] = true
+			if _, isStruct := variable.Type().(*types.Pointer).Elem().Underlying().(*types.Struct); !isStruct {
+				f.globals[place{base: variable}] = append(f.globals[place{base: variable}], nil)
+			}
+		}
+	}
 	for _, fn := range funcs {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
@@ -278,14 +286,7 @@ func (f *failures) examineGlobals() {
 						f.reassigned[field.Origin()] = true
 					}
 				}
-				engine.TakenAddresses(instr, func(addr ssa.Value) {
-					if variable, ok := addr.(*ssa.Global); ok {
-						changed[variable] = true
-						if _, isStruct := variable.Type().(*types.Pointer).Elem().Underlying().(*types.Struct); !isStruct {
-							f.globals[place{base: variable}] = append(f.globals[place{base: variable}], nil)
-						}
-					}
-				})
+				engine.TakenAddresses(instr, taken)
 			}
 		}
 	}
