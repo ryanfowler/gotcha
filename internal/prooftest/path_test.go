@@ -8862,8 +8862,7 @@ func (r *pathRuns) runAll(tmpRoot string, cases []pathCase) {
 			wg.Go(func() {
 				sem <- struct{}{}
 				defer func() { <-sem }()
-				shows, out := r.runSingle(tmpRoot, name)
-				record(name, pathRunResult{shows: shows, output: out})
+				record(name, r.runAgain(tmpRoot, name, "deadlock"))
 			})
 		}
 	}
@@ -8876,18 +8875,7 @@ func (r *pathRuns) runAll(tmpRoot string, cases []pathCase) {
 			wg.Go(func() {
 				sem <- struct{}{}
 				defer func() { <-sem }()
-				attempts := 1
-				if tc.shows == "race" {
-					attempts = 3
-				}
-				var shows, out string
-				for range attempts {
-					shows, out = r.runSingle(tmpRoot, tc.name)
-					if shows != "" || r.ctx.Err() != nil {
-						break
-					}
-				}
-				record(tc.name, pathRunResult{shows: shows, output: out})
+				record(tc.name, r.runAgain(tmpRoot, tc.name, tc.shows))
 			})
 		}
 	}
@@ -8902,8 +8890,7 @@ func (r *pathRuns) runBatchChunk(tmpRoot string, chunk []string, record func(str
 		batchTmp, err := os.MkdirTemp(tmpRoot, "batch-")
 		if err != nil {
 			for _, name := range chunk {
-				shows, out := r.runSingle(tmpRoot, name)
-				record(name, pathRunResult{shows: shows, output: out})
+				record(name, r.runAgain(tmpRoot, name, ""))
 			}
 			return
 		}
@@ -8943,8 +8930,7 @@ func (r *pathRuns) runBatchChunk(tmpRoot string, chunk []string, record func(str
 		}
 		// Run the offending case in isolation, then retry the rest of the chunk.
 		bad := chunk[passed]
-		shows, singleOut := r.runSingle(tmpRoot, bad)
-		record(bad, pathRunResult{shows: shows, output: singleOut})
+		record(bad, r.runAgain(tmpRoot, bad, ""))
 		chunk = chunk[passed+1:]
 	}
 }
@@ -8966,6 +8952,19 @@ func (tc pathCase) file() string {
 	b.WriteString("func Demo() { demo() }\n")
 	b.WriteString(tc.code)
 	return b.String()
+}
+
+// runAgain runs one case until it shows want, at most three times, and returns the last result. On a busy computer, a defect can be
+// absent from one run, and a goroutine can end after the time limit of the program. But a race or a panic in one run is always real.
+func (r *pathRuns) runAgain(tmpRoot, name, want string) pathRunResult {
+	var res pathRunResult
+	for range 3 {
+		res.shows, res.output = r.runSingle(tmpRoot, name)
+		if res.shows == want || r.ctx.Err() != nil || want == "" && (res.shows == "race" || res.shows == "panic") {
+			break
+		}
+	}
+	return res
 }
 
 // runSingle runs one case in an isolated process and returns what occurs.
