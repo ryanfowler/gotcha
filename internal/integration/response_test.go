@@ -51,7 +51,8 @@ var functions = map[string]func(string){
 	"endedBefore": endedBefore, "endedOnePath": endedOnePath, "endedOther": endedOther, "endedInHelper": endedInHelper, "endedInLoop": endedInLoop,
 	"inSlice": inSlice, "inSliceClosed": inSliceClosed, "inSliceRead": inSliceRead,
 	"methodValue": methodValue, "ignoredGet": ignoredGet, "ignoredHead": ignoredHead, "ignoredCanceled": ignoredCanceled, "ignoredBackground": ignoredBackground,
-	"unrelatedCancel": unrelatedCancel, "helperCancels": helperCancels, "helperCancelsCopy": helperCancelsCopy, "helperCancelsMade": helperCancelsMade, "callerCancels": callerCancels, "callerNeverCancels": callerNeverCancels, "callerUnknown": callerUnknown, "tripperCancels": tripperCancels, "copiedNever": copiedNever, "copiedCanceled": copiedCanceled, "copiedHead": copiedHead, "otherPackage": otherPackage, "otherPackageCanceled": otherPackageCanceled,
+	"constructed": constructed, "constructedHead": constructedHead, "constructedCanceled": constructedCanceled, "constructedBackground": constructedBackground, "constructedEnded": constructedEnded, "constructedOwn": constructedOwn, "constructedChanged": constructedChanged, "constructedLater": constructedLater, "constructedEither": constructedEither, "constructedTwice": constructedTwice, "constructedCopy": constructedCopy, "sendsBoth": sendsBoth, "givesBackground": givesBackground, "givesCanceled": givesCanceled, "givesMethod": givesMethod, "emptyLength": emptyLength, "emptyBody": emptyBody, "noContentLength": noContentLength, "failedCall": failedCall,
+	"unrelatedCancel": unrelatedCancel, "helperCancels": helperCancels, "helperCancelsCopy": helperCancelsCopy, "helperCancelsMade": helperCancelsMade, "callerCancels": callerCancels, "callerNeverCancels": callerNeverCancels, "callerConstructs": callerConstructs, "tripperCancels": tripperCancels, "copiedNever": copiedNever, "copiedCanceled": copiedCanceled, "copiedHead": copiedHead, "otherPackage": otherPackage, "otherPackageCanceled": otherPackageCanceled,
 }
 
 func methodValue(url string) { // likely, released: over the network
@@ -604,6 +605,176 @@ func send(method, url string) { // likely
 	_, _ = http.DefaultClient.Do(req)
 }
 
+// One caller gives a different method.
+func sendEither(method, url string) { // proven by sendsBoth
+	req, _ := http.NewRequest(method, url, nil)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func sendsBoth(url string) {
+	sendEither("HEAD", url)
+	sendEither("GET", url)
+}
+
+func build(method, url string) (*http.Request, error) {
+	if method == "" {
+		return nil, errors.New("no method")
+	}
+	req, err := http.NewRequest(method, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	return req, nil
+}
+
+func buildWith(ctx context.Context, url string) (*http.Request, error) {
+	return http.NewRequestWithContext(ctx, "GET", url, nil)
+}
+
+func constructed(url string) { // proven
+	req, _ := build("GET", url)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func constructedHead(url string) { // none
+	req, _ := build("HEAD", url)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func constructedCanceled(url string) { // none
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, _ := buildWith(ctx, url)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func constructedBackground(url string) { // proven
+	req, _ := buildWith(context.Background(), url)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func newEnded(url string) (*http.Request, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	return http.NewRequestWithContext(ctx, "GET", url, nil)
+}
+
+func constructedEnded(url string) { // likely, released: context of the request
+	req, _ := newEnded(url)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func newOwn(url string) *http.Request {
+	req, _ := http.NewRequestWithContext(context.Background(), "GET", url, nil)
+	return req
+}
+
+func constructedOwn(url string) { // proven
+	_, _ = http.DefaultClient.Do(newOwn(url))
+}
+
+func newChanged(method, url string) (*http.Request, error) {
+	req, err := http.NewRequest(method, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Method = askMethod
+	return req, nil
+}
+
+func constructedChanged(url string) { // likely, released: not HEAD
+	req, _ := newChanged("GET", url)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func constructedLater(url string) { // likely, released: not HEAD
+	req, _ := build("GET", url)
+	req.Method = askMethod
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func newEither(url string) (*http.Request, error) {
+	if len(url) > 1 {
+		return http.NewRequest("HEAD", url, nil)
+	}
+	return http.NewRequest("GET", url, nil)
+}
+
+func constructedEither(url string) { // likely, released
+	req, _ := newEither(url)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func newStopped(url string) (*http.Request, error) {
+	if len(url) == 1 {
+		return http.NewRequest("GET", url, nil)
+	}
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	stop := make(chan struct{})
+	req.Cancel = stop
+	time.AfterFunc(50*time.Millisecond, func() { close(stop) })
+	return req, nil
+}
+
+func constructedCopy(url string) { // likely, released
+	req, _ := newStopped(url)
+	_, _ = http.DefaultClient.Do(req.WithContext(context.Background()))
+}
+
+func newOuter(path, url string) (*http.Request, error) { return build("POST", url+path) }
+
+func constructedTwice(url string) { // proven
+	req, _ := newOuter("/a", url)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func givesBackground(url string) { dep.SendWith(context.Background(), url) }
+
+func givesCanceled(url string) {
+	ctx, cancel := context.WithCancel(context.Background())
+	dep.SendWith(ctx, url)
+	cancel()
+}
+
+func givesMethod(url string) { dep.Send("GET", url) }
+
+// No connection waits for a body without content.
+func emptyLength(url string) { // none
+	resp, err := http.Get(url + "/none")
+	if err != nil || resp.ContentLength == 0 {
+		return
+	}
+	resp.Body.Close()
+}
+
+func emptyBody(url string) { // none
+	resp, err := http.Get(url + "/none")
+	if err != nil || resp.Body == http.NoBody {
+		return
+	}
+	resp.Body.Close()
+}
+
+func noContentLength(url string) { // none
+	resp, err := http.Get(url + "/none")
+	if err != nil || resp.StatusCode == http.StatusNotModified || resp.StatusCode == http.StatusNoContent {
+		return
+	}
+	resp.Body.Close()
+}
+
+func failedCall(url string) { // none
+	resp, err := http.Get("http://127.0.0.1:0")
+	if err != nil {
+		return
+	}
+	resp.Body.Close()
+}
+
 func timeLimit(url string) { // likely, released: before the time limit
 	client := &http.Client{Timeout: 100 * time.Millisecond}
 	_, _ = client.Get(url)
@@ -926,7 +1097,7 @@ func callerNeverCancels(url string) { // proven
 	}
 }
 
-func callerUnknown(url string) { // likely
+func callerConstructs(url string) { // proven
 	resp, err := getWith(context.Background(), url)
 	if err == nil {
 		println(resp.Status)
@@ -1045,6 +1216,24 @@ func Get(ctx context.Context, url string) (*http.Response, error) {
 	}
 	return http.DefaultClient.Do(req)
 }
+
+// Each caller can give a context that does not end.
+func SendWith(ctx context.Context, url string) { // proven by givesBackground
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func Send(method, url string) { // proven by givesMethod
+	req, _ := http.NewRequest(method, url, nil)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func SendCanceled(ctx context.Context, url string) { // none
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	_, _ = http.DefaultClient.Do(req)
+}
 `
 
 // responseRun prints the names of the functions that keep connections. Each function has its own server, which counts them.
@@ -1116,7 +1305,7 @@ func TestResponsesKeepConnections(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	compareKept(t, responses, string(out), clitest.JSONReportIn(t, dir, "--enable=http-body-leak", ".").Findings)
+	compareKept(t, responses+responsesDep, string(out), clitest.JSONReportIn(t, dir, "--enable=http-body-leak", "./...").Findings)
 }
 
 // compareKept compares the comments of the functions in source with the findings, and with output, which has a line such as "KEEPS name" for each
