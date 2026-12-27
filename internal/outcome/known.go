@@ -93,6 +93,7 @@ const (
 	opAs                       // errors.As(a, v)
 	opKind                     // the function s of package os about the error a
 	opAnswer                   // the function s, whose answer depends only on its arguments
+	opRequest                  // the part s of the request a; see requestPart
 )
 
 type termInfo struct {
@@ -390,6 +391,9 @@ func (d *draft) term(v ssa.Value) int {
 			return t
 		}
 	}
+	if key, ok := d.requestPart(v); ok {
+		return d.termOf(key, nil)
+	}
 	switch x := v.(type) {
 	case *ssa.Const:
 		return d.constTerm(x.Value, "")
@@ -678,6 +682,9 @@ func typeOfTarget(v ssa.Value) types.Type {
 
 // comparison returns the question of a comparison. ok is false if the values have no order, as floating-point numbers.
 func (d *draft) comparison(x *ssa.BinOp) (q question, ok bool) {
+	if q, ok := d.comparesTexts(x); ok {
+		return q, true
+	}
 	a, b, op, inverse := d.term(x.X), d.term(x.Y), x.Op, false
 	switch op {
 	case token.EQL, token.LSS:
@@ -699,6 +706,23 @@ func (d *draft) comparison(x *ssa.BinOp) (q question, ok bool) {
 		q = q.not()
 	}
 	return q, ok
+}
+
+// comparesTexts returns the question of a comparison of a text with a constant such as strings.Compare(op, "read") == 0.
+func (d *draft) comparesTexts(x *ssa.BinOp) (question, bool) {
+	call, ok := x.X.(*ssa.Call)
+	if !ok || x.Op != token.EQL && x.Op != token.NEQ || !engine.SSAFuncIs(call.Call.StaticCallee(), "strings.Compare") {
+		return question{}, false
+	}
+	a, b := d.term(call.Call.Args[0]), d.term(call.Call.Args[1])
+	if n, ok := d.numbers(d.term(x.Y)).one(); !ok || n != 0 || d.terms[b].key.op != opConst || d.terms[a].key.op == opConst {
+		return question{}, false
+	}
+	q := question{ask: asksEqual, about: a, text: b}
+	if x.Op == token.NEQ {
+		q = q.not()
+	}
+	return q, true
 }
 
 func (d *draft) compare(op token.Token, a, b int, x *ssa.BinOp) (question, bool) {
@@ -1066,7 +1090,7 @@ func (d *draft) mark(q question) {
 	info := d.terms[q.about]
 	kept := []int{q.about}
 	switch info.key.op {
-	case opIs, opAs, opKind, opStatus:
+	case opIs, opAs, opKind, opStatus, opRequest:
 		kept = append(kept, info.key.a)
 	case opLen:
 		kept = append(kept, info.key.a)
@@ -1082,7 +1106,9 @@ func (d *draft) mark(q question) {
 	}
 	for _, i := range info.leaves {
 		leaf := d.values[i]
-		note(d.part(i))
+		if part := d.part(i); !d.isRequest(part) || d.usesRequest(q.about) {
+			note(part)
+		}
 		if load, ok := leaf.(*ssa.UnOp); ok {
 			if variable, ok := variableOf(load); ok {
 				for _, err := range errorsBehind(variable) {

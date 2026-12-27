@@ -41,9 +41,10 @@ type Way struct {
 	Blocked func(from, to *ssa.BasicBlock) bool
 	Free    func(branch *ssa.If, holds bool) bool
 
-	blind bool   // the walk knows nothing about the conditions
-	limit int    // of the places, or 0 for the usual one
-	from  *Known // what the run knows at Start, for a walk that has no way to Start, or nil
+	to    *ssa.BasicBlock // see StopsAfter, or nil
+	blind bool            // the walk knows nothing about the conditions
+	limit int             // of the places, or 0 for the usual one
+	from  *Known          // what the run knows at Start, for a walk that has no way to Start, or nil
 	// memory is the one of the walk that asks for this one, or nil.
 	memory *memory
 	leads  []bool // the blocks from which a run possibly gets to an end, by index, or nil if this is not known
@@ -207,7 +208,7 @@ func (k *walk[M]) run(start M) {
 		begin = k.w.Begin[1]
 	}
 	if k.r != nil && k.steps.kindOf == nil {
-		k.stops = k.r.StopsAfter(begin)
+		k.stops = k.r.StopsAfter(begin, k.w.to)
 	}
 	for id := 0; id < len(k.places) && !k.limited; id++ {
 		k.visit(id)
@@ -343,8 +344,9 @@ func (k *walk[M]) leave(id int, n node[M]) {
 	}
 	kind, first, blocked := k.kindOf(n, b, after)
 	k.nodes[id].Kind = kind
+	never := k.neverTaken(b)
 	for i, succ := range b.Succs {
-		if i == blocked || engine.NeverTaken(b, i) || i == 1 && succ == b.Succs[0] || !after.possible[i] {
+		if i == blocked || i == never || engine.NeverTaken(b, i) || i == 1 && succ == b.Succs[0] || !after.possible[i] {
 			continue
 		}
 		if next, ok := k.step(n, i, after); ok {
@@ -352,6 +354,14 @@ func (k *walk[M]) leave(id int, n node[M]) {
 			k.nodes[id].Add(to, i == first)
 		}
 	}
+}
+
+// neverTaken returns the index of the step after b that the package never takes, or -1.
+func (k *walk[M]) neverTaken(b *ssa.BasicBlock) int {
+	if branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If); ok && k.r != nil {
+		return k.r.branchOf(branch).never
+	}
+	return -1
 }
 
 // kindOf returns who selects the step from n, a place in the block b. blocked is the index of a step that no run takes, or -1.
@@ -372,9 +382,12 @@ func (k *walk[M]) kindOf(n node[M], b *ssa.BasicBlock, after *ending) (kind Kind
 		kind, first = after.kindOf(k.r, branch)
 	}
 	if after.isOpen && k.w.Free != nil && kind != Any {
-		if k.w.Free(branch, true) {
+		switch isTrue, isFalse := k.w.Free(branch, true), k.w.Free(branch, false); {
+		case isTrue && isFalse:
+			return Any, 0, -1
+		case isTrue:
 			return First, 0, -1
-		} else if k.w.Free(branch, false) {
+		case isFalse:
 			return First, 1, -1
 		}
 	}

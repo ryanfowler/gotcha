@@ -118,13 +118,17 @@ func (c *checker) checkAtomicGlobals() {
 				c.traceAt(p.pos, "mixed-atomic-access: %s silent (preceding signal)", g.Name())
 				continue
 			}
+			if c.isDead(p.instr) {
+				c.traceAt(p.pos, "mixed-atomic-access: %s silent (no run gets here)", g.Name())
+				continue
+			}
 			reported := false
 			hasWrite := p.write
 			for _, a := range atomics[g] {
 				if a.write {
 					hasWrite = true
 				}
-				if (!p.write && !a.write) || (p.mayLock && a.mayLock) {
+				if (!p.write && !a.write) || (p.mayLock && a.mayLock) || c.isDead(a.instr) {
 					continue
 				}
 				fixes := c.mixedAtomicFix(p.pos, g.Object(), elemType, p.write)
@@ -152,15 +156,15 @@ func (c *checker) checkAtomicGlobals() {
 // globalClaim is like mixedClaim, for the package variable g.
 func (c *checker) globalClaim(g *ssa.Global, p globalAccess, atomics, plain []globalAccess) *claim.Claim {
 	object := claim.Object{Global: g.RelString(nil)}
-	about := &claim.Claim{Use: claim.Access{Place: claim.Place{Func: claim.FuncID(p.fn), Object: object}, Write: p.write, After: c.prog.WaitsBefore(p.instr), Tests: engine.TestsBefore(p.instr)}}
+	about := &claim.Claim{Use: claim.Access{Place: claim.Place{Func: claim.FuncID(p.fn), Object: object}, Write: p.write, After: c.prog.WaitsBefore(p.instr), Tests: engine.TestsBefore(p.instr), Doubt: c.doubtOfClaim(p.instr)}}
 	for _, a := range slices.Concat(atomics, plain) {
 		if a.write {
 			about.Writers = append(about.Writers, claim.FuncID(a.fn))
 		}
 	}
 	for _, a := range atomics {
-		if a.write && !(p.mayLock && a.mayLock) {
-			about.Changes = append(about.Changes, claim.Access{Place: claim.Place{Func: claim.FuncID(a.fn), Object: object}, Write: true, Atomic: true, After: c.prog.WaitsBefore(a.instr), Tests: engine.TestsBefore(a.instr)})
+		if a.write && !(p.mayLock && a.mayLock) && !c.isDead(a.instr) {
+			about.Changes = append(about.Changes, claim.Access{Place: claim.Place{Func: claim.FuncID(a.fn), Object: object}, Write: true, Atomic: true, After: c.prog.WaitsBefore(a.instr), Tests: engine.TestsBefore(a.instr), Doubt: c.doubtOfClaim(a.instr)})
 		}
 	}
 	if len(about.Changes) == 0 {

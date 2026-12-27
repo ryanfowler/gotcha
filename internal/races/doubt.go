@@ -1,6 +1,7 @@
 package races
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -15,25 +16,43 @@ import (
 // package outcome. If open is nil, a function of another package makes the access under a condition.
 type doubt struct{ open *outcome.Open }
 
-// doubtKey selects a known answer of doubtAt: the block of the instruction, and the path of the memory.
+// doubtKey selects a known answer of doubtAt or doubtOfStart: the block of the instruction, and the path of the memory. A wait has no
+// effect on the start of a goroutine.
 type doubtKey struct {
-	block *ssa.BasicBlock
-	path  string
+	block   *ssa.BasicBlock
+	path    string
+	isStart bool
 }
 
 // doubtAt returns the doubt about the run of instr in its function, or nil. instr leads to an access of the memory at loc.
 func (c *checker) doubtAt(instr ssa.Instruction, loc engine.Location) *doubt {
+	return c.knownDoubt(instr, loc, false)
+}
+
+func (c *checker) knownDoubt(instr ssa.Instruction, loc engine.Location, isStart bool) *doubt {
 	if c.outcomes == nil || instr.Block() == nil {
 		return nil
 	}
-	key, free := doubtKey{instr.Block(), ""}, func(*ssa.If, bool) bool { return false }
+	key, free := doubtKey{instr.Block(), "", isStart}, func(*ssa.If, bool) bool { return false }
 	if c.testsField(instr.Parent()) {
 		key.path, free = loc.Path, c.testsFirstUse(loc)
 	}
 	if known, ok := c.doubts[key]; ok {
 		return known
 	}
-	d, _ := c.doubtOfWay(nil, instr, free)
+	var d *doubt
+	var found bool
+	if isStart {
+		var open *outcome.Open
+		if open, found = c.outcomes.WayTo(nil, instr, nil, free); open != nil {
+			d = &doubt{open}
+		}
+	} else {
+		d, found = c.doubtOfWay(nil, instr, free)
+	}
+	if !found {
+		d = neverRuns
+	}
 	c.doubts[key] = d
 	return d
 }
@@ -77,6 +96,9 @@ func alwaysBetween(from, instr, to ssa.Instruction) bool {
 // noRun is the doubt about two steps that no run of the function does together. Two runs with the same object can do them.
 var noRun = &doubt{}
 
+// neverRuns is the doubt about dead code: the code of the package gives a condition around it always the other result.
+var neverRuns = &doubt{}
+
 // waitsFirst is the doubt about code in which each path has a wait, but not the same one.
 var waitsFirst = &doubt{}
 
@@ -95,6 +117,42 @@ func (c *checker) doubtOfSteps(start, other ssa.Instruction, anyOrder bool, loc 
 		return noRun
 	}
 	return d
+}
+
+// doubtOfStart returns the doubt that a run of the summarized function starts the goroutine g, or nil. The goroutine makes an access of
+// the memory at loc. g can be nil.
+func (c *checker) doubtOfStart(g *spawn, loc engine.Location) *doubt {
+	if g == nil {
+		return nil
+	}
+	at := g.at
+	if g.deferred != nil {
+		at = g.deferred
+	}
+	return cmp.Or(c.knownDoubt(at, loc, true), g.doubt)
+}
+
+// startedIn returns the goroutine g of a called function with the doubt that the function starts it.
+func (c *checker) startedIn(g spawn) *doubt {
+	return c.doubtOfStart(&g, engine.Location{})
+}
+
+// doubtOfClaim returns the assumption with which a run makes the access instr of a claim, or "".
+func (c *checker) doubtOfClaim(instr ssa.Instruction) string {
+	if c.outcomes == nil {
+		return ""
+	}
+	text, _ := c.outcomes.DoubtAt(instr)
+	return text
+}
+
+// isDead reports whether no run makes the access instr.
+func (c *checker) isDead(instr ssa.Instruction) bool {
+	if c.outcomes == nil {
+		return false
+	}
+	_, found := c.outcomes.DoubtAt(instr)
+	return !found
 }
 
 // inVariable reports whether the memory at loc is a part of a variable of fn. Memory behind a pointer or in a slice is not:

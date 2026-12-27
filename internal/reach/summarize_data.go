@@ -14,16 +14,18 @@ import (
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/lockset"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // data collects the data that the package changes without a lock.
 type data struct {
-	prog    *engine.Program
-	pkg     *ssa.Package
-	sizes   types.Sizes
-	byName  map[string]*datum
-	setters *setters
+	prog     *engine.Program
+	outcomes *outcome.Results
+	pkg      *ssa.Package
+	sizes    types.Sizes
+	byName   map[string]*datum
+	setters  *setters
 	// roomy holds the slices that get a value with spare capacity.
 	roomy map[string]bool
 	// extended holds the slice that each datum with Append extends.
@@ -34,14 +36,15 @@ type data struct {
 	// completed holds the results of completedBy.
 	completed map[*ssa.Function]map[ssa.Value]string
 	births    *births
-	setIn     map[string][]string // see datum.SetIn
-	born      map[string]bool     // see datum.Born
-	exported  map[string]bool     // keys visible outside the declaring package
+	setIn     map[string][]string               // see datum.SetIn
+	born      map[string]bool                   // see datum.Born
+	exported  map[string]bool                   // keys visible outside the declaring package
+	filledBy  map[string]map[*ssa.Function]bool // the functions that possibly give each map entries; nil before the first use
 }
 
-func newData(prog *engine.Program, sizes types.Sizes, setters *setters) *data {
+func newData(prog *engine.Program, outcomes *outcome.Results, sizes types.Sizes, setters *setters) *data {
 	pkg := prog.SSA.Pkg
-	d := &data{prog: prog, pkg: pkg, sizes: sizes, byName: make(map[string]*datum), setters: setters,
+	d := &data{prog: prog, outcomes: outcomes, pkg: pkg, sizes: sizes, byName: make(map[string]*datum), setters: setters,
 		roomy: make(map[string]bool), extended: make(map[string]string), remade: make(map[string]bool),
 		completed: make(map[*ssa.Function]map[ssa.Value]string), births: newBirths(pkg), setIn: make(map[string][]string), born: make(map[string]bool),
 		exported: make(map[string]bool)}
@@ -150,10 +153,22 @@ func (d *data) result() []datum {
 	return out
 }
 
-func (d *data) add(key, name, consequence string, fn *ssa.Function, pos token.Pos, u use) {
+// add records the use u, which the instruction instr of fn makes.
+func (d *data) add(key, name, consequence string, fn *ssa.Function, pos token.Pos, instr ssa.Instruction, u use) {
 	if !pos.IsValid() {
 		return
 	}
+	doubt, found := d.outcomes.DoubtAt(instr)
+	if !found {
+		return
+	}
+	if doubt != "" && u.Write {
+		open, _ := d.outcomes.WayTo(nil, instr, nil, d.firstWrite(instr))
+		if open == nil {
+			doubt = ""
+		}
+	}
+	u.Doubt = doubt
 	at := d.prog.Position(pos)
 	// A line directive to a file that is not Go code, such as the grammar of goyacc, tells
 	// that a person wrote this part of a generated file.
@@ -166,6 +181,96 @@ func (d *data) add(key, name, consequence string, fn *ssa.Function, pos token.Po
 		d.byName[key] = &datum{Key: key, Name: name, Consequence: consequence}
 	}
 	d.byName[key].Uses = append(d.byName[key].Uses, u)
+}
+
+// firstWrite returns a function that reports whether a condition has the given result when instr changes a variable for the first time. The
+// variable then has its zero value, or a map that the program just made. If the variable can have a value earlier, race tells this.
+func (d *data) firstWrite(instr ssa.Instruction) func(branch *ssa.If, holds bool) bool {
+	var name string
+	switch x := instr.(type) {
+	case *ssa.Store:
+		name = variableName(x.Addr)
+	case *ssa.MapUpdate:
+		name = variableName(x.Map)
+	}
+	return func(branch *ssa.If, holds bool) bool {
+		if name == "" {
+			return false
+		}
+		if key, has, ok := entryTest(branch.Cond, name); ok {
+			return has != holds && d.canBeNew(key, name, instr.Parent())
+		}
+		if _, ok := instr.(*ssa.MapUpdate); ok && !d.onlyFills(name, instr.Parent()) {
+			return false
+		}
+		result, known := ofZero(branch.Cond, name)
+		return known && result == holds
+	}
+}
+
+// entryTest returns the key for which cond examines if the map with the name has an entry. has is the result of cond for a map with
+// the entry.
+func entryTest(cond ssa.Value, name string) (key ssa.Value, has, ok bool) {
+	cond, has = engine.PeelNot(cond, true)
+	if compared, isBinOp := cond.(*ssa.BinOp); isBinOp && engine.IsNilConst(compared.Y) && (compared.Op == token.EQL || compared.Op == token.NEQ) {
+		// A key without an entry gives nil.
+		has = has == (compared.Op == token.NEQ)
+		cond = compared.X
+	} else if found, isExtract := cond.(*ssa.Extract); isExtract && found.Index == 1 {
+		cond = found.Tuple
+	}
+	lookup, ok := cond.(*ssa.Lookup)
+	if !ok || variableName(lookup.X) != name {
+		return nil, false, false
+	}
+	return lookup.Index, has, true
+}
+
+// canBeNew reports whether the map with the name possibly has no entry for the key when fn runs: only fn gives the map entries, and the
+// key is no constant.
+func (d *data) canBeNew(key ssa.Value, name string, fn *ssa.Function) bool {
+	_, isConst := key.(*ssa.Const)
+	return !isConst && d.onlyFills(name, fn)
+}
+
+// onlyFills reports whether fn is the only function of the package that gives the map with the name entries.
+func (d *data) onlyFills(name string, fn *ssa.Function) bool {
+	if d.filledBy == nil {
+		d.filledBy = make(map[string]map[*ssa.Function]bool)
+		add := func(entries ssa.Value, fn *ssa.Function) {
+			if name := variableName(entries); name != "" {
+				if d.filledBy[name] == nil {
+					d.filledBy[name] = make(map[*ssa.Function]bool)
+				}
+				d.filledBy[name][fn] = true
+			}
+		}
+		for _, fn := range append(slices.Clone(d.prog.Funcs), d.pkg.Func("init")) {
+			for _, b := range fn.Blocks {
+				for _, instr := range b.Instrs {
+					switch x := instr.(type) {
+					case *ssa.MapUpdate:
+						add(x.Map, fn)
+					case *ssa.Store:
+						if engine.IsMap(x.Val.Type()) && !engine.IsNilConst(x.Val) && !isNewMap(x.Val) {
+							add(x.Addr, fn)
+						}
+					}
+				}
+			}
+		}
+	}
+	filled := d.filledBy[name]
+	return len(filled) == 1 && filled[fn]
+}
+
+// isNewMap reports whether v is a map without entries, and the function adds none to it through v.
+func isNewMap(v ssa.Value) bool {
+	made, ok := v.(*ssa.MakeMap)
+	return ok && !slices.ContainsFunc(*made.Referrers(), func(ref ssa.Instruction) bool {
+		_, isStore := ref.(*ssa.Store)
+		return !isStore
+	})
 }
 
 // free reports whether the function itself holds no lock at a point, and not all
@@ -206,7 +311,7 @@ func (d *data) extend(fi *lockset.FuncInfo, call *ssa.Call, locks guards) {
 	name := expression(start, object.Path) + " in " + claim.FuncID(fi.Fn)
 	key := d.pkg.Pkg.Path() + ":" + name
 	d.extended[key] = slice
-	d.add(key, name, report.ConsequenceCorruption, fi.Fn, call.Pos(), u)
+	d.add(key, name, report.ConsequenceCorruption, fi.Fn, call.Pos(), call, u)
 }
 
 // variableName names the field or the package variable that holds v, or returns
@@ -343,7 +448,7 @@ func (d *data) function(fi *lockset.FuncInfo, locks guards) {
 		if t.Var.Exported() {
 			d.exported[key] = true
 		}
-		d.add(key, displayName, report.RaceConsequence(t.Var.Type()), fi.Fn, t.Pos, u)
+		d.add(key, displayName, report.RaceConsequence(t.Var.Type()), fi.Fn, t.Pos, t.At(), u)
 	}
 	for _, b := range fi.Fn.Blocks {
 		for _, instr := range b.Instrs {
@@ -565,7 +670,7 @@ func (d *data) variable(fi *lockset.FuncInfo, instr ssa.Instruction, locks guard
 	if obj := g.Object(); obj != nil && obj.Exported() {
 		d.exported[key] = true
 	}
-	d.add(key, name, consequence, fi.Fn, pos, u)
+	d.add(key, name, consequence, fi.Fn, pos, instr, u)
 }
 
 // depends records in u how instr, a use of variable, depends on the old value.

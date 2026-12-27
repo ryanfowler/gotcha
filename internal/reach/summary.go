@@ -176,6 +176,9 @@ type entry struct {
 	InTurn bool `json:"r,omitempty"`
 	// Locked is true if the code calls Func only with a lock held.
 	Locked bool `json:"k,omitempty"`
+	// Doubt is the assumption with which the code starts the goroutine Func, or with which the middleware around the handler Func calls
+	// it. It is "" if a run surely does.
+	Doubt string `json:"d,omitempty"`
 	// Through names the functions of other packages that get Func before it gets requests. One
 	// of them can hold a lock; see Summary.Gates.
 	Through []string `json:"th,omitempty"`
@@ -213,6 +216,10 @@ type call struct {
 	Method string `json:"m,omitempty"`
 	// Tests are the results of the tests of fields that the call needs.
 	Tests engine.FieldTests `json:"ts,omitempty"`
+	// Doubt is the assumption with which Caller makes the call, or "" if a run surely does; see package outcome. Dead is true if no run
+	// makes the call.
+	Doubt string `json:"d,omitempty"`
+	Dead  bool   `json:"x,omitempty"`
 	// Args holds the objects that the call passes, by the index of the
 	// parameter. A nil entry is an object that has no name in the caller.
 	Args []*claim.Object `json:"a,omitempty"`

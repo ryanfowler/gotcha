@@ -127,6 +127,7 @@ type origin struct {
 	caller  symID // the function that passes the object, or 0 for an entry
 	loop    bool  // the handler is a goroutine
 	from    binding
+	doubt   symID             // the assumption with which the run comes to the function, or 0; see binding.doubtful
 	tests   engine.FieldTests // the run needs these results to come to the function
 }
 
@@ -153,6 +154,8 @@ type binding struct {
 	// assumed is true if a call through an interface leads to the function, and code that has
 	// no summary can have another type behind the interface.
 	assumed bool
+	// doubtful is true if a condition on the way to the function possibly never has the necessary result.
+	doubtful bool
 }
 
 // loop names the goroutine that makes a run, with the function that starts it.
@@ -367,7 +370,7 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 	}
 	for _, caller := range sorted(p.calls) {
 		for _, c := range p.calls[caller] {
-			if !c.Async || c.Iface != "" || c.Callee == "" || !p.loops[c.Callee] {
+			if !c.Async || c.Dead || c.Iface != "" || c.Callee == "" || !p.loops[c.Callee] {
 				continue
 			}
 			k := c.Caller + "\x00" + c.Callee
@@ -375,7 +378,7 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 				continue
 			}
 			loopFrames[k] = append(loopFrames[k], c.Frame)
-			p.entries = append(p.entries, entry{Func: c.Callee, Frame: c.Frame, In: c.Caller, Loop: true})
+			p.entries = append(p.entries, entry{Func: c.Callee, Frame: c.Frame, In: c.Caller, Loop: true, Doubt: c.Doubt})
 		}
 	}
 	for _, e := range p.entries {
@@ -689,6 +692,12 @@ func (p *Program) knows(fn symID, b binding) bool {
 						if _, ok := p.shared[fn][k]; ok {
 							return true
 						}
+						if b.doubtful {
+							k.doubtful = false
+							if _, ok := p.shared[fn][k]; ok {
+								return true
+							}
+						}
 					}
 				}
 			}
@@ -727,7 +736,11 @@ func (p *Program) findShared() {
 				l.fn = p.syms.id("a goroutine of a library") // one for all of them: they are possibly never at the same time
 			}
 		}
-		bind(fnID, binding{param: noParam, loop: l, held: held, gated: e.gated, again: e.Again}, origin{handler: fnID, loop: e.Loop})
+		start := origin{handler: fnID, loop: e.Loop}
+		if e.Doubt != "" {
+			start.doubt = p.syms.id(e.Doubt)
+		}
+		bind(fnID, binding{param: noParam, loop: l, held: held, gated: e.gated, again: e.Again, doubtful: e.Doubt != ""}, start)
 		// A request can make a handler for itself only. Other requests do
 		// not use the objects of such a handler.
 		if p.serving[e.In] {
@@ -735,17 +748,17 @@ func (p *Program) findShared() {
 		}
 		for i, r := range e.Frame {
 			if r.Type != "" {
-				bind(fnID, binding{param: int32(i), root: p.syms.id(r.Type), path: p.syms.id(r.Path), of: p.syms.id(r.Of), loop: l, held: held, gated: e.gated, again: e.Again}, origin{handler: fnID, loop: e.Loop})
+				bind(fnID, binding{param: int32(i), root: p.syms.id(r.Type), path: p.syms.id(r.Path), of: p.syms.id(r.Of), loop: l, held: held, gated: e.gated, again: e.Again, doubtful: e.Doubt != ""}, start)
 			}
 		}
 	}
 	for i := 0; i < len(work); i++ {
 		s := work[i]
-		from := origin{handler: p.shared[s.fn][s.b].handler, caller: s.fn, loop: s.b.loop != loop{}, from: s.b, tests: p.shared[s.fn][s.b].tests}
+		from := origin{handler: p.shared[s.fn][s.b].handler, caller: s.fn, loop: s.b.loop != loop{}, from: s.b, doubt: p.shared[s.fn][s.b].doubt, tests: p.shared[s.fn][s.b].tests}
 		basePath := p.syms.str(s.b.path)
 		for _, c := range p.calls[p.syms.str(s.fn)] {
 			callee, recv := p.target(c)
-			if callee == "" || c.Last {
+			if callee == "" || c.Last || c.Dead {
 				continue
 			}
 			calleeID := p.syms.id(callee)
@@ -764,6 +777,9 @@ func (p *Program) findShared() {
 			from := from
 			from.tests = from.tests.With(c.Tests)
 			to.assumed = to.assumed || p.assumes(c)
+			if c.Doubt != "" && !to.doubtful {
+				to.doubtful, from.doubt = true, p.syms.id(c.Doubt)
+			}
 			if c.Same || to.param == noParam {
 				bind(calleeID, to, from)
 			}

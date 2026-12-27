@@ -53,6 +53,9 @@ type Results struct {
 	last     atomic.Pointer[memory] // of the last search; see memoryOf
 
 	pure sync.Map // *ssa.Function to bool; see isPure
+
+	routes routes   // see restricts
+	doubts sync.Map // *ssa.BasicBlock to doubtOfBlock; see DoubtAt
 }
 
 // branchInfo has what is the same for each way to a branch, and what does not depend on the functions that can fail.
@@ -61,6 +64,7 @@ type branchInfo struct {
 	isLoop      bool // see iterates
 	stopsAt     int  // the step that always ends with a panic or with the end of the process, or -1
 	alwaysAsked bool // each run of the function gets to the branch
+	never       int  // the step that the package never takes, because its code settles the condition, or -1; see engine.Program.Settled
 }
 
 func (r *Results) branchOf(branch *ssa.If) *branchInfo {
@@ -68,7 +72,12 @@ func (r *Results) branchOf(branch *ssa.If) *branchInfo {
 		return known.(*branchInfo)
 	}
 	b := branch.Block()
-	info := &branchInfo{stopsAt: -1}
+	info := &branchInfo{stopsAt: -1, never: -1}
+	if holds, ok := r.prog.Settled(branch.Cond); ok && holds {
+		info.never = 1
+	} else if ok {
+		info.never = 0
+	}
 	info.first, info.isLoop = r.iterates(branch)
 	if first, second := r.fails(b.Succs[0]), r.fails(b.Succs[1]); first != second {
 		if second {
@@ -173,6 +182,8 @@ func (r *Results) WayTo(from, to ssa.Instruction, stop func(ssa.Instruction) boo
 	w := Way{Stop: stop, Free: free, Start: Place{to.Parent().Blocks[0], 0}}
 	if from != nil {
 		w.Start = After(from)
+	} else if _, isReturn := to.(*ssa.Return); !isReturn { // the compiler can need a return statement that no run gets to
+		w.to = to.Block()
 	}
 	return r.search(w, func(instr ssa.Instruction) bool { return instr == to })
 }
@@ -215,6 +226,9 @@ func (d *draft) usualStatus(q question) (holds, ok bool) {
 
 // isOutside reports whether something outside of the program decides the question q, so that each answer is possible.
 func (d *draft) isOutside(q question) bool {
+	if d.isAboutRequest(q) {
+		return true
+	}
 	key := d.terms[q.about].key
 	switch key.op {
 	case opIs, opEqual:
@@ -311,6 +325,31 @@ func Doubt(fset *token.FileSet, open *Open) string {
 	}
 	p := fset.Position(pos)
 	return fmt.Sprintf("The condition at %s:%d can be %t at this time.", filepath.Base(p.Filename), p.Line, holds)
+}
+
+// DoubtAt returns the assumption with which a run of the function of instr gets to instr, or "" if one surely does. found is false if no run
+// does: then, instr is dead code.
+func (r *Results) DoubtAt(instr ssa.Instruction) (doubt string, found bool) {
+	b := instr.Block()
+	if b.Index == 0 {
+		return "", true
+	}
+	known, ok := r.doubts.Load(b)
+	if !ok {
+		answer := doubtOfBlock{}
+		var open *Open
+		if open, answer.found = r.WayTo(nil, instr, nil, nil); open != nil {
+			answer.text = Doubt(r.pass.Fset, open)
+		}
+		known, _ = r.doubts.LoadOrStore(b, answer)
+	}
+	answer := known.(doubtOfBlock)
+	return answer.text, answer.found
+}
+
+type doubtOfBlock struct {
+	text  string
+	found bool
 }
 
 // loopStep is iterates with a memory. r can be nil.

@@ -53,7 +53,8 @@ func (p *Program) meet(c *claim.Claim) overlap {
 				continue
 			}
 			shown := p.shown(m, c.Use, change)
-			doubt := 2 * shown.Doubts()
+			doubts := p.doubts(m, c.Use, change)
+			doubt := 2 * (shown.Doubts() + len(doubts))
 			if shown.Evidence() == claim.None {
 				doubt += 2 * len(shown) // SameInstance is a smaller doubt than all the others
 			}
@@ -64,7 +65,7 @@ func (p *Program) meet(c *claim.Claim) overlap {
 				continue
 			}
 			least = doubt
-			best = overlap{evidence: shown.Evidence(), use: p.path(m.a), change: p.path(m.b), open: shown.Open()}
+			best = overlap{evidence: shown.Evidence(), use: p.path(m.a), change: p.path(m.b), open: append(shown.Open(), doubts...)}
 			if doubt == 0 {
 				return best
 			}
@@ -103,6 +104,18 @@ func (p *Program) shown(m meeting, use, change claim.Access) claim.Shown {
 	}
 }
 
+// doubts returns the assumptions about the conditions on the ways of two runs that meet to their accesses. Each run has its own way: the two
+// ways do not need the same results of conditions about one request.
+func (p *Program) doubts(m meeting, use, change claim.Access) []string {
+	var out []string
+	for _, text := range []string{p.syms.str(m.a.from.doubt), use.Doubt, p.syms.str(m.b.from.doubt), change.Doubt} {
+		if text != "" && !slices.Contains(out, text) {
+			out = append(out, text)
+		}
+	}
+	return out
+}
+
 // meeting is two runs that can be at two places at the same time, with one object.
 type meeting struct{ a, b arrival }
 
@@ -125,6 +138,7 @@ type object struct {
 	again       bool        // see binding
 	assumed     bool        // see binding
 	single      bool        // see binding
+	doubtful    bool        // see binding
 }
 
 // free reports whether no caller can protect the object during the run.
@@ -199,7 +213,7 @@ func (p *Program) findArrivals(at claim.Place) []arrival {
 	}
 	byObject := make(map[object]origin)
 	for b, from := range bindings {
-		o := object{of: b.of, held: b.held, after: b.after, gated: b.gated, loop: b.loop, again: b.again, single: b.single, assumed: b.assumed}
+		o := object{of: b.of, held: b.held, after: b.after, gated: b.gated, loop: b.loop, again: b.again, single: b.single, assumed: b.assumed, doubtful: b.doubtful}
 		var root, path string
 		switch {
 		case at.Object.Global != "" && b.param == noParam:
@@ -234,6 +248,7 @@ func (p *Program) findArrivals(at claim.Place) []arrival {
 			falseFirst(a.again, b.again),
 			falseFirst(a.single, b.single),
 			falseFirst(a.assumed, b.assumed),
+			falseFirst(a.doubtful, b.doubtful),
 			cmp.Compare(p.syms.str(a.start), p.syms.str(b.start)),
 			cmp.Compare(p.syms.str(a.base), p.syms.str(b.base)),
 		)

@@ -16,30 +16,32 @@ import (
 	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/lockset"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 )
 
 // Analyzer computes the Summary of a package.
 var Analyzer = &analysis.Analyzer{
 	Name:       "gotchareach",
 	Doc:        "summarizes the calls, the request handlers, and the shared data of a package for the analysis of the whole program",
-	Requires:   []*analysis.Analyzer{engine.Analyzer, lockset.Analyzer, callbacks.Analyzer},
+	Requires:   []*analysis.Analyzer{engine.Analyzer, lockset.Analyzer, callbacks.Analyzer, outcome.Analyzer},
 	ResultType: reflect.TypeFor[*Summary](),
 	Run: func(pass *analysis.Pass) (any, error) {
-		s := summarize(pass.ResultOf[engine.Analyzer].(*engine.Program), pass.ResultOf[lockset.Analyzer].(*lockset.Result), pass.ResultOf[callbacks.Analyzer].(*callbacks.Runs), pass.TypesSizes)
+		s := summarize(pass.ResultOf[engine.Analyzer].(*engine.Program), pass.ResultOf[lockset.Analyzer].(*lockset.Result), pass.ResultOf[callbacks.Analyzer].(*callbacks.Runs), pass.ResultOf[outcome.Analyzer].(*outcome.Results), pass.TypesSizes)
 		s.Command = pass.Pkg.Name() == "main"
 		return s, nil
 	},
 }
 
 // summarize returns the summary of a package. It ignores test code.
-func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, sizes types.Sizes) *Summary {
+func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, outcomes *outcome.Results, sizes types.Sizes) *Summary {
 	setters := newSetters(prog.Funcs)
 	s := &summarizer{
 		Summary:  &Summary{Ifaces: make(map[string][]string), Widened: make(map[string][]string), Boxed: make(map[string]map[string]method), Shares: make(map[string][]int), Package: res.Package.Pkg.Path()},
 		prog:     prog,
 		runs:     runs,
+		outcomes: outcomes,
 		pkg:      res.Package,
-		data:     newData(prog, sizes, setters),
+		data:     newData(prog, outcomes, sizes, setters),
 		values:   make(map[string]bool),
 		tested:   make(map[string]bool),
 		wrappers: newWrappers(res),
@@ -130,6 +132,7 @@ type summarizer struct {
 	*Summary
 	prog     *engine.Program
 	runs     *callbacks.Runs
+	outcomes *outcome.Results
 	pkg      *ssa.Package
 	data     *data
 	values   map[string]bool
@@ -146,7 +149,7 @@ type summarizer struct {
 // enter adds an entry that the summary does not have yet.
 func (s *summarizer) enter(e entry) {
 	if slices.ContainsFunc(s.entered[e.Func], func(o entry) bool {
-		return o.In == e.In && o.Loop == e.Loop && o.Event == e.Event && o.Again == e.Again && o.InTurn == e.InTurn && o.Locked == e.Locked && slices.Equal(o.Through, e.Through) && slices.Equal(o.Within, e.Within) && slices.Equal(o.Frame, e.Frame)
+		return (o.Doubt == "" || o.Doubt == e.Doubt) && o.In == e.In && o.Loop == e.Loop && o.Event == e.Event && o.Again == e.Again && o.InTurn == e.InTurn && o.Locked == e.Locked && slices.Equal(o.Through, e.Through) && slices.Equal(o.Within, e.Within) && slices.Equal(o.Frame, e.Frame)
 	}) {
 		return
 	}
@@ -166,6 +169,8 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 	}
 	for _, site := range fi.Calls {
 		c := call{Caller: id, Async: site.Async, Again: s.prog.InLoop(site.Instr), Many: engine.RunsMany(site.Instr), Locked: passes || site.Held.MayHold(), Tests: engine.TestsBefore(site.Instr)}
+		doubt, found := s.outcomes.DoubtAt(site.Instr)
+		c.Doubt, c.Dead = doubt, !found
 		s.sites = append(s.sites, site)
 		if site.Async {
 			c.Joined, c.After = engine.Joins(site.Instr), reservedBefore(site.Instr)
@@ -323,12 +328,12 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 		callee := common.StaticCallee()
 		s.hideHidden(callee)
 		if site.Async && s.prog.WaitsInLoop(callee) {
-			s.goroutine(c.Caller, site.Caller, callee, common.Args, site.Instr)
+			s.goroutine(c, site.Caller, callee, common.Args, site.Instr)
 		}
 		if site.Async {
 			c.Frame = frameOf(site.Caller, callee, common.Args, site.Instr)
-			if !c.Joined && !c.Single && c.After != engine.Waits && s.prog.StartsForEvent(site.Instr) {
-				s.enter(entry{Func: claim.FuncID(callee), Frame: s.sharedFrame(site.Instr, callee, c.Frame), In: c.Caller, Event: true})
+			if !c.Dead && !c.Joined && !c.Single && c.After != engine.Waits && s.prog.StartsForEvent(site.Instr) {
+				s.enter(entry{Func: claim.FuncID(callee), Frame: s.sharedFrame(site.Instr, callee, c.Frame), In: c.Caller, Event: true, Doubt: c.Doubt})
 			}
 		}
 		c.Callee = claim.FuncID(callee)
@@ -342,9 +347,11 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 	}
 }
 
-// goroutine records a goroutine that runs for a long time.
-func (s *summarizer) goroutine(in string, starter, fn *ssa.Function, args []ssa.Value, at ssa.Instruction) {
-	s.enter(entry{Func: claim.FuncID(fn), Frame: frameOf(starter, fn, args, at), In: in, Loop: true})
+// goroutine records a goroutine that runs for a long time. c is the call that starts it.
+func (s *summarizer) goroutine(c call, starter, fn *ssa.Function, args []ssa.Value, at ssa.Instruction) {
+	if !c.Dead {
+		s.enter(entry{Func: claim.FuncID(fn), Frame: frameOf(starter, fn, args, at), In: c.Caller, Loop: true, Doubt: c.Doubt})
+	}
 }
 
 // frameOf names the objects behind the parameters of a goroutine fn that gets
@@ -427,7 +434,7 @@ func (s *summarizer) box(in string, box *ssa.MakeInterface) {
 	s.boxed(in, box)
 	if handler := s.record(t); handler != "" && !fromIO(box.Type()) && !onlyPrinted(box) {
 		e := entry{Func: handler, Frame: []root{{Type: typeName(t), Of: valueName(box.X, launchOfUse(box))}}, In: in}
-		e.Locked, e.Through, e.Within = s.lock(box.X, box)
+		s.follow(&e, box.X, box)
 		s.enter(e)
 	}
 }
@@ -510,7 +517,7 @@ func (s *summarizer) value(in string, v ssa.Value, instr ssa.Instruction) {
 		return // the instruction that uses the method value shows its receiver
 	}
 	e := entry{Func: claim.FuncID(target), In: in}
-	e.Locked, e.Through, e.Within = s.lock(v, instr)
+	s.follow(&e, v, instr)
 	if target.Parent() != nil {
 		for _, p := range engine.Frame(target).Params {
 			e.Frame = append(e.Frame, root{Type: typeName(p.Type()), Of: valueName(p, launchOfUse(instr))})

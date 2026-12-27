@@ -173,6 +173,11 @@ type spawn struct {
 	// goroutine: a go statement, or a call of a function that has one.
 	at  ssa.Instruction
 	pos token.Pos // the go statement
+	// deferred is the defer statement of the summarized function that starts the goroutine at its end, or nil.
+	deferred *ssa.Defer
+	// doubt tells why possibly no run of a called function starts the goroutine, or is nil. It does not tell about the function that is
+	// summarized.
+	doubt *doubt
 	// body is the function that the goroutine runs, in the context ctx.
 	body *ssa.Function
 	ctx  context

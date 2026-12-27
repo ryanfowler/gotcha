@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -73,6 +74,9 @@ func (o *origins) add(instr ssa.Instruction, operands []*ssa.Value) {
 			o.calls[direct] = append(o.calls[direct], callInstr)
 		}
 	}
+	if change, ok := instr.(*ssa.ChangeType); ok {
+		o.addConversion(change)
+	}
 	mc, _ := instr.(*ssa.MakeClosure)
 	store, _ := instr.(*ssa.Store)
 	load, _ := instr.(*ssa.UnOp)
@@ -120,6 +124,19 @@ func (o *origins) add(instr ssa.Instruction, operands []*ssa.Value) {
 			if _, ok := ref.(*ssa.DebugRef); !ok {
 				o.asValue[fn] = true
 			}
+		}
+	}
+}
+
+// addConversion records that the fields of a struct also get their values through another type, as in worker(options).
+func (o *origins) addConversion(change *ssa.ChangeType) {
+	named, ok := types.Unalias(Deref(change.Type())).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil {
+		return
+	}
+	if st, ok := named.Underlying().(*types.Struct); ok {
+		for field := range st.Fields() {
+			o.exposedFields[FieldKey{PkgPath: named.Obj().Pkg().Path(), TypeName: named.Obj().Name(), FieldName: field.Name()}] = true
 		}
 	}
 }
@@ -343,4 +360,99 @@ func (p *Program) callsOf(fn *ssa.Function) (calls []ssa.CallInstruction, known 
 func (p *Program) calledByInterface(name string) bool {
 	p.scanDynamicTargets()
 	return p.hasTypeParamIface || p.ifaceMethods[name]
+}
+
+// Settled returns the result of cond, if the code of the package gives each variable in it only constants with which cond always has
+// this result:
+//
+//	s := &server{debug: false} // no other code sets the field
+//	...
+//	if s.debug { // always false
+func (p *Program) Settled(cond ssa.Value) (holds, known bool) {
+	cond, isTrue := PeelNot(cond, true)
+	test := func(v constant.Value) (holds, known bool) {
+		return v != nil && v.Kind() == constant.Bool && constant.BoolVal(v), v != nil && v.Kind() == constant.Bool
+	}
+	if x, ok := cond.(*ssa.BinOp); ok {
+		value, limit, op := x.X, x.Y, x.Op
+		if _, ok := value.(*ssa.Const); ok {
+			value, limit, op = limit, value, flipCmpOp(op)
+		}
+		k, ok := limit.(*ssa.Const)
+		if !ok || !isComparisonOp(op) {
+			return false, false
+		}
+		cond = value
+		test = func(v constant.Value) (holds, known bool) {
+			if v == nil || k.Value == nil { // nil is equal only to nil
+				return op == token.EQL, v == nil && k.Value == nil && (op == token.EQL || op == token.NEQ)
+			}
+			if v.Kind() != k.Value.Kind() {
+				return false, false
+			}
+			return constant.Compare(v, op, k.Value), true
+		}
+	}
+	if load, ok := cond.(*ssa.UnOp); !ok || !isLoad(load) {
+		return false, false // the outcomes of the function examine the other values
+	}
+	var values []constant.Value
+	if !p.constantsOf(cond, &values, make(map[ssa.Value]bool)) {
+		return false, false
+	}
+	for i, v := range values {
+		result, ok := test(v)
+		if !ok || i > 0 && result != holds {
+			return false, false
+		}
+		holds = result
+	}
+	return holds == isTrue, len(values) > 0
+}
+
+// constantsOf adds the constants that v can be to values, with nil for the constant nil. It returns false if v can be something else.
+func (p *Program) constantsOf(v ssa.Value, values *[]constant.Value, seen map[ssa.Value]bool) bool {
+	if seen[v] {
+		return true
+	}
+	seen[v] = true
+	if k, ok := v.(*ssa.Const); ok {
+		*values = append(*values, k.Value)
+		return k.Value != nil || k.IsNil()
+	}
+	given, known := p.ValuesOf(v)
+	if !known || len(seen) > MaxSteps {
+		return false
+	}
+	if load, ok := v.(*ssa.UnOp); ok {
+		basic, isBasic := v.Type().Underlying().(*types.Basic)
+		if _, ok := load.X.(*ssa.Global); ok && isBasic && basic.Info()&types.IsString != 0 {
+			return false // the linker can set it with the flag -X
+		}
+		if field, ok := load.X.(*ssa.FieldAddr); ok {
+			if _, ok := types.Unalias(Deref(field.X.Type())).(*types.Named); !ok {
+				return false // the code can also store a complete struct without a name, which has no keys for its fields
+			}
+		}
+		zero := ssa.NewConst(nil, v.Type()) // before the first store, or without one
+		if isBasic {
+			switch {
+			case basic.Info()&types.IsBoolean != 0:
+				zero = ssa.NewConst(constant.MakeBool(false), v.Type())
+			case basic.Info()&types.IsString != 0:
+				zero = ssa.NewConst(constant.MakeString(""), v.Type())
+			case basic.Info()&types.IsInteger != 0:
+				zero = ssa.NewConst(constant.MakeInt64(0), v.Type())
+			default:
+				return false
+			}
+		}
+		given = append([]ssa.Value{zero}, given...)
+	}
+	for _, value := range given {
+		if !p.constantsOf(value, values, seen) {
+			return false
+		}
+	}
+	return true
 }
