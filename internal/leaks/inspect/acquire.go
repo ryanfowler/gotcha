@@ -101,9 +101,9 @@ type ownedAction struct {
 // an open file.
 type Acquisition struct {
 	Call  *ssa.Call
-	Value ssa.Value    // the thing to release
+	Value ssa.Value    // the thing to release, or nil if the call is a statement that ignores each result
 	Err   *ssa.Extract // the error of the call, or nil if the code ignores it
-	// unused is true if the code does not use the value.
+	// Unused is true if the code does not use the value.
 	Unused    bool
 	Releases  []ownedAction
 	Transfers []ownedAction
@@ -118,12 +118,14 @@ type Acquisition struct {
 	NoBody bool
 	// Outcomes tells which branches a run surely takes. If it is nil, no path has an open branch.
 	Outcomes *outcome.Results
-	// Ended is true if the value needs no release: its context ends when the function returns.
+	// Ended is true if the value needs no release: its context ends when the function returns, or before the call.
 	Ended bool
 	// Assumes has the conditions that the code does not show, but that are necessary so that nothing else releases the value.
 	Assumes []string
-	// given is the parameter with the context whose end is the only such condition, or nil.
-	given *ssa.Parameter
+	// given is the parameter with the context whose end is the only such condition, or nil. For a value that stays open after the end of its
+	// context, it is the parameter with the context that the call needs. givenMore is true if there is more than one.
+	given     *ssa.Parameter
+	givenMore bool
 }
 
 // Accumulates reports whether the function can make the call again before it releases or gives away the value of the
@@ -255,7 +257,7 @@ func (a Acquisition) LeakingReturn(fn *ssa.Function) (*ssa.Return, *leakWitness)
 
 func (a Acquisition) AnalyzeLeak(fn *ssa.Function) leakOutcome {
 	if a.Ended {
-		return leakOutcome{Suppress: "disproven: the context ends when the function returns"}
+		return leakOutcome{Suppress: "disproven: the context ends when the function returns, or before the call"}
 	}
 	// A deferred function that captures the variable also releases a value that
 	// the variable gets later:
@@ -359,7 +361,10 @@ func (a Acquisition) AnalyzeLeak(fn *ssa.Function) leakOutcome {
 // release after a step from one block to the next: the call failed, or it gave a
 // nil value.
 func (a Acquisition) NothingAfter() func(from, to *ssa.BasicBlock) bool {
-	nothing := slices.Concat(a.Nothing, NilCheckEdges(a.Value, true))
+	nothing := slices.Clone(a.Nothing)
+	if a.Value != nil {
+		nothing = append(nothing, NilCheckEdges(a.Value, true)...)
+	}
 	if a.Err != nil {
 		nothing = append(nothing, FailedEdges(a.Err)...)
 	}
