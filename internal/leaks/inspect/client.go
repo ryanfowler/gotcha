@@ -21,15 +21,11 @@ const (
 	limitedClient                   // the client uses the network, and its field Timeout closes the connection later
 )
 
-// clientMethods are the methods that send a request, or that do not change a client. They do not close a connection whose body is open.
-var clientMethods = []string{"(*net/http.Client).Do", "(*net/http.Client).Get", "(*net/http.Client).Head", "(*net/http.Client).Post",
-	"(*net/http.Client).PostForm", "(*net/http.Client).CloseIdleConnections"}
-
 // clientOf returns the kind of the client to which v points. The code can keep the client in local variables, in unexported fields, and in
 // unexported package variables: then the package shows each value that they get, and each use.
 func (c *Checker) clientOf(v ssa.Value) clientKind {
 	s := &clientSearch{uses: c.clientUses(), seen: make(map[ssa.Value]bool)}
-	s.client(v)
+	s.follow(v)
 	return s.kind()
 }
 
@@ -43,18 +39,19 @@ func (c *Checker) defaultClient() clientKind {
 
 // clientUses holds the uses of the variables of a package that can have a client: an http.Client or a pointer to it.
 type clientUses struct {
-	pkg     *types.Package
-	fields  map[*types.Var][]ssa.Value // each *ssa.FieldAddr and *ssa.Field of the field
+	fields  map[*types.Var][]ssa.Value // the addresses of each field
 	globals map[*ssa.Global][]ssa.Instruction
-	// converted has the fields of each struct type that the code converts: a different type then has the same variable.
-	converted map[*types.Var]bool
-	// replaced is true if the package assigns http.DefaultTransport.
+	// open has the fields that code can read or change without their address, for example because it converts the struct.
+	open map[*types.Var]bool
+	// defaults has the addresses of the fields of http.DefaultClient.
+	defaults []*ssa.FieldAddr
+	// replaced is true if the package replaces http.DefaultClient or http.DefaultTransport.
 	replaced bool
 }
 
 func (c *Checker) clientUses() *clientUses {
 	return Memo(c, func() *clientUses {
-		u := &clientUses{c.Pass.Pkg, make(map[*types.Var][]ssa.Value), make(map[*ssa.Global][]ssa.Instruction), make(map[*types.Var]bool), false}
+		u := &clientUses{fields: make(map[*types.Var][]ssa.Value), globals: make(map[*ssa.Global][]ssa.Instruction), open: make(map[*types.Var]bool)}
 		for _, fn := range c.FuncsAndInit() {
 			if !c.Skip(fn.Pos()) {
 				engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
@@ -70,21 +67,20 @@ func (c *Checker) clientUses() *clientUses {
 func (u *clientUses) add(instr ssa.Instruction) {
 	switch x := instr.(type) {
 	case *ssa.FieldAddr:
+		if load, ok := x.X.(*ssa.UnOp); ok && isDefault(load.X, "DefaultClient") {
+			u.defaults = append(u.defaults, x)
+		}
 		if field, ok := engine.FieldVar(x); ok && holdsClient(field.Type()) {
 			u.fields[field.Origin()] = append(u.fields[field.Origin()], x)
 		}
 	case *ssa.Field:
-		if of, ok := x.X.Type().Underlying().(*types.Struct); ok && holdsClient(x.Type()) {
-			u.fields[of.Field(x.Field).Origin()] = append(u.fields[of.Field(x.Field).Origin()], x)
-		}
+		u.opens(x.X.Type())
 	case *ssa.ChangeType:
-		u.convert(x.X.Type())
-		u.convert(x.Type())
+		u.opens(x.X.Type(), x.Type())
 	case *ssa.Convert:
-		u.convert(x.X.Type())
-		u.convert(x.Type())
+		u.opens(x.X.Type(), x.Type())
 	case *ssa.Store:
-		u.replaced = u.replaced || isDefault(x.Addr, "DefaultTransport")
+		u.replaced = u.replaced || isDefault(x.Addr, "DefaultTransport") || isDefault(x.Addr, "DefaultClient")
 	}
 	var ops [8]*ssa.Value
 	for _, op := range instr.Operands(ops[:0]) {
@@ -94,14 +90,16 @@ func (u *clientUses) add(instr ssa.Instruction) {
 	}
 }
 
-// convert adds the fields of t, or of the type to which t points, to converted.
-func (u *clientUses) convert(t types.Type) {
-	if ptr, ok := t.Underlying().(*types.Pointer); ok {
-		t = ptr.Elem()
-	}
-	if of, ok := t.Underlying().(*types.Struct); ok {
-		for field := range of.Fields() {
-			u.converted[field.Origin()] = true
+// opens adds the fields of the structs with the given types, or of the structs to which they point, to open.
+func (u *clientUses) opens(ts ...types.Type) {
+	for _, t := range ts {
+		if ptr, ok := t.Underlying().(*types.Pointer); ok {
+			t = ptr.Elem()
+		}
+		if of, ok := t.Underlying().(*types.Struct); ok {
+			for field := range of.Fields() {
+				u.open[field.Origin()] = true
+			}
 		}
 	}
 }
@@ -138,176 +136,103 @@ func (s *clientSearch) kind() clientKind {
 
 func (s *clientSearch) defaultClient() {
 	s.found, s.unknown = true, s.unknown || s.uses.replaced
-	for global, uses := range s.uses.globals {
-		if !isDefault(global, "DefaultClient") {
-			continue
-		}
-		for _, use := range uses {
-			load, ok := use.(*ssa.UnOp)
-			if !ok {
-				s.unknown = true
-				return
-			}
-			for _, ref := range *load.Referrers() {
-				if addr, ok := ref.(*ssa.FieldAddr); ok {
-					s.setting(addr)
-				}
-			}
-		}
+	for _, addr := range s.uses.defaults {
+		s.setting(addr)
 	}
 }
 
-// client examines v, a pointer to a client: what gives its value, and its uses.
-func (s *clientSearch) client(v ssa.Value) {
+// follow examines v, a pointer to a client or the address of a variable with such a pointer: what gives its value, and its uses.
+func (s *clientSearch) follow(v ssa.Value) {
 	if s.unknown || s.seen[v] {
 		return
 	}
 	s.seen[v] = true
+	isClient := engine.PointsTo(v.Type(), "net/http.Client")
+	uses := v.Referrers()
 	switch x := v.(type) {
 	case *ssa.Const:
 		return // a request of a nil client panics
 	case *ssa.Alloc:
-		s.found = true
-	case *ssa.Phi:
-		for _, edge := range x.Edges {
-			s.client(edge)
-		}
+		s.found = s.found || isClient
 	case *ssa.UnOp:
 		if isDefault(x.X, "DefaultClient") {
 			s.defaultClient()
 			return
 		}
-		s.variable(x.X)
-	case *ssa.Field:
-		s.field(x.X.Type().Underlying().(*types.Struct).Field(x.Field))
-	default: // a variable with a client that is not a pointer
-		s.found = true
-		s.declaration(v)
-	}
-	for _, use := range s.usesOf(v) {
-		s.clientUse(v, use)
-	}
-}
-
-// clientUse examines the use of v, a pointer to a client.
-func (s *clientSearch) clientUse(v ssa.Value, use ssa.Instruction) {
-	switch x := use.(type) {
-	case *ssa.DebugRef, *ssa.UnOp, *ssa.BinOp: // a copy has its own settings
-	case *ssa.Phi:
-		s.client(x)
+		s.follow(x.X)
 	case *ssa.FieldAddr:
-		s.setting(x)
-	case *ssa.Store:
-		if x.Val == v {
-			s.variable(x.Addr)
-		} else if from, ok := x.Val.(*ssa.UnOp); ok {
-			s.client(from.X) // *v = *from
-		} else if _, zero := x.Val.(*ssa.Const); !zero {
+		s.found = s.found || isClient // the zero value is a client
+		field, ok := engine.FieldVar(x)
+		if !ok || field.Exported() || s.uses.open[field.Origin()] {
 			s.unknown = true
-		}
-	case *ssa.MakeClosure:
-		if fn := x.Fn.(*ssa.Function); fn.Synthetic == "" {
-			s.captured(x, v, s.client)
-		} else if method, ok := fn.Object().(*types.Func); !ok || !engine.FuncIs(method, clientMethods...) {
-			s.unknown = true
-		}
-	case ssa.CallInstruction:
-		if !engine.SSAFuncIs(x.Common().StaticCallee(), clientMethods...) {
-			s.unknown = true
-		}
-	default:
-		s.unknown = true
-	}
-}
-
-// variable examines addr, the address of a variable with a pointer to a client.
-func (s *clientSearch) variable(addr ssa.Value) {
-	if s.unknown || s.seen[addr] {
-		return
-	}
-	s.seen[addr] = true
-	if _, local := addr.(*ssa.Alloc); !local {
-		s.declaration(addr)
-	}
-	for _, use := range s.usesOf(addr) {
-		switch x := use.(type) {
-		case *ssa.DebugRef:
-		case *ssa.UnOp:
-			s.client(x)
-		case *ssa.Store:
-			if x.Addr != addr {
-				s.unknown = true
-				return
-			}
-			s.client(x.Val)
-		case *ssa.MakeClosure:
-			s.captured(x, addr, s.variable)
-		default:
-			s.unknown = true
-		}
-	}
-}
-
-// declaration examines all addresses of the variable with the address addr. This variable is a field, a package variable, or a local
-// variable that a function literal captures. Other packages must not know it.
-func (s *clientSearch) declaration(addr ssa.Value) {
-	switch x := addr.(type) {
-	case *ssa.FieldAddr:
-		if field, ok := engine.FieldVar(x); ok {
-			s.field(field)
 			return
+		}
+		for _, addr := range s.uses.fields[field.Origin()] {
+			s.follow(addr)
 		}
 	case *ssa.Global:
-		if x.Pkg != nil && x.Pkg.Pkg == s.uses.pkg && !token.IsExported(x.Name()) {
+		s.found = s.found || isClient
+		s.unknown = s.unknown || token.IsExported(x.Name())
+		instrs := s.uses.globals[x]
+		uses = &instrs
+	case *ssa.FreeVar:
+		outer, ok := engine.CapturedValue(x)
+		if !ok {
+			s.unknown = true
 			return
 		}
-	case *ssa.FreeVar:
-		if outer, ok := engine.CapturedValue(x); ok {
-			s.address(outer)
+		s.follow(outer)
+	default:
+		s.unknown = true
+		return
+	}
+	for _, use := range *uses {
+		s.use(v, use, isClient)
+	}
+}
+
+// use examines a use of v; see follow. isClient tells that v points to a client.
+func (s *clientSearch) use(v ssa.Value, use ssa.Instruction, isClient bool) {
+	switch x := use.(type) {
+	case *ssa.DebugRef, *ssa.BinOp:
+		return
+	case *ssa.UnOp:
+		if !isClient { // a copy of a client has its own settings
+			s.follow(x)
+		}
+		return
+	case *ssa.FieldAddr:
+		s.setting(x)
+		return
+	case *ssa.Store:
+		from, isLoad := x.Val.(*ssa.UnOp)
+		_, isZero := x.Val.(*ssa.Const)
+		switch {
+		case x.Val == v && isClient:
+			s.follow(x.Addr)
+			return
+		case x.Addr == v && !isClient:
+			s.follow(x.Val)
+			return
+		case x.Addr == v && isLoad:
+			s.follow(from.X) // *v = *from
+			return
+		case x.Addr == v && isZero:
+			return
+		}
+	case *ssa.MakeClosure:
+		if literal := x.Fn.(*ssa.Function); literal.Synthetic == "" {
+			s.follow(literal.FreeVars[slices.Index(x.Bindings, v)])
+			return
+		}
+	case ssa.CallInstruction:
+		// These methods do not change the client, and do not close a connection whose body is open.
+		if engine.SSAFuncIs(x.Common().StaticCallee(), "(*net/http.Client).Do", "(*net/http.Client).Get", "(*net/http.Client).Head",
+			"(*net/http.Client).Post", "(*net/http.Client).PostForm", "(*net/http.Client).CloseIdleConnections") {
 			return
 		}
 	}
 	s.unknown = true
-}
-
-func (s *clientSearch) field(field *types.Var) {
-	field = field.Origin()
-	if field.Exported() || field.Pkg() != s.uses.pkg || s.uses.converted[field] {
-		s.unknown = true
-		return
-	}
-	for _, use := range s.uses.fields[field] {
-		if _, isAddr := use.(*ssa.FieldAddr); isAddr {
-			s.address(use)
-		} else if engine.PointsTo(use.Type(), "net/http.Client") {
-			s.client(use)
-		}
-	}
-}
-
-// address examines the address of a variable with a client or with a pointer to a client.
-func (s *clientSearch) address(addr ssa.Value) {
-	if engine.PointsTo(addr.Type(), "net/http.Client") {
-		s.client(addr)
-	} else {
-		s.variable(addr)
-	}
-}
-
-// captured calls visit for the variable of the function literal that captures v.
-func (s *clientSearch) captured(literal *ssa.MakeClosure, v ssa.Value, visit func(ssa.Value)) {
-	for i, bound := range literal.Bindings {
-		if bound == v {
-			visit(literal.Fn.(*ssa.Function).FreeVars[i])
-		}
-	}
-}
-
-func (s *clientSearch) usesOf(v ssa.Value) []ssa.Instruction {
-	if global, ok := v.(*ssa.Global); ok {
-		return s.uses.globals[global]
-	}
-	return *v.Referrers()
 }
 
 // setting examines the uses of addr, the address of a field of a client.
@@ -322,8 +247,6 @@ func (s *clientSearch) setting(addr *ssa.FieldAddr) {
 		switch {
 		case !ok:
 			s.unknown = s.unknown || field.Name() == "Transport" || !OnlyLoads(use)
-		case store.Addr != addr:
-			s.unknown = true
 		case field.Name() == "Transport":
 			s.unknown = s.unknown || !isNetworkTransport(store.Val)
 		default:
@@ -333,127 +256,24 @@ func (s *clientSearch) setting(addr *ssa.FieldAddr) {
 	}
 }
 
-// isNetworkTransport reports whether v is the value of the field Transport of a client that sends its requests over the network, and does
-// not close a connection whose body is open: nil, http.DefaultTransport, or a new *http.Transport with known settings.
-func isNetworkTransport(v ssa.Value) bool {
-	switch x := v.(type) {
-	case *ssa.Const:
-		return true
-	case *ssa.UnOp:
-		return isDefault(x.X, "DefaultTransport")
-	case *ssa.MakeInterface:
-		made := loaded(x.X)
-		if _, local := made.(*ssa.Alloc); !local && !clonesDefault(made) {
-			return false
-		}
-		return engine.PointsTo(made.Type(), "net/http.Transport") && !slices.ContainsFunc(UsesOfObject(made), func(use ssa.Instruction) bool {
-			return !keepsConnections(use)
-		})
-	}
-	return false
-}
-
-// clonesDefault reports whether v is http.DefaultTransport.(*http.Transport).Clone().
-func clonesDefault(v ssa.Value) bool {
-	call, ok := v.(*ssa.Call)
-	if !ok || !engine.SSAFuncIs(call.Call.StaticCallee(), "(*net/http.Transport).Clone") {
-		return false
-	}
-	cast, ok := call.Call.Args[0].(*ssa.TypeAssert)
-	if !ok {
-		return false
-	}
-	load, ok := cast.X.(*ssa.UnOp)
-	return ok && isDefault(load.X, "DefaultTransport")
-}
-
-// safeSettings are the fields of an http.Transport that have no effect on a connection whose body is open.
+// safeSettings are the fields of an http.Transport that do not replace a connection, or close one whose body is open.
 var safeSettings = []string{"Proxy", "TLSClientConfig", "TLSHandshakeTimeout", "DisableKeepAlives", "DisableCompression", "MaxIdleConns",
-	"MaxIdleConnsPerHost", "MaxConnsPerHost", "IdleConnTimeout", "ResponseHeaderTimeout", "ExpectContinueTimeout", "ProxyConnectHeader",
-	"MaxResponseHeaderBytes", "WriteBufferSize", "ReadBufferSize", "ForceAttemptHTTP2"}
+	"MaxIdleConnsPerHost", "MaxConnsPerHost", "IdleConnTimeout", "ResponseHeaderTimeout", "ExpectContinueTimeout", "ForceAttemptHTTP2"}
 
-// dialSettings are the fields of an http.Transport with a function that gives a connection.
-var dialSettings = []string{"Dial", "DialContext", "DialTLS", "DialTLSContext"}
-
-// keepsConnections reports whether use, a use of a new *http.Transport, does not close or replace the connections of open bodies.
-func keepsConnections(use ssa.Instruction) bool {
-	switch x := use.(type) {
-	case *ssa.MakeInterface: // the value of the field Transport of a client
-		return !slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
-			store, ok := ref.(*ssa.Store)
-			if !ok {
-				_, debug := ref.(*ssa.DebugRef)
-				return !debug
-			}
-			addr, ok := store.Addr.(*ssa.FieldAddr)
-			return !ok || !engine.PointsTo(addr.X.Type(), "net/http.Client")
-		})
-	case ssa.CallInstruction:
-		return engine.SSAFuncIs(x.Common().StaticCallee(), "(*net/http.Transport).CloseIdleConnections")
-	case *ssa.FieldAddr:
-		field, ok := engine.FieldVar(x)
-		if !ok {
-			return false
-		}
-		dial := slices.Contains(dialSettings, field.Name())
-		return (dial || slices.Contains(safeSettings, field.Name())) && !slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
-			store, ok := ref.(*ssa.Store)
-			if !ok {
-				return !OnlyLoads(ref)
-			}
-			return store.Addr != x || dial && !onlyDials(store.Val)
-		})
-	}
-	return false
-}
-
-// dialers are the functions that give a new connection to a server.
-var dialers = []string{"net.Dial", "net.DialTimeout", "(*net.Dialer).Dial", "(*net.Dialer).DialContext",
-	"crypto/tls.Dial", "crypto/tls.DialWithDialer", "(*crypto/tls.Dialer).Dial", "(*crypto/tls.Dialer).DialContext"}
-
-// onlyDials reports whether the dial function v is a function of dialers, or a function literal that only returns the new connection of one.
-func onlyDials(v ssa.Value) bool {
-	if k, ok := v.(*ssa.Const); ok {
-		return k.IsNil()
-	}
-	if literal, ok := v.(*ssa.MakeClosure); ok {
-		v = literal.Fn
-	}
-	fn, ok := v.(*ssa.Function)
+// isNetworkTransport reports whether v is nil, or a new *http.Transport that only this client uses, and that has only safe settings.
+func isNetworkTransport(v ssa.Value) bool {
+	boxed, ok := v.(*ssa.MakeInterface)
 	if !ok {
-		return false
+		return engine.IsNilConst(v)
 	}
-	if callee, ok := fn.Object().(*types.Func); ok {
-		return engine.FuncIs(callee, dialers...)
-	}
-	return !engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-		ret, ok := instr.(*ssa.Return)
-		return ok && !engine.IsNilConst(ret.Results[0]) && !isNewConn(ret.Results[0])
-	})
-}
-
-// isNewConn reports whether v is the connection of a call of a function of dialers, and the code only returns it.
-func isNewConn(v ssa.Value) bool {
-	for {
-		if refs := v.Referrers(); refs == nil || slices.ContainsFunc(*refs, func(ref ssa.Instruction) bool {
-			switch ref.(type) {
-			case *ssa.DebugRef, *ssa.Return, *ssa.MakeInterface:
-				return false
+	made, ok := loaded(boxed.X).(*ssa.Alloc)
+	return ok && engine.PointsTo(made.Type(), "net/http.Transport") && len(UsesOfObject(boxed)) == 1 &&
+		!slices.ContainsFunc(UsesOfObject(made), func(use ssa.Instruction) bool {
+			addr, ok := use.(*ssa.FieldAddr)
+			if !ok {
+				return use != boxed
 			}
-			return true
-		}) {
-			return false
-		}
-		boxed, ok := v.(*ssa.MakeInterface)
-		if !ok {
-			break
-		}
-		v = boxed.X
-	}
-	conn, ok := v.(*ssa.Extract)
-	if !ok || conn.Index != 0 {
-		return false
-	}
-	call, ok := conn.Tuple.(*ssa.Call)
-	return ok && engine.SSAFuncIs(call.Call.StaticCallee(), dialers...)
+			field, ok := engine.FieldVar(addr)
+			return !ok || !slices.Contains(safeSettings, field.Name())
+		})
 }

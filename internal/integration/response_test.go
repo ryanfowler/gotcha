@@ -15,8 +15,11 @@ import (
 const responses = `package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -37,23 +40,23 @@ var functions = map[string]func(string){
 	"variable": variable, "limitedVariable": limitedVariable, "changedVariable": changedVariable, "choice": choice,
 	"requestHelper": requestHelper, "requestHelperAny": requestHelperAny, "canceledHelper": canceledHelper,
 	"canceledTwice": canceledTwice, "headHelper": headHelper, "mixedHelper": mixedHelper, "unreadPath": unreadPath,
-	"readBefore": readBefore, "requestCancel": requestCancel, "lateDefer": lateDefer,
+	"readBefore": readBefore, "requestCancel": requestCancel, "lateDefer": lateDefer, "readFailure": readFailure, "copyDiscard": copyDiscard, "copyBuffer": copyBuffer,
+	"copyFails": copyFails, "copyChecked": copyChecked, "readPart": readPart, "decodeLarge": decodeLarge, "readLine": readLine,
+	"readOneOfTwo": readOneOfTwo, "readChoice": readChoice, "readInHelper": readInHelper, "readInBranch": readInBranch,
 }
 
 func ownTransport(url string) { // proven
-	client := &http.Client{Transport: &http.Transport{MaxIdleConns: 1, DialContext: (&net.Dialer{Timeout: time.Second}).DialContext}}
+	client := &http.Client{Transport: &http.Transport{MaxIdleConns: 1, IdleConnTimeout: time.Second}}
 	_, _ = client.Get(url)
 }
 
-func clonedTransport(url string) { // proven
+func clonedTransport(url string) { // likely: over the network
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.IdleConnTimeout = time.Millisecond
-	defer transport.CloseIdleConnections()
 	client := http.Client{Transport: transport}
 	_, _ = client.Get(url)
 }
 
-func literalDial(url string) { // proven
+func literalDial(url string) { // likely: over the network
 	client := &http.Client{Transport: &http.Transport{Dial: func(network, addr string) (net.Conn, error) {
 		return net.Dial(network, addr)
 	}}}
@@ -222,7 +225,7 @@ func changedVariable(url string) { // likely, released: before the time limit
 	_, _ = sharedChanged.Get(url)
 }
 
-func choice(url string) { // proven
+func choice(url string) { // likely: over the network
 	client := http.DefaultClient
 	if len(url) > 3 {
 		client = &http.Client{}
@@ -332,7 +335,143 @@ func lateDefer(url string) { // proven
 	defer func() { resp.Body.Close() }()
 }
 
-func readBefore(url string) { // likely, released: to its end
+// The connection of a response that ends too early is closed.
+func readFailure(url string) { // none
+	resp, err := http.Get(url + "/short")
+	if err != nil {
+		return
+	}
+	if _, err := io.ReadAll(resp.Body); err != nil {
+		return
+	}
+	resp.Body.Close()
+}
+
+func copyDiscard(url string) { // none
+	resp, err := http.Get(url + "/large")
+	if err == nil {
+		io.Copy(io.Discard, resp.Body)
+	}
+}
+
+func copyBuffer(url string) { // none
+	resp, err := http.Get(url + "/large")
+	if err == nil {
+		var data bytes.Buffer
+		io.Copy(&data, resp.Body)
+	}
+}
+
+type full struct{}
+
+func (full) Write([]byte) (int, error) { return 0, errors.New("full") }
+
+func copyFails(url string) { // likely: to its end
+	resp, err := http.Get(url + "/large")
+	if err != nil {
+		return
+	}
+	if _, err := io.Copy(full{}, resp.Body); err != nil {
+		return
+	}
+	resp.Body.Close()
+}
+
+// The failure of the writer closes the body.
+func copyChecked(url string) { // none
+	resp, err := http.Get(url + "/large")
+	if err != nil {
+		return
+	}
+	if _, err := io.Copy(full{}, resp.Body); err != nil {
+		resp.Body.Close()
+	}
+}
+
+func readPart(url string) { // likely: to its end
+	resp, err := http.Get(url + "/large")
+	if err == nil {
+		io.ReadAll(io.LimitReader(resp.Body, 10))
+	}
+}
+
+func decodeLarge(url string) { // likely: to its end
+	resp, err := http.Get(url + "/large")
+	if err == nil {
+		var v any
+		json.NewDecoder(resp.Body).Decode(&v)
+	}
+}
+
+func readLine(url string) { // likely: to its end
+	resp, err := http.Get(url + "/large")
+	if err == nil {
+		bufio.NewReader(resp.Body).ReadString('\n')
+	}
+}
+
+func readOneOfTwo(url string) { // proven
+	first, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	defer first.Body.Close()
+	second, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	io.ReadAll(first.Body)
+	println(second.Status)
+}
+
+func readChoice(url string) { // likely
+	first, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	defer first.Body.Close()
+	second, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	body := first.Body
+	if len(url) > 1000 {
+		body = second.Body
+	}
+	io.ReadAll(body)
+}
+
+// The helper gives a response without a connection.
+func getRead(url string) (*http.Response, error) {
+	resp, err := http.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	io.ReadAll(resp.Body)
+	return resp, nil
+}
+
+func readInHelper(url string) { // none
+	resp, err := getRead(url)
+	if err == nil {
+		println(resp.Status)
+	}
+}
+
+// Only one status has a complete read.
+func readInBranch(url string) { // proven
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		io.ReadAll(resp.Body)
+		return
+	}
+	println(resp.Status)
+}
+
+func readBefore(url string) { // none
 	resp, err := http.Get(url)
 	if err != nil {
 		return
@@ -385,7 +524,7 @@ func background(url string) { // proven
 	_, _ = http.DefaultClient.Do(req)
 }
 
-func readAll(url string) { // likely
+func readAll(url string) { // none
 	resp, err := http.Get(url)
 	if err != nil {
 		return
@@ -542,11 +681,17 @@ func TestConnections(t *testing.T) {
 			t.Parallel()
 			var kept atomic.Int32
 			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/none" {
+				switch r.URL.Path {
+				case "/none":
 					w.WriteHeader(http.StatusNoContent)
 					return
+				case "/short":
+					w.Header().Set("Content-Length", "1000")
 				}
 				fmt.Fprintln(w, "{}")
+				if r.URL.Path == "/large" {
+					w.Write(make([]byte, 1<<20))
+				}
 			}))
 			server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
 				switch state {
