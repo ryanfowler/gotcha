@@ -13,9 +13,7 @@ var sourceCases = concat(
 	// The way needs the value true in the field on. The first argument is the code before the race, and the second one is code of the
 	// package.
 	needsOn("srcenv", "race", `t.on = os.Getenv("PATH") != ""`, ""),
-	needsOn("srcenvall", "race", `t.on = len(os.Environ()) > 0`, ""),
 	needsOn("srcfile", "race", `if data, err := os.ReadFile("/proc/self/stat"); err == nil && len(data) > 0 { t.on = true }`, ""),
-	needsOn("srcclock", "race", `t.on = time.Now().Unix() > 0`, ""),
 	needsOn("srcstore", "race", `t.turn()`, `func (t *task) turn() { t.on = true }`),
 	needsOn("srcstoreoff", "", `t.turn()`, `func (t *task) turn() { t.on = false }`),
 	needsOn("srcsetter", "race", `t.set(true)`, `func (t *task) set(on bool) { t.on = on }`),

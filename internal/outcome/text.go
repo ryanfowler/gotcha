@@ -295,18 +295,3 @@ func (s *sources) textIndex(call *ssa.Call, index func(text, part string) int, w
 	}
 	return give(Unclear)
 }
-
-// canRead reports whether call, which reads a line from a reader, can give the example. Other functions can give each text.
-func (s *sources) canRead(call *ssa.Call) bool {
-	if s.text == nil {
-		return true
-	}
-	switch nameOf(call.Call.StaticCallee()) {
-	case "(*bufio.Scanner).Text", "(*bufio.Scanner).Bytes", "(*bufio.Reader).ReadLine":
-		return s.text != eachText && !strings.ContainsAny(*s.text, "\r\n")
-	case "(*bufio.Reader).ReadString", "(*bufio.Reader).ReadBytes", "(*bufio.Reader).ReadSlice":
-		end, ok := call.Call.Args[1].(*ssa.Const)
-		return ok && s.text != eachText && strings.IndexByte(*s.text, byte(end.Int64())) == len(*s.text)-1 && *s.text != ""
-	}
-	return true
-}

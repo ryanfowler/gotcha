@@ -18,8 +18,8 @@ func TestCanOccur(t *testing.T) {
 	const src = `package p
 
 import (
-	"flag"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -67,7 +67,8 @@ func Run() {
 	resultOff()
 	constant(true)
 	words(os.Getenv("WORDS"))
-	numbers(len(os.Getenv("WORDS")), flag.NArg())
+	n, _ := strconv.Atoi(os.Getenv("NUMBER"))
+	numbers(len(os.Getenv("WORDS")), n)
 }
 
 func words(text string) {

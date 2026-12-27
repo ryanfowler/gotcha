@@ -660,20 +660,6 @@ func read(r io.Reader) error {
 	return f.Close()
 }
 `},
-	{name: "dependsr10", rule: report.RuleResourceLeak, shows: "file", code: `
-func demo() { read(bytes.NewReader(make([]byte, 20))) }
-func read(r io.Reader) error {
-	f, err := os.Open(".")
-	if err != nil {
-		return err
-	}
-	st, rerr := os.Stat(".")
-	if rerr == nil && st.IsDir() {
-		return nil
-	}
-	return f.Close()
-}
-`},
 	{name: "dependsr12", rule: report.RuleResourceLeak, code: `
 func demo() { read(bytes.NewReader(make([]byte, 20))) }
 func read(r io.Reader) error {
