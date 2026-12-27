@@ -858,7 +858,7 @@ func routes() []string {
 	return []string{"/node"}
 }
 `},
-	{name: "zerocounter", rule: report.RuleRequestRace, code: `
+	{name: "zerocounter", code: `
 type counter struct{ left int }
 
 func (c *counter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -1816,7 +1816,7 @@ func TestProofsOccur(t *testing.T) {
 	}
 }
 
-// TestProofNilField checks a race in a branch that needs a nil field: possibly, the program always sets the field.
+// TestProofNilField checks a race in a branch that needs a nil field. There is no proof for a field that the program possibly always sets.
 func TestProofNilField(t *testing.T) {
 	t.Parallel()
 	const code = `package demo
@@ -1835,6 +1835,12 @@ type export struct {
 	held  holder
 	other struct{ timer *time.Timer }
 	n     int
+}
+
+func NewExport() *export {
+	e := &export{}
+	e.attach(&account{})
+	return e
 }
 
 func (e *export) attach(a *account) { e.acc = a }
@@ -1859,8 +1865,8 @@ func (e *export) check() { %s }
 		{"a timer", timer, "e.clear()", ""},
 		{"a timer and a nil field", timer, "acc := e.acc; if acc == nil { e.clear(); return }; println(acc.name)", open},
 		{"a timer and the same field", timer, "if e.timer == nil { return }; e.timer.Stop()", ""},
-		{"a timer and a method of a field", timer, "if e.held.get() == nil { e.clear() }", "The condition at demo.go:30 can be true at this time."},
-		{"a timer and a field with the same name", timer, "if e.other.timer == nil { e.clear() }", "The field export.other.timer can be nil when the goroutine runs."},
+		{"a timer and a method of a field", timer, "if e.held.get() == nil { e.clear() }", ""},
+		{"a timer and a field with the same name", timer, "if e.other.timer == nil { e.clear() }", ""},
 		{"a goroutine", both, "e.clear()", ""},
 		{"a goroutine and a nil field", both, "if e.acc == nil { e.clear() }", open},
 	} {

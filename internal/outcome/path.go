@@ -26,20 +26,33 @@ type passage struct {
 func (s *sources) getsTo(to *ssa.BasicBlock) (can Possibility, open *Open) {
 	fn, why := to.Parent(), completeSearch
 	if s.brief {
-		why = briefSearch
+		if why = briefSearch; s.level < briefLevel {
+			why = briefInnerSearch
+		}
 	}
 	m := s.r.memoryOf(fn, why)
 	defer s.r.keepMemory(m)
 	p := &passage{s: s, memory: m, passed: s.relatedOf(fn), steps: make(map[int][2]Possibility)}
 	p.empty = (&draft{memory: m}).finish()
 	p.leads = leading(fn, func(b *ssa.BasicBlock) bool { return b == to })
-	path := p.path(fn.Blocks[0], to, Possible)
+	start, at := fn.Blocks[0], arrival{known: p.empty}
+	extends := why == briefSearch && s.level == briefLevel // and not for WayInto, which needs the sources of the complete way
+	if extends {
+		// Each run gets to the block that dominates this one. The last search for that block knows a way to it.
+		if known, ok := m.arrivals[to.Idom()]; ok {
+			start, at = to.Idom(), known
+		}
+	}
+	path := p.path(start, to, Possible)
 	if path == nil {
-		if path = p.path(fn.Blocks[0], to, Unclear); path == nil {
+		if path = p.path(start, to, Unclear); path == nil {
 			return Impossible, nil
 		}
 	}
-	if open = p.follow(path); open != nil {
+	if at, open = p.follow(path, at); open == nil && extends {
+		m.arrivals[to] = at
+	}
+	if open != nil {
 		return Unclear, open
 	}
 	return Possible, nil
@@ -146,13 +159,20 @@ func (p *passage) examine(branch *ssa.If, after *ending, state string) [2]Possib
 	return p.s.decide(p.passed, branch, state, after.at, after.question)
 }
 
-// follow returns the first step of the path that possibly no run takes, or nil.
-func (p *passage) follow(path []*ssa.BasicBlock) *Open {
+// arrival is what a way knows at the start of a block, and its results of related conditions.
+type arrival struct {
+	known *Known
+	state string
+}
+
+// follow returns the first step of the path that possibly no run takes, or nil. The way knows start at the first block, and end at the last
+// one.
+func (p *passage) follow(path []*ssa.BasicBlock, start arrival) (end arrival, open *Open) {
 	stops := p.s.r.StopsAfter(path[0], path[len(path)-1])
-	known, state := p.empty, ""
+	known, state := start.known, start.state
 	for i, b := range path[:len(path)-1] {
 		if at := slices.IndexFunc(b.Instrs, stops); at >= 0 {
-			return &Open{Call: b.Instrs[at].(ssa.CallInstruction)}
+			return start, &Open{Call: b.Instrs[at].(ssa.CallInstruction)}
 		}
 		next := slices.Index(b.Succs, path[i+1])
 		if !p.memory.branches {
@@ -161,10 +181,10 @@ func (p *passage) follow(path []*ssa.BasicBlock) *Open {
 		after := p.memory.endingOf(known, b)
 		if branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If); ok && b.Succs[0] != b.Succs[1] {
 			if !after.possible[next] || after.isOpen && p.examine(branch, after, state)[next] != Possible {
-				return &Open{Branch: branch, Holds: next == 0}
+				return start, &Open{Branch: branch, Holds: next == 0}
 			}
 		}
 		known, state = after.enter(b, min(next, 1)), p.passed.with(state, b, path[i+1])
 	}
-	return nil
+	return arrival{known, state}, nil
 }

@@ -81,6 +81,7 @@ type Program struct {
 	exits       sync.Map // *ssa.Function to []*ssa.Call; see AfterNoReturn
 	waits       sync.Map // *ssa.Function to *functionWaits; see waitsOf
 	calleeWaits sync.Map // calleeDepth to Wait; see calleeWait
+	reads       sync.Map // readsKey to []string; see placesRead
 
 	waitersOnce sync.Once
 	waiters     waiters // see findWaiters

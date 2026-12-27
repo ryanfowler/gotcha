@@ -1961,6 +1961,9 @@ The analysis changed in these ways:
   function must not change or examine the text before. One finding of the corpus is `proven` again (syncthing).
 - The search sees which function a field or a variable has after a helper, a function literal, or a copy of the pointer changes it. If
   this function always fails, the call cannot succeed.
+- The search also follows an object from a constructor of the package that returns a pointer.
+- `use-after-error` knows a function of the package that returns the response of a request, as it knows `http.Get`. This gives one new
+  finding in the corpus, a real defect in tailscale: 310 findings.
 - The meaning of `proven` is now the same for all rules: the code allows at least one real run in which the bug happens, and gotcha can
   describe this run. A finding is `likely` if gotcha sees a specific reason that possibly excludes the run, or cannot follow a part of
   the code.
@@ -1973,7 +1976,7 @@ The analysis changed in these ways:
   this change, the analysis needs 15 % less CPU time on nats-server, and 0 to 2 % more on badger, consul, and moby.
 - Five races of the corpus had a proof before, and are now `likely`. All five are real defects. In three of them (minio), gotcha cannot
   follow the check of the signature of a request. In nats-server, the way compares two values from a map. In vault, the way goes through
-  a second package, and the brief search is the only one for such a way. In total, 81 findings of the corpus are `proven`.
+  a second package, and the brief search is the only one for such a way. In total, 82 findings of the corpus are `proven`.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

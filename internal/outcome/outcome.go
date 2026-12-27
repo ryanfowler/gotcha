@@ -52,9 +52,9 @@ type Results struct {
 	failures failures // complete after the run of the analyzer
 	stops    map[*ssa.Function]*facts.MayStop
 
-	shapes   sync.Map               // *ssa.Function to *shape
-	branches sync.Map               // *ssa.If to *branchInfo
-	last     atomic.Pointer[memory] // of the last search; see memoryOf
+	shapes   sync.Map                         // *ssa.Function to *shape
+	branches sync.Map                         // *ssa.If to *branchInfo
+	last     [purposes]atomic.Pointer[memory] // of the last search with each purpose; see memoryOf
 
 	pure sync.Map // *ssa.Function to bool; see isPure
 
@@ -219,11 +219,11 @@ func (r *Results) WayTo(from, to ssa.Instruction, stop func(ssa.Instruction) boo
 
 // search looks for a run of w that gets to an instruction for which end is true.
 func (r *Results) search(w Way, end func(ssa.Instruction) bool) (open *Open, found bool) {
-	return search(r, w, end, Steps[struct{}]{})
+	return search(r, w, end, struct{}{}, Steps[struct{}]{})
 }
 
-// search is Results.search with a state. steps has no function Visit.
-func search[M comparable](r *Results, w Way, end func(ssa.Instruction) bool, steps Steps[M]) (open *Open, found bool) {
+// search is Results.search with a state, which is start at the start of the way. steps has no function Visit.
+func search[M comparable](r *Results, w Way, end func(ssa.Instruction) bool, start M, steps Steps[M]) (open *Open, found bool) {
 	steps.Visit = func(instr ssa.Instruction, at M) (M, Verdict) {
 		switch {
 		case end(instr):
@@ -237,11 +237,10 @@ func search[M comparable](r *Results, w Way, end func(ssa.Instruction) bool, ste
 	// If a run gets to an end for each result of the conditions, or for none, it is not necessary to know about the conditions.
 	blind := w
 	blind.blind, blind.Free = true, nil
-	var none M
-	if way := Walk(r, blind, none, Steps[M]{Visit: steps.Visit}); way == nil || way.Open == nil {
+	if way := Walk(r, blind, start, Steps[M]{Visit: steps.Visit}); way == nil || way.Open == nil {
 		return nil, way != nil
 	}
-	way := Walk(r, w, none, steps)
+	way := Walk(r, w, start, steps)
 	if way == nil {
 		return nil, false
 	}
@@ -438,6 +437,7 @@ func (r *Results) doubtOf(b *ssa.BasicBlock, isBrief bool) doubtOfBlock {
 		s := r.newSources()
 		var open *Open
 		if s.brief = isBrief; isBrief {
+			s.level = briefLevel
 			var can Possibility
 			if can, open = s.getsTo(b); can == Impossible {
 				d = r.doubtOf(b, false)

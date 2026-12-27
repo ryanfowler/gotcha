@@ -52,7 +52,7 @@ func (s *sources) wayInto(from, to ssa.Instruction, stop func(ssa.Instruction) b
 	passed := s.relatedOf(to.Parent())
 	// The first walk takes each condition alone. It is much faster, because it has fewer places. A run that it finds can need two values of
 	// one state, but if it finds none, there is none.
-	open, found = search(s.r, w, end, Steps[struct{}]{
+	open, found = search(s.r, w, end, struct{}{}, Steps[struct{}]{
 		decide: func(branch *ssa.If, _ struct{}, d *draft, q question) [2]Possibility {
 			return s.decide(passed, branch, "", d, q)
 		},
@@ -67,7 +67,13 @@ func (s *sources) wayInto(from, to ssa.Instruction, stop func(ssa.Instruction) b
 		}
 	}
 	s.needs = nil
-	return search(s.r, w, end, Steps[string]{
+	state := ""
+	if from != nil {
+		if state, open = passed.around(from.Block(), to.Block()); open != nil {
+			return open, true
+		}
+	}
+	return search(s.r, w, end, state, Steps[string]{
 		Step: func(from, to *ssa.BasicBlock, state string) (string, bool) { return passed.with(state, from, to), true },
 		decide: func(branch *ssa.If, state string, d *draft, q question) [2]Possibility {
 			return s.decide(passed, branch, state, d, q)
@@ -227,6 +233,53 @@ func (p *relations) results(state string) []result {
 		out = append(out, result{b.Instrs[len(b.Instrs)-1].(*ssa.If).Cond, number&1 == 0})
 	}
 	return out
+}
+
+// around returns the state of a run that gets to the block from: the results of the conditions around it. open is a later branch on the way
+// to the block to whose condition has a relation to a call before from, if the runs to from get different results of this call.
+func (p *relations) around(from, to *ssa.BasicBlock) (state string, open *Open) {
+	leads, after := leading(p.fn, func(b *ssa.BasicBlock) bool { return b == from }), leading(p.fn, func(b *ssa.BasicBlock) bool { return b == to })
+	var blocks []*ssa.BasicBlock
+	for b := from; b != nil; b = b.Idom() {
+		blocks = append(blocks, b)
+	}
+	slices.Reverse(blocks)
+	for _, b := range p.fn.Blocks {
+		if _, ok := p.origins[b.Index]; !ok || b == from || !leads[b.Index] || slices.Contains(blocks, b) && leads[b.Succs[0].Index] != leads[b.Succs[1].Index] {
+			continue
+		}
+		if !hasCall(b.Instrs[len(b.Instrs)-1].(*ssa.If).Cond) {
+			continue // the walk knows the results of such a condition
+		}
+		for _, later := range p.fn.Blocks {
+			if after[later.Index] && p.before(b.Index, later.Index) && leadsTo(from, later) {
+				branch := later.Instrs[len(later.Instrs)-1].(*ssa.If)
+				return "", &Open{Branch: branch, Holds: after[later.Succs[0].Index]}
+			}
+		}
+	}
+	for _, b := range blocks[:len(blocks)-1] {
+		if _, ok := p.origins[b.Index]; !ok {
+			continue
+		}
+		for i, succ := range b.Succs {
+			if leads[succ.Index] && !leads[b.Succs[1-i].Index] {
+				state = p.with(state, b, succ)
+			}
+		}
+	}
+	return state, nil
+}
+
+// hasCall reports whether a result of a function, but not of a builtin one, is a part of the condition v.
+func hasCall(v ssa.Value) bool {
+	call, ok := v.(*ssa.Call)
+	if ok {
+		if _, isBuiltin := call.Call.Value.(*ssa.Builtin); !isBuiltin {
+			return true
+		}
+	}
+	return slices.ContainsFunc(operandsOf(v), hasCall)
 }
 
 // decide tells for each step after branch if the value that its condition needs can occur. state has the earlier results.

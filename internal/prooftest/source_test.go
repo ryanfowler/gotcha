@@ -96,11 +96,58 @@ func (t *task) run() {
 }
 `},
 	},
+	// The goroutine needs one mode, and the code after its start needs a different one. The mode never changes.
+	oneMode("modecall", `n.kind() == "a"`, `n.kind() == "b"`, `func (n *mode) kind() string { return n.name }`),
+	oneMode("modecallfield", `n.kind() == "a"`, `n.name == "b"`, `func (n *mode) kind() string { return n.name }`),
+	oneMode("modecalldeep", `n.is("a")`, `!n.is("a")`, `func (n *mode) is(name string) bool { return name == n.kind() }
+func (n *mode) kind() string { return n.name }`),
+	oneMode("modecalltwo", `n.first()`, `n.second()`, `func (n *mode) first() bool { return n.name == "a" }
+func (n *mode) second() bool { if n.name == "b" { return true }; return false }`),
+	oneMode("modeliteral", `func() bool { return n.name == "a" }()`, `func() bool { return n.name == "b" }()`, ``),
+	oneMode("modeparameter", `name == "a"`, `name == "b"`, ``),
+	oneMode("modevariable", `async`, `!async`, ``),
+	oneMode("modeargument", `writes(async)`, `!async`, `func writes(async bool) bool { return async }`),
+	oneMode("modeglobal", `current == "a"`, `current == "b"`, ``),
+	oneMode("modeglobalcall", `isCurrent("a")`, `isCurrent("b")`, `func isCurrent(name string) bool { return current == name }`),
 	// A program can change all the fields of a struct together.
 	needsOn("srcwhole", "race", `set(t)`, `func set(t *task) { *t = other[0] }
 var other = []task{{on: true}}`),
 	needsOn("srcwholeparam", "race", `t.settings.reset(settings{On: true}); t.on = t.settings.On`, `func (s *settings) reset(to settings) { *s = to }`),
 )
+
+// oneMode returns a case without a race: the goroutine that writes x needs the condition first, and the code that reads x needs second.
+// There is no finding if the two conditions are the opposite of each other.
+func oneMode(name, first, second, code string) []pathCase {
+	rule := report.RuleGoroutineRace
+	if second == "!"+first || first == "writes("+second[1:]+")" {
+		rule = ""
+	}
+	return []pathCase{{name: name, rule: rule, code: `
+func demo() {
+	name := os.Getenv("NO_MODE")
+	current = name
+	run(&mode{name}, name)
+}
+
+type mode struct{ name string }
+
+var current string
+
+func run(n *mode, name string) {
+	x := 0
+	async := name == "a"
+	done := make(chan bool)
+	go func() {
+		if ` + first + ` { x = 1 }
+		done <- true
+	}()
+	if ` + second + ` { fmt.Println(x) }
+	<-done
+	_ = async
+}
+
+` + code + "\n"}}
+}
 
 func concat(lists ...[]pathCase) []pathCase {
 	var all []pathCase

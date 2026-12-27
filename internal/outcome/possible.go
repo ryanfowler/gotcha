@@ -452,7 +452,7 @@ func (s *sources) isFreeText(v ssa.Value, at ssa.Instruction, seen map[ssa.Value
 		case *ssa.IndexAddr:
 			return is(addr.X)
 		case *ssa.FieldAddr:
-			if key, ok := engine.ResolveFieldKey(addr); ok && !s.setsOutside(key) && !s.r.uses().given[key] && !s.r.uses().isDecoded(key) {
+			if key, ok := engine.ResolveFieldKey(addr); ok && !s.setsOutside(key, x) && !s.r.uses().given[key] && !s.r.uses().isDecoded(key) {
 				return slices.ContainsFunc(s.r.uses().stores[key], func(store *ssa.Store) bool {
 					inner := s.r.sourcesFor(store.Parent())
 					return inner.isFreeText(store.Val, store, seen) && inner.passable(store).can == Possible

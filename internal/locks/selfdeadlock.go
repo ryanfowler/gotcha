@@ -403,7 +403,7 @@ func (ds *deadlockState) needsWriter(f *claim.Finding, fn *ssa.Function, key eng
 	}
 	// access returns the operation on the lock with the given key. Its locks are the other locks that its function holds.
 	access := func(fn *ssa.Function, key engine.LockKey, instr ssa.Instruction, held lockset.Held) claim.Access {
-		a := claim.Access{Place: claim.PlaceAt(fn, key), After: ds.r.prog.WaitsBefore(instr), Tests: engine.TestsBefore(instr), Locks: held.Names(fn)}
+		a := claim.Access{Place: claim.PlaceAt(fn, key), After: ds.r.prog.WaitsBefore(instr), Tests: ds.r.prog.TestsBefore(instr), Locks: held.Names(fn)}
 		if id, ok := engine.StoredLockID(fn, key); ok {
 			a.Locks = a.Locks.Without(id)
 		}

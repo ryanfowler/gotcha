@@ -1060,7 +1060,7 @@ func (f *failures) isLibraryError(variable *ssa.Global) bool {
 
 // sidesOf returns the results fails and other of errorSides for one test. d has what the way knows, or is nil.
 func (r *Results) sidesOf(d *draft, test errorTest) (fails, other bool) {
-	if d != nil && d.purpose == briefSearch {
+	if d != nil && d.purpose >= briefSearch {
 		if call := callOf(lastValue(test.err)); call == nil || call.Call.StaticCallee() == nil || len(call.Call.StaticCallee().Blocks) > 0 {
 			return false, false
 		}

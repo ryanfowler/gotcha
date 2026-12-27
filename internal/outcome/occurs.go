@@ -96,6 +96,9 @@ const (
 	// maxLevel limits the instructions on which a value depends: a store needs a way, and a condition of the way needs a store. A walk
 	// counts for two of them, and a call for one.
 	maxLevel = 6
+	// briefLevel is maxLevel for a brief search, and maxBrief is the number of blocks of a function in which a brief search looks for a way to a value; see Results.BriefDoubtAt.
+	briefLevel = 2
+	maxBrief   = 30
 )
 
 // sources looks for the sources of values. One goroutine uses it, for one way.
@@ -525,7 +528,7 @@ func (s *sources) phi(x *ssa.Phi, want []test) source {
 				// Only this result of the condition leads to the constant.
 				value := s.value(edge, all)
 				if value.can == Possible {
-					value = value.and(s.condition(&relations{}, branch.Cond, pred.Succs[0] == x.Block(), ""))
+					value = value.and(s.holds(branch.Cond, pred.Succs[0] == x.Block()))
 				}
 				if value.can != Impossible {
 					value = value.and(s.passable(end))
@@ -685,6 +688,15 @@ func changedNumber(x *ssa.BinOp) (number ssa.Value, change constant.Value, ok bo
 		change = constant.UnaryOp(token.SUB, change, 0)
 	}
 	return number, change, x.Op == token.ADD || x.Op == token.SUB
+}
+
+// holds tells if cond can have the given result, as a part of this search.
+func (s *sources) holds(cond ssa.Value, result bool) source {
+	if v, want, ok := testOf(cond, result); ok {
+		return s.value(v, want)
+	}
+	cond, result = engine.PeelNot(cond, result)
+	return s.comparison(cond.(*ssa.BinOp), result)
 }
 
 // comparison tells if the comparison x can have the given result.
@@ -897,18 +909,33 @@ func (s *sources) field(key engine.FieldKey, load ssa.Value, want []test) source
 		return s.ofResponse(key.FieldName, load, want)
 	}
 	u := s.r.uses()
-	if u.given[key] || u.isDecoded(key) || s.setsOutside(key) {
+	if u.given[key] || u.isDecoded(key) || s.setsOutside(key, load) {
 		s.from(load)
 		return anyOf(load.Type(), want)
 	}
 	return s.stored(key, load, want)
 }
 
-// setsOutside reports whether code of other packages can assign the field.
-func (s *sources) setsOutside(key engine.FieldKey) bool {
+// setsOutside reports whether code of other packages can assign the field that load reads.
+func (s *sources) setsOutside(key engine.FieldKey, load ssa.Value) bool {
 	if key.PkgPath != s.r.pass.Pkg.Path() {
 		return true
 	}
+	if x, ok := load.(*ssa.UnOp); ok {
+		if addr, ok := x.X.(*ssa.FieldAddr); ok {
+			// Other code gets to the field of a struct in a struct only through the outer one.
+			for outer, ok := addr.X.(*ssa.FieldAddr); ok; outer, ok = outer.X.(*ssa.FieldAddr) {
+				if key, ok := engine.ResolveFieldKey(outer); ok && key.PkgPath == s.r.pass.Pkg.Path() && !s.isOpen(key) {
+					return false
+				}
+			}
+		}
+	}
+	return s.isOpen(key)
+}
+
+// isOpen reports whether code of other packages can use the name of the field, which is one of the package.
+func (s *sources) isOpen(key engine.FieldKey) bool {
 	return s.r.pass.Pkg.Name() != "main" && token.IsExported(key.TypeName) && !slices.ContainsFunc(strings.Split(key.FieldName, "."), func(name string) bool { return !token.IsExported(name) })
 }
 
@@ -935,8 +962,12 @@ func (s *sources) stored(place any, load ssa.Value, want []test) source {
 	found := give(Impossible)
 	// A store that gives a different value possibly always runs first.
 	early := s.isCopied(place)
+	if _, known := s.r.prog.ValuesOf(load); !known {
+		early = true // possibly, code gives the variable a value through a pointer
+	}
 	zero := zeroValue(load.Type())
 	for _, store := range stores {
+		early = early || !dependsOnLoad(store, load) && u.isEarly(place, store.Parent())
 		if needsBefore(store, place, want) {
 			continue
 		}
@@ -950,7 +981,6 @@ func (s *sources) stored(place any, load ssa.Value, want []test) source {
 			value = s.seen(store, value)
 		}
 		found = found.or(value)
-		early = early || u.isEarly(place, store.Parent())
 	}
 	if found.can == Possible {
 		return found
@@ -959,6 +989,8 @@ func (s *sources) stored(place any, load ssa.Value, want []test) source {
 		found = found.or(give(Unclear))
 	} else if atStart := fits(zero.Value, want); atStart == Possible && early {
 		found = found.or(give(Unclear))
+	} else if key, ok := place.(engine.FieldKey); ok && atStart == Possible {
+		found = found.or(s.made(key))
 	} else {
 		found = found.or(give(atStart))
 	}
@@ -968,12 +1000,58 @@ func (s *sources) stored(place any, load ssa.Value, want []test) source {
 	return found
 }
 
+// made tells if a run makes an object whose field with the key has the zero value. The function that makes it can need a condition, also one
+// about this field.
+func (s *sources) made(key engine.FieldKey) source {
+	allocs, known := s.r.uses().allocsOf(key)
+	if !known {
+		return give(Possible)
+	}
+	found := give(Unclear)
+	for _, object := range allocs {
+		if !setsNext(object, key) {
+			found = found.or(s.passable(object))
+		}
+		if found.can == Possible {
+			break
+		}
+	}
+	return found
+}
+
+// setsNext reports whether the block that makes the object also sets its field with the key, as a composite literal does.
+func setsNext(object *ssa.Alloc, key engine.FieldKey) bool {
+	return slices.ContainsFunc(*object.Referrers(), func(ref ssa.Instruction) bool {
+		addr, ok := ref.(*ssa.FieldAddr)
+		if !ok || addr.Block() != object.Block() {
+			return false
+		}
+		if of, ok := engine.ResolveFieldKey(addr); !ok || of != key {
+			return false
+		}
+		return slices.ContainsFunc(*addr.Referrers(), func(ref ssa.Instruction) bool {
+			store, ok := ref.(*ssa.Store)
+			return ok && store.Addr == ssa.Value(addr) && store.Block() == object.Block()
+		})
+	})
+}
+
 // seen returns the value that the instruction gives a variable, or Unclear if the program always replaces it soon.
 func (s *sources) seen(at ssa.Instruction, value source) source {
 	if c, ok := changeOf(at); ok && s.r.isReplaced(c) {
 		return give(Unclear)
 	}
 	return value
+}
+
+// dependsOnLoad reports whether a condition around the store examines the value of load. The first run of load is then before the store.
+func dependsOnLoad(store *ssa.Store, load ssa.Value) bool {
+	depends := false
+	engine.Conditions(store, func(branch *ssa.If, holds bool) {
+		v, _, ok := testOf(branch.Cond, holds)
+		depends = depends || ok && v == load
+	})
+	return depends
 }
 
 // needsBefore reports whether each run that gets to the store needs a value at place for which the tests are true. Such a store never gives
@@ -1657,7 +1735,7 @@ func (s *sources) wideField(key engine.FieldKey, load ssa.Value, seen map[ssa.Va
 		return false
 	}
 	u := s.r.uses()
-	return (u.given[key] || u.isDecoded(key) || s.setsOutside(key)) && s.from(load) || s.wideStore(key, seen)
+	return (u.given[key] || u.isDecoded(key) || s.setsOutside(key, load)) && s.from(load) || s.wideStore(key, seen)
 }
 
 // wideStore reports whether a store gives the place a value from outside.
@@ -1757,6 +1835,9 @@ func isFromRequest(v ssa.Value) bool {
 // passable tells if a run gets to instr, a place in a function of the package.
 func (s *sources) passable(instr ssa.Instruction) source {
 	fn := instr.Parent()
+	if fn.Name() == "init" && fn.Synthetic != "" {
+		return give(Possible) // the start values of the package variables
+	}
 	if s.r.prog.IsUnused(fn) {
 		if s.r.uses().makes[fn] {
 			return give(Unclear) // no code uses the objects that fn makes, thus the way that needs the value is possibly also unused
@@ -1784,6 +1865,9 @@ func (s *sources) passable(instr ssa.Instruction) source {
 // wayTo looks for a run that gets to b, which starts with one of the calls of the function, or with the last of the calls in.
 func (s *sources) wayTo(b *ssa.BasicBlock, calls *stack) costed {
 	fn := b.Parent()
+	if s.brief && len(fn.Blocks) > maxBrief {
+		return costed{source: give(Unclear)}
+	}
 	found := give(Possible)
 	inner := &sources{r: s.r, active: make(map[asked]bool), exact: s.exact, now: calls, level: s.level - 2, calls: calls, brief: s.brief}
 	if b.Index != 0 {
