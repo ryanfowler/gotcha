@@ -86,11 +86,11 @@ func shapeOf(fn *ssa.Function) *shape {
 			}
 		}
 	}
+	s.setsStatus = setsStatus(fn, 0)
 	if len(s.values)*len(fn.Blocks) > maxShape {
 		s.branches = false
 		return s
 	}
-	s.setsStatus = setsStatus(fn, 0)
 	changes := make(map[int]func(ssa.Instruction) bool)
 	for i, v := range s.values {
 		if variable, ok := v.(*ssa.Alloc); ok && tracked(variable) {
@@ -107,7 +107,8 @@ func shapeOf(fn *ssa.Function) *shape {
 // maxStatusCalls is the number of calls that setsStatus follows.
 const maxStatusCalls = 3
 
-// setsStatus reports whether fn, or a function that gets a response from it, stores to the status of an HTTP response. Code of a different
+// setsStatus reports whether fn, or a function that gets a response from it, possibly stores to the status of an HTTP response: it uses the
+// address of the status for more than a load, or replaces the complete response. Code of a different
 // package, and of a function value or an interface, is taken not to do this. At the limit, the code possibly does.
 func setsStatus(fn *ssa.Function, depth int) bool {
 	if depth > maxStatusCalls {
@@ -116,11 +117,13 @@ func setsStatus(fn *ssa.Function, depth int) bool {
 	isResponse := func(v ssa.Value) bool { return engine.TypeIs(v.Type(), "*net/http.Response") }
 	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
-		case *ssa.Store:
-			if field, ok := x.Addr.(*ssa.FieldAddr); ok && isResponse(field.X) {
-				variable, ok := engine.FieldVar(field)
-				return !ok || variable.Name() == "StatusCode"
+		case *ssa.FieldAddr:
+			if !isResponse(x.X) || engine.OnlyLoads(x) {
+				return false
 			}
+			variable, ok := engine.FieldVar(x)
+			return !ok || variable.Name() == "StatusCode"
+		case *ssa.Store:
 			_, isNew := x.Addr.(*ssa.Alloc)
 			return !isNew && isResponse(x.Addr)
 		case ssa.CallInstruction:

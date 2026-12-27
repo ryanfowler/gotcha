@@ -462,7 +462,7 @@ func (r *Results) outside(cond ssa.Value, b *ssa.BasicBlock) bool {
 		case isError(x.Y.Type()) && !engine.IsNilConst(x.Y):
 			return r.errorOutside(x.Y, make(map[ssa.Value]bool))
 		}
-		return isStatus(x.X) && isConst(x.Y) || isStatus(x.Y) && isConst(x.X)
+		return (isStatus(x.X) && isConst(x.Y) || isStatus(x.Y) && isConst(x.X)) && !r.shape(x.Parent()).setsStatus
 	case *ssa.Call:
 		// The error can also be a different one.
 		callee := x.Call.StaticCallee()

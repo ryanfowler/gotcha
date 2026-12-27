@@ -1514,6 +1514,65 @@ func read(name string, resp *http.Response) error {
 	return f.Close()
 }
 `},
+	{name: "statussetbefore", rule: report.RuleHTTPBodyLeak, code: `
+func demo() { get("http://localhost") }
+
+func get(url string) error {
+	resp, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	resp.StatusCode = 200
+	if resp.StatusCode == 204 {
+		return nil
+	}
+	return resp.Body.Close()
+}
+`},
+	{name: "statusaddress", rule: report.RuleHTTPBodyLeak, code: `
+func demo() { get("http://localhost") }
+
+func get(url string) error {
+	resp, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode == 200 {
+		status := &resp.StatusCode
+		*status = 204
+		if resp.StatusCode == 200 {
+			return nil
+		}
+	}
+	return resp.Body.Close()
+}
+`},
+	{name: "errorreplaced", rule: report.RuleResourceLeak, code: `
+var errEnd = errors.New("end")
+
+func init() {
+	if len(os.Args) > 0 {
+		errEnd = io.EOF
+	}
+}
+
+func demo() { read(os.DevNull) }
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	_, err = f.Read(make([]byte, 1))
+	if err == io.EOF {
+		if err == errEnd {
+			return f.Close()
+		}
+		return nil
+	}
+	return f.Close()
+}
+`},
 	{name: "changedanswer", rule: report.RuleResourceLeak, code: `
 func demo() { read(".", ".") }
 

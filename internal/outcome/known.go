@@ -9,6 +9,7 @@ import (
 	"path"
 	"slices"
 	"strconv"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -915,8 +916,17 @@ func (d *draft) sameError(a, b int) answer {
 	return no
 }
 
-// makesError reports whether the declaration of a package variable makes its error.
+// makesError reports whether the declaration of a package variable makes its error, and no function init replaces it.
 func makesError(global *ssa.Global) bool {
+	for name, member := range global.Pkg.Members {
+		init, ok := member.(*ssa.Function)
+		if ok && strings.HasPrefix(name, "init#") && engine.AnyInstr(init, func(instr ssa.Instruction) bool {
+			store, ok := instr.(*ssa.Store)
+			return ok && store.Addr == global
+		}) {
+			return false
+		}
+	}
 	return engine.AnyInstr(global.Pkg.Func("init"), func(instr ssa.Instruction) bool {
 		store, ok := instr.(*ssa.Store)
 		if !ok || store.Addr != global {
