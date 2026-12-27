@@ -222,7 +222,11 @@ type implementedMethod struct {
 // implementedMethods returns the methods of the interfaces of pkg that have an implementation, and a signature for which
 // match is true.
 func implementedMethods(pkg *types.Package, match func(*types.Signature) bool) (methods []implementedMethod) {
-	var interfaces []*types.Interface
+	type matchedIface struct {
+		iface   *types.Interface
+		methods []*types.Func
+	}
+	var interfaces []matchedIface
 	var pointers []*types.Pointer
 	for _, name := range pkg.Scope().Names() {
 		object, ok := pkg.Scope().Lookup(name).(*types.TypeName)
@@ -233,17 +237,53 @@ func implementedMethods(pkg *types.Package, match func(*types.Signature) bool) (
 			continue
 		}
 		if iface, ok := object.Type().Underlying().(*types.Interface); ok {
-			interfaces = append(interfaces, iface)
+			var matched []*types.Func
+			for method := range iface.ExplicitMethods() {
+				if match(method.Signature()) {
+					matched = append(matched, method)
+				}
+			}
+			if len(matched) > 0 {
+				interfaces = append(interfaces, matchedIface{iface: iface, methods: matched})
+			}
 		} else {
 			pointers = append(pointers, types.NewPointer(object.Type()))
 		}
 	}
-	for _, iface := range interfaces {
-		implementations := slices.DeleteFunc(slices.Clone(pointers), func(t *types.Pointer) bool { return !types.Implements(t, iface) })
-		for method := range iface.ExplicitMethods() {
-			if !match(method.Signature()) {
-				continue
+	if len(interfaces) == 0 || len(pointers) == 0 {
+		return nil
+	}
+	byMethod := make(map[string][]*types.Pointer)
+	for _, ptr := range pointers {
+		mset := types.NewMethodSet(ptr)
+		for i := range mset.Len() {
+			name := mset.At(i).Obj().Name()
+			byMethod[name] = append(byMethod[name], ptr)
+		}
+	}
+	for _, entry := range interfaces {
+		cands := byMethod[entry.methods[0].Name()]
+		for i := range entry.iface.NumMethods() {
+			if list := byMethod[entry.iface.Method(i).Name()]; len(list) < len(cands) {
+				cands = list
+				if len(cands) == 0 {
+					break
+				}
 			}
+		}
+		if len(cands) == 0 {
+			continue
+		}
+		var implementations []*types.Pointer
+		for _, ptr := range cands {
+			if types.Implements(ptr, entry.iface) {
+				implementations = append(implementations, ptr)
+			}
+		}
+		if len(implementations) == 0 {
+			continue
+		}
+		for _, method := range entry.methods {
 			found := implementedMethod{method: method}
 			for _, pointer := range implementations {
 				object, _, _ := types.LookupFieldOrMethod(pointer, true, method.Pkg(), method.Name())
