@@ -103,6 +103,21 @@ var functions = map[string]func(*sql.DB){
 	"rawOther": rawOther,
 	"eitherClosed": eitherClosed,
 	"fieldClosed": fieldClosed,
+	"noTimeCause": noTimeCause,
+	"negativeTime": negativeTime,
+	"pastDeadline": pastDeadline,
+	"pastDeadlineCause": pastDeadlineCause,
+	"zeroDeadline": zeroDeadline,
+	"someTime": someTime,
+	"laterDeadline": laterDeadline,
+	"possiblyNoTime": possiblyNoTime,
+	"negatedTime": negatedTime,
+	"parsedTime": parsedTime,
+	"limitedCaller": limitedCaller,
+	"limitedNone": limitedNone,
+	"limitedHour": limitedHour,
+	"otherLimited": otherLimited,
+	"testedContext": testedContext,
 }
 
 func query(db *sql.DB) { // proven
@@ -1579,6 +1594,172 @@ func (h *holder) use() { // none by fieldClosed
 		return
 	}
 }
+
+func noTimeCause(db *sql.DB) { // none
+	ctx, cancel := context.WithTimeoutCause(context.Background(), 0, errors.New("late"))
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func negativeTime(db *sql.DB) { // none
+	ctx, cancel := context.WithTimeout(context.Background(), -time.Second)
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func pastDeadline(db *sql.DB) { // none
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func pastDeadlineCause(db *sql.DB) { // none
+	ctx, cancel := context.WithDeadlineCause(context.Background(), time.Now(), nil)
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func zeroDeadline(db *sql.DB) { // none
+	ctx, cancel := context.WithDeadline(context.Background(), time.Time{})
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func someTime(db *sql.DB) { // proven
+	ctx, cancel := context.WithTimeoutCause(context.Background(), time.Hour, nil)
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func laterDeadline(db *sql.DB) { // proven
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(time.Hour))
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func possiblyNoTime(db *sql.DB) { // likely, released: ended before the call
+	limit := time.Hour
+	if os.Getenv("NO_SUCH_NAME") == "" {
+		limit = 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func negatedTime(db *sql.DB) { // likely, released: ended before the call
+	limit, _ := time.ParseDuration("1h")
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-limit))
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func parsedTime(db *sql.DB) { // proven
+	limit, _ := time.ParseDuration("1h")
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func limited(db *sql.DB, limit int) (*sql.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(limit)*time.Second)
+	defer cancel()
+	return db.Conn(ctx)
+}
+
+func limitedCaller(db *sql.DB) { // none
+	conn, err := limited(db, 0)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func limitedTwo(db *sql.DB, limit time.Duration) (*sql.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	return db.Conn(ctx)
+}
+
+func limitedNone(db *sql.DB) { // likely, released: ended before the call
+	conn, err := limitedTwo(db, 0)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func limitedHour(db *sql.DB) { // likely: ended before the call
+	conn, err := limitedTwo(db, time.Hour)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+func otherLimited(db *sql.DB) { // likely, released: ended before the call
+	conn, err := dep.Limited(db, 0)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
+
+// The test of the error does not end the context: a run with a live context exists.
+func testedContext(db *sql.DB) { // proven
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if os.Getenv("NO_SUCH_NAME") == "" {
+		if ctx.Err() != nil {
+			println("ended")
+		}
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil || work() != nil {
+		return
+	}
+	conn.Close()
+}
 `
 
 const sqlContextsDep = `package dep
@@ -1590,6 +1771,12 @@ import (
 )
 
 func Open(db *sql.DB) (*sql.Rows, error) { return db.Query("x") }
+
+func Limited(db *sql.DB, limit time.Duration) (*sql.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	return db.Conn(ctx)
+}
 
 func Begin(db *sql.DB, ctx context.Context) (*sql.Tx, error) { return db.BeginTx(ctx, nil) }
 

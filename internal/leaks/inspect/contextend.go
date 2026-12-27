@@ -27,7 +27,7 @@ const (
 // contextEnd is what the code of a function shows about the end of a context.
 type contextEnd struct {
 	ends     []endOfOne        // the ends of the context, and of each context from which the code makes it
-	expired  bool              // the context has ended when the code makes it
+	limit    timeLimit         // tells if the context has ended when the code makes it
 	atReturn bool              // the context ends when the function returns, because it is the one of a request to a server
 	open     []ssa.Value       // the values that can end the context in a way that the code does not show
 	given    []*ssa.Parameter  // the parameters of the function from which the context possibly comes
@@ -61,8 +61,9 @@ func (e endOfOne) before(call *ssa.Call) (always, possible bool) {
 func (c *Checker) contextOfCall(a *Acquisition, ctx ssa.Value) contextEnd {
 	s := contextSearch{c: c, fn: a.Call.Parent(), seen: make(map[ssa.Value]bool)}
 	s.follow(ctx)
-	a.Ended = a.Ended || s.expired
-	possible := false
+	a.Ended = a.Ended || s.limit.past
+	a.givenMore = a.givenMore || s.limit.given
+	possible := s.limit.possiblyPast
 	for _, end := range s.ends {
 		always, sometimes := end.before(a.Call)
 		a.Ended = a.Ended || always
@@ -172,8 +173,8 @@ func (s *contextSearch) follow(ctx ssa.Value) {
 				s.cancel(cancel, &end)
 			}
 		}
-		if limit, ok := IntConst(call.Call.Args[len(call.Call.Args)-1]); ok && limit <= 0 && IsContextFunc(call, "WithTimeout") {
-			s.expired = true
+		if !onlyCancel {
+			s.limit = s.limit.or(s.limitOf(call))
 		}
 		s.follow(call.Call.Args[0])
 		if onlyCancel {
@@ -192,7 +193,8 @@ func (s *contextSearch) neverEnd(contexts []ssa.Value) bool {
 		one.follow(ctx)
 		s.given = append(s.given, one.given...)
 		s.hidden = append(s.hidden, one.hidden...)
-		ends := one.atReturn || one.expired || len(one.open) > 0
+		s.limit = s.limit.or(timeLimit{possiblyPast: one.limit.past || one.limit.possiblyPast, given: one.limit.given})
+		ends := one.atReturn || one.limit.past || len(one.open) > 0
 		for _, end := range one.ends {
 			for _, instr := range end.at {
 				s.addHidden(instr)
