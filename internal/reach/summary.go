@@ -376,8 +376,9 @@ func (s *Summary) Ignore(covered func(file string, line int, rule string) bool) 
 // package, and finish must look for the findings of a program that has only this package.
 //
 // An answer for each call needs too much time. Thus each call under a condition first has a possible doubt. Examine asks package outcome only
-// about the doubts on the runs of a possible finding, until such runs have no other ones. The runs that go through several packages keep
-// their possible doubts.
+// about the doubts on the runs of a possible finding, until such runs have no other ones. A different package can register the handlers of
+// this one, thus Examine also asks about the doubts on the runs of a request. The other runs that go through several packages keep their
+// possible doubts.
 //
 // A summary without a call of Examine has no doubts, and is thus only for rules that do not use them. The summary keeps the code of the
 // package until Examine returns.
@@ -387,6 +388,7 @@ func (s *Summary) Examine(findings []claim.Finding, finish func(p *Program)) {
 		return
 	}
 	doubts.markDoubts(s.relevant(findings))
+	doubts.decideDoubts(s.requestDoubts())
 	if len(s.Entries) == 0 {
 		return // no run starts in this package
 	}
@@ -397,6 +399,49 @@ func (s *Summary) Examine(findings []claim.Finding, finish func(p *Program)) {
 			return
 		}
 	}
+}
+
+// requestDoubts returns the doubts on the ways from the functions with a request to the data that the package changes without a lock.
+func (s *Summary) requestDoubts() map[string]bool {
+	calls, callers := make(map[string][]string), make(map[string][]string)
+	for _, c := range s.Calls {
+		calls[c.Caller] = append(calls[c.Caller], c.Callee)
+		callers[c.Callee] = append(callers[c.Callee], c.Caller)
+	}
+	inRequest := ledTo(s.Serving, calls)
+	asked := make(map[string]bool)
+	var users []string
+	for _, d := range s.Data {
+		if !slices.ContainsFunc(d.Uses, func(u use) bool { return u.Write && u.free() }) {
+			continue
+		}
+		for _, u := range d.Uses {
+			if u.free() && inRequest[u.Func] {
+				asked[u.Doubt] = true
+				users = append(users, u.Func)
+			}
+		}
+	}
+	leads := ledTo(users, callers)
+	for _, c := range s.Calls {
+		if inRequest[c.Caller] && leads[c.Callee] {
+			asked[c.Doubt] = true
+		}
+	}
+	return asked
+}
+
+// ledTo returns the functions to which the steps lead from start, with start itself.
+func ledTo(start []string, steps map[string][]string) map[string]bool {
+	seen := make(map[string]bool)
+	work := slices.Clone(start)
+	for i := 0; i < len(work); i++ {
+		if fn := work[i]; fn != "" && !seen[fn] {
+			seen[fn] = true
+			work = append(work, steps[fn]...)
+		}
+	}
+	return seen
 }
 
 // maxRounds is the number of times that Examine looks for the runs of the findings.
