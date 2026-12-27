@@ -385,10 +385,11 @@ func TestTextAndJSON(t *testing.T) {
 	root := t.TempDir()
 	rep := NewReport(Prepare(sample(root)), []LockMatrixReport{{Struct: "Store"}}, root)
 	var text bytes.Buffer
-	if err := rep.WriteText(&text, root); err != nil {
+	if err := rep.WriteText(&text, TextOptions{Dir: root}); err != nil {
 		t.Fatal(err)
 	}
 	want := "store/store.go:40:9: warning: field Store.items is read without Store.mu [unlocked-field-access]\n" +
+		"\tsymbol: (*Store).Peek\n" +
 		"\tstore/store.go:12:2: guard inferred from 9 of 10 accesses\n"
 	if !strings.Contains(text.String(), want) {
 		t.Errorf("text output:\n%s\nwant it to contain:\n%s", text.String(), want)

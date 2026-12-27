@@ -874,20 +874,18 @@ func (p *pretty) sourceText(line excerptLine, severity tty.Style) string {
 	return b.String()
 }
 
-// diff returns the changes of a fix as lines that start with a line number
-// and "-" for a removed line or "+" for an added line, preserving relative
-// indentation. It returns nil if a file of the fix is not available.
-func (p *pretty) diff(fix SuggestedFix) []string {
-	// The most lines that the preview of one fix shows.
-	const most = 8
+// fixDiffLine is one removed or added line in the preview of a suggested fix.
+type fixDiffLine struct {
+	file   string
+	lineNo int
+	added  bool
+	text   string
+}
 
-	type diffLine struct {
-		lineNo int
-		added  bool
-		text   string
-	}
-	var entries []diffLine
-	maxLine := 0
+// formatFixDiff computes the expanded, dedented removed and added lines for
+// fix across all edited files, along with the largest line number and whether
+// the fix spans multiple files. It returns nil if any file is unavailable.
+func formatFixDiff(sources sourceColumns, fix SuggestedFix) (entries []fixDiffLine, maxLine int, multiFile bool) {
 	var files []string
 	byFile := make(map[string][]TextEdit)
 	for _, e := range fix.Edits {
@@ -897,13 +895,13 @@ func (p *pretty) diff(fix SuggestedFix) []string {
 		byFile[e.File] = append(byFile[e.File], e)
 	}
 	for _, file := range files {
-		text, ok := p.sources.text(file)
+		text, ok := sources.text(file)
 		if !ok {
-			return nil
+			return nil, 0, false
 		}
 		hunks, err := DiffLines(text, byFile[file])
 		if err != nil {
-			return nil
+			return nil, 0, false
 		}
 		for _, h := range hunks {
 			// Expand tabs and strip only the shared leading indentation across
@@ -937,14 +935,28 @@ func (p *pretty) diff(fix SuggestedFix) []string {
 			for i, line := range expBefore {
 				n := h.OldLine + i
 				maxLine = max(maxLine, n)
-				entries = append(entries, diffLine{lineNo: n, added: false, text: line[min(shared, len(line)):]})
+				entries = append(entries, fixDiffLine{file: file, lineNo: n, added: false, text: line[min(shared, len(line)):]})
 			}
 			for i, line := range expAfter {
 				n := h.NewLine + i
 				maxLine = max(maxLine, n)
-				entries = append(entries, diffLine{lineNo: n, added: true, text: line[min(shared, len(line)):]})
+				entries = append(entries, fixDiffLine{file: file, lineNo: n, added: true, text: line[min(shared, len(line)):]})
 			}
 		}
+	}
+	return entries, maxLine, len(files) > 1
+}
+
+// diff returns the changes of a fix as lines that start with a line number
+// and "-" for a removed line or "+" for an added line, preserving relative
+// indentation. It returns nil if a file of the fix is not available.
+func (p *pretty) diff(fix SuggestedFix) []string {
+	// The most lines that the preview of one fix shows.
+	const most = 8
+
+	entries, maxLine, _ := formatFixDiff(p.sources, fix)
+	if len(entries) == 0 {
+		return nil
 	}
 	numW := len(fmt.Sprint(maxLine))
 	out := make([]string, 0, len(entries))

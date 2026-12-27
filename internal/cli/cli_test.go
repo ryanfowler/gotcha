@@ -65,10 +65,22 @@ func TestCheckText(t *testing.T) {
 		"[unlocked-field-access]",
 		"demo.go:29:30: error: uintptr is converted back to unsafe.Pointer after a GC safepoint",
 		"\tdemo.go:28:7: GC safepoint: call to demo.pause",
+		"\timpact: likely | corruption | library\n",
+		"\tsymbol: Bad\n",
+		"\twhy: ",
+		"\tif: ",
+		"\tfix: Convert to uintptr and back to unsafe.Pointer in one expression",
+		"summary: 2 findings (1 error, 1 warning) in 1 file | 0 proven\n",
+		"rules: 1 uintptr-safepoint, 1 unlocked-field-access\n",
+		`hints: "gotcha explain <rule>" for details | "//gotcha:ignore <rule> <reason>" to suppress a false positive`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the output does not contain %q:\n%s", want, out)
 		}
+	}
+	// Errors come before warnings so critical issues appear early when truncated.
+	if strings.Index(out, "demo.go:29:30: error:") > strings.Index(out, "demo.go:22:81: warning:") {
+		t.Errorf("want error before warning in text output:\n%s", out)
 	}
 }
 
@@ -311,6 +323,20 @@ func (b *Box) Twice() {
 		t.Errorf("--confidence=proven shows a likely finding:\n%s", out)
 	}
 
+	_, out, _ = clitest.Run(t, "--format=text", "--confidence=proven", ".")
+	for _, text := range []string{
+		"\timpact: proven | deadlock | library\n",
+		"\twhy: ",
+		"not shown: 1 finding without proof\n",
+	} {
+		if !strings.Contains(out, text) {
+			t.Errorf("text output does not contain %q:\n%s", text, out)
+		}
+	}
+	if strings.Contains(out, report.RuleUnlockedFieldAccess) {
+		t.Errorf("--confidence=proven in text format shows a likely finding:\n%s", out)
+	}
+
 	// The file sets the default, and the flag replaces it.
 	clitest.Write(t, ".gotcha.json", `{"confidence": "proven"}`)
 	for _, tt := range []struct {
@@ -455,7 +481,7 @@ func TestWorkspace(t *testing.T) {
 	}
 	// The text output names the files from the working directory.
 	t.Chdir(filepath.Join(dir, "b"))
-	if _, out, _ := clitest.Run(t, "."); !strings.HasPrefix(out, "demo.go:22:81: ") {
+	if _, out, _ := clitest.Run(t, "."); !strings.HasPrefix(out, "demo.go:29:30: ") {
 		t.Errorf("want paths relative to the working directory:\n%s", out)
 	}
 	t.Chdir(dir)
@@ -816,6 +842,32 @@ func (c *C) Get() int64 { return c.n }
 				t.Errorf("%s: remaining finding %q kept %d stale fixes", name, f.Rule, len(f.Fixes))
 			}
 		}
+	}
+
+	// After --fix modifies a file in text mode, remaining findings must not
+	// show stale auto-fix hints or diff lines.
+	clitest.Module(t, map[string]string{
+		"overlap.go": `package overlap
+
+import "sync/atomic"
+
+type C struct{ n, k int64 }
+
+func (c *C) Add() {
+	atomic.AddInt64(&c.n, 1)
+	atomic.AddInt64(&c.k, 1)
+}
+
+func (c *C) Set()       { c.n = c.k }
+func (c *C) Get() int64 { return c.n }
+`,
+	})
+	status, out, errOut = clitest.Run(t, "--enable=mixed-atomic-access", "--fix", "--format=text", ".")
+	if status != cli.ExitFindings {
+		t.Fatalf("overlap --fix --format=text status = %d, want %d; out=%q stderr=%q", status, cli.ExitFindings, out, errOut)
+	}
+	if strings.Contains(out, "auto-fixable") || strings.Contains(out, " - ") || strings.Contains(out, " + ") {
+		t.Errorf("remaining findings after --fix in text mode should not show stale fixes:\n%s", out)
 	}
 }
 
