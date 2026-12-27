@@ -152,6 +152,7 @@ func (n *mode) second() bool { if n.name == "b" { return true }; return false }`
 	agreed("agreedcallee", `ready := false; if n.on { ready = n.fast }`, `n.onAnd(ready)`, `true`),
 	agreed("agreedstore", `if n.on { n.set = n.fast }`, `n.on`, `n.set`),
 	agreed("agreedconstructor", `n = newMode(n.on, n.fast)`, `n.on`, `n.set`),
+	agreed("agreednot", `isLong := !(len(n.name) < len(os.Args))`, `n.on`, `isLong`),
 	agreed("agreedother", `size := 0; if n.on { size = len(n.name) }`, `n.fast`, `size > 0`),
 	// A program can change all the fields of a struct together.
 	needsOn("srcwhole", "race", `set(t)`, `func set(t *task) { *t = other[0] }

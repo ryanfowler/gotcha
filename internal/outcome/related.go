@@ -289,6 +289,7 @@ func (s *sources) decide(p *relations, branch *ssa.If, state string, d *draft, q
 
 // condition tells if cond can have the result holds after the earlier branches of the way.
 func (s *sources) condition(p *relations, cond ssa.Value, holds bool, earlier string) source {
+	cond, holds = engine.PeelNot(cond, holds)
 	key := asked{v: cond, want: strconv.FormatBool(holds) + earlier, in: s.calls}
 	known, ok := s.known(key)
 	if !ok {
