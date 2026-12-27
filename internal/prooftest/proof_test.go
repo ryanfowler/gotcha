@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -1720,18 +1721,30 @@ func TestProofsOccur(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	// Run all servers with the race detector in one go test invocation so go shares
-	// the build graph and skips redundant vet passes, overlapping with gotcha analysis.
+	// Run all servers in one go test invocation so go shares the build graph and skips redundant vet passes, overlapping with gotcha analysis.
 	var (
-		raceOut []byte
-		raceErr error
-		wg      sync.WaitGroup
+		runs serverRuns
+		wg   sync.WaitGroup
 	)
 	wg.Go(func() {
-		args := append([]string{"test", "-race", "-vet=off", "-count=1", "-json"}, pkgArgs...)
-		cmd := exec.CommandContext(ctx, "go", args...)
-		cmd.Dir = dir
-		raceOut, raceErr = cmd.CombinedOutput()
+		runs = runServers(ctx, dir, pkgArgs)
+		// A race that does not show in one run can show in the next one.
+		for range 3 {
+			var again []string
+			for _, tc := range proofCases {
+				if tc.shows == "race" && runs.passed[tc.name] {
+					again = append(again, "./"+tc.name)
+				}
+			}
+			if len(again) == 0 {
+				return
+			}
+			next := runServers(ctx, dir, again)
+			maps.Copy(runs.out, next.out)
+			for _, name := range again {
+				runs.passed[filepath.Base(name)] = next.passed[filepath.Base(name)]
+			}
+		}
 	})
 	findings := make(map[string][]report.Finding) // by the directory
 	for _, f := range clitest.JSONReportIn(t, dir, "--enable=locks,races,protected-data,lock-order-inversion", "./...").Findings {
@@ -1741,50 +1754,17 @@ func TestProofsOccur(t *testing.T) {
 	}
 	wg.Wait()
 
-	outByCase := make(map[string]*bytes.Buffer, len(proofCases))
-	passed := make(map[string]bool, len(proofCases))
-	var nonJSON bytes.Buffer
-	scanner := bufio.NewScanner(bytes.NewReader(raceOut))
-	scanner.Buffer(make([]byte, 64<<10), 4<<20)
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		var ev struct {
-			Action  string
-			Package string
-			Test    string
-			Output  string
+	if len(runs.out) == 0 && len(runs.passed) == 0 && runs.err != nil {
+		if strings.Contains(string(runs.all), "-race ") {
+			t.Skipf("the race detector does not run here: %v\n%s", runs.err, runs.all)
 		}
-		if err := json.Unmarshal(line, &ev); err != nil || ev.Package == "" {
-			nonJSON.Write(line)
-			nonJSON.WriteByte('\n')
-			continue
-		}
-		name := filepath.Base(ev.Package)
-		switch ev.Action {
-		case "output", "build-output":
-			buf := outByCase[name]
-			if buf == nil {
-				buf = new(bytes.Buffer)
-				outByCase[name] = buf
-			}
-			buf.WriteString(ev.Output)
-		case "pass":
-			if ev.Test == "" {
-				passed[name] = true
-			}
-		}
-	}
-	if len(outByCase) == 0 && len(passed) == 0 && raceErr != nil {
-		if strings.Contains(string(raceOut), "-race ") {
-			t.Skipf("the race detector does not run here: %v\n%s", raceErr, raceOut)
-		}
-		t.Fatalf("the servers do not build: %v\n%s", raceErr, raceOut)
+		t.Fatalf("the servers do not build: %v\n%s", runs.err, runs.all)
 	}
 
 	for _, tc := range proofCases {
 		t.Run(tc.name, func(t *testing.T) {
 			var out []byte
-			if buf := outByCase[tc.name]; buf != nil {
+			if buf := runs.out[tc.name]; buf != nil {
 				out = buf.Bytes()
 			}
 			shows := ""
@@ -1793,8 +1773,8 @@ func TestProofsOccur(t *testing.T) {
 				shows = "deadlock"
 			case bytes.Contains(out, []byte("DATA RACE")):
 				shows = "race"
-			case !passed[tc.name]:
-				t.Fatalf("the server does not run: %v\n%s%s", raceErr, out, nonJSON.String())
+			case !runs.passed[tc.name]:
+				t.Fatalf("the server does not run: %v\n%s%s", runs.err, out, runs.other.String())
 			}
 			if shows != tc.shows {
 				t.Fatalf("the server shows %q, want %q:\n%s", shows, tc.shows, out)
@@ -1943,4 +1923,52 @@ var (
 			}
 		})
 	}
+}
+
+// serverRuns has the results of the servers of the proof cases, by the name of the case.
+type serverRuns struct {
+	out    map[string]*bytes.Buffer
+	passed map[string]bool
+	all    []byte       // the complete output of go test
+	other  bytes.Buffer // the part of the output that belongs to no case
+	err    error
+}
+
+// runServers runs the tests of the packages with the race detector.
+func runServers(ctx context.Context, dir string, packages []string) serverRuns {
+	runs := serverRuns{out: make(map[string]*bytes.Buffer), passed: make(map[string]bool)}
+	cmd := exec.CommandContext(ctx, "go", append([]string{"test", "-race", "-vet=off", "-count=1", "-json"}, packages...)...)
+	cmd.Dir = dir
+	runs.all, runs.err = cmd.CombinedOutput()
+	scanner := bufio.NewScanner(bytes.NewReader(runs.all))
+	scanner.Buffer(make([]byte, 64<<10), 4<<20)
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		var ev struct {
+			Action  string
+			Package string
+			Test    string
+			Output  string
+		}
+		if err := json.Unmarshal(line, &ev); err != nil || ev.Package == "" {
+			runs.other.Write(line)
+			runs.other.WriteByte('\n')
+			continue
+		}
+		name := filepath.Base(ev.Package)
+		switch ev.Action {
+		case "output", "build-output":
+			buf := runs.out[name]
+			if buf == nil {
+				buf = new(bytes.Buffer)
+				runs.out[name] = buf
+			}
+			buf.WriteString(ev.Output)
+		case "pass":
+			if ev.Test == "" {
+				runs.passed[name] = true
+			}
+		}
+	}
+	return runs
 }
