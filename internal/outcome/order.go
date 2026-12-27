@@ -1,9 +1,12 @@
 package outcome
 
 import (
+	"go/types"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
 // This file knows the order of the calls in a program. A function that the main function calls one time does its stores one time:
@@ -24,14 +27,124 @@ func (r *Results) runsOnlyAfter(first, second ssa.Instruction) bool {
 	if r.pass.Pkg.Name() != "main" {
 		return false
 	}
-	a, ok := r.waysTo(first)
-	if !ok || len(a) == 0 {
-		return false
+	a, _ := r.waysTo(first)
+	b, _ := r.waysTo(second)
+	switch {
+	case len(a) > 0 && len(b) > 0:
+		return every(a, func(a []ssa.Instruction) bool {
+			return every(b, func(b []ssa.Instruction) bool { return isOnlyAfter(a, b) })
+		})
+	case len(a) > 0:
+		return every(a, func(way []ssa.Instruction) bool { return !r.runsBeside(way, second.Parent(), true) })
+	case len(b) > 0:
+		return every(b, func(way []ssa.Instruction) bool { return !r.runsBeside(way, first.Parent(), false) })
 	}
-	b, ok := r.waysTo(second)
-	return ok && len(b) > 0 && every(a, func(a []ssa.Instruction) bool {
-		return every(b, func(b []ssa.Instruction) bool { return isOnlyAfter(a, b) })
-	})
+	return false
+}
+
+// runsBeside reports whether the program possibly runs fn after the last instruction of the way from the main function, or before it. The
+// search does not know each call of fn, as for a function value:
+//
+//	each(s.use) // no code after this call has the function
+//	s.close()
+func (r *Results) runsBeside(way []ssa.Instruction, fn *ssa.Function, after bool) bool {
+	runners := r.runnersOf(fn, after)
+	if runners == nil {
+		return true
+	}
+	for _, at := range way {
+		_, atEnd := at.(*ssa.Defer)
+		if engine.AnyInstr(at.Parent(), func(instr ssa.Instruction) bool {
+			call, ok := instr.(ssa.CallInstruction)
+			if !ok || instr == at {
+				return false
+			}
+			_, isDeferred := call.(*ssa.Defer)
+			isBeside := isDeferred || comesBefore(at, instr)
+			if atEnd {
+				isBeside = isDeferred || !after
+			} else if !after {
+				isBeside = !isDeferred && comesBefore(instr, at)
+			}
+			return isBeside && possiblyRuns(call.Common(), runners)
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
+// runnersOf returns fn and the functions of the package that possibly run it. It is nil if other code can also run fn, at a time that the
+// package does not show: a goroutine, the start of the program, or a different package that gets the function or an object with the method.
+// If later is false, a call that gives the function to such code counts as a run of it: the code cannot run it before.
+func (r *Results) runnersOf(fn *ssa.Function, later bool) map[*ssa.Function]bool {
+	type key struct {
+		fn    *ssa.Function
+		later bool
+	}
+	question := key{engine.Declared(fn), later}
+	if known, ok := r.runners.Load(question); ok {
+		return known.(map[*ssa.Function]bool)
+	}
+	runners := r.withCallers([]*ssa.Function{question.fn})
+	for _, user := range r.prog.Funcs {
+		if user.Name() == "init" && runners[user] || engine.AnyInstr(user, func(instr ssa.Instruction) bool { return r.losesOrder(instr, runners, later) }) {
+			runners = nil
+			break
+		}
+	}
+	r.runners.Store(question, runners)
+	return runners
+}
+
+// losesOrder reports whether instr gives one of the functions to code that runs it at an unknown time; see runnersOf.
+func (r *Results) losesOrder(instr ssa.Instruction, runners map[*ssa.Function]bool, later bool) bool {
+	own := r.pass.Pkg
+	isRunner := func(v ssa.Value) bool {
+		fn := engine.FuncValue(v)
+		return fn != nil && runners[engine.Declared(engine.MethodOf(fn))]
+	}
+	switch x := instr.(type) {
+	case *ssa.Go:
+		return later && possiblyRuns(&x.Call, runners)
+	case ssa.CallInstruction:
+		callee := engine.CalleeOf(x.Common())
+		return later && callee != nil && callee.Pkg() != own && slices.ContainsFunc(x.Common().Args, isRunner)
+	case *ssa.Store:
+		field, ok := x.Addr.(*ssa.FieldAddr)
+		if !ok || !isRunner(x.Val) {
+			return false
+		}
+		named, ok := types.Unalias(engine.Deref(field.X.Type())).(*types.Named)
+		return ok && named.Obj().Pkg() != own
+	case *ssa.MakeInterface:
+		if named, ok := types.Unalias(x.Type()).(*types.Named); ok && named.Obj().Pkg() == own {
+			return false
+		}
+		methods := x.Type().Underlying().(*types.Interface)
+		for fn := range runners {
+			if obj, ok := fn.Object().(*types.Func); ok && obj.Signature().Recv() != nil && (methods.NumMethods() == 0 || hasMethod(methods, obj.Name())) &&
+				hasMethodOf(x.X.Type(), obj) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasMethod(iface *types.Interface, name string) bool {
+	for method := range iface.Methods() {
+		if method.Name() == name {
+			return true
+		}
+	}
+	return false
+}
+
+// hasMethodOf reports whether t has the method, also if a part of t gives it.
+func hasMethodOf(t types.Type, method *types.Func) bool {
+	found, _, _ := types.LookupFieldOrMethod(t, true, method.Pkg(), method.Name())
+	return found == method
 }
 
 // isOnlyAfter is runsOnlyAfter for two ways from the main function, whose calls each run one time.

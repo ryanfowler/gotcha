@@ -934,6 +934,68 @@ func (q *queue) next() {
 	}
 }
 `},
+	{name: "neverdeferaddressnone", rule: report.RuleResourceLeak, code: `
+func demo() { Run("."); Run("") }
+
+func Run(name string) {
+	names, err := namesOf(name)
+	if err != nil {
+		return
+	}
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return
+		}
+		f.Stat()
+	}
+}
+
+type clearer struct{ names *[]string }
+
+func (c clearer) run() { *c.names = nil }
+
+func namesOf(name string) (names []string, err error) {
+	c := clearer{&names}
+	defer c.run()
+	if name != "" {
+		return []string{name}, nil
+	}
+	return []string{"x"}, os.ErrInvalid
+}
+`},
+	// The address goes to other code, but the only deferred call does not change the result.
+	{name: "neverdeferaddress", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { Run("."); Run("") }
+
+func Run(name string) {
+	names, err := namesOf(name)
+	if err != nil {
+		return
+	}
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return
+		}
+		f.Stat()
+	}
+}
+
+var mu sync.Mutex
+
+func add(names *[]string, name string) { *names = append(*names, name) }
+
+func namesOf(name string) (names []string, err error) {
+	mu.Lock()
+	defer mu.Unlock()
+	add(&names, name)
+	if name != "" {
+		return []string{name}, nil
+	}
+	return names, os.ErrInvalid
+}
+`},
 }
 
 // TestCodeRuns is TestPathsOccur for neverRunsCases.
