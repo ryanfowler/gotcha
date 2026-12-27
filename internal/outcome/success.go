@@ -1008,7 +1008,10 @@ func (w *view) functionDiffers(fn *ssa.Function, args []ssa.Value, tests []error
 	}
 	inner := &runs{view: &view{f: w.f, fn: fn, depth: w.depth + 1, exact: w.exact && w.depth < maxExactDepth, allows: func(need facts.FailureNeed) bool {
 		arg := argument(need.Param, fn, args)
-		return arg == nil && need.Kind != facts.NeedsFailure && need.Kind != facts.NeedsEqual || arg != nil && w.fulfils(arg, need)
+		if arg == nil {
+			return need.Kind == facts.NeedsUnknown || need.Kind == facts.NeedsOther
+		}
+		return w.fulfils(arg, need)
 	}}, fn: fn, excluded: tests}
 	inner.argumentDiffers = func(p *ssa.Parameter) bool {
 		arg := argument(slices.Index(fn.Params, p), fn, args)

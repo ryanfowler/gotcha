@@ -1501,7 +1501,8 @@
         "file": "cmd/strelaysrv/pool.go",
         "symbol": "poolHandler",
         "code": "log.Printf(\"Joined pool %s, failed to deserialize response: %v\", pool, err)",
-        "why": "The error of json.Unmarshal is in an inner variable. The log gets the outer err, which is nil."
+        "why": "The error of json.Unmarshal is in an inner variable. The log gets the outer err, which is nil.",
+        "proven": true
       },
       {
         "rule": "nil-error-use",

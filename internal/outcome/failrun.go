@@ -30,9 +30,13 @@ func (f *failures) updateWays(fn *ssa.Function) bool {
 		f.ways[fn] = []facts.FailureWay{{Needs: []facts.FailureNeed{{Kind: facts.NeedsFailure, Field: "Transport", Method: "RoundTrip"}}}}
 		return len(old) == 0
 	}
+	if i := textOf(fn); i >= 0 {
+		f.ways[fn] = []facts.FailureWay{{Needs: []facts.FailureNeed{{Kind: facts.NeedsData, Param: i}}}}
+		return len(old) == 0
+	}
 	// The first runs accept each condition, and thus find those that can be necessary.
 	var all []facts.FailureNeed
-	s := &runs{view: &view{f: f, fn: fn}, fn: fn}
+	s := &runs{view: &view{f: f, fn: fn, outer: true}, fn: fn}
 	s.allows = func(need facts.FailureNeed) bool {
 		if !slices.Contains(all, need) {
 			all = append(all, need)
@@ -49,7 +53,7 @@ func (f *failures) updateWays(fn *ssa.Function) bool {
 	var searches []search
 	first := s
 	find := func(needs []facts.FailureNeed, way func(s *runs) bool) bool {
-		s := &runs{view: &view{f: f, fn: fn, wider: first.known}, fn: fn, needs: needs, answers: first.shared()}
+		s := &runs{view: &view{f: f, fn: fn, outer: true, wider: first.known}, fn: fn, needs: needs, answers: first.shared()}
 		s.allows = s.has
 		return way(s)
 	}
@@ -104,10 +108,10 @@ func (f *failures) updateWays(fn *ssa.Function) bool {
 		if !works(choice) {
 			continue
 		}
-		// One stream outside of the program is often sufficient.
+		// One stream or text from outside of the program is often sufficient.
 		var streams, others []facts.FailureNeed
 		for _, need := range choice {
-			if need.Kind == facts.NeedsFailure {
+			if need.Kind == facts.NeedsFailure || need.Kind == facts.NeedsData {
 				streams = append(streams, need)
 			} else {
 				others = append(others, need)
