@@ -178,7 +178,7 @@ func (d *data) add(key, name, consequence string, fn *ssa.Function, pos token.Po
 // doubtOf returns the doubt about the runs that make the use u. found is false if no run does.
 func (d *data) doubtOf(u use) (doubt string, found bool) {
 	instr := d.instrs[u.at]
-	if doubt, found = d.outcomes.DoubtAt(instr); !found || doubt == "" || !u.Write {
+	if doubt, found = d.outcomes.ShortDoubtAt(instr); !found || doubt == "" || !u.Write {
 		return doubt, found
 	}
 	// The doubt can also be about a condition before the ones that exclude the use.

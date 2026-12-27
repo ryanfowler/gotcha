@@ -211,7 +211,7 @@ func (s *summarizer) decideDoubts(asked map[string]bool) bool {
 	}
 	for i := range s.Calls {
 		if c := &s.Calls[i]; isAsked(c.Doubt, &c.isDecided) {
-			doubt, found := s.outcomes.DoubtAt(s.noted[c.at-1])
+			doubt, found := s.outcomes.ShortDoubtAt(s.noted[c.at-1])
 			c.Doubt, c.Dead = doubt, !found
 		}
 	}
@@ -219,12 +219,12 @@ func (s *summarizer) decideDoubts(asked map[string]bool) bool {
 		if !e.Loop && !e.Event || e.isDecided || !asked[e.Doubt] || e.Doubt == "" {
 			return false
 		}
-		_, found := s.doubtOf(e.at, s.outcomes.DoubtAt)
+		_, found := s.doubtOf(e.at, s.outcomes.ShortDoubtAt)
 		return !found
 	})
 	for i := range s.Entries {
 		if e := &s.Entries[i]; isAsked(e.Doubt, &e.isDecided) {
-			e.Doubt, _ = s.doubtOf(e.at, s.outcomes.DoubtAt)
+			e.Doubt, _ = s.doubtOf(e.at, s.outcomes.ShortDoubtAt)
 		}
 	}
 	for i := range s.Data {

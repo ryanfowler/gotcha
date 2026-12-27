@@ -393,12 +393,13 @@ func (r *Results) DoubtAt(instr ssa.Instruction) (doubt string, found bool) {
 	return d.text, d.found
 }
 
-// BriefDoubtAt is DoubtAt for a caller that asks about most of the code of a package. It needs much less time, because it examines one way
-// only, and does not examine if the functions of the package can succeed. Thus it can return a doubt for an instruction for which DoubtAt
-// has none. Its other answers are those of DoubtAt.
-func (r *Results) BriefDoubtAt(instr ssa.Instruction) (doubt string, found bool) {
-	d := r.doubtOf(instr.Block(), true)
-	return d.text, d.found
+// ShortDoubtAt is DoubtAt, but first looks for a short way with few conditions. It can find a run at which the search of DoubtAt comes to a
+// limit.
+func (r *Results) ShortDoubtAt(instr ssa.Instruction) (doubt string, found bool) {
+	if d := r.doubtOf(instr.Block(), true); d.text == "" {
+		return "", d.found
+	}
+	return r.DoubtAt(instr)
 }
 
 // NeedsAt returns the sources of the values that the way to instr needs. It is only for a way without a doubt; see DoubtAt.

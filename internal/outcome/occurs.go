@@ -97,7 +97,7 @@ const (
 	// counts for two of them, and a call for one.
 	maxLevel = 6
 	// briefLevel is maxLevel for a brief search, and maxBrief is the number of blocks of a function in which a brief search looks for a
-	// way to a value; see Results.BriefDoubtAt.
+	// way to a value; see Results.ShortDoubtAt.
 	briefLevel = 2
 	maxBrief   = 30
 )
@@ -117,7 +117,7 @@ type sources struct {
 	cycle  bool // a cycle or a limit of this search changed the answer that the search now calculates
 	low    bool // the level changed it
 	calls  *stack
-	brief  bool     // see Results.BriefDoubtAt
+	brief  bool     // see Results.ShortDoubtAt
 	needs  []Source // of the conditions of the way
 	// earlier has what the way knows about the other results of a call.
 	earlier []sibling
