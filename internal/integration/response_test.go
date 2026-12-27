@@ -50,7 +50,41 @@ var functions = map[string]func(string){
 	"readOneOfTwo": readOneOfTwo, "readChoice": readChoice, "readInHelper": readInHelper, "readInBranch": readInBranch,
 	"endedBefore": endedBefore, "endedOnePath": endedOnePath, "endedOther": endedOther, "endedInHelper": endedInHelper, "endedInLoop": endedInLoop,
 	"inSlice": inSlice, "inSliceClosed": inSliceClosed, "inSliceRead": inSliceRead,
+	"methodValue": methodValue, "ignoredGet": ignoredGet, "ignoredHead": ignoredHead, "ignoredCanceled": ignoredCanceled, "ignoredBackground": ignoredBackground,
 	"unrelatedCancel": unrelatedCancel, "helperCancels": helperCancels, "helperCancelsCopy": helperCancelsCopy, "helperCancelsMade": helperCancelsMade, "callerCancels": callerCancels, "callerNeverCancels": callerNeverCancels, "callerUnknown": callerUnknown, "tripperCancels": tripperCancels, "copiedNever": copiedNever, "copiedCanceled": copiedCanceled, "copiedHead": copiedHead, "otherPackage": otherPackage, "otherPackageCanceled": otherPackageCanceled,
+}
+
+func methodValue(url string) { // likely, released: over the network
+	client := &http.Client{Timeout: 20 * time.Millisecond}
+	get := client.Get
+	_, _ = get(url)
+}
+
+// A statement that ignores each result also gets a response.
+func ignoredGet(url string) { // proven
+	http.Get(url)
+}
+
+func ignoredHead(url string) { // none
+	http.Head(url)
+}
+
+func ignoredCanceled(url string) { // none
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return
+	}
+	http.DefaultClient.Do(req)
+}
+
+func ignoredBackground(url string) { // proven
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return
+	}
+	http.DefaultClient.Do(req)
 }
 
 func ownTransport(url string) { // proven

@@ -137,6 +137,63 @@ var functions = map[string]func(*sql.DB){
 	"deadlineLaterTruncated": deadlineLaterTruncated,
 	"deadlineAfterTruncated": deadlineAfterTruncated,
 	"deadlineEither": deadlineEither,
+	"ignoredQuery": ignoredQuery, "ignoredStatement": ignoredStatement, "ignoredBegin": ignoredBegin, "ignoredConnection": ignoredConnection, "ignoredTimeLimit": ignoredTimeLimit, "ignoredCanceled": ignoredCanceled, "ignoredEnded": ignoredEnded, "ignoredInTransaction": ignoredInTransaction, "ignoredConnectionStatement": ignoredConnectionStatement,
+}
+
+// A statement that ignores each result also gets a resource.
+func ignoredQuery(db *sql.DB) { // proven
+	db.Query("x")
+}
+
+func ignoredStatement(db *sql.DB) { // proven
+	db.Prepare("x")
+}
+
+func ignoredBegin(db *sql.DB) { // proven
+	db.Begin()
+}
+
+func ignoredConnection(db *sql.DB) { // proven
+	db.Conn(context.Background())
+}
+
+func ignoredTimeLimit(db *sql.DB) { // likely
+	ctx, _ := context.WithTimeout(context.Background(), time.Hour)
+	db.QueryContext(ctx, "x")
+}
+
+func ignoredCanceled(db *sql.DB) { // none
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	db.QueryContext(ctx, "x")
+	db.BeginTx(ctx, nil)
+}
+
+func ignoredEnded(db *sql.DB) { // none
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	db.QueryContext(ctx, "x")
+	db.PrepareContext(ctx, "x")
+	db.Conn(ctx)
+}
+
+func ignoredInTransaction(db *sql.DB) { // none
+	tx, err := db.Begin()
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	tx.Query("x")
+	tx.Prepare("x")
+}
+
+func ignoredConnectionStatement(db *sql.DB) { // likely: pool keeps the connection
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	conn.PrepareContext(context.Background(), "x")
 }
 
 func query(db *sql.DB) { // proven

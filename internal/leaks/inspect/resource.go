@@ -22,6 +22,14 @@ type Resource struct {
 	Fix    string
 }
 
+// FixFor returns the correction for a, a leak of r. Code that ignores a result set usually wants no result.
+func (r *Resource) FixFor(a *Acquisition) string {
+	if a.Unused && (r == Rows || r == PgxRows) {
+		return r.Fix + "; use Exec for a statement without a result"
+	}
+	return r.Fix
+}
+
 var (
 	file        = &Resource{"file", []string{"Close"}, "", nil, "call defer Close after the error check"}
 	rootDir     = &Resource{"root directory", []string{"Close"}, "", nil, "call defer Close after the error check"}
@@ -277,7 +285,9 @@ func (c *Checker) InspectResource(fn *ssa.Function, a *Acquisition, r *Resource)
 		phiScopes:   make(map[*ssa.Phi]*phiScope),
 		visitedFn:   map[*ssa.Function]bool{fn: true},
 	}
-	uses.visit(a.Value, true)
+	if a.Value != nil {
+		uses.visit(a.Value, true)
+	}
 	if r != statement && r != brokerChannel {
 		return
 	}

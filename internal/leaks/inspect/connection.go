@@ -3,6 +3,7 @@ package inspect
 import (
 	"go/token"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -82,9 +83,12 @@ func (c *Checker) connectionOf(call *ssa.Call) (conn connection, known bool) {
 		return conn, true
 	}
 	client := plainClient
-	if fn.Signature.Recv() == nil {
+	switch {
+	case strings.HasPrefix(fn.Synthetic, "bound method"):
+		client = unknownClient // a method value: the arguments do not have the client
+	case fn.Signature.Recv() == nil:
 		client = c.defaultClient() // such as http.Get
-	} else {
+	default:
 		if engine.PointsTo(common.Args[0].Type(), "net/http.Client") {
 			client = c.clientOf(common.Args[0])
 		}

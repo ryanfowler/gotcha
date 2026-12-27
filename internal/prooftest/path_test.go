@@ -29,6 +29,38 @@ type pathCase struct {
 }
 
 var pathCases = []pathCase{
+	// A statement that ignores the file and the error.
+	{name: "ignoredfile", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { os.Open(".") }
+`},
+	{name: "ignoredfileonpath", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { check(".") }
+
+func check(name string) bool {
+	if name == "" {
+		return false
+	}
+	os.Open(name)
+	return true
+}
+`},
+	// The function of the call gives only an error.
+	{name: "ignoredfailure", code: `
+func demo() { open(".") }
+
+func open(name string) (*os.File, error) { return nil, os.ErrPermission }
+`},
+	{name: "ignoredclosed", code: `
+func demo() { open(".") }
+
+func open(name string) (*os.File, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return f, f.Close()
+}
+`},
 	// A slice of the function keeps the files.
 	{name: "slicekeeps", rule: report.RuleResourceLeak, shows: "file", code: `
 func demo() { open([]string{".", "."}) }

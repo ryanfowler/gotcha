@@ -276,14 +276,17 @@ func Acquired(call *ssa.Call) Acquisition {
 	a := Acquisition{Call: call}
 	if _, several := call.Type().(*types.Tuple); !several {
 		a.Value = call
+		a.Unused = len(*call.Referrers()) == 0
 		return a
 	}
+	a.Unused = true
 	for _, ref := range *call.Referrers() {
 		ext, ok := ref.(*ssa.Extract)
 		switch {
 		case !ok:
 		case ext.Index == 0:
 			a.Value = ext
+			a.Unused = len(*ext.Referrers()) == 0
 		case ext.Index == call.Type().(*types.Tuple).Len()-1:
 			a.Err = ext
 		}

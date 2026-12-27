@@ -101,9 +101,9 @@ type ownedAction struct {
 // an open file.
 type Acquisition struct {
 	Call  *ssa.Call
-	Value ssa.Value    // the thing to release
+	Value ssa.Value    // the thing to release, or nil if the call is a statement that ignores each result
 	Err   *ssa.Extract // the error of the call, or nil if the code ignores it
-	// unused is true if the code does not use the value.
+	// Unused is true if the code does not use the value.
 	Unused    bool
 	Releases  []ownedAction
 	Transfers []ownedAction
@@ -361,7 +361,10 @@ func (a Acquisition) AnalyzeLeak(fn *ssa.Function) leakOutcome {
 // release after a step from one block to the next: the call failed, or it gave a
 // nil value.
 func (a Acquisition) NothingAfter() func(from, to *ssa.BasicBlock) bool {
-	nothing := slices.Concat(a.Nothing, NilCheckEdges(a.Value, true))
+	nothing := slices.Clone(a.Nothing)
+	if a.Value != nil {
+		nothing = append(nothing, NilCheckEdges(a.Value, true)...)
+	}
 	if a.Err != nil {
 		nothing = append(nothing, FailedEdges(a.Err)...)
 	}
