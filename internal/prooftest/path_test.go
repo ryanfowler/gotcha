@@ -3045,6 +3045,111 @@ func show(name, mode string) {
 	}
 }
 `},
+	// The package shows each client of the field, and the request of the helper.
+	{name: "bodyfield", rule: report.RuleHTTPBodyLeak, shows: "file", code: `
+type api struct {
+	client *http.Client
+	url    string
+}
+
+func newAPI(url string) *api {
+	return &api{client: &http.Client{Transport: &http.Transport{MaxIdleConns: 1}}, url: url}
+}
+
+func demo() {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, r.Method) }))
+	defer server.Close()
+	defer http.DefaultClient.CloseIdleConnections()
+	newAPI(server.URL).ask()
+}
+
+func (a *api) send(req *http.Request) (*http.Response, error) {
+	req.Header.Set("Accept", "text/plain")
+	return a.client.Do(req)
+}
+
+func (a *api) ask() error {
+	req, err := http.NewRequest("GET", a.url, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := a.send(req)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode == 200 {
+		return nil
+	}
+	return resp.Body.Close()
+}
+`},
+	// The time limit of the client closes the connection of an open body.
+	{name: "bodyfieldlimit", rule: report.RuleHTTPBodyLeak, code: `
+type api struct{ client *http.Client }
+
+func (a *api) limit() {
+	set := func() { a.client.Timeout = 50 * time.Millisecond }
+	set()
+}
+
+func demo() {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, r.Method) }))
+	defer server.Close()
+	defer http.DefaultClient.CloseIdleConnections()
+	a := &api{&http.Client{Transport: &http.Transport{}}}
+	a.limit()
+	a.ask(server.URL)
+	time.Sleep(200 * time.Millisecond)
+}
+
+func (a *api) ask(url string) { _, _ = a.client.Get(url) }
+`},
+	{name: "bodydefaultlimit", rule: report.RuleHTTPBodyLeak, code: `
+func demo() {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, r.Method) }))
+	defer server.Close()
+	defer http.DefaultClient.CloseIdleConnections()
+	http.DefaultClient.Timeout = 50 * time.Millisecond
+	defer func() { http.DefaultClient.Timeout = 0 }()
+	ask(server.URL)
+	time.Sleep(200 * time.Millisecond)
+}
+
+func ask(url string) { _, _ = http.Get(url) }
+`},
+	// The response does not come over the network.
+	{name: "bodydefaulttransport", rule: report.RuleHTTPBodyLeak, code: `
+type memory struct{}
+
+func (memory) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}")), Request: req}, nil
+}
+
+func init() { http.DefaultTransport = memory{} }
+
+func demo() { ask("http://localhost/") }
+
+func ask(url string) { _, _ = http.Get(url) }
+`},
+	{name: "bodymemory", rule: report.RuleHTTPBodyLeak, code: `
+type memory struct{}
+
+func (memory) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}")), Request: req}, nil
+}
+
+type api struct{ client *http.Client }
+
+func demo() {
+	a := &api{&http.Client{}}
+	for _, b := range []*api{a} {
+		b.client.Transport = memory{}
+	}
+	a.ask("http://localhost/")
+}
+
+func (a *api) ask(url string) { _, _ = a.client.Get(url) }
+`},
 }
 
 // pathFile is the file of a case.
