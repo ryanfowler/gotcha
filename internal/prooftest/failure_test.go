@@ -3774,6 +3774,42 @@ spoil(&other)
 h := holder{fn: failing{}.work}
 setUnless(on, &h)
 `, "h.fn()"),
+	// A function makes the object.
+	fieldCase("sfieldnew", "", `
+b := newBox(failing{})
+`, "b.w.work()"),
+	fieldCase("sfieldnewgood", occurs, `
+b := newBox(good{})
+`, "b.w.work()"),
+	fieldCase("sfieldnewerror", "", `
+b, err := openBox(failing{})
+if err != nil {
+	return f.Close()
+}
+act := b.w.work
+`, "act()"),
+	fieldCase("sfieldnewerrorgood", occurs, `
+b, err := openBox(good{})
+if err != nil {
+	return f.Close()
+}
+act := b.w.work
+`, "act()"),
+	fieldCase("sfieldnewtwice", "", `
+b := defaultBox()
+spoilWorker(b)
+`, "b.w.work()"),
+	fieldCase("sfieldnewtwicegood", occurs, `
+b := newBox(failing{})
+setWorker(b)
+`, "b.w.work()"),
+	fieldCase("sfieldnewdefault", occurs, `
+b := defaultBox()
+`, "b.w.work()"),
+	fieldCase("sfieldnewother", occurs, `
+a, b := newBox(good{}), newBox(good{})
+spoilWorker(a)
+`, "b.w.work()"),
 	// The change is after the call.
 	successCase("sfieldspoilafter", occurs, fieldObjects, `
 h := holder{fn: good{}.work}
@@ -3927,6 +3963,23 @@ func spoilLater(h *holder) {
 }
 
 func spoilWorker(b *box) { b.w = failing{} }
+
+func newBox(w worker) *box { return &box{w: w} }
+
+func openBox(w worker) (*box, error) {
+	if !on {
+		return nil, errTwo
+	}
+	b := new(box)
+	b.w = w
+	return b, nil
+}
+
+func defaultBox() *box {
+	b := newBox(failing{})
+	setWorker(b)
+	return b
+}
 
 func same(h holder) holder { return h }
 `

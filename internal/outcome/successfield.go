@@ -87,16 +87,12 @@ func inField(v ssa.Value) []ssa.Value {
 				continue
 			}
 		case *ssa.UnOp:
-			object, inObject := objectAt(x.X, path)
-			if object != nil && x.Op == token.MUL {
-				stores, known := storesTo(object, inObject, 0)
+			if object, inObject := objectAt(x.X, path); object != nil && x.Op == token.MUL {
+				stores, known := storesOf(object, inObject, 0)
 				if !known {
 					return nil
 				}
-				for _, s := range stores {
-					if !comesBefore(s.at, x) || s.isReplaced(stores, x) {
-						continue
-					}
+				for _, s := range lastBefore(stores, x) {
 					from := in
 					for _, call := range s.calls {
 						if from = from.enter(call); from == nil {
@@ -116,17 +112,61 @@ func inField(v ssa.Value) []ssa.Value {
 	return values
 }
 
-// objectAt returns the variable of a function that has the field at addr, and the path in it to the part of the field with the path. It
-// returns nil for a different address.
-func objectAt(addr ssa.Value, path []int) (*ssa.Alloc, []int) {
+// objectAt returns the object that has the field at addr, and the path in it to the part of the field with the path. The object is a
+// variable of the function, or the result of a call. It is nil for a different address.
+func objectAt(addr ssa.Value, path []int) (ssa.Value, []int) {
 	for {
-		field, ok := addr.(*ssa.FieldAddr)
-		if !ok {
-			object, _ := addr.(*ssa.Alloc)
-			return object, path
+		switch x := addr.(type) {
+		case *ssa.FieldAddr:
+			addr, path = x.X, append([]int{x.Field}, path...)
+		case *ssa.Alloc, *ssa.Call, *ssa.Extract:
+			return x, path
+		default:
+			return nil, nil
 		}
-		addr, path = field.X, append([]int{field.Field}, path...)
 	}
+}
+
+// storesOf is storesTo for an object of objectAt. It also returns the stores of the constructor that made the object.
+func storesOf(object ssa.Value, path []int, depth int) (stores []storeTo, known bool) {
+	if stores, known = storesTo(object, path, depth); !known {
+		return nil, false
+	}
+	call, index := (*ssa.Call)(nil), 0
+	switch x := object.(type) {
+	case *ssa.Alloc:
+		return stores, true
+	case *ssa.Call:
+		call = x
+	case *ssa.Extract:
+		call, _ = x.Tuple.(*ssa.Call)
+		index = x.Index
+	}
+	if call == nil {
+		return nil, false
+	}
+	callee := call.Call.StaticCallee()
+	if callee == nil || len(callee.Blocks) == 0 || callee.Recover != nil || depth >= maxFieldCalls {
+		return nil, false
+	}
+	for _, ret := range returnsOf(callee) {
+		result := ret.Results[index]
+		if engine.IsNilConst(result) {
+			continue
+		}
+		made, inMade := objectAt(result, path)
+		if made == nil {
+			return nil, false
+		}
+		inner, ok := storesOf(made, inMade, depth+1)
+		if !ok {
+			return nil, false
+		}
+		for _, s := range lastBefore(inner, ret) {
+			stores = append(stores, storeTo{s.value, s.path, call, false, append([]*ssa.Call{call}, s.calls...)})
+		}
+	}
+	return stores, true
 }
 
 // returnsOf returns the return statements of fn.
@@ -150,11 +190,18 @@ type storeTo struct {
 	calls  []*ssa.Call // the calls from that function to the function of the store
 }
 
-// isReplaced reports whether a later one of the stores always replaces the value before the instruction end.
-func (s storeTo) isReplaced(stores []storeTo, end ssa.Instruction) bool {
-	return slices.ContainsFunc(stores, func(later storeTo) bool {
-		return later.always && later.at != s.at && engine.Dominates(s.at, later.at) && engine.Dominates(later.at, end)
-	})
+// lastBefore returns the stores whose value the part can have at the instruction end: they come before it, and none of the later ones always
+// replaces their value.
+func lastBefore(stores []storeTo, end ssa.Instruction) []storeTo {
+	var last []storeTo
+	for _, s := range stores {
+		if comesBefore(s.at, end) && !slices.ContainsFunc(stores, func(later storeTo) bool {
+			return later.always && later.at != s.at && engine.Dominates(s.at, later.at) && engine.Dominates(later.at, end)
+		}) {
+			last = append(last, s)
+		}
+	}
+	return last
 }
 
 // comesBefore reports whether a run can get from the instruction first to the instruction second of the same function.
@@ -195,6 +242,10 @@ func storesTo(addr ssa.Value, path []int, depth int) (stores []storeTo, known bo
 			known = add(storesByCall(x, addr, path, depth))
 		case *ssa.MakeClosure:
 			known = add(storesByLiteral(x, addr, path, depth))
+		case *ssa.Return:
+			// The caller gets an object that this function made only after each instruction of the function.
+			object, _ := objectAt(addr, nil)
+			known = object != nil
 		}
 		if !known {
 			return nil, false
@@ -229,7 +280,7 @@ func copiesIn(addr ssa.Value, path []int, depth int) (copies []ssa.Value, known 
 	if object == nil {
 		return nil, false
 	}
-	stores, known := storesTo(object, inObject, depth)
+	stores, known := storesOf(object, inObject, depth)
 	if !known || len(stores) != 1 || len(stores[0].calls) > 0 {
 		return nil, false
 	}
