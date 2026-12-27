@@ -102,14 +102,14 @@ func zeroFields(v ssa.Value, call *ssa.Call, steps int) (fields []zeroField) {
 			for _, use := range *ref.Referrers() {
 				if store, ok := use.(*ssa.Store); ok && store.Addr == ref {
 					stores[field] = append(stores[field], store)
-				} else if !inspect.OnlyLoads(use) {
+				} else if !engine.OnlyLoads(use) {
 					hidden[field] = true
 				}
 			}
 		default:
 			// A different user of the struct, such as a query, can also set the fields. An assignment of a zero value
 			// can then have the purpose that gorm ignores the field.
-			if !inspect.OnlyLoads(ref) && !onlyPasses(ref, call) && inspect.CanFollow(ref, call) {
+			if !engine.OnlyLoads(ref) && !onlyPasses(ref, call) && inspect.CanFollow(ref, call) {
 				return nil
 			}
 		}

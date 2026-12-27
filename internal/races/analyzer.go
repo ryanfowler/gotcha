@@ -140,12 +140,13 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
 			c := &checker{
-				pass:   pass,
-				cfg:    cfg,
-				prog:   prog,
-				locks:  make(map[*ssa.Function]*lockset.FuncAccesses),
-				orders: newOrders(pass, prog),
-				doubts: make(map[doubtKey]*doubt),
+				pass:       pass,
+				cfg:        cfg,
+				prog:       prog,
+				locks:      make(map[*ssa.Function]*lockset.FuncAccesses),
+				orders:     newOrders(pass, prog),
+				doubts:     make(map[doubtKey]*doubt),
+				fieldTests: make(map[*ssa.Function]bool),
 				summaryState: summaryState{
 					flows:       make(map[*ssa.Function]*flow),
 					summaries:   make(map[summaryKey]*summary),
@@ -238,8 +239,9 @@ type checker struct {
 	infos  map[*ssa.Function]*lockset.FuncInfo // nil if the pass makes only facts
 	orders *orders
 	// outcomes is nil if the pass makes only facts. doubts keeps its answers; see doubtAt.
-	outcomes *outcome.Results
-	doubts   map[doubtKey]*doubt
+	outcomes   *outcome.Results
+	doubts     map[doubtKey]*doubt
+	fieldTests map[*ssa.Function]bool // see testsField
 	// setters holds the functions that give each field a value; see setElsewhere. It is nil before the first use.
 	setters map[engine.FieldKey][]*ssa.Function
 

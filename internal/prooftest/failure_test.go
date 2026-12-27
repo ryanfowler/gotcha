@@ -1085,6 +1085,497 @@ if err := (&srv{ended(), nil}).run(); err != nil {
 	return err
 }
 `),
+	// The conditions on the way to the failure exclude each other.
+	failureCase("failsmopposite", "", `
+func stat() error { _, err := os.Stat("missing"); return err }
+
+var count int
+
+func run(x *int) error {
+	if x == nil {
+		count++
+	}
+	if x != nil && x == nil {
+		return stat()
+	}
+	return nil
+}
+`, `
+if err := run(nil); err != nil {
+	return err
+}
+`),
+	failureCase("failsmflag", "", `
+func stat() error { _, err := os.Stat("missing"); return err }
+
+var count int
+
+type o struct{ on bool }
+
+func run(p o) error {
+	if p.on {
+		count++
+	}
+	if p.on {
+		return nil
+	}
+	if p.on {
+		return stat()
+	}
+	return nil
+}
+`, `
+if err := run(o{count > 0}); err != nil {
+	return err
+}
+`),
+	failureCase("failsmflagcall", "", `
+func stat() error { _, err := os.Stat("missing"); return err }
+func run() error {
+	info, err := os.Stat(".")
+	if err != nil {
+		return nil
+	}
+	dir := info.IsDir()
+	if dir {
+		return nil
+	}
+	if dir {
+		return stat()
+	}
+	return nil
+}
+`, `
+if err := run(); err != nil {
+	return err
+}
+`),
+	failureCase("failsmnumber", "", `
+func stat() error { _, err := os.Stat("missing"); return err }
+func run() error {
+	info, err := os.Stat(".")
+	if err != nil {
+		return nil
+	}
+	n := info.Size()
+	if n < 5 {
+		return nil
+	}
+	if n == 3 {
+		return stat()
+	}
+	return nil
+}
+`, `
+if err := run(); err != nil {
+	return err
+}
+`),
+	failureCase("failsmsize", occurs, `
+func stat() error { _, err := os.Stat("missing"); return err }
+func run() error {
+	info, err := os.Stat(".")
+	if err != nil {
+		return nil
+	}
+	n := info.Size()
+	if n < 1 {
+		return nil
+	}
+	if n > 3 {
+		return stat()
+	}
+	return nil
+}
+`, `
+if err := run(); err != nil {
+	return err
+}
+`),
+	failureCase("failsmerrtwice", "", `
+func stat() error { _, err := os.Stat("missing"); return err }
+func run() error {
+	_, err := os.Stat("missing")
+	if err != nil {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`, `
+if err := run(); err != nil {
+	return err
+}
+`),
+	failureCase("failsmerrother", occurs, `
+func stat() error { _, err := os.Stat("missing"); return err }
+
+var count int
+
+func run() error {
+	_, err := os.Stat("missing")
+	if err == nil {
+		count++
+	}
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`, `
+if err := run(); err != nil {
+	return err
+}
+`),
+	failureCase("failsmerrreset", "", `
+func stat() error { _, err := os.Stat("missing"); return err }
+func run() error {
+	_, err := os.Stat("missing")
+	failed := err != nil
+	if failed {
+		return nil
+	}
+	if failed {
+		return err
+	}
+	return nil
+}
+`, `
+if err := run(); err != nil {
+	return err
+}
+`),
+	failureCase("failsmasync", "", `
+func stat() error { _, err := os.Stat("missing"); return err }
+func run() error {
+	var err error
+	func() { _, err = os.Stat("missing") }()
+	if err != nil {
+		err = nil
+	}
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`, `
+if err := run(); err != nil {
+	return err
+}
+`),
+	failureCase("failsmstatus", "", `
+func stat() error { _, err := os.Stat("missing"); return err }
+func run() error {
+	resp, err := http.Get("http://127.0.0.1:1/")
+	if err != nil {
+		return nil
+	}
+	resp.Body.Close()
+	if resp.StatusCode == 200 {
+		return nil
+	}
+	if resp.StatusCode == 200 {
+		return stat()
+	}
+	return nil
+}
+`, `
+if err := run(); err != nil {
+	return err
+}
+`),
+	failureCase("failsmstatus1xx", "", `
+func stat() error { _, err := os.Stat("missing"); return err }
+func run() error {
+	resp, err := http.Get("http://127.0.0.1:1/")
+	if err != nil {
+		return nil
+	}
+	resp.Body.Close()
+	if resp.StatusCode < 200 {
+		return stat()
+	}
+	return nil
+}
+`, `
+if err := run(); err != nil {
+	return err
+}
+`),
+	failureCase("failsmswitch", "", `
+func stat() error { _, err := os.Stat("missing"); return err }
+func run(m string) error {
+	if m != "a" {
+		return nil
+	}
+	switch m {
+	case "b":
+		return stat()
+	}
+	return nil
+}
+`, `
+if err := run("b"); err != nil {
+	return err
+}
+`),
+	failureCase("failsmseen", "", `
+func stat() error { _, err := os.Stat("missing"); return err }
+func run(l []string) error {
+	seen := false
+	for _, x := range l {
+		if x == "" {
+			continue
+		}
+		if seen {
+			return stat()
+		}
+	}
+	return nil
+}
+`, `
+if err := run([]string{"a", "b"}); err != nil {
+	return err
+}
+`),
+	failureCase("failsmliteral", "", `
+func stat() error               { _, err := os.Stat("missing"); return err }
+func each(f func() error) error { return f() }
+func run(on bool) error {
+	return each(func() error {
+		if on {
+			return nil
+		}
+		if on {
+			return stat()
+		}
+		return nil
+	})
+}
+`, `
+if err := run(true); err != nil {
+	return err
+}
+`),
+	failureCase("failsmcaller", "", `
+func stat() error { _, err := os.Stat("missing"); return err }
+func in(x *int) error {
+	if x != nil && x == nil {
+		return stat()
+	}
+	return nil
+}
+func run() error {
+	if err := in(new(int)); err != nil {
+		return err
+	}
+	return nil
+}
+`, `
+if err := run(); err != nil {
+	return err
+}
+`),
+	// An earlier condition examined the same error.
+	failureCase("failsmcallersecond", "", `
+func stat() error { _, err := os.Stat("missing"); return err }
+func run() error {
+	err := stat()
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+`, `
+if err := run(); err != nil {
+	return err
+}
+`),
+	failureCase("failsmistwice", "", `
+func stat() error { _, err := os.Stat("missing"); return err }
+func wrap() error {
+	if err := stat(); err != nil {
+		return fmt.Errorf("a: %w", err)
+	}
+	return nil
+}
+func run() error {
+	err := wrap()
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return stat()
+	}
+	return nil
+}
+`, `
+if err := run(); err != nil {
+	return err
+}
+`),
+	failureCase("failsmisafter", occurs, `
+func stat() error { _, err := os.Stat("missing"); return err }
+func wrap() error {
+	if err := stat(); err != nil {
+		return fmt.Errorf("a: %w", err)
+	}
+	return nil
+}
+func run() error {
+	err := wrap()
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+`, `
+if err := run(); err != nil {
+	return err
+}
+`),
+	failureCase("failsmisother", occurs, `
+func stat() error { _, err := os.Stat("missing"); return err }
+func wrap() error {
+	if err := stat(); err != nil {
+		return fmt.Errorf("a: %w", err)
+	}
+	return nil
+}
+func run() error {
+	err := wrap()
+	if errors.Is(err, os.ErrPermission) {
+		return nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+`, `
+if err := run(); err != nil {
+	return err
+}
+`),
+	failureCase("failsmnever", "", `
+func stat() error { _, err := os.Stat("missing"); return err }
+func wrap() error {
+	if err := stat(); err != nil {
+		return fmt.Errorf("a: %w", err)
+	}
+	return nil
+}
+func run() error {
+	err := wrap()
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
+}
+`, `
+if err := run(); err != nil {
+	return err
+}
+`),
+	failureCase("failsmneverother", "", `
+func stat() error { _, err := os.Stat("missing"); return err }
+func wrap() error {
+	if err := stat(); err != nil {
+		return fmt.Errorf("a: %w", err)
+	}
+	return nil
+}
+func run() error {
+	err := wrap()
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
+}
+`, `
+if err := run(); err != nil {
+	return err
+}
+`),
+	// The loop possibly has no iteration.
+	failureCase("failsmloopempty", "", `
+func run(l []string) error {
+	for _, p := range l {
+		if _, err := os.Stat(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+`, `
+if err := run(nil); err != nil {
+	return err
+}
+`),
+	failureCase("failsmlooptested", "", `
+func stat() error { _, err := os.Stat("missing"); return err }
+func run(l []string) error {
+	if len(l) > 0 {
+		return nil
+	}
+	for range l {
+		return stat()
+	}
+	return nil
+}
+`, `
+if err := run([]string{"a"}); err != nil {
+	return err
+}
+`),
+	failureCase("failsmloopafter", occurs, `
+func stat() error { _, err := os.Stat("missing"); return err }
+
+var count int
+
+func run(l []string) error {
+	for range l {
+		count++
+	}
+	return stat()
+}
+`, `
+if err := run(nil); err != nil {
+	return err
+}
+`),
+	failureCase("failsmloopboth", occurs, `
+func stat() error { _, err := os.Stat("missing"); return err }
+func run(l []string) error {
+	for range l {
+		if err := stat(); err != nil {
+			return err
+		}
+	}
+	return stat()
+}
+`, `
+if err := run(nil); err != nil {
+	return err
+}
+`),
 }
 
 const occurs = "file"

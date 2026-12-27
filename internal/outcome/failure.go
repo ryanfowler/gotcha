@@ -52,11 +52,15 @@ type failures struct {
 	kept       keptErrors // the errors that it assigns to fields
 
 	// asked has the answers of canFail after the end of examine, or is nil. The rules use it and tested at the same time.
-	mu    sync.Mutex
-	asked map[*ssa.CallCommon]bool
+	mu         sync.Mutex
+	asked      map[*ssa.CallCommon]bool
+	conditions sync.Map // *ssa.Function to relation; see conditionsOf
 	// tested has the places that the conditions of a function examine.
 	tested map[*ssa.Function]map[place]bool
 }
+
+// isComplete reports whether the facts do not change anymore.
+func (f *failures) isComplete() bool { return f.asked != nil }
 
 func (f *failures) export(pass *analysis.Pass) {
 	for fn, ways := range f.ways {
@@ -90,7 +94,10 @@ func exported(given []facts.GivenError) []facts.GivenError {
 
 // examine finds the facts about the functions of the package, and about the wrappers and the instances that they call.
 func (f *failures) examine(r *Results) {
-	defer func() { f.asked = make(map[*ssa.CallCommon]bool) }()
+	defer func() {
+		f.asked = make(map[*ssa.CallCommon]bool)
+		r.last.Store(nil) // its answers can be about facts that were not complete
+	}()
 	f.r = r
 	f.ways = make(map[*ssa.Function][]facts.FailureWay)
 	f.always = make(map[*ssa.Function]*facts.AlwaysFails)
@@ -493,7 +500,7 @@ func (r *Results) failureStep(branch *ssa.If) (step int, ok bool) {
 // neverNil reports whether the error v is never nil in block b.
 func (f *failures) neverNil(v ssa.Value, b *ssa.BasicBlock) bool {
 	w := &view{f: f, fn: b.Parent(), allows: func(facts.FailureNeed) bool { return false }}
-	return (&runs{view: w, fn: b.Parent()}).neverNilAt(v, step{b, ""})
+	return (&runs{view: w, fn: b.Parent()}).neverNilAt(v, step{block: b})
 }
 
 // nilTest returns the test of an error for nil of branch. isFirst reports whether the function takes the first step if the error is nil.

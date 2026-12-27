@@ -184,38 +184,11 @@ func valueAfter(v ssa.Value, from, to *ssa.BasicBlock) constant.Value {
 		if !ok || x.Index != 0 || to.Dominates(from) {
 			return nil
 		}
-		if rng, ok := next.Iter.(*ssa.Range); ok && hasEntry(rng) {
+		if rng, ok := next.Iter.(*ssa.Range); ok && engine.HasEntry(rng) {
 			return constant.MakeBool(true)
 		}
 	}
 	return nil
-}
-
-// hasEntry reports whether the map of rng always has an entry when the loop starts: the
-// function makes the map, adds an entry, and gives the map to no code that can remove it.
-func hasEntry(rng *ssa.Range) bool {
-	m, ok := rng.X.(*ssa.MakeMap)
-	if !ok {
-		return false
-	}
-	added := false
-	for _, use := range *m.Referrers() {
-		switch x := use.(type) {
-		case *ssa.DebugRef, *ssa.Lookup, *ssa.Range:
-		case *ssa.MapUpdate:
-			if x.Map != m || x.Value == m {
-				return false
-			}
-			added = added || engine.Dominates(x, rng)
-		case *ssa.Call:
-			if b, ok := x.Call.Value.(*ssa.Builtin); !ok || b.Name() != "len" {
-				return false
-			}
-		default:
-			return false
-		}
-	}
-	return added
 }
 
 // waitName matches the names of functions that can wait for other goroutines.
@@ -469,7 +442,7 @@ func StoppingErrors(fn *ssa.Function) []int {
 func ReturnsFailure(ret *ssa.Return) bool {
 	if n := len(ret.Results); n > 0 && IsError(ret.Results[n-1].Type()) {
 		err := engine.ReturnedValue(ret, n-1)
-		return !engine.IsNilConst(err) && (IsNewError(err) || ErrorGlobal(err) != nil || IsAfterFailure(ret.Block()))
+		return !engine.IsNilConst(err) && (IsNewError(err) || engine.ErrorGlobal(err) != nil || IsAfterFailure(ret.Block()))
 	}
 	return IsAfterFailure(ret.Block())
 }

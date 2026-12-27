@@ -82,7 +82,7 @@ func (u *clientUses) add(instr ssa.Instruction) {
 		if field, ok := engine.FieldVar(x); ok && holdsClient(field.Type()) {
 			u.fields[field.Origin()] = append(u.fields[field.Origin()], x)
 		}
-		if slices.ContainsFunc(*x.Referrers(), func(use ssa.Instruction) bool { return !OnlyLoads(use) }) {
+		if slices.ContainsFunc(*x.Referrers(), func(use ssa.Instruction) bool { return !engine.OnlyLoads(use) }) {
 			u.changes(x.X)
 		}
 	case *ssa.UnOp:
@@ -339,7 +339,7 @@ func (s *clientSearch) setting(addr *ssa.FieldAddr) {
 		store, ok := use.(*ssa.Store)
 		switch {
 		case !ok:
-			s.unknown = s.unknown || field.Name() == "Transport" || !OnlyLoads(use)
+			s.unknown = s.unknown || field.Name() == "Transport" || !engine.OnlyLoads(use)
 		case field.Name() == "Transport":
 			s.unknown = s.unknown || !isNetworkTransport(store.Val)
 		default:

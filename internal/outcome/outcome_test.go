@@ -5,49 +5,76 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"maps"
+	"slices"
 	"testing"
 
 	"golang.org/x/tools/go/ssa"
 	"golang.org/x/tools/go/ssa/ssautil"
 )
 
+// namedNode is a Node with names for the next nodes.
+type namedNode struct {
+	Kind Kind
+	End  bool
+	Next []string
+}
+
 func TestSure(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
-		nodes map[string]*Node[string]
+		nodes map[string]*namedNode
 		want  bool // for the node "start"
 	}{
-		{"end", map[string]*Node[string]{"start": {End: true}}, true},
-		{"nothing", map[string]*Node[string]{"start": {}}, false},
-		{"any", map[string]*Node[string]{"start": {Next: []string{"no", "yes"}}, "no": {}, "yes": {End: true}}, true},
-		{"all", map[string]*Node[string]{"start": {Kind: All, Next: []string{"no", "yes"}}, "no": {}, "yes": {End: true}}, false},
-		{"all sides", map[string]*Node[string]{"start": {Kind: All, Next: []string{"a", "b"}}, "a": {End: true}, "b": {End: true}}, true},
-		{"first", map[string]*Node[string]{"start": {Kind: First, Next: []string{"yes", "no"}}, "no": {}, "yes": {End: true}}, true},
-		{"second", map[string]*Node[string]{"start": {Kind: First, Next: []string{"no", "yes"}}, "no": {}, "yes": {End: true}}, false},
-		{"only the second is possible", map[string]*Node[string]{"start": {Kind: First, Next: []string{"yes"}}, "yes": {End: true}}, true},
-		{"in the loop", map[string]*Node[string]{
+		{"end", map[string]*namedNode{"start": {End: true}}, true},
+		{"nothing", map[string]*namedNode{"start": {}}, false},
+		{"any", map[string]*namedNode{"start": {Next: []string{"no", "yes"}}, "no": {}, "yes": {End: true}}, true},
+		{"all", map[string]*namedNode{"start": {Kind: All, Next: []string{"no", "yes"}}, "no": {}, "yes": {End: true}}, false},
+		{"all sides", map[string]*namedNode{"start": {Kind: All, Next: []string{"a", "b"}}, "a": {End: true}, "b": {End: true}}, true},
+		{"first", map[string]*namedNode{"start": {Kind: First, Next: []string{"yes", "no"}}, "no": {}, "yes": {End: true}}, true},
+		{"second", map[string]*namedNode{"start": {Kind: First, Next: []string{"no", "yes"}}, "no": {}, "yes": {End: true}}, false},
+		{"only the second is possible", map[string]*namedNode{"start": {Kind: First, Next: []string{"yes"}}, "yes": {End: true}}, true},
+		{"in the loop", map[string]*namedNode{
 			"start": {Kind: Loop, Next: []string{"body", "after"}}, "body": {Next: []string{"start", "yes"}}, "yes": {End: true}, "after": {},
 		}, true},
-		{"after the loop", map[string]*Node[string]{
+		{"after the loop", map[string]*namedNode{
 			"start": {Kind: Loop, Next: []string{"body", "after"}}, "body": {Next: []string{"start"}}, "after": {End: true},
 		}, true},
-		{"the loop prevents it", map[string]*Node[string]{
+		{"the loop prevents it", map[string]*namedNode{
 			"start": {Kind: Loop, Next: []string{"body", "after"}}, "body": {}, "after": {End: true},
 		}, false},
-		{"the loop possibly prevents it", map[string]*Node[string]{
+		{"the loop possibly prevents it", map[string]*namedNode{
 			"start": {Kind: Loop, Next: []string{"body", "after"}}, "body": {Kind: All, Next: []string{"start", "no"}}, "no": {}, "after": {End: true},
 		}, false},
-		{"two loops", map[string]*Node[string]{
+		{"two loops", map[string]*namedNode{
 			"start": {Kind: Loop, Next: []string{"inner", "after"}}, "inner": {Kind: Loop, Next: []string{"body", "start"}},
 			"body": {Next: []string{"inner"}}, "after": {End: true},
 		}, true},
-		{"the inner loop prevents it", map[string]*Node[string]{
+		{"the inner loop prevents it", map[string]*namedNode{
 			"start": {Kind: Loop, Next: []string{"inner", "after"}}, "inner": {Kind: Loop, Next: []string{"no", "start"}}, "no": {}, "after": {End: true},
 		}, false},
-		{"a cycle without an end", map[string]*Node[string]{"start": {Next: []string{"start"}}}, false},
+		{"a loop that possibly has no iteration", map[string]*namedNode{
+			"start": {Kind: Ends, Next: []string{"yes", "after"}}, "yes": {End: true}, "after": {},
+		}, false},
+		{"after a loop that possibly has no iteration", map[string]*namedNode{
+			"start": {Kind: Ends, Next: []string{"body", "after"}}, "body": {Next: []string{"start"}}, "after": {End: true},
+		}, true},
+		{"on each way through such a loop", map[string]*namedNode{
+			"start": {Kind: Ends, Next: []string{"yes", "after"}}, "yes": {End: true}, "after": {End: true},
+		}, true},
+		{"a cycle without an end", map[string]*namedNode{"start": {Next: []string{"start"}}}, false},
 	} {
-		if got := Sure(tc.nodes)["start"]; got != tc.want {
+		names := slices.Sorted(maps.Keys(tc.nodes))
+		nodes := make([]Node, len(names))
+		for i, name := range names {
+			n := tc.nodes[name]
+			nodes[i] = Node{Kind: n.Kind, End: n.End}
+			for _, next := range n.Next {
+				nodes[i].Next = append(nodes[i].Next, slices.Index(names, next))
+			}
+		}
+		if got := Sure(nodes)[slices.Index(names, "start")]; got != tc.want {
 			t.Errorf("%s: got %t, want %t", tc.name, got, tc.want)
 		}
 	}

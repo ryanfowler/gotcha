@@ -35,7 +35,8 @@ func systemErrors(fn *ssa.Function) []facts.GivenError {
 	}) {
 		return given // it gets no path
 	}
-	given = append(given, facts.GivenError{Name: notExist, In: facts.InSystemError}, facts.GivenError{Name: permission, In: facts.InSystemError})
+	given = append(given,
+		facts.GivenError{Name: notExist, In: facts.InSystemError}, facts.GivenError{Name: permission, In: facts.InSystemError})
 	switch fn.Name() {
 	case "Mkdir", "Mkdirat", "Link", "Linkat", "Symlink", "Symlinkat", "Mknod":
 		given = append(given, facts.GivenError{Name: exists, In: facts.InSystemError})
@@ -45,11 +46,15 @@ func systemErrors(fn *ssa.Function) []facts.GivenError {
 
 // errorName returns the name of the error that a package variable holds.
 func errorName(variable *ssa.Global) string {
-	path := variable.Pkg.Pkg.Path()
+	return errorNameIn(variable.Pkg.Pkg.Path(), variable.Name())
+}
+
+// errorNameIn is errorName for the variable name of the package with the path.
+func errorNameIn(path, name string) string {
 	if path == "os" || path == "io/fs" || path == "internal/oserror" {
-		return variable.Name()
+		return name
 	}
-	return path + "." + variable.Name()
+	return path + "." + name
 }
 
 // updateGiven looks for errors that fn can give, and reports whether it found a new one.
@@ -415,6 +420,9 @@ func (t errorTest) finds() facts.Wrapping {
 
 // targetName returns the name of the error that the test looks for, or "".
 func (t errorTest) targetName() string {
+	if t.finding != "" {
+		return t.finding
+	}
 	switch t.name {
 	case "IsNotExist":
 		return notExist

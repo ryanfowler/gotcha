@@ -181,7 +181,7 @@ func given(n int) { run(func() { println(n) }) }
 		if _, got := SoleCallOf(closure).(*ssa.Defer); got != want.soleDefer {
 			t.Errorf("%s: SoleCallOf finds a defer statement: %t, want %t", name, got, want.soleDefer)
 		}
-		if got := OnlyDeferred(closure); got != want.onlyDeferred {
+		if got := engine.OnlyDeferred(closure); got != want.onlyDeferred {
 			t.Errorf("%s: OnlyDeferred = %t, want %t", name, got, want.onlyDeferred)
 		}
 		if got := SoleCall(closure.Fn.(*ssa.Function)) != nil; got != want.soleCall {

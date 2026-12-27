@@ -155,7 +155,7 @@ func checkSlot(c *inspect.Checker, fn *ssa.Function, s slot) {
 		return // other code releases the slot
 	}
 	blocked := func(from, to *ssa.BasicBlock) bool { return slices.Contains(s.failed, inspect.Edge{from, to}) }
-	leak, _, _ := a.SearchLeak(s.block, s.start, nil, nil, blocked)
+	leak, _, _ := a.SearchLeak(s.block, s.start, nil, blocked)
 	if leak == nil {
 		return
 	}
@@ -213,7 +213,7 @@ func (s slot) releasedBy(instr ssa.Instruction) (direct, ok bool) {
 	case *ssa.Select:
 		return false, slices.ContainsFunc(x.States, func(state *ssa.SelectState) bool { return state.Dir == types.RecvOnly && same(state.Chan) })
 	case *ssa.MakeClosure:
-		return false, s.releasedIn(x.Fn.(*ssa.Function)) && !inspect.OnlyDeferred(x)
+		return false, s.releasedIn(x.Fn.(*ssa.Function)) && !engine.OnlyDeferred(x)
 	case *ssa.Return:
 		return false, slices.ContainsFunc(x.Results, same)
 	case *ssa.Store:

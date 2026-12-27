@@ -40,7 +40,7 @@ func (f *failures) updateWays(fn *ssa.Function) bool {
 		}
 		return true
 	}
-	if !s.canFail() {
+	if !s.findFailure() {
 		return false
 	}
 	type search struct {
@@ -49,6 +49,11 @@ func (f *failures) updateWays(fn *ssa.Function) bool {
 	}
 	var searches []search
 	first := s
+	find := func(needs []facts.FailureNeed, way func(s *runs) bool) bool {
+		s := &runs{view: &view{f: f, fn: fn, wider: first.known}, fn: fn, needs: needs, steps: first.steps, sources: first.sources}
+		s.allows = s.has
+		return way(s)
+	}
 	works := func(needs []facts.FailureNeed) bool {
 		for _, old := range searches {
 			if slices.Equal(needs, old.needs) {
@@ -58,19 +63,19 @@ func (f *failures) updateWays(fn *ssa.Function) bool {
 		if len(searches) >= maxFailureSearches {
 			return false
 		}
-		s := &runs{view: &view{f: f, fn: fn, wider: first.known}, fn: fn, needs: needs, steps: first.steps, sources: first.sources}
-		s.allows = s.has
-		can := s.canFail()
+		can := find(needs, (*runs).findFailure)
 		searches = append(searches, search{needs, can})
 		return can
 	}
-	if works(nil) {
+	// isPossible reports whether the conditions on the way do not exclude each other.
+	isPossible := func(needs []facts.FailureNeed) bool { return find(needs, (*runs).isPossible) }
+	if works(nil) && isPossible(nil) {
 		f.ways[fn] = []facts.FailureWay{{}}
 		return true
 	}
 	// The search stopped at the first failure. The calls after it can have other conditions.
-	s.reach(fn.Blocks[0], 0, func(instr ssa.Instruction) bool {
-		s.leadsToError(instr)
+	s.reach(Place{fn.Blocks[0], 0}, nil, func(instr ssa.Instruction, known *Known) bool {
+		s.leadsToError(instr, known)
 		return false
 	}, true)
 	if len(all) > maxFailureNeeds {
@@ -82,7 +87,13 @@ func (f *failures) updateWays(fn *ssa.Function) bool {
 		if len(ways) >= maxFailureWays || !works(needs) {
 			return nil
 		}
-		needs = necessary(needs, works)
+		if needs = necessary(choice, works); !isPossible(needs) {
+			// Possibly, a different way needs more.
+			if len(needs) == len(choice) || !isPossible(choice) {
+				return nil
+			}
+			needs = necessary(choice, func(needs []facts.FailureNeed) bool { return works(needs) && isPossible(needs) })
+		}
 		if !slices.ContainsFunc(ways, func(way facts.FailureWay) bool {
 			return every(way.Needs, func(need facts.FailureNeed) bool { return slices.Contains(needs, need) })
 		}) {
@@ -120,6 +131,54 @@ func (f *failures) updateWays(fn *ssa.Function) bool {
 	}
 	f.ways[fn] = ways
 	return true
+}
+
+// relation tells if the conditions of a function can exclude each other.
+type relation int
+
+const (
+	separate relation = iota // each condition examines a different value
+	related
+	tooMany // the function has too many different ways for a search that knows the conditions
+)
+
+// conditionsOf tells if two conditions of fn examine the same value, or if one of them can tell something about the other one. The usual
+// counter of a loop does not count.
+func (f *failures) conditionsOf(fn *ssa.Function) relation {
+	if known, ok := f.conditions.Load(fn); ok {
+		return known.(relation)
+	}
+	found := separate
+	if !f.r.standard() && hasRelated(fn) {
+		found = related
+	}
+	f.conditions.Store(fn, found)
+	return found
+}
+
+func hasRelated(fn *ssa.Function) bool {
+	seen := make(map[ssa.Value]bool)
+	for _, b := range fn.Blocks {
+		branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+		if !ok {
+			continue
+		}
+		for _, leaf := range leavesOf(branch.Cond) {
+			isSame := seen[leaf]
+			switch x := leaf.(type) {
+			case *ssa.Phi:
+				isSame = !isChanged(x)
+			case *ssa.UnOp:
+				_, isVariable := variableOf(x)
+				isSame = isSame || isVariable || isStatus(x)
+			}
+			if isSame {
+				return true
+			}
+			seen[leaf] = true
+		}
+	}
+	return false
 }
 
 // necessary returns needs without those that works does not need. It first tries to remove many of them in one step.
@@ -247,15 +306,18 @@ type runs struct {
 	variables []ssa.Value
 	outside   bool // the search found a call that fails for a reason outside of the program
 	// results has the answers of leadsToError for each call.
-	results map[ssa.Instruction]bool
+	results map[runAt]bool
 	// variable is the captured variable whose error the search examines at the end of a function literal, or nil for the last result.
 	variable *ssa.FreeVar
 	// chosen has the values of the phis of a run; see step.
 	chosen map[string][]choice
-	// steps has the answers of Results.Step for all the searches of one function, or is nil.
+	// steps has the answers of Results.kindOf for all the searches of one function, or is nil.
 	steps map[*ssa.BasicBlock]blockStep
 	// sources has the answers of sourcesOf for them.
 	sources map[ssa.Value][]place
+	// memory is that of a search that knows the conditions on the way, or nil; see isPossible.
+	memory *memory
+	places *int // the number of the places of such a search
 }
 
 type blockStep struct {
@@ -275,16 +337,25 @@ func (s *runs) sourcesOf(cond ssa.Value) []place {
 	return places
 }
 
-// stepOf is Results.Step for the block b.
-func (s *runs) stepOf(b *ssa.BasicBlock) (kind Kind, first int) {
-	known, ok := s.steps[b]
+// usualKind is Results.kindOf for branch.
+func (s *runs) usualKind(branch *ssa.If, d *draft, q question) (kind Kind, first int) {
+	if d != nil {
+		return s.f.r.kindOf(d, branch, q)
+	}
+	known, ok := s.steps[branch.Block()]
 	if !ok {
-		known.kind, known.first = s.f.r.Step(b)
+		known.kind, known.first = s.f.r.kindOf(nil, branch, question{})
 		if s.steps != nil {
-			s.steps[b] = known
+			s.steps[branch.Block()] = known
 		}
 	}
 	return known.kind, known.first
+}
+
+// runAt is a place of a run: an instruction, and what the way to its block knows, or nil.
+type runAt struct {
+	instr ssa.Instruction
+	known *Known
 }
 
 // choice is the value that a phi has.
@@ -308,13 +379,10 @@ type step struct {
 	errs  string
 }
 
-// next returns the step after at to the successor i of its block.
-func (s *runs) next(at step, i int) step {
-	to := at.block.Succs[i]
+// next returns the step from at to the next block to. A phi with more than one value for this step keeps no value.
+func (s *runs) next(at step, to *ssa.BasicBlock) step {
 	pred := slices.Index(to.Preds, at.block)
-	if i == 1 && at.block.Succs[0] == to {
-		pred += 1 + slices.Index(to.Preds[pred+1:], at.block)
-	}
+	isOne := !slices.Contains(to.Preds[pred+1:], at.block)
 	values := s.chosen[at.errs]
 	copied := false
 	for _, instr := range to.Instrs {
@@ -329,7 +397,9 @@ func (s *runs) next(at step, i int) step {
 			values, copied = slices.Clone(values), true
 		}
 		values = slices.DeleteFunc(values, func(c choice) bool { return c.phi == phi })
-		values = append(values, choice{phi, s.valueAt(phi.Edges[pred], at)})
+		if isOne {
+			values = append(values, choice{phi, s.valueAt(phi.Edges[pred], at)})
+		}
 	}
 	if !copied {
 		return step{to, at.errs}
@@ -346,9 +416,36 @@ func (s *runs) next(at step, i int) step {
 	return step{to, key.String()}
 }
 
-// canFail reports whether a run surely gives an error for a reason outside of the program.
+// canFail reports whether a run surely gives an error for a reason outside of the program. The first search is fast, because it does not
+// know the conditions on the way.
 func (s *runs) canFail() bool {
-	s.results = make(map[ssa.Instruction]bool)
+	nonNil := s.nonNil
+	if !s.findFailure() {
+		return false
+	}
+	s.nonNil = nonNil
+	return s.isPossible()
+}
+
+// isPossible is findFailure for a search that knows the conditions on the way, if they can exclude each other. It is only for runs for
+// which findFailure is true. The standard library has no useless conditions, thus the search does not look for them.
+func (s *runs) isPossible() bool {
+	switch s.f.conditionsOf(s.fn) {
+	case separate:
+		return true
+	case tooMany:
+		return false
+	}
+	s.memory, s.places = s.f.r.memoryOf(s.fn), new(int)
+	can := s.findFailure()
+	s.f.r.keepMemory(s.memory)
+	s.memory = nil
+	return can
+}
+
+// findFailure is canFail for one search. If memory is not nil, the search knows the conditions on the way.
+func (s *runs) findFailure() bool {
+	s.results, s.outside = make(map[runAt]bool), false
 	for _, p := range s.fn.Params {
 		if isError(p.Type()) && s.asks(facts.FailureNeed{Kind: facts.NeedsFailure}, p) {
 			s.nonNil = append(s.nonNil, p)
@@ -364,20 +461,22 @@ func (s *runs) canFail() bool {
 	data := len(s.nonNil) > 0 || !slices.ContainsFunc(s.needs, func(need facts.FailureNeed) bool {
 		return need.Kind == facts.NeedsUnknown || need.Kind == facts.NeedsOther && need.Value != noValue
 	})
-	return s.reach(s.fn.Blocks[0], 0, func(instr ssa.Instruction) bool {
-		return s.leadsToError(instr)
-	}, data) && (s.outside || len(s.nonNil) > 0)
+	return s.reach(Place{s.fn.Blocks[0], 0}, nil, s.leadsToError, data) && (s.outside || len(s.nonNil) > 0)
 }
 
 // leadsToError reports whether instr gets an error, because it is a call that can fail, or a load of the error of an earlier call, and a
-// run then surely returns an error.
-func (s *runs) leadsToError(instr ssa.Instruction) bool {
-	if known, ok := s.results[instr]; ok {
-		return known
+// run then surely returns an error. known is what the run knows at the start of the block.
+func (s *runs) leadsToError(instr ssa.Instruction, known *Known) bool {
+	at := runAt{instr, known}
+	if leads, ok := s.results[at]; ok {
+		return leads
 	}
-	after := &runs{variable: s.variable, view: s.view, fn: s.fn, needs: s.needs, steps: s.steps, sources: s.sources}
+	after := &runs{
+		variable: s.variable, view: s.view, fn: s.fn, needs: s.needs,
+		steps: s.steps, sources: s.sources, memory: s.memory, places: s.places,
+	}
 	if call, ok := instr.(*ssa.Call); ok {
-		s.results[instr] = false
+		s.results[at] = false
 		after.failed, after.variables = call, s.assignedBy(call)
 		if len(after.variables) == 0 && !s.view.canFail(&call.Call) {
 			return false
@@ -388,8 +487,8 @@ func (s *runs) leadsToError(instr ssa.Instruction) bool {
 	} else {
 		return false
 	}
-	leads := after.reach(instr.Block(), slices.Index(instr.Block().Instrs, instr)+1, nil, true)
-	s.results[instr] = leads
+	leads := after.reach(After(instr), known, nil, true)
+	s.results[at] = leads
 	s.outside = s.outside || leads
 	return leads
 }
@@ -453,67 +552,63 @@ func errorsOf(call *ssa.Call) []ssa.Value {
 	return errs
 }
 
-const maxRunSteps = 4000 // that a search visits
+const (
+	maxRunSteps      = 4000 // the places of one walk that does not know the conditions on the way
+	maxPossibleSteps = 2048 // the places of all the walks of isPossible
+)
 
-// reach reports whether a run surely gets from the instruction index of the block first to one for which end is true, or to a
-// return statement with an error that is not nil, if returns is true.
-func (s *runs) reach(first *ssa.BasicBlock, index int, end func(ssa.Instruction) bool, returns bool) bool {
-	// The first node has only a part of its block.
-	type place struct {
-		step
-		isStart bool
+// reach reports whether a run surely gets from start to an instruction for which end is true, or to a return statement with an error that
+// is not nil, if returns is true. known is what the run knows at the start of the block. The state of the walk is step.errs.
+func (s *runs) reach(start Place, known *Known, end func(instr ssa.Instruction, known *Known) bool, returns bool) bool {
+	w := Way{Start: start, from: known, memory: s.memory, blind: s.memory == nil, NotNil: s.nonNil}
+	if w.blind {
+		w.limit = maxRunSteps
+	} else if w.limit = min(maxNodes, maxPossibleSteps-*s.places); w.limit <= 0 {
+		return false
 	}
-	nodes := make(map[place]*Node[place])
-	ends := false
-	start := place{step{first, ""}, true}
-	work := []place{start}
-next:
-	for len(work) > 0 {
-		at := work[len(work)-1]
-		work = work[:len(work)-1]
-		if nodes[at] != nil {
-			continue
-		}
-		if len(nodes) > maxRunSteps {
-			return false
-		}
-		node := &Node[place]{}
-		nodes[at] = node
-		instrs := at.block.Instrs
-		if at.isStart {
-			instrs = instrs[index:]
-		}
-		for _, instr := range instrs {
+	var k *walk[string]
+	k = newWalk(s.f.r, w, Steps[string]{
+		Visit: func(instr ssa.Instruction, errs string) (string, Verdict) {
 			if ret, ok := instr.(*ssa.Return); ok {
-				node.End = returns && at.block != s.fn.Recover && s.givesFailure(ret, at.step)
-				ends = ends || node.End
-				continue next
+				b := ret.Block()
+				if returns && b != s.fn.Recover && s.givesFailure(ret, step{b, errs}) {
+					return errs, Occurs
+				}
+				return errs, Prevented
 			}
-			if end != nil && end(instr) {
-				node.End, ends = true, true
-				continue next
+			if end != nil && end(instr, k.now.known) {
+				return errs, Occurs
 			}
-		}
-		kind, first, blocked := s.kindOf(at.step)
-		node.Kind = kind
-		for i := range at.block.Succs {
-			if i == blocked || engine.NeverTaken(at.block, i) {
-				continue
-			}
-			to := place{s.next(at.step, i), false}
-			node.Add(to, i == first)
-			work = append(work, to)
+			return errs, Continues
+		},
+		Step:   s.follow,
+		kindOf: s.kindOf,
+	})
+	k.run("")
+	if !w.blind {
+		if *s.places += len(k.places); k.limited {
+			s.f.conditions.Store(s.fn, tooMany)
 		}
 	}
-	return ends && Sure(nodes)[start]
+	return len(k.ends) > 0 && k.sure()[0]
 }
 
-// kindOf returns who selects the step after at; see Step. blocked is the index of a step that no run takes, or -1.
-func (s *runs) kindOf(at step) (kind Kind, first, blocked int) {
-	branch, ok := at.block.Instrs[len(at.block.Instrs)-1].(*ssa.If)
-	if !ok || at.block.Succs[0] == at.block.Succs[1] {
-		return Any, 0, -1
+// follow is next for a walk.
+func (s *runs) follow(from, to *ssa.BasicBlock, errs string) (string, bool) {
+	return s.next(step{from, errs}, to).errs, true
+}
+
+// kindOf returns who selects the step after branch for the errors errs. blocked is the index of a step that no run takes, or -1. d and q
+// are for a search that knows the conditions on the way; see Results.kindOf.
+func (s *runs) kindOf(branch *ssa.If, errs string, d *draft, q question) (kind Kind, first, blocked int) {
+	kind, first, blocked = s.kindAt(branch, step{branch.Block(), errs}, d, q)
+	if kind != Any && kind != First || blocked >= 0 || d == nil || d.isFree(q) {
+		return kind, first, blocked
 	}
+	return All, 0, -1 // the conditions on the way possibly decide this one
+}
+
+func (s *runs) kindAt(branch *ssa.If, at step, d *draft, q question) (kind Kind, first, blocked int) {
 	cond, holds := engine.PeelNot(branch.Cond, true)
 	index := func(result bool) int { // of the step for this result of cond
 		if result == holds {
@@ -550,12 +645,15 @@ func (s *runs) kindOf(at step) (kind Kind, first, blocked int) {
 		return chosenStep(s.isEqual(p, "true", "false"), index)
 	}
 	if list, empty := listOf(cond); list != nil && !s.isNotEmpty(list, empty) {
+		if i, ok := s.f.r.loopStep(branch); ok {
+			return Ends, i, -1
+		}
 		return All, 0, -1 // the loop possibly does nothing
 	}
 	if !s.f.r.standard() && isTypeTest(cond) {
 		return All, 0, -1 // a function usually gives errors of one type
 	}
-	if kind, first := s.stepOf(at.block); kind != All {
+	if kind, first := s.usualKind(branch, d, q); kind != All {
 		return kind, first, -1
 	}
 	if s.derived(cond, true) {
@@ -776,47 +874,39 @@ func (s *runs) outsideTest(test errorTest, at step) bool {
 
 // neverNil reports whether each return of the function gives an error that is not nil. A function that never returns has no such error.
 func (s *runs) neverNil() bool {
-	seen := make(map[step]bool)
-	work := []step{{s.fn.Blocks[0], ""}}
 	returns := false
-	for len(work) > 0 {
-		at := work[len(work)-1]
-		work = work[:len(work)-1]
-		if seen[at] {
-			continue
-		}
-		seen[at] = true
-		switch last := at.block.Instrs[len(at.block.Instrs)-1].(type) {
-		case *ssa.Return:
-			if !s.givesFailure(last, at) {
-				return false
+	k := newWalk(nil, Way{Start: Place{s.fn.Blocks[0], 0}, blind: true}, Steps[string]{
+		Visit: func(instr ssa.Instruction, errs string) (string, Verdict) {
+			ret, ok := instr.(*ssa.Return)
+			switch {
+			case !ok:
+				return errs, Continues
+			case !s.givesFailure(ret, step{ret.Block(), errs}):
+				return errs, Occurs
 			}
 			returns = true
-		case *ssa.If:
-			blocked := -1
-			cond, holds := engine.PeelNot(last.Cond, true)
-			if test, ok := errorTestOf(cond); ok && test.isNil && s.neverNilAt(test.err, at) {
-				if blocked = 0; (test.op == token.EQL) != holds {
-					blocked = 1
+			return errs, Prevented
+		},
+		Step: s.follow,
+		kindOf: func(branch *ssa.If, errs string, _ *draft, _ question) (kind Kind, first, blocked int) {
+			cond, holds := engine.PeelNot(branch.Cond, true)
+			if test, ok := errorTestOf(cond); ok && test.isNil && s.neverNilAt(test.err, step{branch.Block(), errs}) {
+				if (test.op == token.EQL) == holds {
+					return Any, 0, 0
 				}
+				return Any, 0, 1
 			}
 			if test, ok := cond.(*ssa.BinOp); ok && s.isNil != nil && test.X == s.isNil && engine.IsNilConst(test.Y) {
-				if blocked = 1; (test.Op == token.EQL) != holds {
-					blocked = 0
+				if (test.Op == token.EQL) == holds {
+					return Any, 0, 1
 				}
+				return Any, 0, 0
 			}
-			for i := range at.block.Succs {
-				if i != blocked && !engine.NeverTaken(at.block, i) {
-					work = append(work, s.next(at, i))
-				}
-			}
-		default:
-			for i := range at.block.Succs {
-				work = append(work, s.next(at, i))
-			}
-		}
-	}
-	return returns && (s.fn.Recover == nil || !slices.Contains(s.fn.Blocks, s.fn.Recover) || !s.recovers())
+			return Any, 0, -1
+		},
+	})
+	k.run("")
+	return returns && len(k.ends) == 0 && !k.limited && (s.fn.Recover == nil || !slices.Contains(s.fn.Blocks, s.fn.Recover) || !s.recovers())
 }
 
 // recovers reports whether a deferred call of the function can recover from a panic. The function can then give nil. Only the deferred
@@ -850,7 +940,7 @@ func (s *runs) givesFailure(ret *ssa.Return, at step) bool {
 	if s.variable != nil {
 		values, known := s.storedIn(s.variable, ret)
 		return known && len(values) > 0 && s.keepsVariable(s.variable) &&
-			every(values, func(v ssa.Value) bool { return s.neverNilAt(v, step{ret.Block(), ""}) })
+			every(values, func(v ssa.Value) bool { return s.neverNilAt(v, step{block: ret.Block()}) })
 	}
 	if len(ret.Results) == 0 {
 		return false
@@ -916,7 +1006,7 @@ func (s *runs) keepsVariable(variable ssa.Value) bool {
 							onlyNil = onlyNil || ok && load.X == fn.FreeVars[i]
 						}
 					})
-					if !onlyNil && !inner.neverNilAt(x.Val, step{x.Block(), ""}) {
+					if !onlyNil && !inner.neverNilAt(x.Val, step{block: x.Block()}) {
 						return false
 					}
 				default:
@@ -985,7 +1075,7 @@ func (s *runs) neverNilValue(v ssa.Value, at step, seen map[ssa.Value]bool) bool
 	switch x := v.(type) {
 	case *ssa.Phi:
 		for i, edge := range x.Edges {
-			if !s.neverNilValue(edge, step{x.Block().Preds[i], ""}, seen) {
+			if !s.neverNilValue(edge, step{block: x.Block().Preds[i]}, seen) {
 				return false
 			}
 		}
@@ -995,7 +1085,7 @@ func (s *runs) neverNilValue(v ssa.Value, at step, seen map[ssa.Value]bool) bool
 			return s.f.hasError(variable)
 		}
 		values, ok := s.storedIn(x.X, x)
-		return ok && len(values) > 0 && every(values, func(value ssa.Value) bool { return s.neverNilValue(value, step{x.Block(), ""}, seen) })
+		return ok && len(values) > 0 && every(values, func(value ssa.Value) bool { return s.neverNilValue(value, step{block: x.Block()}, seen) })
 	case *ssa.Call, *ssa.Extract:
 		return callOf(v) != nil && s.neverSucceeds(callOf(v), seen)
 	}
@@ -1005,7 +1095,7 @@ func (s *runs) neverNilValue(v ssa.Value, at step, seen map[ssa.Value]bool) bool
 // neverSucceeds reports whether the call always gives an error.
 func (s *runs) neverSucceeds(call *ssa.Call, seen map[ssa.Value]bool) bool {
 	is := func(arg ssa.Value) bool {
-		return isError(arg.Type()) && s.neverNilValue(arg, step{call.Block(), ""}, seen)
+		return isError(arg.Type()) && s.neverNilValue(arg, step{block: call.Block()}, seen)
 	}
 	callee := call.Call.StaticCallee()
 	if callee == nil {
@@ -1347,6 +1437,8 @@ type errorTest struct {
 	target ssa.Value   // nil for a function of os
 	name   string      // the function of os
 	exact  bool        // the test does not look into the error
+	// finding is the name of the error in target, for a test that has no value for it; see errorName.
+	finding string
 }
 
 // isKnown reports whether the target of the test is surely not nil.

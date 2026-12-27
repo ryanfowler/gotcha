@@ -120,7 +120,7 @@ func isZeroValue(v ssa.Value) bool {
 		return x.Value == nil || slices.Contains([]string{`""`, "0", "false"}, x.Value.ExactString())
 	case *ssa.UnOp:
 		literal, ok := x.X.(*ssa.Alloc)
-		return ok && x.Op == token.MUL && !slices.ContainsFunc(*literal.Referrers(), func(ref ssa.Instruction) bool { return !inspect.OnlyLoads(ref) })
+		return ok && x.Op == token.MUL && !slices.ContainsFunc(*literal.Referrers(), func(ref ssa.Instruction) bool { return !engine.OnlyLoads(ref) })
 	}
 	return false
 }

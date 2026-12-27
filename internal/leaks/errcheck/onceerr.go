@@ -95,7 +95,7 @@ func setsFlag(closure *ssa.MakeClosure) bool {
 // is none.
 func storeTo(addr ssa.Value) *ssa.Store {
 	for _, ref := range *addr.Referrers() {
-		if store, ok := ref.(*ssa.Store); ok && store.Addr == addr && !engine.IsNilConst(store.Val) && !inspect.IsAlwaysNil(store.Val) {
+		if store, ok := ref.(*ssa.Store); ok && store.Addr == addr && !engine.IsNilConst(store.Val) && !engine.IsAlwaysNil(store.Val) {
 			return store
 		}
 	}
@@ -107,7 +107,7 @@ func storeTo(addr ssa.Value) *ssa.Store {
 func otherWriter(variable *ssa.Alloc, first *ssa.MakeClosure) bool {
 	return slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
 		closure, ok := ref.(*ssa.MakeClosure)
-		return ok && closure != first && !inspect.OnlyReads(closure, variable)
+		return ok && closure != first && !engine.OnlyReads(closure, variable)
 	})
 }
 

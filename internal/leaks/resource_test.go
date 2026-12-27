@@ -404,7 +404,9 @@ func DirectClosureCallAfterReturn(fail bool) error {
 	return nil
 }
 
-func openWork() error { return nil }
+var work func() error
+
+func openWork() error { return work() }
 
 func SafeComplementaryErrNil() error {
 	ch := make(chan int)

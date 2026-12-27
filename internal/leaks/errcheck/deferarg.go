@@ -137,7 +137,7 @@ func isNilAt(v ssa.Value, instr ssa.Instruction) bool {
 	if !ok {
 		return false
 	}
-	changes := inspect.ChangesOf(variable)
+	changes := engine.ChangesOf(variable)
 	return !slices.ContainsFunc(load.Parent().Blocks, func(b *ssa.BasicBlock) bool {
 		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
 			return changes(instr) && engine.MayPrecede(instr, load, nil)

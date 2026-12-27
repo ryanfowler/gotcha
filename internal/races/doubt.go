@@ -26,11 +26,14 @@ func (c *checker) doubtAt(instr ssa.Instruction, loc engine.Location) *doubt {
 	if c.outcomes == nil || instr.Block() == nil {
 		return nil
 	}
-	key := doubtKey{instr.Block(), loc.Path}
+	key, free := doubtKey{instr.Block(), ""}, func(*ssa.If, bool) bool { return false }
+	if c.testsField(instr.Parent()) {
+		key.path, free = loc.Path, c.testsFirstUse(loc)
+	}
 	if known, ok := c.doubts[key]; ok {
 		return known
 	}
-	d, _ := c.doubtOfWay(nil, instr, c.testsFirstUse(loc))
+	d, _ := c.doubtOfWay(nil, instr, free)
 	c.doubts[key] = d
 	return d
 }
@@ -51,6 +54,9 @@ func (c *checker) doubtOfWay(from, to ssa.Instruction, free func(branch *ssa.If,
 		waits := func(instr ssa.Instruction) bool {
 			return c.orders.of(instr).acquire != 0 && !alwaysBetween(from, instr, to)
 		}
+		if !engine.AnyInstr(to.Parent(), waits) {
+			return nil, true
+		}
 		if open, found = c.outcomes.WayTo(from, to, waits, free); !found {
 			return waitsFirst, true
 		}
@@ -64,7 +70,8 @@ func (c *checker) doubtOfWay(from, to ssa.Instruction, free func(branch *ssa.If,
 // alwaysBetween reports whether each path from the instruction from, or from the start of the function, to the instruction to goes
 // through instr.
 func alwaysBetween(from, instr, to ssa.Instruction) bool {
-	return engine.Dominates(instr, to) || from != nil && !engine.Reaches(from, to, func(other ssa.Instruction) bool { return other == instr }, nil)
+	return engine.Dominates(instr, to) ||
+		from != nil && !engine.Reaches(from, to, func(other ssa.Instruction) bool { return other == instr }, nil)
 }
 
 // noRun is the doubt about two steps that no run of the function does together. Two runs with the same object can do them.
@@ -125,6 +132,24 @@ func (c *checker) testsFirstUse(loc engine.Location) func(branch *ssa.If, holds 
 		tested, ok := c.locator().Locate(field)
 		return ok && strings.HasSuffix(loc.Path, tested.Path)
 	}
+}
+
+// testsField reports whether a condition of fn compares a field with nil, and testsFirstUse can thus be true.
+func (c *checker) testsField(fn *ssa.Function) bool {
+	tests, ok := c.fieldTests[fn]
+	if !ok {
+		tests = engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+			branch, ok := instr.(*ssa.If)
+			if !ok {
+				return false
+			}
+			_, isNil := engine.NilField(branch.Cond, true)
+			_, isNotNil := engine.NilField(branch.Cond, false)
+			return isNil || isNotNil
+		})
+		c.fieldTests[fn] = tests
+	}
+	return tests
 }
 
 // setElsewhere reports whether a function of the package possibly gives a field a value. The function of the address field does
