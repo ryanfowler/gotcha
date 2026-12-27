@@ -283,7 +283,16 @@ func check(ctx context.Context, workDir string, args []string, stdout, stderr io
 		}
 		write = func(w io.Writer) error { return rep.WritePretty(w, pretty) }
 	case "text":
-		write = func(w io.Writer) error { return rep.WriteText(w, dir) }
+		write = func(w io.Writer) error {
+			return rep.WriteText(w, report.TextOptions{
+				Dir:         dir,
+				NoSource:    pretty.NoSource,
+				Accepted:    pretty.Accepted,
+				Filtered:    pretty.Filtered,
+				Unsure:      pretty.Unsure,
+				Unsupported: pretty.Unsupported,
+			})
+		}
 	case "json":
 		// The matrices are large and belong to the UI data.
 		write = report.NewReport(findings, nil, all.Root).WriteJSON

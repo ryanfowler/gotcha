@@ -67,7 +67,7 @@ func (t *tracer) address(addr ssa.Value, path []int, at ssa.Instruction, calls *
 			addr, path = x.X, append([]int{x.Field}, path...)
 			continue
 		case *ssa.Alloc, *ssa.Extract, *ssa.Call:
-			if call := tupleCall(x); call != nil && !t.s.isOwnCall(call) {
+			if call, _ := resultOf(x); call != nil && !t.s.isOwnCall(call) {
 				break // an object from outside
 			}
 			if x.(ssa.Instruction).Parent() != at.Parent() {
@@ -124,12 +124,13 @@ func (t *tracer) address(addr ssa.Value, path []int, at ssa.Instruction, calls *
 	}
 }
 
-func tupleCall(v ssa.Value) *ssa.Call {
-	if result, ok := v.(*ssa.Extract); ok {
-		v = result.Tuple
+// resultOf returns the call that gives v, and the index of the result. call is nil if v is not the result of a call.
+func resultOf(v ssa.Value) (call *ssa.Call, index int) {
+	if x, ok := v.(*ssa.Extract); ok {
+		v, index = x.Tuple, x.Index
 	}
-	call, _ := v.(*ssa.Call)
-	return call
+	call, _ = v.(*ssa.Call)
+	return call, index
 }
 
 // isOwnCall reports whether the call runs a function of the package.

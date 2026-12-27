@@ -219,7 +219,7 @@ func (c *Cache) initOnce() {
 	}
 }
 
-// The writer stops when the cache is frozen.
+// The writer stops when the cache is frozen. The last read in Freeze thus comes after each write.
 func (c *Cache) SetState(p *int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -233,7 +233,7 @@ func (c *Cache) Freeze() *int {
 	_ = c.state
 	c.frozen = true
 	c.mu.Unlock()
-	return c.state // want `field Cache.state is read after the function released Cache.mu, which every write`
+	return c.state
 }
 
 // Only this function writes the field.

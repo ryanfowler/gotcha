@@ -12,7 +12,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/lockset"
 )
 
-// flags holds the writes of each boolean field of a package, for the fields that no other
+// flags holds the writes of each field of a package that can have no value, for the fields that no other
 // code can write: they are not exported, and no code takes their address.
 type flags map[*types.Var][]*lockset.Touch
 
@@ -20,7 +20,7 @@ func flagsOf(res *lockset.Result) flags {
 	out := make(flags)
 	for _, fi := range res.Funcs {
 		for _, t := range fi.Touches {
-			if t.Var != nil && t.Kind == facts.AccessWrite && isFlag(t.Var) {
+			if t.Var != nil && t.Kind == facts.AccessWrite && canBeUnset(t.Var) {
 				out[t.Var] = append(out[t.Var], t)
 			}
 		}
@@ -39,9 +39,18 @@ func flagsOf(res *lockset.Result) flags {
 	return out
 }
 
-func isFlag(field *types.Var) bool {
-	b, ok := field.Type().Underlying().(*types.Basic)
-	return ok && b.Kind() == types.Bool && !field.Exported()
+// canBeUnset reports whether the zero value of a field shows that no code set the field, and other packages cannot set it.
+func canBeUnset(field *types.Var) bool {
+	if field.Exported() {
+		return false
+	}
+	switch t := field.Type().Underlying().(type) {
+	case *types.Basic:
+		return t.Kind() == types.Bool
+	case *types.Pointer, *types.Chan, *types.Map, *types.Signature, *types.Interface:
+		return true
+	}
+	return false
 }
 
 // isShared reports whether the code uses the address of a field for something else than a

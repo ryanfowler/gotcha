@@ -97,7 +97,10 @@ func (s *summarizer) arguments(site call, fi *lockset.FuncInfo, at ssa.CallInstr
 		}
 		c := site
 		if run.Has(facts.RunInGoroutine) {
-			c = call{Caller: site.Caller, Locked: site.Locked, Tests: site.Tests, at: site.at, Joined: engine.Joins(at), After: reservedBefore(at), Single: s.flags.single(fi, at, target.fn)}
+			c = call{Caller: site.Caller, Sides: site.Sides, Locked: site.Locked, Tests: site.Tests, at: site.at, Joined: engine.Joins(at), After: reservedBefore(at), Single: s.firsts.flags.single(fi, at, target.fn)}
+		}
+		if once := s.firsts.once(at); once != nil {
+			c.First = once
 		}
 		c.Often = s.prog.InLoop(at) || !engine.StartsOnce(at)
 		s.launch(c, target, run, at)
@@ -127,7 +130,7 @@ func (s *summarizer) stored(in string, v ssa.Value, at ssa.Instruction) {
 		return
 	}
 	if target, ok := s.callbackOf(v); ok && !isRequest(target.fn.Signature) {
-		s.launch(call{Caller: in, Often: true}, target, run, at)
+		s.launch(call{Caller: in, Sides: s.sidesOf(at), Tests: s.prog.TestsBefore(at), Often: true}, target, run, at)
 	}
 }
 
@@ -148,7 +151,7 @@ func (s *summarizer) boxed(in string, box *ssa.MakeInterface) {
 			continue
 		}
 		target := callback{id: s.methodID(sel.Obj().(*types.Func)), args: []ssa.Value{box.X}}
-		s.launch(call{Caller: in, Often: true}, target, run, box)
+		s.launch(call{Caller: in, Sides: s.sidesOf(box), Tests: s.prog.TestsBefore(box), Often: true}, target, run, box)
 	}
 }
 
@@ -157,7 +160,7 @@ func (s *summarizer) launch(c call, target callback, run facts.CallbackRun, at s
 	ofLoop := run.Has(facts.RunInGoroutine) && !run.Has(facts.RunForEvents)
 	locked := run.Has(facts.RunLocked) || run.Has(facts.RunInTurn) && !ofLoop
 	if run.Has(facts.RunForEvents) {
-		s.enter(entry{Func: target.id, Frame: target.frame(at), In: c.Caller, Event: true, Locked: locked})
+		s.enter(entry{Func: target.id, Frame: target.frame(at), In: c.Caller, Sides: c.Sides, Tests: c.Tests, Event: true, Locked: locked})
 		return
 	}
 	c.Callee, c.Same = target.id, target.same
@@ -175,6 +178,6 @@ func (s *summarizer) launch(c call, target callback, run facts.CallbackRun, at s
 	}
 	s.Calls = append(s.Calls, c)
 	if run.Has(facts.RunInGoroutine | facts.RunAgain) {
-		s.enter(entry{Func: target.id, Frame: c.Frame, In: c.Caller, Loop: true, Again: true, InTurn: run.Has(facts.RunInTurn), Locked: locked, at: []int{c.at}})
+		s.enter(entry{Func: target.id, Frame: c.Frame, In: c.Caller, Sides: c.Sides, Tests: c.Tests, Loop: true, Again: true, InTurn: run.Has(facts.RunInTurn), Locked: locked, at: []int{c.at}})
 	}
 }
