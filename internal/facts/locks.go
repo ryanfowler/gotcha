@@ -188,6 +188,10 @@ type LockSummary struct {
 	// or return a live reference read under a lock released before return.
 	ReturnedAliases []ReturnAlias
 
+	// Waits is true if the function possibly waits for another goroutine before it returns, or
+	// takes a lock that the other fields do not have; see engine.Program.WaitsBefore.
+	Waits bool
+
 	// Opaque is true if the analysis bailed out. A caller must not draw
 	// conclusions from the other fields of an opaque summary.
 	Opaque bool

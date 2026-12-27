@@ -60,11 +60,11 @@ func checkHTTPRespCall(c *inspect.Checker, fn *ssa.Function, call *ssa.Call) {
 		got.Nothing = append(got.Nothing, inspect.NoBodyEdges(got.Value)...)
 	}
 	got.Endless = endlessEdges(c, fn)
-	if inspect.EndsAtReturn(call) && !got.Accumulates() {
+	if c.EndsAtReturn(call) && !got.Accumulates() {
 		return
 	}
 	got.Outcomes = c.Outcomes()
-	ret, witness := got.LeakingReturn(fn)
+	ret, witness, unread := got.LeakingBody(fn, bodyVals)
 	if ret == nil {
 		return
 	}
@@ -97,6 +97,6 @@ func checkHTTPRespCall(c *inspect.Checker, fn *ssa.Function, call *ssa.Call) {
 		msg,
 		evidence)
 	if doubts, known := c.ConnectionDoubts(call); f != nil && known {
-		f.Confirm(append(slices.Clone(doubts), slices.Concat(inspect.ReadDoubts(bodyVals, ret), c.Doubts(witness))...)...)
+		f.Confirm(append(slices.Clone(doubts), slices.Concat(unread, c.Doubts(witness))...)...)
 	}
 }
