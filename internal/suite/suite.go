@@ -293,15 +293,39 @@ func (s *Suite) Matrices(result any) []report.LockMatrixReport {
 // Finish returns the findings of the whole program. Those that the program does not
 // support have report.ConfidenceUnsupported; see reach.Program.Settle. The findings of
 // the packages come from Findings. The summaries are the results of the analyzer
-// reach.Analyzer, which is one of the Analyzers. They must be those of all the packages.
-func (s *Suite) Finish(findings []claim.Finding, summaries []*reach.Summary) []report.Finding {
-	return s.finish(findings, reach.Join(summaries))
+// reach.Analyzer, which is one of the Analyzers. complete is false if some packages have
+// no results, such as those that do not compile; see reach.JoinPartial.
+func (s *Suite) Finish(findings []claim.Finding, summaries []*reach.Summary, complete bool) []report.Finding {
+	return s.finish(findings, joins(complete)(summaries))
 }
 
-// FinishPartial is Finish for a program of which some packages have no results, such as
-// those that do not compile; see reach.JoinPartial.
-func (s *Suite) FinishPartial(findings []claim.Finding, summaries []*reach.Summary) []report.Finding {
-	return s.finish(findings, reach.JoinPartial(summaries))
+// Undecided returns the doubts that can change one of the findings settled, the result of Finish for the other arguments, and that no code
+// decided yet. Examine decides them in a new analysis of the packages for which reach.Summary.IsAsked is true.
+func (s *Suite) Undecided(settled []report.Finding, findings []claim.Finding, summaries []*reach.Summary, complete bool) map[string]bool {
+	return reach.Undecided(summaries, settled, joins(complete), func(p *reach.Program) { s.finish(findings, p) })
+}
+
+func joins(complete bool) func([]*reach.Summary) *reach.Program {
+	if complete {
+		return reach.Join
+	}
+	return reach.JoinPartial
+}
+
+// Examine completes the summary of a package after its analysis, when the program still has the code of the package. findings are those of
+// the package, and asked has the doubts to decide in all cases. See reach.Summary.Examine.
+func (s *Suite) Examine(findings []claim.Finding, summary *reach.Summary, asked map[string]bool) {
+	if !s.usesRuns() {
+		return
+	}
+	summary.Examine(findings, asked, func(p *reach.Program) { s.finish(findings, p) })
+}
+
+// usesRuns reports whether a selected rule asks which runs of the program make two accesses at the same time.
+func (s *Suite) usesRuns() bool {
+	return slices.ContainsFunc(report.Rules, func(rule report.RuleInfo) bool {
+		return (s.rules[rule.ID] || s.ifSupported[rule.ID]) && (rule.Module == report.ModuleRaces || rule.Module == report.ModuleLocks)
+	})
 }
 
 func (s *Suite) finish(findings []claim.Finding, p *reach.Program) []report.Finding {

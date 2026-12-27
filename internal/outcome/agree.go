@@ -1,0 +1,268 @@
+package outcome
+
+import (
+	"go/constant"
+	"go/token"
+	"slices"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+)
+
+// This file compares the values that the conditions of one way need. One condition can decide the value that a different condition reads.
+// Each of the two values can then occur, but not both of them in one run:
+//
+//	ready := false
+//	if s.on {
+//		ready = s.isReady
+//	}
+//	if !s.on && ready { // no run gets here
+//		s.count++
+//	}
+//
+// Thus the source of a value has premises: conditions that are true if the value comes from it. They must agree with the conditions around the place
+// to which the way leads.
+
+// premise is the value of v in a run: it fulfills the tests. Without a test, v is a condition with the result holds that compares two
+// variables, or a value about which nothing is known.
+type premise struct {
+	v     ssa.Value
+	want  []test
+	holds bool
+}
+
+func premiseOf(cond ssa.Value, holds bool) premise {
+	cond, holds = engine.PeelNot(cond, holds)
+	if v, want, ok := testOf(cond, holds); ok {
+		return premise{v: v, want: want}
+	}
+	if size, more, ok := iterations(cond); ok && holds {
+		return premise{v: size, want: []test{{op: token.GTR, value: more}}}
+	}
+	return premise{v: cond, holds: holds}
+}
+
+// around returns the premises of each run that gets to instr.
+func around(instr ssa.Instruction) []premise {
+	var premises []premise
+	engine.Conditions(instr, func(branch *ssa.If, holds bool) { premises = append(premises, premiseOf(branch.Cond, holds)) })
+	return premises
+}
+
+// chosen returns the premises of a run in which x gets the value of its edge with the index i. The conditions around x are the last ones.
+func chosen(x *ssa.Phi, i int) []premise {
+	pred := x.Block().Preds[i]
+	end := pred.Instrs[len(pred.Instrs)-1]
+	var last []premise
+	if branch, ok := end.(*ssa.If); ok && pred.Succs[0] != pred.Succs[1] {
+		last = append(last, premiseOf(branch.Cond, pred.Succs[0] == x.Block()))
+	}
+	return append(last, around(end)...)
+}
+
+// selected returns the conditions that select the object to which v points.
+func selected(v ssa.Value) []premise {
+	x, ok := v.(*ssa.Phi)
+	if !ok {
+		return nil
+	}
+	var premises []premise
+	for i, pred := range x.Block().Preds {
+		if x.Block().Dominates(pred) {
+			continue // the object of an earlier iteration
+		}
+		chosen := chosen(x, i)
+		for _, f := range chosen[:len(chosen)-len(around(x))] { // without the conditions around x, which select no edge
+			premises = append(premises, premise{v: f.v})
+		}
+	}
+	return premises
+}
+
+// given is value for a value that a different place gives to the one that a condition reads.
+func (s *sources) given(v ssa.Value, want []test) source {
+	found := s.value(v, want)
+	if _, isConst := v.(*ssa.Const); found.can == Possible && !isConst {
+		own := premise{v: v, want: want}
+		if isBool(v.Type()) && len(want) == 1 {
+			own = premiseOf(v, fits(constant.MakeBool(true), want) == Possible) // the value that a comparison examines
+		}
+		found.premises = append(slices.Clip(found.premises), own)
+	}
+	return found
+}
+
+// under returns the answer for a value that occurs only if the premises are true.
+func (s *sources) under(value source, premises []premise) source {
+	if value.can != Possible {
+		return value
+	}
+	if !s.agree(value.premises, premises) {
+		return give(Unclear)
+	}
+	value.premises = slices.Concat(value.premises, premises)
+	return value
+}
+
+// agree reports whether the premises a and b are possibly true in one run.
+func (s *sources) agree(a, b []premise) bool {
+	return every(a, func(a premise) bool {
+		return every(b, func(b premise) bool {
+			if !sameExpression(a.v, b.v) || (a.want == nil) != (b.want == nil) {
+				return !share(s.originsOf(a.v), s.originsOf(b.v))
+			}
+			if a.want == nil {
+				return a.holds == b.holds
+			}
+			if testsText(a.want) == testsText(b.want) {
+				return true
+			}
+			return anyOf(a.v.Type(), slices.Concat(a.want, b.want)).can == Possible
+		})
+	})
+}
+
+// iterations returns the number that the condition of a loop such as for i := 0; i < size; i++, or for range list, compares with the
+// counter. The first iteration needs a size that is more than the start value.
+func iterations(cond ssa.Value) (size ssa.Value, start constant.Value, ok bool) {
+	x, ok := cond.(*ssa.BinOp)
+	if !ok || x.Op != token.LSS {
+		return nil, nil, false
+	}
+	counter, before := x.X, constant.MakeInt64(0)
+	if next, isNext := counter.(*ssa.BinOp); isNext && next.Op == token.ADD {
+		step, isConst := next.Y.(*ssa.Const)
+		if !isConst || step.Value == nil || step.Value.Kind() != constant.Int {
+			return nil, nil, false
+		}
+		counter, before = next.X, step.Value // for range list adds 1 before the comparison
+	}
+	phi, ok := counter.(*ssa.Phi)
+	if !ok {
+		return nil, nil, false
+	}
+	for _, edge := range phi.Edges {
+		k, isConst := edge.(*ssa.Const)
+		if !isConst || k.Value == nil || k.Value.Kind() != constant.Int {
+			continue
+		}
+		return x.Y, constant.BinaryOp(k.Value, token.ADD, before), true
+	}
+	return nil, nil, false
+}
+
+// Exclude reports whether the conditions around the instructions of the way a, and those of the way b, possibly exclude each other: they
+// examine one variable, and it is not clear that one value fulfills both. isShared tells if both read the same variable, or the same
+// parameter. A condition of both ways does not count, because each of the ways already has it.
+func (r *Results) Exclude(a, b []ssa.Instruction, isShared func(variable ssa.Value) bool) bool {
+	s := r.newSources()
+	conditions := func(way []ssa.Instruction) (out []premise) {
+		for _, instr := range way {
+			out = append(out, around(instr)...)
+		}
+		return out
+	}
+	first, second := conditions(a), conditions(b)
+	return slices.ContainsFunc(without(first, second), func(a premise) bool {
+		return slices.ContainsFunc(without(second, first), func(b premise) bool {
+			other := s.originsOf(b.v)
+			relates := slices.ContainsFunc(s.originsOf(a.v), func(origin any) bool {
+				variable, ok := origin.(ssa.Value)
+				return ok && isShared(variable) && slices.Contains(other, origin)
+			})
+			return relates && !s.agree([]premise{a}, []premise{b})
+		})
+	})
+}
+
+// without returns the premises that others does not have.
+func without(premises, others []premise) []premise {
+	return slices.DeleteFunc(slices.Clone(premises), func(p premise) bool {
+		return slices.ContainsFunc(others, func(other premise) bool {
+			return p.v == other.v && p.holds == other.holds && testsText(p.want) == testsText(other.want)
+		})
+	})
+}
+
+// disagreement returns a condition around the block to whose value has only a source that does not agree with a different condition.
+func (s *sources) disagreement(to *ssa.BasicBlock) *Open {
+	type condition struct {
+		open    Open
+		premise premise
+		source  []premise
+	}
+	var all []condition
+	engine.Conditions(to.Instrs[0], func(branch *ssa.If, holds bool) {
+		all = append(all, condition{Open{Branch: branch, Holds: holds}, premiseOf(branch.Cond, holds), s.condition(&relations{}, branch.Cond, holds, "").premises})
+	})
+	for i, a := range all {
+		for _, b := range all[:i] {
+			if share(s.originsOf(a.premise.v), s.originsOf(b.premise.v)) {
+				continue // see relations
+			}
+			own, other := []premise{a.premise}, []premise{b.premise}
+			if !s.fitOneObject(a.premise, b.premise) || !s.agree(a.source, other) || !s.agree(own, b.source) || !s.agree(a.source, b.source) {
+				return &b.open // the later one
+			}
+		}
+	}
+	return nil
+}
+
+// fitOneObject reports whether one object possibly has the values a and b in two of its fields. If only the code that makes the objects sets
+// these fields, the two values must come from one such object:
+//
+//	reader := &file{name: name}
+//	writer := &file{isOpen: true} // no file has both fields
+func (s *sources) fitOneObject(a, b premise) bool {
+	first, key, ok := s.madeField(a.v)
+	second, otherKey, ok2 := s.madeField(b.v)
+	if !ok || !ok2 || !sameExpression(first.X, second.X) {
+		return true
+	}
+	objects, known := s.r.uses().allocsOf(key)
+	return !known || slices.ContainsFunc(objects, func(object *ssa.Alloc) bool {
+		own, other := s.madeWith(object, key, a), s.madeWith(object, otherKey, b)
+		return own.can == Possible && other.can == Possible && s.agree(own.premises, other.premises)
+	})
+}
+
+// madeField returns the field that v loads, if only the functions that make an object set it.
+func (s *sources) madeField(v ssa.Value) (addr *ssa.FieldAddr, key engine.FieldKey, ok bool) {
+	load, isLoad := v.(*ssa.UnOp)
+	if !isLoad || load.Op != token.MUL {
+		return nil, key, false
+	}
+	if addr, ok = load.X.(*ssa.FieldAddr); !ok {
+		return nil, key, false
+	}
+	if key, ok = engine.ResolveFieldKey(addr); !ok {
+		return nil, key, false
+	}
+	u := s.r.uses()
+	if u.given[key] || u.isDecoded(key) || s.setsOutside(key, load) || s.isCopied(key) {
+		return nil, key, false
+	}
+	if _, known := s.r.prog.ValuesOf(load); !known {
+		return nil, key, false
+	}
+	return addr, key, every(u.stores[key], func(store *ssa.Store) bool {
+		_, isMade := store.Addr.(*ssa.FieldAddr).X.(*ssa.Alloc)
+		return isMade
+	})
+}
+
+// madeWith tells if the function that makes the object gives its field with the key the value.
+func (s *sources) madeWith(object *ssa.Alloc, key engine.FieldKey, value premise) source {
+	found := give(Impossible)
+	for _, store := range s.r.uses().stores[key] {
+		if store.Addr.(*ssa.FieldAddr).X == ssa.Value(object) {
+			found = found.or(s.under(in(s, nil, func() source { return s.given(store.Val, value.want) }), around(store)))
+		}
+	}
+	if zero := zeroValue(value.v.Type()); zero != nil && !setsNext(object, key) {
+		found = found.or(give(fits(zero.Value, value.want)))
+	}
+	return found
+}

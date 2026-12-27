@@ -50,6 +50,8 @@ type Access struct {
 	// Tests are the results of the tests of fields that the function needs to make the access.
 	// If the other access needs a different result, one program possibly makes only one of them.
 	Tests engine.FieldTests `json:"ts,omitempty"`
+	// Doubt is the assumption with which the function makes the access, or "" if a run surely does; see package outcome.
+	Doubt string `json:"d,omitempty"`
 	// Locks has the locks that the function possibly holds during the access. A caller of the other access can hold one of them.
 	Locks Locks `json:"lk,omitempty"`
 }

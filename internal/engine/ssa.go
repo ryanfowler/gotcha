@@ -81,6 +81,7 @@ type Program struct {
 	exits       sync.Map // *ssa.Function to []*ssa.Call; see AfterNoReturn
 	waits       sync.Map // *ssa.Function to *functionWaits; see waitsOf
 	calleeWaits sync.Map // calleeDepth to Wait; see calleeWait
+	reads       sync.Map // readsKey to []string; see placesRead
 
 	waitersOnce sync.Once
 	waiters     waiters // see findWaiters
@@ -95,6 +96,8 @@ type Program struct {
 	sent       map[any]bool                        // see indexSends
 	originOnce sync.Once
 	origins    origins // see KnowsCallees
+	openOnce   sync.Once
+	structs    *openStructs // see isOpen
 }
 
 // Analyzer builds the shared Program for a package.

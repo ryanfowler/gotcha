@@ -9,6 +9,7 @@ import (
 	"path"
 	"slices"
 	"strconv"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -93,6 +94,7 @@ const (
 	opAs                       // errors.As(a, v)
 	opKind                     // the function s of package os about the error a
 	opAnswer                   // the function s, whose answer depends only on its arguments
+	opRequest                  // the part s of the request a; see requestPart
 )
 
 type termInfo struct {
@@ -111,10 +113,24 @@ type memory struct {
 	known    map[string]*Known
 	answers  map[string]*ssa.Call // the first call of each term with opAnswer
 	endings  map[endingKey]*ending
-	// isInner is true for a search in a callee, which tells about a call on the way of a different search. Such a search does not start one
-	// more for each call that it finds: a function that calls itself has no end of them.
-	isInner bool
+	purpose  purpose
+	arrivals map[*ssa.BasicBlock]arrival // of a briefSearch; see getsTo
 }
+
+// purpose tells which search uses a memory.
+type purpose uint8
+
+const (
+	completeSearch purpose = iota
+	// innerSearch is a search in a callee, which tells about a call on the way of a different search. Such a search does not start one more
+	// for each call that it finds: a function that calls itself has no end of them.
+	innerSearch
+	// briefSearch is a search that does not examine if a function of the package can succeed; see Results.ShortDoubtAt.
+	briefSearch
+	// briefInnerSearch is a briefSearch for a value that a different briefSearch needs.
+	briefInnerSearch
+	purposes // the number of them
+)
 
 func newMemory(outcomes *Results, s *shape) *memory {
 	m := &memory{shape: s, outcomes: outcomes, byKey: make(map[termKey]int), known: make(map[string]*Known), answers: make(map[string]*ssa.Call)}
@@ -124,22 +140,22 @@ func newMemory(outcomes *Results, s *shape) *memory {
 }
 
 // memoryOf returns a memory for a search in fn: the one that the last search used, if it was in the same function and no other search
-// uses the memory now. The caller must call keepMemory after the search. r can be nil. See memory.isInner.
-func (r *Results) memoryOf(fn *ssa.Function, isInner bool) *memory {
+// uses the memory now. The caller must call keepMemory after the search. r can be nil. See purpose.
+func (r *Results) memoryOf(fn *ssa.Function, purpose purpose) *memory {
 	s := r.shape(fn)
 	if r != nil {
-		if m := r.last.Swap(nil); m != nil && m.shape == s && m.isInner == isInner {
+		if m := r.last[purpose].Swap(nil); m != nil && m.shape == s {
 			return m
 		}
 	}
 	m := newMemory(r, s)
-	m.isInner = isInner
+	m.purpose, m.arrivals = purpose, make(map[*ssa.BasicBlock]arrival)
 	return m
 }
 
 func (r *Results) keepMemory(m *memory) {
 	if r != nil {
-		r.last.Store(m)
+		r.last[m.purpose].Store(m)
 	}
 }
 
@@ -240,7 +256,7 @@ func (m *memory) startOf(key termKey) fact {
 			return fact{nums: numbers{{0, math.MaxInt64}}}
 		}
 		if callee := x.Call.StaticCallee(); callee != nil && len(callee.Blocks) > 0 && isBool(x.Type()) {
-			if canBeTrue, canBeFalse := boolsOf(callee, 0); canBeTrue != canBeFalse {
+			if canBeTrue, canBeFalse := boolsOf(callee); canBeTrue != canBeFalse {
 				return fact{truth: answerOf(canBeTrue)}
 			}
 		}
@@ -312,21 +328,46 @@ func neverHasEntry(v ssa.Value) bool {
 	return false
 }
 
-// maxBoolCalls is the number of calls through which boolsOf looks for a result.
-const maxBoolCalls = 3
+// maxBoolFuncs is the number of functions in which boolsOf looks for a result.
+const maxBoolFuncs = 40
 
 // boolsOf tells which results fn can give, if its only result is a bool. The block fn.Recover also returns.
-func boolsOf(fn *ssa.Function, depth int) (canBeTrue, canBeFalse bool) {
+func boolsOf(fn *ssa.Function) (canBeTrue, canBeFalse bool) {
+	seen := make(map[ssa.Value]bool) // a function, or a value, adds its results one time
+	funcs := 0
 	var add func(v ssa.Value)
+	var visit func(fn *ssa.Function)
+	visit = func(fn *ssa.Function) {
+		if seen[fn] {
+			return
+		}
+		seen[fn] = true
+		if funcs++; funcs > maxBoolFuncs {
+			canBeTrue, canBeFalse = true, true
+		}
+		for _, b := range fn.Blocks {
+			if canBeTrue && canBeFalse {
+				return
+			}
+			if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
+				add(ret.Results[0]) // a deferred function can change a variable with the result
+			}
+		}
+	}
 	add = func(v ssa.Value) {
+		if seen[v] {
+			return
+		}
+		seen[v] = true
 		isTrue, isFalse := true, true
 		switch x := v.(type) {
 		case *ssa.Const:
 			isTrue = constant.BoolVal(x.Value)
 			isFalse = !isTrue
 		case *ssa.Call:
-			if callee := x.Call.StaticCallee(); callee != nil && len(callee.Blocks) > 0 && depth < maxBoolCalls {
-				isTrue, isFalse = boolsOf(callee, depth+1)
+			if callee := x.Call.StaticCallee(); callee != nil && len(callee.Blocks) > 0 {
+				visit(callee)
+				return
 			}
 		case *ssa.UnOp:
 			variable, ok := variableOf(x)
@@ -349,11 +390,7 @@ func boolsOf(fn *ssa.Function, depth int) (canBeTrue, canBeFalse bool) {
 		}
 		canBeTrue, canBeFalse = canBeTrue || isTrue, canBeFalse || isFalse
 	}
-	for _, b := range fn.Blocks {
-		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
-			add(ret.Results[0]) // a deferred function can change a variable with the result
-		}
-	}
+	visit(fn)
 	return canBeTrue, canBeFalse
 }
 
@@ -394,6 +431,9 @@ func (d *draft) term(v ssa.Value) int {
 		if t, ok := d.holds.get(i); ok {
 			return t
 		}
+	}
+	if key, ok := d.requestPart(v); ok {
+		return d.termOf(key, nil)
 	}
 	switch x := v.(type) {
 	case *ssa.Const:
@@ -683,6 +723,9 @@ func typeOfTarget(v ssa.Value) types.Type {
 
 // comparison returns the question of a comparison. ok is false if the values have no order, as floating-point numbers.
 func (d *draft) comparison(x *ssa.BinOp) (q question, ok bool) {
+	if q, ok := d.comparesTexts(x); ok {
+		return q, true
+	}
 	a, b, op, inverse := d.term(x.X), d.term(x.Y), x.Op, false
 	switch op {
 	case token.EQL, token.LSS:
@@ -704,6 +747,23 @@ func (d *draft) comparison(x *ssa.BinOp) (q question, ok bool) {
 		q = q.not()
 	}
 	return q, ok
+}
+
+// comparesTexts returns the question of a comparison of a text with a constant such as strings.Compare(op, "read") == 0.
+func (d *draft) comparesTexts(x *ssa.BinOp) (question, bool) {
+	call, ok := x.X.(*ssa.Call)
+	if !ok || x.Op != token.EQL && x.Op != token.NEQ || !engine.SSAFuncIs(call.Call.StaticCallee(), "strings.Compare") {
+		return question{}, false
+	}
+	a, b := d.term(call.Call.Args[0]), d.term(call.Call.Args[1])
+	if n, ok := d.numbers(d.term(x.Y)).one(); !ok || n != 0 || d.terms[b].key.op != opConst || d.terms[a].key.op == opConst {
+		return question{}, false
+	}
+	q := question{ask: asksEqual, about: a, text: b}
+	if x.Op == token.NEQ {
+		q = q.not()
+	}
+	return q, true
 }
 
 func (d *draft) compare(op token.Token, a, b int, x *ssa.BinOp) (question, bool) {
@@ -1072,7 +1132,7 @@ func (d *draft) mark(q question) {
 	info := d.terms[q.about]
 	kept := []int{q.about}
 	switch info.key.op {
-	case opIs, opAs, opKind, opStatus:
+	case opIs, opAs, opKind, opStatus, opRequest:
 		kept = append(kept, info.key.a)
 	case opLen:
 		kept = append(kept, info.key.a)
@@ -1088,7 +1148,9 @@ func (d *draft) mark(q question) {
 	}
 	for _, i := range info.leaves {
 		leaf := d.values[i]
-		note(d.part(i))
+		if part := d.part(i); !d.isRequest(part) || d.usesRequest(q.about) {
+			note(part)
+		}
 		if load, ok := leaf.(*ssa.UnOp); ok {
 			if variable, ok := variableOf(load); ok {
 				for _, err := range errorsBehind(variable) {
@@ -1156,7 +1218,9 @@ func errorsBehind(variable *ssa.Alloc) []ssa.Value {
 func (d *draft) isFree(q question) bool {
 	key := d.terms[q.about].key
 	for _, t := range []int{q.about, key.a, key.b} {
-		if f, _ := d.facts.get(t); f.marked {
+		// The conditions about a different part of the request tell nothing about a field of the body, which the code decodes only one
+		// time.
+		if f, _ := d.facts.get(t); f.marked && !(t == key.a && key.op == opRequest && strings.HasPrefix(key.s, partBody)) {
 			return false
 		}
 	}

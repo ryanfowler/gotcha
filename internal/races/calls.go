@@ -300,7 +300,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 				accesses[i].claimed = accesses[i].claimed || claimed
 			}
 			s.spawns = append(s.spawns, spawn{
-				at: call, pos: g.pos, body: g.body, ctx: g.ctx, starts: everySignal, leaves: everySignal,
+				at: call, pos: g.pos, inner: g.steps(engine.Location{}), body: g.body, ctx: g.ctx, starts: everySignal, leaves: everySignal,
 				quiet: g.quiet, how: g.how, once: movedOnce(g.once, nil, move),
 				outer:    append(slices.Clone(g.outer), launch{inner.fn, g.at}),
 				accesses: accesses,
@@ -345,7 +345,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 				break
 			}
 			s.addSpawnAtEnd(c, d, spawn{
-				pos: g.pos, body: g.body, ctx: g.ctx,
+				pos: g.pos, inner: g.steps(engine.Location{}), body: g.body, ctx: g.ctx,
 				starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
 				quiet: g.quiet, how: g.how, once: movedOnce(g.once, guard, move),
 				outer:    g.outer,
@@ -414,7 +414,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		}
 		scope, scoped := movedScope(g, move)
 		s.spawns = append(s.spawns, spawn{
-			at: call, pos: g.pos, body: g.body, ctx: g.ctx, starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
+			at: call, pos: g.pos, inner: g.steps(engine.Location{}), body: g.body, ctx: g.ctx, starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
 			always: g.always && inner.alwaysRuns(g.at),
 			quiet:  g.quiet,
 			how:    g.how, scope: scope, scoped: scoped, once: once,
@@ -496,7 +496,7 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 		if len(out) > 0 {
 			scope, scoped := movedScope(g, move)
 			s.spawns = append(s.spawns, spawn{
-				at: call, pos: g.pos, body: g.body, ctx: g.ctx,
+				at: call, pos: g.pos, inner: g.steps(engine.Location{}), body: g.body, ctx: g.ctx,
 				starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
 				quiet: g.quiet, how: g.how, scope: scope, scoped: scoped, once: once,
 				outer:    g.outer,
@@ -567,7 +567,7 @@ func (s *summary) addSpawnAtEnd(c *checker, d *ssa.Defer, g spawn) {
 				return
 			}
 			sp := g
-			sp.at = instr
+			sp.at, sp.deferred = instr, d
 			sp.starts &= without(others.acquire)
 			sp.leaves &= without(others.acquire)
 			s.spawns = append(s.spawns, sp)

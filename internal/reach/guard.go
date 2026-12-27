@@ -338,7 +338,10 @@ func (s *setters) called(fn *ssa.Function, name string) dependence {
 		callee := work[len(work)-1]
 		work = work[:len(work)-1]
 		for _, call := range s.callsOf(callee) {
-			known = known.and(s.locally(call, name))
+			if known = known.and(s.locally(call, name)); known.old && !known.zero {
+				s.guarded[key] = known // no other call can change this
+				return known
+			}
 			if caller := engine.Declared(call.Parent()); !seen[caller] {
 				seen[caller] = true
 				work = append(work, caller)
@@ -466,18 +469,12 @@ func (s *setters) examine(fn *ssa.Function, name string, readers map[*ssa.Functi
 			work = append(work, v)
 		}
 	}
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			switch x := instr.(type) {
-			case *ssa.UnOp:
-				if isVariable(x) && variableName(x) == name {
-					add(x)
-				}
-			case *ssa.Call:
-				if callee := x.Call.StaticCallee(); callee != nil && readers[engine.Declared(callee)] {
-					add(x)
-				}
-			}
+	for _, load := range s.loadsOf(name)[fn] {
+		add(load)
+	}
+	for _, called := range s.calleesOf(fn) {
+		if readers[called.fn] {
+			add(called.call)
 		}
 	}
 	if len(work) == 0 {
@@ -572,7 +569,6 @@ func (s *setters) readersOf(name string) map[*ssa.Function]bool {
 	}
 	readers := make(map[*ssa.Function]bool)
 	s.readers[name] = readers
-	last := name[strings.LastIndex(name, ".")+1:]
 	var work []*ssa.Function
 	add := func(fn *ssa.Function) {
 		if fn = engine.Declared(fn); !readers[fn] {
@@ -580,10 +576,8 @@ func (s *setters) readersOf(name string) map[*ssa.Function]bool {
 			work = append(work, fn)
 		}
 	}
-	for _, load := range s.loadsOf(last) {
-		if !readers[engine.Declared(load.Parent())] && variableName(load) == name {
-			add(load.Parent())
-		}
+	for fn := range s.loadsOf(name) {
+		add(fn)
 	}
 	for len(work) > 0 {
 		fn := work[len(work)-1]
@@ -595,23 +589,44 @@ func (s *setters) readersOf(name string) map[*ssa.Function]bool {
 	return readers
 }
 
-// loadsOf returns the reads of the variables with the given last part of the name in the package.
-func (s *setters) loadsOf(last string) []*ssa.UnOp {
+// calleesOf returns the calls of fn that have a known function.
+func (s *setters) calleesOf(fn *ssa.Function) []calledFunction {
+	known, ok := s.callees[fn]
+	if !ok {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if call, ok := instr.(*ssa.Call); ok {
+					if callee := call.Call.StaticCallee(); callee != nil {
+						known = append(known, calledFunction{call, engine.Declared(callee)})
+					}
+				}
+			}
+		}
+		s.callees[fn] = known
+	}
+	return known
+}
+
+// loadsOf returns the reads of the variable with the given name in the package, by the function.
+func (s *setters) loadsOf(name string) map[*ssa.Function][]ssa.Value {
 	if s.loads == nil {
-		s.loads = make(map[string][]*ssa.UnOp)
+		s.loads = make(map[string]map[*ssa.Function][]ssa.Value)
 		for _, fn := range s.funcs {
 			for _, b := range fn.Blocks {
 				for _, instr := range b.Instrs {
 					if load, ok := instr.(*ssa.UnOp); ok && isVariable(load) {
-						if owner, last := variableParts(load); owner != nil {
-							s.loads[last] = append(s.loads[last], load)
+						if name := variableName(load); name != "" {
+							if s.loads[name] == nil {
+								s.loads[name] = make(map[*ssa.Function][]ssa.Value)
+							}
+							s.loads[name][fn] = append(s.loads[name][fn], load)
 						}
 					}
 				}
 			}
 		}
 	}
-	return s.loads[last]
+	return s.loads[name]
 }
 
 // unsetVariables returns the addresses of the variables that have no value yet if
@@ -728,12 +743,19 @@ type setters struct {
 	changes  map[*ssa.Function]*changes
 	known    map[setKey]bool // the results of sets
 	funcs    []*ssa.Function
-	calls    map[*ssa.Function][]ssa.Instruction   // see callsOf; nil before the first use
-	guarded  map[setKey]dependence                 // the results of called
-	readers  map[string]map[*ssa.Function]bool     // the results of readersOf
-	examined map[setKey]*examination               // the results of examines
-	controls map[*ssa.Function][][]*ssa.BasicBlock // the results of controlledBy
-	loads    map[string][]*ssa.UnOp                // see loadsOf; nil before the first use
+	calls    map[*ssa.Function][]ssa.Instruction      // see callsOf; nil before the first use
+	guarded  map[setKey]dependence                    // the results of called
+	readers  map[string]map[*ssa.Function]bool        // the results of readersOf
+	examined map[setKey]*examination                  // the results of examines
+	controls map[*ssa.Function][][]*ssa.BasicBlock    // the results of controlledBy
+	loads    map[string]map[*ssa.Function][]ssa.Value // the reads of each variable, by its name; see loadsOf
+	callees  map[*ssa.Function][]calledFunction       // see calleesOf
+}
+
+// calledFunction is a call with its declared function.
+type calledFunction struct {
+	call *ssa.Call
+	fn   *ssa.Function
 }
 
 // changes holds what one function can change itself, and the functions that it calls.
@@ -750,7 +772,7 @@ type setKey struct {
 }
 
 func newSetters(funcs []*ssa.Function) *setters {
-	return &setters{funcs: funcs, guarded: make(map[setKey]dependence), readers: make(map[string]map[*ssa.Function]bool), examined: make(map[setKey]*examination), controls: make(map[*ssa.Function][][]*ssa.BasicBlock), changes: make(map[*ssa.Function]*changes), known: make(map[setKey]bool)}
+	return &setters{funcs: funcs, guarded: make(map[setKey]dependence), readers: make(map[string]map[*ssa.Function]bool), examined: make(map[setKey]*examination), controls: make(map[*ssa.Function][][]*ssa.BasicBlock), callees: make(map[*ssa.Function][]calledFunction), changes: make(map[*ssa.Function]*changes), known: make(map[setKey]bool)}
 }
 
 // sets reports whether fn can change the variable with the given name, itself or

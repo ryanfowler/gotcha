@@ -1958,12 +1958,32 @@ The analysis changed in these ways:
 - The search knows a function or an object that the code keeps in a field of a local struct, also for a method value. This removes three
   forms of false proofs.
 - `json.Unmarshal` and similar functions can fail for a text from a file, a server, or a command, because this text can be wrong. The
-  function must not change or examine the text before. One finding of the corpus is `proven` again (syncthing), so 86 are now `proven`.
+  function must not change or examine the text before. One finding of the corpus is `proven` again (syncthing).
 - The search sees which function a field or a variable has after a helper, a function literal, or a copy of the pointer changes it. If
   this function always fails, the call cannot succeed.
 - The search also follows an object from a constructor of the package that returns a pointer.
 - `use-after-error` knows a function of the package that returns the response of a request, as it knows `http.Get`. This gives one new
-  finding in the corpus, a real defect in tailscale: 310 findings, and 87 of them are `proven`.
+  finding in the corpus, a real defect in tailscale: 310 findings.
+- The meaning of `proven` is now the same for all rules: the code allows at least one real run in which the bug happens, and gotcha can
+  describe this run. A finding is `likely` if gotcha sees a specific reason that possibly excludes the run, or cannot follow a part of
+  the code.
+- The race rules now examine the complete way to both accesses: from the start of the handler or the function, through the calls and the
+  `go` statement. Before, a request that never gets to the write could have a proof. For each condition on the way, gotcha looks for a
+  source that gives the necessary value: a store, a request, a file, the environment, or a result of a different package. If there is a
+  source, the condition does not prevent a proof. If the code excludes the value, there is no finding.
+- gotcha asks about a condition only if it is on the way of a possible finding, or on the way from a handler that a different package can
+  register. First, a brief search looks for a short way. The complete search follows only if the brief one does not find a way. In
+  comparison with the version before this change, the analysis needs 11 % less work on nats-server, about the same on badger, consul,
+  moby, and vault, 2 % more on gotcha, and 2 to 5 % more on sqlite and prometheus.
+- The conditions of one way must agree. A value from a branch, a store, or an argument also needs the conditions of its source. If the two
+  sides of a race examine the same variable, and gotcha cannot show that their conditions agree, the race is `likely`.
+- gotcha also sees a store in a function that the code calls through a method value, a callback, or an interface of the package. A loop over
+  a list that no code sets has no iterations.
+- A way to a race can go through more than one package. The complete program then shows which conditions matter for its findings. gotcha
+  analyzes the packages of these conditions again, and decides them. Thus no finding depends on a condition that gotcha did not examine.
+- Four races of the corpus had a proof before, and are now `likely`. All four are real defects. In three of them (minio), gotcha cannot
+  follow the check of the signature of a request. In nats-server, the way compares two values from a map. gotcha also does not follow a
+  pointer to a package variable that the code gives to a helper. In total, 83 findings of the corpus are `proven`.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

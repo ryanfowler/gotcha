@@ -86,7 +86,7 @@ func (c *checker) checkGoroutines(s *summary) {
 	// start is the start of the goroutine, or nil if one statement starts both goroutines. second is the start of the other
 	// goroutine, or nil if the function itself makes the access y.
 	var start, second ssa.Instruction
-	found := func(x, y access, trigger, msg string, evidence []report.Evidence) {
+	found := func(g, h *spawn, x, y access, trigger, msg string, evidence []report.Evidence) {
 		var steps *doubt // about a run that does the two steps in s.fn
 		if start != nil {
 			steps = c.doubtOfSteps(start, cmp.Or(second, y.step()), second != nil, y.loc)
@@ -94,10 +94,22 @@ func (c *checker) checkGoroutines(s *summary) {
 				return // two calls of the function have different variables
 			}
 		}
-		done.add(x)
 		// Another function can call the same code and see the same race.
 		xp, yp := x.reportPos(), y.reportPos()
 		pair := [2]token.Pos{min(xp, yp), max(xp, yp)}
+		var doubts []*doubt
+		if !c.pairs[pair] {
+			doubts = []*doubt{c.doubtOf(g.steps(y.loc)), c.doubtOf(h.steps(y.loc)), steps, c.doubtOf(x.steps), c.doubtOf(y.steps)}
+			if slices.Contains(doubts, neverRuns) {
+				return
+			}
+			own := &accessStep{at: y.step(), loc: y.loc} // the function itself makes the access y
+			if h != nil {
+				own = nil
+			}
+			doubts = append(doubts, c.doubtOfState(s.fn, g.how.onEvent(), g.steps(y.loc), h.steps(y.loc), own, x.steps, y.steps))
+		}
+		done.add(x)
 		if !c.pairs[pair] {
 			c.pairs[pair] = true
 			rule, title := report.RuleGoroutineRace, fmt.Sprintf("data race on %s", x.loc)
@@ -128,7 +140,7 @@ func (c *checker) checkGoroutines(s *summary) {
 				f.Consequence = raceConsequence(x, y, f.Consequence)
 			}
 			f.Trigger = cmp.Or(trigger, f.Trigger)
-			for _, d := range []*doubt{steps, c.doubtOf(x.steps), c.doubtOf(y.steps)} {
+			for _, d := range doubts {
 				if d != nil {
 					f.Assume(d.text(c))
 				}
@@ -162,7 +174,7 @@ func (c *checker) checkGoroutines(s *summary) {
 				evidence := []report.Evidence{{Pos: g.pos, Label: "timer starts"}}
 				evidence = addAccess(evidence, x, "in the timer function")
 				evidence = addAccess(evidence, y, "after the timer starts")
-				found(x, y, "", fmt.Sprintf(
+				found(&g, nil, x, y, "", fmt.Sprintf(
 					"%s is written here after the timer starts, and %s at %s by the function that the timer runs; no lock or synchronization orders the two accesses",
 					y.loc, x.verb(), c.at(x.pos)), evidence)
 			}
@@ -178,7 +190,7 @@ func (c *checker) checkGoroutines(s *summary) {
 						evidence := []report.Evidence{{Pos: g.pos, Label: "goroutine starts"}}
 						evidence = addAccess(evidence, x, "in the goroutine")
 						evidence = addAccess(evidence, y, "after the goroutine starts")
-						found(x, y, "", fmt.Sprintf(
+						found(&g, nil, x, y, "", fmt.Sprintf(
 							"%s.Add is called here after the goroutine that starts at %s, which calls Done at %s; call Add before the go statement",
 							y.loc, c.at(g.pos), c.at(x.pos)), evidence)
 					}
@@ -201,7 +213,7 @@ func (c *checker) checkGoroutines(s *summary) {
 					evidence := []report.Evidence{{Pos: g.pos, Label: "goroutine starts"}}
 					evidence = addAccess(evidence, x, "in the goroutine")
 					evidence = addAccess(evidence, y, "after the goroutine starts")
-					found(x, y, "", fmt.Sprintf(
+					found(&g, nil, x, y, "", fmt.Sprintf(
 						"%s.Add is called at %s in the goroutine that starts at %s, and %s.Wait can run here before Add; call Add before the go statement",
 						y.loc, c.at(x.pos), c.at(g.pos), y.loc), evidence)
 					continue
@@ -214,7 +226,7 @@ func (c *checker) checkGoroutines(s *summary) {
 				evidence := []report.Evidence{{Pos: g.pos, Label: "goroutine starts"}}
 				evidence = addAccess(evidence, x, "in the goroutine")
 				evidence = addAccess(evidence, y, "after the goroutine starts")
-				found(x, y, fmt.Sprintf("The goroutine runs %s at the same time as, or after, its starter runs %s.", c.at(x.pos), c.at(y.pos)), fmt.Sprintf(
+				found(&g, nil, x, y, fmt.Sprintf("The goroutine runs %s at the same time as, or after, its starter runs %s.", c.at(x.pos), c.at(y.pos)), fmt.Sprintf(
 					"%s is %s here and %s at %s in the goroutine that starts at %s; no lock or synchronization orders the two accesses",
 					y.loc, y.verb(), x.verb(), c.at(x.pos), c.at(g.pos)), evidence)
 			}
@@ -298,14 +310,14 @@ func addAccess(evidence []report.Evidence, a access, where string) []report.Evid
 
 // reportPair reports a race between two goroutines, or between several
 // that one statement starts.
-func reportPair(c *checker, g, h spawn, x, y access, same bool, found func(x, y access, trigger, msg string, evidence []report.Evidence)) {
+func reportPair(c *checker, g, h spawn, x, y access, same bool, found func(g, h *spawn, x, y access, trigger, msg string, evidence []report.Evidence)) {
 	if same {
 		if g.how == byHTTPHandler {
 			evidence := []report.Evidence{{Pos: g.pos, Label: "HTTP handler registered here runs concurrently per request"}}
 			if x.pos != y.pos {
 				evidence = addAccess(evidence, x, "in one request")
 			}
-			found(x, y, "Two requests run the handler at the same time.", fmt.Sprintf(
+			found(&g, &h, x, y, "Two requests run the handler at the same time.", fmt.Sprintf(
 				"%s is %s by concurrent requests to the HTTP handler registered at %s; no lock or synchronization orders the accesses",
 				y.loc, y.verb(), c.at(g.pos)), addAccess(evidence, y, "in each request"))
 			return
@@ -320,7 +332,7 @@ func reportPair(c *checker, g, h spawn, x, y access, same bool, found func(x, y 
 		if x.pos != y.pos {
 			evidence = addAccess(evidence, x, "in one goroutine")
 		}
-		found(x, y, "Two of the goroutines run the marked code at the same time.", fmt.Sprintf(
+		found(&g, &h, x, y, "Two of the goroutines run the marked code at the same time.", fmt.Sprintf(
 			"%s is %s by several goroutines that %s starts at %s; no lock or synchronization orders the accesses",
 			y.loc, y.verb(), startWhat, c.at(g.pos)), addAccess(evidence, y, "in each goroutine"))
 		return
@@ -329,7 +341,7 @@ func reportPair(c *checker, g, h spawn, x, y access, same bool, found func(x, y 
 		evidence := []report.Evidence{{Pos: g.pos, Label: "one HTTP handler registered here"}}
 		evidence = addAccess(evidence, x, "in that handler")
 		evidence = append(evidence, report.Evidence{Pos: h.pos, Label: "another HTTP handler registered here"})
-		found(x, y, "Requests run the two handlers at the same time.", fmt.Sprintf(
+		found(&g, &h, x, y, "Requests run the two handlers at the same time.", fmt.Sprintf(
 			"%s is %s in the HTTP handler registered at %s and %s in the HTTP handler registered at %s; no lock or synchronization orders the two accesses",
 			y.loc, y.verb(), c.at(h.pos), x.verb(), c.at(g.pos)), addAccess(evidence, y, "in the other handler"))
 		return
@@ -337,7 +349,7 @@ func reportPair(c *checker, g, h spawn, x, y access, same bool, found func(x, y 
 	evidence := []report.Evidence{{Pos: g.pos, Label: "one goroutine starts"}}
 	evidence = addAccess(evidence, x, "in that goroutine")
 	evidence = append(evidence, report.Evidence{Pos: h.pos, Label: "another goroutine starts"})
-	found(x, y, "", fmt.Sprintf(
+	found(&g, &h, x, y, "", fmt.Sprintf(
 		"%s is %s in the goroutine that starts at %s and %s in the goroutine that starts at %s; no lock or synchronization orders the two accesses",
 		y.loc, y.verb(), c.at(h.pos), x.verb(), c.at(g.pos)), addAccess(evidence, y, "in the other goroutine"))
 }

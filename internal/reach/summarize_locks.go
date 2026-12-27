@@ -84,7 +84,7 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 		}
 
 		pos := s.prog.Position(acq.Pos)
-		taken, after, tests := claim.ObjectAt(acq.Key), s.prog.WaitsBefore(acq.Instr), engine.TestsBefore(acq.Instr)
+		taken, after, tests := claim.ObjectAt(acq.Key), s.prog.WaitsBefore(acq.Instr), s.prog.TestsBefore(acq.Instr)
 		toExcl := acq.Mode == facts.LockExclusive
 		var acqGates []lockGate
 		for gID, excl := range allHeld {

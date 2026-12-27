@@ -35,19 +35,22 @@ func newWrappers(res *lockset.Result) wrappers {
 	return w
 }
 
-// lock reports whether the use of the handler v in instr leads only to calls of v with a
-// lock held. The code of other packages can also hold a lock: through names their functions
-// that get v, or a handler that such a function makes of v. within names the functions of the package that get v or call it, and the
-// methods of interfaces that get it: gates tells whether they possibly hold a lock.
-func (s *summarizer) lock(v ssa.Value, instr ssa.Instruction) (locked bool, through []string, within []caller) {
+// follow adds to the entry e what the code between the server and the handler v does, for the use of v in instr. Locked is true if the use
+// leads only to calls of v with a lock held. The code of other packages can also hold a lock: Through names their functions that get v, or
+// a handler that such a function makes of v. Within names the functions of the package that get v or call it, and the methods of interfaces
+// that get it: gates tells whether they possibly hold a lock. The known calls of v decide if e has a doubt; see entry.at.
+func (s *summarizer) follow(e *entry, v ssa.Value, instr ssa.Instruction) {
 	f := &follower{wrappers: s.wrappers, seen: make(map[place]bool)}
-	locked = f.use(place{v: v}, instr) && f.called
+	e.Locked = f.use(place{v: v}, instr) && len(f.calls) > 0
+	e.Through, e.Within = f.through, f.within
 	if s.leaf(v) {
 		for _, site := range f.gets {
 			s.known[site] = true
 		}
 	}
-	return locked, f.through, f.within
+	for _, call := range f.calls {
+		e.at = append(e.at, s.note(call))
+	}
 }
 
 // gates finds the functions that possibly hold a lock while a request handler runs that they
@@ -217,7 +220,7 @@ func (s *summarizer) underLock() map[*ssa.Function]bool {
 	return locked
 }
 
-// routed names the functions that get a handler from a call, if no handler that lock followed
+// routed names the functions that get a handler from a call, if no handler that follow examined
 // gets there. Such a handler can call others, as a router does.
 func (s *summarizer) routed() []string {
 	found := make(map[string]bool)
@@ -327,9 +330,9 @@ func isHandler(t types.Type) bool {
 type follower struct {
 	wrappers
 	seen    map[place]bool
-	called  bool                  // a call was found
-	through []string              // see lock
-	within  []caller              // see lock
+	calls   []ssa.CallInstruction // the calls of the handler
+	through []string              // see follow
+	within  []caller              // see follow
 	gets    []ssa.CallInstruction // the calls that pass the handler
 }
 
@@ -437,7 +440,7 @@ func (f *follower) call(p place, x ssa.CallInstruction) bool {
 			return false
 		}
 		i := slices.IndexFunc(fi.Calls, func(site *lockset.CallSite) bool { return site.Instr == x })
-		f.called = true
+		f.calls = append(f.calls, x)
 		if i >= 0 && !fi.Calls[i].Async && fi.Calls[i].Held.MustHold() {
 			return true
 		}

@@ -234,6 +234,12 @@ type worker struct {
 	n     int
 }
 
+func (w *worker) SetDebug(on bool) {
+	w.mu.Lock()
+	w.debug = on
+	w.mu.Unlock()
+}
+
 func (w *worker) count() {
 	w.mu.Lock()
 	debug := w.debug

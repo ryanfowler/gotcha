@@ -44,13 +44,17 @@ func (c *checker) checkAtomics() {
 				c.traceAt(p.Pos, "mixed-atomic-access: %s silent (only the same goroutine uses the field later)", key)
 				continue
 			}
+			if c.isDead(p.At()) {
+				c.traceAt(p.Pos, "mixed-atomic-access: %s silent (no run gets here)", key)
+				continue
+			}
 			reported := false
 			hasWrite := p.Kind == facts.AccessWrite
 			for _, a := range atomics[key] {
 				if a.Kind == facts.AccessWrite {
 					hasWrite = true
 				}
-				if !c.conflictsWithAtomic(p, a) {
+				if !c.conflictsWithAtomic(p, a) || c.isDead(a.At()) {
 					continue
 				}
 				c.reportMixed(p, a, c.mixedClaim(p, atomics[key], plain[key]))
@@ -86,15 +90,15 @@ func (c *checker) mixedClaim(p *lockset.Touch, atomics, plain []*lockset.Touch) 
 	if !p.BaseOK || p.Private {
 		return nil
 	}
-	about := &claim.Claim{Use: claim.Access{Place: claim.PlaceAt(p.Fn, p.Base), Write: p.Kind == facts.AccessWrite, After: c.prog.WaitsBefore(p.At()), Tests: engine.TestsBefore(p.At())}}
+	about := &claim.Claim{Use: claim.Access{Place: claim.PlaceAt(p.Fn, p.Base), Write: p.Kind == facts.AccessWrite, After: c.prog.WaitsBefore(p.At()), Tests: c.prog.TestsBefore(p.At()), Doubt: c.doubtOfClaim(p.At())}}
 	for _, t := range slices.Concat(atomics, plain) {
 		if t.Kind == facts.AccessWrite && !t.Private {
 			about.Writers = append(about.Writers, claim.FuncID(t.Fn))
 		}
 	}
 	for _, a := range atomics {
-		if a.Kind == facts.AccessWrite && a.BaseOK && !a.Private && c.conflictsWithAtomic(p, a) {
-			about.Changes = append(about.Changes, claim.Access{Place: claim.PlaceAt(a.Fn, a.Base), Write: true, Atomic: true, After: c.prog.WaitsBefore(a.At()), Tests: engine.TestsBefore(a.At())})
+		if a.Kind == facts.AccessWrite && a.BaseOK && !a.Private && !c.isDead(a.At()) && c.conflictsWithAtomic(p, a) {
+			about.Changes = append(about.Changes, claim.Access{Place: claim.PlaceAt(a.Fn, a.Base), Write: true, Atomic: true, After: c.prog.WaitsBefore(a.At()), Tests: c.prog.TestsBefore(a.At()), Doubt: c.doubtOfClaim(a.At())})
 		}
 	}
 	if len(about.Changes) == 0 {

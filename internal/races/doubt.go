@@ -1,6 +1,7 @@
 package races
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -15,30 +16,56 @@ import (
 // package outcome. If open is nil, a function of another package makes the access under a condition.
 type doubt struct{ open *outcome.Open }
 
-// accessStep is an instruction that makes an access, or a call that leads to it. Only the few accesses of a finding need a doubt, thus
-// the search for races keeps the steps, and doubtOf examines them.
+// accessStep is an instruction that makes an access or starts a goroutine, or a call that leads to it. Only the few accesses of a finding
+// need a doubt, thus the search for races keeps the steps, and doubtOf examines them.
 type accessStep struct {
 	at    ssa.Instruction // nil for a function of another package that makes the access under a condition
-	loc   engine.Location // the memory, as the function of at names it
+	loc   engine.Location // the memory, as the function of at names it, or no location
 	inner *accessStep     // the step in the called function, or nil
+	// starts is true for the start of a goroutine. A wait before it has no effect on a race.
+	starts bool
 }
 
-// doubtOf returns the doubt that the steps of an access run, or nil. The innermost one counts.
+// doubtOf returns the doubt that the steps of an access run, or nil. The innermost one counts, but dead code comes first.
 func (c *checker) doubtOf(step *accessStep) *doubt {
 	if step == nil || c.outcomes == nil {
 		return nil
 	}
-	if d := c.doubtOf(step.inner); d != nil {
-		return d
+	inner := c.doubtOf(step.inner)
+	switch {
+	case inner == neverRuns:
+		return inner
+	case step.at == nil:
+		return cmp.Or(inner, &doubt{})
+	case step.at.Block() == nil:
+		return inner
 	}
-	if step.at == nil {
-		return &doubt{}
+	var d *doubt
+	var found bool
+	if free := c.testsFirstUse(step.loc); step.starts {
+		var open *outcome.Open
+		if open, _, found = c.outcomes.WayInto(nil, step.at, nil, free); open != nil {
+			d = &doubt{open}
+		}
+	} else {
+		d, found = c.doubtOfWay(nil, step.at, free)
 	}
-	if step.at.Block() == nil {
+	if !found {
+		return neverRuns
+	}
+	return cmp.Or(inner, d)
+}
+
+// steps returns the steps to the start of g, a goroutine that makes an access of the memory at loc. g can be nil.
+func (g *spawn) steps(loc engine.Location) *accessStep {
+	if g == nil {
 		return nil
 	}
-	d, _ := c.doubtOfWay(nil, step.at, c.testsFirstUse(step.loc))
-	return d
+	at := g.at
+	if g.deferred != nil {
+		at = g.deferred
+	}
+	return &accessStep{at: at, loc: loc, inner: g.inner, starts: true}
 }
 
 // doubtOfWay returns the doubt that a run gets from the instruction from, or from the start of the function, to the instruction
@@ -52,7 +79,7 @@ func (c *checker) doubtOf(step *accessStep) *doubt {
 // The search for races knows that a wait that always runs does not order the accesses. It finds a race if one path has no wait, but
 // possibly no run takes this path. from can be nil. found is false if there is no way.
 func (c *checker) doubtOfWay(from, to ssa.Instruction, free func(branch *ssa.If, holds bool) bool) (d *doubt, found bool) {
-	open, found := c.outcomes.WayTo(from, to, nil, free)
+	open, _, found := c.outcomes.WayInto(from, to, nil, free)
 	if open == nil && found && len(to.Parent().Blocks) > 1 {
 		waits := func(instr ssa.Instruction) bool {
 			return c.orders.of(instr).acquire != 0 && !alwaysBetween(from, instr, to)
@@ -60,7 +87,7 @@ func (c *checker) doubtOfWay(from, to ssa.Instruction, free func(branch *ssa.If,
 		if !engine.AnyInstr(to.Parent(), waits) {
 			return nil, true
 		}
-		if open, found = c.outcomes.WayTo(from, to, waits, free); !found {
+		if open, _, found = c.outcomes.WayInto(from, to, waits, free); !found {
 			return waitsFirst, true
 		}
 	}
@@ -80,8 +107,139 @@ func alwaysBetween(from, instr, to ssa.Instruction) bool {
 // noRun is the doubt about two steps that no run of the function does together. Two runs with the same object can do them.
 var noRun = &doubt{}
 
+// neverRuns is the doubt about dead code: the code of the package gives a condition around it always the other result.
+var neverRuns = &doubt{}
+
 // waitsFirst is the doubt about code in which each path has a wait, but not the same one.
 var waitsFirst = &doubt{}
+
+// otherState is the doubt about two accesses that need different values of one field, or a value that the code stores only later.
+var otherState = &doubt{}
+
+// doubtOfState returns otherState or nil for the steps of two accesses in a run of fn. The way to one of them can need a value that the
+// program does not have at this time:
+//
+//	go func() {
+//		s.count++
+//		s.done.Store(true)
+//	}()
+//	if s.done.Load() { // the count is complete
+//		print(s.count)
+//	}
+//
+// repeats is true for the handlers of requests: an earlier request can store the value.
+func (c *checker) doubtOfState(fn *ssa.Function, repeats bool, sides ...*accessStep) *doubt {
+	if c.outcomes == nil {
+		return nil
+	}
+	var steps []*accessStep
+	var known []engine.FieldTests
+	// Two goroutines of a loop have different values for a variable of the iteration.
+	again := len(sides) == 2 && sides[0] != nil && sides[1] != nil && sides[0].at == sides[1].at
+	isChanging := func(v ssa.Value) bool {
+		instr, ok := v.(ssa.Instruction)
+		return ok && again && c.prog.InLoop(instr)
+	}
+	isShared := func(variable ssa.Value) bool {
+		if of := variable.Parent(); of != nil && of != fn {
+			return false // each call of a different function has its own variables
+		}
+		return !isChanging(variable)
+	}
+	for i, step := range sides {
+		for _, other := range sides[:i] {
+			if !repeats && c.outcomes.Exclude(wayOf(step), wayOf(other), isShared) {
+				return otherState
+			}
+		}
+		arguments := make(map[*ssa.Parameter]ssa.Value)
+		for ; step != nil; step = step.inner {
+			if step.at == nil || step.at.Block() == nil {
+				continue
+			}
+			if call, ok := step.at.(ssa.CallInstruction); ok && step.inner != nil && step.inner.at != nil {
+				if callee := call.Common().StaticCallee(); callee != nil && len(callee.Params) == len(call.Common().Args) {
+					for i, param := range callee.Params {
+						arguments[param] = call.Common().Args[i]
+					}
+				}
+			}
+			tests := c.prog.TestsBefore(step.at)
+			if !repeats {
+				tests = tests.With(engine.VariableTests(step.at, arguments, isChanging))
+			}
+			if slices.ContainsFunc(known, tests.Differ) {
+				return otherState
+			}
+			steps, known = append(steps, step), append(known, tests)
+		}
+	}
+	if repeats {
+		return nil
+	}
+	calls, _ := c.prog.CallsOf(fn)
+	for _, call := range calls {
+		steps = append(steps, &accessStep{at: call, starts: true}) // the goroutines of fn run after its end
+	}
+	for _, step := range steps {
+		for _, source := range c.outcomes.NeedsAt(step.at) {
+			store, ok := source.At.(ssa.Instruction)
+			if ok && source.IsStore && slices.ContainsFunc(steps, func(first *accessStep) bool { return c.runsAfter(store, first) }) {
+				return otherState
+			}
+		}
+	}
+	return nil
+}
+
+// wayOf returns the instructions of the step and of its inner steps.
+func wayOf(step *accessStep) (way []ssa.Instruction) {
+	for ; step != nil; step = step.inner {
+		if step.at != nil && step.at.Block() != nil {
+			way = append(way, step.at)
+		}
+	}
+	return way
+}
+
+// maxStoreCalls is the number of calls through which runsAfter looks for a store.
+const maxStoreCalls = 3
+
+// runsAfter reports whether the function of the step possibly runs store only after the step. The code after the start of a goroutine runs
+// at the same time as the goroutine, if it does not wait.
+func (c *checker) runsAfter(store ssa.Instruction, step *accessStep) bool {
+	fn := step.at.Parent()
+	start := []ssa.Instruction{step.at}
+	if step.starts {
+		start = nil
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+			if c.orders.of(instr).acquire != 0 && follows(step.at, instr) {
+				start = append(start, instr)
+			}
+			return false
+		})
+	}
+	return slices.ContainsFunc(start, func(first ssa.Instruction) bool {
+		return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+			return (instr == store || runs(instr, store, maxStoreCalls)) && follows(first, instr)
+		})
+	})
+}
+
+func follows(first, then ssa.Instruction) bool {
+	return engine.Reaches(first, then, func(ssa.Instruction) bool { return false }, nil)
+}
+
+// runs reports whether the call instr possibly runs the instruction store of the package.
+func runs(instr, store ssa.Instruction, depth int) bool {
+	call, ok := instr.(*ssa.Call)
+	if !ok || depth == 0 {
+		return false
+	}
+	callee := call.Call.StaticCallee()
+	return callee != nil && callee.Package() == store.Parent().Package() &&
+		(callee == store.Parent() || engine.AnyInstr(callee, func(instr ssa.Instruction) bool { return runs(instr, store, depth-1) }))
+}
 
 // doubtOfSteps returns the doubt that a run of the function does start and then other, or nil. If anyOrder is true, or if
 // other is a defer statement, other can also be the first step. other leads to an access of the memory at loc.
@@ -98,6 +256,24 @@ func (c *checker) doubtOfSteps(start, other ssa.Instruction, anyOrder bool, loc 
 		return noRun
 	}
 	return d
+}
+
+// doubtOfClaim returns the assumption with which a run makes the access instr of a claim, or "".
+func (c *checker) doubtOfClaim(instr ssa.Instruction) string {
+	if c.outcomes == nil {
+		return ""
+	}
+	text, _ := c.outcomes.DoubtAt(instr)
+	return text
+}
+
+// isDead reports whether no run makes the access instr.
+func (c *checker) isDead(instr ssa.Instruction) bool {
+	if c.outcomes == nil {
+		return false
+	}
+	_, found := c.outcomes.DoubtAt(instr)
+	return !found
 }
 
 // inVariable reports whether the memory at loc is a part of a variable of fn. Memory behind a pointer or in a slice is not:
@@ -172,6 +348,8 @@ func (d *doubt) text(c *checker) string {
 	switch d {
 	case noRun:
 		return "Two calls of the function work with the same object at the same time."
+	case otherState:
+		return "The fields that the conditions examine have the necessary values at the same time."
 	case waitsFirst:
 		return "The code does not wait for the other access before this one."
 	}

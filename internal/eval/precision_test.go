@@ -606,6 +606,7 @@ func runFindings(t *testing.T, args ...string) ([]report.Finding, error) {
 		Findings []report.Finding `json:"findings"`
 	}
 	readJSON(t, out, &doc)
+	clitest.CheckDecided(t, doc.Findings)
 	return doc.Findings, nil
 }
 

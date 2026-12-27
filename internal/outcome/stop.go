@@ -297,8 +297,9 @@ func stopping(instr ssa.Instruction) (ssa.CallInstruction, bool) {
 // examines. A call that always runs returns in some run, because its function has a use. If the code compares the error that the call
 // gives, this is also true under a condition, if each run that gets to the call is on the way: the code after the comparison has a use.
 // But a different call that runs only under a condition, or a call that gets an error that the code then also examines, can know that
-// this is the way to the defect. start is the first block of the way.
-func (r *Results) StopsAfter(start *ssa.BasicBlock) func(ssa.Instruction) bool {
+// this is the way to the defect. start is the first block of the way. end is the block to which each way goes, or nil: a call before it
+// also returns, because the code of the block has a use.
+func (r *Results) StopsAfter(start, end *ssa.BasicBlock) func(ssa.Instruction) bool {
 	always := make(map[*ssa.BasicBlock]bool)
 	return func(instr ssa.Instruction) bool {
 		call, ok := stopping(instr)
@@ -313,6 +314,9 @@ func (r *Results) StopsAfter(start *ssa.BasicBlock) func(ssa.Instruction) bool {
 			return true
 		}
 		b := instr.Block()
+		if end != nil && b.Dominates(end) && !r.neverReturns(call) {
+			return false
+		}
 		if len(stop.Only) == 0 && start.Dominates(b) && givesComparedError(call) && !r.neverReturns(call) {
 			return false
 		}

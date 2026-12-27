@@ -51,11 +51,24 @@ type Results struct {
 	failures failures // complete after the run of the analyzer
 	stops    map[*ssa.Function]*facts.MayStop
 
-	shapes   sync.Map               // *ssa.Function to *shape
-	branches sync.Map               // *ssa.If to *branchInfo
-	last     atomic.Pointer[memory] // of the last search; see memoryOf
+	shapes   sync.Map                         // *ssa.Function to *shape
+	branches sync.Map                         // *ssa.If to *branchInfo
+	last     [purposes]atomic.Pointer[memory] // of the last search with each purpose; see memoryOf
 
 	pure sync.Map // *ssa.Function to bool; see isPure
+
+	routes routes // see restricts
+
+	usesOnce    sync.Once
+	packageUses *packageUses // see uses
+	sources     sync.Map     // asked to costed
+	stacks      sync.Map     // stack to the only object for it
+	origins     sync.Map     // ssa.Value to []any; see originsOf
+	related     sync.Map     // *ssa.Function to *relations
+
+	replaced sync.Map // ssa.Instruction to bool; see isReplaced
+
+	doubts sync.Map // askedDoubt to doubtOfBlock; see DoubtAt
 }
 
 // branchInfo has what is the same for each way to a branch, and what does not depend on the functions that can fail.
@@ -64,6 +77,7 @@ type branchInfo struct {
 	isLoop      bool // see iterates
 	stopsAt     int  // the step that always ends with a panic or with the end of the process, or -1
 	alwaysAsked bool // each run of the function gets to the branch
+	never       int  // the step that the package never takes, because its code settles the condition, or -1; see engine.Program.Settled
 }
 
 func (r *Results) branchOf(branch *ssa.If) *branchInfo {
@@ -71,8 +85,16 @@ func (r *Results) branchOf(branch *ssa.If) *branchInfo {
 		return known.(*branchInfo)
 	}
 	b := branch.Block()
-	info := &branchInfo{stopsAt: -1}
+	info := &branchInfo{stopsAt: -1, never: -1}
+	if holds, ok := r.prog.Settled(branch.Cond); ok && holds {
+		info.never = 1
+	} else if ok {
+		info.never = 0
+	}
 	info.first, info.isLoop = r.iterates(branch)
+	if step, list := iteration(branch.Cond); list != nil && info.never < 0 && r.isNeverSet(list) {
+		info.never = step
+	}
 	if first, second := r.fails(b.Succs[0]), r.fails(b.Succs[1]); first != second {
 		if second {
 			info.stopsAt = 1
@@ -133,7 +155,7 @@ func (r *Results) kindOf(d *draft, branch *ssa.If, q question) (kind Kind, first
 		}
 	}
 	fails, other, otherStep, isError := r.errorSides(d, branch, q)
-	if free && (fails && other || !isError && (r.outside(branch.Cond, b) || d != nil && d.isOutside(q))) {
+	if free && (fails && other || d != nil && d.isAboutRequest(q) || !isError && (r.outside(branch.Cond, b) || d != nil && d.isOutside(q))) {
 		return Any, 0
 	}
 	// A function that always panics, or that always ends the process, has no use. Thus the other step is possible, if each run of the
@@ -186,7 +208,12 @@ func (r *Results) WayTo(from, to ssa.Instruction, stop func(ssa.Instruction) boo
 
 // search looks for a run of w that gets to an instruction for which end is true.
 func (r *Results) search(w Way, end func(ssa.Instruction) bool) (open *Open, found bool) {
-	steps := Steps[struct{}]{Visit: func(instr ssa.Instruction, at struct{}) (struct{}, Verdict) {
+	return search(r, w, end, struct{}{}, Steps[struct{}]{})
+}
+
+// search is Results.search with a state, which is start at the start of the way. steps has no function Visit.
+func search[M comparable](r *Results, w Way, end func(ssa.Instruction) bool, start M, steps Steps[M]) (open *Open, found bool) {
+	steps.Visit = func(instr ssa.Instruction, at M) (M, Verdict) {
 		switch {
 		case end(instr):
 			return at, Occurs
@@ -194,15 +221,15 @@ func (r *Results) search(w Way, end func(ssa.Instruction) bool) (open *Open, fou
 			return at, Prevented
 		}
 		return at, Continues
-	}}
+	}
 	w.leads = leading(w.Start.Block.Parent(), func(b *ssa.BasicBlock) bool { return slices.ContainsFunc(b.Instrs, end) })
 	// If a run gets to an end for each result of the conditions, or for none, it is not necessary to know about the conditions.
 	blind := w
 	blind.blind, blind.Free = true, nil
-	if way := Walk(r, blind, struct{}{}, steps); way == nil || way.Open == nil {
+	if way := Walk(r, blind, start, Steps[M]{Visit: steps.Visit}); way == nil || way.Open == nil {
 		return nil, way != nil
 	}
-	way := Walk(r, w, struct{}{}, steps)
+	way := Walk(r, w, start, steps)
 	if way == nil {
 		return nil, false
 	}
@@ -360,6 +387,74 @@ func Doubt(fset *token.FileSet, open *Open) string {
 	}
 	p := fset.Position(pos)
 	return fmt.Sprintf("The condition at %s:%d can be %t at this time.", filepath.Base(p.Filename), p.Line, holds)
+}
+
+// DoubtAt returns the assumption with which a run of the function of instr gets to instr, or "" if one surely does. found is false if no
+// run does: then, instr is dead code.
+func (r *Results) DoubtAt(instr ssa.Instruction) (doubt string, found bool) {
+	d := r.doubtOf(instr.Block(), false)
+	return d.text, d.found
+}
+
+// ShortDoubtAt is DoubtAt, but first looks for a short way with few conditions. It can find a run at which the search of DoubtAt comes to a
+// limit.
+func (r *Results) ShortDoubtAt(instr ssa.Instruction) (doubt string, found bool) {
+	if d := r.doubtOf(instr.Block(), true); d.text == "" {
+		return "", d.found
+	}
+	return r.DoubtAt(instr)
+}
+
+// NeedsAt returns the sources of the values that the way to instr needs. It is only for a way without a doubt; see DoubtAt.
+func (r *Results) NeedsAt(instr ssa.Instruction) []Source {
+	return r.doubtOf(instr.Block(), false).needs
+}
+
+func (r *Results) doubtOf(b *ssa.BasicBlock, isBrief bool) doubtOfBlock {
+	if b.Index == 0 {
+		return doubtOfBlock{found: true}
+	}
+	key := askedDoubt{b, isBrief}
+	if known, ok := r.doubts.Load(key); ok {
+		return known.(doubtOfBlock)
+	}
+	// Each run to the block also gets to the block that dominates it.
+	var d doubtOfBlock
+	if around := b.Idom(); around != nil {
+		d = r.doubtOf(around, isBrief)
+	}
+	if d.found && d.text == "" || b.Idom() == nil {
+		s := r.newSources()
+		var open *Open
+		if s.brief = isBrief; isBrief {
+			s.level = briefLevel
+			var can Possibility
+			if can, open = s.getsTo(b); can == Impossible {
+				d = r.doubtOf(b, false)
+				r.doubts.Store(key, d)
+				return d
+			}
+			d.found = true
+		} else {
+			open, d.found = s.wayInto(nil, b.Instrs[0], nil, nil)
+		}
+		if d.needs = s.needs; open != nil {
+			d.text = Doubt(r.pass.Fset, open)
+		}
+	}
+	r.doubts.Store(key, d)
+	return d
+}
+
+type askedDoubt struct {
+	block   *ssa.BasicBlock
+	isBrief bool
+}
+
+type doubtOfBlock struct {
+	text  string
+	found bool
+	needs []Source
 }
 
 // loopStep is iterates with a memory. r can be nil.

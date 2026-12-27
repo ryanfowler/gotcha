@@ -15,6 +15,7 @@
 package reach
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -26,6 +27,8 @@ import (
 // Summary holds what a Program must know of one package. It is data only, so
 // that a cache can keep it.
 type Summary struct {
+	doubts *summarizer // for Examine, or nil after it
+
 	Entries []entry `json:"entries,omitempty"`
 	Calls   []call  `json:"calls,omitempty"`
 	// Ifaces holds the methods of each interface that a call uses.
@@ -176,6 +179,9 @@ type entry struct {
 	InTurn bool `json:"r,omitempty"`
 	// Locked is true if the code calls Func only with a lock held.
 	Locked bool `json:"k,omitempty"`
+	// Doubt is the assumption with which the code starts the goroutine Func, or with which the middleware around the handler Func calls
+	// it. It is "" if a run surely does.
+	Doubt string `json:"d,omitempty"`
 	// Through names the functions of other packages that get Func before it gets requests. One
 	// of them can hold a lock; see Summary.Gates.
 	Through []string `json:"th,omitempty"`
@@ -183,6 +189,10 @@ type entry struct {
 	Within []caller `json:"w,omitempty"`
 	// gated is true if one of them possibly holds a lock; see Program.gate.
 	gated bool
+	// at names the calls of the doubt for Summary.Examine: the start of the goroutine Func, or the known calls of the handler Func.
+	at    []int
+	Open  bool `json:"od,omitempty"` // see call.Open
+	index int  // in Summary.Entries, for summarizer.enter
 }
 
 // caller names a function, or a method of an interface.
@@ -213,6 +223,13 @@ type call struct {
 	Method string `json:"m,omitempty"`
 	// Tests are the results of the tests of fields that the call needs.
 	Tests engine.FieldTests `json:"ts,omitempty"`
+	// Doubt is the assumption with which Caller makes the call, or "" if a run surely does; see package outcome. Dead is true if no run
+	// makes the call.
+	Doubt string `json:"d,omitempty"`
+	Dead  bool   `json:"x,omitempty"`
+	// Open is true if Doubt is not an answer of package outcome, but only possible; see Summary.Examine.
+	Open bool `json:"od,omitempty"`
+	at   int  // names the instruction for Summary.Examine, or is 0
 	// Args holds the objects that the call passes, by the index of the
 	// parameter. A nil entry is an object that has no name in the caller.
 	Args []*claim.Object `json:"a,omitempty"`
@@ -320,6 +337,9 @@ type use struct {
 	// completes is the channel field that the function of a write closes; see
 	// completedBy.
 	completes string
+	// at is the index in data.instrs of the instruction that makes the use.
+	at   int
+	Open bool `json:"od,omitempty"` // see call.Open
 	// unset holds the variables that are nil when a lazy write runs.
 	unset []string
 	// pkg is the package path of the summary that recorded this use (populated
@@ -351,6 +371,161 @@ func (s *Summary) Ignore(covered func(file string, line int, rule string) bool) 
 	s.LockAcqs = slices.DeleteFunc(s.LockAcqs, func(a lockAcq) bool {
 		return covered(a.File, a.Line, report.RuleLockOrder)
 	})
+}
+
+// Examine adds the doubts to the summary: the conditions on the ways to the calls and to the uses of data. findings are those of the
+// package, and finish must look for the findings of a program that has only this package.
+//
+// An answer for each call needs too much time. Thus each call under a condition first has a doubt that is not decided. Examine asks package
+// outcome only about the doubts on the runs of a possible finding, until such runs have no other ones, and about the doubts in asked. Only
+// the complete program shows the runs that go through several packages: Undecided then tells which doubts matter for its findings.
+//
+// A summary without a call of Examine has no doubts, and is thus only for rules that do not use them. The summary keeps the code of the
+// package until Examine returns.
+func (s *Summary) Examine(findings []claim.Finding, asked map[string]bool, finish func(p *Program)) {
+	doubts := s.doubts
+	if s.doubts = nil; doubts == nil {
+		return
+	}
+	doubts.markDoubts(s.relevant(findings))
+	doubts.decideDoubts(asked)
+	if len(s.Entries) == 0 {
+		return // no run starts in this package
+	}
+	for range maxRounds {
+		p := JoinPartial([]*Summary{s})
+		p.questions = &questions{asked: make(map[string]bool), leading: make(map[string]bool)}
+		if finish(p); !doubts.decideDoubts(p.questions.asked) {
+			return
+		}
+	}
+}
+
+// questions collects the doubts on the runs of possible findings; see Program.ask.
+type questions struct {
+	about   map[string]bool // only the runs with one of these doubts count, or nil for all runs
+	asked   map[string]bool
+	leading map[string]bool // the functions whose runs asked has
+}
+
+// Undecided returns the doubts that no code decided yet, and that can change one of the findings of the program that join makes from the
+// summaries. finish must look for these findings again. The packages of the doubts then need a new analysis with them; see Examine.
+func Undecided(summaries []*Summary, findings []report.Finding, join func([]*Summary) *Program, finish func(p *Program)) map[string]bool {
+	all, open := make(map[string]bool), make(map[string]bool)
+	for _, s := range summaries {
+		s.eachDoubt(func(doubt string, isOpen bool) {
+			all[doubt] = true
+			open[doubt] = open[doubt] || isOpen
+		})
+	}
+	about := make(map[string]bool)
+	for _, f := range findings {
+		if f.Confidence != report.ConfidenceUnsupported {
+			for _, assumption := range f.Assumptions {
+				if all[assumption] {
+					about[assumption] = true
+				}
+			}
+		}
+	}
+	if len(about) == 0 {
+		return nil
+	}
+	p := join(summaries)
+	p.questions = &questions{about: about, asked: make(map[string]bool), leading: make(map[string]bool)}
+	finish(p)
+	maps.DeleteFunc(p.questions.asked, func(doubt string, _ bool) bool { return !open[doubt] })
+	return p.questions.asked
+}
+
+// IsAsked reports whether the summary has one of the doubts in asked, and no code decided it yet.
+func (s *Summary) IsAsked(asked map[string]bool) bool {
+	found := false
+	s.eachDoubt(func(doubt string, isOpen bool) { found = found || isOpen && asked[doubt] })
+	return found
+}
+
+// eachDoubt calls visit for each doubt of the summary. isOpen is true if no code decided it.
+func (s *Summary) eachDoubt(visit func(doubt string, isOpen bool)) {
+	for _, c := range s.Calls {
+		if c.Doubt != "" {
+			visit(c.Doubt, c.Open)
+		}
+	}
+	for _, e := range s.Entries {
+		if e.Doubt != "" {
+			visit(e.Doubt, e.Open)
+		}
+	}
+	for _, d := range s.Data {
+		for _, u := range d.Uses {
+			if u.Doubt != "" {
+				visit(u.Doubt, u.Open)
+			}
+		}
+	}
+}
+
+// maxRounds is the number of times that Examine looks for the runs of the findings.
+const maxRounds = 8
+
+// relevant returns the functions that can lead to a use of data, to a lock, to the code of a finding, or to a function that the package
+// does not know.
+func (s *Summary) relevant(findings []claim.Finding) map[string]bool {
+	relevant := make(map[string]bool)
+	var work []string
+	add := func(fn string) {
+		if fn != "" && !relevant[fn] {
+			relevant[fn] = true
+			work = append(work, fn)
+		}
+	}
+	for _, d := range s.Data {
+		for _, u := range d.Uses {
+			if u.free() {
+				add(u.Func)
+			}
+		}
+	}
+	for _, e := range s.LockOrders {
+		add(e.Func)
+	}
+	for _, a := range s.LockAcqs {
+		add(a.Func)
+	}
+	for _, f := range findings {
+		if f.Claim != nil {
+			for _, access := range append(slices.Clone(f.Claim.Changes), f.Claim.Use) {
+				add(access.Func)
+			}
+		}
+	}
+	callers := make(map[string][]string)
+	for _, c := range s.Calls {
+		callers[c.Callee] = append(callers[c.Callee], c.Caller)
+	}
+	for callee := range callers {
+		if pkg := packageOfFunc(callee); pkg != s.Package && (!engine.IsStdlibPkg(pkg) || engine.IsStdlibPkg(s.Package)) {
+			add(callee)
+		}
+	}
+	for _, caller := range callers[""] { // through an interface
+		add(caller)
+	}
+	for i := 0; i < len(work); i++ {
+		for _, caller := range callers[work[i]] {
+			add(caller)
+		}
+	}
+	return relevant
+}
+
+// packageOfFunc returns the path of the package of the function with the name fn; see claim.FuncID.
+func packageOfFunc(fn string) string {
+	fn, _, _ = strings.Cut(strings.TrimLeft(fn, "(*"), "[") // without the type arguments
+	dir := strings.LastIndex(fn, "/") + 1
+	name, _, _ := strings.Cut(fn[dir:], ".")
+	return fn[:dir] + name
 }
 
 // free reports whether nothing in the function of the use can protect it.

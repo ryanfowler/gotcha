@@ -808,24 +808,21 @@
         "file": "cmd/config-current.go",
         "symbol": "lookupConfigs",
         "code": "globalBucketFederation = etcdCfg.PathPrefix == \"\" && etcdCfg.Enabled",
-        "why": "Each change of the configuration through the admin API assigns globalBucketFederation. Other requests read it without a lock.",
-        "proven": true
+        "why": "Each change of the configuration through the admin API assigns globalBucketFederation. Other requests read it without a lock."
       },
       {
         "rule": "request-race",
         "file": "cmd/erasure-server-pool-rebalance.go",
         "symbol": "(*erasureServerPools).initRebalanceMeta",
         "code": "z.rebalMeta = r",
-        "why": "Two requests to start a rebalance can assign z.rebalMeta at the same time. Other methods read it with z.rebalMu held.",
-        "proven": true
+        "why": "Two requests to start a rebalance can assign z.rebalMeta at the same time. Other methods read it with z.rebalMu held."
       },
       {
         "rule": "request-race",
         "file": "cmd/site-replication.go",
         "symbol": "(*SiteReplicationSys).PeerEditReq",
         "code": "c.state.UpdatedAt = currTime",
-        "why": "PeerEditReq changes the state without the lock. Two requests from peers can run at the same time.",
-        "proven": true
+        "why": "PeerEditReq changes the state without the lock. Two requests from peers can run at the same time."
       },
       {
         "rule": "self-deadlock",
@@ -1219,8 +1216,7 @@
         "file": "server/ocsp_responsecache.go",
         "symbol": "(*Server).initOCSPResponseCache:c.timer",
         "code": "c.timer = time.AfterFunc(c.saveInterval, func() {",
-        "why": "The function of the timer reads c.timer. No synchronization orders that read after the assignment of the result of AfterFunc. The delay of the timer is 1 second or more, so it rarely shows.",
-        "proven": true
+        "why": "The function of the timer reads c.timer. No synchronization orders that read after the assignment of the result of AfterFunc. The delay of the timer is 1 second or more, so it rarely shows."
       },
       {
         "rule": "nil-error-return",

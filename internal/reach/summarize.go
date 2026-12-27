@@ -1,6 +1,8 @@
 package reach
 
 import (
+	"cmp"
+	"fmt"
 	"go/ast"
 	"go/types"
 	"maps"
@@ -16,30 +18,32 @@ import (
 	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/lockset"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 )
 
 // Analyzer computes the Summary of a package.
 var Analyzer = &analysis.Analyzer{
 	Name:       "gotchareach",
 	Doc:        "summarizes the calls, the request handlers, and the shared data of a package for the analysis of the whole program",
-	Requires:   []*analysis.Analyzer{engine.Analyzer, lockset.Analyzer, callbacks.Analyzer},
+	Requires:   []*analysis.Analyzer{engine.Analyzer, lockset.Analyzer, callbacks.Analyzer, outcome.Analyzer},
 	ResultType: reflect.TypeFor[*Summary](),
 	Run: func(pass *analysis.Pass) (any, error) {
-		s := summarize(pass.ResultOf[engine.Analyzer].(*engine.Program), pass.ResultOf[lockset.Analyzer].(*lockset.Result), pass.ResultOf[callbacks.Analyzer].(*callbacks.Runs), pass.TypesSizes)
+		s := summarize(pass.ResultOf[engine.Analyzer].(*engine.Program), pass.ResultOf[lockset.Analyzer].(*lockset.Result), pass.ResultOf[callbacks.Analyzer].(*callbacks.Runs), pass.ResultOf[outcome.Analyzer].(*outcome.Results), pass.TypesSizes)
 		s.Command = pass.Pkg.Name() == "main"
 		return s, nil
 	},
 }
 
 // summarize returns the summary of a package. It ignores test code.
-func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, sizes types.Sizes) *Summary {
+func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, outcomes *outcome.Results, sizes types.Sizes) *Summary {
 	setters := newSetters(prog.Funcs)
 	s := &summarizer{
 		Summary:  &Summary{Ifaces: make(map[string][]string), Widened: make(map[string][]string), Boxed: make(map[string]map[string]method), Shares: make(map[string][]int), Package: res.Package.Pkg.Path()},
 		prog:     prog,
 		runs:     runs,
+		outcomes: outcomes,
 		pkg:      res.Package,
-		data:     newData(prog, sizes, setters),
+		data:     newData(prog, outcomes, sizes, setters),
 		values:   make(map[string]bool),
 		tested:   make(map[string]bool),
 		wrappers: newWrappers(res),
@@ -104,6 +108,7 @@ func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, 
 	}
 	s.Routed = s.routed()
 	s.Gates, s.Holders, s.Gated = s.gates()
+	s.Summary.doubts = s
 	s.Makes, s.Reflects, s.Exposed, s.Fields = makes.made, makes.reflects, makes.exposed, makes.fields
 	return s.Summary
 }
@@ -130,6 +135,7 @@ type summarizer struct {
 	*Summary
 	prog     *engine.Program
 	runs     *callbacks.Runs
+	outcomes *outcome.Results
 	pkg      *ssa.Package
 	data     *data
 	values   map[string]bool
@@ -141,15 +147,130 @@ type summarizer struct {
 	setters  *setters
 	handlers map[string]string  // the results of record
 	entered  map[string][]entry // Entries by function; see enter
+	noted    []ssa.Instruction  // see note
+}
+
+// note returns the number of instr for call.at and entry.at.
+func (s *summarizer) note(instr ssa.Instruction) int {
+	s.noted = append(s.noted, instr)
+	return len(s.noted)
+}
+
+// doubtOf returns the doubt about a run that makes one of the calls with the numbers at. found is false if no run does.
+func (s *summarizer) doubtOf(at []int, ask func(ssa.Instruction) (string, bool)) (doubt string, found bool) {
+	for _, number := range at {
+		text, runs := ask(s.noted[number-1])
+		if found = found || runs; runs && text == "" {
+			return "", true
+		}
+		doubt = cmp.Or(doubt, text)
+	}
+	return doubt, found
+}
+
+// possibleDoubt returns a doubt about each run that makes instr, without a question to package outcome. It is "" for the first block of a
+// function, because each run gets to it.
+func (s *summarizer) possibleDoubt(instr ssa.Instruction) (doubt string, found bool) {
+	if instr.Block().Index == 0 {
+		return "", true
+	}
+	at := s.prog.Position(engine.PosOf(instr))
+	return fmt.Sprintf("%s%s:%d.", openDoubt, filepath.Base(at.Filename), at.Line), true
+}
+
+// openDoubt starts each doubt of possibleDoubt, and no other one.
+const openDoubt = "A run gets to "
+
+// IsOpen reports whether no code decided the assumption of a finding. A report must not have such a finding: each doubt is a reason.
+func IsOpen(assumption string) bool { return strings.HasPrefix(assumption, openDoubt) }
+
+// markDoubts gives each call of a function in relevant, each entry, and each use of data its possible doubt.
+func (s *summarizer) markDoubts(relevant map[string]bool) {
+	for i := range s.Calls {
+		if c := &s.Calls[i]; c.at != 0 && (c.Callee == "" || relevant[c.Callee]) {
+			c.Doubt, _ = s.possibleDoubt(s.noted[c.at-1])
+			c.Open = c.Doubt != ""
+		}
+	}
+	for i := range s.Entries {
+		if e := &s.Entries[i]; len(e.at) > 0 && e.at[0] != 0 {
+			e.Doubt, _ = s.doubtOf(e.at, s.possibleDoubt)
+			e.Open = e.Doubt != ""
+		}
+	}
+	for _, dat := range s.Data {
+		for i := range dat.Uses {
+			u := &dat.Uses[i]
+			u.Doubt, _ = s.possibleDoubt(s.data.instrs[u.at])
+			u.Open = u.Doubt != ""
+		}
+	}
+}
+
+// decideDoubts asks package outcome about the possible doubts in asked, and removes the runs that never occur. It reports whether it asked
+// about one: the program then possibly has a different run, about which no code asked yet.
+func (s *summarizer) decideDoubts(asked map[string]bool) bool {
+	isNew := false
+	isAsked := func(doubt string, isOpen *bool) bool {
+		if !*isOpen || !asked[doubt] {
+			return false
+		}
+		isNew, *isOpen = true, false
+		return true
+	}
+	for i := range s.Calls {
+		if c := &s.Calls[i]; isAsked(c.Doubt, &c.Open) {
+			doubt, found := s.outcomes.ShortDoubtAt(s.noted[c.at-1])
+			c.Doubt, c.Dead = doubt, !found
+		}
+	}
+	s.Entries = slices.DeleteFunc(s.Entries, func(e entry) bool {
+		if !e.Loop && !e.Event || !e.Open || !asked[e.Doubt] {
+			return false
+		}
+		_, found := s.doubtOf(e.at, s.outcomes.ShortDoubtAt)
+		isNew = isNew || !found
+		return !found
+	})
+	for i := range s.Entries {
+		if e := &s.Entries[i]; isAsked(e.Doubt, &e.Open) {
+			e.Doubt, _ = s.doubtOf(e.at, s.outcomes.ShortDoubtAt)
+		}
+	}
+	for i := range s.Data {
+		dat := &s.Data[i]
+		dat.Uses = slices.DeleteFunc(dat.Uses, func(u use) bool {
+			if !u.Open || !asked[u.Doubt] {
+				return false
+			}
+			_, found := s.data.doubtOf(u)
+			isNew = isNew || !found
+			return !found
+		})
+		for i := range dat.Uses {
+			if u := &dat.Uses[i]; isAsked(u.Doubt, &u.Open) {
+				u.Doubt, _ = s.data.doubtOf(*u)
+			}
+		}
+	}
+	return isNew
 }
 
 // enter adds an entry that the summary does not have yet.
 func (s *summarizer) enter(e entry) {
-	if slices.ContainsFunc(s.entered[e.Func], func(o entry) bool {
+	if i := slices.IndexFunc(s.entered[e.Func], func(o entry) bool {
 		return o.In == e.In && o.Loop == e.Loop && o.Event == e.Event && o.Again == e.Again && o.InTurn == e.InTurn && o.Locked == e.Locked && slices.Equal(o.Through, e.Through) && slices.Equal(o.Within, e.Within) && slices.Equal(o.Frame, e.Frame)
-	}) {
+	}); i >= 0 {
+		known := &s.Entries[s.entered[e.Func][i].index]
+		if len(known.at) > 0 {
+			known.at = append(known.at, e.at...)
+		}
+		if len(e.at) == 0 {
+			known.at = nil // no known call has a condition
+		}
 		return
 	}
+	e.index = len(s.Entries)
 	s.entered[e.Func] = append(s.entered[e.Func], e)
 	s.Entries = append(s.Entries, e)
 }
@@ -165,7 +286,8 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 		s.Loops = append(s.Loops, id)
 	}
 	for _, site := range fi.Calls {
-		c := call{Caller: id, Async: site.Async, Again: s.prog.InLoop(site.Instr), Many: engine.RunsMany(site.Instr), Locked: passes || site.Held.MayHold(), Tests: engine.TestsBefore(site.Instr)}
+		c := call{Caller: id, Async: site.Async, Again: s.prog.InLoop(site.Instr), Many: engine.RunsMany(site.Instr), Locked: passes || site.Held.MayHold(), Tests: s.prog.TestsBefore(site.Instr)}
+		c.at = s.note(site.Instr)
 		s.sites = append(s.sites, site)
 		if site.Async {
 			c.Joined, c.After = engine.Joins(site.Instr), reservedBefore(site.Instr)
@@ -323,12 +445,12 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 		callee := common.StaticCallee()
 		s.hideHidden(callee)
 		if site.Async && s.prog.WaitsInLoop(callee) {
-			s.goroutine(c.Caller, site.Caller, callee, common.Args, site.Instr)
+			s.goroutine(c, site.Caller, callee, common.Args, site.Instr)
 		}
 		if site.Async {
 			c.Frame = frameOf(site.Caller, callee, common.Args, site.Instr)
 			if !c.Joined && !c.Single && c.After != engine.Waits && s.prog.StartsForEvent(site.Instr) {
-				s.enter(entry{Func: claim.FuncID(callee), Frame: s.sharedFrame(site.Instr, callee, c.Frame), In: c.Caller, Event: true})
+				s.enter(entry{Func: claim.FuncID(callee), Frame: s.sharedFrame(site.Instr, callee, c.Frame), In: c.Caller, Event: true, at: []int{c.at}})
 			}
 		}
 		c.Callee = claim.FuncID(callee)
@@ -342,9 +464,9 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 	}
 }
 
-// goroutine records a goroutine that runs for a long time.
-func (s *summarizer) goroutine(in string, starter, fn *ssa.Function, args []ssa.Value, at ssa.Instruction) {
-	s.enter(entry{Func: claim.FuncID(fn), Frame: frameOf(starter, fn, args, at), In: in, Loop: true})
+// goroutine records a goroutine that runs for a long time. c is the call that starts it.
+func (s *summarizer) goroutine(c call, starter, fn *ssa.Function, args []ssa.Value, at ssa.Instruction) {
+	s.enter(entry{Func: claim.FuncID(fn), Frame: frameOf(starter, fn, args, at), In: c.Caller, Loop: true, at: []int{c.at}})
 }
 
 // frameOf names the objects behind the parameters of a goroutine fn that gets
@@ -427,7 +549,7 @@ func (s *summarizer) box(in string, box *ssa.MakeInterface) {
 	s.boxed(in, box)
 	if handler := s.record(t); handler != "" && !fromIO(box.Type()) && !onlyPrinted(box) {
 		e := entry{Func: handler, Frame: []root{{Type: typeName(t), Of: valueName(box.X, launchOfUse(box))}}, In: in}
-		e.Locked, e.Through, e.Within = s.lock(box.X, box)
+		s.follow(&e, box.X, box)
 		s.enter(e)
 	}
 }
@@ -510,7 +632,7 @@ func (s *summarizer) value(in string, v ssa.Value, instr ssa.Instruction) {
 		return // the instruction that uses the method value shows its receiver
 	}
 	e := entry{Func: claim.FuncID(target), In: in}
-	e.Locked, e.Through, e.Within = s.lock(v, instr)
+	s.follow(&e, v, instr)
 	if target.Parent() != nil {
 		for _, p := range engine.Frame(target).Params {
 			e.Frame = append(e.Frame, root{Type: typeName(p.Type()), Of: valueName(p, launchOfUse(instr))})

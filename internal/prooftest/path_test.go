@@ -3362,7 +3362,7 @@ func start(first, second bool) {
 	}
 }
 `},
-	{name: "onestartoftwo", rule: report.RuleGoroutineRace, code: `
+	{name: "onestartoftwo", code: `
 func demo() { start("a"); start("b") }
 
 func start(mode string) {
@@ -3389,7 +3389,7 @@ func start(mode string) {
 }
 `},
 	// Two calls can share the number.
-	{name: "exclusiveshared", rule: report.RuleGoroutineRace, code: `
+	{name: "exclusiveshared", code: `
 type box struct{ n *int }
 
 func demo() { n := 0; start("a", &n); start("c", &n) }
@@ -3445,6 +3445,44 @@ func count(o *options) int {
 		return n
 	}
 	return 0
+}
+`},
+
+	{name: "othermodes", rule: report.RuleGoroutineRace, code: `
+type options struct{ mode string }
+
+func demo() { count(&options{"a"}); count(&options{"b"}); count(&options{"c"}) }
+
+func (o *options) kind() string { return o.mode }
+
+func count(o *options) int {
+	n := 0
+	if o.kind() == "a" || o.kind() == "b" {
+		go func() { fmt.Println(n) }()
+	}
+	if o.kind() == "c" {
+		n = 2
+		return n
+	}
+	return 0
+}
+`},
+	{name: "othermodeinside", rule: report.RuleGoroutineRace, code: `
+type options struct{ async bool }
+
+func demo() { count(&options{true}); count(&options{false}) }
+
+func count(o *options) {
+	n := 0
+	go func() {
+		if o.async {
+			n++
+		}
+	}()
+	if !o.async {
+		fmt.Println(n)
+	}
+	time.Sleep(time.Millisecond)
 }
 `},
 
@@ -4340,7 +4378,7 @@ func remove(name string) {
 	}
 }
 `},
-	{name: "closeagainmode", rule: report.RuleDoubleClose, code: `
+	{name: "closeagainmode", code: `
 func demo() { remove("all") }
 
 func remove(mode string) {
@@ -4362,7 +4400,7 @@ func remove(name string) {
 	}
 }
 `},
-	{name: "sendclosedmode", rule: report.RuleSendAfterClose, code: `
+	{name: "sendclosedmode", code: `
 func demo() { remove("all") }
 
 func remove(mode string) {
@@ -4399,7 +4437,7 @@ func count(name string) int {
 	return 0
 }
 `},
-	{name: "useafterputmode", rule: report.RulePoolUseAfterPut, code: `
+	{name: "useafterputmode", code: `
 type buffer struct{ n int }
 
 var pool = sync.Pool{New: func() any { return new(buffer) }}
@@ -4442,7 +4480,7 @@ func run(result chan int) {
 	time.Sleep(20 * time.Millisecond)
 }
 `},
-	{name: "addingoroutinemode", rule: report.RuleWGAddInGoroutine, code: `
+	{name: "addingoroutinemode", code: `
 func demo() { run(false) }
 
 func run(wait bool) {
@@ -8323,7 +8361,11 @@ func (r *pathRuns) falseProofs(t *testing.T, name string) {
 // must be a defect that occurs. A case without a defect must have no proof.
 func TestPathsOccur(t *testing.T) {
 	t.Parallel()
-	cases := slices.Concat(pathCases, failureCases, successCases, dataCases)
+	checkPaths(t, slices.Concat(pathCases, failureCases, successCases, dataCases))
+}
+
+func checkPaths(t *testing.T, cases []pathCase) {
+	t.Helper()
 	runs := newPathRuns(t, cases)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

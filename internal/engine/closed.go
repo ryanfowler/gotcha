@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 )
@@ -47,12 +49,7 @@ func (p *Program) indexOrigins() {
 		globals:        make(map[*ssa.Global][]ssa.Value),
 		exposedGlobals: make(map[*ssa.Global]bool),
 	}
-	funcs := p.Funcs
-	if p.SSA != nil && p.SSA.Pkg != nil {
-		if init := p.SSA.Pkg.Func("init"); init != nil {
-			funcs = append(funcs[:len(funcs):len(funcs)], init)
-		}
-	}
+	funcs := p.withInit()
 	var operands []*ssa.Value // memory that the instructions share
 	for _, fn := range funcs {
 		for _, b := range fn.Blocks {
@@ -65,6 +62,16 @@ func (p *Program) indexOrigins() {
 	p.origins = o
 }
 
+// withInit returns the functions of the package, and also the function that gives the variables of the package their first values.
+func (p *Program) withInit() []*ssa.Function {
+	if p.SSA != nil && p.SSA.Pkg != nil {
+		if init := p.SSA.Pkg.Func("init"); init != nil {
+			return append(p.Funcs[:len(p.Funcs):len(p.Funcs)], init)
+		}
+	}
+	return p.Funcs
+}
+
 // add records the uses of functions and variables in instr, which has the given operands.
 func (o *origins) add(instr ssa.Instruction, operands []*ssa.Value) {
 	callInstr, _ := instr.(ssa.CallInstruction)
@@ -72,6 +79,9 @@ func (o *origins) add(instr ssa.Instruction, operands []*ssa.Value) {
 		if direct := Declared(callInstr.Common().StaticCallee()); direct != nil {
 			o.calls[direct] = append(o.calls[direct], callInstr)
 		}
+	}
+	if change, ok := instr.(*ssa.ChangeType); ok {
+		o.addConversion(change)
 	}
 	mc, _ := instr.(*ssa.MakeClosure)
 	store, _ := instr.(*ssa.Store)
@@ -85,7 +95,7 @@ func (o *origins) add(instr ssa.Instruction, operands []*ssa.Value) {
 			if callInstr != nil && op == &callInstr.Common().Value {
 				continue
 			}
-			o.asValue[Declared(x)] = true
+			o.asValue[Declared(MethodOf(x))] = true
 		case *ssa.FieldAddr:
 			key, ok := ResolveFieldKey(x)
 			switch {
@@ -110,15 +120,45 @@ func (o *origins) add(instr ssa.Instruction, operands []*ssa.Value) {
 			}
 		}
 	}
-	// A closure is called directly if the call uses its MakeClosure only as the callee.
+	// A closure is called directly if the call uses its MakeClosure only as the callee. The call of a method value has no argument for the
+	// receiver, thus it does not count as a direct call of the method.
 	if mc != nil {
-		fn := Declared(mc.Fn.(*ssa.Function))
+		fn := Declared(MethodOf(mc.Fn.(*ssa.Function)))
 		for _, ref := range *mc.Referrers() {
-			if call, ok := ref.(ssa.CallInstruction); ok && call.Common().Value == mc && !slices.Contains(call.Common().Args, ssa.Value(mc)) {
+			if call, ok := ref.(ssa.CallInstruction); ok && mc.Fn.(*ssa.Function).Synthetic == "" && call.Common().Value == mc && !slices.Contains(call.Common().Args, ssa.Value(mc)) {
 				continue
 			}
 			if _, ok := ref.(*ssa.DebugRef); !ok {
 				o.asValue[fn] = true
+			}
+		}
+	}
+}
+
+// MethodOf returns the method that fn calls if the compiler made fn for a method value such as c.enable, or for a method expression such as
+// (*Cfg).enable. For a different function, and for a method of an interface, it returns fn.
+func MethodOf(fn *ssa.Function) *ssa.Function {
+	if !strings.HasPrefix(fn.Synthetic, "bound method") && !strings.HasPrefix(fn.Synthetic, "thunk for") {
+		return fn
+	}
+	if obj, ok := fn.Object().(*types.Func); ok {
+		if method := fn.Prog.FuncValue(obj); method != nil {
+			return method
+		}
+	}
+	return fn
+}
+
+// addConversion records that the fields of a struct also get their values through another type, as in worker(options).
+func (o *origins) addConversion(change *ssa.ChangeType) {
+	for _, t := range []types.Type{change.Type(), change.X.Type()} {
+		named, ok := types.Unalias(Deref(t)).(*types.Named)
+		if !ok || named.Obj().Pkg() == nil {
+			continue
+		}
+		if st, ok := named.Underlying().(*types.Struct); ok {
+			for field := range st.Fields() {
+				o.exposedFields[FieldKey{PkgPath: named.Obj().Pkg().Path(), TypeName: named.Obj().Name(), FieldName: field.Name()}] = true
 			}
 		}
 	}
@@ -283,6 +323,23 @@ func (p *Program) ValuesOf(v ssa.Value) (values []ssa.Value, known bool) {
 	return p.valuesOf(v)
 }
 
+// KnowsValues reports whether ValuesOf returns each value of v, also if code copies a complete struct, or gives it to other code.
+func (p *Program) KnowsValues(v ssa.Value) bool {
+	if _, known := p.ValuesOf(v); !known {
+		return false
+	}
+	if load, ok := v.(*ssa.UnOp); ok {
+		switch addr := load.X.(type) {
+		case *ssa.Global:
+			basic, ok := v.Type().Underlying().(*types.Basic)
+			return !ok || basic.Info()&types.IsString == 0 // the linker can set a text with the flag -X
+		case *ssa.FieldAddr:
+			return !p.isOpen(Deref(addr.X.Type()))
+		}
+	}
+	return true
+}
+
 func (p *Program) valuesOf(v ssa.Value) (values []ssa.Value, known bool) {
 	switch x := v.(type) {
 	case *ssa.Parameter:
@@ -338,9 +395,109 @@ func (p *Program) callsOf(fn *ssa.Function) (calls []ssa.CallInstruction, known 
 	return calls, len(calls) > 0
 }
 
+// IsUnused reports whether no code can call fn: it is not exported, and the package has neither a call nor another use of it.
+func (p *Program) IsUnused(fn *ssa.Function) bool {
+	calls, _ := p.CallsOf(fn)
+	if len(calls) > 0 || p.origins.asValue[fn] || fn.Name() == "main" || strings.HasPrefix(fn.Name(), "init") {
+		return false
+	}
+	if fn.Parent() != nil {
+		return true
+	}
+	obj, ok := fn.Object().(*types.Func)
+	return ok && !obj.Exported() && (obj.Signature().Recv() == nil || !p.calledByInterface(obj.Name()))
+}
+
 // calledByInterface reports whether an interface of the package can have a
 // method with the name.
 func (p *Program) calledByInterface(name string) bool {
 	p.scanDynamicTargets()
 	return p.hasTypeParamIface || p.ifaceMethods[name]
+}
+
+// Settled returns the result of cond, if the code of the package gives each variable in it only constants with which cond always has
+// this result:
+//
+//	s := &server{debug: false} // no other code sets the field
+//	...
+//	if s.debug { // always false
+func (p *Program) Settled(cond ssa.Value) (holds, known bool) {
+	cond, isTrue := PeelNot(cond, true)
+	test := func(v constant.Value) (holds, known bool) {
+		return v != nil && v.Kind() == constant.Bool && constant.BoolVal(v), v != nil && v.Kind() == constant.Bool
+	}
+	if x, ok := cond.(*ssa.BinOp); ok {
+		value, limit, op := x.X, x.Y, x.Op
+		if _, ok := value.(*ssa.Const); ok {
+			value, limit, op = limit, value, flipCmpOp(op)
+		}
+		k, ok := limit.(*ssa.Const)
+		if !ok || !isComparisonOp(op) {
+			return false, false
+		}
+		cond = value
+		test = func(v constant.Value) (holds, known bool) {
+			if v == nil || k.Value == nil { // nil is equal only to nil
+				return op == token.EQL, v == nil && k.Value == nil && (op == token.EQL || op == token.NEQ)
+			}
+			if v.Kind() != k.Value.Kind() {
+				return false, false
+			}
+			return constant.Compare(v, op, k.Value), true
+		}
+	}
+	if load, ok := cond.(*ssa.UnOp); !ok || !isLoad(load) {
+		return false, false // the outcomes of the function examine the other values
+	}
+	var values []constant.Value
+	if !p.constantsOf(cond, &values, make(map[ssa.Value]bool)) {
+		return false, false
+	}
+	for i, v := range values {
+		result, ok := test(v)
+		if !ok || i > 0 && result != holds {
+			return false, false
+		}
+		holds = result
+	}
+	return holds == isTrue, len(values) > 0
+}
+
+// constantsOf adds the constants that v can be to values, with nil for the constant nil. It returns false if v can be something else.
+func (p *Program) constantsOf(v ssa.Value, values *[]constant.Value, seen map[ssa.Value]bool) bool {
+	if seen[v] {
+		return true
+	}
+	seen[v] = true
+	if k, ok := v.(*ssa.Const); ok {
+		*values = append(*values, k.Value)
+		return k.Value != nil || k.IsNil()
+	}
+	given, _ := p.ValuesOf(v)
+	if !p.KnowsValues(v) || len(seen) > MaxSteps {
+		return false
+	}
+	if _, ok := v.(*ssa.UnOp); ok {
+		basic, isBasic := v.Type().Underlying().(*types.Basic)
+		zero := ssa.NewConst(nil, v.Type()) // before the first store, or without one
+		if isBasic {
+			switch {
+			case basic.Info()&types.IsBoolean != 0:
+				zero = ssa.NewConst(constant.MakeBool(false), v.Type())
+			case basic.Info()&types.IsString != 0:
+				zero = ssa.NewConst(constant.MakeString(""), v.Type())
+			case basic.Info()&types.IsInteger != 0:
+				zero = ssa.NewConst(constant.MakeInt64(0), v.Type())
+			default:
+				return false
+			}
+		}
+		given = append([]ssa.Value{zero}, given...)
+	}
+	for _, value := range given {
+		if !p.constantsOf(value, values, seen) {
+			return false
+		}
+	}
+	return true
 }

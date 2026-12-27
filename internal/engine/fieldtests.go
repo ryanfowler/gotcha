@@ -2,56 +2,288 @@ package engine
 
 import (
 	"fmt"
+	"go/constant"
 	"go/token"
 	"maps"
 	"slices"
+	"strconv"
 
 	"golang.org/x/tools/go/ssa"
 )
 
-// FieldTests holds the results of the tests of fields that code needs to run, such as
-// h.mode == 1. The key names the field. The tests of a field are in order.
+// FieldTests holds the results of the tests of fields and of package variables that code needs to run, such as
+// h.mode == 1. The key names the field or the variable. The tests of a field are in order.
 type FieldTests map[string][]string
 
 // TestsBefore returns the tests of fields that lead to instr in its function, without those of
-// the field that instr itself loads or stores.
-func TestsBefore(instr ssa.Instruction) FieldTests {
-	var tests FieldTests
-	var used FieldKey
+// the field that instr itself loads or stores. A function of the package can also make the test, or give the value for it.
+func (p *Program) TestsBefore(instr ssa.Instruction) FieldTests {
+	tests := make(FieldTests)
+	used := ""
 	switch x := instr.(type) {
 	case *ssa.UnOp:
-		used, _ = loadedField(x)
+		used = testedPlace(x)
 	case *ssa.Store:
-		used, _ = fieldAt(x.Addr)
+		used = placeName(x.Addr)
 	}
-	Conditions(instr, func(branch *ssa.If, holds bool) {
-		cond, holds := PeelNot(branch.Cond, holds)
-		compared, isTest := cond.(*ssa.BinOp)
-		isSecond := false // the field is the second operand
-		if isTest {
-			if _, isSecond = compared.X.(*ssa.Const); isSecond {
-				cond = compared.Y
-			} else {
-				cond = compared.X
+	necessaryConditions(instr, func(branch *ssa.If, holds bool) {
+		add := func(place, test string) {
+			if place != "" && place != used && !slices.Contains(tests[place], test) {
+				tests[place] = append(tests[place], test)
 			}
 		}
-		if key, ok := loadedField(cond); ok && key != used {
-			test := ""
-			if isSecond {
-				test = compared.X.String() + compared.Op.String()
-			} else if isTest {
-				test = compared.Op.String() + compared.Y.String()
+		cond, holds := returnedTest(branch.Cond, holds)
+		value := returnedValue(testedValue(cond))
+		if place := testedPlace(value); place != "" {
+			add(place, testText(cond, holds))
+		} else if call, ok := value.(*ssa.Call); ok {
+			// The test depends on each place that the function reads.
+			places := p.placesRead(FuncValue(call.Call.Value), maxGetters)
+			if len(places) == 0 {
+				return
 			}
-			tests = tests.With(FieldTests{key.PkgPath + "." + key.String(): {fmt.Sprintf("%s %t", test, holds)}})
+			test := call.String() + testText(cond, holds)
+			for _, place := range places {
+				add(place, test)
+			}
 		}
 	})
+	if len(tests) == 0 {
+		return nil
+	}
+	for _, all := range tests {
+		slices.Sort(all)
+	}
 	return tests
+}
+
+// necessaryConditions is Conditions with the conditions around the only assignment that gives a variable the value that a condition needs:
+//
+//	size := 0
+//	if h.on {
+//		size = len(h.name)
+//	}
+//	if size > 0 { // also needs h.on
+func necessaryConditions(instr ssa.Instruction, visit func(branch *ssa.If, holds bool)) {
+	var seen []*ssa.Phi
+	var visitAll func(branch *ssa.If, holds bool)
+	visitAll = func(branch *ssa.If, holds bool) {
+		visit(branch, holds)
+		cond, holds := PeelNot(branch.Cond, holds)
+		x, ok := testedValue(cond).(*ssa.Phi)
+		if !ok || slices.Contains(seen, x) {
+			return
+		}
+		seen = append(seen, x)
+		var from *ssa.BasicBlock
+		for i, edge := range x.Edges {
+			if k, ok := edge.(*ssa.Const); ok && excludes(cond, k, holds) {
+				continue
+			}
+			if from != nil {
+				return
+			}
+			from = x.Block().Preds[i]
+		}
+		if from == nil || x.Block().Dominates(from) {
+			return
+		}
+		end := lastInstr(from)
+		if last, ok := end.(*ssa.If); ok && from.Succs[0] != from.Succs[1] {
+			visitAll(last, from.Succs[0] == x.Block())
+		}
+		Conditions(end, visitAll)
+	}
+	Conditions(instr, visitAll)
+}
+
+// excludes reports whether cond does not have the result holds if the value that it tests is k.
+func excludes(cond ssa.Value, k *ssa.Const, holds bool) bool {
+	compared, ok := cond.(*ssa.BinOp)
+	if !ok {
+		return k.Value != nil && k.Value.Kind() == constant.Bool && constant.BoolVal(k.Value) != holds
+	}
+	x, isConst := compared.X.(*ssa.Const)
+	y := k
+	if !isConst {
+		x = k
+		if y, isConst = compared.Y.(*ssa.Const); !isConst {
+			return false
+		}
+	}
+	switch {
+	case x.IsNil() && y.IsNil():
+		return (compared.Op == token.EQL) != holds
+	case x.Value == nil || y.Value == nil || x.Value.Kind() != y.Value.Kind():
+		return false
+	}
+	return constant.Compare(x.Value, compared.Op, y.Value) != holds
+}
+
+// maxGetters is the number of calls through which TestsBefore follows a value.
+const maxGetters = 3
+
+// testedValue returns the value that cond compares with a different one, or cond.
+func testedValue(cond ssa.Value) ssa.Value {
+	compared, ok := cond.(*ssa.BinOp)
+	if !ok {
+		return cond
+	}
+	if _, isSecond := compared.X.(*ssa.Const); isSecond {
+		return compared.Y
+	}
+	return compared.X
+}
+
+// testText returns the text of the comparison of the value that testedValue returns, with the result holds.
+func testText(cond ssa.Value, holds bool) string {
+	text := ""
+	if compared, ok := cond.(*ssa.BinOp); ok {
+		if _, isSecond := compared.X.(*ssa.Const); isSecond {
+			text = compared.X.String() + compared.Op.String()
+		} else {
+			text = compared.Op.String() + compared.Y.String()
+		}
+	}
+	return text + " " + strconv.FormatBool(holds)
+}
+
+// returnedTest is PeelNot for a condition that a function of the package possibly calculates in one expression without its parameters.
+func returnedTest(cond ssa.Value, holds bool) (ssa.Value, bool) {
+	for range maxGetters {
+		cond, holds = PeelNot(cond, holds)
+		result, ok := expressionOf(cond)
+		if !ok {
+			break
+		}
+		if testedValue(result) != result && usesParameter(result) {
+			break
+		}
+		cond = result
+	}
+	return PeelNot(cond, holds)
+}
+
+// returnedValue returns the field or the variable whose value v gets from functions that only return it, or v.
+func returnedValue(v ssa.Value) ssa.Value {
+	result := v
+	for range maxGetters {
+		next, ok := expressionOf(result)
+		if !ok {
+			break
+		}
+		if result = next; testedPlace(result) != "" {
+			return result
+		}
+	}
+	return v
+}
+
+func usesParameter(compared ssa.Value) bool {
+	x, ok := compared.(*ssa.BinOp)
+	if !ok {
+		return false
+	}
+	_, first := x.X.(*ssa.Parameter)
+	_, second := x.Y.(*ssa.Parameter)
+	return first || second
+}
+
+// expressionOf returns the only result of the function that v calls, if the function has only one block and no known effect on the
+// choice of the result.
+func expressionOf(v ssa.Value) (ssa.Value, bool) {
+	call, ok := v.(*ssa.Call)
+	if !ok {
+		return nil, false
+	}
+	callee := FuncValue(call.Call.Value)
+	if callee == nil || len(callee.Blocks) != 1 {
+		return nil, false
+	}
+	ret, ok := lastInstr(callee.Blocks[0]).(*ssa.Return)
+	if !ok || len(ret.Results) != 1 {
+		return nil, false
+	}
+	return ret.Results[0], true
+}
+
+// placesRead returns the names of the fields and the variables that fn reads, in order. depth limits the calls through which it looks.
+func (p *Program) placesRead(fn *ssa.Function, depth int) []string {
+	if fn == nil || depth == 0 || len(fn.Blocks) == 0 {
+		return nil
+	}
+	key := readsKey{fn, depth}
+	if known, ok := p.reads.Load(key); ok {
+		return known.([]string)
+	}
+	var places []string
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			switch x := instr.(type) {
+			case *ssa.UnOp:
+				if place := placeName(x.X); place != "" && x.Op == token.MUL {
+					places = append(places, place)
+				}
+			case *ssa.Call:
+				if place := testedPlace(x); place != "" {
+					places = append(places, place)
+				}
+				places = append(places, p.placesRead(FuncValue(x.Call.Value), depth-1)...)
+			}
+		}
+	}
+	slices.Sort(places)
+	places = slices.Clip(slices.Compact(places))
+	p.reads.Store(key, places)
+	return places
+}
+
+type readsKey struct {
+	fn    *ssa.Function
+	depth int
+}
+
+// testedPlace returns the name of the field or the package variable that v loads, also with sync/atomic, or "".
+func testedPlace(v ssa.Value) string {
+	switch x := v.(type) {
+	case *ssa.UnOp:
+		return placeName(x.X)
+	case *ssa.Call:
+		if !x.Call.IsInvoke() && len(x.Call.Args) == 1 && len(blocksOf(x.Call.StaticCallee())) == 0 {
+			return placeName(x.Call.Args[0]) // (*atomic.Bool).Load
+		}
+	}
+	return ""
+}
+
+func blocksOf(fn *ssa.Function) []*ssa.BasicBlock {
+	if fn == nil {
+		return nil
+	}
+	return fn.Blocks
+}
+
+func placeName(addr ssa.Value) string {
+	switch x := addr.(type) {
+	case *ssa.FieldAddr:
+		if key, ok := ResolveFieldKey(x); ok {
+			return key.PkgPath + "." + key.String()
+		}
+	case *ssa.Global:
+		if x.Object() != nil && x.Pkg != nil {
+			return x.Pkg.Pkg.Path() + "." + x.Name()
+		}
+	}
+	return ""
 }
 
 // With returns the tests of both t and o.
 func (t FieldTests) With(o FieldTests) FieldTests {
 	if len(o) == 0 {
 		return t
+	}
+	if len(t) == 0 {
+		return o
 	}
 	out := maps.Clone(o)
 	for key, tests := range t {
@@ -99,24 +331,63 @@ func NilField(cond ssa.Value, holds bool) (*ssa.FieldAddr, bool) {
 	return field, ok
 }
 
-// loadedField returns the field that v loads, also with sync/atomic.
-func loadedField(v ssa.Value) (FieldKey, bool) {
-	var addr ssa.Value
-	switch x := v.(type) {
-	case *ssa.UnOp:
-		addr = x.X
-	case *ssa.Call:
-		if x.Call.IsInvoke() || len(x.Call.Args) != 1 {
-			return FieldKey{}, false
+// VariableTests is TestsBefore for the local variables and the parameters of the functions around instr. In arguments, the caller can give
+// the values of parameters. The key names a variable only in this process. If isChanging returns true for a value, its test does not count.
+func VariableTests(instr ssa.Instruction, arguments map[*ssa.Parameter]ssa.Value, isChanging func(v ssa.Value) bool) FieldTests {
+	resolve := func(v ssa.Value) ssa.Value {
+		for range maxGetters * 4 {
+			var next ssa.Value
+			switch x := v.(type) {
+			case *ssa.FreeVar:
+				next, _ = CapturedValue(x)
+			case *ssa.Parameter:
+				next = arguments[x]
+			case *ssa.UnOp:
+				if x.Op != token.MUL {
+					return v
+				}
+				switch x.X.(type) {
+				case *ssa.Alloc, *ssa.FreeVar:
+				default:
+					return v
+				}
+				var ok bool
+				if next, ok = SoleValue(x.X); !ok {
+					variable, _ := Variable(x.X)
+					if variable == nil {
+						return v
+					}
+					return variable
+				}
+			}
+			if next == nil {
+				return v
+			}
+			v = next
 		}
-		addr = x.Call.Args[0] // (*atomic.Bool).Load
+		return v
 	}
-	return fieldAt(addr)
+	var tests FieldTests
+	Conditions(instr, func(branch *ssa.If, holds bool) {
+		cond := branch.Cond
+		for range maxGetters {
+			cond, holds = PeelNot(cond, holds)
+			next := resolve(cond)
+			if next == cond {
+				break
+			}
+			cond = next
+		}
+		value := resolve(testedValue(cond))
+		if isConst(value) || isChanging(value) {
+			return
+		}
+		tests = tests.With(FieldTests{fmt.Sprintf("%p", value): {testText(cond, holds)}})
+	})
+	return tests
 }
 
-func fieldAt(addr ssa.Value) (FieldKey, bool) {
-	if fa, ok := addr.(*ssa.FieldAddr); ok {
-		return ResolveFieldKey(fa)
-	}
-	return FieldKey{}, false
+func isConst(v ssa.Value) bool {
+	_, ok := v.(*ssa.Const)
+	return ok
 }

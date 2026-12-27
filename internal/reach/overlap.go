@@ -53,7 +53,8 @@ func (p *Program) meet(c *claim.Claim) overlap {
 				continue
 			}
 			shown := p.shown(m, c.Use, change)
-			doubt := 2 * shown.Doubts()
+			doubts := p.doubts(m, c.Use, change)
+			doubt := 2 * (shown.Doubts() + len(doubts))
 			if shown.Evidence() == claim.None {
 				doubt += 2 * len(shown) // SameInstance is a smaller doubt than all the others
 			}
@@ -64,7 +65,7 @@ func (p *Program) meet(c *claim.Claim) overlap {
 				continue
 			}
 			least = doubt
-			best = overlap{evidence: shown.Evidence(), use: p.path(m.a), change: p.path(m.b), open: shown.Open()}
+			best = overlap{evidence: shown.Evidence(), use: p.path(m.a), change: p.path(m.b), open: append(shown.Open(), doubts...)}
 			if doubt == 0 {
 				return best
 			}
@@ -91,7 +92,7 @@ func (p *Program) shown(m meeting, use, change claim.Access) claim.Shown {
 	}
 	turn := p.turns[use.Func] || p.turns[change.Func]
 	// The field tells which of the two the program does, such as a mode.
-	otherwise := m.a.from.tests.With(use.Tests).Differ(m.b.from.tests.With(change.Tests))
+	otherwise := p.testsOf(m.a.from, use).Differ(p.testsOf(m.b.from, change))
 	return claim.Shown{
 		claim.SameElement:  !element,
 		claim.SameInstance: same,
@@ -101,6 +102,74 @@ func (p *Program) shown(m meeting, use, change claim.Access) claim.Shown {
 		claim.NoGate:       !(p.gated || m.a.gated && m.b.gated) || m.a.loop != loop{} || m.b.loop != loop{},
 		claim.NoOrder:      !otherwise && !turn && max(after, use.After, change.After) == engine.NoWait,
 	}
+}
+
+// doubts returns the assumptions about the conditions on the ways of two runs that meet to their accesses. Each run has its own way: the
+// two ways do not need the same results of conditions about one request.
+func (p *Program) doubts(m meeting, use, change claim.Access) []string {
+	var out []string
+	for _, text := range []string{p.syms.str(m.a.from.doubt), use.Doubt, p.syms.str(m.b.from.doubt), change.Doubt} {
+		if text != "" && !slices.Contains(out, text) {
+			out = append(out, text)
+		}
+	}
+	if q := p.questions; q != nil && (q.about == nil || slices.ContainsFunc(out, func(text string) bool { return q.about[text] })) {
+		p.ask(use)
+		p.ask(change)
+	}
+	return out
+}
+
+// testsOf returns the results of tests that a run needs to make the access.
+func (p *Program) testsOf(from origin, access claim.Access) engine.FieldTests {
+	tests := access.Tests
+	for {
+		tests = tests.With(from.tests)
+		if from.caller == 0 {
+			return tests
+		}
+		from = p.shared[from.caller][from.from]
+	}
+}
+
+// ask notes the assumption about the access, and those about all the calls that lead to its function; see questions. The program keeps
+// only one run for each object of a function, but a different run possibly needs no assumption.
+func (p *Program) ask(access claim.Access) {
+	p.questions.asked[access.Doubt] = true
+	work := []string{access.Func}
+	for i := 0; i < len(work); i++ {
+		fn := work[i]
+		if p.questions.leading[fn] {
+			continue
+		}
+		p.questions.leading[fn] = true
+		for _, e := range p.entries {
+			if e.Func == fn {
+				p.questions.asked[e.Doubt] = true
+			}
+		}
+		for _, c := range p.callsTo(fn) {
+			if id, ok := p.syms.lookup(c.Caller); ok && len(p.shared[id]) > 0 {
+				p.questions.asked[c.Doubt] = true
+				work = append(work, c.Caller)
+			}
+		}
+	}
+}
+
+// callsTo returns the calls and the go statements through which findShared comes to fn.
+func (p *Program) callsTo(fn string) []call {
+	if p.callsBy == nil {
+		p.callsBy = make(map[string][]call)
+		for _, calls := range p.calls {
+			for _, c := range calls {
+				if callee, _ := p.target(c); callee != "" && !c.Last && !c.Dead {
+					p.callsBy[callee] = append(p.callsBy[callee], c)
+				}
+			}
+		}
+	}
+	return p.callsBy[fn]
 }
 
 // meeting is two runs that can be at two places at the same time, with one object.
@@ -125,6 +194,7 @@ type object struct {
 	again       bool        // see binding
 	assumed     bool        // see binding
 	single      bool        // see binding
+	doubtful    bool        // see binding
 }
 
 // free reports whether no caller can protect the object during the run.
@@ -199,7 +269,7 @@ func (p *Program) findArrivals(at claim.Place) []arrival {
 	}
 	byObject := make(map[object]origin)
 	for b, from := range bindings {
-		o := object{of: b.of, held: b.held, after: b.after, gated: b.gated, loop: b.loop, again: b.again, single: b.single, assumed: b.assumed}
+		o := object{of: b.of, held: b.held, after: b.after, gated: b.gated, loop: b.loop, again: b.again, single: b.single, assumed: b.assumed, doubtful: b.doubtful}
 		var root, path string
 		switch {
 		case at.Object.Global != "" && b.param == noParam:
@@ -212,7 +282,10 @@ func (p *Program) findArrivals(at claim.Place) []arrival {
 			continue
 		}
 		o.root, o.path = p.syms.id(root), p.syms.id(path)
-		if prev, ok := byObject[o]; !ok || p.syms.str(from.handler)+p.syms.str(from.caller) < p.syms.str(prev.handler)+p.syms.str(prev.caller) {
+		order := func(from origin) string {
+			return p.syms.str(from.handler) + p.syms.str(from.caller) + p.syms.str(from.doubt)
+		}
+		if prev, ok := byObject[o]; !ok || order(from) < order(prev) {
 			byObject[o] = from
 		}
 	}
@@ -234,6 +307,7 @@ func (p *Program) findArrivals(at claim.Place) []arrival {
 			falseFirst(a.again, b.again),
 			falseFirst(a.single, b.single),
 			falseFirst(a.assumed, b.assumed),
+			falseFirst(a.doubtful, b.doubtful),
 			cmp.Compare(p.syms.str(a.start), p.syms.str(b.start)),
 			cmp.Compare(p.syms.str(a.base), p.syms.str(b.base)),
 		)

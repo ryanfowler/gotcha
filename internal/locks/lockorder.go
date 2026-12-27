@@ -162,7 +162,7 @@ func (ds *deadlockState) reportInversion(orders, opposite []*lockOrder) bool {
 			msg := fmt.Sprintf("lock %s is acquired %swhile holding %s, opposite to the order at %s (%s before %s); this can cause a deadlock",
 				b.to.name, by, b.from.name, ds.r.atPos(a.instr.Pos()), a.from.name, a.to.name)
 			title := fmt.Sprintf("%s and %s are locked in opposite orders", a.from.name, a.to.name)
-			ds.emitWithClaim(b.fn, report.RuleLockOrder, b.instr.Pos(), a.from.name+"<->"+a.to.name, title, msg, slices.Concat(a.evidence(), b.evidence()), lockOrderClaim(a, b))
+			ds.emitWithClaim(b.fn, report.RuleLockOrder, b.instr.Pos(), a.from.name+"<->"+a.to.name, title, msg, slices.Concat(a.evidence(), b.evidence()), ds.lockOrderClaim(a, b))
 			return true
 		}
 	}
@@ -170,9 +170,9 @@ func (ds *deadlockState) reportInversion(orders, opposite []*lockOrder) bool {
 }
 
 // lockOrderClaim states that two runs take the locks of a and b at the same time.
-func lockOrderClaim(a, b *lockOrder) *claim.Claim {
+func (ds *deadlockState) lockOrderClaim(a, b *lockOrder) *claim.Claim {
 	order := func(o *lockOrder) claim.LockOrder {
-		return claim.LockOrder{Func: claim.FuncID(o.fn), Held: claim.ObjectAt(o.fromKey), Taken: claim.ObjectAt(o.toKey), After: o.after, Tests: engine.TestsBefore(o.instr), Locks: o.locks}
+		return claim.LockOrder{Func: claim.FuncID(o.fn), Held: claim.ObjectAt(o.fromKey), Taken: claim.ObjectAt(o.toKey), After: o.after, Tests: ds.r.prog.TestsBefore(o.instr), Locks: o.locks}
 	}
 	return claim.OppositeOrders(order(b), order(a))
 }
