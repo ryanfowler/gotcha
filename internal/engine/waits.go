@@ -41,8 +41,65 @@ const (
 //     for a wait or a lock that the call hides; see hiddenWait.
 //   - After its loop, an operation in a loop is also only MayWait.
 //
+// For a defer statement, the result is for the deferred call; see RunsAt.
+//
 // Several analyzers can call WaitsBefore at the same time.
 func (p *Program) WaitsBefore(instr ssa.Instruction) Wait {
+	found := p.waitsBetweenDefers(instr)
+	for _, at := range RunsAt(instr) {
+		found = max(found, p.waitsBefore(at))
+	}
+	return found
+}
+
+// RunsAt returns the instructions of the function of instr that run instr: instr itself, or, for a defer statement, the ends of the
+// function that run the deferred call. The code between the two can wait:
+//
+//	defer s.finish()
+//	s.wg.Wait()
+func RunsAt(instr ssa.Instruction) []ssa.Instruction {
+	if _, ok := instr.(*ssa.Defer); !ok {
+		return []ssa.Instruction{instr}
+	}
+	var ends []ssa.Instruction
+	for _, b := range instr.Parent().Blocks {
+		for _, end := range b.Instrs {
+			if _, ok := end.(*ssa.RunDefers); ok && MayPrecede(instr, end, nil) {
+				ends = append(ends, end)
+			}
+		}
+	}
+	if len(ends) == 0 { // the function ends only with a panic
+		return []ssa.Instruction{instr}
+	}
+	return ends
+}
+
+// waitsBetweenDefers tells whether a later defer statement has a call that waits. This call runs before the deferred call of instr.
+func (p *Program) waitsBetweenDefers(instr ssa.Instruction) Wait {
+	if _, ok := instr.(*ssa.Defer); !ok {
+		return NoWait
+	}
+	p.needWaiters()
+	found := NoWait
+	for _, b := range instr.Parent().Blocks {
+		for _, other := range b.Instrs {
+			later, ok := other.(*ssa.Defer)
+			if !ok || later == instr || !MayPrecede(instr, later, nil) {
+				continue
+			}
+			if WorksAsLock(&later.Call) {
+				return Waits
+			}
+			if p.reachesWait(later) || p.unknownValue(&later.Call) {
+				found = MayWait
+			}
+		}
+	}
+	return found
+}
+
+func (p *Program) waitsBefore(instr ssa.Instruction) Wait {
 	if afterEnd(instr) {
 		return Waits
 	}

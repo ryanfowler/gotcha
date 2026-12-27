@@ -2,10 +2,9 @@ package reach
 
 import (
 	"fmt"
+	"go/token"
 	"slices"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
@@ -38,7 +37,7 @@ type handing struct {
 func (p *Program) clientOf(fn string) string {
 	typ, name, isMethod := strings.Cut(strings.TrimLeft(fn, "(*"), ").")
 	base, _, _ := strings.Cut(typ, "[") // without the type parameters
-	if !isMethod || declared(fn) != fn || !isExported(name) || !p.offers(base) {
+	if !isMethod || declared(fn) != fn || !token.IsExported(name) || !p.offers(base) {
 		return ""
 	}
 	return typ
@@ -52,16 +51,11 @@ func (p *Program) calledByClient(fn string) bool {
 // offers reports whether code of other modules can use the name of a type or of a function.
 func (p *Program) offers(name string) bool {
 	dot := strings.LastIndex(name, ".")
-	if dot < 0 || !isExported(name[dot+1:]) {
+	if dot < 0 || !token.IsExported(name[dot+1:]) {
 		return false
 	}
 	pkg := name[:dot]
 	return p.pkgs[pkg] && !p.commands[pkg+".main"] && !slices.Contains(strings.Split(pkg, "/"), "internal")
-}
-
-func isExported(name string) bool {
-	first, _ := utf8.DecodeRuneInString(name)
-	return unicode.IsUpper(first)
 }
 
 // handedOver tells how a client gets the object o of the function that c starts, while the goroutine runs. Each

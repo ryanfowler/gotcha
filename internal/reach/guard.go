@@ -67,9 +67,11 @@ func (g guards) before(instr ssa.Instruction) engine.Wait {
 	if onlyInTests(instr) || claimed(instr) || reserved(instr, 0) || setByOnce(instr) {
 		return engine.Waits
 	}
-	for _, at := range g.at {
-		if at != instr && engine.MayPrecede(at, instr, nil) {
-			return engine.Waits
+	for _, run := range engine.RunsAt(instr) {
+		for _, at := range g.at {
+			if at != run && engine.MayPrecede(at, run, nil) {
+				return engine.Waits
+			}
 		}
 	}
 	if g.prog.TurnBefore(instr) {

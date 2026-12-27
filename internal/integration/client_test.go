@@ -102,6 +102,10 @@ func TestClientRuns(t *testing.T) {
 		{"a test of a channel", strings.Replace(clientNew, "l: l, ", "l: l, done: make(chan struct{}), ", 1) + clientListen +
 			"\nfunc (s *Server) closed() bool { select { case <-s.done: return true; default: return false } }\nfunc (s *Server) Shutdown() { if s.closed() { return }; s.mu.Lock(); s.stop = true; s.mu.Unlock() }\n",
 			"A client calls (*server.Server).Shutdown"},
+		{"a deferred access", clientNew + clientListen + "\nfunc (s *Server) Shutdown() { s.mu.Lock(); defer s.mu.Unlock(); defer func() { s.stop = true }(); s.l.Close() }\n",
+			"A client calls (*server.Server).Shutdown"},
+		{"a wait that runs after the deferred access", clientNew + clientListen + "\nfunc (s *Server) Shutdown() { defer s.wg.Wait(); defer s.end(); s.l.Close() }\nfunc (s *Server) end() { s.mu.Lock(); s.stop = true; s.mu.Unlock() }\n",
+			"A client calls (*server.Server).Shutdown"},
 		{"a wait after the access", clientNew + clientListen + "\nfunc (s *Server) Shutdown() { s.mu.Lock(); s.stop = true; s.mu.Unlock(); s.l.Close(); s.wg.Wait() }\n",
 			"A client calls (*server.Server).Shutdown"},
 
@@ -112,6 +116,11 @@ func TestClientRuns(t *testing.T) {
 		{"a wait in a helper", clientNew + clientListen + "\nfunc (s *Server) Shutdown() { s.join(); s.mu.Lock(); s.stop = true; s.mu.Unlock() }\nfunc (s *Server) join() { s.l.Close(); s.wg.Wait() }\n", ""},
 		{"a wait before the helper with the access", clientNew + clientListen + "\nfunc (s *Server) Shutdown() { s.l.Close(); s.wg.Wait(); s.end() }\nfunc (s *Server) end() { s.mu.Lock(); s.stop = true; s.mu.Unlock() }\n", ""},
 		{"a wait in a deferred call", clientNew + clientListen + "\nfunc (s *Server) Shutdown() { defer func() { s.wg.Wait(); s.mu.Lock(); s.stop = true; s.mu.Unlock() }(); s.l.Close() }\n", ""},
+		{"a wait after a defer statement", clientNew + clientListen + "\nfunc (s *Server) Shutdown() { s.mu.Lock(); defer s.mu.Unlock(); defer func() { s.stop = true }(); s.l.Close(); s.wg.Wait() }\n", ""},
+		{"a wait after a defer statement with a method", clientNew + clientListen + "\nfunc (s *Server) Shutdown() { defer s.end(); s.l.Close(); s.wg.Wait() }\nfunc (s *Server) end() { s.mu.Lock(); s.stop = true; s.mu.Unlock() }\n", ""},
+		{"a wait in a later defer statement", clientNew + clientListen + "\nfunc (s *Server) Shutdown() { defer s.end(); defer s.wg.Wait(); s.l.Close() }\nfunc (s *Server) end() { s.mu.Lock(); s.stop = true; s.mu.Unlock() }\n", ""},
+		{"a goroutine that waits after a defer statement", strings.Replace(clientNew, "go s.listen()", "go s.later()", 1) + clientShutdown +
+			"\nfunc (s *Server) later() { defer s.last(); s.n++; <-s.ready }\nfunc (s *Server) last() { s.mu.Lock(); s.n++; s.mu.Unlock(); if s.stop { println() } }\n", ""},
 
 		// The goroutine ends before the client gets the object.
 		{"a constructor that calls an unknown function", strings.Replace(usual, "go s.listen()", "go s.listen()\n\ts.cancel()", 1), ""},

@@ -52,11 +52,17 @@ func (p *Program) FindWaiters(foreign func(*types.Func) ForeignCall) {
 
 // TurnBefore reports whether the function of instr possibly waits for a different run of the
 // code before instr, in a way that only its calls or a loop show. A wait for the goroutines of
-// the same run does not count.
+// the same run does not count. For a defer statement, the result is for the deferred call; see RunsAt.
 func (p *Program) TurnBefore(instr ssa.Instruction) bool {
+	if p.waitsBetweenDefers(instr) != NoWait {
+		return true
+	}
+	runs := RunsAt(instr)
 	return slices.ContainsFunc(p.waitsOf(instr.Parent()).turns, func(at ssa.Instruction) bool {
 		_, isCall := at.(*ssa.Call)
-		return MayPrecede(at, instr, nil) && (isCall || !MayPrecede(instr, at, nil))
+		return slices.ContainsFunc(runs, func(run ssa.Instruction) bool {
+			return MayPrecede(at, run, nil) && (isCall || !MayPrecede(run, at, nil))
+		})
 	})
 }
 
