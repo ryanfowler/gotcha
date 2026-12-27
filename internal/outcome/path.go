@@ -8,8 +8,8 @@ import (
 	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
-// This file has the fast search for a run that gets to a block. A complete walk examines the combinations of the conditions. This search first
-// examines the conditions alone, and selects one short path. Then it follows the path with all that the run knows.
+// This file has the fast search for a run that gets to a block. A complete walk examines the combinations of the conditions. This search
+// first examines the conditions alone, and selects one short path. Then it follows the path with all that the run knows.
 
 // passage has the steps that a search examines alone.
 type passage struct {
@@ -48,8 +48,8 @@ func (s *sources) getsTo(to *ssa.BasicBlock) (can Possibility, open *Open) {
 // maxPaths is the number of paths for which the search examines the conditions.
 const maxPaths = 32
 
-// path returns the shortest path whose steps are all at least as possible as least, or nil. An answer about a condition can need much time. Thus
-// path examines only the conditions of the shortest path, and then looks for a path without the steps that are not possible.
+// path returns the shortest path whose steps are all at least as possible as least, or nil. An answer about a condition can need much time.
+// Thus path examines only the conditions of the shortest path, and then looks for a path without the steps that are not possible.
 func (p *passage) path(from, to *ssa.BasicBlock, least Possibility) []*ssa.BasicBlock {
 	var path []*ssa.BasicBlock
 	for range maxPaths {

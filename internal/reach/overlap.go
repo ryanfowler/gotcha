@@ -104,8 +104,8 @@ func (p *Program) shown(m meeting, use, change claim.Access) claim.Shown {
 	}
 }
 
-// doubts returns the assumptions about the conditions on the ways of two runs that meet to their accesses. Each run has its own way: the two
-// ways do not need the same results of conditions about one request.
+// doubts returns the assumptions about the conditions on the ways of two runs that meet to their accesses. Each run has its own way: the
+// two ways do not need the same results of conditions about one request.
 func (p *Program) doubts(m meeting, use, change claim.Access) []string {
 	if p.asked != nil {
 		p.ask(m.a.from, use)

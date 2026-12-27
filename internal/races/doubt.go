@@ -167,8 +167,8 @@ func (c *checker) doubtOfState(fn *ssa.Function, repeats bool, sides ...*accessS
 // maxStoreCalls is the number of calls through which runsAfter looks for a store.
 const maxStoreCalls = 3
 
-// runsAfter reports whether the function of the step possibly runs store only after the step. The code after the start of a goroutine runs at
-// the same time as the goroutine, if it does not wait.
+// runsAfter reports whether the function of the step possibly runs store only after the step. The code after the start of a goroutine runs
+// at the same time as the goroutine, if it does not wait.
 func (c *checker) runsAfter(store ssa.Instruction, step *accessStep) bool {
 	fn := step.at.Parent()
 	start := []ssa.Instruction{step.at}

@@ -11,8 +11,8 @@ import (
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 )
 
-// TestCanOccur asks for the result true of the first condition of each function. The value of the map tells the answer, and the lines of the
-// sources after the comment "source" in the code.
+// TestCanOccur asks for the result true of the first condition of each function. The value of the map tells the answer, and the lines of
+// the sources after the comment "source" in the code.
 func TestCanOccur(t *testing.T) {
 	t.Parallel()
 	const src = `package p

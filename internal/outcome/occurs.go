@@ -13,15 +13,15 @@ import (
 	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
-// This file answers one question: can the value that a step of a run needs occur? See CanOccur. A finding is proven only if the code shows a
-// source of each value that the run needs:
+// This file answers one question: can the value that a step of a run needs occur? See CanOccur. A finding is proven only if the code shows
+// a source of each value that the run needs:
 //
 //   - a constant with this value, or a store of such a value to the field or the variable that a condition reads, if a run gets to the store
 //   - data from outside of the package: the parameter of an exported function, an exported field, a file, or the result of a different package
 //   - the result of a function of the package that gives such a value
 //
-// It cannot occur if the package has each store, and none of them gives the value. All else is unclear. The function valueOf has the list of
-// the sources: a form that it does not know is unclear.
+// It cannot occur if the package has each store, and none of them gives the value. All else is unclear. The function valueOf has the list
+// of the sources: a form that it does not know is unclear.
 
 // Possibility tells if a value can occur in some run.
 type Possibility uint8
@@ -51,8 +51,8 @@ func (r *Results) CanOccur(cond ssa.Value, holds bool) (can Possibility, sources
 	return found.can, found.needs
 }
 
-// test is a comparison with a constant. The value nil stands for the constant nil. If typ is not nil, the test compares the type of the value
-// in an interface.
+// test is a comparison with a constant. The value nil stands for the constant nil. If typ is not nil, the test compares the type of the
+// value in an interface.
 type test struct {
 	op    token.Token
 	value constant.Value
@@ -93,16 +93,16 @@ const (
 	maxDepth  = 24  // values on one path
 	maxValues = 200 // values for one instruction
 	maxStack  = 4   // calls through which it came to a function
-	// maxLevel limits the instructions on which a value depends: a store needs a way, and a condition of the way needs a store. A walk counts
-	// for two of them, and a call for one.
+	// maxLevel limits the instructions on which a value depends: a store needs a way, and a condition of the way needs a store. A walk
+	// counts for two of them, and a call for one.
 	maxLevel = 6
 )
 
 // sources looks for the sources of values. One goroutine uses it, for one way.
 //
-// The answer for an instruction depends only on the instruction, the calls, and the level, and not on earlier questions. Thus the search keeps
-// each one. It keeps the answer for a value if the value is not a part of a cycle, together with its cost, so that the limits have the same
-// effect as in a new search.
+// The answer for an instruction depends only on the instruction, the calls, and the level, and not on earlier questions. Thus the search
+// keeps each one. It keeps the answer for a value if the value is not a part of a cycle, together with its cost, so that the limits have
+// the same effect as in a new search.
 type sources struct {
 	r      *Results
 	active map[asked]bool
@@ -822,8 +822,8 @@ func (s *sources) isGiven(variable ssa.Value) bool {
 	return requestOf(fn) != nil && !s.r.restricts(fn, partBody, "")
 }
 
-// isDecodedLocal reports whether the field at addr gets its value from the decoder to which the code gives the local struct variable. The code
-// decodes one time, before it reads the field, and no other code sets the variable. No type has its own decoder.
+// isDecodedLocal reports whether the field at addr gets its value from the decoder to which the code gives the local struct variable. The
+// code decodes one time, before it reads the field, and no other code sets the variable. No type has its own decoder.
 func (s *sources) isDecodedLocal(variable *ssa.Alloc, addr *ssa.FieldAddr) bool {
 	field, ok := engine.FieldVar(addr)
 	if !ok || !field.Exported() || !s.isGiven(variable) || hasDecoder(field.Type()) || hasDecoder(engine.Deref(variable.Type())) {
@@ -936,8 +936,8 @@ func (s *sources) seen(at ssa.Instruction, value source) source {
 	return value
 }
 
-// needsBefore reports whether each run that gets to the store needs a value at place for which the tests are true. Such a store never gives the
-// first of these values.
+// needsBefore reports whether each run that gets to the store needs a value at place for which the tests are true. Such a store never gives
+// the first of these values.
 func needsBefore(store *ssa.Store, place any, want []test) bool {
 	needs := false
 	engine.Conditions(store, func(branch *ssa.If, holds bool) {
@@ -1580,7 +1580,8 @@ func (s *sources) wideStore(place any, seen map[ssa.Value]bool) bool {
 	})
 }
 
-// The packages of the standard library whose functions give data from outside of the program. The other ones calculate with their arguments.
+// The packages of the standard library whose functions give data from outside of the program. The other ones calculate with their
+// arguments.
 var outsidePackages = []string{"os", "io", "bufio", "net", "time", "math/rand", "crypto/rand", "database/sql", "encoding", "flag", "syscall"}
 
 // outsideCall reports whether a function of a different package, or one that the package does not know, gives the results of the call.

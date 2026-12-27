@@ -393,16 +393,16 @@ func Doubt(fset *token.FileSet, open *Open) string {
 	return fmt.Sprintf("The condition at %s:%d can be %t at this time.", filepath.Base(p.Filename), p.Line, holds)
 }
 
-// DoubtAt returns the assumption with which a run of the function of instr gets to instr, or "" if one surely does. found is false if no run
-// does: then, instr is dead code.
+// DoubtAt returns the assumption with which a run of the function of instr gets to instr, or "" if one surely does. found is false if no
+// run does: then, instr is dead code.
 func (r *Results) DoubtAt(instr ssa.Instruction) (doubt string, found bool) {
 	d := r.doubtOf(instr.Block(), false)
 	return d.text, d.found
 }
 
 // BriefDoubtAt is DoubtAt for a caller that asks about most of the code of a package. It needs much less time, because it examines one way
-// only, and does not examine if the functions of the package can succeed. Thus it can return a doubt for an instruction for which DoubtAt has
-// none. Its other answers are those of DoubtAt.
+// only, and does not examine if the functions of the package can succeed. Thus it can return a doubt for an instruction for which DoubtAt
+// has none. Its other answers are those of DoubtAt.
 func (r *Results) BriefDoubtAt(instr ssa.Instruction) (doubt string, found bool) {
 	d := r.doubtOf(instr.Block(), true)
 	return d.text, d.found

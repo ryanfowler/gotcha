@@ -121,8 +121,8 @@ type purpose uint8
 
 const (
 	completeSearch purpose = iota
-	// innerSearch is a search in a callee, which tells about a call on the way of a different search. Such a search does not start one more for each
-	// call that it finds: a function that calls itself has no end of them.
+	// innerSearch is a search in a callee, which tells about a call on the way of a different search. Such a search does not start one more
+	// for each call that it finds: a function that calls itself has no end of them.
 	innerSearch
 	// briefSearch is a search that does not examine if a function of the package can succeed; see Results.BriefDoubtAt.
 	briefSearch
@@ -252,7 +252,7 @@ func (m *memory) startOf(key termKey) fact {
 			return fact{nums: numbers{{0, math.MaxInt64}}}
 		}
 		if callee := x.Call.StaticCallee(); callee != nil && len(callee.Blocks) > 0 && isBool(x.Type()) {
-			if canBeTrue, canBeFalse := boolsOf(callee, 0); canBeTrue != canBeFalse {
+			if canBeTrue, canBeFalse := boolsOf(callee); canBeTrue != canBeFalse {
 				return fact{truth: answerOf(canBeTrue)}
 			}
 		}
@@ -324,21 +324,46 @@ func neverHasEntry(v ssa.Value) bool {
 	return false
 }
 
-// maxBoolCalls is the number of calls through which boolsOf looks for a result.
-const maxBoolCalls = 3
+// maxBoolFuncs is the number of functions in which boolsOf looks for a result.
+const maxBoolFuncs = 40
 
 // boolsOf tells which results fn can give, if its only result is a bool. The block fn.Recover also returns.
-func boolsOf(fn *ssa.Function, depth int) (canBeTrue, canBeFalse bool) {
+func boolsOf(fn *ssa.Function) (canBeTrue, canBeFalse bool) {
+	seen := make(map[ssa.Value]bool) // a function, or a value, adds its results one time
+	funcs := 0
 	var add func(v ssa.Value)
+	var visit func(fn *ssa.Function)
+	visit = func(fn *ssa.Function) {
+		if seen[fn] {
+			return
+		}
+		seen[fn] = true
+		if funcs++; funcs > maxBoolFuncs {
+			canBeTrue, canBeFalse = true, true
+		}
+		for _, b := range fn.Blocks {
+			if canBeTrue && canBeFalse {
+				return
+			}
+			if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
+				add(ret.Results[0]) // a deferred function can change a variable with the result
+			}
+		}
+	}
 	add = func(v ssa.Value) {
+		if seen[v] {
+			return
+		}
+		seen[v] = true
 		isTrue, isFalse := true, true
 		switch x := v.(type) {
 		case *ssa.Const:
 			isTrue = constant.BoolVal(x.Value)
 			isFalse = !isTrue
 		case *ssa.Call:
-			if callee := x.Call.StaticCallee(); callee != nil && len(callee.Blocks) > 0 && depth < maxBoolCalls {
-				isTrue, isFalse = boolsOf(callee, depth+1)
+			if callee := x.Call.StaticCallee(); callee != nil && len(callee.Blocks) > 0 {
+				visit(callee)
+				return
 			}
 		case *ssa.UnOp:
 			variable, ok := variableOf(x)
@@ -361,11 +386,7 @@ func boolsOf(fn *ssa.Function, depth int) (canBeTrue, canBeFalse bool) {
 		}
 		canBeTrue, canBeFalse = canBeTrue || isTrue, canBeFalse || isFalse
 	}
-	for _, b := range fn.Blocks {
-		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
-			add(ret.Results[0]) // a deferred function can change a variable with the result
-		}
-	}
+	visit(fn)
 	return canBeTrue, canBeFalse
 }
 
@@ -1193,7 +1214,8 @@ func errorsBehind(variable *ssa.Alloc) []ssa.Value {
 func (d *draft) isFree(q question) bool {
 	key := d.terms[q.about].key
 	for _, t := range []int{q.about, key.a, key.b} {
-		// The conditions about a different part of the request tell nothing about a field of the body, which the code decodes only one time.
+		// The conditions about a different part of the request tell nothing about a field of the body, which the code decodes only one
+		// time.
 		if f, _ := d.facts.get(t); f.marked && !(t == key.a && key.op == opRequest && strings.HasPrefix(key.s, partBody)) {
 			return false
 		}

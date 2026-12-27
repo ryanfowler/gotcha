@@ -66,7 +66,8 @@ func changesRequest(fn *ssa.Function) bool {
 	}) || slices.ContainsFunc(fn.AnonFuncs, changesRequest)
 }
 
-// changes reports whether instr changes a request, or possibly gives a part of it to code that does. depth limits the calls that it follows.
+// changes reports whether instr changes a request, or possibly gives a part of it to code that does. depth limits the calls that it
+// follows.
 func changes(instr ssa.Instruction, depth int) bool {
 	switch x := instr.(type) {
 	case *ssa.FieldAddr:
@@ -579,8 +580,8 @@ func (all *routes) allows(to route, part, text string) bool {
 // maxCallers is the number of functions before a handler that restricts examines.
 const maxCallers = 32
 
-// restricts reports whether code before fn possibly examined or changed the part with the name of each request that fn gets, and thus decided
-// a question that compares the part with text.
+// restricts reports whether code before fn possibly examined or changed the part with the name of each request that fn gets, and thus
+// decided a question that compares the part with text.
 func (r *Results) restricts(fn *ssa.Function, part, text string) bool {
 	r.routes.once.Do(r.findRoutes)
 	if slices.ContainsFunc(r.routes.forwarders, func(other *ssa.Function) bool { return other != fn && usesPart(other, nil, part, maxCallers) }) {
@@ -638,8 +639,8 @@ func (r *Results) isUserOf(part string, inPackage bool) bool {
 }
 
 // usesPart reports whether fn possibly examines or changes the part of a request with the name. A function that uses the body possibly
-// examines each field of it. Code that only prints the part, or that gives the request to the next handler, does not count. depth limits the
-// calls that the search follows. If end is not nil, only the code that possibly runs before this instruction of fn counts.
+// examines each field of it. Code that only prints the part, or that gives the request to the next handler, does not count. depth limits
+// the calls that the search follows. If end is not nil, only the code that possibly runs before this instruction of fn counts.
 func usesPart(fn *ssa.Function, end ssa.Instruction, part string, depth int) bool {
 	var next ssa.Value // the handler that gets the request
 	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {

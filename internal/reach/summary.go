@@ -26,8 +26,8 @@ import (
 // Summary holds what a Program must know of one package. It is data only, so
 // that a cache can keep it.
 type Summary struct {
-	// examine adds the doubts to the calls of the functions relevant, and to the data. If asked is not nil, it completes the doubts with these
-	// texts. It is nil after Examine.
+	// examine adds the doubts to the calls of the functions relevant, and to the data. If asked is not nil, it completes the doubts with
+	// these texts. It is nil after Examine.
 	examine func(relevant, asked map[string]bool)
 
 	Entries []entry `json:"entries,omitempty"`
@@ -370,12 +370,12 @@ func (s *Summary) Ignore(covered func(file string, line int, rule string) bool) 
 	})
 }
 
-// Examine adds the doubts to the summary: the conditions on the ways to the calls and to the uses of data. findings are those of the package, and
-// finish must look for the findings of a program that has only this package.
+// Examine adds the doubts to the summary: the conditions on the ways to the calls and to the uses of data. findings are those of the
+// package, and finish must look for the findings of a program that has only this package.
 //
-// A complete answer for each call needs too much time. Thus the first search is brief, and only for a call that can lead to data, or to the code
-// of a finding. Then Examine looks at the doubts on the runs of a possible finding with all the methods of package outcome, and removes those
-// that it disproves. A doubt about a run through several packages stays as it is.
+// A complete answer for each call needs too much time. Thus the first search is brief, and only for a call that can lead to data, or to the
+// code of a finding. Then Examine looks at the doubts on the runs of a possible finding with all the methods of package outcome, and
+// removes those that it disproves. A doubt about a run through several packages stays as it is.
 //
 // A summary without a call of Examine has no doubts, and is thus only for rules that do not use them. The summary keeps the code of the
 // package until Examine returns.
@@ -396,8 +396,8 @@ func (s *Summary) Examine(findings []claim.Finding, finish func(p *Program)) {
 	}
 }
 
-// relevant returns the functions that can lead to a use of data, to a lock, to the code of a finding, or to a function that the package does
-// not know.
+// relevant returns the functions that can lead to a use of data, to a lock, to the code of a finding, or to a function that the package
+// does not know.
 func (s *Summary) relevant(findings []claim.Finding) map[string]bool {
 	relevant := make(map[string]bool)
 	var work []string

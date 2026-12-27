@@ -23,10 +23,11 @@ import (
 //		}
 //	}
 
-// WayInto looks for a run that gets from the instruction from to the instruction to, and runs no instruction for which stop is true. If from is
-// nil, the run starts with the function. The conditions on the way have the necessary results if their values can occur; see sources. open is
-// nil if each of them can, and needs then has the sources of the values. found is false if there is
-// no way, also because the package never gives a condition the necessary result: then, to is dead code. The code of to has a use, so a call before it returns in some run. free is as for WayTo. stop and free can be nil.
+// WayInto looks for a run that gets from the instruction from to the instruction to, and runs no instruction for which stop is true. If
+// from is nil, the run starts with the function. The conditions on the way have the necessary results if their values can occur; see
+// sources. open is nil if each of them can, and needs then has the sources of the values. found is false if there is no way, also because
+// the package never gives a condition the necessary result: then, to is dead code. The code of to has a use, so a call before it returns in
+// some run. free is as for WayTo. stop and free can be nil.
 func (r *Results) WayInto(from, to ssa.Instruction, stop func(ssa.Instruction) bool, free func(branch *ssa.If, holds bool) bool) (open *Open, needs []Source, found bool) {
 	s := r.newSources()
 	open, found = s.wayInto(from, to, stop, free)
@@ -49,8 +50,8 @@ func (s *sources) wayInto(from, to ssa.Instruction, stop func(ssa.Instruction) b
 		s.needs = nil
 	}
 	passed := s.relatedOf(to.Parent())
-	// The first walk takes each condition alone. It is much faster, because it has fewer places. A run that it finds can need two values of one
-	// state, but if it finds none, there is none.
+	// The first walk takes each condition alone. It is much faster, because it has fewer places. A run that it finds can need two values of
+	// one state, but if it finds none, there is none.
 	open, found = search(s.r, w, end, Steps[struct{}]{
 		decide: func(branch *ssa.If, _ struct{}, d *draft, q question) [2]Possibility {
 			return s.decide(passed, branch, "", d, q)
@@ -74,9 +75,9 @@ func (s *sources) wayInto(from, to ssa.Instruction, stop func(ssa.Instruction) b
 	})
 }
 
-// relations has the branches of a function that read a state that a different branch also reads. The state of a way has one of these branches
-// for each two bytes: two times the index of the block, and 1 more if the condition is false. It has only the branches that a later branch of the
-// way needs.
+// relations has the branches of a function that read a state that a different branch also reads. The state of a way has one of these
+// branches for each two bytes: two times the index of the block, and 1 more if the condition is false. It has only the branches that a
+// later branch of the way needs.
 type relations struct {
 	fn      *ssa.Function
 	origins map[int][]any // by the index of the block
@@ -462,7 +463,8 @@ func localOf(addr ssa.Value) *ssa.Alloc {
 	}
 }
 
-// callOrigin is a function or a method with the constants in its arguments: data.GetOk("name") and data.GetOk("period") give different data.
+// callOrigin is a function or a method with the constants in its arguments: data.GetOk("name") and data.GetOk("period") give different
+// data.
 type callOrigin struct {
 	name      any
 	constants string

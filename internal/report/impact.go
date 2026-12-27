@@ -12,13 +12,14 @@ import (
 
 // Confidence levels of a finding.
 const (
-	// ConfidenceProven: the code that gotcha analyzed is sufficient. Each
-	// run that does the evidence steps in the given order has the defect.
-	// It does not tell that such a run is frequent, or that the input of
-	// the program leads to it.
+	// ConfidenceProven: the code allows at least one real run in which the
+	// bug happens, and gotcha can describe that run: each step can occur,
+	// and the steps can occur together. It does not tell that such a run is
+	// frequent.
 	ConfidenceProven = "proven"
-	// ConfidenceLikely: the defect also depends on the assumptions that
-	// the finding lists.
+	// ConfidenceLikely: gotcha sees a specific reason that possibly excludes
+	// the run, or cannot follow a part of the code. The assumptions of the
+	// finding tell which one.
 	ConfidenceLikely = "likely"
 	// ConfidenceUnsupported: the finding needs evidence from the whole program, and
 	// the program does not give it. The code is often correct.
