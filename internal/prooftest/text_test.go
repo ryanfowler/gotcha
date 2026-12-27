@@ -12,7 +12,7 @@ func textCases() (cases []pathCase) {
 	const (
 		base = `base := name[strings.LastIndex(name, "/")+1:]; `
 		scan = `s := bufio.NewScanner(strings.NewReader(name)); s.Scan(); `
-		rest = `data := []byte("ab"); n, _ := strings.NewReader(name).Read(data); `
+		rest = `data := []byte("ab"); n, _ := reader(name).Read(data); `
 		read = `line, _ := bufio.NewReader(strings.NewReader(name)).ReadString('\n'); `
 	)
 	for i, c := range []struct{ before, cond, name string }{
@@ -37,6 +37,8 @@ func textCases() (cases []pathCase) {
 		{read, `line == "a"`, ""},
 		// The place comes from a function that reads.
 		{rest, `string(data[n:]) == "x"`, ""},
+		{`n, _ := place(name); `, `name[:n] == "a/b"`, ""},
+		{`n, _ := place(name); `, `name[n:] == "x"`, ""},
 		{rest, `len(data[n:]) == 9`, ""},
 		{rest, `n < len(data) && data[n:][0] == 'x'`, ""},
 		{``, `strings.HasPrefix(strings.TrimSpace(name), " ")`, ""},
@@ -79,6 +81,16 @@ func Read(name string) (err error) {
 	}
 	_, err = os.ReadFile("missing")
 	return nil
+}
+
+func reader(name string) io.Reader { return strings.NewReader(name) }
+
+func place(name string) (int, error) {
+	i := strings.Index(name, "/")
+	if i < 0 {
+		return 0, errors.New("the name has no slash")
+	}
+	return i, nil
 }
 
 func contains(text, part string, n int) bool {
