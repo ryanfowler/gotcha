@@ -201,13 +201,13 @@ func (s *sources) argument(x *ssa.Parameter) (arg ssa.Value, calls *stack, known
 
 // argumentOf returns the argument of the call for the parameter x of a function that it runs, or nil if the call does not show it, as for the
 // receiver of a bound method.
-func argumentOf(call *ssa.Call, x *ssa.Parameter) ssa.Value {
-	params, args := x.Parent().Params, call.Call.Args
+func argumentOf(call ssa.CallInstruction, x *ssa.Parameter) ssa.Value {
+	params, args := x.Parent().Params, call.Common().Args
 	i := slices.Index(params, x)
-	if call.Call.IsInvoke() {
+	if call.Common().IsInvoke() {
 		i--
 	}
-	if missing := len(params) - len(args); i < 0 || missing != 0 && !(call.Call.IsInvoke() && missing == 1) {
+	if missing := len(params) - len(args); i < 0 || missing != 0 && !(call.Common().IsInvoke() && missing == 1) {
 		return nil
 	}
 	return args[i]
@@ -997,7 +997,7 @@ func (s *sources) stored(place any, load ssa.Value, want []test) source {
 	zero := zeroValue(load.Type())
 	for _, store := range stores {
 		early = early || !dependsOnLoad(store, load) && u.isEarly(place, store.Parent())
-		if needsBefore(store, place, want) || s.isTooLate(store, load) {
+		if needsBefore(store, place, want) || s.isTooLate(place, store, load) || changesCopy(store) {
 			continue
 		}
 		runs := s.passable(store)
@@ -1027,6 +1027,19 @@ func (s *sources) stored(place any, load ssa.Value, want []test) source {
 		return give(Unclear)
 	}
 	return found
+}
+
+// changesCopy reports whether the store changes only a local copy of a struct that no other code gets, as in a method with a value receiver.
+func changesCopy(store *ssa.Store) bool {
+	root := store.Addr
+	for field, ok := root.(*ssa.FieldAddr); ok; field, ok = root.(*ssa.FieldAddr) {
+		root = field.X
+	}
+	local, ok := root.(*ssa.Alloc)
+	return ok && root != store.Addr && !local.Heap && !slices.ContainsFunc(*local.Referrers(), func(ref ssa.Instruction) bool {
+		load, ok := ref.(*ssa.UnOp)
+		return ok && load.Op == token.MUL
+	})
 }
 
 // made tells if a run makes an object whose field with the key has the zero value. The function that makes it can need a condition, also one
@@ -1083,10 +1096,10 @@ func dependsOnLoad(store *ssa.Store, load ssa.Value) bool {
 	return depends
 }
 
-// isTooLate reports whether each run of the program loads the value before the change.
-func (s *sources) isTooLate(change ssa.Instruction, load ssa.Value) bool {
+// isTooLate reports whether each run of the program loads the value at place before the change, or loads it from a different object.
+func (s *sources) isTooLate(place any, change ssa.Instruction, load ssa.Value) bool {
 	at, ok := load.(ssa.Instruction)
-	return ok && s.r.runsOnlyAfter(change, at)
+	return ok && s.r.runsOnlyAfter(place, change, at)
 }
 
 // needsBefore reports whether each run that gets to the store needs a value at place for which the tests are true. Such a store never gives
@@ -1311,7 +1324,7 @@ func (s *sources) atomic(call *ssa.Call, want []test) source {
 	found, early := give(Impossible), false
 	for _, change := range u.atomics[place] {
 		runs := s.passable(change)
-		if runs.can == Impossible || s.isTooLate(change, call) {
+		if runs.can == Impossible || s.isTooLate(place, change, call) {
 			continue
 		}
 		value := give(Unclear)
