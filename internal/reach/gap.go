@@ -82,7 +82,7 @@ func (p *Program) hasRun(fn string) bool {
 func (p *Program) apart(use, change claim.Access) bool {
 	for _, x := range p.arrivals(use.Place) {
 		for _, y := range p.arrivals(change.Place) {
-			if x.sameObject(y) && !together(x, y) {
+			if x.sameObject(y) && !p.together(x, y) {
 				return true
 			}
 		}

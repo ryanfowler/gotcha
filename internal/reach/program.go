@@ -154,6 +154,8 @@ type binding struct {
 	// single is true if the run is in a goroutine that a request starts only if
 	// no other such goroutine runs; see flags.
 	single bool
+	// first names the variable that lets only the first run come here, or is empty; see firsts.
+	first variableID
 	// assumed is true if a call through an interface leads to the function, and code that has
 	// no summary can have another type behind the interface.
 	assumed bool
@@ -164,6 +166,9 @@ type binding struct {
 // loop names the goroutine that makes a run, with the function that starts it.
 // It is empty for a request.
 type loop struct{ fn, in symID }
+
+// variableID names a variable: the path from an object of a type, or from a package variable.
+type variableID struct{ root, path symID }
 
 // parallel reports whether the runs of two entries can be at the same time. Two
 // goroutines must have the same starter: it then starts both for one object.
@@ -702,14 +707,20 @@ func (p *Program) knows(fn symID, b binding) bool {
 	}
 	agains, assumes, gates, doubts := options(b.again, true), options(b.assumed, false), options(b.gated, false), options(b.doubtful, false)
 	k := b
+	firsts := []variableID{{}, b.first}
+	if b.first == (variableID{}) {
+		firsts = firsts[1:]
+	}
 	for _, k.held = range helds {
 		for k.after = range b.after + 1 {
 			for _, k.again = range agains {
 				for _, k.assumed = range assumes {
 					for _, k.gated = range gates {
 						for _, k.doubtful = range doubts {
-							if _, ok := known[k]; ok {
-								return true
+							for _, k.first = range firsts {
+								if _, ok := known[k]; ok {
+									return true
+								}
 							}
 						}
 					}
@@ -788,6 +799,13 @@ func (p *Program) findShared() {
 			}
 			to.again = to.again || c.Again && to.loop != loop{}
 			to.single = c.Single || to.single && !c.Async
+			if c.Async {
+				to.first = variableID{}
+			} else if v := c.First; v != nil && v.Global != "" {
+				to.first = p.variable("var "+v.Global, v.Path)
+			} else if v != nil && int32(v.Param) == s.b.param {
+				to.first = p.variable(p.syms.str(s.b.root), join(basePath, v.Path))
+			}
 			from := from
 			from.tests = c.Tests
 			to.assumed = to.assumed || p.assumes(c)
@@ -822,6 +840,15 @@ func (p *Program) findShared() {
 			}
 		}
 	}
+}
+
+// variable names the variable at a path from root, if this is one variable for each object at root.
+func (p *Program) variable(root, path string) variableID {
+	if hasElement(path) {
+		return variableID{}
+	}
+	root, path = p.nearest(root, path)
+	return variableID{p.syms.id(root), p.syms.id(path)}
 }
 
 // Settle decides the claims of the findings. A finding for which the program does not

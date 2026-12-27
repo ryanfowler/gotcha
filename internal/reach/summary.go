@@ -244,6 +244,8 @@ type call struct {
 	Last bool `json:"z,omitempty"`
 	// Single is true if only one run of the goroutine can exist at a time; see flags.
 	Single bool `json:"o,omitempty"`
+	// First names the variable that lets only the first run of the program make the call; see firsts.
+	First *claim.Object `json:"fr,omitempty"`
 	// Frame holds the object behind each parameter of a goroutine.
 	Frame []root `json:"r,omitempty"`
 	// Kept is true for a function literal that Caller does not call. Other code

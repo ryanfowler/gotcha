@@ -194,6 +194,7 @@ type object struct {
 	again       bool        // see binding
 	assumed     bool        // see binding
 	single      bool        // see binding
+	first       variableID  // see binding
 	doubtful    bool        // see binding
 }
 
@@ -236,7 +237,7 @@ func (p *Program) meetings(a, b claim.Place) iter.Seq[meeting] {
 		}
 		for _, x := range p.arrivals(a) {
 			for _, y := range others {
-				if x.sameObject(y) && together(x, y) && !yield(meeting{x, y}) {
+				if x.sameObject(y) && p.together(x, y) && !yield(meeting{x, y}) {
 					return
 				}
 			}
@@ -245,7 +246,10 @@ func (p *Program) meetings(a, b claim.Place) iter.Seq[meeting] {
 }
 
 // together reports whether two runs can be at the same time.
-func together(x, y arrival) bool { return parallel(x.loop, y.loop) && !(x.single && y.single) }
+func (p *Program) together(x, y arrival) bool {
+	return parallel(x.loop, y.loop) && !(x.single && y.single) &&
+		!(x.first != variableID{} && x.first == y.first && p.sameInstance(x, y, p.syms.str(x.first.root)))
+}
 
 // arrivals returns the runs that come to a place with a shared object, in a fixed
 // order. The caller must not change the result.
@@ -269,7 +273,7 @@ func (p *Program) findArrivals(at claim.Place) []arrival {
 	}
 	byObject := make(map[object]origin)
 	for b, from := range bindings {
-		o := object{of: b.of, held: b.held, after: b.after, gated: b.gated, loop: b.loop, again: b.again, single: b.single, assumed: b.assumed, doubtful: b.doubtful}
+		o := object{of: b.of, held: b.held, after: b.after, gated: b.gated, loop: b.loop, again: b.again, single: b.single, first: b.first, assumed: b.assumed, doubtful: b.doubtful}
 		var root, path string
 		switch {
 		case at.Object.Global != "" && b.param == noParam:
@@ -303,6 +307,8 @@ func (p *Program) findArrivals(at claim.Place) []arrival {
 			falseFirst(a.gated, b.gated),
 			falseFirst(a.again, b.again),
 			falseFirst(a.single, b.single),
+			cmp.Compare(p.syms.str(a.first.root), p.syms.str(b.first.root)),
+			cmp.Compare(p.syms.str(a.first.path), p.syms.str(b.first.path)),
 			falseFirst(a.assumed, b.assumed),
 			falseFirst(a.doubtful, b.doubtful),
 			cmp.Compare(p.syms.str(a.start), p.syms.str(b.start)),

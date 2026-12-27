@@ -49,7 +49,7 @@ func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, 
 		tested:   make(map[string]bool),
 		wrappers: newWrappers(res),
 		known:    make(map[ssa.CallInstruction]bool),
-		flags:    flagsOf(res),
+		firsts:   firstsOf(res, flagsOf(res)),
 		setters:  setters,
 		handlers: make(map[string]string),
 		entered:  make(map[string][]entry),
@@ -144,7 +144,7 @@ type summarizer struct {
 	wrappers wrappers
 	sites    []*lockset.CallSite
 	known    map[ssa.CallInstruction]bool // the sites that get a handler which calls no other one
-	flags    flags
+	firsts   firsts
 	setters  *setters
 	handlers map[string]string  // the results of record
 	entered  map[string][]entry // Entries by function; see enter
@@ -336,10 +336,10 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 		s.sites = append(s.sites, site)
 		if site.Async {
 			c.Joined, c.After = engine.Joins(site.Instr), reservedBefore(site.Instr)
-			c.Single = s.flags.single(fi, site.Instr, site.Instr.Common().StaticCallee())
+			c.Single = s.firsts.flags.single(fi, site.Instr, site.Instr.Common().StaticCallee())
 		} else {
 			c.Last = ifLastUser(site.Instr)
-			c.After = locks.before(site.Instr)
+			c.After, c.First = locks.before(site.Instr), s.firsts.call(fi, site.Instr)
 			if s.setters.ifNotSet(site.Instr) {
 				c.Locked = true
 			} else if c.Locked && !passes {

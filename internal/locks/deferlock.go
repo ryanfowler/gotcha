@@ -67,7 +67,7 @@ func (ds *deadlockState) heldAtReturn(fi *lockset.FuncInfo, acq *lockset.LockAcq
 		slices.ContainsFunc(fi.Releases, func(rel *lockset.LockRelease) bool { return rel.Key == acq.Key }) {
 		return false
 	}
-	if ds.callsRelease(fi, make(map[*ssa.Function]bool)) {
+	if ds.r.callsRelease(fi, make(map[*ssa.Function]bool)) {
 		return false
 	}
 	held := false
@@ -82,20 +82,25 @@ func (ds *deadlockState) heldAtReturn(fi *lockset.FuncInfo, acq *lockset.LockAcq
 
 // callsRelease reports whether a function that fi calls, directly or through other functions, releases a lock that it
 // does not acquire.
-func (ds *deadlockState) callsRelease(fi *lockset.FuncInfo, seen map[*ssa.Function]bool) bool {
-	for _, call := range fi.Calls {
-		for _, fn := range call.Callees {
-			callee := ds.r.sched.infos[fn]
-			if callee == nil || seen[fn] {
-				continue
-			}
-			seen[fn] = true
-			releases := slices.ContainsFunc(callee.Releases, func(rel *lockset.LockRelease) bool {
-				return !slices.ContainsFunc(callee.Acquires, func(acq *lockset.LockAcquire) bool { return acq.Key == rel.Key })
+func (r *runner) callsRelease(fi *lockset.FuncInfo, seen map[*ssa.Function]bool) bool {
+	return slices.ContainsFunc(fi.Calls, func(call *lockset.CallSite) bool { return r.releasesForCaller(call, seen) })
+}
+
+// releasesForCaller reports whether a function that call runs, directly or through other functions, releases a lock that it
+// does not acquire first.
+func (r *runner) releasesForCaller(call *lockset.CallSite, seen map[*ssa.Function]bool) bool {
+	for _, fn := range call.Callees {
+		callee := r.sched.infos[fn]
+		if callee == nil || seen[fn] {
+			continue
+		}
+		seen[fn] = true
+		if slices.ContainsFunc(callee.Releases, func(rel *lockset.LockRelease) bool {
+			return !slices.ContainsFunc(callee.Acquires, func(acq *lockset.LockAcquire) bool {
+				return acq.Key == rel.Key && engine.MayPrecede(acq.Instr, rel.Instr, nil)
 			})
-			if releases || ds.callsRelease(callee, seen) {
-				return true
-			}
+		}) || r.callsRelease(callee, seen) {
+			return true
 		}
 	}
 	return false
