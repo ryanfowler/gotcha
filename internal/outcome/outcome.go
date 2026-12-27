@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
@@ -49,6 +50,49 @@ type Results struct {
 	prog    *engine.Program
 	canFail map[*ssa.Function]bool // complete after the run of the analyzer
 	stops   map[*ssa.Function]*facts.MayStop
+
+	shapes   sync.Map // *ssa.Function to *shape
+	branches sync.Map // *ssa.If to *branchInfo
+}
+
+// branchInfo has what is the same for each way to a branch.
+type branchInfo struct {
+	first       int  // the step that starts an iteration, if isLoop is true
+	isLoop      bool // see iterates
+	outside     bool // see outside
+	stopsAt     int  // the step that always ends with a panic or with the end of the process, or -1
+	alwaysAsked bool // each run of the function gets to the branch
+}
+
+func (r *Results) branchOf(branch *ssa.If) *branchInfo {
+	if known, ok := r.branches.Load(branch); ok {
+		return known.(*branchInfo)
+	}
+	b := branch.Block()
+	info := &branchInfo{stopsAt: -1, outside: r.outside(branch.Cond, b)}
+	info.first, info.isLoop = r.iterates(branch)
+	if first, second := r.fails(b.Succs[0]), r.fails(b.Succs[1]); first != second {
+		if second {
+			info.stopsAt = 1
+		} else {
+			info.stopsAt = 0
+		}
+		info.alwaysAsked = !returnsWithout(b.Parent().Blocks[0], b)
+	}
+	r.branches.Store(branch, info)
+	return info
+}
+
+// shape returns the shape of fn. r can be nil.
+func (r *Results) shape(fn *ssa.Function) *shape {
+	if r == nil {
+		return shapeOf(fn)
+	}
+	known, ok := r.shapes.Load(fn)
+	if !ok {
+		known, _ = r.shapes.LoadOrStore(fn, shapeOf(fn))
+	}
+	return known.(*shape)
 }
 
 // Open is a step of a way that possibly no run takes: a branch that needs the result Holds, or a call that possibly does not return.
@@ -58,23 +102,33 @@ type Open struct {
 	Call   ssa.CallInstruction // nil for a branch
 }
 
-// Step returns who selects the step after block b. For First and Loop, first is the index of the first step.
-func (r *Results) Step(b *ssa.BasicBlock) (kind Kind, first int) {
-	branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
-	if !ok || len(b.Succs) < 2 || b.Succs[0] == b.Succs[1] {
-		return Any, 0
-	}
+// kindOf returns who selects the step after the branch of block b on a way that knows d at the end of b. q is the question of the
+// condition. For First, Loop, and Ends, first is the index of the first step.
+func (r *Results) kindOf(d *draft, branch *ssa.If, q question) (kind Kind, first int) {
+	b := branch.Block()
 	if i, ok := r.loopStep(branch); ok {
+		if !d.hasFreeSource(branch.Cond) {
+			return Ends, i
+		}
 		return Loop, i
 	}
-	if b.Succs[0].Comment == "rangeint.body" {
-		return First, 0 // the condition before the first iteration of for range n
+	free := d.isFree(q)
+	if b.Succs[0].Comment == "rangeint.body" { // the condition before the first iteration of for range n
+		if !free || !d.hasFreeSource(branch.Cond) {
+			return All, 0
+		}
+		return First, 0
 	}
-	// A function that always panics, or that always ends the process, has no use. Thus the other step is possible.
-	if r.outside(branch.Cond, b) || r.fails(b.Succs[0]) || r.fails(b.Succs[1]) {
+	info := r.branchOf(branch)
+	if free && (info.outside || d.isOutside(q)) {
 		return Any, 0
 	}
-	if i, ok := successStep(branch); ok {
+	// A function that always panics, or that always ends the process, has no use. Thus the other step is possible, if each run of the
+	// function gets to the condition. After a failure, a condition can know about the failure.
+	if info.stopsAt >= 0 && info.alwaysAsked && !d.isExamined(d.term(branch.Cond), true) {
+		return First, 1 - info.stopsAt
+	}
+	if i, ok := successStep(branch); ok && free {
 		return First, i
 	}
 	return All, 0
@@ -138,27 +192,93 @@ func (r *Results) GetsToOne(from ssa.Instruction, ends []ssa.Instruction, stop f
 }
 
 func (r *Results) wayPast(from ssa.Instruction, end, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (open *Open, found bool) {
-	w := r.after(from)
-	w.end, w.stop = end, stop
-	if known := w.blocked; blocked != nil {
-		w.blocked = func(from, to *ssa.BasicBlock) bool { return known(from, to) || blocked(from, to) }
-	}
-	return r.find(w, from)
+	return r.search(Way{Start: After(from), Stop: stop, Blocked: blocked}, end)
 }
 
 // WayTo is WayToReturn for a run that gets from the instruction from to the instruction to of the same function. If from is
 // nil, the run starts with the function. A run that gets to from has the results of the conditions around it. free is true
 // for a branch that has the result that the way needs in some run. stop and free can be nil.
 func (r *Results) WayTo(from, to ssa.Instruction, stop func(ssa.Instruction) bool, free func(branch *ssa.If, holds bool) bool) (open *Open, found bool) {
-	var w way
+	w := Way{Stop: stop, Free: free, Start: Place{to.Parent().Blocks[0], 0}}
 	if from != nil {
-		w = r.after(from)
+		w.Start = After(from)
 	}
-	w.end, w.stop, w.free = func(instr ssa.Instruction) bool { return instr == to }, stop, free
-	if from == nil {
-		return r.search(w, to.Parent().Blocks[0], 0)
+	return r.search(w, func(instr ssa.Instruction) bool { return instr == to })
+}
+
+// search looks for a run of w that gets to an instruction for which end is true.
+func (r *Results) search(w Way, end func(ssa.Instruction) bool) (open *Open, found bool) {
+	steps := Steps[struct{}]{Visit: func(instr ssa.Instruction, at struct{}) (struct{}, Verdict) {
+		switch {
+		case end(instr):
+			return at, Occurs
+		case w.Stop != nil && w.Stop(instr):
+			return at, Prevented
+		}
+		return at, Continues
+	}}
+	w.leads = leading(w.Start.Block.Parent(), func(b *ssa.BasicBlock) bool { return slices.ContainsFunc(b.Instrs, end) })
+	// If a run gets to an end for each result of the conditions, or for none, it is not necessary to know about the conditions.
+	blind := w
+	blind.blind, blind.Free = true, nil
+	way, limited := Walk(r, blind, struct{}{}, steps)
+	if !limited && (way == nil || way.Open == nil) {
+		return nil, way != nil
 	}
-	return r.find(w, from)
+	if way, limited = Walk(r, w, struct{}{}, steps); limited {
+		w.blind = true
+		way, _ = Walk(r, w, struct{}{}, steps)
+	}
+	if way == nil {
+		return nil, false
+	}
+	return way.Open, true
+}
+
+// isOutside reports whether something outside of the program decides the question q, so that each answer is possible.
+func (d *draft) isOutside(q question) bool {
+	key := d.terms[q.about].key
+	switch key.op {
+	case opIs, opAs, opKind, opEqual:
+		return d.isOutsideError(key.a)
+	case opStatus:
+		result, ok := d.terms[key.a].key.v.(*ssa.Extract)
+		return ok && isCall(result.Tuple)
+	case opValue, opContent:
+		if result, ok := key.v.(*ssa.Extract); ok && result.Index == 0 && q.ask == asksNumber {
+			_, ok := result.Tuple.(*ssa.Select)
+			return ok
+		}
+		return q.ask == asksNil && d.isOutsideError(q.about)
+	}
+	return false
+}
+
+func (d *draft) isOutsideError(t int) bool {
+	key := d.terms[t].key
+	return d.get(t).outside || key.op == opValue && isError(key.v.Type()) && d.outcomes.errorOutside(key.v, make(map[ssa.Value]bool))
+}
+
+func isCall(v ssa.Value) bool {
+	_, ok := v.(*ssa.Call)
+	return ok
+}
+
+// hasFreeSource reports whether no earlier condition examined the values that decide if a loop with the condition cond has an
+// iteration. The counter of the loop does not decide this.
+func (d *draft) hasFreeSource(cond ssa.Value) bool {
+	return !slices.ContainsFunc(leavesOf(cond), func(leaf ssa.Value) bool {
+		switch x := leaf.(type) {
+		case *ssa.Phi:
+			if isChanged(x) {
+				return false
+			}
+		case *ssa.BinOp:
+			return false
+		}
+		f, _ := d.facts.get(d.term(leaf))
+		return f.marked
+	})
 }
 
 // Fails reports whether the instruction runs only after a result of a call that something outside of the program decides, such as
@@ -173,119 +293,9 @@ func (r *Results) Fails(instr ssa.Instruction) bool {
 	return false
 }
 
-// after returns a way that takes no step against the conditions around the instruction from.
-func (r *Results) after(from ssa.Instruction) way {
-	var known []Condition
-	engine.Conditions(from, func(branch *ssa.If, holds bool) {
-		if r.oneValue(branch.Cond) {
-			known = append(known, Condition{branch.Cond, holds})
-		}
-	})
-	return way{blocked: func(from, to *ssa.BasicBlock) bool {
-		branch, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If)
-		return ok && slices.ContainsFunc(known, func(k Condition) bool {
-			return r.implies(k, Condition{branch.Cond, from.Succs[0] != to})
-		})
-	}}
-}
-
 func isReturn(instr ssa.Instruction) bool {
 	_, ok := instr.(*ssa.Return)
 	return ok
-}
-
-// way describes the runs that search looks for. Only end is necessary.
-type way struct {
-	end     func(ssa.Instruction) bool
-	stop    func(ssa.Instruction) bool
-	blocked func(from, to *ssa.BasicBlock) bool
-	free    func(branch *ssa.If, holds bool) bool
-}
-
-// find looks for a run of w that starts after the instruction from.
-func (r *Results) find(w way, from ssa.Instruction) (open *Open, found bool) {
-	return r.search(w, from.Block(), slices.Index(from.Block().Instrs, from)+1)
-}
-
-// search is find for a run that starts with the instruction index of block.
-func (r *Results) search(w way, block *ssa.BasicBlock, index int) (open *Open, found bool) {
-	type place struct {
-		block *ssa.BasicBlock
-		index int // of the first instruction
-	}
-	start := place{block, index}
-	stops := r.StopsAfter(block)
-	nodes := make(map[place]*Node[place])
-	parent := make(map[place]place)
-	var ends []place
-	work := []place{start}
-next:
-	for len(work) > 0 {
-		p := work[0]
-		work = work[1:]
-		if nodes[p] != nil {
-			continue
-		}
-		at := &Node[place]{}
-		nodes[p] = at
-		for i, instr := range p.block.Instrs[p.index:] {
-			if w.end(instr) {
-				at.End = true
-				ends = append(ends, p)
-				continue next
-			}
-			if w.stop != nil && w.stop(instr) {
-				continue next
-			}
-			if stops(instr) {
-				after := place{p.block, p.index + i + 1}
-				at.Kind = All
-				at.Next = []place{{}, after} // the first one leads to no end
-				if _, seen := parent[after]; !seen {
-					parent[after] = p
-					work = append(work, after)
-				}
-				continue next
-			}
-		}
-		var first int
-		at.Kind, first = r.Step(p.block)
-		if branch, ok := p.block.Instrs[len(p.block.Instrs)-1].(*ssa.If); ok && w.free != nil && at.Kind != Any {
-			if w.free(branch, true) {
-				at.Kind, first = First, 0
-			} else if w.free(branch, false) {
-				at.Kind, first = First, 1
-			}
-		}
-		for i, succ := range p.block.Succs {
-			if w.blocked != nil && w.blocked(p.block, succ) || engine.NeverTaken(p.block, i) {
-				continue
-			}
-			next := place{succ, 0}
-			at.Add(next, i == first)
-			if _, seen := parent[next]; !seen && next != start {
-				parent[next] = p
-				work = append(work, next)
-			}
-		}
-	}
-	if len(ends) == 0 {
-		return nil, false
-	}
-	sure := Sure(nodes)
-	if sure[start] {
-		return nil, true
-	}
-	// From the last step that is not sure, the rest of the way is sure. Thus this step decides.
-	for p := ends[0]; p != start && open == nil; p = parent[p] {
-		before := parent[p]
-		if p.index > 0 {
-			open = &Open{Call: p.block.Instrs[p.index-1].(ssa.CallInstruction)}
-		} else if branch, ok := before.block.Instrs[len(before.block.Instrs)-1].(*ssa.If); ok && nodes[before].Kind != Any && !sure[before] {
-			open = &Open{Branch: branch, Holds: before.block.Succs[0] == p.block}
-		}
-	}
-	return open, true
 }
 
 // Doubt returns the assumption of a finding that needs the step open.
@@ -306,9 +316,18 @@ func Doubt(fset *token.FileSet, open *Open) string {
 	return fmt.Sprintf("The condition at %s:%d can be %t at this time.", filepath.Base(p.Filename), p.Line, holds)
 }
 
-// loopStep reports whether branch asks for the next iteration of a loop, and which step starts it. The question is one
-// for an element, or one about a counter.
+// loopStep is iterates with a memory. r can be nil.
 func (r *Results) loopStep(branch *ssa.If) (iteration int, ok bool) {
+	if r == nil {
+		return 0, false
+	}
+	info := r.branchOf(branch)
+	return info.first, info.isLoop
+}
+
+// iterates reports whether branch asks for the next iteration of a loop, and which step starts it. The question is one
+// for an element, or one about a counter.
+func (r *Results) iterates(branch *ssa.If) (iteration int, ok bool) {
 	b := branch.Block()
 	if !r.prog.LoopBlocks(b.Parent())[b] {
 		return 0, false
@@ -436,10 +455,10 @@ func (r *Results) outside(cond ssa.Value, b *ssa.BasicBlock) bool {
 	return false
 }
 
-// selectable reports whether the case of sel with the index can run: its channel is not always nil.
+// selectable reports whether the case of sel with the index can run: see neverReady.
 func selectable(sel *ssa.Select, index ssa.Value) bool {
 	i, ok := index.(*ssa.Const)
-	return ok && i.Int64() >= 0 && i.Int64() < int64(len(sel.States)) && !engine.IsNilConst(sel.States[i.Int64()].Chan)
+	return ok && i.Int64() >= 0 && i.Int64() < int64(len(sel.States)) && !neverReady(sel.States[i.Int64()])
 }
 
 func isConst(v ssa.Value) bool {

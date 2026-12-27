@@ -76,7 +76,7 @@ func checkPipe(c *inspect.Checker, fn *ssa.Function, pipe *ssa.Call) {
 	if inner == nil {
 		return
 	}
-	witness, _, _ := inner.SearchLeak(body.Blocks[0], 0, nil, nil, inner.NothingAfter())
+	witness, _, _ := inner.SearchLeak(body.Blocks[0], 0, nil, inner.NothingAfter())
 	if witness == nil {
 		return
 	}

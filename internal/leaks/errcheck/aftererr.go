@@ -171,7 +171,7 @@ func targetOf(check string, args []ssa.Value) string {
 		return "ErrDeadlineExceeded"
 	}
 	for _, arg := range args {
-		if global := inspect.ErrorGlobal(arg); global != nil {
+		if global := engine.ErrorGlobal(arg); global != nil {
 			return global.Name()
 		}
 	}

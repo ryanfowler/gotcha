@@ -36,6 +36,15 @@ func TestSure(t *testing.T) {
 		{"the inner loop prevents it", map[string]*Node[string]{
 			"start": {Kind: Loop, Next: []string{"inner", "after"}}, "inner": {Kind: Loop, Next: []string{"no", "start"}}, "no": {}, "after": {End: true},
 		}, false},
+		{"a loop that possibly has no iteration", map[string]*Node[string]{
+			"start": {Kind: Ends, Next: []string{"yes", "after"}}, "yes": {End: true}, "after": {},
+		}, false},
+		{"after a loop that possibly has no iteration", map[string]*Node[string]{
+			"start": {Kind: Ends, Next: []string{"body", "after"}}, "body": {Next: []string{"start"}}, "after": {End: true},
+		}, true},
+		{"on each way through such a loop", map[string]*Node[string]{
+			"start": {Kind: Ends, Next: []string{"yes", "after"}}, "yes": {End: true}, "after": {End: true},
+		}, true},
 		{"a cycle without an end", map[string]*Node[string]{"start": {Next: []string{"start"}}}, false},
 	} {
 		if got := Sure(tc.nodes)["start"]; got != tc.want {

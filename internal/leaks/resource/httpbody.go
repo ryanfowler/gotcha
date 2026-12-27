@@ -56,9 +56,7 @@ func checkHTTPRespCall(c *inspect.Checker, fn *ssa.Function, call *ssa.Call) {
 		got.Nothing = append(got.Nothing, inspect.EqualEdges(bv, true, isNoBody)...)
 	}
 	got.Nothing = append(got.Nothing, c.NotFoundEdges(call)...)
-	if !c.GetsObject(&call.Call) {
-		got.Nothing = append(got.Nothing, inspect.NoBodyEdges(got.Value)...)
-	}
+	got.NoBody = !c.GetsObject(&call.Call)
 	got.Endless = endlessEdges(c, fn)
 	if inspect.EndsAtReturn(call) && !got.Accumulates() {
 		return

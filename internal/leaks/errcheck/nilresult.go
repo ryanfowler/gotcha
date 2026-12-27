@@ -459,7 +459,7 @@ func decidedNilCheck(from, to *ssa.BasicBlock) *ssa.BasicBlock {
 	}
 	value := phi.Edges[slices.Index(to.Preds, from)]
 	isNil := engine.IsNilConst(value)
-	if !isNil && !inspect.IsDefinitelyNonNil(value) && inspect.ErrorGlobal(value) == nil && !inspect.IsNewError(value) {
+	if !isNil && !inspect.IsDefinitelyNonNil(value) && engine.ErrorGlobal(value) == nil && !inspect.IsNewError(value) {
 		return nil
 	}
 	if isNil == f.Holds {
