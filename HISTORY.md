@@ -1930,6 +1930,12 @@ The analysis changed in these ways:
   then releases the connection, also after a read error. Real servers show this. A copy to a writer that can fail is complete only after
   a success, and a JSON decoder, `bufio`, or `io.LimitReader` can leave data unread. This removed 2 false findings in tailscale. The
   rule does not report the one exception, corrupt gzip data.
+- The end of a context closes the rows of `database/sql` and rolls back its transactions, but it does not release a connection or a
+  statement. `resource-leak` and `http-body-leak` now use one search for this end. They give no finding if the function always causes the
+  end, and a proof if the context surely never ends. A test with a counting driver compares about 50 functions with what really occurs.
+- `nil-result-use` gives no proof if a caller already knows that the value exists.
+- `deferred-nil-error` is `proven` only if the deferred code surely uses the error for an effect. `lost-deferred-error` has no proof if an
+  earlier call possibly released the same object and the deferred code selects some errors. The corpus did not change.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.
