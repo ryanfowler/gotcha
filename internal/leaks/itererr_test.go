@@ -1010,6 +1010,173 @@ func GoodCountLog(db *sql.DB, wanted string) error {
 	return nil
 }
 
+func BadInsertLog(db *sql.DB, query string, ids []int) error {
+	rows, err := db.Query("INSERT INTO users (name) VALUES (1) RETURNING name")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() { // want "Next also gives false"
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			log.Println(err)
+			continue
+		}
+		log.Println(name)
+	}
+	return nil
+}
+
+func BadAnyLog(db *sql.DB, query string, ids []int) error {
+	rows, err := db.Query(query)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() { // want "Next also gives false"
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			log.Println(err)
+			continue
+		}
+		log.Println(name)
+	}
+	return nil
+}
+
+func GoodSelectEnd(db *sql.DB, query string, ids []int) error {
+	rows, err := db.Query(" select name FROM users; ")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			log.Println(err)
+			continue
+		}
+		log.Println(name)
+	}
+	return nil
+}
+
+func BadTwoLog(db *sql.DB, query string, ids []int) error {
+	rows, err := db.Query("SELECT 1; DELETE FROM users RETURNING name")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() { // want "Next also gives false"
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			log.Println(err)
+			continue
+		}
+		log.Println(name)
+	}
+	return nil
+}
+
+func GoodBuiltLog(db *sql.DB, query string, ids []int) error {
+	built := "SELECT name FROM users WHERE id IN ("
+	for i := range ids {
+		built += fmt.Sprintf("$%d,", i+1)
+	}
+	built = built[:len(built)-1] + ")"
+	rows, err := db.Query(built)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			log.Println(err)
+			continue
+		}
+		log.Println(name)
+	}
+	return nil
+}
+
+func BadBuiltLog(db *sql.DB, query string, ids []int) error {
+	built := "DELETE name FROM users WHERE id IN ("
+	for i := range ids {
+		built += fmt.Sprintf("$%d,", i+1)
+	}
+	built = built[:len(built)-1] + ")"
+	rows, err := db.Query(built)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() { // want "Next also gives false"
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			log.Println(err)
+			continue
+		}
+		log.Println(name)
+	}
+	return nil
+}
+
+func BadJoinedLog(db *sql.DB, query string, ids []int) error {
+	rows, err := db.Query("SELECT 1;" + query)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() { // want "Next also gives false"
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			log.Println(err)
+			continue
+		}
+		log.Println(name)
+	}
+	return nil
+}
+
+func BadAddedLog(db *sql.DB, query string, ids []int) error {
+	added := "SELECT name FROM users"
+	if len(ids) > 0 {
+		added += "; DELETE FROM users"
+	}
+	rows, err := db.Query(added)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() { // want "Next also gives false"
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			log.Println(err)
+			continue
+		}
+		log.Println(name)
+	}
+	return nil
+}
+
+func GoodFormatLog(db *sql.DB, query string, ids []int) error {
+	rows, err := db.Query(fmt.Sprintf("SELECT name FROM users LIMIT %d", len(ids)))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			log.Println(err)
+			continue
+		}
+		log.Println(name)
+	}
+	return nil
+}
+
 func BadCount(db *sql.DB, wanted string) int {
 	rows, err := db.Query("SELECT name FROM users")
 	if err != nil {

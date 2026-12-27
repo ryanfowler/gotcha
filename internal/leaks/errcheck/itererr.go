@@ -315,6 +315,9 @@ func reportIteration(c *inspect.Checker, fn *ssa.Function, it iteration, end end
 		{Pos: it.next.Pos(), Label: "an error also stops this loop", Kind: report.StepConflict},
 	}
 	hidden, use, open := it.hidesFailure(c, fn)
+	if hidden == nil {
+		use = it.useOf(c, fn, nil)
+	}
 	message := it.stops
 	switch {
 	case end.ret != nil:
@@ -342,7 +345,7 @@ func reportIteration(c *inspect.Checker, fn *ssa.Function, it iteration, end end
 		f.Confirm()
 	case hidden == nil && open != nil:
 		f.Confirm(outcome.Doubt(c.Pass.Fset, open))
-	case use == unread && !it.readsBody:
+	case use == forEffect && failingRows.HasFunc(engine.CalleeOf(&it.next.Call)):
 		f.Confirm("The query changes data, such as INSERT with RETURNING.")
 	case it.assumes != "":
 		f.Confirm(it.assumes)
