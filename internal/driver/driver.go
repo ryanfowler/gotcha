@@ -108,9 +108,8 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 		res = r.results()
 	}
 
-	finish := s.Finish
-	if len(skipped) > 0 {
-		finish = s.FinishPartial
+	complete := len(skipped) == 0
+	if !complete {
 		msgs := typeErrors
 		if text := loadErrors(l.all); text != "" {
 			msgs = append([]string{text}, msgs...)
@@ -120,9 +119,9 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 			return nil, broken, nil
 		}
 	}
-	settled := finish(res.findings, res.summaries)
+	settled := s.Finish(res.findings, res.summaries, complete)
 	for range maxRounds {
-		asked := s.Undecided(settled, res.findings, res.summaries)
+		asked := s.Undecided(settled, res.findings, res.summaries, complete)
 		if len(asked) == 0 {
 			break
 		}
@@ -132,7 +131,7 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 			break
 		}
 		res = r.results()
-		settled = finish(res.findings, res.summaries)
+		settled = s.Finish(res.findings, res.summaries, complete)
 	}
 	matrices := res.matrices
 	unsupported := 0

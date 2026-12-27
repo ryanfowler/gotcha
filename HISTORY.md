@@ -1979,10 +1979,11 @@ The analysis changed in these ways:
   sides of a race examine the same variable, and gotcha cannot show that their conditions agree, the race is `likely`.
 - gotcha also sees a store in a function that the code calls through a method value, a callback, or an interface of the package. A loop over
   a list that no code sets has no iterations.
-- Five races of the corpus had a proof before, and are now `likely`. All five are real defects. In three of them (minio), gotcha cannot
-  follow the check of the signature of a request. In nats-server, the way compares two values from a map. In vault, the way goes through
-  a second package, and gotcha does not decide the conditions on such a way. gotcha also does not follow a pointer to a package variable
-  that the code gives to a helper. In total, 82 findings of the corpus are `proven`.
+- A way to a race can go through more than one package. The complete program then shows which conditions matter for its findings. gotcha
+  analyzes the packages of these conditions again, and decides them. Thus no finding depends on a condition that gotcha did not examine.
+- Four races of the corpus had a proof before, and are now `likely`. All four are real defects. In three of them (minio), gotcha cannot
+  follow the check of the signature of a request. In nats-server, the way compares two values from a map. gotcha also does not follow a
+  pointer to a package variable that the code gives to a helper. In total, 83 findings of the corpus are `proven`.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

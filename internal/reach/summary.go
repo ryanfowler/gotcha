@@ -408,9 +408,9 @@ type questions struct {
 	leading map[string]bool // the functions whose runs asked has
 }
 
-// Undecided returns the doubts that no code decided yet, and that can change one of the findings of the program with the summaries. finish
-// must look for these findings again. The packages of the doubts then need a new analysis with them; see Examine.
-func Undecided(summaries []*Summary, findings []report.Finding, finish func(p *Program)) map[string]bool {
+// Undecided returns the doubts that no code decided yet, and that can change one of the findings of the program that join makes from the
+// summaries. finish must look for these findings again. The packages of the doubts then need a new analysis with them; see Examine.
+func Undecided(summaries []*Summary, findings []report.Finding, join func([]*Summary) *Program, finish func(p *Program)) map[string]bool {
 	all, open := make(map[string]bool), make(map[string]bool)
 	for _, s := range summaries {
 		s.eachDoubt(func(doubt string, isOpen bool) {
@@ -431,7 +431,7 @@ func Undecided(summaries []*Summary, findings []report.Finding, finish func(p *P
 	if len(about) == 0 {
 		return nil
 	}
-	p := JoinPartial(summaries)
+	p := join(summaries)
 	p.questions = &questions{about: about, asked: make(map[string]bool), leading: make(map[string]bool)}
 	finish(p)
 	maps.DeleteFunc(p.questions.asked, func(doubt string, _ bool) bool { return !open[doubt] })

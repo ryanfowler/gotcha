@@ -282,7 +282,10 @@ func (p *Program) findArrivals(at claim.Place) []arrival {
 			continue
 		}
 		o.root, o.path = p.syms.id(root), p.syms.id(path)
-		if prev, ok := byObject[o]; !ok || p.syms.str(from.handler)+p.syms.str(from.caller) < p.syms.str(prev.handler)+p.syms.str(prev.caller) {
+		order := func(from origin) string {
+			return p.syms.str(from.handler) + p.syms.str(from.caller) + p.syms.str(from.doubt)
+		}
+		if prev, ok := byObject[o]; !ok || order(from) < order(prev) {
 			byObject[o] = from
 		}
 	}

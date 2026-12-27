@@ -210,6 +210,55 @@ func (s *Store) Print() {
 	}
 }
 
+// TestWayToOneObject checks that gotcha decides the conditions of two runs of which only the complete program shows that they use one object.
+func TestWayToOneObject(t *testing.T) {
+	clitest.Module(t, map[string]string{"main.go": `package main
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+	"sync/atomic"
+)
+
+type stats struct{ hits int64 }
+
+func (s *stats) hit() { atomic.AddInt64(&s.hits, 1) }
+
+func (s *stats) show() int64 { return s.hits } // proven
+
+type writer struct{ s *stats }
+
+func (h *writer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if os.Getenv("HIT") != "" {
+		h.s.hit()
+	}
+}
+
+type reader struct{ all *stats }
+
+func (h *reader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if os.Getenv("SHOW") != "" {
+		fmt.Fprintln(w, h.all.show())
+	}
+}
+
+func main() {
+	s := &stats{}
+	http.Handle("/hit", &writer{s})
+	http.Handle("/show", &reader{s})
+	http.ListenAndServe("localhost:0", nil)
+}
+`})
+	var got []string
+	for _, f := range clitest.JSONReport(t, "--enable="+report.RuleMixedAtomic, "./...").Findings {
+		got = append(got, fmt.Sprintf("%s:%d %s %q", filepath.Base(f.File), f.Line, f.Confidence, f.Assumptions))
+	}
+	if want := []string{"main.go:14 proven []"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
 // TestWayOfEnvironment checks that the user decides an environment variable, but only if no other code of the program examines or sets it.
 func TestWayOfEnvironment(t *testing.T) {
 	clitest.Module(t, map[string]string{"one/main.go": `package main
