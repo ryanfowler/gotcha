@@ -80,14 +80,45 @@ func (f ledgerFinding) key() string {
 // proofs counts the findings with the confidence "proven", and the findings that have a gap, by its step.
 type proofs struct {
 	all, wrong int
+	real       int // proven findings with a review that are real
 	callers    int // findings with ledgerFinding.OnlyWithCaller
 	gaps       map[string]int
+	likely     map[reason]*verdicts
 }
+
+// reason tells why a finding is likely, and not proven.
+type reason string
+
+const (
+	openCondition     reason = "a condition in the code is open"
+	generalAssumption reason = "an assumption without a place in the code"
+)
+
+// reasonOf returns the reason of a likely finding. An open condition has a place; see outcome.Doubt.
+func reasonOf(f report.Finding) reason {
+	for _, assumption := range f.Assumptions {
+		if !strings.HasPrefix(assumption, "The condition at ") {
+			return generalAssumption
+		}
+	}
+	return openCondition
+}
+
+// verdicts counts the reviewed findings that are real, and those in correct code.
+type verdicts struct{ real, wrong int }
 
 // log shows how many findings are proven, and which parts of the other proofs are missing.
 func (p *proofs) log(t *testing.T, kind string) {
 	t.Helper()
 	t.Logf("%s findings: %d proven, %d of them in correct code; %d are defects only with a concurrent caller", kind, p.all, p.wrong, p.callers)
+	real := p.real
+	for _, why := range []reason{openCondition, generalAssumption} {
+		if v := p.likely[why]; v != nil {
+			real += v.real
+			t.Logf("  likely, %-42s %4d real, %d in correct code", why, v.real, v.wrong)
+		}
+	}
+	t.Logf("  %d of the %d real findings are proven", p.real, real)
 	for _, step := range report.GapSteps {
 		t.Logf("  proof without the step %-10s %4d", step, p.gaps[step])
 	}
@@ -107,8 +138,8 @@ func (p *proofs) check(t *testing.T, f report.Finding, entry *ledgerFinding, sam
 		}
 		p.gaps[f.Gap.Step]++
 	}
-	if entry != nil && entry.OnlyWithCaller {
-		p.callers++
+	if entry != nil {
+		p.count(f, entry)
 	}
 	switch {
 	case entry == nil:
@@ -123,6 +154,27 @@ func (p *proofs) check(t *testing.T, f report.Finding, entry *ledgerFinding, sam
 		t.Logf("a new proof, set \"proven\" in the ledger: %s", entry.key())
 	case !proven && entry.Proven && sameCommit:
 		t.Errorf("the finding is %s, and the ledger says proven: %s\n\tassumptions: %q", f.Confidence, entry.key(), f.Assumptions)
+	}
+}
+
+// count adds the reviewed finding f to the numbers of p.
+func (p *proofs) count(f report.Finding, entry *ledgerFinding) {
+	if entry.OnlyWithCaller {
+		p.callers++
+	}
+	if f.Confidence == report.ConfidenceProven {
+		if !entry.Wrong {
+			p.real++
+		}
+		return
+	}
+	if p.likely == nil {
+		p.likely = map[reason]*verdicts{openCondition: {}, generalAssumption: {}}
+	}
+	if v := p.likely[reasonOf(f)]; entry.Wrong {
+		v.wrong++
+	} else {
+		v.real++
 	}
 }
 
