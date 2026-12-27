@@ -11,11 +11,11 @@ import (
 // This file tells which functions always give the same answer for the same arguments. For example, strings.HasPrefix does, but a function
 // that looks for a file does not.
 
-// maxPureCalls is the number of calls that isPure follows.
+// maxPureCalls is the number of calls that IsPure follows.
 const maxPureCalls = 3
 
-// isPure reports whether the result of fn depends only on its arguments, which are strings, numbers, and bools. r can be nil.
-func (r *Results) isPure(fn *ssa.Function) bool {
+// IsPure reports whether the result of fn depends only on its arguments, which are strings, numbers, and bools. r can be nil.
+func (r *Results) IsPure(fn *ssa.Function) bool {
 	if r == nil {
 		return hasPureCode(fn, 0)
 	}
@@ -26,7 +26,7 @@ func (r *Results) isPure(fn *ssa.Function) bool {
 	return known.(bool)
 }
 
-// hasPureCode is isPure without a memory.
+// hasPureCode is IsPure without a memory.
 func hasPureCode(fn *ssa.Function, depth int) bool {
 	if fn == nil || depth > maxPureCalls {
 		return false
