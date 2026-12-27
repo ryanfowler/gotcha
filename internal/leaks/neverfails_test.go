@@ -244,3 +244,194 @@ func BadSecond(buf *bytes.Buffer) (*os.File, error) {
 `,
 	}, "p")
 }
+
+// TestNeverFailsWith checks the calls whose arguments show that they never fail.
+func TestNeverFailsWith(t *testing.T) {
+	t.Parallel()
+	options := `package server
+
+import "errors"
+
+type Server struct{ name string }
+
+type Option func(*Server) error
+
+func New(id int, opts ...Option) (*Server, error) {
+	s := &Server{}
+	for _, opt := range opts {
+		if err := opt(s); err != nil {
+			return s, err
+		}
+	}
+	return s, nil
+}
+
+func Changes(opts ...Option) error {
+	opts[0] = func(*Server) error { return errors.New("changed") }
+	for _, opt := range opts {
+		if err := opt(nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func Run(f func() error) error { return f() }
+
+func Name(name string) Option {
+	return func(s *Server) error {
+		s.name = name
+		return nil
+	}
+}
+
+func Checked(name string) Option {
+	return func(s *Server) error {
+		if name == "" {
+			return errors.New("no name")
+		}
+		return nil
+	}
+}
+`
+	open := func(name, want, call string) string {
+		if want != "" {
+			want = " // want \"" + want + "\""
+		}
+		return `
+func ` + name + `(opts []server.Option, own server.Option) (*os.File, error) {
+	f, err := os.Open("name")` + want + `
+	if err != nil {
+		return nil, err
+	}
+	if ` + call + `; err != nil {
+		return nil, err
+	}
+	return f, nil
+}
+`
+	}
+	const closed = "is not closed"
+	runFiles(t, report.RuleResourceLeak, map[string]string{
+		"server/server.go": options,
+		"p/p.go": `package p
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"time"
+
+	"server"
+)
+
+type user struct {
+	Name   string
+	Roles  []string
+	Limits map[int]uint8
+	Next   *struct{ ID int }
+	Skip   chan int ` + "`json:\"-\"`" + `
+	hidden func()
+}
+
+type node struct{ Next *node }
+
+type special struct{ text string }
+
+func (*special) MarshalText() ([]byte, error) { return nil, errors.New("special") }
+
+type hasSpecial struct{ special }
+` +
+			open("GoodNone", "", "_, err := server.New(1)") +
+			open("GoodOption", "", `_, err := server.New(1, server.Name("a"), server.Name("b"))`) +
+			open("GoodRun", "", "err := server.Run(func() error { return nil })") +
+			open("BadOption", closed, `_, err := server.New(1, server.Name("a"), server.Checked("b"))`) +
+			open("BadOptions", closed, "_, err := server.New(1, opts...)") +
+			open("BadPart", closed, `_, err := server.New(1, append(opts, server.Name("a"))...)`) +
+			open("BadCopied", closed, "_, err := server.New(1, opts[1:]...)") +
+			open("BadOwn", closed, "_, err := server.New(1, own)") +
+			open("BadChanges", closed, `err := server.Changes(server.Name("a"))`) +
+			open("BadRun", closed, `err := server.Run(func() error { return os.Remove("name") })`) +
+			open("GoodStruct", "", "_, err := json.Marshal(user{})") +
+			open("GoodIndent", "", `_, err := json.MarshalIndent([]*user{}, "", " ")`) +
+			open("BadFloat", closed, "_, err := json.Marshal([]float64{1})") +
+			open("BadAny", closed, "_, err := json.Marshal(map[string]any{})") +
+			open("BadNode", closed, "_, err := json.Marshal(&node{})") +
+			open("BadTime", closed, "_, err := json.Marshal(time.Now())") +
+			open("BadMethod", closed, "_, err := json.Marshal(hasSpecial{})") +
+			open("BadNumber", closed, `_, err := json.Marshal(json.Number("x"))`),
+	}, "p")
+}
+
+// TestNeverFailsHandlers checks the rules about handlers and ignored errors.
+func TestNeverFailsHandlers(t *testing.T) {
+	t.Parallel()
+	const start = "package p\n\nimport (\n\t\"encoding/json\"\n\t\"log\"\n\t\"net/http\"\n)\n\nvar _ = json.Marshal\nvar _ = log.Fatal\n"
+	runFiles(t, report.RuleHeaderAfterReply, map[string]string{"p/p.go": start + `
+func Good(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusForbidden)
+	body, err := json.Marshal(map[string]string{"a": "b"})
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	w.Write(body)
+}
+
+func Bad(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusForbidden)
+	body, err := json.Marshal(map[string]string{"a": "b"})
+	if err == nil {
+		w.Header().Set("Content-Type", "application/json") // want "does not get"
+		return
+	}
+	w.Write(body)
+}
+`}, "p")
+	runFiles(t, report.RuleFatalInHandler, map[string]string{"p/p.go": start + `
+func subscribe(ch chan int) error {
+	ch <- 1
+	return nil
+}
+
+func good(w http.ResponseWriter, r *http.Request) {
+	if err := subscribe(make(chan int, 1)); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func bad(w http.ResponseWriter, r *http.Request) {
+	if _, err := http.Get("http://localhost"); err != nil {
+		log.Fatal(err) // want "handler"
+	}
+}
+
+func init() {
+	http.HandleFunc("/good", good)
+	http.HandleFunc("/bad", bad)
+}
+`}, "p")
+	runFiles(t, report.RuleStaleError, map[string]string{"p/p.go": start + `
+func Good(v map[string]int, w http.ResponseWriter, err error) error {
+	if err != nil {
+		return err
+	}
+	json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func Bad(data []byte, v any, err error) error {
+	if err != nil {
+		return err
+	}
+	json.Unmarshal(data, v)
+	if err != nil { // want "always nil"
+		return err
+	}
+	return nil
+}
+`}, "p")
+}

@@ -25,11 +25,12 @@ var Analyzer = &analysis.Analyzer{
 	Requires: []*analysis.Analyzer{engine.Analyzer},
 	FactTypes: []analysis.Fact{
 		new(facts.CanFail), new(facts.AlwaysFails), new(facts.GivesErrors), new(facts.SeldomSucceeds), new(facts.HoldsObject),
-		new(facts.ForwardsResponse), new(facts.MayStop),
+		new(facts.ForwardsResponse), new(facts.MayStop), new(facts.NeverFails), new(facts.GivesNeverFailing),
 	},
 	ResultType: reflect.TypeFor[*Results](),
 	Run: func(pass *analysis.Pass) (any, error) {
 		r := &Results{pass: pass, prog: pass.ResultOf[engine.Analyzer].(*engine.Program)}
+		r.never.examine(pass, r.prog.Funcs)
 		r.failures.examine(r)
 		r.examineStops()
 		for fn, stop := range r.stops {
@@ -48,6 +49,7 @@ type Results struct {
 	pass     *analysis.Pass
 	prog     *engine.Program
 	failures failures // complete after the run of the analyzer
+	never    neverFailing
 	stops    map[*ssa.Function]*facts.MayStop
 
 	shapes   sync.Map                         // *ssa.Function to *shape

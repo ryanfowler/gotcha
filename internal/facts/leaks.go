@@ -28,10 +28,17 @@ type NilWithError struct{}
 
 func (*NilWithError) AFact() {}
 
-// NeverFails is the fact that the last result of a function is an error, but that this error is always nil.
-type NeverFails struct{}
+// NeverFails is the fact that the last result of a function is an error, but that this error is always nil. If Unless is
+// not empty, the function gets functions in the parameters with these indexes, also as the elements of a slice, and the error is always nil
+// if none of them gives an error.
+type NeverFails struct{ Unless []int }
 
 func (*NeverFails) AFact() {}
+
+// GivesNeverFailing is the fact that the only result of a function is a function that never gives an error.
+type GivesNeverFailing struct{}
+
+func (*GivesNeverFailing) AFact() {}
 
 // CanFail is the fact that a function can give an error for a reason outside of the program, such as a failure of the
 // operating system or of a server. A failure needs all the conditions of one of the ways. For a way without a condition, each

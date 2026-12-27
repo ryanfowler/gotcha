@@ -125,7 +125,7 @@ func GoodRestored(w http.ResponseWriter, code int, hints http.Header) {
 	maps.Copy(header, saved)
 }
 
-func prepare(w http.ResponseWriter) error { return nil }
+func prepare(w http.ResponseWriter) error { return w.(interface{ Flush() error }).Flush() }
 
 func BadEarlierFailure(w http.ResponseWriter) {
 	err := prepare(w)
