@@ -4,8 +4,6 @@ import (
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
-
-	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
 // Together tells if one run does all the steps, which are instructions of one function. possible is false if no run does.
@@ -14,48 +12,31 @@ import (
 // The steps are in the order of the run, but the second step can also come before the first one, as a defer statement can. The
 // code of the step that comes first has a use, so a run of it exists. Thus the conditions around this step are not open.
 func (r *Results) Together(steps ...ssa.Instruction) (assumptions []string, possible bool) {
-	var all []Condition
-	for _, step := range steps {
-		engine.Conditions(step, func(branch *ssa.If, holds bool) {
-			all = append(all, Condition{branch.Cond, holds})
-		})
+	steps = slices.Compact(slices.Clone(steps))
+	if len(steps) < 2 {
+		return nil, true
 	}
-	if r.Contradict(all) {
-		return nil, false
-	}
-	assumptions, possible = r.inOrder(steps)
-	if !possible && len(steps) > 1 {
-		steps = slices.Clone(steps)
+	open, possible := r.inOrder(steps)
+	if !possible {
 		steps[0], steps[1] = steps[1], steps[0]
-		assumptions, possible = r.inOrder(steps)
+		open, possible = r.inOrder(steps)
+	}
+	if open != nil {
+		assumptions = []string{Doubt(r.pass.Fset, open)}
 	}
 	return assumptions, possible
 }
 
 // inOrder is Together for steps in a fixed order.
-func (r *Results) inOrder(steps []ssa.Instruction) (assumptions []string, possible bool) {
-	for i := 1; i < len(steps); i++ {
-		if steps[i] == steps[i-1] {
-			continue
-		}
-		open, found := r.WayTo(steps[i-1], steps[i], nil, nil)
-		if !found {
-			return nil, false
-		}
-		if open != nil && len(assumptions) == 0 {
-			assumptions = []string{Doubt(r.pass.Fset, open)}
-		}
-	}
-	return assumptions, true
+func (r *Results) inOrder(steps []ssa.Instruction) (open *Open, possible bool) {
+	last := steps[len(steps)-1]
+	return r.search(Way{Start: After(steps[0]), Through: steps[1 : len(steps)-1]}, func(instr ssa.Instruction) bool { return instr == last })
 }
 
 // Again is Together for a step in a loop and the same step in a later iteration, without an instruction between them for
 // which stop is true.
 func (r *Results) Again(step ssa.Instruction, stop func(ssa.Instruction) bool) (assumptions []string, possible bool) {
-	w := r.after(step)
-	w.end = func(instr ssa.Instruction) bool { return instr == step }
-	w.stop = stop
-	open, found := r.find(w, step)
+	open, found := r.WayPast(step, step, stop, nil)
 	if open != nil {
 		assumptions = []string{Doubt(r.pass.Fset, open)}
 	}

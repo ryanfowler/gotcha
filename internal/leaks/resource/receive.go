@@ -109,13 +109,12 @@ func checkStuckReceiver(c *inspect.Checker, fn *ssa.Function, ch *ssa.MakeChan) 
 	stop := func(instr ssa.Instruction) bool {
 		return slices.Contains(ends, instr)
 	}
-	infeasible := infeasibleEdgeFromGo(r.start)
 	blocked := func(from, to *ssa.BasicBlock) bool {
-		return slices.Contains(ended, inspect.Edge{from, to}) || infeasible(from, to)
+		return slices.Contains(ended, inspect.Edge{from, to})
 	}
 	for _, b := range fn.Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !ok || inspect.UnreachableBlock(b) || !engine.Reaches(r.start, ret, stop, blocked) {
+		if !ok || inspect.UnreachableBlock(b) || !returnsAfter(c, r.start, ret, stop, blocked) {
 			continue
 		}
 		where := ""

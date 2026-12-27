@@ -245,7 +245,7 @@ func checkStuckFlag(c *inspect.Checker, fn *ssa.Function, flag busyFlag) {
 	if example == nil {
 		return
 	}
-	stuck, _, _ := a.SearchLeak(flag.block, flag.start, nil, nil, func(_, _ *ssa.BasicBlock) bool { return false })
+	stuck, _, _ := a.SearchLeak(flag.block, flag.start, nil, func(_, _ *ssa.BasicBlock) bool { return false })
 	if stuck == nil || !stuck.Pos.IsValid() {
 		return
 	}

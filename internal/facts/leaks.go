@@ -33,10 +33,103 @@ type NeverFails struct{}
 func (*NeverFails) AFact() {}
 
 // CanFail is the fact that a function can give an error for a reason outside of the program, such as a failure of the
-// operating system or of a server.
-type CanFail struct{}
+// operating system or of a server. A failure needs all the conditions of one of the ways. For a way without a condition, each
+// call can fail.
+type CanFail struct {
+	Ways []FailureWay
+	// OnlyNamed is true if the code shows no failure with an error that is not in a package variable. It is also true for a function that is
+	// not exported, because nobody examines this.
+	OnlyNamed bool
+}
 
 func (*CanFail) AFact() {}
+
+// FailureWay is one way to a failure.
+type FailureWay struct{ Needs []FailureNeed }
+
+// FailureNeed is a condition about an argument.
+type FailureNeed struct {
+	Kind FailureKind
+	// Param is the index of the parameter. The receiver is the first one. For a function literal, -1 is the first parameter of the
+	// function around it, -2 is the second one, and so on.
+	Param int
+	Field string // the condition is about this field of the argument, if it is not empty
+	// Method is the method that must fail, for the kind NeedsFailure and an interface. It is empty if it is not known.
+	Method string
+	Value  string // the constant of the kinds NeedsEqual and NeedsOther, as constant.Value.ExactString gives it
+}
+
+// FailureKind is the kind of a FailureNeed.
+type FailureKind uint8
+
+const (
+	// NeedsFailure: the argument is an object that works with something outside of the program, a function that can fail, or an
+	// error that is not nil.
+	NeedsFailure FailureKind = iota
+	// NeedsUnknown: the function has a condition about the data of the argument. Thus the caller must not know these data.
+	NeedsUnknown
+	// NeedsEqual: the argument is equal to the constant Value.
+	NeedsEqual
+	// NeedsOther: the argument is not equal to the constant Value.
+	NeedsOther
+)
+
+// AlwaysFails is the fact that a function never gives a nil error, or that a package variable always has an error. If Params is
+// not empty, one of these parameters must be an error that is not nil, as for a function that adds text to an error. Or one of the
+// parameters Nils must be nil, as the context of http.NewRequestWithContext. See FailureNeed.Param for the numbers.
+type AlwaysFails struct{ Params, Nils []int }
+
+// ForAll reports whether the function gives an error for all arguments.
+func (a *AlwaysFails) ForAll() bool { return len(a.Params) == 0 && len(a.Nils) == 0 }
+
+func (*AlwaysFails) AFact() {}
+
+// SeldomSucceeds is the fact that a function with an error as its last result does not give nil for all arguments. If Never is true, the
+// code shows no run that gives nil. Else, a run with the needs does. In them, NeedsFailure is about a function, or an object with
+// a method, that must be able to succeed.
+type SeldomSucceeds struct {
+	Never bool
+	Needs []FailureNeed
+}
+
+func (*SeldomSucceeds) AFact() {}
+
+// HoldsObject is the fact that a package variable with an interface type always holds one object without data, such as io.Discard. Methods
+// has its methods that give an error, and Failing those that can fail if their arguments do.
+type HoldsObject struct{ Methods, Failing []string }
+
+func (*HoldsObject) AFact() {}
+
+// ForwardsResponse is the fact that a function gives the response of an HTTP server as its result with the index Result, and does not examine
+// it: the server selects its status.
+type ForwardsResponse struct{ Result int }
+
+func (*ForwardsResponse) AFact() {}
+
+// GivesErrors is the fact that a function can give these errors.
+type GivesErrors struct{ Errors []GivenError }
+
+func (*GivesErrors) AFact() {}
+
+// GivenError is an error with a name, such as io.EOF. If Name is empty, it is the error that a function gets as its parameter Param, or
+// each error of the function that it gets there.
+type GivenError struct {
+	Name  string
+	Param int
+	In    Wrapping
+}
+
+// Wrapping tells which tests find an error. Each kind includes the tests of the next one.
+type Wrapping uint8
+
+const (
+	// NotWrapped: the operator == finds the error.
+	NotWrapped Wrapping = iota
+	// InSystemError: os.IsNotExist and the similar functions find it, as in an *fs.PathError.
+	InSystemError
+	// InOtherError: only errors.Is finds it, as in an error of fmt.Errorf.
+	InOtherError
+)
 
 // NilWithoutError is the fact that a function can give nil as its first result and no error, for a reason that
 // its arguments do not show.

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -62,6 +63,1113 @@ func read(name string) error {
 	if _, err := size(f); err != nil {
 		return err
 	}
+	return f.Close()
+}
+`},
+	// The environment always accepts this name. Only a wrong name gives an error.
+	{name: "setenv", rule: report.RuleResourceLeak, code: `
+func demo() { set("case.go") }
+
+func set(name string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if err := os.Setenv("DEMO", "1"); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	// This argument excludes the only call that can fail.
+	{name: "failconstant", rule: report.RuleResourceLeak, code: `
+func demo() { read(".") }
+
+func maybe(remove bool) error {
+	if remove {
+		return os.Remove("missing")
+	}
+	return nil
+}
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := maybe(false); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "failconstanttrue", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(".") }
+
+func maybe(remove bool) error {
+	if remove {
+		return os.Remove("missing")
+	}
+	return nil
+}
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := maybe(true); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "failmode", rule: report.RuleResourceLeak, code: `
+func demo() { read(".") }
+
+func clean(mode string, n int) error {
+	switch mode {
+	case "none", "":
+		return nil
+	case "one":
+		if n == 0 {
+			return nil
+		}
+	}
+	return os.Remove("missing")
+}
+
+func again(mode string) error { return clean(mode, 0) }
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := again("none"); err != nil {
+		return err
+	}
+	if err := again("one"); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "failmodeother", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(".") }
+
+func clean(mode string, n int) error {
+	switch mode {
+	case "none", "":
+		return nil
+	case "one":
+		if n == 0 {
+			return nil
+		}
+	}
+	return os.Remove("missing")
+}
+
+func again(mode string) error { return clean(mode, 0) }
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := again("all"); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	// The caller sets the field that prevents the failure.
+	{name: "failfield", rule: report.RuleResourceLeak, code: `
+type store struct{ dry bool }
+
+func demo() { read(".") }
+
+func (s *store) remove() error {
+	if s.dry {
+		return nil
+	}
+	return os.Remove("missing")
+}
+
+func newStore(dry bool) *store { return &store{dry: dry} }
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	s := &store{dry: true}
+	if err := s.remove(); err != nil {
+		return err
+	}
+	if err := newStore(true).remove(); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	// The error of the last call is in a variable that the other branch also sets.
+	{name: "failnamed", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(".") }
+
+func remove(names []string) (err error) {
+	if len(names) > 1 {
+		defer func() {
+			if err == nil {
+				err = os.Remove("missing")
+			}
+		}()
+		for _, name := range names {
+			if err = os.Remove(name); err != nil {
+				return
+			}
+		}
+		err = nil
+	} else {
+		err = os.Remove("missing")
+	}
+	return
+}
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := remove([]string{name}); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	// The function opens something only for the argument nil.
+	{name: "failnil", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(".") }
+
+func load(data *bytes.Buffer) error {
+	if data == nil {
+		return os.Remove("missing")
+	}
+	return nil
+}
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := load(nil); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "failnotnil", rule: report.RuleResourceLeak, code: `
+func demo() { read(".") }
+
+func load(data *bytes.Buffer) error {
+	if data == nil {
+		return os.Remove("missing")
+	}
+	return nil
+}
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := load(new(bytes.Buffer)); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	// The loop does nothing for this argument.
+	{name: "failempty", rule: report.RuleResourceLeak, code: `
+func demo() { read(".") }
+
+func each(names []string, do func(string) error) error {
+	for _, name := range names {
+		if err := do(name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := each(nil, os.Remove); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	// Two functions call each other, and one of them reaches the operating system.
+	{name: "failcycle", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(".") }
+
+func remove(n int) error {
+	if err := os.Remove("missing"); err != nil {
+		return err
+	}
+	return next(n)
+}
+
+func next(n int) error {
+	if n == 0 {
+		return nil
+	}
+	return remove(n - 1)
+}
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := next(2); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "cyclewithoutfail", rule: report.RuleResourceLeak, code: `
+func demo() { read(".") }
+
+func even(n int) error {
+	if n == 0 {
+		return nil
+	}
+	return odd(n - 1)
+}
+
+func odd(n int) error {
+	if n == 0 {
+		return nil
+	}
+	return even(n - 1)
+}
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := even(2); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	// The only object of the interface never fails.
+	{name: "failinterface", rule: report.RuleResourceLeak, code: `
+type sink interface{ put(s string) error }
+
+type list struct{ all []string }
+
+func (l *list) put(s string) error { l.all = append(l.all, s); return nil }
+
+func demo() { read(".", &list{}) }
+
+func read(name string, s sink) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := s.put(name); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "failtypeparameter", rule: report.RuleResourceLeak, code: `
+type list struct{ all []string }
+
+func (l *list) Put(s string) error { l.all = append(l.all, s); return nil }
+
+func demo() { read(".", &list{}) }
+
+func read[T interface{ Put(string) error }](name string, s T) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := s.Put(name); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "failwriterparameter", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() {
+	r, w, _ := os.Pipe()
+	r.Close()
+	w.Close()
+	read(".", w)
+}
+
+func read(name string, w io.Writer) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintln(w, name); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	// A writer in memory never fails, also behind other writers.
+	{name: "failrecorder", rule: report.RuleResourceLeak, code: `
+type counter struct{ n int }
+
+func (c *counter) Write(p []byte) (int, error) { c.n += len(p); return len(p), nil }
+
+type page struct{ out io.Writer }
+
+func (p *page) show(s string) error { _, err := io.WriteString(p.out, s); return err }
+
+func demo() { read(".") }
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	var w http.ResponseWriter = httptest.NewRecorder()
+	if _, err := io.WriteString(w, name); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintln(io.MultiWriter(&buf, &counter{}), name); err != nil {
+		return err
+	}
+	if _, err := io.Copy(io.Discard, io.MultiReader(strings.NewReader(name), &buf)); err != nil {
+		return err
+	}
+	p := &page{out: &buf}
+	if err := p.show(name); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "failmultipart", rule: report.RuleResourceLeak, code: `
+func demo() { read(".") }
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	m := multipart.NewWriter(&buf)
+	if err := m.WriteField("name", name); err != nil {
+		return err
+	}
+	if err := m.Close(); err != nil {
+		return err
+	}
+	b := bufio.NewWriter(&buf)
+	b.WriteString(name)
+	if err := b.Flush(); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "failflush", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(".") }
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	out, err := os.Open(name)
+	if err != nil {
+		f.Close()
+		return err
+	}
+	defer out.Close()
+	b := bufio.NewWriter(out)
+	b.WriteString(name)
+	if err := b.Flush(); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	// These contexts never end.
+	{name: "failcontext", rule: report.RuleResourceLeak, code: `
+func demo() { read(".") }
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := context.Cause(context.WithoutCancel(ctx)); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "failcontextparameter", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	read(ctx, ".")
+}
+
+func read(ctx context.Context, name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	// The standard library fails only for other arguments.
+	{name: "failarguments", rule: report.RuleResourceLeak, code: `
+func demo() { read(".") }
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if _, err := time.LoadLocation("UTC"); err != nil {
+		return err
+	}
+	if _, err := http.NewRequest("GET", "http://localhost", nil); err != nil {
+		return err
+	}
+	if _, err := net.LookupHost("127.0.0.1"); err != nil {
+		return err
+	}
+	if _, err := net.ResolveTCPAddr("tcp", "127.0.0.1:80"); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "faillisten", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() {
+	ln, err := net.Listen("tcp", "127.0.0.1:39417")
+	if err == nil {
+		defer ln.Close()
+	}
+	read(".")
+}
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:39417")
+	if err != nil {
+		return err
+	}
+	ln.Close()
+	return f.Close()
+}
+`},
+	// The function in the argument never fails.
+	{name: "failcallback", rule: report.RuleResourceLeak, code: `
+func demo() { read(".") }
+
+func retry(work func() error) error {
+	if err := work(); err != nil {
+		return work()
+	}
+	return nil
+}
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	n := 0
+	if err := retry(func() error { n++; return nil }); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "failcallbackreal", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(".") }
+
+func retry(work func() error) error {
+	for range 3 {
+		if err := work(); err == nil {
+			return nil
+		}
+	}
+	return work()
+}
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := retry(func() error { return os.Remove("missing") }); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	// The function adds text only to an error, and hides an expected one.
+	{name: "failhidden", rule: report.RuleResourceLeak, code: `
+func demo() { read(".") }
+
+func remove(name string) error {
+	if err := os.Remove(name); err != nil {
+		return nil
+	}
+	return nil
+}
+
+func wrap(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("remove: %w", err)
+}
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := wrap(remove("missing")); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "failwrapped", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(".") }
+
+func remove(name string) error { return wrap(os.Remove(name)) }
+
+func wrap(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("remove: %w", err)
+}
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := remove("missing"); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	// The caller excluded the text for which the function gives an error.
+	{name: "parsechecked", rule: report.RuleUseAfterError, code: `
+type config struct{ n int }
+
+func parse(s string) (*config, error) {
+	if s == "" {
+		return nil, errors.New("empty")
+	}
+	return &config{len(s)}, nil
+}
+
+func demo() {
+	size("")
+	size("a")
+}
+
+func size(s string) int {
+	if s == "" {
+		return 0
+	}
+	c, err := parse(s)
+	if err != nil {
+		fmt.Println(err)
+	}
+	return c.n
+}
+`},
+	{name: "parseconstant", rule: report.RuleUseAfterError, code: `
+func demo() { fmt.Println(request().Method) }
+
+func request() *http.Request {
+	req, err := http.NewRequest("GET", "http://localhost", nil)
+	if err != nil {
+		fmt.Println(err)
+	}
+	req.Header.Set("Accept", "text/plain")
+	return req
+}
+`},
+	{name: "parseearly", rule: report.RuleEarlyUse, code: `
+func demo() { request() }
+
+func request() error {
+	req, err := http.NewRequest("GET", "http://localhost", nil)
+	req.Header.Set("Accept", "text/plain")
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "statafter", rule: report.RuleUseAfterError, shows: "panic", code: `
+func demo() { size("missing") }
+
+func size(name string) int64 {
+	info, err := os.Stat(name)
+	if err != nil {
+		fmt.Println(err)
+	}
+	return info.Size()
+}
+`},
+	// Stat never gives io.EOF, so the use of the information needs a different error.
+	{name: "stateof", rule: report.RuleUseAfterError, code: `
+func demo() { name(".") }
+
+func name(path string) string {
+	info, err := os.Stat(path)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return ""
+	}
+	return info.Name()
+}
+`},
+	{name: "statnotexist", rule: report.RuleUseAfterError, shows: "panic", code: `
+func demo() { name("missing") }
+
+func name(path string) string {
+	info, err := os.Stat(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	return info.Name()
+}
+`},
+	// NewRequestWithContext always fails if the context is nil.
+	{name: "nilcontext", rule: report.RuleUseAfterError, shows: "panic", code: `
+func demo() { method() }
+
+func method() string {
+	req, err := http.NewRequestWithContext(nil, "GET", "http://localhost", nil)
+	if err != nil {
+		fmt.Println(err)
+	}
+	return req.Method
+}
+`},
+	{name: "givencontext", rule: report.RuleUseAfterError, code: `
+func demo() { method(context.Background()) }
+
+func method(ctx context.Context) string {
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://localhost", nil)
+	if err != nil {
+		fmt.Println(err)
+	}
+	return req.Method
+}
+`},
+	{name: "loadafter", rule: report.RuleUseAfterError, shows: "panic", code: `
+type config struct{ n int }
+
+func load(name string) (*config, error) {
+	data, err := os.ReadFile(name)
+	if err != nil {
+		return nil, fmt.Errorf("load: %w", err)
+	}
+	return &config{len(data)}, nil
+}
+
+func demo() { size("missing") }
+
+func size(name string) int {
+	c, err := load(name)
+	if err != nil {
+		fmt.Println(err)
+	}
+	return c.n
+}
+`},
+	// These calls always give an error. Thus the function never gets to its last statement.
+	{name: "alwaysserve", rule: report.RuleResourceLeak, code: `
+func demo() {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return
+	}
+	ln.Close()
+	serve(ln, ".")
+}
+
+func serve(ln net.Listener, name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := (&http.Server{}).Serve(ln); err != nil {
+		f.Close()
+		return err
+	}
+	return nil
+}
+`},
+	{name: "alwaysloop", rule: report.RuleResourceLeak, code: `
+func demo() {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return
+	}
+	ln.Close()
+	serve(ln, ".")
+}
+
+func accept(ln net.Listener) error {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return err
+		}
+		c.Close()
+	}
+}
+
+func run(ln net.Listener) error { return accept(ln) }
+
+func serve(ln net.Listener, name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := run(ln); err != nil {
+		f.Close()
+		return err
+	}
+	return nil
+}
+`},
+	{name: "alwaysdone", rule: report.RuleResourceLeak, code: `
+func demo() {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	read(ctx, ".")
+	choose(ctx, ".", make(chan int))
+}
+
+func wait(ctx context.Context) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func read(ctx context.Context, name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := wait(ctx); err != nil {
+		f.Close()
+		return err
+	}
+	return nil
+}
+
+func choose(ctx context.Context, name string, stop chan int) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		if err := context.Cause(ctx); err != nil {
+			f.Close()
+			return err
+		}
+		return nil
+	case <-stop:
+		return f.Close()
+	}
+}
+`},
+	{name: "alwaysvariable", rule: report.RuleResourceLeak, code: `
+var errNotReady = errors.New("not ready")
+
+func ready() error { return errNotReady }
+
+func demo() { read(".") }
+
+func wrap(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("read: %w", err)
+}
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := ready(); err != nil {
+		if err := wrap(err); err != nil {
+			f.Close()
+			return err
+		}
+		return nil
+	}
+	return nil
+}
+`},
+	// Other code can assign nil to the variable, so that the function continues.
+	{name: "changedvariable", rule: report.RuleResourceLeak, shows: "file", code: `
+var errNotReady = errors.New("not ready")
+
+func ready() error { return errNotReady }
+
+func demo() {
+	errNotReady = nil
+	read(".")
+}
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := ready(); err != nil {
+		f.Close()
+		return err
+	}
+	return nil
+}
+`},
+	// ReadAll never gives this error.
+	{name: "nevereof", rule: report.RuleResourceLeak, code: `
+func demo() { read(".") }
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	_, err = io.ReadAll(f)
+	if err == io.EOF {
+		return nil
+	}
+	f.Close()
+	return err
+}
+`},
+	{name: "neverunexpected", rule: report.RuleResourceLeak, code: `
+func demo() { read(".") }
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	_, err = os.Stat("missing")
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil
+	}
+	f.Close()
+	return err
+}
+`},
+	{name: "eofreal", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read("/dev/null") }
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	_, err = f.Read(make([]byte, 1))
+	if err == io.EOF {
+		return nil
+	}
+	f.Close()
+	return err
+}
+`},
+	{name: "notexistreal", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(".") }
+
+func stat(name string) error {
+	if _, err := os.Stat(name); err != nil {
+		return fmt.Errorf("stat: %w", err)
+	}
+	return nil
+}
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := stat("missing"); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	// The reader keeps the error of the file until a method returns it.
+	{name: "failreader", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(".") }
+
+func read(name string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	data, err := os.Open(name)
+	if err != nil {
+		f.Close()
+		return err
+	}
+	defer data.Close()
+	if _, err := bufio.NewReader(data).ReadString('\n'); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "failscanner", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(".") }
+
+func read(name string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	data, err := os.Open(name)
+	if err != nil {
+		f.Close()
+		return err
+	}
+	defer data.Close()
+	lines := bufio.NewScanner(data)
+	for lines.Scan() {
+	}
+	if err := lines.Err(); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "failscannermemory", rule: report.RuleResourceLeak, code: `
+func demo() { read(".") }
+
+func read(name string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	lines := bufio.NewScanner(strings.NewReader(name))
+	for lines.Scan() {
+	}
+	if err := lines.Err(); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "failbuffer", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(".") }
+
+func read(name string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	data, err := os.Open(name)
+	if err != nil {
+		f.Close()
+		return err
+	}
+	defer data.Close()
+	if _, err := io.ReadFull(data, make([]byte, 4)); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "faillog", rule: report.RuleResourceLeak, code: `
+func demo() { read(".") }
+
+func read(name string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	if err := log.New(&buf, "", 0).Output(1, name); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "failping", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(sql.OpenDB(broken{})) }
+
+type broken struct{}
+
+func (broken) Connect(context.Context) (driver.Conn, error) { return nil, errors.New("broken") }
+func (broken) Driver() driver.Driver                        { return nil }
+
+func read(db *sql.DB) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if err := db.Ping(); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "failget", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(".") }
+
+func read(name string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	resp, err := http.Get("http://127.0.0.1:1/" + name)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
 	return f.Close()
 }
 `},
@@ -208,6 +1316,1439 @@ func write(level int, text string) {
 	}
 }
 `},
+	// The conditions on a way relate to each other: a later condition can always have the same result.
+	{name: "bothresults", code: `
+func demo() {
+	var a account
+	for _, name := range []string{".", "missing", ".", "missing"} {
+		a.read(name)
+	}
+}
+
+type account struct{ mu sync.Mutex }
+
+func work(name string) error {
+	_, err := os.Stat(name)
+	return err
+}
+
+func (a *account) read(name string) error {
+	a.mu.Lock()
+	err := work(name)
+	switch {
+	case err == nil:
+		a.mu.Unlock()
+		return nil
+	case err != nil:
+		a.mu.Unlock()
+		return err
+	}
+	return nil
+}
+`},
+	{name: "resultflag", code: `
+func demo() {
+	var a account
+	for _, name := range []string{".", "missing", ".", "missing"} {
+		a.read(name)
+	}
+}
+
+type account struct{ mu sync.Mutex }
+
+func work(name string) error {
+	_, err := os.Stat(name)
+	return err
+}
+
+func (a *account) read(name string) error {
+	a.mu.Lock()
+	err := work(name)
+	ok := err == nil
+	if ok {
+		a.mu.Unlock()
+		return nil
+	}
+	if err != nil {
+		a.mu.Unlock()
+		return err
+	}
+	return nil
+}
+`},
+	{name: "resultflaglost", rule: report.RuleMissingUnlock, shows: "deadlock", code: `
+func demo() {
+	var a account
+	for _, name := range []string{".", "missing", ".", "missing"} {
+		a.read(name)
+	}
+}
+
+type account struct{ mu sync.Mutex }
+
+func work(name string) error {
+	_, err := os.Stat(name)
+	return err
+}
+
+func (a *account) read(name string) error {
+	a.mu.Lock()
+	err := work(name)
+	ok := err == nil
+	if ok {
+		a.mu.Unlock()
+		return nil
+	}
+	return err
+}
+`},
+	{name: "twocomparisons", code: `
+func demo() {
+	var a account
+	for _, name := range []string{".", "missing", ".", "missing"} {
+		a.read(name)
+	}
+}
+
+type account struct{ mu sync.Mutex }
+
+func work(name string) error {
+	_, err := os.Stat(name)
+	return err
+}
+
+func (a *account) read(name string) error {
+	a.mu.Lock()
+	err := work(name)
+	if err != nil && err != io.EOF {
+		a.mu.Unlock()
+		return err
+	}
+	if err != nil && err != io.EOF {
+		return err
+	}
+	a.mu.Unlock()
+	return nil
+}
+`},
+	{name: "missingbetween", code: `
+func demo() {
+	var a account
+	for _, name := range []string{".", "missing", ".", "missing"} {
+		a.read(name)
+	}
+}
+
+type account struct{ mu sync.Mutex }
+
+func work(name string) error {
+	_, err := os.Stat(name)
+	return err
+}
+
+func (a *account) read(name string) error {
+	a.mu.Lock()
+	err := work(name)
+	switch {
+	case err == nil:
+		a.mu.Unlock()
+		return nil
+	case errors.Is(err, os.ErrNotExist):
+		a.mu.Unlock()
+		return nil
+	case err != nil:
+		a.mu.Unlock()
+		return err
+	}
+	return nil
+}
+`},
+	{name: "missinghandled", rule: report.RuleMissingUnlock, shows: "deadlock", code: `
+func demo() {
+	var a account
+	for _, name := range []string{".", "missing", ".", "missing"} {
+		a.read(name)
+	}
+}
+
+type account struct{ mu sync.Mutex }
+
+func work(name string) error {
+	_, err := os.Stat(name)
+	return err
+}
+
+func (a *account) read(name string) error {
+	a.mu.Lock()
+	err := work(name)
+	if errors.Is(err, os.ErrPermission) {
+		a.mu.Unlock()
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	a.mu.Unlock()
+	return nil
+}
+`},
+	{name: "resultbefore", code: `
+func demo() {
+	var a account
+	for _, name := range []string{".", "missing", ".", "missing"} {
+		a.read(name)
+	}
+}
+
+type account struct{ mu sync.Mutex }
+
+func work(name string) error {
+	_, err := os.Stat(name)
+	return err
+}
+
+func (a *account) read(name string) error {
+	err := work(name)
+	if err != nil {
+		fmt.Println(err)
+	}
+	failed := err != nil
+	a.mu.Lock()
+	if err == nil {
+		a.mu.Unlock()
+		return nil
+	}
+	if failed {
+		a.mu.Unlock()
+		return err
+	}
+	return nil
+}
+`},
+	{name: "resultlogged", rule: report.RuleMissingUnlock, shows: "deadlock", code: `
+func demo() {
+	var a account
+	for _, name := range []string{".", "missing", ".", "missing"} {
+		a.read(name)
+	}
+}
+
+type account struct{ mu sync.Mutex }
+
+func work(name string) error {
+	_, err := os.Stat(name)
+	return err
+}
+
+func (a *account) read(name string) error {
+	err := work(name)
+	if err != nil {
+		fmt.Println(err)
+	}
+	a.mu.Lock()
+	if err != nil {
+		return err
+	}
+	a.mu.Unlock()
+	return nil
+}
+`},
+	{name: "resultlater", code: `
+func demo() {
+	var a account
+	for _, name := range []string{".", "missing", ".", "missing"} {
+		a.read(name)
+	}
+}
+
+type account struct{ mu sync.Mutex }
+
+func work(name string) error {
+	_, err := os.Stat(name)
+	return err
+}
+
+func (a *account) read(name string) error {
+	failed := false
+	a.mu.Lock()
+	err := work(name)
+	if err != nil {
+		failed = true
+	}
+	if err == nil {
+		a.mu.Unlock()
+	}
+	if failed {
+		a.mu.Unlock()
+		return err
+	}
+	return nil
+}
+`},
+	{name: "receivedinboth", code: `
+func demo() { read("."); read("missing") }
+
+func read(name string) error {
+	ch := make(chan int)
+	go func() { ch <- 1 }()
+	_, err := os.Stat(name)
+	if err == nil {
+		<-ch
+	}
+	if err != nil {
+		<-ch
+		return err
+	}
+	return nil
+}
+`},
+	{name: "receivedinone", rule: report.RuleGoroutineLeak, shows: "goroutine", code: `
+func demo() { read("."); read("missing") }
+
+func read(name string) error {
+	ch := make(chan int)
+	go func() { ch <- 1 }()
+	_, err := os.Stat(name)
+	if err == nil {
+		<-ch
+	}
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "onequestion", code: `
+func demo() { read("."); read("missing") }
+
+func read(name string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	_, e := os.Stat(name)
+	if errors.Is(e, os.ErrNotExist) {
+		f.Close()
+	}
+	if errors.Is(e, os.ErrNotExist) {
+		return e
+	}
+	return f.Close()
+}
+`},
+	{name: "questionflag", code: `
+func demo() { read("."); read("missing") }
+
+func read(name string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	_, e := os.Stat(name)
+	missing := errors.Is(e, os.ErrNotExist)
+	if missing {
+		f.Close()
+	}
+	if errors.Is(e, os.ErrNotExist) {
+		return e
+	}
+	return f.Close()
+}
+`},
+	{name: "missingnotnil", code: `
+func demo() { read("."); read("missing") }
+
+func read(name string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	_, e := os.Stat(name)
+	if os.IsNotExist(e) {
+		if e != nil {
+			f.Close()
+			return e
+		}
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "twoquestions", rule: report.RuleResourceLeak, code: `
+func demo() { read("."); read("missing") }
+
+func read(name string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	_, e := os.Stat(name)
+	if os.IsNotExist(e) {
+		f.Close()
+		return e
+	}
+	if errors.Is(e, os.ErrNotExist) {
+		return e
+	}
+	return f.Close()
+}
+`},
+	{name: "twonames", code: `
+func demo() { read("."); read("missing") }
+
+func read(name string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	_, e := os.Stat(name)
+	if errors.Is(e, fs.ErrNotExist) {
+		f.Close()
+		return e
+	}
+	if errors.Is(e, os.ErrNotExist) {
+		return e
+	}
+	return f.Close()
+}
+`},
+	{name: "ownquestion", rule: report.RuleResourceLeak, code: `
+func demo() { read("."); read("missing") }
+
+func isFailure(err error) bool { return err != nil && len(err.Error()) > 3 }
+
+func read(name string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	_, e := os.Stat(name)
+	if isFailure(e) {
+		f.Close()
+		return e
+	}
+	if e != nil {
+		return e
+	}
+	return f.Close()
+}
+`},
+	{name: "foundtype", rule: report.RuleResourceLeak, code: `
+func demo() { read("."); read("missing") }
+
+func read(name string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	_, e := os.Stat(name)
+	var target *os.PathError
+	if errors.As(e, &target); target != nil {
+		f.Close()
+		return e
+	}
+	if e != nil {
+		return e
+	}
+	return f.Close()
+}
+`},
+	{name: "otherquestion", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read("."); read("missing") }
+
+func read(name string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	_, e := os.Stat(name)
+	if errors.Is(e, os.ErrPermission) {
+		f.Close()
+		return e
+	}
+	if errors.Is(e, os.ErrNotExist) {
+		return e
+	}
+	return f.Close()
+}
+`},
+	{name: "eachresult", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read("."); read("missing") }
+
+func read(name string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	_, e := os.Stat(name)
+	size := 1
+	if e != nil {
+		size = 2
+	}
+	if size == 3 {
+		return nil
+	}
+	if e == nil {
+		return f.Close()
+	}
+	return e
+}
+`},
+	{name: "nilexcluded", code: `
+func demo() { size("."); size("missing") }
+
+type config struct{ size int }
+
+func find(name string) (*config, error) {
+	_, err := os.Stat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{}, nil
+}
+
+func size(name string) int {
+	c, err := find(name)
+	if err == nil && c == nil {
+		return 0
+	}
+	if err != nil {
+		return 0
+	}
+	return c.size
+}
+`},
+	{name: "nilnever", rule: report.RuleNilResultUse, code: `
+func demo() { size("."); size("missing") }
+
+type config struct{ size int }
+
+func find(name string) (*config, error) {
+	_, err := os.Stat(name)
+	if err == nil {
+		return &config{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
+func size(name string) int {
+	c, err := find(name)
+	if err != nil {
+		return 0
+	}
+	return c.size
+}
+`},
+	{name: "nilpossible", rule: report.RuleNilResultUse, shows: "panic", code: `
+func demo() { size("."); size("missing") }
+
+type config struct{ size int }
+
+func find(name string) (*config, error) {
+	_, err := os.Stat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{}, nil
+}
+
+func size(name string) int {
+	c, err := find(name)
+	if err != nil {
+		return 0
+	}
+	return c.size
+}
+`},
+	{name: "eachstatus", rule: report.RuleHTTPBodyLeak, code: `
+func demo() {
+	for _, code := range []int{200, 201, 204, 206, 304, 404, 500, 503} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(code)
+			if code != 204 && code != 304 {
+				io.WriteString(w, "text")
+			}
+		}))
+		get(server.URL)
+		server.Close()
+	}
+}
+
+func get(url string) error {
+	resp, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= 200 {
+		return resp.Body.Close()
+	}
+	return errors.New("status")
+}
+`},
+	{name: "statusorder", rule: report.RuleHTTPBodyLeak, code: `
+func demo() {
+	for _, code := range []int{200, 201, 204, 206, 304, 404, 500, 503} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(code)
+			if code != 204 && code != 304 {
+				io.WriteString(w, "text")
+			}
+		}))
+		get(server.URL)
+		server.Close()
+	}
+}
+
+func get(url string) error {
+	resp, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	switch {
+	case resp.StatusCode >= 500:
+		resp.Body.Close()
+		return errors.New("the server failed")
+	case resp.StatusCode >= 400:
+		resp.Body.Close()
+		return errors.New("the request is wrong")
+	case resp.StatusCode >= 200:
+		return resp.Body.Close()
+	}
+	return errors.New("status")
+}
+`},
+	{name: "smallstatus", rule: report.RuleHTTPBodyLeak, code: `
+func demo() {
+	for _, code := range []int{200, 201, 204, 206, 304, 404, 500, 503} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(code)
+			if code != 204 && code != 304 {
+				io.WriteString(w, "text")
+			}
+		}))
+		get(server.URL)
+		server.Close()
+	}
+}
+
+func get(url string) error {
+	resp, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode == 0 || resp.StatusCode < 100 {
+		return errors.New("status")
+	}
+	return resp.Body.Close()
+}
+`},
+	{name: "onlynocontent", code: `
+func demo() {
+	for _, code := range []int{200, 201, 204, 206, 304, 404, 500, 503} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(code)
+			if code != 204 && code != 304 {
+				io.WriteString(w, "text")
+			}
+		}))
+		get(server.URL)
+		server.Close()
+	}
+}
+
+func get(url string) error {
+	resp, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode < 205 && resp.StatusCode > 203 {
+		return nil
+	}
+	return resp.Body.Close()
+}
+`},
+	{name: "leftnocontent", rule: report.RuleHTTPBodyLeak, code: `
+func demo() {
+	for _, code := range []int{200, 201, 204, 206, 304, 404, 500, 503} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(code)
+			if code != 204 && code != 304 {
+				io.WriteString(w, "text")
+			}
+		}))
+		get(server.URL)
+		server.Close()
+	}
+}
+
+func get(url string) error {
+	resp, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode != 204 {
+		return resp.Body.Close()
+	}
+	return errors.New("no content")
+}
+`},
+	{name: "statusclass", code: `
+func demo() {
+	for _, code := range []int{200, 201, 204, 206, 304, 404, 500, 503} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(code)
+			if code != 204 && code != 304 {
+				io.WriteString(w, "text")
+			}
+		}))
+		get(server.URL)
+		server.Close()
+	}
+}
+
+func get(url string) error {
+	resp, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= 300 || resp.StatusCode < 200 {
+		return resp.Body.Close()
+	}
+	if resp.StatusCode/100 != 2 {
+		return errors.New("status")
+	}
+	return resp.Body.Close()
+}
+`},
+	{name: "statusclasses", rule: report.RuleHTTPBodyLeak, code: `
+func demo() {
+	for _, code := range []int{200, 201, 204, 206, 304, 404, 500, 503} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(code)
+			if code != 204 && code != 304 {
+				io.WriteString(w, "text")
+			}
+		}))
+		get(server.URL)
+		server.Close()
+	}
+}
+
+func get(url string) error {
+	resp, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	switch resp.StatusCode / 100 {
+	case 2, 3, 4, 5, 6, 7, 8, 9:
+		return resp.Body.Close()
+	}
+	return errors.New("status")
+}
+`},
+	{name: "statuswrong", rule: report.RuleHTTPBodyLeak, shows: "file", code: `
+func demo() {
+	for _, code := range []int{200, 201, 204, 206, 304, 404, 500, 503} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(code)
+			if code != 204 && code != 304 {
+				io.WriteString(w, "text")
+			}
+		}))
+		get(server.URL)
+		server.Close()
+	}
+}
+
+func get(url string) error {
+	client := &http.Client{Transport: &http.Transport{MaxIdleConns: 1}}
+	resp, err := client.Get(url)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode/100 == 2 {
+		return resp.Body.Close()
+	}
+	if resp.StatusCode == 404 {
+		return errors.New("not found")
+	}
+	return resp.Body.Close()
+}
+`},
+	{name: "noelement", code: `
+func demo() { read("missing") }
+
+func read(name string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	var names []string
+	for range names {
+		if _, err := os.Stat(name); err != nil {
+			return err
+		}
+	}
+	return f.Close()
+}
+`},
+	{name: "emptyslice", code: `
+func demo() { read("missing") }
+
+func read(name string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	names := make([]string, 0, 4)
+	for i := 0; i < len(names); i++ {
+		if _, err := os.Stat(name); err != nil {
+			return err
+		}
+	}
+	return f.Close()
+}
+`},
+	{name: "emptymap", code: `
+func demo() { read("missing") }
+
+func read(name string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	names := map[string]bool{}
+	for range names {
+		if _, err := os.Stat(name); err != nil {
+			return err
+		}
+	}
+	return f.Close()
+}
+`},
+	{name: "closedchannel", code: `
+func demo() { read("missing") }
+
+func read(name string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	ch := make(chan string)
+	close(ch)
+	for range ch {
+		if _, err := os.Stat(name); err != nil {
+			return err
+		}
+	}
+	return f.Close()
+}
+`},
+	{name: "neveriterates", code: `
+func demo() { read("missing") }
+
+type empty struct{}
+
+func (empty) Next() bool { return false }
+
+func read(name string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	var it empty
+	for it.Next() {
+		if _, err := os.Stat(name); err != nil {
+			return err
+		}
+	}
+	return f.Close()
+}
+`},
+	{name: "knownlength", code: `
+func demo() { read("missing", nil); read("missing", []string{"a"}) }
+
+func read(name string, names []string) error {
+	if len(names) > 0 {
+		return nil
+	}
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	for range names {
+		if _, err := os.Stat(name); err != nil {
+			return err
+		}
+	}
+	return f.Close()
+}
+`},
+	{name: "knownmap", rule: report.RuleResourceLeak, code: `
+func demo() { read("missing", nil); read("missing", map[string]int{"a": 1}) }
+
+func read(name string, names map[string]int) error {
+	if len(names) > 0 {
+		return nil
+	}
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	for range names {
+		if _, err := os.Stat(name); err != nil {
+			return err
+		}
+	}
+	return f.Close()
+}
+`},
+	{name: "oneiteration", code: `
+func demo() { read("missing") }
+
+func read(name string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	for i := 0; i < 1; i++ {
+		if i > 0 {
+			return nil
+		}
+	}
+	return f.Close()
+}
+`},
+	{name: "someiteration", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read("missing") }
+
+func read(name string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	for i := 0; i < 10; i++ {
+		if _, err := os.Stat(name); err != nil {
+			return err
+		}
+	}
+	return f.Close()
+}
+`},
+	{name: "builtslice", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read("missing", 2) }
+
+func read(name string, count int) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	var names []string
+	for range count {
+		names = append(names, "a")
+	}
+	for range names {
+		if _, err := os.Stat(name); err != nil {
+			return err
+		}
+	}
+	return f.Close()
+}
+`},
+	{name: "comparedindex", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read("missing", []string{"a", "b"}) }
+
+func read(name string, names []string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	for i := range names {
+		if i < len(names)-1 {
+			fmt.Println(i)
+		}
+	}
+	if _, err := os.Stat(name); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "panicafterfailure", rule: report.RuleResourceLeak, code: `
+func demo() {
+	defer func() { recover() }()
+	read(".", true)
+}
+
+func read(name string, must bool) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if _, err := io.ReadAll(f); err != nil {
+		if must {
+			f.Close()
+			panic(err)
+		}
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "panicflag", rule: report.RuleResourceLeak, code: `
+func demo() {
+	defer func() { recover() }()
+	read(".", true)
+}
+
+func read(name string, must bool) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	_, err = io.ReadAll(f)
+	stop := err != nil && must
+	if stop {
+		f.Close()
+		panic(err)
+	}
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "panicbefore", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(".", false) }
+
+func read(name string, wrong bool) error {
+	if wrong {
+		panic("wrong")
+	}
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if _, err := io.ReadAll(f); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "neverdone", code: `
+func demo() { read() }
+
+func read() {
+	ch := make(chan int)
+	go func() { ch <- 1 }()
+	select {
+	case <-ch:
+	case <-context.Background().Done():
+		return
+	}
+}
+`},
+	{name: "unusedchannel", code: `
+func demo() { read() }
+
+func read() {
+	ch := make(chan int)
+	stop := make(chan bool)
+	go func() { ch <- 1 }()
+	select {
+	case <-ch:
+	case <-stop:
+		return
+	}
+}
+`},
+	{name: "donecontext", rule: report.RuleGoroutineLeak, shows: "goroutine", code: `
+func demo() {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range 20 {
+		read(ctx)
+	}
+}
+
+func read(ctx context.Context) {
+	ch := make(chan int)
+	go func() { ch <- 1 }()
+	select {
+	case <-ch:
+	case <-ctx.Done():
+		return
+	}
+}
+`},
+	{name: "surelyready", code: `
+func demo() { read(".") }
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	ch := make(chan int, 1)
+	ch <- 1
+	select {
+	case <-ch:
+		return f.Close()
+	default:
+		return nil
+	}
+}
+`},
+	{name: "possiblyready", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(".", 0) }
+
+func read(name string, count int) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	ch := make(chan int, 1)
+	for range count {
+		ch <- 1
+	}
+	select {
+	case <-ch:
+		return f.Close()
+	default:
+		return nil
+	}
+}
+`},
+	{name: "reopened", code: `
+func demo() { read("missing") }
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		err = try(func() error {
+			if f, err = os.Open(name); err != nil {
+				return err
+			}
+			return nil
+		})
+	}
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+func try(f func() error) error { return f() }
+`},
+	{name: "largeunsigned", code: `
+func demo() { read(".", 1<<63) }
+
+func read(name string, x uint64) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if x > 1<<63-1 {
+		return f.Close()
+	}
+	return f.Close()
+}
+`},
+	{name: "largeunsignedleak", rule: report.RuleResourceLeak, code: `
+func demo() { read(".", 1) }
+
+func read(name string, x uint64) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if x > 1<<63-1 {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "largeunsignedclosed", rule: report.RuleResourceLeak, code: `
+func demo() { read(".", 1<<63) }
+
+func read(name string, x uint64) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if x > 1<<63-1 {
+		return f.Close()
+	}
+	return nil
+}
+`},
+	{name: "lasthalf", rule: report.RuleResourceLeak, code: `
+func demo() { read(".", 1) }
+
+func read(name string, x int64) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if x/2 == (1<<63-1)/2 && x == 1<<63-2 {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "fourloops", rule: report.RuleResourceLeak, code: `
+func demo() { read(".", 1) }
+
+func read(name string, n int) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	for i := 0; i < n; i++ {
+		for j := 0; j < n; j++ {
+			for k := 0; k < n; k++ {
+				for l := 0; l < n; l++ {
+					if i == 1 && j == 2 && k == 3 && l == 4 {
+						return nil
+					}
+				}
+			}
+		}
+	}
+	return f.Close()
+}
+`},
+	{name: "tworuns", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(".") }
+
+func read(name string) {
+	free := make(chan int, 1)
+	var wg sync.WaitGroup
+	for range 3 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			f, err := os.Open(name)
+			if err != nil {
+				return
+			}
+			select {
+			case free <- 1:
+				f.Close()
+			default:
+			}
+		}()
+	}
+	wg.Wait()
+}
+`},
+	{name: "twocalls", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(".") }
+
+func read(name string) {
+	free := make(chan int, 1)
+	open := func() {
+		f, err := os.Open(name)
+		if err != nil {
+			return
+		}
+		select {
+		case free <- 1:
+			f.Close()
+		default:
+		}
+	}
+	open()
+	open()
+}
+`},
+	{name: "sameprefix", code: `
+func demo() { read(".", "b") }
+
+func read(name, mode string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if strings.HasPrefix(mode, "a") {
+		f.Close()
+	}
+	if strings.HasPrefix(mode, "a") {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "erroralias", rule: report.RuleResourceLeak, code: `
+var ErrAlias = io.EOF
+
+func demo() { read(".", nil) }
+
+func read(name string, last error) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if last == io.EOF && last == ErrAlias {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "changedstatus", rule: report.RuleResourceLeak, code: `
+func demo() { read(".", &http.Response{StatusCode: 200}) }
+
+func read(name string, resp *http.Response) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode == 200 {
+		return f.Close()
+	}
+	resp.StatusCode = 200
+	if resp.StatusCode == 200 {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "statussetbefore", rule: report.RuleHTTPBodyLeak, code: `
+func demo() { get("http://localhost:1") } // no server uses this port
+
+func get(url string) error {
+	resp, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	resp.StatusCode = 200
+	if resp.StatusCode == 204 {
+		return nil
+	}
+	return resp.Body.Close()
+}
+`},
+	{name: "statusaddress", rule: report.RuleHTTPBodyLeak, code: `
+func demo() { get("http://localhost:1") } // no server uses this port
+
+func get(url string) error {
+	resp, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode == 200 {
+		status := &resp.StatusCode
+		*status = 204
+		if resp.StatusCode == 200 {
+			return nil
+		}
+	}
+	return resp.Body.Close()
+}
+`},
+	{name: "errorsdiffer", code: `
+var errOne, errTwo = errors.New("one"), errors.New("two")
+
+func demo() { read(os.DevNull) }
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	_, err = f.Read(make([]byte, 1))
+	if err == errOne {
+		if err == errTwo {
+			return nil
+		}
+	}
+	return f.Close()
+}
+`},
+	{name: "errorreplaced", rule: report.RuleResourceLeak, code: `
+var errEnd = errors.New("end")
+
+func init() {
+	if len(os.Args) > 0 {
+		errEnd = io.EOF
+	}
+}
+
+func demo() { read(os.DevNull) }
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	_, err = f.Read(make([]byte, 1))
+	if err == io.EOF {
+		if err == errEnd {
+			return f.Close()
+		}
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "errorreplacedbyhelper", rule: report.RuleResourceLeak, code: `
+var errEnd = errors.New("end")
+
+func init() { setEnd(io.EOF) }
+
+func setEnd(err error) { errEnd = err }
+
+func demo() { read(os.DevNull) }
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	_, err = f.Read(make([]byte, 1))
+	if err == io.EOF {
+		if err == errEnd {
+			return f.Close()
+		}
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "changedanswer", rule: report.RuleResourceLeak, code: `
+func demo() { read(".", ".") }
+
+func exists(name string) bool {
+	_, err := os.Stat(name)
+	return err == nil
+}
+
+func read(name, lock string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if exists(lock) {
+		return f.Close()
+	}
+	if err := os.WriteFile(lock, nil, 0o600); err != nil {
+		return f.Close()
+	}
+	if exists(lock) {
+		return nil
+	}
+	return f.Close()
+}
+`},
 	// An iteration fails, or the loop ends.
 	{name: "loop", rule: report.RuleResourceLeak, shows: "file", code: `
 func demo() { read(".", []int{1}) }
@@ -320,7 +2861,7 @@ func read(name string, users []string) {
 }
 `},
 	// The loop always ends before the return.
-	{name: "shortloop", rule: report.RuleResourceLeak, code: `
+	{name: "shortloop", code: `
 func demo() { read(".") }
 
 func read(name string) error {
@@ -336,7 +2877,7 @@ func read(name string) error {
 	return f.Close()
 }
 `},
-	{name: "shortrange", rule: report.RuleResourceLeak, code: `
+	{name: "shortrange", code: `
 func demo() { read(".") }
 
 func read(name string) error {
@@ -3045,7 +5586,7 @@ func read(name string) {
 }
 `},
 	// Runs without a failure also use the result, and the call ends the program after a failure.
-	{name: "stopafterboth", code: `
+	{name: "stopafterboth", rule: report.RuleResourceLeak, code: `
 var failed bool
 
 func demo() { read(".") }
@@ -4942,9 +7483,11 @@ func (memory) RoundTrip(req *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}")), Request: req}, nil
 }
 
-func init() { http.DefaultTransport = memory{} }
-
-func demo() { ask("http://localhost/") }
+// The other cases of the program need the usual transport, so init does not do this.
+func demo() {
+	http.DefaultTransport = memory{}
+	ask("http://localhost/")
+}
 
 func ask(url string) { _, _ = http.Get(url) }
 `},
@@ -4973,12 +7516,19 @@ func (a *api) ask(url string) { _, _ = a.client.Get(url) }
 const pathFile = `package demo_%[1]s
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"log"
+	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -4994,10 +7544,16 @@ import (
 )
 
 var (
+	_ bufio.Writer
 	_ bytes.Buffer
+	_ context.Context
+	_ log.Logger
+	_ multipart.Writer
+	_ net.Conn
 	_ = errors.New
 	_ = fmt.Sprint
 	_ io.Reader
+	_ fs.FS
 	_ = os.Open
 	_ = filepath.Join
 	_ = runtime.GC
@@ -5012,6 +7568,7 @@ var (
 	_ httptest.Server
 	_ sql.DB
 	_ driver.Conn
+	_ json.Decoder
 )
 
 func Demo() { demo() }
@@ -5111,10 +7668,10 @@ func newPathRuns(t *testing.T, cases []pathCase) *pathRuns {
 // file returns the source file of the case.
 func (tc pathCase) file() string { return fmt.Sprintf(pathFile, tc.name, tc.code) }
 
-// shows runs the program of a case, and returns what occurs; see pathCase.shows.
-func (r *pathRuns) shows(name string) (shows, output string) {
+// shows runs the program of a case, and returns what occurs; see pathCase.shows. Each run has its own directory for temporary files.
+func (r *pathRuns) shows(t *testing.T, name string) (shows, output string) {
 	cmd := exec.CommandContext(r.ctx, r.binary, name)
-	cmd.Env = append(os.Environ(), "GORACE=atexit_sleep_ms=0") // the programs wait for their goroutines
+	cmd.Env = append(os.Environ(), "TMPDIR="+t.TempDir(), "GORACE=atexit_sleep_ms=0") // the programs wait for their goroutines
 	out, _ := cmd.CombinedOutput()
 	switch output = string(out); {
 	case strings.Contains(output, "DATA RACE"):
@@ -5142,11 +7699,12 @@ func (r *pathRuns) falseProofs(t *testing.T, name string) {
 // TestPathsOccur compares the proofs about one run with real runs, as TestProofsOccur does for two runs. Each proven finding
 // must be a defect that occurs. A case without a defect must have no proof.
 func TestPathsOccur(t *testing.T) {
-	runs := newPathRuns(t, pathCases)
-	for _, tc := range pathCases {
+	cases := slices.Concat(pathCases, failureCases, successCases)
+	runs := newPathRuns(t, cases)
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			shows, out := runs.shows(tc.name)
+			shows, out := runs.shows(t, tc.name)
 			if shows != tc.shows {
 				t.Fatalf("the case shows %q, want %q:\n%s", shows, tc.shows, out)
 			}

@@ -16,8 +16,7 @@
         "file": "table/table.go",
         "symbol": "(*Table).VerifyChecksum",
         "code": "t.Filename(), i, b.offset)",
-        "why": "block gives a nil block with some errors; the error message reads b.offset",
-        "proven": true
+        "why": "block gives a nil block with some errors; the error message reads b.offset"
       },
       {
         "rule": "deferred-nil-error",
@@ -106,8 +105,7 @@
         "file": "agent/consul/state/usage.go",
         "symbol": "(*Store).ConfigEntryUsage",
         "code": "if configEntry.Index > maxIdx {",
-        "why": "firstUsageEntry gives a nil entry with each error. The code reads the index of the entry before it examines the error, and then panics.",
-        "proven": true
+        "why": "firstUsageEntry gives a nil entry with each error, but only a wrong table or a wrong type gives one. The code reads the index of the entry before it examines the error, and then panics."
       },
       {
         "rule": "request-race",
@@ -501,16 +499,14 @@
         "file": "cmd/kube-apiserver/app/testing/testserver.go",
         "symbol": "StartTestServer",
         "code": "saSigningKeyFile, err := os.CreateTemp(\"/tmp\", \"insecure_test_key\")",
-        "why": "If Complete fails, the function returns and does not close the file.",
-        "proven": true
+        "why": "If Complete fails, the function returns and does not close the file."
       },
       {
         "rule": "resource-leak",
         "file": "pkg/controlplane/apiserver/samples/generic/server/testing/testserver.go",
         "symbol": "StartTestServer",
         "code": "saSigningKeyFile, err := os.CreateTemp(\"/tmp\", \"insecure_test_key\")",
-        "why": "If Complete fails, the function returns and does not close the file.",
-        "proven": true
+        "why": "If Complete fails, the function returns and does not close the file."
       },
       {
         "rule": "resource-leak",
@@ -547,8 +543,7 @@
         "file": "pkg/kubelet/cm/devicemanager/plugin/v1beta1/stub.go",
         "symbol": "(*Stub).Start",
         "code": "sock, err := net.Listen(\"unix\", m.socket)",
-        "why": "If m.kubeletRestartWatcher.Add fails, Start returns the error without closing sock.",
-        "proven": true
+        "why": "If m.kubeletRestartWatcher.Add fails, Start returns the error without closing sock."
       },
       {
         "rule": "resource-leak",
@@ -665,24 +660,21 @@
         "file": "pkg/kubelet/kubelet.go",
         "symbol": "(*Kubelet).HandlePodUpdates",
         "code": "if !matchResult.IsMatch {",
-        "why": "the code only logs the error of the call and then uses the nil result",
-        "proven": true
+        "why": "the code only logs the error of the call and then uses the nil result"
       },
       {
         "rule": "use-after-error",
         "file": "test/e2e/apps/deployment.go",
         "symbol": "failureTrap",
         "code": "options := metav1.ListOptions{LabelSelector: selector.String()}",
-        "why": "the code only logs the error of the call and then uses the nil result",
-        "proven": true
+        "why": "the code only logs the error of the call and then uses the nil result"
       },
       {
         "rule": "use-after-error",
         "file": "test/e2e/storage/non_graceful_node_shutdown.go",
         "symbol": "init",
         "code": "if len(nodeList.Items) < 2 {",
-        "why": "the code only logs the error of the call and then uses the nil result",
-        "proven": true
+        "why": "the code only logs the error of the call and then uses the nil result"
       },
       {
         "rule": "lost-deferred-error",
@@ -904,8 +896,7 @@
         "file": "internal/event/target/amqp.go",
         "symbol": "(*AMQPTarget).channel",
         "code": "conn, err = amqp091.Dial(target.args.URL.String())",
-        "why": "If Channel fails, the function returns before it keeps the connection in the target. No code closes it.",
-        "proven": true
+        "why": "If Channel fails, the function returns before it keeps the connection in the target. No code closes it."
       },
       {
         "rule": "request-use-after-return",
@@ -942,8 +933,7 @@
         "file": "internal/rest/client.go",
         "symbol": "NewClient",
         "code": "u.Host = removeEmptyPort(u.Host)",
-        "why": "the client only becomes offline if url.Parse fails, and the code then uses the nil URL; the failure is not probable, because the text comes from a URL",
-        "proven": true
+        "why": "the client only becomes offline if url.Parse fails, and the code then uses the nil URL; the failure is not probable, because the text comes from a URL"
       },
       {
         "rule": "deferred-nil-error",
@@ -957,32 +947,28 @@
         "file": "cmd/ftp-server-driver.go",
         "symbol": "(*ftpDriver).ListDir",
         "code": "defer stopFn(0, err)",
-        "why": "The trace of the request never shows the error.",
-        "proven": true
+        "why": "The trace of the request never shows the error."
       },
       {
         "rule": "deferred-nil-error",
         "file": "cmd/ftp-server-driver.go",
         "symbol": "(*ftpDriver).DeleteDir",
         "code": "defer stopFn(0, err)",
-        "why": "The trace of the request never shows the error.",
-        "proven": true
+        "why": "The trace of the request never shows the error."
       },
       {
         "rule": "deferred-nil-error",
         "file": "cmd/ftp-server-driver.go",
         "symbol": "(*ftpDriver).DeleteFile",
         "code": "defer stopFn(0, err)",
-        "why": "The trace of the request never shows the error.",
-        "proven": true
+        "why": "The trace of the request never shows the error."
       },
       {
         "rule": "deferred-nil-error",
         "file": "cmd/ftp-server-driver.go",
         "symbol": "(*ftpDriver).MakeDir",
         "code": "defer stopFn(0, err)",
-        "why": "The trace of the request never shows the error.",
-        "proven": true
+        "why": "The trace of the request never shows the error."
       },
       {
         "rule": "deferred-nil-error",
@@ -996,8 +982,7 @@
         "file": "cmd/ftp-server-driver.go",
         "symbol": "(*ftpDriver).PutFile",
         "code": "defer stopFn(n, err)",
-        "why": "The trace of the request never shows the error.",
-        "proven": true
+        "why": "The trace of the request never shows the error."
       },
       {
         "rule": "deferred-nil-error",
@@ -1495,16 +1480,14 @@
         "file": "cmd/stdiscosrv/amqp.go",
         "symbol": "amqpChannel",
         "code": "conn, err := amqp.Dial(dst)",
-        "why": "If Channel or ExchangeDeclare fails, the function returns and does not close the connection.",
-        "proven": true
+        "why": "If Channel or ExchangeDeclare fails, the function returns and does not close the connection."
       },
       {
         "rule": "resource-leak",
         "file": "cmd/stdiscosrv/amqp.go",
         "symbol": "amqpChannel",
         "code": "ch, err := conn.Channel()",
-        "why": "If ExchangeDeclare fails, the function returns and does not close the channel.",
-        "proven": true
+        "why": "If ExchangeDeclare fails, the function returns and does not close the channel."
       },
       {
         "rule": "unchecked-iteration-error",
@@ -1518,15 +1501,15 @@
         "file": "cmd/strelaysrv/pool.go",
         "symbol": "poolHandler",
         "code": "log.Printf(\"Joined pool %s, failed to deserialize response: %v\", pool, err)",
-        "why": "The error of json.Unmarshal is in an inner variable. The log gets the outer err, which is nil.",
-        "proven": true
+        "why": "The error of json.Unmarshal is in an inner variable. The log gets the outer err, which is nil."
       },
       {
         "rule": "nil-error-use",
         "file": "internal/db/sqlite/folderdb_update.go",
         "symbol": "(*folderDB).periodicCheckpointLocked",
         "code": "slog.Debug(\"Command error\", slog.String(\"db\", s.baseName), slog.String(\"cmd\", cmd), slogutil.Error(err))",
-        "why": "The code examines row.Err(), but the log gets err, which is nil here."
+        "why": "The code examines row.Err(), but the log gets err, which is nil here.",
+        "proven": true
       },
       {
         "rule": "request-sized-memory",
@@ -1553,8 +1536,7 @@
         "file": "client/tailscale/dns.go",
         "symbol": "(*Client).dnsPOSTRequest",
         "code": "req.Header.Set(\"Content-Type\", \"application/json\")",
-        "why": "NewRequestWithContext gives a nil request for a URL that it cannot parse. The code sets the header before it examines the error, and then panics.",
-        "proven": true
+        "why": "NewRequestWithContext gives a nil request for a URL that it cannot parse. The code sets the header before it examines the error, and then panics."
       },
       {
         "rule": "reply-after-error",
@@ -2194,16 +2176,14 @@
         "file": "builtin/logical/pki/path_roles.go",
         "symbol": "validateRole",
         "code": "issuerKeyType := strings.ToLower(issuerCertificate.PublicKeyAlgorithm.String())",
-        "why": "the code keeps a warning about the error and then uses the nil certificate",
-        "proven": true
+        "why": "the code keeps a warning about the error and then uses the nil certificate"
       },
       {
         "rule": "use-after-error",
         "file": "builtin/logical/rabbitmq/path_role_create.go",
         "symbol": "(*backend).pathCredsRead",
         "code": "if !isIn200s(resp.StatusCode) {",
-        "why": "the code only logs the error of the call and then uses the nil result",
-        "proven": true
+        "why": "the code only logs the error of the call and then uses the nil result"
       },
       {
         "rule": "deferred-nil-error",
@@ -2308,8 +2288,7 @@
         "file": "app/vmctl/vm/vm.go",
         "symbol": "goroutine-leak",
         "code": "errCh <- im.do(req)",
-        "why": "The goroutine sends on the unbuffered channel errCh. If gzip.NewWriterLevel fails, the function returns and no code receives.",
-        "proven": true
+        "why": "The goroutine sends on the unbuffered channel errCh. If a write or the flush of the data fails, the function returns and no code receives."
       },
       {
         "rule": "resource-leak",

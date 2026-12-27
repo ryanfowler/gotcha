@@ -96,7 +96,7 @@ func SameError(first, second ssa.Value) bool {
 	if !ok || !ok2 || variable != same {
 		return false
 	}
-	return !changedBetween(from, to, ChangesOf(variable))
+	return !changedBetween(from, to, engine.ChangesOf(variable))
 }
 
 // changedBetween reports whether an instruction that changes returns true for can run after

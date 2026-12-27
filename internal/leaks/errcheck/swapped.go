@@ -24,7 +24,7 @@ func CheckSwappedErrors(c *inspect.Checker) {
 		if engine.Frame(fn).Name() == "Is" {
 			return
 		}
-		if fixed := inspect.ErrorGlobal(call.Call.Args[0]); fixed != nil && isErrorOfCall(call.Call.Args[1]) {
+		if fixed := engine.ErrorGlobal(call.Call.Args[0]); fixed != nil && isErrorOfCall(call.Call.Args[1]) {
 			f := reportSwappedError(c, fn, call, fixed.Name())
 			if name := inspect.VariableName(call.Call.Args[1]); !isCallResult(call.Call.Args[1]) {
 				f.Guess(name)
@@ -35,7 +35,7 @@ func CheckSwappedErrors(c *inspect.Checker) {
 
 // isErrorOfCall reports whether v is the error that a call gives, or a variable with the name of such an error.
 func isErrorOfCall(v ssa.Value) bool {
-	return isCallResult(v) || inspect.ErrorGlobal(v) == nil && isErrorName(inspect.VariableName(v))
+	return isCallResult(v) || engine.ErrorGlobal(v) == nil && isErrorName(inspect.VariableName(v))
 }
 
 func isCallResult(v ssa.Value) bool {

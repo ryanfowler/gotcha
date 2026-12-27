@@ -158,19 +158,17 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 			stop := func(instr ssa.Instruction) bool {
 				return recvs[instr]
 			}
-			infeasible := infeasibleEdgeFromGo(g.goInstr)
 			blocked := func(from, to *ssa.BasicBlock) bool {
-				return recvEdges[cfgEdge{from, to}] || infeasible(from, to) || engine.NeverTaken(from, slices.Index(from.Succs, to))
+				return recvEdges[cfgEdge{from, to}]
 			}
 			send := g.sends[0].send
-			causes := alternativesOf(g.goInstr)
 			for _, b := range fn.Blocks {
 				if inspect.UnreachableBlock(b) {
 					continue
 				}
 				for _, instr := range b.Instrs {
 					ret, ok := instr.(*ssa.Return)
-					if !ok || !reachesWithCause(g.goInstr, ret, stop, blocked, causes) {
+					if !ok || !returnsAfter(c, g.goInstr, ret, stop, blocked) {
 						continue
 					}
 					doubtReturn(c, emitSendLeak(c, fn, mc, g.goInstr, send, ret, 0, 1, 1, 0), g.goInstr, stop, blocked)
@@ -305,6 +303,12 @@ func emitSendLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, goInst
 	return c.Emit(fn, report.RuleGoroutineLeak, send.Pos(), "goroutine-leak", title, msg, evidence)
 }
 
+// returnsAfter reports whether a way without stop and blocked leads from start to ret.
+func returnsAfter(c *inspect.Checker, start ssa.Instruction, ret *ssa.Return, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) bool {
+	_, found := c.Outcomes().WayPast(start, ret, stop, blocked)
+	return found
+}
+
 // doubtReturn adds an assumption to f if the function possibly never gets from start to a return on a way without stop and
 // blocked. f can be nil.
 func doubtReturn(c *inspect.Checker, f *claim.Finding, start ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) {
@@ -329,70 +333,28 @@ func reachesWithFewerReceives(
 	stopRecv map[ssa.Instruction]bool,
 	recvEdges map[cfgEdge]bool,
 ) (int, bool) {
-	type state struct {
-		block *ssa.BasicBlock
-		recvs int
-		phis  inspect.PhiFacts
-	}
-	tested := inspect.TestedPhis(mc.Parent())
-	visited := make(map[state]bool)
-	queue := []state{{block: mc.Block(), recvs: 0}}
-	visited[queue[0]] = true
-	startAfterMC := true
-
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		recvs := cur.recvs
-		startIdx := 0
-		if startAfterMC {
-			startAfterMC = false
-			for i, instr := range cur.block.Instrs {
-				if instr == mc {
-					startIdx = i + 1
-					break
-				}
-			}
-		}
-		dead := false
-		for i := startIdx; i < len(cur.block.Instrs); i++ {
-			instr := cur.block.Instrs[i]
+	received := 0
+	found := outcome.Walk(nil, outcome.Way{Start: outcome.After(mc)}, 0, outcome.Steps[int]{
+		Visit: func(instr ssa.Instruction, recvs int) (int, outcome.Verdict) {
 			if instr == ret {
-				return recvs, true
+				received = recvs
+				return recvs, outcome.Occurs
 			}
 			if stopRecv[instr] {
+				if recvs++; recvs >= need {
+					return recvs, outcome.Prevented
+				}
+			}
+			return recvs, outcome.Continues
+		},
+		Step: func(from, to *ssa.BasicBlock, recvs int) (int, bool) {
+			if recvEdges[cfgEdge{from: from, to: to}] {
 				recvs++
-				if recvs >= need {
-					dead = true
-					break
-				}
 			}
-		}
-		if dead {
-			continue
-		}
-		answer := func(f inspect.Fact) (holds, known bool) { return f.Answer(cur.phis, tested) }
-		for _, succ := range cur.block.Succs {
-			if f, ok := inspect.FactAfter(cur.block, succ); ok {
-				if holds, known := answer(f); known && holds != f.Holds {
-					continue // the path set a variable that excludes this branch
-				}
-			}
-			nextRecvs := recvs
-			if recvEdges[cfgEdge{from: cur.block, to: succ}] {
-				nextRecvs++
-				if nextRecvs >= need {
-					continue
-				}
-			}
-			next := state{succ, nextRecvs, inspect.LearnAtStep(cur.phis, tested, inspect.Edge{cur.block, succ}, answer)}
-			if !visited[next] {
-				visited[next] = true
-				queue = append(queue, next)
-			}
-		}
-	}
-	return 0, false
+			return recvs, recvs < need
+		},
+	})
+	return received, found != nil
 }
 
 // inspectLocalChan verifies that mc is used only inside fn and spawned local
@@ -896,270 +858,6 @@ func fnReceivesFrom(fn *ssa.Function, ch ssa.Value) bool {
 		}
 		return false
 	})
-}
-
-// normCond is a canonicalized branch condition (either a boolean value or a
-// binary comparison) with its polarity.
-type normCond struct {
-	branch *ssa.If
-	op     token.Token // token.ILLEGAL for bare boolean values; otherwise EQL, LSS, or unnormalized comparison
-	x, y   ssa.Value
-	taken  bool
-}
-
-func isIntOrStringType(t types.Type) bool {
-	if t == nil {
-		return false
-	}
-	b, ok := t.Underlying().(*types.Basic)
-	return ok && (b.Info()&types.IsInteger != 0 || b.Info()&types.IsString != 0)
-}
-
-func isLenOrCapCall(v ssa.Value) bool {
-	call, ok := v.(*ssa.Call)
-	if !ok {
-		return false
-	}
-	b, ok := call.Call.Value.(*ssa.Builtin)
-	return ok && (b.Name() == "len" || b.Name() == "cap")
-}
-
-func normalizeCond(branch *ssa.If, cond ssa.Value, taken bool) normCond {
-	cond, taken = engine.PeelNot(cond, taken)
-	bin, ok := cond.(*ssa.BinOp)
-	if !ok {
-		return normCond{branch: branch, op: token.ILLEGAL, x: cond, taken: taken}
-	}
-	op, x, y := bin.Op, bin.X, bin.Y
-	if op == token.NEQ {
-		op, taken = token.EQL, !taken
-	} else if isIntOrStringType(x.Type()) && isIntOrStringType(y.Type()) {
-		switch op {
-		case token.GEQ:
-			op, taken = token.LSS, !taken
-		case token.GTR:
-			op, x, y = token.LSS, y, x
-		case token.LEQ:
-			op, x, y, taken = token.LSS, y, x, !taken
-		}
-		// len/cap are always >= 0, so 0 < len(s) <=> len(s) != 0 and
-		// len(s) < 1 <=> len(s) == 0.
-		if op == token.LSS {
-			if n, ok := inspect.IntConst(x); ok && n == 0 && isLenOrCapCall(y) {
-				op, x, y, taken = token.EQL, y, x, !taken
-			} else if n, ok := inspect.IntConst(y); ok && n == 1 && isLenOrCapCall(x) {
-				return normCond{branch: branch, op: token.EQL, x: x, y: ssa.NewConst(constant.MakeInt64(0), y.Type()), taken: taken}
-			}
-		}
-	}
-	return normCond{branch: branch, op: op, x: x, y: y, taken: taken}
-}
-
-func sameNormCondExpr(a, b normCond) bool {
-	if a.op != b.op {
-		return false
-	}
-	if a.op == token.ILLEGAL {
-		return sameCondExpr(true, a.x, b.x, 0)
-	}
-	if sameCondExpr(true, a.x, b.x, 0) && sameCondExpr(true, a.y, b.y, 0) {
-		return true
-	}
-	if a.op == token.EQL || a.op == token.NEQ {
-		return sameCondExpr(true, a.x, b.y, 0) && sameCondExpr(true, a.y, b.x, 0)
-	}
-	return false
-}
-
-// contradictsNormCond reports whether two normalized conditions from distinct
-// branches cannot both hold.
-func contradictsNormCond(a, b normCond) bool {
-	if a.branch == b.branch {
-		return false
-	}
-	if sameNormCondExpr(a, b) {
-		return a.taken != b.taken
-	}
-	// Mutually exclusive comparisons on the same stable non-float operands:
-	// x < y (true) contradicts x == y (true) and y < x (true).
-	if a.taken && b.taken {
-		if a.op == token.LSS && b.op == token.EQL {
-			if (sameCondExpr(true, a.x, b.x, 0) && sameCondExpr(true, a.y, b.y, 0)) ||
-				(sameCondExpr(true, a.x, b.y, 0) && sameCondExpr(true, a.y, b.x, 0)) {
-				return true
-			}
-		}
-		if b.op == token.LSS && a.op == token.EQL {
-			if (sameCondExpr(true, b.x, a.x, 0) && sameCondExpr(true, b.y, a.y, 0)) ||
-				(sameCondExpr(true, b.x, a.y, 0) && sameCondExpr(true, b.y, a.x, 0)) {
-				return true
-			}
-		}
-		if a.op == token.LSS && b.op == token.LSS {
-			if sameCondExpr(true, a.x, b.y, 0) && sameCondExpr(true, a.y, b.x, 0) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// infeasibleEdgeFromGo returns a CFG edge predicate that reports whether taking
-// edge from -> to is impossible on any execution path that ran goInstr, because:
-//  1. the edge's branch condition contradicts a dominating condition of goInstr
-//     (e.g. `if err == nil { go ... }; if err != nil { return err }`), or
-//  2. the branch tests a bool *ssa.Phi flag that is guaranteed to have the
-//     opposite value whenever goInstr ran (e.g. `started := false; if a { started = true; go ... }; if started { close(ch) }`).
-func infeasibleEdgeFromGo(goInstr *ssa.Go) func(from, to *ssa.BasicBlock) bool {
-	never := func(_, _ *ssa.BasicBlock) bool { return false }
-	// Do not compare conditions across loop iterations: one SSA value holds a
-	// fresh result on each pass.
-	if inspect.Repeats(goInstr) {
-		return never
-	}
-	var goConds []normCond
-	engine.Conditions(goInstr, func(branch *ssa.If, taken bool) {
-		goConds = append(goConds, normalizeCond(branch, branch.Cond, taken))
-	})
-	if len(goConds) == 0 {
-		return never
-	}
-	cache := make(map[cfgEdge]bool)
-	return func(from, to *ssa.BasicBlock) bool {
-		if len(from.Instrs) == 0 || len(from.Succs) != 2 || from.Succs[0] == from.Succs[1] {
-			return false
-		}
-		branch, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If)
-		if !ok {
-			return false
-		}
-		key := cfgEdge{from, to}
-		if res, seen := cache[key]; seen {
-			return res
-		}
-		taken := from.Succs[0] == to
-		nc := normalizeCond(branch, branch.Cond, taken)
-		infeasible := false
-		for _, gc := range goConds {
-			if contradictsNormCond(gc, nc) {
-				infeasible = true
-				break
-			}
-		}
-		if !infeasible && phiCorrelatedWithGo(branch.Cond, !taken, goInstr) {
-			infeasible = true
-		}
-		cache[key] = infeasible
-		return infeasible
-	}
-}
-
-// phiCorrelatedWithGo reports whether a branch condition (after peeling !) is
-// a bool *ssa.Phi that runs strictly after goInstr, is guaranteed to equal want
-// on every path from goInstr (including any subsequent loop iterations), and is
-// !want on at least one other incoming edge.
-func phiCorrelatedWithGo(cond ssa.Value, want bool, goInstr *ssa.Go) bool {
-	cond, want = engine.PeelNot(cond, want)
-	phi, ok := cond.(*ssa.Phi)
-	if !ok || len(phi.Edges) < 2 {
-		return false
-	}
-	if engine.Reaches(phi, goInstr, inspect.Never, nil) {
-		return false
-	}
-	hasOpposite := false
-	reachedFromGo := false
-	for i, edge := range phi.Edges {
-		pred := phi.Block().Preds[i]
-		if len(pred.Instrs) == 0 {
-			return false
-		}
-		predTerm := pred.Instrs[len(pred.Instrs)-1]
-		fromGo := goInstr.Block() == pred || engine.Reaches(goInstr, predTerm, inspect.Never, nil)
-		val, isBool := inspect.BoolConstVal(edge)
-		if fromGo {
-			reachedFromGo = true
-			if !isBool || val != want {
-				return false
-			}
-		} else if isBool && val != want {
-			hasOpposite = true
-		}
-	}
-	return reachedFromGo && hasOpposite
-}
-
-// maxAlternatives limits the number of states that reachesWithCause examines for each block.
-const maxAlternatives = 6
-
-// alternativesOf returns the facts of which at least one is true when instr runs, as a and b in
-// "if a || b { go f() }". It returns nil if they are not known, or can change later.
-func alternativesOf(instr ssa.Instruction) []inspect.Fact {
-	b := instr.Block()
-	for len(b.Preds) == 1 && len(b.Preds[0].Succs) == 1 {
-		b = b.Preds[0]
-	}
-	if len(b.Preds) < 2 || len(b.Preds) > maxAlternatives {
-		return nil // infeasibleEdgeFromGo knows a single condition
-	}
-	var facts []inspect.Fact
-	for _, pred := range b.Preds {
-		f, ok := inspect.FactAfter(pred, b)
-		if !ok || !f.Fixed() {
-			return nil
-		}
-		facts = append(facts, f)
-	}
-	return facts
-}
-
-// reachesWithCause reports whether a path leads from one instruction to another as engine.Reaches
-// does, and leaves at least one of the causes of from possible. Without causes, each path is
-// correct.
-func reachesWithCause(from, to ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool, causes []inspect.Fact) bool {
-	type state struct {
-		block    *ssa.BasicBlock
-		excluded uint // a bit for each cause that a branch of the path excludes
-	}
-	if len(causes) == 0 {
-		return engine.Reaches(from, to, stop, blocked)
-	}
-	all := uint(1)<<len(causes) - 1
-	start := state{from.Block(), 0}
-	seen := map[state]bool{}
-	var visit func(s state, instrs []ssa.Instruction) bool
-	visit = func(s state, instrs []ssa.Instruction) bool {
-		for _, instr := range instrs {
-			if instr == to {
-				return true
-			}
-			if stop(instr) {
-				return false
-			}
-		}
-		for _, succ := range s.block.Succs {
-			if blocked(s.block, succ) {
-				continue
-			}
-			next := state{succ, s.excluded}
-			if after, ok := inspect.FactAfter(s.block, succ); ok {
-				for i, cause := range causes {
-					if cause.Contradicts(after) {
-						next.excluded |= 1 << i
-					}
-				}
-			}
-			if next.excluded == all || seen[next] {
-				continue
-			}
-			seen[next] = true
-			if visit(next, succ.Instrs) {
-				return true
-			}
-		}
-		return false
-	}
-	return visit(start, start.block.Instrs[slices.Index(start.block.Instrs, from)+1:])
 }
 
 // hasCorrelatedCondition reports whether goInstr and any receive/select on the

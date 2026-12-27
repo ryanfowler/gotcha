@@ -1,7 +1,6 @@
 package inspect
 
 import (
-	"go/constant"
 	"go/token"
 	"slices"
 
@@ -201,7 +200,7 @@ func assigns(req ssa.Value, name string, depth int) bool {
 			return false
 		case *ssa.FieldAddr:
 			field, ok := engine.FieldVar(x)
-			return !ok || field.Name() == name && slices.ContainsFunc(*x.Referrers(), func(use ssa.Instruction) bool { return !OnlyLoads(use) })
+			return !ok || field.Name() == name && slices.ContainsFunc(*x.Referrers(), func(use ssa.Instruction) bool { return !engine.OnlyLoads(use) })
 		case *ssa.Store:
 			variable, ok := x.Addr.(*ssa.Alloc)
 			return !ok || slices.ContainsFunc(*variable.Referrers(), func(use ssa.Instruction) bool {
@@ -226,27 +225,4 @@ func assigns(req ssa.Value, name string, depth int) bool {
 		}
 		return true
 	})
-}
-
-// NoBodyEdges returns the edges after which the response resp has a status that never comes with a body.
-func NoBodyEdges(resp ssa.Value) []Edge {
-	var edges []Edge
-	for _, ref := range *resp.Referrers() {
-		fa, ok := ref.(*ssa.FieldAddr)
-		if !ok {
-			continue
-		}
-		if field, ok := engine.FieldVar(fa); !ok || field.Name() != "StatusCode" {
-			continue
-		}
-		for _, use := range *fa.Referrers() {
-			if status, ok := use.(*ssa.UnOp); ok && status.Op == token.MUL {
-				edges = append(edges, EqualEdges(status, true, func(v ssa.Value) bool {
-					code, ok := v.(*ssa.Const)
-					return ok && code.Value != nil && code.Value.Kind() == constant.Int && (code.Int64() == 204 || code.Int64() == 304)
-				})...)
-			}
-		}
-	}
-	return edges
 }

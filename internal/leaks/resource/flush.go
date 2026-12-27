@@ -156,7 +156,7 @@ func (w *bufferedWriter) trace(writer ssa.Value, depth int) bool {
 					if len(inner.writes) > 0 {
 						w.writes = append(w.writes, x)
 					}
-				case inspect.OnlyDeferred(x):
+				case engine.OnlyDeferred(x):
 					w.deferred = x
 				default:
 					return false

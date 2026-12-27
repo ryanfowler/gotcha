@@ -173,9 +173,12 @@ func checkEarlyUse(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, what st
 		f := c.Emit(fn, report.RuleEarlyUse, use.pos, engine.Frame(fn).RelString(c.Pass.Pkg), title,
 			fmt.Sprintf("the %s from %s is nil if the call fails, and %s; %s", what, source, consequence, fix), evidence)
 		if f != nil && use.shown && givesNil(c, &call.Call, what) {
-			if c.Outcomes().CanStop(call, use.instr) {
+			switch {
+			case !c.Outcomes().CanGiveError(&call.Call):
+				f.Confirm(assumesFailure)
+			case c.Outcomes().CanStop(call, use.instr):
 				f.Confirm(assumesReturn)
-			} else {
+			default:
 				f.Confirm()
 			}
 		}

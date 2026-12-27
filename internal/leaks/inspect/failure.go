@@ -171,9 +171,9 @@ func ownVariable(variable *ssa.Alloc) bool {
 		case *ssa.Store:
 			return x.Addr != variable
 		case *ssa.MakeClosure:
-			return !OnlyReads(x, variable)
+			return !engine.OnlyReads(x, variable)
 		}
-		return !OnlyLoads(ref)
+		return !engine.OnlyLoads(ref)
 	})
 }
 
@@ -256,6 +256,6 @@ func ChangesAfterReturn(ret *ssa.Return, i int) bool {
 	variable, ok := load.X.(*ssa.Alloc)
 	return ok && slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
 		closure, ok := ref.(*ssa.MakeClosure)
-		return ok && !OnlyReads(closure, variable)
+		return ok && !engine.OnlyReads(closure, variable)
 	})
 }

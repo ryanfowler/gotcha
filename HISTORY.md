@@ -1936,6 +1936,15 @@ The analysis changed in these ways:
 - `nil-result-use` gives no proof if a caller already knows that the value exists.
 - `deferred-nil-error` is `proven` only if the deferred code surely uses the error for an effect. `lost-deferred-error` has no proof if an
   earlier call possibly released the same object and the deferred code selects some errors. The corpus did not change.
+- One search now makes each proof. A finding is `proven` only if one run can take its complete way. The search keeps what each way
+  knows: nil checks, bools, numbers, lengths, the status of a response, `errors.Is`, and variables. It does not take a step that these
+  facts exclude. If it cannot express an earlier condition about a value, a later condition about this value gives `likely`.
+- The same search examines the functions that a call runs. A call can fail only if a run of the function gets to the failure and returns
+  the error with these arguments. A package variable, a deferred function, a wrapped error, or a loop counts only if the code shows it.
+- A call can succeed, or fail with a different error, only if a run of its function shows this for the arguments. The results of one call
+  are related to its error. The search knows the object in a package variable that no code replaces, such as `io.Discard`.
+- Each form that the search does not know gives `likely`. The 309 findings of the corpus stay, but only 85 of them are `proven`, and not
+  106: 22 proofs had no sure run, and one proof is new. Some of the 22 are real defects that the search cannot show yet.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.
