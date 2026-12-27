@@ -536,14 +536,15 @@ func (s *runs) leadsToError(instr ssa.Instruction, known *Known) bool {
 		return leads
 	}
 	var nonNil, variables []ssa.Value
-	if isCall {
-		if variables = s.assignedBy(call); len(variables) > 0 || s.view.canFail(&call.Call) {
-			nonNil = errorsOf(call)
+	switch {
+	case isCall:
+		if variables = s.assignedBy(call); len(variables) == 0 && !s.view.canFail(&call.Call) {
+			return false
 		}
-	} else if s.view.loadsFailure(instr) {
+		nonNil = errorsOf(call)
+	case s.view.loadsFailure(instr):
 		nonNil = []ssa.Value{instr.(*ssa.UnOp)}
-	}
-	if len(nonNil) == 0 {
+	default:
 		return false
 	}
 	after := &runs{
