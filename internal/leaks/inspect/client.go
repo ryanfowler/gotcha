@@ -94,6 +94,10 @@ func (u *clientUses) add(instr ssa.Instruction) {
 			made, ok := use.(*ssa.TypeAssert)
 			return ok && !made.CommaOk && usedOnlyBy(made, isClone)
 		})
+	case *ssa.MakeClosure:
+		if x.Fn.(*ssa.Function).Synthetic != "" {
+			u.changes(x.Bindings[0]) // a method value, possibly of RegisterProtocol
+		}
 	case ssa.CallInstruction:
 		if engine.SSAFuncIs(x.Common().StaticCallee(), "(*net/http.Transport).RegisterProtocol") {
 			u.changes(x.Common().Args[0])
@@ -119,16 +123,15 @@ func (u *clientUses) add(instr ssa.Instruction) {
 
 // changes records a change of the object to which v points, if v is a client or a transport that the function did not make.
 func (u *clientUses) changes(v ssa.Value) {
+	if load, ok := v.(*ssa.UnOp); ok && isDefault(load.X, "DefaultClient") {
+		return // see defaults
+	}
 	switch from := engine.Origin(v).(type) {
 	case *ssa.Alloc, *ssa.FieldAddr, *ssa.Global:
 		return // the address of a new object, or of a variable that has the object itself
 	case *ssa.Call:
 		if isClone(from) {
 			return
-		}
-	case *ssa.UnOp:
-		if isDefault(from.X, "DefaultClient") {
-			return // see defaults
 		}
 	}
 	u.client.changes = u.client.changes || engine.PointsTo(v.Type(), "net/http.Client")
