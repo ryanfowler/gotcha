@@ -13,6 +13,90 @@ import (
 
 // This file tells how the knowledge of a way changes: at an instruction, and at a step from one block to the next.
 
+// ending tells how a way that knows something at the start of a block can continue at the end of the block.
+type ending struct {
+	kind   Kind
+	first  int  // see Results.kindOf
+	isOpen bool // the way does not know the result of the branch
+	// The other fields have an element for each next block. sides has what the way knows before the step, and known what it knows
+	// after the step, or nil if this is not calculated.
+	possible [2]bool
+	sides    [2]*draft
+	known    [2]*Known
+}
+
+type endingKey struct {
+	known *Known
+	block int
+}
+
+// maxEndings limits the memory for the endings of a function.
+const maxEndings = 1 << 14
+
+// endingOf returns the ending of the block b for a way that knows k at its start. It does not depend on the end that a search looks
+// for. Thus the searches in one function use the same endings.
+func (m *memory) endingOf(k *Known, b *ssa.BasicBlock) *ending {
+	key := endingKey{k, b.Index}
+	if e, ok := m.endings[key]; ok {
+		return e
+	}
+	e := m.newEnding(k, b)
+	if len(m.endings) < maxEndings {
+		m.endings[key] = e
+	}
+	return e
+}
+
+func (m *memory) newEnding(k *Known, b *ssa.BasicBlock) *ending {
+	e := &ending{possible: [2]bool{true, true}}
+	d := m.atEnd(k, b)
+	branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+	if !ok || b.Succs[0] == b.Succs[1] {
+		e.sides = [2]*draft{d, d}
+		if m.isQuiet(b) {
+			e.known = [2]*Known{k, k}
+		}
+		return e
+	}
+	q := d.question(branch.Cond)
+	e.isOpen = d.answer(q) == unknown
+	_, isLoop := m.outcomes.loopStep(branch)
+	for i := range e.sides {
+		side := d.clone()
+		if e.possible[i] = side.learn(q, i == 0); e.possible[i] {
+			if !isLoop {
+				side.mark(q)
+			}
+			e.sides[i] = side
+		}
+	}
+	if e.possible[0] && e.possible[1] && m.outcomes != nil {
+		e.kind, e.first = m.outcomes.kindOf(d, branch, q)
+	}
+	return e
+}
+
+// isQuiet reports whether a way knows the same at the start of from and at the start of its only next block.
+func (m *memory) isQuiet(from *ssa.BasicBlock) bool {
+	if len(from.Succs) != 1 {
+		return false
+	}
+	to := from.Succs[0]
+	before, after := &m.blocks[from.Index], &m.blocks[to.Index]
+	_, asks := to.Instrs[len(to.Instrs)-1].(*ssa.If)
+	return !asks && len(before.events) == 0 && len(after.defines) == 0 && slices.Equal(before.live, after.live)
+}
+
+// enter returns what the way knows after the step from the block from to its next block with the index i.
+func (e *ending) enter(from *ssa.BasicBlock, i int) *Known {
+	if e.known[i] == nil {
+		d := e.sides[i].clone()
+		d.enter(from, from.Succs[i])
+		e.known[i] = d.finish()
+	}
+	return e.known[i]
+}
+
 // atEnd returns what a way that knows k at the start of b knows at the end of b.
 func (m *memory) atEnd(k *Known, b *ssa.BasicBlock) *draft {
 	d := m.draftOf(k)

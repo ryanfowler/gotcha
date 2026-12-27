@@ -110,12 +110,32 @@ type memory struct {
 	byKey    map[termKey]int
 	known    map[string]*Known
 	answers  map[string]*ssa.Call // the first call of each term with opAnswer
+	endings  map[endingKey]*ending
 }
 
 func newMemory(outcomes *Results, s *shape) *memory {
 	m := &memory{shape: s, outcomes: outcomes, byKey: make(map[termKey]int), known: make(map[string]*Known), answers: make(map[string]*ssa.Call)}
+	m.endings = make(map[endingKey]*ending)
 	m.termOf(termKey{op: opConst}, nil) // the term 0 is no term
 	return m
+}
+
+// memoryOf returns a memory for a search in fn: the one that the last search used, if it was in the same function and no other search
+// uses the memory now. The caller must call keepMemory after the search. r can be nil.
+func (r *Results) memoryOf(fn *ssa.Function) *memory {
+	s := r.shape(fn)
+	if r != nil {
+		if m := r.last.Swap(nil); m != nil && m.shape == s {
+			return m
+		}
+	}
+	return newMemory(r, s)
+}
+
+func (r *Results) keepMemory(m *memory) {
+	if r != nil {
+		r.last.Store(m)
+	}
 }
 
 // draft is a Known that changes.

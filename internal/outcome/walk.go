@@ -75,7 +75,8 @@ const maxNodes = 2048
 // does not look for an open step.
 func Walk[M comparable](r *Results, w Way, start M, steps Steps[M]) (found *Found, limited bool) {
 	k := &walk[M]{r: r, w: w, steps: steps, ids: make(map[node[M]]int)}
-	k.memory = newMemory(r, r.shape(w.Start.Block.Parent()))
+	k.memory = r.memoryOf(w.Start.Block.Parent())
+	defer r.keepMemory(k.memory)
 	k.blind = w.blind || !k.branches
 	k.ready = 1 + len(w.Through)
 	if w.Begin != nil {
@@ -260,84 +261,54 @@ func (k *walk[M]) leave(id int, n node[M]) {
 	if b == nil || len(b.Succs) == 0 {
 		return
 	}
-	branch, isBranch := b.Instrs[len(b.Instrs)-1].(*ssa.If)
-	isBranch = isBranch && b.Succs[0] != b.Succs[1]
-	if !isBranch && !k.blind && k.isQuiet(b, b.Succs[0]) {
-		if next, ok := k.step(n, b.Succs[0], nil); ok {
-			out.Next = append(out.Next, k.add(next, id))
-		}
-		return
+	var after *ending
+	if k.blind {
+		after = k.blindEnding(b)
+	} else {
+		after = k.endingOf(n.known, b)
 	}
-	var d *draft
-	if !k.blind {
-		d = k.atEnd(n.known, b)
-	}
-	var q question
-	known := unknown
-	var sides [2]*draft
-	first, isLoop := 0, false
-	if isBranch && !k.blind {
-		q = d.question(branch.Cond)
-		known = d.answer(q)
-		_, isLoop = k.r.loopStep(branch)
-		for i := range sides {
-			side := d.clone()
-			if side.learn(q, i == 0) {
-				if !isLoop {
-					side.mark(q)
-				}
-				sides[i] = side
-			}
-		}
-		if sides[0] != nil && sides[1] != nil && k.r != nil {
-			out.Kind, first = k.r.kindOf(d, branch, q)
-		}
-	} else if isBranch {
-		out.Kind, first = All, 0
-		if i, ok := k.r.loopStep(branch); ok {
-			out.Kind, first = Ends, i
-		}
-	}
-	if isBranch && known == unknown && k.w.Free != nil && out.Kind != Any {
+	kind, first := after.kind, after.first
+	if after.isOpen && k.w.Free != nil && kind != Any {
+		branch := b.Instrs[len(b.Instrs)-1].(*ssa.If)
 		if k.w.Free(branch, true) {
-			out.Kind, first = First, 0
+			kind, first = First, 0
 		} else if k.w.Free(branch, false) {
-			out.Kind, first = First, 1
+			kind, first = First, 1
 		}
 	}
+	out.Kind = kind
 	for i, succ := range b.Succs {
-		if engine.NeverTaken(b, i) || i == 1 && !isBranch && succ == b.Succs[0] {
+		if engine.NeverTaken(b, i) || i == 1 && succ == b.Succs[0] || !after.possible[i] {
 			continue
 		}
-		side := d
-		if isBranch && !k.blind {
-			if side = sides[i]; side == nil {
-				continue
-			}
-		}
-		if next, ok := k.step(n, succ, side); ok {
+		if next, ok := k.step(n, i, after); ok {
 			out.Add(k.add(next, id), i == first)
 		}
 	}
 }
 
-// isQuiet reports whether a way knows the same at the start of from and at the start of its only next block to.
-func (k *walk[M]) isQuiet(from, to *ssa.BasicBlock) bool {
-	before, after := &k.blocks[from.Index], &k.blocks[to.Index]
-	_, asks := to.Instrs[len(to.Instrs)-1].(*ssa.If)
-	return !asks && len(from.Succs) == 1 && len(before.events) == 0 && len(after.defines) == 0 && slices.Equal(before.live, after.live) &&
-		k.w.Begin == nil && k.w.Response == nil
+// blindEnding is endingOf for a walk that knows nothing.
+func (k *walk[M]) blindEnding(b *ssa.BasicBlock) *ending {
+	e := &ending{possible: [2]bool{true, true}}
+	if branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If); ok && b.Succs[0] != b.Succs[1] {
+		e.isOpen, e.kind = true, All
+		if i, ok := k.r.loopStep(branch); ok {
+			e.kind, e.first = Ends, i
+		}
+	}
+	return e
 }
 
-// step returns the node after the step from n to the block succ. d has what the way then knows, or is nil if it knows the same as n.
-func (k *walk[M]) step(n node[M], succ *ssa.BasicBlock, d *draft) (next node[M], ok bool) {
-	next = node[M]{Place: Place{succ, 0}, stage: n.stage, state: n.state}
-	switch {
-	case n.stage == 0:
+// step returns the node after the step from n to the next block with the index i. after tells what the way then knows.
+func (k *walk[M]) step(n node[M], i int, after *ending) (next node[M], ok bool) {
+	succ := n.Block.Succs[i]
+	next = node[M]{Place: Place{succ, 0}, stage: n.stage, state: n.state, known: n.known}
+	begins := false
+	if n.stage == 0 {
 		if !k.leadsTo(succ, k.w.Start.Block) {
 			return next, false // the run gets to Start
 		}
-	default:
+	} else {
 		if k.w.Blocked != nil && k.w.Blocked(n.Block, succ) {
 			return next, false
 		}
@@ -350,25 +321,28 @@ func (k *walk[M]) step(n node[M], succ *ssa.BasicBlock, d *draft) (next node[M],
 			return node[M]{stage: noEnd}, true
 		}
 		if k.w.Begin != nil && n.stage < k.ready {
-			if [2]*ssa.BasicBlock{n.Block, succ} == *k.w.Begin {
+			if begins = [2]*ssa.BasicBlock{n.Block, succ} == *k.w.Begin; begins {
 				next.stage++
-				if !k.begin(d) {
-					return next, false
-				}
 			} else if !k.leadsTo(succ, k.w.Begin[0]) {
 				return next, false
 			}
 		}
-		if k.w.Response != nil && !k.blind && d.hasNoBody(k.w.Response) {
-			return next, false
-		}
 	}
-	if d == nil {
-		next.known = n.known
+	if k.blind {
 		return next, true
 	}
-	d.enter(n.Block, succ)
-	next.known = d.finish()
+	if n.stage > 0 && k.w.Response != nil || begins {
+		d := after.sides[i].clone()
+		if begins && !k.begin(d) || k.w.Response != nil && d.hasNoBody(k.w.Response) {
+			return next, false
+		}
+		if begins {
+			d.enter(n.Block, succ)
+			next.known = d.finish()
+			return next, true
+		}
+	}
+	next.known = after.enter(n.Block, i)
 	return next, true
 }
 

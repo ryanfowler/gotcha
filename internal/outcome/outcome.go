@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
@@ -51,8 +52,9 @@ type Results struct {
 	canFail map[*ssa.Function]bool // complete after the run of the analyzer
 	stops   map[*ssa.Function]*facts.MayStop
 
-	shapes   sync.Map // *ssa.Function to *shape
-	branches sync.Map // *ssa.If to *branchInfo
+	shapes   sync.Map               // *ssa.Function to *shape
+	branches sync.Map               // *ssa.If to *branchInfo
+	last     atomic.Pointer[memory] // of the last search; see memoryOf
 }
 
 // branchInfo has what is the same for each way to a branch.

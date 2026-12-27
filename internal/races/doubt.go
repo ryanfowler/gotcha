@@ -51,6 +51,9 @@ func (c *checker) doubtOfWay(from, to ssa.Instruction, free func(branch *ssa.If,
 		waits := func(instr ssa.Instruction) bool {
 			return c.orders.of(instr).acquire != 0 && !alwaysBetween(from, instr, to)
 		}
+		if !engine.AnyInstr(to.Parent(), waits) {
+			return nil, true
+		}
 		if open, found = c.outcomes.WayTo(from, to, waits, free); !found {
 			return waitsFirst, true
 		}
