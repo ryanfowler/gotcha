@@ -997,7 +997,7 @@ func (s *sources) stored(place any, load ssa.Value, want []test) source {
 	zero := zeroValue(load.Type())
 	for _, store := range stores {
 		early = early || !dependsOnLoad(store, load) && u.isEarly(place, store.Parent())
-		if needsBefore(store, place, want) || s.isTooLate(place, store, load) {
+		if needsBefore(store, place, want) || s.isTooLate(place, store, load) || changesCopy(store) {
 			continue
 		}
 		runs := s.passable(store)
@@ -1027,6 +1027,19 @@ func (s *sources) stored(place any, load ssa.Value, want []test) source {
 		return give(Unclear)
 	}
 	return found
+}
+
+// changesCopy reports whether the store changes only a local copy of a struct that no other code gets, as in a method with a value receiver.
+func changesCopy(store *ssa.Store) bool {
+	root := store.Addr
+	for field, ok := root.(*ssa.FieldAddr); ok; field, ok = root.(*ssa.FieldAddr) {
+		root = field.X
+	}
+	local, ok := root.(*ssa.Alloc)
+	return ok && root != store.Addr && !local.Heap && !slices.ContainsFunc(*local.Referrers(), func(ref ssa.Instruction) bool {
+		load, ok := ref.(*ssa.UnOp)
+		return ok && load.Op == token.MUL
+	})
 }
 
 // made tells if a run makes an object whose field with the key has the zero value. The function that makes it can need a condition, also one
