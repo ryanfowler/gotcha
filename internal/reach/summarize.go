@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"fmt"
 	"go/ast"
-	"go/token"
 	"go/types"
 	"maps"
 	"path/filepath"
@@ -178,101 +177,57 @@ func (s *summarizer) possibleDoubt(instr ssa.Instruction) (doubt string, found b
 		return "", true
 	}
 	at := s.prog.Position(engine.PosOf(instr))
-	return fmt.Sprintf("A run gets to %s:%d.", filepath.Base(at.Filename), at.Line), true
+	return fmt.Sprintf("%s%s:%d.", openDoubt, filepath.Base(at.Filename), at.Line), true
 }
+
+// openDoubt starts each doubt of possibleDoubt, and no other one.
+const openDoubt = "A run gets to "
+
+// IsOpen reports whether no code decided the assumption of a finding. A report must not have such a finding: each doubt is a reason.
+func IsOpen(assumption string) bool { return strings.HasPrefix(assumption, openDoubt) }
 
 // markDoubts gives each call of a function in relevant, each entry, and each use of data its possible doubt.
 func (s *summarizer) markDoubts(relevant map[string]bool) {
 	for i := range s.Calls {
 		if c := &s.Calls[i]; c.at != 0 && (c.Callee == "" || relevant[c.Callee]) {
 			c.Doubt, _ = s.possibleDoubt(s.noted[c.at-1])
+			c.Open = c.Doubt != ""
 		}
 	}
 	for i := range s.Entries {
 		if e := &s.Entries[i]; len(e.at) > 0 && e.at[0] != 0 {
 			e.Doubt, _ = s.doubtOf(e.at, s.possibleDoubt)
+			e.Open = e.Doubt != ""
 		}
 	}
 	for _, dat := range s.Data {
 		for i := range dat.Uses {
 			u := &dat.Uses[i]
 			u.Doubt, _ = s.possibleDoubt(s.data.instrs[u.at])
+			u.Open = u.Doubt != ""
 		}
 	}
-}
-
-// requestDoubts returns the doubts on the ways from the handlers that only a different package can register to the data that this package
-// changes without a lock.
-func (s *summarizer) requestDoubts() map[string]bool {
-	calls, callers := make(map[string][]string), make(map[string][]string)
-	for _, c := range s.Calls {
-		calls[c.Caller] = append(calls[c.Caller], c.Callee)
-		callers[c.Callee] = append(callers[c.Callee], c.Caller)
-	}
-	inRequest := ledTo(slices.DeleteFunc(slices.Clone(s.Serving), func(fn string) bool {
-		return !isVisible(fn) || slices.ContainsFunc(s.Entries, func(e entry) bool { return e.Func == fn })
-	}), calls)
-	asked := make(map[string]bool)
-	var users []string
-	for _, d := range s.Data {
-		if !slices.ContainsFunc(d.Uses, func(u use) bool { return u.Write && u.free() }) {
-			continue
-		}
-		for _, u := range d.Uses {
-			if u.free() && inRequest[u.Func] {
-				asked[u.Doubt] = true
-				users = append(users, u.Func)
-			}
-		}
-	}
-	leads := ledTo(users, callers)
-	for _, c := range s.Calls {
-		if inRequest[c.Caller] && leads[c.Callee] {
-			asked[c.Doubt] = true
-		}
-	}
-	return asked
-}
-
-// isVisible reports whether a different package can get the function with the ID fn: its name, or that of the function around a literal, is
-// exported.
-func isVisible(fn string) bool {
-	name := declared(fn)
-	return token.IsExported(name[strings.LastIndex(name, ".")+1:])
-}
-
-// ledTo returns the functions to which the steps lead from start, with start itself.
-func ledTo(start []string, steps map[string][]string) map[string]bool {
-	seen := make(map[string]bool)
-	work := slices.Clone(start)
-	for i := 0; i < len(work); i++ {
-		if fn := work[i]; fn != "" && !seen[fn] {
-			seen[fn] = true
-			work = append(work, steps[fn]...)
-		}
-	}
-	return seen
 }
 
 // decideDoubts asks package outcome about the possible doubts in asked, and removes the runs that never occur. It reports whether it asked
 // about one: the program then possibly has a different run, about which no code asked yet.
 func (s *summarizer) decideDoubts(asked map[string]bool) bool {
 	isNew := false
-	isAsked := func(doubt string, isDecided *bool) bool {
-		if *isDecided || doubt == "" || !asked[doubt] {
+	isAsked := func(doubt string, isOpen *bool) bool {
+		if !*isOpen || !asked[doubt] {
 			return false
 		}
-		isNew, *isDecided = true, true
+		isNew, *isOpen = true, false
 		return true
 	}
 	for i := range s.Calls {
-		if c := &s.Calls[i]; isAsked(c.Doubt, &c.isDecided) {
+		if c := &s.Calls[i]; isAsked(c.Doubt, &c.Open) {
 			doubt, found := s.outcomes.ShortDoubtAt(s.noted[c.at-1])
 			c.Doubt, c.Dead = doubt, !found
 		}
 	}
 	s.Entries = slices.DeleteFunc(s.Entries, func(e entry) bool {
-		if !e.Loop && !e.Event || e.isDecided || !asked[e.Doubt] || e.Doubt == "" {
+		if !e.Loop && !e.Event || !e.Open || !asked[e.Doubt] {
 			return false
 		}
 		_, found := s.doubtOf(e.at, s.outcomes.ShortDoubtAt)
@@ -280,14 +235,14 @@ func (s *summarizer) decideDoubts(asked map[string]bool) bool {
 		return !found
 	})
 	for i := range s.Entries {
-		if e := &s.Entries[i]; isAsked(e.Doubt, &e.isDecided) {
+		if e := &s.Entries[i]; isAsked(e.Doubt, &e.Open) {
 			e.Doubt, _ = s.doubtOf(e.at, s.outcomes.ShortDoubtAt)
 		}
 	}
 	for i := range s.Data {
 		dat := &s.Data[i]
 		dat.Uses = slices.DeleteFunc(dat.Uses, func(u use) bool {
-			if u.isDecided || u.Doubt == "" || !asked[u.Doubt] {
+			if !u.Open || !asked[u.Doubt] {
 				return false
 			}
 			_, found := s.data.doubtOf(u)
@@ -295,7 +250,7 @@ func (s *summarizer) decideDoubts(asked map[string]bool) bool {
 			return !found
 		})
 		for i := range dat.Uses {
-			if u := &dat.Uses[i]; isAsked(u.Doubt, &u.isDecided) {
+			if u := &dat.Uses[i]; isAsked(u.Doubt, &u.Open) {
 				u.Doubt, _ = s.data.doubtOf(*u)
 			}
 		}

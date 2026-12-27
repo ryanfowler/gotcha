@@ -103,7 +103,7 @@ type waiters struct {
 	waits map[*ssa.Function]bool
 	// holds has what a function does to locks, from its start to its return.
 	holds map[*ssa.Function]lockChange
-	// methods has the methods of the package by name.
+	// methods has the invoked methods of the package that give a turn, by name.
 	methods map[string][]*ssa.Function
 	foreign func(*types.Func) ForeignCall
 }
@@ -152,13 +152,20 @@ func (p *Program) eachTarget(call ssa.CallInstruction, f func(fn *ssa.Function, 
 // the object. Another package can put an object of this package there. The object is not known,
 // so only what its method does itself counts, and not what it does in other functions.
 func (p *Program) unknownWaits(call ssa.CallInstruction) bool {
+	if len(p.waiters.methods) == 0 {
+		return false
+	}
 	common := call.Common()
-	if !common.IsInvoke() || len(p.Callees(call)) > 0 {
+	if !common.IsInvoke() {
+		return false
+	}
+	methods := p.waiters.methods[common.Method.Name()]
+	if len(methods) == 0 || len(p.Callees(call)) > 0 {
 		return false
 	}
 	face, ok := common.Value.Type().Underlying().(*types.Interface)
-	return ok && !p.endsHere(call) && slices.ContainsFunc(p.waiters.methods[common.Method.Name()], func(method *ssa.Function) bool {
-		return types.Implements(method.Signature.Recv().Type(), face) && p.givesTurn(method)
+	return ok && !p.endsHere(call) && slices.ContainsFunc(methods, func(method *ssa.Function) bool {
+		return types.Implements(method.Signature.Recv().Type(), face)
 	})
 }
 
@@ -170,15 +177,21 @@ func (p *Program) UnknownCallee(call ssa.CallInstruction) bool {
 
 // findWaiters examines all functions of the package, and the wrappers that their calls use.
 func (p *Program) findWaiters(foreign func(*types.Func) ForeignCall) {
-	p.waiters = waiters{foreign: foreign, waits: make(map[*ssa.Function]bool), holds: make(map[*ssa.Function]lockChange), methods: make(map[string][]*ssa.Function)}
-	for _, fn := range p.Funcs {
-		if fn.Signature.Recv() != nil {
-			p.waiters.methods[fn.Name()] = append(p.waiters.methods[fn.Name()], fn)
-		}
-	}
+	p.waiters = waiters{foreign: foreign, waits: make(map[*ssa.Function]bool), holds: make(map[*ssa.Function]lockChange)}
 	callers := make(map[*ssa.Function][]ssa.CallInstruction)
+	invoked := make(map[string]bool)
 	for _, fn := range p.Funcs {
-		p.findLockChange(fn, callers)
+		p.findLockChange(fn, callers, invoked)
+	}
+	if len(invoked) > 0 {
+		for _, fn := range p.Funcs {
+			if fn.Signature.Recv() != nil && invoked[fn.Name()] && p.givesTurn(fn) {
+				if p.waiters.methods == nil {
+					p.waiters.methods = make(map[string][]*ssa.Function)
+				}
+				p.waiters.methods[fn.Name()] = append(p.waiters.methods[fn.Name()], fn)
+			}
+		}
 	}
 	var work []*ssa.Function
 	add := func(fn *ssa.Function) {
@@ -206,8 +219,9 @@ func (p *Program) findWaiters(foreign func(*types.Func) ForeignCall) {
 }
 
 // findLockChange finds the effect of fn, and of the functions that it calls, on locks. It adds the
-// calls of each function to callers. A recursive call has no effect.
-func (p *Program) findLockChange(fn *ssa.Function, callers map[*ssa.Function][]ssa.CallInstruction) lockChange {
+// calls of each function to callers, and the names of invoked interface methods to invoked. A
+// recursive call has no effect.
+func (p *Program) findLockChange(fn *ssa.Function, callers map[*ssa.Function][]ssa.CallInstruction, invoked map[string]bool) lockChange {
 	if known, ok := p.waiters.holds[fn]; ok {
 		return known
 	}
@@ -230,6 +244,9 @@ func (p *Program) findLockChange(fn *ssa.Function, callers map[*ssa.Function][]s
 				continue
 			}
 			call := instr.(ssa.CallInstruction)
+			if call.Common().IsInvoke() {
+				invoked[call.Common().Method.Name()] = true
+			}
 			if op, ok := mutexOp(call.Common()); ok {
 				if name := nameOfLock(lockOf(call.Common())); op.Acquire {
 					takes[name] = append(takes[name], instr)
@@ -240,7 +257,7 @@ func (p *Program) findLockChange(fn *ssa.Function, callers map[*ssa.Function][]s
 			}
 			p.eachTarget(call, func(target *ssa.Function, direct bool) {
 				callers[target] = append(callers[target], call)
-				inner := p.findLockChange(target, callers)
+				inner := p.findLockChange(target, callers, invoked)
 				calling = calling || inner.unfinished
 				for _, lock := range inner.takes {
 					lock = lock.atCall(call.Common(), target, direct)

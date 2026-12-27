@@ -18,9 +18,8 @@ const maxObjects = 64
 
 // Program is the union of the summaries of some packages.
 type Program struct {
-	asked   map[string]bool   // the doubts about the runs of a possible finding for Summary.Examine, or nil
-	leading map[string]bool   // the functions whose runs asked has
-	callsBy map[string][]call // the calls by callee; see callsTo
+	questions *questions        // nil if no code asks for the doubts of the runs
+	callsBy   map[string][]call // the calls by callee; see callsTo
 	// complete is false if packages of the program have no summary; see JoinPartial.
 	complete bool
 	// whole is true if the summaries have all the code of a program: a command, and all the
@@ -394,7 +393,7 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 				continue
 			}
 			loopFrames[k] = append(loopFrames[k], c.Frame)
-			p.entries = append(p.entries, entry{Func: c.Callee, Frame: c.Frame, In: c.Caller, Loop: true, Doubt: c.Doubt})
+			p.entries = append(p.entries, entry{Func: c.Callee, Frame: c.Frame, In: c.Caller, Loop: true, Doubt: c.Doubt, Open: c.Open})
 		}
 	}
 	for _, e := range p.entries {
