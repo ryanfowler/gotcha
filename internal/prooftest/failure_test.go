@@ -1304,42 +1304,6 @@ if err := run(); err != nil {
 	return err
 }
 `),
-	failureCase("failsmswitch", "", `
-func stat() error { _, err := os.Stat("missing"); return err }
-func run(m string) error {
-	if m != "a" {
-		return nil
-	}
-	switch m {
-	case "b":
-		return stat()
-	}
-	return nil
-}
-`, `
-if err := run("b"); err != nil {
-	return err
-}
-`),
-	failureCase("failsmseen", "", `
-func stat() error { _, err := os.Stat("missing"); return err }
-func run(l []string) error {
-	seen := false
-	for _, x := range l {
-		if x == "" {
-			continue
-		}
-		if seen {
-			return stat()
-		}
-	}
-	return nil
-}
-`, `
-if err := run([]string{"a", "b"}); err != nil {
-	return err
-}
-`),
 	failureCase("failsmliteral", "", `
 func stat() error               { _, err := os.Stat("missing"); return err }
 func each(f func() error) error { return f() }

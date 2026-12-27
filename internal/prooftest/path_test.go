@@ -2623,7 +2623,7 @@ func read(name string, resp *http.Response) error {
 }
 `},
 	{name: "statussetbefore", rule: report.RuleHTTPBodyLeak, code: `
-func demo() { get("http://localhost") }
+func demo() { get("http://localhost:1") } // no server uses this port
 
 func get(url string) error {
 	resp, err := http.Get(url)
@@ -2638,7 +2638,7 @@ func get(url string) error {
 }
 `},
 	{name: "statusaddress", rule: report.RuleHTTPBodyLeak, code: `
-func demo() { get("http://localhost") }
+func demo() { get("http://localhost:1") } // no server uses this port
 
 func get(url string) error {
 	resp, err := http.Get(url)
