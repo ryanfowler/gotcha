@@ -58,12 +58,22 @@ type outer struct{ *box }
 
 func call(f func()) { f() }
 
+var first, second = &box{}, &box{}
+
+func getBox(isNew bool) *box {
+	if isNew {
+		return &box{}
+	}
+	return first
+}
+
 func run(b *box) {
 	%s
 }
 
 func main() {
 	b := newBox(os.Args[0])
+	_ = b
 	%s
 }
 `
@@ -114,6 +124,23 @@ func TestOrderOfCalls(t *testing.T) {
 		{name: "methodgivenfirst", main: "var once sync.Once; once.Do(b.Close); b.Use()", deadlock: true},
 		{name: "methodgoroutine", main: "var wg sync.WaitGroup; wg.Go(func() { for !b.done.Load() {}; b.Use() }); b.Close(); wg.Wait()", deadlock: true},
 		{name: "interface", run: "var c interface{ Close() } = b; c.Close()", main: "run(b); b.Use(); b.Close()", deadlock: true},
+		// The two calls use different objects, or the same one with a different name.
+		{name: "twoobjects", main: "b.Close(); newBox(\"\").Use()"},
+		{name: "deferredother", main: "defer b.Close(); c := newBox(\"\"); c.Close(); b.Use()"},
+		{name: "goroutineother", main: "c := newBox(\"\"); go c.Close(); b.Use()"},
+		{name: "variables", main: "first.Close(); second.Use()"},
+		{name: "literalother", main: "c := newBox(\"\"); func() { c.Close() }(); b.Use()"},
+		{name: "loopnew", main: "for range 2 { c := newBox(\"\"); c.Use(); c.Close() }"},
+		{name: "loopbefore", main: "for range 2 { b.Use() }; b.Close()"},
+		{name: "alias", main: "c := b; c.Close(); b.Use()", deadlock: true},
+		{name: "loaded", main: "o := &outer{b}; o.box.Close(); b.Use()", deadlock: true},
+		{name: "copyouter", main: "o := &outer{b}; p := *o; p.Close(); o.Use()", deadlock: true},
+		{name: "sharedobject", main: "getBox(false).Close(); getBox(false).Use()", deadlock: true},
+		{name: "copyvalue", main: "b.Close(); c := &box{closed: b.closed}; c.done.Store(b.done.Load()); c.Use()", deadlock: true},
+		{name: "copyall", main: "b.Close(); c := *b; c.Use()", deadlock: true},
+		{name: "loopsame", main: "for range 2 { b.Use(); b.Close() }", deadlock: true},
+		{name: "loopprevious", main: "var c *box; for i := range 2 { if i > 0 { c.Use() }; c = newBox(\"\"); c.Close() }", deadlock: true},
+		{name: "loopkept", main: "var c *box; f := func() { println(c) }; for range 2 { d := c; c = newBox(\"\"); if d != nil { d.Use() }; c.Close(); f() }", deadlock: true},
 	}
 	files := map[string]string{"go.mod": "module example.com/demo\n\ngo 1.25\n"}
 	for _, tc := range cases {

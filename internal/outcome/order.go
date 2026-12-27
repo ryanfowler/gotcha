@@ -22,8 +22,9 @@ import (
 // maxOrdered is the number of ways through the calls to one instruction that the search compares.
 const maxOrdered = 16
 
-// runsOnlyAfter reports whether no run of the program does first before second.
-func (r *Results) runsOnlyAfter(first, second ssa.Instruction) bool {
+// runsOnlyAfter reports whether no run of the program does first before second. Both use the variable or the field at place, and only the runs
+// count in which they use one object.
+func (r *Results) runsOnlyAfter(place any, first, second ssa.Instruction) bool {
 	if r.pass.Pkg.Name() != "main" {
 		return false
 	}
@@ -32,14 +33,31 @@ func (r *Results) runsOnlyAfter(first, second ssa.Instruction) bool {
 	switch {
 	case len(a) > 0 && len(b) > 0:
 		return every(a, func(a []ssa.Instruction) bool {
-			return every(b, func(b []ssa.Instruction) bool { return isOnlyAfter(a, b) })
+			return every(b, func(b []ssa.Instruction) bool {
+				if isOnlyAfter(a, b, nil) {
+					return true
+				}
+				x, isKnown := r.objectAt(a)
+				y, isOther := r.objectAt(b)
+				return isKnown && isOther && (!x.is(y) || isOnlyAfter(a, b, x.made)) && !r.isMoved(place)
+			})
 		})
 	case len(a) > 0:
-		return every(a, func(way []ssa.Instruction) bool { return !r.runsBeside(way, second.Parent(), true) })
+		return every(a, func(way []ssa.Instruction) bool { return runsOnce(way) && !r.runsBeside(way, second.Parent(), true) })
 	case len(b) > 0:
-		return every(b, func(way []ssa.Instruction) bool { return !r.runsBeside(way, first.Parent(), false) })
+		return every(b, func(way []ssa.Instruction) bool { return runsOnce(way) && !r.runsBeside(way, first.Parent(), false) })
 	}
 	return false
+}
+
+// runsOnce reports whether each call of the way from the main function runs one time, in the goroutine of the main function.
+func runsOnce(way []ssa.Instruction) bool {
+	return every(way, func(at ssa.Instruction) bool { return !isStart(at) && !isInLoop(at.Block()) })
+}
+
+func isStart(at ssa.Instruction) bool {
+	_, ok := at.(*ssa.Go)
+	return ok
 }
 
 // runsBeside reports whether the program possibly runs fn after the last instruction of the way from the main function, or before it. The
@@ -147,37 +165,52 @@ func hasMethodOf(t types.Type, method *types.Func) bool {
 	return found == method
 }
 
-// isOnlyAfter is runsOnlyAfter for two ways from the main function, whose calls each run one time.
-func isOnlyAfter(a, b []ssa.Instruction) bool {
+// isOnlyAfter is runsOnlyAfter for two ways from the main function. If the ways use one object, made has the way to the instruction that makes
+// it. In a loop, this instruction makes a new object each time.
+func isOnlyAfter(a, b, made []ssa.Instruction) bool {
 	for i := range min(len(a), len(b)) {
+		if len(made) > i && a[i] == b[i] && a[i] == made[i] {
+			continue // one run of this call makes the object, and uses it
+		}
+		isNew := func(at ssa.Instruction) bool { return len(made) > i && at == made[i] }
 		if a[i] == b[i] {
-			continue // the same call
+			if engine.Reaches(a[i], a[i], isNew, nil) {
+				return false
+			}
+			made = nil // the function of the next call does not make the object
+			continue
+		}
+		if slices.ContainsFunc(a[i:], isStart) || slices.ContainsFunc(b[i:], isStart) {
+			return false // two goroutines
 		}
 		_, isDeferred := a[i].(*ssa.Defer)
 		_, isLast := b[i].(*ssa.Defer)
 		if isDeferred || isLast {
 			return isDeferred && !isLast // a deferred call runs at the end
 		}
-		return !comesBefore(a[i], b[i])
+		return !engine.Reaches(a[i], b[i], isNew, nil)
 	}
 	return true // the same instruction
 }
 
-// waysTo returns the calls from the main function that lead to instr, with instr as the last element. known is false if one of these
-// instructions possibly runs more than one time on its way, or if other code possibly runs instr.
+// waysTo returns the calls from the main function that lead to instr, with instr as the last element. known is false if other code possibly
+// runs instr.
 func (r *Results) waysTo(instr ssa.Instruction) (ways [][]ssa.Instruction, known bool) {
 	if ways, ok := r.ordered.Load(instr); ok {
 		return ways.([][]ssa.Instruction), ways.([][]ssa.Instruction) != nil
 	}
 	var add func(way []ssa.Instruction) bool
 	add = func(way []ssa.Instruction) bool {
-		at, fn := way[0], way[0].Parent()
-		if _, isStart := at.(*ssa.Go); isStart || len(way) > maxStack || isInLoop(at.Block()) {
+		fn := way[0].Parent()
+		if len(way) > maxStack {
 			return false
 		}
-		if fn.Name() == "main" && fn.Parent() == nil && fn.Signature.Recv() == nil {
+		if isMain(fn) {
 			ways = append(ways, way)
 			return len(ways) <= maxOrdered
+		}
+		if r.prog.IsUnused(fn) {
+			return true
 		}
 		calls, known := r.prog.CallsInMain(fn)
 		return known && every(calls, func(call ssa.CallInstruction) bool {
@@ -189,6 +222,10 @@ func (r *Results) waysTo(instr ssa.Instruction) (ways [][]ssa.Instruction, known
 	}
 	r.ordered.Store(instr, ways)
 	return ways, ways != nil
+}
+
+func isMain(fn *ssa.Function) bool {
+	return fn.Name() == "main" && fn.Parent() == nil && fn.Signature.Recv() == nil
 }
 
 func isInLoop(b *ssa.BasicBlock) bool {
