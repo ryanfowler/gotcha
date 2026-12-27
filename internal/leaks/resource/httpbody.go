@@ -7,6 +7,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -34,6 +35,30 @@ func CheckHTTPBodyLeaks(c *inspect.Checker) {
 	}
 }
 
+// emptyEdges returns the edges after which the field ContentLength of resp is 0. The body is then http.NoBody. The length -1 is not known.
+func emptyEdges(resp ssa.Value) (edges []inspect.Edge) {
+	isZero := func(v ssa.Value) bool {
+		n, known := inspect.IntConst(v)
+		return known && n == 0
+	}
+	for _, v := range inspect.LoadsOf(resp) {
+		for _, ref := range *v.Referrers() {
+			addr, ok := ref.(*ssa.FieldAddr)
+			if !ok {
+				continue
+			}
+			if field, ok := engine.FieldVar(addr); ok && field.Name() == "ContentLength" {
+				for _, use := range *addr.Referrers() {
+					if load, ok := use.(*ssa.UnOp); ok {
+						edges = append(edges, inspect.EqualEdges(load, true, isZero)...)
+					}
+				}
+			}
+		}
+	}
+	return edges
+}
+
 func checkHTTPRespCall(c *inspect.Checker, fn *ssa.Function, call *ssa.Call) {
 	got := inspect.Acquired(call)
 	var bodyVals []ssa.Value
@@ -53,6 +78,9 @@ func checkHTTPRespCall(c *inspect.Checker, fn *ssa.Function, call *ssa.Call) {
 		// No connection waits for a nil body or for http.NoBody.
 		got.Nothing = append(got.Nothing, inspect.NilCheckEdges(bv, true)...)
 		got.Nothing = append(got.Nothing, inspect.EqualEdges(bv, true, isNoBody)...)
+	}
+	if got.Value != nil {
+		got.Nothing = append(got.Nothing, emptyEdges(got.Value)...)
 	}
 	got.Nothing = append(got.Nothing, c.NotFoundEdges(call)...)
 	got.NoBody = !c.GetsObject(&call.Call)

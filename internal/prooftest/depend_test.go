@@ -334,7 +334,7 @@ func read(url string) error {
 	return resp.Body.Close()
 }
 `},
-	{name: "dependsh11", rule: report.RuleHTTPBodyLeak, code: `
+	{name: "dependsh11", code: `
 func demo() {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

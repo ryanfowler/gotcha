@@ -2,6 +2,7 @@ package inspect
 
 import (
 	"go/token"
+	"go/types"
 	"slices"
 	"strings"
 
@@ -26,17 +27,18 @@ const (
 // other actions of a must be known. a.Assumes then has the conditions that the code does not show, but that are necessary so that the response
 // keeps a connection until the code closes the body. If the code tells nothing about them, known is false. An example is a RoundTripper.
 func (c *Checker) InspectConnection(a *Acquisition) (known bool) {
-	_, known = c.inspectConnection(a)
+	_, known = c.inspectConnection(a, false)
 	return known
 }
 
-// inspectConnection is InspectConnection. conn.doubts has the conditions without those about conn.request.
-func (c *Checker) inspectConnection(a *Acquisition) (conn connection, known bool) {
+// inspectConnection is InspectConnection. conn.doubts has the conditions without those about conn.request. If forCallers is true, the
+// conditions are for each caller of the function, and not only for one run.
+func (c *Checker) inspectConnection(a *Acquisition, forCallers bool) (conn connection, known bool) {
 	conn, known = c.connectionOf(a.Call)
 	a.Assumes = append(a.Assumes, conn.doubts...)
 	switch {
 	case conn.request != nil:
-		c.inspectRequest(a, conn.request)
+		c.inspectRequest(a, conn.request, forCallers)
 	case conn.context != nil:
 		c.inspectRequestContext(a, conn.context, false)
 	}
@@ -114,7 +116,7 @@ type helperConnection struct {
 // connectionIn is InspectConnection for a function that gives the response of a to its callers. It returns the connection for them, or nil if
 // the code shows nothing.
 func (c *Checker) connectionIn(a *Acquisition) *helperConnection {
-	conn, known := c.inspectConnection(a)
+	conn, known := c.inspectConnection(a, true)
 	if !known {
 		return nil
 	}
@@ -162,9 +164,9 @@ func (a Acquisition) LeakingBody(fn *ssa.Function, bodies []ssa.Value) (ret *ssa
 }
 
 // inspectRequest adds to a the ends of the context of its request req, and the conditions about the request that the function does not show.
-func (c *Checker) inspectRequest(a *Acquisition, req ssa.Value) {
-	made := madeRequest(req)
-	if text, known := StringConst(made.method); !known || text == "HEAD" {
+func (c *Checker) inspectRequest(a *Acquisition, req ssa.Value, forCallers bool) {
+	made := madeRequest(req, 0)
+	if _, given := made.method.(*ssa.Parameter); given && forCallers || !c.canGetBody(made.method, made.user, 0) {
 		a.Assumes = append(a.Assumes, doubtMethod)
 	}
 	if !made.knowsContext {
@@ -194,27 +196,77 @@ func (c *Checker) inspectRequestContext(a *Acquisition, ctx ssa.Value, setsCance
 	case endsAfterLoop:
 		a.Assumes = append(a.Assumes, doubtLoop)
 	case possiblyEnds:
-		a.Assumes = append(a.Assumes, doubtContext)
+		if a.given == nil || !c.givesOutside(a.given) { // else a caller can give context.Background()
+			a.Assumes = append(a.Assumes, doubtContext)
+		}
 	}
+}
+
+// canGetBody reports whether a run gets to user, which uses the given method for a request, with a method whose response has a body. It is
+// false if code on the way possibly examines the method, as in if method != "HEAD" { return }.
+func (c *Checker) canGetBody(method ssa.Value, user ssa.Instruction, depth int) bool {
+	if text, known := StringConst(method); known {
+		return text != "HEAD"
+	}
+	p, ok := method.(*ssa.Parameter)
+	if !ok || depth == maxRequestDepth || isExamined(p, user) {
+		return false
+	}
+	calls, _ := c.Prog.CallsOf(p.Parent())
+	return c.givesOutside(p) || slices.ContainsFunc(calls, func(call ssa.CallInstruction) bool {
+		i, args := slices.Index(p.Parent().Params, p), call.Common().Args
+		return len(args) == len(p.Parent().Params) && c.canGetBody(args[i], call, depth+1)
+	})
+}
+
+// isExamined reports whether code other than user possibly examines the text p. An interface with the text is only for a message.
+func isExamined(p *ssa.Parameter, user ssa.Instruction) bool {
+	return slices.ContainsFunc(*p.Referrers(), func(ref ssa.Instruction) bool {
+		switch ref.(type) {
+		case *ssa.DebugRef, *ssa.MakeInterface:
+			return false
+		}
+		return ref != user
+	})
+}
+
+// givesOutside reports whether other packages can call the function of p, and thus give p each value. A method of an unexported type does not
+// count: the package possibly gives no object of the type to other packages.
+func (c *Checker) givesOutside(p *ssa.Parameter) bool {
+	obj, ok := p.Parent().Object().(*types.Func)
+	if !ok || !obj.Exported() || c.Pass.Pkg.Name() == "main" {
+		return false
+	}
+	recv := obj.Signature().Recv()
+	if recv == nil {
+		return true
+	}
+	t := types.Unalias(recv.Type())
+	if ptr, ok := t.(*types.Pointer); ok {
+		t = types.Unalias(ptr.Elem())
+	}
+	named, ok := t.(*types.Named)
+	return ok && named.Obj().Exported()
 }
 
 // requestParts is what the function of a request shows about it.
 type requestParts struct {
-	method       ssa.Value // nil if the function does not show it
-	context      ssa.Value // nil for a request without one
-	knowsContext bool      // false if the function does not show that the request has the context
-	setsCancel   bool      // code possibly assigns the field Cancel
+	method       ssa.Value       // nil if the function does not show it
+	user         ssa.Instruction // the call that gets the method
+	context      ssa.Value       // nil for a request without one
+	knowsContext bool            // false if the function does not show that the request has the context
+	setsCancel   bool            // code possibly assigns the field Cancel
 }
 
-// madeRequest examines how the function of req makes it: with a function of net/http, and then possibly a copy with a different context.
-func madeRequest(req ssa.Value) (made requestParts) {
+// madeRequest examines how the function of req makes it: with a function of net/http, or with a function of the package that does this, and
+// then possibly a copy with a different context.
+func madeRequest(req ssa.Value, depth int) (made requestParts) {
 	methodChanges := false
 	for range engine.MaxSteps {
 		req = loaded(req)
 		made.setsCancel = made.setsCancel || assigns(req, "Cancel", 0)
 		methodChanges = methodChanges || assigns(req, "Method", 0)
-		result, isResult := req.(*ssa.Extract)
-		if isResult {
+		if result, ok := req.(*ssa.Extract); ok {
 			req = result.Tuple
 		}
 		call, ok := req.(*ssa.Call)
@@ -236,6 +288,14 @@ func madeRequest(req ssa.Value) (made requestParts) {
 		case engine.SSAFuncIs(callee, "net/http.NewRequestWithContext"):
 			method, ctx = args[1], args[0]
 		default:
+			inner := constructedRequest(call, depth)
+			made.setsCancel = made.setsCancel || inner.setsCancel
+			if !methodChanges {
+				made.method, made.user = inner.method, call
+			}
+			if inner.knowsContext && !made.knowsContext {
+				made.context, made.knowsContext = inner.context, true
+			}
 			// Other code that gets a context and gives a request puts the context in it, or a context that ends with it.
 			if i := contextArg(args); i >= 0 && !made.knowsContext {
 				made.context = args[i]
@@ -243,12 +303,57 @@ func madeRequest(req ssa.Value) (made requestParts) {
 			return made
 		}
 		if !methodChanges {
-			made.method = method
+			made.method, made.user = method, call
 		}
 		if !made.knowsContext {
 			made.context, made.knowsContext = ctx, true
 		}
 		return made
+	}
+	return made
+}
+
+// constructedRequest is madeRequest for the request that call, a call of a function of the package, gives as its first result. The parts are
+// values of the caller:
+//
+//	func (a *api) newRequest(method, path string) (*http.Request, error) {
+//		return http.NewRequest(method, a.url+path, nil)
+//	}
+func constructedRequest(call *ssa.Call, depth int) (made requestParts) {
+	fn := call.Call.StaticCallee()
+	if fn == nil || len(fn.Blocks) == 0 || fn.Signature.Results().Len() == 0 || depth == maxRequestDepth {
+		return made
+	}
+	found := false
+	for _, v := range engine.NonNilResults(fn, 0) {
+		one := madeRequest(v, depth+1)
+		if found && one != made {
+			return requestParts{}
+		}
+		made, found = one, true
+	}
+	args := call.Call.Args
+	if p, ok := made.method.(*ssa.Parameter); ok {
+		// A function literal can also give a request that uses a parameter of the function around it.
+		if i := slices.Index(fn.Params, p); i >= 0 && !isExamined(p, made.user) {
+			made.method = args[i]
+		} else {
+			made.method = nil
+		}
+	}
+	made.user = call
+	switch ctx := made.context.(type) {
+	case nil:
+	case *ssa.Parameter:
+		if i := slices.Index(fn.Params, ctx); i >= 0 {
+			made.context = args[i]
+		} else {
+			made.knowsContext = false
+		}
+	case *ssa.Call:
+		made.knowsContext = made.knowsContext && IsContextFunc(ctx, "Background", "TODO")
+	default:
+		made.knowsContext = false // the function possibly ends it
 	}
 	return made
 }
@@ -273,6 +378,8 @@ func assigns(req ssa.Value, name string, depth int) bool {
 		switch x := ref.(type) {
 		case *ssa.DebugRef:
 			return false
+		case *ssa.Return:
+			return depth > 0 // the caller has the result as a different value
 		case *ssa.FieldAddr:
 			field, ok := engine.FieldVar(x)
 			return !ok || field.Name() == name && slices.ContainsFunc(*x.Referrers(), func(use ssa.Instruction) bool { return !engine.OnlyLoads(use) })
