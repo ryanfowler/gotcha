@@ -19,7 +19,7 @@ import (
 // findings. An explicit --diff-base="" is rejected as an error. The
 // function warn reports a path that does not exist, and a revision
 // without a merge base.
-func loadChangedFiles(changedFlag string, explicitChanged bool, diffBase string, explicitDiffBase bool, warn func(format string, args ...any)) (map[string]bool, error) {
+func loadChangedFiles(workDir, changedFlag string, explicitChanged bool, diffBase string, explicitDiffBase bool, warn func(format string, args ...any)) (map[string]bool, error) {
 	if explicitDiffBase && diffBase == "" {
 		return nil, fmt.Errorf("--diff-base must not be empty")
 	}
@@ -35,18 +35,19 @@ func loadChangedFiles(changedFlag string, explicitChanged bool, diffBase string,
 			if raw == "" {
 				continue
 			}
-			info, err := os.Stat(raw)
+			resolved := resolvePath(workDir, raw)
+			info, err := os.Stat(resolved)
 			if err == nil && info.IsDir() {
 				return nil, fmt.Errorf("--changed-files: %q is a directory, want a file path", raw)
 			}
 			if os.IsNotExist(err) {
 				warn("--changed-files path %q does not exist", raw)
 			}
-			files[normalizePath(raw)] = true
+			files[normalizePath(resolved)] = true
 		}
 	}
 	if diffBase != "" {
-		gitFiles, err := gitChangedFiles(diffBase, warn)
+		gitFiles, err := gitChangedFiles(workDir, diffBase, warn)
 		if err != nil {
 			return nil, err
 		}
@@ -61,11 +62,11 @@ func loadChangedFiles(changedFlag string, explicitChanged bool, diffBase string,
 // to diffBase (committed since the merge base with HEAD, staged,
 // unstaged, and untracked). If git finds no merge base, it warns and uses
 // diffBase itself.
-func gitChangedFiles(diffBase string, warn func(format string, args ...any)) ([]string, error) {
+func gitChangedFiles(workDir, diffBase string, warn func(format string, args ...any)) ([]string, error) {
 	if strings.HasPrefix(diffBase, "-") {
 		return nil, fmt.Errorf("invalid --diff-base %q: must not start with '-'", diffBase)
 	}
-	topOut, err := runGit("", "rev-parse", "--show-toplevel")
+	topOut, err := runGit(workDir, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return nil, fmt.Errorf("diff-base: %w", err)
 	}

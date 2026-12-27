@@ -267,7 +267,7 @@ func TestRunReleasesFiles(t *testing.T) {
 		"broken/broken.go": "package broken\n\nimport \"example.com/m/dep\"\n\nvar X int = dep.Spawn\n",
 	})
 	s := testSuite(t, report.RuleGoroutineRace)
-	l, err := load(t.Context(), []string{"./dep", "./app"}, false, "")
+	l, err := load(t.Context(), "", []string{"./dep", "./app"}, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,6 +337,8 @@ func Empty() *store.Store { return &store.Store{} }
 	const proven = report.RuleRequestRace + " (*Store).ServeHTTP " + report.ConfidenceProven
 	const outlier, lazy = report.RuleUnlockedOutlier + " (*Log).Configure:Log.n", report.RuleLazyInitRace + " (*Store).ServeHTTP"
 	cache := t.TempDir() // the cases share the results of the standard library
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOFLAGS", "")
 	for _, tc := range []struct {
 		name, other string // other is the source of a package, or ""
 		broken      bool
@@ -347,6 +349,7 @@ func Empty() *store.Store { return &store.Store{} }
 		{name: "a package with an error", other: other + "\nvar x int = shared\n", broken: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			files := map[string]string{
 				"store/store.go": `package store
 
@@ -400,10 +403,14 @@ func main() {
 			if tc.other != "" {
 				files["other/other.go"] = tc.other
 			}
-			testModule(t, files)
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "go.mod"), "module example.com/m\n\ngo 1.24\n")
+			for name, src := range files {
+				writeFile(t, filepath.Join(dir, name), src)
+			}
 			s := testSuite(t, report.RuleUnlockedOutlier, report.RuleLazyInitRace, report.RuleRequestRace)
 			for _, run := range []string{"first run", "run with the cache"} {
-				rep, broken, err := Run(t.Context(), s, []string{"./..."}, Options{Jobs: 4, CacheDir: cache})
+				rep, broken, err := Run(t.Context(), s, []string{"./..."}, Options{Dir: dir, Jobs: 4, CacheDir: cache})
 				if err != nil || (broken != nil) != tc.broken {
 					t.Fatalf("%s: err = %v, broken = %v", run, err, broken)
 				}
@@ -441,7 +448,7 @@ func TestParseOrderDeterministic(t *testing.T) {
 	}
 	testModule(t, files)
 
-	l, err := load(t.Context(), []string{"./p"}, false, "")
+	l, err := load(t.Context(), "", []string{"./p"}, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}

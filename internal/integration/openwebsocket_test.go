@@ -9,6 +9,7 @@ import (
 
 // TestOpenWebSocketSetting tests a WebSocket in a different package than the code that sends the cookie.
 func TestOpenWebSocketSetting(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, login string // the statement that sends the cookie
 		mode        string // a function that login uses
@@ -20,7 +21,8 @@ func TestOpenWebSocketSetting(t *testing.T) {
 		{name: "function", login: `http.SetCookie(w, &http.Cookie{Name: "session", SameSite: mode()})`, mode: "func mode() http.SameSite { return http.SameSiteStrictMode }"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			clitest.Module(t, map[string]string{
+			t.Parallel()
+			dir := clitest.WriteModule(t, map[string]string{
 				"go.mod":           "module example.com/demo\n\ngo 1.24\n\nrequire github.com/gorilla/websocket v1.5.0\n\nreplace github.com/gorilla/websocket => ./websocket\n",
 				"websocket/go.mod": "module github.com/gorilla/websocket\n\ngo 1.24\n",
 				"websocket/websocket.go": `package websocket
@@ -72,7 +74,7 @@ func main() {
 }
 `,
 			})
-			rep := clitest.JSONReport(t, "--enable="+report.RuleOpenWebSocket, "./...")
+			rep := clitest.JSONReportIn(t, dir, "--enable="+report.RuleOpenWebSocket, "./...")
 			if len(rep.Findings) != tc.found {
 				t.Errorf("got %d findings, want %d:\n%+v", len(rep.Findings), tc.found, rep.Findings)
 			}
@@ -82,6 +84,7 @@ func main() {
 
 // TestOpenWebSocketSessions tests the default options of the sessions of gorilla, which depend on the version.
 func TestOpenWebSocketSessions(t *testing.T) {
+	t.Parallel()
 	const partitioned = "Partitioned bool"
 	for _, tc := range []struct {
 		name, field string // a field of sessions.Options
@@ -98,7 +101,8 @@ func TestOpenWebSocketSessions(t *testing.T) {
 		{name: "lax", field: partitioned, options: "store.Options.SameSite = http.SameSiteLaxMode"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			clitest.Module(t, map[string]string{
+			t.Parallel()
+			dir := clitest.WriteModule(t, map[string]string{
 				"go.mod": "module example.com/demo\n\ngo 1.24\n\nrequire (\n\tgithub.com/coder/websocket v1.8.0\n\tgithub.com/gorilla/sessions v1.4.0\n)\n\n" +
 					"replace github.com/coder/websocket => ./websocket\n\nreplace github.com/gorilla/sessions => ./sessions\n",
 				"websocket/go.mod": "module github.com/coder/websocket\n\ngo 1.24\n",
@@ -160,7 +164,7 @@ func main() {
 }
 `,
 			})
-			rep := clitest.JSONReport(t, "--enable="+report.RuleOpenWebSocket, "./...")
+			rep := clitest.JSONReportIn(t, dir, "--enable="+report.RuleOpenWebSocket, "./...")
 			if len(rep.Findings) != tc.found {
 				t.Errorf("got %d findings, want %d:\n%+v", len(rep.Findings), tc.found, rep.Findings)
 			}

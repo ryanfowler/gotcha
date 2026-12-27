@@ -1953,6 +1953,14 @@ The analysis changed in these ways:
   are related to its error. The search knows the object in a package variable that no code replaces, such as `io.Discard`.
 - Each form that the search does not know gives `likely`. The 309 findings of the corpus stay, but only 85 of them are `proven`, and not
   106: 22 proofs had no sure run, and one proof is new. Some of the 22 are real defects that the search cannot show yet.
+- The search does less work that no rule uses, with the same findings. In comparison with the older proofs, it needs about 6 % more CPU
+  time on badger, 3 % more on pebble, and 37 % less on sqlite.
+- The search knows a function or an object that the code keeps in a field of a local struct, also for a method value. This removes three
+  forms of false proofs.
+- `json.Unmarshal` and similar functions can fail for a text from a file, a server, or a command, because this text can be wrong. The
+  function must not change or examine the text before. One finding of the corpus is `proven` again (syncthing), so 86 are now `proven`.
+- The search sees which function a field or a variable has after a helper, a function literal, or a copy of the pointer changes it. If
+  this function always fails, the call cannot succeed.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

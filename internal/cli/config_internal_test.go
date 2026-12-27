@@ -99,7 +99,7 @@ func TestCachePath(t *testing.T) {
 		}
 		set := visitedFlags(fs)
 		o.cacheExplicit = set["cache"]
-		lc, err := loadConfig(filepath.Join(dir, defaultConfigName), true)
+		lc, err := loadConfig("", filepath.Join(dir, defaultConfigName), true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -152,7 +152,7 @@ func TestDiffBaseWithoutMergeBase(t *testing.T) {
 
 	var warnings []string
 	warn := func(format string, args ...any) { warnings = append(warnings, format) }
-	files, err := gitChangedFiles("base", warn)
+	files, err := gitChangedFiles("", "base", warn)
 	if err != nil || len(files) != 1 || files[0] != filepath.Join(dir, "new.go") || len(warnings) != 1 {
 		t.Errorf("files = %q, error = %v, warnings = %q; want new.go and one warning", files, err, warnings)
 	}
@@ -164,11 +164,11 @@ func TestDiffBaseWithoutMergeBase(t *testing.T) {
 
 	// With a merge base, there is no warning.
 	warnings = nil
-	if _, err := gitChangedFiles("HEAD", warn); err != nil || len(warnings) != 0 {
+	if _, err := gitChangedFiles("", "HEAD", warn); err != nil || len(warnings) != 0 {
 		t.Errorf("HEAD: error = %v, warnings = %q", err, warnings)
 	}
 	// An error names the git command. For a wrong revision, it is the only message.
-	if _, err := gitChangedFiles("no-such-ref", warn); err == nil || !strings.Contains(err.Error(), "git diff: ") || len(warnings) != 0 {
+	if _, err := gitChangedFiles("", "no-such-ref", warn); err == nil || !strings.Contains(err.Error(), "git diff: ") || len(warnings) != 0 {
 		t.Errorf("no-such-ref: error = %v, warnings = %q", err, warnings)
 	}
 }
