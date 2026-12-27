@@ -201,7 +201,7 @@ func (s *sources) partOf(x *ssa.Slice, outside func(ssa.Value) bool) bool {
 	}
 	low, isLowKnown := boundOf(x.Low)
 	high, isHighKnown := boundOf(x.High)
-	if !isLowKnown || !isHighKnown || low > maxText {
+	if !isLowKnown || !isHighKnown || low < 0 || low > maxText {
 		return false
 	}
 	if x.High != nil && high >= 0 && (s.text == eachText || int64(len(*s.text)) != high-low) {

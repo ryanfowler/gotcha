@@ -12,6 +12,7 @@ func textCases() (cases []pathCase) {
 	const (
 		base = `base := name[strings.LastIndex(name, "/")+1:]; `
 		scan = `s := bufio.NewScanner(strings.NewReader(name)); s.Scan(); `
+		rest = `data := []byte("ab"); n, _ := strings.NewReader(name).Read(data); `
 		read = `line, _ := bufio.NewReader(strings.NewReader(name)).ReadString('\n'); `
 	)
 	for i, c := range []struct{ before, cond, name string }{
@@ -34,6 +35,10 @@ func textCases() (cases []pathCase) {
 		{``, `filepath.Base(name) == ""`, ""},
 		{scan, `strings.Contains(s.Text(), "\n")`, ""},
 		{read, `line == "a"`, ""},
+		// The place comes from a function that reads.
+		{rest, `string(data[n:]) == "x"`, ""},
+		{rest, `len(data[n:]) == 9`, ""},
+		{rest, `n < len(data) && data[n:][0] == 'x'`, ""},
 		{``, `strings.HasPrefix(strings.TrimSpace(name), " ")`, ""},
 		{``, `strings.TrimSpace(name) == " "`, ""},
 		{``, `strings.Contains(strings.ToLower(name), "A")`, ""},
