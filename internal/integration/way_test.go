@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"fmt"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -126,6 +127,86 @@ func (sv *server) limit(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+}
+
+// TestWayThroughPackages checks that gotcha decides the conditions on a way through two packages, also if the cache has the results of a package
+// from a run in which no code asked for them.
+func TestWayThroughPackages(t *testing.T) {
+	const before, after = `package main
+
+import "example.com/demo/store"
+
+func main() { println(store.New()) }
+`, `package main
+
+import (
+	"net/http"
+
+	"example.com/demo/store"
+)
+
+type server struct{ s *store.Store }
+
+func (sv *server) serve(w http.ResponseWriter, r *http.Request) {
+	sv.s.Limit++
+	sv.s.Hit()
+	sv.s.Miss()
+	sv.s.Print()
+}
+
+func main() {
+	sv := &server{store.New()}
+	http.HandleFunc("/", sv.serve)
+	http.ListenAndServe("localhost:0", nil)
+}
+`
+	dir := clitest.Module(t, map[string]string{"main.go": before, "store/store.go": `package store
+
+import (
+	"fmt"
+	"os"
+)
+
+type Store struct {
+	Limit        int
+	hits, misses int
+	off          bool
+}
+
+func New() *Store { return &Store{} }
+
+func (s *Store) Hit() {
+	if os.Getenv("HITS") != "" {
+		s.hits++
+	}
+}
+
+func (s *Store) Miss() {
+	if s.off { // no code sets it
+		s.misses++
+	}
+}
+
+func (s *Store) Print() {
+	if os.Getenv("PRINT") != "" {
+		fmt.Println(s.Limit)
+	}
+}
+`})
+	cache := "--cache-dir=" + t.TempDir()
+	if f := clitest.JSONReport(t, "--enable=request-race", cache, "./...").Findings; len(f) > 0 {
+		t.Fatalf("a finding in a program without requests: %+v", f)
+	}
+	clitest.Write(t, filepath.Join(dir, "main.go"), after)
+	for _, flag := range []string{cache, cache, "--cache=false"} {
+		var got []string
+		for _, f := range clitest.JSONReport(t, "--enable=request-race", flag, "./...").Findings {
+			got = append(got, fmt.Sprintf("%s:%d %s", filepath.Base(f.File), f.Line, f.Confidence))
+		}
+		if want := []string{"main.go:12 proven", "store.go:18 proven"}; !slices.Equal(got, want) {
+			t.Errorf("%s: got %q, want %q", flag, got, want)
+		}
 	}
 }
 

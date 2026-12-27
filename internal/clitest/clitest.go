@@ -9,10 +9,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/cli"
+	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -111,7 +113,18 @@ func JSONReportIn(t *testing.T, dir string, args ...string) report.Report {
 	if err := json.Unmarshal([]byte(out), &rep); err != nil {
 		t.Fatalf("%v\n%s%s", err, out, errOut)
 	}
+	CheckDecided(t, rep.Findings)
 	return rep
+}
+
+// CheckDecided checks that each assumption of the findings is a reason to doubt them, and not a question that no code examined.
+func CheckDecided(t *testing.T, findings []report.Finding) {
+	t.Helper()
+	for _, f := range findings {
+		if f.Confidence != report.ConfidenceUnsupported && slices.ContainsFunc(f.Assumptions, reach.IsOpen) {
+			t.Errorf("%s:%d: no code decided an assumption of the finding: %q", f.File, f.Line, f.Assumptions)
+		}
+	}
 }
 
 // Git runs a git command in dir and returns its combined output, failing the

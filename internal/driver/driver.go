@@ -90,32 +90,22 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 
 	skipped := l.bad
 	var typeErrors []string
-	var findings []claim.Finding
-	var matrices []report.LockMatrixReport
-	var summaries []*reach.Summary
-	analyzed := 0
+	var res results
+	var r *run
 	if len(l.good) > 0 {
 		o.Progress.Stage("analyzing packages")
 		c := openCache(o.CacheDir, s, tags, start)
-		nodes, err := analyze(ctx, s, l.good, c, o)
-		if err != nil {
+		if r, err = analyze(ctx, s, l.good, c, o); err != nil {
 			return nil, nil, err
 		}
 		c.prune(time.Now())
-		for _, n := range nodes {
+		for _, n := range r.roots {
 			if n.pkgErr != nil {
 				skipped = append(skipped, n.pkg.ID)
 				typeErrors = append(typeErrors, n.pkgErr.Error())
-				continue
-			}
-			analyzed++
-			findings = append(findings, n.Findings...)
-			matrices = append(matrices, n.Matrices...)
-			if n.Reach != nil {
-				n.Reach.Needs = importsOfModule(n.pkg)
-				summaries = append(summaries, n.Reach)
 			}
 		}
+		res = r.results()
 	}
 
 	finish := s.Finish
@@ -126,11 +116,25 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 			msgs = append([]string{text}, msgs...)
 		}
 		broken = fmt.Errorf("packages with errors: %s\n%s", strings.Join(skipped, ", "), strings.Join(msgs, "\n"))
-		if analyzed == 0 {
+		if res.packages == 0 {
 			return nil, broken, nil
 		}
 	}
-	settled := finish(findings, summaries)
+	settled := finish(res.findings, res.summaries)
+	for range maxRounds {
+		asked := s.Undecided(settled, res.findings, res.summaries)
+		if len(asked) == 0 {
+			break
+		}
+		if isNew, err := r.decide(ctx, asked); err != nil {
+			return nil, nil, err
+		} else if !isNew {
+			break
+		}
+		res = r.results()
+		settled = finish(res.findings, res.summaries)
+	}
+	matrices := res.matrices
 	unsupported := 0
 	if !o.Unsupported {
 		all := len(settled)
@@ -142,6 +146,33 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 	})
 	rep = report.NewReport(report.Prepare(settled), matrices, sourceRoot(l.all, o.Dir))
 	rep.Unsupported = unsupported
-	rep.Packages = analyzed
+	rep.Packages = res.packages
 	return rep, broken, nil
+}
+
+// maxRounds is the number of times that Run decides the doubts of its findings. The answers can show other runs with other doubts.
+const maxRounds = 8
+
+// results has the results of the packages without errors.
+type results struct {
+	packages  int
+	findings  []claim.Finding
+	matrices  []report.LockMatrixReport
+	summaries []*reach.Summary
+}
+
+func (r *run) results() (res results) {
+	for _, n := range r.roots {
+		if n.pkgErr != nil {
+			continue
+		}
+		res.packages++
+		res.findings = append(res.findings, n.Findings...)
+		res.matrices = append(res.matrices, n.Matrices...)
+		if n.Reach != nil {
+			n.Reach.Needs = importsOfModule(n.pkg)
+			res.summaries = append(res.summaries, n.Reach)
+		}
+	}
+	return res
 }

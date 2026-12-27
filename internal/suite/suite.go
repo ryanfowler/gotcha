@@ -304,13 +304,19 @@ func (s *Suite) FinishPartial(findings []claim.Finding, summaries []*reach.Summa
 	return s.finish(findings, reach.JoinPartial(summaries))
 }
 
+// Undecided returns the doubts that can change one of the findings settled, the result of Finish or FinishPartial for the other arguments,
+// and that no code decided yet. Examine decides them in a new analysis of the packages for which reach.Summary.IsAsked is true.
+func (s *Suite) Undecided(settled []report.Finding, findings []claim.Finding, summaries []*reach.Summary) map[string]bool {
+	return reach.Undecided(summaries, settled, func(p *reach.Program) { s.finish(findings, p) })
+}
+
 // Examine completes the summary of a package after its analysis, when the program still has the code of the package. findings are those of
-// the package. See reach.Summary.Examine.
-func (s *Suite) Examine(findings []claim.Finding, summary *reach.Summary) {
+// the package, and asked has the doubts to decide in all cases. See reach.Summary.Examine.
+func (s *Suite) Examine(findings []claim.Finding, summary *reach.Summary, asked map[string]bool) {
 	if !s.usesRuns() {
 		return
 	}
-	summary.Examine(findings, func(p *reach.Program) { s.finish(findings, p) })
+	summary.Examine(findings, asked, func(p *reach.Program) { s.finish(findings, p) })
 }
 
 // usesRuns reports whether a selected rule asks which runs of the program make two accesses at the same time.

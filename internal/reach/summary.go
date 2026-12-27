@@ -15,6 +15,7 @@
 package reach
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -189,9 +190,9 @@ type entry struct {
 	// gated is true if one of them possibly holds a lock; see Program.gate.
 	gated bool
 	// at names the calls of the doubt for Summary.Examine: the start of the goroutine Func, or the known calls of the handler Func.
-	at        []int
-	isDecided bool // see call.isDecided
-	index     int  // in Summary.Entries, for summarizer.enter
+	at    []int
+	Open  bool `json:"od,omitempty"` // see call.Open
+	index int  // in Summary.Entries, for summarizer.enter
 }
 
 // caller names a function, or a method of an interface.
@@ -226,9 +227,9 @@ type call struct {
 	// makes the call.
 	Doubt string `json:"d,omitempty"`
 	Dead  bool   `json:"x,omitempty"`
-	at    int    // names the instruction for Summary.Examine, or is 0
-	// isDecided is true if Doubt is the answer of package outcome.
-	isDecided bool
+	// Open is true if Doubt is not an answer of package outcome, but only possible; see Summary.Examine.
+	Open bool `json:"od,omitempty"`
+	at   int  // names the instruction for Summary.Examine, or is 0
 	// Args holds the objects that the call passes, by the index of the
 	// parameter. A nil entry is an object that has no name in the caller.
 	Args []*claim.Object `json:"a,omitempty"`
@@ -337,8 +338,8 @@ type use struct {
 	// completedBy.
 	completes string
 	// at is the index in data.instrs of the instruction that makes the use.
-	at        int
-	isDecided bool // see call.isDecided
+	at   int
+	Open bool `json:"od,omitempty"` // see call.Open
 	// unset holds the variables that are nil when a lazy write runs.
 	unset []string
 	// pkg is the package path of the summary that recorded this use (populated
@@ -375,28 +376,92 @@ func (s *Summary) Ignore(covered func(file string, line int, rule string) bool) 
 // Examine adds the doubts to the summary: the conditions on the ways to the calls and to the uses of data. findings are those of the
 // package, and finish must look for the findings of a program that has only this package.
 //
-// An answer for each call needs too much time. Thus each call under a condition first has a possible doubt. Examine asks package outcome only
-// about the doubts on the runs of a possible finding, until such runs have no other ones. A different package can register the handlers of
-// this one, thus Examine also asks about the doubts on the runs of a request. The other runs that go through several packages keep their
-// possible doubts.
+// An answer for each call needs too much time. Thus each call under a condition first has a doubt that is not decided. Examine asks package
+// outcome only about the doubts on the runs of a possible finding, until such runs have no other ones, and about the doubts in asked. Only
+// the complete program shows the runs that go through several packages: Undecided then tells which doubts matter for its findings.
 //
 // A summary without a call of Examine has no doubts, and is thus only for rules that do not use them. The summary keeps the code of the
 // package until Examine returns.
-func (s *Summary) Examine(findings []claim.Finding, finish func(p *Program)) {
+func (s *Summary) Examine(findings []claim.Finding, asked map[string]bool, finish func(p *Program)) {
 	doubts := s.doubts
 	if s.doubts = nil; doubts == nil {
 		return
 	}
 	doubts.markDoubts(s.relevant(findings))
-	doubts.decideDoubts(doubts.requestDoubts())
+	doubts.decideDoubts(asked)
 	if len(s.Entries) == 0 {
 		return // no run starts in this package
 	}
 	for range maxRounds {
 		p := JoinPartial([]*Summary{s})
-		p.asked, p.leading = make(map[string]bool), make(map[string]bool)
-		if finish(p); !doubts.decideDoubts(p.asked) {
+		p.questions = &questions{asked: make(map[string]bool), leading: make(map[string]bool)}
+		if finish(p); !doubts.decideDoubts(p.questions.asked) {
 			return
+		}
+	}
+}
+
+// questions collects the doubts on the runs of possible findings; see Program.ask.
+type questions struct {
+	about   map[string]bool // only the runs with one of these doubts count, or nil for all runs
+	asked   map[string]bool
+	leading map[string]bool // the functions whose runs asked has
+}
+
+// Undecided returns the doubts that no code decided yet, and that can change one of the findings of the program with the summaries. finish
+// must look for these findings again. The packages of the doubts then need a new analysis with them; see Examine.
+func Undecided(summaries []*Summary, findings []report.Finding, finish func(p *Program)) map[string]bool {
+	all, open := make(map[string]bool), make(map[string]bool)
+	for _, s := range summaries {
+		s.eachDoubt(func(doubt string, isOpen bool) {
+			all[doubt] = true
+			open[doubt] = open[doubt] || isOpen
+		})
+	}
+	about := make(map[string]bool)
+	for _, f := range findings {
+		if f.Confidence != report.ConfidenceUnsupported {
+			for _, assumption := range f.Assumptions {
+				if all[assumption] {
+					about[assumption] = true
+				}
+			}
+		}
+	}
+	if len(about) == 0 {
+		return nil
+	}
+	p := JoinPartial(summaries)
+	p.questions = &questions{about: about, asked: make(map[string]bool), leading: make(map[string]bool)}
+	finish(p)
+	maps.DeleteFunc(p.questions.asked, func(doubt string, _ bool) bool { return !open[doubt] })
+	return p.questions.asked
+}
+
+// IsAsked reports whether the summary has one of the doubts in asked, and no code decided it yet.
+func (s *Summary) IsAsked(asked map[string]bool) bool {
+	found := false
+	s.eachDoubt(func(doubt string, isOpen bool) { found = found || isOpen && asked[doubt] })
+	return found
+}
+
+// eachDoubt calls visit for each doubt of the summary. isOpen is true if no code decided it.
+func (s *Summary) eachDoubt(visit func(doubt string, isOpen bool)) {
+	for _, c := range s.Calls {
+		if c.Doubt != "" {
+			visit(c.Doubt, c.Open)
+		}
+	}
+	for _, e := range s.Entries {
+		if e.Doubt != "" {
+			visit(e.Doubt, e.Open)
+		}
+	}
+	for _, d := range s.Data {
+		for _, u := range d.Uses {
+			if u.Doubt != "" {
+				visit(u.Doubt, u.Open)
+			}
 		}
 	}
 }
