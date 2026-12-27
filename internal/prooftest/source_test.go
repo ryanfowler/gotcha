@@ -44,6 +44,11 @@ func (t *task) stop() { t.on = false }`),
 	needsOn("srclength", "race", `t.list = append(t.list, 1); t.on = len(t.list) > 0`, ""),
 	needsOn("srcrange", "race", `for range 2 { for range t.names { t.on = true } }`, ""),
 	needsOn("srclist", "race", `t.list = append(t.list, 1); for range 2 { for range t.list { t.on = true } }`, ""),
+	needsOn("srclistempty", "", `for range t.list { t.on = true }`, ""),
+	needsOn("srclistsize", "", `if len(t.list) > 0 { t.on = true }`, ""),
+	needsOn("srclistglobal", "", `for range items { t.on = true }`, `var items []string`),
+	needsOn("srclistbefore", "race", `if len(t.list) == 0 { t.on = true }`, ""),
+	needsOn("srclistdecoded", "race", `json.Unmarshal([]byte("[1]"), &items); for range items { t.on = true }`, `var items []int`),
 	needsOn("srccopy", "race", `*t = task{on: true, names: t.names}`, ""),
 	[]pathCase{
 		// The only store of the value is after the race.

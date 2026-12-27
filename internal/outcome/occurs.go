@@ -757,6 +757,9 @@ func (s *sources) setBefore(object *ssa.Alloc, addr *ssa.FieldAddr, load ssa.Val
 	if !ok {
 		return give(Unclear)
 	}
+	if u := s.r.uses(); len(u.stores[key]) == 0 && !u.given[key] && !u.isDecoded(key) && !s.setsOutside(key, load) {
+		return s.stored(key, load, want) // each object has the zero value
+	}
 	// A different function can also set the field between the store and the load, thus each store must give such a value.
 	found, isSet := give(Possible), false
 	for _, store := range s.r.uses().stores[key] {
@@ -1249,6 +1252,9 @@ func (s *sources) length(v ssa.Value, want []test) source {
 		return found
 	}
 	if place := loadedPlace(v); place != nil && fits(constant.MakeInt64(1), want) == Possible {
+		if fits(constant.MakeInt64(0), want) != Possible && s.isNeverSet(v) {
+			return give(Impossible)
+		}
 		found := give(Unclear)
 		for _, put := range s.r.uses().puts[place] {
 			value := s.passable(put)
@@ -1275,6 +1281,12 @@ func (s *sources) length(v ssa.Value, want []test) source {
 		}
 	}
 	return give(Unclear)
+}
+
+// isNeverSet reports whether list is the value of a field or a variable that is always nil, because no code sets it.
+func (s *sources) isNeverSet(list ssa.Value) bool {
+	place := loadedPlace(list)
+	return place != nil && len(s.r.uses().stores[place]) == 0 && s.value(list, []test{{op: token.NEQ}}).can == Impossible
 }
 
 // splits reports whether v is a list from strings.Split, which always has an element if the separator is not empty.
