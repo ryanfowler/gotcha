@@ -1999,6 +1999,8 @@ The analysis changed in these ways:
   prometheus, and 0.9% fewer for gotcha.
 - gotcha knows that the list from a function of the package can have an element: it looks for a run of the function that gives one. The two
   leaks in prometheus stay `likely`, because the list needs a text that the function `ulid.ParseStrict` accepts, and gotcha cannot name one.
+- Two conditions about the length of one list fit together if one length fulfills both, such as `len(items) > 10` before a loop over `items`.
+  gotcha also knows the length of a list such as `[]string{a, b}`, and the lists that the callers of a function give it.
 - A function such as `strconv.Atoi` can fail for each text with some constant part, such as `"x" + name`. The code after it has no proof
   then: gotcha calls the function with sample texts for the parts that it does not know.
 - `write-under-rlock` also reports a function that reads a field and then writes it

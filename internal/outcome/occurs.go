@@ -125,6 +125,8 @@ type sources struct {
 	needs  []Source // of the conditions of the way
 	// earlier has what the way knows about the other results of a call.
 	earlier []sibling
+	// ofLength tells that outside is about the length of a list, and not about its elements.
+	ofLength bool
 }
 
 // stack has the calls through which the search came to the function fn. The parameters of fn then have the values of the call. The same calls
@@ -584,11 +586,24 @@ func (s *sources) parameter(x *ssa.Parameter, want []test) source {
 	if !known && !(s.getsOutside(x) && s.from(x)) {
 		return give(Unclear)
 	}
-	found := give(Possible)
-	if !known {
-		found = anyOf(x.Type(), want)
+	given := func(h held) source { return s.given(h, want) }
+	if known {
+		return s.eachCall(x, calls, given)
 	}
-	none := true
+	found := anyOf(x.Type(), want)
+	if len(calls) > 0 {
+		all := s.eachCall(x, calls, given)
+		all.can = min(max(all.can, Unclear), found.can)
+		return all
+	}
+	return found
+}
+
+// eachCall tells if each of the calls gives the parameter x of its function an argument for which canBe is Possible. It is Impossible if no
+// call does.
+func (s *sources) eachCall(x *ssa.Parameter, calls []ssa.CallInstruction, canBe func(h held) source) source {
+	fn := x.Parent()
+	found, none := give(Possible), true
 	for _, call := range calls {
 		if len(call.Common().Args) != len(fn.Params) {
 			return give(Unclear)
@@ -597,7 +612,7 @@ func (s *sources) parameter(x *ssa.Parameter, want []test) source {
 		if arg == ssa.Value(x) {
 			continue // the function calls itself
 		}
-		value := s.given(held{arg, call, s.startOf(call.Parent())}, want)
+		value := canBe(held{arg, call, s.startOf(call.Parent())})
 		none = none && value.can == Impossible
 		if len(calls) == 1 {
 			found.premises = value.premises
@@ -606,7 +621,7 @@ func (s *sources) parameter(x *ssa.Parameter, want []test) source {
 			found.needs = slices.Concat(found.needs, value.needs)
 		}
 	}
-	if known && none {
+	if none {
 		return give(Impossible)
 	}
 	return found
@@ -1408,8 +1423,12 @@ func (s *sources) length(v ssa.Value, want []test) source {
 	if call, ok := v.(*ssa.Call); ok && isAlwaysEmpty(call) {
 		return give(fits(constant.MakeInt64(0), want))
 	}
+	if list, ok := v.(*ssa.Slice); ok && hasElement(list) {
+		array := engine.Deref(list.X.Type()).Underlying().(*types.Array)
+		return give(fits(constant.MakeInt64(array.Len()), want)) // []string{"a", "b"}
+	}
 	before := len(s.needs)
-	if s.outside(v) {
+	if s.aboutLength(func() bool { return s.outside(v) }) {
 		if fits(constant.MakeInt64(0), want) != Possible || !slices.ContainsFunc(s.needs[before:], isProgramName) {
 			return anyOf(types.Typ[types.Uint], want)
 		}
@@ -1449,6 +1468,9 @@ func (s *sources) length(v ssa.Value, want []test) source {
 			found = found.or(value)
 		}
 		for _, store := range s.r.uses().stores[place] {
+			if list, ok := store.Val.(*ssa.Slice); ok && s.length(list, want).can != Possible {
+				continue
+			}
 			if hasElement(store.Val) {
 				value := s.passable(store)
 				value.needs = append(slices.Clone(value.needs), Source{store, true})
@@ -1457,9 +1479,8 @@ func (s *sources) length(v ssa.Value, want []test) source {
 		}
 		return found
 	}
-	if list, ok := v.(*ssa.Slice); ok && hasElement(list) {
-		array := engine.Deref(list.X.Type()).Underlying().(*types.Array)
-		return give(fits(constant.MakeInt64(array.Len()), want)) // []string{"a", "b"}
+	if x, ok := v.(*ssa.Parameter); ok {
+		return s.lengthOfParameter(x, want)
 	}
 	if call, index := resultOf(v); call != nil {
 		if callees := s.calleesOf(call); len(callees) > 0 {
@@ -1493,6 +1514,31 @@ func (s *sources) lengthAt(h held, want []test) source {
 		}
 		return s.length(h.v, want)
 	})
+}
+
+// aboutLength runs f with a question about the length of a list.
+func (s *sources) aboutLength(f func() bool) bool {
+	before := s.ofLength
+	s.ofLength = true
+	defer func() { s.ofLength = before }()
+	return f()
+}
+
+func isArray(t types.Type) bool {
+	_, ok := t.Underlying().(*types.Array)
+	return ok
+}
+
+// lengthOfParameter is length for a parameter, if the search does not know which call is on the way.
+func (s *sources) lengthOfParameter(x *ssa.Parameter, want []test) source {
+	key := asked{v: x, want: "length"}
+	calls, known := s.callsOf(x.Parent())
+	if !known || s.active[key] {
+		return give(Unclear)
+	}
+	s.active[key] = true
+	defer delete(s.active, key)
+	return s.eachCall(x, calls, func(h held) source { return s.lengthAt(h, want) })
 }
 
 // isNeverSet reports whether list is the value of a field or a variable that is always nil, because no code sets it. It looks for no way,
@@ -1719,6 +1765,9 @@ func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
 	case *ssa.Convert:
 		return is(x.X)
 	case *ssa.Slice:
+		if s.ofLength && x.High == nil && isArray(engine.Deref(x.X.Type())) {
+			return false // the elements can have any value, but not the length
+		}
 		return is(x.X)
 	case *ssa.TypeAssert:
 		return is(x.X)
@@ -1753,7 +1802,7 @@ func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
 		}
 	case *ssa.Call:
 		if builtin, ok := x.Call.Value.(*ssa.Builtin); ok {
-			return builtin.Name() == "len" && is(x.Call.Args[0])
+			return builtin.Name() == "len" && s.aboutLength(func() bool { return is(x.Call.Args[0]) })
 		}
 		if own := s.calleesOf(x); len(own) > 0 {
 			return s.wideResult(x, own, 0, seen)

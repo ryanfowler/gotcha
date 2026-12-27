@@ -627,6 +627,8 @@ func originsOf(v ssa.Value, skip func(ssa.Value) bool) []any {
 				add(x)
 			}
 		case *ssa.Const:
+		case *ssa.Global:
+			add(x) // the code reads a field of a struct without a name in it
 		default:
 			for _, operand := range operandsOf(v) {
 				visit(operand, depth)
