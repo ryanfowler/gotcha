@@ -2204,6 +2204,38 @@ func (good) work() error { return nil }
 
 func run[T worker](t T) error { return t.work() }
 `, "run(good{})"),
+	nilCase("sgenericfunction", "", methodValues, "run(act(func() error { return nil }))"),
+	nilCase("sgenericfunctiongood", occurs, methodValues, "run(calls(func() error { return nil }))"),
+	nilCase("sgenericbound", "", methodValues, "bound(failing{})"),
+	nilCase("sgenericboundgood", occurs, methodValues, "bound(good{})"),
+	nilCase("sgenericboundinterface", "", methodValues, "boundInterface(failing{})"),
+	nilCase("sgenericboundinterfacegood", occurs, methodValues, "boundInterface(good{})"),
+	nilCase("sgenericboundvalue", "", methodValues, "do(failing{}.work)"),
+	nilCase("sgenericboundvaluegood", occurs, methodValues, "do(good{}.work)"),
+	successCase("sgenericother", "", methodValues, `
+if err := run(failing{}); !errors.Is(err, errOne) {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sgenericotherbound", "", methodValues, `
+if err := bound(failing{}); !errors.Is(err, errOne) {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sgenericotherinterface", "", methodValues, `
+if err := boundInterface(failing{}); !errors.Is(err, errOne) {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sgenericothervalue", "", methodValues, `
+if err := do(failing{}.work); !errors.Is(err, errOne) {
+	return nil
+}
+return f.Close()
+`),
 	nilCase("sgeneric", "", `
 func run[T any](v T) error {
 	return errOne
@@ -3371,6 +3403,35 @@ if err := `+call+`; err != nil {
 return f.Close()
 `)
 }
+
+// methodValues has objects whose method always fails, or never, and functions that call the method in different forms.
+const methodValues = `
+type worker interface{ work() error }
+
+type failing struct{}
+
+func (failing) work() error { return errOne }
+
+type good struct{}
+
+func (good) work() error { return nil }
+
+type act func() error
+
+func (act) work() error { return errOne }
+
+type calls func() error
+
+func (c calls) work() error { return c() }
+
+func run[T worker](t T) error { return t.work() }
+
+func bound[T worker](t T) error { do := t.work; return do() }
+
+func boundInterface(w worker) error { do := w.work; return do() }
+
+func do(f func() error) error { return f() }
+`
 
 // successCase returns the case in which read runs the statements body while it has an open file.
 func successCase(name, shows, code, body string) pathCase {
