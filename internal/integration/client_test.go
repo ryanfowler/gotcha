@@ -102,6 +102,8 @@ func TestClientRuns(t *testing.T) {
 		{"a test of a channel", strings.Replace(clientNew, "l: l, ", "l: l, done: make(chan struct{}), ", 1) + clientListen +
 			"\nfunc (s *Server) closed() bool { select { case <-s.done: return true; default: return false } }\nfunc (s *Server) Shutdown() { if s.closed() { return }; s.mu.Lock(); s.stop = true; s.mu.Unlock() }\n",
 			"A client calls (*server.Server).Shutdown"},
+		{"a constructor with a deferred call that does not wait", strings.Replace(usual, "go s.listen()", "s.mu.Lock()\n\tdefer s.mu.Unlock()\n\tgo s.listen()", 1),
+			"that server.New started"},
 		{"a deferred access", clientNew + clientListen + "\nfunc (s *Server) Shutdown() { s.mu.Lock(); defer s.mu.Unlock(); defer func() { s.stop = true }(); s.l.Close() }\n",
 			"A client calls (*server.Server).Shutdown"},
 		{"a wait that runs after the deferred access", clientNew + clientListen + "\nfunc (s *Server) Shutdown() { defer s.wg.Wait(); defer s.end(); s.l.Close() }\nfunc (s *Server) end() { s.mu.Lock(); s.stop = true; s.mu.Unlock() }\n",
@@ -128,6 +130,9 @@ func TestClientRuns(t *testing.T) {
 		{"a constructor that waits behind an interface", strings.Replace(usual, "go s.listen()", "go s.listen()\n\ts.gate.Enter()", 1) +
 			"\ntype room struct{ free chan struct{} }\n\nfunc (r *room) Enter() { <-r.free }\n\nfunc newGate() Gate { return &room{} }\n", ""},
 		{"a constructor that waits with a wait group", strings.Replace(usual, "go s.listen()", "s.wg.Go(s.listen)\n\ts.wg.Wait()", 1), ""},
+		{"a constructor that waits in a deferred call", strings.Replace(usual, "go s.listen()", "defer s.wg.Wait()\n\tgo s.listen()", 1), ""},
+		{"a constructor that waits in a deferred function literal", strings.Replace(usual, "go s.listen()", "go s.listen()\n\tdefer func() { <-s.done }()", 1), ""},
+		{"a constructor that waits in a deferred helper", strings.Replace(usual, "go s.listen()", "defer s.join()\n\tgo s.listen()", 1) + "\nfunc (s *Server) join() { s.wg.Wait() }\n", ""},
 		{"a constructor that waits for a channel", strings.Replace(usual, "go s.listen()", "go s.listen()\n\t<-s.done", 1), ""},
 		{"a constructor that waits after its helper", strings.Replace(usual, "go s.listen()", "s.launch()\n\ts.wg.Wait()", 1) + "\nfunc (s *Server) launch() { go s.listen() }\n", ""},
 		{"a method that waits for its goroutine", started[:strings.Index(started, "\nfunc (s *Server) Start")] + "\nfunc (s *Server) Serve() { go s.listen(); s.wg.Wait() }\n" + clientListen + clientShutdown, ""},

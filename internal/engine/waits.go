@@ -102,6 +102,21 @@ func (p *Program) BeforeRun(instr ssa.Instruction, before func(ssa.Instruction) 
 	return max(found, atEnd)
 }
 
+// WaitsAtReturn reports whether the function of ret can wait before its caller continues: before ret, or in a deferred call, which
+// runs at the return. The deferred call can wait for each goroutine of the function:
+//
+//	defer s.wg.Wait()
+//	go s.run()
+func (p *Program) WaitsAtReturn(ret *ssa.Return) bool {
+	if p.waitsBefore(ret) != NoWait || p.turnBefore(ret) != NoWait {
+		return true
+	}
+	return AnyInstr(ret.Parent(), func(instr ssa.Instruction) bool {
+		deferred, ok := instr.(*ssa.Defer)
+		return ok && MayPrecede(deferred, ret, nil) && p.callWait(deferred, 0) != NoWait
+	})
+}
+
 // onOtherSide reports whether a and b are on different sides of one condition, so that no run has both.
 func onOtherSide(a, b ssa.Instruction) bool {
 	sides := make(map[ssa.Value]bool)

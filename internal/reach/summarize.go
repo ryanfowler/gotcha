@@ -387,7 +387,7 @@ func (s *summarizer) handOver(c *call, site ssa.CallInstruction) {
 	}
 	for _, b := range site.Parent().Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !ok || !engine.MayPrecede(site, ret, nil) || s.prog.WaitsBefore(ret) != engine.NoWait || s.prog.TurnBefore(ret) {
+		if !ok || !engine.MayPrecede(site, ret, nil) || s.prog.WaitsAtReturn(ret) {
 			continue
 		}
 		c.Leaves, s.leaves[site.Parent()] = true, true
