@@ -45,7 +45,7 @@ func CheckNilErrors(c *inspect.Checker) {
 				continue
 			}
 			ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-			if !ok || !returnsOnlyZeros(ret) || inspect.ChangesAfterReturn(ret, len(ret.Results)-1) {
+			if !ok || !returnsOnlyZeros(ret) || engine.ChangesAfterReturn(ret, len(ret.Results)-1) {
 				continue
 			}
 			err := engine.ReturnedValue(ret, len(ret.Results)-1)

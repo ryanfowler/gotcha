@@ -30,6 +30,8 @@ type premise struct {
 	v     ssa.Value
 	want  []test
 	holds bool
+	// with is a call of a function of the package that gives no error in the same run, or nil.
+	with *ssa.Call
 }
 
 func premiseOf(cond ssa.Value, holds bool) premise {
@@ -88,6 +90,7 @@ func (s *sources) given(h held, want []test) source {
 		if isBool(h.v.Type()) && len(want) == 1 {
 			own = premiseOf(h.v, fits(constant.MakeBool(true), want) == Possible) // the value that a comparison examines
 		}
+		own.with = s.successAround(h.v, h.at)
 		found.premises = append(slices.Clip(found.premises), own)
 	}
 	return found
@@ -109,6 +112,9 @@ func (s *sources) under(value source, premises []premise) source {
 func (s *sources) agree(a, b []premise) bool {
 	return every(a, func(a premise) bool {
 		return every(b, func(b premise) bool {
+			if s.isWithSuccess(a, b) || s.isWithSuccess(b, a) {
+				return true
+			}
 			if !sameExpression(a.v, b.v) || (a.want == nil) != (b.want == nil) {
 				return !share(s.originsOf(a.v), s.originsOf(b.v))
 			}
@@ -121,6 +127,29 @@ func (s *sources) agree(a, b []premise) bool {
 			return anyOf(a.v.Type(), slices.Concat(a.want, b.want)).can == Possible
 		})
 	})
+}
+
+// isWithSuccess reports whether success tells that a call gave no error, and one run gives this and the value. For a result of a function of
+// another package, a zero value can be a sign for an error. Such a function can also succeed after a different one, and if the value of an
+// argument is only different from a constant.
+func (s *sources) isWithSuccess(value, success premise) bool {
+	if !isError(success.v.Type()) || len(success.want) == 0 || fits(nil, success.want) != Possible || len(value.want) == 0 {
+		return false
+	}
+	call := callOf(lastValue(success.v))
+	if call == nil || value.with == call {
+		return call != nil
+	}
+	if !s.isFreeSuccess(call) {
+		return false
+	}
+	if isError(value.v.Type()) {
+		return fits(nil, value.want) == Possible && s.isFreeSuccess(callOf(lastValue(value.v)))
+	}
+	if from, _ := resultOf(value.v); from == call {
+		return fits(zeroConstant(value.v.Type()), value.want) == Impossible
+	}
+	return every(value.want, func(t test) bool { return t.op == token.NEQ })
 }
 
 // iterations returns the number that the condition of a loop such as for i := 0; i < size; i++, or for range list, compares with the
