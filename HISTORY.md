@@ -1898,10 +1898,13 @@ The analysis changed in these ways:
   `goroutine-race` also took it that a field is nil in the first request, although a different function gives it a value. It now names
   this condition.
 - `request-race` and `lock-order-inversion` could be `proven` although a request first waits for its turn. The code had the wait in a
-  different function: a helper, a method value, a generic function, `once.Do`, an interface, or a different package of the module.
-  gotcha now looks for such waits, and names the assumption that nothing puts the two accesses in an order. The tests also run small
-  servers with 475 forms of a changed value, and 5 programs in which a request waits or takes a lock in many hidden forms. In the
-  complete corpus, 1 real finding changed to `likely` (minio), because the function waits for its own goroutines.
+  different function: a helper, a method value, a generic function, `once.Do`, an interface, a function in a field, or a different
+  package of the module. gotcha now looks for such waits, and names the assumption that nothing puts the two accesses in an order.
+  Not every wait gives a turn: a function can release its lock again, or wait only for its own goroutines. The tests also run small
+  servers with 475 forms of a changed value, and 5 programs in which a request waits or takes a lock in many hidden forms. The
+  corpus has the same 97 `proven` findings.
+- The lock sets had an error for a function that releases the lock of its caller on only one path and then takes it, as in
+  `if again { mu.Unlock() }; mu.Lock()`. They did not show the lock after the call, so `goroutine-race` gave a false proof.
 - An experiment with `request-race` made a finding `proven` only if the program explains each condition on the way to the write. All 6
   proofs of this rule in the corpus changed to `likely`, and all 6 are real defects. Their conditions are about other data, such as
   the role of a user. Thus only a condition on the changed variable, or a possible wait, prevents a proof.

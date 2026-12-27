@@ -1436,18 +1436,19 @@ func (a *pkgAnalysis) inTestFile(fn *ssa.Function) bool {
 	return f != nil && strings.HasSuffix(f.Name(), "_test.go")
 }
 
-// foreignWaits reports whether a function of another package of the module possibly waits for
-// another goroutine, and whether it takes a lock and releases none. The functions of other modules, such as a client of a database, wait for
-// their own work, and seldom for the work of the program.
-func (a *pkgAnalysis) foreignWaits(fn *types.Func) (waits, locks bool) {
+// foreignCall tells if a function of another package of the module possibly waits for another
+// goroutine, and if it possibly has a lock when it returns. The functions of other modules, such
+// as a client of a database, wait for their own work, and seldom for the work of the program.
+func (a *pkgAnalysis) foreignCall(fn *types.Func) engine.ForeignCall {
 	if fn.Pkg() == nil || a.pass.Module == nil || !inModule(fn.Pkg().Path(), a.pass.Module.Path) {
-		return false, false
+		return engine.ForeignCall{}
 	}
-	known := a.foreignLockSummary(fn)
-	if known == nil {
-		return false, false
+	out := engine.ForeignCall{Module: true}
+	if known := a.foreignLockSummary(fn); known != nil {
+		out.Waits = known.Waits
+		out.Locks = len(known.Acquires) > 0 || known.UnknownAcquired
 	}
-	return known.Waits, len(known.Acquires) > 0 && len(known.Releases) == 0
+	return out
 }
 
 // inModule reports whether the path of a package is in the module.
@@ -1464,7 +1465,7 @@ func (a *pkgAnalysis) exportFacts(infos []*FuncInfo) {
 	}
 	standard := engine.IsStdlibPkg(a.pass.Pkg.Path())
 	if !standard {
-		a.prog.FindWaiters(a.foreignWaits)
+		a.prog.FindWaiters(a.foreignCall)
 	}
 	for _, fi := range infos {
 		obj, ok := fi.Fn.Object().(*types.Func)

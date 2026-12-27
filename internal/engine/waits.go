@@ -31,12 +31,12 @@ const (
 // WaitsBefore tells whether the function of instr, or a function of the package that it
 // calls, can wait before instr. These are the operations on channels:
 //
-//   - A receive is a wait. A receive in a loop gets events, and does not count, unless
-//     the event is the end of a goroutine.
+//   - A receive is a wait. A receive in a loop gets events, and does not count in the loop,
+//     unless the event is the end of a goroutine.
 //   - An operation that gets a semaphore is a wait: the function does the opposite
 //     operation on the same channel after instr. This is also so in a loop.
 //   - Any other send, and any other select statement without a default case, is only
-//     MayWait, and does not count in a loop.
+//     MayWait, and does not count in its loop.
 //   - A wait on only some paths of a called function is also only MayWait. This is also so
 //     for a wait or a lock that the call hides; see hiddenWait.
 //   - After its loop, an operation in a loop is also only MayWait.
@@ -63,6 +63,7 @@ func (p *Program) WaitsBefore(instr ssa.Instruction) Wait {
 // operations on channels.
 type functionWaits struct {
 	waits []wait
+	turns []ssa.Instruction // see TurnBefore
 	ops   []channelOp
 }
 
@@ -86,6 +87,7 @@ func (p *Program) waitsOf(fn *ssa.Function) *functionWaits {
 	if known, ok := p.waits.Load(fn); ok {
 		return known.(*functionWaits)
 	}
+	p.needWaiters()
 	out := new(functionWaits)
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
@@ -93,6 +95,9 @@ func (p *Program) waitsOf(fn *ssa.Function) *functionWaits {
 				out.waits = append(out.waits, wait{at: instr, kind: kind})
 			} else if p.waitsForChannel(instr) {
 				out.waits = append(out.waits, wait{at: instr, kind: MayWait, loop: true})
+			}
+			if call, ok := instr.(*ssa.Call); ok && p.hiddenWait(call) || p.waitsForOthers(instr) {
+				out.turns = append(out.turns, instr)
 			}
 			switch x := instr.(type) {
 			case *ssa.UnOp:

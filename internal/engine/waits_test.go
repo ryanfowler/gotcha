@@ -139,6 +139,7 @@ func TestWaitsBefore(t *testing.T) {
 			t.Fatalf("%s: no call of mark", name)
 		}
 		for range 2 {
+			wg.Go(func() { prog.TakesTurn(at.Parent()); prog.MayWait(at.Parent()) })
 			wg.Go(func() {
 				if got := prog.WaitsBefore(at); got != want {
 					t.Errorf("%s: got %v, want %v", name, got, want)

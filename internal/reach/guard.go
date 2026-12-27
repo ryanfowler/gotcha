@@ -72,7 +72,10 @@ func (g guards) before(instr ssa.Instruction) engine.Wait {
 			return engine.Waits
 		}
 	}
-	return min(g.prog.WaitsBefore(instr), engine.MayWait)
+	if g.prog.TurnBefore(instr) {
+		return engine.MayWait
+	}
+	return engine.NoWait
 }
 
 // claimed reports whether instr calls a method of an object that only one run gets:

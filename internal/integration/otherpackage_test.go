@@ -208,3 +208,107 @@ func Size(e Entry)  { println(e.Size()) }
 		})
 	}
 }
+
+// TestHiddenTurn has more forms in which a request possibly waits for its turn, and real races that look similar.
+func TestHiddenTurn(t *testing.T) {
+	const main = `package main
+
+import (
+	"context"
+	"net/http"
+	"sync"
+)
+
+type key struct{}
+
+type server struct {
+	mu, initMu, other sync.Mutex
+	enter    func()
+	ops      map[string]func()
+	ctx      context.Context
+	waiting  []chan bool
+	busy     bool
+	ready, n int
+}
+
+type gate struct{ mu sync.Mutex }
+
+func (g *gate) Lock()   { g.mu.Lock() }
+func (g *gate) Unlock() { g.mu.Unlock() }
+
+var turn = make(chan bool, 1)
+
+func shared() chan bool                      { return turn }
+func fromContext(c context.Context) chan bool { return c.Value(key{}).(chan bool) }
+func made() chan bool                        { c := make(chan bool, 1); return c }
+
+func lock(mu *sync.Mutex)   { mu.Lock() }
+func unlock(mu *sync.Mutex) { mu.Unlock() }
+
+func run(f func())  { f() }
+func far1(f func()) { far2(f) }
+func far2(f func()) { far3(f) }
+func far3(f func()) { f() }
+
+func (s *server) register(c chan bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.busy {
+		s.busy = true
+		close(c)
+	} else {
+		s.waiting = append(s.waiting, c)
+	}
+}
+
+CODE
+
+func (s *server) count(w http.ResponseWriter, r *http.Request) {
+	BEFORE
+	s.n++
+}
+
+func main() {
+	s := &server{ctx: context.WithValue(context.Background(), key{}, turn)}
+	s.enter = s.mu.Lock
+	s.ops = map[string]func(){"enter": s.mu.Lock}
+	http.HandleFunc("/", s.count)
+	http.ListenAndServe("localhost:0", nil)
+}
+`
+	for _, tc := range []struct {
+		name, code, before string
+		proven             bool
+		locked             bool // the lock sets show the lock, and there is no finding
+	}{
+		{name: "channel of a package variable", code: "func (s *server) wait() { c := shared(); c <- true }", before: "far1(s.wait)"},
+		{name: "channel of a context", code: "func (s *server) wait() { c := fromContext(s.ctx); c <- true }", before: "far1(s.wait)"},
+		{name: "channel in a list", code: "func (s *server) wait() { c := make(chan bool); s.register(c); <-c }", before: "far1(s.wait)"},
+		{name: "channel in a list from a goroutine", code: "func (s *server) wait() { c := make(chan bool); go s.register(c); <-c }", before: "far1(s.wait)"},
+		{name: "two locks", code: "func (s *server) wait() { s.initMu.Lock(); s.ready = 1; s.initMu.Unlock(); s.mu.Lock() }", before: "far1(s.wait)"},
+		{name: "unlock on an error", code: "func (s *server) wait() { s.mu.Lock(); if s.ready > 0 { s.mu.Unlock(); return } }", before: "far1(s.wait)"},
+		{name: "unlock before lock", code: "func (g *gate) enter(again bool) { if again { g.Unlock() }; g.Lock() }\n\nvar g gate", before: "g.enter(false)", locked: true},
+		{name: "function in a field", before: "s.enter()"},
+		{name: "function in a map", before: `s.ops["enter"]()`},
+		{name: "a different lock", code: "func (s *server) work() { lock(&s.other); s.ready++; unlock(&s.other) }", before: "s.work()", proven: true},
+		{name: "lock and unlock far away", code: "func (s *server) work() { s.other.Lock(); defer s.other.Unlock(); s.ready++ }", before: "far1(s.work)", proven: true},
+		{name: "own channel", code: "func work() { c := make(chan bool); go func() { c <- true }(); <-c }", before: "work()", proven: true},
+		{name: "own channel of a function", code: "func work() { c := made(); go func() { c <- true }(); <-c }", before: "work()", proven: true},
+		{name: "own wait group", code: "func work() { var g sync.WaitGroup; g.Add(1); go part(&g); g.Wait() }\nfunc part(g *sync.WaitGroup) { defer g.Done() }", before: "work()", proven: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clitest.Module(t, map[string]string{"main.go": strings.NewReplacer("CODE", tc.code, "BEFORE", tc.before).Replace(main)})
+			findings := clitest.JSONReport(t, "--enable=races", "./...").Findings
+			if tc.locked != (len(findings) == 0) {
+				t.Errorf("locked should be %v: %+v", tc.locked, findings)
+			}
+			proven := false
+			for _, f := range findings {
+				proven = proven || f.Confidence == report.ConfidenceProven && f.Rule == report.RuleRequestRace && f.Symbol == "(*server).count"
+			}
+			if proven != tc.proven {
+				t.Errorf("proven should be %v: %+v", tc.proven, findings)
+			}
+		})
+	}
+}
