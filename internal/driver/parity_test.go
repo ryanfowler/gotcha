@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
@@ -96,28 +97,46 @@ func reference(t *testing.T, s *suite.Suite, dir, pattern string) *report.Report
 	if syntaxRes != nil {
 		ignores.AddFiles(syntaxRes.Pass.Fset, syntaxRes.Pass.Files)
 	}
-	for _, a := range s.Analyzers {
-		// The results also have the package without its tests, and the main package
-		// of the tests.
-		var res *analyzertest.Result
-		for _, r := range analyzertest.Run(ignoreWants{}, dir, a, pattern) {
-			if r.Pass.Pkg.Name() == "app" && (res == nil || len(r.Pass.Files) > len(res.Pass.Files)) {
-				res = r
+	type analyzerOut struct {
+		findings  []claim.Finding
+		matrices  []report.LockMatrixReport
+		summaries []*reach.Summary
+	}
+	perAnalyzer := make([]analyzerOut, len(s.Analyzers))
+	var wg sync.WaitGroup
+	for i, a := range s.Analyzers {
+		wg.Go(func() {
+			// The results also have the package without its tests, and the main package
+			// of the tests.
+			var res *analyzertest.Result
+			for _, r := range analyzertest.Run(ignoreWants{}, dir, a, pattern) {
+				if r.Pass.Pkg.Name() == "app" && (res == nil || len(r.Pass.Files) > len(res.Pass.Files)) {
+					res = r
+				}
 			}
-		}
-		if res == nil {
-			t.Fatalf("%s: no result", a)
-		}
-		for _, f := range s.Findings(res.Result) {
-			if !ignores.Matches(f.File, f.Line, f.Rule) {
-				findings = append(findings, f)
+			if res == nil {
+				t.Errorf("%s: no result", a)
+				return
 			}
-		}
-		matrices = append(matrices, s.Matrices(res.Result)...)
-		if r, ok := res.Result.(*reach.Summary); ok {
-			r.Ignore(ignores.Matches)
-			summaries = append(summaries, r)
-		}
+			var out analyzerOut
+			for _, f := range s.Findings(res.Result) {
+				if !ignores.Matches(f.File, f.Line, f.Rule) {
+					out.findings = append(out.findings, f)
+				}
+			}
+			out.matrices = append(out.matrices, s.Matrices(res.Result)...)
+			if r, ok := res.Result.(*reach.Summary); ok {
+				r.Ignore(ignores.Matches)
+				out.summaries = append(out.summaries, r)
+			}
+			perAnalyzer[i] = out
+		})
+	}
+	wg.Wait()
+	for _, out := range perAnalyzer {
+		findings = append(findings, out.findings...)
+		matrices = append(matrices, out.matrices...)
+		summaries = append(summaries, out.summaries...)
 	}
 	return report.NewReport(report.Prepare(s.Finish(findings, summaries)), matrices, dir)
 }

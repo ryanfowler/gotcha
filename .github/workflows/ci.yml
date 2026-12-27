@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -22,17 +26,16 @@ jobs:
           go-version: stable
       - run: go vet ./...
       - run: go build -o /dev/null .
-      # The job test-command runs the CLI, integration, proof, and eval suites.
+      # The jobs test-command and test-proof run the CLI, integration, eval, and proof suites.
       - run: |
           packages=$(go list ./... | grep -Ev '/internal/(cli|integration|prooftest|eval)$')
-          go test -timeout 10m $packages
+          go test -vet=off -timeout 10m $packages
         shell: bash # with pipefail, so that an error of go list stops the step
 
-  # Run the CLI, integration, eval, and proof-oracle suites. The packages run
-  # in parallel and share one analysis cache for the standard library.
+  # Run the CLI, integration, and eval suites in parallel.
   test-command:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -41,9 +44,22 @@ jobs:
       - run: |
           export GOTCHA_TEST_CACHE="$RUNNER_TEMP/gotcha-test-cache"
           mkdir -p "$GOTCHA_TEST_CACHE"
-          go test -short -timeout 15m ./internal/cli ./internal/integration ./internal/eval
-          # Compare the proven findings with runs of small programs. These tests are not short.
-          go test -timeout 20m ./internal/prooftest
+          go test -vet=off -short -timeout 15m ./internal/cli ./internal/integration ./internal/eval
+        shell: bash
+
+  # Compare the proven findings with runs of small programs. These tests are not short.
+  test-proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - run: |
+          export GOTCHA_TEST_CACHE="$RUNNER_TEMP/gotcha-test-cache"
+          mkdir -p "$GOTCHA_TEST_CACHE"
+          go test -vet=off -timeout 20m ./internal/prooftest
         shell: bash
 
   # The complete corpus is too large for a hosted runner. These modules have

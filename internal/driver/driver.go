@@ -23,6 +23,9 @@ import (
 
 // Options tell how to run a suite. Only Tags can change the findings.
 type Options struct {
+	// Dir is the working directory for loading packages. If empty, the current
+	// working directory is used.
+	Dir string
 	// Tags are the build tags that select the source files, with commas between
 	// them. If there are none, those of the environment variable GOFLAGS apply.
 	Tags string
@@ -74,7 +77,7 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 	start := time.Now()
 	o.Progress.Stage("loading packages")
 	tags := normalTags(o.Tags)
-	l, err := load(ctx, patterns, s.IncludeTests, tags)
+	l, err := load(ctx, o.Dir, patterns, s.IncludeTests, tags)
 	if ctx.Err() != nil { // the error of the stopped go command does not tell why
 		return nil, nil, context.Cause(ctx)
 	}
@@ -137,7 +140,7 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 	slices.SortFunc(matrices, func(a, b report.LockMatrixReport) int {
 		return cmp.Or(cmp.Compare(a.Package, b.Package), cmp.Compare(a.Struct, b.Struct))
 	})
-	rep = report.NewReport(report.Prepare(settled), matrices, sourceRoot(l.all))
+	rep = report.NewReport(report.Prepare(settled), matrices, sourceRoot(l.all, o.Dir))
 	rep.Unsupported = unsupported
 	rep.Packages = analyzed
 	return rep, broken, nil

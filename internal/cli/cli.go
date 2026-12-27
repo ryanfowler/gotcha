@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"time"
@@ -30,6 +31,12 @@ const (
 // Run executes gotcha and returns the exit status. The analysis and the
 // server of --serve stop when ctx is done.
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return RunInDir(ctx, "", args, stdout, stderr)
+}
+
+// RunInDir executes gotcha as if dir were the working directory. An empty dir
+// uses the process working directory.
+func RunInDir(ctx context.Context, dir string, args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
 		case "explain":
@@ -38,10 +45,17 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout, "gotcha", version())
 			return ExitClean
 		case "help":
-			return check(ctx, []string{"-h"}, stdout, stderr)
+			return check(ctx, dir, []string{"-h"}, stdout, stderr)
 		}
 	}
-	return check(ctx, args, stdout, stderr)
+	return check(ctx, dir, args, stdout, stderr)
+}
+
+func resolvePath(dir, p string) string {
+	if dir == "" || p == "" || filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Join(dir, p)
 }
 
 // version returns the version of the module that the binary was built
@@ -71,8 +85,9 @@ func parse(fs *flag.FlagSet, args []string, help func(io.Writer, *flag.FlagSet, 
 }
 
 // check implements the root "gotcha" command, including "--serve".
-func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+func check(ctx context.Context, workDir string, args []string, stdout, stderr io.Writer) int {
 	var opts options
+	opts.dir = workDir
 	var output outputOptions
 	fs := flag.NewFlagSet("gotcha", flag.ContinueOnError)
 	opts.register(fs)
@@ -128,7 +143,7 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 				return fail(fmt.Errorf("the package %s cannot be combined with --from-json, which runs no analysis", patterns[0]))
 			}
 		}
-		return serve(ctx, &opts, set, *port, *fromJSON, patterns, stdout, con)
+		return serve(ctx, &opts, set, *port, resolvePath(workDir, *fromJSON), patterns, stdout, con)
 	}
 	if set["port"] {
 		return fail(fmt.Errorf("--port can only be used with --serve"))
@@ -137,7 +152,7 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return fail(fmt.Errorf("--from-json can only be used with --serve"))
 	}
 	opts.cacheExplicit = set["cache"]
-	lc, err := loadConfig(opts.configPath, set["config"])
+	lc, err := loadConfig(workDir, opts.configPath, set["config"])
 	if err != nil {
 		return fail(err)
 	}
@@ -174,11 +189,11 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	// do not fail if a config-specified baseline file does not exist yet.
 	if output.baseline != "" && (*writeBaseline == "" || set["baseline"]) {
 		var err error
-		if baseline, err = report.LoadBaseline(output.baseline); err != nil {
+		if baseline, err = report.LoadBaseline(resolvePath(workDir, output.baseline)); err != nil {
 			return fail(lc.wrapErr(err))
 		}
 	}
-	changedSet, err := loadChangedFiles(*changedFilesFlag, set["changed-files"], *diffBase, set["diff-base"], con.warnf)
+	changedSet, err := loadChangedFiles(workDir, *changedFilesFlag, set["changed-files"], *diffBase, set["diff-base"], con.warnf)
 	if err != nil {
 		return fail(err)
 	}
@@ -238,14 +253,14 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	rep := report.NewReport(findings, all.LockMatrices, all.Root)
 	// The UI data shows the state before a new baseline accepts it.
 	if *uiData != "" {
-		if err := writeFile(*uiData, rep.WriteJSON); err != nil {
+		if err := writeFile(resolvePath(workDir, *uiData), rep.WriteJSON); err != nil {
 			return fail(err)
 		}
 	}
 	if *writeBaseline != "" {
 		// The new baseline is a snapshot of all the current findings,
 		// also of those that the old baseline accepts.
-		if err := report.NewBaseline(all.Findings, all.Root).Save(*writeBaseline); err != nil {
+		if err := report.NewBaseline(all.Findings, all.Root).Save(resolvePath(workDir, *writeBaseline)); err != nil {
 			return fail(err)
 		}
 		con.infof("wrote %s to the baseline %s", report.Plural(len(all.Findings), "finding"), *writeBaseline)
@@ -256,7 +271,10 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 	var write func(io.Writer) error
 	// As a compiler does, name the files from the working directory.
-	dir, _ := os.Getwd()
+	dir := workDir
+	if dir == "" {
+		dir, _ = os.Getwd()
+	}
 	switch output.format {
 	case "pretty":
 		pretty.Dir = dir
@@ -275,7 +293,7 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if *out == "" {
 		err = write(stdout)
 	} else {
-		err = writeFile(*out, write)
+		err = writeFile(resolvePath(workDir, *out), write)
 	}
 	if err != nil {
 		return fail(err)

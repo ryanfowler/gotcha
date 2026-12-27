@@ -246,6 +246,7 @@ func rewritten(t *testing.T, tc pathCase) []pathCase {
 
 // TestRewrittenPathsOccur is TestPathsOccur for the variants of the cases without a defect.
 func TestRewrittenPathsOccur(t *testing.T) {
+	t.Parallel()
 	var variants []pathCase
 	for _, tc := range pathCases {
 		if tc.shows == "" {
@@ -1246,6 +1247,7 @@ func (r repair) variants() []pathCase {
 
 // TestRepairedPaths looks for proofs in programs with a repair. The programs without the repair have a proof.
 func TestRepairedPaths(t *testing.T) {
+	t.Parallel()
 	var cases []pathCase
 	for _, r := range repairs {
 		cases = append(cases, r.variants()...)
