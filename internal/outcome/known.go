@@ -510,7 +510,7 @@ func (d *draft) term(v ssa.Value) int {
 				return t
 			}
 		}
-		if engine.ExaminesArguments(x) && d.outcomes.isPure(x.Call.StaticCallee()) {
+		if engine.ExaminesArguments(x) && d.outcomes.IsPure(x.Call.StaticCallee()) {
 			s := x.Call.StaticCallee().String()
 			var args []int
 			for _, arg := range x.Call.Args {

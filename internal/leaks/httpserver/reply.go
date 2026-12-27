@@ -102,27 +102,36 @@ type sentReply struct {
 // the instruction i of b. If complete is true, it returns the reply that completes the
 // response, with the status code that the path sent before. always is false if the function
 // can return without a reply. A path that returns because a later call failed does not
-// count.
+// count, unless it returns a nil error: the caller then continues, although there is no reply.
 func repliesAfter(c *inspect.Checker, b *ssa.BasicBlock, i int, to ssa.Value, complete bool) (replies []sentReply, always bool) {
 	type state struct {
 		b      *ssa.BasicBlock
 		status ssa.Value
+		failed bool // a later call failed
 	}
 	seen := make(map[state]bool)
 	after := make(map[ssa.Instruction]bool) // the calls on the paths
 	always = true
-	var visit func(b *ssa.BasicBlock, i int, status ssa.Value)
-	visit = func(b *ssa.BasicBlock, i int, status ssa.Value) {
+	var visit func(at state, i int)
+	visit = func(at state, i int) {
+		b, status := at.b, at.status
 		for _, instr := range b.Instrs[i:] {
 			switch x := instr.(type) {
 			case *ssa.Return:
-				always = false
+				if !at.failed || returnsNoError(x) {
+					always = false
+				}
 				return
 			case *ssa.Call:
-				after[x] = true
+				if !at.failed {
+					after[x] = true
+				}
 				r, ok := replyOf(c, &x.Call)
 				if !ok || !inspect.SameOrigin(r.to, to) {
 					continue
+				}
+				if at.failed {
+					return
 				}
 				if status != nil {
 					r.status, r.refuses = status, false
@@ -135,17 +144,21 @@ func repliesAfter(c *inspect.Checker, b *ssa.BasicBlock, i int, to ssa.Value, co
 			}
 		}
 		for _, succ := range b.Succs {
-			if failed := failedCall(b, succ); failed != nil && after[failed] {
-				continue
-			}
-			if next := (state{succ, status}); !seen[next] {
+			failed := failedCall(b, succ)
+			if next := (state{succ, status, at.failed || failed != nil && after[failed]}); !seen[next] {
 				seen[next] = true
-				visit(succ, 0, status)
+				visit(next, 0)
 			}
 		}
 	}
-	visit(b, i, nil)
+	visit(state{b: b}, i)
 	return replies, always
+}
+
+// returnsNoError reports whether the last result of ret is an error that is nil.
+func returnsNoError(ret *ssa.Return) bool {
+	last := len(ret.Results) - 1
+	return last >= 0 && inspect.IsError(ret.Results[last].Type()) && engine.IsNilConst(engine.ReturnedValue(ret, last))
 }
 
 // failedCall returns the call that failed if the function goes from one block to the next.
