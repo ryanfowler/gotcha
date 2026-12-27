@@ -57,8 +57,11 @@ func (s *sources) wayInto(from, to ssa.Instruction, stop func(ssa.Instruction) b
 			return s.decide(passed, branch, "", d, q)
 		},
 	})
-	if open != nil || !found || !passed.relates(to.Block()) {
+	if open != nil || !found {
 		return open, found
+	}
+	if !passed.relates(to.Block()) {
+		return s.disagreement(to.Block()), true
 	}
 	s.needs = nil
 	if fromStart {
@@ -73,12 +76,16 @@ func (s *sources) wayInto(from, to ssa.Instruction, stop func(ssa.Instruction) b
 			return open, true
 		}
 	}
-	return search(s.r, w, end, state, Steps[string]{
+	open, found = search(s.r, w, end, state, Steps[string]{
 		Step: func(from, to *ssa.BasicBlock, state string) (string, bool) { return passed.with(state, from, to), true },
 		decide: func(branch *ssa.If, state string, d *draft, q question) [2]Possibility {
 			return s.decide(passed, branch, state, d, q)
 		},
 	})
+	if open == nil && found {
+		open = s.disagreement(to.Block())
+	}
+	return open, found
 }
 
 // relations has the branches of a function that read a state that a different branch also reads. The state of a way has one of these
@@ -342,6 +349,7 @@ func (s *sources) decide(p *relations, branch *ssa.If, state string, d *draft, q
 
 // condition tells if cond can have the result holds after the earlier branches of the way.
 func (s *sources) condition(p *relations, cond ssa.Value, holds bool, earlier string) source {
+	cond, holds = engine.PeelNot(cond, holds)
 	key := asked{v: cond, want: strconv.FormatBool(holds) + earlier, in: s.calls, now: s.now}
 	known, ok := s.known(key)
 	if !ok {
@@ -500,9 +508,15 @@ func originsOf(v ssa.Value) []any {
 				visit(call, depth)
 			} else if next, ok := x.Tuple.(*ssa.Next); ok && x.Index == 0 && !next.IsString {
 				visit(next.Iter.(*ssa.Range).X, depth) // the map decides if there is an element
+			} else if lookup, ok := x.Tuple.(*ssa.Lookup); ok {
+				add(originOfLookup(lookup))
 			} else {
 				add(x.Tuple)
 			}
+		case *ssa.Lookup:
+			add(originOfLookup(x))
+			visit(x.X, depth)
+			visit(x.Index, depth)
 		case *ssa.Phi:
 			for _, edge := range x.Edges {
 				visit(edge, depth)
@@ -560,6 +574,24 @@ func localOf(addr ssa.Value) *ssa.Alloc {
 			return nil
 		}
 	}
+}
+
+// lookupOrigin is the entry of a map with a key: one lookup can tell if there is an entry, and a different one can give its value.
+type lookupOrigin struct{ list, key any }
+
+func originOfLookup(x *ssa.Lookup) lookupOrigin {
+	identity := func(v ssa.Value) any {
+		switch x := v.(type) {
+		case *ssa.Const:
+			return x.String()
+		case *ssa.UnOp:
+			if place := loadedPlace(x); place != nil {
+				return place
+			}
+		}
+		return v
+	}
+	return lookupOrigin{identity(x.X), identity(x.Index)}
 }
 
 // callOrigin is a function or a method with the constants in its arguments: data.GetOk("name") and data.GetOk("period") give different

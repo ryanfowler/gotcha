@@ -43,6 +43,7 @@ type packageUses struct {
 
 	mu    sync.Mutex
 	early map[*types.TypeName]map[*ssa.Function]bool // by the type of the object, or nil for variables; see isEarly
+	waits map[*ssa.Function]bool                     // the known answers of engine.WaitsIn
 }
 
 func (r *Results) uses() *packageUses {
@@ -51,7 +52,7 @@ func (r *Results) uses() *packageUses {
 			pkg: r.prog.SSA.Pkg, stores: make(map[any][]*ssa.Store), puts: make(map[any][]*ssa.MapUpdate), atomics: make(map[any][]*ssa.Call),
 			given: make(map[any]bool), bodies: make(map[any]bool), decoders: make(map[*ssa.Parameter]bool), decoded: make(map[*types.TypeName]bool), signatures: make(map[string]bool), methods: make(map[string]bool),
 			creators: make(map[*types.TypeName][]*ssa.Function), allocs: make(map[*types.TypeName][]*ssa.Alloc), parts: make(map[*types.TypeName]bool),
-			implementations: make(map[string][]*ssa.Function), makes: make(map[*ssa.Function]bool), early: make(map[*types.TypeName]map[*ssa.Function]bool),
+			implementations: make(map[string][]*ssa.Function), makes: make(map[*ssa.Function]bool), early: make(map[*types.TypeName]map[*ssa.Function]bool), waits: make(map[*ssa.Function]bool),
 		}
 		funcs := r.prog.Funcs
 		if init := u.pkg.Func("init"); init != nil {
@@ -392,16 +393,23 @@ func (u *packageUses) findEarly(starts []*ssa.Function) map[*ssa.Function]bool {
 	for len(work) > 0 {
 		fn := work[len(work)-1]
 		work = work[:len(work)-1]
-		waits := engine.WaitsIn(blocksOf(fn))
+		waits := func() bool {
+			known, ok := u.waits[fn]
+			if !ok {
+				known = engine.WaitsIn(blocksOf(fn))
+				u.waits[fn] = known
+			}
+			return known
+		}
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				switch x := instr.(type) {
 				case *ssa.Go:
-					if waits {
+					if waits() {
 						add(engine.FuncValue(x.Call.Value))
 					}
 				case *ssa.MakeClosure:
-					if !u.runsLater(x) || waits && isStarted(x) {
+					if !u.runsLater(x) || isStarted(x) && waits() {
 						add(u.declaredOf(x.Fn.(*ssa.Function)))
 					}
 				case ssa.CallInstruction:

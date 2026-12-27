@@ -1,6 +1,11 @@
 package prooftest
 
-import "github.com/ryanfowler/gotcha/internal/report"
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/clitest"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
 
 // dependCases have a condition whose value depends on a different value that the way needs: the status and the body of one response, the error
 // and the count of one call, the length of a list before a loop and in it, or a field that a function value changes. For each case that shows
@@ -2420,4 +2425,440 @@ func read(names []string) error {
 	return f.Close()
 }
 `},
+	{name: "dependsj1", rule: report.RuleResourceLeak, code: `
+type conf struct{ Skip bool }
+
+func (c *conf) Validate() error { return nil }
+
+type validator interface{ Validate() error }
+
+func load(v validator) error {
+	if err := json.Unmarshal([]byte("{}"), v); err != nil {
+		return err
+	}
+	return v.Validate()
+}
+func demo() { c := &conf{}; load(c); c.read() }
+func (c *conf) read() error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if c.Skip {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "dependsj2", rule: report.RuleResourceLeak, shows: "file", code: `
+type conf struct{ Skip bool }
+
+func (c *conf) Validate() error { return nil }
+
+type validator interface{ Validate() error }
+
+func load(v any) error { return json.Unmarshal([]byte("{\"Skip\":true}"), v) }
+func demo()            { c := &conf{}; load(c); c.read() }
+func (c *conf) read() error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if c.Skip {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "dependsj3", rule: report.RuleResourceLeak, code: `
+type conf struct{ Skip bool }
+
+func (c *conf) Validate() error { return nil }
+
+type validator interface{ Validate() error }
+
+var decode = func(v any) error { return json.Unmarshal([]byte("{}"), v) }
+
+func demo() { c := &conf{}; decode(c); c.read() }
+func (c *conf) read() error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if c.Skip {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "dependsj4", rule: report.RuleResourceLeak, code: `
+type conf struct{ Skip bool }
+
+func (c *conf) Validate() error { return nil }
+
+type validator interface{ Validate() error }
+type dec struct{ f func([]byte, any) error }
+
+var d = dec{json.Unmarshal}
+
+func demo() { c := &conf{}; d.f([]byte("{}"), c); c.read() }
+func (c *conf) read() error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if c.Skip {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "dependsj5", rule: report.RuleResourceLeak, code: `
+type conf struct{ Skip bool }
+
+func (c *conf) Validate() error { return nil }
+
+type validator interface{ Validate() error }
+type into interface{ Into(v validator) error }
+
+type own struct{}
+
+func (own) Into(v validator) error { return v.Validate() }
+
+var Ext into = own{}
+
+func demo() { c := &conf{}; Ext.Into(c); c.read() }
+func (c *conf) read() error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if c.Skip {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "dependsj6", rule: report.RuleResourceLeak, code: `
+type conf struct{ Skip bool }
+
+func (c *conf) Validate() error { return nil }
+
+type validator interface{ Validate() error }
+
+func load(v validator) error { return v.Validate() }
+func demo()                  { c := &conf{}; load(c); c.read() }
+func (c *conf) read() error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if c.Skip {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "dependsj7", rule: report.RuleResourceLeak, code: `
+type conf struct{ Skip bool }
+
+func (c *conf) Validate() error { return nil }
+
+type validator interface{ Validate() error }
+type box[T any] struct{ v T }
+
+func (b *box[T]) load() error { return json.Unmarshal([]byte("{}"), &b.v) }
+func of(b *box[conf])         { b.v.read() }
+func demo()                   { c := &conf{}; (&box[conf]{}).load(); c.read() }
+func (c *conf) read() error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if c.Skip {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "dependsj12", rule: report.RuleResourceLeak, code: `
+type conf struct{ Skip bool }
+
+func (c *conf) Validate() error { return nil }
+
+type validator interface{ Validate() error }
+
+func load(v validator) error { return json.Unmarshal([]byte("{}"), v) }
+func of() validator          { return &conf{} }
+func demo()                  { c := &conf{}; load(of()); c.read() }
+func (c *conf) read() error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if c.Skip {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "dependsj13", rule: report.RuleResourceLeak, code: `
+type conf struct{ Skip bool }
+
+func (c *conf) Validate() error { return nil }
+
+type validator interface{ Validate() error }
+
+func demo() { c := &conf{}; c.Validate(); c.read() }
+func (c *conf) read() error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if c.Skip {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "dependskassert", code: `
+func demo()            { Read(1) }
+func Read(x any) error { return read(x) }
+func read(x any) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if s, ok := x.(string); !ok && s != "" {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "dependskassertlen", code: `
+func demo()            { Read(1) }
+func Read(x any) error { return read(x) }
+func read(x any) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if s, ok := x.(string); !ok {
+		if len(s) > 0 {
+			return nil
+		}
+	}
+	return f.Close()
+}
+`},
+	{name: "dependskassertvalue", rule: report.RuleResourceLeak, code: `
+func demo()            { Read(1) }
+func Read(x any) error { return read(x) }
+func read(x any) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if s, ok := x.(string); s != "" {
+		if !ok {
+			return nil
+		}
+	}
+	return f.Close()
+}
+`},
+	{name: "dependsklookup", code: `
+func demo()                          { Read(nil) }
+func Read(m map[string]string) error { return read(m) }
+func read(m map[string]string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if s, ok := m["a"]; !ok && s != "" {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "dependsklookuptwice", rule: report.RuleResourceLeak, code: `
+func demo()                          { Read(nil) }
+func Read(m map[string]string) error { return read(m) }
+func read(m map[string]string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if _, ok := m["a"]; !ok && m["a"] != "" {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "dependskassertyes", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo()            { var x any; json.Unmarshal([]byte("\"a\""), &x); Read(x) }
+func Read(x any) error { return read(x) }
+func read(x any) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if s, ok := x.(string); ok && s != "" {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "dependsklookupyes", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo()                          { var m map[string]string; json.Unmarshal([]byte("{\"a\":\"b\"}"), &m); Read(m) }
+func Read(m map[string]string) error { return read(m) }
+func read(m map[string]string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if s, ok := m["a"]; ok && s != "" {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "dependsklookupzero", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo()                          { var m map[string]string; json.Unmarshal([]byte("{}"), &m); Read(m) }
+func Read(m map[string]string) error { return read(m) }
+func read(m map[string]string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if s, ok := m["a"]; !ok && s == "" {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "dependskemptycut", code: `
+func none(list []string) []string { return list[:0] }
+func demo()                       { Read(os.Args) }
+func Read(list []string) error    { return read(list) }
+func read(list []string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	for range none(list) {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "dependskfilledmap", rule: report.RuleResourceLeak, code: `
+func demo()                    { Read(nil) }
+func Read(list []string) error { return read(list) }
+func none() map[string]int     { return map[string]int{} }
+func read(list []string) error {
+	entries := none()
+	for _, name := range list {
+		entries[name] = 1
+	}
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	for range entries {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "dependskemptymap", code: `
+func none() map[string]int     { return map[string]int{} }
+func demo()                    { Read(nil) }
+func Read(list []string) error { return read(list) }
+func read(list []string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	for range none() {
+		return nil
+	}
+	return f.Close()
+}
+`},
+}
+
+// outerPackage calls a method of a value that a different package possibly changes before.
+const outerPackage = `package outer
+
+import "encoding/json"
+
+type Message interface{ Validate() error }
+
+func Load(m Message) error { return json.Unmarshal([]byte("{}"), m) }
+`
+
+// TestChangedOutside checks that a leak has no proof if only a different package can set the field that it needs.
+func TestChangedOutside(t *testing.T) {
+	t.Parallel()
+	calls := map[string]string{
+		"call": `func start(c *conf) { outer.Load(c); c.read() }`,
+		"field": `type loader struct{ load func(outer.Message) error }
+
+var json = loader{outer.Load}
+
+func start(c *conf) { json.load(c); c.read() }`,
+		"helper": `func set(c *conf) error { return outer.Load(c) }
+
+func start(c *conf) { set(c); c.read() }`,
+		"list": `var all []outer.Message
+
+func add(c *conf) { all = append(all, c) }
+
+func start(c *conf) {
+	add(c)
+	for _, m := range all {
+		outer.Load(m)
+	}
+	c.read()
+}`,
+	}
+	files := map[string]string{"go.mod": "module example.com/demo\n\ngo 1.25\n", "outer/outer.go": outerPackage}
+	for name, code := range calls {
+		files[name+"/case.go"] = `package demo
+
+import (
+	"os"
+
+	"example.com/demo/outer"
+)
+
+type conf struct{ Skip bool }
+
+func (c *conf) Validate() error { return nil }
+
+func Demo() { start(&conf{}) }
+
+func (c *conf) read() error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if c.Skip {
+		return nil
+	}
+	return f.Close()
+}
+
+` + code + "\n"
+	}
+	findings := clitest.JSONReportIn(t, clitest.WriteModule(t, files), "--enable=leaks", "./...").Findings
+	for _, f := range findings {
+		if f.Rule != report.RuleResourceLeak || f.Confidence == report.ConfidenceProven {
+			t.Errorf("want a leak without a proof, got %+v", f)
+		}
+	}
+	if len(findings) != len(calls) {
+		t.Errorf("got %d findings, want %d", len(findings), len(calls))
+	}
 }

@@ -520,7 +520,7 @@ func (r *Results) isExaminedLoop(branch *ssa.If) bool {
 	}
 	places := slices.DeleteFunc(slices.Clone(r.originsOf(branch.Cond)), func(origin any) bool {
 		switch origin.(type) {
-		case engine.FieldKey, *ssa.Global:
+		case engine.FieldKey, *ssa.Global, *ssa.Parameter:
 			return false
 		}
 		return true
@@ -560,7 +560,12 @@ func isAlwaysEmpty(call *ssa.Call) bool {
 		switch x := ret.Results[0].(type) {
 		case *ssa.Const:
 			return x.IsNil() || x.Value != nil && x.Value.Kind() == constant.Int && constant.Sign(x.Value) <= 0
+		case *ssa.MakeMap:
+			return len(*x.Referrers()) == 1 && len(*call.Referrers()) == 1 // no code adds an entry
 		case *ssa.Slice:
+			if end, ok := x.High.(*ssa.Const); ok {
+				return end.Int64() == 0
+			}
 			array, ok := engine.Deref(x.X.Type()).Underlying().(*types.Array)
 			return ok && array.Len() == 0
 		}

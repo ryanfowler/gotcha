@@ -61,10 +61,11 @@ type test struct {
 
 func isTrue(b bool) []test { return []test{{op: token.EQL, value: constant.MakeBool(b)}} }
 
-// source is the answer for one value. needs has the sources of a value that occurs.
+// source is the answer for one value. needs has the sources of a value that occurs, and premises what is then also true; see agree.go.
 type source struct {
-	can   Possibility
-	needs []Source
+	can      Possibility
+	needs    []Source
+	premises []premise
 }
 
 func give(can Possibility) source { return source{can: can} }
@@ -85,7 +86,7 @@ func (s source) and(o source) source {
 	case s.can == Unclear || o.can == Unclear:
 		return give(Unclear)
 	}
-	return source{Possible, slices.Concat(s.needs, o.needs)}
+	return source{Possible, slices.Concat(s.needs, o.needs), slices.Concat(s.premises, o.premises)}
 }
 
 // The limits of one search. All that it did not examine is unclear.
@@ -96,7 +97,8 @@ const (
 	// maxLevel limits the instructions on which a value depends: a store needs a way, and a condition of the way needs a store. A walk
 	// counts for two of them, and a call for one.
 	maxLevel = 6
-	// briefLevel is maxLevel for a brief search, and maxBrief is the number of blocks of a function in which a brief search looks for a way to a value; see Results.BriefDoubtAt.
+	// briefLevel is maxLevel for a brief search, and maxBrief is the number of blocks of a function in which a brief search looks for a
+	// way to a value; see Results.BriefDoubtAt.
 	briefLevel = 2
 	maxBrief   = 30
 )
@@ -533,7 +535,7 @@ func (s *sources) phi(x *ssa.Phi, want []test) source {
 				if value.can != Impossible {
 					value = value.and(s.passable(end))
 				}
-				if found = found.or(value); found.can == Possible {
+				if found = found.or(s.under(value, chosen(x, i))); found.can == Possible {
 					break
 				}
 				continue
@@ -559,7 +561,7 @@ func (s *sources) phi(x *ssa.Phi, want []test) source {
 		if !isClear {
 			value.can = min(value.can, Unclear)
 		}
-		if found = found.or(value); found.can == Possible {
+		if found = found.or(s.under(value, chosen(x, i))); found.can == Possible {
 			break
 		}
 	}
@@ -573,10 +575,7 @@ func (s *sources) parameter(x *ssa.Parameter, want []test) source {
 		if arg == nil {
 			return give(Unclear)
 		}
-		if s.exact {
-			return s.valueOfHeld(held{arg, s.calls.call, up}, want)
-		}
-		return in(s, up, func() source { return s.value(arg, want) })
+		return s.given(held{arg, s.calls.call, up}, want)
 	}
 	calls, known := s.callsOf(fn)
 	if !known && !(s.getsOutside(x) && s.from(x)) {
@@ -595,13 +594,11 @@ func (s *sources) parameter(x *ssa.Parameter, want []test) source {
 		if arg == ssa.Value(x) {
 			continue // the function calls itself
 		}
-		value := give(Unclear)
-		if s.exact {
-			value = s.valueOfHeld(held{arg, call, s.r.startOf(call.Parent())}, want)
-		} else {
-			value = in(s, nil, func() source { return s.value(arg, want) })
-		}
+		value := s.given(held{arg, call, s.startOf(call.Parent())}, want)
 		none = none && value.can == Impossible
+		if len(calls) == 1 {
+			found.premises = value.premises
+		}
 		if found.can = min(found.can, max(value.can, Unclear)); found.can == Possible {
 			found.needs = slices.Concat(found.needs, value.needs)
 		}
@@ -718,8 +715,8 @@ func (s *sources) comparison(x *ssa.BinOp, holds bool) source {
 	return give(Unclear)
 }
 
-// testOf returns the value that cond compares with a constant, and the test for which cond has the given result. A bool is equal to a
-// constant.
+// testOf returns the value that cond compares with a constant, and the only test for which cond has the given result. A bool is equal to a
+// constant, so ok is false only if cond, without its negations, is an *ssa.BinOp.
 func testOf(cond ssa.Value, holds bool) (v ssa.Value, want []test, ok bool) {
 	cond, holds = engine.PeelNot(cond, holds)
 	x, isBinOp := cond.(*ssa.BinOp)
@@ -834,7 +831,7 @@ func (s *sources) fieldAt(addr *ssa.FieldAddr, load ssa.Value, want []test) sour
 	if !ok {
 		return give(Unclear)
 	}
-	return s.field(key, load, want)
+	return s.under(s.field(key, load, want), selected(addr.X))
 }
 
 // setBefore tells if a function that makes an object sets the field at addr to such a value, and loads it after this.
@@ -975,7 +972,7 @@ func (s *sources) stored(place any, load ssa.Value, want []test) source {
 		if runs.can == Impossible {
 			continue
 		}
-		value := in(s, s.startOf(store.Parent()), func() source { return s.value(store.Val, want) }).and(runs)
+		value := s.under(s.given(held{store.Val, store, s.startOf(store.Parent())}, want).and(runs), around(store))
 		if value.can == Possible {
 			value.needs = append(slices.Clone(value.needs), Source{store, true})
 			value = s.seen(store, value)
@@ -1100,6 +1097,20 @@ func zeroConstant(t types.Type) constant.Value {
 }
 
 func (s *sources) extract(x *ssa.Extract, want []test) source {
+	if s.isMissing(x) {
+		zero := zeroValue(x.Type())
+		if zero == nil {
+			return give(Unclear)
+		}
+		return give(fits(zero.Value, want))
+	}
+	if x.Index == 1 && isOptional(x.Tuple) && fits(constant.MakeBool(false), want) == Possible {
+		for _, other := range s.siblings(x.Tuple, 1) {
+			if zero := zeroValue(x.Tuple.Type().(*types.Tuple).At(0).Type()); zero == nil || fits(zero.Value, other.want) != Possible {
+				return give(Unclear) // there is possibly a value
+			}
+		}
+	}
 	switch tuple := x.Tuple.(type) {
 	case *ssa.Call:
 		return s.result(tuple, x.Index, want)
@@ -1245,7 +1256,7 @@ func isCount(call *ssa.Call) bool {
 }
 
 // siblings returns what the way knows about the other results of the call.
-func (s *sources) siblings(call *ssa.Call, index int) []sibling {
+func (s *sources) siblings(call ssa.Value, index int) []sibling {
 	var others []sibling
 	for _, other := range s.earlier {
 		if other.index != index && sameExpression(other.call, call) {
@@ -1267,16 +1278,16 @@ func (s *sources) atomic(call *ssa.Call, want []test) source {
 		}
 		value := give(Unclear)
 		name, args := engine.CalleeOf(&change.Call).Name(), change.Call.Args
-		given := func(i int) source { return in(s, nil, func() source { return s.value(args[i], want) }) }
+		argument := func(i int) source { return s.given(held{args[i], change, nil}, want) }
 		switch {
 		case (strings.HasPrefix(name, "Store") || strings.HasPrefix(name, "Swap")) && len(args) == 2:
-			value = given(1)
+			value = argument(1)
 		case strings.HasPrefix(name, "CompareAndSwap") && len(args) == 3:
-			value = given(2)
+			value = argument(2)
 		case strings.HasPrefix(name, "Add") && len(args) == 2:
-			value = given(1) // the first change of a counter that starts with zero
+			value = argument(1) // the first change of a counter that starts with zero
 		}
-		if value = value.and(runs); value.can == Possible {
+		if value = s.under(value.and(runs), around(change)); value.can == Possible {
 			value.needs = append(slices.Clone(value.needs), Source{change, true})
 			value = s.seen(change, value)
 		}
@@ -1353,6 +1364,9 @@ func (s *sources) length(v ssa.Value, want []test) source {
 	}
 	if !hasLength(want) {
 		return give(Impossible)
+	}
+	if x, ok := v.(*ssa.Extract); ok && s.isMissing(x) {
+		return give(fits(constant.MakeInt64(0), want))
 	}
 	notEmpty := append(slices.Clone(want), test{op: token.GTR, value: constant.MakeInt64(0)})
 	if splits(v) {
@@ -1537,17 +1551,12 @@ func (s *sources) returned(call *ssa.Call, callee *ssa.Function, index int, want
 		if !ok || b == callee.Recover || index >= len(ret.Results) {
 			continue
 		}
-		value := give(Unclear)
-		if s.exact {
-			value = s.valueOfHeld(held{engine.ReturnedValue(ret, index), ret, calls}, want)
-		} else {
-			value = s.value(engine.ReturnedValue(ret, index), want)
-		}
+		value := s.valueOfHeld(held{engine.ReturnedValue(ret, index), ret, calls}, want)
 		if value.can != Impossible {
 			if !s.fitsOthers(ret, call, index) {
 				value.can = min(value.can, Unclear)
 			}
-			value = value.and(s.passable(ret))
+			value = s.under(value.and(s.passable(ret)), around(ret))
 		}
 		found = found.or(value)
 	}
@@ -1555,6 +1564,23 @@ func (s *sources) returned(call *ssa.Call, callee *ssa.Function, index int, want
 		return give(Unclear)
 	}
 	return found
+}
+
+// isOptional reports whether tuple is the result of a type assertion, of a map lookup, or of a receive, with the bool that tells if there is a value.
+func isOptional(tuple ssa.Value) bool {
+	switch tuple.(type) {
+	case *ssa.TypeAssert, *ssa.Lookup, *ssa.UnOp:
+		return true
+	}
+	return false
+}
+
+// isMissing reports whether the way knows that there is no value for x, so that x is the zero value of its type: s, ok := v.(string), and ok is
+// false.
+func (s *sources) isMissing(x *ssa.Extract) bool {
+	return x.Index == 0 && isOptional(x.Tuple) && slices.ContainsFunc(s.siblings(x.Tuple, 0), func(other sibling) bool {
+		return fits(constant.MakeBool(true), other.want) != Possible
+	})
 }
 
 // fitsOthers reports whether the other results of ret can be those that the caller knows.
@@ -1593,10 +1619,7 @@ func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
 	switch x := v.(type) {
 	case *ssa.Parameter:
 		if arg, up, ok := s.argument(x); ok {
-			if s.exact && arg != nil {
-				return s.isWideAt(held{arg, s.calls.call, up}, seen)
-			}
-			return arg != nil && in(s, up, func() bool { return is(arg) })
+			return arg != nil && s.isWideAt(held{arg, s.calls.call, up}, seen)
 		}
 		calls, known := s.callsOf(x.Parent())
 		if !known && !(s.getsOutside(x) && s.from(x)) {
@@ -1608,7 +1631,7 @@ func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
 				return false
 			}
 			arg := args[slices.Index(x.Parent().Params, x)]
-			if s.exact && !s.isWideAt(held{arg, call, s.r.startOf(call.Parent())}, seen) || !s.exact && !in(s, nil, func() bool { return is(arg) }) {
+			if !s.isWideAt(held{arg, call, s.startOf(call.Parent())}, seen) {
 				return false
 			}
 		}
@@ -1638,6 +1661,9 @@ func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
 		number, _, ok := changedNumber(x)
 		return ok && !isLength(number) && is(number)
 	case *ssa.Extract:
+		if s.isMissing(x) {
+			return false
+		}
 		switch tuple := x.Tuple.(type) {
 		case *ssa.Call:
 			if own := s.calleesOf(tuple); len(own) > 0 {
@@ -1708,9 +1734,13 @@ func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
 	return false
 }
 
-// isWideAt is wide for a value that the run uses at an instruction. No condition around the instruction may tell something about it.
+// isWideAt is wide for a value that the run uses at an instruction. In an exact search, no condition around the instruction may tell something
+// about it.
 func (s *sources) isWideAt(h held, seen map[ssa.Value]bool) bool {
 	return in(s, h.calls, func() bool {
+		if !s.exact {
+			return s.wide(h.v, seen)
+		}
 		all, ok := s.narrowNow(h, nil)
 		return ok && len(all) == 0 && s.wide(h.v, seen)
 	})

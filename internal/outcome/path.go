@@ -52,6 +52,9 @@ func (s *sources) getsTo(to *ssa.BasicBlock) (can Possibility, open *Open) {
 	if at, open = p.follow(path, at); open == nil && extends {
 		m.arrivals[to] = at
 	}
+	if open == nil {
+		open = s.disagreement(to)
+	}
 	if open != nil {
 		return Unclear, open
 	}

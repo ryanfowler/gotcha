@@ -599,7 +599,7 @@ func (s *sources) startsLoop(p *relations, branch *ssa.If, iteration int, passed
 					return false
 				}
 				known, ok := s.after(p, v, earlier)
-				return ok && (implies(known, want) || s.value(v, append(known, want...)).can == Possible)
+				return ok && (implies(numbersOf(v.Type()), known, want) || s.value(v, append(known, want...)).can == Possible)
 			}
 		}
 	}
@@ -628,18 +628,18 @@ func (s *sources) lengthAfter(p *relations, list ssa.Value, op token.Token, earl
 		}
 	}
 	want := []test{{op: op, value: constant.MakeInt64(0)}}
-	if implies(known, want) {
+	if implies(numbers{{0, math.MaxInt64}}, known, want) {
 		return give(Possible) // the run got here
 	}
 	return s.length(list, append(known, want...))
 }
 
-// implies reports whether each length or number that fulfills the tests known also fulfills want, and there is one.
-func implies(known, want []test) bool {
+// implies reports whether each of the numbers that fulfills the tests known also fulfills want, and there is one.
+func implies(nums numbers, known, want []test) bool {
 	if len(known) == 0 {
 		return false
 	}
-	nums, wanted := numbers{{0, math.MaxInt64}}, allNumbers
+	wanted := allNumbers
 	for i, t := range slices.Concat(known, want) {
 		if t.value == nil {
 			return false

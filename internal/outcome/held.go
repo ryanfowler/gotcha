@@ -434,9 +434,13 @@ func (s *sources) narrowNow(h held, want []test) (all []test, ok bool) {
 	return all, true
 }
 
-// valueOfHeld is value for a value that the run uses at an instruction. The answer Impossible needs that no condition around it counts.
+// valueOfHeld is value for a value that the run uses at an instruction. In an exact search, the conditions around the instruction also count, and
+// the answer Impossible needs that they do not cause it.
 func (s *sources) valueOfHeld(h held, want []test) source {
 	return in(s, h.calls, func() source {
+		if !s.exact {
+			return s.value(h.v, want)
+		}
 		all, ok := s.narrowNow(h, want)
 		if !ok {
 			return give(Unclear)
