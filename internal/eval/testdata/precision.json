@@ -105,7 +105,7 @@
         "file": "agent/consul/state/usage.go",
         "symbol": "(*Store).ConfigEntryUsage",
         "code": "if configEntry.Index > maxIdx {",
-        "why": "firstUsageEntry gives a nil entry with each error. The code reads the index of the entry before it examines the error, and then panics."
+        "why": "firstUsageEntry gives a nil entry with each error, but only a wrong table or a wrong type gives one. The code reads the index of the entry before it examines the error, and then panics."
       },
       {
         "rule": "request-race",
@@ -2292,7 +2292,7 @@
         "file": "app/vmctl/vm/vm.go",
         "symbol": "goroutine-leak",
         "code": "errCh <- im.do(req)",
-        "why": "The goroutine sends on the unbuffered channel errCh. If gzip.NewWriterLevel fails, the function returns and no code receives."
+        "why": "The goroutine sends on the unbuffered channel errCh. If a write or the flush of the data fails, the function returns and no code receives."
       },
       {
         "rule": "resource-leak",
