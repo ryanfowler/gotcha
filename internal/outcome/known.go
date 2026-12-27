@@ -114,6 +114,7 @@ type memory struct {
 	answers  map[string]*ssa.Call // the first call of each term with opAnswer
 	endings  map[endingKey]*ending
 	purpose  purpose
+	arrivals map[*ssa.BasicBlock]arrival // of a briefSearch; see getsTo
 }
 
 // purpose tells which search uses a memory.
@@ -126,6 +127,9 @@ const (
 	innerSearch
 	// briefSearch is a search that does not examine if a function of the package can succeed; see Results.BriefDoubtAt.
 	briefSearch
+	// briefInnerSearch is a briefSearch for a value that a different briefSearch needs.
+	briefInnerSearch
+	purposes // the number of them
 )
 
 func newMemory(outcomes *Results, s *shape) *memory {
@@ -140,18 +144,18 @@ func newMemory(outcomes *Results, s *shape) *memory {
 func (r *Results) memoryOf(fn *ssa.Function, purpose purpose) *memory {
 	s := r.shape(fn)
 	if r != nil {
-		if m := r.last.Swap(nil); m != nil && m.shape == s && m.purpose == purpose {
+		if m := r.last[purpose].Swap(nil); m != nil && m.shape == s {
 			return m
 		}
 	}
 	m := newMemory(r, s)
-	m.purpose = purpose
+	m.purpose, m.arrivals = purpose, make(map[*ssa.BasicBlock]arrival)
 	return m
 }
 
 func (r *Results) keepMemory(m *memory) {
 	if r != nil {
-		r.last.Store(m)
+		r.last[m.purpose].Store(m)
 	}
 }
 

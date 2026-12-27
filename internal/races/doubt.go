@@ -134,12 +134,29 @@ func (c *checker) doubtOfState(fn *ssa.Function, repeats bool, sides ...*accessS
 	}
 	var steps []*accessStep
 	var known []engine.FieldTests
+	// Two goroutines of a loop have different values for a variable of the iteration.
+	again := len(sides) == 2 && sides[0] != nil && sides[1] != nil && sides[0].at == sides[1].at
+	isChanging := func(v ssa.Value) bool {
+		instr, ok := v.(ssa.Instruction)
+		return ok && again && c.prog.InLoop(instr)
+	}
 	for _, step := range sides {
+		arguments := make(map[*ssa.Parameter]ssa.Value)
 		for ; step != nil; step = step.inner {
 			if step.at == nil || step.at.Block() == nil {
 				continue
 			}
-			tests := engine.TestsBefore(step.at)
+			if call, ok := step.at.(ssa.CallInstruction); ok && step.inner != nil && step.inner.at != nil {
+				if callee := call.Common().StaticCallee(); callee != nil && len(callee.Params) == len(call.Common().Args) {
+					for i, param := range callee.Params {
+						arguments[param] = call.Common().Args[i]
+					}
+				}
+			}
+			tests := c.prog.TestsBefore(step.at)
+			if !repeats {
+				tests = tests.With(engine.VariableTests(step.at, arguments, isChanging))
+			}
 			if slices.ContainsFunc(known, tests.Differ) {
 				return otherState
 			}

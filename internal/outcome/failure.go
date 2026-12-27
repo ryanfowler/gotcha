@@ -114,7 +114,9 @@ func exported(given []facts.GivenError) []facts.GivenError {
 func (f *failures) examine(r *Results) {
 	defer func() {
 		f.asked = make(map[*ssa.CallCommon]bool)
-		r.last.Store(nil) // its answers can be about facts that were not complete
+		for i := range r.last {
+			r.last[i].Store(nil) // its answers can be about facts that were not complete
+		}
 	}()
 	f.r = r
 	f.ways = make(map[*ssa.Function][]facts.FailureWay)

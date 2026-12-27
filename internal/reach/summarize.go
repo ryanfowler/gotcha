@@ -230,7 +230,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 		s.Loops = append(s.Loops, id)
 	}
 	for _, site := range fi.Calls {
-		c := call{Caller: id, Async: site.Async, Again: s.prog.InLoop(site.Instr), Many: engine.RunsMany(site.Instr), Locked: passes || site.Held.MayHold(), Tests: engine.TestsBefore(site.Instr)}
+		c := call{Caller: id, Async: site.Async, Again: s.prog.InLoop(site.Instr), Many: engine.RunsMany(site.Instr), Locked: passes || site.Held.MayHold(), Tests: s.prog.TestsBefore(site.Instr)}
 		c.at = s.note(site.Instr)
 		s.sites = append(s.sites, site)
 		if site.Async {
