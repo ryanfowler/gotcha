@@ -973,7 +973,7 @@ func read(name string) error {
 }
 `},
 	// The function in the argument never fails.
-	{name: "failcallback", rule: report.RuleResourceLeak, code: `
+	{name: "failcallback", code: `
 func demo() { read(".") }
 
 func retry(work func() error) error {
