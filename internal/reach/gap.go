@@ -30,8 +30,14 @@ func (p *Program) gap(c *claim.Claim, met overlap) *report.Gap {
 // missing tells which part of a proof is missing if no two runs meet at the two accesses.
 func (p *Program) missing(use, change claim.Access) *report.Gap {
 	for _, access := range []claim.Access{use, change} {
-		if !p.hasRun(access) {
+		if !p.hasRun(access.Func) {
 			return &report.Gap{Step: report.GapRun, Detail: fmt.Sprintf("gotcha knows no request and no goroutine that runs %s.", shortName(access.Func))}
+		}
+	}
+	// arrivals has only the objects that several runs can share. The object of one goroutine is in runs.
+	for _, access := range []claim.Access{use, change} {
+		if len(p.arrivals(access.Place)) == 0 && len(p.runs(access.Place, true)) == 0 {
+			return &report.Gap{Step: report.GapObject, Detail: fmt.Sprintf("gotcha does not know which object %s gets.", shortName(access.Func))}
 		}
 	}
 	met := false
@@ -49,10 +55,27 @@ func (p *Program) missing(use, change claim.Access) *report.Gap {
 	return &report.Gap{Step: report.GapObject, Detail: fmt.Sprintf("gotcha does not know that %s and %s get the same %s.", shortName(use.Func), shortName(change.Func), what)}
 }
 
-// hasRun reports whether the program shows a run that makes the access, with any object.
-func (p *Program) hasRun(access claim.Access) bool {
-	id, ok := p.syms.lookup(access.Func)
-	return ok && len(p.shared[id]) > 0 || len(p.runs(access.Place, true)) > 0
+// hasRun reports whether a request or a goroutine comes to the function fn, with any object. Code that only makes a function literal
+// does not call it: this is no run of the literal.
+func (p *Program) hasRun(fn string) bool {
+	if id, ok := p.syms.lookup(fn); ok && len(p.shared[id]) > 0 {
+		return true
+	}
+	s := p.runners()
+	seen, work := map[string]bool{fn: true}, []string{fn}
+	for i := 0; i < len(work); i++ {
+		at := work[i]
+		if len(s.entries[at])+len(s.starters[at]) > 0 {
+			return true
+		}
+		for _, c := range s.callers[at] {
+			if !c.Kept && !c.Last && !seen[c.Caller] {
+				seen[c.Caller] = true
+				work = append(work, c.Caller)
+			}
+		}
+	}
+	return false
 }
 
 // apart reports whether two runs make the accesses to one object, but not at the same time.

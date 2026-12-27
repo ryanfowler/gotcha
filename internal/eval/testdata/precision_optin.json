@@ -47,7 +47,7 @@
         "symbol": "(ConnectionPolicies).TLSConfig:ECH.configs",
         "code": "if tlsApp.EncryptedClientHello != nil && len(tlsApp.EncryptedClientHello.configs) > 0 {",
         "wrong": true,
-        "why": "TLSConfig (connpolicy.go:176) runs from the http app's Start (caddyhttp/app.go:540) in the same run() call as the TLS app's Provision/Start. Provision writes configs earlier in the same goroutine. The only later writer is the ECH rotation ticker (tls.go:467), which fires after 1 hour, so in practice it cannot run while Start runs. Note: this safety depends on timing, not on a happens-before edge."
+        "why": "Not certain, counted as wrong. TLSConfig (connpolicy.go:176) runs from the Start method of the http app (caddyhttp/app.go:540). Provision writes configs earlier in the same goroutine. The only later writer is the ECH rotation ticker (tls.go:467), which the Start method of the TLS app starts. The apps start in the order of a map (caddy.go:446), so the TLS app can start first. The write then occurs during the read only if the start of the other apps takes more than the interval of 1 hour."
       },
       {
         "rule": "unlocked-access-outlier",
@@ -499,7 +499,7 @@
         "file": "replay/workload_capture.go",
         "symbol": "(*WorkloadCollector).Stop:WorkloadCollector.copier.done",
         "code": "<-w.copier.done",
-        "wrong": true,
+        "onlyWithCaller": true,
         "why": "Only a concurrent Start could write copier.done (workload_capture.go:384) after Stop releases the lock at workload_capture.go:412. The only callers (replay_test.go, workload_capture_test.go) call Start and Stop/WaitAndStop sequentially on one goroutine. A concurrent Start and Stop would race, but no caller does that."
       },
       {
@@ -577,7 +577,7 @@
         "file": "util/teststorage/appender.go",
         "symbol": "(*Appendable).String:Appendable.resultSamples",
         "code": "for _, s := range a.resultSamples {",
-        "wrong": true,
+        "onlyWithCaller": true,
         "why": "Appendable.String (appender.go:310-327) has no caller in the repository, explicit or through fmt on an Appendable value. Without a caller, no concurrent path exists for the read at appender.go:313."
       },
       {
@@ -585,7 +585,7 @@
         "file": "util/teststorage/appender.go",
         "symbol": "(*Appendable).String:Appendable.pendingSamples",
         "code": "for _, s := range a.pendingSamples {",
-        "wrong": true,
+        "onlyWithCaller": true,
         "why": "Appendable.String has no caller in the repository, explicit or through fmt on an Appendable value. Without a caller, no concurrent path exists for the read at appender.go:318."
       },
       {
@@ -593,7 +593,7 @@
         "file": "util/teststorage/appender.go",
         "symbol": "(*Appendable).String:Appendable.rolledbackSamples",
         "code": "for _, s := range a.rolledbackSamples {",
-        "wrong": true,
+        "onlyWithCaller": true,
         "why": "Appendable.String has no caller in the repository, explicit or through fmt on an Appendable value. Without a caller, no concurrent path exists for the read at appender.go:323."
       }
     ]
@@ -769,6 +769,7 @@
         "file": "tstest/clock.go",
         "symbol": "(*Ticker).Reset:Ticker.nextTrigger",
         "code": "t.em.Reschedule(t, t.nextTrigger)",
+        "onlyWithCaller": true,
         "why": "Ticker.Reset reads t.nextTrigger at clock.go:595 after it releases t.mu. Fire writes nextTrigger under t.mu (clock.go:566-574) from eventManager.processEventsLocked, which runs on the goroutine that calls Clock.AdvanceTo or on the real-clock timer goroutine (handleTimer), so a test goroutine that resets a ticker while another goroutine advances the clock races."
       },
       {
@@ -776,6 +777,7 @@
         "file": "tstest/clock.go",
         "symbol": "(*Ticker).ResetAbsolute:Ticker.nextTrigger",
         "code": "t.em.Reschedule(t, t.nextTrigger)",
+        "onlyWithCaller": true,
         "why": "Ticker.ResetAbsolute reads t.nextTrigger at clock.go:612 after it releases t.mu. Fire writes nextTrigger under t.mu (clock.go:566-574) from eventManager.processEventsLocked, which runs on the goroutine that calls Clock.AdvanceTo or on the real-clock timer goroutine (handleTimer), so a test goroutine that resets a ticker while another goroutine advances the clock races."
       },
       {
@@ -797,7 +799,7 @@
         "file": "tstest/natlab/vmtest/vmstatus.go",
         "symbol": "(*Step).Begin:Step.status",
         "code": "panic(fmt.Sprintf(\"Step %q: Begin called in state %s\", s.name, s.status))",
-        "wrong": true,
+        "onlyWithCaller": true,
         "why": "The read at vmstatus.go:103 runs only on the panic path when Begin is called twice on the same step. Every Begin caller (vmtest.go:818,848,2100,2128, qemu.go:71,101, tailmac.go:38,46, connectivity.go:24,47) begins its own step once, so no concurrent writer exists in valid use."
       },
       {
@@ -896,7 +898,7 @@
         "file": "vault/barrier_aes_gcm.go",
         "symbol": "(*AESGCMBarrier).ConsumeEncryptionCount:AESGCMBarrier.keyring",
         "code": "if b.keyring != nil {",
-        "wrong": true,
+        "onlyWithCaller": true,
         "why": "Unconfirmed, counted as wrong. ConsumeEncryptionCount reads b.keyring before it takes b.l (barrier_aes_gcm.go:1181), and Seal writes keyring = nil under b.l (barrier_aes_gcm.go:602). This checkout has no caller of ConsumeEncryptionCount, so I cannot tell if a caller runs it during seal or rotation. It is likely an Enterprise background reporter, which would make this a defect."
       },
       {
@@ -904,7 +906,7 @@
         "file": "vault/eventbus/filter.go",
         "symbol": "(*Filters).String:Filters.filters",
         "code": "for k, v := range f.filters {",
-        "wrong": true,
+        "onlyWithCaller": true,
         "why": "Filters.String (filter.go:145) has no production caller. Only tests call String on ClusterNodeFilter, and nothing formats a *Filters. This is a latent bug if someone logs it, but no concurrent execution exists today."
       },
       {
@@ -926,7 +928,7 @@
         "file": "vault/plugincatalog/plugin_catalog.go",
         "symbol": "(*PluginCatalog).Processes:PluginCatalog.externalPlugins",
         "code": "return len(c.externalPlugins)",
-        "wrong": true,
+        "onlyWithCaller": true,
         "why": "Processes (plugin_catalog.go:306) has no production caller. Only tests in vault/external_plugin_test.go call it, so no concurrent production path reaches this unlocked read."
       },
       {
