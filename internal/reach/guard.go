@@ -67,6 +67,19 @@ func (g guards) before(instr ssa.Instruction) engine.Wait {
 	if onlyInTests(instr) || claimed(instr) || reserved(instr, 0) || setByOnce(instr) {
 		return engine.Waits
 	}
+	return g.prog.BeforeRun(instr, g.waitBefore, func(call ssa.CallInstruction) engine.Wait {
+		switch {
+		case engine.WorksAsLock(call.Common()):
+			return engine.Waits
+		case g.prog.HiddenWait(call):
+			return engine.MayWait
+		}
+		return engine.NoWait
+	})
+}
+
+// waitBefore is before for the guards and the turns that come before an instruction.
+func (g guards) waitBefore(instr ssa.Instruction) engine.Wait {
 	for _, at := range g.at {
 		if at != instr && engine.MayPrecede(at, instr, nil) {
 			return engine.Waits

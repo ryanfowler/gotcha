@@ -104,6 +104,9 @@ type Program struct {
 	// turns holds the functions that possibly wait in a way that their package does not show; see
 	// findTurns.
 	turns map[string]bool
+	sets  map[string][]string // see Summary.Sets
+	// before keeps the results of setBefore.
+	before map[string]map[string]bool
 	// callers holds the calls of each function; see repeat.go.
 	callers map[string][]call
 }
@@ -226,6 +229,8 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		exposed:    make(map[string][]string),
 		fields:     make(map[string]map[string]string),
 		loops:      make(map[string]bool),
+		sets:       make(map[string][]string),
+		before:     make(map[string]map[string]bool),
 		given:      make(map[privateKey]bool),
 	}
 	bare, made := make(map[string]bool), make(map[string]bool)
@@ -267,6 +272,7 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		p.joinMakes(s.Makes)
 		p.reflects = p.reflects || s.Reflects
 		maps.Copy(p.fields, s.Fields)
+		maps.Copy(p.sets, s.Sets)
 		for name, ifaces := range s.Exposed {
 			p.exposed[name] = append(p.exposed[name], ifaces...)
 		}
@@ -927,7 +933,7 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 			}
 			if o.use.fn != "" {
 				text := trigger(o.use, o.change, c)
-				if o.evidence == claim.Support {
+				if o.evidence == claim.Support && len(o.open) == 0 {
 					f.Trigger = text // the assumption of the rule stays
 				} else {
 					answered := ""
@@ -960,10 +966,11 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 	return out
 }
 
-// run is a run of a request handler or of a goroutine.
+// run is a run of a request handler, of a goroutine, or of a method that a client calls.
 type run struct {
 	fn        string
 	goroutine bool
+	client    bool     // see client.go
 	started   bool     // a goroutine that the request handler fn starts
 	event     bool     // fn is a goroutine for each connection or message
 	through   []string // the functions between fn and the access
@@ -999,6 +1006,9 @@ func (r run) String() string {
 	name := r.name()
 	if r.goroutine {
 		return "the goroutine " + name
+	}
+	if r.client {
+		return "a client that calls " + name
 	}
 	if r.started {
 		return "a goroutine of the handler " + name

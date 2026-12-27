@@ -99,6 +99,9 @@ type Summary struct {
 	// Shares holds, for each function, the parameters with an object that other goroutines can possibly see before the
 	// function returns, although the object is new when the function gets it. The calls of the function do not count.
 	Shares map[string][]int `json:"shares,omitempty"`
+	// Sets holds the fields and the variables to which a function possibly gives a value; see engine.PlacesSet. It has only the
+	// functions that start a goroutine and then return, and those that they call.
+	Sets map[string][]string `json:"sets,omitempty"`
 	// Tested holds the functions that only the code for tests uses as values or calls,
 	// as far as Values does not have them.
 	Tested []string `json:"tested,omitempty"`
@@ -282,6 +285,12 @@ type call struct {
 	New []int `json:"n,omitempty"`
 	// Born holds, for a go statement, the indices of the arguments that are new objects until the goroutine starts.
 	Born []int `json:"b0,omitempty"`
+	// Leaves is true if Caller can return after the call without a wait for other goroutines. It is set only for a call that
+	// possibly starts a goroutine, and not for one that only the last user of an object makes. Results then tells how Caller
+	// returns the results of the call, and Returned how it returns the arguments that are new objects.
+	Leaves   bool         `json:"lv,omitempty"`
+	Results  []handedBack `json:"rs,omitempty"`
+	Returned []handedBack `json:"rt,omitempty"`
 	// Fwd holds the indices of the arguments that are parameters of Caller, as
 	// Args names them, and that are still new at the call if Caller got a new
 	// object there.
@@ -289,6 +298,23 @@ type call struct {
 	// Held holds canonical must-held locks at a synchronous call site, used for
 	// transitive cross-package lock-order edges and caller gate propagation.
 	Held []lockGate `json:"hl,omitempty"`
+}
+
+// handedBack tells how a function returns an object: as a result, or in the field Path of a new object that it returns. Type is the type of
+// the object that the caller gets. In is the index of the object, among the arguments or the results of a call. Out is the index of the result.
+type handedBack struct {
+	In   int    `json:"i,omitempty"`
+	Out  int    `json:"o,omitempty"`
+	Type string `json:"t,omitempty"` // of the object itself if Path is "", or "" if it is the type that the callee tells
+	Path string `json:"p,omitempty"`
+}
+
+// within names the object o for the caller that gets the result.
+func (h handedBack) within(o root) root {
+	if h.Type == "" {
+		return o
+	}
+	return root{Type: h.Type, Path: join(h.Path, o.Path)}
 }
 
 // method is a method of a type that the package converts to an interface.
