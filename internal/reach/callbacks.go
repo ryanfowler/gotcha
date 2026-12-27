@@ -97,7 +97,7 @@ func (s *summarizer) arguments(site call, fi *lockset.FuncInfo, at ssa.CallInstr
 		}
 		c := site
 		if run.Has(facts.RunInGoroutine) {
-			c = call{Caller: site.Caller, Locked: site.Locked, Tests: site.Tests, Doubt: site.Doubt, Dead: site.Dead, Joined: engine.Joins(at), After: reservedBefore(at), Single: s.flags.single(fi, at, target.fn)}
+			c = call{Caller: site.Caller, Locked: site.Locked, Tests: site.Tests, at: site.at, Joined: engine.Joins(at), After: reservedBefore(at), Single: s.flags.single(fi, at, target.fn)}
 		}
 		c.Often = s.prog.InLoop(at) || !engine.StartsOnce(at)
 		s.launch(c, target, run, at)
@@ -174,7 +174,7 @@ func (s *summarizer) launch(c call, target callback, run facts.CallbackRun, at s
 		c.Async, c.Frame = true, target.frame(at)
 	}
 	s.Calls = append(s.Calls, c)
-	if run.Has(facts.RunInGoroutine|facts.RunAgain) && !c.Dead {
-		s.enter(entry{Func: target.id, Frame: c.Frame, In: c.Caller, Loop: true, Again: true, InTurn: run.Has(facts.RunInTurn), Locked: locked, Doubt: c.Doubt})
+	if run.Has(facts.RunInGoroutine | facts.RunAgain) {
+		s.enter(entry{Func: target.id, Frame: c.Frame, In: c.Caller, Loop: true, Again: true, InTurn: run.Has(facts.RunInTurn), Locked: locked, at: []int{c.at}})
 	}
 }

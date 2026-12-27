@@ -26,6 +26,10 @@ import (
 // Summary holds what a Program must know of one package. It is data only, so
 // that a cache can keep it.
 type Summary struct {
+	// examine adds the doubts to the calls of the functions relevant, and to the data. If asked is not nil, it completes the doubts with these
+	// texts. It is nil after Examine.
+	examine func(relevant, asked map[string]bool)
+
 	Entries []entry `json:"entries,omitempty"`
 	Calls   []call  `json:"calls,omitempty"`
 	// Ifaces holds the methods of each interface that a call uses.
@@ -186,6 +190,9 @@ type entry struct {
 	Within []caller `json:"w,omitempty"`
 	// gated is true if one of them possibly holds a lock; see Program.gate.
 	gated bool
+	// at names the calls of the doubt for Summary.Examine: the start of the goroutine Func, or the known calls of the handler Func.
+	at    []int
+	index int // in Summary.Entries, for summarizer.enter
 }
 
 // caller names a function, or a method of an interface.
@@ -220,6 +227,7 @@ type call struct {
 	// makes the call.
 	Doubt string `json:"d,omitempty"`
 	Dead  bool   `json:"x,omitempty"`
+	at    int    // names the instruction for Summary.Examine, or is 0
 	// Args holds the objects that the call passes, by the index of the
 	// parameter. A nil entry is an object that has no name in the caller.
 	Args []*claim.Object `json:"a,omitempty"`
@@ -360,6 +368,91 @@ func (s *Summary) Ignore(covered func(file string, line int, rule string) bool) 
 	s.LockAcqs = slices.DeleteFunc(s.LockAcqs, func(a lockAcq) bool {
 		return covered(a.File, a.Line, report.RuleLockOrder)
 	})
+}
+
+// Examine adds the doubts to the summary: the conditions on the ways to the calls and to the uses of data. findings are those of the package, and
+// finish must look for the findings of a program that has only this package.
+//
+// A complete answer for each call needs too much time. Thus the first search is brief, and only for a call that can lead to data, or to the code
+// of a finding. Then Examine looks at the doubts on the runs of a possible finding with all the methods of package outcome, and removes those
+// that it disproves. A doubt about a run through several packages stays as it is.
+//
+// A summary without a call of Examine has no doubts, and is thus only for rules that do not use them. The summary keeps the code of the
+// package until Examine returns.
+func (s *Summary) Examine(findings []claim.Finding, finish func(p *Program)) {
+	examine := s.examine
+	if s.examine = nil; examine == nil {
+		return
+	}
+	relevant := s.relevant(findings)
+	examine(relevant, nil)
+	if len(s.Entries) == 0 {
+		return // no run starts in this package
+	}
+	p := JoinPartial([]*Summary{s})
+	p.asked = make(map[string]bool)
+	if finish(p); len(p.asked) > 0 {
+		examine(relevant, p.asked)
+	}
+}
+
+// relevant returns the functions that can lead to a use of data, to a lock, to the code of a finding, or to a function that the package does
+// not know.
+func (s *Summary) relevant(findings []claim.Finding) map[string]bool {
+	relevant := make(map[string]bool)
+	var work []string
+	add := func(fn string) {
+		if fn != "" && !relevant[fn] {
+			relevant[fn] = true
+			work = append(work, fn)
+		}
+	}
+	for _, d := range s.Data {
+		for _, u := range d.Uses {
+			if u.free() {
+				add(u.Func)
+			}
+		}
+	}
+	for _, e := range s.LockOrders {
+		add(e.Func)
+	}
+	for _, a := range s.LockAcqs {
+		add(a.Func)
+	}
+	for _, f := range findings {
+		if f.Claim != nil {
+			for _, access := range append(slices.Clone(f.Claim.Changes), f.Claim.Use) {
+				add(access.Func)
+			}
+		}
+	}
+	callers := make(map[string][]string)
+	for _, c := range s.Calls {
+		callers[c.Callee] = append(callers[c.Callee], c.Caller)
+	}
+	for callee := range callers {
+		if pkg := packageOfFunc(callee); pkg != s.Package && (!engine.IsStdlibPkg(pkg) || engine.IsStdlibPkg(s.Package)) {
+			add(callee)
+		}
+	}
+	for _, caller := range callers[""] { // through an interface
+		add(caller)
+	}
+	for i := 0; i < len(work); i++ {
+		for _, caller := range callers[work[i]] {
+			add(caller)
+		}
+	}
+	return relevant
+}
+
+// packageOfFunc returns the path of the package of the function with the name fn; see claim.FuncID.
+func packageOfFunc(fn string) string {
+	fn, _, _ = strings.Cut(strings.TrimLeft(fn, "(*"), "[") // without the type arguments
+	dir := strings.LastIndex(fn, "/") + 1
+	name, _, _ := strings.Cut(fn[dir:], ".")
+	return fn[:dir] + name
 }
 
 // free reports whether nothing in the function of the use can protect it.

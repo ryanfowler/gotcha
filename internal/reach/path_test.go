@@ -44,3 +44,17 @@ func TestUseFormat(t *testing.T) {
 		t.Errorf("got  %s\nwant %s", got, text)
 	}
 }
+
+func TestPackageOfFunc(t *testing.T) {
+	t.Parallel()
+	for fn, want := range map[string]string{
+		"fmt.Println":                          "fmt",
+		"(*net/http.Server).Serve":             "net/http",
+		"(example.com/a.b/c.T).M$1":            "example.com/a.b/c",
+		"example.com/c.F[example.com/other.T]": "example.com/c",
+	} {
+		if got := packageOfFunc(fn); got != want {
+			t.Errorf("%s: got %s, want %s", fn, got, want)
+		}
+	}
+}

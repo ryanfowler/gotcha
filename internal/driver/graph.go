@@ -385,5 +385,8 @@ func (r *run) collect(results []any, ignores *report.IgnoreSet) pkgResult {
 		}
 	}
 	out.Findings = slices.DeleteFunc(out.Findings, func(f claim.Finding) bool { return ignores.Matches(f.File, f.Line, f.Rule) })
+	if out.Reach != nil {
+		r.suite.Examine(out.Findings, out.Reach)
+	}
 	return out
 }

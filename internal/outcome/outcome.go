@@ -72,6 +72,8 @@ type Results struct {
 	states      sync.Map                          // *ssa.Call to []any; see stateOf
 	withErrors  sync.Map                          // *ssa.Function to *relations; see relatedWithErrors
 
+	replaced sync.Map // ssa.Instruction to bool; see isReplaced
+
 	doubts sync.Map // askedDoubt to doubtOfBlock; see DoubtAt
 }
 

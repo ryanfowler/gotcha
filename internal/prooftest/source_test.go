@@ -27,6 +27,16 @@ var sourceCases = concat(
 	needsOn("srcparam", "race", `t.Turn(true)`, `func (t *task) Turn(on bool) { t.on = on }`),
 	needsOn("srcatomic", "race", `ready.Store(true); t.on = ready.Load()`, `var ready atomic.Bool`),
 	needsOn("srcatomicoff", "likely", `ready.Store(false); t.on = ready.Load()`, `var ready atomic.Bool`),
+	// The program always replaces the value before the condition.
+	needsOn("srcreset", "likely", `t.on = true; t.on = false`, ""),
+	needsOn("srcresetlog", "likely", `t.on = true; println(os.Getpid()); t.on = false`, ""),
+	needsOn("srcresetcall", "likely", `t.start(); t.stop()`, `func (t *task) start() { t.on = true }
+func (t *task) stop() { t.on = false }`),
+	needsOn("srcresetatomic", "likely", `ready.Store(true); ready.Store(false); t.on = ready.Load()`, `var ready atomic.Bool`),
+	needsOn("srcresetother", "race", `t.on = true; (&task{}).stop()`, `func (t *task) stop() { t.on = false }`),
+	needsOn("srcresetsometimes", "race", `t.on = true; if os.Getenv("NEVER_SET") != "" { t.on = false }`, ""),
+	needsOn("srcresetafter", "race", `t.on = true; defer func() { t.on = false }()`, ""),
+	needsOn("srcresetlater", "race", `t.on = true; t.run(); t.on = false`, ""),
 	needsOn("srcentry", "race", `t.names["b"] = true; _, t.on = t.names["b"]`, ""),
 	needsOn("srctype", "race", `t.value = 5; _, t.on = t.value.(int)`, ""),
 	needsOn("srclength", "race", `t.list = append(t.list, 1); t.on = len(t.list) > 0`, ""),
