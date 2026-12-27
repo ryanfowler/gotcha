@@ -73,6 +73,9 @@ const (
 	NeedsEqual
 	// NeedsOther: the argument is not equal to the constant Value.
 	NeedsOther
+	// NeedsData: the argument is a text from outside of the program, such as the content of a file. The function gives an error for
+	// some texts.
+	NeedsData
 )
 
 // AlwaysFails is the fact that a function never gives a nil error, or that a package variable always has an error. If Params is

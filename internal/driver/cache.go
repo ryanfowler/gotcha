@@ -1,11 +1,14 @@
 package driver
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"go/token"
+	"go/types"
 	"io"
 	"iter"
 	"maps"
@@ -19,14 +22,18 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/tools/go/gcexportdata"
 	"golang.org/x/tools/go/packages"
 
 	"github.com/ryanfowler/gotcha/internal/suite"
 )
 
-const cacheSchemaVersion = "gotcha-cache-v50"
+const cacheSchemaVersion = "gotcha-cache-v52"
 
-const factsFileMagic = "GTFA"
+const (
+	factsFileMagic = "GTFA"
+	typesFileMagic = "GTTY"
+)
 
 // tempPrefix starts the name of a file that is not complete.
 const tempPrefix = ".gotcha-cache-"
@@ -56,15 +63,72 @@ func binaryHash() string {
 	return binHashVal
 }
 
+var (
+	goEnvMu       sync.Mutex
+	goEnvCacheKey string
+	goEnvCacheVal []byte
+)
+
+// goEnvCacheKeyNow builds a key from all environment variables and the go/env
+// file that can affect goEnvSnapshot.
+func goEnvCacheKeyNow() string {
+	vars := []string{
+		"GOOS", "GOARCH", "CGO_ENABLED", "GOFLAGS", "GOEXPERIMENT", "GOVERSION",
+		"GOAMD64", "GOARM", "GOARM64", "GO386", "GOMIPS", "GOMIPS64", "GOPPC64", "GORISCV64", "GOWASM",
+		"GOENV", "GOROOT", "PATH",
+	}
+	var b strings.Builder
+	for _, k := range vars {
+		v, ok := os.LookupEnv(k)
+		b.WriteString(k)
+		if ok {
+			b.WriteByte('=')
+			b.WriteString(v)
+		}
+		b.WriteByte(0)
+	}
+	envPath := os.Getenv("GOENV")
+	if envPath == "" {
+		if cfgDir, err := os.UserConfigDir(); err == nil {
+			envPath = filepath.Join(cfgDir, "go", "env")
+		}
+	}
+	if envPath != "" && envPath != "off" {
+		if data, err := os.ReadFile(envPath); err == nil {
+			b.WriteString(envPath)
+			b.WriteByte('=')
+			b.Write(data)
+		}
+	}
+	return b.String()
+}
+
 // goEnvSnapshot captures the effective Go toolchain and target settings
 // (including values from go env -w / GOENV) so target or toolchain
 // changes always invalidate cached entries.
 func goEnvSnapshot() ([]byte, error) {
+	key := goEnvCacheKeyNow()
+	goEnvMu.Lock()
+	if goEnvCacheVal != nil && goEnvCacheKey == key {
+		val := goEnvCacheVal
+		goEnvMu.Unlock()
+		return val, nil
+	}
+	goEnvMu.Unlock()
+
 	cmd := exec.Command("go", "env", "-json",
 		"GOOS", "GOARCH", "CGO_ENABLED", "GOFLAGS", "GOEXPERIMENT", "GOVERSION",
 		"GOAMD64", "GOARM", "GOARM64", "GO386", "GOMIPS", "GOMIPS64", "GOPPC64", "GORISCV64", "GOWASM",
 	)
-	return cmd.Output()
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	goEnvMu.Lock()
+	goEnvCacheKey = key
+	goEnvCacheVal = out
+	goEnvMu.Unlock()
+	return out, nil
 }
 
 type diskCache struct {
@@ -233,6 +297,7 @@ func (c *diskCache) lookUp(nodes []*pkgNode, workers int) {
 		// A run that has all the results does not read the facts, but the next
 		// run after a change needs them.
 		markUsed(c.factsPath(n.factCacheKey), now)
+		markUsed(c.typesPath(n.factCacheKey), now)
 		if n.rootCacheKey != "" {
 			markUsed(c.entryPath(n.rootCacheKey), now)
 			n.pkgResult, n.cached = c.get(n.rootCacheKey)
@@ -382,11 +447,31 @@ func (c *diskCache) verifyUnparsed(pkg *packages.Package) bool {
 	return true
 }
 
+type cachedFileHash struct {
+	size        int64
+	modTimeNano int64
+	sum         string
+}
+
+// fileHashCache memoizes SHA-256 hashes of stable source files (such as the
+// standard library) across runs in the same process. Entries are only used when
+// the file's size and mtime match and the mtime is well before loadStart.
+var fileHashCache sync.Map // path string -> cachedFileHash
+
 // hashFile describes a file as it is now. When checkModTime is true, it marks
 // the file as edited if its modification time is after loadStart. Generated
 // files in CompiledGoFiles pass false because go list can touch GOCACHE during
 // the load.
 func (c *diskCache) hashFile(path string, checkModTime bool) sourceFile {
+	const stableAge = 2 * time.Second
+	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && c.loadStart.Sub(info.ModTime()) > stableAge {
+		if v, ok := fileHashCache.Load(path); ok {
+			e := v.(cachedFileHash)
+			if e.size == info.Size() && e.modTimeNano == info.ModTime().UnixNano() {
+				return sourceFile{sum: e.sum, size: e.size}
+			}
+		}
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return sourceFile{}
@@ -397,20 +482,81 @@ func (c *diskCache) hashFile(path string, checkModTime bool) sourceFile {
 	if err != nil {
 		return sourceFile{}
 	}
+	info, statErr := f.Stat()
 	var edited bool
 	if checkModTime {
 		// The time must come after the content. Then it also shows an edit just before
 		// the content was read, and isCurrent finds each later edit.
-		info, err := f.Stat()
-		if err != nil {
+		if statErr != nil {
 			return sourceFile{}
 		}
 		edited = info.ModTime().After(c.loadStart)
 	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	if !edited && statErr == nil && info.Mode().IsRegular() && c.loadStart.Sub(info.ModTime()) > stableAge {
+		fileHashCache.Store(path, cachedFileHash{
+			size:        size,
+			modTimeNano: info.ModTime().UnixNano(),
+			sum:         sum,
+		})
+	}
 	return sourceFile{
-		sum:    hex.EncodeToString(h.Sum(nil)),
+		sum:    sum,
 		size:   size,
 		edited: edited,
+	}
+}
+
+// hasEdited reports whether any source file of n or any of its dependencies was
+// missing or edited after loadStart.
+func (c *diskCache) hasEdited(n *pkgNode) bool {
+	for _, dep := range n.deps {
+		if dep.changed {
+			return true
+		}
+	}
+	for path := range sourceFiles(n.pkg) {
+		f := c.files[path]
+		if f.sum == "" || f.edited {
+			return true
+		}
+	}
+	return false
+}
+
+// keyLock serializes concurrent cold-cache builds of the same dependency key
+// across parallel driver.Run invocations in the same process so only one run
+// analyzes each uncached dependency while others reuse the stored facts/types.
+type keyLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+var (
+	keyLocksMu sync.Mutex
+	keyLocks   = make(map[string]*keyLockEntry)
+)
+
+func (c *diskCache) lockKey(key string) func() {
+	full := c.dir + "\x00" + key
+	keyLocksMu.Lock()
+	e := keyLocks[full]
+	if e == nil {
+		e = &keyLockEntry{}
+		keyLocks[full] = e
+	}
+	e.refs++
+	keyLocksMu.Unlock()
+
+	e.mu.Lock()
+	return func() {
+		e.mu.Unlock()
+		keyLocksMu.Lock()
+		e.refs--
+		if e.refs == 0 {
+			delete(keyLocks, full)
+		}
+		keyLocksMu.Unlock()
 	}
 }
 
@@ -427,9 +573,71 @@ func (c *diskCache) facts(n *pkgNode) (*pkgFacts, bool) {
 	return facts, err == nil
 }
 
+// types loads the exported types of a cached dependency package from disk.
+func (c *diskCache) types(n *pkgNode, fset *token.FileSet, imports map[string]*types.Package, mu *sync.Mutex) (*types.Package, []*token.File, bool) {
+	if n.factCacheKey == "" {
+		return nil, nil, false
+	}
+	data, ok := c.getFramed(c.typesPath(n.factCacheKey), typesFileMagic)
+	if !ok {
+		return nil, nil, false
+	}
+	mu.Lock()
+	tpkg, err := gcexportdata.Read(bytes.NewReader(data), fset, imports, n.pkg.PkgPath)
+	mu.Unlock()
+	if err != nil || tpkg == nil {
+		return nil, nil, false
+	}
+	return tpkg, collectExportFiles(fset, tpkg), true
+}
+
+// collectExportFiles returns the token.Files referenced by objects declared in pkg.
+func collectExportFiles(fset *token.FileSet, pkg *types.Package) []*token.File {
+	seen := make(map[*token.File]bool)
+	var files []*token.File
+	add := func(pos token.Pos) {
+		if !pos.IsValid() {
+			return
+		}
+		if f := fset.File(pos); f != nil && !seen[f] {
+			seen[f] = true
+			files = append(files, f)
+		}
+	}
+	scope := pkg.Scope()
+	for _, name := range scope.Names() {
+		obj := scope.Lookup(name)
+		if obj == nil || obj.Pkg() != pkg {
+			continue
+		}
+		add(obj.Pos())
+		if tn, ok := obj.(*types.TypeName); ok {
+			if named, ok := tn.Type().(*types.Named); ok {
+				for i := range named.NumMethods() {
+					add(named.Method(i).Pos())
+				}
+			}
+		}
+	}
+	return files
+}
+
+// storeTypes writes the exported types of n to disk if they are available.
+func (c *diskCache) storeTypes(n *pkgNode, fset *token.FileSet) {
+	if c == nil || n.factCacheKey == "" || n.changed || n.tpkg == nil {
+		return
+	}
+	var buf bytes.Buffer
+	if err := gcexportdata.Write(&buf, fset, n.tpkg); err != nil {
+		return
+	}
+	c.stored.Store(true)
+	c.putFramed(c.typesPath(n.factCacheKey), typesFileMagic, buf.Bytes())
+}
+
 // store writes the facts and the results of a package that the run analyzed. It
 // does nothing if the cache is off, or if the source changed during the run.
-func (c *diskCache) store(n *pkgNode) error {
+func (c *diskCache) store(n *pkgNode, fset *token.FileSet) error {
 	if c == nil || n.factCacheKey == "" || n.changed {
 		return nil
 	}
@@ -439,6 +647,9 @@ func (c *diskCache) store(n *pkgNode) error {
 	}
 	c.stored.Store(true)
 	c.putFacts(n.factCacheKey, data)
+	if n.tpkg != nil {
+		c.storeTypes(n, fset)
+	}
 	if n.isRoot {
 		c.put(n.rootCacheKey, n.pkgResult)
 	}
@@ -449,33 +660,45 @@ func (c *diskCache) factsPath(key string) string {
 	return filepath.Join(c.dir, key[:2], key+".facts")
 }
 
+func (c *diskCache) typesPath(key string) string {
+	return filepath.Join(c.dir, key[:2], key+".types")
+}
+
 // getFacts reads and validates a framed .facts cache file (4-byte magic +
 // 32-byte SHA-256 checksum + payload). Missing, truncated, zero-length, or
 // corrupted files are treated as cache misses so the package is re-analyzed.
 func (c *diskCache) getFacts(key string) ([]byte, bool) {
-	raw, err := os.ReadFile(c.factsPath(key))
-	const headerLen = len(factsFileMagic) + sha256.Size
+	return c.getFramed(c.factsPath(key), factsFileMagic)
+}
+
+func (c *diskCache) getFramed(path, magic string) ([]byte, bool) {
+	raw, err := os.ReadFile(path)
+	headerLen := len(magic) + sha256.Size
 	if err != nil || len(raw) < headerLen {
 		return nil, false
 	}
-	if string(raw[:len(factsFileMagic)]) != factsFileMagic {
+	if string(raw[:len(magic)]) != magic {
 		return nil, false
 	}
 	payload := raw[headerLen:]
 	sum := sha256.Sum256(payload)
-	if !slices.Equal(raw[len(factsFileMagic):headerLen], sum[:]) {
+	if !slices.Equal(raw[len(magic):headerLen], sum[:]) {
 		return nil, false
 	}
 	return payload, true
 }
 
 func (c *diskCache) putFacts(key string, data []byte) {
+	c.putFramed(c.factsPath(key), factsFileMagic, data)
+}
+
+func (c *diskCache) putFramed(path, magic string, data []byte) {
 	sum := sha256.Sum256(data)
-	framed := make([]byte, 0, len(factsFileMagic)+sha256.Size+len(data))
-	framed = append(framed, factsFileMagic...)
+	framed := make([]byte, 0, len(magic)+sha256.Size+len(data))
+	framed = append(framed, magic...)
 	framed = append(framed, sum[:]...)
 	framed = append(framed, data...)
-	writeAtomicFile(c.factsPath(key), framed)
+	writeAtomicFile(path, framed)
 }
 
 func (c *diskCache) entryPath(key string) string {
@@ -635,7 +858,7 @@ func isCacheFile(dir, name string) bool {
 		return true
 	}
 	key, ext, _ := strings.Cut(name, ".")
-	return (ext == "facts" || ext == "json") && len(key) == hex.EncodedLen(sha256.Size) && isHex(key) && strings.HasPrefix(key, dir)
+	return (ext == "facts" || ext == "json" || ext == "types") && len(key) == hex.EncodedLen(sha256.Size) && isHex(key) && strings.HasPrefix(key, dir)
 }
 
 // isHex reports whether s has only the digits that package hex writes.

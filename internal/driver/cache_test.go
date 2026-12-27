@@ -28,7 +28,7 @@ func TestCachePrune(t *testing.T) {
 		_, err := os.Stat(filepath.Join(c.dir, filepath.FromSlash(name)))
 		return err == nil
 	}
-	removed := []string{"ab/" + key + ".facts", "ab/" + key + ".json", "ab/" + tempPrefix + "123"}
+	removed := []string{"ab/" + key + ".facts", "ab/" + key + ".types", "ab/" + key + ".json", "ab/" + tempPrefix + "123"}
 	kept := []string{"notes.json", "ab/notes.json", "ab/" + key + ".txt", "cd/" + key + ".json", "src/" + key + ".json", "ab/" + key + "0.json"}
 	for _, name := range slices.Concat(removed, kept) {
 		write(name, old)

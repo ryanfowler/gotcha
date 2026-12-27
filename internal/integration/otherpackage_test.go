@@ -10,7 +10,8 @@ import (
 
 // TestStepsOfOtherPackages tests findings that are no proof, because the code of a different package can prevent the defect.
 func TestStepsOfOtherPackages(t *testing.T) {
-	clitest.Module(t, map[string]string{
+	t.Parallel()
+	dir := clitest.WriteModule(t, map[string]string{
 		"sub/sub.go": `package sub
 
 import (
@@ -120,7 +121,7 @@ func high(name string, l *sub.Logger) string {
 		"value":                        report.ConfidenceLikely,
 		"high":                         report.ConfidenceProven,
 	}
-	for _, f := range clitest.JSONReport(t, "--enable=use-after-error,self-deadlock,missing-unlock", "./...").Findings {
+	for _, f := range clitest.JSONReportIn(t, dir, "--enable=use-after-error,self-deadlock,missing-unlock", "./...").Findings {
 		if want[f.Symbol] != f.Confidence {
 			t.Errorf("%s in %s is %s, want %q", f.Rule, f.Symbol, f.Confidence, want[f.Symbol])
 		}
@@ -134,6 +135,7 @@ func high(name string, l *sub.Logger) string {
 // TestTurnOfOtherPackage checks that a race of two requests is no proof if the code of a different package possibly lets
 // only one of them run.
 func TestTurnOfOtherPackage(t *testing.T) {
+	t.Parallel()
 	const gate = `package gate
 
 import "sync"
@@ -226,8 +228,9 @@ func Size(e Entry)  { println(e.Size()) }
 		{name: "no wait of a different package", before: "sub.Size(sub.Default)", proven: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			clitest.Module(t, map[string]string{"gate/gate.go": gate, "sub/sub.go": sub, "main.go": strings.Replace(main, "BEFORE", tc.before, 1)})
-			findings := clitest.JSONReport(t, "--enable=request-race", "./...").Findings
+			t.Parallel()
+			dir := clitest.WriteModule(t, map[string]string{"gate/gate.go": gate, "sub/sub.go": sub, "main.go": strings.Replace(main, "BEFORE", tc.before, 1)})
+			findings := clitest.JSONReportIn(t, dir, "--enable=request-race", "./...").Findings
 			if len(findings) != 1 || (findings[0].Confidence == report.ConfidenceProven) != tc.proven {
 				t.Errorf("proven should be %v: %+v", tc.proven, findings)
 			}
@@ -237,6 +240,7 @@ func Size(e Entry)  { println(e.Size()) }
 
 // TestHiddenTurn has more forms in which a request possibly waits for its turn, and real races that look similar.
 func TestHiddenTurn(t *testing.T) {
+	t.Parallel()
 	const main = `package main
 
 import (
@@ -335,8 +339,9 @@ func main() {
 		{name: "own wait group", code: "func work() { var g sync.WaitGroup; g.Add(1); go part(&g); g.Wait() }\nfunc part(g *sync.WaitGroup) { defer g.Done() }", before: "work()", proven: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			clitest.Module(t, map[string]string{"main.go": strings.NewReplacer("CODE", tc.code, "BEFORE", tc.before).Replace(main)})
-			findings := clitest.JSONReport(t, "--enable=races", "./...").Findings
+			t.Parallel()
+			dir := clitest.WriteModule(t, map[string]string{"main.go": strings.NewReplacer("CODE", tc.code, "BEFORE", tc.before).Replace(main)})
+			findings := clitest.JSONReportIn(t, dir, "--enable=races", "./...").Findings
 			if tc.locked != (len(findings) == 0) {
 				t.Errorf("locked should be %v: %+v", tc.locked, findings)
 			}

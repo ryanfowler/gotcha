@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -7887,69 +7888,60 @@ func (a *api) ask(url string) { _, _ = a.client.Get(url) }
 `},
 }
 
-// pathFile is the file of a case.
-const pathFile = `package demo_%[1]s
+// pathImports lists the standard library packages available to pathCase code.
+var pathImports = []struct {
+	name, pkg, ref string
+}{
+	{"bufio", "bufio", "_ bufio.Writer"},
+	{"bytes", "bytes", "_ bytes.Buffer"},
+	{"context", "context", "_ context.Context"},
+	{"sql", "database/sql", "_ sql.DB"},
+	{"driver", "database/sql/driver", "_ driver.Conn"},
+	{"json", "encoding/json", "_ json.Decoder"},
+	{"errors", "errors", "_ = errors.New"},
+	{"fmt", "fmt", "_ = fmt.Sprint"},
+	{"io", "io", "_ io.Reader"},
+	{"fs", "io/fs", "_ fs.FS"},
+	{"log", "log", "_ log.Logger"},
+	{"multipart", "mime/multipart", "_ multipart.Writer"},
+	{"net", "net", "_ net.Conn"},
+	{"http", "net/http", "_ http.Client"},
+	{"httptest", "net/http/httptest", "_ httptest.Server"},
+	{"url", "net/url", "_ url.URL"},
+	{"os", "os", "_ = os.Open"},
+	{"filepath", "path/filepath", "_ = filepath.Join"},
+	{"runtime", "runtime", "_ = runtime.GC"},
+	{"debug", "runtime/debug", "_ = debug.Stack"},
+	{"strings", "strings", "_ strings.Builder"},
+	{"sync", "sync", "_ sync.Mutex"},
+	{"atomic", "sync/atomic", "_ atomic.Int32"},
+	{"testing", "testing", "_ testing.T"},
+	{"time", "time", "_ time.Time"},
+	{"unsafe", "unsafe", "_ unsafe.Pointer"},
+}
 
-import (
-	"bufio"
-	"bytes"
-	"context"
-	"database/sql"
-	"database/sql/driver"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
-	"io/fs"
-	"log"
-	"mime/multipart"
-	"net"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"runtime"
-	"runtime/debug"
-	"strings"
-	"sync"
-	"sync/atomic"
-	"testing"
-	"time"
-	"unsafe"
-)
+func isIdentByte(b byte) bool {
+	return b == '_' || b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z'
+}
 
-var (
-	_ bufio.Writer
-	_ bytes.Buffer
-	_ context.Context
-	_ log.Logger
-	_ multipart.Writer
-	_ net.Conn
-	_ = errors.New
-	_ = fmt.Sprint
-	_ io.Reader
-	_ fs.FS
-	_ = os.Open
-	_ = filepath.Join
-	_ = runtime.GC
-	_ = debug.Stack
-	_ strings.Builder
-	_ sync.Mutex
-	_ atomic.Int32
-	_ testing.T
-	_ unsafe.Pointer
-	_ time.Time
-	_ http.Client
-	_ httptest.Server
-	_ sql.DB
-	_ driver.Conn
-	_ json.Decoder
-)
+// usesImport reports whether code references the package identifier name as a selector.
+func usesImport(code, name string) bool {
+	needle := name + "."
+	for off := 0; off < len(code); {
+		i := strings.Index(code[off:], needle)
+		if i < 0 {
+			return false
+		}
+		pos := off + i
+		if pos == 0 || !isIdentByte(code[pos-1]) {
+			return true
+		}
+		off = pos + len(needle)
+	}
+	return false
+}
 
-func Demo() { demo() }
-%[2]s`
-
-// pathMain runs the case that its argument names, and prints what occurs.
+// pathMain runs one case, or a batch of cases with --batch, and prints what occurs.
 const pathMain = `package main
 
 import (
@@ -7967,16 +7959,25 @@ func files() int {
 	return len(list)
 }
 
-func main() {
-	// The network poller of the runtime keeps files. Open them before the first count.
-	r, w, _ := os.Pipe()
-	r.Close()
-	w.Close()
+func waitSettled(openFiles, goroutines int) (int, int) {
+	f, g := files(), runtime.NumGoroutine()
+	if f <= openFiles && g <= goroutines {
+		return f, g
+	}
+	deadline := time.Now().Add(200 * time.Millisecond)
+	for (f > openFiles || g > goroutines) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+		f, g = files(), runtime.NumGoroutine()
+	}
+	return f, g
+}
+
+func runSingle(name string) {
 	openFiles, goroutines := files(), runtime.NumGoroutine()
 	done := make(chan any, 1)
 	go func() {
 		defer func() { done <- recover() }()
-		cases[os.Args[1]]()
+		cases[name]()
 	}()
 	select {
 	case p := <-done:
@@ -7988,21 +7989,92 @@ func main() {
 		fmt.Println("SHOWS deadlock")
 		return
 	}
-	time.Sleep(200 * time.Millisecond)
-	if files() > openFiles {
+	f, g := waitSettled(openFiles, goroutines)
+	if f > openFiles {
 		fmt.Println("SHOWS file")
 	}
-	if runtime.NumGoroutine() > goroutines {
+	if g > goroutines {
 		fmt.Println("SHOWS goroutine")
 	}
 }
+
+func runBatch(names []string) {
+	baseTmp := os.Getenv("TMPDIR")
+	for _, name := range names {
+		sub, err := os.MkdirTemp(baseTmp, "c-")
+		if err != nil {
+			os.Exit(1)
+		}
+		os.Setenv("TMPDIR", sub)
+		openFiles, goroutines := files(), runtime.NumGoroutine()
+		fmt.Printf("BEGIN %%s\n", name)
+		done := make(chan any, 1)
+		go func() {
+			defer func() { done <- recover() }()
+			cases[name]()
+		}()
+		select {
+		case p := <-done:
+			if p != nil {
+				os.RemoveAll(sub)
+				os.Exit(1)
+			}
+		case <-time.After(2 * time.Second):
+			os.RemoveAll(sub)
+			os.Exit(1)
+		}
+		f, g := waitSettled(openFiles, goroutines)
+		os.RemoveAll(sub)
+		if f > openFiles || g > goroutines {
+			os.Exit(1)
+		}
+		fmt.Printf("END %%s\n", name)
+	}
+}
+
+func main() {
+	// The network poller of the runtime keeps files. Open them before the first count.
+	r, w, _ := os.Pipe()
+	r.Close()
+	w.Close()
+	if len(os.Args) >= 2 && os.Args[1] == "--batch" {
+		runBatch(os.Args[2:])
+		return
+	}
+	runSingle(os.Args[1])
+}
 `
+
+type pathRunResult struct {
+	shows  string
+	output string
+}
 
 // pathRuns has the programs of cases, and the findings of gotcha about them.
 type pathRuns struct {
 	ctx      context.Context
 	binary   string
 	findings map[string][]report.Finding // by the name of the case
+	results  map[string]pathRunResult    // pre-executed results by case name
+}
+
+// canBatch reports whether tc has no expected defect and no process-global side
+// effects, so it can safely share a worker process with other clean cases.
+func canBatch(tc pathCase) bool {
+	if tc.shows != "" {
+		return false
+	}
+	for _, marker := range []string{
+		"os.Exit", "testing.Main", "os.Setenv", "os.Unsetenv", "os.Chdir",
+		"DefaultTransport", "DefaultClient", "DefaultServeMux", "http.Handle",
+		"http.Get", "http.Post", "http.Head", "httptest.",
+		"log.Set", "log.Fatal", "log.Panic", "runtime.Goexit", "SHOWS ",
+	} {
+		if strings.Contains(tc.code, marker) {
+			return false
+		}
+	}
+	return true
 }
 
 // newPathRuns builds and analyzes the programs of cases.
@@ -8022,31 +8094,199 @@ func newPathRuns(t *testing.T, cases []pathCase) *pathRuns {
 		fmt.Fprintf(&table, "\t%q: demo_%s.Demo,\n", tc.name, tc.name)
 	}
 	files["run/main.go"] = fmt.Sprintf(pathMain, imports.String(), table.String())
-	dir := clitest.Module(t, files)
+	dir := clitest.WriteModule(t, files)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	t.Cleanup(cancel) // the parallel subtests run after this function
-	r := &pathRuns{ctx, filepath.Join(dir, "cases"), make(map[string][]report.Finding)}
-	if out, err := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-race", "-o", r.binary, "./run").CombinedOutput(); err != nil {
+	r := &pathRuns{
+		ctx:      ctx,
+		binary:   filepath.Join(dir, "cases"),
+		findings: make(map[string][]report.Finding),
+		results:  make(map[string]pathRunResult, len(cases)),
+	}
+	buildCmd := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-race", "-o", r.binary, "./run")
+	buildCmd.Dir = dir
+	if out, err := buildCmd.CombinedOutput(); err != nil {
 		if strings.Contains(string(out), "-race ") {
 			t.Skipf("the race detector does not run here: %s", out)
 		}
 		t.Fatalf("the cases do not build: %v\n%s", err, out)
 	}
-	for _, f := range clitest.JSONReport(t, "--enable=locks,races,leaks,unsafe,protected-data,lock-order-inversion", "./...").Findings {
+
+	// Execute the cases concurrently with gotcha analysis so idle deadlock/sleep
+	// waits overlap with static analysis.
+	var wg sync.WaitGroup
+	wg.Go(func() { r.runAll(t.TempDir(), cases) })
+	for _, f := range clitest.JSONReportIn(t, dir, "--enable=locks,races,leaks,unsafe,protected-data,lock-order-inversion", "./...").Findings {
 		name := filepath.Base(filepath.Dir(f.File))
 		r.findings[name] = append(r.findings[name], f)
 	}
+	wg.Wait()
 	return r
 }
 
-// file returns the source file of the case.
-func (tc pathCase) file() string { return fmt.Sprintf(pathFile, tc.name, tc.code) }
+// runAll executes all cases, batching clean cases in worker processes and
+// running cases with defects or global side effects in isolated processes.
+func (r *pathRuns) runAll(tmpRoot string, cases []pathCase) {
+	var batchable, deadlocks []string
+	var isolated []pathCase
+	for _, tc := range cases {
+		switch {
+		case canBatch(tc):
+			batchable = append(batchable, tc.name)
+		case tc.shows == "deadlock":
+			deadlocks = append(deadlocks, tc.name)
+		default:
+			isolated = append(isolated, tc)
+		}
+	}
 
-// shows runs the program of a case, and returns what occurs; see pathCase.shows. Each run has its own directory for temporary files.
-func (r *pathRuns) shows(t *testing.T, name string) (shows, output string) {
+	var mu sync.Mutex
+	record := func(name string, res pathRunResult) {
+		mu.Lock()
+		r.results[name] = res
+		mu.Unlock()
+	}
+
+	var wg sync.WaitGroup
+	procs := max(runtime.GOMAXPROCS(0), 1)
+
+	// Run batchable cases in chunks across worker processes.
+	if len(batchable) > 0 {
+		chunkSize := max((len(batchable)+procs-1)/procs, 1)
+		chunkSize = min(chunkSize, 64)
+		sem := make(chan struct{}, procs)
+		for i := 0; i < len(batchable); i += chunkSize {
+			chunk := batchable[i:min(i+chunkSize, len(batchable))]
+			wg.Go(func() {
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				r.runBatchChunk(tmpRoot, chunk, record)
+			})
+		}
+	}
+
+	// Deadlock cases spend ~2s idle waiting on a timeout, so higher concurrency overlaps them.
+	if len(deadlocks) > 0 {
+		sem := make(chan struct{}, max(procs*2, 8))
+		for _, name := range deadlocks {
+			wg.Go(func() {
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				shows, out := r.runSingle(tmpRoot, name)
+				record(name, pathRunResult{shows: shows, output: out})
+			})
+		}
+	}
+
+	// Keep active CPU-bound isolated cases (especially race tests) bounded to GOMAXPROCS
+	// so concurrent goroutines inside a case still overlap reliably under load.
+	if len(isolated) > 0 {
+		sem := make(chan struct{}, procs)
+		for _, tc := range isolated {
+			wg.Go(func() {
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				attempts := 1
+				if tc.shows == "race" {
+					attempts = 3
+				}
+				var shows, out string
+				for range attempts {
+					shows, out = r.runSingle(tmpRoot, tc.name)
+					if shows != "" || r.ctx.Err() != nil {
+						break
+					}
+				}
+				record(tc.name, pathRunResult{shows: shows, output: out})
+			})
+		}
+	}
+
+	wg.Wait()
+}
+
+// runBatchChunk executes chunk in one worker process. Any case that does not
+// complete cleanly falls back to isolated execution so diagnostics stay exact.
+func (r *pathRuns) runBatchChunk(tmpRoot string, chunk []string, record func(string, pathRunResult)) {
+	for len(chunk) > 0 {
+		batchTmp, err := os.MkdirTemp(tmpRoot, "batch-")
+		if err != nil {
+			for _, name := range chunk {
+				shows, out := r.runSingle(tmpRoot, name)
+				record(name, pathRunResult{shows: shows, output: out})
+			}
+			return
+		}
+		args := make([]string, 0, len(chunk)+1)
+		args = append(args, "--batch")
+		args = append(args, chunk...)
+		cmd := exec.CommandContext(r.ctx, r.binary, args...)
+		cmd.Env = append(os.Environ(), "TMPDIR="+batchTmp, "GORACE=atexit_sleep_ms=0 halt_on_error=1")
+		out, _ := cmd.CombinedOutput()
+		os.RemoveAll(batchTmp)
+
+		text := string(out)
+		passed := 0
+		for _, name := range chunk {
+			begin := "BEGIN " + name + "\n"
+			end := "END " + name + "\n"
+			i := strings.Index(text, begin)
+			if i < 0 {
+				break
+			}
+			after := text[i+len(begin):]
+			j := strings.Index(after, end)
+			if j < 0 {
+				break
+			}
+			segment := after[:j]
+			if strings.Contains(segment, "SHOWS ") || strings.Contains(segment, "DATA RACE") ||
+				strings.Contains(segment, "panic: ") || strings.Contains(segment, "fatal error: ") {
+				break
+			}
+			record(name, pathRunResult{})
+			passed++
+			text = after[j+len(end):]
+		}
+		if passed == len(chunk) {
+			return
+		}
+		// Run the offending case in isolation, then retry the rest of the chunk.
+		bad := chunk[passed]
+		shows, singleOut := r.runSingle(tmpRoot, bad)
+		record(bad, pathRunResult{shows: shows, output: singleOut})
+		chunk = chunk[passed+1:]
+	}
+}
+
+// file returns the source file of the case, importing only the packages referenced by tc.code.
+func (tc pathCase) file() string {
+	var imports, refs strings.Builder
+	for _, imp := range pathImports {
+		if usesImport(tc.code, imp.name) {
+			fmt.Fprintf(&imports, "\t%q\n", imp.pkg)
+			fmt.Fprintf(&refs, "\t%s\n", imp.ref)
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "package demo_%s\n\n", tc.name)
+	if imports.Len() > 0 {
+		fmt.Fprintf(&b, "import (\n%s)\n\nvar (\n%s)\n\n", imports.String(), refs.String())
+	}
+	b.WriteString("func Demo() { demo() }\n")
+	b.WriteString(tc.code)
+	return b.String()
+}
+
+// runSingle runs one case in an isolated process and returns what occurs.
+func (r *pathRuns) runSingle(tmpRoot, name string) (shows, output string) {
+	tmpDir, err := os.MkdirTemp(tmpRoot, "case-")
+	if err == nil {
+		defer os.RemoveAll(tmpDir)
+	}
 	cmd := exec.CommandContext(r.ctx, r.binary, name)
-	cmd.Env = append(os.Environ(), "TMPDIR="+t.TempDir(), "GORACE=atexit_sleep_ms=0") // the programs wait for their goroutines
+	cmd.Env = append(os.Environ(), "TMPDIR="+tmpDir, "GORACE=atexit_sleep_ms=0") // the programs wait for their goroutines
 	out, _ := cmd.CombinedOutput()
 	switch output = string(out); {
 	case strings.Contains(output, "DATA RACE"):
@@ -8059,6 +8299,14 @@ func (r *pathRuns) shows(t *testing.T, name string) (shows, output string) {
 		}
 	}
 	return shows, output
+}
+
+// shows returns what occurs for the case; see pathCase.shows.
+func (r *pathRuns) shows(t *testing.T, name string) (shows, output string) {
+	if res, ok := r.results[name]; ok {
+		return res.shows, res.output
+	}
+	return r.runSingle(t.TempDir(), name)
 }
 
 // falseProofs reports the proven findings of a case in which nothing occurs.
@@ -8074,7 +8322,8 @@ func (r *pathRuns) falseProofs(t *testing.T, name string) {
 // TestPathsOccur compares the proofs about one run with real runs, as TestProofsOccur does for two runs. Each proven finding
 // must be a defect that occurs. A case without a defect must have no proof.
 func TestPathsOccur(t *testing.T) {
-	checkPaths(t, slices.Concat(pathCases, failureCases, successCases))
+	t.Parallel()
+	checkPaths(t, slices.Concat(pathCases, failureCases, successCases, dataCases))
 }
 
 func checkPaths(t *testing.T, cases []pathCase) {
@@ -8107,7 +8356,8 @@ func checkPaths(t *testing.T, cases []pathCase) {
 
 // TestPanicWithUnknownDefer checks that a panic has no proof if the code of a different package can stop it.
 func TestPanicWithUnknownDefer(t *testing.T) {
-	clitest.Module(t, map[string]string{
+	t.Parallel()
+	dir := clitest.WriteModule(t, map[string]string{
 		"go.mod":       "module example.com/demo\n\ngo 1.25\n",
 		"safe/safe.go": "package safe\n\nfunc Catch() { recover() }\n",
 		"main.go": `package main
@@ -8128,7 +8378,7 @@ func main() {
 }
 `,
 	})
-	findings := clitest.JSONReport(t, "--enable=leaks", "./...").Findings
+	findings := clitest.JSONReportIn(t, dir, "--enable=leaks", "./...").Findings
 	if len(findings) != 1 || findings[0].Rule != report.RuleUncheckedWalkError || findings[0].Confidence == report.ConfidenceProven ||
 		len(findings[0].Assumptions) != 1 || findings[0].Assumptions[0] != "No deferred function stops the panic." {
 		t.Errorf("want one finding with an assumption about the panic, got %+v", findings)

@@ -1963,6 +1963,10 @@ The analysis changed in these ways:
   the headers, the form, and the fields of a JSON body; the user decides an environment variable. These conditions do not prevent a proof.
 - Of the 85 proofs in the corpus, 14 became `likely`. All 14 are real defects, but they need a state, a configuration, or data of a
   third-party package. The other 71 stay `proven`.
+- `json.Unmarshal` and similar functions can fail for a text from a file, a server, or a command, because this text can be wrong. The
+  function must not change or examine the text before. One finding of the corpus is `proven` again (syncthing), so 86 are now `proven`.
+- The search sees which function a field or a variable has after a helper, a function literal, or a copy of the pointer changes it. If
+  this function always fails, the call cannot succeed.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

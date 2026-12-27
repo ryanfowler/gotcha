@@ -96,6 +96,7 @@ func (s *server) show(w http.ResponseWriter, r *http.Request) { _ = s.b.Show() }
 }
 
 func TestReach(t *testing.T) {
+	t.Parallel()
 	const locked = "s.b.Show()"
 	for _, tc := range []struct {
 		name     string
@@ -131,6 +132,7 @@ func TestReach(t *testing.T) {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			files := maps.Clone(reachProgram)
 			main := strings.Replace(files["main.go"], tc.old, tc.new, 1)
 			if tc.more != "" {
@@ -143,11 +145,11 @@ func TestReach(t *testing.T) {
 			if tc.peek != "" {
 				files["store/store.go"] = strings.Replace(files["store/store.go"], "Peek() int { return s.n }", "Peek() int "+tc.peek, 1)
 			}
-			clitest.Module(t, files)
+			dir := clitest.WriteModule(t, files)
 			// The second run gets the summaries from the cache. The first run
 			// cannot, because the module is in a new directory.
 			for range 2 {
-				_, out, errOut := clitest.Run(t, "--format=json", "./...")
+				_, out, errOut := clitest.RunIn(t, dir, "--format=json", "./...")
 				var rep report.Report
 				if err := json.Unmarshal([]byte(out), &rep); err != nil {
 					t.Fatalf("%v\n%s%s", err, out, errOut)
@@ -1322,6 +1324,7 @@ func main() {
 // TestReachPrivate checks that the whole program removes an outlier finding in
 // an exported method if every call of the method passes a new object.
 func TestReachPrivate(t *testing.T) {
+	t.Parallel()
 	const call = "l.Configure(1)"
 	const gets = "\n\nfunc (l *Log) Get4() int { l.mu.Lock(); defer l.mu.Unlock(); return l.n + 3 }\nfunc (l *Log) Get5() int { l.mu.Lock(); defer l.mu.Unlock(); return l.n + 4 }\nfunc (l *Log) Get6() int { l.mu.Lock(); defer l.mu.Unlock(); return l.n + 5 }"
 	for _, tc := range []struct {
@@ -1355,6 +1358,7 @@ func TestReachPrivate(t *testing.T) {
 		{name: "a call in a skipped file", files: map[string]string{"testing_hooks.go": "package main\n\nfunc hook() { shared.Configure(1) }\n"}, found: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			main := strings.Replace(`package main
 
 import "example.com/demo/store"
@@ -1389,8 +1393,8 @@ func (l *Log) Get3() int  { l.mu.Lock(); defer l.mu.Unlock(); return l.n + 2 }
 				"main.go": main,
 			}
 			maps.Copy(files, tc.files)
-			clitest.Module(t, files)
-			rep := clitest.JSONReport(t, "--enable="+report.RuleUnlockedOutlier, "./...")
+			dir := clitest.WriteModule(t, files)
+			rep := clitest.JSONReportIn(t, dir, "--enable="+report.RuleUnlockedOutlier, "./...")
 			at := cmp.Or(tc.at, "l.n = n")
 			line := slices.IndexFunc(strings.Split(files["store/store.go"], "\n"), func(s string) bool { return strings.Contains(s, at) }) + 1
 			found := slices.ContainsFunc(rep.Findings, func(f report.Finding) bool {
@@ -1788,6 +1792,7 @@ func checkSymbols(t *testing.T, rule string, want ...string) {
 // TestTransportRepeats tests a function that makes a transport, in a different package than
 // main. gotcha reports it only if the program shows that it runs the function many times.
 func TestTransportRepeats(t *testing.T) {
+	t.Parallel()
 	const call = "client.Run()"
 	for _, tc := range []struct {
 		name  string
@@ -1828,6 +1833,7 @@ func TestTransportRepeats(t *testing.T) {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			get := ""
 			if strings.Contains(tc.main, "client.Get") {
 				get = "func Get() int {\n\tclient := &http.Client{Transport: &http.Transport{}}\n\tclient.Get(\"http://localhost\")\n\treturn 1\n}\n"
@@ -1836,7 +1842,7 @@ func TestTransportRepeats(t *testing.T) {
 			if strings.Contains(tc.main, "other.Main") {
 				other = "package other\n\nimport \"example.com/demo/client\"\n\ntype Options struct{}\n\nfunc Main() { main() }\n\nfunc main() { client.Run() }\n"
 			}
-			clitest.Module(t, map[string]string{
+			dir := clitest.WriteModule(t, map[string]string{
 				"client/client.go": `package client
 
 import "net/http"
@@ -1880,7 +1886,7 @@ func run() { ` + tc.main + ` }
 
 ` + tc.more + "\n",
 			})
-			rep := clitest.JSONReport(t, "--enable="+report.RuleTransportPerCall, "./...")
+			rep := clitest.JSONReportIn(t, dir, "--enable="+report.RuleTransportPerCall, "./...")
 			found := slices.ContainsFunc(rep.Findings, func(f report.Finding) bool { return get == "" || strings.HasSuffix(f.Symbol, "Get") })
 			if found != tc.found {
 				t.Errorf("found = %v, want %v:\n%+v", found, tc.found, rep.Findings)
@@ -1892,6 +1898,7 @@ func run() { ` + tc.main + ` }
 // TestProofOrder checks that code which possibly puts the two accesses in an order gives no proof. A channel can be the
 // lock of both accesses, for example.
 func TestProofOrder(t *testing.T) {
+	t.Parallel()
 	const store = `package store
 
 import "sync"
@@ -1951,13 +1958,14 @@ func main() {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
-			clitest.Module(t, map[string]string{"store/store.go": store + tc.code + "\n", "main.go": main})
+			t.Parallel()
+			dir := clitest.WriteModule(t, map[string]string{"store/store.go": store + tc.code + "\n", "main.go": main})
 			for _, rules := range []string{"--enable=locks,races", "--enable=protected-data"} {
 				if tc.outlier && rules == "--enable=protected-data" {
 					continue
 				}
 				proven := false
-				for _, f := range clitest.JSONReport(t, rules, "--confidence=unsupported", "./...").Findings {
+				for _, f := range clitest.JSONReportIn(t, dir, rules, "--confidence=unsupported", "./...").Findings {
 					proven = proven || f.Confidence == report.ConfidenceProven
 				}
 				if proven != tc.proven {
@@ -1970,6 +1978,7 @@ func main() {
 
 // TestProofObject checks that a proof needs one object. Two runs with different values of one type can have two objects.
 func TestProofObject(t *testing.T) {
+	t.Parallel()
 	const store = `package store
 
 import "sync"
@@ -2147,6 +2156,7 @@ func another(v any) any { return reflect.New(reflect.TypeOf(v).Elem()).Interface
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			code := fmt.Sprintf(main, tc.code)
 			for use, part := range parts {
 				if strings.Contains(tc.code, use) {
@@ -2158,8 +2168,8 @@ func another(v any) any { return reflect.New(reflect.TypeOf(v).Elem()).Interface
 					code = strings.Replace(code, "import (", "import (\n\t\""+pkg+"\"", 1)
 				}
 			}
-			clitest.Module(t, map[string]string{"store/store.go": store, "wrap/wrap.go": wrap, "main.go": code})
-			findings := clitest.JSONReport(t, "--enable=protected-data", "./...").Findings
+			dir := clitest.WriteModule(t, map[string]string{"store/store.go": store, "wrap/wrap.go": wrap, "main.go": code})
+			findings := clitest.JSONReportIn(t, dir, "--enable=protected-data", "./...").Findings
 			if len(findings) != 1 {
 				t.Fatalf("%d findings, want 1", len(findings))
 			}
@@ -2174,6 +2184,7 @@ func another(v any) any { return reflect.New(reflect.TypeOf(v).Elem()).Interface
 // TestProofGate checks that there is no proof if middleware of another package can hold a lock while it calls the
 // handlers.
 func TestProofGate(t *testing.T) {
+	t.Parallel()
 	const gate = `package gate
 
 import (
@@ -2302,6 +2313,7 @@ func (sv *server) routes() []route { return []route{{"/set", sv.set}, {"/peek", 
 		{"a local list of routes", holds, `for _, r := range []route{{"/set", s.set}, {"/peek", s.peek}} { http.HandleFunc(r.path, g.Wrap(r.h)) }`, "holds a lock that protects it"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			files := map[string]string{"store/store.go": store, "gate/gate.go": fmt.Sprintf(gate, tc.gate)}
 			code := fmt.Sprintf(main, tc.routes)
 			if strings.Contains(code, "s.routes()") {
@@ -2325,8 +2337,8 @@ func (sv *server) routes() []route { return []route{{"/set", sv.set}, {"/peek", 
 				files["outer/outer.go"] = fmt.Sprintf(outer, field)
 			}
 			files["main.go"] = code
-			clitest.Module(t, files)
-			findings := clitest.JSONReport(t, "--enable=protected-data", "./...").Findings
+			dir := clitest.WriteModule(t, files)
+			findings := clitest.JSONReportIn(t, dir, "--enable=protected-data", "./...").Findings
 			if len(findings) != 1 {
 				t.Fatalf("%d findings, want 1: %+v", len(findings), findings)
 			}
@@ -2341,11 +2353,12 @@ func (sv *server) routes() []route { return []route{{"/set", sv.set}, {"/peek", 
 // TestProofAfterEndlessLoop checks that a write is no finding if a loop never ends for the zero value, and no code gives a different one.
 // A request that sets the value makes the write possible. The server tests cannot run this program.
 func TestProofAfterEndlessLoop(t *testing.T) {
+	t.Parallel()
 	for waits, want := range map[string]int{
 		`c.left == 0`:                0, // no run gets to the access
 		`r.Header.Get("Wait") != ""`: 1,
 	} {
-		clitest.Module(t, map[string]string{"main.go": fmt.Sprintf(`package main
+		dir := clitest.WriteModule(t, map[string]string{"main.go": fmt.Sprintf(`package main
 
 import "net/http"
 
@@ -2369,7 +2382,7 @@ func main() {
 	http.ListenAndServe("localhost:0", nil)
 }
 `, waits)})
-		findings := clitest.JSONReport(t, "--enable=request-race", "./...").Findings
+		findings := clitest.JSONReportIn(t, dir, "--enable=request-race", "./...").Findings
 		if len(findings) != want || want > 0 && findings[0].Confidence != report.ConfidenceProven {
 			t.Errorf("%q: want %d proven findings, got %+v", waits, want, findings)
 		}
@@ -2379,6 +2392,7 @@ func main() {
 // TestProofDeadlock checks what the program must show for a proof that two lock orders block each other: two
 // runs, the same two locks, and nothing that keeps the runs apart.
 func TestProofDeadlock(t *testing.T) {
+	t.Parallel()
 	const store = `package store
 
 import "sync"
@@ -2483,6 +2497,7 @@ func main() {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			methods := map[string]bool{"ab": true, "ba": true, tc.first: true, tc.second: true}
 			if tc.first != "ab" && !strings.HasPrefix(tc.first, "callAB") && tc.first != "pointerAB" {
 				delete(methods, "ab")
@@ -2507,8 +2522,8 @@ func main() {
 				code += fmt.Sprintf("func (h *hub) second(w http.ResponseWriter, r *http.Request) { h.%s() }\n", tc.second)
 				routes += "\n\thttp.HandleFunc(\"/second\", " + tc.on + ".second)"
 			}
-			clitest.Module(t, map[string]string{"store/store.go": store, "main.go": fmt.Sprintf(main, routes, code)})
-			findings := clitest.JSONReport(t, "--enable=lock-order-inversion", "./...").Findings
+			dir := clitest.WriteModule(t, map[string]string{"store/store.go": store, "main.go": fmt.Sprintf(main, routes, code)})
+			findings := clitest.JSONReportIn(t, dir, "--enable=lock-order-inversion", "./...").Findings
 			if len(findings) != 1 {
 				t.Fatalf("%d findings, want 1: %+v", len(findings), findings)
 			}
@@ -2523,6 +2538,7 @@ func main() {
 // TestProofKnownCode checks that code which gotcha did not analyze is no part of a proof. Such code can have
 // another type for an interface.
 func TestProofKnownCode(t *testing.T) {
+	t.Parallel()
 	files := map[string]string{
 		"store/store.go": `package store
 
@@ -2597,6 +2613,7 @@ func main() {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			code := maps.Clone(files)
 			switch tc.more {
 			case "sql/sql.go":
@@ -2609,8 +2626,8 @@ func main() {
 				code["sub/sub.go"] = "package sub\n"
 				code["main.go"] = strings.Replace(code["main.go"], "import (", "import (\n\t_ \"example.com/demo/sub\"", 1)
 			}
-			clitest.Module(t, code)
-			_, out, _ := clitest.Run(t, append([]string{"--enable=protected-data", "--confidence=unsupported", "--format=json"}, tc.packages...)...)
+			dir := clitest.WriteModule(t, code)
+			_, out, _ := clitest.RunIn(t, dir, append([]string{"--enable=protected-data", "--confidence=unsupported", "--format=json"}, tc.packages...)...)
 			var rep report.Report
 			if err := json.Unmarshal([]byte(out), &rep); err != nil {
 				t.Fatal(err)

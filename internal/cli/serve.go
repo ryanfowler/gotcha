@@ -23,7 +23,7 @@ func serve(ctx context.Context, opts *options, set map[string]bool, port int, fr
 		}
 	} else {
 		opts.cacheExplicit = set["cache"]
-		lc, err := loadConfig(opts.configPath, set["config"])
+		lc, err := loadConfig(opts.dir, opts.configPath, set["config"])
 		if err != nil {
 			return fail(err)
 		}

@@ -1419,4 +1419,7 @@ func TestLog(t *testing.T) {
 }
 
 // TestWaysOccur is TestPathsOccur for wayCases.
-func TestWaysOccur(t *testing.T) { checkPaths(t, wayCases) }
+func TestWaysOccur(t *testing.T) {
+	t.Parallel()
+	checkPaths(t, wayCases)
+}

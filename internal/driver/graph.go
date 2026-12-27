@@ -170,7 +170,8 @@ type run struct {
 	filters map[*analysis.Analyzer]map[reflect.Type]bool // the fact types of each analyzer
 	// fset has the files of all packages, because importers share the types of
 	// a package.
-	fset *token.FileSet
+	fset     *token.FileSet
+	exportMu sync.Mutex // serializes gcexportdata.Read across workers
 }
 
 // analyze runs the suite on the roots and on their dependencies, and returns a
@@ -288,11 +289,44 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 	if !n.isRoot {
 		analyzers = r.suite.DepAnalyzers
 	}
-	// If the facts are known from an earlier run, the importers need only the
-	// types.
-	if r.cache != nil && (n.cached || !n.isRoot) {
-		if n.ownFacts, cached = r.cache.facts(n); cached {
-			analyzers = nil
+	// Fast path: load cached facts and types without locking.
+	tryLoadCache := func() bool {
+		if r.cache == nil || (!n.cached && n.isRoot) {
+			return false
+		}
+		if n.ownFacts, cached = r.cache.facts(n); !cached {
+			return false
+		}
+		analyzers = nil
+		if n.needed && !r.cache.hasEdited(n) {
+			imports := make(map[string]*types.Package, len(n.transDeps)+1)
+			imports["unsafe"] = types.Unsafe
+			for _, dep := range n.transDeps {
+				if dep.tpkg != nil {
+					imports[dep.tpkg.Path()] = dep.tpkg
+				}
+			}
+			if tpkg, files, ok := r.cache.types(n, r.fset, imports, &r.exportMu); ok {
+				n.tpkg = tpkg
+				n.files = files
+				return true
+			}
+		}
+		return false
+	}
+
+	if tryLoadCache() {
+		return true, nil
+	}
+
+	// On a cold-cache miss for a dependency, serialize on (cacheDir, factCacheKey)
+	// so concurrent runs in the same process do not analyze the same stdlib/dep
+	// package simultaneously.
+	if !n.isRoot && r.cache != nil && n.factCacheKey != "" && !r.cache.hasEdited(n) {
+		unlock := r.cache.lockKey(n.factCacheKey)
+		defer unlock()
+		if tryLoadCache() {
+			return true, nil
 		}
 	}
 
@@ -320,6 +354,9 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 		n.tpkg = compactPackage(checked.types)
 	}
 	if len(analyzers) == 0 {
+		if cached && n.needed && r.cache != nil {
+			r.cache.storeTypes(n, r.fset)
+		}
 		return cached, nil
 	}
 
@@ -349,7 +386,7 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 			n.ownFacts = facts.exportOwn()
 		}
 	}
-	err = r.cache.store(n)
+	err = r.cache.store(n, r.fset)
 	if !n.needed {
 		n.ownFacts = nil // only the cache used them
 	}

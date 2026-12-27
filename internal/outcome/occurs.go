@@ -216,7 +216,7 @@ func (s *sources) keep(key asked, a costed) {
 	s.r.sources.Store(key, a)
 }
 
-func textOf(want []test) string {
+func testsText(want []test) string {
 	var b strings.Builder
 	for _, t := range want {
 		b.WriteString(t.op.String())
@@ -233,7 +233,7 @@ func textOf(want []test) string {
 
 // value tells if v can have a value for which each test of want is true.
 func (s *sources) value(v ssa.Value, want []test) source {
-	key := asked{v: v, want: textOf(want), in: s.calls}
+	key := asked{v: v, want: testsText(want), in: s.calls}
 	if s.active[key] {
 		s.cycle = true
 		return give(Impossible) // a cycle adds no other value
@@ -890,7 +890,7 @@ func needsBefore(store *ssa.Store, place any, want []test) bool {
 	needs := false
 	engine.Conditions(store, func(branch *ssa.If, holds bool) {
 		v, known, ok := testOf(branch.Cond, holds)
-		needs = needs || ok && loadedPlace(v) == place && textOf(known) == textOf(want)
+		needs = needs || ok && loadedPlace(v) == place && testsText(known) == testsText(want)
 	})
 	return needs
 }

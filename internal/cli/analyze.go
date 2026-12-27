@@ -21,6 +21,7 @@ import (
 
 // options select and tune the analysis.
 type options struct {
+	dir           string
 	explain       string
 	explainRace   string
 	trace         *races.Trace
@@ -81,6 +82,16 @@ func (o *options) register(fs *flag.FlagSet) {
 		"comma-separated modules or rule IDs to skip")
 }
 
+func resolveTraceAt(dir, at string) string {
+	if dir == "" {
+		return at
+	}
+	if i := strings.LastIndexByte(at, ':'); i > 0 {
+		return resolvePath(dir, at[:i]) + at[i:]
+	}
+	return at
+}
+
 // suite returns the analyzers and the rules that the options select.
 func (o *options) suite() (*suite.Suite, error) {
 	explainAll := false
@@ -88,14 +99,14 @@ func (o *options) suite() (*suite.Suite, error) {
 		return nil, errors.New("--explain and --explain-race cannot be combined")
 	}
 	if o.explain != "" {
-		trace, err := races.NewTraceWithFlag("--explain", o.explain)
+		trace, err := races.NewTraceWithFlag("--explain", resolveTraceAt(o.dir, o.explain))
 		if err != nil {
 			return nil, err
 		}
 		o.trace = trace
 		explainAll = true
 	} else if o.explainRace != "" {
-		trace, err := races.NewTrace(o.explainRace)
+		trace, err := races.NewTrace(resolveTraceAt(o.dir, o.explainRace))
 		if err != nil {
 			return nil, err
 		}
@@ -123,7 +134,7 @@ func (o *options) analyze(ctx context.Context, s *suite.Suite, patterns []string
 	ctx, stop := untilInterrupt(ctx)
 	defer stop()
 	rep, broken, err = driver.Run(ctx, s, patterns, driver.Options{
-		Jobs: o.jobs, Tags: o.tags, CacheDir: o.cachePath(), Progress: status, Unsupported: o.unsupported,
+		Dir: o.dir, Jobs: o.jobs, Tags: o.tags, CacheDir: o.cachePath(), Progress: status, Unsupported: o.unsupported,
 	})
 	// The driver does not look at ctx in its last steps. An interrupt there must
 	// also stop the command.
