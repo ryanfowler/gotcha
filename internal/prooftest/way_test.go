@@ -369,6 +369,22 @@ func (s *server) handle(w http.ResponseWriter, r *http.Request) {
 	if s.hook != nil { s.n++ }
 }
 func (s *server) SetHook(f func()) { s.hook = f }`},
+	{name: "waylist", rule: report.RuleRequestRace, shows: "race", code: asks + `
+func demo() {
+	Cookies = []http.Cookie{{Secure: true}}
+	s := &server{}
+	http.HandleFunc("/", s.handle)
+	ask("GET", "/")
+}
+
+type server struct{ n int }
+
+// Cookies comes from outside, thus also the field of its element.
+var Cookies []http.Cookie
+
+func (s *server) handle(w http.ResponseWriter, r *http.Request) {
+	if Cookies[0].Secure { s.n++ }
+}`},
 	{name: "waycaller", rule: report.RuleRequestRace, shows: "race", code: asks + `
 func demo() {
 	On = true

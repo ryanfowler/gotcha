@@ -102,6 +102,12 @@ var limitedCases = []struct {
 	{`p *atomic.Int64`, `p.Store(1)`, `p.Load() == 2`, false},
 	{`v any`, `_, ok := v.(int); _, ok2 := v.(string)`, `ok && ok2`, false},
 	{`v any`, `if v != nil { return nil }; _, ok := v.(int)`, `ok`, false},
+
+	// The other package selects the value of the field, because the code of this package makes the object.
+	{``, `t := time.NewTimer(time.Second)`, `t.C == nil`, false},
+	{``, `t := time.NewTicker(time.Second)`, `t.C == nil`, false},
+	{``, `c := exec.Command("a")`, `c.Path == ""`, false},
+	{``, ``, `http.DefaultClient.Timeout == 5`, false},
 	// The value comes from outside of the program, and some run fulfills the condition.
 	{``, ``, `os.Getenv("X") == "a"`, true},
 	{``, `v, ok := os.LookupEnv("X"); if !ok { return nil }`, `v == "a"`, true},
@@ -121,6 +127,8 @@ var limitedCases = []struct {
 	{`m map[string]int`, `defer delete(m, s); _, ok := m[s]`, `ok`, true},
 	{`c chan int`, ``, `<-c == 2`, true},
 	{`v any`, `_, ok := v.(int)`, `ok`, true},
+	{`c *http.Client`, ``, `c.Timeout == 5`, true},
+	{`c http.Client`, ``, `c.Timeout == 5`, true},
 }
 
 // TestLimitedResults checks that a finding is proven only if some run fulfills the condition for the error. All cases are functions of one
@@ -172,11 +180,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"flag"
+	"go/ast"
 	"io"
 	"math/rand"
 	randv2 "math/rand/v2"
 	"net"
+	"net/http"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -188,5 +199,18 @@ func done(err error) {
 	if err == nil {
 		println("no error")
 	}
+}
+
+// Walk calls a function that gives itself a field of its object. The search must end.
+func Walk(s *ast.Scope) error { return walk(s) }
+
+func walk(s *ast.Scope) (err error) {
+	defer done(err)
+	if s.Objects == nil {
+		return errors.New("x")
+	}
+	walk(s.Outer)
+	_, err = os.ReadFile("missing")
+	return nil
 }
 `
