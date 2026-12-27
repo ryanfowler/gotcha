@@ -3637,7 +3637,7 @@ func (s *store) remove(name string) error {
 	return nil
 }
 `},
-	{name: "unlockempty", rule: report.RuleMissingUnlock, code: `
+	{name: "unlockempty", code: `
 type store struct {
 	mu   sync.Mutex
 	n    int
@@ -3645,6 +3645,46 @@ type store struct {
 }
 
 func demo() { s := &store{}; s.add([]int{1}); s.add([]int{1}) }
+
+func (s *store) add(values []int) error {
+	s.mu.Lock()
+	if len(values) == 0 {
+		return errors.New("no values")
+	}
+	s.n += values[0]
+	s.mu.Unlock()
+	return nil
+}
+`},
+	{name: "unlockemptycaller", rule: report.RuleMissingUnlock, shows: "deadlock", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { s := &store{}; s.add([]int{1}); s.add(nil); s.add([]int{1}) }
+
+func (s *store) add(values []int) error {
+	s.mu.Lock()
+	if len(values) == 0 {
+		return errors.New("no values")
+	}
+	s.n += values[0]
+	s.mu.Unlock()
+	return nil
+}
+`},
+	{name: "unlockunknowncaller", rule: report.RuleMissingUnlock, code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { s := &store{}; s.add([]int{1}); s.add(numbers()) }
+
+func numbers() []int { return append([]int(nil), len(os.Args)) }
 
 func (s *store) add(values []int) error {
 	s.mu.Lock()
