@@ -144,8 +144,12 @@ func (r *Results) outerOrigins(c chain, fn *ssa.Function, v ssa.Value) []any {
 	return r.outerOf(c, fn, originsOf(v, r.givesOutsideData))
 }
 
-// givesOutsideData reports whether the call gives data from outside of the program, as os.ReadFile does.
-func (r *Results) givesOutsideData(call *ssa.Call) bool {
+// givesOutsideData reports whether v is a call that gives data from outside of the program, as os.ReadFile does.
+func (r *Results) givesOutsideData(v ssa.Value) bool {
+	call, ok := v.(*ssa.Call)
+	if !ok {
+		return false
+	}
 	named := engine.CalleeOf(&call.Call)
 	return named != nil && named.Pkg() != nil && engine.IsStdlibPkg(named.Pkg().Path()) && r.failures.canFail(&call.Call)
 }

@@ -63,18 +63,49 @@ func (s *sources) ask(passed map[*ssa.If]bool) *view {
 	return w
 }
 
-// isRestricted reports whether a condition from which a run gets to the call reads a state that the call also uses.
+// isRestricted reports whether a condition from which a run gets to the call reads a state that the call also uses. A condition after the
+// call does not count, because the first run of the call in a loop comes before it.
 func (s *sources) isRestricted(call *ssa.Call) bool {
 	origins := s.stateOf(call)
 	leads := leading(call.Parent(), func(b *ssa.BasicBlock) bool { return b == call.Block() })
 	return slices.ContainsFunc(call.Parent().Blocks, func(b *ssa.BasicBlock) bool {
 		branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
-		if !ok || !slices.ContainsFunc(b.Succs, func(succ *ssa.BasicBlock) bool { return leads[succ.Index] }) || !share(s.stateOfCondition(branch.Cond), origins) {
+		if !ok || !slices.ContainsFunc(b.Succs, func(succ *ssa.BasicBlock) bool { return leads[succ.Index] }) || call.Block().Dominates(b) {
 			return false
 		}
-		test, isError := errorTestOf(branch.Cond)
-		return !isError || callOf(lastValue(test.err)) != call // the test of the call itself, in a loop
+		examined := s.stateOfCondition(branch.Cond)
+		if yes := leads[b.Succs[0].Index]; yes != leads[b.Succs[1].Index] && s.isFree(call, branch.Cond, yes) {
+			// isFree does not know the state of the functions that the call runs.
+			known := s.originsOf(call)
+			examined = slices.DeleteFunc(slices.Clone(examined), func(origin any) bool { return slices.Contains(known, origin) })
+		}
+		return share(examined, origins)
 	})
+}
+
+// errorTest tells if the test of an error can have the given result. It knows only the errors of calls to different packages; see errorSides.
+func (s *sources) errorTest(test errorTest, result bool) source {
+	call := callOf(lastValue(test.err))
+	if !s.exact || !test.isNil || call == nil || s.isOwnCall(call) || s.isRestricted(call) {
+		return give(Unclear)
+	}
+	for in := s.calls; in != nil && in.call != nil; in = in.up {
+		if s.isRestricted(in.call) {
+			return give(Unclear)
+		}
+	}
+	w := s.ask(nil)
+	if succeeds := result == (test.op == token.EQL); succeeds && s.isReadable(call) && w.callSucceeds(call) || !succeeds && w.callFails(call) {
+		return give(Possible)
+	}
+	return give(Unclear)
+}
+
+// isReadable reports whether the text of the call can have each value, if the call reads a value from a text. A text such as "x"+name is
+// possibly never a number.
+func (s *sources) isReadable(call *ssa.Call) bool {
+	text := argument(textOf(call.Call.StaticCallee()), call.Call.StaticCallee(), call.Call.Args)
+	return text == nil || s.outside(text)
 }
 
 // stateOfCondition is originsOf for a condition. If it examines the error of a call, the result also has all the state that the call uses.

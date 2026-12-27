@@ -188,6 +188,7 @@ func (s *Store) Close() *int { s.mu.Lock(); s.closed = true; s.mu.Unlock(); retu
 		releases = "func (s *Store) Drop() { s.mu.Unlock(); s.mu.Lock() }\n"
 		keeps    = "func (s *Store) Drop() { s.mu.TryLock() }\n"
 		text     = "func (s *Store) String() string { s.mu.Unlock(); s.mu.Lock(); return \"\" }\n"
+		inside   = "type wrap struct{ s *Store }\nfunc (w wrap) String() string { w.s.mu.Unlock(); w.s.mu.Lock(); return \"\" }\n"
 	)
 	for _, tc := range []struct {
 		name, method, call string
@@ -199,6 +200,8 @@ func (s *Store) Close() *int { s.mu.Lock(); s.closed = true; s.mu.Unlock(); retu
 		{"the package has the object from an earlier call", releases + "func (s *Store) Init() { ext.Save(s) }\n", "ext.DropSaved()", true},
 		{"no method releases the lock", keeps, "ext.Drop(s)", false},
 		{"the standard library calls the method", text, "_ = fmt.Sprint(s)", true},
+		{"the standard library calls the method of an object in a map", inside, "_ = fmt.Sprint(map[string]wrap{\"k\": {s}})", true},
+		{"the standard library calls the method of an object in a list", inside, "_ = fmt.Sprint([]wrap{{s}})", true},
 		{"the standard library does not get the object", text, "_ = fmt.Sprint(1)", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

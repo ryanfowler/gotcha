@@ -2004,6 +2004,12 @@ The analysis changed in these ways:
   code. A flag does not count if a call between its check and the access can release the lock, or if gotcha does not know the call.
 - gotcha knows that a program makes only one object of a type if one call that runs once makes it.
 - The gap of a finding names the side for which gotcha knows no run.
+- gotcha knows that the list from a function of the package can have an element: it looks for a run of the function that gives one. The two
+  leaks in prometheus stay `likely`, because the list needs a text that the function `ulid.ParseStrict` accepts, and gotcha cannot name one.
+- Two conditions about the length of one list fit together if one length fulfills both, such as `len(items) > 10` before a loop over `items`.
+  gotcha also knows the length of a list such as `[]string{a, b}`, and the lists that the callers of a function give it.
+- A function such as `strconv.Atoi` can fail for each text with some constant part, such as `"x" + name`. The code after it has no proof
+  then: gotcha calls the function with sample texts for the parts that it does not know.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

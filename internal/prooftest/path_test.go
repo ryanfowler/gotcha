@@ -3637,7 +3637,7 @@ func (s *store) remove(name string) error {
 	return nil
 }
 `},
-	{name: "unlockempty", rule: report.RuleMissingUnlock, code: `
+	{name: "unlockempty", code: `
 type store struct {
 	mu   sync.Mutex
 	n    int
@@ -3645,6 +3645,172 @@ type store struct {
 }
 
 func demo() { s := &store{}; s.add([]int{1}); s.add([]int{1}) }
+
+func (s *store) add(values []int) error {
+	s.mu.Lock()
+	if len(values) == 0 {
+		return errors.New("no values")
+	}
+	s.n += values[0]
+	s.mu.Unlock()
+	return nil
+}
+`},
+	{name: "unlockemptyexported", rule: report.RuleMissingUnlock, shows: "deadlock", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { s := &store{}; s.Add([]int{1}); s.Add(nil); s.Add([]int{1}) }
+
+func (s *store) Add(values []int) error {
+	s.mu.Lock()
+	if len(values) == 0 {
+		return errors.New("no values")
+	}
+	s.n += values[0]
+	s.mu.Unlock()
+	return nil
+}
+`},
+	{name: "unlockemptyfunction", rule: report.RuleMissingUnlock, shows: "deadlock", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { s := &store{}; Add(s, nil); Add(s, []int{1}) }
+
+func Add(s *store, values []int) error {
+	s.mu.Lock()
+	if len(values) == 0 {
+		return errors.New("no values")
+	}
+	s.n += values[0]
+	s.mu.Unlock()
+	return nil
+}
+`},
+	{name: "unlockemptyvalue", rule: report.RuleMissingUnlock, code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { s := &store{}; add(s, []int{1}); Hook(s, []int{1}) }
+
+var Hook = add
+
+func add(s *store, values []int) error {
+	s.mu.Lock()
+	if len(values) == 0 {
+		return errors.New("no values")
+	}
+	s.n += values[0]
+	s.mu.Unlock()
+	return nil
+}
+`},
+	{name: "unlockemptybound", rule: report.RuleMissingUnlock, code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { s := &store{}; s.add([]int{1}); s.Hook()([]int{1}) }
+
+func (s *store) Hook() func([]int) error { return s.add }
+
+func (s *store) add(values []int) error {
+	s.mu.Lock()
+	if len(values) == 0 {
+		return errors.New("no values")
+	}
+	s.n += values[0]
+	s.mu.Unlock()
+	return nil
+}
+`},
+	{name: "unlockemptyinterface", rule: report.RuleMissingUnlock, code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { s := &store{}; s.add([]int{1}); All(s, []int{1}) }
+
+type adder interface{ add([]int) error }
+
+func All(a adder, values []int) error { return a.add(values) }
+
+func (s *store) add(values []int) error {
+	s.mu.Lock()
+	if len(values) == 0 {
+		return errors.New("no values")
+	}
+	s.n += values[0]
+	s.mu.Unlock()
+	return nil
+}
+`},
+	{name: "unlockemptyinterfaceexported", rule: report.RuleMissingUnlock, shows: "deadlock", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { a := New(); a.Add(nil); a.Add([]int{1}) }
+
+type Adder interface{ Add([]int) error }
+
+func New() Adder { return &store{} }
+
+func (s *store) Add(values []int) error {
+	s.mu.Lock()
+	if len(values) == 0 {
+		return errors.New("no values")
+	}
+	s.n += values[0]
+	s.mu.Unlock()
+	return nil
+}
+`},
+	{name: "unlockemptycaller", rule: report.RuleMissingUnlock, shows: "deadlock", code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { s := &store{}; s.add(nil); s.add(nil) }
+
+func (s *store) add(values []int) error {
+	s.mu.Lock()
+	if len(values) == 0 {
+		return errors.New("no values")
+	}
+	s.n += values[0]
+	s.mu.Unlock()
+	return nil
+}
+`},
+	{name: "unlockunknowncaller", rule: report.RuleMissingUnlock, code: `
+type store struct {
+	mu   sync.Mutex
+	n    int
+	mode string
+}
+
+func demo() { s := &store{}; s.add([]int{1}); s.add(numbers()) }
+
+func numbers() []int { return append([]int(nil), len(os.Args)) }
 
 func (s *store) add(values []int) error {
 	s.mu.Lock()

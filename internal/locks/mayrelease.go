@@ -113,7 +113,9 @@ func (s *releaseSearch) argumentMayRelease(v ssa.Value) bool {
 	case *ssa.ChangeType:
 		return s.argumentMayRelease(x.X)
 	case *ssa.MakeInterface:
-		return isLockOrCond(x.X.Type()) || canRelease(x.X.Type()) || s.methodMayRelease(x) || s.argumentMayRelease(x.X)
+		// Code that gets an object calls its methods, and those of the objects in it.
+		_, isBasic := x.X.Type().Underlying().(*types.Basic)
+		return !s.isPrivate && !isBasic || isLockOrCond(x.X.Type()) || canRelease(x.X.Type()) || s.argumentMayRelease(x.X)
 	case *ssa.Slice:
 		return slices.ContainsFunc(elementsOf(x), s.argumentMayRelease)
 	}
@@ -125,21 +127,6 @@ func (s *releaseSearch) argumentMayRelease(v ssa.Value) bool {
 		return !s.isPrivate && canRelease(v.Type())
 	}
 	return isLockOrCond(v.Type())
-}
-
-// methodMayRelease reports whether code that gets the interface value can release the lock with a method of the object in it.
-func (s *releaseSearch) methodMayRelease(box *ssa.MakeInterface) bool {
-	if s.isPrivate {
-		return false
-	}
-	prog := box.Parent().Prog
-	methods := prog.MethodSets.MethodSet(box.X.Type())
-	for i := range methods.Len() {
-		if fn := prog.MethodValue(methods.At(i)); fn != nil && s.functionMayRelease(fn, false) {
-			return true
-		}
-	}
-	return false
 }
 
 // functionMayRelease reports whether a run of fn possibly releases the lock of its caller. isKnown is true if the search already examined the
