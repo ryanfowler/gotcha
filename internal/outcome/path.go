@@ -144,9 +144,6 @@ func (p *passage) examine(branch *ssa.If, after *ending, state string) [2]Possib
 	case Any:
 		return both
 	case Loop:
-		if _, list := iteration(branch.Cond); list != nil && p.s.isNeverSet(list) {
-			both[first] = Impossible
-		}
 		return both
 	case Ends:
 		both[first] = Unclear

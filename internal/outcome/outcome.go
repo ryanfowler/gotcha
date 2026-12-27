@@ -92,6 +92,9 @@ func (r *Results) branchOf(branch *ssa.If) *branchInfo {
 		info.never = 0
 	}
 	info.first, info.isLoop = r.iterates(branch)
+	if step, list := iteration(branch.Cond); list != nil && info.never < 0 && r.newSources().isNeverSet(list) {
+		info.never = step
+	}
 	if first, second := r.fails(b.Succs[0]), r.fails(b.Succs[1]); first != second {
 		if second {
 			info.stopsAt = 1

@@ -58,6 +58,11 @@ func run(name string) {
 }
 `}},
 	needsOn("srcsteps", "race", `on := false; for i, n := 0, len(os.Args); i+n < len(os.Environ()); i++ { if os.Getenv("NO_MODE") == "" { on = true; break } }; t.on = on`, ""),
+	overList("srcoverlist", "", `items []string`, `h.items`),
+	overList("srcovermap", "", `items map[string]bool`, `h.items`),
+	overList("srcoverglobal", "", ``, `items`),
+	overList("srcoverglobalmap", "", ``, `table`),
+	overList("srcoverfilled", "race", `items []string`, `h.items`),
 	needsOn("srclistempty", "", `for range t.list { t.on = true }`, ""),
 	needsOn("srclistsize", "", `if len(t.list) > 0 { t.on = true }`, ""),
 	needsOn("srclistglobal", "", `for range items { t.on = true }`, `var items []string`),
@@ -208,6 +213,37 @@ func (answer) ask() bool { return false }`),
 var other = []task{{on: true}}`),
 	needsOn("srcwholeparam", "race", `t.settings.reset(settings{On: true}); t.on = t.settings.On`, `func (s *settings) reset(to settings) { *s = to }`),
 )
+
+// overList returns a case with a race in each iteration over list, a field of the type holder or a package variable. The code sets the list only
+// if the case shows a race.
+func overList(name, shows, field, list string) []pathCase {
+	rule, fill := "", ""
+	if shows != "" {
+		rule, fill = report.RuleGoroutineRace, `h.items = append(h.items, "a")`
+	}
+	return []pathCase{{name: name, rule: rule, shows: shows, code: `
+func demo() {
+	h := &holder{}
+	` + fill + `
+	h.run()
+	fmt.Println(len(items), len(table))
+}
+
+var items []string
+var table map[string]bool
+
+type holder struct { ` + field + ` }
+
+func (h *holder) run() {
+	for range ` + list + ` {
+		x := 0
+		go func() { x = 1 }()
+		x = 2
+		_ = &x
+	}
+}
+`}}
+}
 
 // oneMode returns a case without a race: the goroutine that writes x needs the condition first, and the code that reads x needs second.
 // There is no finding if the two conditions are the opposite of each other.
