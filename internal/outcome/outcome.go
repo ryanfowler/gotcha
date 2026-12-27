@@ -66,6 +66,8 @@ type Results struct {
 	origins     sync.Map     // ssa.Value to []any; see originsOf
 	related     sync.Map     // *ssa.Function to *relations
 
+	replaced sync.Map // ssa.Instruction to bool; see isReplaced
+
 	doubts sync.Map // askedDoubt to doubtOfBlock; see DoubtAt
 }
 

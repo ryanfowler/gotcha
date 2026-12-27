@@ -855,6 +855,7 @@ func (s *sources) stored(place any, load ssa.Value, want []test) source {
 		value := in(s, nil, func() source { return s.value(store.Val, want) }).and(runs)
 		if value.can == Possible {
 			value.needs = append(slices.Clone(value.needs), Source{store, true})
+			value = s.seen(store, value)
 		}
 		found = found.or(value)
 		early = early || u.isEarly(place, store.Parent())
@@ -873,6 +874,14 @@ func (s *sources) stored(place any, load ssa.Value, want []test) source {
 		return give(Unclear)
 	}
 	return found
+}
+
+// seen returns the value that the instruction gives a variable, or Unclear if the program always replaces it soon.
+func (s *sources) seen(at ssa.Instruction, value source) source {
+	if c, ok := changeOf(at); ok && s.r.isReplaced(c) {
+		return give(Unclear)
+	}
+	return value
 }
 
 // needsBefore reports whether each run that gets to the store needs a value at place for which the tests are true. Such a store never gives the
@@ -1047,6 +1056,7 @@ func (s *sources) atomic(call *ssa.Call, want []test) source {
 		}
 		if value = value.and(runs); value.can == Possible {
 			value.needs = append(slices.Clone(value.needs), Source{change, true})
+			value = s.seen(change, value)
 		}
 		found = found.or(value)
 		early = early || u.isEarly(place, change.Parent())
