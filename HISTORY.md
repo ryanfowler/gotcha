@@ -1957,16 +1957,23 @@ The analysis changed in these ways:
   time on badger, 3 % more on pebble, and 37 % less on sqlite.
 - The search knows a function or an object that the code keeps in a field of a local struct, also for a method value. This removes three
   forms of false proofs.
-- The race rules now examine the complete way to both accesses: from the start of the handler or the function, through the calls and the
-  `go` statement. Before, a request that never gets to the write could have a proof. A condition that the code does not settle gives
-  `likely`, and a condition that is always false in the package gives no finding. The client of a server decides the method, the path,
-  the headers, the form, and the fields of a JSON body; the user decides an environment variable. These conditions do not prevent a proof.
-- Of the 85 proofs in the corpus, 14 became `likely`. All 14 are real defects, but they need a state, a configuration, or data of a
-  third-party package. The other 71 stay `proven`.
 - `json.Unmarshal` and similar functions can fail for a text from a file, a server, or a command, because this text can be wrong. The
-  function must not change or examine the text before. One finding of the corpus is `proven` again (syncthing), so 86 are now `proven`.
+  function must not change or examine the text before. One finding of the corpus is `proven` again (syncthing).
 - The search sees which function a field or a variable has after a helper, a function literal, or a copy of the pointer changes it. If
   this function always fails, the call cannot succeed.
+- The meaning of `proven` is now the same for all rules: the code allows at least one real run in which the bug happens, and gotcha can
+  describe this run. A finding is `likely` if gotcha sees a specific reason that possibly excludes the run, or cannot follow a part of
+  the code.
+- The race rules now examine the complete way to both accesses: from the start of the handler or the function, through the calls and the
+  `go` statement. Before, a request that never gets to the write could have a proof. For each condition on the way, gotcha looks for a
+  source that gives the necessary value: a store, a request, a file, the environment, or a result of a different package. If there is a
+  source, the condition does not prevent a proof. If the code excludes the value, there is no finding.
+- gotcha examines the conditions in two stages, and only for rules that use them. A brief search examines the ways that can lead to a race
+  or a lock. A complete search then examines only the ways of the possible findings of one package. In comparison with the version before
+  this change, the analysis needs 15 % less CPU time on nats-server, and 0 to 2 % more on badger, consul, and moby.
+- Five races of the corpus had a proof before, and are now `likely`. All five are real defects. In three of them (minio), gotcha cannot
+  follow the check of the signature of a request. In nats-server, the way compares two values from a map. In vault, the way goes through
+  a second package, and the brief search is the only one for such a way. In total, 81 findings of the corpus are `proven`.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.
