@@ -116,7 +116,7 @@ func TestOrderOfCalls(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 				defer cancel()
 				binary := filepath.Join(t.TempDir(), "program")
-				build := exec.CommandContext(ctx, "go", "build", "-o", binary, "./"+name)
+				build := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-o", binary, "./"+name)
 				build.Dir = dir
 				if out, err := build.CombinedOutput(); err != nil {
 					t.Fatalf("the program does not build: %v\n%s", err, out)
