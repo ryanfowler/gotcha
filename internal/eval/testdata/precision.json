@@ -417,7 +417,8 @@
         "file": "scripts/fork_go_templates/main.go",
         "symbol": "cleanFork",
         "code": "if info.IsDir() || len(path) <= 10 {",
-        "why": "The script that copies the Go templates panics if the directory of the fork does not exist, although must has a message for the error."
+        "why": "The script that copies the Go templates panics if the directory of the fork does not exist, although must has a message for the error.",
+        "proven": true
       },
       {
         "rule": "unchecked-download",
@@ -468,7 +469,8 @@
         "file": "test/images/agnhost/mtlsclient/client.go",
         "symbol": "http-body-leak",
         "code": "resp, err := client.Get(fetchURL)",
-        "why": "The return for a status that is not 2xx does not close the body."
+        "why": "The return for a status that is not 2xx does not close the body.",
+        "proven": true
       },
       {
         "rule": "http-body-leak",
@@ -687,14 +689,16 @@
         "file": "test/e2e/storage/drivers/csi.go",
         "symbol": "tryFunc",
         "code": "err = fmt.Errorf(\"%v\", recoverError)",
-        "why": "The function gives the error of a panic to the local variable err. After a panic it returns nil, so the caller never sees the failure."
+        "why": "The function gives the error of a panic to the local variable err. After a panic it returns nil, so the caller never sees the failure.",
+        "proven": true
       },
       {
         "rule": "lost-deferred-error",
         "file": "test/e2e/storage/utils/utils.go",
         "symbol": "TryFunc",
         "code": "err = fmt.Errorf(\"%v\", recoverError)",
-        "why": "The function gives the error of a panic to the local variable err. After a panic it returns nil, so the caller never sees the failure."
+        "why": "The function gives the error of a panic to the local variable err. After a panic it returns nil, so the caller never sees the failure.",
+        "proven": true
       },
       {
         "rule": "ended-context",
@@ -961,21 +965,24 @@
         "file": "cmd/ftp-server-driver.go",
         "symbol": "(*ftpDriver).DeleteDir",
         "code": "defer stopFn(0, err)",
-        "why": "The trace of the request never shows the error."
+        "why": "The trace of the request never shows the error.",
+        "proven": true
       },
       {
         "rule": "deferred-nil-error",
         "file": "cmd/ftp-server-driver.go",
         "symbol": "(*ftpDriver).DeleteFile",
         "code": "defer stopFn(0, err)",
-        "why": "The trace of the request never shows the error."
+        "why": "The trace of the request never shows the error.",
+        "proven": true
       },
       {
         "rule": "deferred-nil-error",
         "file": "cmd/ftp-server-driver.go",
         "symbol": "(*ftpDriver).MakeDir",
         "code": "defer stopFn(0, err)",
-        "why": "The trace of the request never shows the error."
+        "why": "The trace of the request never shows the error.",
+        "proven": true
       },
       {
         "rule": "deferred-nil-error",
@@ -989,7 +996,8 @@
         "file": "cmd/ftp-server-driver.go",
         "symbol": "(*ftpDriver).PutFile",
         "code": "defer stopFn(n, err)",
-        "why": "The trace of the request never shows the error."
+        "why": "The trace of the request never shows the error.",
+        "proven": true
       },
       {
         "rule": "deferred-nil-error",
@@ -1701,15 +1709,8 @@
         "rule": "http-body-leak",
         "file": "client/local/local.go",
         "symbol": "http-body-leak",
-        "code": "res, err := lc.DoLocalRequest(req)",
-        "why": "For the status 403 or 412, the function reads the body, returns an error, and does not close the body."
-      },
-      {
-        "rule": "http-body-leak",
-        "file": "client/local/local.go",
-        "symbol": "http-body-leak",
         "code": "res, err := lc.doLocalRequestNiceError(req)",
-        "why": "The function returns for a status and does not close the body. 3 functions have this line."
+        "why": "The function returns for a status and does not close the body. 2 functions have this line."
       },
       {
         "rule": "http-body-leak",
@@ -2105,7 +2106,8 @@
         "file": "plugins/database/mssql/mssql.go",
         "symbol": "(*MSSQL).revokeUserDefault",
         "code": "for sessionRows.Next() {",
-        "why": "The code does not examine the error of the iterator after the loop. If the read fails, it uses a part of the values as if it had all of them."
+        "why": "The code does not examine the error of the iterator after the loop. If the read fails, it uses a part of the values as if it had all of them.",
+        "proven": true
       },
       {
         "rule": "self-deadlock",

@@ -110,7 +110,11 @@ type waiters struct {
 
 // lockChange has the locks that a function possibly has at its return but not at its start, and
 // those that each run of it releases for its caller.
-type lockChange struct{ takes, releases []lockName }
+type lockChange struct {
+	takes, releases []lockName
+	// unfinished tells that the search still examines the function, because it calls itself.
+	unfinished bool
+}
 
 // lockName names a lock by its field or its package variable. The locks of two objects of one
 // type have one name. If the code does not show such a name, it is a value that only the
@@ -207,7 +211,7 @@ func (p *Program) findLockChange(fn *ssa.Function, callers map[*ssa.Function][]s
 	if known, ok := p.waiters.holds[fn]; ok {
 		return known
 	}
-	p.waiters.holds[fn] = lockChange{}
+	p.waiters.holds[fn] = lockChange{unfinished: true}
 	var change lockChange
 	if obj, ok := fn.Object().(*types.Func); ok && len(fn.Blocks) == 0 {
 		if p.waiters.foreign(obj).Locks {
@@ -217,6 +221,7 @@ func (p *Program) findLockChange(fn *ssa.Function, callers map[*ssa.Function][]s
 		return change
 	}
 	takes, releases := make(map[lockName][]ssa.Instruction), make(map[lockName][]ssa.Instruction)
+	calling := false // fn calls a function whose changes are not known yet
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			switch instr.(type) {
@@ -236,6 +241,7 @@ func (p *Program) findLockChange(fn *ssa.Function, callers map[*ssa.Function][]s
 			p.eachTarget(call, func(target *ssa.Function, direct bool) {
 				callers[target] = append(callers[target], call)
 				inner := p.findLockChange(target, callers)
+				calling = calling || inner.unfinished
 				for _, lock := range inner.takes {
 					lock = lock.atCall(call.Common(), target, direct)
 					takes[lock] = append(takes[lock], instr)
@@ -252,19 +258,25 @@ func (p *Program) findLockChange(fn *ssa.Function, callers map[*ssa.Function][]s
 		for _, release := range releases[lock] {
 			ends[release] = true
 		}
-		if stayAtReturn(at, func(instr ssa.Instruction) bool { return ends[instr] }) {
+		// A deferred call of Lock runs after the calls of Unlock.
+		if slices.ContainsFunc(at, isDeferred) || stayAtReturn(at, func(instr ssa.Instruction) bool { return ends[instr] }) {
 			change.takes = append(change.takes, lock)
 		}
 	}
 	for lock, at := range releases {
 		start := fn.Blocks[0].Instrs[0]
 		ends := func(instr ssa.Instruction) bool { return slices.Contains(at, instr) }
-		if len(takes[lock]) == 0 && (ends(start) || !stayAtReturn([]ssa.Instruction{start}, ends)) {
+		if !calling && len(takes[lock]) == 0 && (ends(start) || !stayAtReturn([]ssa.Instruction{start}, ends)) {
 			change.releases = append(change.releases, lock)
 		}
 	}
 	p.waiters.holds[fn] = change
 	return change
+}
+
+func isDeferred(instr ssa.Instruction) bool {
+	_, ok := instr.(*ssa.Defer)
+	return ok
 }
 
 // lockOf returns the address of the lock of a call for which mutexOp finds an operation.

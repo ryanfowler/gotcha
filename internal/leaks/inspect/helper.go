@@ -54,10 +54,8 @@ type helper struct {
 	resource *Resource // nil for an HTTP response
 	pos      token.Pos // where the function gets it, or token.NoPos for another package
 	found    int       // see facts.Helper
-	// doubts and connects are the results of Checker.ConnectionDoubts for the calls that give the response. connects is false for
-	// another package.
-	doubts   []string
-	connects bool
+	// connects tells about the connection of the HTTP response. It is nil if the code shows nothing, and for another package.
+	connects *helperConnection
 }
 
 func (h *helper) fact() *facts.Helper {
@@ -66,14 +64,6 @@ func (h *helper) fact() *facts.Helper {
 		fact.Resource = h.resource.Name
 	}
 	return fact
-}
-
-// connection returns the result of ConnectionDoubts for a call of the helper. h can be nil.
-func (h *helper) connection() (doubts []string, known bool) {
-	if h == nil {
-		return nil, false
-	}
-	return h.doubts, h.connects
 }
 
 // HelperOf returns what fn is a helper for, or nil. Each return of fn must give nil or
@@ -131,12 +121,12 @@ func (c *Checker) findHelper(fn *ssa.Function) *helper {
 			return nil
 		}
 		if h.resource == nil {
-			h.doubts, h.connects = c.ConnectionDoubts(call)
+			h.connects = c.connectionIn(call)
 		}
 		if found == nil {
 			found = h
 		} else {
-			found.doubts, found.connects = append(slices.Clip(found.doubts), h.doubts...), found.connects && h.connects
+			found.connects = found.connects.or(h.connects)
 		}
 	}
 	if found == nil {

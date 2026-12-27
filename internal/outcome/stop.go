@@ -294,20 +294,28 @@ func stopping(instr ssa.Instruction) (ssa.CallInstruction, bool) {
 }
 
 // StopsAfter returns a function that reports whether an instruction after start possibly does not return on the way that a search
-// examines. A call that always runs returns in some run, because its function has a use. But a call that runs only under a condition,
-// or that gets an error that the code then also examines, can know that this is the way to the defect. start is the first block of
-// the way.
+// examines. A call that always runs returns in some run, because its function has a use. If the code compares the error that the call
+// gives, this is also true under a condition, if each run that gets to the call is on the way: the code after the comparison has a use.
+// But a different call that runs only under a condition, or a call that gets an error that the code then also examines, can know that
+// this is the way to the defect. start is the first block of the way.
 func (r *Results) StopsAfter(start *ssa.BasicBlock) func(ssa.Instruction) bool {
 	always := make(map[*ssa.BasicBlock]bool)
 	return func(instr ssa.Instruction) bool {
 		call, ok := stopping(instr)
-		if !ok || r.mayStop(call) == nil {
+		if !ok {
+			return false
+		}
+		stop := r.mayStop(call)
+		if stop == nil {
 			return false
 		}
 		if slices.ContainsFunc(call.Common().Args, func(arg ssa.Value) bool { return isError(arg.Type()) && isExamined(arg) }) {
 			return true
 		}
 		b := instr.Block()
+		if len(stop.Only) == 0 && start.Dominates(b) && givesComparedError(call) && !r.neverReturns(call) {
+			return false
+		}
 		runs, known := always[b]
 		if !known {
 			runs = b == start || !returnsWithout(start, b)
@@ -315,6 +323,39 @@ func (r *Results) StopsAfter(start *ssa.BasicBlock) func(ssa.Instruction) bool {
 		}
 		return !runs
 	}
+}
+
+// givesComparedError reports whether the code compares the error that the call gives. A different use is not sufficient: a statement such
+// as "return exitCode(err)" can have a result only because the compiler needs one.
+func givesComparedError(call ssa.CallInstruction) bool {
+	made, ok := call.(*ssa.Call)
+	if !ok {
+		return false
+	}
+	results := []ssa.Value{made}
+	for _, ref := range *made.Referrers() {
+		if result, ok := ref.(*ssa.Extract); ok {
+			results = append(results, result)
+		}
+	}
+	return slices.ContainsFunc(results, func(result ssa.Value) bool {
+		return isError(result.Type()) && (isCompared(result) || slices.ContainsFunc(*result.Referrers(), func(ref ssa.Instruction) bool {
+			store, ok := ref.(*ssa.Store)
+			if !ok {
+				return false
+			}
+			variable, ok := store.Addr.(*ssa.Alloc)
+			return ok && slices.ContainsFunc(*variable.Referrers(), func(use ssa.Instruction) bool {
+				load, ok := use.(*ssa.UnOp)
+				return ok && load.Block() == store.Block() && engine.Dominates(store, load) && isCompared(load)
+			})
+		}))
+	})
+}
+
+func (r *Results) neverReturns(call ssa.CallInstruction) bool {
+	made, ok := call.(*ssa.Call)
+	return ok && r.prog.NeverReturns(made)
 }
 
 // isExamined reports whether the function possibly compares the error err.

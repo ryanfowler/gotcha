@@ -1789,6 +1789,731 @@ func size(mode string) string {
 	return dir
 }
 `},
+	// After a panic, a result without a name is nil.
+	{name: "lostpanic", rule: report.RuleDeferredError, shows: "panic", code: `
+func demo() {
+	if Run(func() { panic("failed") }) == nil {
+		panic("there was a panic, but the error is nil")
+	}
+}
+
+func Run(f func()) error {
+	var err error
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	f()
+	return err
+}
+`},
+	{name: "lostpanicresult", rule: report.RuleDeferredError, shows: "panic", code: `
+func demo() {
+	if Run(func() error { panic("failed") }) == nil {
+		panic("there was a panic, but the error is nil")
+	}
+}
+
+func Run(f func() error) error {
+	if f == nil {
+		return nil
+	}
+	var err error
+	defer func() {
+		r := recover()
+		if r == nil {
+			return
+		}
+		err = fmt.Errorf("panic: %v, %s", r, debug.Stack())
+	}()
+	if err := f(); err != nil {
+		return fmt.Errorf("run: %w", err)
+	}
+	return err
+}
+`},
+	{name: "lostpanicnever", rule: report.RuleDeferredError, code: `
+func demo() { run(func() {}) }
+
+func run(f func()) error {
+	var err error
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	f()
+	return err
+}
+`},
+	{name: "lostpanictold", rule: report.RuleDeferredError, code: `
+func demo() { Run(func() { panic("failed") }) }
+
+func Run(f func()) error {
+	var err error
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Println("stopped", r)
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	f()
+	return err
+}
+`},
+	{name: "lostpanicrethrown", rule: report.RuleDeferredError, code: `
+func demo() {
+	defer func() { recover() }()
+	Run(func() { panic("failed") })
+}
+
+func Run(f func()) error {
+	var err error
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+			panic(r)
+		}
+	}()
+	f()
+	return err
+}
+`},
+	{name: "lostpanicflag", rule: report.RuleDeferredError, code: `
+func demo() {
+	var done bool
+	if Run(func() { panic("failed") }, &done); !done {
+		fmt.Println("not done")
+	}
+}
+
+func Run(f func(), done *bool) error {
+	var err error
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	f()
+	*done = true
+	return err
+}
+`},
+	{name: "lostpanicbefore", rule: report.RuleDeferredError, code: `
+func demo() {
+	var failed bool
+	Run(func() { panic("failed") }, &failed)
+	fmt.Println(failed)
+}
+
+func Run(f func(), failed *bool) error {
+	var err error
+	done := false
+	defer func() {
+		*failed = !done
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	f()
+	done = true
+	return err
+}
+`},
+	{name: "lostpanicother", rule: report.RuleDeferredError, code: `
+func demo() { Run(func() { panic("failed") }) }
+
+func Run(f func()) error {
+	var err error
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	finished := false
+	defer func() {
+		if !finished {
+			fmt.Println("the function did not finish")
+		}
+	}()
+	f()
+	finished = true
+	return err
+}
+`},
+	{name: "lostpanicvalue", rule: report.RuleDeferredError, code: `
+func demo() {
+	if ok, _ := Run(func() { panic("failed") }); !ok {
+		fmt.Println("not ok")
+	}
+}
+
+func Run(f func()) (bool, error) {
+	var err error
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	f()
+	return true, err
+}
+`},
+	{name: "lostpanicreplaced", rule: report.RuleDeferredError, code: `
+func demo() { fmt.Println(Run(func() { panic("failed") })) }
+
+func Run(f func()) (result error) {
+	result = errors.New("not finished")
+	var err error
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	f()
+	return err
+}
+`},
+	{name: "lostpanicchecked", rule: report.RuleDeferredError, code: `
+func demo() { Run(func() { panic("failed") }) }
+
+func Run(f func()) error {
+	var err error
+	defer func() {
+		if r := recover(); r != nil && os.Getenv("DEBUG") == "never" {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	f()
+	return err
+}
+`},
+	// The function itself makes the object, and no other code has it.
+	{name: "lostown", rule: report.RuleDeferredError, shows: "panic", code: `
+func demo() {
+	if size(".") == nil {
+		panic("the Close failed, but the error is nil")
+	}
+}
+
+type file struct {
+	f      *os.File
+	failed *bool
+}
+
+func (f *file) Close() error {
+	f.f.Close()
+	err := f.f.Close()
+	if f.failed != nil {
+		*f.failed = err != nil
+	}
+	return err
+}
+
+func open(name string) (*file, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return &file{f: f}, nil
+}
+
+func size(name string) error {
+	f, err := open(name)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if failure := f.Close(); err == nil {
+			err = failure
+		}
+	}()
+	return nil
+}
+`},
+	{name: "loststatus", rule: report.RuleDeferredError, code: `
+func demo() {
+	var failed bool
+	size(".", &failed)
+	fmt.Println(failed)
+}
+
+type file struct {
+	f      *os.File
+	failed *bool
+}
+
+func (f *file) Close() error {
+	f.f.Close()
+	err := f.f.Close()
+	if f.failed != nil {
+		*f.failed = err != nil
+	}
+	return err
+}
+
+func open(name string, failed *bool) (*file, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return &file{f, failed}, nil
+}
+
+func size(name string, failed *bool) error {
+	f, err := open(name, failed)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if failure := f.Close(); err == nil {
+			err = failure
+		}
+	}()
+	return nil
+}
+`},
+	{name: "lostregistered", rule: report.RuleDeferredError, code: `
+var last *file
+
+func demo() {
+	size(".")
+	fmt.Println(*last.failed)
+}
+
+type file struct {
+	f      *os.File
+	failed *bool
+}
+
+func (f *file) Close() error {
+	f.f.Close()
+	err := f.f.Close()
+	if f.failed != nil {
+		*f.failed = err != nil
+	}
+	return err
+}
+
+func open(name string, failed *bool) (*file, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return &file{f, failed}, nil
+}
+
+func size(name string) error {
+	f, err := openFile(name)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if failure := f.Close(); err == nil {
+			err = failure
+		}
+	}()
+	last = f
+	return nil
+}
+
+func openFile(name string) (*file, error) { return open(name, new(bool)) }
+`},
+	{name: "lostgivenaway", rule: report.RuleDeferredError, code: `
+var last *file
+
+func keep(f *file) { last = f }
+
+func demo() {
+	size(".")
+	fmt.Println(*last.failed)
+}
+
+type file struct {
+	f      *os.File
+	failed *bool
+}
+
+func (f *file) Close() error {
+	f.f.Close()
+	err := f.f.Close()
+	if f.failed != nil {
+		*f.failed = err != nil
+	}
+	return err
+}
+
+func open(name string, failed *bool) (*file, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return &file{f, failed}, nil
+}
+
+func size(name string) error {
+	f, err := openFile(name)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if failure := f.Close(); err == nil {
+			err = failure
+		}
+	}()
+	keep(f)
+	return nil
+}
+
+func openFile(name string) (*file, error) { return open(name, new(bool)) }
+`},
+	{name: "lostsavesitself", rule: report.RuleDeferredError, code: `
+var last *file
+
+func (f *file) keep() { last = f }
+
+func demo() {
+	size(".")
+	fmt.Println(*last.failed)
+}
+
+type file struct {
+	f      *os.File
+	failed *bool
+}
+
+func (f *file) Close() error {
+	f.f.Close()
+	err := f.f.Close()
+	if f.failed != nil {
+		*f.failed = err != nil
+	}
+	return err
+}
+
+func open(name string, failed *bool) (*file, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return &file{f, failed}, nil
+}
+
+func size(name string) error {
+	f, err := openFile(name)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if failure := f.Close(); err == nil {
+			err = failure
+		}
+	}()
+	f.keep()
+	return nil
+}
+
+func openFile(name string) (*file, error) { return open(name, new(bool)) }
+`},
+	{name: "lostatomic", rule: report.RuleDeferredError, code: `
+var last atomic.Pointer[file]
+
+func demo() {
+	size(".")
+	fmt.Println(*last.Load().failed)
+}
+
+type file struct {
+	f      *os.File
+	failed *bool
+}
+
+func (f *file) Close() error {
+	f.f.Close()
+	err := f.f.Close()
+	if f.failed != nil {
+		*f.failed = err != nil
+	}
+	return err
+}
+
+func open(name string, failed *bool) (*file, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return &file{f, failed}, nil
+}
+
+func size(name string) error {
+	f, err := openFile(name)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if failure := f.Close(); err == nil {
+			err = failure
+		}
+	}()
+	last.Store(f)
+	return nil
+}
+
+func openFile(name string) (*file, error) { return open(name, new(bool)) }
+`},
+	// The first Close tells about each failure.
+	{name: "losttwice", rule: report.RuleDeferredError, code: `
+func demo() {
+	if err := write(os.TempDir() + "/gotcha-lost-twice"); err != nil {
+		panic(err)
+	}
+}
+
+func write(name string) error {
+	f, err := os.Create(name)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(name)
+	defer func() {
+		if failure := f.Close(); failure != nil && err == nil {
+			err = failure
+		}
+	}()
+	if _, err := f.WriteString("text"); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	// Walk gives no information for a file that it cannot examine.
+	{name: "walkmissing", rule: report.RuleUncheckedWalkError, shows: "panic", code: `
+func demo() { size("missing") }
+
+func size(dir string) (total int64, err error) {
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		total += info.Size()
+		return nil
+	})
+	return total, err
+}
+`},
+	{name: "walklate", rule: report.RuleUncheckedWalkError, shows: "panic", code: `
+func demo() { size("missing") }
+
+func size(dir string) (total int64, err error) {
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		name := filepath.Base(path)
+		if err != nil {
+			fmt.Println(name)
+		}
+		if info.IsDir() {
+			return nil
+		}
+		total += info.Size()
+		return nil
+	})
+	return total, err
+}
+`},
+	// The directory exists, but a file disappears.
+	{name: "walkremoved", rule: report.RuleUncheckedWalkError, shows: "panic", code: `
+func demo() {
+	dir, _ := os.MkdirTemp("", "")
+	defer os.RemoveAll(dir)
+	os.WriteFile(dir+"/a", nil, 0o600)
+	os.WriteFile(dir+"/b", nil, 0o600)
+	size(dir)
+}
+
+func size(dir string) (total int64, err error) {
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if !info.IsDir() {
+			os.Remove(filepath.Dir(path) + "/b")
+		}
+		return nil
+	})
+	return total, err
+}
+`},
+	// WalkDir always has the information of a file in the directory.
+	{name: "walkentry", rule: report.RuleUncheckedWalkError, code: `
+func demo() {
+	if _, err := os.Stat("."); err == nil {
+		size(".")
+	}
+}
+
+func size(dir string) (total int64, err error) {
+	err = filepath.WalkDir(dir, func(path string, info os.DirEntry, err error) error {
+		if !info.IsDir() {
+			total++
+		}
+		return nil
+	})
+	return total, err
+}
+`},
+	{name: "walkroot", code: `
+func demo() { size("missing") }
+
+func size(dir string) (total int64, err error) {
+	err = filepath.WalkDir(dir, func(path string, info os.DirEntry, err error) error {
+		if path == dir {
+			return err
+		}
+		if !info.IsDir() {
+			total++
+		}
+		return nil
+	})
+	return total, err
+}
+`},
+	{name: "walkfilter", rule: report.RuleUncheckedWalkError, code: `
+func demo() { size("missing") }
+
+func size(dir string) (total int64, err error) {
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if filepath.Ext(path) != ".go" {
+			return nil
+		}
+		total += info.Size()
+		return nil
+	})
+	return total, err
+}
+`},
+	{name: "walkread", code: `
+func demo() { size("missing") }
+
+func size(dir string) (total int64, err error) {
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if _, failure := os.ReadFile(path); failure != nil {
+			return failure
+		}
+		total += info.Size()
+		return nil
+	})
+	return total, err
+}
+`},
+	{name: "walkexists", rule: report.RuleUncheckedWalkError, code: `
+func demo() { size("missing") }
+
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+func size(dir string) (total int64, err error) {
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if !exists(path) {
+			return nil
+		}
+		total += info.Size()
+		return nil
+	})
+	return total, err
+}
+`},
+	{name: "walkjoined", rule: report.RuleUncheckedWalkError, code: `
+func demo() { size("missing") }
+
+func size(dir string) (total int64, err error) {
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if _, failure := os.Stat("./" + path); failure != nil {
+			return failure
+		}
+		total += info.Size()
+		return nil
+	})
+	return total, err
+}
+`},
+	{name: "walkends", rule: report.RuleUncheckedWalkError, code: `
+func demo() { size("missing") }
+
+func mustExist(path string) {
+	if _, err := os.Lstat(path); err != nil {
+		runtime.Goexit()
+	}
+}
+
+func size(dir string) (total int64, err error) {
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		mustExist(path)
+		total += info.Size()
+		return nil
+	})
+	return total, err
+}
+`},
+	{name: "walkasked", rule: report.RuleUncheckedWalkError, code: `
+func demo() { size("missing") }
+
+func size(dir string) (total int64, err error) {
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		failed := func() bool { return err != nil }
+		if failed() {
+			return nil
+		}
+		total += info.Size()
+		return nil
+	})
+	return total, err
+}
+`},
+	{name: "walkrecovered", rule: report.RuleUncheckedWalkError, code: `
+func demo() { fmt.Println(size("missing")) }
+
+func size(dir string) (total int64, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("size: %v", r)
+		}
+	}()
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		total += info.Size()
+		return nil
+	})
+	return total, err
+}
+`},
+	{name: "walkinside", rule: report.RuleUncheckedWalkError, code: `
+func demo() { fmt.Println(size("missing")) }
+
+func size(dir string) (total int64, err error) {
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		defer func() { recover() }()
+		total += info.Size()
+		return nil
+	})
+	return total, err
+}
+`},
+	{name: "walksafe", rule: report.RuleUncheckedWalkError, code: `
+func demo() { size("missing") }
+
+func safe(f func()) {
+	defer func() { recover() }()
+	f()
+}
+
+func size(dir string) (total int64) {
+	safe(func() {
+		filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+			total += info.Size()
+			return nil
+		})
+	})
+	return total
+}
+`},
 	// The deferred function has the only copy of an error, and it is not a result.
 	{name: "losterror", rule: report.RuleDeferredError, shows: "panic", code: `
 func demo() {
@@ -2165,6 +2890,225 @@ func read(name string) (err error) {
 		return err
 	}
 	return nil
+}
+`},
+	// The function can end the program, but only if the system fails. The code uses its result, so it returns in some run.
+	{name: "usedresult", rule: report.RuleDeferredNilError, shows: "panic", code: `
+type client struct{ dir string }
+
+func newClient(dir string) (*client, error) {
+	if len(os.Args) == 0 {
+		os.Exit(0)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		return nil, err
+	}
+	return &client{dir}, nil
+}
+
+func finish(err error) {
+	if err == nil {
+		panic("no error")
+	}
+}
+
+func demo() { remove("missing", "x") }
+
+func remove(dir, name string) (err error) {
+	defer finish(err)
+	if name == "" {
+		return errors.New("no name")
+	}
+	c, err := newClient(dir)
+	if err != nil {
+		return err
+	}
+	return os.Remove(c.dir + name)
+}
+`},
+	// The call after the failure ends the program, and nothing uses a result.
+	{name: "stopafterfailure", rule: report.RuleResourceLeak, code: `
+var failed bool
+
+func demo() { read(".") }
+
+func check() int {
+	if failed {
+		os.Exit(0)
+	}
+	return 1
+}
+
+func read(name string) {
+	f, err := os.Open(name)
+	if err != nil {
+		return
+	}
+	if _, err := io.ReadAll(f); err != nil {
+		failed = true
+		check()
+		return
+	}
+	f.Close()
+}
+`},
+	// Runs without a failure also use the result, and the call ends the program after a failure.
+	{name: "stopafterboth", code: `
+var failed bool
+
+func demo() { read(".") }
+
+func check() int {
+	if failed {
+		os.Exit(0)
+	}
+	return 1
+}
+
+func read(name string) {
+	f, err := os.Open(name)
+	if err != nil {
+		return
+	}
+	_, err = io.ReadAll(f)
+	if err != nil {
+		failed = true
+	}
+	info, statErr := f.Stat()
+	if statErr != nil {
+		f.Close()
+		return
+	}
+	fmt.Println(info.Name(), check())
+	if err != nil {
+		return
+	}
+	f.Close()
+}
+`},
+	// The condition on the way selects the end of the program.
+	{name: "stopforargument", rule: report.RuleResourceLeak, code: `
+func demo() { read(".") }
+
+func check(ok bool) int {
+	if !ok {
+		os.Exit(0)
+	}
+	return 1
+}
+
+func read(name string) {
+	f, err := os.Open(name)
+	if err != nil {
+		return
+	}
+	if _, err := io.ReadAll(f); err != nil {
+		fmt.Println(check(err == nil))
+		return
+	}
+	f.Close()
+}
+`},
+	// The constant argument ends the program, and the code uses the result only for the compiler.
+	{name: "stopforconstant", rule: report.RuleResourceLeak, code: `
+func demo() { read(".") }
+
+func report(code int) int {
+	if code > 0 {
+		os.Exit(0)
+	}
+	return code
+}
+
+func read(name string) int {
+	f, err := os.Open(name)
+	if err != nil {
+		return 0
+	}
+	if _, err := io.ReadAll(f); err != nil {
+		return report(1)
+	}
+	f.Close()
+	return 0
+}
+`},
+	// The function ends the program because of a field, and the code uses the result only for the compiler.
+	{name: "stopforfield", rule: report.RuleResourceLeak, code: `
+func demo() { read(".", new(config)) }
+
+type config struct{ failed bool }
+
+func (c *config) status() int {
+	if c.failed {
+		os.Exit(0)
+	}
+	return 1
+}
+
+func read(name string, c *config) int {
+	f, err := os.Open(name)
+	if err != nil {
+		return 0
+	}
+	if _, err := io.ReadAll(f); err != nil {
+		c.failed = true
+		return c.status()
+	}
+	f.Close()
+	return 0
+}
+`},
+	// The code compares only the old error, before the function ends the program.
+	{name: "stopcomparedbefore", rule: report.RuleResourceLeak, code: `
+func demo() { read(".", new(config)) }
+
+type config struct{ failed bool }
+
+func (c *config) check() error {
+	if c.failed {
+		os.Exit(0)
+	}
+	return nil
+}
+
+func read(name string, c *config) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	var last error
+	defer func() { _ = last }()
+	if _, err := io.ReadAll(f); err != nil {
+		c.failed = true
+		fmt.Println(last != nil)
+		last = c.check()
+		return last
+	}
+	f.Close()
+	return nil
+}
+`},
+	// The text of the argument ends the program.
+	{name: "stopfortext", rule: report.RuleResourceLeak, code: `
+func demo() { read(".") }
+
+func status(text string) int {
+	if strings.HasPrefix(text, "failed") {
+		os.Exit(0)
+	}
+	return len(text)
+}
+
+func read(name string) int {
+	f, err := os.Open(name)
+	if err != nil {
+		return 0
+	}
+	if _, err := io.ReadAll(f); err != nil {
+		return status("failed: " + name)
+	}
+	f.Close()
+	return 0
 }
 `},
 	{name: "deferredvalue", rule: report.RuleDeferredNilError, shows: "panic", code: `
@@ -2669,6 +3613,350 @@ func (r *noRows) Next(row []driver.Value) error {
 	return nil
 }
 `},
+	// The function continues after an error of a later step, and reports it at the end.
+	{name: "failedrowskept", rule: report.RuleIterationError, shows: "panic", code: `
+func demo() {
+	sql.Register("failedrowskept", &noRows{})
+	db, err := sql.Open("failedrowskept", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if all, err := names(db, "first"); err == nil && len(all) == 1 {
+		panic("the connection failed, but there is no error")
+	}
+}
+
+func names(db *sql.DB, mode string) (all []string, err error) {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		all = append(all, name)
+	}
+	var last error
+	for range all {
+		if _, err := os.Stat("."); err != nil {
+			last = err
+		}
+	}
+	if last != nil {
+		return nil, fmt.Errorf("possibly not all the names: %w", last)
+	}
+	return all, nil
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	// The function gets to the last statement only if the call failed.
+	{name: "failedrowskeptsure", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failedrowskeptsure", &noRows{})
+	db, err := sql.Open("failedrowskeptsure", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if all, err := names(db, "first"); err == nil && len(all) == 1 {
+		panic("the connection failed, but there is no error")
+	}
+}
+
+func names(db *sql.DB, mode string) (all []string, err error) {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		all = append(all, name)
+	}
+	var last error
+	if _, err := os.Stat("missing"); err != nil {
+		last = err
+	} else if mode == "first" {
+		return nil, errors.New("the file exists")
+	}
+	if last != nil {
+		return nil, last
+	}
+	return all, nil
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	{name: "failedrowskeptbefore", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failedrowskeptbefore", &noRows{})
+	db, err := sql.Open("failedrowskeptbefore", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if all, err := names(db, "first"); err == nil && len(all) == 1 {
+		panic("the connection failed, but there is no error")
+	}
+}
+
+func names(db *sql.DB, mode string) (all []string, err error) {
+	var last error
+	if _, err := os.Stat("missing"); err != nil {
+		last = err
+	} else if mode == "first" {
+		return nil, errors.New("the file exists")
+	}
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		all = append(all, name)
+	}
+	if last != nil {
+		return nil, last
+	}
+	return all, nil
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	{name: "failedrowskeptafter", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failedrowskeptafter", &noRows{})
+	db, err := sql.Open("failedrowskeptafter", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if all, err := names(db, "first"); err == nil && len(all) == 1 {
+		panic("the connection failed, but there is no error")
+	}
+}
+
+func names(db *sql.DB, mode string) (all []string, err error) {
+	var last error
+	_, err = os.Stat("missing")
+	if err == nil {
+		return nil, errors.New("the file exists")
+	}
+	for range 2 {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		all = append(all, name)
+	}
+		if last != nil {
+			return nil, last
+		}
+		if mode == "all" {
+			return all, nil
+		}
+		last = errors.New("possibly not all the names")
+	}
+	return nil, last
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	// A deferred function gives the error.
+	{name: "failedrowsdeferred", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failedrowsdeferred", &noRows{})
+	db, err := sql.Open("failedrowsdeferred", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if all, err := names(db, "first"); err == nil && len(all) == 1 {
+		panic("the connection failed, but there is no error")
+	}
+}
+
+func names(db *sql.DB, mode string) (all []string, err error) {
+	defer func() {
+		if err == nil && len(all) < 2 {
+			err = errors.New("possibly not all the names")
+		}
+	}()
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		all = append(all, name)
+	}
+	return all, nil
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
+	{name: "failedrowspointer", rule: report.RuleIterationError, code: `
+func demo() {
+	sql.Register("failedrowspointer", &noRows{})
+	db, err := sql.Open("failedrowspointer", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if all, err := names(db, "first"); err == nil && len(all) == 1 {
+		panic("the connection failed, but there is no error")
+	}
+}
+
+func complete(all *[]string, err *error) {
+	if *err == nil && len(*all) < 2 {
+		*err = errors.New("possibly not all the names")
+	}
+}
+
+func names(db *sql.DB, mode string) (all []string, err error) {
+	defer complete(&all, &err)
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		all = append(all, name)
+	}
+	return all, nil
+}
+
+// noRows is a database whose connection fails after the first row.
+type noRows struct{ read bool }
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	if r.read {
+		return errors.New("the connection failed")
+	}
+	r.read, row[0] = true, "a"
+	return nil
+}
+`},
 	{name: "failedrowsmode", rule: report.RuleIterationError, code: `
 func demo() {
 	sql.Register("failedrowsmode", &noRows{})
@@ -3045,6 +4333,111 @@ func show(name, mode string) {
 	}
 }
 `},
+	// The package shows each client of the field, and the request of the helper.
+	{name: "bodyfield", rule: report.RuleHTTPBodyLeak, shows: "file", code: `
+type api struct {
+	client *http.Client
+	url    string
+}
+
+func newAPI(url string) *api {
+	return &api{client: &http.Client{Transport: &http.Transport{MaxIdleConns: 1}}, url: url}
+}
+
+func demo() {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, r.Method) }))
+	defer server.Close()
+	defer http.DefaultClient.CloseIdleConnections()
+	newAPI(server.URL).ask()
+}
+
+func (a *api) send(req *http.Request) (*http.Response, error) {
+	req.Header.Set("Accept", "text/plain")
+	return a.client.Do(req)
+}
+
+func (a *api) ask() error {
+	req, err := http.NewRequest("GET", a.url, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := a.send(req)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode == 200 {
+		return nil
+	}
+	return resp.Body.Close()
+}
+`},
+	// The time limit of the client closes the connection of an open body.
+	{name: "bodyfieldlimit", rule: report.RuleHTTPBodyLeak, code: `
+type api struct{ client *http.Client }
+
+func (a *api) limit() {
+	set := func() { a.client.Timeout = 50 * time.Millisecond }
+	set()
+}
+
+func demo() {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, r.Method) }))
+	defer server.Close()
+	defer http.DefaultClient.CloseIdleConnections()
+	a := &api{&http.Client{Transport: &http.Transport{}}}
+	a.limit()
+	a.ask(server.URL)
+	time.Sleep(200 * time.Millisecond)
+}
+
+func (a *api) ask(url string) { _, _ = a.client.Get(url) }
+`},
+	{name: "bodydefaultlimit", rule: report.RuleHTTPBodyLeak, code: `
+func demo() {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, r.Method) }))
+	defer server.Close()
+	defer http.DefaultClient.CloseIdleConnections()
+	http.DefaultClient.Timeout = 50 * time.Millisecond
+	defer func() { http.DefaultClient.Timeout = 0 }()
+	ask(server.URL)
+	time.Sleep(200 * time.Millisecond)
+}
+
+func ask(url string) { _, _ = http.Get(url) }
+`},
+	// The response does not come over the network.
+	{name: "bodydefaulttransport", rule: report.RuleHTTPBodyLeak, code: `
+type memory struct{}
+
+func (memory) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}")), Request: req}, nil
+}
+
+func init() { http.DefaultTransport = memory{} }
+
+func demo() { ask("http://localhost/") }
+
+func ask(url string) { _, _ = http.Get(url) }
+`},
+	{name: "bodymemory", rule: report.RuleHTTPBodyLeak, code: `
+type memory struct{}
+
+func (memory) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}")), Request: req}, nil
+}
+
+type api struct{ client *http.Client }
+
+func demo() {
+	a := &api{&http.Client{}}
+	for _, b := range []*api{a} {
+		b.client.Transport = memory{}
+	}
+	a.ask("http://localhost/")
+}
+
+func (a *api) ask(url string) { _, _ = a.client.Get(url) }
+`},
 }
 
 // pathFile is the file of a case.
@@ -3060,8 +4453,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
@@ -3073,8 +4470,12 @@ var (
 	_ = fmt.Sprint
 	_ io.Reader
 	_ = os.Open
+	_ = filepath.Join
+	_ = runtime.GC
+	_ = debug.Stack
 	_ strings.Builder
 	_ sync.Mutex
+	_ atomic.Int32
 	_ testing.T
 	_ unsafe.Pointer
 	_ time.Time
@@ -3235,5 +4636,35 @@ func TestPathsOccur(t *testing.T) {
 				t.Errorf("no finding of %s with the right confidence: %+v", tc.rule, runs.findings[tc.name])
 			}
 		})
+	}
+}
+
+// TestPanicWithUnknownDefer checks that a panic has no proof if the code of a different package can stop it.
+func TestPanicWithUnknownDefer(t *testing.T) {
+	clitest.Module(t, map[string]string{
+		"go.mod":       "module example.com/demo\n\ngo 1.25\n",
+		"safe/safe.go": "package safe\n\nfunc Catch() { recover() }\n",
+		"main.go": `package main
+
+import (
+	"os"
+	"path/filepath"
+
+	"example.com/demo/safe"
+)
+
+func main() {
+	defer safe.Catch()
+	filepath.Walk(os.Args[1], func(path string, info os.FileInfo, err error) error {
+		println(info.Size())
+		return nil
+	})
+}
+`,
+	})
+	findings := clitest.JSONReport(t, "--enable=leaks", "./...").Findings
+	if len(findings) != 1 || findings[0].Rule != report.RuleUncheckedWalkError || findings[0].Confidence == report.ConfidenceProven ||
+		len(findings[0].Assumptions) != 1 || findings[0].Assumptions[0] != "No deferred function stops the panic." {
+		t.Errorf("want one finding with an assumption about the panic, got %+v", findings)
 	}
 }

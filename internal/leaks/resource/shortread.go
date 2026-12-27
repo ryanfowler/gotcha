@@ -103,7 +103,16 @@ func ignoresCount(c *inspect.Checker, call *ssa.Call) bool {
 	name, on := inspect.MethodCall(&call.Call)
 	results := call.Call.Signature().Results()
 	return name == "Read" && on != nil && results.Len() == 2 && inspect.IsError(results.At(1).Type()) &&
-		!isRead(inspect.Acquired(call).Value) && isStream(c, on, call)
+		!isRead(inspect.Acquired(call).Value) && isStream(c, readerOf(on), call)
+}
+
+// readerOf returns the value with the method Read that a call runs on the receiver on. *net.TCPConn has this method from a part of it.
+func readerOf(on ssa.Value) ssa.Value {
+	from := inspect.MadeFrom(on)
+	if field, ok := from.(*ssa.FieldAddr); ok && inspect.IsEmbedded(field) && engine.PointsTo(field.X.Type(), "net.TCPConn") {
+		return inspect.MadeFrom(field.X)
+	}
+	return from
 }
 
 // isRead reports whether the code uses a value. The value can be nil.
@@ -119,9 +128,8 @@ func isRead(v ssa.Value) bool {
 	return false
 }
 
-// isStream reports whether the reader of a read can give a part of the data at any time.
-func isStream(c *inspect.Checker, reader ssa.Value, read *ssa.Call) bool {
-	from := inspect.MadeFrom(reader)
+// isStream reports whether a reader, which is a result of readerOf, can give a part of the data at any time.
+func isStream(c *inspect.Checker, from ssa.Value, read *ssa.Call) bool {
 	kind := inspect.TypeName(from.Type())
 	if !streams[kind] || kind == "io.Reader" && readsRandom(read.Parent()) || randomSource.Matches(inspect.NameOf(from)) ||
 		isPacketConn(c, from, read.Parent()) || isFirstRead(from, read) {

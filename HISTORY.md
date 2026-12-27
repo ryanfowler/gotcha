@@ -1908,6 +1908,28 @@ The analysis changed in these ways:
 - An experiment with `request-race` made a finding `proven` only if the program explains each condition on the way to the write. All 6
   proofs of this rule in the corpus changed to `likely`, and all 6 are real defects. Their conditions are about other data, such as
   the role of a user. Thus only a condition on the changed variable, or a possible wait, prevents a proof.
+- A call returns in some run if the code compares the error that it gives. Thus more `deferred-nil-error` findings can be `proven`: 4 more in the
+  corpus, and all are real defects (minio). A function that stops for one value of a parameter still prevents a proof.
+- `unchecked-iteration-error` can be `proven` if the function keeps the error of a later step in a variable, as in the mssql plugin of
+  vault. It gives no proof if a deferred function can change the error result. For a scanner, the assumption tells what can stop it: a
+  line of more than 64 KB, or the connection.
+- `unchecked-walk-error` can be `proven` for `filepath.Walk`: it gives no file information for a file that it cannot examine, so it is
+  not important if the top directory exists. The rule ignores a function for `WalkDir` that returns for the top directory first, and a
+  function that first returns the error of a read of the same file.
+- `lost-deferred-error` can be `proven` for a panic of a function that the caller supplies, if a nil error is the only thing that the
+  caller gets. A lost failure has no proof if other code can have the object, or if the function already examined an earlier call of the
+  same method. With the two rules above, 4 more findings in the corpus are `proven`, and all are real defects (vault, kubernetes, hugo).
+- The lock sets know a lock that a deferred call takes, and the locks of functions that call each other. Before, a race or a deadlock
+  could get a false proof if a request waits for its turn in such a function.
+- `http-body-leak` examines each value and each use of the client in a local variable, an unexported field, or an unexported package
+  variable. A client with a constant `Timeout` closes the connection later, so its finding now has a true assumption. A helper tells
+  which parameter is its request: the caller shows the method and the context, and a caller that defers `cancel` has no finding. More
+  forms of false proofs are gone, such as `req.Cancel`, and a package that changes `http.DefaultClient` or `http.DefaultTransport`
+  through a different variable or function.
+- `http-body-leak` gives no finding if each path reads the body to its end, as `io.ReadAll` and `io.Copy(io.Discard, ...)` do: net/http
+  then releases the connection, also after a read error. Real servers show this. A copy to a writer that can fail is complete only after
+  a success, and a JSON decoder, `bufio`, or `io.LimitReader` can leave data unread. This removed 2 false findings in tailscale. The
+  rule does not report the one exception, corrupt gzip data.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

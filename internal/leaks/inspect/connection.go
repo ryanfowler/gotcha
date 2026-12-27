@@ -17,6 +17,7 @@ import (
 const (
 	doubtMethod  = "The method of the request is not HEAD: the response to such a request has no body."
 	doubtClient  = "The client sends the request over the network, and has no time limit."
+	doubtLimit   = "The program sends many requests before the time limit of the client ends: this limit closes each connection."
 	doubtContext = "The context of the request does not end soon after the function returns."
 	doubtLoop    = "The loop sends many requests: their contexts end only when the function returns."
 	doubtRead    = "The code does not read the body to its end: a complete read also releases the connection."
@@ -25,72 +26,106 @@ const (
 // ConnectionDoubts returns the conditions that the code does not show, but that are necessary so that the response of call keeps a
 // connection until the code closes the body. If the code tells nothing about them, known is false. An example is a RoundTripper.
 func (c *Checker) ConnectionDoubts(call *ssa.Call) (doubts []string, known bool) {
+	conn, known := c.connectionOf(call)
+	if conn.request != nil {
+		conn.doubts = append(slices.Clip(conn.doubts), requestDoubts(call, conn.request)...)
+	}
+	return conn.doubts, known
+}
+
+// connection is what the code shows about the connection of a response.
+type connection struct {
+	doubts  []string  // see ConnectionDoubts; without the doubts about request
+	request ssa.Value // the *http.Request that the function of the call sends, or nil if a different function makes the request
+}
+
+func (c *Checker) connectionOf(call *ssa.Call) (conn connection, known bool) {
 	common := &call.Call
 	fn := common.StaticCallee()
 	if fn == nil {
-		return nil, false
+		return connection{}, false
 	}
 	if !IsHTTPResponseCall(common) {
 		h := c.HelperOf(fn)
-		return h.connection()
+		if h == nil || h.connects == nil {
+			return connection{}, false
+		}
+		conn.doubts = h.connects.doubts
+		if i := h.connects.request; i >= 0 {
+			conn.request = common.Args[i]
+		}
+		return conn, true
 	}
+	client := plainClient
 	if fn.Signature.Recv() == nil {
-		return nil, true // such as http.Get
+		client = c.defaultClient() // such as http.Get
+	} else {
+		if engine.PointsTo(common.Args[0].Type(), "net/http.Client") {
+			client = c.clientOf(common.Args[0])
+		}
+		if req := common.Args[1]; IsRequest(req.Type()) {
+			conn.request = req
+		}
 	}
-	if engine.PointsTo(common.Args[0].Type(), "net/http.Client") && !plainClient(common.Args[0]) {
-		doubts = append(doubts, doubtClient)
+	switch client {
+	case unknownClient:
+		conn.doubts = []string{doubtClient}
+	case limitedClient:
+		conn.doubts = []string{doubtLimit}
 	}
-	if req := common.Args[1]; IsRequest(req.Type()) {
-		doubts = append(doubts, requestDoubts(call, req)...)
-	}
-	return doubts, true
+	return conn, true
 }
 
-// ReadDoubts is like ConnectionDoubts, for the body of the response: code can read it before the return ret.
-func ReadDoubts(bodies []ssa.Value, ret *ssa.Return) []string {
+// helperConnection is what the code of a helper shows about the connections of the responses that it gives.
+type helperConnection struct {
+	doubts  []string
+	request int // the index of the parameter with the request of each response, or -1; doubts has no doubt about this request
+}
+
+// connectionIn returns the connection of call for the callers of its function. It returns nil if the code shows nothing.
+func (c *Checker) connectionIn(call *ssa.Call) *helperConnection {
+	conn, known := c.connectionOf(call)
+	if !known {
+		return nil
+	}
+	if conn.request != nil {
+		if p, ok := loaded(conn.request).(*ssa.Parameter); ok {
+			return &helperConnection{conn.doubts, slices.Index(p.Parent().Params, p)}
+		}
+	}
+	doubts, _ := c.ConnectionDoubts(call)
+	return &helperConnection{doubts, -1}
+}
+
+// or returns the connection of a helper that gives the response of h or of other.
+func (h *helperConnection) or(other *helperConnection) *helperConnection {
+	if h == nil || other == nil {
+		return nil
+	}
+	both := &helperConnection{slices.Concat(h.doubts, other.doubts), h.request}
+	if h.request != other.request {
+		both.doubts, both.request = append(both.doubts, doubtMethod, doubtContext), -1
+	}
+	return both
+}
+
+// LeakingBody is like LeakingReturn, for a response with the given values of its body. It prefers a path on which the code does not read
+// the body: a complete read also releases the connection. If there is none, doubts has the assumption about the read.
+func (a Acquisition) LeakingBody(fn *ssa.Function, bodies []ssa.Value) (ret *ssa.Return, witness *leakWitness, doubts []string) {
+	unread := a
+	unread.Releases = slices.Clip(a.Releases)
 	for _, body := range bodies {
 		for _, ref := range *body.Referrers() {
-			if call, ok := ref.(ssa.CallInstruction); ok && engine.MayPrecede(call, ret, nil) {
-				return []string{doubtRead}
+			if call, ok := ref.(ssa.CallInstruction); ok {
+				unread.AddRelease(call, nil)
 			}
 		}
 	}
-	return nil
-}
-
-// plainClient reports whether v is http.DefaultClient, or a client that the function makes with the usual connections and without a
-// time limit.
-func plainClient(v ssa.Value) bool {
-	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
-		if global, ok := load.X.(*ssa.Global); ok {
-			return global.Pkg != nil && global.Pkg.Pkg.Path() == "net/http" && global.Name() == "DefaultClient"
-		}
-		if v, ok = engine.SoleValue(load.X); !ok {
-			return false
-		}
+	if ret, witness = unread.LeakingReturn(fn); ret != nil || len(unread.Releases) == len(a.Releases) {
+		return ret, witness, nil
 	}
-	client, ok := v.(*ssa.Alloc)
-	return ok && !slices.ContainsFunc(*client.Referrers(), func(ref ssa.Instruction) bool {
-		switch x := ref.(type) {
-		case *ssa.DebugRef:
-			return false
-		case *ssa.Store:
-			return x.Addr == client || x.Val == client && !isVariable(x.Addr)
-		case *ssa.FieldAddr:
-			field, ok := engine.FieldVar(x)
-			return !ok || field.Name() == "Timeout" || field.Name() == "Transport"
-		case ssa.CallInstruction:
-			return !engine.SSAFuncIs(x.Common().StaticCallee(), "(*net/http.Client).Do", "(*net/http.Client).Get", "(*net/http.Client).Head",
-				"(*net/http.Client).Post", "(*net/http.Client).PostForm", "(*net/http.Client).CloseIdleConnections")
-		}
-		return true
-	})
-}
-
-// isVariable reports whether addr is a local variable that gets one value.
-func isVariable(addr ssa.Value) bool {
-	_, ok := engine.SoleValue(addr)
-	return ok
+	ret, witness = a.LeakingReturn(fn)
+	return ret, witness, []string{doubtRead}
 }
 
 // requestDoubts returns the conditions about the method and the context of the request req of call that its function does not show.
@@ -100,11 +135,11 @@ func requestDoubts(call *ssa.Call, req ssa.Value) []string {
 		return []string{doubtMethod, doubtContext}
 	}
 	var doubts []string
-	if text, known := StringConst(method); !known || text == "HEAD" || changesMethod(loaded(req), 0) {
+	if text, known := StringConst(method); !known || text == "HEAD" || assigns(loaded(req), "Method", 0) {
 		doubts = append(doubts, doubtMethod)
 	}
 	switch {
-	case ctx == nil || neverEnds(ctx):
+	case (ctx == nil || neverEnds(ctx)) && !assigns(loaded(req), "Cancel", 0):
 	case defersCancel(ctx, call):
 		doubts = append(doubts, doubtLoop)
 	default:
@@ -140,24 +175,24 @@ func loaded(v ssa.Value) ssa.Value {
 	return v
 }
 
-// maxRequestDepth limits the calls that changesMethod follows.
+// maxRequestDepth limits the calls that assigns follows.
 const maxRequestDepth = 3
 
-// changesMethod reports whether code can change the field Method of the request req: this function, or a function that gets the request.
-// The functions of net/http do not change it.
-func changesMethod(req ssa.Value, depth int) bool {
+// assigns reports whether code can change the field with the given name of the request req: this function, or a function that gets the
+// request. The functions of net/http do not change the fields Method and Cancel.
+func assigns(req ssa.Value, name string, depth int) bool {
 	return slices.ContainsFunc(*req.Referrers(), func(ref ssa.Instruction) bool {
 		switch x := ref.(type) {
 		case *ssa.DebugRef:
 			return false
 		case *ssa.FieldAddr:
 			field, ok := engine.FieldVar(x)
-			return !ok || field.Name() == "Method" && slices.ContainsFunc(*x.Referrers(), func(use ssa.Instruction) bool { return !OnlyLoads(use) })
+			return !ok || field.Name() == name && slices.ContainsFunc(*x.Referrers(), func(use ssa.Instruction) bool { return !OnlyLoads(use) })
 		case *ssa.Store:
 			variable, ok := x.Addr.(*ssa.Alloc)
 			return !ok || slices.ContainsFunc(*variable.Referrers(), func(use ssa.Instruction) bool {
 				load, ok := use.(*ssa.UnOp)
-				return use != x && (!ok || changesMethod(load, depth))
+				return use != x && (!ok || assigns(load, name, depth))
 			})
 		case ssa.CallInstruction:
 			callee := engine.CalleeOf(x.Common())
@@ -169,7 +204,7 @@ func changesMethod(req ssa.Value, depth int) bool {
 				return true
 			}
 			for i, arg := range x.Common().Args {
-				if arg == req && changesMethod(fn.Params[i], depth+1) {
+				if arg == req && assigns(fn.Params[i], name, depth+1) {
 					return true
 				}
 			}
@@ -197,11 +232,12 @@ func neverEnds(ctx ssa.Value) bool {
 //	defer cancel()
 //
 // The connections of a loop accumulate until then; see Acquisition.Accumulates.
-func EndsAtReturn(call *ssa.Call) bool {
-	if len(call.Call.Args) < 2 || !IsRequest(call.Call.Args[1].Type()) {
+func (c *Checker) EndsAtReturn(call *ssa.Call) bool {
+	conn, known := c.connectionOf(call)
+	if !known || conn.request == nil {
 		return false
 	}
-	_, ctx, ok := madeRequest(call.Call.Args[1])
+	_, ctx, ok := madeRequest(conn.request)
 	return ok && defersCancel(ctx, call)
 }
 

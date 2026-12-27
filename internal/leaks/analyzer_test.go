@@ -270,12 +270,21 @@ import (
 
 // --- Positives ---
 
+// A complete read releases the connection.
+func CompleteRead(url string) ([]byte, error) {
+	resp, err := http.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(resp.Body)
+}
+
 func MissingClose(url string) ([]byte, error) {
 	resp, err := http.Get(url) // want ` + "`" + `HTTP response body from .* is not closed` + "`" + `
 	if err != nil {
 		return nil, err
 	}
-	return io.ReadAll(resp.Body)
+	return io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 }
 
 func EarlyReturnBeforeDeferClose(url string) ([]byte, error) {
@@ -1544,12 +1553,20 @@ func LeakRoundTripper(rt http.RoundTripper, req *http.Request) (int, error) {
 	return resp.StatusCode, nil
 }
 
+func SafeDefaultTransport(req *http.Request) ([]byte, error) {
+	resp, err := http.DefaultTransport.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(resp.Body)
+}
+
 func LeakDefaultTransport(req *http.Request) ([]byte, error) {
 	resp, err := http.DefaultTransport.RoundTrip(req) // want "HTTP response body from .* is not closed"
 	if err != nil {
 		return nil, err
 	}
-	return io.ReadAll(resp.Body)
+	return io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 }
 
 func SafeRoundTripperClosed(rt http.RoundTripper, req *http.Request) (int, error) {
