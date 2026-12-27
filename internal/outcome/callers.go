@@ -35,7 +35,7 @@ type callFact struct {
 
 // chain has the calls that lead to a function, the last one first, and what a run then knows.
 type chain struct {
-	calls []*ssa.CallCommon
+	calls []ssa.CallInstruction
 	in    []*ssa.Function // that each of the calls runs
 	facts []callFact
 }
@@ -65,7 +65,7 @@ func (r *Results) chainsTo(fn *ssa.Function) []chain {
 			if caller == fn || slices.Contains(c.in, caller) {
 				continue // a different call starts the recursion
 			}
-			next := chain{append(slices.Clip(c.calls), call.Common()), append(slices.Clip(c.in), fn), nil}
+			next := chain{append(slices.Clip(c.calls), call), append(slices.Clip(c.in), fn), nil}
 			next.facts = slices.Concat(c.facts, r.factsAt(call, next))
 			if !add(caller, next) {
 				return false
@@ -78,6 +78,14 @@ func (r *Results) chainsTo(fn *ssa.Function) []chain {
 	}
 	r.chains.Store(fn, chains)
 	return chains
+}
+
+// runsOf is chainsTo, but has a chain without calls if there is none: the function itself then tells about its runs.
+func (r *Results) runsOf(fn *ssa.Function) []chain {
+	if chains := r.chainsTo(fn); len(chains) > 0 {
+		return chains
+	}
+	return []chain{{}}
 }
 
 // factsAt returns what a run knows at the call, the last one of the chain c.
@@ -175,32 +183,40 @@ func (r *Results) outerOf(c chain, fn *ssa.Function, all []any) []any {
 	return origins
 }
 
-// argument returns the value that the calls of the chain give to the parameter x, or nil.
-func (c chain) argument(x *ssa.Parameter) ssa.Value {
+// given returns the value that the calls of the chain give to the parameter x, and the call that does, or nil.
+func (c chain) given(x *ssa.Parameter) (ssa.Value, ssa.CallInstruction) {
 	i := slices.Index(c.in, x.Parent())
 	if i < 0 {
-		return nil
+		return nil, nil
 	}
-	call, ok := c.calls[i], false
-	at := slices.Index(x.Parent().Params, x)
-	if ok = !call.IsInvoke() && at < len(call.Args); !ok {
-		return nil
+	args, at := c.calls[i].Common().Args, slices.Index(x.Parent().Params, x)
+	if c.calls[i].Common().IsInvoke() || at >= len(args) {
+		return nil, nil
 	}
-	if _, isConst := call.Args[at].(*ssa.Const); isConst {
-		return nil
-	}
-	return call.Args[at]
+	return args[at], c.calls[i]
 }
 
-// permits reports whether the branch of the called function can have the result holds in a run with the facts of the chain.
-func (r *Results) permits(c chain, branch *ssa.If, holds bool) bool {
+// argument is given for a value that is not a constant.
+func (c chain) argument(x *ssa.Parameter) ssa.Value {
+	arg, _ := c.given(x)
+	if _, isConst := arg.(*ssa.Const); isConst {
+		return nil
+	}
+	return arg
+}
+
+// permits tells if the branch of the called function can have the result holds in a run with the facts of the chain.
+func (r *Results) permits(c chain, branch *ssa.If, holds bool) Possibility {
+	if r.needsRefused(c, branch.Cond, holds) {
+		return Impossible
+	}
 	if len(c.facts) == 0 {
-		return true
+		return Possible
 	}
 	var origins []any
 	switch free, isError := r.isFreeError(c, branch, holds); {
 	case free, !isError && r.outside(branch.Cond, branch.Block()):
-		return true
+		return Possible
 	case isError:
 		origins = r.outerOf(c, branch.Parent(), r.originsOf(branch.Cond))
 	default:
@@ -210,7 +226,7 @@ func (r *Results) permits(c chain, branch *ssa.If, holds bool) bool {
 	v, tests, isTest := testOf(branch.Cond, holds)
 	if step, list := iterationOf(branch.Cond); list != nil {
 		if holds != (step == 0) {
-			return true
+			return Possible
 		}
 		v, tests, isTest = list, []test{{op: token.GTR, value: constant.MakeInt64(0)}}, true
 	}
@@ -219,14 +235,21 @@ func (r *Results) permits(c chain, branch *ssa.If, holds bool) bool {
 			continue
 		}
 		if !isTest || known.value != nil && !r.sameInChain(c, known.value, v) || known.value == nil && (len(known.tests) == 0 || !slices.Contains(known.origins, loadedPlace(v))) {
-			return false // the search does not know what the one condition tells about the other
+			return Unclear // the search does not know what the one condition tells about the other
 		}
 		needed = append(needed, known.tests...)
 	}
 	if len(needed) == 0 || !slices.ContainsFunc(tests, func(t test) bool { return !containsTest(needed, t) }) {
-		return true
+		return Possible
 	}
-	return r.newSources().value(v, append(needed, tests...)).can == Possible
+	all := append(needed, tests...)
+	if r.newSources().value(v, all).can == Possible {
+		return Possible
+	}
+	if every(r.originsOf(v), isParameter) && slices.ContainsFunc(all, func(t test) bool { return t.typ == nil && t.op == token.EQL && fits(t.value, all) == Impossible }) {
+		return Impossible // no value fulfills both conditions, and no other code can change it between them
+	}
+	return Unclear
 }
 
 // isFreeError reports whether the test of an error in the branch can have the result holds for each argument that the facts of the chain
@@ -256,6 +279,11 @@ func (f callFact) permitsSuccess() bool {
 	return every(f.tests, func(t test) bool { return (t.op == token.EQL) == succeeded })
 }
 
+func isParameter(origin any) bool {
+	_, ok := origin.(*ssa.Parameter)
+	return ok
+}
+
 func containsTest(tests []test, t test) bool {
 	return slices.ContainsFunc(tests, func(other test) bool {
 		return other.op == t.op && other.typ == t.typ && (other.value == t.value ||
@@ -283,10 +311,13 @@ func (r *Results) sameInChain(c chain, a, b ssa.Value) bool {
 }
 
 // excludes returns the first condition of a run to the instruction to that no call of its function permits, or nil.
-func (r *Results) excludes(to ssa.Instruction) *Open {
+func (r *Results) excludes(to ssa.Instruction) *Open { return r.neverAbove(to, Unclear) }
+
+// neverAbove returns a condition around to if each chain of calls has one for which the answer of permits is at most most, or nil.
+func (r *Results) neverAbove(to ssa.Instruction, most Possibility) *Open {
 	var open *Open
-	for _, c := range r.chainsTo(to.Parent()) {
-		excluded := r.excludedAt(c, to)
+	for _, c := range r.runsOf(to.Parent()) {
+		excluded := r.excludedAt(c, to, most)
 		if excluded == nil {
 			return nil
 		}
@@ -295,11 +326,11 @@ func (r *Results) excludes(to ssa.Instruction) *Open {
 	return open
 }
 
-// excludedAt is excludes for one chain.
-func (r *Results) excludedAt(c chain, to ssa.Instruction) *Open {
+// excludedAt is neverAbove for one chain.
+func (r *Results) excludedAt(c chain, to ssa.Instruction, most Possibility) *Open {
 	var open *Open
 	engine.Conditions(to, func(branch *ssa.If, holds bool) {
-		if !r.permits(c, branch, holds) {
+		if r.permits(c, branch, holds) <= most {
 			open = &Open{Branch: branch, Holds: holds}
 		}
 	})
@@ -311,8 +342,12 @@ func (r *Results) excludedAt(c chain, to ssa.Instruction) *Open {
 func underCallers[M comparable](r *Results, w Way, start M, steps Steps[M], found *Found) *Found {
 	var open *Open
 	b := w.Start.Block
-	for _, c := range r.chainsTo(b.Parent()) {
-		if excluded := r.excludedAt(c, b.Instrs[0]); excluded != nil {
+	path := found.Path
+	if w.Begin != nil {
+		path = append([]*ssa.BasicBlock{w.Begin[0]}, path...)
+	}
+	for _, c := range r.runsOf(b.Parent()) {
+		if excluded := r.excludedAt(c, b.Instrs[0], Unclear); excluded != nil {
 			open = excluded
 			continue
 		}
@@ -326,13 +361,13 @@ func underCallers[M comparable](r *Results, w Way, start M, steps Steps[M], foun
 			key := [2]int{from.Index, to.Index}
 			can, ok := permitted[key]
 			if !ok {
-				can = r.permits(c, branch, from.Succs[0] == to)
+				can = r.permits(c, branch, from.Succs[0] == to) == Possible
 				permitted[key] = can
 			}
 			return can
 		}
-		for i := 1; i < len(found.Path) && blocked == nil; i++ {
-			if from, to := found.Path[i-1], found.Path[i]; slices.Contains(from.Succs, to) && !permits(from, to) {
+		for i := 1; i < len(path) && blocked == nil; i++ {
+			if from, to := path[i-1], path[i]; slices.Contains(from.Succs, to) && !permits(from, to) {
 				blocked = &Open{Branch: from.Instrs[len(from.Instrs)-1].(*ssa.If), Holds: from.Succs[0] == to}
 			}
 		}

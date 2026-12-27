@@ -136,7 +136,7 @@ func resultOf(v ssa.Value) (call *ssa.Call, index int) {
 // isOwnCall reports whether the call runs a function of the package.
 func (s *sources) isOwnCall(call *ssa.Call) bool {
 	callee := call.Call.StaticCallee()
-	return callee == nil || callee.Package() == s.r.prog.SSA.Pkg || callee.Parent() != nil
+	return callee == nil || engine.Declared(callee).Package() == s.r.prog.SSA.Pkg || callee.Parent() != nil
 }
 
 // stored finds the values in an object that the function of at made.
@@ -386,7 +386,7 @@ func (s *sources) narrow(v ssa.Value, at ssa.Instruction, want []test) (all []te
 		if _, list := iterationOf(branch.Cond); list != nil {
 			return // a loop that starts an iteration tells nothing about the element
 		}
-		if s.isOutsideSuccess(branch.Cond, holds) {
+		if s.isOutsideSuccess(branch.Cond, holds) || s.isNoted(v, branch.Cond, holds) {
 			return
 		}
 		if other, known, isTest := testOf(branch.Cond, holds); isTest && sameExpression(other, v) {
@@ -400,6 +400,34 @@ func (s *sources) narrow(v ssa.Value, at ssa.Instruction, want []test) (all []te
 	return all, ok
 }
 
+// successAround returns the call that gives v, if a condition around the instruction at tells that it gave no error, and if it runs a function of
+// the package. Otherwise, the result is nil.
+func (s *sources) successAround(v ssa.Value, at ssa.Instruction) *ssa.Call {
+	call, index := resultOf(v)
+	if call == nil || at == nil || !givesError(call.Call.Signature()) || len(s.calleesOf(call)) == 0 {
+		return nil
+	}
+	succeeds := false
+	engine.Conditions(at, func(branch *ssa.If, holds bool) { succeeds = succeeds || isSuccessOf(call, branch.Cond, holds) })
+	if !succeeds || index == call.Call.Signature().Results().Len()-1 {
+		return nil
+	}
+	return call
+}
+
+// isNoted reports whether cond, with the given result, tells only what earlier already has about the call that gives v.
+func (s *sources) isNoted(v, cond ssa.Value, holds bool) bool {
+	call, index := resultOf(v)
+	return call != nil && isSuccessOf(call, cond, holds) && len(s.siblings(call, index)) > 0
+}
+
+// isSuccessOf reports whether cond, with the given result, tells that the call gave no error.
+func isSuccessOf(call *ssa.Call, cond ssa.Value, holds bool) bool {
+	cond, holds = engine.PeelNot(cond, holds)
+	test, ok := errorTestOf(cond)
+	return ok && test.isNil && holds == (test.op == token.EQL) && callOf(lastValue(test.err)) == call
+}
+
 // isOutsideSuccess reports whether cond, with the given result, tells only that a function of another package gave no error. Its other results can
 // then have each value. This is not so for a number: n, err := io.ReadFull(r, buf) gives an error if n is not len(buf).
 func (s *sources) isOutsideSuccess(cond ssa.Value, holds bool) bool {
@@ -408,7 +436,11 @@ func (s *sources) isOutsideSuccess(cond ssa.Value, holds bool) bool {
 	if !ok || !test.isNil || holds != (test.op == token.EQL) {
 		return false
 	}
-	call := callOf(lastValue(test.err))
+	return s.isFreeSuccess(callOf(lastValue(test.err)))
+}
+
+// isFreeSuccess reports whether the call, or nil, runs a function of another package whose results can have each value if the error is nil.
+func (s *sources) isFreeSuccess(call *ssa.Call) bool {
 	if call == nil || call.Call.StaticCallee() == nil || s.isOwnCall(call) {
 		return false
 	}
@@ -438,7 +470,12 @@ func (s *sources) narrowNow(h held, want []test) (all []test, ok bool) {
 // valueOfHeld is value for a value that the run uses at an instruction. In an exact search, the conditions around the instruction also count, and
 // the answer Impossible needs that they do not cause it.
 func (s *sources) valueOfHeld(h held, want []test) source {
+	defer func(before []sibling) { s.earlier = before }(s.earlier)
 	return in(s, h.calls, func() source {
+		if call := s.successAround(h.v, h.at); call != nil {
+			// One run of the function must give both results.
+			s.earlier = append(slices.Clip(s.earlier), sibling{call, call.Call.Signature().Results().Len() - 1, []test{{op: token.EQL}}})
+		}
 		if !s.exact {
 			return s.value(h.v, want)
 		}
@@ -447,11 +484,18 @@ func (s *sources) valueOfHeld(h held, want []test) source {
 			return give(Unclear)
 		}
 		found := s.value(h.v, all)
-		if len(all) > len(want) && found.can == Impossible && s.value(h.v, want).can != Impossible {
+		if (len(all) > len(want) || len(s.earlier) > 0) && found.can == Impossible && s.valueAlone(h.v, want).can != Impossible {
 			return give(Unclear)
 		}
 		return found
 	})
+}
+
+// valueAlone is value without what the way knows about the other results of a call.
+func (s *sources) valueAlone(v ssa.Value, want []test) source {
+	defer func(before []sibling) { s.earlier = before }(s.earlier)
+	s.earlier = nil
+	return s.value(v, want)
 }
 
 // loadOf is load for an exact search. ok is false if the object is older than the run: then, the usual search knows the values.
