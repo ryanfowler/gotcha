@@ -1908,7 +1908,7 @@ The analysis changed in these ways:
 - An experiment with `request-race` made a finding `proven` only if the program explains each condition on the way to the write. All 6
   proofs of this rule in the corpus changed to `likely`, and all 6 are real defects. Their conditions are about other data, such as
   the role of a user. Thus only a condition on the changed variable, or a possible wait, prevents a proof.
-- A call that has a result which the code uses returns in some run. Thus more `deferred-nil-error` findings can be `proven`: 4 more in the
+- A call returns in some run if the code compares the error that it gives. Thus more `deferred-nil-error` findings can be `proven`: 4 more in the
   corpus, and all are real defects (minio). A function that stops for one value of a parameter still prevents a proof.
 - `unchecked-iteration-error` can be `proven` if the function keeps the error of a later step in a variable, as in the mssql plugin of
   vault. It gives no proof if a deferred function can change the error result. For a scanner, the assumption tells what can stop it: a

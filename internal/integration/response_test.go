@@ -796,6 +796,8 @@ func own(url string) {
 		"field":     {`b := &struct{ c *http.Client }{http.DefaultClient}; b.c.Timeout = limit`, likely, proven},
 		"slice":     {`list := []*http.Client{http.DefaultClient}; list[0].Timeout = limit`, likely, proven},
 		"argument":  {`setLimit(http.DefaultClient)`, likely, proven},
+		"address":   {`p := &http.DefaultClient; func() { *p = &http.Client{Timeout: limit} }()`, likely, proven},
+		"exchange":  {`func(p *http.RoundTripper) { *p = http.NewFileTransport(nil) }(&http.DefaultTransport)`, likely, likely},
 		"closure":   {`c := http.DefaultClient; func() { c.Timeout = limit }()`, likely, proven},
 		"method":    {`f := http.DefaultTransport.(*http.Transport).RegisterProtocol; f("mem", http.NewFileTransport(nil))`, likely, likely},
 		"variable":  {`other = http.DefaultClient; other.Timeout = limit`, likely, proven},

@@ -29,8 +29,8 @@ func (c *Checker) clientOf(v ssa.Value) clientKind {
 	return s.kind()
 }
 
-// defaultClient returns the kind of http.DefaultClient. Only the code of the package counts: a function that gets this client, and other
-// packages, are taken not to change it.
+// defaultClient returns the kind of http.DefaultClient. Only the code of the package counts: other packages are taken not to change this
+// client.
 func (c *Checker) defaultClient() clientKind {
 	s := &clientSearch{uses: c.clientUses()}
 	s.defaultClient()
@@ -50,7 +50,7 @@ type clientUses struct {
 
 // defaultUse tells how a package uses a default object of net/http, and other objects of its type.
 type defaultUse struct {
-	replaced bool // the package assigns the default variable
+	replaced bool // the package assigns the default variable, or uses its address
 	shared   bool // the package gives the object to a variable or a function, so the object can have a different name
 	changes  bool // the package changes an object that the same function did not make
 }
@@ -109,15 +109,30 @@ func (u *clientUses) add(instr ssa.Instruction) {
 	case *ssa.Convert:
 		u.opens(x.X.Type(), x.Type())
 	case *ssa.Store:
-		u.client.replaced = u.client.replaced || isDefault(x.Addr, "DefaultClient")
-		u.transport.replaced = u.transport.replaced || isDefault(x.Addr, "DefaultTransport")
 		u.changes(x.Addr)
 	}
 	var ops [8]*ssa.Value
 	for _, op := range instr.Operands(ops[:0]) {
+		if isDefault(*op, "DefaultClient") || isDefault(*op, "DefaultTransport") {
+			u.gives(*op, instr)
+		}
 		if global, ok := (*op).(*ssa.Global); ok && holdsClient(global.Type().(*types.Pointer).Elem()) {
 			u.globals[global] = append(u.globals[global], instr)
 		}
+	}
+}
+
+// gives records the use instr of the variable for a default object. Each use that is not a load can replace the object: a store does this,
+// and other code can do it if it has the address of the variable.
+func (u *clientUses) gives(variable ssa.Value, instr ssa.Instruction) {
+	switch instr.(type) {
+	case *ssa.UnOp, *ssa.DebugRef:
+		return
+	}
+	if isDefault(variable, "DefaultClient") {
+		u.client.replaced = true
+	} else {
+		u.transport.replaced = true
 	}
 }
 

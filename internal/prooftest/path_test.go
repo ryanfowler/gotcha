@@ -3032,6 +3032,32 @@ func read(name string) int {
 	return 0
 }
 `},
+	// The function ends the program because of a field, and the code uses the result only for the compiler.
+	{name: "stopforfield", rule: report.RuleResourceLeak, code: `
+func demo() { read(".", new(config)) }
+
+type config struct{ failed bool }
+
+func (c *config) status() int {
+	if c.failed {
+		os.Exit(0)
+	}
+	return 1
+}
+
+func read(name string, c *config) int {
+	f, err := os.Open(name)
+	if err != nil {
+		return 0
+	}
+	if _, err := io.ReadAll(f); err != nil {
+		c.failed = true
+		return c.status()
+	}
+	f.Close()
+	return 0
+}
+`},
 	// The text of the argument ends the program.
 	{name: "stopfortext", rule: report.RuleResourceLeak, code: `
 func demo() { read(".") }
