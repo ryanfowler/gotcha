@@ -27,7 +27,8 @@ import (
 // Summary holds what a Program must know of one package. It is data only, so
 // that a cache can keep it.
 type Summary struct {
-	doubts *summarizer // for Examine, or nil after it
+	doubts    *summarizer // for Examine, or nil after it
+	canDecide bool        // true if open doubts have SSA coordinates for fast Decide
 
 	Entries []entry `json:"entries,omitempty"`
 	Calls   []call  `json:"calls,omitempty"`
@@ -197,8 +198,9 @@ type entry struct {
 	gated bool
 	// at names the calls of the doubt for Summary.Examine: the start of the goroutine Func, or the known calls of the handler Func.
 	at    []int
-	Open  bool `json:"od,omitempty"` // see call.Open
-	index int  // in Summary.Entries, for summarizer.enter
+	refs  []instrRef // SSA coordinates of open doubts for Decide
+	Open  bool       `json:"od,omitempty"` // see call.Open
+	index int        // in Summary.Entries, for summarizer.enter
 }
 
 // caller names a function, or a method of an interface.
@@ -236,8 +238,9 @@ type call struct {
 	Doubt string `json:"d,omitempty"`
 	Dead  bool   `json:"x,omitempty"`
 	// Open is true if Doubt is not an answer of package outcome, but only possible; see Summary.Examine.
-	Open bool `json:"od,omitempty"`
-	at   int  // names the instruction for Summary.Examine, or is 0
+	Open bool     `json:"od,omitempty"`
+	at   int      // names the instruction for Summary.Examine, or is 0
+	ref  instrRef // SSA coordinate of an open doubt for Decide
 	// Args holds the objects that the call passes, by the index of the
 	// parameter. A nil entry is an object that has no name in the caller.
 	Args []*claim.Object `json:"a,omitempty"`
@@ -349,7 +352,8 @@ type use struct {
 	completes string
 	// at is the index in data.instrs of the instruction that makes the use.
 	at   int
-	Open bool `json:"od,omitempty"` // see call.Open
+	ref  instrRef // SSA coordinate of an open doubt for Decide
+	Open bool     `json:"od,omitempty"` // see call.Open
 	// unset holds the variables that are nil when a lazy write runs.
 	unset []string
 	// pkg is the package path of the summary that recorded this use (populated
@@ -392,6 +396,16 @@ func (s *Summary) Ignore(covered func(file string, line int, rule string) bool) 
 //
 // A summary without a call of Examine has no doubts, and is thus only for rules that do not use them. The summary keeps the code of the
 // package until Examine returns.
+// instrRef locates an SSA instruction across two builds of one package.
+type instrRef struct {
+	fn    int // index in Program.Funcs, or -1 for init
+	block int // BasicBlock.Index
+	instr int // index in BasicBlock.Instrs
+}
+
+// CanDecide reports whether Decide can resolve open doubts on s without re-running reach.Analyzer.
+func (s *Summary) CanDecide() bool { return s != nil && s.canDecide }
+
 func (s *Summary) Examine(findings []claim.Finding, asked map[string]bool, finish func(p *Program)) {
 	doubts := s.doubts
 	if s.doubts = nil; doubts == nil {
@@ -399,16 +413,16 @@ func (s *Summary) Examine(findings []claim.Finding, asked map[string]bool, finis
 	}
 	doubts.markDoubts(s.relevant(findings))
 	doubts.decideDoubts(asked)
-	if len(s.Entries) == 0 {
-		return // no run starts in this package
-	}
-	for range maxRounds {
-		p := JoinPartial([]*Summary{s})
-		p.questions = &questions{asked: make(map[string]bool), leading: make(map[string]bool)}
-		if finish(p); !doubts.decideDoubts(p.questions.asked) {
-			return
+	if len(s.Entries) > 0 {
+		for range maxRounds {
+			p := JoinPartial([]*Summary{s})
+			p.questions = &questions{asked: make(map[string]bool), leading: make(map[string]bool)}
+			if finish(p); !doubts.decideDoubts(p.questions.asked) {
+				break
+			}
 		}
 	}
+	s.saveOpenRefs(doubts)
 }
 
 // questions collects the doubts on the runs of possible findings; see Program.ask.

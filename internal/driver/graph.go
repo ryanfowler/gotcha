@@ -15,6 +15,8 @@ import (
 	"golang.org/x/tools/go/packages"
 
 	"github.com/ryanfowler/gotcha/internal/claim"
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/suite"
@@ -325,7 +327,10 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 	if isAgain && n.needed && !hasTypes {
 		n.ownFacts, isAgain = r.cache.facts(n)
 	}
-	if isAgain {
+	fastDecide := isAgain && n.Reach.CanDecide()
+	if fastDecide {
+		analyzers = []*analysis.Analyzer{engine.Analyzer, outcome.Analyzer}
+	} else if isAgain {
 		analyzers = []*analysis.Analyzer{reach.Analyzer} // the findings and the facts of the first analysis stay
 	}
 	// Fast path: load cached facts and types without locking.
@@ -411,12 +416,22 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 	}
 	if len(analyzers) > 0 {
 		var ignores report.IgnoreSet
-		if n.isRoot {
+		if n.isRoot && !fastDecide {
+			ignores.AddFiles(r.fset, checked.syntax.files)
+		}
+		if fastDecide && n.changed {
+			fastDecide = false
+			analyzers = []*analysis.Analyzer{reach.Analyzer}
 			ignores.AddFiles(r.fset, checked.syntax.files)
 		}
 		results, err := r.runAnalyzers(n, analyzers, checked, facts)
 		if err != nil {
 			return false, err
+		}
+		if fastDecide {
+			r.suite.Decide(n.Findings, n.Reach, results[0].(*engine.Program), results[1].(*outcome.Results), r.asked)
+			r.cache.storeResult(n)
+			return false, nil
 		}
 		if isAgain {
 			n.Reach = r.collect(results, &ignores, n.Findings).Reach

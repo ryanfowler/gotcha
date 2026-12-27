@@ -258,6 +258,157 @@ func (s *summarizer) decideDoubts(asked map[string]bool) bool {
 	return isNew
 }
 
+// saveOpenRefs records the SSA coordinates of all remaining open doubts on s so
+// Decide can resolve them later with only engine.Analyzer and outcome.Analyzer.
+func (s *Summary) saveOpenRefs(doubts *summarizer) {
+	hasOpen := false
+	s.eachDoubt(func(_ string, isOpen bool) { hasOpen = hasOpen || isOpen })
+	if !hasOpen {
+		s.canDecide = false
+		return
+	}
+	funcIdx := make(map[*ssa.Function]int, len(doubts.prog.Funcs)+1)
+	for i, fn := range doubts.prog.Funcs {
+		funcIdx[fn] = i
+	}
+	if initFn := doubts.pkg.Func("init"); initFn != nil {
+		funcIdx[initFn] = -1
+	}
+	ok := true
+	refOf := func(instr ssa.Instruction) instrRef {
+		fi, found := funcIdx[instr.Parent()]
+		if !found {
+			ok = false
+			return instrRef{}
+		}
+		b := instr.Block()
+		ii := slices.Index(b.Instrs, instr)
+		if ii < 0 {
+			ok = false
+			return instrRef{}
+		}
+		return instrRef{fn: fi, block: b.Index, instr: ii}
+	}
+	for i := range s.Calls {
+		if c := &s.Calls[i]; c.Open && c.at != 0 {
+			c.ref = refOf(doubts.noted[c.at-1])
+		}
+	}
+	for i := range s.Entries {
+		if e := &s.Entries[i]; e.Open && len(e.at) > 0 {
+			e.refs = make([]instrRef, len(e.at))
+			for j, num := range e.at {
+				e.refs[j] = refOf(doubts.noted[num-1])
+			}
+		}
+	}
+	for i := range s.Data {
+		for j := range s.Data[i].Uses {
+			if u := &s.Data[i].Uses[j]; u.Open {
+				u.ref = refOf(doubts.data.instrs[u.at])
+			}
+		}
+	}
+	s.canDecide = ok
+}
+
+// Decide resolves the open doubts in asked using prog and outcomes, without
+// re-running lockset, callbacks, or reach.summarize.
+func (s *Summary) Decide(prog *engine.Program, outcomes *outcome.Results, asked map[string]bool, finish func(p *Program)) {
+	pkg := prog.SSA.Pkg
+	initFn := pkg.Func("init")
+	resolve := func(ref instrRef) ssa.Instruction {
+		var fn *ssa.Function
+		if ref.fn == -1 {
+			fn = initFn
+		} else {
+			fn = prog.Funcs[ref.fn]
+		}
+		return fn.Blocks[ref.block].Instrs[ref.instr]
+	}
+	d := &data{prog: prog, pkg: pkg, outcomes: outcomes}
+	decideEntry := func(refs []instrRef) (doubt string, found bool) {
+		for _, ref := range refs {
+			text, runs := outcomes.ShortDoubtAt(resolve(ref))
+			if found = found || runs; runs && text == "" {
+				return "", true
+			}
+			doubt = cmp.Or(doubt, text)
+		}
+		return doubt, found
+	}
+	decideUse := func(u use) (doubt string, found bool) {
+		instr := resolve(u.ref)
+		if doubt, found = outcomes.ShortDoubtAt(instr); !found || doubt == "" || !u.Write {
+			return doubt, found
+		}
+		var open *outcome.Open
+		if open, _, found = outcomes.WayInto(nil, instr, nil, d.firstWrite(instr)); open == nil {
+			return "", found
+		}
+		return doubt, true
+	}
+	decide := func(want map[string]bool) bool {
+		isNew := false
+		isAsked := func(doubt string, isOpen *bool) bool {
+			if !*isOpen || !want[doubt] {
+				return false
+			}
+			isNew, *isOpen = true, false
+			return true
+		}
+		for i := range s.Calls {
+			if c := &s.Calls[i]; isAsked(c.Doubt, &c.Open) {
+				doubt, found := outcomes.ShortDoubtAt(resolve(c.ref))
+				c.Doubt, c.Dead = doubt, !found
+			}
+		}
+		s.Entries = slices.DeleteFunc(s.Entries, func(e entry) bool {
+			if !e.Loop && !e.Event || !e.Open || !want[e.Doubt] {
+				return false
+			}
+			_, found := decideEntry(e.refs)
+			isNew = isNew || !found
+			return !found
+		})
+		for i := range s.Entries {
+			if e := &s.Entries[i]; isAsked(e.Doubt, &e.Open) {
+				e.Doubt, _ = decideEntry(e.refs)
+			}
+		}
+		for i := range s.Data {
+			dat := &s.Data[i]
+			dat.Uses = slices.DeleteFunc(dat.Uses, func(u use) bool {
+				if !u.Open || !want[u.Doubt] {
+					return false
+				}
+				_, found := decideUse(u)
+				isNew = isNew || !found
+				return !found
+			})
+			for j := range dat.Uses {
+				if u := &dat.Uses[j]; isAsked(u.Doubt, &u.Open) {
+					u.Doubt, _ = decideUse(*u)
+				}
+			}
+		}
+		return isNew
+	}
+	decide(asked)
+	if len(s.Entries) > 0 {
+		for range maxRounds {
+			p := JoinPartial([]*Summary{s})
+			p.questions = &questions{asked: make(map[string]bool), leading: make(map[string]bool)}
+			if finish(p); !decide(p.questions.asked) {
+				break
+			}
+		}
+	}
+	hasOpen := false
+	s.eachDoubt(func(_ string, isOpen bool) { hasOpen = hasOpen || isOpen })
+	s.canDecide = hasOpen
+}
+
 // enter adds an entry that the summary does not have yet.
 func (s *summarizer) enter(e entry) {
 	if i := slices.IndexFunc(s.entered[e.Func], func(o entry) bool {

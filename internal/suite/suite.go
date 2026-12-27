@@ -15,6 +15,7 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/callbacks"
 	"github.com/ryanfowler/gotcha/internal/claim"
+	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/lockset"
@@ -319,6 +320,14 @@ func (s *Suite) Examine(findings []claim.Finding, summary *reach.Summary, asked 
 		return
 	}
 	summary.Examine(findings, asked, func(p *reach.Program) { s.finish(findings, p) })
+}
+
+// Decide resolves open doubts in asked on summary using prog and outcomes, without re-running reach.Analyzer.
+func (s *Suite) Decide(findings []claim.Finding, summary *reach.Summary, prog *engine.Program, outcomes *outcome.Results, asked map[string]bool) {
+	if !s.usesRuns() {
+		return
+	}
+	summary.Decide(prog, outcomes, asked, func(p *reach.Program) { s.finish(findings, p) })
 }
 
 // usesRuns reports whether a selected rule asks which runs of the program make two accesses at the same time.
