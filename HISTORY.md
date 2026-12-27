@@ -1923,8 +1923,9 @@ The analysis changed in these ways:
   could get a false proof if a request waits for its turn in such a function.
 - `http-body-leak` examines each value and each use of the client in a local variable, an unexported field, or an unexported package
   variable. A client with a constant `Timeout` closes the connection later, so its finding now has a true assumption. A helper tells
-  which parameter is its request: the caller shows the method and the context, and a caller that defers `cancel` has no finding. Four
-  forms of false proofs are gone, such as a changed `http.DefaultClient` and `req.Cancel`.
+  which parameter is its request: the caller shows the method and the context, and a caller that defers `cancel` has no finding. More
+  forms of false proofs are gone, such as `req.Cancel`, and a package that changes `http.DefaultClient` or `http.DefaultTransport`
+  through a different variable or function.
 - `http-body-leak` gives no finding if each path reads the body to its end, as `io.ReadAll` and `io.Copy(io.Discard, ...)` do: net/http
   then releases the connection, also after a read error. Real servers show this. A copy to a writer that can fail is complete only after
   a success, and a JSON decoder, `bufio`, or `io.LimitReader` can leave data unread. This removed 2 false findings in tailscale. The

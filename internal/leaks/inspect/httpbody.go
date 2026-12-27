@@ -601,7 +601,7 @@ func IsSafeNonClosingBodyReader(common *ssa.CallCommon) bool {
 
 // endsBody examines a call that reads the body of a response. always is true if the call reads the body to its end, or gets an error from it:
 // in the two cases, net/http releases the connection. An io.Copy to a writer that can fail reads the complete body only if its result err is
-// nil. For each other call, err is nil.
+// nil: also a method ReadFrom of the writer must read to the end, or give an error. For each other call, err is nil.
 //
 // After an error in the compressed data that the transport decodes, the connection stays open. The rule does not report this.
 func endsBody(call *ssa.Call) (always bool, err ssa.Value) {

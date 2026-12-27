@@ -44,10 +44,19 @@ type clientUses struct {
 	// open has the fields that code can read or change without their address, for example because it converts the struct.
 	open map[*types.Var]bool
 	// defaults has the addresses of the fields of http.DefaultClient.
-	defaults []*ssa.FieldAddr
-	// replaced is true if the package replaces http.DefaultClient or http.DefaultTransport.
-	replaced bool
+	defaults          []*ssa.FieldAddr
+	client, transport defaultUse // of http.DefaultClient and http.DefaultTransport
 }
+
+// defaultUse tells how a package uses a default object of net/http, and other objects of its type.
+type defaultUse struct {
+	replaced bool // the package assigns the default variable
+	shared   bool // the package gives the object to a variable or a function, so the object can have a different name
+	changes  bool // the package changes an object that the same function did not make
+}
+
+// canChange reports whether the package can change the default object.
+func (d defaultUse) canChange() bool { return d.replaced || d.shared && d.changes }
 
 func (c *Checker) clientUses() *clientUses {
 	return Memo(c, func() *clientUses {
@@ -73,6 +82,22 @@ func (u *clientUses) add(instr ssa.Instruction) {
 		if field, ok := engine.FieldVar(x); ok && holdsClient(field.Type()) {
 			u.fields[field.Origin()] = append(u.fields[field.Origin()], x)
 		}
+		if slices.ContainsFunc(*x.Referrers(), func(use ssa.Instruction) bool { return !OnlyLoads(use) }) {
+			u.changes(x.X)
+		}
+	case *ssa.UnOp:
+		u.client.shared = u.client.shared || isDefault(x.X, "DefaultClient") && !usedOnlyBy(x, func(use ssa.Instruction) bool {
+			_, setting := use.(*ssa.FieldAddr) // see defaults
+			return setting || isRequest(use)
+		})
+		u.transport.shared = u.transport.shared || isDefault(x.X, "DefaultTransport") && !usedOnlyBy(x, func(use ssa.Instruction) bool {
+			made, ok := use.(*ssa.TypeAssert)
+			return ok && !made.CommaOk && usedOnlyBy(made, isClone)
+		})
+	case ssa.CallInstruction:
+		if engine.SSAFuncIs(x.Common().StaticCallee(), "(*net/http.Transport).RegisterProtocol") {
+			u.changes(x.Common().Args[0])
+		}
 	case *ssa.Field:
 		u.opens(x.X.Type())
 	case *ssa.ChangeType:
@@ -80,7 +105,9 @@ func (u *clientUses) add(instr ssa.Instruction) {
 	case *ssa.Convert:
 		u.opens(x.X.Type(), x.Type())
 	case *ssa.Store:
-		u.replaced = u.replaced || isDefault(x.Addr, "DefaultTransport") || isDefault(x.Addr, "DefaultClient")
+		u.client.replaced = u.client.replaced || isDefault(x.Addr, "DefaultClient")
+		u.transport.replaced = u.transport.replaced || isDefault(x.Addr, "DefaultTransport")
+		u.changes(x.Addr)
 	}
 	var ops [8]*ssa.Value
 	for _, op := range instr.Operands(ops[:0]) {
@@ -88,6 +115,49 @@ func (u *clientUses) add(instr ssa.Instruction) {
 			u.globals[global] = append(u.globals[global], instr)
 		}
 	}
+}
+
+// changes records a change of the object to which v points, if v is a client or a transport that the function did not make.
+func (u *clientUses) changes(v ssa.Value) {
+	switch from := engine.Origin(v).(type) {
+	case *ssa.Alloc, *ssa.FieldAddr, *ssa.Global:
+		return // the address of a new object, or of a variable that has the object itself
+	case *ssa.Call:
+		if isClone(from) {
+			return
+		}
+	case *ssa.UnOp:
+		if isDefault(from.X, "DefaultClient") {
+			return // see defaults
+		}
+	}
+	u.client.changes = u.client.changes || engine.PointsTo(v.Type(), "net/http.Client")
+	u.transport.changes = u.transport.changes || engine.PointsTo(v.Type(), "net/http.Transport")
+}
+
+// usedOnlyBy reports whether each use of v is a comparison or an instruction that match accepts.
+func usedOnlyBy(v ssa.Value, match func(ssa.Instruction) bool) bool {
+	return !slices.ContainsFunc(*v.Referrers(), func(use ssa.Instruction) bool {
+		switch use.(type) {
+		case *ssa.DebugRef, *ssa.BinOp:
+			return false
+		}
+		return !match(use)
+	})
+}
+
+// isClone reports whether instr makes a copy of a transport.
+func isClone(instr ssa.Instruction) bool {
+	call, ok := instr.(*ssa.Call)
+	return ok && engine.SSAFuncIs(call.Call.StaticCallee(), "(*net/http.Transport).Clone")
+}
+
+// isRequest reports whether instr calls a method of a client. These methods do not change the client, and do not close a connection whose
+// body is open.
+func isRequest(instr ssa.Instruction) bool {
+	call, ok := instr.(ssa.CallInstruction)
+	return ok && engine.SSAFuncIs(call.Common().StaticCallee(), "(*net/http.Client).Do", "(*net/http.Client).Get", "(*net/http.Client).Head",
+		"(*net/http.Client).Post", "(*net/http.Client).PostForm", "(*net/http.Client).CloseIdleConnections")
 }
 
 // opens adds the fields of the structs with the given types, or of the structs to which they point, to open.
@@ -126,7 +196,7 @@ type clientSearch struct {
 
 func (s *clientSearch) kind() clientKind {
 	switch {
-	case s.unknown || !s.found:
+	case s.unknown || !s.found || s.uses.transport.canChange(): // a client without a transport uses the default one
 		return unknownClient
 	case s.limited:
 		return limitedClient
@@ -135,7 +205,7 @@ func (s *clientSearch) kind() clientKind {
 }
 
 func (s *clientSearch) defaultClient() {
-	s.found, s.unknown = true, s.unknown || s.uses.replaced
+	s.found, s.unknown = true, s.unknown || s.uses.client.canChange()
 	for _, addr := range s.uses.defaults {
 		s.setting(addr)
 	}
@@ -226,9 +296,7 @@ func (s *clientSearch) use(v ssa.Value, use ssa.Instruction, isClient bool) {
 			return
 		}
 	case ssa.CallInstruction:
-		// These methods do not change the client, and do not close a connection whose body is open.
-		if engine.SSAFuncIs(x.Common().StaticCallee(), "(*net/http.Client).Do", "(*net/http.Client).Get", "(*net/http.Client).Head",
-			"(*net/http.Client).Post", "(*net/http.Client).PostForm", "(*net/http.Client).CloseIdleConnections") {
+		if isRequest(x) {
 			return
 		}
 	}

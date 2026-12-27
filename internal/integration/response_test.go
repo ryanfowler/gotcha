@@ -23,6 +23,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -37,10 +38,10 @@ var functions = map[string]func(string){
 	"anyLimit": anyLimit, "limitInLiteral": limitInLiteral, "limitThroughCopy": limitThroughCopy, "changedByHelper": changedByHelper,
 	"inField": inField, "limitedField": limitedField, "lateField": lateField, "embeddedValue": embeddedValue, "limitedValue": limitedValue,
 	"addressField": addressField, "convertedField": convertedField, "exportedField": exportedField, "givenField": givenField,
-	"variable": variable, "limitedVariable": limitedVariable, "changedVariable": changedVariable, "choice": choice,
+	"variable": variable, "exportedVariable": exportedVariable, "limitedVariable": limitedVariable, "changedVariable": changedVariable, "choice": choice,
 	"requestHelper": requestHelper, "requestHelperAny": requestHelperAny, "canceledHelper": canceledHelper,
 	"canceledTwice": canceledTwice, "headHelper": headHelper, "mixedHelper": mixedHelper, "unreadPath": unreadPath,
-	"readBefore": readBefore, "requestCancel": requestCancel, "lateDefer": lateDefer, "readFailure": readFailure, "copyDiscard": copyDiscard, "copyBuffer": copyBuffer,
+	"readBefore": readBefore, "requestCancel": requestCancel, "lateDefer": lateDefer, "readFailure": readFailure, "copyDiscard": copyDiscard, "copyBuffer": copyBuffer, "copyBuilder": copyBuilder,
 	"copyFails": copyFails, "copyChecked": copyChecked, "readPart": readPart, "decodeLarge": decodeLarge, "readLine": readLine,
 	"readOneOfTwo": readOneOfTwo, "readChoice": readChoice, "readInHelper": readInHelper, "readInBranch": readInBranch,
 }
@@ -211,6 +212,12 @@ func variable(url string) { // proven
 	_, _ = shared.Get(url)
 }
 
+var Exported = &http.Client{}
+
+func exportedVariable(url string) { // likely: over the network
+	_, _ = Exported.Get(url)
+}
+
 var sharedLimited = http.Client{Timeout: 100 * time.Millisecond}
 
 func limitedVariable(url string) { // likely, released: before the time limit
@@ -226,7 +233,7 @@ func changedVariable(url string) { // likely, released: before the time limit
 }
 
 func choice(url string) { // likely: over the network
-	client := http.DefaultClient
+	client := &http.Client{}
 	if len(url) > 3 {
 		client = &http.Client{}
 	}
@@ -351,6 +358,14 @@ func copyDiscard(url string) { // none
 	resp, err := http.Get(url + "/large")
 	if err == nil {
 		io.Copy(io.Discard, resp.Body)
+	}
+}
+
+func copyBuilder(url string) { // none
+	resp, err := http.Get(url + "/large")
+	if err == nil {
+		var data strings.Builder
+		io.Copy(&data, resp.Body)
 	}
 }
 
@@ -750,6 +765,54 @@ func TestResponsesKeepConnections(t *testing.T) {
 				t.Errorf("%s: want %s, but the function keeps connections: %v", name, want, keeps)
 			}
 		}
+	}
+}
+
+// TestDefaultClient checks which changes of the default client prevent a proof. Each case is a program, because a change is valid for each
+// request of the program.
+func TestDefaultClient(t *testing.T) {
+	const send = `package main
+
+import (
+	"net/http"
+	"time"
+)
+
+const limit = 100 * time.Millisecond
+
+func setLimit(c *http.Client) { c.Timeout = limit }
+
+func get(url string) { _, _ = http.Get(url) }
+
+func own(url string) {
+	client := &http.Client{}
+	_, _ = client.Get(url)
+}
+`
+	const likely, proven = report.ConfidenceLikely, report.ConfidenceProven
+	for name, tc := range map[string]struct{ code, get, own string }{
+		"own":       {`setLimit(&http.Client{})`, proven, proven},
+		"setting":   {`http.DefaultClient.Timeout = limit`, likely, proven},
+		"field":     {`b := &struct{ c *http.Client }{http.DefaultClient}; b.c.Timeout = limit`, likely, proven},
+		"slice":     {`list := []*http.Client{http.DefaultClient}; list[0].Timeout = limit`, likely, proven},
+		"argument":  {`setLimit(http.DefaultClient)`, likely, proven},
+		"variable":  {`other = http.DefaultClient; other.Timeout = limit`, likely, proven},
+		"content":   {`other = http.DefaultClient; *other = http.Client{Timeout: limit}`, likely, proven},
+		"transport": {`http.DefaultTransport.(*http.Transport).DisableKeepAlives = true`, likely, likely},
+		"protocol":  {`http.DefaultTransport.(*http.Transport).RegisterProtocol("mem", http.NewFileTransport(nil))`, likely, likely},
+		"replaced":  {`http.DefaultTransport = http.NewFileTransport(nil)`, likely, likely},
+		"clone":     {`t := http.DefaultTransport.(*http.Transport).Clone(); t.DisableKeepAlives = true`, proven, proven},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clitest.Module(t, map[string]string{"main.go": send + "\nvar other *http.Client\n\nfunc main() {\n\t" + tc.code + "\n\tget(\"\")\n\town(\"\")\n}\n"})
+			got := make(map[string]string)
+			for _, f := range clitest.JSONReport(t, "--enable=http-body-leak", ".").Findings {
+				got[f.Struct] = f.Confidence
+			}
+			if got["get"] != tc.get || got["own"] != tc.own {
+				t.Errorf("the confidence is %q, want %s for get and %s for own", got, tc.get, tc.own)
+			}
+		})
 	}
 }
 
