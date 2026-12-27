@@ -1252,7 +1252,7 @@ func (s *sources) length(v ssa.Value, want []test) source {
 		return found
 	}
 	if place := loadedPlace(v); place != nil && fits(constant.MakeInt64(1), want) == Possible {
-		if fits(constant.MakeInt64(0), want) != Possible && s.isNeverSet(v) {
+		if fits(constant.MakeInt64(0), want) != Possible && s.r.isNeverSet(v) {
 			return give(Impossible)
 		}
 		found := give(Unclear)
@@ -1283,10 +1283,20 @@ func (s *sources) length(v ssa.Value, want []test) source {
 	return give(Unclear)
 }
 
-// isNeverSet reports whether list is the value of a field or a variable that is always nil, because no code sets it.
-func (s *sources) isNeverSet(list ssa.Value) bool {
+// isNeverSet reports whether list is the value of a field or a variable that is always nil, because no code sets it. It looks for no way,
+// thus the search for failures can ask it.
+func (r *Results) isNeverSet(list ssa.Value) bool {
+	load, ok := list.(*ssa.UnOp)
 	place := loadedPlace(list)
-	return place != nil && len(s.r.uses().stores[place]) == 0 && s.value(list, []test{{op: token.NEQ}}).can == Impossible
+	if !ok || place == nil {
+		return false
+	}
+	u := r.uses()
+	if len(u.stores[place]) > 0 || u.given[place] || !r.prog.KnowsValues(load) {
+		return false
+	}
+	key, isField := place.(engine.FieldKey)
+	return !isField || !u.isDecoded(key) && !r.newSources().setsOutside(key, load)
 }
 
 // splits reports whether v is a list from strings.Split, which always has an element if the separator is not empty.

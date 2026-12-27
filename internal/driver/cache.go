@@ -651,9 +651,17 @@ func (c *diskCache) store(n *pkgNode, fset *token.FileSet) error {
 		c.storeTypes(n, fset)
 	}
 	if n.isRoot {
-		c.put(n.rootCacheKey, n.pkgResult)
+		c.storeResult(n)
 	}
 	return nil
+}
+
+// storeResult writes the results of a root under the conditions of store.
+func (c *diskCache) storeResult(n *pkgNode) {
+	if c != nil && n.factCacheKey != "" && !n.changed {
+		c.stored.Store(true)
+		c.put(n.rootCacheKey, n.pkgResult)
+	}
 }
 
 func (c *diskCache) factsPath(key string) string {

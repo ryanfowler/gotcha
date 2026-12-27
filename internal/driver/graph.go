@@ -214,7 +214,8 @@ func analyze(ctx context.Context, s *suite.Suite, roots []*packages.Package, cac
 }
 
 // decide analyzes the roots with a doubt in asked again, and decides these doubts. The summary of a package does not have the answers for all
-// its doubts, because only the complete program shows which of them matter. It reports whether there was such a root.
+// its doubts, because only the complete program shows which of them matter. The rest of its results stays. decide reports whether there was
+// such a root.
 func (r *run) decide(ctx context.Context, asked map[string]bool) (isNew bool, err error) {
 	maps.Copy(r.asked, asked)
 	for _, n := range r.all {
@@ -320,6 +321,13 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 	if !n.isRoot {
 		analyzers = r.suite.DepAnalyzers
 	}
+	isAgain := n.isRoot && !n.cached && n.Reach != nil // see decide
+	if isAgain && n.needed && !hasTypes {
+		n.ownFacts, isAgain = r.cache.facts(n)
+	}
+	if isAgain {
+		analyzers = []*analysis.Analyzer{reach.Analyzer} // the findings and the facts of the first analysis stay
+	}
 	// Fast path: load cached facts and types without locking.
 	tryLoadCache := func() bool {
 		if r.cache == nil || (!n.cached && n.isRoot) {
@@ -410,8 +418,13 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 		if err != nil {
 			return false, err
 		}
+		if isAgain {
+			n.Reach = r.collect(results, &ignores, n.Findings).Reach
+			r.cache.storeResult(n)
+			return false, nil
+		}
 		if n.isRoot {
-			n.pkgResult = r.collect(results, &ignores)
+			n.pkgResult = r.collect(results, &ignores, nil)
 		}
 		if (n.needed || r.cache != nil) && !hasTypes {
 			n.ownFacts = facts.exportOwn()
@@ -425,9 +438,10 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 }
 
 // collect returns the parts of the results that the report needs, without those
-// that a comment in the source ignores.
-func (r *run) collect(results []any, ignores *report.IgnoreSet) pkgResult {
-	var out pkgResult
+// that a comment in the source ignores. known has the findings of an earlier
+// analysis of the package.
+func (r *run) collect(results []any, ignores *report.IgnoreSet, known []claim.Finding) pkgResult {
+	out := pkgResult{Findings: slices.Clone(known)}
 	// Preserve single-finding-per-position parity between the split leaks and
 	// security analyzers (which previously shared one inspect.Checker).
 	var leaksPos map[token.Pos]bool
