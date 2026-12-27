@@ -26,14 +26,22 @@ func TestsBefore(instr ssa.Instruction) FieldTests {
 	}
 	Conditions(instr, func(branch *ssa.If, holds bool) {
 		cond, holds := PeelNot(branch.Cond, holds)
-		test := ""
-		if cmp, ok := cond.(*ssa.BinOp); ok {
-			cond, test = cmp.X, cmp.Op.String()+cmp.Y.String()
-			if _, ok := cond.(*ssa.Const); ok {
-				cond, test = cmp.Y, cmp.X.String()+cmp.Op.String()
+		compared, isTest := cond.(*ssa.BinOp)
+		isSecond := false // the field is the second operand
+		if isTest {
+			if _, isSecond = compared.X.(*ssa.Const); isSecond {
+				cond = compared.Y
+			} else {
+				cond = compared.X
 			}
 		}
 		if key, ok := loadedField(cond); ok && key != used {
+			test := ""
+			if isSecond {
+				test = compared.X.String() + compared.Op.String()
+			} else if isTest {
+				test = compared.Op.String() + compared.Y.String()
+			}
 			tests = tests.With(FieldTests{key.PkgPath + "." + key.String(): {fmt.Sprintf("%s %t", test, holds)}})
 		}
 	})

@@ -128,7 +128,7 @@ func (c *checker) checkGoroutines(s *summary) {
 				f.Consequence = raceConsequence(x, y, f.Consequence)
 			}
 			f.Trigger = cmp.Or(trigger, f.Trigger)
-			for _, d := range []*doubt{steps, x.doubt, y.doubt} {
+			for _, d := range []*doubt{steps, c.doubtOf(x.steps), c.doubtOf(y.steps)} {
 				if d != nil {
 					f.Assume(d.text(c))
 				}

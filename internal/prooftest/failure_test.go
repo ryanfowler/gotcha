@@ -3379,11 +3379,347 @@ func run(prev error) error {
 	return nil
 }
 `, "run(nil)"),
+	// The function knows the objects in the fields of its own objects.
+	successCase("sfieldbound", "", fieldObjects, `
+b := box{w: failing{}}
+act := b.w.work
+if err := act(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldboundgood", occurs, fieldObjects, `
+b := box{w: good{}}
+act := b.w.work
+if err := act(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfielddirect", "", fieldObjects, `
+b := box{w: failing{}}
+if err := b.w.work(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfielddirectgood", occurs, fieldObjects, `
+b := box{w: good{}}
+if err := b.w.work(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldfunc", "", fieldObjects, `
+h := holder{fn: failing{}.work}
+if err := h.fn(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldfuncgood", occurs, fieldObjects, `
+h := holder{fn: good{}.work}
+if err := h.fn(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldliteral", "", fieldObjects, `
+h := &holder{}
+h.fn = failing{}.work
+if err := do(h.fn); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldliteralgood", occurs, fieldObjects, `
+h := &holder{}
+h.fn = good{}.work
+if err := do(h.fn); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldembedded", "", fieldObjects, `
+o := outer{worker: failing{}}
+if err := do(o.work); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldembeddedgood", occurs, fieldObjects, `
+o := outer{worker: good{}}
+if err := do(o.work); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldpassed", "", fieldObjects, `
+o := outer{worker: failing{}}
+b := box{w: o}
+if err := b.w.work(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldpassedgood", occurs, fieldObjects, `
+o := outer{worker: good{}}
+b := box{w: o}
+if err := b.w.work(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldnested", "", fieldObjects, `
+type both struct {
+	b box
+}
+x := both{b: box{w: failing{}}}
+act := x.b.w.work
+if err := act(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldnestedgood", occurs, fieldObjects, `
+type both struct {
+	b box
+}
+x := both{b: box{w: good{}}}
+act := x.b.w.work
+if err := act(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldcopy", "", fieldObjects, `
+b := box{w: failing{}}
+c := b
+act := c.w.work
+if err := act(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldcopygood", occurs, fieldObjects, `
+b := box{w: good{}}
+c := b
+act := c.w.work
+if err := act(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldinner", "", fieldObjects, `
+type both struct {
+	b box
+}
+var x both
+x.b.w = failing{}
+y := x
+if err := y.b.w.work(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldinnergood", occurs, fieldObjects, `
+type both struct {
+	b box
+}
+var x both
+x.b.w = good{}
+y := x
+if err := y.b.w.work(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldswap", "", fieldObjects, `
+a, b := box{w: failing{}}, box{w: failing{}}
+a, b = b, a
+act := b.w.work
+if err := act(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldswapgood", occurs, fieldObjects, `
+a, b := box{w: good{}}, box{w: good{}}
+a, b = b, a
+act := b.w.work
+if err := act(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldpointer", "", fieldObjects, `
+b := &box{w: failing{}}
+act := b.w.work
+if err := act(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	successCase("sfieldpointergood", occurs, fieldObjects, `
+b := &box{w: good{}}
+act := b.w.work
+if err := act(); err == nil {
+	return nil
+}
+return f.Close()
+`),
+	// A field can get its own value, or that of a different field.
+	fieldCase("sfieldself", "", `
+h := holder{fn: failing{}.work}
+if on {
+	h.fn = h.fn
+}
+`, "h.fn()"),
+	fieldCase("sfieldcross", "", `
+a, b := holder{fn: failing{}.work}, holder{fn: failing{}.work}
+a.fn = b.fn
+b.fn = a.fn
+`, "a.fn()"),
+	fieldCase("sfieldswaploop", "", `
+a, b := holder{fn: failing{}.work}, holder{fn: failing{}.work}
+for range 3 {
+	a, b = b, a
+}
+`, "a.fn()"),
+	fieldCase("sfieldphi", "", `
+a, b := holder{fn: failing{}.work}, holder{fn: failing{}.work}
+fn := a.fn
+for range 3 {
+	if on {
+		fn = b.fn
+	}
+	a.fn = fn
+	b.fn = a.fn
+}
+`, "b.fn()"),
+	fieldCase("sfieldwrap", "", `
+h := holder{fn: failing{}.work}
+if on {
+	h.fn = wrapped(h.fn).work
+}
+`, "h.fn()"),
+	fieldCase("sfieldouter", "", `
+b := box{w: failing{}}
+if on {
+	b.w = outer{b.w}
+}
+act := b.w.work
+`, "act()"),
+	fieldCase("sfieldselfgood", occurs, `
+h := holder{fn: good{}.work}
+if on {
+	h.fn = h.fn
+}
+`, "h.fn()"),
+	fieldCase("sfieldcrossgood", occurs, `
+a, b := holder{fn: good{}.work}, holder{fn: good{}.work}
+a.fn = b.fn
+b.fn = a.fn
+`, "a.fn()"),
+	fieldCase("sfieldswaploopgood", occurs, `
+a, b := holder{fn: good{}.work}, holder{fn: good{}.work}
+for range 3 {
+	a, b = b, a
+}
+`, "a.fn()"),
+	fieldCase("sfieldphigood", occurs, `
+a, b := holder{fn: good{}.work}, holder{fn: good{}.work}
+fn := a.fn
+for range 3 {
+	if on {
+		fn = b.fn
+	}
+	a.fn = fn
+	b.fn = a.fn
+}
+`, "b.fn()"),
+	fieldCase("sfieldwrapgood", occurs, `
+h := holder{fn: good{}.work}
+if on {
+	h.fn = wrapped(h.fn).work
+}
+`, "h.fn()"),
+	fieldCase("sfieldoutergood", occurs, `
+b := box{w: good{}}
+if on {
+	b.w = outer{b.w}
+}
+act := b.w.work
+`, "act()"),
+	// A later assignment replaces the value.
+	fieldCase("sfieldlater", "", `
+h := holder{fn: good{}.work}
+h.fn = failing{}.work
+`, "h.fn()"),
+	fieldCase("sfieldlatercopy", "", `
+h := holder{fn: good{}.work}
+c := h
+h.fn = failing{}.work
+c = h
+`, "c.fn()"),
+	fieldCase("sfieldlatergood", occurs, `
+h := holder{fn: failing{}.work}
+h.fn = good{}.work
+`, "h.fn()"),
+	fieldCase("sfieldlatercopygood", occurs, `
+h := holder{fn: failing{}.work}
+c := h
+h.fn = good{}.work
+c = h
+`, "c.fn()"),
+	fieldCase("sfieldsome", "", `
+h := holder{fn: good{}.work}
+if on {
+	h.fn = failing{}.work
+}
+`, "h.fn()"),
+	// Other code changes the object. The first value then tells nothing.
+	fieldCase("sfieldset", occurs, `
+h := holder{fn: failing{}.work}
+set(&h)
+`, "h.fn()"),
+	fieldCase("sfieldsetliteral", occurs, `
+h := holder{fn: failing{}.work}
+func() { h.fn = good{}.work }()
+`, "h.fn()"),
+	fieldCase("sfieldsetresult", occurs, `
+h := holder{fn: failing{}.work}
+h = same(holder{fn: good{}.work})
+`, "h.fn()"),
+	fieldCase("sfieldsetparameter", occurs, `
+h := holder{fn: failing{}.work}
+func(other holder) { h = other }(holder{fn: good{}.work})
+`, "h.fn()"),
+	fieldCase("sfieldsetnested", occurs, `
+h := holder{fn: failing{}.work}
+n := struct{ p *holder }{&h}
+set(n.p)
+`, "h.fn()"),
+	fieldCase("sfieldsetbound", occurs, `
+b := box{w: failing{}}
+setWorker(&b)
+act := b.w.work
+`, "act()"),
 }
 
 // nilCase returns the case in which read does not close the file if call gives nil.
 func nilCase(name, shows, code, call string) pathCase {
 	return successCase(name, shows, code, `
+if err := `+call+`; err == nil {
+	return nil
+}
+return f.Close()
+`)
+}
+
+// fieldCase is nilCase for a call after the statements body, which work with the objects of fieldObjects.
+func fieldCase(name, shows, body, call string) pathCase {
+	return successCase(name, shows, fieldObjects, body+`
 if err := `+call+`; err == nil {
 	return nil
 }
@@ -3454,3 +3790,48 @@ func read(name string) error {
 	}` + body + `}
 `}
 }
+
+// fieldObjects has types with an object or a function in a field.
+const fieldObjects = `
+type worker interface {
+	work() error
+}
+
+type failing struct{}
+
+func (failing) work() error {
+	return errOne
+}
+
+type good struct{}
+
+func (good) work() error {
+	return nil
+}
+
+type box struct {
+	w worker
+}
+
+type holder struct {
+	fn func() error
+}
+
+type outer struct {
+	worker
+}
+
+func do(fn func() error) error {
+	return fn()
+}
+
+type wrapped func() error
+
+func (fn wrapped) work() error { return fn() }
+
+func set(h *holder) { h.fn = good{}.work }
+
+func setWorker(b *box) { b.w = good{} }
+
+func same(h holder) holder { return h }
+`

@@ -27,6 +27,8 @@ type view struct {
 	// knows tells whether an argument fulfils a condition, if the way to the call shows it, or is nil. See success.go.
 	knows func(v ssa.Value, need facts.FailureNeed) answer
 	exact bool // the search for a success knows the conditions on the way; see success.go
+	// fields has the values of fields for which valueSucceeds looks at this time.
+	fields []ssa.Value
 	// wider has the answers of a view that allows more, or is nil. A call that cannot fail there cannot fail here.
 	wider map[callAt]bool
 }

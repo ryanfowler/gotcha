@@ -181,12 +181,12 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 				continue
 			}
 			a.uncertain = false
-			if a.doubt == nil {
-				a.doubt = c.doubtAt(a.step(), a.loc)
-			}
 			loc, ok := move(a.loc)
 			if !ok {
 				continue
+			}
+			if c.outcomes != nil {
+				a.steps = &accessStep{at: a.step(), loc: a.loc, inner: a.steps}
 			}
 			if recordBody {
 				a.bodyAt = a.at

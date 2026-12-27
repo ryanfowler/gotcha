@@ -766,7 +766,7 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 				open:      ra.Open || open,
 			}
 			if a.maybe {
-				a.doubt = &doubt{}
+				a.steps = &accessStep{}
 			}
 			applyBlockSplit(&a, callSplit)
 			dst = append(dst, a)

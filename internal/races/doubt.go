@@ -15,26 +15,29 @@ import (
 // package outcome. If open is nil, a function of another package makes the access under a condition.
 type doubt struct{ open *outcome.Open }
 
-// doubtKey selects a known answer of doubtAt: the block of the instruction, and the path of the memory.
-type doubtKey struct {
-	block *ssa.BasicBlock
-	path  string
+// accessStep is an instruction that makes an access, or a call that leads to it. Only the few accesses of a finding need a doubt, thus
+// the search for races keeps the steps, and doubtOf examines them.
+type accessStep struct {
+	at    ssa.Instruction // nil for a function of another package that makes the access under a condition
+	loc   engine.Location // the memory, as the function of at names it
+	inner *accessStep     // the step in the called function, or nil
 }
 
-// doubtAt returns the doubt about the run of instr in its function, or nil. instr leads to an access of the memory at loc.
-func (c *checker) doubtAt(instr ssa.Instruction, loc engine.Location) *doubt {
-	if c.outcomes == nil || instr.Block() == nil {
+// doubtOf returns the doubt that the steps of an access run, or nil. The innermost one counts.
+func (c *checker) doubtOf(step *accessStep) *doubt {
+	if step == nil || c.outcomes == nil {
 		return nil
 	}
-	key, free := doubtKey{instr.Block(), ""}, func(*ssa.If, bool) bool { return false }
-	if c.testsField(instr.Parent()) {
-		key.path, free = loc.Path, c.testsFirstUse(loc)
+	if d := c.doubtOf(step.inner); d != nil {
+		return d
 	}
-	if known, ok := c.doubts[key]; ok {
-		return known
+	if step.at == nil {
+		return &doubt{}
 	}
-	d, _ := c.doubtOfWay(nil, instr, free)
-	c.doubts[key] = d
+	if step.at.Block() == nil {
+		return nil
+	}
+	d, _ := c.doubtOfWay(nil, step.at, c.testsFirstUse(step.loc))
 	return d
 }
 
@@ -132,24 +135,6 @@ func (c *checker) testsFirstUse(loc engine.Location) func(branch *ssa.If, holds 
 		tested, ok := c.locator().Locate(field)
 		return ok && strings.HasSuffix(loc.Path, tested.Path)
 	}
-}
-
-// testsField reports whether a condition of fn compares a field with nil, and testsFirstUse can thus be true.
-func (c *checker) testsField(fn *ssa.Function) bool {
-	tests, ok := c.fieldTests[fn]
-	if !ok {
-		tests = engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-			branch, ok := instr.(*ssa.If)
-			if !ok {
-				return false
-			}
-			_, isNil := engine.NilField(branch.Cond, true)
-			_, isNotNil := engine.NilField(branch.Cond, false)
-			return isNil || isNotNil
-		})
-		c.fieldTests[fn] = tests
-	}
-	return tests
 }
 
 // setElsewhere reports whether a function of the package possibly gives a field a value. The function of the address field does

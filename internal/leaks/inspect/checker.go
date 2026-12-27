@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -141,7 +142,7 @@ func (c *Checker) At(pos token.Pos) string {
 
 // ShortPosition formats a position as "store.go:42".
 func ShortPosition(p token.Position) string {
-	return fmt.Sprintf("%s:%d", filepath.Base(p.Filename), p.Line)
+	return filepath.Base(p.Filename) + ":" + strconv.Itoa(p.Line)
 }
 
 // TraceAt records a decision about the code at pos, for the flag --explain.

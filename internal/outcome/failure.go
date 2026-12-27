@@ -166,7 +166,7 @@ func (f *failures) examine(r *Results) {
 					}
 				}
 				for _, callee := range callees {
-					if add(callee); callee == nil {
+					if add(callee); callee == nil || len(callee.Blocks) == 0 {
 						continue
 					}
 					// A function literal can assign the error to a variable of the function around it.

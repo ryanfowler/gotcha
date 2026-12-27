@@ -131,8 +131,8 @@ type access struct {
 	// that memory. See decided.go.
 	guards []engine.Location
 	blind  bool
-	// doubt tells why possibly no run makes the access, or is nil. It does not tell about the function that is summarized.
-	doubt *doubt
+	// steps lead to the access in the called functions, or are nil. They do not tell about the function that is summarized.
+	steps *accessStep
 	// nested is true for a conditional access of a callee that a wrapper
 	// keeps; see wrapper.go. Its instruction is the call, which tells
 	// nothing about the condition.

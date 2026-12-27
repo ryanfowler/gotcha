@@ -30,7 +30,7 @@ func (f *failures) updateWays(fn *ssa.Function) bool {
 		f.ways[fn] = []facts.FailureWay{{Needs: []facts.FailureNeed{{Kind: facts.NeedsFailure, Field: "Transport", Method: "RoundTrip"}}}}
 		return len(old) == 0
 	}
-	// The first search accepts each condition, and thus finds those that can be necessary.
+	// The first runs accept each condition, and thus find those that can be necessary.
 	var all []facts.FailureNeed
 	s := &runs{view: &view{f: f, fn: fn}, fn: fn}
 	s.allows = func(need facts.FailureNeed) bool {
@@ -39,7 +39,7 @@ func (f *failures) updateWays(fn *ssa.Function) bool {
 		}
 		return true
 	}
-	if !s.findFailure() {
+	if !s.hasFailure() {
 		return false
 	}
 	type search struct {
@@ -72,12 +72,12 @@ func (f *failures) updateWays(fn *ssa.Function) bool {
 		f.ways[fn] = []facts.FailureWay{{}}
 		return true
 	}
-	// The search stopped at the first failure. The calls after it can have other conditions.
+	// This search does not stop at a failure. The calls after it can have other conditions.
 	s.reach(Place{fn.Blocks[0], 0}, nil, func(instr ssa.Instruction, known *Known) bool {
 		s.leadsToError(instr, known)
 		return false
 	}, true)
-	if len(all) > maxFailureNeeds {
+	if !s.outside && len(s.nonNil) == 0 || len(all) > maxFailureNeeds {
 		return false
 	}
 	ways := slices.Clone(old)
@@ -315,8 +315,7 @@ type runs struct {
 	argumentDiffers func(p *ssa.Parameter) bool
 	// chosen has the values of the phis of a run; see step.
 	chosen  map[string][]choice
-	numbers map[ssa.Value]int // see number
-	answers *answers          // for all the searches of one function
+	answers *answers // for all the searches of one function
 	// memory is that of a search that knows the conditions on the way, or nil; see isPossible.
 	memory *memory
 	places *int // the number of the places of such a search
@@ -327,6 +326,7 @@ type answers struct {
 	steps   map[*ssa.BasicBlock]blockStep    // of Results.kindOf
 	sources map[ssa.Value][]place            // of sourcesOf
 	tests   map[*ssa.BasicBlock][]testResult // of testsAround
+	numbers map[ssa.Value]int                // of number
 }
 
 // testResult is an error test, and the result that it has.
@@ -336,7 +336,7 @@ type testResult struct {
 }
 
 func newAnswers() *answers {
-	return &answers{make(map[*ssa.BasicBlock]blockStep), make(map[ssa.Value][]place), make(map[*ssa.BasicBlock][]testResult)}
+	return &answers{make(map[*ssa.BasicBlock]blockStep), make(map[ssa.Value][]place), make(map[*ssa.BasicBlock][]testResult), make(map[ssa.Value]int)}
 }
 
 // shared returns the answers for the searches of the function.
@@ -461,13 +461,11 @@ func (s *runs) number(v ssa.Value) int {
 	if engine.IsNilConst(v) {
 		return 0
 	}
-	n, ok := s.numbers[v]
+	numbers := s.shared().numbers
+	n, ok := numbers[v]
 	if !ok {
-		if s.numbers == nil {
-			s.numbers = make(map[ssa.Value]int)
-		}
-		n = len(s.numbers) + 1
-		s.numbers[v] = n
+		n = len(numbers) + 1
+		numbers[v] = n
 	}
 	return n
 }
@@ -501,16 +499,7 @@ func (s *runs) isPossible() bool {
 
 // findFailure is canFail for one search. If memory is not nil, the search knows the conditions on the way.
 func (s *runs) findFailure() bool {
-	s.results, s.outside = make(map[runAt]bool), false
-	for _, p := range s.fn.Params {
-		if isError(p.Type()) && s.asks(facts.FailureNeed{Kind: facts.NeedsFailure}, p) {
-			s.nonNil = append(s.nonNil, p)
-		}
-	}
-	if len(s.nonNil) == 0 && !engine.AnyInstr(s.fn, func(instr ssa.Instruction) bool {
-		call, ok := instr.(*ssa.Call)
-		return ok && (s.view.canFail(&call.Call) || len(s.assignedBy(call)) > 0) || s.view.loadsFailure(instr)
-	}) {
+	if !s.hasFailure() {
 		return false // the usual answer, without a search
 	}
 	// A function that examines its data can also give an error for them. This is a failure if the other data also lead to one.
@@ -520,29 +509,48 @@ func (s *runs) findFailure() bool {
 	return s.reach(Place{s.fn.Blocks[0], 0}, nil, s.leadsToError, data) && (s.outside || len(s.nonNil) > 0)
 }
 
+// hasFailure reports whether the function gets an error that is not nil, or has an instruction that can fail. It prepares the runs for a
+// search.
+func (s *runs) hasFailure() bool {
+	s.results, s.outside = make(map[runAt]bool), false
+	for _, p := range s.fn.Params {
+		if isError(p.Type()) && s.asks(facts.FailureNeed{Kind: facts.NeedsFailure}, p) {
+			s.nonNil = append(s.nonNil, p)
+		}
+	}
+	return len(s.nonNil) > 0 || engine.AnyInstr(s.fn, func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		return ok && (s.view.canFail(&call.Call) || len(s.assignedBy(call)) > 0) || s.view.loadsFailure(instr)
+	})
+}
+
 // leadsToError reports whether instr gets an error, because it is a call that can fail, or a load of the error of an earlier call, and a
 // run then surely returns an error. known is what the run knows at the start of the block.
 func (s *runs) leadsToError(instr ssa.Instruction, known *Known) bool {
+	call, isCall := instr.(*ssa.Call)
+	if _, isLoad := instr.(*ssa.UnOp); !isCall && !isLoad {
+		return false
+	}
 	at := runAt{instr, known}
 	if leads, ok := s.results[at]; ok {
 		return leads
 	}
-	after := &runs{
-		variable: s.variable, view: s.view, fn: s.fn, needs: s.needs,
-		answers: s.shared(), memory: s.memory, places: s.places,
-		excluded: s.excluded, argumentDiffers: s.argumentDiffers,
-	}
-	if call, ok := instr.(*ssa.Call); ok {
-		s.results[at] = false
-		after.failed, after.variables = call, s.assignedBy(call)
-		if len(after.variables) == 0 && !s.view.canFail(&call.Call) {
+	var nonNil, variables []ssa.Value
+	switch {
+	case isCall:
+		if variables = s.assignedBy(call); len(variables) == 0 && !s.view.canFail(&call.Call) {
 			return false
 		}
-		after.nonNil = slices.Concat(s.nonNil, errorsOf(call))
-	} else if s.view.loadsFailure(instr) {
-		after.nonNil = append(slices.Clone(s.nonNil), instr.(*ssa.UnOp))
-	} else {
+		nonNil = errorsOf(call)
+	case s.view.loadsFailure(instr):
+		nonNil = []ssa.Value{instr.(*ssa.UnOp)}
+	default:
 		return false
+	}
+	after := &runs{
+		variable: s.variable, view: s.view, fn: s.fn, needs: s.needs, nonNil: slices.Concat(s.nonNil, nonNil),
+		failed: call, variables: variables, answers: s.shared(), memory: s.memory, places: s.places,
+		excluded: s.excluded, argumentDiffers: s.argumentDiffers,
 	}
 	leads := after.reach(After(instr), known, nil, true)
 	s.results[at] = leads
