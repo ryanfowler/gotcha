@@ -136,6 +136,8 @@ func high(name string, l *sub.Logger) string {
 func TestTurnOfOtherPackage(t *testing.T) {
 	const gate = `package gate
 
+import "sync"
+
 type Gate struct{ c chan bool }
 
 func New() *Gate { return &Gate{make(chan bool, 1)} }
@@ -144,6 +146,19 @@ func (g *Gate) Enter() { g.push() }
 func (g *Gate) push()  { g.c <- true }
 func (g *Gate) Leave() { <-g.c }
 func (g *Gate) Size() int { return cap(g.c) }
+
+type Ticket chan bool
+
+var (
+	mu      sync.Mutex
+	tickets []Ticket
+)
+
+func (t Ticket) Register() {
+	mu.Lock()
+	defer mu.Unlock()
+	tickets = append(tickets, t)
+}
 `
 	const main = `package main
 
@@ -170,6 +185,16 @@ func (s *server) count(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) add() { s.n++ }
 
+func far1(f func()) { far2(f) }
+func far2(f func()) { far3(f) }
+func far3(f func()) { f() }
+
+func ticket() {
+	c := make(chan bool)
+	gate.Ticket(c).Register()
+	<-c
+}
+
 func main() {
 	g := gate.New()
 	s := &server{g: g, e: g}
@@ -195,6 +220,7 @@ func Size(e Entry)  { println(e.Size()) }
 		{name: "method", before: "s.g.Enter()"},
 		{name: "method value", before: "enter := s.g.Enter; enter()"},
 		{name: "interface", before: "s.e.Enter()"},
+		{name: "channel that a different package keeps", before: "far1(ticket)"},
 		{name: "function literal", before: "func() { s.g.Enter() }()"},
 		{name: "object of a different package", before: "sub.Enter(sub.Default)"},
 		{name: "no wait of a different package", before: "sub.Size(sub.Default)", proven: true},
@@ -286,6 +312,11 @@ func main() {
 		{name: "channel in a list", code: "func (s *server) wait() { c := make(chan bool); s.register(c); <-c }", before: "far1(s.wait)"},
 		{name: "channel in a list from a goroutine", code: "func (s *server) wait() { c := make(chan bool); go s.register(c); <-c }", before: "far1(s.wait)"},
 		{name: "channel in a list from a function", code: "func with(l []chan bool, c chan bool) []chan bool { return append(l, c) }\nfunc (s *server) wait() { c := make(chan bool, 1); s.waiting = with(s.waiting, c); <-c }", before: "far1(s.wait)"},
+		{name: "channel in a list from a deferred call", code: "func (s *server) wait() { c := make(chan bool); go func() { defer s.register(c) }(); <-c }", before: "far1(s.wait)"},
+		{name: "channel in an error", code: "type queued struct{ c chan bool }\nfunc (queued) Error() string { return \"\" }\nfunc wrap(c chan bool) error { return queued{c} }\nfunc (s *server) wait() { c := make(chan bool); s.register(wrap(c).(queued).c); <-c }", before: "far1(s.wait)"},
+		{name: "channel of a function in a list", code: "var later []func()\nfunc (s *server) enqueue(f func()) { s.mu.Lock(); defer s.mu.Unlock(); if !s.busy { s.busy = true; f() } else { later = append(later, f) } }\nfunc (s *server) wait() { c := make(chan bool); s.enqueue(func() { close(c) }); <-c }", before: "far1(s.wait)"},
+		{name: "unlock on one path", code: "func maybe(mu *sync.Mutex, done bool) { if done { mu.Unlock() } }\nfunc (s *server) wait() { s.mu.Lock(); maybe(&s.mu, false) }", before: "far1(s.wait)"},
+		{name: "locks in two branches", code: "func both(g *gate, first bool) { if first { g.mu.Lock() } else { g.mu.Lock() }; g.mu.Unlock() }\nvar one, two gate\nfunc (s *server) wait() { one.mu.Lock(); both(&two, false) }", before: "far1(s.wait)"},
 		{name: "two locks without a name", code: "var locks = []*sync.Mutex{{}}\nfunc (s *server) wait() { tmp := []*sync.Mutex{{}}; tmp[0].Lock(); locks[0].Lock(); tmp[0].Unlock() }", before: "far1(s.wait)"},
 		{name: "two locks", code: "func (s *server) wait() { s.initMu.Lock(); s.ready = 1; s.initMu.Unlock(); s.mu.Lock() }", before: "far1(s.wait)"},
 		{name: "unlock on an error", code: "func (s *server) wait() { s.mu.Lock(); if s.ready > 0 { s.mu.Unlock(); return } }", before: "far1(s.wait)"},
@@ -298,6 +329,7 @@ func main() {
 		{name: "pointer to a lock", code: "type part struct{ mu *sync.Mutex }\nvar one = part{mu: new(sync.Mutex)}\nfunc (s *server) work() { one.mu.Lock(); defer one.mu.Unlock(); s.other.Lock(); s.other.Unlock() }", before: "far1(s.work)", proven: true},
 		{name: "own channel", code: "func work() { c := make(chan bool); go func() { c <- true }(); <-c }", before: "work()", proven: true},
 		{name: "own channel of a function", code: "func work() { c := made(); go func() { c <- true }(); <-c }", before: "work()", proven: true},
+		{name: "own channel of a function literal", code: "func work() { c := make(chan bool); done := func() { close(c) }; go func() { defer done() }(); select { case <-c: } }", before: "work()", proven: true},
 		{name: "own wait group", code: "func work() { var g sync.WaitGroup; g.Add(1); go part(&g); g.Wait() }\nfunc part(g *sync.WaitGroup) { defer g.Done() }", before: "work()", proven: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

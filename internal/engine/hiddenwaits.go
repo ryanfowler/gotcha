@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"go/token"
 	"go/types"
 	"slices"
 
@@ -108,7 +109,7 @@ type waiters struct {
 }
 
 // lockChange has the locks that a function possibly has at its return but not at its start, and
-// those that it releases for its caller.
+// those that each run of it releases for its caller.
 type lockChange struct{ takes, releases []lockName }
 
 // lockName names a lock by its field or its package variable. The locks of two objects of one
@@ -256,10 +257,9 @@ func (p *Program) findLockChange(fn *ssa.Function, callers map[*ssa.Function][]s
 		}
 	}
 	for lock, at := range releases {
-		if len(takes[lock]) == 0 || !slices.ContainsFunc(at, func(release ssa.Instruction) bool {
-			_, deferred := release.(*ssa.Defer)
-			return deferred || Dominates(takes[lock][0], release)
-		}) {
+		start := fn.Blocks[0].Instrs[0]
+		ends := func(instr ssa.Instruction) bool { return slices.Contains(at, instr) }
+		if len(takes[lock]) == 0 && (ends(start) || !stayAtReturn([]ssa.Instruction{start}, ends)) {
 			change.releases = append(change.releases, lock)
 		}
 	}
@@ -304,7 +304,7 @@ func (l lockName) atCall(call *ssa.CallCommon, target *ssa.Function, direct bool
 }
 
 // stayAtReturn reports whether the function can return after one of the instructions, without an
-// instruction for which ends returns true. A defer statement for which it does counts too, also
+// instruction for which ends returns true. The instructions of a block are in their order. A defer statement for which it does counts too, also
 // if it always comes before.
 func stayAtReturn(at []ssa.Instruction, ends func(ssa.Instruction) bool) bool {
 	returns := false
@@ -337,9 +337,12 @@ func stayAtReturn(at []ssa.Instruction, ends func(ssa.Instruction) bool) bool {
 		}
 		return known
 	}
-	var work []*ssa.BasicBlock
+	last := make(map[*ssa.BasicBlock]ssa.Instruction) // decides for all of them in its block
 	for _, instr := range at {
-		b := instr.Block()
+		last[instr.Block()] = instr
+	}
+	var work []*ssa.BasicBlock
+	for b, instr := range last {
 		i := slices.Index(b.Instrs, instr)
 		if !before(b) && !deferredIn(b.Instrs[:i]) && through(b.Instrs[i+1:]) {
 			work = append(work, b.Succs...)
@@ -459,7 +462,7 @@ const maxOwnDepth = 3
 
 // ownObject reports whether v is an object that its function makes, and that only the function
 // and the goroutines that it starts can use.
-func (p *Program) ownObject(v ssa.Value) bool { return p.newObject(v, 0) && p.staysOwn(v, 0) }
+func (p *Program) ownObject(v ssa.Value) bool { return p.newObject(v, 0) && p.staysOwn(v, 0, false) }
 
 // newObject reports whether v is an object that its function makes, or gets from a function that
 // makes it.
@@ -479,7 +482,7 @@ func (p *Program) newObject(v ssa.Value, depth int) bool {
 		}
 		for _, b := range callee.Blocks {
 			if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok &&
-				(len(ret.Results) != 1 || !p.newObject(ret.Results[0], depth+1) || !p.staysOwn(ret.Results[0], depth+1)) {
+				(len(ret.Results) != 1 || !p.newObject(ret.Results[0], depth+1) || !p.staysOwn(ret.Results[0], depth+1, true)) {
 				return false
 			}
 		}
@@ -488,47 +491,140 @@ func (p *Program) newObject(v ssa.Value, depth int) bool {
 	return false
 }
 
-// staysOwn reports whether the function of the object v gives it to no other code than the
-// goroutines that it starts.
-func (p *Program) staysOwn(v ssa.Value, depth int) bool {
-	root := Origin(v)
-	keeps := func(call *ssa.CallCommon, i int) bool {
-		if i == ReceiverArg || i >= len(call.Args) {
-			return false
-		}
-		if _, isFunc := call.Args[i].Type().Underlying().(*types.Signature); isFunc {
-			return true // the search follows the object into the function literal
-		}
-		if _, ok := call.Value.(*ssa.Builtin); ok {
-			return true
-		}
-		callee := call.StaticCallee()
-		if callee == nil {
-			return false
-		}
-		if callee = Declared(callee); len(callee.Blocks) == 0 {
-			return i == 0 && callee.Signature.Recv() != nil // such as (*sync.WaitGroup).Done
-		}
-		results := callee.Signature.Results()
-		for i := range results.Len() {
-			if t := results.At(i).Type(); canCarryPointer(t) && !types.Identical(t, types.Universe.Lookup("error").Type()) {
-				return false // the function possibly gives the object back, for example in a list
-			}
-		}
-		return depth < maxOwnDepth && i < len(callee.Params) && p.staysOwn(callee.Params[i], depth+1)
+// staysOwn reports whether only the function of the object v, the functions that it calls, and the
+// goroutines that it starts can use v. returned tells that the function can also return v.
+func (p *Program) staysOwn(v ssa.Value, depth int, returned bool) bool {
+	object := Origin(v)
+	u := ownUses{prog: p, seen: make(map[ssa.Value]bool)}
+	if returned {
+		u.returnedBy = object.Parent()
 	}
-	return !slices.ContainsFunc(CallEscapes(root, func(call *ssa.Call, i int) bool { return !keeps(&call.Call, i) }), func(at ssa.Instruction) bool {
-		start, ok := at.(*ssa.Go)
-		if !ok {
+	return u.object(object, depth)
+}
+
+// ownUses examines each use of an object. The object stays own only if all the uses are of a kind
+// that surely keeps it so: a kind that is not known here can give the object to other code.
+type ownUses struct {
+	prog       *Program
+	returnedBy *ssa.Function // can return the object, or nil
+	seen       map[ssa.Value]bool
+}
+
+// all reports whether each use of v, apart from debug information, is own.
+func (u *ownUses) all(v ssa.Value, own func(ssa.Instruction) bool) bool {
+	if u.seen[v] {
+		return true
+	}
+	u.seen[v] = true
+	return v.Referrers() != nil && !slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
+		_, debug := ref.(*ssa.DebugRef)
+		return !debug && !own(ref)
+	})
+}
+
+// object examines the uses of a value that is the object.
+func (u *ownUses) object(v ssa.Value, depth int) bool {
+	return u.all(v, func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.UnOp:
+			return x.Op == token.ARROW
+		case *ssa.Send:
+			return x.X != v
+		case *ssa.Select:
+			return !slices.ContainsFunc(x.States, func(s *ssa.SelectState) bool { return s.Send == v })
+		case *ssa.BinOp:
 			return true
-		}
-		for i, arg := range start.Call.Args {
-			if Origin(arg) == root && !keeps(&start.Call, i) {
-				return true
-			}
+		case *ssa.ChangeType, *ssa.Phi:
+			return u.object(x.(ssa.Value), depth)
+		case *ssa.Store:
+			return x.Val != v || u.variable(x.Addr, depth, u.object)
+		case *ssa.MakeClosure:
+			return u.captured(x, v, depth, u.object)
+		case *ssa.Return:
+			return x.Parent() == u.returnedBy
+		case ssa.CallInstruction:
+			return u.arguments(x.Common(), v, depth, u.object)
 		}
 		return false
 	})
+}
+
+// function examines the uses of a function literal that has the object.
+func (u *ownUses) function(v ssa.Value, depth int) bool {
+	return u.all(v, func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.ChangeType, *ssa.Phi:
+			return u.function(x.(ssa.Value), depth)
+		case *ssa.Store:
+			return u.variable(x.Addr, depth, u.function)
+		case *ssa.MakeClosure:
+			return u.captured(x, v, depth, u.function)
+		case ssa.CallInstruction:
+			return u.arguments(x.Common(), v, depth, u.function)
+		}
+		return false
+	})
+}
+
+// variable examines the uses of a local variable. value examines what a load of it gives.
+func (u *ownUses) variable(addr ssa.Value, depth int, value func(ssa.Value, int) bool) bool {
+	switch addr.(type) {
+	case *ssa.Alloc, *ssa.FreeVar:
+	default:
+		return false
+	}
+	return u.all(addr, func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.UnOp:
+			return value(x, depth)
+		case *ssa.Store:
+			return x.Addr == addr
+		case *ssa.MakeClosure:
+			return u.captured(x, addr, depth, func(v ssa.Value, depth int) bool { return u.variable(v, depth, value) })
+		}
+		return false
+	})
+}
+
+// captured examines a function literal that captures v. inside examines v in its code.
+func (u *ownUses) captured(literal *ssa.MakeClosure, v ssa.Value, depth int, inside func(ssa.Value, int) bool) bool {
+	fn, ok := literal.Fn.(*ssa.Function)
+	if !ok || !u.function(literal, depth) {
+		return false
+	}
+	for i, bound := range literal.Bindings {
+		if bound == v && !inside(fn.FreeVars[i], depth) {
+			return false
+		}
+	}
+	return true
+}
+
+// arguments examines a call that gets v. inside examines v in the code of the called function.
+func (u *ownUses) arguments(call *ssa.CallCommon, v ssa.Value, depth int, inside func(ssa.Value, int) bool) bool {
+	if !slices.Contains(call.Args, v) {
+		return !call.IsInvoke() // the call of the function v
+	}
+	if builtin, ok := call.Value.(*ssa.Builtin); ok {
+		return builtin.Name() == "close" || builtin.Name() == "len" || builtin.Name() == "cap"
+	}
+	callee := Declared(call.StaticCallee())
+	if callee == nil {
+		return false
+	}
+	if len(callee.Blocks) == 0 {
+		// A method such as (*sync.WaitGroup).Done, or a function that runs the literal.
+		obj, ok := callee.Object().(*types.Func)
+		_, isFunc := v.Type().Underlying().(*types.Signature)
+		return ok && !u.prog.waiters.foreign(obj).Module &&
+			(isFunc || callee.Signature.Recv() != nil && !slices.Contains(call.Args[1:], v))
+	}
+	for i, arg := range call.Args {
+		if arg == v && (depth >= maxOwnDepth || i >= len(callee.Params) || !inside(callee.Params[i], depth+1)) {
+			return false
+		}
+	}
+	return true
 }
 
 // receiverOf returns the receiver of a call of a method, or nil.
