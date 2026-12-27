@@ -962,21 +962,24 @@
         "file": "cmd/ftp-server-driver.go",
         "symbol": "(*ftpDriver).DeleteDir",
         "code": "defer stopFn(0, err)",
-        "why": "The trace of the request never shows the error."
+        "why": "The trace of the request never shows the error.",
+        "proven": true
       },
       {
         "rule": "deferred-nil-error",
         "file": "cmd/ftp-server-driver.go",
         "symbol": "(*ftpDriver).DeleteFile",
         "code": "defer stopFn(0, err)",
-        "why": "The trace of the request never shows the error."
+        "why": "The trace of the request never shows the error.",
+        "proven": true
       },
       {
         "rule": "deferred-nil-error",
         "file": "cmd/ftp-server-driver.go",
         "symbol": "(*ftpDriver).MakeDir",
         "code": "defer stopFn(0, err)",
-        "why": "The trace of the request never shows the error."
+        "why": "The trace of the request never shows the error.",
+        "proven": true
       },
       {
         "rule": "deferred-nil-error",
@@ -990,7 +993,8 @@
         "file": "cmd/ftp-server-driver.go",
         "symbol": "(*ftpDriver).PutFile",
         "code": "defer stopFn(n, err)",
-        "why": "The trace of the request never shows the error."
+        "why": "The trace of the request never shows the error.",
+        "proven": true
       },
       {
         "rule": "deferred-nil-error",
@@ -2106,7 +2110,8 @@
         "file": "plugins/database/mssql/mssql.go",
         "symbol": "(*MSSQL).revokeUserDefault",
         "code": "for sessionRows.Next() {",
-        "why": "The code does not examine the error of the iterator after the loop. If the read fails, it uses a part of the values as if it had all of them."
+        "why": "The code does not examine the error of the iterator after the loop. If the read fails, it uses a part of the values as if it had all of them.",
+        "proven": true
       },
       {
         "rule": "self-deadlock",

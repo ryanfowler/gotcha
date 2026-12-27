@@ -294,20 +294,28 @@ func stopping(instr ssa.Instruction) (ssa.CallInstruction, bool) {
 }
 
 // StopsAfter returns a function that reports whether an instruction after start possibly does not return on the way that a search
-// examines. A call that always runs returns in some run, because its function has a use. But a call that runs only under a condition,
-// or that gets an error that the code then also examines, can know that this is the way to the defect. start is the first block of
-// the way.
+// examines. A call that always runs returns in some run, because its function has a use. If the code uses a result of the call, this
+// is also true under a condition, if each run that gets to the call is on the way: the code for the result has a use. But a different
+// call that runs only under a condition, or a call that gets an error that the code then also examines, can know that this is the way
+// to the defect. start is the first block of the way.
 func (r *Results) StopsAfter(start *ssa.BasicBlock) func(ssa.Instruction) bool {
 	always := make(map[*ssa.BasicBlock]bool)
 	return func(instr ssa.Instruction) bool {
 		call, ok := stopping(instr)
-		if !ok || r.mayStop(call) == nil {
+		if !ok {
+			return false
+		}
+		stop := r.mayStop(call)
+		if stop == nil {
 			return false
 		}
 		if slices.ContainsFunc(call.Common().Args, func(arg ssa.Value) bool { return isError(arg.Type()) && isExamined(arg) }) {
 			return true
 		}
 		b := instr.Block()
+		if len(stop.Only) == 0 && start.Dominates(b) && hasUsedResult(call) && !r.neverReturns(call) {
+			return false
+		}
 		runs, known := always[b]
 		if !known {
 			runs = b == start || !returnsWithout(start, b)
@@ -315,6 +323,25 @@ func (r *Results) StopsAfter(start *ssa.BasicBlock) func(ssa.Instruction) bool {
 		}
 		return !runs
 	}
+}
+
+// hasUsedResult reports whether the code uses a result of the call.
+func hasUsedResult(call ssa.CallInstruction) bool {
+	made, ok := call.(*ssa.Call)
+	return ok && slices.ContainsFunc(*made.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.DebugRef:
+			return false
+		case *ssa.Extract:
+			return slices.ContainsFunc(*x.Referrers(), func(use ssa.Instruction) bool { _, debug := use.(*ssa.DebugRef); return !debug })
+		}
+		return true
+	})
+}
+
+func (r *Results) neverReturns(call ssa.CallInstruction) bool {
+	made, ok := call.(*ssa.Call)
+	return ok && r.prog.NeverReturns(made)
 }
 
 // isExamined reports whether the function possibly compares the error err.

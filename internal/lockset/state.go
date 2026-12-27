@@ -161,11 +161,24 @@ func (s status) then(e status) status {
 }
 
 func (s status) join(o status) status {
+	// A path that releases the lock of the caller does not occur if the caller does not hold
+	// it. Only the other path then tells what happens:
+	//
+	//	if again {
+	//		mu.Unlock()
+	//	}
+	//	mu.Lock()
+	const free = facts.MustIfFree | facts.MayIfFree
+	if s.entryHeld && !o.entryHeld {
+		s.bits = s.bits&^free | o.bits&free
+	} else if o.entryHeld && !s.entryHeld {
+		o.bits = o.bits&^free | s.bits&free
+	}
 	out := status{
 		bits:      s.bits.Join(o.bits),
 		mode:      weakerMode(s.mode, o.mode),
 		frozen:    s.frozen || o.frozen,
-		entryHeld: s.entryHeld || o.entryHeld,
+		entryHeld: s.entryHeld && o.entryHeld,
 		mixed:     s.mixed || o.mixed || (s.mode != o.mode && s.mode != facts.LockNone && o.mode != facts.LockNone),
 	}
 	if out.frozen {

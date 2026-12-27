@@ -62,6 +62,32 @@ func d1(c chan int) { d2(c) }
 func depth3(c chan int) { d2(c); mark() }
 func depth4(c chan int) { d1(c); mark() }
 
+type waiter interface{ pass(chan int) }
+
+func (s *store) pass(c chan int) { c <- 1 }
+func apply[T any](v T, f func(T)) { f(v) }
+
+func dynamic(w waiter, c chan int) { w.pass(c); mark() }
+func method(s *store, c chan int)   { f := s.pass; f(c); mark() }
+func generic(c chan int)            { apply(c, func(c chan int) { c <- 1 }); mark() }
+func once(o *sync.Once, m *sync.Mutex) { o.Do(func() { m.Lock() }); mark() }
+func onceBoth(o *sync.Once, m *sync.Mutex) { o.Do(func() { m.Lock(); m.Unlock() }); mark() }
+func plain(m *sync.Mutex)           { m.Lock() }
+func plainLock(m *sync.Mutex)       { plain(m); mark() } // the lock sets show it
+func afterLoop(c chan int)          { for range 3 { c <- 1 }; mark() }
+func listed(c chan int)             { apply(c, func(chan int) { for range list() {} }); mark() }
+func list() chan int                { return nil }
+
+type guard interface { lock(); unlock() }
+
+func pair(g guard)                  { g.lock(); defer g.unlock() }
+func pairs(g guard)                 { apply(g, pair); mark() }
+func single(g guard)                { apply(g, func(g guard) { g.lock() }); mark() }
+func own(n int)                     { apply(n, func(int) { var g sync.WaitGroup; g.Wait() }); mark() }
+func shared(g *sync.WaitGroup)      { apply(g, func(g *sync.WaitGroup) { g.Wait() }); mark() }
+
+var _ waiter = (*store)(nil)
+
 func recursive() { recursive(); mark() }
 
 func end(stop chan int) {
@@ -96,11 +122,13 @@ func TestWaitsBefore(t *testing.T) {
 	defer wg.Wait()
 	for name, want := range map[string]Wait{
 		"receive": Waits, "after": NoWait, "loop": NoWait, "mutex": NoWait, "group": Waits, "acquire": Waits,
-		"helper": Waits, "maybeHelper": MayWait, "depth3": Waits, "depth4": NoWait, "recursive": NoWait,
-		"end": Waits, "event": NoWait,
+		"helper": Waits, "maybeHelper": MayWait, "depth3": Waits, "depth4": MayWait, "recursive": NoWait,
+		"end": Waits, "event": MayWait,
 		"send": MayWait, "sendLoop": NoWait, "sema": Waits, "semaField": Waits, "token": Waits, "released": Waits,
 		"deferred": Waits, "other": NoWait, "started": NoWait, "two": NoWait, "retry": NoWait,
 		"choice": MayWait, "received": Waits, "notify": NoWait, "try": Waits, "tryLoop": Waits, "through": NoWait,
+		"dynamic": MayWait, "method": MayWait, "generic": MayWait, "once": MayWait, "onceBoth": NoWait, "plainLock": NoWait,
+		"afterLoop": MayWait, "listed": NoWait, "pairs": NoWait, "single": MayWait, "own": NoWait, "shared": MayWait,
 		"drain": NoWait, "entered": MayWait,
 	} {
 		at, ok := findInstr(srcFunc(t, prog.SSA, name), func(c *ssa.Call) bool {
@@ -111,6 +139,7 @@ func TestWaitsBefore(t *testing.T) {
 			t.Fatalf("%s: no call of mark", name)
 		}
 		for range 2 {
+			wg.Go(func() { prog.TakesTurn(at.Parent()); prog.MayWait(at.Parent()) })
 			wg.Go(func() {
 				if got := prog.WaitsBefore(at); got != want {
 					t.Errorf("%s: got %v, want %v", name, got, want)

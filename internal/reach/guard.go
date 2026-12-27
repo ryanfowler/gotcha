@@ -15,7 +15,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/lockset"
 )
 
-// guards holds the instructions of a function after which the function can be the
+// guards tells after which instructions of a function the function can be the
 // only one that runs, although it holds no lock of package sync:
 //
 //   - a call of a method such as Acquire;
@@ -23,10 +23,13 @@ import (
 //   - a change of a flag, under a lock or with an atomic operation. Other runs
 //     that see the flag can return;
 //   - a call of runtime.Callers. The code then depends on its callers.
-type guards []ssa.Instruction
+type guards struct {
+	prog *engine.Program
+	at   []ssa.Instruction
+}
 
 func guardsOf(fi *lockset.FuncInfo, prog *engine.Program) guards {
-	var out guards
+	var out []ssa.Instruction
 	for _, t := range fi.Touches {
 		if t.Kind == facts.AccessWrite && len(t.Locks)+len(t.Maybe) > 0 {
 			out = append(out, t.At())
@@ -53,22 +56,26 @@ func guardsOf(fi *lockset.FuncInfo, prog *engine.Program) guards {
 			}
 		}
 	}
-	return out
+	return guards{prog, out}
 }
 
-// protect reports whether other runs of the code possibly cannot run instr at
-// the same time: a guard can come before instr, or instr is for tests, or instr
-// does nothing after a sync.Once.
-func (g guards) protect(instr ssa.Instruction) bool {
+// before tells whether other runs of the code possibly cannot run instr at the same time.
+// The result is engine.Waits if a guard can come before instr, or instr is for tests, or
+// instr does nothing after a sync.Once. It is engine.MayWait if the function only shows
+// that it can wait before instr, for example in a function that it calls.
+func (g guards) before(instr ssa.Instruction) engine.Wait {
 	if onlyInTests(instr) || claimed(instr) || reserved(instr, 0) || setByOnce(instr) {
-		return true
+		return engine.Waits
 	}
-	for _, at := range g {
+	for _, at := range g.at {
 		if at != instr && engine.MayPrecede(at, instr, nil) {
-			return true
+			return engine.Waits
 		}
 	}
-	return false
+	if g.prog.TurnBefore(instr) {
+		return engine.MayWait
+	}
+	return engine.NoWait
 }
 
 // claimed reports whether instr calls a method of an object that only one run gets:
@@ -134,6 +141,15 @@ func reserved(instr ssa.Instruction, depth int) bool {
 		found = callee != nil && callee.Pkg == instr.Parent().Pkg && reserves(callee, depth)
 	})
 	return found
+}
+
+// reservedBefore is guards.before for a statement that starts a goroutine. Only a flag counts:
+// the goroutine runs after the other guards of its starter.
+func reservedBefore(instr ssa.Instruction) engine.Wait {
+	if reserved(instr, 0) {
+		return engine.Waits
+	}
+	return engine.NoWait
 }
 
 // maxReserveDepth is the number of functions that reserves follows.

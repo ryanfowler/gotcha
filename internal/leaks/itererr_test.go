@@ -259,6 +259,88 @@ func GoodLimit(cmd *exec.Cmd) {
 	cmd.Wait()
 }
 
+// GoodDrained reads the rest of the output, so the command does not wait.
+func GoodDrained(cmd *exec.Cmd) {
+	out, _ := cmd.StdoutPipe()
+	cmd.Start()
+	s := bufio.NewScanner(out)
+	for s.Scan() {
+		fmt.Println(s.Text())
+	}
+	io.Copy(io.Discard, out)
+	cmd.Wait()
+}
+
+func GoodDrainedAtEnd(cmd *exec.Cmd) {
+	out, _ := cmd.StdoutPipe()
+	defer cmd.Wait()
+	defer func() { io.Copy(io.Discard, out) }()
+	cmd.Start()
+	s := bufio.NewScanner(out)
+	for s.Scan() {
+		fmt.Println(s.Text())
+	}
+}
+
+// GoodRunes gets parts of at most 4 bytes.
+func GoodRunes(cmd *exec.Cmd) {
+	out, _ := cmd.StdoutPipe()
+	cmd.Start()
+	s := bufio.NewScanner(out)
+	s.Split(bufio.ScanRunes)
+	for s.Scan() {
+		fmt.Println(s.Text())
+	}
+	cmd.Wait()
+}
+
+func BadWords(cmd *exec.Cmd) {
+	out, _ := cmd.StdoutPipe()
+	defer out.Close()
+	cmd.Start()
+	s := bufio.NewScanner(out)
+	s.Split(bufio.ScanWords)
+	for s.Scan() { // want "the command then waits forever"
+		fmt.Println(s.Text())
+	}
+	cmd.Wait()
+}
+
+func BadClosedLater(cmd *exec.Cmd) {
+	out, _ := cmd.StdoutPipe()
+	defer closeQuietly(out)
+	cmd.Start()
+	s := bufio.NewScanner(out)
+	for s.Scan() { // want "the command then waits forever"
+		fmt.Println(s.Text())
+	}
+	cmd.Wait()
+}
+
+func closeQuietly(c io.Closer) { _ = c.Close() }
+
+func BadSomeBytes(cmd *exec.Cmd, bytes bool) {
+	out, _ := cmd.StdoutPipe()
+	cmd.Start()
+	s := bufio.NewScanner(out)
+	if bytes {
+		s.Split(bufio.ScanBytes)
+	}
+	for s.Scan() { // want "the command then waits forever"
+		fmt.Println(s.Text())
+	}
+	cmd.Wait()
+}
+
+func BadBodyLimit(resp *http.Response) (n int) {
+	s := bufio.NewScanner(resp.Body)
+	s.Buffer(nil, 1<<30)
+	for s.Scan() { // want "gives false if the connection fails, and the function then uses only a part of the response"
+		n++
+	}
+	return n
+}
+
 func GoodBody(resp *http.Response) error {
 	s := bufio.NewScanner(resp.Body)
 	for s.Scan() {
