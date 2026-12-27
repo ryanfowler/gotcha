@@ -979,7 +979,8 @@
         "file": "cmd/ftp-server-driver.go",
         "symbol": "(*ftpDriver).PutFile",
         "code": "defer stopFn(n, err)",
-        "why": "The trace of the request never shows the error."
+        "why": "The trace of the request never shows the error.",
+        "proven": true
       },
       {
         "rule": "deferred-nil-error",
@@ -993,14 +994,16 @@
         "file": "cmd/sftp-server-driver.go",
         "symbol": "(*sftpDriver).Filecmd",
         "code": "defer stopFn(0, err)",
-        "why": "The trace of the request never shows the error."
+        "why": "The trace of the request never shows the error.",
+        "proven": true
       },
       {
         "rule": "deferred-nil-error",
         "file": "cmd/sftp-server-driver.go",
         "symbol": "(*sftpDriver).Filelist",
         "code": "defer stopFn(0, err)",
-        "why": "The trace of the request never shows the error."
+        "why": "The trace of the request never shows the error.",
+        "proven": true
       },
       {
         "rule": "lost-field-write",
@@ -1101,7 +1104,8 @@
         "file": "daemon/volume/safepath/safepath.go",
         "symbol": "(*SafePath).Close:SafePath.mutex",
         "code": "\"path\":          s.Path(),",
-        "why": "Close holds the mutex and calls s.Path to write a log message. Path locks the same mutex. This occurs on each second call of Close."
+        "why": "Close holds the mutex and calls s.Path to write a log message. Path locks the same mutex. This occurs on each second call of Close.",
+        "proven": true
       },
       {
         "rule": "unlocked-field-access",
@@ -1447,7 +1451,8 @@
         "file": "cmd/dev/stgenfiles/main.go",
         "symbol": "generateFiles",
         "code": "fd, err := os.Open(srcname)",
-        "why": "generateFiles opens srcname and never closes fd on any return path."
+        "why": "generateFiles opens srcname and never closes fd on any return path.",
+        "proven": true
       },
       {
         "rule": "resource-leak",

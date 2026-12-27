@@ -2470,6 +2470,8 @@ func SafeTestFlag(name string) error {
 	return f.Close()
 }
 
+func SetDryRun(on bool) { dryRun = on }
+
 func LeakFlag(name string) error {
 	f, err := os.Open(name) // want "the file from Open is not closed"
 	if err != nil || dryRun {
