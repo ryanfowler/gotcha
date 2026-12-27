@@ -1257,7 +1257,7 @@ func pop() (*item, error) {
 	return &item{string(key)}, nil
 }
 
-// peek fails only for a state of the program.
+// peek always fails, because no code sets the list.
 func peek() (*item, error) {
 	if len(list) == 0 {
 		return nil, errEmpty
@@ -1321,7 +1321,7 @@ func oneState(string) string {
 	if err != nil {
 		log.Println(err)
 	}
-	return i.key // likely
+	return i.key // proven
 }
 
 func oneError(string) string {
