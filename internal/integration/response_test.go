@@ -858,6 +858,15 @@ var (
 )
 
 func pop() (*item, error) {
+	key, err := os.ReadFile("item")
+	if err != nil {
+		return nil, err
+	}
+	return &item{string(key)}, nil
+}
+
+// peek fails only for a state of the program.
+func peek() (*item, error) {
 	if len(list) == 0 {
 		return nil, errEmpty
 	}
@@ -870,6 +879,7 @@ func main() {
 	one("")
 	two("")
 	oneError("")
+	oneState("")
 	three("")
 	transport(nil)
 }
@@ -914,8 +924,16 @@ func three(string) string {
 	return i.safe()
 }
 
+func oneState(string) string {
+	i, err := peek()
+	if err != nil {
+		log.Println(err)
+	}
+	return i.key // likely
+}
+
 func oneError(string) string {
-	i, err := pop()
+	i, err := peek()
 	if errors.Is(err, os.ErrNotExist) {
 		return ""
 	}
