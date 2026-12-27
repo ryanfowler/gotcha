@@ -7302,7 +7302,7 @@ func load(name string) (*config, error) {
 }
 
 func demo() {
-	name := os.TempDir() + fmt.Sprint("/gotcha-nil-literal-", os.Getpid())
+	name := os.TempDir() + "/gotcha-nil-literal"
 	if err := os.WriteFile(name, nil, 0o600); err != nil {
 		return
 	}
@@ -7668,10 +7668,10 @@ func newPathRuns(t *testing.T, cases []pathCase) *pathRuns {
 // file returns the source file of the case.
 func (tc pathCase) file() string { return fmt.Sprintf(pathFile, tc.name, tc.code) }
 
-// shows runs the program of a case, and returns what occurs; see pathCase.shows.
-func (r *pathRuns) shows(name string) (shows, output string) {
+// shows runs the program of a case, and returns what occurs; see pathCase.shows. Each run has its own directory for temporary files.
+func (r *pathRuns) shows(t *testing.T, name string) (shows, output string) {
 	cmd := exec.CommandContext(r.ctx, r.binary, name)
-	cmd.Env = append(os.Environ(), "GORACE=atexit_sleep_ms=0") // the programs wait for their goroutines
+	cmd.Env = append(os.Environ(), "TMPDIR="+t.TempDir(), "GORACE=atexit_sleep_ms=0") // the programs wait for their goroutines
 	out, _ := cmd.CombinedOutput()
 	switch output = string(out); {
 	case strings.Contains(output, "DATA RACE"):
@@ -7704,7 +7704,7 @@ func TestPathsOccur(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			shows, out := runs.shows(tc.name)
+			shows, out := runs.shows(t, tc.name)
 			if shows != tc.shows {
 				t.Fatalf("the case shows %q, want %q:\n%s", shows, tc.shows, out)
 			}
