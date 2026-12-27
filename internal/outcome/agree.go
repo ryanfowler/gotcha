@@ -152,18 +152,35 @@ func iterations(cond ssa.Value) (size ssa.Value, start constant.Value, ok bool) 
 	return nil, nil, false
 }
 
-// Exclude reports whether the conditions around the instructions a and b possibly exclude each other: they examine one variable, and it is
-// not clear that one value fulfills both. isShared tells if both read the same variable, or the same parameter.
-func (r *Results) Exclude(a, b ssa.Instruction, isShared func(variable ssa.Value) bool) bool {
+// Exclude reports whether the conditions around the instructions of the way a, and those of the way b, possibly exclude each other: they
+// examine one variable, and it is not clear that one value fulfills both. isShared tells if both read the same variable, or the same
+// parameter. A condition of both ways does not count, because each of the ways already has it.
+func (r *Results) Exclude(a, b []ssa.Instruction, isShared func(variable ssa.Value) bool) bool {
 	s := r.newSources()
-	return slices.ContainsFunc(around(a), func(a premise) bool {
-		return slices.ContainsFunc(around(b), func(b premise) bool {
+	conditions := func(way []ssa.Instruction) (out []premise) {
+		for _, instr := range way {
+			out = append(out, around(instr)...)
+		}
+		return out
+	}
+	first, second := conditions(a), conditions(b)
+	return slices.ContainsFunc(without(first, second), func(a premise) bool {
+		return slices.ContainsFunc(without(second, first), func(b premise) bool {
 			other := s.originsOf(b.v)
 			relates := slices.ContainsFunc(s.originsOf(a.v), func(origin any) bool {
 				variable, ok := origin.(ssa.Value)
 				return ok && isShared(variable) && slices.Contains(other, origin)
 			})
 			return relates && !s.agree([]premise{a}, []premise{b})
+		})
+	})
+}
+
+// without returns the premises that others does not have.
+func without(premises, others []premise) []premise {
+	return slices.DeleteFunc(slices.Clone(premises), func(p premise) bool {
+		return slices.ContainsFunc(others, func(other premise) bool {
+			return p.v == other.v && p.holds == other.holds && testsText(p.want) == testsText(other.want)
 		})
 	})
 }

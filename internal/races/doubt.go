@@ -141,14 +141,14 @@ func (c *checker) doubtOfState(fn *ssa.Function, repeats bool, sides ...*accessS
 		return ok && again && c.prog.InLoop(instr)
 	}
 	isShared := func(variable ssa.Value) bool {
-		if param, ok := variable.(*ssa.Parameter); ok {
-			return param.Parent() == fn
+		if of := variable.Parent(); of != nil && of != fn {
+			return false // each call of a different function has its own variables
 		}
 		return !isChanging(variable)
 	}
 	for i, step := range sides {
 		for _, other := range sides[:i] {
-			if !repeats && c.exclude(step, other, isShared) {
+			if !repeats && c.outcomes.Exclude(wayOf(step), wayOf(other), isShared) {
 				return otherState
 			}
 		}
@@ -192,16 +192,14 @@ func (c *checker) doubtOfState(fn *ssa.Function, repeats bool, sides ...*accessS
 	return nil
 }
 
-// exclude reports whether the conditions around the steps a and b, or around one of their inner steps, possibly exclude each other.
-func (c *checker) exclude(a, b *accessStep, isShared func(variable ssa.Value) bool) bool {
-	for ; a != nil; a = a.inner {
-		for other := b; other != nil; other = other.inner {
-			if a.at != nil && other.at != nil && a.at.Block() != nil && other.at.Block() != nil && c.outcomes.Exclude(a.at, other.at, isShared) {
-				return true
-			}
+// wayOf returns the instructions of the step and of its inner steps.
+func wayOf(step *accessStep) (way []ssa.Instruction) {
+	for ; step != nil; step = step.inner {
+		if step.at != nil && step.at.Block() != nil {
+			way = append(way, step.at)
 		}
 	}
-	return false
+	return way
 }
 
 // maxStoreCalls is the number of calls through which runsAfter looks for a store.

@@ -44,6 +44,19 @@ func (t *task) stop() { t.on = false }`),
 	needsOn("srclength", "race", `t.list = append(t.list, 1); t.on = len(t.list) > 0`, ""),
 	needsOn("srcrange", "race", `for range 2 { for range t.names { t.on = true } }`, ""),
 	needsOn("srclist", "race", `t.list = append(t.list, 1); for range 2 { for range t.list { t.on = true } }`, ""),
+	// The conditions about the name are before the two go statements, thus they do not tell the goroutines apart.
+	[]pathCase{{name: "srcbefore", rule: report.RuleGoroutineRace, shows: "race", code: `
+func demo() { file, _ := os.Executable(); run(file) }
+
+func run(name string) {
+	if _, err := os.Stat(name); err != nil { return }
+	if _, err := os.ReadFile(name); err != nil { return }
+	x := 0
+	_ = &x
+	go func() { x = 1 }()
+	go func() { x = 2 }()
+}
+`}},
 	needsOn("srcsteps", "race", `on := false; for i, n := 0, len(os.Args); i+n < len(os.Environ()); i++ { if os.Getenv("NO_MODE") == "" { on = true; break } }; t.on = on`, ""),
 	needsOn("srclistempty", "", `for range t.list { t.on = true }`, ""),
 	needsOn("srclistsize", "", `if len(t.list) > 0 { t.on = true }`, ""),
