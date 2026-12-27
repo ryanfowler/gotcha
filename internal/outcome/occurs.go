@@ -112,6 +112,7 @@ type sources struct {
 	cycle  bool // a cycle or a limit of this search changed the answer that the search now calculates
 	low    bool // the level changed it
 	calls  *stack
+	brief  bool     // see Results.BriefDoubtAt
 	needs  []Source // of the conditions of the way
 	// earlier has what the way knows about the other results of a call.
 	earlier []sibling
@@ -181,6 +182,7 @@ type asked struct {
 	block *ssa.BasicBlock
 	in    *stack
 	level int
+	brief bool
 }
 
 // costed is a source with the cost of the search for it.
@@ -196,6 +198,7 @@ func (r *Results) newSources() *sources {
 
 // known returns the answer to the question from an earlier search.
 func (s *sources) known(key asked) (costed, bool) {
+	key.brief = s.brief
 	for _, level := range []int{-1, s.level} {
 		key.level = level
 		if known, ok := s.r.sources.Load(key); ok {
@@ -206,6 +209,7 @@ func (s *sources) known(key asked) (costed, bool) {
 }
 
 func (s *sources) keep(key asked, a costed) {
+	key.brief = s.brief
 	if key.level = -1; a.low {
 		key.level = s.level
 	}
@@ -558,8 +562,15 @@ func (s *sources) binary(x *ssa.BinOp, want []test) source {
 		}
 		return s.comparison(x, yes)
 	case token.ADD, token.SUB:
-		if isInteger(x.Type()) && (s.outside(x.X) || s.outside(x.Y)) {
-			return anyOf(x.Type(), want)
+		if number, change, ok := changedNumber(x); ok && s.outside(number) {
+			before := slices.Clone(want) // the tests of the number before the change
+			for i, t := range want {
+				if t.value == nil || t.value.Kind() != constant.Int {
+					return give(Unclear)
+				}
+				before[i].value = constant.BinaryOp(t.value, token.SUB, change)
+			}
+			return s.value(number, before)
 		}
 	case token.REM:
 		if k, ok := x.Y.(*ssa.Const); ok && len(want) == 1 && s.outside(x.X) && k.Value != nil && want[0].value.Kind() == constant.Int &&
@@ -570,12 +581,30 @@ func (s *sources) binary(x *ssa.BinOp, want []test) source {
 	return give(Unclear)
 }
 
+// changedNumber returns the number to which x adds the constant change. The result of a calculation with two values, such as n-m, is not
+// arbitrary, because one of them can depend on the other one.
+func changedNumber(x *ssa.BinOp) (number ssa.Value, change constant.Value, ok bool) {
+	number = x.X
+	k, isConst := x.Y.(*ssa.Const)
+	if !isConst && x.Op == token.ADD {
+		number = x.Y
+		k, isConst = x.X.(*ssa.Const)
+	}
+	if !isConst || !isInteger(x.Type()) || k.Value == nil {
+		return nil, nil, false
+	}
+	if change = constant.ToInt(k.Value); x.Op == token.SUB {
+		change = constant.UnaryOp(token.SUB, change, 0)
+	}
+	return number, change, x.Op == token.ADD || x.Op == token.SUB
+}
+
 // comparison tells if the comparison x can have the given result.
 func (s *sources) comparison(x *ssa.BinOp, holds bool) source {
 	if v, want, ok := testOf(x, holds); ok {
 		return s.value(v, want)
 	}
-	if isError(x.X.Type()) || !isEqualToItself(x.X.Type()) || sameExpression(x.X, x.Y) || share(tuplesOf(x.X), tuplesOf(x.Y)) {
+	if isError(x.X.Type()) || !isEqualToItself(x.X.Type()) || sameExpression(x.X, x.Y) || share(tuplesOf(x.X), tuplesOf(x.Y)) || share(s.originsOf(x.X), s.originsOf(x.Y)) {
 		return give(Unclear)
 	}
 	// If something outside of the package selects one of the two values, it can be equal to the other one, or different.
@@ -956,7 +985,7 @@ func (s *sources) result(call *ssa.Call, index int, want []test) source {
 	if atomicLoad(call) != nil {
 		return s.atomic(call, want)
 	}
-	if !s.outsideCall(call) || !s.from(call) {
+	if !s.outsideCall(call, s.outside) || !s.from(call) {
 		return give(Unclear)
 	}
 	switch call.Type().Underlying().(type) {
@@ -1068,8 +1097,35 @@ func (s *sources) builtin(name string, call *ssa.Call, want []test) source {
 
 // length tells if v can have such a length.
 func (s *sources) length(v ssa.Value, want []test) source {
+	if !hasLength(want) {
+		return give(Impossible)
+	}
+	notEmpty := append(slices.Clone(want), test{op: token.GTR, value: constant.MakeInt64(0)})
+	if splits(v) {
+		if want = notEmpty; !hasLength(want) {
+			return give(Impossible)
+		}
+		if s.outside(v.(*ssa.Call).Call.Args[0]) {
+			return anyOf(types.Typ[types.Uint], want)
+		}
+		return give(Unclear)
+	}
+	before := len(s.needs)
 	if s.outside(v) {
-		return anyOf(types.Typ[types.Uint], want)
+		if fits(constant.MakeInt64(0), want) != Possible || !slices.ContainsFunc(s.needs[before:], isProgramName) {
+			return anyOf(types.Typ[types.Uint], want)
+		}
+		// The arguments of the program always have its name, but the code can remove it.
+		if hasLength(notEmpty) {
+			return anyOf(types.Typ[types.Uint], notEmpty)
+		}
+		if part, ok := v.(*ssa.Slice); ok && part.Low != nil && isArguments(part.X) {
+			return give(Possible)
+		}
+		if isArguments(v) {
+			return give(Impossible)
+		}
+		return give(Unclear)
 	}
 	switch v.Type().Underlying().(type) {
 	case *types.Slice, *types.Map:
@@ -1111,6 +1167,55 @@ func (s *sources) length(v ssa.Value, want []test) source {
 		}
 	}
 	return give(Unclear)
+}
+
+// splits reports whether v is a list from strings.Split, which always has an element if the separator is not empty.
+func splits(v ssa.Value) bool {
+	call, ok := v.(*ssa.Call)
+	if !ok || !engine.SSAFuncIs(call.Call.StaticCallee(), "strings.Split", "strings.SplitAfter") {
+		return false
+	}
+	separator, ok := constantString(call.Call.Args[1])
+	return ok && separator != ""
+}
+
+// isProgramName reports whether the source is a use of os.Args.
+func isProgramName(source Source) bool {
+	load, ok := source.At.(*ssa.UnOp)
+	return ok && isArguments(load)
+}
+
+// isArguments reports whether v is os.Args.
+func isArguments(v ssa.Value) bool {
+	load, ok := v.(*ssa.UnOp)
+	if !ok {
+		return false
+	}
+	variable, ok := load.X.(*ssa.Global)
+	return ok && variable.Name() == "Args" && variable.Pkg.Pkg.Path() == "os"
+}
+
+// isLength reports whether v is the length of a value, which is never negative.
+func isLength(v ssa.Value) bool {
+	call, ok := v.(*ssa.Call)
+	if !ok {
+		return false
+	}
+	builtin, ok := call.Call.Value.(*ssa.Builtin)
+	return ok && builtin.Name() == "len"
+}
+
+// hasLength reports whether a length can fulfill all the tests.
+func hasLength(want []test) bool {
+	nums := numbersOf(types.Typ[types.Uint])
+	for _, t := range want {
+		n, exact := constant.Int64Val(constant.ToInt(t.value))
+		if !exact {
+			return true // possibly
+		}
+		nums = nums.and(numbersFor(t.op, n))
+	}
+	return len(nums) > 0
 }
 
 // hasElement reports whether the code makes the list or the map v with an element, or adds one.
@@ -1256,14 +1361,15 @@ func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
 	case *ssa.Field:
 		return is(x.X) || s.wideField(fieldOfValue(x), x, seen)
 	case *ssa.BinOp:
-		return (x.Op == token.ADD || x.Op == token.SUB) && isInteger(x.Type()) && (is(x.X) || is(x.Y))
+		number, _, ok := changedNumber(x)
+		return ok && !isLength(number) && is(number)
 	case *ssa.Extract:
 		switch tuple := x.Tuple.(type) {
 		case *ssa.Call:
 			if own := s.calleesOf(tuple); len(own) > 0 {
 				return s.wideResult(tuple, own, x.Index, seen)
 			}
-			return s.outsideCall(tuple) && s.from(tuple)
+			return s.outsideCall(tuple, is) && s.from(tuple)
 		case *ssa.Next:
 			iter, ok := tuple.Iter.(*ssa.Range)
 			return ok && x.Index > 0 && is(iter.X)
@@ -1281,7 +1387,7 @@ func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
 		if own := s.calleesOf(x); len(own) > 0 {
 			return s.wideResult(x, own, 0, seen)
 		}
-		return s.outsideCall(x) && s.from(x)
+		return s.outsideCall(x, is) && s.from(x)
 	case *ssa.UnOp:
 		if x.Op == token.ARROW {
 			return is(x.X)
@@ -1357,14 +1463,15 @@ func (s *sources) wideStore(place any, seen map[ssa.Value]bool) bool {
 var outsidePackages = []string{"os", "io", "bufio", "net", "time", "math/rand", "crypto/rand", "database/sql", "encoding", "flag", "syscall"}
 
 // outsideCall reports whether a function of a different package, or one that the package does not know, gives the results of the call.
-func (s *sources) outsideCall(call *ssa.Call) bool {
+// outside tells this about a value: the caller gives it, because an argument can depend on the call.
+func (s *sources) outsideCall(call *ssa.Call, outside func(ssa.Value) bool) bool {
 	if slices.ContainsFunc(call.Call.Args, isFromRequest) || call.Call.IsInvoke() && isFromRequest(call.Call.Value) {
 		return false // see isAboutRequest
 	}
 	named := engine.CalleeOf(&call.Call)
 	if call.Call.StaticCallee() == nil {
 		if named != nil && named.Pkg() != nil && named.Pkg().Path() == "context" {
-			return s.outside(call.Call.Value)
+			return outside(call.Call.Value)
 		}
 		return !s.r.prog.KnowsCallees(call)
 	}
@@ -1382,12 +1489,12 @@ func (s *sources) outsideCall(call *ssa.Call) bool {
 				return false
 			}
 		}
-		return s.outside(call.Call.Args[0])
+		return outside(call.Call.Args[0])
 	}
 	if named.Name() == "IsZero" {
 		return false
 	}
-	return slices.ContainsFunc(outsidePackages, func(outside string) bool { return path == outside || strings.HasPrefix(path, outside+"/") })
+	return slices.ContainsFunc(outsidePackages, func(from string) bool { return path == from || strings.HasPrefix(path, from+"/") })
 }
 
 // isFromRequest reports whether the code calculates v from an HTTP request.
@@ -1440,9 +1547,9 @@ func (s *sources) passable(instr ssa.Instruction) source {
 func (s *sources) wayTo(b *ssa.BasicBlock, calls *stack) costed {
 	fn := b.Parent()
 	found := give(Possible)
-	inner := &sources{r: s.r, active: make(map[asked]bool), level: s.level - 2, calls: calls}
+	inner := &sources{r: s.r, active: make(map[asked]bool), level: s.level - 2, calls: calls, brief: s.brief}
 	if b.Index != 0 {
-		if found.can = inner.getsTo(b); found.can == Possible {
+		if found.can, _ = inner.getsTo(b); found.can == Possible {
 			found.needs = inner.needs
 		}
 	}

@@ -335,8 +335,9 @@ func (s *server) handle(w http.ResponseWriter, r *http.Request) {
 func NewServer(on bool) *server { return &server{on: on} }
 
 func newServer(on bool) *server { return NewServer(on) }`},
-	{name: "waymode", rule: report.RuleRequestRace, code: asks + `
+	{name: "waymode", rule: report.RuleRequestRace, shows: "race", code: asks + `
 func demo() {
+	Mode = "write"
 	s := &server{mode: Mode}
 	http.HandleFunc("/", s.handle)
 	ask("GET", "/")
@@ -351,9 +352,10 @@ func (s *server) handle(w http.ResponseWriter, r *http.Request) {
 	if s.mode == "write" { s.n++ }
 }
 var Mode = "read"`},
-	{name: "wayhook", rule: report.RuleRequestRace, code: asks + `
+	{name: "wayhook", rule: report.RuleRequestRace, shows: "race", code: asks + `
 func demo() {
 	s := &server{}
+	s.SetHook(func() {})
 	http.HandleFunc("/", s.handle)
 	ask("GET", "/")
 }
@@ -367,8 +369,9 @@ func (s *server) handle(w http.ResponseWriter, r *http.Request) {
 	if s.hook != nil { s.n++ }
 }
 func (s *server) SetHook(f func()) { s.hook = f }`},
-	{name: "waycaller", rule: report.RuleRequestRace, code: asks + `
+	{name: "waycaller", rule: report.RuleRequestRace, shows: "race", code: asks + `
 func demo() {
+	On = true
 	s := &server{on: On}
 	http.HandleFunc("/", s.handle)
 	ask("GET", "/")
@@ -385,8 +388,9 @@ func (s *server) handle(w http.ResponseWriter, r *http.Request) {
 var On bool
 
 func (s *server) add() { s.n++ }`},
-	{name: "waycallers", rule: report.RuleRequestRace, code: asks + `
+	{name: "waycallers", rule: report.RuleRequestRace, shows: "race", code: asks + `
 func demo() {
+	On = true
 	s := &server{on: On}
 	http.HandleFunc("/", s.handle)
 	ask("GET", "/")
@@ -424,8 +428,9 @@ func (s *server) handle(w http.ResponseWriter, r *http.Request) {
 var On bool
 
 func (s *server) add() { s.n++ }`},
-	{name: "wayaroundoff", rule: report.RuleRequestRace, code: asks + `
+	{name: "wayaroundoff", rule: report.RuleRequestRace, shows: "race", code: asks + `
 func demo() {
+	On = true
 	s := &server{}
 	http.HandleFunc("/", around(On, s.handle))
 	ask("GET", "/")
@@ -449,8 +454,9 @@ func around(on bool, next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 `},
-	{name: "wayaroundtwo", rule: report.RuleRequestRace, code: asks + `
+	{name: "wayaroundtwo", rule: report.RuleRequestRace, shows: "race", code: asks + `
 func demo() {
+	On = true
 	s := &server{}
 	http.HandleFunc("/", around(true, around(On, s.handle)))
 	ask("GET", "/")
@@ -628,8 +634,9 @@ func (s *server) handle(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.m[Key(r)]; !ok { s.m[Key(r)] = 1 }
 }
 func Key(r *http.Request) string { return "a" }`},
-	{name: "waygoroutine", rule: report.RuleRequestRace, code: asks + `
+	{name: "waygoroutine", rule: report.RuleRequestRace, shows: "race", code: asks + `
 func demo() {
+	On = true
 	s := &server{on: On}
 	http.HandleFunc("/", s.handle)
 	ask("GET", "/")
@@ -732,8 +739,8 @@ func (s *server) handle(w http.ResponseWriter, r *http.Request) {
 	s.n++
 }
 `},
-	{name: "waygo", rule: report.RuleGoroutineRace, code: `
-func demo() { (&task{on: On}).run() }
+	{name: "waygo", rule: report.RuleGoroutineRace, shows: "race", code: `
+func demo() { On = true; (&task{on: On}).run() }
 
 type task struct{ on bool }
 
@@ -758,8 +765,8 @@ func (g *task) run() int {
 	return x
 }
 `},
-	{name: "waygotwo", rule: report.RuleGoroutineRace, code: `
-func demo() { (&task{on: On}).run() }
+	{name: "waygotwo", rule: report.RuleGoroutineRace, shows: "race", code: `
+func demo() { On = true; (&task{on: On}).run() }
 
 type task struct{ on bool }
 
@@ -774,8 +781,8 @@ func (g *task) run() {
 	}
 }
 `},
-	{name: "waygoloop", rule: report.RuleGoroutineRace, code: `
-func demo() { (&task{on: On}).run() }
+	{name: "waygoloop", rule: report.RuleGoroutineRace, shows: "race", code: `
+func demo() { On = true; (&task{on: On}).run() }
 
 type task struct{ on bool }
 
@@ -852,8 +859,8 @@ func run() int {
 	return x
 }
 `},
-	{name: "wayclose", rule: report.RuleCloseRace, code: `
-func demo() { (&task{on: On}).run() }
+	{name: "wayclose", rule: report.RuleCloseRace, shows: "race", code: `
+func demo() { On = true; (&task{on: On}).run() }
 
 type task struct{ on bool }
 
@@ -894,8 +901,8 @@ func (g *task) run() {
 	wg.Wait()
 }
 `},
-	{name: "waysendclosed", rule: report.RuleSendAfterClose, code: `
-func demo() { (&task{on: On}).run() }
+	{name: "waysendclosed", rule: report.RuleSendAfterClose, shows: "panic", code: `
+func demo() { On = true; (&task{on: On}).run() }
 
 type task struct{ on bool }
 
@@ -909,8 +916,8 @@ func (g *task) run() {
 	}
 }
 `},
-	{name: "waydoubleclose", rule: report.RuleDoubleClose, code: `
-func demo() { (&task{on: On}).run() }
+	{name: "waydoubleclose", rule: report.RuleDoubleClose, shows: "panic", code: `
+func demo() { On = true; (&task{on: On}).run() }
 
 type task struct{ on bool }
 
@@ -924,8 +931,18 @@ func (g *task) run() {
 	}
 }
 `},
-	{name: "wayput", rule: report.RulePoolUseAfterPut, code: `
-func demo() { (&task{on: On}).run() }
+	{name: "wayput", rule: report.RulePoolUseAfterPut, shows: "race", code: `
+func demo() {
+	On = true
+	g := &task{on: On}
+	var all sync.WaitGroup
+	for range 32 {
+		all.Go(func() {
+			for range 5000 { g.run() }
+		})
+	}
+	all.Wait()
+}
 
 type task struct{ on bool }
 

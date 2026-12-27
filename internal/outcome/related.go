@@ -38,6 +38,15 @@ func (s *sources) wayInto(from, to ssa.Instruction, stop func(ssa.Instruction) b
 		w.Start = After(from)
 	}
 	end := func(instr ssa.Instruction) bool { return instr == to }
+	fromStart := from == nil && stop == nil
+	if fromStart {
+		s.brief = true
+		can, _ := s.getsTo(to.Block())
+		if s.brief = false; can == Possible {
+			return nil, true
+		}
+		s.needs = nil
+	}
 	passed := s.relatedOf(to.Parent())
 	// The first walk takes each condition alone. It is much faster, because it has fewer places. A run that it finds can need two values of one
 	// state, but if it finds none, there is none.
@@ -50,8 +59,10 @@ func (s *sources) wayInto(from, to ssa.Instruction, stop func(ssa.Instruction) b
 		return open, found
 	}
 	s.needs = nil
-	if from == nil && stop == nil && s.getsTo(to.Block()) == Possible {
-		return nil, true
+	if fromStart {
+		if can, _ := s.getsTo(to.Block()); can == Possible {
+			return nil, true
+		}
 	}
 	s.needs = nil
 	return search(s.r, w, end, Steps[string]{
@@ -220,7 +231,7 @@ func (s *sources) condition(p *relations, cond ssa.Value, holds bool, earlier st
 	key := asked{v: cond, want: strconv.FormatBool(holds) + earlier, in: s.calls}
 	known, ok := s.known(key)
 	if !ok {
-		inner := &sources{r: s.r, active: make(map[asked]bool), level: s.level, calls: s.calls}
+		inner := &sources{r: s.r, active: make(map[asked]bool), level: s.level, calls: s.calls, brief: s.brief}
 		known = costed{source: inner.examine(p, cond, holds, earlier)}
 		known.low = inner.low
 		s.keep(key, known)

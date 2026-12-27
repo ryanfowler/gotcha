@@ -113,10 +113,20 @@ type memory struct {
 	known    map[string]*Known
 	answers  map[string]*ssa.Call // the first call of each term with opAnswer
 	endings  map[endingKey]*ending
-	// isInner is true for a search in a callee, which tells about a call on the way of a different search. Such a search does not start one
-	// more for each call that it finds: a function that calls itself has no end of them.
-	isInner bool
+	purpose  purpose
 }
+
+// purpose tells which search uses a memory.
+type purpose uint8
+
+const (
+	completeSearch purpose = iota
+	// innerSearch is a search in a callee, which tells about a call on the way of a different search. Such a search does not start one more for each
+	// call that it finds: a function that calls itself has no end of them.
+	innerSearch
+	// briefSearch is a search that does not examine if a function of the package can succeed; see Results.BriefDoubtAt.
+	briefSearch
+)
 
 func newMemory(outcomes *Results, s *shape) *memory {
 	m := &memory{shape: s, outcomes: outcomes, byKey: make(map[termKey]int), known: make(map[string]*Known), answers: make(map[string]*ssa.Call)}
@@ -126,16 +136,16 @@ func newMemory(outcomes *Results, s *shape) *memory {
 }
 
 // memoryOf returns a memory for a search in fn: the one that the last search used, if it was in the same function and no other search
-// uses the memory now. The caller must call keepMemory after the search. r can be nil. See memory.isInner.
-func (r *Results) memoryOf(fn *ssa.Function, isInner bool) *memory {
+// uses the memory now. The caller must call keepMemory after the search. r can be nil. See purpose.
+func (r *Results) memoryOf(fn *ssa.Function, purpose purpose) *memory {
 	s := r.shape(fn)
 	if r != nil {
-		if m := r.last.Swap(nil); m != nil && m.shape == s && m.isInner == isInner {
+		if m := r.last.Swap(nil); m != nil && m.shape == s && m.purpose == purpose {
 			return m
 		}
 	}
 	m := newMemory(r, s)
-	m.isInner = isInner
+	m.purpose = purpose
 	return m
 }
 

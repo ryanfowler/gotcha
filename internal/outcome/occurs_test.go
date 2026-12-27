@@ -17,7 +17,11 @@ func TestCanOccur(t *testing.T) {
 	t.Parallel()
 	const src = `package p
 
-import "os"
+import (
+	"flag"
+	"os"
+	"strings"
+)
 
 type cfg struct {
 	stored, off, unset, unused, dead bool
@@ -62,6 +66,40 @@ func Run() {
 	result()
 	resultOff()
 	constant(true)
+	words(os.Getenv("WORDS"))
+	numbers(len(os.Getenv("WORDS")), flag.NArg())
+}
+
+func words(text string) {
+	noArguments()
+	arguments()
+	list(text)
+	oneWord(text)
+	twoWords(text)
+	trimmed(text)
+}
+
+func numbers(size, n int) {
+	difference(n)
+	nextNumber(n)
+	nextSize(size)
+	previousSize(size)
+}
+
+func noArguments()          { if len(os.Args) == 0 { print() } }
+func arguments()            { if len(os.Args[1:]) == 0 { print() } }
+func list(text string)      { if len(strings.Split(text, " ")) == 0 { print() } }
+func oneWord(text string)   { if len(strings.Split(text, " ")) != 0 { print() } }
+func twoWords(text string)  { if len(strings.Split(text, " ")) == 2 { print() } }
+func difference(n int)      { if n-n == 1 { print() } }
+func nextNumber(n int)      { if n+1 == 5 { print() } }
+func nextSize(n int)        { if n+1 == 0 { print() } }
+func previousSize(n int)    { if n-1 == 0 { print() } }
+func trimmed(text string) {
+	for range 3 {
+		text = strings.TrimSpace(text)
+	}
+	if text == "a" { print() }
 }
 
 func stored(c *cfg)    { if c.stored { print() } }
@@ -84,6 +122,8 @@ func none() string     { return "" }
 	want := map[string]Possibility{
 		"stored": Possible, "off": Impossible, "unset": Impossible, "unused": Impossible, "dead": Impossible, "mode": Possible, "otherMode": Impossible,
 		"fromEnv": Possible, "argument": Impossible, "Param": Possible, "Field": Unclear, "constant": Possible, "result": Possible, "resultOff": Impossible,
+		"noArguments": Impossible, "arguments": Possible, "list": Impossible, "oneWord": Possible, "twoWords": Possible, "trimmed": Possible,
+		"difference": Unclear, "nextNumber": Possible, "nextSize": Impossible, "previousSize": Possible,
 	}
 	lines := sourceLines(src)
 	asked := 0
@@ -100,7 +140,12 @@ func none() string     { return "" }
 					continue
 				}
 				asked++
-				branch := fn.Blocks[0].Instrs[len(fn.Blocks[0].Instrs)-1].(*ssa.If)
+				var branch *ssa.If // the last one
+				for _, b := range fn.Blocks {
+					if last, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If); ok {
+						branch = last
+					}
+				}
 				got, sources := r.CanOccur(branch.Cond, true)
 				if got != can {
 					t.Errorf("%s: got %d, want %d", fn.Name(), got, can)

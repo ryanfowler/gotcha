@@ -66,7 +66,7 @@ type Results struct {
 	origins     sync.Map     // ssa.Value to []any; see originsOf
 	related     sync.Map     // *ssa.Function to *relations
 
-	doubts sync.Map // *ssa.BasicBlock to doubtOfBlock; see DoubtAt
+	doubts sync.Map // askedDoubt to doubtOfBlock; see DoubtAt
 }
 
 // branchInfo has what is the same for each way to a branch, and what does not depend on the functions that can fail.
@@ -388,35 +388,61 @@ func Doubt(fset *token.FileSet, open *Open) string {
 // DoubtAt returns the assumption with which a run of the function of instr gets to instr, or "" if one surely does. found is false if no run
 // does: then, instr is dead code.
 func (r *Results) DoubtAt(instr ssa.Instruction) (doubt string, found bool) {
-	d := r.doubtOf(instr.Block())
+	d := r.doubtOf(instr.Block(), false)
+	return d.text, d.found
+}
+
+// BriefDoubtAt is DoubtAt for a caller that asks about most of the code of a package. It needs much less time, because it examines one way
+// only, and does not examine if the functions of the package can succeed. Thus it can return a doubt for an instruction for which DoubtAt has
+// none. Its other answers are those of DoubtAt.
+func (r *Results) BriefDoubtAt(instr ssa.Instruction) (doubt string, found bool) {
+	d := r.doubtOf(instr.Block(), true)
 	return d.text, d.found
 }
 
 // NeedsAt returns the sources of the values that the way to instr needs. It is only for a way without a doubt; see DoubtAt.
 func (r *Results) NeedsAt(instr ssa.Instruction) []Source {
-	return r.doubtOf(instr.Block()).needs
+	return r.doubtOf(instr.Block(), false).needs
 }
 
-func (r *Results) doubtOf(b *ssa.BasicBlock) doubtOfBlock {
+func (r *Results) doubtOf(b *ssa.BasicBlock, isBrief bool) doubtOfBlock {
 	if b.Index == 0 {
 		return doubtOfBlock{found: true}
 	}
-	if known, ok := r.doubts.Load(b); ok {
+	key := askedDoubt{b, isBrief}
+	if known, ok := r.doubts.Load(key); ok {
 		return known.(doubtOfBlock)
 	}
 	// Each run to the block also gets to the block that dominates it.
 	var d doubtOfBlock
 	if around := b.Idom(); around != nil {
-		d = r.doubtOf(around)
+		d = r.doubtOf(around, isBrief)
 	}
 	if d.found && d.text == "" || b.Idom() == nil {
+		s := r.newSources()
 		var open *Open
-		if open, d.needs, d.found = r.WayInto(nil, b.Instrs[0], nil, nil); open != nil {
+		if s.brief = isBrief; isBrief {
+			var can Possibility
+			if can, open = s.getsTo(b); can == Impossible {
+				d = r.doubtOf(b, false)
+				r.doubts.Store(key, d)
+				return d
+			}
+			d.found = true
+		} else {
+			open, d.found = s.wayInto(nil, b.Instrs[0], nil, nil)
+		}
+		if d.needs = s.needs; open != nil {
 			d.text = Doubt(r.pass.Fset, open)
 		}
 	}
-	r.doubts.Store(b, d)
+	r.doubts.Store(key, d)
 	return d
+}
+
+type askedDoubt struct {
+	block   *ssa.BasicBlock
+	isBrief bool
 }
 
 type doubtOfBlock struct {
