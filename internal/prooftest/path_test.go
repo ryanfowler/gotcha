@@ -4358,3 +4358,33 @@ func TestPathsOccur(t *testing.T) {
 		})
 	}
 }
+
+// TestPanicWithUnknownDefer checks that a panic has no proof if the code of a different package can stop it.
+func TestPanicWithUnknownDefer(t *testing.T) {
+	clitest.Module(t, map[string]string{
+		"go.mod":       "module example.com/demo\n\ngo 1.25\n",
+		"safe/safe.go": "package safe\n\nfunc Catch() { recover() }\n",
+		"main.go": `package main
+
+import (
+	"os"
+	"path/filepath"
+
+	"example.com/demo/safe"
+)
+
+func main() {
+	defer safe.Catch()
+	filepath.Walk(os.Args[1], func(path string, info os.FileInfo, err error) error {
+		println(info.Size())
+		return nil
+	})
+}
+`,
+	})
+	findings := clitest.JSONReport(t, "--enable=leaks", "./...").Findings
+	if len(findings) != 1 || findings[0].Rule != report.RuleUncheckedWalkError || findings[0].Confidence == report.ConfidenceProven ||
+		len(findings[0].Assumptions) != 1 || findings[0].Assumptions[0] != "No deferred function stops the panic." {
+		t.Errorf("want one finding with an assumption about the panic, got %+v", findings)
+	}
+}

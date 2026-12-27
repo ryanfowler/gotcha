@@ -417,7 +417,8 @@
         "file": "scripts/fork_go_templates/main.go",
         "symbol": "cleanFork",
         "code": "if info.IsDir() || len(path) <= 10 {",
-        "why": "The script that copies the Go templates panics if the directory of the fork does not exist, although must has a message for the error."
+        "why": "The script that copies the Go templates panics if the directory of the fork does not exist, although must has a message for the error.",
+        "proven": true
       },
       {
         "rule": "unchecked-download",
@@ -687,14 +688,16 @@
         "file": "test/e2e/storage/drivers/csi.go",
         "symbol": "tryFunc",
         "code": "err = fmt.Errorf(\"%v\", recoverError)",
-        "why": "The function gives the error of a panic to the local variable err. After a panic it returns nil, so the caller never sees the failure."
+        "why": "The function gives the error of a panic to the local variable err. After a panic it returns nil, so the caller never sees the failure.",
+        "proven": true
       },
       {
         "rule": "lost-deferred-error",
         "file": "test/e2e/storage/utils/utils.go",
         "symbol": "TryFunc",
         "code": "err = fmt.Errorf(\"%v\", recoverError)",
-        "why": "The function gives the error of a panic to the local variable err. After a panic it returns nil, so the caller never sees the failure."
+        "why": "The function gives the error of a panic to the local variable err. After a panic it returns nil, so the caller never sees the failure.",
+        "proven": true
       },
       {
         "rule": "ended-context",

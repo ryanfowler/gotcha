@@ -175,7 +175,8 @@ func stopsPanic(c *inspect.Checker, fn *ssa.Function) (stops, known bool) {
 			return false // for example, the function that context.WithCancel gives
 		}
 		callees := c.Prog.Callees(deferred)
-		known = known && len(callees) > 0 && c.Prog.KnowsCallees(deferred)
+		known = known && len(callees) > 0 && c.Prog.KnowsCallees(deferred) &&
+			!slices.ContainsFunc(callees, func(fn *ssa.Function) bool { return len(fn.Blocks) == 0 }) // the code of a different package
 		return slices.ContainsFunc(callees, func(fn *ssa.Function) bool {
 			return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 				call, ok := instr.(ssa.CallInstruction)
