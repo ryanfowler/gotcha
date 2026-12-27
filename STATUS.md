@@ -28,6 +28,8 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Last independent measurement, default rules (f4f129a6) | 3 of 57 |
 | Last independent measurement, benchmark rules (f4f129a6) | 12 of 57 |
+| The same races as a development set, default rules (b062a84e) | 5 of 57 |
+| The same races as a development set, benchmark rules (b062a84e) | 12 of 57 |
 | Default findings in the reviewed projects | 306 |
 | Of these, in correct code | 7 |
 | Default findings that are `proven` | 87 |
@@ -512,8 +514,8 @@ The fix removes the report in all cases but one. The read of protected elements 
 a lock added one race of class `guard`. The rules `pool-put-after-failed-request`,
 `write-through-shallow-copy`, and `append-to-package-slice` added none.
 
-Do not use the misses of a new independent set to develop rules. Do not change the class or the lines of a
-case after a measurement.
+Do not use the misses of a new independent set to develop rules. Do not change the
+class or the lines of a case after a measurement.
 
 ```sh
 mkdir -p /tmp/gotcha-eval

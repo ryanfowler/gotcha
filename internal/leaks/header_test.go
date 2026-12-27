@@ -271,6 +271,44 @@ func GoodOther(a, b http.ResponseWriter) {
 	b.Header().Set("X-Name", "a")
 }
 
+func copyAll(w http.ResponseWriter, next func() (string, error)) error {
+	for {
+		_, err := next()
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			w.WriteHeader(400)
+			return err
+		}
+	}
+	return nil
+}
+
+// GoodOnlyFailure replies in the helper only if the helper also gives an error.
+func GoodOnlyFailure(w http.ResponseWriter, next func() (string, error)) {
+	if err := copyAll(w, next); err != nil {
+		return
+	}
+	w.Header().Set("X-Name", "a")
+}
+
+func replyAll(w http.ResponseWriter, next func() (string, error)) error {
+	if _, err := next(); err != nil {
+		w.WriteHeader(400)
+		return err
+	}
+	w.WriteHeader(202)
+	return nil
+}
+
+func BadBoth(w http.ResponseWriter, next func() (string, error)) {
+	if err := replyAll(w, next); err != nil {
+		return
+	}
+	w.Header().Set("X-Name", "a") // want "the client does not get this header: replyAll"
+}
+
 // Redirect of gin sends the header after the handler if the request is not a GET request.
 func GoodGinRedirect(c *gin.Context) {
 	c.Redirect(302, "/")

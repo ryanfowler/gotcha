@@ -28,8 +28,6 @@ import (
 	"github.com/ryanfowler/gotcha/internal/suite"
 )
 
-const cacheSchemaVersion = "gotcha-cache-v79"
-
 const (
 	factsFileMagic = "GTFA"
 	typesFileMagic = "GTTY"
@@ -169,7 +167,7 @@ func openCache(dir string, s *suite.Suite, tags string, loadStart time.Time) *di
 	resultSchema := schemaFingerprint(reflect.TypeFor[pkgResult]())
 	factSchema := factSchemaFingerprint(s)
 	hash := func(kind, schema string, key []string) string {
-		return hashParts(slices.Concat([]string{cacheSchemaVersion, kind, schema, program, string(goEnv), tags}, key))
+		return hashParts(slices.Concat([]string{kind, schema, program, string(goEnv), tags}, key))
 	}
 	return &diskCache{
 		dir:            dir,
