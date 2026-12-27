@@ -211,7 +211,7 @@ func failingReturn(c *inspect.Checker, deferred *ssa.Defer, i int, variable *typ
 	var failures []ssa.Instruction
 	for _, b := range fn.Blocks {
 		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && b != fn.Recover &&
-			(results.At(last) == variable || returnedVariable(c, ret, last) == variable) && isFailure(engine.ReturnedValue(ret, last), ret) {
+			(results.At(last) == variable || returnedVariable(c, ret, last) == variable) && isFailure(c, engine.ReturnedValue(ret, last), ret) {
 			failures = append(failures, ret)
 		}
 		for _, instr := range b.Instrs {
@@ -440,8 +440,8 @@ func returnedVariable(c *inspect.Checker, ret *ssa.Return, i int) (variable type
 }
 
 // isFailure reports whether the error v is surely not nil at ret: the code makes it there, or examined it before.
-func isFailure(v ssa.Value, ret *ssa.Return) bool {
-	if inspect.IsNewError(v) || inspect.IsDefinitelyNonNil(v) {
+func isFailure(c *inspect.Checker, v ssa.Value, ret *ssa.Return) bool {
+	if isMadeError(v) || isFixedError(c, v) {
 		return true
 	}
 	failed := false
@@ -452,4 +452,22 @@ func isFailure(v ssa.Value, ret *ssa.Return) bool {
 		}
 	})
 	return failed
+}
+
+// isMadeError reports whether v is an error that the code makes, so it is not nil.
+func isMadeError(v ssa.Value) bool { return inspect.IsNewError(v) || inspect.IsDefinitelyNonNil(v) }
+
+// isFixedError reports whether v is a package variable that always has an error, such as var errClosed = errors.New("closed"). By
+// convention, other packages do not change a variable with a name such as ErrClosed.
+func isFixedError(c *inspect.Checker, v ssa.Value) bool {
+	global := engine.ErrorGlobal(v)
+	if global == nil {
+		return false
+	}
+	isSentinel := engine.SentinelError(v) != nil
+	if global.Pkg != v.Parent().Pkg {
+		return isSentinel
+	}
+	values, known := c.Prog.ValuesOf(v)
+	return (known || isSentinel) && !slices.ContainsFunc(values, func(value ssa.Value) bool { return !isMadeError(value) })
 }

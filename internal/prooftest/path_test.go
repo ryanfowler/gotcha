@@ -6238,6 +6238,51 @@ func read(name string) (err error) {
 	return nil
 }
 `},
+	// The package variable always has an error.
+	{name: "deferredfixed", rule: report.RuleDeferredNilError, shows: "panic", code: `
+var errCanceled = errors.New("canceled")
+
+func demo() {
+	canceled := make(chan struct{})
+	close(canceled)
+	run(canceled)
+}
+
+func done(err error) {
+	if err == nil {
+		panic("the work stopped, but the error is nil")
+	}
+}
+
+func run(canceled chan struct{}) (err error) {
+	defer done(err)
+	select {
+	case <-canceled:
+		return errCanceled
+	default:
+	}
+	_, err = os.ReadFile("x")
+	return err
+}
+`},
+	{name: "deferredsometimes", rule: report.RuleDeferredNilError, code: `
+var errStart = start()
+
+func start() error { return nil }
+
+func demo() { run(true) }
+
+func done(err error) { fmt.Println(err) }
+
+func run(stopped bool) (err error) {
+	defer done(err)
+	if stopped {
+		return errStart
+	}
+	err = errStart
+	return err
+}
+`},
 	// The function can end the program, but only if the system fails. The code uses its result, so it returns in some run.
 	{name: "usedresult", rule: report.RuleDeferredNilError, shows: "panic", code: `
 type client struct{ dir string }
