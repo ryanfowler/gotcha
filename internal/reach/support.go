@@ -118,7 +118,7 @@ func (p *Program) supported(c *claim.Claim) (overlap, bool) {
 						client, g = x, u
 					}
 					found = true
-					withClient = overlap{evidence: claim.Support, use: u.run(p), change: x.run(p), open: []string{assumesClient(client, g)}, element: u.element()}
+					withClient = overlap{evidence: claim.Support, use: u.run(p), change: x.run(p), open: []string{assumesClient(client, g)}, element: u.element() || x.element()}
 					continue
 				}
 				if u.other(x) && !p.runners().follows(u, x, x.goroutine && !p.loops[u.fn]) && !p.runners().follows(x, u, false) {

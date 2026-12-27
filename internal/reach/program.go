@@ -672,7 +672,7 @@ func (p *Program) findEarly() {
 // findSetup finds the functions that the code calls before it can have requests. It
 // starts from the functions that no known code calls or starts, such as main.
 func (p *Program) findSetup() {
-	called := make(map[string]bool)
+	called, entries := make(map[string]bool), make(map[string]bool)
 	for _, calls := range p.calls {
 		for _, c := range calls {
 			callee, _ := p.target(c)
@@ -680,7 +680,7 @@ func (p *Program) findSetup() {
 		}
 	}
 	for _, e := range p.entries {
-		called[e.Func] = true
+		called[e.Func], entries[e.Func] = true, true
 	}
 	var work []string
 	for fn := range p.calls {
@@ -692,7 +692,8 @@ func (p *Program) findSetup() {
 		fn := work[i]
 		for _, c := range p.calls[fn] {
 			callee, _ := p.target(c)
-			if callee != "" && !c.Async && !p.setup[callee] {
+			// The code that makes a function literal for a handler or a goroutine, such as a middleware, does not run it.
+			if callee != "" && !c.Async && !(c.Kept && entries[callee]) && !p.setup[callee] {
 				p.setup[callee] = true
 				work = append(work, callee)
 			}

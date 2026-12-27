@@ -1774,6 +1774,52 @@ func main() {
 	checkSymbols(t, "lazy-init-race", "(*second).handle")
 }
 
+// TestLazyInitInMiddleware tests a field that only a handler sets. The setup code makes the handler, a function literal, and runs only the
+// literal of the second object.
+func TestLazyInitInMiddleware(t *testing.T) {
+	clitest.Module(t, map[string]string{
+		"main.go": `package main
+
+import "net/http"
+
+type names struct{ cache *int }
+
+func (n *names) find() {
+	if n.cache == nil {
+		n.cache = new(int)
+	}
+}
+
+type ready struct{ cache *int }
+
+func (r *ready) find() {
+	if r.cache == nil {
+		r.cache = new(int)
+	}
+}
+
+func wrap(n *names) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n.find()
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func main() {
+	http.Handle("/names", wrap(&names{})(http.NotFoundHandler()))
+	r := &ready{}
+	h := func(http.ResponseWriter, *http.Request) { r.find() }
+	h(nil, nil)
+	http.HandleFunc("/ready", h)
+	http.ListenAndServe("localhost:0", nil)
+}
+`,
+	})
+	checkSymbols(t, "lazy-init-race", "(*names).find")
+}
+
 // checkSymbols runs one rule and compares the functions of the findings with want.
 func checkSymbols(t *testing.T, rule string, want ...string) {
 	t.Helper()

@@ -28,7 +28,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Last independent measurement, default rules (f4f129a6) | 3 of 57 |
 | Last independent measurement, benchmark rules (f4f129a6) | 12 of 57 |
-| The same races as a development set, default rules (b062a84e) | 5 of 57 |
+| The same races as a development set, default rules (5e6b1e4a) | 7 of 57 |
 | The same races as a development set, benchmark rules (b062a84e) | 12 of 57 |
 | Default findings in the reviewed projects | 307 |
 | Of these, in correct code | 7 |
