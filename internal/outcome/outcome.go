@@ -73,6 +73,7 @@ type Results struct {
 	callers     map[*ssa.Function][]*ssa.Function // see callersOf
 	dynamic     map[string][]*ssa.Function        // the functions that call an interface or a function value; see dynamicKey
 	origins     sync.Map                          // ssa.Value to []any; see originsOf
+	premises    sync.Map                          // *ssa.BasicBlock to []premise; see around
 	related     sync.Map                          // *ssa.Function to *relations
 	states      sync.Map                          // *ssa.Call to []any; see stateOf
 	withErrors  sync.Map                          // *ssa.Function to *relations; see relatedWithErrors
