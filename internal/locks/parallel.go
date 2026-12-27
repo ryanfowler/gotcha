@@ -38,6 +38,15 @@ type schedule struct {
 	invokes map[string]bool
 	// runs keeps the results of onlyRun.
 	runs map[*ssa.Function]onlyRunResult
+	// allRoots caches the roots for each function.
+	allRoots map[*ssa.Function][]root
+	// inheritedLocks caches the inherited locks for each function.
+	inheritedLocks map[*ssa.Function][]inheritedLock
+}
+
+type inheritedLock struct {
+	starter *ssa.Function
+	key     engine.LockKey
 }
 
 // root is a place where a run of the package begins.
@@ -59,9 +68,11 @@ func newSchedule(funcs []*lockset.FuncInfo) *schedule {
 
 		goInvokes: make(map[string]bool),
 		taken:     make(map[*ssa.Function]bool),
-		values:    make(map[types.Object]bool),
-		invokes:   make(map[string]bool),
-		runs:      make(map[*ssa.Function]onlyRunResult),
+		values:         make(map[types.Object]bool),
+		invokes:        make(map[string]bool),
+		runs:           make(map[*ssa.Function]onlyRunResult),
+		allRoots:       make(map[*ssa.Function][]root),
+		inheritedLocks: make(map[*ssa.Function][]inheritedLock),
 	}
 	for _, fi := range funcs {
 		s.infos[fi.Fn] = fi
@@ -188,9 +199,9 @@ func (s *schedule) above(at ssa.Instruction, visit func(fn *ssa.Function, at ssa
 		// Other code gets the closure from its parent, and can call it
 		// during the run of the parent.
 		if fn.Parent() != nil && len(s.callers[fn]) == 0 && len(s.starts[fn]) == 0 && !keptInField(fn) {
-			for _, b := range fn.Parent().Blocks {
-				for _, instr := range b.Instrs {
-					if mc, ok := instr.(*ssa.MakeClosure); ok && mc.Fn == fn {
+			if refs := fn.Referrers(); refs != nil {
+				for _, ref := range *refs {
+					if mc, ok := ref.(*ssa.MakeClosure); ok && mc.Fn == fn && mc.Parent() == fn.Parent() {
 						walk(mc)
 					}
 				}
@@ -200,6 +211,40 @@ func (s *schedule) above(at ssa.Instruction, visit func(fn *ssa.Function, at ssa
 	walk(at)
 }
 
+// aboveFuncs calls visit once for start and for each function that runs start
+// as part of its own run.
+func (s *schedule) aboveFuncs(start *ssa.Function, visit func(fn *ssa.Function)) {
+	seen := make(map[*ssa.Function]bool)
+	var walk func(fn *ssa.Function)
+	walk = func(fn *ssa.Function) {
+		if seen[fn] {
+			return
+		}
+		seen[fn] = true
+		visit(fn)
+		for _, site := range s.callers[fn] {
+			walk(site.Caller)
+		}
+		if fn.Parent() != nil && len(s.callers[fn]) == 0 && len(s.starts[fn]) == 0 && !keptInField(fn) && hasMakeClosure(fn) {
+			walk(fn.Parent())
+		}
+	}
+	walk(start)
+}
+
+func hasMakeClosure(fn *ssa.Function) bool {
+	refs := fn.Referrers()
+	if refs == nil {
+		return false
+	}
+	for _, ref := range *refs {
+		if mc, ok := ref.(*ssa.MakeClosure); ok && mc.Fn == fn && mc.Parent() == fn.Parent() {
+			return true
+		}
+	}
+	return false
+}
+
 // anyRoot and fromOutside select the roots that a function wants.
 func anyRoot(root) bool       { return true }
 func fromOutside(r root) bool { return !r.started }
@@ -207,18 +252,28 @@ func fromOutside(r root) bool { return !r.started }
 // roots returns the places where the runs that execute at can begin, and
 // that want accepts.
 func (s *schedule) roots(at ssa.Instruction, want func(root) bool) []root {
+	fn := at.Parent()
+	all, ok := s.allRoots[fn]
+	if !ok {
+		s.aboveFuncs(fn, func(caller *ssa.Function) {
+			for _, r := range [2]root{{caller, true}, {caller, false}} {
+				if r.started && len(s.starts[caller]) == 0 || !r.started && !s.calledFromOutside(caller) {
+					continue
+				}
+				r.fn = s.serialized(r.fn)
+				if !slices.Contains(all, r) {
+					all = append(all, r)
+				}
+			}
+		})
+		s.allRoots[fn] = all
+	}
 	var out []root
-	s.above(at, func(fn *ssa.Function, _ ssa.Instruction) {
-		for _, r := range []root{{fn, true}, {fn, false}} {
-			if r.started && len(s.starts[fn]) == 0 || !r.started && !s.calledFromOutside(fn) {
-				continue
-			}
-			r.fn = s.serialized(r.fn)
-			if want(r) && !slices.Contains(out, r) {
-				out = append(out, r)
-			}
+	for _, r := range all {
+		if want(r) {
+			out = append(out, r)
 		}
-	})
+	}
 	return out
 }
 
@@ -503,25 +558,32 @@ func (s *schedule) inherited(fn *ssa.Function, visit func(starter *ssa.Function,
 	if len(fn.Blocks) == 0 || len(fn.Blocks[0].Instrs) == 0 {
 		return
 	}
-	s.above(fn.Blocks[0].Instrs[0], func(fn *ssa.Function, _ ssa.Instruction) {
-		for _, start := range s.starts[fn] {
-			fi := s.infos[start.Caller]
-			if fi == nil {
-				continue
-			}
-			held, _, _ := fi.Entry.Extend(start.Held)
-			for _, wait := range fi.Calls {
-				callee := wait.Instr.Common().StaticCallee()
-				if callee == nil || callee.Name() != "Wait" || !engine.MayPrecede(start.Instr, wait.Instr, nil) {
+	cached, ok := s.inheritedLocks[fn]
+	if !ok {
+		s.aboveFuncs(fn, func(caller *ssa.Function) {
+			for _, start := range s.starts[caller] {
+				fi := s.infos[start.Caller]
+				if fi == nil {
 					continue
 				}
-				still, _, _ := fi.Entry.Extend(wait.Held)
-				for k := range held {
-					if still[k] != facts.LockNone {
-						visit(start.Caller, k)
+				held, _, _ := fi.Entry.Extend(start.Held)
+				for _, wait := range fi.Calls {
+					callee := wait.Instr.Common().StaticCallee()
+					if callee == nil || callee.Name() != "Wait" || !engine.MayPrecede(start.Instr, wait.Instr, nil) {
+						continue
+					}
+					still, _, _ := fi.Entry.Extend(wait.Held)
+					for k := range held {
+						if still[k] != facts.LockNone {
+							cached = append(cached, inheritedLock{start.Caller, k})
+						}
 					}
 				}
 			}
-		}
-	})
+		})
+		s.inheritedLocks[fn] = cached
+	}
+	for _, lock := range cached {
+		visit(lock.starter, lock.key)
+	}
 }
