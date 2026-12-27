@@ -11,13 +11,17 @@ import (
 )
 
 // responses has functions that send a request. The comment of each function tells the confidence of its finding: proven, likely, or
-// none.
+// none. For "likely, released", the function keeps no connection. After a colon, there is a part of the only assumption.
 const responses = `package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"time"
 )
@@ -28,7 +32,462 @@ var functions = map[string]func(string){
 	"discard": discard, "status": status, "ownClient": ownClient, "helper": helper, "readAll": readAll, "decode": decode, "anyMethod": anyMethod,
 	"timeLimit": timeLimit, "background": background, "anyContext": anyContext, "canceled": canceled, "noContent": noContent, "closed": closed,
 	"headed": headed, "labeled": labeled, "canceledLoop": canceledLoop, "retried": retried, "closedLoop": closedLoop,
-	"closedFirst": closedFirst,
+	"closedFirst": closedFirst, "ownTransport": ownTransport, "clonedTransport": clonedTransport, "literalDial": literalDial,
+	"closedDial": closedDial, "canceledTransport": canceledTransport, "givenTransport": givenTransport, "zeroLimit": zeroLimit,
+	"anyLimit": anyLimit, "limitInLiteral": limitInLiteral, "limitThroughCopy": limitThroughCopy, "changedByHelper": changedByHelper,
+	"inField": inField, "limitedField": limitedField, "lateField": lateField, "embeddedValue": embeddedValue, "limitedValue": limitedValue,
+	"addressField": addressField, "convertedField": convertedField, "exportedField": exportedField, "givenField": givenField,
+	"variable": variable, "limitedVariable": limitedVariable, "changedVariable": changedVariable, "choice": choice,
+	"requestHelper": requestHelper, "requestHelperAny": requestHelperAny, "canceledHelper": canceledHelper,
+	"canceledTwice": canceledTwice, "headHelper": headHelper, "mixedHelper": mixedHelper, "unreadPath": unreadPath,
+	"readBefore": readBefore, "requestCancel": requestCancel, "lateDefer": lateDefer, "readFailure": readFailure, "copyDiscard": copyDiscard, "copyBuffer": copyBuffer,
+	"copyFails": copyFails, "copyChecked": copyChecked, "readPart": readPart, "decodeLarge": decodeLarge, "readLine": readLine,
+	"readOneOfTwo": readOneOfTwo, "readChoice": readChoice, "readInHelper": readInHelper, "readInBranch": readInBranch,
+}
+
+func ownTransport(url string) { // proven
+	client := &http.Client{Transport: &http.Transport{MaxIdleConns: 1, IdleConnTimeout: time.Second}}
+	_, _ = client.Get(url)
+}
+
+func clonedTransport(url string) { // likely: over the network
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	client := http.Client{Transport: transport}
+	_, _ = client.Get(url)
+}
+
+func literalDial(url string) { // likely: over the network
+	client := &http.Client{Transport: &http.Transport{Dial: func(network, addr string) (net.Conn, error) {
+		return net.Dial(network, addr)
+	}}}
+	_, _ = client.Get(url)
+}
+
+func closedDial(url string) { // likely, released: over the network
+	var conn net.Conn
+	client := &http.Client{Transport: &http.Transport{Dial: func(network, addr string) (c net.Conn, err error) {
+		conn, err = net.Dial(network, addr)
+		return conn, err
+	}}}
+	_, _ = client.Get(url)
+	conn.Close()
+}
+
+func canceledTransport(url string) { // likely, released: over the network
+	transport := &http.Transport{}
+	client := &http.Client{Transport: transport}
+	req, _ := http.NewRequest("GET", url, nil)
+	_, _ = client.Do(req)
+	transport.CancelRequest(req)
+}
+
+func givenTransport(url string) {
+	var conn net.Conn
+	sendOver(&http.Transport{Dial: func(network, addr string) (c net.Conn, err error) {
+		conn, err = net.Dial(network, addr)
+		return conn, err
+	}}, url)
+	conn.Close()
+}
+
+func sendOver(transport *http.Transport, url string) { // likely: over the network
+	client := &http.Client{Transport: transport}
+	_, _ = client.Get(url)
+}
+
+func zeroLimit(url string) { // proven
+	client := &http.Client{Timeout: 0, Transport: nil}
+	_, _ = client.Get(url)
+}
+
+var limit = 100 * time.Millisecond
+
+func anyLimit(url string) { // likely, released: over the network
+	client := &http.Client{Timeout: limit}
+	_, _ = client.Get(url)
+}
+
+func limitInLiteral(url string) { // likely, released: before the time limit
+	client := &http.Client{}
+	func() { client.Timeout = 100 * time.Millisecond }()
+	_, _ = client.Get(url)
+}
+
+func limitThroughCopy(url string) { // likely, released: before the time limit
+	client := &http.Client{}
+	client2 := http.Client{Timeout: 100 * time.Millisecond}
+	*client = client2
+	_, _ = client.Get(url)
+}
+
+func setLimit(client *http.Client) { client.Timeout = 100 * time.Millisecond }
+
+func changedByHelper(url string) { // likely, released: over the network
+	client := &http.Client{}
+	setLimit(client)
+	_, _ = client.Get(url)
+}
+
+type api struct{ client *http.Client }
+
+func newAPI() *api { return &api{client: &http.Client{}} }
+
+func inField(url string) { // proven
+	if a := newAPI(); a.client != nil {
+		_, _ = a.client.Get(url)
+	}
+}
+
+type limitedAPI struct{ client *http.Client }
+
+func newLimitedAPI() *limitedAPI { return &limitedAPI{&http.Client{Timeout: 100 * time.Millisecond}} }
+
+func limitedField(url string) { // likely, released: before the time limit
+	_, _ = newLimitedAPI().client.Get(url)
+}
+
+type lateAPI struct{ client *http.Client }
+
+func (a *lateAPI) limit() { a.client.Timeout = 100 * time.Millisecond }
+
+func lateField(url string) { // likely, released: before the time limit
+	a := &lateAPI{client: &http.Client{}}
+	a.limit()
+	_, _ = a.client.Get(url)
+}
+
+type valueAPI struct{ client http.Client }
+
+func embeddedValue(url string) { // proven
+	a := &valueAPI{}
+	_, _ = a.client.Get(url)
+}
+
+type limitedValueAPI struct{ client http.Client }
+
+func limitedValue(url string) { // likely, released: before the time limit
+	a := &limitedValueAPI{client: http.Client{Timeout: 100 * time.Millisecond}}
+	_, _ = a.client.Get(url)
+}
+
+type addressAPI struct{ client http.Client }
+
+func addressField(url string) { // likely, released: over the network
+	a := &addressAPI{}
+	setLimit(&a.client)
+	_, _ = a.client.Get(url)
+}
+
+type fromAPI struct{ client *http.Client }
+
+type toAPI struct{ client *http.Client }
+
+func convertedField(url string) { // likely, released: over the network
+	a := &toAPI{client: &http.Client{}}
+	from := struct{ client *http.Client }{&http.Client{Timeout: 100 * time.Millisecond}}
+	*a = toAPI(from)
+	_, _ = a.client.Get(url)
+}
+
+type exportedAPI struct{ Client *http.Client }
+
+func exportedField(url string) { // likely: over the network
+	a := &exportedAPI{Client: &http.Client{}}
+	_, _ = a.Client.Get(url)
+}
+
+type givenAPI struct{ client *http.Client }
+
+func newGiven(client *http.Client) *givenAPI { return &givenAPI{client} }
+
+func givenField(url string) { // likely, released: over the network
+	a := newGiven(&http.Client{Timeout: 100 * time.Millisecond})
+	_, _ = a.client.Get(url)
+}
+
+var shared = &http.Client{Transport: &http.Transport{}}
+
+func variable(url string) { // proven
+	_, _ = shared.Get(url)
+}
+
+var sharedLimited = http.Client{Timeout: 100 * time.Millisecond}
+
+func limitedVariable(url string) { // likely, released: before the time limit
+	_, _ = sharedLimited.Get(url)
+}
+
+var sharedChanged = &http.Client{}
+
+func init() { sharedChanged = &http.Client{Timeout: 100 * time.Millisecond} }
+
+func changedVariable(url string) { // likely, released: before the time limit
+	_, _ = sharedChanged.Get(url)
+}
+
+func choice(url string) { // likely: over the network
+	client := http.DefaultClient
+	if len(url) > 3 {
+		client = &http.Client{}
+	}
+	_, _ = client.Get(url)
+}
+
+func do(req *http.Request) (*http.Response, error) {
+	req.Header.Set("X-Label", "1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+func do2(req *http.Request, label string) (*http.Response, error) { return do(req) }
+
+func requestHelper(url string) { // proven
+	req, _ := http.NewRequest("GET", url, nil)
+	_, _ = do2(req, "a")
+}
+
+func requestHelperAny(url string) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sendWith2(ctx, url)
+}
+
+func sendWith2(ctx context.Context, url string) { // likely: context of the request
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	_, _ = do2(req, "a")
+}
+
+func canceledHelper(url string) { // none
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	_, _ = do2(req, "a")
+}
+
+// The helper sends a different request.
+func detached(req *http.Request) (*http.Response, error) {
+	return http.DefaultClient.Do(req.WithContext(context.WithoutCancel(req.Context())))
+}
+
+func canceledTwice(url string) { // likely
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	_, _ = detached(req)
+}
+
+var askMethod = "HEAD"
+
+func ask(req *http.Request) (*http.Response, error) {
+	req.Method = askMethod
+	return http.DefaultClient.Do(req)
+}
+
+func askThrough(req *http.Request) (*http.Response, error) { return ask(req) }
+
+func headHelper(url string) { // likely, released: not HEAD
+	req, _ := http.NewRequest("GET", url, nil)
+	_, _ = askThrough(req)
+}
+
+func either(req, other *http.Request) (*http.Response, error) {
+	if req.Host == "" {
+		return http.DefaultClient.Do(req)
+	}
+	return http.DefaultClient.Do(other)
+}
+
+func mixedHelper(url string) { // likely
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	other, _ := http.NewRequest("GET", url, nil)
+	_, _ = either(req, other)
+}
+
+// The code reads the body only for one status.
+func unreadPath(url string) { // proven
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	if resp.StatusCode == http.StatusTeapot {
+		io.ReadAll(resp.Body)
+	}
+	println(resp.Status)
+}
+
+// The function literal captures the variable of the response.
+func lateDefer(url string) { // proven
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	if resp.StatusCode < 100 || resp.StatusCode >= 200 {
+		return
+	}
+	if _, err := io.ReadAll(resp.Body); err != nil {
+		return
+	}
+	defer func() { resp.Body.Close() }()
+}
+
+// The connection of a response that ends too early is closed.
+func readFailure(url string) { // none
+	resp, err := http.Get(url + "/short")
+	if err != nil {
+		return
+	}
+	if _, err := io.ReadAll(resp.Body); err != nil {
+		return
+	}
+	resp.Body.Close()
+}
+
+func copyDiscard(url string) { // none
+	resp, err := http.Get(url + "/large")
+	if err == nil {
+		io.Copy(io.Discard, resp.Body)
+	}
+}
+
+func copyBuffer(url string) { // none
+	resp, err := http.Get(url + "/large")
+	if err == nil {
+		var data bytes.Buffer
+		io.Copy(&data, resp.Body)
+	}
+}
+
+type full struct{}
+
+func (full) Write([]byte) (int, error) { return 0, errors.New("full") }
+
+func copyFails(url string) { // likely: to its end
+	resp, err := http.Get(url + "/large")
+	if err != nil {
+		return
+	}
+	if _, err := io.Copy(full{}, resp.Body); err != nil {
+		return
+	}
+	resp.Body.Close()
+}
+
+// The failure of the writer closes the body.
+func copyChecked(url string) { // none
+	resp, err := http.Get(url + "/large")
+	if err != nil {
+		return
+	}
+	if _, err := io.Copy(full{}, resp.Body); err != nil {
+		resp.Body.Close()
+	}
+}
+
+func readPart(url string) { // likely: to its end
+	resp, err := http.Get(url + "/large")
+	if err == nil {
+		io.ReadAll(io.LimitReader(resp.Body, 10))
+	}
+}
+
+func decodeLarge(url string) { // likely: to its end
+	resp, err := http.Get(url + "/large")
+	if err == nil {
+		var v any
+		json.NewDecoder(resp.Body).Decode(&v)
+	}
+}
+
+func readLine(url string) { // likely: to its end
+	resp, err := http.Get(url + "/large")
+	if err == nil {
+		bufio.NewReader(resp.Body).ReadString('\n')
+	}
+}
+
+func readOneOfTwo(url string) { // proven
+	first, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	defer first.Body.Close()
+	second, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	io.ReadAll(first.Body)
+	println(second.Status)
+}
+
+func readChoice(url string) { // likely
+	first, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	defer first.Body.Close()
+	second, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	body := first.Body
+	if len(url) > 1000 {
+		body = second.Body
+	}
+	io.ReadAll(body)
+}
+
+// The helper gives a response without a connection.
+func getRead(url string) (*http.Response, error) {
+	resp, err := http.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	io.ReadAll(resp.Body)
+	return resp, nil
+}
+
+func readInHelper(url string) { // none
+	resp, err := getRead(url)
+	if err == nil {
+		println(resp.Status)
+	}
+}
+
+// Only one status has a complete read.
+func readInBranch(url string) { // proven
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		io.ReadAll(resp.Body)
+		return
+	}
+	println(resp.Status)
+}
+
+func readBefore(url string) { // none
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	io.ReadAll(resp.Body)
+	if resp.StatusCode == http.StatusTeapot {
+		println(resp.Status)
+	}
+}
+
+func requestCancel(url string) { // likely, released: context of the request
+	req, _ := http.NewRequest("GET", url, nil)
+	stop := make(chan struct{})
+	req.Cancel = stop
+	_, _ = http.DefaultClient.Do(req)
+	close(stop)
 }
 
 func discard(url string) { _, _ = http.Get(url) } // proven
@@ -65,7 +524,7 @@ func background(url string) { // proven
 	_, _ = http.DefaultClient.Do(req)
 }
 
-func readAll(url string) { // likely
+func readAll(url string) { // none
 	resp, err := http.Get(url)
 	if err != nil {
 		return
@@ -89,7 +548,7 @@ func send(method, url string) { // likely
 	_, _ = http.DefaultClient.Do(req)
 }
 
-func timeLimit(url string) { // likely
+func timeLimit(url string) { // likely, released: before the time limit
 	client := &http.Client{Timeout: 100 * time.Millisecond}
 	_, _ = client.Get(url)
 }
@@ -203,42 +662,60 @@ func closedFirst(url string) { // likely
 }
 `
 
-// responseRun prints the names of the functions that keep connections.
+// responseRun prints the names of the functions that keep connections. Each function has its own server, which counts them.
 const responseRun = `package main
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
 func TestConnections(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/none" {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		fmt.Fprintln(w, "{}")
-	}))
 	for name, f := range functions {
-		before := runtime.NumGoroutine()
-		for range 10 {
-			f(server.URL)
-		}
-		kept := 0
-		for range 20 {
-			time.Sleep(20 * time.Millisecond)
-			http.DefaultClient.CloseIdleConnections()
-			if kept = runtime.NumGoroutine() - before; kept <= 0 {
-				break
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var kept atomic.Int32
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/none":
+					w.WriteHeader(http.StatusNoContent)
+					return
+				case "/short":
+					w.Header().Set("Content-Length", "1000")
+				}
+				fmt.Fprintln(w, "{}")
+				if r.URL.Path == "/large" {
+					w.Write(make([]byte, 1<<20))
+				}
+			}))
+			server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+				switch state {
+				case http.StateNew:
+					kept.Add(1)
+				case http.StateClosed:
+					kept.Add(-1)
+				}
 			}
-		}
-		if kept >= 10 {
-			fmt.Println("KEEPS", name)
-		}
+			server.Start()
+			for range 10 {
+				f(server.URL)
+			}
+			for range 100 {
+				time.Sleep(20 * time.Millisecond)
+				http.DefaultClient.CloseIdleConnections()
+				if kept.Load() <= 0 {
+					return
+				}
+			}
+			if kept.Load() >= 10 {
+				fmt.Println("KEEPS", name)
+			}
+		})
 	}
 }
 `
@@ -247,24 +724,29 @@ func TestConnections(t *testing.T) {
 // keeps a connection for each call, and a function without a finding keeps none.
 func TestResponsesKeepConnections(t *testing.T) {
 	clitest.Module(t, map[string]string{"main.go": responses, "main_test.go": responseRun})
-	out, err := exec.Command("go", "test", "-count=1", "-v", ".").CombinedOutput()
+	out, err := exec.Command("go", "test", "-count=1", "-parallel=32", "-v", ".").CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	confidence := make(map[string]string) // by the name of the function
+	findings := make(map[string]report.Finding) // by the name of the function
 	for _, f := range clitest.JSONReport(t, "--enable=http-body-leak", ".").Findings {
-		confidence[f.Struct] = f.Confidence
+		findings[f.Struct] = f
 	}
 	for line := range strings.Lines(responses) {
 		decl, want, ok := strings.Cut(line, " // ")
 		if name, isFunc := strings.CutPrefix(decl, "func "); ok && isFunc {
 			name, _, _ = strings.Cut(name, "(")
-			want = strings.TrimSpace(want)
-			if got := confidence[name]; got != want && (got != "" || want != "none") {
-				t.Errorf("%s: the confidence is %q, want %q", name, got, want)
+			want, assumption, _ := strings.Cut(strings.TrimSpace(want), ": ")
+			want, released := strings.CutSuffix(want, ", released")
+			f := findings[name]
+			if f.Confidence != want && (f.Confidence != "" || want != "none") {
+				t.Errorf("%s: the confidence is %q, want %q; assumptions %q", name, f.Confidence, want, f.Assumptions)
+			}
+			if assumption != "" && (len(f.Assumptions) != 1 || !strings.Contains(f.Assumptions[0], assumption)) {
+				t.Errorf("%s: the assumptions are %q, want only one with %q", name, f.Assumptions, assumption)
 			}
 			keeps := slices.Contains(strings.Split(string(out), "\n"), "KEEPS "+name)
-			if keeps != (want == report.ConfidenceProven) && want != report.ConfidenceLikely {
+			if keeps != (want == report.ConfidenceProven) && (want != report.ConfidenceLikely || released) {
 				t.Errorf("%s: want %s, but the function keeps connections: %v", name, want, keeps)
 			}
 		}

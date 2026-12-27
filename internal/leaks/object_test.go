@@ -89,6 +89,15 @@ func Read(ctx context.Context, c *s3.Client) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return io.ReadAll(io.LimitReader(out.Body, 1<<20))
+}
+
+// A complete read releases the connection.
+func ReadComplete(ctx context.Context, c *s3.Client) ([]byte, error) {
+	out, err := c.GetObject(ctx, &s3.GetObjectInput{})
+	if err != nil {
+		return nil, err
+	}
 	return io.ReadAll(out.Body)
 }
 
@@ -105,7 +114,7 @@ func ReadV1(ctx context.Context, c *s3v1.S3) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return io.ReadAll(out.Body)
+	return io.ReadAll(io.LimitReader(out.Body, 1<<20))
 }
 
 func ReadHelper(ctx context.Context, c *s3.Client) ([]byte, error) {
@@ -113,7 +122,7 @@ func ReadHelper(ctx context.Context, c *s3.Client) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return io.ReadAll(out.Body)
+	return io.ReadAll(io.LimitReader(out.Body, 1<<20))
 }
 
 func IgnoreStat(ctx context.Context, c *minio.Client) (int64, error) {

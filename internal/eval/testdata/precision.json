@@ -469,7 +469,8 @@
         "file": "test/images/agnhost/mtlsclient/client.go",
         "symbol": "http-body-leak",
         "code": "resp, err := client.Get(fetchURL)",
-        "why": "The return for a status that is not 2xx does not close the body."
+        "why": "The return for a status that is not 2xx does not close the body.",
+        "proven": true
       },
       {
         "rule": "http-body-leak",
@@ -1708,15 +1709,8 @@
         "rule": "http-body-leak",
         "file": "client/local/local.go",
         "symbol": "http-body-leak",
-        "code": "res, err := lc.DoLocalRequest(req)",
-        "why": "For the status 403 or 412, the function reads the body, returns an error, and does not close the body."
-      },
-      {
-        "rule": "http-body-leak",
-        "file": "client/local/local.go",
-        "symbol": "http-body-leak",
         "code": "res, err := lc.doLocalRequestNiceError(req)",
-        "why": "The function returns for a status and does not close the body. 3 functions have this line."
+        "why": "The function returns for a status and does not close the body. 2 functions have this line."
       },
       {
         "rule": "http-body-leak",
