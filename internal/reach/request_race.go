@@ -1,6 +1,7 @@
 package reach
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -41,8 +42,7 @@ func (p *Program) Races(rules map[string]bool) []report.Finding {
 			continue
 		}
 		first, name := &out[i], d.Name
-		if proven := f.Confidence == report.ConfidenceProven; proven != (first.Confidence == report.ConfidenceProven) && proven ||
-			proven == (first.Confidence == report.ConfidenceProven) && f.Line < first.Line {
+		if cmp.Or(cmp.Compare(len(f.Assumptions), len(first.Assumptions)), cmp.Compare(f.Line, first.Line)) < 0 { // proven comes first
 			*first, f = f, *first
 			names[i], name = name, names[i]
 		}

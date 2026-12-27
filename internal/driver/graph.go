@@ -5,6 +5,7 @@ import (
 	"errors"
 	"go/token"
 	"go/types"
+	"maps"
 	"reflect"
 	"slices"
 	"sync"
@@ -172,11 +173,15 @@ type run struct {
 	// a package.
 	fset     *token.FileSet
 	exportMu sync.Mutex // serializes gcexportdata.Read across workers
+
+	roots, all []*pkgNode
+	keepsTypes bool            // a new analysis of a package needs the types and the facts of its dependencies, and no cache has them
+	asked      map[string]bool // see decide
 }
 
-// analyze runs the suite on the roots and on their dependencies, and returns a
+// analyze runs the suite on the roots and on their dependencies. The run then has a
 // node with the results for each root, in the same order.
-func analyze(ctx context.Context, s *suite.Suite, roots []*packages.Package, cache *diskCache, o Options) ([]*pkgNode, error) {
+func analyze(ctx context.Context, s *suite.Suite, roots []*packages.Package, cache *diskCache, o Options) (*run, error) {
 	for _, analyzers := range [][]*analysis.Analyzer{s.Analyzers, s.DepAnalyzers} {
 		if err := analysis.Validate(analyzers); err != nil {
 			return nil, err
@@ -189,20 +194,42 @@ func analyze(ctx context.Context, s *suite.Suite, roots []*packages.Package, cac
 		workers: o.Jobs,
 		filters: factFilters(s.Analyzers, s.DepAnalyzers),
 		fset:    token.NewFileSet(),
+		asked:   make(map[string]bool),
+
+		keepsTypes: cache == nil,
 	}
-	rootNodes, all := newGraph(roots)
+	r.roots, r.all = newGraph(roots)
 	if cache != nil {
-		cache.lookUp(all, r.workers)
+		cache.lookUp(r.all, r.workers)
 	}
-	work := selectWork(all, cache)
-	o.Progress.Packages(len(all), len(all) > len(roots))
-	for range len(all) - len(work) {
+	work := selectWork(r.all, cache)
+	o.Progress.Packages(len(r.all), len(r.all) > len(roots))
+	for range len(r.all) - len(work) {
 		o.Progress.Done(true)
 	}
 	if err := r.processAll(ctx, work, o.Progress); err != nil {
 		return nil, err
 	}
-	return rootNodes, nil
+	return r, nil
+}
+
+// decide analyzes the roots with a doubt in asked again, and decides these doubts. The summary of a package does not have the answers for all
+// its doubts, because only the complete program shows which of them matter. The rest of its results stays. decide reports whether there was
+// such a root.
+func (r *run) decide(ctx context.Context, asked map[string]bool) (isNew bool, err error) {
+	maps.Copy(r.asked, asked)
+	for _, n := range r.all {
+		if n.isRoot && n.pkgErr == nil {
+			n.cached = n.Reach == nil || !n.Reach.IsAsked(asked)
+			isNew = isNew || !n.cached
+		}
+		n.needed, n.rdeps, n.transDeps, n.height, n.sourceBytes = false, nil, nil, 0, 0
+		n.remImporters.Store(0)
+	}
+	if !isNew {
+		return false, nil
+	}
+	return true, r.processAll(ctx, selectWork(r.all, r.cache), noProgress{})
 }
 
 // processAll processes the nodes, each one after its imports. It stops after the
@@ -255,13 +282,14 @@ func (r *run) processAll(ctx context.Context, work []*pkgNode, progress Progress
 }
 
 // releaseDeps tells the dependencies of n that n is complete. A dependency
-// without other importers frees its types, its facts, and its files.
+// without other importers frees its types, its facts, and its files, if decide
+// does not need them.
 //
 // Only the importers have types and facts with the positions of a dependency. All
 // that is left of an importer has its positions as text: see pkgResult and pkgErr.
 func (r *run) releaseDeps(n *pkgNode) {
 	for _, dep := range n.transDeps {
-		if dep.remImporters.Add(-1) == 0 {
+		if dep.remImporters.Add(-1) == 0 && !r.keepsTypes {
 			dep.tpkg = nil
 			dep.ownFacts = nil
 			removeFiles(r.fset, dep.files)
@@ -284,10 +312,21 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 	if len(n.pkg.CompiledGoFiles) == 0 {
 		return false, nil
 	}
+	hasTypes := n.tpkg != nil // from the first analysis; see decide
+	if hasTypes && (!n.isRoot || n.cached) {
+		return true, nil
+	}
 
 	analyzers := r.suite.Analyzers
 	if !n.isRoot {
 		analyzers = r.suite.DepAnalyzers
+	}
+	isAgain := n.isRoot && !n.cached && n.Reach != nil // see decide
+	if isAgain && n.needed && !hasTypes {
+		n.ownFacts, isAgain = r.cache.facts(n)
+	}
+	if isAgain {
+		analyzers = []*analysis.Analyzer{reach.Analyzer} // the findings and the facts of the first analysis stay
 	}
 	// Fast path: load cached facts and types without locking.
 	tryLoadCache := func() bool {
@@ -337,7 +376,7 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 		n.pkgErr = errors.New(err.Error())
 		return false, nil
 	}
-	if n.needed {
+	if n.needed && !hasTypes {
 		n.files = checked.files // the importers use the positions of the declarations
 	} else {
 		defer removeFiles(r.fset, checked.files)
@@ -348,7 +387,7 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 			n.changed = n.changed || dep.changed
 		}
 	}
-	if n.needed {
+	if n.needed && !hasTypes {
 		// The copy drops the scopes of the function bodies and the unexported
 		// declarations, so the memory of the original can go away.
 		n.tpkg = compactPackage(checked.types)
@@ -379,24 +418,30 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 		if err != nil {
 			return false, err
 		}
-		if n.isRoot {
-			n.pkgResult = r.collect(results, &ignores)
+		if isAgain {
+			n.Reach = r.collect(results, &ignores, n.Findings).Reach
+			r.cache.storeResult(n)
+			return false, nil
 		}
-		if n.needed || r.cache != nil {
+		if n.isRoot {
+			n.pkgResult = r.collect(results, &ignores, nil)
+		}
+		if (n.needed || r.cache != nil) && !hasTypes {
 			n.ownFacts = facts.exportOwn()
 		}
 	}
 	err = r.cache.store(n, r.fset)
-	if !n.needed {
+	if !n.needed && !hasTypes {
 		n.ownFacts = nil // only the cache used them
 	}
 	return false, err
 }
 
 // collect returns the parts of the results that the report needs, without those
-// that a comment in the source ignores.
-func (r *run) collect(results []any, ignores *report.IgnoreSet) pkgResult {
-	var out pkgResult
+// that a comment in the source ignores. known has the findings of an earlier
+// analysis of the package.
+func (r *run) collect(results []any, ignores *report.IgnoreSet, known []claim.Finding) pkgResult {
+	out := pkgResult{Findings: slices.Clone(known)}
 	// Preserve single-finding-per-position parity between the split leaks and
 	// security analyzers (which previously shared one inspect.Checker).
 	var leaksPos map[token.Pos]bool
@@ -423,7 +468,7 @@ func (r *run) collect(results []any, ignores *report.IgnoreSet) pkgResult {
 	}
 	out.Findings = slices.DeleteFunc(out.Findings, func(f claim.Finding) bool { return ignores.Matches(f.File, f.Line, f.Rule) })
 	if out.Reach != nil {
-		r.suite.Examine(out.Findings, out.Reach)
+		r.suite.Examine(out.Findings, out.Reach, r.asked)
 	}
 	return out
 }

@@ -2282,7 +2282,8 @@
         "file": "builtin/logical/pki/metrics.go",
         "symbol": "(*CertificateCounter).IncrementTotalCertificatesCount",
         "code": "c.possibleDoubleCountedSerials = append(c.possibleDoubleCountedSerials, newSerial)",
-        "why": "Before the first count is complete, each request that issues a certificate appends to the slice without a lock. Two requests can lose a serial number."
+        "why": "Before the first count is complete, each request that issues a certificate appends to the slice without a lock. Two requests can lose a serial number.",
+        "proven": true
       }
     ]
   },

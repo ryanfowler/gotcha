@@ -107,15 +107,15 @@ func (p *Program) shown(m meeting, use, change claim.Access) claim.Shown {
 // doubts returns the assumptions about the conditions on the ways of two runs that meet to their accesses. Each run has its own way: the
 // two ways do not need the same results of conditions about one request.
 func (p *Program) doubts(m meeting, use, change claim.Access) []string {
-	if p.asked != nil {
-		p.ask(use)
-		p.ask(change)
-	}
 	var out []string
 	for _, text := range []string{p.syms.str(m.a.from.doubt), use.Doubt, p.syms.str(m.b.from.doubt), change.Doubt} {
 		if text != "" && !slices.Contains(out, text) {
 			out = append(out, text)
 		}
+	}
+	if q := p.questions; q != nil && (q.about == nil || slices.ContainsFunc(out, func(text string) bool { return q.about[text] })) {
+		p.ask(use)
+		p.ask(change)
 	}
 	return out
 }
@@ -132,25 +132,25 @@ func (p *Program) testsOf(from origin, access claim.Access) engine.FieldTests {
 	}
 }
 
-// ask notes the assumption about the access, and those about all the calls that lead to its function; see Summary.Examine. The program keeps
+// ask notes the assumption about the access, and those about all the calls that lead to its function; see questions. The program keeps
 // only one run for each object of a function, but a different run possibly needs no assumption.
 func (p *Program) ask(access claim.Access) {
-	p.asked[access.Doubt] = true
+	p.questions.asked[access.Doubt] = true
 	work := []string{access.Func}
 	for i := 0; i < len(work); i++ {
 		fn := work[i]
-		if p.leading[fn] {
+		if p.questions.leading[fn] {
 			continue
 		}
-		p.leading[fn] = true
+		p.questions.leading[fn] = true
 		for _, e := range p.entries {
 			if e.Func == fn {
-				p.asked[e.Doubt] = true
+				p.questions.asked[e.Doubt] = true
 			}
 		}
 		for _, c := range p.callsTo(fn) {
 			if id, ok := p.syms.lookup(c.Caller); ok && len(p.shared[id]) > 0 {
-				p.asked[c.Doubt] = true
+				p.questions.asked[c.Doubt] = true
 				work = append(work, c.Caller)
 			}
 		}
@@ -282,7 +282,10 @@ func (p *Program) findArrivals(at claim.Place) []arrival {
 			continue
 		}
 		o.root, o.path = p.syms.id(root), p.syms.id(path)
-		if prev, ok := byObject[o]; !ok || p.syms.str(from.handler)+p.syms.str(from.caller) < p.syms.str(prev.handler)+p.syms.str(prev.caller) {
+		order := func(from origin) string {
+			return p.syms.str(from.handler) + p.syms.str(from.caller) + p.syms.str(from.doubt)
+		}
+		if prev, ok := byObject[o]; !ok || order(from) < order(prev) {
 			byObject[o] = from
 		}
 	}

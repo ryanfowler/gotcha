@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"fmt"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -126,6 +127,135 @@ func (sv *server) limit(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+}
+
+// TestWayThroughPackages checks that gotcha decides the conditions on a way through two packages, also if the cache has the results of a package
+// from a run in which no code asked for them.
+func TestWayThroughPackages(t *testing.T) {
+	const before, after = `package main
+
+import "example.com/demo/store"
+
+func main() { println(store.New()) }
+`, `package main
+
+import (
+	"net/http"
+
+	"example.com/demo/store"
+)
+
+type server struct{ s *store.Store }
+
+func (sv *server) serve(w http.ResponseWriter, r *http.Request) {
+	sv.s.Limit++
+	sv.s.Hit()
+	sv.s.Miss()
+	sv.s.Print()
+}
+
+func main() {
+	sv := &server{store.New()}
+	http.HandleFunc("/", sv.serve)
+	http.ListenAndServe("localhost:0", nil)
+}
+`
+	dir := clitest.Module(t, map[string]string{"main.go": before, "store/store.go": `package store
+
+import (
+	"fmt"
+	"os"
+)
+
+type Store struct {
+	Limit        int
+	hits, misses int
+	off          bool
+}
+
+func New() *Store { return &Store{} }
+
+func (s *Store) Hit() {
+	if os.Getenv("HITS") != "" {
+		s.hits++
+	}
+}
+
+func (s *Store) Miss() {
+	if s.off { // no code sets it
+		s.misses++
+	}
+}
+
+func (s *Store) Print() {
+	if os.Getenv("PRINT") != "" {
+		fmt.Println(s.Limit)
+	}
+}
+`})
+	cache := "--cache-dir=" + t.TempDir()
+	if f := clitest.JSONReport(t, "--enable=request-race", cache, "./...").Findings; len(f) > 0 {
+		t.Fatalf("a finding in a program without requests: %+v", f)
+	}
+	clitest.Write(t, filepath.Join(dir, "main.go"), after)
+	for _, flag := range []string{cache, cache, "--cache=false"} {
+		var got []string
+		for _, f := range clitest.JSONReport(t, "--enable=request-race", flag, "./...").Findings {
+			got = append(got, fmt.Sprintf("%s:%d %s", filepath.Base(f.File), f.Line, f.Confidence))
+		}
+		if want := []string{"main.go:12 proven", "store.go:18 proven"}; !slices.Equal(got, want) {
+			t.Errorf("%s: got %q, want %q", flag, got, want)
+		}
+	}
+}
+
+// TestWayToOneObject checks that gotcha decides the conditions of two runs of which only the complete program shows that they use one object.
+func TestWayToOneObject(t *testing.T) {
+	clitest.Module(t, map[string]string{"main.go": `package main
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+	"sync/atomic"
+)
+
+type stats struct{ hits int64 }
+
+func (s *stats) hit() { atomic.AddInt64(&s.hits, 1) }
+
+func (s *stats) show() int64 { return s.hits } // proven
+
+type writer struct{ s *stats }
+
+func (h *writer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if os.Getenv("HIT") != "" {
+		h.s.hit()
+	}
+}
+
+type reader struct{ all *stats }
+
+func (h *reader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if os.Getenv("SHOW") != "" {
+		fmt.Fprintln(w, h.all.show())
+	}
+}
+
+func main() {
+	s := &stats{}
+	http.Handle("/hit", &writer{s})
+	http.Handle("/show", &reader{s})
+	http.ListenAndServe("localhost:0", nil)
+}
+`})
+	var got []string
+	for _, f := range clitest.JSONReport(t, "--enable="+report.RuleMixedAtomic, "./...").Findings {
+		got = append(got, fmt.Sprintf("%s:%d %s %q", filepath.Base(f.File), f.Line, f.Confidence, f.Assumptions))
+	}
+	if want := []string{"main.go:14 proven []"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }
 
