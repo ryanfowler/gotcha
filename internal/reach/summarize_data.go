@@ -175,29 +175,18 @@ func (d *data) add(key, name, consequence string, fn *ssa.Function, pos token.Po
 	d.byName[key].Uses = append(d.byName[key].Uses, u)
 }
 
-// examine adds the doubts about the uses of dat, and removes the uses that no run makes. ask is a function of package outcome. If asked is
-// not nil, it has the doubts to examine again.
-func (d *data) examine(dat *datum, ask func(ssa.Instruction) (string, bool), asked map[string]bool) {
-	uses := dat.Uses[:0]
-	for _, u := range dat.Uses {
-		found := true
-		switch instr := d.instrs[u.at]; {
-		case asked == nil:
-			u.Doubt, found = ask(instr)
-		case u.Doubt != "" && asked[u.Doubt]:
-			if u.Doubt, found = ask(instr); found && u.Doubt != "" && u.Write {
-				// The doubt can also be about a condition before the ones that exclude the use.
-				var open *outcome.Open
-				if open, _, found = d.outcomes.WayInto(nil, instr, nil, d.firstWrite(instr)); open == nil {
-					u.Doubt = ""
-				}
-			}
-		}
-		if found {
-			uses = append(uses, u)
-		}
+// doubtOf returns the doubt about the runs that make the use u. found is false if no run does.
+func (d *data) doubtOf(u use) (doubt string, found bool) {
+	instr := d.instrs[u.at]
+	if doubt, found = d.outcomes.ShortDoubtAt(instr); !found || doubt == "" || !u.Write {
+		return doubt, found
 	}
-	dat.Uses = uses
+	// The doubt can also be about a condition before the ones that exclude the use.
+	var open *outcome.Open
+	if open, _, found = d.outcomes.WayInto(nil, instr, nil, d.firstWrite(instr)); open == nil {
+		return "", found
+	}
+	return doubt, true
 }
 
 // firstWrite returns a function that reports whether a condition has the given result when instr changes a variable for the first time. The

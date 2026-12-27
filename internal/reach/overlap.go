@@ -92,7 +92,7 @@ func (p *Program) shown(m meeting, use, change claim.Access) claim.Shown {
 	}
 	turn := p.turns[use.Func] || p.turns[change.Func]
 	// The field tells which of the two the program does, such as a mode.
-	otherwise := m.a.from.tests.With(use.Tests).Differ(m.b.from.tests.With(change.Tests))
+	otherwise := p.testsOf(m.a.from, use).Differ(p.testsOf(m.b.from, change))
 	return claim.Shown{
 		claim.SameElement:  !element,
 		claim.SameInstance: same,
@@ -108,8 +108,8 @@ func (p *Program) shown(m meeting, use, change claim.Access) claim.Shown {
 // two ways do not need the same results of conditions about one request.
 func (p *Program) doubts(m meeting, use, change claim.Access) []string {
 	if p.asked != nil {
-		p.ask(m.a.from, use)
-		p.ask(m.b.from, change)
+		p.ask(use)
+		p.ask(change)
 	}
 	var out []string
 	for _, text := range []string{p.syms.str(m.a.from.doubt), use.Doubt, p.syms.str(m.b.from.doubt), change.Doubt} {
@@ -120,16 +120,56 @@ func (p *Program) doubts(m meeting, use, change claim.Access) []string {
 	return out
 }
 
-// ask notes each assumption of a run that makes the access; see Summary.Examine.
-func (p *Program) ask(from origin, access claim.Access) {
-	p.asked[access.Doubt] = true
+// testsOf returns the results of tests that a run needs to make the access.
+func (p *Program) testsOf(from origin, access claim.Access) engine.FieldTests {
+	tests := access.Tests
 	for {
-		p.asked[p.syms.str(from.last)] = true
+		tests = tests.With(from.tests)
 		if from.caller == 0 {
-			return
+			return tests
 		}
 		from = p.shared[from.caller][from.from]
 	}
+}
+
+// ask notes the assumption about the access, and those about all the calls that lead to its function; see Summary.Examine. The program keeps
+// only one run for each object of a function, but a different run possibly needs no assumption.
+func (p *Program) ask(access claim.Access) {
+	p.asked[access.Doubt] = true
+	work := []string{access.Func}
+	for i := 0; i < len(work); i++ {
+		fn := work[i]
+		if p.leading[fn] {
+			continue
+		}
+		p.leading[fn] = true
+		for _, e := range p.entries {
+			if e.Func == fn {
+				p.asked[e.Doubt] = true
+			}
+		}
+		for _, c := range p.callsTo(fn) {
+			if id, ok := p.syms.lookup(c.Caller); ok && len(p.shared[id]) > 0 {
+				p.asked[c.Doubt] = true
+				work = append(work, c.Caller)
+			}
+		}
+	}
+}
+
+// callsTo returns the calls and the go statements through which findShared comes to fn.
+func (p *Program) callsTo(fn string) []call {
+	if p.callsBy == nil {
+		p.callsBy = make(map[string][]call)
+		for _, calls := range p.calls {
+			for _, c := range calls {
+				if callee, _ := p.target(c); callee != "" && !c.Last && !c.Dead {
+					p.callsBy[callee] = append(p.callsBy[callee], c)
+				}
+			}
+		}
+	}
+	return p.callsBy[fn]
 }
 
 // meeting is two runs that can be at two places at the same time, with one object.

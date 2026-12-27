@@ -140,7 +140,18 @@ func (c *checker) doubtOfState(fn *ssa.Function, repeats bool, sides ...*accessS
 		instr, ok := v.(ssa.Instruction)
 		return ok && again && c.prog.InLoop(instr)
 	}
-	for _, step := range sides {
+	isShared := func(variable ssa.Value) bool {
+		if of := variable.Parent(); of != nil && of != fn {
+			return false // each call of a different function has its own variables
+		}
+		return !isChanging(variable)
+	}
+	for i, step := range sides {
+		for _, other := range sides[:i] {
+			if !repeats && c.outcomes.Exclude(wayOf(step), wayOf(other), isShared) {
+				return otherState
+			}
+		}
 		arguments := make(map[*ssa.Parameter]ssa.Value)
 		for ; step != nil; step = step.inner {
 			if step.at == nil || step.at.Block() == nil {
@@ -179,6 +190,16 @@ func (c *checker) doubtOfState(fn *ssa.Function, repeats bool, sides ...*accessS
 		}
 	}
 	return nil
+}
+
+// wayOf returns the instructions of the step and of its inner steps.
+func wayOf(step *accessStep) (way []ssa.Instruction) {
+	for ; step != nil; step = step.inner {
+		if step.at != nil && step.at.Block() != nil {
+			way = append(way, step.at)
+		}
+	}
+	return way
 }
 
 // maxStoreCalls is the number of calls through which runsAfter looks for a store.

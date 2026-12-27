@@ -125,7 +125,7 @@ const (
 	// innerSearch is a search in a callee, which tells about a call on the way of a different search. Such a search does not start one more
 	// for each call that it finds: a function that calls itself has no end of them.
 	innerSearch
-	// briefSearch is a search that does not examine if a function of the package can succeed; see Results.BriefDoubtAt.
+	// briefSearch is a search that does not examine if a function of the package can succeed; see Results.ShortDoubtAt.
 	briefSearch
 	// briefInnerSearch is a briefSearch for a value that a different briefSearch needs.
 	briefInnerSearch

@@ -153,6 +153,11 @@ type pkgFactEntry struct {
 	fact analysis.Fact
 }
 
+type objFactTypeName struct {
+	typ  reflect.Type
+	name string
+}
+
 // pkgFacts holds the immutable own-facts exported by one package.
 // It is shared read-only across all downstream packages without gob
 // encoding/decoding or eager objectpath resolution.
@@ -163,8 +168,8 @@ type pkgFactEntry struct {
 // fact values concurrently.
 type pkgFacts struct {
 	pkgFacts []pkgFactEntry
-	// objFacts is sorted by name, and then with compareType, which is slower.
 	objFacts []objFactEntry
+	objByKey map[objFactTypeName][]objFactEntry
 }
 
 func compareType(a, b reflect.Type) int {
@@ -199,27 +204,24 @@ func buildPkgFacts(pkgFactsList []pkgFactEntry, objFactsList []objFactEntry) *pk
 			return compareType(a.typ, b.typ)
 		})
 	}
+	var objByKey map[objFactTypeName][]objFactEntry
+	if len(objFactsList) > 0 {
+		objByKey = make(map[objFactTypeName][]objFactEntry, len(objFactsList))
+		for lo := 0; lo < len(objFactsList); {
+			k := objFactTypeName{typ: objFactsList[lo].typ, name: objFactsList[lo].name}
+			hi := lo + 1
+			for hi < len(objFactsList) && objFactsList[hi].typ == k.typ && objFactsList[hi].name == k.name {
+				hi++
+			}
+			objByKey[k] = objFactsList[lo:hi]
+			lo = hi
+		}
+	}
 	return &pkgFacts{
 		pkgFacts: pkgFactsList,
 		objFacts: objFactsList,
+		objByKey: objByKey,
 	}
-}
-
-// objRangeByName returns the contiguous subslice of pf.objFacts whose
-// typ == t and name == name.
-func (pf *pkgFacts) objRangeByName(t reflect.Type, name string) []objFactEntry {
-	objs := pf.objFacts
-	lo, _ := slices.BinarySearchFunc(objs, name, func(e objFactEntry, target string) int {
-		if c := strings.Compare(e.name, target); c != 0 {
-			return c
-		}
-		return compareType(e.typ, t)
-	})
-	hi := lo
-	for hi < len(objs) && objs[hi].typ == t && objs[hi].name == name {
-		hi++
-	}
-	return objs[lo:hi]
 }
 
 // encodeGob serializes pf into gob bytes for the on-disk fact cache.
@@ -354,10 +356,15 @@ func (s *factSet) importObjectFact(obj types.Object, ptr analysis.Fact) bool {
 		return false
 	}
 	pf := s.imported[pkg]
-	if pf == nil || len(pf.objFacts) == 0 {
+	if pf == nil || len(pf.objByKey) == 0 {
 		return false
 	}
-	rk := resolvedPkgName{pkg: pkg, t: t, name: obj.Name()}
+	name := obj.Name()
+	entries := pf.objByKey[objFactTypeName{typ: t, name: name}]
+	if len(entries) == 0 {
+		return false
+	}
+	rk := resolvedPkgName{pkg: pkg, t: t, name: name}
 	s.mu.RLock()
 	if v, ok := s.resolvedObj[k]; ok {
 		s.mu.RUnlock()
@@ -367,10 +374,6 @@ func (s *factSet) importObjectFact(obj types.Object, ptr analysis.Fact) bool {
 	alreadyResolved := s.resolvedKey[rk]
 	s.mu.RUnlock()
 	if alreadyResolved {
-		return false
-	}
-	entries := pf.objRangeByName(t, obj.Name())
-	if len(entries) == 0 {
 		return false
 	}
 	s.mu.Lock()

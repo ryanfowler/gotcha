@@ -120,11 +120,12 @@ func (o *origins) add(instr ssa.Instruction, operands []*ssa.Value) {
 			}
 		}
 	}
-	// A closure is called directly if the call uses its MakeClosure only as the callee.
+	// A closure is called directly if the call uses its MakeClosure only as the callee. The call of a method value has no argument for the
+	// receiver, thus it does not count as a direct call of the method.
 	if mc != nil {
 		fn := Declared(MethodOf(mc.Fn.(*ssa.Function)))
 		for _, ref := range *mc.Referrers() {
-			if call, ok := ref.(ssa.CallInstruction); ok && call.Common().Value == mc && !slices.Contains(call.Common().Args, ssa.Value(mc)) {
+			if call, ok := ref.(ssa.CallInstruction); ok && mc.Fn.(*ssa.Function).Synthetic == "" && call.Common().Value == mc && !slices.Contains(call.Common().Args, ssa.Value(mc)) {
 				continue
 			}
 			if _, ok := ref.(*ssa.DebugRef); !ok {

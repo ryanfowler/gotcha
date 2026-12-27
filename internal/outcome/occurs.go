@@ -98,7 +98,7 @@ const (
 	// counts for two of them, and a call for one.
 	maxLevel = 6
 	// briefLevel is maxLevel for a brief search, and maxBrief is the number of blocks of a function in which a brief search looks for a
-	// way to a value; see Results.BriefDoubtAt.
+	// way to a value; see Results.ShortDoubtAt.
 	briefLevel = 2
 	maxBrief   = 30
 )
@@ -121,7 +121,7 @@ type sources struct {
 	cycle  bool // a cycle or a limit of this search changed the answer that the search now calculates
 	low    bool // the level changed it
 	calls  *stack
-	brief  bool     // see Results.BriefDoubtAt
+	brief  bool     // see Results.ShortDoubtAt
 	needs  []Source // of the conditions of the way
 	// earlier has what the way knows about the other results of a call.
 	earlier []sibling
@@ -361,6 +361,9 @@ func (s *sources) valueOf(v ssa.Value, want []test) source {
 	case *ssa.UnOp:
 		switch x.Op {
 		case token.NOT:
+			if slices.ContainsFunc(want, func(t test) bool { return t.value == nil }) {
+				return give(Unclear)
+			}
 			return s.value(x.X, oppositeOf(want))
 		case token.MUL:
 			return s.load(x, want)
@@ -661,7 +664,7 @@ func (s *sources) binary(x *ssa.BinOp, want []test) source {
 			return s.value(number, before)
 		}
 	case token.REM:
-		if k, ok := x.Y.(*ssa.Const); ok && len(want) == 1 && s.outside(x.X) && k.Value != nil && want[0].value.Kind() == constant.Int &&
+		if k, ok := x.Y.(*ssa.Const); ok && len(want) == 1 && s.outside(x.X) && k.Value != nil && want[0].value != nil && want[0].value.Kind() == constant.Int &&
 			(want[0].op == token.EQL || want[0].op == token.NEQ) && k.Int64() > 1 && constant.Sign(want[0].value) >= 0 && constant.Compare(want[0].value, token.LSS, k.Value) {
 			return give(Possible)
 		}
@@ -839,6 +842,9 @@ func (s *sources) setBefore(object *ssa.Alloc, addr *ssa.FieldAddr, load ssa.Val
 	key, ok := engine.ResolveFieldKey(addr)
 	if !ok {
 		return give(Unclear)
+	}
+	if u := s.r.uses(); len(u.stores[key]) == 0 && !u.given[key] && !u.isDecoded(key) && !s.setsOutside(key, load) {
+		return s.stored(key, load, want) // each object has the zero value
 	}
 	// A different function can also set the field between the store and the load, thus each store must give such a value.
 	found, isSet := give(Possible), false
@@ -1319,13 +1325,29 @@ func (s *sources) calleesOf(call *ssa.Call) []*ssa.Function {
 		case *ssa.ChangeType:
 			return add(x.X)
 		case *ssa.UnOp, *ssa.Parameter:
+			if param, ok := x.(*ssa.Parameter); ok {
+				if arg, calls, ok := s.argument(param); ok {
+					return arg != nil && in(s, calls, func() bool { return add(arg) })
+				}
+			}
 			values, known := s.r.prog.ValuesOf(x)
 			return known && len(values) > 0 && every(values, add)
 		}
 		return false
 	}
-	if call.Call.IsInvoke() || !add(call.Call.Value) {
+	if !call.Call.IsInvoke() {
+		if !add(call.Call.Value) {
+			return nil
+		}
+		return callees
+	}
+	if !s.r.prog.KnowsCallees(call) {
 		return nil
+	}
+	for _, callee := range s.r.prog.Callees(call) {
+		if !add(callee) {
+			return nil
+		}
 	}
 	return callees
 }
@@ -1417,6 +1439,9 @@ func (s *sources) length(v ssa.Value, want []test) source {
 		return found
 	}
 	if place := loadedPlace(v); place != nil && fits(constant.MakeInt64(1), want) == Possible {
+		if fits(constant.MakeInt64(0), want) != Possible && s.isNeverSet(v) {
+			return give(Impossible)
+		}
 		found := give(Unclear)
 		for _, put := range s.r.uses().puts[place] {
 			value := s.passable(put)
@@ -1443,6 +1468,12 @@ func (s *sources) length(v ssa.Value, want []test) source {
 		}
 	}
 	return give(Unclear)
+}
+
+// isNeverSet reports whether list is the value of a field or a variable that is always nil, because no code sets it.
+func (s *sources) isNeverSet(list ssa.Value) bool {
+	place := loadedPlace(list)
+	return place != nil && len(s.r.uses().stores[place]) == 0 && s.value(list, []test{{op: token.NEQ}}).can == Impossible
 }
 
 // splits reports whether v is a list from strings.Split, which always has an element if the separator is not empty.

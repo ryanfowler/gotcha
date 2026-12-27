@@ -120,16 +120,17 @@ func (r *Results) changes(instr ssa.Instruction, c change) bool {
 		return false
 	}
 	// The first block of a function always runs.
-	return slices.ContainsFunc(callee.Blocks[0].Instrs, func(instr ssa.Instruction) bool {
-		next, ok := changeOf(instr)
-		if !ok || next.place != c.place {
+	for _, instr := range callee.Blocks[0].Instrs {
+		if next, ok := changeOf(instr); ok && next.place == c.place {
+			if param, ok := next.object.(*ssa.Parameter); ok && same(call.Call.Args[slices.Index(callee.Params, param)]) || next.object == nil && c.object == nil {
+				return true
+			}
+		}
+		if v, ok := instr.(ssa.Value); showsValue(instr) || ok && loadedPlace(v) == c.place {
 			return false
 		}
-		if param, ok := next.object.(*ssa.Parameter); ok {
-			return same(call.Call.Args[slices.Index(callee.Params, param)])
-		}
-		return next.object == nil && c.object == nil
-	})
+	}
+	return false
 }
 
 // changeOf returns the change that the instruction itself makes.
