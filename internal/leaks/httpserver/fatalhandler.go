@@ -32,7 +32,7 @@ func CheckFatalHandlers(c *inspect.Checker) {
 		visit = func(fn *ssa.Function, path []*ssa.Call) {
 			engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 				call, ok := instr.(*ssa.Call)
-				if !ok {
+				if !ok || c.Outcomes().NeedsImpossibleError(call) {
 					return false
 				}
 				if inspect.LogsFatal(call) {

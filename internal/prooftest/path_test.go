@@ -973,7 +973,7 @@ func read(name string) error {
 }
 `},
 	// The function in the argument never fails.
-	{name: "failcallback", rule: report.RuleResourceLeak, code: `
+	{name: "failcallback", code: `
 func demo() { read(".") }
 
 func retry(work func() error) error {
@@ -7148,6 +7148,121 @@ func (r *noRows) Next(row []driver.Value) error {
 	}
 	r.read, row[0] = true, "a"
 	return nil
+}
+`},
+	// The options decide if the constructor can fail.
+	{name: "failingoption", rule: report.RuleResourceLeak, code: `
+func demo() { start() }
+
+func start() (*os.File, error) {
+	f, err := os.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	if err := setUp(new(server), withName("a")); err != nil {
+		return nil, err
+	}
+	f.Close()
+	return nil, nil
+}
+
+type server struct{ name string }
+
+type option func(*server) error
+
+func setUp(s *server, options ...option) error {
+	for _, set := range options {
+		if err := set(s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func withName(name string) option {
+	return func(s *server) error {
+		if name == "" {
+			return errors.New("no name")
+		}
+		s.name = name
+		return nil
+	}
+}
+`},
+	{name: "neverfailingoption", code: `
+func demo() { start() }
+
+func start() (*os.File, error) {
+	f, err := os.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	if err := setUp(new(server), withName("a")); err != nil {
+		return nil, err
+	}
+	f.Close()
+	return nil, nil
+}
+
+type server struct{ name string }
+
+type option func(*server) error
+
+func setUp(s *server, options ...option) error {
+	for _, set := range options {
+		if err := set(s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func withName(name string) option {
+	return func(s *server) error {
+		s.name = name
+		return nil
+	}
+}
+`},
+	// A number can be NaN, which JSON does not have.
+	{name: "encodesfloat", rule: report.RuleResourceLeak, code: `
+func demo() { start() }
+
+func start() (*os.File, error) {
+	f, err := os.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	if err := encode([]float64{1.5}); err != nil {
+		return nil, err
+	}
+	f.Close()
+	return nil, nil
+}
+
+func encode(v []float64) error {
+	_, err := json.Marshal(v)
+	return err
+}
+`},
+	{name: "encodestext", code: `
+func demo() { start() }
+
+func start() (*os.File, error) {
+	f, err := os.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	if err := encode([]string{"NaN"}); err != nil {
+		return nil, err
+	}
+	f.Close()
+	return nil, nil
+}
+
+func encode(v []string) error {
+	_, err := json.Marshal(v)
+	return err
 }
 `},
 	// The query asks for one row, and the read of this row fails.

@@ -41,7 +41,7 @@ func CheckStaleErrors(c *inspect.Checker) {
 			if failed == nil {
 				continue
 			}
-			if call := callBefore(b, first); call != nil && losesError(call, failed) {
+			if call := callBefore(b, first); call != nil && !c.Outcomes().NeverFails(&call.Call) && losesError(call, failed) {
 				reportStaleError(c, fn, b.Instrs[len(b.Instrs)-1].(*ssa.If), first, call)
 			}
 		}

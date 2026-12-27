@@ -56,7 +56,7 @@ func CheckLateHeaders(c *inspect.Checker) {
 				continue
 			}
 			for _, instr := range b.Instrs {
-				if change, ok := headerChangeOf(instr); ok {
+				if change, ok := headerChangeOf(instr); ok && !c.Outcomes().NeedsImpossibleError(instr) {
 					changes = append(changes, change)
 				}
 				if call, ok := instr.(*ssa.Call); ok {
