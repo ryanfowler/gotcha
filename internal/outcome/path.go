@@ -21,26 +21,28 @@ type passage struct {
 	steps  map[int][2]Possibility // by the index of the block
 }
 
-// getsTo tells if a run gets from the start of the function to the block to. The answer unclear also means that the path of the search has
-// conditions that exclude each other.
-func (s *sources) getsTo(to *ssa.BasicBlock) Possibility {
-	fn := to.Parent()
-	m := s.r.memoryOf(fn, false)
+// getsTo tells if a run gets from the start of the function to the block to. The answer Unclear also means that the path of the search has
+// conditions that exclude each other. open is then a step that possibly no run takes.
+func (s *sources) getsTo(to *ssa.BasicBlock) (can Possibility, open *Open) {
+	fn, why := to.Parent(), completeSearch
+	if s.brief {
+		why = briefSearch
+	}
+	m := s.r.memoryOf(fn, why)
 	defer s.r.keepMemory(m)
 	p := &passage{s: s, memory: m, passed: s.relatedOf(fn), steps: make(map[int][2]Possibility)}
 	p.empty = (&draft{memory: m}).finish()
 	p.leads = leading(fn, func(b *ssa.BasicBlock) bool { return b == to })
 	path := p.path(fn.Blocks[0], to, Possible)
 	if path == nil {
-		if p.path(fn.Blocks[0], to, Unclear) == nil {
-			return Impossible
+		if path = p.path(fn.Blocks[0], to, Unclear); path == nil {
+			return Impossible, nil
 		}
-		return Unclear
 	}
-	if !p.follow(path) {
-		return Unclear
+	if open = p.follow(path); open != nil {
+		return Unclear, open
 	}
-	return Possible
+	return Possible, nil
 }
 
 // maxPaths is the number of paths for which the search examines the conditions.
@@ -132,6 +134,10 @@ func (p *passage) examine(branch *ssa.If, after *ending, state string) [2]Possib
 		return both
 	case First:
 		both[1-first] = Unclear
+		if p.s.brief && after.isOpen {
+			// The brief search does not know all that the function which gives an error can do.
+			both[1-first] = max(Unclear, p.s.decide(p.passed, branch, state, after.at, after.question)[1-first])
+		}
 		return both
 	}
 	if !after.isOpen {
@@ -140,26 +146,25 @@ func (p *passage) examine(branch *ssa.If, after *ending, state string) [2]Possib
 	return p.s.decide(p.passed, branch, state, after.at, after.question)
 }
 
-// follow reports whether a run surely takes the path.
-func (p *passage) follow(path []*ssa.BasicBlock) bool {
+// follow returns the first step of the path that possibly no run takes, or nil.
+func (p *passage) follow(path []*ssa.BasicBlock) *Open {
 	stops := p.s.r.StopsAfter(path[0], path[len(path)-1])
 	known, state := p.empty, ""
 	for i, b := range path[:len(path)-1] {
-		if slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool { return stops(instr) }) {
-			return false
+		if at := slices.IndexFunc(b.Instrs, stops); at >= 0 {
+			return &Open{Call: b.Instrs[at].(ssa.CallInstruction)}
 		}
 		next := slices.Index(b.Succs, path[i+1])
 		if !p.memory.branches {
 			continue // no step of the path has a condition
 		}
 		after := p.memory.endingOf(known, b)
-		if !after.possible[min(next, 1)] {
-			return false
-		}
-		if branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If); ok && after.isOpen && b.Succs[0] != b.Succs[1] && p.examine(branch, after, state)[next] != Possible {
-			return false
+		if branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If); ok && b.Succs[0] != b.Succs[1] {
+			if !after.possible[next] || after.isOpen && p.examine(branch, after, state)[next] != Possible {
+				return &Open{Branch: branch, Holds: next == 0}
+			}
 		}
 		known, state = after.enter(b, min(next, 1)), p.passed.with(state, b, path[i+1])
 	}
-	return true
+	return nil
 }

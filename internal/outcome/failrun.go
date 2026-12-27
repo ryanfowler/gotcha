@@ -490,7 +490,7 @@ func (s *runs) isPossible() bool {
 	case tooMany:
 		return false
 	}
-	s.memory, s.places = s.f.r.memoryOf(s.fn, true), new(int)
+	s.memory, s.places = s.f.r.memoryOf(s.fn, innerSearch), new(int)
 	can := s.findFailure()
 	s.f.r.keepMemory(s.memory)
 	s.memory = nil

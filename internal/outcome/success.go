@@ -87,7 +87,7 @@ func (w *view) findSuccess(fn *ssa.Function, allows func(need facts.FailureNeed)
 	inner := &view{f: w.f, fn: fn, depth: w.depth + 1, exact: w.exact && w.depth < maxExactDepth, allows: allows}
 	s := &runs{view: inner, fn: fn, succeeds: true}
 	if w.exact && w.f.conditionsOf(fn) != separate {
-		s.memory, s.places = w.f.r.memoryOf(fn, true), new(int)
+		s.memory, s.places = w.f.r.memoryOf(fn, innerSearch), new(int)
 		defer w.f.r.keepMemory(s.memory)
 	}
 	// Without an answer from the second search, the one from the first search counts.
@@ -1141,6 +1141,11 @@ func (f *failures) isLibraryError(variable *ssa.Global) bool {
 
 // sidesOf returns the results fails and other of errorSides for one test. d has what the way knows, or is nil.
 func (r *Results) sidesOf(d *draft, test errorTest) (fails, other bool) {
+	if d != nil && d.purpose == briefSearch {
+		if call := callOf(lastValue(test.err)); call == nil || call.Call.StaticCallee() == nil || len(call.Call.StaticCallee().Blocks) > 0 {
+			return false, false
+		}
+	}
 	fails = r.failures.isOpen(test.err, test, make(map[ssa.Value]bool))
 	return fails, r.failures.isOther(d, test.err, test, make(map[ssa.Value]bool))
 }
@@ -1176,13 +1181,13 @@ func (f *failures) isOther(d *draft, v ssa.Value, test errorTest, seen map[ssa.V
 // askAfter is ask for a call after a way that knows d, or nil.
 func (f *failures) askAfter(d *draft) *view {
 	w := f.ask()
-	w.exact = w.exact && (d == nil || !d.isInner)
+	w.exact = w.exact && (d == nil || d.purpose != innerSearch)
 	return w
 }
 
 // succeedsAfter reports whether the call can succeed after a way that knows d, or nil.
 func (f *failures) succeedsAfter(d *draft, call *ssa.CallCommon) bool {
-	if d != nil && d.isInner {
+	if d != nil && d.purpose == innerSearch {
 		return f.askAfter(d).canSucceed(call)
 	}
 	can, ok := f.succeeding.Load(call)

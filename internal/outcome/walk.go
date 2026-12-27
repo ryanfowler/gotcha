@@ -112,7 +112,7 @@ func newWalk[M comparable](r *Results, w Way, steps Steps[M]) *walk[M] {
 	k := &walk[M]{r: r, w: w, steps: steps, blind: w.blind, memory: w.memory}
 	if !k.blind {
 		if k.memory == nil {
-			k.memory = r.memoryOf(w.Start.Block.Parent(), false)
+			k.memory = r.memoryOf(w.Start.Block.Parent(), completeSearch)
 		}
 		k.blind = !k.branches
 	}
