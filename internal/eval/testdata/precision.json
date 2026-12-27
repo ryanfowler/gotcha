@@ -1536,6 +1536,14 @@
         "why": "NewRequestWithContext gives a nil request for a URL that it cannot parse. The code sets the header before it examines the error, and then panics."
       },
       {
+        "rule": "use-after-error",
+        "file": "client/web/web.go",
+        "symbol": "(*Server).proxyRequestToLocalAPI",
+        "code": "http.Error(w, err.Error(), resp.StatusCode)",
+        "why": "DoLocalRequest gives the nil response of the client with its error. The branch for the error reads the status from this response, and panics.",
+        "proven": true
+      },
+      {
         "rule": "reply-after-error",
         "file": "ipn/ipnlocal/c2n.go",
         "symbol": "handleC2NSetNetfilterKind",

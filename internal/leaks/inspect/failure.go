@@ -232,7 +232,15 @@ func (f *failures) givesBoth(value, err ssa.Value) bool {
 		return false
 	}
 	call, ok := x.Tuple.(*ssa.Call)
-	return ok && call.Call.StaticCallee() != nil && f.nilWithError(call.Call.StaticCallee())
+	return ok && (GivesResponse(&call.Call) || call.Call.StaticCallee() != nil && f.nilWithError(call.Call.StaticCallee()))
+}
+
+// GivesResponse reports whether the call of a function or a method of net/http gives a response and an error. If the network fails, the response
+// is nil.
+func GivesResponse(call *ssa.CallCommon) bool {
+	callee, results := engine.CalleeOf(call), call.Signature().Results()
+	return callee != nil && callee.Pkg() != nil && callee.Pkg().Path() == "net/http" && results.Len() == 2 &&
+		engine.PointsTo(results.At(0).Type(), "net/http.Response")
 }
 
 // canBeNil reports whether the use of a nil value of type t panics.
