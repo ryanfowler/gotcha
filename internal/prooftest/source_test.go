@@ -6,10 +6,11 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// sourceCases are about the source of the value that the way to a race needs. In a case that shows a race, the source gives this value. In the
-// others, the source looks the same, but no run has the value at the necessary time.
+// sourceCases are about the source of the value that the way to a race needs. In a case that shows a race, the source gives this value. In
+// the others, the source looks the same, but no run has the value at the necessary time.
 var sourceCases = concat(
-	// The way needs the value true in the field on. The first argument is the code before the race, and the second one is code of the package.
+	// The way needs the value true in the field on. The first argument is the code before the race, and the second one is code of the
+	// package.
 	needsOn("srcenv", "race", `t.on = os.Getenv("PATH") != ""`, ""),
 	needsOn("srcenvall", "race", `t.on = len(os.Environ()) > 0`, ""),
 	needsOn("srcfile", "race", `if data, err := os.ReadFile("/proc/self/stat"); err == nil && len(data) > 0 { t.on = true }`, ""),
@@ -109,8 +110,8 @@ func concat(lists ...[]pathCase) []pathCase {
 	return all
 }
 
-// needsOn returns a case with a race that occurs only if the field on is true. If shows is "", the code gives no finding, and if it is "likely",
-// there is a finding without a proof.
+// needsOn returns a case with a race that occurs only if the field on is true. If shows is "", the code gives no finding, and if it is
+// "likely", there is a finding without a proof.
 func needsOn(name, shows, before, code string) []pathCase {
 	rule := ""
 	if shows != "" {
@@ -217,7 +218,8 @@ func rewrite(r *http.Request) { r.Method = "GET" }`),
 	if p.Op == "write" { s.n++ }`, `func parse(r *http.Request, into any) error { return json.NewDecoder(r.Body).Decode(into) }`),
 }
 
-// examined returns a case in which requests with the method and the path use the handler with the body. The code of routes gives it to the router.
+// examined returns a case in which requests with the method and the path use the handler with the body. The code of routes gives it to the
+// router.
 func examined(name, shows, method, path, routes, body, code string) pathCase {
 	rule := report.RuleRequestRace
 	if name == "exbodytwo" || name == "exmethodtwo" {

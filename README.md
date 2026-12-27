@@ -126,10 +126,12 @@ Every finding includes metadata to help you prioritize fixes (shown in `pretty`,
 `json`, `sarif`, and the web UI):
 
 - **Confidence**:
-  - `proven` — the analyzed code is sufficient to prove the defect occurs along
-    the reported path.
-  - `likely` — the defect depends on one or more listed assumptions (check the
-    `if` notes; if an assumption is false for your program, the code is safe).
+  - `proven` — the code allows at least one real run in which the bug happens,
+    and gotcha can describe that run. The input or the setting that leads to it
+    can be rare.
+  - `likely` — gotcha sees a specific reason that possibly excludes the run, or
+    cannot follow a part of the code. The `if` notes list these assumptions: if
+    one of them is false for your program, the code is safe.
   - `unsupported` — hidden by default; lacks whole-program evidence, or only a
     name in your code (such as `pauseSeconds`) suggests the defect. Use
     `--confidence=unsupported` to include these.

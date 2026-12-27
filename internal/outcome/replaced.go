@@ -27,8 +27,8 @@ type change struct {
 // maxReplacing is the number of calls from the change through which isReplaced looks for the next change.
 const maxReplacing = 2
 
-// isReplaced reports whether each run that makes the change makes a different change of the same variable soon after it, and runs no code between
-// them that can surely see the value.
+// isReplaced reports whether each run that makes the change makes a different change of the same variable soon after it, and runs no code
+// between them that can surely see the value.
 func (r *Results) isReplaced(c change) bool {
 	if known, ok := r.replaced.Load(c.at); ok {
 		return known.(bool)
@@ -157,8 +157,8 @@ func changeOf(instr ssa.Instruction) (c change, ok bool) {
 	return change{}, false
 }
 
-// showsValue reports whether other code possibly runs because of instr, and sees the value of a variable. A function of a different package that
-// gets no function and no object with methods of the package cannot read the variable.
+// showsValue reports whether other code possibly runs because of instr, and sees the value of a variable. A function of a different package
+// that gets no function and no object with methods of the package cannot read the variable.
 func showsValue(instr ssa.Instruction) bool {
 	switch x := instr.(type) {
 	case *ssa.Go, *ssa.Defer, *ssa.RunDefers, *ssa.Send, *ssa.Select:

@@ -304,8 +304,8 @@ func (s *Suite) FinishPartial(findings []claim.Finding, summaries []*reach.Summa
 	return s.finish(findings, reach.JoinPartial(summaries))
 }
 
-// Examine completes the summary of a package after its analysis, when the program still has the code of the package. findings are those of the
-// package. See reach.Summary.Examine.
+// Examine completes the summary of a package after its analysis, when the program still has the code of the package. findings are those of
+// the package. See reach.Summary.Examine.
 func (s *Suite) Examine(findings []claim.Finding, summary *reach.Summary) {
 	if !s.usesRuns() {
 		return

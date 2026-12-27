@@ -175,8 +175,8 @@ func (d *data) add(key, name, consequence string, fn *ssa.Function, pos token.Po
 	d.byName[key].Uses = append(d.byName[key].Uses, u)
 }
 
-// examine adds the doubts about the uses of dat, and removes the uses that no run makes. ask is a function of package outcome. If asked is not
-// nil, it has the doubts to examine again.
+// examine adds the doubts about the uses of dat, and removes the uses that no run makes. ask is a function of package outcome. If asked is
+// not nil, it has the doubts to examine again.
 func (d *data) examine(dat *datum, ask func(ssa.Instruction) (string, bool), asked map[string]bool) {
 	uses := dat.Uses[:0]
 	for _, u := range dat.Uses {
