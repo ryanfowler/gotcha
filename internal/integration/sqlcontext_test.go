@@ -118,6 +118,15 @@ var functions = map[string]func(*sql.DB){
 	"limitedHour": limitedHour,
 	"otherLimited": otherLimited,
 	"testedContext": testedContext,
+	"literalClosesMaybe": literalClosesMaybe,
+	"literalClosesNotNil": literalClosesNotNil,
+	"literalClosesBoth": literalClosesBoth,
+	"nestedCloses": nestedCloses,
+	"nestedClosesMaybe": nestedClosesMaybe,
+	"nestedMaybeCloses": nestedMaybeCloses,
+	"goCloses": goCloses,
+	"rawNested": rawNested,
+	"rawNestedMaybe": rawNestedMaybe,
 }
 
 func query(db *sql.DB) { // proven
@@ -1759,6 +1768,148 @@ func testedContext(db *sql.DB) { // proven
 		return
 	}
 	conn.Close()
+}
+
+func literalClosesMaybe(db *sql.DB) { // likely
+	defer func() {
+		if os.Getenv("NO_SUCH_NAME") != "" {
+			_ = db.Close()
+		}
+	}()
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if _, err := conn.PrepareContext(context.Background(), "x"); err != nil {
+		return
+	}
+}
+
+func literalClosesNotNil(db *sql.DB) { // none
+	defer func() {
+		if db != nil {
+			_ = db.Close()
+		}
+	}()
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if _, err := conn.PrepareContext(context.Background(), "x"); err != nil {
+		return
+	}
+}
+
+func literalClosesBoth(db *sql.DB) { // none
+	defer func() {
+		if err := work(); err != nil {
+			println("failed")
+		}
+		if err := db.Close(); err != nil {
+			println("open")
+		}
+	}()
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if _, err := conn.PrepareContext(context.Background(), "x"); err != nil {
+		return
+	}
+}
+
+func nestedCloses(db *sql.DB) { // none
+	defer func() {
+		func() { defer db.Close() }()
+	}()
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if _, err := conn.PrepareContext(context.Background(), "x"); err != nil {
+		return
+	}
+}
+
+func nestedClosesMaybe(db *sql.DB) { // likely
+	defer func() {
+		func() {
+			if work() == nil {
+				db.Close()
+			}
+		}()
+	}()
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if _, err := conn.PrepareContext(context.Background(), "x"); err != nil {
+		return
+	}
+}
+
+func nestedMaybeCloses(db *sql.DB) { // likely
+	defer func() {
+		if work() == nil {
+			func() { db.Close() }()
+		}
+	}()
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if _, err := conn.PrepareContext(context.Background(), "x"); err != nil {
+		return
+	}
+}
+
+func goCloses(db *sql.DB) { // likely
+	defer func() { go func() { time.Sleep(time.Hour); db.Close() }() }()
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if _, err := conn.PrepareContext(context.Background(), "x"); err != nil {
+		return
+	}
+}
+
+// The close of the sql.Conn does not end the statement, and Raw is in a nested literal.
+func rawNested(db *sql.DB) { // likely, released
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer func() {
+		func() { conn.Raw(func(any) error { return driver.ErrBadConn }) }()
+		conn.Close()
+	}()
+	if _, err := conn.PrepareContext(context.Background(), "x"); err != nil {
+		return
+	}
+}
+
+func rawNestedMaybe(db *sql.DB) { // likely
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return
+	}
+	defer func() {
+		if work() == nil {
+			conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+		conn.Close()
+	}()
+	if _, err := conn.PrepareContext(context.Background(), "x"); err != nil {
+		return
+	}
 }
 `
 

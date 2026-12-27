@@ -18,6 +18,7 @@ import (
 const (
 	// SetMaxIdleConns and SetConnMaxLifetime change this.
 	doubtPool     = "The pool keeps the connection after the close of the sql.Conn: only the end of the connection ends the statement."
+	doubtClose    = "The function literal does not close the database: this also ends the connection and its statements."
 	doubtDatabase = "The database that the function closes is not the one of the connection."
 	doubtRaw      = "The function of Raw does not give driver.ErrBadConn, and does not panic: this ends the connection and its statements."
 )
@@ -27,40 +28,72 @@ const (
 func (a *Acquisition) inspectPooled(fn *ssa.Function, conn ssa.Value) {
 	a.Assumes = append(a.Assumes, doubtPool)
 	db := databaseOf(conn)
-	examine := func(instr ssa.Instruction, from *ssa.MakeClosure) {
-		call, ok := instr.(ssa.CallInstruction)
-		if !ok {
-			return
-		}
-		switch callee, args := call.Common().StaticCallee(), call.Common().Args; {
-		case engine.SSAFuncIs(callee, "(*database/sql.DB).Close"):
-			switch same, known := sameObject(args[0], db); {
-			case !known:
-				a.assumeOnce(doubtDatabase)
-			case same && from == nil:
-				a.AddRelease(instr, nil)
-			case same:
-				if run := SoleCallOf(from); run != nil && !IsGo(run) {
-					a.AddRelease(run, nil)
-				} else {
-					a.AddUnknown(from, nil)
+	var examine func(in *ssa.Function, literals []*ssa.MakeClosure)
+	examine = func(in *ssa.Function, literals []*ssa.MakeClosure) {
+		engine.AnyInstr(in, func(instr ssa.Instruction) bool {
+			if literal, ok := instr.(*ssa.MakeClosure); ok {
+				examine(literal.Fn.(*ssa.Function), append(slices.Clip(literals), literal))
+				return false
+			}
+			call, ok := instr.(ssa.CallInstruction)
+			if !ok {
+				return false
+			}
+			switch callee, args := call.Common().StaticCallee(), call.Common().Args; {
+			case engine.SSAFuncIs(callee, "(*database/sql.DB).Close"):
+				if same, known := sameObject(args[0], db); !known {
+					a.assumeOnce(doubtDatabase)
+				} else if same {
+					if runs := surelyRuns(call, literals, db); runs != nil {
+						a.AddRelease(runs, nil)
+					} else {
+						a.assumeOnce(doubtClose)
+					}
+				}
+			case engine.SSAFuncIs(callee, "(*database/sql.Conn).Raw"):
+				if same, known := sameObject(args[0], conn); (same || !known) && !onlyGivesNil(args[1]) {
+					a.assumeOnce(doubtRaw)
 				}
 			}
-		case engine.SSAFuncIs(callee, "(*database/sql.Conn).Raw"):
-			if same, known := sameObject(args[0], conn); (same || !known) && !onlyGivesNil(args[1]) {
-				a.assumeOnce(doubtRaw)
-			}
+			return false
+		})
+	}
+	examine(fn, nil)
+}
+
+// surelyRuns returns the instruction of the outermost function that surely runs call. The last of literals has call, and each other one makes
+// the next one. It returns nil if a run of a literal possibly does not get to call. A test for a nil db is no such run.
+func surelyRuns(call ssa.CallInstruction, literals []*ssa.MakeClosure, db ssa.Value) ssa.CallInstruction {
+	for _, literal := range slices.Backward(literals) {
+		if IsGo(call) || !onEachRun(literal.Fn.(*ssa.Function), call, db) {
+			return nil
+		}
+		if call = SoleCallOf(literal); call == nil {
+			return nil
 		}
 	}
-	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-		examine(instr, nil)
-		if literal, ok := instr.(*ssa.MakeClosure); ok {
-			engine.AnyInstr(literal.Fn.(*ssa.Function), func(inner ssa.Instruction) bool {
-				examine(inner, literal)
-				return false
-			})
+	if IsGo(call) {
+		return nil
+	}
+	return call
+}
+
+// onEachRun reports whether each run of fn that returns gets to instr, if db is not nil.
+func onEachRun(fn *ssa.Function, instr ssa.Instruction, db ssa.Value) bool {
+	var ofNil []Edge
+	engine.AnyInstr(fn, func(test ssa.Instruction) bool {
+		if compare, ok := test.(*ssa.BinOp); ok && engine.IsNilConst(compare.Y) {
+			if same, _ := sameObject(compare.X, db); same {
+				ofNil = append(ofNil, NilCheckEdges(compare.X, true)...)
+			}
 		}
 		return false
+	})
+	first := fn.Blocks[0].Instrs[0]
+	return first == instr || !engine.AnyInstr(fn, func(end ssa.Instruction) bool {
+		ret, ok := end.(*ssa.Return)
+		return ok && ret.Block() != fn.Recover && (ret == first || engine.Reaches(first, ret, func(x ssa.Instruction) bool { return x == instr },
+			func(from, to *ssa.BasicBlock) bool { return slices.Contains(ofNil, Edge{from, to}) }))
 	})
 }
 
