@@ -540,7 +540,10 @@ func (s *sources) phi(x *ssa.Phi, want []test) source {
 				if value.can != Impossible {
 					value = value.and(s.passable(end))
 				}
-				if found = found.or(s.under(value, chosen(x, i))); found.can == Possible {
+				if value.can == Possible {
+					value = s.under(value, s.r.chosen(x, i))
+				}
+				if found = found.or(value); found.can == Possible {
 					break
 				}
 				continue
@@ -566,7 +569,10 @@ func (s *sources) phi(x *ssa.Phi, want []test) source {
 		if !isClear {
 			value.can = min(value.can, Unclear)
 		}
-		if found = found.or(s.under(value, chosen(x, i))); found.can == Possible {
+		if value.can == Possible {
+			value = s.under(value, s.r.chosen(x, i))
+		}
+		if found = found.or(value); found.can == Possible {
 			break
 		}
 	}
@@ -860,7 +866,11 @@ func (s *sources) fieldAt(addr *ssa.FieldAddr, load ssa.Value, want []test) sour
 	if !ok {
 		return give(Unclear)
 	}
-	return s.under(s.field(key, load, want), selected(addr.X))
+	found := s.field(key, load, want)
+	if found.can == Possible {
+		return s.under(found, s.r.selected(addr.X))
+	}
+	return found
 }
 
 // setBefore tells if a function that makes an object sets the field at addr to such a value, and loads it after this.
@@ -1004,7 +1014,10 @@ func (s *sources) stored(place any, load ssa.Value, want []test) source {
 		if runs.can == Impossible {
 			continue
 		}
-		value := s.under(s.given(held{store.Val, store, s.startOf(store.Parent())}, want).and(runs), around(store))
+		value := s.given(held{store.Val, store, s.startOf(store.Parent())}, want).and(runs)
+		if value.can == Possible {
+			value = s.under(value, s.r.around(store))
+		}
 		if value.can == Possible {
 			value.needs = append(slices.Clone(value.needs), Source{store, true})
 			value = s.seen(store, value)
@@ -1338,7 +1351,10 @@ func (s *sources) atomic(call *ssa.Call, want []test) source {
 		case strings.HasPrefix(name, "Add") && len(args) == 2:
 			value = argument(1) // the first change of a counter that starts with zero
 		}
-		if value = s.under(value.and(runs), around(change)); value.can == Possible {
+		if value = value.and(runs); value.can == Possible {
+			value = s.under(value, s.r.around(change))
+		}
+		if value.can == Possible {
 			value.needs = append(slices.Clone(value.needs), Source{change, true})
 			value = s.seen(change, value)
 		}
@@ -1741,7 +1757,9 @@ func (s *sources) anyReturn(call *ssa.Call, callee *ssa.Function, index int, wan
 					value = s.under(value, []premise{{v: v, want: other.want}})
 				}
 			}
-			value = s.under(value.and(s.passable(ret)), around(ret))
+			if value = value.and(s.passable(ret)); value.can == Possible {
+				value = s.under(value, s.r.around(ret))
+			}
 			if succeeds {
 				value.premises = slices.Clone(value.premises)
 				for i := range value.premises {

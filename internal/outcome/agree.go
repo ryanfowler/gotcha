@@ -46,36 +46,42 @@ func premiseOf(cond ssa.Value, holds bool) premise {
 }
 
 // around returns the premises of each run that gets to instr.
-func around(instr ssa.Instruction) []premise {
+func (r *Results) around(instr ssa.Instruction) []premise {
+	b := instr.Block()
+	if known, ok := r.premises.Load(b); ok {
+		return known.([]premise)
+	}
 	var premises []premise
 	engine.Conditions(instr, func(branch *ssa.If, holds bool) { premises = append(premises, premiseOf(branch.Cond, holds)) })
+	r.premises.Store(b, premises)
 	return premises
 }
 
 // chosen returns the premises of a run in which x gets the value of its edge with the index i. The conditions around x are the last ones.
-func chosen(x *ssa.Phi, i int) []premise {
+func (r *Results) chosen(x *ssa.Phi, i int) []premise {
 	pred := x.Block().Preds[i]
 	end := pred.Instrs[len(pred.Instrs)-1]
-	var last []premise
+	around := r.around(end)
 	if branch, ok := end.(*ssa.If); ok && pred.Succs[0] != pred.Succs[1] {
-		last = append(last, premiseOf(branch.Cond, pred.Succs[0] == x.Block()))
+		return append([]premise{premiseOf(branch.Cond, pred.Succs[0] == x.Block())}, around...)
 	}
-	return append(last, around(end)...)
+	return around
 }
 
 // selected returns the conditions that select the object to which v points.
-func selected(v ssa.Value) []premise {
+func (r *Results) selected(v ssa.Value) []premise {
 	x, ok := v.(*ssa.Phi)
 	if !ok {
 		return nil
 	}
+	aroundX := len(r.around(x))
 	var premises []premise
 	for i, pred := range x.Block().Preds {
 		if x.Block().Dominates(pred) {
 			continue // the object of an earlier iteration
 		}
-		chosen := chosen(x, i)
-		for _, f := range chosen[:len(chosen)-len(around(x))] { // without the conditions around x, which select no edge
+		chosen := r.chosen(x, i)
+		for _, f := range chosen[:len(chosen)-aroundX] { // without the conditions around x, which select no edge
 			premises = append(premises, premise{v: f.v})
 		}
 	}
@@ -185,7 +191,7 @@ func (r *Results) Exclude(a, b []ssa.Instruction, isShared func(variable ssa.Val
 	s := r.newSources()
 	conditions := func(way []ssa.Instruction) (out []premise) {
 		for _, instr := range way {
-			out = append(out, around(instr)...)
+			out = append(out, r.around(instr)...)
 		}
 		return out
 	}
@@ -290,7 +296,11 @@ func (s *sources) madeWith(object *ssa.Alloc, key engine.FieldKey, value premise
 	found := give(Impossible)
 	for _, store := range s.r.uses().stores[key] {
 		if store.Addr.(*ssa.FieldAddr).X == ssa.Value(object) {
-			found = found.or(s.under(s.given(held{store.Val, store, s.startOf(store.Parent())}, value.want), around(store)))
+			v := s.given(held{store.Val, store, s.startOf(store.Parent())}, value.want)
+			if v.can == Possible {
+				v = s.under(v, s.r.around(store))
+			}
+			found = found.or(v)
 		}
 	}
 	if zero := zeroValue(value.v.Type()); zero != nil && !setsNext(object, key) {
