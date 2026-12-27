@@ -1957,6 +1957,10 @@ The analysis changed in these ways:
   time on badger, 3 % more on pebble, and 37 % less on sqlite.
 - The search knows a function or an object that the code keeps in a field of a local struct, also for a method value. This removes three
   forms of false proofs.
+- `json.Unmarshal` and similar functions can fail for a text from a file, a server, or a command, because this text can be wrong. The
+  function must not change or examine the text before. One finding of the corpus is `proven` again (syncthing), so 86 are now `proven`.
+- The search sees which function a field or a variable has after a helper, a function literal, or a copy of the pointer changes it. If
+  this function always fails, the call cannot succeed.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.
