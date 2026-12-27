@@ -323,7 +323,7 @@ func dependsOnArgument(c *inspect.Checker, v ssa.Value, depth int) bool {
 func hasUse(c *inspect.Checker, instr ssa.Instruction, from func(ssa.Value) bool, selected bool, depth int) bool {
 	call, ok := instr.(ssa.CallInstruction)
 	if !ok {
-		if _, ok := instr.(*ssa.MakeClosure); ok || !hasEffect(instr) {
+		if _, ok := instr.(*ssa.MakeClosure); ok || !hasEffect(instr) || setsOwnVariable(instr) {
 			return false
 		}
 		return selected || slices.ContainsFunc(instr.Operands(nil), func(op *ssa.Value) bool { return from(*op) })
@@ -347,6 +347,32 @@ func hasUse(c *inspect.Checker, instr ssa.Instruction, from func(ssa.Value) bool
 	}
 	return selected && actsSurely(c, callee, depth-1) || slices.ContainsFunc(callee.Params, func(p *ssa.Parameter) bool {
 		return from(args[slices.Index(callee.Params, p)]) && dependsOnArgument(c, p, depth-1)
+	})
+}
+
+// setsOwnVariable reports whether a function literal stores to a captured variable that does not belong to the function with the defer
+// statement. The variable then ends with the deferred call.
+func setsOwnVariable(instr ssa.Instruction) bool {
+	store, ok := instr.(*ssa.Store)
+	if !ok {
+		return false
+	}
+	captured, ok := store.Addr.(*ssa.FreeVar)
+	if !ok {
+		return false
+	}
+	variable, ok := engine.Origin(captured).(*ssa.Alloc)
+	return !ok || !engine.AnyInstr(variable.Parent(), func(instr ssa.Instruction) bool {
+		deferred, ok := instr.(*ssa.Defer)
+		if !ok {
+			return false
+		}
+		for fn := store.Parent(); fn != nil; fn = fn.Parent() {
+			if fn == inspect.LiteralOf(deferred.Call.Value) {
+				return true
+			}
+		}
+		return false
 	})
 }
 

@@ -101,24 +101,26 @@ func (s *contextSearch) follow(ctx ssa.Value) {
 			s.follow(x.Call.Args[0])
 			return
 		case engine.SSAFuncIs(x.Call.StaticCallee(), "(*net/http.Request).Context"):
-			s.atReturn = s.atReturn || isServerRequest(x.Call.Args[0])
+			s.atReturn = s.atReturn || s.isServerRequest(x.Call.Args[0])
 		}
 	case *ssa.Extract:
 		call, ok := x.Tuple.(*ssa.Call)
 		if !ok || x.Index != 0 {
 			break
 		}
+		onlyCancel := IsContextFunc(call, "WithCancel", "WithCancelCause")
+		if !onlyCancel && !IsContextFunc(call, "WithTimeout", "WithTimeoutCause", "WithDeadline", "WithDeadlineCause") &&
+			!engine.SSAFuncIs(call.Call.StaticCallee(), "os/signal.NotifyContext") {
+			break // the function that a different function gives possibly does not cancel the context
+		}
 		for _, ref := range *call.Referrers() {
-			if cancel, ok := ref.(*ssa.Extract); ok && isCancelType(cancel.Type()) {
+			if cancel, ok := ref.(*ssa.Extract); ok && cancel.Index == 1 {
 				s.cancel(cancel)
 			}
 		}
-		switch {
-		case IsContextFunc(call, "WithCancel", "WithCancelCause"):
-			s.follow(call.Call.Args[0])
+		s.follow(call.Call.Args[0])
+		if onlyCancel {
 			return
-		case IsContextFunc(call, "WithTimeout", "WithTimeoutCause", "WithDeadline", "WithDeadlineCause"):
-			s.follow(call.Call.Args[0])
 		}
 	}
 	if !known || !s.neverEnd(values) {
@@ -135,16 +137,28 @@ func (s *contextSearch) neverEnd(contexts []ssa.Value) bool {
 	})
 }
 
-// isServerRequest reports whether v is the request of an HTTP handler. The server ends its context when the handler returns.
-func isServerRequest(v ssa.Value) bool {
-	p, ok := engine.Origin(v).(*ssa.Parameter)
-	return ok && slices.ContainsFunc(p.Parent().Params, func(other *ssa.Parameter) bool {
-		return engine.TypeIs(types.Unalias(other.Type()), "net/http.ResponseWriter")
-	})
-}
-
-func isCancelType(t types.Type) bool {
-	return engine.TypeIs(types.Unalias(t), "context.CancelFunc") || engine.TypeIs(types.Unalias(t), "context.CancelCauseFunc")
+// isServerRequest reports whether v is the request of an HTTP handler, or a copy with a context that ends with it. The server ends the
+// context when the handler returns. Each direct call of the handler in the package must also give it such a request.
+func (s *contextSearch) isServerRequest(v ssa.Value) bool {
+	v = engine.Origin(v)
+	if s.seen[v] {
+		return true
+	}
+	s.seen[v] = true
+	switch x := v.(type) {
+	case *ssa.Call:
+		if engine.SSAFuncIs(x.Call.StaticCallee(), "(*net/http.Request).WithContext", "(*net/http.Request).Clone") {
+			of := contextSearch{c: s.c, fn: x.Parent(), seen: s.seen}
+			of.follow(x.Call.Args[1])
+			return of.atReturn
+		}
+	case *ssa.Parameter:
+		given, _ := s.c.Prog.ValuesOf(x)
+		return slices.ContainsFunc(x.Parent().Params, func(other *ssa.Parameter) bool {
+			return engine.TypeIs(types.Unalias(other.Type()), "net/http.ResponseWriter")
+		}) && !slices.ContainsFunc(given, func(v ssa.Value) bool { return !s.isServerRequest(v) })
+	}
+	return false
 }
 
 // cancel adds the calls of the cancel function v. Each use of v must be one of the known forms.

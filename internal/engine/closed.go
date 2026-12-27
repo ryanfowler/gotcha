@@ -275,8 +275,8 @@ func (p *Program) ownsField(addr *ssa.FieldAddr, key FieldKey) bool {
 	return key.PkgPath == p.SSA.Pkg.Pkg.Path() && !st.Field(addr.Field).Exported()
 }
 
-// ValuesOf returns each value that the code of the package gives to v: a parameter, or a load of a field or of a package
-// variable. known is false if a different package can also give it a value, or if v is something else. A field or a variable
+// ValuesOf returns the values that the code of the package gives to v: a parameter, or a load of a field or of a package
+// variable. known is false if there can be other values, or if v is something else. A field or a variable
 // can also have its zero value.
 func (p *Program) ValuesOf(v ssa.Value) (values []ssa.Value, known bool) {
 	p.originOnce.Do(p.indexOrigins)
@@ -317,24 +317,25 @@ func (p *Program) argumentsOf(param *ssa.Parameter) (args []ssa.Value, known boo
 	return args, known
 }
 
-// CallsOf returns the calls of fn in the package. known is false if other code can also call fn, or if there is no call.
+// CallsOf returns the direct calls of fn in the package. known is false if other code can also call fn, or if there is no call.
 func (p *Program) CallsOf(fn *ssa.Function) (calls []ssa.CallInstruction, known bool) {
 	p.originOnce.Do(p.indexOrigins)
 	return p.callsOf(fn)
 }
 
 func (p *Program) callsOf(fn *ssa.Function) (calls []ssa.CallInstruction, known bool) {
+	calls = p.origins.calls[fn]
 	if p.origins.asValue[fn] {
-		return nil, false
+		return calls, false
 	}
 	if fn.Parent() == nil {
 		// A method can also implement an interface.
 		obj, ok := fn.Object().(*types.Func)
 		if !ok || obj.Exported() || obj.Signature().Recv() != nil && p.calledByInterface(obj.Name()) {
-			return nil, false
+			return calls, false
 		}
 	}
-	return p.origins.calls[fn], len(p.origins.calls[fn]) > 0
+	return calls, len(calls) > 0
 }
 
 // calledByInterface reports whether an interface of the package can have a

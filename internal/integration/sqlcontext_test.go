@@ -36,6 +36,7 @@ var functions = map[string]func(*sql.DB){
 	"connectionQuery": connectionQuery, "statement": statement, "statementQuery": statementQuery, "ofTransaction": ofTransaction,
 	"canceledBefore": canceledBefore, "neverCanceled": neverCanceled, "onePath": onePath, "conditional": conditional, "lateDefer": lateDefer,
 	"loop": loop, "loopCanceled": loopCanceled, "unknownContext": unknownContext, "onlyBackground": onlyBackground, "field": field,
+	"helperCancel": helperCancel, "ownRequest": ownRequest, "middleware": middleware,
 	"handler": handler, "handlerHelper": handlerHelper, "handlerDetached": handlerDetached, "received": received, "selected": selected, "examined": examined,
 	"done": done, "helper": helper, "helperDeferred": helperDeferred, "helperParameter": helperParameter, "helperNone": helperNone, "other": other,
 	"otherDeferred": otherDeferred, "otherParameter": otherParameter, "givenAway": givenAway, "literalMaybe": literalMaybe, "parameterStatement": parameterStatement,
@@ -520,6 +521,44 @@ func serve(h http.HandlerFunc) {
 	if err == nil {
 		resp.Body.Close()
 	}
+}
+
+func contextOnly() (context.Context, context.CancelFunc) { return context.Background(), func() {} }
+
+func helperCancel(db *sql.DB) { // likely
+	ctx, cancel := contextOnly()
+	defer cancel()
+	rows, err := db.QueryContext(ctx, "x")
+	if err != nil || work() != nil {
+		return
+	}
+	rows.Close()
+}
+
+func ownRequest(db *sql.DB) {
+	answer(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil), db)
+}
+
+func answer(w http.ResponseWriter, r *http.Request, db *sql.DB) { // likely
+	rows, err := db.QueryContext(r.Context(), "x")
+	if err != nil || work() != nil {
+		return
+	}
+	rows.Close()
+}
+
+func middleware(db *sql.DB) {
+	serve(func(w http.ResponseWriter, r *http.Request) {
+		answerNext(w, r.WithContext(context.WithValue(r.Context(), "x", 1)), db)
+	})
+}
+
+func answerNext(w http.ResponseWriter, r *http.Request, db *sql.DB) { // none
+	rows, err := db.QueryContext(r.Context(), "x")
+	if err != nil || work() != nil {
+		return
+	}
+	rows.Close()
 }
 
 func handler(db *sql.DB) { // none
