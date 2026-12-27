@@ -803,7 +803,7 @@ func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 	})
 	rep := clitest.JSONReport(t, "--enable=request-race,lazy-init-race", "./...")
 	lazy := map[string]bool{"(*server).tryLate": true, "(*State).Lazy": true, "(*State).UseWarm": true, "useConfig": true, "useReset": true, "usePanic": true}
-	likely := map[string]bool{"(*server).tryLate": true, "(*server).addIdle": true, "(*server).lateRun": true, "(*server).checkRun": true, "(*server).sometimes": true, "page": true, "useReset": true, "usePanic": true, "(*State).Lazy": true, "(*State).UseWarm": true, "useConfig": true, "(*server).hash": true, "(account).sum": true, "(*server).visit": true, "(*server).visitFound": true, "(*user).miss": true}
+	likely := map[string]bool{"(*server).tryLate": true, "(*server).addIdle": true, "(*server).sometimes": true, "page": true, "useReset": true, "usePanic": true, "(*State).Lazy": true, "(*State).UseWarm": true, "useConfig": true, "(*server).hash": true, "(account).sum": true, "(*server).visit": true, "(*server).visitFound": true, "(*user).miss": true}
 	want := map[string]string{ // the function to the consequence
 		"(*server).hash":        report.ConsequenceCorruption,
 		"(account).sum":         report.ConsequenceCorruption,
@@ -2338,10 +2338,14 @@ func (sv *server) routes() []route { return []route{{"/set", sv.set}, {"/peek", 
 	}
 }
 
-// TestProofAfterEndlessLoop checks that a write has an open condition if a loop never ends for the zero value. The server
-// tests cannot run this program.
+// TestProofAfterEndlessLoop checks that a write is no finding if a loop never ends for the zero value, and no code gives a different one.
+// A request that sets the value makes the write possible. The server tests cannot run this program.
 func TestProofAfterEndlessLoop(t *testing.T) {
-	clitest.Module(t, map[string]string{"main.go": `package main
+	for waits, want := range map[string]int{
+		`c.left == 0`:                0, // no run gets to the access
+		`r.Header.Get("Wait") != ""`: 1,
+	} {
+		clitest.Module(t, map[string]string{"main.go": fmt.Sprintf(`package main
 
 import "net/http"
 
@@ -2349,7 +2353,7 @@ type counter struct{ left int }
 
 func (c *counter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	for {
-		if c.left == 0 {
+		if %s {
 			continue
 		}
 		if r.Method == "GET" {
@@ -2360,16 +2364,15 @@ func (c *counter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
-	http.Handle("/", &counter{})
+	c := &counter{}
+	http.Handle("/", c)
 	http.ListenAndServe("localhost:0", nil)
 }
-`})
-	findings := clitest.JSONReport(t, "--enable=request-race", "./...").Findings
-	if len(findings) != 1 {
-		t.Fatalf("%d findings, want 1: %+v", len(findings), findings)
-	}
-	if want := "The condition at main.go:9 can be false at this time. The old value can satisfy the condition of the write."; strings.Join(findings[0].Assumptions, " ") != want {
-		t.Errorf("assumptions %q, want %q", findings[0].Assumptions, want)
+`, waits)})
+		findings := clitest.JSONReport(t, "--enable=request-race", "./...").Findings
+		if len(findings) != want || want > 0 && findings[0].Confidence != report.ConfidenceProven {
+			t.Errorf("%q: want %d proven findings, got %+v", waits, want, findings)
+		}
 	}
 }
 
@@ -2396,6 +2399,7 @@ func (s *Store) Notify(l Listener) { s.mu.Lock(); defer s.mu.Unlock(); l.Changed
 
 import (
 	"net/http"
+	"os"
 	"sync"
 
 	"example.com/demo/store"
@@ -2411,9 +2415,7 @@ type hub struct {
 	st         *store.Store
 }
 
-func newHub() *hub { h := &hub{st: store.New(), ready: make(chan bool)}; h.same = &h.gate; return h }
-
-func (h *hub) setFirst(on bool) { h.first = on }
+func newHub() *hub { h := &hub{st: store.New(), ready: make(chan bool), first: os.Getenv("FIRST") != ""}; h.same = &h.gate; return h }
 
 func (h *hub) takeA() { h.a.Lock(); h.n++; h.a.Unlock() }
 func (h *hub) takeB() { h.b.Lock(); h.n++; h.b.Unlock() }
@@ -2473,7 +2475,7 @@ func main() {
 		{"two values of a mode", "ifMode1", "ifMode2", "h", order, false},
 		{"two values of a flag with a callback", "addIf", "notifyIf", "h", order, false},
 		{"two values of a flag before a call", "callAB1", "callBA2", "h", order, false},
-		{"one value of a flag before a call", "callAB1", "callBA1", "h", "can be true at this time", false},
+		{"one value of a flag before a call", "callAB1", "callBA1", "h", "", false},
 		{"two values of a flag before a call and a callback", "callAdd", "notifyIf", "h", order, false},
 		{"no handler", "ab", "", "h", rule, false},
 	} {

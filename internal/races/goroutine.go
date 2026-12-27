@@ -103,6 +103,11 @@ func (c *checker) checkGoroutines(s *summary) {
 			if slices.Contains(doubts, neverRuns) {
 				return
 			}
+			own := &accessStep{at: y.step(), loc: y.loc} // the function itself makes the access y
+			if h != nil {
+				own = nil
+			}
+			doubts = append(doubts, c.doubtOfState(s.fn, g.how.onEvent(), g.steps(y.loc), h.steps(y.loc), own, x.steps, y.steps))
 		}
 		done.add(x)
 		if !c.pairs[pair] {

@@ -234,7 +234,7 @@ type worker struct {
 	n     int
 }
 
-func (w *worker) setDebug(on bool) {
+func (w *worker) SetDebug(on bool) {
 	w.mu.Lock()
 	w.debug = on
 	w.mu.Unlock()

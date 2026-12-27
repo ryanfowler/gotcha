@@ -34,12 +34,12 @@ func (s *Stats) Always() int64 { return s.always } // proven
 
 func (s *Stats) Own() int64 {
 	if s.On {
-		return s.own // likely
+		return s.own // proven: the program gets On from the environment
 	}
 	return 0
 }
 
-func (s *Stats) Called() int64 { return s.called } // likely
+func (s *Stats) Called() int64 { return s.called } // proven
 
 func (s *Stats) Never() int64 {
 	if s.off {
@@ -56,7 +56,7 @@ type Config struct{ Limit, Off int }
 
 func Refresh(c *Config) {
 	for range time.Tick(time.Second) {
-		c.Limit++ // likely
+		c.Limit++ // proven
 	}
 }
 `,
@@ -118,11 +118,11 @@ func (sv *server) limit(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w
 		got = append(got, found{f.Rule, filepath.Base(f.File), f.Line, assumption})
 	}
 	want := []found{
-		{report.RuleRequestRace, "loop.go", 9, "The argument refresh can be true at this time."},
+		{report.RuleRequestRace, "loop.go", 9, ""},
 		{report.RuleGoroutineRace, "main.go", 32, ""},
 		{report.RuleMixedAtomic, "stats.go", 18, ""},
-		{report.RuleMixedAtomic, "stats.go", 22, "The condition at stats.go:21 can be true at this time."},
-		{report.RuleMixedAtomic, "stats.go", 27, "The condition at main.go:36 can be true at this time."},
+		{report.RuleMixedAtomic, "stats.go", 22, ""},
+		{report.RuleMixedAtomic, "stats.go", 27, ""},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)

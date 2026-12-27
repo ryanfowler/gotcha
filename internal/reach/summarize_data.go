@@ -180,20 +180,22 @@ func (d *data) add(key, name, consequence string, fn *ssa.Function, pos token.Po
 
 // examineWays adds the doubts of the uses, and removes those that no run makes.
 func (d *data) examineWays(dat *datum) {
-	dat.Uses = slices.DeleteFunc(dat.Uses, func(u use) bool {
-		_, found := d.outcomes.DoubtAt(d.instrs[u.at])
-		return !found
-	})
-	for i := range dat.Uses {
-		u := &dat.Uses[i]
+	uses := dat.Uses[:0]
+	for _, u := range dat.Uses {
 		instr := d.instrs[u.at]
-		u.Doubt, _ = d.outcomes.DoubtAt(instr)
-		if u.Doubt != "" && u.Write {
-			if open, _, _ := d.outcomes.WayInto(nil, instr, nil, d.firstWrite(instr)); open == nil {
+		var found bool
+		if u.Doubt, found = d.outcomes.DoubtAt(instr); found && u.Doubt != "" && u.Write {
+			// The doubt can also be about a condition before the ones that exclude the use.
+			var open *outcome.Open
+			if open, _, found = d.outcomes.WayInto(nil, instr, nil, d.firstWrite(instr)); open == nil {
 				u.Doubt = ""
 			}
 		}
+		if found {
+			uses = append(uses, u)
+		}
 	}
+	dat.Uses = uses
 }
 
 // firstWrite returns a function that reports whether a condition has the given result when instr changes a variable for the first time. The
