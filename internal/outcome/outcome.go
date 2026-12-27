@@ -1,11 +1,9 @@
 package outcome
 
 import (
-	"fmt"
 	"go/constant"
 	"go/token"
 	"go/types"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -387,24 +385,6 @@ func (r *Results) Fails(instr ssa.Instruction) bool {
 func isReturn(instr ssa.Instruction) bool {
 	_, ok := instr.(*ssa.Return)
 	return ok
-}
-
-// Doubt returns the assumption of a finding that needs the step open.
-func Doubt(fset *token.FileSet, open *Open) string {
-	if open.Call != nil {
-		p := fset.Position(open.Call.Pos())
-		return fmt.Sprintf("The call at %s:%d returns at this time, and does not end the program.", filepath.Base(p.Filename), p.Line)
-	}
-	cond, holds := engine.PeelNot(open.Branch.Cond, open.Holds)
-	if parameter, ok := cond.(*ssa.Parameter); ok {
-		return fmt.Sprintf("The argument %s can be %t at this time.", parameter.Name(), holds)
-	}
-	pos := cond.Pos()
-	if !pos.IsValid() {
-		pos = engine.PosOf(open.Branch)
-	}
-	p := fset.Position(pos)
-	return fmt.Sprintf("The condition at %s:%d can be %t at this time.", filepath.Base(p.Filename), p.Line, holds)
 }
 
 // DoubtAt returns the assumption with which a run of the function of instr gets to instr, or "" if one surely does. found is false if no
