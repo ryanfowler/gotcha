@@ -1971,12 +1971,18 @@ The analysis changed in these ways:
   `go` statement. Before, a request that never gets to the write could have a proof. For each condition on the way, gotcha looks for a
   source that gives the necessary value: a store, a request, a file, the environment, or a result of a different package. If there is a
   source, the condition does not prevent a proof. If the code excludes the value, there is no finding.
-- gotcha examines the conditions in two stages, and only for rules that use them. A brief search examines the ways that can lead to a race
-  or a lock. A complete search then examines only the ways of the possible findings of one package. In comparison with the version before
-  this change, the analysis needs 15 % less CPU time on nats-server, and 0 to 2 % more on badger, consul, and moby.
+- gotcha asks about a condition only if it is on the way of a possible finding, or on the way from a handler that a different package can
+  register. First, a brief search looks for a short way. The complete search follows only if the brief one does not find a way. In
+  comparison with the version before this change, the analysis needs 11 % less work on nats-server, about the same on badger, consul,
+  moby, and vault, 2 % more on gotcha, and 2 to 5 % more on sqlite and prometheus.
+- The conditions of one way must agree. A value from a branch, a store, or an argument also needs the conditions of its source. If the two
+  sides of a race examine the same variable, and gotcha cannot show that their conditions agree, the race is `likely`.
+- gotcha also sees a store in a function that the code calls through a method value, a callback, or an interface of the package. A loop over
+  a list that no code sets has no iterations.
 - Five races of the corpus had a proof before, and are now `likely`. All five are real defects. In three of them (minio), gotcha cannot
   follow the check of the signature of a request. In nats-server, the way compares two values from a map. In vault, the way goes through
-  a second package, and the brief search is the only one for such a way. In total, 82 findings of the corpus are `proven`.
+  a second package, and gotcha does not decide the conditions on such a way. gotcha also does not follow a pointer to a package variable
+  that the code gives to a helper. In total, 82 findings of the corpus are `proven`.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.
