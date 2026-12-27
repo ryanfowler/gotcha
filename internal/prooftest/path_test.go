@@ -212,6 +212,73 @@ func read(name string) error {
 	return f.Close()
 }
 `},
+	// The function opens something only for the argument nil.
+	{name: "failnil", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(".") }
+
+func load(data *bytes.Buffer) error {
+	if data == nil {
+		return os.Remove("missing")
+	}
+	return nil
+}
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := load(nil); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "failnotnil", rule: report.RuleResourceLeak, code: `
+func demo() { read(".") }
+
+func load(data *bytes.Buffer) error {
+	if data == nil {
+		return os.Remove("missing")
+	}
+	return nil
+}
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := load(new(bytes.Buffer)); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	// The loop does nothing for this argument.
+	{name: "failempty", rule: report.RuleResourceLeak, code: `
+func demo() { read(".") }
+
+func each(names []string, do func(string) error) error {
+	for _, name := range names {
+		if err := do(name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := each(nil, os.Remove); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
 	// Two functions call each other, and one of them reaches the operating system.
 	{name: "failcycle", rule: report.RuleResourceLeak, shows: "file", code: `
 func demo() { read(".") }

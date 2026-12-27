@@ -5,6 +5,7 @@ import (
 	"go/types"
 	"slices"
 	"strings"
+	"sync"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
@@ -44,6 +45,10 @@ type failures struct {
 	variables map[*ssa.Global]bool
 	globals   map[*ssa.Global][]ssa.Value // the values that the package assigns to its variables
 	kept      keptErrors                  // the errors that it assigns to fields
+
+	// tested has the places that the conditions of a function examine. The rules also ask for them, at the same time.
+	mu     sync.Mutex
+	tested map[*ssa.Function]map[place]bool
 }
 
 func (f *failures) export(pass *analysis.Pass) {
@@ -82,6 +87,7 @@ func (f *failures) examine(r *Results) {
 	f.ways = make(map[*ssa.Function][]facts.FailureWay)
 	f.always = make(map[*ssa.Function]*facts.AlwaysFails)
 	f.given = make(map[*ssa.Function][]facts.GivenError)
+	f.tested = make(map[*ssa.Function]map[place]bool)
 	f.examineGlobals()
 
 	var own []*ssa.Function

@@ -99,7 +99,9 @@ func (f *failures) updateWays(fn *ssa.Function) bool {
 func choices(all []facts.FailureNeed) [][]facts.FailureNeed {
 	var free, values []facts.FailureNeed
 	for _, need := range all {
-		if need.Kind == facts.NeedsEqual || need.Kind == facts.NeedsOther && need.Value != noValue {
+		equal := need
+		equal.Kind = facts.NeedsEqual
+		if need.Kind == facts.NeedsEqual || need.Kind == facts.NeedsOther && slices.Contains(all, equal) {
 			values = append(values, need)
 		} else {
 			free = append(free, need)
@@ -443,6 +445,9 @@ func (s *runs) kindOf(at step) (kind Kind, first, blocked int) {
 	if p, ok := cond.(*ssa.Parameter); ok {
 		return chosenStep(s.isEqual(p, "true", "false"), index)
 	}
+	if list := listOf(cond); list != nil && !s.asks(facts.FailureNeed{Kind: facts.NeedsOther, Value: noValue}, list) {
+		return All, 0, -1 // the loop does nothing for a nil slice
+	}
 	if kind, first := s.f.r.Step(at.block); kind != All {
 		return kind, first, -1
 	}
@@ -450,6 +455,22 @@ func (s *runs) kindOf(at step) (kind Kind, first, blocked int) {
 		return Any, 0, -1
 	}
 	return All, 0, -1
+}
+
+// listOf returns the parameter whose length cond compares with a counter, as a loop over a slice does, or nil.
+func listOf(cond ssa.Value) *ssa.Parameter {
+	test, ok := cond.(*ssa.BinOp)
+	if !ok || test.Op != token.LSS {
+		return nil
+	}
+	call, ok := test.Y.(*ssa.Call)
+	if !ok {
+		return nil
+	}
+	if builtin, ok := call.Call.Value.(*ssa.Builtin); !ok || builtin.Name() != "len" {
+		return nil
+	}
+	return parameterAt(placeOf(call.Call.Args[0]))
 }
 
 // results tells which results of a condition the needs of the runs fulfil.
@@ -477,12 +498,7 @@ func (s *runs) compare(test *ssa.BinOp) (values results, compared bool) {
 	if !ok || !ok2 || at.field != "" || x != p && engine.Origin(x) != p {
 		return results{}, false
 	}
-	if k.Value == nil {
-		// The object that fails is not nil.
-		values.no = s.asks(facts.FailureNeed{Kind: facts.NeedsOther, Value: noValue}, p)
-	} else {
-		values = s.isEqual(p, constantText(k), "")
-	}
+	values = s.isEqual(p, constantText(k), "")
 	if test.Op == token.NEQ {
 		values.yes, values.no = values.no, values.yes
 	}

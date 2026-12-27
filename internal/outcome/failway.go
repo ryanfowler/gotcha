@@ -142,16 +142,14 @@ func (w *view) fulfils(v ssa.Value, need facts.FailureNeed) bool {
 	case facts.NeedsUnknown:
 		return w.unknown(v, need.Field, make(map[ssa.Value]bool))
 	}
-	if need.Value == noValue {
-		return !engine.IsNilConst(engine.Origin(v))
-	}
 	if k, ok := v.(*ssa.Const); ok {
 		return (constantText(k) == need.Value) == (need.Kind == facts.NeedsEqual)
 	}
-	if at := placeOf(v); at.field == "" {
-		if p, ok := at.base.(*ssa.Parameter); ok && !w.checked {
-			return w.asks(need, p)
-		}
+	if p := parameterAt(placeOf(v)); p != nil && !w.checked {
+		return w.asks(need, p)
+	}
+	if need.Value == noValue {
+		return engine.IsNilConst(engine.Origin(v)) == (need.Kind == facts.NeedsEqual)
 	}
 	// An unknown value is possibly a different one, but the code does not show that it is equal.
 	return need.Kind == facts.NeedsOther && w.unknown(v, "", make(map[ssa.Value]bool))
@@ -342,6 +340,10 @@ func (w *view) fails(v ssa.Value, field, method string) bool {
 	isInterface := types.IsInterface(v.Type())
 	switch x := at.base.(type) {
 	case *ssa.Parameter:
+		if values := assignedTo(x, at.field); at.field != "" && len(values) > 0 {
+			// The function sets the field, as (*gzip.Reader).Reset does.
+			return every(values, func(value ssa.Value) bool { return w.fails(value, "", method) })
+		}
 		if !w.checked {
 			return w.asks(facts.FailureNeed{Kind: facts.NeedsFailure, Field: at.field, Method: method}, x)
 		}
@@ -509,7 +511,7 @@ func elementsOf(array *ssa.Alloc) []ssa.Value {
 }
 
 // madeHere is fails for a struct that the function makes. defaults tells the answer for a field without a value: the called function
-// then uses an object of its own, as http.Client does.
+// then uses an object of its own, as http.Client does. But a constructor of the library sets such a field later.
 func (w *view) madeHere(object *ssa.Alloc, field, method string, defaults bool) bool {
 	found := false
 	for _, value := range assignedTo(object, field) {
@@ -520,11 +522,11 @@ func (w *view) madeHere(object *ssa.Alloc, field, method string, defaults bool) 
 			found = true
 		}
 	}
-	return defaults && !found
+	return defaults && !found && !w.f.r.standard()
 }
 
-// assignedTo returns the values that the code of a function assigns to a field of a struct that it makes.
-func assignedTo(object *ssa.Alloc, field string) []ssa.Value {
+// assignedTo returns the values that the code of a function assigns to a field of an object.
+func assignedTo(object ssa.Value, field string) []ssa.Value {
 	var values []ssa.Value
 	for _, ref := range *object.Referrers() {
 		addr, ok := ref.(*ssa.FieldAddr)
@@ -630,16 +632,31 @@ func (w *view) isTested(at place) bool {
 	} else {
 		return false // each result of a condition of the standard library is possible; see derived
 	}
-	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+	return w.f.testedIn(fn)[at]
+}
+
+// testedIn returns the places that the conditions of fn examine.
+func (f *failures) testedIn(fn *ssa.Function) map[place]bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if places, ok := f.tested[fn]; ok {
+		return places
+	}
+	places := make(map[place]bool)
+	f.tested[fn] = places
+	for _, b := range fn.Blocks {
 		branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
 		if !ok {
-			return false
+			continue
 		}
 		if test, ok := branch.Cond.(*ssa.BinOp); ok && (engine.IsNilConst(test.Y) || engine.IsNilConst(test.X)) {
-			return false
+			continue
 		}
-		return slices.Contains(sourcesOf(branch.Cond, func(*ssa.Call) bool { return false }), at)
-	})
+		for _, at := range sourcesOf(branch.Cond, func(*ssa.Call) bool { return false }) {
+			places[at] = true
+		}
+	}
+	return places
 }
 
 // sourcesOf returns the places that decide the value v. The arguments of a call decide its results, unless outside is true for it.
