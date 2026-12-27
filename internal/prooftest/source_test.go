@@ -165,6 +165,22 @@ func (n *mode) second() bool { if n.name == "b" { return true }; return false }`
 	agreed("agreedother", `size := 0; if n.on { size = len(n.name) }`, `n.fast`, `size > 0`),
 	needsOn("srctaken", "race", `ready = true; t.on = take()`, `func take() bool { old := ready; ready = false; return old }
 var ready bool`),
+	// The code sets the field in a function that it calls through a value.
+	needsOn("srcmethodvalue", "race", `turn := t.turn; turn()`, `func (t *task) turn() { t.on = true }`),
+	needsOn("srcmethodfield", "race", `h := hooks{t.turn}; h.run()`, `func (t *task) turn() { t.on = true }
+type hooks struct{ run func() }`),
+	needsOn("srcmethodparam", "race", `call(t.turn)`, `func (t *task) turn() { t.on = true }
+func call(f func()) { f() }`),
+	needsOn("srcmethodslice", "race", `for _, turn := range []func(){t.turn} { turn() }`, `func (t *task) turn() { t.on = true }`),
+	needsOn("srccallback", "race", `call(func() { t.on = true })`, `func call(f func()) { f() }`),
+	needsOn("srcinterface", "race", `var s turner = t; s.turn()`, `func (t *task) turn() { t.on = true }
+type turner interface{ turn() }`),
+	needsOn("srcinterfaceresult", "race", `var s asker = answer{}; t.on = s.ask()`, `type asker interface{ ask() bool }
+type answer struct{}
+func (answer) ask() bool { return true }`),
+	needsOn("srcinterfaceoff", "", `var s asker = answer{}; t.on = s.ask()`, `type asker interface{ ask() bool }
+type answer struct{}
+func (answer) ask() bool { return false }`),
 	needsOn("srcfuncresult", "race", `t.on = askWith(func() bool { return true })`, `func askWith(f func() bool) bool { return f() }`),
 	needsOn("srcfuncresultoff", "", `t.on = askWith(func() bool { return false }); if !t.on { askWith(func() bool { return true }) }`, `func askWith(f func() bool) bool { return f() }`),
 	needsOn("srcstructcopy", "race", `*t = made()`, `func made() task { return task{on: true, names: map[string]bool{"a": true}} }`),

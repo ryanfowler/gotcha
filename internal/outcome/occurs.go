@@ -159,8 +159,12 @@ func (s *sources) argument(x *ssa.Parameter) (arg ssa.Value, calls *stack, known
 	if s.calls == nil || s.calls.fn != x.Parent() {
 		return nil, nil, false
 	}
-	if i := slices.Index(x.Parent().Params, x); i < len(s.calls.call.Call.Args) {
-		arg = s.calls.call.Call.Args[i]
+	i, call := slices.Index(x.Parent().Params, x), &s.calls.call.Call
+	if call.IsInvoke() {
+		i-- // the receiver is not an argument
+	}
+	if i >= 0 && i < len(call.Args) {
+		arg = call.Args[i]
 	}
 	return arg, s.calls.up, true
 }
@@ -1163,8 +1167,19 @@ func (s *sources) calleesOf(call *ssa.Call) []*ssa.Function {
 		}
 		return false
 	}
-	if call.Call.IsInvoke() || !add(call.Call.Value) {
+	if !call.Call.IsInvoke() {
+		if !add(call.Call.Value) {
+			return nil
+		}
+		return callees
+	}
+	if !s.r.prog.KnowsCallees(call) {
 		return nil
+	}
+	for _, callee := range s.r.prog.Callees(call) {
+		if !add(callee) {
+			return nil
+		}
 	}
 	return callees
 }
