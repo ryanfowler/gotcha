@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -41,13 +42,15 @@ type iteration struct {
 	stops string
 	// assumes is the assumption about stops, or "" for the assumption of the rule.
 	assumes string
+	// blocks reports that a command waits forever after an early end of the loop, whatever the function returns.
+	blocks bool
 }
 
 // CheckIterations reports a loop over an iterator if no code examines the error of the
 // iterator after the loop.
 func CheckIterations(c *inspect.Checker) {
 	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
-		if it, ok := iterationOf(instr); ok && !it.isChecked() {
+		if it, ok := iterationOf(instr); ok && !it.isChecked() && it.canHide(c, fn) {
 			reportIteration(c, fn, it)
 		}
 	})
@@ -107,6 +110,7 @@ func (it *iteration) stopsScanner() {
 		}
 		it.stops = "Scan also gives false for a line of more than 64 KB, and the command then waits forever because no code reads the rest of its output"
 		it.assumes = "The command can write a line of more than 64 KB."
+		it.blocks = true
 	case *ssa.UnOp:
 		field, ok := x.X.(*ssa.FieldAddr)
 		if !ok || x.Op != token.MUL || !engine.PointsTo(field.X.Type(), "net/http.Response") {
@@ -277,6 +281,74 @@ func (it iteration) examinesInCall(call *ssa.CallCommon, v ssa.Value, seen map[s
 		}
 	}
 	return false
+}
+
+// canHide reports whether the caller possibly takes the result after an early end of the loop as a success. It does not if each run after
+// this end returns an error, or stops:
+//
+//	for rows.Next() {
+//		rows.Scan(&oldest)
+//		found = true
+//	}
+//	if !found {
+//		return 0, errNoRow // also after a failure of the read
+//	}
+//	return oldest, nil
+//
+// Here, an early end after the first row gives a success. But if the query asks for only one row, an end after this row is not early.
+func (it iteration) canHide(c *inspect.Checker, fn *ssa.Function) bool {
+	if it.blocks {
+		return true
+	}
+	body := it.next.Block().Succs[0]
+	stops := func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		return ok && c.Prog.NeverReturns(call)
+	}
+	isSingle := it.asksForOne()
+	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || b == fn.Recover || returnsError(c, ret) {
+			return false
+		}
+		_, found := c.Outcomes().WayPast(it.next, ret, stops, func(from, to *ssa.BasicBlock) bool { return from == it.next.Block() && to == body })
+		if found && isSingle {
+			_, found = c.Outcomes().WayTo(nil, ret, func(instr ssa.Instruction) bool { return instr == body.Instrs[0] || stops(instr) }, nil)
+		}
+		return found
+	})
+}
+
+// returnsError reports whether the last result of ret is surely an error. A deferred function can change a named result.
+func returnsError(c *inspect.Checker, ret *ssa.Return) bool {
+	last := len(ret.Results) - 1
+	if last < 0 || !inspect.IsError(ret.Results[last].Type()) || !c.Outcomes().NeverNil(engine.ReturnedValue(ret, last), ret) {
+		return false
+	}
+	load, ok := ret.Results[last].(*ssa.UnOp)
+	if !ok {
+		return true
+	}
+	_, isLocal := load.X.(*ssa.Alloc)
+	return !isLocal || literalsOnlyRead(load.X, true)
+}
+
+// asksForOne reports whether the iterator has the rows of a query that asks for at most one row: its text ends with LIMIT 1. The method
+// that runs the query must be of the package of the iterator, because a different function possibly changes the text.
+func (it iteration) asksForOne() bool {
+	next, query := engine.CalleeOf(&it.next.Call), engine.CalleeOf(&it.from.Call)
+	if !failingRows.HasFunc(next) || query == nil || query.Pkg() != next.Pkg() {
+		return false
+	}
+	return slices.ContainsFunc(it.from.Call.Args, func(arg ssa.Value) bool {
+		text, ok := inspect.StringConst(arg)
+		text = strings.TrimSuffix(strings.TrimSpace(text), ";")
+		if !ok || strings.Contains(text, ";") || strings.Contains(text, "--") || strings.Contains(text, "#") || strings.Contains(text, "/*") {
+			return false // more than one query, or a comment
+		}
+		words := strings.Fields(text)
+		return len(words) > 2 && strings.EqualFold(words[len(words)-2], "LIMIT") && words[len(words)-1] == "1"
+	})
 }
 
 func reportIteration(c *inspect.Checker, fn *ssa.Function, it iteration) {

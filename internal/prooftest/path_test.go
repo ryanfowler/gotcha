@@ -7150,6 +7150,97 @@ func (r *noRows) Next(row []driver.Value) error {
 	return nil
 }
 `},
+	// The query asks for one row, and the read of this row fails.
+	{name: "failedonerow", rule: report.RuleIterationError, shows: "panic", code: `
+func demo() {
+	sql.Register("failedonerow", &noRows{})
+	db, err := sql.Open("failedonerow", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if _, err := first(db); err == nil {
+		panic("the connection failed, but there is no error")
+	}
+}
+
+func first(db *sql.DB) (name string, err error) {
+	rows, err := db.Query("SELECT name FROM users LIMIT 1")
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := rows.Scan(&name); err != nil {
+			return "", err
+		}
+	}
+	return name, nil
+}
+
+// noRows is a database whose connection fails before the first row.
+type noRows struct{}
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	return errors.New("the connection failed")
+}
+`},
+	// The function gives a different error in the same run.
+	{name: "failedonerowfound", code: `
+func demo() {
+	sql.Register("failedonerowfound", &noRows{})
+	db, err := sql.Open("failedonerowfound", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	if _, err := first(db); err == nil {
+		panic("the connection failed, but there is no error")
+	}
+}
+
+func first(db *sql.DB) (name string, err error) {
+	rows, err := db.Query("SELECT name FROM users LIMIT 1")
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		if err := rows.Scan(&name); err != nil {
+			return "", err
+		}
+		found = true
+	}
+	if !found {
+		return "", errors.New("no user")
+	}
+	return name, nil
+}
+
+// noRows is a database whose connection fails before the first row.
+type noRows struct{}
+
+func (*noRows) Open(string) (driver.Conn, error)                { return &noRows{}, nil }
+func (*noRows) Prepare(string) (driver.Stmt, error)             { return &noRows{}, nil }
+func (*noRows) Begin() (driver.Tx, error)                       { return nil, errors.New("no transaction") }
+func (*noRows) Close() error                                    { return nil }
+func (*noRows) NumInput() int                                   { return 0 }
+func (*noRows) Exec([]driver.Value) (driver.Result, error)      { return nil, errors.New("no change") }
+func (*noRows) Query([]driver.Value) (driver.Rows, error)       { return &noRows{}, nil }
+func (*noRows) Columns() []string                               { return []string{"name"} }
+func (r *noRows) Next(row []driver.Value) error {
+	return errors.New("the connection failed")
+}
+`},
 	// The function continues after an error of a later step, and reports it at the end.
 	{name: "failedrowskept", rule: report.RuleIterationError, shows: "panic", code: `
 func demo() {
@@ -7209,7 +7300,7 @@ func (r *noRows) Next(row []driver.Value) error {
 }
 `},
 	// The function gets to the last statement only if the call failed.
-	{name: "failedrowskeptsure", rule: report.RuleIterationError, code: `
+	{name: "failedrowskeptsure", code: `
 func demo() {
 	sql.Register("failedrowskeptsure", &noRows{})
 	db, err := sql.Open("failedrowskeptsure", "")
@@ -7266,7 +7357,7 @@ func (r *noRows) Next(row []driver.Value) error {
 	return nil
 }
 `},
-	{name: "failedrowskeptbefore", rule: report.RuleIterationError, code: `
+	{name: "failedrowskeptbefore", code: `
 func demo() {
 	sql.Register("failedrowskeptbefore", &noRows{})
 	db, err := sql.Open("failedrowskeptbefore", "")
@@ -7323,7 +7414,7 @@ func (r *noRows) Next(row []driver.Value) error {
 	return nil
 }
 `},
-	{name: "failedrowskeptafter", rule: report.RuleIterationError, code: `
+	{name: "failedrowskeptafter", code: `
 func demo() {
 	sql.Register("failedrowskeptafter", &noRows{})
 	db, err := sql.Open("failedrowskeptafter", "")
@@ -7494,7 +7585,7 @@ func (r *noRows) Next(row []driver.Value) error {
 	return nil
 }
 `},
-	{name: "failedrowsmode", rule: report.RuleIterationError, code: `
+	{name: "failedrowsmode", code: `
 func demo() {
 	sql.Register("failedrowsmode", &noRows{})
 	db, err := sql.Open("failedrowsmode", "")

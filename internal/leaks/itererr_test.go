@@ -15,8 +15,10 @@ import (
 	"bufio"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os/exec"
 )
@@ -354,6 +356,124 @@ func GoodScanner(r io.Reader) {
 	for s.Scan() {
 		fmt.Println(s.Text())
 	}
+}
+
+var errNoRow = errors.New("no row")
+
+// GoodOne returns an error if the read of the only row fails.
+func GoodOne(db *sql.DB) (oldest int, err error) {
+	rows, err := db.Query("SELECT time FROM users ORDER BY time LIMIT 1")
+	if err != nil {
+		return 0, err
+	}
+	found := false
+	for rows.Next() {
+		rows.Scan(&oldest)
+		found = true
+	}
+	if !found {
+		return 0, errNoRow
+	}
+	return oldest, nil
+}
+
+// BadOneNone gives a success for a failure before the only row.
+func BadOneNone(db *sql.DB) (oldest int, err error) {
+	rows, err := db.Query("SELECT time FROM users ORDER BY time LIMIT 1;")
+	if err != nil {
+		return 0, err
+	}
+	for rows.Next() { // want "Next also gives false"
+		rows.Scan(&oldest)
+	}
+	return oldest, nil
+}
+
+// BadLast can give a row that is not the last one.
+func BadLast(db *sql.DB) (newest int, err error) {
+	rows, err := db.Query("SELECT time FROM users ORDER BY time")
+	if err != nil {
+		return 0, err
+	}
+	found := false
+	for rows.Next() { // want "Next also gives false"
+		rows.Scan(&newest)
+		found = true
+	}
+	if !found {
+		return 0, errNoRow
+	}
+	return newest, nil
+}
+
+func BadLimitInComment(db *sql.DB) (oldest int, err error) {
+	rows, _ := db.Query("SELECT time FROM users -- not LIMIT 1")
+	found := false
+	for rows.Next() { // want "Next also gives false"
+		rows.Scan(&oldest)
+		found = true
+	}
+	if !found {
+		return 0, errNoRow
+	}
+	return oldest, nil
+}
+
+// GoodSearch finds the row in the loop. Each end of the loop is a failure.
+func GoodSearch(db *sql.DB, id int) (name string, err error) {
+	rows, err := db.Query("SELECT id, name FROM users")
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var other int
+		if err := rows.Scan(&other, &name); err != nil {
+			return "", err
+		}
+		if other == id {
+			return name, nil
+		}
+	}
+	return "", fmt.Errorf("no user %d", id)
+}
+
+// BadSearch loses its error, because the deferred function removes it.
+func BadSearch(db *sql.DB, id int) (err error) {
+	rows, _ := db.Query("SELECT id FROM users")
+	defer func() { err = nil }()
+	for rows.Next() { // want "Next also gives false"
+		var other int
+		if rows.Scan(&other); other == id {
+			return nil
+		}
+	}
+	return errNoRow
+}
+
+func GoodStop(db *sql.DB, id int) {
+	rows, _ := db.Query("SELECT id FROM users")
+	for rows.Next() {
+		var other int
+		if rows.Scan(&other); other == id {
+			return
+		}
+	}
+	log.Fatalf("no user %d", id)
+}
+
+// BadCommandError waits for the command before it gives the error.
+func BadCommandError(cmd *exec.Cmd) error {
+	out, _ := cmd.StdoutPipe()
+	cmd.Start()
+	s := bufio.NewScanner(out)
+	for s.Scan() { // want "the command then waits forever"
+		if s.Text() == "ready" {
+			return nil
+		}
+	}
+	cmd.Wait()
+	return errors.New("not ready")
 }
 `)
 }
