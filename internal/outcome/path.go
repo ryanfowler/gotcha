@@ -121,13 +121,20 @@ func (p *passage) stepsAfter(b *ssa.BasicBlock) [2]Possibility {
 	}
 	can, ok := p.steps[b.Index]
 	if !ok {
+		after := blindBranch
 		if p.memory.branches {
-			can = p.examine(branch, p.memory.endingOf(p.empty, b), "")
+			after = p.memory.endingOf(p.empty, b)
+			can = p.examine(branch, after, "")
 		} else {
 			can = [2]Possibility{Unclear, Unclear}
 		}
+		if p.s.exact {
+			if i, ok := p.s.neverStarts(p.passed, branch); ok {
+				can[i] = Impossible
+			}
+		}
 		for i := range can {
-			if engine.NeverTaken(b, i) || i == p.s.r.branchOf(branch).never {
+			if engine.NeverTaken(b, i) || !after.possible[i] || i == p.s.r.branchOf(branch).never {
 				can[i] = Impossible
 			}
 		}

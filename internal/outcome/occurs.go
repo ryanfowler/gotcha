@@ -1434,7 +1434,7 @@ func (s *sources) length(v ssa.Value, want []test) source {
 			return give(Unclear) // the other results tell if there is a value
 		}
 	}
-	if call, ok := v.(*ssa.Call); ok && isAlwaysEmpty(call) {
+	if call, ok := v.(*ssa.Call); ok && isAlwaysEmpty(call, nil) {
 		return give(fits(constant.MakeInt64(0), want))
 	}
 	if list, ok := v.(*ssa.Slice); ok && hasElement(list) {
@@ -1506,7 +1506,7 @@ func (s *sources) length(v ssa.Value, want []test) source {
 		}
 	}
 	if fits(constant.MakeInt64(1), want) == Possible {
-		if found := s.filled(v, make(map[ssa.Value]bool)); found.can == Possible {
+		if found := s.filled(v, make(map[ssa.Value]bool)); found.can == Possible || found.can == Impossible && fits(constant.MakeInt64(0), want) != Possible {
 			return found
 		}
 	}
@@ -1521,12 +1521,11 @@ func (s *sources) length(v ssa.Value, want []test) source {
 // lengthAt is length for a list that the run uses at an instruction.
 func (s *sources) lengthAt(h held, want []test) source {
 	return in(s, h.calls, func() source {
-		if s.exact {
-			if _, ok := s.narrow(h.v, h.at, nil); !ok {
-				return give(Unclear)
-			}
+		found := s.length(h.v, want)
+		if _, ok := s.narrow(h.v, h.at, nil); s.exact && found.can == Possible && !ok {
+			return give(Unclear)
 		}
-		return s.length(h.v, want)
+		return found
 	})
 }
 
@@ -1624,8 +1623,7 @@ func hasLength(want []test) bool {
 func hasElement(v ssa.Value) bool {
 	switch x := v.(type) {
 	case *ssa.Call:
-		builtin, ok := x.Call.Value.(*ssa.Builtin)
-		return ok && builtin.Name() == "append"
+		return isAppend(x)
 	case *ssa.MakeMap:
 		return slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
 			put, ok := ref.(*ssa.MapUpdate)
@@ -1638,29 +1636,56 @@ func hasElement(v ssa.Value) bool {
 	return false
 }
 
-// filled tells if the local slice v can get an element from append.
-func (s *sources) filled(v ssa.Value, seen map[ssa.Value]bool) source {
-	found := give(Unclear)
-	if seen[v] {
-		return found
+// filled tells if the local slice v can get an element from append. active has the values that lead to v: a cycle adds no other element.
+func (s *sources) filled(v ssa.Value, active map[ssa.Value]bool) source {
+	if active[v] {
+		return give(Impossible)
 	}
-	seen[v] = true
+	if s.values++; s.values > maxValues {
+		s.cycle = true
+		return give(Unclear)
+	}
+	active[v] = true
+	defer delete(active, v)
+	from := func(list ssa.Value) source {
+		if isEmptyList(list) {
+			return give(Impossible)
+		}
+		if _, isPhi := list.(*ssa.Phi); isPhi || isAppend(list) {
+			return s.filled(list, active)
+		}
+		return s.length(list, []test{{op: token.GTR, value: constant.MakeInt64(0)}})
+	}
 	switch x := v.(type) {
 	case *ssa.Phi:
+		found := give(Impossible)
 		for i, edge := range x.Edges {
-			pred := x.Block().Preds[i]
-			if value := s.filled(edge, seen); value.can == Possible {
-				found = found.or(value.and(s.passable(pred.Instrs[len(pred.Instrs)-1])))
+			value := from(edge)
+			if value.can != Impossible {
+				pred := x.Block().Preds[i]
+				value = value.and(s.passable(pred.Instrs[len(pred.Instrs)-1]))
 			}
+			found = found.or(value)
 		}
+		return found
 	case *ssa.Call:
-		if builtin, ok := x.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "append" && len(x.Call.Args) == 2 {
+		if isAppend(x) && len(x.Call.Args) == 2 {
 			if list, ok := x.Call.Args[1].(*ssa.Slice); ok && len(variadicOf(list)) > 0 {
 				return s.passable(x)
 			}
+			return from(x.Call.Args[0]).or(from(x.Call.Args[1]))
 		}
 	}
-	return found
+	return give(Unclear)
+}
+
+func isAppend(v ssa.Value) bool {
+	call, ok := v.(*ssa.Call)
+	if !ok {
+		return false
+	}
+	builtin, ok := call.Call.Value.(*ssa.Builtin)
+	return ok && builtin.Name() == "append"
 }
 
 // returned tells if a function of the package can return such a value to the call.
@@ -1971,8 +1996,8 @@ func (s *sources) outsideCall(call *ssa.Call, outside func(ssa.Value) bool) bool
 		}
 		return !s.r.prog.KnowsCallees(call)
 	}
-	if named == nil || named.Pkg() == nil {
-		return false
+	if named == nil || named.Pkg() == nil || call.Call.StaticCallee().Origin() != nil && s.isOwnCall(call) {
+		return false // the search does not go into a generic function of the package
 	}
 	path := named.Pkg().Path()
 	if !engine.IsStdlibPkg(path) {

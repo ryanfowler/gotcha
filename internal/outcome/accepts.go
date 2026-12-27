@@ -5,13 +5,17 @@ import (
 	"encoding/json"
 	"go/constant"
 	"go/token"
+	"go/types"
 	"net"
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
 // This file is about texts with a constant part. A function that reads a value from such a text possibly never succeeds, see refused.go:
@@ -45,7 +49,11 @@ func acceptsText(fn *ssa.Function, args []ssa.Value, sourceOf func(ssa.Value) ss
 func textWith(v ssa.Value, sample string, sourceOf func(ssa.Value) ssa.Value) (text string, isConstant bool) {
 	switch x := sourceOf(v).(type) {
 	case *ssa.Const:
-		return constantString(x)
+		if text, ok := constantString(x); ok {
+			return text, true
+		}
+	case *ssa.Call:
+		return formatWith(x, sample, sourceOf)
 	case *ssa.Convert:
 		return textWith(x.X, sample, sourceOf)
 	case *ssa.ChangeType:
@@ -58,6 +66,34 @@ func textWith(v ssa.Value, sample string, sourceOf func(ssa.Value) ssa.Value) (t
 		}
 	}
 	return sample, false
+}
+
+// formatWith is textWith for the result of a call, which has constant parts if it is fmt.Sprintf with a constant format.
+func formatWith(call *ssa.Call, sample string, sourceOf func(ssa.Value) ssa.Value) (text string, isConstant bool) {
+	if !engine.SSAFuncIs(call.Call.StaticCallee(), "fmt.Sprintf") {
+		return sample, false
+	}
+	format, _ := constantString(call.Call.Args[0])
+	list, ok := call.Call.Args[1].(*ssa.Slice)
+	if !ok {
+		return sample, false
+	}
+	for _, arg := range variadicOf(list) {
+		at := strings.IndexByte(format, '%')
+		if at < 0 || at+1 == len(format) || !strings.Contains("sdv", format[at+1:at+2]) {
+			return sample, false // a different form
+		}
+		part, known := sample, false
+		if made, ok := arg.(*ssa.MakeInterface); ok && types.Identical(made.X.Type(), types.Typ[types.String]) { // it has no method String
+			part, known = textWith(made.X, sample, sourceOf)
+		}
+		text, isConstant = text+format[:at]+part, isConstant || known || at > 0
+		format = format[at+2:]
+	}
+	if strings.Contains(format, "%") {
+		return sample, false
+	}
+	return text + format, isConstant || format != ""
 }
 
 // reads reports whether fn, one of the readers, gives no error for the text. It is false if this is not known.

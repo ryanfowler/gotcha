@@ -100,8 +100,14 @@ func Walk[M comparable](r *Results, w Way, start M, steps Steps[M]) *Found {
 	if r == nil || w.blind || found == nil || found.Open != nil || steps.kindOf != nil || steps.decide != nil {
 		return found
 	}
-	return underCallers(r, w, start, steps, found)
+	if found = underCallers(r, w, start, steps, found); found.Open == nil {
+		found.Open = r.noRunTo(w.Start.next())
+	}
+	return found
 }
+
+// next returns the instruction after the place, or the last one of the block.
+func (p Place) next() ssa.Instruction { return p.Block.Instrs[min(p.Index, len(p.Block.Instrs)-1)] }
 
 // walkAlone is Walk for a search that does not know the calls of the function.
 func walkAlone[M comparable](r *Results, w Way, start M, steps Steps[M]) *Found {
@@ -153,8 +159,7 @@ func (r *Results) doubtAround(at Place) *Open {
 
 // starts reports whether some run gets to Start: the walk itself does not ask for the conditions before it.
 func (w *Way) starts() bool {
-	b := w.Start.Block
-	return w.sources.passable(b.Instrs[min(w.Start.Index, len(b.Instrs)-1)]).can == Possible
+	return w.sources.passable(w.Start.next()).can == Possible
 }
 
 func walkOnce[M comparable](r *Results, w Way, start M, steps Steps[M]) (found *Found, limited bool) {
@@ -480,11 +485,11 @@ func (k *walk[M]) kindOf(n node[M], b *ssa.BasicBlock, after *ending) (kind Kind
 		isCount := b.Succs[0].Comment == "rangeint.body" // the condition before the first iteration of for range n
 		if kind == Loop || kind == Ends || isCount {
 			switch starts, skips := k.w.sources.startsLoop(k.related, branch, first, n.passed); {
-			case starts:
+			case starts == Possible:
 				if kind == Ends {
 					kind = Loop // the search found a run in which the list has an element
 				}
-			case skips:
+			case skips == Possible:
 				return First, 1 - first, -1
 			default:
 				return All, 0, -1

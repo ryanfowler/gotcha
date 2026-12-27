@@ -136,7 +136,7 @@ func resultOf(v ssa.Value) (call *ssa.Call, index int) {
 // isOwnCall reports whether the call runs a function of the package.
 func (s *sources) isOwnCall(call *ssa.Call) bool {
 	callee := call.Call.StaticCallee()
-	return callee == nil || callee.Package() == s.r.prog.SSA.Pkg || callee.Parent() != nil
+	return callee == nil || engine.Declared(callee).Package() == s.r.prog.SSA.Pkg || callee.Parent() != nil
 }
 
 // stored finds the values in an object that the function of at made.

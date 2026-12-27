@@ -79,6 +79,7 @@ type Results struct {
 	replaced sync.Map // ssa.Instruction to bool; see isReplaced
 
 	doubts sync.Map // askedDoubt to doubtOfBlock; see DoubtAt
+	dead   sync.Map // *ssa.BasicBlock to *Open; see deadInside
 }
 
 // branchInfo has what is the same for each way to a branch, and what does not depend on the functions that can fail.
@@ -107,7 +108,7 @@ func (r *Results) branchOf(branch *ssa.If) *branchInfo {
 		info.isExamined = r.isExaminedLoop(branch)
 	}
 	list := listOfLoop(branch)
-	info.isEmpty = list != nil && isAlwaysEmpty(list)
+	info.isEmpty = list != nil && isAlwaysEmpty(list, nil)
 	if step, list := iterationOf(branch.Cond); list != nil {
 		info.isEmpty = info.isEmpty || isEmptied(list)
 		if info.never < 0 && r.isNeverSet(list) {
@@ -245,8 +246,13 @@ func search[M comparable](r *Results, w Way, end func(ssa.Instruction) bool, sta
 	// If a run gets to an end for each result of the conditions, or for none, it is not necessary to know about the conditions.
 	blind := w
 	blind.blind, blind.Free = true, nil
-	if way := Walk(r, blind, start, Steps[M]{Visit: steps.Visit}); way == nil || way.Open == nil {
-		return nil, way != nil
+	if way := Walk(r, blind, start, Steps[M]{Visit: steps.Visit}); way == nil {
+		return nil, false
+	} else if way.Open == nil {
+		if steps.decide == nil {
+			open = r.noRunTo(w.Start.next())
+		}
+		return open, true
 	}
 	way := Walk(r, w, start, steps)
 	if way == nil {
@@ -562,9 +568,14 @@ func listOfLoop(branch *ssa.If) *ssa.Call {
 }
 
 // isAlwaysEmpty reports whether each return statement of the function that the call runs gives an empty list, or the number 0.
-func isAlwaysEmpty(call *ssa.Call) bool {
-	callee := call.Call.StaticCallee()
-	return callee != nil && callee.Recover == nil && len(callee.Blocks) > 0 && callee.Signature.Results().Len() == 1 && every(callee.Blocks, func(b *ssa.BasicBlock) bool {
+// through has the functions that lead to the call: a recursive call gives no other list.
+func isAlwaysEmpty(call *ssa.Call, through []*ssa.Function) bool {
+	callee := engine.Declared(call.Call.StaticCallee())
+	if slices.Contains(through, callee) {
+		return true
+	}
+	through = append(slices.Clip(through), callee)
+	return callee != nil && len(through) <= maxChain && callee.Recover == nil && len(callee.Blocks) > 0 && callee.Signature.Results().Len() == 1 && every(callee.Blocks, func(b *ssa.BasicBlock) bool {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
 		if !ok {
 			return true
@@ -572,7 +583,8 @@ func isAlwaysEmpty(call *ssa.Call) bool {
 		if x, ok := ret.Results[0].(*ssa.MakeMap); ok {
 			return len(*x.Referrers()) == 1 && len(*call.Referrers()) == 1 // no code adds an entry
 		}
-		return isEmptyList(ret.Results[0])
+		result, ok := ret.Results[0].(*ssa.Call)
+		return ok && isAlwaysEmpty(result, through) || isEmptyList(ret.Results[0])
 	})
 }
 
