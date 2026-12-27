@@ -374,6 +374,152 @@ func Run(c *cfg) {
 	openIfOn(c)
 }
 `},
+	// What the caller knows about a name does not tell if the file exists.
+	{name: "calleropens", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { Run(".") }
+
+func poll(name string) {
+	if _, err := os.Stat(name); err != nil {
+		return
+	}
+	f, err := os.Open(".")
+	if err != nil {
+		return
+	}
+	if _, err := io.ReadAll(f); err != nil {
+		return
+	}
+	f.Close()
+}
+
+func Run(name string) {
+	if name == "" {
+		return
+	}
+	for range 2 {
+		poll(name)
+	}
+}
+`},
+	{name: "calleropensnever", rule: report.RuleResourceLeak, code: `
+func demo() { Run("") }
+
+func poll(name string) {
+	if _, err := os.Stat(name); err != nil {
+		return
+	}
+	f, err := os.Open(".")
+	if err != nil {
+		return
+	}
+	if _, err := io.ReadAll(f); err != nil {
+		return
+	}
+	f.Close()
+}
+
+func Run(name string) {
+	if name != "" {
+		return
+	}
+	for range 2 {
+		poll(name)
+	}
+}
+`},
+	{name: "callersplits", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { Run("., ,") }
+
+func Run(all string) {
+	for _, name := range strings.Split(all, ",") {
+		name = strings.TrimSpace(name)
+		if len(name) > 0 {
+			read(name)
+		}
+	}
+}
+
+func read(name string) {
+	f, err := os.Open(".")
+	if err != nil {
+		return
+	}
+	if _, err := os.Stat(name); err != nil {
+		f.Close()
+		return
+	}
+	f.Stat()
+}
+`},
+	{name: "callersplitsempty", rule: report.RuleResourceLeak, code: `
+func demo() { Run("., ,") }
+
+func Run(all string) {
+	for _, name := range strings.Split(all, ",") {
+		name = strings.TrimSpace(name)
+		if len(name) == 0 {
+			read(name)
+		}
+	}
+}
+
+func read(name string) {
+	f, err := os.Open(".")
+	if err != nil {
+		return
+	}
+	if _, err := os.Stat(name); err != nil {
+		f.Close()
+		return
+	}
+	f.Stat()
+}
+`},
+	{name: "callerexamines", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { Run(".") }
+
+func hash(name string) {
+	f, err := os.Open(name)
+	if err != nil {
+		return
+	}
+	if _, err := io.Copy(io.Discard, f); err != nil {
+		return
+	}
+	f.Close()
+}
+
+func Run(name string) {
+	_, err := os.Stat(name)
+	if err != nil && !os.IsNotExist(err) {
+		return
+	}
+	if err == nil {
+		hash(name)
+	}
+}
+`},
+	{name: "callerexaminesnumber", rule: report.RuleResourceLeak, code: `
+func demo() { Run("."); Run("1") }
+
+func read(name string) {
+	f, err := os.Open(".")
+	if err != nil {
+		return
+	}
+	if _, err := strconv.Atoi(name); err != nil {
+		return
+	}
+	f.Close()
+}
+
+func Run(name string) {
+	if _, err := strconv.Atoi(name); err != nil {
+		return
+	}
+	read(name)
+}
+`},
 	{name: "copytwo", code: `
 func demo() {
 	Run(*New(true, 1))

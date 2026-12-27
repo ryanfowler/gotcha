@@ -99,7 +99,7 @@ func (r *Results) factsAt(call ssa.CallInstruction, c chain) []callFact {
 			}
 		}
 	}
-	engine.Conditions(call, func(branch *ssa.If, holds bool) {
+	conditionsAt(call, func(branch *ssa.If, holds bool) {
 		origins := r.outerOrigins(c, call.Parent(), branch.Cond)
 		if len(origins) == 0 || slices.ContainsFunc(origins, func(origin any) bool { return stored[origin] }) {
 			return
@@ -118,11 +118,46 @@ func (r *Results) factsAt(call ssa.CallInstruction, c chain) []callFact {
 	return facts
 }
 
+// conditionsAt is engine.Conditions, but also knows a condition directly before a loop around the call.
+func conditionsAt(call ssa.Instruction, visit func(branch *ssa.If, holds bool)) {
+	engine.Conditions(call, visit)
+	for b := call.Block(); b != nil; b = b.Idom() {
+		var before []*ssa.BasicBlock
+		for _, pred := range b.Preds {
+			if !b.Dominates(pred) {
+				before = append(before, pred)
+			}
+		}
+		if len(b.Preds) == 1 || len(before) != 1 {
+			continue
+		}
+		if branch, ok := before[0].Instrs[len(before[0].Instrs)-1].(*ssa.If); ok && branch.Block().Succs[0] != branch.Block().Succs[1] {
+			visit(branch, branch.Block().Succs[0] == b)
+		}
+	}
+}
+
 // outerOrigins returns the state that decides v, a value of the function fn: the fields and the variables, and the parameters of the first
-// function of the chain. The result of a call has no place, because a different call can give a different one.
+// function of the chain. The result of a call has no place, because a different call can give a different one. The arguments do not decide
+// the data that a file or a server gives.
 func (r *Results) outerOrigins(c chain, fn *ssa.Function, v ssa.Value) []any {
+	return r.outerOf(c, fn, originsOf(v, r.givesOutsideData))
+}
+
+// givesOutsideData reports whether v is a call that gives data from outside of the program, as os.ReadFile does.
+func (r *Results) givesOutsideData(v ssa.Value) bool {
+	call, ok := v.(*ssa.Call)
+	if !ok {
+		return false
+	}
+	named := engine.CalleeOf(&call.Call)
+	return named != nil && named.Pkg() != nil && engine.IsStdlibPkg(named.Pkg().Path()) && r.failures.canFail(&call.Call)
+}
+
+// outerOf returns the places of outerOrigins for the origins of a value.
+func (r *Results) outerOf(c chain, fn *ssa.Function, all []any) []any {
 	var origins []any
-	for _, origin := range r.originsOf(v) {
+	for _, origin := range all {
 		switch x := origin.(type) {
 		case engine.FieldKey, *ssa.Global:
 			origins = append(origins, x)
@@ -162,7 +197,15 @@ func (r *Results) permits(c chain, branch *ssa.If, holds bool) bool {
 	if len(c.facts) == 0 {
 		return true
 	}
-	origins := r.outerOrigins(c, branch.Parent(), branch.Cond)
+	var origins []any
+	switch free, isError := r.isFreeError(c, branch, holds); {
+	case free, !isError && r.outside(branch.Cond, branch.Block()):
+		return true
+	case isError:
+		origins = r.outerOf(c, branch.Parent(), r.originsOf(branch.Cond))
+	default:
+		origins = r.outerOrigins(c, branch.Parent(), branch.Cond)
+	}
 	var needed []test
 	v, tests, isTest := testOf(branch.Cond, holds)
 	if step, list := iterationOf(branch.Cond); list != nil {
@@ -184,6 +227,33 @@ func (r *Results) permits(c chain, branch *ssa.If, holds bool) bool {
 		return true
 	}
 	return r.newSources().value(v, append(needed, tests...)).can == Possible
+}
+
+// isFreeError reports whether the test of an error in the branch can have the result holds for each argument that the facts of the chain
+// permit. A file can always be missing. The caller can exclude a success only if it knows more about the arguments than which value they do
+// not have. isError is false if the branch tests no error.
+func (r *Results) isFreeError(c chain, branch *ssa.If, holds bool) (free, isError bool) {
+	fails, other, otherStep, isError := r.errorSides(nil, branch, question{})
+	if !isError || holds != (otherStep == 0) {
+		return fails, isError
+	}
+	cond, _ := engine.PeelNot(branch.Cond, true)
+	test, _ := errorTestOf(cond)
+	call := callOf(lastValue(test.err))
+	if !other || call == nil || !r.givesOutsideData(call) {
+		return false, true
+	}
+	origins := r.outerOf(c, branch.Parent(), r.originsOf(cond))
+	return !slices.ContainsFunc(c.facts, func(known callFact) bool { return share(known.origins, origins) && !known.permitsSuccess() }), true
+}
+
+// permitsSuccess reports whether the fact only excludes some values, or tells that a call succeeded.
+func (f callFact) permitsSuccess() bool {
+	if f.value == nil || len(f.tests) == 0 {
+		return false
+	}
+	succeeded := isError(f.value.Type())
+	return every(f.tests, func(t test) bool { return (t.op == token.EQL) == succeeded })
 }
 
 func containsTest(tests []test, t test) bool {

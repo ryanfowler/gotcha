@@ -1991,7 +1991,8 @@ The analysis changed in these ways:
 - A way that cannot occur does not count: a loop over a list that is always empty, a step for which the results of one call exclude each
   other, or a function that never succeeds for these values. A leak of a response that needs a rare status names this status.
 - If other code cannot call a function, one of its known calls must permit the way: gotcha compares the conditions around the call with the
-  conditions in the function. Two copies of a struct have the same fields, and a loop over a list has no iterations directly after the code
+  conditions in the function. What a caller knows about a name does not tell if a file or a server gives an error, or which data it gives.
+  Two copies of a struct have the same fields, and a loop over a list has no iterations directly after the code
   removes all elements from it.
 - With these changes, the corpus has the same findings, and 86 of them are `proven`. Five proofs are new: three `deferred-nil-error` findings
   in minio, and two `resource-leak` findings in syncthing. Two proofs of real leaks in prometheus (`tsdb/repair.go`) are lost: gotcha does
