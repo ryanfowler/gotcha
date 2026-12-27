@@ -313,6 +313,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 		if (site.Async || s.starts(site.Instr.Common().StaticCallee())) && !ifLastUser(site.Instr) {
 			s.handOver(&c, site.Instr)
 		}
+		c.Fails = !site.Async && failsAfter(site.Instr)
 		s.arguments(c, fi, site.Instr, called)
 		s.call(c, fi, site, called)
 	}
@@ -378,6 +379,30 @@ func (s *summarizer) starts(fn *ssa.Function) bool {
 	return s.starting[fn]
 }
 
+// failsAfter reports whether the function of call returns pointers, but only nil in each return after call.
+func failsAfter(call ssa.CallInstruction) bool {
+	if _, ok := call.(*ssa.Call); !ok {
+		return false // a deferred call runs at each return
+	}
+	found := false
+	for _, b := range call.Parent().Blocks {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || !engine.MayPrecede(call, ret, nil) {
+			continue
+		}
+		for i, result := range ret.Results {
+			if _, ok := result.Type().Underlying().(*types.Pointer); !ok {
+				continue
+			}
+			if !engine.IsNilConst(engine.ReturnedValue(ret, i)) {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
+}
+
 // handOver sets Leaves, Results, and Returned of the call c at site.
 func (s *summarizer) handOver(c *call, site ssa.CallInstruction) {
 	add := func(list *[]handedBack, h handedBack) {
@@ -387,7 +412,7 @@ func (s *summarizer) handOver(c *call, site ssa.CallInstruction) {
 	}
 	for _, b := range site.Parent().Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !ok || !engine.MayPrecede(site, ret, nil) || s.prog.WaitsAtReturn(ret) {
+		if !ok || !engine.MayPrecede(site, ret, nil) || s.prog.WaitsAfter(site, ret) {
 			continue
 		}
 		c.Leaves, s.leaves[site.Parent()] = true, true

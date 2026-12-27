@@ -288,7 +288,12 @@ type call struct {
 	// Leaves is true if Caller can return after the call without a wait for other goroutines. It is set only for a call that
 	// possibly starts a goroutine, and not for one that only the last user of an object makes. Results then tells how Caller
 	// returns the results of the call, and Returned how it returns the arguments that are new objects.
-	Leaves   bool         `json:"lv,omitempty"`
+	Leaves bool `json:"lv,omitempty"`
+	// Fails is true if Caller returns objects, but only nil after the call. It then often cleans up:
+	//
+	//	s.Close()
+	//	return nil, err
+	Fails    bool         `json:"fa,omitempty"`
 	Results  []handedBack `json:"rs,omitempty"`
 	Returned []handedBack `json:"rt,omitempty"`
 	// Fwd holds the indices of the arguments that are parameters of Caller, as

@@ -166,7 +166,7 @@ func (p *Program) setsAny(fn string, places []string) bool {
 					callees = p.implementations(c.Iface, c.Method)
 				}
 				for _, callee := range callees {
-					if !c.Async && !seen[callee.Func] {
+					if !c.Async && !c.Fails && !seen[callee.Func] {
 						seen[callee.Func] = true
 						work = append(work, callee.Func)
 					}
@@ -177,7 +177,11 @@ func (p *Program) setsAny(fn string, places []string) bool {
 	return slices.ContainsFunc(places, func(place string) bool { return set[place] })
 }
 
-// assumesClient returns the assumption about a call of a client while the goroutine g runs.
-func assumesClient(client, g starting) string {
-	return fmt.Sprintf("A client calls %s while the goroutine that %s started still runs.", shortName(client.fn), shortName(g.handed.by))
+// assumesClient returns the assumptions about a call of a client while the goroutine g runs.
+func assumesClient(client, g starting) []string {
+	call := fmt.Sprintf("A client calls %s while the goroutine that %s started still runs.", shortName(client.fn), shortName(g.handed.by))
+	if claim.HasElement(client.object.Path) {
+		return []string{call, claim.SameElement.String()}
+	}
+	return []string{call}
 }

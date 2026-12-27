@@ -102,19 +102,21 @@ func (p *Program) BeforeRun(instr ssa.Instruction, before func(ssa.Instruction) 
 	return max(found, atEnd)
 }
 
-// WaitsAtReturn reports whether the function of ret can wait before its caller continues: before ret, or in a deferred call, which
-// runs at the return. The deferred call can wait for each goroutine of the function:
+// WaitsAfter reports whether the function of start can wait from start on, and before its caller continues after ret. A deferred call
+// runs at the return, and can wait for each goroutine of the function:
 //
 //	defer s.wg.Wait()
 //	go s.run()
-func (p *Program) WaitsAtReturn(ret *ssa.Return) bool {
-	if p.waitsBefore(ret) != NoWait || p.turnBefore(ret) != NoWait {
-		return true
+func (p *Program) WaitsAfter(start ssa.Instruction, ret *ssa.Return) bool {
+	between := func(at ssa.Instruction) bool {
+		return (at == start || MayPrecede(start, at, nil)) && MayPrecede(at, ret, nil)
 	}
-	return AnyInstr(ret.Parent(), func(instr ssa.Instruction) bool {
-		deferred, ok := instr.(*ssa.Defer)
-		return ok && MayPrecede(deferred, ret, nil) && p.callWait(deferred, 0) != NoWait
-	})
+	known := p.waitsOf(ret.Parent())
+	return slices.ContainsFunc(known.waits, func(w wait) bool { return between(w.at) }) || slices.ContainsFunc(known.turns, between) ||
+		AnyInstr(ret.Parent(), func(instr ssa.Instruction) bool {
+			deferred, ok := instr.(*ssa.Defer)
+			return ok && MayPrecede(deferred, ret, nil) && p.callWait(deferred, 0) != NoWait
+		})
 }
 
 // onOtherSide reports whether a and b are on different sides of one condition, so that no run has both.

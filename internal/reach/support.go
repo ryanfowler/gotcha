@@ -63,9 +63,10 @@ func (s starting) other(x starting) bool {
 // supported looks for two separate runs that make the accesses of a claim: a
 // request or a goroutine that makes the use, with no lock held by a caller, and
 // a different one that makes a change. Each run must get the object from the
-// object that it starts with, or from a package variable, through fields only. A
-// program seldom has two such objects of one type. This is weaker than
-// proof, which shows that the two runs start with the same object.
+// object that it starts with, or from a package variable. A program seldom has
+// two such objects of one type. This is weaker than proof, which shows that the
+// two runs start with the same object, and that they use the same element of a
+// map or a slice.
 //
 // It gives no support if the code shows an order or a single owner:
 //
@@ -113,7 +114,7 @@ func (p *Program) supported(c *claim.Claim) (overlap, bool) {
 						client, g = x, u
 					}
 					found = true
-					withClient = overlap{evidence: claim.Support, use: u.run(p), change: x.run(p), open: []string{assumesClient(client, g)}}
+					withClient = overlap{evidence: claim.Support, use: u.run(p), change: x.run(p), open: assumesClient(client, g)}
 					continue
 				}
 				if u.other(x) && !p.runners().follows(u, x, x.goroutine && !p.loops[u.fn]) && !p.runners().follows(x, u, false) {
@@ -357,7 +358,7 @@ func (p *Program) starts(a claim.Place, locked bool) []starting {
 		} else if i := a.Object.Param; i < len(frame) && frame[i].Type != "" {
 			run.object = root{Type: frame[i].Type, Path: claim.Join(frame[i].Path, a.Object.Path)}
 		}
-		if run.object.Type != "" && !claim.HasElement(run.object.Path) {
+		if run.object.Type != "" {
 			out = append(out, run)
 		}
 	}
