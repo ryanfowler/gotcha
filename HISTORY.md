@@ -1921,6 +1921,14 @@ The analysis changed in these ways:
   same method. With the two rules above, 4 more findings in the corpus are `proven`, and all are real defects (vault, kubernetes, hugo).
 - The lock sets know a lock that a deferred call takes, and the locks of functions that call each other. Before, a race or a deadlock
   could get a false proof if a request waits for its turn in such a function.
+- `http-body-leak` examines each value and each use of the client in a local variable, an unexported field, or an unexported package
+  variable. A client with a constant `Timeout` closes the connection later, so its finding now has a true assumption. A helper tells
+  which parameter is its request: the caller shows the method and the context, and a caller that defers `cancel` has no finding. Four
+  forms of false proofs are gone, such as a changed `http.DefaultClient` and `req.Cancel`.
+- `http-body-leak` gives no finding if each path reads the body to its end, as `io.ReadAll` and `io.Copy(io.Discard, ...)` do: net/http
+  then releases the connection, also after a read error. Real servers show this. A copy to a writer that can fail is complete only after
+  a success, and a JSON decoder, `bufio`, or `io.LimitReader` can leave data unread. This removed 2 false findings in tailscale. The
+  rule does not report the one exception, corrupt gzip data.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.
