@@ -205,7 +205,7 @@ func failingReturn(c *inspect.Checker, deferred *ssa.Defer, i int, variable *typ
 	fn := deferred.Parent()
 	results := fn.Signature.Results()
 	last := results.Len() - 1
-	if last < 0 || !inspect.IsError(results.At(last).Type()) || !usesArgument(&deferred.Call, i) || isUsedElsewhere(fn, variable) {
+	if last < 0 || !inspect.IsError(results.At(last).Type()) || !usesArgument(c, &deferred.Call, i) || isUsedElsewhere(fn, variable) {
 		return nil
 	}
 	var failures []ssa.Instruction
@@ -290,73 +290,140 @@ func onlyMakesError(call *ssa.CallCommon) bool {
 // maxForwards is the largest number of functions that give a parameter to each other before usesArgument stops.
 const maxForwards = 4
 
-// usesArgument reports whether the function of call uses its parameter for the argument i of the source. A function whose
-// code is not known has a use for it.
-func usesArgument(call *ssa.CallCommon, i int) bool {
+// usesArgument reports whether a run of the function of call surely does something that depends on its parameter for the argument i of the
+// source. A function whose code is not known has a use for it.
+func usesArgument(c *inspect.Checker, call *ssa.CallCommon, i int) bool {
 	callee := inspect.LiteralOf(call.Value)
 	if call.IsInvoke() || callee == nil || len(callee.Blocks) == 0 {
 		return true
 	}
 	params := call.Signature().Params().Len()
-	uses := parameterUses{}
-	return uses.value(callee.Params[min(i, params-1)+len(callee.Params)-params], maxForwards)
+	return dependsOnArgument(c, callee.Params[min(i, params-1)+len(callee.Params)-params], maxForwards)
 }
 
-// parameterUses looks for code that does more with a parameter than to give it to a function that does not use it. It has the
-// values and the variables that the search already examined. If the search does not find such code, there is no proof.
-type parameterUses map[ssa.Value]bool
-
-func (seen parameterUses) value(v ssa.Value, depth int) bool {
-	if depth == 0 || seen[v] {
+// dependsOnArgument reports whether a run of the function of v surely has an effect that depends on v, a parameter or a captured variable:
+// the effect uses v, or it runs only for some values of v. Code that does not surely run gives no proof, as in if verbose { log(err) }.
+func dependsOnArgument(c *inspect.Checker, v ssa.Value, depth int) bool {
+	if depth == 0 {
 		return false
 	}
-	seen[v] = true
-	return slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
-		switch x := ref.(type) {
-		case *ssa.DebugRef:
+	from := func(x ssa.Value) bool { return x != nil && comesFrom(x, v) }
+	return engine.AnyInstr(v.Parent(), func(instr ssa.Instruction) bool {
+		selected := false // by a condition about v
+		engine.Conditions(instr, func(branch *ssa.If, _ bool) { selected = selected || from(branch.Cond) })
+		if !hasUse(c, instr, from, selected, depth) {
 			return false
-		case *ssa.ChangeType:
-			return seen.value(x, depth)
-		case *ssa.ChangeInterface:
-			return seen.value(x, depth)
-		case *ssa.MakeInterface:
-			return seen.value(x, depth)
-		case *ssa.Store:
-			switch x.Addr.(type) {
-			case *ssa.Alloc, *ssa.FreeVar: // a function literal uses the parameter
-				return seen.variable(x.Addr, depth)
-			}
-			return true
-		case ssa.CallInstruction:
-			callee := inspect.LiteralOf(x.Common().Value)
-			if x.Common().IsInvoke() || callee == nil || len(callee.Blocks) == 0 {
+		}
+		open, found := c.Outcomes().WayTo(nil, instr, nil, func(branch *ssa.If, _ bool) bool { return isNilTest(branch.Cond, from) })
+		return found && open == nil
+	})
+}
+
+// hasUse reports whether instr has an effect that depends on a value for which from is true, or any effect if selected is true.
+func hasUse(c *inspect.Checker, instr ssa.Instruction, from func(ssa.Value) bool, selected bool, depth int) bool {
+	call, ok := instr.(ssa.CallInstruction)
+	if !ok {
+		if _, ok := instr.(*ssa.MakeClosure); ok || !hasEffect(instr) || setsOwnVariable(instr) {
+			return false
+		}
+		return selected || slices.ContainsFunc(instr.Operands(nil), func(op *ssa.Value) bool { return from(*op) })
+	}
+	common := call.Common()
+	if closure, ok := common.Value.(*ssa.MakeClosure); ok {
+		literal := closure.Fn.(*ssa.Function)
+		for i, bound := range closure.Bindings {
+			if from(bound) && dependsOnArgument(c, literal.FreeVars[i], depth-1) {
 				return true
 			}
-			for i, arg := range x.Common().Args {
-				if arg == v && seen.value(callee.Params[i], depth-1) {
-					return true
-				}
-			}
-			return false
 		}
-		return true
+	}
+	args := common.Args
+	if common.IsInvoke() {
+		args = append([]ssa.Value{common.Value}, args...)
+	}
+	callee := inspect.LiteralOf(common.Value)
+	if common.IsInvoke() || callee == nil || len(callee.Blocks) == 0 {
+		return !onlyComputes(common) && (selected || slices.ContainsFunc(args, from))
+	}
+	return selected && actsSurely(c, callee, depth-1) || slices.ContainsFunc(callee.Params, func(p *ssa.Parameter) bool {
+		return from(args[slices.Index(callee.Params, p)]) && dependsOnArgument(c, p, depth-1)
 	})
 }
 
-func (seen parameterUses) variable(addr ssa.Value, depth int) bool {
-	if depth == 0 || seen[addr] {
+// setsOwnVariable reports whether a function literal stores to a captured variable that does not belong to the function with the defer
+// statement. The variable then ends with the deferred call.
+func setsOwnVariable(instr ssa.Instruction) bool {
+	store, ok := instr.(*ssa.Store)
+	if !ok {
 		return false
 	}
-	seen[addr] = true
-	return slices.ContainsFunc(*addr.Referrers(), func(ref ssa.Instruction) bool {
-		switch x := ref.(type) {
-		case *ssa.UnOp:
-			return seen.value(x, depth)
-		case *ssa.MakeClosure:
-			return seen.variable(x.Fn.(*ssa.Function).FreeVars[slices.Index(x.Bindings, addr)], depth-1)
+	captured, ok := store.Addr.(*ssa.FreeVar)
+	if !ok {
+		return false
+	}
+	variable, ok := engine.Origin(captured).(*ssa.Alloc)
+	return !ok || !engine.AnyInstr(variable.Parent(), func(instr ssa.Instruction) bool {
+		deferred, ok := instr.(*ssa.Defer)
+		if !ok {
+			return false
+		}
+		for fn := store.Parent(); fn != nil; fn = fn.Parent() {
+			if fn == inspect.LiteralOf(deferred.Call.Value) {
+				return true
+			}
 		}
 		return false
 	})
+}
+
+// actsSurely reports whether a run of fn surely has an effect.
+func actsSurely(c *inspect.Checker, fn *ssa.Function, depth int) bool {
+	return depth > 0 && engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		if !hasUse(c, instr, func(ssa.Value) bool { return false }, true, depth) {
+			return false
+		}
+		open, found := c.Outcomes().WayTo(nil, instr, nil, nil)
+		return found && open == nil
+	})
+}
+
+// comesFrom reports whether the function calculates x from v, also through a variable that a store fills.
+func comesFrom(x, v ssa.Value) bool {
+	seen := make(map[ssa.Value]bool)
+	var visit func(part ssa.Value) bool
+	visit = func(part ssa.Value) bool {
+		return inspect.DependsOn(part, func(part ssa.Value) bool {
+			if part == v {
+				return true
+			}
+			variable, ok := part.(*ssa.Alloc)
+			if !ok || seen[part] {
+				return false
+			}
+			seen[part] = true
+			return slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
+				switch ref := ref.(type) {
+				case *ssa.Store:
+					return ref.Addr == part && visit(ref.Val)
+				case *ssa.IndexAddr: // an element of the list for a variadic parameter
+					return slices.ContainsFunc(*ref.Referrers(), func(use ssa.Instruction) bool {
+						store, ok := use.(*ssa.Store)
+						return ok && store.Addr == ref && visit(store.Val)
+					})
+				}
+				return false
+			})
+		})
+	}
+	return visit(x)
+}
+
+// isNilTest reports whether cond compares a value for which from is true with nil. The deferred call always gets nil, and it must get the
+// error, so each result shows the defect.
+func isNilTest(cond ssa.Value, from func(ssa.Value) bool) bool {
+	cond, _ = engine.PeelNot(cond, true)
+	test, ok := cond.(*ssa.BinOp)
+	return ok && (test.Op == token.EQL || test.Op == token.NEQ) && engine.IsNilConst(test.Y) && inspect.IsError(test.X.Type()) && from(test.X)
 }
 
 // returnedVariable returns the variable that a return statement gives as the result i, or nil.

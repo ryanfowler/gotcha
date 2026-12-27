@@ -195,7 +195,7 @@ func (c *Checker) ResourceFrom(call *ssa.CallCommon) *Resource {
 	}
 	if fn := call.StaticCallee(); fn != nil {
 		if r, ok := Acquirers.Of(fn); ok {
-			if r == gormTransaction && isNested(call) {
+			if r == gormTransaction && isNested(call) || r == Rows && isTransactionStatement(call.Args[0]) {
 				return nil
 			}
 			return r
@@ -647,6 +647,9 @@ func (u *resourceUses) call(x *ssa.Call, v ssa.Value, own bool) {
 	case callee == nil || pkg == "":
 		u.acquisition.AddUnknown(x, u.activePhi)
 	case callee.Signature.Recv() != nil && x.Call.Args[0] == v:
+		if err := errorResult(x); own && u.Resource == Transaction && err != nil {
+			u.acquisition.Nothing = append(u.acquisition.Nothing, transactionDone(err)...)
+		}
 		switch name := callee.Name(); {
 		case own && u.endedBy(x, name):
 		case own && u.Resource == gormTransaction && types.Identical(x.Type(), v.Type()):

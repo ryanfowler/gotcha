@@ -2811,6 +2811,98 @@ func size() error {
 	return nil
 }
 `},
+	// The deferred call always fails with the error that its function ignores.
+	{name: "lostclosedbefore", rule: report.RuleDeferredError, code: `
+func demo() { size(".") }
+
+func size(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if failure := f.Close(); failure != nil && !errors.Is(failure, os.ErrClosed) {
+			err = failure
+		}
+	}()
+	f.Close()
+	return nil
+}
+`},
+	{name: "lostcommitted", rule: report.RuleDeferredError, code: `
+func demo() {
+	sql.Register("lostcommitted", &onlyTx{})
+	insert()
+}
+
+func insert() error {
+	db, err := sql.Open("lostcommitted", "")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if failure := tx.Rollback(); failure != nil && !errors.Is(failure, sql.ErrTxDone) {
+			err = failure
+		}
+	}()
+	tx.Commit()
+	return nil
+}
+
+type onlyTx struct{}
+
+func (*onlyTx) Open(string) (driver.Conn, error)    { return &onlyTx{}, nil }
+func (*onlyTx) Prepare(string) (driver.Stmt, error) { return nil, errors.New("no statement") }
+func (*onlyTx) Begin() (driver.Tx, error)           { return &onlyTx{}, nil }
+func (*onlyTx) Close() error                        { return nil }
+func (*onlyTx) Commit() error                       { return nil }
+func (*onlyTx) Rollback() error                     { return nil }
+`},
+	{name: "lostrenamed", rule: report.RuleDeferredError, code: `
+func demo() { write(os.TempDir() + "/gotcha-lost-renamed") }
+
+func write(name string) error {
+	temporary := name + ".new"
+	err := os.WriteFile(temporary, nil, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if failure := os.Remove(temporary); failure != nil && !os.IsNotExist(failure) {
+			err = failure
+		}
+	}()
+	if err = os.Rename(temporary, name); err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "lostselected", rule: report.RuleDeferredError, shows: "panic", code: `
+func demo() {
+	if clean("a/\x00") == nil {
+		panic("the removal failed, but the error is nil")
+	}
+}
+
+func clean(name string) error {
+	var err error
+	defer func() {
+		if failure := os.Remove(name); failure != nil && !os.IsNotExist(failure) {
+			err = failure
+		}
+	}()
+	if err = os.Chdir("."); err != nil {
+		return err
+	}
+	return nil
+}
+`},
 	{name: "lostgiven", rule: report.RuleDeferredError, code: `
 func demo() {
 	f, _ := open()
@@ -3527,6 +3619,197 @@ func read(name string) (err error) {
 }
 `},
 	// No caller gives the mode with the failure.
+	// The deferred function does nothing with the error in this program.
+	{name: "deferreddebug", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+const chatty = false
+
+func done(err error) {
+	if chatty {
+		fmt.Println(err)
+	}
+}
+
+func read(name string) (err error) {
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredquiet", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+var verbose bool
+
+func done(err error) {
+	if !verbose {
+		return
+	}
+	fmt.Println(err)
+}
+
+func read(name string) (err error) {
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredcount", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(errs ...error) {
+	if n := len(errs); n > 1 {
+		fmt.Println(n)
+	}
+}
+
+func read(name string) (err error) {
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredempty", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func done(err error) {
+	failed := err != nil
+	_ = failed
+	text := ""
+	if err != nil {
+		text = strings.ToUpper(err.Error())
+	}
+	_ = text
+}
+
+func read(name string) (err error) {
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferrednothing", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+func note(err error) {}
+
+func done(err error) {
+	if err != nil {
+		note(err)
+	}
+}
+
+func read(name string) (err error) {
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredinner", rule: report.RuleDeferredNilError, code: `
+func demo() { read("missing") }
+
+const chatty = false
+
+func done(err error) {
+	write := func() {
+		if chatty {
+			fmt.Println(err)
+		}
+	}
+	write()
+}
+
+func read(name string) (err error) {
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	// A run of the deferred function surely uses the error.
+	{name: "deferredeach", rule: report.RuleDeferredNilError, shows: "panic", code: `
+func demo() { read("missing") }
+
+func done(errs ...error) {
+	for _, err := range errs {
+		if err == nil {
+			panic("the read failed, but the error is nil")
+		}
+	}
+}
+
+func read(name string) (err error) {
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredinliteral", rule: report.RuleDeferredNilError, shows: "panic", code: `
+func demo() { read("missing") }
+
+func stop(err error) {
+	if err != nil {
+		return
+	}
+	panic("the read failed, but the error is nil")
+}
+
+func done(err error) {
+	func() { stop(err) }()
+}
+
+func read(name string) (err error) {
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "deferredtextused", rule: report.RuleDeferredNilError, shows: "panic", code: `
+func demo() { read("missing") }
+
+func done(err error) {
+	text := fmt.Sprint(err)
+	if err == nil {
+		text += "!"
+	}
+	if fmt.Println(text); strings.HasPrefix(text, "<nil>") {
+		panic("the read failed, but the error is nil")
+	}
+}
+
+func read(name string) (err error) {
+	defer done(err)
+	_, err = os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
 	{name: "deferredmode", rule: report.RuleDeferredNilError, code: `
 func demo() { read("all") }
 
@@ -4304,6 +4587,252 @@ func show(name string) {
 		return
 	}
 	ensure(c)
+	fmt.Println(c.text)
+}
+`},
+	// The caller knows that the value exists: it made the value, or it examined it before.
+	{name: "nilresultwritten", rule: report.RuleNilResultUse, code: `
+type config struct{ text string }
+
+func load(name string) (*config, error) {
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func demo() { show(os.TempDir() + "/gotcha-nil-written") }
+
+func show(name string) {
+	if err := os.WriteFile(name, nil, 0o600); err != nil {
+		return
+	}
+	defer os.Remove(name)
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
+	{name: "nilresultexamined", rule: report.RuleNilResultUse, code: `
+type config struct{ text string }
+
+func load(name string) (*config, error) {
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func demo() { show("missing") }
+
+func has(name string) bool {
+	_, err := os.Stat(name)
+	return err == nil
+}
+
+func show(name string) {
+	if !has(name) {
+		return
+	}
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
+	{name: "nilresulttwice", rule: report.RuleNilResultUse, code: `
+type config struct{ text string }
+
+func load(name string) (*config, error) {
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func demo() { show("missing") }
+
+func show(name string) {
+	first, err := load(name)
+	if err != nil || first == nil {
+		return
+	}
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
+	{name: "nilresultlisted", rule: report.RuleNilResultUse, code: `
+type config struct{ text string }
+
+func load(name string) (*config, error) {
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func demo() { show(".") }
+
+func files(dir string) (names []string) {
+	list, _ := os.ReadDir(dir)
+	for _, entry := range list {
+		if !entry.IsDir() {
+			names = append(names, entry.Name())
+		}
+	}
+	return names
+}
+
+func show(dir string) {
+	for _, name := range files(dir) {
+		c, err := load(name)
+		if err != nil {
+			return
+		}
+		fmt.Println(len(c.text))
+	}
+}
+`},
+	{name: "nilresultcaller", rule: report.RuleNilResultUse, code: `
+type config struct{ text string }
+
+func load(name string) (*config, error) {
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func demo() {
+	name := os.TempDir() + "/gotcha-nil-caller"
+	if err := os.WriteFile(name, nil, 0o600); err != nil {
+		return
+	}
+	defer os.Remove(name)
+	show(name)
+}
+
+func show(name string) {
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
+	{name: "nilresultliteral", rule: report.RuleNilResultUse, code: `
+type config struct{ text string }
+
+func load(name string) (*config, error) {
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func demo() {
+	name := os.TempDir() + "/gotcha-nil-literal"
+	if err := os.WriteFile(name, nil, 0o600); err != nil {
+		return
+	}
+	defer os.Remove(name)
+	func() {
+		c, err := load(name)
+		if err != nil {
+			return
+		}
+		fmt.Println(c.text)
+	}()
+}
+`},
+	{name: "nilresultfixed", rule: report.RuleNilResultUse, code: `
+type config struct{ text string }
+
+func load(name string) (*config, error) {
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+var file = os.TempDir() + "/gotcha-nil-fixed"
+
+func current() (*config, error) { return load(file) }
+
+func prepare() error { return os.WriteFile(file, nil, 0o600) }
+
+func demo() {
+	if err := prepare(); err != nil {
+		return
+	}
+	defer os.Remove(file)
+	c, err := current()
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
+	// The calls before tell nothing about the value.
+	{name: "nilresultlogged", rule: report.RuleNilResultUse, shows: "panic", code: `
+type config struct{ text string }
+
+func load(name string) (*config, error) {
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func demo() { show("missing", "other") }
+
+func show(name, other string) {
+	fmt.Println("load", name)
+	if _, err := os.Stat(other); err == nil {
+		return
+	}
+	c, err := load(filepath.Join(".", name))
+	if err != nil {
+		return
+	}
 	fmt.Println(c.text)
 }
 `},

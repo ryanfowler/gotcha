@@ -229,7 +229,40 @@ func isSurelyLost(c *inspect.Checker, deferred *ssa.Defer, variable *ssa.Alloc, 
 			successes = append(successes, ret)
 		}
 	}
-	return c.Outcomes().GetsToOne(deferred, successes, inspect.Never)
+	if !selectsFailure(store.Parent()) {
+		return c.Outcomes().GetsToOne(deferred, successes, inspect.Never)
+	}
+	return !engine.AnyInstr(deferred.Parent(), func(instr ssa.Instruction) bool {
+		return releases(instr, cause) && isMethodOf(instr, cause) && engine.MayPrecede(instr, deferred, nil)
+	}) && c.Outcomes().GetsToOne(deferred, successes, func(instr ssa.Instruction) bool { return releases(instr, cause) })
+}
+
+// selectsFailure reports whether the deferred function treats some failures in a different way. A function that already released the object
+// then possibly knows which failure occurs:
+//
+//	if e := tx.Rollback(); e != nil && !errors.Is(e, sql.ErrTxDone) { ... } // after a Commit, the failure is always ErrTxDone
+func selectsFailure(literal *ssa.Function) bool {
+	return engine.AnyInstr(literal, func(instr ssa.Instruction) bool {
+		branch, ok := instr.(*ssa.If)
+		return ok && !isNilTest(branch.Cond, func(ssa.Value) bool { return true })
+	})
+}
+
+// releases reports whether instr is a call that possibly releases an object, or removes a name, that cause uses.
+func releases(instr ssa.Instruction, cause *ssa.Call) bool {
+	call, ok := instr.(*ssa.Call)
+	if !ok || !concerns(call, cause) {
+		return false
+	}
+	callee := engine.CalleeOf(&call.Call)
+	return !isStandard(callee) || callee.Signature().Recv() == nil || !slices.Contains(keepsOpen, callee.Name())
+}
+
+// isMethodOf reports whether instr calls a method of an object that cause uses.
+func isMethodOf(instr ssa.Instruction, cause *ssa.Call) bool {
+	call, ok := instr.(*ssa.Call)
+	return ok && engine.CalleeOf(&call.Call) != nil && engine.CalleeOf(&call.Call).Signature().Recv() != nil &&
+		slices.Contains(objectsOf(cause), objectsOf(call)[0])
 }
 
 // causeOf returns the call that gives the error v, or an error that v contains, if the call can fail for a reason outside of the
