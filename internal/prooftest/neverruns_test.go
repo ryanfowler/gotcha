@@ -838,6 +838,102 @@ func inner(size int) {
 	}
 }
 `},
+	{name: "neveroncenone", rule: report.RuleSelfDeadlock, code: `
+type cache struct {
+	once  sync.Once
+	reset bool
+	n     int
+}
+
+func demo() { (&cache{}).open() }
+
+func (c *cache) open() {
+	if c.reset {
+		c.once.Do(c.fill)
+	}
+}
+
+func (c *cache) fill() { c.once.Do(func() { c.n++ }) }
+`},
+	{name: "neveronce", rule: report.RuleSelfDeadlock, shows: "deadlock", code: `
+type cache struct {
+	once  sync.Once
+	reset bool
+	n     int
+}
+
+func demo() { (&cache{reset: true}).open() }
+
+func (c *cache) open() {
+	if c.reset {
+		c.once.Do(c.fill)
+	}
+}
+
+func (c *cache) fill() { c.once.Do(func() { c.n++ }) }
+`},
+	{name: "neveroncelocalnone", rule: report.RuleSelfDeadlock, code: `
+func demo() { fill(false) }
+
+func fill(again bool) {
+	if again {
+		var once sync.Once
+		once.Do(func() {
+			once.Do(func() { println("filled") })
+		})
+	}
+}
+`},
+	{name: "neveroncelocal", rule: report.RuleSelfDeadlock, shows: "deadlock", code: `
+func demo() { fill(true) }
+
+func fill(again bool) {
+	if again {
+		var once sync.Once
+		once.Do(func() {
+			once.Do(func() { println("filled") })
+		})
+	}
+}
+`},
+	{name: "nevercondnone", rule: report.RuleCondWaitUnlocked, code: `
+type queue struct {
+	mu    sync.Mutex
+	ready *sync.Cond
+	block bool
+}
+
+func demo() {
+	q := &queue{}
+	q.ready = sync.NewCond(&q.mu)
+	q.next()
+}
+
+func (q *queue) next() {
+	if q.block {
+		q.ready.Wait()
+	}
+}
+`},
+	{name: "nevercond", rule: report.RuleCondWaitUnlocked, shows: "panic", code: `
+type queue struct {
+	mu    sync.Mutex
+	ready *sync.Cond
+	block bool
+}
+
+func demo() {
+	q := &queue{block: true}
+	q.ready = sync.NewCond(&q.mu)
+	q.next()
+}
+
+func (q *queue) next() {
+	if q.block {
+		q.ready.Wait()
+	}
+}
+`},
 }
 
 // TestCodeRuns is TestPathsOccur for neverRunsCases.

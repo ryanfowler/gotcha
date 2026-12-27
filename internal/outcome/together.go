@@ -10,21 +10,27 @@ import (
 // Otherwise, assumptions tells which condition possibly prevents this, or is empty if a run surely does all the steps.
 //
 // The steps are in the order of the run, but the second step can also come before the first one, as a defer statement can. The
-// code of the step that comes first has a use, so a run of it exists. Thus the conditions around this step are not open.
+// code of the step that comes first has a use, so a run of it exists, except if a condition around it, or around the calls of the function,
+// is always false. Other conditions around this step are not open. This is also the question for only one step.
 func (r *Results) Together(steps ...ssa.Instruction) (assumptions []string, possible bool) {
 	steps = slices.Compact(slices.Clone(steps))
-	if len(steps) < 2 {
-		return nil, true
+	if len(steps) == 1 {
+		return r.assumptionsFor(r.noRunTo(steps[0])), true
 	}
 	open, possible := r.inOrder(steps)
 	if !possible {
 		steps[0], steps[1] = steps[1], steps[0]
 		open, possible = r.inOrder(steps)
 	}
-	if open != nil {
-		assumptions = []string{Doubt(r.pass.Fset, open)}
+	return r.assumptionsFor(open), possible
+}
+
+// assumptionsFor returns the assumption of a finding that needs the step open, or nil if open is nil.
+func (r *Results) assumptionsFor(open *Open) []string {
+	if open == nil {
+		return nil
 	}
-	return assumptions, possible
+	return []string{Doubt(r.pass.Fset, open)}
 }
 
 // inOrder is Together for steps in a fixed order.
@@ -37,8 +43,5 @@ func (r *Results) inOrder(steps []ssa.Instruction) (open *Open, possible bool) {
 // which stop is true.
 func (r *Results) Again(step ssa.Instruction, stop func(ssa.Instruction) bool) (assumptions []string, possible bool) {
 	open, found := r.WayPast(step, step, stop, nil)
-	if open != nil {
-		assumptions = []string{Doubt(r.pass.Fset, open)}
-	}
-	return assumptions, found
+	return r.assumptionsFor(open), found
 }
