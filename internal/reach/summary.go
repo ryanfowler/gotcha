@@ -26,9 +26,7 @@ import (
 // Summary holds what a Program must know of one package. It is data only, so
 // that a cache can keep it.
 type Summary struct {
-	// examine adds the doubts to the calls of the functions relevant, and to the data. If asked is not nil, it completes the doubts with
-	// these texts. It is nil after Examine.
-	examine func(relevant, asked map[string]bool)
+	doubts *summarizer // for Examine, or nil after it
 
 	Entries []entry `json:"entries,omitempty"`
 	Calls   []call  `json:"calls,omitempty"`
@@ -191,8 +189,9 @@ type entry struct {
 	// gated is true if one of them possibly holds a lock; see Program.gate.
 	gated bool
 	// at names the calls of the doubt for Summary.Examine: the start of the goroutine Func, or the known calls of the handler Func.
-	at    []int
-	index int // in Summary.Entries, for summarizer.enter
+	at        []int
+	isDecided bool // see call.isDecided
+	index     int  // in Summary.Entries, for summarizer.enter
 }
 
 // caller names a function, or a method of an interface.
@@ -228,6 +227,8 @@ type call struct {
 	Doubt string `json:"d,omitempty"`
 	Dead  bool   `json:"x,omitempty"`
 	at    int    // names the instruction for Summary.Examine, or is 0
+	// isDecided is true if Doubt is the answer of package outcome.
+	isDecided bool
 	// Args holds the objects that the call passes, by the index of the
 	// parameter. A nil entry is an object that has no name in the caller.
 	Args []*claim.Object `json:"a,omitempty"`
@@ -336,7 +337,8 @@ type use struct {
 	// completedBy.
 	completes string
 	// at is the index in data.instrs of the instruction that makes the use.
-	at int
+	at        int
+	isDecided bool // see call.isDecided
 	// unset holds the variables that are nil when a lazy write runs.
 	unset []string
 	// pkg is the package path of the summary that recorded this use (populated
@@ -373,28 +375,32 @@ func (s *Summary) Ignore(covered func(file string, line int, rule string) bool) 
 // Examine adds the doubts to the summary: the conditions on the ways to the calls and to the uses of data. findings are those of the
 // package, and finish must look for the findings of a program that has only this package.
 //
-// A complete answer for each call needs too much time. Thus the first search is brief, and only for a call that can lead to data, or to the
-// code of a finding. Then Examine looks at the doubts on the runs of a possible finding with all the methods of package outcome, and
-// removes those that it disproves. A doubt about a run through several packages stays as it is.
+// An answer for each call needs too much time. Thus each call under a condition first has a possible doubt. Examine asks package outcome only
+// about the doubts on the runs of a possible finding, until such runs have no other ones. The runs that go through several packages keep
+// their possible doubts.
 //
 // A summary without a call of Examine has no doubts, and is thus only for rules that do not use them. The summary keeps the code of the
 // package until Examine returns.
 func (s *Summary) Examine(findings []claim.Finding, finish func(p *Program)) {
-	examine := s.examine
-	if s.examine = nil; examine == nil {
+	doubts := s.doubts
+	if s.doubts = nil; doubts == nil {
 		return
 	}
-	relevant := s.relevant(findings)
-	examine(relevant, nil)
+	doubts.markDoubts(s.relevant(findings))
 	if len(s.Entries) == 0 {
 		return // no run starts in this package
 	}
-	p := JoinPartial([]*Summary{s})
-	p.asked = make(map[string]bool)
-	if finish(p); len(p.asked) > 0 {
-		examine(relevant, p.asked)
+	for range maxRounds {
+		p := JoinPartial([]*Summary{s})
+		p.asked = make(map[string]bool)
+		if finish(p); !doubts.decideDoubts(p.asked) {
+			return
+		}
 	}
 }
+
+// maxRounds is the number of times that Examine looks for the runs of the findings.
+const maxRounds = 8
 
 // relevant returns the functions that can lead to a use of data, to a lock, to the code of a finding, or to a function that the package
 // does not know.

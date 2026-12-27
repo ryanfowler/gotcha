@@ -92,7 +92,7 @@ func (p *Program) shown(m meeting, use, change claim.Access) claim.Shown {
 	}
 	turn := p.turns[use.Func] || p.turns[change.Func]
 	// The field tells which of the two the program does, such as a mode.
-	otherwise := m.a.from.tests.With(use.Tests).Differ(m.b.from.tests.With(change.Tests))
+	otherwise := p.testsOf(m.a.from, use).Differ(p.testsOf(m.b.from, change))
 	return claim.Shown{
 		claim.SameElement:  !element,
 		claim.SameInstance: same,
@@ -118,6 +118,18 @@ func (p *Program) doubts(m meeting, use, change claim.Access) []string {
 		}
 	}
 	return out
+}
+
+// testsOf returns the results of tests that a run needs to make the access.
+func (p *Program) testsOf(from origin, access claim.Access) engine.FieldTests {
+	tests := access.Tests
+	for {
+		tests = tests.With(from.tests)
+		if from.caller == 0 {
+			return tests
+		}
+		from = p.shared[from.caller][from.from]
+	}
 }
 
 // ask notes each assumption of a run that makes the access; see Summary.Examine.

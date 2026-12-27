@@ -130,7 +130,7 @@ type origin struct {
 	from    binding
 	doubt   symID             // the assumption with which the run comes to the function, or 0; see binding.doubtful
 	last    symID             // the assumption with which caller makes the call, or 0
-	tests   engine.FieldTests // the run needs these results to come to the function
+	tests   engine.FieldTests // caller needs these results to make the call; see Program.testsOf
 }
 
 // binding tells that parameter param of a function is the object at path from
@@ -768,7 +768,7 @@ func (p *Program) findShared() {
 	}
 	for i := 0; i < len(work); i++ {
 		s := work[i]
-		from := origin{handler: p.shared[s.fn][s.b].handler, caller: s.fn, loop: s.b.loop != loop{}, from: s.b, doubt: p.shared[s.fn][s.b].doubt, tests: p.shared[s.fn][s.b].tests}
+		from := origin{handler: p.shared[s.fn][s.b].handler, caller: s.fn, loop: s.b.loop != loop{}, from: s.b, doubt: p.shared[s.fn][s.b].doubt}
 		basePath := p.syms.str(s.b.path)
 		for _, c := range p.calls[p.syms.str(s.fn)] {
 			callee, recv := p.target(c)
@@ -789,7 +789,7 @@ func (p *Program) findShared() {
 			to.again = to.again || c.Again && to.loop != loop{}
 			to.single = c.Single || to.single && !c.Async
 			from := from
-			from.tests = from.tests.With(c.Tests)
+			from.tests = c.Tests
 			to.assumed = to.assumed || p.assumes(c)
 			if c.Doubt != "" {
 				from.last = p.syms.id(c.Doubt)

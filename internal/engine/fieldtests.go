@@ -282,6 +282,9 @@ func (t FieldTests) With(o FieldTests) FieldTests {
 	if len(o) == 0 {
 		return t
 	}
+	if len(t) == 0 {
+		return o
+	}
 	out := maps.Clone(o)
 	for key, tests := range t {
 		all := slices.Concat(tests, o[key])
