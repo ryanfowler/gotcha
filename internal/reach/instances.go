@@ -173,19 +173,18 @@ func excludes(places, others []string) bool {
 	return false
 }
 
-// making is the place where a package makes the objects of a type.
+// making is a function that makes objects of a type.
 type making struct {
-	Func string `json:"f,omitempty"`
-	// Many is true if there is more than one such place, or if it makes more than one
-	// object each time that Func runs.
+	Func string `json:"f,omitempty"` // "" stands for all the functions after the first maxMakings
+	// Many is true if Func makes more than one object each time that it runs.
 	Many bool `json:"m,omitempty"`
 }
 
 // instances finds where a package makes objects of the struct types.
 type instances struct {
 	prog   *engine.Program
-	made   map[string]making // by the name of the type
-	filled map[string]bool   // the names of the arguments of fill
+	made   map[string][]making // by the name of the type
+	filled map[string]bool     // the names of the arguments of fill
 	// exposed holds, for the name of a type, the interfaces to which the package converts its values; see Summary.Exposed.
 	exposed map[string][]string
 	// reflects is true if the package makes objects of types that only a run shows.
@@ -195,14 +194,14 @@ type instances struct {
 }
 
 func newInstances(prog *engine.Program, pkg *ssa.Package) *instances {
-	s := &instances{prog: prog, made: make(map[string]making), filled: make(map[string]bool), exposed: make(map[string][]string), fields: make(map[string]map[string]string)}
+	s := &instances{prog: prog, made: make(map[string][]making), filled: make(map[string]bool), exposed: make(map[string][]string), fields: make(map[string]map[string]string)}
 	init := pkg.Func("init")
 	for _, member := range pkg.Members {
 		if t, ok := member.(*ssa.Type); ok {
 			s.addFields(t.Type())
 		}
 		if g, ok := member.(*ssa.Global); ok {
-			s.add(engine.Deref(g.Type()), init, false)
+			s.add(engine.Deref(g.Type()), claim.FuncID(init), false)
 			if in := content(engine.Deref(g.Type())); in != "" {
 				s.fields["var "+pkg.Pkg.Path()+"."+g.Name()] = map[string]string{"": in}
 			}
@@ -259,15 +258,15 @@ func (s *instances) function(fn *ssa.Function) {
 			switch x := instr.(type) {
 			case *ssa.Alloc:
 				if x.Heap {
-					s.add(engine.Deref(x.Type()), fn, s.prog.InLoop(x))
+					s.add(engine.Deref(x.Type()), claim.FuncID(fn), s.prog.InLoop(x))
 				}
 			case *ssa.MakeSlice:
 				if slice, ok := x.Type().Underlying().(*types.Slice); ok {
-					s.add(slice.Elem(), fn, true)
+					s.add(slice.Elem(), claim.FuncID(fn), true)
 				}
 			case *ssa.MakeMap:
 				if m, ok := x.Type().Underlying().(*types.Map); ok {
-					s.add(m.Elem(), fn, true)
+					s.add(m.Elem(), claim.FuncID(fn), true)
 				}
 			case *ssa.MakeInterface:
 				if iface, ok := x.Type().Underlying().(*types.Interface); ok && iface.Empty() {
@@ -300,7 +299,7 @@ func (s *instances) call(callee, fn *ssa.Function) {
 		return // makes no object
 	}
 	for _, t := range callee.TypeArgs() {
-		s.add(t, fn, true)
+		s.add(t, claim.FuncID(fn), true)
 		if !slices.Contains(plain, path) {
 			s.fill(t, fn)
 			s.exposeAll(t, "any") // the function can use reflect.TypeFor
@@ -407,7 +406,7 @@ func (s *instances) reflected(box *ssa.MakeInterface, fn *ssa.Function) {
 	elem := engine.Deref(box.X.Type())
 	for _, callee := range receivers(box) {
 		if path := packagePath(callee); path == "reflect" || path != packagePath(fn) && !engine.IsStdlibPkg(path) {
-			s.add(elem, fn, true)
+			s.add(elem, claim.FuncID(fn), true)
 		}
 	}
 	s.fill(elem, fn)
@@ -472,7 +471,7 @@ func (s *instances) fill(t types.Type, fn *ssa.Function) {
 	default:
 		return
 	}
-	s.add(part, fn, true)
+	s.add(part, claim.FuncID(fn), true)
 	s.fill(part, fn)
 }
 
@@ -487,8 +486,28 @@ func packagePath(fn *ssa.Function) string {
 	return ""
 }
 
+// maxMakings limits the number of functions for one type.
+const maxMakings = 8
+
+// make records that fn makes objects of the type with the name. It returns the function and the property Many for the parts of the objects, and
+// whether the parts are known.
+func (s *instances) make(name, fn string, many bool) (in string, isMany, isKnown bool) {
+	places := s.made[name]
+	i := slices.IndexFunc(places, func(m making) bool { return m.Func == fn || m.Func == "" })
+	switch {
+	case i >= 0:
+		isKnown = places[i].Many
+		places[i].Many = true
+		return fn, true, isKnown
+	case len(places) == maxMakings:
+		fn, many = "", true
+	}
+	s.made[name] = append(places, making{fn, many})
+	return fn, many, false
+}
+
 // add adds an object of type t, and the objects that are a part of it.
-func (s *instances) add(t types.Type, fn *ssa.Function, many bool) {
+func (s *instances) add(t types.Type, fn string, many bool) {
 	switch x := t.Underlying().(type) {
 	case *types.Array:
 		s.add(x.Elem(), fn, true)
@@ -496,12 +515,10 @@ func (s *instances) add(t types.Type, fn *ssa.Function, many bool) {
 		if _, ok := types.Unalias(t).(*types.Named); ok {
 			name := nameOf(t)
 			many = many || isController(t)
-			_, again := s.made[name]
-			if again && s.made[name].Many {
-				return // this is also true for its parts
+			var again bool // this is also true for its parts
+			if fn, many, again = s.make(name, fn, many); again {
+				return
 			}
-			s.made[name] = making{claim.FuncID(fn), many || again}
-			many = many || again
 		}
 		for field := range x.Fields() {
 			s.add(field.Type(), fn, many)
@@ -512,8 +529,11 @@ func (s *instances) add(t types.Type, fn *ssa.Function, many bool) {
 // oneObject reports whether the program makes only one object of a type during a run of
 // the program. The packages must show all the code that makes such objects.
 func (p *Program) oneObject(typ string) bool {
-	m, ok := p.makes[typ]
-	return ok && p.whole && p.pkgs[packageOf(typ)] && !m.Many && !p.copies(typ) && p.runsOnce(m.Func)
+	if !p.whole || !p.pkgs[packageOf(typ)] {
+		return false
+	}
+	places := here(p, p.makes[typ], func(m making) string { return m.Func })
+	return len(places) == 1 && !places[0].Many && !p.copies(typ) && p.runsOnce(places[0].Func)
 }
 
 // copies reports whether the program can possibly make objects of a type with package reflect. The code for this needs a value of
@@ -549,10 +569,7 @@ func (p *Program) runsOnce(fn string) bool {
 }
 
 func (p *Program) calledOnce(fn string) bool {
-	if p.privacy == nil {
-		p.privacy = p.newPrivacy()
-	}
-	calls := p.privacy.calledBy[fn]
+	calls := p.callsOf(fn)
 	known := len(calls) + p.initial[fn]
 	switch {
 	case isInit(fn):
@@ -565,6 +582,29 @@ func (p *Program) calledOnce(fn string) bool {
 		return false
 	}
 	return len(calls) == 0 || !calls[0].Again && !calls[0].Often && !calls[0].Kept && p.runsOnce(calls[0].Caller)
+}
+
+// callsOf returns the calls of fn that count for runsOnce.
+func (p *Program) callsOf(fn string) []call {
+	if p.privacy == nil {
+		p.privacy = p.newPrivacy()
+	}
+	return here(p, p.privacy.calledBy[fn], func(c call) string { return c.Caller })
+}
+
+// here returns the places in the functions that a command of the program can run. The others are for tests, or for other programs. If a command
+// runs none of them, all of them count.
+func here[T any](p *Program, places []T, in func(T) string) []T {
+	var out []T
+	for _, place := range places {
+		if in(place) == "" || p.runsHere(in(place)) {
+			out = append(out, place)
+		}
+	}
+	if len(out) == 0 {
+		return places
+	}
+	return out
 }
 
 // isInit reports whether fn is an init function of a package, and not a function literal in one.
@@ -633,11 +673,8 @@ func (p *Program) soleBehind(iface string) string {
 }
 
 // joinMakes adds the places of one package to those of the program.
-func (p *Program) joinMakes(made map[string]making) {
+func (p *Program) joinMakes(made map[string][]making) {
 	for name, m := range made {
-		if _, again := p.makes[name]; again {
-			m.Many = true
-		}
-		p.makes[name] = m
+		p.makes[name] = append(p.makes[name], m...)
 	}
 }

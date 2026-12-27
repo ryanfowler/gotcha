@@ -37,6 +37,10 @@ func (r *runner) reportField(s *structStats, f *fieldStats) {
 
 	afterUnlock := make(map[*ssa.Function]bool) // the functions with a finding
 	for _, a := range f.accesses {
+		if len(a.guards) == 0 && r.orderedByFlag(s, f, a) {
+			a.status, r.suppressed[a.touch.Pos] = report.CellExempt, true
+			continue
+		}
 		if !a.counted() {
 			a.status = report.CellExempt
 			if a.exempt != exemptAmbiguous || r.reportUsedAgain(s, f, a, writeLocks) {

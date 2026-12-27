@@ -166,7 +166,12 @@ func TestGap(t *testing.T) {
 			{Func: "p.both", Frame: shared, In: "p.other", Loop: true},
 		},
 		// The program shows only the type of the object that change gets.
-		Calls: []call{{Caller: "p.main", Callee: "p.change", Async: true, Frame: []root{{Type: "p.S"}}}},
+		Calls: []call{
+			{Caller: "p.main", Callee: "p.change", Async: true, Frame: []root{{Type: "p.S"}}},
+			{Caller: "p.change", Callee: "p.change$1", Same: true, Kept: true}, // no code calls the literal
+			{Caller: "p.change", Callee: "p.part", Args: []*claim.Object{{Param: 0}}},
+			{Caller: "p.read", Callee: "p.unnamed", Args: []*claim.Object{nil}},
+		},
 	}})
 	access := func(fn string) claim.Access { return claim.Access{Place: claim.Place{Func: fn}} }
 	pair := func(use string, changes ...string) *claim.Claim {
@@ -195,6 +200,9 @@ func TestGap(t *testing.T) {
 		{"no run of the change", pair("p.read", "p.unknown"), report.GapRun, "runs p.unknown"},
 		{"another object", pair("p.read", "p.client"), report.GapObject, "p.read and p.client"},
 		{"goroutines of two functions", pair("p.first", "p.second"), report.GapTime, "p.first and p.second"},
+		{"a literal that no code calls", pair("p.read", "p.change$1"), report.GapRun, "runs p.change$1"},
+		{"a call in a goroutine", pair("p.read", "p.part"), report.GapObject, "p.read and p.part"},
+		{"an object without a name", pair("p.unnamed", "p.write"), report.GapObject, "which object p.unnamed gets"},
 		{"the nearest change", pair("p.read", "p.unknown", "p.client"), report.GapObject, "p.client"},
 		{"an assumption instead", pair("p.locked", "p.write"), "", ""},
 		{"a goroutine that ends", pair("p.read", "p.change"), report.GapObject, "p.read and p.change"},

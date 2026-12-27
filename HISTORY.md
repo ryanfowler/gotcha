@@ -1998,6 +1998,12 @@ The analysis changed in these ways:
   in minio, and two `resource-leak` findings in syncthing. Two proofs of real leaks in prometheus (`tsdb/repair.go`) are lost: gotcha does
   not show that the list from `blockDirs` can have an element. The analysis executes 1.4% more instructions for badger, 3.8% more for
   prometheus, and 0.9% fewer for gotcha.
+- A race needs two runs that one run of the program can start. gotcha gives no proof if the two starts are in different branches of one
+  `if` statement, or in different commands. If their conditions possibly exclude each other, the finding is `likely`.
+- gotcha knows that a flag puts two accesses in an order if code sets it while it holds the lock, and that only the first run gets to some
+  code. A flag does not count if a call between its check and the access can release the lock, or if gotcha does not know the call.
+- gotcha knows that a program makes only one object of a type if one call that runs once makes it.
+- The gap of a finding names the side for which gotcha knows no run.
 - `write-under-rlock` also reports a function that reads a field and then writes it
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.

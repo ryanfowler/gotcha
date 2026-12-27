@@ -51,6 +51,8 @@ type Summary struct {
 	Serving []string `json:"serving,omitempty"`
 	// Loops holds the functions that wait for events in a loop.
 	Loops []string `json:"loops,omitempty"`
+	// Opposed holds, for each function, the pairs of sides that possibly exclude each other; see opposite.
+	Opposed map[string][]opposite `json:"opposed,omitempty"`
 	// Package is the path of the package of Data.
 	Package string `json:"package"`
 	// Command is true for a package main.
@@ -68,7 +70,7 @@ type Summary struct {
 	// of other packages, and those of the fields in Data.
 	Made []string `json:"made,omitempty"`
 	// Makes tells where the package makes objects of the struct types; see instances.
-	Makes map[string]making `json:"makes,omitempty"`
+	Makes map[string][]making `json:"makes,omitempty"`
 	// Gates names the functions that possibly hold a lock while they call the request handler
 	// that they get, as middleware does. Routed names the functions that get a router, or another
 	// handler that can call all the handlers. Gated is true if a function holds a lock while
@@ -169,7 +171,11 @@ type entry struct {
 	// these objects.
 	Frame []root `json:"t,omitempty"`
 	In    string `json:"in"` // the function that registers or starts Func
-	Loop  bool   `json:"l,omitempty"`
+	// Sides names the if statements around the place that registers or starts Func; see sidesOf.
+	Sides string `json:"si,omitempty"`
+	// Tests are the results of the tests of fields and variables that the code needs to do this.
+	Tests engine.FieldTests `json:"ts,omitempty"`
+	Loop  bool              `json:"l,omitempty"`
 	// Event is true if Func is a goroutine for each connection or message that a server gets.
 	Event bool `json:"c,omitempty"`
 	// Again is true if a goroutine of Loop calls Func again and again.
@@ -218,6 +224,8 @@ type root struct {
 // call is one call, or the creation of a function literal.
 type call struct {
 	Caller string `json:"c"`
+	// Sides names the if statements around the call; see sidesOf.
+	Sides  string `json:"si,omitempty"`
 	Callee string `json:"f,omitempty"`
 	Iface  string `json:"i,omitempty"` // for a call of Method through an interface
 	Method string `json:"m,omitempty"`
@@ -245,6 +253,8 @@ type call struct {
 	Last bool `json:"z,omitempty"`
 	// Single is true if only one run of the goroutine can exist at a time; see flags.
 	Single bool `json:"o,omitempty"`
+	// First names the variable that lets only the first run of the program make the call; see firsts.
+	First *claim.Object `json:"fr,omitempty"`
 	// Frame holds the object behind each parameter of a goroutine.
 	Frame []root `json:"r,omitempty"`
 	// Kept is true for a function literal that Caller does not call. Other code
