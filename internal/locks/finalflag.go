@@ -170,7 +170,7 @@ func (r *runner) sees(flag finalFlag, a *access, value bool) bool {
 // keepsLock reports whether the function holds the lock without an interruption from access a to access b.
 func (r *runner) keepsLock(lock guardID, a, b *access) bool {
 	from, to := a.touch.At(), b.touch.At()
-	if _, held := b.guards[lock]; !held || r.waitsBetween(from, to) {
+	if _, held := b.guards[lock]; !held {
 		return false
 	}
 	between := func(at ssa.Instruction) bool {
@@ -182,7 +182,36 @@ func (r *runner) keepsLock(lock guardID, a, b *access) bool {
 	}) {
 		return false
 	}
+	class, isNamed := r.classOf(lock, a.touch)
+	isLock := func(rel *lockset.LockRelease) bool {
+		name, _, ok := lockset.LockClassName(rel.Fn, rel.Key, r.pass.Pkg, (*types.Named).Obj)
+		return !isNamed || !ok || name == class
+	}
 	return !slices.ContainsFunc(r.sched.infos[a.touch.Fn].Calls, func(site *lockset.CallSite) bool {
-		return !site.Async && r.releasesForCaller(site, make(map[*ssa.Function]bool)) && between(site.Instr)
+		return !site.Async && between(site.Instr) &&
+			(r.waitsForCond(site, make(map[*ssa.Function]bool)) || r.releasesForCaller(site, isLock, make(map[*ssa.Function]bool)))
 	})
+}
+
+// waitsForCond reports whether a call waits for a sync.Cond, directly or through other functions. The wait releases a lock.
+func (r *runner) waitsForCond(call *lockset.CallSite, seen map[*ssa.Function]bool) bool {
+	return engine.SSAFuncIs(call.Instr.Common().StaticCallee(), "(*sync.Cond).Wait") || slices.ContainsFunc(call.Callees, func(fn *ssa.Function) bool {
+		callee := r.sched.infos[fn]
+		if callee == nil || seen[fn] {
+			return false
+		}
+		seen[fn] = true
+		return slices.ContainsFunc(callee.Calls, func(call *lockset.CallSite) bool { return r.waitsForCond(call, seen) })
+	})
+}
+
+// classOf returns the name of the lock that is held at t for all objects; see lockset.LockClassName.
+func (r *runner) classOf(lock guardID, t *lockset.Touch) (name string, ok bool) {
+	for key := range t.Locks {
+		if id, isGuard := guardOf(t, key); isGuard && id == lock {
+			name, _, ok = lockset.LockClassName(t.Fn, key, r.pass.Pkg, (*types.Named).Obj)
+			return name, ok
+		}
+	}
+	return "", false
 }

@@ -51,8 +51,13 @@ func (s *Store) pause()     { s.mu.Unlock(); s.mu.Lock() }
 			"func (s *Store) Close() *int { s.mu.Lock(); s.Exported = true; s.mu.Unlock(); return s.n }\n", true},
 		{"code gets the address of the flag", set + close + "func (s *Store) Flag() *bool { return &s.closed }\n", true},
 		{"the writer releases the lock after the check", "func (s *Store) Set(n *int) { s.mu.Lock(); ok := !s.closed; s.mu.Unlock(); if ok { s.mu.Lock(); s.n = n; s.mu.Unlock() } }\n" + close, true},
+		{"the writer calls a function that releases a different lock", "func (s *Store) Set(n *int) { s.mu.Lock(); defer s.mu.Unlock(); if !s.closed { s.other.Lock(); s.free(); s.n = n } }\n" +
+			"func (s *Store) free() { s.other.Unlock() }\n" + close, false},
 		{"the writer calls a function that releases the lock", "func (s *Store) Set(n *int) { s.mu.Lock(); defer s.mu.Unlock(); if !s.closed { s.pause(); s.n = n } }\n" + close, true},
 		{"the writer waits after the check", "func (s *Store) Set(n *int) { s.mu.Lock(); defer s.mu.Unlock(); if !s.closed { s.wake.Wait(); s.n = n } }\n" + close, true},
+		{"the writer calls a function that waits", "func (s *Store) Set(n *int) { s.mu.Lock(); defer s.mu.Unlock(); if !s.closed { s.idle(); s.n = n } }\n" +
+			"func (s *Store) idle() { s.wake.Wait() }\n" + close, true},
+		{"the writer waits for a channel", "func (s *Store) Set(n *int, ready chan bool) { s.mu.Lock(); defer s.mu.Unlock(); if !s.closed { <-ready; s.n = n } }\n" + close, false},
 		{"the writer examines the flag of a different object", "func (s *Store) Set(n *int) { s.mu.Lock(); defer s.mu.Unlock(); if !s.next.closed { s.n = n } }\n" + close, true},
 		{"the writer writes if the flag is set", "func (s *Store) Set(n *int) { s.mu.Lock(); defer s.mu.Unlock(); if s.closed { s.n = n } }\n" + close, true},
 		{"the reader sets the flag after the read", set + "func (s *Store) Close() *int { s.mu.Lock(); s.mu.Unlock(); n := s.n; s.mu.Lock(); s.closed = true; s.mu.Unlock(); return n }\n", true},
