@@ -67,9 +67,12 @@ const (
 )
 
 // AlwaysFails is the fact that a function never gives a nil error, or that a package variable always has an error. If Params is
-// not empty, one of these parameters must be an error that is not nil, as for a function that adds text to an error. See
-// FailureNeed.Param for the numbers.
-type AlwaysFails struct{ Params []int }
+// not empty, one of these parameters must be an error that is not nil, as for a function that adds text to an error. Or one of the
+// parameters Nils must be nil, as the context of http.NewRequestWithContext. See FailureNeed.Param for the numbers.
+type AlwaysFails struct{ Params, Nils []int }
+
+// ForAll reports whether the function gives an error for all arguments.
+func (a *AlwaysFails) ForAll() bool { return len(a.Params) == 0 && len(a.Nils) == 0 }
 
 func (*AlwaysFails) AFact() {}
 
@@ -78,12 +81,25 @@ type GivesErrors struct{ Errors []GivenError }
 
 func (*GivesErrors) AFact() {}
 
-// GivenError is an error with a name, such as io.EOF, or the error that a function gets as its parameter Param if Name is empty.
+// GivenError is an error with a name, such as io.EOF. If Name is empty, it is the error that a function gets as its parameter Param, or
+// each error of the function that it gets there.
 type GivenError struct {
-	Name    string
-	Param   int
-	Wrapped bool // the function gives an error that contains this one
+	Name  string
+	Param int
+	In    Wrapping
 }
+
+// Wrapping tells which tests find an error. Each kind includes the tests of the next one.
+type Wrapping uint8
+
+const (
+	// NotWrapped: the operator == finds the error.
+	NotWrapped Wrapping = iota
+	// InSystemError: os.IsNotExist and the similar functions find it, as in an *fs.PathError.
+	InSystemError
+	// InOtherError: only errors.Is finds it, as in an error of fmt.Errorf.
+	InOtherError
+)
 
 // NilWithoutError is the fact that a function can give nil as its first result and no error, for a reason that
 // its arguments do not show.

@@ -1,6 +1,15 @@
 package outcome
 
-import "testing"
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"testing"
+
+	"golang.org/x/tools/go/ssa"
+	"golang.org/x/tools/go/ssa/ssautil"
+)
 
 func TestSure(t *testing.T) {
 	t.Parallel()
@@ -40,6 +49,47 @@ func TestSure(t *testing.T) {
 	} {
 		if got := Sure(tc.nodes)["start"]; got != tc.want {
 			t.Errorf("%s: got %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestIsFilled checks which buffers of a caller have no data of the program.
+func TestIsFilled(t *testing.T) {
+	t.Parallel()
+	const code = `package demo
+
+type key struct{ data [2]byte }
+
+func use([]byte) {}
+
+func empty()         { use(make([]byte, 2)) }
+func emptyVariable() { var data [2]byte; use(data[:]) }
+func element()       { data := make([]byte, 2); data[0] = 'a'; use(data) }
+func literal()       { use([]byte{'a', 'b'}) }
+func copied()        { data := make([]byte, 2); copy(data, "ab"); use(data) }
+func field()         { k := &key{[2]byte{'a', 'b'}}; use(k.data[:]) }
+func parameter(k *key) { use(k.data[:]) }
+`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "demo.go", code, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg, _, err := ssautil.BuildPackage(&types.Config{}, fset, types.NewPackage("demo", "demo"), []*ast.File{file}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{
+		"empty": true, "emptyVariable": true, "element": false, "literal": false, "copied": false, "field": false, "parameter": false,
+	} {
+		for _, b := range pkg.Func(name).Blocks {
+			for _, instr := range b.Instrs {
+				if call, ok := instr.(*ssa.Call); ok && call.Call.StaticCallee() == pkg.Func("use") {
+					if got := isFilled(call.Call.Args[0], false); got != want {
+						t.Errorf("%s: got %t, want %t", name, got, want)
+					}
+				}
+			}
 		}
 	}
 }

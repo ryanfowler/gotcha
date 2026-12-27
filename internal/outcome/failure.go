@@ -45,8 +45,11 @@ type failures struct {
 	given  map[*ssa.Function][]facts.GivenError
 	// variables are the package variables with an error that the code of the package sets one time, and to which no code assigns nil.
 	variables map[*ssa.Global]bool
-	globals   map[*ssa.Global][]ssa.Value // the values that the package assigns to its variables
-	kept      keptErrors                  // the errors that it assigns to fields
+	// globals has the values that the package assigns to its variables and to their fields. A value that the search does not know is nil.
+	globals map[place][]ssa.Value
+	// reassigned has the fields that the package changes in objects that already exist.
+	reassigned map[*types.Var]bool
+	kept       keptErrors // the errors that it assigns to fields
 
 	// asked has the answers of canFail after the end of examine, or is nil. The rules use it and tested at the same time.
 	mu    sync.Mutex
@@ -129,6 +132,11 @@ func (f *failures) examine(r *Results) {
 				}
 				for _, arg := range call.Common().Args {
 					callees = append(callees, engine.FuncValue(arg))
+				}
+				if load, ok := call.Common().Value.(*ssa.UnOp); ok {
+					for _, value := range f.globals[place{base: load.X}] {
+						callees = append(callees, engine.FuncValue(value))
+					}
 				}
 				for _, callee := range callees {
 					if add(callee); callee == nil {
@@ -252,34 +260,83 @@ func (f *failures) alwaysOf(fn *ssa.Function) *facts.AlwaysFails {
 
 // examineGlobals finds the package variables that always have an error.
 func (f *failures) examineGlobals() {
-	f.variables, f.globals = make(map[*ssa.Global]bool), make(map[*ssa.Global][]ssa.Value)
+	f.variables, f.globals = make(map[*ssa.Global]bool), make(map[place][]ssa.Value)
 	changed := make(map[*ssa.Global]bool) // by code that the search does not know
 	funcs := f.r.prog.Funcs
 	if pkg := f.r.prog.SSA.Pkg; pkg != nil && pkg.Func("init") != nil {
 		funcs = append(slices.Clone(funcs), pkg.Func("init"))
 	}
+	f.reassigned = make(map[*types.Var]bool)
 	f.kept = makeKeptErrors(funcs)
 	for _, fn := range funcs {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				if store, ok := instr.(*ssa.Store); ok {
-					if variable, ok := store.Addr.(*ssa.Global); ok {
-						f.globals[variable] = append(f.globals[variable], store.Val)
+					if at, value := assigned(store); at.base != nil {
+						f.globals[at] = append(f.globals[at], value)
+					} else if field := reassigns(store); field != nil {
+						f.reassigned[field.Origin()] = true
 					}
 				}
 				engine.TakenAddresses(instr, func(addr ssa.Value) {
 					if variable, ok := addr.(*ssa.Global); ok {
 						changed[variable] = true
+						if _, isStruct := variable.Type().(*types.Pointer).Elem().Underlying().(*types.Struct); !isStruct {
+							f.globals[place{base: variable}] = append(f.globals[place{base: variable}], nil)
+						}
 					}
 				})
 			}
 		}
 	}
-	for variable, values := range f.globals {
-		if !changed[variable] && isError(variable.Type().(*types.Pointer).Elem()) && every(values, f.isError) {
+	for at, values := range f.globals {
+		variable := at.base.(*ssa.Global)
+		if at.field == "" && !changed[variable] && isError(variable.Type().(*types.Pointer).Elem()) && every(values, f.isError) {
 			f.variables[variable] = true
 		}
 	}
+}
+
+// assigned returns the package variable that the instruction changes, or its field, and the new value. The value is nil if only a part of
+// the field, or of the elements of the variable, changes.
+func assigned(store *ssa.Store) (at place, value ssa.Value) {
+	at.base, value = store.Addr, store.Val
+	for steps := 0; ; steps++ {
+		switch x := at.base.(type) {
+		case *ssa.Global:
+			return at, value
+		case *ssa.FieldAddr:
+			if at.field != "" {
+				value = nil
+			}
+			at.base = x.X
+			if variable, ok := engine.FieldVar(x); ok {
+				at.field = variable.Name()
+			}
+		case *ssa.IndexAddr:
+			at.base, value = x.X, nil
+		case *ssa.UnOp:
+			if steps == 0 || x.Op != token.MUL {
+				return place{}, nil // the variable has the address of a different one
+			}
+			at.base = x.X
+		default:
+			return place{}, nil
+		}
+	}
+}
+
+// reassigns returns the field that the instruction changes in an object that the function did not make, or nil.
+func reassigns(store *ssa.Store) *types.Var {
+	field, ok := store.Addr.(*ssa.FieldAddr)
+	if !ok {
+		return nil
+	}
+	if _, isNew := field.X.(*ssa.Alloc); isNew {
+		return nil
+	}
+	variable, _ := engine.FieldVar(field)
+	return variable
 }
 
 // isError reports whether v, the first value of a package variable, is an error.
@@ -291,7 +348,7 @@ func (f *failures) isError(v ssa.Value) bool {
 		// The functions of the package have no facts at this time.
 		if fn := x.Call.StaticCallee(); fn != nil && !newError(v) {
 			always := f.alwaysOf(fn)
-			return always != nil && len(always.Params) == 0
+			return always != nil && always.ForAll()
 		}
 	case *ssa.UnOp:
 		variable, ok := x.X.(*ssa.Global)
@@ -374,10 +431,21 @@ func (f *failures) canFail(call *ssa.CallCommon) bool {
 	return can
 }
 
-// CanGiveError is CanFail, but also true for a function that always gives an error, such as a method that is not implemented.
+// CanGiveError is CanFail, but also true for a call that always gives an error, such as one of a method that is not implemented.
 func (r *Results) CanGiveError(call *ssa.CallCommon) bool {
-	callee := call.StaticCallee()
-	return r.CanFail(call) || callee != nil && r.AlwaysFails(callee)
+	if r.CanFail(call) {
+		return true
+	}
+	always := r.failures.alwaysOf(call.StaticCallee())
+	return always != nil && (always.ForAll() || getsNil(always, call))
+}
+
+// CanMatch reports whether cond, a test for one given error such as errors.Is(err, io.EOF), finds it in some run. The function that gives
+// err must show that it can give this error: io.ReadAll, for example, never gives io.EOF.
+func (r *Results) CanMatch(cond ssa.Value) bool {
+	cond, _ = engine.PeelNot(cond, true)
+	test, ok := errorTestOf(cond)
+	return ok && r.isOpen(test)
 }
 
 // isOpen reports whether something outside of the program decides the result of the test.
@@ -391,7 +459,7 @@ func (f *failures) isOpen(v ssa.Value, test errorTest, seen map[ssa.Value]bool) 
 		return true // the other values of the phi tell
 	}
 	seen[v] = true
-	v = engine.LastValue(v)
+	v = lastValue(v)
 	if call := callOf(v); call != nil {
 		return f.canFail(&call.Call) && f.canGive(v, test)
 	}
@@ -440,7 +508,7 @@ func (r *Results) successStep(branch *ssa.If) (step int, ok bool) {
 	cond, holds := engine.PeelNot(branch.Cond, true)
 	test, ok := errorTestOf(cond)
 	isFirst := holds == ((test.op == token.EQL) == test.isNil)
-	if !ok || callOf(engine.LastValue(test.err)) == nil {
+	if !ok || callOf(lastValue(test.err)) == nil {
 		return 0, false
 	}
 	if isFirst {
@@ -452,7 +520,7 @@ func (r *Results) successStep(branch *ssa.If) (step int, ok bool) {
 // AlwaysFails reports whether fn never gives a nil error, as a method that is not implemented.
 func (r *Results) AlwaysFails(fn *ssa.Function) bool {
 	always := r.failures.alwaysOf(fn)
-	return always != nil && len(always.Params) == 0
+	return always != nil && always.ForAll()
 }
 
 // convertsData reports whether an interface method only converts a value, as MarshalJSON does. Most values never give an

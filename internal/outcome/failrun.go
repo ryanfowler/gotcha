@@ -26,6 +26,11 @@ func (f *failures) updateWays(fn *ssa.Function) bool {
 		f.ways[fn] = []facts.FailureWay{{Needs: []facts.FailureNeed{{Kind: facts.NeedsUnknown, Param: len(fn.Params) - 1}}}}
 		return len(old) == 0
 	}
+	if engine.SSAFuncIs(fn, "(*net/http.Client).do") {
+		// The answer of a server can also lead to an error, but these data come only through the transport.
+		f.ways[fn] = []facts.FailureWay{{Needs: []facts.FailureNeed{{Kind: facts.NeedsFailure, Field: "Transport", Method: "RoundTrip"}}}}
+		return len(old) == 0
+	}
 	// The first search accepts each condition, and thus finds those that can be necessary.
 	var all []facts.FailureNeed
 	s := &runs{view: &view{f: f, fn: fn}, fn: fn, steps: make(map[*ssa.BasicBlock]blockStep), sources: make(map[ssa.Value][]place)}
@@ -178,11 +183,15 @@ func choices(all []facts.FailureNeed) [][]facts.FailureNeed {
 // updateAlways looks for the fact that fn never gives a nil error, and reports whether it is new.
 func (f *failures) updateAlways(fn *ssa.Function) bool {
 	old := f.always[fn]
-	if old != nil && len(old.Params) == 0 {
+	if old != nil && old.ForAll() {
 		return false
 	}
+	search := func() *runs {
+		return &runs{view: &view{f: f, fn: fn, allows: func(facts.FailureNeed) bool { return false }}, fn: fn}
+	}
 	never := func(nonNil ...ssa.Value) bool {
-		s := &runs{view: &view{f: f, fn: fn, allows: func(facts.FailureNeed) bool { return false }}, fn: fn, nonNil: nonNil}
+		s := search()
+		s.nonNil = nonNil
 		return s.neverNil()
 	}
 	// Go documents this for each listener. The code has an exception for a server of the package golang.org/x/net/http2.
@@ -203,11 +212,27 @@ func (f *failures) updateAlways(fn *ssa.Function) bool {
 			}
 		}
 	}
-	if len(params) == 0 || old != nil && len(old.Params) == len(params) {
+	var nils []int
+	for i, p := range fn.Params {
+		if s := search(); isTestedForNil(p) {
+			if s.isNil = p; s.neverNil() {
+				nils = append(nils, i)
+			}
+		}
+	}
+	if len(params)+len(nils) == 0 || old != nil && len(old.Params) == len(params) && len(old.Nils) == len(nils) {
 		return false
 	}
-	f.always[fn] = &facts.AlwaysFails{Params: params}
+	f.always[fn] = &facts.AlwaysFails{Params: params, Nils: nils}
 	return true
+}
+
+// isTestedForNil reports whether a condition compares p with nil.
+func isTestedForNil(p *ssa.Parameter) bool {
+	return !isError(p.Type()) && slices.ContainsFunc(*p.Referrers(), func(ref ssa.Instruction) bool {
+		test, ok := ref.(*ssa.BinOp)
+		return ok && test.X == p && engine.IsNilConst(test.Y)
+	})
 }
 
 // runs looks for runs of a function.
@@ -215,8 +240,9 @@ type runs struct {
 	*view
 	fn     *ssa.Function
 	needs  []facts.FailureNeed
-	nonNil []ssa.Value // the errors that are not nil in the runs
-	failed *ssa.Call   // the call that fails at the start of the runs, or nil
+	nonNil []ssa.Value    // the errors that are not nil in the runs
+	isNil  *ssa.Parameter // a parameter that is nil in the runs, or nil
+	failed *ssa.Call      // the call that fails at the start of the runs, or nil
 	// variables are the variables that hold the error of failed: a function literal that it runs assigns them.
 	variables []ssa.Value
 	outside   bool // the search found a call that fails for a reason outside of the program
@@ -400,7 +426,7 @@ func (s *runs) assignedBy(call *ssa.Call) []ssa.Value {
 	return variables
 }
 
-// runsArgument reports whether the function that call calls runs its argument i, a function literal.
+// runsArgument reports whether the function that call calls runs its argument i, a function literal, each time before it returns.
 func runsArgument(call *ssa.Call, i int) bool {
 	callee := call.Call.StaticCallee()
 	if callee == nil || i >= len(callee.Params) {
@@ -408,7 +434,10 @@ func runsArgument(call *ssa.Call, i int) bool {
 	}
 	return engine.AnyInstr(callee, func(instr ssa.Instruction) bool {
 		inner, ok := instr.(*ssa.Call)
-		return ok && inner.Call.Value == callee.Params[i]
+		return ok && inner.Call.Value == callee.Params[i] && every(callee.Blocks, func(b *ssa.BasicBlock) bool {
+			_, returns := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+			return !returns || b == callee.Recover || engine.Excluded(b) || engine.Dominates(inner, b.Instrs[len(b.Instrs)-1])
+		})
 	})
 }
 
@@ -493,19 +522,21 @@ func (s *runs) kindOf(at step) (kind Kind, first, blocked int) {
 		return 1
 	}
 	if test, ok := errorTestOf(cond); ok {
+		v := s.valueAt(test.err, at)
 		if test.isNil && s.neverNilAt(test.err, at) {
 			return Any, 0, index(test.op == token.EQL)
 		}
-		if s.outsideTest(test, at) {
+		if test.isNil && engine.IsNilConst(v) {
+			return Any, 0, index(test.op == token.NEQ)
+		}
+		// The objects of the standard library keep errors in their fields; see failkept.go.
+		if s.outsideTest(test, at) || s.f.r.standard() && s.derived(test.err, false) {
 			return Any, 0, -1
 		}
-		if s.derived(test.err, false) {
-			return Any, 0, -1
-		}
-		if test.isNil && callOf(s.valueAt(test.err, at)) != nil {
+		if test.isNil && callOf(v) != nil {
 			return First, index(test.op == token.EQL), -1 // the call can succeed
 		}
-		if call := callOf(s.valueAt(test.err, at)); call != nil && test.targetName() != "" {
+		if callOf(v) != nil && test.targetName() != "" {
 			return First, index(test.op != token.EQL), -1 // the error can also be nil, or a different one
 		}
 		return All, 0, -1
@@ -518,8 +549,11 @@ func (s *runs) kindOf(at step) (kind Kind, first, blocked int) {
 	if p, ok := cond.(*ssa.Parameter); ok {
 		return chosenStep(s.isEqual(p, "true", "false"), index)
 	}
-	if list := listOf(cond); list != nil && !s.asks(facts.FailureNeed{Kind: facts.NeedsOther, Value: noValue}, list) {
-		return All, 0, -1 // the loop does nothing for a nil slice
+	if list, empty := listOf(cond); list != nil && !s.isNotEmpty(list, empty) {
+		return All, 0, -1 // the loop possibly does nothing
+	}
+	if !s.f.r.standard() && isTypeTest(cond) {
+		return All, 0, -1 // a function usually gives errors of one type
 	}
 	if kind, first := s.stepOf(at.block); kind != All {
 		return kind, first, -1
@@ -530,20 +564,48 @@ func (s *runs) kindOf(at step) (kind Kind, first, blocked int) {
 	return All, 0, -1
 }
 
-// listOf returns the parameter whose length cond compares with a counter, as a loop over a slice does, or nil.
-func listOf(cond ssa.Value) *ssa.Parameter {
+// listOf returns the value that tells the number of the iterations of a loop with the condition cond, and the constant for which there is
+// none: a list, a map, or a number. It returns nil for a different condition.
+func listOf(cond ssa.Value) (list ssa.Value, empty string) {
+	if element, ok := cond.(*ssa.Extract); ok {
+		if next, ok := element.Tuple.(*ssa.Next); ok && element.Index == 0 {
+			return next.Iter.(*ssa.Range).X, noValue
+		}
+		return nil, ""
+	}
 	test, ok := cond.(*ssa.BinOp)
 	if !ok || test.Op != token.LSS {
-		return nil
+		return nil, ""
 	}
-	call, ok := test.Y.(*ssa.Call)
+	if call, ok := test.Y.(*ssa.Call); ok {
+		if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "len" {
+			return call.Call.Args[0], noValue
+		}
+	}
+	return test.Y, "0"
+}
+
+// isNotEmpty reports whether a loop over the list has an iteration, if a parameter or a package variable has the list.
+func (s *runs) isNotEmpty(list ssa.Value, empty string) bool {
+	at := placeOf(list)
+	if p := parameterAt(at); p != nil {
+		_, isText := p.Type().Underlying().(*types.Basic)
+		return isText && empty == noValue || s.asks(facts.FailureNeed{Kind: facts.NeedsOther, Value: empty}, p)
+	}
+	if _, ok := at.base.(*ssa.Global); ok && !s.f.r.standard() {
+		return s.isObject(list, make(map[ssa.Value]bool)) || s.unknown(list, "", make(map[ssa.Value]bool))
+	}
+	return true
+}
+
+// isTypeTest reports whether cond tells if an error has a type.
+func isTypeTest(cond ssa.Value) bool {
+	extract, ok := cond.(*ssa.Extract)
 	if !ok {
-		return nil
+		return false
 	}
-	if builtin, ok := call.Call.Value.(*ssa.Builtin); !ok || builtin.Name() != "len" {
-		return nil
-	}
-	return parameterAt(placeOf(call.Call.Args[0]))
+	test, ok := extract.Tuple.(*ssa.TypeAssert)
+	return ok && isError(test.X.Type())
 }
 
 // results tells which results of a condition the needs of the runs fulfil.
@@ -634,7 +696,7 @@ func (s *runs) derived(cond ssa.Value, objects bool) bool {
 		case *ssa.Call:
 			if fails(x) {
 				found = true
-			} else if !standard && len(x.Call.Args) == 0 && !x.Call.IsInvoke() {
+			} else if !standard && (len(x.Call.Args) == 0 && !x.Call.IsInvoke() || givesOneConstant(x.Call.StaticCallee())) {
 				return false // the arguments are also in the list
 			}
 		case *ssa.Alloc:
@@ -654,6 +716,26 @@ func (s *runs) derived(cond ssa.Value, objects bool) bool {
 		}
 	}
 	return found
+}
+
+// givesOneConstant reports whether the function always has the same constant as its first result.
+func givesOneConstant(fn *ssa.Function) bool {
+	if fn == nil || len(fn.Blocks) == 0 {
+		return false
+	}
+	var found *ssa.Const
+	return every(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || b == fn.Recover || len(ret.Results) == 0 {
+			return true
+		}
+		k, ok := engine.ReturnedValue(ret, 0).(*ssa.Const)
+		if !ok || found != nil && constantText(k) != constantText(found) {
+			return false
+		}
+		found = k
+		return true
+	})
 }
 
 // givesObject reports whether the first result of call is not only a number, a text, or a bool about its arguments.
@@ -718,6 +800,11 @@ func (s *runs) neverNil() bool {
 					blocked = 1
 				}
 			}
+			if test, ok := cond.(*ssa.BinOp); ok && s.isNil != nil && test.X == s.isNil && engine.IsNilConst(test.Y) {
+				if blocked = 1; (test.Op == token.EQL) != holds {
+					blocked = 0
+				}
+			}
 			for i := range at.block.Succs {
 				if i != blocked && !engine.NeverTaken(at.block, i) {
 					work = append(work, s.next(at, i))
@@ -732,15 +819,22 @@ func (s *runs) neverNil() bool {
 	return returns && (s.fn.Recover == nil || !slices.Contains(s.fn.Blocks, s.fn.Recover) || !s.recovers())
 }
 
-// recovers reports whether a deferred call of the function can recover from a panic. The function can then give nil.
+// recovers reports whether a deferred call of the function can recover from a panic. The function can then give nil. Only the deferred
+// function itself can recover, and not a function that it calls. A function whose code is not known possibly does.
 func (s *runs) recovers() bool {
 	return engine.AnyInstr(s.fn, func(instr ssa.Instruction) bool {
 		deferred, ok := instr.(*ssa.Defer)
 		if !ok {
 			return false
 		}
+		if _, ok := deferred.Call.Value.(*ssa.Builtin); ok {
+			return false
+		}
 		fn := engine.FuncValue(deferred.Call.Value)
-		return fn != nil && engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		if fn == nil || len(fn.Blocks) == 0 || fn.Synthetic != "" {
+			return !fromStandard(fn)
+		}
+		return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			call, ok := instr.(*ssa.Call)
 			if !ok {
 				return false
@@ -755,7 +849,8 @@ func (s *runs) recovers() bool {
 func (s *runs) givesFailure(ret *ssa.Return, at step) bool {
 	if s.variable != nil {
 		values, known := s.storedIn(s.variable, ret)
-		return known && len(values) > 0 && every(values, func(v ssa.Value) bool { return s.neverNilAt(v, step{ret.Block(), ""}) })
+		return known && len(values) > 0 && s.keepsVariable(s.variable) &&
+			every(values, func(v ssa.Value) bool { return s.neverNilAt(v, step{ret.Block(), ""}) })
 	}
 	if len(ret.Results) == 0 {
 		return false
@@ -767,16 +862,36 @@ func (s *runs) givesFailure(ret *ssa.Return, at step) bool {
 // keeps reports whether no deferred function changes the result v to a nil error.
 func (s *runs) keeps(v ssa.Value) bool {
 	load, ok := v.(*ssa.UnOp)
-	if !ok {
+	return !ok || s.keepsVariable(load.X)
+}
+
+// keepsVariable is keeps for the variable with the result. Each use that the search does not know possibly gives the address of the
+// variable to a deferred function.
+func (s *runs) keepsVariable(variable ssa.Value) bool {
+	if !engine.AnyInstr(s.fn, func(instr ssa.Instruction) bool { _, ok := instr.(*ssa.Defer); return ok }) {
 		return true
 	}
-	variable, ok := load.X.(*ssa.Alloc)
-	if !ok {
-		return !engine.AnyInstr(load.Parent(), func(instr ssa.Instruction) bool { _, ok := instr.(*ssa.Defer); return ok })
+	if _, ok := variable.(*ssa.Global); ok || variable.Referrers() == nil {
+		return false
 	}
 	for _, ref := range *variable.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.UnOp, *ssa.DebugRef:
+			continue
+		case *ssa.Store:
+			if x.Addr != variable {
+				return false
+			}
+			continue
+		}
 		closure, ok := ref.(*ssa.MakeClosure)
-		if !ok || !slices.ContainsFunc(*closure.Referrers(), func(use ssa.Instruction) bool { _, isCall := use.(*ssa.Call); return !isCall }) {
+		if !ok {
+			return false
+		}
+		if onlyReads(closure, variable) || every(*closure.Referrers(), func(use ssa.Instruction) bool {
+			call, ok := use.(*ssa.Call)
+			return ok && (call.Call.Value == closure || runsArgument(call, slices.Index(call.Call.Args, ssa.Value(closure))))
+		}) {
 			continue // only a call before the return statement runs it
 		}
 		fn := closure.Fn.(*ssa.Function)
@@ -826,7 +941,7 @@ func (s *runs) valueAt(v ssa.Value, at step) ssa.Value {
 			continue
 		case *ssa.UnOp:
 			if x.Op == token.MUL {
-				if last := engine.LastValue(x); last != x {
+				if last := lastValue(x); last != x {
 					v = last
 					continue
 				}
@@ -911,10 +1026,15 @@ func (s *runs) neverSucceeds(call *ssa.Call, seen map[ssa.Value]bool) bool {
 		return s.isAfterEnd(call)
 	}
 	always := s.f.alwaysOf(callee)
-	return always != nil && (len(always.Params) == 0 || slices.ContainsFunc(always.Params, func(i int) bool {
+	return always != nil && (always.ForAll() || getsNil(always, &call.Call) || slices.ContainsFunc(always.Params, func(i int) bool {
 		arg := argument(i, callee, call.Call.Args)
 		return arg != nil && is(arg)
 	}))
+}
+
+// getsNil reports whether the call gives nil for a parameter for which the function then always fails.
+func getsNil(always *facts.AlwaysFails, call *ssa.CallCommon) bool {
+	return slices.ContainsFunc(always.Nils, func(i int) bool { return i < len(call.Args) && engine.IsNilConst(engine.Origin(call.Args[i])) })
 }
 
 // isAfterEnd reports whether the call asks a context for its error after the context ended: the code got a value from its channel Done.
@@ -933,7 +1053,7 @@ func (s *runs) isAfterEnd(call *ssa.Call) bool {
 	}
 	isDone := func(ch ssa.Value) bool {
 		done, ok := engine.Origin(ch).(*ssa.Call)
-		return ok && done.Call.IsInvoke() && done.Call.Method.Name() == "Done" && sameContext(done.Call.Value, ctx)
+		return ok && done.Call.IsInvoke() && done.Call.Method.Name() == "Done" && s.sameContext(done.Call.Value, ctx)
 	}
 	for _, b := range call.Parent().Blocks {
 		for _, instr := range b.Instrs {
@@ -961,8 +1081,8 @@ func (s *runs) isAfterEnd(call *ssa.Call) bool {
 	return false
 }
 
-// sameContext reports whether x and y are the same value, or loads of the same variable that the function does not change.
-func sameContext(x, y ssa.Value) bool {
+// sameContext reports whether x and y are the same value, or first x and then y loads it from a variable that does not change.
+func (s *runs) sameContext(x, y ssa.Value) bool {
 	x, y = engine.Origin(x), engine.Origin(y)
 	if x == y {
 		return true
@@ -971,11 +1091,41 @@ func sameContext(x, y ssa.Value) bool {
 	if a.base != b.base || a.field != b.field || a.field == "" {
 		return false
 	}
-	_, ok := a.base.(*ssa.Parameter)
-	return ok && !engine.AnyInstr(x.Parent(), func(instr ssa.Instruction) bool {
-		store, ok := instr.(*ssa.Store)
-		return ok && placeOf(store.Addr) == a
-	})
+	from, ok := x.(*ssa.UnOp)
+	to, ok2 := y.(*ssa.UnOp)
+	if _, isParameter := a.base.(*ssa.Parameter); !isParameter || !ok || !ok2 || from.Parent() != to.Parent() {
+		return false
+	}
+	changes := func(instrs []ssa.Instruction) bool {
+		return slices.ContainsFunc(instrs, func(instr ssa.Instruction) bool {
+			if store, ok := instr.(*ssa.Store); ok {
+				return placeOf(store.Addr) == a
+			}
+			call, ok := instr.(*ssa.Call)
+			return ok && s.changesObject(call, from.X)
+		})
+	}
+	// Go back from the load y to the load x.
+	start, end := from.Block(), to.Block()
+	i, j := slices.Index(start.Instrs, ssa.Instruction(from)), slices.Index(end.Instrs, ssa.Instruction(to))
+	if start == end && i < j {
+		return !changes(start.Instrs[i:j])
+	}
+	if changes(end.Instrs[:j]) || changes(start.Instrs[i:]) {
+		return false
+	}
+	seen := map[*ssa.BasicBlock]bool{start: true, end: true}
+	for work := slices.Clone(end.Preds); len(work) > 0; {
+		b := work[len(work)-1]
+		work = work[:len(work)-1]
+		if !seen[b] {
+			if seen[b] = true; changes(b.Instrs) {
+				return false
+			}
+			work = append(work, b.Preds...)
+		}
+	}
+	return true
 }
 
 // knownNonNil reports whether a condition around the block b tells that the error v is not nil.
@@ -990,7 +1140,7 @@ func (s *runs) knownNonNil(v ssa.Value, b *ssa.BasicBlock) bool {
 			if test.isNil {
 				found = holds == (test.op == token.NEQ)
 			} else {
-				found = holds == (test.op == token.EQL) && !test.unknownTarget()
+				found = holds == (test.op == token.EQL) && s.f.isKnown(test)
 			}
 		}
 		return !found
@@ -1037,9 +1187,7 @@ func (s *runs) storedIn(addr ssa.Value, at ssa.Instruction) (values []ssa.Value,
 			field, ok := other.(*ssa.FieldAddr)
 			return ok && field.X == x.X && field.Field == x.Field
 		}
-		changes = func(call ssa.CallInstruction) bool {
-			return slices.ContainsFunc(call.Common().Args, func(arg ssa.Value) bool { return placeOf(arg).base == placeOf(x.X).base })
-		}
+		changes = func(call ssa.CallInstruction) bool { return s.changesObject(call, x.X) }
 	default:
 		return nil, false
 	}
@@ -1057,6 +1205,10 @@ func (s *runs) storedIn(addr ssa.Value, at ssa.Instruction) (values []ssa.Value,
 		for _, instr := range slices.Backward(b.Instrs[:before]) {
 			switch x := instr.(type) {
 			case *ssa.Store:
+				if field, ok := x.Addr.(*ssa.FieldAddr); ok && !same(field) && s.isAlias(field, addr) {
+					known = false
+					return
+				}
 				if same(x.Addr) && !engine.IsSelfStore(x) {
 					if !slices.Contains(values, x.Val) {
 						values = append(values, x.Val)
@@ -1094,6 +1246,33 @@ func (s *runs) storedIn(addr ssa.Value, at ssa.Instruction) (values []ssa.Value,
 	}
 	visit(at.Block(), slices.Index(at.Block().Instrs, at))
 	return values, known
+}
+
+// isAlias reports whether field is possibly the same field as addr, but of an object that the code gets in a different way.
+func (s *runs) isAlias(field *ssa.FieldAddr, addr ssa.Value) bool {
+	other, ok := addr.(*ssa.FieldAddr)
+	if !ok || s.f.r.standard() || field.Field != other.Field || !types.Identical(field.X.Type(), other.X.Type()) {
+		return false
+	}
+	_, isNew := field.X.(*ssa.Alloc)
+	return !isNew
+}
+
+// changesObject reports whether the call can change the object that addr is the address of, or a part of it. Only a function of the
+// standard library that does not get the object, and a builtin function, surely do not.
+func (s *runs) changesObject(call ssa.CallInstruction, addr ssa.Value) bool {
+	common := call.Common()
+	base := placeOf(addr).base
+	if slices.ContainsFunc(common.Args, func(arg ssa.Value) bool { return placeOf(arg).base == base }) {
+		return true
+	}
+	if _, ok := common.Value.(*ssa.Builtin); ok || s.f.r.standard() {
+		return false
+	}
+	if common.IsInvoke() && common.Method.Pkg() != nil && common.Method.Pkg().Path() == "context" {
+		return false // a context does not know the object that has it
+	}
+	return !fromStandard(common.StaticCallee())
 }
 
 // blocksAfter returns b and the blocks that a run can get to from it.
@@ -1170,16 +1349,16 @@ type errorTest struct {
 	exact  bool        // the test does not look into the error
 }
 
-func (t errorTest) unknownTarget() bool {
+// isKnown reports whether the target of the test is surely not nil.
+func (f *failures) isKnown(t errorTest) bool {
 	if t.target == nil {
-		return false
-	}
-	load, ok := t.target.(*ssa.UnOp)
-	if !ok {
 		return true
 	}
-	_, ok = load.X.(*ssa.Global)
-	return !ok
+	if load, ok := t.target.(*ssa.UnOp); ok {
+		variable, ok := load.X.(*ssa.Global)
+		return ok && f.hasError(variable)
+	}
+	return newError(t.target)
 }
 
 // errorTestOf returns the test of an error that cond is.

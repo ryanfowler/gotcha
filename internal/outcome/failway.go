@@ -4,7 +4,6 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
-	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -126,7 +125,7 @@ func (w *view) anyWay(fn *ssa.Function, args ...ssa.Value) bool {
 			if arg == nil {
 				return need.Kind == facts.NeedsFailure || need.Kind == facts.NeedsEqual
 			}
-			if need.Kind == facts.NeedsUnknown && need.Field == "" && fromStandard(fn) && isFilled(arg) {
+			if need.Kind == facts.NeedsUnknown && need.Field == "" && fromStandard(fn) && isFilled(arg, w.f.r.standard()) {
 				return false
 			}
 			return !w.fulfils(arg, need)
@@ -138,26 +137,45 @@ func (w *view) anyWay(fn *ssa.Function, args ...ssa.Value) bool {
 }
 
 // isFilled reports whether v is an empty variable or buffer of the function. A function of the standard library gets it for its results.
-func isFilled(v ssa.Value) bool {
+// standard tells that the function belongs to the library, which also has such buffers in its objects.
+func isFilled(v ssa.Value, standard bool) bool {
 	switch x := v.(type) {
 	case *ssa.MakeSlice:
-		return true
+		return standard || isEmpty(x)
 	case *ssa.MakeInterface:
-		return isFilled(x.X)
+		return isFilled(x.X, standard)
 	case *ssa.Alloc:
-		return len(elementsOf(x)) == 0 && !slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
-			store, ok := ref.(*ssa.Store)
-			return ok && store.Addr == x
-		})
+		return isEmpty(x)
 	case *ssa.Slice:
-		if array, ok := x.X.(*ssa.Alloc); ok {
-			elements := elementsOf(array)
-			return every(elements, func(v ssa.Value) bool { return isFilled(v) })
+		if array, ok := x.X.(*ssa.Alloc); ok && array.Comment == "varargs" {
+			return every(elementsOf(array), func(v ssa.Value) bool { return isFilled(v, standard) })
 		}
-		pointer, ok := x.X.Type().Underlying().(*types.Pointer) // an array in an object
-		return ok && pointer != nil
+		if _, isArray := x.X.(*ssa.FieldAddr); isArray {
+			return standard
+		}
+		return isFilled(x.X, standard) && (standard || isEmpty(x))
 	}
 	return false
+}
+
+// isEmpty reports whether the function assigns nothing to the variable or the slice v, or to a part of it.
+func isEmpty(v ssa.Value) bool {
+	return every(*v.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.Store:
+			return x.Addr != v
+		case *ssa.FieldAddr:
+			return isEmpty(x)
+		case *ssa.IndexAddr:
+			return isEmpty(x)
+		case *ssa.Slice:
+			return x.X != v || isEmpty(x)
+		case *ssa.Call:
+			builtin, ok := x.Call.Value.(*ssa.Builtin)
+			return !ok || builtin.Name() != "copy" || x.Call.Args[0] != v
+		}
+		return true
+	})
 }
 
 // fulfils reports whether the argument v fulfils the condition need of a called function.
@@ -175,10 +193,67 @@ func (w *view) fulfils(v ssa.Value, need facts.FailureNeed) bool {
 		return w.asks(need, p)
 	}
 	if need.Value == noValue {
-		return engine.IsNilConst(engine.Origin(v)) == (need.Kind == facts.NeedsEqual)
+		if need.Kind == facts.NeedsEqual {
+			return engine.IsNilConst(engine.Origin(v))
+		}
+		return w.isObject(v, make(map[ssa.Value]bool)) || w.unknown(v, "", make(map[ssa.Value]bool))
 	}
 	// An unknown value is possibly a different one, but the code does not show that it is equal.
 	return need.Kind == facts.NeedsOther && w.unknown(v, "", make(map[ssa.Value]bool))
+}
+
+// isObject reports whether the code shows that v is not nil, and not an empty slice or map.
+func (w *view) isObject(v ssa.Value, seen map[ssa.Value]bool) bool {
+	v = unchanged(v)
+	if seen[v] {
+		return true // the other values tell
+	}
+	seen[v] = true
+	if w.isOutside(v) {
+		return true
+	}
+	is := func(v ssa.Value) bool { return w.isObject(v, seen) }
+	switch x := v.(type) {
+	case *ssa.Const:
+		return !x.IsNil()
+	case *ssa.Alloc:
+		array, ok := x.Type().(*types.Pointer).Elem().Underlying().(*types.Array)
+		return !ok || array.Len() > 0
+	case *ssa.Global, *ssa.FieldAddr, *ssa.IndexAddr, *ssa.Function, *ssa.MakeClosure, *ssa.MakeInterface, *ssa.MakeChan:
+		return true
+	case *ssa.MakeMap:
+		return slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool { _, ok := ref.(*ssa.MapUpdate); return ok })
+	case *ssa.Slice:
+		return is(x.X)
+	case *ssa.Phi:
+		return every(x.Edges, is)
+	case *ssa.Call:
+		return w.givesValue(x, 0, is)
+	case *ssa.Extract:
+		call, ok := x.Tuple.(*ssa.Call)
+		return ok && w.givesValue(call, x.Index, is)
+	case *ssa.UnOp:
+		if variable, ok := x.X.(*ssa.Global); ok && x.Op == token.MUL {
+			if values := w.f.globals[place{base: variable}]; len(values) > 0 {
+				return every(values, func(v ssa.Value) bool { return v != nil && is(v) })
+			}
+			return variable.Pkg != w.f.r.prog.SSA.Pkg && engine.IsStdlibPkg(variable.Pkg.Pkg.Path())
+		}
+	}
+	return false
+}
+
+// givesValue reports whether is is true for the result with the index of each return statement of the called function. A function of the
+// standard library gives an object if it succeeds.
+func (w *view) givesValue(call *ssa.Call, index int, is func(ssa.Value) bool) bool {
+	callee := call.Call.StaticCallee()
+	if callee == nil || len(callee.Blocks) == 0 {
+		return fromStandard(callee)
+	}
+	return every(callee.Blocks, func(b *ssa.BasicBlock) bool {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		return !ok || b == callee.Recover || engine.Excluded(b) || is(engine.ReturnedValue(ret, index))
+	})
 }
 
 func constantText(k *ssa.Const) string {
@@ -252,6 +327,33 @@ func (f *failures) failingMethods(boxed *ssa.MakeInterface) []*ssa.Function {
 		}
 	}
 	return methods
+}
+
+// lastValue is engine.LastValue, but not if a call between the assignment and the load possibly changes the variable.
+func lastValue(v ssa.Value) ssa.Value {
+	last := engine.LastValue(v)
+	if last == v {
+		return v
+	}
+	load := v.(*ssa.UnOp)
+	if load.X.Referrers() == nil || !every(*load.X.Referrers(), func(ref ssa.Instruction) bool {
+		store, ok := ref.(*ssa.Store)
+		return ok && store.Addr == load.X || usesField(ref)
+	}) {
+		for _, instr := range slices.Backward(load.Block().Instrs[:slices.Index(load.Block().Instrs, ssa.Instruction(load))]) {
+			switch x := instr.(type) {
+			case *ssa.Store:
+				if x.Addr == load.X {
+					return last
+				}
+			case *ssa.Call:
+				if _, ok := x.Call.Value.(*ssa.Builtin); !ok {
+					return v
+				}
+			}
+		}
+	}
+	return last
 }
 
 // placeOf returns the object that v is a part of, and the first field on the way to v.
@@ -352,9 +454,13 @@ func (w *view) fails(v ssa.Value, field, method string) bool {
 		return w.fails(boxed.X, field, method)
 	}
 	if field == "" && !types.IsInterface(v.Type()) && w.isStream(v) {
-		return w.streamFails(v)
+		return w.streamFails(v, method)
+	}
+	if w.isOutside(v) {
+		return true
 	}
 	at := placeOf(v)
+	own := at.field // the field of the package variable that holds v
 	if at.field == "" {
 		at.field = field
 	} else if field != "" {
@@ -364,6 +470,11 @@ func (w *view) fails(v ssa.Value, field, method string) bool {
 		return w.isFailure(v)
 	}
 	isInterface := types.IsInterface(v.Type())
+	if _, ok := v.(*ssa.TypeAssert); ok && field != "" {
+		if values := assignedTo(v, field); len(values) > 0 { // the function sets the field of an object from a sync.Pool
+			return every(values, func(value ssa.Value) bool { return w.fails(value, "", method) })
+		}
+	}
 	switch x := at.base.(type) {
 	case *ssa.Parameter:
 		if values := assignedTo(x, at.field); at.field != "" && len(values) > 0 {
@@ -384,18 +495,50 @@ func (w *view) fails(v ssa.Value, field, method string) bool {
 		return !slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool { return edge != v && !w.fails(edge, at.field, method) })
 	case *ssa.Alloc:
 		if load, ok := v.(*ssa.UnOp); ok && isInterface && load.X == x {
-			values, _ := valuesOf(x)
-			return len(values) > 0 && every(values, func(value ssa.Value) bool { return w.fails(value, "", method) })
+			values, known := valuesOf(x)
+			return known && len(values) > 0 && every(values, func(value ssa.Value) bool { return w.fails(value, "", method) })
 		}
-		return w.madeHere(x, at.field, method, field != "" && !isInterface)
+		return w.madeHere(x, at.field, method)
 	case *ssa.Global:
-		if !isInterface {
-			return true
-		}
-		values := w.f.globals[x]
-		return at.field == "" && len(values) > 0 && every(values, func(value ssa.Value) bool { return w.fails(value, "", method) })
+		return w.variableFails(x, v, own, field, method)
 	}
 	return false
+}
+
+// variableFails is fails for a value v that comes from a package variable, or from its field own. The code must show each value that the
+// package assigns.
+func (w *view) variableFails(variable *ssa.Global, v ssa.Value, own, field, method string) bool {
+	if w.f.r.standard() && isOneOf(v.Type(), clientTypes) {
+		return true // such as http.DefaultClient for http.Get
+	}
+	path, rest := own, field
+	if own == "" {
+		path, rest = field, ""
+	}
+	if w.f.isReassigned(variable.Type().(*types.Pointer).Elem(), path) {
+		return false
+	}
+	found := false
+	fails := func(value ssa.Value, field string) bool {
+		if value != nil && engine.IsNilConst(value) {
+			return true
+		}
+		found = true
+		return value != nil && w.fails(value, field, method)
+	}
+	if path != "" && !every(w.f.globals[place{variable, path}], func(value ssa.Value) bool { return fails(value, rest) }) {
+		return false
+	}
+	set := found
+	for _, value := range w.f.globals[place{base: variable}] {
+		if object, ok := value.(*ssa.Alloc); ok && set && len(assignedTo(object, path)) == 0 {
+			continue // a later assignment sets the field
+		}
+		if path != "" && rest != "" || !fails(value, path) {
+			return false
+		}
+	}
+	return found || variable.Pkg != w.f.r.prog.SSA.Pkg && isOneOf(v.Type(), clientTypes) // such as http.DefaultClient
 }
 
 // unchanged returns the value of v before the changes of its interface type.
@@ -417,15 +560,15 @@ func (w *view) functionFails(v ssa.Value) bool {
 	}
 	if load, ok := v.(*ssa.UnOp); ok {
 		variable, ok := load.X.(*ssa.Global)
-		values := w.f.globals[variable]
-		return ok && len(values) > 0 && every(values, func(v ssa.Value) bool { return w.functionFails(v) })
+		values := w.f.globals[place{base: variable}]
+		return ok && len(values) > 0 && every(values, func(v ssa.Value) bool { return v != nil && w.functionFails(v) })
 	}
 	return w.anyWay(engine.FuncValue(v))
 }
 
 // isFailure reports whether the error v is the error of a call that can fail.
 func (w *view) isFailure(v ssa.Value) bool {
-	switch x := engine.LastValue(v).(type) {
+	switch x := lastValue(v).(type) {
 	case *ssa.Extract:
 		call, ok := x.Tuple.(*ssa.Call)
 		return ok && x.Index == call.Call.Signature().Results().Len()-1 && w.canFail(&call.Call)
@@ -450,24 +593,56 @@ func (w *view) isStream(v ssa.Value) bool {
 	})
 }
 
-// streamFails reports whether the method Read or Write of the concrete value v can fail.
-func (w *view) streamFails(v ssa.Value) bool {
-	return slices.ContainsFunc(streamMethods, func(name string) bool {
-		sel := w.f.r.prog.SSA.Pkg.Prog.MethodSets.MethodSet(v.Type()).Lookup(nil, name)
-		if sel == nil {
-			return false
+// streamFails reports whether the method of the concrete value v can fail. If the method is not known, each of Read and Write must.
+func (w *view) streamFails(v ssa.Value, method string) bool {
+	names := streamMethods
+	if method != "" {
+		names = []string{method}
+	}
+	prog, found := w.f.r.prog.SSA.Pkg.Prog, false
+	for _, name := range names {
+		if sel := prog.MethodSets.MethodSet(v.Type()).Lookup(w.f.r.prog.SSA.Pkg.Pkg, name); sel != nil {
+			if !w.anyWay(prog.MethodValue(sel), v) {
+				return false
+			}
+			found = true
 		}
-		return w.anyWay(w.f.r.prog.SSA.Pkg.Prog.MethodValue(sel), v)
-	})
+	}
+	return found
 }
 
-// madeByCall reports whether the result with the index of a call is an object that works with something outside of the program.
-// The code of a function with source tells this, and it decides alone about an interface. The result of another function works with
-// the readers and the writers that the function gets, as that of bufio.NewWriter.
+// outsideTypes are the types of the standard library whose objects always work with a file, the network, or a different process.
+var outsideTypes = []string{
+	"os.File", "os.Root", "os.Process", "os/exec.Cmd", "net.TCPConn", "net.UDPConn", "net.UnixConn", "net.IPConn",
+	"net.TCPListener", "net.UnixListener", "database/sql.DB", "database/sql.Conn", "database/sql.Tx", "database/sql.Stmt", "database/sql.Rows", "database/sql.Row",
+}
+
+// clientTypes are the types whose objects do this if their fields do not tell something else, such as a transport of the program.
+var clientTypes = []string{
+	"net.Dialer", "net.ListenConfig", "net.Resolver", "crypto/tls.Dialer", "net/http.Client", "net/http.Transport", "net/http.Server",
+}
+
+// isOutside reports whether v is an object of one of the outsideTypes that a function of the library gave to the program. The methods also
+// give an error if it is nil.
+func (w *view) isOutside(v ssa.Value) bool {
+	return !w.f.r.standard() && isOneOf(v.Type(), outsideTypes)
+}
+
+// isOneOf reports whether t, or the type that t points to, is one of the types with the names.
+func isOneOf(t types.Type, names []string) bool {
+	if pointer, ok := t.Underlying().(*types.Pointer); ok {
+		t = pointer.Elem()
+	}
+	return slices.ContainsFunc(names, func(name string) bool { return engine.TypeIs(types.Unalias(t), name) })
+}
+
+// madeByCall reports whether the result with the index of a call is an object that works with something outside of the program. The code
+// of a function with source tells this. The result of a function of the standard library works with the readers and the writers that
+// the function gets, as that of bufio.NewWriter. Another function possibly uses only one of them, so each of them must be outside.
 func (w *view) madeByCall(call *ssa.Call, index int, isInterface bool, field, method string) bool {
 	common := &call.Call
 	callee := common.StaticCallee()
-	if callee != nil && len(callee.Blocks) > 0 && (isInterface || field != "") {
+	if callee != nil && len(callee.Blocks) > 0 {
 		inner := &view{f: w.f, fn: callee, depth: w.depth, allows: func(need facts.FailureNeed) bool {
 			arg := argument(need.Param, callee, common.Args)
 			return arg != nil && w.fulfils(arg, need)
@@ -482,27 +657,32 @@ func (w *view) madeByCall(call *ssa.Call, index int, isInterface bool, field, me
 			if engine.IsNilConst(value) {
 				continue
 			}
-			returns = inner.fails(value, field, method)
-			if !returns {
-				break
+			if !inner.fails(value, field, method) {
+				return false
 			}
+			returns = true
 		}
-		if returns || isInterface {
-			return returns
-		}
+		return returns
 	}
-	if w.canFail(common) {
-		return true // such as os.Open and net.Dial
+	if (fromStandard(callee) || common.IsInvoke()) && w.canFail(common) {
+		return true // such as net.Dial
 	}
-	getsInterface := slices.ContainsFunc(common.Args, func(arg ssa.Value) bool { return types.IsInterface(arg.Type()) })
-	if !isInterface && !getsInterface && fromStandard(callee) && !convertsOnly(callee.Pkg) {
-		return true // such as sql.Open: the object has its own connection
-	}
-	streams := common.Args
 	if common.IsInvoke() {
-		streams = append([]ssa.Value{common.Value}, streams...)
+		return w.givesStream(common.Value)
 	}
-	return slices.ContainsFunc(streams, func(arg ssa.Value) bool { return w.givesStream(arg) })
+	if fromStandard(callee) {
+		return slices.ContainsFunc(common.Args, w.givesStream)
+	}
+	found := false
+	for _, arg := range common.Args {
+		if w.isStream(arg) {
+			if !w.givesStream(arg) {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
 }
 
 // givesStream reports whether an object that gets v works with something outside of the program.
@@ -536,19 +716,56 @@ func elementsOf(array *ssa.Alloc) []ssa.Value {
 	return values
 }
 
-// madeHere is fails for a struct that the function makes. defaults tells the answer for a field without a value: the called function
-// then uses an object of its own, as http.Client does. But a constructor of the library sets such a field later.
-func (w *view) madeHere(object *ssa.Alloc, field, method string, defaults bool) bool {
+// madeHere is fails for a struct that the function makes. Without a value for the field, an object such as an http.Client uses one that
+// works outside of the program. But a constructor of the library sets such a field later.
+func (w *view) madeHere(object *ssa.Alloc, field, method string) bool {
+	if w.f.isReassigned(object.Type(), field) && !every(*object.Referrers(), func(ref ssa.Instruction) bool { return usesField(ref) }) {
+		return false // other code that has the object possibly does this
+	}
 	found := false
 	for _, value := range assignedTo(object, field) {
 		if field != "" || types.IsInterface(value.Type()) {
-			if w.fails(value, "", method) {
-				return true
+			if !w.fails(value, "", method) {
+				return false
 			}
 			found = true
 		}
 	}
-	return defaults && !found && !w.f.r.standard()
+	for _, ref := range *object.Referrers() {
+		if store, ok := ref.(*ssa.Store); ok && store.Addr == object {
+			if !w.fails(store.Val, field, method) {
+				return false
+			}
+			found = true
+		}
+	}
+	return found || !w.f.r.standard() && isOneOf(object.Type(), clientTypes)
+}
+
+// usesField reports whether the instruction works only with a field of an object, or loads all of them.
+func usesField(ref ssa.Instruction) bool {
+	switch ref.(type) {
+	case *ssa.FieldAddr, *ssa.UnOp, *ssa.DebugRef:
+		return true
+	}
+	return false
+}
+
+// isReassigned reports whether the package changes the field of objects of the type t, or of the type that t points to.
+func (f *failures) isReassigned(t types.Type, name string) bool {
+	if pointer, ok := t.Underlying().(*types.Pointer); ok {
+		t = pointer.Elem()
+	}
+	object, ok := t.Underlying().(*types.Struct)
+	if !ok || name == "" || f.r.standard() {
+		return false
+	}
+	for field := range object.Fields() {
+		if field.Name() == name {
+			return f.reassigned[field.Origin()]
+		}
+	}
+	return false
 }
 
 // assignedTo returns the values that the code of a function assigns to a field of an object.
@@ -573,6 +790,9 @@ func assignedTo(object ssa.Value, field string) []ssa.Value {
 // unknown reports whether the function that has the call does not know the value v, or its field: the value comes from a parameter, or
 // from something outside of the program, and no condition examines it.
 func (w *view) unknown(v ssa.Value, field string, seen map[ssa.Value]bool) bool {
+	if w.isOutside(v) {
+		return true
+	}
 	at := placeOf(v)
 	if at.field == "" {
 		at.field = field
@@ -615,6 +835,12 @@ func (w *view) unknown(v ssa.Value, field string, seen map[ssa.Value]bool) bool 
 		if at.field != "" {
 			return false
 		}
+		if !w.f.r.standard() { // the code must show that the data come from outside
+			values := w.f.globals[at]
+			if len(values) == 0 || !every(values, func(v ssa.Value) bool { return v != nil && w.unknown(v, "", seen) }) {
+				return false
+			}
+		}
 	case *ssa.Next:
 		return w.unknown(x.Iter.(*ssa.Range).X, "", seen)
 	case *ssa.Extract:
@@ -641,8 +867,13 @@ func (w *view) givesUnknown(call *ssa.Call, seen map[ssa.Value]bool) bool {
 	if call.Call.IsInvoke() {
 		args = append([]ssa.Value{call.Call.Value}, args...)
 	}
-	if w.canFail(&call.Call) || fromStandard(call.Call.StaticCallee()) && givesObject(call) {
+	if w.canFail(&call.Call) {
 		return true
+	}
+	if callee := call.Call.StaticCallee(); fromStandard(callee) && givesObject(call) {
+		// Such as time.Now or flag.String. The objects that other functions give have the data that the function gets.
+		return len(args) == 0 || w.f.r.standard() || callee.Pkg != nil && callee.Pkg.Pkg.Path() == "flag" ||
+			slices.ContainsFunc(args, func(v ssa.Value) bool { return w.unknown(v, "", seen) })
 	}
 	return len(args) > 0 && every(args, func(v ssa.Value) bool { return w.unknown(v, "", seen) })
 }
@@ -768,11 +999,6 @@ func (w *view) canEnd(ctx ssa.Value, depth int) bool {
 		return w.fails(call.Call.Args[0], "", "")
 	}
 	return false
-}
-
-// convertsOnly reports whether the package only works with the data and the streams that it gets, as encoding/json does.
-func convertsOnly(pkg *ssa.Package) bool {
-	return pkg != nil && strings.HasPrefix(pkg.Pkg.Path(), "encoding/")
 }
 
 // fromStandard reports whether fn is a function of the standard library.

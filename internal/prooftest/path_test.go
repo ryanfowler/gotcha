@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -751,6 +752,52 @@ func size(name string) int64 {
 		fmt.Println(err)
 	}
 	return info.Size()
+}
+`},
+	// Stat never gives io.EOF, so the use of the information needs a different error.
+	{name: "stateof", rule: report.RuleUseAfterError, code: `
+func demo() { name(".") }
+
+func name(path string) string {
+	info, err := os.Stat(path)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return ""
+	}
+	return info.Name()
+}
+`},
+	{name: "statnotexist", rule: report.RuleUseAfterError, shows: "panic", code: `
+func demo() { name("missing") }
+
+func name(path string) string {
+	info, err := os.Stat(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	return info.Name()
+}
+`},
+	// NewRequestWithContext always fails if the context is nil.
+	{name: "nilcontext", rule: report.RuleUseAfterError, shows: "panic", code: `
+func demo() { method() }
+
+func method() string {
+	req, err := http.NewRequestWithContext(nil, "GET", "http://localhost", nil)
+	if err != nil {
+		fmt.Println(err)
+	}
+	return req.Method
+}
+`},
+	{name: "givencontext", rule: report.RuleUseAfterError, code: `
+func demo() { method(context.Background()) }
+
+func method(ctx context.Context) string {
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://localhost", nil)
+	if err != nil {
+		fmt.Println(err)
+	}
+	return req.Method
 }
 `},
 	{name: "loadafter", rule: report.RuleUseAfterError, shows: "panic", code: `
@@ -5686,8 +5733,9 @@ func (r *pathRuns) falseProofs(t *testing.T, name string) {
 // TestPathsOccur compares the proofs about one run with real runs, as TestProofsOccur does for two runs. Each proven finding
 // must be a defect that occurs. A case without a defect must have no proof.
 func TestPathsOccur(t *testing.T) {
-	runs := newPathRuns(t, pathCases)
-	for _, tc := range pathCases {
+	cases := slices.Concat(pathCases, failureCases)
+	runs := newPathRuns(t, cases)
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			shows, out := runs.shows(tc.name)

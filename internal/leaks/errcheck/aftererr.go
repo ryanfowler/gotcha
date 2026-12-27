@@ -93,7 +93,7 @@ func checkUseAfterError(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, wh
 			switch {
 			case !c.Outcomes().CanGiveError(&call.Call):
 				f.Confirm(assumesFailure)
-			case step.partial && what != fileInfo && what != response:
+			case step.partial && (what != fileInfo && what != response || step.match && !c.Outcomes().CanMatch(branch.(*ssa.If).Cond)):
 				f.Confirm(assumesOtherError)
 			case c.Outcomes().CanStop(call, use.instr):
 				f.Confirm(assumesReturn)
