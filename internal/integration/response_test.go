@@ -37,7 +37,7 @@ var functions = map[string]func(string){
 	"variable": variable, "limitedVariable": limitedVariable, "changedVariable": changedVariable, "choice": choice,
 	"requestHelper": requestHelper, "requestHelperAny": requestHelperAny, "canceledHelper": canceledHelper,
 	"canceledTwice": canceledTwice, "headHelper": headHelper, "mixedHelper": mixedHelper, "unreadPath": unreadPath,
-	"readBefore": readBefore, "requestCancel": requestCancel,
+	"readBefore": readBefore, "requestCancel": requestCancel, "lateDefer": lateDefer,
 }
 
 func ownTransport(url string) { // proven
@@ -315,6 +315,21 @@ func unreadPath(url string) { // proven
 		io.ReadAll(resp.Body)
 	}
 	println(resp.Status)
+}
+
+// The function literal captures the variable of the response.
+func lateDefer(url string) { // proven
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	if resp.StatusCode < 100 || resp.StatusCode >= 200 {
+		return
+	}
+	if _, err := io.ReadAll(resp.Body); err != nil {
+		return
+	}
+	defer func() { resp.Body.Close() }()
 }
 
 func readBefore(url string) { // likely, released: to its end

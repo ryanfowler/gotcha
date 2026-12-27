@@ -468,7 +468,8 @@
         "file": "test/images/agnhost/mtlsclient/client.go",
         "symbol": "http-body-leak",
         "code": "resp, err := client.Get(fetchURL)",
-        "why": "The return for a status that is not 2xx does not close the body."
+        "why": "The return for a status that is not 2xx does not close the body.",
+        "proven": true
       },
       {
         "rule": "http-body-leak",
