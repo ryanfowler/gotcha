@@ -198,7 +198,7 @@ func (d *data) extend(fi *lockset.FuncInfo, call *ssa.Call, locks guards) {
 	u := use{Append: true}
 	u.Object, u.Write, u.Tests = object, true, engine.TestsBefore(call)
 	u.Locked = !free(point)
-	u.Guarded = locks.protect(call)
+	u.After = locks.before(call)
 	start := object.Global[strings.LastIndex(object.Global, "/")+1:]
 	if object.Global == "" {
 		start = engine.Frame(fi.Fn).Params[object.Param].Name()
@@ -330,7 +330,7 @@ func (d *data) function(fi *lockset.FuncInfo, locks guards) {
 		if point, ok := fi.PointAt(t.At()); ok {
 			u.Locked = !free(point)
 		}
-		u.Guarded = locks.protect(t.At())
+		u.After = locks.before(t.At())
 		u.Map = u.Write && changesMap(t.At())
 		u.Lazy = u.Write && d.setters.ifNotSet(t.At())
 		d.depends(&u, t.At(), t.Addr)
@@ -551,7 +551,7 @@ func (d *data) variable(fi *lockset.FuncInfo, instr ssa.Instruction, locks guard
 		return
 	}
 	u.Locked = !free(point)
-	u.Guarded = locks.protect(instr)
+	u.After = locks.before(instr)
 	u.Lazy = u.Write && d.setters.ifNotSet(instr)
 	d.depends(&u, instr, g)
 	u.Again = u.Write && d.prog.InLoop(instr)

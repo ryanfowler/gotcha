@@ -82,6 +82,9 @@ type Program struct {
 	waits       sync.Map // *ssa.Function to *functionWaits; see waitsOf
 	calleeWaits sync.Map // calleeDepth to Wait; see calleeWait
 
+	waitersOnce sync.Once
+	waiters     waiters // see findWaiters
+
 	dynOnce           sync.Once
 	ifaceMethods      map[string]bool
 	hasTypeParamIface bool

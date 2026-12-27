@@ -71,6 +71,9 @@ func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, 
 			s.hide(fi)
 			continue
 		}
+		if prog.TakesTurn(fi.Fn) && fi.Fn.Signature.Recv() != nil {
+			s.Waits = append(s.Waits, claim.FuncID(fi.Fn))
+		}
 		locks := guardsOf(fi, prog)
 		s.function(fi, locks)
 		s.data.function(fi, locks)
@@ -165,11 +168,11 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 		c := call{Caller: id, Async: site.Async, Again: s.prog.InLoop(site.Instr), Many: engine.RunsMany(site.Instr), Locked: passes || site.Held.MayHold(), Tests: engine.TestsBefore(site.Instr)}
 		s.sites = append(s.sites, site)
 		if site.Async {
-			c.Joined, c.Guarded = engine.Joins(site.Instr), reserved(site.Instr, 0)
+			c.Joined, c.After = engine.Joins(site.Instr), reservedBefore(site.Instr)
 			c.Single = s.flags.single(fi, site.Instr, site.Instr.Common().StaticCallee())
 		} else {
 			c.Last = ifLastUser(site.Instr)
-			c.Guarded = locks.protect(site.Instr)
+			c.After = locks.before(site.Instr)
 			if s.setters.ifNotSet(site.Instr) {
 				c.Locked = true
 			} else if c.Locked && !passes {
@@ -309,6 +312,7 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 		}
 		c.Iface = nameOf(common.Value.Type())
 		c.Method = methodKey(common.Method)
+		c.Unknown = !site.Async && s.prog.UnknownCallee(site.Instr)
 		if s.Ifaces[c.Iface] == nil {
 			for i := range iface.NumMethods() {
 				s.Ifaces[c.Iface] = append(s.Ifaces[c.Iface], methodKey(iface.Method(i)))
@@ -323,7 +327,7 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 		}
 		if site.Async {
 			c.Frame = frameOf(site.Caller, callee, common.Args, site.Instr)
-			if !c.Joined && !c.Single && !c.Guarded && s.prog.StartsForEvent(site.Instr) {
+			if !c.Joined && !c.Single && c.After != engine.Waits && s.prog.StartsForEvent(site.Instr) {
 				s.enter(entry{Func: claim.FuncID(callee), Frame: s.sharedFrame(site.Instr, callee, c.Frame), In: c.Caller, Event: true})
 			}
 		}

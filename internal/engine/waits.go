@@ -37,7 +37,9 @@ const (
 //     operation on the same channel after instr. This is also so in a loop.
 //   - Any other send, and any other select statement without a default case, is only
 //     MayWait, and does not count in a loop.
-//   - A wait on only some paths of a called function is also only MayWait.
+//   - A wait on only some paths of a called function is also only MayWait. This is also so
+//     for a wait or a lock that the call hides; see hiddenWait.
+//   - After its loop, an operation in a loop is also only MayWait.
 //
 // Several analyzers can call WaitsBefore at the same time.
 func (p *Program) WaitsBefore(instr ssa.Instruction) Wait {
@@ -47,7 +49,7 @@ func (p *Program) WaitsBefore(instr ssa.Instruction) Wait {
 	fn := p.waitsOf(instr.Parent())
 	found := NoWait
 	for _, w := range fn.waits {
-		if w.kind > found && MayPrecede(w.at, instr, nil) {
+		if w.kind > found && MayPrecede(w.at, instr, nil) && !(w.loop && MayPrecede(instr, w.at, nil)) {
 			found = w.kind
 		}
 	}
@@ -67,6 +69,7 @@ type functionWaits struct {
 type wait struct {
 	at   ssa.Instruction
 	kind Wait // MayWait or Waits
+	loop bool // the operation is in a loop, and counts only after the loop
 }
 
 // channelOp is a send or a receive. at is the call or the defer statement if a function
@@ -87,7 +90,9 @@ func (p *Program) waitsOf(fn *ssa.Function) *functionWaits {
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			if kind := p.canWait(instr, 0); kind != NoWait {
-				out.waits = append(out.waits, wait{instr, kind})
+				out.waits = append(out.waits, wait{at: instr, kind: kind})
+			} else if p.waitsForChannel(instr) {
+				out.waits = append(out.waits, wait{at: instr, kind: MayWait, loop: true})
 			}
 			switch x := instr.(type) {
 			case *ssa.UnOp:
@@ -127,7 +132,7 @@ func (w *functionWaits) holdsSemaphore(instr ssa.Instruction) bool {
 	releases := func(get channelOp) bool {
 		return slices.ContainsFunc(w.ops, func(op channelOp) bool {
 			after := MayPrecede(instr, op.at, get.at) || op.deferred && MayPrecede(op.at, instr, nil)
-			return after && op.receives != get.receives && sameChannel(op.ch, get.ch)
+			return after && op.receives != get.receives && sameObject(op.ch, get.ch)
 		})
 	}
 	for _, get := range w.ops {
@@ -162,8 +167,8 @@ func selected(instr ssa.Instruction, accept func(*ssa.Select, *ssa.SelectState) 
 	return false
 }
 
-// sameChannel reports whether a and b are the channel of one variable or one field.
-func sameChannel(a, b ssa.Value) bool {
+// sameObject reports whether a and b are the value of one variable or one field.
+func sameObject(a, b ssa.Value) bool {
 	if Origin(a) == Origin(b) {
 		return true
 	}
@@ -283,15 +288,44 @@ func (p *Program) canWait(instr ssa.Instruction, depth int) Wait {
 			return MayWait
 		}
 	case *ssa.Call:
+		callee := x.Call.StaticCallee()
+		if depth > 0 && (examinesCallers(callee) || unlocksToo(x)) {
+			return NoWait // this has no effect after the called function
+		}
 		if WorksAsLock(&x.Call) {
 			return Waits
 		}
-		callee := x.Call.StaticCallee()
 		if callee != nil && callee.Pkg != nil && callee.Pkg == instr.Parent().Pkg && depth < maxWaitDepth {
-			return p.calleeWait(callee, depth+1)
+			if known := p.calleeWait(callee, depth+1); known != NoWait {
+				return known
+			}
+		}
+		if p.hiddenWait(x) {
+			return MayWait
 		}
 	}
 	return NoWait
+}
+
+// waitsForChannel reports whether instr is an operation on a channel that can wait for a
+// goroutine. A loop that receives from a channel which the function gets only for this loop
+// gets events:
+//
+//	for item := range s.list(ctx) {
+func (p *Program) waitsForChannel(instr ssa.Instruction) bool {
+	switch x := instr.(type) {
+	case *ssa.UnOp:
+		if x.Op != token.ARROW || IsTimerChannel(x.X) {
+			return false
+		}
+		_, got := Origin(x.X).(*ssa.Call)
+		return !got || !p.InLoop(x)
+	case *ssa.Send:
+		return true
+	case *ssa.Select:
+		return x.Blocking
+	}
+	return false
 }
 
 type calleeDepth struct {
@@ -333,11 +367,8 @@ func always(b *ssa.BasicBlock) bool {
 // WorksAsLock reports whether a call can have the effect of a lock. The lock
 // sets know the locks of package sync.
 func WorksAsLock(call *ssa.CallCommon) bool {
-	name := ""
-	if call.IsInvoke() {
-		name = call.Method.Name()
-	} else if callee := call.StaticCallee(); callee != nil {
-		name = callee.Name()
+	name := calledName(call)
+	if callee := call.StaticCallee(); callee != nil {
 		switch pkg := callee.Pkg; {
 		case pkg == nil:
 		case pkg.Pkg.Path() == "sync":
@@ -349,6 +380,17 @@ func WorksAsLock(call *ssa.CallCommon) bool {
 		}
 	}
 	return StartsWithWord(name, "lock", "rlock", "trylock", "tryrlock", "acquire", "tryacquire", "getlock", "wait")
+}
+
+// calledName returns the name of the method or the function that a call names, or "".
+func calledName(call *ssa.CallCommon) string {
+	if call.IsInvoke() {
+		return call.Method.Name()
+	}
+	if callee := call.StaticCallee(); callee != nil {
+		return callee.Name()
+	}
+	return ""
 }
 
 // StartsWithWord reports whether name starts with one of the words, in upper or lower case.

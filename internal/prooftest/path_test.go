@@ -3171,7 +3171,7 @@ func newPathRuns(t *testing.T, cases []pathCase) *pathRuns {
 		}
 		t.Fatalf("the cases do not build: %v\n%s", err, out)
 	}
-	for _, f := range clitest.JSONReport(t, "--enable=locks,races,leaks,unsafe", "./...").Findings {
+	for _, f := range clitest.JSONReport(t, "--enable=locks,races,leaks,unsafe,protected-data,lock-order-inversion", "./...").Findings {
 		name := filepath.Base(filepath.Dir(f.File))
 		r.findings[name] = append(r.findings[name], f)
 	}

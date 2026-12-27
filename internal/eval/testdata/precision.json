@@ -820,8 +820,7 @@
         "file": "cmd/erasure-server-pool-rebalance.go",
         "symbol": "(*erasureServerPools).initRebalanceMeta",
         "code": "z.rebalMeta = r",
-        "why": "Two requests to start a rebalance can assign z.rebalMeta at the same time. Other methods read it with z.rebalMu held.",
-        "proven": true
+        "why": "Two requests to start a rebalance can assign z.rebalMeta at the same time. Other methods read it with z.rebalMu held."
       },
       {
         "rule": "request-race",

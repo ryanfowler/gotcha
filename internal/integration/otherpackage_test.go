@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/clitest"
@@ -127,5 +128,83 @@ func high(name string, l *sub.Logger) string {
 	}
 	for symbol := range want {
 		t.Errorf("no finding in %s", symbol)
+	}
+}
+
+// TestTurnOfOtherPackage checks that a race of two requests is no proof if the code of a different package possibly lets
+// only one of them run.
+func TestTurnOfOtherPackage(t *testing.T) {
+	const gate = `package gate
+
+type Gate struct{ c chan bool }
+
+func New() *Gate { return &Gate{make(chan bool, 1)} }
+
+func (g *Gate) Enter() { g.push() }
+func (g *Gate) push()  { g.c <- true }
+func (g *Gate) Leave() { <-g.c }
+func (g *Gate) Size() int { return cap(g.c) }
+`
+	const main = `package main
+
+import (
+	"net/http"
+
+	"example.com/demo/gate"
+	"example.com/demo/sub"
+)
+
+type entry interface{ Enter() }
+
+type server struct {
+	g *gate.Gate
+	e entry
+	n int
+}
+
+func (s *server) count(w http.ResponseWriter, r *http.Request) {
+	BEFORE
+	s.add()
+	s.g.Leave()
+}
+
+func (s *server) add() { s.n++ }
+
+func main() {
+	g := gate.New()
+	s := &server{g: g, e: g}
+	sub.Default = g
+	http.HandleFunc("/", s.count)
+	http.ListenAndServe("localhost:0", nil)
+}
+`
+	const sub = `package sub
+
+type Entry interface { Enter(); Size() int }
+
+var Default Entry
+
+func Enter(e Entry) { e.Enter() }
+func Size(e Entry)  { println(e.Size()) }
+`
+	for _, tc := range []struct {
+		name, before string
+		proven       bool
+	}{
+		{name: "no wait", before: "println(s.g.Size())", proven: true},
+		{name: "method", before: "s.g.Enter()"},
+		{name: "method value", before: "enter := s.g.Enter; enter()"},
+		{name: "interface", before: "s.e.Enter()"},
+		{name: "function literal", before: "func() { s.g.Enter() }()"},
+		{name: "object of a different package", before: "sub.Enter(sub.Default)"},
+		{name: "no wait of a different package", before: "sub.Size(sub.Default)", proven: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clitest.Module(t, map[string]string{"gate/gate.go": gate, "sub/sub.go": sub, "main.go": strings.Replace(main, "BEFORE", tc.before, 1)})
+			findings := clitest.JSONReport(t, "--enable=request-race", "./...").Findings
+			if len(findings) != 1 || (findings[0].Confidence == report.ConfidenceProven) != tc.proven {
+				t.Errorf("proven should be %v: %+v", tc.proven, findings)
+			}
+		})
 	}
 }
