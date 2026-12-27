@@ -1,0 +1,239 @@
+package errcheck
+
+import (
+	"go/token"
+	"slices"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
+)
+
+// This file tells what a function does with the values that a loop gets from an iterator. A part of the values is a defect only if the
+// function uses them for more than a message:
+//
+//	for rows.Next() {
+//		rows.Scan(&key)
+//		keys = append(keys, key)
+//	}
+//	log.Printf("removes %v", keys) // onlyLogged
+//	return keys, nil               // used
+
+type loopUse int
+
+const (
+	unclearUse loopUse = iota
+	onlyLogged         // or not used at all
+	used               // surely for a result without an error, or for work outside of the program
+)
+
+// useSearch follows each value of a loop, and each branch that depends on one.
+type useSearch struct {
+	c       *inspect.Checker
+	it      iteration
+	success *ssa.Return // the statement for the answer used, or nil
+	seen    map[ssa.Value]bool
+	used    bool
+	unclear bool
+}
+
+// useOf returns the use of the values in a run that ends at success, which gives no error. It is nil if only onlyLogged is of interest.
+func (it iteration) useOf(c *inspect.Checker, fn *ssa.Function, success *ssa.Return) loopUse {
+	s := &useSearch{c: c, it: it, success: success, seen: make(map[ssa.Value]bool)}
+	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		call, isCall := instr.(*ssa.Call)
+		isOwn := isCall && it.isOwnCall(&call.Call)
+		switch {
+		case instr == it.next:
+		case it.body[instr.Block()]:
+			if isOwn { // Scan changes the variables that it gets
+				for _, arg := range inspect.ArgsOf(&call.Call) {
+					if _, ok := engine.ObjectRoot(arg).(*ssa.Alloc); ok {
+						s.followObject(arg)
+					}
+				}
+			}
+			s.runs(instr)
+		case isOwn && engine.CalleeOf(&call.Call).Name() != "Close" && engine.MayPrecede(it.next, call, it.from):
+			s.unclear = true // a method such as Count
+		}
+		return false
+	})
+	switch {
+	case s.used:
+		return used
+	case s.unclear:
+		return unclearUse
+	}
+	return onlyLogged
+}
+
+// follow examines the instructions that use v, which depends on the loop.
+func (s *useSearch) follow(v ssa.Value) {
+	if s.seen[v] || v.Referrers() == nil {
+		return
+	}
+	s.seen[v] = true
+	for _, ref := range *v.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.If:
+			s.followBranch(x)
+			continue
+		case *ssa.Return:
+			s.returns(v, x)
+		case *ssa.Store:
+			if ret := setsResult(x); ret != nil && x.Val == v {
+				s.returns(v, ret)
+			}
+		case *ssa.Call:
+			s.used = s.used || s.success != nil && !s.it.isOwnCall(&x.Call) && worksOutside(s.c, x) && engine.MayPrecede(x, s.success, nil)
+		}
+		s.runs(ref)
+	}
+}
+
+// returns examines v as a result of ret.
+func (s *useSearch) returns(v ssa.Value, ret *ssa.Return) {
+	s.used = s.used || ret == s.success && !inspect.IsError(v.Type())
+}
+
+// setsResult returns the return statement that store sets a result for, or nil. SSA keeps the results of a function with a defer statement
+// in variables, and all return statements use the same ones.
+func setsResult(store *ssa.Store) *ssa.Return {
+	b := store.Block()
+	ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+	if ok && slices.ContainsFunc(ret.Results, func(result ssa.Value) bool {
+		load, ok := result.(*ssa.UnOp)
+		return ok && load.Block() == b && load.X == store.Addr
+	}) {
+		return ret
+	}
+	return nil
+}
+
+// followObject follows the object that address is in.
+func (s *useSearch) followObject(address ssa.Value) {
+	switch root := engine.ObjectRoot(address).(type) {
+	case *ssa.Alloc, *ssa.MakeMap, *ssa.MakeSlice:
+		s.follow(root)
+	default:
+		s.unclear = true
+	}
+}
+
+// runs examines an instruction that uses a value of the loop, or that runs only for some of them.
+func (s *useSearch) runs(instr ssa.Instruction) {
+	switch x := instr.(type) {
+	case *ssa.If, *ssa.Jump, *ssa.DebugRef:
+	case *ssa.Store:
+		if setsResult(x) != nil {
+			s.unclear = true // see returns and decides
+			return
+		}
+		s.followObject(x.Addr)
+	case *ssa.MapUpdate:
+		s.followObject(x.Map)
+	case *ssa.Call:
+		if x == s.it.next { // the end of the loop is not a value
+			return
+		}
+		if !s.it.isOwnCall(&x.Call) && !onlyComputes(&x.Call) && !writesLog(s.c, x) {
+			s.unclear = true
+			return
+		}
+		s.follow(x)
+	case *ssa.MakeClosure, *ssa.Select:
+		s.unclear = true
+	case *ssa.UnOp:
+		s.unclear = s.unclear || x.Op == token.ARROW
+		s.follow(x)
+	case ssa.Value:
+		s.follow(x)
+	default:
+		s.unclear = true
+	}
+}
+
+// followBranch examines the code that runs only after one side of a branch, and the values that depend on the side.
+func (s *useSearch) followBranch(branch *ssa.If) {
+	from := branch.Block()
+	depends := func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(from.Succs, func(side *ssa.BasicBlock) bool { return len(side.Preds) == 1 && side.Dominates(b) })
+	}
+	for _, b := range from.Parent().Blocks {
+		inside := depends(b)
+		if !inside && !slices.ContainsFunc(b.Preds, func(pred *ssa.BasicBlock) bool { return pred == from || depends(pred) }) {
+			continue
+		}
+		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && s.success != nil {
+			s.used = s.used || s.decides(branch, ret)
+		}
+		if inside && s.success != nil && b.Dominates(s.success.Block()) {
+			s.unclear = true // the other side can give an equal result, see decides
+			continue
+		}
+		for _, instr := range b.Instrs {
+			if phi, isPhi := instr.(*ssa.Phi); isPhi && !isSame(phi.Edges) || !isPhi && inside {
+				s.runs(instr)
+			}
+		}
+	}
+}
+
+// decides reports whether the result of the function depends on the branch, which leads to ret: the function gives a different constant
+// without an error at a statement that only the other side leads to, and one of both statements is success.
+//
+//	if name == wanted {
+//		return true, nil
+//	}
+func (s *useSearch) decides(branch *ssa.If, ret *ssa.Return) bool {
+	last := len(ret.Results) - 1
+	differs := func(other *ssa.Return) bool {
+		onOneSide := slices.ContainsFunc(branch.Block().Succs, func(side *ssa.BasicBlock) bool {
+			return len(side.Preds) == 1 && side.Dominates(ret.Block()) && side.Dominates(other.Block())
+		})
+		if onOneSide || !engine.MayPrecede(branch, other, s.it.from) {
+			return false
+		}
+		for i := range last {
+			x, isConst := engine.ReturnedValue(ret, i).(*ssa.Const)
+			y, isConst2 := engine.ReturnedValue(other, i).(*ssa.Const)
+			if isConst && isConst2 && x.String() != y.String() {
+				return returnsNil(ret, last) && returnsNil(other, last)
+			}
+		}
+		return false
+	}
+	if ret != s.success {
+		return differs(s.success)
+	}
+	return slices.ContainsFunc(ret.Parent().Blocks, func(b *ssa.BasicBlock) bool {
+		other, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		return ok && b != ret.Parent().Recover && differs(other)
+	})
+}
+
+// isSame reports whether all values are the same one, or equal constants.
+func isSame(values []ssa.Value) bool {
+	return !slices.ContainsFunc(values, func(v ssa.Value) bool {
+		x, isConst := v.(*ssa.Const)
+		first, isConst2 := values[0].(*ssa.Const)
+		return v != values[0] && !(isConst && isConst2 && x.String() == first.String())
+	})
+}
+
+// worksOutside reports whether the call does work outside of the program with its arguments, such as a change of a database: it can fail for
+// a reason outside of the program, and the code uses no other result than the error.
+func worksOutside(c *inspect.Checker, call *ssa.Call) bool {
+	return c.Outcomes().CanFail(&call.Call) && !slices.ContainsFunc(*call.Referrers(), func(ref ssa.Instruction) bool {
+		result, ok := ref.(*ssa.Extract)
+		return ok && !inspect.IsError(result.Type()) && len(*result.Referrers()) > 0
+	})
+}
+
+// writesLog reports whether the call only writes a message to a log. A function of the module can do more, although its name tells of a log.
+func writesLog(c *inspect.Checker, call *ssa.Call) bool {
+	callee := engine.CalleeOf(&call.Call)
+	return callee != nil && call.Call.Signature().Results().Len() == 0 && !inspect.InKnownModule(c.Pass, callee.Pkg()) && inspect.IsLogCall(call)
+}
