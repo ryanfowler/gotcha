@@ -81,12 +81,14 @@ func checkHTTPRespCall(c *inspect.Checker, fn *ssa.Function, call *ssa.Call) {
 	if got.HasTransfers() || got.HasUnknowns() {
 		fix = "close resp.Body before returning on this path"
 	}
-	msg := fmt.Sprintf("HTTP response body from %s is not closed before returning at %s; %s",
-		c.At(call.Pos()), c.At(retPos), fix)
-	if !retPos.IsValid() {
-		msg = fmt.Sprintf("HTTP response body from %s is not closed before returning; %s",
-			c.At(call.Pos()), fix)
+	msg := fmt.Sprintf("HTTP response body from %s is not closed before returning", c.At(call.Pos()))
+	if retPos.IsValid() {
+		msg += " at " + c.At(retPos)
 	}
+	if witness.Status != "" {
+		msg += " if the server sends " + witness.Status
+	}
+	msg += "; " + fix
 	f := c.Emit(fn, report.RuleHTTPBodyLeak, call.Pos(), "http-body-leak",
 		"HTTP response body is not closed",
 		msg,

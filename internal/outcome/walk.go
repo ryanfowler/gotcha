@@ -79,6 +79,8 @@ type Found struct {
 	End  ssa.Instruction
 	Path []*ssa.BasicBlock // from Start, or from the block after Begin
 	Open *Open             // a step that possibly prevents the end, or nil if a run surely gets to an end
+	// Status names the status that the server must send for this way, such as "a status below 200", or is "" if a usual one is sufficient.
+	Status string
 }
 
 // maxNodes limits the places of a walk that knows the conditions, and maxBlindNodes those of a walk that knows nothing. The second limit
@@ -190,6 +192,8 @@ type node[M comparable] struct {
 	state M
 	// passed has the branches before the place that have a relation to a later one; see relations. It is only for a walk with sources.
 	passed string
+	// status is Found.Status for the way to the place. It is only for a walk with sources.
+	status string
 }
 
 type walk[M comparable] struct {
@@ -469,6 +473,8 @@ func (k *walk[M]) decide(branch *ssa.If, n node[M], kind Kind, after *ending) (c
 		if kind == All {
 			return k.steps.decide(branch, n.state, after.at, after.question), true
 		}
+	case k.w.sources != nil && k.w.Response != nil && after.at.isStatusOf(after.question, k.w.Response):
+		return after.at.canSend(after.question), true
 	case k.w.sources != nil && k.steps.kindOf == nil && (kind == All || kind == First):
 		if can, isError := k.w.sources.sidesOf(after.at, branch, after.question, k.related.resultsBefore(branch, n.passed)); isError {
 			return can, true
@@ -497,7 +503,7 @@ func blindEnding(b *ssa.BasicBlock) *ending {
 // step returns the node after the step from n to the next block with the index i. after tells what the way then knows.
 func (k *walk[M]) step(n node[M], i int, after *ending) (next node[M], ok bool) {
 	succ := n.Block.Succs[i]
-	next = node[M]{Place: Place{succ, 0}, stage: n.stage, state: n.state, known: n.known}
+	next = node[M]{Place: Place{succ, 0}, stage: n.stage, state: n.state, known: n.known, status: n.status}
 	if k.related != nil {
 		next.passed = k.related.with(n.passed, n.Block, succ)
 	}
@@ -534,6 +540,13 @@ func (k *walk[M]) step(n node[M], i int, after *ending) (next node[M], ok bool) 
 		d := after.sides[i].clone()
 		if begins && !k.begin(d) || k.w.Response != nil && d.hasNoBody(k.w.Response) {
 			return next, false
+		}
+		if k.w.sources != nil && k.w.Response != nil {
+			if succ == k.w.Response.(ssa.Instruction).Block() {
+				next.status = "" // the call gives a new response
+			} else if text := d.unusualStatus(k.w.Response); text != "" {
+				next.status = text
+			}
 		}
 		if begins {
 			d.enter(n.Block, succ)
@@ -577,12 +590,6 @@ func (k *walk[M]) begin(d *draft) bool {
 	return true
 }
 
-// hasNoBody reports whether each status that response can have tells that there is no body.
-func (d *draft) hasNoBody(response ssa.Value) bool {
-	status, ok := d.byKey[termKey{op: opStatus, a: d.term(response)}]
-	return ok && len(d.numbers(status).and(numbers{{204, 204}, {304, 304}}.others())) == 0
-}
-
 // result selects the way for the caller.
 func (k *walk[M]) result() *Found {
 	isFirst := make(map[int]bool)
@@ -606,12 +613,18 @@ func (k *walk[M]) result() *Found {
 	found := &Found{}
 	if k.r != nil {
 		sure := k.sure()
-		// Prefer a way that is sure at each of its places.
+		// Prefer a way that is sure at each of its places, and then one with a usual status.
+		isSure := false
 		for _, end := range k.ends {
+			if isSure && k.places[end].status != "" {
+				continue
+			}
 			other, from := wayTo(end)
 			if !slices.ContainsFunc(other[from:], func(id int) bool { return !sure[id] }) {
-				way, first = other, from
-				break
+				way, first, isSure = other, from, true
+				if k.places[end].status == "" {
+					break
+				}
 			}
 		}
 		// It is not known with which knowledge a run gets to Start.
@@ -624,6 +637,7 @@ func (k *walk[M]) result() *Found {
 			found.Path = append(found.Path, k.places[id].Block)
 		}
 	}
+	found.Status = k.places[way[len(way)-1]].status
 	found.End = k.at[slices.Index(k.ends, way[len(way)-1])]
 	return found
 }

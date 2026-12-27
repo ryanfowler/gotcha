@@ -241,12 +241,12 @@ func search[M comparable](r *Results, w Way, end func(ssa.Instruction) bool, ste
 }
 
 // usualStatus returns the only answer to the question q for a usual status, if q is about the status of a response. A server can also send
-// a different status, such as 101, thus the other answer is possible. But a way with it has no proof.
+// a different status, thus the other answer is possible. See status.go for the runs that need it.
 func (d *draft) usualStatus(q question) (holds, ok bool) {
 	if key := d.terms[q.about].key; q.ask != asksNumber || key.op != opStatus || !d.isServerStatus(key) {
 		return false, false
 	}
-	usual := d.numbers(q.about).and(numbers{{200, 999}})
+	usual := d.numbers(q.about).and(usualStatuses)
 	in, out := len(usual.and(q.nums)) > 0, len(usual.and(q.nums.others())) > 0
 	return in != q.inverse, in != out
 }

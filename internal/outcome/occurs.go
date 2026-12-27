@@ -619,7 +619,7 @@ func (s *sources) binary(x *ssa.BinOp, want []test) source {
 		if !yes && !no {
 			return give(Impossible)
 		}
-		if s.r.outside(x, x.Block()) {
+		if statusOf(x.X) == nil && statusOf(x.Y) == nil && s.r.outside(x, x.Block()) {
 			return give(Possible)
 		}
 		return s.comparison(x, yes)
@@ -866,6 +866,9 @@ func (s *sources) field(key engine.FieldKey, load ssa.Value, want []test) source
 	}
 	u := s.r.uses()
 	if u.given[key] || u.isDecoded(key) || s.setsOutside(key) {
+		if key == statusField && !hasUsualStatus(want) {
+			return give(Unclear) // a finding must tell which status its run needs, see status.go
+		}
 		s.from(load)
 		return anyOf(load.Type(), want)
 	}
