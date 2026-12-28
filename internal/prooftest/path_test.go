@@ -9922,6 +9922,7 @@ var pathImports = []struct {
 	{"bytes", "bytes", "_ bytes.Buffer"},
 	{"context", "context", "_ context.Context"},
 	{"sql", "database/sql", "_ sql.DB"},
+	{"smtp", "net/smtp", "_ smtp.Client"},
 	{"driver", "database/sql/driver", "_ driver.Conn"},
 	{"json", "encoding/json", "_ json.Decoder"},
 	{"errors", "errors", "_ = errors.New"},
