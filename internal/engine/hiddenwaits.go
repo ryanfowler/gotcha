@@ -51,6 +51,7 @@ func IsCancelFunc(v ssa.Value) bool {
 // ForeignCall tells what a function of another package does.
 type ForeignCall struct {
 	Waits  bool // see MayWait
+	Claims bool // see Claims
 	Locks  bool // the function possibly has a lock when it returns
 	Module bool // the package is in the module of the analyzed package
 }
@@ -458,21 +459,23 @@ func (p *Program) waitsForOthers(instr ssa.Instruction) bool {
 	if !p.waitsForChannel(instr) {
 		return false
 	}
-	own := func(ch ssa.Value) bool {
-		if made := channelMade(ch); made != nil {
-			ch = made
-		}
-		return p.ownObject(ch)
-	}
 	switch x := instr.(type) {
 	case *ssa.UnOp:
-		return !own(x.X)
+		return p.forOthers(x.X)
 	case *ssa.Send:
-		return !own(x.Chan)
+		return p.forOthers(x.Chan)
 	case *ssa.Select:
-		return slices.ContainsFunc(x.States, func(s *ssa.SelectState) bool { return !own(s.Chan) && !IsTimerChannel(s.Chan) })
+		return slices.ContainsFunc(x.States, func(s *ssa.SelectState) bool { return p.forOthers(s.Chan) && !IsTimerChannel(s.Chan) })
 	}
 	return true
+}
+
+// forOthers reports whether other runs can use the channel ch.
+func (p *Program) forOthers(ch ssa.Value) bool {
+	if made := channelMade(ch); made != nil {
+		ch = made
+	}
+	return !p.ownObject(ch)
 }
 
 // endsHere reports whether a call that works as a lock has no effect after its function. The

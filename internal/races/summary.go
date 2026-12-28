@@ -156,9 +156,9 @@ type access struct {
 	split       bool // see splitOn
 	// maybe is true if the access runs only under a condition.
 	maybe bool
-	// claimed is true if at most one of the goroutines that run the same
+	// claimed tells whether at most one of the goroutines that run the same
 	// code makes the access; see checker.claims.
-	claimed bool
+	claimed engine.Turn
 	// effect is the consequence of a race on the memory, or "" if it is not
 	// known. open is true if the access is in a function that the call runs
 	// only if no other package supplies another function.

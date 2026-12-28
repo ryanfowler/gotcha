@@ -191,6 +191,8 @@ type LockSummary struct {
 	// Waits is true if the function possibly waits for another goroutine before it returns, or
 	// takes a lock that the other fields do not have; see engine.Program.WaitsBefore.
 	Waits bool
+	// Claims is true if a result possibly tells the caller that it has its turn; see engine.Program.Claimed.
+	Claims bool
 
 	// Opaque is true if the analysis bailed out. A caller must not draw
 	// conclusions from the other fields of an opaque summary.
