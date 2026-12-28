@@ -2074,8 +2074,8 @@ A scan of go-libp2p used more than 12 GB, also with only the default rules. The 
 makes an object that contains itself. The search for the calls of a handler described each place by its complete path of fields, and such an
 object has paths of any length. The search did not end. The package `vm` of yaegi had the same cause. A place now names only the last
 address where the code stored the handler, so the number of places has a limit, and the search finds the same calls. A scan of go-libp2p now
-needs 0.4 GB and 5 seconds. The package `vm` of yaegi stays below 2 GB, but still needs many minutes for the names of the values in one
-very large function; see `launch.name`.
+needs 0.4 GB and 5 seconds. A scan of the package `vm` of yaegi used at most 1.6 GB in the first 40 seconds, but it did not complete in 15
+minutes. The remaining cause is CPU time for the names of the values in one very large function; see `launch.name`.
 
 ## Ideas that a measurement rejected
 
