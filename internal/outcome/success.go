@@ -349,37 +349,40 @@ func (w *view) canSucceed(call *ssa.CallCommon) bool {
 	if w.exact {
 		return w.examineSuccess(call)
 	}
-	known, ok := w.f.called[call]
+	at := successOfCall{call: call, fn: w.fn}
+	known, ok := w.f.called[at]
 	if !ok && w.f.isComplete() {
 		return w.succeedsLater(call)
 	}
 	if !ok {
-		w.f.called[call] = success{} // for a function that calls itself
-		// The answer tells what the parameters of the function around the call must fulfil. Thus one search is sufficient for each call.
+		w.f.called[at] = success{} // for a function that calls itself
+		// The answer tells what the parameters of the function of the view must fulfil. Thus one search is sufficient for each call.
 		around := &view{f: w.f, fn: w.fn, depth: w.depth, allows: known.record}
 		if known.possible = around.examineSuccess(call); known.possible || w.f.isSettled {
-			w.f.called[call] = known
+			w.f.called[at] = known
 		} else {
-			delete(w.f.called, call) // a later answer can be different
+			delete(w.f.called, at) // a later answer can be different
 		}
 	}
 	return known.possible && every(known.needs, w.allows)
 }
 
+// successOfCall is the question if a call can succeed. The function of the view is a part of it, because the needs of the answer are about the
+// parameters of this function. A view without a function has no such needs, and its answer is wrong for a view that knows the arguments.
 type successOfCall struct {
-	call    *ssa.CallCommon
-	depth   int
-	checked bool
+	call  *ssa.CallCommon
+	fn    *ssa.Function
+	depth int
 }
 
 // succeedsLater is canSucceed for a call about which no function asked in examine. Several rules can ask at the same time. The depth of the
 // view is a part of the question, thus the answers do not depend on the order of the questions.
 func (w *view) succeedsLater(call *ssa.CallCommon) bool {
-	at := successOfCall{call, w.depth, w.checked}
+	at := successOfCall{call, w.fn, w.depth}
 	answer, ok := w.f.calledLater.Load(at)
 	if !ok {
 		var known success
-		around := &view{f: w.f, fn: w.fn, depth: w.depth, checked: w.checked, allows: known.record}
+		around := &view{f: w.f, fn: w.fn, depth: w.depth, allows: known.record}
 		known.possible = around.examineSuccess(call)
 		answer = known
 		w.f.calledLater.Store(at, answer)
@@ -424,7 +427,7 @@ func (w *view) examineSuccess(call *ssa.CallCommon) bool {
 func (w *view) valueSucceeds(v ssa.Value, method string, args []ssa.Value) bool {
 	t := v.Type() // unchanged can give a value of a different type, without the method
 	v = w.f.unchanged(v)
-	if p, ok := v.(*ssa.Parameter); ok && !w.checked {
+	if p, ok := v.(*ssa.Parameter); ok && w.fn != nil {
 		// A field can have the parameter of a helper, which nobody knows.
 		return p.Parent() != w.fn && p.Parent() != w.fn.Parent() || w.asks(facts.FailureNeed{Kind: facts.NeedsFailure, Method: method}, p)
 	}
@@ -590,7 +593,7 @@ func (w *view) accepts(v ssa.Value, need facts.FailureNeed) bool {
 	if k, ok := v.(*ssa.Const); ok && need.Kind != facts.NeedsUnknown {
 		return (constantText(k) == need.Value) == isEqual
 	}
-	if p, ok := v.(*ssa.Parameter); ok && !w.checked {
+	if p, ok := v.(*ssa.Parameter); ok && w.fn != nil {
 		return w.asks(need, p)
 	}
 	if need.Kind != facts.NeedsUnknown && need.Value == noValue && need.Field == "" {
@@ -688,7 +691,7 @@ func (w *view) undecided(v ssa.Value, field string, seen map[ssa.Value]bool) boo
 	case *ssa.Const, *ssa.Function, *ssa.MakeClosure, *ssa.Builtin, *ssa.MakeChan, *ssa.MakeSlice:
 		return false
 	case *ssa.Parameter:
-		return w.checked || w.asks(facts.FailureNeed{Kind: facts.NeedsUnknown, Field: at.field}, x)
+		return w.fn == nil || w.asks(facts.FailureNeed{Kind: facts.NeedsUnknown, Field: at.field}, x)
 	case *ssa.Global:
 		return w.f.isChanged(x, at.field, func(value ssa.Value) bool { return some(value) })
 	case *ssa.Alloc:
@@ -766,7 +769,7 @@ func (w *view) callUndecided(call *ssa.Call, index int, seen map[ssa.Value]bool)
 	if len(call.Call.Args) > 0 {
 		return some
 	}
-	inner := &view{f: w.f, fn: callee, checked: true}
+	inner := &view{f: w.f}
 	return slices.ContainsFunc(callee.Blocks, func(b *ssa.BasicBlock) bool {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
 		return ok && b != callee.Recover && index < len(ret.Results) && inner.undecided(engine.ReturnedValue(ret, index), "", seen)
