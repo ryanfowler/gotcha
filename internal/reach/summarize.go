@@ -54,6 +54,7 @@ func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, 
 		handlers: make(map[string]string),
 		entered:  make(map[string][]entry), starting: make(map[*ssa.Function]bool), leaves: make(map[*ssa.Function]bool),
 		branches: make(map[*ssa.Function][]*ssa.If),
+		signals:  newSignals(prog, res.Package),
 	}
 	skipPackage := testPackage(res.Package.Pkg.Path())
 	s.data.births.function(res.Package.Func("init"))
@@ -154,6 +155,7 @@ type summarizer struct {
 	leaves   map[*ssa.Function]bool      // the functions with a call for which call.Leaves is true
 	noted    []ssa.Instruction           // see note
 	branches map[*ssa.Function][]*ssa.If // the if statements that sidesOf names
+	signals  *signals
 }
 
 // note returns the number of instr for call.at and entry.at.
@@ -296,7 +298,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 		c.at = s.note(site.Instr)
 		s.sites = append(s.sites, site)
 		if site.Async {
-			c.Joined, c.After = engine.Joins(site.Instr), reservedBefore(site.Instr)
+			c.Joined, c.After = engine.Joins(site.Instr), s.startsAfter(fi.Fn, site)
 			c.Single = s.firsts.flags.single(fi, site.Instr, site.Instr.Common().StaticCallee())
 		} else {
 			c.Last = ifLastUser(site.Instr)
@@ -314,7 +316,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 			s.handOver(&c, site.Instr)
 		}
 		c.Fails = !site.Async && failsAfter(site.Instr)
-		s.arguments(c, fi, site.Instr, called)
+		s.arguments(c, fi, site, called)
 		s.call(c, fi, site, called)
 	}
 	var ops []*ssa.Value
@@ -355,6 +357,15 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 			s.Calls = append(s.Calls, call{Caller: id, Callee: claim.FuncID(lit), Same: true, Kept: true})
 		}
 	}
+}
+
+// startsAfter is guards.before for a call at a site of fn that starts a goroutine.
+func (s *summarizer) startsAfter(fn *ssa.Function, site *lockset.CallSite) engine.Wait {
+	after := reservedBefore(site.Instr)
+	if after == engine.NoWait && s.signals.ordered(fn, site.Instr, site.Held) {
+		return engine.MayWait
+	}
+	return after
 }
 
 // starts reports whether fn, a function of the package, or a function of the package that it calls has a go statement.

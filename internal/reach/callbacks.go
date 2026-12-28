@@ -81,8 +81,9 @@ func (c callback) frame(at ssa.Instruction) []root {
 	return rootsOf(starter, c.args, at)
 }
 
-// arguments records the runs of the functions that a call passes. site has the properties of the call.
-func (s *summarizer) arguments(site call, fi *lockset.FuncInfo, at ssa.CallInstruction, called map[*ssa.Function]bool) {
+// arguments records the runs of the functions that the call at from passes. site has the properties of the call.
+func (s *summarizer) arguments(site call, fi *lockset.FuncInfo, from *lockset.CallSite, called map[*ssa.Function]bool) {
+	at := from.Instr
 	for _, arg := range at.Common().Args {
 		target, ok := s.callbackOf(arg)
 		if !ok {
@@ -97,7 +98,7 @@ func (s *summarizer) arguments(site call, fi *lockset.FuncInfo, at ssa.CallInstr
 		}
 		c := site
 		if run.Has(facts.RunInGoroutine) {
-			c = call{Caller: site.Caller, Sides: site.Sides, Locked: site.Locked, Tests: site.Tests, at: site.at, Joined: engine.Joins(at), After: reservedBefore(at), Single: s.firsts.flags.single(fi, at, target.fn)}
+			c = call{Caller: site.Caller, Sides: site.Sides, Locked: site.Locked, Tests: site.Tests, at: site.at, Joined: engine.Joins(at), After: s.startsAfter(fi.Fn, from), Single: s.firsts.flags.single(fi, at, target.fn)}
 		}
 		if once := s.firsts.once(at); once != nil {
 			c.First = once
@@ -175,6 +176,9 @@ func (s *summarizer) launch(c call, target callback, run facts.CallbackRun, at s
 	}
 	if run.Has(facts.RunInGoroutine) {
 		c.Async, c.Frame = true, target.frame(at)
+		if run.Has(facts.RunInTurn) {
+			c.After = max(c.After, engine.MayWait)
+		}
 	}
 	s.Calls = append(s.Calls, c)
 	if run.Has(facts.RunInGoroutine | facts.RunAgain) {
