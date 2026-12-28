@@ -3657,15 +3657,15 @@ func (s *store) add(values []int) error {
 }
 `},
 	{name: "unlockemptyexported", rule: report.RuleMissingUnlock, shows: "deadlock", code: `
-type store struct {
+type Store struct {
 	mu   sync.Mutex
 	n    int
 	mode string
 }
 
-func demo() { s := &store{}; s.Add([]int{1}); s.Add(nil); s.Add([]int{1}) }
+func demo() { s := &Store{}; s.Add([]int{1}); s.Add(nil); s.Add([]int{1}) }
 
-func (s *store) Add(values []int) error {
+func (s *Store) Add(values []int) error {
 	s.mu.Lock()
 	if len(values) == 0 {
 		return errors.New("no values")
