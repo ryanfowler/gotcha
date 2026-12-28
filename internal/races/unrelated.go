@@ -158,7 +158,7 @@ func (c *checker) starterRacesByName(s *summary, from *spawn, x, y access) (race
 	inGoroutine, known := c.instructionsOf(x.steps)
 	inStarter, knownToo := c.instructionsOf(&accessStep{at: y.step(), inner: y.steps})
 	after, before := relevant(x.release, y), relevant(y.release, x)
-	if len(y.held) > 0 {
+	if len(y.held)+len(y.around) > 0 {
 		before |= relevant(byLock, x) // the function or its caller releases the lock later
 	}
 	if !known || !knownToo || !c.knowsWaits(s, g) || !g.leaves.has(after) {
@@ -220,7 +220,7 @@ func (c *checker) knowsWaits(s *summary, g spawn) bool {
 // hearingByName returns the hearing for a speaker with the access a.
 func (c *checker) hearingByName(s *summary, a access, tells *spoken, name, other string) *hearing {
 	n := &namedWaits{c: c, ops: c.operations(), spoken: tells, confined: c.confinedIn(s.fn), name: name, other: other}
-	for lock := range a.held {
+	for lock := range a.held.union(a.around) {
 		n.holds = n.holds || lock != callerLock
 		n.callerHolds = n.callerHolds || lock == callerLock
 	}

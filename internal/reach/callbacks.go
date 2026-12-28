@@ -176,6 +176,7 @@ func (s *summarizer) launch(c call, target callback, run facts.CallbackRun, at s
 	}
 	if run.Has(facts.RunInGoroutine) {
 		c.Async, c.Frame = true, target.frame(s.names, at)
+		c.Kept = run.Has(facts.RunLocked) // the goroutine of the library takes the lock
 		if run.Has(facts.RunInTurn) {
 			c.After = max(c.After, engine.MayWait)
 		}

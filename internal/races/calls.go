@@ -198,7 +198,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			a.loc, a.at = loc, call
 			a.open = a.open || open
 			a.calls = prependCalls(via, a.calls)
-			a.held = a.held.translated(move).union(held)
+			a.held, a.around = a.held.translated(move).union(held), a.around.renamed(move)
 			a.once = movedOnce(a.once, guard, move)
 			if !isGo && !isOnce && s.ranOnce(a.once, call) {
 				continue
@@ -460,7 +460,7 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 		a.release |= inner.afterAt(origAt)
 		a.loc, a.at = loc, call
 		a.calls = prependCalls(via, a.calls)
-		a.held = a.held.translated(move).union(held[call])
+		a.held, a.around = a.held.translated(move).union(held[call]), a.around.renamed(move)
 		translateSplitOn(&a, move)
 		movedGuards(&a, move)
 		c.noteSplit(&a, call)
@@ -486,7 +486,7 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 				continue
 			}
 			a.loc, a.at = loc, call
-			a.held = a.held.translated(move)
+			a.held, a.around = a.held.translated(move), a.around.renamed(move)
 			a.once = movedOnce(a.once, nil, move)
 			translateSplitOn(&a, move)
 			movedGuards(&a, move)

@@ -116,6 +116,15 @@ func (h heldLocks) union(o heldLocks) heldLocks {
 // translated returns the locks of a callee from the view of its caller.
 // A lock that the caller cannot name becomes unknownLock.
 func (h heldLocks) translated(move func(engine.Location) (engine.Location, bool)) heldLocks {
+	out := h.renamed(move)
+	if _, ok := out[unknownLock]; ok {
+		out[unknownLock] = true
+	}
+	return out
+}
+
+// renamed is translated, but keeps whether an unknown lock can be exclusive.
+func (h heldLocks) renamed(move func(engine.Location) (engine.Location, bool)) heldLocks {
 	if len(h) == 0 {
 		return nil
 	}
@@ -127,9 +136,37 @@ func (h heldLocks) translated(move func(engine.Location) (engine.Location, bool)
 				moved = newLockID(loc)
 			}
 		}
-		out[moved] = out[moved] || exclusive || moved == unknownLock
+		out[moved] = out[moved] || exclusive
 	}
 	return out
+}
+
+// exclusive reports whether one of the locks can be exclusive.
+func (h heldLocks) exclusive() bool {
+	for _, exclusive := range h {
+		if exclusive {
+			return true
+		}
+	}
+	return false
+}
+
+// orderedByLock tells whether a lock surely, or only possibly, keeps the accesses a and b apart. A function of a different package can
+// hold its lock for another object, so such a lock surely does this only if it has the same name for both accesses.
+func orderedByLock(a, b *access) (surely, possibly bool) {
+	if a.held.excludes(b.held) {
+		return true, true
+	}
+	for _, pair := range [][2]heldLocks{{a.around, b.around}, {a.around, b.held}, {a.held, b.around}} {
+		for lock, exclusive := range pair[0] {
+			other, same := pair[1][lock]
+			if same && (exclusive || other) && lock.root != nil && !strings.Contains(lock.path, "[") {
+				return true, true
+			}
+		}
+		possibly = possibly || pair[0].excludes(pair[1])
+	}
+	return false, possibly
 }
 
 // noHeld is a shared read-only empty map returned by heldIn when no locks are
