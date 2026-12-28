@@ -1263,7 +1263,7 @@ func (s *sources) result(call *ssa.Call, index int, want []test) source {
 	if index := textIndexes[nameOf(callee)]; index != nil {
 		return s.textIndex(call, index, want)
 	}
-	if panicsInstead(call) {
+	if neverGivesNil(call) {
 		return give(notNil(want))
 	}
 	if engine.SSAFuncIs(callee, "(time.Time).After", "(time.Time).Before", "(time.Time).Equal") {
@@ -2010,14 +2010,15 @@ var inputs = engine.NewFuncSet(map[string]string{
 	"flag": "Arg String Bool Int Int64 Uint Uint64 Float64 Duration",
 })
 
-// panicsInstead reports whether the call never gives nil, because the function panics if it has no object. template.Must gives its first argument.
-func panicsInstead(call *ssa.Call) bool {
+// neverGivesNil reports whether the call never gives nil: the function panics if it has no object, or it always makes a list. template.Must
+// gives its first argument.
+func neverGivesNil(call *ssa.Call) bool {
 	callee := call.Call.StaticCallee()
 	if engine.SSAFuncIs(callee, "html/template.Must", "text/template.Must") {
 		parsed, index := resultOf(call.Call.Args[0])
 		return parsed != nil && index == 0 && fromStandard(parsed.Call.StaticCallee())
 	}
-	return engine.SSAFuncIs(callee, "regexp.MustCompile", "regexp.MustCompilePOSIX")
+	return engine.SSAFuncIs(callee, "regexp.MustCompile", "regexp.MustCompilePOSIX", "strings.Split", "strings.SplitAfter", "strings.Fields")
 }
 
 // outsideCall reports whether the result of the call with the index can have each value, because the function reads it from outside, or

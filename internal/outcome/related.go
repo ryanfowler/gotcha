@@ -580,6 +580,13 @@ func originsOf(v ssa.Value, skip func(ssa.Value) bool) []any {
 		case *ssa.BinOp:
 			visit(x.X, depth)
 			visit(x.Y, depth)
+			if _, isMap := x.X.Type().Underlying().(*types.Map); isMap && x.X.Referrers() != nil {
+				for _, use := range *x.X.Referrers() { // a map with an entry is not nil
+					if lookup, ok := use.(*ssa.Lookup); ok {
+						add(originOfLookup(lookup))
+					}
+				}
+			}
 		case *ssa.Extract:
 			if call, ok := x.Tuple.(*ssa.Call); ok {
 				visit(call, depth)
@@ -601,6 +608,15 @@ func originsOf(v ssa.Value, skip func(ssa.Value) bool) []any {
 		case *ssa.Call:
 			if place := atomicLoad(x); place != nil {
 				add(place)
+				if local, ok := place.(*ssa.Alloc); ok {
+					for _, use := range *local.Referrers() { // flag.Store(on): the variable keeps the value of on
+						if change, ok := use.(*ssa.Call); ok && change != x {
+							for _, arg := range change.Call.Args {
+								visit(arg, depth)
+							}
+						}
+					}
+				}
 				return
 			}
 			if callee := x.Call.StaticCallee(); callee == nil {
