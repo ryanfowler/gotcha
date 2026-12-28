@@ -1225,6 +1225,9 @@ func (s *runs) neverSucceeds(call *ssa.Call, seen map[ssa.Value]bool) bool {
 	if engine.SSAFuncIs(callee, "context.Cause") {
 		return s.isAfterEnd(call)
 	}
+	if isLevel, ok := compressionLevel(&call.Call); ok {
+		return !isLevel
+	}
 	always := s.f.alwaysOf(callee)
 	return always != nil && (always.ForAll() || getsNil(always, &call.Call) || slices.ContainsFunc(always.Params, func(i int) bool {
 		arg := argument(i, callee, call.Call.Args)

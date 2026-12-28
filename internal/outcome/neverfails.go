@@ -266,12 +266,21 @@ func (f *neverFailing) callNeverFails(call *ssa.CallCommon, given *givenFunction
 		value, ok := call.Args[0].(*ssa.MakeInterface)
 		return ok && alwaysEncodes(value.X.Type(), nil)
 	}
-	if engine.SSAFuncIs(callee, "compress/flate.NewWriter", "compress/gzip.NewWriterLevel", "compress/zlib.NewWriterLevel") {
-		level, ok := call.Args[1].(*ssa.Const)
-		return ok && level.Int64() >= flate.HuffmanOnly && level.Int64() <= flate.BestCompression
+	if isLevel, ok := compressionLevel(call); ok {
+		return isLevel
 	}
 	never := f.neverFails(callee)
 	return never != nil && !slices.ContainsFunc(never.Unless, func(i int) bool { return i >= len(call.Args) || !f.isNeverFailing(call.Args[i], given) })
+}
+
+// compressionLevel reports whether the constant that the call gives as compression level is one. The level alone decides if the call fails. ok is
+// false for a different call, and for a level that is not a constant.
+func compressionLevel(call *ssa.CallCommon) (isLevel, ok bool) {
+	if !engine.SSAFuncIs(call.StaticCallee(), "compress/flate.NewWriter", "compress/gzip.NewWriterLevel", "compress/zlib.NewWriterLevel") {
+		return false, false
+	}
+	level, ok := call.Args[1].(*ssa.Const)
+	return ok && level.Int64() >= flate.HuffmanOnly && level.Int64() <= flate.BestCompression, ok
 }
 
 // isNeverFailing reports whether v is a function that never gives an error, or a slice of such functions.

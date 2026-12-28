@@ -259,9 +259,12 @@ func (p *relations) around(from, to *ssa.BasicBlock) (state string, open *Open) 
 			continue // the walk knows the results of such a condition
 		}
 		for _, later := range p.fn.Blocks {
-			if after[later.Index] && p.before(b.Index, later.Index) && leadsTo(from, later) {
-				branch := later.Instrs[len(later.Instrs)-1].(*ssa.If)
-				return "", &Open{Branch: branch, Holds: after[later.Succs[0].Index]}
+			if !after[later.Index] || !p.before(b.Index, later.Index) || !leadsTo(from, later) {
+				continue
+			}
+			// If each result leads to the block to, the way does not need one of them.
+			if holds := after[later.Succs[0].Index]; holds != after[later.Succs[1].Index] {
+				return "", &Open{Branch: later.Instrs[len(later.Instrs)-1].(*ssa.If), Holds: holds}
 			}
 		}
 	}
