@@ -719,11 +719,6 @@ func (s *sources) binary(x *ssa.BinOp, want []test) source {
 				return give(Possible)
 			}
 		}
-	case token.REM:
-		if k, ok := x.Y.(*ssa.Const); ok && len(want) == 1 && s.outside(x.X) && k.Value != nil && want[0].value != nil && want[0].value.Kind() == constant.Int &&
-			(want[0].op == token.EQL || want[0].op == token.NEQ) && k.Int64() > 1 && constant.Sign(want[0].value) >= 0 && constant.Compare(want[0].value, token.LSS, k.Value) {
-			return give(Possible)
-		}
 	}
 	return give(Unclear)
 }
@@ -850,20 +845,7 @@ func (s *sources) load(x *ssa.UnOp, want []test) source {
 		if s.isGiven(variable) && s.from(x) {
 			return anyOf(x.Type(), want) // such as the variable of a flag
 		}
-		values, known := valuesOf(variable)
-		if !known || len(values) == 0 {
-			return give(Unclear)
-		}
-		// The time of the condition decides which store is the last one.
-		found := give(Possible)
-		for _, v := range values {
-			value := s.value(v, want)
-			if value.can != Possible {
-				return give(Unclear)
-			}
-			found = found.and(value)
-		}
-		return found
+		return give(Unclear)
 	}
 	if s.outside(x) {
 		return anyOf(x.Type(), want)
@@ -1220,14 +1202,6 @@ func (s *sources) extract(x *ssa.Extract, want []test) source {
 			}
 			return s.value(tuple.X, []test{{op: op, typ: tuple.AssertedType}})
 		}
-	case *ssa.Next:
-		if iter, ok := tuple.Iter.(*ssa.Range); ok && x.Index > 0 && s.outside(iter.X) {
-			return anyOf(x.Type(), want)
-		}
-	case *ssa.UnOp:
-		if x.Index == 0 && s.outside(tuple.X) {
-			return anyOf(x.Type(), want)
-		}
 	}
 	return give(Unclear)
 }
@@ -1270,7 +1244,10 @@ func sameConstant(a, b ssa.Value) bool {
 // result tells if the call can give such a value as the result with the index.
 func (s *sources) result(call *ssa.Call, index int, want []test) source {
 	if builtin, ok := call.Call.Value.(*ssa.Builtin); ok {
-		return s.builtin(builtin.Name(), call, want)
+		if builtin.Name() == "len" {
+			return s.length(call.Call.Args[0], want)
+		}
+		return give(Unclear)
 	}
 	callee := call.Call.StaticCallee()
 	if own := s.calleesOf(call); len(own) > 0 {
@@ -1434,18 +1411,6 @@ func typeOfResult(call *ssa.Call, index int) types.Type {
 	return call.Type()
 }
 
-func (s *sources) builtin(name string, call *ssa.Call, want []test) source {
-	switch name {
-	case "append":
-		if len(want) == 1 && want[0].value == nil && want[0].op == token.NEQ {
-			return give(Possible)
-		}
-	case "len":
-		return s.length(call.Call.Args[0], want)
-	}
-	return give(Unclear)
-}
-
 // length tells if v can have such a length.
 func (s *sources) length(v ssa.Value, want []test) source {
 	if k, ok := v.(*ssa.Const); ok && k.IsNil() {
@@ -1504,15 +1469,7 @@ func (s *sources) length(v ssa.Value, want []test) source {
 	switch v.Type().Underlying().(type) {
 	case *types.Slice, *types.Map:
 	default:
-		empty := constant.MakeString("")
-		found := give(Unclear)
-		if fits(constant.MakeInt64(1), want) == Possible {
-			found = found.or(s.value(v, []test{{op: token.NEQ, value: empty}}))
-		}
-		if fits(constant.MakeInt64(0), want) == Possible {
-			found = found.or(s.value(v, []test{{op: token.EQL, value: empty}}))
-		}
-		return found
+		return give(Unclear)
 	}
 	if place := loadedPlace(v); place != nil && fits(constant.MakeInt64(1), want) == Possible {
 		if fits(constant.MakeInt64(0), want) != Possible && s.r.isNeverSet(v) {
@@ -1889,8 +1846,6 @@ func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
 	case *ssa.FreeVar:
 		bound, ok := engine.CapturedValue(x)
 		return ok && in(s, s.outer(x.Parent()), func() bool { return is(bound) })
-	case *ssa.Phi:
-		return slices.ContainsFunc(x.Edges, is) && every(x.Edges, func(edge ssa.Value) bool { _, isConst := edge.(*ssa.Const); return isConst || edge == v || is(edge) })
 	case *ssa.ChangeType:
 		return is(x.X)
 	case *ssa.ChangeInterface:
@@ -1907,13 +1862,8 @@ func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
 		return is(x.X)
 	case *ssa.Lookup:
 		return is(x.X)
-	case *ssa.Index:
-		return is(x.X)
 	case *ssa.Field:
 		return !isResponseField(fieldOfValue(x)) && is(x.X) || s.wideField(fieldOfValue(x), x, seen)
-	case *ssa.BinOp:
-		number, _, ok := changedNumber(x)
-		return ok && !isLength(number) && is(number)
 	case *ssa.Extract:
 		if s.isMissing(x) {
 			return false
@@ -1924,15 +1874,6 @@ func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
 				return s.wideResult(tuple, own, x.Index, seen)
 			}
 			return s.outsideCall(tuple, x.Index, seen) && s.from(tuple)
-		case *ssa.Next:
-			iter, ok := tuple.Iter.(*ssa.Range)
-			return ok && x.Index > 0 && is(iter.X)
-		case *ssa.TypeAssert:
-			return x.Index == 0 && is(tuple.X)
-		case *ssa.Lookup:
-			return x.Index == 0 && is(tuple.X)
-		case *ssa.UnOp:
-			return x.Index == 0 && is(tuple.X)
 		}
 	case *ssa.Call:
 		if builtin, ok := x.Call.Value.(*ssa.Builtin); ok {
@@ -2146,9 +2087,6 @@ func (s *sources) passable(instr ssa.Instruction) source {
 	known, ok := s.known(key)
 	if !ok {
 		if s.level <= 0 {
-			if key.in != nil && s.needsOnlyErrors(b) {
-				return give(Possible)
-			}
 			s.setLow()
 			return give(Unclear)
 		}
@@ -2159,24 +2097,6 @@ func (s *sources) passable(instr ssa.Instruction) source {
 		s.setLow()
 	}
 	return known.source
-}
-
-// needsOnlyErrors reports whether each condition around b is about the error of a different call to another package. These calls decide
-// nothing about each other, so a run gets to b.
-func (s *sources) needsOnlyErrors(b *ssa.BasicBlock) bool {
-	seen, isOnly := make(map[*ssa.Call]bool), true
-	engine.Conditions(b.Instrs[0], func(branch *ssa.If, holds bool) {
-		cond, _ := engine.PeelNot(branch.Cond, holds)
-		test, ok := errorTestOf(cond)
-		if !ok || !s.isOutsideSuccess(branch.Cond, holds) && !(test.isNil && s.r.outside(branch.Cond, branch.Block())) {
-			isOnly = false
-			return
-		}
-		call := callOf(lastValue(test.err))
-		isOnly = isOnly && call != nil && !seen[call] && !s.isOwnCall(call)
-		seen[call] = true
-	})
-	return isOnly
 }
 
 // wayTo looks for a run that gets to b, which starts with one of the calls of the function, or with the last of the calls in.
