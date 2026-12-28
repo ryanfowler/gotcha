@@ -237,7 +237,7 @@ func (s *summarizer) decideDoubts(asked map[string]bool) bool {
 		}
 	}
 	s.Entries = slices.DeleteFunc(s.Entries, func(e entry) bool {
-		if !e.Loop && !e.Event || !e.Open || !asked[e.Doubt] {
+		if !e.Loop && !e.Event && !e.placed || !e.Open || !asked[e.Doubt] {
 			return false
 		}
 		_, found := s.doubtOf(e.at, s.outcomes.ShortDoubtAt)
@@ -246,7 +246,10 @@ func (s *summarizer) decideDoubts(asked map[string]bool) bool {
 	})
 	for i := range s.Entries {
 		if e := &s.Entries[i]; isAsked(e.Doubt, &e.Open) {
-			e.Doubt, _ = s.doubtOf(e.at, s.outcomes.ShortDoubtAt)
+			// A doubt is about each call of the function that registers a handler. One call that registers the handler is enough.
+			if e.Doubt = ""; !e.placed {
+				e.Doubt, _ = s.doubtOf(e.at, s.outcomes.ShortDoubtAt)
+			}
 		}
 	}
 	for i := range s.Data {
@@ -275,6 +278,7 @@ func (s *summarizer) enter(e entry) {
 		return o.In == e.In && o.Sides == e.Sides && o.Loop == e.Loop && o.Event == e.Event && o.Again == e.Again && o.InTurn == e.InTurn && o.Locked == e.Locked && slices.Equal(o.Through, e.Through) && slices.Equal(o.Within, e.Within) && slices.Equal(o.Frame, e.Frame)
 	}); i >= 0 {
 		known := &s.Entries[s.entered[e.Func][i].index]
+		known.placed = known.placed && e.placed
 		if len(known.at) > 0 {
 			known.at = append(known.at, e.at...)
 		}
@@ -754,7 +758,15 @@ func (s *summarizer) box(in string, box *ssa.MakeInterface) {
 	if handler := s.record(t); handler != "" && !fromIO(box.Type()) && !onlyPrinted(box) {
 		e := entry{Func: handler, Frame: []root{{Type: typeName(t), Of: s.names.value(box.X, launchOfUse(box))}}, In: in, Sides: s.sidesOf(box), Tests: s.prog.TestsBefore(box)}
 		s.follow(&e, box.X, box)
+		s.place(&e, box)
 		s.enter(e)
+	}
+}
+
+// place records that a run must get to instr, which gives the handler of e to a server, if no call of the handler is known.
+func (s *summarizer) place(e *entry, instr ssa.Instruction) {
+	if len(e.at) == 0 {
+		e.at, e.placed = []int{s.note(instr)}, true
 	}
 }
 
@@ -837,6 +849,7 @@ func (s *summarizer) value(in string, v ssa.Value, instr ssa.Instruction) {
 	}
 	e := entry{Func: claim.FuncID(target), In: in, Sides: s.sidesOf(instr), Tests: s.prog.TestsBefore(instr)}
 	s.follow(&e, v, instr)
+	s.place(&e, instr)
 	if target.Parent() != nil {
 		for _, p := range engine.Frame(target).Params {
 			e.Frame = append(e.Frame, root{Type: typeName(p.Type()), Of: s.names.value(p, launchOfUse(instr))})
