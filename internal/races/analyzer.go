@@ -14,8 +14,6 @@
 //   - pool-use-after-put: an object is used or returned after sync.Pool.Put;
 //   - pool-put-after-failed-request: a request body goes back to its pool after
 //     the request failed;
-//   - write-through-shallow-copy: a write through a copy of a struct changes
-//     memory of the original;
 //   - append-to-package-slice: append can write to the array of a package
 //     variable;
 //   - mixed-atomic-access: a struct field is used with sync/atomic in
@@ -201,9 +199,6 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if needPoolChecks {
 				c.checkPoolUseAfterPut()
-			}
-			if !cfg.FactsOnly && cfg.enabled(report.RuleWriteAfterCopy) {
-				c.checkShallowCopies()
 			}
 			if !cfg.FactsOnly && cfg.enabled(report.RulePackageAppend) {
 				c.checkSharedAppends()

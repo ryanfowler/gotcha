@@ -42,7 +42,7 @@ func TestSelection(t *testing.T) {
 		{"one race rule", []string{"goroutine-race"}, nil, all[2:3]},
 		{"one security rule", []string{"constant-iv"}, nil, all[4:5]},
 		{"rule off", nil, []string{"legacy-header"}, all},
-		{"all rules of a module off", nil, []string{"unlocked-field-access", "unlocked-access-outlier", "protected-data", "write-under-rlock", "self-deadlock", "mismatched-unlock", "double-unlock", "missing-unlock", "cond-wait-unlocked", "map-use-after-unlock", "wait-with-lock"}, all[1:]},
+		{"all rules of a module off", nil, []string{"unlocked-field-access", "unlocked-access-outlier", "protected-data", "write-under-rlock", "self-deadlock", "mismatched-unlock", "double-unlock", "missing-unlock", "map-use-after-unlock", "wait-with-lock"}, all[1:]},
 	} {
 		s, err := New(config(tc.enable, tc.disable))
 		if err != nil {

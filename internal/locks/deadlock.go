@@ -36,8 +36,7 @@ func (r *runner) checkDeadlocks() {
 	checkMismatch := r.cfg.enabled(report.RuleMismatchedUnlock)
 	checkDouble := r.cfg.enabled(report.RuleDoubleUnlock)
 	checkMissing := r.cfg.enabled(report.RuleMissingUnlock)
-	checkCondWait := r.cfg.enabled(report.RuleCondWaitUnlocked)
-	if !checkSelf && !checkOrder && !checkWait && !checkMismatch && !checkDouble && !checkMissing && !checkCondWait {
+	if !checkSelf && !checkOrder && !checkWait && !checkMismatch && !checkDouble && !checkMissing {
 		return
 	}
 	ds := &deadlockState{
@@ -56,7 +55,7 @@ func (r *runner) checkDeadlocks() {
 			ds.nestedFuncs[p] = append(ds.nestedFuncs[p], fi)
 		}
 	}
-	if checkSelf || checkMismatch || checkDouble || checkMissing || checkCondWait {
+	if checkSelf || checkMismatch || checkDouble || checkMissing {
 		ds.scanSelfDeadlockGuards()
 	}
 	if checkSelf {
@@ -72,9 +71,6 @@ func (r *runner) checkDeadlocks() {
 	if checkMissing {
 		ds.scanMissingUnlockGuards()
 		ds.checkMissingUnlocks()
-	}
-	if checkCondWait {
-		ds.checkCondWaitUnlocked()
 	}
 	if checkOrder || checkWait {
 		taken := ds.takenLocks()

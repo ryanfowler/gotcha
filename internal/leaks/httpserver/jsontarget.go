@@ -13,14 +13,6 @@ import (
 )
 
 var (
-	// readsJSON matches the functions that set the fields of their last argument from JSON.
-	readsJSON = engine.NewFuncSet(map[string]string{
-		"encoding/json":                       "Unmarshal",
-		"(*encoding/json.Decoder)":            "Decode",
-		"(*github.com/gin-gonic/gin.Context)": "ShouldBindJSON BindJSON ShouldBind Bind",
-		"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)": "Bind",
-		"(*github.com/gofiber/fiber/v*.Ctx)":                                           "BodyParser",
-	})
 	// scansTargets matches the functions that write to each of their arguments.
 	scansTargets = engine.NewFuncSet(map[string]string{
 		"(*database/sql.Row) (*database/sql.Rows) (github.com/jackc/pgx/v4.Row) (github.com/jackc/pgx/v4.Rows) " +
@@ -43,75 +35,6 @@ var (
 		"github.com/spf13/viper (*github.com/spf13/viper.Viper)":                                                                                                                                                          "Unmarshal UnmarshalExact UnmarshalKey",
 	})
 )
-
-// CheckEmptyJSON reports the structs without exported fields that the code writes or reads as JSON:
-//
-//	json.Marshal(user{name: "a"}) // {}
-func CheckEmptyJSON(c *inspect.Checker) {
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		effect := ""
-		var value ssa.Value
-		switch {
-		case writesJSON.Has(name):
-			value = writtenJSON(call, name)
-			effect = "the JSON of each value is {}"
-		case readsJSON.Has(name):
-			value = call.Call.Args[len(call.Call.Args)-1]
-			effect = "the call sets no field"
-		default:
-			return
-		}
-		made, ok := value.(*ssa.MakeInterface)
-		if !ok {
-			return
-		}
-		record := recordIn(made.X.Type())
-		if record == nil {
-			return
-		}
-		c.Emit(fn, report.RuleEmptyJSON, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
-			"the JSON of a struct has none of its fields",
-			fmt.Sprintf("no field of %s is exported, so %s; start the names of the fields with a capital letter", types.TypeString(record, types.RelativeTo(c.Pass.Pkg)), effect),
-			[]report.Evidence{{Pos: call.Pos(), Label: "this call ignores all fields", Kind: report.StepConflict}})
-	})
-}
-
-// isProtoMessage reports whether t is a message of protobuf. The compiler of protobuf made its struct, and a message without
-// fields, such as emptypb.Empty, is {} in JSON.
-func isProtoMessage(t types.Type) bool {
-	method, _, _ := types.LookupFieldOrMethod(t, true, nil, "ProtoReflect")
-	_, ok := method.(*types.Func)
-	return ok
-}
-
-// recordIn returns the struct type that t is, or that t points to or is a list of, if the struct has fields but no field
-// that JSON can use. If there is no such type, it returns nil.
-func recordIn(t types.Type) types.Type {
-	for range engine.MaxSteps {
-		if isProtoMessage(t) || writesItself(t) || readsItself(t) || readsItself(types.NewPointer(t)) || writesItself(types.NewPointer(t)) {
-			return nil
-		}
-		switch x := t.Underlying().(type) {
-		case *types.Pointer:
-			t = x.Elem()
-		case *types.Slice:
-			t = x.Elem()
-		case *types.Struct:
-			for i := range x.NumFields() {
-				if x.Field(i).Exported() || x.Field(i).Embedded() {
-					return nil
-				}
-			}
-			if x.NumFields() == 0 {
-				return nil
-			}
-			return t
-		default:
-			return nil
-		}
-	}
-	return nil
-}
 
 // readsItself reports whether the type has its own method that reads JSON.
 func readsItself(t types.Type) bool {

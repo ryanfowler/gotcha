@@ -2018,6 +2018,16 @@ The benchmark is also more exact. It had missed three races
 that gotcha already found, so the real gain of that work was 29 to 31 races. The
 benchmark expected 32 after that work.
 
+## Removed rules
+
+These rules are no longer in gotcha:
+
+- `always-true-check`, `chained-context`, `cond-wait-unlocked`, `duration-product`, `empty-json`, `inverted-guard`, `lost-buffer`,
+  `range-variable-change`, `recursive-glob`, `refused-command`, `stuck-flag`, `unchecked-search`, `untrimmed-line`, and
+  `write-through-shallow-copy`. They had no finding in the 25 projects of the corpus and in 24 other projects, but each one needed its own
+  code. All of them were opt-in rules, except `cond-wait-unlocked`. The benchmark loses one race that only
+  `write-through-shallow-copy` found: kubernetes `317c96a062`.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this

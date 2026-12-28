@@ -20,9 +20,7 @@ import (
 	"archive/tar"
 	"database/sql"
 	"os"
-	"os/exec"
 	"strings"
-	"time"
 )
 
 func rows(db *sql.DB) (n int) {
@@ -69,13 +67,6 @@ func later(names []string) error {
 
 func trim(text string) {
 	strings.TrimPrefix("/", text) // lost-result < swapped-arguments
-}
-
-func ping(host string) {
-	cmd := exec.Command("ping", host)
-	for cmd.Run() != nil { // failed-retry < refused-command
-		time.Sleep(time.Second)
-	}
 }
 `
 	firsts, seconds := make(map[int]string), make(map[int]string) // by line
