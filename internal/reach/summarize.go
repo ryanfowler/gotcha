@@ -53,7 +53,7 @@ func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, 
 		setters:  setters,
 		handlers: make(map[string]string),
 		entered:  make(map[string][]entry), starting: make(map[*ssa.Function]bool), leaves: make(map[*ssa.Function]bool),
-		branches: make(map[*ssa.Function][]*ssa.If),
+		branches: make(map[*ssa.Function]map[*ssa.If]bool),
 		signals:  engine.NewSignals(prog),
 		names:    newNames(),
 	}
@@ -150,12 +150,12 @@ type summarizer struct {
 	known    map[ssa.CallInstruction]bool // the sites that get a handler which calls no other one
 	firsts   firsts
 	setters  *setters
-	handlers map[string]string           // the results of record
-	entered  map[string][]entry          // Entries by function; see enter
-	starting map[*ssa.Function]bool      // the results of starts
-	leaves   map[*ssa.Function]bool      // the functions with a call for which call.Leaves is true
-	noted    []ssa.Instruction           // see note
-	branches map[*ssa.Function][]*ssa.If // the if statements that sidesOf names
+	handlers map[string]string                  // the results of record
+	entered  map[string][]entry                 // Entries by function; see enter
+	starting map[*ssa.Function]bool             // the results of starts
+	leaves   map[*ssa.Function]bool             // the functions with a call for which call.Leaves is true
+	noted    []ssa.Instruction                  // see note
+	branches map[*ssa.Function]map[*ssa.If]bool // the if statements that sidesOf names
 	signals  *engine.Signals
 	names    names
 }

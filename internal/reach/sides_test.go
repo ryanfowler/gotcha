@@ -1,6 +1,8 @@
 package reach
 
 import (
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -98,5 +100,71 @@ func Loop()                                   { for range ticks { Default.set() 
 				t.Errorf("the runs meet: %v, want %v", meet, tc.meet)
 			}
 		})
+	}
+}
+
+// TestOpposedOnlyForStarts checks that a summary has the opposite sides of a function only if two of its places can lead to a run. A long
+// function that examines a configuration has very many opposite sides.
+func TestOpposedOnlyForStarts(t *testing.T) {
+	sum := analyzeSummary(t, map[string]string{
+		"p/p.go": `package p
+
+import "errors"
+
+type config struct{ a, b int }
+
+func validate(c *config) error {
+	if c.a > 0 && c.b == 1 {
+		return errors.New("a")
+	}
+	if c.a < 0 && c.b == 2 {
+		return fail()
+	}
+	return nil
+}
+
+func fail() error { return errors.New("b") }
+
+func work() {}
+
+func run() { go work() }
+
+func leads() { run() }
+
+func start(c *config) {
+	if c.a > 0 {
+		run()
+	}
+	if c.a < 0 {
+		go work()
+	}
+	if c.a == 0 {
+		fail()
+	}
+}
+
+func startIndirectly(c *config) {
+	if c.a > 0 {
+		leads()
+	}
+	if c.a < 0 {
+		leads()
+	}
+}
+
+func startOnce(c *config) {
+	if c.a > 0 {
+		fail()
+	}
+	if c.a < 0 {
+		leads()
+	}
+}
+`}, "p")
+	if got, want := slices.Sorted(maps.Keys(sum.Opposed)), []string{"p.start", "p.startIndirectly"}; !slices.Equal(got, want) {
+		t.Errorf("the summary has opposite sides for %v, want %v", got, want)
+	}
+	if got := len(sum.Opposed["p.start"]); got != 1 {
+		t.Errorf("start has %d pairs of opposite sides, want 1: %v", got, sum.Opposed["p.start"])
 	}
 }

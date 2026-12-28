@@ -1,6 +1,7 @@
 package reach
 
 import (
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,9 +31,10 @@ func (s *summarizer) sidesOf(instr ssa.Instruction) string {
 			return
 		}
 		sides = append(sides, side(branch, holds))
-		if fn := instr.Parent(); !slices.Contains(s.branches[fn], branch) {
-			s.branches[fn] = append(s.branches[fn], branch)
+		if s.branches[instr.Parent()] == nil {
+			s.branches[instr.Parent()] = make(map[*ssa.If]bool)
 		}
+		s.branches[instr.Parent()][branch] = true
 	})
 	return strings.Join(sides, ",")
 }
@@ -54,25 +56,69 @@ func side(branch *ssa.If, holds bool) string {
 //	}
 type opposite [2]string
 
-// opposed returns the pairs of opposite sides in each function.
+// opposed returns the pairs of opposite sides in each function. A long function can have very many pairs, thus the result has only the
+// pairs that mayContradict can need.
 func (s *summarizer) opposed() map[string][]opposite {
+	starts := s.startSides()
 	all := make(map[string][]opposite)
 	for fn, branches := range s.branches {
-		var pairs []opposite
-		for i, a := range branches {
-			for _, b := range branches[:i] {
+		id := claim.FuncID(fn)
+		if len(starts[id]) < 2 {
+			continue // mayContradict compares two places
+		}
+		needed := make(map[string]bool)
+		for sides := range starts[id] {
+			for _, side := range strings.Split(sides, ",") {
+				needed[side] = true
+			}
+		}
+		inOrder := slices.SortedFunc(maps.Keys(branches), func(a, b *ssa.If) int { return a.Block().Index - b.Block().Index })
+		for i, a := range inOrder {
+			for _, b := range inOrder[:i] {
 				for _, holds := range [][2]bool{{true, true}, {true, false}, {false, true}, {false, false}} {
-					if s.outcomes.MayExclude(a, holds[0], b, holds[1]) {
-						pairs = append(pairs, opposite{side(a, holds[0]), side(b, holds[1])})
+					pair := opposite{side(a, holds[0]), side(b, holds[1])}
+					if needed[pair[0]] && needed[pair[1]] && s.outcomes.MayExclude(a, holds[0], b, holds[1]) {
+						all[id] = append(all[id], pair)
 					}
 				}
 			}
 		}
-		if id := claim.FuncID(fn); len(pairs) > 0 {
-			all[id] = append(all[id], pairs...)
-		}
 	}
 	return all
+}
+
+// startSides returns, for each function, the different results of sidesOf for the places that waysTo can use: those that start a run,
+// and the calls that possibly lead to one. A call of the standard library leads to none.
+func (s *summarizer) startSides() map[string]map[string]bool {
+	starts := make(map[string]map[string]bool)
+	callsOf := make(map[string][]call)
+	var work []string // the functions that lead to a start
+	add := func(fn, sides string) {
+		if starts[fn] == nil {
+			starts[fn] = make(map[string]bool)
+			work = append(work, fn)
+		}
+		starts[fn][sides] = true
+	}
+	for _, e := range s.Entries {
+		add(e.In, e.Sides)
+	}
+	for _, c := range s.Calls {
+		pkg := packageOfFunc(c.Callee)
+		if c.Async || pkg != s.Package && (!engine.IsStdlibPkg(pkg) || engine.IsStdlibPkg(s.Package)) {
+			add(c.Caller, c.Sides)
+		} else {
+			callsOf[c.Callee] = append(callsOf[c.Callee], c)
+		}
+	}
+	for len(work) > 0 {
+		fn := work[len(work)-1]
+		work = work[:len(work)-1]
+		for _, c := range callsOf[fn] {
+			add(c.Caller, c.Sides)
+		}
+	}
+	return starts
 }
 
 // contradict reports whether two results of sidesOf for one function need different results of one if statement.
