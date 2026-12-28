@@ -114,6 +114,27 @@ func (s *S) GoodOneIteration() {
 	}
 }
 
+func (s *S) goodOneArgument(n int) {
+	for i := 0; i < n; i++ {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
+}
+
+func (s *S) badTwoArguments(n int) {
+	for i := 0; i < n; i++ {
+		s.mu.Lock() // want "runs only when the function returns"
+		defer s.mu.Unlock()
+	}
+}
+
+func (s *S) Arguments() {
+	s.goodOneArgument(1)
+	s.goodOneArgument(1)
+	s.badTwoArguments(1)
+	s.badTwoArguments(2)
+}
+
 func (s *S) GoodOneRange() {
 	for range 1 {
 		s.mu.Lock()

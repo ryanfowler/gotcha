@@ -1,0 +1,51 @@
+package races_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
+	"github.com/ryanfowler/gotcha/internal/races"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// TestStartedOnce checks a go statement in a loop. The goroutines race only if one run of the function gets to the statement two times.
+func TestStartedOnce(t *testing.T) {
+	t.Parallel()
+	const start = "go func() { s.n++ }()"
+	cases := []struct{ name, confidence, code string }{
+		{"one", "", "s := &S{}; const workers = 1; for i := 0; i < workers; i++ { GO }"},
+		{"variable", "", "s := &S{}; workers := 1; for i := 0; i < workers; i++ { GO }"},
+		{"rangeone", "", "s := &S{}; for range 1 { GO }"},
+		{"element", "", "s := &S{}; for range []int{1} { GO }"},
+		{"down", "", "s := &S{}; for i := 1; i > 0; i-- { GO }"},
+		{"close", "", "c := make(chan int); for i := 0; i < 1; i++ { go func() { defer close(c); c <- 1 }() }"},
+		{"field", report.ConfidenceLikely, "s := p; for range 4 { if s.done == nil { s.done = make(chan int); GO } }"},
+		{"flag", report.ConfidenceLikely, "s := p; for range 4 { if !s.started { s.started = true; GO } }"},
+		{"flagafter", report.ConfidenceLikely, "s := p; for range 4 { if s.started { continue }; GO; s.started = true }"},
+		{"two", report.ConfidenceProven, "s := &S{}; const workers = 2; for i := 0; i < workers; i++ { GO }"},
+		{"several", report.ConfidenceProven, "s := p; for range k { GO }"},
+		{"elements", report.ConfidenceProven, "s := &S{}; for range []int{1, 2} { GO }"},
+		{"later", report.ConfidenceProven, "s := p; for i := range 4 { if i > 0 { GO } }"},
+		{"counter", report.ConfidenceLikely, "s := p; for range 4 { if s.k++; s.k == 3 { return }; GO }"},
+		{"closetwo", report.ConfidenceProven, "c := make(chan int); for i := 0; i < k; i++ { go func() { defer close(c); c <- 1 }() }"},
+	}
+	files, pkgs := make(map[string]string), make([]string, 0, len(cases))
+	for _, test := range cases {
+		files[test.name+"/a.go"] = "package " + test.name + "\n\ntype S struct {\n\tn, k    int\n\tdone    chan int\n\tstarted bool\n}\n\nfunc Run(p *S, k int) {\n\t" +
+			strings.Replace(test.code, "GO", start, 1) + "\n}\n"
+		pkgs = append(pkgs, test.name)
+	}
+	analyzer := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true, report.RuleCloseRace: true}})
+	got := make(map[string]string)
+	for _, r := range analyzertest.Run(discard{t}, analyzertest.WriteFiles(t, files), analyzer, pkgs...) {
+		for _, f := range r.Result.(*races.Result).Findings {
+			got[r.Pass.Pkg.Path()] = f.Confidence
+		}
+	}
+	for _, test := range cases {
+		if got[test.name] != test.confidence {
+			t.Errorf("%s: the finding is %q, want %q", test.name, got[test.name], test.confidence)
+		}
+	}
+}
