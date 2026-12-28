@@ -134,6 +134,13 @@ var limitedCases = []struct {
 	{`a time.Time`, `var r times; r.from = a; r.to = r.from.Add(time.Hour)`, `r.from.After(r.to)`, false},
 	{`a time.Time`, `r := times{from: a}`, `r.from.After(a.Add(time.Hour))`, false},
 	{`a time.Time`, `r := makeTimes(a)`, `r.from.After(r.to)`, false},
+	{`a int`, `r := &ints{a, a + 1}`, `r.low() == r.high()`, false},
+	{`a int`, `r := &ints{a, a + 1}`, `r.low() == r.to`, false},
+	{`a int`, `r := ints{a, a + 1}`, `r.low() == a+1`, false},
+	{`a int`, `r := &ints{a, a + 1}; low := r.low`, `low() == r.high()`, false},
+	{`a int`, `r := &ints{a, a + 1}`, `r.lowAgain() == r.high()`, false},
+	{`a time.Time`, `r := &times{a, a.Add(time.Hour)}`, `r.low().After(r.high())`, false},
+	{`a time.Time`, `r := &times{a, a.Add(time.Hour)}`, `r.low().After(r.to)`, false},
 
 	// The other package selects the value of the field, because the code of this package makes the object.
 	{``, `t := time.NewTimer(time.Second)`, `t.C == nil`, false},
@@ -161,6 +168,9 @@ var limitedCases = []struct {
 	{`a, b int`, `r := ints{a, b}`, `r.isWrong()`, true},
 	{`a, b time.Time`, `r := times{a, b}`, `r.from.After(r.to)`, true},
 	{`a, b time.Time`, `r := &times{a, b}`, `r.from.Before(r.to)`, true},
+	{`a, b int`, `r := &ints{a, b}`, `r.low() == r.high()`, true},
+	{`a, b int`, `r := &ints{a, b}`, `r.lowAgain() == r.high()`, true},
+	{`a, b time.Time`, `r := &times{a, b}`, `r.low().After(r.high())`, true},
 	// This is the first use of the object.
 	{`m map[string]int`, `_, ok := m[s]`, `ok`, true},
 	{`m map[string]int`, `_, ok := m[s]`, `!ok`, true},
@@ -251,9 +261,19 @@ func makeInts(a int) *ints { return &ints{a, a + 1} }
 
 func (r *ints) set(a int) { r.from, r.to = a, a+1 }
 
+func (r *ints) low() int { return r.from }
+
+func (r *ints) lowAgain() int { return r.low() }
+
+func (r *ints) high() int { return r.to }
+
 func (r ints) isWrong() bool { return r.from > r.to }
 
 type times struct{ from, to time.Time }
+
+func (r *times) low() time.Time { return r.from }
+
+func (r *times) high() time.Time { return r.to }
 
 func makeTimes(a time.Time) times { return times{a, a.Add(time.Hour)} }
 

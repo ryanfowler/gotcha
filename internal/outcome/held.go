@@ -585,7 +585,8 @@ func examinesElement(x, y ssa.Value) bool {
 }
 
 // rootsOf returns the state from which the code calculates v, in the function at the start of the calls. For a field, this includes the state
-// of the values that the code stores in it: two fields can hold values from the same data.
+// of the values that the code stores in it: two fields can hold values from the same data. For
+// a call of a function of the package, it includes the state of the results, because a method can give a field.
 func (s *sources) rootsOf(v ssa.Value, calls *stack) []any {
 	var roots []any
 	seen := make(map[held]bool)
@@ -603,7 +604,12 @@ func (s *sources) rootsOf(v ssa.Value, calls *stack) []any {
 			return nil
 		}
 		var parts []ssa.Value
-		for _, origin := range originsOf(v, func(part ssa.Value) bool { parts = append(parts, part); return false }) {
+		for _, origin := range originsOf(v, func(part ssa.Value) bool {
+			if part.Parent() == v.Parent() { // and not a part of a called function
+				parts = append(parts, part)
+			}
+			return false
+		}) {
 			if argument(origin) == nil {
 				roots = append(roots, origin)
 			}
@@ -611,6 +617,27 @@ func (s *sources) rootsOf(v ssa.Value, calls *stack) []any {
 		for _, part := range parts {
 			if arg := argument(part); arg != nil {
 				visit(arg, calls.up)
+			}
+			if call, ok := part.(*ssa.Call); ok {
+				in(s, calls, func() bool { // a method that gives a field, for example
+					callees := s.calleesOf(call)
+					if object, name, ok := boundMethod(call.Call.Value); ok && !types.IsInterface(object.Type()) {
+						if method := methodOfType(s.r.prog.SSA.Pkg, object.Type(), name); method != nil {
+							callees = append(callees, method)
+						}
+					}
+					for _, callee := range callees {
+						inner, ok := s.enter(call, callee)
+						for _, b := range callee.Blocks {
+							if ret, isReturn := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && isReturn {
+								for i := range ret.Results {
+									visit(engine.ReturnedValue(ret, i), inner)
+								}
+							}
+						}
+					}
+					return true
+				})
 			}
 			load, ok := part.(*ssa.UnOp)
 			if !ok || loadedPlace(load) == nil {
