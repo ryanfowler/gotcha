@@ -34,6 +34,8 @@ const (
 	waits                      // for all the goroutines of a group
 	locks
 	unlocks
+	// unknown is a call that the search cannot follow. It possibly makes a signal for each wait.
+	unknown
 )
 
 // answers has the operation that lets a goroutine continue after its wait.
@@ -64,10 +66,12 @@ type signals struct {
 	prog  *engine.Program
 	pkg   *ssa.Package
 	known map[*ssa.Function][]signal
+	// holds tells whether a value of a type can lead to a signal; see canHold.
+	holds map[types.Type]bool
 }
 
 func newSignals(prog *engine.Program, pkg *ssa.Package) *signals {
-	return &signals{prog: prog, pkg: pkg, known: make(map[*ssa.Function][]signal)}
+	return &signals{prog: prog, pkg: pkg, known: make(map[*ssa.Function][]signal), holds: make(map[types.Type]bool)}
 }
 
 // ordered reports whether two runs of fn possibly start their goroutines with the instruction at so that they never run at the same time.
@@ -81,7 +85,15 @@ func (s *signals) ordered(fn *ssa.Function, at ssa.CallInstruction, held lockset
 	if len(gives) == 0 {
 		return false
 	}
+	mayHold := held.MayHold()
 	frees := func(instr ssa.Instruction) bool { return freesAll(instr, held) }
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if call, ok := instr.(*ssa.Call); ok && s.locksElse(call) && engine.MayPrecede(call, at, nil) {
+				mayHold = true
+			}
+		}
+	}
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			if _, starts := instr.(*ssa.Go); starts || instr == at {
@@ -92,13 +104,50 @@ func (s *signals) ordered(fn *ssa.Function, at ssa.CallInstruction, held lockset
 				if !w.isFor(gives) {
 					continue
 				}
-				if w.made.object == nil && !deferred && engine.MayPrecede(instr, at, nil) {
+				if w.made.object == nil && !deferred && engine.MayPrecede(instr, at, nil) && (w.kind != locks || handsOver(instr, at)) {
 					return true
 				}
-				if held.MayHold() && (deferred || engine.Reaches(at, instr, frees, nil)) {
+				if mayHold && (deferred || engine.Reaches(at, instr, frees, nil)) {
 					return true
 				}
 			}
+		}
+	}
+	return false
+}
+
+// handsOver reports whether the lock that instr takes possibly is still held when the function of at ends, so that the goroutine that at
+// starts must release it.
+func handsOver(instr ssa.Instruction, at ssa.CallInstruction) bool {
+	lock, ok := instr.(*ssa.Call)
+	if !ok {
+		return true
+	}
+	if _, ok = mutexOp(lock.Common()); !ok {
+		return true
+	}
+	key, ok := engine.ResolveLockKey(lock.Call.Args[0], nil)
+	if !ok {
+		return true
+	}
+	frees := func(instr ssa.Instruction) bool {
+		call, ok := instr.(ssa.CallInstruction)
+		if !ok {
+			return false
+		}
+		op, ok := mutexOp(call.Common())
+		if !ok || op.Acquire {
+			return false
+		}
+		freed, ok := engine.ResolveLockKey(call.Common().Args[0], nil)
+		return ok && freed == key
+	}
+	if !engine.Reaches(lock, at, frees, nil) {
+		return false
+	}
+	for _, b := range at.Parent().Blocks {
+		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && engine.Reaches(at, ret, frees, nil) {
+			return true
 		}
 	}
 	return false
@@ -121,7 +170,7 @@ func freesAll(instr ssa.Instruction, held lockset.Held) bool {
 // isFor reports whether w is a wait, possibly for one of the signals.
 func (w signal) isFor(gives []signal) bool {
 	answer, waits := answers[w.kind]
-	return waits && slices.ContainsFunc(gives, func(g signal) bool { return g.kind == answer && w.meets(g) })
+	return waits && slices.ContainsFunc(gives, func(g signal) bool { return g.kind == unknown || g.kind == answer && w.meets(g) })
 }
 
 // meets reports whether two operations possibly have the same object.
@@ -135,15 +184,17 @@ func (w signal) meets(o signal) bool {
 	return true
 }
 
+// follows reports whether of knows the operations of fn.
+func (s *signals) follows(fn *ssa.Function) bool {
+	return fn != nil && fn.Pkg == s.pkg && len(fn.Blocks) > 0
+}
+
 // of returns the operations of fn, and of the functions of the package that it calls or starts.
 func (s *signals) of(fn *ssa.Function) []signal {
-	if fn == nil || fn.Pkg != s.pkg {
-		return nil
-	}
 	if known, ok := s.known[fn]; ok {
 		return known
 	}
-	s.known[fn] = nil // for a recursive function
+	s.known[fn] = []signal{{kind: unknown}} // for a recursive function
 	var out []signal
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
@@ -160,21 +211,114 @@ func (s *signals) of(fn *ssa.Function) []signal {
 
 // at returns the operations that instr makes, also in the functions that it calls or starts.
 func (s *signals) at(instr ssa.Instruction) []signal {
-	out := s.direct(instr)
+	out, known := s.direct(instr)
 	call, ok := instr.(ssa.CallInstruction)
 	if !ok {
 		return out
 	}
 	common := call.Common()
-	for _, arg := range common.Args {
-		if fn := engine.FunctionOf(engine.Origin(arg)); fn != nil {
-			out = append(out, translate(s.of(declaredMethod(fn)), fn, nil, call)...)
-		}
+	callee := engine.Declared(common.StaticCallee())
+	if callee == nil && !common.IsInvoke() {
+		callee = engine.FunctionOf(engine.Origin(common.Value))
 	}
-	if callee := common.StaticCallee(); callee != nil {
+	if s.follows(callee) {
+		known = true
 		out = append(out, translate(s.of(callee), callee, common.Args, call)...)
 	}
+	known = known || callee != nil && !slices.ContainsFunc(common.Args, s.canHoldSignal)
+	for _, arg := range common.Args {
+		if fn := s.functionOf(arg); fn != nil {
+			out = append(out, translate(s.of(fn), fn, nil, call)...)
+		}
+	}
+	if s.locksElse(call) {
+		out = append(out, signal{kind: locks})
+	}
+	if !known {
+		out = append(out, signal{kind: unknown})
+	}
 	return out
+}
+
+// functionOf returns the function of the package that the argument arg names, or nil.
+func (s *signals) functionOf(arg ssa.Value) *ssa.Function {
+	if fn := engine.FunctionOf(engine.Origin(arg)); fn != nil {
+		if fn = declaredMethod(fn); s.follows(fn) {
+			return fn
+		}
+	}
+	return nil
+}
+
+// locksElse reports whether call possibly takes a lock that is not a mutex of package sync, such as a sync.Locker or a semaphore.
+func (s *signals) locksElse(call ssa.CallInstruction) bool {
+	common := call.Common()
+	_, known := s.direct(call)
+	return !known && !s.follows(engine.Declared(common.StaticCallee())) && engine.WorksAsLock(common)
+}
+
+// canHoldSignal reports whether a function that gets the argument arg can make a signal with it. A function that at follows does not
+// count.
+func (s *signals) canHoldSignal(arg ssa.Value) bool {
+	if s.functionOf(arg) != nil {
+		return false
+	}
+	switch x := arg.(type) {
+	case *ssa.Const:
+		return false
+	case *ssa.MakeInterface:
+		return s.canHoldSignal(x.X)
+	case *ssa.Slice: // the other arguments of a function such as log.Print
+		if list, ok := x.X.(*ssa.Alloc); ok {
+			return slices.ContainsFunc(*list.Referrers(), func(ref ssa.Instruction) bool {
+				element, ok := ref.(*ssa.IndexAddr)
+				return ok && slices.ContainsFunc(*element.Referrers(), func(ref ssa.Instruction) bool {
+					store, ok := ref.(*ssa.Store)
+					return !ok || s.canHoldSignal(store.Val)
+				})
+			})
+		}
+	}
+	return s.canHold(arg.Type())
+}
+
+// canHold reports whether a value of the type t can lead to a channel, a lock, a group, or a function.
+func (s *signals) canHold(t types.Type) bool {
+	found, ok := s.holds[t]
+	if !ok {
+		found = leadsToSignal(t, make(map[types.Type]bool))
+		s.holds[t] = found
+	}
+	return found
+}
+
+func leadsToSignal(t types.Type, seen map[types.Type]bool) bool {
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+	if named, ok := types.Unalias(t).(*types.Named); ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "sync" {
+		return true
+	}
+	switch x := t.Underlying().(type) {
+	case *types.Chan, *types.Signature, *types.Interface:
+		return true
+	case *types.Pointer:
+		return leadsToSignal(x.Elem(), seen)
+	case *types.Slice:
+		return leadsToSignal(x.Elem(), seen)
+	case *types.Array:
+		return leadsToSignal(x.Elem(), seen)
+	case *types.Map:
+		return leadsToSignal(x.Key(), seen) || leadsToSignal(x.Elem(), seen)
+	case *types.Struct:
+		for field := range x.Fields() {
+			if leadsToSignal(field.Type(), seen) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // translate returns the operations of callee as the function of call sees them, which passes args.
@@ -194,9 +338,8 @@ func translate(ops []signal, callee *ssa.Function, args []ssa.Value, call ssa.Ca
 	return out
 }
 
-// direct returns the operations of instr itself.
-func (s *signals) direct(instr ssa.Instruction) []signal {
-	var out []signal
+// direct returns the operations of instr itself. known is true if instr is a call that has no other operations.
+func (s *signals) direct(instr ssa.Instruction) (out []signal, known bool) {
 	add := func(kind signalKind, v ssa.Value) {
 		op := nameSignal(v)
 		op.kind = kind
@@ -233,15 +376,15 @@ func (s *signals) direct(instr ssa.Instruction) []signal {
 			if b.Name() == "close" {
 				add(sends, common.Args[0])
 			}
-			return out
+			return out, true
 		}
 		callee := common.StaticCallee()
 		if callee == nil || len(common.Args) == 0 {
-			return nil
+			return nil, false
 		}
 		op, isMutex := mutexOp(common)
+		known = true
 		switch {
-		case isMutex && op.Shared: // readers do not wait for each other
 		case isMutex && op.Acquire:
 			add(locks, common.Args[0])
 		case isMutex:
@@ -252,9 +395,12 @@ func (s *signals) direct(instr ssa.Instruction) []signal {
 			add(waits, common.Args[0])
 		case engine.SSAFuncIs(callee, "(*sync.WaitGroup).Done"), engine.StartsOnce(x):
 			add(finishes, common.Args[0])
+			known = !engine.StartsArgument(callee) || s.functionOf(common.Args[len(common.Args)-1]) != nil
+		default:
+			known = false
 		}
 	}
-	return out
+	return out, known
 }
 
 // takenBefore reports whether the function of unlock surely took this lock itself, so that it does not release the lock of another
@@ -264,13 +410,14 @@ func takenBefore(unlock ssa.CallInstruction) bool {
 	if !ok {
 		return false
 	}
+	released, _ := mutexOp(unlock.Common())
 	for _, b := range unlock.Parent().Blocks {
 		for _, instr := range b.Instrs {
 			call, ok := instr.(*ssa.Call)
 			if !ok {
 				continue
 			}
-			if op, ok := mutexOp(call.Common()); ok && op.Acquire && !op.Shared && engine.Dominates(call, unlock) {
+			if op, ok := mutexOp(call.Common()); ok && op.Acquire && op.Shared == released.Shared && engine.Dominates(call, unlock) {
 				if taken, ok := engine.ResolveLockKey(call.Call.Args[0], nil); ok && taken == key {
 					return true
 				}
@@ -308,6 +455,9 @@ func nameSignal(v ssa.Value) signal {
 	}
 	if ch, ok := v.Type().Underlying().(*types.Chan); ok {
 		op.place = types.TypeString(ch.Elem(), nil)
+		if fn := v.Parent(); fn != nil && engine.Frame(fn).TypeParams().Len() > 0 {
+			op.place = nil // the callers know the type
+		}
 	}
 	return op
 }
