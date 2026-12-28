@@ -77,7 +77,7 @@ func (s *summarizer) opposed() map[string][]opposite {
 			for _, b := range inOrder[:i] {
 				for _, holds := range [][2]bool{{true, true}, {true, false}, {false, true}, {false, false}} {
 					pair := opposite{side(a, holds[0]), side(b, holds[1])}
-					if needed[pair[0]] && needed[pair[1]] && s.outcomes.MayExclude(a, holds[0], b, holds[1]) {
+					if needed[pair[0]] && needed[pair[1]] && s.outcomes.MayExclude(a.Cond, holds[0], b.Cond, holds[1]) {
 						all[id] = append(all[id], pair)
 					}
 				}

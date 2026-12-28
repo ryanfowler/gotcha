@@ -106,35 +106,27 @@ func checkStuckReceiver(c *inspect.Checker, fn *ssa.Function, ch *ssa.MakeChan) 
 	if slices.ContainsFunc(ends, before) || slices.ContainsFunc(ends, loops) || hasCorrelatedCondition(r.start, ends, nil) {
 		return
 	}
-	stop := func(instr ssa.Instruction) bool {
-		return slices.Contains(ends, instr)
-	}
-	blocked := func(from, to *ssa.BasicBlock) bool {
-		return slices.Contains(ended, inspect.Edge{from, to})
-	}
-	for _, b := range fn.Blocks {
-		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !ok || inspect.UnreachableBlock(b) || !returnsAfter(c, r.start, ret, stop, blocked) {
-			continue
-		}
-		where := ""
-		evidence := []report.Evidence{
-			{Pos: ch.Pos(), Label: "channel created here"},
-			{Pos: r.start.Pos(), Label: "goroutine started here"},
-			{Pos: r.waitPos(), Label: "goroutine waits " + wait + " the channel here", Kind: report.StepConflict},
-		}
-		if ret.Pos().IsValid() {
-			where = " at " + c.At(ret.Pos())
-			evidence = append(evidence, report.Evidence{Pos: ret.Pos(), Label: "caller can return here without " + need, Kind: report.StepConflict})
-		}
-		f := c.Emit(fn, report.RuleGoroutineLeak, r.waitPos(), "goroutine-leak",
-			"goroutine leaks on a channel receive",
-			fmt.Sprintf("goroutine started at %s waits forever %s the channel created at %s if the caller returns%s without %s; %s",
-				c.At(r.start.Pos()), wait, c.At(ch.Pos()), where, need, fix),
-			evidence)
-		doubtReturn(c, f, r.start, r.wait(), stop, blocked)
+	left := leavesWaiting(c, fn, r.start, r.wait(),
+		func(instr ssa.Instruction) bool { return slices.Contains(ends, instr) },
+		func(from, to *ssa.BasicBlock) bool { return slices.Contains(ended, inspect.Edge{from, to}) })
+	if left == nil {
 		return
 	}
+	where := ""
+	evidence := []report.Evidence{
+		{Pos: ch.Pos(), Label: "channel created here"},
+		{Pos: r.start.Pos(), Label: "goroutine started here"},
+		{Pos: r.waitPos(), Label: "goroutine waits " + wait + " the channel here", Kind: report.StepConflict},
+	}
+	if pos := left.ret.Pos(); pos.IsValid() {
+		where = " at " + c.At(pos)
+		evidence = append(evidence, report.Evidence{Pos: pos, Label: "caller can return here without " + need, Kind: report.StepConflict})
+	}
+	left.addDoubts(c, c.Emit(fn, report.RuleGoroutineLeak, r.waitPos(), "goroutine-leak",
+		"goroutine leaks on a channel receive",
+		fmt.Sprintf("goroutine started at %s waits forever %s the channel created at %s if the caller returns%s without %s; %s",
+			c.At(r.start.Pos()), wait, c.At(ch.Pos()), where, need, fix),
+		evidence))
 }
 
 type altChan struct {
@@ -378,16 +370,6 @@ func (u *feed) start(start *ssa.Go, fn *ssa.Function, ch ssa.Value) {
 				alts = append(alts, altChan{ch: alt, exits: exits})
 			}
 		}
-		for _, b := range fn.Blocks {
-			ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-			if !ok || inspect.UnreachableBlock(b) {
-				continue
-			}
-			if !engine.Dominates(sel, ret) {
-				u.escapes = true
-				return
-			}
-		}
 		u.receivers = append(u.receivers, receiver{
 			start:      start,
 			sel:        sel,
@@ -415,11 +397,8 @@ func (u *feed) start(start *ssa.Go, fn *ssa.Function, ch ssa.Value) {
 		if !ok || inspect.UnreachableBlock(b) {
 			continue
 		}
-		// The goroutine can stop without the receive, or on a value.
-		if !engine.Dominates(r.receive, ret) || loops && engine.Reaches(r.receive, ret, inspect.Never, onlyOpen) {
-			u.escapes = true
-			return
-		}
+		// The goroutine can stop on a value.
+		r.untilClose = r.untilClose && !engine.Reaches(r.receive, ret, inspect.Never, onlyOpen)
 	}
 	u.receivers = append(u.receivers, r)
 }

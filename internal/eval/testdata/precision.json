@@ -734,6 +734,14 @@
         "symbol": "dataItems2JSONFile",
         "code": "destFile := fmt.Sprintf(\"%v_%v.json\", namePrefix, time.Now().Format(dateFormat))",
         "why": "The layout dateFormat has a literal Z, but time.Now gives a local time. The name of the result file then says a wrong time in UTC on a computer in a different time zone."
+      },
+      {
+        "rule": "goroutine-leak",
+        "file": "test/e2e/kubectl/portforward.go",
+        "symbol": "goroutine-leak",
+        "code": "errorChan <- err",
+        "why": "The loop continues after a failure, so the goroutine can send a second error. The function receives at most one, and receives none if the timer expires first.",
+        "proven": true
       }
     ]
   },
@@ -1852,6 +1860,22 @@
         "symbol": "(*derpProber).probeQueuingDelay:derpProber.lastDERPMap",
         "code": "return derpProbeQueuingDelay(ctx, d.lastDERPMap, fromN, toN, packetsPerSecond, packetTimeout, &packetsDropped, qdh, meshKey)",
         "why": "probeMapFn (derp.go:184) runs as its own prober probe and calls updateMap, which writes lastDERPMap under the mutex at derp.go:602. The queuing-delay probe runs on a separate prober goroutine and reads d.lastDERPMap at derp.go:361 after getNodePair unlocks, so a map refresh can race the read."
+      },
+      {
+        "rule": "goroutine-leak",
+        "file": "cmd/k8s-proxy/k8s-proxy.go",
+        "symbol": "goroutine-leak",
+        "code": "errChan <- err",
+        "why": "If the context ends, the function calls Shutdown and returns. ListenAndServe then gives http.ErrServerClosed, the goroutine sends it, and no code receives.",
+        "proven": true
+      },
+      {
+        "rule": "goroutine-leak",
+        "file": "k8s-operator/api-proxy/proxy.go",
+        "symbol": "goroutine-leak",
+        "code": "errs <- fmt.Errorf(\"error serving: %w\", err)",
+        "why": "If the server fails when the context ends, the select statement can take the case of the context. The function returns, and no code receives the error.",
+        "proven": true
       }
     ]
   },
@@ -2280,6 +2304,22 @@
         "symbol": "(*CertificateCounter).IncrementTotalCertificatesCount",
         "code": "c.possibleDoubleCountedSerials = append(c.possibleDoubleCountedSerials, newSerial)",
         "why": "Before the first count is complete, each request that issues a certificate appends to the slice without a lock. Two requests can lose a serial number."
+      },
+      {
+        "rule": "goroutine-leak",
+        "file": "physical/dynamodb/dynamodb.go",
+        "symbol": "goroutine-leak",
+        "code": "errors <- err",
+        "why": "If stopCh closes while updateItem runs, Lock returns. If updateItem then gives an error, the goroutine sends it and no code receives.",
+        "proven": true
+      },
+      {
+        "rule": "goroutine-leak",
+        "file": "physical/postgresql/postgresql.go",
+        "symbol": "goroutine-leak",
+        "code": "errors <- err",
+        "why": "If stopCh closes while writeItem runs, Lock returns. If writeItem then gives an error, the goroutine sends it and no code receives.",
+        "proven": true
       }
     ]
   },

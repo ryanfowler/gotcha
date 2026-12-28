@@ -98,6 +98,22 @@ func Parameter(ctx context.Context) {
 	}
 }
 
+func ReturnOnValue(fail bool) error {
+	jobs := make(chan int)
+	go func() {
+		for j := range jobs { // want "waits forever for the channel .* without a send or a close"
+			if j == 0 {
+				return
+			}
+		}
+	}()
+	if fail {
+		return errFail
+	}
+	close(jobs)
+	return nil
+}
+
 // --- Negatives ---
 
 func SafeDeferClose(fail bool) error {
@@ -125,22 +141,6 @@ func SafeDeferClosure(fail bool) error {
 	if fail {
 		return errFail
 	}
-	return nil
-}
-
-func SafeReturnOnValue(fail bool) error {
-	jobs := make(chan int)
-	go func() {
-		for j := range jobs {
-			if j == 0 {
-				return
-			}
-		}
-	}()
-	if fail {
-		return errFail
-	}
-	close(jobs)
 	return nil
 }
 
