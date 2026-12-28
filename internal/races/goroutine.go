@@ -326,8 +326,8 @@ func (c *checker) checkGoroutines(s *summary) {
 					why := c.racesWithOther(s, g, x, h, y, i == j)
 					c.meter.pair(x, y, why)
 					if why == racy {
-						if lockBetween(g, x, h, y) {
-							assumes = append(assumes, "No goroutine waits for a lock that the other one releases.")
+						if c.lockBetween(g, x, h, y) {
+							assumes = append(assumes, "No goroutine waits for a lock until the other one makes its access.")
 						}
 						assumeNoWait(nil, x.steps, y.steps, "the other goroutine")
 						assumeNoWait(nil, y.steps, x.steps, "the other goroutine")

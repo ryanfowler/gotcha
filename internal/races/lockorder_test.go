@@ -31,6 +31,29 @@ var flag bool
 
 func coin() bool { return flag }
 
+func acquire(mu *sync.Mutex, i int) {
+	if i > 0 {
+		acquireToo(mu, i-1)
+	} else {
+		mu.Lock()
+	}
+}
+
+func acquireToo(mu *sync.Mutex, i int) {
+	if i > 0 {
+		acquire(mu, i-1)
+	} else {
+		mu.Lock()
+	}
+}
+
+func release(mu *sync.Mutex) { mu.Unlock() }
+
+func (t *T) section() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+}
+
 `
 	cases := []struct{ name, confidence, code string }{
 		// The caller holds the lock until after the write, and the goroutine waits for it.
@@ -596,6 +619,27 @@ func Start(s *S) { s.Start() }`},
 	local("handoverlate", report.ConfidenceProven, "mu.Lock(); other.Lock(); go func() { defer mu.Unlock(); n = 1 }(); use(n); mu.Lock()")
 
 	local("methodvalue", report.ConfidenceProven, "mu.Lock(); lock := mu.Lock; go func() { mu.Unlock(); n = 1 }(); lock(); use(n); mu.Unlock()")
+	// The lock is behind a sync.Locker, a method value, or a function.
+	const locker, value = "var l sync.Locker = &mu; l.Lock(); ", "lock, unlock := mu.Lock, mu.Unlock; lock(); "
+	local("locker", report.ConfidenceLikely, locker+"go func() { defer l.Unlock(); n = 1 }(); l.Lock(); use(n)")
+	local("lockertwo", report.ConfidenceLikely, locker+"go func() { defer l.Unlock(); n = 1 }(); go func() { l.Lock(); use(n) }()")
+	local("lockerfirst", report.ConfidenceProven, locker+"go func() { l.Unlock(); n = 1 }(); l.Lock(); use(n)")
+	local("value", report.ConfidenceLikely, value+"go func() { defer unlock(); n = 1 }(); lock(); use(n)")
+	local("valuetwo", report.ConfidenceLikely, value+"go func() { defer unlock(); n = 1 }(); go func() { mu.Lock(); use(n) }()")
+	local("named", report.ConfidenceLikely, "acquire(&mu, 2); go func() { n = 1; release(&mu) }(); acquire(&mu, 2); use(n)")
+	local("namedtwo", report.ConfidenceLikely, "mu.Lock(); go func() { n = 1; release(&mu) }(); go func() { acquireToo(&mu, 1); use(n); release(&mu) }()")
+	local("namedfirst", report.ConfidenceProven, "acquire(&mu, 2); go func() { release(&mu); n = 1 }(); acquire(&mu, 2); use(n)")
+	local("namedstarter", report.ConfidenceProven, "acquire(&mu, 2); release(&mu); go func() { n = 1 }(); acquire(&mu, 2); use(n)")
+	local("section", report.ConfidenceLikely, "_, _ = &mu, n; var t T; t.mu.Lock(); go func() { t.n = 1; t.mu.Unlock() }(); t.section(); use(t.n)")
+	local("sectionfree", report.ConfidenceProven, "_, _ = &mu, n; var t T; t.section(); go func() { t.n = 1 }(); t.section(); use(t.n)")
+	local("argument", report.ConfidenceLikely, "mu.Lock(); go func() { n = 1; func(m *sync.Mutex) { m.Unlock() }(&mu) }(); mu.Lock(); use(n)")
+	// The starter releases the lock at its end, but only after its access.
+	local("deferstarter", report.ConfidenceLikely, "mu.Lock(); defer mu.Unlock(); go func() { n = 1; mu.Unlock() }(); mu.Lock(); use(n)")
+	local("defertwo", report.ConfidenceProven, "mu.Lock(); defer mu.Unlock(); go func() { n = 1 }(); "+section)
+	// A third goroutine releases the lock.
+	local("third", report.ConfidenceProven, "mu.Lock(); go func() { n = 1 }(); go func() { mu.Unlock() }(); mu.Lock(); use(n)")
+	local("thirdwaits", report.ConfidenceLikely,
+		"ch := make(chan int); mu.Lock(); go func() { n = 1; ch <- 1 }(); go func() { <-ch; mu.Unlock() }(); mu.Lock(); use(n)")
 	// The literals call each other.
 	const mutual = `var f, g func(int)
 	f = func(i int) { if i > 0 { g(i - 1) } }
@@ -621,6 +665,13 @@ func Start(s *S) { s.Start() }`},
 	}
 	cases = append(cases, struct{ name, confidence, code string }{"wide", report.ConfidenceLikely,
 		wide + "func (t *T) Run() { t.mu.Lock(); defer t.mu.Unlock(); t.step24() }"})
+	// The functions take 2^25 different locks.
+	tree := "type Tree struct { a, b *Tree; mu sync.Mutex; n int }\nfunc visit0(t *Tree) { t.mu.Lock(); t.mu.Unlock() }\n"
+	for i := range 25 {
+		tree += strings.NewReplacer("I", strconv.Itoa(i), "J", strconv.Itoa(i+1)).Replace("func visitJ(t *Tree) { visitI(t.a); visitI(t.b) }\n")
+	}
+	cases = append(cases, struct{ name, confidence, code string }{"tree", report.ConfidenceLikely,
+		tree + "func Run(t *Tree) { t.mu.Lock(); go func() { t.n = 1 }(); visit25(t); use(t.n) }"})
 
 	files, want, pkgs := make(map[string]string), make(map[string]string), make([]string, 0, len(cases))
 	for _, test := range cases {
