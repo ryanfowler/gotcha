@@ -2050,6 +2050,20 @@ all proof tests and for 49 projects with 769 findings, of which 131 are proven.
 The study also found two searches that did not end, and a function that can fail as a proof for a function that can succeed. Both are
 corrected.
 
+## New race rules and corrected proofs
+
+The work of 2026-12-28 follows a study of 57 real races. The rule for it: a new race rule is off by default until at least half of its
+findings in a new sample are real.
+
+- `request-race`: a call that the search cannot follow, such as a function field, a `sync.Locker`, or a `context.CancelFunc`, is now a
+  possible signal or a possible wait. Six correct programs lose a false `proven` finding. In 25 projects, no proof changes.
+- `contract-race` finds a `net.Conn` or an `http.RoundTripper` whose methods change a field without a lock. It finds 2 of the 57 races. In
+  145 packages of 10 new projects and their dependencies, all 8 findings break the contract, but only 2 are clearly a race in real use. One
+  more is not clear. It is off by default.
+- `possible-write-under-rlock` finds a write with only a read lock if the callers are not known, or if the write changes an element. It
+  finds 2 of the 57 races. The 3 findings in 13 projects are real, but the forms of the rule come from these projects. In 12 other projects
+  and 366 packages of dependencies, 1 of 2 defects is real. It is off by default.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this
