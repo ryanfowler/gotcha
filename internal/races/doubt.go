@@ -247,14 +247,51 @@ func (c *checker) doubtOfSteps(start, other ssa.Instruction, anyOrder bool, loc 
 	if c.outcomes == nil {
 		return nil
 	}
-	firstUse := c.testsFirstUse(loc)
-	d, found := c.doubtOfWay(start, other, firstUse)
+	free := c.testsFirstUse(loc)
+	if start == other {
+		// The number of iterations of for range n is not a doubt, as for i := 0; i < n; i++.
+		free = func(branch *ssa.If, holds bool) bool {
+			return holds && branch.Block().Succs[0].Comment == "rangeint.body"
+		}
+	}
+	d, found := c.doubtOfWay(start, other, free)
 	if _, isDefer := other.(*ssa.Defer); !found && (anyOrder || isDefer) {
-		d, found = c.doubtOfWay(other, start, firstUse)
+		d, found = c.doubtOfWay(other, start, free)
 	}
 	if !found {
 		return noRun
 	}
+	if d == nil && start == other {
+		return doubtOfRepeat(start)
+	}
+	return d
+}
+
+// doubtOfRepeat returns the doubt that the statement start runs again in a later iteration, or nil. The iteration that runs it can change
+// the condition around it:
+//
+//	for _, item := range items {
+//		if !s.started {
+//			s.started = true
+//			go s.run()
+//		}
+//	}
+func doubtOfRepeat(start ssa.Instruction) (d *doubt) {
+	reads := func(v, variable ssa.Value) bool {
+		return engine.AnyInstr(start.Parent(), func(instr ssa.Instruction) bool {
+			load, ok := instr.(*ssa.UnOp)
+			return ok && isLoad(load) && sameCell(load.X, variable) && dependsOn(v, load)
+		})
+	}
+	engine.Conditions(start, func(branch *ssa.If, holds bool) {
+		if d == nil && engine.AnyInstr(start.Parent(), func(instr ssa.Instruction) bool {
+			store, ok := instr.(*ssa.Store)
+			return ok && (engine.Dominates(start, store) || engine.Dominates(branch, store) && engine.Dominates(store, start)) &&
+				reads(branch.Cond, store.Addr) && !reads(store.Val, store.Addr) // a counter gives the condition different values
+		}) {
+			d = &doubt{&outcome.Open{Branch: branch, Holds: holds}}
+		}
+	})
 	return d
 }
 
@@ -276,11 +313,14 @@ func (c *checker) isDead(instr ssa.Instruction) bool {
 	return !found
 }
 
-// inVariable reports whether the memory at loc is a part of a variable of fn. Memory behind a pointer or in a slice is not:
-// it can be from outside.
+// inVariable reports whether the memory at loc is a part of a variable of fn, or a channel that fn makes. Memory behind a pointer or in a
+// slice is not: it can be from outside.
 func inVariable(loc engine.Location, fn *ssa.Function) bool {
-	alloc, ok := loc.Root.(*ssa.Alloc)
-	return ok && alloc.Parent() == fn && !strings.ContainsAny(loc.Path, "*[")
+	switch loc.Root.(type) {
+	case *ssa.Alloc, *ssa.MakeChan:
+		return loc.Root.Parent() == fn && !strings.ContainsAny(loc.Path, "*[")
+	}
+	return false
 }
 
 // step returns the instruction of the function that decides if the access runs: a defer statement for an access at the end

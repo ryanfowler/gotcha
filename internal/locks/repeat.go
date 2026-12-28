@@ -78,7 +78,7 @@ func (ds *deadlockState) locksAgain(fi *lockset.FuncInfo, repeat *lockset.LoopRe
 		return false
 	}
 	return !ds.isHandoffLock(fi.Fn, acq.Key) && !ds.hasReassignedLink(acq.Recv) &&
-		!leavesNext(repeat, body) && !releasedElsewhere(fi, acq)
+		!ds.leavesNext(repeat, body) && !releasedElsewhere(fi, acq)
 }
 
 // leavesNext reports whether the iteration after repeat possibly always leaves the loop: the loop
@@ -89,7 +89,7 @@ func (ds *deadlockState) locksAgain(fi *lockset.FuncInfo, repeat *lockset.LoopRe
 //		mu.Lock()
 //		done = true
 //	}
-func leavesNext(repeat *lockset.LoopRepeat, body map[*ssa.BasicBlock]bool) bool {
+func (ds *deadlockState) leavesNext(repeat *lockset.LoopRepeat, body map[*ssa.BasicBlock]bool) bool {
 	for b := range body {
 		if len(b.Instrs) == 0 {
 			continue
@@ -98,7 +98,7 @@ func leavesNext(repeat *lockset.LoopRepeat, body map[*ssa.BasicBlock]bool) bool 
 		if !ok || body[b.Succs[0]] && body[b.Succs[1]] {
 			continue
 		}
-		if endsAfterFirst(branch, repeat, body) || isState(branch.Cond, repeat, body) {
+		if ds.endsAfterFirst(branch, repeat, body) || isState(branch.Cond, repeat, body) {
 			return true
 		}
 	}
@@ -173,8 +173,9 @@ func setsField(repeat *lockset.LoopRepeat, body map[*ssa.BasicBlock]bool, addr s
 }
 
 // endsAfterFirst reports whether branch, a condition of the loop of repeat, leaves the loop after its first iteration, as in
-// for i := 0; i < 1; i++, and in a loop over an array with one element. Only constants show this.
-func endsAfterFirst(branch *ssa.If, repeat *lockset.LoopRepeat, body map[*ssa.BasicBlock]bool) bool {
+// for i := 0; i < 1; i++, and in a loop over an array with one element. Only constants show this, also as the argument of
+// each call.
+func (ds *deadlockState) endsAfterFirst(branch *ssa.If, repeat *lockset.LoopRepeat, body map[*ssa.BasicBlock]bool) bool {
 	cond, ok := branch.Cond.(*ssa.BinOp)
 	if !ok || branch.Block() != repeat.Header && branch.Block() != repeat.Back {
 		return false
@@ -188,6 +189,18 @@ func endsAfterFirst(branch *ssa.If, repeat *lockset.LoopRepeat, body map[*ssa.Ba
 		case *ssa.Const:
 			if x.Value != nil && x.Value.Kind() == constant.Int {
 				return x.Value
+			}
+		case *ssa.Parameter:
+			args, known := ds.r.prog.ValuesOf(x)
+			if !known || len(args) == 0 {
+				return nil
+			}
+			first, ok := args[0].(*ssa.Const)
+			if ok && first.Value != nil && !slices.ContainsFunc(args, func(arg ssa.Value) bool {
+				other, ok := arg.(*ssa.Const)
+				return !ok || other.Value == nil || !constant.Compare(other.Value, token.EQL, first.Value)
+			}) {
+				return valueOf(first, second)
 			}
 		case *ssa.Phi:
 			if x.Block() != repeat.Header || entry < 0 {

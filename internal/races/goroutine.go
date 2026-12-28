@@ -175,8 +175,8 @@ func (c *checker) checkGoroutines(s *summary) {
 	}
 	besideOther := func(i, j int, x, y access) {
 		g, h := s.spawns[i], s.spawns[j]
-		if start, second = nil, nil; i != j {
-			start, second = g.at, h.at
+		if start, second = nil, nil; i != j || !g.how.several() {
+			start, second = g.at, h.at // for one statement in a loop, both are the same
 		}
 		// Report at a write: that is the access to change.
 		if y.write {
