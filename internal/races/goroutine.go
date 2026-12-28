@@ -191,20 +191,12 @@ func (c *checker) checkGoroutines(s *summary) {
 			assumes = append(assumes, assume)
 		}
 	}
-	// checkNames reports a pair that is silent because of an order, if the names of the objects show that there is none.
-	checkNames := func(why silence, x, y access, races func() (bool, []string), report func()) {
-		if why != silentJoin && why != silentWait || x.use != useMemory || !c.cfg.enabled(unrelated) {
-			return
+	var silent []silentPair
+	// noteSilent keeps a pair that is silent because of an order. The names of the objects can show that there is none.
+	noteSilent := func(why silence, use use, pair silentPair) {
+		if (why == silentJoin || why == silentWait) && use == useMemory && c.cfg.enabled(unrelated) {
+			silent = append(silent, pair)
 		}
-		c.undecidedPairs = append(c.undecidedPairs, func() {
-			if done.has(x, y) {
-				return
-			}
-			if found, why := races(); found {
-				memoryRule, assumes = unrelated, why
-				report()
-			}
-		})
 	}
 	starter := accessIndex{accesses: self}
 	// live holds, for each goroutine, the accesses that can be evidence.
@@ -227,7 +219,7 @@ func (c *checker) checkGoroutines(s *summary) {
 					y.loc, x.verb(), c.at(x.pos)), evidence)
 			}
 		}
-		for _, x := range live[i].accesses {
+		for xi, x := range live[i].accesses {
 			for _, other := range starter.partners(&x) {
 				y := *other
 				if c.storedTimer(g, y) != nil {
@@ -283,7 +275,7 @@ func (c *checker) checkGoroutines(s *summary) {
 					besideStarter(g, x, y)
 				}
 				assumes = nil
-				checkNames(why, x, y, func() (bool, []string) { return c.starterRacesByName(s, g, x, y) }, func() { besideStarter(g, x, y) })
+				noteSilent(why, x.use, silentPair{&live[i].accesses[xi], other, i, -1})
 			}
 		}
 	}
@@ -310,7 +302,7 @@ func (c *checker) checkGoroutines(s *summary) {
 				// one ServeMux serves both.
 				continue
 			}
-			for _, x := range live[i].accesses {
+			for xi, x := range live[i].accesses {
 				if x.use == useWaitGroup || x.use == useWaitGroupDone {
 					continue
 				}
@@ -334,11 +326,38 @@ func (c *checker) checkGoroutines(s *summary) {
 						besideOther(i, j, x, y)
 					}
 					assumes = nil
-					checkNames(why, x, y, func() (bool, []string) { return c.othersRaceByName(s, g, x, h, y, i == j) }, func() { besideOther(i, j, x, y) })
+					noteSilent(why, x.use, silentPair{&live[i].accesses[xi], other, i, j})
 				}
 			}
 		}
 	}
+	if len(silent) == 0 {
+		return
+	}
+	c.undecidedPairs = append(c.undecidedPairs, func() {
+		memoryRule = unrelated
+		for _, p := range silent {
+			x, y, _ := conflict(*p.x, *p.y)
+			if done.has(x, y) {
+				continue
+			}
+			var races bool
+			if g := &s.spawns[p.g]; p.h < 0 {
+				if races, assumes = c.starterRacesByName(s, g, x, y); races {
+					besideStarter(*g, x, y)
+				}
+			} else if races, assumes = c.othersRaceByName(s, g, x, &s.spawns[p.h], y, p.g == p.h); races {
+				besideOther(p.g, p.h, x, y)
+			}
+		}
+	})
+}
+
+// silentPair is two accesses of the goroutines with the numbers g and h. h is -1 if the function that starts g makes the access y. A
+// package can have millions of them, thus it does not contain the accesses.
+type silentPair struct {
+	x, y *access
+	g, h int
 }
 
 // raceConsequence returns what the race between x and y can do. A read tells
