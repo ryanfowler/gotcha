@@ -244,7 +244,10 @@ func (s *summarizer) decideDoubts(asked map[string]bool) bool {
 	})
 	for i := range s.Entries {
 		if e := &s.Entries[i]; isAsked(e.Doubt, &e.Open) {
-			e.Doubt, _ = s.doubtOf(e.at, s.outcomes.ShortDoubtAt)
+			// A doubt is about each call of the function that registers a handler. One call that registers the handler is enough.
+			if e.Doubt = ""; !e.placed {
+				e.Doubt, _ = s.doubtOf(e.at, s.outcomes.ShortDoubtAt)
+			}
 		}
 	}
 	for i := range s.Data {
