@@ -44,7 +44,7 @@ func run(f func()) { f() }
 		t.Fatal(err)
 	}
 	fix := strings.Index(source, "return s.n") + len("return ")
-	return NewReport([]Finding{
+	return NewReport(analyzed(t, []Finding{
 		{
 			Rule: RuleGoroutineRace, Severity: SeverityError, Title: "data race on s.n",
 			Message: "s.n is read here and written in the goroutine",
@@ -64,7 +64,7 @@ func run(f func()) { f() }
 			Rule: RuleMixedAtomic, Severity: SeverityWarning, Message: "plain access",
 			File: file, Line: 3, Column: 1,
 		},
-	}, nil, root), root
+	}...), nil, root), root
 }
 
 func TestPretty(t *testing.T) {
@@ -161,11 +161,28 @@ func writeSource(t *testing.T, root, name, src string) string {
 	return file
 }
 
+// analyzed gives each edit of the findings the hash of its file, as the driver does.
+func analyzed(t *testing.T, findings ...Finding) []Finding {
+	t.Helper()
+	for _, f := range findings {
+		for _, fix := range f.Fixes {
+			for i, e := range fix.Edits {
+				text, err := os.ReadFile(e.File)
+				if err != nil {
+					t.Fatal(err)
+				}
+				fix.Edits[i].FileHash = ContentHash(text)
+			}
+		}
+	}
+	return findings
+}
+
 // renderPretty renders findings with opts and returns the pretty output.
 func renderPretty(t *testing.T, root string, opts PrettyOptions, findings ...Finding) string {
 	t.Helper()
 	var buf bytes.Buffer
-	if err := NewReport(findings, nil, root).WritePretty(&buf, opts); err != nil {
+	if err := NewReport(analyzed(t, findings...), nil, root).WritePretty(&buf, opts); err != nil {
 		t.Fatal(err)
 	}
 	return buf.String()
@@ -610,6 +627,7 @@ func TestPrettyDiffOrder(t *testing.T) {
 		{File: file, Start: b, End: b + 3, NewText: "b2()"},
 		{File: file, Start: a, End: a + 3, NewText: "a1()\n\ta2()"},
 	}}
+	analyzed(t, Finding{Fixes: []SuggestedFix{fix}})
 	p := &pretty{sources: make(sourceColumns)}
 	got := p.diff(fix)
 	want := []string{"4 - a()", "4 + a1()", "5 + a2()", "5 - b()", "6 + b2()"}
@@ -640,6 +658,7 @@ func TestPrettyDiffSameLine(t *testing.T) {
 		{File: file, Start: arg, End: arg, NewText: "[]byte("},
 		{File: file, Start: argEnd, End: argEnd, NewText: ")"},
 	}}
+	analyzed(t, Finding{Fixes: []SuggestedFix{fix}})
 	p := &pretty{sources: make(sourceColumns)}
 	got := p.diff(fix)
 	want := []string{

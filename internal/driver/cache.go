@@ -25,6 +25,7 @@ import (
 	"golang.org/x/tools/go/gcexportdata"
 	"golang.org/x/tools/go/packages"
 
+	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/suite"
 )
 
@@ -419,16 +420,12 @@ func (c *diskCache) factKey(pkg *packages.Package) string {
 	return key
 }
 
-// isCurrent reports whether data, which the run read from a source file, is the
-// content for which the cache made its keys, and whether the list of the packages
+// isCurrent reports whether hash, the report.ContentHash of a source file that the run read, is
+// that of the content for which the cache made its keys, and whether the list of the packages
 // is for the same content. Several goroutines can call it at the same time.
-func (c *diskCache) isCurrent(path string, data []byte) bool {
+func (c *diskCache) isCurrent(path, hash string) bool {
 	f := c.files[path]
-	if f.sum == "" || f.edited {
-		return false
-	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:]) == f.sum
+	return f.sum != "" && !f.edited && f.sum == hash
 }
 
 // verifyUnparsed is isCurrent for the source files of pkg that the run does not
@@ -439,7 +436,7 @@ func (c *diskCache) verifyUnparsed(pkg *packages.Package) bool {
 			continue
 		}
 		data, err := os.ReadFile(path)
-		if err != nil || !c.isCurrent(path, data) {
+		if err != nil || !c.isCurrent(path, report.ContentHash(data)) {
 			return false
 		}
 	}

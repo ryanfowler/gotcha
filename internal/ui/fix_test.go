@@ -21,8 +21,9 @@ func TestFix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	hash := report.ContentHash(before)
 	fix := func(file string, end int) report.SuggestedFix {
-		return report.SuggestedFix{Message: "change it", Edits: []report.TextEdit{{File: file, End: end, NewText: "// new"}}}
+		return report.SuggestedFix{Message: "change it", Edits: []report.TextEdit{{File: file, End: end, NewText: "// new", FileHash: hash}}}
 	}
 	ts := serve(t, report.NewReport([]report.Finding{{}, {Fixes: []report.SuggestedFix{
 		fix(file, len("// line 1")),
@@ -48,7 +49,7 @@ func TestFix(t *testing.T) {
 	for query, want := range map[string]int{
 		"finding=1&fix=1":  http.StatusForbidden, // outside the root
 		"finding=1&fix=2":  http.StatusForbidden, // not a Go file
-		"finding=1&fix=3":  http.StatusNotFound,  // after the end of the file
+		"finding=1&fix=3":  http.StatusConflict,  // after the end of the file
 		"finding=1&fix=4":  http.StatusNotFound,  // no such file
 		"finding=1&fix=5":  http.StatusNotFound,
 		"finding=0&fix=0":  http.StatusNotFound,
@@ -65,5 +66,13 @@ func TestFix(t *testing.T) {
 		if strings.Contains(body, root) || strings.Contains(body, "TOKEN") || strings.Contains(body, "// outside") {
 			t.Errorf("%q: the response leaks content: %s", query, body)
 		}
+	}
+
+	// The positions of the edits are those of the analyzed text.
+	if err := os.WriteFile(file, append([]byte("// new line\n"), before...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, body := get(t, ts.URL+"/api/fix?finding=1&fix=0"); status != http.StatusConflict {
+		t.Errorf("a file that changed after the analysis: status %d: %s", status, body)
 	}
 }

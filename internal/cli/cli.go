@@ -236,13 +236,16 @@ func check(ctx context.Context, workDir string, args []string, stdout, stderr io
 		findings = shown
 	}
 	if *fix {
-		var applied, files int
-		findings, applied, files, err = report.ApplyFixes(dropOtherFixes(findings, changedSet))
+		fixed, err := report.ApplyFixes(dropOtherFixes(findings, changedSet))
 		if err != nil {
 			return fail(err)
 		}
-		if applied > 0 {
-			con.infof("applied %s in %s", report.Plural(applied, "fix"), report.Plural(files, "file"))
+		findings = fixed.Remaining
+		for _, reason := range fixed.Skipped {
+			con.warnf("skipped a fix: %s", reason)
+		}
+		if fixed.Applied > 0 {
+			con.infof("applied %s in %s", report.Plural(fixed.Applied, "fix"), report.Plural(fixed.Files, "file"))
 			// The positions and fix offsets of the other findings can be wrong now.
 			pretty.NoSource = true
 			for i := range findings {

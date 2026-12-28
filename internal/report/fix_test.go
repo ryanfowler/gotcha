@@ -1,10 +1,13 @@
 package report
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -12,7 +15,7 @@ func TestDiffLines(t *testing.T) {
 	const text = "one\ntwo\nthree\nfour\nfive"
 	edit := func(old, new string) TextEdit {
 		start := strings.Index(text, old)
-		return TextEdit{Start: start, End: start + len(old), NewText: new}
+		return TextEdit{Start: start, End: start + len(old), NewText: new, FileHash: ContentHash([]byte(text))}
 	}
 	for name, test := range map[string]struct {
 		edits []TextEdit
@@ -48,13 +51,21 @@ func TestDiffLines(t *testing.T) {
 			t.Errorf("%s: got %+v, error %v; want %+v", name, got, err, test.want)
 		}
 	}
-	for name, edits := range map[string][]TextEdit{
+	bad := map[string][]TextEdit{
 		"overlap":                    {{Start: 0, End: 4}, {Start: 2, End: 6}},
 		"two insertions at one spot": {{Start: 2, End: 2, NewText: "a"}, {Start: 2, End: 2, NewText: "b"}},
 		"after the end":              {{Start: 0, End: len(text) + 1}},
 		"negative":                   {{Start: -1, End: 2}},
 		"end before start":           {{Start: 3, End: 2}},
-	} {
+	}
+	for _, edits := range bad {
+		for i := range edits {
+			edits[i].FileHash = ContentHash([]byte(text))
+		}
+	}
+	bad["other text"] = []TextEdit{{Start: 0, End: 1, FileHash: ContentHash([]byte("One"))}}
+	bad["no hash"] = []TextEdit{{Start: 0, End: 1}}
+	for name, edits := range bad {
 		if got, err := DiffLines(text, edits); err == nil {
 			t.Errorf("%s: got %+v, want an error", name, got)
 		}
@@ -116,15 +127,15 @@ func TestApplyFixes(t *testing.T) {
 		},
 	}
 
-	remaining, applied, files, err := ApplyFixes(findings)
+	res, err := ApplyFixes(analyzed(t, findings...))
 	if err != nil {
 		t.Fatalf("ApplyFixes: %v", err)
 	}
-	if applied != 2 || files != 1 {
-		t.Fatalf("applied=%d files=%d, want 2 and 1", applied, files)
+	if res.Applied != 2 || res.Files != 1 || len(res.Skipped) != 0 {
+		t.Fatalf("got %+v, want 2 fixes in 1 file", res)
 	}
-	if len(remaining) != 3 {
-		t.Fatalf("remaining = %d, want 3", len(remaining))
+	if len(res.Remaining) != 3 {
+		t.Fatalf("remaining = %d, want 3", len(res.Remaining))
 	}
 	got, err := os.ReadFile(path)
 	if err != nil {
@@ -151,15 +162,15 @@ func TestApplyFixesPreservesSymlink(t *testing.T) {
 		t.Skipf("symlink unavailable: %v", err)
 	}
 	off := strings.Index(src, "1")
-	remaining, applied, files, err := ApplyFixes([]Finding{{
+	res, err := ApplyFixes(analyzed(t, Finding{
 		File: link,
 		Fixes: []SuggestedFix{{
 			Message: "change 1 to 2",
 			Edits:   []TextEdit{{File: link, Start: off, End: off + 1, NewText: "2"}},
 		}},
-	}})
-	if err != nil || applied != 1 || files != 1 || len(remaining) != 0 {
-		t.Fatalf("remaining=%d applied=%d files=%d err=%v", len(remaining), applied, files, err)
+	}))
+	if err != nil || res.Applied != 1 || res.Files != 1 || len(res.Remaining) != 0 {
+		t.Fatalf("got %+v, error %v", res, err)
 	}
 	info, err := os.Lstat(link)
 	if err != nil || info.Mode()&os.ModeSymlink == 0 {
@@ -183,7 +194,7 @@ func TestApplyFixesRejectsInvalidSyntaxAllOrNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	off := strings.Index(src, "1")
-	_, _, _, err := ApplyFixes([]Finding{
+	_, err := ApplyFixes(analyzed(t, []Finding{
 		{
 			File: goodPath,
 			Fixes: []SuggestedFix{{
@@ -198,7 +209,7 @@ func TestApplyFixesRejectsInvalidSyntaxAllOrNothing(t *testing.T) {
 				Edits:   []TextEdit{{File: badPath, Start: off, End: off + 1, NewText: "(((("}},
 			}},
 		},
-	})
+	}...))
 	if err == nil {
 		t.Fatal("expected parse error for invalid syntax")
 	}
@@ -207,6 +218,114 @@ func TestApplyFixesRejectsInvalidSyntaxAllOrNothing(t *testing.T) {
 		got, _ := os.ReadFile(p)
 		if string(got) != src {
 			t.Errorf("%s should remain untouched on error:\n%s", p, got)
+		}
+	}
+}
+
+// ApplyFixes must not change a file that it cannot change in a correct way. It then tells the
+// reason, applies the fixes of the other files, and leaves no file of its own.
+func TestApplyFixesSkipsFile(t *testing.T) {
+	const src = "package a\n\nfunc F() int { return 1 }\n"
+	for name, test := range map[string]struct {
+		change func(t *testing.T, file string) // after the analysis
+		want   string                          // in the reason
+	}{
+		"other content": {func(t *testing.T, file string) {
+			writeSource(t, filepath.Dir(file), filepath.Base(file), "package a\n\nfunc G() int { return 1 }\n")
+		}, "changed after the analysis"},
+		"removed": {func(t *testing.T, file string) {
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+		}, "a.go"},
+		"read-only": {func(t *testing.T, file string) {
+			if err := os.Chmod(file, 0o444); err != nil {
+				t.Fatal(err)
+			}
+		}, "a.go"},
+		"other process": {func(t *testing.T, file string) {
+			other := openFixFile(file)
+			t.Cleanup(other.release)
+			if other.err != nil {
+				t.Fatal(other.err)
+			}
+		}, "another gotcha process"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			bad, good := writeSource(t, dir, "a.go", src), writeSource(t, dir, "b.go", src)
+			at := strings.Index(src, "1")
+			edit := func(file string) TextEdit {
+				return TextEdit{File: file, Start: at, End: at + 1, NewText: "2"}
+			}
+			findings := analyzed(t,
+				Finding{Fixes: []SuggestedFix{{Edits: []TextEdit{edit(good), edit(bad)}}}}, // all edits or none
+				Finding{Fixes: []SuggestedFix{{Edits: []TextEdit{edit(bad)}}}},
+				Finding{Fixes: []SuggestedFix{{Edits: []TextEdit{edit(good)}}}},
+			)
+			test.change(t, bad)
+			before, _ := os.ReadFile(bad)
+
+			res, err := ApplyFixes(findings)
+			if err != nil || res.Applied != 1 || res.Files != 1 || len(res.Remaining) != 2 {
+				t.Fatalf("got %+v, error %v; want 1 fix in 1 file", res, err)
+			}
+			if len(res.Skipped) != 1 || !strings.Contains(res.Skipped[0], test.want) {
+				t.Errorf("got the reasons %q, want one with %q", res.Skipped, test.want)
+			}
+			if after, _ := os.ReadFile(bad); string(after) != string(before) {
+				t.Errorf("the file changed:\n%s", after)
+			}
+			if got, _ := os.ReadFile(good); string(got) != strings.Replace(src, "1", "2", 1) {
+				t.Errorf("the other file has the wrong content:\n%s", got)
+			}
+			if name != "other process" {
+				if locks, _ := filepath.Glob(filepath.Join(dir, ".*")); len(locks) != 0 {
+					t.Errorf("ApplyFixes left the files %q", locks)
+				}
+			}
+		})
+	}
+}
+
+// An editor does not know the lock. A file that it saves after ApplyFixes read it stays.
+func TestFixFileChangedByEditor(t *testing.T) {
+	file := openFixFile(writeSource(t, t.TempDir(), "a.go", "package a\n"))
+	defer file.release()
+	if err := errors.Join(file.err, file.prepare(), file.checkCurrent()); err != nil {
+		t.Fatal(err)
+	}
+	writeSource(t, filepath.Dir(file.path), "a.go", "package b\n")
+	if err := file.checkCurrent(); err == nil {
+		t.Error("no error for a file that changed")
+	}
+}
+
+// Processes that fix the same file at the same time must not lose or repeat an edit.
+func TestApplyFixesConcurrent(t *testing.T) {
+	const src = "package a\n\nfunc F() int { return 1 }\n"
+	at := strings.Index(src, "1")
+	for range 50 {
+		file := writeSource(t, t.TempDir(), "a.go", src)
+		var applied atomic.Int32
+		var wg sync.WaitGroup
+		// All analyses end before the first fix.
+		findings := analyzed(t, Finding{Fixes: []SuggestedFix{{Edits: []TextEdit{{File: file, Start: at, End: at, NewText: "1"}}}}})
+		for range 4 {
+			wg.Go(func() {
+				res, err := ApplyFixes(findings)
+				if err != nil || res.Applied == 0 && len(res.Skipped) != 1 {
+					t.Errorf("got %+v, error %v", res, err)
+				}
+				applied.Add(int32(res.Applied))
+			})
+		}
+		wg.Wait()
+		if got, _ := os.ReadFile(file); applied.Load() != 1 || string(got) != strings.Replace(src, "1", "11", 1) {
+			t.Fatalf("%d fixes, and the file is\n%s", applied.Load(), got)
 		}
 	}
 }

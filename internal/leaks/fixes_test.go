@@ -80,18 +80,23 @@ func applyFixes(t *testing.T, r *analyzertest.Result) {
 	t.Helper()
 	var findings []report.Finding
 	for _, f := range r.Result.(*leaks.Result).Findings {
+		for _, fix := range f.Fixes { // as the driver does
+			for i := range fix.Edits {
+				fix.Edits[i].FileHash = report.ContentHash(read(t, fix.Edits[i].File))
+			}
+		}
 		findings = append(findings, f.Finding)
 	}
 	want := 0
 	for _, d := range r.Diagnostics {
 		want += len(d.SuggestedFixes)
 	}
-	remaining, applied, _, err := report.ApplyFixes(findings)
+	fixed, err := report.ApplyFixes(findings)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if applied != want || applied == 0 || len(remaining) != len(findings)-want {
-		t.Errorf("applied %d of %d fixes, and %d of %d findings stay", applied, want, len(remaining), len(findings))
+	if fixed.Applied != want || want == 0 || len(fixed.Remaining) != len(findings)-want {
+		t.Errorf("applied %d of %d fixes, and %d of %d findings stay", fixed.Applied, want, len(fixed.Remaining), len(findings))
 	}
 }
 

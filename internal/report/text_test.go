@@ -10,7 +10,7 @@ import (
 func renderText(t *testing.T, opts TextOptions, findings ...Finding) string {
 	t.Helper()
 	var buf bytes.Buffer
-	if err := NewReport(findings, nil, opts.Dir).WriteText(&buf, opts); err != nil {
+	if err := NewReport(analyzed(t, findings...), nil, opts.Dir).WriteText(&buf, opts); err != nil {
 		t.Fatal(err)
 	}
 	return buf.String()

@@ -251,13 +251,13 @@ func TestHashFilesCompiledModTime(t *testing.T) {
 	c := &diskCache{loadStart: loadStart}
 	c.hashFiles([]*pkgNode{n}, 1)
 
-	if !c.isCurrent(source, []byte("package a")) {
+	if !c.isCurrent(source, report.ContentHash([]byte("package a"))) {
 		t.Error("unchanged source file is not current")
 	}
-	if !c.isCurrent(made, []byte("package a")) {
+	if !c.isCurrent(made, report.ContentHash([]byte("package a"))) {
 		t.Error("compiled cgo file with newer mtime is not current")
 	}
-	if c.isCurrent(edited, []byte("package a")) {
+	if c.isCurrent(edited, report.ContentHash([]byte("package a"))) {
 		t.Error("source file edited after loadStart is still current")
 	}
 }
