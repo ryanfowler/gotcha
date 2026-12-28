@@ -151,6 +151,9 @@ func (c *checker) checkGoroutines(s *summary) {
 			for _, text := range assumes {
 				f.Assume(text)
 			}
+			if g.scoped && g.scope == (engine.Location{}) && c.prog.SSA.Pkg.Pkg.Name() == "main" && !c.servesDefault() {
+				f.Assume("A server gives its requests directly to http.DefaultServeMux.")
+			}
 			if x.open || y.open {
 				f.Assume("The call through an interface or a function value runs the function that this package supplies.")
 			}

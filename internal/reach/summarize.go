@@ -52,6 +52,7 @@ func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, 
 		firsts:   firstsOf(res, flagsOf(res)),
 		setters:  setters,
 		handlers: make(map[string]string),
+		inTurn:   res.Package.Pkg.Name() == "main" && prog.Serving().InTurn,
 		entered:  make(map[string][]entry), starting: make(map[*ssa.Function]bool), leaves: make(map[*ssa.Function]bool),
 		branches: make(map[*ssa.Function][]*ssa.If),
 		signals:  engine.NewSignals(prog),
@@ -158,6 +159,7 @@ type summarizer struct {
 	branches map[*ssa.Function][]*ssa.If // the if statements that sidesOf names
 	signals  *engine.Signals
 	names    names
+	inTurn   bool // see engine.Serving
 }
 
 // note returns the number of instr for call.at and entry.at.
@@ -268,6 +270,9 @@ func (s *summarizer) decideDoubts(asked map[string]bool) bool {
 
 // enter adds an entry that the summary does not have yet.
 func (s *summarizer) enter(e entry) {
+	if s.inTurn && !e.Loop && !e.Event && len(e.at) == 0 {
+		e.Doubt = claim.SameTime.String()
+	}
 	if i := slices.IndexFunc(s.entered[e.Func], func(o entry) bool {
 		return o.In == e.In && o.Sides == e.Sides && o.Loop == e.Loop && o.Event == e.Event && o.Again == e.Again && o.InTurn == e.InTurn && o.Locked == e.Locked && slices.Equal(o.Through, e.Through) && slices.Equal(o.Within, e.Within) && slices.Equal(o.Frame, e.Frame)
 	}); i >= 0 {

@@ -60,6 +60,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
@@ -160,6 +161,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 					meter:    newMeter(cfg),
 				},
 			}
+			c.servesDefault = sync.OnceValue(func() bool { return prog.Serving().Default })
 			c.baseLocator = engine.Locator{Stable: c.stable, StableMap: c.stableMap, Result: c.resultLocation}
 			if cfg.FactsOnly {
 				for _, fa := range pass.ResultOf[lockset.AccessAnalyzer].(*lockset.Accesses).Funcs {
@@ -307,6 +309,8 @@ type cacheState struct {
 	// instruction's basic block (and its dominating branch guards).
 	blockSplits map[*ssa.BasicBlock]blockSplit
 	blockClaims map[*ssa.BasicBlock]bool
+	// servesDefault reports whether the package has a server that uses http.DefaultServeMux.
+	servesDefault func() bool
 	// resetFields caches the results of canReset.
 	resetFields map[*types.Var]bool
 	// onceAt caches the results of once.
