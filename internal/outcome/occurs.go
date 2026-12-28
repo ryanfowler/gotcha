@@ -596,20 +596,21 @@ func (s *sources) parameter(x *ssa.Parameter, want []test) source {
 		return s.given(held{arg, s.calls.call, up}, want)
 	}
 	calls, known := s.callsOf(fn)
-	if !known && !(s.getsOutside(x) && s.from(x)) {
-		return give(Unclear)
-	}
-	given := func(h held) source { return s.given(h, want) }
-	if known {
-		return s.eachCall(x, calls, given)
-	}
-	found := anyOf(x.Type(), want)
+	outside := !known && s.getsOutside(x) && s.from(x)
 	if len(calls) > 0 {
-		all := s.eachCall(x, calls, given)
-		all.can = min(max(all.can, Unclear), found.can)
+		all := s.eachCall(x, calls, func(h held) source { return s.given(h, want) })
+		if !known {
+			all.can = max(all.can, Unclear)
+		}
+		if outside {
+			all.can = min(all.can, anyOf(x.Type(), want).can)
+		}
 		return all
 	}
-	return found
+	if outside {
+		return anyOf(x.Type(), want)
+	}
+	return give(Unclear)
 }
 
 // eachCall tells if each of the calls gives the parameter x of its function an argument for which canBe is Possible. It is Impossible if no
@@ -640,14 +641,14 @@ func (s *sources) eachCall(x *ssa.Parameter, calls []ssa.CallInstruction, canBe 
 	return found
 }
 
-// getsOutside reports whether code outside of the package gives the parameter its value.
+// getsOutside reports whether code that gotcha does not see gives the parameter its value.
 func (s *sources) getsOutside(x *ssa.Parameter) bool {
 	fn := x.Parent()
 	if isRequest(x.Type()) {
 		return false // see isAboutRequest
 	}
 	if isExported(fn) {
-		return s.r.pass.Pkg.Name() != "main"
+		return s.r.isCallable(fn)
 	}
 	if s.r.prog.IsUnused(fn) {
 		return false
@@ -1846,7 +1847,7 @@ func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
 			return arg != nil && s.isWideAt(held{arg, s.calls.call, up}, seen)
 		}
 		calls, known := s.callsOf(x.Parent())
-		if !known && !(s.getsOutside(x) && s.from(x)) {
+		if !known && !(s.getsOutside(x) && s.from(x)) && len(calls) == 0 {
 			return false
 		}
 		for _, call := range calls {
