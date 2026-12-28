@@ -261,10 +261,19 @@ func (c *checker) checkGoroutines(s *summary) {
 					continue
 				}
 				why := c.racesWithStarter(s, g, x, y)
+				if why == racy {
+					switch c.orderedByLock(s, g, x, y) {
+					case sureOrder:
+						why = silentLock
+					case possibleOrder:
+						assumes = []string{fmt.Sprintf("No caller of %s holds a lock that the goroutine takes.", s.fn.Name())}
+					}
+				}
 				c.meter.pair(x, y, why)
 				if why == racy {
 					besideStarter(g, x, y)
 				}
+				assumes = nil
 				checkNames(why, x, y, func() (bool, []string) { return c.starterRacesByName(s, g, x, y) }, func() { besideStarter(g, x, y) })
 			}
 		}
