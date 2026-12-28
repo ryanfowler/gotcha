@@ -29,7 +29,7 @@ code near zero.
 | Last independent measurement, default rules (f4f129a6) | 3 of 57 |
 | Last independent measurement, benchmark rules (f4f129a6) | 12 of 57 |
 | The same races as a development set, default rules (5e6b1e4a) | 7 of 57 |
-| The same races as a development set, benchmark rules (b062a84e); 1 of the 12 with a rule that is now removed | 12 of 57 |
+| The same races as a development set, benchmark rules (b062a84e) | 12 of 57 |
 | Default findings in the reviewed projects | 307 |
 | Of these, in correct code | 7 |
 | Default findings that are `proven` | 87 |
@@ -37,7 +37,8 @@ code near zero.
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
 rules: `protected-data`, `mixed-atomic-access`, `unlocked-access-outlier`,
-`pool-put-after-failed-request`, and `append-to-package-slice`. A rule that the user names reports all its findings. The
+`pool-put-after-failed-request`, `write-through-shallow-copy`, and
+`append-to-package-slice`. A rule that the user names reports all its findings. The
 precision test (`TestPrecision`) is a default run. Thus a default run can find fewer
 races than the benchmark shows, and the precision result does not apply to a rule that
 the user names.
@@ -105,6 +106,7 @@ The rules without a line in the table have no finding there.
 | `lock-order-inversion` | 1 | 1 |
 | `lazy-init-race` | 0 | 0 |
 | `pool-put-after-failed-request` | 1 | 1 |
+| `write-through-shallow-copy` | 0 | 0 |
 | `append-to-package-slice` | 0 | 0 |
 | `lost-map-entry` | 1 | 1 |
 
@@ -183,13 +185,16 @@ findings, and 3 of them are in correct code. All 3 are in moby, and the analysis
 remove them (see below). Thus the check needs at least 60 findings, all the new ones
 real.
 
-Two rules are new. Each one has one benchmark race, and no finding in correct code:
+Three rules are new. Each one has one benchmark race, and no finding in correct code:
 
 - `pool-put-after-failed-request` finds a buffer that goes back to its pool after an
   HTTP request that uses it failed. The transport can still read the buffer. This finds
   VictoriaMetrics `7ba71f7f65`. The corpus revision has the same race, because the
   project removed its correction. The project accepts the race: only the data of a failed
   request can be wrong.
+- `write-through-shallow-copy` finds a function that copies a struct to change the copy,
+  but then writes through a pointer, a map, or a slice that the original also has. This
+  finds kubernetes `317c96a062`.
 - `append-to-package-slice` finds an append to the slice of a package variable, if the
   function does not assign the result to the variable. The package must show that the
   slice can have spare capacity. This finds moby `5ef9e2632f`.
@@ -506,8 +511,8 @@ them, because their revisions do not load with the current version of Go.
 | All | 3 of 57 | 12 of 57 |
 
 The fix removes the report in all cases but one. The read of protected elements without
-a lock added one race of class `guard`. The rules `pool-put-after-failed-request`
-and `append-to-package-slice` added none.
+a lock added one race of class `guard`. The rules `pool-put-after-failed-request`,
+`write-through-shallow-copy`, and `append-to-package-slice` added none.
 
 Do not use the misses of a new independent set to develop rules. Do not change the
 class or the lines of a case after a measurement.

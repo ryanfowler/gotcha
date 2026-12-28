@@ -47,6 +47,7 @@ const (
 	RulePoolUseAfterPut        = "pool-use-after-put"
 	RulePoolAfterFailure       = "pool-put-after-failed-request"
 	RulePackageAppend          = "append-to-package-slice"
+	RuleWriteAfterCopy         = "write-through-shallow-copy"
 	RuleGoroutineLeak          = "goroutine-leak"
 	RuleMissingSignal          = "missing-signal"
 	RuleShutdownWait           = "shutdown-without-wait"

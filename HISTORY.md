@@ -2023,10 +2023,12 @@ benchmark expected 32 after that work.
 These rules are no longer in gotcha:
 
 - `always-true-check`, `chained-context`, `cond-wait-unlocked`, `duration-product`, `empty-json`, `inverted-guard`, `lost-buffer`,
-  `range-variable-change`, `recursive-glob`, `refused-command`, `stuck-flag`, `unchecked-search`, `untrimmed-line`, and
-  `write-through-shallow-copy`. They had no finding in the 25 projects of the corpus and in 24 other projects, but each one needed its own
-  code. All of them were opt-in rules, except `cond-wait-unlocked`. The benchmark loses one race that only
-  `write-through-shallow-copy` found: kubernetes `317c96a062`.
+  `range-variable-change`, `recursive-glob`, `refused-command`, `stuck-flag`, `unchecked-search`, and `untrimmed-line`. They had no finding
+  in the 25 projects of the corpus and in 24 other projects, but each one needed its own code. All of them were opt-in rules, except
+  `cond-wait-unlocked`.
+
+`write-through-shallow-copy` also has no finding in these projects. It stays, because only this rule finds the race kubernetes `317c96a062`
+of the benchmark.
 
 ## Ideas that a measurement rejected
 

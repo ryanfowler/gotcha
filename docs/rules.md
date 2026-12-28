@@ -34,6 +34,7 @@ rules from the CLI with `gotcha explain` or `gotcha explain <rule>`.
 | `send-after-close` | `races` | A send on a channel after it was already closed on the same execution path |
 | `pool-use-after-put` | `races` | An object used or returned after being put back into a `sync.Pool` |
 | `pool-put-after-failed-request` (opt-in) | `races` | A buffer that goes back to a pool after an HTTP request that uses it as the body failed |
+| `write-through-shallow-copy` (opt-in) | `races` | A write through a copy of a struct that changes an object of the original |
 | `append-to-package-slice` (opt-in) | `races` | An append that can write to the array of a package variable |
 | `mixed-atomic-access` (if supported) | `races` | A field that is accessed both with and without `sync/atomic` |
 | `test-use-after-end` | `races` | A goroutine that can use a test after the test ends |

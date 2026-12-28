@@ -332,7 +332,8 @@
   "repo": "kubernetes",
   "commit": "317c96a0627fdaa12ce1ed64df1d4014912046e3",
   "class": "escape",
-  "why": "The function changes fields of a schema that other code shares."
+  "why": "The function changes fields of a schema that other code shares.",
+  "found": "write-through-shallow-copy"
  },
  {
   "repo": "kubernetes",
