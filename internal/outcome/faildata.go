@@ -64,7 +64,7 @@ func (w *view) isData(v ssa.Value) bool {
 	case *ssa.ChangeType:
 		return w.isData(x.X)
 	case *ssa.Parameter:
-		return !w.checked && w.asks(facts.FailureNeed{Kind: facts.NeedsData}, x) && w.isFirstUse(x)
+		return w.fn != nil && w.asks(facts.FailureNeed{Kind: facts.NeedsData}, x) && w.isFirstUse(x)
 	case *ssa.Call:
 		return trimsText(x) && w.isData(x.Call.Args[0])
 	case *ssa.Extract:

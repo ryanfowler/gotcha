@@ -45,11 +45,11 @@ type failures struct {
 	given  map[*ssa.Function][]facts.GivenError
 	// successes has the functions with a run that gives no error, and the needs of this run; see success.go.
 	successes   map[*ssa.Function]success
-	called      map[*ssa.CallCommon]success // for examine; see canSucceed
-	calledLater sync.Map                    // successOfCall to success; after examine
-	isSettled   bool                        // successes does not change anymore
-	succeeding  sync.Map                    // *ssa.CallCommon to bool; see succeedsAfter
-	possible    sync.Map                    // successAt to bool; see isPossible
+	called      map[successOfCall]success // for examine, without the depth; see canSucceed
+	calledLater sync.Map                  // successOfCall to success; after examine
+	isSettled   bool                      // successes does not change anymore
+	succeeding  sync.Map                  // *ssa.CallCommon to bool; see succeedsAfter
+	possible    sync.Map                  // successAt to bool; see isPossible
 	// variables are the package variables with an error that the code of the package sets one time, and to which no code assigns nil.
 	variables map[*ssa.Global]bool
 	// globals has the values that the package assigns to its variables and to their fields. A value that the search does not know is nil.
@@ -123,7 +123,7 @@ func (f *failures) examine(r *Results) {
 	f.always = make(map[*ssa.Function]*facts.AlwaysFails)
 	f.given = make(map[*ssa.Function][]facts.GivenError)
 	f.successes = make(map[*ssa.Function]success)
-	f.called = make(map[*ssa.CallCommon]success)
+	f.called = make(map[successOfCall]success)
 	f.tested = make(map[*ssa.Function]map[place]bool)
 	f.examineGlobals()
 
