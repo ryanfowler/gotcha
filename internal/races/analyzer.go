@@ -18,6 +18,8 @@
 //     memory of the original;
 //   - append-to-package-slice: append can write to the array of a package
 //     variable;
+//   - contract-race: a net.Conn or an http.RoundTripper changes a field, and
+//     its contract permits a second call at the same time;
 //   - mixed-atomic-access: a struct field is used with sync/atomic in
 //     one place and without it in another;
 //   - test-use-after-end: a goroutine uses a *testing.T, and the test can
@@ -207,6 +209,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if !cfg.FactsOnly && cfg.enabled(report.RulePackageAppend) {
 				c.checkSharedAppends()
+			}
+			if !cfg.FactsOnly && cfg.enabled(report.RuleContractRace) {
+				c.checkContracts()
 			}
 			if needAtomics {
 				if cfg.FactsOnly {
