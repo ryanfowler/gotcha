@@ -26,13 +26,17 @@ type guard struct {
 // visitGuards calls yield for each condition that controls instr, stopping
 // early if yield returns false. It avoids allocating a slice.
 func visitGuards(instr ssa.Instruction, yield func(guard) bool) {
+	var after func(ssa.Instruction) bool // see engine.After
 	engine.VisitConditions(instr, func(branch *ssa.If, holds bool) bool {
 		pred := branch.Block()
 		g := guard{cond: branch.Cond, holds: holds}
 		for _, p := range pred.Preds {
 			if pred.Dominates(p) {
 				g.loop = true
-				g.after = !engine.MayPrecede(instr, branch, nil)
+				if after == nil {
+					after = engine.After(instr)
+				}
+				g.after = !after(branch)
 				break
 			}
 		}

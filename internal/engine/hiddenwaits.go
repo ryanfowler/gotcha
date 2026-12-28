@@ -75,8 +75,9 @@ func (p *Program) TurnBefore(instr ssa.Instruction) bool {
 }
 
 func (p *Program) turnBefore(instr ssa.Instruction) Wait {
+	before, after := Before(instr), After(instr)
 	for _, at := range p.waitsOf(instr.Parent()).turns {
-		if _, isCall := at.(*ssa.Call); MayPrecede(at, instr, nil) && (isCall || !MayPrecede(instr, at, nil)) {
+		if _, isCall := at.(*ssa.Call); before(at) && (isCall || !after(at)) {
 			return MayWait
 		}
 	}

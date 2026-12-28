@@ -778,3 +778,58 @@ func escapedPtrToConvertedSlice() {
 		})
 	}
 }
+
+// TestAfterAndBefore checks that After and Before give the results of MayPrecede for all pairs of instructions, also in loops, after a
+// return statement, and in a function that a goto statement makes difficult.
+func TestAfterAndBefore(t *testing.T) {
+	t.Parallel()
+	fn := srcFunc(t, buildSSA(t, `package p
+
+func g(int) bool
+
+func f(n int, list []int) int {
+	for i := range list {
+		if g(i) {
+			continue
+		}
+		for g(n) {
+			if n--; n == 3 {
+				return n
+			}
+			g(1)
+			g(2)
+		}
+	}
+	defer g(4)
+	if g(5) {
+		goto end
+	}
+	g(6)
+back:
+	g(7)
+end:
+	if n++; g(8) {
+		goto back
+	}
+	if g(9) {
+		panic(n)
+	}
+	return n
+}
+`), "f")
+	var all []ssa.Instruction
+	for _, b := range fn.Blocks {
+		all = append(all, b.Instrs...)
+	}
+	for _, a := range all {
+		after, before := After(a), Before(a)
+		for _, b := range all {
+			if got, want := after(b), MayPrecede(a, b, nil); got != want {
+				t.Errorf("After(%v)(%v) = %t, want %t", a, b, got, want)
+			}
+			if got, want := before(b), MayPrecede(b, a, nil); got != want {
+				t.Errorf("Before(%v)(%v) = %t, want %t", a, b, got, want)
+			}
+		}
+	}
+}
