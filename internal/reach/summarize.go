@@ -270,9 +270,7 @@ func (s *summarizer) decideDoubts(asked map[string]bool) bool {
 
 // enter adds an entry that the summary does not have yet.
 func (s *summarizer) enter(e entry) {
-	if s.inTurn && !e.Loop && !e.Event && len(e.at) == 0 {
-		e.Doubt = claim.SameTime.String()
-	}
+	e.OneByOne = s.inTurn && !e.Loop && !e.Event
 	if i := slices.IndexFunc(s.entered[e.Func], func(o entry) bool {
 		return o.In == e.In && o.Sides == e.Sides && o.Loop == e.Loop && o.Event == e.Event && o.Again == e.Again && o.InTurn == e.InTurn && o.Locked == e.Locked && slices.Equal(o.Through, e.Through) && slices.Equal(o.Within, e.Within) && slices.Equal(o.Frame, e.Frame)
 	}); i >= 0 {

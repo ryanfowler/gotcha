@@ -776,10 +776,14 @@ func (p *Program) findShared() {
 			}
 		}
 		start := origin{handler: fnID, loop: e.Loop}
-		if e.Doubt != "" {
-			start.doubt = p.syms.id(e.Doubt)
+		doubt := e.Doubt
+		if doubt == "" && e.OneByOne {
+			doubt = claim.SameTime.String()
 		}
-		bind(fnID, binding{param: noParam, loop: l, held: held, gated: e.gated, again: e.Again, doubtful: e.Doubt != ""}, start)
+		if doubt != "" {
+			start.doubt = p.syms.id(doubt)
+		}
+		bind(fnID, binding{param: noParam, loop: l, held: held, gated: e.gated, again: e.Again, doubtful: doubt != ""}, start)
 		// A request can make a handler for itself only. Other requests do
 		// not use the objects of such a handler.
 		if p.serving[e.In] {
@@ -787,7 +791,7 @@ func (p *Program) findShared() {
 		}
 		for i, r := range e.Frame {
 			if r.Type != "" {
-				bind(fnID, binding{param: int32(i), root: p.syms.id(r.Type), path: p.syms.id(r.Path), of: p.syms.id(r.Of), loop: l, held: held, gated: e.gated, again: e.Again, doubtful: e.Doubt != ""}, start)
+				bind(fnID, binding{param: int32(i), root: p.syms.id(r.Type), path: p.syms.id(r.Path), of: p.syms.id(r.Of), loop: l, held: held, gated: e.gated, again: e.Again, doubtful: doubt != ""}, start)
 			}
 		}
 	}
