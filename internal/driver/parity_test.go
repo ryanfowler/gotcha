@@ -44,10 +44,9 @@ func TestParity(t *testing.T) {
 		cfg   suite.Config
 		rules []string // some rules that need the facts of a dependency
 	}{
-		{"default", suite.Config{}, []string{report.RuleGoroutineRace, report.RuleUintptrSafepoint, report.RuleResourceLeak}},
-		{"all", suite.Config{Enable: []string{suite.AllRules}}, []string{report.RuleMixedAtomic, report.RuleUnlockedOutlier, report.RuleUintptrSafepoint}},
+		{"default", suite.Config{}, []string{report.RuleGoroutineRace, report.RuleResourceLeak}},
+		{"all", suite.Config{Enable: []string{suite.AllRules}}, []string{report.RuleMixedAtomic, report.RuleUnlockedOutlier}},
 		{"locks", suite.Config{Enable: []string{report.ModuleLocks, report.RuleUnlockedOutlier}}, []string{report.RuleUnlockedOutlier}},
-		{"unsafe", suite.Config{Enable: []string{report.ModuleUnsafe}}, []string{report.RuleUintptrSafepoint}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -166,7 +165,6 @@ var parityModule = map[string]string{
 import (
 	"os"
 	"sync"
-	"unsafe"
 )
 
 type Counter struct {
@@ -205,13 +203,11 @@ func Start(p *int) {
 
 func Open(name string) (*os.File, error) { return os.Open(name) }
 
-func Address(p *int) uintptr { return uintptr(unsafe.Pointer(p)) }
 `,
 	"app/app.go": `package app
 
 import (
 	"sync/atomic"
-	"unsafe"
 
 	"example.com/parity/dep"
 )
@@ -246,14 +242,6 @@ func Leak() error {
 	_, err = f.Stat()
 	return err
 }
-
-func Pointer(p *int) *int {
-	address := dep.Address(p)
-	grow(1)
-	return (*int)(unsafe.Pointer(address))
-}
-
-func grow(n int) []byte { return make([]byte, n<<10) }
 
 type Box struct {
 	dep.Counter

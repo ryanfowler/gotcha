@@ -23,7 +23,6 @@ import (
 	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/unsafeaudit/checks"
-	"github.com/ryanfowler/gotcha/internal/unsafeaudit/provenance"
 )
 
 // Config selects and tunes the analysis.
@@ -161,12 +160,6 @@ func New(cfg Config) (*Suite, error) {
 		s.Analyzers = append(s.Analyzers, checks.NewAnalyzer(checksCfg))
 		if s.rules[report.RuleReadonlyMutation] || s.rules[report.RuleUnsafeAlign] {
 			appendDep(outcome.Analyzer)
-		}
-		if checksCfg.NeedsProvenance() {
-			appendDep(provenance.FactsOnlyAnalyzer)
-			s.depFilters[provenance.FactsOnlyAnalyzer] = func(pkg *types.Package, info *types.Info, pkgFacts func() []analysis.PackageFact) bool {
-				return provenance.MayExportFacts(pkg, info, pkgFacts())
-			}
 		}
 	}
 	if modules[report.ModuleRaces] {

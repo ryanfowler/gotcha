@@ -84,7 +84,7 @@ func TestWriteTextPriorityOrder(t *testing.T) {
 	root := t.TempDir()
 	file := filepath.Join(root, "a.go")
 	findings := []Finding{
-		{Rule: RuleLegacyHeader, Severity: SeverityWarning, Message: "warn-likely-wrong", File: file, Line: 1, Column: 1,
+		{Rule: RuleUnsafeAlign, Severity: SeverityWarning, Message: "warn-likely-wrong", File: file, Line: 1, Column: 1,
 			Impact: Impact{Confidence: ConfidenceLikely, Consequence: ConsequenceWrong}},
 		{Rule: RuleUnlockedFieldAccess, Severity: SeverityWarning, Message: "warn-proven-crash", File: file, Line: 2, Column: 1,
 			Impact: Impact{Confidence: ConfidenceProven, Consequence: ConsequenceCrash}},
@@ -213,7 +213,7 @@ func TestWriteTextSanitizesControlChars(t *testing.T) {
 	root := t.TempDir()
 	file := filepath.Join(root, "a.go")
 	finding := Finding{
-		Rule: RuleLegacyHeader, Severity: SeverityWarning,
+		Rule: RuleUnsafeAlign, Severity: SeverityWarning,
 		Message: "bad\nline\tmsg",
 		Symbol:  "Foo\r\nBar",
 		File:    file, Line: 1, Column: 1,
@@ -221,7 +221,7 @@ func TestWriteTextSanitizesControlChars(t *testing.T) {
 	}
 	got := renderText(t, TextOptions{Dir: root}, finding)
 	for _, want := range []string{
-		"a.go:1:1: warning: bad line msg [legacy-header]\n",
+		"a.go:1:1: warning: bad line msg [unsafe-align]\n",
 		"\tsymbol: Foo Bar\n",
 		"\twhy: line1 line2\n",
 	} {

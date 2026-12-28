@@ -14,7 +14,7 @@ continue running `go test -race`.
 | --- | --- |
 | `locks` | Unlocked struct field accesses, writes under `RLock`, deadlocks, lock-order inversions, double/mismatched/missing unlocks |
 | `races` | Data races across goroutines and HTTP/RPC handlers, channel close/send races, `sync.Pool` and `sync.WaitGroup` misuse, mixed atomic access |
-| `unsafe` | `uintptr` GC safepoint bugs, pointer alignment and bounds issues, read-only string mutations, cgo pointer rule violations |
+| `unsafe` | Pointer alignment and bounds issues, misaligned 64-bit atomic operations, read-only string mutations |
 | `leaks` | Goroutine and resource leaks (HTTP bodies, files, DB rows/txs), `defer` in loops, error-handling bugs, common standard library / framework mistakes |
 | `security` | SQL/command/path injection, archive path traversal, hardcoded or missing secrets, weak auth/CORS/redirect checks, DoS via unbounded allocations |
 

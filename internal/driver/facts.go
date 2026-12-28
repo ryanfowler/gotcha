@@ -65,10 +65,6 @@ func copyKnownFact(dst, src analysis.Fact) bool {
 	switch d := dst.(type) {
 	case *facts.LockSummary:
 		*d = *src.(*facts.LockSummary)
-	case *facts.UnsafeSummary:
-		*d = *src.(*facts.UnsafeSummary)
-	case *facts.UnsafePkgFlags:
-		*d = *src.(*facts.UnsafePkgFlags)
 	case *facts.RaceSummary:
 		*d = *src.(*facts.RaceSummary)
 	case *facts.Callbacks:

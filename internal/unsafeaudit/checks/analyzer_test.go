@@ -23,43 +23,18 @@ func TestReadOnly(t *testing.T) {
 	analyzertest.Run(t, testdata, checks.Analyzer, "unsafechecks/readonly")
 }
 
-func TestLegacyHeader(t *testing.T) {
-	analyzertest.Run(t, testdata, checks.Analyzer, "unsafechecks/legacy")
-}
-
-// TestCgoStub checks the cgo rule on a package that mimics the stubs
-// that cgo generates. It needs no C compiler.
-func TestCgoStub(t *testing.T) {
-	analyzertest.Run(t, testdata, checks.Analyzer, "unsafechecks/cgostub")
-}
-
-func TestSafepointPositives(t *testing.T) {
-	analyzertest.Run(t, testdata, checks.Analyzer, "provenance/positives")
-}
-
-func TestSafepointTraps(t *testing.T) {
-	analyzertest.Run(t, testdata, checks.Analyzer, "provenance/traps")
-}
-
-func TestSafepointCrossPkg(t *testing.T) {
-	analyzertest.Run(t, testdata, checks.Analyzer, "provenance/cross")
-}
-
-// TestSafepointFindings checks the structured findings of uintptr-safepoint:
-// one finding for each message and source line, with a title, and with the
-// data that report.Emit takes from the syntax of the package.
-func TestSafepointFindings(t *testing.T) {
+// TestFindings checks the structured findings: one finding for each message
+// and source line, with the data that report.Emit takes from the syntax of the
+// package.
+func TestFindings(t *testing.T) {
 	dir := analyzertest.WriteFiles(t, map[string]string{
 		"p/p.go": `package p
 
 import "unsafe"
 
-func pause() {}
-
-func Twice(p *int) (*int, *int) {
-	u := uintptr(unsafe.Pointer(p))
-	pause()
-	return (*int)(unsafe.Pointer(u)), (*int)(unsafe.Pointer(u)) // want "GC safepoint"
+func Twice(s string) {
+	b := unsafe.Slice(unsafe.StringData(s), len(s))
+	b[0], b[1] = 'x', 'y' // want "write to a byte slice"
 }
 `,
 	})
@@ -69,14 +44,11 @@ func Twice(p *int) (*int, *int) {
 			t.Fatalf("%d findings, want 1: %+v", len(findings), findings)
 		}
 		f := findings[0]
-		if want := "uintptr is converted back to unsafe.Pointer after a GC safepoint"; f.Title != want {
-			t.Errorf("Title = %q, want %q", f.Title, want)
-		}
 		if f.Func != "p.Twice" || f.Exposure == "" {
 			t.Errorf("Func = %q, Exposure = %q: want p.Twice and an exposure", f.Func, f.Exposure)
 		}
-		if len(f.Evidence) != 3 {
-			t.Errorf("%d evidence steps, want 3", len(f.Evidence))
+		if len(f.Evidence) != 1 {
+			t.Errorf("%d evidence steps, want 1", len(f.Evidence))
 		}
 	}
 }
@@ -84,26 +56,14 @@ func Twice(p *int) (*int, *int) {
 // TestIncludeTests checks that _test.go files are skipped unless IncludeTests is set.
 func TestIncludeTests(t *testing.T) {
 	dir := analyzertest.WriteFiles(t, map[string]string{
-		"p/p.go": "package p\n\nfunc pause() {}\n",
+		"p/p.go": "package p\n",
 		"p/p_test.go": `package p
 
-import (
-	"reflect"
-	"unsafe"
-)
+import "unsafe"
 
-func badSafepoint(p *int) *int {
-	u := uintptr(unsafe.Pointer(p))
-	pause()
-	return (*int)(unsafe.Pointer(u)) // want "GC safepoint"
-}
-
-func badHeader(b []byte) []byte {
-	var h reflect.SliceHeader
-	h.Data = uintptr(unsafe.Pointer(&b[0]))
-	h.Len = len(b)
-	h.Cap = len(b)
-	return *(*[]byte)(unsafe.Pointer(&h)) // want "reflect.SliceHeader"
+func bad(s string) {
+	b := unsafe.Slice(unsafe.StringData(s), len(s))
+	b[0] = 'x' // want "write to a byte slice"
 }
 `,
 	})
@@ -119,16 +79,12 @@ func badHeader(b []byte) []byte {
 // TestRuleFilter checks that disabled rules emit no diagnostics and that
 // mutating cfg.Rules after NewAnalyzer does not affect or panic the analyzer.
 func TestRuleFilter(t *testing.T) {
-	rules := map[string]bool{report.RuleUnsafeAlign: true}
-	onlyAlign := checks.NewAnalyzer(checks.Config{Rules: rules})
-	// Mutating the caller's map after construction must not enable provenance rules.
-	rules[report.RuleUintptrSafepoint] = true
-	rules[report.RuleLegacyHeader] = true
-	for _, pkg := range []string{"unsafechecks/legacy", "provenance/positives"} {
-		for _, r := range analyzertest.Run(discard{t}, testdata, onlyAlign, pkg) {
-			if n := len(r.Diagnostics); n != 0 {
-				t.Errorf("%s: %d diagnostics with only unsafe-align enabled, want 0", r.Pass.Pkg.Path(), n)
-			}
+	rules := map[string]bool{report.RuleAtomicAlign32: true}
+	onlyAtomic := checks.NewAnalyzer(checks.Config{Rules: rules})
+	rules[report.RuleReadonlyMutation] = true
+	for _, r := range analyzertest.Run(discard{t}, testdata, onlyAtomic, "unsafechecks/readonly") {
+		if n := len(r.Diagnostics); n != 0 {
+			t.Errorf("%s: %d diagnostics with only atomic-align-32 enabled, want 0", r.Pass.Pkg.Path(), n)
 		}
 	}
 }
@@ -137,22 +93,11 @@ type discard struct{ *testing.T }
 
 func (discard) Errorf(string, ...any) {}
 
-func TestDeferredKeepAliveAndUnsafeAddAlign(t *testing.T) {
+func TestUnsafeAddAlign(t *testing.T) {
 	dir := analyzertest.WriteFiles(t, map[string]string{
 		"p/p.go": `package p
 
-import (
-	"reflect"
-	"runtime"
-	"unsafe"
-)
-
-func GoodDeferredKeepAlive(s string) []byte {
-	defer runtime.KeepAlive(s)
-	sh := (*reflect.StringHeader)(unsafe.Pointer(&s))
-	h := reflect.SliceHeader{Data: sh.Data, Len: sh.Len, Cap: sh.Len}
-	return *(*[]byte)(unsafe.Pointer(&h))
-}
+import "unsafe"
 
 func BadAddOutOfBounds() uint64 {
 	var buf [8]byte

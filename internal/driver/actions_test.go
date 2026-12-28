@@ -8,7 +8,6 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/ryanfowler/gotcha/internal/locks"
-	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/suite"
 )
 
@@ -49,7 +48,7 @@ func TestFilterDepAnalyzers(t *testing.T) {
 	for _, a := range kept {
 		keptNames = append(keptNames, a.Name)
 	}
-	for _, skipped := range []string{"gotchaprovenance", "gotcharandomtexts", "gotcharequestpanics"} {
+	for _, skipped := range []string{"gotcharandomtexts", "gotcharequestpanics"} {
 		if slices.Contains(keptNames, skipped) {
 			t.Errorf("expected %s to be filtered out for plain package, kept=%v", skipped, keptNames)
 		}
@@ -73,18 +72,5 @@ func TestFilterDepAnalyzers(t *testing.T) {
 	}
 	if !slices.Contains(syncNames, "gotchalockset") {
 		t.Errorf("expected gotchalockset to be kept for sync, kept=%v", syncNames)
-	}
-
-	// A suite of unsafe rules without conditions skips all dep analyzers for a plain package.
-	unsafeSuite, err := suite.New(suite.Config{Locks: locks.DefaultConfig(), Enable: []string{report.RuleUintptrSafepoint, report.RuleCgoNestedPtr}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ru := &run{
-		suite:   unsafeSuite,
-		filters: factFilters(unsafeSuite.Analyzers, unsafeSuite.DepAnalyzers),
-	}
-	if got := ru.filterDepAnalyzers(unsafeSuite.DepAnalyzers, checked, facts); len(got) != 0 {
-		t.Errorf("unsafe-only suite kept %d dep analyzers for plain package, want 0", len(got))
 	}
 }
