@@ -336,6 +336,9 @@ func (w *view) canSucceed(call *ssa.CallCommon) bool {
 	if !givesError(call.Signature()) || w.f.usuallySucceeds() {
 		return true
 	}
+	if w.f.comesAfterEnd(call) {
+		return false
+	}
 	if w.exact {
 		return w.examineSuccess(call)
 	}
