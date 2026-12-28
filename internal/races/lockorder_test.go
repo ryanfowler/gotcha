@@ -595,6 +595,7 @@ func Start(s *S) { s.Start() }`},
 	local("handoverfirst", report.ConfidenceProven, "mu.Lock(); go func() { defer func() { n = 1 }(); defer mu.Unlock() }(); "+again)
 	local("handoverlate", report.ConfidenceProven, "mu.Lock(); other.Lock(); go func() { defer mu.Unlock(); n = 1 }(); use(n); mu.Lock()")
 
+	local("methodvalue", report.ConfidenceProven, "mu.Lock(); lock := mu.Lock; go func() { mu.Unlock(); n = 1 }(); lock(); use(n); mu.Unlock()")
 	// The literals call each other.
 	const mutual = `var f, g func(int)
 	f = func(i int) { if i > 0 { g(i - 1) } }
