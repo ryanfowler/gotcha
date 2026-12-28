@@ -10,6 +10,7 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -66,15 +67,25 @@ func CheckStoppedTickers(c *inspect.Checker) {
 			continue // Stop is only a pause
 		}
 		endless := leavesOnlyIfClosed(receive)
-		i := slices.IndexFunc(calls["Stop"], func(call ssa.CallInstruction) bool {
+		var stop ssa.CallInstruction
+		var doubts []string
+		for _, call := range calls["Stop"] {
 			by := u.Goroutine(call.Parent())
 			// A ticker of the main function usually stops when the program ends.
-			return stops(call) && by != waiter && !isMain(engine.Frame(by)) && (endless || !waitsAnywhere(call.Parent()))
-		})
-		if i < 0 {
+			if !stops(call) || by == waiter || isMain(engine.Frame(by)) {
+				continue
+			}
+			open, possible := stopsAfter(c, start, call, ticker, object, endless)
+			if possible && (stop == nil || len(open) == 0) {
+				stop, doubts = call, open
+			}
+			if stop != nil && len(doubts) == 0 {
+				break
+			}
+		}
+		if stop == nil {
 			continue
 		}
-		stop := calls["Stop"][i]
 		kind := "ticker"
 		if inspect.IsPointerTo(ticker.Type(), "time.Timer") {
 			kind = "timer"
@@ -90,8 +101,87 @@ func CheckStoppedTickers(c *inspect.Checker) {
 			})
 		if f != nil {
 			f.Trigger = "The code stops the " + kind + " while the goroutine runs."
+			for _, doubt := range doubts {
+				f.Assume(doubt)
+			}
 		}
 	}
+}
+
+const doubtStop = "The code stops the ticker or timer of this goroutine while the goroutine waits."
+
+// stopsAfter tells if a run gets from start, which starts the goroutine that waits for object, to stop. doubts has the conditions that
+// possibly exclude this run. If endless is false, the goroutine can end, and a wait before stop is possibly a wait for this end.
+func stopsAfter(c *inspect.Checker, start *ssa.Go, stop ssa.CallInstruction, ticker ssa.Value, object any, endless bool) (doubts []string, possible bool) {
+	u := c.FindCallers()
+	starts, stops := u.Outward(start), u.Outward(stop)
+	// The field has the ticker since the start of the goroutine.
+	isSet := func(branch *ssa.If, holds bool) bool {
+		compare, ok := branch.Cond.(*ssa.BinOp)
+		return ok && engine.IsNilConst(compare.Y) && holds == (compare.Op == token.NEQ) && u.Object(compare.X) == object
+	}
+	for i, last := range stops {
+		if !endless && waitsAnywhere(last.Parent()) {
+			return nil, false
+		}
+		j := slices.IndexFunc(starts, func(call ssa.CallInstruction) bool { return call.Parent() == last.Parent() })
+		if j < 0 {
+			continue
+		}
+		_, isField := object.(*types.Var)
+		// The search does not compare a condition in a called function with the way of the caller.
+		if isField && !u.SameOwner(ticker, stop.Common().Args[0]) || slices.ContainsFunc(slices.Concat(starts[:j], stops[:i]), func(call ssa.CallInstruction) bool { return isConditional(call, isSet) }) {
+			doubts = []string{doubtStop}
+		}
+		open, possible := follows(c, starts[j], last, object)
+		return append(doubts, open...), possible
+	}
+	// Other code starts the goroutine with one call, and stops the ticker of the same object with a later call.
+	i, isStart := u.FromOutside(starts, ticker)
+	j, isStop := u.FromOutside(stops, stop.Common().Args[0])
+	isUsual := func(branch *ssa.If, holds bool) bool {
+		compare, ok := branch.Cond.(*ssa.BinOp)
+		return isSet(branch, holds) || ok && inspect.IsError(compare.X.Type())
+	}
+	if !isStart || !isStop || slices.ContainsFunc(stops[:j+1], func(call ssa.CallInstruction) bool { return isConditional(call, isUsual) }) {
+		return []string{doubtStop}, true
+	}
+	for _, call := range slices.Concat(starts[:i+1], stops[:j+1]) {
+		open, _, found := c.Outcomes().WayInto(nil, call, nil, isSet)
+		if !found {
+			return nil, false
+		}
+		if open != nil {
+			doubts = append(doubts, outcome.Doubt(c.Pass.Fset, open))
+		}
+	}
+	return doubts, true
+}
+
+// follows tells if a run of one function gets from start to stop with the same object. A deferred stop runs at the end of the function.
+func follows(c *inspect.Checker, start, stop ssa.CallInstruction, object any) (doubts []string, possible bool) {
+	if _, ok := stop.(*ssa.Defer); ok {
+		return c.Outcomes().Together(start, stop)
+	}
+	open, _, possible := c.Outcomes().WayInto(start, stop, func(instr ssa.Instruction) bool {
+		if store, ok := instr.(*ssa.Store); ok { // a new ticker in the same field
+			if addr, ok := store.Addr.(*ssa.FieldAddr); ok {
+				field, _ := engine.FieldVar(addr)
+				return field == object
+			}
+		}
+		return instr == object
+	}, nil)
+	if open != nil {
+		doubts = []string{outcome.Doubt(c.Pass.Fset, open)}
+	}
+	return doubts, possible
+}
+
+// isConditional reports whether call runs only under a condition for which isKnown is false.
+func isConditional(call ssa.CallInstruction, isKnown func(branch *ssa.If, holds bool) bool) (is bool) {
+	engine.Conditions(call, func(branch *ssa.If, holds bool) { is = is || !isKnown(branch, holds) })
+	return is
 }
 
 // leavesOnlyIfClosed reports whether the receive is in a loop that ends only if the channel is
