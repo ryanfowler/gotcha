@@ -403,7 +403,7 @@ func (s *setters) callsOf(fn *ssa.Function) []ssa.Instruction {
 					var buf [8]*ssa.Value
 					for _, v := range instr.Operands(buf[:0]) {
 						if callee, ok := (*v).(*ssa.Function); ok {
-							callee = declaredMethod(callee)
+							callee = engine.DeclaredMethod(callee)
 							s.calls[callee] = append(s.calls[callee], instr)
 						}
 					}
@@ -412,21 +412,6 @@ func (s *setters) callsOf(fn *ssa.Function) []ssa.Instruction {
 		}
 	}
 	return s.calls[engine.Declared(fn)]
-}
-
-// declaredMethod returns the function of the source that fn calls, if fn is a wrapper that the compiler makes for a method value
-// such as c.write. If not, it returns fn itself, without type arguments.
-func declaredMethod(fn *ssa.Function) *ssa.Function {
-	if strings.HasPrefix(fn.Synthetic, "bound method") || strings.HasPrefix(fn.Synthetic, "thunk") {
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				if call, ok := instr.(*ssa.Call); ok && call.Call.StaticCallee() != nil {
-					return engine.Declared(call.Call.StaticCallee())
-				}
-			}
-		}
-	}
-	return engine.Declared(fn)
 }
 
 // examination tells how the blocks of a function, by their index, depend on the old value of a variable.

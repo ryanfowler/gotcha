@@ -54,7 +54,7 @@ func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, 
 		handlers: make(map[string]string),
 		entered:  make(map[string][]entry), starting: make(map[*ssa.Function]bool), leaves: make(map[*ssa.Function]bool),
 		branches: make(map[*ssa.Function][]*ssa.If),
-		signals:  newSignals(prog, res.Package),
+		signals:  engine.NewSignals(prog),
 	}
 	skipPackage := testPackage(res.Package.Pkg.Path())
 	s.data.births.function(res.Package.Func("init"))
@@ -155,7 +155,7 @@ type summarizer struct {
 	leaves   map[*ssa.Function]bool      // the functions with a call for which call.Leaves is true
 	noted    []ssa.Instruction           // see note
 	branches map[*ssa.Function][]*ssa.If // the if statements that sidesOf names
-	signals  *signals
+	signals  *engine.Signals
 }
 
 // note returns the number of instr for call.at and entry.at.
@@ -362,7 +362,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 // startsAfter is guards.before for a call at a site of fn that starts a goroutine.
 func (s *summarizer) startsAfter(fn *ssa.Function, site *lockset.CallSite) engine.Wait {
 	after := reservedBefore(site.Instr)
-	if after == engine.NoWait && s.signals.ordered(fn, site.Instr, site.Held) {
+	if after == engine.NoWait && s.ordered(fn, site.Instr, site.Held) {
 		return engine.MayWait
 	}
 	return after

@@ -270,7 +270,7 @@ func (p *Program) findLockChange(fn *ssa.Function, callers map[*ssa.Function][]s
 			if call.Common().IsInvoke() {
 				invoked[call.Common().Method.Name()] = true
 			}
-			if op, ok := mutexOp(call.Common()); ok {
+			if op, ok := MutexCall(call.Common()); ok {
 				if name := nameOfLock(lockOf(call.Common())); op.Acquire {
 					takes[name] = append(takes[name], instr)
 				} else {
@@ -319,7 +319,7 @@ func isDeferred(instr ssa.Instruction) bool {
 	return ok
 }
 
-// lockOf returns the address of the lock of a call for which mutexOp finds an operation.
+// lockOf returns the address of the lock of a call for which MutexCall finds an operation.
 func lockOf(call *ssa.CallCommon) ssa.Value {
 	if made, ok := call.Value.(*ssa.MakeClosure); ok { // a method value
 		return made.Bindings[0]
@@ -690,8 +690,8 @@ func receiverOf(call *ssa.CallCommon) ssa.Value {
 	return nil
 }
 
-// mutexOp returns the operation of a direct call of a method of a mutex.
-func mutexOp(call *ssa.CallCommon) (LockOp, bool) {
+// MutexCall returns the operation of a direct call of a method of a mutex.
+func MutexCall(call *ssa.CallCommon) (LockOp, bool) {
 	callee := call.StaticCallee()
 	if callee == nil {
 		return LockOp{}, false
