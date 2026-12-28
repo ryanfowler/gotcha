@@ -9,8 +9,8 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// TestOpenWaits checks calls that wait for the goroutine, but have a path without a wait. A name that starts with ok is a program without a
-// race. The race detector agrees with each case.
+// TestOpenWaits checks calls that wait for the goroutine, but have a path without a wait. A name that starts with ok is a program in which
+// each run has the order. A name that starts with likely is a program in which only some runs have it, or in which only the kernel gives it.
 func TestOpenWaits(t *testing.T) {
 	t.Parallel()
 	const transfer = `func NAME() int {
@@ -37,15 +37,140 @@ func TestOpenWaits(t *testing.T) {
 	add("okScanner", pipe, "bufio.NewScanner(b).Scan()")
 	add("okDecoder", pipe, "_ = json.NewDecoder(b).Decode(new(int))")
 	add("okPipe", "b, a := io.Pipe()", "_, _ = io.ReadFull(b, make([]byte, 1))")
-	add("okFile", "b, a, _ := os.Pipe()", "_, _ = b.Read(make([]byte, 1))")
-	add("okFileFull", "b, a, _ := os.Pipe()", "_, _ = io.ReadFull(b, make([]byte, 1))")
-	add("okConnection", `l, _ := net.Listen("tcp", "127.0.0.1:0")
+	add("likelyFile", "b, a, _ := os.Pipe()", "_, _ = b.Read(make([]byte, 1))")
+	add("likelyFileFull", "b, a, _ := os.Pipe()", "_, _ = io.ReadFull(b, make([]byte, 1))")
+	add("likelyConnection", `l, _ := net.Listen("tcp", "127.0.0.1:0")
 	a, _ := net.Dial("tcp", l.Addr().String())
 	b, _ := l.Accept()`, "_, _ = io.ReadFull(b, make([]byte, 1))")
-	add("okCommand", `cmd := exec.Command("cat")
+	add("likelyCommand", `cmd := exec.Command("cat")
 	a, _ := cmd.StdinPipe()
 	_ = cmd.Start()`, "_ = cmd.Wait()")
+	add("okBuffer", pipe+"\n\tvar buf [4]byte", "_, _ = io.ReadAtLeast(b, buf[:], 1)")
+	add("okDefer", pipe+"\n\tdefer a.Close()\n\tdefer b.Close()", "_, _ = io.ReadFull(b, make([]byte, 1))\n\t_ = a.Close()")
+	const read = "_, _ = io.ReadFull(b, make([]byte, 1))"
+	add("likelyEmpty", pipe, "_, _ = io.ReadFull(b, nil)")
+	add("likelyShort", pipe, "_, _ = io.ReadAtLeast(b, make([]byte, 1), 2)")
+	add("likelyLength", pipe+"\n\tk := len(os.Args)", "_, _ = io.ReadFull(b, make([]byte, k))")
+	add("likelyDeadline", pipe+"\n\t_ = b.SetReadDeadline(time.Now())", read)
+	add("likelyClosed", pipe+"\n\t_ = b.Close()", read)
+	add("likelyEarlier", "b, a := io.Pipe()\n\tgo a.Write([]byte(\"0\"))", read)
+	add("likelyStored", pipe+"\n\tends[1] = a", read)
+	add("likelyExit", `cmd := exec.Command("true")
+	a, _ := cmd.StdinPipe()
+	_ = cmd.Start()`, "_ = cmd.Wait()")
+	add("likelyScan", pipe+"\n\ts := bufio.NewScanner(b)\n\tgo a.Write([]byte(\"0\\n\"))\n\ts.Scan()", "s.Scan()")
 	code.WriteString(`
+var ends = make(map[int]net.Conn)
+
+// A file on a disk never waits for the other side.
+func likelyDisk(f *os.File) {
+	n := 0
+	go func() {
+		buf := make([]byte, 4)
+		_, _ = f.Read(buf)
+		println(n)
+	}()
+	n = 1
+	_, _ = f.Write([]byte("abcd"))
+}
+
+func likelyDiskFull() {
+	f, _ := os.Create("name")
+	n := 0
+	go func() {
+		_, _ = io.ReadFull(f, make([]byte, 4))
+		println(n)
+	}()
+	n = 1
+	_, _ = f.Write([]byte("abcd"))
+}
+
+func likelyDiskClose() {
+	f, _ := os.Create("name")
+	n := 0
+	go func() {
+		_, _ = io.ReadFull(f, make([]byte, 4))
+		println(n)
+	}()
+	n = 1
+	_ = f.Close()
+}
+
+func likelyReader(r io.Reader, w io.Closer) int {
+	n := 0
+	go func() { n = 1; _ = w.Close() }()
+	_, _ = io.ReadFull(r, make([]byte, 1))
+	return n
+}
+
+// The goroutine writes again after the message. The finding for the first write is the only sign of it.
+func likelyAgain(t *T) int {
+	a, b := net.Pipe()
+	go func() {
+		t.set(1)
+		_, _ = a.Write([]byte("1"))
+		t.set(2)
+	}()
+	_, _ = io.ReadFull(b, make([]byte, 1))
+	return t.n
+}
+
+func likelyTwoStarts() int {
+	a, b := net.Pipe()
+	n := 0
+	f := func() { n = 1; _, _ = a.Write([]byte("1")) }
+	go f()
+	go f()
+	_, _ = io.ReadFull(b, make([]byte, 1))
+	return n
+}
+
+func likelyLoop() {
+	a, b := net.Pipe()
+	n := 0
+	for range 2 {
+		go func() { n = 1; _, _ = a.Write([]byte("1")) }()
+		_, _ = io.ReadFull(b, make([]byte, 1))
+		println(n)
+	}
+}
+
+type T struct{ n, m int }
+
+func (t *T) set(n int) { t.n = n }
+
+func okOtherField(t *T) int {
+	a, b := net.Pipe()
+	go func() {
+		t.set(1)
+		t.set(2)
+		_, _ = a.Write([]byte("1"))
+		t.m = 3
+	}()
+	_, _ = io.ReadFull(b, make([]byte, 1))
+	return t.n
+}
+
+func okLoop() {
+	for range 2 {
+		a, b := net.Pipe()
+		n := 0
+		go func() { n = 1; _, _ = a.Write([]byte("1")) }()
+		_, _ = io.ReadFull(b, make([]byte, 1))
+		println(n)
+	}
+}
+
+func okTwo() {
+	a, b := net.Pipe()
+	n := 0
+	go func() { n = 1; _, _ = a.Write([]byte("1")) }()
+	go func() {
+		_, _ = io.ReadFull(b, make([]byte, 1))
+		println(n)
+	}()
+}
+
 func okGoroutine() {
 	a, b := net.Pipe()
 	x := 0
@@ -146,6 +271,7 @@ import (
 	"os"
 	"os/exec"
 	"other"
+	"time"
 )
 
 ` + code.String(),
@@ -155,6 +281,11 @@ import (
 	for _, r := range analyzertest.Run(discard{t}, dir, analyzer, "p") {
 		for _, f := range r.Result.(*races.Result).Findings {
 			got[strings.TrimPrefix(f.Func, "p.")] = f.Confidence
+		}
+	}
+	for name := range strings.SplitSeq(code.String(), "\nfunc ") {
+		if name, _, _ = strings.Cut(name, "("); strings.HasPrefix(name, "likely") {
+			want[name] = report.ConfidenceLikely
 		}
 	}
 	for name := range got {

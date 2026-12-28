@@ -185,10 +185,22 @@ func (c *checker) checkGoroutines(s *summary) {
 			reportPair(c, h, g, y, x, i == j, found)
 		}
 	}
-	// waitsOpenly returns the reason for silence if a call on the way to an access waits for the other side; see openWaits. If this is only
-	// possible, the finding gets an assumption.
-	waitsOpenly := func(from ssa.Instruction, way, other *accessStep, speaker string) silence {
-		switch order, assume := c.openWaits(from, way, other, speaker); order {
+	// waitsOpenly returns the reason for silence if a call on the way to an access waits for the access a of the speaker; see openWaits. If
+	// this is only possible, the finding gets an assumption. all has the accesses of the speaker, and leads gives the steps to one of them.
+	waitsOpenly := func(from ssa.Instruction, way *accessStep, a access, all []access, leads func(access) *accessStep, speaker string) silence {
+		steps, _ := c.instructionsOf(leads(a))
+		again := slices.Clone(steps)
+		for _, other := range all {
+			if other.loc.Overlaps(a.loc) {
+				more, known := c.instructionsOf(leads(other))
+				if !known {
+					again = nil
+					break
+				}
+				again = append(again, more...)
+			}
+		}
+		switch order, assume := c.openWaits(from, way, steps, again, speaker); order {
 		case sureOrder:
 			return silentWait
 		case possibleOrder:
@@ -196,6 +208,8 @@ func (c *checker) checkGoroutines(s *summary) {
 		}
 		return racy
 	}
+	inGoroutine := func(a access) *accessStep { return a.steps }
+	inStarter := func(a access) *accessStep { return &accessStep{at: a.step(), inner: a.steps} }
 	// checkNames reports a pair that is silent because of an order, if the names of the objects show that there is none.
 	checkNames := func(why silence, x, y access, races func() (bool, []string), report func()) {
 		if why != silentJoin && why != silentWait || x.use != useMemory || !c.cfg.enabled(unrelated) {
@@ -280,12 +294,11 @@ func (c *checker) checkGoroutines(s *summary) {
 						assumes = []string{fmt.Sprintf("No caller of %s holds a lock that the goroutine takes.", s.fn.Name())}
 					}
 				}
-				own := &accessStep{at: y.step(), inner: y.steps}
 				if why == racy {
-					why = waitsOpenly(g.at, own, x.steps, "the goroutine")
+					why = waitsOpenly(g.at, inStarter(y), x, g.accesses, inGoroutine, "the goroutine")
 				}
 				if why == racy {
-					why = waitsOpenly(nil, x.steps, own, s.fn.Name())
+					why = waitsOpenly(nil, x.steps, y, self, inStarter, s.fn.Name())
 				}
 				c.meter.pair(x, y, why)
 				if why == racy {
@@ -334,10 +347,10 @@ func (c *checker) checkGoroutines(s *summary) {
 					}
 					why := c.racesWithOther(s, g, x, h, y, i == j)
 					if why == racy {
-						why = waitsOpenly(nil, x.steps, y.steps, "the other goroutine")
+						why = waitsOpenly(nil, x.steps, y, h.accesses, inGoroutine, "the other goroutine")
 					}
 					if why == racy {
-						why = waitsOpenly(nil, y.steps, x.steps, "the other goroutine")
+						why = waitsOpenly(nil, y.steps, x, g.accesses, inGoroutine, "the other goroutine")
 					}
 					c.meter.pair(x, y, why)
 					if why == racy {
