@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -50,7 +51,7 @@ func (p *Program) LockOrderInversions(rules map[string]bool) []claim.Finding {
 	}
 	var pairs []pair
 	for k := range byPair {
-		slices.SortFunc(byPair[k], compareLockEdges)
+		slices.SortStableFunc(byPair[k], compareLockEdges)
 		if k.from < k.to && len(byPair[pair{k.to, k.from}]) > 0 {
 			pairs = append(pairs, k)
 		}
@@ -77,45 +78,15 @@ func (p *Program) transitiveLockEdges() []packageLockEdge {
 	if len(p.lockAcqs) == 0 {
 		return nil
 	}
-	reachableAcqs := make(map[string][]packageLockAcq)
-	var collect func(fn string, depth int, visiting map[string]bool) []packageLockAcq
-	collect = func(fn string, depth int, visiting map[string]bool) []packageLockAcq {
-		if depth == 0 && len(visiting) == 0 {
-			if cached, ok := reachableAcqs[fn]; ok {
-				return cached
+	callees := make(map[string]bool)
+	for _, calls := range p.calls {
+		for _, c := range calls {
+			if callee, _ := p.target(c); !c.Async && len(c.Held) > 0 && callee != "" {
+				callees[callee] = true
 			}
 		}
-		if depth > maxTransitiveLockDepth || visiting[fn] {
-			return nil
-		}
-		visiting[fn] = true
-		defer delete(visiting, fn)
-
-		out := slices.Clone(p.lockAcqs[fn])
-		if depth < maxTransitiveLockDepth {
-			for _, c := range p.calls[fn] {
-				if c.Async {
-					continue
-				}
-				callee, recv := p.target(c)
-				if callee == "" {
-					continue
-				}
-				for _, acq := range collect(callee, depth+1, visiting) {
-					acq.lockAcq = acq.before(incoming{call: c, recv: recv})
-					acq.assumed = acq.assumed || p.assumes(c)
-					if len(c.Held) > 0 {
-						acq.Gates = mergeGates(acq.Gates, c.Held, acq.Lock, "")
-					}
-					out = append(out, acq)
-				}
-			}
-		}
-		if depth == 0 && len(visiting) == 1 {
-			reachableAcqs[fn] = out
-		}
-		return out
 	}
+	reachableAcqs := p.reachableAcqs(callees)
 
 	var out []packageLockEdge
 	for _, caller := range sorted(p.calls) {
@@ -128,8 +99,7 @@ func (p *Program) transitiveLockEdges() []packageLockEdge {
 			if callee == "" {
 				continue
 			}
-			acqs := collect(callee, 0, make(map[string]bool))
-			for _, acq := range acqs {
+			for _, acq := range reachableAcqs[callee] {
 				// Same-package transitive calls are already analyzed by internal/locks.
 				if callerPkg != "" && callerPkg == acq.pkg {
 					continue
@@ -170,6 +140,62 @@ func (p *Program) transitiveLockEdges() []packageLockEdge {
 	return out
 }
 
+// reachableAcqs returns the acquisitions of each of the functions fns, and of those that it calls through up to maxTransitiveLockDepth
+// synchronous calls. The result for a function and a number of calls does not depend on the way to the function, so the search needs it only
+// one time. The number of calls also ends the search for functions that call each other.
+func (p *Program) reachableAcqs(fns map[string]bool) map[string][]packageLockAcq {
+	levels := []map[string]bool{fns} // the functions after each number of calls
+	for range maxTransitiveLockDepth {
+		next := make(map[string]bool)
+		for fn := range levels[len(levels)-1] {
+			for _, c := range p.calls[fn] {
+				if callee, _ := p.target(c); !c.Async && callee != "" {
+					next[callee] = true
+				}
+			}
+		}
+		levels = append(levels, next)
+	}
+	var below map[string][]packageLockAcq // the result for the next level
+	for _, level := range slices.Backward(levels) {
+		here := make(map[string][]packageLockAcq, len(level))
+		for fn := range level {
+			here[fn] = p.acqsOf(fn, below)
+		}
+		below = here
+	}
+	return below
+}
+
+// acqsOf returns the acquisitions of fn, and those of below for the functions that it calls. Many calls can give the same one.
+func (p *Program) acqsOf(fn string, below map[string][]packageLockAcq) []packageLockAcq {
+	type site struct {
+		lock, file   string
+		line, column int
+	}
+	out := slices.Clone(p.lockAcqs[fn])
+	known := make(map[site][]packageLockAcq)
+	for _, c := range p.calls[fn] {
+		callee, recv := p.target(c)
+		if c.Async || callee == "" {
+			continue
+		}
+		for _, acq := range below[callee] {
+			acq.lockAcq = acq.before(incoming{call: c, recv: recv})
+			acq.assumed = acq.assumed || p.assumes(c)
+			if len(c.Held) > 0 {
+				acq.Gates = mergeGates(acq.Gates, c.Held, acq.Lock, "")
+			}
+			at := site{acq.Lock, acq.File, acq.Line, acq.Column}
+			if !slices.ContainsFunc(known[at], func(o packageLockAcq) bool { return reflect.DeepEqual(o, acq) }) {
+				known[at] = append(known[at], acq)
+				out = append(out, acq)
+			}
+		}
+	}
+	return out
+}
+
 // before returns the acquisition a of the function that c calls, as the caller sees it.
 func (a lockAcq) before(c incoming) lockAcq {
 	a.Tests = a.Tests.With(c.Tests)
@@ -198,71 +224,30 @@ func (p *Program) computeCallerGates() map[string][]lockGate {
 			}
 		}
 	}
-	memo := make(map[string][]lockGate)
-	var gatesOf func(fn string, depth int, visiting map[string]bool) []lockGate
-	gatesOf = func(fn string, depth int, visiting map[string]bool) []lockGate {
-		if g, ok := memo[fn]; ok {
-			return g
-		}
-		if depth > maxTransitiveLockDepth || visiting[fn] || p.values[fn] || boxedMethods[fn] || len(p.runners().entries[fn]) > 0 || len(p.runners().starters[fn]) > 0 {
-			return nil
-		}
-		callers := p.runners().callers[fn]
-		if len(callers) == 0 {
-			return nil
-		}
-		visiting[fn] = true
-		defer delete(visiting, fn)
-
-		var common map[string]bool // lock ID -> exclusive across all callers
-		for i, c := range callers {
-			if c.Async {
-				return nil
-			}
-			held := make(map[string]bool, len(c.Held))
-			for _, h := range c.Held {
-				held[h.ID] = held[h.ID] || h.Excl
-			}
-			for _, g := range gatesOf(c.Caller, depth+1, visiting) {
-				held[g.ID] = held[g.ID] || g.Excl
-			}
-			if len(held) == 0 {
-				return nil
-			}
-			if i == 0 {
-				common = held
-				continue
-			}
-			for id, excl := range common {
-				otherExcl, ok := held[id]
-				if !ok {
-					delete(common, id)
-				} else {
-					common[id] = excl && otherExcl
-				}
-			}
-			if len(common) == 0 {
-				return nil
-			}
-		}
-		out := make([]lockGate, 0, len(common))
-		for id, excl := range common {
-			out = append(out, lockGate{ID: id, Excl: excl})
-		}
-		slices.SortFunc(out, func(a, b lockGate) int { return strings.Compare(a.ID, b.ID) })
-		if depth == 0 {
-			memo[fn] = out
-		}
-		return out
-	}
-
-	result := make(map[string][]lockGate)
-	for fn := range p.runners().callers {
-		if g := gatesOf(fn, 0, make(map[string]bool)); len(g) > 0 {
-			result[fn] = g
+	callers := make(map[string][]incoming) // only for the functions with callers that are all known
+	for fn, calls := range p.runners().callers {
+		if !p.values[fn] && !boxedMethods[fn] && len(p.runners().entries[fn]) == 0 && len(p.runners().starters[fn]) == 0 &&
+			!slices.ContainsFunc(calls, func(c incoming) bool { return c.Async }) {
+			callers[fn] = calls
 		}
 	}
-	return result
+	// Each step uses the result of the step before it, so the last one knows the callers up to maxTransitiveLockDepth calls away. A function
+	// that calls itself gets a lock only from a caller that holds it.
+	gates := make(map[string][]lockGate)
+	for range maxTransitiveLockDepth + 1 {
+		next := make(map[string][]lockGate)
+		for fn, calls := range callers {
+			common := mergeGates(calls[0].Held, gates[calls[0].Caller], "", "")
+			for _, c := range calls[1:] {
+				common = intersectGates(common, mergeGates(c.Held, gates[c.Caller], "", ""))
+			}
+			if len(common) > 0 {
+				next[fn] = common
+			}
+		}
+		gates = next
+	}
+	return gates
 }
 
 // intersectGates returns the sorted intersection of a and b, keeping a gate
