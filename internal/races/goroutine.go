@@ -87,7 +87,7 @@ func (c *checker) checkGoroutines(s *summary) {
 	// goroutine, or nil if the function itself makes the access y.
 	var start, second ssa.Instruction
 	memoryRule := report.RuleGoroutineRace
-	var assumes string // see starterRacesByName
+	var assumes []string // see starterRacesByName
 	const unrelated = report.RuleUnrelatedWait
 	found := func(g, h *spawn, x, y access, trigger, msg string, evidence []report.Evidence) {
 		var steps *doubt // about a run that does the two steps in s.fn
@@ -148,8 +148,8 @@ func (c *checker) checkGoroutines(s *summary) {
 					f.Assume(d.text(c))
 				}
 			}
-			if assumes != "" {
-				f.Assume(assumes)
+			for _, text := range assumes {
+				f.Assume(text)
 			}
 			if x.open || y.open {
 				f.Assume("The call through an interface or a function value runs the function that this package supplies.")
@@ -186,7 +186,7 @@ func (c *checker) checkGoroutines(s *summary) {
 		}
 	}
 	// checkNames reports a pair that is silent because of an order, if the names of the objects show that there is none.
-	checkNames := func(why silence, x, y access, races func() (bool, string), report func()) {
+	checkNames := func(why silence, x, y access, races func() (bool, []string), report func()) {
 		if why != silentJoin && why != silentWait || x.use != useMemory || !c.cfg.enabled(unrelated) {
 			return
 		}
@@ -265,7 +265,7 @@ func (c *checker) checkGoroutines(s *summary) {
 				if why == racy {
 					besideStarter(g, x, y)
 				}
-				checkNames(why, x, y, func() (bool, string) { return c.starterRacesByName(s, g, x, y) }, func() { besideStarter(g, x, y) })
+				checkNames(why, x, y, func() (bool, []string) { return c.starterRacesByName(s, g, x, y) }, func() { besideStarter(g, x, y) })
 			}
 		}
 	}
@@ -310,7 +310,7 @@ func (c *checker) checkGoroutines(s *summary) {
 					if why == racy {
 						besideOther(i, j, x, y)
 					}
-					checkNames(why, x, y, func() (bool, string) { return c.othersRaceByName(s, g, x, h, y, i == j) }, func() { besideOther(i, j, x, y) })
+					checkNames(why, x, y, func() (bool, []string) { return c.othersRaceByName(s, g, x, h, y, i == j) }, func() { besideOther(i, j, x, y) })
 				}
 			}
 		}

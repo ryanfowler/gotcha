@@ -145,7 +145,7 @@ var racesRules = []RuleInfo{
 		Selection:   OnRequest,
 		Summary:     "Data race next to a wait for something else",
 		Finds:       "A variable that a function and its goroutine use at the same time, where each wait between the two accesses is for something else",
-		Cause:       "A lock, a channel, or a wait group orders two accesses only if both goroutines use the same one.",
+		Cause:       "A lock, a channel, or a wait group orders two accesses only if both goroutines use the same one. The code can be correct if a function of another package waits for the goroutine. The finding names each such call.",
 		Fix:         "Make the access before the go statement, or protect both accesses with one mutex.",
 		Consequence: ConsequenceWrong,
 		Trigger:     "The two goroutines run the marked accesses at the same time.",

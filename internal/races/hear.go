@@ -90,7 +90,7 @@ func (h *hearing) deaf(instr ssa.Instruction) bool {
 		return false
 	}
 	if h.named != nil {
-		return h.named.unrelated(h.named.ops.At(instr), instr)
+		return h.named.unrelated(h.named.ops.At(instr), instr, instr.Pos())
 	}
 	if h.afterInstr != nil {
 		return h.deafAfterStarter(instr)
@@ -125,7 +125,7 @@ func (h *hearing) deafCase(st *ssa.SelectState) bool {
 		return false
 	}
 	if h.named != nil {
-		return h.named.unrelated(h.named.ops.Case(st), nil)
+		return h.named.unrelated(h.named.ops.Case(st), nil, st.Pos)
 	}
 	if h.afterInstr != nil {
 		return h.deafCaseAfterStarter(st)

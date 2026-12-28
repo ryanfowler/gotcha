@@ -14,7 +14,10 @@ func TestUnrelatedWait(t *testing.T) {
 	runConfig(t, map[string]string{
 		"other/other.go": `package other
 
-import "sync"
+import (
+	"context"
+	"sync"
+)
 
 var mu sync.Mutex
 var made = map[string]int{}
@@ -49,13 +52,20 @@ func (q *Queue) Close() {
 
 func Do(f func()) { f() }
 
-func End()        { close(ended) }
-func Wait(id int) { <-ended }
+func End()                 { close(ended) }
+func Wait(id int)          { <-ended }
+func Ended() chan struct{} { return ended }
+
+func WaitFor(done chan struct{})     { <-done }
+func Signal(done chan struct{})      { close(done) }
+func WaitGroup(wg *sync.WaitGroup)   { wg.Wait() }
+func WaitContext(ctx context.Context) { <-ctx.Done() }
 `,
 		"unrelated/unrelated.go": `package unrelated
 
 import (
 	"context"
+	"io"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -109,7 +119,7 @@ func (t *T) run() {
 	}
 }
 
-// 2. A function of a different package that waits.
+// 2. A function of a different package that waits. The search does not know for what, so the finding has an assumption.
 
 func ForeignLock(t *T) {
 	go func() {
@@ -126,7 +136,7 @@ func ForeignWait(t *T) {
 		other.End()
 	}()
 	other.Wait(1)
-	t.n = 1
+	t.n = 1 // want "n is written here and read"
 }
 
 // 3. The same channel through a field and through a local variable.
@@ -535,7 +545,7 @@ func GoroutineTakesLock(t *T) {
 	t.mu.Unlock()
 }
 
-// 19. An object that the function makes after the start, and one that the goroutine has.
+// 19. A method of an object of a different package. The search cannot follow the method.
 
 type Holder struct{ q *other.Queue }
 
@@ -561,7 +571,7 @@ func SharedQueue(t *T, h *Holder) {
 	if q.Open() != nil {
 		return
 	}
-	t.n = 1
+	t.n = 1 // want "n is written here and read"
 }
 
 func (t *T) Close() {}
@@ -630,6 +640,167 @@ func (t *T) Set() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.set()
+}
+
+// The callers of this function are not known.
+func (t *T) Restart() {
+	go func() {
+		t.mu.Lock()
+		t.mu.Unlock()
+		use(t.n)
+		other.Register("f", 0)
+	}()
+	other.Register("f", 1)
+	t.n = 1 // want "n is written here and read"
+}
+
+// 22. A call that the search cannot follow, and that gets the object of the signal.
+
+func CallsUnknown(t *T, wait func()) {
+	go func() {
+		use(t.n)
+		close(t.done)
+	}()
+	wait()
+	t.n = 1 // want "n is written here and read"
+}
+
+func CallsWithOtherChannel(t *T, ended chan struct{}) {
+	numbers := make(chan int)
+	go func() {
+		use(t.n)
+		numbers <- 1
+	}()
+	other.WaitFor(ended)
+	t.n = 1 // want "n is written here and read"
+	<-numbers
+}
+
+func CallsWithChannel(t *T) {
+	go func() {
+		use(t.n)
+		close(t.done)
+	}()
+	other.WaitFor(t.done)
+	t.n = 1
+}
+
+func CallsWithGroup(t *T) {
+	t.wg.Add(1)
+	go func() {
+		defer t.wg.Done()
+		use(t.n)
+	}()
+	other.WaitGroup(&t.wg)
+	t.n = 1
+}
+
+func CallsWithContext(ctx context.Context, t *T) {
+	ctx, cancel := context.WithCancel(ctx)
+	go func() {
+		defer cancel()
+		use(t.n)
+	}()
+	other.WaitContext(ctx)
+	t.n = 1
+}
+
+func CallsLocal(t *T) {
+	go func() {
+		use(t.n)
+		close(t.done)
+	}()
+	waitIn(t.done)
+	t.n = 1
+}
+
+func waitIn(done chan struct{}) { other.WaitFor(done) }
+
+// 23. The goroutine gives the signal in a call that the search cannot follow.
+
+func SignalsOther(t *T, numbers chan int, ended chan struct{}) {
+	go func() {
+		use(t.n)
+		other.Signal(ended)
+	}()
+	<-numbers
+	t.n = 1 // want "n is written here and read"
+}
+
+func SignalsInCall(t *T) {
+	go func() {
+		use(t.n)
+		other.Signal(t.done)
+	}()
+	<-t.done
+	t.n = 1
+}
+
+// 24. A channel of a different package, and one that the callers of the function can close.
+
+func NewWatched() *T {
+	t := &T{done: make(chan struct{})}
+	go func() {
+		<-other.Ended()
+		use(t.n)
+	}()
+	t.n = 1 // want "n is written here and read"
+	return t
+}
+
+func NewStopped() *T {
+	t := &T{done: make(chan struct{})}
+	go func() {
+		<-t.done
+		use(t.n)
+	}()
+	t.n = 1
+	return t
+}
+
+// 25. A function of a different package that calls the code with the access. A sync.Once also waits.
+
+func InCallback(t *T) {
+	go func() {
+		use(t.n)
+		close(t.done)
+	}()
+	other.Wait(1)
+	other.Do(func() {
+		t.n = 1 // want "n is written here and read"
+	})
+}
+
+// The pipe orders the two accesses, but the search cannot see this. The finding names io.ReadAll.
+func Pipe() error {
+	var err error
+	r, w := io.Pipe()
+	go func() {
+		_, err = w.Write([]byte("x"))
+		w.Close()
+	}()
+	io.ReadAll(r)
+	return err // want "err is read here and written"
+}
+
+func PollsContext(ctx context.Context, t *T) {
+	ctx, cancel := context.WithCancel(ctx)
+	go func() {
+		use(t.n)
+		cancel()
+	}()
+	for ctx.Err() == nil {
+	}
+	t.n = 1
+}
+
+func InOnce(t *T, once *sync.Once) {
+	go once.Do(func() {
+		use(t.n)
+		other.End()
+	})
+	once.Do(func() { other.End() })
+	t.n = 1
 }
 `,
 	}, races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true, report.RuleUnrelatedWait: true}}, "unrelated")

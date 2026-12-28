@@ -28,6 +28,8 @@ const (
 	stores // an atomic value
 	awaits // a call that waits for something that only a different package can name
 	trusts // a call into a different package that gets no object, but that is not completely known
+	passes // a channel to a call that the search cannot follow
+	shares // a lock, a group, or an atomic value with a call that the search cannot follow
 	// unknown is a call that the search cannot follow. It possibly makes a signal for each wait, or waits for each signal.
 	unknown
 )
@@ -45,7 +47,12 @@ type Signal struct {
 	made made
 	// param is the parameter that is the object, or nil.
 	param *ssa.Parameter
+	// given is true for a channel that a call returns, if the search cannot follow the call.
+	given bool
 }
+
+// ended is the place of the signal that ends a context.
+const ended = "end of a context"
 
 // made is an object that a function makes, or a field of this object.
 type made struct {
@@ -81,15 +88,6 @@ func NewOrders(prog *Program, foreign func(*ssa.Function) Wait) *Signals {
 	return s
 }
 
-// Trusts returns the function of a different package that w calls and that gets no object. It is nil for a different operation, and if the
-// function surely does not wait.
-func (w Signal) Trusts() *ssa.Function {
-	if w.kind != trusts {
-		return nil
-	}
-	return w.place.(*ssa.Function)
-}
-
 // Object returns the channel or the variable that is the object of w, if the function makes it, or nil.
 func (w Signal) Object() ssa.Value { return w.made.object }
 
@@ -97,6 +95,9 @@ func (w Signal) Object() ssa.Value { return w.made.object }
 func (w Signal) Blocks() bool {
 	return w.kind == receives || w.kind == waits || w.kind == awaits || w.kind == unknown
 }
+
+// Given reports whether w waits on a channel that a call returns, if the search cannot follow the call.
+func (w Signal) Given() bool { return w.given }
 
 // WaitsHere reports whether w is a wait that the search knows.
 func (w Signal) WaitsHere() bool { return w.Blocks() && w.kind != unknown }
@@ -108,25 +109,41 @@ func (w Signal) Loads() bool { return w.kind == loads }
 func (w Signal) Made() bool { return w.made.object != nil }
 
 // Known reports whether the operation is known. An unknown one is a call that the search cannot follow.
-func (w Signal) Known() bool { return w.kind != unknown && w.kind != awaits }
+func (w Signal) Known() bool { return w.kind != unknown && w.kind != awaits && w.kind != trusts }
 
 // TakesLock reports whether w takes a lock.
 func (w Signal) TakesLock() bool { return w.kind == locks }
 
 // WaitsFor reports whether w is a wait, possibly for one of the signals.
 func (w Signal) WaitsFor(gives []Signal) bool {
-	if w.kind == awaits {
+	switch w.kind {
+	case awaits, trusts:
 		return true // the signal is in a different package too
-	}
-	if w.kind == unknown {
+	case unknown:
 		return slices.ContainsFunc(gives, func(g Signal) bool {
-			return g.kind != puts && g.kind != waits && g.kind != locks && g.kind != loads && g.kind != awaits && g.kind != trusts
+			return g.kind == unknown || g.gives()
+		})
+	case passes, shares:
+		return slices.ContainsFunc(gives, func(g Signal) bool {
+			if g.kind == w.kind {
+				return w.place != ended && w.meets(g)
+			}
+			return (g.kind == sends || g.kind == receives) == (w.kind == passes) && g.gives() && w.meets(g)
 		})
 	}
 	answer, waits := answers[w.kind]
+	through := shares
+	if w.kind == receives || w.kind == puts {
+		through = passes
+	}
 	return waits && slices.ContainsFunc(gives, func(g Signal) bool {
-		return g.kind == unknown && !(w.kind == loads && w.private()) || g.kind == answer && w.meets(g)
+		return g.kind == unknown && !(w.kind == loads && w.private()) || (g.kind == answer || g.kind == through) && w.meets(g)
 	})
+}
+
+// gives reports whether w lets a different goroutine continue.
+func (w Signal) gives() bool {
+	return w.kind == sends || w.kind == receives || w.kind == finishes || w.kind == unlocks || w.kind == stores
 }
 
 // private reports whether no other package can name the object of w.
@@ -206,38 +223,76 @@ func (s *Signals) At(instr ssa.Instruction) []Signal {
 	}
 	for _, arg := range common.Args {
 		if fn := s.functionOf(arg); fn != nil {
-			out = append(out, translate(s.Of(fn), fn, nil, call)...)
+			ops := translate(s.Of(fn), fn, nil, call)
+			if s.foreign != nil && !known { // the call possibly never runs fn, and a lock alone gives no order
+				ops = slices.DeleteFunc(slices.Clone(ops), Signal.TakesLock)
+			}
+			out = append(out, ops...)
 		}
 	}
 	if s.LocksElse(call) {
 		out = append(out, Signal{kind: locks})
 	}
-	if !known {
+	switch {
+	case !known && s.foreign != nil:
+		out = append(append(out, passed(common)...), Signal{kind: unknown})
+	case !known:
 		out = append(out, Signal{kind: unknown})
-	} else if s.foreign != nil && callee != nil && !s.follows(callee) {
-		out = append(out, s.OfForeign(callee)...)
+	case s.foreign != nil && callee != nil && !s.follows(callee):
+		switch s.foreign(callee) {
+		case Waits:
+			out = append(out, Signal{kind: awaits})
+		case MayWait:
+			out = append(out, Signal{kind: trusts})
+		}
 	}
 	return out
 }
 
-// OfForeign returns the operations of a function of a different package that gets no object of the package.
-func (s *Signals) OfForeign(callee *ssa.Function) []Signal {
-	switch s.foreign(callee) {
-	case Waits:
-		return []Signal{{kind: awaits}}
-	case MayWait:
-		return []Signal{{kind: trusts, place: callee}}
+// passed returns the objects that a call gets which the search cannot follow.
+func passed(common *ssa.CallCommon) (out []Signal) {
+	args := slices.Clone(common.Args)
+	if bound, ok := Origin(common.Value).(*ssa.MakeClosure); ok {
+		args = append(args, bound.Bindings...)
 	}
-	return nil
+	for _, arg := range args {
+		if boxed, ok := arg.(*ssa.MakeInterface); ok {
+			arg = boxed.X
+		}
+		op := nameSignal(arg)
+		switch _, isChannel := arg.Type().Underlying().(*types.Chan); {
+		case isChannel:
+			op.kind = passes
+		case isContext(arg.Type()):
+			op = Signal{kind: passes, place: ended}
+		case isSyncObject(arg.Type()):
+			op.kind = shares
+		default:
+			continue
+		}
+		out = append(out, op)
+	}
+	return out
 }
 
-// UsesOnly reports whether call calls a function of a different package, and each argument with which that function can make a signal is
-// an object that permits accepts. permits can be nil.
-func (s *Signals) UsesOnly(call *ssa.Call, permits func(v ssa.Value, call *ssa.Call) bool) bool {
-	callee := Declared(call.Call.StaticCallee())
-	return callee != nil && callee.Pkg != s.prog.SSA.Pkg && !slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
-		return s.canHoldSignal(arg) && (permits == nil || !permits(Origin(arg), call))
-	})
+func isContext(t types.Type) bool { return IsNamed(t, "context", "Context") }
+
+// isSyncObject reports whether t is a type of package sync, sync/atomic, or golang.org/x/sync, or a pointer to it.
+func isSyncObject(t types.Type) bool {
+	if p, ok := t.Underlying().(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil {
+		return false
+	}
+	path := named.Obj().Pkg().Path()
+	return path == "sync" || path == "sync/atomic" || strings.HasPrefix(path, "golang.org/x/sync/")
+}
+
+// endsContext returns the signals of a function that ends a context.
+func endsContext() []Signal {
+	return []Signal{{kind: stores, place: ended}, {kind: sends, place: ended}, {kind: sends, place: types.TypeString(types.NewStruct(nil, nil), nil)}}
 }
 
 // functionOf returns the function of the package that the argument arg names, or nil.
@@ -407,6 +462,12 @@ func (s *Signals) direct(instr ssa.Instruction) (out []Signal, known bool) {
 			return out, true
 		}
 		callee := common.StaticCallee()
+		if s.foreign != nil && (IsNamed(common.Value.Type(), "context", "CancelFunc") || IsNamed(common.Value.Type(), "context", "CancelCauseFunc")) {
+			return endsContext(), true
+		}
+		if s.foreign != nil && common.IsInvoke() && isContext(common.Value.Type()) && common.Method.Name() == "Err" {
+			return []Signal{{kind: loads, place: ended}}, true
+		}
 		if callee == nil || len(common.Args) == 0 {
 			return nil, false
 		}
@@ -439,7 +500,7 @@ func (s *Signals) direct(instr ssa.Instruction) (out []Signal, known bool) {
 			known = false
 		}
 		if s.foreign != nil && callee.Pkg != nil && callee.Pkg.Pkg.Path() == "golang.org/x/sync/errgroup" {
-			known = false // the group possibly also ends a context
+			out = append(out, endsContext()...)
 		}
 	}
 	return out, known
@@ -502,12 +563,27 @@ func nameSignal(v ssa.Value) Signal {
 		}
 	}
 	if ch, ok := v.Type().Underlying().(*types.Chan); ok {
+		op.given = isGiven(v)
 		op.place = types.TypeString(ch.Elem(), nil)
 		if fn := v.Parent(); fn != nil && Frame(fn).TypeParams().Len() > 0 {
 			op.place = nil // the callers know the type
 		}
 	}
 	return op
+}
+
+// isGiven reports whether a function of a different package returns v. The channel of a context does not count: the code that has the
+// context can end it.
+func isGiven(v ssa.Value) bool {
+	call, ok := v.(*ssa.Call)
+	if !ok {
+		return false
+	}
+	if call.Call.IsInvoke() {
+		return !isContext(call.Call.Value.Type())
+	}
+	callee := call.Call.StaticCallee()
+	return callee != nil && len(callee.Blocks) == 0
 }
 
 // madeAt returns the object of the address or the channel v. It is empty if its function does not make this object.
