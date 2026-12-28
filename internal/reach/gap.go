@@ -37,7 +37,7 @@ func (p *Program) missing(use, change claim.Access) *report.Gap {
 	}
 	// arrivals has only the objects that several runs can share. The object of one goroutine is in runs.
 	for _, access := range []claim.Access{use, change} {
-		if len(p.arrivals(access.Place)) == 0 && !slices.ContainsFunc(p.runs(access.Place, true), func(s starting) bool { return !s.client }) {
+		if len(p.arrivals(access.Place)) == 0 && !slices.ContainsFunc(p.runs(access.Place), func(s arriving) bool { return !s.client }) {
 			return &report.Gap{Step: report.GapObject, Detail: fmt.Sprintf("gotcha does not know which object %s gets.", shortName(access.Func))}
 		}
 	}

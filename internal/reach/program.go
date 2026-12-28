@@ -99,7 +99,7 @@ type Program struct {
 	privacy *privacy
 	// loops holds the functions that wait for events in a loop.
 	loops map[string]bool
-	// schedule tells which runs execute a function; see support.go.
+	// schedule tells which runs execute a function; see walk.go.
 	schedule *schedule
 	// turns holds the functions that possibly wait in a way that their package does not show; see
 	// findTurns.

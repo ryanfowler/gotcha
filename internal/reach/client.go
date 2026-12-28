@@ -118,47 +118,29 @@ func (p *Program) givenBy(fn string, out int, o root, seen map[string]bool) hand
 }
 
 // besideClient reports whether a call of a client can make its access while the goroutine g makes the other one, with the
-// object that the client got from the code that started g.
-func (p *Program) besideClient(client starting, access claim.Access, g starting, other claim.Access) bool {
+// object that the client got from the code that started g. If free is true, no caller of the access can hold a lock.
+func (p *Program) besideClient(client arriving, access claim.Access, free bool, g arriving, other claim.Access) bool {
 	if !client.client || !g.goroutine || g.handed.by == "" || client.fn == g.handed.by || client.object != g.handed.object {
 		return false
 	}
 	// A method such as Close often waits for the end of the goroutine. The goroutine can also wait for the client.
-	if max(client.after, access.After) != engine.NoWait || max(g.after, other.After) == engine.Waits || p.turns[access.Func] || p.turns[other.Func] {
+	if access.After != engine.NoWait || max(g.after, other.After) == engine.Waits || p.turns[access.Func] || p.turns[other.Func] {
 		return false
 	}
 	// If the code before the call of the client sets a field that the method tests, the method possibly does nothing.
-	if tests := p.runners().withTests(client.tests, testNames(access.Tests)); tests != "" && (!g.handed.made || p.setsAny(g.handed.by, strings.Split(tests, "\n"))) {
+	open := func(tests engine.FieldTests) bool {
+		return len(tests) == 0 || g.handed.made && !p.setsAny(g.handed.by, tests)
+	}
+	possible := func(c *incoming) bool { return c.After == engine.NoWait && !(free && c.Locked) && open(c.Tests) }
+	if !open(access.Tests) || !p.stopAt(access.Place).comesFrom(client.at, possible) {
 		return false
 	}
 	// The lock of the client, or its atomic operation, tells that its call is not only for the time before the start.
 	return g.handed.made || access.Atomic || access.Write && access.Locks != claim.NoLocks
 }
 
-// testNames returns the names of the fields of tests in order, one on each line.
-func testNames(tests engine.FieldTests) string { return strings.Join(sorted(tests), "\n") }
-
-// withTests joins two results of testNames. The ways to one place join the same tests again and again, so the schedule keeps the results.
-func (s *schedule) withTests(a, b string) string {
-	if a == "" || a == b {
-		return b
-	}
-	if b == "" {
-		return a
-	}
-	key := [2]string{a, b}
-	joined, ok := s.tests[key]
-	if !ok {
-		all := append(strings.Split(a, "\n"), strings.Split(b, "\n")...)
-		slices.Sort(all)
-		joined = strings.Join(slices.Compact(all), "\n")
-		s.tests[key] = joined
-	}
-	return joined
-}
-
-// setsAny reports whether fn, or a function that it calls before it returns, possibly gives a value to one of the places.
-func (p *Program) setsAny(fn string, places []string) bool {
+// setsAny reports whether fn, or a function that it calls before it returns, possibly gives a value to one of the places of the tests.
+func (p *Program) setsAny(fn string, tests engine.FieldTests) bool {
 	set, ok := p.before[fn]
 	if !ok {
 		set = make(map[string]bool)
@@ -182,10 +164,15 @@ func (p *Program) setsAny(fn string, places []string) bool {
 			}
 		}
 	}
-	return slices.ContainsFunc(places, func(place string) bool { return set[place] })
+	for place := range tests {
+		if set[place] {
+			return true
+		}
+	}
+	return false
 }
 
 // assumesClient returns the assumption about a call of a client while the goroutine g runs.
-func assumesClient(client, g starting) string {
+func assumesClient(client, g arriving) string {
 	return fmt.Sprintf("A client calls %s while the goroutine that %s started still runs.", shortName(client.fn), shortName(g.handed.by))
 }

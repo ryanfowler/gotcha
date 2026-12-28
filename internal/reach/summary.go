@@ -9,7 +9,7 @@
 //
 //   - summarize.go and the files that it uses examine the SSA form of one package, and make
 //     its Summary.
-//   - program.go joins the summaries. The files overlap.go, support.go, private.go, and
+//   - program.go joins the summaries. The files overlap.go, walk.go, support.go, private.go, and
 //     repeat.go answer questions about the Program, and request_race.go reports its own rules.
 //     These files do not see SSA values or types; see TestProgramUsesOnlySummaries.
 package reach
