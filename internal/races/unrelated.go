@@ -1,6 +1,7 @@
 package races
 
 import (
+	"cmp"
 	"fmt"
 	"go/token"
 	"slices"
@@ -109,10 +110,11 @@ func (n *namedWaits) assumes() (out []string) {
 	return out
 }
 
-// callNames returns the names of the functions that the instructions call.
+// callNames returns the names of the functions that the instructions call, in the order of the code.
 func (c *checker) callNames(calls []ssa.Instruction) string {
 	const shown = 3
 	var names []string
+	calls = slices.SortedFunc(slices.Values(calls), func(a, b ssa.Instruction) int { return cmp.Compare(a.Pos(), b.Pos()) })
 	for _, instr := range calls {
 		name := "the function value at " + c.at(instr.Pos())
 		if call, ok := instr.(ssa.CallInstruction); ok {
