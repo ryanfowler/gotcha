@@ -30,8 +30,7 @@ import (
 // The search has two parts. The first one is fast: it does not know the conditions on the way, and tells for each function which arguments a
 // success needs. The second one knows the conditions, and runs only for the calls about which a rule asks.
 
-// success tells what a run of a function that gives no error needs. In the needs, NeedsFailure is about a function, or an object with a
-// method, that must be able to succeed.
+// success tells what a run of a function that gives no error needs.
 type success struct {
 	needs    []facts.FailureNeed
 	possible bool // the code has such a run
@@ -349,7 +348,7 @@ func (w *view) canSucceed(call *ssa.CallCommon) bool {
 	if w.exact {
 		return w.examineSuccess(call)
 	}
-	at := successOfCall{call: call, fn: w.fn}
+	at := successOfCall{call, w.fn, w.depth}
 	known, ok := w.f.called[at]
 	if !ok && w.f.isComplete() {
 		return w.succeedsLater(call)
@@ -369,14 +368,14 @@ func (w *view) canSucceed(call *ssa.CallCommon) bool {
 
 // successOfCall is the question if a call can succeed. The function of the view is a part of it, because the needs of the answer are about the
 // parameters of this function. A view without a function has no such needs, and its answer is wrong for a view that knows the arguments.
+// The depth is a part of it, because the limit of the depth can decide the answer.
 type successOfCall struct {
 	call  *ssa.CallCommon
 	fn    *ssa.Function
 	depth int
 }
 
-// succeedsLater is canSucceed for a call about which no function asked in examine. Several rules can ask at the same time. The depth of the
-// view is a part of the question, thus the answers do not depend on the order of the questions.
+// succeedsLater is canSucceed for a call about which no function asked in examine. Several rules can ask at the same time.
 func (w *view) succeedsLater(call *ssa.CallCommon) bool {
 	at := successOfCall{call, w.fn, w.depth}
 	answer, ok := w.f.calledLater.Load(at)
@@ -429,7 +428,7 @@ func (w *view) valueSucceeds(v ssa.Value, method string, args []ssa.Value) bool 
 	v = w.f.unchanged(v)
 	if p, ok := v.(*ssa.Parameter); ok && w.fn != nil {
 		// A field can have the parameter of a helper, which nobody knows.
-		return p.Parent() != w.fn && p.Parent() != w.fn.Parent() || w.asks(facts.FailureNeed{Kind: facts.NeedsFailure, Method: method}, p)
+		return p.Parent() != w.fn && p.Parent() != w.fn.Parent() || w.asks(facts.FailureNeed{Kind: facts.NeedsSuccess, Method: method}, p)
 	}
 	if _, isParam := types.Unalias(t).(*types.TypeParam); method != "" && !isParam && !types.IsInterface(t) {
 		// The values of the field can have a type without the method.
@@ -459,6 +458,16 @@ func (w *view) valueSucceeds(v ssa.Value, method string, args []ssa.Value) bool 
 		}
 	}
 	return w.functionSucceeds(engine.FuncValue(v), args)
+}
+
+// argumentSucceeds is valueSucceeds for an argument of a call. A method can give itself to the function that it calls, thus this has a limit.
+func (w *view) argumentSucceeds(v ssa.Value, method string) bool {
+	if w.depth >= maxObjectDepth {
+		return false
+	}
+	w.depth++
+	defer func() { w.depth-- }()
+	return w.valueSucceeds(v, method, nil)
 }
 
 // boundMethod returns the object and the name of the method value v, as in object.Close without a call.
@@ -580,8 +589,11 @@ func (w *view) accepts(v ssa.Value, need facts.FailureNeed) bool {
 			return a == yes
 		}
 	}
-	if need.Kind == facts.NeedsFailure {
-		return w.valueSucceeds(v, need.Method, nil)
+	switch need.Kind {
+	case facts.NeedsSuccess:
+		return w.argumentSucceeds(v, need.Method)
+	case facts.NeedsFailure:
+		return w.fails(v, need.Field, need.Method)
 	}
 	isEqual := need.Kind == facts.NeedsEqual
 	v = w.f.unchanged(v)
@@ -861,7 +873,7 @@ func (d *draft) knowsArgument(v ssa.Value, need facts.FailureNeed) answer {
 		}
 	}
 	f, _ := d.facts.get(t)
-	if need.Field != "" || need.Value == noValue || need.Kind == facts.NeedsFailure {
+	if need.Field != "" || need.Value == noValue || need.Kind == facts.NeedsFailure || need.Kind == facts.NeedsSuccess {
 		f = fact{marked: f.marked} // a test for nil tells nothing about the data
 	}
 	if !f.empty() || need.Kind == facts.NeedsUnknown && need.Field == "" && d.isExamined(t, false) {

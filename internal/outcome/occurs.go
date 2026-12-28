@@ -119,10 +119,14 @@ type sources struct {
 	height int  // the largest depth since the current value
 	values int  // that count for maxValues
 	cycle  bool // a cycle or a limit of this search changed the answer that the search now calculates
-	low    bool // the level changed it
-	calls  *stack
-	brief  bool     // see Results.ShortDoubtAt
-	needs  []Source // of the conditions of the way
+	low    bool // the level changed it; see setLow
+	// ofStore tells that the search is about the store of a text; see isFreeText.
+	ofStore bool
+	// asker is the search for which this one looks in different code, or nil.
+	asker *sources
+	calls *stack
+	brief bool     // see Results.ShortDoubtAt
+	needs []Source // of the conditions of the way
 	// earlier has what the way knows about the other results of a call.
 	earlier []sibling
 	// ofLength tells that outside is about the length of a list, and not about its elements.
@@ -239,6 +243,8 @@ type asked struct {
 	now   *stack // see sources
 	level int
 	brief bool
+	// ofStore is sources.ofStore, or false for an answer that does not depend on the level.
+	ofStore bool
 }
 
 // costed is a source with the cost of the search for it.
@@ -259,11 +265,19 @@ func (s *sources) memory() *sync.Map {
 	return &s.r.sources
 }
 
+// setLow records that the level changed the answer of this search, and thus also the answers of the searches that need it. The memory then
+// keeps the level with each of these answers; see keep.
+func (s *sources) setLow() {
+	for ; s != nil; s = s.asker {
+		s.low = true
+	}
+}
+
 // known returns the answer to the question from an earlier search.
 func (s *sources) known(key asked) (costed, bool) {
 	key.brief = s.brief
 	for _, level := range []int{-1, s.level} {
-		key.level = level
+		key.level, key.ofStore = level, s.ofStore && level != -1
 		if known, ok := s.memory().Load(key); ok {
 			return known.(costed), true
 		}
@@ -274,7 +288,7 @@ func (s *sources) known(key asked) (costed, bool) {
 func (s *sources) keep(key asked, a costed) {
 	key.brief = s.brief
 	if key.level = -1; a.low {
-		key.level = s.level
+		key.level, key.ofStore = s.level, s.ofStore
 	}
 	s.memory().Store(key, a)
 }
@@ -306,7 +320,9 @@ func (s *sources) value(v ssa.Value, want []test) source {
 	if ok && s.depth+known.height <= maxDepth && s.values+known.values <= maxValues {
 		s.values += known.values
 		s.height = max(s.height, s.depth+known.height)
-		s.low = s.low || known.low
+		if known.low {
+			s.setLow()
+		}
 		return known.source
 	}
 	if s.values++; ok || s.depth > maxDepth || s.values > maxValues {
@@ -2133,13 +2149,15 @@ func (s *sources) passable(instr ssa.Instruction) source {
 			if key.in != nil && s.needsOnlyErrors(b) {
 				return give(Possible)
 			}
-			s.low = true
+			s.setLow()
 			return give(Unclear)
 		}
 		known = s.wayTo(b, key.in)
 		s.keep(key, known)
 	}
-	s.low = s.low || known.low
+	if known.low {
+		s.setLow()
+	}
 	return known.source
 }
 
@@ -2168,7 +2186,7 @@ func (s *sources) wayTo(b *ssa.BasicBlock, calls *stack) costed {
 		return costed{source: give(Unclear)}
 	}
 	found := give(Possible)
-	inner := &sources{r: s.r, active: make(map[asked]bool), exact: s.exact, now: calls, level: s.level - 2, calls: calls, brief: s.brief}
+	inner := &sources{r: s.r, active: make(map[asked]bool), exact: s.exact, now: calls, level: s.level - 2, calls: calls, brief: s.brief, ofStore: s.ofStore}
 	if b.Index != 0 {
 		if s.exact && inner.hasWay(Place{fn.Blocks[0], 0}, func(instr ssa.Instruction) bool { return instr == b.Instrs[0] }, nil) {
 			found.can = Possible

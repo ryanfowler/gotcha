@@ -2899,6 +2899,102 @@ if _, err := io.Copy(null, f); err != nil {
 }
 return f.Close()
 `),
+	// A method value that always fails gives no success to the function that calls it.
+	nilCase("sboundfails", "", `
+type job struct{ path string }
+
+func (j *job) save() error { return start(j.load) }
+
+func (j *job) load() error {
+	if _, err := os.Stat(j.path); err != nil {
+		return err
+	}
+	return errOne
+}
+
+func start(f func() error) error { return f() }
+
+func finish(j *job) error { return j.save() }
+`, "finish(&job{path: name})"),
+	nilCase("sboundsucceeds", occurs, `
+type job struct{ path string }
+
+func (j *job) save() error { return start(j.load) }
+
+func (j *job) load() error {
+	if _, err := os.Stat(j.path); err != nil {
+		return err
+	}
+	return nil
+}
+
+func start(f func() error) error { return f() }
+
+func finish(j *job) error { return j.save() }
+`, "finish(&job{path: name})"),
+	// A method gives itself to the function that calls it.
+	nilCase("sboundself", "", `
+type job struct{ left int }
+
+func (j *job) save() error {
+	if j.left == 0 {
+		return errOne
+	}
+	j.left--
+	if err := start(j.save); err != nil {
+		return err
+	}
+	return nil
+}
+
+func start(f func() error) error { return f() }
+
+func finish(j *job) error { return j.save() }
+`, "finish(&job{left: len(name)})"),
+	nilCase("sboundother", "", `
+type job struct{ left int }
+
+func (j *job) save() error {
+	if j.left == 0 {
+		return errOne
+	}
+	j.left--
+	return start(j.load)
+}
+
+func (j *job) load() error { return start(j.save) }
+
+func start(f func() error) error { return f() }
+
+func finish(j *job) error { return j.save() }
+`, "finish(&job{left: len(name)})"),
+	// The program sets the field only after a check of the same field.
+	nilCase("sfieldcheck", occurs, `
+type conn struct{ port string }
+
+func (c *conn) check() error {
+	if c.port == "" {
+		return nil
+	}
+	_, err := strconv.Atoi(c.port)
+	return err
+}
+
+func (c *conn) load(port string) error {
+	if err := c.check(); err != nil {
+		c.port = port
+		return err
+	}
+	return nil
+}
+
+func start(c *conn, name string) error {
+	if err := c.load(name); err != nil {
+		return err
+	}
+	return c.check()
+}
+`, "start(&conn{}, name)"),
 	// A call succeeds only if a run of the function gives nil for these arguments.
 	nilCase("smutualkept", occurs, `
 var depth int

@@ -45,7 +45,7 @@ type failures struct {
 	given  map[*ssa.Function][]facts.GivenError
 	// successes has the functions with a run that gives no error, and the needs of this run; see success.go.
 	successes   map[*ssa.Function]success
-	called      map[successOfCall]success // for examine, without the depth; see canSucceed
+	called      map[successOfCall]success // for examine; see canSucceed
 	calledLater sync.Map                  // successOfCall to success; after examine
 	isSettled   bool                      // successes does not change anymore
 	succeeding  sync.Map                  // *ssa.CallCommon to bool; see succeedsAfter
