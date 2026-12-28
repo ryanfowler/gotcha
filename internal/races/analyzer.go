@@ -285,6 +285,7 @@ type syncState struct {
 	called       map[*ssa.Function]map[*ssa.Function]bool // see calls
 	audiences    map[audienceKey]*audience                // see audience
 	idle         *bool                                    // see waitsForIdle
+	lockUsers    map[*ssa.Function]map[lockName]lockUse   // see usesOf
 }
 
 // cacheState holds memoized lookup tables for stability, locks, branches, and

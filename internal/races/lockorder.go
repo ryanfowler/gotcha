@@ -3,6 +3,7 @@ package races
 import (
 	"fmt"
 	"go/ast"
+	"go/types"
 	"maps"
 	"slices"
 	"strings"
@@ -48,18 +49,17 @@ func (c *checker) orderedByLock(s *summary, g spawn, x, y access) (order lockOrd
 	if x.release&byLock != 0 && c.handsOver(info, g.at, toX, start, y.at) {
 		return sureOrder, ""
 	}
-	if mayHandOver([]ssa.Instruction{g.at}, toX[start:], toY, g.at) {
-		return possibleOrder, fmt.Sprintf("%s does not wait for a lock that the goroutine releases.", s.fn.Name())
+	if c.mayHandOver(g.at, nil, toX[start:], toY) {
+		return possibleOrder, fmt.Sprintf("%s does not wait for a lock until the goroutine makes its access.", s.fn.Name())
 	}
 	return c.waitsForStarter(info, g, x, toX, start, toY), fmt.Sprintf("The goroutine does not wait for a lock that %[1]s or a caller of %[1]s holds.", s.fn.Name())
 }
 
 // lockBetween reports whether a lock possibly goes from one of the goroutines g and h to the other one, between their accesses x and y.
-func lockBetween(g spawn, x access, h spawn, y access) bool {
+func (c *checker) lockBetween(g spawn, x access, h spawn, y access) bool {
 	toX, inG := pathInGoroutine(g, x)
 	toY, inH := pathInGoroutine(h, y)
-	starts := []ssa.Instruction{g.at, h.at}
-	return inG >= 1 && inH >= 1 && (mayHandOver(starts, toX[inG:], toY[inH:], nil) || mayHandOver(starts, toY[inH:], toX[inG:], nil))
+	return inG >= 1 && inH >= 1 && (c.mayHandOver(g.at, h.at, toX[inG:], toY[inH:]) || c.mayHandOver(h.at, g.at, toY[inH:], toX[inG:]))
 }
 
 // pathInGoroutine returns the instructions that lead to the access x of the goroutine g. The ones from index start on are in the goroutine.
@@ -146,45 +146,87 @@ func nameIsExported(k engine.LockKey) bool {
 	return k.FieldPath == "" || !slices.ContainsFunc(strings.Split(k.FieldPath, "."), func(name string) bool { return !ast.IsExported(name) })
 }
 
-// mayHandOver reports whether a lock possibly goes from the goroutine of one access to the function of the other one. The starter takes the
-// lock before the instructions starts, the goroutine releases it only after its access at the end of toX, and the other side takes it before
-// its access at the end of toY:
+// mayHandOver reports whether the access at the end of toY possibly waits for a lock until the access at the end of toX. The starter takes
+// the lock before the instruction start, which starts the goroutine of toX, and does not release it. The other side takes it again:
 //
 //	mu.Lock()
 //	go func() {
 //		defer mu.Unlock()
 //		n = 1
 //	}()
-//	go func() {
-//		mu.Lock()
-//		use(n)
-//		mu.Unlock()
-//	}()
+//	mu.Lock()
+//	use(n)
 //
-// This is never sure, because other code can release the lock too. The first function of toY counts only from the instruction from on, if it
-// is not nil.
-func mayHandOver(starts, toX, toY []ssa.Instruction, from ssa.Instruction) bool {
-	for _, lock := range locksTaken(toY) {
-		takes := func(instr ssa.Instruction) bool { return usesLock(instr, lock, true) }
-		releases := func(instr ssa.Instruction) bool { return usesLock(instr, lock, false) }
-		avoids := func(from, to ssa.Instruction) bool {
-			if from == nil {
-				from = to.Parent().Blocks[0].Instrs[0]
-				return from == to || !takes(from) && engine.Reaches(from, to, takes, nil)
-			}
-			return engine.Reaches(from, to, takes, nil)
+// Thus other code releases the lock. The order is possible if gotcha does not see a release that can come before the access of the goroutine.
+// It is never sure. The other side is the starter itself, or a goroutine if other, the instruction that starts it, is not nil.
+func (c *checker) mayHandOver(start, other ssa.Instruction, toX, toY []ssa.Instruction) bool {
+	for lock, use := range c.usesOf(start.Parent()) {
+		if use&takesLock == 0 || lock == eachLock {
+			continue
 		}
-		keeps := !slices.ContainsFunc(starts, func(start ssa.Instruction) bool {
-			return avoids(nil, start) || engine.AnyInstr(start.Parent(), func(instr ssa.Instruction) bool {
-				return releases(instr) && (avoids(instr, start) || avoids(start, instr))
+		uses := func(use lockUse, locks ...lockName) func(ssa.Instruction) bool {
+			return func(instr ssa.Instruction) bool {
+				if _, atEnd := instr.(*ssa.Defer); atEnd && other == nil && instr.Parent() == start.Parent() {
+					return false // it runs after the access of the starter
+				}
+				all := c.lockUses(instr)
+				return slices.ContainsFunc(locks, func(lock lockName) bool { return all[lock]&use != 0 })
+			}
+		}
+		takes, mayTake, releases := uses(takesLock, lock), uses(takesLock, lock, eachLock), uses(releasesLock, lock)
+		waits := func(at ssa.Instruction) bool {
+			if at.Parent() == start.Parent() {
+				return !engine.Reaches(start, at, mayTake, nil)
+			}
+			return !startReaches(at, mayTake)
+		}
+		keeps := func(start ssa.Instruction) bool {
+			return !startReaches(start, takes) && !engine.AnyInstr(start.Parent(), func(instr ssa.Instruction) bool {
+				return releases(instr) && (engine.Reaches(instr, start, takes, nil) || !takes(instr) && engine.Reaches(start, instr, takes, nil))
 			})
-		})
-		waits := !avoids(from, toY[0]) || slices.ContainsFunc(toY[1:], func(at ssa.Instruction) bool { return !avoids(nil, at) })
-		if keeps && waits && releasesAfter(toX, takes, releases) {
+		}
+		if slices.ContainsFunc(toY, waits) && keeps(start) && (other == nil || keeps(other)) &&
+			!releasesBefore(toX, releases) && !c.releasesBeside(start, releases) {
 			return true
 		}
 	}
 	return false
+}
+
+// startReaches reports whether a path from the start of a function to the instruction to has no instruction for which stop is true.
+func startReaches(to ssa.Instruction, stop func(ssa.Instruction) bool) bool {
+	first := to.Parent().Blocks[0].Instrs[0]
+	return first == to || !stop(first) && engine.Reaches(first, to, stop, nil)
+}
+
+// releasesBefore reports whether the functions of a path possibly release a lock before the last instruction of the path.
+func releasesBefore(path []ssa.Instruction, releases func(ssa.Instruction) bool) bool {
+	return slices.ContainsFunc(path, func(at ssa.Instruction) bool {
+		_, atEnd := at.(*ssa.Defer)
+		return engine.AnyInstr(at.Parent(), func(instr ssa.Instruction) bool {
+			if !releases(instr) {
+				return false
+			}
+			if _, later := instr.(*ssa.Defer); later {
+				return atEnd && engine.MayPrecede(at, instr, nil) // the last deferred call runs first
+			}
+			return atEnd || engine.MayPrecede(instr, at, nil)
+		})
+	})
+}
+
+// releasesBeside reports whether a different goroutine of the function of start releases a lock and waits for nothing before that.
+func (c *checker) releasesBeside(start ssa.Instruction, releases func(ssa.Instruction) bool) bool {
+	return engine.AnyInstr(start.Parent(), func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Go)
+		if !ok || instr == start {
+			return false
+		}
+		body := engine.FunctionOf(engine.Origin(call.Call.Value))
+		return body != nil && body.Parent() != nil && engine.AnyInstr(body, func(instr ssa.Instruction) bool {
+			return releases(instr) && startReaches(instr, func(instr ssa.Instruction) bool { return c.signalOf(instr).acquire != 0 })
+		})
+	})
 }
 
 // pathOf puts the instructions of the steps before those of rest.
@@ -284,7 +326,8 @@ func (c *checker) takes(path []ssa.Instruction, fn *ssa.Function, to ssa.Instruc
 	return sureOrder
 }
 
-// takes follows calls to the depth maxLockDepth, and not more than maxLockCalls of them. After that, the order is only possible.
+// takes follows calls to the depth maxLockDepth, and not more than maxLockCalls of them. After that, the order is only possible. usesOf does
+// not tell more than maxLockCalls locks apart.
 const (
 	maxLockDepth = 8
 	maxLockCalls = 1000
@@ -451,86 +494,137 @@ func (c *checker) heldInClosure(info *lockset.FuncInfo, k engine.LockKey, exclus
 	return sureOrder
 }
 
-// lockName names a lock in one function and its function literals: an engine.LockKey, or the variable that has the lock.
+// lockName names a lock in one function and its function literals. A lock in a local variable has no lockset.LockKey, so variable is this
+// variable, and key has only the path of the fields.
 type lockName struct {
-	root any
-	path string
+	variable ssa.Value
+	key      engine.LockKey
 }
 
-func nameLock(v ssa.Value) lockName {
+// eachLock stands for the locks of a function that calls itself or that uses too many locks.
+var eachLock = lockName{key: engine.LockKey{Origin: engine.LockOriginGlobal, Symbol: "*"}}
+
+func nameLock(v ssa.Value) (name lockName) {
 	if k, ok := engine.ResolveLockKey(v, nil); ok {
-		return lockName{root: k}
+		return lockName{key: k}
 	}
-	var path strings.Builder
-	for {
-		v = engine.Origin(v)
-		field, ok := v.(*ssa.FieldAddr)
-		if !ok {
-			return lockName{v, path.String()}
+	path := ""
+	for range engine.MaxSteps {
+		switch x := engine.Origin(v).(type) {
+		case *ssa.MakeInterface:
+			v = x.X
+			continue
+		case *ssa.FieldAddr:
+			field := engine.LockKey{FieldPath: engine.Deref(x.X.Type()).Underlying().(*types.Struct).Field(x.Field).Name()}
+			path, v = field.Append(path).FieldPath, x.X
+			continue
+		default:
+			name.variable = x
 		}
-		fmt.Fprintf(&path, ".%d", field.Field)
-		v = field.X
+		break
 	}
+	name.key.FieldPath = path
+	return name
 }
 
-// locksTaken returns the names of the locks that the functions of a path take.
-func locksTaken(path []ssa.Instruction) (locks []lockName) {
-	for _, at := range path {
-		engine.AnyInstr(at.Parent(), func(instr ssa.Instruction) bool {
-			if call, ok := instr.(*ssa.Call); ok {
-				if op, ok := engine.MutexCall(&call.Call); ok && op.Acquire {
-					locks = append(locks, nameLock(call.Call.Args[0]))
-				}
-			}
-			return false
-		})
+// inCaller translates the name of a lock from callee to the function of a call.
+func (n lockName) inCaller(call *ssa.CallCommon, callee *ssa.Function) (lockName, bool) {
+	i := n.key.ParamIdx
+	if param, ok := n.variable.(*ssa.Parameter); ok && param.Parent() == callee {
+		i = slices.Index(callee.Params, param)
+	} else if n.key.IsGlobal() || callee.Parent() != nil {
+		return n, true
+	} else if n.variable != nil {
+		return n, false
 	}
-	return locks
+	arg, ok := lockset.CallArg(call, callee, i)
+	if !ok {
+		return n, false
+	}
+	name := nameLock(arg)
+	name.key = name.key.Append(n.key.FieldPath)
+	return name, true
 }
 
-// usesLock reports whether instr takes the lock, or releases it if acquire is false. A call or a defer statement of a function literal counts
-// for the operations in it.
-func usesLock(instr ssa.Instruction, lock lockName, acquire bool) bool {
-	seen := make(map[*ssa.Function]bool) // the literals can call each other
-	var uses func(ssa.Instruction) bool
-	uses = func(instr ssa.Instruction) bool {
-		call, ok := instr.(ssa.CallInstruction)
-		if !ok {
-			return false
-		}
-		if op, ok := engine.MutexCall(call.Common()); ok {
-			return op.Acquire == acquire && nameLock(call.Common().Args[0]) == lock
-		}
-		literal := engine.FunctionOf(engine.Origin(call.Common().Value))
-		if _, starts := instr.(*ssa.Go); starts || literal == nil || literal.Parent() == nil || seen[literal] {
-			return false
-		}
-		seen[literal] = true
-		return engine.AnyInstr(literal, uses)
+// lockUse tells what code possibly does with a lock.
+type lockUse uint8
+
+const (
+	takesLock lockUse = 1 << iota
+	releasesLock
+)
+
+// usesOf returns what fn and the functions that it calls possibly do with each lock.
+func (c *checker) usesOf(fn *ssa.Function) map[lockName]lockUse {
+	uses, ok := c.lockUsers[fn]
+	if ok {
+		return uses
 	}
-	return uses(instr)
+	if c.lockUsers == nil {
+		c.lockUsers = make(map[*ssa.Function]map[lockName]lockUse)
+	}
+	each := map[lockName]lockUse{eachLock: takesLock}
+	c.lockUsers[fn] = each // for a recursive function
+	uses = make(map[lockName]lockUse)
+	if engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		for lock, use := range c.lockUses(instr) {
+			uses[lock] |= use
+		}
+		return len(uses) > maxLockCalls
+	}) {
+		uses = each
+	}
+	c.lockUsers[fn] = uses
+	return uses
 }
 
-// releasesAfter reports whether the functions of a path release a lock that they did not take, and only after the instructions of the path.
-func releasesAfter(path []ssa.Instruction, takes, releases func(ssa.Instruction) bool) bool {
-	found := false
-	for _, at := range path {
-		if engine.AnyInstr(at.Parent(), func(instr ssa.Instruction) bool {
-			if takes(instr) {
-				return true
+// lockUses is usesOf for one instruction. A defer statement counts for the call at the end of the function. A call that gotcha cannot follow
+// possibly takes a mutex that it gets.
+func (c *checker) lockUses(instr ssa.Instruction) map[lockName]lockUse {
+	at, ok := instr.(ssa.CallInstruction)
+	order := c.signalOf(instr)
+	if _, starts := instr.(*ssa.Go); !ok || starts || (order.acquire|order.release)&byLock == 0 {
+		return nil
+	}
+	call := at.Common()
+	if lock, op, ok := lockOperation(call); ok {
+		use := releasesLock
+		if op.Acquire {
+			use = takesLock
+		}
+		return map[lockName]lockUse{nameLock(lock): use}
+	}
+	uses := make(map[lockName]lockUse)
+	if callee := engine.FunctionOf(engine.Origin(call.Value)); c.infos[callee] != nil {
+		for lock, use := range c.usesOf(callee) {
+			if lock, ok := lock.inCaller(call, callee); ok {
+				uses[lock] |= use
 			}
-			if !releases(instr) {
-				return false
+		}
+	} else if !engine.IsStdlibPkg(calledPackage(call)) {
+		for _, arg := range call.Args {
+			if lock := nameLock(arg); engine.IsMutex(arg.Type()) || lock.variable != nil && engine.IsMutex(lock.variable.Type()) {
+				uses[lock] = takesLock
 			}
-			found = true
-			_, atEnd := at.(*ssa.Defer)
-			if _, later := instr.(*ssa.Defer); later {
-				return atEnd && engine.MayPrecede(at, instr, nil) // the last deferred call runs first
-			}
-			return atEnd || engine.MayPrecede(instr, at, nil)
-		}) {
-			return false
 		}
 	}
-	return found
+	return uses
+}
+
+// lockOperation returns the lock and the operation of a call of a mutex, also through an interface or a method value.
+func lockOperation(call *ssa.CallCommon) (lock ssa.Value, op engine.LockOp, ok bool) {
+	if call.IsInvoke() {
+		op, ok = engine.LockOpOf(call.Method)
+		return call.Value, op, ok
+	}
+	if bound, isValue := engine.Origin(call.Value).(*ssa.MakeClosure); isValue && len(bound.Bindings) == 1 {
+		if method, isMethod := bound.Fn.(*ssa.Function).Object().(*types.Func); isMethod {
+			op, ok = engine.LockOpOf(method)
+			return bound.Bindings[0], op, ok
+		}
+	}
+	if op, ok = engine.MutexCall(call); ok {
+		return call.Args[0], op, true
+	}
+	return nil, op, false
 }

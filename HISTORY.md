@@ -2087,6 +2087,10 @@ findings in a new sample are real.
   know all code that releases such a lock, so none of these orders is sure. 12 of 17 small correct programs had a false proof, and now none
   has. The finding of each of the 14 racy programs is the same as before. The search for the callers that hold a lock visited each way to
   the function. For 24 levels with two callers each, it did not end in 40 seconds. It now visits each caller once.
+  - The rule first looked for the release after the access of the goroutine. It did not see a release through a `sync.Locker`, a method value,
+    or a function that gets the lock, and 20 more correct programs had a false proof. Now the question is the opposite one: the starter holds
+    the lock and does not release it, and the other side takes it again. Thus other code releases it, and the finding is `likely`, unless
+    gotcha sees a release that can come before the access. No proof of 15 programs with a race is lost.
 - `goroutine-race` reported a correct program as `proven` if the wait is in a called function that has also a path without a wait. An
   example is `io.ReadFull`, which returns at once if the buffer is too short. Now the rule examines each such call.
   - If a call possibly waits, the finding is `likely` and names the call. If not, it is a proof as before.
