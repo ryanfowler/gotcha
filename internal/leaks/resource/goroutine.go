@@ -17,11 +17,13 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// CheckGoroutineLeaks reports goroutines that perform unconditional blocking
-// sends on a local channel while the spawning function can return without
-// receiving enough values to unblock them (for example, an unbuffered channel
-// on an early return or select timeout, multiple goroutines racing into a
-// smaller buffer, or a goroutine sending more values than the buffer holds).
+// CheckGoroutineLeaks reports goroutines that perform blocking sends on a
+// local channel while the spawning function can return without receiving
+// enough values to unblock them (for example, an unbuffered channel on an
+// early return or select timeout, multiple goroutines racing into a smaller
+// buffer, or a goroutine sending more values than the buffer holds). Only the
+// sends that each run of the goroutine makes are counted. A send that only
+// some runs make is examined alone; see checkSend.
 func CheckGoroutineLeaks(c *inspect.Checker) {
 	for _, fn := range c.Prog.Funcs {
 		// The goroutines of a command stop when the command stops.
@@ -110,7 +112,7 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 		chanGoSender
 		sends []chanSendSite
 	}
-	var senders []resolvedSender
+	var senders, conditional []resolvedSender
 	for _, g := range u.gos {
 		if inspect.UnreachableBlock(g.goInstr.Block()) {
 			return
@@ -121,17 +123,16 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 			return
 		}
 		// Verify g.goChan does not escape or get received inside g.goFn, and
-		// collect all blocking sends that dominate every normal Return of g.goFn.
-		sends, ok := findUnconditionalChanSends(g.goFn, g.goChan)
+		// collect its blocking sends.
+		sends, others, ok := findChanSends(g.goFn, g.goChan)
 		if !ok {
 			return
 		}
 		if len(sends) > 0 {
 			senders = append(senders, resolvedSender{chanGoSender: g, sends: sends})
+		} else if chanCap == 0 {
+			conditional = append(conditional, resolvedSender{chanGoSender: g, sends: others})
 		}
-	}
-	if len(senders) == 0 {
-		return
 	}
 
 	recvs := make(map[ssa.Instruction]bool, len(u.recvOps))
@@ -148,6 +149,17 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 		}
 	}
 
+	for _, g := range conditional {
+		for _, site := range g.sends {
+			if checkSend(c, fn, mc, g.chanGoSender, site, recvs, recvEdges) {
+				return
+			}
+		}
+	}
+	if len(senders) == 0 {
+		return
+	}
+
 	// Single-goroutine unbuffered channel: check the zero-receive path from the
 	// go statement first (preserving detection even when the go is conditional
 	// or performs multiple sends).
@@ -155,25 +167,8 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 		g := senders[0]
 		if !hasCorrelatedCondition(g.goInstr, u.recvOps, u.selects) &&
 			!senderSignalsCompletionChan(fn, mc, g.goInstr, g.goFn, g.sends[0]) {
-			stop := func(instr ssa.Instruction) bool {
-				return recvs[instr]
-			}
-			blocked := func(from, to *ssa.BasicBlock) bool {
-				return recvEdges[cfgEdge{from, to}]
-			}
-			send := g.sends[0].send
-			for _, b := range fn.Blocks {
-				if inspect.UnreachableBlock(b) {
-					continue
-				}
-				for _, instr := range b.Instrs {
-					ret, ok := instr.(*ssa.Return)
-					if !ok || !returnsAfter(c, g.goInstr, ret, stop, blocked) {
-						continue
-					}
-					doubtReturn(c, emitSendLeak(c, fn, mc, g.goInstr, send, ret, 0, 1, 1, 0), g.goInstr, send, stop, blocked)
-					return
-				}
+			if checkSend(c, fn, mc, g.chanGoSender, g.sends[0], recvs, recvEdges) {
+				return
 			}
 		}
 		if len(g.sends) == 1 {
@@ -303,10 +298,234 @@ func emitSendLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, goInst
 	return c.Emit(fn, report.RuleGoroutineLeak, send.Pos(), "goroutine-leak", title, msg, evidence)
 }
 
-// returnsAfter reports whether a way without stop and blocked leads from start to ret.
-func returnsAfter(c *inspect.Checker, start ssa.Instruction, ret *ssa.Return, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) bool {
-	_, found := c.Outcomes().WayPast(start, ret, stop, blocked)
-	return found
+// checkSend reports a send of the goroutine of g on the unbuffered channel mc, if fn can return without a receive. It is sufficient that
+// one run of the goroutine makes the send:
+//
+//	go func() {
+//		v, err := load()
+//		if err != nil {
+//			return
+//		}
+//		ch <- v
+//	}()
+func checkSend(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, g chanGoSender, site chanSendSite, recvs map[ssa.Instruction]bool, recvEdges map[cfgEdge]bool) bool {
+	wait := ssa.Instruction(site.send)
+	if site.deferInstr != nil {
+		wait = site.deferInstr
+	}
+	left := leavesWaiting(c, fn, g.goInstr, wait,
+		func(instr ssa.Instruction) bool { return recvs[instr] },
+		func(from, to *ssa.BasicBlock) bool { return recvEdges[cfgEdge{from, to}] })
+	if left == nil {
+		return false
+	}
+	left.addDoubts(c, emitSendLeak(c, fn, mc, g.goInstr, site.send, left.ret, 0, 1, 1, 0))
+	return true
+}
+
+// departure is a way of a function from start to ret, on which it leaves the goroutine of start at the instruction wait. The way has no
+// instruction for which stop is true, and no step for which blocked is true.
+type departure struct {
+	start   *ssa.Go
+	wait    ssa.Instruction
+	ret     *ssa.Return
+	stop    func(ssa.Instruction) bool
+	blocked func(from, to *ssa.BasicBlock) bool
+	open    *outcome.Open // a step that the goroutine possibly excludes if it gets to wait, or nil
+}
+
+// leavesWaiting looks for a departure of fn. stop and blocked tell what ends the wait. The result is nil if there is none.
+func leavesWaiting(c *inspect.Checker, fn *ssa.Function, start *ssa.Go, wait ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) *departure {
+	if needsCaller(fn, start, wait) {
+		return nil
+	}
+	signals, signalEdges := signalsWithout(fn, start, wait)
+	conditions := conditionsBefore(start, wait)
+	d := &departure{start: start, wait: wait, stop: func(instr ssa.Instruction) bool { return signals[instr] || stop(instr) }}
+	// isExcluded reports whether the goroutine did not get to wait if fn takes the step.
+	isExcluded := func(from, to *ssa.BasicBlock) bool {
+		branch, holds := branchOf(from, to)
+		return blocked(from, to) || signalEdges[cfgEdge{from, to}] || branch != nil && slices.ContainsFunc(conditions, func(cond condition) bool {
+			value, holds := engine.PeelNot(branch.Cond, holds)
+			return cond.holds != holds && isSameValue(cond.value, value)
+		})
+	}
+	mayBeExcluded := func(from, to *ssa.BasicBlock) bool {
+		branch, holds := branchOf(from, to)
+		if isExcluded(from, to) || branch == nil || !slices.ContainsFunc(conditions, func(cond condition) bool {
+			return c.Outcomes().MayExclude(cond.value, cond.holds, branch.Cond, holds)
+		}) {
+			return isExcluded(from, to)
+		}
+		d.open = &outcome.Open{Branch: branch, Holds: holds}
+		return true
+	}
+	find := func(blocked func(from, to *ssa.BasicBlock) bool) bool {
+		d.blocked = blocked
+		return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+			ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+			if !ok || inspect.UnreachableBlock(b) {
+				return false
+			}
+			d.ret = ret
+			_, found := c.Outcomes().WayPast(start, ret, d.stop, blocked)
+			return found
+		})
+	}
+	if find(mayBeExcluded) {
+		d.open = nil
+		return d
+	}
+	if d.open != nil && find(isExcluded) {
+		return d
+	}
+	return nil
+}
+
+// addDoubts adds the assumptions of f, a finding about the departure. f can be nil.
+func (d *departure) addDoubts(c *inspect.Checker, f *claim.Finding) {
+	if f == nil {
+		return
+	}
+	doubtReturn(c, f, d.start, d.wait, d.stop, d.blocked)
+	doubts, _ := c.Outcomes().Together(d.wait)
+	if d.open != nil {
+		doubts = append(doubts, outcome.Doubt(c.Pass.Fset, d.open))
+	}
+	for _, doubt := range doubts {
+		f.Assume(doubt)
+	}
+}
+
+// needsCaller reports whether the goroutine of start gets to wait only after a receive from a channel that fn makes, and possibly ends without
+// it. The function can then know that the goroutine does not wait:
+//
+//	go func() {
+//		for job := range jobs {
+//			results <- run(job)
+//		}
+//	}()
+//	if len(list) == 0 {
+//		close(jobs)
+//		return nil
+//	}
+func needsCaller(fn *ssa.Function, start *ssa.Go, wait ssa.Instruction) bool {
+	canEnd, receives := false, false
+	isFromCaller := func(ch ssa.Value) bool { return resolveLocalMakeChan(fn, start, ch) != nil }
+	engine.AnyInstr(wait.Parent(), func(instr ssa.Instruction) bool {
+		switch x := instr.(type) {
+		case *ssa.Return:
+			canEnd = canEnd || !engine.Dominates(wait, x)
+		case *ssa.UnOp:
+			receives = receives || x.Op == token.ARROW && x != wait && engine.Dominates(x, wait) && isFromCaller(x.X)
+		case *ssa.Select:
+			for i, state := range x.States {
+				_, to := engine.CaseEdge(x, i)
+				receives = receives || state.Dir == types.RecvOnly && to != nil && len(to.Preds) == 1 && to.Dominates(wait.Block()) && isFromCaller(state.Chan)
+			}
+		}
+		return false
+	})
+	return canEnd && receives
+}
+
+// condition is a value that has the result holds in a run.
+type condition struct {
+	value ssa.Value
+	holds bool
+}
+
+// conditionsBefore returns the conditions that lead to wait in the goroutine of start. If a condition reads a parameter, the result also has the
+// argument, because the function that starts the goroutine can examine it too.
+func conditionsBefore(start *ssa.Go, wait ssa.Instruction) (conditions []condition) {
+	engine.Conditions(wait, func(branch *ssa.If, holds bool) {
+		value, holds := engine.PeelNot(branch.Cond, holds)
+		conditions = append(conditions, condition{value, holds})
+		values := []ssa.Value{value}
+		if compared, ok := value.(*ssa.BinOp); ok {
+			values = append(values, compared.X, compared.Y)
+		}
+		for _, v := range values {
+			param, ok := v.(*ssa.Parameter)
+			if i := slices.Index(wait.Parent().Params, param); ok && i >= 0 && i < len(start.Call.Args) {
+				conditions = append(conditions, condition{start.Call.Args[i], holds})
+			}
+		}
+	})
+	return conditions
+}
+
+// branchOf returns the if statement at the end of from, and its result for the step to the block to. branch is nil if there is no condition.
+func branchOf(from, to *ssa.BasicBlock) (branch *ssa.If, holds bool) {
+	branch, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If)
+	if !ok || from.Succs[0] == from.Succs[1] {
+		return nil, false
+	}
+	return branch, to == from.Succs[0]
+}
+
+// isSameValue reports whether the conditions a and b surely have the same value: they read one value that does not change, or compare it with
+// one constant.
+func isSameValue(a, b ssa.Value) bool {
+	x, ok := a.(*ssa.BinOp)
+	y, ok2 := b.(*ssa.BinOp)
+	if !ok || !ok2 {
+		return engine.Origin(a) == engine.Origin(b)
+	}
+	return x.Op == y.Op && engine.Origin(x.X) == engine.Origin(y.X) && sameCondExpr(true, x.Y, y.Y, 0)
+}
+
+// signalsWithout returns the receives of fn from the channels that only the goroutine of start uses, and only if it does not get to wait. While
+// the goroutine waits, these receives do not end:
+//
+//	go func() {
+//		v, err := load()
+//		if err != nil {
+//			errs <- err
+//			return
+//		}
+//		ch <- v
+//	}()
+func signalsWithout(fn *ssa.Function, start *ssa.Go, wait ssa.Instruction) (recvs map[ssa.Instruction]bool, edges map[cfgEdge]bool) {
+	recvs, edges = make(map[ssa.Instruction]bool), make(map[cfgEdge]bool)
+	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		ch, ok := instr.(*ssa.MakeChan)
+		if !ok {
+			return false
+		}
+		u := inspectLocalChan(fn, ch)
+		if u.escaped || len(u.gos) != 1 || u.gos[0].goInstr != start || usedBefore(u.gos[0].goChan, wait) {
+			return false
+		}
+		for _, r := range u.recvOps {
+			recvs[r] = true
+		}
+		for _, sr := range u.selects {
+			if from, to := engine.CaseEdge(sr.sel, sr.caseIdx); from != nil {
+				edges[cfgEdge{from, to}] = true
+			}
+		}
+		return false
+	})
+	return recvs, edges
+}
+
+// usedBefore reports whether the function of wait possibly signals the channel ch, its parameter or a captured variable, before wait, or gives
+// the channel to other code.
+func usedBefore(ch ssa.Value, wait ssa.Instruction) bool {
+	return slices.ContainsFunc(*ch.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.DebugRef:
+			return false
+		case *ssa.UnOp:
+			return usedBefore(x, wait)
+		case *ssa.Defer:
+			return !inspect.IsBuiltin(&x.Call, "close")
+		case *ssa.Send, *ssa.Call, *ssa.Select:
+			return engine.MayPrecede(ref, wait, nil)
+		}
+		return true
+	})
 }
 
 // doubtReturn adds an assumption to f if the function possibly never gets from start to a return on a way without stop and
@@ -543,17 +762,17 @@ func soleIndex(values []ssa.Value, v ssa.Value) int {
 	return i
 }
 
-// findUnconditionalChanSends verifies that ch does not escape or get received
-// inside goFn (permitting only Send, FreeVar loads, ChangeType, close, and
-// DebugRef) and returns all blocking *ssa.Send instructions on ch that
-// dominate every normal *ssa.Return of goFn.
 type chanSendSite struct {
 	send       *ssa.Send
 	deferInstr *ssa.Defer // nil for direct sends in goFn
 }
 
-func findUnconditionalChanSends(goFn *ssa.Function, ch ssa.Value) ([]chanSendSite, bool) {
-	return findUnconditionalChanSendsDepth(goFn, ch, 0)
+// findChanSends verifies that ch does not escape or get received
+// inside goFn (permitting only Send, FreeVar loads, ChangeType, close, and
+// DebugRef) and returns all blocking *ssa.Send instructions on ch that
+// dominate every normal *ssa.Return of goFn, and the others.
+func findChanSends(goFn *ssa.Function, ch ssa.Value) (always, others []chanSendSite, ok bool) {
+	return findChanSendsDepth(goFn, ch, 0)
 }
 
 func isExitDefer(d *ssa.Defer) bool {
@@ -568,7 +787,7 @@ func isExitDefer(d *ssa.Defer) bool {
 	return false
 }
 
-func findUnconditionalChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int) ([]chanSendSite, bool) {
+func findChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int) (always, others []chanSendSite, ok bool) {
 	// Collect all SSA values inside goFn representing ch (either ch directly if
 	// it is a Parameter, or loads *fv if ch is a *ssa.FreeVar, plus ChangeType),
 	// rejecting any escape, nested capture, receive, or call.
@@ -580,7 +799,7 @@ func findUnconditionalChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int
 	var deferStops []*ssa.Defer
 	seenDefer := make(map[*ssa.Defer]bool)
 	addDeferred := func(d *ssa.Defer, fn *ssa.Function, v ssa.Value) bool {
-		sub, ok := findUnconditionalChanSendsDepth(fn, v, depth+1)
+		sub, _, ok := findChanSendsDepth(fn, v, depth+1)
 		if !ok {
 			return false
 		}
@@ -611,7 +830,7 @@ func findUnconditionalChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int
 			case *ssa.DebugRef:
 			case *ssa.Send:
 				if x.Chan != cur || x.Parent() != goFn {
-					return nil, false
+					return nil, nil, false
 				}
 			case *ssa.UnOp:
 				if x.Op == token.MUL && x.X == cur && x.Parent() == goFn {
@@ -622,7 +841,7 @@ func findUnconditionalChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int
 					}
 					continue
 				}
-				return nil, false
+				return nil, nil, false
 			case *ssa.ChangeType:
 				if x.X == cur && x.Parent() == goFn {
 					if !seen[x] {
@@ -632,13 +851,13 @@ func findUnconditionalChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int
 					}
 					continue
 				}
-				return nil, false
+				return nil, nil, false
 			case *ssa.Call:
 				// Permit close(ch) after send, but reject any other call.
 				if inspect.IsBuiltin(&x.Call, "close") && x.Call.Args[0] == cur && x.Parent() == goFn {
 					continue
 				}
-				return nil, false
+				return nil, nil, false
 			case *ssa.Defer:
 				// Permit defer close(ch).
 				if inspect.IsBuiltin(&x.Call, "close") && x.Call.Args[0] == cur && x.Parent() == goFn {
@@ -653,7 +872,7 @@ func findUnconditionalChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int
 						}
 					}
 				}
-				return nil, false
+				return nil, nil, false
 			case *ssa.MakeClosure:
 				// Permit a deferred closure `defer func() { ch <- v }()` inside goFn.
 				if depth == 0 && x.Parent() == goFn {
@@ -665,10 +884,10 @@ func findUnconditionalChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int
 						}
 					}
 				}
-				return nil, false
+				return nil, nil, false
 			default:
 				// Reject Go, Store, Select, UnOp(ARROW), Return, etc.
-				return nil, false
+				return nil, nil, false
 			}
 		}
 	}
@@ -695,7 +914,7 @@ func findUnconditionalChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int
 		}
 	}
 	if (len(sends) == 0 && len(deferSends) == 0) || len(rets) == 0 {
-		return nil, true
+		return nil, nil, true
 	}
 	var directSends []*ssa.Send
 	for _, s := range sends {
@@ -708,6 +927,8 @@ func findUnconditionalChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int
 		}
 		if ok {
 			directSends = append(directSends, s)
+		} else {
+			others = append(others, chanSendSite{send: s})
 		}
 	}
 	slices.SortFunc(directSends, func(a, b *ssa.Send) int {
@@ -746,17 +967,18 @@ func findUnconditionalChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int
 				break
 			}
 		}
-		if !ok {
-			continue
-		}
 		if slices.ContainsFunc(deferStops, func(d *ssa.Defer) bool {
 			return !inspect.UnreachableBlock(d.Block()) && engine.Dominates(ds.def, d)
 		}) {
 			continue
 		}
+		if !ok {
+			others = append(others, ds.sends...)
+			continue
+		}
 		domSends = append(domSends, ds.sends...)
 	}
-	return domSends, true
+	return domSends, others, true
 }
 
 // hasCorrelatedReceives reports whether two receives/selects in fn are guarded

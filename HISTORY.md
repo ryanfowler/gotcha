@@ -2117,6 +2117,22 @@ compared all conditions again: the time grew with the 4th power of the number of
 its dominator, so each pair of conditions is compared once. A scan of the package needs 17 seconds and 1.3 GB. It has no finding with the
 default rules, and 6 with all rules. All 6 are in correct code: 5 of `mixed-atomic-access`, and a write to a nil map that shall panic.
 
+## A goroutine that waits only in some runs
+
+`goroutine-leak` examined only the waits that each run of a goroutine reaches. It was silent if the goroutine could return first, for example
+on an error before its send. But one run is sufficient for a proof: the goroutine gets to the send, and the function returned before. Now the
+rule examines a send that only some runs make, if the channel has no buffer. It also examines a receive after a possible return.
+
+- In 25 projects, the first trial version had 7 new findings, and 5 were real. The other 2 had one cause: the function returned with a value
+  that the goroutine sends only if it does not wait. The rule now sees that such a receive does not end while the goroutine waits.
+- The final version has 5 new findings in the 25 projects, and all are real. No finding is lost. In 253 more modules, it has 6 new findings,
+  and all are real. All 11 are sends. The receives gave no real finding.
+- A step of the function that possibly excludes the wait gives a `likely` finding with an assumption. The rule is silent if each way to a return
+  surely excludes the wait, for example because the function and the goroutine examine the same condition.
+- The rule stays silent if the goroutine first needs a value from the function and can end without it, as a worker does. This hides a real leak
+  if the function sends the value and then returns.
+- Rejected: the same for a send in a `select`. It gave no new finding.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this

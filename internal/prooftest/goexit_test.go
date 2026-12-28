@@ -6,9 +6,10 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// goexitCases have a goroutine that possibly ends before it waits, but not with a return statement. Its caller has the same condition.
+// goexitCases have a goroutine that possibly ends before it waits, but not with a return statement. Its caller has the same condition. There is
+// no finding if the goroutine examines the condition itself.
 var goexitCases = []pathCase{
-	{name: "goexitsend", rule: report.RuleGoroutineLeak, code: `
+	{name: "goexitsend", code: `
 func demo() { run(false); run(true) }
 
 func run(ok bool) int {
@@ -25,7 +26,7 @@ func run(ok bool) int {
 	return <-out
 }
 `},
-	{name: "goexitreceive", rule: report.RuleGoroutineLeak, code: `
+	{name: "goexitreceive", code: `
 func demo() { run(false); run(true) }
 
 func run(ok bool) {
@@ -42,7 +43,7 @@ func run(ok bool) {
 	in <- 1
 }
 `},
-	{name: "goexitpanic", rule: report.RuleGoroutineLeak, code: `
+	{name: "goexitpanic", code: `
 func demo() { run(false); run(true) }
 
 func run(ok bool) int {
