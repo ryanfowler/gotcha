@@ -4844,7 +4844,7 @@ func run() {
 	close(ch)
 }
 `},
-	{name: "sendwhileclosedmode", rule: report.RuleCloseRace, code: `
+	{name: "sendwhileclosedmode", code: `
 func demo() { run(false) }
 
 func run(stop bool) {
