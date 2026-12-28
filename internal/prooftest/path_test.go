@@ -3675,6 +3675,60 @@ func (s *Store) Add(values []int) error {
 	return nil
 }
 `},
+	// The first call does not release the lock, thus the second one possibly starts with it.
+	{name: "unlocktwocalls", rule: report.RuleMissingUnlock, shows: "deadlock", code: `
+type store struct {
+	mu sync.Mutex
+	n  int
+}
+
+func demo() { Twice(&store{}) }
+
+func Twice(s *store) { s.add(nil); s.add(nil) }
+
+func (s *store) add(values []int) error {
+	s.mu.Lock()
+	if len(values) == 0 {
+		return errors.New("no values")
+	}
+	s.n += values[0]
+	s.mu.Unlock()
+	return nil
+}
+`},
+	// wait gives the lock back to its caller, which holds it.
+	{name: "unlockrelock", code: `
+type store struct {
+	mu sync.Mutex
+	n  int
+}
+
+func demo() { Run(&store{}) }
+
+func Run(s *store) { s.run(); s.run() }
+
+func (s *store) run() {
+	s.mu.Lock()
+	if s.wait() == nil {
+		s.mu.Unlock()
+	}
+	s.mu.Lock()
+	if s.wait() == nil {
+		s.mu.Unlock()
+	}
+}
+
+func (s *store) wait() error {
+	s.mu.Unlock()
+	time.Sleep(time.Millisecond)
+	s.mu.Lock()
+	if s.n > 3 {
+		s.mu.Unlock()
+		return errors.New("full")
+	}
+	return nil
+}
+`},
 	{name: "unlockemptyfunction", rule: report.RuleMissingUnlock, shows: "deadlock", code: `
 type store struct {
 	mu   sync.Mutex
