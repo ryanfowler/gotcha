@@ -180,6 +180,9 @@ func (c *checker) cancelSignalers(root *ssa.Call) (map[*ssa.Function]bool, bool)
 					}
 				}
 				callee := common.StaticCallee()
+				if engine.FuncIs(engine.CalleeOf(common), "context.AfterFunc") {
+					continue // it waits for the end of the context
+				}
 				if callee == nil || !c.isLocal(callee) || len(common.Args) != len(callee.Params) {
 					return false
 				}

@@ -207,9 +207,16 @@ func (c *checker) checkGoroutines(s *summary) {
 			reportPair(c, h, g, y, x, i == j, found)
 		}
 	}
-	// assumeNoWait adds the assumption of openWaits to the finding, if there is one.
-	assumeNoWait := func(from ssa.Instruction, way, other *accessStep, speaker string) {
+	// assumeNoWait adds the assumptions of openWaits and openTimers to the finding, if there are some. g and h are the goroutines that make
+	// the accesses of way and other, or nil for the function itself.
+	assumeNoWait := func(from ssa.Instruction, g, h *spawn, way, other *accessStep, speaker string) {
 		if assume := c.openWaits(from, way, other, speaker); assume != "" {
+			assumes = append(assumes, assume)
+		}
+		full := func(g *spawn, way *accessStep) []ssa.Instruction {
+			return append(wayOf(g.steps(engine.Location{})), wayOf(way)...)
+		}
+		if assume := c.openTimers(s.fn, full(g, way), full(h, other)); assume != "" {
 			assumes = append(assumes, assume)
 		}
 	}
@@ -292,8 +299,8 @@ func (c *checker) checkGoroutines(s *summary) {
 				c.meter.pair(x, y, why)
 				if why == racy {
 					own := &accessStep{at: y.step(), inner: y.steps}
-					assumeNoWait(g.at, own, x.steps, "the goroutine")
-					assumeNoWait(nil, x.steps, own, s.fn.Name())
+					assumeNoWait(g.at, nil, &g, own, x.steps, "the goroutine")
+					assumeNoWait(nil, &g, nil, x.steps, own, s.fn.Name())
 					besideStarter(g, x, y)
 				}
 				assumes = nil
@@ -343,8 +350,8 @@ func (c *checker) checkGoroutines(s *summary) {
 						if c.lockBetween(g, x, h, y) {
 							assumes = append(assumes, "No goroutine waits for a lock until the other one makes its access.")
 						}
-						assumeNoWait(nil, x.steps, y.steps, "the other goroutine")
-						assumeNoWait(nil, y.steps, x.steps, "the other goroutine")
+						assumeNoWait(nil, &g, &h, x.steps, y.steps, "the other goroutine")
+						assumeNoWait(nil, &h, &g, y.steps, x.steps, "the other goroutine")
 						besideOther(i, j, x, y)
 					}
 					assumes = nil
