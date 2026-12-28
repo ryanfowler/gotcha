@@ -783,6 +783,41 @@ func Pipe() error {
 	return err // want "err is read here and written"
 }
 
+type stepper interface{ Step() }
+
+type innerWait struct{ ch chan struct{} }
+
+func (w *innerWait) Step() { <-w.ch }
+
+type innerNoop struct{}
+
+func (innerNoop) Step() {}
+
+// One of the methods waits, but the other one does not.
+func Implementations(o stepper) {
+	x := 0
+	go func() {
+		o.Step()
+		println(x)
+	}()
+	x = 1 // want "x is written here and read"
+}
+
+func waitsAndNot(wait bool) {
+	var o stepper = innerNoop{}
+	ch := make(chan struct{})
+	if wait {
+		o = &innerWait{ch}
+	}
+	x := 0
+	go func() {
+		o.Step()
+		println(x)
+	}()
+	x = 1 // want "x is written here and read"
+	close(ch)
+}
+
 func PollsContext(ctx context.Context, t *T) {
 	ctx, cancel := context.WithCancel(ctx)
 	go func() {
