@@ -2082,6 +2082,11 @@ findings in a new sample are real.
   the 29 correct ones had a `proven` finding, and now none has. Each finding for the 32 programs with a race stays. For 9 of these, the rule
   was silent before and still is, for example if the starter takes the lock only after the `go` statement. In 25 projects, no finding
   changes.
+- Three more forms of a lock gave a false proof of `goroutine-race`. Each one is now `likely`: a goroutine releases the lock for an other
+  goroutine, a goroutine releases a local lock for its starter, and a caller in a different package holds an exported lock. gotcha cannot
+  know all code that releases such a lock, so none of these orders is sure. 12 of 17 small correct programs had a false proof, and now none
+  has. The finding of each of the 14 racy programs is the same as before. The search for the callers that hold a lock visited each way to
+  the function. For 24 levels with two callers each, it did not end in 40 seconds. It now visits each caller once.
 - `goroutine-race` reported a correct program as `proven` if the wait is in a called function that has also a path without a wait. An
   example is `io.ReadFull`, which returns at once if the buffer is too short. Now the rule examines each such call.
   - If a call possibly waits, the finding is `likely` and names the call. If not, it is a proof as before.

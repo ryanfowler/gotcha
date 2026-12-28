@@ -98,6 +98,7 @@ func usesAfter(steps []ssa.Instruction, objects map[any]bool) bool {
 // command comes from the command, and a decoder from its reader.
 func objectsOf(call *ssa.CallCommon) map[any]bool {
 	objects := make(map[any]bool)
+	seen := make(map[ssa.Value]bool)  // after "x = x.(T)", a value comes from itself
 	texts := make(map[*ssa.Call]bool) // a text is not an object, but the address of a listener comes from the listener
 	var visit func(v ssa.Value)
 	ofCall := func(call *ssa.CallCommon) {
@@ -120,10 +121,8 @@ func objectsOf(call *ssa.CallCommon) map[any]bool {
 		case *ssa.Extract:
 			return v.Tuple
 		case *ssa.Call:
-			if !objects[v] {
-				objects[v] = true
-				ofCall(v.Common())
-			}
+			objects[v] = true
+			ofCall(v.Common())
 		case *ssa.UnOp:
 			if field, ok := v.X.(*ssa.FieldAddr); ok {
 				if key, ok := engine.ResolveFieldKey(field); ok {
@@ -137,8 +136,8 @@ func objectsOf(call *ssa.CallCommon) map[any]bool {
 	}
 	visit = func(arg ssa.Value) {
 		if canSynchronize(arg.Type(), nil) {
-			for v := arg; v != nil; {
-				v = add(engine.Origin(v))
+			for v := engine.Origin(arg); v != nil && !seen[v]; v = engine.Origin(add(v)) {
+				seen[v] = true
 			}
 		} else if text, ok := engine.Origin(arg).(*ssa.Call); ok && !isHarmless(arg.Type()) && !texts[text] {
 			texts[text] = true

@@ -690,10 +690,11 @@ func receiverOf(call *ssa.CallCommon) ssa.Value {
 	return nil
 }
 
-// MutexCall returns the operation of a direct call of a method of a mutex.
+// MutexCall returns the operation of a direct call of a method of a mutex. The mutex is argument 0. A call of a method value has no
+// argument for it, and does not count.
 func MutexCall(call *ssa.CallCommon) (LockOp, bool) {
 	callee := call.StaticCallee()
-	if callee == nil {
+	if callee == nil || len(call.Args) == 0 {
 		return LockOp{}, false
 	}
 	method, ok := callee.Object().(*types.Func)
