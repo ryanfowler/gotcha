@@ -15,6 +15,8 @@ type RaceSummary struct {
 	Release uint8
 	// Waits is true if the function possibly stops until an other goroutine does something. The rule unrelated-wait-race sets it.
 	Waits bool
+	// Orders are the waits and the signals of the function on the objects that it gets.
+	Orders []engine.Order
 	// Through is the signals bitmask of channel sets that a call can avoid.
 	Through uint16
 	// Ends is true if a call of the function ends the process.

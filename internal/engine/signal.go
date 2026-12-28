@@ -20,6 +20,7 @@ const (
 	sends    signalKind = iota // also a close
 	receives                   // from a channel
 	puts                       // into a channel that has possibly no room for a second value
+	adds                       // the work of a goroutine to a group
 	finishes                   // the work of one goroutine of a group
 	waits                      // for all the goroutines of a group
 	locks
@@ -30,6 +31,7 @@ const (
 	trusts // a call into a different package that gets no object, but that is not completely known
 	passes // a channel to a call that the search cannot follow
 	shares // a lock, a group, or an atomic value with a call that the search cannot follow
+	hands  // a parameter with an interface to a call that the search cannot follow
 	// unknown is a call that the search cannot follow. It possibly makes a signal for each wait, or waits for each signal.
 	unknown
 )
@@ -47,8 +49,23 @@ type Signal struct {
 	made made
 	// param is the parameter that is the object, or nil.
 	param *ssa.Parameter
+	// root is the parameter from which fields lead to the object, or nil, and field is the last one of these fields.
+	root  *ssa.Parameter
+	field FieldKey
 	// given is true for a channel that a call returns, if the search cannot follow the call.
 	given bool
+	// passing is true if the function does not stop for the operation: a goroutine that it starts makes it, or a select with a default.
+	passing bool
+}
+
+// farField is the place of an operation in a different package: the field that has the object. All objects of a type have the same field.
+type farField FieldKey
+
+// Order is a wait or a signal of a function on an object that it gets, in the form that a different package can use: Field is the field that
+// has the object, and Param is the index of the parameter that leads to it.
+type Order struct {
+	Kind, Param uint8
+	Field       FieldKey
 }
 
 // ended is the place of the signal that ends a context.
@@ -73,7 +90,7 @@ type Signals struct {
 	// lists tells whether an element of a list of arguments can hold a signal; see canHoldSignal.
 	lists map[*ssa.Alloc]bool
 	// foreign is not nil if the operations of NewOrders count too.
-	foreign func(*ssa.Function) Wait
+	foreign func(*types.Func) (Wait, []Order)
 }
 
 // NewSignals returns the operations of the package of prog. Only one goroutine can use the result.
@@ -83,8 +100,8 @@ func NewSignals(prog *Program) *Signals {
 
 // NewOrders is NewSignals for the question whether two goroutines possibly have an order. An atomic value and each release of a lock can
 // also order them, although no goroutine waits for the other one. foreign tells if a function of a different package can wait for a goroutine
-// that it gets no object of.
-func NewOrders(prog *Program, foreign func(*ssa.Function) Wait) *Signals {
+// that it gets no object of, and gives the operations on the objects that it gets.
+func NewOrders(prog *Program, foreign func(*types.Func) (Wait, []Order)) *Signals {
 	s := NewSignals(prog)
 	s.foreign = foreign
 	return s
@@ -104,6 +121,12 @@ func (w Signal) Given() bool { return w.given }
 // WaitsHere reports whether w is a wait that the search knows.
 func (w Signal) WaitsHere() bool { return w.Blocks() && w.kind != unknown }
 
+// Waits reports whether WaitsFor can be true.
+func (w Signal) Waits() bool {
+	_, waits := answers[w.kind]
+	return waits || w.kind == awaits || w.kind == trusts || w.kind == passes || w.kind == shares || w.kind == unknown
+}
+
 // Loads reports whether w reads an atomic value.
 func (w Signal) Loads() bool { return w.kind == loads }
 
@@ -112,6 +135,12 @@ func (w Signal) Made() bool { return w.made.object != nil }
 
 // Known reports whether the operation is known. An unknown one is a call that the search cannot follow.
 func (w Signal) Known() bool { return w.kind != unknown && w.kind != awaits && w.kind != trusts }
+
+// Far reports whether the operation is in a different package.
+func (w Signal) Far() bool {
+	_, far := w.place.(farField)
+	return far
+}
 
 // TakesLock reports whether w takes a lock.
 func (w Signal) TakesLock() bool { return w.kind == locks }
@@ -162,6 +191,8 @@ func (w Signal) private() bool {
 // meets reports whether two operations possibly have the same object.
 func (w Signal) meets(o Signal) bool {
 	switch {
+	case (w.Far() || o.Far()) && w.place != o.place:
+		return false
 	case w.made.object != nil && o.made.object != nil:
 		return w.made == o.made
 	case w.place != nil && o.place != nil:
@@ -197,7 +228,8 @@ func (s *Signals) Of(fn *ssa.Function) []Signal {
 
 // At returns the operations that instr makes, also in the functions that it calls or starts.
 func (s *Signals) At(instr ssa.Instruction) []Signal {
-	out, known := s.direct(instr)
+	out, isDirect := s.direct(instr)
+	known := isDirect
 	call, ok := instr.(ssa.CallInstruction)
 	if !ok {
 		return out
@@ -209,13 +241,13 @@ func (s *Signals) At(instr ssa.Instruction) []Signal {
 	}
 	if s.follows(callee) {
 		known = true
-		out = append(out, translate(s.Of(callee), callee, common.Args, call)...)
+		out = append(out, s.translate(s.Of(callee), callee, common.Args, call)...)
 	}
 	if load, ok := common.Value.(*ssa.UnOp); ok && s.foreign != nil && callee == nil {
 		if _, ok := load.X.(*ssa.Global); ok && s.prog.KnowsCallees(call) { // such as var newTicker = time.NewTicker
 			known = !slices.ContainsFunc(common.Args, s.canHoldSignal)
 			for _, target := range s.prog.Callees(call) {
-				out = append(out, translate(s.Of(target), target, common.Args, call)...)
+				out = append(out, s.translate(s.Of(target), target, common.Args, call)...)
 			}
 		}
 	}
@@ -225,30 +257,141 @@ func (s *Signals) At(instr ssa.Instruction) []Signal {
 	}
 	for _, arg := range common.Args {
 		if fn := s.functionOf(arg); fn != nil {
-			ops := translate(s.Of(fn), fn, nil, call)
+			ops := s.translate(s.Of(fn), fn, nil, call)
 			if s.foreign != nil && !known { // the call possibly never runs fn, and a lock alone gives no order
 				ops = slices.DeleteFunc(slices.Clone(ops), Signal.TakesLock)
 			}
 			out = append(out, ops...)
 		}
 	}
-	if s.LocksElse(call) {
+	if !isDirect && s.locksElse(common) {
 		out = append(out, Signal{kind: locks})
+	}
+	wait := NoWait
+	if s.foreign != nil && !s.follows(callee) {
+		if fn := CalleeOf(common); fn != nil && callee != nil {
+			var orders []Order
+			wait, orders = s.foreign(fn.Origin())
+			out = append(out, far(orders, common.Args)...)
+		}
+		if !known {
+			for _, arg := range common.Args {
+				out = append(out, s.uses(arg, 6)...)
+			}
+		}
 	}
 	switch {
 	case !known && s.foreign != nil:
 		out = append(append(out, passed(common)...), Signal{kind: unknown})
 	case !known:
 		out = append(out, Signal{kind: unknown})
-	case s.foreign != nil && callee != nil && !s.follows(callee):
-		switch s.foreign(callee) {
-		case Waits:
-			out = append(out, Signal{kind: awaits})
-		case MayWait:
-			out = append(out, Signal{kind: trusts})
+	case wait == Waits:
+		out = append(out, Signal{kind: awaits})
+	case wait == MayWait:
+		out = append(out, Signal{kind: trusts})
+	}
+	if _, starts := instr.(*ssa.Go); starts {
+		for i := range out {
+			out[i].passing = true
 		}
 	}
 	return out
+}
+
+// Orders returns the waits and the signals of fn on the objects that it gets. A wait for which fn does not stop does not count. The end of
+// work does not count if fn itself adds work to the group, because a wait before the call of fn does not include it.
+func (s *Signals) Orders(fn *ssa.Function) (out []Order) {
+	ops := s.Of(fn)
+	for _, op := range ops {
+		added := func(o Signal) bool { return o.kind == adds && o.field == op.field }
+		switch op.kind {
+		case sends, receives, waits, finishes:
+			if op.root == nil || op.field == (FieldKey{}) || op.passing && op.kind != sends || op.kind == finishes && slices.ContainsFunc(ops, added) {
+				continue
+			}
+			o := Order{Kind: uint8(op.kind), Param: uint8(slices.Index(fn.Params, op.root)), Field: op.field}
+			if !slices.Contains(out, o) {
+				out = append(out, o)
+			}
+		}
+	}
+	return out
+}
+
+// far returns the operations of a function of a different package that gets args.
+func far(orders []Order, args []ssa.Value) (out []Signal) {
+	for _, o := range orders {
+		op := Signal{kind: signalKind(o.Kind), place: farField(o.Field), field: o.Field}
+		if int(o.Param) < len(args) {
+			op.made.object = madeAt(args[o.Param]).object // without the path, because the function can use a part of it
+			op.root, _ = reach(args[o.Param])
+		}
+		out = append(out, op)
+	}
+	return out
+}
+
+// uses returns the operations that a different package can make on arg through an interface, such as a Read of pipe in
+// json.NewDecoder(pipe).Decode(&v). depth limits the search, because a value in a loop can come from itself.
+func (s *Signals) uses(arg ssa.Value, depth int) (out []Signal) {
+	if depth == 0 {
+		return nil
+	}
+	made := Origin(arg)
+	if result, ok := made.(*ssa.Extract); ok {
+		made = result.Tuple
+	}
+	switch x := made.(type) {
+	case *ssa.Parameter:
+		if types.IsInterface(x.Type()) {
+			out = append(out, Signal{kind: hands, param: x})
+		}
+	case *ssa.ChangeInterface:
+		return s.uses(x.X, depth-1)
+	case *ssa.MakeInterface:
+		if !s.canHold(x.X.Type()) {
+			return nil
+		}
+		out = s.uses(x.X, depth-1)
+		for method := range x.Type().Underlying().(*types.Interface).Methods() {
+			if fn, _, _ := types.LookupFieldOrMethod(x.X.Type(), false, method.Pkg(), method.Name()); fn != nil {
+				_, orders := s.foreign(fn.(*types.Func).Origin())
+				out = append(out, far(orders, []ssa.Value{x.X})...)
+			}
+		}
+	case *ssa.Call:
+		if !s.follows(Declared(x.Call.StaticCallee())) {
+			for _, from := range x.Call.Args {
+				out = append(out, s.uses(from, depth-1)...)
+			}
+		}
+	}
+	return out
+}
+
+// reach returns the parameter from which fields lead to v, or nil, and the last one of these fields.
+func reach(v ssa.Value) (root *ssa.Parameter, field FieldKey) {
+	for range MaxSteps {
+		switch x := Origin(v).(type) {
+		case *ssa.Parameter:
+			return x, field
+		case *ssa.FieldAddr:
+			if field == (FieldKey{}) {
+				field, _ = ResolveFieldKey(x)
+			}
+			v = x.X
+		case *ssa.UnOp:
+			if x.Op != token.MUL {
+				return nil, FieldKey{}
+			}
+			v = x.X
+		case *ssa.MakeInterface:
+			v = x.X
+		default:
+			return nil, FieldKey{}
+		}
+	}
+	return nil, FieldKey{}
 }
 
 // passed returns the objects that a call gets which the search cannot follow.
@@ -309,15 +452,18 @@ func (s *Signals) functionOf(arg ssa.Value) *ssa.Function {
 
 // LocksElse reports whether call possibly takes a lock that is not a mutex of package sync, such as a sync.Locker or a semaphore.
 func (s *Signals) LocksElse(call ssa.CallInstruction) bool {
-	common := call.Common()
-	_, known := s.direct(call)
-	return !known && !s.follows(Declared(common.StaticCallee())) && WorksAsLock(common)
+	_, isDirect := s.direct(call)
+	return !isDirect && s.locksElse(call.Common())
+}
+
+func (s *Signals) locksElse(common *ssa.CallCommon) bool {
+	return !s.follows(Declared(common.StaticCallee())) && WorksAsLock(common)
 }
 
 // canHoldSignal reports whether a function that gets the argument arg can make a signal with it. A function that At follows does not
 // count.
 func (s *Signals) canHoldSignal(arg ssa.Value) bool {
-	if s.functionOf(arg) != nil || s.ofRequest(arg) {
+	if !s.canHold(arg.Type()) || s.functionOf(arg) != nil || s.ofRequest(arg) {
 		return false
 	}
 	switch x := arg.(type) {
@@ -342,7 +488,7 @@ func (s *Signals) canHoldSignal(arg ssa.Value) bool {
 			return found
 		}
 	}
-	return s.canHold(arg.Type())
+	return true
 }
 
 // ofRequest reports whether v surely belongs to one HTTP request, so that it gives no order between two requests: the writer, the request,
@@ -427,17 +573,26 @@ func leadsToSignal(t types.Type, seen map[types.Type]bool) bool {
 }
 
 // translate returns the operations of callee as the function of call sees them, which passes args.
-func translate(ops []Signal, callee *ssa.Function, args []ssa.Value, call ssa.CallInstruction) []Signal {
+func (s *Signals) translate(ops []Signal, callee *ssa.Function, args []ssa.Value, call ssa.CallInstruction) []Signal {
 	if callee.Parent() != nil && len(callee.Params) == 0 {
 		return ops // a function literal has the objects of the function that makes it
 	}
 	out := slices.Clone(ops)
 	for i, op := range ops {
 		if param := slices.Index(callee.Params, op.param); op.param != nil && param >= 0 && param < len(args) {
+			if op.kind == hands {
+				out = append(out, s.uses(args[param], 6)...)
+			}
 			out[i] = nameSignal(args[param])
 			out[i].kind = op.kind
-		} else if op.made.object != nil && callee.Parent() == nil {
+			continue
+		}
+		if op.made.object != nil && callee.Parent() == nil {
 			out[i].made.call = call
+		}
+		out[i].root = nil
+		if param := slices.Index(callee.Params, op.root); op.root != nil && param >= 0 && param < len(args) {
+			out[i].root, _ = reach(args[param])
 		}
 	}
 	return out
@@ -459,7 +614,10 @@ func (s *Signals) direct(instr ssa.Instruction) (out []Signal, known bool) {
 		}
 	case *ssa.Select:
 		for _, state := range x.States {
-			out = append(out, s.Case(state)...)
+			for _, op := range s.Case(state) {
+				op.passing = !x.Blocking
+				out = append(out, op)
+			}
 		}
 	case ssa.CallInstruction:
 		common := x.Common()
@@ -493,6 +651,9 @@ func (s *Signals) direct(instr ssa.Instruction) (out []Signal, known bool) {
 		case SSAFuncIs(callee, "(*sync.WaitGroup).Add"):
 			if n, ok := common.Args[1].(*ssa.Const); !ok || n.Int64() < 0 {
 				add(finishes, common.Args[0])
+			}
+			if s.foreign != nil {
+				add(adds, common.Args[0])
 			}
 		case SSAFuncIs(callee, "(*sync.WaitGroup).Done"), StartsOnce(x):
 			add(finishes, common.Args[0])
@@ -562,6 +723,7 @@ func nameSignal(v ssa.Value) Signal {
 	v = Origin(v)
 	op := Signal{made: madeAt(v)}
 	op.param, _ = v.(*ssa.Parameter)
+	op.root, op.field = reach(v)
 	switch x := v.(type) {
 	case *ssa.Global:
 		op.place = x

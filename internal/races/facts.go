@@ -115,7 +115,10 @@ func (c *checker) exportFacts() {
 			Acquire: uint8(ord.acquire),
 			Release: uint8(ord.release),
 			Through: uint16(f.through()),
-			Waits:   c.cfg.enabled(report.RuleUnrelatedWait) && slices.ContainsFunc(c.operations().Of(fn), engine.Signal.WaitsHere),
+		}
+		if c.cfg.enabled(report.RuleUnrelatedWait) && ord != (order{}) { // else no search asks for them
+			rs.Waits = slices.ContainsFunc(c.operations().Of(fn), engine.Signal.WaitsHere)
+			rs.Orders = c.operations().Orders(fn)
 		}
 		if idx, ok := c.poolWrappers[fn]; ok {
 			rs.PoolPutParam = idx + 1
@@ -193,7 +196,7 @@ func (c *checker) exportFacts() {
 		}
 		if rs.Acquire == 0 && rs.Release == 0 && rs.Through == uint16(everySignal) && !rs.Ends &&
 			rs.PoolPutParam == 0 && !rs.TruncatedAccesses && !rs.TruncatedSpawns &&
-			len(rs.Accesses) == 0 && len(rs.Spawns) == 0 && len(rs.Onces) == 0 && len(rs.Callbacks) == 0 {
+			len(rs.Accesses) == 0 && len(rs.Spawns) == 0 && len(rs.Onces) == 0 && len(rs.Callbacks) == 0 && len(rs.Orders) == 0 {
 			c.pass.ExportObjectFact(obj, pureRaceSummary)
 		} else {
 			// Copy to a fresh variable so rs stays stack-allocated in the pure case above.
@@ -583,11 +586,15 @@ func (c *checker) accessFact(fn *ssa.Function) (*facts.RaceSummary, bool) {
 }
 
 func (o *orders) lookupFact(fn *ssa.Function, accesses bool) (*facts.RaceSummary, bool) {
-	if fn == nil || o.pass == nil {
+	if fn == nil {
 		return nil, false
 	}
-	obj, ok := fn.Object().(*types.Func)
-	if !ok || obj == nil || obj.Pkg() == nil || obj.Pkg() == o.pass.Pkg || skipFactPkg(obj.Pkg().Path()) {
+	obj, _ := fn.Object().(*types.Func)
+	return o.factOf(obj, accesses)
+}
+
+func (o *orders) factOf(obj *types.Func, accesses bool) (*facts.RaceSummary, bool) {
+	if obj == nil || o.pass == nil || obj.Pkg() == nil || obj.Pkg() == o.pass.Pkg || skipFactPkg(obj.Pkg().Path()) {
 		return nil, false
 	}
 	accessOnly := onlyAccessFacts(obj.Pkg().Path())
@@ -605,6 +612,7 @@ func (o *orders) lookupFact(fn *ssa.Function, accesses bool) (*facts.RaceSummary
 				Through:           uint16(everySignal),
 				TruncatedAccesses: rs.TruncatedAccesses,
 				Accesses:          rs.Accesses,
+				Orders:            rs.Orders,
 			}
 		}
 		res = &rs

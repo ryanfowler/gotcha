@@ -813,7 +813,7 @@ func InCallback(t *T) {
 	})
 }
 
-// The pipe orders the two accesses, but the search cannot see this. The finding names io.ReadAll.
+// io.ReadAll reads from the pipe until the goroutine closes it.
 func Pipe() error {
 	var err error
 	r, w := io.Pipe()
@@ -822,7 +822,7 @@ func Pipe() error {
 		w.Close()
 	}()
 	io.ReadAll(r)
-	return err // want "err is read here and written"
+	return err
 }
 
 type stepper interface{ Step() }
@@ -938,4 +938,263 @@ func wait(ch chan int, f func()) {
 	if len(texts) != 1 {
 		t.Errorf("30 runs give %d different texts: %v", len(texts), texts)
 	}
+}
+
+// TestOrderInLibrary has waits and signals of a different package on an object that the two goroutines use. The first program of each pair
+// has an order, and the second one has a race.
+func TestOrderInLibrary(t *testing.T) {
+	t.Parallel()
+	runConfig(t, map[string]string{
+		"workers/workers.go": `package workers
+
+import (
+	"io"
+	"sync"
+)
+
+type Group struct {
+	slots chan struct{}
+	ended chan struct{}
+	wg    sync.WaitGroup
+}
+
+func New() *Group { return &Group{slots: make(chan struct{}, 4), ended: make(chan struct{})} }
+
+func (g *Group) Take() { g.slots <- struct{}{}; g.wg.Add(1) }
+func (g *Group) Give() { <-g.slots; g.wg.Done() }
+func (g *Group) Wait() { g.wg.Wait() }
+
+func (g *Group) End() { close(g.ended) }
+
+// Receive gives the group to a different function.
+func (g *Group) Receive() { receive(g) }
+
+func receive(g *Group) { <-g.ended }
+
+// Poll does not wait for the end.
+func (g *Group) Poll() bool {
+	<-paused
+	select {
+	case <-g.ended:
+		return true
+	default:
+		return false
+	}
+}
+
+// Watch waits for the end in a goroutine.
+func (g *Group) Watch() {
+	<-paused
+	go func() {
+		<-g.ended
+		println()
+	}()
+}
+
+// Start adds the work that it ends.
+func (g *Group) Start(works []func()) {
+	g.wg.Add(len(works))
+	for _, f := range works {
+		go func() {
+			defer g.wg.Done()
+			f()
+		}()
+	}
+}
+
+type reader struct{ from io.Reader }
+
+func (r *reader) Read(b []byte) (int, error) { return r.from.Read(b) }
+
+func Wrap(r io.Reader) io.Reader { return &reader{r} }
+func Both(r, other io.Reader) io.Reader { return &reader{r} }
+
+var paused = make(chan struct{})
+`,
+		"uses/uses.go": `package uses
+
+import (
+	"encoding/json"
+	"io"
+
+	"workers"
+)
+
+type T struct {
+	n int
+	g *workers.Group
+}
+
+func use(int) {}
+
+// 1. A group.
+
+func SameGroup(t *T) {
+	g := workers.New()
+	g.Take()
+	go func() {
+		use(t.n)
+		g.Give()
+	}()
+	g.Wait()
+	t.n = 1
+}
+
+func OtherGroup(t *T) {
+	var a, b workers.Group
+	a.Take()
+	go func() {
+		use(t.n)
+		a.Give()
+	}()
+	b.Wait()
+	t.n = 1 // want "n is written here and read"
+}
+
+func GroupInField(t *T) {
+	t.g.Take()
+	go t.run()
+	t.wait()
+	t.n = 1
+}
+
+func (t *T) run() {
+	use(t.n)
+	t.g.Give()
+}
+
+func (t *T) wait() { t.g.Wait() }
+
+// 2. A goroutine that adds its own work too late.
+
+func AddsLater(t *T) {
+	g := workers.New()
+	go func() {
+		use(t.n)
+		g.Start(nil)
+	}()
+	g.Wait()
+	t.n = 1 // want "n is written here and read"
+}
+
+// 3. A channel, and functions that do not stop for it.
+
+func Receive(t *T) {
+	g := workers.New()
+	go func() {
+		use(t.n)
+		g.End()
+	}()
+	g.Receive()
+	t.n = 1
+}
+
+func Poll(t *T) {
+	g := workers.New()
+	go func() {
+		use(t.n)
+		g.End()
+	}()
+	g.Poll()
+	t.n = 1 // want "n is written here and read"
+}
+
+func Watch(t *T) {
+	g := workers.New()
+	go func() {
+		use(t.n)
+		g.End()
+	}()
+	g.Watch()
+	t.n = 1 // want "n is written here and read"
+}
+
+// 4. A pipe that a function gets as an interface.
+
+func Decode(t *T) error {
+	r, w := io.Pipe()
+	go func() {
+		use(t.n)
+		w.Close()
+	}()
+	var v int
+	err := json.NewDecoder(workers.Wrap(r)).Decode(&v)
+	t.n = 1
+	return err
+}
+
+func Copy(t *T) {
+	r, w := io.Pipe()
+	go func() {
+		use(t.n)
+		w.Close()
+	}()
+	discard(r)
+	t.n = 1
+}
+
+func discard(r io.Reader) { io.Copy(io.Discard, r) }
+
+func AfterClose(t *T) {
+	r, w := io.Pipe()
+	go func() {
+		w.Close()
+		use(t.n)
+	}()
+	discard(r)
+	t.n = 1 // want "n is written here and read"
+}
+
+// 5. Readers that come from themselves, and many readers.
+
+func Loop(t *T, r io.Reader, n int) {
+	go func() {
+		use(t.n)
+		workers.New().End()
+	}()
+	for range n {
+		r = workers.Both(r, r)
+	}
+	io.Copy(io.Discard, r)
+	t.n = 1 // want "n is written here and read"
+}
+
+func Deep(t *T, r io.Reader) {
+	go func() {
+		use(t.n)
+		workers.New().End()
+	}()
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	r = workers.Both(r, r)
+	io.Copy(io.Discard, r)
+	t.n = 1 // want "n is written here and read"
+}
+`,
+	}, races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true, report.RuleUnrelatedWait: true}}, "uses")
 }

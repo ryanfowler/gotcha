@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"go/token"
+	"go/types"
 	"slices"
 	"strings"
 	"sync"
@@ -52,8 +53,8 @@ type namedWaits struct {
 // spoken is what a speaker can tell after its access.
 type spoken struct {
 	// speaker has the operations that the speaker makes after its access, and possible has more: the ones that need a call which the search
-	// cannot follow.
-	speaker, possible []engine.Signal
+	// cannot follow. They are functions because many searches never ask for them.
+	speaker, possible func() []engine.Signal
 	// silent has the calls of the speaker that the search cannot follow.
 	silent []ssa.Instruction
 	// far has more operations: the ones of functions that other goroutines can run, and that possibly hear the speaker first. A wait
@@ -68,21 +69,30 @@ func (n *namedWaits) unrelated(ops []engine.Signal, instr ssa.Instruction, pos t
 		return false
 	}
 	for _, op := range ops {
+		if !op.Waits() {
+			continue
+		}
+		if op.Far() { // the call has an operation that is not known too
+			if op.WaitsFor(n.speaker()) {
+				return false
+			}
+			continue
+		}
 		if n.holds && op.TakesLock() || n.callers && op.Known() && (op.Blocks() && !op.Given() || op.Loads() && decides(instr, n.target)) {
 			return false
 		}
 		n.locked = n.locked || n.callerHolds && op.TakesLock()
 		own := n.confined.alias[op.Object()] != nil
 		switch {
-		case op.WaitsFor(n.speaker) && op.Known():
+		case op.Known() && op.WaitsFor(n.speaker()):
 			return false
 		case !op.Known():
-			if op.WaitsFor(n.possible) && !slices.Contains(n.calls, instr) {
+			if op.WaitsFor(n.possible()) && !slices.Contains(n.calls, instr) {
 				n.calls = append(n.calls, instr)
 			}
 		case own:
-			n.relay = n.relay || op.WaitsFor(knownOnly(n.possible))
-		case op.WaitsFor(n.possible):
+			n.relay = n.relay || op.WaitsFor(knownOnly(n.possible()))
+		case op.WaitsFor(n.possible()):
 			n.quiet = n.quiet || len(n.silent) > 0
 			n.relay = n.relay || len(n.silent) == 0
 		case op.Blocks() && op.WaitsFor(n.far()):
@@ -233,14 +243,18 @@ func (c *checker) hearingByName(s *summary, a access, tells *spoken, name, other
 // speak returns what a speaker of s tells after the instructions steps: with its operations own, and with the ones of the relays that
 // possibly hear them.
 func (c *checker) speak(s *summary, steps []ssa.Instruction, own []engine.Signal, relays [][]engine.Signal) *spoken {
-	out := &spoken{possible: relayed(slices.Clone(own), slices.Clone(relays)), silent: c.silentAfter(steps)}
-	for i := range relays {
-		relays[i] = knownOnly(relays[i])
-	}
-	out.speaker = relayed(knownOnly(own), relays)
+	out := &spoken{silent: c.silentAfter(steps)}
+	out.possible = sync.OnceValue(func() []engine.Signal { return relayed(slices.Clone(own), slices.Clone(relays)) })
+	out.speaker = sync.OnceValue(func() []engine.Signal {
+		known := make([][]engine.Signal, len(relays))
+		for i := range relays {
+			known[i] = knownOnly(relays[i])
+		}
+		return relayed(knownOnly(own), known)
+	})
 	out.far = sync.OnceValue(func() []engine.Signal {
 		confined := c.confinedIn(s.fn)
-		heard := slices.DeleteFunc(slices.Clone(out.speaker), func(op engine.Signal) bool { return confined.alias[op.Object()] != nil })
+		heard := slices.DeleteFunc(slices.Clone(out.speaker()), func(op engine.Signal) bool { return confined.alias[op.Object()] != nil })
 		return relayed(heard, slices.Clone(c.farRelays()))
 	})
 	return out
@@ -253,14 +267,17 @@ func knownOnly(ops []engine.Signal) []engine.Signal {
 // operations returns the operations of the package with the names of their objects.
 func (c *checker) operations() *engine.Signals {
 	if c.named == nil {
-		c.named = engine.NewOrders(c.prog, func(callee *ssa.Function) engine.Wait {
-			switch rs, ok := c.orders.foreignFact(callee); {
-			case ok && rs.Waits:
-				return engine.Waits
-			case ok && rs.Acquire != 0:
-				return engine.MayWait
+		c.named = engine.NewOrders(c.prog, func(callee *types.Func) (engine.Wait, []engine.Order) {
+			rs, ok := c.orders.factOf(callee, true)
+			switch {
+			case !ok:
+				return engine.NoWait, nil
+			case rs.Waits:
+				return engine.Waits, rs.Orders
+			case rs.Acquire != 0:
+				return engine.MayWait, rs.Orders
 			}
-			return engine.NoWait
+			return engine.NoWait, rs.Orders
 		})
 	}
 	return c.named
