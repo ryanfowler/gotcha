@@ -2082,6 +2082,15 @@ findings in a new sample are real.
   the 29 correct ones had a `proven` finding, and now none has. Each finding for the 32 programs with a race stays. For 9 of these, the rule
   was silent before and still is, for example if the starter takes the lock only after the `go` statement. In 25 projects, no finding
   changes.
+- `goroutine-race` reported a correct program as `proven` if the wait is in a called function that has also a path without a wait. An
+  example is `io.ReadFull`, which returns at once if the buffer is too short. Now the rule examines each such call.
+  - If a function of the standard library gets an object that the goroutine also uses, or its other end, there is no finding. Two ends of a
+    `net.Pipe`, a command and its input, and a reader and its `bufio.Scanner` belong together.
+  - If a different call possibly waits, the finding is `likely` and names the call.
+  - 15 of 57 programs with a pipe, a connection, or a command had a false proof, and now none has. In 25 projects, no finding and no proof
+    is lost.
+  - Rejected: each function of the standard library that can wait counts as a wait. This hid 3 findings in tailscale, and all 3 are real.
+    `net.Interfaces` waits for the kernel, and not for a goroutine.
 
 ## A search that used all memory
 
