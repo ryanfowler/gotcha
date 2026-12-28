@@ -67,6 +67,8 @@ type RaceAccess struct {
 	Maybe       bool
 	Split       bool
 	UnknownLock bool
+	// Claimed is true if possibly only one of several goroutines makes the access; see engine.Program.Claimed.
+	Claimed bool
 }
 
 // RaceOnce is the sync.Once that guards an access or the start of a

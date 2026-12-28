@@ -160,6 +160,16 @@ func (c *checker) checkGoroutines(s *summary) {
 			if g.scoped && g.scope == (engine.Location{}) && c.prog.SSA.Pkg.Pkg.Name() == "main" && !c.servesDefault() {
 				f.Assume("A server gives its requests directly to http.DefaultServeMux.")
 			}
+			turn := x.claimed.Excludes(y.claimed)
+			switch {
+			case h == nil:
+				turn = x.claimed.Excludes(c.claims(y.at))
+			case g.at == h.at:
+				turn = max(turn, c.claims(g.at).Wait)
+			}
+			if turn != engine.NoWait {
+				f.Assume("More than one goroutine can get the turn that the accesses need.")
+			}
 			if x.open || y.open {
 				f.Assume("The call through an interface or a function value runs the function that this package supplies.")
 			}
@@ -442,7 +452,7 @@ func (c *checker) racesWithStarter(s *summary, g spawn, x, y access) silence {
 	if x.held.excludes(y.held) {
 		return silentLock
 	}
-	if x.claimed && c.claims(y.at) {
+	if x.claimed.Excludes(c.claims(y.at)) == engine.Waits {
 		return silentClaim
 	}
 	if sameOnce(g.once, y.once) && g.at != y.at {
@@ -873,7 +883,7 @@ func (c *checker) racesWithOther(s *summary, g spawn, x access, h spawn, y acces
 	if x.held.excludes(y.held) {
 		return silentLock
 	}
-	if x.claimed && y.claimed || same && !g.how.several() && (c.claims(g.at) || repeatsOnResult(g) || c.once(g.at)) {
+	if x.claimed.Excludes(y.claimed) == engine.Waits || same && !g.how.several() && (c.claims(g.at).Wait == engine.Waits || repeatsOnResult(g) || c.once(g.at)) {
 		return silentClaim
 	}
 	if excludedByOnce(s, g, h, same) || g.at != h.at && (sameOnce(g.once, y.once) || sameOnce(h.once, x.once)) {

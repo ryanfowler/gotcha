@@ -52,7 +52,7 @@ func (s *summarizer) follow(e *entry, v ssa.Value, instr ssa.Instruction) {
 }
 
 // gates finds the functions that possibly hold a lock while a request handler runs that they
-// get as a parameter. holders are the functions that call a handler of any origin with such a lock. around is true if the code does this with a handler from another place, such
+// get as a parameter, or let only one request run it. holders are the functions that call a handler of any origin with such a lock. around is true if the code does this with a handler from another place, such
 // as a router: it can call all the handlers of the program.
 func (s *summarizer) gates() (names, holders []string, around bool) {
 	locked, fields := s.underLock(), s.handlerFields()
@@ -73,7 +73,7 @@ func (s *summarizer) gates() (names, holders []string, around bool) {
 	}
 	for _, site := range s.sites {
 		common := site.Instr.Common()
-		held := !site.Async && (site.Held.MayHold() || locked[site.Instr.Parent()])
+		held := !site.Async && (site.Held.MayHold() || locked[site.Instr.Parent()] || s.prog.Claimed(site.Instr).Wait != engine.NoWait)
 		callee := common.StaticCallee()
 		switch {
 		case s.runsHandler(common):

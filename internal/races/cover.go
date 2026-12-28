@@ -6,6 +6,8 @@ import (
 	"go/types"
 
 	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
 // This file finds the accesses that a call makes on every path.
@@ -365,7 +367,7 @@ func (c *checker) representative(s *summary, members []*access) access {
 		rep.splitOn = append(rep.splitOn, m.splitOn...)
 	}
 	rep.maybe = true
-	rep.claimed = false
+	rep.claimed = engine.Turn{}
 	rep.uncertain = false
 	return rep
 }

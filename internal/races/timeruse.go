@@ -279,7 +279,7 @@ const maxClaimDepth = 3
 // makesClaim reports whether a call makes an atomic claim, or runs a function
 // of the package that makes one. depth limits the calls to follow.
 func (c *checker) makesClaim(call *ssa.Call, depth int) bool {
-	if isExchange(call) {
+	if engine.IsExchange(&call.Call) {
 		return true
 	}
 	if depth == 0 {

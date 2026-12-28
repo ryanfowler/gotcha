@@ -64,10 +64,14 @@ func guardsOf(fi *lockset.FuncInfo, prog *engine.Program) guards {
 // instr does nothing after a sync.Once. It is engine.MayWait if the function only shows
 // that it can wait before instr, for example in a function that it calls.
 func (g guards) before(instr ssa.Instruction) engine.Wait {
-	if onlyInTests(instr) || claimed(instr) || reserved(instr, 0) || setByOnce(instr) {
+	turn := g.prog.Claimed(instr).Wait
+	if turn == engine.Waits || onlyInTests(instr) || claimed(instr) || setByOnce(instr) {
 		return engine.Waits
 	}
-	return g.prog.BeforeRun(instr, g.waitBefore, func(call ssa.CallInstruction) engine.Wait {
+	if g.prog.Swaps(instr) {
+		turn = engine.MayWait
+	}
+	return max(turn, g.prog.BeforeRun(instr, g.waitBefore, func(call ssa.CallInstruction) engine.Wait {
 		switch {
 		case engine.WorksAsLock(call.Common()):
 			return engine.Waits
@@ -75,7 +79,7 @@ func (g guards) before(instr ssa.Instruction) engine.Wait {
 			return engine.MayWait
 		}
 		return engine.NoWait
-	})
+	}))
 }
 
 // waitBefore is before for the guards and the turns that come before an instruction.
@@ -125,113 +129,6 @@ func claimed(instr ssa.Instruction) bool {
 		}
 	})
 	return found
-}
-
-// reserved reports whether instr runs only if a function of the package gave this run a flag that no other run
-// has:
-//
-//	func (s *server) tryStart() bool {
-//		s.mu.Lock()
-//		defer s.mu.Unlock()
-//		if s.running {
-//			return false
-//		}
-//		s.running = true
-//		return true
-//	}
-//
-//	if !s.tryStart() {
-//		return
-//	}
-func reserved(instr ssa.Instruction, depth int) bool {
-	found := false
-	engine.Conditions(instr, func(branch *ssa.If, holds bool) {
-		call, ok := branch.Cond.(*ssa.Call)
-		if found || !ok || !holds {
-			return
-		}
-		callee := call.Call.StaticCallee()
-		found = callee != nil && callee.Pkg == instr.Parent().Pkg && reserves(callee, depth)
-	})
-	return found
-}
-
-// reservedBefore is guards.before for a statement that starts a goroutine. Only a flag counts:
-// the goroutine runs after the other guards of its starter.
-func reservedBefore(instr ssa.Instruction) engine.Wait {
-	if reserved(instr, 0) {
-		return engine.Waits
-	}
-	return engine.NoWait
-}
-
-// maxReserveDepth is the number of functions that reserves follows.
-const maxReserveDepth = 2
-
-// reserves reports whether fn returns true only after it, or a function that it calls, set a flag to true under a
-// lock, and only if the flag was false.
-func reserves(fn *ssa.Function, depth int) bool {
-	sets := setsFreeFlag(fn)
-	gives := false
-	for _, b := range fn.Blocks {
-		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !ok || b == fn.Recover {
-			continue
-		}
-		if len(ret.Results) != 1 {
-			return false
-		}
-		result, ok := engine.ReturnedValue(ret, 0).(*ssa.Const)
-		if !ok || result.Value == nil {
-			return false
-		}
-		if !engine.IsTrue(result) {
-			continue
-		}
-		gives = true
-		if !slices.ContainsFunc(sets, func(store *ssa.Store) bool { return engine.Dominates(store, ret) }) &&
-			(depth == maxReserveDepth || !reserved(ret, depth+1)) {
-			return false
-		}
-	}
-	return gives
-}
-
-// setsFreeFlag returns the instructions of fn that set a flag to true if it was false, and that hold one lock from
-// the check of the flag to this change.
-func setsFreeFlag(fn *ssa.Function) (sets []*ssa.Store) {
-	var locks, unlocks []ssa.Instruction
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			call, ok := instr.(*ssa.Call)
-			if !ok || call.Call.StaticCallee() == nil {
-				continue
-			}
-			switch callee := call.Call.StaticCallee(); {
-			case engine.SSAFuncIs(callee, "(*sync.Mutex).Lock", "(*sync.RWMutex).Lock"):
-				locks = append(locks, instr)
-			case engine.SSAFuncIs(callee, "(*sync.Mutex).Unlock", "(*sync.RWMutex).Unlock"):
-				unlocks = append(unlocks, instr)
-			}
-		}
-	}
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			store, ok := instr.(*ssa.Store)
-			if !ok || !engine.IsTrue(store.Val) {
-				continue
-			}
-			read := engine.FreeCheck(store)
-			if read != nil && slices.ContainsFunc(locks, func(lock ssa.Instruction) bool {
-				return engine.Dominates(lock, read) && !slices.ContainsFunc(unlocks, func(unlock ssa.Instruction) bool {
-					return engine.MayPrecede(lock, unlock, nil) && engine.MayPrecede(unlock, store, nil)
-				})
-			}) {
-				sets = append(sets, store)
-			}
-		}
-	}
-	return sets
 }
 
 // removes reports whether fn, or a function of the package that it calls, deletes
