@@ -73,12 +73,12 @@ func returnedLiteral(fn *ssa.Function) *ssa.Function {
 }
 
 // frame returns the objects of a run that starts because of the instruction at.
-func (c callback) frame(at ssa.Instruction) []root {
+func (c callback) frame(n names, at ssa.Instruction) []root {
 	starter := at.Parent()
 	if c.same {
-		return frameOf(starter, c.fn, nil, at)
+		return n.frame(starter, c.fn, nil, at)
 	}
-	return rootsOf(starter, c.args, at)
+	return n.roots(starter, c.args, at)
 }
 
 // arguments records the runs of the functions that the call at from passes. site has the properties of the call.
@@ -161,7 +161,7 @@ func (s *summarizer) launch(c call, target callback, run facts.CallbackRun, at s
 	ofLoop := run.Has(facts.RunInGoroutine) && !run.Has(facts.RunForEvents)
 	locked := run.Has(facts.RunLocked) || run.Has(facts.RunInTurn) && !ofLoop
 	if run.Has(facts.RunForEvents) {
-		s.enter(entry{Func: target.id, Frame: target.frame(at), In: c.Caller, Sides: c.Sides, Tests: c.Tests, Event: true, Locked: locked})
+		s.enter(entry{Func: target.id, Frame: target.frame(s.names, at), In: c.Caller, Sides: c.Sides, Tests: c.Tests, Event: true, Locked: locked})
 		return
 	}
 	c.Callee, c.Same = target.id, target.same
@@ -175,7 +175,7 @@ func (s *summarizer) launch(c call, target callback, run facts.CallbackRun, at s
 		}
 	}
 	if run.Has(facts.RunInGoroutine) {
-		c.Async, c.Frame = true, target.frame(at)
+		c.Async, c.Frame = true, target.frame(s.names, at)
 		if run.Has(facts.RunInTurn) {
 			c.After = max(c.After, engine.MayWait)
 		}

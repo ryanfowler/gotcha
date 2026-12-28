@@ -16,10 +16,20 @@ import (
 // with the same object? They do if one value of the code goes to both runs, or if the
 // program makes only one object of the type.
 
-// valueName names the value v, which a run gets if the code starts it at l, in the whole
+// names makes the names of values. It keeps the parts that several names have.
+type names struct {
+	places     map[namedPlace]string
+	exclusions map[*ssa.Function]*engine.Exclusions
+}
+
+func newNames() names {
+	return names{places: make(map[namedPlace]string), exclusions: make(map[*ssa.Function]*engine.Exclusions)}
+}
+
+// value names the value v, which a run gets if the code starts it at l, in the whole
 // program. The name stands for one value for each call of the function that has v; see
 // sameValue. It is "" if the code does not show when the run gets the value.
-func valueName(v ssa.Value, l launch) string {
+func (n names) value(v ssa.Value, l launch) string {
 	v = engine.Origin(v)
 	fn := v.Parent()
 	if fn == nil {
@@ -38,10 +48,10 @@ func valueName(v ssa.Value, l launch) string {
 	if !l.runs {
 		return ""
 	}
-	name += l.name(made)
+	name += n.place(l, made)
 	// The code of a function literal needs a call of each function around it.
 	for literal := makerOf(l.at.Parent()); literal != nil; literal = makerOf(literal.Parent()) {
-		name += launchOfLiteral(literal).name(made)
+		name += n.place(launchOfLiteral(literal), made)
 	}
 	return name
 }
@@ -124,29 +134,43 @@ const (
 	allOthers = "*"
 )
 
-// name names the place, with the blocks of the function that cannot run together with it for
+// namedPlace is a block of the code that starts a run, with the block made of names.place.
+type namedPlace struct{ block, made *ssa.BasicBlock }
+
+// place names the place l, with the blocks of the function that cannot run together with it for
 // one value: no path goes from one block to the other, unless it goes again to the block
 // made, which makes another value. made can be nil.
-func (l launch) name(made *ssa.BasicBlock) string {
+func (n names) place(l launch, made *ssa.BasicBlock) string {
 	block, fn := l.at.Block(), l.at.Parent()
 	if !l.runs {
 		return fmt.Sprintf("%s%s:%d.%d%s%s", inPlace, fn.Name(), block.Index, slices.Index(block.Instrs, l.at), notWith, allOthers)
+	}
+	if name, ok := n.places[namedPlace{block, made}]; ok {
+		return name
 	}
 	after, before := reachable(block.Succs, made), make(map[*ssa.BasicBlock]bool)
 	if block != made {
 		before = walk(block.Preds, made, func(b *ssa.BasicBlock) []*ssa.BasicBlock { return b.Preds })
 		before[made] = true
 	}
-	name := fmt.Sprintf("%s%s:%d%s", inPlace, fn.Name(), block.Index, notWith)
+	exclusions := n.exclusions[fn]
+	if exclusions == nil {
+		exclusions = engine.NewExclusions(fn)
+		n.exclusions[fn] = exclusions
+	}
+	excluded := exclusions.Of(block)
+	var name strings.Builder
+	fmt.Fprintf(&name, "%s%s:%d%s", inPlace, fn.Name(), block.Index, notWith)
 	for _, other := range fn.Blocks {
-		if other != block && (!after[other] && !before[other] || engine.MutuallyExclusive(l.at, other.Instrs[0])) {
-			name += fmt.Sprintf("%d,", other.Index)
+		if other != block && (!after[other] && !before[other] || excluded.Has(other)) {
+			fmt.Fprintf(&name, "%d,", other.Index)
 		}
 	}
-	return name
+	n.places[namedPlace{block, made}] = name.String()
+	return name.String()
 }
 
-// sameValue reports whether two names of valueName stand for one value. The code must be
+// sameValue reports whether two names of names.value stand for one value. The code must be
 // able to give it to both runs during one call of the function: two branches of one if
 // statement belong to two calls, which can have different values.
 func sameValue(a, b string) bool {

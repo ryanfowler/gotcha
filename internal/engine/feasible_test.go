@@ -304,3 +304,79 @@ func FloatConstConservative(x float64) {
 		t.Error("expected false for nil instruction")
 	}
 }
+
+// TestExclusions compares the exclusions of all pairs of blocks with MutuallyExclusive.
+func TestExclusions(t *testing.T) {
+	prog := buildProgram(t, `package p
+
+func use(int) {}
+
+func Nested(a, b bool, n int) {
+	defer func() { recover() }()
+	if a && n > 3 {
+		for i := range n {
+			if i == 1 || !b {
+				use(1)
+			} else if n < 2 {
+				use(2) // no path gets here
+			}
+		}
+	} else if a {
+		use(3)
+	}
+	if !a {
+		if a {
+			use(4) // no path gets here
+		}
+		use(5)
+	}
+	switch {
+	case n == 7:
+		use(6)
+	case n <= 3 && b:
+		use(7)
+	}
+}
+
+func Cases(n int, s string, p *int) int {
+	switch n {
+	case 1, 2:
+		return 1
+	case 3:
+		if s == "a" {
+			return 2
+		}
+	case 4:
+		if p != nil {
+			return 3
+		}
+	}
+	if n == 3 && s != "a" || p == nil {
+		return 4
+	}
+	return 5
+}
+`)
+	excluded := 0
+	for _, name := range []string{"Nested", "Cases"} {
+		fn := findTestFunc(t, prog, name)
+		x := NewExclusions(fn)
+		for _, a := range fn.Blocks {
+			for _, b := range fn.Blocks {
+				if a == b {
+					continue
+				}
+				want := MutuallyExclusive(a.Instrs[0], b.Instrs[0])
+				if got := x.Of(a).Has(b); got != want {
+					t.Errorf("%s: blocks %d and %d: got %v, want %v", name, a.Index, b.Index, got, want)
+				}
+				if want {
+					excluded++
+				}
+			}
+		}
+	}
+	if excluded == 0 {
+		t.Error("no blocks exclude each other")
+	}
+}

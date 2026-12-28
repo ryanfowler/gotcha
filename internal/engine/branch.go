@@ -95,17 +95,24 @@ func Conditions(instr ssa.Instruction, visit func(branch *ssa.If, holds bool)) {
 // VisitConditions is like Conditions, but stops early if yield returns false.
 func VisitConditions(instr ssa.Instruction, yield func(branch *ssa.If, holds bool) bool) {
 	for b := instr.Block(); b != nil; b = b.Idom() {
-		if len(b.Preds) != 1 {
-			continue
-		}
-		pred := b.Preds[0]
-		branch, ok := lastInstr(pred).(*ssa.If)
-		if ok && pred.Succs[0] != pred.Succs[1] {
-			if !yield(branch, pred.Succs[0] == b) {
-				return
-			}
+		if branch, holds := entryCondition(b); branch != nil && !yield(branch, holds) {
+			return
 		}
 	}
+}
+
+// entryCondition returns the if statement that has b as one of its two branches, and the result that leads to b. It returns nil if there is
+// also a different way to b.
+func entryCondition(b *ssa.BasicBlock) (branch *ssa.If, holds bool) {
+	if len(b.Preds) != 1 {
+		return nil, false
+	}
+	pred := b.Preds[0]
+	branch, ok := lastInstr(pred).(*ssa.If)
+	if !ok || pred.Succs[0] == pred.Succs[1] {
+		return nil, false
+	}
+	return branch, pred.Succs[0] == b
 }
 
 // PeelNot removes leading ! operators from cond, inverting holds for each one.

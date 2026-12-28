@@ -42,6 +42,65 @@ func MutuallyExclusive(a, b ssa.Instruction) bool {
 	return exclusive
 }
 
+// Exclusions answers MutuallyExclusive for the pairs of blocks of one function. It compares each pair of conditions only once: two blocks
+// exclude each other if their own conditions do, or if one of them and a dominator of the other one exclude each other.
+type Exclusions struct {
+	fn    *ssa.Function
+	order []*ssa.BasicBlock // each block comes after its dominators
+	facts []*pathFact       // the condition of each block, by index; nil if there is none
+	known map[*ssa.BasicBlock]BlockSet
+}
+
+// NewExclusions returns the exclusions of fn. Only one goroutine can use the result.
+func NewExclusions(fn *ssa.Function) *Exclusions {
+	x := &Exclusions{fn: fn, order: fn.DomPreorder(), facts: make([]*pathFact, len(fn.Blocks)), known: make(map[*ssa.BasicBlock]BlockSet)}
+	for _, b := range fn.Blocks {
+		if branch, holds := entryCondition(b); branch != nil {
+			fact := extractPathFact(branch, holds)
+			x.facts[b.Index] = &fact
+		}
+	}
+	return x
+}
+
+// Of returns the blocks that no execution path reaches together with b. The caller must not change the result.
+func (x *Exclusions) Of(b *ssa.BasicBlock) BlockSet {
+	if known, ok := x.known[b]; ok {
+		return known
+	}
+	var out BlockSet
+	if idom := b.Idom(); idom != nil {
+		out = x.Of(idom)
+	}
+	if fact := x.facts[b.Index]; fact != nil {
+		own := make(BlockSet, (len(x.fn.Blocks)+63)/64)
+		found := false
+		for _, other := range x.order {
+			idom, condition := other.Idom(), x.facts[other.Index]
+			if idom != nil && own.Has(idom) || condition != nil && factsContradict(*fact, *condition) {
+				own[other.Index/64] |= 1 << (other.Index % 64)
+				found = true
+			}
+		}
+		if found {
+			for i := range out {
+				own[i] |= out[i]
+			}
+			out = own
+		}
+	}
+	x.known[b] = out
+	return out
+}
+
+// BlockSet is a set of blocks of one function.
+type BlockSet []uint64 // one bit for each index of a block, or nil
+
+// Has reports whether b is in the set.
+func (s BlockSet) Has(b *ssa.BasicBlock) bool {
+	return len(s) > 0 && s[b.Index/64]&(1<<(b.Index%64)) != 0
+}
+
 type pathFact struct {
 	boolVal   ssa.Value
 	boolHolds bool
