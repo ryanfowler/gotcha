@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"fmt"
 	"go/build"
+	"go/build/constraint"
 	"go/constant"
+	"go/parser"
 	"go/token"
 	"go/types"
 	"maps"
@@ -679,14 +681,42 @@ func (c *checker) buildsFor32(pos token.Pos) bool {
 
 func fileBuildsFor32(file string) bool {
 	dir, name := filepath.Split(file)
+	ctx := build.Default
 	matches := func(arch string) bool {
-		ctx := build.Default
 		ctx.GOARCH = arch
 		ok, err := ctx.MatchFile(dir, name)
 		return ok && err == nil
 	}
 	if !matches(build.Default.GOARCH) {
-		return true // a build tag that the check does not know selects the file
+		// The user selects the file with a tag. Suppose that the build has all the tags in the file.
+		ctx.BuildTags = buildTags(file)
+		if !matches(build.Default.GOARCH) {
+			return true // for example, a file for the builds without a tag
+		}
 	}
 	return slices.ContainsFunc([]string{"386", "arm", "mips", "mipsle"}, matches)
+}
+
+// buildTags returns the tags in the build constraint of a file, without the names of architectures.
+func buildTags(file string) (tags []string) {
+	f, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.PackageClauseOnly|parser.ParseComments)
+	if err != nil {
+		return nil
+	}
+	for _, group := range f.Comments {
+		for _, comment := range group.List {
+			if !constraint.IsGoBuild(comment.Text) {
+				continue
+			}
+			if expr, err := constraint.Parse(comment.Text); err == nil {
+				expr.Eval(func(tag string) bool {
+					if types.SizesFor("gc", tag) == nil {
+						tags = append(tags, tag)
+					}
+					return true
+				})
+			}
+		}
+	}
+	return tags
 }

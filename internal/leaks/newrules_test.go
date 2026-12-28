@@ -1039,6 +1039,7 @@ type Good struct {
 	Kind  string `+"`json:\"kind, string\"`"+`
 	Next  string `+"`json:\"next, string,omitempty\"`"+`
 	small string `+"`json:\"small, omitempty\"`"+`
+	Easy  string `+"`json:\"easy,!omitempty\"`"+`
 }
 
 type Embedded struct{}

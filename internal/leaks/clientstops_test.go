@@ -467,3 +467,119 @@ func serve(w http.ResponseWriter, r *http.Request) {
 `,
 	}, "p", "q", "rtest")
 }
+
+// A second call of Scanner.Text gives the same text only if no code uses the scanner between the calls.
+func TestClientStopsServerScanner(t *testing.T) {
+	t.Parallel()
+	runFiles(t, report.RuleClientStopsServer, map[string]string{"p/p.go": `package p
+
+import (
+	"bufio"
+	"log"
+	"net"
+	"strings"
+)
+
+func Serve(l net.Listener) {
+	for {
+		conn, err := l.Accept()
+		if err != nil {
+			return
+		}
+		go contains(conn)
+		go count(conn)
+		go parts(conn)
+		go unchecked(conn)
+		go next(conn)
+		go helper(conn)
+		go twoScanners(conn)
+		go (&reader{bufio.NewScanner(conn)}).read()
+	}
+}
+
+func contains(conn net.Conn) {
+	s := bufio.NewScanner(conn)
+	for s.Scan() {
+		if !strings.Contains(s.Text(), " ") {
+			continue
+		}
+		log.Print(strings.Split(s.Text(), " ")[1])
+	}
+}
+
+func count(conn net.Conn) {
+	s := bufio.NewScanner(conn)
+	for s.Scan() {
+		if strings.Count(s.Text(), ":") != 1 {
+			continue
+		}
+		log.Print(strings.Split(s.Text(), ":")[1])
+	}
+}
+
+func parts(conn net.Conn) {
+	s := bufio.NewScanner(conn)
+	for s.Scan() {
+		if len(strings.Split(s.Text(), ":")) == 2 {
+			log.Print(strings.Split(s.Text(), ":")[1])
+		}
+	}
+}
+
+func unchecked(conn net.Conn) {
+	s := bufio.NewScanner(conn)
+	for s.Scan() {
+		log.Print(s.Text())
+		log.Print(strings.Split(s.Text(), " ")[1]) // want "client"
+	}
+}
+
+func next(conn net.Conn) {
+	s := bufio.NewScanner(conn)
+	for s.Scan() {
+		if !strings.Contains(s.Text(), " ") {
+			continue
+		}
+		s.Scan()
+		log.Print(strings.Split(s.Text(), " ")[1]) // want "client"
+	}
+}
+
+func skip(s *bufio.Scanner) { s.Scan() }
+
+func helper(conn net.Conn) {
+	s := bufio.NewScanner(conn)
+	for s.Scan() {
+		if !strings.Contains(s.Text(), " ") {
+			continue
+		}
+		skip(s)
+		log.Print(strings.Split(s.Text(), " ")[1]) // want "client"
+	}
+}
+
+type reader struct{ s *bufio.Scanner }
+
+func (r *reader) next() { r.s.Scan() }
+
+func (r *reader) read() {
+	for r.s.Scan() {
+		if !strings.Contains(r.s.Text(), " ") {
+			continue
+		}
+		r.next()
+		log.Print(strings.Split(r.s.Text(), " ")[1]) // want "client"
+	}
+}
+
+func twoScanners(conn net.Conn) {
+	s, other := bufio.NewScanner(conn), bufio.NewScanner(conn)
+	for s.Scan() && other.Scan() {
+		if !strings.Contains(other.Text(), " ") {
+			continue
+		}
+		log.Print(strings.Split(s.Text(), " ")[1]) // want "client"
+	}
+}
+`}, "p")
+}

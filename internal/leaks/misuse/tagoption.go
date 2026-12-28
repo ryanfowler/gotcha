@@ -18,7 +18,7 @@ import (
 
 // tagOptions has the options that the encoder of each struct tag knows.
 var tagOptions = map[string][]string{
-	"json": {"omitempty", "omitzero", "string"},
+	"json": {"omitempty", "omitzero", "string", "!omitempty"}, // the last one is for github.com/mailru/easyjson
 	"bson": {"omitempty", "minsize", "truncate", "inline"},
 	"yaml": {"omitempty", "flow", "inline"},
 	"xml":  {"omitempty", "attr", "chardata", "cdata", "innerxml", "comment", "any"},

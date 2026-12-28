@@ -318,6 +318,26 @@ func sourceText(v ssa.Value) ssa.Value {
 	return v
 }
 
+// sameSource reports whether two results of sourceText are the same text: one value, or two results of a bufio.Scanner that no
+// code uses between them, except to get its text.
+func sameSource(a, b ssa.Value) bool {
+	if a == b {
+		return true
+	}
+	first, ok := a.(*ssa.Call)
+	second, ok2 := b.(*ssa.Call)
+	if !ok || !ok2 || first.Parent() != second.Parent() || !scansLine.HasFunc(engine.CalleeOf(&first.Call)) || !scansLine.HasFunc(engine.CalleeOf(&second.Call)) {
+		return false
+	}
+	scanner := engine.Origin(first.Call.Args[0])
+	isScanner := func(v ssa.Value) bool { return engine.Origin(v) == scanner }
+	moves := func(instr ssa.Instruction) bool {
+		call, ok := instr.(ssa.CallInstruction)
+		return ok && !scansLine.HasFunc(engine.CalleeOf(call.Common())) && slices.ContainsFunc(inspect.ArgsOf(call.Common()), isScanner)
+	}
+	return isScanner(second.Call.Args[0]) && (engine.Reaches(first, second, moves, nil) || engine.Reaches(second, first, moves, nil))
+}
+
 // isWebSocketText reports whether v is a complete message of a WebSocket. The other texts have a minimum length, or are
 // a buffer with a fixed length.
 func (m *clientStops) isWebSocketText(v ssa.Value, at ssa.Instruction) bool {
@@ -479,7 +499,7 @@ func countsParts(fn *ssa.Function, split *ssa.Call) bool {
 		}
 		return (inspect.IsBuiltin(&call.Call, "len") || inspect.CanRefuse(call)) && slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
 			other, ok := engine.Origin(arg).(*ssa.Call)
-			return ok && (other == split || engine.CalleeOf(&other.Call) == engine.CalleeOf(&split.Call) && sourceText(other.Call.Args[0]) == sourceText(split.Call.Args[0]))
+			return ok && (other == split || engine.CalleeOf(&other.Call) == engine.CalleeOf(&split.Call) && sameSource(sourceText(other.Call.Args[0]), sourceText(split.Call.Args[0])))
 		})
 	})
 }
@@ -492,7 +512,7 @@ func (m *clientStops) examinesText(text ssa.Value, length bool, depth int) bool 
 	if !ok {
 		return false
 	}
-	same := func(v ssa.Value) bool { return sourceText(v) == source }
+	same := func(v ssa.Value) bool { return sameSource(sourceText(v), source) }
 	examines := engine.AnyInstr(instr.Parent(), func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.Call:
