@@ -81,7 +81,20 @@ var limitedCases = []struct {
 	{`ctx context.Context`, `if !hasEnded(ctx) { return nil }`, `ctx.Err() == nil`, false},
 	{`ctx context.Context`, `if !isDone(ctx) { return nil }`, `ctx.Err() == nil`, false},
 	{`ctx context.Context`, `ctx, cancel := context.WithCancel(ctx); cancel()`, `ctx.Err() == nil`, false},
+	{`ctx context.Context`, `if isActive(ctx) { return nil }`, `ctx.Err() == nil`, false},
+	{`ctx context.Context`, `select { case <-ctx.Done(): default: return nil }`, `ctx.Err() == nil`, false},
+	{`ctx context.Context`, `if ctx.Err() == nil { return nil }; child := context.WithValue(ctx, box{}, 1)`, `child.Err() == nil`, false},
+	{`ctx context.Context`, `if ctx.Err() == nil { return nil }; child := wrap(ctx)`, `child.Err() == nil`, false},
+	{`a ended`, `if !a.isDone() { return nil }`, `a.ctx.Err() == nil`, false},
 	{`ctx context.Context`, ``, `ctx.Err() == nil`, true},
+	{`ctx context.Context`, `if hasEnded(ctx) { return nil }`, `ctx.Err() == nil`, true},
+	{`ctx context.Context`, `if isDone(ctx) { return nil }`, `ctx.Err() == nil`, true},
+	{`ctx context.Context`, `if !isActive(ctx) { return nil }`, `ctx.Err() == nil`, true},
+	{`ctx, other context.Context`, `if ctx.Err() == nil { return nil }`, `other.Err() == nil`, true},
+	{`ctx, other context.Context`, `if !isDone(ctx) { return nil }`, `other.Err() == nil`, true},
+	{`ctx context.Context`, `child, cancel := context.WithTimeout(ctx, 1); defer cancel(); if child.Err() == nil { return nil }`, `ctx.Err() == nil`, true},
+	{`ctx context.Context`, `if ctx.Err() == nil { return nil }; ctx = context.WithoutCancel(ctx)`, `ctx.Err() == nil`, true},
+	{`ctx context.Context`, `if ctx.Err() == nil { return nil }; ctx = context.Background()`, `ctx.Err() == nil`, true},
 	{`ctx context.Context`, `if ctx.Err() != nil { return nil }`, `ctx.Err() == nil`, true},
 	{`ctx context.Context`, `if errors.Is(ctx.Err(), context.Canceled) { return nil }`, `ctx.Err() == nil`, true},
 	{`ctx context.Context`, `child, cancel := context.WithCancel(ctx); println(child); cancel()`, `ctx.Err() == nil`, true},
@@ -291,6 +304,14 @@ func (r *times) high() time.Time { return r.to }
 func makeTimes(a time.Time) times { return times{a, a.Add(time.Hour)} }
 
 func hasEnded(ctx context.Context) bool { return ctx.Err() != nil }
+
+func isActive(ctx context.Context) bool { return ctx.Err() == nil }
+
+type ended struct{ ctx context.Context }
+
+func (e ended) isDone() bool { return e.ctx.Err() != nil }
+
+func wrap(ctx context.Context) context.Context { return ctx }
 
 func isDone(ctx context.Context) bool {
 	select {
