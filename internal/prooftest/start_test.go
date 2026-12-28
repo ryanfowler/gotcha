@@ -553,6 +553,46 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 	go func() { s.n++; limit.Release() }()
 }
 `},
+	// The request itself calls a function that waits, and the search cannot follow it.
+	{name: "startwaitfunction", rule: report.RuleRequestRace, code: starter + `
+var all sync.WaitGroup
+
+var wait = func() { all.Wait() }
+
+func (s *server) serve(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	all.Add(1)
+	go s.work(&all)
+	wait()
+}
+`},
+	{name: "starttokenfunction", rule: report.RuleRequestRace, code: starter + `
+var token = make(chan bool, 1)
+
+var acquire = func() { token <- true }
+
+func (s *server) serve(w http.ResponseWriter, r *http.Request) {
+	acquire()
+	go func() { s.n++; <-token }()
+}
+`},
+	{name: "startwaitfree", rule: report.RuleRequestRace, shows: "race", code: starter + `
+var name = func() string { return "a" }
+
+func (s *server) serve(w http.ResponseWriter, r *http.Request) {
+	name()
+	go func() { s.n++ }()
+}
+`},
+	{name: "startwriter", rule: report.RuleRequestRace, shows: "race", code: starter + `
+func (s *server) serve(w http.ResponseWriter, r *http.Request) {
+	r.Body.Close()
+	w.Write([]byte(r.FormValue("name")))
+	s.group.Add(1)
+	go s.work(&s.group)
+}
+`},
 	{name: "startsleep", rule: report.RuleRequestRace, shows: "race", code: starter + `
 func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 	s.group.Wait()

@@ -34,7 +34,7 @@ const (
 	waits                      // for all the goroutines of a group
 	locks
 	unlocks
-	// unknown is a call that the search cannot follow. It possibly makes a signal for each wait.
+	// unknown is a call that the search cannot follow. It possibly makes a signal for each wait, or waits for each signal.
 	unknown
 )
 
@@ -169,6 +169,9 @@ func freesAll(instr ssa.Instruction, held lockset.Held) bool {
 
 // isFor reports whether w is a wait, possibly for one of the signals.
 func (w signal) isFor(gives []signal) bool {
+	if w.kind == unknown {
+		return slices.ContainsFunc(gives, func(g signal) bool { return g.kind != puts && g.kind != waits && g.kind != locks })
+	}
 	answer, waits := answers[w.kind]
 	return waits && slices.ContainsFunc(gives, func(g signal) bool { return g.kind == unknown || g.kind == answer && w.meets(g) })
 }
@@ -225,7 +228,7 @@ func (s *signals) at(instr ssa.Instruction) []signal {
 		known = true
 		out = append(out, translate(s.of(callee), callee, common.Args, call)...)
 	}
-	known = known || callee != nil && !slices.ContainsFunc(common.Args, s.canHoldSignal)
+	known = known || (callee != nil || common.IsInvoke() && s.ofRequest(common.Value)) && !slices.ContainsFunc(common.Args, s.canHoldSignal)
 	for _, arg := range common.Args {
 		if fn := s.functionOf(arg); fn != nil {
 			out = append(out, translate(s.of(fn), fn, nil, call)...)
@@ -260,7 +263,7 @@ func (s *signals) locksElse(call ssa.CallInstruction) bool {
 // canHoldSignal reports whether a function that gets the argument arg can make a signal with it. A function that at follows does not
 // count.
 func (s *signals) canHoldSignal(arg ssa.Value) bool {
-	if s.functionOf(arg) != nil {
+	if s.functionOf(arg) != nil || s.ofRequest(arg) {
 		return false
 	}
 	switch x := arg.(type) {
@@ -280,6 +283,36 @@ func (s *signals) canHoldSignal(arg ssa.Value) bool {
 		}
 	}
 	return s.canHold(arg.Type())
+}
+
+// ofRequest reports whether v surely belongs to one HTTP request, so that it gives no order between two requests: the writer, the request,
+// an object that comes only from them, such as r.Body or json.NewDecoder(r.Body), or a new context.
+func (s *signals) ofRequest(v ssa.Value) bool {
+	switch x := v.(type) {
+	case *ssa.Parameter:
+		return engine.PointsTo(x.Type(), "net/http.Request") || engine.IsNamed(x.Type(), "net/http", "ResponseWriter")
+	case *ssa.FieldAddr:
+		return s.ofRequest(x.X)
+	case *ssa.UnOp:
+		return x.Op == token.MUL && s.ofRequest(x.X)
+	case *ssa.MakeInterface:
+		return s.ofRequest(x.X)
+	case *ssa.ChangeInterface:
+		return s.ofRequest(x.X)
+	case *ssa.Extract:
+		return s.ofRequest(x.Tuple)
+	case *ssa.Call:
+		callee, args := x.Call.StaticCallee(), x.Call.Args
+		if x.Call.IsInvoke() {
+			return s.ofRequest(x.Call.Value) && !slices.ContainsFunc(args, s.canHoldSignal)
+		}
+		if callee == nil || s.follows(engine.Declared(callee)) || slices.ContainsFunc(args, s.canHoldSignal) {
+			return false
+		}
+		// Without an object of the request, a different package can return an object that all the requests share.
+		return slices.ContainsFunc(args, s.ofRequest) || callee.Pkg != nil && callee.Pkg.Pkg.Path() == "context"
+	}
+	return false
 }
 
 // canHold reports whether a value of the type t can lead to a channel, a lock, a group, or a function.
@@ -393,6 +426,10 @@ func (s *signals) direct(instr ssa.Instruction) (out []signal, known bool) {
 			}
 		case engine.SSAFuncIs(callee, "(*sync.WaitGroup).Wait", "(*golang.org/x/sync/errgroup.Group).Wait"):
 			add(waits, common.Args[0])
+		case engine.SSAFuncIs(callee, "(*sync.WaitGroup).Add"):
+			if n, ok := common.Args[1].(*ssa.Const); !ok || n.Int64() < 0 {
+				add(finishes, common.Args[0])
+			}
 		case engine.SSAFuncIs(callee, "(*sync.WaitGroup).Done"), engine.StartsOnce(x):
 			add(finishes, common.Args[0])
 			known = !engine.StartsArgument(callee) || s.functionOf(common.Args[len(common.Args)-1]) != nil
