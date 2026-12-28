@@ -902,9 +902,9 @@ func (a *api) send(method, name string) (*answer, error) {
 	return &answer{resp.StatusCode, resp.Body}, nil
 }
 
-type backend struct{ client *api }
+type Backend struct{ client *api }
 
-func (b *backend) connect(address string) *api {
+func (b *Backend) connect(address string) *api {
 	if b.client == nil {
 		b.client = newAPI(address)
 		b.client.setTransport(&http.Transport{DisableKeepAlives: true})
@@ -919,10 +919,10 @@ func demo() {
 		go server.Listener.Close()
 	}))
 	defer server.Close()
-	new(backend).Create(server.URL)
+	new(Backend).Create(server.URL)
 }
 
-func (b *backend) Create(address string) error {
+func (b *Backend) Create(address string) error {
 	client := b.connect(address)
 	resp, err := client.send("PUT", "user")
 	if err != nil {
