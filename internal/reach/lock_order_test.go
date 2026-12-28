@@ -1,6 +1,8 @@
 package reach
 
 import (
+	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -548,5 +550,54 @@ func TestCyclicCallsAndSharedGateIntersection(t *testing.T) {
 	}
 	if got := Join([]*Summary{s1, s2, sApp}).LockOrderInversions(rules); len(got) != 1 {
 		t.Fatalf("shared-only caller gate intersection must not suppress; got %d findings, want 1", len(got))
+	}
+}
+
+// TestCostOfLockOrders checks functions that all call each function of the next layer. The number of ways through them is very large, but the
+// number of functions is not. The functions also call each other. The test measures memory, because time is not reliable.
+func TestCostOfLockOrders(t *testing.T) {
+	const width = 30
+	a, c := &Summary{Package: "example.com/a"}, &Summary{Package: "example.com/c"} // c takes the second lock
+	layer := func(name string, i int) string { return fmt.Sprintf("a.%s%d", name, i) }
+	connect := func(from, to string) {
+		for i := range width {
+			for j := range width {
+				a.Calls = append(a.Calls, call{Caller: layer(from, i), Callee: layer(to, j)})
+			}
+		}
+	}
+	gate, first := []lockGate{{ID: "Gate", Excl: true}}, []lockGate{{ID: "L1", Name: "L1", Excl: true}}
+	connect("above1-", "above2-")
+	connect("above2-", "above3-")
+	connect("below1-", "below2-")
+	connect("below2-", "below3-")
+	connect("below3-", "below4-")
+	connect("below4-", "below2-") // a cycle
+	for i := range width {
+		a.Calls = append(a.Calls, call{Caller: "a.top", Callee: layer("above1-", i), Held: gate},
+			call{Caller: layer("above3-", i), Callee: "a.Hold"}, call{Caller: "a.Hold", Callee: layer("below1-", i), Held: first})
+		c.LockAcqs = append(c.LockAcqs, lockAcq{Lock: "L2", Name: "L2", Excl: true, Func: layer("below4-", i), Symbol: "Take", File: "c.go", Line: 10 + i})
+	}
+	for _, tt := range []struct {
+		name  string
+		gates []lockGate // of the opposite order
+		want  int
+	}{{"no common lock", nil, 1}, {"a lock of a far caller", gate, 0}} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := Join([]*Summary{a, c, {Package: "example.com/b", LockOrders: []lockEdge{{
+				From: "L2", To: "L1", FromName: "L2", ToName: "L1", FromExcl: true, ToExcl: true, Func: "b.BA", Symbol: "BA", File: "b.go", Line: 20, Gates: tt.gates,
+			}}}})
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			got := p.LockOrderInversions(map[string]bool{report.RuleLockOrder: true})
+			runtime.ReadMemStats(&after)
+			if len(got) != tt.want {
+				t.Errorf("got %d findings, want %d", len(got), tt.want)
+			}
+			memory := (after.TotalAlloc - before.TotalAlloc) >> 20
+			if memory > 200 {
+				t.Errorf("the lock orders need %d MB, want less than 200 MB", memory)
+			}
+		})
 	}
 }
