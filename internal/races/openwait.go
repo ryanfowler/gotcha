@@ -117,7 +117,8 @@ func objectsOfCall(call *ssa.CallCommon, out map[any]bool) {
 	for _, arg := range args {
 		if canSynchronize(arg.Type(), nil) {
 			addObjects(arg, out)
-		} else if text, ok := engine.Origin(arg).(*ssa.Call); ok && !isHarmless(arg.Type()) {
+		} else if text, ok := engine.Origin(arg).(*ssa.Call); ok && !isHarmless(arg.Type()) && !out[text] {
+			out[text] = true
 			objectsOfCall(text.Common(), out) // the address of a listener is only a string, but it comes from the listener
 		}
 	}

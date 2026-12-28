@@ -1,6 +1,7 @@
 package races_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -247,6 +248,17 @@ func unrelated() int {
 	return x
 }
 `)
+	// Each text comes from the one before it on two ways, so there are 2^26 ways to the listener.
+	code.WriteString("\nfunc join(a, b string) string { return a + b }\n\nfunc likelyWide(l net.Listener, r io.ReadCloser) int {\n\ttext0 := l.Addr().String()\n")
+	for i := range 26 {
+		fmt.Fprintf(&code, "\ttext%[2]d := join(text%[1]d, text%[1]d)\n", i, i+1)
+	}
+	code.WriteString(`	n := 0
+	go func() { n = 1; _ = r.Close() }()
+	_, _ = io.ReadFull(io.MultiReader(r, strings.NewReader(text26)), make([]byte, 3))
+	return n
+}
+`)
 	want["print"], want["unrelated"] = report.ConfidenceProven, report.ConfidenceProven
 	want["kernel"], want["different"] = report.ConfidenceProven, report.ConfidenceLikely
 	want["own"], want["elsewhere"], want["goroutine"] = report.ConfidenceLikely, report.ConfidenceLikely, report.ConfidenceLikely
@@ -271,6 +283,7 @@ import (
 	"os"
 	"os/exec"
 	"other"
+	"strings"
 	"time"
 )
 
