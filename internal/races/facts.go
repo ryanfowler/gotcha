@@ -11,6 +11,7 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
+	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 const (
@@ -114,6 +115,7 @@ func (c *checker) exportFacts() {
 			Acquire: uint8(ord.acquire),
 			Release: uint8(ord.release),
 			Through: uint16(f.through()),
+			Waits:   c.cfg.enabled(report.RuleUnrelatedWait) && slices.ContainsFunc(c.operations().Of(fn), engine.Signal.WaitsHere),
 		}
 		if idx, ok := c.poolWrappers[fn]; ok {
 			rs.PoolPutParam = idx + 1

@@ -50,6 +50,8 @@ type hearing struct {
 	// deafJournal records completed deaf=true answers so they can be
 	// rolled back if an outer in-progress object turns out not to be deaf.
 	deafJournal []deafEntry
+	// named is not nil if only the names of the objects decide; see unrelated.go.
+	named *namedWaits
 }
 
 type deafEntry struct {
@@ -87,6 +89,9 @@ func (h *hearing) deaf(instr ssa.Instruction) bool {
 	if h == nil {
 		return false
 	}
+	if h.named != nil {
+		return h.named.unrelated(h.named.ops.At(instr), instr, instr.Pos())
+	}
 	if h.afterInstr != nil {
 		return h.deafAfterStarter(instr)
 	}
@@ -118,6 +123,9 @@ func (h *hearing) deaf(instr ssa.Instruction) bool {
 func (h *hearing) deafCase(st *ssa.SelectState) bool {
 	if h == nil {
 		return false
+	}
+	if h.named != nil {
+		return h.named.unrelated(h.named.ops.Case(st), nil, st.Pos)
 	}
 	if h.afterInstr != nil {
 		return h.deafCaseAfterStarter(st)

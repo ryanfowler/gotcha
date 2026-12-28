@@ -110,7 +110,7 @@ var Analyzer = NewAnalyzer(Config{})
 // MayExportFacts reports whether a FactsOnly races analyzer with cfg could
 // possibly export facts for pkg.
 func MayExportFacts(cfg Config, pkg *types.Package) bool {
-	needGoroutines := cfg.enabled(report.RuleGoroutineRace) || cfg.enabled(report.RuleCloseRace) || cfg.enabled(report.RuleTestEnd) || cfg.enabled(report.RuleTestFatal) || cfg.enabled(report.RuleWGAddInGoroutine) || cfg.enabled(report.RuleWGAddAfterGo)
+	needGoroutines := cfg.enabled(report.RuleGoroutineRace) || cfg.enabled(report.RuleUnrelatedWait) || cfg.enabled(report.RuleCloseRace) || cfg.enabled(report.RuleTestEnd) || cfg.enabled(report.RuleTestFatal) || cfg.enabled(report.RuleWGAddInGoroutine) || cfg.enabled(report.RuleWGAddAfterGo)
 	needPoolFacts := cfg.enabled(report.RulePoolUseAfterPut) || cfg.enabled(report.RulePoolAfterFailure)
 	needAtomics := cfg.enabled(report.RuleMixedAtomic)
 	return (needGoroutines || needAtomics || needPoolFacts) && !skipFactPkg(pkg.Path())
@@ -131,7 +131,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 		FactTypes:  []analysis.Fact{new(facts.RaceSummary), new(facts.AtomicFields)},
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
-			needGoroutines := cfg.enabled(report.RuleGoroutineRace) || cfg.enabled(report.RuleCloseRace) || cfg.enabled(report.RuleTestEnd) || cfg.enabled(report.RuleTestFatal) || cfg.enabled(report.RuleWGAddInGoroutine) || cfg.enabled(report.RuleWGAddAfterGo)
+			needGoroutines := cfg.enabled(report.RuleGoroutineRace) || cfg.enabled(report.RuleUnrelatedWait) || cfg.enabled(report.RuleCloseRace) || cfg.enabled(report.RuleTestEnd) || cfg.enabled(report.RuleTestFatal) || cfg.enabled(report.RuleWGAddInGoroutine) || cfg.enabled(report.RuleWGAddAfterGo)
 			needCloseChecks := !cfg.FactsOnly && (cfg.enabled(report.RuleDoubleClose) || cfg.enabled(report.RuleSendAfterClose))
 			needPoolFacts := cfg.enabled(report.RulePoolUseAfterPut) || cfg.enabled(report.RulePoolAfterFailure)
 			needPoolChecks := !cfg.FactsOnly && needPoolFacts
@@ -193,6 +193,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 				}
 				for _, s := range c.special {
 					visit(s)
+				}
+				for _, check := range c.undecidedPairs {
+					check()
 				}
 				c.exportFacts()
 			} else if needPoolFacts {
@@ -324,6 +327,12 @@ type reportState struct {
 	reported map[token.Pos]bool
 	pairs    map[[2]token.Pos]bool // the races that have a finding
 	findings []claim.Finding
+	// named has the operations of the package with the names of their objects; see unrelated.go. undecidedPairs has the checks that need
+	// it. They run last, so that a pair has only one finding.
+	named          *engine.Signals
+	namedAfter     map[ssa.Instruction][]engine.Signal // see operationsAfter
+	namedRelays    [][]engine.Signal                   // see farRelays
+	undecidedPairs []func()
 }
 
 // findReassigned fills reassigned and reassignedGlobals.

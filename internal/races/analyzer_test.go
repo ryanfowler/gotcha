@@ -42,7 +42,17 @@ func TestPositives(t *testing.T) {
 // diagnostics.
 func TestTraps(t *testing.T) {
 	t.Parallel()
-	analyzertest.Run(t, testdata, diagOnly(races.Analyzer), "races/traps", "races/idle")
+	analyzertest.Run(t, testdata, diagOnly(withoutUnrelatedWait()), "races/traps", "races/idle")
+}
+
+// withoutUnrelatedWait returns the analyzer with all rules but unrelated-wait-race. This rule reports a pair if a call that it cannot follow
+// is the only possible order.
+func withoutUnrelatedWait() *analysis.Analyzer {
+	rules := make(map[string]bool)
+	for _, rule := range report.Rules {
+		rules[rule.ID] = rule.ID != report.RuleUnrelatedWait
+	}
+	return races.NewAnalyzer(races.Config{Rules: rules})
 }
 
 // TestDerivedEffects checks the effects of the standard library that
@@ -50,7 +60,7 @@ func TestTraps(t *testing.T) {
 func TestDerivedEffects(t *testing.T) {
 	races.SetModelsOff(true)
 	defer races.SetModelsOff(false)
-	analyzertest.Run(t, testdata, diagOnly(races.Analyzer), "races/derived", "races/traps")
+	analyzertest.Run(t, testdata, diagOnly(withoutUnrelatedWait()), "races/derived", "races/traps")
 }
 
 func TestMixedAtomic(t *testing.T) {

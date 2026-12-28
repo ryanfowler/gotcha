@@ -86,6 +86,9 @@ func (c *checker) checkGoroutines(s *summary) {
 	// start is the start of the goroutine, or nil if one statement starts both goroutines. second is the start of the other
 	// goroutine, or nil if the function itself makes the access y.
 	var start, second ssa.Instruction
+	memoryRule := report.RuleGoroutineRace
+	var assumes []string // see starterRacesByName
+	const unrelated = report.RuleUnrelatedWait
 	found := func(g, h *spawn, x, y access, trigger, msg string, evidence []report.Evidence) {
 		var steps *doubt // about a run that does the two steps in s.fn
 		if start != nil {
@@ -112,7 +115,7 @@ func (c *checker) checkGoroutines(s *summary) {
 		done.add(x)
 		if !c.pairs[pair] {
 			c.pairs[pair] = true
-			rule, title := report.RuleGoroutineRace, fmt.Sprintf("data race on %s", x.loc)
+			rule, title := memoryRule, fmt.Sprintf("data race on %s", x.loc)
 			switch x.use {
 			case useChannel:
 				rule, title = report.RuleCloseRace, fmt.Sprintf("channel %s is closed while another goroutine can use it", x.loc)
@@ -136,7 +139,7 @@ func (c *checker) checkGoroutines(s *summary) {
 			if f == nil {
 				return
 			}
-			if rule == report.RuleGoroutineRace {
+			if rule == memoryRule {
 				f.Consequence = raceConsequence(x, y, f.Consequence)
 			}
 			f.Trigger = cmp.Or(trigger, f.Trigger)
@@ -144,6 +147,9 @@ func (c *checker) checkGoroutines(s *summary) {
 				if d != nil {
 					f.Assume(d.text(c))
 				}
+			}
+			for _, text := range assumes {
+				f.Assume(text)
 			}
 			if x.open || y.open {
 				f.Assume("The call through an interface or a function value runs the function that this package supplies.")
@@ -157,6 +163,42 @@ func (c *checker) checkGoroutines(s *summary) {
 			return c.appendConflict(x, y)
 		}
 		return x, y, x.use == y.use && (x.write || y.write) && !(x.atomic && y.atomic) && x.loc.Overlaps(y.loc)
+	}
+	besideStarter := func(g spawn, x, y access) {
+		start, second = g.at, nil
+		evidence := []report.Evidence{{Pos: g.pos, Label: "goroutine starts"}}
+		evidence = addAccess(evidence, x, "in the goroutine")
+		evidence = addAccess(evidence, y, "after the goroutine starts")
+		found(&g, nil, x, y, fmt.Sprintf("The goroutine runs %s at the same time as, or after, its starter runs %s.", c.at(x.pos), c.at(y.pos)), fmt.Sprintf(
+			"%s is %s here and %s at %s in the goroutine that starts at %s; no lock or synchronization orders the two accesses",
+			y.loc, y.verb(), x.verb(), c.at(x.pos), c.at(g.pos)), evidence)
+	}
+	besideOther := func(i, j int, x, y access) {
+		g, h := s.spawns[i], s.spawns[j]
+		if start, second = nil, nil; i != j {
+			start, second = g.at, h.at
+		}
+		// Report at a write: that is the access to change.
+		if y.write {
+			reportPair(c, g, h, x, y, i == j, found)
+		} else {
+			reportPair(c, h, g, y, x, i == j, found)
+		}
+	}
+	// checkNames reports a pair that is silent because of an order, if the names of the objects show that there is none.
+	checkNames := func(why silence, x, y access, races func() (bool, []string), report func()) {
+		if why != silentJoin && why != silentWait || x.use != useMemory || !c.cfg.enabled(unrelated) {
+			return
+		}
+		c.undecidedPairs = append(c.undecidedPairs, func() {
+			if done.has(x, y) {
+				return
+			}
+			if found, why := races(); found {
+				memoryRule, assumes = unrelated, why
+				report()
+			}
+		})
 	}
 	starter := accessIndex{accesses: self}
 	// live holds, for each goroutine, the accesses that can be evidence.
@@ -220,15 +262,10 @@ func (c *checker) checkGoroutines(s *summary) {
 				}
 				why := c.racesWithStarter(s, g, x, y)
 				c.meter.pair(x, y, why)
-				if why != racy {
-					continue
+				if why == racy {
+					besideStarter(g, x, y)
 				}
-				evidence := []report.Evidence{{Pos: g.pos, Label: "goroutine starts"}}
-				evidence = addAccess(evidence, x, "in the goroutine")
-				evidence = addAccess(evidence, y, "after the goroutine starts")
-				found(&g, nil, x, y, fmt.Sprintf("The goroutine runs %s at the same time as, or after, its starter runs %s.", c.at(x.pos), c.at(y.pos)), fmt.Sprintf(
-					"%s is %s here and %s at %s in the goroutine that starts at %s; no lock or synchronization orders the two accesses",
-					y.loc, y.verb(), x.verb(), c.at(x.pos), c.at(g.pos)), evidence)
+				checkNames(why, x, y, func() (bool, []string) { return c.starterRacesByName(s, g, x, y) }, func() { besideStarter(g, x, y) })
 			}
 		}
 	}
@@ -271,16 +308,9 @@ func (c *checker) checkGoroutines(s *summary) {
 					why := c.racesWithOther(s, g, x, h, y, i == j)
 					c.meter.pair(x, y, why)
 					if why == racy {
-						if start, second = nil, nil; i != j {
-							start, second = g.at, h.at
-						}
-						// Report at a write: that is the access to change.
-						if y.write {
-							reportPair(c, g, h, x, y, i == j, found)
-						} else {
-							reportPair(c, h, g, y, x, i == j, found)
-						}
+						besideOther(i, j, x, y)
 					}
+					checkNames(why, x, y, func() (bool, []string) { return c.othersRaceByName(s, g, x, h, y, i == j) }, func() { besideOther(i, j, x, y) })
 				}
 			}
 		}
@@ -800,11 +830,16 @@ func (c *checker) racesWithOther(s *summary, g spawn, x access, h spawn, y acces
 	if !same && g.at != h.at && c.stoppedBy(s, h.at, x) {
 		return silentClaim
 	}
-	birth := x.loc.Birth()
-	after := relevant(x.release, y)
-	if !c.entersWithoutHearing(s, h, y, after, g) || !c.entersWithoutHearing(s, g, x, relevant(y.release, x), h) {
+	if !c.entersWithoutHearing(s, h, y, relevant(x.release, y), g) || !c.entersWithoutHearing(s, g, x, relevant(y.release, x), h) {
 		return silentWait
 	}
+	return c.startsAtOnce(s, g, x, h, y, same, c.hearing(s, g))
+}
+
+// startsAtOnce is the part of racesWithOther about the starts of the two goroutines. The waits that are deaf to the speaker of deaf do not
+// order them.
+func (c *checker) startsAtOnce(s *summary, g spawn, x access, h spawn, y access, same bool, deaf *hearing) silence {
+	after := relevant(x.release, y)
 	if same {
 		for _, a := range []access{x, y} {
 			if a.split {
@@ -834,7 +869,7 @@ func (c *checker) racesWithOther(s *summary, g spawn, x access, h spawn, y acces
 		}
 		return racy
 	}
-	if !g.leaves.has(after) || !h.starts.has(after) || !s.reaches(g.at, h.at, after, birth, c.hearing(s, g)) {
+	if !g.leaves.has(after) || !h.starts.has(after) || !s.reaches(g.at, h.at, after, x.loc.Birth(), deaf) {
 		return silentJoin
 	}
 	return racy

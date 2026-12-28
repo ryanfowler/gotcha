@@ -2067,6 +2067,14 @@ findings in a new sample are real.
 - `possible-write-under-rlock` finds a write with only a read lock if the callers are not known, or if the write changes an element. It
   finds 2 of the 57 races. The 3 findings in 13 projects are real, but the forms of the rule come from these projects. In 12 other projects
   and 366 packages of dependencies, 1 of 2 defects is real. It is off by default.
+- `unrelated-wait-race` finds a race that `goroutine-race` hides because a wait is between the two accesses. It compares the names of the
+  channels, locks, groups, and atomic values: only a wait for the same object is an order.
+  - The first version was silent at each call that the search cannot follow. It had 2 findings in 25 projects and none in 40 new ones.
+  - The second version names such a call as an assumption, so a finding is `likely` and never `proven`. In the same 40 projects, 23 of 26
+    findings are real, and they come from 16 different defects. 8 of the 23 have one cause. 6 of the 26 are in test code, an example, or a
+    load test. In the 25 projects that the work used before, 11 of 13 are real.
+  - The 5 wrong findings have an order in a different package: a wait group of a library, and an `io.Pipe`.
+  - It finds 1 of the 57 races (opentelemetry-go), and 2 of 5 races that the study found in the 25 projects.
 
 ## A search that used all memory
 
@@ -2095,6 +2103,10 @@ section is in gotcha.
 - A call into a different package as a step that can fail, if no argument excludes the failure: only 5 of the 13 called functions have
   this property, and they need three different extensions of the search.
 - The result of a call into a different package as a value that the run can choose: the 14 results of the study have no common form.
+- A lock as the statement that its object is shared: each access without the lock is then a race. A paper test gave 3 more of the 57 races,
+  but only 2 of 30 places in new code are real. 7 break only a contract, and 21 are correct code.
+- One object followed from its creation to two goroutines: a paper test gave no more of the 57 races, unless each pair of calls of a client
+  counts as evidence.
 - Two goroutines of one package that use a field or a package variable without a common lock, as an opt-in rule (`goroutine-pair-race`, about
   670 lines). A possible order of the two gave no finding. In 505 packages of 294 new modules, only 1 of 7 findings is real. One wrong
   finding came from different elements of an array, which has a correction. The other five have an order that the code expresses in its own
