@@ -398,6 +398,208 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 }
 `},
 
+	// gotcha cannot follow the call that makes the signal. Without a wait for it, the race has a proof.
+	{name: "startlocker", rule: report.RuleRequestRace, code: starter + `
+var locker sync.Locker = &sync.Mutex{}
+
+func (s *server) serve(w http.ResponseWriter, r *http.Request) {
+	locker.Lock()
+	go func() { defer locker.Unlock(); s.n++ }()
+}
+`},
+	{name: "startlockerfree", rule: report.RuleRequestRace, shows: "race", code: starter + `
+var locker sync.Locker = &sync.Mutex{}
+
+func (s *server) serve(w http.ResponseWriter, r *http.Request) {
+	locker.Lock()
+	locker.Unlock()
+	go func() { s.n++ }()
+}
+`},
+	{name: "startlockerjoin", rule: report.RuleRequestRace, code: starter + `
+var locker sync.Locker = &sync.Mutex{}
+
+func (s *server) serve(w http.ResponseWriter, r *http.Request) {
+	locker.Lock()
+	defer locker.Unlock()
+	s.group.Add(1)
+	go s.work(&s.group)
+	s.group.Wait()
+}
+`},
+	{name: "startfunction", rule: report.RuleRequestRace, code: starter + `
+var signal func()
+
+func init() { signal = func() { last <- true } }
+
+var last = make(chan bool, 1)
+
+func init() { last <- true }
+
+func (s *server) serve(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	<-last
+	go func() { s.n++; signal() }()
+	s.mu.Unlock()
+}
+`},
+	{name: "startfunctionfree", rule: report.RuleRequestRace, shows: "race", code: starter + `
+var signal func()
+
+func init() { signal = func() {} }
+
+func (s *server) serve(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	go func() { s.n++; signal() }()
+	s.mu.Unlock()
+}
+`},
+	{name: "startgeneric", rule: report.RuleRequestRace, code: starter + `
+type queue[T any] struct{ ch chan T }
+
+func (q queue[T]) put(v T) { q.ch <- v }
+
+func put[T any](ch chan<- T, v T) { ch <- v }
+
+func (s *server) serve(w http.ResponseWriter, r *http.Request) {
+	s.slot <- true
+	go func() { s.n++; take(s.slot) }()
+}
+
+func take[T any](ch <-chan T) { <-ch }
+`},
+	{name: "startgenericfield", rule: report.RuleRequestRace, code: starter + `
+type queue[T any] struct{ ch chan T }
+
+func (q queue[T]) put(v T) { q.ch <- v }
+
+func put[T any](ch chan<- T, v T) { ch <- v }
+
+var last = queue[bool]{make(chan bool, 1)}
+
+func init() { last.put(true) }
+
+func (s *server) serve(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	<-last.ch
+	go func() { s.n++; last.put(true) }()
+	s.mu.Unlock()
+}
+`},
+	{name: "startgenericfree", rule: report.RuleRequestRace, shows: "race", code: starter + `
+type queue[T any] struct{ ch chan T }
+
+func (q queue[T]) put(v T) { q.ch <- v }
+
+func put[T any](ch chan<- T, v T) { ch <- v }
+
+func (s *server) serve(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	go func() { s.n++; put(s.events, true) }()
+	s.mu.Unlock()
+}
+`},
+	{name: "startcancel", rule: report.RuleRequestRace, code: starter + `
+var last = context.Background()
+
+func init() {
+	ctx, cancel := context.WithCancel(last)
+	cancel()
+	last = ctx
+}
+
+func (s *server) serve(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	<-last.Done()
+	ctx, cancel := context.WithCancel(context.Background())
+	last = ctx
+	go func() { s.n++; cancel() }()
+	s.mu.Unlock()
+}
+`},
+	{name: "startcancelfree", rule: report.RuleRequestRace, shows: "race", code: starter + `
+func (s *server) serve(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, cancel := context.WithCancel(context.Background())
+	go func() { s.n++; cancel() }()
+}
+`},
+	{name: "startmethodvalue", rule: report.RuleRequestRace, code: starter + `
+func (s *server) serve(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.group.Add(1)
+	go func() { s.n++; time.AfterFunc(0, s.group.Done) }()
+	s.group.Wait()
+}
+`},
+	{name: "startinterface", rule: report.RuleRequestRace, code: starter + `
+type semaphore interface {
+	Acquire()
+	Release()
+}
+
+type slots chan bool
+
+func (s slots) Acquire() { s <- true }
+
+func (s slots) Release() { <-s }
+
+var limit semaphore = make(slots, 1)
+
+func (s *server) serve(w http.ResponseWriter, r *http.Request) {
+	limit.Acquire()
+	go func() { s.n++; limit.Release() }()
+}
+`},
+	// The request itself calls a function that waits, and the search cannot follow it.
+	{name: "startwaitfunction", rule: report.RuleRequestRace, code: starter + `
+var all sync.WaitGroup
+
+var wait = func() { all.Wait() }
+
+func (s *server) serve(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	all.Add(1)
+	go s.work(&all)
+	wait()
+}
+`},
+	{name: "starttokenfunction", rule: report.RuleRequestRace, code: starter + `
+var token = make(chan bool, 1)
+
+var acquire = func() { token <- true }
+
+func (s *server) serve(w http.ResponseWriter, r *http.Request) {
+	acquire()
+	go func() { s.n++; <-token }()
+}
+`},
+	{name: "startwaitfree", rule: report.RuleRequestRace, shows: "race", code: starter + `
+var name = func() string { return "a" }
+
+func (s *server) serve(w http.ResponseWriter, r *http.Request) {
+	name()
+	go func() { s.n++ }()
+}
+`},
+	{name: "startwriter", rule: report.RuleRequestRace, shows: "race", code: starter + `
+func (s *server) serve(w http.ResponseWriter, r *http.Request) {
+	r.Body.Close()
+	w.Write([]byte(r.FormValue("name")))
+	s.group.Add(1)
+	go s.work(&s.group)
+}
+`},
+	{name: "startsleep", rule: report.RuleRequestRace, shows: "race", code: starter + `
+func (s *server) serve(w http.ResponseWriter, r *http.Request) {
+	s.group.Wait()
+	go func() { s.n++; time.Sleep(1) }()
+}
+`},
+
 	// One goroutine runs all the tasks.
 	{name: "starttasks", rule: report.RuleRequestRace, code: starter + `
 type task struct{ run func() }

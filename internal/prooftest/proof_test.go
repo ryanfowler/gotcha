@@ -1629,6 +1629,7 @@ func DoAlone(f func()) { mu.Lock(); defer mu.Unlock(); f() }
 const proofMain = `package main
 
 import (
+	"context"
 	"net/http"
 	"runtime"
 	"sync"
@@ -1638,6 +1639,7 @@ import (
 )
 
 var (
+	_ context.Context
 	_ sync.Mutex
 	_ store.Store
 %[3]s	_ time.Time
