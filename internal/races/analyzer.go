@@ -338,6 +338,7 @@ type reportState struct {
 	named          *engine.Signals
 	namedAfter     map[ssa.Instruction][]engine.Signal // see operationsAfter
 	namedRelays    [][]engine.Signal                   // see farRelays
+	namedSpeakers  map[speakerKey]*spoken              // see spokenAfter
 	undecidedPairs []func()
 }
 

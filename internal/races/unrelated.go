@@ -27,11 +27,7 @@ import (
 type namedWaits struct {
 	c   *checker
 	ops *engine.Signals
-	// speaker has the operations that the speaker makes after its access, and possible has more: the ones that need a call which the search
-	// cannot follow.
-	speaker, possible []engine.Signal
-	// silent has the calls of the speaker that the search cannot follow.
-	silent []ssa.Instruction
+	*spoken
 	// confined has the objects of the summarized function that no unknown code can use.
 	confined *confined
 	// name is the name of the speaker in an assumption, and other the name of the goroutine that waits.
@@ -44,9 +40,6 @@ type namedWaits struct {
 	callerHolds bool
 	// target is the instruction that the goroutine must get to.
 	target ssa.Instruction
-	// far has more operations: the ones of functions that other goroutines can run, and that possibly hear the speaker first. It is nil until
-	// a wait asks for it.
-	far func() []engine.Signal
 	// calls has the calls of the goroutine that possibly wait, but that the search cannot follow.
 	calls []ssa.Instruction
 	// given has the waits for a channel of a different package, if the code of callers is possibly the one that gives the signal.
@@ -54,6 +47,18 @@ type namedWaits struct {
 	// quiet is true if one of the calls of silent possibly ends a wait, relay is true if an other goroutine does, and locked is true if the
 	// lock of a caller is possibly in the way.
 	quiet, relay, locked bool
+}
+
+// spoken is what a speaker can tell after its access.
+type spoken struct {
+	// speaker has the operations that the speaker makes after its access, and possible has more: the ones that need a call which the search
+	// cannot follow.
+	speaker, possible []engine.Signal
+	// silent has the calls of the speaker that the search cannot follow.
+	silent []ssa.Instruction
+	// far has more operations: the ones of functions that other goroutines can run, and that possibly hear the speaker first. A wait
+	// seldom asks for it.
+	far func() []engine.Signal
 }
 
 // unrelated reports whether the code shows no order between the operations ops at pos and the speaker. instr has the operations. It is nil
@@ -148,7 +153,8 @@ func decides(instr, target ssa.Instruction) bool {
 }
 
 // starterRacesByName is racesWithStarter for a pair that is silent because of an order. assumes has the assumptions of the report.
-func (c *checker) starterRacesByName(s *summary, g spawn, x, y access) (races bool, assumes []string) {
+func (c *checker) starterRacesByName(s *summary, from *spawn, x, y access) (races bool, assumes []string) {
+	g := *from
 	inGoroutine, known := c.instructionsOf(x.steps)
 	inStarter, knownToo := c.instructionsOf(&accessStep{at: y.step(), inner: y.steps})
 	after, before := relevant(x.release, y), relevant(y.release, x)
@@ -159,8 +165,7 @@ func (c *checker) starterRacesByName(s *summary, g spawn, x, y access) (races bo
 		return false, nil
 	}
 	// Can the starter get to y before an event after x?
-	starter := c.hearingByName(s, x, "the goroutine", s.fn.Name())
-	c.signalsAfter(starter.named, s, g, inGoroutine, false)
+	starter := c.hearingByName(s, x, c.spokenAfter(s, from, x.steps, false), "the goroutine", s.fn.Name())
 	starter.named.target = y.at
 	if !s.reaches(g.at, y.at, after, x.loc.Birth(), starter) || len(y.calls) == 0 && c.waitsInReturn(y, after) ||
 		!y.enter.has(after) && !(c.runsFirst(y.deferred, starter) && c.enterAll(inStarter[1:], after, starter)) {
@@ -170,26 +175,23 @@ func (c *checker) starterRacesByName(s *summary, g spawn, x, y access) (races bo
 	if c.entersWithoutStarter(s, g, x, before, y, after) {
 		return true, starter.named.assumes()
 	}
-	goroutine := c.hearingByName(s, y, s.fn.Name(), "the goroutine")
+	goroutine := c.hearingByName(s, y, c.speak(s, inStarter, c.operationsAfter(inStarter...), nil), s.fn.Name(), "the goroutine")
 	goroutine.named.callers = true
-	goroutine.named.give(c.operationsAfter(inStarter...), nil)
-	goroutine.named.silent = c.silentAfter(inStarter)
 	races = c.enterAll(append(inGoroutine, outerOf(g)...), before, goroutine)
 	return races, append(starter.named.assumes(), goroutine.named.assumes()...)
 }
 
 // othersRaceByName is starterRacesByName for access y of an other goroutine h; see racesWithOther.
-func (c *checker) othersRaceByName(s *summary, g spawn, x access, h spawn, y access, same bool) (races bool, assumes []string) {
+func (c *checker) othersRaceByName(s *summary, first *spawn, x access, second *spawn, y access, same bool) (races bool, assumes []string) {
+	g, h := *first, *second
 	inG, known := c.instructionsOf(x.steps)
 	inH, knownToo := c.instructionsOf(y.steps)
 	if !known || !knownToo || !c.knowsWaits(s, g) || !c.knowsWaits(s, h) {
 		return false, nil
 	}
-	const first, second = "the goroutine of the first access", "the goroutine of the second access"
-	forG := c.hearingByName(s, y, second, first)
-	c.signalsAfter(forG.named, s, h, inH, true)
-	forH := c.hearingByName(s, x, first, second)
-	c.signalsAfter(forH.named, s, g, inG, true)
+	const nameG, nameH = "the goroutine of the first access", "the goroutine of the second access"
+	forG := c.hearingByName(s, y, c.spokenAfter(s, second, y.steps, true), nameH, nameG)
+	forH := c.hearingByName(s, x, c.spokenAfter(s, first, x.steps, true), nameG, nameH)
 	forH.named.target = h.at
 	races = c.startsAtOnce(s, g, x, h, y, same, forH) == racy &&
 		c.enterAll(append(inH, outerOf(h)...), relevant(x.release, y), forH) &&
@@ -215,9 +217,9 @@ func (c *checker) knowsWaits(s *summary, g spawn) bool {
 	return timer == nil || timer.ctx == nil
 }
 
-// hearingByName returns the hearing for a speaker with the access a. The caller supplies the operations of the speaker.
-func (c *checker) hearingByName(s *summary, a access, name, other string) *hearing {
-	n := &namedWaits{c: c, ops: c.operations(), confined: c.confinedIn(s.fn), name: name, other: other}
+// hearingByName returns the hearing for a speaker with the access a.
+func (c *checker) hearingByName(s *summary, a access, tells *spoken, name, other string) *hearing {
+	n := &namedWaits{c: c, ops: c.operations(), spoken: tells, confined: c.confinedIn(s.fn), name: name, other: other}
 	for lock := range a.held {
 		n.holds = n.holds || lock != callerLock
 		n.callerHolds = n.callerHolds || lock == callerLock
@@ -225,20 +227,23 @@ func (c *checker) hearingByName(s *summary, a access, name, other string) *heari
 	if entry := c.locks[s.fn]; n.callerHolds && len(entry.Entry.Locks)+len(entry.Entry.Maybe) > 0 {
 		n.holds = true
 	}
-	n.far = sync.OnceValue(func() []engine.Signal {
-		heard := slices.DeleteFunc(slices.Clone(n.speaker), func(op engine.Signal) bool { return n.confined.alias[op.Object()] != nil })
-		return relayed(heard, slices.Clone(c.farRelays()))
-	})
 	return &hearing{c: c, named: n}
 }
 
-// give sets the operations of the speaker: its own ones, and the ones of the relays that possibly hear them.
-func (n *namedWaits) give(own []engine.Signal, relays [][]engine.Signal) {
-	n.possible = relayed(slices.Clone(own), slices.Clone(relays))
+// speak returns what a speaker of s tells after the instructions steps: with its operations own, and with the ones of the relays that
+// possibly hear them.
+func (c *checker) speak(s *summary, steps []ssa.Instruction, own []engine.Signal, relays [][]engine.Signal) *spoken {
+	out := &spoken{possible: relayed(slices.Clone(own), slices.Clone(relays)), silent: c.silentAfter(steps)}
 	for i := range relays {
 		relays[i] = knownOnly(relays[i])
 	}
-	n.speaker = relayed(knownOnly(own), relays)
+	out.speaker = relayed(knownOnly(own), relays)
+	out.far = sync.OnceValue(func() []engine.Signal {
+		confined := c.confinedIn(s.fn)
+		heard := slices.DeleteFunc(slices.Clone(out.speaker), func(op engine.Signal) bool { return confined.alias[op.Object()] != nil })
+		return relayed(heard, slices.Clone(c.farRelays()))
+	})
+	return out
 }
 
 func knownOnly(ops []engine.Signal) []engine.Signal {
@@ -287,9 +292,21 @@ func (c *checker) runsFirst(deferred *ssa.Defer, h *hearing) bool {
 	})
 }
 
-// signalsAfter supplies the operations with which the goroutine g of s tells that it made the access at the instructions steps. An other
-// goroutine of s, or a function literal, can hear one of them and then signal too. So can the function of s, if starter is true.
-func (c *checker) signalsAfter(n *namedWaits, s *summary, g spawn, steps []ssa.Instruction, starter bool) {
+// speakerKey names a goroutine with the steps to an access; see spokenAfter.
+type speakerKey struct {
+	g       *spawn
+	steps   *accessStep
+	starter bool
+}
+
+// spokenAfter returns what the goroutine g of s tells after the access to which the steps lead. An other goroutine of s, or a function
+// literal, can hear one of the operations and then signal too. So can the function of s, if starter is true.
+func (c *checker) spokenAfter(s *summary, g *spawn, to *accessStep, starter bool) *spoken {
+	key := speakerKey{g, to, starter}
+	if known, ok := c.namedSpeakers[key]; ok {
+		return known
+	}
+	steps, _ := c.instructionsOf(to)
 	ops := c.operations()
 	own := c.operationsAfter(steps...)
 	if !g.quiet {
@@ -304,14 +321,17 @@ func (c *checker) signalsAfter(n *namedWaits, s *summary, g spawn, steps []ssa.I
 			relays = append(relays, ops.At(h.at))
 		}
 	}
-	runs := c.runs(g)
+	runs := c.runs(*g)
 	for _, fn := range c.prog.Funcs {
 		if fn != s.fn && engine.Frame(fn) == engine.Frame(s.fn) && !runs[fn] {
 			relays = append(relays, ops.Of(fn))
 		}
 	}
-	n.give(own, relays)
-	n.silent = c.silentAfter(steps)
+	if c.namedSpeakers == nil {
+		c.namedSpeakers = make(map[speakerKey]*spoken)
+	}
+	c.namedSpeakers[key] = c.speak(s, steps, own, relays)
+	return c.namedSpeakers[key]
 }
 
 // silentAfter returns the calls after the instructions that the search cannot follow.
