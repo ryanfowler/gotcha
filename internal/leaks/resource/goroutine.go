@@ -200,6 +200,10 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 		recvs[sel] = true
 	}
 
+	// The returns with a leak of the same goroutines after the same number of receives.
+	var rets []*ssa.Return
+	var leaking []resolvedSender
+	sends, received := 0, 0
 	for _, b := range fn.Blocks {
 		if inspect.UnreachableBlock(b) {
 			continue
@@ -227,37 +231,41 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 				continue
 			}
 			need := totalSends - chanCap
-			if gotRecvs, leaked := reachesWithFewerReceives(mc, ret, need, recvs, recvEdges); leaked {
-				var targetGo *ssa.Go
-				var targetSend *ssa.Send
-				if len(domSenders) == 1 {
-					targetGo = domSenders[0].goInstr
-					idx := chanCap + gotRecvs
-					if idx >= len(domSenders[0].sends) {
-						idx = len(domSenders[0].sends) - 1
-					}
-					targetSend = domSenders[0].sends[idx].send
-				} else {
-					last := domSenders[len(domSenders)-1]
-					targetGo = last.goInstr
-					targetSend = last.sends[0].send
-				}
-				f := emitSendLeak(c, fn, mc, targetGo, targetSend, ret, chanCap, len(domSenders), totalSends, gotRecvs)
-				// A path without a receive is simpler to prove than one with too few of them.
-				doubtReturn(c, f, targetGo, targetSend, func(instr ssa.Instruction) bool { return recvs[instr] }, func(from, to *ssa.BasicBlock) bool {
-					return recvEdges[cfgEdge{from, to}]
-				})
-				return
+			gotRecvs, leaked := reachesWithFewerReceives(mc, ret, need, recvs, recvEdges)
+			if !leaked {
+				continue
+			}
+			if len(rets) == 0 {
+				leaking, sends, received = domSenders, totalSends, gotRecvs
+			}
+			if gotRecvs == received && slices.EqualFunc(domSenders, leaking, func(a, b resolvedSender) bool { return a.goInstr == b.goInstr }) {
+				rets = append(rets, ret)
 			}
 		}
 	}
+	if len(rets) == 0 {
+		return
+	}
+	last := leaking[len(leaking)-1]
+	send := last.sends[0].send
+	if len(leaking) == 1 {
+		send = last.sends[min(chanCap+received, len(last.sends)-1)].send
+	}
+	// A path without a receive is simpler to prove than one with too few of them.
+	reached, step := c.Outcomes().WayToReturn(last.goInstr, rets, func(instr ssa.Instruction) bool { return recvs[instr] },
+		func(from, to *ssa.BasicBlock) bool { return recvEdges[cfgEdge{from, to}] })
+	isUnclear := len(reached) == 0
+	if isUnclear {
+		reached = rets[:1]
+	}
+	f := emitSendLeak(c, fn, mc, last.goInstr, send, reached, chanCap, len(leaking), sends, received)
+	if isUnclear && f != nil {
+		f.Assume("The function can return before it receives all the values.")
+	}
+	doubtReturn(c, f, step, send)
 }
 
-func emitSendLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, goInstr *ssa.Go, send *ssa.Send, ret *ssa.Return, chanCap, numSenders, totalSends, gotRecvs int) *claim.Finding {
-	retPos := ret.Pos()
-	if !retPos.IsValid() {
-		retPos = ret.Block().Instrs[len(ret.Block().Instrs)-1].Pos()
-	}
+func emitSendLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, goInstr *ssa.Go, send *ssa.Send, rets []*ssa.Return, chanCap, numSenders, totalSends, gotRecvs int) *claim.Finding {
 	chanDesc := fmt.Sprintf("channel (cap %d)", chanCap)
 	if chanCap == 0 {
 		chanDesc = "unbuffered channel"
@@ -267,22 +275,13 @@ func emitSendLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, goInst
 		{Pos: goInstr.Pos(), Label: "goroutine started here"},
 		{Pos: send.Pos(), Label: "goroutine blocks sending on " + chanDesc + " here", Kind: report.StepConflict},
 	}
-	where := ""
-	if retPos.IsValid() {
-		where = " at " + c.At(retPos)
-	}
 	simple := chanCap == 0 && numSenders == 1 && totalSends == 1 && gotRecvs == 0
-	if retPos.IsValid() {
-		label := fmt.Sprintf("caller can return here after %d receive(s) (%d send(s) require at least %d)", gotRecvs, totalSends, totalSends-chanCap)
-		if simple {
-			label = "caller can return here without receiving"
-		}
-		evidence = append(evidence, report.Evidence{
-			Pos:   retPos,
-			Label: label,
-			Kind:  report.StepConflict,
-		})
+	how := "without receiving"
+	if !simple {
+		how = fmt.Sprintf("after %d receive(s) (%d send(s) require at least %d)", gotRecvs, totalSends, totalSends-chanCap)
 	}
+	where, returns := showReturns(c, rets, how)
+	evidence = append(evidence, returns...)
 	title := "goroutine leaks on channel send"
 	subject := fmt.Sprintf("goroutine started at %s", c.At(goInstr.Pos()))
 	if numSenders > 1 {
@@ -296,6 +295,26 @@ func emitSendLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, goInst
 			c.At(goInstr.Pos()), c.At(mc.Pos()), where)
 	}
 	return c.Emit(fn, report.RuleGoroutineLeak, send.Pos(), "goroutine-leak", title, msg, evidence)
+}
+
+// showReturns returns the text and the evidence for rets: the caller returns at one of them. how tells about the receives or sends before it. where
+// is empty if a statement has no position.
+func showReturns(c *inspect.Checker, rets []*ssa.Return, how string) (where string, evidence []report.Evidence) {
+	label := "caller can return here " + how
+	if len(rets) > 1 {
+		label += ", or at a different return"
+	}
+	var places []string
+	for _, ret := range rets {
+		if pos := ret.Pos(); pos.IsValid() {
+			places = append(places, c.At(pos))
+			evidence = append(evidence, report.Evidence{Pos: pos, Label: label, Kind: report.StepConflict})
+		}
+	}
+	if len(places) == len(rets) {
+		where = " at " + strings.Join(places, " or ")
+	}
+	return where, evidence
 }
 
 // checkSend reports a send of the goroutine of g on the unbuffered channel mc, if fn can return without a receive. It is sufficient that
@@ -319,16 +338,17 @@ func checkSend(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, g chanGoS
 	if left == nil {
 		return false
 	}
-	left.addDoubts(c, emitSendLeak(c, fn, mc, g.goInstr, site.send, left.ret, 0, 1, 1, 0))
+	left.addDoubts(c, emitSendLeak(c, fn, mc, g.goInstr, site.send, left.rets, 0, 1, 1, 0))
 	return true
 }
 
-// departure is a way of a function from start to ret, on which it leaves the goroutine of start at the instruction wait. The way has no
-// instruction for which stop is true, and no step for which blocked is true.
+// departure is a way of a function from start to one of the return statements rets, on which it leaves the goroutine of start at the instruction
+// wait. The way has no instruction for which stop is true, and no step for which blocked is true.
 type departure struct {
 	start   *ssa.Go
 	wait    ssa.Instruction
-	ret     *ssa.Return
+	rets    []*ssa.Return
+	step    *outcome.Open // the step that possibly no run takes, or nil
 	stop    func(ssa.Instruction) bool
 	blocked func(from, to *ssa.BasicBlock) bool
 	open    []*outcome.Open // the steps of the way that the goroutine possibly excludes if it gets to wait
@@ -356,20 +376,17 @@ func leavesWaiting(c *inspect.Checker, fn *ssa.Function, start *ssa.Go, wait ssa
 			return c.Outcomes().MayExclude(cond.value, cond.holds, branch.Cond, holds)
 		})
 	}
-	leads := func(ret *ssa.Return, blocked func(from, to *ssa.BasicBlock) bool) bool {
-		_, found := c.Outcomes().WayPast(start, ret, d.stop, blocked)
-		return found
+	for _, b := range fn.Blocks {
+		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
+			d.rets = append(d.rets, ret)
+		}
 	}
 	find := func(blocked func(from, to *ssa.BasicBlock) bool) bool {
-		d.blocked = blocked
-		return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
-			ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-			if !ok || inspect.UnreachableBlock(b) {
-				return false
-			}
-			d.ret = ret
-			return leads(ret, blocked)
-		})
+		rets, step := c.Outcomes().WayToReturn(start, d.rets, d.stop, blocked)
+		if len(rets) > 0 {
+			d.rets, d.step, d.blocked = rets, step, blocked
+		}
+		return len(rets) > 0
 	}
 	if find(mayBeExcluded) {
 		return d
@@ -385,8 +402,7 @@ func leavesWaiting(c *inspect.Checker, fn *ssa.Function, start *ssa.Go, wait ssa
 			}
 			before := d.blocked
 			without := func(a, b *ssa.BasicBlock) bool { return a == from && b == to || before(a, b) }
-			if leads(d.ret, without) {
-				d.blocked = without
+			if find(without) {
 				continue
 			}
 			branch, holds := branchOf(from, to)
@@ -401,7 +417,7 @@ func (d *departure) addDoubts(c *inspect.Checker, f *claim.Finding) {
 	if f == nil {
 		return
 	}
-	doubtReturn(c, f, d.start, d.wait, d.stop, d.blocked)
+	doubtReturn(c, f, d.step, d.wait)
 	doubts, _ := c.Outcomes().Together(d.wait)
 	for _, open := range d.open {
 		doubts = append(doubts, outcome.Doubt(c.Pass.Fset, open))
@@ -542,17 +558,13 @@ func usedBefore(ch ssa.Value, wait ssa.Instruction) bool {
 	})
 }
 
-// doubtReturn adds an assumption to f if the function possibly never gets from start to a return on a way without stop and
-// blocked, or if the goroutine that start starts possibly ends before wait. f can be nil.
-func doubtReturn(c *inspect.Checker, f *claim.Finding, start, wait ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) {
+// doubtReturn adds an assumption to f if step, a step to the return, is not nil, or if the goroutine possibly ends before wait. f can be nil.
+func doubtReturn(c *inspect.Checker, f *claim.Finding, step *outcome.Open, wait ssa.Instruction) {
 	if f == nil {
 		return
 	}
-	switch open, found := c.Outcomes().WayToReturn(start, stop, blocked); {
-	case !found:
-		f.Assume("The function can return before it receives all the values.")
-	case open != nil:
-		f.Assume(outcome.Doubt(c.Pass.Fset, open))
+	if step != nil {
+		f.Assume(outcome.Doubt(c.Pass.Fset, step))
 	}
 	if mayEndBefore(c, wait) {
 		f.Assume("The goroutine does not end with runtime.Goexit, or with a panic that it recovers, before it waits.")

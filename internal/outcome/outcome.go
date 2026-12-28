@@ -195,14 +195,51 @@ func (r *Results) kindOf(d *draft, branch *ssa.If, q question) (kind Kind, first
 	return All, 0
 }
 
-// WayToReturn looks for a run that gets from the instruction after from to a return statement, and that runs no instruction for
-// which stop is true and takes no step for which blocked is true. blocked can be nil. open is nil if such a run surely exists. Otherwise it is a
-// step that possibly prevents this. found is false if there is no way.
-func (r *Results) WayToReturn(from ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (open *Open, found bool) {
-	return r.wayPast(from, isReturn, stop, blocked)
+// WayToReturn is WayPast for a run that gets to one of the return statements rets. reached has the ones for which open is the answer: the
+// statement of a sure run if there is one. A run can also surely return, but a condition that is not clear selects the statement:
+//
+//	if s.isOpen {
+//		return nil
+//	}
+//	return errClosed
+//
+// Then reached has only the statements of which the run surely gets to one, and open is nil. Otherwise it has the first statement with a way. It
+// is empty if there is no way.
+func (r *Results) WayToReturn(from ssa.Instruction, rets []*ssa.Return, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (reached []*ssa.Return, open *Open) {
+	for _, ret := range rets {
+		step, found := r.WayPast(from, ret, stop, blocked)
+		if !found {
+			continue
+		}
+		if step == nil {
+			return []*ssa.Return{ret}, nil
+		}
+		if reached = append(reached, ret); open == nil {
+			open = step
+		}
+	}
+	isSure := func(rets []*ssa.Return) bool {
+		step, found := r.wayPast(from, func(instr ssa.Instruction) bool {
+			ret, ok := instr.(*ssa.Return)
+			return ok && slices.Contains(rets, ret)
+		}, stop, blocked)
+		return found && step == nil
+	}
+	if len(reached) < 2 || !isSure(reached) {
+		return reached[:min(1, len(reached))], open
+	}
+	for _, ret := range slices.Clone(reached) {
+		others := slices.DeleteFunc(slices.Clone(reached), func(other *ssa.Return) bool { return other == ret })
+		if isSure(others) {
+			reached = others
+		}
+	}
+	return reached, nil
 }
 
-// WayPast is WayToReturn for a run that gets from the instruction from to the instruction to of the same function.
+// WayPast looks for a run that gets from the instruction after from to the instruction to of the same function, and that runs no instruction for
+// which stop is true and takes no step for which blocked is true. blocked can be nil. open is nil if such a run surely exists. Otherwise it is a
+// step that possibly prevents this. found is false if there is no way.
 func (r *Results) WayPast(from, to ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (open *Open, found bool) {
 	return r.wayPast(from, func(instr ssa.Instruction) bool { return instr == to }, stop, blocked)
 }
@@ -218,7 +255,7 @@ func (r *Results) wayPast(from ssa.Instruction, end, stop func(ssa.Instruction) 
 	return r.search(Way{Start: After(from), Stop: stop, Blocked: blocked}, end)
 }
 
-// WayTo is WayToReturn for a run that gets from the instruction from to the instruction to of the same function. If from is
+// WayTo is WayPast for a run that gets from the instruction from to the instruction to of the same function. If from is
 // nil, the run starts with the function. A run that gets to from has the results of the conditions around it. free is true
 // for a branch that has the result that the way needs in some run. stop and free can be nil.
 func (r *Results) WayTo(from, to ssa.Instruction, stop func(ssa.Instruction) bool, free func(branch *ssa.If, holds bool) bool) (open *Open, found bool) {

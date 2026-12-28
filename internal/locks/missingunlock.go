@@ -12,7 +12,6 @@ import (
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/lockset"
-	"github.com/ryanfowler/gotcha/internal/outcome"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -407,7 +406,7 @@ func (ds *deadlockState) checkMissingUnlocks() {
 						Kind:  report.StepConflict,
 					},
 				}
-				assumptions, possible := ds.keepsLock(fi, acq, lr.Ret)
+				assumptions, possible := ds.r.outcomes.Together(acq.Instr, lr.Ret)
 				if !possible {
 					continue
 				}
@@ -421,25 +420,6 @@ func (ds *deadlockState) checkMissingUnlocks() {
 			}
 		}
 	}
-}
-
-// keepsLock tells if a run gets from acq to ret without a release of the lock; see outcome.Results.Together.
-func (ds *deadlockState) keepsLock(fi *lockset.FuncInfo, acq *lockset.LockAcquire, ret *ssa.Return) (assumptions []string, possible bool) {
-	assumptions, possible = ds.r.outcomes.Together(acq.Instr, ret)
-	if !possible || len(assumptions) == 0 {
-		return assumptions, possible
-	}
-	// Possibly, each way after a condition keeps the lock, but gets to different returns.
-	open, found := ds.r.outcomes.WayToReturn(acq.Instr, func(instr ssa.Instruction) bool {
-		return slices.ContainsFunc(fi.Releases, func(rel *lockset.LockRelease) bool { return rel.Key == acq.Key && rel.Instr == instr })
-	}, nil)
-	switch {
-	case found && open == nil:
-		return nil, true
-	case found:
-		return []string{outcome.Doubt(ds.r.pass.Fset, open)}, true
-	}
-	return assumptions, true
 }
 
 func isUnexportedLockKey(k engine.LockKey) bool {

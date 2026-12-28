@@ -112,21 +112,17 @@ func checkStuckReceiver(c *inspect.Checker, fn *ssa.Function, ch *ssa.MakeChan) 
 	if left == nil {
 		return
 	}
-	where := ""
+	where, returns := showReturns(c, left.rets, "without "+need)
 	evidence := []report.Evidence{
 		{Pos: ch.Pos(), Label: "channel created here"},
 		{Pos: r.start.Pos(), Label: "goroutine started here"},
 		{Pos: r.waitPos(), Label: "goroutine waits " + wait + " the channel here", Kind: report.StepConflict},
 	}
-	if pos := left.ret.Pos(); pos.IsValid() {
-		where = " at " + c.At(pos)
-		evidence = append(evidence, report.Evidence{Pos: pos, Label: "caller can return here without " + need, Kind: report.StepConflict})
-	}
 	left.addDoubts(c, c.Emit(fn, report.RuleGoroutineLeak, r.waitPos(), "goroutine-leak",
 		"goroutine leaks on a channel receive",
 		fmt.Sprintf("goroutine started at %s waits forever %s the channel created at %s if the caller returns%s without %s; %s",
 			c.At(r.start.Pos()), wait, c.At(ch.Pos()), where, need, fix),
-		evidence))
+		append(evidence, returns...)))
 }
 
 type altChan struct {

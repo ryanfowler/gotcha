@@ -2135,6 +2135,14 @@ rule examines a send that only some runs make, if the channel has no buffer. It 
   if the function sends the value and then returns.
 - Rejected: the same for a send in a `select`. It gave no new finding.
 
+## The return statement of a proof
+
+Some findings named one return statement, but their proof came from a different one. The search accepted a way to any return statement. Thus
+`missing-unlock` gave a proof for a return that no run reaches, and an assumption for a condition that the return does not need.
+`goroutine-leak` named such a return. Now the search tells for which statements its answer is correct. If a condition that is not clear selects
+the statement, `goroutine-leak` names each of them. An assumption about a race also named a condition for which each result leads to the
+access; now it does not. In 25 projects, no finding, proof, or assumption changed.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this
