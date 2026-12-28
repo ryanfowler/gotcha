@@ -49,16 +49,16 @@ func (t *textUses) commandLines(call *ssa.Call) []commandLine {
 	} else {
 		return nil
 	}
-	lines := listsOf(list, nil)
+	lines := listsOf(list, new(inspect.LoopSearch[[]commandLine]))
 	for i := range lines {
 		lines[i] = slices.Concat(start, lines[i])
 	}
 	return lines
 }
 
-// listsOf returns the lists of texts that v possibly is. The code can add elements with append, and only sometimes. seen
-// has the values with more than one origin that the search already followed.
-func listsOf(v ssa.Value, seen []*ssa.Phi) []commandLine {
+// listsOf returns the lists of texts that v possibly is. The code can add elements with append, and only sometimes. search
+// has the lists of the values with more than one origin.
+func listsOf(v ssa.Value, search *inspect.LoopSearch[[]commandLine]) []commandLine {
 	v = engine.Origin(v)
 	unknown := []commandLine{{v}}
 	switch x := v.(type) {
@@ -76,22 +76,19 @@ func listsOf(v ssa.Value, seen []*ssa.Phi) []commandLine {
 			return []commandLine{list}
 		}
 	case *ssa.Phi:
-		if slices.Contains(seen, x) {
-			return unknown // a loop
-		}
-		seen = append(slices.Clone(seen), x)
-		var lists []commandLine
-		for _, edge := range x.Edges {
-			if lists = append(lists, listsOf(edge, seen)...); len(lists) > maxCommandLines {
-				return unknown
+		return search.Of(x, unknown, func() (lists []commandLine) {
+			for _, edge := range x.Edges {
+				if lists = append(lists, listsOf(edge, search)...); len(lists) > maxCommandLines {
+					return unknown
+				}
 			}
-		}
-		return lists
+			return lists
+		})
 	case *ssa.Call:
 		if builtin, ok := x.Call.Value.(*ssa.Builtin); !ok || builtin.Name() != "append" {
 			return unknown
 		}
-		starts, ends := listsOf(x.Call.Args[0], seen), listsOf(x.Call.Args[1], seen)
+		starts, ends := listsOf(x.Call.Args[0], search), listsOf(x.Call.Args[1], search)
 		if len(starts)*len(ends) > maxCommandLines {
 			return unknown
 		}
@@ -125,7 +122,7 @@ func (t *textUses) addRunner(fn *ssa.Function) bool {
 		return false
 	}
 	for _, param := range fn.Params {
-		if !isTextList(param.Type()) || !t.onlyPasses(param, nil, nil) {
+		if !isTextList(param.Type()) || !t.onlyPasses(param, nil, make(map[ssa.Value]bool)) {
 			continue
 		}
 		for call := range callsIn(fn) {
@@ -185,12 +182,13 @@ func programArguments(fn *ssa.Function, args []ssa.Value) (described []facts.Pro
 }
 
 // onlyPasses reports whether the code only gives list to a program, and does not examine its elements. examines, if it
-// is not nil, reports the command lines whose program examines them. seen has the values that the search already followed.
-func (t *textUses) onlyPasses(list ssa.Value, examines func(commandLine) bool, seen []ssa.Value) bool {
-	if slices.Contains(seen, list) {
+// is not nil, reports the command lines whose program examines them. seen has the values that the search already followed: the
+// first use that is not permitted ends the complete search.
+func (t *textUses) onlyPasses(list ssa.Value, examines func(commandLine) bool, seen map[ssa.Value]bool) bool {
+	if seen[list] {
 		return true
 	}
-	seen = append(slices.Clone(seen), list)
+	seen[list] = true
 	return !slices.ContainsFunc(*list.Referrers(), func(ref ssa.Instruction) bool {
 		switch x := ref.(type) {
 		case *ssa.DebugRef:

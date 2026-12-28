@@ -93,17 +93,19 @@ func renderLine(line commandLine) []string {
 }
 
 // startOf returns the text of a request at the start of v, or nil. If v has more than one origin, one of them is enough.
-func startOf(flow requestFlow, v ssa.Value) ssa.Value { return startOfSeen(flow, v, nil) }
+func startOf(flow requestFlow, v ssa.Value) ssa.Value {
+	return startOfSeen(flow, v, make(map[*ssa.Phi]bool))
+}
 
-func startOfSeen(flow requestFlow, v ssa.Value, seen []*ssa.Phi) ssa.Value {
+func startOfSeen(flow requestFlow, v ssa.Value, seen map[*ssa.Phi]bool) ssa.Value {
 	switch x := engine.Origin(v).(type) {
 	case *ssa.BinOp:
 		return startOfSeen(flow, x.X, seen)
 	case *ssa.Phi:
-		if slices.Contains(seen, x) {
+		if seen[x] {
 			return nil
 		}
-		seen = append(slices.Clone(seen), x)
+		seen[x] = true
 		for _, edge := range x.Edges {
 			if source := startOfSeen(flow, edge, seen); source != nil {
 				return source

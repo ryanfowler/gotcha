@@ -2,7 +2,6 @@ package inspect
 
 import (
 	"go/token"
-	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -25,9 +24,9 @@ func (l timeLimit) or(other timeLimit) timeLimit {
 func (s *contextSearch) limitOf(made *ssa.Call) timeLimit {
 	switch {
 	case IsContextFunc(made, "WithTimeout", "WithTimeoutCause"):
-		return s.duration(made.Call.Args[1], nil)
+		return s.duration(made.Call.Args[1])
 	case IsContextFunc(made, "WithDeadline", "WithDeadlineCause"):
-		return s.deadline(made.Call.Args[1], nil).timeLimit
+		return s.deadline(made.Call.Args[1]).timeLimit
 	}
 	return timeLimit{}
 }
@@ -41,19 +40,20 @@ type moment struct {
 
 // deadline examines the time t. Only the listed methods of a time from time.Now have a known effect. If the code shows nothing about t, the
 // call can succeed, as each call.
-func (s *contextSearch) deadline(t ssa.Value, seen []ssa.Value) moment {
+func (s *contextSearch) deadline(t ssa.Value) moment {
 	t = engine.Origin(t)
-	if slices.Contains(seen, t) {
-		return moment{}
-	}
-	seen = append(slices.Clip(seen), t)
+	return s.deadlines.Of(t, moment{}, func() moment { return s.findDeadline(t) })
+}
+
+// findDeadline is deadline for a time that the search does not know.
+func (s *contextSearch) findDeadline(t ssa.Value) moment {
 	switch x := t.(type) {
 	case *ssa.Const:
 		return moment{timeLimit: timeLimit{past: true}} // the zero time
 	case *ssa.Parameter:
 		return moment{timeLimit: timeLimit{given: true}}
 	case *ssa.Phi:
-		return s.eitherDeadline(x, seen)
+		return s.eitherDeadline(x)
 	case *ssa.Call:
 		callee := x.Call.StaticCallee()
 		if engine.SSAFuncIs(callee, "time.Now") {
@@ -62,7 +62,7 @@ func (s *contextSearch) deadline(t ssa.Value, seen []ssa.Value) moment {
 		if callee == nil || callee.Signature.Recv() == nil || !engine.TypeIs(callee.Signature.Recv().Type(), "time.Time") {
 			return moment{}
 		}
-		base := s.deadline(x.Call.Args[0], seen)
+		base := s.deadline(x.Call.Args[0])
 		switch {
 		case !base.fromNow:
 			return moment{timeLimit: timeLimit{given: base.given}}
@@ -71,7 +71,7 @@ func (s *contextSearch) deadline(t ssa.Value, seen []ssa.Value) moment {
 		case engine.SSAFuncIs(callee, "(time.Time).Truncate"):
 			return base.earlier()
 		case engine.SSAFuncIs(callee, "(time.Time).Add"):
-			return base.plus(s.duration(x.Call.Args[1], nil))
+			return base.plus(s.duration(x.Call.Args[1]))
 		}
 		return base.unsure()
 	}
@@ -106,10 +106,10 @@ func (m moment) plus(d timeLimit) moment {
 }
 
 // eitherDeadline examines a choice between times.
-func (s *contextSearch) eitherDeadline(phi *ssa.Phi, seen []ssa.Value) moment {
+func (s *contextSearch) eitherDeadline(phi *ssa.Phi) moment {
 	all, some, either := true, false, moment{}
 	for _, edge := range phi.Edges {
-		one := s.deadline(edge, seen)
+		one := s.deadline(edge)
 		all, some = all && one.past, some || one.past || one.possiblyPast
 		either.given, either.fromNow = either.given || one.given, either.fromNow || one.fromNow
 	}
@@ -118,12 +118,13 @@ func (s *contextSearch) eitherDeadline(phi *ssa.Phi, seen []ssa.Value) moment {
 }
 
 // duration examines d, the time from now to the limit. If the code shows nothing about d, the call can succeed, as each call.
-func (s *contextSearch) duration(d ssa.Value, seen []ssa.Value) timeLimit {
+func (s *contextSearch) duration(d ssa.Value) timeLimit {
 	d = engine.Origin(d)
-	if slices.Contains(seen, d) {
-		return timeLimit{}
-	}
-	seen = append(slices.Clip(seen), d)
+	return s.durations.Of(d, timeLimit{}, func() timeLimit { return s.findDuration(d) })
+}
+
+// findDuration is duration for a value that the search does not know.
+func (s *contextSearch) findDuration(d ssa.Value) timeLimit {
 	values, known := s.c.Prog.ValuesOf(d)
 	limit := timeLimit{}
 	switch x := d.(type) {
@@ -135,22 +136,22 @@ func (s *contextSearch) duration(d ssa.Value, seen []ssa.Value) timeLimit {
 	case *ssa.Parameter:
 		limit.given = true
 	case *ssa.Convert:
-		return s.duration(x.X, seen)
+		return s.duration(x.X)
 	case *ssa.UnOp:
 		if x.Op == token.SUB {
 			return timeLimit{possiblyPast: true}
 		}
 	case *ssa.BinOp: // such as n * time.Second
 		if n, ok := IntConst(x.Y); ok && n > 0 && x.Op == token.MUL {
-			return s.duration(x.X, seen)
+			return s.duration(x.X)
 		}
 		if n, ok := IntConst(x.X); ok && n > 0 && x.Op == token.MUL {
-			return s.duration(x.Y, seen)
+			return s.duration(x.Y)
 		}
 	}
 	past := 0
 	for _, v := range values {
-		one := s.duration(v, seen)
+		one := s.duration(v)
 		limit.possiblyPast = limit.possiblyPast || one.past || one.possiblyPast
 		limit.given = limit.given || one.given
 		if one.past {
