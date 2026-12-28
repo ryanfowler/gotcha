@@ -124,6 +124,9 @@ type contextSearch struct {
 	fn   *ssa.Function // the function whose instructions count
 	seen map[ssa.Value]bool
 	contextEnd
+	// durations and deadlines have the results for the values that decide a time limit; see limitOf.
+	durations LoopSearch[timeLimit]
+	deadlines LoopSearch[moment]
 }
 
 func (s *contextSearch) follow(ctx ssa.Value) {

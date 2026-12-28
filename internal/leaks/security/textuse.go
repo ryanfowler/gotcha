@@ -150,7 +150,7 @@ func (t *textUses) flowOf(sink *textSink) requestFlow {
 	flow := sink.flow
 	flow.keeps = func(call *ssa.Call, arg ssa.Value) bool { return t.keeps(sink, call, arg) }
 	if sink.runsArguments {
-		flow.passes = func(list ssa.Value) bool { return t.onlyPasses(list, sink.examines, nil) }
+		flow.passes = func(list ssa.Value) bool { return t.onlyPasses(list, sink.examines, make(map[ssa.Value]bool)) }
 	}
 	return flow
 }
