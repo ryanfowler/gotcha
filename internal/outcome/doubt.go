@@ -20,19 +20,29 @@ func Doubt(fset *token.FileSet, open *Open) string {
 		p := fset.Position(open.Call.Pos())
 		return fmt.Sprintf("The call at %s:%d returns at this time, and does not end the program.", filepath.Base(p.Filename), p.Line)
 	}
-	cond, holds := engine.PeelNot(open.Branch.Cond, open.Holds)
-	if parameter, ok := cond.(*ssa.Parameter); ok {
-		return fmt.Sprintf("The argument %s can be %t at this time.", parameter.Name(), holds)
+	if value, holds := engine.PeelNot(open.Branch.Cond, open.Holds); isParameter(value) {
+		return fmt.Sprintf("The argument %s can be %t at this time.", value.Name(), holds)
 	}
-	pos := cond.Pos()
+	pos, holds := open.Branch.Cond.Pos(), open.Holds
+	test := testOfBranch(open.Branch)
 	if !pos.IsValid() {
-		pos = posOfTest(open.Branch)
+		pos = test.pos
+	}
+	if test.isNegated && test.pos <= pos && pos < test.end {
+		holds = !holds // the user sees the condition with its negation
 	}
 	p := fset.Position(pos)
 	return fmt.Sprintf("The condition at %s:%d can be %t at this time.", filepath.Base(p.Filename), p.Line, holds)
 }
 
-// posOfTest returns the position of the condition in the statement of branch. The value of the condition can have no position, because an
+// sourceTest is the part of a statement that a branch examines, without its negations. The branch does not have the negation: for !ok, it
+// examines ok, with the two results in the opposite order.
+type sourceTest struct {
+	pos, end  token.Pos
+	isNegated bool
+}
+
+// testOfBranch returns the condition in the statement of branch. The value of the condition can have no position, because an
 // earlier statement gives it:
 //
 //	entry, ok, err := find(name)
@@ -41,9 +51,10 @@ func Doubt(fset *token.FileSet, open *Open) string {
 //	}
 //	if !ok {
 //
-// The code that runs if the condition is true shows the statement. Without this code, the result is the position of an earlier instruction.
-func posOfTest(branch *ssa.If) token.Pos {
-	pos := engine.PosOf(branch)
+// The code that runs if the condition is true shows the statement. Without this code, the result has only the position of an earlier
+// instruction.
+func testOfBranch(branch *ssa.If) sourceTest {
+	test := sourceTest{pos: engine.PosOf(branch)}
 	inside := firstPosAfter(branch)
 	if syntax := branch.Parent().Syntax(); syntax != nil && inside.IsValid() {
 		ast.Inspect(syntax, func(n ast.Node) bool {
@@ -54,44 +65,44 @@ func posOfTest(branch *ssa.If) token.Pos {
 			switch x := n.(type) {
 			case *ast.IfStmt:
 				if x.Body.Pos() <= inside && inside < x.Body.End() {
-					pos = testedPart(x.Cond, branch.Block()).Pos()
+					test = testedPart(x.Cond, branch.Block())
 				}
 			case *ast.ForStmt:
 				if x.Cond != nil && x.Body.Pos() <= inside {
-					pos = testedPart(x.Cond, branch.Block()).Pos()
+					test = testedPart(x.Cond, branch.Block())
 				}
 			case *ast.CaseClause:
 				if len(x.List) > 0 && x.Colon < inside {
-					pos = x.List[0].Pos()
+					test = testedPart(x.List[0], branch.Block())
 				}
 			}
 			return true
 		})
 	}
-	return pos
+	return test
 }
 
 // testedPart returns the part of cond, a condition with && or ||, that the branch of block b examines.
-func testedPart(cond ast.Expr, b *ssa.BasicBlock) ast.Expr {
-	var parts []ast.Expr
-	var add func(e ast.Expr)
-	add = func(e ast.Expr) {
+func testedPart(cond ast.Expr, b *ssa.BasicBlock) sourceTest {
+	var parts []sourceTest
+	var add func(e ast.Expr, isNegated bool)
+	add = func(e ast.Expr, isNegated bool) {
 		switch x := ast.Unparen(e).(type) {
 		case *ast.BinaryExpr:
 			if x.Op == token.LAND || x.Op == token.LOR {
-				add(x.X)
-				add(x.Y)
+				add(x.X, isNegated)
+				add(x.Y, isNegated)
 				return
 			}
 		case *ast.UnaryExpr:
 			if x.Op == token.NOT {
-				add(x.X)
+				add(x.X, !isNegated)
 				return
 			}
 		}
-		parts = append(parts, e)
+		parts = append(parts, sourceTest{e.Pos(), e.End(), isNegated})
 	}
-	add(cond)
+	add(cond, false)
 	// A block for a later part comes after the blocks of all the parts from which a run gets to it.
 	var before func(b *ssa.BasicBlock) int
 	before = func(b *ssa.BasicBlock) int {
