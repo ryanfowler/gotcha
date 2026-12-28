@@ -185,6 +185,12 @@ func (c *checker) checkGoroutines(s *summary) {
 			reportPair(c, h, g, y, x, i == j, found)
 		}
 	}
+	// assumeNoWait adds the assumption of openWaits to the finding, if there is one.
+	assumeNoWait := func(from ssa.Instruction, way, other *accessStep, speaker string) {
+		if assume := c.openWaits(from, way, other, speaker); assume != "" {
+			assumes = append(assumes, assume)
+		}
+	}
 	// checkNames reports a pair that is silent because of an order, if the names of the objects show that there is none.
 	checkNames := func(why silence, x, y access, races func() (bool, []string), report func()) {
 		if why != silentJoin && why != silentWait || x.use != useMemory || !c.cfg.enabled(unrelated) {
@@ -271,6 +277,9 @@ func (c *checker) checkGoroutines(s *summary) {
 				}
 				c.meter.pair(x, y, why)
 				if why == racy {
+					own := &accessStep{at: y.step(), inner: y.steps}
+					assumeNoWait(g.at, own, x.steps, "the goroutine")
+					assumeNoWait(nil, x.steps, own, s.fn.Name())
 					besideStarter(g, x, y)
 				}
 				assumes = nil
@@ -317,8 +326,11 @@ func (c *checker) checkGoroutines(s *summary) {
 					why := c.racesWithOther(s, g, x, h, y, i == j)
 					c.meter.pair(x, y, why)
 					if why == racy {
+						assumeNoWait(nil, x.steps, y.steps, "the other goroutine")
+						assumeNoWait(nil, y.steps, x.steps, "the other goroutine")
 						besideOther(i, j, x, y)
 					}
+					assumes = nil
 					checkNames(why, x, y, func() (bool, []string) { return c.othersRaceByName(s, g, x, h, y, i == j) }, func() { besideOther(i, j, x, y) })
 				}
 			}
