@@ -331,10 +331,6 @@ func (w *view) methodCanFail(call *ssa.CallCommon) bool {
 		if len(callees) == 0 || slices.ContainsFunc(callees, func(fn *ssa.Function) bool { return len(w.f.waysOf(fn)) == 0 }) {
 			return false
 		}
-		args := append([]ssa.Value{nil}, call.Args...)
-		if every(callees, func(fn *ssa.Function) bool { return w.anyWay(fn, args...) }) {
-			return true
-		}
 	}
 	return w.fails(call.Value, "", call.Method.Name())
 }
@@ -534,11 +530,6 @@ func (w *view) fails(v ssa.Value, field, method string) bool {
 		return w.isFailure(v)
 	}
 	isInterface := types.IsInterface(v.Type())
-	if _, ok := v.(*ssa.TypeAssert); ok && field != "" {
-		if values := assignedTo(v, field); len(values) > 0 { // the function sets the field of an object from a sync.Pool
-			return every(values, func(value ssa.Value) bool { return w.fails(value, "", method) })
-		}
-	}
 	switch x := at.base.(type) {
 	case *ssa.Parameter:
 		if values := assignedTo(x, at.field); at.field != "" && len(values) > 0 {
@@ -560,8 +551,7 @@ func (w *view) fails(v ssa.Value, field, method string) bool {
 		return !slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool { return edge != v && !w.fails(edge, at.field, method) })
 	case *ssa.Alloc:
 		if load, ok := v.(*ssa.UnOp); ok && isInterface && load.X == x {
-			values, known := valuesOf(x)
-			return known && len(values) > 0 && every(values, func(value ssa.Value) bool { return w.fails(value, "", method) })
+			return false
 		}
 		return w.madeHere(x, at.field, method)
 	case *ssa.Global:
@@ -738,19 +728,7 @@ func (w *view) madeByCall(call *ssa.Call, index int, isInterface bool, field, me
 	if common.IsInvoke() {
 		return w.givesStream(common.Value)
 	}
-	if fromStandard(callee) {
-		return slices.ContainsFunc(common.Args, w.givesStream)
-	}
-	found := false
-	for _, arg := range common.Args {
-		if w.isStream(arg) {
-			if !w.givesStream(arg) {
-				return false
-			}
-			found = true
-		}
-	}
-	return found
+	return fromStandard(callee) && slices.ContainsFunc(common.Args, w.givesStream)
 }
 
 // givesStream reports whether an object that gets v works with something outside of the program.

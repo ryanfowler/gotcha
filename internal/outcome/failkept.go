@@ -65,15 +65,6 @@ func errorField(addr ssa.Value) *types.Var {
 	return nil
 }
 
-// values returns the errors that the package assigns to the field.
-func (k *keptErrors) values(field *types.Var) []ssa.Value {
-	var values []ssa.Value
-	for _, store := range k.stores[field] {
-		values = append(values, store.Val)
-	}
-	return values
-}
-
 // addCallers adds the functions that load the error of a call from a field to the callers of its function.
 func (k *keptErrors) addCallers(callers map[*ssa.Function][]*ssa.Function) {
 	for field, stores := range k.stores {

@@ -85,24 +85,16 @@ func (f *failures) updateWays(fn *ssa.Function) bool {
 		return false
 	}
 	ways := slices.Clone(old)
-	try := func(choice []facts.FailureNeed) (way []facts.FailureNeed) {
-		needs := choice
-		if len(ways) >= maxFailureWays || !works(needs) {
-			return nil
+	try := func(choice []facts.FailureNeed) {
+		if len(ways) >= maxFailureWays || !works(choice) {
+			return
 		}
-		if needs = necessary(choice, works); !isPossible(needs) {
-			// Possibly, a different way needs more.
-			if len(needs) == len(choice) || !isPossible(choice) {
-				return nil
-			}
-			needs = necessary(choice, func(needs []facts.FailureNeed) bool { return works(needs) && isPossible(needs) })
-		}
-		if !slices.ContainsFunc(ways, func(way facts.FailureWay) bool {
+		needs := necessary(choice, works)
+		if isPossible(needs) && !slices.ContainsFunc(ways, func(way facts.FailureWay) bool {
 			return every(way.Needs, func(need facts.FailureNeed) bool { return slices.Contains(needs, need) })
 		}) {
 			ways = append(ways, facts.FailureWay{Needs: needs})
 		}
-		return needs
 	}
 	for _, choice := range choices(all) {
 		if !works(choice) {
@@ -122,12 +114,7 @@ func (f *failures) updateWays(fn *ssa.Function) bool {
 				try(append(slices.Clone(others), one))
 			}
 		}
-		// A different way possibly needs less knowledge about the arguments.
-		for _, need := range try(choice) {
-			if need.Kind == facts.NeedsUnknown {
-				try(slices.DeleteFunc(slices.Clone(choice), func(other facts.FailureNeed) bool { return other == need }))
-			}
-		}
+		try(choice)
 	}
 	if len(ways) == len(old) {
 		return false
@@ -785,10 +772,8 @@ func (s *runs) isNotEmpty(list ssa.Value, empty string) bool {
 		_, isText := p.Type().Underlying().(*types.Basic)
 		return isText && empty == noValue || s.asks(facts.FailureNeed{Kind: facts.NeedsOther, Value: empty}, p)
 	}
-	if _, ok := at.base.(*ssa.Global); ok && !s.f.r.standard() {
-		return s.isObject(list, make(map[ssa.Value]bool)) || s.unknown(list, "", make(map[ssa.Value]bool))
-	}
-	return true
+	_, isGlobal := at.base.(*ssa.Global)
+	return !isGlobal || s.f.r.standard()
 }
 
 // isTypeTest reports whether cond tells if an error has a type.
@@ -957,14 +942,8 @@ func callOf(v ssa.Value) *ssa.Call {
 // outsideTest reports whether something outside of the program decides the test of an error.
 func (s *runs) outsideTest(test errorTest, at step) bool {
 	v := s.valueAt(test.err, at)
-	if call := callOf(v); call != nil {
-		return s.view.callFails(call) && s.f.canGive(v, test)
-	}
-	phi, ok := v.(*ssa.Phi)
-	return ok && !slices.ContainsFunc(phi.Edges, func(edge ssa.Value) bool {
-		call := callOf(edge)
-		return edge != v && (call == nil || !s.view.canFail(&call.Call))
-	})
+	call := callOf(v)
+	return call != nil && s.view.callFails(call) && s.f.canGive(v, test)
 }
 
 // isOther reports whether the error of the test can also be nil, or an error that the test does not find.

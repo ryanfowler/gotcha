@@ -176,12 +176,6 @@ func (g *giver) visit(v ssa.Value, filter errorFilter, in facts.Wrapping) {
 			if g.f.hasError(variable) {
 				add([]facts.GivenError{{Name: errorName(variable)}})
 			}
-		case *ssa.FieldAddr:
-			if field, ok := engine.FieldVar(variable); ok {
-				for _, value := range g.f.kept.values(field) {
-					g.visit(value, filter, in)
-				}
-			}
 		case *ssa.Alloc:
 			values, _ := valuesOf(variable)
 			for _, value := range values {
@@ -368,25 +362,9 @@ func (f *failures) givenByCall(call *ssa.Call) []facts.GivenError {
 		if readsStream(common.Method) {
 			return []facts.GivenError{{Name: "io.EOF"}}
 		}
-		if f.r.prog.KnowsCallees(call) {
-			return f.givenByEach(f.r.prog.Callees(call))
-		}
 		return nil
 	}
 	return named(f.givenBy(common.StaticCallee()))
-}
-
-// givenByEach returns the errors that each of the functions can give: the search does not know which one a call runs.
-func (f *failures) givenByEach(callees []*ssa.Function) []facts.GivenError {
-	if len(callees) == 0 {
-		return nil
-	}
-	given := named(f.givenBy(callees[0]))
-	for _, callee := range callees[1:] {
-		other := f.givenBy(callee)
-		given = slices.DeleteFunc(given, func(e facts.GivenError) bool { return !slices.Contains(other, e) })
-	}
-	return given
 }
 
 // readsStream reports whether an interface method reads from a stream, as the methods of the package io that give io.EOF at the end. A
