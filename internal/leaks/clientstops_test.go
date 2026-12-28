@@ -493,6 +493,7 @@ func Serve(l net.Listener) {
 		go next(conn)
 		go helper(conn)
 		go twoScanners(conn)
+		go (&reader{bufio.NewScanner(conn)}).read()
 	}
 }
 
@@ -554,6 +555,20 @@ func helper(conn net.Conn) {
 		}
 		skip(s)
 		log.Print(strings.Split(s.Text(), " ")[1]) // want "client"
+	}
+}
+
+type reader struct{ s *bufio.Scanner }
+
+func (r *reader) next() { r.s.Scan() }
+
+func (r *reader) read() {
+	for r.s.Scan() {
+		if !strings.Contains(r.s.Text(), " ") {
+			continue
+		}
+		r.next()
+		log.Print(strings.Split(r.s.Text(), " ")[1]) // want "client"
 	}
 }
 

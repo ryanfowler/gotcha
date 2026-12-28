@@ -330,7 +330,7 @@ func sameSource(a, b ssa.Value) bool {
 		return false
 	}
 	scanner := engine.Origin(first.Call.Args[0])
-	isScanner := func(v ssa.Value) bool { return inspect.SameOrigin(engine.Origin(v), scanner) }
+	isScanner := func(v ssa.Value) bool { return engine.Origin(v) == scanner }
 	moves := func(instr ssa.Instruction) bool {
 		call, ok := instr.(ssa.CallInstruction)
 		return ok && !scansLine.HasFunc(engine.CalleeOf(call.Common())) && slices.ContainsFunc(inspect.ArgsOf(call.Common()), isScanner)
