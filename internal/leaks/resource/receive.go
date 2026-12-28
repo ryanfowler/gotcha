@@ -132,7 +132,7 @@ func checkStuckReceiver(c *inspect.Checker, fn *ssa.Function, ch *ssa.MakeChan) 
 			fmt.Sprintf("goroutine started at %s waits forever %s the channel created at %s if the caller returns%s without %s; %s",
 				c.At(r.start.Pos()), wait, c.At(ch.Pos()), where, need, fix),
 			evidence)
-		doubtReturn(c, f, r.start, stop, blocked)
+		doubtReturn(c, f, r.start, r.wait(), stop, blocked)
 		return
 	}
 }
@@ -155,12 +155,15 @@ type receiver struct {
 	untilClose bool
 }
 
-func (r receiver) waitPos() token.Pos {
+// wait returns the instruction at which the goroutine waits.
+func (r receiver) wait() ssa.Instruction {
 	if r.sel != nil {
-		return r.sel.Pos()
+		return r.sel
 	}
-	return r.receive.Pos()
+	return r.receive
 }
+
+func (r receiver) waitPos() token.Pos { return r.wait().Pos() }
 
 // feed holds the uses of a channel that the function fn made.
 type feed struct {

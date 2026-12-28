@@ -171,7 +171,7 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 					if !ok || !returnsAfter(c, g.goInstr, ret, stop, blocked) {
 						continue
 					}
-					doubtReturn(c, emitSendLeak(c, fn, mc, g.goInstr, send, ret, 0, 1, 1, 0), g.goInstr, stop, blocked)
+					doubtReturn(c, emitSendLeak(c, fn, mc, g.goInstr, send, ret, 0, 1, 1, 0), g.goInstr, send, stop, blocked)
 					return
 				}
 			}
@@ -249,7 +249,7 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 				}
 				f := emitSendLeak(c, fn, mc, targetGo, targetSend, ret, chanCap, len(domSenders), totalSends, gotRecvs)
 				// A path without a receive is simpler to prove than one with too few of them.
-				doubtReturn(c, f, targetGo, func(instr ssa.Instruction) bool { return recvs[instr] }, func(from, to *ssa.BasicBlock) bool {
+				doubtReturn(c, f, targetGo, targetSend, func(instr ssa.Instruction) bool { return recvs[instr] }, func(from, to *ssa.BasicBlock) bool {
 					return recvEdges[cfgEdge{from, to}]
 				})
 				return
@@ -310,8 +310,8 @@ func returnsAfter(c *inspect.Checker, start ssa.Instruction, ret *ssa.Return, st
 }
 
 // doubtReturn adds an assumption to f if the function possibly never gets from start to a return on a way without stop and
-// blocked. f can be nil.
-func doubtReturn(c *inspect.Checker, f *claim.Finding, start ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) {
+// blocked, or if the goroutine that start starts possibly ends before wait. f can be nil.
+func doubtReturn(c *inspect.Checker, f *claim.Finding, start, wait ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) {
 	if f == nil {
 		return
 	}
@@ -321,6 +321,49 @@ func doubtReturn(c *inspect.Checker, f *claim.Finding, start ssa.Instruction, st
 	case open != nil:
 		f.Assume(outcome.Doubt(c.Pass.Fset, open))
 	}
+	if mayEndBefore(c, wait) {
+		f.Assume("The goroutine does not end with runtime.Goexit, or with a panic that it recovers, before it waits.")
+	}
+}
+
+// goexits has the functions that end only their goroutine.
+var goexits = engine.NewFuncSet(map[string]string{
+	"runtime":           "Goexit",
+	"(*testing.common)": "FailNow Fatal Fatalf Skip SkipNow Skipf",
+})
+
+// mayEndBefore reports whether a run of the goroutine possibly ends before wait, and the program continues: the function has no return
+// statement on this way. The caller can know the condition:
+//
+//	go func() {
+//		if !ok {
+//			runtime.Goexit()
+//		}
+//		out <- 1
+//	}()
+//	if !ok {
+//		return 0
+//	}
+func mayEndBefore(c *inspect.Checker, wait ssa.Instruction) bool {
+	fn := wait.Parent()
+	ends := c.Outcomes().CanStop(fn.Blocks[0].Instrs[0], wait)
+	exits, recovers := false, false
+	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		switch x := instr.(type) {
+		case *ssa.Call:
+			exits = exits || goexits.HasFunc(engine.CalleeOf(&x.Call)) && !engine.Dominates(wait, x)
+		case *ssa.Panic:
+			ends = ends || !engine.Dominates(wait, x)
+		case *ssa.Defer:
+			callee := engine.FuncValue(x.Call.Value)
+			recovers = recovers || callee != nil && engine.AnyInstr(callee, func(instr ssa.Instruction) bool {
+				call, ok := instr.(*ssa.Call)
+				return ok && inspect.IsBuiltin(&call.Call, "recover")
+			})
+		}
+		return false
+	})
+	return exits || recovers && ends
 }
 
 // reachesWithFewerReceives reports whether there is a CFG path from mc to ret
