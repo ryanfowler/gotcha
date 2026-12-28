@@ -339,9 +339,8 @@ func (r *Results) excludedAt(c chain, to ssa.Instruction, most Possibility) *Ope
 	return open
 }
 
-// underCallers returns found, a run of the way w, if one of the calls of its function permits it. Otherwise it looks for a different run,
-// and adds an open step if there is none.
-func underCallers[M comparable](r *Results, w Way, start M, steps Steps[M], found *Found) *Found {
+// underCallers returns found, a run of the way w, if one of the calls of its function permits it. Otherwise it adds an open step.
+func (r *Results) underCallers(w Way, found *Found) *Found {
 	var open *Open
 	b := w.Start.Block
 	path := found.Path
@@ -354,34 +353,15 @@ func underCallers[M comparable](r *Results, w Way, start M, steps Steps[M], foun
 			continue
 		}
 		var blocked *Open
-		permitted := make(map[[2]int]bool)
-		permits := func(from, to *ssa.BasicBlock) bool {
-			branch, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If)
-			if !ok || from.Succs[0] == from.Succs[1] {
-				return true
-			}
-			key := [2]int{from.Index, to.Index}
-			can, ok := permitted[key]
-			if !ok {
-				can = r.permits(c, branch, from.Succs[0] == to) == Possible
-				permitted[key] = can
-			}
-			return can
-		}
 		for i := 1; i < len(path) && blocked == nil; i++ {
-			if from, to := path[i-1], path[i]; slices.Contains(from.Succs, to) && !permits(from, to) {
-				blocked = &Open{Branch: from.Instrs[len(from.Instrs)-1].(*ssa.If), Holds: from.Succs[0] == to}
+			from, to := path[i-1], path[i]
+			branch, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If)
+			if ok && from.Succs[0] != from.Succs[1] && slices.Contains(from.Succs, to) && r.permits(c, branch, from.Succs[0] == to) != Possible {
+				blocked = &Open{Branch: branch, Holds: from.Succs[0] == to}
 			}
 		}
 		if blocked == nil {
 			return found
-		}
-		other := w
-		other.Blocked = func(from, to *ssa.BasicBlock) bool {
-			return w.Blocked != nil && w.Blocked(from, to) || !permits(from, to)
-		}
-		if again := walkAlone(r, other, start, steps); again != nil && again.Open == nil {
-			return again
 		}
 		open = blocked
 	}

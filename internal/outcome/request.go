@@ -451,12 +451,6 @@ func (d *draft) isAboutRequest(q question) bool {
 				return false
 			}
 		}
-	case opLen:
-		part = key.a
-		sent := numbers{{0, 1 << 10}}
-		if len(sent.and(q.nums)) == 0 || len(sent.and(q.nums.others())) == 0 || q.ask != asksNumber || d.isExaminedPart(part) || !d.canBeEmpty(part) {
-			return false
-		}
 	case opEqual:
 		// The client can know the other value, such as a password. A path or a method can have only some values.
 		part = key.a

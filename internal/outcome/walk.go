@@ -100,7 +100,7 @@ func Walk[M comparable](r *Results, w Way, start M, steps Steps[M]) *Found {
 	if r == nil || w.blind || found == nil || found.Open != nil || steps.kindOf != nil || steps.decide != nil {
 		return found
 	}
-	if found = underCallers(r, w, start, steps, found); found.Open == nil {
+	if found = r.underCallers(w, found); found.Open == nil {
 		found.Open = r.noRunTo(w.Start.next())
 	}
 	if found.Open == nil && found.End != nil {
@@ -491,15 +491,11 @@ func (k *walk[M]) kindOf(n node[M], b *ssa.BasicBlock, after *ending) (kind Kind
 	if k.w.sources != nil {
 		isCount := b.Succs[0].Comment == "rangeint.body" // the condition before the first iteration of for range n
 		if kind == Loop || kind == Ends || isCount {
-			switch starts, skips := k.w.sources.startsLoop(k.related, branch, first, n.passed); {
-			case starts == Possible:
-				if kind == Ends {
-					kind = Loop // the search found a run in which the list has an element
-				}
-			case skips == Possible:
-				return First, 1 - first, -1
-			default:
+			if k.w.sources.startsLoop(k.related, branch, first, n.passed) != Possible {
 				return All, 0, -1
+			}
+			if kind == Ends {
+				kind = Loop // the search found a run in which the list has an element
 			}
 		}
 	}

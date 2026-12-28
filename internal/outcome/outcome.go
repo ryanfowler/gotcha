@@ -279,8 +279,6 @@ func (d *draft) usualStatus(q question) (holds, ok bool) {
 func (d *draft) isOutside(q question) bool {
 	key := d.terms[q.about].key
 	switch key.op {
-	case opStatus:
-		return d.isServerStatus(key)
 	case opValue:
 		if result, ok := key.v.(*ssa.Extract); ok && result.Index == 0 && q.ask == asksNumber {
 			_, ok := result.Tuple.(*ssa.Select)
@@ -337,8 +335,6 @@ func (r *Results) errorSides(d *draft, branch *ssa.If, q question) (fails, other
 		key := d.terms[q.about].key
 		if held = (errorTest{op: token.EQL, isNil: true}); key.op == opValue && isError(key.v.Type()) {
 			held.err, isTest = key.v, true
-		} else if d.get(q.about).outside {
-			return true, true, 0, true
 		}
 	}
 	if !isTest || held.err == nil || held.err == test.err {
