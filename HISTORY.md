@@ -2043,7 +2043,11 @@ all proof tests and for 49 projects with 769 findings, of which 131 are proven.
 - Three more parts also changed no result. They stay, because they can also tell that a run is impossible, and thus prevent a false proof.
 - One part had no effect on the proof tests and on the projects, but it prevents a false proof in a test of `internal/integration`: a
   different place of the program possibly reads the same environment variable, and ends the program for some values.
-- The other parts stay. Tests of the package or of the proofs need them, also if no project does.
+- The other parts stay, with one exception below. Tests of the package or of the proofs need them, also if no project does.
+- The exception is the search for the named errors that a call can give, such as `io.EOF` or `os.ErrNotExist`. It is also removed. It
+  only accepted more runs as possible, and no finding of the 49 projects needs it. The loss: gotcha cannot prove a defect that occurs only
+  after a test finds one given error. Examples are a leak after `err == io.EOF`, and a caller that uses the `nil` of `return nil, nil` for
+  a missing file. gotcha still reports these defects, as `likely`.
 - No group of parts saves CPU time. The total was 1688 to 1743 seconds without the groups, and 1723 seconds with all parts.
 - Lower limits of the search are not possible: one correct proof is lost.
 

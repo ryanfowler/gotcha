@@ -256,7 +256,7 @@ func TestRewrittenPathsOccur(t *testing.T) {
 	noProofs(t, variants)
 }
 
-// noProofs tests cases. A case in which nothing occurs has no proof, and a different case has one.
+// noProofs tests cases. A case in which nothing occurs has no proof. A different case has one, if it is not unproven.
 func noProofs(t *testing.T, cases []pathCase) {
 	t.Helper()
 	runs := newPathRuns(t, cases)
@@ -269,9 +269,9 @@ func noProofs(t *testing.T, cases []pathCase) {
 			if tc.shows == "" {
 				runs.falseProofs(t, tc.name)
 			} else if !slices.ContainsFunc(runs.findings[tc.name], func(f report.Finding) bool {
-				return f.Rule == tc.rule && f.Confidence == report.ConfidenceProven
+				return f.Rule == tc.rule && (f.Confidence == report.ConfidenceProven) == tc.isProven()
 			}) {
-				t.Errorf("no proof of %s: %+v", tc.rule, runs.findings[tc.name])
+				t.Errorf("no finding of %s with the right confidence: %+v", tc.rule, runs.findings[tc.name])
 			}
 			if t.Failed() {
 				t.Log(tc.code)
@@ -280,10 +280,11 @@ func noProofs(t *testing.T, cases []pathCase) {
 	}
 }
 
-// repair is a program with a proven defect, and a step that prevents it.
+// repair is a program with a defect, and a step that prevents it.
 type repair struct {
 	name, rule string
 	shows      string // without the step, as in pathCase
+	unproven   bool   // as in pathCase
 	// code has the word FIX in the place of the step. If the step can be a deferred call, it also has the word DEFER in the place of
 	// the defer statement.
 	code string
@@ -912,7 +913,7 @@ func size(name string) string {
 `,
 	},
 	{
-		name: "nilresult", shows: "panic", rule: report.RuleNilResultUse, value: "c", typ: "*config", action: "if v == nil { os.Exit(0) }",
+		name: "nilresult", shows: "panic", unproven: true, rule: report.RuleNilResultUse, value: "c", typ: "*config", action: "if v == nil { os.Exit(0) }",
 		code: nilConfig + `
 func show(name string) {
 	c, err := load(name)
@@ -925,7 +926,7 @@ func show(name string) {
 `,
 	},
 	{
-		name: "nilresultset", shows: "panic", rule: report.RuleNilResultUse, value: "&c", typ: "**config", action: `*v = &config{"new"}`,
+		name: "nilresultset", shows: "panic", unproven: true, rule: report.RuleNilResultUse, value: "&c", typ: "**config", action: `*v = &config{"new"}`,
 		code: nilConfig + `
 func show(name string) {
 	c, err := load(name)
@@ -999,7 +1000,7 @@ func size(name string) (string, error) {
 `,
 	},
 	{
-		name: "deferredresult", shows: "panic", rule: report.RuleNilResultUse, value: "&err", typ: "*error", action: `if *v == nil { *v = errors.New("missing") }`,
+		name: "deferredresult", shows: "panic", unproven: true, rule: report.RuleNilResultUse, value: "&err", typ: "*error", action: `if *v == nil { *v = errors.New("missing") }`,
 		code: `
 type config struct{ text string }
 
@@ -1230,7 +1231,7 @@ func TestRepairedPaths(t *testing.T) {
 			exit.name, exit.value, exit.typ, exit.action = r.name+"exit", "true", "bool", "if v { os.Exit(0) }"
 			cases = append(cases, exit.variants()...)
 		}
-		cases = append(cases, pathCase{name: r.name, rule: r.rule, shows: r.shows, code: strings.NewReplacer("FIX", "", "DEFER", "").Replace(r.code)})
+		cases = append(cases, pathCase{name: r.name, rule: r.rule, shows: r.shows, unproven: r.unproven, code: strings.NewReplacer("FIX", "", "DEFER", "").Replace(r.code)})
 	}
 	noProofs(t, cases)
 }

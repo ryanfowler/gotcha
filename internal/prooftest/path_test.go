@@ -25,10 +25,21 @@ type pathCase struct {
 	// shows is what occurs: "file" (a file stays open), "goroutine" (a goroutine never ends), "race", "deadlock", "panic",
 	// "continues" (a test function runs after a call of Fatal), "early" (Wait does not wait), or "".
 	shows string
-	// rule has a proven finding, or a finding with an assumption if nothing occurs. It is "" if there is no finding.
+	// rule has a proven finding, or a finding with an assumption if nothing occurs; see also unproven. It is "" if there is no finding.
 	rule string
 	// says is a part of the message of the finding, or "".
 	says string
+	// unproven tells that the defect occurs, but that the finding has an assumption.
+	unproven bool
+}
+
+// isProven reports whether the case must have a proven finding.
+func (tc pathCase) isProven() bool { return tc.shows != "" && !tc.unproven }
+
+// unproven returns the case for a defect that occurs, and that has a finding with an assumption.
+func unproven(tc pathCase) pathCase {
+	tc.unproven = true
+	return tc
 }
 
 var pathCases = []pathCase{
@@ -1144,7 +1155,7 @@ func name(path string) string {
 	return info.Name()
 }
 `},
-	{name: "statnotexist", rule: report.RuleUseAfterError, shows: "panic", code: `
+	{name: "statnotexist", rule: report.RuleUseAfterError, shows: "panic", unproven: true, code: `
 func demo() { name("missing") }
 
 func name(path string) string {
@@ -1383,7 +1394,7 @@ func read(name string) error {
 	return err
 }
 `},
-	{name: "eofreal", rule: report.RuleResourceLeak, shows: "file", code: `
+	{name: "eofreal", rule: report.RuleResourceLeak, shows: "file", unproven: true, code: `
 func demo() { read("/dev/null") }
 
 func read(name string) error {
@@ -1399,7 +1410,7 @@ func read(name string) error {
 	return err
 }
 `},
-	{name: "notexistreal", rule: report.RuleResourceLeak, shows: "file", code: `
+	{name: "notexistreal", rule: report.RuleResourceLeak, shows: "file", unproven: true, code: `
 func demo() { read(".") }
 
 func stat(name string) error {
@@ -2131,7 +2142,7 @@ func read(name string) error {
 	return f.Close()
 }
 `},
-	{name: "otherquestion", rule: report.RuleResourceLeak, shows: "file", code: `
+	{name: "otherquestion", rule: report.RuleResourceLeak, shows: "file", unproven: true, code: `
 func demo() { read("."); read("missing") }
 
 func read(name string) error {
@@ -2223,7 +2234,7 @@ func size(name string) int {
 	return c.size
 }
 `},
-	{name: "nilpossible", rule: report.RuleNilResultUse, shows: "panic", code: `
+	{name: "nilpossible", rule: report.RuleNilResultUse, shows: "panic", unproven: true, code: `
 func demo() { size("."); size("missing") }
 
 type config struct{ size int }
@@ -9221,7 +9232,7 @@ func (r *noRows) Next(row []driver.Value) error {
 	return nil
 }
 `},
-	{name: "nilresult", rule: report.RuleNilResultUse, shows: "panic", code: `
+	{name: "nilresult", rule: report.RuleNilResultUse, shows: "panic", unproven: true, code: `
 type config struct{ text string }
 
 func demo() { show("missing") }
@@ -9740,7 +9751,7 @@ func demo() {
 }
 `},
 	// The calls before tell nothing about the value.
-	{name: "nilresultlogged", rule: report.RuleNilResultUse, shows: "panic", code: `
+	{name: "nilresultlogged", rule: report.RuleNilResultUse, shows: "panic", unproven: true, code: `
 type config struct{ text string }
 
 func load(name string) (*config, error) {
@@ -10357,7 +10368,7 @@ func checkPaths(t *testing.T, cases []pathCase) {
 			found := false
 			for _, f := range runs.findings[tc.name] {
 				proven := f.Confidence == report.ConfidenceProven
-				if f.Rule == tc.rule && proven == (shows != "") {
+				if f.Rule == tc.rule && proven == tc.isProven() {
 					found = true
 					if !strings.Contains(f.Message, tc.says) {
 						t.Errorf("the message does not say %q: %s", tc.says, f.Message)

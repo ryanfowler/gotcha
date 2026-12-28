@@ -214,17 +214,8 @@ func (s *runs) successKind(branch *ssa.If, at step) (kind Kind, first, blocked i
 		if engine.IsNilConst(v) && test.isNil {
 			return Any, 0, index(test.op == token.NEQ)
 		}
-		// The data of the call can also lead to the error for which the test looks, such as one for the end of a list.
-		finds := !test.isNil && s.f.canGive(v, test)
-		other := s.canBeNilAt(v, at, make(map[ssa.Value]bool)) || !test.isNil && s.isOther(test, at)
-		otherStep := index((test.op == token.EQL) == test.isNil)
-		switch {
-		case finds && other:
-			return Any, 0, -1
-		case other:
-			return First, otherStep, -1
-		case finds:
-			return First, 1 - otherStep, -1
+		if s.canBeNilAt(v, at, make(map[ssa.Value]bool)) || !test.isNil && s.isOther(test, at) {
+			return First, index((test.op == token.EQL) == test.isNil), -1
 		}
 		return All, 0, -1
 	}
@@ -1025,7 +1016,7 @@ func (s *runs) differsAt(v ssa.Value, at step, seen map[ssa.Value]bool) bool {
 		if methodOf(x, "Is") != nil {
 			return false
 		}
-		if wrapped, _ := unwrapped(x); wrapped != nil {
+		if wrapped := unwrapped(x); wrapped != nil {
 			return inner(wrapped)
 		}
 		return methodOf(x, "Unwrap") == nil
@@ -1056,11 +1047,143 @@ func wrapsOnly(call *ssa.CallCommon, differs func(ssa.Value) bool) bool {
 	return len(wrapped) > 0 && every(wrapped, differs)
 }
 
+// wrappedArguments returns the errors that errors.Is finds in the result of a call of fmt.Errorf or errors.Join. Only the verb %w of a
+// constant format wraps an argument.
+func wrappedArguments(call *ssa.CallCommon) []ssa.Value {
+	slice, ok := call.Args[len(call.Args)-1].(*ssa.Slice)
+	if !ok {
+		return nil
+	}
+	array, ok := slice.X.(*ssa.Alloc)
+	if !ok {
+		return nil
+	}
+	if len(call.Args) == 1 {
+		return elementsOf(array)
+	}
+	format, ok := call.Args[0].(*ssa.Const)
+	if !ok {
+		return nil
+	}
+	var args []ssa.Value
+	for _, i := range wrappedIndexes(constant.StringVal(format.Value)) {
+		if value := elementAt(array, i); value != nil {
+			args = append(args, value)
+		}
+	}
+	return args
+}
+
+// wrappedIndexes returns the indexes of the arguments that the format wraps with %w. A format with other than simple verbs and flags, such
+// as one with the index of an argument, gives none.
+func wrappedIndexes(format string) []int {
+	var indexes []int
+	arg := 0
+	for {
+		_, after, found := strings.Cut(format, "%")
+		if !found {
+			return indexes
+		}
+		verb := strings.TrimLeft(after, "+-# 0123456789.")
+		if verb == "" || verb[0] == '[' || verb[0] == '*' {
+			return nil
+		}
+		format = verb[1:]
+		if verb[0] == '%' {
+			continue
+		}
+		if verb[0] == 'w' {
+			indexes = append(indexes, arg)
+		}
+		arg++
+	}
+}
+
+// elementAt returns the value that the code assigns to the element of an array, or nil if it does not assign exactly one.
+func elementAt(array *ssa.Alloc, index int) ssa.Value {
+	var found ssa.Value
+	for _, ref := range *array.Referrers() {
+		element, ok := ref.(*ssa.IndexAddr)
+		if !ok {
+			continue
+		}
+		if k, ok := element.Index.(*ssa.Const); !ok || k.Int64() != int64(index) {
+			continue
+		}
+		for _, use := range *element.Referrers() {
+			if store, ok := use.(*ssa.Store); ok && store.Addr == element {
+				if found != nil {
+					return nil
+				}
+				found = store.Val
+			}
+		}
+	}
+	if change, ok := found.(*ssa.ChangeInterface); ok {
+		return change.X
+	}
+	return found
+}
+
+// unwrapped returns the error that a new error contains, such as the field Err of &fs.PathError{Err: err}. It returns nil if the code does not show that the method Unwrap gives this error.
+func unwrapped(boxed *ssa.MakeInterface) ssa.Value {
+	object, ok := boxed.X.(*ssa.Alloc)
+	if load, isLoad := boxed.X.(*ssa.UnOp); isLoad {
+		object, ok = load.X.(*ssa.Alloc)
+	}
+	if !ok {
+		return nil
+	}
+	method := methodOf(boxed, "Unwrap")
+	if method == nil {
+		return nil
+	}
+	name := errorFieldOf(object.Type().(*types.Pointer).Elem())
+	if len(method.Blocks) > 0 {
+		name = ""
+		for _, b := range method.Blocks {
+			if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && b != method.Recover && len(ret.Results) == 1 {
+				at := placeOf(ret.Results[0])
+				if !slices.Contains(method.Params, parameterAt(place{base: at.base})) || name != "" && name != at.field {
+					return nil
+				}
+				name = at.field
+			}
+		}
+	}
+	if name == "" {
+		return nil
+	}
+	values := assignedTo(object, name)
+	if len(values) != 1 || !isError(values[0].Type()) {
+		return nil
+	}
+	return values[0]
+}
+
+// errorFieldOf returns the name of the only field with an error of a struct, or "".
+func errorFieldOf(t types.Type) string {
+	object, ok := t.Underlying().(*types.Struct)
+	if !ok {
+		return ""
+	}
+	name := ""
+	for field := range object.Fields() {
+		if isError(field.Type()) {
+			if name != "" {
+				return ""
+			}
+			name = field.Name()
+		}
+	}
+	return name
+}
+
 // isDifferent reports whether the test surely does not find the error in the package variable.
 func (f *failures) isDifferent(variable *ssa.Global, test errorTest) bool {
 	target := test.variable
 	if test.name != "" {
-		return f.isLibraryError(variable) && errorName(variable) != test.targetName()
+		return f.isLibraryError(variable) && errorName(variable) != "Err"+strings.TrimPrefix(test.name, "Is") // such as os.IsNotExist
 	}
 	if load, ok := test.target.(*ssa.UnOp); ok && target == nil {
 		target, _ = load.X.(*ssa.Global)
@@ -1085,7 +1208,7 @@ func (r *Results) sidesOf(d *draft, test errorTest) (fails, other bool) {
 			return false, false
 		}
 	}
-	fails = r.failures.isOpen(test.err, test, make(map[ssa.Value]bool))
+	fails = test.isNil && r.failures.isOpen(test.err, make(map[ssa.Value]bool))
 	return fails, r.failures.isOther(d, test.err, test, make(map[ssa.Value]bool))
 }
 

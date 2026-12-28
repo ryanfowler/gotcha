@@ -943,7 +943,7 @@ func callOf(v ssa.Value) *ssa.Call {
 func (s *runs) outsideTest(test errorTest, at step) bool {
 	v := s.valueAt(test.err, at)
 	call := callOf(v)
-	return call != nil && s.view.callFails(call) && s.f.canGive(v, test)
+	return test.isNil && call != nil && s.view.callFails(call)
 }
 
 // isOther reports whether the error of the test can also be nil, or an error that the test does not find.
@@ -1535,15 +1535,13 @@ func deferredOnly(closure *ssa.MakeClosure) bool {
 
 // errorTest is a condition that examines an error: err == nil, err == target, errors.Is(err, target), or os.IsNotExist(err).
 type errorTest struct {
-	err    ssa.Value
-	isNil  bool
-	op     token.Token // EQL or NEQ; EQL for a call
-	target ssa.Value   // nil for a function of os
-	name   string      // the function of os
-	exact  bool        // the test does not look into the error
-	// finding is the name of the error in target, for a test that has no value for it; see errorName.
-	finding  string
-	variable *ssa.Global // the package variable of finding, or nil
+	err      ssa.Value
+	isNil    bool
+	op       token.Token // EQL or NEQ; EQL for a call
+	target   ssa.Value   // nil for a function of os
+	name     string      // the function of os
+	exact    bool        // the test does not look into the error
+	variable *ssa.Global // the package variable with the error, for a test that has no value for target; or nil
 }
 
 // isKnown reports whether the target of the test is surely not nil.
