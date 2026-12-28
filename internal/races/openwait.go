@@ -46,8 +46,7 @@ func (c *checker) openWaits(from ssa.Instruction, way *accessStep, steps, again 
 			if c.readsPipe(call, from, steps, again) {
 				return true
 			}
-			objects := make(map[any]bool)
-			objectsOfCall(call.Common(), objects)
+			objects := objectsOf(call.Common())
 			if path := calledPackage(call.Common()); engine.IsStdlibPkg(path) {
 				if len(objects) == 0 && path != "net/http" {
 					return false // it waits for the operating system, and not for a goroutine
@@ -92,9 +91,7 @@ func usesAfter(steps []ssa.Instruction, objects map[any]bool) bool {
 			if _, atEnd := instr.(*ssa.Defer); !ok || !atEnd && !engine.MayPrecede(at, instr, nil) {
 				return false
 			}
-			used := make(map[any]bool)
-			objectsOfCall(call.Common(), used)
-			for object := range used {
+			for object := range objectsOf(call.Common()) {
 				if objects[object] {
 					return true
 				}
@@ -107,47 +104,59 @@ func usesAfter(steps []ssa.Instruction, objects map[any]bool) bool {
 	return false
 }
 
-// objectsOfCall adds the objects that a call gets, and those from which they come. Two ends of a pipe come from the same call. The input
-// of a command comes from the command, and a decoder from its reader.
-func objectsOfCall(call *ssa.CallCommon, out map[any]bool) {
-	args := call.Args
-	if call.IsInvoke() {
-		args = append([]ssa.Value{call.Value}, args...)
-	}
-	for _, arg := range args {
-		if canSynchronize(arg.Type(), nil) {
-			addObjects(arg, out)
-		} else if text, ok := engine.Origin(arg).(*ssa.Call); ok && !isHarmless(arg.Type()) && !out[text] {
-			out[text] = true
-			objectsOfCall(text.Common(), out) // the address of a listener is only a string, but it comes from the listener
+// objectsOf returns the objects that a call gets, and those from which they come. Two ends of a pipe come from the same call. The input of a
+// command comes from the command, and a decoder from its reader.
+func objectsOf(call *ssa.CallCommon) map[any]bool {
+	objects := make(map[any]bool)
+	texts := make(map[*ssa.Call]bool) // a text is not an object, but the address of a listener comes from the listener
+	var visit func(v ssa.Value)
+	ofCall := func(call *ssa.CallCommon) {
+		args := call.Args
+		if call.IsInvoke() {
+			args = append([]ssa.Value{call.Value}, args...)
+		}
+		for _, arg := range args {
+			visit(arg)
 		}
 	}
-}
-
-func addObjects(v ssa.Value, out map[any]bool) {
-	switch v := engine.Origin(v).(type) {
-	case *ssa.MakeInterface:
-		addObjects(v.X, out)
-	case *ssa.ChangeInterface:
-		addObjects(v.X, out)
-	case *ssa.TypeAssert:
-		addObjects(v.X, out)
-	case *ssa.Extract:
-		addObjects(v.Tuple, out)
-	case *ssa.Call:
-		if !out[v] {
-			out[v] = true
-			objectsOfCall(v.Common(), out)
-		}
-	case *ssa.UnOp:
-		if field, ok := v.X.(*ssa.FieldAddr); ok {
-			if key, ok := engine.ResolveFieldKey(field); ok {
-				out[key] = true
+	add := func(v ssa.Value) (from ssa.Value) {
+		switch v := v.(type) {
+		case *ssa.MakeInterface:
+			return v.X
+		case *ssa.ChangeInterface:
+			return v.X
+		case *ssa.TypeAssert:
+			return v.X
+		case *ssa.Extract:
+			return v.Tuple
+		case *ssa.Call:
+			if !objects[v] {
+				objects[v] = true
+				ofCall(v.Common())
 			}
+		case *ssa.UnOp:
+			if field, ok := v.X.(*ssa.FieldAddr); ok {
+				if key, ok := engine.ResolveFieldKey(field); ok {
+					objects[key] = true
+				}
+			}
+		case *ssa.Alloc, *ssa.Parameter, *ssa.FieldAddr:
+			objects[v] = true
 		}
-	case *ssa.Alloc, *ssa.Parameter, *ssa.FieldAddr:
-		out[v] = true
+		return nil
 	}
+	visit = func(arg ssa.Value) {
+		if canSynchronize(arg.Type(), nil) {
+			for v := arg; v != nil; {
+				v = add(engine.Origin(v))
+			}
+		} else if text, ok := engine.Origin(arg).(*ssa.Call); ok && !isHarmless(arg.Type()) && !texts[text] {
+			texts[text] = true
+			ofCall(text.Common())
+		}
+	}
+	ofCall(call)
+	return objects
 }
 
 // readsPipe reports whether wait reads from a pipe of this program and surely gets the data that the speaker sends after its access:

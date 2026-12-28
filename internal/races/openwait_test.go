@@ -198,6 +198,15 @@ func kernel(ch chan int) int {
 	return x
 }
 
+// Both sides use the same text, but a text gives no order.
+func text() int {
+	name := strings.ToLower(os.Getenv("A"))
+	x := 0
+	go func() { x = 1; _, _ = url.Parse(name) }()
+	_, _ = url.Parse(name)
+	return x
+}
+
 // The goroutine writes to a different connection.
 func different(a, b net.Conn) int {
 	x := 0
@@ -260,6 +269,7 @@ func unrelated() int {
 }
 `)
 	want["print"], want["unrelated"] = report.ConfidenceProven, report.ConfidenceProven
+	want["text"] = report.ConfidenceProven
 	want["kernel"], want["different"] = report.ConfidenceProven, report.ConfidenceLikely
 	want["own"], want["elsewhere"], want["goroutine"] = report.ConfidenceLikely, report.ConfidenceLikely, report.ConfidenceLikely
 	dir := analyzertest.WriteFiles(t, map[string]string{
@@ -280,6 +290,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"other"
