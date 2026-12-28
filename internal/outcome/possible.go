@@ -52,7 +52,7 @@ func (r *Results) sourcesFor(fn *ssa.Function) *sources {
 
 // inside returns new sources for a search in code that has the calls.
 func (s *sources) inside(calls *stack) *sources {
-	return &sources{r: s.r, active: make(map[asked]bool), exact: s.exact, now: calls, level: s.level, calls: calls, brief: s.brief}
+	return &sources{r: s.r, active: make(map[asked]bool), exact: s.exact, now: calls, level: s.level, calls: calls, brief: s.brief, ofStore: s.ofStore, asker: s}
 }
 
 // possiblyFails reports whether the call can give an error, if no condition on the way to it tells something about its arguments or about the
@@ -401,6 +401,7 @@ func (s *sources) avoids(from ssa.Instruction, store storeTo, to ssa.Instruction
 // hasWay reports whether a run surely gets from start to an instruction for which end is true, and not to one for which stop is true.
 func (s *sources) hasWay(start Place, end, stop func(ssa.Instruction) bool) bool {
 	if s.level <= 0 {
+		s.setLow()
 		return false
 	}
 	inner := s.inside(s.calls)
@@ -489,6 +490,10 @@ func (s *sources) isFreeText(v ssa.Value, at ssa.Instruction, seen map[ssa.Value
 			if key, ok := engine.ResolveFieldKey(addr); ok && !s.setsOutside(key, x) && !s.r.uses().given[key] && !s.r.uses().isDecoded(key) {
 				return slices.ContainsFunc(s.r.uses().stores[key], func(store *ssa.Store) bool {
 					inner := s.r.sourcesFor(store.Parent())
+					if inner.ofStore = true; s.ofStore {
+						// The conditions around the store can be about the same field: only the first of these searches has its own level.
+						inner.level, inner.asker = s.level, s
+					}
 					return inner.isFreeText(store.Val, store, seen) && inner.passable(store).can == Possible
 				})
 			}

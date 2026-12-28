@@ -62,7 +62,8 @@ type FailureNeed struct {
 	// function around it, -2 is the second one, and so on.
 	Param int
 	Field string // the condition is about this field of the argument, if it is not empty
-	// Method is the method that must fail, for the kind NeedsFailure and an interface. It is empty if it is not known.
+	// Method is the method that must fail, for the kind NeedsFailure and an interface. It is empty if it is not known. For NeedsSuccess, it is
+	// the method that must succeed.
 	Method string
 	Value  string // the constant of the kinds NeedsEqual and NeedsOther, as constant.Value.ExactString gives it
 }
@@ -83,6 +84,8 @@ const (
 	// NeedsData: the argument is a text from outside of the program, such as the content of a file. The function gives an error for
 	// some texts.
 	NeedsData
+	// NeedsSuccess: the argument is a function, or an object with a method, that can give no error. Only a success needs this.
+	NeedsSuccess
 )
 
 // AlwaysFails is the fact that a function never gives a nil error, or that a package variable always has an error. If Params is
@@ -96,8 +99,7 @@ func (a *AlwaysFails) ForAll() bool { return len(a.Params) == 0 && len(a.Nils) =
 func (*AlwaysFails) AFact() {}
 
 // SeldomSucceeds is the fact that a function with an error as its last result does not give nil for all arguments. If Never is true, the
-// code shows no run that gives nil. Else, a run with the needs does. In them, NeedsFailure is about a function, or an object with
-// a method, that must be able to succeed.
+// code shows no run that gives nil. Else, a run with the needs does.
 type SeldomSucceeds struct {
 	Never bool
 	Needs []FailureNeed

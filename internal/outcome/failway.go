@@ -59,7 +59,7 @@ type place struct {
 func (f *failures) ask() *view {
 	v := &view{f: f, outer: true, exact: f.isComplete()}
 	v.allows = func(need facts.FailureNeed) bool {
-		return need.Kind == facts.NeedsUnknown || need.Kind == facts.NeedsOther || need.Kind == facts.NeedsFailure
+		return need.Kind != facts.NeedsEqual && need.Kind != facts.NeedsData
 	}
 	return v
 }
@@ -226,6 +226,8 @@ func (w *view) surelyFulfils(v ssa.Value, need facts.FailureNeed) bool {
 	switch need.Kind {
 	case facts.NeedsFailure:
 		return w.fails(v, need.Field, need.Method)
+	case facts.NeedsSuccess:
+		return w.argumentSucceeds(v, need.Method)
 	case facts.NeedsUnknown:
 		return w.unknown(v, need.Field, make(map[ssa.Value]bool))
 	case facts.NeedsData:

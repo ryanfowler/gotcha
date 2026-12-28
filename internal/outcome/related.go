@@ -355,7 +355,9 @@ func (s *sources) condition(p *relations, cond ssa.Value, holds bool, earlier st
 		known.low = inner.low
 		s.keep(key, known)
 	}
-	s.low = s.low || known.low
+	if known.low {
+		s.setLow()
+	}
 	return known.source
 }
 
