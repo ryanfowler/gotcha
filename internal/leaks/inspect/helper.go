@@ -54,6 +54,7 @@ type helper struct {
 	resource *Resource // nil for an HTTP response
 	pos      token.Pos // where the function gets it, or token.NoPos for another package
 	found    int       // see facts.Helper
+	nothing  bool      // see facts.Helper
 	// connects tells about the connection of the HTTP response. It is nil if the code shows nothing, and for another package.
 	connects *helperConnection
 	context  int // see facts.Helper
@@ -66,7 +67,7 @@ const (
 )
 
 func (h *helper) fact() *facts.Helper {
-	fact := &facts.Helper{Found: h.found, Context: h.context}
+	fact := &facts.Helper{Found: h.found, Nothing: h.nothing, Context: h.context}
 	if h.resource != nil {
 		fact.Resource = h.resource.Name
 	}
@@ -87,7 +88,7 @@ func (c *Checker) HelperOf(fn *ssa.Function) *helper {
 		h = c.findHelper(fn)
 	} else if fact := new(facts.Helper); c.Pass.ImportObjectFact(obj.Origin(), fact) {
 		if r, ok := resourceNamed[fact.Resource]; ok {
-			h = &helper{resource: r, found: fact.Found, context: fact.Context}
+			h = &helper{resource: r, found: fact.Found, nothing: fact.Nothing, context: fact.Context}
 		}
 	}
 	c.Helpers[fn] = h
@@ -127,6 +128,7 @@ func (c *Checker) findHelper(fn *ssa.Function) *helper {
 			continue
 		}
 		found.connects = found.connects.or(h.connects)
+		found.nothing = found.nothing || h.nothing
 		if found.context != h.context {
 			found.context = contextUnknown
 			if found.connects != nil && !slices.Contains(found.connects.doubts, doubtContext) {
@@ -145,6 +147,7 @@ func (c *Checker) findHelper(fn *ssa.Function) *helper {
 		return nil // the close of the database closes the statement, or the caller cannot release the value
 	}
 	found.found = foundResult(fn)
+	found.nothing = found.found == 0 && (found.nothing || returnsNothing(fn))
 	return found
 }
 
@@ -167,6 +170,48 @@ func foundResult(fn *ssa.Function) int {
 		}
 	}
 	return 0
+}
+
+// returnsNothing reports whether a return of fn surely gives no error, and gives nil as its first result or as a choice of it.
+func returnsNothing(fn *ssa.Function) bool {
+	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || b == fn.Recover || !engine.IsNilConst(engine.ReturnedValue(ret, len(ret.Results)-1)) {
+			return false
+		}
+		first := engine.ReturnedValue(ret, 0)
+		choice, ok := first.(*ssa.Phi)
+		return engine.IsNilConst(first) || ok && slices.ContainsFunc(choice.Edges, engine.IsNilConst)
+	})
+}
+
+// CanGetNothing reports whether a, in the function fn, possibly gives nil without an error in each run that has the leak:
+//
+//	f, err := c.OpenLog() // gives nil, nil if c.LogPath is empty
+//	...
+//	if c.LogPath != "" {
+//		defer f.Close()
+//	}
+//
+// The code shows no such relation if it has no condition apart from tests of errors, and gives no constant to the call. A test of the value for
+// nil shows that some run gets one.
+func (c *Checker) CanGetNothing(fn *ssa.Function, a *Acquisition) bool {
+	callee := a.Call.Call.StaticCallee()
+	if callee == nil || a.Value != nil && len(NilCheckEdges(a.Value, true)) > 0 {
+		return false
+	}
+	if h := c.HelperOf(callee); h == nil || !h.nothing {
+		return false
+	}
+	isConst := func(arg ssa.Value) bool { _, ok := arg.(*ssa.Const); return ok }
+	return slices.ContainsFunc(a.Call.Call.Args, isConst) || engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		branch, ok := instr.(*ssa.If)
+		if !ok {
+			return false
+		}
+		compare, ok := branch.Cond.(*ssa.BinOp)
+		return !ok || !IsError(compare.X.Type())
+	})
 }
 
 // NotFoundEdges returns the edges after which the helper that call calls gave nothing.
@@ -243,6 +288,10 @@ func (c *Checker) passedOn(fn *ssa.Function, call *ssa.Call) *helper {
 		return nil
 	}
 	h := &helper{pos: call.Pos()}
+	if callee := call.Call.StaticCallee(); callee != nil {
+		inner := c.HelperOf(callee)
+		h.nothing = inner != nil && inner.nothing
+	}
 	if c.GivesResponse(call) {
 		InspectHTTPResp(fn, a.Value, &a)
 		h.connects = c.connectionIn(&a)

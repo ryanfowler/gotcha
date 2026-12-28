@@ -1136,8 +1136,7 @@
         "file": "daemon/containerd/migration/migration.go",
         "symbol": "(*LayerMigrator).MigrateTocontainerd",
         "code": "ts, err := l.TarStream()",
-        "why": "If content.Writer fails, the function returns and does not close the stream of the layer.",
-        "proven": true
+        "why": "If content.Writer fails, the function returns and does not close the stream of the layer."
       },
       {
         "rule": "resource-leak",

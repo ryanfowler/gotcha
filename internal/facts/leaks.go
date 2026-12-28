@@ -14,6 +14,8 @@ type Helper struct {
 	// Found is the index of the result that is false if the function gives nothing and
 	// no error, or 0.
 	Found int
+	// Nothing is true if a return gives nothing and no error, and no result tells it.
+	Nothing bool
 	// Context tells which context the function uses to get the resource. After its end, the function gives only an error, and
 	// this end also releases a result set or a transaction. It is 0 if there is none, i+1 for the context in the parameter i,
 	// with the receiver, and -1 if the function does not show it.

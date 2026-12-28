@@ -87,6 +87,12 @@ func checkResource(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, r *insp
 		fmt.Sprintf("the %s from %s is not closed if the function returns%s; %s", r.Name, source, where, fix),
 		evidence)
 	if f != nil {
+		if r == inspect.OpenReader {
+			f.Assume("The reader from " + source + " keeps a file, a connection, or a goroutine until Close.")
+		}
+		if c.CanGetNothing(fn, &a) {
+			f.Assume(source + " gives a " + r.Name + " in this run, and not nil without an error.")
+		}
 		for _, doubt := range slices.Concat(a.Assumes, c.Doubts(out.Witness)) {
 			f.Assume(doubt)
 		}
