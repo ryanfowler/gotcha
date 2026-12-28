@@ -119,6 +119,11 @@ var limitedCases = []struct {
 	{`v any`, `_, ok := v.(int); _, ok2 := v.(string)`, `ok && ok2`, false},
 	{`v any`, `if v != nil { return nil }; _, ok := v.(int)`, `ok`, false},
 
+	// An earlier condition decides this one.
+	{`m map[string]int`, `if _, ok := m[s]; !ok { return nil }`, `m == nil`, false},
+	{`on bool`, `var flag atomic.Bool; flag.Store(on); if !flag.Load() { return nil }`, `!on`, false},
+	{``, ``, `strings.Split(s, ",") == nil`, false},
+
 	// Two fields hold values from the same data.
 	{`a int`, `r := ints{a, a + 1}`, `r.from == r.to`, false},
 	{`a uint8`, `r := ints{int(a), int(a) + 1}`, `r.from > r.to`, false},
@@ -162,6 +167,9 @@ var limitedCases = []struct {
 	{`t, u time.Time`, ``, `!t.Before(u)`, true},
 	{`t, u time.Time`, ``, `t.Equal(u)`, true},
 	{`t time.Time`, ``, `t.After(time.Now())`, true},
+	{`m map[string]int`, ``, `m == nil`, true},
+	{`on, quiet bool`, `var flag atomic.Bool; flag.Store(on); if !flag.Load() { return nil }`, `quiet`, true},
+	{``, ``, `len(strings.Split(s, ",")) == 2`, true},
 	// Two fields hold independent values.
 	{`a, b int`, `r := ints{a, b}`, `r.from > r.to`, true},
 	{`a, b int`, `r := &ints{a, b}`, `r.from == r.to`, true},
