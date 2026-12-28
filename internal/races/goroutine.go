@@ -268,11 +268,11 @@ func (c *checker) checkGoroutines(s *summary) {
 				}
 				why := c.racesWithStarter(s, g, x, y)
 				if why == racy {
-					switch c.orderedByLock(s, g, x, y) {
+					switch order, assume := c.orderedByLock(s, g, x, y); order {
 					case sureOrder:
 						why = silentLock
 					case possibleOrder:
-						assumes = []string{fmt.Sprintf("No caller of %s holds a lock that the goroutine takes.", s.fn.Name())}
+						assumes = []string{assume}
 					}
 				}
 				c.meter.pair(x, y, why)
@@ -326,6 +326,9 @@ func (c *checker) checkGoroutines(s *summary) {
 					why := c.racesWithOther(s, g, x, h, y, i == j)
 					c.meter.pair(x, y, why)
 					if why == racy {
+						if lockBetween(g, x, h, y) {
+							assumes = append(assumes, "No goroutine waits for a lock that the other one releases.")
+						}
 						assumeNoWait(nil, x.steps, y.steps, "the other goroutine")
 						assumeNoWait(nil, y.steps, x.steps, "the other goroutine")
 						besideOther(i, j, x, y)
