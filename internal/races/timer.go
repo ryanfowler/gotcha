@@ -1,6 +1,8 @@
 package races
 
 import (
+	"fmt"
+	"go/token"
 	"go/types"
 	"slices"
 	"time"
@@ -64,6 +66,86 @@ func isClockAfterFunc(sig *types.Signature) bool {
 	fn, ok := sig.Params().At(1).Type().Underlying().(*types.Signature)
 	return ok && fn.Params().Len() == 0 && fn.Results().Len() == 0 &&
 		engine.TypeIs(sig.Params().At(0).Type(), "time.Duration")
+}
+
+// openTimers returns the assumption that an access does not wait for a timer that starts only after the access of the other side, or "". A
+// call can start the function of a timer, or the send to its channel:
+//
+//	context.AfterFunc(ctx, func() { close(done) })
+//	go func() {
+//		n = 1
+//		cancel()
+//	}()
+//	<-done
+//	use(n)
+//
+// way and other have the steps to the accesses, and fn is the examined function. This is never a reason for silence, because the call can
+// start another timer.
+func (c *checker) openTimers(fn *ssa.Function, way, other []ssa.Instruction) string {
+	// after reports whether instr can run after the access of the other side, as far as its own function shows this.
+	after := func(instr ssa.Instruction) bool {
+		_, atEnd := instr.(*ssa.Defer)
+		beside := func(step ssa.Instruction) bool { return step.Parent() == instr.Parent() }
+		return atEnd || !slices.ContainsFunc(other, beside) || slices.ContainsFunc(other, func(step ssa.Instruction) bool {
+			return beside(step) && engine.MayPrecede(step, instr, nil)
+		})
+	}
+	if len(other) == 0 || !slices.ContainsFunc(way, func(step ssa.Instruction) bool {
+		return engine.AnyInstr(step.Parent(), func(instr ssa.Instruction) bool {
+			receive, ok := instr.(*ssa.UnOp)
+			_, isSelect := instr.(*ssa.Select)
+			waits := ok && receive.Op == token.ARROW || isSelect || c.orders.of(instr).acquire&(bySignal|byCancel) != 0
+			return waits && engine.Dominates(instr, step) && after(instr)
+		})
+	}) {
+		return ""
+	}
+	onEnd := false // the end of a context starts a function
+	var cancel, reset ssa.Instruction
+	for f := range c.runs(spawn{body: fn}) {
+		// The side that waits does not end its own wait.
+		waiter := f == way[len(way)-1].Parent() && f != other[len(other)-1].Parent()
+		engine.AnyInstr(f, func(instr ssa.Instruction) bool {
+			call, ok := instr.(ssa.CallInstruction)
+			if !ok {
+				return false
+			}
+			common := call.Common()
+			onEnd = onEnd || engine.FuncIs(engine.CalleeOf(common), "context.AfterFunc")
+			switch {
+			case waiter || !after(instr):
+			case isTimerReset(common):
+				reset = firstCall(reset, instr)
+			case common.StaticCallee() == nil && !common.IsInvoke() && c.signalOf(instr).release&byCancel != 0:
+				cancel = firstCall(cancel, instr)
+			}
+			return false
+		})
+	}
+	if onEnd && cancel != nil {
+		reset = cancel
+	}
+	if reset == nil {
+		return ""
+	}
+	return fmt.Sprintf("The other access can run without the call at %s, which possibly ends a wait.", c.at(reset.Pos()))
+}
+
+// firstCall returns the instruction that comes first in the file. a can be nil.
+func firstCall(a, b ssa.Instruction) ssa.Instruction {
+	if a == nil || b.Pos() < a.Pos() {
+		return b
+	}
+	return a
+}
+
+// isTimerReset reports whether call calls Reset of a time.Timer, also through a method value.
+func isTimerReset(call *ssa.CallCommon) bool {
+	m := engine.CalleeOf(call)
+	if bound, ok := engine.Origin(call.Value).(*ssa.MakeClosure); ok && len(bound.Bindings) == 1 {
+		m, _ = bound.Fn.(*ssa.Function).Object().(*types.Func)
+	}
+	return engine.FuncIs(m, "(*time.Timer).Reset")
 }
 
 // isParked reports whether the timer does not fire after the call that makes
