@@ -61,7 +61,7 @@ func (s *sources) wayInto(from, to ssa.Instruction, stop func(ssa.Instruction) b
 		return open, found
 	}
 	if !passed.relates(to.Block()) {
-		return s.disagreement(to.Block()), true
+		return s.disagreement(to.Block(), nil), true
 	}
 	s.needs = nil
 	if fromStart {
@@ -83,7 +83,7 @@ func (s *sources) wayInto(from, to ssa.Instruction, stop func(ssa.Instruction) b
 		},
 	})
 	if open == nil && found {
-		open = s.disagreement(to.Block())
+		open = s.disagreement(to.Block(), nil)
 	}
 	return open, found
 }

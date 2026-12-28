@@ -950,6 +950,48 @@ func (b *Backend) Create(address string) error {
 
 	// The code excludes the run.
 
+	// The only call gives both parameters the same value. The search does not know this if a variable or a function has the condition.
+	{name: "unlocksamevalue", rule: report.RuleMissingUnlock, code: `
+type store struct {
+	mu sync.Mutex
+	n  int
+}
+
+func demo() { os.Setenv("SIZE", "seven77"); s := &store{}; Both(s); Both(s) }
+
+func Both(s *store) { n := len(os.Getenv("SIZE")); s.set(n, n) }
+
+func (s *store) set(low, high int) error {
+	s.mu.Lock()
+	if low == 7 && high == 8 {
+		return errors.New("limits")
+	}
+	s.n = high
+	s.mu.Unlock()
+	return nil
+}
+`},
+	{name: "unlocksamevaluepossible", rule: report.RuleMissingUnlock, shows: "deadlock", code: `
+type store struct {
+	mu sync.Mutex
+	n  int
+}
+
+func demo() { os.Setenv("SIZE", "seven77"); s := &store{}; Both(s); Both(s) }
+
+func Both(s *store) { n := len(os.Getenv("SIZE")); s.set(n, n) }
+
+func (s *store) set(low, high int) error {
+	s.mu.Lock()
+	if low == 7 && high == 7 {
+		return errors.New("limits")
+	}
+	s.n = high
+	s.mu.Unlock()
+	return nil
+}
+`},
+
 	// kubernetes test/e2e/apps/deployment.go:1046: the program validates the text before it stores it.
 	{name: "excludedselector", rule: report.RuleUseAfterError, shows: "", code: `
 type selector struct{ limit time.Duration }

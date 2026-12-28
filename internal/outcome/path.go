@@ -53,7 +53,7 @@ func (s *sources) getsTo(to *ssa.BasicBlock) (can Possibility, open *Open) {
 		m.arrivals[to] = at
 	}
 	if open == nil {
-		open = s.disagreement(to)
+		open = s.disagreement(to, nil)
 	}
 	if open != nil {
 		return Unclear, open
