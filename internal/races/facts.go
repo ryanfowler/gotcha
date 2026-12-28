@@ -129,6 +129,7 @@ func (c *checker) exportFacts() {
 				accesses = accesses[:0]
 				for _, a := range c.certain(s) {
 					if ra, ok := encodeAccess(fn, retObjs, a, s.freeAt(a.at), s.afterAt(a.at)); ok {
+						ra.Claimed = a.claimed.And(c.claims(a.at)).Wait != engine.NoWait
 						if len(accesses) >= maxFactAccesses {
 							rs.TruncatedAccesses = true
 							break
@@ -157,6 +158,7 @@ func (c *checker) exportFacts() {
 							continue
 						}
 						if ra, ok := encodeAccess(fn, retObjs, a, everySignal, 0); ok {
+							ra.Claimed = a.claimed.Wait != engine.NoWait
 							if len(spAccesses) >= maxFactAccesses {
 								rs.TruncatedAccesses = true
 								break
@@ -755,6 +757,9 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 				effect:    ra.Effect,
 				open:      ra.Open || open,
 			}
+			if ra.Claimed {
+				a.claimed = engine.Turn{Wait: engine.MayWait}
+			}
 			if a.maybe {
 				a.steps = &accessStep{}
 			}
@@ -842,7 +847,7 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 				a.enter &= inner.freeAt(origAt)
 				if async {
 					a.bodyAt = origAt
-					a.claimed = c.claims(origAt)
+					a.claimed = a.claimed.And(c.claims(origAt))
 					a.calleeEnter = origEnter
 					a.release |= inner.afterAt(origAt) | channel(rcb.End) | byIdle
 					a.held = a.held.translated(move)
