@@ -24,7 +24,7 @@ var Analyzer = &analysis.Analyzer{
 	Doc:      "finds the functions that can fail for a reason outside of the program, and those that possibly do not return",
 	Requires: []*analysis.Analyzer{engine.Analyzer},
 	FactTypes: []analysis.Fact{
-		new(facts.CanFail), new(facts.AlwaysFails), new(facts.GivesErrors), new(facts.SeldomSucceeds), new(facts.HoldsObject),
+		new(facts.CanFail), new(facts.AlwaysFails), new(facts.SeldomSucceeds), new(facts.HoldsObject),
 		new(facts.ForwardsResponse), new(facts.MayStop), new(facts.NeverFails), new(facts.GivesNeverFailing),
 	},
 	ResultType: reflect.TypeFor[*Results](),
@@ -300,9 +300,10 @@ func (d *draft) errorTestOf(key termKey) (test errorTest, ok bool) {
 	test.op = token.EQL
 	switch key.op {
 	case opIs, opEqual:
-		if test.finding, test.exact = d.errorName(key.b), key.op == opEqual; test.finding == "" {
+		if d.errorName(key.b) == "" {
 			return errorTest{}, false
 		}
+		test.exact = key.op == opEqual
 		test.variable, _ = d.terms[key.b].key.v.(*ssa.Global)
 	case opKind:
 		test.name = key.s
@@ -346,6 +347,19 @@ func (r *Results) errorSides(d *draft, branch *ssa.If, q question) (fails, other
 	}
 	heldFails, heldOther := r.sidesOf(d, held)
 	return fails || heldFails, other || heldOther, otherStep, true
+}
+
+// errorName returns the name of the error that a package variable holds.
+func errorName(variable *ssa.Global) string {
+	return errorNameIn(variable.Pkg.Pkg.Path(), variable.Name())
+}
+
+// errorNameIn is errorName for the variable name of the package with the path.
+func errorNameIn(path, name string) string {
+	if path == "os" || path == "io/fs" || path == "internal/oserror" {
+		return name
+	}
+	return path + "." + name
 }
 
 // errorName returns the name of the error in the package variable t, as errorName does, or "".
@@ -674,7 +688,7 @@ func reaches(from *ssa.BasicBlock, found func(*ssa.BasicBlock) bool) bool {
 func (r *Results) outside(cond ssa.Value, b *ssa.BasicBlock) bool {
 	cond, _ = engine.PeelNot(cond, true)
 	if test, ok := errorTestOf(cond); ok {
-		return r.failures.isOpen(test.err, test, make(map[ssa.Value]bool))
+		return test.isNil && r.failures.isOpen(test.err, make(map[ssa.Value]bool))
 	}
 	switch x := cond.(type) {
 	case *ssa.BinOp:

@@ -119,31 +119,6 @@ type ForwardsResponse struct{ Result int }
 
 func (*ForwardsResponse) AFact() {}
 
-// GivesErrors is the fact that a function can give these errors.
-type GivesErrors struct{ Errors []GivenError }
-
-func (*GivesErrors) AFact() {}
-
-// GivenError is an error with a name, such as io.EOF. If Name is empty, it is the error that a function gets as its parameter Param, or
-// each error of the function that it gets there.
-type GivenError struct {
-	Name  string
-	Param int
-	In    Wrapping
-}
-
-// Wrapping tells which tests find an error. Each kind includes the tests of the next one.
-type Wrapping uint8
-
-const (
-	// NotWrapped: the operator == finds the error.
-	NotWrapped Wrapping = iota
-	// InSystemError: os.IsNotExist and the similar functions find it, as in an *fs.PathError.
-	InSystemError
-	// InOtherError: only errors.Is finds it, as in an error of fmt.Errorf.
-	InOtherError
-)
-
 // NilWithoutError is the fact that a function can give nil as its first result and no error, for a reason that
 // its arguments do not show.
 type NilWithoutError struct{}

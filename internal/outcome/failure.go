@@ -42,7 +42,6 @@ type failures struct {
 	// ways has the ways to a failure of each function that has code.
 	ways   map[*ssa.Function][]facts.FailureWay
 	always map[*ssa.Function]*facts.AlwaysFails
-	given  map[*ssa.Function][]facts.GivenError
 	// successes has the functions with a run that gives no error, and the needs of this run; see success.go.
 	successes   map[*ssa.Function]success
 	called      map[successOfCall]success // for examine; see canSucceed
@@ -89,11 +88,6 @@ func (f *failures) export(pass *analysis.Pass) {
 			pass.ExportObjectFact(obj, &facts.SeldomSucceeds{Never: !known.possible, Needs: known.needs})
 		}
 	}
-	for fn, given := range f.given {
-		if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj && obj.Pkg() == pass.Pkg {
-			pass.ExportObjectFact(obj, &facts.GivesErrors{Errors: exported(given)})
-		}
-	}
 	f.exportObjects()
 	f.exportResponses()
 	for variable := range f.variables {
@@ -101,13 +95,6 @@ func (f *failures) export(pass *analysis.Pass) {
 			pass.ExportObjectFact(obj, &facts.AlwaysFails{})
 		}
 	}
-}
-
-// exported returns the errors that the code of a different package can name.
-func exported(given []facts.GivenError) []facts.GivenError {
-	return slices.DeleteFunc(slices.Clone(given), func(e facts.GivenError) bool {
-		return e.Name != "" && !token.IsExported(e.Name[strings.LastIndex(e.Name, ".")+1:])
-	})
 }
 
 // examine finds the facts about the functions of the package, and about the wrappers and the instances that they call.
@@ -121,7 +108,6 @@ func (f *failures) examine(r *Results) {
 	f.r = r
 	f.ways = make(map[*ssa.Function][]facts.FailureWay)
 	f.always = make(map[*ssa.Function]*facts.AlwaysFails)
-	f.given = make(map[*ssa.Function][]facts.GivenError)
 	f.successes = make(map[*ssa.Function]success)
 	f.called = make(map[successOfCall]success)
 	f.tested = make(map[*ssa.Function]map[place]bool)
@@ -208,7 +194,6 @@ func (f *failures) examine(r *Results) {
 	if callsSystem(r.pass.Pkg.Path()) {
 		for _, member := range r.prog.SSA.Pkg.Members {
 			if fn, ok := member.(*ssa.Function); ok && len(fn.Blocks) == 0 && givesError(fn.Signature) {
-				f.given[fn] = systemErrors(fn)
 				f.ways[fn] = []facts.FailureWay{{}} // a function of the operating system, or of the package syscall
 			}
 		}
@@ -219,10 +204,8 @@ func (f *failures) examine(r *Results) {
 			f.ways[fn] = []facts.FailureWay{{}}
 			return true
 		})
-		again(f.updateGiven)
 		return
 	}
-	again(f.updateGiven)
 	again(f.updateSuccess)
 	f.isSettled = true
 	again(f.updateWays)
@@ -472,34 +455,26 @@ func (r *Results) CanGiveError(call *ssa.CallCommon) bool {
 	return always != nil && (always.ForAll() || getsNil(always, call))
 }
 
-// CanMatch reports whether cond, a test for one given error such as errors.Is(err, io.EOF), finds it in some run. The function that gives
-// err must show that it can give this error: io.ReadAll, for example, never gives io.EOF.
-func (r *Results) CanMatch(cond ssa.Value) bool {
-	cond, _ = engine.PeelNot(cond, true)
-	test, ok := errorTestOf(cond)
-	return ok && r.failures.isOpen(test.err, test, make(map[ssa.Value]bool))
-}
-
-// isOpen reports whether a failure outside of the program can give the error that the test looks for. For a test for nil, this is each error.
-func (f *failures) isOpen(v ssa.Value, test errorTest, seen map[ssa.Value]bool) bool {
+// isOpen reports whether a failure outside of the program can give the error v.
+func (f *failures) isOpen(v ssa.Value, seen map[ssa.Value]bool) bool {
 	if seen[v] {
 		return true // the other values of the phi tell
 	}
 	seen[v] = true
 	v = lastValue(v)
 	if call := callOf(v); call != nil {
-		return f.canFail(&call.Call) && f.canGive(v, test)
+		return f.canFail(&call.Call)
 	}
 	switch x := v.(type) {
 	case *ssa.Phi:
-		return every(x.Edges, func(edge ssa.Value) bool { return f.isOpen(edge, test, seen) })
+		return every(x.Edges, func(edge ssa.Value) bool { return f.isOpen(edge, seen) })
 	case *ssa.UnOp:
 		variable, ok := x.X.(*ssa.Alloc)
 		if !ok || x.Op != token.MUL {
 			return false
 		}
 		values, known := valuesOf(variable)
-		return known && len(values) > 0 && every(values, func(v ssa.Value) bool { return f.isOpen(v, test, seen) })
+		return known && len(values) > 0 && every(values, func(v ssa.Value) bool { return f.isOpen(v, seen) })
 	}
 	return false
 }

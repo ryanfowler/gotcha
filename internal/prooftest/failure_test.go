@@ -486,7 +486,7 @@ if err := get(); os.IsNotExist(err) {
 	return err
 }
 `),
-	failureCase("failsww", occurs, `
+	unproven(failureCase("failsww", occurs, `
 func get() error {
 	_, err := os.Stat("missing")
 	if err != nil {
@@ -498,8 +498,8 @@ func get() error {
 if err := get(); errors.Is(err, os.ErrNotExist) {
 	return err
 }
-`),
-	failureCase("failswsecond", occurs, `
+`)),
+	unproven(failureCase("failswsecond", occurs, `
 func get() error {
 	_, err := os.Stat("missing")
 	if err != nil {
@@ -511,8 +511,8 @@ func get() error {
 if err := get(); errors.Is(err, os.ErrNotExist) {
 	return err
 }
-`),
-	failureCase("failswunwrap", occurs, `
+`)),
+	unproven(failureCase("failswunwrap", occurs, `
 type myErr struct{ inner error }
 
 func (e *myErr) Error() string { return "x" }
@@ -528,8 +528,8 @@ func get() error {
 if err := get(); errors.Is(err, os.ErrNotExist) {
 	return err
 }
-`),
-	failureCase("failswplain", occurs, `
+`)),
+	unproven(failureCase("failswplain", occurs, `
 func get() error {
 	_, err := os.Stat("missing")
 	if err != nil {
@@ -541,7 +541,7 @@ func get() error {
 if err := get(); os.IsNotExist(err) {
 	return err
 }
-`),
+`)),
 	failureCase("failsg2filter", "", `
 func keep(err error) error {
 	if errors.Is(err, os.ErrNotExist) {
@@ -575,7 +575,7 @@ if err := get(); errors.Is(err, os.ErrNotExist) {
 	return err
 }
 `),
-	failureCase("failsg2helperw", occurs, `
+	unproven(failureCase("failsg2helperw", occurs, `
 func wrap(err error) error { return fmt.Errorf("x: %w", err) }
 func get() error {
 	_, err := os.Stat("missing")
@@ -588,7 +588,7 @@ func get() error {
 if err := get(); errors.Is(err, os.ErrNotExist) {
 	return err
 }
-`),
+`)),
 	failureCase("failsg2isown", "", `
 type own struct{ error }
 
@@ -627,13 +627,13 @@ if err := swallow(func() error { return io.EOF }); err == io.EOF {
 	return err
 }
 `),
-	failureCase("failscallbackgives", occurs, `
+	unproven(failureCase("failscallbackgives", occurs, `
 func through(g func() error) error { return g() }
 `, `
 if err := through(func() error { _, err := os.Stat("missing"); return err }); os.IsNotExist(err) {
 	return err
 }
-`),
+`)),
 	failureCase("failse2typeassert", "", `
 func run() error {
 	_, err := os.Stat("missing")
@@ -1386,7 +1386,7 @@ if err := run(); err != nil {
 	return err
 }
 `),
-	failureCase("failsmisafter", occurs, `
+	unproven(failureCase("failsmisafter", occurs, `
 func stat() error { _, err := os.Stat("missing"); return err }
 func wrap() error {
 	if err := stat(); err != nil {
@@ -1408,8 +1408,8 @@ func run() error {
 if err := run(); err != nil {
 	return err
 }
-`),
-	failureCase("failsmisother", occurs, `
+`)),
+	unproven(failureCase("failsmisother", occurs, `
 func stat() error { _, err := os.Stat("missing"); return err }
 func wrap() error {
 	if err := stat(); err != nil {
@@ -1431,7 +1431,7 @@ func run() error {
 if err := run(); err != nil {
 	return err
 }
-`),
+`)),
 	failureCase("failsmnever", "", `
 func stat() error { _, err := os.Stat("missing"); return err }
 func wrap() error {
@@ -3138,7 +3138,7 @@ func run() (err error) {
 	return namer(nil).name()
 }
 `, "run()"),
-	nilCase("sparserend", occurs, `
+	unproven(nilCase("sparserend", occurs, `
 type parser struct {
 	left []string
 }
@@ -3169,7 +3169,7 @@ func run() error {
 		}
 	}
 }
-`, "run()"),
+`, "run()")),
 	nilCase("sparsernoend", "", `
 type parser struct {
 	left []string
@@ -3202,7 +3202,7 @@ func run() error {
 	}
 }
 `, "run()"),
-	nilCase("sreadend", occurs, `
+	unproven(nilCase("sreadend", occurs, `
 func run(r io.Reader) error {
 	buf := make([]byte, 8)
 	for {
@@ -3215,7 +3215,7 @@ func run(r io.Reader) error {
 		}
 	}
 }
-`, "run(strings.NewReader(name))"),
+`, "run(strings.NewReader(name))")),
 	nilCase("sreadendfails", "", `
 func run(r io.Reader) error {
 	buf := make([]byte, 8)

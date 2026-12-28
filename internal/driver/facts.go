@@ -93,8 +93,6 @@ func copyKnownFact(dst, src analysis.Fact) bool {
 		*d = *src.(*facts.ForwardsResponse)
 	case *facts.HoldsObject:
 		*d = *src.(*facts.HoldsObject)
-	case *facts.GivesErrors:
-		*d = *src.(*facts.GivesErrors)
 	case *facts.MayStop:
 		*d = *src.(*facts.MayStop)
 	case *facts.NilWithoutError:
