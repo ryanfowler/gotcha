@@ -409,6 +409,8 @@ const (
 	maxMethodDepth = 4
 )
 
+const doubtCloseRead = "The peer keeps the connection open, and the context of CloseRead does not end: CloseRead closes the connection after each of them."
+
 type helperEffect int
 
 const (
@@ -602,7 +604,8 @@ func (u *resourceUses) visitField(fa *ssa.FieldAddr, own bool) {
 	}
 	u.seen[fa] = true
 	fv, ok := engine.FieldVar(fa)
-	embedded := ok && fv.Embedded()
+	// (*smtp.Client).Close only closes the field Text.
+	embedded := ok && (fv.Embedded() || fv.Name() == "Text" && engine.PointsTo(fa.X.Type(), "net/smtp.Client"))
 	if ok && u.Resource == gormTransaction && fv.Name() == "Error" {
 		if configuredFrom(fa.X) == u.acquisition.Value { // the error of Begin, and not that of a later query
 			for _, ref := range *fa.Referrers() {
@@ -700,6 +703,17 @@ func (u *resourceUses) call(x *ssa.Call, v ssa.Value, own bool) {
 		case own && u.endedBy(x, name):
 		case own && u.Resource == gormTransaction && types.Identical(x.Type(), v.Type()):
 			u.visit(x, true) // tx.Where(...) also has the methods Commit and Rollback
+		case own && engine.SSAFuncIs(callee, "(*database/sql.Conn).Raw"):
+			if !onlyGivesNil(x.Call.Args[1]) {
+				u.acquisition.assumeOnce(doubtRaw)
+			}
+		case own && u.Resource == WebsocketConn && name == "CloseRead":
+			// This starts a goroutine that closes the connection after the end of the context, or if the peer closes it.
+			if ctx, ok := engine.Origin(x.Call.Args[1]).(*ssa.Call); ok && engine.SSAFuncIs(ctx.Call.StaticCallee(), "(*net/http.Request).Context") {
+				u.acquisition.AddRelease(x, u.activePhi)
+			} else {
+				u.acquisition.assumeOnce(doubtCloseRead)
+			}
 		case own && name == "FS":
 			u.visit(x, false)
 		case own && u.Resource == zipReader && name == "Open":
@@ -811,6 +825,9 @@ func (u *resourceUses) classifyHelperCall(callee *ssa.Function, call *ssa.Call, 
 			inMethod:    u.inMethod || i == 0 && callee.Signature.Recv() != nil,
 		}
 		subUses.visit(param, true)
+		for _, doubt := range subAcq.Assumes {
+			u.acquisition.assumeOnce(doubt)
+		}
 		releases := len(subAcq.Releases) > 0 || subUses.implicitRelease
 		// A function that only returns v does not keep it if the caller ignores the result.
 		returned := len(subAcq.Transfers) > 0 && (releases || len(*call.Referrers()) > 0)
