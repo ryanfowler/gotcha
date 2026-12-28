@@ -312,8 +312,9 @@ func TestApplyFixesConcurrent(t *testing.T) {
 		file := writeSource(t, t.TempDir(), "a.go", src)
 		var applied atomic.Int32
 		var wg sync.WaitGroup
+		// All analyses end before the first fix.
+		findings := analyzed(t, Finding{Fixes: []SuggestedFix{{Edits: []TextEdit{{File: file, Start: at, End: at, NewText: "1"}}}}})
 		for range 4 {
-			findings := analyzed(t, Finding{Fixes: []SuggestedFix{{Edits: []TextEdit{{File: file, Start: at, End: at, NewText: "1"}}}}})
 			wg.Go(func() {
 				res, err := ApplyFixes(findings)
 				if err != nil || res.Applied == 0 && len(res.Skipped) != 1 {
