@@ -53,7 +53,8 @@ func (u Callers) Object(v ssa.Value) any {
 		case *ssa.Global:
 			return x
 		case *ssa.Alloc:
-			if field := keptIn(x); field != nil {
+			if addr := keptIn(x); addr != nil {
+				field, _ := engine.FieldVar(addr)
 				return field
 			}
 			return x
@@ -66,7 +67,8 @@ func (u Callers) Object(v ssa.Value) any {
 				return nil
 			}
 		case *ssa.Call:
-			if field := keptIn(x); field != nil {
+			if addr := keptIn(x); addr != nil {
+				field, _ := engine.FieldVar(addr)
 				return field
 			}
 			result := onlyResult(x, 0)
@@ -81,13 +83,13 @@ func (u Callers) Object(v ssa.Value) any {
 	return nil
 }
 
-// keptIn returns the field that keeps a pointer to the new object, or nil.
-func keptIn(object ssa.Value) *types.Var {
+// keptIn returns the address of the field that keeps a pointer to the new object, or nil.
+func keptIn(object ssa.Value) *ssa.FieldAddr {
 	for _, ref := range *object.Referrers() {
 		if store, ok := ref.(*ssa.Store); ok && store.Val == object {
 			if addr, ok := store.Addr.(*ssa.FieldAddr); ok {
-				if field, ok := engine.FieldVar(addr); ok {
-					return field
+				if _, ok := engine.FieldVar(addr); ok {
+					return addr
 				}
 			}
 		}
@@ -133,6 +135,91 @@ func (u Callers) Goroutine(fn *ssa.Function) *ssa.Function {
 		fn = call.Parent()
 	}
 	return fn
+}
+
+// Outward returns call, and then the only call of each function around it in the same goroutine.
+func (u Callers) Outward(call ssa.CallInstruction) []ssa.CallInstruction {
+	calls := []ssa.CallInstruction{call}
+	for range engine.MaxSteps {
+		if call = u.SoleUse(call.Parent()); call == nil || IsGo(call) {
+			break
+		}
+		calls = append(calls, call)
+	}
+	return calls
+}
+
+// FromOutside reports whether other packages can run the first of calls, a result of Outward, for an object that they have. v is a field of
+// this object, or a package variable. last is the index of the call that is in the function with an exported name.
+func (u Callers) FromOutside(calls []ssa.CallInstruction, v ssa.Value) (last int, ok bool) {
+	last = slices.IndexFunc(calls, func(call ssa.CallInstruction) bool {
+		fn := call.Parent()
+		return fn.Object() != nil && fn.Object().Exported() && fn.Pkg != nil && fn.Pkg.Pkg.Name() != "main"
+	})
+	if last < 0 {
+		return 0, false
+	}
+	entry := calls[last].Parent()
+	switch owner := u.ownerOf(v, entry).(type) {
+	case *ssa.Global:
+		return last, true
+	case *ssa.Parameter:
+		return last, owner.Parent() == entry
+	case *ssa.Alloc:
+		return last, slices.ContainsFunc(*owner.Referrers(), func(ref ssa.Instruction) bool {
+			ret, ok := ref.(*ssa.Return) // a new object for the caller
+			return ok && ret.Parent() == entry
+		})
+	}
+	return 0, false
+}
+
+// SameOwner reports whether v and other, which are loads of one field, surely have the field of one object.
+func (u Callers) SameOwner(v, other ssa.Value) bool {
+	a, b := u.ownerOf(v, nil), u.ownerOf(other, nil)
+	if a == nil || b == nil {
+		return false
+	}
+	object := u.Object(a)
+	_, isField := object.(*types.Var)
+	return object != nil && !isField && object == u.Object(b)
+}
+
+// ownerOf returns the object that has v in a field, or the package variable v. It follows the object to the function entry, or to the
+// outermost one if entry is nil. The result is nil if the code does not show the object.
+func (u Callers) ownerOf(v ssa.Value, entry *ssa.Function) ssa.Value {
+	isField := false
+	for range engine.MaxSteps {
+		v = engine.Origin(v)
+		if load, ok := v.(*ssa.UnOp); ok {
+			v = load.X
+		}
+		switch x := v.(type) {
+		case *ssa.Global:
+			return x
+		case *ssa.FieldAddr:
+			if isField {
+				return nil // a part of an object that a field keeps
+			}
+			isField, v = true, x.X
+			continue
+		case *ssa.Parameter:
+			if arg := u.argument(x); arg != nil && x.Parent() != entry {
+				v = arg
+				continue
+			}
+		case *ssa.Call, *ssa.Alloc:
+			if addr := keptIn(v); addr != nil && !isField {
+				isField, v = true, addr.X
+				continue
+			}
+		}
+		if !isField {
+			return nil
+		}
+		return v
+	}
+	return nil
 }
 
 // SoleUse returns the call of fn, if this is the only use of fn in the package.
