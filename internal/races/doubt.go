@@ -350,6 +350,8 @@ func (d *doubt) text(c *checker) string {
 		return "Two calls of the function work with the same object at the same time."
 	case otherState:
 		return "The fields that the conditions examine have the necessary values at the same time."
+	case samePointer:
+		return "The field that leads to the memory has the same pointer at both accesses."
 	case waitsFirst:
 		return "The code does not wait for the other access before this one."
 	}
