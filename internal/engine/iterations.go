@@ -152,24 +152,35 @@ func limitOf(test *ssa.BasicBlock, instr ssa.Instruction, hdr *ssa.BasicBlock, b
 	default:
 		return Unlimited
 	}
-	if n > 0 {
-		if step > 0 {
-			maxDist := uint64(math.MaxInt64) - uint64(first)
-			if uint64(n) > maxDist/uint64(step) {
-				return Unlimited
-			}
-		} else {
-			minInt := int64(math.MinInt64)
-			maxDist := uint64(first) - uint64(minInt)
-			if uint64(n) > maxDist/(uint64(0)-uint64(step)) {
-				return Unlimited
-			}
-		}
+	// The counter must stay in its type: 250 + 10 is 4 for a uint8, and the loop continues.
+	lowest, highest := limitsOf(compare.X.Type())
+	if first < lowest || first > highest ||
+		step > 0 && uint64(n) > (uint64(highest)-uint64(first))/uint64(step) ||
+		step < 0 && uint64(n) > (uint64(first)-uint64(lowest))/(uint64(0)-uint64(step)) {
+		return Unlimited
 	}
 	if instr.Block().Dominates(test) {
 		n++ // instr runs before the first test
 	}
 	return int(min(n, Unlimited))
+}
+
+// smallSizes has the sizes of a computer on which int, uint, and uintptr have 32 bits.
+var smallSizes = types.SizesFor("gc", "386")
+
+// limitsOf returns the smallest and the largest value of an integer type that an int64 can contain. The program can run on a computer
+// with 32 bits. For another type, there is no value: lowest is larger than highest.
+func limitsOf(t types.Type) (lowest, highest int64) {
+	basic, ok := t.Underlying().(*types.Basic)
+	if !ok || basic.Info()&types.IsInteger == 0 {
+		return 0, -1
+	}
+	bits := 8 * smallSizes.Sizeof(basic)
+	if basic.Info()&types.IsUnsigned != 0 {
+		return 0, math.MaxInt64 >> max(63-bits, 0)
+	}
+	highest = math.MaxInt64 >> (64 - bits)
+	return -highest - 1, highest
 }
 
 // entriesOf returns the number of entries of the map literal that a range statement reads, or
