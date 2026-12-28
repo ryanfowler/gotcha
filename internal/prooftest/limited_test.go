@@ -119,6 +119,22 @@ var limitedCases = []struct {
 	{`v any`, `_, ok := v.(int); _, ok2 := v.(string)`, `ok && ok2`, false},
 	{`v any`, `if v != nil { return nil }; _, ok := v.(int)`, `ok`, false},
 
+	// Two fields hold values from the same data.
+	{`a int`, `r := ints{a, a + 1}`, `r.from == r.to`, false},
+	{`a uint8`, `r := ints{int(a), int(a) + 1}`, `r.from > r.to`, false},
+	{`a uint8`, `r := &ints{int(a), int(a) + 1}`, `r.from > r.to`, false},
+	{`a uint8`, `r := makeInts(int(a))`, `r.from > r.to`, false},
+	{`a uint8`, `r := ints{int(a), int(a) + 1}`, `r.isWrong()`, false},
+	{`a uint8`, `var r ints; r.set(int(a))`, `r.from > r.to`, false},
+	{`a uint8`, `q := ints{int(a), int(a) + 1}; r := q`, `r.from > r.to`, false},
+	{`a uint8`, `r := ints{int(a), int(a) + 1}`, `func(a, b int) bool { return a > b }(r.from, r.to)`, false},
+	{`a time.Time`, `r := times{a, a.Add(time.Hour)}`, `r.from.After(r.to)`, false},
+	{`a time.Time`, `r := times{a, a}`, `r.from.After(r.to)`, false},
+	{`a time.Time`, `r := &times{a, a.Add(time.Hour)}`, `r.from.After(r.to)`, false},
+	{`a time.Time`, `var r times; r.from = a; r.to = r.from.Add(time.Hour)`, `r.from.After(r.to)`, false},
+	{`a time.Time`, `r := times{from: a}`, `r.from.After(a.Add(time.Hour))`, false},
+	{`a time.Time`, `r := makeTimes(a)`, `r.from.After(r.to)`, false},
+
 	// The other package selects the value of the field, because the code of this package makes the object.
 	{``, `t := time.NewTimer(time.Second)`, `t.C == nil`, false},
 	{``, `t := time.NewTicker(time.Second)`, `t.C == nil`, false},
@@ -139,6 +155,12 @@ var limitedCases = []struct {
 	{`t, u time.Time`, ``, `!t.Before(u)`, true},
 	{`t, u time.Time`, ``, `t.Equal(u)`, true},
 	{`t time.Time`, ``, `t.After(time.Now())`, true},
+	// Two fields hold independent values.
+	{`a, b int`, `r := ints{a, b}`, `r.from > r.to`, true},
+	{`a, b int`, `r := &ints{a, b}`, `r.from == r.to`, true},
+	{`a, b int`, `r := ints{a, b}`, `r.isWrong()`, true},
+	{`a, b time.Time`, `r := times{a, b}`, `r.from.After(r.to)`, true},
+	{`a, b time.Time`, `r := &times{a, b}`, `r.from.Before(r.to)`, true},
 	// This is the first use of the object.
 	{`m map[string]int`, `_, ok := m[s]`, `ok`, true},
 	{`m map[string]int`, `_, ok := m[s]`, `!ok`, true},
@@ -222,6 +244,18 @@ type box struct{ at time.Time }
 func (b *box) isEarly() bool { return time.Now().Before(b.at) }
 
 func isEarly(t time.Time) bool { return time.Now().Before(t) }
+
+type ints struct{ from, to int }
+
+func makeInts(a int) *ints { return &ints{a, a + 1} }
+
+func (r *ints) set(a int) { r.from, r.to = a, a+1 }
+
+func (r ints) isWrong() bool { return r.from > r.to }
+
+type times struct{ from, to time.Time }
+
+func makeTimes(a time.Time) times { return times{a, a.Add(time.Hour)} }
 
 func done(err error) {
 	if err == nil {

@@ -753,10 +753,7 @@ func (s *sources) comparison(x *ssa.BinOp, holds bool) source {
 // areFree reports whether a and b can be equal, or different in each way: something outside of the package selects one of them, and the code
 // does not calculate it from the same data as the other one.
 func (s *sources) areFree(a, b ssa.Value) bool {
-	depends := share(s.originsOf(a), s.originsOf(b))
-	if s.exact {
-		depends = !examinesElement(a, b) && share(s.rootsOf(a, s.calls), s.rootsOf(b, s.calls))
-	}
+	depends := !(s.exact && examinesElement(a, b)) && share(s.rootsOf(a, s.calls), s.rootsOf(b, s.calls))
 	return !depends && !isUsedBefore(a) && !isUsedBefore(b) && !sameExpression(a, b) && !share(tuplesOf(a), tuplesOf(b)) &&
 		s.withText(eachText, func() bool { return s.outside(a) || s.outside(b) })
 }
