@@ -337,7 +337,6 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 		if n.ownFacts, cached = r.cache.facts(n); !cached {
 			return false
 		}
-		analyzers = nil
 		if n.needed && !r.cache.hasEdited(n) {
 			imports := make(map[string]*types.Package, len(n.transDeps)+1)
 			imports["unsafe"] = types.Unsafe
@@ -368,6 +367,9 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 		if tryLoadCache() {
 			return true, nil
 		}
+	}
+	if cached { // the last call found the facts: another process can remove them between the calls
+		analyzers = nil
 	}
 
 	checked, err := r.check(n, cached, len(analyzers) > 0)

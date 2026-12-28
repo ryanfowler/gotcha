@@ -30,8 +30,9 @@ import (
 )
 
 const (
-	factsFileMagic = "GTFA"
-	typesFileMagic = "GTTY"
+	factsFileMagic  = "GTFA"
+	typesFileMagic  = "GTTY"
+	resultFileMagic = "GTRE"
 )
 
 // tempPrefix starts the name of a file that is not complete.
@@ -668,13 +669,13 @@ func (c *diskCache) typesPath(key string) string {
 	return filepath.Join(c.dir, key[:2], key+".types")
 }
 
-// getFacts reads and validates a framed .facts cache file (4-byte magic +
-// 32-byte SHA-256 checksum + payload). Missing, truncated, zero-length, or
-// corrupted files are treated as cache misses so the package is re-analyzed.
 func (c *diskCache) getFacts(key string) ([]byte, bool) {
 	return c.getFramed(c.factsPath(key), factsFileMagic)
 }
 
+// getFramed reads and validates a cache file (4-byte magic + 32-byte SHA-256
+// checksum + payload). Missing, truncated, zero-length, or corrupted files are
+// treated as cache misses so the package is re-analyzed.
 func (c *diskCache) getFramed(path, magic string) ([]byte, bool) {
 	raw, err := os.ReadFile(path)
 	headerLen := len(magic) + sha256.Size
@@ -711,8 +712,8 @@ func (c *diskCache) entryPath(key string) string {
 
 // get reads the results of a root package.
 func (c *diskCache) get(key string) (res pkgResult, ok bool) {
-	data, err := os.ReadFile(c.entryPath(key))
-	if err != nil {
+	data, ok := c.getFramed(c.entryPath(key), resultFileMagic)
+	if !ok {
 		return pkgResult{}, false
 	}
 	if err := json.Unmarshal(data, &res); err != nil {
@@ -726,7 +727,7 @@ func (c *diskCache) put(key string, res pkgResult) {
 	if err != nil {
 		return
 	}
-	writeAtomicFile(c.entryPath(key), data)
+	c.putFramed(c.entryPath(key), resultFileMagic, data)
 }
 
 func writeAtomicFile(path string, data []byte) {
