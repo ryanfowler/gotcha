@@ -298,6 +298,7 @@ type cacheState struct {
 	// behind such a pointer is not the same memory at two times.
 	reassigned        map[engine.FieldKey]bool
 	reassignedGlobals map[*ssa.Global]bool
+	replaced          map[engine.FieldKey][]*ssa.Store // the stores to private objects; see doubtOfPointer
 	// looseGlobals and looseFields are filled by findLooseCells.
 	looseGlobals map[*ssa.Global]bool
 	looseFields  map[engine.FieldKey]bool
@@ -344,6 +345,7 @@ type reportState struct {
 func (c *checker) findReassigned() {
 	c.reassigned = make(map[engine.FieldKey]bool)
 	c.reassignedGlobals = make(map[*ssa.Global]bool)
+	c.replaced = make(map[engine.FieldKey][]*ssa.Store)
 	for _, fn := range c.prog.Funcs {
 		// A store to a new object is construction. Package lockset also
 		// knows the objects that a constructor helper gets.
@@ -376,7 +378,9 @@ func (c *checker) findReassigned() {
 							}
 						}
 					}
-					if !private[addr] && !fresh.Private(addr, store) {
+					if private[addr] || fresh.Private(addr, store) {
+						c.replaced[key] = append(c.replaced[key], store)
+					} else {
 						c.reassigned[key] = true
 					}
 				case *ssa.Global:

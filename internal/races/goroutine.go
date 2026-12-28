@@ -107,9 +107,15 @@ func (c *checker) checkGoroutines(s *summary) {
 				return
 			}
 			own := &accessStep{at: y.step(), loc: y.loc} // the function itself makes the access y
+			startY := own
 			if h != nil {
-				own = nil
+				own, startY = nil, h.steps(y.loc)
 			}
+			pointer, same := c.doubtOfPointer(append(wayOf(g.steps(y.loc)), wayOf(x.steps)...), append(wayOf(startY), wayOf(y.steps)...))
+			if !same {
+				return
+			}
+			doubts = append(doubts, pointer)
 			doubts = append(doubts, c.doubtOfState(s.fn, g.how.onEvent(), g.steps(y.loc), h.steps(y.loc), own, x.steps, y.steps))
 		}
 		done.add(x)
