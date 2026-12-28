@@ -89,8 +89,7 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 		s.MarkFiles(pkg.CompiledGoFiles)
 	}
 
-	var res results
-	var r *run
+	r := &run{} // without packages
 	if len(l.good) > 0 {
 		o.Progress.Stage("analyzing packages")
 		c := openCache(o.CacheDir, s, tags, start)
@@ -98,26 +97,12 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 			return nil, nil, err
 		}
 		c.prune(time.Now())
-		res = r.results()
 	}
-
-	complete := len(l.bad)+len(res.broken) == 0
-	settled := s.Finish(res.findings, res.summaries, complete)
-	for range maxRounds {
-		asked := s.Undecided(settled, res.findings, res.summaries, complete)
-		if len(asked) == 0 {
-			break
-		}
-		if isNew, err := r.decide(ctx, asked); err != nil {
-			return nil, nil, err
-		} else if !isNew {
-			break
-		}
-		res = r.results()
-		complete = len(l.bad)+len(res.broken) == 0 // the new analysis can fail
-		settled = s.Finish(res.findings, res.summaries, complete)
+	settled, res, err := r.settle(ctx, s, len(l.bad) == 0)
+	if err != nil {
+		return nil, nil, err
 	}
-	if !complete {
+	if len(l.bad)+len(res.broken) > 0 {
 		msgs := res.errors
 		if text := loadErrors(l.all); text != "" {
 			msgs = append([]string{text}, msgs...)
@@ -143,8 +128,35 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 	return rep, broken, nil
 }
 
-// maxRounds is the number of times that Run decides the doubts of its findings. The answers can show other runs with other doubts.
+// maxRounds is the number of times that settle decides the doubts of its findings. The answers can show other runs with other doubts.
 const maxRounds = 8
+
+// settle returns the findings of the complete program, and the results of the packages from
+// which they come. If hasAll is false, some packages of the program are not in the run.
+func (r *run) settle(ctx context.Context, s *suite.Suite, hasAll bool) (settled []report.Finding, res results, err error) {
+	for round := 0; ; round++ {
+		res = r.results()
+		complete := hasAll && len(res.broken) == 0 // the analysis of decide can fail
+		var asked map[string]bool
+		err := guard(func() error {
+			settled = s.Finish(res.findings, res.summaries, complete)
+			if round < maxRounds {
+				asked = s.Undecided(settled, res.findings, res.summaries, complete)
+			}
+			return nil
+		})
+		if err != nil {
+			// The defect is not in one package, thus no part of the report is certain.
+			return nil, res, fmt.Errorf("internal error of gotcha in the analysis of the complete program: %w", err)
+		}
+		if len(asked) == 0 {
+			return settled, res, nil
+		}
+		if isNew, err := r.decide(ctx, asked); err != nil || !isNew {
+			return settled, res, err
+		}
+	}
+}
 
 // results has the results of the packages without errors, and the names and the
 // errors of the others. An error of a dependency is there only one time.

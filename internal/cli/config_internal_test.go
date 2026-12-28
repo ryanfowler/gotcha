@@ -65,6 +65,7 @@ func TestCachePath(t *testing.T) {
 		{`{}`, "", []string{"--cache=false"}, ""},
 		{`{}`, "/env", []string{"--cache=false"}, ""},
 		{`{}`, "", []string{"--cache-dir=off"}, ""},
+		{`{}`, "", []string{"--cache=false", "--cache-dir=/flag"}, ""},
 		{`{}`, "off", []string{"--cache"}, standard},
 		{`{}`, "on", []string{"--explain=a.go:1"}, ""},
 		{`{}`, "on", []string{"--explain-race=a.go:1"}, ""},

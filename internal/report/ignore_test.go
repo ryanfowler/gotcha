@@ -68,3 +68,20 @@ func f() {
 		}
 	}
 }
+
+// The lines of a different file that a //line directive names are not lines of code of this one.
+func TestIgnoreWithLineDirective(t *testing.T) {
+	const src = "package p\n\nfunc f() {\n\t//gotcha:ignore goroutine-race the reason\n\tg()\n\tg() //gotcha:ignore goroutine-race the reason\n\tg()\n}\n\n//line gen.y:4\nfunc g() {}\n"
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "/src/p/p.go", src, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ignores IgnoreSet
+	ignores.AddFiles(fset, []*ast.File{file})
+	for line, want := range map[int]bool{4: false, 5: true, 6: true, 7: false} {
+		if got := ignores.Matches("/src/p/p.go", line, RuleGoroutineRace); got != want {
+			t.Errorf("line %d: ignored = %v, want %v", line, got, want)
+		}
+	}
+}

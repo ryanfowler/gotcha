@@ -80,7 +80,7 @@ func gitChangedFiles(workDir, diffBase string, warn func(format string, args ...
 		compareRef = mb
 	}
 
-	diffOut, err := runGit(top, "diff", "--no-relative", "--name-only", "-z", compareRef, "--")
+	out, err := changedSince(top, compareRef)
 	if err != nil {
 		return nil, fmt.Errorf("diff-base %q: %w", diffBase, err)
 	}
@@ -88,19 +88,55 @@ func gitChangedFiles(workDir, diffBase string, warn func(format string, args ...
 	if mbErr != nil {
 		warn("--diff-base: found no merge base of %q and HEAD (%v); the report can include files that changed only on %q. In a shallow clone, fetch more of the history", diffBase, mbErr, diffBase)
 	}
-	untrackedOut, err := runGit(top, "ls-files", "--others", "--exclude-standard", "-z")
-	if err != nil {
-		return nil, fmt.Errorf("diff-base: %w", err)
-	}
+	return out, nil
+}
 
-	var out []string
-	for _, buf := range [][]byte{diffOut, untrackedOut} {
-		for part := range bytes.SplitSeq(buf, []byte{0}) {
-			if len(part) == 0 {
-				continue
-			}
-			out = append(out, filepath.Join(top, filepath.FromSlash(string(part))))
+// changedSince returns the absolute paths of the files in the repository top, and in the
+// repositories below it, that are different from the revision rev or untracked. If rev is
+// empty, it returns all files.
+func changedSince(top, rev string) ([]string, error) {
+	// Git gives only the directory of a repository in this one, such as a submodule.
+	args := []string{"--others", "--exclude-standard", "-z"}
+	var changed []byte
+	if rev == "" {
+		args = append(args, "--cached")
+	} else {
+		var err error
+		if changed, err = runGit(top, "diff", "--no-relative", "--name-only", "--ignore-submodules=none", "-z", rev, "--"); err != nil {
+			return nil, err
 		}
+	}
+	listed, err := runGit(top, "ls-files", args...)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for name := range strings.SplitSeq(string(changed)+string(listed), "\x00") {
+		if name == "" {
+			continue
+		}
+		path := filepath.Join(top, filepath.FromSlash(name))
+		if info, err := os.Lstat(path); err != nil || !info.IsDir() {
+			out = append(out, path)
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(path, ".git")); err != nil {
+			continue // a submodule without files
+		}
+		commit := "" // for a new repository
+		if rev != "" {
+			if data, err := runGit(top, "rev-parse", "--verify", "--quiet", rev+":"+strings.TrimSuffix(name, "/")); err == nil {
+				commit = strings.TrimSpace(string(data))
+			}
+		}
+		files, err := changedSince(path, commit)
+		if err != nil && commit != "" { // the repository does not have the old commit
+			files, err = changedSince(path, "")
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, files...)
 	}
 	return out, nil
 }

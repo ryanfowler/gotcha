@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -255,4 +256,50 @@ func Bad%s(s string) byte {
 	if status, _, errOut := clitest.Run(t, "--diff-base=--help", "."); status != cli.ExitError || errOut == "" {
 		t.Errorf("flag-like diff-base: status=%d err=%q", status, errOut)
 	}
+}
+
+// Git gives only the directory of a submodule. Only its changed files count.
+func TestDiffBaseSubmodule(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	git := func(dir string, args ...string) {
+		t.Helper()
+		clitest.Git(t, dir, append([]string{"-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always"}, args...)...)
+	}
+	const good = "package lib\n\nimport \"strings\"\n\nfunc F(s string) string { return strings.ToLower(s) }\n"
+	bad := func(name string) string {
+		return "package lib\n\nimport \"strings\"\n\nfunc " + name + "(s string) string { return strings.TrimRight(s, \".json\") }\n"
+	}
+	lib := t.TempDir()
+	clitest.Write(t, filepath.Join(lib, "l.go"), good)
+	clitest.Write(t, filepath.Join(lib, "same.go"), bad("Same"))
+	git(lib, "init", "-q")
+	git(lib, "add", ".")
+	git(lib, "commit", "-qm", "a")
+
+	dir := clitest.Module(t, map[string]string{"a.go": "package demo\n"})
+	git(dir, "init", "-q")
+	git(dir, "add", ".")
+	git(dir, "commit", "-qm", "without the submodule")
+	git(dir, "submodule", "-q", "add", lib, "lib")
+	git(dir, "commit", "-qm", "with the submodule")
+	check := func(state, base string, want ...string) {
+		t.Helper()
+		_, out, errOut := clitest.Run(t, "--enable=trim-cutset", "--diff-base="+base, "./...")
+		for _, file := range []string{"l.go", "same.go", "new.go"} {
+			if got := strings.Contains(out, filepath.Join("lib", file)+":"); got != slices.Contains(want, file) {
+				t.Errorf("%s: finding in %s = %v; output:\n%s%s", state, file, got, out, errOut)
+			}
+		}
+	}
+	check("no change", "HEAD")
+	check("new submodule", "HEAD~1", "same.go")
+	clitest.Write(t, filepath.Join(dir, "lib", "new.go"), bad("New"))
+	check("untracked file", "HEAD", "new.go")
+	clitest.Write(t, filepath.Join(dir, "lib", "l.go"), bad("F"))
+	check("changed file", "HEAD", "l.go", "new.go")
+	git(filepath.Join(dir, "lib"), "add", ".")
+	git(filepath.Join(dir, "lib"), "commit", "-qm", "b")
+	check("new commit", "HEAD", "l.go", "new.go")
 }

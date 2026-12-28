@@ -45,7 +45,7 @@ func (s *IgnoreSet) AddFiles(fset *token.FileSet, files []*ast.File) {
 		if f == nil || len(f.Comments) == 0 {
 			continue
 		}
-		var codeLines map[int]bool // set at the first directive: most files have none
+		var codeLines map[fileLine]bool // set at the first directive: most files have none
 		for _, cg := range f.Comments {
 			for _, c := range cg.List {
 				d, ok := parseIgnoreComment(fset, c)
@@ -56,7 +56,7 @@ func (s *IgnoreSet) AddFiles(fset *token.FileSet, files []*ast.File) {
 					codeLines = collectCodeLines(fset, f)
 				}
 				clean := filepath.Clean(d.File)
-				if codeLines[d.Line] {
+				if codeLines[fileLine{d.File, d.Line}] {
 					// Trailing comment on a line with code: applies only to this line.
 					s.add(clean, d.Line, d)
 				} else {
@@ -142,10 +142,15 @@ func parseIgnoreComment(fset *token.FileSet, c *ast.Comment) (*IgnoreDirective, 
 	}, true
 }
 
-// collectCodeLines returns the set of line numbers in f that contain at least
-// one non-comment AST token.
-func collectCodeLines(fset *token.FileSet, f *ast.File) map[int]bool {
-	lines := make(map[int]bool)
+// collectCodeLines returns the set of lines in f that contain at least one
+// non-comment AST token. A //line directive can give the lines other file names.
+func collectCodeLines(fset *token.FileSet, f *ast.File) map[fileLine]bool {
+	lines := make(map[fileLine]bool)
+	add := func(pos token.Pos) {
+		if p := fset.Position(pos); p.IsValid() {
+			lines[fileLine{p.Filename, p.Line}] = true
+		}
+	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		if n == nil {
 			return false
@@ -154,12 +159,8 @@ func collectCodeLines(fset *token.FileSet, f *ast.File) map[int]bool {
 		case *ast.Comment, *ast.CommentGroup, *ast.File:
 			return true
 		}
-		if p := n.Pos(); p.IsValid() {
-			lines[fset.Position(p).Line] = true
-		}
-		if e := n.End(); e.IsValid() {
-			lines[fset.Position(e).Line] = true
-		}
+		add(n.Pos())
+		add(n.End())
 		return true
 	})
 	return lines

@@ -44,18 +44,19 @@ type Summary struct {
 // for output; see Prepare.
 //
 // The outlier count of each lock matrix becomes the number of the given
-// findings on its struct. A finding that a baseline accepts, or whose
+// findings of the lock module on its struct. A finding that a baseline accepts, or whose
 // rule is off, is therefore not counted.
 func NewReport(findings []Finding, matrices []LockMatrixReport, root string) *Report {
-	matrices = slices.Clone(matrices)
-	for i := range matrices {
-		m := &matrices[i]
-		m.Outliers = 0
-		for _, f := range findings {
-			if f.Struct == m.Struct && f.Package == m.Package {
-				m.Outliers++
-			}
+	type owner struct{ pkg, name string }
+	outliers := make(map[owner]int)
+	for _, f := range findings {
+		if rule, ok := LookupRule(f.Rule); ok && rule.Module == ModuleLocks {
+			outliers[owner{f.Package, f.Struct}]++
 		}
+	}
+	matrices = slices.Clone(matrices)
+	for i, m := range matrices {
+		matrices[i].Outliers = outliers[owner{m.Package, m.Struct}]
 	}
 	r := &Report{
 		Findings:     append([]Finding{}, findings...),

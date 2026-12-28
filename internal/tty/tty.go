@@ -132,9 +132,14 @@ func RuneColumns(r rune) int {
 // Printable replaces each character of text that controls the terminal or
 // changes the direction of the text. Text from a source file can contain them:
 // they could change or hide the output.
-func Printable(text string) string {
+func Printable(text string) string { return printable(text, "") }
+
+// PrintableLines is Printable for a text with several lines. It keeps the line ends and the tabs.
+func PrintableLines(text string) string { return printable(text, "\n\t") }
+
+func printable(text, kept string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+		if (unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)) && !strings.ContainsRune(kept, r) {
 			return unicode.ReplacementChar
 		}
 		return r

@@ -92,7 +92,7 @@ func check(ctx context.Context, workDir string, args []string, stdout, stderr io
 	fs := flag.NewFlagSet("gotcha", flag.ContinueOnError)
 	opts.register(fs)
 	fs.StringVar(&output.format, "format", "auto", "output `format`: auto, pretty, text, json, or sarif")
-	out := fs.String("out", "", "write output to `file` instead of stdout")
+	out := fs.String("out", "", "write output to `file` instead of stdout (\"-\" for stdout)")
 	fs.StringVar(&output.baseline, "baseline", "", "ignore findings listed in baseline `file`")
 	writeBaseline := fs.String("write-baseline", "", "save current findings to baseline `file`")
 	uiData := fs.String("export-ui-data", "", "export findings and lock matrices to JSON `file`")
@@ -119,6 +119,12 @@ func check(ctx context.Context, workDir string, args []string, stdout, stderr io
 	noPatterns := len(patterns) == 0
 	if len(patterns) == 0 {
 		patterns = []string{"."}
+	}
+	if *out == "-" {
+		*out = ""
+	}
+	if *writeBaseline == "-" || *uiData == "-" {
+		return fail(errors.New("--write-baseline and --export-ui-data expect a file: standard output has the report"))
 	}
 	if *serveMode {
 		if opts.explain != "" {
@@ -201,7 +207,7 @@ func check(ctx context.Context, workDir string, args []string, stdout, stderr io
 	start := time.Now()
 	all, broken, err := opts.analyze(ctx, selection, patterns, con)
 	if opts.trace != nil && err == nil {
-		fmt.Fprintln(stderr, opts.trace)
+		fmt.Fprintln(stderr, tty.PrintableLines(opts.trace.String()))
 	}
 	if err != nil {
 		return fail(err)

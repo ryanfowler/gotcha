@@ -63,7 +63,8 @@ type Finding struct {
 	Package string `json:"package"`
 	Symbol  string `json:"symbol"` // enclosing function or struct.field
 	// Struct is the struct type that a finding of the lock module is
-	// about. Together with Package it names a LockMatrixReport.
+	// about. Together with Package it names a LockMatrixReport. For the
+	// modules leaks and security, it is the declaration with the finding.
 	Struct   string         `json:"struct,omitempty"`
 	Evidence []EvidenceStep `json:"evidence,omitempty"`
 	Fixes    []SuggestedFix `json:"fixes,omitempty"`
