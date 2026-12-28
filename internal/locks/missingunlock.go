@@ -272,6 +272,15 @@ func isEmbeddedMutexKey(k engine.LockKey) bool {
 	return last == "Mutex" || last == "RWMutex"
 }
 
+// releasesBefore reports whether the function possibly releases the lock before acq acquires it. Then acq possibly gives back a lock that the
+// caller holds. Without such a release, no caller holds the lock, because the function would wait forever. The state at the start of the
+// function possibly has the lock nevertheless, if an earlier call of the function did not release it.
+func releasesBefore(fi *lockset.FuncInfo, acq *lockset.LockAcquire) bool {
+	return slices.ContainsFunc(fi.Releases, func(rel *lockset.LockRelease) bool {
+		return rel.Key == acq.Key && engine.MayPrecede(rel.At, acq.Instr, nil)
+	})
+}
+
 func (ds *deadlockState) checkMissingUnlocks() {
 	for _, fi := range ds.r.locks.Funcs {
 		if fi.Opaque || fi.Fn.Synthetic == "range-over-func yield" || len(fi.Returns) == 0 || len(fi.Acquires) == 0 || len(fi.Releases) == 0 {
@@ -300,7 +309,7 @@ func (ds *deadlockState) checkMissingUnlocks() {
 			if !releasedKeys[acq.Key] || acq.Private || acq.Key.Origin == engine.LockOriginUnknown {
 				continue
 			}
-			if fi.Entry.Locks[acq.Key] != facts.LockNone || fi.Entry.Maybe[acq.Key] {
+			if fi.Entry.Locks[acq.Key] != facts.LockNone || fi.Entry.Maybe[acq.Key] && releasesBefore(fi, acq) {
 				continue
 			}
 			if _, exists := acqsByKey[acq.Key]; !exists {
