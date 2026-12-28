@@ -310,7 +310,11 @@ func testsText(want []test) string {
 
 // value tells if v can have a value for which each test of want is true.
 func (s *sources) value(v ssa.Value, want []test) source {
-	key := asked{v: v, want: testsText(want), in: s.calls, now: s.now}
+	return s.remember(asked{v: v, want: testsText(want), in: s.calls, now: s.now}, func() source { return s.valueOf(v, want) })
+}
+
+// remember returns the answer to a question about a value. It uses find only if there is no answer from an earlier search.
+func (s *sources) remember(key asked, find func() source) source {
 	if s.active[key] {
 		s.cycle = true
 		return give(Impossible) // a cycle adds no other value
@@ -333,7 +337,7 @@ func (s *sources) value(v ssa.Value, want []test) source {
 	s.active[key] = true
 	s.depth++
 	s.height, s.cycle, s.low, s.needs = s.depth, false, false, nil
-	found := s.valueOf(v, want)
+	found := find()
 	if found.can == Possible {
 		found.needs = slices.Concat(found.needs, s.needs)
 	} else {
@@ -1544,14 +1548,13 @@ func isArray(t types.Type) bool {
 
 // lengthOfParameter is length for a parameter, if the search does not know which call is on the way.
 func (s *sources) lengthOfParameter(x *ssa.Parameter, want []test) source {
-	key := asked{v: x, want: "length"}
 	calls, known := s.callsOf(x.Parent())
-	if !known || s.active[key] {
+	if !known {
 		return give(Unclear)
 	}
-	s.active[key] = true
-	defer delete(s.active, key)
-	return s.eachCall(x, calls, func(h held) source { return s.lengthAt(h, want) })
+	return s.remember(asked{v: x, want: "length " + testsText(want), in: s.calls, now: s.now}, func() source {
+		return s.eachCall(x, calls, func(h held) source { return s.lengthAt(h, want) })
+	})
 }
 
 // isNeverSet reports whether list is the value of a field or a variable that is always nil, because no code sets it. It looks for no way,
