@@ -380,14 +380,18 @@ func signatureKey(sig *types.Signature) string {
 }
 
 // narrow adds to want what the conditions around the instruction at tell about v. ok is false if a condition reads the same state, but the
-// search does not know what it tells about v.
+// search does not know what it tells about v. If v reads a variable that a function literal captures, the conditions around the literal count too:
+//
+//	if n != 7 {
+//		go func() { use(n) }() // n is not 7
+//	}
 func (s *sources) narrow(v ssa.Value, at ssa.Instruction, want []test) (all []test, ok bool) {
 	all, ok = want, true
 	if _, isConst := v.(*ssa.Const); isConst || at == nil {
 		return all, true
 	}
 	origins := s.originsOf(v)
-	engine.Conditions(at, func(branch *ssa.If, holds bool) {
+	examine := func(branch *ssa.If, holds bool) {
 		if _, list := iterationOf(branch.Cond); list != nil {
 			return // a loop that starts an iteration tells nothing about the element
 		}
@@ -401,8 +405,36 @@ func (s *sources) narrow(v ssa.Value, at ssa.Instruction, want []test) (all []te
 		} else if share(origins, s.originsOf(branch.Cond)) {
 			ok = false
 		}
-	})
+	}
+	engine.Conditions(at, examine)
+	for literal := literalOf(at.Parent()); literal != nil && ok; literal = literalOf(literal.Parent()) {
+		// A field can change before the literal runs, thus only local variables count.
+		origins = slices.DeleteFunc(slices.Clone(origins), func(origin any) bool {
+			variable, isLocal := origin.(*ssa.Alloc)
+			return !isLocal || variable.Parent() == literal.Fn
+		})
+		if len(origins) == 0 {
+			break
+		}
+		engine.Conditions(literal, func(branch *ssa.If, holds bool) {
+			if share(origins, s.originsOf(branch.Cond)) {
+				examine(branch, holds)
+			}
+		})
+	}
 	return all, ok
+}
+
+// literalOf returns the instruction that makes the function literal fn, or nil if fn is a different function or captures no variable.
+func literalOf(fn *ssa.Function) *ssa.MakeClosure {
+	if refs := fn.Referrers(); refs != nil {
+		for _, ref := range *refs {
+			if literal, ok := ref.(*ssa.MakeClosure); ok && literal.Fn == fn {
+				return literal
+			}
+		}
+	}
+	return nil
 }
 
 // successAround returns the call that gives v, if a condition around the instruction at tells that it gave no error, and if it runs a function of

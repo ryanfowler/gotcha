@@ -41,6 +41,10 @@ type packageUses struct {
 
 	boxing []ssa.CallInstruction // the calls of functions of the package that get a value in an interface
 
+	boxed      []types.Type // the types of the values that become an interface
+	givenOnce  sync.Once
+	givenTypes map[types.Type]bool // see isGiven
+
 	mu    sync.Mutex
 	early map[*types.TypeName]map[*ssa.Function]bool // by the type of the object, or nil for variables; see isEarly
 	waits map[*ssa.Function]bool                     // the known answers of engine.WaitsIn
@@ -103,6 +107,8 @@ func (u *packageUses) findParts() {
 
 func (u *packageUses) add(fn *ssa.Function, instr ssa.Instruction) {
 	switch x := instr.(type) {
+	case *ssa.MakeInterface:
+		u.boxed = append(u.boxed, x.X.Type())
 	case *ssa.Store:
 		if place := placeAt(x.Addr); place != nil {
 			u.stores[place] = append(u.stores[place], x)
