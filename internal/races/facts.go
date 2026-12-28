@@ -377,10 +377,11 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 	}
 	// findParamCall checks if a local closure calls a captured function
 	// parameter (or struct-field callback) without waiting on bySignal beforehand.
-	findParamCall := func(mc *ssa.MakeClosure) (cbSlot, channel, bool) {
+	// It returns the call.
+	findParamCall := func(mc *ssa.MakeClosure) (cbSlot, *ssa.Call, bool) {
 		cl, ok := mc.Fn.(*ssa.Function)
 		if !ok || !c.isLocal(cl) || len(cl.Blocks) == 0 {
-			return cbSlot{}, 0, false
+			return cbSlot{}, nil, false
 		}
 		fvToSlot := make(map[*ssa.FreeVar]cbSlot)
 		fvToParam := make(map[*ssa.FreeVar]int)
@@ -409,7 +410,7 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 			}
 		}
 		if len(fvToSlot) == 0 && len(fvToParam) == 0 {
-			return cbSlot{}, 0, false
+			return cbSlot{}, nil, false
 		}
 		cf := c.flow(cl)
 		for _, b := range cl.Blocks {
@@ -428,7 +429,7 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 						if fv, ok := base.(*ssa.FreeVar); ok {
 							if idx, ok := fvToParam[fv]; ok {
 								if f, ok := engine.FieldVar(fa); ok {
-									return cbSlot{idx: idx, field: f.Name()}, cf.afterAt(call), true
+									return cbSlot{idx: idx, field: f.Name()}, call, true
 								}
 							}
 						}
@@ -437,30 +438,33 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 				}
 				if fv, ok := v.(*ssa.FreeVar); ok {
 					if slot, ok := fvToSlot[fv]; ok {
-						return slot, cf.afterAt(call), true
+						return slot, call, true
 					}
 				}
 			}
 		}
-		return cbSlot{}, 0, false
+		return cbSlot{}, nil, false
 	}
 	start := func(instr ssa.Instruction, fn ssa.Value, end channel) {
 		slot, ok := paramSlot(fn)
+		var locked heldLocks
 		if !ok {
 			mc, isMC := fn.(*ssa.MakeClosure)
 			if !isMC {
 				return
 			}
-			var after channel
-			slot, after, ok = findParamCall(mc)
+			var call *ssa.Call
+			slot, call, ok = findParamCall(mc)
 			if !ok {
 				return
 			}
-			end |= after
+			end |= c.flow(call.Parent()).afterAt(call)
+			locked = c.heldIn(call.Parent())[call]
 		}
 		out = append(out, facts.RaceCallback{
 			ParamIdx: slot.idx, Field: slot.field, Async: true, Conditional: dependsOnState(instr, c.stable),
 			Starts: uint16(s.freeAt(instr)), Leaves: uint16(s.leaves(instr)), End: uint8(end),
+			UnknownLock: len(locked) > 0, UnknownExclusive: locked.exclusive(),
 		})
 	}
 	for _, b := range s.fn.Blocks {
@@ -475,9 +479,11 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 				}
 				if !x.Call.IsInvoke() && !dependsOnState(x, c.stable) {
 					if slot, ok := paramSlot(x.Call.Value); ok {
+						locks, unknown := encodeLocks(s.fn, nil, c.heldIn(s.fn)[x])
 						out = append(out, facts.RaceCallback{
 							ParamIdx: slot.idx, Field: slot.field, Async: false,
 							Starts: uint16(s.freeAt(x)), Leaves: uint16(s.leaves(x)),
+							Locks: locks, UnknownLock: len(unknown) > 0, UnknownExclusive: unknown.exclusive(),
 						})
 					}
 				}
@@ -519,49 +525,32 @@ func encodeAccess(fn *ssa.Function, retObjs map[ssa.Value]int, a access, enter s
 		Effect:    a.effect,
 		Open:      a.open,
 	}
-	for id, excl := range a.held {
-		if lp, ok := id.root.(*ssa.Parameter); ok && lp.Parent() == fn {
-			if lidx := slices.Index(fn.Params, lp); lidx >= 0 {
-				ra.Locks = append(ra.Locks, facts.RaceLock{
-					ParamIdx:  lidx,
-					Path:      id.path,
-					Exclusive: excl,
-				})
-				continue
-			}
-		} else if ridx, ok := retObjs[id.root]; ok {
-			ra.Locks = append(ra.Locks, facts.RaceLock{
-				ParamIdx:  ridx,
-				IsResult:  true,
-				Path:      id.path,
-				Exclusive: excl,
-			})
-			continue
-		}
-		ra.UnknownLock = true
-	}
-	slices.SortFunc(ra.Locks, func(a, b facts.RaceLock) int {
-		if c := cmp.Compare(a.ParamIdx, b.ParamIdx); c != 0 {
-			return c
-		}
-		if a.IsResult != b.IsResult {
-			if !a.IsResult {
-				return -1
-			}
-			return 1
-		}
-		if c := strings.Compare(a.Path, b.Path); c != 0 {
-			return c
-		}
-		if a.Exclusive != b.Exclusive {
-			if !a.Exclusive {
-				return -1
-			}
-			return 1
-		}
-		return 0
-	})
+	locks, unknown := encodeLocks(fn, retObjs, a.held.union(a.around))
+	ra.Locks, ra.UnknownLock = locks, len(unknown) > 0
 	return ra, true
+}
+
+// encodeLocks returns the form of held for a fact of fn. unknown has the locks that a caller cannot name.
+func encodeLocks(fn *ssa.Function, retObjs map[ssa.Value]int, held heldLocks) (locks []facts.RaceLock, unknown heldLocks) {
+	for id, excl := range held {
+		if lp, ok := id.root.(*ssa.Parameter); ok && lp.Parent() == fn {
+			locks = append(locks, facts.RaceLock{ParamIdx: slices.Index(fn.Params, lp), Path: id.path, Exclusive: excl})
+		} else if ridx, ok := retObjs[id.root]; ok {
+			locks = append(locks, facts.RaceLock{ParamIdx: ridx, IsResult: true, Path: id.path, Exclusive: excl})
+		} else {
+			unknown = unknown.union(heldLocks{id: excl})
+		}
+	}
+	root := func(l facts.RaceLock) int {
+		if l.IsResult {
+			return -1 - l.ParamIdx
+		}
+		return l.ParamIdx
+	}
+	slices.SortFunc(locks, func(a, b facts.RaceLock) int {
+		return cmp.Or(cmp.Compare(root(a), root(b)), strings.Compare(a.Path, b.Path))
+	})
+	return locks, unknown
 }
 
 // encodeOnce returns the form of a sync.Once for a fact of fn.
@@ -708,6 +697,19 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 		}
 		return unknownOnce
 	}
+	decodeLocks := func(locks []facts.RaceLock) heldLocks {
+		var held heldLocks
+		for _, rl := range locks {
+			id := unknownLock
+			if lv := rootVal(rl.ParamIdx, rl.IsResult); lv != nil {
+				if loc, ok := lc.Rebase(engine.Location{Path: rl.Path}, lv); ok {
+					id = newLockID(loc)
+				}
+			}
+			held = held.union(heldLocks{id: rl.Exclusive})
+		}
+		return held
+	}
 	callSplit := c.blockSplit(call.Block())
 	open := !c.prog.KnowsCallees(call)
 	decodeInto := func(dst []access, limit int, ras []facts.RaceAccess, callHeld heldLocks, extraRelease channel) []access {
@@ -732,23 +734,9 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 				s.markLocalTruncatedAccess(c, call.Pos())
 				break
 			}
-			aHeld := callHeld
-			if len(ra.Locks) > 0 || ra.UnknownLock {
-				extra := make(heldLocks, len(ra.Locks)+1)
-				for _, rl := range ra.Locks {
-					if lv := rootVal(rl.ParamIdx, rl.IsResult); lv != nil {
-						if lloc, ok := lc.Rebase(engine.Location{Path: rl.Path}, lv); ok {
-							id := newLockID(lloc)
-							extra[id] = extra[id] || rl.Exclusive
-							continue
-						}
-					}
-					extra[unknownLock] = true
-				}
-				if ra.UnknownLock {
-					extra[unknownLock] = true
-				}
-				aHeld = aHeld.union(extra)
+			aHeld := callHeld.union(decodeLocks(ra.Locks))
+			if ra.UnknownLock {
+				aHeld = aHeld.union(heldLocks{unknownLock: true})
 			}
 			a := access{
 				at:        call,
@@ -862,6 +850,13 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 					a.enter &= signals(rcb.Starts)
 					a.release |= inner.afterAt(origAt)
 					a.held = a.held.translated(move).union(held[call])
+				}
+				a.around = a.around.renamed(move).union(decodeLocks(rcb.Locks))
+				if rcb.UnknownLock {
+					a.around = a.around.union(heldLocks{unknownLock: rcb.UnknownExclusive})
+				}
+				if a.under == nil && len(a.around) > 0 {
+					a.under = callee
 				}
 				translateSplitOn(&a, move)
 				movedGuards(&a, move)

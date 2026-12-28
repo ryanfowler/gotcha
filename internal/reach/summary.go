@@ -265,8 +265,8 @@ type call struct {
 	First *claim.Object `json:"fr,omitempty"`
 	// Frame holds the object behind each parameter of a goroutine.
 	Frame []root `json:"r,omitempty"`
-	// Kept is true for a function literal that Caller does not call. Other code
-	// can call the literal, with any lock held.
+	// Kept is true for a function literal that Caller does not call, and for a function that the goroutine of a library calls with a
+	// lock. Other code can call the literal, with any lock held.
 	Kept bool `json:"k,omitempty"`
 	// Locked is true if Caller can hold a lock during the call, or when it
 	// starts the goroutine.

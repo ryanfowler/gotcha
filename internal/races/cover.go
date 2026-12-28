@@ -1,9 +1,11 @@
 package races
 
 import (
+	"cmp"
 	"go/constant"
 	"go/token"
 	"go/types"
+	"maps"
 
 	"golang.org/x/tools/go/ssa"
 )
@@ -361,6 +363,10 @@ func (c *checker) representative(s *summary, members []*access) access {
 		rep.enter &= m.enter & s.freeAt(m.at)
 		rep.release |= m.release | s.afterAt(m.at)
 		rep.held = rep.held.union(m.held)
+		rep.under = cmp.Or(rep.under, m.under)
+		if !maps.Equal(m.around, members[0].around) {
+			rep.around = heldLocks{unknownLock: true} // the member that runs decides
+		}
 		rep.split = rep.split || m.split
 		rep.splitOn = append(rep.splitOn, m.splitOn...)
 	}

@@ -138,6 +138,10 @@ type access struct {
 	// nothing about the condition.
 	nested bool
 	held   heldLocks // the locks that can be held
+	// under is a function of a different package that runs the access in a callback with the locks around, or nil. The locks are not in
+	// held: the callers of under can have different objects.
+	under  *ssa.Function
+	around heldLocks
 
 	pos token.Pos
 	// enter gives the channel sets that a path from the start of at to

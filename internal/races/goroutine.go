@@ -160,6 +160,9 @@ func (c *checker) checkGoroutines(s *summary) {
 			if g.scoped && g.scope == (engine.Location{}) && c.prog.SSA.Pkg.Pkg.Name() == "main" && !c.servesDefault() {
 				f.Assume("A server gives its requests directly to http.DefaultServeMux.")
 			}
+			if _, possibly := orderedByLock(&x, &y); possibly {
+				f.Assume(fmt.Sprintf("%s holds no lock that orders the two accesses.", cmp.Or(x.under, y.under).Name()))
+			}
 			if x.open || y.open {
 				f.Assume("The call through an interface or a function value runs the function that this package supplies.")
 			}
@@ -439,7 +442,7 @@ func reportPair(c *checker, g, h spawn, x, y access, same bool, found func(g, h 
 // racesWithStarter tells whether access x of the goroutine g can run at
 // the same time as the later access y of the function that starts g.
 func (c *checker) racesWithStarter(s *summary, g spawn, x, y access) silence {
-	if x.held.excludes(y.held) {
+	if surely, _ := orderedByLock(&x, &y); surely {
 		return silentLock
 	}
 	if x.claimed && c.claims(y.at) {
@@ -870,7 +873,7 @@ func (d deciders) changedAfter(w ssa.Instruction) bool {
 // is true if one statement in a loop starts both. The result is racy, or
 // the reason why the two accesses cannot run at the same time.
 func (c *checker) racesWithOther(s *summary, g spawn, x access, h spawn, y access, same bool) silence {
-	if x.held.excludes(y.held) {
+	if surely, _ := orderedByLock(&x, &y); surely {
 		return silentLock
 	}
 	if x.claimed && y.claimed || same && !g.how.several() && (c.claims(g.at) || repeatsOnResult(g) || c.once(g.at)) {
@@ -1064,7 +1067,7 @@ func (c *checker) entersFrom(g spawn, a access, after channel, hear func(at ssa.
 // itself, and not to wait for another goroutine. Such a lock counts only
 // if both goroutines hold it; see excludes.
 func relevant(release channel, a access) channel {
-	if len(a.held) > 0 {
+	if len(a.held)+len(a.around) > 0 {
 		release &^= byLock
 	}
 	return release
