@@ -76,7 +76,7 @@
             "gotcha/v1": "780bc31388e8fa8f"
           },
           "ruleId": "mixed-atomic-access",
-          "ruleIndex": 24
+          "ruleIndex": 25
         },
         {
           "level": "error",
@@ -106,7 +106,7 @@
             "gotcha/v1": "5034ed33d0fb8b65"
           },
           "ruleId": "readonly-mutation",
-          "ruleIndex": 31
+          "ruleIndex": 32
         },
         {
           "codeFlows": [
@@ -209,7 +209,7 @@
             "gotcha/v1": "fd573af26a1d1127"
           },
           "ruleId": "unsafe-align",
-          "ruleIndex": 29
+          "ruleIndex": 30
         }
       ],
       "tool": {

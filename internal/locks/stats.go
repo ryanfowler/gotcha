@@ -227,6 +227,9 @@ func (r *runner) run() *Result {
 				}
 			}
 			r.reportField(s, f)
+			if r.cfg.enabled(report.RulePossibleRLockWrite) {
+				r.reportSharedWrites(s, f)
+			}
 		}
 	}
 	if r.cfg.enabled(report.RuleUnlockedOutlier) {

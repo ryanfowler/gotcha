@@ -2050,6 +2050,20 @@ all proof tests and for 49 projects with 769 findings, of which 131 are proven.
 The study also found two searches that did not end, and a function that can fail as a proof for a function that can succeed. Both are
 corrected.
 
+## New race rules and corrected proofs
+
+The work of 2026-12-28 follows a study of 57 real races. The rule for it: a new race rule is off by default until at least half of its
+findings in a new sample are real.
+
+- `request-race`: a call that the search cannot follow, such as a function field, a `sync.Locker`, or a `context.CancelFunc`, is now a
+  possible signal or a possible wait. Six correct programs lose a false `proven` finding. In 25 projects, no proof changes.
+- `contract-race` finds a `net.Conn` or an `http.RoundTripper` whose methods change a field without a lock. It finds 2 of the 57 races. In
+  145 packages of 10 new projects and their dependencies, all 8 findings break the contract, but only 2 are clearly a race in real use. One
+  more is not clear. It is off by default.
+- `possible-write-under-rlock` finds a write with only a read lock if the callers are not known, or if the write changes an element. It
+  finds 2 of the 57 races. The 3 findings in 13 projects are real, but the forms of the rule come from these projects. In 12 other projects
+  and 366 packages of dependencies, 1 of 2 defects is real. It is off by default.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this
@@ -2068,3 +2082,8 @@ section is in gotcha.
 - A call into a different package as a step that can fail, if no argument excludes the failure: only 5 of the 13 called functions have
   this property, and they need three different extensions of the search.
 - The result of a call into a different package as a value that the run can choose: the 14 results of the study have no common form.
+- Two goroutines of one package that use a field or a package variable without a common lock, as an opt-in rule (`goroutine-pair-race`, about
+  670 lines). A possible order of the two gave no finding. In 505 packages of 294 new modules, only 1 of 7 findings is real. One wrong
+  finding came from different elements of an array, which has a correction. The other five have an order that the code expresses in its own
+  way: a state machine, a flag, or a handover through a channel. The rule finds 2 more of the 57 races and 1 more of the 106. With the
+  rule on, a scan of nats-server is 10.7 % more expensive.

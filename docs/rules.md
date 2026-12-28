@@ -18,6 +18,7 @@ rules from the CLI with `gotcha explain` or `gotcha explain <rule>`.
 | `protected-data` (if supported) | `locks` | Data that is used after the release of its lock, with a different lock held, or with no lock; a shared object that is changed in place while other code reads it |
 | `map-use-after-unlock` | `locks` | A map that is read under a lock, and then used after the release of the lock while other code changes it |
 | `write-under-rlock` | `locks` | A field that is written while only a read lock is held |
+| `possible-write-under-rlock` (opt-in) | `locks` | A field that is written while only a read lock is held, in a function whose callers are not known, or in an element of a map or a slice |
 | `self-deadlock` | `locks` | A mutex acquired while already held by the same goroutine, also in the next iteration of a loop, or a recursive `sync.Once.Do` call |
 | `lock-order-inversion` (opt-in) | `locks` | Two mutexes acquired in opposite orders |
 | `wait-with-lock` | `locks` | A wait for a goroutine while holding a mutex that the goroutine needs |
