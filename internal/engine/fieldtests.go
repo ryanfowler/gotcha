@@ -29,7 +29,7 @@ func (p *Program) TestsBefore(instr ssa.Instruction) FieldTests {
 	}
 	necessaryConditions(instr, func(branch *ssa.If, holds bool) {
 		add := func(place, test string) {
-			if place != "" && place != used && !slices.Contains(tests[place], test) {
+			if place != "" && place != used {
 				tests[place] = append(tests[place], test)
 			}
 		}
@@ -52,8 +52,9 @@ func (p *Program) TestsBefore(instr ssa.Instruction) FieldTests {
 	if len(tests) == 0 {
 		return nil
 	}
-	for _, all := range tests {
+	for place, all := range tests {
 		slices.Sort(all)
+		tests[place] = slices.Compact(all)
 	}
 	return tests
 }
