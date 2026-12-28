@@ -262,7 +262,7 @@ func (lc Locator) Locate(v ssa.Value) (Location, bool) {
 		return l, true
 	case *ssa.Lookup:
 		if _, isMap := x.X.Type().Underlying().(*types.Map); isMap {
-			if l, ok := lc.Locate(x.X); ok {
+			if l, ok := lc.locateContainer(x.X); ok {
 				if step, ok := lc.constMapKeyStep(x); ok {
 					l.Path += step
 					return l, true
@@ -276,7 +276,7 @@ func (lc Locator) Locate(v ssa.Value) (Location, bool) {
 		if next, ok := x.Tuple.(*ssa.Next); ok && x.Index == 2 {
 			if rng, ok := next.Iter.(*ssa.Range); ok {
 				if _, isMap := rng.X.Type().Underlying().(*types.Map); isMap {
-					if l, ok := lc.Locate(rng.X); ok {
+					if l, ok := lc.locateContainer(rng.X); ok {
 						l.Path += "[*]"
 						l.birth = next
 						return l, true
@@ -286,7 +286,7 @@ func (lc Locator) Locate(v ssa.Value) (Location, bool) {
 		}
 		if lookup, ok := x.Tuple.(*ssa.Lookup); ok && x.Index == 0 {
 			if _, isMap := lookup.X.Type().Underlying().(*types.Map); isMap {
-				if l, ok := lc.Locate(lookup.X); ok {
+				if l, ok := lc.locateContainer(lookup.X); ok {
 					if step, ok := lc.constMapKeyStep(lookup); ok {
 						l.Path += step
 						return l, true
@@ -394,7 +394,7 @@ func (lc Locator) Rebase(l Location, v ssa.Value) (Location, bool) {
 func (lc Locator) locateLoaded(load *ssa.UnOp) (Location, bool) {
 	if idx, ok := load.X.(*ssa.IndexAddr); ok {
 		if _, isSlice := idx.X.Type().Underlying().(*types.Slice); isSlice {
-			if l, ok := lc.Locate(idx.X); ok {
+			if l, ok := lc.locateContainer(idx.X); ok {
 				l.Path += sliceIndexStep(idx) + "*"
 				l.birth = elementBirth(idx, load)
 				return l, true
@@ -403,7 +403,31 @@ func (lc Locator) locateLoaded(load *ssa.UnOp) (Location, bool) {
 		// The element is not known, but the loaded value is one value.
 		return Location{Root: load}, true
 	}
-	return lc.locateContent(load.X)
+	if l, ok := lc.locateContent(load.X); ok {
+		return l, true
+	}
+	field, ok := load.X.(*ssa.FieldAddr)
+	if !ok {
+		return Location{}, false
+	}
+	// The field can change, but the loaded value is one value.
+	l := Location{Root: load}
+	if owner, ok := lc.Locate(field); ok {
+		l.name = owner.String()
+	}
+	return l, true
+}
+
+// locateContainer is Locate for the slice or map from which the code loads an element. It fails if a field that can change gave the
+// container: the loaded element is one value, and its place in the container tells less.
+func (lc Locator) locateContainer(v ssa.Value) (Location, bool) {
+	l, ok := lc.Locate(v)
+	if load, isLoad := l.Root.(*ssa.UnOp); isLoad {
+		if _, field := load.X.(*ssa.FieldAddr); field {
+			return Location{}, false
+		}
+	}
+	return l, ok
 }
 
 // elementBirth returns the instruction after which the code uses another element: the
