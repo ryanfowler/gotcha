@@ -17,12 +17,9 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// reportField sets the matrix status of every access to the field and
-// reports the accesses that break the locking discipline.
-func (r *runner) reportField(s *structStats, f *fieldStats) {
-	// A lock under which the field is written exclusively somewhere is a
-	// write lock for this field, even when the statistics are too thin
-	// to infer a guard.
+// exclusiveWrites returns the writes to the field for each lock that they hold exclusively. A lock under which the field is written
+// exclusively somewhere is a write lock for this field, even when the statistics are too thin to infer a guard.
+func exclusiveWrites(f *fieldStats) map[guardID][]*access {
 	writeLocks := make(map[guardID][]*access)
 	for _, a := range f.accesses {
 		if !a.counted() || a.touch.Kind != accessWrite {
@@ -34,7 +31,13 @@ func (r *runner) reportField(s *structStats, f *fieldStats) {
 			}
 		}
 	}
+	return writeLocks
+}
 
+// reportField sets the matrix status of every access to the field and
+// reports the accesses that break the locking discipline.
+func (r *runner) reportField(s *structStats, f *fieldStats) {
+	writeLocks := exclusiveWrites(f)
 	afterUnlock := make(map[*ssa.Function]bool) // the functions with a finding
 	for _, a := range f.accesses {
 		if len(a.guards) == 0 && r.orderedByFlag(s, f, a) {

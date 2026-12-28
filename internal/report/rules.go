@@ -17,6 +17,7 @@ const (
 	RuleUnlockedFieldAccess    = "unlocked-field-access"
 	RuleUnlockedOutlier        = "unlocked-access-outlier"
 	RuleWriteUnderRLock        = "write-under-rlock"
+	RulePossibleRLockWrite     = "possible-write-under-rlock"
 	RuleProtectedData          = "protected-data"
 	RuleMapAfterUnlock         = "map-use-after-unlock"
 	RuleSelfDeadlock           = "self-deadlock"
