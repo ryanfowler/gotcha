@@ -3,6 +3,7 @@ package locks
 import (
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 	"strings"
 
@@ -60,28 +61,83 @@ type originVisit struct {
 func (p *protection) originOf(fi *lockset.FuncInfo, v ssa.Value) *origin {
 	o, known := p.origins[v]
 	if !known {
-		o = p.originOfIn(fi, v, nil, nil)
+		s := &originSearch{protection: p, path: make(map[originVisit]int), known: make(map[originVisit]knownOrigin)}
+		o = s.originOf(fi, v, nil)
 		p.origins[v] = o
 	}
 	return o
 }
 
-func (p *protection) originOfIn(fi *lockset.FuncInfo, v ssa.Value, frame *originFrame, seen map[originVisit]bool) *origin {
+// originSearch is one search for the origin of a value. It ends for a value that contains itself and for functions that call each other,
+// because path has each step only one time and has a maximum length.
+type originSearch struct {
+	*protection
+	path map[originVisit]int // the position of each step from the first value to the current one
+	// known holds the results. Without them, the search of a value that many conditions change follows each combination of the conditions.
+	known map[originVisit]knownOrigin
+	needs uint64 // see knownOrigin, for the values that the current step used until now
+}
+
+// knownOrigin is a result that is correct while some steps are in the path. The search did not follow them again:
+//
+//	for more() { // l is the first l or the l at the end of the loop
+//		if long() {
+//			l = l[:1]
+//		}
+//	}
+type knownOrigin struct {
+	*origin
+	needs uint64 // the positions of the steps
+}
+
+const maxOriginSteps = 64 // the bits of knownOrigin.needs
+
+func (s *originSearch) originOf(fi *lockset.FuncInfo, v ssa.Value, frame *originFrame) *origin {
 	visit := originVisit{v: v, frame: frame}
-	if seen[visit] || len(seen) > 64 {
+	if o, ok := s.known[visit]; ok {
+		s.needs |= o.needs
+		return o.origin
+	}
+	if s.inPath(visit) {
 		return nil
 	}
-	if seen == nil {
-		seen = make(map[originVisit]bool)
+	position := len(s.path)
+	if position == maxOriginSteps {
+		s.needs = ^uint64(0) // each step of the path has an incomplete result
+		return nil
 	}
-	seen[visit] = true
-	defer delete(seen, visit)
+	before := s.needs
+	s.needs = 0
+	s.path[visit] = position
+	o := s.follow(fi, v, frame)
+	delete(s.path, visit)
+	if step := uint64(1) << position; s.needs&step == 0 {
+		s.known[visit] = knownOrigin{o, s.needs}
+	} else {
+		s.needs &^= step
+		maps.DeleteFunc(s.known, func(_ originVisit, o knownOrigin) bool { return o.needs&step != 0 })
+	}
+	s.needs |= before
+	return o
+}
+
+// inPath reports whether visit is a step of the path. The result of the current step then needs it.
+func (s *originSearch) inPath(visit originVisit) bool {
+	position, ok := s.path[visit]
+	if ok {
+		s.needs |= 1 << position
+	}
+	return ok
+}
+
+// follow is originOf for a value that is not known.
+func (s *originSearch) follow(fi *lockset.FuncInfo, v ssa.Value, frame *originFrame) *origin {
 	element := func(m ssa.Value, at ssa.Instruction) *origin {
-		o := p.originOfIn(fi, m, frame, seen)
+		o := s.originOf(fi, m, frame)
 		shallow := false
 		if o == nil && hasRefElem(m.Type()) {
 			if src := shallowCopySource(m); src != nil {
-				o = p.originOfIn(fi, src, frame, seen)
+				o = s.originOf(fi, src, frame)
 				shallow = true
 			}
 		}
@@ -112,7 +168,7 @@ func (p *protection) originOfIn(fi *lockset.FuncInfo, v ssa.Value, frame *origin
 	case *ssa.Parameter:
 		if frame != nil && !frame.call.Call.IsInvoke() {
 			if idx := slices.Index(fi.Fn.Params, x); idx >= 0 && idx < len(frame.call.Call.Args) {
-				return p.originOfIn(frame.caller, frame.call.Call.Args[idx], frame.prev, seen)
+				return s.originOf(frame.caller, frame.call.Call.Args[idx], frame.prev)
 			}
 		}
 	case *ssa.UnOp:
@@ -123,10 +179,10 @@ func (p *protection) originOfIn(fi *lockset.FuncInfo, v ssa.Value, frame *origin
 		case *ssa.FieldAddr:
 			if d, ok := fieldDatum(a); ok {
 				fv := fieldVarOf(a)
-				localPkg := fv != nil && fv.Pkg() == p.pass.Pkg
+				localPkg := fv != nil && fv.Pkg() == s.pass.Pkg
 				recv, fpath := resolveRecvAndPath(fi, a, frame)
 				if frame != nil {
-					if callerO := p.originOfIn(fi, a.X, frame, seen); callerO != nil && callerO.in != fi {
+					if callerO := s.originOf(fi, a.X, frame); callerO != nil && callerO.in != fi {
 						if point, ok := fi.PointAt(x); !ok || !point.Held.MayHold() {
 							return &origin{
 								data:           d,
@@ -147,7 +203,7 @@ func (p *protection) originOfIn(fi *lockset.FuncInfo, v ssa.Value, frame *origin
 				return &origin{data: d, at: x, in: fi, roots: []datum{d}, localPkg: localPkg, recv: recv, fieldPath: fpath}
 			}
 		case *ssa.Global:
-			if a.Pkg == p.locks.Package {
+			if a.Pkg == s.locks.Package {
 				d := globalDatum(a)
 				return &origin{data: d, at: x, in: fi, roots: []datum{d}, localPkg: true}
 			}
@@ -157,27 +213,27 @@ func (p *protection) originOfIn(fi *lockset.FuncInfo, v ssa.Value, frame *origin
 			}
 		case *ssa.Alloc:
 			if val, ok := engine.SoleValue(a); ok {
-				return p.originOfIn(fi, val, frame, seen)
+				return s.originOf(fi, val, frame)
 			}
 		}
 	case *ssa.FieldAddr: // a struct inside the object
-		return p.originOfIn(fi, x.X, frame, seen)
+		return s.originOf(fi, x.X, frame)
 	case *ssa.ChangeType:
-		return p.originOfIn(fi, x.X, frame, seen)
+		return s.originOf(fi, x.X, frame)
 	case *ssa.MakeInterface:
-		return p.originOfIn(fi, x.X, frame, seen)
+		return s.originOf(fi, x.X, frame)
 	case *ssa.ChangeInterface:
-		return p.originOfIn(fi, x.X, frame, seen)
+		return s.originOf(fi, x.X, frame)
 	case *ssa.TypeAssert:
 		// Only follow type assertions on containers declared in the current
 		// package; foreign containers (e.g. container/list.Element.Value) hide
 		// their removals from takesOut.
-		if o := p.originOfIn(fi, x.X, frame, seen); o != nil && o.localPkg {
+		if o := s.originOf(fi, x.X, frame); o != nil && o.localPkg {
 			return o
 		}
 		return nil
 	case *ssa.Slice:
-		return p.originOfIn(fi, x.X, frame, seen)
+		return s.originOf(fi, x.X, frame)
 	case *ssa.Lookup:
 		return element(x.X, x)
 	case *ssa.Extract:
@@ -188,7 +244,7 @@ func (p *protection) originOfIn(fi *lockset.FuncInfo, v ssa.Value, frame *origin
 			}
 		case *ssa.TypeAssert:
 			if x.Index == 0 {
-				if o := p.originOfIn(fi, t.X, frame, seen); o != nil && o.localPkg {
+				if o := s.originOf(fi, t.X, frame); o != nil && o.localPkg {
 					return o
 				}
 			}
@@ -197,17 +253,17 @@ func (p *protection) originOfIn(fi *lockset.FuncInfo, v ssa.Value, frame *origin
 				return element(rng.X, t)
 			}
 		case *ssa.Call:
-			return p.resultOriginIn(fi, t, x.Index, frame, seen)
+			return s.resultOrigin(fi, t, x.Index, frame)
 		}
 	case *ssa.Call:
-		return p.resultOriginIn(fi, x, 0, frame, seen)
+		return s.resultOrigin(fi, x, 0, frame)
 	case *ssa.Phi:
 		var found *origin
 		for _, e := range x.Edges {
-			if c, ok := e.(*ssa.Const); (ok && c.IsNil()) || seen[originVisit{v: e, frame: frame}] {
+			if c, ok := e.(*ssa.Const); (ok && c.IsNil()) || s.inPath(originVisit{v: e, frame: frame}) {
 				continue
 			}
-			o := p.originOfIn(fi, e, frame, seen)
+			o := s.originOf(fi, e, frame)
 			if o == nil || (found != nil && found.data != o.data) {
 				return nil
 			}
@@ -218,20 +274,20 @@ func (p *protection) originOfIn(fi *lockset.FuncInfo, v ssa.Value, frame *origin
 	return nil
 }
 
-// resultOriginIn returns the origin of one result of a call.
-func (p *protection) resultOriginIn(caller *lockset.FuncInfo, call *ssa.Call, i int, frame *originFrame, seen map[originVisit]bool) *origin {
+// resultOrigin returns the origin of one result of a call.
+func (s *originSearch) resultOrigin(caller *lockset.FuncInfo, call *ssa.Call, i int, frame *originFrame) *origin {
 	callee := staticCalleeOrigin(&call.Call)
 	if callee == nil {
 		return nil
 	}
-	fi := p.infos[callee]
+	fi := s.infos[callee]
 	if fi == nil {
 		// Foreign-package callee: consult imported LockSummary ReturnAlias facts.
 		obj, ok := callee.Object().(*types.Func)
 		if !ok {
 			return nil
 		}
-		sum, ok := p.locks.ForeignSummary(obj)
+		sum, ok := s.locks.ForeignSummary(obj)
 		if !ok || len(sum.ReturnedAliases) == 0 {
 			return nil
 		}
@@ -241,7 +297,7 @@ func (p *protection) resultOriginIn(caller *lockset.FuncInfo, call *ssa.Call, i 
 			}
 			// Pure argument-to-result pass-through (e.g. generic helper).
 			if ra.GuardLock == "" && ra.FieldPath == "" && ra.ParamIdx >= 0 && ra.ParamIdx < len(call.Call.Args) {
-				return p.originOfIn(caller, call.Call.Args[ra.ParamIdx], frame, seen)
+				return s.originOf(caller, call.Call.Args[ra.ParamIdx], frame)
 			}
 			// Protected getter returning a live reference read under GuardLock.
 			if ra.GuardLock != "" && ra.Datum != "" {
@@ -276,7 +332,7 @@ func (p *protection) resultOriginIn(caller *lockset.FuncInfo, call *ssa.Call, i 
 	nextFrame := &originFrame{call: call, caller: caller, prev: frame, depth: depth}
 	var found *origin
 	for _, v := range engine.NonNilResults(callee, i) {
-		o := p.originOfIn(fi, v, nextFrame, seen)
+		o := s.originOf(fi, v, nextFrame)
 		if o == nil || (found != nil && found.data != o.data) {
 			return nil
 		}

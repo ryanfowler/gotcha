@@ -1,6 +1,7 @@
 package locks_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
@@ -249,4 +250,58 @@ func (o *Owner) SafeReadChildUnderOwnerLock(sa *Child) int {
 		report.RuleProtectedData:  true,
 	}
 	analyzertest.Run(t, dir, locks.NewAnalyzer(cfgBoth), "local")
+}
+
+// TestOriginOfValueWithManyConditions checks that the search for the lock of a value does not follow each combination of the conditions
+// that change the value. It also checks a value that contains itself.
+func TestOriginOfValueWithManyConditions(t *testing.T) {
+	shorten := strings.Repeat("\tif v() {\n\t\tl = l[1:]\n\t}\n", 40)
+	dir := analyzertest.WriteFiles(t, map[string]string{
+		"p/p.go": `package p
+
+import "sync"
+
+var v func() bool
+
+type T struct {
+	mu    sync.Mutex
+	items []int
+}
+
+func (t *T) Set(i, n int) {
+	t.mu.Lock()
+	t.items[i] = n
+	t.mu.Unlock()
+}
+
+func (t *T) Add(n int) {
+	t.mu.Lock()
+	t.items[0] += n
+	t.mu.Unlock()
+}
+
+func (t *T) First() int {
+	t.mu.Lock()
+	l := t.items
+	t.mu.Unlock()
+` + shorten + `	return l[0] // want "T.items"
+}
+
+func (t *T) FirstInLoop() (sum int) {
+	t.mu.Lock()
+	l := t.items
+	t.mu.Unlock()
+	for v() {
+		if v() {
+			l = t.items[:2]
+		}
+` + strings.Repeat("\t\tif v() {\n\t\t\tl = l[:1]\n\t\t}\n", 40) + `		sum += l[0]
+	}
+	return sum
+}
+`,
+	})
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{report.RuleProtectedData: true}
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
