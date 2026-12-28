@@ -15,13 +15,13 @@ import (
 
 // view is a function with what is known about its arguments.
 type view struct {
-	f  *failures
-	fn *ssa.Function // the function, if checked is false
+	f *failures
+	// fn is the function. It is nil if nobody knows the arguments of the function, see ask: a parameter is then an unknown value, and asks has
+	// no answer for it.
+	fn *ssa.Function
 	// allows reports whether the arguments fulfil a condition about the parameters of the function.
 	allows func(need facts.FailureNeed) bool
-	// checked reports whether only the code of the function tells about the arguments: they are then unknown.
-	checked bool
-	depth   int
+	depth  int
 	// outer reports whether no other view started this one. active has the calls that the view examines as new questions; see gives.
 	outer  bool
 	active []*ssa.CallCommon
@@ -54,18 +54,18 @@ type place struct {
 	field string
 }
 
-// ask returns the view of the function that has the call: nobody knows its arguments. An unknown reader or writer can fail,
+// ask returns the view of a function whose arguments nobody knows. An unknown reader or writer can fail,
 // but a function or an error that the function gets possibly never does.
 func (f *failures) ask() *view {
-	v := &view{f: f, checked: true, outer: true, exact: f.isComplete()}
+	v := &view{f: f, outer: true, exact: f.isComplete()}
 	v.allows = func(need facts.FailureNeed) bool {
 		return need.Kind == facts.NeedsUnknown || need.Kind == facts.NeedsOther || need.Kind == facts.NeedsFailure
 	}
 	return v
 }
 
-// asks reports whether the argument for the parameter p fulfils the condition. p can also be a parameter of the function around a
-// function literal: the condition then has the index -1 for the first parameter, -2 for the second one, and so on.
+// asks reports whether the argument for the parameter p fulfils the condition. The view must have a function. p can also be a parameter of the
+// function around a function literal: the condition then has the index -1 for the first parameter, -2 for the second one, and so on.
 func (w *view) asks(need facts.FailureNeed, p *ssa.Parameter) bool {
 	need.Param = slices.Index(p.Parent().Params, p)
 	if p.Parent() != w.fn {
@@ -234,7 +234,7 @@ func (w *view) surelyFulfils(v ssa.Value, need facts.FailureNeed) bool {
 	if k, ok := v.(*ssa.Const); ok {
 		return (constantText(k) == need.Value) == (need.Kind == facts.NeedsEqual)
 	}
-	if p := parameterAt(placeOf(v)); p != nil && !w.checked {
+	if p := parameterAt(placeOf(v)); p != nil && w.fn != nil {
 		return w.asks(need, p)
 	}
 	if need.Value == noValue {
@@ -543,7 +543,7 @@ func (w *view) fails(v ssa.Value, field, method string) bool {
 			// The function sets the field, as (*gzip.Reader).Reset does.
 			return every(values, func(value ssa.Value) bool { return w.fails(value, "", method) })
 		}
-		if !w.checked {
+		if w.fn != nil {
 			return w.asks(facts.FailureNeed{Kind: facts.NeedsFailure, Field: at.field, Method: method}, x)
 		}
 		return true
@@ -619,7 +619,7 @@ func unchanged(v ssa.Value) ssa.Value {
 // functionFails is fails for the function value v.
 func (w *view) functionFails(v ssa.Value) bool {
 	if p, ok := v.(*ssa.Parameter); ok {
-		return !w.checked && w.asks(facts.FailureNeed{Kind: facts.NeedsFailure}, p)
+		return w.fn != nil && w.asks(facts.FailureNeed{Kind: facts.NeedsFailure}, p)
 	}
 	if load, ok := v.(*ssa.UnOp); ok {
 		variable, ok := load.X.(*ssa.Global)
@@ -640,7 +640,7 @@ func (w *view) isFailure(v ssa.Value) bool {
 	case *ssa.MakeInterface:
 		return true
 	case *ssa.Parameter:
-		return !w.checked && w.asks(facts.FailureNeed{Kind: facts.NeedsFailure}, x)
+		return w.fn != nil && w.asks(facts.FailureNeed{Kind: facts.NeedsFailure}, x)
 	case *ssa.UnOp:
 		variable, ok := x.X.(*ssa.Global)
 		return ok && x.Op == token.MUL && !w.f.r.standard() && w.f.hasError(variable)
@@ -872,7 +872,7 @@ func (w *view) unknown(v ssa.Value, field string, seen map[ssa.Value]bool) bool 
 	}
 	switch x := at.base.(type) {
 	case *ssa.Parameter:
-		if !w.checked {
+		if w.fn != nil {
 			return w.asks(facts.FailureNeed{Kind: facts.NeedsUnknown, Field: at.field}, x)
 		}
 	case *ssa.Phi:
@@ -1057,7 +1057,7 @@ func (w *view) canEnd(ctx ssa.Value, depth int) bool {
 	at := placeOf(ctx)
 	switch x := at.base.(type) {
 	case *ssa.Parameter:
-		return w.checked || w.asks(facts.FailureNeed{Kind: facts.NeedsFailure, Field: at.field, Method: "Err"}, x)
+		return w.fn == nil || w.asks(facts.FailureNeed{Kind: facts.NeedsFailure, Field: at.field, Method: "Err"}, x)
 	case *ssa.Call:
 		call = x
 	case *ssa.Extract:
