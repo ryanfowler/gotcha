@@ -273,8 +273,8 @@ func isEmbeddedMutexKey(k engine.LockKey) bool {
 }
 
 // releasesBefore reports whether the function possibly releases the lock before acq acquires it. Then acq possibly gives back a lock that the
-// caller holds. Without such a release, no caller holds the lock, because the function would wait forever. The state at the start of the
-// function possibly has the lock nevertheless, if an earlier call of the function did not release it.
+// caller holds. Without such a release, acq is a lock of the function itself: a second Lock would wait forever, and a second RLock needs its own
+// RUnlock. The state at the start of the function possibly has the lock nevertheless, if an earlier call of the function did not release it.
 func releasesBefore(fi *lockset.FuncInfo, acq *lockset.LockAcquire) bool {
 	return slices.ContainsFunc(fi.Releases, func(rel *lockset.LockRelease) bool {
 		return rel.Key == acq.Key && engine.MayPrecede(rel.At, acq.Instr, nil)
