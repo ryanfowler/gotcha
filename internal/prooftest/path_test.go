@@ -4954,13 +4954,60 @@ func TestStop(t *testing.T) {
 `},
 
 	{name: "writestring", rule: report.RuleReadonlyMutation, shows: "panic", code: `
-func demo() { upper("text") }
+func demo() {
+	b := bytesOfText()
+	b[0] = 'T'
+}
 
-func bytesOf(s string) []byte { return unsafe.Slice(unsafe.StringData(s), len(s)) }
+func bytesOfText() []byte {
+	s := "text"
+	return unsafe.Slice(unsafe.StringData(s), len(s))
+}
+`},
+	// The string can also have the memory of a slice of the caller.
+	{name: "writeownparameter", rule: report.RuleReadonlyMutation, code: `
+func demo() {
+	own := []byte("text")
+	upper(unsafe.String(&own[0], len(own)))
+}
 
 func upper(s string) {
-	b := bytesOf(s)
+	b := unsafe.Slice(unsafe.StringData(s), len(s))
 	b[0] = 'T'
+}
+`},
+	{name: "writeownresult", rule: report.RuleReadonlyMutation, code: `
+func demo() {
+	s := ownText([]byte("text"))
+	b := unsafe.Slice(unsafe.StringData(s), len(s))
+	b[0] = 'T'
+}
+
+func ownText(own []byte) string { return unsafe.String(unsafe.SliceData(own), len(own)) }
+`},
+	{name: "writeownfield", rule: report.RuleReadonlyMutation, code: `
+type box struct{ s string }
+
+func demo() {
+	own := []byte("text")
+	x := box{s: unsafe.String(unsafe.SliceData(own), len(own))}
+	b := unsafe.Slice(unsafe.StringData(x.s), len(x.s))
+	b[0] = 'T'
+}
+`},
+	// These calls change no bytes.
+	{name: "writenothing", code: `
+func demo() { change([]byte("other")) }
+
+func change(src []byte) {
+	s := "text"
+	b := unsafe.Slice(unsafe.StringData(s), len(s))
+	clear(b[:0:0])
+	copy(b[:0:0], src)
+	copy(b, "")
+	_ = append(b[:0], ""...)
+	none := unsafe.Slice(unsafe.StringData(""), 0)
+	copy(none, src)
 }
 `},
 	{name: "writestringmode", code: `
@@ -4977,9 +5024,10 @@ func upper(s string, first bool) {
 `},
 	// Each value of b is read-only. The write is not on the path of the first one.
 	{name: "writeeach", rule: report.RuleReadonlyMutation, shows: "panic", code: `
-func demo() { upper("text", "other", false) }
+func demo() { upper(false) }
 
-func upper(s, t string, first bool) {
+func upper(first bool) {
+	s, t := "text", "other"
 	var b []byte
 	if first {
 		b = unsafe.Slice(unsafe.StringData(s), len(s))

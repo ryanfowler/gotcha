@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -22,23 +23,21 @@ func (c *checker) checkReadOnly(instr ssa.Instruction) {
 	if slice == nil {
 		return
 	}
-	origin, sometimes := stringMemory(slice, 0, make(map[ssa.Value]bool))
+	origin, doubts := stringMemory(slice, 0, make(map[ssa.Value]bool))
 	if origin == nil {
 		return
 	}
-	var more []string
-	if sometimes {
-		more = append(more, "The slice has the memory of the string at this time. On other paths, it has no such memory.")
-	}
 	if doubt != "" {
-		more = append(more, doubt)
+		doubts = append(doubts, doubt)
 	}
+	slices.Sort(doubts)
+	doubts = slices.Compact(doubts)
 	msg := "write to a byte slice that shares the memory of a string; copy the string first"
 	if call, ok := instr.(ssa.CallInstruction); ok {
 		msg = fmt.Sprintf("byte slice that shares the memory of a string is passed to %s, which writes to it; copy the string first",
 			calleeName(call))
 	}
-	c.emitTogether(originBefore(instr, origin.Pos()), instr, more, report.RuleReadonlyMutation, instr.Pos(), msg,
+	c.emitTogether(originBefore(instr, origin.Pos()), instr, doubts, report.RuleReadonlyMutation, instr.Pos(), msg,
 		report.Evidence{Pos: origin.Pos(), Label: "byte slice made from a string"})
 }
 

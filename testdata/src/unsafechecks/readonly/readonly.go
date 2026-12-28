@@ -286,3 +286,15 @@ func CastOfAddress(address uintptr) {
 	b := *(*[]byte)(unsafe.Pointer(address))
 	b[0] = 'x'
 }
+
+func (writer) upper(b []byte) { b[0] = 'X' }
+
+type writer struct{}
+
+func Methods(s string, w writer) {
+	w.upper(alias(s)) // want `passed to upper, which writes to it`
+	upper := w.upper
+	upper(alias(s))           // want `passed to upper, which writes to it`
+	writer.upper(w, alias(s)) // want `passed to upper, which writes to it`
+	defer w.upper(alias(s)) // want `passed to upper, which writes to it`
+}

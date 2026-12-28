@@ -45,8 +45,8 @@ func (s *Store) Peek() int { s.mu.Lock(); n := s.n; s.mu.Unlock(); return n + s.
 
 func pause() {}
 
-func Bad(s string) byte {
-	b := unsafe.Slice(unsafe.StringData(s), len(s))
+func Bad() byte {
+	b := unsafe.Slice(unsafe.StringData("text"), 4)
 	pause()
 	b[0] = 'x'
 	return b[0]
