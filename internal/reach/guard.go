@@ -80,10 +80,8 @@ func (g guards) before(instr ssa.Instruction) engine.Wait {
 
 // waitBefore is before for the guards and the turns that come before an instruction.
 func (g guards) waitBefore(instr ssa.Instruction) engine.Wait {
-	for _, at := range g.at {
-		if at != instr && engine.MayPrecede(at, instr, nil) {
-			return engine.Waits
-		}
+	if slices.ContainsFunc(g.at, engine.Before(instr)) {
+		return engine.Waits
 	}
 	if g.prog.TurnBefore(instr) {
 		return engine.MayWait

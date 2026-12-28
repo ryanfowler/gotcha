@@ -573,6 +573,44 @@ func MayPrecede(a, b, birth ssa.Instruction) bool {
 	return a != b && Reaches(a, b, func(instr ssa.Instruction) bool { return instr == birth }, nil)
 }
 
+// After returns the function that gives MayPrecede(a, b, nil) for each instruction b. It walks the blocks at most one time, so it is for
+// many instructions b.
+func After(a ssa.Instruction) func(b ssa.Instruction) bool {
+	return onPaths(a, func(b *ssa.BasicBlock) []*ssa.BasicBlock { return b.Succs }, func(at, b int) bool { return at < b })
+}
+
+// Before returns the function that gives MayPrecede(a, b, nil) for each instruction a; see After.
+func Before(b ssa.Instruction) func(a ssa.Instruction) bool {
+	return onPaths(b, func(b *ssa.BasicBlock) []*ssa.BasicBlock { return b.Preds }, func(at, a int) bool { return a < at })
+}
+
+// onPaths returns the function that reports whether a path from the instruction from has an other instruction. next gives the blocks after
+// a block on such a path. inOrder compares the indexes of two instructions of one block.
+func onPaths(from ssa.Instruction, next func(*ssa.BasicBlock) []*ssa.BasicBlock, inOrder func(from, other int) bool) func(ssa.Instruction) bool {
+	var seen []bool // by the index of the block; nil before the first use
+	return func(other ssa.Instruction) bool {
+		b := from.Block()
+		if other == from {
+			return false
+		}
+		if other.Block() == b && inOrder(slices.Index(b.Instrs, from), slices.Index(b.Instrs, other)) {
+			return true
+		}
+		if seen == nil {
+			seen = make([]bool, len(b.Parent().Blocks))
+			for work := slices.Clone(next(b)); len(work) > 0; {
+				b := work[len(work)-1]
+				work = work[:len(work)-1]
+				if !seen[b.Index] {
+					seen[b.Index] = true
+					work = append(work, next(b)...)
+				}
+			}
+		}
+		return seen[other.Block().Index]
+	}
+}
+
 // Reaches reports whether a path leads from just after instruction a to
 // instruction b of the same function. The path ends at an instruction
 // for which stop returns true, unless that instruction is b. If a and b

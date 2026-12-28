@@ -62,17 +62,18 @@ func (p *Program) BeforeRun(instr ssa.Instruction, before func(ssa.Instruction) 
 	if _, ok := instr.(*ssa.Defer); !ok || found == Waits {
 		return found
 	}
+	after := After(instr)
 	var ends []ssa.Instruction
 	var later []*ssa.Defer
 	for _, b := range instr.Parent().Blocks {
 		for _, other := range b.Instrs {
 			switch x := other.(type) {
 			case *ssa.RunDefers:
-				if MayPrecede(instr, x, nil) && !onOtherSide(instr, x) {
+				if after(x) && !onOtherSide(instr, x) {
 					ends = append(ends, x)
 				}
 			case *ssa.Defer:
-				if MayPrecede(instr, x, nil) {
+				if after(x) {
 					later = append(later, x)
 				}
 			}
@@ -80,12 +81,12 @@ func (p *Program) BeforeRun(instr ssa.Instruction, before func(ssa.Instruction) 
 	}
 	atEnd := Waits
 	for _, end := range ends {
-		here := before(end)
+		here, beforeEnd := before(end), Before(end)
 		for _, x := range later {
 			if here == Waits {
 				break
 			}
-			if !MayPrecede(x, end, nil) {
+			if !beforeEnd(x) {
 				continue
 			}
 			kind := call(x)
@@ -140,9 +141,9 @@ func (p *Program) waitsBefore(instr ssa.Instruction) Wait {
 		return Waits
 	}
 	fn := p.waitsOf(instr.Parent())
-	found := NoWait
+	found, before, after := NoWait, Before(instr), After(instr)
 	for _, w := range fn.waits {
-		if w.kind > found && MayPrecede(w.at, instr, nil) && !(w.loop && MayPrecede(instr, w.at, nil)) {
+		if w.kind > found && before(w.at) && !(w.loop && after(w.at)) {
 			found = w.kind
 		}
 	}

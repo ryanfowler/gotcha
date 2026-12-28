@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"strings"
 	"sync"
 	"testing"
 
@@ -146,5 +147,44 @@ func TestWaitsBefore(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestWaitsBeforeManyDefers checks that a function with very many deferred calls and returns does not need a walk of its blocks for each
+// pair of them. With such a walk, the test does not end in 40 seconds.
+func TestWaitsBeforeManyDefers(t *testing.T) {
+	t.Parallel()
+	const count = 250
+	prog := buildProgram(t, `package p
+
+import "sync"
+
+func open() (func(), error)
+
+func f(wg *sync.WaitGroup) error {
+`+strings.Repeat(`	if c, err := open(); err != nil {
+		return err
+	} else {
+		defer c()
+	}
+`, count)+`	wg.Wait()
+	return nil
+}
+`)
+	fn, defers := findTestFunc(t, prog, "f"), 0
+	AnyInstr(fn, func(instr ssa.Instruction) bool {
+		if _, ok := instr.(*ssa.Defer); ok {
+			want := NoWait // a return without the wait follows
+			if defers++; defers == count {
+				want = Waits
+			}
+			if got := prog.WaitsBefore(instr); got != want {
+				t.Errorf("WaitsBefore = %v for the deferred call %d, want %v", got, defers, want)
+			}
+		}
+		return false
+	})
+	if defers != count {
+		t.Errorf("got %d deferred calls, want %d", defers, count)
 	}
 }
