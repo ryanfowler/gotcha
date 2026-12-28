@@ -842,23 +842,24 @@ func (p *protection) startsWithoutLock(fn *ssa.Function, c lockClass, seen map[*
 // such as a callback of tls.Config. If the code passes the closure to a call
 // or returns it, another function can run it with a lock held.
 func keptInField(fn *ssa.Function) bool {
+	if fn.Referrers() == nil {
+		return false
+	}
 	kept := false
-	for _, b := range fn.Parent().Blocks {
-		for _, instr := range b.Instrs {
-			mc, ok := instr.(*ssa.MakeClosure)
-			if !ok || mc.Fn != fn {
-				continue
+	for _, ref := range *fn.Referrers() {
+		mc, ok := ref.(*ssa.MakeClosure)
+		if !ok || mc.Fn != fn || mc.Parent() != fn.Parent() {
+			continue
+		}
+		for _, use := range *mc.Referrers() {
+			store, ok := use.(*ssa.Store)
+			if !ok {
+				return false
 			}
-			for _, use := range *mc.Referrers() {
-				store, ok := use.(*ssa.Store)
-				if !ok {
-					return false
-				}
-				if _, ok := store.Addr.(*ssa.FieldAddr); !ok {
-					return false
-				}
-				kept = true
+			if _, ok := store.Addr.(*ssa.FieldAddr); !ok {
+				return false
 			}
+			kept = true
 		}
 	}
 	return kept

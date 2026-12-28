@@ -219,7 +219,7 @@ type root struct {
 	Type string `json:"t,omitempty"`
 	Path string `json:"p,omitempty"`
 	// Of names the value that Path starts from, in the function that registers or starts
-	// the run; see valueName. Two roots with the same Of are one object for each call of
+	// the run; see names.value. Two roots with the same Of are one object for each call of
 	// that function. It is empty if the value has no name.
 	Of string `json:"o,omitempty"`
 }
