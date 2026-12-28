@@ -66,6 +66,12 @@ var limitedCases = []struct {
 	{`t, u time.Time`, `if t.After(u) { t = u }`, `t.After(u)`, false},
 	{``, `t := time.Now()`, `time.Now().Before(t)`, false},
 	{``, `t := time.Unix(1, 0)`, `t.After(time.Now())`, false},
+	{``, ``, `time.Now().Before(time.Time{})`, false},
+	{``, ``, `time.Now().Before(time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC))`, false},
+	{``, ``, `time.Now().Before(started)`, false},
+	{``, `b := &struct{ t time.Time }{time.Now()}`, `time.Now().Before(b.t)`, false},
+	{``, `b := &box{at: time.Now()}`, `b.isEarly()`, false},
+	{``, `t := time.Now()`, `isEarly(t)`, false},
 	{`t time.Time`, `h, _, _ := t.Clock()`, `h == 24`, false},
 	{`t, u time.Time`, ``, `t.Compare(u) == 2`, false},
 	{`t time.Time`, `_, m, _ := t.Date()`, `m == 13`, false},
@@ -208,6 +214,14 @@ import (
 	"sync/atomic"
 	"time"
 )
+
+var started = time.Now()
+
+type box struct{ at time.Time }
+
+func (b *box) isEarly() bool { return time.Now().Before(b.at) }
+
+func isEarly(t time.Time) bool { return time.Now().Before(t) }
 
 func done(err error) {
 	if err == nil {
