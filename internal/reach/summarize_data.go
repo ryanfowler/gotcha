@@ -41,6 +41,7 @@ type data struct {
 	born      map[string]bool                   // see datum.Born
 	exported  map[string]bool                   // keys visible outside the declaring package
 	filledBy  map[string]map[*ssa.Function]bool // the functions that possibly give each map entries; nil before the first use
+	around    map[*ssa.BasicBlock]bool          // the results of hasPathAround
 }
 
 func newData(prog *engine.Program, outcomes *outcome.Results, sizes types.Sizes, setters *setters) *data {
@@ -48,7 +49,7 @@ func newData(prog *engine.Program, outcomes *outcome.Results, sizes types.Sizes,
 	d := &data{prog: prog, outcomes: outcomes, pkg: pkg, sizes: sizes, byName: make(map[string]*datum), setters: setters,
 		roomy: make(map[string]bool), extended: make(map[string]string), remade: make(map[string]bool),
 		completed: make(map[*ssa.Function]map[ssa.Value]string), births: newBirths(pkg), setIn: make(map[string][]string), born: make(map[string]bool),
-		exported: make(map[string]bool)}
+		exported: make(map[string]bool), around: make(map[*ssa.BasicBlock]bool)}
 	// The function that sets the package variables is not in the source.
 	if init := pkg.Func("init"); init != nil {
 		for _, b := range init.Blocks {
@@ -499,19 +500,35 @@ func (d *data) givesValue(store *ssa.Store) bool {
 			return false
 		}
 	}
-	after := reachable(store.Block().Succs, nil)
-	for b := store.Block(); b.Idom() != nil; b = b.Idom() {
+	block := store.Block()
+	around, known := d.around[block]
+	if !known {
+		around = hasPathAround(block)
+		d.around[block] = around
+	}
+	return !around
+}
+
+// hasPathAround reports whether a path of the function goes around block and then does the same as a path with block.
+func hasPathAround(block *ssa.BasicBlock) bool {
+	var others []*ssa.BasicBlock // the first blocks of the paths around block
+	for b := block; b.Idom() != nil; b = b.Idom() {
 		for _, other := range b.Idom().Succs {
-			if other != b && !other.Dominates(store.Block()) {
-				for around := range reachable([]*ssa.BasicBlock{other}, store.Block()) {
-					if after[around] {
-						return false
-					}
-				}
+			if other != b && !other.Dominates(block) {
+				others = append(others, other)
 			}
 		}
 	}
-	return true
+	if len(others) == 0 {
+		return false
+	}
+	after := reachable(block.Succs, nil)
+	for b := range reachable(others, block) {
+		if after[b] {
+			return true
+		}
+	}
+	return false
 }
 
 // returnsNil reports whether fn has a return statement with only the value nil.
@@ -630,7 +647,6 @@ func (d *data) variable(fi *lockset.FuncInfo, instr ssa.Instruction, locks guard
 	}
 	var g *ssa.Global
 	u := use{}
-	u.Tests = d.prog.TestsBefore(instr)
 	pos := instr.Pos()
 	switch x := instr.(type) {
 	case *ssa.Store:
@@ -661,6 +677,7 @@ func (d *data) variable(fi *lockset.FuncInfo, instr ssa.Instruction, locks guard
 	if !ok {
 		return
 	}
+	u.Tests = d.prog.TestsBefore(instr)
 	u.Locked = !free(point)
 	u.After = locks.before(instr)
 	u.Lazy = u.Write && d.setters.ifNotSet(instr)
