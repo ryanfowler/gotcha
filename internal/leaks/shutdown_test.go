@@ -1,6 +1,8 @@
 package leaks_test
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -377,4 +379,97 @@ func run(wg *sync.WaitGroup) {
 	} {
 		t.Run(name, func(t *testing.T) { t.Parallel(); runRule(t, report.RuleShutdownWait, imports+body+"\n") })
 	}
+}
+
+func TestShutdownThroughManyCalls(t *testing.T) {
+	t.Parallel()
+	const levels = 28
+	program := func(shutdown, main string) string {
+		var b strings.Builder
+		fmt.Fprintf(&b, `package main
+
+import (
+	"context"
+	"net/http"
+	"os"
+)
+
+func run0(done chan bool) {
+	srv := &http.Server{}
+	go func() {
+		<-done
+		%s
+		close(done)
+	}()
+	srv.ListenAndServe()
+}
+
+func main() {
+	done := make(chan bool)
+	run%d(done)
+	%s
+}
+`, shutdown, levels, main)
+		for i := 1; i <= levels; i++ {
+			fmt.Fprintf(&b, `
+func run%d(done chan bool) {
+	if len(os.Args) > %d {
+		run%d(done)
+		return
+	}
+	println("level")
+	run%d(done)
+}
+`, i, i, i-1, i-1)
+		}
+		return b.String()
+	}
+	runRule(t, report.RuleShutdownWait, program(`srv.Shutdown(context.Background()) // want "the program then ends at p.go"`, ""))
+	runRule(t, report.RuleShutdownWait, program("srv.Shutdown(context.Background())", "<-done"))
+}
+
+func TestShutdownInRecursion(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleShutdownWait, `package main
+
+import (
+	"context"
+	"net/http"
+	"os"
+)
+
+func main() { exits(len(os.Args), make(chan bool)) }
+
+func exits(steps int, stop chan bool) {
+	if steps > 0 {
+		exitsLater(steps-1, stop)
+		os.Exit(1)
+	}
+	srv := &http.Server{}
+	go func() {
+		<-stop
+		srv.Shutdown(context.Background()) // want "the program then ends at p.go"
+	}()
+	srv.ListenAndServe()
+}
+
+func exitsLater(steps int, stop chan bool) { exits(steps, stop) }
+
+func waits(steps int, stop chan bool) {
+	if steps > 0 {
+		waitsLater(steps-1, stop)
+		<-stop
+		return
+	}
+	srv := &http.Server{}
+	go func() {
+		<-stop
+		srv.Shutdown(context.Background())
+		close(stop)
+	}()
+	srv.ListenAndServe()
+}
+
+func waitsLater(steps int, stop chan bool) { waits(steps, stop) }
+`)
 }
