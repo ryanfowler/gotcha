@@ -82,13 +82,21 @@ func (c *checker) timerOf(g spawn) (t *timer, known bool) {
 func (c *checker) isTriggered(s *summary, g spawn) bool {
 	timer, _ := c.timerOf(g)
 	return timer != nil && slices.ContainsFunc(s.spawns, func(other spawn) bool {
-		for fn := range c.runs(other) {
+		fns := c.runs(other)
+		for fn := range fns {
 			if other.at != g.at && engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-				if timer.ctx != nil {
-					return c.signalOf(instr).release&byCancel != 0
-				}
 				call, ok := instr.(ssa.CallInstruction)
-				return ok && isTimerReset(engine.CalleeOf(call.Common()))
+				if !ok || c.calleeIn(instr, fns) {
+					return false
+				}
+				if timer.ctx != nil {
+					return c.signalOf(instr).release&byCancel != 0 && canEnd(call.Common().Value, timer.ctx)
+				}
+				if !isTimerReset(engine.CalleeOf(call.Common())) {
+					return false
+				}
+				made, known := engine.Origin(call.Common().Args[0]).(*ssa.Call)
+				return !known || made == timer.call
 			}) {
 				return true
 			}

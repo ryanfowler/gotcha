@@ -22,9 +22,12 @@ func TestTriggeredTimer(t *testing.T) {
 		{"relay", false, onEnd + "ch := make(chan int); go func() { x = 1; ch <- 1 }(); go func() { <-ch; cancel() }()"},
 		{"reset", false, timer + "go func() { x = 1; t.Reset(0) }()"},
 		{"parked", false, timer + "t.Stop(); go func() { x = 1; t.Reset(0) }()"},
+		{"child", false, "child, stop := context.WithCancel(ctx); defer stop(); context.AfterFunc(child, func() { close(done) }); go func() { x = 1; cancel() }()"},
 		{"cancelfirst", true, onEnd + "go func() { cancel(); x = 1 }()"},
 		{"startercancels", true, onEnd + "go func() { x = 1 }(); cancel()"},
 		{"resetfirst", true, timer + "go func() { t.Reset(0); x = 1 }()"},
+		{"othercontext", true, onEnd + "_, other := context.WithCancel(context.Background()); go func() { x = 1; other() }(); cancel()"},
+		{"othertimer", true, timer + "other := time.AfterFunc(time.Hour, func() {}); go func() { x = 1; other.Reset(0) }(); t.Reset(0)"},
 		{"plain", true, timer + "defer t.Stop(); go func() { x = 1; cancel() }()"},
 	}
 	files, pkgs := make(map[string]string), make([]string, 0, len(cases))

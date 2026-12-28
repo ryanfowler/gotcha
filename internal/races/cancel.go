@@ -320,6 +320,36 @@ func contextParent(x *ssa.Extract, idx int) (ssa.Value, bool) {
 	return nil, false
 }
 
+// canEnd reports whether the function cancel possibly ends ctx. The answer is no if cancel comes from a constructor that did not make ctx or a
+// parent of ctx.
+func canEnd(cancel, ctx ssa.Value) bool {
+	made, ok := engine.Origin(cancel).(*ssa.Extract)
+	for range engine.MaxSteps {
+		if !ok {
+			break
+		}
+		switch x := engine.Origin(ctx).(type) {
+		case *ssa.Extract:
+			if x.Tuple == made.Tuple {
+				return true
+			}
+			ctx, ok = contextParent(x, 0)
+		case *ssa.Call:
+			if isUncancelableContext(x) {
+				return false
+			}
+			ctx, ok = isWithValueCall(x)
+		case *ssa.ChangeInterface:
+			ctx = x.X
+		case *ssa.Parameter:
+			return x.Parent() != made.Parent() // the context was there before the call of the constructor
+		default:
+			return true
+		}
+	}
+	return true
+}
+
 // isStandardContextTree reports whether ctx is rooted at context.Background()
 // or context.TODO() via standard context constructors only (so no custom
 // parent context can inject a blocking AfterFunc stop callback).
