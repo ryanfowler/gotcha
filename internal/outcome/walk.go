@@ -450,6 +450,9 @@ func (k *walk[M]) neverTaken(b *ssa.BasicBlock) int {
 	if info.isEmpty {
 		return 0
 	}
+	if info.unfailing >= 0 {
+		return info.unfailing
+	}
 	if k.w.into != nil {
 		return info.never
 	}

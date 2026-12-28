@@ -211,7 +211,7 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 		}
 		for _, instr := range b.Instrs {
 			ret, ok := instr.(*ssa.Return)
-			if !ok {
+			if !ok || c.Outcomes().NeedsImpossibleError(ret) {
 				continue
 			}
 			totalSends := 0

@@ -56,6 +56,22 @@ var limitedCases = []struct {
 	{``, `x := rand.Perm(5)`, `len(x) != 5`, false},
 	{`d time.Duration`, ``, `d.Abs() < 0`, false},
 	{`t time.Time`, ``, `t.Before(t)`, false},
+	{`t time.Time`, ``, `func(a, b time.Time) bool { return a.Before(b) }(t, t)`, false},
+	{`t time.Time`, `u := t.Add(time.Hour)`, `t.After(u)`, false},
+	{`t time.Time`, `u := t`, `!t.Equal(u)`, false},
+	{`t, u time.Time`, ``, `t.After(u) && u.After(t)`, false},
+	{`t, u time.Time`, `if t.After(u) { return nil }`, `u.Before(t)`, false},
+	{`t, u time.Time`, `if !t.Equal(u) { return nil }`, `t.After(u)`, false},
+	{`t, u time.Time`, `t = u`, `t.After(u)`, false},
+	{`t, u time.Time`, `if t.After(u) { t = u }`, `t.After(u)`, false},
+	{``, `t := time.Now()`, `time.Now().Before(t)`, false},
+	{``, `t := time.Unix(1, 0)`, `t.After(time.Now())`, false},
+	{``, ``, `time.Now().Before(time.Time{})`, false},
+	{``, ``, `time.Now().Before(time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC))`, false},
+	{``, ``, `time.Now().Before(started)`, false},
+	{``, `b := &struct{ t time.Time }{time.Now()}`, `time.Now().Before(b.t)`, false},
+	{``, `b := &box{at: time.Now()}`, `b.isEarly()`, false},
+	{``, `t := time.Now()`, `isEarly(t)`, false},
 	{`t time.Time`, `h, _, _ := t.Clock()`, `h == 24`, false},
 	{`t, u time.Time`, ``, `t.Compare(u) == 2`, false},
 	{`t time.Time`, `_, m, _ := t.Date()`, `m == 13`, false},
@@ -103,6 +119,29 @@ var limitedCases = []struct {
 	{`v any`, `_, ok := v.(int); _, ok2 := v.(string)`, `ok && ok2`, false},
 	{`v any`, `if v != nil { return nil }; _, ok := v.(int)`, `ok`, false},
 
+	// Two fields hold values from the same data.
+	{`a int`, `r := ints{a, a + 1}`, `r.from == r.to`, false},
+	{`a uint8`, `r := ints{int(a), int(a) + 1}`, `r.from > r.to`, false},
+	{`a uint8`, `r := &ints{int(a), int(a) + 1}`, `r.from > r.to`, false},
+	{`a uint8`, `r := makeInts(int(a))`, `r.from > r.to`, false},
+	{`a uint8`, `r := ints{int(a), int(a) + 1}`, `r.isWrong()`, false},
+	{`a uint8`, `var r ints; r.set(int(a))`, `r.from > r.to`, false},
+	{`a uint8`, `q := ints{int(a), int(a) + 1}; r := q`, `r.from > r.to`, false},
+	{`a uint8`, `r := ints{int(a), int(a) + 1}`, `func(a, b int) bool { return a > b }(r.from, r.to)`, false},
+	{`a time.Time`, `r := times{a, a.Add(time.Hour)}`, `r.from.After(r.to)`, false},
+	{`a time.Time`, `r := times{a, a}`, `r.from.After(r.to)`, false},
+	{`a time.Time`, `r := &times{a, a.Add(time.Hour)}`, `r.from.After(r.to)`, false},
+	{`a time.Time`, `var r times; r.from = a; r.to = r.from.Add(time.Hour)`, `r.from.After(r.to)`, false},
+	{`a time.Time`, `r := times{from: a}`, `r.from.After(a.Add(time.Hour))`, false},
+	{`a time.Time`, `r := makeTimes(a)`, `r.from.After(r.to)`, false},
+	{`a int`, `r := &ints{a, a + 1}`, `r.low() == r.high()`, false},
+	{`a int`, `r := &ints{a, a + 1}`, `r.low() == r.to`, false},
+	{`a int`, `r := ints{a, a + 1}`, `r.low() == a+1`, false},
+	{`a int`, `r := &ints{a, a + 1}; low := r.low`, `low() == r.high()`, false},
+	{`a int`, `r := &ints{a, a + 1}`, `r.lowAgain() == r.high()`, false},
+	{`a time.Time`, `r := &times{a, a.Add(time.Hour)}`, `r.low().After(r.high())`, false},
+	{`a time.Time`, `r := &times{a, a.Add(time.Hour)}`, `r.low().After(r.to)`, false},
+
 	// The other package selects the value of the field, because the code of this package makes the object.
 	{``, `t := time.NewTimer(time.Second)`, `t.C == nil`, false},
 	{``, `t := time.NewTicker(time.Second)`, `t.C == nil`, false},
@@ -119,6 +158,19 @@ var limitedCases = []struct {
 	{``, `x := flag.Duration("d", 1, ""); flag.Parse()`, `*x > time.Hour`, true},
 	{``, `flag.Parse()`, `flag.Arg(0) == "a"`, true},
 	{``, `n, e := strconv.Atoi(s); if e != nil { return nil }`, `n == 7`, true},
+	{`t, u time.Time`, ``, `t.After(u)`, true},
+	{`t, u time.Time`, ``, `!t.Before(u)`, true},
+	{`t, u time.Time`, ``, `t.Equal(u)`, true},
+	{`t time.Time`, ``, `t.After(time.Now())`, true},
+	// Two fields hold independent values.
+	{`a, b int`, `r := ints{a, b}`, `r.from > r.to`, true},
+	{`a, b int`, `r := &ints{a, b}`, `r.from == r.to`, true},
+	{`a, b int`, `r := ints{a, b}`, `r.isWrong()`, true},
+	{`a, b time.Time`, `r := times{a, b}`, `r.from.After(r.to)`, true},
+	{`a, b time.Time`, `r := &times{a, b}`, `r.from.Before(r.to)`, true},
+	{`a, b int`, `r := &ints{a, b}`, `r.low() == r.high()`, true},
+	{`a, b int`, `r := &ints{a, b}`, `r.lowAgain() == r.high()`, true},
+	{`a, b time.Time`, `r := &times{a, b}`, `r.low().After(r.high())`, true},
 	// This is the first use of the object.
 	{`m map[string]int`, `_, ok := m[s]`, `ok`, true},
 	{`m map[string]int`, `_, ok := m[s]`, `!ok`, true},
@@ -194,6 +246,36 @@ import (
 	"sync/atomic"
 	"time"
 )
+
+var started = time.Now()
+
+type box struct{ at time.Time }
+
+func (b *box) isEarly() bool { return time.Now().Before(b.at) }
+
+func isEarly(t time.Time) bool { return time.Now().Before(t) }
+
+type ints struct{ from, to int }
+
+func makeInts(a int) *ints { return &ints{a, a + 1} }
+
+func (r *ints) set(a int) { r.from, r.to = a, a+1 }
+
+func (r *ints) low() int { return r.from }
+
+func (r *ints) lowAgain() int { return r.low() }
+
+func (r *ints) high() int { return r.to }
+
+func (r ints) isWrong() bool { return r.from > r.to }
+
+type times struct{ from, to time.Time }
+
+func (r *times) low() time.Time { return r.from }
+
+func (r *times) high() time.Time { return r.to }
+
+func makeTimes(a time.Time) times { return times{a, a.Add(time.Hour)} }
 
 func done(err error) {
 	if err == nil {

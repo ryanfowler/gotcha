@@ -584,21 +584,83 @@ func examinesElement(x, y ssa.Value) bool {
 	return isElementOf(x, y) || isElementOf(y, x)
 }
 
-// rootsOf returns the state from which the code calculates v, in the function at the start of the calls.
-func (s *sources) rootsOf(v ssa.Value, calls *stack) []any {
-	origins := s.originsOf(v)
-	for calls != nil && calls.call != nil {
-		var outer []any
-		for _, origin := range origins {
-			if p, ok := origin.(*ssa.Parameter); ok && p.Parent() == calls.fn {
-				if arg := argumentOf(calls.call, p); arg != nil {
-					outer = append(outer, s.originsOf(arg)...)
-				}
-			} else {
-				outer = append(outer, origin)
+// rootsOf returns the state from which the code calculates v, in the function at the start of the calls. If stored is true, this includes the
+// state of the values that the code stores in a field, and of the results of the functions of the package: two fields, or the methods that
+// give them, can hold values from the same data.
+func (s *sources) rootsOf(v ssa.Value, calls *stack, stored bool) []any {
+	var roots []any
+	seen := make(map[held]bool)
+	var visit func(v ssa.Value, calls *stack)
+	visit = func(v ssa.Value, calls *stack) {
+		key := held{v: v, calls: calls}
+		if seen[key] || len(seen) > maxValues {
+			return
+		}
+		seen[key] = true
+		argument := func(origin any) ssa.Value {
+			if p, ok := origin.(*ssa.Parameter); ok && calls != nil && calls.call != nil && p.Parent() == calls.fn {
+				return argumentOf(calls.call, p)
+			}
+			return nil
+		}
+		var parts []ssa.Value
+		for _, origin := range originsOf(v, func(part ssa.Value) bool {
+			if part.Parent() == v.Parent() { // and not a part of a called function
+				parts = append(parts, part)
+			}
+			return false
+		}) {
+			if argument(origin) == nil {
+				roots = append(roots, origin)
 			}
 		}
-		origins, calls = outer, calls.up
+		for _, part := range parts {
+			if arg := argument(part); arg != nil {
+				visit(arg, calls.up)
+			}
+			if !stored {
+				continue
+			}
+			if call, ok := part.(*ssa.Call); ok {
+				in(s, calls, func() bool { // a method that gives a field, for example
+					callees := s.calleesOf(call)
+					if object, name, ok := boundMethod(call.Call.Value); ok && !types.IsInterface(object.Type()) {
+						if method := methodOfType(s.r.prog.SSA.Pkg, object.Type(), name); method != nil {
+							callees = append(callees, method)
+						}
+					}
+					for _, callee := range callees {
+						inner, ok := s.enter(call, callee)
+						for _, b := range callee.Blocks {
+							if ret, isReturn := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && isReturn {
+								for i := range ret.Results {
+									visit(engine.ReturnedValue(ret, i), inner)
+								}
+							}
+						}
+					}
+					return true
+				})
+			}
+			load, ok := part.(*ssa.UnOp)
+			if !ok || loadedPlace(load) == nil {
+				continue
+			}
+			if s.exact && isExact(load.X) {
+				var kind tracing
+				values := in(s, calls, func() (values []held) { values, kind = s.valuesAt(load); return values })
+				if kind == ownObject {
+					for _, h := range values {
+						visit(h.v, h.calls)
+					}
+					continue
+				}
+			}
+			for _, store := range s.r.uses().stores[loadedPlace(load)] {
+				visit(store.Val, s.startOf(store.Parent()))
+			}
+		}
 	}
-	return origins
+	visit(v, calls)
+	return roots
 }

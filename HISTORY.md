@@ -2048,3 +2048,6 @@ section is in gotcha.
 - The search for the calls that can fail only on demand: rules and other packages do not use 84 to 97 % of its results. But a package
   does not know which packages import it, and its cache entry does not depend on them. In one package, the gain is less than 7 % of the
   CPU time.
+- A call into a different package as a step that can fail, if no argument excludes the failure: only 5 of the 13 called functions have
+  this property, and they need three different extensions of the search.
+- The result of a call into a different package as a value that the run can choose: the 14 results of the study have no common form.
