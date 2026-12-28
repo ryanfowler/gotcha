@@ -223,8 +223,9 @@ func without(premises, others []premise) []premise {
 	})
 }
 
-// disagreement returns a condition around the block to whose value has only a source that does not agree with a different condition.
-func (s *sources) disagreement(to *ssa.BasicBlock) *Open {
+// disagreement returns a condition around the block to whose value has only a source that does not agree with a different condition. Only the
+// conditions for which about is true count; about can be nil.
+func (s *sources) disagreement(to *ssa.BasicBlock, about func(cond ssa.Value) bool) *Open {
 	type condition struct {
 		open    Open
 		premise premise
@@ -232,6 +233,9 @@ func (s *sources) disagreement(to *ssa.BasicBlock) *Open {
 	}
 	var all []condition
 	engine.Conditions(to.Instrs[0], func(branch *ssa.If, holds bool) {
+		if about != nil && !about(branch.Cond) {
+			return
+		}
 		all = append(all, condition{Open{Branch: branch, Holds: holds}, premiseOf(branch.Cond, holds), s.condition(&relations{}, branch.Cond, holds, "").premises})
 	})
 	for i, a := range all {

@@ -103,6 +103,10 @@ func Walk[M comparable](r *Results, w Way, start M, steps Steps[M]) *Found {
 	if found = underCallers(r, w, start, steps, found); found.Open == nil {
 		found.Open = r.noRunTo(w.Start.next())
 	}
+	if found.Open == nil && found.End != nil {
+		// A call can give two parameters the same value.
+		found.Open = r.sourcesFor(found.End.Parent()).disagreement(found.End.Block(), func(cond ssa.Value) bool { return every(r.originsOf(cond), isParameter) })
+	}
 	return found
 }
 
