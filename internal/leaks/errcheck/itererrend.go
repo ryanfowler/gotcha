@@ -148,16 +148,8 @@ func keepsArguments(c *inspect.Checker, call *ssa.CallCommon) bool {
 		callee != nil && callee.Pkg() != nil && slices.Contains([]string{"log", "log/slog", "time"}, callee.Pkg().Path())
 }
 
-// returnsError reports whether the last result of ret is surely an error. A deferred function can change a named result.
+// returnsError reports whether the last result of ret is surely an error.
 func returnsError(c *inspect.Checker, ret *ssa.Return) bool {
 	last := len(ret.Results) - 1
-	if last < 0 || !inspect.IsError(ret.Results[last].Type()) || !c.Outcomes().NeverNil(engine.ReturnedValue(ret, last), ret) {
-		return false
-	}
-	load, ok := ret.Results[last].(*ssa.UnOp)
-	if !ok {
-		return true
-	}
-	_, isLocal := load.X.(*ssa.Alloc)
-	return !isLocal || literalsOnlyRead(load.X, true)
+	return last >= 0 && inspect.IsError(ret.Results[last].Type()) && c.Outcomes().NeverNil(engine.ReturnedValue(ret, last), ret) && isFinal(ret.Results[last])
 }

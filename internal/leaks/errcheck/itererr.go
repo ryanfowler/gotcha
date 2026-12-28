@@ -398,13 +398,19 @@ func (it iteration) hidesFailure(c *inspect.Checker, fn *ssa.Function) (hidden *
 	return hidden, use, open
 }
 
-// returnsNil reports whether ret surely gives nil as result i, an error. A deferred function can change a named result.
+// returnsNil reports whether ret surely gives nil as result i, an error.
 func returnsNil(ret *ssa.Return, i int) bool {
-	if !isNilIn(engine.ReturnedValue(ret, i), ret.Block(), make(map[*ssa.Phi]bool)) {
-		return false
+	return isNilIn(engine.ReturnedValue(ret, i), ret.Block(), make(map[*ssa.Phi]bool)) && isFinal(ret.Results[i])
+}
+
+// isFinal reports whether the caller surely gets result, a value of a return statement. A deferred function can change a named result.
+func isFinal(result ssa.Value) bool {
+	load, ok := result.(*ssa.UnOp)
+	if !ok {
+		return true
 	}
-	load, ok := ret.Results[i].(*ssa.UnOp)
-	return !ok || literalsOnlyRead(load.X, true)
+	variable, isLocal := load.X.(*ssa.Alloc)
+	return !isLocal || literalsOnlyRead(variable, true)
 }
 
 // nilSince is inspect.NilSince, but it also knows a check directly before a loop. The step from the check is then not the only one to the
