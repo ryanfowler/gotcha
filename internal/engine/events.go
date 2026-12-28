@@ -202,11 +202,11 @@ func (p *Program) indexTurns() {
 func (p *Program) takesTurn(instr ssa.Instruction) bool {
 	switch x := instr.(type) {
 	case *ssa.Send:
-		return p.permitsOne(x.Chan)
+		return p.PermitsOne(x.Chan)
 	case *ssa.Select:
 		return slices.ContainsFunc(x.States, func(s *ssa.SelectState) bool {
 			if s.Dir == types.SendOnly {
-				return p.permitsOne(s.Chan)
+				return p.PermitsOne(s.Chan)
 			}
 			return !p.endsWait(s.Chan)
 		})
@@ -288,9 +288,9 @@ func (p *Program) indexSends() {
 	}
 }
 
-// permitsOne reports whether the channel ch is possibly a semaphore for one goroutine: the package does not show that it has
+// PermitsOne reports whether the channel ch is possibly a semaphore for one goroutine: the package does not show that it has
 // room for more values.
-func (p *Program) permitsOne(ch ssa.Value) bool {
+func (p *Program) PermitsOne(ch ssa.Value) bool {
 	ch = Origin(ch)
 	if made, ok := ch.(*ssa.MakeChan); ok {
 		return !hasRoom(made)

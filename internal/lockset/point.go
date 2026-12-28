@@ -127,6 +127,16 @@ func (h Held) Names(fn *ssa.Function) claim.Locks {
 	return claim.NamedLocks(ids...)
 }
 
+// HoldsOnly reports whether the function possibly holds no other lock that it took itself than k.
+func (h Held) HoldsOnly(k engine.LockKey) bool {
+	for other, st := range h.locks {
+		if other != k && st.bits&facts.MayIfFree != 0 {
+			return false
+		}
+	}
+	return !h.unknown
+}
+
 // AtCall returns the lock state in which the callee of a call of fi starts.
 func (fi *FuncInfo) AtCall(site *CallSite) Point {
 	p := Point{Held: site.Held, LocalUnknown: site.Held.unknown || fi.Opaque}

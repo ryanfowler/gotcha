@@ -29,6 +29,8 @@ type proofCase struct {
 	shows string
 	// rule has a proven finding, or a finding with an assumption if nothing occurs. It is "" if there is no finding.
 	rule string
+	// doubt has a finding with an assumption although the bug occurs.
+	doubt string
 }
 
 // underAll has two goroutines that use x with locks["all"] held. The function grab gives this lock to its caller.
@@ -1701,7 +1703,7 @@ func TestProofsOccur(t *testing.T) {
 		t.Skip("the test builds the standard library with the race detector")
 	}
 	t.Parallel()
-	proofCases := slices.Concat(proofCases, firstCases, objectCases)
+	proofCases := slices.Concat(proofCases, firstCases, startCases, objectCases)
 	files := map[string]string{"go.mod": "module example.com/demo\n\ngo 1.25\n"}
 	pkgArgs := make([]string, 0, len(proofCases))
 	for _, tc := range proofCases {
@@ -1779,9 +1781,10 @@ func TestProofsOccur(t *testing.T) {
 			if shows != tc.shows {
 				t.Fatalf("the server shows %q, want %q:\n%s", shows, tc.shows, out)
 			}
-			found := false
+			found, doubted := false, false
 			for _, f := range findings[tc.name] {
 				proven := f.Confidence == report.ConfidenceProven
+				doubted = doubted || f.Rule == tc.doubt && !proven
 				found = found || f.Rule == tc.rule && proven == (shows != "")
 				place := fmt.Sprintf("%s:%d", filepath.Base(f.File), f.Line)
 				switch {
@@ -1793,6 +1796,9 @@ func TestProofsOccur(t *testing.T) {
 			}
 			if !found && tc.rule != "" {
 				t.Errorf("no finding of %s with the right confidence: %+v", tc.rule, findings[tc.name])
+			}
+			if !doubted && tc.doubt != "" {
+				t.Errorf("no finding of %s with an assumption: %+v", tc.doubt, findings[tc.name])
 			}
 		})
 	}
