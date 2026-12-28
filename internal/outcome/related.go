@@ -146,7 +146,7 @@ func (s *sources) relatedWithErrors(fn *ssa.Function) *relations {
 	}
 	return s.relationsIn(stack{fn: fn, up: calls}, &s.r.withErrors, func(cond ssa.Value) []any {
 		state := s.stateOfCondition(cond)
-		return append(slices.Clip(state), s.rootsOf(cond, calls)...)
+		return append(slices.Clip(state), s.rootsOf(cond, calls, false)...)
 	})
 }
 

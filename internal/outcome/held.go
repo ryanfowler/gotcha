@@ -584,10 +584,10 @@ func examinesElement(x, y ssa.Value) bool {
 	return isElementOf(x, y) || isElementOf(y, x)
 }
 
-// rootsOf returns the state from which the code calculates v, in the function at the start of the calls. For a field, this includes the state
-// of the values that the code stores in it: two fields can hold values from the same data. For
-// a call of a function of the package, it includes the state of the results, because a method can give a field.
-func (s *sources) rootsOf(v ssa.Value, calls *stack) []any {
+// rootsOf returns the state from which the code calculates v, in the function at the start of the calls. If stored is true, this includes the
+// state of the values that the code stores in a field, and of the results of the functions of the package: two fields, or the methods that
+// give them, can hold values from the same data.
+func (s *sources) rootsOf(v ssa.Value, calls *stack, stored bool) []any {
 	var roots []any
 	seen := make(map[held]bool)
 	var visit func(v ssa.Value, calls *stack)
@@ -617,6 +617,9 @@ func (s *sources) rootsOf(v ssa.Value, calls *stack) []any {
 		for _, part := range parts {
 			if arg := argument(part); arg != nil {
 				visit(arg, calls.up)
+			}
+			if !stored {
+				continue
 			}
 			if call, ok := part.(*ssa.Call); ok {
 				in(s, calls, func() bool { // a method that gives a field, for example
