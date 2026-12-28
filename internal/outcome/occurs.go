@@ -956,7 +956,7 @@ func (s *sources) field(key engine.FieldKey, load ssa.Value, want []test) source
 		return s.ofResponse(key.FieldName, load, want)
 	}
 	u := s.r.uses()
-	if u.given[key] || u.isDecoded(key) || s.setsOutside(key, load) {
+	if (u.given[key] || u.isDecoded(key) || s.setsOutside(key, load)) && s.hasEachValue(key, load, make(map[ssa.Value]bool)) {
 		s.from(load)
 		return anyOf(load.Type(), want)
 	}
@@ -1994,7 +1994,35 @@ func (s *sources) wideField(key engine.FieldKey, load ssa.Value, seen map[ssa.Va
 		return false
 	}
 	u := s.r.uses()
-	return (u.given[key] || u.isDecoded(key) || s.setsOutside(key, load)) && s.from(load) || s.wideStore(key, seen)
+	isSet := u.given[key] || u.isDecoded(key) || s.setsOutside(key, load)
+	return isSet && s.hasEachValue(key, load, seen) && s.from(load) || s.wideStore(key, seen)
+}
+
+// hasEachValue reports whether a field that code of other packages sets can have each value. The other package selects the value of a field of
+// its own types, thus the value is limited if the package also makes the object:
+//
+//	t := time.NewTimer(time.Second) // t.C is never nil
+//
+// The value has no limit if the object itself comes from outside.
+func (s *sources) hasEachValue(key engine.FieldKey, load ssa.Value, seen map[ssa.Value]bool) bool {
+	if u := s.r.uses(); key.PkgPath == s.r.pass.Pkg.Path() || u.given[key] || u.isDecoded(key) {
+		return true
+	}
+	if x, ok := load.(*ssa.Field); ok {
+		return s.wide(x.X, seen)
+	}
+	object := load.(*ssa.UnOp).X
+	for {
+		switch addr := object.(type) {
+		case *ssa.FieldAddr:
+			object = addr.X
+			continue
+		case *ssa.IndexAddr: // an element of a list
+			object = addr.X
+			continue
+		}
+		return s.wide(object, seen)
+	}
 }
 
 // wideStore reports whether a store gives the place a value from outside.

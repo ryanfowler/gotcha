@@ -1437,8 +1437,7 @@
         "file": "cmd/stdiscosrv/apisrv.go",
         "symbol": "(*retryAfterTracker).retryAfterS:retryAfterTracker.currentDelay",
         "code": "minD := max(notFoundRetryUnknownMinSeconds, t.currentDelay/2)",
-        "why": "The function releases the lock and then reads t.currentDelay. Another request can change the field between the reads.",
-        "proven": true
+        "why": "The function releases the lock and then reads t.currentDelay. Another request can change the field between the reads."
       },
       {
         "rule": "unlocked-field-access",
