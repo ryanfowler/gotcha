@@ -3,6 +3,7 @@ package races
 import (
 	"cmp"
 	"fmt"
+	"go/token"
 	"slices"
 	"strings"
 
@@ -39,6 +40,8 @@ func (c *checker) doubtOf(step *accessStep) *doubt {
 		return cmp.Or(inner, &doubt{})
 	case step.at.Block() == nil:
 		return inner
+	case c.needsClose(step.at):
+		return neverRuns
 	}
 	var d *doubt
 	var found bool
@@ -54,6 +57,28 @@ func (c *checker) doubtOf(step *accessStep) *doubt {
 		return neverRuns
 	}
 	return cmp.Or(inner, d)
+}
+
+// needsClose reports whether instr runs only after the close of a channel that no code closes:
+//
+//	for v := range ch {
+//		use(v)
+//	}
+//	n++
+func (c *checker) needsClose(instr ssa.Instruction) (never bool) {
+	engine.Conditions(instr, func(branch *ssa.If, holds bool) {
+		ok, isExtract := branch.Cond.(*ssa.Extract)
+		if !isExtract || holds || ok.Index != 1 {
+			return
+		}
+		if receive, isReceive := ok.Tuple.(*ssa.UnOp); isReceive && receive.Op == token.ARROW {
+			if made := channelObject(receive.X); made != nil {
+				senders, known := c.senders(made)
+				never = never || known && !slices.ContainsFunc(senders, isCloseCall)
+			}
+		}
+	})
+	return never
 }
 
 // steps returns the steps to the start of g, a goroutine that makes an access of the memory at loc. g can be nil.
