@@ -256,7 +256,7 @@ faster builds.
 ## Output formats and web UI
 
 Select an output format with `--format` (`-f`) and write to a file with `--out`
-(`-o`):
+(`-o`). The file `-` is standard output:
 
 | Format | Description |
 | --- | --- |

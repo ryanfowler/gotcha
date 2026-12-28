@@ -162,14 +162,14 @@ func (o *options) cachePath() string {
 	if os.Getenv("GOTCHA_RACES_STATS") != "" {
 		return "" // a stored result adds no statistics; see internal/races/silence.go
 	}
+	if o.cacheExplicit && !o.cache {
+		return ""
+	}
 	if o.cacheDir != "" {
 		if cacheDirOff(o.cacheDir) {
 			return ""
 		}
 		return o.cacheDir
-	}
-	if o.cacheExplicit && !o.cache {
-		return ""
 	}
 	env := os.Getenv("GOTCHA_CACHE")
 	if env != "" && !off(env) && !on(env) {

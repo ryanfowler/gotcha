@@ -73,4 +73,7 @@ func TestPrintable(t *testing.T) {
 	if got, want := Printable("a\x1b[1m\r\x7f\u009b\u202eb"), "a\uFFFD[1m\uFFFD\uFFFD\uFFFD\uFFFDb"; got != want {
 		t.Errorf("Printable = %q, want %q", got, want)
 	}
+	if got, want := PrintableLines("a\n\tb\x1b[2J\r\nc"), "a\n\tb\uFFFD[2J\uFFFD\nc"; got != want {
+		t.Errorf("PrintableLines = %q, want %q", got, want)
+	}
 }

@@ -53,7 +53,7 @@ func (c *console) infof(format string, args ...any) {
 }
 
 func (c *console) say(style tty.Style, label, format string, args ...any) {
-	fmt.Fprintf(c.w, "%s %s\n", c.paint.Paint(style, label), fmt.Sprintf(format, args...))
+	fmt.Fprintf(c.w, "%s %s\n", c.paint.Paint(style, label), tty.PrintableLines(fmt.Sprintf(format, args...)))
 }
 
 // writeHelp writes the usage, examples, and grouped flags of gotcha,

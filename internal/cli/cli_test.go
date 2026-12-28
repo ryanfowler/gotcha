@@ -581,6 +581,8 @@ func TestErrors(t *testing.T) {
 		"from-json without serve": {"--from-json=" + filepath.Join(dir, "bad.json")},
 		"serve with format":       {"--serve", "--format=json", "."},
 		"serve with fix":          {"--serve", "--fix", "."},
+		"baseline to stdout":      {"--write-baseline=-", "."},
+		"UI data to stdout":       {"--export-ui-data=-", "."},
 	} {
 		if status, _, errOut := clitest.Run(t, args...); status != cli.ExitError || errOut == "" {
 			t.Errorf("%s: status = %d, stderr = %q; want status %d and a message", name, status, errOut, cli.ExitError)
@@ -600,6 +602,56 @@ func TestBrokenPackage(t *testing.T) {
 	}
 	if !strings.Contains(errOut, "not complete") || !strings.Contains(errOut, "example.com/demo/broken") {
 		t.Errorf("want an error that names the package, got %q", errOut)
+	}
+}
+
+// The errors contain text from the source code. It must not control the terminal.
+func TestErrorsArePrintable(t *testing.T) {
+	clitest.Module(t, map[string]string{"bad.go": "package bad\n\n//line \x1b[2J.go:1\nvar x int = \"\x1b]0;title\x07\"\n"})
+	_, _, errOut := clitest.Run(t, ".")
+	if !strings.Contains(errOut, "title") || !strings.Contains(errOut, "\n") || strings.ContainsAny(errOut, "\x1b\x07") {
+		t.Errorf("want the error without control characters, got %q", errOut)
+	}
+}
+
+func TestOutToStdout(t *testing.T) {
+	dir := clitest.Module(t, map[string]string{"demo.go": demo})
+	_, want, _ := clitest.Run(t, "--format=json", ".")
+	if _, got, errOut := clitest.Run(t, "--format=json", "-o", "-", "."); got != want || got == "" {
+		t.Errorf("-o -: output %q, want %q; stderr = %q", got, want, errOut)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "-")); err == nil {
+		t.Error(`gotcha made a file with the name "-"`)
+	}
+}
+
+// Only the findings about locks are outliers of a lock matrix.
+func TestOutliersOfOtherModule(t *testing.T) {
+	clitest.Module(t, map[string]string{"a.go": `package demo
+
+import "sync"
+
+type Store struct {
+	mu   sync.Mutex
+	n    int
+	Name string ` + "`json:\"name,omitemty\"`" + `
+}
+
+func (s *Store) A() { s.mu.Lock(); s.n++; s.mu.Unlock() }
+func (s *Store) B() { s.mu.Lock(); s.n++; s.mu.Unlock() }
+func (s *Store) C() { s.mu.Lock(); s.n++; s.mu.Unlock() }
+`})
+	clitest.Run(t, "--export-ui-data=ui.json", ".")
+	data, err := os.ReadFile("ui.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep report.Report
+	if err := json.Unmarshal(data, &rep); err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Findings) != 1 || len(rep.LockMatrices) != 1 || rep.LockMatrices[0].Outliers != 0 {
+		t.Errorf("findings %+v, matrices %+v; want one finding, and a matrix without outliers", rep.Findings, rep.LockMatrices)
 	}
 }
 
