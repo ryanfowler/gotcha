@@ -47,12 +47,10 @@ type fact struct {
 	not   []int   // the terms of the constants that are not equal
 	// marked is true if a condition examined the term in a way that later conditions cannot relate to it.
 	marked bool
-	// outside is true if the term has the error of a call that can fail, and no condition examined the error.
-	outside bool
 }
 
 func (f fact) empty() bool {
-	return f.truth == unknown && f.nums == nil && f.text == 0 && len(f.not) == 0 && !f.marked && !f.outside
+	return f.truth == unknown && f.nums == nil && f.text == 0 && len(f.not) == 0 && !f.marked
 }
 
 type answer int8
@@ -187,9 +185,6 @@ func (d *draft) finish() *Known {
 		flags := int64(0)
 		if f.value.marked {
 			flags = 1
-		}
-		if f.value.outside {
-			flags += 2
 		}
 		number(flags)
 		number(int64(len(f.value.nums)))
@@ -1182,7 +1177,7 @@ func (d *draft) mark(q question) {
 	}
 	note := func(t int) {
 		if op := d.terms[t].key.op; op != opConst && op != opError && !slices.Contains(kept, t) {
-			d.update(t, func(f *fact) { f.marked, f.outside = true, false })
+			d.update(t, func(f *fact) { f.marked = true })
 		}
 	}
 	for _, i := range info.leaves {
@@ -1234,7 +1229,7 @@ func (d *draft) markErrors(result *ssa.Extract) {
 	}
 	for _, ref := range *call.Referrers() {
 		if other, ok := ref.(*ssa.Extract); ok && other != result && isError(other.Type()) {
-			d.update(d.term(other), func(f *fact) { f.marked, f.outside = true, false })
+			d.update(d.term(other), func(f *fact) { f.marked = true })
 		}
 	}
 }

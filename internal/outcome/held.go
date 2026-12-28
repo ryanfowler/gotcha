@@ -100,15 +100,8 @@ func (t *tracer) address(addr ssa.Value, path []int, at ssa.Instruction, calls *
 				continue
 			}
 			inner := &tracer{s: t.s, steps: t.steps}
-			switch inner.address(x.X, nil, x, calls) {
-			case unclearObject:
+			if inner.address(x.X, nil, x, calls) != otherObject {
 				return unclearObject
-			case ownObject:
-				if len(inner.values) != 1 || inner.values[0].at.Parent() != at.Parent() {
-					return unclearObject
-				}
-				addr, t.steps = inner.values[0].v, inner.steps
-				continue
 			}
 		default:
 			return unclearObject
@@ -560,28 +553,6 @@ func isExact(addr ssa.Value) bool {
 		return true
 	}
 	return false
-}
-
-// examinesElement reports whether one of the values is an element of a list, and the code calculates the other one from the length of the list
-// and a constant. They are independent.
-func examinesElement(x, y ssa.Value) bool {
-	base := func(v ssa.Value) ssa.Value {
-		for {
-			switch next := v.(type) {
-			case *ssa.Convert:
-				v = next.X
-				continue
-			case *ssa.BinOp:
-				if _, ok := next.Y.(*ssa.Const); ok && (next.Op == token.ADD || next.Op == token.SUB) {
-					v = next.X
-					continue
-				}
-			}
-			return v
-		}
-	}
-	x, y = base(x), base(y)
-	return isElementOf(x, y) || isElementOf(y, x)
 }
 
 // rootsOf returns the state from which the code calculates v, in the function at the start of the calls. If stored is true, this includes the

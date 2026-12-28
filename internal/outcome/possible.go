@@ -614,42 +614,38 @@ func dependsOn(v ssa.Value, call *ssa.Call) bool {
 	return visit(v)
 }
 
-// startsLoop tells if some run gets to the first iteration of the loop with the branch, and if some run ends the loop without one. iteration is the
+// startsLoop tells if some run gets to the first iteration of the loop with the branch. iteration is the
 // step that starts an iteration. passed has the earlier results of the way.
-func (s *sources) startsLoop(p *relations, branch *ssa.If, iteration int, passed string) (starts, skips Possibility) {
+func (s *sources) startsLoop(p *relations, branch *ssa.If, iteration int, passed string) Possibility {
 	earlier := p.earlier(passed, branch)
 	cond, isTrue := engine.PeelNot(branch.Cond, true)
 	if _, list := iterationOf(cond); list != nil {
-		has := func(op token.Token) Possibility { return s.lengthAfter(p, list, op, earlier).can }
-		return has(token.GTR), has(token.EQL)
+		return s.lengthAfter(p, list, token.GTR, earlier).can
 	}
-	can := func(holds bool) Possibility { return s.condition(p, cond, holds, earlier).can }
+	holds := isTrue == (iteration == 0)
 	if x, ok := cond.(*ssa.BinOp); ok {
 		if counter, ok := x.X.(*ssa.Phi); ok && counter.Block() == branch.Block() {
 			first := firstValue(counter)
 			if first == nil {
-				return Unclear, Unclear
+				return Unclear
 			}
 			compared := *x
 			compared.X = first
-			can = func(holds bool) Possibility {
-				v, want, ok := testOf(&compared, holds)
-				if !ok {
-					return Unclear
-				}
-				known, ok := s.after(p, v, earlier)
-				switch {
-				case !ok:
-					return Unclear
-				case implies(numbersOf(v.Type()), known, want):
-					return Possible
-				}
-				return s.value(v, append(known, want...)).can
+			v, want, ok := testOf(&compared, holds)
+			if !ok {
+				return Unclear
 			}
+			known, ok := s.after(p, v, earlier)
+			switch {
+			case !ok:
+				return Unclear
+			case implies(numbersOf(v.Type()), known, want):
+				return Possible
+			}
+			return s.value(v, append(known, want...)).can
 		}
 	}
-	holds := isTrue == (iteration == 0)
-	return can(holds), can(!holds)
+	return s.condition(p, cond, holds, earlier).can
 }
 
 // neverStarts returns the step to the first iteration of the loop with the branch, and reports whether no run takes it.
@@ -658,7 +654,7 @@ func (s *sources) neverStarts(p *relations, branch *ssa.If) (step int, never boo
 	if !isLoop && branch.Block().Succs[0].Comment != "rangeint.body" {
 		return 0, false
 	}
-	starts, _ := s.startsLoop(p, branch, step, "")
+	starts := s.startsLoop(p, branch, step, "")
 	return step, starts == Impossible
 }
 

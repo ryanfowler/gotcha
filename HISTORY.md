@@ -2033,6 +2033,21 @@ These rules are no longer in gotcha:
 `write-through-shallow-copy` also has no finding in these projects. It stays, because only this rule finds the race kubernetes `317c96a062`
 of the benchmark.
 
+## Removed parts of the proof search
+
+A study of 2026-12-28 looked for code of `internal/outcome` that changes no result. Switches turned off 55 parts, alone and together, for
+all proof tests and for 49 projects with 769 findings, of which 131 are proven.
+
+- 31 parts are no longer in gotcha. Without them, all proof tests pass, and no finding of the 49 projects changes. Each part only accepted
+  one more run, or one more source of a value, as possible.
+- Three more parts also changed no result. They stay, because they can also tell that a run is impossible, and thus prevent a false proof.
+- The other parts stay. Tests of the package or of the proofs need them, also if no project does.
+- No group of parts saves CPU time. The total was 1688 to 1743 seconds without the groups, and 1723 seconds with all parts.
+- Lower limits of the search are not possible: one correct proof is lost.
+
+The study also found two searches that did not end, and a function that can fail as a proof for a function that can succeed. Both are
+corrected.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this
