@@ -4,6 +4,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -57,7 +58,7 @@ func (c *checker) poolUseKind(instr ssa.Instruction, aliases map[ssa.Value]bool,
 				return "stored", x.Pos()
 			case *ssa.IndexAddr:
 				if arr, isLocalArr := addr.X.(*ssa.Alloc); isLocalArr {
-					if isPercentPVariadicStore(arr, addr.Index) {
+					if isAddressPrint(arr) {
 						return "", token.NoPos
 					}
 					return "used", x.Pos()
@@ -123,175 +124,35 @@ func (c *checker) poolUseKind(instr ssa.Instruction, aliases map[ssa.Value]bool,
 	return "", token.NoPos
 }
 
-// isPercentPVariadicStore reports whether a store into local variadic array arr
-// at index idx is used exclusively as a %p or %T argument in a printf-style
-// call (any Call, Defer, or Go whose arguments end with a constant format
-// string followed by the variadic []any slice).
-func isPercentPVariadicStore(arr *ssa.Alloc, idxVal ssa.Value) bool {
-	ic, ok := idxVal.(*ssa.Const)
-	if !ok || ic.Value == nil {
-		return false
-	}
-	slot, ok := constant.Int64Val(ic.Value)
-	if !ok || slot < 0 {
-		return false
-	}
-	refs := arr.Referrers()
-	if refs == nil {
-		return false
-	}
-	var sl *ssa.Slice
-	for _, r := range *refs {
-		switch x := r.(type) {
-		case *ssa.IndexAddr, *ssa.DebugRef:
-		case *ssa.Slice:
-			if sl != nil {
-				return false
+// isAddressPrint reports whether arr has the arguments of a call with a constant format, such as fmt.Printf, that possibly prints only the
+// address or the type of one of them. The check does not find out which argument that is.
+func isAddressPrint(arr *ssa.Alloc) bool {
+	for _, ref := range *arr.Referrers() {
+		args, ok := ref.(*ssa.Slice)
+		if !ok {
+			continue
+		}
+		for _, use := range *args.Referrers() {
+			call, ok := use.(ssa.CallInstruction)
+			if !ok || len(call.Common().Args) < 2 {
+				continue
 			}
-			sl = x
-		default:
-			return false
+			format, ok := call.Common().Args[len(call.Common().Args)-2].(*ssa.Const)
+			if ok && format.Value != nil && format.Value.Kind() == constant.String && printsAddress(constant.StringVal(format.Value)) {
+				return true
+			}
 		}
 	}
-	if sl == nil || sl.Referrers() == nil {
-		return false
-	}
-	var call ssa.CallInstruction
-	for _, r := range *sl.Referrers() {
-		switch x := r.(type) {
-		case ssa.CallInstruction:
-			if call != nil {
-				return false
-			}
-			call = x
-		case *ssa.DebugRef:
-		default:
-			return false
-		}
-	}
-	if call == nil {
-		return false
-	}
-	args := call.Common().Args
-	if len(args) < 2 || args[len(args)-1] != sl {
-		return false
-	}
-	fc, ok := args[len(args)-2].(*ssa.Const)
-	if !ok || fc.Value == nil || fc.Value.Kind() != constant.String {
-		return false
-	}
-	return formatArgIsOnlySafeVerb(constant.StringVal(fc.Value), int(slot))
+	return false
 }
 
-// formatArgIsOnlySafeVerb reports whether the 0-based variadic argument slot in
-// printf format string format is formatted exclusively with %p or %T (neither
-// of which dereferences the pointer). Supports flags, width/precision (*), and
-// explicit argument indexes ([n]).
-func formatArgIsOnlySafeVerb(format string, slot int) bool {
-	parseBracketIndex := func(s string, pos int) (idx int, next int, ok bool) {
-		if pos >= len(s) || s[pos] != '[' {
-			return -1, pos, false
-		}
-		j := pos + 1
-		if j >= len(s) || s[j] < '0' || s[j] > '9' {
-			return -1, pos, false
-		}
-		val := 0
-		for j < len(s) && s[j] >= '0' && s[j] <= '9' {
-			val = val*10 + int(s[j]-'0')
-			j++
-		}
-		if j >= len(s) || s[j] != ']' || val < 1 {
-			return -1, pos, false
-		}
-		return val - 1, j + 1, true
-	}
-
-	seen := false
-	nextArg := 0
-	for i := 0; i < len(format); i++ {
-		if format[i] != '%' {
-			continue
-		}
-		i++
-		if i >= len(format) {
-			return false
-		}
-		if format[i] == '%' {
-			continue
-		}
-		// Flags.
-		for i < len(format) && strings.ContainsRune("+-# 0", rune(format[i])) {
-			i++
-		}
-		// Optional explicit index before width/verb.
-		verbArg := -1
-		if idx, next, ok := parseBracketIndex(format, i); ok {
-			verbArg = idx
-			i = next
-		}
-		// Width: digits or '*' (possibly with preceding [n]).
-		if i < len(format) && format[i] == '*' {
-			wArg := nextArg
-			if verbArg >= 0 {
-				wArg = verbArg
-				verbArg = -1
-			}
-			if wArg == slot {
-				return false
-			}
-			nextArg = wArg + 1
-			i++
-		} else {
-			for i < len(format) && format[i] >= '0' && format[i] <= '9' {
-				i++
-			}
-		}
-		// Optional precision.
-		if i < len(format) && format[i] == '.' {
-			i++
-			pIdx := -1
-			if idx, next, ok := parseBracketIndex(format, i); ok {
-				pIdx = idx
-				i = next
-			}
-			if i < len(format) && format[i] == '*' {
-				pArg := nextArg
-				if pIdx >= 0 {
-					pArg = pIdx
-				}
-				if pArg == slot {
-					return false
-				}
-				nextArg = pArg + 1
-				i++
-			} else {
-				for i < len(format) && format[i] >= '0' && format[i] <= '9' {
-					i++
-				}
-			}
-		}
-		// Optional explicit index immediately before verb.
-		if idx, next, ok := parseBracketIndex(format, i); ok {
-			verbArg = idx
-			i = next
-		}
-		if i >= len(format) {
-			return false
-		}
-		verb := format[i]
-		if verbArg < 0 {
-			verbArg = nextArg
-		}
-		if verbArg == slot {
-			if verb != 'p' && verb != 'T' {
-				return false
-			}
-			seen = true
-		}
-		nextArg = verbArg + 1
-	}
-	return seen
+// printsAddress reports whether the format has a verb %p or %T, possibly with flags, a width, or an index.
+func printsAddress(format string) bool {
+	verbs := strings.Split(strings.ReplaceAll(format, "%%", ""), "%")
+	return slices.ContainsFunc(verbs[1:], func(text string) bool {
+		verb := strings.TrimLeft(text, "+-# 0123456789.*[]")
+		return strings.HasPrefix(verb, "p") || strings.HasPrefix(verb, "T")
+	})
 }
 
 // isSafePostPutBuiltin reports whether common is a builtin that only inspects
