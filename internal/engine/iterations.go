@@ -22,6 +22,38 @@ func RunsMany(instr ssa.Instruction) bool { return Iterations(instr, nil) >= man
 // Iterations returns how many times the loops of a function run instr, or Unlimited if that is not known. A loop for
 // whose body the function skip returns true does not count; skip can be nil.
 func Iterations(instr ssa.Instruction, skip func(body map[*ssa.BasicBlock]bool) bool) int {
+	return iterations(instr, skip, func(limit ssa.Value, _ token.Token) (int64, bool) { return ConstantLen(limit) })
+}
+
+// AtMostOnce reports whether the loops of a function run instr one time or never.
+func (p *Program) AtMostOnce(instr ssa.Instruction) bool {
+	return iterations(instr, nil, func(limit ssa.Value, op token.Token) (int64, bool) {
+		n, ok := ConstantLen(limit)
+		if ok || op != token.LSS && op != token.LEQ {
+			return n, ok
+		}
+		if call, ok := limit.(*ssa.Call); ok {
+			if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "min" {
+				for _, arg := range call.Call.Args {
+					if n, ok := ConstantLen(arg); ok {
+						return n, true
+					}
+				}
+			}
+			return 0, false
+		}
+		values, _ := p.ValuesOf(limit)
+		known := len(values) > 0 && p.KnowsValues(limit)
+		for _, value := range values {
+			given, ok := ConstantLen(value)
+			n, known = max(n, given), known && ok
+		}
+		return n, known
+	}) <= 1
+}
+
+// iterations is Iterations with a function that gives the limit, or a larger number, for a comparison of a counter.
+func iterations(instr ssa.Instruction, skip func(body map[*ssa.BasicBlock]bool) bool, most func(limit ssa.Value, op token.Token) (int64, bool)) int {
 	n := 1
 	for hdr := instr.Block(); hdr != nil; hdr = hdr.Idom() {
 		if !slices.ContainsFunc(hdr.Preds, func(p *ssa.BasicBlock) bool { return hdr.Dominates(p) }) {
@@ -31,13 +63,13 @@ func Iterations(instr ssa.Instruction, skip func(body map[*ssa.BasicBlock]bool) 
 		if !body[instr.Block()] || skip != nil && skip(body) {
 			continue
 		}
-		most := Unlimited
+		runs := Unlimited
 		for b := range body {
 			if !slices.ContainsFunc(backEdges, func(end *ssa.BasicBlock) bool { return !b.Dominates(end) }) {
-				most = min(most, limitOf(b, instr, hdr, body))
+				runs = min(runs, limitOf(b, instr, hdr, body, most))
 			}
 		}
-		n = min(n*most, Unlimited)
+		n = min(n*runs, Unlimited)
 	}
 	return n
 }
@@ -45,7 +77,7 @@ func Iterations(instr ssa.Instruction, skip func(body map[*ssa.BasicBlock]bool) 
 // limitOf returns how many times a loop runs instr before the branch at the end of the block test
 // ends the loop. It returns Unlimited if the loop does not count from one constant to another
 // with a known constant step in the direction of the limit.
-func limitOf(test *ssa.BasicBlock, instr ssa.Instruction, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]bool) int {
+func limitOf(test *ssa.BasicBlock, instr ssa.Instruction, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]bool, most func(ssa.Value, token.Token) (int64, bool)) int {
 	branch, ok := lastInstr(test).(*ssa.If)
 	if !ok || !body[test.Succs[0]] || body[test.Succs[1]] {
 		return Unlimited
@@ -57,7 +89,7 @@ func limitOf(test *ssa.BasicBlock, instr ssa.Instruction, hdr *ssa.BasicBlock, b
 	if !ok {
 		return Unlimited
 	}
-	limit, ok := ConstantLen(compare.Y)
+	limit, ok := most(compare.Y, compare.Op)
 	if !ok {
 		return Unlimited
 	}
@@ -120,24 +152,35 @@ func limitOf(test *ssa.BasicBlock, instr ssa.Instruction, hdr *ssa.BasicBlock, b
 	default:
 		return Unlimited
 	}
-	if n > 0 {
-		if step > 0 {
-			maxDist := uint64(math.MaxInt64) - uint64(first)
-			if uint64(n) > maxDist/uint64(step) {
-				return Unlimited
-			}
-		} else {
-			minInt := int64(math.MinInt64)
-			maxDist := uint64(first) - uint64(minInt)
-			if uint64(n) > maxDist/(uint64(0)-uint64(step)) {
-				return Unlimited
-			}
-		}
+	// The counter must stay in its type: 250 + 10 is 4 for a uint8, and the loop continues.
+	lowest, highest := limitsOf(compare.X.Type())
+	if first < lowest || first > highest ||
+		step > 0 && uint64(n) > (uint64(highest)-uint64(first))/uint64(step) ||
+		step < 0 && uint64(n) > (uint64(first)-uint64(lowest))/(uint64(0)-uint64(step)) {
+		return Unlimited
 	}
 	if instr.Block().Dominates(test) {
 		n++ // instr runs before the first test
 	}
 	return int(min(n, Unlimited))
+}
+
+// smallSizes has the sizes of a computer on which int, uint, and uintptr have 32 bits.
+var smallSizes = types.SizesFor("gc", "386")
+
+// limitsOf returns the smallest and the largest value of an integer type that an int64 can contain. The program can run on a computer
+// with 32 bits. For another type, there is no value: lowest is larger than highest.
+func limitsOf(t types.Type) (lowest, highest int64) {
+	basic, ok := t.Underlying().(*types.Basic)
+	if !ok || basic.Info()&types.IsInteger == 0 {
+		return 0, -1
+	}
+	bits := 8 * smallSizes.Sizeof(basic)
+	if basic.Info()&types.IsUnsigned != 0 {
+		return 0, math.MaxInt64 >> max(63-bits, 0)
+	}
+	highest = math.MaxInt64 >> (64 - bits)
+	return -highest - 1, highest
 }
 
 // entriesOf returns the number of entries of the map literal that a range statement reads, or
