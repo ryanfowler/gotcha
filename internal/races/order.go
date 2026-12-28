@@ -565,6 +565,10 @@ func syncOrder(fn *ssa.Function) (ord order, ok bool) {
 		if obj.Name() == "Wait" || obj.Name() == "Sleep" {
 			return order{acquire: byIdle | bySignal}, true
 		}
+	case "time":
+		if isTimerReset(obj) {
+			return order{release: bySignal}, true // the function of the timer runs after that
+		}
 	case "sync":
 		switch engine.RecvName(obj) {
 		case "WaitGroup":

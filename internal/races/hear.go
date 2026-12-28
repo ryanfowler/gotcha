@@ -473,7 +473,7 @@ func (h *hearing) deafObject(object ssa.Value) bool {
 }
 
 // relayed reports whether any goroutine spawned by s.fn runs user and, if so,
-// whether every acquire in those goroutines is deaf to w.
+// whether every acquire in those goroutines is deaf to w. No goroutine starts one of them through a timer.
 func (h *hearing) relayed(user *ssa.Function, w *hearing) (known, silent bool) {
 	for _, g := range h.s.spawns {
 		fns := h.c.runs(g)
@@ -481,6 +481,9 @@ func (h *hearing) relayed(user *ssa.Function, w *hearing) (known, silent bool) {
 			continue
 		}
 		known = true
+		if h.c.isTriggered(h.s, g) {
+			return true, false
+		}
 		for fn := range fns {
 			for _, b := range fn.Blocks {
 				for _, instr := range b.Instrs {

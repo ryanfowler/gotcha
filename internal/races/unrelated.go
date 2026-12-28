@@ -203,16 +203,8 @@ func (c *checker) knowsWaits(s *summary, g spawn) bool {
 	if g.body == nil || s.spawnsTruncated() || c.waitsForIdle() {
 		return false
 	}
-	start := g.steps(engine.Location{})
-	for start.inner != nil {
-		start = start.inner
-	}
-	call, ok := start.at.(*ssa.Call)
-	if !ok {
-		return start.at != nil
-	}
-	timer := c.afterFunc(call)
-	return timer == nil || timer.ctx == nil
+	timer, known := c.timerOf(g)
+	return known && (timer == nil || timer.ctx == nil)
 }
 
 // hearingByName returns the hearing for a speaker with the access a. The caller supplies the operations of the speaker.
