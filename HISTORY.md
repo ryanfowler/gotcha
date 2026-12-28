@@ -2017,3 +2017,19 @@ The analysis changed in these ways:
 The benchmark is also more exact. It had missed three races
 that gotcha already found, so the real gain of that work was 29 to 31 races. The
 benchmark expected 32 after that work.
+
+## Ideas that a measurement rejected
+
+Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this
+section is in gotcha.
+
+- Pairs of runs in place of the statistics about locks: the default rules then find 6 of the 57 races and not 7, and less than half of
+  the new findings are real.
+- Lock types of a project, such as a mutex that is a channel, as a protection: no corrected finding in 25 projects, and 2 new wrong ones.
+- A write that runs only if the field is nil, as a race between two requests or two goroutines: 1 new finding in 49 projects.
+- The encoders of the standard library as readers of all exported fields: no new finding in 49 projects.
+- A library method that changes its receiver as a write: 2 real and 4 wrong findings in 49 projects. The summary of a method does not
+  tell the condition of the write.
+- The search for the calls that can fail only on demand: rules and other packages do not use 84 to 97 % of its results. But a package
+  does not know which packages import it, and its cache entry does not depend on them. In one package, the gain is less than 7 % of the
+  CPU time.
