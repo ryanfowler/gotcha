@@ -50,10 +50,17 @@ func (c *checker) checkPoolAsyncConsumers(fn *ssa.Function, directPuts, deferPut
 			return false
 		}
 
-		// hasCompletionWait reports whether every path from `from` to `to`
-		// (without reacquiring p.val) passes through a signal/cancel acquire
-		// (e.g. <-done, wg.Wait(), select receive). Unrelated mutex locks
-		// (byLock) do not count as consumer completion.
+		// waits reports whether instr is a signal/cancel acquire (e.g. <-done,
+		// wg.Wait(), select receive). Unrelated mutex locks (byLock) do not
+		// count as consumer completion.
+		waits := func(instr ssa.Instruction) bool {
+			// Ignore RunDefers here; LIFO defer waits are checked explicitly below.
+			_, isRD := instr.(*ssa.RunDefers)
+			return !isRD && c.orders.of(instr).acquire&(bySignal|byCancel) != 0
+		}
+
+		// hasCompletionWait reports whether every path from just after `from`
+		// to `to` (without reacquiring p.val) waits.
 		hasCompletionWait := func(from, to ssa.Instruction) bool {
 			stopWait := func(instr ssa.Instruction) bool {
 				if reacquireStop(instr) {
@@ -62,11 +69,7 @@ func (c *checker) checkPoolAsyncConsumers(fn *ssa.Function, directPuts, deferPut
 				if instr == from || instr == to {
 					return false
 				}
-				// Ignore RunDefers here; LIFO defer waits are checked explicitly below.
-				if _, isRD := instr.(*ssa.RunDefers); isRD {
-					return false
-				}
-				return c.orders.of(instr).acquire&(bySignal|byCancel) != 0
+				return waits(instr)
 			}
 			return !engine.Reaches(from, to, stopWait, nil)
 		}
@@ -139,7 +142,9 @@ func (c *checker) checkPoolAsyncConsumers(fn *ssa.Function, directPuts, deferPut
 							// Follow only the branch of the send. In the other
 							// branches, the send did not occur.
 							startAt := selectSendTakenInstr(x, i)
-							if startAt == nil {
+							// The search starts after startAt, which can already
+							// be the wait: case ch <- b: <-ack.
+							if startAt == nil || startAt != x && waits(startAt) {
 								continue
 							}
 							handoffs = append(handoffs, asyncHandoff{instr: x, startInstr: startAt, val: st.Send, desc: "sent on channel", pos: x.Pos()})

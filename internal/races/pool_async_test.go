@@ -519,6 +519,154 @@ func SafeSelectPutOnlyInRecvCase(ch chan<- []byte, done <-chan struct{}) {
 	}, "poolselect")
 }
 
+// TestPoolSelectWait checks a select whose case waits for the consumer immediately after the send.
+func TestPoolSelectWait(t *testing.T) {
+	runFiles(t, report.RulePoolUseAfterPut, map[string]string{
+		"poolwait/poolwait.go": `package poolwait
+
+import (
+	"bytes"
+	"sync"
+)
+
+var bufPool = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
+func SafeWaitInSendCase(ch chan<- []byte, ack <-chan int) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	select {
+	case ch <- buf.Bytes():
+		<-ack
+	default:
+	}
+	bufPool.Put(buf)
+}
+
+func SafeDeferPutWaitInSendCase(ch chan<- []byte, wg *sync.WaitGroup) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	defer bufPool.Put(buf)
+	select {
+	case ch <- buf.Bytes():
+		wg.Wait()
+	default:
+	}
+}
+
+func SafeWaitAfterSelect(ch chan<- []byte, ack <-chan int) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	select {
+	case ch <- buf.Bytes():
+	default:
+	}
+	<-ack
+	bufPool.Put(buf)
+}
+
+func BadWaitInOtherCase(ch chan<- []byte, ack <-chan int) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	select {
+	case ch <- buf.Bytes():
+	default:
+		<-ack
+	}
+	bufPool.Put(buf) // want "returned to sync.Pool while an asynchronous consumer still holds an alias"
+}
+
+func BadWaitOnlySometimes(ch chan<- []byte, ack <-chan int, slow bool) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	select {
+	case ch <- buf.Bytes():
+		if slow {
+			<-ack
+		}
+	default:
+	}
+	bufPool.Put(buf) // want "returned to sync.Pool while an asynchronous consumer still holds an alias"
+}
+
+// Only the first send has a wait.
+func BadWaitInOneOfTwoSends(ch, other chan<- []byte, ack <-chan int) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	select {
+	case ch <- buf.Bytes():
+		<-ack
+	case other <- buf.Bytes():
+	}
+	bufPool.Put(buf) // want "returned to sync.Pool while an asynchronous consumer still holds an alias"
+}
+`,
+	}, "poolwait")
+}
+
+// TestPoolAsyncForms checks closures, a Put in a branch, loops, and two Puts.
+func TestPoolAsyncForms(t *testing.T) {
+	runFiles(t, report.RulePoolUseAfterPut, map[string]string{
+		"poolforms/poolforms.go": `package poolforms
+
+import (
+	"bytes"
+	"sync"
+)
+
+var bufPool = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
+func BadClosure(consume func([]byte)) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	go func() { consume(buf.Bytes()) }()
+	bufPool.Put(buf) // want "returned to sync.Pool while an asynchronous consumer still holds an alias"
+}
+
+func SafeClosureLenOnly(out chan<- int) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	b := buf.Bytes()
+	go func() { out <- len(b) }()
+	bufPool.Put(buf)
+}
+
+func BadDeferPutInBranch(ch chan<- []byte, back bool) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	if back {
+		defer bufPool.Put(buf) // want "returned to sync.Pool while an asynchronous consumer still holds an alias"
+	}
+	ch <- buf.Bytes()
+}
+
+// The Put in the next iteration gives back a different buffer.
+func SafeLoopNonBlockingSend(ch chan<- []byte, items []string) {
+	for _, s := range items {
+		buf := bufPool.Get().(*bytes.Buffer)
+		if len(s) > 3 {
+			select {
+			case ch <- buf.Bytes():
+				continue
+			default:
+			}
+		}
+		bufPool.Put(buf)
+	}
+}
+
+func SafePutNeverRuns(ch chan<- []byte) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	ch <- buf.Bytes()
+	if false {
+		bufPool.Put(buf)
+	}
+}
+
+// One send gives one finding.
+func BadTwoPuts(ch chan<- []byte, first bool) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	ch <- buf.Bytes()
+	if first {
+		bufPool.Put(buf) // want "returned to sync.Pool while an asynchronous consumer still holds an alias"
+		return
+	}
+	bufPool.Put(buf)
+}
+`,
+	}, "poolforms")
+}
+
 // TestPoolDeferPutGlobalAndNil checks that a deferred closure calling Put on
 // a global address or nil (whose Parent is nil) does not panic.
 func TestPoolDeferPutGlobalAndNil(t *testing.T) {
