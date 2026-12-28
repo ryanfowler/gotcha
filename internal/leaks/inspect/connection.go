@@ -374,6 +374,9 @@ const maxRequestDepth = 3
 // assigns reports whether code can change the field with the given name of the request req: this function, or a function that gets the
 // request. The functions of net/http do not change the fields Method and Cancel.
 func assigns(req ssa.Value, name string, depth int) bool {
+	if req.Referrers() == nil {
+		return !engine.IsNilConst(req) // other code can change the request in a package variable
+	}
 	return slices.ContainsFunc(*req.Referrers(), func(ref ssa.Instruction) bool {
 		switch x := ref.(type) {
 		case *ssa.DebugRef:
