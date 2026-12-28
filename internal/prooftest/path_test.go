@@ -4991,6 +4991,18 @@ func upper(s, t string, first bool) {
 	}
 }
 `},
+	// The called function writes only with a condition, and this call never fulfills it.
+	{name: "writeifnot", code: `
+func demo() { upper("text") }
+
+func upper(s string) { writeIf(unsafe.Slice(unsafe.StringData(s), len(s)), false) }
+
+func writeIf(b []byte, on bool) {
+	if on {
+		b[0] = 'T'
+	}
+}
+`},
 	// One of the results of bytesOf is always read-only. The other one is read-only only sometimes.
 	{name: "writemixed", rule: report.RuleReadonlyMutation, code: `
 func demo() { upper("text", false, false) }

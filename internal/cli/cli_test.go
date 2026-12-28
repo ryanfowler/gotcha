@@ -45,10 +45,11 @@ func (s *Store) Peek() int { s.mu.Lock(); n := s.n; s.mu.Unlock(); return n + s.
 
 func pause() {}
 
-func Bad(p *int) *int {
-	u := uintptr(unsafe.Pointer(p))
+func Bad(s string) byte {
+	b := unsafe.Slice(unsafe.StringData(s), len(s))
 	pause()
-	return (*int)(unsafe.Pointer(u))
+	b[0] = 'x'
+	return b[0]
 }
 `
 
@@ -63,15 +64,15 @@ func TestCheckText(t *testing.T) {
 	for _, want := range []string{
 		"demo.go:22:81: warning: field Store.n is read without holding Store.mu",
 		"[unlocked-field-access]",
-		"demo.go:29:30: error: uintptr is converted back to unsafe.Pointer after a GC safepoint",
-		"\tdemo.go:28:7: GC safepoint: call to demo.pause",
-		"\timpact: likely | corruption | library\n",
+		"demo.go:29:3: error: write to a byte slice that shares the memory of a string",
+		"\tdemo.go:27:19: byte slice made from a string",
+		"\timpact: proven | crash | library\n",
 		"\tsymbol: Bad\n",
 		"\twhy: ",
 		"\tif: ",
-		"\tfix: Convert to uintptr and back to unsafe.Pointer in one expression",
-		"summary: 2 findings (1 error, 1 warning) in 1 file | 0 proven\n",
-		"rules: 1 uintptr-safepoint, 1 unlocked-field-access\n",
+		"\tfix: Copy the string to a new byte slice before you change it.",
+		"summary: 2 findings (1 error, 1 warning) in 1 file | 1 proven\n",
+		"rules: 1 readonly-mutation, 1 unlocked-field-access\n",
 		`hints: "gotcha explain <rule>" for details | "//gotcha:ignore <rule> <reason>" to suppress a false positive`,
 	} {
 		if !strings.Contains(out, want) {
@@ -79,7 +80,7 @@ func TestCheckText(t *testing.T) {
 		}
 	}
 	// Errors come before warnings so critical issues appear early when truncated.
-	if strings.Index(out, "demo.go:29:30: error:") > strings.Index(out, "demo.go:22:81: warning:") {
+	if strings.Index(out, "demo.go:29:3: error:") > strings.Index(out, "demo.go:22:81: warning:") {
 		t.Errorf("want error before warning in text output:\n%s", out)
 	}
 }
@@ -93,14 +94,14 @@ func TestCheckPretty(t *testing.T) {
 		t.Fatalf("status = %d, want %d; stderr: %s", status, cli.ExitFindings, errOut)
 	}
 	for _, want := range []string{
-		"error: uintptr is converted back to unsafe.Pointer after a GC",
-		"  demo.go:29:30 in Bad\n  likely · corruption in library code\n",
+		"error: write to a byte slice that shares the memory of a string; copy the string",
+		"  demo.go:29:3 in Bad\n  proven · crash in library code\n",
 		"warning: Store.n is read after Store.mu was released [unlocked-field-access]\n",
 		"  28 │ pause()\n",
-		"     │ ~~~~~ 2 GC safepoint: call to demo.pause\n",
+		"     │      ~~~~~~~~~~~~ byte slice made from a string\n",
 		"4 read without Store.mu\n",
-		"  fix  Convert to uintptr and back to unsafe.Pointer in one expression",
-		"✖ 2 findings (1 error, 1 warning) in 1 file · 0 proven · 1 package",
+		"  fix  Copy the string to a new byte slice before you change it.",
+		"✖ 2 findings (1 error, 1 warning) in 1 file · 1 proven · 1 package",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the output does not contain %q:\n%s", want, out)
@@ -362,11 +363,11 @@ func TestCheckModulesAndTuning(t *testing.T) {
 		want       int
 		in, absent string
 	}{
-		{[]string{"--disable=unsafe"}, cli.ExitFindings, "unlocked-field-access", "uintptr-safepoint"},
-		{[]string{"--enable=unsafe"}, cli.ExitFindings, "uintptr-safepoint", "unlocked-field-access"},
+		{[]string{"--disable=unsafe"}, cli.ExitFindings, "unlocked-field-access", "readonly-mutation"},
+		{[]string{"--enable=unsafe"}, cli.ExitFindings, "readonly-mutation", "unlocked-field-access"},
 		{[]string{"--enable=locks", "--disable=unlocked-field-access"}, cli.ExitClean, "", "unlocked-field-access"},
 		{[]string{"--enable=races"}, cli.ExitClean, "", "unlocked-field-access"},
-		{[]string{"--disable=uintptr-safepoint"}, cli.ExitFindings, "unlocked-field-access", "uintptr-safepoint"},
+		{[]string{"--disable=readonly-mutation"}, cli.ExitFindings, "unlocked-field-access", "readonly-mutation"},
 		// Six accesses are not enough for a guard that needs seven.
 		{[]string{"--enable=locks", "--min-accesses=7"}, cli.ExitClean, "", "unlocked-field-access"},
 		// Five of six accesses hold the lock: 83%.
@@ -385,21 +386,20 @@ func TestCheckModulesAndTuning(t *testing.T) {
 func TestCheckIncludeTests(t *testing.T) {
 	clitest.Module(t, map[string]string{
 		"demo.go":      demo,
-		"demo_test.go": "package demo\n\nimport (\n\t\"reflect\"\n\t\"unsafe\"\n)\n\nfunc bad2(p *int) *int {\n\tu := uintptr(unsafe.Pointer(p))\n\tpause()\n\treturn (*int)(unsafe.Pointer(u))\n}\n\nfunc badHeader(b []byte) []byte {\n\tvar h reflect.SliceHeader\n\th.Data = uintptr(unsafe.Pointer(&b[0]))\n\th.Len = len(b)\n\th.Cap = len(b)\n\treturn *(*[]byte)(unsafe.Pointer(&h))\n}\n",
+		"demo_test.go": "package demo\n\nimport \"unsafe\"\n\nfunc bad2(s string) {\n\tb := unsafe.Slice(unsafe.StringData(s), len(s))\n\tb[0] = 'x'\n}\n\nfunc misaligned() *int {\n\tvar buf [16]byte\n\treturn *(**int)(unsafe.Add(unsafe.Pointer(&buf[0]), 1))\n}\n",
 	})
 	if _, out, _ := clitest.Run(t, "--enable=unsafe", "."); strings.Contains(out, "demo_test.go") {
 		t.Errorf("test files must not be analyzed by default:\n%s", out)
 	}
 	_, out, _ := clitest.Run(t, "--enable=unsafe", "--include-tests", ".")
-	if !strings.Contains(out, "demo_test.go:11:") {
-		t.Errorf("want a provenance finding in the test file:\n%s", out)
-	}
-	if !strings.Contains(out, "demo_test.go:19:") {
-		t.Errorf("want a checks finding in the test file:\n%s", out)
+	for _, want := range []string{"demo_test.go:7:", "demo_test.go:12:"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("want a finding at %s\n%s", want, out)
+		}
 	}
 	// The package is analyzed alone and with its tests. Each finding
 	// must appear once.
-	if n := strings.Count(out, "demo.go:29:30: error"); n != 1 {
+	if n := strings.Count(out, "demo.go:29:3: error"); n != 1 {
 		t.Errorf("the finding in demo.go appears %d times:\n%s", n, out)
 	}
 }
@@ -481,7 +481,7 @@ func TestWorkspace(t *testing.T) {
 	}
 	// The text output names the files from the working directory.
 	t.Chdir(filepath.Join(dir, "b"))
-	if _, out, _ := clitest.Run(t, "."); !strings.HasPrefix(out, "demo.go:29:30: ") {
+	if _, out, _ := clitest.Run(t, "."); !strings.HasPrefix(out, "demo.go:29:3: ") {
 		t.Errorf("want paths relative to the working directory:\n%s", out)
 	}
 	t.Chdir(dir)
@@ -546,11 +546,11 @@ func TestBaseline(t *testing.T) {
 	}
 
 	// A new finding in another function is reported, alone.
-	added := moved + "\nfunc Bad2(p *int) *int {\n\tu := uintptr(unsafe.Pointer(p))\n\tpause()\n\treturn (*int)(unsafe.Pointer(u))\n}\n"
+	added := moved + "\nfunc Bad2(s string) byte {\n\tb := unsafe.Slice(unsafe.StringData(s), len(s))\n\tpause()\n\tb[0] = 'x'\n\treturn b[0]\n}\n"
 	clitest.Write(t, source, added)
 	status, out, _ = clitest.Run(t, "--baseline="+baseline, ".")
-	if status != cli.ExitFindings || !strings.Contains(out, "demo.go:45:30: error") || strings.Count(out, "[uintptr-safepoint]") != 1 || strings.Contains(out, "unlocked-field-access") {
-		t.Errorf("want only the new finding at line 45; status %d:\n%s", status, out)
+	if status != cli.ExitFindings || !strings.Contains(out, "demo.go:46:3: error") || strings.Count(out, "[readonly-mutation]") != 1 || strings.Contains(out, "unlocked-field-access") {
+		t.Errorf("want only the new finding at line 46; status %d:\n%s", status, out)
 	}
 }
 

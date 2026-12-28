@@ -25,16 +25,16 @@ func sample(root string) []Finding {
 			{File: file, Line: 40, Column: 9, Label: "access without the guard"},
 		},
 	}
-	unsafePtr := Finding{
-		Rule: RuleUintptrSafepoint, Severity: SeverityError,
-		Message: "uintptr is converted back to unsafe.Pointer after a GC safepoint",
+	readOnly := Finding{
+		Rule: RuleReadonlyMutation, Severity: SeverityError,
+		Message: "write to a byte slice that shares the memory of a string",
 		File:    filepath.Join(root, "mem", "a b.go"), Line: 7, Column: 3, Package: "example.com/app/mem", Symbol: "Walk",
 	}
 	outside := Finding{
-		Rule: RuleLegacyHeader, Severity: SeverityWarning, Message: "use of reflect.SliceHeader",
+		Rule: RuleUnsafeAlign, Severity: SeverityWarning, Message: "the address may not be aligned for the new type",
 		File: filepath.Join(filepath.Dir(root), "other", "x.go"), Line: 3, Column: 1, Package: "example.com/other", Symbol: "F",
 	}
-	return []Finding{racy, unsafePtr, outside, racy}
+	return []Finding{racy, readOnly, outside, racy}
 }
 
 func TestPrepare(t *testing.T) {
@@ -302,9 +302,9 @@ func TestSARIFColumns(t *testing.T) {
 		t.Fatal(err)
 	}
 	findings := []Finding{
-		{Rule: RuleLegacyHeader, Severity: SeverityWarning, File: file, Line: 2, Column: 14},
-		{Rule: RuleLegacyHeader, Severity: SeverityWarning, File: file, Line: 9, Column: 14},                           // no such line
-		{Rule: RuleLegacyHeader, Severity: SeverityWarning, File: filepath.Join(root, "none.go"), Line: 2, Column: 14}, // no such file
+		{Rule: RuleUnsafeAlign, Severity: SeverityWarning, File: file, Line: 2, Column: 14},
+		{Rule: RuleUnsafeAlign, Severity: SeverityWarning, File: file, Line: 9, Column: 14},                           // no such line
+		{Rule: RuleUnsafeAlign, Severity: SeverityWarning, File: filepath.Join(root, "none.go"), Line: 2, Column: 14}, // no such file
 	}
 	var buf bytes.Buffer
 	if err := NewReport(findings, nil, root).WriteSARIF(&buf, "1", root); err != nil {
@@ -366,14 +366,14 @@ func TestSARIFContent(t *testing.T) {
 			if got := res.Locations[0].LogicalLocations[0].FullyQualifiedName; got != "example.com/app/store.(*Store).Peek" {
 				t.Errorf("logical location = %q", got)
 			}
-		case RuleUintptrSafepoint:
+		case RuleReadonlyMutation:
 			if loc.URI != "mem/a%20b.go" {
 				t.Errorf("want an escaped URI, got %q", loc.URI)
 			}
 			if res.Level != "error" || len(res.CodeFlows) != 0 {
 				t.Errorf("want level error and no code flow, got %q and %d", res.Level, len(res.CodeFlows))
 			}
-		case RuleLegacyHeader:
+		case RuleUnsafeAlign:
 			if !strings.HasPrefix(loc.URI, "file:///") || loc.URIBaseID != "" {
 				t.Errorf("a file outside the root needs an absolute URI, got %+v", loc)
 			}
@@ -403,7 +403,7 @@ func TestTextAndJSON(t *testing.T) {
 	if err := json.Unmarshal(buf.Bytes(), &back); err != nil {
 		t.Fatal(err)
 	}
-	if back.Summary.Total != 3 || back.Summary.BySeverity[SeverityError] != 1 || back.Summary.ByRule[RuleLegacyHeader] != 1 || back.Summary.Structs != 1 {
+	if back.Summary.Total != 3 || back.Summary.BySeverity[SeverityError] != 1 || back.Summary.ByRule[RuleUnsafeAlign] != 1 || back.Summary.Structs != 1 {
 		t.Errorf("wrong summary: %+v", back.Summary)
 	}
 	// An empty report has an empty list, not null: clients iterate it.

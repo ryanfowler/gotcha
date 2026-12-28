@@ -3,16 +3,9 @@ package readonly
 
 import (
 	"bytes"
-	"crypto/cipher"
-	"crypto/subtle"
-	"encoding/base64"
-	"encoding/binary"
-	"encoding/hex"
 	"hash"
 	"io"
-	"math/big"
 	"reflect"
-	"unicode/utf8"
 	"unsafe"
 )
 
@@ -69,23 +62,12 @@ func ToCalleeTransitive(s string) {
 	upperTail(1, alias(s)) // want `passed to readonly.upperTail, which writes to it`
 }
 
-func Read(s string, r io.Reader) {
-	r.Read(alias(s)) // want `passed to Read, which writes to it`
-}
-
-func ReadFull(s string, r io.Reader) {
-	io.ReadFull(r, alias(s)) // want `passed to io.ReadFull, which writes to it`
-}
-
-func Put(s string) {
-	binary.LittleEndian.PutUint32(alias(s), 1) // want `passed to PutUint32, which writes to it`
-}
-
 func LegacyCast(s string) {
 	b := *(*[]byte)(unsafe.Pointer(&s)) // want `cast from \*string`
 	b[0] = 'x'                          // want `write to a byte slice that shares the memory of a string`
 }
 
+// The check does not follow the deprecated header types.
 func LegacyHeader(s string) {
 	var b []byte
 	sh := (*reflect.StringHeader)(unsafe.Pointer(&s))
@@ -93,7 +75,7 @@ func LegacyHeader(s string) {
 	bh.Data = sh.Data
 	bh.Len = sh.Len
 	bh.Cap = sh.Len
-	b[0] = 'x' // want `write to a byte slice that shares the memory of a string`
+	b[0] = 'x'
 }
 
 // The slice is nil or the string: the only memory is that of the
@@ -237,101 +219,6 @@ func AppendPlain(s string) []byte {
 	return append(alias(s), 'x')
 }
 
-// ---- Additional stdlib/interface mutator positives and traps.
-
-func ByteOrderIfacePut(s string, bo binary.ByteOrder) {
-	bo.PutUint32(alias(s), 1) // want `passed to PutUint32, which writes to it`
-}
-
-func CipherStreamXOR(s string, st cipher.Stream, src []byte) {
-	st.XORKeyStream(alias(s), src) // want `passed to XORKeyStream, which writes to it`
-}
-
-func CipherStreamXORSrcSafe(s string, st cipher.Stream, dst []byte) {
-	st.XORKeyStream(dst, alias(s))
-}
-
-func CipherBlockEncrypt(s string, blk cipher.Block, src []byte) {
-	blk.Encrypt(alias(s), src) // want `passed to Encrypt, which writes to it`
-}
-
-func CipherBlockEncryptSrcSafe(s string, blk cipher.Block, dst []byte) {
-	blk.Encrypt(dst, alias(s))
-}
-
-func SubtleXORBytes(s string, x, y []byte) {
-	subtle.XORBytes(alias(s), x, y) // want `passed to subtle.XORBytes, which writes to it`
-}
-
-func SubtleXORBytesSrcSafe(s string, dst, y []byte) {
-	subtle.XORBytes(dst, alias(s), y)
-}
-
-func HexEncodeDst(s string, src []byte) {
-	hex.Encode(alias(s), src) // want `passed to hex.Encode, which writes to it`
-}
-
-func HexEncodeSrcSafe(s string, dst []byte) {
-	hex.Encode(dst, alias(s))
-}
-
-func Base64EncodeDst(s string, src []byte) {
-	base64.StdEncoding.Encode(alias(s), src) // want `passed to Encode, which writes to it`
-}
-
-func Base64EncodeSrcSafe(s string, dst []byte) {
-	base64.StdEncoding.Encode(dst, alias(s))
-}
-
-func BoundBase64EncodeDst(s string, src []byte) {
-	enc := base64.StdEncoding.Encode
-	enc(alias(s), src) // want `passed to Encode, which writes to it`
-}
-
-func BoundBase64EncodeSrcSafe(s string, dst []byte) {
-	enc := base64.StdEncoding.Encode
-	enc(dst, alias(s))
-}
-
-func BoundRead(s string, r *bytes.Reader) {
-	rd := r.Read
-	rd(alias(s)) // want `passed to Read, which writes to it`
-}
-
-func UTF8EncodeRune(s string) {
-	utf8.EncodeRune(alias(s), 'a') // want `passed to utf8.EncodeRune, which writes to it`
-}
-
-func BigIntFillBytes(s string, n *big.Int) {
-	n.FillBytes(alias(s)) // want `passed to FillBytes, which writes to it`
-}
-
-func BinaryReadDst(s string, r *bytes.Reader) {
-	_ = binary.Read(r, binary.BigEndian, alias(s)) // want `passed to binary.Read, which writes to it`
-}
-
-func BinaryDecodeDst(s string, src []byte) {
-	_, _ = binary.Decode(src, binary.BigEndian, alias(s)) // want `passed to binary.Decode, which writes to it`
-}
-
-func BinaryDecodeSrcSafe(s string) {
-	var out uint32
-	_, _ = binary.Decode(alias(s), binary.BigEndian, &out)
-}
-
-func BinaryReadPointerSafe(r *bytes.Reader) {
-	var out uint32
-	_ = binary.Read(r, binary.BigEndian, &out)
-}
-
-func binaryDecodeWrapper(src, dst []byte) {
-	_, _ = binary.Decode(src, binary.BigEndian, dst)
-}
-
-func BinaryDecodeViaWrapper(s string, src []byte) {
-	binaryDecodeWrapper(src, alias(s)) // want `passed to readonly\.binaryDecodeWrapper, which writes to it`
-}
-
 // Copying only Len/Cap from a StringHeader into a SliceHeader whose Data
 // points to a mutable slice does not share string memory.
 func SliceHeaderLenFromString(s string, buf []byte) {
@@ -351,5 +238,51 @@ func SliceHeaderDataFromStringLen(s string) {
 	bh.Data = uintptr(sh.Len)
 	bh.Len = 1
 	bh.Cap = 1
+	b[0] = 'x'
+}
+
+func assignedOnce(s string) {
+	var b []byte
+	defer func() { _ = b }()
+	b = alias(s)
+	b[0] = 1 // want `write to a byte slice that shares the memory of a string`
+	func() {
+		b[1] = 1 // want `write to a byte slice that shares the memory of a string`
+	}()
+}
+
+func ArrayOfString(s string) {
+	b := (*[4]byte)(unsafe.Pointer(unsafe.StringData(s)))[:2]
+	b[0] = 1 // want `write to a byte slice that shares the memory of a string`
+}
+
+func writeIf(b []byte, on bool) {
+	if on {
+		b[0] = 1
+	}
+}
+
+func WriteIf(s string, on bool) {
+	writeIf(alias(s), on) // want `passed to readonly\.writeIf, which writes to it`
+}
+
+// The string has the memory of a slice of the function.
+func CastOfOwnMemory(n int) {
+	own := make([]byte, n+1)
+	s := unsafe.String(&own[0], len(own))
+	b := *(*[]byte)(unsafe.Pointer(&s)) // want `cast from \*string`
+	b[0] = 'x'
+}
+
+var name = "gotcha"
+
+func CastOfGlobal() {
+	b := *(*[]byte)(unsafe.Pointer(&name))
+	b[0] = 'x' // want `write to a byte slice that shares the memory of a string`
+}
+
+// The origin of the address is not known.
+func CastOfAddress(address uintptr) {
+	b := *(*[]byte)(unsafe.Pointer(address))
 	b[0] = 'x'
 }

@@ -20,20 +20,22 @@ import "unsafe"
 
 func pause() {}
 
-func BadA(p *int) *int {
-	u := uintptr(unsafe.Pointer(p))
+func BadA(s string) byte {
+	b := unsafe.Slice(unsafe.StringData(s), len(s))
 	pause()
-	return (*int)(unsafe.Pointer(u))
+	b[0] = 'x'
+	return b[0]
 }
 `,
 		"b.go": `package demo
 
 import "unsafe"
 
-func BadB(p *int) *int {
-	u := uintptr(unsafe.Pointer(p))
+func BadB(s string) byte {
+	b := unsafe.Slice(unsafe.StringData(s), len(s))
 	pause()
-	return (*int)(unsafe.Pointer(u))
+	b[0] = 'x'
+	return b[0]
 }
 `,
 	})
@@ -156,10 +158,11 @@ import "unsafe"
 
 func pause() {}
 
-func BadA(p *int) *int {
-	u := uintptr(unsafe.Pointer(p))
+func BadA(s string) byte {
+	b := unsafe.Slice(unsafe.StringData(s), len(s))
 	pause()
-	return (*int)(unsafe.Pointer(u))
+	b[0] = 'x'
+	return b[0]
 }
 `,
 		"b.go": `package demo
@@ -185,10 +188,11 @@ func GoodB() int { return 1 }
 
 import "unsafe"
 
-func Bad%s(p *int) *int {
-	u := uintptr(unsafe.Pointer(p))
+func Bad%s(s string) byte {
+	b := unsafe.Slice(unsafe.StringData(s), len(s))
 	pause()
-	return (*int)(unsafe.Pointer(u))
+	b[0] = 'x'
+	return b[0]
 }
 `
 	clitest.Write(t, filepath.Join(dir, "b.go"), strings.ReplaceAll(badFile, "%s", "B"))

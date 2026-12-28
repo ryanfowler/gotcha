@@ -98,19 +98,19 @@ func OK() int { return 1 }
 	if err := json.Unmarshal([]byte(out), &rep); err != nil {
 		t.Fatalf("expected JSON from config: %v\n%s", err, out)
 	}
-	if len(rep.Findings) != 1 || rep.Findings[0].Rule != report.RuleUintptrSafepoint {
-		t.Fatalf("findings = %+v, want 1 uintptr-safepoint", rep.Findings)
+	if len(rep.Findings) != 1 || rep.Findings[0].Rule != report.RuleReadonlyMutation {
+		t.Fatalf("findings = %+v, want 1 readonly-mutation", rep.Findings)
 	}
 
 	// CLI flags override config values.
 	status, out, errOut = clitest.Run(t, "--enable=locks", "--format=text", ".")
-	if status != cli.ExitFindings || !strings.Contains(out, "[unlocked-field-access]") || strings.Contains(out, "uintptr-safepoint") {
+	if status != cli.ExitFindings || !strings.Contains(out, "[unlocked-field-access]") || strings.Contains(out, "readonly-mutation") {
 		t.Errorf("CLI override failed: status=%d out=%q err=%q", status, out, errOut)
 	}
 
 	// --config="" disables auto-discovery.
 	status, out, errOut = clitest.Run(t, "--config=", ".")
-	if status != cli.ExitFindings || !strings.Contains(out, "[unlocked-field-access]") || !strings.Contains(out, "[uintptr-safepoint]") {
+	if status != cli.ExitFindings || !strings.Contains(out, "[unlocked-field-access]") || !strings.Contains(out, "[readonly-mutation]") {
 		t.Errorf("--config=\"\" failed: status=%d out=%q err=%q", status, out, errOut)
 	}
 
@@ -133,10 +133,11 @@ func OK() int { return 1 }
 
 import "unsafe"
 
-func badInTest(p *int) *int {
-	u := uintptr(unsafe.Pointer(p))
+func badInTest(s string) byte {
+	b := unsafe.Slice(unsafe.StringData(s), len(s))
 	pause()
-	return (*int)(unsafe.Pointer(u))
+	b[0] = 'x'
+	return b[0]
 }
 `)
 	clitest.Write(t, filepath.Join(dir, ".gotcha.json"), `{"enable": ["unsafe"], "include_tests": true}`)

@@ -2018,6 +2018,14 @@ The benchmark is also more exact. It had missed three races
 that gotcha already found, so the real gain of that work was 29 to 31 races. The
 benchmark expected 32 after that work.
 
+## Removed rules
+
+These rules are no longer in gotcha:
+
+- `uintptr-safepoint`, `legacy-header`, and `cgo-nested-ptr`. They had no finding in the 25 projects of the corpus and in 24 other projects,
+  but they needed an analysis of the origin of each pointer, with facts of other packages. `readonly-mutation` stays, and now follows a
+  string only in one package.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this

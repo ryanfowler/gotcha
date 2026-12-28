@@ -2,18 +2,6 @@ package report
 
 var unsafeRules = []RuleInfo{
 	{
-		ID:          RuleUintptrSafepoint,
-		Module:      ModuleUnsafe,
-		Severity:    SeverityError,
-		Summary:     "A uintptr from a Go pointer that is live across a GC safepoint",
-		Finds:       "A `uintptr` from a Go pointer that is live across a garbage collector safepoint",
-		Cause:       "The garbage collector does not treat a uintptr as a reference.",
-		Fix:         "Convert to uintptr and back to unsafe.Pointer in one expression, or use unsafe.Add.",
-		Consequence: ConsequenceCorruption,
-		Trigger:     "The garbage collector runs, or the stack moves, between the two conversions.",
-		Assumes:     "No other pointer keeps the object alive and in its place.",
-	},
-	{
 		ID:          RuleUnsafeAlign,
 		Module:      ModuleUnsafe,
 		Severity:    SeverityWarning,
@@ -47,29 +35,5 @@ var unsafeRules = []RuleInfo{
 		Consequence: ConsequenceCrash,
 		Trigger:     triggerPath,
 		Shows:       "The function makes the slice from a string, and then writes to it.",
-	},
-	{
-		ID:          RuleLegacyHeader,
-		Module:      ModuleUnsafe,
-		Severity:    SeverityWarning,
-		Summary:     "Slice or string made from a reflect.SliceHeader or reflect.StringHeader variable",
-		Finds:       "A slice or string that is made from a `reflect.SliceHeader` or `reflect.StringHeader` variable",
-		Cause:       "The header holds the address as a uintptr, which does not keep the data alive.",
-		Fix:         "Use unsafe.Slice or unsafe.String.",
-		Consequence: ConsequenceCorruption,
-		Trigger:     "The garbage collector frees the data while only the header refers to it.",
-		Assumes:     "No other pointer keeps the data alive.",
-	},
-	{
-		ID:          RuleCgoNestedPtr,
-		Module:      ModuleUnsafe,
-		Severity:    SeverityError,
-		Summary:     "Go memory that contains Go pointers is passed to C",
-		Finds:       `Go memory that contains Go pointers and is passed to C`,
-		Cause:       "The cgo rules forbid this.",
-		Fix:         "Copy the data to C memory, or pass a runtime/cgo.Handle.",
-		Consequence: ConsequenceCrash,
-		Trigger:     "The program does the marked call to C.",
-		Assumes:     "The memory has a Go pointer in that place, and not nil.",
 	},
 }

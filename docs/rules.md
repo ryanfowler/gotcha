@@ -42,12 +42,9 @@ rules from the CLI with `gotcha explain` or `gotcha explain <rule>`.
 | `test-fatal-in-goroutine` | `races` | A goroutine that calls `Fatal`, `FailNow`, or `Skip` on a test |
 | `wg-add-in-goroutine` | `races` | A `sync.WaitGroup.Add` called inside a goroutine that `Wait` can outrun |
 | `wg-add-after-go` | `races` | A `sync.WaitGroup.Add` called after a `go` statement whose goroutine calls `Done` |
-| `uintptr-safepoint` | `unsafe` | A `uintptr` from a Go pointer that is live across a garbage collector safepoint |
 | `unsafe-align` | `unsafe` | A pointer cast that accesses memory after an object, or misaligns a pointer |
 | `atomic-align-32` | `unsafe` | A 64-bit atomic operation on a field that is misaligned on 32-bit platforms |
 | `readonly-mutation` | `unsafe` | A write to a byte slice that aliases a string |
-| `legacy-header` | `unsafe` | A slice or string that is made from a `reflect.SliceHeader` or `reflect.StringHeader` variable |
-| `cgo-nested-ptr` | `unsafe` | Go memory that contains Go pointers and is passed to C |
 | `goroutine-leak` | `leaks` | A goroutine that blocks forever on a local channel after its caller returns. It sends and no code receives, or it receives and no code sends or closes the channel |
 | `missing-signal` | `leaks` | A goroutine that can return without the send, the close, or the `WaitGroup.Done` that other code waits for |
 | `shutdown-without-wait` | `leaks` | A call of `Shutdown` that does not wait for the active requests or for other work: its context is already done, or the main function returns while a goroutine shuts down the `http.Server` |

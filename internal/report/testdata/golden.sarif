@@ -100,13 +100,13 @@
             }
           ],
           "message": {
-            "text": "uintptr is converted back to unsafe.Pointer after a GC safepoint"
+            "text": "write to a byte slice that shares the memory of a string"
           },
           "partialFingerprints": {
-            "gotcha/v1": "17e1bea7caa8fc5b"
+            "gotcha/v1": "5034ed33d0fb8b65"
           },
-          "ruleId": "uintptr-safepoint",
-          "ruleIndex": 29
+          "ruleId": "readonly-mutation",
+          "ruleIndex": 31
         },
         {
           "codeFlows": [
@@ -203,13 +203,13 @@
             }
           ],
           "message": {
-            "text": "use of reflect.SliceHeader"
+            "text": "the address may not be aligned for the new type"
           },
           "partialFingerprints": {
-            "gotcha/v1": "05596f0a6801f013"
+            "gotcha/v1": "fd573af26a1d1127"
           },
-          "ruleId": "legacy-header",
-          "ruleIndex": 33
+          "ruleId": "unsafe-align",
+          "ruleIndex": 29
         }
       ],
       "tool": {

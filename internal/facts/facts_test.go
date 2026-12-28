@@ -78,34 +78,6 @@ func TestEmptySummaries(t *testing.T) {
 		t.Error("LockSummary with MutatesChanOrWhole is reported zero")
 	}
 
-	unsafeSum := &UnsafeSummary{MutatesByteSliceParam: []int{}}
-	unsafeSum.Normalize()
-	if !unsafeSum.IsZero() {
-		t.Error("empty UnsafeSummary is not zero")
-	}
-}
-
-func TestUnsafeSummaryRoundTrip(t *testing.T) {
-	in := &UnsafeSummary{
-		ReturnsDerivedUintptr: true,
-		ReturnsReadOnlyBytes:  true,
-		MutatesByteSliceParam: []int{2, 0, 2},
-	}
-	in.Normalize()
-	if want := []int{0, 2}; !reflect.DeepEqual(in.MutatesByteSliceParam, want) {
-		t.Fatalf("Normalize: got %v, want %v", in.MutatesByteSliceParam, want)
-	}
-	data, err := Encode(in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := new(UnsafeSummary)
-	if err := Decode(data, out); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(in, out) {
-		t.Errorf("round trip mismatch:\n in: %+v\nout: %+v", in, out)
-	}
 }
 
 func TestNormalizeSortsAndDeduplicates(t *testing.T) {
@@ -154,19 +126,6 @@ func TestSummaryStrings(t *testing.T) {
 	}
 	if got := (&LockSummary{}).String(); got != "none" {
 		t.Errorf("empty LockSummary.String = %q", got)
-	}
-	u := &UnsafeSummary{ReturnsDerivedUintptr: true, MutatesByteSliceParam: []int{0}}
-	u.Normalize()
-	if got, want := u.String(), "returns-uintptr mutates[0]"; got != want {
-		t.Errorf("UnsafeSummary.String = %q, want %q", got, want)
-	}
-	u = &UnsafeSummary{DerivedResults: []int{1}, ReadOnlyResults: []int{2, 0}, ForeignResults: []int{0}}
-	u.Normalize()
-	if got, want := u.String(), "returns-uintptr[1] returns-readonly[0 2] returns-foreign"; got != want {
-		t.Errorf("UnsafeSummary.String = %q, want %q", got, want)
-	}
-	if !u.ReturnsDerivedUintptr || !u.ReturnsReadOnlyBytes {
-		t.Error("Normalize must set the booleans from the index lists")
 	}
 }
 
@@ -246,14 +205,8 @@ func TestNormalizeIsDeterministic(t *testing.T) {
 		ReturnedAliases: []ReturnAlias{{ResultIdx: 1}, {ResultIdx: 0, Mutated: true}, {ResultIdx: 0, Shallow: true}},
 		IsLockWrapper:   true,
 	}
-	unsafeSum := UnsafeSummary{
-		DerivedResults:        []int{2, 0, 2},
-		ReadOnlyResults:       []int{1, 3, 1},
-		ForeignResults:        []int{5, 4, 4},
-		MutatesByteSliceParam: []int{0, 7, 6},
-	}
 
-	var wantLock, wantUnsafe []byte
+	var wantLock []byte
 	for _, p := range [][3]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
 		l := lock
 		l.Acquires = permuted(lock.Acquires, p)
@@ -262,31 +215,17 @@ func TestNormalizeIsDeterministic(t *testing.T) {
 		l.WrapperLocks = permuted(lock.WrapperLocks, p)
 		l.FieldTouches = permuted(lock.FieldTouches, p)
 		l.ReturnedAliases = permuted(lock.ReturnedAliases, p)
-		u := UnsafeSummary{
-			DerivedResults:        permuted(unsafeSum.DerivedResults, p),
-			ReadOnlyResults:       permuted(unsafeSum.ReadOnlyResults, p),
-			ForeignResults:        permuted(unsafeSum.ForeignResults, p),
-			MutatesByteSliceParam: permuted(unsafeSum.MutatesByteSliceParam, p),
-		}
 		for range 2 { // the second time, the summary is already in its canonical form
 			l.Normalize()
-			u.Normalize()
 			gotLock, err := Encode(&l)
 			if err != nil {
 				t.Fatal(err)
 			}
-			gotUnsafe, err := Encode(&u)
-			if err != nil {
-				t.Fatal(err)
-			}
 			if wantLock == nil {
-				wantLock, wantUnsafe = gotLock, gotUnsafe
+				wantLock = gotLock
 			}
 			if !bytes.Equal(gotLock, wantLock) {
 				t.Errorf("order %v: LockSummary = %+v", p, l)
-			}
-			if !bytes.Equal(gotUnsafe, wantUnsafe) {
-				t.Errorf("order %v: UnsafeSummary = %+v", p, u)
 			}
 		}
 	}

@@ -38,10 +38,10 @@ func TestSelection(t *testing.T) {
 		{"races", []string{"races"}, nil, all[2:3]},
 		{"leaks", []string{"leaks"}, nil, all[3:4]},
 		{"security", []string{"security"}, nil, all[4:5]},
-		{"one rule", []string{"legacy-header"}, nil, all[1:2]},
+		{"one rule", []string{"unsafe-align"}, nil, all[1:2]},
 		{"one race rule", []string{"goroutine-race"}, nil, all[2:3]},
 		{"one security rule", []string{"constant-iv"}, nil, all[4:5]},
-		{"rule off", nil, []string{"legacy-header"}, all},
+		{"rule off", nil, []string{"unsafe-align"}, all},
 		{"all rules of a module off", nil, []string{"unlocked-field-access", "unlocked-access-outlier", "protected-data", "write-under-rlock", "self-deadlock", "mismatched-unlock", "double-unlock", "missing-unlock", "cond-wait-unlocked", "map-use-after-unlock", "wait-with-lock"}, all[1:]},
 	} {
 		s, err := New(config(tc.enable, tc.disable))
@@ -99,10 +99,10 @@ func TestSelection(t *testing.T) {
 	bad.Locks.MinAccesses = 0
 	for name, cfg := range map[string]Config{
 		"unknown name":  config([]string{"lock"}, nil),
-		"unknown rule":  config(nil, []string{"legacy-headers"}),
+		"unknown rule":  config(nil, []string{"unsafe-aligns"}),
 		"all off":       config(nil, []string{AllRules}),
 		"nothing left":  config(nil, []string{"locks", "unsafe", "races", "leaks", "security"}),
-		"enable is off": config([]string{"legacy-header"}, []string{"unsafe"}),
+		"enable is off": config([]string{"unsafe-align"}, []string{"unsafe"}),
 		"bad tuning":    bad,
 	} {
 		if _, err := New(cfg); err == nil {
@@ -118,33 +118,6 @@ func TestSelection(t *testing.T) {
 	}
 	if err := analysis.Validate(s.Analyzers); err != nil {
 		t.Fatalf("IncludeTests: invalid analyzers: %v", err)
-	}
-
-	// Rules that do not need provenance should not require gotchaprovenance.
-	for _, tc := range []struct {
-		rule     string
-		wantProv bool
-	}{
-		{report.RuleUnsafeAlign, false},
-		{report.RuleAtomicAlign32, false},
-		{report.RuleUintptrSafepoint, true},
-		{report.RuleLegacyHeader, true},
-		{report.RuleReadonlyMutation, true},
-		{report.RuleCgoNestedPtr, true},
-	} {
-		s, err := New(config([]string{tc.rule}, nil))
-		if err != nil {
-			t.Fatalf("%s: %v", tc.rule, err)
-		}
-		hasProv := false
-		for _, req := range s.Analyzers[0].Requires {
-			if req.Name == "gotchaprovenance" {
-				hasProv = true
-			}
-		}
-		if hasProv != tc.wantProv {
-			t.Errorf("%s: requires gotchaprovenance = %t, want %t", tc.rule, hasProv, tc.wantProv)
-		}
 	}
 
 	// Verify leaks and security scope their fact analyzers independently
@@ -303,7 +276,6 @@ func TestFactKey(t *testing.T) {
 		{"", "leaks,security"},
 		{"", "goroutine-race"},
 		{"", "mixed-atomic-access"},
-		{"", "uintptr-safepoint,readonly-mutation,legacy-header,cgo-nested-ptr"}, // no provenance
 		{"locks,unsafe,races,leaks,security,mixed-atomic-access", ""},
 		{"locks,unsafe,races,leaks,security,typed-nil-error", ""},
 		{"", "nil-result-use"},
@@ -499,18 +471,6 @@ func TestDepMayExportFacts(t *testing.T) {
 	panicFacts := func() []analysis.PackageFact {
 		t.Fatal("pkgFacts should not be called when analyzer does not need package facts")
 		return nil
-	}
-
-	// provenance: skipped for plain packages, kept when unsafe is imported.
-	prov := findDep("gotchaprovenance")
-	if !s.HasDepFilter(prov) {
-		t.Error("expected provenance to have a dep filter")
-	}
-	if s.DepMayExportFacts(prov, plainPkg, nil, noFacts) {
-		t.Error("provenance should be skipped for plainPkg")
-	}
-	if !s.DepMayExportFacts(prov, usesUnsafe, nil, noFacts) {
-		t.Error("provenance should run for usesUnsafe")
 	}
 
 	// races: skipped for skipFactPkg packages like sync, kept for normal packages.
