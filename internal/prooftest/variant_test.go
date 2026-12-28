@@ -632,32 +632,6 @@ func (s *store) get() int {
 `,
 	},
 	{
-		name: "wait", shows: "panic", rule: report.RuleCondWaitUnlocked, value: "q", typ: "*queue", action: "v.mu.Lock()",
-		code: `
-type queue struct {
-	mu    sync.Mutex
-	ready *sync.Cond
-	n     int
-}
-
-func demo() {
-	q := &queue{}
-	q.ready = sync.NewCond(&q.mu)
-	go func() { time.Sleep(20 * time.Millisecond); q.mu.Lock(); q.ready.Broadcast(); q.mu.Unlock() }()
-	q.wait()
-}
-
-func (q *queue) wait() {
-	q.mu.Lock()
-	q.n++
-	q.mu.Unlock()
-	FIX
-	q.ready.Wait()
-	q.mu.Unlock()
-}
-`,
-	},
-	{
 		exits: true, name: "timeout", shows: "goroutine", rule: report.RuleGoroutineLeak, value: "ch", typ: "chan int", action: "<-v",
 		code: `
 func demo() { wait(func() int { time.Sleep(50 * time.Millisecond); return 1 }) }

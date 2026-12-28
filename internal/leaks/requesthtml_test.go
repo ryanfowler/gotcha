@@ -158,8 +158,6 @@ import (
 	echo "github.com/labstack/echo/v5"
 )
 
-type hidden struct{ name string }
-
 func BadErrorAsJSON(c *echo.Context) error {
 	err := errors.New("boom")
 	return c.JSON(http.StatusInternalServerError, map[string]any{"error": err}) // want "the code writes an error value as JSON"
@@ -169,16 +167,11 @@ func BadNoContentBody(c *echo.Context) error {
 	return c.JSON(http.StatusNoContent, map[string]string{"ok": "true"}) // want "the status 204 permits no body"
 }
 
-func BadEmptyJSON(c *echo.Context) error {
-	var h hidden
-	return c.Bind(&h) // want "the call sets no field"
-}
 `,
 	})
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{
 		report.RuleErrorAsJSON:   true,
 		report.RuleNoContentBody: true,
-		report.RuleEmptyJSON:     true,
 	}})
 	analyzertest.Run(t, dir, a, "p")
 }

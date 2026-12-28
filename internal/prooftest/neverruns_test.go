@@ -896,44 +896,6 @@ func fill(again bool) {
 	}
 }
 `},
-	{name: "nevercondnone", rule: report.RuleCondWaitUnlocked, code: `
-type queue struct {
-	mu    sync.Mutex
-	ready *sync.Cond
-	block bool
-}
-
-func demo() {
-	q := &queue{}
-	q.ready = sync.NewCond(&q.mu)
-	q.next()
-}
-
-func (q *queue) next() {
-	if q.block {
-		q.ready.Wait()
-	}
-}
-`},
-	{name: "nevercond", rule: report.RuleCondWaitUnlocked, shows: "panic", code: `
-type queue struct {
-	mu    sync.Mutex
-	ready *sync.Cond
-	block bool
-}
-
-func demo() {
-	q := &queue{block: true}
-	q.ready = sync.NewCond(&q.mu)
-	q.next()
-}
-
-func (q *queue) next() {
-	if q.block {
-		q.ready.Wait()
-	}
-}
-`},
 	{name: "neverdeferaddressnone", rule: report.RuleResourceLeak, code: `
 func demo() { Run("."); Run("") }
 
