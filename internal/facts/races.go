@@ -106,6 +106,11 @@ type RaceCallback struct {
 	Starts      uint16
 	Leaves      uint16
 	End         uint8
+	// Locks are the locks that the function can hold at the call. UnknownLock is true if it can hold one that a caller cannot name.
+	// UnknownExclusive is true if such a lock can be exclusive.
+	Locks            []RaceLock
+	UnknownLock      bool
+	UnknownExclusive bool
 }
 
 // AtomicFields is the exported package fact listing exported struct fields

@@ -81,8 +81,8 @@ func (u *timerUse) find(caller *summary, call ssa.CallInstruction, t target, mov
 			continue
 		}
 		a.steps = &accessStep{at: a.at, loc: l}
-		a.loc, a.calls, a.held = l, calls, a.held.translated(here).union(held)
-		if !a.held.excludes(u.y.held) {
+		a.loc, a.calls, a.held, a.around = l, calls, a.held.translated(here).union(held), a.around.renamed(here)
+		if surely, _ := orderedByLock(&a, &u.y); !surely {
 			return a, true
 		}
 	}

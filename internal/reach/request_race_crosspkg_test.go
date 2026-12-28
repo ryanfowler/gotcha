@@ -3,6 +3,7 @@ package reach
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
@@ -251,5 +252,47 @@ func Start(srv *server.Server) {
 	rev := Join(revSummaries).Races(rules)
 	if !reflect.DeepEqual(fwd, rev) {
 		t.Fatalf("findings depend on summary order:\nfwd: %+v\nrev: %+v", fwd, rev)
+	}
+}
+
+// TestRequestRaceInGoroutineOfLibrary checks callbacks that a goroutine of a library runs with a lock, and without one.
+func TestRequestRaceInGoroutineOfLibrary(t *testing.T) {
+	dir := analyzertest.WriteFiles(t, map[string]string{
+		"jobs/jobs.go": `package jobs
+
+import "sync"
+
+type Queue struct{ mu sync.Mutex }
+
+func (q *Queue) Alone(f func())    { go func() { q.mu.Lock(); defer q.mu.Unlock(); f() }() }
+func (q *Queue) Together(f func()) { go func() { q.mu.Lock(); q.mu.Unlock(); f() }() }
+`,
+		"app/app.go": `package app
+
+import (
+	"jobs"
+	"net/http"
+)
+
+type Server struct {
+	queue           *jobs.Queue
+	alone, together int
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.queue.Alone(func() { s.alone++ })
+	s.queue.Together(func() { s.together++ })
+}
+
+func Start(s *Server) { http.ListenAndServe(":0", s) }
+`,
+	})
+	var summaries []*Summary
+	for _, r := range analyzertest.Run(t, dir, Analyzer, "jobs", "app") {
+		summaries = append(summaries, r.Result.(*Summary))
+	}
+	got := Join(summaries).Races(map[string]bool{report.RuleRequestRace: true})
+	if len(got) != 1 || !strings.Contains(got[0].Message, "together") {
+		t.Errorf("got %+v, want one finding for together", got)
 	}
 }
