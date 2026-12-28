@@ -1,8 +1,10 @@
 package races_test
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -839,4 +841,61 @@ func InOnce(t *T, once *sync.Once) {
 }
 `,
 	}, races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true, report.RuleUnrelatedWait: true}}, "unrelated")
+}
+
+// TestUnrelatedWaitText checks that the assumptions of a finding are the same in each run. The search leaves a loop that has calls of
+// different functions, and one of them surely waits for the other goroutine.
+func TestUnrelatedWaitText(t *testing.T) {
+	t.Parallel()
+	dir := analyzertest.WriteFiles(t, map[string]string{
+		"ext/ext.go": `package ext
+
+import "sync"
+
+var mu sync.Mutex
+
+func First(f func())  { mu.Lock(); mu.Unlock(); f() }
+func Second(f func()) { mu.Lock(); mu.Unlock(); f() }
+func Third(f func())  { mu.Lock(); mu.Unlock(); f() }
+`,
+		"loop/loop.go": `package loop
+
+import "ext"
+
+func Loop(n int, f func()) {
+	x := 0
+	ch := make(chan int)
+	go func() {
+		ext.First(f)
+		for i := 0; i < n; i++ {
+			println(x)
+			if i == 1 {
+				ext.Second(f)
+			}
+			wait(ch, f)
+			if i == 2 {
+				ext.Third(f)
+			}
+		}
+	}()
+	x = 1 // want "x is written here and read"
+	close(ch)
+}
+
+func wait(ch chan int, f func()) {
+	<-ch
+	f()
+}
+`,
+	})
+	a := diagOnly(races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true, report.RuleUnrelatedWait: true}}))
+	texts := make(map[string]bool)
+	for range 30 {
+		for _, f := range analyzertest.Run(t, dir, a, "loop")[0].Result.(*races.Result).Findings {
+			texts[strings.Join(f.Impact.Assumptions, " ")] = true
+		}
+	}
+	if len(texts) != 1 {
+		t.Errorf("30 runs give %d different texts: %v", len(texts), texts)
+	}
 }
