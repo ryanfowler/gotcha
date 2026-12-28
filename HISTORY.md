@@ -2084,13 +2084,13 @@ findings in a new sample are real.
   changes.
 - `goroutine-race` reported a correct program as `proven` if the wait is in a called function that has also a path without a wait. An
   example is `io.ReadFull`, which returns at once if the buffer is too short. Now the rule examines each such call.
-  - There is no finding only if each run has the order: the call reads from an `io.Pipe` or a `net.Pipe` that the function makes itself, and
-    the complete use of the pipe is known. An earlier message, a different writer, a deadline, or an empty buffer can end the wait too soon.
-  - If a call possibly waits, the finding is `likely` and names the call. This includes files, connections, commands, and `os.Pipe`.
-  - 15 of 57 programs with a pipe, a connection, or a command had a false proof. Now 6 have no finding, and 9 have a `likely` one. In 25
-    projects, no finding and no proof is lost.
+  - If a call possibly waits, the finding is `likely` and names the call. If not, it is a proof as before.
+  - 15 of 57 programs with a pipe, a connection, or a command had a false proof. Now they have a `likely` finding. In 25 projects, no
+    finding and no proof is lost.
   - Rejected: no finding if a standard function gets an object that the goroutine also uses. A file on a disk never waits. This hid 18 of 24
     small programs with a race.
+  - Rejected: no finding if the function makes the pipe itself and its complete use shows an order. This is correct, but it needs many
+    conditions, and no finding of the 25 projects needs it.
   - Rejected: each function of the standard library that can wait counts as a wait. This hid 3 findings in tailscale, and all 3 are real.
     `net.Interfaces` waits for the kernel, and not for a goroutine.
 
