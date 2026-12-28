@@ -602,6 +602,9 @@ func (c *checker) passes(instr ssa.Instruction) signals {
 		return everySignal
 	}
 	if call, ok := instr.(*ssa.Call); ok {
+		if calledPackage(&call.Call) == "internal/poll" {
+			return everySignal // a file on a disk gives no wait; openWaits knows if the object is a pipe
+		}
 		if callee := c.callee(call); callee != nil && len(callee.Blocks) > 0 {
 			f := c.flow(callee)
 			if f == nil {

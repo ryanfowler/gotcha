@@ -592,6 +592,16 @@ func syncOrder(fn *ssa.Function) (ord order, ok bool) {
 			}
 		}
 		return unknownOrder, true
+	case "internal/poll":
+		// The runtime waits for the other end of a pipe or of a connection. See also passes.
+		if engine.RecvName(obj) == "FD" {
+			switch name := obj.Name(); {
+			case strings.HasPrefix(name, "Read"), name == "Accept":
+				return order{acquire: bySignal}, true
+			case strings.HasPrefix(name, "Write"), name == "Close", name == "Shutdown":
+				return order{release: bySignal}, true
+			}
+		}
 	case "golang.org/x/sync/semaphore":
 		if engine.RecvName(obj) == "Weighted" {
 			switch obj.Name() {

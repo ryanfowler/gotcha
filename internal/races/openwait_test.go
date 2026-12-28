@@ -1,0 +1,170 @@
+package races_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
+	"github.com/ryanfowler/gotcha/internal/races"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// TestOpenWaits checks calls that wait for the goroutine, but have a path without a wait. A name that starts with ok is a program without a
+// race. The race detector agrees with each case.
+func TestOpenWaits(t *testing.T) {
+	t.Parallel()
+	const transfer = `func NAME() int {
+	SETUP
+	x := 0
+	go func() {
+		x = 1
+		_, _ = a.Write([]byte("1\n"))
+		_ = a.Close()
+	}()
+	WAIT
+	return x
+}
+`
+	var code strings.Builder
+	add := func(name, setup, wait string) {
+		code.WriteString(strings.NewReplacer("NAME", name, "SETUP", setup, "WAIT", wait).Replace(transfer))
+	}
+	want := make(map[string]string)
+	const pipe = "a, b := net.Pipe()"
+	add("okReadFull", pipe, "_, _ = io.ReadFull(b, make([]byte, 1))")
+	add("okReadAtLeast", pipe, "_, _ = io.ReadAtLeast(b, make([]byte, 1), 1)")
+	add("okCopyN", pipe, "_, _ = io.CopyN(io.Discard, b, 1)")
+	add("okScanner", pipe, "bufio.NewScanner(b).Scan()")
+	add("okDecoder", pipe, "_ = json.NewDecoder(b).Decode(new(int))")
+	add("okPipe", "b, a := io.Pipe()", "_, _ = io.ReadFull(b, make([]byte, 1))")
+	add("okFile", "b, a, _ := os.Pipe()", "_, _ = b.Read(make([]byte, 1))")
+	add("okFileFull", "b, a, _ := os.Pipe()", "_, _ = io.ReadFull(b, make([]byte, 1))")
+	add("okConnection", `l, _ := net.Listen("tcp", "127.0.0.1:0")
+	a, _ := net.Dial("tcp", l.Addr().String())
+	b, _ := l.Accept()`, "_, _ = io.ReadFull(b, make([]byte, 1))")
+	add("okCommand", `cmd := exec.Command("cat")
+	a, _ := cmd.StdinPipe()
+	_ = cmd.Start()`, "_ = cmd.Wait()")
+	code.WriteString(`
+func okGoroutine() {
+	a, b := net.Pipe()
+	x := 0
+	go func() {
+		_, _ = io.ReadFull(b, make([]byte, 1))
+		println(x)
+	}()
+	x = 1
+	_, _ = a.Write([]byte("1"))
+}
+
+func print() int {
+	x := 0
+	go func() { x = 1 }()
+	fmt.Fprintln(io.Discard, "a")
+	return x
+}
+
+// The kernel answers net.Interfaces, and not the goroutine.
+func kernel(ch chan int) int {
+	x := 0
+	go func() { x = 1; ch <- 1 }()
+	_, _ = net.Interfaces()
+	return x
+}
+
+// The goroutine writes to a different connection.
+func different(a, b net.Conn) int {
+	x := 0
+	go func() { x = 1; _, _ = a.Write([]byte("1")) }()
+	_, _ = io.ReadFull(b, make([]byte, 1))
+	return x
+}
+
+// receive waits, but not if n is 0.
+func receive(ch chan int, n int) {
+	if n > 0 {
+		<-ch
+	}
+}
+
+func own() int {
+	ch := make(chan int, 1)
+	x := 0
+	go func() { x = 1; ch <- 1 }()
+	receive(ch, 0)
+	return x
+}
+
+func elsewhere() int {
+	ch := make(chan int, 1)
+	x := 0
+	go func() { x = 1; ch <- 1 }()
+	other.Receive(ch, 0)
+	return x
+}
+
+func goroutine() {
+	ch := make(chan int, 1)
+	x := 0
+	go func() {
+		other.Receive(ch, 0)
+		println(x)
+	}()
+	x = 1
+	ch <- 1
+}
+
+func unrelated() int {
+	ch, second := make(chan int, 1), make(chan int, 1)
+	x := 0
+	go func() { x = 1; ch <- 1 }()
+	receive(second, 0)
+	return x
+}
+`)
+	want["print"], want["unrelated"] = report.ConfidenceProven, report.ConfidenceProven
+	want["kernel"], want["different"] = report.ConfidenceProven, report.ConfidenceLikely
+	want["own"], want["elsewhere"], want["goroutine"] = report.ConfidenceLikely, report.ConfidenceLikely, report.ConfidenceLikely
+	dir := analyzertest.WriteFiles(t, map[string]string{
+		"other/other.go": `package other
+
+// Receive waits, but not if n is 0.
+func Receive(ch chan int, n int) {
+	if n > 0 {
+		<-ch
+	}
+}
+`,
+		"p/p.go": `package p
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"other"
+)
+
+` + code.String(),
+	})
+	got := make(map[string]string)
+	analyzer := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
+	for _, r := range analyzertest.Run(discard{t}, dir, analyzer, "p") {
+		for _, f := range r.Result.(*races.Result).Findings {
+			got[strings.TrimPrefix(f.Func, "p.")] = f.Confidence
+		}
+	}
+	for name := range got {
+		if want[name] == "" {
+			t.Errorf("%s: the finding is %q, want none", name, got[name])
+		}
+	}
+	for name, confidence := range want {
+		if got[name] != confidence {
+			t.Errorf("%s: the finding is %q, want %q", name, got[name], confidence)
+		}
+	}
+}
