@@ -2075,6 +2075,13 @@ findings in a new sample are real.
     load test. In the 25 projects that the work used before, 11 of 13 are real.
   - The 5 wrong findings have an order in a different package: a wait group of a library, and an `io.Pipe`.
   - It finds 1 of the 57 races (opentelemetry-go), and 2 of 5 races that the study found in the 25 projects.
+- `goroutine-race` reported a correct program as `proven` if a caller holds a lock until after the write, and the goroutine takes the same
+  lock before its access. The release of the caller is not in the function that starts the goroutine. Now the rule asks for each such
+  finding which callers hold the lock, and if each path of the goroutine takes it. One caller without the lock is enough for a proof. If a
+  caller is not known, or if two pointers can lead to one lock, the finding is `likely`. The race detector ran on 61 small programs. 21 of
+  the 29 correct ones had a `proven` finding, and now none has. Each finding for the 32 programs with a race stays. For 9 of these, the rule
+  was silent before and still is, for example if the starter takes the lock only after the `go` statement. In 25 projects, no finding
+  changes.
 
 ## A search that used all memory
 
