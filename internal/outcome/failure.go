@@ -166,6 +166,7 @@ func (f *failures) examine(r *Results) {
 					for _, value := range f.globals[place{base: load.X}] {
 						callees = append(callees, engine.FuncValue(value))
 					}
+					callees = append(callees, f.storedIn(load.X)...)
 				}
 				for _, callee := range callees {
 					if add(callee); callee == nil || len(callee.Blocks) == 0 {

@@ -2968,6 +2968,41 @@ func start(f func() error) error { return f() }
 
 func finish(j *job) error { return j.save() }
 `, "finish(&job{left: len(name)})"),
+	// A function calls the field that has this function.
+	nilCase("sfieldcallsitselfnever", "", `
+type job struct{ run func() error }
+
+func start(f func() error) error { return f() }
+
+func finish(name string) error {
+	j, left := &job{}, len(name)
+	j.run = func() error {
+		if left == 0 {
+			return errOne
+		}
+		left--
+		return start(j.run)
+	}
+	return j.run()
+}
+`, "finish(name)"),
+	nilCase("sfieldcallsitself", occurs, `
+type job struct{ run func() error }
+
+func start(f func() error) error { return f() }
+
+func finish(name string) error {
+	j, left := &job{}, len(name)
+	j.run = func() error {
+		if left == 0 {
+			return nil
+		}
+		left--
+		return start(j.run)
+	}
+	return j.run()
+}
+`, "finish(name)"),
 	// The program sets the field only after a check of the same field.
 	nilCase("sfieldcheck", occurs, `
 type conn struct{ port string }

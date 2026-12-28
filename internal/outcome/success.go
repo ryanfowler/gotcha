@@ -456,8 +456,23 @@ func (w *view) valueSucceeds(v ssa.Value, method string, args []ssa.Value) bool 
 		if variable, ok := load.X.(*ssa.Global); ok {
 			return every(w.f.globals[place{base: variable}], func(value ssa.Value) bool { return w.functionSucceeds(engine.FuncValue(value), args) })
 		}
+		// Nobody knows which function the field has now, but one of them must be able to succeed. A function that only calls the field cannot.
+		if stored := w.f.storedIn(load.X); len(stored) > 0 {
+			return slices.ContainsFunc(stored, func(fn *ssa.Function) bool { return w.functionSucceeds(fn, args) })
+		}
 	}
 	return w.functionSucceeds(engine.FuncValue(v), args)
+}
+
+// storedIn returns the functions that the package stores in the field at addr. A function that it does not know is nil.
+func (f *failures) storedIn(addr ssa.Value) (stored []*ssa.Function) {
+	if addr, ok := addr.(*ssa.FieldAddr); ok {
+		key, _ := engine.ResolveFieldKey(addr)
+		for _, store := range f.r.uses().stores[key] {
+			stored = append(stored, engine.FuncValue(store.Val))
+		}
+	}
+	return stored
 }
 
 // argumentSucceeds is valueSucceeds for an argument of a call. A method can give itself to the function that it calls, thus this has a limit.
