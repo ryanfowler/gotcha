@@ -2125,8 +2125,10 @@ rule examines a send that only some runs make, if the channel has no buffer. It 
 
 - In 25 projects, the first trial version had 7 new findings, and 5 were real. The other 2 had one cause: the function returned with a value
   that the goroutine sends only if it does not wait. The rule now sees that such a receive does not end while the goroutine waits.
-- The final version has 5 new findings in the 25 projects, and all are real. No finding is lost. In 253 more modules, it has 6 new findings,
-  and all are real. All 11 are sends. The receives gave no real finding.
+- The final version has 5 new findings in the 25 projects, and all are real. No finding is lost.
+- The trial version also examined 239 more modules. 15 of them have a finding of this rule. In these 15, the final version has 6 new findings,
+  all are real, and no finding is lost.
+- All 11 new findings are sends. The receives gave no real finding.
 - A step of the function that possibly excludes the wait gives a `likely` finding with an assumption. The rule is silent if each way to a return
   surely excludes the wait, for example because the function and the goroutine examine the same condition.
 - The rule stays silent if the goroutine first needs a value from the function and can end without it, as a worker does. This hides a real leak
