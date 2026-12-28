@@ -254,7 +254,10 @@ func (f *flow) left(from, to, inside *ssa.BasicBlock, h *hearing) channel {
 				sum |= l.acquire
 				continue
 			}
-			for b := range l.blocks {
+			for _, b := range f.fn.Blocks { // the order of a map changes, and h notes each wait that it examines
+				if !l.blocks[b] {
+					continue
+				}
 				for _, instr := range b.Instrs {
 					if acquire := f.orders.of(instr).acquire; acquire&^sum != 0 && !h.deaf(instr) {
 						sum |= acquire
