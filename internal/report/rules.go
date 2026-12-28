@@ -46,6 +46,7 @@ const (
 	RulePoolAfterFailure       = "pool-put-after-failed-request"
 	RulePackageAppend          = "append-to-package-slice"
 	RuleContractRace           = "contract-race"
+	RuleUnrelatedWait          = "unrelated-wait-race"
 	RuleWriteAfterCopy         = "write-through-shallow-copy"
 	RuleGoroutineLeak          = "goroutine-leak"
 	RuleMissingSignal          = "missing-signal"

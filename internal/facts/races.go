@@ -13,6 +13,8 @@ type RaceSummary struct {
 	// wait on or signal.
 	Acquire uint8
 	Release uint8
+	// Waits is true if the function possibly stops until an other goroutine does something. The rule unrelated-wait-race sets it.
+	Waits bool
 	// Through is the signals bitmask of channel sets that a call can avoid.
 	Through uint16
 	// Ends is true if a call of the function ends the process.
