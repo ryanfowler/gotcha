@@ -198,10 +198,13 @@ type entry struct {
 	Within []caller `json:"w,omitempty"`
 	// gated is true if one of them possibly holds a lock; see Program.gate.
 	gated bool
-	// at names the calls of the doubt for Summary.Examine: the start of the goroutine Func, or the known calls of the handler Func.
-	at    []int
-	Open  bool `json:"od,omitempty"` // see call.Open
-	index int  // in Summary.Entries, for summarizer.enter
+	// at names the calls of the doubt for Summary.Examine: the start of the goroutine Func, or the known calls of the handler Func;
+	// see placed.
+	at []int
+	// placed is true if at names only the places that register the handler Func: without a run of one, no request gets to it.
+	placed bool
+	Open   bool `json:"od,omitempty"` // see call.Open
+	index  int  // in Summary.Entries, for summarizer.enter
 }
 
 // caller names a function, or a method of an interface.
