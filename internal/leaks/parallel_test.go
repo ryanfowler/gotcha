@@ -1,8 +1,10 @@
 package leaks
 
 import (
+	"fmt"
 	"math"
 	"reflect"
+	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
@@ -153,4 +155,27 @@ func F() {}
 	if !reflect.DeepEqual(seqDiags, parDiags) {
 		t.Fatalf("parallel diagnostics %+v != sequential diagnostics %+v", parDiags, seqDiags)
 	}
+}
+
+// The driver can handle a panic only in the goroutine of the analyzer.
+func TestParallelChecksPanic(t *testing.T) {
+	enabled := make([]checkEntry, 8)
+	for i := range enabled {
+		enabled[i].run = func(*inspect.Checker) { panic("defect") }
+	}
+	probe := &analysis.Analyzer{
+		Name:     "gotchaparallelpanicprobe",
+		Doc:      "a check with a defect",
+		Requires: []*analysis.Analyzer{engine.Syntax, report.MetaAnalyzer, engine.Analyzer},
+		Run: func(pass *analysis.Pass) (any, error) {
+			defer func() {
+				if text := fmt.Sprint(recover()); !strings.Contains(text, "defect") || !strings.Contains(text, "parallel_test.go") {
+					t.Errorf("want the panic of the check with its stack, got %q", text)
+				}
+			}()
+			runChecks(inspect.NewChecker(pass, Config{}), enabled, 0)
+			return nil, nil
+		},
+	}
+	analyzertest.Run(t, analyzertest.WriteFiles(t, map[string]string{"p/p.go": "package p\n\nfunc F() {}\n"}), probe, "p")
 }

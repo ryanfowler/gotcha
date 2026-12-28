@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -89,6 +90,17 @@ func (r *run) filterDepAnalyzers(analyzers []*analysis.Analyzer, p *checkedPacka
 	return kept
 }
 
+// guard calls f. A panic in f is an error with the stack, so that a defect of gotcha
+// in one package does not stop the analysis of the others.
+func guard(f func() error) (err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			err = fmt.Errorf("panic: %v\n%s", v, debug.Stack())
+		}
+	}()
+	return f()
+}
+
 // runAnalyzers runs the analyzers on a package, and adds the facts of the package
 // to facts. It returns the results of the analyzers in the same order. It frees the
 // syntax of the package, and each other result, after the last use. The results of a
@@ -145,9 +157,12 @@ func (r *run) runAnalyzers(n *pkgNode, analyzers []*analysis.Analyzer, p *checke
 			pass.Files, pass.TypesInfo = p.syntax.files, p.syntax.info
 			defer p.syntax.release()
 		}
-		var err error
-		if act.result, err = a.Run(pass); err != nil {
-			act.err = fmt.Errorf("%s@%s: %w", a.Name, n.pkg.ID, err)
+		act.err = guard(func() (err error) {
+			act.result, err = a.Run(pass)
+			return err
+		})
+		if act.err != nil {
+			act.err = fmt.Errorf("analyzer %s: %w", a.Name, act.err)
 		}
 		for _, req := range a.Requires {
 			actions[req].use()

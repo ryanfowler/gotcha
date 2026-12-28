@@ -63,7 +63,8 @@ func (noProgress) Done(bool)          {}
 // the go command. If ctx ends before the analysis is complete, the run stops
 // after the packages in progress, and err is the cause of the end.
 //
-// The error broken names the packages that do not compile. The report has the
+// The error broken names the packages that do not compile, or that gotcha cannot
+// analyze because of a defect of its own. The report has the
 // findings of the other packages. It is nil if there are no other packages. If
 // err is not nil, the run failed, and there is no report.
 func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep *report.Report, broken, err error) {
@@ -88,8 +89,6 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 		s.MarkFiles(pkg.CompiledGoFiles)
 	}
 
-	skipped := l.bad
-	var typeErrors []string
 	var res results
 	var r *run
 	if len(l.good) > 0 {
@@ -99,26 +98,10 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 			return nil, nil, err
 		}
 		c.prune(time.Now())
-		for _, n := range r.roots {
-			if n.pkgErr != nil {
-				skipped = append(skipped, n.pkg.ID)
-				typeErrors = append(typeErrors, n.pkgErr.Error())
-			}
-		}
 		res = r.results()
 	}
 
-	complete := len(skipped) == 0
-	if !complete {
-		msgs := typeErrors
-		if text := loadErrors(l.all); text != "" {
-			msgs = append([]string{text}, msgs...)
-		}
-		broken = fmt.Errorf("packages with errors: %s\n%s", strings.Join(skipped, ", "), strings.Join(msgs, "\n"))
-		if res.packages == 0 {
-			return nil, broken, nil
-		}
-	}
+	complete := len(l.bad)+len(res.broken) == 0
 	settled := s.Finish(res.findings, res.summaries, complete)
 	for range maxRounds {
 		asked := s.Undecided(settled, res.findings, res.summaries, complete)
@@ -131,7 +114,18 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 			break
 		}
 		res = r.results()
+		complete = len(l.bad)+len(res.broken) == 0 // the new analysis can fail
 		settled = s.Finish(res.findings, res.summaries, complete)
+	}
+	if !complete {
+		msgs := res.errors
+		if text := loadErrors(l.all); text != "" {
+			msgs = append([]string{text}, msgs...)
+		}
+		broken = fmt.Errorf("packages with errors: %s\n%s", strings.Join(slices.Concat(l.bad, res.broken), ", "), strings.Join(msgs, "\n"))
+		if res.packages == 0 {
+			return nil, broken, nil
+		}
 	}
 	matrices := res.matrices
 	unsupported := 0
@@ -152,8 +146,11 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 // maxRounds is the number of times that Run decides the doubts of its findings. The answers can show other runs with other doubts.
 const maxRounds = 8
 
-// results has the results of the packages without errors.
+// results has the results of the packages without errors, and the names and the
+// errors of the others. An error of a dependency is there only one time.
 type results struct {
+	broken    []string
+	errors    []string
 	packages  int
 	findings  []claim.Finding
 	matrices  []report.LockMatrixReport
@@ -163,6 +160,10 @@ type results struct {
 func (r *run) results() (res results) {
 	for _, n := range r.roots {
 		if n.pkgErr != nil {
+			res.broken = append(res.broken, n.pkg.ID)
+			if text := n.pkgErr.Error(); !slices.Contains(res.errors, text) {
+				res.errors = append(res.errors, text)
+			}
 			continue
 		}
 		res.packages++

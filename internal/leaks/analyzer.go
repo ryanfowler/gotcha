@@ -10,11 +10,13 @@
 package leaks
 
 import (
+	"fmt"
 	"go/token"
 	"go/types"
 	"maps"
 	"reflect"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -227,10 +229,16 @@ func runChecks(c *inspect.Checker, enabled []checkEntry, threshold int) []claim.
 	perCheck := make([]checkBatch, len(enabled))
 	var next atomic.Int64
 	var wg sync.WaitGroup
+	var failure atomic.Pointer[string] // a panic of a check; the caller of the analyzer can handle it only in its own goroutine
 	wg.Add(workers)
 	for range workers {
 		go func() {
 			defer wg.Done()
+			defer func() {
+				if v := recover(); v != nil {
+					failure.Store(new(fmt.Sprintf("%v\n%s", v, debug.Stack())))
+				}
+			}()
 			w := c.Fork()
 			for {
 				i := int(next.Add(1) - 1)
@@ -244,6 +252,9 @@ func runChecks(c *inspect.Checker, enabled []checkEntry, threshold int) []claim.
 		}()
 	}
 	wg.Wait()
+	if text := failure.Load(); text != nil {
+		panic(*text)
+	}
 
 	// Merge in exact checks-table order so first-check-wins reported[pos]
 	// semantics, finding ordering, and Pass.Report diagnostics match sequential

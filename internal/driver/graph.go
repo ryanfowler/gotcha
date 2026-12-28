@@ -3,6 +3,7 @@ package driver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"go/token"
 	"go/types"
 	"maps"
@@ -55,7 +56,7 @@ type pkgNode struct {
 	// The outputs of a root.
 	pkgResult
 	cached bool  // the result is from an earlier run
-	pkgErr error // the error of the parser or of the type checker, also from a dependency
+	pkgErr error // the error of the parser, of the type checker, or of an analyzer, also from a dependency
 }
 
 // pkgResult is the result of the analysis of a root package. The cache stores it as
@@ -300,8 +301,8 @@ func (r *run) releaseDeps(n *pkgNode) {
 }
 
 // process parses, checks, and analyzes one package. It returns true if the facts
-// are from an earlier run. A package that does not compile is not an error: its
-// node has the error.
+// are from an earlier run. A package that does not compile, or that gotcha cannot
+// analyze, is not an error: its node has the error.
 func (r *run) process(n *pkgNode) (cached bool, err error) {
 	for _, dep := range n.deps {
 		if dep.pkgErr != nil {
@@ -414,17 +415,29 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 		if n.isRoot {
 			ignores.AddFiles(r.fset, checked.syntax.files)
 		}
-		results, err := r.runAnalyzers(n, analyzers, checked, facts)
+		var known []claim.Finding
+		if isAgain {
+			known = n.Findings
+		}
+		var result pkgResult
+		err := guard(func() error {
+			results, err := r.runAnalyzers(n, analyzers, checked, facts)
+			if err == nil && n.isRoot {
+				result = r.collect(results, &ignores, known)
+			}
+			return err
+		})
 		if err != nil {
-			return false, err
+			n.pkgErr = fmt.Errorf("internal error of gotcha in the package %s: %w", n.pkg.ID, err)
+			return false, nil
 		}
 		if isAgain {
-			n.Reach = r.collect(results, &ignores, n.Findings).Reach
+			n.Reach = result.Reach
 			r.cache.storeResult(n)
 			return false, nil
 		}
 		if n.isRoot {
-			n.pkgResult = r.collect(results, &ignores, nil)
+			n.pkgResult = result
 		}
 		if (n.needed || r.cache != nil) && !hasTypes {
 			n.ownFacts = facts.exportOwn()

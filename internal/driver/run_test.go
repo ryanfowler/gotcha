@@ -7,14 +7,18 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/packages"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/locks"
+	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/suite"
 )
@@ -292,6 +296,94 @@ func TestRunReleasesFiles(t *testing.T) {
 	}
 	if broken == nil || !strings.Contains(broken.Error(), "broken.go:5:13: ") {
 		t.Errorf("the error has no position: %v", broken)
+	}
+}
+
+// badResult is the result of an analyzer with a defect that shows only when the driver uses the result.
+type badResult struct{}
+
+func (badResult) AllFindings() []claim.Finding { panic("defect") }
+
+// A defect of gotcha in one package must not hide the findings of the packages that do not need it.
+func TestInternalError(t *testing.T) {
+	testModule(t, map[string]string{
+		"dep/dep.go":     racyDep,
+		"app/app.go":     depUser,
+		"bad/bad.go":     "package bad\n\nfunc F() {}\n",
+		"user/user.go":   "package user\n\nimport \"example.com/m/bad\"\n\nfunc G() { bad.F() }\n",
+		"user2/user2.go": "package user2\n\nimport \"example.com/m/bad\"\n\nfunc G() { bad.F() }\n",
+	})
+	const bad, user, user2 = "example.com/m/bad", "example.com/m/user", "example.com/m/user2"
+	for _, tc := range []struct {
+		name     string
+		patterns []string
+		run      func() (any, error)
+		broken   string
+	}{
+		{"panic", []string{"./..."}, func() (any, error) { panic("defect") }, bad + ", " + user + ", " + user2},
+		{"error", []string{"./..."}, func() (any, error) { return nil, errors.New("defect") }, bad + ", " + user + ", " + user2},
+		{"panic with the result", []string{"./..."}, func() (any, error) { return badResult{}, nil }, bad + ", " + user + ", " + user2},
+		{"panic in a dependency", []string{"./app", "./user", "./user2"}, func() (any, error) { panic("defect") }, user + ", " + user2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testSuite(t, report.RuleGoroutineRace)
+			defect := &analysis.Analyzer{Name: "defect", Doc: "defect", Run: func(pass *analysis.Pass) (any, error) {
+				if pass.Pkg.Path() == bad {
+					return tc.run()
+				}
+				return nil, nil
+			}}
+			s.Analyzers = append(slices.Clone(s.Analyzers), defect)
+			s.DepAnalyzers = append(slices.Clone(s.DepAnalyzers), defect)
+			cache := t.TempDir()
+			for _, name := range []string{"first run", "run with the cache"} {
+				rep, broken, err := Run(t.Context(), s, tc.patterns, Options{Jobs: 4, CacheDir: cache})
+				if err != nil || broken == nil {
+					t.Fatalf("%s: err = %v, broken = %v", name, err, broken)
+				}
+				text := broken.Error()
+				if first, _, _ := strings.Cut(text, "\n"); first != "packages with errors: "+tc.broken {
+					t.Errorf("%s: %q, want the packages %s", name, first, tc.broken)
+				}
+				if strings.Count(text, "internal error of gotcha in the package "+bad+": ") != 1 || !strings.Contains(text, "defect") {
+					t.Errorf("%s: want one internal error, got %q", name, text)
+				}
+				if rep == nil || len(rep.Findings) != 1 {
+					t.Errorf("%s: want the finding of the package app, got %v", name, rep)
+				}
+			}
+		})
+	}
+}
+
+// The second analysis of a package, which decides the doubts of its findings, can also fail.
+func TestInternalErrorInSecondAnalysis(t *testing.T) {
+	testModule(t, map[string]string{"dep/dep.go": racyDep, "app/app.go": depUser})
+	s := testSuite(t, report.RuleGoroutineRace)
+	l, err := load(t.Context(), "", []string{"./dep", "./app"}, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := analyze(t.Context(), s, l.good, nil, Options{Jobs: 4, Progress: noProgress{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	analyze := reach.Analyzer.Run
+	defer func() { reach.Analyzer.Run = analyze }()
+	reach.Analyzer.Run = func(pass *analysis.Pass) (any, error) {
+		if pass.Pkg.Path() == "example.com/m/app" {
+			panic("defect")
+		}
+		return analyze(pass)
+	}
+	for _, n := range r.roots {
+		n.cached = false
+		if _, err := r.process(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if res := r.results(); !slices.Equal(res.broken, []string{"example.com/m/app"}) || res.packages != 1 || len(res.findings) != 0 {
+		t.Errorf("want only the results of dep, got %+v", res)
 	}
 }
 

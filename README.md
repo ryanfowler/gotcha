@@ -290,12 +290,14 @@ gotcha --serve --from-json=report.json
 | --- | --- |
 | `0` | No new findings |
 | `1` | One or more findings reported |
-| `2` | Invalid configuration or one or more packages failed to compile |
+| `2` | Invalid configuration or one or more packages could not be analyzed |
 | `130` | Interrupted (`Ctrl+C`) |
 
 If some packages fail to compile, `gotcha` still reports findings from the
-remaining packages and exits with `2`. (`--fix` and `--write-baseline` require
-all packages to compile.)
+remaining packages and exits with `2`. It does the same after an internal error
+in one package, and prints the error. The packages that import this package are
+also not in the report. (`--fix` and `--write-baseline` require an analysis of
+all packages.)
 
 ## License
 
