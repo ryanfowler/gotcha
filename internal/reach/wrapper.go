@@ -5,8 +5,6 @@ import (
 	"go/types"
 	"maps"
 	"slices"
-	"strconv"
-	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -40,7 +38,7 @@ func newWrappers(res *lockset.Result) wrappers {
 // a handler that such a function makes of v. Within names the functions of the package that get v or call it, and the methods of interfaces
 // that get it: gates tells whether they possibly hold a lock. The known calls of v decide if e has a doubt; see entry.at.
 func (s *summarizer) follow(e *entry, v ssa.Value, instr ssa.Instruction) {
-	f := &follower{wrappers: s.wrappers, seen: make(map[place]bool)}
+	f := &follower{wrappers: s.wrappers, seen: make(map[place]bool), contents: make(map[*ssa.FieldAddr]*contents)}
 	e.Locked = f.use(place{v: v}, instr) && len(f.calls) > 0
 	e.Through, e.Within = f.through, f.within
 	if s.leaf(v) {
@@ -329,32 +327,72 @@ func isHandler(t types.Type) bool {
 // follower follows one function value to its calls.
 type follower struct {
 	wrappers
-	seen    map[place]bool
-	calls   []ssa.CallInstruction // the calls of the handler
-	through []string              // see follow
-	within  []caller              // see follow
-	gets    []ssa.CallInstruction // the calls that pass the handler
+	seen     map[place]bool
+	contents map[*ssa.FieldAddr]*contents
+	calls    []ssa.CallInstruction // the calls of the handler
+	through  []string              // see follow
+	within   []caller              // see follow
+	gets     []ssa.CallInstruction // the calls that pass the handler
 }
 
 // place is where the function is: v, or a part of v. v can also be the address of
-// the variable that holds the function.
+// the variable that holds the function. The elements of a list are one place.
 type place struct {
 	v ssa.Value
-	// path has the step of each struct field that leads from v to the function; see
-	// fieldStep. The elements of a list are one place.
-	path string
+	// field is nil if v is the function. If not, the function is in this field of v: the code stored it at this address, and
+	// follower.contents tells where it is in the field.
+	//
+	// The place does not have the complete path of fields, because an object can contain itself, as in
+	// s.server = http.Server{Handler: s}. There is then no longest path, but the code has a limited number of field addresses.
+	field *ssa.FieldAddr
 }
 
-// fieldStep returns the step of a path through field i of a struct.
-func fieldStep(i int) string { return strconv.Itoa(i) + "." }
+func (p place) in(v ssa.Value) place { return place{v, p.field} }
 
-func (p place) in(v ssa.Value) place { return place{v, p.path} }
+// contents tells what the code stores at the address of a field, and where it reads the field.
+type contents struct {
+	parts   []*ssa.FieldAddr // where the function is in each stored value; see place.field
+	readers []ssa.Value      // the values or addresses of the field
+}
 
-// field returns the place of the function in field i of v. It is false if the
-// function is in another field.
-func (p place) field(v ssa.Value, i int) (place, bool) {
-	rest, ok := strings.CutPrefix(p.path, fieldStep(i))
-	return place{v, rest}, ok
+// at returns the contents of a field.
+func (f *follower) at(field *ssa.FieldAddr) *contents {
+	c := f.contents[field]
+	if c == nil {
+		c = new(contents)
+		f.contents[field] = c
+	}
+	return c
+}
+
+// put records that the code stores a value at the address field, with the function in part of the value; see place.field. It then follows
+// the function to the known readers of the field.
+func (f *follower) put(field, part *ssa.FieldAddr) bool {
+	c := f.at(field)
+	if slices.Contains(c.parts, part) {
+		return true
+	}
+	c.parts = append(c.parts, part)
+	all := true
+	for _, reader := range c.readers {
+		all = f.uses(place{reader, part}) && all
+	}
+	return all
+}
+
+// read follows the function from p to x, which is field i of p.v or its address. put does the same for each value that the search
+// finds later.
+func (f *follower) read(p place, x ssa.Value, i int) bool {
+	if p.field == nil || p.field.Field != i {
+		return true // the function is in another field
+	}
+	c := f.at(p.field)
+	c.readers = append(c.readers, x)
+	all := true
+	for _, part := range c.parts {
+		all = f.uses(place{x, part}) && all
+	}
+	return all
 }
 
 // uses reports whether each use of p leads only to calls with a lock held.
@@ -389,11 +427,9 @@ func (f *follower) use(p place, instr ssa.Instruction) bool {
 	case *ssa.UnOp:
 		return x.Op == token.MUL && f.uses(p.in(x))
 	case *ssa.FieldAddr:
-		part, ok := p.field(x, x.Field)
-		return !ok || f.uses(part)
+		return f.read(p, x, x.Field)
 	case *ssa.Field:
-		part, ok := p.field(x, x.Field)
-		return !ok || f.uses(part)
+		return f.read(p, x, x.Field)
 	case *ssa.IndexAddr:
 		return f.uses(p.in(x))
 	case *ssa.Index:
@@ -417,15 +453,16 @@ func (f *follower) use(p place, instr ssa.Instruction) bool {
 // stored follows the function from p, which the code stores at addr, to the uses of
 // the local variable that addr is a part of.
 func (f *follower) stored(p place, addr ssa.Value) bool {
+	all := true
 	for {
 		switch x := addr.(type) {
 		case *ssa.FieldAddr:
-			p.path = fieldStep(x.Field) + p.path
-			addr = x.X
+			all = f.put(x, p.field) && all
+			p.field, addr = x, x.X
 		case *ssa.IndexAddr:
 			addr = x.X
 		case *ssa.Alloc:
-			return f.uses(p.in(x))
+			return f.uses(p.in(x)) && all
 		default:
 			return false
 		}
