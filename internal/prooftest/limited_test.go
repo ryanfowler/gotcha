@@ -73,6 +73,18 @@ var limitedCases = []struct {
 	{``, `b := &box{at: time.Now()}`, `b.isEarly()`, false},
 	{``, `t := time.Now()`, `isEarly(t)`, false},
 	{`t time.Time`, `h, _, _ := t.Clock()`, `h == 24`, false},
+	{`ctx context.Context`, `if ctx.Err() == nil { return nil }`, `ctx.Err() == nil`, false},
+	{`ctx context.Context`, `if ctx.Err() == nil { return nil }`, `context.Cause(ctx) == nil`, false},
+	{`ctx context.Context`, `for ctx.Err() == nil { time.Sleep(1) }`, `ctx.Err() == nil`, false},
+	{`ctx context.Context`, `if ctx.Err() == nil { return nil }; child, cancel := context.WithCancel(ctx); defer cancel()`, `child.Err() == nil`, false},
+	{`ctx context.Context`, `if !errors.Is(ctx.Err(), context.Canceled) { return nil }`, `ctx.Err() == nil`, false},
+	{`ctx context.Context`, `if !hasEnded(ctx) { return nil }`, `ctx.Err() == nil`, false},
+	{`ctx context.Context`, `if !isDone(ctx) { return nil }`, `ctx.Err() == nil`, false},
+	{`ctx context.Context`, `ctx, cancel := context.WithCancel(ctx); cancel()`, `ctx.Err() == nil`, false},
+	{`ctx context.Context`, ``, `ctx.Err() == nil`, true},
+	{`ctx context.Context`, `if ctx.Err() != nil { return nil }`, `ctx.Err() == nil`, true},
+	{`ctx context.Context`, `if errors.Is(ctx.Err(), context.Canceled) { return nil }`, `ctx.Err() == nil`, true},
+	{`ctx context.Context`, `child, cancel := context.WithCancel(ctx); println(child); cancel()`, `ctx.Err() == nil`, true},
 	{`t, u time.Time`, ``, `t.Compare(u) == 2`, false},
 	{`t time.Time`, `_, m, _ := t.Date()`, `m == 13`, false},
 	{`t time.Time`, ``, `t.Format("2006") == ""`, false},
@@ -227,6 +239,7 @@ const limitedStart = `package limited
 
 import (
 	"bufio"
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -276,6 +289,17 @@ func (r *times) low() time.Time { return r.from }
 func (r *times) high() time.Time { return r.to }
 
 func makeTimes(a time.Time) times { return times{a, a.Add(time.Hour)} }
+
+func hasEnded(ctx context.Context) bool { return ctx.Err() != nil }
+
+func isDone(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return true
+	default:
+		return false
+	}
+}
 
 func done(err error) {
 	if err == nil {

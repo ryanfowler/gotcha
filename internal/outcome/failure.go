@@ -61,6 +61,8 @@ type failures struct {
 	mu         sync.Mutex
 	asked      map[*ssa.CallCommon]bool
 	conditions sync.Map // *ssa.Function to relation; see conditionsOf
+	endedOnce  sync.Once
+	ended      map[*ssa.CallCommon]bool // see comesAfterEnd
 	// tested has the places that the conditions of a function examine.
 	tested map[*ssa.Function]map[place]bool
 }
