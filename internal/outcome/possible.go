@@ -250,14 +250,8 @@ func (w *view) callFails(call *ssa.Call) bool {
 		if call.Call.IsInvoke() {
 			return w.fails(v, "", call.Call.Method.Name())
 		}
-		return w.functionFails(v) || w.f.r.AlwaysFails(engine.FuncValue(v)) || alwaysFailsMethod(w, v)
+		return w.functionFails(v) || w.f.r.AlwaysFails(engine.FuncValue(v))
 	})
-}
-
-// alwaysFailsMethod reports whether v is a method value, as in object.Close without a call, of a method that always fails.
-func alwaysFailsMethod(w *view, v ssa.Value) bool {
-	object, name, ok := boundMethod(v)
-	return ok && !types.IsInterface(object.Type()) && w.f.r.AlwaysFails(methodOfType(w.f.r.prog.SSA.Pkg, object.Type(), name))
 }
 
 // callSucceeds is canSucceed for a view that knows the sources of the values of the call.
