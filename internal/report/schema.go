@@ -72,6 +72,8 @@ type Finding struct {
 	Evidence []EvidenceStep `json:"evidence,omitempty"`
 	Fixes    []SuggestedFix `json:"fixes,omitempty"`
 	Impact
+	// Write is set for RuleWriteUnderRLock until Group combines the writes.
+	Write *ReadLockWrite `json:"write,omitempty"`
 	// Pos is the position in the file set of the analysis pass that
 	// made the finding. Only code in the same run can use it.
 	Pos token.Pos `json:"-"`

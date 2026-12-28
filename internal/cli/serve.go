@@ -45,6 +45,7 @@ func serve(ctx context.Context, opts *options, set map[string]bool, port int, fr
 		if rep == nil {
 			return fail(broken)
 		}
+		rep = report.NewReport(report.Group(rep.Findings), rep.LockMatrices, rep.Root)
 		if broken != nil {
 			con.warnf("the UI does not show the packages with errors.\n%v", broken)
 		}
