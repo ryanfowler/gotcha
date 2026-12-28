@@ -127,14 +127,7 @@
         "file": "agent/cache/cache.go",
         "symbol": "(*Cache).ReloadOptions:Options.EntryFetchRate",
         "code": "c.options.EntryFetchRate = options.EntryFetchRate",
-        "why": "ReloadOptions holds entriesLock with RLock while it writes the options. Two calls, or a call and a reader of the options, can run at the same time."
-      },
-      {
-        "rule": "write-under-rlock",
-        "file": "agent/cache/cache.go",
-        "symbol": "(*Cache).ReloadOptions:Options.EntryFetchMaxBurst",
-        "code": "c.options.EntryFetchMaxBurst = options.EntryFetchMaxBurst",
-        "why": "ReloadOptions holds entriesLock with RLock while it writes the options. Two calls, or a call and a reader of the options, can run at the same time."
+        "why": "ReloadOptions holds entriesLock with RLock while it writes EntryFetchRate and EntryFetchMaxBurst. Two calls, or a call and a reader of the options, can run at the same time."
       },
       {
         "rule": "write-under-rlock",
@@ -148,13 +141,6 @@
         "file": "agent/token/persistence.go",
         "symbol": "(*Store).Load:Store.persistence",
         "code": "t.persistence = nil",
-        "why": "Load holds persistenceLock with RLock while it writes t.persistence. Two calls of Load, or Load and a reader, can run at the same time."
-      },
-      {
-        "rule": "write-under-rlock",
-        "file": "agent/token/persistence.go",
-        "symbol": "(*Store).Load:Store.persistence",
-        "code": "t.persistence = &fileStore{",
         "why": "Load holds persistenceLock with RLock while it writes t.persistence. Two calls of Load, or Load and a reader, can run at the same time."
       },
       {

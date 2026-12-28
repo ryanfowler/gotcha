@@ -503,12 +503,17 @@ func (r *runner) reportRLockWrite(s *structStats, f *fieldStats, a *access, g gu
 	} else {
 		detail = "the function checks the field under the same read lock"
 	}
-	msg := fmt.Sprintf("field %s.%s is written while holding only a read lock on %s (%s)",
-		s.obj.Name(), f.name, name, detail)
+	lock := a.guards[g].key
+	write := &report.ReadLockWrite{
+		Func:     engine.Frame(a.touch.Fn).RelString(r.pass.Pkg),
+		Lock:     lock.PkgPath + "." + lock.String(),
+		LockName: name,
+		Field:    s.obj.Name() + "." + f.name,
+		Why:      detail,
+	}
 	evidence = append(evidence, report.Evidence{Pos: a.touch.Pos, Label: "written with only a read lock held", Kind: report.StepConflict})
-	title := fmt.Sprintf("%s.%s is written under a read lock on %s", s.obj.Name(), f.name, name)
-	if finding := r.emit(s, report.RuleWriteUnderRLock, a.touch.Pos, r.symbol(a.touch.Fn, s, f), title, msg, evidence, r.claim(a, []*access{a})); finding != nil {
-		finding.Consequence = consequence(f, a)
+	if finding := r.emit(s, report.RuleWriteUnderRLock, a.touch.Pos, r.symbol(a.touch.Fn, s, f), write.Title(), write.Message(), evidence, r.claim(a, []*access{a})); finding != nil {
+		finding.Consequence, finding.Write = consequence(f, a), write
 	}
 }
 

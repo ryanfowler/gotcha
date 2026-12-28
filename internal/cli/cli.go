@@ -231,14 +231,15 @@ func check(ctx context.Context, workDir string, args []string, stdout, stderr io
 		findings = baseline.Filter(findings)
 		pretty.Accepted = len(all.Findings) - len(findings)
 	}
-	if output.confidence == report.ConfidenceProven {
-		shown := slices.DeleteFunc(slices.Clone(findings), func(f report.Finding) bool { return f.Confidence != report.ConfidenceProven })
-		pretty.Unsure = len(findings) - len(shown)
-		findings = shown
-	}
 	if changedSet != nil {
 		shown := filterChangedFiles(findings, changedSet)
 		pretty.Filtered = len(findings) - len(shown)
+		findings = shown
+	}
+	findings = report.Group(findings)
+	if output.confidence == report.ConfidenceProven {
+		shown := slices.DeleteFunc(slices.Clone(findings), func(f report.Finding) bool { return f.Confidence != report.ConfidenceProven })
+		pretty.Unsure = len(findings) - len(shown)
 		findings = shown
 	}
 	if *fix {
