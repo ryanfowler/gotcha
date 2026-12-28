@@ -355,3 +355,137 @@ func main() {
 		})
 	}
 }
+
+// TestResultsOfOtherPackages tests a leak that needs a result which only the code of a different package shows.
+func TestResultsOfOtherPackages(t *testing.T) {
+	t.Parallel()
+	dir := clitest.WriteModule(t, map[string]string{
+		"config/config.go": `package config
+
+import (
+	"io"
+	"os"
+	"strings"
+)
+
+type Config struct{ LogPath string }
+
+func (c *Config) OpenLog() (*os.File, error) {
+	if c.LogPath == "" {
+		return nil, nil
+	}
+	return os.Create(c.LogPath)
+}
+
+func (c *Config) OpenAgain() (*os.File, error) { return c.OpenLog() }
+
+func (c *Config) Text() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(c.LogPath)), nil }
+`,
+		"demo.go": `package main
+
+import (
+	"io"
+	"os"
+
+	"example.com/demo/config"
+)
+
+func main() {
+	c := &config.Config{}
+	println(related(c), nested(c), constant(), text(c), forgotten(c), failed(c), examined(c))
+}
+
+func related(c *config.Config) error {
+	f, err := c.OpenLog()
+	if err != nil {
+		return err
+	}
+	if c.LogPath != "" {
+		defer f.Close()
+	}
+	return nil
+}
+
+func nested(c *config.Config) error {
+	f, err := c.OpenAgain()
+	if err != nil {
+		return err
+	}
+	if c.LogPath != "" {
+		defer f.Close()
+	}
+	return nil
+}
+
+func open(name string) (*os.File, error) {
+	if name == "" {
+		return nil, nil
+	}
+	return os.Open(name)
+}
+
+func constant() error {
+	f, err := open("")
+	if err != nil {
+		return err
+	}
+	println(f.Name())
+	return nil
+}
+
+func text(c *config.Config) error {
+	r, err := c.Text()
+	if err != nil {
+		return err
+	}
+	_, err = io.ReadAll(r)
+	return err
+}
+
+func forgotten(c *config.Config) error {
+	f, err := c.OpenLog()
+	if err != nil {
+		return err
+	}
+	println(f.Name())
+	return nil
+}
+
+func failed(c *config.Config) error {
+	f, err := c.OpenLog()
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString("start"); err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+func examined(c *config.Config) error {
+	f, err := c.OpenLog()
+	if err != nil {
+		return err
+	}
+	if f == nil {
+		return nil
+	}
+	println(f.Name())
+	return nil
+}
+`})
+	confidence := make(map[string]string)
+	for _, f := range clitest.JSONReportIn(t, dir, "./...").Findings {
+		if f.Rule == report.RuleResourceLeak {
+			confidence[f.Symbol] = f.Confidence
+		}
+	}
+	for name, want := range map[string]string{
+		"related": report.ConfidenceLikely, "nested": report.ConfidenceLikely, "constant": report.ConfidenceLikely, "text": report.ConfidenceLikely,
+		"forgotten": report.ConfidenceProven, "failed": report.ConfidenceProven, "examined": report.ConfidenceProven,
+	} {
+		if confidence[name] != want {
+			t.Errorf("%s has the confidence %q, want %q", name, confidence[name], want)
+		}
+	}
+}

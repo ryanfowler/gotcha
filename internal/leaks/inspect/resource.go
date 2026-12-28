@@ -195,6 +195,7 @@ var Acquirers = engine.NewFuncTable(map[string]*Resource{
 
 	"(*cloud.google.com/go/storage.ObjectHandle).NewReader":      ObjectReader,
 	"(*cloud.google.com/go/storage.ObjectHandle).NewRangeReader": ObjectReader,
+	"(github.com/aliyun/aliyun-oss-go-sdk/oss.Bucket).GetObject": ObjectReader,
 })
 
 // ResourceFrom returns the resource that a call gives to its caller, or nil. A function
@@ -203,7 +204,7 @@ var Acquirers = engine.NewFuncTable(map[string]*Resource{
 // same is true for an interface method. But a function that gets a reader only decorates it,
 // as a decompressor does. A function of this package can give such a type to data in
 // memory, and a file in a zip archive has only data of the archive. Other packages have a
-// copy of archive/zip.
+// copy of archive/zip. No code shows that an OpenReader has something to close: a store in memory can also give one.
 func (c *Checker) ResourceFrom(call *ssa.CallCommon) *Resource {
 	callee := engine.CalleeOf(call)
 	if callee == nil {
