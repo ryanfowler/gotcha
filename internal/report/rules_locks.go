@@ -168,16 +168,4 @@ var locksRules = []RuleInfo{
 		Trigger:     "The function takes the marked return, and then code locks the mutex again.",
 		Shows:       "The function takes the lock itself, and no code on the path releases it.",
 	},
-	{
-		ID:          RuleCondWaitUnlocked,
-		Module:      ModuleLocks,
-		Severity:    SeverityError,
-		Summary:     "Call of sync.Cond.Wait without its associated mutex in the required mode",
-		Finds:       "`sync.Cond.Wait` called without holding its associated mutex",
-		Cause:       "sync.Cond.Wait atomically unlocks c.L when called and causes a fatal runtime error if c.L is not held (or is held with RLock instead of Lock).",
-		Fix:         "Acquire c.L before calling Wait.",
-		Consequence: ConsequenceCrash,
-		Trigger:     triggerPath,
-		Shows:       "The function and its callers show which locks they hold at the call.",
-	},
 }

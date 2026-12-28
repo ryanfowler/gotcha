@@ -296,5 +296,5 @@ func Methods(s string, w writer) {
 	upper := w.upper
 	upper(alias(s))           // want `passed to upper, which writes to it`
 	writer.upper(w, alias(s)) // want `passed to upper, which writes to it`
-	defer w.upper(alias(s)) // want `passed to upper, which writes to it`
+	defer w.upper(alias(s))   // want `passed to upper, which writes to it`
 }

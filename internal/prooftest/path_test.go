@@ -4671,54 +4671,6 @@ func (s *store) run(shared bool) {
 	}
 }
 `},
-	{name: "waitunlocked", rule: report.RuleCondWaitUnlocked, shows: "panic", code: `
-type queue struct {
-	mu    sync.Mutex
-	ready *sync.Cond
-	n     int
-	mode  string
-}
-
-func newQueue(mode string) *queue {
-	q := &queue{mode: mode}
-	q.ready = sync.NewCond(&q.mu)
-	return q
-}
-
-func demo() { newQueue("all").wait() }
-
-func (q *queue) wait() {
-	q.mu.Lock()
-	q.n++
-	q.mu.Unlock()
-	q.ready.Wait()
-}
-`},
-	{name: "waitunlockedmode", code: `
-type queue struct {
-	mu    sync.Mutex
-	ready *sync.Cond
-	n     int
-	mode  string
-}
-
-func newQueue(mode string) *queue {
-	q := &queue{mode: mode}
-	q.ready = sync.NewCond(&q.mu)
-	return q
-}
-
-func demo() { newQueue("all").wait() }
-
-func (q *queue) wait() {
-	q.mu.Lock()
-	q.n++
-	q.mu.Unlock()
-	if q.mode == "none" {
-		q.ready.Wait()
-	}
-}
-`},
 
 	{name: "closeagain", rule: report.RuleDoubleClose, shows: "panic", code: `
 func demo() { remove("missing") }

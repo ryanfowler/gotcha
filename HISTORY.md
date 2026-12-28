@@ -2025,6 +2025,13 @@ These rules are no longer in gotcha:
 - `uintptr-safepoint`, `legacy-header`, and `cgo-nested-ptr`. They had no finding in the 25 projects of the corpus and in 24 other projects,
   but they needed an analysis of the origin of each pointer, with facts of other packages. `readonly-mutation` stays, and now follows a
   string only in one package.
+- `always-true-check`, `chained-context`, `cond-wait-unlocked`, `duration-product`, `empty-json`, `inverted-guard`, `lost-buffer`,
+  `range-variable-change`, `recursive-glob`, `refused-command`, `stuck-flag`, `unchecked-search`, and `untrimmed-line`. They had no finding
+  in the 25 projects of the corpus and in 24 other projects, but each one needed its own code. All of them were opt-in rules, except
+  `cond-wait-unlocked`.
+
+`write-through-shallow-copy` also has no finding in these projects. It stays, because only this rule finds the race kubernetes `317c96a062`
+of the benchmark.
 
 ## Ideas that a measurement rejected
 
