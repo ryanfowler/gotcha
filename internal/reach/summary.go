@@ -188,6 +188,8 @@ type entry struct {
 	InTurn bool `json:"r,omitempty"`
 	// Locked is true if the code calls Func only with a lock held.
 	Locked bool `json:"k,omitempty"`
+	// OneByOne is true if a server possibly runs the handler Func for one request after the other; see engine.Serving.
+	OneByOne bool `json:"o,omitempty"`
 	// Doubt is the assumption with which the code starts the goroutine Func, or with which the middleware around the handler Func calls
 	// it. It is "" if a run surely does.
 	Doubt string `json:"d,omitempty"`

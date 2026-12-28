@@ -38,7 +38,7 @@ func (c *checker) httpHandlerFunc(call *ssa.Call) (ssa.Value, ssa.Value, bool) {
 		if localMux, ok := resolveLocalServeMux(mux); ok && !localMuxRunsConcurrently(localMux) {
 			return nil, nil, false
 		}
-		if isDefaultServeMux(mux) {
+		if engine.IsDefaultServeMux(mux) {
 			mux = nil
 		}
 	default:
@@ -53,17 +53,6 @@ func (c *checker) httpHandlerFunc(call *ssa.Call) (ssa.Value, ssa.Value, bool) {
 		}
 	}
 	return nil, nil, false
-}
-
-// isDefaultServeMux reports whether v is a load of net/http.DefaultServeMux.
-func isDefaultServeMux(v ssa.Value) bool {
-	load, ok := v.(*ssa.UnOp)
-	if !ok || load.Op != token.MUL {
-		return false
-	}
-	g, ok := load.X.(*ssa.Global)
-	return ok && g.Pkg != nil && g.Pkg.Pkg != nil &&
-		g.Pkg.Pkg.Path() == "net/http" && g.Name() == "DefaultServeMux"
 }
 
 // resolveLocalServeMux returns the root SSA value representing a locally
