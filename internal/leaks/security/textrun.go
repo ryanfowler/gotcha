@@ -67,6 +67,7 @@ const (
 	maxRunDepth   = 3
 	maxRunResults = 8  // of one function
 	maxRunStates  = 64 // of one block
+	maxRunText    = 4096
 )
 
 // complete reports whether the run did not stop too early.
@@ -227,13 +228,23 @@ func plainValue(v any) any {
 	return plain{v}
 }
 
-// set changes the value of v.
+// set changes the value of v. It does not keep a long text, because a loop can make a text two times as long in each step.
 func (env environment) set(v ssa.Value, value any) {
+	if isLongText(value) {
+		value = derived{}
+	} else if known, ok := value.(plain); ok && isLongText(known.value) {
+		value = unknown{}
+	}
 	if value == any(unknown{}) {
 		delete(env, v)
 		return
 	}
 	env[v] = value
+}
+
+func isLongText(v any) bool {
+	text, ok := v.(string)
+	return ok && len(text) > maxRunText
 }
 
 // store runs a store to a variable or to a field of a link.
