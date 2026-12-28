@@ -349,14 +349,27 @@ func (c *checker) silentAfter(steps []ssa.Instruction) (out []ssa.Instruction) {
 	return out
 }
 
-// relayed returns the operations and the ones of the relays that can hear them, directly or through an other relay.
+// relayed returns the operations and the ones of the relays that can hear them, directly or through an other relay. The result can have
+// thousands of operations, so each relay examines each one of them only one time.
 func relayed(out []engine.Signal, relays [][]engine.Signal) []engine.Signal {
-	for i := 0; i < len(relays); i++ {
-		if slices.ContainsFunc(relays[i], func(op engine.Signal) bool { return op.WaitsFor(out) }) {
-			out = appendNew(out, relays[i])
-			relays = slices.Delete(relays, i, i+1)
-			i = -1
-		}
+	has := make(map[engine.Signal]bool)
+	for _, op := range out {
+		has[op] = true
+	}
+	for heard, more := 0, true; more; {
+		gives := out[heard:]
+		heard = len(out)
+		relays = slices.DeleteFunc(relays, func(relay []engine.Signal) bool {
+			hears := slices.ContainsFunc(relay, func(op engine.Signal) bool { return op.WaitsFor(gives) })
+			for _, op := range relay {
+				if hears && !has[op] {
+					has[op] = true
+					out = append(out, op)
+				}
+			}
+			return hears
+		})
+		more = len(out) > heard
 	}
 	return out
 }

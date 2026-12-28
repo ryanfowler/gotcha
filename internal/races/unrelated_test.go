@@ -470,6 +470,46 @@ func Relay(t *T) {
 	t.n = 1
 }
 
+func NoRelayOfTwo(t *T) {
+	a, b, c, d := make(chan int), make(chan bool), make(chan string), make(chan float64)
+	go func() {
+		use(t.n)
+		a <- 1
+	}()
+	go func() {
+		<-b
+		c <- ""
+	}()
+	go func() {
+		<-a
+		d <- 1
+	}()
+	go func() {
+		b <- true
+	}()
+	<-c
+	t.n = 1 // want "n is written here and read"
+}
+
+// The relay that ends the wait hears the other relay, which is later in the code.
+func RelayOfTwo(t *T) {
+	a, b, c := make(chan int), make(chan bool), make(chan string)
+	go func() {
+		use(t.n)
+		a <- 1
+	}()
+	go func() {
+		<-b
+		c <- ""
+	}()
+	go func() {
+		<-a
+		b <- true
+	}()
+	<-c
+	t.n = 1
+}
+
 // 16. A lock that the goroutine does not use, and a lock that it uses to tell that it is ready.
 
 func OtherLock(t *T, mu *sync.Mutex, numbers chan int) {
