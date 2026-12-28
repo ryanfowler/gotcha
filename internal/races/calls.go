@@ -191,7 +191,10 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			if recordBody {
 				a.bodyAt = a.at
 				a.calleeEnter = a.enter
-				a.claimed = c.claims(a.at)
+				a.claimed = a.claimed.And(c.claims(a.at))
+			}
+			if !recordBody {
+				a.claimed = a.claimed.And(c.claims(a.at).Weak()) // two goroutines can claim different objects
 			}
 			a.enter &= enter(a)
 			a.release |= release(a)
@@ -297,7 +300,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			claimed := c.claims(g.at)
 			for i := range accesses {
 				accesses[i].calleeEnter &= g.starts
-				accesses[i].claimed = accesses[i].claimed || claimed
+				accesses[i].claimed = accesses[i].claimed.And(claimed)
 			}
 			s.spawns = append(s.spawns, spawn{
 				at: call, pos: g.pos, inner: g.steps(engine.Location{}), body: g.body, ctx: g.ctx, starts: everySignal, leaves: everySignal,

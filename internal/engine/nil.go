@@ -57,6 +57,9 @@ func neverNil(v ssa.Value, at ssa.Instruction, depth int) bool {
 		}) && assigned
 	case *ssa.Call:
 		callee := x.Call.StaticCallee()
+		if SSAFuncIs(callee, "errors.New", "fmt.Errorf") {
+			return true
+		}
 		if callee == nil || len(callee.Blocks) == 0 || depth == maxNilDepth {
 			return false
 		}

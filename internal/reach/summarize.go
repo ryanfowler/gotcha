@@ -368,9 +368,10 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 	}
 }
 
-// startsAfter is guards.before for a call at a site of fn that starts a goroutine.
+// startsAfter is guards.before for a call at a site of fn that starts a goroutine. Only a turn that the call needs counts: the goroutine
+// runs after the other guards of its starter.
 func (s *summarizer) startsAfter(fn *ssa.Function, site *lockset.CallSite) engine.Wait {
-	after := reservedBefore(site.Instr)
+	after := s.prog.Claimed(site.Instr).Wait
 	if after == engine.NoWait && s.ordered(fn, site.Instr, site.Held) {
 		return engine.MayWait
 	}

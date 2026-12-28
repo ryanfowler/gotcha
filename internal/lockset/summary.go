@@ -1445,7 +1445,7 @@ func (a *pkgAnalysis) foreignCall(fn *types.Func) engine.ForeignCall {
 	}
 	out := engine.ForeignCall{Module: true}
 	if known := a.foreignLockSummary(fn); known != nil {
-		out.Waits = known.Waits
+		out.Waits, out.Claims = known.Waits, known.Claims
 		out.Locks = len(known.Acquires) > 0 || known.UnknownAcquired
 	}
 	return out
@@ -1475,6 +1475,7 @@ func (a *pkgAnalysis) exportFacts(infos []*FuncInfo) {
 		sum := *fi.Summary
 		sum.ReturnedAliases = aliases.returned(fi)
 		sum.Waits = !standard && a.prog.MayWait(fi.Fn)
+		sum.Claims = !standard && a.prog.Claims(fi.Fn)
 		facts.ExportLockSummary(a.pass, obj, &sum)
 	}
 }

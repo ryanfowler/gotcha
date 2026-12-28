@@ -1,6 +1,7 @@
 package claim
 
 import (
+	"go/token"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -9,8 +10,8 @@ import (
 )
 
 // givesOnce reports whether only one call of a function gets the object v that ret
-// returns. The function takes it out of a queue or a map, or sets a flag in the object
-// that a later call finds:
+// returns. The function takes it out of a queue or a map, puts a different object in its
+// place, or sets a flag in the object that a later call finds:
 //
 //	if u.claimed {
 //		return nil
@@ -28,7 +29,7 @@ func givesOnce(v ssa.Value, ret *ssa.Return, depth int) bool {
 				if puts(x.Val, v) {
 					return false // the function only changes the position of the object
 				}
-				found = found || claims(x, v) || drops(x.Val, same) && same(x.Addr)
+				found = found || claims(x, v) || replaces(x, v, depth) || drops(x.Val, same) && same(x.Addr)
 			case *ssa.MapUpdate:
 				if puts(x.Value, v) || x.Value == v && same(x.Map) {
 					return false
@@ -49,6 +50,22 @@ func givesOnce(v ssa.Value, ret *ssa.Return, depth int) bool {
 func claims(store *ssa.Store, v ssa.Value) bool {
 	flag, ok := store.Addr.(*ssa.FieldAddr)
 	return ok && flag.X == v && engine.IsTrue(store.Val) && engine.FreeCheck(store) != nil
+}
+
+// replaces reports whether the store puts a different object where the code got v. A list such as s.next = s.next.next can come back to
+// v, so an object that comes from v does not count.
+func replaces(store *ssa.Store, v ssa.Value, depth int) bool {
+	load, ok := v.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL || !engine.MayPrecede(load, store, nil) || !sameObject(load.X, store.Addr, depth) {
+		return false
+	}
+	switch x := store.Val.(type) {
+	case *ssa.Alloc:
+		return true
+	case *ssa.Const:
+		return x.IsNil()
+	}
+	return false
 }
 
 // drops reports whether rest is the queue without its first or its last element.

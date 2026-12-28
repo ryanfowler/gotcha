@@ -316,7 +316,7 @@ type cacheState struct {
 	// Per-block caches for noteSplit and claims, which depend only on the
 	// instruction's basic block (and its dominating branch guards).
 	blockSplits map[*ssa.BasicBlock]blockSplit
-	blockClaims map[*ssa.BasicBlock]bool
+	blockClaims map[*ssa.BasicBlock]engine.Turn
 	// servesDefault reports whether the package has a server that uses http.DefaultServeMux.
 	servesDefault func() bool
 	// resetFields caches the results of canReset.
