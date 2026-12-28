@@ -127,6 +127,75 @@ func TestCacheAndEditsDuringRun(t *testing.T) {
 	}
 }
 
+// A damaged result is not a result without findings.
+func TestCacheDamagedResult(t *testing.T) {
+	testModule(t, map[string]string{"dep/dep.go": racyDep, "app/app.go": depUser})
+	s := testSuite(t, report.RuleGoroutineRace)
+	cache := t.TempDir()
+	for _, damage := range []string{"", "null", "{}"} {
+		files, _ := filepath.Glob(filepath.Join(cache, "*", "*.json"))
+		if damage != "" && len(files) != 1 {
+			t.Fatalf("the cache has the results %v, want one", files)
+		}
+		for _, file := range files {
+			if err := os.WriteFile(file, []byte(damage), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rep, broken, err := Run(t.Context(), s, []string{"./app"}, Options{Jobs: 1, CacheDir: cache})
+		if err != nil || broken != nil || len(rep.Findings) != 1 {
+			t.Errorf("result %q: %+v, broken = %v, err = %v; want one finding", damage, rep, broken, err)
+		}
+	}
+}
+
+// Another process can remove the facts of a dependency after the run read them for the first
+// time. The run must then analyze the dependency again.
+func TestCacheLosesFacts(t *testing.T) {
+	testModule(t, map[string]string{"dep/dep.go": racyDep, "app/app.go": depUser})
+	s := testSuite(t, report.RuleGoroutineRace)
+	cache := t.TempDir()
+	findings := func() int {
+		rep, broken, err := Run(t.Context(), s, []string{"./app"}, Options{Jobs: 1, CacheDir: cache})
+		if err != nil || broken != nil {
+			t.Errorf("err = %v, broken = %v", err, broken)
+			return -1
+		}
+		return len(rep.Findings)
+	}
+	findings()
+	types, _ := filepath.Glob(filepath.Join(cache, "*", "*.types"))
+	if len(types) != 1 {
+		t.Fatalf("the cache has the types %v, want those of dep", types)
+	}
+	facts := strings.TrimSuffix(types[0], ".types") + ".facts"
+	key := strings.TrimSuffix(filepath.Base(facts), ".facts")
+	if err := os.Remove(types[0]); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, "app/app.go", depUser+"\n// a change\n")
+
+	// The run reads the facts, does not find the types, and then waits for this lock.
+	unlock := (&diskCache{dir: cache}).lockKey(key)
+	done := make(chan int)
+	go func() { done <- findings() }()
+	for isWaiting := false; !isWaiting; time.Sleep(time.Millisecond) {
+		keyLocksMu.Lock()
+		isWaiting = keyLocks[cache+"\x00"+key].refs == 2
+		keyLocksMu.Unlock()
+	}
+	if err := os.Remove(facts); err != nil {
+		t.Error(err)
+	}
+	unlock()
+	if got := <-done; got != 1 {
+		t.Errorf("the run without the facts has %d findings, want 1", got)
+	}
+	if got := findings(); got != 1 {
+		t.Errorf("the next run has %d findings, want 1", got)
+	}
+}
+
 // A run that stops early must leave a cache that the next run can use.
 func TestCacheAfterStop(t *testing.T) {
 	testModule(t, map[string]string{"dep/dep.go": racyDep, "app/app.go": depUser})
