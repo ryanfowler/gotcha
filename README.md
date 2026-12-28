@@ -159,6 +159,8 @@ gotcha --confidence=proven ./...
 
 Use a baseline file to accept existing findings and only fail on new ones.
 Baselines do not depend on line numbers, so they stay valid as code moves.
+A baseline has one entry for each field that a `write-under-rlock` finding names, so
+a write to a different field is still reported.
 
 ```sh
 # Snapshot current findings
@@ -192,6 +194,9 @@ line or directly above it. Specify a comma-separated list of rule IDs (or
 //gotcha:ignore unlocked-access-outlier read-only after startup
 return s.count
 ```
+
+A `write-under-rlock` finding can name several fields that a function writes under one
+read lock. A comment removes only the write on its line from the finding.
 
 ### Suggested fixes
 
