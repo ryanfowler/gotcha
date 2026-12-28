@@ -331,7 +331,7 @@ type departure struct {
 	ret     *ssa.Return
 	stop    func(ssa.Instruction) bool
 	blocked func(from, to *ssa.BasicBlock) bool
-	open    *outcome.Open // a step that the goroutine possibly excludes if it gets to wait, or nil
+	open    []*outcome.Open // the steps of the way that the goroutine possibly excludes if it gets to wait
 }
 
 // leavesWaiting looks for a departure of fn. stop and blocked tell what ends the wait. The result is nil if there is none.
@@ -352,13 +352,13 @@ func leavesWaiting(c *inspect.Checker, fn *ssa.Function, start *ssa.Go, wait ssa
 	}
 	mayBeExcluded := func(from, to *ssa.BasicBlock) bool {
 		branch, holds := branchOf(from, to)
-		if isExcluded(from, to) || branch == nil || !slices.ContainsFunc(conditions, func(cond condition) bool {
+		return isExcluded(from, to) || branch != nil && slices.ContainsFunc(conditions, func(cond condition) bool {
 			return c.Outcomes().MayExclude(cond.value, cond.holds, branch.Cond, holds)
-		}) {
-			return isExcluded(from, to)
-		}
-		d.open = &outcome.Open{Branch: branch, Holds: holds}
-		return true
+		})
+	}
+	leads := func(ret *ssa.Return, blocked func(from, to *ssa.BasicBlock) bool) bool {
+		_, found := c.Outcomes().WayPast(start, ret, d.stop, blocked)
+		return found
 	}
 	find := func(blocked func(from, to *ssa.BasicBlock) bool) bool {
 		d.blocked = blocked
@@ -368,18 +368,32 @@ func leavesWaiting(c *inspect.Checker, fn *ssa.Function, start *ssa.Go, wait ssa
 				return false
 			}
 			d.ret = ret
-			_, found := c.Outcomes().WayPast(start, ret, d.stop, blocked)
-			return found
+			return leads(ret, blocked)
 		})
 	}
 	if find(mayBeExcluded) {
-		d.open = nil
 		return d
 	}
-	if d.open != nil && find(isExcluded) {
-		return d
+	if len(conditions) == 0 || !find(isExcluded) {
+		return nil
 	}
-	return nil
+	// Block each open step without which a way to the same return stays. The other ones are then on each way that stays.
+	for _, from := range fn.Blocks {
+		for _, to := range from.Succs {
+			if isExcluded(from, to) || !mayBeExcluded(from, to) {
+				continue
+			}
+			before := d.blocked
+			without := func(a, b *ssa.BasicBlock) bool { return a == from && b == to || before(a, b) }
+			if leads(d.ret, without) {
+				d.blocked = without
+				continue
+			}
+			branch, holds := branchOf(from, to)
+			d.open = append(d.open, &outcome.Open{Branch: branch, Holds: holds})
+		}
+	}
+	return d
 }
 
 // addDoubts adds the assumptions of f, a finding about the departure. f can be nil.
@@ -389,8 +403,8 @@ func (d *departure) addDoubts(c *inspect.Checker, f *claim.Finding) {
 	}
 	doubtReturn(c, f, d.start, d.wait, d.stop, d.blocked)
 	doubts, _ := c.Outcomes().Together(d.wait)
-	if d.open != nil {
-		doubts = append(doubts, outcome.Doubt(c.Pass.Fset, d.open))
+	for _, open := range d.open {
+		doubts = append(doubts, outcome.Doubt(c.Pass.Fset, open))
 	}
 	for _, doubt := range doubts {
 		f.Assume(doubt)

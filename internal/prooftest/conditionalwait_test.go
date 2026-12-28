@@ -1,8 +1,10 @@
 package prooftest
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/ryanfowler/gotcha/internal/clitest"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -246,4 +248,63 @@ func sendCount(n int, out chan int) {
 func TestConditionalWaitPaths(t *testing.T) {
 	t.Parallel()
 	checkPaths(t, conditionalWaitCases)
+}
+
+// TestConditionalWaitAssumptions checks that a finding names the conditions on the way to its return, and no other ones.
+func TestConditionalWaitAssumptions(t *testing.T) {
+	t.Parallel()
+	const start = `package demo
+
+func work(n int, ch chan int) {
+	if n < 5 {
+		ch <- n
+	}
+}
+
+func Run(a int) int {
+	ch := make(chan int)
+	go work(a, ch)
+`
+	for _, tc := range []struct{ name, code, says, open string }{
+		{"return in the if side", `	if a < 3 {
+		return 0
+	}
+	if a < 5 {
+		return <-ch
+	}
+	return 1
+}
+`, "returns at demo.go:13", "The condition at demo.go:12 can be true at this time."},
+		{"return in the else side", `	if a >= 3 {
+		if a < 5 {
+			return <-ch
+		}
+	} else {
+		return 0
+	}
+	return 1
+}
+`, "returns at demo.go:17", "The condition at demo.go:12 can be false at this time."},
+		{"two conditions", `	if a >= 3 {
+		return <-ch
+	}
+	if a > 1 {
+		return <-ch
+	}
+	return 0
+}
+`, "returns at demo.go:18", "The condition at demo.go:12 can be false at this time. The condition at demo.go:15 can be false at this time."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := clitest.WriteModule(t, map[string]string{"demo.go": start + tc.code})
+			findings := clitest.JSONReportIn(t, dir, "--enable=goroutine-leak", "./...").Findings
+			if len(findings) != 1 {
+				t.Fatalf("%d findings, want 1: %+v", len(findings), findings)
+			}
+			if f := findings[0]; !strings.Contains(f.Message, tc.says) || strings.Join(f.Assumptions, " ") != tc.open {
+				t.Errorf("%q with the assumptions %q, want %q and %q", f.Message, f.Assumptions, tc.says, tc.open)
+			}
+		})
+	}
 }
