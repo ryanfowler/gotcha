@@ -150,7 +150,9 @@ func checkShutdownGoroutine(c *inspect.Checker, fn *ssa.Function, start *ssa.Go,
 // programEnds finds the ends of the program.
 type programEnds struct {
 	inspect.Callers
-	seen map[*ssa.Function]bool // the functions that after examines
+	// afterReturn has the results of endsAfterReturn. A function that it still examines has the result false, which ends a
+	// recursion. All functions of the recursion then get this result, because each of them needs the result of the next one.
+	afterReturn map[*ssa.Function]bool
 }
 
 // exitCalls has the functions that end the program, or the goroutine that runs main.
@@ -165,11 +167,6 @@ var exitCalls = engine.NewFuncSet(map[string]string{
 // runs a server, and the path is the one after a shutdown.
 func (p *programEnds) after(call *ssa.Call) ssa.Instruction {
 	fn := call.Parent()
-	if p.seen[fn] {
-		return nil
-	}
-	p.seen[fn] = true
-	defer delete(p.seen, fn)
 	var exits, returns []ssa.Instruction
 	waitsAtReturn := false
 	for _, b := range fn.Blocks {
@@ -186,19 +183,21 @@ func (p *programEnds) after(call *ssa.Call) ssa.Instruction {
 			}
 		}
 	}
-	ends := exits
-	if !waitsAtReturn && p.endsAfterReturn(fn) {
-		ends = append(ends, returns...)
-	}
 	stop := func(instr ssa.Instruction) bool {
-		return inspect.WaitsHere(instr, 0) || slices.Contains(ends, instr)
+		return inspect.WaitsHere(instr, 0) || slices.Contains(exits, instr)
 	}
-	for _, end := range ends {
-		if engine.Reaches(call, end, stop, notAfterShutdown(call)) {
-			return end
+	firstReached := func(ends []ssa.Instruction) ssa.Instruction {
+		for _, end := range ends {
+			if engine.Reaches(call, end, stop, notAfterShutdown(call)) {
+				return end
+			}
 		}
+		return nil
 	}
-	return nil
+	if exit := firstReached(exits); exit != nil || waitsAtReturn || !p.endsAfterReturn(fn) {
+		return exit
+	}
+	return firstReached(returns)
 }
 
 // endsAfterReturn reports whether the program ends after fn returns: fn is the main
@@ -207,13 +206,18 @@ func (p *programEnds) endsAfterReturn(fn *ssa.Function) bool {
 	if fn.Name() == "main" && fn.Parent() == nil {
 		return true
 	}
+	if ends, known := p.afterReturn[fn]; known {
+		return ends
+	}
+	p.afterReturn[fn] = false
 	for _, use := range p.Callers[fn] {
 		call, ok := use.(*ssa.Call)
 		if !ok || call.Call.Value != fn || p.after(call) == nil {
 			return false
 		}
 	}
-	return len(p.Callers[fn]) > 0
+	p.afterReturn[fn] = len(p.Callers[fn]) > 0
+	return p.afterReturn[fn]
 }
 
 // notAfterShutdown returns the edges that the program does not take after the
