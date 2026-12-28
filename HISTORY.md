@@ -2112,3 +2112,8 @@ section is in gotcha.
   finding came from different elements of an array, which has a correction. The other five have an order that the code expresses in its own
   way: a state machine, a flag, or a handover through a channel. The rule finds 2 more of the 57 races and 1 more of the 106. With the
   rule on, a scan of nats-server is 10.7 % more expensive.
+- A step through both functions with the order rules of the Go memory model: an estimate of more than 4,000 lines for about 25 of the 57
+  races. Only a few can be `proven`, because in most of them only a client can start one of the two runs.
+- A test that gotcha writes from fixed rules, to confirm a race with the race detector: it confirms 13 of 49 races, but it also reports 5
+  of 16 findings that we judged wrong. The test itself makes the calls at the same time, so a report does not show that a real program does
+  this. Only 5 of the 49 reports show a real run, and `go test -race` shows the same 5 without gotcha.

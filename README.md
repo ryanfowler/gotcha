@@ -6,7 +6,9 @@ without requiring code annotations.
 
 It is designed for low false positives: when `gotcha` cannot be sure a pattern
 is a bug, it stays quiet. A clean report does not guarantee bug-free code, so
-continue running `go test -race`.
+continue running `go test -race`. The two find different races: `gotcha` also
+examines code that no test runs, and the race detector sees what the code alone
+does not show.
 
 ## What it checks
 
