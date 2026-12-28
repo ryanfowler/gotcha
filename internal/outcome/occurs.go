@@ -744,18 +744,21 @@ func (s *sources) comparison(x *ssa.BinOp, holds bool) source {
 	if v, want, ok := testOf(x, holds); ok {
 		return s.value(v, want)
 	}
-	depends := share(s.originsOf(x.X), s.originsOf(x.Y))
-	if s.exact {
-		depends = !examinesElement(x.X, x.Y) && share(s.rootsOf(x.X, s.calls), s.rootsOf(x.Y, s.calls))
-	}
-	if depends || isUsedBefore(x.X) || isUsedBefore(x.Y) || isError(x.X.Type()) || !isEqualToItself(x.X.Type()) || sameExpression(x.X, x.Y) || share(tuplesOf(x.X), tuplesOf(x.Y)) {
+	if isError(x.X.Type()) || !isEqualToItself(x.X.Type()) || !s.areFree(x.X, x.Y) {
 		return give(Unclear)
 	}
-	// If something outside of the package selects one of the two values, it can be equal to the other one, or different.
-	if s.withText(eachText, func() bool { return s.outside(x.X) || s.outside(x.Y) }) {
-		return give(Possible)
+	return give(Possible)
+}
+
+// areFree reports whether a and b can be equal, or different in each way: something outside of the package selects one of them, and the code
+// does not calculate it from the same data as the other one.
+func (s *sources) areFree(a, b ssa.Value) bool {
+	depends := share(s.originsOf(a), s.originsOf(b))
+	if s.exact {
+		depends = !examinesElement(a, b) && share(s.rootsOf(a, s.calls), s.rootsOf(b, s.calls))
 	}
-	return give(Unclear)
+	return !depends && !isUsedBefore(a) && !isUsedBefore(b) && !sameExpression(a, b) && !share(tuplesOf(a), tuplesOf(b)) &&
+		s.withText(eachText, func() bool { return s.outside(a) || s.outside(b) })
 }
 
 // testOf returns the value that cond compares with a constant, and the only test for which cond has the given result. A bool is equal to a
@@ -1269,6 +1272,15 @@ func (s *sources) result(call *ssa.Call, index int, want []test) source {
 	}
 	if index := textIndexes[nameOf(callee)]; index != nil {
 		return s.textIndex(call, index, want)
+	}
+	if panicsInstead(call) {
+		return give(notNil(want))
+	}
+	if engine.SSAFuncIs(callee, "(time.Time).After", "(time.Time).Before", "(time.Time).Equal") {
+		if s.areFree(call.Call.Args[0], call.Call.Args[1]) {
+			return anyOf(call.Type(), want)
+		}
+		return give(Unclear)
 	}
 	t := typeOfResult(call, index)
 	if !isError(t) && inputs.HasSSAFunc(callee) && slices.ContainsFunc(want, func(t test) bool { return t.value == nil }) {
@@ -2043,6 +2055,16 @@ var inputs = engine.NewFuncSet(map[string]string{
 	"os":   "Getenv LookupEnv ReadFile",
 	"flag": "Arg String Bool Int Int64 Uint Uint64 Float64 Duration",
 })
+
+// panicsInstead reports whether the call never gives nil, because the function panics if it has no object. template.Must gives its first argument.
+func panicsInstead(call *ssa.Call) bool {
+	callee := call.Call.StaticCallee()
+	if engine.SSAFuncIs(callee, "html/template.Must", "text/template.Must") {
+		parsed, index := resultOf(call.Call.Args[0])
+		return parsed != nil && index == 0 && fromStandard(parsed.Call.StaticCallee())
+	}
+	return engine.SSAFuncIs(callee, "regexp.MustCompile", "regexp.MustCompilePOSIX")
+}
 
 // outsideCall reports whether the result of the call with the index can have each value, because the function reads it from outside, or
 // calculates it from an argument from outside in a way that the search knows. seen has the values that the search examines now, because an

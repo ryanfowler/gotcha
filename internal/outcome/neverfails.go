@@ -1,6 +1,7 @@
 package outcome
 
 import (
+	"compress/flate"
 	"go/token"
 	"go/types"
 	"reflect"
@@ -197,15 +198,23 @@ func (f *neverFailing) impossibleEdges(fn *ssa.Function, given *givenFunctions) 
 		if !ok {
 			continue
 		}
-		if test, isFirst, ok := nilTest(branch); ok && f.isErrorOfSuccess(valueAt(test.err), given) {
-			failed := b.Succs[0]
-			if isFirst {
-				failed = b.Succs[1]
-			}
-			edges = append(edges, [2]*ssa.BasicBlock{b, failed})
+		if failed := f.failedStep(branch, given); failed >= 0 {
+			edges = append(edges, [2]*ssa.BasicBlock{b, b.Succs[failed]})
 		}
 	}
 	return edges
+}
+
+// failedStep returns the index of the step after branch that needs the error of a call that never fails, or -1.
+func (f *neverFailing) failedStep(branch *ssa.If, given *givenFunctions) int {
+	test, isFirst, ok := nilTest(branch)
+	switch {
+	case !ok || !f.isErrorOfSuccess(valueAt(test.err), given):
+		return -1
+	case isFirst:
+		return 1
+	}
+	return 0
 }
 
 // valueAt returns the value that a load of a local variable surely gives, or v.
@@ -256,6 +265,10 @@ func (f *neverFailing) callNeverFails(call *ssa.CallCommon, given *givenFunction
 	if engine.SSAFuncIs(callee, "encoding/json.Marshal", "encoding/json.MarshalIndent") {
 		value, ok := call.Args[0].(*ssa.MakeInterface)
 		return ok && alwaysEncodes(value.X.Type(), nil)
+	}
+	if engine.SSAFuncIs(callee, "compress/flate.NewWriter", "compress/gzip.NewWriterLevel", "compress/zlib.NewWriterLevel") {
+		level, ok := call.Args[1].(*ssa.Const)
+		return ok && level.Int64() >= flate.HuffmanOnly && level.Int64() <= flate.BestCompression
 	}
 	never := f.neverFails(callee)
 	return never != nil && !slices.ContainsFunc(never.Unless, func(i int) bool { return i >= len(call.Args) || !f.isNeverFailing(call.Args[i], given) })

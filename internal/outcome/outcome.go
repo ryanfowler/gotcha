@@ -92,6 +92,7 @@ type branchInfo struct {
 	isEmpty     bool // the loop never has an iteration; see isAlwaysEmpty and isEmptied
 	stopsAt     int  // the step that always ends with a panic or with the end of the process, or -1
 	alwaysAsked bool // each run of the function gets to the branch
+	unfailing   int  // the step that needs the error of a call that never fails, or -1; see ImpossibleEdges
 	never       int  // the step that the package never takes, because its code settles the condition, or -1; see engine.Program.Settled
 }
 
@@ -100,7 +101,7 @@ func (r *Results) branchOf(branch *ssa.If) *branchInfo {
 		return known.(*branchInfo)
 	}
 	b := branch.Block()
-	info := &branchInfo{stopsAt: -1, never: -1}
+	info := &branchInfo{stopsAt: -1, never: -1, unfailing: r.never.failedStep(branch, nil)}
 	if holds, ok := r.prog.Settled(branch.Cond); ok && holds {
 		info.never = 1
 	} else if ok {

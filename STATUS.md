@@ -280,7 +280,7 @@ the `database/sql` driver contract.
 
 ### Default findings in correct code
 
-The default ledger marks 6 findings as wrong:
+The default ledger marks 7 findings as wrong:
 
 - nats-server, `goroutine-race` for `se.rtmr` in `server/accounts.go`. The branch that
   reads the field cannot run. The constructor invariants suppress only a reduced version
@@ -293,6 +293,13 @@ The default ledger marks 6 findings as wrong:
   node of the cluster can send these requests.
 - prometheus, `unchecked-iteration-error` in `(*WL).Repair`. The function repairs a damaged
   file, and expects the error at the end of the loop.
+- vault, `write-under-rlock` for `purgeInterval` in `(*RateLimitQuota).purgeBlockedClients`.
+  The write cannot run: the function that starts the goroutine first sets this private field.
+
+A client with a time limit ends the leak of a response body. The verdicts do not agree about this:
+4 findings with a known limit are marked as real, but 9 findings of evcc in the unseen projects are
+marked as wrong because of a limit of 10 seconds. The next measurement needs one definition before
+it starts. The verdicts of the past measurement stay as they are.
 
 ### Why a finding is not proven
 
