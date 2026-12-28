@@ -274,6 +274,9 @@ func (c *checker) doubtOfSteps(start, other ssa.Instruction, anyOrder bool, loc 
 	}
 	free := c.testsFirstUse(loc)
 	if start == other {
+		if c.prog.AtMostOnce(start) {
+			return noRun
+		}
 		// The number of iterations of for range n is not a doubt, as for i := 0; i < n; i++.
 		free = func(branch *ssa.If, holds bool) bool {
 			return holds && branch.Block().Succs[0].Comment == "rangeint.body"

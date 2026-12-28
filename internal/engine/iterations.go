@@ -22,6 +22,38 @@ func RunsMany(instr ssa.Instruction) bool { return Iterations(instr, nil) >= man
 // Iterations returns how many times the loops of a function run instr, or Unlimited if that is not known. A loop for
 // whose body the function skip returns true does not count; skip can be nil.
 func Iterations(instr ssa.Instruction, skip func(body map[*ssa.BasicBlock]bool) bool) int {
+	return iterations(instr, skip, func(limit ssa.Value, _ token.Token) (int64, bool) { return ConstantLen(limit) })
+}
+
+// AtMostOnce reports whether the loops of a function run instr one time or never.
+func (p *Program) AtMostOnce(instr ssa.Instruction) bool {
+	return iterations(instr, nil, func(limit ssa.Value, op token.Token) (int64, bool) {
+		n, ok := ConstantLen(limit)
+		if ok || op != token.LSS && op != token.LEQ {
+			return n, ok
+		}
+		if call, ok := limit.(*ssa.Call); ok {
+			if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "min" {
+				for _, arg := range call.Call.Args {
+					if n, ok := ConstantLen(arg); ok {
+						return n, true
+					}
+				}
+			}
+			return 0, false
+		}
+		values, _ := p.ValuesOf(limit)
+		known := len(values) > 0 && p.KnowsValues(limit)
+		for _, value := range values {
+			given, ok := ConstantLen(value)
+			n, known = max(n, given), known && ok
+		}
+		return n, known
+	}) <= 1
+}
+
+// iterations is Iterations with a function that gives the limit, or a larger number, for a comparison of a counter.
+func iterations(instr ssa.Instruction, skip func(body map[*ssa.BasicBlock]bool) bool, most func(limit ssa.Value, op token.Token) (int64, bool)) int {
 	n := 1
 	for hdr := instr.Block(); hdr != nil; hdr = hdr.Idom() {
 		if !slices.ContainsFunc(hdr.Preds, func(p *ssa.BasicBlock) bool { return hdr.Dominates(p) }) {
@@ -31,13 +63,13 @@ func Iterations(instr ssa.Instruction, skip func(body map[*ssa.BasicBlock]bool) 
 		if !body[instr.Block()] || skip != nil && skip(body) {
 			continue
 		}
-		most := Unlimited
+		runs := Unlimited
 		for b := range body {
 			if !slices.ContainsFunc(backEdges, func(end *ssa.BasicBlock) bool { return !b.Dominates(end) }) {
-				most = min(most, limitOf(b, instr, hdr, body))
+				runs = min(runs, limitOf(b, instr, hdr, body, most))
 			}
 		}
-		n = min(n*most, Unlimited)
+		n = min(n*runs, Unlimited)
 	}
 	return n
 }
@@ -45,7 +77,7 @@ func Iterations(instr ssa.Instruction, skip func(body map[*ssa.BasicBlock]bool) 
 // limitOf returns how many times a loop runs instr before the branch at the end of the block test
 // ends the loop. It returns Unlimited if the loop does not count from one constant to another
 // with a known constant step in the direction of the limit.
-func limitOf(test *ssa.BasicBlock, instr ssa.Instruction, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]bool) int {
+func limitOf(test *ssa.BasicBlock, instr ssa.Instruction, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]bool, most func(ssa.Value, token.Token) (int64, bool)) int {
 	branch, ok := lastInstr(test).(*ssa.If)
 	if !ok || !body[test.Succs[0]] || body[test.Succs[1]] {
 		return Unlimited
@@ -57,7 +89,7 @@ func limitOf(test *ssa.BasicBlock, instr ssa.Instruction, hdr *ssa.BasicBlock, b
 	if !ok {
 		return Unlimited
 	}
-	limit, ok := ConstantLen(compare.Y)
+	limit, ok := most(compare.Y, compare.Op)
 	if !ok {
 		return Unlimited
 	}
