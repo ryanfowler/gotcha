@@ -107,32 +107,27 @@ func (c *Counter) incLocked() {
 `,
 	},
 	{
-		name:  "unsafe/uintptr-safepoint",
+		name:  "unsafe/readonly-mutation",
 		class: "unsafe",
-		rule:  report.RuleUintptrSafepoint,
+		rule:  report.RuleReadonlyMutation,
 		file:  "unsafe_sample.go",
-		line:  10,
+		line:  7,
 		before: `package sample
 
 import "unsafe"
 
-func noop() {}
-
-func BadPtr(x *int) *int {
-	u := uintptr(unsafe.Pointer(x))
-	noop()
-	return (*int)(unsafe.Pointer(u))
+func Upper(s string) string {
+	b := unsafe.Slice(unsafe.StringData(s), len(s))
+	b[0] -= 'a' - 'A'
+	return string(b)
 }
 `,
 		after: `package sample
 
-import "unsafe"
-
-func noop() {}
-
-func BadPtr(x *int) *int {
-	noop()
-	return (*int)(unsafe.Pointer(x))
+func Upper(s string) string {
+	b := []byte(s)
+	b[0] -= 'a' - 'A'
+	return string(b)
 }
 `,
 	},

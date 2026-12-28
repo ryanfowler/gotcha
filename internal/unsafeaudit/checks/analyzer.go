@@ -1,13 +1,13 @@
-// Package checks reports all rules of the unsafe module: uintptr-safepoint,
-// alignment, writes to string memory, the deprecated reflect header types,
-// and the cgo pointer rules. Package provenance computes pointer origins,
-// cross-package facts, and safepoint crossings.
+// Package checks reports all rules of the unsafe module: alignment, and
+// writes to string memory.
 package checks
 
 import (
 	"go/token"
+	"go/types"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -18,7 +18,6 @@ import (
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/outcome"
 	"github.com/ryanfowler/gotcha/internal/report"
-	"github.com/ryanfowler/gotcha/internal/unsafeaudit/provenance"
 )
 
 // Config holds the parameters of the unsafe checks analyzer.
@@ -33,15 +32,6 @@ func (c Config) enabled(rule string) bool {
 	return c.Rules == nil || c.Rules[rule]
 }
 
-// NeedsProvenance reports whether any enabled rule in c requires
-// pointer-provenance facts.
-func (c Config) NeedsProvenance() bool {
-	return c.enabled(report.RuleUintptrSafepoint) ||
-		c.enabled(report.RuleReadonlyMutation) ||
-		c.enabled(report.RuleLegacyHeader) ||
-		c.enabled(report.RuleCgoNestedPtr)
-}
-
 // Analyzer reports all rules of the unsafe module.
 var Analyzer = NewAnalyzer(Config{})
 
@@ -54,12 +44,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	if cfg.enabled(report.RuleReadonlyMutation) || cfg.enabled(report.RuleUnsafeAlign) {
 		reqs = append(reqs, outcome.Analyzer)
 	}
-	if cfg.NeedsProvenance() {
-		reqs = append(reqs, provenance.Analyzer)
-	}
 	return &analysis.Analyzer{
 		Name:       "gotchaunsafe",
-		Doc:        "reports misuse of unsafe.Pointer, sync/atomic alignment, string memory, and cgo pointers",
+		Doc:        "reports misuse of unsafe.Pointer, sync/atomic alignment, and string memory",
 		Requires:   reqs,
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
@@ -89,7 +76,6 @@ func (r *Result) AllFindings() []claim.Finding {
 type checker struct {
 	pass *analysis.Pass
 	cfg  Config
-	prov *provenance.Result
 	// outcomes is nil if no enabled rule needs it.
 	outcomes *outcome.Results
 	// reported holds the findings by source line, so that one source
@@ -121,18 +107,11 @@ func run(pass *analysis.Pass, cfg Config) (any, error) {
 		for32:      make(map[string]bool),
 	}
 	c.outcomes, _ = pass.ResultOf[outcome.Analyzer].(*outcome.Results)
-	if cfg.NeedsProvenance() {
-		c.prov = pass.ResultOf[provenance.Analyzer].(*provenance.Result)
-	}
-	if cfg.enabled(report.RuleUintptrSafepoint) {
-		c.reportSafepoints()
-	}
 	doAlign := cfg.enabled(report.RuleUnsafeAlign)
 	doAtomicAlign := cfg.enabled(report.RuleAtomicAlign32)
-	doReadOnly := cfg.enabled(report.RuleReadonlyMutation)
-	doLegacy := cfg.enabled(report.RuleLegacyHeader)
-	doCgo := cfg.enabled(report.RuleCgoNestedPtr)
-	if !doAlign && !doAtomicAlign && !doReadOnly && !doLegacy && !doCgo {
+	// Only package unsafe gives a slice the memory of a string.
+	doReadOnly := cfg.enabled(report.RuleReadonlyMutation) && slices.Contains(pass.Pkg.Imports(), types.Unsafe)
+	if !doAlign && !doAtomicAlign && !doReadOnly {
 		return &Result{Findings: c.findings}, nil
 	}
 	prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
@@ -149,13 +128,7 @@ func run(pass *analysis.Pass, cfg Config) (any, error) {
 					c.checkAtomicAlign(fn, instr)
 				}
 				if doReadOnly {
-					c.checkReadOnly(fn, instr)
-				}
-				if doLegacy {
-					c.checkLegacyHeader(fn, instr)
-				}
-				if doCgo {
-					c.checkCgo(fn, instr)
+					c.checkReadOnly(instr)
 				}
 			}
 		}

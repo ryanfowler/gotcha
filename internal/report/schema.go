@@ -50,7 +50,7 @@ type SuggestedFix struct {
 // Finding is the structured form of one diagnostic.
 type Finding struct {
 	ID       string `json:"id"`       // stable fingerprint for baselines
-	Rule     string `json:"rule"`     // e.g. "unlocked-field-access", "uintptr-safepoint"
+	Rule     string `json:"rule"`     // e.g. "unlocked-field-access", "readonly-mutation"
 	Severity string `json:"severity"` // "error" | "warning"
 	Message  string `json:"message"`
 	// Title is a short form of Message for output that also shows the

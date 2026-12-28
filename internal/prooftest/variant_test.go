@@ -884,9 +884,8 @@ func TestLog(t *testing.T) {
 	{
 		name: "writestring", shows: "panic", rule: report.RuleReadonlyMutation, value: "&b", typ: "*[]byte", action: `*v = []byte("own")`,
 		code: `
-func demo() { upper("text") }
-
-func upper(s string) {
+func demo() {
+	s := "text"
 	b := unsafe.Slice(unsafe.StringData(s), len(s))
 	FIX
 	b[0] = 'T'

@@ -257,7 +257,7 @@ func TestSourceWithoutRoot(t *testing.T) {
 func TestReportAndStatic(t *testing.T) {
 	root := project(t)
 	findings := report.Prepare([]report.Finding{{
-		Rule: report.RuleLegacyHeader, Severity: report.SeverityWarning, Message: "use of reflect.SliceHeader",
+		Rule: report.RuleUnsafeAlign, Severity: report.SeverityWarning, Message: "the address may not be aligned for the new type",
 		File: filepath.Join(root, "pkg", "a.go"), Line: 3, Column: 1, Package: "example.com/pkg", Symbol: "F",
 	}})
 	ts := serve(t, report.NewReport(findings, []report.LockMatrixReport{{Struct: "Store"}}, root))
