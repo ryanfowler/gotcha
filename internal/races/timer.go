@@ -66,6 +66,50 @@ func isClockAfterFunc(sig *types.Signature) bool {
 		engine.TypeIs(sig.Params().At(0).Type(), "time.Duration")
 }
 
+// timerOf returns the timer that starts the goroutine g, or nil. known is false if the start is in a different package.
+func (c *checker) timerOf(g spawn) (t *timer, known bool) {
+	start := g.steps(engine.Location{})
+	for start.inner != nil {
+		start = start.inner
+	}
+	if call, ok := start.at.(*ssa.Call); ok {
+		return c.afterFunc(call), true
+	}
+	return nil, start.at != nil
+}
+
+// isTriggered reports whether a different goroutine of s possibly starts the goroutine g of a timer: it ends the context, or it calls Reset.
+func (c *checker) isTriggered(s *summary, g spawn) bool {
+	timer, _ := c.timerOf(g)
+	return timer != nil && slices.ContainsFunc(s.spawns, func(other spawn) bool {
+		fns := c.runs(other)
+		for fn := range fns {
+			if other.at != g.at && engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+				call, ok := instr.(ssa.CallInstruction)
+				if !ok || c.calleeIn(instr, fns) {
+					return false
+				}
+				if timer.ctx != nil {
+					return c.signalOf(instr).release&byCancel != 0 && canEnd(call.Common().Value, timer.ctx)
+				}
+				if !isTimerReset(engine.CalleeOf(call.Common())) {
+					return false
+				}
+				made, known := engine.Origin(call.Common().Args[0]).(*ssa.Call)
+				return !known || made == timer.call
+			}) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// isTimerReset reports whether m is the method Reset of time.Timer.
+func isTimerReset(m *types.Func) bool {
+	return m != nil && m.Pkg() != nil && m.Pkg().Path() == "time" && engine.RecvName(m) == "Timer" && m.Name() == "Reset"
+}
+
 // isParked reports whether the timer does not fire after the call that makes
 // it. Such code starts the timer later, with Reset. The duration is a constant
 // of a year or more, or the code stops the timer directly:
