@@ -1,6 +1,7 @@
 package leaks_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -786,4 +787,55 @@ func GoodDeferredErrClosure(url string) (err error) {
 	return nil
 }
 `)
+}
+
+// TestFailureThroughManyCalls has methods that call the next one in seven conditions each. The search for a run in which
+// a method fails must not enter a method again for each state of the walk.
+func TestFailureThroughManyCalls(t *testing.T) {
+	t.Parallel()
+	source := func(last, result string) string {
+		var b strings.Builder
+		fmt.Fprintf(&b, `package p
+
+import (
+	"errors"
+	"os"
+)
+
+var errBad = errors.New("bad data")
+
+type Conn struct {
+	in        []byte
+	kind, seq int
+}
+
+func (c *Conn) read0(n int) error {
+	%s
+	c.seq++
+	return nil
+}
+`, last)
+		for level := range 3 {
+			fmt.Fprintf(&b, "\nfunc (c *Conn) read%d(n int) error {\n", level+1)
+			for i := range 7 {
+				fmt.Fprintf(&b, "\tif c.kind == %d {\n\t\tif err := c.read%d(n + %d); err != nil {\n\t\t\treturn err\n\t\t}\n\t}\n", i, level, i)
+			}
+			b.WriteString("\treturn nil\n}\n")
+		}
+		fmt.Fprintf(&b, `
+func (c *Conn) Load(name string) error {
+	f, err := os.Open(name)%s
+	if err != nil {
+		return err
+	}
+	if err := c.read3(1); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`, result)
+		return b.String()
+	}
+	runRule(t, report.RuleResourceLeak, source("if len(c.in) < n {\n\t\treturn errBad\n\t}", ` // want "the file from Open is not closed"`))
+	runRule(t, report.RuleResourceLeak, source("c.in = c.in[:n]", ""))
 }

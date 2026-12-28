@@ -233,14 +233,31 @@ func (s *sources) selectorsOf(store storeTo, load ssa.Instruction) []any {
 	return state
 }
 
-// callFails is canFail for a view that knows the sources of the values of the call.
+// callFails is canFail for a view that knows the sources of the values of the call. A walk asks again for the same call in each of its states,
+// thus the view keeps the answer. It does not depend on the way: the view always has the same calls, the same depth, and the same limits.
 func (w *view) callFails(call *ssa.Call) bool {
+	if w.sources == nil {
+		return w.canFail(&call.Call)
+	}
+	fails, ok := w.failing[call]
+	if !ok {
+		fails = w.findsFailure(call)
+		if w.failing == nil {
+			w.failing = make(map[*ssa.Call]bool)
+		}
+		w.failing[call] = fails
+	}
+	return fails
+}
+
+// findsFailure is callFails for a call that the view does not know.
+func (w *view) findsFailure(call *ssa.Call) bool {
 	defer func(before *ssa.Call) { w.at = before }(w.at)
 	w.at = call
 	if w.canFail(&call.Call) {
 		return true
 	}
-	if w.sources == nil || !givesError(call.Call.Signature()) {
+	if !givesError(call.Call.Signature()) {
 		return false
 	}
 	return len(w.passed) == 0 && w.enters(call, func(s *runs) bool {

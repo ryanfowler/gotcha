@@ -38,7 +38,8 @@ type view struct {
 	wider map[callAt]bool
 	// sources has the calls through which the search came to the function, if it knows the sources of the values, or is nil; see possible.go.
 	sources *sources
-	at      *ssa.Call // the call that callFails examines, or nil
+	at      *ssa.Call          // the call that callFails examines, or nil
+	failing map[*ssa.Call]bool // the earlier answers of callFails, for a view with sources
 	// passed has the results of the branches before the call that have a relation to it. It is only for a view with sources.
 	passed map[*ssa.If]bool
 }
