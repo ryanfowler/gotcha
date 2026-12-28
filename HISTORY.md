@@ -2068,6 +2068,15 @@ findings in a new sample are real.
   finds 2 of the 57 races. The 3 findings in 13 projects are real, but the forms of the rule come from these projects. In 12 other projects
   and 366 packages of dependencies, 1 of 2 defects is real. It is off by default.
 
+## A search that used all memory
+
+A scan of go-libp2p used more than 12 GB, also with only the default rules. The cause was one function: `ln.server = http.Server{Handler: ln}`
+makes an object that contains itself. The search for the calls of a handler described each place by its complete path of fields, and such an
+object has paths of any length. The search did not end. The package `vm` of yaegi had the same cause. A place now names only the last
+address where the code stored the handler, so the number of places has a limit, and the search finds the same calls. A scan of go-libp2p now
+needs 0.4 GB and 5 seconds. The package `vm` of yaegi stays below 2 GB, but still needs many minutes for the names of the values in one
+very large function; see `launch.name`.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this
