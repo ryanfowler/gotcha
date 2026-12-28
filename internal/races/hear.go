@@ -3,6 +3,7 @@ package races
 import (
 	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -475,26 +476,48 @@ func (h *hearing) deafObject(object ssa.Value) bool {
 // relayed reports whether any goroutine spawned by s.fn runs user and, if so,
 // whether every acquire in those goroutines is deaf to w.
 func (h *hearing) relayed(user *ssa.Function, w *hearing) (known, silent bool) {
-	for _, g := range h.s.spawns {
-		fns := h.c.runs(g)
-		if !fns[user] {
-			continue
-		}
-		known = true
-		for fn := range fns {
-			for _, b := range fn.Blocks {
-				for _, instr := range b.Instrs {
-					if h.c.calleeIn(instr, fns) {
-						continue // its instructions have their own check
-					}
-					if h.c.orders.of(instr).acquire != 0 && !w.deaf(instr) {
-						return true, false
-					}
-				}
+	goroutines := h.c.waitsWith(h.s, user)
+	return len(goroutines) > 0, !slices.ContainsFunc(goroutines, func(waits []ssa.Instruction) bool {
+		return slices.ContainsFunc(waits, func(instr ssa.Instruction) bool { return !w.deaf(instr) })
+	})
+}
+
+// waitsWith returns the waits of each goroutine of s that runs user. The checker keeps the results for one summary, because it examines all
+// pairs of accesses of one summary before the next one.
+func (c *checker) waitsWith(s *summary, user *ssa.Function) [][]ssa.Instruction {
+	if c.waitsOf != s {
+		c.waitsOf, c.waitsByUser = s, make(map[*ssa.Function][][]ssa.Instruction)
+	}
+	out, ok := c.waitsByUser[user]
+	if !ok {
+		for _, g := range s.spawns {
+			if c.runs(g)[user] {
+				out = append(out, c.waitsIn(g))
 			}
 		}
+		c.waitsByUser[user] = out
 	}
-	return known, true
+	return out
+}
+
+// waitsIn returns the instructions of the functions of runs that can wait.
+func (c *checker) waitsIn(g spawn) []ssa.Instruction {
+	key := summaryKey{g.body, g.ctx.key()}
+	out, ok := c.runWaits[key]
+	if !ok {
+		fns := c.runs(g)
+		for fn := range fns {
+			engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+				// The instructions of a function of the goroutine have their own check.
+				if c.orders.of(instr).acquire != 0 && !c.calleeIn(instr, fns) {
+					out = append(out, instr)
+				}
+				return false
+			})
+		}
+		c.runWaits[key] = out
+	}
+	return out
 }
 
 // allDeaf reports whether no goroutine that signals on the object can be,

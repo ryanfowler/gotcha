@@ -349,7 +349,7 @@ func (c *checker) unconditionalHelperClosedChans(common *ssa.CallCommon) []helpe
 	if callee == nil || !c.isLocal(callee) || len(callee.Blocks) == 0 {
 		return nil
 	}
-	return c.unconditionalChansInCallee(callee, nil, common.Args, nil, false, 0)
+	return c.unconditionalChansInCallee(helperKey{callee: callee}, nil, common.Args, nil)
 }
 
 func (c *checker) deferCalleeAndBindings(d *ssa.Defer) (*ssa.Function, []ssa.Value) {
@@ -415,10 +415,29 @@ func (c *checker) deferClosureChans(d *ssa.Defer, wantSends bool) []helperChanCl
 	if clFn == nil {
 		return nil
 	}
-	return c.unconditionalChansInCallee(clFn, bindings, d.Call.Args, d, wantSends, 0)
+	return c.unconditionalChansInCallee(helperKey{callee: clFn, deferred: true, wantSends: wantSends}, bindings, d.Call.Args, d)
 }
 
-func (c *checker) unconditionalChansInCallee(callee *ssa.Function, bindings, args []ssa.Value, deferInstr *ssa.Defer, wantSends bool, depth int) []helperChanClose {
+// helperKey names a result of chansIn.
+type helperKey struct {
+	callee              *ssa.Function
+	deferred, wantSends bool
+	nested              bool // the caller is a different helper
+}
+
+// chansIn returns the channels, as values of callee, that each return of callee has closed, or on which it has sent if wantSends is true.
+// For a deferred callee, also each panic has done this. The checker keeps the result, because a long function can call itself many times.
+func (c *checker) chansIn(key helperKey) []helperChanClose {
+	out, ok := c.helperChans[key]
+	if !ok {
+		out = c.findChansIn(key)
+		c.helperChans[key] = out
+	}
+	return out
+}
+
+func (c *checker) findChansIn(key helperKey) []helperChanClose {
+	callee, wantSends := key.callee, key.wantSends
 	type chanOp struct {
 		instr ssa.Instruction
 		ch    ssa.Value
@@ -438,9 +457,9 @@ func (c *checker) unconditionalChansInCallee(callee *ssa.Function, bindings, arg
 				}
 				if !wantSends && isCloseBuiltin(&x.Call) {
 					ops = append(ops, chanOp{instr: x, ch: x.Call.Args[0]})
-				} else if wantSends && depth < 1 && !x.Call.IsInvoke() {
+				} else if wantSends && !key.nested && !x.Call.IsInvoke() {
 					if sub := x.Call.StaticCallee(); sub != nil && sub != callee && c.isLocal(sub) && len(sub.Blocks) > 0 {
-						for _, sc := range c.unconditionalChansInCallee(sub, nil, x.Call.Args, deferInstr, true, depth+1) {
+						for _, sc := range c.unconditionalChansInCallee(helperKey{sub, key.deferred, true, true}, nil, x.Call.Args, nil) {
 							ops = append(ops, chanOp{instr: x, ch: sc.ch})
 						}
 					}
@@ -463,21 +482,28 @@ func (c *checker) unconditionalChansInCallee(callee *ssa.Function, bindings, arg
 			}
 		}
 	}
-	if len(ops) == 0 || (len(rets) == 0 && (deferInstr == nil || len(panicExits) == 0)) {
+	if len(rets) == 0 && (!key.deferred || len(panicExits) == 0) {
 		return nil
 	}
-	noStop := func(ssa.Instruction) bool { return false }
 	var out []helperChanClose
 	for _, op := range ops {
-		if !engine.DominatesAll(op.instr, rets) || (deferInstr != nil && !engine.DominatesAll(op.instr, panicExits)) {
-			continue
+		if maySkipOnPanic := !engine.DominatesAll(op.instr, panicExits); engine.DominatesAll(op.instr, rets) && !(key.deferred && maySkipOnPanic) {
+			out = append(out, helperChanClose{ch: unwrapCloseChan(op.ch), maySkipOnPanic: maySkipOnPanic})
 		}
-		maySkipOnPanic := !engine.DominatesAll(op.instr, panicExits)
-		arg := unwrapCloseChan(op.ch)
+	}
+	return out
+}
+
+// unconditionalChansInCallee returns the result of chansIn as values of the caller, which supplies bindings and args. deferInstr is the
+// defer statement if the callee is a deferred function literal.
+func (c *checker) unconditionalChansInCallee(key helperKey, bindings, args []ssa.Value, deferInstr *ssa.Defer) []helperChanClose {
+	noStop := func(ssa.Instruction) bool { return false }
+	var out []helperChanClose
+	for _, op := range c.chansIn(key) {
 		var outer ssa.Value
-		if load, ok := arg.(*ssa.UnOp); ok && isLoad(load) {
+		if load, ok := op.ch.(*ssa.UnOp); ok && isLoad(load) {
 			if fv, ok := load.X.(*ssa.FreeVar); ok {
-				for i, cfv := range callee.FreeVars {
+				for i, cfv := range key.callee.FreeVars {
 					if cfv == fv && i < len(bindings) {
 						if st, ok := engine.LocalStore(bindings[i]); ok {
 							// For a deferred closure, require the sole store to
@@ -491,8 +517,8 @@ func (c *checker) unconditionalChansInCallee(callee *ssa.Function, bindings, arg
 					}
 				}
 			}
-		} else if param, ok := arg.(*ssa.Parameter); ok {
-			for i, cp := range callee.Params {
+		} else if param, ok := op.ch.(*ssa.Parameter); ok {
+			for i, cp := range key.callee.Params {
 				if cp == param && i < len(args) {
 					outer = args[i]
 					break
@@ -500,7 +526,7 @@ func (c *checker) unconditionalChansInCallee(callee *ssa.Function, bindings, arg
 			}
 		}
 		if outer != nil {
-			out = append(out, helperChanClose{ch: outer, maySkipOnPanic: maySkipOnPanic})
+			out = append(out, helperChanClose{ch: outer, maySkipOnPanic: op.maySkipOnPanic})
 		}
 	}
 	return out

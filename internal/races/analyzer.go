@@ -154,6 +154,8 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 					contexts:    make(map[*ssa.Function]int),
 					sameResults: make(map[*ssa.Function]*engine.Location),
 					reached:     make(map[summaryKey]map[*ssa.Function]bool),
+					runWaits:    make(map[summaryKey][]ssa.Instruction),
+					helperChans: make(map[helperKey][]helperChanClose),
 				},
 				reportState: reportState{
 					reported: make(map[token.Pos]bool),
@@ -266,10 +268,14 @@ type summaryState struct {
 	refinedContexts  map[*ssa.Function]int // same for refinedSummaries
 	sameResults      map[*ssa.Function]*engine.Location
 	reached          map[summaryKey]map[*ssa.Function]bool // see runs
-	special          []*summary                            // summaries that have a context and goroutines
-	refined          bool                                  // true while selectively refining a truncated starter
-	refinements      int                                   // number of selective refinements performed in this package
-	refinedSummaries map[summaryKey]*summary               // shared refined summary cache per package
+	helperChans      map[helperKey][]helperChanClose       // see chansIn
+	runWaits         map[summaryKey][]ssa.Instruction      // see waitsIn
+	waitsOf          *summary                              // see waitsWith
+	waitsByUser      map[*ssa.Function][][]ssa.Instruction
+	special          []*summary              // summaries that have a context and goroutines
+	refined          bool                    // true while selectively refining a truncated starter
+	refinements      int                     // number of selective refinements performed in this package
+	refinedSummaries map[summaryKey]*summary // shared refined summary cache per package
 }
 
 // syncState holds lazily computed channel, WaitGroup, pool, confinement, and
