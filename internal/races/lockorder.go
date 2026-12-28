@@ -491,19 +491,24 @@ func locksTaken(path []ssa.Instruction) (locks []lockName) {
 // usesLock reports whether instr takes the lock, or releases it if acquire is false. A call or a defer statement of a function literal counts
 // for the operations in it.
 func usesLock(instr ssa.Instruction, lock lockName, acquire bool) bool {
-	call, ok := instr.(ssa.CallInstruction)
-	if !ok {
-		return false
+	seen := make(map[*ssa.Function]bool) // the literals can call each other
+	var uses func(ssa.Instruction) bool
+	uses = func(instr ssa.Instruction) bool {
+		call, ok := instr.(ssa.CallInstruction)
+		if !ok {
+			return false
+		}
+		if op, ok := engine.MutexCall(call.Common()); ok {
+			return op.Acquire == acquire && nameLock(call.Common().Args[0]) == lock
+		}
+		literal := engine.FunctionOf(engine.Origin(call.Common().Value))
+		if _, starts := instr.(*ssa.Go); starts || literal == nil || literal.Parent() == nil || seen[literal] {
+			return false
+		}
+		seen[literal] = true
+		return engine.AnyInstr(literal, uses)
 	}
-	if op, ok := engine.MutexCall(call.Common()); ok {
-		return op.Acquire == acquire && nameLock(call.Common().Args[0]) == lock
-	}
-	if _, starts := instr.(*ssa.Go); starts {
-		return false
-	}
-	literal := engine.FunctionOf(engine.Origin(call.Common().Value))
-	return literal != nil && literal.Parent() != nil && literal != instr.Parent() &&
-		engine.AnyInstr(literal, func(instr ssa.Instruction) bool { return usesLock(instr, lock, acquire) })
+	return uses(instr)
 }
 
 // releasesAfter reports whether the functions of a path release a lock that they did not take, and only after the instructions of the path.

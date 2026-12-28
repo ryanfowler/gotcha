@@ -70,13 +70,15 @@ type Signals struct {
 	holds map[types.Type]bool
 	// requests tells whether a value belongs to one HTTP request; see ofRequest. Without it, nested calls have an exponential cost.
 	requests map[ssa.Value]bool
+	// lists tells whether an element of a list of arguments can hold a signal; see canHoldSignal.
+	lists map[*ssa.Alloc]bool
 	// foreign is not nil if the operations of NewOrders count too.
 	foreign func(*ssa.Function) Wait
 }
 
 // NewSignals returns the operations of the package of prog. Only one goroutine can use the result.
 func NewSignals(prog *Program) *Signals {
-	return &Signals{prog: prog, known: make(map[*ssa.Function][]Signal), holds: make(map[types.Type]bool), requests: make(map[ssa.Value]bool)}
+	return &Signals{prog: prog, known: make(map[*ssa.Function][]Signal), holds: make(map[types.Type]bool), requests: make(map[ssa.Value]bool), lists: make(map[*ssa.Alloc]bool)}
 }
 
 // NewOrders is NewSignals for the question whether two goroutines possibly have an order. An atomic value and each release of a lock can
@@ -325,13 +327,19 @@ func (s *Signals) canHoldSignal(arg ssa.Value) bool {
 		return s.canHoldSignal(x.X)
 	case *ssa.Slice: // the other arguments of a function such as log.Print
 		if list, ok := x.X.(*ssa.Alloc); ok {
-			return slices.ContainsFunc(*list.Referrers(), func(ref ssa.Instruction) bool {
-				element, ok := ref.(*ssa.IndexAddr)
-				return ok && slices.ContainsFunc(*element.Referrers(), func(ref ssa.Instruction) bool {
-					store, ok := ref.(*ssa.Store)
-					return !ok || s.canHoldSignal(store.Val)
+			found, ok := s.lists[list]
+			if !ok {
+				s.lists[list] = true // for a list that contains itself
+				found = slices.ContainsFunc(*list.Referrers(), func(ref ssa.Instruction) bool {
+					element, ok := ref.(*ssa.IndexAddr)
+					return ok && slices.ContainsFunc(*element.Referrers(), func(ref ssa.Instruction) bool {
+						store, ok := ref.(*ssa.Store)
+						return !ok || s.canHoldSignal(store.Val)
+					})
 				})
-			})
+				s.lists[list] = found
+			}
+			return found
 		}
 	}
 	return s.canHold(arg.Type())

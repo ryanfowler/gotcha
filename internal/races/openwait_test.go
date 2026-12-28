@@ -204,6 +204,39 @@ func unrelated() int {
 	receive(second, 0)
 	return x
 }
+
+// The only value of r comes from r.
+func itself(c net.Conn) int {
+	var r any
+	show := func() { println(r) }
+	x := 0
+	go func() { x = 1; _ = c.Close() }()
+	r, _ = r.(io.Reader)
+	show()
+	from, _ := r.(io.Reader)
+	_, _ = io.ReadFull(from, nil)
+	return x
+}
+
+// The list has itself as an element.
+func likelyList(ch chan int) int {
+	var list [1]any
+	list[0] = list[:]
+	x := 0
+	go func() { x = 1; ch <- 1 }()
+	other.Print(list[:], ch, 0)
+	return x
+}
+
+// The text in the list comes from the list.
+func likelyTextInList(ch chan int) int {
+	list := make([]any, 2)
+	list[0] = fmt.Sprint(list[1:]...)
+	x := 0
+	go func() { x = 1; ch <- 1 }()
+	other.Print(list, ch, 0)
+	return x
+}
 `)
 	// Each text comes from the one before it on two ways, so there are 2^26 ways to the listener.
 	code.WriteString("\nfunc join(a, b string) string { return a + b }\n\nfunc likelyWide(l net.Listener, r io.ReadCloser) int {\n\ttext0 := l.Addr().String()\n")
@@ -217,7 +250,7 @@ func unrelated() int {
 }
 `)
 	want["print"], want["unrelated"] = report.ConfidenceProven, report.ConfidenceProven
-	want["text"] = report.ConfidenceProven
+	want["text"], want["itself"] = report.ConfidenceProven, report.ConfidenceProven
 	want["kernel"], want["different"] = report.ConfidenceProven, report.ConfidenceLikely
 	want["own"], want["elsewhere"], want["goroutine"] = report.ConfidenceLikely, report.ConfidenceLikely, report.ConfidenceLikely
 	dir := analyzertest.WriteFiles(t, map[string]string{
@@ -228,6 +261,11 @@ func Receive(ch chan int, n int) {
 	if n > 0 {
 		<-ch
 	}
+}
+
+func Print(list []any, ch chan int, n int) {
+	println(len(list))
+	Receive(ch, n)
 }
 `,
 		"p/p.go": `package p

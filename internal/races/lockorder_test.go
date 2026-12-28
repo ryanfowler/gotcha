@@ -595,6 +595,23 @@ func Start(s *S) { s.Start() }`},
 	local("handoverfirst", report.ConfidenceProven, "mu.Lock(); go func() { defer func() { n = 1 }(); defer mu.Unlock() }(); "+again)
 	local("handoverlate", report.ConfidenceProven, "mu.Lock(); other.Lock(); go func() { defer mu.Unlock(); n = 1 }(); use(n); mu.Lock()")
 
+	// The literals call each other.
+	const mutual = `var f, g func(int)
+	f = func(i int) { if i > 0 { g(i - 1) } }
+	g = func(i int) { if i > 0 { f(i - 1); return }; mu.Unlock() }
+	mu.Lock()
+	`
+	local("mutual", report.ConfidenceLikely, mutual+"go func() { n = 1; g(2) }(); "+again)
+	local("mutualdefer", report.ConfidenceLikely, strings.Replace(mutual, "{ g(i", "{ defer g(i", 1)+"go func() { defer g(2); n = 1 }(); "+again)
+	local("mutualtwo", report.ConfidenceLikely, mutual+"go func() { n = 1; g(2) }(); "+section)
+	local("mutualfirst", report.ConfidenceProven, mutual+"go func() { g(2); n = 1 }(); "+again)
+	// Each literal calls the one before it two times, so there are 2^25 ways to the first one.
+	chain := "f0 := func() {}\n"
+	for i := range 25 {
+		chain += strings.NewReplacer("I", strconv.Itoa(i), "J", strconv.Itoa(i+1)).Replace("fJ := func() { fI(); fI() }\n")
+	}
+	local("chain", report.ConfidenceLikely, chain+"mu.Lock(); go func() { n = 1; f25(); mu.Unlock() }(); "+again)
+
 	// Each function has two callers, so there are 2^24 ways to step. The caller at the start holds the lock.
 	wide := "func (t *T) step0() {\n\tgo func() { t.mu.Lock(); t.mu.Unlock(); use(t.n) }()\n\tt.n = 1\n}\n"
 	for i := range 24 {
