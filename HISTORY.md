@@ -2038,9 +2038,11 @@ of the benchmark.
 A study of 2026-12-28 looked for code of `internal/outcome` that changes no result. Switches turned off 55 parts, alone and together, for
 all proof tests and for 49 projects with 769 findings, of which 131 are proven.
 
-- 31 parts are no longer in gotcha. Without them, all proof tests pass, and no finding of the 49 projects changes. Each part only accepted
+- 30 parts are no longer in gotcha. Without them, all proof tests pass, and no finding of the 49 projects changes. Each part only accepted
   one more run, or one more source of a value, as possible.
 - Three more parts also changed no result. They stay, because they can also tell that a run is impossible, and thus prevent a false proof.
+- One part had no effect on the proof tests and on the projects, but it prevents a false proof in a test of `internal/integration`: a
+  different place of the program possibly reads the same environment variable, and ends the program for some values.
 - The other parts stay. Tests of the package or of the proofs need them, also if no project does.
 - No group of parts saves CPU time. The total was 1688 to 1743 seconds without the groups, and 1723 seconds with all parts.
 - Lower limits of the search are not possible: one correct proof is lost.

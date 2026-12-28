@@ -34,6 +34,7 @@ const (
 	partLength = "ContentLength"
 
 	partBody = "Body " // with the path of a field
+	partEnv  = "Env "  // with the name of an environment variable; it has no request
 )
 
 // requestOf returns the parameter of fn that has the request of a server. It is nil if fn is no request handler, or if it can change the
@@ -160,6 +161,11 @@ func partOf(v ssa.Value) (name string, request ssa.Value) {
 		}
 	case *ssa.Call:
 		callee, args := x.Call.StaticCallee(), x.Call.Args
+		if isEnv(x) {
+			if key, ok := constantString(args[0]); ok {
+				return partEnv + key, nil
+			}
+		}
 		if callee == nil || len(args) != 2 {
 			return "", nil
 		}
@@ -185,6 +191,12 @@ func partOf(v ssa.Value) (name string, request ssa.Value) {
 		}
 	}
 	return "", nil
+}
+
+// isEnv reports whether v is the value of an environment variable.
+func isEnv(v ssa.Value) bool {
+	call, ok := v.(*ssa.Call)
+	return ok && engine.SSAFuncIs(call.Call.StaticCallee(), "os.Getenv")
 }
 
 // decodedField returns the path of the field that load reads, and the request, if the field is in a local variable that gets its value only
@@ -312,12 +324,12 @@ func constantString(v ssa.Value) (string, bool) {
 // requestPart returns the key of the term for v, if v is a part of the request that the function gets. Each use of one part then has the
 // same term.
 func (d *draft) requestPart(v ssa.Value) (termKey, bool) {
-	if d.request == nil {
+	if d.request == nil && !isEnv(v) {
 		return termKey{}, false // the usual case
 	}
 	name, from := partOf(v)
 	if from == nil {
-		return termKey{}, false
+		return termKey{op: opRequest, s: name}, name != ""
 	}
 	if !isCopy(from, d.request, make(map[ssa.Value]bool)) {
 		return termKey{}, false
@@ -472,6 +484,9 @@ func (d *draft) isAboutRequest(q question) bool {
 		return false
 	}
 	name := d.terms[part].key.s
+	if strings.HasPrefix(name, partEnv) {
+		return d.outcomes.isUserOf(name, false)
+	}
 	return !d.outcomes.restricts(d.request.Parent(), name, compared)
 }
 
@@ -489,7 +504,7 @@ func canSend(name, text string) bool {
 // canBeEmpty reports whether the part t of the request can be each text, also the empty one.
 func (d *draft) canBeEmpty(t int) bool {
 	key := d.terms[t].key
-	return key.op == opRequest && slices.ContainsFunc([]string{"Form ", "Header ", partBody}, func(kind string) bool { return strings.HasPrefix(key.s, kind) })
+	return key.op == opRequest && slices.ContainsFunc([]string{"Form ", "Header ", partBody, partEnv}, func(kind string) bool { return strings.HasPrefix(key.s, kind) })
 }
 
 // isExaminedPart reports whether an earlier condition of the way examined the part t of the request.
@@ -586,6 +601,35 @@ func (r *Results) restricts(fn *ssa.Function, part, text string) bool {
 		}
 	}
 	return false
+}
+
+// isUserOf reports whether only one place of a program reads the environment variable with the name of the part, and no code changes the
+// environment. A different place possibly ends the program for some values. inPackage limits this to the package.
+func (r *Results) isUserOf(part string, inPackage bool) bool {
+	if !inPackage && r.pass.Pkg.Name() != "main" {
+		return false
+	}
+	reads := 0
+	for _, fn := range r.prog.Funcs {
+		if engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+			call, ok := instr.(*ssa.Call)
+			if !ok {
+				return false
+			}
+			if name, _ := partOf(call); name == part {
+				reads++
+			}
+			callee := call.Call.StaticCallee()
+			if engine.SSAFuncIs(callee, "os.Setenv", "os.Unsetenv") {
+				key, ok := constantString(call.Call.Args[0])
+				return !ok || partEnv+key == part
+			}
+			return engine.SSAFuncIs(callee, "os.Clearenv")
+		}) {
+			return false
+		}
+	}
+	return reads == 1
 }
 
 // usesPart reports whether fn possibly examines or changes the part of a request with the name. A function that uses the body possibly

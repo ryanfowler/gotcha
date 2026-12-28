@@ -297,6 +297,9 @@ func (s *sources) decide(p *relations, branch *ssa.If, state string, d *draft, q
 		return none
 	}
 	if key.op == opRequest {
+		if q.ask == asksEqual && strings.HasPrefix(key.s, partEnv) && s.r.isUserOf(key.s, true) {
+			return [2]Possibility{Possible, Possible}
+		}
 		return none // see isAboutRequest
 	}
 	for _, part := range []int{key.a, key.b} {
