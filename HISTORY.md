@@ -2082,3 +2082,8 @@ section is in gotcha.
 - A call into a different package as a step that can fail, if no argument excludes the failure: only 5 of the 13 called functions have
   this property, and they need three different extensions of the search.
 - The result of a call into a different package as a value that the run can choose: the 14 results of the study have no common form.
+- Two goroutines of one package that use a field or a package variable without a common lock, as an opt-in rule (`goroutine-pair-race`, about
+  670 lines). A possible order of the two gave no finding. In 505 packages of 294 new modules, only 1 of 7 findings is real. One wrong
+  finding came from different elements of an array, which has a correction. The other five have an order that the code expresses in its own
+  way: a state machine, a flag, or a handover through a channel. The rule finds 2 more of the 57 races and 1 more of the 106. With the
+  rule on, a scan of nats-server is 10.7 % more expensive.
