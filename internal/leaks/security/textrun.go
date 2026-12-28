@@ -122,7 +122,7 @@ func (r *textRun) call(fn *ssa.Function, args []any, depth int) (results []any) 
 func (f functionRun) enter(b, from *ssa.BasicBlock, env environment) {
 	enterBlock(b, from, env)
 	states := f.states[b]
-	if slices.ContainsFunc(states, func(known environment) bool { return reflect.DeepEqual(known, env) }) {
+	if slices.ContainsFunc(states, func(known environment) bool { return maps.EqualFunc(known, env, reflect.DeepEqual) }) {
 		return
 	}
 	if len(states) == maxRunStates { // for example, a loop with many steps
