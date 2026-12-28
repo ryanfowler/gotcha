@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -61,7 +62,7 @@ func (s *Server) preview(fix report.SuggestedFix) ([]report.Hunk, error) {
 			return nil, err
 		}
 		if len(data) > maxFixFileBytes {
-			return nil, report.ErrBadFix
+			return nil, fmt.Errorf("%s has more than %d bytes", rel, maxFixFileBytes)
 		}
 		changed, err := report.DiffLines(string(data), edits[file])
 		if err != nil {

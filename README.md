@@ -205,8 +205,9 @@ gotcha --fix ./...
 ```
 
 Fixes are applied after baseline, inline-ignore, and diff filtering, formatted
-with `gofmt`, and never touch generated or cgo files. `--fix` cannot be combined
-with `--write-baseline`.
+with `gofmt`, and never touch generated or cgo files. If a file changed after the
+analysis, or if gotcha has no permission to write it, gotcha leaves the file as it is
+and prints a warning. `--fix` cannot be combined with `--write-baseline`.
 
 ## Configuration
 

@@ -423,7 +423,7 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 		err := guard(func() error {
 			results, err := r.runAnalyzers(n, analyzers, checked, facts)
 			if err == nil && n.isRoot {
-				result = r.collect(results, &ignores, known)
+				result = r.collect(results, &ignores, known, checked.hashes)
 			}
 			return err
 		})
@@ -452,8 +452,8 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 
 // collect returns the parts of the results that the report needs, without those
 // that a comment in the source ignores. known has the findings of an earlier
-// analysis of the package.
-func (r *run) collect(results []any, ignores *report.IgnoreSet, known []claim.Finding) pkgResult {
+// analysis of the package. The new fixes get the hashes of the files that they edit.
+func (r *run) collect(results []any, ignores *report.IgnoreSet, known []claim.Finding, hashes map[string]string) pkgResult {
 	out := pkgResult{Findings: slices.Clone(known)}
 	// Preserve single-finding-per-position parity between the split leaks and
 	// security analyzers (which previously shared one inspect.Checker).
@@ -469,6 +469,11 @@ func (r *run) collect(results []any, ignores *report.IgnoreSet, known []claim.Fi
 						continue
 					}
 					leaksPos[f.Pos] = true
+				}
+			}
+			for _, fix := range f.Fixes {
+				for i := range fix.Edits {
+					fix.Edits[i].FileHash = hashes[fix.Edits[i].File]
 				}
 			}
 			out.Findings = append(out.Findings, f)

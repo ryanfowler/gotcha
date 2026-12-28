@@ -232,6 +232,10 @@ func writeSourceError(w http.ResponseWriter, err error) {
 		http.Error(w, "the file is not a Go file inside the analyzed module", http.StatusForbidden)
 		return
 	}
+	if errors.Is(err, report.ErrBadFix) {
+		http.Error(w, "the file changed after the analysis", http.StatusConflict)
+		return
+	}
 	// The reason can hold a path of the machine: do not send it.
 	http.Error(w, "the file is not available", http.StatusNotFound)
 }

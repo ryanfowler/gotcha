@@ -39,6 +39,9 @@ type TextEdit struct {
 	Start   int    `json:"start"`
 	End     int    `json:"end"`
 	NewText string `json:"new_text"`
+	// FileHash is the ContentHash of the text that the analysis read. The edit is correct only
+	// for this text. If it is empty, the edit fits no text.
+	FileHash string `json:"file_hash"`
 }
 
 // SuggestedFix is a mechanical source edit that resolves a finding.

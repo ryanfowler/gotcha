@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 
 	"golang.org/x/tools/go/packages"
+
+	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // checkedPackage is a package after the type checker.
@@ -20,6 +22,7 @@ type checkedPackage struct {
 	sizes  types.Sizes
 	syntax *syntax
 	files  []*token.File
+	hashes map[string]string // the report.ContentHash of each parsed file
 	// current is true if the parsed files are those of the cache keys, or if
 	// there is no cache.
 	current bool
@@ -53,11 +56,14 @@ func (s *syntax) release() {
 // imports must have their types. If typesOnly is true, it ignores the bodies of
 // the functions. If withInfo is true, the result has the types of all expressions.
 func (r *run) check(n *pkgNode, typesOnly, withInfo bool) (*checkedPackage, error) {
-	files, current, err := r.parse(n, typesOnly)
+	files, hashes, err := r.parse(n, typesOnly)
 	if err != nil {
 		return nil, err
 	}
-	p := &checkedPackage{sizes: n.pkg.TypesSizes, syntax: &syntax{files: files}, current: current}
+	p := &checkedPackage{sizes: n.pkg.TypesSizes, syntax: &syntax{files: files}, hashes: hashes, current: true}
+	for path, hash := range hashes {
+		p.current = p.current && (r.cache == nil || r.cache.isCurrent(path, hash))
+	}
 	for _, f := range files {
 		p.files = append(p.files, r.fset.File(f.FileStart))
 	}
@@ -85,8 +91,8 @@ func (r *run) check(n *pkgNode, typesOnly, withInfo bool) (*checkedPackage, erro
 }
 
 // parse parses the files of a package. Only a root needs its comments, because the
-// run reports nothing in a dependency. The result current is that of checkedPackage.
-func (r *run) parse(n *pkgNode, typesOnly bool) (files []*ast.File, current bool, err error) {
+// run reports nothing in a dependency. The hashes are those of checkedPackage.
+func (r *run) parse(n *pkgNode, typesOnly bool) (files []*ast.File, hashes map[string]string, err error) {
 	mode := parser.SkipObjectResolution
 	if n.isRoot && !typesOnly {
 		mode |= parser.ParseComments
@@ -94,27 +100,28 @@ func (r *run) parse(n *pkgNode, typesOnly bool) (files []*ast.File, current bool
 	paths := n.pkg.CompiledGoFiles
 	files = make([]*ast.File, len(paths))
 	errs := make([]error, len(paths))
-	var changed atomic.Bool
 	workers := 1 // for a small package, the packages in parallel are sufficient
 	if len(paths) >= 8 {
 		workers = min(r.workers, len(paths)/2)
 	}
 	data := make([][]byte, len(paths))
+	sums := make([]string, len(paths))
 	eachParallel(len(paths), workers, func(i int) {
 		b, err := os.ReadFile(paths[i])
 		if err != nil {
 			errs[i] = err
 			return
 		}
-		if r.cache != nil && !r.cache.isCurrent(paths[i], b) {
-			changed.Store(true)
-		}
-		data[i] = b
+		data[i], sums[i] = b, report.ContentHash(b)
 	})
 	for _, err := range errs {
 		if err != nil {
-			return nil, false, err
+			return nil, nil, err
 		}
+	}
+	hashes = make(map[string]string, len(paths))
+	for i, path := range paths {
+		hashes[path] = sums[i]
 	}
 
 	// Reserve one range in r.fset, so that the positions follow the order of the paths and
@@ -146,11 +153,11 @@ func (r *run) parse(n *pkgNode, typesOnly bool) (files []*ast.File, current bool
 	})
 	for _, err := range errs {
 		if err != nil {
-			return nil, false, err
+			return nil, nil, err
 		}
 	}
 	r.fset.AddExistingFiles(tokFiles...)
-	return files, !changed.Load(), nil
+	return files, hashes, nil
 }
 
 // newImporter returns an importer that gives n the types of its imports. All

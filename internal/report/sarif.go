@@ -300,10 +300,10 @@ func sarifChanges(base string, fix SuggestedFix, sources sourceColumns) []sarifA
 	var changes []sarifArtifactChange
 	file := ""
 	for _, edit := range inFileOrder(fix.Edits) {
-		region, ok := sources.region(edit.File, edit.Start, edit.End)
-		if !ok {
+		if text, ok := sources.text(edit.File); !ok || !edit.fits(text) {
 			return nil
 		}
+		region := sources.region(edit.File, edit.Start, edit.End)
 		if len(changes) == 0 || edit.File != file {
 			file = edit.File
 			changes = append(changes, sarifArtifactChange{ArtifactLocation: sarifFile(base, file)})
@@ -374,13 +374,9 @@ func (c sourceColumns) line(file string, line int) (string, bool) {
 	return lines[line-1], true
 }
 
-// region returns the SARIF form of the byte range [start, end) of a file. The
-// result is false if the file does not have the range.
-func (c sourceColumns) region(file string, start, end int) (sarifRegion, bool) {
-	text, ok := c.text(file)
-	if !ok || start < 0 || end < start || end > len(text) {
-		return sarifRegion{}, false
-	}
+// region returns the SARIF form of the byte range [start, end), which the file must have.
+func (c sourceColumns) region(file string, start, end int) sarifRegion {
+	text, _ := c.text(file)
 	position := func(offset int) (line, column int) {
 		line = strings.Count(text[:offset], "\n") + 1
 		return line, c.utf16(file, line, offset-strings.LastIndexByte(text[:offset], '\n'))
@@ -388,7 +384,7 @@ func (c sourceColumns) region(file string, start, end int) (sarifRegion, bool) {
 	var r sarifRegion
 	r.StartLine, r.StartColumn = position(start)
 	r.EndLine, r.EndColumn = position(end)
-	return r, true
+	return r
 }
 
 // utf16 returns the SARIF column of the byte column in a line of a

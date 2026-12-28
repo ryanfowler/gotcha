@@ -87,6 +87,9 @@ function loadSource(url) {
       if (res.status === 403) {
         throw new Error("gotcha does not show this source: it is not a Go file inside the analyzed module.");
       }
+      if (res.status === 409) {
+        throw new Error("The file changed after the analysis. Run gotcha again to see the changes of this fix.");
+      }
       if (!res.ok) throw new Error(`The source is not available (${res.status}).`);
       return res.json();
     });

@@ -215,14 +215,14 @@ func fixable(t *testing.T, root string) Finding {
 		t.Fatal(err)
 	}
 	n, imports := strings.Index(src, "n\n}"), strings.Index(src, "\nfunc")
-	return Finding{
+	return analyzed(t, Finding{
 		Rule: RuleMixedAtomic, Severity: SeverityWarning, Message: "n is read without sync/atomic",
 		File: file, Line: 4, Column: 22, Package: "example.com/app/count", Symbol: "Get",
 		Fixes: []SuggestedFix{{Message: "Use atomic.LoadInt64", Edits: []TextEdit{
 			{File: file, Start: n, End: n + 1, NewText: "atomic.LoadInt64(&n)"},
 			{File: file, Start: imports, End: imports, NewText: "\nimport \"sync/atomic\"\n"},
 		}}},
-	}
+	})[0]
 }
 
 // TestSARIFFixes checks that the log has only complete fixes.
@@ -231,7 +231,7 @@ func TestSARIFFixes(t *testing.T) {
 	good := fixable(t, root)
 	missing, outside := good, good
 	missing.Fixes = []SuggestedFix{{Message: "x", Edits: append(slices.Clone(good.Fixes[0].Edits), TextEdit{File: filepath.Join(root, "none.go")})}}
-	outside.Fixes = []SuggestedFix{{Message: "x", Edits: []TextEdit{{File: good.File, Start: 1, End: 1 << 20}}}}
+	outside.Fixes = []SuggestedFix{{Message: "x", Edits: []TextEdit{{File: good.File, Start: 1, End: 1 << 20, FileHash: good.Fixes[0].Edits[0].FileHash}}}}
 	var buf bytes.Buffer
 	if err := NewReport([]Finding{good, missing, outside}, nil, root).WriteSARIF(&buf, "1", root); err != nil {
 		t.Fatal(err)
