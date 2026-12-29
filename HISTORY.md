@@ -2221,6 +2221,20 @@ function again for each call, down to a depth of 5. With 60 calls, this is 60 to
 answer also counts for a different call if the arguments give the same answers to each question that the search asked about them. The two
 projects now end in 34 and 54 seconds.
 
+## A limit for the work of one package
+
+Four projects of the scans had a search with no end, or one that did not end in 10 minutes. Each cause has a correction, but the next
+project can have a new cause. Now gotcha counts the work of its searches for each package: the blocks, conditions, and values that they examine.
+At 200 million units, or at 50,000 calls in progress, it stops the analysis of the package and prints an error. The other packages have their
+usual results. The count does not depend on the speed of the computer, as a time limit does.
+
+- In 25 projects, the largest of 12,249 packages needs 20 million units, and only 2 packages need more than 10 million. No finding changed.
+- With one correction taken back at a time, each of the four projects ends in less than 200 seconds, with an error for one package.
+- Go stops the program at a stack of 1 GB, and no code can prevent this. At the limit for the calls, the stack of the known case has 17 MB.
+- Rejected: a normal answer "not known" at the limit. Each search then needs a correct answer for this case, and a wrong one can make a
+  finding `proven`.
+- The limit does not see a loop that uses none of the six counted functions.
+
 ## A panic that hid the findings of a package
 
 A default run on 3 of 350 projects (upterm, vacuum, and neuvector) had an internal error in one package. A run then loses all findings of

@@ -12,6 +12,7 @@ import (
 
 // AnyInstr reports whether any instruction in fn satisfies match.
 func AnyInstr(fn *ssa.Function, match func(ssa.Instruction) bool) bool {
+	Work(fn, len(fn.Blocks))
 	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool { return slices.ContainsFunc(b.Instrs, match) })
 }
 
@@ -94,7 +95,12 @@ func Conditions(instr ssa.Instruction, visit func(branch *ssa.If, holds bool)) {
 
 // VisitConditions is like Conditions, but stops early if yield returns false.
 func VisitConditions(instr ssa.Instruction, yield func(branch *ssa.If, holds bool) bool) {
-	for b := instr.Block(); b != nil; b = b.Idom() {
+	b := instr.Block()
+	if b == nil {
+		return
+	}
+	Work(b.Parent(), 1)
+	for ; b != nil; b = b.Idom() {
 		if branch, holds := entryCondition(b); branch != nil && !yield(branch, holds) {
 			return
 		}
@@ -375,6 +381,9 @@ func startsWord(name string, i int) bool {
 // Origin follows the copies of a value to variables that are assigned once, also
 // from a closure to the function that makes it.
 func Origin(v ssa.Value) ssa.Value {
+	if v != nil {
+		Work(v.Parent(), 1)
+	}
 	for range MaxSteps {
 		switch x := v.(type) {
 		case *ssa.ChangeType:

@@ -360,6 +360,7 @@ const noEnd = -1
 const passed = -1
 
 func (k *walk[M]) visit(id int) {
+	engine.Work(k.w.Start.Block.Parent(), 1)
 	n := k.places[id]
 	if n.stage == 0 && n.Place == (Place{k.w.Start.Block, 0}) {
 		// The rest of the way starts now, or the next time that the run gets here.

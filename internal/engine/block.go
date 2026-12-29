@@ -37,6 +37,10 @@ func ReturnPos(b *ssa.BasicBlock) token.Pos {
 //
 //	if unsafe.Sizeof(uintptr(0)) == 4 { ... }
 func Excluded(b *ssa.BasicBlock) bool {
+	if b == nil {
+		return false
+	}
+	Work(b.Parent(), 1)
 	for ; b != nil; b = b.Idom() {
 		if len(b.Preds) != 1 {
 			continue
