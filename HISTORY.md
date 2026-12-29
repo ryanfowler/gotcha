@@ -941,6 +941,9 @@ One hundred and nine more rules now also run by default:
   The rule also reports a link whose target comes from the archive, as in `os.Symlink(header.Linkname, path)`. A later file of
   the archive can then have a path through this link. This part has 21 findings in 18 projects, and none of them examines the
   target.
+  The rule is opt-in since 2026-12-29. In 200 unseen projects, a default run gave 6 findings of this rule in 4 projects, and 5 of them are
+  wrong: the archive comes from a trusted source, such as the vendor of a tool. gotcha cannot know this. The reviewed projects have no finding
+  of the rule.
 - `constant-token-key`: the key that signs or examines a token or a session cookie is a constant in the source code.
   The rule is silent if other code can change the variable of the key, and in code for tests. On the candidate
   projects of code searches, it has 109 findings in 91 projects, and in each one the source code contains the key.
