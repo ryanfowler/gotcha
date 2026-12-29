@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -98,11 +99,22 @@ func (c *checker) cover(s *summary) {
 	// Group the conditional accesses. An access that is already certain
 	// needs no group.
 	known := make(map[coverKey]bool)
+	early := make(map[coverKey]bool) // a conditional access possibly comes before a call of Do
+	if slices.ContainsFunc(s.accesses, func(a access) bool { return len(a.beside) > 0 }) {
+		for i := range s.accesses {
+			if a := &s.accesses[i]; a.uncertain && len(a.beside) == 0 {
+				early[keyOf(a)] = true
+			}
+		}
+	}
 	s.certain = make([]access, 0, len(s.accesses)-uncertain)
 	for i := range s.accesses {
-		if a := &s.accesses[i]; !a.uncertain {
-			known[keyOf(a)] = true
-			s.certain = append(s.certain, *a)
+		if a := s.accesses[i]; !a.uncertain {
+			known[keyOf(&a)] = true
+			if early[keyOf(&a)] {
+				a.beside = nil // it stands for each of them
+			}
+			s.certain = append(s.certain, a)
 		}
 	}
 	if c.meter != nil {
@@ -361,6 +373,7 @@ func (c *checker) representative(s *summary, members []*access) access {
 	rep.release = 0
 	rep.held = nil
 	rep.splitOn = nil
+	rep.beside = nil
 	for _, m := range members {
 		rep.enter &= m.enter & s.freeAt(m.at)
 		rep.release |= m.release | s.afterAt(m.at)

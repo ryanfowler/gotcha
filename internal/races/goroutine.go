@@ -367,7 +367,7 @@ func (c *checker) checkGoroutines(s *summary) {
 		memoryRule = unrelated
 		for _, p := range silent {
 			x, y, _ := conflict(*p.x, *p.y)
-			if done.has(x, y) {
+			if done.has(x, y) || orderedByOnce(&x, &y) {
 				continue
 			}
 			var races bool

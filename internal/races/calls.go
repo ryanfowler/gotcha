@@ -379,7 +379,13 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 	if len(called) > 0 {
 		rem := 5*c.accessLimit() - len(s.accesses)
 		if rem > 0 {
+			first := len(s.accesses)
 			s.accesses = threadInto(s.accesses, min(c.accessLimit(), rem), called, onlyCertain, whole, rest, callHeld, via, false)
+			if hasOnce && c.keptOnce(call) {
+				for i := range s.accesses[first:] {
+					s.accesses[first+i].addOnce(onceLoc, true)
+				}
+			}
 		} else {
 			s.markLocalTruncatedAccess(c, call.Pos())
 		}
