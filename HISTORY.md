@@ -2221,6 +2221,19 @@ function again for each call, down to a depth of 5. With 60 calls, this is 60 to
 answer also counts for a different call if the arguments give the same answers to each question that the search asked about them. The two
 projects now end in 34 and 54 seconds.
 
+## A panic that hid the findings of a package
+
+A default run on 3 of 350 projects (upterm, vacuum, and neuvector) had an internal error in one package. A run then loses all findings of
+this package, and other packages do not get the facts about it. In neuvector, 48 of 89 findings were missing.
+
+gotcha notes each place where the code gives a function to a goroutine. A finding is `proven` only if a run surely gets to this place. For a
+store in a field of a library, and for a conversion to a named function type or an interface, gotcha did not note the place. One line can give
+the function two times: `repeat(turn, a.work)` converts `a.work` to the type of the parameter, and then makes the call. The second place had no
+number, and the code used it as an index. Now each such place has a number.
+
+- Without the call, nothing stopped, but the finding had no assumption about the place. Thus a finding for a store behind a condition could be
+  a false proof. Now it names the place, unless each run gets there.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this

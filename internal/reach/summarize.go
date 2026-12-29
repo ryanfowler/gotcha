@@ -205,7 +205,7 @@ func (s *summarizer) markDoubts(relevant map[string]bool) {
 		}
 	}
 	for i := range s.Entries {
-		if e := &s.Entries[i]; len(e.at) > 0 && e.at[0] != 0 {
+		if e := &s.Entries[i]; len(e.at) > 0 {
 			e.Doubt, _ = s.doubtOf(e.at, s.possibleDoubt)
 			e.Open = e.Doubt != ""
 		}
