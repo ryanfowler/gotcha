@@ -658,7 +658,7 @@ func read(name string) error {
 	return f.Close()
 }
 `},
-	{name: "failnotnil", rule: report.RuleResourceLeak, code: `
+	{name: "failnotnil", code: `
 func demo() { read(".") }
 
 func load(data *bytes.Buffer) error {

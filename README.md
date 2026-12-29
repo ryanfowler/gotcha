@@ -311,8 +311,9 @@ gotcha --serve --from-json=report.json
 If some packages fail to compile, `gotcha` still reports findings from the
 remaining packages and exits with `2`. It does the same after an internal error
 in one package, or if the analysis of one package needs too much work, and
-prints the error. The packages that import this package are also not in the
-report. (`--fix` and `--write-baseline` require an analysis of
+prints the error. A finding in a package that imports this package is then
+`likely` at most, because gotcha does not know what the imported code does.
+(`--fix` and `--write-baseline` require an analysis of
 all packages.)
 
 ## License

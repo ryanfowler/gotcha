@@ -65,8 +65,8 @@ func (noProgress) Done(bool)          {}
 //
 // The error broken names the packages that do not compile, or that gotcha cannot
 // analyze because of a defect of its own. The report has the
-// findings of the other packages. It is nil if there are no other packages. If
-// err is not nil, the run failed, and there is no report.
+// findings of the other packages; see run.doubt. It is nil if there are no
+// other packages. If err is not nil, the run failed, and there is no report.
 func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep *report.Report, broken, err error) {
 	if o.Jobs < 1 {
 		return nil, nil, fmt.Errorf("jobs must be 1 or more, got %d", o.Jobs)
@@ -119,6 +119,7 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 			return nil, broken, nil
 		}
 	}
+	r.doubt(settled)
 	matrices := res.matrices
 	unsupported := 0
 	if !o.Unsupported {
@@ -143,7 +144,8 @@ const maxRounds = 8
 func (r *run) settle(ctx context.Context, s *suite.Suite, hasAll bool) (settled []report.Finding, res results, err error) {
 	for round := 0; ; round++ {
 		res = r.results()
-		complete := hasAll && len(res.broken) == 0 // the analysis of decide can fail
+		// The analysis of decide can fail. A dependency that is not a root has no summary in any run, so its defect changes nothing here.
+		complete := hasAll && res.packages == len(r.roots)
 		var asked map[string]bool
 		err := guard(func() error {
 			settled = s.Finish(res.findings, res.summaries, complete)
@@ -166,7 +168,8 @@ func (r *run) settle(ctx context.Context, s *suite.Suite, hasAll bool) (settled 
 }
 
 // results has the results of the packages without errors, and the names and the
-// errors of the others. An error of a dependency is there only one time.
+// errors of the others: the roots with an error, and each package with a defect.
+// An error of a dependency is there only one time.
 type results struct {
 	broken    []string
 	errors    []string
@@ -176,13 +179,63 @@ type results struct {
 	summaries []*reach.Summary
 }
 
+// doubt adds an assumption to each finding for which gotcha did not have the facts of a package with a defect. A finding needs the facts of
+// the dependencies of its package. For a race or a deadlock, also the importers of the package show the runs, with the facts that they need.
+func (r *run) doubt(settled []report.Finding) {
+	without, withRuns := make(map[string][]string), make(map[string][]string) // by the path of the package
+	for _, n := range r.roots {
+		if len(n.without) == 0 {
+			continue
+		}
+		without[n.pkg.PkgPath] = append(without[n.pkg.PkgPath], n.without...)
+		seen := make(map[*pkgNode]bool)
+		var add func(dep *pkgNode)
+		add = func(dep *pkgNode) {
+			if !seen[dep] {
+				seen[dep] = true
+				withRuns[dep.pkg.PkgPath] = append(withRuns[dep.pkg.PkgPath], n.without...)
+				for _, next := range dep.deps {
+					add(next)
+				}
+			}
+		}
+		add(n)
+	}
+	for i := range settled {
+		f := &settled[i]
+		if f.Confidence == report.ConfidenceUnsupported {
+			continue // the doubt is there already
+		}
+		paths := without[f.Package]
+		if rule, _ := report.LookupRule(f.Rule); rule.Module == report.ModuleRaces || rule.Module == report.ModuleLocks {
+			paths = withRuns[f.Package]
+		}
+		slices.Sort(paths)
+		for _, path := range paths {
+			f.Assume("The package " + path + ", which gotcha did not examine, does not prevent the defect.")
+		}
+	}
+}
+
 func (r *run) results() (res results) {
+	fail := func(n *pkgNode, err error) {
+		res.broken = append(res.broken, n.pkg.ID)
+		if text := err.Error(); !slices.Contains(res.errors, text) {
+			res.errors = append(res.errors, text)
+		}
+	}
+	for _, n := range r.all {
+		if n.defect != nil {
+			fail(n, n.defect)
+		}
+	}
+	slices.Sort(res.broken)
+	slices.Sort(res.errors)
 	for _, n := range r.roots {
 		if n.pkgErr != nil {
-			res.broken = append(res.broken, n.pkg.ID)
-			if text := n.pkgErr.Error(); !slices.Contains(res.errors, text) {
-				res.errors = append(res.errors, text)
-			}
+			fail(n, n.pkgErr)
+			continue
+		} else if n.defect != nil {
 			continue
 		}
 		res.packages++

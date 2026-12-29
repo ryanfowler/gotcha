@@ -32,8 +32,8 @@ func (*NilWithError) AFact() {}
 
 // NeverFails is the fact that the last result of a function is an error, but that this error is always nil. If Unless is
 // not empty, the function gets functions in the parameters with these indexes, also as the elements of a slice, and the error is always nil
-// if none of them gives an error.
-type NeverFails struct{ Unless []int }
+// if none of them gives an error. The error is possibly not nil if one of the parameters Objects is nil.
+type NeverFails struct{ Unless, Objects []int }
 
 func (*NeverFails) AFact() {}
 

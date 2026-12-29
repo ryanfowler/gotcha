@@ -2244,6 +2244,17 @@ because the analyzers of a package work at the same time.
 - These parts have no limit: a loop that uses none of the six counted functions, the step for the complete program (`Finish` and
   `Undecided`), the type checker, and the build of the SSA program.
 
+## The importers of a package that gotcha cannot analyze
+
+After an internal error in one package, or at the limit for its work, the report also lost all packages that import it. hprose-golang lost 21
+packages for one. Now only the package itself has no findings. Its importers have no facts about it, so each of their findings has an
+assumption that names the package, and is not `proven`. A race also gets this assumption if a package that calls its code has no facts.
+
+- For a trial, one much-used package failed on purpose, 42 times in 11 projects with the default rules. The packages that did not fail lost no
+  finding and got one new one, in moby: a field that only init functions change. The complete program excludes it, but the trial version did not
+  use this evidence. Now it does, unless the package with the error is a part of the project.
+- A package that does not compile still hides its importers: they have no types.
+
 ## A panic that hid the findings of a package
 
 A default run on 3 of 350 projects (upterm, vacuum, and neuvector) had an internal error in one package. A run then loses all findings of
@@ -2405,6 +2416,10 @@ The limits:
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this
 section is in gotcha.
 
+- A second search that starts at the call and forgets the conditions before it, if a search of `outcome.Walk` stops at its limit of 1024
+  places (about 15 lines; `HasRun` already does this). In 25 projects with all rules, 32 searches stop at the limit, and the limit causes
+  none of the 625 findings. In the 200 new projects, it is the cause of one known wrong finding (samoscout, `http-body-leak`), which the
+  second search removes. This is not a complete count: only 8 of the 200 projects were scanned again to look for such searches.
 - The waits and signals in the methods that implement an interface, as an order for `unrelated-wait-race`: no finding changes in 65
   projects. An order is sure only if each possible method makes it, and most interfaces can have a method that is not known. A version
   that needed only one such method lost a real race.
