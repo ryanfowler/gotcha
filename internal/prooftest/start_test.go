@@ -356,8 +356,8 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 	{name: "startready", rule: report.RuleRequestRace, shows: "race", code: starter + `
 func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 	<-s.ready
-	go s.work(&s.group)
 	s.group.Add(1)
+	go s.work(&s.group)
 }
 `},
 	{name: "startlastobject", doubt: report.RuleRequestRace, shows: "race", code: starter + `
