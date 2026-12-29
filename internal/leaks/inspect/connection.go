@@ -255,15 +255,21 @@ func isExamined(p *ssa.Parameter, user ssa.Instruction) bool {
 	})
 }
 
-// givesOutside reports whether other packages can call the function of p, and thus give p each value. A method of an unexported type does not
+// givesOutside reports whether other modules can call the function of p, and thus give p each value. A method of an unexported type does not
 // count: the package possibly gives no object of the type to other packages.
 func (c *Checker) givesOutside(p *ssa.Parameter) bool {
 	obj, ok := p.Parent().Object().(*types.Func)
-	if !ok || !obj.Exported() || c.Pass.Pkg.Name() == "main" {
+	if !ok || !obj.Exported() || !c.isImportable() {
 		return false
 	}
 	recv := obj.Signature().Recv()
 	return recv == nil || isExportedType(recv.Type())
+}
+
+// isImportable reports whether other modules can import the package. If they cannot, all callers of an exported function are in this module, and
+// possibly none of them gives a value that makes the defect occur.
+func (c *Checker) isImportable() bool {
+	return c.Pass.Pkg.Name() != "main" && !slices.Contains(strings.Split(c.Pass.Pkg.Path(), "/"), "internal")
 }
 
 // isExportedType reports whether t, or the type to which it points, has an exported name.

@@ -21,7 +21,7 @@ const (
 )
 
 // clientOf returns the kind of the client to which v points. The code can keep the client in local variables, in fields, in package variables,
-// and in parameters. The package shows each value that they get, and each use. Other packages can also give a client to exported code: then
+// and in parameters. The package shows each value that they get, and each use. Other modules can also give a client to exported code: then
 // one run has the client that the package makes, or a plain client if it makes none.
 func (c *Checker) clientOf(v ssa.Value) clientKind {
 	s := &clientSearch{c: c, uses: c.clientUses(), seen: make(map[ssa.Value]bool)}
@@ -215,7 +215,7 @@ type clientSearch struct {
 	c       *Checker
 	uses    *clientUses
 	seen    map[ssa.Value]bool
-	found   bool // the code makes a client, or gets one from another package
+	found   bool // the code makes a client, or other modules can give one
 	limited bool // the code gives a client a time limit
 	unknown bool // a value or a use has a different form
 }
@@ -258,7 +258,7 @@ func (s *clientSearch) follow(v ssa.Value) {
 		s.follow(x.X)
 	case *ssa.FieldAddr:
 		field, ok := engine.FieldVar(x)
-		fromOutside := ok && field.Exported() && isExportedType(x.X.Type()) && s.c.Pass.Pkg.Name() != "main"
+		fromOutside := ok && field.Exported() && isExportedType(x.X.Type()) && s.c.isImportable()
 		s.found = s.found || isClient || fromOutside // the zero value is a client
 		if !ok || s.uses.open[field.Origin()] {
 			s.unknown = true
@@ -287,8 +287,8 @@ func (s *clientSearch) follow(v ssa.Value) {
 			s.found = true
 			break
 		}
-		calls, known := s.c.Prog.CallsOf(x.Parent())
-		s.unknown = s.unknown || !known
+		calls, _ := s.c.Prog.CallsOf(x.Parent()) // each of them is a run, also if there are other calls
+		s.unknown = s.unknown || len(calls) == 0
 		for _, call := range calls {
 			s.follow(call.Common().Args[slices.Index(x.Parent().Params, x)])
 		}

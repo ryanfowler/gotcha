@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"example.com/demo/dep"
+	"example.com/demo/internal/hidden"
 )
 
 func main() {}
@@ -41,7 +42,7 @@ var functions = map[string]func(string){
 	"anyLimit": anyLimit, "limitInLiteral": limitInLiteral, "limitThroughCopy": limitThroughCopy, "changedByHelper": changedByHelper,
 	"inField": inField, "limitedField": limitedField, "lateField": lateField, "embeddedValue": embeddedValue, "limitedValue": limitedValue,
 	"addressField": addressField, "convertedField": convertedField, "exportedField": exportedField, "givenField": givenField,
-	"variable": variable, "exportedVariable": exportedVariable, "limitedVariable": limitedVariable, "changedVariable": changedVariable, "choice": choice, "limitedChoice": limitedChoice, "nilClient": nilClient, "nilClientHead": nilClientHead, "givesClient": givesClient, "givesLimited": givesLimited,
+	"variable": variable, "exportedVariable": exportedVariable, "limitedVariable": limitedVariable, "changedVariable": changedVariable, "choice": choice, "limitedChoice": limitedChoice, "nilClient": nilClient, "nilClientHead": nilClientHead, "givesClient": givesClient, "givesLimited": givesLimited, "givesPlain": hidden.SendPlain,
 	"requestHelper": requestHelper, "requestHelperAny": requestHelperAny, "canceledHelper": canceledHelper,
 	"canceledTwice": canceledTwice, "headHelper": headHelper, "mixedHelper": mixedHelper, "unreadPath": unreadPath,
 	"readBefore": readBefore, "requestCancel": requestCancel, "lateDefer": lateDefer, "readFailure": readFailure, "copyDiscard": copyDiscard, "copyBuffer": copyBuffer, "copyBuilder": copyBuilder,
@@ -822,7 +823,12 @@ func givesClient(url string) {
 	(&dep.OpenAPI{Client: &http.Client{}}).Send(url)
 }
 
-func givesLimited(url string) { dep.OnlyLimited(&http.Client{Timeout: 100 * time.Millisecond}, url) }
+func givesLimited(url string) {
+	client := &http.Client{Timeout: 100 * time.Millisecond}
+	dep.OnlyLimited(client, url)
+	hidden.SendIn(client, url)
+	(&hidden.InAPI{Client: client}).Ask(url)
+}
 
 func givesHeads(url string) { dep.NewUnexported().SendHidden("HEAD", url) }
 
@@ -1326,6 +1332,28 @@ func inSliceRead(url string) { // none
 }
 `
 
+// Other modules cannot import this package, so its callers are the ones in the module.
+const responsesInternal = `package hidden
+
+import "net/http"
+
+func SendIn(client *http.Client, url string) { // likely, released: over the network by givesLimited
+	_, _ = client.Get(url)
+}
+
+type InAPI struct{ Client *http.Client }
+
+func (a *InAPI) Ask(url string) { // likely, released: over the network by givesLimited
+	_, _ = a.Client.Get(url)
+}
+
+func sendPlain(client *http.Client, url string) { // proven by givesPlain
+	_, _ = client.Get(url)
+}
+
+func SendPlain(url string) { sendPlain(&http.Client{}, url) }
+`
+
 const responsesDep = `package dep
 
 import (
@@ -1513,14 +1541,14 @@ func TestConnections(t *testing.T) {
 // keeps a connection for each call, and a function without a finding keeps none.
 func TestResponsesKeepConnections(t *testing.T) {
 	t.Parallel()
-	dir := clitest.WriteModule(t, map[string]string{"main.go": responses, "main_test.go": responseRun, "dep/dep.go": responsesDep})
+	dir := clitest.WriteModule(t, map[string]string{"main.go": responses, "main_test.go": responseRun, "dep/dep.go": responsesDep, "internal/hidden/hidden.go": responsesInternal})
 	cmd := exec.Command("go", "test", "-count=1", "-vet=off", "-parallel=32", "-v", ".")
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	compareKept(t, responses+responsesDep, string(out), clitest.JSONReportIn(t, dir, "--enable=http-body-leak", "./...").Findings)
+	compareKept(t, responses+responsesDep+responsesInternal, string(out), clitest.JSONReportIn(t, dir, "--enable=http-body-leak", "./...").Findings)
 }
 
 // compareKept compares the comments of the functions in source with the findings, and with output, which has a line such as "KEEPS name" for each
