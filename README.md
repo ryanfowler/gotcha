@@ -145,9 +145,9 @@ Every finding includes metadata to help you prioritize fixes (shown in `pretty`,
 gotcha uses all the code of the module to find the calls of a function: also
 files for other systems, build tags, and nested modules. Other modules can call
 what a package exports, if the package is not `internal`. Calls in tests count
-only with `--include-tests`. gotcha does not see a module in a different
-repository that imports your `internal` packages. Go permits this if its module
-path starts with yours.
+only with `--include-tests`. gotcha does not see a module outside of the
+directory of your module that imports your `internal` packages, such as a module
+in a different repository. Go permits this if its module path starts with yours.
 
 For an initial triage pass on a large codebase, start with proven findings:
 

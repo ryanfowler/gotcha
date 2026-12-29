@@ -2354,6 +2354,8 @@ names, and it is not important how the code uses a name. The roots are:
 - the function `main` of each command, and each `init` function;
 - all that a package exports, if other modules can import the package. This is also true for a module with commands. The exported functions
   of a package `main` without the function `main` are roots too, because a program can load the package as a plugin;
+- all functions of a package whose path looks like one of the standard library, such as `container/app`, because the summaries do not have
+  the names of such functions;
 - a function with a comment `//go:linkname`, `//export`, or `//go:wasmexport`;
 - each function and type whose name is in a file that gotcha did not read: a file for a different system or build tag, assembly, a nested
   module, or a package that the user did not select. A name that is not exported counts only for the directory of its package.
@@ -2370,8 +2372,8 @@ with this name through an interface.
 - 11 of the 200 projects have 17 findings in such functions, of which 6 are wrong proofs. In a trial version, 12 of them went away, with
   all 6 wrong proofs. With the calls in tests, 5 went away, with 3 of the wrong proofs. Of the other 5, 4 are methods of types that become an
   interface value. A call through an interface can reach them only if the interface has such a method, and gotcha does not compare the two.
-- Known gaps: a module in a different repository can import an `internal` package if its module path starts with the path above
-  `internal`. gotcha does not see it. A function literal that code creates but never calls counts as called, so a registration in it still
+- Known gaps: a module outside of the directory of the module can import an `internal` package if its module path starts with the path above
+  `internal`. It can be in a different repository, or beside the module in a workspace. gotcha does not see it. A function literal that code creates but never calls counts as called, so a registration in it still
   gives a proof. The rules of the module `leaks` do not ask for calls if the user selects only them.
 
 ## A benchmark of bugs outside data races
