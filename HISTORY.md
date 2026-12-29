@@ -2081,6 +2081,28 @@ findings in a new sample are real.
   - The 2 wrong findings of this sample have one cause, in elvish. A library call starts goroutines that call two functions of the caller,
     and returns a function that waits for them. gotcha does not follow a wait in a function that a call returns.
   - In the two samples together, 42 of 47 findings are real. The limit for a default is 1 wrong finding in 20.
+  - A larger sample has 300 new projects in two parts. The rules for a verdict were fixed before the first scan. A finding is wrong if each
+    run without an order needs a different race first. A less strict count accepts any run without an order.
+  - The first part has 200 projects, and 194 loaded. 10 of 77 findings are wrong (13%), or 8 in the less strict count. Two corrections came
+    from this part: gotcha now sees that each run waits for the goroutine, and it sees a `sync.Once` of a different package. With them, 4 of
+    71 findings are wrong. This figure is too good, because the corrections came from the same projects.
+  - The second part has 100 projects, and gotcha had the corrections before the scan. 99 loaded, 29 of them only in part. 7 of 40 findings
+    are wrong (18%, 95% interval 7% to 33%), or 5 in the less strict count (13%, interval 4% to 27%). The 33 real findings are 26
+    different defects. This is above the limit for a default.
+  - 11 wrong findings stay in the two parts. Each line gives a fact that gotcha does not know, with the projects of all samples. In the two
+    parts, no fact removes more than 2 wrong findings, so none is worth its code now.
+    - The result of a function tells the caller that the wait occurred (nextdns).
+    - The end of the data of an `io.Pipe` comes after the last write (incus, minio).
+    - A type of a library contains a wait group (minio, interactsh, naabu).
+    - A function that a call returns waits for the goroutines (elvish).
+    - A library result is not nil if its error is nil, so a write runs only one time, before the `go` statement (hysteria).
+    - The goroutine uses the object only after a message, and the sender gets the object after the write (TarsGo).
+    - The condition of the access is always false (tendermint, versitygw).
+    - `singleflight.DoChan` sends its result only after the function returned (kyverno).
+  - Known gap: the rule does not report the race on the data if a wait without a condition is between the two accesses, but the signal does
+    not come from this goroutine after its access. Eight small programs show it. The signal can come from the starter, a second goroutine,
+    the caller, or a context. It can come before the access, or the channel can already contain a value. The variable can get a new channel
+    after the start. In a loop with a time limit, the goroutine of an earlier attempt can give the signal.
   - It finds 1 of the 57 races (opentelemetry-go), and 2 of 5 races that the study found in the 25 projects.
 - `goroutine-race` reported a correct program as `proven` if a caller holds a lock until after the write, and the goroutine takes the same
   lock before its access. The release of the caller is not in the function that starts the goroutine. Now the rule asks for each such
@@ -2162,6 +2184,8 @@ section is in gotcha.
   the 5 known wrong findings go away and 3 new real ones appear, but the design came from these 5. In 59 new projects, no finding changes.
 - No finding of `unrelated-wait-race` if a call after the access possibly gives a signal to the other goroutine: in 59 new projects, this
   hides 8 real findings and no wrong one.
+- Only the findings of `unrelated-wait-race` where the goroutine writes, and its starter reads or writes: 2 of 62 are wrong in the
+  sample of 300 projects, but 2 of 9 in the older sample of 60. Thus the difference is not reliable.
 - Pairs of runs in place of the statistics about locks: the default rules then find 6 of the 57 races and not 7, and less than half of
   the new findings are real.
 - Lock types of a project, such as a mutex that is a channel, as a protection: no corrected finding in 25 projects, and 2 new wrong ones.
