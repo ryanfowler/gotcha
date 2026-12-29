@@ -2,6 +2,7 @@ package locks
 
 import (
 	"go/types"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -36,34 +37,43 @@ func (ds *deadlockState) onlyPackageReleases(fn *ssa.Function, key engine.LockKe
 	return !out
 }
 
+// givesBackOwner reports whether ret gives the object that has the lock key to the caller, which can then release the lock.
+func givesBackOwner(ret *ssa.Return, key engine.LockKey) bool {
+	params := ret.Parent().Params
+	return key.Origin == engine.LockOriginParamField && key.ParamIdx < len(params) && engine.GivesBack(ret, params[key.ParamIdx])
+}
+
 // givesOut reports whether code of a different package can call the methods of the locks in owner: the package has it in an exported
-// variable, field, or signature, embeds it in a different type, or converts one of its types to an interface that can release a lock.
+// name, variable, field, or signature, embeds it in a different type, converts it to one, or converts one of its types to an interface
+// that can release a lock. It ignores reflection, and a value in an interface without Unlock that other code then asserts to one with Unlock.
 func (ds *deadlockState) givesOut(owner *types.TypeName) bool {
 	scope := ds.r.pass.Pkg.Scope()
+	names := namesOf(owner)
 	for _, name := range scope.Names() {
 		obj := scope.Lookup(name)
-		if _, isType := obj.(*types.TypeName); !isType {
-			if obj.Exported() && mentions(obj.Type(), owner) {
-				return true
-			}
+		typ, isType := obj.(*types.TypeName)
+		if obj.Exported() && (isType && slices.Contains(names, fullName(typ)) || !isType && mentions(obj.Type(), names)) {
+			return true
+		}
+		if !isType || typ.IsAlias() {
 			continue
 		}
 		if named, ok := obj.Type().(*types.Named); ok {
 			for m := range named.Methods() {
-				if m.Exported() && mentions(m.Type(), owner) {
+				if m.Exported() && mentions(m.Type(), names) {
 					return true
 				}
 			}
 		}
 		under, isStruct := obj.Type().Underlying().(*types.Struct)
 		if !isStruct {
-			if mentions(obj.Type().Underlying(), owner) {
+			if mentions(obj.Type().Underlying(), names) {
 				return true
 			}
 			continue
 		}
 		for field := range under.Fields() {
-			if (field.Exported() || field.Embedded()) && mentions(field.Type(), owner) {
+			if (field.Exported() || field.Embedded()) && mentions(field.Type(), names) {
 				return true
 			}
 		}
@@ -71,16 +81,20 @@ func (ds *deadlockState) givesOut(owner *types.TypeName) bool {
 	for _, fi := range ds.r.locks.Funcs {
 		for _, b := range fi.Fn.Blocks {
 			for _, instr := range b.Instrs {
-				mi, ok := instr.(*ssa.MakeInterface)
-				if !ok {
-					continue
-				}
-				if from := namedOf(mi.X.Type()); from == nil || from.Obj().Pkg() != ds.r.pass.Pkg {
-					continue
-				}
-				for m := range mi.Type().Underlying().(*types.Interface).Methods() {
-					if m.Name() == "Unlock" || m.Name() == "RUnlock" {
+				switch x := instr.(type) {
+				case *ssa.ChangeType:
+					from, to := namedOf(x.X.Type()), namedOf(x.Type())
+					if from != nil && to != nil && from.Obj() != to.Obj() && (from.Obj() == owner || to.Obj() == owner) {
 						return true
+					}
+				case *ssa.MakeInterface:
+					if from := namedOf(x.X.Type()); from == nil || from.Obj().Pkg() != ds.r.pass.Pkg {
+						continue
+					}
+					for m := range x.Type().Underlying().(*types.Interface).Methods() {
+						if m.Name() == "Unlock" || m.Name() == "RUnlock" {
+							return true
+						}
 					}
 				}
 			}
@@ -98,7 +112,29 @@ func namedOf(t types.Type) *types.Named {
 	return named
 }
 
-// mentions reports whether t is owner, or has it in a part, such as the elements of a slice or the results of a function.
-func mentions(t types.Type, owner *types.TypeName) bool {
-	return strings.Contains(types.TypeString(t, nil), owner.Pkg().Path()+"."+owner.Name())
+// namesOf returns the names in the package of owner that stand for owner: its own, and each alias that has one of these names in its type.
+func namesOf(owner *types.TypeName) []string {
+	scope := owner.Pkg().Scope()
+	names := []string{fullName(owner)}
+	for known := 0; known < len(names); {
+		known = len(names)
+		for _, name := range scope.Names() {
+			typ, ok := scope.Lookup(name).(*types.TypeName)
+			if !ok || slices.Contains(names, fullName(typ)) {
+				continue
+			}
+			if alias, ok := typ.Type().(*types.Alias); ok && mentions(alias.Rhs(), names) {
+				names = append(names, fullName(typ))
+			}
+		}
+	}
+	return names
+}
+
+func fullName(typ *types.TypeName) string { return typ.Pkg().Path() + "." + typ.Name() }
+
+// mentions reports whether t is one of the types names, or has one in a part, such as the elements of a slice or the results of a function.
+func mentions(t types.Type, names []string) bool {
+	text := types.TypeString(t, nil)
+	return slices.ContainsFunc(names, func(name string) bool { return strings.Contains(text, name) })
 }

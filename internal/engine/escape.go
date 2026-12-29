@@ -25,7 +25,13 @@ import (
 // closures. An escape that happens inside a closure is reported at the
 // instruction of the function that creates the closure.
 func CallEscapes(v ssa.Value, argEscapes func(call *ssa.Call, argIdx int) bool) []ssa.Instruction {
-	return traceFlow(v, argEscapes)
+	return traceFlow(v, tracer{argEscapes: argEscapes})
+}
+
+// GivesBack reports whether ret possibly gives v to the caller: as a result, or in one, such as an interface, a struct, or a closure. The
+// result of a call that receives v counts as v if its type permits this.
+func GivesBack(ret *ssa.Return, v ssa.Value) bool {
+	return slices.Contains(traceFlow(v, tracer{returned: v.Type()}), ssa.Instruction(ret))
 }
 
 // ReceiverArg is the argument index of the receiver of a call through an
@@ -62,13 +68,13 @@ type tracer struct {
 	work       []ssa.Value
 	escaped    map[ssa.Instruction]bool
 	argEscapes func(call *ssa.Call, argIdx int) bool
-	escapes    []ssa.Instruction
+	// returned is the type of the traced object if a return is an escape too. The tracer then also follows the results of calls that can be
+	// the object.
+	returned types.Type
+	escapes  []ssa.Instruction
 }
 
-func traceFlow(v ssa.Value, argEscapes func(call *ssa.Call, argIdx int) bool) []ssa.Instruction {
-	t := tracer{
-		argEscapes: argEscapes,
-	}
+func traceFlow(v ssa.Value, t tracer) []ssa.Instruction {
 	t.add(v, taintObject, nil)
 	for {
 		var x ssa.Value
@@ -199,8 +205,12 @@ func (t *tracer) visit(x ssa.Value) {
 				t.add(r, kind, via)
 			}
 		case *ssa.Phi, *ssa.ChangeType, *ssa.Convert, *ssa.MakeInterface,
-			*ssa.ChangeInterface, *ssa.TypeAssert, *ssa.Extract:
+			*ssa.ChangeInterface, *ssa.TypeAssert:
 			t.add(r.(ssa.Value), kind, via)
+		case *ssa.Extract:
+			if _, ofCall := r.Tuple.(*ssa.Call); !ofCall || t.canReturn(r.Type()) {
+				t.add(r, kind, via)
+			}
 
 		// Reads of the contents are followed only for a holder.
 		case *ssa.Field, *ssa.Range, *ssa.Next:
@@ -262,6 +272,13 @@ func (t *tracer) visit(x ssa.Value) {
 			if t.escapesInCallee(r, x) {
 				t.escape(at)
 			}
+			if t.canReturn(r.Type()) {
+				t.add(r, taintHolder, via)
+			}
+		case *ssa.Return:
+			if t.returned != nil && via == nil {
+				t.escape(r)
+			}
 
 		case *ssa.Send:
 			if r.X == x {
@@ -277,6 +294,22 @@ func (t *tracer) visit(x ssa.Value) {
 			t.escape(at)
 		}
 	}
+}
+
+// canReturn reports whether a call with this result type can give back the traced object, also as one of several results.
+func (t *tracer) canReturn(result types.Type) bool {
+	if t.returned == nil {
+		return false
+	}
+	if tuple, ok := result.(*types.Tuple); ok {
+		for v := range tuple.Variables() {
+			if t.canReturn(v.Type()) {
+				return true
+			}
+		}
+		return false
+	}
+	return types.AssignableTo(t.returned, result)
 }
 
 // escapesInCallee reports whether x is the receiver or an argument of call
@@ -515,7 +548,7 @@ func (f *Freshness) isNewObject(v ssa.Value) bool {
 func (f *Freshness) escapesOf(root ssa.Value) []ssa.Instruction {
 	escapes, ok := f.escapes[root]
 	if !ok {
-		escapes = traceFlow(root, nil)
+		escapes = traceFlow(root, tracer{})
 		if f.escapes == nil {
 			f.escapes = make(map[ssa.Value][]ssa.Instruction)
 		}
