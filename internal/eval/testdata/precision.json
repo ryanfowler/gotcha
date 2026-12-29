@@ -1968,16 +1968,14 @@
         "file": "physical/mssql/mssql.go",
         "symbol": "(*MSSQLBackend).List",
         "code": "rows, err := m.statements[\"list\"].Query(likePrefix)",
-        "why": "If Scan fails, the function returns and does not close the result set. The connection stays in use.",
-        "proven": true
+        "why": "If Scan fails, the function returns and does not close the result set. The connection stays in use. The column is the primary key, so it has no NULL for Scan."
       },
       {
         "rule": "resource-leak",
         "file": "physical/mysql/mysql.go",
         "symbol": "(*MySQLBackend).List",
         "code": "rows, err := m.statements[\"list\"].Query(likePrefix)",
-        "why": "If Scan fails, the function returns and does not close the result set. The connection stays in use.",
-        "proven": true
+        "why": "If Scan fails, the function returns and does not close the result set. The connection stays in use. The column is the primary key, so it has no NULL for Scan."
       },
       {
         "rule": "unlocked-access-outlier",
