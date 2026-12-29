@@ -7,14 +7,14 @@ rule is 10% wrong findings on new projects.
 
 ## Summary
 
-- **On new projects, about 1 of 5 default findings is wrong** (20.5%, 95% interval 13% to
-  29%). This is the result for 200 projects that no earlier version had seen. See
+- **On new projects, about 1 of 5 default findings is wrong** (21.7%, 95% interval 14% to
+  31%). This is the result for 150 projects that no earlier version had seen. See
   [Default findings on new projects](#default-findings-on-new-projects).
 - In the reviewed projects, 7 of 307 default findings (2%) are in correct code. These
   projects were used to correct gotcha. Thus this figure shows only that known errors do
   not come back. It says nothing about new code.
-- A `proven` finding is more reliable: 8 of 150 (5%) are wrong on new projects. 7 of the 8
-  are in functions that no code calls.
+- **A `proven` finding is reliable:** 1 of 91 (1%) is wrong on these projects. Of the `likely`
+  findings, 28% are wrong. They stay visible by default for now, by a decision of the user.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
 - The table of rules in [docs/rules.md](docs/rules.md) shows which rules run by default. A default
@@ -36,9 +36,9 @@ rule is 10% wrong findings on new projects.
 | Last independent measurement, benchmark rules (f4f129a6) | 12 of 57 |
 | The same races as a development set, default rules (5e6b1e4a) | 7 of 57 |
 | The same races as a development set, benchmark rules (b062a84e) | 12 of 57 |
-| **Default findings on 200 new projects (0887e108), wrong** | **20.5% (13% to 29%)** |
-| The same projects, `likely` findings that are wrong | 25.2% (15% to 38%) |
-| The same projects, `proven` findings that are wrong | 8 of 150 (5.3%, 2% to 10%) |
+| **Default findings on 150 new projects (26e78d37), wrong** | **21.7% (14% to 31%)** |
+| The same projects, `likely` findings that are wrong | 27.6% (19% to 39%) |
+| The same projects, `proven` findings that are wrong | 1 of 91 (1.1%, 0% to 6%) |
 | Default findings in the reviewed projects, which are known | 307 |
 | Of these, in correct code | 7 |
 | Default findings that are `proven` | 87 |
@@ -91,43 +91,52 @@ Thus about 1 of 4 findings was in correct code at the first run. Each cause then
 correction, and the corrected version reports none of these 19 findings. The last correction (a
 callback can run under a lock) also hides 2 real defects, in vitess and flipt. The last
 31 new projects gave only one finding, and it was in correct code. Thus the
-precision of that version on new projects was not known. The measurement of 2026-12-29 now
-gives it for all default rules together.
+precision of that version on new projects was not known. The measurements of 2026-12-29 now
+give it for all default rules together.
 
 ### Default findings on new projects
 
-On 2026-12-29, version 0887e108 ran with the default rules on 200 projects that no earlier
-version had seen: 160 applications and 40 libraries. The method was fixed before the scan.
-There are 836 findings. Two readers judged 536 of them, and a third reader decided 86,
-most of them because the first two did not agree. A finding is wrong if no real run has the
-described bug.
+On 2026-12-29, version 26e78d37 ran with the default rules on two groups of projects:
 
-| Findings | Judged | Wrong | With weights for all findings |
+- **The known projects:** 200 projects that version 0887e108 examined first. gotcha was corrected
+  with their findings, so their new rate is too good.
+- **The new projects:** 150 projects, selected in the same way, that no version had seen. This is
+  the result that counts.
+
+The rules of the test were fixed before the new projects were scanned. A finding is wrong if no real
+run has the described bug. Two readers judged each finding, and a third reader decided if they did
+not agree. The rates of all findings and of the `likely` ones have weights for the findings that
+nobody judged.
+
+| | Known projects, 0887e108 | Known projects, 26e78d37 | New projects, 26e78d37 |
 | --- | --- | --- | --- |
-| All | 463 | 104 (22%) | 20.5% (13% to 29%) |
-| All, without functions that no code calls | 449 | 90 (20%) | 17.5% (10% to 27%) |
-| `likely` | 365 | 99 (27%) | 25.2% (15% to 38%) |
-| `proven`, a random part | 150 | 8 (5%) | not necessary |
+| Findings, and `proven` ones | 836, 211 | 795, 200 | 405, 91 |
+| All, wrong | 20.5% (13% to 29%) | 15.6% (9% to 24%) | **21.7% (14% to 31%)** |
+| `likely`, wrong | 25.2% | 20.8% | 27.6% |
+| `proven`, wrong | 8 of 150 | 4 of 150 | **1 of 91** |
 
-Another 32% of all findings are real, but have no practical effect. An example is a leak in
-a process that ends.
+A default rule needs at least 20 judged `likely` findings from 5 projects, and at least 5 of them
+must be in the new projects. At most 10% can be wrong, in both groups together and in the new
+projects alone. A wrong `proven` finding is always a bug. 78 rules have a judged `likely` finding.
+The numbers are for both groups together:
 
-A default rule needs at least 20 judged findings on new projects, and at most 10% of them can
-be wrong. The limit was 5% before 2026-12-29. A wrong `proven` finding is always a bug. 61 rules have a
-finding in the 200 projects:
-
-| Result | Rules |
+| Result | Rules, with wrong and judged `likely` findings |
 | --- | --- |
-| Pass | `http-body-leak` (1 of 38 wrong), `request-race` (0 of 24), `resource-leak` (4 of 40) |
-| Fail | `nil-result-use` (9 of 22), `unlocked-field-access` (7 of 20), `use-after-error` (8 of 35), `unchecked-iteration-error` (8 of 40), `nil-error-use` (3 of 22) |
-| Fewer than 20 judged findings | 53 rules. Together, 64 of 222 are wrong (29%) |
+| Pass | `http-body-leak` (1 of 40) |
+| Fail, 20 or more judged | `request-race` (3 of 49), `unchecked-iteration-error` (16 of 40), `nil-result-use` (16 of 39), `atomic-align-32` (7 of 34), `nil-error-use` (5 of 29), `resource-leak` (5 of 23), `unlocked-field-access` (8 of 23), `lost-deferred-error` (8 of 22), `use-after-error` (4 of 21) |
+| Fail, fewer judged, but too many wrong in the new projects | `index-past-check` (8 of 16), `unlocked-access-outlier` (7 of 12), `protected-data` (2 of 11), `fatal-in-handler` (5 of 10), `self-deadlock` (4 of 10), `use-before-error-check` (4 of 10), `write-under-rlock` (8 of 10), `unchecked-commit-error` (2 of 5) |
+| Not known, too few findings | 60 rules. Together, 45 of 203 are wrong (22%) |
 
-A pass is not a proof: the 95% interval of `resource-leak` is 3% to 24%.
+`request-race` is at the limit: 3 of 26 are wrong in the new projects, and it passes with 2.
 
-[HISTORY.md](HISTORY.md) has the causes and the limits of this measurement. The 200
-projects are now known. 150 other projects were selected in the same way, and nobody scanned them.
-Use them one time, to measure all corrections together. Do not use their findings to
-develop a rule before that measurement.
+By these results, a default run would show only the `proven` findings and the `likely` ones of
+`http-body-leak`. On the new projects, this gives 0.71 findings for each project, not 2.76, and 1% of
+them are wrong. But it also hides about 147 real findings, and about 66 real ones without a practical
+effect. The user decided on 2026-12-29 that the `likely` findings stay visible for now. The next work
+is to prove more findings, and to remove wrong ones.
+
+[HISTORY.md](HISTORY.md) has the method and the limits of this measurement. All 350 projects are
+now known. The next measurement needs other projects.
 
 ### First runs on unseen projects
 

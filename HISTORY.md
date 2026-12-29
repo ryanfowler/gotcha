@@ -2356,6 +2356,37 @@ These are the causes of all 109 wrong findings, 5 of which are only in the sampl
   or about opt-in rules. Only 7 of the 171 judged proofs are about races or locks, so it says little about them. The 200 projects are now
   known, so a corrected version needs other projects.
 
+## The last test of the default rules
+
+The corrections after the first measurement needed new projects. 150 projects were selected together with the first 200, in the same random
+order, and nobody scanned them until this test: 120 applications and 30 libraries. Version 26e78d37 has all corrections.
+
+- **Rules of the test.** They were fixed on 2026-12-29, before the scan of the 150 projects: the version, the selection, the meaning of a
+  verdict, and the limits. A rule passes only if at least 20 `likely` findings of at least 5 projects were judged in both groups together, at most
+  10 % of them are wrong, the 150 projects alone do not say the opposite, and they have at least 5 of the findings.
+- **The first 200 projects again.** 42 of the 836 findings went away, and 1 is new. Of the 33 judged ones that went away, 25 are wrong, 4 are real, and
+  4 are real without a practical effect. A finding that stayed kept its verdict. A finding counts as removed only if the correction uses a fact of Go or of a documented
+  library, and nothing of the project.
+- **Findings that are not a loss.** 3 of the 4 lost real findings are in code that only tests use. The user had decided before that a default run does not
+  report such code. For this reason, the 3 findings are neither a loss nor a gain. This rule was added after the result of the 200 projects was known, and before
+  the scan of the 150. It changes no default. The fourth finding is of `archive-path-escape`, which is opt-in now.
+- **The 150 new projects.** 147 have a report. One needed more than 4 GB of memory, and two did not load. There are 405 findings in 80 projects, and
+  91 are `proven`. 354 were judged, with all the proofs. The readers did not see the level of a finding.
+- **Result.** 1 of the 91 proofs is wrong (1.1 %, 0.0 % to 6.0 %). With weights, 21.7 % of all findings are wrong (14.5 % to 31.0 %), and 27.6 % of the
+  `likely` ones. 1 rule passes, 17 fail, and 60 have too few findings. [STATUS.md](STATUS.md) names them.
+- **Rules near the limit.** A new reader judged 48 findings of 11 rules again, without the earlier verdicts. No result changed. One finding decides
+  `request-race`: a fake server that only tests use, and that gets no two requests at the same time. All readers but one call it wrong.
+- **The first group did not show the rate of new code.** After the corrections, 15.6 % of the findings are wrong in the 200 projects, but 21.7 % in the 150. The
+  intervals overlap, so this can also be chance. For the same reason, the test does not show that the rate on new projects is better or worse than the
+  first 20.5 %. The proofs are better: 8 of 150 were wrong before, and 1 of 91 now.
+- **Decision of the user.** By the rules of the test, only the proofs and `http-body-leak` stay visible by default. This hides about 87 wrong findings in the 150
+  projects, but also about 147 real ones. The user decided that `likely` findings stay visible for now. The work is to make more findings
+  `proven`, and to remove wrong ones.
+- **Code that nobody uses.** For an exported function without a caller, the readers used the rule for libraries: other code can call it. The last reader did not do this
+  for packages of an application. With the rule for libraries for these five findings, only `request-race` has a different result.
+- **Limits.** The readers are language models, and nobody ran the projects. The rate of a small group of rules, selected with the same data, is too good. The causes
+  of the wrong findings in the 150 projects were not grouped. All 350 projects are now known, so the next test needs other projects.
+
 ## Functions that no code calls
 
 In the sample of 200 projects, many wrong proofs are in a function that no code calls. gotcha is now silent there, for all rules: the finding
