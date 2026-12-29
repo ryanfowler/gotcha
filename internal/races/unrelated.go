@@ -171,6 +171,9 @@ func (c *checker) starterRacesByName(s *summary, from *spawn, x, y access) (race
 		!y.enter.has(after) && !(c.runsFirst(y.deferred, starter) && c.enterAll(inStarter[1:], after, starter)) {
 		return false, nil
 	}
+	if c.waitsOnEachRun(g, x, y.at) {
+		return false, nil
+	}
 	// Can the goroutine get to x before an event after y?
 	if c.entersWithoutStarter(s, g, x, before, y, after) {
 		return true, starter.named.assumes()
@@ -193,7 +196,7 @@ func (c *checker) othersRaceByName(s *summary, first *spawn, x access, second *s
 	forG := c.hearingByName(s, y, c.spokenAfter(s, second, y.steps, true), nameH, nameG)
 	forH := c.hearingByName(s, x, c.spokenAfter(s, first, x.steps, true), nameG, nameH)
 	forH.named.target = h.at
-	races = c.startsAtOnce(s, g, x, h, y, same, forH) == racy &&
+	races = c.startsAtOnce(s, g, x, h, y, same, forH) == racy && !c.waitsOnEachRun(g, x, h.at) &&
 		c.enterAll(append(inH, outerOf(h)...), relevant(x.release, y), forH) &&
 		c.enterAll(append(inG, outerOf(g)...), relevant(y.release, x), forG)
 	return races, append(forG.named.assumes(), forH.named.assumes()...)

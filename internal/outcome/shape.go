@@ -148,7 +148,7 @@ func variableOf(load *ssa.UnOp) (*ssa.Alloc, bool) {
 // tracked reports whether a way can know the value of variable: it holds one value, and not a struct or an array.
 func tracked(variable *ssa.Alloc) bool {
 	switch variable.Type().Underlying().(*types.Pointer).Elem().Underlying().(type) {
-	case *types.Basic, *types.Pointer, *types.Interface, *types.Slice:
+	case *types.Basic, *types.Pointer, *types.Interface, *types.Slice, *types.Chan:
 		return true
 	}
 	return false

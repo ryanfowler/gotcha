@@ -56,6 +56,13 @@ func wayPhi(fail bool) { var err error; if fail { err = get() }; if err != nil {
 func neverVariable(fail bool) { err := get(); defer func() { _ = err }(); if err != nil { return }; if err != nil { end() } }
 func wayVariable() { err := get(); defer func() { _ = err }(); if err != nil { return }; err = get(); if err != nil { end() } }
 
+func neverOtherChannel(ok bool) {
+	var done chan int; if ok { done = make(chan int) }; go func() { println(<-done) }(); if ok { println(); if done == nil { end() } }
+}
+func wayOtherChannel(ok bool) {
+	var done chan int; set := func() { done = nil }; if ok { done = make(chan int) }; if ok { set(); if done == nil { end() } }
+}
+
 func neverIsNil(err error) { if err == nil && errors.Is(err, io.EOF) { end() } }
 func neverSameIs(err error) { if errors.Is(err, io.EOF) { return }; if errors.Is(err, io.EOF) { end() } }
 func neverIsEqual(err error) { if errors.Is(err, io.EOF) { return }; if err == io.EOF { end() } }
