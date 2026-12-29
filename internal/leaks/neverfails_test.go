@@ -511,6 +511,36 @@ func BadContextOnPath(set bool) *http.Request {
 	return r
 }
 
+func BadContextOnPaths(first, second bool) *http.Request {
+	var ctx context.Context
+	if first {
+		ctx = context.Background()
+	}
+	if second {
+		ctx = context.TODO()
+	}
+	r, err := http.NewRequestWithContext(ctx, "GET", service, nil)
+	if err != nil {
+		log.Println(err)
+	}
+	r.Header.Set("Accept", "text/plain") // want "from NewRequestWithContext is nil"
+	return r
+}
+
+func GoodContextInLoop(ctx context.Context, keys []string) *http.Request {
+	for _, key := range keys {
+		if key != "" {
+			ctx = context.WithValue(ctx, key, true)
+		}
+	}
+	r, err := http.NewRequestWithContext(ctx, "GET", service, nil)
+	if err != nil {
+		log.Println(err)
+	}
+	r.Header.Set("Accept", "text/plain")
+	return r
+}
+
 func BadText() string {
 	u, err := url.Parse("https://example.com/%zz")
 	if err != nil {
