@@ -42,27 +42,30 @@ func (ds *deadlockState) givesOut(owner *types.TypeName) bool {
 	scope := ds.r.pass.Pkg.Scope()
 	for _, name := range scope.Names() {
 		obj := scope.Lookup(name)
-		named, ok := types.Unalias(obj.Type()).(*types.Named)
-		if _, isType := obj.(*types.TypeName); !isType || !ok {
+		if _, isType := obj.(*types.TypeName); !isType {
 			if obj.Exported() && mentions(obj.Type(), owner) {
 				return true
 			}
 			continue
 		}
-		for m := range named.Methods() {
-			if m.Exported() && mentions(m.Type(), owner) {
-				return true
-			}
-		}
-		under := named.Underlying()
-		if fields, ok := under.(*types.Struct); ok {
-			for field := range fields.Fields() {
-				if (field.Exported() || field.Embedded()) && mentions(field.Type(), owner) {
+		if named, ok := obj.Type().(*types.Named); ok {
+			for m := range named.Methods() {
+				if m.Exported() && mentions(m.Type(), owner) {
 					return true
 				}
 			}
-		} else if mentions(under, owner) {
-			return true
+		}
+		under, isStruct := obj.Type().Underlying().(*types.Struct)
+		if !isStruct {
+			if mentions(obj.Type().Underlying(), owner) {
+				return true
+			}
+			continue
+		}
+		for field := range under.Fields() {
+			if (field.Exported() || field.Embedded()) && mentions(field.Type(), owner) {
+				return true
+			}
 		}
 	}
 	for _, fi := range ds.r.locks.Funcs {
@@ -95,42 +98,7 @@ func namedOf(t types.Type) *types.Named {
 	return named
 }
 
-// mentions reports whether t is owner, or has it in an unnamed part, such as the elements of a slice or the results of a function.
+// mentions reports whether t is owner, or has it in a part, such as the elements of a slice or the results of a function.
 func mentions(t types.Type, owner *types.TypeName) bool {
-	switch t := types.Unalias(t).(type) {
-	case *types.Named:
-		if t.Obj() == owner {
-			return true
-		}
-		for arg := range t.TypeArgs().Types() {
-			if mentions(arg, owner) {
-				return true
-			}
-		}
-	case *types.Map:
-		return mentions(t.Key(), owner) || mentions(t.Elem(), owner)
-	case interface{ Elem() types.Type }: // a pointer, a slice, an array, or a channel
-		return mentions(t.Elem(), owner)
-	case *types.Signature:
-		return mentions(t.Params(), owner) || mentions(t.Results(), owner)
-	case *types.Tuple:
-		for v := range t.Variables() {
-			if mentions(v.Type(), owner) {
-				return true
-			}
-		}
-	case *types.Interface:
-		for m := range t.Methods() {
-			if mentions(m.Type(), owner) {
-				return true
-			}
-		}
-	case *types.Struct:
-		for v := range t.Fields() {
-			if mentions(v.Type(), owner) {
-				return true
-			}
-		}
-	}
-	return false
+	return strings.Contains(types.TypeString(t, nil), owner.Pkg().Path()+"."+owner.Name())
 }
