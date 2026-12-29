@@ -1,6 +1,7 @@
 package races_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -813,7 +814,7 @@ func InCallback(t *T) {
 	})
 }
 
-// io.ReadAll reads from the pipe until the goroutine closes it.
+// io.ReadAll reads from the pipe until the goroutine closes it, but the search does not know this.
 func Pipe() error {
 	var err error
 	r, w := io.Pipe()
@@ -822,7 +823,7 @@ func Pipe() error {
 		w.Close()
 	}()
 	io.ReadAll(r)
-	return err
+	return err // want "err is read here and written"
 }
 
 type stepper interface{ Step() }
@@ -940,17 +941,52 @@ func wait(ch chan int, f func()) {
 	}
 }
 
-// TestOrderInLibrary has waits and signals of a different package on an object that the two goroutines use. The first program of each pair
-// has an order, and the second one has a race.
+// TestOrderInLibrary has waits and signals of a different package. They are an order only if they surely have the same object, and if the
+// function surely waits.
 func TestOrderInLibrary(t *testing.T) {
 	t.Parallel()
-	runConfig(t, map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"workers/workers.go": `package workers
 
 import (
-	"io"
+	"context"
 	"sync"
 )
+
+type Event struct{ ch chan struct{} }
+
+func NewEvent() *Event { return &Event{ch: make(chan struct{})} }
+
+func (e *Event) Set()  { close(e.ch) }
+func (e *Event) Wait() { <-e.ch }
+
+func (e *Event) WaitCtx(ctx context.Context) error {
+	select {
+	case <-e.ch:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// WaitOrEnd ignores the error.
+func (e *Event) WaitOrEnd(ctx context.Context) {
+	println()
+	e.WaitCtx(ctx)
+}
+
+// Pool has tokens from the start.
+type Pool struct{ tokens chan int }
+
+func NewPool() *Pool {
+	tokens := make(chan int, 2)
+	tokens <- 1
+	tokens <- 1
+	return &Pool{tokens}
+}
+
+func (p *Pool) Take() { <-p.tokens }
+func (p *Pool) Give() { p.tokens <- 1 }
 
 type Group struct {
 	slots chan struct{}
@@ -1002,27 +1038,23 @@ func (g *Group) Start(works []func()) {
 	}
 }
 
-type reader struct{ from io.Reader }
-
-func (r *reader) Read(b []byte) (int, error) { return r.from.Read(b) }
-
-func Wrap(r io.Reader) io.Reader { return &reader{r} }
-func Both(r, other io.Reader) io.Reader { return &reader{r} }
-
 var paused = make(chan struct{})
 `,
 		"uses/uses.go": `package uses
 
 import (
-	"encoding/json"
+	"context"
 	"io"
 
 	"workers"
 )
 
 type T struct {
-	n int
-	g *workers.Group
+	n       int
+	g       *workers.Group
+	a, b    workers.Group
+	c, d    *workers.Group
+	changed *workers.Group
 }
 
 func use(int) {}
@@ -1065,7 +1097,111 @@ func (t *T) run() {
 
 func (t *T) wait() { t.g.Wait() }
 
+func OtherField(t *T) {
+	go func() {
+		use(t.n)
+		t.a.Give()
+	}()
+	t.b.Wait()
+	t.n = 1 // want "n is written here and read"
+}
+
+func OtherPointer(t *T) {
+	go func() {
+		use(t.n)
+		t.c.Give()
+	}()
+	t.d.Wait()
+	t.n = 1 // want "n is written here and read"
+}
+
+func FieldAndParameter(t *T, other *workers.Group) {
+	go func() {
+		use(t.n)
+		t.g.Give()
+	}()
+	other.Wait()
+	t.n = 1 // want "n is written here and read"
+}
+
+// Two different variables can hold one group.
+func TwoHolders(t *T, g, other *workers.Group) {
+	a, b := &holder{g}, &holder{other}
+	go func() {
+		use(t.n)
+		a.g.Give()
+	}()
+	b.g.Wait()
+	t.n = 1 // want "n is written here and read"
+}
+
+type holder struct{ g *workers.Group }
+
+func SameElement(t *T, gs []workers.Group) {
+	go func() {
+		use(t.n)
+		gs[0].Give()
+	}()
+	gs[0].Wait()
+	t.n = 1
+}
+
+func OtherElement(t *T, gs []workers.Group) {
+	go func() {
+		use(t.n)
+		gs[0].Give()
+	}()
+	gs[1].Wait()
+	t.n = 1 // want "n is written here and read"
+}
+
+func ChangedField(t *T) {
+	go func() {
+		use(t.n)
+		t.changed.Give()
+	}()
+	t.changed.Wait()
+	t.n = 1 // want "n is written here and read"
+}
+
+func (t *T) Change() { t.changed = workers.New() }
+
+func OtherIteration(t *T) {
+	for range 3 {
+		g := workers.New()
+		g.Wait()
+		t.n = 1 // want "n is written here and read"
+		g.Take()
+		go func() {
+			use(t.n)
+			g.Give()
+		}()
+	}
+}
+
+func OwnGroups(t *T) {
+	for range 2 {
+		go func() {
+			g := workers.New()
+			g.Wait()
+			t.n++ // want "n is written by several goroutines"
+			g.Give()
+		}()
+	}
+}
+
 // 2. A goroutine that adds its own work too late.
+
+func TakesLater(t *T) {
+	g := workers.New()
+	go func() {
+		g.Take()
+		use(t.n)
+		g.Give()
+	}()
+	g.Wait()
+	t.n = 1 // want "n is written here and read"
+}
 
 func AddsLater(t *T) {
 	g := workers.New()
@@ -1109,19 +1245,86 @@ func Watch(t *T) {
 	t.n = 1 // want "n is written here and read"
 }
 
-// 4. A pipe that a function gets as an interface.
-
-func Decode(t *T) error {
-	r, w := io.Pipe()
+func Pool(t *T) {
+	p := workers.NewPool()
 	go func() {
 		use(t.n)
-		w.Close()
+		p.Give()
 	}()
-	var v int
-	err := json.NewDecoder(workers.Wrap(r)).Decode(&v)
-	t.n = 1
-	return err
+	p.Take()
+	t.n = 1 // want "n is written here and read"
 }
+
+func SameEvent(t *T) {
+	e := workers.NewEvent()
+	go func() {
+		use(t.n)
+		e.Set()
+	}()
+	e.Wait()
+	t.n = 1
+}
+
+// The second goroutine possibly waits for an other event.
+func PossibleRelay(t *T, e, other *workers.Event) {
+	ready := make(chan bool)
+	go func() {
+		use(t.n)
+		e.Set()
+	}()
+	go func() {
+		other.Wait()
+		ready <- true
+	}()
+	<-ready
+	t.n = 1 // want "n is written here and read"
+}
+
+func ChecksError(ctx context.Context, t *T) error {
+	e := workers.NewEvent()
+	go func() {
+		use(t.n)
+		e.Set()
+	}()
+	if err := e.WaitCtx(ctx); err != nil {
+		return err
+	}
+	t.n = 1
+	return nil
+}
+
+func IgnoresError(ctx context.Context, t *T) {
+	e := workers.NewEvent()
+	go func() {
+		use(t.n)
+		e.Set()
+	}()
+	e.WaitCtx(ctx)
+	t.n = 1 // want "n is written here and read"
+}
+
+func IgnoresErrorInside(ctx context.Context, t *T) {
+	e := workers.NewEvent()
+	go func() {
+		use(t.n)
+		e.Set()
+	}()
+	e.WaitOrEnd(ctx)
+	t.n = 1 // want "n is written here and read"
+}
+
+func OnError(ctx context.Context, t *T) {
+	e := workers.NewEvent()
+	go func() {
+		use(t.n)
+		e.Set()
+	}()
+	if err := e.WaitCtx(ctx); err != nil {
+		t.n = 1 // want "n is written here and read"
+	}
+}
+
+// 4. A pipe that a function gets as an interface. The search does not know this order.
 
 func Copy(t *T) {
 	r, w := io.Pipe()
@@ -1130,7 +1333,7 @@ func Copy(t *T) {
 		w.Close()
 	}()
 	discard(r)
-	t.n = 1
+	t.n = 1 // want "n is written here and read"
 }
 
 func discard(r io.Reader) { io.Copy(io.Discard, r) }
@@ -1144,57 +1347,24 @@ func AfterClose(t *T) {
 	discard(r)
 	t.n = 1 // want "n is written here and read"
 }
-
-// 5. Readers that come from themselves, and many readers.
-
-func Loop(t *T, r io.Reader, n int) {
-	go func() {
-		use(t.n)
-		workers.New().End()
-	}()
-	for range n {
-		r = workers.Both(r, r)
-	}
-	io.Copy(io.Discard, r)
-	t.n = 1 // want "n is written here and read"
-}
-
-func Deep(t *T, r io.Reader) {
-	go func() {
-		use(t.n)
-		workers.New().End()
-	}()
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	r = workers.Both(r, r)
-	io.Copy(io.Discard, r)
-	t.n = 1 // want "n is written here and read"
-}
 `,
-	}, races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true, report.RuleUnrelatedWait: true}}, "uses")
+	})
+	a := diagOnly(races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true, report.RuleUnrelatedWait: true}}))
+	var named []string // the functions for which it is not known if the two calls have the same object
+	for _, f := range analyzertest.Run(t, dir, a, "uses")[0].Result.(*races.Result).Findings {
+		if text := strings.Join(f.Impact.Assumptions, " "); strings.Contains(text, "waits for a call of") {
+			named = append(named, strings.TrimPrefix(f.Func, "uses."))
+			if strings.Contains(text, "waits for the goroutine.") {
+				t.Errorf("%s has two sentences for one call: %s", f.Func, text)
+			}
+		}
+	}
+	slices.Sort(named)
+	want := []string{
+		"ChangedField", "FieldAndParameter", "IgnoresError", "IgnoresErrorInside", "OnError", "OtherIteration", "OwnGroups", "Pool",
+		"TakesLater", "TwoHolders",
+	}
+	if !slices.Equal(named, want) {
+		t.Errorf("the findings that name the two calls are in %v, want %v", named, want)
+	}
 }

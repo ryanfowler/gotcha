@@ -31,7 +31,6 @@ const (
 	trusts // a call into a different package that gets no object, but that is not completely known
 	passes // a channel to a call that the search cannot follow
 	shares // a lock, a group, or an atomic value with a call that the search cannot follow
-	hands  // a parameter with an interface to a call that the search cannot follow
 	// unknown is a call that the search cannot follow. It possibly makes a signal for each wait, or waits for each signal.
 	unknown
 )
@@ -49,23 +48,50 @@ type Signal struct {
 	made made
 	// param is the parameter that is the object, or nil.
 	param *ssa.Parameter
-	// root is the parameter from which fields lead to the object, or nil, and field is the last one of these fields.
-	root  *ssa.Parameter
-	field FieldKey
+	// at is the way to the object, or nil. An operation of the package has it only if the way starts at a parameter.
+	at *object
+	// callee is the function of a different package that makes the operation, or nil.
+	callee *types.Func
 	// given is true for a channel that a call returns, if the search cannot follow the call.
 	given bool
-	// passing is true if the function does not stop for the operation: a goroutine that it starts makes it, or a select with a default.
-	passing bool
+	// stops tells if a return of the function comes after the wait.
+	stops certainty
 }
 
-// farField is the place of an operation in a different package: the field that has the object. All objects of a type have the same field.
-type farField FieldKey
+// certainty tells which returns of a function come after a wait.
+type certainty uint8
 
-// Order is a wait or a signal of a function on an object that it gets, in the form that a different package can use: Field is the field that
-// has the object, and Param is the index of the parameter that leads to it.
+const (
+	noReturn    certainty = iota // the function does not stop: a goroutine that it starts waits, or a select has a default
+	someReturns                  // some returns
+	goodReturns                  // each return that has no error
+	allReturns                   // each return
+)
+
+// object is the way to a channel or a group: the fields and the elements path lead to it from base. field is the last field.
+type object struct {
+	base  ssa.Value
+	path  string
+	field FieldKey
+}
+
+// Order is a wait or a signal of a function on an object that it gets, in the form that a different package can use. Path leads from the
+// parameter Param to the object, and Field is the last field.
 type Order struct {
-	Kind, Param uint8
-	Field       FieldKey
+	Kind, Param, Stops uint8
+	Path               string
+	Field              FieldKey
+}
+
+// Others is what NewOrders must know about the program.
+type Others struct {
+	// Foreign tells if a function of a different package can wait for a goroutine that it gets no object of, and gives its operations on the
+	// objects that it gets.
+	Foreign func(*types.Func) (Wait, []Order)
+	// Stable reports whether the value at an address never changes after the construction of its object.
+	Stable func(addr ssa.Value) bool
+	// Fails reports whether a return statement surely returns an error.
+	Fails func(*ssa.Return) bool
 }
 
 // ended is the place of the signal that ends a context.
@@ -89,8 +115,12 @@ type Signals struct {
 	requests map[ssa.Value]bool
 	// lists tells whether an element of a list of arguments can hold a signal; see canHoldSignal.
 	lists map[*ssa.Alloc]bool
-	// foreign is not nil if the operations of NewOrders count too.
-	foreign func(*types.Func) (Wait, []Order)
+	// others is not nil if the operations of NewOrders count too.
+	others *Others
+	// objects has one pointer for each object, so that two signals are easy to compare.
+	objects map[object]*object
+	// filled is for isFilled.
+	filled map[FieldKey]bool
 }
 
 // NewSignals returns the operations of the package of prog. Only one goroutine can use the result.
@@ -99,11 +129,10 @@ func NewSignals(prog *Program) *Signals {
 }
 
 // NewOrders is NewSignals for the question whether two goroutines possibly have an order. An atomic value and each release of a lock can
-// also order them, although no goroutine waits for the other one. foreign tells if a function of a different package can wait for a goroutine
-// that it gets no object of, and gives the operations on the objects that it gets.
-func NewOrders(prog *Program, foreign func(*types.Func) (Wait, []Order)) *Signals {
+// also order them, although no goroutine waits for the other one.
+func NewOrders(prog *Program, others Others) *Signals {
 	s := NewSignals(prog)
-	s.foreign = foreign
+	s.others, s.objects = &others, make(map[object]*object)
 	return s
 }
 
@@ -137,9 +166,19 @@ func (w Signal) Made() bool { return w.made.object != nil }
 func (w Signal) Known() bool { return w.kind != unknown && w.kind != awaits && w.kind != trusts }
 
 // Far reports whether the operation is in a different package.
-func (w Signal) Far() bool {
-	_, far := w.place.(farField)
-	return far
+func (w Signal) Far() bool { return w.callee != nil }
+
+// Callee returns the function of a different package that makes the operation.
+func (w Signal) Callee() *types.Func { return w.callee }
+
+// Always reports whether each return of the function comes after the wait. If not, OnSuccess reports whether each return without an error
+// does.
+func (w Signal) Always() bool    { return w.stops == allReturns }
+func (w Signal) OnSuccess() bool { return w.stops >= goodReturns }
+
+// AddsFor reports whether w adds work to the group for which wait waits.
+func (w Signal) AddsFor(wait Signal) bool {
+	return w.kind == adds && wait.kind == waits && w.Far() && wait.Far() && w.at.field == wait.at.field
 }
 
 // TakesLock reports whether w takes a lock.
@@ -191,8 +230,8 @@ func (w Signal) private() bool {
 // meets reports whether two operations possibly have the same object.
 func (w Signal) meets(o Signal) bool {
 	switch {
-	case (w.Far() || o.Far()) && w.place != o.place:
-		return false
+	case w.Far() || o.Far():
+		return w.Far() && o.Far() && w.at.field == o.at.field
 	case w.made.object != nil && o.made.object != nil:
 		return w.made == o.made
 	case w.place != nil && o.place != nil:
@@ -216,6 +255,12 @@ func (s *Signals) Of(fn *ssa.Function) []Signal {
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			for _, op := range s.At(instr) {
+				if op.stops > someReturns {
+					op.stops = min(op.stops, s.stopsAt(instr, op))
+				}
+				if op.Far() && isInside(op.at.base, fn) {
+					op.at = s.unique(object{field: op.at.field})
+				}
 				if !slices.Contains(out, op) {
 					out = append(out, op)
 				}
@@ -223,6 +268,39 @@ func (s *Signals) Of(fn *ssa.Function) []Signal {
 		}
 	}
 	s.known[fn] = out
+	return out
+}
+
+// isInside reports whether only fn can have the object that v is or leads to, or gotcha does not know which object it is. The callers of fn
+// then need only its field, and their lists stay short.
+func isInside(v ssa.Value, fn *ssa.Function) bool {
+	_, isVariable := v.(*ssa.Alloc)
+	return v != nil && v.Parent() == fn && !isVariable && !isParameter(v)
+}
+
+// stopsAt returns the certainty of the wait op of instr for the function of instr.
+func (s *Signals) stopsAt(instr ssa.Instruction, op Signal) certainty {
+	if op.stops == goodReturns {
+		return someReturns // the function possibly ignores the error
+	}
+	entry, out := instr.Parent().Blocks[0].Instrs[0], allReturns
+	choice, isSelect := instr.(*ssa.Select)
+	if entry == instr && !isSelect {
+		return allReturns
+	}
+	for _, b := range instr.Parent().Blocks {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || !Reaches(entry, ret, func(at ssa.Instruction) bool { return at == instr && !isSelect }, func(from, to *ssa.BasicBlock) bool {
+			state := SelectedCase(from, to)
+			return isSelect && state != nil && slices.Contains(choice.States, state) && s.object(state.Chan) == op.at
+		}) {
+			continue
+		}
+		if !s.others.Fails(ret) {
+			return someReturns
+		}
+		out = goodReturns
+	}
 	return out
 }
 
@@ -243,7 +321,7 @@ func (s *Signals) At(instr ssa.Instruction) []Signal {
 		known = true
 		out = append(out, s.translate(s.Of(callee), callee, common.Args, call)...)
 	}
-	if load, ok := common.Value.(*ssa.UnOp); ok && s.foreign != nil && callee == nil {
+	if load, ok := common.Value.(*ssa.UnOp); ok && s.others != nil && callee == nil {
 		if _, ok := load.X.(*ssa.Global); ok && s.prog.KnowsCallees(call) { // such as var newTicker = time.NewTicker
 			known = !slices.ContainsFunc(common.Args, s.canHoldSignal)
 			for _, target := range s.prog.Callees(call) {
@@ -252,13 +330,13 @@ func (s *Signals) At(instr ssa.Instruction) []Signal {
 		}
 	}
 	known = known || (callee != nil || common.IsInvoke() && s.ofRequest(common.Value)) && !slices.ContainsFunc(common.Args, s.canHoldSignal)
-	if _, bound := Origin(common.Value).(*ssa.MakeClosure); bound && s.foreign != nil && !s.follows(callee) {
+	if _, bound := Origin(common.Value).(*ssa.MakeClosure); bound && s.others != nil && !s.follows(callee) {
 		known = false // a method value such as mu.Lock has its object inside
 	}
 	for _, arg := range common.Args {
 		if fn := s.functionOf(arg); fn != nil {
 			ops := s.translate(s.Of(fn), fn, nil, call)
-			if s.foreign != nil && !known { // the call possibly never runs fn, and a lock alone gives no order
+			if s.others != nil && !known { // the call possibly never runs fn, and a lock alone gives no order
 				ops = slices.DeleteFunc(slices.Clone(ops), Signal.TakesLock)
 			}
 			out = append(out, ops...)
@@ -268,20 +346,15 @@ func (s *Signals) At(instr ssa.Instruction) []Signal {
 		out = append(out, Signal{kind: locks})
 	}
 	wait := NoWait
-	if s.foreign != nil && !s.follows(callee) {
-		if fn := CalleeOf(common); fn != nil && callee != nil {
+	if s.others != nil && callee != nil && !s.follows(callee) {
+		if fn := CalleeOf(common); fn != nil {
 			var orders []Order
-			wait, orders = s.foreign(fn.Origin())
-			out = append(out, far(orders, common.Args)...)
-		}
-		if !known {
-			for _, arg := range common.Args {
-				out = append(out, s.uses(arg, 6)...)
-			}
+			wait, orders = s.others.Foreign(fn.Origin())
+			out = append(out, s.far(fn, orders, common.Args)...)
 		}
 	}
 	switch {
-	case !known && s.foreign != nil:
+	case !known && s.others != nil:
 		out = append(append(out, passed(common)...), Signal{kind: unknown})
 	case !known:
 		out = append(out, Signal{kind: unknown})
@@ -292,7 +365,7 @@ func (s *Signals) At(instr ssa.Instruction) []Signal {
 	}
 	if _, starts := instr.(*ssa.Go); starts {
 		for i := range out {
-			out[i].passing = true
+			out[i].stops = noReturn
 		}
 	}
 	return out
@@ -303,95 +376,111 @@ func (s *Signals) At(instr ssa.Instruction) []Signal {
 func (s *Signals) Orders(fn *ssa.Function) (out []Order) {
 	ops := s.Of(fn)
 	for _, op := range ops {
-		added := func(o Signal) bool { return o.kind == adds && o.field == op.field }
-		switch op.kind {
-		case sends, receives, waits, finishes:
-			if op.root == nil || op.field == (FieldKey{}) || op.passing && op.kind != sends || op.kind == finishes && slices.ContainsFunc(ops, added) {
-				continue
-			}
-			o := Order{Kind: uint8(op.kind), Param: uint8(slices.Index(fn.Params, op.root)), Field: op.field}
-			if !slices.Contains(out, o) {
-				out = append(out, o)
-			}
+		if op.at == nil {
+			continue
+		}
+		added := func(o Signal) bool { return o.kind == adds && o.at == op.at }
+		param, isParam := op.at.base.(*ssa.Parameter)
+		if !isParam || param.Parent() != fn || op.at.field == (FieldKey{}) || op.stops == noReturn && (op.kind == receives || op.kind == waits) ||
+			op.kind == finishes && slices.ContainsFunc(ops, added) {
+			continue
+		}
+		o := Order{Kind: uint8(op.kind), Param: uint8(slices.Index(fn.Params, param)), Stops: uint8(op.stops), Path: op.at.path, Field: op.at.field}
+		if !slices.Contains(out, o) {
+			out = append(out, o)
 		}
 	}
 	return out
 }
 
-// far returns the operations of a function of a different package that gets args.
-func far(orders []Order, args []ssa.Value) (out []Signal) {
+// far returns the operations orders of the function callee of a different package, which gets args.
+func (s *Signals) far(callee *types.Func, orders []Order, args []ssa.Value) (out []Signal) {
 	for _, o := range orders {
-		op := Signal{kind: signalKind(o.Kind), place: farField(o.Field), field: o.Field}
 		if int(o.Param) < len(args) {
-			op.made.object = madeAt(args[o.Param]).object // without the path, because the function can use a part of it
-			op.root, _ = reach(args[o.Param])
-		}
-		out = append(out, op)
-	}
-	return out
-}
-
-// uses returns the operations that a different package can make on arg through an interface, such as a Read of pipe in
-// json.NewDecoder(pipe).Decode(&v). depth limits the search, because a value in a loop can come from itself.
-func (s *Signals) uses(arg ssa.Value, depth int) (out []Signal) {
-	if depth == 0 {
-		return nil
-	}
-	made := Origin(arg)
-	if result, ok := made.(*ssa.Extract); ok {
-		made = result.Tuple
-	}
-	switch x := made.(type) {
-	case *ssa.Parameter:
-		if types.IsInterface(x.Type()) {
-			out = append(out, Signal{kind: hands, param: x})
-		}
-	case *ssa.ChangeInterface:
-		return s.uses(x.X, depth-1)
-	case *ssa.MakeInterface:
-		if !s.canHold(x.X.Type()) {
-			return nil
-		}
-		out = s.uses(x.X, depth-1)
-		for method := range x.Type().Underlying().(*types.Interface).Methods() {
-			if fn, _, _ := types.LookupFieldOrMethod(x.X.Type(), false, method.Pkg(), method.Name()); fn != nil {
-				_, orders := s.foreign(fn.(*types.Func).Origin())
-				out = append(out, far(orders, []ssa.Value{x.X})...)
-			}
-		}
-	case *ssa.Call:
-		if !s.follows(Declared(x.Call.StaticCallee())) {
-			for _, from := range x.Call.Args {
-				out = append(out, s.uses(from, depth-1)...)
-			}
+			at := s.reach(args[o.Param]).then(object{path: o.Path, field: o.Field})
+			out = append(out, Signal{kind: signalKind(o.Kind), at: s.unique(at), callee: callee, stops: certainty(o.Stops)})
 		}
 	}
 	return out
 }
 
-// reach returns the parameter from which fields lead to v, or nil, and the last one of these fields.
-func reach(v ssa.Value) (root *ssa.Parameter, field FieldKey) {
+// reach returns the way to the object v, or to the address v of an object.
+func (s *Signals) reach(v ssa.Value) (out object) {
 	for range MaxSteps {
-		switch x := Origin(v).(type) {
-		case *ssa.Parameter:
-			return x, field
+		v = Origin(v)
+		out.base = v
+		switch x := v.(type) {
 		case *ssa.FieldAddr:
-			if field == (FieldKey{}) {
-				field, _ = ResolveFieldKey(x)
+			if out.field == (FieldKey{}) {
+				out.field, _ = ResolveFieldKey(x)
 			}
-			v = x.X
+			v, out.path = x.X, "."+strconv.Itoa(x.Field)+out.path
+		case *ssa.IndexAddr:
+			i, ok := x.Index.(*ssa.Const)
+			if !ok {
+				return out
+			}
+			v, out.path = x.X, "["+i.Value.ExactString()+"]"+out.path
 		case *ssa.UnOp:
-			if x.Op != token.MUL {
-				return nil, FieldKey{}
+			if x.Op != token.MUL || !s.others.Stable(x.X) {
+				return out
 			}
-			v = x.X
-		case *ssa.MakeInterface:
-			v = x.X
+			v, out.path = x.X, "*"+out.path
 		default:
-			return nil, FieldKey{}
+			return out
 		}
 	}
-	return nil, FieldKey{}
+	return out
+}
+
+// then returns the way at and then the way inner, which starts at the end of at.
+func (at object) then(inner object) object {
+	at.path += inner.path
+	if inner.field != (FieldKey{}) {
+		at.field = inner.field
+	}
+	return at
+}
+
+func (s *Signals) unique(at object) *object {
+	if s.objects[at] == nil {
+		s.objects[at] = &at
+	}
+	return s.objects[at]
+}
+
+// object returns the way to the object v if it starts at a parameter, or nil.
+func (s *Signals) object(v ssa.Value) *object {
+	if s.others != nil {
+		if at := s.reach(v); isParameter(at.base) {
+			return s.unique(at)
+		}
+	}
+	return nil
+}
+
+func isParameter(v ssa.Value) bool {
+	_, ok := v.(*ssa.Parameter)
+	return ok
+}
+
+// Object returns the way to the object of an operation in a different package, as text that is equal for the same way. calls are the
+// calls and the go statements that lead to the function of the operation, from the outer one to the inner one. base is where the way starts.
+func (s *Signals) Object(op Signal, calls []ssa.Instruction) (base ssa.Value, path string) {
+	at := *op.at
+	for _, instr := range slices.Backward(calls) {
+		call, ok := instr.(ssa.CallInstruction)
+		if !ok {
+			continue
+		}
+		fn := Declared(call.Common().StaticCallee())
+		if param, ok := at.base.(*ssa.Parameter); ok && param.Parent() == fn {
+			if i := slices.Index(fn.Params, param); i < len(call.Common().Args) {
+				at = s.reach(call.Common().Args[i]).then(at)
+			}
+		}
+	}
+	return at.base, at.path
 }
 
 // passed returns the objects that a call gets which the search cannot follow.
@@ -580,19 +669,15 @@ func (s *Signals) translate(ops []Signal, callee *ssa.Function, args []ssa.Value
 	out := slices.Clone(ops)
 	for i, op := range ops {
 		if param := slices.Index(callee.Params, op.param); op.param != nil && param >= 0 && param < len(args) {
-			if op.kind == hands {
-				out = append(out, s.uses(args[param], 6)...)
-			}
 			out[i] = nameSignal(args[param])
-			out[i].kind = op.kind
-			continue
-		}
-		if op.made.object != nil && callee.Parent() == nil {
+			out[i].kind, out[i].at, out[i].stops = op.kind, op.at, op.stops
+		} else if op.made.object != nil && callee.Parent() == nil {
 			out[i].made.call = call
 		}
-		out[i].root = nil
-		if param := slices.Index(callee.Params, op.root); op.root != nil && param >= 0 && param < len(args) {
-			out[i].root, _ = reach(args[param])
+		if op.at != nil {
+			if param := slices.IndexFunc(callee.Params, func(p *ssa.Parameter) bool { return op.at.base == p }); param >= 0 && param < len(args) {
+				out[i].at = s.unique(s.reach(args[param]).then(*op.at))
+			}
 		}
 	}
 	return out
@@ -603,6 +688,10 @@ func (s *Signals) direct(instr ssa.Instruction) (out []Signal, known bool) {
 	add := func(kind signalKind, v ssa.Value) {
 		op := nameSignal(v)
 		op.kind = kind
+		op.at = s.object(v)
+		if kind == waits && s.others != nil {
+			op.stops = allReturns
+		}
 		out = append(out, op)
 	}
 	switch x := instr.(type) {
@@ -615,7 +704,9 @@ func (s *Signals) direct(instr ssa.Instruction) (out []Signal, known bool) {
 	case *ssa.Select:
 		for _, state := range x.States {
 			for _, op := range s.Case(state) {
-				op.passing = !x.Blocking
+				if !x.Blocking {
+					op.stops = noReturn
+				}
 				out = append(out, op)
 			}
 		}
@@ -628,10 +719,10 @@ func (s *Signals) direct(instr ssa.Instruction) (out []Signal, known bool) {
 			return out, true
 		}
 		callee := common.StaticCallee()
-		if s.foreign != nil && (IsNamed(common.Value.Type(), "context", "CancelFunc") || IsNamed(common.Value.Type(), "context", "CancelCauseFunc")) {
+		if s.others != nil && (IsNamed(common.Value.Type(), "context", "CancelFunc") || IsNamed(common.Value.Type(), "context", "CancelCauseFunc")) {
 			return endsContext(), true
 		}
-		if s.foreign != nil && common.IsInvoke() && isContext(common.Value.Type()) && common.Method.Name() == "Err" {
+		if s.others != nil && common.IsInvoke() && isContext(common.Value.Type()) && common.Method.Name() == "Err" {
 			return []Signal{{kind: loads, place: ended}}, true
 		}
 		if callee == nil || len(common.Args) == 0 {
@@ -643,7 +734,7 @@ func (s *Signals) direct(instr ssa.Instruction) (out []Signal, known bool) {
 		case isMutex && op.Acquire:
 			add(locks, common.Args[0])
 		case isMutex:
-			if s.foreign != nil || !takenBefore(x) {
+			if s.others != nil || !takenBefore(x) {
 				add(unlocks, common.Args[0])
 			}
 		case SSAFuncIs(callee, "(*sync.WaitGroup).Wait", "(*golang.org/x/sync/errgroup.Group).Wait"):
@@ -652,13 +743,13 @@ func (s *Signals) direct(instr ssa.Instruction) (out []Signal, known bool) {
 			if n, ok := common.Args[1].(*ssa.Const); !ok || n.Int64() < 0 {
 				add(finishes, common.Args[0])
 			}
-			if s.foreign != nil {
+			if s.others != nil {
 				add(adds, common.Args[0])
 			}
 		case SSAFuncIs(callee, "(*sync.WaitGroup).Done"), StartsOnce(x):
 			add(finishes, common.Args[0])
 			known = !StartsArgument(callee) || s.functionOf(common.Args[len(common.Args)-1]) != nil
-		case s.foreign != nil && callee.Pkg != nil && callee.Pkg.Pkg.Path() == "sync/atomic":
+		case s.others != nil && callee.Pkg != nil && callee.Pkg.Pkg.Path() == "sync/atomic":
 			if !strings.HasPrefix(callee.Name(), "Store") {
 				add(loads, common.Args[0])
 			}
@@ -668,7 +759,7 @@ func (s *Signals) direct(instr ssa.Instruction) (out []Signal, known bool) {
 		default:
 			known = false
 		}
-		if s.foreign != nil && callee.Pkg != nil && callee.Pkg.Pkg.Path() == "golang.org/x/sync/errgroup" {
+		if s.others != nil && callee.Pkg != nil && callee.Pkg.Pkg.Path() == "golang.org/x/sync/errgroup" {
 			out = append(out, endsContext()...)
 		}
 	}
@@ -678,6 +769,7 @@ func (s *Signals) direct(instr ssa.Instruction) (out []Signal, known bool) {
 // Case returns the operations of one case of a select statement.
 func (s *Signals) Case(state *ssa.SelectState) []Signal {
 	op := nameSignal(state.Chan)
+	op.at = s.object(state.Chan)
 	switch {
 	case state.Dir == types.SendOnly:
 		op.kind = sends
@@ -690,8 +782,36 @@ func (s *Signals) Case(state *ssa.SelectState) []Signal {
 	case IsTimerChannel(state.Chan):
 		return nil
 	}
-	op.kind = receives
+	op.kind, op.stops = receives, someReturns
+	if op.at != nil && !s.isFilled(op.at.field) {
+		op.stops = allReturns
+	}
 	return []Signal{op}
+}
+
+// isFilled reports whether the constructor of an object possibly sends into the channel of field, as for a pool of tokens. A receive then
+// does not wait for the send of a different function.
+func (s *Signals) isFilled(field FieldKey) bool {
+	if s.filled == nil {
+		s.filled = make(map[FieldKey]bool)
+		for _, fn := range s.prog.Funcs {
+			AnyInstr(fn, func(instr ssa.Instruction) bool {
+				if store, ok := instr.(*ssa.Store); ok {
+					if at, ok := store.Addr.(*ssa.FieldAddr); ok {
+						if key, ok := ResolveFieldKey(at); ok {
+							ch, isNew := Origin(store.Val).(*ssa.MakeChan)
+							s.filled[key] = s.filled[key] || !isNew || slices.ContainsFunc(*ch.Referrers(), func(ref ssa.Instruction) bool {
+								_, sends := ref.(*ssa.Send)
+								return sends
+							})
+						}
+					}
+				}
+				return false
+			})
+		}
+	}
+	return s.filled[field]
 }
 
 // takenBefore reports whether the function of unlock surely took this lock itself, so that it does not release the lock of another
@@ -723,7 +843,6 @@ func nameSignal(v ssa.Value) Signal {
 	v = Origin(v)
 	op := Signal{made: madeAt(v)}
 	op.param, _ = v.(*ssa.Parameter)
-	op.root, op.field = reach(v)
 	switch x := v.(type) {
 	case *ssa.Global:
 		op.place = x

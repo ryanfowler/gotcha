@@ -2075,9 +2075,13 @@ findings in a new sample are real.
     load test. In the 25 projects that the work used before, 11 of 13 are real.
   - The 5 wrong findings have an order in a different package: a wait group of a library, and an `io.Pipe`.
   - The third version follows such an order. The fact of a function has its waits and signals on the fields of its parameters, so `Give` and
-    `Wait` of a library group have a common object. For an interface argument, only the methods of the interface count. The 5 wrong findings
-    go away, the 34 real ones stay, and 3 new real ones appear. The first trials also counted waits for which the function does not stop, and
-    the end of work that the function adds itself. They lost real findings in tailscale.
+    `Wait` of a library group have a common object. There are three answers. If the object is surely the same and each return comes after the
+    wait, the rule is silent. If the objects are surely different, the call does not count. If not, the finding has an assumption that names
+    the two calls. 4 of the 5 wrong findings go away, the 34 real ones stay, and 3 new real ones appear. The wrong one with the `io.Pipe`
+    stays, because its two halves come from one call and gotcha does not know that they have one object.
+  - Of the 9 findings with the new assumption, 8 are real. Thus the assumption is not a reason to hide a finding.
+  - A first trial compared only the types of the objects. It lost real findings in tailscale. Do not count a wait for which the function does
+    not stop, a wait whose error the caller ignores, or the end of work that the goroutine adds itself.
   - It finds 1 of the 57 races (opentelemetry-go), and 2 of 5 races that the study found in the 25 projects.
 - `goroutine-race` reported a correct program as `proven` if a caller holds a lock until after the write, and the goroutine takes the same
   lock before its access. The release of the caller is not in the function that starts the goroutine. Now the rule asks for each such
