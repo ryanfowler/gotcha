@@ -430,11 +430,11 @@ func (p *Program) IsUnused(fn *ssa.Function) bool {
 	return ok && !obj.Exported() && (obj.Signature().Recv() == nil || !p.calledByInterface(obj.Name()))
 }
 
-// calledByInterface reports whether an interface of the package can have a
-// method with the name.
+// calledByInterface reports whether a call through an interface can run a method of the package that has the name and is not exported. Only
+// the package can make this call, but a different package can convert the object to the interface.
 func (p *Program) calledByInterface(name string) bool {
 	p.scanDynamicTargets()
-	return p.hasTypeParamIface || p.ifaceMethods[name]
+	return p.invokedMethods[name]
 }
 
 // Settled returns the result of cond, if the code of the package gives each variable in it only constants with which cond always has

@@ -489,3 +489,55 @@ func examined(c *config.Config) error {
 		}
 	}
 }
+
+// TestConversionInOtherPackage tests a method that is not exported. The direct call of its package gives only false to it. An interface of
+// the package can also call it, although a different package converts the object to the interface.
+func TestConversionInOtherPackage(t *testing.T) {
+	t.Parallel()
+	forms := map[string]string{
+		"call":       `func Do(r Reader) int { return r.read(true) }`,
+		"value":      `func Do(r Reader) int { read := r.read; return read(true) }`,
+		"expression": `func Do(r Reader) int { read := Reader.read; return read(r, true) }`,
+		"generic":    `func Do[R Reader](r R) int { return r.read(true) }`,
+		"deferred":   `func Do(r Reader) int { defer r.read(true); return 0 }`,
+		"none":       `func Do(r Reader) int { return 0 }`,
+	}
+	files := make(map[string]string)
+	for form, code := range forms {
+		files[form+"/file/file.go"] = `package file
+
+import "os"
+
+type Reader interface{ read(keep bool) int }
+
+type File struct{}
+
+func (f *File) read(keep bool) int {
+	file, err := os.Open("data")
+	if err != nil || keep {
+		return 0
+	}
+	file.Close()
+	return 1
+}
+
+func Read() int { return new(File).read(false) }
+
+` + code + "\n"
+		files[form+"/main.go"] = `package main
+
+import "example.com/demo/` + form + `/file"
+
+func main() { println(file.Read(), file.Do(new(file.File))) }
+`
+	}
+	found := make(map[string]bool)
+	for _, f := range clitest.JSONReportIn(t, clitest.WriteModule(t, files), "--enable=resource-leak", "./...").Findings {
+		found[strings.Split(f.Package, "/")[2]] = true
+	}
+	for form := range forms {
+		if want := form != "none"; found[form] != want {
+			t.Errorf("%s: finding %t, want %t", form, found[form], want)
+		}
+	}
+}
