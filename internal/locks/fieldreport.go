@@ -244,13 +244,16 @@ func (r *runner) reportAfterUnlock(s *structStats, f *fieldStats, a *access, wri
 	if a.touch.Pointee || a.unrelated || len(a.guards) > 0 || len(a.maybe) > 0 || a.touch.Ambiguous && !a.touch.OnlyCallersUnknown() {
 		return false
 	}
+	// A change of the entries of a map does not conflict with a nil comparison.
+	nilOnly := comparesMapWithNil(a)
+	changesField := func(w *access) bool { return !w.touch.Pointee && !(nilOnly && w.touch.Contents) }
 	for _, g := range slices.SortedFunc(maps.Keys(writeLocks), compareGuards) {
 		if g.match(a.touch) != scopeSame {
 			continue
 		}
 		var fieldWrites []*access
 		for _, w := range writeLocks[g] {
-			if !w.touch.Pointee {
+			if changesField(w) {
 				fieldWrites = append(fieldWrites, w)
 			}
 		}
@@ -259,7 +262,7 @@ func (r *runner) reportAfterUnlock(s *structStats, f *fieldStats, a *access, wri
 		}
 		writes := 0
 		for _, o := range f.accesses {
-			if o.counted() && o.touch.Kind == accessWrite && !o.touch.Pointee && g.match(o.touch) != scopeDifferent {
+			if o.counted() && o.touch.Kind == accessWrite && changesField(o) && g.match(o.touch) != scopeDifferent {
 				writes++
 			}
 		}
