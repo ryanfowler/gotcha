@@ -498,6 +498,19 @@ func BadContext() *http.Request {
 	return r
 }
 
+func BadContextOnPath(set bool) *http.Request {
+	var ctx context.Context
+	if set {
+		ctx = context.Background()
+	}
+	r, err := http.NewRequestWithContext(ctx, "GET", service, nil)
+	if err != nil {
+		log.Println(err)
+	}
+	r.Header.Set("Accept", "text/plain") // want "from NewRequestWithContext is nil"
+	return r
+}
+
 func BadText() string {
 	u, err := url.Parse("https://example.com/%zz")
 	if err != nil {

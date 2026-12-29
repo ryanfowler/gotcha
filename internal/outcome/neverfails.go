@@ -318,8 +318,8 @@ func acceptsConstants(call *ssa.CallCommon) bool {
 	var texts []string
 	for _, arg := range call.Args {
 		if basic, ok := arg.Type().Underlying().(*types.Basic); !ok || basic.Info()&types.IsString == 0 {
-			if engine.TypeIs(arg.Type(), "context.Context") && engine.IsNilConst(arg) {
-				return false // http.NewRequestWithContext refuses it
+			if engine.TypeIs(arg.Type(), "context.Context") && possiblyNilHere(arg) {
+				return false
 			}
 			continue // the body or the context of a request
 		}
@@ -330,6 +330,13 @@ func acceptsConstants(call *ssa.CallCommon) bool {
 		texts = append(texts, constant.StringVal(text.Value))
 	}
 	return read(texts) == nil
+}
+
+// possiblyNilHere reports whether the function of the context ctx shows a way on which it is nil: http.NewRequestWithContext then fails.
+// A context from a parameter, a field, or a call is not nil, because the documentation of the package context forbids this.
+func possiblyNilHere(ctx ssa.Value) bool {
+	phi, ok := ctx.(*ssa.Phi)
+	return engine.IsNilConst(ctx) || ok && slices.ContainsFunc(phi.Edges, engine.IsNilConst)
 }
 
 // isNeverFailing reports whether v is a function that never gives an error, or a slice of such functions.

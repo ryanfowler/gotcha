@@ -1108,7 +1108,8 @@ func size(s string) int {
 	return c.n
 }
 `},
-	{name: "parseconstant", rule: report.RuleUseAfterError, code: `
+	// NewRequest never fails for these constant texts.
+	{name: "parseconstant", code: `
 func demo() { fmt.Println(request().Method) }
 
 func request() *http.Request {
@@ -1120,11 +1121,35 @@ func request() *http.Request {
 	return req
 }
 `},
-	{name: "parseearly", rule: report.RuleEarlyUse, code: `
+	{name: "parsegiven", rule: report.RuleUseAfterError, code: `
+func demo() { fmt.Println(request("http://localhost").Method) }
+
+func request(url string) *http.Request {
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		fmt.Println(err)
+	}
+	req.Header.Set("Accept", "text/plain")
+	return req
+}
+`},
+	{name: "parseearly", code: `
 func demo() { request() }
 
 func request() error {
 	req, err := http.NewRequest("GET", "http://localhost", nil)
+	req.Header.Set("Accept", "text/plain")
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	{name: "parseearlygiven", rule: report.RuleEarlyUse, code: `
+func demo() { request("http://localhost") }
+
+func request(url string) error {
+	req, err := http.NewRequest("GET", url, nil)
 	req.Header.Set("Accept", "text/plain")
 	if err != nil {
 		return err
@@ -1178,11 +1203,22 @@ func method() string {
 	return req.Method
 }
 `},
-	{name: "givencontext", rule: report.RuleUseAfterError, code: `
+	{name: "givencontext", code: `
 func demo() { method(context.Background()) }
 
 func method(ctx context.Context) string {
 	req, err := http.NewRequestWithContext(ctx, "GET", "http://localhost", nil)
+	if err != nil {
+		fmt.Println(err)
+	}
+	return req.Method
+}
+`},
+	{name: "givencontextandtext", rule: report.RuleUseAfterError, code: `
+func demo() { method(context.Background(), "http://localhost") }
+
+func method(ctx context.Context, url string) string {
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		fmt.Println(err)
 	}
