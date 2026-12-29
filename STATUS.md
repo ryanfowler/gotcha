@@ -124,7 +124,10 @@ The other opt-in rules are not ready to become defaults:
   code. See the next section.
 - `unrelated-wait-race` has 40 findings in 100 unseen projects, and 7 of them (18%) are
   in correct code. The 95% interval is 7% to 33%, and the limit is 5%. The wrong
-  findings have many different causes. See [HISTORY.md](HISTORY.md).
+  findings have many different causes. A first form for a default reports only the
+  findings that assume nothing about a condition or a value. It failed in 300 other
+  unseen projects: 3 of its 38 findings (8%) are in correct code. The rule stays opt-in
+  until a form passes on new projects. See [HISTORY.md](HISTORY.md).
 - The other rules have too few findings to measure.
 
 #### `lock-order-inversion`

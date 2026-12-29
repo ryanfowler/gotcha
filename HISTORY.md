@@ -2103,6 +2103,12 @@ findings in a new sample are real.
     not come from this goroutine after its access. Eight small programs show it. The signal can come from the starter, a second goroutine,
     the caller, or a context. It can come before the access, or the channel can already contain a value. The variable can get a new channel
     after the start. In a loop with a time limit, the goroutine of an earlier attempt can give the signal.
+  - A first form for a default reports only the findings that assume nothing about a condition or a value. The 111 findings left in the 300
+    projects suggested it, because 23 of them pass and all 23 are real. The filter, the list, the rules for a verdict, and the limit of 5%
+    were then fixed for 300 unseen projects. 290 loaded, 79 of them only in part, and two readers judged each finding. 38 of 104 findings
+    pass, and 3 of the 38 are wrong (8%, 95% interval 2% to 21%). Thus this form failed. The 35 real ones are 33 different defects.
+  - The 3 wrong ones have an order by the end of an `io.Pipe` (kubesphere), an order by a channel in a different package (telepresence), and
+    an access that never runs (crane).
   - It finds 1 of the 57 races (opentelemetry-go), and 2 of 5 races that the study found in the 25 projects.
 - `goroutine-race` reported a correct program as `proven` if a caller holds a lock until after the write, and the goroutine takes the same
   lock before its access. The release of the caller is not in the function that starts the goroutine. Now the rule asks for each such
@@ -2186,6 +2192,11 @@ section is in gotcha.
   hides 8 real findings and no wrong one.
 - Only the findings of `unrelated-wait-race` where the goroutine writes, and its starter reads or writes: 2 of 62 are wrong in the
   sample of 300 projects, but 2 of 9 in the older sample of 60. Thus the difference is not reliable.
+- Only the findings of `unrelated-wait-race` for which gotcha followed all code and found no order, as a default. This was a study of the
+  source, without a trial version. 10 of the 111 findings stay, and 1 of them is wrong. With the bodies of all library functions, 11 stay,
+  1 of them is wrong, and 2 other wrong ones go away. The last 98 need a method of an interface or a function value that gotcha cannot know.
+- A wait counts as an order for `unrelated-wait-race` only if it surely belongs to the goroutine. This is for the known gap about a wait
+  without a condition. In 86 projects, 3 of 19 new findings are real, and none of the 57 races appears.
 - Pairs of runs in place of the statistics about locks: the default rules then find 6 of the 57 races and not 7, and less than half of
   the new findings are real.
 - Lock types of a project, such as a mutex that is a channel, as a protection: no corrected finding in 25 projects, and 2 new wrong ones.
