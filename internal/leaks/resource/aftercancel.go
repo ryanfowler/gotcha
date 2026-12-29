@@ -231,7 +231,7 @@ func isSurelyLate(c *inspect.Checker, fn *ssa.Function, v bound, a inspect.Acqui
 	if _, deferred := cancel.(*ssa.Defer); !deferred && !engine.Dominates(v.call, cancel) {
 		return false
 	}
-	if open, found := c.Outcomes().WayPast(v.call, use, isClosed, a.NothingAfter()); !found || open != nil {
+	if !a.BodyGetsTo(c.Outcomes(), use, isClosed) {
 		return false
 	}
 	if _, returns := use.(*ssa.Return); !returns {
@@ -245,8 +245,7 @@ func isSurelyLate(c *inspect.Checker, fn *ssa.Function, v bound, a inspect.Acqui
 		}
 		got := inspect.Acquired(value)
 		return got.Value != nil && slices.ContainsFunc(followBound(c, got.Value).reads, func(read ssa.Instruction) bool {
-			open, found := c.Outcomes().WayPast(value, read, inspect.Never, got.NothingAfter())
-			return found && open == nil
+			return got.BodyGetsTo(c.Outcomes(), read, inspect.Never)
 		})
 	})
 }

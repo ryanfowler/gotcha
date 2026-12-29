@@ -9,6 +9,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 )
 
 // This file tells how sure it is that the response of a call keeps a connection until the code closes its body.
@@ -45,10 +46,26 @@ func (c *Checker) inspectConnection(a *Acquisition, forCallers bool) (conn conne
 	return conn, known
 }
 
-// GetsBody reports whether the code shows that the HTTP response of a comes over the network, and can have a body.
+// GetsBody reports whether the code shows that the HTTP response of a comes over the network, and that its request is not HEAD.
 func (c *Checker) GetsBody(a Acquisition) bool {
 	a.Assumes = nil
 	return c.InspectConnection(&a) && !slices.Contains(a.Assumes, doubtClient) && !slices.Contains(a.Assumes, doubtMethod)
+}
+
+// BodyGetsTo reports whether a run surely gets from the call of a, which gives an HTTP response with a usual status and a body, to the
+// instruction use, and runs no instruction for which stop is true.
+func (a Acquisition) BodyGetsTo(outcomes *outcome.Results, use ssa.Instruction, stop func(ssa.Instruction) bool) bool {
+	way := outcome.Way{Start: outcome.After(a.Call), Blocked: a.NothingAfter(), Response: a.response()}
+	found := outcome.Walk(outcomes, way, struct{}{}, outcome.Steps[struct{}]{Visit: func(instr ssa.Instruction, _ struct{}) (struct{}, outcome.Verdict) {
+		switch {
+		case instr == use:
+			return struct{}{}, outcome.Occurs
+		case stop(instr):
+			return struct{}{}, outcome.Prevented
+		}
+		return struct{}{}, outcome.Continues
+	}})
+	return found != nil && found.Open == nil && found.Status == ""
 }
 
 // connection is what the code shows about the connection of a response.

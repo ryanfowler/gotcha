@@ -15,6 +15,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/csv"
+	"errors"
 	"io"
 	"io/fs"
 	"net/http"
@@ -86,6 +88,46 @@ func Compress(data []byte) []byte { // proven
 	defer w.Close()
 	w.Write(data)
 	return buf.Bytes()
+}
+
+// The function gives an error with a part of the data.
+func Encode(rows [][]string) (string, error) { // likely
+	var buf bytes.Buffer
+	w := csv.NewWriter(&buf)
+	for _, row := range rows {
+		if err := w.Write(row); err != nil {
+			return buf.String(), err
+		}
+	}
+	w.Flush()
+	return buf.String(), nil
+}
+
+// A response with the status 204 has no body.
+func fetchEmpty(url string) (*http.Response, error) { // likely
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusNoContent {
+		resp.Body.Close()
+		return nil, errors.New(resp.Status)
+	}
+	return resp, nil
+}
+
+func ReadEmpty(url string) ([]byte, error) {
+	resp, err := fetchEmpty(url)
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(resp.Body)
 }
 
 func Save(f *os.File, text string) error { // proven

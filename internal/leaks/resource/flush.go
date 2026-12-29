@@ -330,11 +330,10 @@ func (w *bufferedWriter) earlyRead(outcomes *outcome.Results) (read ssa.Instruct
 				if !engine.Reaches(write, instr, stop, nil) {
 					continue
 				}
-				ends := []ssa.Instruction{instr}
-				if outcomes.GetsToOne(write, ends, stop) {
+				if open, found := outcomes.WayPast(write, instr, stop, w.failed()); found && open == nil {
 					return instr, true
 				}
-				if read == nil && outcomes.HasRun(write, ends, stop, nil) {
+				if read == nil && outcomes.HasRun(write, []ssa.Instruction{instr}, stop, nil) {
 					read = instr
 				}
 			}
@@ -373,19 +372,32 @@ func (w *bufferedWriter) reads(instr ssa.Instruction, buffer ssa.Value) bool {
 // an end, each part of the data leaves the writer when more data comes.
 func (w *bufferedWriter) writesLast(outcomes *outcome.Results) (has, sure bool) {
 	for _, write := range w.writes {
-		var ends []ssa.Instruction
-		engine.AnyInstr(write.Parent(), func(instr ssa.Instruction) bool {
-			if _, ok := instr.(*ssa.Return); ok && instr.Block() != write.Parent().Recover && engine.Reaches(write, instr, inspect.Never, nil) {
-				ends = append(ends, instr)
+		var ends []*ssa.Return
+		for _, b := range write.Parent().Blocks {
+			if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && b != write.Parent().Recover && engine.Reaches(write, ret, inspect.Never, nil) {
+				ends = append(ends, ret)
+				has = has || outcomes.HasRun(write, []ssa.Instruction{ret}, inspect.Never, nil)
 			}
-			return false
-		})
-		if len(ends) > 0 && outcomes.GetsToOne(write, ends, inspect.Never) {
+		}
+		if reached, open := outcomes.WayToReturn(write, ends, inspect.Never, w.failed()); len(reached) > 0 && open == nil {
 			return true, true
 		}
-		has = has || len(ends) > 0 && outcomes.HasRun(write, ends, inspect.Never, nil)
 	}
 	return has, false
+}
+
+// failed returns a function that reports whether a step occurs only after a failure of a write. The function can then give an error and only a
+// part of the data.
+func (w *bufferedWriter) failed() func(from, to *ssa.BasicBlock) bool {
+	var steps []inspect.Edge
+	for _, write := range w.writes {
+		if call, ok := write.(*ssa.Call); ok {
+			if err := inspect.Acquired(call).Err; err != nil {
+				steps = append(steps, inspect.NilCheckEdges(err, false)...)
+			}
+		}
+	}
+	return func(from, to *ssa.BasicBlock) bool { return slices.Contains(steps, inspect.Edge{from, to}) }
 }
 
 func reportNeverEnded(c *inspect.Checker, fn *ssa.Function, w *bufferedWriter) *claim.Finding {
