@@ -15,6 +15,8 @@ type audienceServer struct {
 	n     int
 }
 
+func newAudienceServer() *audienceServer { return &audienceServer{ready: make(chan struct{})} }
+
 func audienceUnknownCall(w io.Writer) int {
 	var wg sync.WaitGroup
 	n := 0
