@@ -43,7 +43,7 @@ func eachNilOnFailure(c *inspect.Checker, check func(c *inspect.Checker, fn *ssa
 				if !ok {
 					continue
 				}
-				if what := nilOnFailure(c, &call.Call); what != "" {
+				if what := nilOnFailure(c, &call.Call); what != "" && !c.Outcomes().NeverFails(&call.Call) {
 					check(c, fn, call, what)
 				}
 			}
