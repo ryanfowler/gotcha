@@ -59,6 +59,9 @@ func checkUseAfterError(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, wh
 		if step.partial && step.match && neverGives[what] == step.target {
 			continue
 		}
+		if step.partial && !step.match && onlyGives[engine.CalleeOf(&call.Call).FullName()] == step.target {
+			continue
+		}
 		// The error is not nil, and an earlier check for the same error had the same result.
 		blocked := func(from, to *ssa.BasicBlock) bool {
 			return slices.Contains(success, inspect.Edge{from, to}) ||
@@ -127,6 +130,15 @@ var neverGives = map[string]string{
 	"result set": "ErrNoRows",
 	fileInfo:     "ErrExist",
 }
+
+// onlyGives has the only error of a function. If the error is not this one, the call did not fail:
+//
+//	cookie, err := r.Cookie("session")
+//	if errors.Is(err, http.ErrNoCookie) {
+//		return ""
+//	}
+//	return cookie.Value
+var onlyGives = map[string]string{"(*net/http.Request).Cookie": "ErrNoCookie"}
 
 // failedSteps returns the steps after which err is, or can be, not nil.
 func failedSteps(err ssa.Value) []failedStep {
