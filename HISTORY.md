@@ -2178,6 +2178,17 @@ Some findings named one return statement, but their proof came from a different 
 the statement, `goroutine-leak` names each of them. An assumption about a race also named a condition for which each result leads to the
 access; now it does not. In 25 projects, no finding, proof, or assumption changed.
 
+## A search with no end
+
+gotcha stopped with a stack overflow on one of 300 projects, with the default rules. The cause is `all = errors.Join(all, err)` in the body
+of a loop over a function, for example `slices.Backward(files)`. The body of such a loop is a function literal, so this line is the only
+assignment of the variable that the code shows. The engine took the call as the one value of the variable. Its argument is the variable
+again, so the search had no end. Now a variable whose only assignment reads the variable has no such value. `address = address + "/" + part`
+in a function literal had the same effect.
+
+- Rejected: a guard in the search for the success of a function. The searches for a text and for a value need the same guard, and the
+  correction in the engine already ends each of them. In 774 generated programs, no search met its own question again.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this

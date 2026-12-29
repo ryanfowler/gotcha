@@ -380,13 +380,66 @@ func freeVarBinding(fv *ssa.FreeVar) (ssa.Value, bool) {
 
 // soleStore returns the only Store that writes the variable cell. It fails
 // if the cell has zero or several stores, including stores made by closures
-// that capture the cell, or if the address of the cell escapes.
+// that capture the cell, or if the address of the cell escapes. It also fails
+// if the store gives the variable a different value each time; see readsItself.
 func soleStore(cell ssa.Value) (*ssa.Store, bool) {
 	var stores []*ssa.Store
-	if !collectStores(cell, &stores) || len(stores) != 1 {
+	if !collectStores(cell, &stores) || len(stores) != 1 || readsItself(stores[0].Val, cell) {
 		return nil, false
 	}
 	return stores[0], true
+}
+
+// readsItself reports whether the code computes v, the value of the only store to the variable cell, from an earlier value of the variable:
+//
+//	var all error
+//	for _, file := range slices.Backward(files) { // the body is a function literal
+//		all = errors.Join(all, file.Close())
+//	}
+//
+// A search that takes v as the value of the variable has no end, because it finds the variable again in v. The value can also come through
+// other variables. A function literal that uses its own variable is always the same function, so it does not count.
+func readsItself(v, cell ssa.Value) bool {
+	seen := make(map[ssa.Value]bool)
+	var reads func(v ssa.Value) bool
+	reads = func(v ssa.Value) bool {
+		if variable, ok := Variable(v); ok {
+			v = variable
+		}
+		if v == cell || seen[v] {
+			return v == cell
+		}
+		seen[v] = true
+		switch x := v.(type) {
+		case *ssa.MakeClosure:
+			return false
+		case *ssa.Alloc:
+			return readsIn(x, reads)
+		case ssa.Instruction:
+			return slices.ContainsFunc(x.Operands(nil), func(operand *ssa.Value) bool { return *operand != nil && reads(*operand) })
+		}
+		return false
+	}
+	return reads(v)
+}
+
+// readsIn reports whether reads is true for a value that the code stores to the variable, the object, or the list at addr, or to a part of it.
+func readsIn(addr ssa.Value, reads func(v ssa.Value) bool) bool {
+	return slices.ContainsFunc(*addr.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.Store:
+			return x.Addr == addr && reads(x.Val)
+		case *ssa.FieldAddr:
+			return readsIn(x, reads)
+		case *ssa.IndexAddr:
+			return x.X == addr && readsIn(x, reads)
+		case *ssa.MakeClosure:
+			fn, ok := x.Fn.(*ssa.Function)
+			i := slices.Index(x.Bindings, addr)
+			return ok && i < len(fn.FreeVars) && readsIn(fn.FreeVars[i], reads)
+		}
+		return false
+	})
 }
 
 // StoreNotNil returns the only Store that gives the variable cell a value that is not nil; see soleStore. A channel that is nil blocks
