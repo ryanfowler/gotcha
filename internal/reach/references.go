@@ -175,7 +175,19 @@ func (p *Program) uncalled(fn string) bool {
 			return !isInit(name) && !p.commands[name]
 		}))
 	}
-	return !p.called[fn]
+	return !p.called[fn] || p.withoutObject(fn)
+}
+
+// withoutObject reports whether fn is a method for a pointer to a type of which no called code makes an object: neither the program nor
+// other modules. Package reflect can make objects of each type that the program converts to an interface.
+func (p *Program) withoutObject(fn string) bool {
+	receiver, isMethod := strings.CutPrefix(fn, "(*")
+	typ, _, _ := strings.Cut(receiver, ")")
+	pkg := packageOf(typ)
+	if !isMethod || strings.Contains(typ, "[") || !p.whole || !p.pkgs[pkg] || p.importable(pkg) || p.Unread.names(typ) || len(p.exposed[typ]) > 0 {
+		return false
+	}
+	return !slices.ContainsFunc(p.makes[typ], func(m making) bool { return m.Func == "" || isInit(m.Func) || p.commands[m.Func] || p.called[m.Func] })
 }
 
 // importable reports whether other modules can import the package pkg, or a program can load it as a plugin: a package main without the

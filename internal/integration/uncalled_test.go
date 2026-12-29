@@ -12,7 +12,8 @@ import (
 )
 
 // uncalledProgram is a program with the same defect in many functions, whose text is BUG. The name of each function tells who can call it:
-// "no" is for no code, "unboxed" is for no code, but other code names the type, and "test" is for code in tests only.
+// "no" is for no code, "unboxed" is for no code, but other code names the type, "unmade" is for a method of a type without objects, and "test"
+// is for code in tests only.
 var uncalledProgram = map[string]string{
 	"internal/lib/lib.go": `package lib
 
@@ -126,6 +127,65 @@ type Alias struct{}
 
 func (Alias) OfAlias() { BUG }
 
+type Unmade struct{ n int }
+
+func (x *Unmade) UnmadeInCalledCode() { BUG }
+
+func NoMaker() *Unmade { return &Unmade{} }
+
+type Holder struct {
+	Unmade    *Unmade
+	Decoded   *Decoded
+	Prototype *Prototype
+	Made      *Made
+	OtherFile *OtherFile
+	Argument  *Argument
+}
+
+type Decoded struct{}
+
+func (*Decoded) InDecoded() { BUG }
+
+type Prototype struct{}
+
+func (*Prototype) InPrototype() { BUG }
+
+type Made struct{}
+
+func (*Made) MadeByGeneric() { BUG }
+
+func Make[T any]() *T { return new(T) }
+
+type OtherFile struct{}
+
+func (*OtherFile) MadeInOtherFile() { BUG }
+
+type Argument struct{}
+
+func (*Argument) MadeInList() { BUG }
+
+type Old struct{ n int }
+
+type Converted Old
+
+func (x *Converted) AfterConversion() { BUG }
+
+type Zero struct{}
+
+func (*Zero) InLocalVariable() { BUG }
+
+type Inner struct{}
+
+func (*Inner) InStruct() { BUG }
+
+var Global Outer
+
+type Outer struct{ In Inner2 }
+
+type Inner2 struct{}
+
+func (*Inner2) InGlobal() { BUG }
+
 type Seq struct{}
 
 func (Seq) All(yield func(int) bool) { inRange(); yield(1) }
@@ -183,6 +243,8 @@ type box struct{ F lib.Field }
 
 func NoCallOfMain() { BUG }
 
+func register(prototype interface{ InPrototype() }) {}
+
 func generic[T interface{ InGeneric() }](x T) { x.InGeneric() }
 
 func main() {
@@ -200,11 +262,30 @@ func main() {
 	lib.Do(lib.Boxed{})
 	template.Must(template.New("").Parse("{{.Part.Template}}")).Execute(os.Stdout, x)
 	json.Unmarshal(nil, new(box))
+	var decoded struct{ Holder *struct{ Decoded *lib.Decoded } }
+	json.Unmarshal(nil, &decoded)
+	var h lib.Holder
+	h.Unmade.UnmadeInCalledCode()
+	h.Decoded.InDecoded()
+	register((*lib.Prototype)(nil))
+	h.Prototype.InPrototype()
+	maker := lib.Make[lib.Made]
+	h.Made = maker()
+	h.Made.MadeByGeneric()
+	h.OtherFile.MadeInOtherFile()
+	h.Argument = &make([]lib.Argument, 1)[0]
+	h.Argument.MadeInList()
+	(*lib.Converted)(new(lib.Old)).AfterConversion()
+	var zero lib.Zero
+	zero.InLocalVariable()
+	outer := struct{ In lib.Inner }{}
+	outer.In.InStruct()
+	lib.Global.In.InGlobal()
 	for range (lib.Seq{}).All {
 	}
 }
 `,
-	"main_windows.go": "package main\n\nimport \"example.com/demo/internal/lib\"\n\nfunc init() { lib.OtherSystem(); noCall() }\n\nfunc noCall() {}\n",
+	"main_windows.go": "package main\n\nimport \"example.com/demo/internal/lib\"\n\nfunc init() { lib.OtherSystem(); noCall(); _ = lib.OtherFile{} }\n\nfunc noCall() {}\n",
 	"tool.go": `//go:build ignore
 
 package main
@@ -233,9 +314,9 @@ func TestUncalled(t *testing.T) {
 		dir  string   // the directory that gotcha reads
 		dead []string // the start of the names of the functions that no code calls
 	}{
-		{"the program", []string{"./..."}, "", []string{"no", "unboxed", "test"}},
+		{"the program", []string{"./..."}, "", []string{"no", "unboxed", "unmade", "test"}},
 		{"one package", []string{"./internal/lib"}, "internal/lib/", []string{"no", "test"}},
-		{"with tests", []string{"--include-tests", "./..."}, "", []string{"no", "unboxed"}},
+		{"with tests", []string{"--include-tests", "./..."}, "", []string{"no", "unboxed", "unmade"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -304,6 +304,10 @@ func (s *instances) function(fn *ssa.Function) {
 				if ok && !from.Empty() && types.IsInterface(x.AssertedType) {
 					s.exposeAll(x.X.Type(), nameOf(x.AssertedType))
 				}
+			case *ssa.ChangeType, *ssa.Convert: // the object had a different type before
+				if ptr, ok := x.(ssa.Value).Type().Underlying().(*types.Pointer); ok {
+					s.add(ptr.Elem(), claim.FuncID(fn), true)
+				}
 			case ssa.CallInstruction:
 				s.call(x.Common().StaticCallee(), fn)
 			}
