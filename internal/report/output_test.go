@@ -290,6 +290,28 @@ func TestSARIFEmpty(t *testing.T) {
 	if !strings.Contains(buf.String(), `"results": []`) {
 		t.Errorf("want an empty results list, got:\n%s", buf.String())
 	}
+	if strings.Contains(buf.String(), "invocations") {
+		t.Errorf("no package is missing, got:\n%s", buf.String())
+	}
+}
+
+// A log without the results of a package says that the run failed, and why.
+func TestSARIFMissing(t *testing.T) {
+	rep := NewReport(nil, nil, "")
+	rep.Missing = []MissingPackage{{Package: "example.com/a", Error: "a.go:1:1: undefined: x"}}
+	var buf bytes.Buffer
+	if err := rep.With(nil, nil).WriteSARIF(&buf, "1.2.3", ""); err != nil {
+		t.Fatal(err)
+	}
+	const want = `"invocations":[{"executionSuccessful":false,"toolExecutionNotifications":[{"level":"error",` +
+		`"message":{"text":"gotcha did not analyze the package example.com/a: a.go:1:1: undefined: x"}}]}]`
+	var log bytes.Buffer
+	if err := json.Compact(&log, buf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(log.String(), want) {
+		t.Errorf("got:\n%s\nwant %s", log.String(), want)
+	}
 }
 
 // TestSARIFColumns checks that columns count UTF-16 code units, not

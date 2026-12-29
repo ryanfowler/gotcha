@@ -260,7 +260,7 @@ func check(ctx context.Context, workDir string, args []string, stdout, stderr io
 			}
 		}
 	}
-	rep := report.NewReport(findings, all.LockMatrices, all.Root)
+	rep := all.With(findings, all.LockMatrices)
 	// The UI data shows the state before a new baseline accepts it.
 	if *uiData != "" {
 		if err := writeFile(resolvePath(workDir, *uiData), rep.WriteJSON); err != nil {
@@ -276,7 +276,7 @@ func check(ctx context.Context, workDir string, args []string, stdout, stderr io
 		con.infof("wrote %s to the baseline %s", report.Plural(len(all.Findings), "finding"), *writeBaseline)
 		findings = nil // all of them are accepted now
 		pretty.Accepted, pretty.Filtered, pretty.Unsure = len(all.Findings), 0, 0
-		rep = report.NewReport(nil, nil, all.Root)
+		rep = all.With(nil, nil)
 	}
 
 	var write func(io.Writer) error
@@ -305,7 +305,7 @@ func check(ctx context.Context, workDir string, args []string, stdout, stderr io
 		}
 	case "json":
 		// The matrices are large and belong to the UI data.
-		write = report.NewReport(findings, nil, all.Root).WriteJSON
+		write = all.With(findings, nil).WriteJSON
 	case "sarif":
 		write = func(w io.Writer) error { return rep.WriteSARIF(w, version(), repositoryRoot(all.Root)) }
 	}

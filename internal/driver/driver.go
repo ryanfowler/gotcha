@@ -102,12 +102,17 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(l.bad)+len(res.broken) > 0 {
+	missing := slices.Concat(l.bad, res.missing)
+	if len(missing) > 0 {
 		msgs := res.errors
 		if text := loadErrors(l.all); text != "" {
 			msgs = append([]string{text}, msgs...)
 		}
-		broken = fmt.Errorf("packages with errors: %s\n%s", strings.Join(slices.Concat(l.bad, res.broken), ", "), strings.Join(msgs, "\n"))
+		var names []string
+		for _, m := range missing {
+			names = append(names, m.Package)
+		}
+		broken = fmt.Errorf("packages with errors: %s\n%s", strings.Join(names, ", "), strings.Join(msgs, "\n"))
 		if res.packages == 0 {
 			return nil, broken, nil
 		}
@@ -124,6 +129,7 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 		return cmp.Or(cmp.Compare(a.Package, b.Package), cmp.Compare(a.Struct, b.Struct))
 	})
 	rep = report.NewReport(report.Prepare(settled), matrices, sourceRoot(l.all, o.Dir))
+	rep.Missing = missing
 	rep.Unsupported = unsupported
 	rep.Packages = res.packages
 	return rep, broken, nil
@@ -160,11 +166,11 @@ func (r *run) settle(ctx context.Context, s *suite.Suite, hasAll bool) (settled 
 	}
 }
 
-// results has the results of the packages without errors, and the names and the
-// errors of the others: the roots with an error, and each package with a defect.
-// An error of a dependency is there only one time.
+// results has the results of the packages without errors, and the others: the roots
+// with an error, and each package with a defect. In errors, an error of a dependency
+// is there only one time, and a defect has its stack.
 type results struct {
-	broken    []string
+	missing   []report.MissingPackage
 	errors    []string
 	packages  int
 	findings  []claim.Finding
@@ -211,22 +217,25 @@ func (r *run) doubt(settled []report.Finding) {
 }
 
 func (r *run) results() (res results) {
-	fail := func(n *pkgNode, err error) {
-		res.broken = append(res.broken, n.pkg.ID)
-		if text := err.Error(); !slices.Contains(res.errors, text) {
+	fail := func(n *pkgNode, reason, text string) {
+		res.missing = append(res.missing, report.MissingPackage{Package: n.pkg.ID, Error: reason})
+		if !slices.Contains(res.errors, text) {
 			res.errors = append(res.errors, text)
 		}
 	}
 	for _, n := range r.all {
 		if n.defect != nil {
-			fail(n, n.defect)
+			// The stack after the first line is different in each run.
+			text := n.defect.Error()
+			reason, _, _ := strings.Cut(text, "\n")
+			fail(n, reason, text)
 		}
 	}
-	slices.Sort(res.broken)
+	slices.SortFunc(res.missing, func(a, b report.MissingPackage) int { return cmp.Compare(a.Package, b.Package) })
 	slices.Sort(res.errors)
 	for _, n := range r.roots {
 		if n.pkgErr != nil {
-			fail(n, n.pkgErr)
+			fail(n, n.pkgErr.Error(), n.pkgErr.Error())
 			continue
 		} else if n.defect != nil {
 			continue

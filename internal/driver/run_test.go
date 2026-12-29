@@ -410,6 +410,7 @@ func TestInternalError(t *testing.T) {
 			s.Analyzers = append(slices.Clone(s.Analyzers), defect)
 			s.DepAnalyzers = append(slices.Clone(s.DepAnalyzers), defect)
 			cache := t.TempDir()
+			var missing []report.MissingPackage
 			for _, name := range []string{"first run", "run with the cache"} {
 				rep, broken, err := Run(t.Context(), s, tc.patterns, Options{Jobs: 4, CacheDir: cache})
 				if err != nil || broken == nil {
@@ -421,6 +422,16 @@ func TestInternalError(t *testing.T) {
 				}
 				if strings.Count(text, "internal error of gotcha in the package "+bad+": ") != 1 || !strings.Contains(text, "defect") {
 					t.Errorf("%s: want one internal error, got %q", name, text)
+				}
+				// The report has the error without the stack, which is different in each run.
+				if m := rep.Missing; len(m) != 1 || m[0].Package != bad || !strings.Contains(text, "\n"+m[0].Error) || strings.Contains(m[0].Error, "\n") {
+					t.Errorf("%s: missing packages %q, want %s", name, m, bad)
+				}
+				if missing == nil {
+					missing = rep.Missing
+				}
+				if !slices.Equal(rep.Missing, missing) {
+					t.Errorf("%s: missing packages %q, want those of the first run %q", name, rep.Missing, missing)
 				}
 				var got []string
 				for _, f := range rep.Findings {
@@ -478,6 +489,9 @@ func TestWorkLimit(t *testing.T) {
 				text := broken.Error()
 				if !strings.HasPrefix(text, want) || !strings.Contains(text, "in the function example.com/m/bad.F.") {
 					t.Errorf("%s: %q, want the limit", name, text)
+				}
+				if m := rep.Missing; len(m) != 1 || text != "packages with errors: "+m[0].Package+"\n"+m[0].Error {
+					t.Errorf("%s: missing packages %q, want the error %q", name, m, text)
 				}
 				if first == "" {
 					first = text
@@ -582,7 +596,7 @@ func TestInternalErrorInSecondAnalysis(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if res := r.results(); !slices.Equal(res.broken, []string{"example.com/m/app"}) || res.packages != 1 || len(res.findings) != 0 {
+	if res := r.results(); len(res.missing) != 1 || res.missing[0].Package != "example.com/m/app" || res.packages != 1 || len(res.findings) != 0 {
 		t.Errorf("want only the results of dep, got %+v", res)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -595,6 +596,9 @@ func TestBrokenPackage(t *testing.T) {
 	clitest.Module(t, map[string]string{
 		"demo.go":       demo,
 		"broken/bad.go": "package broken\n\nfunc F() int { return undefined }\n",
+		"user/user.go":  "package user\n\nimport \"example.com/demo/broken\"\n\nvar X = broken.F()\n",
+		"load/load.go":  "package load\n\nimport _ \"example.com/demo/none\"\n",
+		"top/top.go":    "package top\n\nimport _ \"example.com/demo/load\"\n",
 	})
 	status, out, errOut := clitest.Run(t, "--cache=false", "--format=text", "./...")
 	if status != cli.ExitError || !strings.Contains(out, "unlocked-field-access") {
@@ -602,6 +606,32 @@ func TestBrokenPackage(t *testing.T) {
 	}
 	if !strings.Contains(errOut, "not complete") || !strings.Contains(errOut, "example.com/demo/broken") {
 		t.Errorf("want an error that names the package, got %q", errOut)
+	}
+	// The JSON output names each package that is missing, also an importer, with the cause.
+	_, out, _ = clitest.Run(t, "--format=json", "./...")
+	var rep report.Report
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, m := range rep.Missing {
+		got = append(got, m.Package)
+		want := "undefined: undefined"
+		if m.Package == "example.com/demo/load" || m.Package == "example.com/demo/top" {
+			want = "example.com/demo/none"
+		}
+		if !strings.Contains(m.Error, want) || !strings.Contains(errOut, m.Error) {
+			t.Errorf("the error of %s is %q, want %q and a text of stderr", m.Package, m.Error, want)
+		}
+	}
+	if want := []string{"example.com/demo/load", "example.com/demo/top", "example.com/demo/broken", "example.com/demo/user"}; !slices.Equal(got, want) {
+		t.Errorf("missing packages %q, want %q", got, want)
+	}
+	if _, again, _ := clitest.Run(t, "--format=json", "./..."); again != out {
+		t.Errorf("the run with the cache gives\n%s\nwant\n%s", again, out)
+	}
+	if _, out, _ = clitest.Run(t, "--format=json", "."); strings.Contains(out, "missingPackages") {
+		t.Errorf("no package is missing, got:\n%s", out)
 	}
 }
 

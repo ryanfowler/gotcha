@@ -309,6 +309,14 @@ prints the error. A finding in a package that imports this package is then
 (`--fix` and `--write-baseline` require an analysis of
 all packages.)
 
+The JSON output, the exported UI data, and the SARIF output then also name the
+missing packages. A complete report does not have these fields:
+
+- JSON has the list `missingPackages`. Each entry has the `package` and the
+  `error`. The error can come from a dependency of the package.
+- SARIF has `invocations`, with `executionSuccessful` set to `false` and one
+  entry in `toolExecutionNotifications` for each package.
+
 ## License
 
 `gotcha` is licensed under the [Apache License 2.0](LICENSE).
