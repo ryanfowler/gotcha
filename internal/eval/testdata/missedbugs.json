@@ -1,0 +1,1461 @@
+[
+ {
+  "repo": "Dynatrace/dtctl",
+  "commit": "f4b4ab515e438457a058213029f24f9dc6f49530",
+  "parent": "552dcf0184bf5140b10e62de3061d16f9a875c88",
+  "class": "goroutine-leak",
+  "why": "A second callback request sends a second result to a channel that is read only once, so the handler goroutine blocks forever.",
+  "at": [
+   "pkg/auth/oauth_flow.go:624"
+  ],
+  "half": "development",
+  "miss": "no-rule",
+  "reason": "No rule examines a send on a channel that is in a field. CheckGoroutineLeaks looks only at ssa.MakeChan channels that are local to the function. The handler can send more often than the capacity (1) and the one receive."
+ },
+ {
+  "repo": "simonepelosi/vibez",
+  "commit": "723309f6145ad5f54e47810c059b1a31caa6ec9d",
+  "parent": "4de118a44d35e96a09b84cbe25559595d3b13d24",
+  "class": "lock",
+  "why": "The event loop itself calls Program.Send, which waits for the event loop, so the program stops.",
+  "at": [
+   "cmd/browserless_flow.go:140"
+  ],
+  "half": "closed",
+  "third_party": true,
+  "not_loaded": true
+ },
+ {
+  "repo": "charmbracelet/bubbletea",
+  "commit": "44f17fa1c0d9bf4a20d5bc89640d2ebe7a7f3a8b",
+  "parent": "444e04bbb30f700e3d5d2d7323b5e60b7a2b78c5",
+  "class": "lock",
+  "why": "stop and kill send on done while they hold the mutex; the receiver goroutine can wait for the same mutex in flush.",
+  "at": [
+   "standard_renderer.go:99"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "criyle/go-sandbox",
+  "commit": "701fed8d1c4390025561c0bfdd511bcf15067c22",
+  "parent": "ca60fcad98a57077bd8f5f4651e6518f9ecf237a",
+  "class": "lock",
+  "why": "RawSyscall makes a read that blocks, and the scheduler does not know this, so all goroutines can stop.",
+  "at": [
+   "pkg/forkexec/fork_linux.go:90"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "piraeusdatastore/piraeus-operator",
+  "commit": "91cfc74a28d3071561c9c1a41dd226573b990bc0",
+  "parent": "91f5ac3fffdf835aaf1cea34c08b380c2482a447",
+  "class": "lock",
+  "why": "The goroutines send on an unbuffered channel before Done, and the receiver starts only after wg.Wait.",
+  "at": [
+   "pkg/controller/linstorsatelliteset/linstorsatelliteset_controller.go:444"
+  ],
+  "half": "development",
+  "found": "wait-before-receive",
+  "found_default": "wait-before-receive"
+ },
+ {
+  "repo": "folbricht/desync",
+  "commit": "0e2fa367ba314b19fb1b7e83b6e98d9a7502715a",
+  "parent": "f2a033fe44ee3761e81817f5aa1a94db656b1570",
+  "class": "lock",
+  "why": "The return for an invalid seed does not release the read lock.",
+  "at": [
+   "fileseed.go:45"
+  ],
+  "half": "closed",
+  "found": "missing-unlock",
+  "found_default": "missing-unlock"
+ },
+ {
+  "repo": "haloydev/haloy",
+  "commit": "0daca3273fb483f679841456230e082728714b38",
+  "parent": "b8d68498cd97d7275385573fe44e8fb2f0776a18",
+  "class": "lock",
+  "why": "signalDone sends on an unbuffered channel while it holds the mutex; the only receiver can wait for the same mutex.",
+  "at": [
+   "internal/haloyd/app_debouncer.go:88"
+  ],
+  "half": "development",
+  "miss": "no-rule",
+  "reason": "No rule for a channel send with a lock held, when the receiver needs the same lock. wait-with-lock knows only a wait for the end of a goroutine."
+ },
+ {
+  "repo": "SagerNet/sing-tun",
+  "commit": "4eb3ee19c87f7d5062ee62c901404a97bb7067dd",
+  "parent": "a833c8fd2b60ba27f2cfff0a42d6844c0bd3df71",
+  "class": "lock",
+  "why": "The callback JudgeFlow runs with the read lock held, and it can wait for a close that needs the write lock.",
+  "at": [
+   "flow_dispatch.go:222"
+  ],
+  "half": "development",
+  "outside": true,
+  "miss": "outside",
+  "reason": "A callback of the user runs with a lock held. Only the user knows if the callback needs the lock."
+ },
+ {
+  "repo": "failsafe-go/failsafe-go",
+  "commit": "d1f1d81889f0f147d5a90fb9db5426b6633ff793",
+  "parent": "17758c2c983f14a24c791789e9bb86d4b4834fd5",
+  "class": "lock",
+  "why": "The listener of the user runs with the mutex held, so a listener that calls the breaker blocks forever.",
+  "at": [
+   "circuitbreaker/circuitbreaker.go:329"
+  ],
+  "half": "development",
+  "outside": true,
+  "miss": "outside",
+  "reason": "A listener of the user runs with a lock held. Only the user knows if the listener needs the lock."
+ },
+ {
+  "repo": "higress-group/higress",
+  "commit": "5e2d62406bae96357f65913a608764834737d364",
+  "parent": "39cab9d724b301cd07650eb9be02539ce346bd9a",
+  "class": "lock",
+  "why": "The goroutine returns from the wait loop without Unlock.",
+  "at": [
+   "registry/nacos/address/address_discovery.go:117"
+  ],
+  "half": "closed",
+  "not_loaded": true
+ },
+ {
+  "repo": "veil-net/conflux",
+  "commit": "cedec205d97321e824ef59734c726ca8e473735c",
+  "parent": "28636e4ec3b68543d4d989bf4167fa9f66f88891",
+  "class": "lock",
+  "why": "StartVeilNet holds the mutex and calls StopVeilNet, which takes the same mutex.",
+  "at": [
+   "cli/conflux_linux.go:236"
+  ],
+  "half": "development",
+  "not_loaded": true,
+  "reason": "The project needs a module that is not public."
+ },
+ {
+  "repo": "micro/go-micro",
+  "commit": "dca3a3b5535c5752bd2507501d07737b2403b4c8",
+  "parent": "4154ed6a804b1599e6df66c3d2f5d9a2c38c2a6e",
+  "class": "lock",
+  "why": "The return for a closed client does not release the mutex.",
+  "at": [
+   "transport/http_transport.go:144"
+  ],
+  "half": "development",
+  "miss": "silent-rule",
+  "reason": "missing-unlock: checkMissingUnlocks (internal/locks/missingunlock.go:372) ignores an exported or embedded lock in an exported function that has results. The unexported and the no-result forms are reported as proven."
+ },
+ {
+  "repo": "transferia/transferia",
+  "commit": "0be8eba8cc3332e009e0b52ed2092981b768b59f",
+  "parent": "f83b785667c62a91c96f6d5a95eeeec32461b401",
+  "class": "lock",
+  "why": "FinishUpload sends on an unbuffered channel before it cancels the context; the writer waits for this cancel and thus never receives.",
+  "at": [
+   "pkg/providers/s3/sink/snapshot_writer.go:71"
+  ],
+  "half": "closed",
+  "not_loaded": true
+ },
+ {
+  "repo": "crossplane/crossplane",
+  "commit": "962e11846903ec73f1bc0a76bb5763a68437f167",
+  "parent": "c103f2187f3850928891cda6afc5bd9776b448cd",
+  "class": "lock",
+  "why": "The error path unlocks a mutex that a deferred call unlocks again, and the program stops.",
+  "at": [
+   "internal/engine/engine.go:261"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "project-copacetic/copacetic",
+  "commit": "da17cae8e1c7d39c341bfb83988af3c75bb959be",
+  "parent": "56965c56eebe402a36193e14004cf72bad2ec58a",
+  "class": "lock",
+  "why": "The build goroutine returns an error without a close of the pipe, so the goroutine that reads the progress waits forever and Wait does not end.",
+  "at": [
+   "pkg/patch/single.go:210"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "gofiber/recipes",
+  "commit": "4caff92cd778fd22b61f88dfa7e373cac30fe712",
+  "parent": "05c5ad7419bb9e42a75fb0e46f74084097498e38",
+  "class": "lock",
+  "why": "The hub goroutine sends on an unbuffered channel that only the hub goroutine itself receives.",
+  "at": [
+   "websocket-chat/main.go:33"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "quic-go/webtransport-go",
+  "commit": "b6fc35609c4fa785f67f7631a96ca6e956a11d05",
+  "parent": "f4faeae87ca9abb8949f3f15e2c24d1465f53453",
+  "class": "lock",
+  "why": "The error return does not release closeMx.",
+  "at": [
+   "session.go:392"
+  ],
+  "half": "development",
+  "not_loaded": true,
+  "reason": "The version of quic-go does not build with the installed Go version."
+ },
+ {
+  "repo": "simonepelosi/vibez",
+  "commit": "1b7d4aebe4ede1b02a64ce44c081f5170a6b9479",
+  "parent": "d75cab6c05c90b460c26eeabfe651c850f9307f2",
+  "class": "lock",
+  "why": "Send runs before Run in the same goroutine, but only Run receives, so the program never starts.",
+  "at": [
+   "cmd/root.go:66"
+  ],
+  "half": "development",
+  "third_party": true,
+  "not_loaded": true,
+  "reason": "The package needs C libraries (gstreamer, webkit)."
+ },
+ {
+  "repo": "charmbracelet/bubbletea",
+  "commit": "ff51ba4c51f85875761b15a64f9ab9aa0eaa9fa1",
+  "parent": "d5bfd5c2ff7480a6b94536c1cf4e73569b8d523e",
+  "class": "goroutine-leak",
+  "why": "The goroutine for signals sends on p.msgs without a look at the end of the context, so it blocks forever after the receiver ends.",
+  "at": [
+   "tea.go:679"
+  ],
+  "half": "development",
+  "miss": "no-rule",
+  "reason": "No rule for a send on a field channel. The receiver ends with the context, and the send has no case for that context."
+ },
+ {
+  "repo": "ckotzbauer/sbom-operator",
+  "commit": "2a423903601474c8beb8ddb94c5923a8f32acbfb",
+  "parent": "294aa413de4e2499c9b6a68a90fd8c0d5767284a",
+  "class": "lock",
+  "why": "The error return does not reset the flag running, so each later run stops at once.",
+  "at": [
+   "internal/daemon/daemon.go:82"
+  ],
+  "half": "development",
+  "miss": "no-rule",
+  "reason": "A flag is not reset on the error return. The rule stuck-flag did this and was removed, because it had no finding."
+ },
+ {
+  "repo": "cshum/imagor",
+  "commit": "a71fed0284c727fed21a81b30eb718ca9f3a4a27",
+  "parent": "ba36476ea5c6d457e2c8f13bfecf06d82433281d",
+  "class": "lock",
+  "why": "readAll sends on a channel while it holds the read lock; Close needs the write lock before it can end the reader.",
+  "at": [
+   "fanoutreader/fanout.go:82"
+  ],
+  "half": "development",
+  "miss": "no-rule",
+  "reason": "No rule for a channel send with a lock held, when the receiver needs the same lock. Here the lock is held for reading, and the close needs it for writing."
+ },
+ {
+  "repo": "micro/go-micro",
+  "commit": "d392e720214bbbfcf3c802f049e0fb984a30292b",
+  "parent": "683e2729b49d3a5d02854618ed6bc088d3eec2ef",
+  "class": "goroutine-leak",
+  "why": "The stream gets a context that nobody cancels when the websocket ends, so its goroutine stays.",
+  "at": [
+   "api/handler/rpc/stream.go:108"
+  ],
+  "half": "closed",
+  "third_party": true
+ },
+ {
+  "repo": "ghostunnel/ghostunnel",
+  "commit": "040891dc8a84f4c8324a15681f4a84e8c6fc3518",
+  "parent": "00ee305e59db43e9dccc1020a15e3fede5bacc9d",
+  "class": "goroutine-leak",
+  "why": "A second request to shut down sends on a channel that nobody reads any more, and the handler blocks forever.",
+  "at": [
+   "main.go:852"
+  ],
+  "half": "development",
+  "miss": "no-rule",
+  "reason": "No rule examines a send on a channel that is in a field. A second request sends on a channel that has only one receive."
+ },
+ {
+  "repo": "moov-io/watchman",
+  "commit": "a936f9089fc2e53e2c8eb5ac91b8863f72d8f5fe",
+  "parent": "6cfbe4ddfe29eaf97faa95ea2158d0cfcfe8b4ed",
+  "class": "lock",
+  "why": "main sends an error on an unbuffered channel before any receiver exists, and stops there forever.",
+  "at": [
+   "cmd/server/main.go:76"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "dunglas/mercure",
+  "commit": "c5ccf9423bf5ccac6ad420721a8f23ec15755e38",
+  "parent": "491fe0ce9c867fa6efd5f486c840952b3b6a078c",
+  "class": "goroutine-leak",
+  "why": "The goroutine of the subscriber waits on its channels and has no case for the end of the subscriber.",
+  "at": [
+   "subscriber.go:93"
+  ],
+  "half": "development",
+  "miss": "no-rule",
+  "reason": "A goroutine selects on field channels and has no case for the end of its object. gotcha does not know that the object has an end."
+ },
+ {
+  "repo": "apache/skywalking-banyandb",
+  "commit": "add78bb6a61c6baea1a74aec26c0a4caaa3dd593",
+  "parent": "6f7d712f4f78445b531a4cdbd76efe4a51f7e0c5",
+  "class": "goroutine-leak",
+  "why": "The stream of gRPC gets a context that is not cancelled after an early return, so its goroutine stays.",
+  "at": [
+   "banyand/queue/pub/chunked_sync.go:123"
+  ],
+  "half": "closed",
+  "third_party": true,
+  "not_loaded": true
+ },
+ {
+  "repo": "NVIDIA/NVSentinel",
+  "commit": "2b21dea2b88916fcb31a64f725830a479c3c47d3",
+  "parent": "5f4f8beaf3b0a4d8cfec9b061f854c12013c37f5",
+  "class": "goroutine-leak",
+  "why": "After an error of the stream, the loop continues without end.",
+  "at": [
+   "store-client/pkg/datastore/providers/mongodb/watcher/watch_store.go:357"
+  ],
+  "half": "development",
+  "third_party": true,
+  "miss": "outside",
+  "reason": "Only the MongoDB package tells that its stream does not recover after this error."
+ },
+ {
+  "repo": "gfire-sigs/gvx",
+  "commit": "11e157076feff852d56a82abcae8ae20f035c262",
+  "parent": "a346554c9d4cc47de0ae77cbd6dfc5a369a67cee",
+  "class": "lock",
+  "why": "The handler of an ICMP error takes the mutex of the endpoint, but Connect can call it through the network stack with this mutex held.",
+  "at": [
+   "pkg/tcpip/transport/tcp/endpoint.go:3059"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "kubernetes-csi/csi-driver-nfs",
+  "commit": "c9e5592a6e0fcbb81a50808557b1d468aa3d51ed",
+  "parent": "ead2fce2d3094b2ff5087a88d8991b6185d0d84f",
+  "class": "goroutine-leak",
+  "why": "After the time limit nobody receives from the unbuffered channel, so the goroutine blocks forever.",
+  "at": [
+   "pkg/nfs/utils.go:275"
+  ],
+  "half": "closed",
+  "found": "goroutine-leak",
+  "found_default": "goroutine-leak"
+ },
+ {
+  "repo": "openclaw/wacli",
+  "commit": "a4b0c076865e21d915db7e4e80bb9736fc0461dd",
+  "parent": "b660ddcd9fababb909198f0c0bee82e80b2905bf",
+  "class": "lock",
+  "why": "The code holds its mutex during a call that waits for a lock of the library, and the event handler takes both in the other order.",
+  "at": [
+   "internal/wa/client.go:153"
+  ],
+  "half": "development",
+  "outside": true,
+  "third_party": true,
+  "miss": "outside",
+  "reason": "One of the two locks is in a library."
+ },
+ {
+  "repo": "gocopper/copper",
+  "commit": "ce9f71530bbb641b378e70b779f776cfd8e60fac",
+  "parent": "3e228b090be9009cb018f2bd673062525d0472bb",
+  "class": "goroutine-leak",
+  "why": "Stop waits for the background goroutines before it cancels the context that they wait for.",
+  "at": [
+   "clifecycle/lifecycle.go:85"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "razshare/frizzante",
+  "commit": "aec83f3030523910c9709ca191f814d232445e28",
+  "parent": "c67aa18a1923599f7855edc57b8ed3d064ac2c22",
+  "class": "lock",
+  "why": "The callback holds the lock of the value during its call of Set, which takes the same lock.",
+  "at": [
+   "internal/project/lib/term/ui/menu.go:64"
+  ],
+  "half": "development",
+  "miss": "silent-rule",
+  "reason": "self-deadlock: a method returns s.mu.Unlock, and handoffFields (internal/locks/missingunlock.go) then turns the check off for this field in the whole package."
+ },
+ {
+  "repo": "alekc/terraform-provider-kubectl",
+  "commit": "4c4c34f6558143b01e8305ba509195c8a82a1bc4",
+  "parent": "e612d10d87db5f50e10dab556c289433fb3c409f",
+  "class": "goroutine-leak",
+  "why": "After the time limit nobody receives from the unbuffered channel, so the goroutine blocks forever.",
+  "at": [
+   "kubernetes/resource_kubectl_manifest.go:936"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "k3s-io/kine",
+  "commit": "8eededfdb795e5df63fe07ba3f707eabce608c05",
+  "parent": "9ef708243a2184eb52b10d0bc85551d34c0c9c1e",
+  "class": "goroutine-leak",
+  "why": "After the end of the context, the loop of the goroutine calls the watcher again and again and never returns.",
+  "at": [
+   "pkg/drivers/nats/kv.go:526"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "boring-registry/boring-registry",
+  "commit": "7494f91feb8070f2b94ef27de59b2764f03a03f3",
+  "parent": "904d29b84393a108e374a5b016a43b5b96c48ab0",
+  "class": "resource-leak",
+  "why": "Each call makes a client with a gRPC connection and never closes it.",
+  "at": [
+   "pkg/storage/gcs.go:384"
+  ],
+  "half": "development",
+  "third_party": true,
+  "miss": "outside",
+  "reason": "Only the cloud library tells that its client needs a Close."
+ },
+ {
+  "repo": "projectdiscovery/tldfinder",
+  "commit": "3ea9f7471b957ea4e6998640be499e2fcf84e13a",
+  "parent": "2a746a74af6d053568cb0b0c9c2b665e6d5f947f",
+  "class": "resource-leak",
+  "why": "The function that discards a response does not close the body if the copy fails.",
+  "at": [
+   "pkg/session/session.go:140"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "hashicorp/go-plugin",
+  "commit": "155dcddc94873a285e14b7fa24b2f6ab6139668e",
+  "parent": "96d18ee73579514cd44c3426890f4f97dc6ae8f0",
+  "class": "resource-leak",
+  "why": "os.FindProcess opens a file descriptor for the process, and the code never releases it.",
+  "at": [
+   "internal/cmdrunner/process_posix.go:16"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "charmbracelet/bubbletea",
+  "commit": "729f05c315343faa36902cedff46d135b6a4b3c7",
+  "parent": "05df5aecf81f67ba8dd312367246bc1c9465adfa",
+  "class": "resource-leak",
+  "why": "Each call registers a local channel for a signal and never calls signal.Stop.",
+  "at": [
+   "tty_unix.go:42"
+  ],
+  "half": "development",
+  "miss": "no-rule",
+  "reason": "No rule for signal.Notify without signal.Stop."
+ },
+ {
+  "repo": "criyle/go-sandbox",
+  "commit": "c0cd64543e260bc6637303652a81b59524c583e2",
+  "parent": "8a22f6d2b9aa3cc5506dc28a35e64d899c9a902a",
+  "class": "resource-leak",
+  "why": "The function starts a process and returns an error of a later step without its end.",
+  "at": [
+   "container/environment_linux.go:123"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "cshum/imagor",
+  "commit": "540946635ba80d7b4ae06c39d0cbdd0cfed510ed",
+  "parent": "ee19f9f557840835a438044ed186462a8b64222d",
+  "class": "nil",
+  "why": "A nil pointer of a failed call goes into an interface result, so the check for nil of the caller fails.",
+  "at": [
+   "storage/gcloudstorage/gcloudstorage.go:72"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "harshalgajjar/Reminal",
+  "commit": "480b2c30c44fd3d0336bc00ff257f87d5afa02f1",
+  "parent": "df950a3ae7e3378efa698b052d84cc7046d8bc3c",
+  "class": "resource-leak",
+  "why": "The error return does not close the connection.",
+  "at": [
+   "internal/client/mirror.go:309"
+  ],
+  "half": "development",
+  "miss": "silent-rule",
+  "reason": "resource-leak: \"ownership handed to unknown use\". The code stores the connection in a local struct, and a goroutine has it too. The return drops the struct."
+ },
+ {
+  "repo": "SagerNet/sing-tun",
+  "commit": "f7b8233515c63299eb873d184193f5f53f64b1d5",
+  "parent": "6f5408397ddbfe639452834b9e4a294ddbb4e92f",
+  "class": "resource-leak",
+  "why": "The accept loop drops a connection without a session and does not close it.",
+  "at": [
+   "stack_system.go:420"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "failsafe-go/failsafe-go",
+  "commit": "c2d2bb2057c0a9f152d58e41d360df2b667b0a7a",
+  "parent": "c69151c4d5446b4fc24a44321f159bc52b90cc06",
+  "class": "resource-leak",
+  "why": "The function cancels the context of a request before the caller can read the body of the response.",
+  "at": [
+   "failsafehttp/client.go:121"
+  ],
+  "half": "development",
+  "miss": "not-followed",
+  "reason": "use-after-cancel: the context goes through a helper that merges contexts, and the request goes through a function value."
+ },
+ {
+  "repo": "mailgun/mailgun-go",
+  "commit": "ba99848aac657a416589f1203fa91c10565b298a",
+  "parent": "b3130dc8cb814d6fc1be02d9d16c98b7fe45c246",
+  "class": "resource-leak",
+  "why": "The return at the end of the context does not stop the ticker.",
+  "at": [
+   "events.go:280"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "sortie-ai/sortie",
+  "commit": "05d6bd1c1243639dd57093e41ef0fb0f4d5e0a97",
+  "parent": "a2e38bf5626a6b6ac25a973a0b7f3d0d6df5c504",
+  "class": "error",
+  "why": "If the context has ended, the function returns runErr, which can be nil, so the caller sees a success.",
+  "at": [
+   "internal/agent/agentcore/credential.go:136"
+  ],
+  "half": "development",
+  "miss": "no-rule",
+  "reason": "The function returns an error that can be nil after the end of the context. nil-error-return needs an error that is always nil."
+ },
+ {
+  "repo": "micro/go-micro",
+  "commit": "32cb1b435b9b1f679316116794476f7c81532e90",
+  "parent": "8c9c7a5927cb9e5f0a1f21bde332ba2ca5f8164c",
+  "class": "resource-leak",
+  "why": "The response of each request is dropped after a look at its error, and its body is never closed.",
+  "at": [
+   "util/kubernetes/client/client.go:75"
+  ],
+  "half": "development",
+  "miss": "not-followed",
+  "reason": "resource-leak: a wrapper object of the project holds the response, and no caller uses its Close method. gotcha does not follow the response into the wrapper."
+ },
+ {
+  "repo": "sipcapture/heplify-server",
+  "commit": "00bd5c69acf9e82d3d981c08051702434713d65e",
+  "parent": "419aa21589cf9c16307930b7f6a69e58a89a7c61",
+  "class": "nil",
+  "why": "defer rows.Close runs before the check of the error, and rows is nil after a failed query.",
+  "at": [
+   "rotator/rotator.go:339"
+  ],
+  "half": "development",
+  "found": "use-before-error-check",
+  "found_default": "use-before-error-check"
+ },
+ {
+  "repo": "ghostunnel/ghostunnel",
+  "commit": "807cd59f013a1671644b7e4236eb81c189682eb4",
+  "parent": "4b45064c523b5509391a9d2fe560c7d17c98936f",
+  "class": "resource-leak",
+  "why": "The error return does not close the connection to the backend.",
+  "at": [
+   "proxy/proxy.go:361"
+  ],
+  "half": "development",
+  "miss": "not-followed",
+  "reason": "resource-leak: the connection comes from a function in a field (p.Dial). ResourceFrom knows only declared functions."
+ },
+ {
+  "repo": "kayac/ecspresso",
+  "commit": "1c6eb089c77f6e25f957a26ffc494e760796b5c4",
+  "parent": "b1dc60481f91affa64be3095f3fb2b2d8d6850b6",
+  "class": "nil",
+  "why": "The code ignores the error of the call and then uses fields of its result.",
+  "at": [
+   "ecspresso.go:736"
+  ],
+  "half": "development",
+  "third_party": true,
+  "miss": "outside",
+  "reason": "The code ignores the error of a method of a library interface."
+ },
+ {
+  "repo": "Azure/azqr",
+  "commit": "d8598cdb1926890c8a483d64adc821805569b8c1",
+  "parent": "7645b2efd7807811d9233e5dc927d29c20ceaeda",
+  "class": "error",
+  "why": "A variable err in the loop hides the outer one, so the function returns no result and no error after the last try.",
+  "at": [
+   "internal/graph/graph.go:162"
+  ],
+  "half": "development",
+  "found": "nil-result-use",
+  "found_default": "nil-result-use"
+ },
+ {
+  "repo": "ProphetSe7en/clonarr",
+  "commit": "1aa195fc44689811d906afbf2d4ea6f4ae0a09d6",
+  "parent": "3215c3514ba676f9bd90d85d19c018d80be7f044",
+  "class": "error",
+  "why": "The loop only logs the errors, and the function returns a nil error although some deletions failed.",
+  "at": [
+   "internal/api/cleanup.go:492"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "google/adk-go",
+  "commit": "3774587df01c6af8d6dc7888e7b5695b83e9cfb5",
+  "parent": "ef4f7030f0f6a9fd0bad4d4a6c05519abc5d8724",
+  "class": "nil",
+  "why": "A wrapper around a nil interface is not nil, so the checks of the callers fail and a method call panics.",
+  "at": [
+   "agent/common_context.go:97"
+  ],
+  "half": "development",
+  "miss": "no-rule",
+  "reason": "A constructor puts a nil interface into a wrapper, and the wrapper is not nil."
+ },
+ {
+  "repo": "criyle/go-sandbox",
+  "commit": "5035a4602814951bd309d996846853f111e215cd",
+  "parent": "134ae09686752a8958ad31c0b6c6ae040b60cb79",
+  "class": "error",
+  "why": "The code examines err and not err1, so an error of RemoveAll is lost.",
+  "at": [
+   "container/utils.go:58"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "rqlite/rqlite",
+  "commit": "6cbbaca035d1c2ea8fb051b9fd280506394bb961",
+  "parent": "3afe69daa4150b7ae08b182fb16290d1fb8e68eb",
+  "class": "error",
+  "why": "The code writes a file and ignores the error of Close, so a failed write looks like a success.",
+  "at": [
+   "snapshot/sink.go:145"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "panjf2000/gnet",
+  "commit": "c40b4b6f63ed0c210ef835d484b293204c155709",
+  "parent": "c8965ecb48c979011110a5cff86c07c6aa6a537c",
+  "class": "error",
+  "why": "The function closes the connection after a failed registration but returns nil.",
+  "at": [
+   "eventloop_unix.go:72"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "resend/resend-go",
+  "commit": "b2eaa17abf8f4736ac04feef5347328e06ce36fb",
+  "parent": "4ce351f779e14c43074646024aff36cb052bd36d",
+  "class": "nil",
+  "why": "The code uses the response before it examines the error, and the response is nil after a failed request.",
+  "at": [
+   "resend.go:116"
+  ],
+  "half": "development",
+  "found": "use-before-error-check",
+  "found_default": "use-before-error-check"
+ },
+ {
+  "repo": "aws/karpenter-provider-aws",
+  "commit": "f967e708fa1499ab0069274fbb0c32f6500326ee",
+  "parent": "9c3e16567f07be548758d8ac2cc027381985253e",
+  "class": "error",
+  "why": "The condition examines the outer err and not the new error, so an error of these calls is lost.",
+  "at": [
+   "pkg/controllers/nodeclass/controller.go:103"
+  ],
+  "half": "development",
+  "miss": "silent-rule",
+  "reason": "stale-error-check: staleCheck needs an old error that is always nil. Here the old error can be not nil, and the code reads the new error only in the branch for the old one."
+ },
+ {
+  "repo": "micro/go-micro",
+  "commit": "70ed9bf154866d02ee018686aa912e8309d0680e",
+  "parent": "93ba8cd0dfc74bca6adb6db96fc34c7e682f19c2",
+  "class": "error",
+  "why": "The constructor ignores the error of Init and starts with a configuration that is not complete.",
+  "at": [
+   "config/default.go:36"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "k3s-io/kine",
+  "commit": "ca88161e1ba94de4f02204ca8e41417ddaf3647e",
+  "parent": "576a8e19afe2533b88c3740e60bd676dd7c4a0e8",
+  "class": "error",
+  "why": "The code treats a failed insert like a conflict, and then returns the result of a later read as a success.",
+  "at": [
+   "pkg/logstructured/logstructured.go:100"
+  ],
+  "half": "development",
+  "miss": "no-rule",
+  "reason": "The code handles each error of an insert as a conflict. This needs the meaning of the error."
+ },
+ {
+  "repo": "sklinkert/go-ddd",
+  "commit": "b23b5ee1f2f948175c1eedbb7811d6fd6219fc59",
+  "parent": "50800ce6d6be0cd2d5e7c4605d5b237b909c535f",
+  "class": "nil",
+  "why": "The repository returns a nil pointer and no error for an unknown seller, and the code dereferences it.",
+  "at": [
+   "internal/application/services/product_service.go:29"
+  ],
+  "half": "development",
+  "miss": "silent-rule",
+  "reason": "nil-result-use: CheckNilResults needs a static callee. Here an interface method gives nil and no error. The form with a concrete type is reported."
+ },
+ {
+  "repo": "tvrzna/emptty",
+  "commit": "38817a7ffc9b585c94bf66f6225f9f3ebc899cff",
+  "parent": "50dead1efca8af5e9c64f1864e42a77a17227ec3",
+  "class": "error",
+  "why": "The code ignores the error of Wait, so a session that failed looks like one that ended normally.",
+  "at": [
+   "src/login.go:148"
+  ],
+  "half": "development",
+  "not_loaded": true,
+  "reason": "The package needs a C header (pam_appl.h)."
+ },
+ {
+  "repo": "gookit/gcli",
+  "commit": "32d0b4ff990234f0dc6bfb82ac829503615fe6cc",
+  "parent": "41639af196c71e9a425b0ea810876f7881ecd8cf",
+  "class": "error",
+  "why": "After an error in the options, the function prints it and returns nil, so the exit code is a success.",
+  "at": [
+   "cmd.go:458"
+  ],
+  "half": "development",
+  "miss": "no-rule",
+  "reason": "The function prints the error and returns nil. This can be the intention."
+ },
+ {
+  "repo": "jumpserver/koko",
+  "commit": "74319aa7e379b7a989393339b0b9069fd02ca898",
+  "parent": "9bbbed5f22a376da0fc3d1114802ddfcf07d7200",
+  "class": "error",
+  "why": "The error of regexp.Compile is in err1, but the function returns err, which is nil.",
+  "at": [
+   "pkg/proxy/server.go:1137"
+  ],
+  "half": "development",
+  "not_loaded": true,
+  "reason": "The package needs a C library."
+ },
+ {
+  "repo": "ppxb/miyabi",
+  "commit": "0150471680a00ef1c4291d60949c86fbfa76ab98",
+  "parent": "6d6500504d80b353d9a989d80f18efecac60b1a1",
+  "class": "error",
+  "why": "The code ignores errors of writes in a transaction and then commits.",
+  "at": [
+   "internal/library/scan/local.go:208"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "nlewo/comin",
+  "commit": "d5ddc192d6247b532743f79ce0b8e969d114d84e",
+  "parent": "33e038be1b817015deabb4104237462e607e69c3",
+  "class": "error",
+  "why": "The code sets err but does not return, and the next line uses an element that does not exist.",
+  "at": [
+   "internal/executor/utils.go:108"
+  ],
+  "half": "development",
+  "miss": "silent-rule",
+  "reason": "index check: leastLength (internal/leaks/misuse/bounds.go) uses only the conditions that dominate the index. The failed length check sets err and continues."
+ },
+ {
+  "repo": "boring-registry/boring-registry",
+  "commit": "fc37c35501acf0eea4aa5a2bcd8852d3109954f1",
+  "parent": "932fa6f1ea017665b19ee817f6b3a9b206aab874",
+  "class": "index",
+  "why": "The code uses the first element of a list from a remote server, and the list can be empty.",
+  "at": [
+   "pkg/mirror/service.go:173"
+  ],
+  "half": "development",
+  "outside": true,
+  "miss": "outside",
+  "reason": "Only the remote server decides if the list is empty."
+ },
+ {
+  "repo": "kayac/ecspresso",
+  "commit": "05974b91a0c6a53c88e74aecfe4a73d6e09d90d4",
+  "parent": "90e5eb50ed2aadee238b627cc9ca0bc89420d27f",
+  "class": "nil",
+  "why": "The code dereferences an optional pointer of the AWS API without a check.",
+  "at": [
+   "util.go:114"
+  ],
+  "half": "development",
+  "outside": true,
+  "third_party": true,
+  "miss": "outside",
+  "reason": "Only the AWS API tells that the pointer is optional."
+ },
+ {
+  "repo": "Azure/azqr",
+  "commit": "b58b06786a9b8e83b1b6f4f1a546da4bb5a3134b",
+  "parent": "1b1cd4436fd189407fd47cde03f3d56b12cb4548",
+  "class": "nil",
+  "why": "The code dereferences optional pointers of the Azure API without a check.",
+  "at": [
+   "internal/scanners/advisor.go:81"
+  ],
+  "half": "closed",
+  "outside": true,
+  "third_party": true
+ },
+ {
+  "repo": "dop251/goja",
+  "commit": "8a7c4f41dd68142f3fdf1685d1b54201807ad380",
+  "parent": "a18ffb9c5866ef40a08a8cf8bafe1fa28f8299c5",
+  "class": "nil",
+  "why": "The function returns nil for a wrong key, and the caller puts nil into the tree and uses it later.",
+  "at": [
+   "parser/expression.go:371"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "Dynatrace/dtctl",
+  "commit": "597e00d92e6ef5701c31c7252380d8e0cad30fe9",
+  "parent": "4452bd6acd5f5898bea7c9930cc3c23523bb7d3a",
+  "class": "index",
+  "why": "The library uses one color for each legend, but the code sets no colors in one mode.",
+  "at": [
+   "pkg/output/chart.go:490"
+  ],
+  "half": "closed",
+  "outside": true,
+  "third_party": true
+ },
+ {
+  "repo": "idursun/jjui",
+  "commit": "2822619f187e196fdccad696e0290a93381fe186",
+  "parent": "d8a2592a448d70b3ccb0c13826de9e37f163c63e",
+  "class": "nil",
+  "why": "SelectedItem returns a nil interface if nothing is selected, and the type assertion panics.",
+  "at": [
+   "internal/ui/operations/details/details.go:153"
+  ],
+  "half": "closed",
+  "third_party": true
+ },
+ {
+  "repo": "simonepelosi/vibez",
+  "commit": "c795c44580845bd94d1b4343d9afa62ba8feb736",
+  "parent": "dfbd8539a1ec6b1ae988396eb600807e2119b2fc",
+  "class": "nil",
+  "why": "The provider can be a nil interface if the start failed, and the function calls its method.",
+  "at": [
+   "internal/tui/views/library.go:229"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "open-telemetry/opentelemetry-operator",
+  "commit": "18e50b0d797a7bcb54150556fce02542b4cf1947",
+  "parent": "699e034380bd219f03f17d76a1811a0d933fdb87",
+  "class": "nil",
+  "why": "The function returns nil after an error, and the caller dereferences the result without a check.",
+  "at": [
+   "internal/manifests/collector/parser/exporter/exporter_prometheus.go:63"
+  ],
+  "half": "development",
+  "miss": "silent-rule",
+  "reason": "nil-result-use: givesNilOrError needs an error result. This function gives only a pointer, and gives nil after a failure."
+ },
+ {
+  "repo": "syncyomi/syncyomi",
+  "commit": "e6574cf0430f43ef13a141ebd5c94782d196b690",
+  "parent": "273fa15ffeb29aff11f677b0a457eb18bcfc9807",
+  "class": "nil",
+  "why": "sData is nil if the user has no data, and the code uses a field of it.",
+  "at": [
+   "internal/sync/service.go:113"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "criyle/go-sandbox",
+  "commit": "6c726c9b94f1182d713f9dc3ad5a3589ead22fec",
+  "parent": "81eae7a6d57bc4525b02bec33b51826e3613ce99",
+  "class": "nil",
+  "why": "The function calls a method on the result of a failed call, which can be a nil pointer.",
+  "at": [
+   "pkg/cgroup/utils_linux.go:176"
+  ],
+  "half": "development",
+  "miss": "not-followed",
+  "reason": "use-before-error-check: nilOnFailure (internal/leaks/errcheck/earlyuse.go) gives no answer for a call of a function parameter. The form with a declared function is reported."
+ },
+ {
+  "repo": "piraeusdatastore/piraeus-operator",
+  "commit": "f037b346751dba15b0dcd9249be7b6d8c0fc981c",
+  "parent": "6f127dd6f53ead5ffac98944327ab268d9fb8244",
+  "class": "nil",
+  "why": "The type assertion on an element of a decoded JSON map panics if the key is absent.",
+  "at": [
+   "pkg/barepodpatch/barepodpatch.go:77"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "grafana/mcp-grafana",
+  "commit": "2f163bc7c65a0aa55dc48f6bf2456aa22430801e",
+  "parent": "9077c3fe36d4b2d280839fc124446e77b3b078e4",
+  "class": "nil",
+  "why": "The type assertion on an element of a decoded JSON map panics if the key is absent.",
+  "at": [
+   "tools/sift.go:307"
+  ],
+  "half": "development",
+  "miss": "no-rule",
+  "reason": "No rule for a type assertion without ok on a map element that can be absent."
+ },
+ {
+  "repo": "cshum/imagor",
+  "commit": "f1c6cafbfca3741d555402e4cdc116224ac8d6c0",
+  "parent": "dade3bee521c98d95dd854366d8d28cc40936b74",
+  "class": "nil",
+  "why": "The code dereferences optional pointers of the AWS API without a check.",
+  "at": [
+   "storage/s3storage/s3storage.go:92"
+  ],
+  "half": "closed",
+  "outside": true,
+  "third_party": true
+ },
+ {
+  "repo": "proto-tap/sql-tap",
+  "commit": "89ca4524f506e0cea9af6f4189ffd38b80eda286",
+  "parent": "2190aad66b121ccec4ec095240582312c60d8ab2",
+  "class": "index",
+  "why": "The function slices the payload of a network packet from 1, and the payload can be empty.",
+  "at": [
+   "proxy/mysql/conn.go:204"
+  ],
+  "half": "development",
+  "miss": "no-rule",
+  "reason": "No rule for a slice expression on data of the network that can be empty."
+ },
+ {
+  "repo": "projectcapsule/capsule",
+  "commit": "a299f2dee3c2032a2a1ef0a82fcc5849827557ec",
+  "parent": "234230b6350dc6db4ae2b35b02a78aa87e93fc34",
+  "class": "nil",
+  "why": "A nil pointer goes into an interface parameter, so the check for nil fails and a method call panics.",
+  "at": [
+   "internal/webhook/utils/resources.go:126"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "folbricht/desync",
+  "commit": "458fc17a1c06da5dac9933a00aa53d4cb74b65fb",
+  "parent": "4cbac8594131d983e51df7ed8770a5996b8542b7",
+  "class": "nil",
+  "why": "A nil *Chunk is in an interface, so the case nil does not match and clone dereferences nil.",
+  "at": [
+   "dedupqueue.go:35"
+  ],
+  "half": "development",
+  "miss": "no-rule",
+  "reason": "No rule for a nil pointer in an interface that a nil check then does not find."
+ },
+ {
+  "repo": "xo/usql",
+  "commit": "6228ccb8c84c99d34bfbd02da339edbb8a9c3c2e",
+  "parent": "9968efaf521badd049ca97d8cda42f482bec4495",
+  "class": "index",
+  "why": "The slice expression uses a start that can be larger than the length of the string.",
+  "at": [
+   "stmt/stmt.go:105"
+  ],
+  "half": "development",
+  "miss": "no-rule",
+  "reason": "No rule for a slice start that can be larger than the length."
+ },
+ {
+  "repo": "argoproj-labs/gitops-promoter",
+  "commit": "97dcb616c0f689220580f1b08c30c37df2b1ba04",
+  "parent": "662d438dc362704e8a82dc4025a66d88902d7e46",
+  "class": "nil",
+  "why": "The code uses a field of an optional pointer of the status without a check.",
+  "at": [
+   "internal/controller/argocdcommitstatus_controller.go:298"
+  ],
+  "half": "closed",
+  "outside": true
+ },
+ {
+  "repo": "platypusguy/jacobin",
+  "commit": "d3acbd6c7bf2810e501f178c09f50bae1b2a904a",
+  "parent": "5f5aa766c3a9591bf7905dbdf7fd9a8b58c9b39c",
+  "class": "error",
+  "why": "main ignores the error of the load and continues with an empty class name.",
+  "at": [
+   "src/main.go:48"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "rqlite/rqlite",
+  "commit": "573f3aff7c3b395f036fc1c80d319a6aac556c42",
+  "parent": "78beb03b574d5392ba67fc66d89e6c400e439ff3",
+  "class": "nil",
+  "why": "The interface can hold a nil *HostChangedError, and the code uses a field of it.",
+  "at": [
+   "cmd/rqlite/main.go:247"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "JohannesKaufmann/html-to-markdown",
+  "commit": "d782ee4d1fcbd556c294345a19f8f3cd6222b348",
+  "parent": "3006818b20a61b0a36eb86321aef57d3d017c27e",
+  "class": "index",
+  "why": "The code reads the first byte of a string that can be empty.",
+  "at": [
+   "collapse/collapse.go:125"
+  ],
+  "half": "development",
+  "miss": "no-rule",
+  "reason": "No rule for an index before the later check for an empty string."
+ },
+ {
+  "repo": "go-swagger/go-swagger",
+  "commit": "33b3a9462a6487a1de1b487b7e97acf5b2dd18ed",
+  "parent": "14fb2015b1f42422f136e57bb9e7b7386a767d69",
+  "class": "nil",
+  "why": "The parameter schema can be nil, and the code then uses a field of it.",
+  "at": [
+   "codescan/schema.go:694"
+  ],
+  "half": "development",
+  "miss": "no-rule",
+  "reason": "A parameter can be nil. The function does not show it before its use."
+ },
+ {
+  "repo": "higress-group/higress",
+  "commit": "c74d7e2ddf69c38687f61dfbc2d560a9ae838b26",
+  "parent": "ef452b550d124eefe0beeba5db7ab5ca6cce6b30",
+  "class": "index",
+  "why": "The slice from 1 panics if the header value starts with the bracket.",
+  "at": [
+   "plugins/wasm-go/extensions/geo-ip/main.go:168"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "tidwall/gjson",
+  "commit": "9378d3bb93e20854e1677e0e0248e1d71ae5712f",
+  "parent": "8d89927eff414537088a6092d53fecf6711c1e75",
+  "class": "index",
+  "why": "The code reads the last byte of a string that can be empty.",
+  "at": [
+   "gjson.go:3420"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "yggdrasil-network/yggdrasil-go",
+  "commit": "9a9452dcc814931503a1267bc0ef52b6ab9837ba",
+  "parent": "65e350153eeba16ab47386963a8e705a22dd2cc8",
+  "class": "nil",
+  "why": "The map can contain a nil pointer for a link that is not ready, and the code uses its fields.",
+  "at": [
+   "src/core/api.go:65"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "mailgun/mailgun-go",
+  "commit": "fd8ff84dd641f6d122711521b95829f8631a2865",
+  "parent": "c8a0ee386824c9c4192cf879600405a9b8f8f31d",
+  "class": "index",
+  "why": "slices.IndexFunc returns -1 if nothing matches, and the code uses this index.",
+  "at": [
+   "ips.go:31"
+  ],
+  "half": "closed",
+  "outside": true
+ },
+ {
+  "repo": "SparebankenVest/azure-key-vault-to-kubernetes",
+  "commit": "bb751aef3405ab1b0118576f73635667e8481a10",
+  "parent": "5b782aaebe9b0e7e8520dc090b28c0dd73751827",
+  "class": "nil",
+  "why": "GetControllerOf returns nil if there is no owner, and the code uses a field of the result.",
+  "at": [
+   "cmd/azure-keyvault-controller/controller/secret.go:226"
+  ],
+  "half": "development",
+  "third_party": true,
+  "miss": "outside",
+  "reason": "The Kubernetes library gives nil if there is no owner."
+ },
+ {
+  "repo": "timmo001/system-bridge",
+  "commit": "afac0bd34b91e7ab7eac519d8d49d136deef233f",
+  "parent": "90f59e289d4aae1bab95b48aeaab890947f25eae",
+  "class": "security",
+  "why": "The server sends its broadcasts to each connection, also to a connection that did not yet send its token.",
+  "at": [
+   "backend/websocket/handlers.go:78"
+  ],
+  "half": "closed",
+  "outside": true
+ },
+ {
+  "repo": "folbricht/desync",
+  "commit": "fcfe229b3ea868b7a1c131c7300bb23a795bc7c7",
+  "parent": "43f08c29b7785824700118d50d650d5bf310627f",
+  "class": "security",
+  "why": "A host from a URL goes to ssh as an argument, and a host that starts with a hyphen is an option that can run a command.",
+  "at": [
+   "sftp.go:56"
+  ],
+  "half": "development",
+  "miss": "silent-rule",
+  "reason": "request-as-option needs text of a request. Here the text is a URL from the command line or the configuration."
+ },
+ {
+  "repo": "gma1k/podtrace",
+  "commit": "d9fcbc5208e1c4aacead6196332660ad4df71f0a",
+  "parent": "f0ef06453a186c0f211a18dec0a19ae647af0dbd",
+  "class": "security",
+  "why": "A CSV field from a traced program can start with a formula character.",
+  "at": [
+   "internal/validation/validation.go:132"
+  ],
+  "half": "closed",
+  "outside": true
+ },
+ {
+  "repo": "mikefarah/yq",
+  "commit": "5f252397ce2fbc8008d9bb6a2a216a1c8aef48bb",
+  "parent": "0ff1958f13927b1ddd58787f48b091b48dbd6a50",
+  "class": "security",
+  "why": "A value goes without quotes into output that is made for a shell.",
+  "at": [
+   "pkg/yqlib/encoder_shellvariables.go:62"
+  ],
+  "half": "development",
+  "outside": true,
+  "miss": "outside",
+  "reason": "Only the reader of the output knows that a shell runs it."
+ },
+ {
+  "repo": "sortie-ai/sortie",
+  "commit": "36afbf97854c37987b08169192d280f4d17a2449",
+  "parent": "3d739ab82c519c4f30c915ffc69d1da8ebbb060e",
+  "class": "security",
+  "why": "The check of the path does not find a symbolic link at the path, so the result can be outside of the root.",
+  "at": [
+   "internal/workspace/workspace.go:109"
+  ],
+  "half": "development",
+  "miss": "silent-rule",
+  "reason": "weak-path-check does not see a check that ignores a failed EvalSymlinks."
+ },
+ {
+  "repo": "jumpserver/koko",
+  "commit": "02fabebe27dacce89114fba122c667a946fd12ea",
+  "parent": "f245230b029abed854dccb2a6a495597d72c72df",
+  "class": "security",
+  "why": "The check compares the prefix of a path that is not clean, so a path with two dots leaves the root.",
+  "at": [
+   "pkg/srvconn/sftp_asset.go:564"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "polius/fsend",
+  "commit": "ad73a1e83910d694a3b91247c91ab5935bbbf02b",
+  "parent": "9cbbfedb7fca302d81d36d70c8cb23449041303b",
+  "class": "security",
+  "why": "The receiver makes a symbolic link with a target from the sender, and later writes go through this link out of the directory.",
+  "at": [
+   "internal/transfer/recv.go:165"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "php/frankenphp",
+  "commit": "11d70ae6ba4f940c40229ec66fb17a9dd5329b6f",
+  "parent": "3de9d997be40c8d29b9e5c52dd2cd43f75973051",
+  "class": "goroutine-leak",
+  "why": "A new start replaces the channel in a package variable, and the requests that wait on the old channel wait forever.",
+  "at": [
+   "frankenphp.go:320"
+  ],
+  "half": "development",
+  "outside": true,
+  "not_loaded": true,
+  "reason": "The package needs a C header (watcher-c.h)."
+ },
+ {
+  "repo": "akvorado/akvorado",
+  "commit": "3ae9bc0c384b4d1c5b0162ab1bb051efe0d9729b",
+  "parent": "ac7e912f7f0fae45f42058818e2e16b8f79f215d",
+  "class": "lock",
+  "why": "A worker sends on a channel whose receiver waits for workerMu, but StopWorkers holds workerMu and waits for the worker.",
+  "at": [
+   "outlet/core/worker.go:129"
+  ],
+  "half": "development",
+  "not_loaded": true,
+  "reason": "The repository does not contain its generated code."
+ },
+ {
+  "repo": "XTLS/Xray-core",
+  "commit": "89074a14b6ffa11aa754c8af7429364b733fe41e",
+  "parent": "73c5650b178b249f421620c525c22ad0fd25539a",
+  "class": "goroutine-leak",
+  "why": "The reader does not implement the interface that Close examines, so nothing closes the pipe and its goroutine stays.",
+  "at": [
+   "transport/internet/udp/dispatcher.go:48"
+  ],
+  "half": "development",
+  "miss": "no-rule",
+  "reason": "Close examines an interface that the value does not implement. No rule compares them."
+ },
+ {
+  "repo": "criyle/go-judge",
+  "commit": "581b925450cbaadbd7f1e78ad228bbadad510929",
+  "parent": "aa41950f89d30dd6f612a86202cc5446e3bacc60",
+  "class": "goroutine-leak",
+  "why": "The function waits for goroutines that read from files, but only a deferred call after the wait closes these files.",
+  "at": [
+   "cmd/go-judge/stream/stream.go:123"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "sibprogrammer/xq",
+  "commit": "6db0475b4bc943614dd19b95064b680c7658fa79",
+  "parent": "f8e0d2196d3a1a9cdd59ac05c514b7f92078ae1a",
+  "class": "lock",
+  "why": "The goroutine writes to a pipe that the pager stopped to read, and the function waits for this goroutine.",
+  "at": [
+   "cmd/root.go:126"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "rasonyang/freesbc",
+  "commit": "bbd2ee7b53fe51707d8fb6db2ab9eea7341bc65c",
+  "parent": "05e4fce149e6f9f267498d81d09caa912b0aa671",
+  "class": "goroutine-leak",
+  "why": "The goroutine waits only for the context, but the function can return for a different reason.",
+  "at": [
+   "sig/server.go:136"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "projectdiscovery/dnsx",
+  "commit": "c7952fa1b646e1e33912e7d32b904f673f575c3d",
+  "parent": "e1cfc726ec0f5144ca9af1eba14c5450629a8367",
+  "class": "goroutine-leak",
+  "why": "An early end does not close the channel, and the workers that range over it wait forever.",
+  "at": [
+   "internal/runner/runner.go:272"
+  ],
+  "half": "development",
+  "miss": "silent-rule",
+  "reason": "missing-signal: checkMissingSend examines only local channels. Here the workers range over a field channel, and an early return does not close it."
+ },
+ {
+  "repo": "AdguardTeam/AdGuardHome",
+  "commit": "d578c713ff5eebb73ba93520dc429fde86869afc",
+  "parent": "d4ca14806e708cf6703d8c69e218dd80bdd43d76",
+  "class": "goroutine-leak",
+  "why": "The function makes a new address processor but does not close the old one if conf is nil.",
+  "at": [
+   "internal/dnsforward/dnsforward.go:835"
+  ],
+  "half": "development",
+  "miss": "no-rule",
+  "reason": "The code replaces an object and does not close the old one. No rule for types of the project."
+ },
+ {
+  "repo": "kubeai-project/kubeai",
+  "commit": "ed6eb611701f2a3235c04b9ee4227eb0d92dd26f",
+  "parent": "1bf9681f621181eb9c33290628ec6be6b9a4ea57",
+  "class": "security",
+  "why": "The text of a script for bash -c is made from the URL of a model, so the URL can add a command.",
+  "at": [
+   "internal/modelcontroller/engine_ollama.go:110"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "esm-dev/esm.sh",
+  "commit": "962ee4f0ba1de1282a63ec960d180779fd9e34b3",
+  "parent": "b4af1726dd731a58b12f17e855c7be6a5e07aa52",
+  "class": "security",
+  "why": "A module path from a package goes into path.Join without a check, so it can leave the directory.",
+  "at": [
+   "server/build.go:730"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "perses/perses",
+  "commit": "e37020613bb6d08517f2863ec9779936b5125539",
+  "parent": "a4d4346820268241dbec1c136b5cee72cc7b01ac",
+  "class": "security",
+  "why": "The name of a file in an archive goes into the path for the write without a check.",
+  "at": [
+   "internal/api/plugin/archive.go:89"
+  ],
+  "half": "development",
+  "miss": "silent-rule",
+  "reason": "archive-path-escape knows only the archive types of the standard library. Here a third-party type gives the name."
+ },
+ {
+  "repo": "project-copacetic/copacetic",
+  "commit": "37c1b5ffe77bba9797be519bf520a942333ee1c4",
+  "parent": "da17cae8e1c7d39c341bfb83988af3c75bb959be",
+  "class": "security",
+  "why": "A module name that starts with a hyphen goes to a shell command as an option.",
+  "at": [
+   "pkg/langmgr/golang.go:692"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "version-fox/vfox",
+  "commit": "75884c1c5e903c18a204cfacb93976cdac6673e9",
+  "parent": "5b77dea3fa811d72a4cb32d23b0bda148de7e57a",
+  "class": "security",
+  "why": "A name from the user goes into file paths without a check, so it can leave the directory.",
+  "at": [
+   "internal/manager.go:84"
+  ],
+  "half": "development",
+  "miss": "silent-rule",
+  "reason": "The path rules need text of a request or an archive. Here the name comes from the command line."
+ },
+ {
+  "repo": "praetorian-inc/titus",
+  "commit": "b720b457d9208df5af6ad223f8bc70daecb33bb5",
+  "parent": "992392fb1c9df2f75e92d68105eed1387422db20",
+  "class": "security",
+  "why": "The parts of a scanned address go into the text of a database address without a check, so they can add driver options.",
+  "at": [
+   "pkg/validator/mysql.go:92"
+  ],
+  "half": "development",
+  "outside": true,
+  "third_party": true,
+  "miss": "outside",
+  "reason": "Only the database driver tells what its address options do."
+ },
+ {
+  "repo": "umputun/remark42",
+  "commit": "59c92f8c4dd7931a98480ea337ff0f2cd1eb33bf",
+  "parent": "ddcb2c7b5ffec4167e0582fa7315ea0780bcec9d",
+  "class": "security",
+  "why": "Two parameters of the URL go into a file path without a check, so a request can read a file out of the directory.",
+  "at": [
+   "backend/app/rest/api/rest_public.go:369"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "prest/prest",
+  "commit": "50444df28139a48d14d7f72f1032ccbad303b183",
+  "parent": "3ae34a875317f6b9220f125750067660392e48a5",
+  "class": "security",
+  "why": "A value from the request goes into the text of an SQL query.",
+  "at": [
+   "adapters/postgres/postgres.go:248"
+  ],
+  "half": "development",
+  "miss": "not-followed",
+  "reason": "request-in-sql: does not follow a range over r.URL.Query(), a list with strings.Join, and the result of a helper function."
+ },
+ {
+  "repo": "threatcl/threatcl",
+  "commit": "ac3dbf9575e68e3c4185acf9737e12e091506191",
+  "parent": "c09e713a90676636ec8ce25a0afa894b9a7c7f66",
+  "class": "security",
+  "why": "Text from a file goes into an HTML file without escaping.",
+  "at": [
+   "cmd/threatcl/dashboard.go:264"
+  ],
+  "half": "development",
+  "outside": true,
+  "miss": "outside",
+  "reason": "Only the user of the file knows that a browser shows it."
+ },
+ {
+  "repo": "nginx-proxy/docker-gen",
+  "commit": "63f8ea7e6a7d3edbdd4b9cc0aa9b3b60e36e4da6",
+  "parent": "62cd9899a1089db8ba15875d63e471f8d76e99ef",
+  "class": "resource-leak",
+  "why": "No code calls signal.Stop, so the registration stays after the goroutine ends.",
+  "at": [
+   "internal/generator/generator.go:474"
+  ],
+  "half": "closed"
+ },
+ {
+  "repo": "larksuite/oapi-sdk-go",
+  "commit": "c827612c411dceb6028dc7281c1220d09bb48e53",
+  "parent": "c065273fef6fa090347b07730ddaf630cc6c334d",
+  "class": "resource-leak",
+  "why": "The function returns on status 504 without a close of the response body.",
+  "at": [
+   "core/httptransport.go:157"
+  ],
+  "half": "development",
+  "miss": "not-followed",
+  "reason": "resource-leak: the response comes from the method Do of an interface of the project (\"unresolved interface call\"). The same code with *http.Client is reported."
+ }
+]
