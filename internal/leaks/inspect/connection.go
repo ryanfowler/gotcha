@@ -172,26 +172,20 @@ func (a Acquisition) LeakingBody(fn *ssa.Function, bodies []ssa.Value) (ret *ssa
 	return ret, witness, []string{doubtRead}
 }
 
-// readsPart reports whether call, which gets the body of the response of a, reads only the first part of a long body: a constant number of
-// bytes, or one value:
+// readsPart reports whether call makes a decoder for the body of the response of a, and the code decodes only one value:
 //
 //	err := json.NewDecoder(resp.Body).Decode(&v)
 //
-// It is false for a read in a loop, because the loop possibly reads the other parts.
+// The decoder stops after the value, or at the first byte that is not correct, so each long response has a rest that it does not read. This is
+// not true for the error io.EOF, or after an error of the connection. So the code must not ask which error it got. A loop possibly decodes the
+// other values.
 func (a Acquisition) readsPart(call ssa.CallInstruction) bool {
+	decoder := call.Value()
+	if decoder == nil || !engine.SSAFuncIs(call.Common().StaticCallee(), "encoding/json.NewDecoder", "encoding/xml.NewDecoder") {
+		return false
+	}
 	repeats := func(read ssa.Instruction) bool {
 		return engine.Reaches(read, read, func(instr ssa.Instruction) bool { return instr == a.Call }, nil)
-	}
-	callee, args := call.Common().StaticCallee(), call.Common().Args
-	decoder := call.Value()
-	switch {
-	case decoder == nil || repeats(call):
-		return false
-	case engine.SSAFuncIs(callee, "io.LimitReader", "io.CopyN"):
-		_, known := IntConst(args[len(args)-1])
-		return known
-	case !engine.SSAFuncIs(callee, "encoding/json.NewDecoder", "encoding/xml.NewDecoder"):
-		return false
 	}
 	return !slices.ContainsFunc(*decoder.Referrers(), func(use ssa.Instruction) bool {
 		if _, ok := use.(*ssa.DebugRef); ok {
@@ -199,7 +193,36 @@ func (a Acquisition) readsPart(call ssa.CallInstruction) bool {
 		}
 		read, ok := use.(*ssa.Call)
 		return !ok || repeats(read) || !engine.SSAFuncIs(read.Call.StaticCallee(), "(*encoding/json.Decoder).Decode",
-			"(*encoding/json.Decoder).DisallowUnknownFields", "(*encoding/json.Decoder).UseNumber", "(*encoding/xml.Decoder).Decode")
+			"(*encoding/json.Decoder).DisallowUnknownFields", "(*encoding/json.Decoder).UseNumber", "(*encoding/xml.Decoder).Decode") ||
+			IsError(read.Type()) && asksKind(read, make(map[ssa.Value]bool))
+	})
+}
+
+// asksKind reports whether the code possibly asks which error err is, and not only if there is one.
+func asksKind(err ssa.Value, seen map[ssa.Value]bool) bool {
+	return slices.ContainsFunc(LoadsOf(err), func(v ssa.Value) bool {
+		if seen[v] {
+			return false
+		}
+		seen[v] = true
+		return slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
+			switch x := ref.(type) {
+			case *ssa.BinOp:
+				return !engine.IsNilConst(x.X) && !engine.IsNilConst(x.Y)
+			case *ssa.TypeAssert:
+				return true
+			case *ssa.Phi:
+				return asksKind(x, seen)
+			case ssa.CallInstruction:
+				results := x.Common().Signature().Results()
+				for result := range results.Variables() {
+					if IsBasic(result.Type(), types.IsBoolean) {
+						return true
+					}
+				}
+			}
+			return false
+		})
 	})
 }
 

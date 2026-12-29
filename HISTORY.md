@@ -1935,8 +1935,8 @@ The analysis changed in these ways:
 - `http-body-leak` gives no finding if each path reads the body to its end, as `io.ReadAll` and `io.Copy(io.Discard, ...)` do: net/http
   then releases the connection, also after a read error. Real servers show this. A copy to a writer that can fail is complete only after
   a success, and a JSON decoder, `bufio`, or `io.LimitReader` can leave data unread. This removed 2 false findings in tailscale. The
-  rule does not report the one exception, corrupt gzip data. One call of `Decode` for JSON or XML, or a constant limit, surely leaves a part
-  of a long response, so such a finding can be `proven`.
+  rule does not report the one exception, corrupt gzip data. One call of `Decode` for JSON or XML leaves a part of a
+  long response, so such a finding can be `proven`. The code must not ask which error it got, because `io.EOF` tells the end of the body.
 - The end of a context closes the rows of `database/sql` and rolls back its transactions, but it does not release a connection or a
   statement. `resource-leak` and `http-body-leak` now use one search for this end. They give no finding if the function always causes the
   end, and a proof if the context surely never ends. A test with a counting driver compares about 50 functions with what really occurs.
