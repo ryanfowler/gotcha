@@ -127,8 +127,8 @@ func (r *references) typeOf(from string, t types.Type) {
 		x = x.Origin()
 		name := ofType + types.TypeString(x, nil)
 		r.add(from, name)
-		if _, known := r.refs[name]; known {
-			return
+		if _, known := r.refs[name]; known || x.Obj().Pkg() != r.prog.SSA.Pkg.Pkg {
+			return // the package of the type records its methods and its parts; see exports
 		}
 		r.refs[name] = nil
 		methods := types.NewMethodSet(types.NewPointer(x))

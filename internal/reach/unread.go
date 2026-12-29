@@ -58,10 +58,14 @@ func (u *Unread) find() {
 		}
 		data, _ := os.ReadFile(path)
 		code := string(data)
+		pkg := packages[filepath.Dir(path)] // "" if no file of the package has a summary
 		usesAll := !strings.HasSuffix(path, ".go") || strings.Contains(code, "//go:linkname") // also names of other packages
-		for _, word := range strings.FieldsFunc(code, func(r rune) bool { return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+		for word := range strings.FieldsFuncSeq(code, func(r rune) bool { return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
 			if !usesAll && !token.IsExported(word) {
-				word = packages[filepath.Dir(path)] + "." + word
+				if pkg == "" {
+					continue
+				}
+				word = pkg + "." + word
 			}
 			u.found[word] = true
 		}
