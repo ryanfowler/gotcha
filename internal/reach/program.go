@@ -899,7 +899,7 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 		if rule, _ := report.LookupRule(f.Rule); f.Claim != nil || rule.Provable {
 			overlaps[i] = p.overlap(f.Claim)
 		}
-		if (f.Claim == nil || f.Claim.Needs == claim.None) && repeats(f) && f.Guessed == "" {
+		if (f.Claim == nil || f.Claim.Needs == claim.None) && repeats(f) && f.Unsupported == "" {
 			places[placeOf(f)] = true
 		}
 	}
@@ -907,7 +907,7 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 	chosen := make(map[int]bool)
 	for _, evidence := range []claim.Evidence{claim.Proof, claim.Support} {
 		for i, f := range findings {
-			if overlaps[i].evidence == evidence && f.Claim.Needs != claim.None && evidence >= f.Claim.Needs && repeats(f) && f.Guessed == "" &&
+			if overlaps[i].evidence == evidence && f.Claim.Needs != claim.None && evidence >= f.Claim.Needs && repeats(f) && f.Unsupported == "" &&
 				!places[placeOf(f)] && !symbols[symbolOf(f)] {
 				places[placeOf(f)], symbols[symbolOf(f)] = true, true
 				chosen[i] = true
@@ -923,7 +923,7 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 			f.Assume("No other package of the program has a setting that makes this code correct.")
 		}
 		f.Gap = overlaps[i].gap
-		if !repeats(f) || f.Guessed != "" {
+		if !repeats(f) || f.Unsupported != "" {
 			open = append(open, f)
 			continue
 		}
@@ -963,8 +963,8 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 			if !repeats(f) {
 				f.Assume("The program runs the function many times.")
 			}
-			if f.Guessed != "" {
-				f.Assume("The name " + f.Guessed + " tells what the code does.")
+			if f.Unsupported != "" {
+				f.Assume(f.Unsupported)
 			}
 			// The code is often correct, so nothing must change it automatically.
 			f.Confidence, f.Fixes = report.ConfidenceUnsupported, nil

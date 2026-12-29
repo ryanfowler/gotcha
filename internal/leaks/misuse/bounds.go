@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -29,7 +30,8 @@ import (
 //	}
 //	return names[i]
 //
-// It reports only the first such index of each list.
+// It reports only the first such index of each list. The finding has no support if the code shows no source that can give such a list; see
+// listSource.
 func CheckIndexes(c *inspect.Checker) {
 	for _, fn := range c.Prog.Funcs {
 		if c.Skip(fn.Pos()) {
@@ -50,7 +52,10 @@ func CheckIndexes(c *inspect.Checker) {
 				}
 				if check, least := leastLength(instr, list); check != nil && least <= index {
 					reported = append(reported, list)
-					reportIndex(c, fn, instr, check, least, index)
+					f := reportIndex(c, fn, instr, check, least, index)
+					if !canHaveLength(c, list, least, index) {
+						f.LacksSupport("The list can have a length for which the index is out of range.")
+					}
 				}
 			}
 		}
@@ -275,8 +280,8 @@ func dependsOn(v, list ssa.Value, depth int) bool {
 	return false
 }
 
-func reportIndex(c *inspect.Checker, fn *ssa.Function, use ssa.Instruction, check *ssa.If, least, index int64) {
-	c.Emit(fn, report.RuleIndexPastCheck, engine.PosOf(use), engine.Frame(fn).RelString(c.Pass.Pkg),
+func reportIndex(c *inspect.Checker, fn *ssa.Function, use ssa.Instruction, check *ssa.If, least, index int64) *claim.Finding {
+	return c.Emit(fn, report.RuleIndexPastCheck, engine.PosOf(use), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"an index is not less than the examined length",
 		fmt.Sprintf("the check at %s shows only that the length is at least %d, so the index %d can be out of range, and the code then panics; examine if the length is at least %d",
 			c.At(check.Cond.Pos()), least, index, index+1),

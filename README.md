@@ -135,7 +135,8 @@ Every finding includes metadata to help you prioritize fixes (shown in `pretty`,
     cannot follow a part of the code. The `if` notes list these assumptions: if
     one of them is false for your program, the code is safe.
   - `unsupported` — hidden by default; lacks whole-program evidence, or only a
-    name in your code (such as `pauseSeconds`) suggests the defect. Use
+    name in your code (such as `pauseSeconds`) suggests the defect, or the code
+    shows no source of the value that the defect needs. Use
     `--confidence=unsupported` to include these.
 - **Consequence**: `crash`, `deadlock`, `corruption`, `vulnerability`,
   `wrong-result`, or `leak`.

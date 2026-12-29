@@ -21,7 +21,7 @@ import (
 )
 
 // checkNames analyzes the code of the results again, with names that have no meaning. Each finding of a default run must
-// stay, if it is not guessed; see claim.Finding. Thus the reason for a finding is what the code does, and not what its author
+// stay, if it does not need a name; see claim.Finding.Guess. Thus the reason for a finding is what the code does, and not what its author
 // called a function or a variable. A name can only prevent a finding.
 //
 // The names of other modules, and the methods of their interfaces, do not change: they tell what the code does. This is
@@ -39,7 +39,7 @@ func checkNames(t analysistest.Testing, dir string, a *analysis.Analyzer, result
 			return
 		}
 		for _, f := range found.AllFindings() {
-			if rule, _ := report.LookupRule(f.Rule); f.Guessed == "" && rule.Selection == report.ByDefault {
+			if rule, _ := report.LookupRule(f.Rule); f.Unsupported == "" && rule.Selection == report.ByDefault {
 				needed[place{relativeName(dir, f.File), f.Rule, f.Line}] = f.Message
 			}
 		}
