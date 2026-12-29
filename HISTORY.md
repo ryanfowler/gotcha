@@ -2109,6 +2109,26 @@ findings in a new sample are real.
     pass, and 3 of the 38 are wrong (8%, 95% interval 2% to 21%). Thus this form failed. The 35 real ones are 33 different defects.
   - The 3 wrong ones have an order by the end of an `io.Pipe` (kubesphere), an order by a channel in a different package (telepresence), and
     an access that never runs (crane).
+  - A second form for a default had the same filter and two corrections for the causes of the 3 wrong findings. It reports no race after a
+    wait on a channel that no code sets. This correction is in gotcha. It also hides a finding if an object links a function of a different
+    package to the goroutine, such as the two ends of a pipe: the function possibly waits for the goroutine. In 64 projects that were known
+    before, 65 findings pass, and all 65 are real.
+  - The second form also failed. The binary, the list, and the rules were fixed for 350 other unseen projects. 334 loaded, 70 of them only
+    in part. 35 of 148 findings pass, in 28 projects. Two new readers, who did not write the code, gave the same verdict for each of the 35.
+    5 are wrong (14%, 95% interval 5% to 30%). In the less strict count, which accepts any run without an order, 4 are wrong (11%, interval
+    3% to 27%). The 30 real findings are 30 different defects. The limit was 1 wrong finding.
+  - The 5 wrong findings have 4 causes. The first two are of a known kind, and the last two are new:
+    - A function of the same package tells with its result that the wait occurred (agent-deck), as in nextdns.
+    - A library closes its result channel only after the goroutine closed the channel of its input (cozy-stack). As in telepresence, the order
+      is a channel in a different package. Both goroutines use the input channel, but the assumption about a linking object did not see it.
+    - A loop ends only after a connection to an address that it read under the lock, so the write came before
+      (aws-lambda-runtime-interface-emulator, 2 findings).
+    - Only one of the goroutines can fail, so only one can write (amazon-ssm-agent). This is the finding that the less strict count accepts.
+  - The two forms together have 8 wrong findings of 73 in unseen projects (11%, interval 5% to 21%). The corrections did not lower the rate
+    on new code: 3 of 38 were wrong before them, and 5 of 35 after them. Each set of new projects shows causes that the corrections do
+    not know. A result of 0 wrong in known projects thus says little about new ones.
+  - The filter and the assumption about a linking object are not in gotcha. The code of the assumption is in #560, which is closed without a
+    merge. The rule stays opt-in.
   - It finds 1 of the 57 races (opentelemetry-go), and 2 of 5 races that the study found in the 25 projects.
 - `goroutine-race` reported a correct program as `proven` if a caller holds a lock until after the write, and the goroutine takes the same
   lock before its access. The release of the caller is not in the function that starts the goroutine. Now the rule asks for each such
