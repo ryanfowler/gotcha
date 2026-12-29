@@ -245,6 +245,55 @@ func Both(a, b string) error {
 	return nil
 }
 
+// The code examines the second error in a different way than with nil.
+func ExaminedIs(a, b string) error {
+	err := os.Remove(a)
+	if e := os.Remove(b); err != nil && errors.Is(e, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func ExaminedAs(a, b string) error {
+	err := os.Remove(a)
+	var path *os.PathError
+	if e := os.Remove(b); err != nil && errors.As(e, &path) {
+		return err
+	}
+	return nil
+}
+
+func ExaminedAsType(a, b string) error {
+	err := os.Remove(a)
+	if e := os.Remove(b); err != nil {
+		if path, ok := errors.AsType[*os.PathError](e); ok {
+			log.Print(path.Path)
+		}
+	}
+	return err
+}
+
+func ExaminedSwitch(a, b string) error {
+	err := os.Remove(a)
+	if e := os.Remove(b); err != nil {
+		switch e.(type) {
+		case *os.PathError:
+			log.Print("path")
+		}
+	}
+	return err
+}
+
+func ExaminedAssertion(a, b string) error {
+	err := os.Remove(a)
+	if e := os.Remove(b); err != nil {
+		if _, ok := e.(*os.PathError); ok {
+			log.Print("path")
+		}
+	}
+	return err
+}
+
 func Always(b string) error {
 	err := errors.New("bad")
 	if e := os.Remove(b); err != nil {

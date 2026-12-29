@@ -137,13 +137,17 @@ func examined(b *ssa.BasicBlock) (failed, passed *ssa.BasicBlock, err ssa.Value)
 func onlyPassedOn(call *ssa.Call) bool {
 	used := false
 	for _, ref := range *call.Referrers() {
-		switch ref.(type) {
+		switch ref := ref.(type) {
 		case *ssa.DebugRef:
-		case *ssa.BinOp:
+			continue
+		case *ssa.BinOp, *ssa.TypeAssert:
 			return false
-		default:
-			used = true
+		case *ssa.Call:
+			if engine.FuncIs(engine.CalleeOf(&ref.Call), "errors.Is", "errors.As", "errors.AsType") {
+				return false
+			}
 		}
+		used = true
 	}
 	return used
 }
