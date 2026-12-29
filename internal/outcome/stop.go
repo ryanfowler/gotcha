@@ -37,11 +37,15 @@ func (r *Results) examineStops() {
 				continue
 			}
 			now := r.stopsOf(fn)
-			if now == nil || old != nil && slices.Equal(now.Only, old.Only) {
+			if now == nil {
 				continue
 			}
-			if old != nil && slices.ContainsFunc(old.Only, func(c facts.StopCondition) bool { return !slices.Contains(now.Only, c) }) {
-				now = &facts.MayStop{} // the conditions only increase, so the loop ends
+			if old != nil {
+				if slices.ContainsFunc(old.Only, func(c facts.StopCondition) bool { return !slices.Contains(now.Only, c) }) {
+					now = &facts.MayStop{} // the conditions only increase, so the loop ends
+				} else if len(now.Only) == len(old.Only) {
+					continue // the same conditions, possibly in a different order
+				}
 			}
 			r.stops[fn], changed = now, true
 		}

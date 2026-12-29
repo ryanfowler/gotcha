@@ -2189,6 +2189,10 @@ in a function literal had the same effect.
 - Rejected: a guard in the search for the success of a function. The searches for a text and for a value need the same guard, and the
   correction in the engine already ends each of them. In 774 generated programs, no search met its own question again.
 
+A second search had no end on one project of a later scan. It looks for the functions that possibly do not return, and for the arguments that
+cause this. It continues until no answer changes, and it compared the conditions in their order. If a function calls itself with exchanged
+arguments, each round finds the same conditions in a different order. Now only a new condition is a change.
+
 ## A search that repeated its questions
 
 Two of 300 projects had no result after 600 seconds. Each of them uses a package with functions that call themselves or each other many
