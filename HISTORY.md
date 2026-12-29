@@ -2372,6 +2372,10 @@ The limits:
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this
 section is in gotcha.
 
+- A second search that starts at the call and forgets the conditions before it, if a search of `outcome.Walk` stops at its limit of 1024
+  places (about 15 lines; `HasRun` already does this). In 25 projects with all rules, 32 searches stop at the limit, and the limit causes
+  none of the 625 findings. In the 200 new projects, it is the cause of one known wrong finding (samoscout, `http-body-leak`), which the
+  second search removes. This is not a complete count: only 8 of the 200 projects were scanned again to look for such searches.
 - The waits and signals in the methods that implement an interface, as an order for `unrelated-wait-race`: no finding changes in 65
   projects. An order is sure only if each possible method makes it, and most interfaces can have a method that is not known. A version
   that needed only one such method lost a real race.
