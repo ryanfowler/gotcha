@@ -769,6 +769,105 @@ func Groups(on bool, step func()) (found int) {
 	}
 	return found // want "found is read here and written"
 }
+
+// A call can panic before the wait. The deferred calls then run without the wait.
+func Panics(on bool, step func()) {
+	var done chan struct{}
+	found := 0
+	defer func() {
+		_ = recover()
+		println(found) // want "found is read here and written"
+	}()
+	if on {
+		done = make(chan struct{})
+		go func() { defer close(done); step(); found = 1 }()
+	}
+	step()
+	if done != nil {
+		<-done
+	}
+}
+
+func PanicsBeforeShow(on bool, step func()) {
+	var done chan struct{}
+	found := 0
+	defer show(&found)
+	if on {
+		done = make(chan struct{})
+		go func() { defer close(done); step(); found = 1 }()
+	}
+	step()
+	if done != nil {
+		<-done
+	}
+}
+
+func show(n *int) {
+	_ = recover()
+	println(*n) // want "found is read here and written"
+}
+
+func PanicsBeforeStart(on bool, step func()) {
+	var done chan struct{}
+	found := 0
+	defer func() {
+		_ = recover()
+		go func() { println(found) }()
+	}()
+	if on {
+		done = make(chan struct{})
+		go func() { defer close(done); step(); found = 1 }() // want "found is written in the goroutine"
+	}
+	step()
+	if done != nil {
+		<-done
+	}
+}
+
+// After recover, the function returns the value that the result has at this time.
+func PanicsWithResult(on bool, step func()) (found int) {
+	var done chan struct{}
+	defer func() { _ = recover() }()
+	if on {
+		done = make(chan struct{})
+		go func() { defer close(done); step(); found = 1 }()
+	}
+	step()
+	if done != nil {
+		<-done
+	}
+	return found // want "found is read here and written"
+}
+
+// This program is correct, but the check does not know that no call panics.
+func NeverPanics(on bool, step func()) {
+	var done chan struct{}
+	found := 0
+	defer func() { println(found) }() // want "found is read here and written"
+	if on {
+		done = make(chan struct{})
+		go func() { defer close(done); step(); found = 1 }()
+	}
+	if done != nil {
+		<-done
+	}
+}
+
+// A panic does not run the code after the wait.
+func PanicsElsewhere(on bool, step func()) {
+	var done chan struct{}
+	found := 0
+	defer func() { _ = recover() }()
+	if on {
+		done = make(chan struct{})
+		go func() { defer close(done); step(); found = 1 }()
+	}
+	step()
+	if done != nil {
+		<-done
+	}
+	println(found)
+}
 `,
 	}, races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true, report.RuleUnrelatedWait: true}}, "path")
 }

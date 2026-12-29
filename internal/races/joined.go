@@ -23,13 +23,17 @@ import (
 //	use(n)
 //
 // The other checks of an order accept a wait that is possibly for a different goroutine. This one is a proof, so it knows only one form: a
-// channel that the function makes for g, and on which only g signals, after x.
+// channel that the function makes for g, and on which only g signals, after x. A call can also panic before the wait, and HasRun does not know
+// these runs. Thus there is no proof for code that runs after a panic too.
 func (c *checker) waitsOnEachRun(g spawn, x access, to ssa.Instruction) bool {
 	start, ok := g.at.(*ssa.Go)
 	if !ok || c.outcomes == nil || x.bodyAt == nil || x.bodyAt.Parent() != g.body {
 		return false
 	}
 	if calls, known := c.prog.CallsOf(g.body); !known || len(calls) != 1 || calls[0] != start {
+		return false
+	}
+	if afterPanic(to, x.loc.Root) {
 		return false
 	}
 	return engine.AnyInstr(start.Parent(), func(instr ssa.Instruction) bool {
@@ -46,6 +50,20 @@ func (c *checker) waitsOnEachRun(g spawn, x access, to ssa.Instruction) bool {
 			sel, state := engine.Selected(from, to)
 			return state != nil && state.Dir == types.RecvOnly && holdsLast(state.Chan, made, start, sel)
 		})
+	})
+}
+
+// afterPanic reports whether the function runs the instruction to after a panic too, as a part of a deferred call, or whether it returns the
+// variable then as a result.
+func afterPanic(to ssa.Instruction, variable ssa.Value) bool {
+	switch to.(type) {
+	case *ssa.Defer, *ssa.RunDefers:
+		return true
+	}
+	recovered := to.Parent().Recover
+	return recovered != nil && slices.ContainsFunc(recovered.Instrs, func(instr ssa.Instruction) bool {
+		load, ok := instr.(*ssa.UnOp)
+		return ok && load.X == variable
 	})
 }
 
