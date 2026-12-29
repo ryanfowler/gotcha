@@ -87,25 +87,32 @@ func UnchangedVariable(v ssa.Value) (*ssa.Alloc, []int, bool) {
 }
 
 // ChangesOf returns a function that reports whether an instruction can give the
-// variable a new value: a store, or, if other code has the address of the variable, a
-// call or an operation that waits for another goroutine. A closure that only a defer statement uses does not run before the
+// variable with the address addr a new value: a store, or, if other code has the address, a
+// call or an operation that waits for another goroutine. Other code always has the address of a variable
+// that is not local. A closure that only a defer statement uses does not run before the
 // function returns.
-func ChangesOf(variable *ssa.Alloc) func(ssa.Instruction) bool {
-	private := true
-	for _, ref := range *variable.Referrers() {
-		switch x := ref.(type) {
-		case *ssa.Store:
-			private = private && x.Val != variable
-		case *ssa.MakeClosure:
-			private = private && (OnlyDeferred(x) || OnlyReads(x, variable))
-		default:
-			private = private && OnlyLoads(ref)
+func ChangesOf(addr ssa.Value) func(ssa.Instruction) bool {
+	variable, private := addr.(*ssa.Alloc)
+	changedByDefer := !private
+	if private {
+		for _, ref := range *variable.Referrers() {
+			switch x := ref.(type) {
+			case *ssa.Store:
+				private = private && x.Val != variable
+			case *ssa.MakeClosure:
+				reads := OnlyReads(x, variable)
+				private = private && (reads || OnlyDeferred(x))
+				changedByDefer = changedByDefer || !reads
+			default:
+				private = private && OnlyLoads(ref)
+			}
 		}
+		changedByDefer = changedByDefer || !private
 	}
 	return func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.Store:
-			return x.Addr == variable
+			return x.Addr == addr
 		case *ssa.Call:
 			_, builtin := x.Call.Value.(*ssa.Builtin)
 			return !private && !builtin
@@ -114,7 +121,7 @@ func ChangesOf(variable *ssa.Alloc) func(ssa.Instruction) bool {
 		case *ssa.UnOp:
 			return !private && x.Op == token.ARROW
 		case *ssa.RunDefers:
-			return true
+			return changedByDefer
 		}
 		return false
 	}

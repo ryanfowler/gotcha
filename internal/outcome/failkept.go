@@ -92,7 +92,7 @@ func failedCalls(v ssa.Value) []*ssa.Call {
 	seen := make(map[ssa.Value]bool)
 	var visit func(v ssa.Value)
 	visit = func(v ssa.Value) {
-		if v = lastValue(v); seen[v] {
+		if v = engine.LastValue(v); seen[v] {
 			return
 		}
 		seen[v] = true

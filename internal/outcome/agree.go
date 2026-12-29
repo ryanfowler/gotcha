@@ -142,7 +142,7 @@ func (s *sources) isWithSuccess(value, success premise) bool {
 	if !isError(success.v.Type()) || len(success.want) == 0 || fits(nil, success.want) != Possible || len(value.want) == 0 {
 		return false
 	}
-	call := callOf(lastValue(success.v))
+	call := callOf(engine.LastValue(success.v))
 	if call == nil || value.with == call {
 		return call != nil
 	}
@@ -150,7 +150,7 @@ func (s *sources) isWithSuccess(value, success premise) bool {
 		return false
 	}
 	if isError(value.v.Type()) {
-		return fits(nil, value.want) == Possible && s.isFreeSuccess(callOf(lastValue(value.v)))
+		return fits(nil, value.want) == Possible && s.isFreeSuccess(callOf(engine.LastValue(value.v)))
 	}
 	if from, _ := resultOf(value.v); from == call {
 		return fits(zeroConstant(value.v.Type()), value.want) == Impossible
