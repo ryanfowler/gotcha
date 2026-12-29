@@ -255,16 +255,18 @@ func (r *Results) wayPast(from ssa.Instruction, end, stop func(ssa.Instruction) 
 	return r.search(Way{Start: After(from), Stop: stop, Blocked: blocked}, end)
 }
 
-// HasRun reports whether a run gets from the instruction after from to the instruction to of the same function, and runs no instruction for
-// which stop is true and takes no step for which blocked is true. If the search does not know, the result is true.
+// HasRun reports whether a run gets from the instruction after from to one of the instructions ends of the same function, and runs no
+// instruction for which stop is true and takes no step for which blocked is true. If the search does not know, the result is true.
 //
 // The conditions before from can give a large function too many places. The search then starts again at from, and knows nothing about them.
-func (r *Results) HasRun(from, to ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (has bool) {
-	fn := to.Parent()
-	w := Way{Start: After(from), Blocked: blocked, leads: leading(fn, func(b *ssa.BasicBlock) bool { return b == to.Block() })}
+func (r *Results) HasRun(from ssa.Instruction, ends []ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (has bool) {
+	fn := from.Parent()
+	w := Way{Start: After(from), Blocked: blocked, leads: leading(fn, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(ends, func(end ssa.Instruction) bool { return end.Block() == b })
+	})}
 	steps := Steps[struct{}]{Visit: func(instr ssa.Instruction, at struct{}) (struct{}, Verdict) {
 		switch {
-		case instr == to:
+		case slices.Contains(ends, instr):
 			has = true
 			return at, Occurs
 		case has || stop(instr): // one run is sufficient

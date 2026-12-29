@@ -1157,7 +1157,7 @@ func (c *checker) chanOps(object ssa.Value, wantRecv bool) (ops []ssa.Instructio
 				ok = visit(x)
 			case *ssa.Store:
 				if ok = x.Addr == v; !ok {
-					if value, sole := soleValueOf(x.Addr); sole && value == v {
+					if store, sole := engine.StoreNotNil(x.Addr); sole && store == x {
 						ok = visit(x.Addr)
 					}
 				}

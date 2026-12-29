@@ -152,25 +152,6 @@ func decides(instr, target ssa.Instruction) bool {
 	return found
 }
 
-// hasRun reports whether some run takes a path from a to b that has no wait for the speaker. The conditions of each such path can exclude
-// each other:
-//
-//	if done != nil { // nil only if the goroutine does not start
-//		<-done
-//	}
-//
-// Only the check with the names asks for this. h can be nil.
-func (h *hearing) hasRun(a, b ssa.Instruction, stop func(ssa.Instruction) bool, between func(from, to *ssa.BasicBlock) bool) bool {
-	if h == nil || h.named == nil {
-		return true
-	}
-	// The path that is already known has the assumptions. The search also asks about waits on other paths.
-	assumed := *h.named
-	found := h.c.outcomes.HasRun(a, b, stop, between)
-	*h.named = assumed
-	return found
-}
-
 // starterRacesByName is racesWithStarter for a pair that is silent because of an order. assumes has the assumptions of the report.
 func (c *checker) starterRacesByName(s *summary, from *spawn, x, y access) (races bool, assumes []string) {
 	g := *from
@@ -188,6 +169,9 @@ func (c *checker) starterRacesByName(s *summary, from *spawn, x, y access) (race
 	starter.named.target = y.at
 	if !s.reaches(g.at, y.at, after, x.loc.Birth(), starter) || len(y.calls) == 0 && c.waitsInReturn(y, after) ||
 		!y.enter.has(after) && !(c.runsFirst(y.deferred, starter) && c.enterAll(inStarter[1:], after, starter)) {
+		return false, nil
+	}
+	if c.waitsOnEachRun(g, x, y.at) {
 		return false, nil
 	}
 	// Can the goroutine get to x before an event after y?
@@ -212,7 +196,7 @@ func (c *checker) othersRaceByName(s *summary, first *spawn, x access, second *s
 	forG := c.hearingByName(s, y, c.spokenAfter(s, second, y.steps, true), nameH, nameG)
 	forH := c.hearingByName(s, x, c.spokenAfter(s, first, x.steps, true), nameG, nameH)
 	forH.named.target = h.at
-	races = c.startsAtOnce(s, g, x, h, y, same, forH) == racy &&
+	races = c.startsAtOnce(s, g, x, h, y, same, forH) == racy && !c.waitsOnEachRun(g, x, h.at) &&
 		c.enterAll(append(inH, outerOf(h)...), relevant(x.release, y), forH) &&
 		c.enterAll(append(inG, outerOf(g)...), relevant(y.release, x), forG)
 	return races, append(forG.named.assumes(), forH.named.assumes()...)

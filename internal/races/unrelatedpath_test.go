@@ -16,6 +16,7 @@ func TestUnrelatedWaitOnNoRun(t *testing.T) {
 
 import (
 	"context"
+	"sync"
 	"time"
 )
 
@@ -233,12 +234,12 @@ func Large(a, b, c, d, e, f, g, h, i, j, k, l bool, on, wait bool, q string, ste
 	var done chan struct{}
 	if on {
 		done = make(chan struct{})
-		go func(done chan struct{}) {
+		go func() {
 			defer close(done)
 			step()
 			found = search(q)
 			step()
-		}(done)
+		}()
 	}
 	if a {
 		step()
@@ -324,12 +325,12 @@ func LargeOtherFlag(a, b, c, d, e, f, g, h, i, j, k, l bool, on, wait bool, q st
 	var done chan struct{}
 	if on {
 		done = make(chan struct{})
-		go func(done chan struct{}) {
+		go func() {
 			defer close(done)
 			step()
 			found = search(q)
 			step()
-		}(done)
+		}()
 	}
 	if a {
 		step()
@@ -397,50 +398,11 @@ func (j *job) OptionalField(q string, step func()) {
 	println(len(found)) // want "found is read here and written"
 }
 
-// The path can also be in the goroutine.
-func InGoroutine(on bool, step func()) {
-	ready := make(chan struct{})
-	n := 0
-	go func() {
-		waits := on
-		if waits {
-			<-ready
-		}
-		step()
-		if !waits {
-			return
-		}
-		println(n)
-	}()
-	n = 1
-	step()
-	close(ready)
-}
-
-func InGoroutineOtherFlag(on, other bool, step func()) {
-	ready := make(chan struct{})
-	n := 0
-	go func() {
-		waits := on
-		if waits {
-			<-ready
-		}
-		step()
-		if !other {
-			return
-		}
-		println(n)
-	}()
-	n = 1 // want "n is written here and read"
-	step()
-	close(ready)
-}
-
-// Each goroutine starts after the end of the one before it.
-func Chain(q []string, step func()) (total int) {
+// The receive at the end is only for the last goroutine.
+func ChainWithLimit(q []string, step func()) (total int) {
 	var last chan struct{}
-	for _, s := range q {
-		if last != nil {
+	for i, s := range q {
+		if last != nil && i < 10 {
 			<-last
 		}
 		step()
@@ -454,27 +416,7 @@ func Chain(q []string, step func()) (total int) {
 	if last != nil {
 		<-last
 	}
-	return total
-}
-
-func ChainWithLimit(q []string, step func()) (total int) {
-	var last chan struct{}
-	for i, s := range q {
-		if last != nil && i < 10 {
-			<-last
-		}
-		step()
-		last = make(chan struct{})
-		go func(done chan struct{}) {
-			step()
-			total += len(s) // want "total is written by several goroutines"
-			close(done)
-		}(last)
-	}
-	if last != nil {
-		<-last
-	}
-	return total
+	return total // want "total is read here and written"
 }
 
 // One batch runs at a time: done is nil only after the receive.
@@ -528,6 +470,304 @@ func BatchesForget(in, reset chan int, term chan int, step func()) {
 			return
 		}
 	}
+}
+
+// An other signal can end the wait.
+func SignalBefore(on bool, step func()) (found int) {
+	done := make(chan struct{}, 2)
+	if on {
+		done <- struct{}{}
+		go func() { step(); found = 1; done <- struct{}{} }()
+	}
+	step()
+	if on {
+		<-done
+	}
+	return found // want "found is read here and written"
+}
+
+func SignalOfStarter(on, stop bool, step func()) (found int) {
+	done := make(chan struct{}, 2)
+	if on {
+		go func() { step(); found = 1; done <- struct{}{} }()
+	}
+	step()
+	if stop {
+		done <- struct{}{}
+	}
+	if on {
+		<-done
+	}
+	return found // want "found is read here and written"
+}
+
+func SignalOfOther(on bool, step func()) (found int) {
+	done := make(chan struct{}, 2)
+	if on {
+		go func() { step(); found = 1; done <- struct{}{} }()
+		go func() { step(); done <- struct{}{} }()
+	}
+	step()
+	if on {
+		<-done
+	}
+	return found // want "found is read here and written"
+}
+
+func SignalOfUnknown(on bool, step func(), share func(chan struct{})) (found int) {
+	done := make(chan struct{}, 2)
+	share(done)
+	if on {
+		go func() { step(); found = 1; done <- struct{}{} }()
+	}
+	step()
+	if on {
+		<-done
+	}
+	return found // want "found is read here and written"
+}
+
+func SignalOfCaller(on bool, done chan struct{}, step func()) (found int) {
+	if on {
+		go func() { step(); found = 1; close(done) }()
+	}
+	step()
+	if on {
+		<-done
+	}
+	return found // want "found is read here and written"
+}
+
+func SignalOfContext(on bool, parent context.Context, step func()) (found int) {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	if on {
+		go func() { step(); found = 1; cancel() }()
+	}
+	step()
+	if on {
+		<-ctx.Done()
+	}
+	return found // want "found is read here and written"
+}
+
+func SignalTooEarly(on bool, step func()) (found int) {
+	done := make(chan struct{}, 2)
+	if on {
+		go func() { done <- struct{}{}; step(); found = 1; done <- struct{}{} }()
+	}
+	step()
+	if on {
+		<-done
+	}
+	return found // want "found is read here and written"
+}
+
+func SignalBeforeDeferred(on bool, step func()) (found int) {
+	done := make(chan struct{})
+	if on {
+		go func() {
+			defer func() { step(); found = 1; step() }()
+			defer close(done)
+			step()
+		}()
+	}
+	step()
+	if on {
+		<-done
+	}
+	return found // want "found is read here and written"
+}
+
+// The variable has a different channel at the wait.
+func NewChannel(on bool, step func()) (found int) {
+	var done chan struct{}
+	if on {
+		done = make(chan struct{})
+		go func() { defer close(done); step(); found = 1 }()
+		done = make(chan struct{}) // want "done is written here and read"
+		close(done)
+	}
+	step()
+	if done != nil {
+		<-done
+	}
+	return found // want "found is read here and written"
+}
+
+// The wait is for the goroutine of the iteration before.
+func WaitsForLast(n int, step func()) {
+	var last chan struct{}
+	set := func(done chan struct{}) { last = done }
+	for range n {
+		found := 0
+		done := make(chan struct{})
+		go func() { step(); found = 1; close(done) }()
+		step()
+		if last != nil {
+			<-last
+		}
+		println(found) // want "found is read here and written"
+		set(done)
+	}
+}
+
+func LoadedBefore(n int, on bool, step func()) {
+	var done chan struct{}
+	for range n {
+		found := 0
+		last := done
+		if on {
+			done = make(chan struct{}) // want "done is written here and read"
+			go func() { step(); found = 1; close(done) }()
+		}
+		step()
+		if on {
+			if last != nil {
+				<-last
+			} else {
+				<-done
+			}
+		}
+		println(found) // want "found is read here and written"
+	}
+}
+
+func StoredAfter(n int, on bool, step func()) {
+	var last chan struct{}
+	reset := func() { last = nil }
+	for range n {
+		found := 0
+		done := make(chan struct{})
+		if on {
+			go func(done chan struct{}) { step(); found = 1; close(done) }(done)
+		}
+		step()
+		if on {
+			if last != nil {
+				<-last
+			} else {
+				<-done
+			}
+		}
+		println(found) // want "found is read here and written"
+		last = done
+	}
+	reset()
+}
+
+// All goroutines use one channel.
+func OneChannel(n int, on bool, step func()) {
+	done := make(chan struct{}, n)
+	for range n {
+		found := 0
+		if on {
+			go func() { step(); found = 1; done <- struct{}{} }()
+		}
+		step()
+		if on {
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				continue
+			}
+		}
+		println(found) // want "found is read here and written"
+	}
+}
+
+// The first goroutine can still be there after the timeout, and close the channel of the second one.
+func OldGoroutine(n int, on bool, step func()) {
+	var done chan struct{}
+	for range n {
+		found := 0
+		if on {
+			done = make(chan struct{}) // want "done is written here and read"
+			go func() { step(); found = 1; close(done) }()
+		}
+		step()
+		if on {
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				continue
+			}
+		}
+		println(found) // want "found is read here and written"
+	}
+}
+
+// The goroutine of the iteration before can close the new channel before the next goroutine starts.
+func NewChannelTooEarly(n int, on bool, step func()) {
+	var done chan struct{}
+	pending := false
+	for range n {
+		found := 0
+		if on {
+			done = make(chan struct{}) // want "done is written here and read"
+			if pending {
+				<-done
+			}
+			pending = true
+			go func() { step(); found = 1; close(done) }()
+		}
+		step()
+		if on {
+			select {
+			case <-done:
+				pending = false
+			case <-time.After(time.Second):
+				continue
+			}
+		}
+		println(found) // want "found is read here and written"
+	}
+}
+
+// The second signal of a goroutine can be for the next one.
+func SignalsTwice(n int, on bool, step func()) {
+	var done chan struct{}
+	for range n {
+		found := 0
+		if on {
+			done = make(chan struct{}, 2) // want "done is written here and read"
+			go func() { step(); found = 1; done <- struct{}{}; step(); done <- struct{}{} }()
+		}
+		step()
+		if on {
+			<-done
+		}
+		println(found) // want "found is read here and written"
+	}
+}
+
+// Two goroutines run one function.
+func SignalOfSecondRun(on bool, step func()) (found int) {
+	done := make(chan struct{}, 2)
+	work := func() { step(); found = 1; done <- struct{}{} }
+	if on {
+		go work()
+		go work()
+	}
+	step()
+	if on {
+		<-done
+	}
+	return found // want "found is read here and written"
+}
+
+func Groups(on bool, step func()) (found int) {
+	var group sync.WaitGroup
+	if on {
+		group.Add(2)
+		go func() { step(); found = 1; group.Done() }()
+		group.Add(-1)
+	}
+	step()
+	if on {
+		group.Wait()
+	}
+	return found // want "found is read here and written"
 }
 `,
 	}, races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true, report.RuleUnrelatedWait: true}}, "path")

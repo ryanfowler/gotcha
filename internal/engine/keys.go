@@ -389,6 +389,21 @@ func soleStore(cell ssa.Value) (*ssa.Store, bool) {
 	return stores[0], true
 }
 
+// StoreNotNil returns the only Store that gives the variable cell a value that is not nil; see soleStore. A channel that is nil blocks
+// each send and each receive, so an operation on the channel of such a variable has this one value.
+func StoreNotNil(cell ssa.Value) (*ssa.Store, bool) {
+	if _, ok := cell.(*ssa.Alloc); !ok {
+		return nil, false
+	}
+	var stores []*ssa.Store
+	ok := collectStores(cell, &stores)
+	stores = slices.DeleteFunc(stores, func(store *ssa.Store) bool { return IsNilConst(store.Val) })
+	if !ok || len(stores) != 1 {
+		return nil, false
+	}
+	return stores[0], true
+}
+
 func collectStores(cell ssa.Value, out *[]*ssa.Store) bool {
 	refs := cell.Referrers()
 	if refs == nil {
