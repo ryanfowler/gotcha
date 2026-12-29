@@ -50,7 +50,7 @@ func LimitWork(pkg *types.Package, units int64) (end func() error) {
 		}
 		if fn := m.stoppedIn.Load(); fn != nil {
 			return fmt.Errorf("the analysis needed too much work, and gotcha stopped it in the function %s. "+
-				"This is not an error in your code, but the findings of this package and of the packages that import it are missing", fn)
+				"This is not an error in your code, but the findings of this package are missing", fn)
 		}
 		return nil
 	}
