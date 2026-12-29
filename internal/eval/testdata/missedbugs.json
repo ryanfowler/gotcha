@@ -399,8 +399,8 @@
    "internal/project/lib/term/ui/menu.go:64"
   ],
   "half": "development",
-  "miss": "silent-rule",
-  "reason": "self-deadlock: a method returns s.mu.Unlock, and handoffFields (internal/locks/missingunlock.go) then turns the check off for this field in the whole package."
+  "miss": "not-followed",
+  "reason": "No rule follows the lock. The value is a struct of functions that share a local mutex of a different package, and one of them returns mu.Unlock."
  },
  {
   "repo": "alekc/terraform-provider-kubectl",

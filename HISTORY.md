@@ -2355,7 +2355,7 @@ The method was written before the first run of gotcha:
 - gotcha ran on the code before and after the correction. A bug is found only if a finding describes this defect at this place. No such
   finding stays after the correction.
 
-The 50 misses of the development half: for 20 there is no rule, in 12 a rule is silent, 6 are in code that gotcha does not follow, and 12
+The 50 misses of the development half: for 20 there is no rule, in 11 a rule is silent, 7 are in code that gotcha does not follow, and 12
 need knowledge that is not in the project. Most reasons have only one bug.
 
 The limits:
