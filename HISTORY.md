@@ -2189,6 +2189,14 @@ in a function literal had the same effect.
 - Rejected: a guard in the search for the success of a function. The searches for a text and for a value need the same guard, and the
   correction in the engine already ends each of them. In 774 generated programs, no search met its own question again.
 
+## A search that repeated its questions
+
+Two of 300 projects had no result after 600 seconds. Each of them uses a package with functions that call themselves or each other many
+times: a compiler for scripts, and the visitor of an SQL parser. To know if a test can find each error of a function, gotcha examined the
+function again for each call, down to a depth of 5. With 60 calls, this is 60 to the power of 5 searches. Now a search keeps its answers. An
+answer also counts for a different call if the arguments give the same answers to each question that the search asked about them. The two
+projects now end in 34 and 54 seconds.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this
