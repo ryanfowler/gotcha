@@ -61,6 +61,7 @@ func (r *runner) checkDeadlocks() {
 	if checkSelf {
 		ds.checkSelfDeadlocks()
 		ds.checkSyncOnceDeadlocks()
+		ds.checkLocksInOnce()
 	}
 	if checkMismatch {
 		ds.checkMismatchedUnlocks()

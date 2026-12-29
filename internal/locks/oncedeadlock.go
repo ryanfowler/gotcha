@@ -14,6 +14,7 @@ import (
 
 type onceDoSite struct {
 	fi    *lockset.FuncInfo
+	held  lockset.Held
 	instr ssa.CallInstruction
 	recv  ssa.Value
 	cb    ssa.Value
@@ -31,25 +32,7 @@ func isOnceDoCall(instr ssa.CallInstruction) (recv, cb ssa.Value, ok bool) {
 // callback passed to o.Do(f) unconditionally calls o.Do(...) on the same
 // sync.Once directly or through a chain of unconditional static calls.
 func (ds *deadlockState) checkSyncOnceDeadlocks() {
-	var sites []onceDoSite
-	for _, fi := range ds.r.locks.Funcs {
-		if fi.Opaque || len(fi.Calls) == 0 {
-			continue
-		}
-		for _, cs := range fi.Calls {
-			if cs.Async {
-				continue
-			}
-			recv, cb, ok := isOnceDoCall(cs.Instr)
-			if !ok {
-				continue
-			}
-			if engine.Excluded(cs.Instr.Block()) || ds.r.prog.AfterNoReturn(cs.Instr) {
-				continue
-			}
-			sites = append(sites, onceDoSite{fi: fi, instr: cs.Instr, recv: recv, cb: cb})
-		}
-	}
+	sites := ds.onceDoSites()
 	if len(sites) == 0 {
 		return
 	}
@@ -89,16 +72,9 @@ func (ds *deadlockState) checkSyncOnceDeadlocks() {
 		if !ok {
 			continue
 		}
-		// Resolve receiver binding when s.cb is a bound method (e.g. s.once.Do(s.doInit)).
-		var boundRecv ssa.Value
-		if mc, isMC := s.cb.(*ssa.MakeClosure); isMC {
-			if fn, ok := mc.Fn.(*ssa.Function); ok && strings.HasPrefix(fn.Synthetic, "bound method") && len(mc.Bindings) > 0 {
-				boundRecv = mc.Bindings[0]
-			}
-		}
 
 		for _, uo := range uncond[cbFn] {
-			mapped, ok := mapOnceKeyFromCallback(uo.key, cbFn, s.fi.Fn, boundRecv)
+			mapped, ok := mapOnceKeyFromCallback(uo.key, cbFn, s)
 			if !ok || mapped != outerKey {
 				continue
 			}
@@ -129,6 +105,30 @@ func (ds *deadlockState) checkSyncOnceDeadlocks() {
 	}
 }
 
+// onceDoSites returns the calls of sync.Once.Do that a run can get to.
+func (ds *deadlockState) onceDoSites() []onceDoSite {
+	var sites []onceDoSite
+	for _, fi := range ds.r.locks.Funcs {
+		if fi.Opaque || len(fi.Calls) == 0 {
+			continue
+		}
+		for _, cs := range fi.Calls {
+			if cs.Async {
+				continue
+			}
+			recv, cb, ok := isOnceDoCall(cs.Instr)
+			if !ok {
+				continue
+			}
+			if engine.Excluded(cs.Instr.Block()) || ds.r.prog.AfterNoReturn(cs.Instr) {
+				continue
+			}
+			sites = append(sites, onceDoSite{fi: fi, held: cs.Held, instr: cs.Instr, recv: recv, cb: cb})
+		}
+	}
+	return sites
+}
+
 func (ds *deadlockState) buildUncondOnceDos(sites []onceDoSite) map[*ssa.Function][]uncondOp {
 	var direct []uncondOp
 	for _, s := range sites {
@@ -150,9 +150,18 @@ func (ds *deadlockState) buildUncondOnceDos(sites []onceDoSite) map[*ssa.Functio
 	return ds.spreadToCallers(direct, callersOf, nil)
 }
 
-func mapOnceKeyFromCallback(k engine.LockKey, cbFn, callerFn *ssa.Function, boundRecv ssa.Value) (engine.LockKey, bool) {
+// mapOnceKeyFromCallback returns the name that the function with the call s of Do uses for the lock or sync.Once k of the callback cbFn.
+func mapOnceKeyFromCallback(k engine.LockKey, cbFn *ssa.Function, s onceDoSite) (engine.LockKey, bool) {
 	if k.IsGlobal() {
 		return k, true
+	}
+	callerFn := s.fi.Fn
+	// The receiver of a bound method, as in s.once.Do(s.doInit).
+	var boundRecv ssa.Value
+	if mc, isMC := s.cb.(*ssa.MakeClosure); isMC {
+		if fn, ok := mc.Fn.(*ssa.Function); ok && strings.HasPrefix(fn.Synthetic, "bound method") && len(mc.Bindings) > 0 {
+			boundRecv = mc.Bindings[0]
+		}
 	}
 	// Inline closure shares the enclosing frame's LockKey.
 	if cbFn.Parent() != nil && engine.Frame(cbFn) == engine.Frame(callerFn) {

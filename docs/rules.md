@@ -19,7 +19,7 @@ rules from the CLI with `gotcha explain` or `gotcha explain <rule>`.
 | `map-use-after-unlock` | `locks` | A map that is read under a lock, and then used after the release of the lock while other code changes it |
 | `write-under-rlock` | `locks` | A field that is written while only a read lock is held |
 | `possible-write-under-rlock` (opt-in) | `locks` | A field that is written while only a read lock is held, in a function whose callers are not known, or in an element of a map or a slice |
-| `self-deadlock` | `locks` | A mutex acquired while already held by the same goroutine, also in the next iteration of a loop, or a recursive `sync.Once.Do` call |
+| `self-deadlock` | `locks` | A mutex acquired while already held by the same goroutine, also in the next iteration of a loop or in the function of a `sync.Once`, or a recursive `sync.Once.Do` call |
 | `lock-order-inversion` (opt-in) | `locks` | Two mutexes acquired in opposite orders |
 | `wait-with-lock` | `locks` | A wait for a goroutine while holding a mutex that the goroutine needs |
 | `lost-map-entry` (opt-in) | `locks` | A new map entry that can replace the entry of another goroutine, because the function released the lock after it found no entry. The changes to the first entry are then lost |

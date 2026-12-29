@@ -86,7 +86,7 @@ var locksRules = []RuleInfo{
 		Module:      ModuleLocks,
 		Severity:    SeverityError,
 		Summary:     "Mutex acquired while already held by the same goroutine",
-		Finds:       "A mutex acquired while already held by the same goroutine, also in the next iteration of a loop, or a recursive `sync.Once.Do` call",
+		Finds:       "A mutex acquired while already held by the same goroutine, also in the next iteration of a loop or in the function of a `sync.Once`, or a recursive `sync.Once.Do` call",
 		Cause:       "sync.Mutex and sync.RWMutex are not reentrant, and upgrading an RLock to Lock or calling RLock recursively can deadlock.",
 		Fix:         "Release the lock first, or split the locked logic into an internal helper.",
 		Consequence: ConsequenceDeadlock,
