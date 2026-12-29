@@ -2379,9 +2379,10 @@ with this name through an interface.
 
 - `goroutine-race` and the lock rules had their own answer to this question, with fewer roots for functions and more for methods. They now
   use the same one.
-- Calls in tests count only with `--include-tests`. In 25 projects and the standard library, with all rules, 5 findings go away: 2 in a server
-  for tests of tailscale, 1 in a helper for tests of pebble, 1 in a helper for tests of moby, and 1 in a method of grpc-go that only a test
-  calls. If the calls in tests count, no finding goes away.
+- Calls in tests count only with `--include-tests`. This is a decision of the user: a default run does not report code that only
+  tests use. In 25 projects and the standard library, with all rules, 5 findings go away: 2 in a server for tests of tailscale, 1 in a helper
+  for tests of pebble, 1 in a helper for tests of moby, and 1 in a method of grpc-go that only a test calls. If the calls in tests count, no
+  finding goes away. The ledger lost the 4 entries of tailscale, pebble, and moby. It did not have the finding of grpc-go.
 - 17 wrong findings of the 200 projects are in functions that no code calls. 13 of them go away, with 6 of the 8 wrong proofs. In a trial
   version in which the calls in tests count, only 5 went away, with 3 of the wrong proofs. The last 4 are in methods of types that become an
   interface value. A call through an interface can reach them only if the interface has such a method, and gotcha does not compare the two.
