@@ -552,6 +552,35 @@ func GoodSamePackage(db *sql.DB, name string) error {
 	return err
 }
 
+// GoodLater uses the value again after a second assignment of the error.
+func GoodLater(db *sql.DB, name string) (int, error) {
+	u, err := find(db, name)
+	if err == nil && u == nil {
+		err = common.NewError("no user ", name)
+	}
+	if err == nil {
+		err = set(u.id)
+	}
+	if err != nil {
+		return 0, err
+	}
+	return u.id, nil
+}
+
+func BadLater(db *sql.DB, name string) (int, error) {
+	u, err := find(db, name)
+	if err == nil && u == nil {
+		err = common.NewError("no user ", name)
+	}
+	if err != nil {
+		err = set(1)
+	}
+	if err != nil {
+		return 0, err
+	}
+	return u.id, nil // want "find can give nil and no error"
+}
+
 func BadPossibleError(db *sql.DB, name string) error {
 	u, err := find(db, name)
 	if err == nil && u == nil {

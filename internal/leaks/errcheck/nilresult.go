@@ -528,7 +528,7 @@ func reachesDecided(outcomes *outcome.Results, a, b ssa.Instruction, stop func(s
 }
 
 // decidedNilCheck returns the block that comes after to on a path from block from, if the branch at the end of to
-// compares a value with nil, and the step to block to gives this value. If not, it returns nil.
+// compares a value with nil, and the step to block to gives or shows this value. If not, it returns nil.
 func decidedNilCheck(outcomes *outcome.Results, from, to *ssa.BasicBlock) *ssa.BasicBlock {
 	if len(to.Succs) != 2 {
 		return nil
@@ -543,7 +543,9 @@ func decidedNilCheck(outcomes *outcome.Results, from, to *ssa.BasicBlock) *ssa.B
 	}
 	value := phi.Edges[slices.Index(to.Preds, from)]
 	isNil := engine.IsNilConst(value)
-	if !isNil && !inspect.IsDefinitelyNonNil(value) && engine.ErrorGlobal(value) == nil && !outcomes.NeverNil(value, from.Instrs[len(from.Instrs)-1]) {
+	if shown, ok := inspect.FactAfter(from, to); ok && shown.IsNilCheck() && shown.X == value { // the branch before the step examines the same value
+		isNil = shown.Holds
+	} else if !isNil && !inspect.IsDefinitelyNonNil(value) && engine.ErrorGlobal(value) == nil && !outcomes.NeverNil(value, from.Instrs[len(from.Instrs)-1]) {
 		return nil
 	}
 	if isNil == f.Holds {
