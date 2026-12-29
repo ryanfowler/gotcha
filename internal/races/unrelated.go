@@ -44,6 +44,11 @@ type namedWaits struct {
 	calls []ssa.Instruction
 	// given has the waits for a channel of a different package, if the code of callers is possibly the one that gives the signal.
 	given []token.Pos
+	// givers has the calls that return the channels of the waits, if the search cannot follow them.
+	givers []*ssa.Call
+	// linked has the ones of calls that possibly wait for the speaker through an object, and answers has the ones of givers whose channel
+	// possibly has a signal of the speaker; see findLinks.
+	linked, answers []ssa.Instruction
 	// quiet is true if one of the calls of silent possibly ends a wait, relay is true if an other goroutine does, and locked is true if the
 	// lock of a caller is possibly in the way.
 	quiet, relay, locked bool
@@ -68,7 +73,7 @@ func (n *namedWaits) unrelated(ops []engine.Signal, instr ssa.Instruction, pos t
 		return false
 	}
 	for _, op := range ops {
-		if n.holds && op.TakesLock() || n.callers && op.Known() && (op.Blocks() && !op.Given() || op.Loads() && decides(instr, n.target)) {
+		if n.holds && op.TakesLock() || n.callers && op.Known() && (op.Blocks() && op.Given() == nil || op.Loads() && decides(instr, n.target)) {
 			return false
 		}
 		n.locked = n.locked || n.callerHolds && op.TakesLock()
@@ -88,8 +93,11 @@ func (n *namedWaits) unrelated(ops []engine.Signal, instr ssa.Instruction, pos t
 		case op.Blocks() && op.WaitsFor(n.far()):
 			n.relay = true
 		}
-		if op.Given() && n.callers && !slices.Contains(n.given, pos) {
-			n.given = append(n.given, pos)
+		if op.Given() != nil {
+			n.givers = append(n.givers, op.Given())
+			if n.callers && !slices.Contains(n.given, pos) {
+				n.given = append(n.given, pos)
+			}
 		}
 	}
 	return true
@@ -99,6 +107,12 @@ func (n *namedWaits) unrelated(ops []engine.Signal, instr ssa.Instruction, pos t
 func (n *namedWaits) assumes() (out []string) {
 	if len(n.calls) > 0 {
 		out = append(out, fmt.Sprintf("No call of %s waits for %s.", n.c.callNames(n.calls), n.name))
+	}
+	if len(n.linked) > 0 {
+		out = append(out, fmt.Sprintf("No call of %s waits for %s through an object that both use.", n.c.callNames(n.linked), n.name))
+	}
+	if len(n.answers) > 0 {
+		out = append(out, fmt.Sprintf("The channel that %s returns gives no signal of %s.", n.c.callNames(n.answers), n.name))
 	}
 	if n.quiet {
 		out = append(out, fmt.Sprintf("No call of %s gives a signal to %s.", n.c.callNames(n.silent), n.other))
@@ -152,8 +166,9 @@ func decides(instr, target ssa.Instruction) bool {
 	return found
 }
 
-// starterRacesByName is racesWithStarter for a pair that is silent because of an order. assumes has the assumptions of the report.
-func (c *checker) starterRacesByName(s *summary, from *spawn, x, y access) (races bool, assumes []string) {
+// starterRacesByName is racesWithStarter for a pair that is silent because of an order. assumes has the assumptions of the report. linked is
+// true if the starter possibly waits for the goroutine through an object that both use.
+func (c *checker) starterRacesByName(s *summary, from *spawn, x, y access) (races, linked bool, assumes []string) {
 	g := *from
 	inGoroutine, known := c.instructionsOf(x.steps)
 	inStarter, knownToo := c.instructionsOf(&accessStep{at: y.step(), inner: y.steps})
@@ -162,26 +177,28 @@ func (c *checker) starterRacesByName(s *summary, from *spawn, x, y access) (race
 		before |= relevant(byLock, x) // the function or its caller releases the lock later
 	}
 	if !known || !knownToo || !c.knowsWaits(s, g) || !g.leaves.has(after) {
-		return false, nil
+		return false, false, nil
 	}
 	// Can the starter get to y before an event after x?
 	starter := c.hearingByName(s, x, c.spokenAfter(s, from, x.steps, false), "the goroutine", s.fn.Name())
 	starter.named.target = y.at
 	if !s.reaches(g.at, y.at, after, x.loc.Birth(), starter) || len(y.calls) == 0 && c.waitsInReturn(y, after) ||
 		!y.enter.has(after) && !(c.runsFirst(y.deferred, starter) && c.enterAll(inStarter[1:], after, starter)) {
-		return false, nil
+		return false, false, nil
 	}
 	if c.waitsOnEachRun(g, x, y.at) {
-		return false, nil
+		return false, false, nil
 	}
+	starter.named.findLinks(g.at, append([]ssa.Instruction{y.step()}, wayOf(y.steps)...), append(wayOf(from.steps(engine.Location{})), wayOf(x.steps)...), x.loc)
+	linked = len(starter.named.linked) > 0 || len(starter.named.answers) > 0
 	// Can the goroutine get to x before an event after y?
 	if c.entersWithoutStarter(s, g, x, before, y, after) {
-		return true, starter.named.assumes()
+		return true, linked, starter.named.assumes()
 	}
 	goroutine := c.hearingByName(s, y, c.speak(s, inStarter, c.operationsAfter(inStarter...), nil), s.fn.Name(), "the goroutine")
 	goroutine.named.callers = true
 	races = c.enterAll(append(inGoroutine, outerOf(g)...), before, goroutine)
-	return races, append(starter.named.assumes(), goroutine.named.assumes()...)
+	return races, linked, append(starter.named.assumes(), goroutine.named.assumes()...)
 }
 
 // othersRaceByName is starterRacesByName for access y of an other goroutine h; see racesWithOther.
@@ -218,6 +235,16 @@ func (c *checker) knowsWaits(s *summary, g spawn) bool {
 	}
 	timer := c.afterFunc(call)
 	return timer == nil || timer.ctx == nil
+}
+
+// startsElsewhere reports whether a function of a different package starts the goroutine g, and it is not a known one, such as time.AfterFunc.
+func (c *checker) startsElsewhere(g *spawn) bool {
+	start := g.steps(engine.Location{})
+	for start.inner != nil {
+		start = start.inner
+	}
+	call, ok := start.at.(*ssa.Call)
+	return ok && call.Call.StaticCallee() != nil && !c.isLocal(call.Call.StaticCallee()) && !engine.StartsArgument(call.Call.StaticCallee()) && c.afterFunc(call) == nil
 }
 
 // hearingByName returns the hearing for a speaker with the access a.
@@ -314,6 +341,9 @@ func (c *checker) spokenAfter(s *summary, g *spawn, to *accessStep, starter bool
 	own := c.operationsAfter(steps...)
 	if !g.quiet {
 		own = appendNew(own, ops.At(g.at)) // the group signals at the end
+	}
+	if g.how.besideParent() && c.startsElsewhere(g) {
+		own = appendNew(own, []engine.Signal{engine.UnknownSignal}) // the code around the function that the goroutine calls is not known
 	}
 	var relays [][]engine.Signal
 	if starter {

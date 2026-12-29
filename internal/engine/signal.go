@@ -47,8 +47,8 @@ type Signal struct {
 	made made
 	// param is the parameter that is the object, or nil.
 	param *ssa.Parameter
-	// given is true for a channel that a call returns, if the search cannot follow the call.
-	given bool
+	// given is the call that returns the channel, if the search cannot follow the call.
+	given *ssa.Call
 }
 
 // ended is the place of the signal that ends a context.
@@ -90,6 +90,9 @@ func NewOrders(prog *Program, foreign func(*ssa.Function) Wait) *Signals {
 	return s
 }
 
+// UnknownSignal is the operation of code that the search cannot follow.
+var UnknownSignal = Signal{kind: unknown}
+
 // Object returns the channel or the variable that is the object of w, if the function makes it, or nil.
 func (w Signal) Object() ssa.Value { return w.made.object }
 
@@ -98,8 +101,8 @@ func (w Signal) Blocks() bool {
 	return w.kind == receives || w.kind == waits || w.kind == awaits || w.kind == unknown
 }
 
-// Given reports whether w waits on a channel that a call returns, if the search cannot follow the call.
-func (w Signal) Given() bool { return w.given }
+// Given returns the call that returns the channel on which w waits, if the search cannot follow the call, or nil.
+func (w Signal) Given() *ssa.Call { return w.given }
 
 // WaitsHere reports whether w is a wait that the search knows.
 func (w Signal) WaitsHere() bool { return w.Blocks() && w.kind != unknown }
@@ -313,6 +316,9 @@ func (s *Signals) LocksElse(call ssa.CallInstruction) bool {
 	_, known := s.direct(call)
 	return !known && !s.follows(Declared(common.StaticCallee())) && WorksAsLock(common)
 }
+
+// CanLink reports whether a function that gets the value v can make a signal with it, or wait for one.
+func (s *Signals) CanLink(v ssa.Value) bool { return s.canHoldSignal(v) }
 
 // canHoldSignal reports whether a function that gets the argument arg can make a signal with it. A function that At follows does not
 // count.
@@ -571,7 +577,7 @@ func nameSignal(v ssa.Value) Signal {
 		}
 	}
 	if ch, ok := v.Type().Underlying().(*types.Chan); ok {
-		op.given = isGiven(v)
+		op.given = giverOf(v)
 		op.place = types.TypeString(ch.Elem(), nil)
 		if fn := v.Parent(); fn != nil && Frame(fn).TypeParams().Len() > 0 {
 			op.place = nil // the callers know the type
@@ -580,18 +586,17 @@ func nameSignal(v ssa.Value) Signal {
 	return op
 }
 
-// isGiven reports whether a function of a different package returns v. The channel of a context does not count: the code that has the
-// context can end it.
-func isGiven(v ssa.Value) bool {
+// giverOf returns the call of a function of a different package that returns v, or nil. The channel of a context does not count: the code that
+// has the context can end it.
+func giverOf(v ssa.Value) *ssa.Call {
 	call, ok := v.(*ssa.Call)
-	if !ok {
-		return false
+	if !ok || call.Call.IsInvoke() && isContext(call.Call.Value.Type()) {
+		return nil
 	}
-	if call.Call.IsInvoke() {
-		return !isContext(call.Call.Value.Type())
+	if callee := call.Call.StaticCallee(); !call.Call.IsInvoke() && (callee == nil || len(callee.Blocks) > 0) {
+		return nil
 	}
-	callee := call.Call.StaticCallee()
-	return callee != nil && len(callee.Blocks) == 0
+	return call
 }
 
 // madeAt returns the object of the address or the channel v. It is empty if its function does not make this object.

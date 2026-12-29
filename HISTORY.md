@@ -2109,6 +2109,15 @@ findings in a new sample are real.
     pass, and 3 of the 38 are wrong (8%, 95% interval 2% to 21%). Thus this form failed. The 35 real ones are 33 different defects.
   - The 3 wrong ones have an order by the end of an `io.Pipe` (kubesphere), an order by a channel in a different package (telepresence), and
     an access that never runs (crane).
+  - The judged findings of all samples have 73 that pass the filter, and 4 of them are wrong. In 3 of the 4, a function of a different
+    package waits for the goroutine through an object that both use: the two ends of a pipe, a function that the starting call returns, and
+    a channel of an object that the goroutine also uses. Now the finding says this in an assumption of its own. No finding is hidden,
+    because gotcha does not know if the function waits. If a second access of the goroutine has no such object, the finding names that one.
+  - In 64 projects with judged findings, 7 wrong findings and 3 real ones have the new assumption (kubesphere, elvish, incus, kyverno, naabu;
+    rainbond, vanus, process-compose). In the 25 projects, 2 wrong ones of minio and 1 finding of tailscale have it. 4 other wrong
+    findings now name a real race (telepresence, interactsh). 7 wrong ones have no such object. All these projects were known before the
+    change, so this is not a rate for new projects. A review with small programs found 3 more forms, and they have the assumption too: an
+    object in a field of a new struct, a method value such as `w.Close`, and a wait on the channel itself.
   - It finds 1 of the 57 races (opentelemetry-go), and 2 of 5 races that the study found in the 25 projects.
 - `goroutine-race` reported a correct program as `proven` if a caller holds a lock until after the write, and the goroutine takes the same
   lock before its access. The release of the caller is not in the function that starts the goroutine. Now the rule asks for each such
@@ -2209,6 +2218,8 @@ section is in gotcha.
   the 5 known wrong findings go away and 3 new real ones appear, but the design came from these 5. In 59 new projects, no finding changes.
 - No finding of `unrelated-wait-race` if a call after the access possibly gives a signal to the other goroutine: in 59 new projects, this
   hides 8 real findings and no wrong one.
+- An assumption of `unrelated-wait-race` for each object that both goroutines give to an unknown call, such as a connection or a server: 5
+  more real findings have it, and 1 more wrong one, which a different assumption already marks.
 - Only the findings of `unrelated-wait-race` where the goroutine writes, and its starter reads or writes: 2 of 62 are wrong in the
   sample of 300 projects, but 2 of 9 in the older sample of 60. Thus the difference is not reliable.
 - Only the findings of `unrelated-wait-race` for which gotcha followed all code and found no order, as a default. This was a study of the

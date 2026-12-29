@@ -365,19 +365,29 @@ func (c *checker) checkGoroutines(s *summary) {
 	}
 	c.undecidedPairs = append(c.undecidedPairs, func() {
 		memoryRule = unrelated
-		for _, p := range silent {
+		// The pairs without a link come first: an earlier access of the same goroutine can have an order that the later one does not have.
+		var linked []silentPair
+		ask := func(p silentPair, withLinks bool) {
 			x, y, _ := conflict(*p.x, *p.y)
 			if done.has(x, y) || orderedByOnce(&x, &y) {
-				continue
+				return
 			}
-			var races bool
-			if g := &s.spawns[p.g]; p.h < 0 {
-				if races, assumes = c.starterRacesByName(s, g, x, y); races {
-					besideStarter(*g, x, y)
+			var races, isLinked bool
+			if g := &s.spawns[p.g]; p.h >= 0 {
+				if races, assumes = c.othersRaceByName(s, g, x, &s.spawns[p.h], y, p.g == p.h); races {
+					besideOther(p.g, p.h, x, y)
 				}
-			} else if races, assumes = c.othersRaceByName(s, g, x, &s.spawns[p.h], y, p.g == p.h); races {
-				besideOther(p.g, p.h, x, y)
+			} else if races, isLinked, assumes = c.starterRacesByName(s, g, x, y); races && isLinked && !withLinks {
+				linked = append(linked, p)
+			} else if races {
+				besideStarter(*g, x, y)
 			}
+		}
+		for _, p := range silent {
+			ask(p, false)
+		}
+		for _, p := range linked {
+			ask(p, true)
 		}
 	})
 }
