@@ -98,7 +98,7 @@ func (s *summarizer) arguments(site call, fi *lockset.FuncInfo, from *lockset.Ca
 		}
 		c := site
 		if run.Has(facts.RunInGoroutine) {
-			c = call{Caller: site.Caller, Sides: site.Sides, Locked: site.Locked, Tests: site.Tests, at: site.at, Joined: engine.Joins(at), After: s.startsAfter(fi.Fn, from), Single: s.firsts.flags.single(fi, at, target.fn)}
+			c = call{Caller: site.Caller, Sides: site.Sides, Locked: site.Locked, Tests: site.Tests, Joined: engine.Joins(at), After: s.startsAfter(fi.Fn, from), Single: s.firsts.flags.single(fi, at, target.fn)}
 		}
 		if once := s.firsts.once(at); once != nil {
 			c.First = once
@@ -156,12 +156,13 @@ func (s *summarizer) boxed(in string, box *ssa.MakeInterface) {
 	}
 }
 
-// launch records that code runs target because of the instruction at. c has the properties of the call.
+// launch records that code runs target because of the instruction at, which gives target to the code. c has the properties of the call.
 func (s *summarizer) launch(c call, target callback, run facts.CallbackRun, at ssa.Instruction) {
+	c.at = s.note(at)
 	ofLoop := run.Has(facts.RunInGoroutine) && !run.Has(facts.RunForEvents)
 	locked := run.Has(facts.RunLocked) || run.Has(facts.RunInTurn) && !ofLoop
 	if run.Has(facts.RunForEvents) {
-		s.enter(entry{Func: target.id, Frame: target.frame(s.names, at), In: c.Caller, Sides: c.Sides, Tests: c.Tests, Event: true, Locked: locked})
+		s.enter(entry{Func: target.id, Frame: target.frame(s.names, at), In: c.Caller, Sides: c.Sides, Tests: c.Tests, Event: true, Locked: locked, at: []int{c.at}})
 		return
 	}
 	c.Callee, c.Same = target.id, target.same

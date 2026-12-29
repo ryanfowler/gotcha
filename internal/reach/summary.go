@@ -201,7 +201,7 @@ type entry struct {
 	// gated is true if one of them possibly holds a lock; see Program.gate.
 	gated bool
 	// at names the calls of the doubt for Summary.Examine: the start of the goroutine Func, or the known calls of the handler Func;
-	// see placed.
+	// see placed. Each number is from summarizer.note. Without a number, a run surely gets to Func.
 	at []int
 	// placed is true if at names only the places that register the handler Func: without a run of one, no request gets to it.
 	placed bool
