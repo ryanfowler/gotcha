@@ -941,6 +941,9 @@ One hundred and nine more rules now also run by default:
   The rule also reports a link whose target comes from the archive, as in `os.Symlink(header.Linkname, path)`. A later file of
   the archive can then have a path through this link. This part has 21 findings in 18 projects, and none of them examines the
   target.
+  The rule is opt-in since 2026-12-29. In 200 unseen projects, a default run gave 6 findings of this rule in 4 projects, and 5 of them are
+  wrong: the archive comes from a trusted source, such as the vendor of a tool. gotcha cannot know this. The reviewed projects have no finding
+  of the rule.
 - `constant-token-key`: the key that signs or examines a token or a session cookie is a constant in the source code.
   The rule is silent if other code can change the variable of the key, and in code for tests. On the candidate
   projects of code searches, it has 109 findings in 91 projects, and in each one the source code contains the key.
@@ -2221,6 +2224,23 @@ function again for each call, down to a depth of 5. With 60 calls, this is 60 to
 answer also counts for a different call if the arguments give the same answers to each question that the search asked about them. The two
 projects now end in 34 and 54 seconds.
 
+## A limit for the work of one package
+
+Four projects of the scans had a search with no end, or one that did not end in 10 minutes. Each cause has a correction, but the next
+project can have a new cause. Now gotcha counts the work of its searches for each package: the blocks, conditions, and values that they examine.
+At 200 million units, or at 50,000 calls in progress, it stops the analysis of the package and prints an error. The other packages have their
+usual results. The count does not depend on the speed of the computer, as a time limit does. It can differ by less than 1 % between two runs,
+because the analyzers of a package work at the same time.
+
+- In 25 projects, the largest of 12,249 packages needs 20 million units, and only 2 packages need more than 10 million. No finding changed.
+- With one correction taken back at a time, each of the four projects ends in less than 200 seconds, with an error for one package.
+- Go stops the program at a stack of 1 GB, and no code can prevent this. At the limit for the calls, the stack of the known case has 17 MB.
+- Rejected: a normal answer "not known" at the limit. Each search then needs a correct answer for this case, and a wrong one can make a
+  finding `proven`.
+- The limit also counts the questions about the doubts of the findings, which the driver asks after the rules.
+- These parts have no limit: a loop that uses none of the six counted functions, the step for the complete program (`Finish` and
+  `Undecided`), the type checker, and the build of the SSA program.
+
 ## A panic that hid the findings of a package
 
 A default run on 3 of 350 projects (upterm, vacuum, and neuvector) had an internal error in one package. A run then loses all findings of
@@ -2233,6 +2253,41 @@ number, and the code used it as an index. Now each such place has a number.
 
 - Without the call, nothing stopped, but the finding had no assumption about the place. Thus a finding for a store behind a condition could be
   a false proof. Now it names the place, unless each run gets there.
+
+## The place that gives a handler to a server
+
+A finding about two requests was `proven` although no run registers the handler. Small complete programs with a condition that is always false
+show it for a gRPC service, and for each kind of handler if the code converts it before the condition:
+
+```go
+h := http.HandlerFunc(s.get)
+if debug {
+	http.Handle("/", h)
+}
+```
+
+gotcha took the place of the conversion, but a conversion gives nothing to a server. Now it follows the result of the conversion to its
+direct uses. A call of a different package, or a store in a field of a different package, is the place, and a run must get there. gotcha also
+follows two common forms of functions with one return statement:
+
+- A wrapper gets the handler, and returns it or a function literal that calls it. A run must get to the use of the result and to the call.
+- A function returns the handler. A run must get to the use of the result of one of its calls.
+
+Each other use gives an assumption, because gotcha does not follow the handler: a table, a field, a variable with two possible handlers, a
+capture by another literal, or a different function of the package.
+
+- If gotcha cannot decide a condition before the registration, the finding is `likely` and names the condition. Before, `net/http` handlers had
+  no such assumption. If a condition in the run of the handler is not clear, the finding names only this one, because it tells more.
+- A correct proof becomes `likely` if the program registers the handler from a table, or if only some calls of a function register it, as in
+  `for _, on := range []bool{true, false} { s.register(on) }`.
+- In 25 projects with all rules, each of the 89 proofs stays, and no finding is lost or new. 5 `likely` findings have one more assumption. No
+  project shows the wrong proof: only the small programs do.
+- Without the two forms of functions, correct proofs of 8 programs in `internal/prooftest` became `likely`. The 25 projects do not show this
+  loss, because they have few proofs.
+- Rejected: a search that follows the handler through all these forms, and accepts one call of a function. It needs about 370 more lines, and
+  it keeps no proof in the 25 projects.
+- Known gaps: the finding is still `proven` if no server gets the router of the handler, if the server never starts, or if the registration is
+  in a function literal that no run calls.
 
 ## The default rules on 200 new projects
 

@@ -1,0 +1,96 @@
+package engine
+
+import (
+	"fmt"
+	"go/types"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"unsafe"
+
+	"golang.org/x/tools/go/ssa"
+)
+
+// maxDepth is the number of function calls in progress at which a search has no end. The searches of real packages stay below 2000. Go
+// stops the program at a stack of 1 GB, and no code can prevent that.
+const maxDepth = 50_000
+
+// depthInterval is the number of units of work between two examinations of the depth.
+const depthInterval = 1 << 14
+
+// A meter counts the work of all analyzers for one package.
+type meter struct {
+	prog      *ssa.Program // set before a search can find the meter
+	max, done atomic.Int64
+	stoppedIn atomic.Pointer[ssa.Function] // nil if the work is below the limit
+}
+
+var (
+	meters sync.Map // *types.Package or *ssa.Program to *meter
+	// quickMeters has most meters of meters, by the address of the program. The sync.Map alone makes a scan 2 % slower.
+	quickMeters [1024]atomic.Pointer[meter]
+)
+
+func quickMeter(prog *ssa.Program) *atomic.Pointer[meter] {
+	return &quickMeters[uintptr(unsafe.Pointer(prog))/unsafe.Sizeof(*prog)%uintptr(len(quickMeters))]
+}
+
+// LimitWork gives a limit to the analysis of pkg, before the analyzers start. A search that gets to the limit panics, and then also each other
+// search of the package that continues its work. The caller must call end after the last search. end returns an error if the analysis got to
+// the limit: no result of the package is then complete.
+func LimitWork(pkg *types.Package, units int64) (end func() error) {
+	m := new(meter)
+	m.max.Store(units)
+	meters.Store(pkg, m)
+	return func() error {
+		meters.Delete(pkg)
+		if m.prog != nil {
+			meters.Delete(m.prog)
+			quickMeter(m.prog).CompareAndSwap(m, nil)
+		}
+		if fn := m.stoppedIn.Load(); fn != nil {
+			return fmt.Errorf("the analysis needed too much work, and gotcha stopped it in the function %s. "+
+				"This is not an error in your code, but the findings of this package and of the packages that import it are missing", fn)
+		}
+		return nil
+	}
+}
+
+// startMeter connects the program of pkg with the limit of LimitWork.
+func startMeter(prog *ssa.Program, pkg *types.Package) {
+	if m, ok := meters.Load(pkg); ok {
+		m := m.(*meter)
+		m.prog = prog
+		meters.Store(prog, m)
+		quickMeter(prog).Store(m)
+	}
+}
+
+// Work counts units of work of a search in fn. It panics if the package of fn gets to the limit of LimitWork, or if the search has too many
+// calls in progress. A search calls it, directly or with a helper such as [AnyInstr], in each part that possibly occurs again without an end.
+// The count does not depend on the speed of the computer. It can differ a little between two runs, because analyzers work at the same time.
+func Work(fn *ssa.Function, units int) {
+	if fn == nil {
+		return
+	}
+	m := quickMeter(fn.Prog).Load()
+	if m == nil || m.prog != fn.Prog {
+		slow, ok := meters.Load(fn.Prog)
+		if !ok {
+			return
+		}
+		m = slow.(*meter)
+	}
+	done := m.done.Add(int64(units))
+	before := done - int64(units)
+	if done > m.max.Load() || done/depthInterval != before/depthInterval && isTooDeep() {
+		m.stoppedIn.CompareAndSwap(nil, fn)
+		m.max.Store(0) // stops the other analyzers
+		panic("the analysis needs too much work")
+	}
+}
+
+func isTooDeep() bool {
+	var caller [1]uintptr
+	return runtime.Callers(maxDepth, caller[:]) > 0
+}
