@@ -2074,6 +2074,13 @@ findings in a new sample are real.
     findings are real, and they come from 16 different defects. 8 of the 23 have one cause. 6 of the 26 are in test code, an example, or a
     load test. In the 25 projects that the work used before, 11 of 13 are real.
   - The 5 wrong findings have an order in a different package: a wait group of a library, and an `io.Pipe`.
+  - In a second sample of 60 new projects, 19 of 21 findings are real. The list of projects, the versions of gotcha, and the meaning of
+    "real" were fixed before the first scan, and the reader did not see the assumptions. One project did not load, and 9 loaded in part.
+    The findings are in 11 projects, and the 19 real ones are 15 different defects in 10 of them. 6 of the real findings are in test or
+    load test code. No finding is `proven`. One real race is improbable: a change of the configuration must come at one exact moment.
+  - The 2 wrong findings of this sample have one cause, in elvish. A library call starts goroutines that call two functions of the caller,
+    and returns a function that waits for them. gotcha does not follow a wait in a function that a call returns.
+  - In the two samples together, 42 of 47 findings are real. The limit for a default is 1 wrong finding in 20.
   - It finds 1 of the 57 races (opentelemetry-go), and 2 of 5 races that the study found in the 25 projects.
 - `goroutine-race` reported a correct program as `proven` if a caller holds a lock until after the write, and the goroutine takes the same
   lock before its access. The release of the caller is not in the function that starts the goroutine. Now the rule asks for each such
@@ -2151,6 +2158,10 @@ section is in gotcha.
 - The waits and signals in the methods that implement an interface, as an order for `unrelated-wait-race`: no finding changes in 65
   projects. An order is sure only if each possible method makes it, and most interfaces can have a method that is not known. A version
   that needed only one such method lost a real race.
+- The waits and signals of a library function on the fields of its parameters, as an order for `unrelated-wait-race` (about 400 lines): 4 of
+  the 5 known wrong findings go away and 3 new real ones appear, but the design came from these 5. In 59 new projects, no finding changes.
+- No finding of `unrelated-wait-race` if a call after the access possibly gives a signal to the other goroutine: in 59 new projects, this
+  hides 8 real findings and no wrong one.
 - Pairs of runs in place of the statistics about locks: the default rules then find 6 of the 57 races and not 7, and less than half of
   the new findings are real.
 - Lock types of a project, such as a mutex that is a channel, as a protection: no corrected finding in 25 projects, and 2 new wrong ones.
