@@ -152,6 +152,25 @@ func decides(instr, target ssa.Instruction) bool {
 	return found
 }
 
+// hasRun reports whether some run takes a path from a to b that has no wait for the speaker. The conditions of each such path can exclude
+// each other:
+//
+//	if done != nil { // nil only if the goroutine does not start
+//		<-done
+//	}
+//
+// Only the check with the names asks for this. h can be nil.
+func (h *hearing) hasRun(a, b ssa.Instruction, stop func(ssa.Instruction) bool, between func(from, to *ssa.BasicBlock) bool) bool {
+	if h == nil || h.named == nil {
+		return true
+	}
+	// The path that is already known has the assumptions. The search also asks about waits on other paths.
+	assumed := *h.named
+	_, found := h.c.outcomes.WayPast(a, b, stop, between)
+	*h.named = assumed
+	return found
+}
+
 // starterRacesByName is racesWithStarter for a pair that is silent because of an order. assumes has the assumptions of the report.
 func (c *checker) starterRacesByName(s *summary, from *spawn, x, y access) (races bool, assumes []string) {
 	g := *from

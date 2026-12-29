@@ -286,14 +286,22 @@ func (f *flow) reaches(a, b ssa.Instruction, m channel, birth ssa.Instruction, h
 	if b == birth || exclude(a, b) {
 		return false
 	}
-	return engine.Reaches(a, b,
-		func(instr ssa.Instruction) bool { return instr == birth || !f.passes(instr).has(m) && !h.deaf(instr) },
-		func(from, to *ssa.BasicBlock) bool {
-			if st := engine.SelectedCase(from, to); acquiredBy(st)&m != 0 && !h.deafCase(st) {
-				return true
-			}
-			return f.left(from, to, a.Block(), nil)&m != 0 && f.left(from, to, a.Block(), h)&m != 0
-		})
+	stop, between := f.waits(m, birth, h), f.waitsBetween(a, m, h)
+	return engine.Reaches(a, b, stop, between) && h.hasRun(a, b, stop, between)
+}
+
+// waits returns the instructions that end a path of reaches, and waitsBetween the steps between two blocks that no such path takes.
+func (f *flow) waits(m channel, birth ssa.Instruction, h *hearing) func(ssa.Instruction) bool {
+	return func(instr ssa.Instruction) bool { return instr == birth || !f.passes(instr).has(m) && !h.deaf(instr) }
+}
+
+func (f *flow) waitsBetween(a ssa.Instruction, m channel, h *hearing) func(from, to *ssa.BasicBlock) bool {
+	return func(from, to *ssa.BasicBlock) bool {
+		if st := engine.SelectedCase(from, to); acquiredBy(st)&m != 0 && !h.deafCase(st) {
+			return true
+		}
+		return f.left(from, to, a.Block(), nil)&m != 0 && f.left(from, to, a.Block(), h)&m != 0
+	}
 }
 
 // enters reports whether a path from the function entry to b avoids the
