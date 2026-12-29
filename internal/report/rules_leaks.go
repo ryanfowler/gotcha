@@ -174,7 +174,7 @@ var leaksRules = []RuleInfo{
 		Module:      ModuleLeaks,
 		Severity:    SeverityError,
 		Summary:     "Check of an old error after a call whose error the code ignores",
-		Finds:       "A check of an error that is always `nil`, because the code examined it before or never assigns it, directly after a call whose error the code ignores, as in `json.Unmarshal(data, &v); if err != nil`. The code does not see the failure of the call",
+		Finds:       "A check of an error that is always `nil`, because the code examined it before or never assigns it, directly after a call whose error the code ignores, as in `json.Unmarshal(data, &v); if err != nil`. Also a check of an older error, if only its code reads the new error, as in `if e := patch(); err != nil`. The code does not see the failure of the call",
 		Cause:       "The code examines the same error two times. A different call runs between the two checks, and the code does not store its error in the variable. The second check is thus always false. If the call fails, the function continues with a result that is empty or not complete. A frequent cause is a missing assignment, or a new name for the variable of the error.",
 		Fix:         "Assign the error of the call, and examine it.",
 		Consequence: ConsequenceWrong,
