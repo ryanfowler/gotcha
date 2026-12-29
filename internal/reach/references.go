@@ -169,7 +169,7 @@ func (p *Program) uncalled(fn string) bool {
 				return !p.Unread.names(name)
 			}
 			if name, ok := strings.CutPrefix(name, outside); ok {
-				// The code does not show who names a function of a package that has a path as in the standard library; see use.
+				// If gotcha examines the standard library, the code does not show who names its functions; see use.
 				return !p.Unread.names(name) && !p.importable(name) && !engine.IsStdlibPkg(packageOfFunc(name))
 			}
 			return !isInit(name) && !p.commands[name]
