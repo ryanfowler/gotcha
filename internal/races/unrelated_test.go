@@ -969,10 +969,10 @@ func (e *Event) WaitCtx(ctx context.Context) error {
 	}
 }
 
-// WaitOrEnd ignores the error.
-func (e *Event) WaitOrEnd(ctx context.Context) {
-	println()
+// WaitAndCheck ignores the error of the wait, and returns a different one.
+func (e *Event) WaitAndCheck(ctx context.Context, check func() error) error {
 	e.WaitCtx(ctx)
+	return check()
 }
 
 // Pool has tokens from the start.
@@ -1255,6 +1255,16 @@ func Pool(t *T) {
 	t.n = 1 // want "n is written here and read"
 }
 
+// The channel of a pool is never the one of a group.
+func OtherType(t *T, g *workers.Group, p *workers.Pool) {
+	go func() {
+		use(t.n)
+		g.End()
+	}()
+	p.Take()
+	t.n = 1 // want "n is written here and read"
+}
+
 func SameEvent(t *T) {
 	e := workers.NewEvent()
 	go func() {
@@ -1303,14 +1313,15 @@ func IgnoresError(ctx context.Context, t *T) {
 	t.n = 1 // want "n is written here and read"
 }
 
-func IgnoresErrorInside(ctx context.Context, t *T) {
+func IgnoresErrorInside(ctx context.Context, t *T, check func() error) {
 	e := workers.NewEvent()
 	go func() {
 		use(t.n)
 		e.Set()
 	}()
-	e.WaitOrEnd(ctx)
-	t.n = 1 // want "n is written here and read"
+	if e.WaitAndCheck(ctx, check) == nil {
+		t.n = 1 // want "n is written here and read"
+	}
 }
 
 func OnError(ctx context.Context, t *T) {
