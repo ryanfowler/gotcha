@@ -251,7 +251,9 @@ func Loop() {
 	// 3. Changing GOARCH via GOENV invalidates cache.
 	archCache := filepath.Join(t.TempDir(), "arch-cache")
 	envFile := filepath.Join(t.TempDir(), "go.env")
-	clitest.Write(t, envFile, "GOARCH=amd64\n")
+	// Go has no darwin/386, so the file also selects the system.
+	setArch := func(arch string) { clitest.Write(t, envFile, "GOOS=linux\nGOARCH="+arch+"\n") }
+	setArch("amd64")
 	t.Setenv("GOENV", envFile)
 	// unsafe-align is silent on amd64 and reports on 386.
 	clitest.Module(t, map[string]string{
@@ -268,12 +270,12 @@ func Cast() int64 {
 	if status, out, errOut := clitest.Run(t, "--enable=unsafe-align", "--cache-dir="+archCache, "."); status != cli.ExitClean || out != "" {
 		t.Fatalf("amd64 unsafe-align should be clean: status=%d out=%q err=%q", status, out, errOut)
 	}
-	clitest.Write(t, envFile, "GOARCH=386\n")
+	setArch("386")
 	if status, out, errOut := clitest.Run(t, "--enable=unsafe-align", "--cache-dir="+archCache, "."); status != cli.ExitFindings || !strings.Contains(out, "[unsafe-align]") {
 		t.Errorf("GOENV GOARCH=386 should invalidate cache and report unsafe-align: status=%d out=%q err=%q", status, out, errOut)
 	}
 	// Restore amd64 for remaining checks in this test.
-	clitest.Write(t, envFile, "GOARCH=amd64\n")
+	setArch("amd64")
 
 	// 4. --fix works from a warm cache.
 	fixDir := clitest.Module(t, map[string]string{
