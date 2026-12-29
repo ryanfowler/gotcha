@@ -438,5 +438,80 @@ func BadReadBeforeClose(data []byte) []byte {
 	w.Close()
 	return out
 }
+
+// GoodChain does each step only if no earlier step failed, and reads the buffer only if none failed.
+func GoodChain(data []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	part, err := w.CreateFormFile("file", "a.txt")
+	if err == nil {
+		_, err = part.Write(data)
+	}
+	if err == nil {
+		err = w.WriteField("purpose", "general")
+	}
+	if err == nil {
+		err = w.Close()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// BadChain reads the buffer also if a step failed.
+func BadChain(data []byte) []byte {
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	_, err := w.Write(data)
+	if err == nil {
+		err = w.Close()
+	}
+	return buf.Bytes() // want "the code does not call Close after every write"
+}
+
+// BadChainForgetsError loses the error of the first step, so the last check does not find it.
+func BadChainForgetsError(data []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	_, err := w.Write(data)
+	if err == nil {
+		err = w.Close()
+	} else {
+		err = nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil // want "the code does not call Close after every write"
+}
+
+// GoodSameCondition closes the writer and reads the buffer under the same condition.
+func GoodSameCondition(data []byte, finish bool) []byte {
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	w.Write(data)
+	if finish {
+		w.Close()
+	}
+	if !finish {
+		return nil
+	}
+	return buf.Bytes()
+}
+
+// BadOtherCondition closes the writer under a different condition.
+func BadOtherCondition(data []byte, finish, read bool) []byte {
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	w.Write(data)
+	if finish {
+		w.Close()
+	}
+	if !read {
+		return nil
+	}
+	return buf.Bytes() // want "the code does not call Close after every write"
+}
 `)
 }
