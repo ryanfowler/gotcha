@@ -166,7 +166,7 @@ func (h *hearing) hasRun(a, b ssa.Instruction, stop func(ssa.Instruction) bool, 
 	}
 	// The path that is already known has the assumptions. The search also asks about waits on other paths.
 	assumed := *h.named
-	_, found := h.c.outcomes.WayPast(a, b, stop, between)
+	found := h.c.outcomes.HasRun(a, b, stop, between)
 	*h.named = assumed
 	return found
 }

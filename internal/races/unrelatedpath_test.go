@@ -154,6 +154,226 @@ func OptionalForgets(on, forget bool, q string, step func()) {
 	println(len(found)) // want "found is read here and written"
 }
 
+// One condition decides about the start and about the wait.
+func SameFlag(on bool, q string, step func()) {
+	var found []string
+	done := make(chan struct{})
+	if on {
+		go func() {
+			defer close(done)
+			step()
+			found = search(q)
+			step()
+		}()
+	}
+	step()
+	if on {
+		<-done
+	}
+	println(len(found))
+}
+
+func SameFlagOrOther(on, wait bool, q string, step func()) {
+	var found []string
+	done := make(chan struct{})
+	if on || wait {
+		go func() {
+			defer close(done)
+			step()
+			found = search(q)
+			step()
+		}()
+	}
+	step()
+	if on {
+		<-done
+	}
+	println(len(found)) // want "found is read here and written"
+}
+
+// The conditions before the goroutine, and the ones after it that need the same values, give too many places for one search.
+func Large(a, b, c, d, e, f, g, h, i, j, k, l bool, on, wait bool, q string, step func()) {
+	if a {
+		step()
+	}
+	if b {
+		step()
+	}
+	if c {
+		step()
+	}
+	if d {
+		step()
+	}
+	if e {
+		step()
+	}
+	if f {
+		step()
+	}
+	if g {
+		step()
+	}
+	if h {
+		step()
+	}
+	if i {
+		step()
+	}
+	if j {
+		step()
+	}
+	if k {
+		step()
+	}
+	if l {
+		step()
+	}
+	var found []string
+	var done chan struct{}
+	if on {
+		done = make(chan struct{})
+		go func(done chan struct{}) {
+			defer close(done)
+			step()
+			found = search(q)
+			step()
+		}(done)
+	}
+	if a {
+		step()
+	}
+	if b {
+		step()
+	}
+	if c {
+		step()
+	}
+	if d {
+		step()
+	}
+	if e {
+		step()
+	}
+	if f {
+		step()
+	}
+	if g {
+		step()
+	}
+	if h {
+		step()
+	}
+	if i {
+		step()
+	}
+	if j {
+		step()
+	}
+	if k {
+		step()
+	}
+	if l {
+		step()
+	}
+	step()
+	if done != nil {
+		<-done
+	}
+	println(len(found))
+}
+
+func LargeOtherFlag(a, b, c, d, e, f, g, h, i, j, k, l bool, on, wait bool, q string, step func()) {
+	if a {
+		step()
+	}
+	if b {
+		step()
+	}
+	if c {
+		step()
+	}
+	if d {
+		step()
+	}
+	if e {
+		step()
+	}
+	if f {
+		step()
+	}
+	if g {
+		step()
+	}
+	if h {
+		step()
+	}
+	if i {
+		step()
+	}
+	if j {
+		step()
+	}
+	if k {
+		step()
+	}
+	if l {
+		step()
+	}
+	var found []string
+	var done chan struct{}
+	if on {
+		done = make(chan struct{})
+		go func(done chan struct{}) {
+			defer close(done)
+			step()
+			found = search(q)
+			step()
+		}(done)
+	}
+	if a {
+		step()
+	}
+	if b {
+		step()
+	}
+	if c {
+		step()
+	}
+	if d {
+		step()
+	}
+	if e {
+		step()
+	}
+	if f {
+		step()
+	}
+	if g {
+		step()
+	}
+	if h {
+		step()
+	}
+	if i {
+		step()
+	}
+	if j {
+		step()
+	}
+	if k {
+		step()
+	}
+	if l {
+		step()
+	}
+	step()
+	if wait {
+		<-done
+	}
+	println(len(found)) // want "found is read here and written"
+}
+
 type job struct{ on bool }
 
 func (j *job) Toggle() { j.on = !j.on }
