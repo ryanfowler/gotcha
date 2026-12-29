@@ -68,7 +68,7 @@ func startMeter(prog *ssa.Program, pkg *types.Package) {
 
 // Work counts units of work of a search in fn. It panics if the package of fn gets to the limit of LimitWork, or if the search has too many
 // calls in progress. A search calls it, directly or with a helper such as [AnyInstr], in each part that possibly occurs again without an end.
-// The count does not depend on the speed of the computer.
+// The count does not depend on the speed of the computer. It can differ a little between two runs, because analyzers work at the same time.
 func Work(fn *ssa.Function, units int) {
 	if fn == nil {
 		return
