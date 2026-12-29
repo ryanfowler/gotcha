@@ -9,8 +9,10 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -55,7 +57,12 @@ func CheckNilErrors(c *inspect.Checker) {
 			err, wrap := unwrapped(err)
 			if first := inspect.NilSince(err, b); first != nil && !afterTokenCheck(err, b) {
 				if pos, sign := failureSign(ret, err, wrap, first); sign != "" {
-					reportNilError(c, fn, ret, first, pos, sign)
+					f := reportNilError(c, fn, ret, first, pos, sign)
+					// The text shows that the author wants to report a failure. Without it, nil can be the answer for "no data". The text is
+					// not sufficient alone: the code can also add it to each result, and a nil error is then a success.
+					if f != nil && describesFailure(ret, wrap) && pos != wrap.Pos() {
+						confirmReturn(c, f, first, ret)
+					}
 				}
 			} else if from, first := nilFrom(err, b); from != nil && isFailureBranch(from, blockStart(b), returnsFlag(fn)) {
 				reportNilBranch(c, fn, ret, first, from)
@@ -275,8 +282,8 @@ func logsFailure(call *ssa.CallCommon) bool {
 	return false
 }
 
-func reportNilError(c *inspect.Checker, fn *ssa.Function, ret *ssa.Return, first *ssa.If, failure token.Pos, sign string) {
-	c.Emit(fn, report.RuleNilError, ret.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+func reportNilError(c *inspect.Checker, fn *ssa.Function, ret *ssa.Return, first *ssa.If, failure token.Pos, sign string) *claim.Finding {
+	return c.Emit(fn, report.RuleNilError, ret.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the function returns a nil error after a failure",
 		fmt.Sprintf("the error of this return statement is always nil, because the code examined it at %s; the caller sees a success after the failure at %s; return an error that describes the failure",
 			c.At(first.Cond.Pos()), c.At(failure)),
@@ -285,6 +292,17 @@ func reportNilError(c *inspect.Checker, fn *ssa.Function, ret *ssa.Return, first
 			{Pos: failure, Label: sign},
 			{Pos: ret.Pos(), Label: "the function returns the nil error", Kind: report.StepConflict},
 		})
+}
+
+// confirmReturn settles the finding f about the return statement ret after the check first, which shows that the error is nil.
+func confirmReturn(c *inspect.Checker, f *claim.Finding, first *ssa.If, ret *ssa.Return) {
+	switch open, found := c.Outcomes().WayTo(first, ret, nil, nil); {
+	case !found:
+	case open != nil:
+		f.Confirm(outcome.Doubt(c.Pass.Fset, open))
+	default:
+		f.Confirm()
+	}
 }
 
 // reportNilBranch reports a return statement whose error is nil if the code comes from the

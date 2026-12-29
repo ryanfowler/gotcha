@@ -2447,6 +2447,26 @@ The limits:
 - One reader made the classes and the verdicts. There was no second review, and the bugs were not reproduced.
 - 11 bugs are not in the figures, because their packages need C libraries, generated code, or modules that are not available.
 
+## Defects that occur in each run that gets to them
+
+Four rules had no proof step: `lost-result`, `nil-error-return`, `reply-after-error`, and one form of `stale-error-check`. Their assumption was
+about the intention of the author. The assumption is not necessary if the code shows the intention, and if the effect is certain. Then only
+one question stays: does a run get to the place?
+
+The 350 projects of the two tests have 44 such `likely` findings. 15 are now `proven`: 9 real ones, 6 with a small effect, and no wrong one.
+The 7 wrong findings stay `likely`.
+
+A search for correct programs with the same code gave the limits. These forms get no proof:
+
+- `nil-error-return` for `return nil, err` without a text. Nil can be the answer for "no data". A log of the failure is no sign: of two findings
+  that log it, one is real and one is wrong. The text of a call such as `errors.Wrap(err, "read")` shows that the author wants to report a
+  failure, but only if the function also finds a failure there.
+- `lost-result` for `append`, which can write to memory that other code reads, and for a call that gets a function, such as `strings.Map`.
+- `reply-after-error` if the second reply only adds text. This can be the last line of each response.
+
+`stale-error-check` also proves a check after a call whose error the author ignores on purpose, such as `os.Remove`. The check then has no
+purpose, because it is never true.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this

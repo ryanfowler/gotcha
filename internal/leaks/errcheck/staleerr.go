@@ -215,8 +215,11 @@ func reportStaleError(c *inspect.Checker, fn *ssa.Function, check, first *ssa.If
 		why = "because the code already examined it at " + c.At(first.Cond.Pos())
 		evidence = append([]report.Evidence{{Pos: first.Cond.Pos(), Label: "this check already examines the error"}}, evidence...)
 	}
-	c.Emit(fn, report.RuleStaleError, check.Cond.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+	f := c.Emit(fn, report.RuleStaleError, check.Cond.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the check examines an old error",
-		fmt.Sprintf("this error is always nil here, %s; the code ignores the error of %s at %s; assign that error and examine it here", why, name, c.At(call.Pos())),
+		fmt.Sprintf("this error is always nil here, %s; the code ignores the error of %s at %s, and this check cannot see its failure; assign that error and examine it here", why, name, c.At(call.Pos())),
 		append(evidence, report.Evidence{Pos: check.Cond.Pos(), Label: "this check is always false", Kind: report.StepConflict}))
+	if f != nil && c.Outcomes().CouldFail(call) {
+		f.Confirm()
+	}
 }
