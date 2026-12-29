@@ -2234,6 +2234,57 @@ number, and the code used it as an index. Now each such place has a number.
 - Without the call, nothing stopped, but the finding had no assumption about the place. Thus a finding for a store behind a condition could be
   a false proof. Now it names the place, unless each run gets there.
 
+## The default rules on 200 new projects
+
+Until 2026-12-29, the only rate for all default rules came from the reviewed projects: 7 of 307 findings are in correct code (2 %). These
+projects were used to correct gotcha, so the rate says nothing about new code. This measurement gives the rate for new code.
+
+- **Method.** The list, the meaning of a verdict, the selection of the findings, and the limits were fixed before the scan. The list has public
+  Go projects of GitHub with 100 stars or more and a change in 2026, in a random order. Projects that gotcha saw before are excluded, as far
+  as their names are known. 160 are applications and 40 are libraries.
+- **Scan.** Version 0887e108 gave a report for 199 of 200 projects, without a crash or a time limit. One project needed more than 4 GB of
+  memory. In 18 projects, some packages did not load. 101 projects have a finding. There are 836 findings, and 211 are `proven`.
+- **Verdicts.** The sample for the rules has at most 40 findings of each rule, and at most 5 of one project: 463 findings. The sample for the
+  proofs has 150 of the 211. Together, they are 536 findings. Two readers judged each of them, without the level or the opinion of the
+  other one. For the question "wrong or not", they agree in 504 (94 %). A third reader decided 86 findings.
+- **Result.** 104 of 463 findings are wrong. With weights for all 836 findings, this is 20.5 % (95 % interval 13.1 % to 29.1 %). 31.8 % are real
+  without a practical effect, 46.9 % are real with an effect, and for 4 findings the readers could not decide. `likely`: 25.2 % wrong
+  (14.9 % to 38.0 %). `proven`: 8 of 150 (5.3 %, 2.3 % to 10.2 %). For one more proof, the bug exists, but not in the described run.
+- **By rule.** The limit was 5 % in the plan. After the verdicts, it was changed to 10 %. 3 rules pass: `http-body-leak`, `request-race`, and
+  `resource-leak`. With 5 %, `resource-leak` fails (4 of 40). 5 rules fail: `nil-result-use`, `unlocked-field-access`, `use-after-error`,
+  `unchecked-iteration-error`, and `nil-error-use`. 53 rules have fewer than 20 judged findings.
+
+These are the causes of all 109 wrong findings, 5 of which are only in the sample for the proofs. They are 72 defects in 45 projects.
+
+| gotcha does not know that... | Findings | `proven` | Projects |
+| --- | --- | --- | --- |
+| this call cannot fail | 21 | 0 | 15 |
+| no code calls the function | 17 | 8 | 8 |
+| the called function excludes this value | 15 | 0 | 9 |
+| no second run exists at the same time | 13 | 0 | 5 |
+| nothing depends on the situation | 7 | 0 | 6 |
+| the project cannot be built for 32 bits | 6 | 0 | 2 |
+| the source of the data is trusted | 6 | 0 | 5 |
+| an earlier condition of the function excludes the way | 5 | 0 | 5 |
+| the called function never returns | 4 | 0 | 2 |
+| the start of the program examined or set the value | 4 | 0 | 2 |
+| the outside data has a limit | 4 | 0 | 2 |
+| an earlier step always fails | 4 | 2 | 2 |
+| no code closes the channel | 3 | 0 | 3 |
+
+- An example of the first cause is `http.NewRequest` with constant arguments. An example of the third one is a function that gives nil only
+  for a nil argument.
+- 12 kinds of assumption are in 62 of the 99 wrong `likely` findings. Of the kinds with 20 or more findings, the worst ones are "The caller
+  does not know in a different way that the value exists" (9 of 22), "The call can fail with these arguments" (7 of 20), and "Another
+  goroutine uses the same object at the same time" (10 of 35).
+- **Verdicts that depend on a judgement.** Five verdicts can also have a different answer. Is a library that exists only for 64 bits a proof
+  that no 32-bit build exists? Does a coarse score in a game have a practical effect? Does a run count that only a test makes (2 findings)?
+  Can the login page of a network be the answer of an address that always gives 204? With other answers, the rate stays between 20.3 % and
+  20.8 %.
+- **Limits.** The readers are language models, and nobody ran the projects. The measurement says nothing about the bugs that gotcha does not find,
+  or about opt-in rules. Only 7 of the 171 judged proofs are about races or locks, so it says little about them. The 200 projects are now
+  known, so a corrected version needs other projects.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this
