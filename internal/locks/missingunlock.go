@@ -369,7 +369,7 @@ func (ds *deadlockState) checkMissingUnlocks() {
 				if !lr.HeldState().StrictLocal(key) {
 					continue
 				}
-				if hasResults && !isUnexportedLockKey(key) && (exported || (key.Origin == engine.LockOriginParamField && key.FieldPath == "")) {
+				if hasResults && !isUnexportedLockKey(key) && (exported && !ds.onlyPackageReleases(fi.Fn, key) || (key.Origin == engine.LockOriginParamField && key.FieldPath == "")) {
 					continue
 				}
 				if returnsLocker && isEmbeddedMutexKey(key) {

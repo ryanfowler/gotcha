@@ -26,6 +26,7 @@ type deadlockState struct {
 	onceFuncs           map[*ssa.Function]bool   // functions/methods passed to sync.Once.Do / OnceFunc / OnceValue / OnceValues
 	nestedFuncs         map[*ssa.Function][]*lockset.FuncInfo
 	sharedLocks         map[string]bool    // see heldAssumption
+	givenOut            map[*types.TypeName]bool // see givesOut
 	reported            map[token.Pos]bool // separate from r.reported so field findings do not hide deadlock findings
 }
 
@@ -45,6 +46,7 @@ func (r *runner) checkDeadlocks() {
 		reassignedPtrFields: make(map[engine.FieldKey]bool),
 		reassignedPtrGlobal: make(map[*ssa.Global]bool),
 		onceFuncs:           make(map[*ssa.Function]bool),
+		givenOut:            make(map[*types.TypeName]bool),
 		reported:            make(map[token.Pos]bool),
 	}
 	for _, fi := range r.locks.Funcs {
