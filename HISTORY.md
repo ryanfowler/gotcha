@@ -1932,6 +1932,8 @@ The analysis changed in these ways:
   which parameter is its request: the caller shows the method and the context, and a caller that defers `cancel` has no finding. More
   forms of false proofs are gone, such as `req.Cancel`, and a package that changes `http.DefaultClient` or `http.DefaultTransport`
   through a different variable or function.
+  Later, the search also follows parameters, choices between two clients, and exported names. Another package can give a plain client to
+  an exported function, so one run has the leak. A helper also tells which parameter is the method of its request.
 - `http-body-leak` gives no finding if each path reads the body to its end, as `io.ReadAll` and `io.Copy(io.Discard, ...)` do: net/http
   then releases the connection, also after a read error. Real servers show this. A copy to a writer that can fail is complete only after
   a success, and a JSON decoder, `bufio`, or `io.LimitReader` can leave data unread. This removed 2 false findings in tailscale. The

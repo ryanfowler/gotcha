@@ -32,23 +32,42 @@ func (c *Checker) InspectConnection(a *Acquisition) (known bool) {
 }
 
 // inspectConnection is InspectConnection. conn.doubts has the conditions without those about conn.request. If forCallers is true, the
-// conditions are for each caller of the function, and not only for one run.
+// conditions are for each caller of the function, and not only for one run. conn.method is then a parameter with the method, or nil.
 func (c *Checker) inspectConnection(a *Acquisition, forCallers bool) (conn connection, known bool) {
 	conn, known = c.connectionOf(a.Call)
 	a.Assumes = append(a.Assumes, conn.doubts...)
 	switch {
 	case conn.request != nil:
-		c.inspectRequest(a, conn.request, forCallers)
-	case conn.context != nil:
-		c.inspectRequestContext(a, conn.context, false)
+		made := c.inspectRequest(a, conn.request)
+		conn.method = c.inspectMethod(a, made.method, made.user, forCallers)
+	default:
+		if conn.method != nil {
+			conn.method = c.inspectMethod(a, conn.method, a.Call, forCallers)
+		}
+		if conn.context != nil {
+			c.inspectRequestContext(a, conn.context, false)
+		}
 	}
 	return conn, known
+}
+
+// inspectMethod adds the condition about the method of a request to a. user is the call that gets the method. If the callers of the function
+// know the method, it returns the parameter with the method, and adds nothing.
+func (c *Checker) inspectMethod(a *Acquisition, method ssa.Value, user ssa.Instruction, forCallers bool) (given ssa.Value) {
+	if p, ok := method.(*ssa.Parameter); ok && forCallers && p.Parent() == a.Call.Parent() && !isExamined(p, user) {
+		return p
+	}
+	if !c.canGetBody(method, user, 0) {
+		a.Assumes = append(a.Assumes, doubtMethod)
+	}
+	return nil
 }
 
 // connection is what the code shows about the connection of a response.
 type connection struct {
 	doubts  []string  // see InspectConnection; without the doubts about request and context
 	request ssa.Value // the *http.Request that the function of the call sends, or nil if a different function makes the request
+	method  ssa.Value // the method of a request that a different function makes, or nil if this function shows it
 	context ssa.Value // the context of a request that a different function makes, or nil if the code does not show it
 }
 
@@ -82,6 +101,9 @@ func (c *Checker) connectionOf(call *ssa.Call) (conn connection, known bool) {
 		if i := h.connects.request; i >= 0 {
 			conn.request = common.Args[i]
 		}
+		if i := h.connects.method; i >= 0 {
+			conn.method = common.Args[i]
+		}
 		return conn, true
 	}
 	client := plainClient
@@ -111,6 +133,7 @@ func (c *Checker) connectionOf(call *ssa.Call) (conn connection, known bool) {
 type helperConnection struct {
 	doubts  []string
 	request int // the index of the parameter with the request of each response, or -1; doubts has no doubt about this request
+	method  int // the index of the parameter with the method of each request, or -1; doubts has no doubt about this method
 }
 
 // connectionIn is InspectConnection for a function that gives the response of a to its callers. It returns the connection for them, or nil if
@@ -122,14 +145,18 @@ func (c *Checker) connectionIn(a *Acquisition) *helperConnection {
 	}
 	if conn.request != nil {
 		if p, ok := loaded(conn.request).(*ssa.Parameter); ok {
-			return &helperConnection{conn.doubts, slices.Index(p.Parent().Params, p)}
+			return &helperConnection{conn.doubts, slices.Index(p.Parent().Params, p), -1}
 		}
 	}
 	doubts := a.Assumes
 	if a.given != nil { // the caller knows this context
 		doubts = slices.DeleteFunc(slices.Clone(doubts), func(doubt string) bool { return doubt == doubtContext })
 	}
-	return &helperConnection{doubts, -1}
+	method := -1
+	if p, ok := conn.method.(*ssa.Parameter); ok {
+		method = slices.Index(p.Parent().Params, p)
+	}
+	return &helperConnection{doubts, -1, method}
 }
 
 // or returns the connection of a helper that gives the response of h or of other.
@@ -137,9 +164,9 @@ func (h *helperConnection) or(other *helperConnection) *helperConnection {
 	if h == nil || other == nil {
 		return nil
 	}
-	both := &helperConnection{slices.Concat(h.doubts, other.doubts), h.request}
-	if h.request != other.request {
-		both.doubts, both.request = append(both.doubts, doubtMethod, doubtContext), -1
+	both := &helperConnection{slices.Concat(h.doubts, other.doubts), h.request, h.method}
+	if h.request != other.request || h.method != other.method {
+		both.doubts, both.request, both.method = append(both.doubts, doubtMethod, doubtContext), -1, -1
 	}
 	return both
 }
@@ -163,21 +190,19 @@ func (a Acquisition) LeakingBody(fn *ssa.Function, bodies []ssa.Value) (ret *ssa
 	return ret, witness, []string{doubtRead}
 }
 
-// inspectRequest adds to a the ends of the context of its request req, and the conditions about the request that the function does not show.
-func (c *Checker) inspectRequest(a *Acquisition, req ssa.Value, forCallers bool) {
+// inspectRequest adds to a the ends of the context of its request req, and the condition about this context if the function does not show it.
+func (c *Checker) inspectRequest(a *Acquisition, req ssa.Value) requestParts {
 	made := madeRequest(req, 0)
-	if _, given := made.method.(*ssa.Parameter); given && forCallers || !c.canGetBody(made.method, made.user, 0) {
-		a.Assumes = append(a.Assumes, doubtMethod)
-	}
 	if !made.knowsContext {
 		if made.context != nil {
 			life, _ := c.endWithContext(a, made.context)
 			a.Ended = a.Ended || life == endsAtReturn
 		}
 		a.Assumes = append(a.Assumes, doubtContext)
-		return
+		return made
 	}
 	c.inspectRequestContext(a, made.context, made.setsCancel)
+	return made
 }
 
 // inspectRequestContext adds to a the ends of ctx, the context of its request, or nil if there is none. If setsCancel is true, the channel in
@@ -238,10 +263,12 @@ func (c *Checker) givesOutside(p *ssa.Parameter) bool {
 		return false
 	}
 	recv := obj.Signature().Recv()
-	if recv == nil {
-		return true
-	}
-	t := types.Unalias(recv.Type())
+	return recv == nil || isExportedType(recv.Type())
+}
+
+// isExportedType reports whether t, or the type to which it points, has an exported name.
+func isExportedType(t types.Type) bool {
+	t = types.Unalias(t)
 	if ptr, ok := t.(*types.Pointer); ok {
 		t = types.Unalias(ptr.Elem())
 	}
@@ -379,7 +406,7 @@ func assigns(req ssa.Value, name string, depth int) bool {
 	}
 	return slices.ContainsFunc(*req.Referrers(), func(ref ssa.Instruction) bool {
 		switch x := ref.(type) {
-		case *ssa.DebugRef:
+		case *ssa.DebugRef, *ssa.BinOp:
 			return false
 		case *ssa.Return:
 			return depth > 0 // the caller has the result as a different value

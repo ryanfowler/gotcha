@@ -41,7 +41,7 @@ var functions = map[string]func(string){
 	"anyLimit": anyLimit, "limitInLiteral": limitInLiteral, "limitThroughCopy": limitThroughCopy, "changedByHelper": changedByHelper,
 	"inField": inField, "limitedField": limitedField, "lateField": lateField, "embeddedValue": embeddedValue, "limitedValue": limitedValue,
 	"addressField": addressField, "convertedField": convertedField, "exportedField": exportedField, "givenField": givenField,
-	"variable": variable, "exportedVariable": exportedVariable, "limitedVariable": limitedVariable, "changedVariable": changedVariable, "choice": choice,
+	"variable": variable, "exportedVariable": exportedVariable, "limitedVariable": limitedVariable, "changedVariable": changedVariable, "choice": choice, "limitedChoice": limitedChoice, "nilClient": nilClient, "nilClientHead": nilClientHead, "givesClient": givesClient, "givesLimited": givesLimited,
 	"requestHelper": requestHelper, "requestHelperAny": requestHelperAny, "canceledHelper": canceledHelper,
 	"canceledTwice": canceledTwice, "headHelper": headHelper, "mixedHelper": mixedHelper, "unreadPath": unreadPath,
 	"readBefore": readBefore, "requestCancel": requestCancel, "lateDefer": lateDefer, "readFailure": readFailure, "copyDiscard": copyDiscard, "copyBuffer": copyBuffer, "copyBuilder": copyBuilder,
@@ -165,7 +165,7 @@ func limitThroughCopy(url string) { // likely, released: before the time limit
 
 func setLimit(client *http.Client) { client.Timeout = 100 * time.Millisecond }
 
-func changedByHelper(url string) { // likely, released: over the network
+func changedByHelper(url string) { // likely, released: before the time limit
 	client := &http.Client{}
 	setLimit(client)
 	_, _ = client.Get(url)
@@ -215,7 +215,7 @@ func limitedValue(url string) { // likely, released: before the time limit
 
 type addressAPI struct{ client http.Client }
 
-func addressField(url string) { // likely, released: over the network
+func addressField(url string) { // likely, released: before the time limit
 	a := &addressAPI{}
 	setLimit(&a.client)
 	_, _ = a.client.Get(url)
@@ -234,7 +234,7 @@ func convertedField(url string) { // likely, released: over the network
 
 type exportedAPI struct{ Client *http.Client }
 
-func exportedField(url string) { // likely: over the network
+func exportedField(url string) { // proven
 	a := &exportedAPI{Client: &http.Client{}}
 	_, _ = a.Client.Get(url)
 }
@@ -243,7 +243,7 @@ type givenAPI struct{ client *http.Client }
 
 func newGiven(client *http.Client) *givenAPI { return &givenAPI{client} }
 
-func givenField(url string) { // likely, released: over the network
+func givenField(url string) { // likely, released: before the time limit
 	a := newGiven(&http.Client{Timeout: 100 * time.Millisecond})
 	_, _ = a.client.Get(url)
 }
@@ -256,7 +256,7 @@ func variable(url string) { // proven
 
 var Exported = &http.Client{}
 
-func exportedVariable(url string) { // likely: over the network
+func exportedVariable(url string) { // proven
 	_, _ = Exported.Get(url)
 }
 
@@ -274,12 +274,41 @@ func changedVariable(url string) { // likely, released: before the time limit
 	_, _ = sharedChanged.Get(url)
 }
 
-func choice(url string) { // likely: over the network
+func choice(url string) { // proven
 	client := &http.Client{}
 	if len(url) > 3 {
 		client = &http.Client{}
 	}
 	_, _ = client.Get(url)
+}
+
+func limitedChoice(url string) { // likely, released: before the time limit
+	client := &http.Client{}
+	if len(url) > 3 {
+		client = &http.Client{Timeout: 100 * time.Millisecond}
+	}
+	_, _ = client.Get(url)
+}
+
+func sendAs(client *http.Client, method, url string) (*http.Response, error) {
+	if client == nil {
+		client = &http.Client{}
+	}
+	req, err := http.NewRequest(method, url, nil)
+	if err != nil || req == nil {
+		return nil, err
+	}
+	return client.Do(req)
+}
+
+func sendAs2(method, url string) (*http.Response, error) { return sendAs(nil, method, url) }
+
+func nilClient(url string) { // proven
+	_, _ = sendAs2("GET", url)
+}
+
+func nilClientHead(url string) { // likely, released: not HEAD
+	_, _ = sendAs2(askMethod, url)
 }
 
 func do(req *http.Request) (*http.Response, error) {
@@ -787,6 +816,14 @@ func conditions(url string) {
 	}
 }
 
+func givesClient(url string) {
+	dep.SendOver(&http.Client{}, url)
+	dep.NewAPI(http.Client{}).Send(url)
+	(&dep.OpenAPI{Client: &http.Client{}}).Send(url)
+}
+
+func givesLimited(url string) { dep.OnlyLimited(&http.Client{Timeout: 100 * time.Millisecond}, url) }
+
 func givesHeads(url string) { dep.NewUnexported().SendHidden("HEAD", url) }
 
 func answer(method, url string) (*http.Response, error) {
@@ -805,7 +842,7 @@ func answeredHead(url string) { // none
 	_, _ = answer("HEAD", url)
 }
 
-func answeredGet(url string) { // likely: not HEAD
+func answeredGet(url string) { // proven
 	_, _ = answer("GET", url)
 }
 
@@ -1365,6 +1402,30 @@ func sendMethod(method, url string) { // likely
 	_, _ = http.DefaultClient.Do(req)
 }
 
+func SendOver(client *http.Client, url string) { // proven by givesClient
+	_, _ = client.Get(url)
+}
+
+func OnlyLimited(client *http.Client, url string) { // likely, released: over the network by givesLimited
+	if client.Timeout > 0 {
+		_, _ = client.Get(url)
+	}
+}
+
+type API struct{ client http.Client }
+
+func NewAPI(client http.Client) *API { return &API{client: client} }
+
+func (a *API) Send(url string) { // proven by givesClient
+	_, _ = a.client.Get(url)
+}
+
+type OpenAPI struct{ Client *http.Client }
+
+func (a *OpenAPI) Send(url string) { // proven by givesClient
+	_, _ = a.Client.Get(url)
+}
+
 type unexported struct{}
 
 func NewUnexported() *unexported { return &unexported{} }
@@ -1537,7 +1598,8 @@ func own(url string) {
 		"method":    {`f := http.DefaultTransport.(*http.Transport).RegisterProtocol; f("mem", http.NewFileTransport(nil))`, likely, likely},
 		"variable":  {`other = http.DefaultClient; other.Timeout = limit`, likely, proven},
 		"content":   {`other = http.DefaultClient; *other = http.Client{Timeout: limit}`, likely, proven},
-		"transport": {`http.DefaultTransport.(*http.Transport).DisableKeepAlives = true`, likely, likely},
+		"transport": {`http.DefaultTransport.(*http.Transport).DisableKeepAlives = true`, proven, proven},
+		"dial":      {`http.DefaultTransport.(*http.Transport).DialContext = nil`, likely, likely},
 		"protocol":  {`http.DefaultTransport.(*http.Transport).RegisterProtocol("mem", http.NewFileTransport(nil))`, likely, likely},
 		"replaced":  {`http.DefaultTransport = http.NewFileTransport(nil)`, likely, likely},
 		"clone":     {`t := http.DefaultTransport.(*http.Transport).Clone(); t.DisableKeepAlives = true`, proven, proven},
