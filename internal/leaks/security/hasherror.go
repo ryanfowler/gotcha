@@ -44,19 +44,18 @@ var HashAnalyzer = &analysis.Analyzer{
 	Run: func(pass *analysis.Pass) (any, error) {
 		h := &passwordHashes{pass: pass, known: make(map[*types.Func]*facts.HashesPassword)}
 		// A function can call one that comes later, so the search continues until it finds nothing new.
-		funcs := pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs
-		for found := true; found; {
-			found = false
-			for _, fn := range funcs {
-				obj, ok := fn.Object().(*types.Func)
-				if !ok || h.known[obj.Origin()] != nil {
-					continue
-				}
-				if param := h.hashedParameter(fn); param >= 0 {
-					h.known[obj.Origin()], found = &facts.HashesPassword{Param: param}, true
-				}
+		engine.Repeat(pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs, func(fn *ssa.Function) bool {
+			obj, ok := fn.Object().(*types.Func)
+			if !ok || h.known[obj.Origin()] != nil {
+				return false
 			}
-		}
+			param := h.hashedParameter(fn)
+			if param < 0 {
+				return false
+			}
+			h.known[obj.Origin()] = &facts.HashesPassword{Param: param}
+			return true
+		})
 		for fn, fact := range h.known {
 			pass.ExportObjectFact(fn, fact)
 		}

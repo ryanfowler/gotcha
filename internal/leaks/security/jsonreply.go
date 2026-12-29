@@ -55,19 +55,18 @@ type jsonReplies struct {
 // find fills known for funcs. A function can call a function that comes later, so the search continues until it finds
 // nothing new.
 func (j *jsonReplies) find(funcs []*ssa.Function) {
-	for found := true; found; {
-		found = false
-		for _, fn := range funcs {
-			obj, ok := fn.Object().(*types.Func)
-			if !ok || !takesAny(fn.Signature) {
-				continue
-			}
-			fact := j.known[obj.Origin()]
-			if params := j.sentParameters(fn); len(params) > 0 && (fact == nil || len(params) > len(fact.Params)) {
-				j.known[obj.Origin()], found = &facts.JSONReply{Params: params}, true
-			}
+	engine.Repeat(funcs, func(fn *ssa.Function) bool {
+		obj, ok := fn.Object().(*types.Func)
+		if !ok || !takesAny(fn.Signature) {
+			return false
 		}
-	}
+		fact, params := j.known[obj.Origin()], j.sentParameters(fn)
+		if len(params) == 0 || fact != nil && len(params) <= len(fact.Params) {
+			return false
+		}
+		j.known[obj.Origin()] = &facts.JSONReply{Params: params}
+		return true
+	})
 }
 
 // sentParameters returns the indices of the parameters that fn sends as JSON without a change.

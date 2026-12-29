@@ -59,18 +59,16 @@ type concreteType struct {
 // a function can depend on a function that comes later. Thus the search continues until it finds no
 // new function.
 func (n *contextNeeds) find(funcs []*ssa.Function, set map[*ssa.Function]bool, test func(*ssa.Function) bool, fact func() analysis.Fact) {
-	for found := true; found; {
-		found = false
-		for _, fn := range funcs {
-			if set[fn] || !test(fn) {
-				continue
-			}
-			set[fn], found = true, true
-			if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj {
-				n.pass.ExportObjectFact(obj, fact())
-			}
+	engine.Repeat(funcs, func(fn *ssa.Function) bool {
+		if set[fn] || !test(fn) {
+			return false
 		}
-	}
+		set[fn] = true
+		if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj {
+			n.pass.ExportObjectFact(obj, fact())
+		}
+		return true
+	})
 }
 
 // exportInterfaces exports the facts for the methods of the interfaces of this package. The types that

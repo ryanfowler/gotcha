@@ -172,3 +172,134 @@ func GoodLoop(paths []string) error {
 }
 `)
 }
+
+// TestOtherErrorCheck checks a call whose error only the code for an older error reads.
+func TestOtherErrorCheck(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleStaleError, `package p
+
+import (
+	"errors"
+	"log"
+	"os"
+)
+
+func Bad(a, b string) error {
+	err := os.Remove(a)
+	if e := os.Remove(b); err != nil { // want "this check examines an older error, and not the error of Remove at p.go:11; if only Remove fails, the code loses its error"
+		err = errors.Join(err, e)
+	}
+	return err
+}
+
+// The first error is more important than the second one.
+func First(a, b string) error {
+	err := os.Remove(a)
+	if e := os.Remove(b); err == nil {
+		err = e
+	}
+	return err
+}
+
+func Later(a, b string) error {
+	err := os.Remove(a)
+	e := os.Remove(b)
+	if err != nil {
+		return errors.Join(err, e)
+	}
+	return e
+}
+
+func Own(a string) error {
+	if e := os.Remove(a); e != nil {
+		return e
+	}
+	return nil
+}
+
+func Ignored(a, b string) error {
+	err := os.Remove(a)
+	os.Remove(b)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func Closed(f *os.File) error {
+	_, err := f.Write(nil)
+	if e := f.Close(); err != nil {
+		log.Print(e)
+	}
+	return err
+}
+
+// One of the two files is enough.
+func Both(a, b string) error {
+	err := os.Remove(a)
+	e := os.Remove(b)
+	if err != nil && e != nil {
+		log.Print(err, e)
+		return err
+	}
+	return nil
+}
+
+// The code examines the second error in a different way than with nil.
+func ExaminedIs(a, b string) error {
+	err := os.Remove(a)
+	if e := os.Remove(b); err != nil && errors.Is(e, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func ExaminedAs(a, b string) error {
+	err := os.Remove(a)
+	var path *os.PathError
+	if e := os.Remove(b); err != nil && errors.As(e, &path) {
+		return err
+	}
+	return nil
+}
+
+func ExaminedAsType(a, b string) error {
+	err := os.Remove(a)
+	if e := os.Remove(b); err != nil {
+		if path, ok := errors.AsType[*os.PathError](e); ok {
+			log.Print(path.Path)
+		}
+	}
+	return err
+}
+
+func ExaminedSwitch(a, b string) error {
+	err := os.Remove(a)
+	if e := os.Remove(b); err != nil {
+		switch e.(type) {
+		case *os.PathError:
+			log.Print("path")
+		}
+	}
+	return err
+}
+
+func ExaminedAssertion(a, b string) error {
+	err := os.Remove(a)
+	if e := os.Remove(b); err != nil {
+		if _, ok := e.(*os.PathError); ok {
+			log.Print("path")
+		}
+	}
+	return err
+}
+
+func Always(b string) error {
+	err := errors.New("bad")
+	if e := os.Remove(b); err != nil {
+		err = errors.Join(err, e)
+	}
+	return err
+}
+`)
+}

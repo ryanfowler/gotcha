@@ -9,6 +9,7 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -39,6 +40,7 @@ func CheckStaleErrors(c *inspect.Checker) {
 			}
 			failed, first := staleCheck(b)
 			if failed == nil {
+				checkOtherError(c, fn, b)
 				continue
 			}
 			if call := callBefore(b, first); call != nil && !c.Outcomes().NeverFails(&call.Call) && losesError(call, failed) {
@@ -65,6 +67,89 @@ func staleCheck(b *ssa.BasicBlock) (failed *ssa.BasicBlock, first *ssa.If) {
 		}
 	}
 	return nil, nil
+}
+
+// checkOtherError reports a check at the end of block b that examines a different error than the one of the call before it, if only the
+// code for the different error reads the new one:
+//
+//	if patchErr := patch(); err != nil { // must examine patchErr
+//		err = errors.Join(err, patchErr)
+//	}
+//
+// The code loses the new error if the old one is nil. The opposite check, as in "closeErr := f.Close(); err == nil", keeps the first of
+// two errors. It is correct.
+func checkOtherError(c *inspect.Checker, fn *ssa.Function, b *ssa.BasicBlock) {
+	failed, passed, old := examined(b)
+	if failed == nil || isMadeError(old) || c.Outcomes().NeverNil(old, b.Instrs[len(b.Instrs)-1]) {
+		return
+	}
+	var call *ssa.Call
+	for _, instr := range slices.Backward(b.Instrs) {
+		if x, ok := instr.(*ssa.Call); ok {
+			call = x
+			break
+		}
+	}
+	if call == nil || call == old || call.Call.Signature().Results().Len() != 1 || !losesError(call, failed) || !onlyPassedOn(call) || c.Outcomes().NeverFails(&call.Call) {
+		return
+	}
+	open, found := c.Outcomes().WayTo(call, passed.Instrs[0], nil, nil)
+	if !found {
+		return
+	}
+	name := "the call"
+	if callee := engine.CalleeOf(&call.Call); callee != nil {
+		name = callee.Name()
+	}
+	check := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+	f := c.Emit(fn, report.RuleStaleError, check.Cond.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+		"the check examines an old error",
+		fmt.Sprintf("this check examines an older error, and not the error of %s at %s; if only %s fails, the code loses its error; examine that error here", name, c.At(call.Pos()), name),
+		[]report.Evidence{
+			{Pos: call.Pos(), Label: "this call gives a new error"},
+			{Pos: check.Cond.Pos(), Label: "this check examines a different error, and only its code reads the new one", Kind: report.StepConflict},
+		})
+	switch {
+	case f == nil || !c.Outcomes().CanFail(&call.Call):
+	case open != nil:
+		f.Confirm(outcome.Doubt(c.Pass.Fset, open))
+	default:
+		f.Confirm()
+	}
+}
+
+// examined returns the error that the condition at the end of b compares with nil, and the blocks that run if it is not nil and if it is
+// nil. failed is nil if there is no such condition, or if other code can change the variable of the error.
+func examined(b *ssa.BasicBlock) (failed, passed *ssa.BasicBlock, err ssa.Value) {
+	for i, succ := range b.Succs {
+		f, ok := inspect.FactAfter(b, succ)
+		if ok && f.IsNilCheck() && !f.Holds && inspect.IsError(f.X.Type()) && len(succ.Preds) == 1 {
+			if _, loads := f.X.(*ssa.UnOp); !loads {
+				return succ, b.Succs[1-i], f.X
+			}
+		}
+	}
+	return nil, nil, nil
+}
+
+// onlyPassedOn reports whether code uses the error of call, but never examines it. With "err0 != nil && err1 != nil", the code accepts
+// one of the two errors.
+func onlyPassedOn(call *ssa.Call) bool {
+	used := false
+	for _, ref := range *call.Referrers() {
+		switch ref := ref.(type) {
+		case *ssa.DebugRef:
+			continue
+		case *ssa.BinOp, *ssa.TypeAssert:
+			return false
+		case *ssa.Call:
+			if engine.FuncIs(engine.CalleeOf(&ref.Call), "errors.Is", "errors.As", "errors.AsType") {
+				return false
+			}
+		}
+		used = true
+	}
+	return used
 }
 
 // callBefore returns the last call that always runs before the end of block b, and after the

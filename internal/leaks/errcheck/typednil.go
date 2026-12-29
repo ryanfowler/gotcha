@@ -40,26 +40,24 @@ var NilErrorAnalyzer = &analysis.Analyzer{
 		funcs := pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs
 		// The result of a function can come from other functions, which can also call it. Thus the
 		// search continues until no function's fact widens (nil -> conditional -> unconditional).
-		for changed := true; changed; {
-			changed = false
-			for _, fn := range funcs {
-				prev := n.known[fn]
-				if prev != nil && prev.OnlyFor == "" {
-					continue
-				}
-				gives := n.returnsNil(fn)
-				if gives == nil {
-					continue
-				}
-				if prev != nil {
-					if *prev == *gives {
-						continue
-					}
-					gives = new(facts.NilPointerError) // monotone widening to unconditional
-				}
-				n.known[fn], changed = gives, true
+		engine.Repeat(funcs, func(fn *ssa.Function) bool {
+			prev := n.known[fn]
+			if prev != nil && prev.OnlyFor == "" {
+				return false
 			}
-		}
+			gives := n.returnsNil(fn)
+			if gives == nil {
+				return false
+			}
+			if prev != nil {
+				if *prev == *gives {
+					return false
+				}
+				gives = new(facts.NilPointerError) // monotone widening to unconditional
+			}
+			n.known[fn] = gives
+			return true
+		})
 		for _, fn := range funcs {
 			if gives := n.known[fn]; gives != nil {
 				if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj {
