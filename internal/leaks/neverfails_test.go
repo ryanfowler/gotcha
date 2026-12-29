@@ -435,3 +435,129 @@ func Bad(data []byte, v any, err error) error {
 }
 `}, "p")
 }
+
+// TestNeverFailsConstants checks calls that read constant texts.
+func TestNeverFailsConstants(t *testing.T) {
+	t.Parallel()
+	const imports = `package p
+
+import (
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"time"
+)
+
+const service = "https://example.com/api"
+
+var _ io.Reader
+var _ = log.Println
+var _ = os.Open
+var _ = time.Second
+var _ = url.Parse
+var _ = http.NewRequest
+`
+	runRule(t, report.RuleUseAfterError, imports+`
+func GoodParse() string {
+	u, err := url.Parse(service)
+	if err != nil {
+		log.Println(err)
+	}
+	return u.Path
+}
+
+func GoodRequest(body io.Reader) *http.Request {
+	uri := "https://example.com/token"
+	r, err := http.NewRequest(http.MethodPost, uri, body)
+	if err != nil {
+		log.Println(err)
+	}
+	r.Header.Set("Accept", "text/plain")
+	return r
+}
+
+func BadText() string {
+	u, err := url.Parse("https://example.com/%zz")
+	if err != nil {
+		log.Println(err)
+	}
+	return u.Path // want "from Parse is nil"
+}
+
+func BadMethod() *http.Request {
+	r, err := http.NewRequest("GET it", service, nil)
+	if err != nil {
+		log.Println(err)
+	}
+	r.Header.Set("Accept", "text/plain") // want "from NewRequest is nil"
+	return r
+}
+
+func BadPart(region string) *http.Request {
+	r, err := http.NewRequest("GET", "https://"+region+".example.com", nil)
+	if err != nil {
+		log.Println(err)
+	}
+	r.Header.Set("Accept", "text/plain") // want "from NewRequest is nil"
+	return r
+}
+
+func BadSetting(set bool) string {
+	address := service
+	if set {
+		address = os.Getenv("ADDRESS")
+	}
+	u, err := url.Parse(address)
+	if err != nil {
+		log.Println(err)
+	}
+	return u.Path // want "from Parse is nil"
+}
+`)
+	runRule(t, report.RuleEarlyUse, imports+`
+func Good() (*http.Request, error) {
+	r, err := http.NewRequest("GET", service, nil)
+	r.Header.Set("Accept", "text/plain")
+	if err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+func Bad(address string) (*http.Request, error) {
+	r, err := http.NewRequest("GET", address, nil)
+	r.Header.Set("Accept", "text/plain") // want "from NewRequest is nil"
+	if err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+`)
+	runRule(t, report.RuleResourceLeak, imports+`
+func Good() (*os.File, time.Duration, error) {
+	f, err := os.Open("name")
+	if err != nil {
+		return nil, 0, err
+	}
+	d, err := time.ParseDuration("5m")
+	if err != nil {
+		return nil, 0, err
+	}
+	return f, d, nil
+}
+
+func Bad() (*os.File, time.Duration, error) {
+	f, err := os.Open("name") // want "is not closed"
+	if err != nil {
+		return nil, 0, err
+	}
+	d, err := time.ParseDuration("5 minutes")
+	if err != nil {
+		return nil, 0, err
+	}
+	return f, d, nil
+}
+`)
+}

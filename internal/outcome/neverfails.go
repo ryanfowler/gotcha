@@ -2,10 +2,14 @@ package outcome
 
 import (
 	"compress/flate"
+	"go/constant"
 	"go/token"
 	"go/types"
+	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
+	"time"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
@@ -19,6 +23,7 @@ import (
 //	n, err := buf.WriteString("a")
 //	data, err := json.Marshal(map[string]int{"a": 1})
 //	srv, err := server.New(handler, server.WithName("a")) // fails only if an option fails, and WithName gives one that never fails
+//	u, err := url.Parse("https://example.com") // gotcha calls url.Parse with this text
 //
 // The answer "no" of CanFail and CouldFail is different: it means that the search does not find a failure.
 
@@ -269,6 +274,9 @@ func (f *neverFailing) callNeverFails(call *ssa.CallCommon, given *givenFunction
 	if isLevel, ok := compressionLevel(call); ok {
 		return isLevel
 	}
+	if acceptsConstants(call) {
+		return true
+	}
 	never := f.neverFails(callee)
 	return never != nil && !slices.ContainsFunc(never.Unless, func(i int) bool { return i >= len(call.Args) || !f.isNeverFailing(call.Args[i], given) })
 }
@@ -281,6 +289,43 @@ func compressionLevel(call *ssa.CallCommon) (isLevel, ok bool) {
 	}
 	level, ok := call.Args[1].(*ssa.Const)
 	return ok && level.Int64() >= flate.HuffmanOnly && level.Int64() <= flate.BestCompression, ok
+}
+
+// funcName is the name of a function that is not a method.
+type funcName struct{ pkg, name string }
+
+// readsTexts has the functions of the standard library whose error depends only on their texts. Each one calls the function with
+// these texts. It must not use the network or a file.
+var readsTexts = map[funcName]func(texts []string) error{
+	{"net/url", "Parse"}:           func(texts []string) error { _, err := url.Parse(texts[0]); return err },
+	{"net/url", "ParseRequestURI"}: func(texts []string) error { _, err := url.ParseRequestURI(texts[0]); return err },
+	{"net/http", "NewRequest"}:     func(texts []string) error { _, err := http.NewRequest(texts[0], texts[1], nil); return err },
+	{"time", "ParseDuration"}:      func(texts []string) error { _, err := time.ParseDuration(texts[0]); return err },
+}
+
+// acceptsConstants reports whether all texts that the call gives to a function of readsTexts are constants, and the function gives
+// no error for them.
+func acceptsConstants(call *ssa.CallCommon) bool {
+	callee := call.StaticCallee()
+	if callee.Pkg == nil || callee.Signature.Recv() != nil {
+		return false
+	}
+	read := readsTexts[funcName{callee.Pkg.Pkg.Path(), callee.Name()}]
+	if read == nil {
+		return false
+	}
+	var texts []string
+	for _, arg := range call.Args {
+		if basic, ok := arg.Type().Underlying().(*types.Basic); !ok || basic.Info()&types.IsString == 0 {
+			continue // the body of a request
+		}
+		text, ok := valueAt(arg).(*ssa.Const)
+		if !ok {
+			return false
+		}
+		texts = append(texts, constant.StringVal(text.Value))
+	}
+	return read(texts) == nil
 }
 
 // isNeverFailing reports whether v is a function that never gives an error, or a slice of such functions.
