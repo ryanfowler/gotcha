@@ -90,7 +90,7 @@ func checkOtherError(c *inspect.Checker, fn *ssa.Function, b *ssa.BasicBlock) {
 			break
 		}
 	}
-	if call == nil || call == old || call.Call.Signature().Results().Len() != 1 || !losesError(call, failed) || !isRead(call) || c.Outcomes().NeverFails(&call.Call) {
+	if call == nil || call == old || call.Call.Signature().Results().Len() != 1 || !losesError(call, failed) || !onlyPassedOn(call) || c.Outcomes().NeverFails(&call.Call) {
 		return
 	}
 	open, found := c.Outcomes().WayTo(call, passed.Instrs[0], nil, nil)
@@ -132,12 +132,20 @@ func examined(b *ssa.BasicBlock) (failed, passed *ssa.BasicBlock, err ssa.Value)
 	return nil, nil, nil
 }
 
-// isRead reports whether code uses the result of call.
-func isRead(call *ssa.Call) bool {
-	return slices.ContainsFunc(*call.Referrers(), func(ref ssa.Instruction) bool {
-		_, debug := ref.(*ssa.DebugRef)
-		return !debug
-	})
+// onlyPassedOn reports whether code uses the error of call, but never examines it. With "err0 != nil && err1 != nil", the code accepts
+// one of the two errors.
+func onlyPassedOn(call *ssa.Call) bool {
+	used := false
+	for _, ref := range *call.Referrers() {
+		switch ref.(type) {
+		case *ssa.DebugRef:
+		case *ssa.BinOp:
+			return false
+		default:
+			used = true
+		}
+	}
+	return used
 }
 
 // callBefore returns the last call that always runs before the end of block b, and after the

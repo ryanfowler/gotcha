@@ -234,6 +234,17 @@ func Closed(f *os.File) error {
 	return err
 }
 
+// One of the two files is enough.
+func Both(a, b string) error {
+	err := os.Remove(a)
+	e := os.Remove(b)
+	if err != nil && e != nil {
+		log.Print(err, e)
+		return err
+	}
+	return nil
+}
+
 func Always(b string) error {
 	err := errors.New("bad")
 	if e := os.Remove(b); err != nil {
