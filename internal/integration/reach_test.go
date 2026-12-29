@@ -2598,7 +2598,9 @@ func main() {
 			}
 			code += fmt.Sprintf("func (h *hub) first1(w http.ResponseWriter, r *http.Request) { h.%s() }\n", tc.first)
 			routes := `http.HandleFunc("/first", h.first1)`
-			if tc.second != "" {
+			if tc.second == "" {
+				routes += "\n\tprintln(h.ba == nil)"
+			} else {
 				code += fmt.Sprintf("func (h *hub) second(w http.ResponseWriter, r *http.Request) { h.%s() }\n", tc.second)
 				routes += "\n\thttp.HandleFunc(\"/second\", " + tc.on + ".second)"
 			}

@@ -107,17 +107,11 @@ func (p *Program) runsHere(fn string) bool {
 	return p.running[fn]
 }
 
-// neverRuns reports whether no command, no init function and no other program can come to the function fn.
-func (p *Program) neverRuns(fn string) bool {
-	if p.callable == nil {
-		p.callable = p.named(p.functions(func(fn string) bool { return !p.onlyHere(fn) }))
-	}
-	return !p.callable[fn] && !p.runsHere(fn) && p.onlyHere(fn)
-}
-
 // functions returns the functions that name other functions and for which keep is true, in a fixed order.
 func (p *Program) functions(keep func(fn string) bool) []string {
-	return slices.DeleteFunc(sorted(p.refs), func(fn string) bool { return strings.HasPrefix(fn, ofType) || !keep(fn) })
+	return slices.DeleteFunc(sorted(p.refs), func(fn string) bool {
+		return strings.HasPrefix(fn, ofType) || strings.HasPrefix(fn, outside) || !keep(fn)
+	})
 }
 
 // addThreads adds the goroutines that can come to a place with an object that other goroutines possibly know. It returns false if
@@ -144,7 +138,7 @@ func (p *Program) addThreads(at claim.Place, out threads) bool {
 			out[thread{fn: mainThread}] = true
 		case len(s.starters[at.Func]) > 0:
 			out[thread{at.Func, at.Object}] = true
-		case !p.neverRuns(at.Func) && (len(s.callers[at.Func]) == 0 || !p.runsHere(at.Func)):
+		case !p.uncalled(at.Func) && (len(s.callers[at.Func]) == 0 || !p.runsHere(at.Func)):
 			return false // a different program can call it, or a call that the summaries do not show
 		}
 		for _, c := range s.callers[at.Func] {
@@ -274,25 +268,4 @@ func (p *Program) oneRun(t thread) bool {
 		return p.private(start.Caller, param)
 	}
 	return param < len(start.Args) && start.Args[param] != nil && start.Args[param].Global == "" && start.Args[param].Path == "" && p.private(start.Caller, start.Args[param].Param)
-}
-
-// onlyHere reports whether only the program itself can call the function fn, and it calls it by its name. Other programs can call an
-// exported function of a package that is not internal. Libraries can find an exported method with reflection, as those for
-// commands and templates do. C code calls the functions that cgo makes, whose names start with "_".
-func (p *Program) onlyHere(fn string) bool {
-	name := declared(fn)
-	if !strings.HasPrefix(name, "(") {
-		name, _, _ = strings.Cut(name, "[") // the type arguments
-	}
-	base := name[strings.LastIndex(name, ".")+1:]
-	switch {
-	case base[0] == '_':
-		return false
-	case base[:1] != strings.ToUpper(base[:1]):
-		return true
-	case strings.HasPrefix(name, "("):
-		return false
-	}
-	pkg := packageOf(name)
-	return p.commands[pkg+".main"] || slices.Contains(strings.Split(pkg, "/"), "internal")
 }

@@ -146,8 +146,13 @@ type command struct{}
 
 func (command) Run() { global.set() }
 
-func main() { global.get(); go global.get() }
+func main() { global.get(); go global.get(); fmt.Println(command{}) }
 `, false},
+		{"a method that no code can find", `
+type command struct{}
+func (command) Run() { global.set() }
+func main() { global.get(); go global.get(); _ = command{} }
+`, true},
 		{"a function that other programs can run", `
 func main() { sub.Set() }
 `, false},

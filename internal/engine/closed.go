@@ -397,7 +397,7 @@ func (p *Program) callsOf(fn *ssa.Function) (calls []ssa.CallInstruction, known 
 	if fn.Parent() == nil {
 		// A method can also implement an interface.
 		obj, ok := fn.Object().(*types.Func)
-		if !ok || obj.Exported() || obj.Signature().Recv() != nil && p.calledByInterface(obj.Name()) {
+		if !ok || obj.Exported() || obj.Signature().Recv() != nil && p.CalledByInterface(obj.Name()) {
 			return calls, false
 		}
 	}
@@ -427,12 +427,12 @@ func (p *Program) IsUnused(fn *ssa.Function) bool {
 		return true
 	}
 	obj, ok := fn.Object().(*types.Func)
-	return ok && !obj.Exported() && (obj.Signature().Recv() == nil || !p.calledByInterface(obj.Name()))
+	return ok && !obj.Exported() && (obj.Signature().Recv() == nil || !p.CalledByInterface(obj.Name()))
 }
 
-// calledByInterface reports whether a call through an interface can run a method of the package that has the name and is not exported. Only
+// CalledByInterface reports whether a call through an interface can run a method of the package that has the name and is not exported. Only
 // the package can make this call, but a different package can convert the object to the interface.
-func (p *Program) calledByInterface(name string) bool {
+func (p *Program) CalledByInterface(name string) bool {
 	p.scanDynamicTargets()
 	return p.invokedMethods[name]
 }

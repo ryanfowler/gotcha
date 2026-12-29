@@ -134,13 +134,20 @@ Every finding includes metadata to help you prioritize fixes (shown in `pretty`,
   - `likely` — gotcha sees a specific reason that possibly excludes the run, or
     cannot follow a part of the code. The `if` notes list these assumptions: if
     one of them is false for your program, the code is safe.
-  - `unsupported` — hidden by default; lacks whole-program evidence, or only a
-    name in your code (such as `pauseSeconds`) suggests the defect. Use
-    `--confidence=unsupported` to include these.
+  - `unsupported` — hidden by default; lacks whole-program evidence, only a
+    name in your code (such as `pauseSeconds`) suggests the defect, or no code
+    calls the function. Use `--confidence=unsupported` to include these.
 - **Consequence**: `crash`, `deadlock`, `corruption`, `vulnerability`,
   `wrong-result`, or `leak`.
 - **Exposure**: where the code is reached from (`request-handler`, `background`,
   `startup`, `command`, `test`, or `library`).
+
+gotcha uses all the code of the module to find the calls of a function: also
+files for other systems, build tags, and nested modules. Other modules can call
+what a package exports, if the package is not `internal`. Calls in tests count
+only with `--include-tests`. gotcha does not see a module in a different
+repository that imports your `internal` packages. Go permits this if its module
+path starts with yours.
 
 For an initial triage pass on a large codebase, start with proven findings:
 

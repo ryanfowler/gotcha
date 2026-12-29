@@ -90,12 +90,21 @@ func (p *Program) newPrivacy() *privacy {
 			v.hidden[m.Func] = true
 		}
 	}
-	for name, methods := range p.refs {
-		if strings.HasPrefix(name, ofType) {
-			for _, fn := range methods {
-				v.hidden[fn] = true // also the methods of the parts of a value, which reflection can find
+	// hide does not follow the results of the methods: only a template calls a method of the result of a method.
+	var hide func(names []string)
+	hide = func(names []string) {
+		for _, name := range names {
+			if strings.HasPrefix(name, ofType) && !v.hidden[name] {
+				v.hidden[name] = true
+				hide(p.refs[name])
+				for _, method := range p.refs[name] {
+					v.hidden[strings.TrimPrefix(method, outside)] = true // also the methods of the parts of a value, which reflection can find
+				}
 			}
 		}
+	}
+	for _, fn := range p.functions(func(string) bool { return true }) {
+		hide(p.refs[fn])
 	}
 	return v
 }

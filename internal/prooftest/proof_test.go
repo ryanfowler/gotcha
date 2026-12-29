@@ -620,7 +620,7 @@ func routes() []string {
 	return []string{"/list", "/add"}
 }
 `},
-	{name: "twomaps", rule: report.RuleMapAfterUnlock, code: shelves + `
+	{name: "twomaps", code: shelves + `
 func (s *shelf) put() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -634,7 +634,7 @@ func routes() []string {
 	return []string{"/list", "/add"}
 }
 `},
-	{name: "chosenmap", rule: report.RuleMapAfterUnlock, code: shelves + `
+	{name: "chosenmap", code: shelves + `
 func (s *shelf) put() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1835,7 +1835,7 @@ func NewExport() *export {
 
 func (e *export) attach(a *account) { e.acc = a }
 
-func (e *export) start() {
+func (e *export) Start() {
 	if e.timer != nil {
 		return
 	}
