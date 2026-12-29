@@ -4,6 +4,7 @@ import (
 	"go/importer"
 	"go/token"
 	"go/types"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -169,5 +170,22 @@ func param(c chan int)      { <-c }
 	}
 	if want := []string{"timer", "ticker", "after"}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestIsStdlibPkg(t *testing.T) {
+	out, err := exec.Command("go", "list", "std").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range strings.Fields(string(out)) {
+		if !strings.HasPrefix(path, "vendor/") && !IsStdlibPkg(path) {
+			t.Errorf("the list of the standard library does not have %s", path)
+		}
+	}
+	for _, path := range []string{"", "container", "container/app", "container/internal/lib", "go", "go/app", "log/app", "example.com/internal/log", "example.com/log"} {
+		if IsStdlibPkg(path) {
+			t.Errorf("%q is in the standard library", path)
+		}
 	}
 }

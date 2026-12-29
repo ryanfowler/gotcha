@@ -346,25 +346,36 @@ func IsTimerChannel(ch ssa.Value) bool {
 	return false
 }
 
-// IsStdlibPkg reports whether pkgPath is a Go standard library package.
+// stdlibPkgs has the public packages of the standard library.
+var stdlibPkgs = func() map[string]bool {
+	pkgs := make(map[string]bool)
+	for _, path := range strings.Fields(`
+	archive/tar archive/zip bufio bytes cmp compress/bzip2 compress/flate compress/gzip compress/lzw compress/zlib container/heap
+	container/list container/ring context crypto crypto/aes crypto/cipher crypto/des crypto/dsa crypto/ecdh crypto/ecdsa crypto/ed25519
+	crypto/elliptic crypto/fips140 crypto/hkdf crypto/hmac crypto/hpke crypto/md5 crypto/mldsa crypto/mlkem crypto/mlkem/mlkemtest
+	crypto/pbkdf2 crypto/rand crypto/rc4 crypto/rsa crypto/sha1 crypto/sha256 crypto/sha3 crypto/sha512 crypto/subtle crypto/tls crypto/x509
+	crypto/x509/pkix database/sql database/sql/driver debug/buildinfo debug/dwarf debug/elf debug/gosym debug/macho debug/pe debug/plan9obj
+	embed encoding encoding/ascii85 encoding/asn1 encoding/base32 encoding/base64 encoding/binary encoding/csv encoding/gob encoding/hex
+	encoding/json encoding/json/jsontext encoding/json/v2 encoding/pem encoding/xml errors expvar flag fmt go/ast go/build
+	go/build/constraint go/constant go/doc go/doc/comment go/format go/importer go/parser go/printer go/scanner go/token go/types go/version
+	hash hash/adler32 hash/crc32 hash/crc64 hash/fnv hash/maphash html html/template image image/color image/color/palette image/draw
+	image/gif image/jpeg image/png index/suffixarray io io/fs io/ioutil iter log log/slog log/syslog maps math math/big math/bits math/cmplx
+	math/rand math/rand/v2 mime mime/multipart mime/quotedprintable net net/http net/http/cgi net/http/cookiejar net/http/fcgi
+	net/http/httptest net/http/httptrace net/http/httputil net/http/pprof net/mail net/netip net/rpc net/rpc/jsonrpc net/smtp net/textproto
+	net/url os os/exec os/signal os/user path path/filepath plugin reflect regexp regexp/syntax runtime runtime/cgo runtime/coverage
+	runtime/debug runtime/metrics runtime/pprof runtime/race runtime/trace slices sort strconv strings structs sync sync/atomic syscall
+	testing testing/cryptotest testing/fstest testing/iotest testing/quick testing/slogtest testing/synctest text/scanner text/tabwriter
+	text/template text/template/parse time time/tzdata unicode unicode/utf16 unicode/utf8 unique unsafe uuid weak
+`) {
+		pkgs[path] = true
+	}
+	return pkgs
+}()
+
+// IsStdlibPkg reports whether pkgPath is a Go standard library package. The first element of the path is not sufficient: a project can have
+// the module path "container". A package of a newer Go version, which the list does not have, is the same as a package of a different
+// module: each rule then needs the code of the package, or its facts, for a proof.
 func IsStdlibPkg(pkgPath string) bool {
-	if pkgPath == "" {
-		return false
-	}
-	first := pkgPath
-	if i := strings.IndexByte(first, '/'); i >= 0 {
-		first = first[:i]
-	}
-	switch first {
-	case "archive", "bufio", "bytes", "cmp", "compress", "container",
-		"context", "crypto", "database", "debug", "embed", "encoding",
-		"errors", "expvar", "flag", "fmt", "go", "hash", "html", "image",
-		"index", "internal", "io", "iter", "log", "maps", "math", "mime",
-		"net", "os", "path", "plugin", "reflect", "regexp", "runtime",
-		"slices", "sort", "strconv", "strings", "structs", "sync",
-		"syscall", "testing", "text", "time", "unicode", "unique",
-		"unsafe", "weak":
-		return true
-	}
-	return false
+	public, _, isInternal := strings.Cut("/"+pkgPath+"/", "/internal/")
+	return stdlibPkgs[strings.Trim(public, "/")] || isInternal && (public == "" || public == "/go") // no public package has the path "go"
 }

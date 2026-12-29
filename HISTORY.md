@@ -2367,8 +2367,7 @@ names, and it is not important how the code uses a name. The roots are:
 - the function `main` of each command, and each `init` function;
 - all that a package exports, if other modules can import the package. This is also true for a module with commands. The exported functions
   of a package `main` without the function `main` are roots too, because a program can load the package as a plugin;
-- all functions of a package whose path looks like one of the standard library, such as `container/app`, because the summaries do not have
-  the names of such functions;
+- all functions of the standard library, if gotcha examines it, because the summaries do not have the names of such functions;
 - a function with a comment `//go:linkname`, `//export`, or `//go:wasmexport`;
 - each function and type whose name is in a file that gotcha did not read: a file for a different system or build tag, assembly, a nested
   module, or a package that the user did not select. A name that is not exported counts only for the directory of its package.
