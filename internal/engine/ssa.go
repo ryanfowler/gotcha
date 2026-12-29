@@ -89,6 +89,7 @@ type Program struct {
 
 	dynOnce           sync.Once
 	ifaceMethods      map[string]bool
+	invokedMethods    map[string]bool // the methods that the package calls or uses through an interface or a type parameter
 	usedMethods       map[string]bool // see addUsedMethods
 	hasTypeParamIface bool
 	funcSigs          map[funcSigKey]bool
@@ -266,8 +267,19 @@ func (p *Program) scanDynamicTargets() {
 		var ifaceMethods map[string]bool
 		var funcSigs map[funcSigKey]bool
 		seenTypes := make(map[types.Type]bool)
+		p.invokedMethods = make(map[string]bool)
 
+		// recordInvoked records the method of an interface for which fn is a method value or a method expression.
+		recordInvoked := func(fn *ssa.Function) {
+			if fn == nil {
+				return
+			}
+			if method, ok := fn.Object().(*types.Func); ok && method.Signature().Recv() != nil && types.IsInterface(method.Signature().Recv().Type()) {
+				p.invokedMethods[method.Name()] = true
+			}
+		}
 		recordFuncVal := func(v ssa.Value) {
+			recordInvoked(FunctionOf(v))
 			if sig, ok := v.Type().Underlying().(*types.Signature); ok {
 				if funcSigs == nil {
 					funcSigs = make(map[funcSigKey]bool)
@@ -304,6 +316,10 @@ func (p *Program) scanDynamicTargets() {
 					}
 					if ci, ok := instr.(ssa.CallInstruction); ok {
 						c := ci.Common()
+						recordInvoked(c.StaticCallee())
+						if c.IsInvoke() {
+							p.invokedMethods[c.Method.Name()] = true
+						}
 						for _, arg := range c.Args {
 							switch arg.(type) {
 							case *ssa.Function, *ssa.MakeClosure:
