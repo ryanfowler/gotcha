@@ -2374,6 +2374,30 @@ with this name through an interface.
   `internal`. gotcha does not see it. A function literal that code creates but never calls counts as called, so a registration in it still
   gives a proof. The rules of the module `leaks` do not ask for calls if the user selects only them.
 
+## A benchmark of bugs outside data races
+
+The lists of races do not show which other bugs gotcha misses. A study of 2026-12-29 made `internal/eval/testdata/missedbugs.json`.
+
+The method was written before the first run of gotcha:
+
+- The pool had 689 public Go projects with at least 200 stars, in an order from a fixed seed. No ledger and no earlier first run had them.
+- A search of commit subjects gave 8,435 candidates: small corrections since 2021 that name a leak, a deadlock, a lost error, a crash, or a
+  security problem. The words do not depend on the rules of gotcha.
+- A reader examined the candidates in the fixed order: 118 are bugs, and 222 are not. Each class has 12 or more bugs, except the added
+  class `index`, which has 8. A project gives at most 4.
+- A hash of the commit divides each class into a development half and a closed half.
+- gotcha ran on the code before and after the correction. A bug is found only if a finding describes this defect at this place. No such
+  finding stays after the correction.
+
+The 50 misses of the development half: for 20 there is no rule, in 11 a rule is silent, 7 are in code that gotcha does not follow, and 12
+need knowledge that is not in the project. Most reasons have only one bug.
+
+The limits:
+
+- The list has only bugs that somebody corrected and named in the subject of a commit. 63 of the 118 corrections are from 2026.
+- One reader made the classes and the verdicts. There was no second review, and the bugs were not reproduced.
+- 11 bugs are not in the figures, because their packages need C libraries, generated code, or modules that are not available.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this
