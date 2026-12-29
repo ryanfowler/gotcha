@@ -1097,14 +1097,6 @@
         "why": "GetAll releases the lock and returns the map with the pointers to the plugins. List then reads Enabled without a lock. A request that enables or disables a plugin gets the same pointer from the map, and SetState writes Enabled under the lock."
       },
       {
-        "rule": "resource-leak",
-        "file": "daemon/internal/quota/testhelpers.go",
-        "symbol": "PrepareQuotaTestImage",
-        "code": "imageFile, err := os.CreateTemp(t.TempDir(), \"xfs-image\")",
-        "why": "If Seek fails, the function returns and does not close the file.",
-        "proven": true
-      },
-      {
         "rule": "self-deadlock",
         "file": "daemon/volume/safepath/safepath.go",
         "symbol": "(*SafePath).Close:SafePath.mutex",
@@ -1258,13 +1250,6 @@
         "symbol": "(*DB).delayUserWrites:main.DB.L0",
         "code": "if len(db.L0) > l0SlowdownThreshold || compactionDebt > compactionDebtSlowdownThreshold {",
         "why": "The drainMemtable goroutine calls delayUserWrites (main.go:241), which reads len(db.L0) at main.go:255 under db.mu only. The drainCompaction goroutine writes db.L0 at main.go:167, and fillCompaction at main.go:210, under compactionMu only. No common lock orders these accesses."
-      },
-      {
-        "rule": "index-past-check",
-        "file": "internal/datatest/datatest.go",
-        "symbol": "DefineBatch",
-        "code": "if parts[1] == `<nil>` {",
-        "why": "DefineBatch reads the second field of a line, but it examined only that the line is not empty; a line with one word panics in this helper of the tests"
       }
     ]
   },
@@ -1630,14 +1615,6 @@
         "why": "The return for a status other than 200 does not close the body."
       },
       {
-        "rule": "http-body-leak",
-        "file": "tempfork/autocert/internal/acmetest/ca.go",
-        "symbol": "http-body-leak",
-        "code": "res, err := t.RoundTrip(req)",
-        "why": "The return for a status other than 200 does not close the body.",
-        "proven": true
-      },
-      {
         "rule": "resource-leak",
         "file": "tool/gocross/toolchain.go",
         "symbol": "downloadCachedgo",
@@ -1690,14 +1667,6 @@
         "symbol": "defer-in-loop",
         "code": "defer func(urls []string) {",
         "why": "Each iteration of AuthorizeOrderLoop defers a cleanup closure until the enclosing function returns."
-      },
-      {
-        "rule": "resource-leak",
-        "file": "tempfork/autocert/internal/acmetest/ca.go",
-        "symbol": "(*CAServer).verifyALPNChallenge",
-        "code": "conn, err := tls.Dial(\"tcp\", addr, &tls.Config{",
-        "why": "verifyALPNChallenge dials a TLS connection and never closes conn on any return path.",
-        "proven": true
       },
       {
         "rule": "http-body-leak",

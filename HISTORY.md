@@ -2356,6 +2356,42 @@ These are the causes of all 109 wrong findings, 5 of which are only in the sampl
   or about opt-in rules. Only 7 of the 171 judged proofs are about races or locks, so it says little about them. The 200 projects are now
   known, so a corrected version needs other projects.
 
+## Functions that no code calls
+
+In the sample of 200 projects, many wrong proofs are in a function that no code calls. gotcha is now silent there, for all rules: the finding
+is `unsupported`, and one of its assumptions says that gotcha finds no call.
+
+A wrong "no code calls it" hides a real defect. Thus gotcha does not search for calls. It goes from the roots to all functions that the code
+names, and it is not important how the code uses a name. The roots are:
+
+- the function `main` of each command, and each `init` function;
+- all that a package exports, if other modules can import the package. This is also true for a module with commands. The exported functions
+  of a package `main` without the function `main` are roots too, because a program can load the package as a plugin;
+- all functions of a package whose path looks like one of the standard library, such as `container/app`, because the summaries do not have
+  the names of such functions;
+- a function with a comment `//go:linkname`, `//export`, or `//go:wasmexport`;
+- each function and type whose name is in a file that gotcha did not read: a file for a different system or build tag, assembly, a nested
+  module, or a package that the user did not select. A name that is not exported counts only for the directory of its package.
+
+A type that the code converts to an interface brings its exported methods, and the types of its exported fields and of the results of its
+methods, because reflection finds them. `text/template` does that. A method that is not exported counts only if its package calls a method
+with this name through an interface.
+
+- `goroutine-race` and the lock rules had their own answer to this question, with fewer roots for functions and more for methods. They now
+  use the same one.
+- Calls in tests count only with `--include-tests`. This is a decision of the user: a default run does not report code that only
+  tests use. In 25 projects and the standard library, with all rules, 5 findings go away: 2 in a server for tests of tailscale, 1 in a helper
+  for tests of pebble, 1 in a helper for tests of moby, and 1 in a method of grpc-go that only a test calls. If the calls in tests count, no
+  finding goes away. The ledger lost the 4 entries of tailscale, pebble, and moby. It did not have the finding of grpc-go.
+- 17 wrong findings of the 200 projects are in functions that no code calls. 13 of them go away, with 6 of the 8 wrong proofs. In a trial
+  version in which the calls in tests count, only 5 went away, with 3 of the wrong proofs. The last 4 are in methods of types that become an
+  interface value. A call through an interface can reach them only if the interface has such a method, and gotcha does not compare the two.
+- A race can need a function without a call although both accesses are in functions with a call: `func dead(p *int) { go write(p); read(p) }`.
+  The finding is in `read`, so it can still be `proven`.
+- Known gaps: a module outside of the directory of the module can import an `internal` package if its module path starts with the path above
+  `internal`. It can be in a different repository, or beside the module in a workspace. gotcha does not see it. A function literal that code creates but never calls counts as called, so a registration in it still
+  gives a proof. The rules of the module `leaks` do not ask for calls if the user selects only them.
+
 ## A benchmark of bugs outside data races
 
 The lists of races do not show which other bugs gotcha misses. A study of 2026-12-29 made `internal/eval/testdata/missedbugs.json`.

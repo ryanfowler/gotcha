@@ -66,7 +66,7 @@ func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, 
 		settings.examine(res.Package.Func("init")) // a package variable can have the configuration
 		s.initialization(res.Package.Func("init"))
 	}
-	refs := references{refs: make(map[string][]string), name: s.methodID}
+	refs := references{refs: make(map[string][]string), name: s.methodID, prog: prog}
 	refs.function(res.Package.Func("init"))
 	for _, fn := range prog.Linked { // other code can call them at any time
 		refs.add(claim.FuncID(res.Package.Func("init")), fn)
@@ -95,6 +95,7 @@ func summarize(prog *engine.Program, res *lockset.Result, runs *callbacks.Runs, 
 	for _, fn := range prog.Linked {
 		s.values[fn] = true
 	}
+	refs.exports(res.Package.Pkg)
 	s.Values, s.Refs = sorted(s.values), refs.refs
 	s.Tested = slices.DeleteFunc(sorted(s.tested), func(fn string) bool { return s.values[fn] })
 	if skipPackage {

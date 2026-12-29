@@ -3,6 +3,7 @@ package reach
 import (
 	"go/types"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -10,22 +11,25 @@ import (
 	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
-// This file records which functions the code of a function names. A run can execute only the functions that its code names, and the
-// methods of the types that its code converts to an interface. It is not important who calls such a function: a go statement, a
-// library, or reflection. Thus the search has more functions than a run executes, but it does not miss one.
+// This file records which functions the code of a function names, and finds the functions that no code calls. A run can execute only the
+// functions that its code names, and the methods of the types that its code converts to an interface. It is not important who calls such
+// a function: a go statement, a library, or reflection. Thus the search has more functions than a run executes, but it does not miss one.
 
-// ofType comes before the name of a type in Summary.Refs.
-const ofType = "type "
+// ofType comes before the name of a type in Summary.Refs. outside comes before the name of a function that code calls which the summaries do
+// not show: this code also gets the results, and can call their methods. Before the name of a package, it stands for all that other modules
+// can use of the package.
+const ofType, outside = "type ", "outside "
 
 // references collects the content of Summary.Refs.
 type references struct {
 	refs map[string][]string
 	name func(*types.Func) string // the name of a method; see summarizer.methodID
+	prog *engine.Program
 }
 
-// add records that from names to.
+// add records that from names to. It does nothing if from is "".
 func (r *references) add(from, to string) {
-	if !slices.Contains(r.refs[from], to) {
+	if from != "" && !slices.Contains(r.refs[from], to) {
 		r.refs[from] = append(r.refs[from], to)
 	}
 }
@@ -33,6 +37,10 @@ func (r *references) add(from, to string) {
 // function records the functions and the types that fn names.
 func (r *references) function(fn *ssa.Function) {
 	id := claim.FuncID(fn)
+	if fn.Parent() == nil {
+		r.add(outside+id, id)
+		r.typeOf(outside+id, fn.Signature)
+	}
 	var ops []*ssa.Value
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
@@ -65,8 +73,24 @@ func (r *references) use(from string, fn *ssa.Function) {
 	}
 }
 
-// typeOf records that from names the type t, with its methods and its parts. Code can find the methods of the parts with
-// reflection, as package fmt does. Reflection cannot call the methods of a field that is not exported.
+// exports records what other modules can use of the package. It also records all types of the package, because only this package knows
+// which of their methods that are not exported an interface can call.
+func (r *references) exports(pkg *types.Package) {
+	for _, name := range pkg.Scope().Names() {
+		obj, from := pkg.Scope().Lookup(name), ""
+		if obj.Exported() {
+			from = outside + pkg.Path()
+		}
+		if fn, ok := obj.(*types.Func); ok {
+			r.add(from, outside+r.name(fn))
+		} else {
+			r.typeOf(from, obj.Type())
+		}
+	}
+}
+
+// typeOf records that from names the type t, with its methods and its parts. Code can find the methods of the parts and of the results with
+// reflection, as package text/template does. Reflection cannot call a method, or the methods of a field, that is not exported.
 func (r *references) typeOf(from string, t types.Type) {
 	switch x := types.Unalias(t).(type) {
 	case *types.Pointer:
@@ -86,6 +110,13 @@ func (r *references) typeOf(from string, t types.Type) {
 				r.typeOf(from, field.Type())
 			}
 		}
+	case *types.Signature:
+		r.typeOf(from, x.Params())
+		r.typeOf(from, x.Results())
+	case *types.Tuple:
+		for v := range x.Variables() {
+			r.typeOf(from, v.Type())
+		}
 	case *types.Named:
 		for arg := range x.TypeArgs().Types() {
 			r.typeOf(from, arg) // the type of a library can have a part of this type
@@ -93,15 +124,20 @@ func (r *references) typeOf(from string, t types.Type) {
 		if types.IsInterface(x) || x.Obj().Pkg() == nil || engine.IsStdlibPkg(x.Obj().Pkg().Path()) {
 			return
 		}
+		x = x.Origin()
 		name := ofType + types.TypeString(x, nil)
 		r.add(from, name)
-		if _, known := r.refs[name]; known {
-			return
+		if _, known := r.refs[name]; known || x.Obj().Pkg() != r.prog.SSA.Pkg.Pkg {
+			return // the package of the type records its methods and its parts; see exports
 		}
 		r.refs[name] = nil
 		methods := types.NewMethodSet(types.NewPointer(x))
 		for method := range methods.Methods() {
-			r.add(name, r.name(method.Obj().(*types.Func)))
+			if fn := method.Obj().(*types.Func); fn.Exported() {
+				r.add(name, outside+r.name(fn))
+			} else if r.prog.CalledByInterface(fn.Name()) {
+				r.add(name, r.name(fn))
+			}
 		}
 		r.typeOf(name, x.Underlying())
 	}
@@ -120,4 +156,34 @@ func (p *Program) named(roots []string) map[string]bool {
 		}
 	}
 	return seen
+}
+
+// uncalled reports whether no code can call the function fn: neither a command, nor an init function, nor code that the summaries do not show.
+func (p *Program) uncalled(fn string) bool {
+	if !p.complete || p.refs[outside+declared(fn)] == nil || isInit(fn) || p.commands[fn] {
+		return false
+	}
+	if p.called == nil {
+		p.called = p.named(slices.DeleteFunc(sorted(p.refs), func(name string) bool {
+			if name, ok := strings.CutPrefix(name, ofType); ok {
+				return !p.Unread.names(name)
+			}
+			if name, ok := strings.CutPrefix(name, outside); ok {
+				// The code does not show who names a function of a package that has a path as in the standard library; see use.
+				return !p.Unread.names(name) && !p.importable(name) && !engine.IsStdlibPkg(packageOfFunc(name))
+			}
+			return !isInit(name) && !p.commands[name]
+		}))
+	}
+	return !p.called[fn]
+}
+
+// importable reports whether other modules can import the package pkg, or a program can load it as a plugin: a package main without the
+// function main.
+func (p *Program) importable(pkg string) bool {
+	if main := pkg + ".main"; p.commands[main] {
+		return p.refs[outside+main] == nil
+	}
+	inModule := strings.TrimPrefix(pkg, p.Modules[pkg]) // other modules can import from a module whose own path has the element "internal"
+	return p.pkgs[pkg] && !slices.Contains(strings.Split(inModule, "/"), "internal")
 }

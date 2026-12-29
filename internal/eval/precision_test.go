@@ -455,18 +455,18 @@ import "sync"
 
 type item struct{ on bool }
 
-type store struct {
+type Store struct {
 	mu    sync.Mutex
 	items map[string]*item
 }
 
-func (s *store) Set(id string) {
+func (s *Store) Set(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.items[id].on = true
 }
 
-func (s *store) On(id string) bool {
+func (s *Store) On(id string) bool {
 	s.mu.Lock()
 	it := s.items[id]
 	s.mu.Unlock()
@@ -477,19 +477,19 @@ func (s *store) On(id string) bool {
 
 import "sync"
 
-type store struct {
+type Store struct {
 	mu    sync.Mutex
 	other sync.Mutex
 	n     int
 }
 
-func (s *store) Set(n int) {
+func (s *Store) Set(n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.n = n
 }
 
-func (s *store) Get() int {
+func (s *Store) Get() int {
 	s.other.Lock()
 	defer s.other.Unlock()
 	return s.n
@@ -499,24 +499,24 @@ func (s *store) Get() int {
 
 import "sync"
 
-type store struct {
+type Store struct {
 	mu sync.Mutex
 	n  int
 }
 
-func (s *store) Set(n int) {
+func (s *Store) Set(n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.n = n
 }
 
-func (s *store) Get() int {
+func (s *Store) Get() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.n
 }
 
-func (s *store) Double() int { return 2 * s.n }
+func (s *Store) Double() int { return 2 * s.n }
 `},
 		{"handout", `package demo
 
@@ -545,12 +545,12 @@ func (s *Store) Clear(id string) {
 
 import "sync"
 
-type store struct {
+type Store struct {
 	mu sync.Mutex
 	n  int
 }
 
-func (s *store) Set(n int) {
+func (s *Store) Set(n int) {
 	s.n = n
 	s.mu.Lock()
 	defer s.mu.Unlock()

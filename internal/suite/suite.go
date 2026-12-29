@@ -62,8 +62,10 @@ type Suite struct {
 	// IncludeTests tells the driver to load the test files too.
 	IncludeTests bool
 
-	cfg   Config
-	rules map[string]bool
+	cfg     Config
+	unread  *reach.Unread     // see SetFiles
+	modules map[string]string // see SetFiles
+	rules   map[string]bool
 	// ifSupported holds the rules that only the selection of their module
 	// selects, and whose findings then count only if the whole program
 	// supports them; see report.IfSupported.
@@ -289,18 +291,22 @@ func (s *Suite) Matrices(result any) []report.LockMatrixReport {
 // reach.Analyzer, which is one of the Analyzers. complete is false if some packages have
 // no results, such as those that do not compile; see reach.JoinPartial.
 func (s *Suite) Finish(findings []claim.Finding, summaries []*reach.Summary, complete bool) []report.Finding {
-	return s.finish(findings, joins(complete)(summaries))
+	return s.finish(findings, s.joins(complete)(summaries))
 }
 
 // Undecided returns the doubts that can change one of the findings settled, the result of Finish for the other arguments, and that no code
 // decided yet. Examine decides them in a new analysis of the packages for which reach.Summary.IsAsked is true.
 func (s *Suite) Undecided(settled []report.Finding, findings []claim.Finding, summaries []*reach.Summary, complete bool) map[string]bool {
-	return reach.Undecided(summaries, settled, joins(complete), func(p *reach.Program) { s.finish(findings, p) })
+	return reach.Undecided(summaries, settled, s.joins(complete), func(p *reach.Program) { s.finish(findings, p) })
 }
 
-func joins(complete bool) func([]*reach.Summary) *reach.Program {
+func (s *Suite) joins(complete bool) func([]*reach.Summary) *reach.Program {
 	if complete {
-		return reach.Join
+		return func(summaries []*reach.Summary) *reach.Program {
+			p := reach.Join(summaries)
+			p.Unread, p.Modules = s.unread, s.modules
+			return p
+		}
 	}
 	return reach.JoinPartial
 }
@@ -337,10 +343,12 @@ func (s *Suite) findsRequestRaces() bool {
 	return s.rules[report.RuleRequestRace] || s.rules[report.RuleLazyInitRace]
 }
 
-// MarkFiles tells the trace of the configuration, if there is one, that a run
-// analyzes the files.
-func (s *Suite) MarkFiles(names []string) {
-	for _, name := range names {
+// SetFiles tells the suite which files a run analyzes, with the package of each file, and the module of each package. root is the
+// directory of the program.
+func (s *Suite) SetFiles(root string, files, modules map[string]string) {
+	s.modules = modules
+	s.unread = &reach.Unread{Root: root, Read: files, Tests: s.IncludeTests}
+	for name := range files {
 		s.cfg.RaceTrace.MarkFile(name)
 	}
 }

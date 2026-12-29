@@ -69,7 +69,6 @@ func New() Reader { return &client{} }
 `, true},
 		// Only the module can call the function of an internal package.
 		{"internal/one", function, false},
-		{"internal/unused", function, false},
 		{"exported", function, true},
 	}
 	files := map[string]string{"use/use.go": `package use

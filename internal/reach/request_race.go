@@ -231,7 +231,7 @@ func (d packageDatum) finding(w use, trigger, why string) report.Finding {
 		Message: fmt.Sprintf("%s changes %s without a lock, but %s", w.Symbol, what, why),
 		Title:   fmt.Sprintf("%s changes without a lock while requests use it", what),
 		File:    w.File, Line: w.Line, Column: w.Column,
-		Package: pkg, Symbol: w.Symbol,
+		Package: pkg, Symbol: w.Symbol, Func: w.Func,
 		Impact: impact,
 		Evidence: []report.EvidenceStep{{File: w.File, Line: w.Line, Column: w.Column,
 			Label: "each request changes it here", Kind: report.StepConflict}},

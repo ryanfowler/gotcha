@@ -206,7 +206,7 @@ func TestClientRuns(t *testing.T) {
 			t.Parallel()
 			code := strings.Replace(clientPrelude, "package server", "package "+tc.pkg, 1) + usual
 			if tc.pkg == "main" {
-				code += "\nfunc main() {}\n"
+				code += "\nfunc main() { println(New(nil), (*Server).Shutdown == nil) }\n"
 			}
 			checkClient(t, map[string]string{tc.dir + "/server.go": code}, "")
 		})

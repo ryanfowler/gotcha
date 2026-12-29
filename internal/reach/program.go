@@ -22,6 +22,10 @@ type Program struct {
 	callsBy   map[string][]call // the calls by callee; see callsTo
 	// complete is false if packages of the program have no summary; see JoinPartial.
 	complete bool
+	// Unread has the names in the code that has no summary. It can be nil.
+	Unread *Unread
+	// Modules has the path of the module of each package. It can be nil.
+	Modules map[string]string
 	// whole is true if the summaries have all the code of a program: a command, and all the
 	// packages of the module that it needs. The user can also name a library, or only some
 	// of the packages. Other code can then have a type for an interface, for example.
@@ -77,7 +81,7 @@ type Program struct {
 	refs       map[string][]string // see Summary.Refs
 	duringInit map[string]bool     // see runsInInit; nil before the first use
 	running    map[string]bool     // see runsHere; nil before the first use
-	callable   map[string]bool     // see neverRuns; nil before the first use
+	called     map[string]bool     // see uncalled; nil before the first use
 	given      map[privateKey]bool // the places in Summary.Shares
 	sharing    map[privateKey]bool // see findSharing; nil before the first use
 	// passed holds the functions of values that not only tests use.
@@ -895,13 +899,18 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 		return f.Unless != "" && p.settings[f.Unless] || f.OnlyWith != "" && !p.settings[f.OnlyWith] || f.Claim != nil && f.Claim.Private != nil && p.private(f.Claim.Private.Func, f.Claim.Private.Object.Param)
 	})
 	findings = slices.DeleteFunc(findings, func(f claim.Finding) bool { return f.Claim != nil && p.disjoint(f.Claim) })
+	for i := range findings {
+		if f := &findings[i]; p.uncalled(f.Func) {
+			f.LacksSupport("Code calls the function, although gotcha finds no call.")
+		}
+	}
 	repeats := func(f claim.Finding) bool { return f.Repeats == "" || p.runsAgain(f.Repeats) }
 	overlaps := make([]overlap, len(findings))
 	for i, f := range findings {
 		if rule, _ := report.LookupRule(f.Rule); f.Claim != nil || rule.Provable {
 			overlaps[i] = p.overlap(f.Claim)
 		}
-		if (f.Claim == nil || f.Claim.Needs == claim.None) && repeats(f) && f.Guessed == "" {
+		if (f.Claim == nil || f.Claim.Needs == claim.None) && repeats(f) && f.Unsupported == "" {
 			places[placeOf(f)] = true
 		}
 	}
@@ -909,7 +918,7 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 	chosen := make(map[int]bool)
 	for _, evidence := range []claim.Evidence{claim.Proof, claim.Support} {
 		for i, f := range findings {
-			if overlaps[i].evidence == evidence && f.Claim.Needs != claim.None && evidence >= f.Claim.Needs && repeats(f) && f.Guessed == "" &&
+			if overlaps[i].evidence == evidence && f.Claim.Needs != claim.None && evidence >= f.Claim.Needs && repeats(f) && f.Unsupported == "" &&
 				!places[placeOf(f)] && !symbols[symbolOf(f)] {
 				places[placeOf(f)], symbols[symbolOf(f)] = true, true
 				chosen[i] = true
@@ -925,7 +934,7 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 			f.Assume("No other package of the program has a setting that makes this code correct.")
 		}
 		f.Gap = overlaps[i].gap
-		if !repeats(f) || f.Guessed != "" {
+		if !repeats(f) || f.Unsupported != "" {
 			open = append(open, f)
 			continue
 		}
@@ -965,8 +974,8 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 			if !repeats(f) {
 				f.Assume("The program runs the function many times.")
 			}
-			if f.Guessed != "" {
-				f.Assume("The name " + f.Guessed + " tells what the code does.")
+			if f.Unsupported != "" {
+				f.Assume(f.Unsupported)
 			}
 			// The code is often correct, so nothing must change it automatically.
 			f.Confidence, f.Fixes = report.ConfidenceUnsupported, nil
