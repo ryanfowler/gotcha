@@ -481,3 +481,110 @@ func (s *store) BadOutside(id string) (name string) {
 func each(f func() error) { _ = f() }
 `)
 }
+
+// TestNilResultProjectError checks a condition that needs the error of a function of the project, also from a different package.
+func TestNilResultProjectError(t *testing.T) {
+	t.Parallel()
+	runFiles(t, report.RuleNilResultUse, map[string]string{
+		"common/common.go": `package common
+
+import (
+	"errors"
+	"fmt"
+)
+
+func NewError(args ...any) error { return errors.New(fmt.Sprint(args...)) }
+
+// Check gives nil if there is a name.
+func Check(name string) error {
+	if name == "" {
+		return errors.New("no name")
+	}
+	return nil
+}
+`,
+		"p/p.go": `package p
+
+import (
+	"database/sql"
+	"errors"
+
+	"common"
+)
+
+type user struct{ id int }
+
+func find(db *sql.DB, name string) (*user, error) {
+	u := new(user)
+	err := db.QueryRow("select", name).Scan(&u.id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
+func set(id int) error { println(id); return nil }
+
+func newError(text string) error { return errors.New(text) }
+
+func GoodOtherPackage(db *sql.DB, name string) error {
+	u, err := find(db, name)
+	if err == nil && u == nil {
+		err = common.NewError("no user ", name)
+	}
+	if err == nil {
+		err = set(u.id)
+	}
+	return err
+}
+
+func GoodSamePackage(db *sql.DB, name string) error {
+	u, err := find(db, name)
+	if err == nil && u == nil {
+		err = newError("no user")
+	}
+	if err == nil {
+		err = set(u.id)
+	}
+	return err
+}
+
+func BadPossibleError(db *sql.DB, name string) error {
+	u, err := find(db, name)
+	if err == nil && u == nil {
+		err = common.Check(name)
+	}
+	if err == nil {
+		err = set(u.id) // want "find can give nil and no error"
+	}
+	return err
+}
+
+func BadNoError(db *sql.DB, name string) error {
+	u, err := find(db, name)
+	if err == nil && u == nil {
+		println("no user")
+	}
+	if err == nil {
+		err = set(u.id) // want "find can give nil and no error"
+	}
+	return err
+}
+
+func BadOtherVariable(db *sql.DB, name string) error {
+	u, err := find(db, name)
+	if err == nil && u == nil {
+		err := common.NewError("no user ", name)
+		println(err.Error())
+	}
+	if err == nil {
+		err = set(u.id) // want "find can give nil and no error"
+	}
+	return err
+}
+`,
+	}, "p")
+}
