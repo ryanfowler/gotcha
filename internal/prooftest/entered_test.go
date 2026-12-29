@@ -271,7 +271,7 @@ func pop(l []int) error { if len(l) == 0 { return errors.New("x") }; return nil 
 	{name: "enteredssplit", params: "s string", args: `"x"`, declarations: `
 func pop(l []string) error { if len(l) == 0 { return errors.New("x") }; return nil }
 `, statements: `if err := pop(strings.Split(s, ",")); err != nil { return err }`},
-	{name: "enteredsnil", declarations: `
+	{name: "enteredsnil", noFinding: true, declarations: `
 type nd struct{ next *nd }
 func (n *nd) check() error { if n == nil { return errors.New("x") }; return nil }
 `, statements: `if err := (&nd{}).check(); err != nil { return err }`},

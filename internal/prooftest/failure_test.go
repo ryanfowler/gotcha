@@ -1331,8 +1331,9 @@ func in(x *int) error {
 	}
 	return nil
 }
+var number = new(int)
 func run() error {
-	if err := in(new(int)); err != nil {
+	if err := in(number); err != nil {
 		return err
 	}
 	return nil

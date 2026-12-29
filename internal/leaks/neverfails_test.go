@@ -594,3 +594,137 @@ func Bad() (*os.File, time.Duration, error) {
 }
 `)
 }
+
+// TestNeverFailsForObject checks calls of functions that fail only for a nil argument.
+func TestNeverFailsForObject(t *testing.T) {
+	t.Parallel()
+	runFiles(t, report.RuleUseAfterError, map[string]string{
+		"message/message.go": `package message
+
+import "errors"
+
+type Message struct{ ID int }
+
+var ErrNil = errors.New("no message")
+
+func Convert(m *Message) (*Message, error) {
+	if m == nil {
+		return nil, ErrNil
+	}
+	return &Message{m.ID}, nil
+}
+
+func ConvertTwice(m *Message) (*Message, error) { return Convert(m) }
+
+func ConvertChecked(m *Message) (*Message, error) {
+	if m == nil || m.ID == 0 {
+		return nil, ErrNil
+	}
+	return &Message{m.ID}, nil
+}
+
+func ConvertBoth(m, other *Message) (*Message, error) {
+	if m == nil || other == nil {
+		return nil, ErrNil
+	}
+	return &Message{m.ID + other.ID}, nil
+}
+
+func ConvertDefault(m *Message) (*Message, error) {
+	if m == nil {
+		m = &Message{}
+	}
+	return m, nil
+}
+
+func ConvertOnlyNil(m *Message) (*Message, error) {
+	if m != nil {
+		return nil, ErrNil
+	}
+	return &Message{}, nil
+}
+`,
+		"p/p.go": `package p
+
+import (
+	"log"
+
+	"message"
+)
+
+func GoodAddress(id int) int {
+	var m message.Message
+	m.ID = id
+	reply, err := message.Convert(&m)
+	if err != nil {
+		log.Println(err)
+	}
+	return reply.ID
+}
+
+func GoodTwice() int {
+	reply, err := message.ConvertTwice(&message.Message{})
+	if err != nil {
+		log.Println(err)
+	}
+	return reply.ID
+}
+
+func BadTwice(m *message.Message) int {
+	reply, err := message.ConvertTwice(m)
+	if err != nil {
+		log.Println(err)
+	}
+	return reply.ID // want "from ConvertTwice is nil"
+}
+
+func GoodDefault(m *message.Message) int {
+	reply, err := message.ConvertDefault(m)
+	if err != nil {
+		log.Println(err)
+	}
+	return reply.ID
+}
+
+func GoodBoth() int {
+	reply, err := message.ConvertBoth(&message.Message{}, &message.Message{})
+	if err != nil {
+		log.Println(err)
+	}
+	return reply.ID
+}
+
+func BadGiven(find func() *message.Message) int {
+	reply, err := message.Convert(find())
+	if err != nil {
+		log.Println(err)
+	}
+	return reply.ID // want "from Convert is nil"
+}
+
+func BadChecked() int {
+	reply, err := message.ConvertChecked(&message.Message{})
+	if err != nil {
+		log.Println(err)
+	}
+	return reply.ID // want "from ConvertChecked is nil"
+}
+
+func BadBoth(other *message.Message) int {
+	reply, err := message.ConvertBoth(&message.Message{}, other)
+	if err != nil {
+		log.Println(err)
+	}
+	return reply.ID // want "from ConvertBoth is nil"
+}
+
+func BadOnlyNil() int {
+	reply, err := message.ConvertOnlyNil(&message.Message{})
+	if err != nil {
+		log.Println(err)
+	}
+	return reply.ID // want "from ConvertOnlyNil is nil"
+}
+`,
+	}, "p")
+}

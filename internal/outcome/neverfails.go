@@ -24,6 +24,7 @@ import (
 //	data, err := json.Marshal(map[string]int{"a": 1})
 //	srv, err := server.New(handler, server.WithName("a")) // fails only if an option fails, and WithName gives one that never fails
 //	u, err := url.Parse("https://example.com") // gotcha calls url.Parse with this text
+//	reply, err := convert(&message) // fails only for nil
 //
 // The answer "no" of CanFail and CouldFail is different: it means that the search does not find a failure.
 
@@ -110,12 +111,40 @@ func (f *neverFailing) neverFails(fn *ssa.Function) *facts.NeverFails {
 	if len(fn.Blocks) == 0 {
 		return nil
 	}
+	given := &givenFunctions{fn: fn}
+	gives := f.givesNil(fn, given)
+	if !gives && given.asksObject {
+		given = &givenFunctions{fn: fn, assumesObjects: true}
+		gives = f.givesNil(fn, given)
+	}
+	if gives {
+		known.Unless, known.Objects = given.params, given.objects
+		f.never[fn] = known
+	}
+	return f.never[fn]
+}
+
+// nilParameter returns the parameter that branch compares with nil, and the index of the step that the function takes if it is nil.
+func nilParameter(branch *ssa.If) (param *ssa.Parameter, ifNil int) {
+	cond, holds := engine.PeelNot(branch.Cond, true)
+	test, ok := cond.(*ssa.BinOp)
+	if !ok || test.Op != token.EQL && test.Op != token.NEQ || !engine.IsNilConst(test.Y) {
+		return nil, 0
+	}
+	param, _ = test.X.(*ssa.Parameter)
+	if holds != (test.Op == token.EQL) {
+		ifNil = 1
+	}
+	return param, ifNil
+}
+
+// givesNil reports whether each return of fn gives a nil error. given gets the conditions for this.
+func (f *neverFailing) givesNil(fn *ssa.Function, given *givenFunctions) bool {
 	// A recovered panic continues at the block Recover, which no other block leads to.
 	work := []*ssa.BasicBlock{fn.Blocks[0]}
 	if fn.Recover != nil {
 		work = append(work, fn.Recover)
 	}
-	given := &givenFunctions{fn: fn}
 	impossible := f.impossibleEdges(fn, given)
 	seen := make(map[*ssa.BasicBlock]bool)
 	returns := false
@@ -128,7 +157,7 @@ func (f *neverFailing) neverFails(fn *ssa.Function) *facts.NeverFails {
 		seen[b] = true
 		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
 			if last := len(ret.Results) - 1; !keepsResult(ret, last) || !f.isNil(engine.ReturnedValue(ret, last), given) {
-				return nil
+				return false
 			}
 			returns = returns || b != fn.Recover
 		}
@@ -138,11 +167,7 @@ func (f *neverFailing) neverFails(fn *ssa.Function) *facts.NeverFails {
 			}
 		}
 	}
-	if returns {
-		known.Unless = given.params
-		f.never[fn] = known
-	}
-	return f.never[fn]
+	return returns
 }
 
 // keepsResult reports whether no deferred call can change the result i of ret, also one that gets its address.
@@ -205,6 +230,9 @@ func (f *neverFailing) impossibleEdges(fn *ssa.Function, given *givenFunctions) 
 		}
 		if failed := f.failedStep(branch, given); failed >= 0 {
 			edges = append(edges, [2]*ssa.BasicBlock{b, b.Succs[failed]})
+		}
+		if param, ifNil := nilParameter(branch); param != nil && given.isObject(param) {
+			edges = append(edges, [2]*ssa.BasicBlock{b, b.Succs[ifNil]})
 		}
 	}
 	return edges
@@ -278,7 +306,21 @@ func (f *neverFailing) callNeverFails(call *ssa.CallCommon, given *givenFunction
 		return true
 	}
 	never := f.neverFails(callee)
-	return never != nil && !slices.ContainsFunc(never.Unless, func(i int) bool { return i >= len(call.Args) || !f.isNeverFailing(call.Args[i], given) })
+	return never != nil && !slices.ContainsFunc(never.Unless, func(i int) bool { return i >= len(call.Args) || !f.isNeverFailing(call.Args[i], given) }) &&
+		!slices.ContainsFunc(never.Objects, func(i int) bool {
+			return i >= len(call.Args) || !isAddress(call.Args[i]) && !given.isObject(call.Args[i])
+		})
+}
+
+// isAddress reports whether v is the address of a variable or of a new object, also in an interface. It is then not nil.
+func isAddress(v ssa.Value) bool {
+	switch x := v.(type) {
+	case *ssa.Alloc, *ssa.Global, *ssa.FieldAddr, *ssa.IndexAddr:
+		return true
+	case *ssa.MakeInterface:
+		return isAddress(x.X)
+	}
+	return false
 }
 
 // compressionLevel reports whether the constant that the call gives as compression level is one. The level alone decides if the call fails. ok is
@@ -348,7 +390,7 @@ func (f *neverFailing) isNeverFailing(v ssa.Value, given *givenFunctions) bool {
 		return true // an empty slice; a call of a nil function panics
 	case *ssa.Function:
 		never := f.neverFails(x)
-		return never != nil && len(never.Unless) == 0
+		return never != nil && len(never.Unless)+len(never.Objects) == 0
 	case *ssa.MakeClosure:
 		return f.isNeverFailing(x.Fn, given)
 	case *ssa.Call:
@@ -393,10 +435,30 @@ func (f *neverFailing) givesNeverFailing(fn *ssa.Function) bool {
 	return returns
 }
 
-// givenFunctions has the parameters of fn with functions whose errors fn examines.
+// givenFunctions has the parameters of fn with functions whose errors fn examines, and those that must not be nil.
 type givenFunctions struct {
 	fn     *ssa.Function
 	params []int
+	// assumesObjects permits the condition that a parameter is not nil. objects has the parameters with this condition. asksObject tells
+	// that such a condition is of use.
+	assumesObjects, asksObject bool
+	objects                    []int
+}
+
+// isObject reports whether g permits the condition that v, a parameter, is not nil. It adds the parameter to g.
+func (g *givenFunctions) isObject(v ssa.Value) bool {
+	if g == nil {
+		return false
+	}
+	i := slices.IndexFunc(g.fn.Params, func(p *ssa.Parameter) bool { return p == v })
+	g.asksObject = g.asksObject || i >= 0
+	if !g.assumesObjects {
+		return false
+	}
+	if i >= 0 && !slices.Contains(g.objects, i) {
+		g.objects = append(g.objects, i)
+	}
+	return i >= 0
 }
 
 // has reports whether v is a function that fn gets in a parameter, or in a slice that fn only reads. It adds the parameter to g.
