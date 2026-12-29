@@ -135,8 +135,10 @@ type origin struct {
 	caller  symID // the function that passes the object, or 0 for an entry
 	loop    bool  // the handler is a goroutine
 	from    binding
-	doubt   symID             // the assumption with which the run comes to the function, or 0; see binding.doubtful
-	tests   engine.FieldTests // caller needs these results to make the call; see Program.testsOf
+	doubt   symID // the assumption with which the run comes to the function, or 0; see binding.doubtful
+	// ofGift is true if doubt is about the gift of the handler to a server; see summarizer.noteGift. A doubt about the run itself tells more.
+	ofGift bool
+	tests  engine.FieldTests // caller needs these results to make the call; see Program.testsOf
 }
 
 // binding tells that parameter param of a function is the object at path from
@@ -775,7 +777,7 @@ func (p *Program) findShared() {
 				l.fn = p.syms.id("a goroutine of a library") // one for all of them: they are possibly never at the same time
 			}
 		}
-		start := origin{handler: fnID, loop: e.Loop}
+		start := origin{handler: fnID, loop: e.Loop, ofGift: !e.Loop && !e.Event}
 		doubt := e.Doubt
 		if doubt == "" && e.OneByOne {
 			doubt = claim.SameTime.String()
@@ -797,7 +799,7 @@ func (p *Program) findShared() {
 	}
 	for i := 0; i < len(work); i++ {
 		s := work[i]
-		from := origin{handler: p.shared[s.fn][s.b].handler, caller: s.fn, loop: s.b.loop != loop{}, from: s.b, doubt: p.shared[s.fn][s.b].doubt}
+		from := origin{handler: p.shared[s.fn][s.b].handler, caller: s.fn, loop: s.b.loop != loop{}, from: s.b, doubt: p.shared[s.fn][s.b].doubt, ofGift: p.shared[s.fn][s.b].ofGift}
 		basePath := p.syms.str(s.b.path)
 		for _, c := range p.calls[p.syms.str(s.fn)] {
 			callee, recv := p.target(c)
@@ -828,8 +830,8 @@ func (p *Program) findShared() {
 			from.tests = c.Tests
 			to.assumed = to.assumed || p.assumes(c)
 			if c.Doubt != "" {
-				if !to.doubtful {
-					to.doubtful, from.doubt = true, p.syms.id(c.Doubt)
+				if !to.doubtful || from.ofGift {
+					to.doubtful, from.doubt, from.ofGift = true, p.syms.id(c.Doubt), false
 				}
 			}
 			if c.Same || to.param == noParam {

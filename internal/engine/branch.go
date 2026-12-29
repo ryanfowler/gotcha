@@ -12,6 +12,7 @@ import (
 
 // AnyInstr reports whether any instruction in fn satisfies match.
 func AnyInstr(fn *ssa.Function, match func(ssa.Instruction) bool) bool {
+	Work(fn, len(fn.Blocks))
 	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool { return slices.ContainsFunc(b.Instrs, match) })
 }
 
@@ -94,7 +95,12 @@ func Conditions(instr ssa.Instruction, visit func(branch *ssa.If, holds bool)) {
 
 // VisitConditions is like Conditions, but stops early if yield returns false.
 func VisitConditions(instr ssa.Instruction, yield func(branch *ssa.If, holds bool) bool) {
-	for b := instr.Block(); b != nil; b = b.Idom() {
+	b := instr.Block()
+	if b == nil {
+		return
+	}
+	Work(b.Parent(), 1)
+	for ; b != nil; b = b.Idom() {
 		if branch, holds := entryCondition(b); branch != nil && !yield(branch, holds) {
 			return
 		}
@@ -210,11 +216,12 @@ func Sources(v ssa.Value) []ssa.Value {
 
 // ReturnedValue returns result i of ret. A function with deferred calls
 // keeps its results in variables: the value is then the last one that the
-// block of ret assigns.
+// block of ret assigns. ReturnedValue ignores the deferred calls: see
+// ChangesAfterReturn.
 func ReturnedValue(ret *ssa.Return, i int) ssa.Value {
 	v := ret.Results[i]
 	if load, ok := v.(*ssa.UnOp); ok && load.Block() == ret.Block() {
-		return LastValue(load)
+		return lastValue(load, false)
 	}
 	return v
 }
@@ -307,20 +314,30 @@ func isAfterPanic(instr ssa.Instruction) bool {
 	return found
 }
 
-// LastValue returns the value that v loads, if the block of v stores this
-// value before the load. Otherwise, it returns v.
-func LastValue(v ssa.Value) ssa.Value {
+// LastValue returns the value that v loads, if the block of v stores this value before the load, and nothing between them can change
+// the variable. Otherwise, it returns v.
+func LastValue(v ssa.Value) ssa.Value { return lastValue(v, true) }
+
+// lastValue is LastValue. If defers is false, it ignores the deferred calls.
+func lastValue(v ssa.Value, defers bool) ssa.Value {
 	load, ok := v.(*ssa.UnOp)
 	if !ok || load.Op != token.MUL {
 		return v
 	}
-	for _, instr := range load.Block().Instrs {
-		if instr == ssa.Instruction(load) {
-			break
+	before := load.Block().Instrs[:slices.Index(load.Block().Instrs, ssa.Instruction(load))]
+	for i, instr := range slices.Backward(before) {
+		store, ok := instr.(*ssa.Store)
+		if !ok || store.Addr != load.X {
+			continue
 		}
-		if store, ok := instr.(*ssa.Store); ok && store.Addr == load.X {
-			v = store.Val
+		changes := ChangesOf(load.X)
+		if slices.ContainsFunc(before[i+1:], func(instr ssa.Instruction) bool {
+			_, runsDefers := instr.(*ssa.RunDefers)
+			return (defers || !runsDefers) && changes(instr)
+		}) {
+			return v
 		}
+		return store.Val
 	}
 	return v
 }
@@ -375,6 +392,9 @@ func startsWord(name string, i int) bool {
 // Origin follows the copies of a value to variables that are assigned once, also
 // from a closure to the function that makes it.
 func Origin(v ssa.Value) ssa.Value {
+	if v != nil {
+		Work(v.Parent(), 1)
+	}
 	for range MaxSteps {
 		switch x := v.(type) {
 		case *ssa.ChangeType:

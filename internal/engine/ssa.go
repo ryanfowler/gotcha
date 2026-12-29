@@ -117,6 +117,7 @@ func runSSA(pass *analysis.Pass) (any, error) {
 	self := pass.Pkg
 	prog := ssa.NewProgram(pass.Fset, ssa.BuilderMode(0))
 	prog.SetNoReturn(func(fn *types.Func) bool { return nr.neverReturns(self, fn) })
+	startMeter(prog, self)
 
 	createImports(prog, pass)
 

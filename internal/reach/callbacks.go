@@ -52,24 +52,13 @@ func (s *summarizer) callbackOf(v ssa.Value) (callback, bool) {
 //
 //	func (s *server) handler() dns.HandlerFunc { return func(w dns.ResponseWriter, m *dns.Msg) { ... } }
 //
-// It returns nil if fn has other results.
+// It returns nil if fn has a different result, or more than one return statement.
 func returnedLiteral(fn *ssa.Function) *ssa.Function {
-	if fn == nil || fn.Signature.Results().Len() != 1 {
-		return nil
+	_, result := onlyResult(fn)
+	if lit := engine.FunctionOf(result); lit != nil && lit.Parent() == fn {
+		return lit
 	}
-	var lit *ssa.Function
-	for _, b := range fn.Blocks {
-		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !ok {
-			continue
-		}
-		next := engine.FunctionOf(engine.Origin(ret.Results[0]))
-		if next == nil || next.Parent() != fn || lit != nil && lit != next {
-			return nil
-		}
-		lit = next
-	}
-	return lit
+	return nil
 }
 
 // frame returns the objects of a run that starts because of the instruction at.
@@ -104,7 +93,7 @@ func (s *summarizer) arguments(site call, fi *lockset.FuncInfo, from *lockset.Ca
 			c.First = once
 		}
 		c.Often = s.prog.InLoop(at) || !engine.StartsOnce(at)
-		s.launch(c, target, run, at)
+		s.launch(c, target, run, at, []int{s.note(at)})
 	}
 }
 
@@ -131,7 +120,7 @@ func (s *summarizer) stored(in string, v ssa.Value, at ssa.Instruction) {
 		return
 	}
 	if target, ok := s.callbackOf(v); ok && !isRequest(target.fn.Signature) {
-		s.launch(call{Caller: in, Sides: s.sidesOf(at), Tests: s.prog.TestsBefore(at), Often: true}, target, run, at)
+		s.launch(call{Caller: in, Sides: s.sidesOf(at), Tests: s.prog.TestsBefore(at), Often: true}, target, run, at, s.noteGift(v, at))
 	}
 }
 
@@ -152,17 +141,17 @@ func (s *summarizer) boxed(in string, box *ssa.MakeInterface) {
 			continue
 		}
 		target := callback{id: s.methodID(sel.Obj().(*types.Func)), args: []ssa.Value{box.X}}
-		s.launch(call{Caller: in, Sides: s.sidesOf(box), Tests: s.prog.TestsBefore(box), Often: true}, target, run, box)
+		s.launch(call{Caller: in, Sides: s.sidesOf(box), Tests: s.prog.TestsBefore(box), Often: true}, target, run, box, s.noteGift(box.X, box))
 	}
 }
 
-// launch records that code runs target because of the instruction at, which gives target to the code. c has the properties of the call.
-func (s *summarizer) launch(c call, target callback, run facts.CallbackRun, at ssa.Instruction) {
-	c.at = s.note(at)
+// launch records that code runs target because of the instruction at. places has the numbers of the instructions that give target to the
+// code; see noteGift. c has the properties of the call.
+func (s *summarizer) launch(c call, target callback, run facts.CallbackRun, at ssa.Instruction, places []int) {
 	ofLoop := run.Has(facts.RunInGoroutine) && !run.Has(facts.RunForEvents)
 	locked := run.Has(facts.RunLocked) || run.Has(facts.RunInTurn) && !ofLoop
 	if run.Has(facts.RunForEvents) {
-		s.enter(entry{Func: target.id, Frame: target.frame(s.names, at), In: c.Caller, Sides: c.Sides, Tests: c.Tests, Event: true, Locked: locked, at: []int{c.at}})
+		s.enter(entry{Func: target.id, Frame: target.frame(s.names, at), In: c.Caller, Sides: c.Sides, Tests: c.Tests, Event: true, Locked: locked, at: places})
 		return
 	}
 	c.Callee, c.Same = target.id, target.same
@@ -182,8 +171,10 @@ func (s *summarizer) launch(c call, target callback, run facts.CallbackRun, at s
 			c.After = max(c.After, engine.MayWait)
 		}
 	}
-	s.Calls = append(s.Calls, c)
+	for _, c.at = range places {
+		s.Calls = append(s.Calls, c)
+	}
 	if run.Has(facts.RunInGoroutine | facts.RunAgain) {
-		s.enter(entry{Func: target.id, Frame: c.Frame, In: c.Caller, Sides: c.Sides, Tests: c.Tests, Loop: true, Again: true, InTurn: run.Has(facts.RunInTurn), Locked: locked, at: []int{c.at}})
+		s.enter(entry{Func: target.id, Frame: c.Frame, In: c.Caller, Sides: c.Sides, Tests: c.Tests, Loop: true, Again: true, InTurn: run.Has(facts.RunInTurn), Locked: locked, at: places})
 	}
 }

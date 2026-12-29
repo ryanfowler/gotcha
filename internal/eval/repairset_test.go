@@ -3,6 +3,7 @@ package eval
 import (
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -504,11 +505,13 @@ func TestPairedRepairSets(t *testing.T) {
 			maps.Copy(files, s.others)
 			repo := repairedModule(t, files, s.file, s.after)
 
-			beforeFindings, err := findingsAt(t, repo, "HEAD^", []string{s.file}, "", false)
+			// The default rules, and the rule of the sample if it is opt-in.
+			rules := strings.Join(append(slices.Clone(report.Modules), s.rule), ",")
+			beforeFindings, err := findingsAt(t, repo, "HEAD^", []string{s.file}, rules, false)
 			if err != nil {
 				t.Fatalf("before: %v", err)
 			}
-			afterFindings, err := findingsAt(t, repo, "HEAD", []string{s.file}, "", false)
+			afterFindings, err := findingsAt(t, repo, "HEAD", []string{s.file}, rules, false)
 			if err != nil {
 				t.Fatalf("after: %v", err)
 			}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -15,8 +16,10 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/packages"
+	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/claim"
+	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -422,6 +425,126 @@ func TestInternalError(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A search without an end stops at the limit of its package. The other packages have their usual results, and the cache does not have the package.
+func TestWorkLimit(t *testing.T) {
+	testModule(t, map[string]string{
+		"dep/dep.go":   racyDep,
+		"app/app.go":   depUser,
+		"bad/bad.go":   "package bad\n\nfunc F() {}\n",
+		"user/user.go": "package user\n\nimport \"example.com/m/bad\"\n\nfunc G() { bad.F() }\n",
+	})
+	defer func(limit int64) { maxWork = limit }(maxWork)
+	maxWork = 1_000_000
+	var f func(fn *ssa.Function)
+	for name, search := range map[string]func(fn *ssa.Function){
+		"loop": func(fn *ssa.Function) {
+			for {
+				engine.AnyInstr(fn, func(ssa.Instruction) bool { return false })
+			}
+		},
+		"recursion": func(fn *ssa.Function) { engine.Work(fn, 1); f(fn) },
+	} {
+		f = search
+		t.Run(name, func(t *testing.T) {
+			s := testSuite(t, report.RuleGoroutineRace)
+			defect := &analysis.Analyzer{Name: "defect", Doc: "defect", Requires: []*analysis.Analyzer{engine.Analyzer}, Run: func(pass *analysis.Pass) (any, error) {
+				if pass.Pkg.Path() == "example.com/m/bad" {
+					f(pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs[0])
+				}
+				return nil, nil
+			}}
+			s.Analyzers = append(slices.Clone(s.Analyzers), defect)
+			s.DepAnalyzers = append(slices.Clone(s.DepAnalyzers), defect)
+			const want = "packages with errors: example.com/m/bad, example.com/m/user\n" +
+				"internal error of gotcha in the package example.com/m/bad: the analysis needed too much work"
+			cache := t.TempDir()
+			var first string
+			for _, name := range []string{"first run", "run with the cache"} {
+				rep, broken, err := Run(t.Context(), s, []string{"./..."}, Options{Jobs: 4, CacheDir: cache})
+				if err != nil || broken == nil || len(rep.Findings) != 1 {
+					t.Fatalf("%s: report = %v, broken = %v, err = %v, want the finding of the package app", name, rep, broken, err)
+				}
+				text := broken.Error()
+				if !strings.HasPrefix(text, want) || !strings.Contains(text, "in the function example.com/m/bad.F.") {
+					t.Errorf("%s: %q, want the limit", name, text)
+				}
+				if first == "" {
+					first = text
+				}
+				if text != first {
+					t.Errorf("%s: %q, want the text of the first run %q", name, text, first)
+				}
+			}
+		})
+	}
+}
+
+// After the analyzers, the driver asks package outcome about the doubts of the findings. The limit counts this work together with that of the
+// analyzers: if they leave no unit, these questions stop the analysis, and the package has no findings.
+func TestWorkLimitAfterAnalyzers(t *testing.T) {
+	const src = `package main
+
+import "net/http"
+
+type counter struct{ n int }
+
+func (c *counter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if err := check(r.Method); err != nil {
+		return
+	}
+	c.add()
+}
+
+func (c *counter) add() { c.n++ }
+
+type failure struct{}
+
+func (failure) Error() string { return "" }
+
+func check(method string) error {
+	if method != "GET" {
+		return failure{}
+	}
+	return nil
+}
+
+func main() {
+	http.ListenAndServe("", &counter{})
+}
+`
+	testModule(t, nil)
+	defer func(limit int64) { maxWork = limit }(maxWork)
+	s := testSuite(t, report.RuleRequestRace)
+	cache := t.TempDir() // for the standard library
+	free, complete := 0, false
+	last := &analysis.Analyzer{Name: "last", Doc: "leaves only the free units", Requires: append(slices.Clone(s.Analyzers), engine.Analyzer),
+		Run: func(pass *analysis.Pass) (any, error) {
+			engine.Work(pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs[0], int(maxWork)-free)
+			complete = true
+			return nil, nil
+		}}
+	s.Analyzers = append(slices.Clone(s.Analyzers), last)
+	run := func(units int) (findings int, broken error) {
+		free, complete = units, false
+		writeFile(t, "app/app.go", src+fmt.Sprintf("// %d\n", units)) // the cache has no result for this text
+		rep, broken, err := Run(t.Context(), s, []string{"./..."}, Options{Jobs: 4, CacheDir: cache})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep != nil {
+			findings = len(rep.Findings)
+		}
+		return findings, broken
+	}
+	needed := sort.Search(1<<12, func(units int) bool { run(units); return complete }) // for the analyzers
+	if n, broken := run(needed); n != 0 || broken == nil || !strings.Contains(broken.Error(), "too much work") {
+		t.Errorf("%d findings, broken = %v with the units of the analyzers, want the limit", n, broken)
+	}
+	if n, broken := run(1 << 12); n != 1 || broken != nil {
+		t.Errorf("%d findings, broken = %v with more units, want the race", n, broken)
 	}
 }
 

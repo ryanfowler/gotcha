@@ -264,7 +264,7 @@ func (r *Results) isFreeError(c chain, branch *ssa.If, holds bool) (free, isErro
 	}
 	cond, _ := engine.PeelNot(branch.Cond, true)
 	test, _ := errorTestOf(cond)
-	call := callOf(lastValue(test.err))
+	call := callOf(engine.LastValue(test.err))
 	if !other || call == nil || !r.givesOutsideData(call) {
 		return false, true
 	}

@@ -62,7 +62,7 @@ func showsEnd(cond ssa.Value, holds bool, is func(ctx ssa.Value) bool) bool {
 	cond, holds = engine.PeelNot(cond, holds)
 	if test, ok := errorTestOf(cond); ok {
 		// An error that is not nil, or that is equal to a different one, shows the end.
-		asked := callOf(lastValue(test.err))
+		asked := callOf(engine.LastValue(test.err))
 		return asked != nil && asksContext(&asked.Call) && (holds == (test.op == token.EQL)) != test.isNil && is(askedContext(&asked.Call))
 	}
 	helper, ok := cond.(*ssa.Call)

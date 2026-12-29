@@ -61,7 +61,7 @@ func (r *Results) needsRefused(c chain, cond ssa.Value, holds bool) bool {
 	if !ok || !test.isNil || holds != (test.op == token.EQL) {
 		return false
 	}
-	call := callOf(lastValue(test.err))
+	call := callOf(engine.LastValue(test.err))
 	return call != nil && r.refuses(c, call, 0)
 }
 

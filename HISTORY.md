@@ -941,6 +941,9 @@ One hundred and nine more rules now also run by default:
   The rule also reports a link whose target comes from the archive, as in `os.Symlink(header.Linkname, path)`. A later file of
   the archive can then have a path through this link. This part has 21 findings in 18 projects, and none of them examines the
   target.
+  The rule is opt-in since 2026-12-29. In 200 unseen projects, a default run gave 6 findings of this rule in 4 projects, and 5 of them are
+  wrong: the archive comes from a trusted source, such as the vendor of a tool. gotcha cannot know this. The reviewed projects have no finding
+  of the rule.
 - `constant-token-key`: the key that signs or examines a token or a session cookie is a constant in the source code.
   The rule is silent if other code can change the variable of the key, and in code for tests. On the candidate
   projects of code searches, it has 109 findings in 91 projects, and in each one the source code contains the key.
@@ -1436,6 +1439,9 @@ One hundred and nine more rules now also run by default:
   reviewed projects have no finding of this pattern. A scan of more unseen projects found two more wrong patterns:
   `xml.NewEncoder` uses a `bufio.Writer` directly and flushes it (miniflux), and a loop without an end fills the buffer
   again and again (no of luisnquin). Both patterns got a correction.
+  In 200 unseen projects, 1 of its 3 findings is wrong (keirouter): each step runs only if the error of the step before is nil, and the
+  code returns if the last error is not nil. Now the rule asks for a run that writes, does not end the writer, and then reads the buffer.
+  The conditions of such a run must agree.
 - `drained-reader`: code reads a stream again after its end, as in `json.NewDecoder(r.Body).Decode(&x)`
   and then `io.ReadAll(r.Body)`. A code search gave about 85 real defects in 46 projects. In most of them, the
   code reads the body again after a failed decode, and its message or its result then has no body
@@ -2221,6 +2227,23 @@ function again for each call, down to a depth of 5. With 60 calls, this is 60 to
 answer also counts for a different call if the arguments give the same answers to each question that the search asked about them. The two
 projects now end in 34 and 54 seconds.
 
+## A limit for the work of one package
+
+Four projects of the scans had a search with no end, or one that did not end in 10 minutes. Each cause has a correction, but the next
+project can have a new cause. Now gotcha counts the work of its searches for each package: the blocks, conditions, and values that they examine.
+At 200 million units, or at 50,000 calls in progress, it stops the analysis of the package and prints an error. The other packages have their
+usual results. The count does not depend on the speed of the computer, as a time limit does. It can differ by less than 1 % between two runs,
+because the analyzers of a package work at the same time.
+
+- In 25 projects, the largest of 12,249 packages needs 20 million units, and only 2 packages need more than 10 million. No finding changed.
+- With one correction taken back at a time, each of the four projects ends in less than 200 seconds, with an error for one package.
+- Go stops the program at a stack of 1 GB, and no code can prevent this. At the limit for the calls, the stack of the known case has 17 MB.
+- Rejected: a normal answer "not known" at the limit. Each search then needs a correct answer for this case, and a wrong one can make a
+  finding `proven`.
+- The limit also counts the questions about the doubts of the findings, which the driver asks after the rules.
+- These parts have no limit: a loop that uses none of the six counted functions, the step for the complete program (`Finish` and
+  `Undecided`), the type checker, and the build of the SSA program.
+
 ## A panic that hid the findings of a package
 
 A default run on 3 of 350 projects (upterm, vacuum, and neuvector) had an internal error in one package. A run then loses all findings of
@@ -2233,6 +2256,92 @@ number, and the code used it as an index. Now each such place has a number.
 
 - Without the call, nothing stopped, but the finding had no assumption about the place. Thus a finding for a store behind a condition could be
   a false proof. Now it names the place, unless each run gets there.
+
+## The place that gives a handler to a server
+
+A finding about two requests was `proven` although no run registers the handler. Small complete programs with a condition that is always false
+show it for a gRPC service, and for each kind of handler if the code converts it before the condition:
+
+```go
+h := http.HandlerFunc(s.get)
+if debug {
+	http.Handle("/", h)
+}
+```
+
+gotcha took the place of the conversion, but a conversion gives nothing to a server. Now it follows the result of the conversion to its
+direct uses. A call of a different package, or a store in a field of a different package, is the place, and a run must get there. gotcha also
+follows two common forms of functions with one return statement:
+
+- A wrapper gets the handler, and returns it or a function literal that calls it. A run must get to the use of the result and to the call.
+- A function returns the handler. A run must get to the use of the result of one of its calls.
+
+Each other use gives an assumption, because gotcha does not follow the handler: a table, a field, a variable with two possible handlers, a
+capture by another literal, or a different function of the package.
+
+- If gotcha cannot decide a condition before the registration, the finding is `likely` and names the condition. Before, `net/http` handlers had
+  no such assumption. If a condition in the run of the handler is not clear, the finding names only this one, because it tells more.
+- A correct proof becomes `likely` if the program registers the handler from a table, or if only some calls of a function register it, as in
+  `for _, on := range []bool{true, false} { s.register(on) }`.
+- In 25 projects with all rules, each of the 89 proofs stays, and no finding is lost or new. 5 `likely` findings have one more assumption. No
+  project shows the wrong proof: only the small programs do.
+- Without the two forms of functions, correct proofs of 8 programs in `internal/prooftest` became `likely`. The 25 projects do not show this
+  loss, because they have few proofs.
+- Rejected: a search that follows the handler through all these forms, and accepts one call of a function. It needs about 370 more lines, and
+  it keeps no proof in the 25 projects.
+- Known gaps: the finding is still `proven` if no server gets the router of the handler, if the server never starts, or if the registration is
+  in a function literal that no run calls.
+
+## The default rules on 200 new projects
+
+Until 2026-12-29, the only rate for all default rules came from the reviewed projects: 7 of 307 findings are in correct code (2 %). These
+projects were used to correct gotcha, so the rate says nothing about new code. This measurement gives the rate for new code.
+
+- **Method.** The list, the meaning of a verdict, the selection of the findings, and the limits were fixed before the scan. The list has public
+  Go projects of GitHub with 100 stars or more and a change in 2026, in a random order. Projects that gotcha saw before are excluded, as far
+  as their names are known. 160 are applications and 40 are libraries.
+- **Scan.** Version 0887e108 gave a report for 199 of 200 projects, without a crash or a time limit. One project needed more than 4 GB of
+  memory. In 18 projects, some packages did not load. 101 projects have a finding. There are 836 findings, and 211 are `proven`.
+- **Verdicts.** The sample for the rules has at most 40 findings of each rule, and at most 5 of one project: 463 findings. The sample for the
+  proofs has 150 of the 211. Together, they are 536 findings. Two readers judged each of them, without the level or the opinion of the
+  other one. For the question "wrong or not", they agree in 504 (94 %). A third reader decided 86 findings.
+- **Result.** 104 of 463 findings are wrong. With weights for all 836 findings, this is 20.5 % (95 % interval 13.1 % to 29.1 %). 31.8 % are real
+  without a practical effect, 46.9 % are real with an effect, and for 4 findings the readers could not decide. `likely`: 25.2 % wrong
+  (14.9 % to 38.0 %). `proven`: 8 of 150 (5.3 %, 2.3 % to 10.2 %). For one more proof, the bug exists, but not in the described run.
+- **By rule.** The limit was 5 % in the plan. After the verdicts, it was changed to 10 %. 3 rules pass: `http-body-leak`, `request-race`, and
+  `resource-leak`. With 5 %, `resource-leak` fails (4 of 40). 5 rules fail: `nil-result-use`, `unlocked-field-access`, `use-after-error`,
+  `unchecked-iteration-error`, and `nil-error-use`. 53 rules have fewer than 20 judged findings.
+
+These are the causes of all 109 wrong findings, 5 of which are only in the sample for the proofs. They are 72 defects in 45 projects.
+
+| gotcha does not know that... | Findings | `proven` | Projects |
+| --- | --- | --- | --- |
+| this call cannot fail | 21 | 0 | 15 |
+| no code calls the function | 17 | 8 | 8 |
+| the called function excludes this value | 15 | 0 | 9 |
+| no second run exists at the same time | 13 | 0 | 5 |
+| nothing depends on the situation | 7 | 0 | 6 |
+| the project cannot be built for 32 bits | 6 | 0 | 2 |
+| the source of the data is trusted | 6 | 0 | 5 |
+| an earlier condition of the function excludes the way | 5 | 0 | 5 |
+| the called function never returns | 4 | 0 | 2 |
+| the start of the program examined or set the value | 4 | 0 | 2 |
+| the outside data has a limit | 4 | 0 | 2 |
+| an earlier step always fails | 4 | 2 | 2 |
+| no code closes the channel | 3 | 0 | 3 |
+
+- An example of the first cause is `http.NewRequest` with constant arguments. An example of the third one is a function that gives nil only
+  for a nil argument.
+- 12 kinds of assumption are in 62 of the 99 wrong `likely` findings. Of the kinds with 20 or more findings, the worst ones are "The caller
+  does not know in a different way that the value exists" (9 of 22), "The call can fail with these arguments" (7 of 20), and "Another
+  goroutine uses the same object at the same time" (10 of 35).
+- **Verdicts that depend on a judgement.** Five verdicts can also have a different answer. Is a library that exists only for 64 bits a proof
+  that no 32-bit build exists? Does a coarse score in a game have a practical effect? Does a run count that only a test makes (2 findings)?
+  Can the login page of a network be the answer of an address that always gives 204? With other answers, the rate stays between 20.3 % and
+  20.8 %.
+- **Limits.** The readers are language models, and nobody ran the projects. The measurement says nothing about the bugs that gotcha does not find,
+  or about opt-in rules. Only 7 of the 171 judged proofs are about races or locks, so it says little about them. The 200 projects are now
+  known, so a corrected version needs other projects.
 
 ## Ideas that a measurement rejected
 
