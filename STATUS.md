@@ -408,6 +408,21 @@ This table contains only the 75 races outside the development set.
 
 The file `internal/eval/testdata/racefixes.json` describes each race.
 
+### Bugs outside data races
+
+`internal/eval/testdata/missedbugs.json` lists 118 corrected bugs of 89 public projects that no ledger names. Each entry describes the
+code before the correction. The measurement of 2026-12-29 used 85a4d309 on that code. 11 bugs did not load.
+
+| Half | Found | Missed | Found by default |
+| --- | --- | --- | --- |
+| Development | 4 of 54 | 50 | 4 |
+| Closed | 2 of 53 | 51 | 2 |
+| All | 6 of 107 (6 %) | 101 | 6 |
+
+All rules with `--confidence=unsupported` find no more of them. The file gives the reason of each miss of the development half. Do not
+examine the misses of the closed half: it measures the effect of new rules. See [HISTORY.md](HISTORY.md#a-benchmark-of-bugs-outside-data-races)
+for the method and its limits.
+
 ## Limits of the evidence
 
 - **The benchmark is not independent.** Many of the 75 other races were studied
