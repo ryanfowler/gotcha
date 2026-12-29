@@ -9,6 +9,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
 )
 
 // These limits bound the size of a summary. Each caller gets a copy of
@@ -122,6 +123,9 @@ type access struct {
 	// once is the sync.Once that guards the access, if it comes from
 	// (*sync.Once).Do. Nil for the common non-Once case. See synconce.go.
 	once *engine.Location
+	// beside has the sync.Once values in the struct of the memory that order the access. A caller does not have to translate the names:
+	// the same memory is always beside the same sync.Once.
+	beside []facts.OnceBeside
 	// An access that runs only if a value equals a constant can be the
 	// share of one goroutine among several. splitOn lists the variables
 	// that hold such values. split is true if a value has no location.
@@ -355,6 +359,7 @@ func (c *checker) summary(fn *ssa.Function, ctx context) *summary {
 			slices.SortStableFunc(s.accesses, cmpAccess)
 		}
 	}
+	s.addOnces()
 	s.accesses = c.returnBuffer(s.accesses)
 	c.summaries[key] = s
 	if !c.refined && len(ctx) > 0 && len(s.spawns) > 0 {

@@ -524,6 +524,7 @@ func encodeAccess(fn *ssa.Function, retObjs map[ssa.Value]int, a access, enter s
 		Maybe:     a.maybe,
 		Split:     a.split || len(a.splitOn) > 0,
 		Once:      encodeOnce(fn, retObjs, a.once),
+		Beside:    a.beside,
 		Effect:    a.effect,
 		Open:      a.open,
 	}
@@ -754,6 +755,7 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 				maybe:     ra.Maybe,
 				split:     ra.Split,
 				once:      once,
+				beside:    ra.Beside,
 				effect:    ra.Effect,
 				open:      ra.Open || open,
 			}

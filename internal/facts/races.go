@@ -54,6 +54,8 @@ type RaceAccess struct {
 	Locks     []RaceLock
 	// Once is the sync.Once that guards the access, or nil.
 	Once *RaceOnce
+	// Beside has the sync.Once values that order the access.
+	Beside []OnceBeside
 	// Effect is the consequence of a race on the memory, or "". Open is true
 	// if the access depends on which function a dynamic call runs.
 	Effect      string
@@ -78,6 +80,13 @@ type RaceOnce struct {
 	IsResult bool
 	Path     string
 	Unknown  bool
+}
+
+// OnceBeside is a sync.Once that is a field of the same struct as the memory of an access. If Inside is true, the function of the
+// sync.Once makes the access, and no code replaces the sync.Once. If not, the access comes after a call of Do.
+type OnceBeside struct {
+	Name   string
+	Inside bool
 }
 
 // RaceLock is a parameter- or result-rooted lock held at a RaceAccess.
