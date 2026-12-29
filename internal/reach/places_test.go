@@ -7,6 +7,7 @@ import (
 
 // TestPlacesOfCallbacks checks the doubts about the functions that a library runs in a goroutine. The code gives a function to the library
 // with a call, with a store, or with a conversion to an interface. A run must get to this place, or the goroutine does not start.
+// A conversion alone gives nothing to the library.
 func TestPlacesOfCallbacks(t *testing.T) {
 	sum := analyzeSummary(t, map[string]string{
 		"github.com/l/queue/queue.go": `package queue
@@ -61,9 +62,26 @@ func (s *Server) Run() {
 	}
 }
 `,
+		"google.golang.org/grpc/grpc.go": `package grpc
+
+type Server struct{}
+`,
+		"github.com/m/pb/pb.go": `package pb
+
+import "google.golang.org/grpc"
+
+type StoreServer interface{ Get(key string) error }
+
+func RegisterStoreServer(s *grpc.Server, impl StoreServer) {}
+`,
 		"github.com/m/app/app.go": `package app
 
-import "github.com/l/queue"
+import (
+	"google.golang.org/grpc"
+
+	"github.com/l/queue"
+	"github.com/m/pb"
+)
 
 type job func()
 
@@ -108,6 +126,58 @@ func (a *app) event(s *queue.Server, on bool) {
 	}
 }
 
+// early converts a before the condition, but the call is behind it.
+func (a *app) early(on bool) {
+	var service queue.Service = a
+	if on {
+		new(queue.Supervisor).Add(service)
+	}
+}
+
+func (a *app) earlyWork(on bool) {
+	work := job(a.work)
+	if on {
+		repeat(make(chan bool, 1), work)
+	}
+}
+
+func (a *app) chosen(s *queue.Server, on bool) {
+	var handler queue.Handler
+	if on {
+		handler = a
+	}
+	s.Handler = handler
+}
+
+func (a *app) captured(on bool) func() {
+	var service queue.Service
+	service = a
+	return func() {
+		if on {
+			new(queue.Supervisor).Add(service)
+		}
+	}
+}
+
+func (a *app) twice(on bool) {
+	var service queue.Service = a
+	new(queue.Supervisor).Add(service)
+	if on {
+		new(queue.Supervisor).Add(service)
+	}
+}
+
+func (a *app) Get(key string) error { a.n++; return nil }
+
+func (a *app) register(s *grpc.Server) { pb.RegisterStoreServer(s, a) }
+
+func (a *app) registerOn(s *grpc.Server, on bool) {
+	var store pb.StoreServer = a
+	if on {
+		pb.RegisterStoreServer(s, store)
+	}
+}
+
 func (a *app) always(s *queue.Server) {
 	s.Work = a.work
 	s.Handler = a
@@ -115,7 +185,8 @@ func (a *app) always(s *queue.Server) {
 `,
 	}, "github.com/m/app")
 	sum.Examine(nil, nil, func(*Program) {})
-	want := map[string]bool{"converted": true, "boxed": true, "stored": true, "event": true, "always": false}
+	want := map[string]bool{"converted": true, "boxed": true, "stored": true, "event": true, "early": true, "earlyWork": true,
+		"chosen": true, "captured": true, "twice": false, "register": false, "registerOn": true, "always": false}
 	got := make(map[string]int)
 	for _, e := range sum.Entries {
 		in := e.In[strings.LastIndex(e.In, ".")+1:]
