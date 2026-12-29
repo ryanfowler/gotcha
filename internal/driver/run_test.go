@@ -376,26 +376,28 @@ type badResult struct{}
 
 func (badResult) AllFindings() []claim.Finding { panic("defect") }
 
-// A defect of gotcha in one package must not hide the findings of the packages that do not need it.
+// A defect of gotcha in one package must not hide the findings of the other packages. A finding of a package that imports it has a doubt.
 func TestInternalError(t *testing.T) {
 	testModule(t, map[string]string{
-		"dep/dep.go":     racyDep,
-		"app/app.go":     depUser,
-		"bad/bad.go":     "package bad\n\nfunc F() {}\n",
-		"user/user.go":   "package user\n\nimport \"example.com/m/bad\"\n\nfunc G() { bad.F() }\n",
-		"user2/user2.go": "package user2\n\nimport \"example.com/m/bad\"\n\nfunc G() { bad.F() }\n",
+		"dep/dep.go": racyDep,
+		"app/app.go": depUser,
+		"bad/bad.go": "package bad\n\nfunc F() {}\n",
+		// The package mid is between the packages user and bad.
+		"mid/mid.go":   "package mid\n\nimport \"example.com/m/bad\"\n\nfunc G() { bad.F() }\n",
+		"user/user.go": "package user\n\nimport (\n\t\"example.com/m/lib\"\n\t\"example.com/m/mid\"\n)\n\nfunc Run() int {\n\tx := lib.Run()\n\tgo func() { x = 1 }()\n\tmid.G()\n\treturn x\n}\n",
+		// The package user calls the package lib, and can thus show a run of its race.
+		"lib/lib.go": "package lib\n\nfunc Run() int {\n\tx := 0\n\tgo func() { x = 1 }()\n\treturn x\n}\n",
 	})
-	const bad, user, user2 = "example.com/m/bad", "example.com/m/user", "example.com/m/user2"
+	const bad = "example.com/m/bad"
 	for _, tc := range []struct {
 		name     string
 		patterns []string
 		run      func() (any, error)
-		broken   string
 	}{
-		{"panic", []string{"./..."}, func() (any, error) { panic("defect") }, bad + ", " + user + ", " + user2},
-		{"error", []string{"./..."}, func() (any, error) { return nil, errors.New("defect") }, bad + ", " + user + ", " + user2},
-		{"panic with the result", []string{"./..."}, func() (any, error) { return badResult{}, nil }, bad + ", " + user + ", " + user2},
-		{"panic in a dependency", []string{"./app", "./user", "./user2"}, func() (any, error) { panic("defect") }, user + ", " + user2},
+		{"panic", []string{"./..."}, func() (any, error) { panic("defect") }},
+		{"error", []string{"./..."}, func() (any, error) { return nil, errors.New("defect") }},
+		{"panic with the result", []string{"./..."}, func() (any, error) { return badResult{}, nil }},
+		{"panic in a dependency", []string{"./app", "./lib", "./user"}, func() (any, error) { panic("defect") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := testSuite(t, report.RuleGoroutineRace)
@@ -414,14 +416,20 @@ func TestInternalError(t *testing.T) {
 					t.Fatalf("%s: err = %v, broken = %v", name, err, broken)
 				}
 				text := broken.Error()
-				if first, _, _ := strings.Cut(text, "\n"); first != "packages with errors: "+tc.broken {
-					t.Errorf("%s: %q, want the packages %s", name, first, tc.broken)
+				if first, _, _ := strings.Cut(text, "\n"); first != "packages with errors: "+bad {
+					t.Errorf("%s: %q, want the package %s", name, first, bad)
 				}
 				if strings.Count(text, "internal error of gotcha in the package "+bad+": ") != 1 || !strings.Contains(text, "defect") {
 					t.Errorf("%s: want one internal error, got %q", name, text)
 				}
-				if rep == nil || len(rep.Findings) != 1 {
-					t.Errorf("%s: want the finding of the package app, got %v", name, rep)
+				var got []string
+				for _, f := range rep.Findings {
+					got = append(got, f.Package+" "+f.Confidence+" "+strings.Join(f.Assumptions, " "))
+				}
+				const doubt = " likely The package " + bad + ", which gotcha did not examine, does not prevent the defect."
+				want := []string{"example.com/m/app proven ", "example.com/m/lib" + doubt, "example.com/m/user" + doubt}
+				if !slices.Equal(got, want) {
+					t.Errorf("%s: findings %q, want %q", name, got, want)
 				}
 			}
 		})
@@ -458,7 +466,7 @@ func TestWorkLimit(t *testing.T) {
 			}}
 			s.Analyzers = append(slices.Clone(s.Analyzers), defect)
 			s.DepAnalyzers = append(slices.Clone(s.DepAnalyzers), defect)
-			const want = "packages with errors: example.com/m/bad, example.com/m/user\n" +
+			const want = "packages with errors: example.com/m/bad\n" +
 				"internal error of gotcha in the package example.com/m/bad: the analysis needed too much work"
 			cache := t.TempDir()
 			var first string
@@ -626,11 +634,15 @@ func Empty() *store.Store { return &store.Store{} }
 	for _, tc := range []struct {
 		name, other string // other is the source of a package, or ""
 		broken      bool
-		refuted     bool // the findings outlier and lazy are not in the report
+		refuted     bool   // the findings outlier and lazy are not in the report
+		defect      string // the package that gotcha cannot analyze, or ""
 	}{
 		{name: "all the packages", refuted: true},
 		{name: "a package with the defects", other: other},
 		{name: "a package with an error", other: other + "\nvar x int = shared\n", broken: true},
+		{name: "a package that gotcha cannot analyze", other: other, broken: true, defect: "example.com/m/other"},
+		// The findings then have a doubt, but the run has the summary of each package of the module.
+		{name: "a dependency that gotcha cannot analyze", broken: true, refuted: true, defect: "sync/atomic"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -693,6 +705,18 @@ func main() {
 				writeFile(t, filepath.Join(dir, name), src)
 			}
 			s := testSuite(t, report.RuleUnlockedOutlier, report.RuleLazyInitRace, report.RuleRequestRace)
+			defect := &analysis.Analyzer{Name: "defect", Doc: "defect", Run: func(pass *analysis.Pass) (any, error) {
+				if pass.Pkg.Path() == tc.defect {
+					panic("defect")
+				}
+				return nil, nil
+			}}
+			s.Analyzers = append(slices.Clone(s.Analyzers), defect)
+			s.DepAnalyzers = append(slices.Clone(s.DepAnalyzers), defect)
+			cache := cache
+			if tc.defect != "" {
+				cache = t.TempDir() // the other cases store the package without a defect
+			}
 			for _, run := range []string{"first run", "run with the cache"} {
 				rep, broken, err := Run(t.Context(), s, []string{"./..."}, Options{Dir: dir, Jobs: 4, CacheDir: cache})
 				if err != nil || (broken != nil) != tc.broken {
@@ -703,7 +727,7 @@ func main() {
 					got[f.Rule+" "+f.Symbol] = true
 					got[f.Rule+" "+f.Symbol+" "+f.Confidence] = true
 				}
-				for name, want := range map[string]bool{proven: true, outlier: !tc.refuted, lazy: !tc.refuted} {
+				for name, want := range map[string]bool{proven: tc.defect != "sync/atomic", outlier: !tc.refuted, lazy: !tc.refuted} {
 					if got[name] != want {
 						t.Errorf("%s: found %q = %v, want %v: %v", run, name, got[name], want, got)
 					}

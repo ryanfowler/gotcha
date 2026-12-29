@@ -2244,6 +2244,17 @@ because the analyzers of a package work at the same time.
 - These parts have no limit: a loop that uses none of the six counted functions, the step for the complete program (`Finish` and
   `Undecided`), the type checker, and the build of the SSA program.
 
+## The importers of a package that gotcha cannot analyze
+
+After an internal error in one package, or at the limit for its work, the report also lost all packages that import it. hprose-golang lost 21
+packages for one. Now only the package itself has no findings. Its importers have no facts about it, so each of their findings has an
+assumption that names the package, and is not `proven`. A race also gets this assumption if a package that calls its code has no facts.
+
+- For a trial, one much-used package failed on purpose, 42 times in 11 projects with the default rules. The packages that did not fail lost no
+  finding and got one new one, in moby: a field that only init functions change. The complete program excludes it, but the trial version did not
+  use this evidence. Now it does, unless the package with the error is a part of the project.
+- A package that does not compile still hides its importers: they have no types.
+
 ## A panic that hid the findings of a package
 
 A default run on 3 of 350 projects (upterm, vacuum, and neuvector) had an internal error in one package. A run then loses all findings of

@@ -46,7 +46,8 @@ type pkgNode struct {
 	// so this package must supply its types and facts.
 	needed bool
 	// changed is true if the source files of the package, or of a dependency,
-	// are not those of the cache keys. The run must not store results then.
+	// are not those of the cache keys, or if one of them has a defect. The run
+	// must not store results then.
 	changed bool
 
 	// The outputs for the importers. They are nil after remImporters is 0.
@@ -57,7 +58,11 @@ type pkgNode struct {
 	// The outputs of a root.
 	pkgResult
 	cached bool  // the result is from an earlier run
-	pkgErr error // the error of the parser, of the type checker, or of an analyzer, also from a dependency
+	pkgErr error // the error of the parser or of the type checker, also from a dependency
+	// defect is an internal error of gotcha during the analysis of the package. The package then has types, but no facts and no results.
+	defect error
+	// without has the dependencies with a defect. The results do not use the facts of these packages.
+	without []string
 }
 
 // pkgResult is the result of the analysis of a root package. The cache stores it as
@@ -326,6 +331,9 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 	if !n.isRoot {
 		analyzers = r.suite.DepAnalyzers
 	}
+	if n.defect != nil { // the second analysis needs only the types
+		analyzers = nil
+	}
 	isAgain := n.isRoot && !n.cached && n.Reach != nil // see decide
 	if isAgain && n.needed && !hasTypes {
 		n.ownFacts, isAgain = r.cache.facts(n)
@@ -389,7 +397,7 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 		defer removeFiles(r.fset, checked.files)
 	}
 	if r.cache != nil {
-		n.changed = !checked.current || !r.cache.verifyUnparsed(n.pkg)
+		n.changed = !checked.current || !r.cache.verifyUnparsed(n.pkg) || n.defect != nil
 		for _, dep := range n.deps {
 			n.changed = n.changed || dep.changed
 		}
@@ -407,7 +415,11 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 	}
 
 	imported := make(map[*types.Package]*pkgFacts, len(n.transDeps))
+	n.without = nil
 	for _, dep := range n.transDeps {
+		if dep.defect != nil {
+			n.without = append(n.without, dep.pkg.PkgPath)
+		}
 		if dep.tpkg != nil && dep.ownFacts != nil {
 			imported[dep.tpkg] = dep.ownFacts
 		}
@@ -438,7 +450,8 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 			err = limit // each other error can be an effect of the limit
 		}
 		if err != nil {
-			n.pkgErr = fmt.Errorf("internal error of gotcha in the package %s: %w", n.pkg.ID, err)
+			n.defect = fmt.Errorf("internal error of gotcha in the package %s: %w", n.pkg.ID, err)
+			n.changed, n.pkgResult = true, pkgResult{}
 			return false, nil
 		}
 		if isAgain {
