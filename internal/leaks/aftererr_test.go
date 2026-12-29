@@ -369,3 +369,64 @@ func GoodFile(a *api) {
 }
 `)
 }
+
+// TestUseAfterOnlyError checks that a use is correct after the code examined the only error of the function.
+func TestUseAfterOnlyError(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleUseAfterError, `package p
+
+import (
+	"errors"
+	"log"
+	"net/http"
+)
+
+func GoodElse(r *http.Request) string {
+	if cookie, err := r.Cookie("session"); errors.Is(err, http.ErrNoCookie) {
+		return ""
+	} else {
+		return cookie.Value
+	}
+}
+
+func GoodEqual(r *http.Request) string {
+	cookie, err := r.Cookie("session")
+	if err == http.ErrNoCookie {
+		return ""
+	}
+	return cookie.Value
+}
+
+func BadMissing(r *http.Request) string {
+	cookie, err := r.Cookie("session")
+	if err != nil && !errors.Is(err, http.ErrNoCookie) {
+		return ""
+	}
+	return cookie.Value // want "the value from Cookie is nil"
+}
+
+func BadInverted(r *http.Request) string {
+	cookie, err := r.Cookie("session")
+	if !errors.Is(err, http.ErrNoCookie) {
+		return ""
+	}
+	return cookie.Value // want "the value from Cookie is nil"
+}
+
+func BadOtherError(r *http.Request) string {
+	cookie, err := r.Cookie("session")
+	if errors.Is(err, http.ErrNoLocation) {
+		return ""
+	}
+	return cookie.Value // want "for only one error"
+}
+
+func BadLog(r *http.Request) string {
+	cookie, err := r.Cookie("session")
+	if err != nil {
+		log.Println(err)
+	}
+	return cookie.Value // want "the value from Cookie is nil"
+}
+`)
+}
