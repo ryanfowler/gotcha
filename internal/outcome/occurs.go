@@ -1476,7 +1476,7 @@ func (s *sources) length(v ssa.Value, want []test) source {
 		return give(Unclear)
 	}
 	if place := loadedPlace(v); place != nil && fits(constant.MakeInt64(1), want) == Possible {
-		if fits(constant.MakeInt64(0), want) != Possible && s.r.isNeverSet(v) {
+		if fits(constant.MakeInt64(0), want) != Possible && s.r.IsNeverSet(v) {
 			return give(Impossible)
 		}
 		found := give(Unclear)
@@ -1557,11 +1557,11 @@ func (s *sources) lengthOfParameter(x *ssa.Parameter, want []test) source {
 	})
 }
 
-// isNeverSet reports whether list is the value of a field or a variable that is always nil, because no code sets it. It looks for no way,
+// IsNeverSet reports whether v is the value of a field or a variable that is always nil, because no code sets it. It looks for no way,
 // thus the search for failures can ask it.
-func (r *Results) isNeverSet(list ssa.Value) bool {
-	load, ok := list.(*ssa.UnOp)
-	place := loadedPlace(list)
+func (r *Results) IsNeverSet(v ssa.Value) bool {
+	load, ok := v.(*ssa.UnOp)
+	place := loadedPlace(v)
 	if !ok || place == nil {
 		return false
 	}

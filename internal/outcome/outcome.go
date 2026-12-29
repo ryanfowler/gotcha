@@ -114,7 +114,7 @@ func (r *Results) branchOf(branch *ssa.If) *branchInfo {
 	info.isEmpty = list != nil && isAlwaysEmpty(list, nil)
 	if step, list := iterationOf(branch.Cond); list != nil {
 		info.isEmpty = info.isEmpty || isEmptied(list)
-		if info.never < 0 && r.isNeverSet(list) {
+		if info.never < 0 && r.IsNeverSet(list) {
 			info.never = step
 		}
 	}

@@ -40,7 +40,7 @@ func (c *checker) doubtOf(step *accessStep) *doubt {
 		return cmp.Or(inner, &doubt{})
 	case step.at.Block() == nil:
 		return inner
-	case c.needsClose(step.at):
+	case c.needsClose(step.at), c.needsSet(step.at):
 		return neverRuns
 	}
 	var d *doubt
@@ -57,6 +57,27 @@ func (c *checker) doubtOf(step *accessStep) *doubt {
 		return neverRuns
 	}
 	return cmp.Or(inner, d)
+}
+
+// needsSet reports whether instr runs only after a receive from, or a send to, a channel that no code sets. This operation never ends:
+//
+//	type server struct{ stop chan struct{} } // no code makes the channel
+//
+//	<-s.stop
+//	n++
+func (c *checker) needsSet(instr ssa.Instruction) bool {
+	return engine.AnyInstr(instr.Parent(), func(wait ssa.Instruction) bool {
+		var channel ssa.Value
+		switch x := wait.(type) {
+		case *ssa.UnOp:
+			if x.Op == token.ARROW {
+				channel = x.X
+			}
+		case *ssa.Send:
+			channel = x.Chan
+		}
+		return channel != nil && wait != instr && engine.Dominates(wait, instr) && c.outcomes.IsNeverSet(channel)
+	})
 }
 
 // needsClose reports whether instr runs only after the close of a channel that no code closes:
@@ -271,6 +292,9 @@ func runs(instr, store ssa.Instruction, depth int) bool {
 func (c *checker) doubtOfSteps(start, other ssa.Instruction, anyOrder bool, loc engine.Location) *doubt {
 	if c.outcomes == nil {
 		return nil
+	}
+	if c.needsSet(other) {
+		return neverRuns
 	}
 	free := c.testsFirstUse(loc)
 	if start == other {
