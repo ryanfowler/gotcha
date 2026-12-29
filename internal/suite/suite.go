@@ -62,9 +62,10 @@ type Suite struct {
 	// IncludeTests tells the driver to load the test files too.
 	IncludeTests bool
 
-	cfg    Config
-	unread *reach.Unread // see SetFiles
-	rules  map[string]bool
+	cfg     Config
+	unread  *reach.Unread     // see SetFiles
+	modules map[string]string // see SetFiles
+	rules   map[string]bool
 	// ifSupported holds the rules that only the selection of their module
 	// selects, and whose findings then count only if the whole program
 	// supports them; see report.IfSupported.
@@ -303,7 +304,7 @@ func (s *Suite) joins(complete bool) func([]*reach.Summary) *reach.Program {
 	if complete {
 		return func(summaries []*reach.Summary) *reach.Program {
 			p := reach.Join(summaries)
-			p.Unread = s.unread
+			p.Unread, p.Modules = s.unread, s.modules
 			return p
 		}
 	}
@@ -342,8 +343,10 @@ func (s *Suite) findsRequestRaces() bool {
 	return s.rules[report.RuleRequestRace] || s.rules[report.RuleLazyInitRace]
 }
 
-// SetFiles tells the suite which files a run analyzes, with the package of each file. root is the directory of the program.
-func (s *Suite) SetFiles(root string, files map[string]string) {
+// SetFiles tells the suite which files a run analyzes, with the package of each file, and the module of each package. root is the
+// directory of the program.
+func (s *Suite) SetFiles(root string, files, modules map[string]string) {
+	s.modules = modules
 	s.unread = &reach.Unread{Root: root, Read: files, Tests: s.IncludeTests}
 	for name := range files {
 		s.cfg.RaceTrace.MarkFile(name)

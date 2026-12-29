@@ -24,6 +24,8 @@ type Program struct {
 	complete bool
 	// Unread has the names in the code that has no summary. It can be nil.
 	Unread *Unread
+	// Modules has the path of the module of each package. It can be nil.
+	Modules map[string]string
 	// whole is true if the summaries have all the code of a program: a command, and all the
 	// packages of the module that it needs. The user can also name a library, or only some
 	// of the packages. Other code can then have a type for an interface, for example.

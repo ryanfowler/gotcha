@@ -41,9 +41,13 @@ func (u *Unread) find() {
 	for path, pkg := range u.Read {
 		packages[filepath.Dir(path)] = packageOfFunc(strings.TrimSuffix(pkg, "_test"))
 	}
-	filepath.WalkDir(u.Root, func(path string, entry fs.DirEntry, err error) error {
+	var links []string
+	visit := func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
+		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			links = append(links, path)
 		}
 		if name := entry.Name(); entry.IsDir() && (name == ".git" || name == "vendor" || name == "node_modules") {
 			return filepath.SkipDir
@@ -62,5 +66,11 @@ func (u *Unread) find() {
 			u.found[word] = true
 		}
 		return nil
-	})
+	}
+	// The separator at the end makes WalkDir follow a link to a directory. gotcha does not follow a link that it finds behind a link.
+	const separator = string(filepath.Separator)
+	filepath.WalkDir(u.Root+separator, visit)
+	for _, link := range links {
+		filepath.WalkDir(link+separator, visit)
+	}
 }

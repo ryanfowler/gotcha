@@ -1,6 +1,8 @@
 package integration
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -258,6 +260,62 @@ func TestUncalled(t *testing.T) {
 			}
 			if len(found) != bugs {
 				t.Errorf("%d functions have a finding, want %d", len(found), bugs)
+			}
+		})
+	}
+}
+
+// TestUncalledLayout tests calls that gotcha can lose because of the names or the places of the packages.
+func TestUncalledLayout(t *testing.T) {
+	const bug = "func Bug() { var m map[int]int; m[1] = 1 }\n"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		link  string // the link "link" to this directory
+		dir   string // the working directory
+	}{
+		{"a module with a name of the standard library", map[string]string{
+			"go.mod":              "module container\n\ngo 1.24\n",
+			"main.go":             "package main\n\nimport \"container/internal/one\"\n\nfunc main() { one.Run() }\n",
+			"internal/one/one.go": "package one\n\nimport \"container/internal/lib\"\n\nfunc Run() { lib.Bug() }\n",
+			"internal/lib/lib.go": "package lib\n\n" + bug,
+		}, "", "."},
+		{"a module in an internal directory", map[string]string{
+			"go.mod": "module example.com/demo/internal/tools\n\ngo 1.24\n",
+			"lib.go": "package lib\n\n" + bug,
+		}, "", "."},
+		{"a subdirectory of the module", map[string]string{
+			"main.go":             "package main\n\nimport \"example.com/demo/internal/lib\"\n\nfunc main() { lib.Bug() }\n",
+			"internal/lib/lib.go": "package lib\n\n" + bug,
+		}, "", "internal/lib"},
+		{"a link to the module", map[string]string{
+			"a/go.mod":              "module example.com/demo\n\ngo 1.24\n",
+			"a/main.go":             "package main\n\nimport \"example.com/demo/internal/lib\"\n\nfunc main() { lib.Bug() }\n",
+			"a/internal/lib/lib.go": "package lib\n\n" + bug,
+		}, "a", "link/internal/lib"},
+		{"a link to a package", map[string]string{
+			"a/go.mod":              "module example.com/demo\n\ngo 1.24\n",
+			"a/main.go":             "package main\n\nimport \"example.com/demo/link\"\n\nfunc main() { b.Run() }\n",
+			"a/internal/lib/lib.go": "package lib\n\n" + bug,
+			"b/b.go":                "package b\n\nimport \"example.com/demo/internal/lib\"\n\nfunc Run() { lib.Bug() }\n",
+		}, "../b", "a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := clitest.WriteModule(t, tc.files)
+			if tc.link != "" {
+				at := filepath.Join(dir, "link")
+				if strings.HasPrefix(tc.link, "..") {
+					at = filepath.Join(dir, tc.dir, "link")
+				}
+				if err := os.Symlink(tc.link, at); err != nil {
+					t.Skip(err)
+				}
+			}
+			t.Setenv("PWD", filepath.Join(dir, tc.dir)) // the go command keeps a link of the working directory
+			found := clitest.JSONReportIn(t, filepath.Join(dir, tc.dir), "--enable=all", "--confidence=unsupported", "./...").Findings
+			found = slices.DeleteFunc(found, func(f report.Finding) bool { return f.Rule != report.RuleNilMapWrite })
+			if len(found) != 1 || found[0].Confidence == report.ConfidenceUnsupported {
+				t.Errorf("got %+v, want one finding with a call", found)
 			}
 		})
 	}

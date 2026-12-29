@@ -85,13 +85,16 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 	if err != nil {
 		return nil, nil, err
 	}
-	files := make(map[string]string)
+	files, modules := make(map[string]string), make(map[string]string)
 	for _, pkg := range l.good {
+		if pkg.Module != nil {
+			modules[pkg.PkgPath] = pkg.Module.Path
+		}
 		for _, name := range pkg.CompiledGoFiles {
 			files[name] = pkg.PkgPath
 		}
 	}
-	s.SetFiles(sourceRoot(l.all, o.Dir), files)
+	s.SetFiles(sourceRoot(l.all, o.Dir), files, modules)
 
 	r := &run{} // without packages
 	if len(l.good) > 0 {

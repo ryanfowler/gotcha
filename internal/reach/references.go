@@ -169,7 +169,8 @@ func (p *Program) uncalled(fn string) bool {
 				return !p.Unread.names(name)
 			}
 			if name, ok := strings.CutPrefix(name, outside); ok {
-				return !p.Unread.names(name) && !p.importable(name)
+				// The code does not show who names a function of a package that has a path as in the standard library; see use.
+				return !p.Unread.names(name) && !p.importable(name) && !engine.IsStdlibPkg(packageOfFunc(name))
 			}
 			return !isInit(name) && !p.commands[name]
 		}))
@@ -183,5 +184,6 @@ func (p *Program) importable(pkg string) bool {
 	if main := pkg + ".main"; p.commands[main] {
 		return p.refs[outside+main] == nil
 	}
-	return p.pkgs[pkg] && !slices.Contains(strings.Split(pkg, "/"), "internal")
+	inModule := strings.TrimPrefix(pkg, p.Modules[pkg]) // other modules can import from a module whose own path has the element "internal"
+	return p.pkgs[pkg] && !slices.Contains(strings.Split(inModule, "/"), "internal")
 }
