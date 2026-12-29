@@ -1,6 +1,7 @@
 package inspect
 
 import (
+	"cmp"
 	"go/token"
 	"go/types"
 	"slices"
@@ -144,23 +145,62 @@ func (h *helperConnection) or(other *helperConnection) *helperConnection {
 	return both
 }
 
-// LeakingBody is like LeakingReturn, for a response with the given values of its body. It prefers a path on which the code does not read
-// the body: a complete read also releases the connection. If there is none, doubts has the assumption about the read.
+// LeakingBody is like LeakingReturn, for a response with the given values of its body. A complete read also releases the connection. So it
+// prefers a path on which the code does not read the body, and then a path on which each read leaves a part of a long body. If there is none,
+// doubts has the assumption about the read.
 func (a Acquisition) LeakingBody(fn *ssa.Function, bodies []ssa.Value) (ret *ssa.Return, witness *leakWitness, doubts []string) {
-	unread := a
-	unread.Releases = slices.Clip(a.Releases)
+	unread, unended := a, a
+	unread.Releases, unended.Releases = slices.Clip(a.Releases), slices.Clip(a.Releases)
 	for _, body := range bodies {
 		for _, ref := range *body.Referrers() {
 			if call, ok := ref.(ssa.CallInstruction); ok {
 				unread.AddRelease(call, nil)
+				if !a.readsPart(call) {
+					unended.AddRelease(call, nil)
+				}
 			}
 		}
 	}
 	if ret, witness = unread.LeakingReturn(fn); ret != nil || len(unread.Releases) == len(a.Releases) {
 		return ret, witness, nil
 	}
+	if ret, witness = unended.LeakingReturn(fn); ret != nil {
+		witness.Status = cmp.Or(witness.Status, "more data than the code reads")
+		return ret, witness, nil
+	}
 	ret, witness = a.LeakingReturn(fn)
 	return ret, witness, []string{doubtRead}
+}
+
+// readsPart reports whether call, which gets the body of the response of a, reads only the first part of a long body: a constant number of
+// bytes, or one value:
+//
+//	err := json.NewDecoder(resp.Body).Decode(&v)
+//
+// It is false for a read in a loop, because the loop possibly reads the other parts.
+func (a Acquisition) readsPart(call ssa.CallInstruction) bool {
+	repeats := func(read ssa.Instruction) bool {
+		return engine.Reaches(read, read, func(instr ssa.Instruction) bool { return instr == a.Call }, nil)
+	}
+	callee, args := call.Common().StaticCallee(), call.Common().Args
+	decoder := call.Value()
+	switch {
+	case decoder == nil || repeats(call):
+		return false
+	case engine.SSAFuncIs(callee, "io.LimitReader", "io.CopyN"):
+		_, known := IntConst(args[len(args)-1])
+		return known
+	case !engine.SSAFuncIs(callee, "encoding/json.NewDecoder", "encoding/xml.NewDecoder"):
+		return false
+	}
+	return !slices.ContainsFunc(*decoder.Referrers(), func(use ssa.Instruction) bool {
+		if _, ok := use.(*ssa.DebugRef); ok {
+			return false
+		}
+		read, ok := use.(*ssa.Call)
+		return !ok || repeats(read) || !engine.SSAFuncIs(read.Call.StaticCallee(), "(*encoding/json.Decoder).Decode",
+			"(*encoding/json.Decoder).DisallowUnknownFields", "(*encoding/json.Decoder).UseNumber", "(*encoding/xml.Decoder).Decode")
+	})
 }
 
 // inspectRequest adds to a the ends of the context of its request req, and the conditions about the request that the function does not show.
