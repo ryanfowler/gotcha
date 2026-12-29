@@ -831,8 +831,8 @@ func (s *summarizer) value(in string, v ssa.Value, instr ssa.Instruction) {
 	if !isRequest(target.Signature) {
 		return
 	}
-	if bound, ok := instr.(*ssa.MakeClosure); ok && bound.Fn == v && isWrapper(target) {
-		return // the instruction that uses the method value shows its receiver
+	if bound, ok := instr.(*ssa.MakeClosure); ok && bound.Fn == v {
+		return // the instruction that uses the literal or the method value shows where it goes, and the receiver
 	}
 	e := entry{Func: claim.FuncID(target), In: in, Sides: s.sidesOf(instr), Tests: s.prog.TestsBefore(instr)}
 	s.follow(&e, v, instr)

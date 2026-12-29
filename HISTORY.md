@@ -2247,9 +2247,14 @@ if debug {
 ```
 
 gotcha took the place of the conversion, but a conversion gives nothing to a server. Now it follows the result of the conversion to its
-direct uses. A call of a different package, or a store in a field of a different package, is the place, and a run must get there. Each
-other use gives an assumption, because gotcha does not follow the handler: a table, a function literal, a field, a result, or a function of
-the package.
+direct uses. A call of a different package, or a store in a field of a different package, is the place, and a run must get there. gotcha also
+follows two common forms of functions with one return statement:
+
+- A wrapper gets the handler, and returns it or a function literal that calls it. A run must get to the use of the result and to the call.
+- A function returns the handler. A run must get to the use of the result of one of its calls.
+
+Each other use gives an assumption, because gotcha does not follow the handler: a table, a field, a variable with two possible handlers, a
+capture by another literal, or a different function of the package.
 
 - If gotcha cannot decide a condition before the registration, the finding is `likely` and names the condition. Before, `net/http` handlers had
   no such assumption. If a condition in the run of the handler is not clear, the finding names only this one, because it tells more.
@@ -2257,6 +2262,8 @@ the package.
   `for _, on := range []bool{true, false} { s.register(on) }`.
 - In 25 projects with all rules, each of the 89 proofs stays, and no finding is lost or new. 5 `likely` findings have one more assumption. No
   project shows the wrong proof: only the small programs do.
+- Without the two forms of functions, correct proofs of 8 programs in `internal/prooftest` became `likely`. The 25 projects do not show this
+  loss, because they have few proofs.
 - Rejected: a search that follows the handler through all these forms, and accepts one call of a function. It needs about 370 more lines, and
   it keeps no proof in the 25 projects.
 - Known gaps: the finding is still `proven` if no server gets the router of the handler, if the server never starts, or if the registration is

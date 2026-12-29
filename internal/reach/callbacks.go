@@ -52,24 +52,13 @@ func (s *summarizer) callbackOf(v ssa.Value) (callback, bool) {
 //
 //	func (s *server) handler() dns.HandlerFunc { return func(w dns.ResponseWriter, m *dns.Msg) { ... } }
 //
-// It returns nil if fn has other results.
+// It returns nil if fn has a different result, or more than one return statement.
 func returnedLiteral(fn *ssa.Function) *ssa.Function {
-	if fn == nil || fn.Signature.Results().Len() != 1 {
-		return nil
+	_, result := onlyResult(fn)
+	if lit := engine.FunctionOf(result); lit != nil && lit.Parent() == fn {
+		return lit
 	}
-	var lit *ssa.Function
-	for _, b := range fn.Blocks {
-		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !ok {
-			continue
-		}
-		next := engine.FunctionOf(engine.Origin(ret.Results[0]))
-		if next == nil || next.Parent() != fn || lit != nil && lit != next {
-			return nil
-		}
-		lit = next
-	}
-	return lit
+	return nil
 }
 
 // frame returns the objects of a run that starts because of the instruction at.

@@ -116,7 +116,11 @@ func TestPlaceOfRegistration(t *testing.T) {
 	forms := map[string]string{
 		"early":    `h := http.HandlerFunc(s.get); if COND { http.Handle("/", h) }`,
 		"object":   `var h http.Handler = s; if COND { http.Handle("/", h) }`,
-		"wrapped":  `if COND { http.HandleFunc("/", wrap(s.get)) }`,
+		"wrapped":  `h := wrap(s.get); if COND { http.Handle("/", h) }`,
+		"nested":   `if COND { http.Handle("/", wrap(s.auth(s.get))) }`,
+		"inside":   `on := COND; http.Handle("/", only(on, s.get))`,
+		"same":     `h := traced(s); if COND { http.Handle("/", h) }`,
+		"chosen":   `var h http.HandlerFunc = s.idle; if COND { h = s.get }; http.Handle("/", h)`,
 		"stripped": `h := http.StripPrefix("/a", http.HandlerFunc(s.get)); if COND { http.Handle("/", h) }`,
 		"table":    `t := map[string]http.HandlerFunc{"/": s.get}; if COND { for p, h := range t { http.HandleFunc(p, h) } }`,
 		"list":     `var t []route; t = append(t, route{"/", s.get}); if COND { for _, r := range t { http.HandleFunc(r.path, r.h) } }`,
@@ -124,12 +128,20 @@ func TestPlaceOfRegistration(t *testing.T) {
 		"captured": `h := http.HandlerFunc(s.get); add := func() { if COND { http.Handle("/", h) } }; add()`,
 		"argument": `add(s.get, COND)`,
 		"result":   `h := s.handler(); if COND { http.Handle("/", h) }`,
+		"literal":  `h := s.literal(); if COND { http.Handle("/", h) }`,
+		"both":     `s.both(); if COND { http.Handle("/", s.both()) }`,
 		"results":  `h, err := s.checked(); if err == nil && COND { http.Handle("/", h) }`,
 		"queue":    `var h queue.Handler = s; if COND { q := &queue.Server{Handler: h, Lines: bufio.NewScanner(os.Stdin)}; q.Run() }`,
 	}
 	functions := map[string]string{
 		"result": `
 func (s *server) handler() http.Handler { return http.HandlerFunc(s.get) }
+`,
+		"literal": `
+func (s *server) literal() http.HandlerFunc { return func(w http.ResponseWriter, r *http.Request) { s.n++ } }
+`,
+		"both": `
+func (s *server) both() http.Handler { return wrap(s.get) }
 `,
 		"results": `
 func (s *server) checked() (http.Handler, error) {
@@ -185,6 +197,26 @@ func wrap(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) { next(w, r) }
 }
 
+func (s *server) auth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Token") == "" {
+			http.Error(w, "no token", http.StatusUnauthorized)
+			return
+		}
+		next(w, r)
+	}
+}
+
+func only(on bool, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if on {
+			next(w, r)
+		}
+	}
+}
+
+func traced(next http.Handler) http.Handler { return next }
+
 type route struct {
 	path string
 	h    http.HandlerFunc
@@ -237,7 +269,8 @@ func (s *Server) Run() {
 			found[filepath.Base(filepath.Dir(f.File))] = string(f.Confidence)
 		}
 	}
-	direct := map[string]bool{"early": true, "object": true, "stripped": true, "queue": true}
+	direct := map[string]bool{"early": true, "object": true, "stripped": true, "queue": true, "wrapped": true, "nested": true, "inside": true,
+		"same": true, "result": true, "literal": true, "both": true}
 	for form := range forms {
 		for name, want := range map[string]string{"off": "", "on": string(report.ConfidenceProven), "unknown": string(report.ConfidenceLikely)} {
 			got := found[form+name]
@@ -247,6 +280,57 @@ func (s *Server) Run() {
 			if got != want {
 				t.Errorf("%s with the condition %q is %q, want %q", form, conditions[name], got, want)
 			}
+		}
+	}
+}
+
+// TestHandlerWithoutRun tests functions that get or return a handler, but no request gets to it. Thus no finding can be proven.
+func TestHandlerWithoutRun(t *testing.T) {
+	t.Parallel()
+	const literal = "return func(w http.ResponseWriter, r *http.Request) { next(w, r) }"
+	files := make(map[string]string)
+	for name, tc := range map[string]struct{ wrap, code string }{
+		"other":        {`if !debug { return idle }; return next`, `http.Handle("/", wrap(s.get))`},
+		"replaced":     {`if !debug { next = idle }; return next`, `http.Handle("/", wrap(s.get))`},
+		"overwritten":  {`next = idle; ` + literal, `http.Handle("/", wrap(s.get))`},
+		"dropped":      {`return func(w http.ResponseWriter, r *http.Request) { println(next == nil) }`, `http.Handle("/", wrap(s.get))`},
+		"constant":     {`return func(w http.ResponseWriter, r *http.Request) { if debug { next(w, r) } }`, `http.Handle("/", wrap(s.get))`},
+		"unused":       {`return func(w http.ResponseWriter, r *http.Request) { f := func() { next(w, r) }; println(f == nil) }`, `http.Handle("/", wrap(s.get))`},
+		"panics":       {`if !debug { panic("off") }; ` + literal, `defer func() { recover(); http.ListenAndServe(":81", nil) }(); http.Handle("/", wrap(s.get))`},
+		"unregistered": {literal, `println(wrap(s.get) == nil)`},
+		"discarded":    {literal, `wrap(s.get)`},
+		"uncalled":     {literal, `if debug { http.Handle("/", wrap(s.get)) }`},
+		"result":       {literal, `println(s.handler() == nil)`},
+		"onecaller":    {literal, `println(s.handler() == nil); if off { http.Handle("/", s.handler()) }`},
+		"variable":     {literal, `var h func(http.ResponseWriter, *http.Request) = idle; if off { h = s.get }; http.HandleFunc("/", h)`},
+		"replacedvar":  {literal, `var h http.HandlerFunc = s.get; if !off { h = idle }; http.Handle("/", h)`},
+	} {
+		files[name+"/main.go"] = `package main
+
+import "net/http"
+
+const debug = false
+
+var off = false
+
+type server struct{ n int }
+
+func (s *server) get(w http.ResponseWriter, r *http.Request) { s.n++ }
+func (s *server) handler() http.HandlerFunc                  { return s.get }
+func idle(w http.ResponseWriter, r *http.Request)            {}
+
+func wrap(next http.HandlerFunc) http.HandlerFunc { ` + tc.wrap + ` }
+
+func main() {
+	s := &server{}
+	` + tc.code + `
+	http.ListenAndServe(":80", nil)
+}
+`
+	}
+	for _, f := range clitest.JSONReportIn(t, clitest.WriteModule(t, files), "--enable=request-race", "./...").Findings {
+		if f.Rule == report.RuleRequestRace && f.Confidence == report.ConfidenceProven {
+			t.Errorf("%s is proven", f.File)
 		}
 	}
 }

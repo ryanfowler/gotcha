@@ -2183,7 +2183,7 @@ func another(v any) any { return reflect.New(reflect.TypeOf(v).Elem()).Interface
 `,
 		"global.": "\nvar global = newServer()\n",
 	}
-	// gotcha does not follow a handler through a list, and does not know that one call of a function is enough for a condition.
+	// gotcha does not follow a handler through a list or a variable with two values, and does not know that one call of a function is enough for a condition.
 	const inList = "Code that gotcha does not follow uses the function from main.go:20."
 	const twoServers = "The two runs start with the same object, although the program can make more than one object of this type."
 	for _, tc := range []struct {
@@ -2212,7 +2212,7 @@ func another(v any) any { return reflect.New(reflect.TypeOf(v).Elem()).Interface
 		{name: "one literal with both handlers", code: `sv := newServer(); when(len(os.Args) > 1, func() { http.HandleFunc("/set", sv.set); http.HandleFunc("/peek", sv.peek) })`},
 		{name: "a literal that runs", code: `sv := newServer(); func() { http.HandleFunc("/set", sv.set) }(); http.HandleFunc("/peek", sv.peek)`},
 		{name: "a converted handler before a branch", code: `for i := range 2 { sv := newServer(); h := http.HandlerFunc(sv.set); if i == 0 { http.Handle("/set", h) } else { http.HandleFunc("/peek", sv.peek) } }`, open: twoServers},
-		{name: "a variable with two handlers", code: `for i := range 2 { sv := newServer(); h := sv.set; if i == 0 { h = sv.peek }; http.HandleFunc("/x", h) }`, open: twoServers},
+		{name: "a variable with two handlers", code: `for i := range 2 { sv := newServer(); h := sv.set; if i == 0 { h = sv.peek }; http.HandleFunc("/x", h) }`, open: twoServers + " " + inList},
 		{name: "one handler of a list", code: `for i := range 2 { sv := newServer(); list := []http.HandlerFunc{sv.set, sv.peek}; http.HandleFunc("/x", list[i]) }`, open: twoServers + " " + inList},
 		{name: "a list of one server", code: `sv := newServer(); for _, h := range []http.HandlerFunc{sv.set, sv.peek} { http.Handle("/x", h) }`, open: inList},
 		{name: "converted handlers of each server", code: `for range 2 { sv := newServer(); http.Handle("/set", http.HandlerFunc(sv.set)); http.Handle("/peek", http.HandlerFunc(sv.peek)) }`},
