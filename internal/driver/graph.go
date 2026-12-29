@@ -16,6 +16,7 @@ import (
 	"golang.org/x/tools/go/packages"
 
 	"github.com/ryanfowler/gotcha/internal/claim"
+	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/suite"
@@ -300,6 +301,9 @@ func (r *run) releaseDeps(n *pkgNode) {
 	n.transDeps = nil
 }
 
+// maxWork is the limit of [engine.LimitWork] for one package. The largest of 12,000 packages in real projects needs 20 million units.
+var maxWork int64 = 200_000_000
+
 // process parses, checks, and analyzes one package. It returns true if the facts
 // are from an earlier run. A package that does not compile, or that gotcha cannot
 // analyze, is not an error: its node has the error.
@@ -422,6 +426,7 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 			known = n.Findings
 		}
 		var result pkgResult
+		endWork := engine.LimitWork(checked.types, maxWork)
 		err := guard(func() error {
 			results, err := r.runAnalyzers(n, analyzers, checked, facts)
 			if err == nil && n.isRoot {
@@ -429,6 +434,9 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 			}
 			return err
 		})
+		if limit := endWork(); limit != nil {
+			err = limit // each other error can be an effect of the limit
+		}
 		if err != nil {
 			n.pkgErr = fmt.Errorf("internal error of gotcha in the package %s: %w", n.pkg.ID, err)
 			return false, nil

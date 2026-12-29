@@ -35,9 +35,9 @@ func quickMeter(prog *ssa.Program) *atomic.Pointer[meter] {
 	return &quickMeters[uintptr(unsafe.Pointer(prog))/unsafe.Sizeof(*prog)%uintptr(len(quickMeters))]
 }
 
-// LimitWork gives a limit to the analysis of pkg, before the analyzers start. An analyzer that gets to the limit panics, and then also each
-// other analyzer of the package that continues its work. The caller must call end after the analyzers. end returns an error if the analysis got
-// to the limit: no result of an analyzer is then complete.
+// LimitWork gives a limit to the analysis of pkg, before the analyzers start. A search that gets to the limit panics, and then also each other
+// search of the package that continues its work. The caller must call end after the last search. end returns an error if the analysis got to
+// the limit: no result of the package is then complete.
 func LimitWork(pkg *types.Package, units int64) (end func() error) {
 	m := new(meter)
 	m.max.Store(units)

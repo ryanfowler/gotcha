@@ -101,9 +101,6 @@ func guard(f func() error) (err error) {
 	return f()
 }
 
-// maxWork is the limit of [engine.LimitWork] for one package. The largest of 12,000 packages in real projects needs 20 million units.
-var maxWork int64 = 200_000_000
-
 // runAnalyzers runs the analyzers on a package, and adds the facts of the package
 // to facts. It returns the results of the analyzers in the same order. It frees the
 // syntax of the package, and each other result, after the last use. The results of a
@@ -172,11 +169,7 @@ func (r *run) runAnalyzers(n *pkgNode, analyzers []*analysis.Analyzer, p *checke
 		}
 	}
 
-	endWork := engine.LimitWork(p.types, maxWork)
 	runAll(analyzers)
-	if err := endWork(); err != nil {
-		return nil, err
-	}
 	results := make([]any, len(analyzers))
 	for i, a := range analyzers {
 		if err := actions[a].err; err != nil {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -478,6 +479,72 @@ func TestWorkLimit(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// After the analyzers, the driver asks package outcome about the doubts of the findings. The limit counts this work together with that of the
+// analyzers: if they leave no unit, these questions stop the analysis, and the package has no findings.
+func TestWorkLimitAfterAnalyzers(t *testing.T) {
+	const src = `package main
+
+import "net/http"
+
+type counter struct{ n int }
+
+func (c *counter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if err := check(r.Method); err != nil {
+		return
+	}
+	c.add()
+}
+
+func (c *counter) add() { c.n++ }
+
+type failure struct{}
+
+func (failure) Error() string { return "" }
+
+func check(method string) error {
+	if method != "GET" {
+		return failure{}
+	}
+	return nil
+}
+
+func main() {
+	http.ListenAndServe("", &counter{})
+}
+`
+	testModule(t, nil)
+	defer func(limit int64) { maxWork = limit }(maxWork)
+	s := testSuite(t, report.RuleRequestRace)
+	cache := t.TempDir() // for the standard library
+	free, complete := 0, false
+	last := &analysis.Analyzer{Name: "last", Doc: "leaves only the free units", Requires: append(slices.Clone(s.Analyzers), engine.Analyzer),
+		Run: func(pass *analysis.Pass) (any, error) {
+			engine.Work(pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs[0], int(maxWork)-free)
+			complete = true
+			return nil, nil
+		}}
+	s.Analyzers = append(slices.Clone(s.Analyzers), last)
+	run := func(units int) (findings int, broken error) {
+		free, complete = units, false
+		writeFile(t, "app/app.go", src+fmt.Sprintf("// %d\n", units)) // the cache has no result for this text
+		rep, broken, err := Run(t.Context(), s, []string{"./..."}, Options{Jobs: 4, CacheDir: cache})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep != nil {
+			findings = len(rep.Findings)
+		}
+		return findings, broken
+	}
+	needed := sort.Search(1<<12, func(units int) bool { run(units); return complete }) // for the analyzers
+	if n, broken := run(needed); n != 0 || broken == nil || !strings.Contains(broken.Error(), "too much work") {
+		t.Errorf("%d findings, broken = %v with the units of the analyzers, want the limit", n, broken)
+	}
+	if n, broken := run(1 << 12); n != 1 || broken != nil {
+		t.Errorf("%d findings, broken = %v with more units, want the race", n, broken)
 	}
 }
 

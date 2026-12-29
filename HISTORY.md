@@ -2233,7 +2233,9 @@ usual results. The count does not depend on the speed of the computer, as a time
 - Go stops the program at a stack of 1 GB, and no code can prevent this. At the limit for the calls, the stack of the known case has 17 MB.
 - Rejected: a normal answer "not known" at the limit. Each search then needs a correct answer for this case, and a wrong one can make a
   finding `proven`.
-- The limit does not see a loop that uses none of the six counted functions.
+- The limit also counts the questions about the doubts of the findings, which the driver asks after the rules.
+- These parts have no limit: a loop that uses none of the six counted functions, the step for the complete program (`Finish` and
+  `Undecided`), the type checker, and the build of the SSA program.
 
 ## A panic that hid the findings of a package
 
