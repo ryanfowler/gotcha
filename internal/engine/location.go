@@ -819,6 +819,7 @@ func SoleValue(cell ssa.Value) (ssa.Value, bool) {
 	if !ok {
 		return nil, false
 	}
+	Work(alloc.Parent(), 1)
 	store, ok := soleStore(alloc)
 	if !ok {
 		return nil, false
