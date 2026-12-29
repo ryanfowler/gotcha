@@ -1439,6 +1439,9 @@ One hundred and nine more rules now also run by default:
   reviewed projects have no finding of this pattern. A scan of more unseen projects found two more wrong patterns:
   `xml.NewEncoder` uses a `bufio.Writer` directly and flushes it (miniflux), and a loop without an end fills the buffer
   again and again (no of luisnquin). Both patterns got a correction.
+  In 200 unseen projects, 1 of its 3 findings is wrong (keirouter): each step runs only if the error of the step before is nil, and the
+  code returns if the last error is not nil. Now the rule asks for a run that writes, does not end the writer, and then reads the buffer.
+  The conditions of such a run must agree.
 - `drained-reader`: code reads a stream again after its end, as in `json.NewDecoder(r.Body).Decode(&x)`
   and then `io.ReadAll(r.Body)`. A code search gave about 85 real defects in 46 projects. In most of them, the
   code reads the body again after a failed decode, and its message or its result then has no body

@@ -11,6 +11,7 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -59,11 +60,11 @@ func CheckFlushes(c *inspect.Checker) {
 			return
 		}
 		if w.buffer == nil {
-			if !w.isEnded() && w.writesLast() {
+			if !w.isEnded() && w.writesLast(c.Outcomes()) {
 				reportNeverEnded(c, fn, w)
 			}
 		} else if !w.boundary || w.deferred != nil {
-			if read := w.earlyRead(); read != nil {
+			if read := w.earlyRead(c.Outcomes()); read != nil {
 				reportEarlyRead(c, fn, w, read)
 			}
 		}
@@ -305,7 +306,7 @@ func isWriterOnly(t types.Type) bool {
 
 // earlyRead returns an instruction that reads the buffer after a write, and before each call
 // that gives it the last part of the data. It returns nil if there is none.
-func (w *bufferedWriter) earlyRead() ssa.Instruction {
+func (w *bufferedWriter) earlyRead(outcomes *outcome.Results) ssa.Instruction {
 	of := engine.Origin(w.buffer)
 	stop := func(cur ssa.Instruction) bool {
 		return cur == w.made || slices.Contains(w.ends, cur)
@@ -316,7 +317,7 @@ func (w *bufferedWriter) earlyRead() ssa.Instruction {
 				continue
 			}
 			if slices.ContainsFunc(w.writes, func(write ssa.Instruction) bool {
-				return engine.Reaches(write, instr, stop, nil)
+				return engine.Reaches(write, instr, stop, nil) && outcomes.HasRun(write, []ssa.Instruction{instr}, stop, nil)
 			}) {
 				return instr
 			}
@@ -353,11 +354,12 @@ func (w *bufferedWriter) reads(instr ssa.Instruction, buffer ssa.Value) bool {
 
 // writesLast reports whether the function can return after a write. If the writes are in a loop without an end, each part
 // of the data leaves the writer when more data comes.
-func (w *bufferedWriter) writesLast() bool {
+func (w *bufferedWriter) writesLast(outcomes *outcome.Results) bool {
 	return slices.ContainsFunc(w.writes, func(write ssa.Instruction) bool {
 		return engine.AnyInstr(write.Parent(), func(instr ssa.Instruction) bool {
 			_, returns := instr.(*ssa.Return)
-			return returns && instr.Block() != write.Parent().Recover && engine.Reaches(write, instr, inspect.Never, nil)
+			return returns && instr.Block() != write.Parent().Recover && engine.Reaches(write, instr, inspect.Never, nil) &&
+				outcomes.HasRun(write, []ssa.Instruction{instr}, inspect.Never, nil)
 		})
 	})
 }
