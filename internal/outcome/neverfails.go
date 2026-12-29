@@ -297,10 +297,11 @@ type funcName struct{ pkg, name string }
 // readsTexts has the functions of the standard library whose error depends only on their texts. Each one calls the function with
 // these texts. It must not use the network or a file.
 var readsTexts = map[funcName]func(texts []string) error{
-	{"net/url", "Parse"}:           func(texts []string) error { _, err := url.Parse(texts[0]); return err },
-	{"net/url", "ParseRequestURI"}: func(texts []string) error { _, err := url.ParseRequestURI(texts[0]); return err },
-	{"net/http", "NewRequest"}:     func(texts []string) error { _, err := http.NewRequest(texts[0], texts[1], nil); return err },
-	{"time", "ParseDuration"}:      func(texts []string) error { _, err := time.ParseDuration(texts[0]); return err },
+	{"net/url", "Parse"}:                  func(texts []string) error { _, err := url.Parse(texts[0]); return err },
+	{"net/url", "ParseRequestURI"}:        func(texts []string) error { _, err := url.ParseRequestURI(texts[0]); return err },
+	{"net/http", "NewRequest"}:            func(texts []string) error { _, err := http.NewRequest(texts[0], texts[1], nil); return err },
+	{"net/http", "NewRequestWithContext"}: func(texts []string) error { _, err := http.NewRequest(texts[0], texts[1], nil); return err },
+	{"time", "ParseDuration"}:             func(texts []string) error { _, err := time.ParseDuration(texts[0]); return err },
 }
 
 // acceptsConstants reports whether all texts that the call gives to a function of readsTexts are constants, and the function gives
@@ -317,7 +318,10 @@ func acceptsConstants(call *ssa.CallCommon) bool {
 	var texts []string
 	for _, arg := range call.Args {
 		if basic, ok := arg.Type().Underlying().(*types.Basic); !ok || basic.Info()&types.IsString == 0 {
-			continue // the body of a request
+			if engine.TypeIs(arg.Type(), "context.Context") && engine.IsNilConst(arg) {
+				return false // http.NewRequestWithContext refuses it
+			}
+			continue // the body or the context of a request
 		}
 		text, ok := valueAt(arg).(*ssa.Const)
 		if !ok {

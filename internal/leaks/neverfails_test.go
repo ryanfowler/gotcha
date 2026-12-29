@@ -442,6 +442,7 @@ func TestNeverFailsConstants(t *testing.T) {
 	const imports = `package p
 
 import (
+	"context"
 	"io"
 	"log"
 	"net/http"
@@ -452,6 +453,7 @@ import (
 
 const service = "https://example.com/api"
 
+var _ context.Context
 var _ io.Reader
 var _ = log.Println
 var _ = os.Open
@@ -475,6 +477,24 @@ func GoodRequest(body io.Reader) *http.Request {
 		log.Println(err)
 	}
 	r.Header.Set("Accept", "text/plain")
+	return r
+}
+
+func GoodContext(ctx context.Context) *http.Request {
+	r, err := http.NewRequestWithContext(ctx, "GET", service, nil)
+	if err != nil {
+		log.Println(err)
+	}
+	r.Header.Set("Accept", "text/plain")
+	return r
+}
+
+func BadContext() *http.Request {
+	r, err := http.NewRequestWithContext(nil, "GET", service, nil)
+	if err != nil {
+		log.Println(err)
+	}
+	r.Header.Set("Accept", "text/plain") // want "from NewRequestWithContext is nil"
 	return r
 }
 
