@@ -122,8 +122,9 @@ The other opt-in rules are not ready to become defaults:
 
 - `lock-order-inversion` has too few findings, and about half of them are in correct
   code. See the next section.
-- `unrelated-wait-race` has 47 findings in two samples of new projects, and 5 of them
-  (11%) are in correct code. The limit is 5%. See [HISTORY.md](HISTORY.md).
+- `unrelated-wait-race` has 40 findings in 100 unseen projects, and 7 of them (18%) are
+  in correct code. The 95% interval is 7% to 33%, and the limit is 5%. The wrong
+  findings have many different causes. See [HISTORY.md](HISTORY.md).
 - The other rules have too few findings to measure.
 
 #### `lock-order-inversion`
