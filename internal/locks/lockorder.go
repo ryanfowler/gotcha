@@ -433,19 +433,19 @@ func (g callerGates) of(fn *ssa.Function) map[string]facts.LockMode {
 	}
 	// Functions can call each other. Each round removes the locks that a caller
 	// does not hold, until nothing changes.
-	for changed := true; changed; {
-		changed = false
-		for _, fn := range slices.Backward(group) {
-			if len(g.sched.starts[fn]) > 0 {
-				continue
-			}
-			old, ok := g.known[fn]
-			if now, ready := g.common(fn); ready && (!ok || !maps.Equal(old, now)) {
-				g.known[fn] = now
-				changed = true
-			}
+	slices.Reverse(group)
+	engine.Repeat(group, func(fn *ssa.Function) bool {
+		if len(g.sched.starts[fn]) > 0 {
+			return false
 		}
-	}
+		old, ok := g.known[fn]
+		now, ready := g.common(fn)
+		if !ready || ok && maps.Equal(old, now) {
+			return false
+		}
+		g.known[fn] = now
+		return true
+	})
 	return g.known[fn]
 }
 

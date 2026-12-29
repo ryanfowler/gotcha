@@ -46,22 +46,20 @@ var NilResultAnalyzer = &analysis.Analyzer{
 		n := nilResults{pass, map[*ssa.Function]*ssa.Return{}}
 		// A function can pass on the results of a different one, so the search continues until it finds no new
 		// function.
-		for found := true; found; {
-			found = false
-			for _, fn := range pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs {
-				if n.known[fn] != nil {
-					continue
-				}
-				ret := n.nilReturn(fn)
-				if ret == nil {
-					continue
-				}
-				n.known[fn], found = ret, true
-				if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj {
-					pass.ExportObjectFact(obj, new(facts.NilWithoutError))
-				}
+		engine.Repeat(pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs, func(fn *ssa.Function) bool {
+			if n.known[fn] != nil {
+				return false
 			}
-		}
+			ret := n.nilReturn(fn)
+			if ret == nil {
+				return false
+			}
+			n.known[fn] = ret
+			if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj {
+				pass.ExportObjectFact(obj, new(facts.NilWithoutError))
+			}
+			return true
+		})
 		return n, nil
 	},
 }

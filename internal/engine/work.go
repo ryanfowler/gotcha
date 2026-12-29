@@ -90,6 +90,19 @@ func Work(fn *ssa.Function, units int) {
 	}
 }
 
+// Repeat calls update for each function, in the given order, again and again until no call changes a result. update reports whether it changed
+// the result about fn. It is for results about functions that depend on each other: a function can use one that comes later, or itself. The
+// results must have an order in which each change goes in the same direction, or the search has no end. Each call counts as work.
+func Repeat(funcs []*ssa.Function, update func(fn *ssa.Function) (changed bool)) {
+	for changed := true; changed; {
+		changed = false
+		for _, fn := range funcs {
+			Work(fn, 1+len(fn.Blocks))
+			changed = update(fn) || changed
+		}
+	}
+}
+
 func isTooDeep() bool {
 	var caller [1]uintptr
 	return runtime.Callers(maxDepth, caller[:]) > 0

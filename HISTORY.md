@@ -2241,7 +2241,9 @@ because the analyzers of a package work at the same time.
 - Rejected: a normal answer "not known" at the limit. Each search then needs a correct answer for this case, and a wrong one can make a
   finding `proven`.
 - The limit also counts the questions about the doubts of the findings, which the driver asks after the rules.
-- These parts have no limit: a loop that uses none of the six counted functions, the step for the complete program (`Finish` and
+- 10 searches examine each function of the package again until no answer changes. They now use one function, which also counts: `Repeat`. Such a
+  search had no end in hprose-golang.
+- These parts have no limit: a loop that uses none of the seven counted functions, the step for the complete program (`Finish` and
   `Undecided`), the type checker, and the build of the SSA program.
 
 ## A panic that hid the findings of a package

@@ -104,14 +104,14 @@ var EnvAnalyzer = &analysis.Analyzer{
 		}
 		// A function can use one that comes later, so the search continues until it finds nothing new. It only adds to the
 		// results, so it ends.
-		for found := true; found; {
-			found = false
-			for _, fn := range prog.Funcs {
-				if use := e.examine(fn, e.known[fn]); use != e.known[fn] {
-					e.known[fn], found = use, true
-				}
+		engine.Repeat(prog.Funcs, func(fn *ssa.Function) bool {
+			use := e.examine(fn, e.known[fn])
+			if use == e.known[fn] {
+				return false
 			}
-		}
+			e.known[fn] = use
+			return true
+		})
 		for _, fn := range prog.Funcs {
 			if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj && e.known[fn] != (facts.EnvUse{}) {
 				use := e.known[fn]
