@@ -471,7 +471,7 @@ func firstNilUse(c *inspect.Checker, call *ssa.Call, v ssa.Value, blocked func(f
 			if use, ok := instr.(ssa.CallInstruction); ok && pos.IsValid() && !readsReceiver(use.Common()) {
 				continue
 			}
-			if pos.IsValid() && !dependsOnOther(instr, call, v) && reachesDecided(call, instr, stopsNil(call, v), blocked) {
+			if pos.IsValid() && !dependsOnOther(instr, call, v) && reachesDecided(c.Outcomes(), call, instr, stopsNil(call, v), blocked) {
 				return instr, pos
 			}
 		}
@@ -491,7 +491,7 @@ func stopsNil(call *ssa.Call, v ssa.Value) func(ssa.Instruction) bool {
 //		err = errNoUser
 //	}
 //	if err != nil { // true if user is nil
-func reachesDecided(a, b ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) bool {
+func reachesDecided(outcomes *outcome.Results, a, b ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) bool {
 	seen := map[inspect.Edge]bool{}
 	work := []inspect.Edge{{nil, a.Block()}}
 	for start := true; len(work) > 0; start = false {
@@ -515,7 +515,7 @@ func reachesDecided(a, b ssa.Instruction, stop func(ssa.Instruction) bool, block
 		var only *ssa.BasicBlock
 		if !start {
 			if only = inspect.DecidedStep(step[0], step[1]); only == nil {
-				only = decidedNilCheck(step[0], step[1])
+				only = decidedNilCheck(outcomes, step[0], step[1])
 			}
 		}
 		for _, next := range step[1].Succs {
@@ -529,7 +529,7 @@ func reachesDecided(a, b ssa.Instruction, stop func(ssa.Instruction) bool, block
 
 // decidedNilCheck returns the block that comes after to on a path from block from, if the branch at the end of to
 // compares a value with nil, and the step to block to gives this value. If not, it returns nil.
-func decidedNilCheck(from, to *ssa.BasicBlock) *ssa.BasicBlock {
+func decidedNilCheck(outcomes *outcome.Results, from, to *ssa.BasicBlock) *ssa.BasicBlock {
 	if len(to.Succs) != 2 {
 		return nil
 	}
@@ -543,7 +543,7 @@ func decidedNilCheck(from, to *ssa.BasicBlock) *ssa.BasicBlock {
 	}
 	value := phi.Edges[slices.Index(to.Preds, from)]
 	isNil := engine.IsNilConst(value)
-	if !isNil && !inspect.IsDefinitelyNonNil(value) && engine.ErrorGlobal(value) == nil && !inspect.IsNewError(value) {
+	if !isNil && !inspect.IsDefinitelyNonNil(value) && engine.ErrorGlobal(value) == nil && !outcomes.NeverNil(value, from.Instrs[len(from.Instrs)-1]) {
 		return nil
 	}
 	if isNil == f.Holds {
