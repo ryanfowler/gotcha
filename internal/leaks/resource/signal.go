@@ -566,15 +566,13 @@ func name(c *inspect.Checker, mc *ssa.MakeChan) string {
 // function of the package that they call.
 func callsDone(c *inspect.Checker) map[*ssa.Function]bool {
 	out := make(map[*ssa.Function]bool)
-	for changed := true; changed; {
-		changed = false
-		for _, fn := range c.Prog.Funcs {
-			if !out[fn] && callsAny(fn, out) {
-				out[fn] = true
-				changed = true
-			}
+	engine.Repeat(c.Prog.Funcs, func(fn *ssa.Function) bool {
+		if out[fn] || !callsAny(fn, out) {
+			return false
 		}
-	}
+		out[fn] = true
+		return true
+	})
 	return out
 }
 

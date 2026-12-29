@@ -29,27 +29,25 @@ const maxStopConditions = 8 // of one function; a function with more of them has
 // examineStops finds the functions of the package that possibly do not return.
 func (r *Results) examineStops() {
 	r.stops = make(map[*ssa.Function]*facts.MayStop)
-	for changed := true; changed; {
-		changed = false
-		for _, fn := range r.prog.Funcs {
-			old := r.stops[fn]
-			if old != nil && len(old.Only) == 0 {
-				continue
-			}
-			now := r.stopsOf(fn)
-			if now == nil {
-				continue
-			}
-			if old != nil {
-				if slices.ContainsFunc(old.Only, func(c facts.StopCondition) bool { return !slices.Contains(now.Only, c) }) {
-					now = &facts.MayStop{} // the conditions only increase, so the loop ends
-				} else if len(now.Only) == len(old.Only) {
-					continue // the same conditions, possibly in a different order
-				}
-			}
-			r.stops[fn], changed = now, true
+	engine.Repeat(r.prog.Funcs, func(fn *ssa.Function) bool {
+		old := r.stops[fn]
+		if old != nil && len(old.Only) == 0 {
+			return false
 		}
-	}
+		now := r.stopsOf(fn)
+		if now == nil {
+			return false
+		}
+		if old != nil {
+			if slices.ContainsFunc(old.Only, func(c facts.StopCondition) bool { return !slices.Contains(now.Only, c) }) {
+				now = &facts.MayStop{} // the conditions only increase, so the search ends
+			} else if len(now.Only) == len(old.Only) {
+				return false // the same conditions, possibly in a different order
+			}
+		}
+		r.stops[fn] = now
+		return true
+	})
 }
 
 // stopsOf returns the fact about fn, or nil. It uses the facts about the functions that fn calls.

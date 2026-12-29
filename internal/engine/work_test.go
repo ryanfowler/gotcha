@@ -46,6 +46,15 @@ func TestLimitWork(t *testing.T) {
 			t.Errorf("%s: err = %v, want the limit", name, err)
 		}
 	}
+	end = LimitWork(pkg, 100)
+	startMeter(fn.Prog, pkg)
+	rounds := 0
+	if stops(func() { Repeat([]*ssa.Function{fn, fn}, func(*ssa.Function) bool { rounds++; return rounds < 5 }) }) || rounds != 6 {
+		t.Errorf("%d calls of a search that ends, want 6", rounds)
+	}
+	if !stops(func() { Repeat([]*ssa.Function{fn}, func(*ssa.Function) bool { return true }) }) || end() == nil {
+		t.Error("a search in which each round changes a result did not stop")
+	}
 	if stops(func() { Work(fn, 1000); Work(otherFn, 1000) }) {
 		t.Error("the limit is there after its end")
 	}

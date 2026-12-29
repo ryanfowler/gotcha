@@ -23,18 +23,18 @@ var RetryAnalyzer = &analysis.Analyzer{
 	Run: func(pass *analysis.Pass) (any, error) {
 		r := &retryHelpers{pass: pass, known: make(map[*types.Func][]int)}
 		// A function can give its parameter to one that comes later, so the search continues until it finds nothing new.
-		for found := true; found; {
-			found = false
-			for _, fn := range pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs {
-				obj, ok := fn.Object().(*types.Func)
-				if !ok {
-					continue
-				}
-				if params := r.examine(fn); len(params) > len(r.known[obj]) {
-					r.known[obj], found = params, true
-				}
+		engine.Repeat(pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs, func(fn *ssa.Function) bool {
+			obj, ok := fn.Object().(*types.Func)
+			if !ok {
+				return false
 			}
-		}
+			params := r.examine(fn)
+			if len(params) <= len(r.known[obj]) {
+				return false
+			}
+			r.known[obj] = params
+			return true
+		})
 		for obj, params := range r.known {
 			if obj.Origin() == obj {
 				pass.ExportObjectFact(obj, &facts.CallsAgain{Params: params})
