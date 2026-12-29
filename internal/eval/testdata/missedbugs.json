@@ -702,8 +702,8 @@
    "pkg/controllers/nodeclass/controller.go:103"
   ],
   "half": "development",
-  "miss": "silent-rule",
-  "reason": "stale-error-check: staleCheck needs an old error that is always nil. Here the old error can be not nil, and the code reads the new error only in the branch for the old one."
+  "found": "stale-error-check",
+  "found_default": "stale-error-check"
  },
  {
   "repo": "micro/go-micro",
