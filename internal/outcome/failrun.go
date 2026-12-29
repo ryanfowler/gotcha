@@ -1141,7 +1141,7 @@ func (s *runs) valueAt(v ssa.Value, at step) ssa.Value {
 			continue
 		case *ssa.UnOp:
 			if x.Op == token.MUL {
-				if last := lastValue(x); last != x {
+				if last := engine.LastValue(x); last != x {
 					v = last
 					continue
 				}

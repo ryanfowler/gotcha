@@ -433,7 +433,7 @@ func (s *sources) isFree(v, cond ssa.Value, holds bool) bool {
 	} else if s.isOutsideSuccess(cond, holds) {
 		peeled, _ := engine.PeelNot(cond, holds)
 		test, _ := errorTestOf(peeled)
-		call := callOf(lastValue(test.err))
+		call := callOf(engine.LastValue(test.err))
 		examined = s.originsOf(call)
 		isList = func(x ssa.Value) bool {
 			from, _ := resultOf(x)

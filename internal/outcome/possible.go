@@ -88,7 +88,7 @@ func (s *sources) isRestricted(call *ssa.Call) bool {
 
 // errorTest tells if the test of an error can have the given result. It knows only the errors of calls to different packages; see errorSides.
 func (s *sources) errorTest(test errorTest, result bool) source {
-	call := callOf(lastValue(test.err))
+	call := callOf(engine.LastValue(test.err))
 	if !s.exact || !test.isNil || call == nil || s.isOwnCall(call) || s.isRestricted(call) {
 		return give(Unclear)
 	}
@@ -115,7 +115,7 @@ func (s *sources) isReadable(call *ssa.Call) bool {
 func (s *sources) stateOfCondition(cond ssa.Value) []any {
 	peeled, _ := engine.PeelNot(cond, true)
 	if test, ok := errorTestOf(peeled); ok {
-		if call := callOf(lastValue(test.err)); call != nil {
+		if call := callOf(engine.LastValue(test.err)); call != nil {
 			return s.stateOf(call)
 		}
 	}
@@ -582,11 +582,11 @@ func examinesAgain(branch *ssa.If, passed map[*ssa.If]bool) bool {
 	if !ok {
 		return len(passed) > 0
 	}
-	err := lastValue(test.err)
+	err := engine.LastValue(test.err)
 	call := callOf(err)
 	for earlier := range passed {
 		cond, _ := engine.PeelNot(earlier.Cond, true)
-		if other, ok := errorTestOf(cond); ok && other.isNil && lastValue(other.err) == err {
+		if other, ok := errorTestOf(cond); ok && other.isNil && engine.LastValue(other.err) == err {
 			continue
 		}
 		if call == nil || dependsOn(cond, call) {
@@ -605,7 +605,7 @@ func dependsOn(v ssa.Value, call *ssa.Call) bool {
 			return v == ssa.Value(call)
 		}
 		seen[v] = true
-		if last := lastValue(v); last != v && visit(last) {
+		if last := engine.LastValue(v); last != v && visit(last) {
 			return true
 		}
 		switch x := v.(type) {

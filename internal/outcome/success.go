@@ -554,7 +554,7 @@ func (w *view) libraryCallSucceeds(fn *ssa.Function, args []ssa.Value) bool {
 
 // canBeNil reports whether the error v can be nil.
 func (w *view) canBeNil(v ssa.Value) bool {
-	v = lastValue(engine.Origin(v))
+	v = engine.LastValue(engine.Origin(v))
 	if call := callOf(v); call != nil {
 		return w.canSucceed(&call.Call)
 	}
@@ -1253,7 +1253,7 @@ func (f *failures) isLibraryError(variable *ssa.Global) bool {
 // sidesOf returns the results fails and other of errorSides for one test. d has what the way knows, or is nil.
 func (r *Results) sidesOf(d *draft, test errorTest) (fails, other bool) {
 	if d != nil && d.purpose >= briefSearch {
-		if call := callOf(lastValue(test.err)); call == nil || call.Call.StaticCallee() == nil || len(call.Call.StaticCallee().Blocks) > 0 {
+		if call := callOf(engine.LastValue(test.err)); call == nil || call.Call.StaticCallee() == nil || len(call.Call.StaticCallee().Blocks) > 0 {
 			return false, false
 		}
 	}
@@ -1267,7 +1267,7 @@ func (f *failures) isOther(d *draft, v ssa.Value, test errorTest, seen map[ssa.V
 		return true
 	}
 	seen[v] = true
-	v = lastValue(v)
+	v = engine.LastValue(v)
 	if call := callOf(v); call != nil {
 		tests := []errorTest{test}
 		canBeNil := true

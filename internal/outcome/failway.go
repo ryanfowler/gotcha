@@ -392,33 +392,6 @@ func (f *failures) failingMethods(boxed *ssa.MakeInterface) []*ssa.Function {
 	return methods
 }
 
-// lastValue is engine.LastValue, but not if a call between the assignment and the load possibly changes the variable.
-func lastValue(v ssa.Value) ssa.Value {
-	last := engine.LastValue(v)
-	if last == v {
-		return v
-	}
-	load := v.(*ssa.UnOp)
-	if load.X.Referrers() == nil || !every(*load.X.Referrers(), func(ref ssa.Instruction) bool {
-		store, ok := ref.(*ssa.Store)
-		return ok && store.Addr == load.X || usesField(ref)
-	}) {
-		for _, instr := range slices.Backward(load.Block().Instrs[:slices.Index(load.Block().Instrs, ssa.Instruction(load))]) {
-			switch x := instr.(type) {
-			case *ssa.Store:
-				if x.Addr == load.X {
-					return last
-				}
-			case *ssa.Call:
-				if _, ok := x.Call.Value.(*ssa.Builtin); !ok {
-					return v
-				}
-			}
-		}
-	}
-	return last
-}
-
 // placeOf returns the object that v is a part of, and the first field on the way to v.
 func placeOf(v ssa.Value) place {
 	at := place{base: v}
@@ -626,7 +599,7 @@ func (w *view) functionFails(v ssa.Value) bool {
 
 // isFailure reports whether the error v is the error of a call that can fail.
 func (w *view) isFailure(v ssa.Value) bool {
-	switch x := lastValue(v).(type) {
+	switch x := engine.LastValue(v).(type) {
 	case *ssa.Extract:
 		call, ok := x.Tuple.(*ssa.Call)
 		return ok && x.Index == call.Call.Signature().Results().Len()-1 && w.canFail(&call.Call)

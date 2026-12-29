@@ -455,7 +455,7 @@ func (s *sources) isNoted(v, cond ssa.Value, holds bool) bool {
 func isSuccessOf(call *ssa.Call, cond ssa.Value, holds bool) bool {
 	cond, holds = engine.PeelNot(cond, holds)
 	test, ok := errorTestOf(cond)
-	return ok && test.isNil && holds == (test.op == token.EQL) && callOf(lastValue(test.err)) == call
+	return ok && test.isNil && holds == (test.op == token.EQL) && callOf(engine.LastValue(test.err)) == call
 }
 
 // isOutsideSuccess reports whether cond, with the given result, tells only that a function of another package gave no error. Its other results can
@@ -466,7 +466,7 @@ func (s *sources) isOutsideSuccess(cond ssa.Value, holds bool) bool {
 	if !ok || !test.isNil || holds != (test.op == token.EQL) {
 		return false
 	}
-	return s.isFreeSuccess(callOf(lastValue(test.err)))
+	return s.isFreeSuccess(callOf(engine.LastValue(test.err)))
 }
 
 // isFreeSuccess reports whether the call, or nil, runs a function of another package whose results can have each value if the error is nil.

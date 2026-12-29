@@ -463,7 +463,7 @@ func (f *failures) isOpen(v ssa.Value, seen map[ssa.Value]bool) bool {
 		return true // the other values of the phi tell
 	}
 	seen[v] = true
-	v = lastValue(v)
+	v = engine.LastValue(v)
 	if call := callOf(v); call != nil {
 		return f.canFail(&call.Call)
 	}
