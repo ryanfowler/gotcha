@@ -2572,6 +2572,123 @@ func (d *DB) BadMixedAfterUnlock() int {
 	return d.mixed.Metrics() // want "field DB\\.mixed is read after the function released DB\\.mu"
 }
 
+// NilMapAfterUnlock has a map that only gets new entries after the constructor.
+type NilMapAfterUnlock struct {
+	mu       sync.Mutex
+	asked    map[string]bool
+	replaced map[string]bool
+}
+
+func NewNilMapAfterUnlock() *NilMapAfterUnlock {
+	return &NilMapAfterUnlock{asked: map[string]bool{}, replaced: map[string]bool{}}
+}
+
+// Safe: the nil check reads the field, and no write changes the field.
+func (m *NilMapAfterUnlock) SafeNilCheck(key string) {
+	m.mu.Lock()
+	m.mu.Unlock()
+	if m.asked != nil {
+		m.mu.Lock()
+		m.asked[key] = true
+		m.mu.Unlock()
+	}
+}
+
+// Bad: a read of the entries races with their changes.
+func (m *NilMapAfterUnlock) BadLen() int {
+	m.mu.Lock()
+	m.mu.Unlock()
+	return len(m.asked) // want "field NilMapAfterUnlock\\.asked is read after the function released NilMapAfterUnlock\\.mu"
+}
+
+func (m *NilMapAfterUnlock) Replace() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.replaced = map[string]bool{}
+}
+
+// Bad: Replace assigns the field.
+func (m *NilMapAfterUnlock) BadReplacedNilCheck() bool {
+	m.mu.Lock()
+	m.mu.Unlock()
+	return m.replaced != nil // want "field NilMapAfterUnlock\\.replaced is read after the function released NilMapAfterUnlock\\.mu"
+}
+
+// NilMapOutlier has enough accesses with the lock to infer the guard.
+type NilMapOutlier struct {
+	mu       sync.Mutex
+	entries  map[string]int
+	replaced map[string]int
+}
+
+func NewNilMapOutlier() *NilMapOutlier {
+	return &NilMapOutlier{entries: map[string]int{}, replaced: map[string]int{}}
+}
+
+func (m *NilMapOutlier) Op1(k string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.entries[k] = 1
+	m.replaced = map[string]int{k: 1}
+}
+
+func (m *NilMapOutlier) Op2(k string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.entries[k] = 2
+	m.replaced = map[string]int{k: 2}
+}
+
+func (m *NilMapOutlier) Op3(k string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.entries[k] = 3
+	m.replaced = map[string]int{k: 3}
+}
+
+func (m *NilMapOutlier) Op4(k string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.entries[k] = 4
+	m.replaced = map[string]int{k: 4}
+}
+
+func (m *NilMapOutlier) Op5(k string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.entries[k] = 5
+	m.replaced = map[string]int{k: 5}
+}
+
+func (m *NilMapOutlier) Op6(k string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.entries[k] = 6
+	m.replaced = map[string]int{k: 6}
+}
+
+func (m *NilMapOutlier) Op7(k string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.entries, k)
+	m.replaced = map[string]int{k: 7}
+}
+
+// Safe: the methods change only the entries.
+func (m *NilMapOutlier) SafeNilCheck() bool {
+	return m.entries != nil
+}
+
+// Bad: a read of the entries races with their changes.
+func (m *NilMapOutlier) BadLen() int {
+	return len(m.entries) // want "field NilMapOutlier\\.entries is read without holding NilMapOutlier\\.mu"
+}
+
+// Bad: the methods assign the field.
+func (m *NilMapOutlier) BadReplacedNilCheck() bool {
+	return m.replaced != nil // want "field NilMapOutlier\\.replaced is read without holding NilMapOutlier\\.mu"
+}
+
 type localChanBox struct {
 	ch chan struct{}
 	v  int

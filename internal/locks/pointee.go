@@ -110,6 +110,30 @@ func (r *runner) onlyPointeeWrites(f *fieldStats) bool {
 	return hasPointee
 }
 
+// comparesMapWithNil reports whether a reads a map field only to compare it with
+// nil. A change of the entries of the map does not conflict with such a read:
+//
+//	if s.cache != nil {
+//		s.mu.Lock()
+//		s.cache[key] = value
+func comparesMapWithNil(a *access) bool {
+	load, ok := a.touch.At().(*ssa.UnOp)
+	if !ok || a.touch.Kind == accessWrite || load.Op != token.MUL || !engine.IsMap(load.Type()) {
+		return false
+	}
+	used := false
+	for _, ref := range *load.Referrers() {
+		if _, isDbg := ref.(*ssa.DebugRef); isDbg {
+			continue
+		}
+		used = true
+		if b, ok := ref.(*ssa.BinOp); !ok || !isNilComparison(b, load) {
+			return false
+		}
+	}
+	return used
+}
+
 func isNilComparison(b *ssa.BinOp, v ssa.Value) bool {
 	return (b.Op == token.EQL || b.Op == token.NEQ) &&
 		(b.X == v && engine.IsNilConst(b.Y) || b.Y == v && engine.IsNilConst(b.X))
