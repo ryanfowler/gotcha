@@ -318,20 +318,50 @@ func main() {
 	s.accounts["a"] = account{hash: []byte(os.Args[0])}
 	s.labels = append(s.labels, os.Args[0])
 	s.n = 1
-	for path, h := range map[string]http.HandlerFunc{
-		"/count": s.count, "/see": s.see, "/lazy": s.lazyInit, "/global": s.global, "/own": s.own,
-		"/locked": s.underLock, "/sem": s.underSem, "/slot": s.underSlot, "/setup": s.setUp, "/busy": s.underFlag,
-		"/once": s.underOnce, "/atomic": s.atomic, "/new": s.fresh, "/ignored": s.ignore,
-		"/hash": s.hash, "/copied": s.hashOfCopy, "/clipped": s.clipped, "/constant": s.constant,
-		"/visit": s.visit, "/found": s.visitFound, "/taken": s.visitTaken, "/nottaken": s.visitNotTaken, "/copy": s.changeCopy,
-		"/full": s.full, "/record": s.record, "/prepare": s.prepare, "/wait": s.wait, "/warm": s.warm,
-		"/debug": s.unlessDebug, "/empty": s.ifEmpty,
-		"/service": useService, "/config": useConfig, "/reset": useReset, "/page": page, "/same": same, "/panic": usePanic,
-		"/search": s.search, "/round": s.nextRound, "/lap": s.nextLap, "/run": s.startRun, "/check": s.checkRun, "/late": s.lateRun,
-		"/mixed": s.mixedFree, "/mixedlocked": s.mixedLocked,
-	} {
-		http.HandleFunc(path, h)
-	}
+	http.HandleFunc("/count", s.count)
+	http.HandleFunc("/see", s.see)
+	http.HandleFunc("/lazy", s.lazyInit)
+	http.HandleFunc("/global", s.global)
+	http.HandleFunc("/own", s.own)
+	http.HandleFunc("/locked", s.underLock)
+	http.HandleFunc("/sem", s.underSem)
+	http.HandleFunc("/slot", s.underSlot)
+	http.HandleFunc("/setup", s.setUp)
+	http.HandleFunc("/busy", s.underFlag)
+	http.HandleFunc("/once", s.underOnce)
+	http.HandleFunc("/atomic", s.atomic)
+	http.HandleFunc("/new", s.fresh)
+	http.HandleFunc("/ignored", s.ignore)
+	http.HandleFunc("/hash", s.hash)
+	http.HandleFunc("/copied", s.hashOfCopy)
+	http.HandleFunc("/clipped", s.clipped)
+	http.HandleFunc("/constant", s.constant)
+	http.HandleFunc("/visit", s.visit)
+	http.HandleFunc("/found", s.visitFound)
+	http.HandleFunc("/taken", s.visitTaken)
+	http.HandleFunc("/nottaken", s.visitNotTaken)
+	http.HandleFunc("/copy", s.changeCopy)
+	http.HandleFunc("/full", s.full)
+	http.HandleFunc("/record", s.record)
+	http.HandleFunc("/prepare", s.prepare)
+	http.HandleFunc("/wait", s.wait)
+	http.HandleFunc("/warm", s.warm)
+	http.HandleFunc("/debug", s.unlessDebug)
+	http.HandleFunc("/empty", s.ifEmpty)
+	http.HandleFunc("/service", useService)
+	http.HandleFunc("/config", useConfig)
+	http.HandleFunc("/reset", useReset)
+	http.HandleFunc("/page", page)
+	http.HandleFunc("/same", same)
+	http.HandleFunc("/panic", usePanic)
+	http.HandleFunc("/search", s.search)
+	http.HandleFunc("/round", s.nextRound)
+	http.HandleFunc("/lap", s.nextLap)
+	http.HandleFunc("/run", s.startRun)
+	http.HandleFunc("/check", s.checkRun)
+	http.HandleFunc("/late", s.lateRun)
+	http.HandleFunc("/mixed", s.mixedFree)
+	http.HandleFunc("/mixedlocked", s.mixedLocked)
 	s.state.SetHost()
 	go s.state.WarmUp()
 	addReplies()
@@ -805,7 +835,9 @@ func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 	})
 	rep := clitest.JSONReport(t, "--enable=request-race,lazy-init-race", "./...")
 	lazy := map[string]bool{"(*server).tryLate": true, "(*State).Lazy": true, "(*State).UseWarm": true, "useConfig": true, "useReset": true, "usePanic": true}
-	likely := map[string]bool{"(*server).tryLate": true, "(*server).addIdle": true, "(*server).sometimes": true, "page": true, "useReset": true, "usePanic": true, "(*State).Lazy": true, "(*State).UseWarm": true, "useConfig": true, "(*server).hash": true, "(account).sum": true, "(*server).visit": true, "(*server).visitFound": true, "(*user).miss": true}
+	likely := map[string]bool{"(*server).tryLate": true, "(*server).addIdle": true, "(*server).sometimes": true, "page": true, "useReset": true, "usePanic": true, "(*State).Lazy": true, "(*State).UseWarm": true, "useConfig": true, "(*server).hash": true, "(account).sum": true, "(*server).visit": true, "(*server).visitFound": true, "(*user).miss": true,
+		// Code that gotcha does not follow registers these handlers.
+		"(*server).free": true, "(*server).traced": true, "(*plugin).ServeHTTP": true}
 	want := map[string]string{ // the function to the consequence
 		"(*server).hash":        report.ConsequenceCorruption,
 		"(account).sum":         report.ConsequenceCorruption,
@@ -2151,6 +2183,8 @@ func another(v any) any { return reflect.New(reflect.TypeOf(v).Elem()).Interface
 `,
 		"global.": "\nvar global = newServer()\n",
 	}
+	// gotcha does not follow a handler through a list, and does not know that one call of a function is enough for a condition.
+	const inList = "Code that gotcha does not follow uses the function from main.go:20."
 	const twoServers = "The two runs start with the same object, although the program can make more than one object of this type."
 	for _, tc := range []struct {
 		name, code string
@@ -2162,11 +2196,11 @@ func another(v any) any { return reflect.New(reflect.TypeOf(v).Elem()).Interface
 		{name: "two complete servers", code: `for range 2 { mux := http.NewServeMux(); newServer().routes(mux); go http.ListenAndServe("localhost:0", mux) }`},
 		{name: "one handler of two servers", code: `for range 2 { http.HandleFunc("/both", newServer().both) }`},
 		{name: "one server in two functions", code: `sv := newServer(); go sv.loop(); mux := http.NewServeMux(); sv.routes(mux)`},
-		{name: "one branch for each server", code: `for _, write := range []bool{true, false} { newServer().one(write) }`, open: twoServers, short: true},
-		{name: "two conditions", code: `for _, a := range []bool{true, false} { newServer().and(a, true) }`, open: twoServers},
-		{name: "a case with two values", code: `for _, m := range []int{1, 3} { newServer().mode(m) }`, open: twoServers},
-		{name: "opposite conditions", code: `for _, write := range []bool{true, false} { newServer().twice(write) }`, open: twoServers},
-		{name: "a function literal in a branch", code: `for _, write := range []bool{true, false} { newServer().literal(write) }`, open: twoServers},
+		{name: "one branch for each server", code: `for _, write := range []bool{true, false} { newServer().one(write) }`, open: twoServers + " The argument write can be false at this time. The argument write can be true at this time.", short: true},
+		{name: "two conditions", code: `for _, a := range []bool{true, false} { newServer().and(a, true) }`, open: twoServers + " The argument a can be false at this time. The argument a can be true at this time."},
+		{name: "a case with two values", code: `for _, m := range []int{1, 3} { newServer().mode(m) }`, open: twoServers + " The condition at main.go:26 can be false at this time. The condition at main.go:26 can be true at this time."},
+		{name: "opposite conditions", code: `for _, write := range []bool{true, false} { newServer().twice(write) }`, open: twoServers + " The argument write can be false at this time. The argument write can be true at this time."},
+		{name: "a function literal in a branch", code: `for _, write := range []bool{true, false} { newServer().literal(write) }`, open: twoServers + " The argument write can be true at this time."},
 		{name: "a literal before a branch", code: `for i := range 2 { sv := newServer(); f := func() { http.HandleFunc("/set", sv.set) }; if i == 0 { f() } else { http.HandleFunc("/peek", sv.peek) } }`, open: twoServers},
 		{name: "two literals before a branch", code: `for i := range 2 { sv := newServer(); f := func() { http.HandleFunc("/set", sv.set) }; g := func() { http.HandleFunc("/peek", sv.peek) }; if i == 0 { f() } else { g() } }`, open: twoServers},
 		{name: "a literal with two calls", code: `for i := range 3 { sv := newServer(); f := func() { http.HandleFunc("/set", sv.set) }; if i == 0 { f() } else if i == 1 { defer f() } else { http.HandleFunc("/peek", sv.peek) } }`, open: twoServers},
@@ -2179,8 +2213,8 @@ func another(v any) any { return reflect.New(reflect.TypeOf(v).Elem()).Interface
 		{name: "a literal that runs", code: `sv := newServer(); func() { http.HandleFunc("/set", sv.set) }(); http.HandleFunc("/peek", sv.peek)`},
 		{name: "a converted handler before a branch", code: `for i := range 2 { sv := newServer(); h := http.HandlerFunc(sv.set); if i == 0 { http.Handle("/set", h) } else { http.HandleFunc("/peek", sv.peek) } }`, open: twoServers},
 		{name: "a variable with two handlers", code: `for i := range 2 { sv := newServer(); h := sv.set; if i == 0 { h = sv.peek }; http.HandleFunc("/x", h) }`, open: twoServers},
-		{name: "one handler of a list", code: `for i := range 2 { sv := newServer(); list := []http.HandlerFunc{sv.set, sv.peek}; http.HandleFunc("/x", list[i]) }`, open: twoServers},
-		{name: "a list of one server", code: `sv := newServer(); for _, h := range []http.HandlerFunc{sv.set, sv.peek} { http.Handle("/x", h) }`},
+		{name: "one handler of a list", code: `for i := range 2 { sv := newServer(); list := []http.HandlerFunc{sv.set, sv.peek}; http.HandleFunc("/x", list[i]) }`, open: twoServers + " " + inList},
+		{name: "a list of one server", code: `sv := newServer(); for _, h := range []http.HandlerFunc{sv.set, sv.peek} { http.Handle("/x", h) }`, open: inList},
 		{name: "converted handlers of each server", code: `for range 2 { sv := newServer(); http.Handle("/set", http.HandlerFunc(sv.set)); http.Handle("/peek", http.HandlerFunc(sv.peek)) }`},
 		{name: "only one call of a literal", code: `var once sync.Once; for i := range 2 { sv := newServer(); once.Do(func() { http.HandleFunc("/set", sv.set) }); if i == 1 { http.HandleFunc("/peek", sv.peek) } }`, open: twoServers},
 		{name: "only one call for one server", code: `var once sync.Once; sv := newServer(); once.Do(func() { http.HandleFunc("/set", sv.set) }); http.HandleFunc("/peek", sv.peek)`},

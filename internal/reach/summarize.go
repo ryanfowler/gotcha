@@ -155,7 +155,7 @@ type summarizer struct {
 	entered  map[string][]entry                 // Entries by function; see enter
 	starting map[*ssa.Function]bool             // the results of starts
 	leaves   map[*ssa.Function]bool             // the functions with a call for which call.Leaves is true
-	noted    []ssa.Instruction                  // see note
+	noted    []noted                            // see note
 	branches map[*ssa.Function]map[*ssa.If]bool // the if statements that sidesOf names
 	signals  *engine.Signals
 	names    names
@@ -163,15 +163,12 @@ type summarizer struct {
 }
 
 // note returns the number of instr for call.at and entry.at.
-func (s *summarizer) note(instr ssa.Instruction) int {
-	s.noted = append(s.noted, instr)
-	return len(s.noted)
-}
+func (s *summarizer) note(instr ssa.Instruction) int { return s.notePlace(noted{instr: instr}) }
 
 // doubtOf returns the doubt about a run that makes one of the calls with the numbers at. found is false if no run does.
 func (s *summarizer) doubtOf(at []int, ask func(ssa.Instruction) (string, bool)) (doubt string, found bool) {
 	for _, number := range at {
-		text, runs := ask(s.noted[number-1])
+		text, runs := s.placeOf(number, ask)
 		if found = found || runs; runs && text == "" {
 			return "", true
 		}
@@ -200,7 +197,7 @@ func IsOpen(assumption string) bool { return strings.HasPrefix(assumption, openD
 func (s *summarizer) markDoubts(relevant map[string]bool) {
 	for i := range s.Calls {
 		if c := &s.Calls[i]; c.at != 0 && (c.Callee == "" || relevant[c.Callee]) {
-			c.Doubt, _ = s.possibleDoubt(s.noted[c.at-1])
+			c.Doubt, _ = s.placeOf(c.at, s.possibleDoubt)
 			c.Open = c.Doubt != ""
 		}
 	}
@@ -232,12 +229,12 @@ func (s *summarizer) decideDoubts(asked map[string]bool) bool {
 	}
 	for i := range s.Calls {
 		if c := &s.Calls[i]; isAsked(c.Doubt, &c.Open) {
-			doubt, found := s.outcomes.ShortDoubtAt(s.noted[c.at-1])
+			doubt, found := s.placeOf(c.at, s.outcomes.ShortDoubtAt)
 			c.Doubt, c.Dead = doubt, !found
 		}
 	}
 	s.Entries = slices.DeleteFunc(s.Entries, func(e entry) bool {
-		if !e.Loop && !e.Event && !e.placed || !e.Open || !asked[e.Doubt] {
+		if !e.Open || !asked[e.Doubt] {
 			return false
 		}
 		_, found := s.doubtOf(e.at, s.outcomes.ShortDoubtAt)
@@ -246,10 +243,7 @@ func (s *summarizer) decideDoubts(asked map[string]bool) bool {
 	})
 	for i := range s.Entries {
 		if e := &s.Entries[i]; isAsked(e.Doubt, &e.Open) {
-			// A doubt is about each call of the function that registers a handler. One call that registers the handler is enough.
-			if e.Doubt = ""; !e.placed {
-				e.Doubt, _ = s.doubtOf(e.at, s.outcomes.ShortDoubtAt)
-			}
+			e.Doubt, _ = s.doubtOf(e.at, s.outcomes.ShortDoubtAt)
 		}
 	}
 	for i := range s.Data {
@@ -278,7 +272,6 @@ func (s *summarizer) enter(e entry) {
 		return o.In == e.In && o.Sides == e.Sides && o.Loop == e.Loop && o.Event == e.Event && o.Again == e.Again && o.InTurn == e.InTurn && o.Locked == e.Locked && slices.Equal(o.Through, e.Through) && slices.Equal(o.Within, e.Within) && slices.Equal(o.Frame, e.Frame)
 	}); i >= 0 {
 		known := &s.Entries[s.entered[e.Func][i].index]
-		known.placed = known.placed && e.placed
 		if len(known.at) > 0 {
 			known.at = append(known.at, e.at...)
 		}
@@ -341,7 +334,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 				}
 			}
 			if site, ok := instr.(ssa.CallInstruction); ok {
-				s.service(id, site.Common())
+				s.service(id, site)
 			}
 			if store, ok := instr.(*ssa.Store); ok {
 				s.connection(store)
@@ -759,15 +752,8 @@ func (s *summarizer) box(in string, box *ssa.MakeInterface) {
 	if handler := s.record(t); handler != "" && !fromIO(box.Type()) && !onlyPrinted(box) {
 		e := entry{Func: handler, Frame: []root{{Type: typeName(t), Of: s.names.value(box.X, launchOfUse(box))}}, In: in, Sides: s.sidesOf(box), Tests: s.prog.TestsBefore(box)}
 		s.follow(&e, box.X, box)
-		s.place(&e, box)
+		e.at = s.noteGift(box.X, box)
 		s.enter(e)
-	}
-}
-
-// place records that a run must get to instr, which gives the handler of e to a server, if no call of the handler is known.
-func (s *summarizer) place(e *entry, instr ssa.Instruction) {
-	if len(e.at) == 0 {
-		e.at, e.placed = []int{s.note(instr)}, true
 	}
 }
 
@@ -850,7 +836,7 @@ func (s *summarizer) value(in string, v ssa.Value, instr ssa.Instruction) {
 	}
 	e := entry{Func: claim.FuncID(target), In: in, Sides: s.sidesOf(instr), Tests: s.prog.TestsBefore(instr)}
 	s.follow(&e, v, instr)
-	s.place(&e, instr)
+	e.at = s.noteGift(v, instr)
 	if target.Parent() != nil {
 		for _, p := range engine.Frame(target).Params {
 			e.Frame = append(e.Frame, root{Type: typeName(p.Type()), Of: s.names.value(p, launchOfUse(instr))})
@@ -996,7 +982,8 @@ func (s *summarizer) hide(fi *lockset.FuncInfo) {
 
 // service records the methods of a gRPC service: RegisterStoreServer(s, impl)
 // registers each method that the interface StoreServer has.
-func (s *summarizer) service(in string, c *ssa.CallCommon) {
+func (s *summarizer) service(in string, call ssa.CallInstruction) {
+	c := call.Common()
 	callee := c.StaticCallee()
 	if callee == nil || callee.Signature.Recv() != nil || callee.Signature.Params().Len() != 2 || len(c.Args) != 2 ||
 		!strings.HasPrefix(callee.Name(), "Register") || !strings.HasSuffix(callee.Name(), "Server") ||
@@ -1015,7 +1002,7 @@ func (s *summarizer) service(in string, c *ssa.CallCommon) {
 	for i := range iface.NumMethods() {
 		sel := s.pkg.Prog.MethodSets.MethodSet(box.X.Type()).Lookup(iface.Method(i).Pkg(), iface.Method(i).Name())
 		if sel != nil && len(sel.Index()) == 1 && ast.IsExported(sel.Obj().Name()) {
-			s.enter(entry{Func: s.methodID(sel.Obj().(*types.Func)), Frame: []root{{Type: typeName(box.X.Type()), Of: s.names.value(box.X, launchOfUse(box))}}, In: in, Sides: s.sidesOf(box), Tests: s.prog.TestsBefore(box)})
+			s.enter(entry{Func: s.methodID(sel.Obj().(*types.Func)), Frame: []root{{Type: typeName(box.X.Type()), Of: s.names.value(box.X, launchOfUse(box))}}, In: in, Sides: s.sidesOf(call), Tests: s.prog.TestsBefore(call), at: []int{s.note(call)}})
 		}
 	}
 }

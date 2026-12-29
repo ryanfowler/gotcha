@@ -36,7 +36,7 @@ func newWrappers(res *lockset.Result) wrappers {
 // follow adds to the entry e what the code between the server and the handler v does, for the use of v in instr. Locked is true if the use
 // leads only to calls of v with a lock held. The code of other packages can also hold a lock: Through names their functions that get v, or
 // a handler that such a function makes of v. Within names the functions of the package that get v or call it, and the methods of interfaces
-// that get it: gates tells whether they possibly hold a lock. The known calls of v decide if e has a doubt; see entry.at.
+// that get it: gates tells whether they possibly hold a lock.
 func (s *summarizer) follow(e *entry, v ssa.Value, instr ssa.Instruction) {
 	f := &follower{wrappers: s.wrappers, seen: make(map[place]bool), contents: make(map[*ssa.FieldAddr]*contents)}
 	e.Locked = f.use(place{v: v}, instr) && len(f.calls) > 0
@@ -45,9 +45,6 @@ func (s *summarizer) follow(e *entry, v ssa.Value, instr ssa.Instruction) {
 		for _, site := range f.gets {
 			s.known[site] = true
 		}
-	}
-	for _, call := range f.calls {
-		e.at = append(e.at, s.note(call))
 	}
 }
 

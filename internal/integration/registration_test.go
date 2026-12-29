@@ -1,6 +1,8 @@
 package integration
 
 import (
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/clitest"
@@ -94,13 +96,157 @@ func main() {
 	})
 	want := map[string]bool{"(*server).inBoth": true, "(*server).byOpen": true, "(*server).bySetting": true,
 		"(*server).turnOn": true, "(*server).turnOff": true, "(*server).inList": true, "(*server).bySecond": true}
+	// gotcha does not know that one of the calls of a function is enough for a condition about its parameter.
+	likely := map[string]bool{"(*server).turnOn": true, "(*server).turnOff": true, "(*server).inList": true, "(*server).bySecond": true}
 	for _, f := range clitest.JSONReportIn(t, dir, "--enable=request-race", "./...").Findings {
-		if !want[f.Symbol] || f.Confidence != report.ConfidenceProven {
+		if !want[f.Symbol] || likely[f.Symbol] != (f.Confidence == report.ConfidenceLikely) {
 			t.Errorf("%s is %s: %s", f.Symbol, f.Confidence, f.Assumptions)
 		}
 		delete(want, f.Symbol)
 	}
 	for symbol := range want {
 		t.Errorf("no finding for %s", symbol)
+	}
+}
+
+// TestPlaceOfRegistration tests the ways of a handler to a server. A run must get to the place that gives the handler to the server, and
+// not only to the place that names the handler.
+func TestPlaceOfRegistration(t *testing.T) {
+	t.Parallel()
+	forms := map[string]string{
+		"early":    `h := http.HandlerFunc(s.get); if COND { http.Handle("/", h) }`,
+		"object":   `var h http.Handler = s; if COND { http.Handle("/", h) }`,
+		"wrapped":  `if COND { http.HandleFunc("/", wrap(s.get)) }`,
+		"stripped": `h := http.StripPrefix("/a", http.HandlerFunc(s.get)); if COND { http.Handle("/", h) }`,
+		"table":    `t := map[string]http.HandlerFunc{"/": s.get}; if COND { for p, h := range t { http.HandleFunc(p, h) } }`,
+		"list":     `var t []route; t = append(t, route{"/", s.get}); if COND { for _, r := range t { http.HandleFunc(r.path, r.h) } }`,
+		"field":    `o := &pair{s.get, s.idle}; o.add(COND)`,
+		"captured": `h := http.HandlerFunc(s.get); add := func() { if COND { http.Handle("/", h) } }; add()`,
+		"argument": `add(s.get, COND)`,
+		"result":   `h := s.handler(); if COND { http.Handle("/", h) }`,
+		"results":  `h, err := s.checked(); if err == nil && COND { http.Handle("/", h) }`,
+		"queue":    `var h queue.Handler = s; if COND { q := &queue.Server{Handler: h, Lines: bufio.NewScanner(os.Stdin)}; q.Run() }`,
+	}
+	functions := map[string]string{
+		"result": `
+func (s *server) handler() http.Handler { return http.HandlerFunc(s.get) }
+`,
+		"results": `
+func (s *server) checked() (http.Handler, error) {
+	_, err := os.Stat("config")
+	return http.HandlerFunc(s.get), err
+}
+`,
+	}
+	conditions := map[string]string{"off": "debug", "on": `os.Getenv("SETTING") != ""`, "unknown": "limit.Reached(len(os.Args))"}
+	files := map[string]string{
+		"limit/limit.go": `package limit
+
+// Reached is false for each n, but the search does not know this.
+func Reached(n int) bool {
+	sum := 0
+	for i := range n {
+		sum += i * i
+	}
+	return sum < 0
+}
+`,
+	}
+	for form, code := range forms {
+		for name, condition := range conditions {
+			files[form+name+"/main.go"] = `package main
+
+import (
+	"bufio"
+	"net/http"
+	"os"
+
+	"example.com/demo/limit"
+	"example.com/demo/queue"
+)
+
+const debug = false
+
+var (
+	_ = limit.Reached
+	_ queue.Server
+	_ bufio.Scanner
+	_ = os.Args
+)
+
+type server struct{ n int }
+
+func (s *server) get(w http.ResponseWriter, r *http.Request)       { s.n++ }
+func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.n++ }
+func (s *server) Handle(line string)                               { s.n++ }
+func (s *server) idle(w http.ResponseWriter, r *http.Request)      {}
+
+func wrap(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { next(w, r) }
+}
+
+type route struct {
+	path string
+	h    http.HandlerFunc
+}
+` + functions[form] + `
+
+type pair struct{ get, idle http.HandlerFunc }
+
+func (p *pair) add(on bool) {
+	http.HandleFunc("/idle", p.idle)
+	if on {
+		http.HandleFunc("/", p.get)
+	}
+}
+
+func add(h http.HandlerFunc, on bool) {
+	if on {
+		http.HandleFunc("/", h)
+	}
+}
+
+func main() {
+	s := &server{}
+	` + strings.ReplaceAll(code, "COND", condition) + `
+	http.ListenAndServe(":80", nil)
+}
+`
+		}
+	}
+	files["queue/queue.go"] = `package queue
+
+import "bufio"
+
+type Handler interface{ Handle(line string) }
+
+type Server struct {
+	Handler Handler
+	Lines   *bufio.Scanner
+}
+
+func (s *Server) Run() {
+	for s.Lines.Scan() {
+		go s.Handler.Handle(s.Lines.Text())
+	}
+}
+`
+	found := make(map[string]string)
+	for _, f := range clitest.JSONReportIn(t, clitest.WriteModule(t, files), "--enable=request-race", "./...").Findings {
+		if f.Rule == report.RuleRequestRace {
+			found[filepath.Base(filepath.Dir(f.File))] = string(f.Confidence)
+		}
+	}
+	direct := map[string]bool{"early": true, "object": true, "stripped": true, "queue": true}
+	for form := range forms {
+		for name, want := range map[string]string{"off": "", "on": string(report.ConfidenceProven), "unknown": string(report.ConfidenceLikely)} {
+			got := found[form+name]
+			if !direct[form] && got == string(report.ConfidenceLikely) {
+				continue // gotcha does not follow the handler
+			}
+			if got != want {
+				t.Errorf("%s with the condition %q is %q, want %q", form, conditions[name], got, want)
+			}
+		}
 	}
 }

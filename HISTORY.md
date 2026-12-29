@@ -2234,6 +2234,34 @@ number, and the code used it as an index. Now each such place has a number.
 - Without the call, nothing stopped, but the finding had no assumption about the place. Thus a finding for a store behind a condition could be
   a false proof. Now it names the place, unless each run gets there.
 
+## The place that gives a handler to a server
+
+A finding about two requests was `proven` although no run registers the handler. Small complete programs with a condition that is always false
+show it for a gRPC service, and for each kind of handler if the code converts it before the condition:
+
+```go
+h := http.HandlerFunc(s.get)
+if debug {
+	http.Handle("/", h)
+}
+```
+
+gotcha took the place of the conversion, but a conversion gives nothing to a server. Now it follows the result of the conversion to its
+direct uses. A call of a different package, or a store in a field of a different package, is the place, and a run must get there. Each
+other use gives an assumption, because gotcha does not follow the handler: a table, a function literal, a field, a result, or a function of
+the package.
+
+- If gotcha cannot decide a condition before the registration, the finding is `likely` and names the condition. Before, `net/http` handlers had
+  no such assumption. If a condition in the run of the handler is not clear, the finding names only this one, because it tells more.
+- A correct proof becomes `likely` if the program registers the handler from a table, or if only some calls of a function register it, as in
+  `for _, on := range []bool{true, false} { s.register(on) }`.
+- In 25 projects with all rules, each of the 89 proofs stays, and no finding is lost or new. 5 `likely` findings have one more assumption. No
+  project shows the wrong proof: only the small programs do.
+- Rejected: a search that follows the handler through all these forms, and accepts one call of a function. It needs about 370 more lines, and
+  it keeps no proof in the 25 projects.
+- Known gaps: the finding is still `proven` if no server gets the router of the handler, if the server never starts, or if the registration is
+  in a function literal that no run calls.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this
