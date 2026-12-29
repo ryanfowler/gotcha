@@ -483,6 +483,9 @@ func (c *checker) racesWithStarter(s *summary, g spawn, x, y access) silence {
 	if !c.entersWithoutStarter(s, g, x, relevant(y.release, x), y, after) {
 		return silentWait
 	}
+	if c.waitsOnEachRun(g, x, y.at) {
+		return silentJoin
+	}
 	return racy
 }
 
@@ -905,7 +908,11 @@ func (c *checker) racesWithOther(s *summary, g spawn, x access, h spawn, y acces
 	if !c.entersWithoutHearing(s, h, y, relevant(x.release, y), g) || !c.entersWithoutHearing(s, g, x, relevant(y.release, x), h) {
 		return silentWait
 	}
-	return c.startsAtOnce(s, g, x, h, y, same, c.hearing(s, g))
+	result := c.startsAtOnce(s, g, x, h, y, same, c.hearing(s, g))
+	if result == racy && c.waitsOnEachRun(g, x, h.at) {
+		return silentJoin
+	}
+	return result
 }
 
 // startsAtOnce is the part of racesWithOther about the starts of the two goroutines. The waits that are deaf to the speaker of deaf do not
