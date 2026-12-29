@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/outcome"
@@ -60,15 +61,24 @@ func CheckFlushes(c *inspect.Checker) {
 			return
 		}
 		if w.buffer == nil {
-			if !w.isEnded() && w.writesLast(c.Outcomes()) {
-				reportNeverEnded(c, fn, w)
+			if !w.isEnded() {
+				if has, sure := w.writesLast(c.Outcomes()); has {
+					confirmIf(sure, reportNeverEnded(c, fn, w))
+				}
 			}
 		} else if !w.boundary || w.deferred != nil {
-			if read := w.earlyRead(c.Outcomes()); read != nil {
-				reportEarlyRead(c, fn, w, read)
+			if read, sure := w.earlyRead(c.Outcomes()); read != nil {
+				confirmIf(sure, reportEarlyRead(c, fn, w, read))
 			}
 		}
 	})
+}
+
+// confirmIf settles the finding f if a run surely has the defect. f can be nil.
+func confirmIf(sure bool, f *claim.Finding) {
+	if sure && f != nil {
+		f.Confirm()
+	}
 }
 
 // bufferedWriterOf returns the writer that instr makes.
@@ -305,8 +315,8 @@ func isWriterOnly(t types.Type) bool {
 }
 
 // earlyRead returns an instruction that reads the buffer after a write, and before each call
-// that gives it the last part of the data. It returns nil if there is none.
-func (w *bufferedWriter) earlyRead(outcomes *outcome.Results) ssa.Instruction {
+// that gives it the last part of the data. It returns nil if there is none. sure is true if a run surely does this.
+func (w *bufferedWriter) earlyRead(outcomes *outcome.Results) (read ssa.Instruction, sure bool) {
 	of := engine.Origin(w.buffer)
 	stop := func(cur ssa.Instruction) bool {
 		return cur == w.made || slices.Contains(w.ends, cur)
@@ -316,14 +326,21 @@ func (w *bufferedWriter) earlyRead(outcomes *outcome.Results) ssa.Instruction {
 			if !w.reads(instr, of) || !engine.Dominates(w.made, instr) {
 				continue
 			}
-			if slices.ContainsFunc(w.writes, func(write ssa.Instruction) bool {
-				return engine.Reaches(write, instr, stop, nil) && outcomes.HasRun(write, []ssa.Instruction{instr}, stop, nil)
-			}) {
-				return instr
+			for _, write := range w.writes {
+				if !engine.Reaches(write, instr, stop, nil) {
+					continue
+				}
+				ends := []ssa.Instruction{instr}
+				if outcomes.GetsToOne(write, ends, stop) {
+					return instr, true
+				}
+				if read == nil && outcomes.HasRun(write, ends, stop, nil) {
+					read = instr
+				}
 			}
 		}
 	}
-	return nil
+	return read, false
 }
 
 // reads reports whether an instruction reads all of the buffer, or gives it to the caller. The
@@ -352,21 +369,28 @@ func (w *bufferedWriter) reads(instr ssa.Instruction, buffer ssa.Value) bool {
 	return false
 }
 
-// writesLast reports whether the function can return after a write. If the writes are in a loop without an end, each part
-// of the data leaves the writer when more data comes.
-func (w *bufferedWriter) writesLast(outcomes *outcome.Results) bool {
-	return slices.ContainsFunc(w.writes, func(write ssa.Instruction) bool {
-		return engine.AnyInstr(write.Parent(), func(instr ssa.Instruction) bool {
-			_, returns := instr.(*ssa.Return)
-			return returns && instr.Block() != write.Parent().Recover && engine.Reaches(write, instr, inspect.Never, nil) &&
-				outcomes.HasRun(write, []ssa.Instruction{instr}, inspect.Never, nil)
+// writesLast reports whether the function can return after a write, and whether a run surely does this. If the writes are in a loop without
+// an end, each part of the data leaves the writer when more data comes.
+func (w *bufferedWriter) writesLast(outcomes *outcome.Results) (has, sure bool) {
+	for _, write := range w.writes {
+		var ends []ssa.Instruction
+		engine.AnyInstr(write.Parent(), func(instr ssa.Instruction) bool {
+			if _, ok := instr.(*ssa.Return); ok && instr.Block() != write.Parent().Recover && engine.Reaches(write, instr, inspect.Never, nil) {
+				ends = append(ends, instr)
+			}
+			return false
 		})
-	})
+		if len(ends) > 0 && outcomes.GetsToOne(write, ends, inspect.Never) {
+			return true, true
+		}
+		has = has || len(ends) > 0 && outcomes.HasRun(write, ends, inspect.Never, nil)
+	}
+	return has, false
 }
 
-func reportNeverEnded(c *inspect.Checker, fn *ssa.Function, w *bufferedWriter) {
+func reportNeverEnded(c *inspect.Checker, fn *ssa.Function, w *bufferedWriter) *claim.Finding {
 	writer := engine.CalleeOf(&w.made.Call)
-	c.Emit(fn, report.RuleUnflushedWriter, w.made.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+	return c.Emit(fn, report.RuleUnflushedWriter, w.made.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"no code ends a writer that keeps a part of the data",
 		fmt.Sprintf("the writer of %s.%s keeps the last part of the data, and no code calls %s, so this part is lost", writer.Pkg().Name(), writer.Name(), endOf(writer)),
 		[]report.Evidence{
@@ -384,7 +408,7 @@ func endOf(maker *types.Func) string {
 	return "Close"
 }
 
-func reportEarlyRead(c *inspect.Checker, fn *ssa.Function, w *bufferedWriter, read ssa.Instruction) {
+func reportEarlyRead(c *inspect.Checker, fn *ssa.Function, w *bufferedWriter, read ssa.Instruction) *claim.Finding {
 	writer := engine.CalleeOf(&w.made.Call)
 	end := endOf(writer)
 	when := fmt.Sprintf("the code does not call %s", end)
@@ -395,7 +419,7 @@ func reportEarlyRead(c *inspect.Checker, fn *ssa.Function, w *bufferedWriter, re
 	} else if slices.ContainsFunc(w.ends, func(e ssa.Instruction) bool { return engine.MayPrecede(e, read, w.made) }) {
 		when = fmt.Sprintf("the code does not call %s after every write", end)
 	}
-	c.Emit(fn, report.RuleUnflushedWriter, read.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+	return c.Emit(fn, report.RuleUnflushedWriter, read.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the code reads a buffer before it has all the data",
 		fmt.Sprintf("the writer of %s.%s still keeps the last part of the data, because %s; call %s before this statement", writer.Pkg().Name(), writer.Name(), when, end),
 		append(evidence, report.Evidence{Pos: read.Pos(), Label: "the function reads the buffer here", Kind: report.StepConflict}))

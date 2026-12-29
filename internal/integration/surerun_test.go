@@ -1,0 +1,156 @@
+package integration
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/clitest"
+)
+
+// sureRuns has functions with a defect that needs data from outside of the program. The comment tells the confidence of the finding.
+const sureRuns = `package demo
+
+import (
+	"bufio"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+func FetchLate(url string) (*http.Response, error) { // proven
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	return http.DefaultClient.Do(req)
+}
+
+func fetchWith(client interface {
+	Do(*http.Request) (*http.Response, error)
+}, url string) (*http.Response, error) { // likely
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	return client.Do(req)
+}
+
+func fetch(url string) (*http.Response, error) { // proven
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	return http.DefaultClient.Do(req)
+}
+
+func Read(url string) ([]byte, error) {
+	resp, err := fetch(url)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	return io.ReadAll(resp.Body)
+}
+
+func ReadLate(url string) ([]byte, error) { // proven
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	return io.ReadAll(resp.Body)
+}
+
+func Compress(data []byte) []byte { // proven
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	defer w.Close()
+	w.Write(data)
+	return buf.Bytes()
+}
+
+func Save(f *os.File, text string) error { // proven
+	_, err := bufio.NewWriter(f).WriteString(text)
+	return err
+}
+
+func Walk(dir string) (dirs int, err error) { // proven
+	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if d.IsDir() {
+			dirs++
+		}
+		return nil
+	})
+	return dirs, err
+}
+
+func walk(dir string) (dirs int, err error) { // likely
+	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if d.IsDir() {
+			dirs++
+		}
+		return nil
+	})
+	return dirs, err
+}
+
+func WalkHere() (int, error) { return walk(".") }
+`
+
+// TestSureRuns checks the findings for which the server, the size of the data, or the caller selects the run with the defect.
+func TestSureRuns(t *testing.T) {
+	t.Parallel()
+	compareConfidence(t, sureRuns, "use-after-cancel,unflushed-writer,unchecked-walk-error")
+}
+
+// compareConfidence compares the findings of the rules in source with the comments of the functions, such as "// proven".
+func compareConfidence(t *testing.T, source, rules string) {
+	t.Helper()
+	dir := clitest.WriteModule(t, map[string]string{"demo.go": source})
+	report := clitest.JSONReportIn(t, dir, "--enable="+rules, ".")
+	lines := strings.Split(source, "\n")
+	want := make(map[string]string)
+	name := ""
+	for _, line := range lines {
+		if after, ok := strings.CutPrefix(line, "func "); ok {
+			name, _, _ = strings.Cut(after, "(")
+		}
+		if _, confidence, ok := strings.Cut(line, " { // "); ok {
+			want[name] = confidence
+		}
+	}
+	for _, f := range report.Findings {
+		name := ""
+		for _, line := range lines[:f.Line] {
+			if after, ok := strings.CutPrefix(line, "func "); ok {
+				name, _, _ = strings.Cut(after, "(")
+			}
+		}
+		if f.Confidence != want[name] {
+			t.Errorf("%s: %s with %q, want %q", name, f.Confidence, f.Assumptions, want[name])
+		}
+		delete(want, name)
+	}
+	for name := range want {
+		t.Errorf("%s has no finding", name)
+	}
+}

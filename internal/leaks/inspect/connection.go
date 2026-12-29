@@ -45,6 +45,12 @@ func (c *Checker) inspectConnection(a *Acquisition, forCallers bool) (conn conne
 	return conn, known
 }
 
+// GetsBody reports whether the code shows that the HTTP response of a comes over the network, and can have a body.
+func (c *Checker) GetsBody(a Acquisition) bool {
+	a.Assumes = nil
+	return c.InspectConnection(&a) && !slices.Contains(a.Assumes, doubtClient) && !slices.Contains(a.Assumes, doubtMethod)
+}
+
 // connection is what the code shows about the connection of a response.
 type connection struct {
 	doubts  []string  // see InspectConnection; without the doubts about request and context
@@ -196,7 +202,7 @@ func (c *Checker) inspectRequestContext(a *Acquisition, ctx ssa.Value, setsCance
 	case endsAfterLoop:
 		a.Assumes = append(a.Assumes, doubtLoop)
 	case possiblyEnds:
-		if a.given == nil || !c.givesOutside(a.given) { // else a caller can give context.Background()
+		if a.given == nil || !c.GivesOutside(a.given) { // else a caller can give context.Background()
 			a.Assumes = append(a.Assumes, doubtContext)
 		}
 	}
@@ -213,7 +219,7 @@ func (c *Checker) canGetBody(method ssa.Value, user ssa.Instruction, depth int) 
 		return false
 	}
 	calls, _ := c.Prog.CallsOf(p.Parent())
-	return c.givesOutside(p) || slices.ContainsFunc(calls, func(call ssa.CallInstruction) bool {
+	return c.GivesOutside(p) || slices.ContainsFunc(calls, func(call ssa.CallInstruction) bool {
 		i, args := slices.Index(p.Parent().Params, p), call.Common().Args
 		return len(args) == len(p.Parent().Params) && c.canGetBody(args[i], call, depth+1)
 	})
@@ -230,9 +236,9 @@ func isExamined(p *ssa.Parameter, user ssa.Instruction) bool {
 	})
 }
 
-// givesOutside reports whether other packages can call the function of p, and thus give p each value. A method of an unexported type does not
+// GivesOutside reports whether other packages can call the function of p, and thus give p each value. A method of an unexported type does not
 // count: the package possibly gives no object of the type to other packages.
-func (c *Checker) givesOutside(p *ssa.Parameter) bool {
+func (c *Checker) GivesOutside(p *ssa.Parameter) bool {
 	obj, ok := p.Parent().Object().(*types.Func)
 	if !ok || !obj.Exported() || c.Pass.Pkg.Name() == "main" {
 		return false

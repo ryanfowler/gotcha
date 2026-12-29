@@ -46,8 +46,11 @@ func CheckWalkErrors(c *inspect.Checker) {
 		f := reportWalkError(c, literal, call, engine.CalleeOf(&call.Call).Name(), use.Pos())
 		// Walk gives no information for each file that it cannot examine, and not only for the top directory: another program
 		// can remove a file, and a directory can let a user read the names but not the files. Thus it is not important if the
-		// top directory exists. WalkDir examines only the top directory itself, and package afero has file systems of all kinds.
-		if f != nil && name == "path/filepath.Walk" && visit.alwaysUses(c, use) {
+		// top directory exists. WalkDir examines only the top directory itself, so another package must select it. Package afero has
+		// file systems of all kinds.
+		dir, isGiven := engine.Origin(call.Call.Args[top]).(*ssa.Parameter)
+		canFail := name == "path/filepath.Walk" || name == "path/filepath.WalkDir" && isGiven && c.GivesOutside(dir)
+		if f != nil && canFail && visit.alwaysUses(c, use) {
 			confirmPanic(c, f, call)
 		}
 	})
