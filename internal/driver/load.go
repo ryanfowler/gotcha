@@ -1,9 +1,11 @@
 package driver
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +13,8 @@ import (
 	"unicode"
 
 	"golang.org/x/tools/go/packages"
+
+	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // loaded holds the packages that the patterns of a run name. They have no syntax
@@ -18,7 +22,7 @@ import (
 type loaded struct {
 	all  []*packages.Package
 	good []*packages.Package // those that have no errors, also not in dependencies
-	bad  []string            // the identifiers of the others
+	bad  []report.MissingPackage
 }
 
 // normalTags returns the same text for all lists that have the same build tags.
@@ -63,10 +67,10 @@ func load(ctx context.Context, dir string, patterns []string, tests bool, tags s
 	all = slices.DeleteFunc(all, func(pkg *packages.Package) bool { return variants[pkg.ID] })
 
 	l := &loaded{all: all}
-	known := make(map[*packages.Package]bool)
+	known := make(map[*packages.Package]string)
 	for _, pkg := range all {
-		if hasErrors(pkg, known) {
-			l.bad = append(l.bad, pkg.ID)
+		if text := firstErrors(pkg, known); text != "" {
+			l.bad = append(l.bad, report.MissingPackage{Package: pkg.ID, Error: text})
 		} else {
 			l.good = append(l.good, pkg)
 		}
@@ -85,23 +89,23 @@ func importsOfModule(pkg *packages.Package) []string {
 	return paths
 }
 
-// hasErrors reports whether p or one of its dependencies has an error. The map
-// known holds the results of earlier calls.
-func hasErrors(p *packages.Package, known map[*packages.Package]bool) bool {
+// firstErrors returns the errors of p. If p has none, it returns those of the first
+// dependency that has errors, or "". The map known holds the results of earlier calls.
+func firstErrors(p *packages.Package, known map[*packages.Package]string) string {
 	if p == nil {
-		return false
+		return ""
 	}
-	bad, ok := known[p]
+	text, ok := known[p]
 	if ok {
-		return bad
+		return text
 	}
-	known[p] = false // for a cycle
-	bad = p.IllTyped || len(p.Errors) > 0
-	for _, imp := range p.Imports {
-		bad = bad || hasErrors(imp, known)
+	known[p] = "" // for a cycle
+	text = errorText(p.Errors)
+	for _, path := range slices.Sorted(maps.Keys(p.Imports)) {
+		text = cmp.Or(text, firstErrors(p.Imports[path], known))
 	}
-	known[p] = bad
-	return bad
+	known[p] = text
+	return text
 }
 
 // goListEnv returns the environment of the command go list. This command runs
@@ -147,17 +151,21 @@ func moduleHint(dir string) string {
 // loadErrors returns the first errors of the loaded packages and of
 // their dependencies, one on each line.
 func loadErrors(pkgs []*packages.Package) string {
+	var errs []packages.Error
+	packages.Visit(pkgs, nil, func(pkg *packages.Package) { errs = append(errs, pkg.Errors...) })
+	return errorText(errs)
+}
+
+func errorText(errs []packages.Error) string {
 	var msgs []string
-	packages.Visit(pkgs, nil, func(pkg *packages.Package) {
-		for _, e := range pkg.Errors {
-			// An error without a position has the position "-".
-			if e.Pos == "" || e.Pos == "-" {
-				msgs = append(msgs, e.Msg)
-			} else {
-				msgs = append(msgs, e.Error())
-			}
+	for _, e := range errs {
+		// An error without a position has the position "-".
+		if e.Pos == "" || e.Pos == "-" {
+			msgs = append(msgs, e.Msg)
+		} else {
+			msgs = append(msgs, e.Error())
 		}
-	})
+	}
 	const limit = 10
 	if len(msgs) > limit {
 		msgs = append(msgs[:limit], fmt.Sprintf("... and %d more errors", len(msgs)-limit))

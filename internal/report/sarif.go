@@ -19,6 +19,9 @@ type Report struct {
 	Findings     []Finding          `json:"findings"`
 	LockMatrices []LockMatrixReport `json:"lockMatrices,omitempty"`
 	Summary      Summary            `json:"summary"`
+	// Missing has the packages that the run could not analyze. If there are
+	// some, the report is not complete.
+	Missing []MissingPackage `json:"missingPackages,omitempty"`
 	// Root is the directory that relative paths refer to.
 	Root string `json:"root,omitempty"`
 	// Packages is the number of packages that the run analyzed. Only
@@ -27,6 +30,13 @@ type Report struct {
 	// Unsupported is the number of findings that the run left out because they have
 	// ConfidenceUnsupported. Only the run that made the report knows it.
 	Unsupported int `json:"-"`
+}
+
+// MissingPackage is a package that has no results because of an error, which
+// can also be in a dependency.
+type MissingPackage struct {
+	Package string `json:"package"` // as the go command names it, for example "p [p.test]"
+	Error   string `json:"error"`
 }
 
 // Summary counts the findings of a report.
@@ -83,6 +93,13 @@ func NewReport(findings []Finding, matrices []LockMatrixReport, root string) *Re
 	return r
 }
 
+// With returns a report of the same run with other findings and matrices.
+func (r *Report) With(findings []Finding, matrices []LockMatrixReport) *Report {
+	next := NewReport(findings, matrices, r.Root)
+	next.Missing, next.Packages, next.Unsupported = r.Missing, r.Packages, r.Unsupported
+	return next
+}
+
 // WriteJSON writes the report as indented JSON.
 func (r *Report) WriteJSON(w io.Writer) error {
 	enc := json.NewEncoder(w)
@@ -100,9 +117,18 @@ type (
 	}
 	sarifRun struct {
 		Tool               sarifTool                `json:"tool"`
+		Invocations        []sarifInvocation        `json:"invocations,omitempty"`
 		ColumnKind         string                   `json:"columnKind"`
 		OriginalURIBaseIDs map[string]sarifArtifact `json:"originalUriBaseIds,omitempty"`
 		Results            []sarifResult            `json:"results"`
+	}
+	sarifInvocation struct {
+		ExecutionSuccessful bool                `json:"executionSuccessful"`
+		Notifications       []sarifNotification `json:"toolExecutionNotifications"`
+	}
+	sarifNotification struct {
+		Level   string       `json:"level"`
+		Message sarifMessage `json:"message"`
 	}
 	sarifTool struct {
 		Driver sarifDriver `json:"driver"`
@@ -210,6 +236,8 @@ const (
 // Paths below the directory base are relative to it. A code host reads
 // relative paths from the root of the repository, so base is that root
 // when there is one.
+//
+// If packages are missing, the log says that the run failed, and names them.
 func (r *Report) WriteSARIF(w io.Writer, version, base string) error {
 	run := sarifRun{
 		Tool: sarifTool{Driver: sarifDriver{
@@ -223,6 +251,15 @@ func (r *Report) WriteSARIF(w io.Writer, version, base string) error {
 	sources := make(sourceColumns)
 	if base != "" {
 		run.OriginalURIBaseIDs = map[string]sarifArtifact{srcRoot: {URI: tty.FileURL(base) + "/"}}
+	}
+	if len(r.Missing) > 0 {
+		// SARIF defines that a run with a notification of the level "error" failed, and that its results are possibly not complete.
+		failed := sarifInvocation{ExecutionSuccessful: false}
+		for _, m := range r.Missing {
+			text := "gotcha did not analyze the package " + m.Package + ": " + m.Error
+			failed.Notifications = append(failed.Notifications, sarifNotification{Level: "error", Message: sarifMessage{text}})
+		}
+		run.Invocations = []sarifInvocation{failed}
 	}
 	for _, rule := range Rules {
 		run.Tool.Driver.Rules = append(run.Tool.Driver.Rules, sarifRule{

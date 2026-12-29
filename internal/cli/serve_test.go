@@ -152,6 +152,9 @@ func TestServe(t *testing.T) {
 			if len(rep.Findings) != want {
 				t.Errorf("got %d findings, want %d", len(rep.Findings), want)
 			}
+			if missing := len(rep.Missing) == 2; missing != (name == "with broken packages") {
+				t.Errorf("missing packages %q", rep.Missing)
+			}
 			// The source of the first finding is available.
 			res, err = http.Get(addr + "/api/source?line=" + "22" + "&file=demo.go")
 			if err != nil {
