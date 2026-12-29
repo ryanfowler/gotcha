@@ -2407,8 +2407,9 @@ The method was written before the first run of gotcha:
 - gotcha ran on the code before and after the correction. A bug is found only if a finding describes this defect at this place. No such
   finding stays after the correction.
 
-The 50 misses of the development half: for 20 there is no rule, in 11 a rule is silent, 7 are in code that gotcha does not follow, and 12
-need knowledge that is not in the project. Most reasons have only one bug.
+The 50 misses of the development half in the first run: for 20 there is no rule, in 11 a rule is silent, 7 are in code that gotcha does not
+follow, and 12 need knowledge that is not in the project. Most reasons have only one bug. After this run, `stale-error-check` learned to
+report a check of an older error (#577), which finds one of the 11.
 
 The limits:
 
@@ -2466,3 +2467,17 @@ section is in gotcha.
 - A test that gotcha writes from fixed rules, to confirm a race with the race detector: it confirms 13 of 49 races, but it also reports 5
   of 16 findings that we judged wrong. The test itself makes the calls at the same time, so a report does not show that a real program does
   this. Only 5 of the 49 reports show a real run, and `go test -race` shows the same 5 without gotcha.
+- A lock that the function of a `sync.Once` takes while the caller of `Do` holds it, as a finding of `self-deadlock` (about 150 lines, #575,
+  branch `once-self-deadlock`): no finding in 25 projects. It finds one bug of `missedbugs.json`, but only with a replacement for a private
+  module, and only because the caller makes a new `sync.Once`. The design came from this bug.
+- `missing-unlock` for an embedded lock in an unexported type, if an exported method returns with the lock held (about 180 lines, #576, branch
+  `embedded-missing-unlock`): it finds one more bug of the development half (go-micro) and nothing in 25 projects. The rule must know that
+  no other package can release the lock, and there are many ways to give out a lock: an exported name, field, or signature, also through an
+  alias; an embedding type; a conversion to a type with the same fields; an interface with `Unlock`; and a return that gives the locked
+  object to the caller. The branch knows these. It does not know reflection, a type assertion from `any`, and a store through a pointer.
+- `self-deadlock` for a lock whose `Unlock` method a function returns: without this exemption, badger, minio, moby, and kubernetes have no
+  new finding. The bug that gave the idea has its lock in a function literal of a different package, so this change does not find it.
+- A send with a lock held, if the receiver needs the same lock. This was a study of the source, without a trial version. In 25 projects, 4 of
+  44 such sends have such a receiver, and 3 of these are real deadlocks (vault). A rule for one package finds few of them, because the
+  receiver is often in a different package. If gotcha follows channels in fields one day, the list of the receivers of each channel is the
+  first step.
