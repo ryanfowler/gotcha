@@ -936,28 +936,74 @@ func (w *view) functionDiffers(fn *ssa.Function, args []ssa.Value, tests []error
 		obj := objectOf(fn)
 		return obj != nil && w.f.r.pass.ImportObjectFact(obj, &fact) && !fact.OnlyNamed
 	}
-	inner := &runs{view: &view{f: w.f, fn: fn, depth: w.depth + 1, exact: w.exact && w.depth < maxExactDepth, allows: func(need facts.FailureNeed) bool {
-		arg := argument(need.Param, fn, args)
-		if arg == nil {
-			return need.Kind == facts.NeedsUnknown || need.Kind == facts.NeedsOther
+	ask := func(q argumentQuestion) bool {
+		arg := argument(q.need.Param, fn, args)
+		if q.differs {
+			instr, ok := arg.(ssa.Instruction)
+			return ok && (&runs{view: w, fn: arg.Parent(), excluded: tests}).differsAt(arg, step{block: instr.Block()}, make(map[ssa.Value]bool))
 		}
-		return w.fulfils(arg, need)
-	}}, fn: fn, excluded: tests}
-	inner.argumentDiffers = func(p *ssa.Parameter) bool {
-		arg := argument(slices.Index(fn.Params, p), fn, args)
 		if arg == nil {
-			return false
+			return q.need.Kind == facts.NeedsUnknown || q.need.Kind == facts.NeedsOther
 		}
-		instr, ok := arg.(ssa.Instruction)
+		return w.fulfils(arg, q.need)
+	}
+	for _, known := range w.differences[fn] {
+		if known.depth == w.depth && known.exact == w.exact && slices.Equal(known.tests, tests) && known.isFor(ask) {
+			return known.differs
+		}
+	}
+	if w.differences == nil {
+		w.differences = make(map[*ssa.Function][]difference)
+	}
+	found := difference{tests: tests, depth: w.depth, exact: w.exact, asked: make(map[argumentQuestion]bool)}
+	answer := func(q argumentQuestion) bool {
+		a, ok := found.asked[q]
 		if !ok {
+			a = ask(q)
+			found.asked[q] = a
+		}
+		return a
+	}
+	inner := &runs{view: &view{
+		f: w.f, fn: fn, depth: w.depth + 1, exact: w.exact && w.depth < maxExactDepth, differences: w.differences,
+		allows: func(need facts.FailureNeed) bool { return answer(argumentQuestion{need: need}) },
+	}, fn: fn, excluded: tests}
+	inner.argumentDiffers = func(p *ssa.Parameter) bool {
+		return answer(argumentQuestion{facts.FailureNeed{Param: slices.Index(fn.Params, p)}, true})
+	}
+	if w.exact {
+		found.differs = inner.canFail()
+	} else {
+		found.differs = inner.findFailure()
+	}
+	w.differences[fn] = append(w.differences[fn], found)
+	return found.differs
+}
+
+// difference is an earlier answer of functionDiffers for a function. The answer depends on the arguments only through the questions that the
+// search asked about them. Without the earlier answers, a function that calls itself n times needs n to the power of maxObjectDepth searches.
+type difference struct {
+	tests   []errorTest
+	depth   int
+	exact   bool
+	asked   map[argumentQuestion]bool
+	differs bool
+}
+
+// argumentQuestion is a question about the argument need.Param: does it fulfil need, or, if differs is true, does no test find this error?
+type argumentQuestion struct {
+	need    facts.FailureNeed
+	differs bool
+}
+
+// isFor reports whether ask gives the same answers as the arguments of the earlier search.
+func (d difference) isFor(ask func(argumentQuestion) bool) bool {
+	for q, a := range d.asked {
+		if ask(q) != a {
 			return false
 		}
-		return (&runs{view: w, fn: arg.Parent(), excluded: tests}).differsAt(arg, step{block: instr.Block()}, make(map[ssa.Value]bool))
 	}
-	if !w.exact {
-		return inner.findFailure()
-	}
-	return inner.canFail()
+	return true
 }
 
 // givesOnlyNamed reports whether each failure that the code of fn shows has an error with a name, which a test can find.

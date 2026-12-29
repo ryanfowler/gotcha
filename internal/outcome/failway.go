@@ -36,6 +36,8 @@ type view struct {
 	fields []ssa.Value
 	// wider has the answers of a view that allows more, or is nil. A call that cannot fail there cannot fail here.
 	wider map[callAt]bool
+	// differences has the earlier answers of functionDiffers, also those of the views that this one starts.
+	differences map[*ssa.Function][]difference
 	// sources has the calls through which the search came to the function, if it knows the sources of the values, or is nil; see possible.go.
 	sources *sources
 	at      *ssa.Call          // the call that callFails examines, or nil
