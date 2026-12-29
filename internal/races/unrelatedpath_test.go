@@ -756,12 +756,12 @@ func SignalOfSecondRun(on bool, step func()) (found int) {
 	return found // want "found is read here and written"
 }
 
+// The group is empty for a moment before the goroutine writes.
 func Groups(on bool, step func()) (found int) {
 	var group sync.WaitGroup
 	if on {
-		group.Add(2)
-		go func() { step(); found = 1; group.Done() }()
-		group.Add(-1)
+		group.Add(1)
+		go func() { group.Done(); step(); group.Add(1); step(); found = 1; group.Done() }()
 	}
 	step()
 	if on {
