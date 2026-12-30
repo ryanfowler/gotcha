@@ -314,7 +314,7 @@ type account struct {
 type user struct{ visits, logins, done, missed int }
 
 func main() {
-	s := &server{sem: sem.New(), salt: []byte(os.Args[0]), tag: []byte("tag"), users: map[string]*user{}, accounts: map[string]account{}}
+	s := &server{sem: sem.New(), salt: []byte(os.Args[0]), tag: []byte("tag"), users: map[string]*user{"root": {}}, accounts: map[string]account{}}
 	s.accounts["a"] = account{hash: []byte(os.Args[0])}
 	s.labels = append(s.labels, os.Args[0])
 	s.n = 1

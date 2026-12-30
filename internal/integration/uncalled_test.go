@@ -129,7 +129,17 @@ func (Alias) OfAlias() { BUG }
 
 type Unmade struct{ n int }
 
-func (x *Unmade) UnmadeInCalledCode() { BUG }
+func (x *Unmade) UnmadeInCalledCode() { x.n++; BUG }
+
+func (x *Unmade) UnmadeInLiteral() { x.n++; func() { BUG }() }
+
+func (x *Unmade) WithNilVariable() { BUG }
+
+func (x *Unmade) WithNilConstant() { BUG }
+
+func (x *Unmade) WithNilResult() { BUG }
+
+func (x *Unmade) UsesFieldLater() { BUG; x.n++ }
 
 func NoMaker() *Unmade { return &Unmade{} }
 
@@ -142,49 +152,49 @@ type Holder struct {
 	Argument  *Argument
 }
 
-type Decoded struct{}
+type Decoded struct{ n int }
 
-func (*Decoded) InDecoded() { BUG }
+func (x *Decoded) InDecoded() { x.n++; BUG }
 
-type Prototype struct{}
+type Prototype struct{ n int }
 
-func (*Prototype) InPrototype() { BUG }
+func (x *Prototype) InPrototype() { x.n++; BUG }
 
-type Made struct{}
+type Made struct{ n int }
 
-func (*Made) MadeByGeneric() { BUG }
+func (x *Made) MadeByGeneric() { x.n++; BUG }
 
 func Make[T any]() *T { return new(T) }
 
-type OtherFile struct{}
+type OtherFile struct{ n int }
 
-func (*OtherFile) MadeInOtherFile() { BUG }
+func (x *OtherFile) MadeInOtherFile() { x.n++; BUG }
 
-type Argument struct{}
+type Argument struct{ n int }
 
-func (*Argument) MadeInList() { BUG }
+func (x *Argument) MadeInList() { x.n++; BUG }
 
 type Old struct{ n int }
 
 type Converted Old
 
-func (x *Converted) AfterConversion() { BUG }
+func (x *Converted) AfterConversion() { x.n++; BUG }
 
-type Zero struct{}
+type Zero struct{ n int }
 
-func (*Zero) InLocalVariable() { BUG }
+func (x *Zero) InLocalVariable() { x.n++; BUG }
 
-type Inner struct{}
+type Inner struct{ n int }
 
-func (*Inner) InStruct() { BUG }
+func (x *Inner) InStruct() { x.n++; BUG }
 
 var Global Outer
 
 type Outer struct{ In Inner2 }
 
-type Inner2 struct{}
+type Inner2 struct{ n int }
 
-func (*Inner2) InGlobal() { BUG }
+func (x *Inner2) InGlobal() { x.n++; BUG }
 
 type Seq struct{}
 
@@ -243,6 +253,12 @@ type box struct{ F lib.Field }
 
 func NoCallOfMain() { BUG }
 
+func noUnmade() *lib.Unmade { return nil }
+
+type helper struct{ n int }
+
+func (*helper) InOwnPackage() { BUG }
+
 func register(prototype interface{ InPrototype() }) {}
 
 func generic[T interface{ InGeneric() }](x T) { x.InGeneric() }
@@ -266,6 +282,14 @@ func main() {
 	json.Unmarshal(nil, &decoded)
 	var h lib.Holder
 	h.Unmade.UnmadeInCalledCode()
+	h.Unmade.UnmadeInLiteral()
+	h.Unmade.UsesFieldLater()
+	var unmade *lib.Unmade
+	unmade.WithNilVariable()
+	(*lib.Unmade)(nil).WithNilConstant()
+	noUnmade().WithNilResult()
+	var own *helper
+	own.InOwnPackage()
 	h.Decoded.InDecoded()
 	register((*lib.Prototype)(nil))
 	h.Prototype.InPrototype()

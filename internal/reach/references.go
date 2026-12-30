@@ -1,6 +1,7 @@
 package reach
 
 import (
+	"go/token"
 	"go/types"
 	"slices"
 	"strings"
@@ -19,6 +20,9 @@ import (
 // not show: this code also gets the results, and can call their methods. Before the name of a package, it stands for all that other modules
 // can use of the package.
 const ofType, outside = "type ", "outside "
+
+// needsObject is in the references of a method whose first work is to use its receiver, so that a run with a nil pointer stops there.
+const needsObject = "object"
 
 // references collects the content of Summary.Refs.
 type references struct {
@@ -41,6 +45,9 @@ func (r *references) function(fn *ssa.Function) {
 		r.add(outside+id, id)
 		r.typeOf(outside+id, fn.Signature)
 	}
+	if startsWithReceiver(fn) {
+		r.add(id, needsObject)
+	}
 	var ops []*ssa.Value
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
@@ -55,6 +62,25 @@ func (r *references) function(fn *ssa.Function) {
 			}
 		}
 	}
+}
+
+// startsWithReceiver reports whether fn is a method for a pointer that uses the object behind the pointer before it does something else.
+func startsWithReceiver(fn *ssa.Function) bool {
+	if fn.Signature.Recv() == nil || len(fn.Blocks) == 0 {
+		return false
+	}
+	for _, instr := range fn.Blocks[0].Instrs {
+		switch x := instr.(type) {
+		case *ssa.Alloc, *ssa.DebugRef:
+		case *ssa.FieldAddr:
+			return x.X == fn.Params[0]
+		case *ssa.UnOp:
+			return x.Op == token.MUL && x.X == fn.Params[0]
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 func (r *references) use(from string, fn *ssa.Function) {
@@ -178,13 +204,13 @@ func (p *Program) uncalled(fn string) bool {
 	return !p.called[fn] || p.withoutObject(fn)
 }
 
-// withoutObject reports whether fn is a method for a pointer to a type of which no called code makes an object: neither the program nor
-// other modules. Package reflect can make objects of each type that the program converts to an interface.
+// withoutObject reports whether fn is a method that needs an object of a type of which no called code makes one: neither the program nor
+// other modules. A method that can start with a nil pointer needs none. Package reflect can make objects of each type that the program converts to an interface.
 func (p *Program) withoutObject(fn string) bool {
-	receiver, isMethod := strings.CutPrefix(fn, "(*")
+	receiver, _ := strings.CutPrefix(fn, "(*")
 	typ, _, _ := strings.Cut(receiver, ")")
 	pkg := packageOf(typ)
-	if !isMethod || strings.Contains(typ, "[") || !p.whole || !p.pkgs[pkg] || p.importable(pkg) || p.Unread.names(typ) || len(p.exposed[typ]) > 0 {
+	if !slices.Contains(p.refs[declared(fn)], needsObject) || strings.Contains(typ, "[") || !p.whole || !p.pkgs[pkg] || p.importable(pkg) || p.Unread.names(typ) || len(p.exposed[typ]) > 0 {
 		return false
 	}
 	return !slices.ContainsFunc(p.makes[typ], func(m making) bool { return m.Func == "" || isInit(m.Func) || p.commands[m.Func] || p.called[m.Func] })
