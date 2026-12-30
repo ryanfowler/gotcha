@@ -454,7 +454,7 @@ func (s *sources) isFree(v, cond ssa.Value, holds bool) bool {
 	return !share(examined, others) && every(others, func(origin any) bool {
 		// A variable can have the value that cond examines.
 		switch x := origin.(type) {
-		case callOrigin, unfollowed:
+		case callOrigin, unfollowed: // the origins also have the callOrigin of an unfollowed call, or of the call around it
 			return true
 		case *ssa.Parameter:
 			return x.Parent() != cond.Parent() // of a function that v calls

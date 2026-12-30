@@ -115,11 +115,11 @@ func (u *packageUses) add(fn *ssa.Function, instr ssa.Instruction) {
 			u.stores[place] = append(u.stores[place], x)
 		}
 	case *ssa.UnOp:
-		u.users[loadedPlace(x)] = append(u.users[loadedPlace(x)], fn)
+		u.addUser(loadedPlace(x), fn)
 	case *ssa.FieldAddr:
-		u.users[placeAt(x)] = append(u.users[placeAt(x)], fn)
+		u.addUser(placeAt(x), fn)
 	case *ssa.Field:
-		u.users[fieldOfValue(x)] = append(u.users[fieldOfValue(x)], fn)
+		u.addUser(fieldOfValue(x), fn)
 	case *ssa.MapUpdate:
 		if place := loadedPlace(x.Map); place != nil {
 			u.puts[place] = append(u.puts[place], x)
@@ -137,6 +137,13 @@ func (u *packageUses) add(fn *ssa.Function, instr ssa.Instruction) {
 		}
 	case ssa.CallInstruction:
 		u.addCall(x)
+	}
+}
+
+// addUser records that fn uses the place, which can be nil. add visits one function after the other.
+func (u *packageUses) addUser(place any, fn *ssa.Function) {
+	if known := u.users[place]; place != nil && (len(known) == 0 || known[len(known)-1] != fn) {
+		u.users[place] = append(known, fn)
 	}
 }
 
