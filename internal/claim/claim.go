@@ -261,6 +261,9 @@ type Finding struct {
 	OnlyWith Setting `json:"onlyWith,omitempty"`
 	// Unsupported is an assumption that the finding needs and for which the code has no evidence, or "".
 	Unsupported string `json:"unsupported,omitempty"`
+	// OwnMethod is true if Func is an exported method, and no interface of a library that its type implements has it. See
+	// reach.MarkOwnMethods.
+	OwnMethod bool `json:"ownMethod,omitempty"`
 }
 
 // LacksSupport tells that the finding needs the assumption, and that the code has no evidence for it. A nil finding is correct.

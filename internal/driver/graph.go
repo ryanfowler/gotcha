@@ -443,6 +443,9 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 			results, err := r.runAnalyzers(n, analyzers, checked, facts)
 			if err == nil && n.isRoot {
 				result = r.collect(results, &ignores, known, checked.hashes)
+				if n.pkg.Module != nil {
+					reach.MarkOwnMethods(result.Findings, checked.types, n.pkg.Module.Path)
+				}
 			}
 			return err
 		})
