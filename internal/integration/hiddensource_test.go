@@ -112,6 +112,17 @@ func F() {
 	list[1] = 1
 	if x.b != 0 ` + defect + `}
 `,
+		"neighborhelper/a.go": `package neighborhelper
+
+import "unsafe"` + start + `type pair struct{ a, b int }
+
+func F() {
+	var x pair
+	fill(&x.a)
+	if x.b != 0 ` + defect + `}
+
+func fill(first *int) { unsafe.Slice(first, 2)[1] = 1 }
+`,
 		// Only the code for a different platform gives the value, or calls the function with the value.
 		"platform/a_plan9.go": "package platform\n\nfunc init() { level = 3; object.level = 3; helper(3) }\n",
 		"platform/a.go": `package platform` + start + `var level int
@@ -152,8 +163,10 @@ func helper(n int) { if n == 3 ` + defect + `}
 			t.Errorf("%s: the defect is %q, want %q", name, found[name], report.ConfidenceProven)
 		}
 	}
-	if found["neighbor"] != report.ConfidenceLikely { // proven is correct too
-		t.Errorf("neighbor: the defect is %q, want %q", found["neighbor"], report.ConfidenceLikely)
+	for _, name := range []string{"neighbor", "neighborhelper"} { // proven is correct too
+		if found[name] != report.ConfidenceLikely {
+			t.Errorf("%s: the defect is %q, want %q", name, found[name], report.ConfidenceLikely)
+		}
 	}
 	if found["visible"] != "" {
 		t.Errorf("visible: there is a finding in dead code")

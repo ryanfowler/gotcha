@@ -2446,13 +2446,13 @@ programs, each with a different hidden source, showed three groups: the result o
 code, or a comment `go:linkname` uses; and a variable with `go:embed`. gotcha now knows them. The other sources, such as `reflect`, `unsafe`,
 a syscall, `encoding/json`, and the flag `-X` of the linker, were already correct. 43 more programs change a variable through a pointer. gotcha
 did not see a store through a different pointer, such as `*p = 1` after `p = &x`. After an unsafe conversion, now each store can change it.
+Unsafe code can also go from the address of one field to the next field, for example in a helper function. If a package imports `unsafe`, and
+the address of a field goes to code that gotcha does not follow, all fields of this struct are thus unknown.
 
 Known limits:
 
 - A value or a call can be only in a file for a different platform, such as `a_windows.go`. If the package has a file that the build ignores,
   a dead place thus gives a `likely` finding, which names the condition.
-- If a helper function gets the address of one field and changes the next field with `unsafe`, gotcha does not see this change. It can then
-  hide a defect.
 - Twelve test programs had a `likely` finding in code that the program never runs, such as `open(".", false)` with the defect after `if all`.
   They now have no finding.
 - If a method or a different goroutine changes the field between the two conditions, the finding is also only `likely`. A store of a constant

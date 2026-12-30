@@ -130,11 +130,12 @@ func (o *origins) add(instr ssa.Instruction, operands []*ssa.Value) {
 				o.fields[key] = append(o.fields[key], store.Val)
 			case load != nil && load.Op == token.MUL:
 			default:
-				if _, debug := instr.(*ssa.DebugRef); !debug {
-					o.exposedFields[key] = true
+				if _, debug := instr.(*ssa.DebugRef); debug {
+					continue
 				}
-				if leavesTypes(instr) {
-					o.exposeFields(x.X.Type())
+				o.exposedFields[key] = true
+				if fn := instr.Parent(); fn.Pkg != nil && slices.Contains(fn.Pkg.Pkg.Imports(), types.Unsafe) {
+					o.exposeFields(x.X.Type()) // unsafe code can go from this field to the next one
 				}
 			}
 		case *ssa.Global:
