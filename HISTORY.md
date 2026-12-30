@@ -2481,8 +2481,9 @@ errors, which were older than the search for dead code.
 
 Code that gets the address of the variable had the same effect: `found := false; set(&found); if !found {` gave a proof, but `set` always
 stores true. Now the finding is `likely` if other code of the program can have the address before the condition, and the condition needs a value
-that the function itself gives the variable. The search only asks where the address goes. A library, as in `rows.Scan(&found)`, can give the
-variable each value, and the proof stays.
+that the function itself gives the variable. The search only asks where the address goes. A function of a different module, or of the standard
+library, as in `rows.Scan(&found)`, can give the variable each value, and the proof stays. Before, this was also true for each function of a
+different package of the same module.
 
 - This also takes correct proofs away, for example if `set` returns early, or if it only reads the variable.
 - Rejected: a search that follows the address into each function, and asks if the function always assigns the variable. It had more lines, seven
