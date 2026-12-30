@@ -144,6 +144,44 @@ func text(address string) string {
 	return string(data)
 }
 `},
+	// The client can have a transport that ends the program. But the nil result shows a run in which it returns.
+	{name: "noentryrequest", rule: report.RuleNilResultUse, shows: "panic", code: `
+func demo() {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }))
+	defer server.Close()
+	text(server.URL)
+}
+
+func do(req *http.Request) (io.ReadCloser, error) {
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		resp.Body.Close()
+		return nil, nil
+	}
+	return resp.Body, nil
+}
+
+func open(address string) (io.ReadCloser, error) {
+	req, err := http.NewRequest("GET", address, nil)
+	if err != nil {
+		return nil, err
+	}
+	return do(req)
+}
+
+func text(address string) string {
+	body, err := open(address)
+	if err != nil {
+		panic(err)
+	}
+	defer body.Close()
+	data, _ := io.ReadAll(body)
+	return string(data)
+}
+`},
 	// The code does not show that the server says that it has no value.
 	{name: "noentryother", rule: report.RuleNilResultUse, code: `
 func demo() {

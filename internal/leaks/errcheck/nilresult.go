@@ -138,22 +138,33 @@ func (n nilResults) reasonWithin(outcomes *outcome.Results, fn *ssa.Function, ca
 	case slices.ContainsFunc(ret.Results, changesLater):
 		return reason
 	}
-	if value, ok := engine.ReturnedValue(ret, 0).(*ssa.Extract); !ok {
+	value, ok := engine.ReturnedValue(ret, 0).(*ssa.Extract)
+	if !ok {
 		if hasNoEntry(outcomes, ret, call) {
 			return facts.NilWithoutError{Sure: true, NoEntry: true}
 		}
-		reason.Sure = outcomes.Fails(ret)
-	} else if call := &value.Tuple.(*ssa.Call).Call; readsServer(call) {
+		if outcomes.Fails(ret) && hasRun(outcomes, nil, ret) {
+			reason.Sure = true
+		}
+		return reason
+	}
+	inner := value.Tuple.(*ssa.Call)
+	if readsServer(&inner.Call) {
 		reason = facts.NilWithoutError{Sure: true, NoEntry: true}
 	} else {
-		reason = n.reasonWithin(outcomes, call.StaticCallee(), call, depth-1)
+		reason = n.reasonWithin(outcomes, inner.Call.StaticCallee(), &inner.Call, depth-1)
 	}
-	if reason.Sure {
-		if open, found := outcomes.WayTo(nil, ret, nil, nil); !found || open != nil {
-			return facts.NilWithoutError{}
-		}
+	// The reason shows a run in which inner returns.
+	if reason.Sure && hasRun(outcomes, nil, inner) && hasRun(outcomes, inner, ret) {
+		return reason
 	}
-	return reason
+	return facts.NilWithoutError{}
+}
+
+// hasRun reports whether some run surely gets from the instruction from to the instruction to; see [outcome.Results.WayTo].
+func hasRun(outcomes *outcome.Results, from, to ssa.Instruction) bool {
+	open, found := outcomes.WayTo(from, to, nil, nil)
+	return found && open == nil
 }
 
 // hasNoEntry reports whether a run surely gets to ret because a server answers that it does not have the value:
