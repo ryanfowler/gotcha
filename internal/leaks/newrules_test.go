@@ -1405,6 +1405,15 @@ func goodName(w http.ResponseWriter, r *http.Request) {
 	w.Write(data)
 }
 
+// goodHelper is not a handler: its purpose is to end the process.
+func goodHelper(w http.ResponseWriter, r *http.Request, text string) { log.Fatal(r.URL, text) }
+
+func badHelper(w http.ResponseWriter, r *http.Request, id string) {
+	if err := query(id); err != nil {
+		log.Fatal(err) // want "the request handler badHelper"
+	}
+}
+
 func main() {
 	http.HandleFunc("/a", handle)
 	log.Fatal(http.ListenAndServe(":80", nil))
