@@ -122,7 +122,7 @@ func checkPipeRead(c *inspect.Checker, fn *ssa.Function, p outputPipe) bool {
 					if other != nil && wait == other.call {
 						after = other.start
 					}
-					if f != nil && p.drainedBy(&x.Call, 0) {
+					if f != nil && p.drainedBy(&x.Call, 0) && !usesOnlyWithout(after, x) {
 						c.ConfirmWay(f, x, after, func(instr ssa.Instruction) bool { return meets(instr, &x.Call) }, p.notStarted(fn))
 					}
 					return true
@@ -222,15 +222,63 @@ func meets(instr ssa.Instruction, start *ssa.CallCommon) bool {
 	if callee := call.Call.StaticCallee(); callee != nil && (len(callee.Blocks) > 0 || callee.Pkg != nil && engine.IsStdlibPkg(callee.Pkg.Pkg.Path())) {
 		return false // see waitAfter
 	}
-	objects := slices.Clone(start.Args)
-	if lit, ok := start.Value.(*ssa.MakeClosure); ok {
-		objects = append(objects, lit.Bindings...)
-	}
+	objects := objectsOf(start)
 	return slices.ContainsFunc(append(slices.Clone(call.Call.Args), call.Call.Value), func(v ssa.Value) bool {
 		return slices.ContainsFunc(objects, func(object ssa.Value) bool {
 			load, ok := v.(*ssa.UnOp)
 			return v == object || ok && load.X == object || inspect.SameOrigin(engine.Origin(v), engine.Origin(object))
 		})
+	})
+}
+
+// objectsOf returns the arguments and the captured variables of the function that call runs.
+func objectsOf(call *ssa.CallCommon) []ssa.Value {
+	objects := slices.Clone(call.Args)
+	if lit, ok := call.Value.(*ssa.MakeClosure); ok {
+		objects = append(objects, lit.Bindings...)
+	}
+	return objects
+}
+
+// usesOnlyWithout reports whether the function uses an object of the goroutine that start runs, but not in a run through wait. The program
+// possibly does not need the output in this run:
+//
+//	go func() { data, _ = io.ReadAll(out); close(done) }()
+//	if failed {
+//		return nil, cmd.Wait()
+//	}
+//	<-done
+//	return data, nil
+func usesOnlyWithout(wait ssa.Instruction, start *ssa.Go) bool {
+	objects := objectsOf(&start.Call)
+	for i := 0; i < len(objects); i++ {
+		object := engine.Origin(objects[i])
+		value := object
+		if sole, ok := engine.SoleValue(object); ok && sole.Parent() == start.Parent() { // the goroutine does not set the variable
+			value = sole
+		}
+		switch value := value.(type) {
+		case *ssa.MakeClosure: // the goroutine can call the literal
+			for _, bound := range value.Bindings {
+				if !slices.Contains(objects, bound) {
+					objects = append(objects, bound)
+				}
+			}
+		case *ssa.Alloc, *ssa.MakeChan, *ssa.MakeMap, *ssa.MakeSlice:
+			if usesAfter(start, object) && !usesAfter(wait, object) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// usesAfter reports whether the function of instr can use the object after instr, before it makes the object again.
+func usesAfter(instr ssa.Instruction, object ssa.Value) bool {
+	made, _ := object.(ssa.Instruction)
+	return engine.AnyInstr(instr.Parent(), func(use ssa.Instruction) bool {
+		return slices.ContainsFunc(use.Operands(nil), func(v *ssa.Value) bool { return *v != nil && engine.Origin(*v) == object }) &&
+			engine.Reaches(instr, use, func(next ssa.Instruction) bool { return next == made }, nil)
 	})
 }
 

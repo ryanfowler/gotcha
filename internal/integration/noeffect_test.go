@@ -201,6 +201,135 @@ func IsEmpty(w http.ResponseWriter, r *http.Request) bool { // likely
 	return len(rest) == 0
 }
 
+// The caller asks only if there is more data.
+func IsEmptyText(w http.ResponseWriter, r *http.Request) (bool, error) { // likely
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		return false, err
+	}
+	log.Printf("%s", data)
+	rest, err := io.ReadAll(r.Body)
+	return string(rest) == "", err
+}
+
+func IsSame(w http.ResponseWriter, r *http.Request) bool { // likely
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		return false
+	}
+	log.Printf("%s", data)
+	rest, _ := io.ReadAll(r.Body)
+	return bytes.Equal(rest, nil) || len(string(rest)) == 0
+}
+
+func OutputOrError(name string, failed bool) ([]byte, error) { // likely
+	cmd := exec.Command(name)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	var data []byte
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		data, _ = io.ReadAll(out)
+	}()
+	if failed {
+		return nil, cmd.Wait() // the data is not necessary here
+	}
+	<-done
+	return data, nil
+}
+
+func BufferOrError(name string, failed bool) (string, error) { // likely
+	cmd := exec.Command(name)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", err
+	}
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+	var data bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		io.Copy(&data, out)
+	}()
+	if failed {
+		return "", cmd.Wait() // the data is not necessary here
+	}
+	<-done
+	return data.String(), nil
+}
+
+func LinesOrError(name string, failed bool) ([]string, error) { // likely
+	cmd := exec.Command(name)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	var data []string
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for s := bufio.NewScanner(out); s.Scan(); {
+			data = append(data, s.Text())
+		}
+	}()
+	if failed {
+		return nil, cmd.Wait() // the data is not necessary here
+	}
+	<-done
+	return data, nil
+}
+
+func Output(name string, failed bool) ([]byte, error) { // proven
+	cmd := exec.Command(name)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	var data []byte
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		data, _ = io.ReadAll(out)
+	}()
+	err = cmd.Wait()
+	<-done
+	return data, err
+}
+
+func OutputText(name string, failed bool) (string, error) { // proven
+	cmd := exec.Command(name)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", err
+	}
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+	var data bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		io.Copy(&data, out)
+	}()
+	err = cmd.Wait()
+	<-done
+	return data.String(), err
+}
+
 func ReadInMode(w http.ResponseWriter, r *http.Request, o *Options) { // likely
 	if o.Mode == 1 {
 		if o.Mode == 2 {

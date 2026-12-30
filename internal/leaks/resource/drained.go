@@ -3,6 +3,7 @@ package resource
 import (
 	"fmt"
 	"go/token"
+	"go/types"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -111,19 +112,48 @@ func (r streamRead) needsData() bool {
 	result := inspect.Acquired(r.call)
 	switch r.call.Call.StaticCallee().Name() {
 	case "ReadAll", "GetRawData":
-		return result.Value != nil && slices.ContainsFunc(*result.Value.Referrers(), func(ref ssa.Instruction) bool {
-			if call, ok := ref.(*ssa.Call); ok {
-				if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "len" {
-					return false
-				}
-			}
-			_, debug := ref.(*ssa.DebugRef)
-			return !debug
-		})
+		return needsContent(result.Value)
 	case "Decode", "BindJSON", "ShouldBindJSON":
 		return !inspect.AsksKind(result.Value) // the result is the error
 	}
 	return false
+}
+
+// needsContent reports whether the code surely needs the text or the bytes in v: it returns or stores them, or gives them to a function. It is
+// false if the code only asks if there is data, as in len(v) == 0 or string(v) == "". v can be nil.
+func needsContent(v ssa.Value) bool {
+	if v == nil {
+		return false
+	}
+	return slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.Return, *ssa.Send, *ssa.MapUpdate:
+			return true
+		case *ssa.Store:
+			_, isLocal := x.Addr.(*ssa.Alloc)
+			return !isLocal
+		case *ssa.Convert, *ssa.ChangeType, *ssa.MakeInterface, *ssa.Slice:
+			return needsContent(ref.(ssa.Value))
+		case *ssa.BinOp:
+			return x.Op == token.ADD && needsContent(x)
+		case ssa.CallInstruction:
+			if builtin, ok := x.Common().Value.(*ssa.Builtin); ok {
+				return builtin.Name() == "append" || builtin.Name() == "copy"
+			}
+			results := x.Common().Signature().Results()
+			if results.Len() != 1 {
+				return true
+			}
+			switch kind := results.At(0).Type(); {
+			case inspect.IsBasic(kind, types.IsBoolean|types.IsInteger): // bytes.Equal, or strings.Index
+				return false
+			case types.Identical(kind, v.Type()): // strings.TrimSpace
+				return x.Value() == nil || needsContent(x.Value())
+			}
+			return true
+		}
+		return false
+	})
 }
 
 // canBeNewAt is isNewAt for a proof: each call of code that is not known can also store a new body, because an earlier call, a variable, or a
