@@ -2966,3 +2966,31 @@ A default run shows only the proven findings of `nil-result-use`. In three sampl
 and the caller examines only the error. In the wrong cases, the caller knows that the value exists, for example because it has the name from the same list.
 No condition in the code shows this. About half of the hidden findings are real, so the name of the rule in `--enable`, or `--confidence=unsupported`,
 still shows them. Decided on 2026-12-30.
+
+## A value that the code compares with nil and then uses
+
+A comparison such as `if m == nil` says that nil is possible. If the nil branch only writes to a log and continues, a later write to `m` panics.
+`use-after-error` has the same shape, but it starts only at the error of a call, never at a comparison of the value itself. `nil-result-use` needs a
+function that also gives an error. So no present rule is near enough for a small correction. A trial version ran on the same 288 projects, and 270
+loaded, about 102 of them only in part. It is silent if the nil branch leaves the function, ends the program, or replaces the value, if a later
+condition excludes nil, or if a method permits a nil receiver. The limits were at least 3 real problems and at most 10 % wrong. Rejected, because
+each form has far more wrong hits:
+
+- `if v == nil { ... }`, and then a use: 18 hits in 13 projects, all read in the source. 5 are real, 1 is minor, 12 are wrong. A request from outside
+  can cause 2 of the real ones, and 1 of these 2 needs an administrator. The others are a command, a library, and an inner variable that hides the outer one.
+- `if v != nil { ... }`, and then a use without a check: 120 hits in 40 projects. In a random sample of 40, far more than 10 % are wrong: a field that
+  is always set, or a response after its error was examined.
+- `v == nil && other` and `v == nil || other`: 96 hits in 32 projects. In a random sample of 40, about 26 are wrong: functions that compare two values,
+  `len(entries) > 0` in the other part, and checks for a value that is never nil.
+- `v != nil && other`, and then a use: 267 hits in 50 projects. In a random sample of 40, far more than 10 % are wrong, for the same reasons.
+- The same forms in a loop: 3 hits, all wrong.
+
+The samples of 40 were judged mostly from the lines around the hit. The callers were read only for the doubtful ones.
+
+The wrong hits have two causes. The caller, or the function that made the value, excludes nil, and the check is only for safety. Or a later condition
+depends on the same state as the value, for example a count that is 0 when the value is nil. The code near the check does not show these relations.
+
+A stricter form accepts a hit only if each way after the nil branch comes to the use. This form was selected after the first results. It has 34 hits: 4 are
+real, 5 are minor, and 25 are wrong. An example is `if x == nil || x.p == nil { return x.q }` in a function whose only caller already examined `x`.
+
+The trial version finds none of the cases in the development halves of the two benchmarks (116 cases, 99 loaded).
