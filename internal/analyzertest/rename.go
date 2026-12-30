@@ -87,7 +87,7 @@ func relativeName(dir, file string) string {
 }
 
 // conventions has the names that tell in each Go program what a function or a method does.
-var conventions = strings.Fields("_ main init TestMain Error Fatal Fatalf Fatalln Panic Panicf Panicln Shutdown UnmarshalYAML MarshalYAML ProtoMessage Send Recv")
+var conventions = strings.Fields("_ main init TestMain Error Fatal Fatalf Fatalln Panic Panicf Panicln Shutdown UnmarshalYAML MarshalYAML ProtoMessage Send Recv Is As")
 
 // errGenerated tells that the go command generated the code of a package, for example with cgo.
 var errGenerated = errors.New("generated code")
