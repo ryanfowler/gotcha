@@ -1922,6 +1922,9 @@ The analysis changed in these ways:
 - `unchecked-walk-error` can be `proven` for `filepath.Walk`: it gives no file information for a file that it cannot examine, so it is
   not important if the top directory exists. The rule ignores a function for `WalkDir` that returns for the top directory first, and a
   function that first returns the error of a read of the same file.
+- `use-after-cancel`, `unflushed-writer`, and `unchecked-walk-error` for `filepath.WalkDir` can be `proven`. Their assumptions excluded no run:
+  the server can send the end of a body late, the data can be larger, and the caller of an exported function can give a directory that does
+  not exist. The code must show the client, the use of the response, and a way without a failed write.
 - `lost-deferred-error` can be `proven` for a panic of a function that the caller supplies, if a nil error is the only thing that the
   caller gets. A lost failure has no proof if other code can have the object, or if the function already examined an earlier call of the
   same method. With the two rules above, 4 more findings in the corpus are `proven`, and all are real defects (vault, kubernetes, hugo).

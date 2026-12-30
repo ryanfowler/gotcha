@@ -63,22 +63,36 @@ func CheckFlushes(c *inspect.Checker) {
 		if w.buffer == nil {
 			if !w.isEnded() {
 				if has, sure := w.writesLast(c.Outcomes()); has {
-					confirmIf(sure, reportNeverEnded(c, fn, w))
+					w.confirmIf(sure, reportNeverEnded(c, fn, w))
 				}
 			}
 		} else if !w.boundary || w.deferred != nil {
 			if read, sure := w.earlyRead(c.Outcomes()); read != nil {
-				confirmIf(sure, reportEarlyRead(c, fn, w, read))
+				w.confirmIf(sure, reportEarlyRead(c, fn, w, read))
 			}
 		}
 	})
 }
 
-// confirmIf settles the finding f if a run surely has the defect. f can be nil.
-func confirmIf(sure bool, f *claim.Finding) {
-	if sure && f != nil {
-		f.Confirm()
+// confirmIf settles the finding f if a run surely has the defect. f can be nil. An encoder keeps nothing if the data is an array with a fitting
+// length, such as a hash of 48 bytes for base64.
+func (w *bufferedWriter) confirmIf(sure bool, f *claim.Finding) {
+	if !sure || f == nil || strings.Contains(engine.CalleeOf(&w.made.Call).Name(), "Encoder") && slices.ContainsFunc(w.writes, writesArray) {
+		return
 	}
+	f.Confirm()
+}
+
+func writesArray(write ssa.Instruction) bool {
+	call, ok := write.(ssa.CallInstruction)
+	return ok && slices.ContainsFunc(call.Common().Args, func(arg ssa.Value) bool {
+		part, ok := engine.Origin(arg).(*ssa.Slice)
+		if !ok {
+			return false
+		}
+		_, ofArray := part.X.Type().Underlying().(*types.Pointer)
+		return ofArray
+	})
 }
 
 // bufferedWriterOf returns the writer that instr makes.

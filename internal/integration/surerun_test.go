@@ -15,6 +15,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha512"
+	"encoding/base64"
 	"encoding/csv"
 	"errors"
 	"io"
@@ -90,8 +92,24 @@ func Compress(data []byte) []byte { // proven
 	return buf.Bytes()
 }
 
+func Encode64(data []byte) string { // proven
+	var buf bytes.Buffer
+	enc := base64.NewEncoder(base64.StdEncoding, &buf)
+	enc.Write(data)
+	return buf.String()
+}
+
+// The encoder keeps no part of 48 bytes.
+func EncodeHash(data []byte) string { // likely
+	var buf bytes.Buffer
+	enc := base64.NewEncoder(base64.StdEncoding, &buf)
+	hash := sha512.Sum384(data)
+	enc.Write(hash[:])
+	return buf.String()
+}
+
 // The function gives an error with a part of the data.
-func Encode(rows [][]string) (string, error) { // likely
+func EncodeRows(rows [][]string) (string, error) { // likely
 	var buf bytes.Buffer
 	w := csv.NewWriter(&buf)
 	for _, row := range rows {
