@@ -2451,6 +2451,8 @@ Known limits:
 
 - A value or a call can be only in a file for a different platform, such as `a_windows.go`. If the package has a file that the build ignores,
   a dead place thus gives a `likely` finding, which names the condition.
+- If a helper function gets the address of one field and changes the next field with `unsafe`, gotcha does not see this change. It can then
+  hide a defect.
 - Twelve test programs had a `likely` finding in code that the program never runs, such as `open(".", false)` with the defect after `if all`.
   They now have no finding.
 - If a method or a different goroutine changes the field between the two conditions, the finding is also only `likely`. A store of a constant
