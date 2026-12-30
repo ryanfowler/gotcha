@@ -2787,11 +2787,12 @@ reply, as in `reply(c, code, data)`, made the rule silent for its callers.
 A type for a store often opens each file in one place, and each handler calls it. The rule gives one finding for each function that puts
 the text into a path, because there the correction is.
 
-The comparison used 223 projects: 208 projects that have a file operation near a request, and the projects with an SQL finding. The rule had
-7 findings, and now has 40. The 34 new findings are in 12 projects, and 19 of them are in 2 projects. Each finding was read in the source: 2
-are real (examples that show the defect on purpose), 38 are minor (the client is an administrator, the program is a local tool, or the end
-of the file name is fixed), and none is wrong. One finding of the 7 is gone. It was wrong, because a function around the handler examines
-the text. The findings of the other rules for a text of a request are the same. The number of instructions of a default run grows by at most 1.7 %.
+The comparison used 212 projects that build here: those with a file operation near a request, and those with an SQL finding. The rule had 8
+findings, and now has 40. The 33 new findings are in 11 projects, and 19 of them are in 2 projects. Each finding was read in the source.
+None of the 40 is wrong, but only 2 are real, and these are old examples that show the defect on purpose. The other 38, with all new ones,
+are minor: the client is an administrator, the program is a local tool, or the end of the file name is fixed. One finding of the 8 is gone.
+It was wrong, because a function around the handler examines the text. The findings of the other rules for a text of a request are the same.
+The number of instructions of a default run grows by at most 1.7 %.
 
 Known gaps: if the function around the handler is in a different package, its check is not known, so the finding is wrong. If this function
 only reads the text, for example for a log, the rule is silent for all handlers of the package.
