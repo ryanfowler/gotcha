@@ -2444,7 +2444,8 @@ Known limits:
 
 - Twelve test programs had a `likely` finding in code that the program never runs, such as `open(".", false)` with the defect after `if all`.
   They now have no finding.
-- If the code itself changes the field between the two conditions, the finding is also only `likely`.
+- If a method or a different goroutine changes the field between the two conditions, the finding is also only `likely`. A store of a constant
+  in the same function gives no doubt, if the constant fulfills the second condition.
 - An earlier version also compared conditions that read different values from one source. It changed about 15 real proofs of the test programs
   to `likely`, so the search compares only two reads of one expression.
 
