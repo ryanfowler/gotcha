@@ -570,7 +570,48 @@ func ObjectRoot(v ssa.Value) ssa.Value {
 // execution of birth creates a new object, so an event in an earlier
 // iteration is an event on another object.
 func MayPrecede(a, b, birth ssa.Instruction) bool {
-	return a != b && Reaches(a, b, func(instr ssa.Instruction) bool { return instr == birth }, nil)
+	if a == b {
+		return false
+	}
+	if birth == nil {
+		ab, bb := a.Block(), b.Block()
+		if ab == bb && slices.Index(ab.Instrs, a) < slices.Index(ab.Instrs, b) {
+			return true
+		}
+		return blockReaches(ab, bb)
+	}
+	return Reaches(a, b, func(instr ssa.Instruction) bool { return instr == birth }, nil)
+}
+
+// blockReaches reports whether at least one control-flow edge leads from block
+// from to block to.
+func blockReaches(from, to *ssa.BasicBlock) bool {
+	nBlocks := len(from.Parent().Blocks)
+	var seenInline [4]uint64
+	var seen []uint64
+	if words := (nBlocks + 63) / 64; words <= len(seenInline) {
+		seen = seenInline[:words]
+	} else {
+		seen = make([]uint64, words)
+	}
+	var workBuf [16]*ssa.BasicBlock
+	work := append(workBuf[:0], from)
+	for len(work) > 0 {
+		blk := work[len(work)-1]
+		work = work[:len(work)-1]
+		for _, succ := range blk.Succs {
+			if succ == to {
+				return true
+			}
+			idx := succ.Index
+			bit := uint64(1) << (uint(idx) & 63)
+			if seen[idx>>6]&bit == 0 {
+				seen[idx>>6] |= bit
+				work = append(work, succ)
+			}
+		}
+	}
+	return false
 }
 
 // After returns the function that gives MayPrecede(a, b, nil) for each instruction b. It walks the blocks at most one time, so it is for
@@ -648,21 +689,22 @@ func Reaches(a, b ssa.Instruction, stop func(ssa.Instruction) bool, blocked func
 	work := workBuf[:0]
 	follow := func(blk *ssa.BasicBlock) {
 		for _, succ := range blk.Succs {
-			if blocked == nil || !blocked(blk, succ) {
-				work = append(work, succ)
+			idx := succ.Index
+			bit := uint64(1) << (uint(idx) & 63)
+			if seen[idx>>6]&bit != 0 {
+				continue
 			}
+			if blocked != nil && blocked(blk, succ) {
+				continue
+			}
+			seen[idx>>6] |= bit
+			work = append(work, succ)
 		}
 	}
 	follow(ab)
 	for len(work) > 0 {
 		blk := work[len(work)-1]
 		work = work[:len(work)-1]
-		idx := blk.Index
-		bit := uint64(1) << (uint(idx) & 63)
-		if seen[idx>>6]&bit != 0 {
-			continue
-		}
-		seen[idx>>6] |= bit
 		found, through := scan(blk, 0)
 		if found {
 			return true
