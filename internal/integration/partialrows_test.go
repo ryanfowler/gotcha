@@ -130,6 +130,27 @@ func (s *Store) MarkAll() { // likely
 		}
 	}
 }
+
+type options struct{ mode int }
+
+// A run gets to the loop only if other code changes the mode at this time.
+func (s *Store) ListInMode(o *options) (names []string) { // likely
+	if o.mode == 1 {
+		if o.mode == 2 {
+			rows := s.rows()
+			defer rows.Close()
+			for rows.Next() {
+				var name string
+				if rows.Scan(&name) == nil {
+					names = append(names, name)
+				}
+			}
+		}
+	}
+	return names
+}
+
+func (s *Store) ListBoth() []string { return append(s.ListInMode(&options{1}), s.ListInMode(&options{2})...) }
 `
 
 // TestPartialRows checks when a part of the rows is surely a wrong result.
