@@ -454,7 +454,7 @@ func (s *sources) isFree(v, cond ssa.Value, holds bool) bool {
 	return !share(examined, others) && every(others, func(origin any) bool {
 		// A variable can have the value that cond examines.
 		switch x := origin.(type) {
-		case callOrigin:
+		case callOrigin, unfollowed:
 			return true
 		case *ssa.Parameter:
 			return x.Parent() != cond.Parent() // of a function that v calls
@@ -622,6 +622,9 @@ func originsOf(v ssa.Value, skip func(ssa.Value) bool) []any {
 				}
 				return
 			}
+			if isUnfollowed(x, depth) {
+				add(unfollowed{x})
+			}
 			if callee := x.Call.StaticCallee(); callee == nil {
 				add(callOrigin{callName(x), constantsIn(x)})
 			} else if _, ok := x.Call.Value.(*ssa.Builtin); !ok {
@@ -635,6 +638,8 @@ func originsOf(v ssa.Value, skip func(ssa.Value) bool) []any {
 								}
 							} else if call, ok := instr.(*ssa.Call); ok {
 								visit(call, depth+1)
+							} else if late, ok := instr.(*ssa.Defer); ok && isUnfollowed(late, maxCalled) {
+								add(unfollowed{late}) // it can change the result
 							}
 						}
 					}
@@ -697,6 +702,28 @@ func originOfLookup(x *ssa.Lookup) lookupOrigin {
 type callOrigin struct {
 	name      any
 	constants string
+}
+
+// unfollowed is a call that possibly reads state that originsOf does not find: the function is not known, it is behind too many calls, or it
+// gets the state through a function literal or a pointer.
+type unfollowed struct{ call ssa.CallInstruction }
+
+func isUnfollowed(call ssa.CallInstruction, depth int) bool {
+	common, callee := call.Common(), call.Common().StaticCallee()
+	if callee == nil { // the text of an error decides nothing
+		_, isBuiltin := common.Value.(*ssa.Builtin)
+		return !isBuiltin && !(common.IsInvoke() && isError(common.Value.Type()))
+	}
+	hasBody := len(callee.Blocks) > 0
+	return hasBody && (depth == maxCalled || len(callee.FreeVars) > 0) || slices.ContainsFunc(common.Args, func(arg ssa.Value) bool {
+		switch arg.(type) {
+		case *ssa.FieldAddr, *ssa.Alloc, *ssa.Slice:
+			return hasBody
+		case *ssa.MakeClosure:
+			return true
+		}
+		return false
+	})
 }
 
 func constantsIn(call *ssa.Call) string {

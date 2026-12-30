@@ -1,6 +1,7 @@
 package prooftest
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -874,5 +875,223 @@ func Run(c *cfg) {
 // TestCallersDecide is TestPathsOccur for callerCases.
 func TestCallersDecide(t *testing.T) {
 	t.Parallel()
-	checkPaths(t, callerCases)
+	checkPaths(t, slices.Concat(callerCases, excludedCases))
+}
+
+// excluded returns a case that opens a file with open, and forgets it. Its caller excludes the box with the name x. The code of open has the
+// rest of the program: if it accepts only this box, no run forgets a file.
+func excluded(name, shows, open string) pathCase {
+	return pathCase{name: name, rule: report.RuleResourceLeak, shows: shows, code: `
+var errRefused = errors.New("refused")
+
+type checker interface{ check() error }
+
+type box struct {
+	name string
+	once sync.Once
+	err  error
+	hook func() error
+	next checker
+}
+
+func demo() {
+	for _, name := range []string{"x", "y"} {
+		b := &box{name: name}
+		b.hook, b.next = b.check, b
+		Run(b)
+	}
+}
+
+func Run(b *box) error {
+	if b.name == "x" {
+		return errRefused
+	}
+	return use(b)
+}
+
+func use(b *box) error {
+	f, err := open(b)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Stat(); err == nil {
+		return errors.New("exists")
+	}
+	return f.Close()
+}
+
+func (b *box) check() error {
+	if b.name != "x" {
+		return errRefused
+	}
+	return nil
+}
+
+func create(err error) (*os.File, error) {
+	if err != nil {
+		return nil, err
+	}
+	return os.Open(".")
+}
+` + open}
+}
+
+// excludedCases have a caller that excludes a value, and a function that possibly needs exactly this value.
+var excludedCases = []pathCase{
+	excluded("excludeddeep", "", `
+func open(b *box) (*os.File, error) { return create(b.first()) }
+func (b *box) first() error         { return b.second() }
+func (b *box) second() error        { return b.third() }
+func (b *box) third() error         { return b.check() }
+`),
+	excluded("excludedhook", "", `
+func open(b *box) (*os.File, error) { return create(b.hook()) }
+`),
+	excluded("excludedinterface", "", `
+func open(b *box) (*os.File, error) { return create(b.next.check()) }
+`),
+	excluded("excludedmethodvalue", "", `
+func open(b *box) (*os.File, error) { return create(run(b.check)) }
+func run(f func() error) error      { return f() }
+`),
+	excluded("excludedliteral", "", `
+func open(b *box) (*os.File, error) { return create(run(func() error { return b.check() })) }
+func run(f func() error) error      { return f() }
+`),
+	excluded("excludedonce", "", `
+func open(b *box) (*os.File, error) {
+	b.once.Do(func() { b.err = b.check() })
+	return create(b.err)
+}
+`),
+	excluded("excludedaddress", "", `
+func open(b *box) (*os.File, error) {
+	if !isX(&b.name) {
+		return nil, errRefused
+	}
+	return os.Open(".")
+}
+func isX(name *string) bool { return *name == "x" }
+`),
+	excluded("excludedoptions", "", `
+type options struct{ name string }
+
+func open(b *box) (*os.File, error) { return openWith(&options{b.name}) }
+func openWith(o *options) (*os.File, error) {
+	if o.name != "x" {
+		return nil, errRefused
+	}
+	return os.Open(".")
+}
+`),
+	excluded("excludeddefer", "", `
+func open(b *box) (*os.File, error) { return create(b.late()) }
+func (b *box) late() (err error) {
+	defer b.refuse(&err)
+	return nil
+}
+func (b *box) refuse(err *error) {
+	if b.name != "x" {
+		*err = errRefused
+	}
+}
+`),
+	excluded("excludednotneeded", "file", `
+func open(b *box) (*os.File, error) {
+	f, err := os.Open(".")
+	if err != nil {
+		return nil, fmt.Errorf("open: %s", err.Error())
+	}
+	return f, nil
+}
+`),
+	{name: "excludednil", rule: report.RuleResourceLeak, code: `
+func demo() {
+	Run(nil)
+	Run(new(int))
+}
+
+func Run(n *int) error {
+	if n == nil {
+		return errors.New("nil")
+	}
+	return use(n)
+}
+
+func use(n *int) error {
+	f, err := open(n)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Stat(); err == nil {
+		return errors.New("exists")
+	}
+	return f.Close()
+}
+
+func open(n *int) (*os.File, error) {
+	if n != nil {
+		return nil, errors.New("not nil")
+	}
+	return os.Open(".")
+}
+`},
+	{name: "excludednilfile", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() {
+	name := "."
+	Run(&name)
+}
+
+func Run(name *string) error {
+	if name == nil {
+		return errors.New("nil")
+	}
+	return use(name)
+}
+
+func use(name *string) error {
+	f, err := os.Open(*name)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Stat(); err == nil {
+		return errors.New("exists")
+	}
+	return f.Close()
+}
+`},
+	{name: "excludedresult", rule: report.RuleResourceLeak, code: `
+func demo() {
+	for _, mode := range []string{"x", "y"} {
+		os.Setenv("EXCLUDED_MODE", mode)
+		Run()
+	}
+}
+
+func Run() error {
+	mode := os.Getenv("EXCLUDED_MODE")
+	if mode == "x" {
+		return errors.New("x")
+	}
+	return use(mode)
+}
+
+func use(mode string) error {
+	f, err := open(mode)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Stat(); err == nil {
+		return errors.New("exists")
+	}
+	return f.Close()
+}
+
+func open(mode string) (*os.File, error) {
+	if mode != "x" {
+		return nil, errors.New("not x")
+	}
+	return os.Open(".")
+}
+`},
 }
