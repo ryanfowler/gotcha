@@ -578,14 +578,14 @@ func MayPrecede(a, b, birth ssa.Instruction) bool {
 		if ab == bb && slices.Index(ab.Instrs, a) < slices.Index(ab.Instrs, b) {
 			return true
 		}
-		return blockReaches(ab, bb)
+		return BlockReaches(ab, func(blk *ssa.BasicBlock) bool { return blk == bb })
 	}
 	return Reaches(a, b, func(instr ssa.Instruction) bool { return instr == birth }, nil)
 }
 
-// blockReaches reports whether at least one control-flow edge leads from block
-// from to block to.
-func blockReaches(from, to *ssa.BasicBlock) bool {
+// BlockReaches reports whether at least one control-flow edge leads from block
+// from to a block for which found returns true.
+func BlockReaches(from *ssa.BasicBlock, found func(*ssa.BasicBlock) bool) bool {
 	nBlocks := len(from.Parent().Blocks)
 	var seenInline [4]uint64
 	var seen []uint64
@@ -600,15 +600,16 @@ func blockReaches(from, to *ssa.BasicBlock) bool {
 		blk := work[len(work)-1]
 		work = work[:len(work)-1]
 		for _, succ := range blk.Succs {
-			if succ == to {
-				return true
-			}
 			idx := succ.Index
 			bit := uint64(1) << (uint(idx) & 63)
-			if seen[idx>>6]&bit == 0 {
-				seen[idx>>6] |= bit
-				work = append(work, succ)
+			if seen[idx>>6]&bit != 0 {
+				continue
 			}
+			if found(succ) {
+				return true
+			}
+			seen[idx>>6] |= bit
+			work = append(work, succ)
 		}
 	}
 	return false

@@ -737,37 +737,7 @@ func leadsTo(from, to *ssa.BasicBlock) bool {
 }
 
 func reaches(from *ssa.BasicBlock, found func(*ssa.BasicBlock) bool) bool {
-	if found(from) {
-		return true
-	}
-	nBlocks := len(from.Parent().Blocks)
-	var seenInline [4]uint64
-	var seen []uint64
-	if words := (nBlocks + 63) / 64; words <= len(seenInline) {
-		seen = seenInline[:words]
-	} else {
-		seen = make([]uint64, words)
-	}
-	seen[from.Index>>6] |= uint64(1) << (uint(from.Index) & 63)
-	var workBuf [16]*ssa.BasicBlock
-	work := append(workBuf[:0], from)
-	for len(work) > 0 {
-		b := work[len(work)-1]
-		work = work[:len(work)-1]
-		for _, succ := range b.Succs {
-			idx := succ.Index
-			bit := uint64(1) << (uint(idx) & 63)
-			if seen[idx>>6]&bit != 0 {
-				continue
-			}
-			if found(succ) {
-				return true
-			}
-			seen[idx>>6] |= bit
-			work = append(work, succ)
-		}
-	}
-	return false
+	return found(from) || engine.BlockReaches(from, found)
 }
 
 // outside reports whether something outside of the program decides the condition cond of block b, so that each result is
