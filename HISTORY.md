@@ -2885,3 +2885,55 @@ section is in gotcha.
   adaptive `GOGC` cuts peak RSS by 20 to 34 % (traefik 3,571 to 2,343 MB, nats-server 2,441 to 1,789 MB, minio 2,325 to 1,866 MB) with no change
   on small projects, but adds 3.6 % wall time on traefik and 9.0 % on nats-server (above the 3 % limit). Users with little memory can set `GOGC`
   or `GOMEMLIMIT` directly.
+- A loop that can move by 0, as in `for len(b) > 0 { n := int(b[1]); b = b[n:] }`. A trial version (about 230 lines) looked for a number from bytes, or
+  from a function that can return 0, and for conditions that let the loop continue with 0. In 288 projects (271 loaded, 83 of them only in part),
+  it has 10 hits, and no loop is really endless. In 3, the code examined the same byte before, but read it again. In 2, a different counter ends
+  the loop. In 4, the function gives 0 only in a state that the loop excludes. 1 is a real bug, but a different one: `b[2:n]` panics for a small `n`
+  before the loop can repeat. The published vulnerability that gave the idea (vitess) is also not found, because the call goes through an interface.
+
+## Numbers from outside and checks of addresses
+
+Three trial versions ran on 288 public projects (271 loaded, 83 of them only in part). Each hit was read in the source, with at most 40 functions for
+each form.
+
+A number that the code reads from bytes or from a text is an index, a limit of a slice expression, or a length for `make`:
+
+- (a) The code examines only the upper limit, as in `if size > len(frame) { return }` and then `frame[6:size]`: rejected. The trial version had 16 hits. A
+  smaller version was silent for a text that is a parameter or a part of a regular expression, and if a comparison of unsigned numbers excludes a
+  negative number. It had 7 findings in the 288 projects: 4 real, 1 minor, and 2 wrong. 300 other modules (221 loaded, 77 of them only in part), which
+  had no part in the design, gave 3 more: 1 real and 2 wrong. Together, 4 of 10 were wrong, because the program itself, or a different node of the same
+  cluster, wrote the number. All 4 were about a number less than 0. A reduced version (137 lines without comments) looked only for a number of at most 32
+  bits from bytes and a constant start, as in the example. It found 2 real bugs in the 288 projects, in which one packet from the network causes a panic,
+  and nothing in the 300 modules. The condition for the merge was at least 1 real finding in a sample that no earlier version had seen. This sample had all
+  279 other modules of the cache that import `encoding/binary` and `net` or `io` in one file (208 loaded, 85 of them only in part). It had no finding.
+- (b) The code examines `n`, but uses `n+k`: 56 functions, rejected. In the 40 that were read, 2 are real, and both have a different cause: `count*108`
+  overflows in the check. 1 is a file of the program itself. In the others, a different relation holds, for example a limit in a loop or two
+  slice expressions one after the other.
+- (c) The code does not examine `n`: 152 functions, rejected. Most of them read a table of the program: the generated `String` methods, the digits of
+  a hexadecimal text, or the offset in an HMAC. Without the tables and without `make`, 58 functions stay. Of these, about 8 in 3 projects are real.
+  In the others, the caller has the check, the type permits only correct data, or the program wrote the data itself. Of the 23 calls of `make`,
+  13 give at most 4 GB of memory for a number of 32 bits, and 10 read files of the program itself.
+
+A check of an address that refuses 127.0.0.1 but permits another address of the computer or of the internal network, such as `0.0.0.0` or
+`169.254.169.254` (the idea `weak-address-check`): rejected. A trial version of 220 lines ran the check with known addresses. It is silent for all correct
+checks, but it finds only 1 weak check in 89 projects with such checks. A person found 7 in 5 projects. The other 6 use a list from a different package or from
+a struct, bytes of the address, or an error of a framework. A simple form, a function that calls `IsLoopback` and `IsPrivate` but not `IsUnspecified`, gives 28
+functions. Only 3 or 4 of them protect an outgoing request. The others select a proxy, a route, or a text for the user, and 0.0.0.0 has no effect there.
+
+The scheme of a request that a server gets, `r.URL.Scheme`, is empty, except in a request to a proxy: rejected after a search in the text of the 288
+projects. Only 1 function of a server that is not a proxy compares it, and `r.TLS != nil` stands next to it, so the result is correct.
+
+## Channels in private fields
+
+The leak rules know only a channel in a local variable. A trial version followed each channel in an unexported field through the package, on the same 288
+projects. It has 494 hits for 307 channels. The hits of the first two groups and of the sends in goroutines were read in the source. For the
+other sends, the list had one line for each channel, and only the doubtful ones were read further. Rejected, because no form has several real findings:
+
+- A send in an HTTP handler, if the receiver reads a limited number of times or can end: 5 hits, no serious bug. In 1, the third login request within
+  a moment blocks. In the others, each request has its own channel, a loop calls the function that receives, or a different package receives.
+- A return that leaves a channel open for a `range`: 3 hits, all wrong.
+- A send in a goroutine, if the receiver can end before: 26 hits, 2 real and 2 minor. In the others, the capacity is sufficient, the receiver ends together with the
+  program, or the sender and the receiver are the same goroutine.
+- A send if the package never receives: 66 hits, 1 real. In most others, a different package gave the channel.
+- All other sends: 394 hits. A second call blocks for ever only if the caller calls a method such as `Stop` two times, and nothing shows such a caller. Most
+  channels are a semaphore, or have the answer to one request.
