@@ -437,7 +437,8 @@ func (c *check) isStored(addr ssa.Value, path Path, depth int) bool {
 		return (ok || path == "") && c.isStored(at, rest, depth+1)
 	}
 	gets := func(call *ssa.Call, arg ssa.Value) bool { // as in row.Scan(&id) and db.First(&user, name)
-		return call != nil && slices.ContainsFunc(append([]ssa.Value{call.Call.Value}, inspect.ArgsOf(&call.Call)...), func(other ssa.Value) bool {
+		// The call that gives the text, as in c.Bind(&input), does not store it in c.
+		return call != nil && !c.isStep(call) && slices.ContainsFunc(append([]ssa.Value{call.Call.Value}, inspect.ArgsOf(&call.Call)...), func(other ssa.Value) bool {
 			return other != arg && other != addr && c.depends(other, "")
 		})
 	}

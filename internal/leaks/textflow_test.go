@@ -11,6 +11,14 @@ import (
 func TestTextWaysToSQL(t *testing.T) {
 	t.Parallel()
 	runFiles(t, report.RuleRequestInSQL, map[string]string{
+		"github.com/gin-gonic/gin/gin.go": `package gin
+
+type Context struct{}
+
+func (c *Context) Bind(obj any) error           { return nil }
+func (c *Context) Get(key string) (any, bool)   { return nil, false }
+func (c *Context) JSON(code int, obj any)       {}
+`,
 		"store/store.go": `package store
 
 import "database/sql"
@@ -38,6 +46,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/gin-gonic/gin"
 	"store"
 )
 
@@ -53,12 +62,12 @@ type server struct {
 func q(s string) { db.Query("SELECT * FROM a WHERE " + s) }
 
 func BadDirect(w http.ResponseWriter, r *http.Request)  { db.Query("SELECT " + r.FormValue("n")) } // want "the statement contains the text that FormValue gives"
-func BadParam(w http.ResponseWriter, r *http.Request)   { q(r.FormValue("n")) } // want "q puts the text that FormValue gives into the statement at p.go:25"
+func BadParam(w http.ResponseWriter, r *http.Request)   { q(r.FormValue("n")) } // want "q puts the text that FormValue gives into the statement at p.go:26"
 func BadPkg(w http.ResponseWriter, r *http.Request)     { st.ByName(r.FormValue("n")) } // want "ByName puts the text that FormValue gives into the statement at store.go:9"
 func BadIface(w http.ResponseWriter, r *http.Request)   { finder.ByName(r.FormValue("n")) } // want "ByName puts the text that FormValue gives into the statement at store.go:9"
 
 func name(r *http.Request) string { return r.FormValue("n") }
-func BadResult(w http.ResponseWriter, r *http.Request) { db.Query("SELECT " + name(r)) } // want "the statement contains the text of the request that name reads at p.go:32"
+func BadResult(w http.ResponseWriter, r *http.Request) { db.Query("SELECT " + name(r)) } // want "the statement contains the text of the request that name reads at p.go:33"
 func name2(r *http.Request) (string, error) {
 	n := r.URL.Query().Get("n")
 	if n == "" {
@@ -71,7 +80,7 @@ func BadResult2(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	db.Query("SELECT " + n) // want "the statement contains the text of the request that name2 reads at p.go:35"
+	db.Query("SELECT " + n) // want "the statement contains the text of the request that name2 reads at p.go:36"
 }
 func BadBuild(w http.ResponseWriter, r *http.Request) {
 	db.Query("SELECT * FROM a WHERE " + store.Where(r.FormValue("n"))) // want "the statement contains the text that FormValue gives"
@@ -108,7 +117,7 @@ func BadPrest(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	db.Query("SELECT * FROM a WHERE " + s) // want "the statement contains the text of the request that where reads at p.go:73"
+	db.Query("SELECT * FROM a WHERE " + s) // want "the statement contains the text of the request that where reads at p.go:74"
 }
 func BadBuilder(w http.ResponseWriter, r *http.Request) {
 	var b strings.Builder
@@ -159,14 +168,14 @@ func BadStructarg(w http.ResponseWriter, r *http.Request) {
 	if json.NewDecoder(r.Body).Decode(&b) != nil {
 		return
 	}
-	use(b) // want "use puts the field Name of the request into the statement at p.go:127"
+	use(b) // want "use puts the field Name of the request into the statement at p.go:128"
 }
 func BadStructptr(w http.ResponseWriter, r *http.Request) {
 	var b body
 	if json.NewDecoder(r.Body).Decode(&b) != nil {
 		return
 	}
-	useP(&b) // want "useP puts the field Name of the request into the statement at p.go:128"
+	useP(&b) // want "useP puts the field Name of the request into the statement at p.go:129"
 }
 func BadFilter(w http.ResponseWriter, r *http.Request) {
 	st.ByFilter(store.Filter{Name: r.FormValue("n")}) // want "ByFilter puts the text that FormValue gives into the statement at store.go:10"
@@ -226,7 +235,7 @@ func BadSplit(w http.ResponseWriter, r *http.Request) {
 func BadValues(w http.ResponseWriter, r *http.Request) { byValues(r.URL.Query()) }
 func byValues(v url.Values)                             { db.Query("SELECT '" + v.Get("n") + "'") } // want "the statement contains the text that Get gives"
 func BadVariadic(w http.ResponseWriter, r *http.Request) {
-	run("SELECT", r.FormValue("n")) // want "run puts the text that FormValue gives into the statement at p.go:203"
+	run("SELECT", r.FormValue("n")) // want "run puts the text that FormValue gives into the statement at p.go:204"
 }
 func run(parts ...string) { db.Query(strings.Join(parts, " ")) }
 func (s *server) BadField(w http.ResponseWriter, r *http.Request) {
@@ -292,6 +301,19 @@ func filters(r *http.Request) (where string, err error) {
 		where += one
 	}
 	return where, nil
+}
+
+// BadContext reads a different value from the request after the body.
+func BadContext(c *gin.Context) {
+	var b struct{ Name string }
+	if err := c.Bind(&b); err != nil {
+		return
+	}
+	if _, ok := c.Get("user"); !ok {
+		c.JSON(401, nil)
+		return
+	}
+	db.Query("SELECT * FROM a WHERE n = '" + b.Name + "'") // want "the statement contains the field Name of the request"
 }
 
 // BadRunPart gives a statement with a text of the client to a function that runs a full statement.
