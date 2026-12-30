@@ -2687,25 +2687,17 @@ Known gap: the caller examines the result of a call and gives something made fro
 
 ## The wrong proofs of the third test
 
-In a test on 150 new projects, 4 of 137 `proven` findings were wrong. gotcha now knows the missing fact of three of them:
+In a test on 150 new projects, 4 of 137 `proven` findings were wrong. gotcha now knows the missing fact of two of them:
 
 - `goroutine-leak`: the function selects between a result and the end of a context, and cancels this context only after the `select` statement or
   with `defer`. The context has no time limit and no other parent than `context.Background()`, thus its case never runs. The finding goes away.
   If other code gets the cancel function, also a function literal, gotcha does not know when it calls it, and the finding stays.
-- `unchecked-iteration-error`: the rows come from a transaction of pgx, and each return without an error comes after a `Commit` whose error the
-  code examines. If `Next` gets an error, pgx (versions 4 and 5) closes the connection, or the server aborted the transaction. `Commit` then
-  gives an error too. This is not so for an error of `Query` or `Scan`, because the server does not know it. If the code ignores one of these, or
-  continues the loop after it, the finding stays. It also stays for `database/sql`, because each driver decides this.
 - `resource-leak`: the return needs a failure of `(*os.File).Seek` from the start of the file or from the current position. This occurs only for
   a file without a position, such as a pipe, and for a negative position. The finding is now `likely`. It stays `proven` for `io.SeekEnd`: the
   file system must tell the size of the file, and a file system of a network can fail.
 
-Known gaps:
-
-- The only caller, in a different package, gives the constant `""` to a constructor. The function returns before the open for this value. The
-  analysis of a package does not know the packages that import it, so the finding of atlas-operator stays `proven`.
-- A transaction that goes back to a savepoint with SQL text, as in `tx.Exec(ctx, "ROLLBACK TO a")`, can commit after a failure of `Next`.
-  gotcha then has no finding.
+Known gap: the only caller, in a different package, gives the constant `""` to a constructor. The function returns before the open for this
+value. The analysis of a package does not know the packages that import it, so the finding of atlas-operator stays `proven`.
 
 ## Ideas that a measurement rejected
 

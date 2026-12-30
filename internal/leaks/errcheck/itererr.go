@@ -48,8 +48,6 @@ type iteration struct {
 	blocks bool
 	// readsBody reports that a scanner reads the body of a response. The connection can fail, as for a result set.
 	readsBody bool
-	// tx is the transaction whose Commit fails after an early end of the loop, or nil; see abortedBy.
-	tx ssa.Value
 }
 
 // CheckIterations reports a loop over an iterator if no code examines the error of the
@@ -57,7 +55,6 @@ type iteration struct {
 func CheckIterations(c *inspect.Checker) {
 	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
 		if it, ok := iterationOf(instr); ok && !it.isChecked() {
-			it.tx = it.abortedBy(c)
 			if end := it.endingOf(c, fn); end.hides || end.ret != nil {
 				reportIteration(c, fn, it, end)
 			}
