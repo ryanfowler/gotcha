@@ -131,15 +131,11 @@ func CheckDeferInLoops(c *inspect.Checker) {
 					{Pos: li.bodyStart, Label: "unbounded loop starts here"},
 					{Pos: d.Pos(), Label: "defer runs on every iteration and only executes when the function returns", Kind: report.StepConflict},
 				}
-				f := c.Emit(fn, report.RuleDeferInLoop, d.Pos(), "defer-in-loop",
+				c.Emit(fn, report.RuleDeferInLoop, d.Pos(), "defer-in-loop",
 					"defer inside unbounded loop leaks resources until function returns",
 					fmt.Sprintf("defer at %s is inside an unbounded loop (started at %s) and will accumulate deferred calls on every iteration; wrap the loop body in a helper function or release the resource explicitly",
 						c.At(d.Pos()), c.At(li.bodyStart)),
 					evidence)
-				// The number of rows or lines has no limit. The next one can get to the statement in the same way.
-				if f != nil && li.requireCondCall {
-					c.ConfirmWay(f, d, hdr.Instrs[0], inspect.Never, blocked)
-				}
 			}
 		}
 	}

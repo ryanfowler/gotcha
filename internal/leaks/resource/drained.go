@@ -71,8 +71,8 @@ func CheckDrained(c *inspect.Checker) {
 					engine.Reaches(first.call, again.call, first.stream.isNewAt, first.fails)
 			})
 			if i >= 0 {
-				if f := reportDrained(c, fn, reads[i], again); f != nil && reads[i].surelyEnds(c) {
-					c.ConfirmWay(f, reads[i].call, again.call, reads[i].stream.isNewAt, reads[i].fails)
+				if f := reportDrained(c, fn, reads[i], again); f != nil && reads[i].surelyEnds(c) && again.needsData() {
+					c.ConfirmWay(f, reads[i].call, again.call, reads[i].stream.canBeNewAt, reads[i].fails)
 				}
 			}
 		}
@@ -103,6 +103,40 @@ func (r streamRead) surelyEnds(c *inspect.Checker) bool {
 		}
 	}
 	return true
+}
+
+// needsData reports whether the code surely needs data from this read. It does not if it only asks if there is more data. A copy of the rest is
+// correct if there is no rest, and the code can give a new request a different body later.
+func (r streamRead) needsData() bool {
+	result := inspect.Acquired(r.call)
+	switch r.call.Call.StaticCallee().Name() {
+	case "ReadAll", "GetRawData":
+		return result.Value != nil && slices.ContainsFunc(*result.Value.Referrers(), func(ref ssa.Instruction) bool {
+			if call, ok := ref.(*ssa.Call); ok {
+				if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "len" {
+					return false
+				}
+			}
+			_, debug := ref.(*ssa.DebugRef)
+			return !debug
+		})
+	case "Decode", "BindJSON", "ShouldBindJSON":
+		return !inspect.AsksKind(result.Value) // the result is the error
+	}
+	return false
+}
+
+// canBeNewAt is isNewAt for a proof: each call of code that is not known can also store a new body, because an earlier call, a variable, or a
+// function literal can keep the request.
+func (s stream) canBeNewAt(instr ssa.Instruction) bool {
+	call, ok := instr.(ssa.CallInstruction)
+	if !ok || !s.body {
+		return s.isNewAt(instr)
+	}
+	callee := call.Common().StaticCallee()
+	_, builtin := call.Common().Value.(*ssa.Builtin)
+	isKnown := builtin || callee != nil && (keepsBody(callee) || callee.Pkg != nil && engine.IsStdlibPkg(callee.Pkg.Pkg.Path()))
+	return !isKnown || s.isNewAt(instr)
 }
 
 // recreatedDecoder reports whether first and again use the same decoder-creating call inside a loop,

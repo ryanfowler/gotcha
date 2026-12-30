@@ -123,14 +123,14 @@ func checkPipeRead(c *inspect.Checker, fn *ssa.Function, p outputPipe) bool {
 						after = other.start
 					}
 					if f != nil && p.drainedBy(&x.Call, 0) {
-						c.ConfirmWay(f, x, after, func(instr ssa.Instruction) bool { return meets(instr, &x.Call) }, nil)
+						c.ConfirmWay(f, x, after, func(instr ssa.Instruction) bool { return meets(instr, &x.Call) }, p.notStarted(fn))
 					}
 					return true
 				}
 			case *ssa.Call:
 				if other != nil && engine.MayPrecede(other.start, x, p.made) && p.readsAll(x) {
 					if f := reportPipeRead(c, fn, p, other.call, x); f != nil {
-						c.ConfirmWay(f, other.start, x, func(instr ssa.Instruction) bool { return meets(instr, &other.start.Call) }, nil)
+						c.ConfirmWay(f, other.start, x, func(instr ssa.Instruction) bool { return meets(instr, &other.start.Call) }, p.notStarted(fn))
 					}
 					return true
 				}
@@ -232,6 +232,20 @@ func meets(instr ssa.Instruction, start *ssa.CallCommon) bool {
 			return v == object || ok && load.X == object || inspect.SameOrigin(engine.Origin(v), engine.Origin(object))
 		})
 	})
+}
+
+// notStarted returns a function that reports whether the code goes from one block to the next because the command did not start. Wait then
+// returns at once.
+func (p *outputPipe) notStarted(fn *ssa.Function) func(from, to *ssa.BasicBlock) bool {
+	var failed []inspect.Edge
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if call, ok := instr.(*ssa.Call); ok && inspect.IsCmdMethod(&call.Call, "Start") && inspect.SameOrigin(engine.Origin(call.Call.Args[0]), p.cmd) {
+				failed = append(failed, inspect.NilCheckEdges(call, false)...)
+			}
+		}
+	}
+	return func(from, to *ssa.BasicBlock) bool { return slices.Contains(failed, inspect.Edge{from, to}) }
 }
 
 // drainedBy reports whether the function that call runs reads the pipe to its end. Code that

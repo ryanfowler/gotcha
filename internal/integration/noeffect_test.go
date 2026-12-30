@@ -12,9 +12,7 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"os"
 	"os/exec"
-	"time"
 )
 
 func Create(w http.ResponseWriter, r *http.Request) { // proven
@@ -135,37 +133,128 @@ func Decode(w http.ResponseWriter, r *http.Request) { // likely
 	}
 }
 
-func Open(names io.Reader) error { // proven
-	s := bufio.NewScanner(names)
-	for s.Scan() {
-		f, err := os.Open(s.Text())
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-	}
-	return s.Err()
+// The next functions are correct, or no run gets to the defect.
+
+type Options struct{ Mode int }
+
+func NotFound(w http.ResponseWriter, r *http.Request) { // likely
+	http.Error(w, "no such page", http.StatusNotFound)
+	w.WriteHeader(http.StatusNotFound)
 }
 
-func Retry(url string) error { // likely
-	wait := time.Second
-	for {
-		resp, err := http.Get(url)
-		if err != nil {
-			return err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode == http.StatusOK || wait > time.Minute {
-			return nil
-		}
-		time.Sleep(wait)
-		wait = wait * 3 / 2
+// A name can start with Trailer:, and net/http then sends the header after the body.
+func SendAll(w http.ResponseWriter, values map[string]string) { // likely
+	w.Write([]byte("body"))
+	for name, value := range values {
+		w.Header().Set(name, value)
 	}
+}
+
+func setType(w http.ResponseWriter) { w.Header().Set("Content-Type", "application/json") }
+
+func SetTwice(w http.ResponseWriter, r *http.Request) { // likely
+	setType(w)
+	w.WriteHeader(http.StatusCreated)
+	w.Header().Set("Content-Type", "application/json")
+}
+
+func CreateInMode(w http.ResponseWriter, o *Options) { // likely
+	if o.Mode == 1 {
+		if o.Mode == 2 {
+			w.WriteHeader(http.StatusCreated)
+			w.Header().Set("Content-Type", "application/json")
+		}
+	}
+}
+
+func Forward(w http.ResponseWriter, r *http.Request) { // likely
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		return
+	}
+	req, err := http.NewRequest(r.Method, "http://localhost", r.Body)
+	if err != nil {
+		return
+	}
+	req.Body = io.NopCloser(bytes.NewReader(data))
+	http.DefaultClient.Do(req)
+}
+
+func ReadTwice(w http.ResponseWriter, r *http.Request) { // likely
+	restore := func(data []byte) { r.Body = io.NopCloser(bytes.NewReader(data)) }
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		return
+	}
+	restore(data)
+	again, _ := io.ReadAll(r.Body)
+	w.Write(again)
+}
+
+func IsEmpty(w http.ResponseWriter, r *http.Request) bool { // likely
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		return false
+	}
+	log.Printf("%s", data)
+	rest, _ := io.ReadAll(r.Body)
+	return len(rest) == 0
+}
+
+func ReadInMode(w http.ResponseWriter, r *http.Request, o *Options) { // likely
+	if o.Mode == 1 {
+		if o.Mode == 2 {
+			data, err := io.ReadAll(r.Body)
+			if err != nil {
+				return
+			}
+			again, _ := io.ReadAll(r.Body)
+			w.Write(append(data, again...))
+		}
+	}
+}
+
+func RunIfStarted(name string) error { // likely
+	cmd := exec.Command(name)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	go func() {
+		data, _ := io.ReadAll(out)
+		log.Printf("%s", data)
+	}()
+	if err := cmd.Start(); err != nil {
+		cmd.Wait()
+		return err
+	}
+	return nil
+}
+
+func RunInMode(name string, o *Options) error { // likely
+	if o.Mode == 1 {
+		if o.Mode == 2 {
+			cmd := exec.Command(name)
+			out, err := cmd.StdoutPipe()
+			if err != nil {
+				return err
+			}
+			if err := cmd.Start(); err != nil {
+				return err
+			}
+			go func() {
+				data, _ := io.ReadAll(out)
+				log.Printf("%s", data)
+			}()
+			return cmd.Wait()
+		}
+	}
+	return nil
 }
 `
 
-// TestNoEffect checks the findings for an operation that surely has no effect, and those for data without a limit.
+// TestNoEffect checks the findings for an operation that surely has no effect.
 func TestNoEffect(t *testing.T) {
 	t.Parallel()
-	compareConfidence(t, "demo.go", noEffect, "header-after-reply,wait-before-read,drained-reader,defer-in-loop")
+	compareConfidence(t, "demo.go", noEffect, "header-after-reply,wait-before-read,drained-reader")
 }
