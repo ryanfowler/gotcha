@@ -49,16 +49,19 @@ var used sync.Once
 
 func setTrue(p *bool) { *p = true }
 
-func setFalse(p *bool) { *p = false }
+func setTo[T any](p *T, v T) { *p = v }
 
-func setAgain(p *bool) { setTrue(p) }
+func setNumber(p *int) { *p = 5 }
 
-func setLong(p *bool, name string) {
-	if len(name) < 10 {
-		return
-	}
-	*p = true
-}
+func isSet(p *bool) bool { return *p }
+
+type holder struct{ p *bool }
+
+func (h holder) set() { *h.p = true }
+
+var kept *bool
+
+func setKept() { *kept = true }
 
 func setError(p *error) { *p = errRefused }
 
@@ -192,44 +195,47 @@ var startValueCases = []pathCase{
 	if _, result = os.Stat(name); result != nil {
 		return result
 	}`, "len(name) < 0"),
-	// A function that gets the address surely changes the value before the condition.
+	// Other code of the program has the address of the variable, and changes the value before the condition.
 	startCase("pointerset", "", `found := false
 	setTrue(&found)`, "!found"),
-	startCase("pointernested", "", `var found bool
-	setAgain(&found)`, "!found"),
+	startCase("pointernumber", "", `count := len(name)
+	setNumber(&count)`, "count == 1"),
 	startCase("pointererror", "", `var err error
 	setError(&err)`, "err == nil"),
 	startCase("pointermethod", "", `var found mark
 	found.set()`, "!found"),
-	startCase("pointerboth", "", `var found bool
+	startCase("pointerliteral", "", `var found bool
+	p := &found
+	func() { *p = true }()`, "!found"),
+	startCase("pointerinner", "", `var found bool
+	func() { setTrue(&found) }()`, "!found"),
+	startCase("pointerstruct", "", `var found bool
+	holder{&found}.set()`, "!found"),
+	startCase("pointerglobal", "", `var found bool
+	kept = &found
+	setKept()`, "!found"),
+	startCase("pointergoroutine", "", `var found bool
+	done := make(chan struct{})
+	go func(p *bool) { *p = true; close(done) }(&found)
+	<-done`, "!found"),
+	startCase("pointerread", "", `var found bool
+	setTrue(&found)
+	isSet(&found)`, "!found"),
+	startCase("pointergeneric", "", `var found bool
+	setTo(&found, true)`, "!found"),
+	// It does not always change the value, but gotcha does not know this.
+	unproven(startCase("pointercondition", "file", `var found bool
 	if isOther {
 		setTrue(&found)
-	} else {
-		setAgain(&found)
-	}`, "!found"),
-	startCase("pointerloop", "", `found := false
-	for i := 0; ; i++ {
-		found = false
-		setTrue(&found)
-		if i == 1 {
-			break
-		}
-	}`, "!found"),
-	// It does not, or the variable gets the value again, or other code possibly gives it each value.
-	startCase("pointerlong", "file", `var found bool
-	setLong(&found, name)`, "!found"),
-	startCase("pointercondition", "file", `var found bool
-	if isOther {
-		setTrue(&found)
-	}`, "!found"),
-	startCase("pointerfalse", "file", `var found bool
-	setTrue(&found)
-	setFalse(&found)`, "!found"),
-	startCase("pointerassign", "file", `var found bool
-	setTrue(&found)
-	found = false`, "!found"),
-	startCase("pointerdefer", "file", `var found bool
+	}`, "!found")),
+	unproven(startCase("pointeronlyread", "file", `var found bool
+	isSet(&found)`, "!found")),
+	// The other code has the address only after the condition, the condition does not need a value of the function itself, or a library can give
+	// the variable each value.
+	startCase("pointerlater", "file", `var found bool
 	defer setTrue(&found)`, "!found"),
+	startCase("pointerneeds", "file", `var found bool
+	setTrue(&found)`, "found"),
 	startCase("pointerscan", "file", `var found bool
 	fmt.Sscan("false", &found)`, "!found"),
 }

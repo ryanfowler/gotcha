@@ -535,26 +535,6 @@ func Decode(parts []string) (n int, err error) {
 	}
 }
 
-// Each of 20 functions gives the address of a variable two times to the next one. The search for a function that surely sets the variable
-// examines each function one time, and not each of the 2^20 ways.
-func TestWorkOfPointer(t *testing.T) {
-	const functions = 20
-	var src strings.Builder
-	src.WriteString("package app\n\ntype failure struct{}\n\nfunc (failure) Error() string { return \"\" }\n\n" +
-		"func Run(n int) error {\n\tvar err error\n\tset0(&err, n)\n\treturn err\n}\n")
-	for i := range functions {
-		fmt.Fprintf(&src, "\nfunc set%d(p *error, n int) {\n\tif n > %d {\n\t\tset%d(p, n)\n\t} else {\n\t\tset%d(p, -n)\n\t}\n}\n", i, i, i+1, i+1)
-	}
-	fmt.Fprintf(&src, "\nfunc set%d(p *error, n int) { *p = failure{} }\n", functions)
-	testModule(t, map[string]string{"app/app.go": src.String()})
-	defer func(limit int64) { maxWork = limit }(maxWork)
-	maxWork = 1_000 * functions
-	_, broken, err := Run(t.Context(), testSuite(t, report.RuleResourceLeak), []string{"./..."}, Options{Jobs: 4, CacheDir: t.TempDir()})
-	if err != nil || broken != nil {
-		t.Errorf("broken = %v, err = %v, want a complete analysis", broken, err)
-	}
-}
-
 // After the analyzers, the driver asks package outcome about the doubts of the findings. The limit counts this work together with that of the
 // analyzers: if they leave no unit, these questions stop the analysis, and the package has no findings.
 func TestWorkLimitAfterAnalyzers(t *testing.T) {

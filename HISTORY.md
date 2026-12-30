@@ -2474,15 +2474,15 @@ A larger version could also prove that a run goes around the literal. It had 100
 `if b { func() { ok = true }() }; if b && !ok {`, so it is gone. The small version also removes wrong proofs for `found := false` and for
 errors, which were older than the search for dead code.
 
-A function that gets the address of the variable had the same effect: `found := false; set(&found); if !found {` gave a proof, but `set` always
-stores true. Now the finding is `likely` if each way to the condition goes through such a function last, and gotcha knows each use of the
-address. If other code gets the address, as in `rows.Scan(&found)`, each value is possible, and the proof stays.
+Code that gets the address of the variable had the same effect: `found := false; set(&found); if !found {` gave a proof, but `set` always
+stores true. Now the finding is `likely` if other code of the program can have the address before the condition, and the condition needs a value
+that the function itself gives the variable. The search only asks where the address goes. A library, as in `rows.Scan(&found)`, can give the
+variable each value, and the proof stays.
 
-- Rejected: `storesTo`, which already follows an address for the proofs about errors in a field. Its list has one entry for each way through
-  the calls. With 30 calls in each of three functions, a scan needed 11 seconds and not 2.
-- Seven known gaps, which can still give a wrong proof: a function literal that uses a pointer variable (`p := &found`), also with `defer`; a pointer
-  in a struct; a pointer in a package variable; a goroutine; a function literal that reads the variable; a function that only reads the
-  address between the store and the condition; and an error variable of the standard library, such as `os.ErrExist`, as the new value.
+- This also takes correct proofs away, for example if `set` returns early, or if it only reads the variable.
+- Rejected: a search that follows the address into each function, and asks if the function always assigns the variable. It had more lines, seven
+  gaps, such as a pointer in a struct and a goroutine, and it lost a correct proof for a pointer that a function returns.
+- Known gap: a library call that always gives a different value, as in `fmt.Sscan("true", &found)`, can still give a wrong proof.
 
 The search did not see a condition if a loop without its own variable is the first statement after it, as in `if n == 2 { for { use(x) } }`.
 The block of the loop has two predecessors: the `if` statement and the end of the loop. The search for two conditions that exclude each other
