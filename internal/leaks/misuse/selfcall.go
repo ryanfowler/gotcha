@@ -25,7 +25,7 @@ const maxStillCalls = 3
 // arguments, and nothing changes before it, so the next call takes the same way.
 func checkSelfCalls(c *inspect.Checker) {
 	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, _ string) {
-		if call.Call.StaticCallee() == nil || c.Prog.SoleCallee(call) != fn {
+		if call.Call.StaticCallee() == nil || c.Prog.SoleCallee(call) != fn || isMark(fn) {
 			return
 		}
 		var open *outcome.Open
@@ -51,6 +51,14 @@ func checkSelfCalls(c *inspect.Checker) {
 			f.Confirm()
 		}
 	})
+}
+
+// isMark reports whether fn does nothing but call itself, and has no receiver, argument, or result. No code calls such a function: its
+// address is a mark, for example in the stack of a profile.
+//
+//	func _GC() { _GC() }
+func isMark(fn *ssa.Function) bool {
+	return len(fn.Params) == 0 && fn.Signature.Results().Len() == 0 && len(fn.Blocks) == 1 && len(fn.Blocks[0].Instrs) == 2
 }
 
 // neverReturns reports whether each run of the function gets to call, and nothing before it can wait. A function that waits and

@@ -143,6 +143,11 @@ func (n *node) Last() *node {
 
 func Later() { go Later() }
 
+// The address of this function is a mark.
+func mark() { mark() }
+
+var Marks = []func(){mark}
+
 func Spin(on bool) {
 	if on {
 		Spin(false)
@@ -228,6 +233,11 @@ type both struct{ Code int }
 
 func (b both) Error() string  { return "both" }
 func (b both) String() string { return fmt.Sprint(b) }
+
+// This method does not implement the interface error.
+type reader struct{ err error }
+
+func (r *reader) Error() error { return fmt.Errorf("reading %v: %w", r, r.err) }
 
 type kind struct{ Code int }
 

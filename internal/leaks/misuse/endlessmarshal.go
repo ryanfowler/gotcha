@@ -116,12 +116,19 @@ func runsEncoder(call *ssa.Call, fn *ssa.Function, encoder encoder) bool {
 // encodedArgs returns the arguments of call for which the package calls the method fn. The package fmt calls String and Error
 // only for a verb such as %v.
 func encodedArgs(call *ssa.Call, fn *ssa.Function) []ssa.Value {
+	hasForm := func(params int, result types.BasicInfo) bool { // the method can have a different purpose
+		results := fn.Signature.Results()
+		return fn.Signature.Params().Len() == params && results.Len() == 1 && inspect.IsBasic(results.At(0).Type(), result)
+	}
 	switch fn.Name() {
 	case "Is", "As":
+		if !hasForm(1, types.IsBoolean) {
+			return nil
+		}
 		return call.Call.Args[:1]
 	case "String", "Error":
-		if len(fn.Params) != 1 {
-			return nil // a different method with this name
+		if !hasForm(0, types.IsString) {
+			return nil
 		}
 		values, _ := inspect.VariadicArgs(&call.Call)
 		if !strings.HasSuffix(strings.ToLower(engine.CalleeOf(&call.Call).Name()), "f") {
