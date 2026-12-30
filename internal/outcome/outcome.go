@@ -90,47 +90,57 @@ type Results struct {
 
 // branchInfo has what is the same for each way to a branch, and what does not depend on the functions that can fail.
 type branchInfo struct {
-	first       int  // the step that starts an iteration, if isLoop is true
-	isLoop      bool // see iterates
-	isExamined  bool // see isExaminedLoop
-	isEmpty     bool // the loop never has an iteration; see isAlwaysEmpty and isEmptied
-	stopsAt     int  // the step that always ends with a panic or with the end of the process, or -1
-	alwaysAsked bool // each run of the function gets to the branch
-	unfailing   int  // the step that needs the error of a call that never fails, or -1; see ImpossibleEdges
-	never       int  // the step that the package never takes, because its code settles the condition, or -1; see engine.Program.Settled
+	first     int  // the step that starts an iteration, if isLoop is true
+	isLoop    bool // see iterates
+	isEmpty   bool // the loop never has an iteration; see isAlwaysEmpty and isEmptied
+	unfailing int  // the step that needs the error of a call that never fails, or -1; see ImpossibleEdges
+
+	fullOnce    sync.Once // guards the fields below, which failures.examine does not need
+	isExamined  bool      // see isExaminedLoop
+	stopsAt     int       // the step that always ends with a panic or with the end of the process, or -1
+	alwaysAsked bool      // each run of the function gets to the branch
+	never       int       // the step that the package never takes, because its code settles the condition, or -1; see engine.Program.Settled
 }
 
 func (r *Results) branchOf(branch *ssa.If) *branchInfo {
 	if known, ok := r.branches.Load(branch); ok {
 		return known.(*branchInfo)
 	}
-	b := branch.Block()
 	info := &branchInfo{stopsAt: -1, never: -1, unfailing: r.never.failedStep(branch, nil)}
-	if holds, ok := r.prog.Settled(branch.Cond); ok && holds {
-		info.never = 1
-	} else if ok {
-		info.never = 0
-	}
-	if info.first, info.isLoop = r.iterates(branch); info.isLoop {
-		info.isExamined = r.isExaminedLoop(branch)
-	}
+	info.first, info.isLoop = r.iterates(branch)
 	list := listOfLoop(branch)
 	info.isEmpty = list != nil && isAlwaysEmpty(list, nil)
-	if step, list := iterationOf(branch.Cond); list != nil {
+	if _, list := iterationOf(branch.Cond); list != nil {
 		info.isEmpty = info.isEmpty || isEmptied(list)
-		if info.never < 0 && r.IsNeverSet(list) {
+	}
+	actual, _ := r.branches.LoadOrStore(branch, info)
+	return actual.(*branchInfo)
+}
+
+func (r *Results) fullBranchOf(branch *ssa.If) *branchInfo {
+	info := r.branchOf(branch)
+	info.fullOnce.Do(func() {
+		if holds, ok := r.prog.Settled(branch.Cond); ok && holds {
+			info.never = 1
+		} else if ok {
+			info.never = 0
+		}
+		if info.isLoop {
+			info.isExamined = r.isExaminedLoop(branch)
+		}
+		if step, list := iterationOf(branch.Cond); list != nil && info.never < 0 && r.IsNeverSet(list) {
 			info.never = step
 		}
-	}
-	if first, second := r.fails(b.Succs[0]), r.fails(b.Succs[1]); first != second {
-		if second {
-			info.stopsAt = 1
-		} else {
-			info.stopsAt = 0
+		b := branch.Block()
+		if first, second := r.fails(b.Succs[0]), r.fails(b.Succs[1]); first != second {
+			if second {
+				info.stopsAt = 1
+			} else {
+				info.stopsAt = 0
+			}
+			info.alwaysAsked = !returnsWithout(b.Parent().Blocks[0], b)
 		}
-		info.alwaysAsked = !returnsWithout(b.Parent().Blocks[0], b)
-	}
-	r.branches.Store(branch, info)
+	})
 	return info
 }
 
@@ -158,7 +168,7 @@ type Open struct {
 func (r *Results) kindOf(d *draft, branch *ssa.If, q question) (kind Kind, first int) {
 	b := branch.Block()
 	if i, ok := r.loopStep(branch); ok {
-		if d != nil && (r.branchOf(branch).isExamined || !d.hasFreeSource(branch.Cond)) {
+		if d != nil && (r.fullBranchOf(branch).isExamined || !d.hasFreeSource(branch.Cond)) {
 			return Ends, i
 		}
 		return Loop, i
@@ -187,7 +197,7 @@ func (r *Results) kindOf(d *draft, branch *ssa.If, q question) (kind Kind, first
 	}
 	// A function that always panics, or that always ends the process, has no use. Thus the other step is possible, if each run of the
 	// function gets to the condition. After a failure, a condition can know about the failure.
-	if info := r.branchOf(branch); info.stopsAt >= 0 && info.alwaysAsked && (d == nil || !d.isExamined(d.term(branch.Cond), true)) {
+	if info := r.fullBranchOf(branch); info.stopsAt >= 0 && info.alwaysAsked && (d == nil || !d.isExamined(d.term(branch.Cond), true)) {
 		return First, 1 - info.stopsAt
 	}
 	if free && other {
