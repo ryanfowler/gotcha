@@ -568,17 +568,26 @@ func (f *Flow) writesOf(call *ssa.Call, arg, addr ssa.Value, path Path, depth in
 	if callee == nil || callee.Pkg() == nil || !strings.Contains(callee.Pkg().Path(), ".") && callee.Pkg() != f.pass.Pkg {
 		return nil // the standard library does not change a struct of the program without a decoder
 	}
+	changes := func(i int) bool {
+		return slices.ContainsFunc(f.partsOf(callee, i), func(part string) bool { return path.overlaps(Path(part)) })
+	}
 	if fn := call.Call.StaticCallee(); fn != nil && callee.Pkg() == f.pass.Pkg && len(fn.Blocks) > 0 {
-		param := fn.Params[slices.Index(call.Call.Args, arg)]
-		if path == "" && len(f.writesTo(param, "", depth+1)) == 0 || path != "" && !storesInField(fn, path) {
-			return nil
+		changes = func(i int) bool {
+			return path == "" && len(f.writesTo(fn.Params[i], "", depth+1)) > 0 || path != "" && storesInField(fn, path)
 		}
 	} else if inspect.IsLogCall(call) {
 		return nil
-	} else if i := slices.Index(call.Call.Args, arg); i >= 0 && !slices.ContainsFunc(f.partsOf(callee, i), func(part string) bool { return path.overlaps(Path(part)) }) {
-		return nil
 	}
-	return []write{{instr: call, other: true}}
+	change := []write{{instr: call, other: true}}
+	if !slices.Contains(call.Call.Args, arg) {
+		return change // arg is the receiver of a method of an interface
+	}
+	for i, other := range call.Call.Args { // more than one parameter can get arg
+		if other == arg && changes(i) {
+			return change
+		}
+	}
+	return nil
 }
 
 func isZero(v ssa.Value) bool {

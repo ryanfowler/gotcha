@@ -103,6 +103,12 @@ func (i *Input) Clean() error {
 	return nil
 }
 
+func CleanSecond(a, b *Input) {
+	if a.Kind != "" {
+		b.Column = "id"
+	}
+}
+
 func (i *Input) SetKind() error {
 	i.Kind = "a"
 	return nil
@@ -227,6 +233,25 @@ func Cleaned(db *sql.DB, r *http.Request) {
 	json.NewDecoder(r.Body).Decode(i)
 	i.Clean()
 	db.Query("SELECT id FROM users ORDER BY " + i.Column)
+}
+
+func CleanedSecond(db *sql.DB, r *http.Request) {
+	i := new(input.Input)
+	json.NewDecoder(r.Body).Decode(i)
+	input.CleanSecond(i, i)
+	db.Query("SELECT id FROM users ORDER BY " + i.Column)
+}
+
+func cleanSecond(old, new *string) {
+	if *old != "" {
+		*new = "id"
+	}
+}
+
+func CleanedSecondText(db *sql.DB, r *http.Request) {
+	column := r.FormValue("column")
+	cleanSecond(&column, &column)
+	db.Query("SELECT id FROM users ORDER BY " + column)
 }
 `,
 	}, "p")
