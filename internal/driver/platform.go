@@ -6,6 +6,7 @@ import (
 	"go/build"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -37,7 +38,7 @@ func platforms32() []string {
 }
 
 // decide32 answers the assumption report.Assumes32Bit of the findings. A finding is proven if its file is in a build for a 32-bit
-// platform, and wrong if none of them has a build of its package. To see this, decide32 loads the packages of these findings again, with
+// platform and the types of this build also give the field a wrong offset. It is wrong if none of them has a build of its package. To see this, decide32 loads the packages of these findings again, with
 // the commands of analyzed that use them. It does nothing without such a finding, and a load that fails changes no finding.
 func decide32(ctx context.Context, dir, tags string, analyzed []*packages.Package, findings []report.Finding) []report.Finding {
 	commands := make(map[string][]string)
@@ -60,7 +61,7 @@ func decide32(ctx context.Context, dir, tags string, analyzed []*packages.Packag
 			for _, j := range indexes {
 				f := &findings[j]
 				wrong[j] = builds[path].result == never && (i == 0 || wrong[j])
-				if builds[path].result == compiles && slices.Contains(builds[path].files, f.File) {
+				if builds[path].result == compiles && slices.Contains(builds[path].files, f.File) && builds[path].misaligns(f.Field) {
 					f.ShowPlatform(platform)
 				}
 			}
@@ -68,7 +69,7 @@ func decide32(ctx context.Context, dir, tags string, analyzed []*packages.Packag
 	}
 	kept := findings[:0]
 	for j, f := range findings {
-		if !wrong[j] {
+		if f.Field = nil; !wrong[j] {
 			kept = append(kept, f)
 		}
 	}
@@ -99,6 +100,40 @@ func commandsOf(path string, analyzed []*packages.Package) []string {
 type platformBuild struct {
 	result buildable
 	files  []string // the Go files of the package in this build
+	types  *types.Package
+	sizes  types.Sizes
+}
+
+// misaligns reports whether the field, with the types of this build, has an offset that is not a multiple of 8. A file for one architecture
+// can declare a type, and the length of an array can depend on the size of a pointer.
+func (b platformBuild) misaligns(field *report.StructField) bool {
+	if field == nil {
+		return false
+	}
+	var t types.Type
+	for _, pkg := range slices.Concat(b.types.Imports(), []*types.Package{b.types}) {
+		if obj := pkg.Scope().Lookup(field.Type); pkg.Path() == field.Package && obj != nil {
+			t = obj.Type()
+		}
+	}
+	offset := int64(0)
+	for _, name := range field.Path {
+		if t == nil {
+			return false
+		}
+		x, ok := t.Underlying().(*types.Struct)
+		if !ok {
+			return false
+		}
+		fields := slices.Collect(x.Fields())
+		i := slices.IndexFunc(fields, func(v *types.Var) bool { return v.Name() == name })
+		if i < 0 {
+			return false
+		}
+		offset += b.sizes.Offsetsof(fields)[i]
+		t = fields[i].Type()
+	}
+	return offset%8 != 0
 }
 
 // buildsFor returns the builds of the packages for a platform such as "linux/386". A package has a build only if one of its commands also
@@ -125,7 +160,7 @@ func buildsFor(ctx context.Context, platform, dir, tags string, commands map[str
 	}
 	known := make(map[*packages.Package]buildable)
 	for _, pkg := range pkgs {
-		builds[pkg.PkgPath] = platformBuild{compilesAll(pkg, known), pkg.GoFiles}
+		builds[pkg.PkgPath] = platformBuild{compilesAll(pkg, known), pkg.GoFiles, pkg.Types, types.SizesFor("gc", arch)}
 	}
 	for _, path := range paths {
 		best := never

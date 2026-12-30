@@ -36,7 +36,10 @@ func (c *Counter) Add() { atomic.AddInt64(&c.n, 1) }
 		"imported": "",
 		"missing":  "",
 		// The commands of these packages need 64 bits, or one of them does not.
-		"internal/big":  "",
+		"internal/big": "",
+		// The offset is a multiple of 8 on a 32-bit platform.
+		"padded":        report.ConfidenceLikely,
+		"declared":      report.ConfidenceLikely,
 		"internal/both": "linux/386",
 		"library":       "",
 	}
@@ -65,6 +68,10 @@ func (c *Counter) Add() { atomic.AddInt64(&c.n, 1) }
 		"internal/both/a.go":    "package both\n\n" + imports + counter,
 		"cmd/big/main.go":       "package main\n\nimport (\n\t\"example.com/demo/internal/big\"\n\t\"example.com/demo/internal/both\"\n\t\"example.com/demo/overflow\"\n)\n\nfunc main() { new(big.Counter).Add(); new(both.Counter).Add(); overflow.Fits(1) }\n",
 		"cmd/small/main.go":     "package main\n\nimport \"example.com/demo/internal/both\"\n\nfunc main() { new(both.Counter).Add() }\n",
+		"padded/a.go":           "package padded\n\nimport (\n\t\"sync/atomic\"\n\t\"unsafe\"\n)\n\ntype Counter struct {\n\tpad [unsafe.Sizeof(uintptr(0)) + 4]byte\n\tn   int64\n}\n\nfunc (c *Counter) Add() { atomic.AddInt64(&c.n, 1) }\n",
+		"declared/a.go":         "package declared\n\n" + imports + "\ntype Counter struct {\n\thead\n\tn int64\n}\n\nfunc (c *Counter) Add() { atomic.AddInt64(&c.n, 1) }\n",
+		"declared/a_64.go":      "//go:build amd64 || arm64\n\npackage declared\n\ntype head struct{ a int32 }\n",
+		"declared/a_32.go":      "//go:build !amd64 && !arm64\n\npackage declared\n\ntype head struct{ a, b int32 }\n",
 		"library/a.go":          "package library\n\nimport (\n\t\"sync/atomic\"\n\t\"syscall\"\n)\n\nfunc Seconds(t syscall.Timespec) int64 { return t.Sec }\n" + counter,
 	}
 	got := make(map[string]string)
