@@ -244,14 +244,7 @@ func reportTransport(c *inspect.Checker, fn *ssa.Function, made *ssa.Alloc, requ
 		"each call makes a new http.Transport, and its idle connection stays open after the request at "+c.At(request.Pos())+
 			" with two goroutines; make the client one time and use it again, or set IdleConnTimeout, or defer CloseIdleConnections",
 		evidence)
-	if finding == nil {
-		return
-	}
-	if often == nil {
+	if finding != nil && often == nil {
 		finding.Repeats = claim.FuncID(fn)
-	}
-	// The connection stays open after each complete response, also after one without a body.
-	if c.Follows(made, request, inspect.Never, nil) {
-		finding.Confirm()
 	}
 }

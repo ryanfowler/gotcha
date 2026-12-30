@@ -122,14 +122,14 @@ func checkPipeRead(c *inspect.Checker, fn *ssa.Function, p outputPipe) bool {
 					if other != nil && wait == other.call {
 						after = other.start
 					}
-					if f != nil && p.drainedBy(&x.Call, 0) && c.Follows(x, after, inspect.Never, nil) {
+					if f != nil && p.drainedBy(&x.Call, 0) && c.Follows(x, after, func(instr ssa.Instruction) bool { return meets(instr, &x.Call) }, nil) {
 						f.Confirm()
 					}
 					return true
 				}
 			case *ssa.Call:
 				if other != nil && engine.MayPrecede(other.start, x, p.made) && p.readsAll(x) {
-					if f := reportPipeRead(c, fn, p, other.call, x); f != nil && c.Follows(other.start, x, inspect.Never, nil) {
+					if f := reportPipeRead(c, fn, p, other.call, x); f != nil && c.Follows(other.start, x, func(instr ssa.Instruction) bool { return meets(instr, &other.start.Call) }, nil) {
 						f.Confirm()
 					}
 					return true
@@ -211,6 +211,22 @@ func firstWait(fn *ssa.Function, waits func(*ssa.CallCommon) bool) *ssa.Call {
 
 // maxDrainCalls is the largest number of calls that drainedBy follows.
 const maxDrainCalls = 3
+
+// meets reports whether instr is a call of a function without known code that gets an object of the goroutine that start runs. It can wait for
+// the goroutine.
+func meets(instr ssa.Instruction, start *ssa.CallCommon) bool {
+	call, ok := instr.(*ssa.Call)
+	if !ok || inspect.IsCmdMethod(&call.Call, "Start") || call.Call.StaticCallee() != nil && len(call.Call.StaticCallee().Blocks) > 0 {
+		return false
+	}
+	objects := slices.Clone(start.Args)
+	if lit, ok := start.Value.(*ssa.MakeClosure); ok {
+		objects = append(objects, lit.Bindings...)
+	}
+	return slices.ContainsFunc(append(slices.Clone(call.Call.Args), call.Call.Value), func(v ssa.Value) bool {
+		return !engine.IsBasic(v.Type()) && slices.ContainsFunc(objects, func(object ssa.Value) bool { return inspect.SameOrigin(engine.Origin(v), engine.Origin(object)) })
+	})
+}
 
 // drainedBy reports whether the function that call runs reads the pipe to its end. Code that
 // reads only the first message of a command does not need the rest.

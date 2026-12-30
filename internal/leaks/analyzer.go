@@ -47,7 +47,6 @@ var factsOf = map[string][]*analysis.Analyzer{
 	report.RuleGoroutineLeak:          {outcome.Analyzer},
 	report.RuleWaitBeforeRead:         {outcome.Analyzer},
 	report.RuleDrainedReader:          {outcome.Analyzer},
-	report.RuleTransportPerCall:       {outcome.Analyzer},
 	report.RuleDeferInLoop:            {outcome.Analyzer},
 	report.RuleAfterCancel:            {inspect.HelperAnalyzer, outcome.Analyzer},
 	report.RuleUseAfterError:          {inspect.HelperAnalyzer, inspect.FailureAnalyzer, outcome.Analyzer},

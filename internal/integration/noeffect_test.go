@@ -62,6 +62,27 @@ func Run(name string) error { // proven
 	return cmd.Wait()
 }
 
+type tracker interface{ Finish() }
+
+// The method can wait for the goroutine.
+func RunWith(name string, t tracker) error { // likely
+	cmd := exec.Command(name)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() {
+		defer t.Finish()
+		data, _ := io.ReadAll(out)
+		log.Printf("%s", data)
+	}()
+	t.Finish()
+	return cmd.Wait()
+}
+
 // The program does not need the output.
 func RunQuiet(name string) error { // likely
 	cmd := exec.Command(name)
@@ -114,16 +135,6 @@ func Decode(w http.ResponseWriter, r *http.Request) { // likely
 	}
 }
 
-func Ask(w http.ResponseWriter, r *http.Request) { // proven
-	client := &http.Client{Transport: &http.Transport{}}
-	resp, err := client.Get("http://example.com/" + r.FormValue("name"))
-	if err != nil {
-		return
-	}
-	defer resp.Body.Close()
-	io.Copy(w, resp.Body)
-}
-
 func Open(names io.Reader) error { // proven
 	s := bufio.NewScanner(names)
 	for s.Scan() {
@@ -153,8 +164,8 @@ func Retry(url string) error { // likely
 }
 `
 
-// TestNoEffect checks the findings for an operation that surely has no effect, and those that need a repetition.
+// TestNoEffect checks the findings for an operation that surely has no effect, and those for data without a limit.
 func TestNoEffect(t *testing.T) {
 	t.Parallel()
-	compareConfidence(t, "demo.go", noEffect, "header-after-reply,wait-before-read,drained-reader,transport-per-call,defer-in-loop")
+	compareConfidence(t, "demo.go", noEffect, "header-after-reply,wait-before-read,drained-reader,defer-in-loop")
 }
