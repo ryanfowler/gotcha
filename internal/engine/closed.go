@@ -33,7 +33,7 @@ func (p *Program) KnowsCallees(call ssa.CallInstruction) bool {
 //	var now = time.Now
 func (p *Program) VariableFuncs(call *ssa.CallCommon) (funcs []*ssa.Function, all bool) {
 	load, ok := call.Value.(*ssa.UnOp)
-	if !ok {
+	if !ok || call.IsInvoke() { // the variable of a method call has an object, and no function
 		return nil, true
 	}
 	variable, ok := load.X.(*ssa.Global)

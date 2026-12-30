@@ -69,6 +69,22 @@ func demo() { work(6) }
 
 func note() { now() }
 ` + lockAfterNote},
+	// The variable has an object, and no function. That a call makes the object is no reason for a doubt.
+	{name: "varobject", rule: report.RuleSelfDeadlock, shows: "deadlock", code: `
+type logger interface{ Info(text string) }
+
+type printer struct{ prefix string }
+
+func (p *printer) Info(text string) { fmt.Println(p.prefix, text) }
+
+func newLogger(prefix string) logger { return &printer{prefix} }
+
+var output = newLogger("demo")
+
+func demo() { work(6) }
+
+func note() { output.Info("a") }
+` + lockAfterNote},
 }
 
 const lockAfterNote = `

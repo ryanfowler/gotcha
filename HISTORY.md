@@ -2557,8 +2557,10 @@ purpose, because it is never true.
 The call graph has only the functions of one package. For `var now = time.Now`, gotcha thus did not know what a call of `now` runs, and thought
 that it possibly ends the program. And it did not see that a call of `var Exit = os.Exit` does this: a defect after the call was `proven`. gotcha
 now uses all functions that the package gives the variable. If the package also gives it a different value, such as nil or the result of a
-call, gotcha does not know what the call runs. The call then possibly ends the program, except in the standard library. Known gaps: a function
-that a different package gives an exported variable, and a function in a map or a slice.
+call, gotcha does not know what the call runs. The call then possibly ends the program, except in the standard library. This is not for a call
+of a method through an interface in a variable: the first version had this doubt too, and two real findings in minio lost their proof
+because of its variable `consoleTgt`. Known gaps: a function that a different package gives an exported variable, a function in a map or a
+slice, and the method of an unknown object.
 
 In the judged findings, 2 become `proven`, both real: the use of a nil result in go-bitbucket after a call of `oauth2.Token.Valid`. Small
 programs showed the wrong proofs.
