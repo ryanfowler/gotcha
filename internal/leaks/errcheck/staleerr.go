@@ -219,7 +219,11 @@ func reportStaleError(c *inspect.Checker, fn *ssa.Function, check, first *ssa.If
 		"the check examines an old error",
 		fmt.Sprintf("this error is always nil here, %s; the code ignores the error of %s at %s, and this check cannot see its failure; assign that error and examine it here", why, name, c.At(call.Pos())),
 		append(evidence, report.Evidence{Pos: check.Cond.Pos(), Label: "this check is always false", Kind: report.StepConflict}))
-	if f != nil && c.Outcomes().CouldFail(call) {
-		f.Confirm()
+	if f == nil || !c.Outcomes().CouldFail(call) {
+		return
+	}
+	// The failure must be in a run that also gets to the check.
+	if assumptions, possible := c.Outcomes().Together(call, check); possible {
+		f.Confirm(assumptions...)
 	}
 }

@@ -135,6 +135,84 @@ func show(t tokens) http.HandlerFunc {
 	}
 }
 `},
+	// No run gets to the defect, because the conditions around it exclude each other.
+	{name: "lostcontextdead", code: `
+func demo() { Send(context.Background(), 7) }
+
+func Send(ctx context.Context, n int) {
+	req, err := http.NewRequest("GET", "http://localhost", nil)
+	if err != nil {
+		return
+	}
+	if n > 10 {
+		if n < 5 {
+			req.WithContext(ctx)
+		}
+	}
+}
+`},
+	{name: "lostcontextdeadcaller", code: `
+func demo() { Send(context.Background(), 7) }
+
+func Send(ctx context.Context, n int) {
+	if n > 10 {
+		if n < 5 {
+			send(ctx)
+		}
+	}
+}
+
+func send(ctx context.Context) {
+	req, err := http.NewRequest("GET", "http://localhost", nil)
+	if err != nil {
+		return
+	}
+	req.WithContext(ctx)
+}
+`},
+	{name: "stalecheckdead", code: `
+func demo() { Load(1) }
+
+func Load(n int) error {
+	_, err := os.Stat(".")
+	if err != nil {
+		return err
+	}
+	if n == 1 {
+		if n == 2 {
+			os.Remove("missing")
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+`},
+	{name: "stalecheckdeadcaller", code: `
+func demo() { Load(1) }
+
+func Load(n int) error {
+	if n == 1 {
+		if n == 2 {
+			return load()
+		}
+	}
+	return nil
+}
+
+func load() error {
+	_, err := os.Stat(".")
+	if err != nil {
+		return err
+	}
+	os.Remove("missing")
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
 	{name: "stalecheck", rule: report.RuleStaleError, shows: "panic", code: `
 func demo() {
 	if load() == nil {
@@ -215,7 +293,7 @@ type constant struct{}
 
 func (constant) value() (any, error) { return "a", nil }
 
-// The type is always correct, so the second Wrap never runs.
+// The type is always correct, so the second Wrap never runs, and there is no finding.
 func name(s source) (string, error) {
 	v, err := s.value()
 	if err != nil {
@@ -255,7 +333,7 @@ func TestCases(t *testing.T) {
 			proven[f.Symbol] = len(f.Assumptions) == 0
 		}
 	}
-	if want := map[string]bool{"Read": true, "name": false}; !maps.Equal(proven, want) {
+	if want := map[string]bool{"Read": true}; !maps.Equal(proven, want) {
 		t.Errorf("the findings and their proofs are %v, want %v", proven, want)
 	}
 }

@@ -333,8 +333,10 @@ func canDoWork(call *ssa.Call) bool {
 
 // confirmRun settles a finding about an instruction whose defect occurs in each run that gets to it.
 func confirmRun(c *inspect.Checker, f *claim.Finding, instr ssa.Instruction) {
-	if f != nil {
-		assumptions, _ := c.Outcomes().Together(instr)
+	if f == nil {
+		return
+	}
+	if assumptions, possible := c.Outcomes().Together(instr); possible {
 		f.Confirm(assumptions...)
 	}
 }
