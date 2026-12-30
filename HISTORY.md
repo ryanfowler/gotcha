@@ -1253,6 +1253,11 @@ One hundred and nine more rules now also run by default:
 - `endless-marshal`: a method such as `MarshalJSON` gives its own receiver to the encoder again, until the stack
   overflows. On unseen projects it has 96 findings in 26 projects, and none is in correct code. 7 of the projects are
   copies of one program. Examples are mender-server, phishingclub, and openweathermap.
+  The rule also finds a method that calls itself directly, as in a published vulnerability of rancher, and `String`,
+  `Error`, `Is`, and `As` that call themselves through `fmt`, `log`, or `errors`. In 288 projects (271 loaded, 83 of them
+  only in part), these new forms have no finding. Three patterns got a correction: a function without parameters and results that
+  only calls itself, because its address is a mark in a profile (`runtime._GC`), a method `Error` that does not give a
+  string, and a call whose text goes to a `panic` that no known value reaches.
 - `impossible-not-found`: code compares an error with `sql.ErrNoRows` or a similar value after a call that never gives
   this error, for example `db.Query` or `Find` of gorm. The failure for a missing record then never occurs. The first
   version also reported branches that do no damage: `return nil, nil` in a function with a deferred call, and a branch
