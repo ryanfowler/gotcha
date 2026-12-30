@@ -120,6 +120,12 @@ func (f *Finding) Confirm(open ...string) {
 	f.replace(rule.Assumes, open...)
 }
 
+// ShowPlatform tells that the code with the defect compiles for a 32-bit platform, such as "linux/386". It answers Assumes32Bit.
+func (i *Impact) ShowPlatform(platform string) {
+	i.Trigger = "The program does the marked operation in a build for a 32-bit platform. The package compiles for " + platform + "."
+	i.replace(Assumes32Bit)
+}
+
 // replace puts the assumptions open in the place of the assumption answered.
 func (i *Impact) replace(answered string, open ...string) {
 	i.Assumptions = slices.DeleteFunc(slices.Clone(i.Assumptions), func(a string) bool { return a == answered })

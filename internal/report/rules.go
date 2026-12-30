@@ -326,5 +326,8 @@ const (
 	assumesReaders       = "More than one goroutine uses the read lock at the same time."
 )
 
+// Assumes32Bit is the assumption of a defect that occurs only on a 32-bit platform.
+const Assumes32Bit = "The program runs on a 32-bit platform."
+
 // Rules lists every rule that gotcha can report.
 var Rules = slices.Concat(locksRules, racesRules, unsafeRules, leaksRules, securityRules)

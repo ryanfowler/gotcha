@@ -137,6 +137,9 @@ func (o *origins) add(instr ssa.Instruction, operands []*ssa.Value) {
 				if fn := instr.Parent(); fn.Pkg != nil && slices.Contains(fn.Pkg.Pkg.Imports(), types.Unsafe) {
 					o.exposeFields(x.X.Type()) // unsafe code can go from this field to the next one
 				}
+				if leavesTypes(instr) {
+					o.exposeFields(x.X.Type())
+				}
 			}
 		case *ssa.Global:
 			switch {
