@@ -3065,3 +3065,35 @@ findings, and no real or minor one:
 
 2 wrong findings stay. In one, `main` gives the value to the constructor as an argument. In the other, a function makes a new object for each operation, but
 gotcha does not see that the requests do not share it. The rule stays off by default: 8 of 31 wrong was too much, and most of the other findings are minor.
+
+## The opt-in security rules on new projects
+
+The 28 security rules that are off by default ran on two samples, without a change of a rule. "Real" means that a person can do something that the program
+should prevent. "Minor" means that the defect gives nothing new to an attacker, or that only an administrator can use it.
+
+The first sample has 467 projects (446 loaded, 77 of them only in part). It has 69 findings, and 19 of them are in tests or in programs with defects on
+purpose. Of the other 50, 16 are real (in 11 projects), 29 are minor, and 5 are wrong. 11 rules have no finding.
+
+The second sample has 162 servers (159 loaded, 22 of them only in part) that no earlier measurement used. A code search selected them by the library of the
+server (115), an LDAP search (22), or an archive package together with a request (25), and not by a defect. A rule was a candidate for the default with at
+least 10 findings in 5 projects, and at most 10 % wrong. This was fixed before the scan. The four rules under test:
+
+| Rule | Findings | Projects | Real | Minor | Wrong | Result |
+|---|---|---|---|---|---|---|
+| `skipped-login` | 0 | 0 | 0 | 0 | 0 | too few |
+| `weak-path-check` | 0 | 0 | 0 | 0 | 0 | too few |
+| `archive-path-escape` | 3 | 2 | 0 | 3 | 0 | too few |
+| `unescaped-ldap-filter` | 9 | 6 | 5 | 2 | 2 | too few, 22 % wrong |
+
+All findings of `unescaped-ldap-filter` are in the 22 projects with an LDAP search. The 2 wrong ones are in one project: the caller permits only letters,
+digits, and a few other characters in the name. The 3 findings of `archive-path-escape` are not in the 25 projects with an archive package.
+
+The other rules have 48 findings. The rules with at most 10 findings were judged: `weak-password-hash` 6 real and 1 wrong, `default-token-key` 4 real,
+`password-in-reply` 3 real and 2 minor, `plain-password` and `token-without-end` 1 real each, `predictable-secret` and `readable-login-cookie` 2 minor each,
+`request-in-html` and `unsigned-login-cookie` 1 minor each. `wildcard-credentials` (13) and `constant-login-password` (11, in 2 projects for training) were
+not judged.
+
+`skipped-login` finds the login check of a middleware by words such as `token` and `cookie` in names. In its only finding in the two samples, `Cookie` is a
+method of gin, and `TokenVerify` is a name of the project. Each of them is sufficient. A trial form without words needs a middleware that can answer with the
+status 401, itself or in a function of its package. It also finds this case, and one test of the rule fails: a middleware that calls only `Abort`. Only 9 of
+the 629 projects search a text in the full address, and only 1 of them does this in a login check. So the samples cannot show how exact this form is.
