@@ -61,7 +61,7 @@ var NilResultAnalyzer = &analysis.Analyzer{
 		outcomes := pass.ResultOf[outcome.Analyzer].(*outcome.Results)
 		for fn := range n.known {
 			if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj {
-				reason := n.reasonOf(outcomes, fn)
+				reason := n.reasonOf(outcomes, fn, nil)
 				pass.ExportObjectFact(obj, &reason)
 			}
 		}
@@ -119,13 +119,15 @@ func givesNilOrError(sig *types.Signature) bool {
 //		log.Print(err)
 //		return nil, nil
 //	}
-func (n nilResults) reasonOf(outcomes *outcome.Results, fn *ssa.Function) facts.NilWithoutError {
-	return n.reasonWithin(outcomes, fn, 10)
+//
+// call is the call of fn whose result matters, or nil for each call.
+func (n nilResults) reasonOf(outcomes *outcome.Results, fn *ssa.Function, call *ssa.CallCommon) facts.NilWithoutError {
+	return n.reasonWithin(outcomes, fn, call, 10)
 }
 
 // reasonWithin is reasonOf for a result that at most depth functions give to each other. It asks for the way to the return statement last,
 // because this search can be long.
-func (n nilResults) reasonWithin(outcomes *outcome.Results, fn *ssa.Function, depth int) (reason facts.NilWithoutError) {
+func (n nilResults) reasonWithin(outcomes *outcome.Results, fn *ssa.Function, call *ssa.CallCommon, depth int) (reason facts.NilWithoutError) {
 	ret, ok := n.gives(fn)
 	switch {
 	case !ok || depth == 0:
@@ -137,14 +139,14 @@ func (n nilResults) reasonWithin(outcomes *outcome.Results, fn *ssa.Function, de
 		return reason
 	}
 	if value, ok := engine.ReturnedValue(ret, 0).(*ssa.Extract); !ok {
-		if hasNoEntry(outcomes, ret) {
+		if hasNoEntry(outcomes, ret, call) {
 			return facts.NilWithoutError{Sure: true, NoEntry: true}
 		}
 		reason.Sure = outcomes.Fails(ret)
 	} else if call := &value.Tuple.(*ssa.Call).Call; readsServer(call) {
 		reason = facts.NilWithoutError{Sure: true, NoEntry: true}
 	} else {
-		reason = n.reasonWithin(outcomes, call.StaticCallee(), depth-1)
+		reason = n.reasonWithin(outcomes, call.StaticCallee(), call, depth-1)
 	}
 	if reason.Sure {
 		if open, found := outcomes.WayTo(nil, ret, nil, nil); !found || open != nil {
@@ -159,7 +161,10 @@ func (n nilResults) reasonWithin(outcomes *outcome.Results, fn *ssa.Function, de
 //	if resp.StatusCode == http.StatusNotFound {
 //		return nil, nil
 //	}
-func hasNoEntry(outcomes *outcome.Results, ret *ssa.Return) bool {
+//
+// call is the call of the function, or nil if it is not known.
+func hasNoEntry(outcomes *outcome.Results, ret *ssa.Return, call *ssa.CallCommon) bool {
+	free := func(branch *ssa.If, holds bool) bool { return tellsNoEntry(branch, holds) || gives(call, branch.Cond, holds) }
 	return slices.ContainsFunc(ret.Parent().Blocks, func(b *ssa.BasicBlock) bool {
 		branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
 		if !ok {
@@ -170,12 +175,22 @@ func hasNoEntry(outcomes *outcome.Results, ret *ssa.Return) bool {
 				continue
 			}
 			other := func(from, to *ssa.BasicBlock) bool { return from == b && to != b.Succs[i] }
-			before, isReached := outcomes.WayTo(nil, branch, nil, tellsNoEntry)
+			before, isReached := outcomes.WayTo(nil, branch, nil, free)
 			after, returns := outcomes.WayPast(branch, ret, nil, other)
 			return isReached && before == nil && returns && after == nil
 		}
 		return false
 	})
+}
+
+// gives reports whether cond is a parameter to which call gives the constant holds.
+func gives(call *ssa.CallCommon, cond ssa.Value, holds bool) bool {
+	param, ok := cond.(*ssa.Parameter)
+	if call == nil || !ok {
+		return false
+	}
+	given, ok := call.Args[slices.Index(param.Parent().Params, param)].(*ssa.Const)
+	return ok && given.Value != nil && constant.BoolVal(given.Value) == holds
 }
 
 // looksUp has the methods of clients that give nil without an error if the server does not have the path.
@@ -422,7 +437,7 @@ func checkNilResult(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, nilRet
 	}
 	reason := facts.NilWithoutError{Sure: true, NoEntry: true}
 	if !readsServer(&call.Call) {
-		reason = c.Pass.ResultOf[NilResultAnalyzer].(nilResults).reasonOf(c.Outcomes(), call.Call.StaticCallee())
+		reason = c.Pass.ResultOf[NilResultAnalyzer].(nilResults).reasonOf(c.Outcomes(), call.Call.StaticCallee(), &call.Call)
 	}
 	if !reason.Sure || !reason.NoEntry && possiblyExists(c, call, instr, maxCallers) {
 		return
