@@ -19,7 +19,7 @@ import (
 func (r *Results) Together(steps ...ssa.Instruction) (assumptions []string, possible bool) {
 	var conflict *Open
 	for _, step := range steps {
-		open, runs := r.runTo(step, nil)
+		open, runs := r.runTo(step)
 		if !runs {
 			return nil, false
 		}
