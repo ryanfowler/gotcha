@@ -2438,6 +2438,23 @@ with this name through an interface.
   `internal`. It can be in a different repository, or beside the module in a workspace. gotcha does not see it. A function literal that code creates but never calls counts as called, so a registration in it still
   gives a proof. The rules of the module `leaks` do not ask for calls if the user selects only them.
 
+### Methods that only reflection can call
+
+A type that becomes an interface value brings all its exported methods. Thus 2 wrong findings in methods of a database type were `proven`: the
+interfaces that get the value do not have these methods, and no code uses their names. gotcha cannot describe such a run from its start. The
+finding is now `likely`, and its reason says that gotcha found no call. It stays visible, because reflection can call the method. The
+condition has three parts:
+
+- No code of the program uses a method with this name: no call, also through an interface, no method value, and no method expression. An
+  interface that only declares the method is no use. A name in a file that gotcha did not read is a use.
+- No interface of a library that the type implements has the method, as `http.Handler` has `ServeHTTP`. The types tell this, and not a list of
+  names. An exception are `Unwrap`, `Is`, and `As` of an error: package `errors` has no names for their interfaces.
+- No other module can call the method.
+
+Known gaps: a different interface without a name in the body of a library function, and a method with a common name, such as `Close`, which
+different code calls for a different type. The first gives a `likely` finding without need, and the second keeps a proof. An index of the
+conversions between interfaces was no help: it also has the types of private fields.
+
 ## Defects in code that no run reaches
 
 A review found a wrong proof: a defect under two conditions that exclude each other, such as `n > 10` and `n < 5`. No run gets to it.
@@ -2662,6 +2679,9 @@ Known gap: the caller examines the result of a call and gives something made fro
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this
 section is in gotcha.
 
+- A doubt for a query of a table that no code creates. Two `proven` findings of go-spatial/geom read a table with a wrong name. But the
+  exported function opens each file, and a file with this table shows both defects, so they are `minor` and not wrong. In the judged `proven`
+  findings, at least 5 real ones read a table that no file of the project creates, and 22 have the creation in a file that is not Go.
 - A second search that starts at the call and forgets the conditions before it, if a search of `outcome.Walk` stops at its limit of 1024
   places (about 15 lines; `HasRun` already does this). In 25 projects with all rules, 32 searches stop at the limit, and the limit causes
   none of the 625 findings. In the 200 new projects, it is the cause of one known wrong finding (samoscout, `http-body-leak`), which the

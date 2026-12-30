@@ -1,11 +1,13 @@
 package reach
 
 import (
+	"go/token"
 	"go/types"
 	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
+	"golang.org/x/tools/go/types/typeutil"
 
 	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
@@ -17,8 +19,8 @@ import (
 
 // ofType comes before the name of a type in Summary.Refs. outside comes before the name of a function that code calls which the summaries do
 // not show: this code also gets the results, and can call their methods. Before the name of a package, it stands for all that other modules
-// can use of the package.
-const ofType, outside = "type ", "outside "
+// can use of the package. anyMethod comes before the name of a method, without its type, that code uses.
+const ofType, outside, anyMethod = "type ", "outside ", "method "
 
 // references collects the content of Summary.Refs.
 type references struct {
@@ -46,6 +48,8 @@ func (r *references) function(fn *ssa.Function) {
 		for _, instr := range b.Instrs {
 			if box, ok := instr.(*ssa.MakeInterface); ok {
 				r.typeOf(id, box.X.Type())
+			} else if call, ok := instr.(ssa.CallInstruction); ok && call.Common().IsInvoke() {
+				r.add(id, anyMethod+call.Common().Method.Name())
 			}
 			ops = instr.Operands(ops[:0])
 			for _, op := range ops {
@@ -61,7 +65,11 @@ func (r *references) use(from string, fn *ssa.Function) {
 	for _, t := range fn.TypeArgs() {
 		r.typeOf(from, t)
 	}
-	if method, ok := fn.Object().(*types.Func); ok && isWrapper(fn) {
+	method, ok := fn.Object().(*types.Func)
+	if ok && method.Signature().Recv() != nil {
+		r.add(from, anyMethod+method.Name())
+	}
+	if ok && isWrapper(fn) {
 		if recv := method.Signature().Recv(); recv != nil && types.IsInterface(recv.Type()) {
 			return // the code that makes the value of the interface names its type
 		}
@@ -164,15 +172,14 @@ func (p *Program) uncalled(fn string) bool {
 		return false
 	}
 	if p.called == nil {
-		p.called = p.named(slices.DeleteFunc(sorted(p.refs), func(name string) bool {
-			if name, ok := strings.CutPrefix(name, outside); ok {
-				// If gotcha examines the standard library, the code does not show who names its functions; see use.
-				return !p.importable(name) && !engine.IsStdlibPkg(packageOfFunc(name))
-			}
-			return !isInit(name) && !p.commands[name]
+		// If gotcha examines the standard library, the code does not show who names its functions; see use.
+		p.public = p.named(slices.DeleteFunc(sorted(p.refs), func(name string) bool {
+			name, ok := strings.CutPrefix(name, outside)
+			return !ok || !p.importable(name) && !engine.IsStdlibPkg(packageOfFunc(name))
 		}))
+		p.called = p.named(p.functions(func(fn string) bool { return isInit(fn) || p.commands[fn] }))
 	}
-	if p.called[fn] {
+	if p.called[fn] || p.public[fn] {
 		return false
 	}
 	if p.calledUnread == nil {
@@ -187,6 +194,65 @@ func (p *Program) uncalled(fn string) bool {
 		}))
 	}
 	return !p.calledUnread[fn]
+}
+
+// lacksCall reports whether the function of f counts as called only because its type becomes an interface value: the function is a method,
+// no code uses a method with its name, and no library declares an interface for it. A call then needs reflection.
+func (p *Program) lacksCall(f *claim.Finding) bool {
+	fn := declared(f.Func) // the code of a function literal needs a call of the method
+	if !f.OwnMethod || !p.complete || p.refs[outside+fn] == nil || p.uncalled(fn) || p.public[fn] {
+		return false
+	}
+	for _, refs := range p.refs {
+		if slices.Contains(refs, anyMethod+fn[strings.LastIndex(fn, ".")+1:]) {
+			return false
+		}
+	}
+	return !p.Unread.names(fn)
+}
+
+// MarkOwnMethods sets OwnMethod of the findings of the package pkg, which is in the module with the path module.
+func MarkOwnMethods(findings []claim.Finding, pkg *types.Package, module string) {
+	var interfaces map[string][]*types.Interface // those of libraries, by the names of their methods; nil before the first use
+	for i := range findings {
+		typ, name, isMethod := strings.Cut(strings.TrimLeft(declared(findings[i].Func), "(*"), ").")
+		typ, _, _ = strings.Cut(strings.TrimPrefix(typ, pkg.Path()+"."), "[")
+		obj, ok := pkg.Scope().Lookup(typ).(*types.TypeName)
+		if !isMethod || !ok || !token.IsExported(name) {
+			continue
+		}
+		if interfaces == nil {
+			interfaces = libraryInterfaces(pkg, module)
+		}
+		findings[i].OwnMethod = !slices.ContainsFunc(interfaces[name], func(iface *types.Interface) bool {
+			return types.Implements(types.NewPointer(obj.Type()), iface)
+		})
+	}
+}
+
+// libraryInterfaces returns the interfaces of the packages outside of the module that pkg needs, by the names of their methods.
+func libraryInterfaces(pkg *types.Package, module string) map[string][]*types.Interface {
+	isError := types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
+	out := make(map[string][]*types.Interface)
+	for _, name := range []string{"Error", "Unwrap", "Is", "As"} { // package errors calls the last three, and has no names for their interfaces
+		out[name] = []*types.Interface{isError}
+	}
+	for _, dep := range typeutil.Dependencies(pkg) {
+		if strings.HasPrefix(dep.Path()+"/", module+"/") {
+			continue
+		}
+		for _, name := range dep.Scope().Names() {
+			obj, _ := dep.Scope().Lookup(name).(*types.TypeName)
+			if obj == nil || !types.IsInterface(obj.Type()) {
+				continue
+			}
+			iface := obj.Type().Underlying().(*types.Interface)
+			for method := range iface.Methods() {
+				out[method.Name()] = append(out[method.Name()], iface)
+			}
+		}
+	}
+	return out
 }
 
 // importable reports whether other modules can import the package pkg, or a program can load it as a plugin: a package main without the

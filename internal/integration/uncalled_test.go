@@ -320,3 +320,141 @@ func TestUncalledLayout(t *testing.T) {
 		})
 	}
 }
+
+// methodProgram has the same defect in many methods, whose text is BUG. A name with "Alone" at its end is for a method that code can call
+// only with reflection: its type becomes an interface value, and no code uses the name.
+var methodProgram = map[string]string{
+	"internal/lib/lib.go": `package lib
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+)
+
+// Store declares a method that no code calls.
+type Store interface {
+	Get()
+	DeclaredAlone()
+}
+
+type DB struct{}
+
+func (*DB) Get() { BUG }
+
+func (*DB) DeclaredAlone() { BUG }
+
+func (*DB) NotDeclaredAlone() { BUG }
+
+func (*DB) TestedAlone() { BUG }
+
+func (*DB) MethodValue() { BUG }
+
+func (*DB) MethodExpression() { BUG }
+
+func (*DB) ValueOfInterface() { BUG }
+
+func (*DB) OtherPackage() { BUG }
+
+func (*DB) OtherSystem() { BUG }
+
+func (*DB) ServeHTTP(http.ResponseWriter, *http.Request) { BUG }
+
+func (*DB) String() string { BUG; return "" }
+
+func (*DB) Error() string { BUG; return "" }
+
+func (*DB) Direct() { BUG }
+
+func (*DB) Literal() { go func() { BUG }() }
+
+func (*DB) LiteralAlone() { go func() { BUG }() }
+
+type Base struct{}
+
+func (Base) Promoted() { BUG }
+
+func (Base) PromotedAlone() { BUG }
+
+type Outer struct{ Base }
+
+func (Outer) Get() {}
+
+func (Outer) DeclaredAlone() {}
+
+type List[T any] struct{}
+
+func (*List[T]) Get() {}
+
+func (*List[T]) DeclaredAlone() {}
+
+func (*List[T]) InList() { BUG }
+
+func (*List[T]) InListAlone() { BUG }
+
+func Use(s Store) {
+	s.Get()
+	fmt.Println(s)
+}
+`,
+	"internal/lib/lib_test.go":  "package lib\n\nimport \"testing\"\n\nfunc Test(t *testing.T) { new(DB).TestedAlone() }\n",
+	"internal/other/windows.go": "//go:build windows\n\npackage other\n\nimport \"example.com/demo/internal/lib\"\n\nfunc init() { new(lib.DB).OtherSystem() }\n",
+	"public/public.go":          "package public\n\nimport \"os\"\n\ntype T struct{}\n\nfunc (T) Exported() { BUG }\n\nvar _ any = T{}\n",
+	"main.go": `package main
+
+import (
+	"example.com/demo/internal/lib"
+	_ "example.com/demo/public"
+)
+
+func main() {
+	db := new(lib.DB)
+	lib.Use(db)
+	db.Direct()
+	db.Literal()
+	value := db.MethodValue
+	value()
+	expression := (*lib.DB).MethodExpression
+	expression(db)
+	var x interface{ ValueOfInterface() } = db
+	value = x.ValueOfInterface
+	value()
+	var y interface{ OtherPackage() } = db
+	y.OtherPackage()
+	var outer lib.Outer
+	lib.Use(outer)
+	outer.Promoted()
+	list := new(lib.List[int])
+	lib.Use(list)
+	list.InList()
+}
+`,
+}
+
+// TestMethodWithoutCall tests that a defect has no proof if only reflection can call its method. The finding stays.
+func TestMethodWithoutCall(t *testing.T) {
+	t.Parallel()
+	files, bugs := make(map[string]string), 0
+	for name, code := range methodProgram {
+		files[name] = strings.ReplaceAll(code, "BUG", `if f, err := os.Open("a"); err == nil { println(f.Name()) }`)
+		bugs += strings.Count(code, "BUG")
+	}
+	dir := clitest.WriteModule(t, files)
+	for _, args := range [][]string{{"./..."}, {"--include-tests", "./..."}} {
+		found := 0
+		for _, f := range clitest.JSONReportIn(t, dir, append([]string{"--enable=all"}, args...)...).Findings {
+			if f.Rule != report.RuleResourceLeak {
+				continue
+			}
+			found++
+			method, _, _ := strings.Cut(f.Symbol, "$")
+			alone := strings.HasSuffix(method, "Alone") && !(len(args) > 1 && strings.HasSuffix(method, "TestedAlone"))
+			if got := slices.Contains(f.Assumptions, "Some code calls this method; gotcha found no call."); got != alone || (f.Confidence == report.ConfidenceProven) == alone {
+				t.Errorf("%v: %s: %s is %s with %q", args, f.File, f.Symbol, f.Confidence, f.Assumptions)
+			}
+		}
+		if found != bugs {
+			t.Errorf("%v: %d findings, want %d", args, found, bugs)
+		}
+	}
+}
