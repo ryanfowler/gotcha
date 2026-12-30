@@ -1,11 +1,14 @@
 package integration
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/clitest"
@@ -142,4 +145,85 @@ func TestBuildFor32Fails(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestBuildFor32NoDownload tests that decide32 sets GOPROXY=off and does not download modules that only a 32-bit platform needs,
+// while still proving packages whose modules are present, in a module, in a workspace, and with a vendor directory.
+func TestBuildFor32NoDownload(t *testing.T) {
+	const (
+		counter = "package p\n\nimport \"sync/atomic\"\n\ntype Counter struct {\n\tid int32\n\tn  int64\n}\n\nfunc (c *Counter) Add() { atomic.AddInt64(&c.n, 1) }\n"
+		absent  = "//go:build linux && (386 || arm)\n\npackage p\n\nimport _ \"example.org/linuxonly\"\n"
+	)
+
+	var hits atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(proxy.Close)
+	t.Setenv("GOPROXY", proxy.URL)
+
+	t.Run("missing linux module in module", func(t *testing.T) {
+		dir := clitest.WriteModule(t, map[string]string{
+			"go.mod":         "module example.com/demo\n\ngo 1.24\n\nrequire example.org/linuxonly v1.0.0\n",
+			"present/a.go":   counter,
+			"missing/a.go":   counter,
+			"missing/a32.go": absent,
+		})
+		got := make(map[string]string)
+		for _, f := range clitest.JSONReportIn(t, dir, "--enable="+report.RuleAtomicAlign32, "./...").Findings {
+			got[filepath.Base(f.Package)] = f.Confidence
+		}
+		if got["present"] != report.ConfidenceProven || got["missing"] != report.ConfidenceLikely {
+			t.Errorf("got %v, want present=proven and missing=likely", got)
+		}
+		if n := hits.Load(); n != 0 {
+			t.Errorf("decide32 made %d requests to GOPROXY, want 0", n)
+		}
+	})
+
+	t.Run("workspace", func(t *testing.T) {
+		dir := t.TempDir()
+		write := func(rel, body string) {
+			path := filepath.Join(dir, rel)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write("go.work", "go 1.24\n\nuse (\n\t./a\n\t./b\n)\n")
+		write("a/go.mod", "module example.com/a\n\ngo 1.24\n")
+		write("a/a.go", counter)
+		write("b/go.mod", "module example.com/b\n\ngo 1.24\n\nrequire example.org/linuxonly v1.0.0\n")
+		write("b/b.go", counter)
+		write("b/b32.go", absent)
+		got := make(map[string]string)
+		for _, f := range clitest.JSONReportIn(t, dir, "--enable="+report.RuleAtomicAlign32, "./a/...", "./b/...").Findings {
+			got[filepath.Base(f.Package)] = f.Confidence
+		}
+		if got["a"] != report.ConfidenceProven || got["b"] != report.ConfidenceLikely {
+			t.Errorf("got %v, want a=proven and b=likely", got)
+		}
+	})
+
+	t.Run("vendor", func(t *testing.T) {
+		t.Setenv("GOFLAGS", "-mod=vendor")
+		dir := clitest.WriteModule(t, map[string]string{
+			"go.mod":                         "module example.com/demo\n\ngo 1.24\n\nrequire (\n\texample.org/ok v1.0.0\n\texample.org/linuxonly v1.0.0\n)\n",
+			"vendor/modules.txt":             "# example.org/ok v1.0.0\n## explicit\nexample.org/ok\n# example.org/linuxonly v1.0.0\n## explicit\n",
+			"vendor/example.org/ok/ok.go":    "package ok\n\nconst V = 1\n",
+			"present/a.go":                   "package p\n\nimport (\n\t\"sync/atomic\"\n\t\"example.org/ok\"\n)\n\nvar _ = ok.V\n\ntype Counter struct {\n\tid int32\n\tn  int64\n}\n\nfunc (c *Counter) Add() { atomic.AddInt64(&c.n, 1) }\n",
+			"missing/a.go":                   counter,
+			"missing/a32.go":                 absent,
+		})
+		got := make(map[string]string)
+		for _, f := range clitest.JSONReportIn(t, dir, "--enable="+report.RuleAtomicAlign32, "./...").Findings {
+			got[filepath.Base(f.Package)] = f.Confidence
+		}
+		if got["present"] != report.ConfidenceProven || got["missing"] != report.ConfidenceLikely {
+			t.Errorf("got %v, want present=proven and missing=likely", got)
+		}
+	})
 }
