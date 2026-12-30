@@ -380,6 +380,119 @@ func RunInMode(name string, o *Options) error { // likely
 	}
 	return nil
 }
+
+// The next functions start a loop directly after two conditions that exclude each other. Only other code can change the field between them. The
+// parameter does not change, so no run gets to the loop.
+
+func DrainInMode(w http.ResponseWriter, r *http.Request, o *Options) { // likely
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		return
+	}
+	log.Printf("%s", data)
+	if o.Mode == 1 {
+		if o.Mode == 2 {
+			for {
+				again, _ := io.ReadAll(r.Body)
+				w.Write(again)
+				if r.Context().Err() != nil {
+					return
+				}
+			}
+		}
+	}
+}
+
+func DrainIfMode(w http.ResponseWriter, r *http.Request, mode int) {
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		return
+	}
+	log.Printf("%s", data)
+	if mode == 1 {
+		if mode == 2 {
+			for {
+				again, _ := io.ReadAll(r.Body)
+				w.Write(again)
+				if r.Context().Err() != nil {
+					return
+				}
+			}
+		}
+	}
+}
+
+func ReplyInMode(w http.ResponseWriter, r *http.Request, o *Options) { // likely
+	if o.Mode == 1 {
+		if o.Mode == 2 {
+			for {
+				if r.Context().Err() != nil {
+					w.WriteHeader(http.StatusCreated)
+					w.Header().Set("Content-Type", "application/json")
+					return
+				}
+			}
+		}
+	}
+}
+
+func ReplyIfMode(w http.ResponseWriter, r *http.Request, mode int) {
+	if mode == 1 {
+		if mode == 2 {
+			for {
+				if r.Context().Err() != nil {
+					w.WriteHeader(http.StatusCreated)
+					w.Header().Set("Content-Type", "application/json")
+					return
+				}
+			}
+		}
+	}
+}
+
+func RepeatInMode(name string, o *Options) { // likely
+	if o.Mode == 1 {
+		if o.Mode == 2 {
+			for {
+				cmd := exec.Command(name)
+				out, err := cmd.StdoutPipe()
+				if err != nil {
+					return
+				}
+				if err := cmd.Start(); err != nil {
+					return
+				}
+				go func() {
+					data, _ := io.ReadAll(out)
+					log.Printf("%s", data)
+				}()
+				cmd.Wait()
+			}
+		}
+	}
+}
+
+func RepeatIfMode(name string, mode int) {
+	if mode == 1 {
+		if mode == 2 {
+			for {
+				cmd := exec.Command(name)
+				out, err := cmd.StdoutPipe()
+				if err != nil {
+					return
+				}
+				if err := cmd.Start(); err != nil {
+					return
+				}
+				go func() {
+					data, _ := io.ReadAll(out)
+					log.Printf("%s", data)
+				}()
+				cmd.Wait()
+			}
+		}
+	}
+}
 `
 
 // TestNoEffect checks the findings for an operation that surely has no effect.
