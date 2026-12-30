@@ -126,11 +126,14 @@ func (r *Results) runToPos(pos token.Pos) (conflict *Open, runs bool) {
 //
 //	if s.level == 1 {
 //		if s.level == 2 { // only if other code changes the level at this time
+//
+// There is no conflict if the code itself sets the level to 2 before the second condition.
 func conflictAround(instr ssa.Instruction) (conflict *Open) {
 	var later []Open
 	engine.VisitConditions(instr, func(branch *ssa.If, holds bool) bool {
 		for _, other := range later {
-			if contradict(premiseOf(branch.Cond, holds), premiseOf(other.Branch.Cond, other.Holds)) {
+			needed := premiseOf(other.Branch.Cond, other.Holds)
+			if contradict(premiseOf(branch.Cond, holds), needed) && !setsAfter(branch, needed) {
 				conflict = &other
 				return false
 			}
@@ -139,6 +142,29 @@ func conflictAround(instr ssa.Instruction) (conflict *Open) {
 		return true
 	})
 	return conflict
+}
+
+// setsAfter reports whether the code sets the place that needed reads to a constant with the necessary value, on each way from branch to the
+// read. Each other store after branch must do the same.
+func setsAfter(branch *ssa.If, needed premise) bool {
+	load, ok := needed.v.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL {
+		return false
+	}
+	isSet := false
+	for _, b := range branch.Parent().Blocks {
+		for _, instr := range b.Instrs {
+			store, ok := instr.(*ssa.Store)
+			if !ok || !branch.Block().Dominates(b) || !sameExpression(store.Addr, load.X) {
+				continue
+			}
+			if value, ok := store.Val.(*ssa.Const); !ok || fits(value.Value, needed.want) != Possible {
+				return false
+			}
+			isSet = isSet || engine.Dominates(store, load)
+		}
+	}
+	return isSet
 }
 
 // usesInParent returns the instructions that create the function literal fn. The result is empty for a different function.

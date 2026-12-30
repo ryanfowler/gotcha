@@ -156,6 +156,42 @@ func (c *counter) Add() {
 	}
 }
 ` + lockTwice},
+	// The code itself changes the value between the two conditions.
+	{name: "bothwrite", rule: report.RuleSelfDeadlock, shows: "deadlock", code: `
+func demo() {
+	c := &counter{}
+	c.Set(1)
+	c.Add()
+}
+
+func (c *counter) Add() {
+	if c.n == 1 {
+		c.n = 2
+		if c.n == 2 {
+			c.mu.Lock()
+			c.mu.Lock()
+		}
+	}
+}
+` + lockTwice},
+	{name: "deadwritetwo", rule: report.RuleSelfDeadlock, code: `
+func demo() {
+	c := &counter{}
+	c.Set(1)
+	c.Add()
+}
+
+func (c *counter) Add() {
+	if c.n == 1 {
+		c.n = 2
+		c.n = 5
+		if c.n == 2 {
+			c.mu.Lock()
+			c.mu.Lock()
+		}
+	}
+}
+` + lockTwice},
 	// One value fulfills both conditions.
 	{name: "bothnumbers", rule: report.RuleSelfDeadlock, shows: "deadlock", code: `
 func demo() { (&counter{}).Add(11) }
