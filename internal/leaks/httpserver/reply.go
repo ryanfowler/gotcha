@@ -57,13 +57,25 @@ func CheckRepliesAfterError(c *inspect.Checker) {
 
 func reportSecondReply(c *inspect.Checker, fn *ssa.Function, refusal *ssa.Call, again sentReply) {
 	name, next := engine.CalleeOf(&refusal.Call).Name(), engine.CalleeOf(again.at.Common()).Name()
-	c.Emit(fn, report.RuleReplyAfterError, refusal.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+	f := c.Emit(fn, report.RuleReplyAfterError, refusal.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the handler continues after it refuses the request",
 		fmt.Sprintf("%s does not stop the handler; it continues, and %s at %s uses the same response again; add a return statement", name, next, c.At(again.at.Pos())),
 		[]report.Evidence{
 			{Pos: refusal.Pos(), Label: "the handler sends an error or a redirect here"},
 			{Pos: again.at.Pos(), Label: "the handler continues, and uses the response again here", Kind: report.StepConflict},
 		})
+	if f == nil || !again.complete {
+		return // a call that only adds text can write the same last line after each reply
+	}
+	if doubt, found := c.Outcomes().DoubtAt(refusal); !found {
+		return
+	} else if doubt != "" {
+		f.Confirm(doubt)
+		return
+	}
+	if assumptions, possible := c.Outcomes().Together(refusal, again.at); possible {
+		f.Confirm(assumptions...)
+	}
 }
 
 // reply is what a call does to the response of a request.

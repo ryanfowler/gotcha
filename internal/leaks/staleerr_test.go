@@ -29,7 +29,7 @@ func Bad(path string) (*value, error) {
 	}
 	var v value
 	json.Unmarshal(data, &v)
-	if err != nil { // want "this error is always nil here, because the code already examined it at p.go:16; the code ignores the error of Unmarshal at p.go:20"
+	if err != nil { // want "this error is always nil here, because the code already examined it at p.go:16; the code ignores the error of Unmarshal at p.go:20, and this check cannot see its failure"
 		return nil, err
 	}
 	return &v, nil
