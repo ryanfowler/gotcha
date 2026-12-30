@@ -12,9 +12,13 @@ import (
 var noEntryCases = []pathCase{
 	{name: "noentrystatus", rule: report.RuleNilResultUse, shows: "panic", code: `
 func demo() {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
-	defer server.Close()
-	text(server.URL)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		panic(err)
+	}
+	defer l.Close()
+	go http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	text("http://"+l.Addr().String())
 }
 
 func raw(address string) (io.ReadCloser, error) {
@@ -46,10 +50,14 @@ func text(address string) (string, error) {
 	// Each call gives a constant for empty. It decides if the function asks for the status.
 	{name: "noentryconstant", rule: report.RuleNilResultUse, shows: "panic", code: `
 func demo() {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
-	defer server.Close()
-	text(server.URL)
-	send(server.URL)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		panic(err)
+	}
+	defer l.Close()
+	go http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	text("http://"+l.Addr().String())
+	send("http://"+l.Addr().String())
 }
 
 func raw(address string, empty bool) (io.ReadCloser, error) {
@@ -96,10 +104,16 @@ func text(address string) string {
 `},
 	{name: "noentryexcluded", rule: report.RuleNilResultUse, code: `
 func demo() {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		panic(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })}
+	defer http.DefaultClient.CloseIdleConnections()
 	defer server.Close()
-	text(server.URL)
-	send(server.URL)
+	go server.Serve(l)
+	text("http://"+l.Addr().String())
+	send("http://"+l.Addr().String())
 }
 
 func raw(address string, empty bool) (io.ReadCloser, error) {
@@ -147,9 +161,13 @@ func text(address string) string {
 	// The client can have a transport that ends the program. But the nil result shows a run in which it returns.
 	{name: "noentryrequest", rule: report.RuleNilResultUse, shows: "panic", code: `
 func demo() {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }))
-	defer server.Close()
-	text(server.URL)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		panic(err)
+	}
+	defer l.Close()
+	go http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }))
+	text("http://"+l.Addr().String())
 }
 
 func do(req *http.Request) (io.ReadCloser, error) {
@@ -182,12 +200,197 @@ func text(address string) string {
 	return string(data)
 }
 `},
-	// The code does not show that the server says that it has no value.
-	{name: "noentryother", rule: report.RuleNilResultUse, code: `
+	// The server is a part of the program, and it always has the value.
+	{name: "noentryownserver", rule: report.RuleNilResultUse, code: `
 func demo() {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "a") }))
 	defer server.Close()
-	if text(server.URL) != "a" {
+	if text(server.Client(), server.URL) != "a" {
+		panic("wrong text")
+	}
+}
+
+func raw(client *http.Client, address string) (io.ReadCloser, error) {
+	resp, err := client.Get(address)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		resp.Body.Close()
+		return nil, nil
+	}
+	return resp.Body, nil
+}
+
+func text(client *http.Client, address string) string {
+	body, err := raw(client, address)
+	if err != nil {
+		panic(err)
+	}
+	defer body.Close()
+	data, _ := io.ReadAll(body)
+	return string(data)
+}
+`},
+	{name: "noentryowntransport", rule: report.RuleNilResultUse, code: `
+type constant struct{}
+
+func (constant) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("a")), Request: req}, nil
+}
+
+func demo() {
+	if text(&http.Client{Transport: constant{}}, "http://example.com") != "a" {
+		panic("wrong text")
+	}
+}
+
+func raw(client *http.Client, address string) (io.ReadCloser, error) {
+	resp, err := client.Get(address)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		resp.Body.Close()
+		return nil, nil
+	}
+	return resp.Body, nil
+}
+
+func text(client *http.Client, address string) string {
+	body, err := raw(client, address)
+	if err != nil {
+		panic(err)
+	}
+	defer body.Close()
+	data, _ := io.ReadAll(body)
+	return string(data)
+}
+`},
+	{name: "noentrygeneric", rule: report.RuleNilResultUse, shows: "panic", code: `
+func demo() {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		panic(err)
+	}
+	defer l.Close()
+	go http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	text("http://" + l.Addr().String())
+}
+
+type flag bool
+
+func raw[T ~bool](address string, empty T) (io.ReadCloser, error) {
+	resp, err := http.Get(address)
+	if err != nil {
+		return nil, err
+	}
+	if bool(empty) || resp.StatusCode == http.StatusNoContent {
+		resp.Body.Close()
+		return nil, nil
+	}
+	return resp.Body, nil
+}
+
+func text(address string) string {
+	body, err := raw(address, flag(false))
+	if err != nil {
+		panic(err)
+	}
+	defer body.Close()
+	data, _ := io.ReadAll(body)
+	return string(data)
+}
+`},
+	// gotcha does not know these functions. The arguments do not agree with the parameters.
+	{name: "noentrymethodvalue", code: `
+func demo() {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		panic(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "a") })}
+	defer http.DefaultClient.CloseIdleConnections()
+	defer server.Close()
+	go server.Serve(l)
+	text("http://" + l.Addr().String())
+}
+
+type client struct{ name string }
+
+func (c *client) raw(address string, empty bool) (io.ReadCloser, error) {
+	resp, err := http.Get(address)
+	if err != nil {
+		return nil, err
+	}
+	if empty || resp.StatusCode == http.StatusNoContent {
+		resp.Body.Close()
+		return nil, nil
+	}
+	return resp.Body, nil
+}
+
+func text(address string) string {
+	read := (&client{}).raw
+	body, err := read(address, false)
+	if err != nil {
+		panic(err)
+	}
+	defer body.Close()
+	data, _ := io.ReadAll(body)
+	return string(data)
+}
+`},
+	{name: "noentrycaptured", code: `
+func demo() {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		panic(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "a") })}
+	defer http.DefaultClient.CloseIdleConnections()
+	defer server.Close()
+	go server.Serve(l)
+	text("http://" + l.Addr().String())
+}
+
+func reader(empty bool) func(address string) (io.ReadCloser, error) {
+	return func(address string) (io.ReadCloser, error) {
+		resp, err := http.Get(address)
+		if err != nil {
+			return nil, err
+		}
+		if empty || resp.StatusCode == http.StatusNoContent {
+			resp.Body.Close()
+			return nil, nil
+		}
+		return resp.Body, nil
+	}
+}
+
+func text(address string) string {
+	read := reader(false)
+	body, err := read(address)
+	if err != nil {
+		panic(err)
+	}
+	defer body.Close()
+	data, _ := io.ReadAll(body)
+	return string(data)
+}
+`},
+	// The code does not show that the server says that it has no value.
+	{name: "noentryother", rule: report.RuleNilResultUse, code: `
+func demo() {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		panic(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "a") })}
+	defer http.DefaultClient.CloseIdleConnections()
+	defer server.Close()
+	go server.Serve(l)
+	if text("http://"+l.Addr().String()) != "a" {
 		panic("wrong text")
 	}
 }

@@ -122,12 +122,19 @@ func givesNilOrError(sig *types.Signature) bool {
 //
 // call is the call of fn whose result matters, or nil for each call.
 func (n nilResults) reasonOf(outcomes *outcome.Results, fn *ssa.Function, call *ssa.CallCommon) facts.NilWithoutError {
-	return n.reasonWithin(outcomes, fn, call, 10)
+	reason := n.reasonWithin(outcomes, fn, call, 10)
+	if reason.NoEntry && answersItself(n.pass.Pkg) {
+		return facts.NilWithoutError{}
+	}
+	return reason
 }
 
 // reasonWithin is reasonOf for a result that at most depth functions give to each other. It asks for the way to the return statement last,
 // because this search can be long.
 func (n nilResults) reasonWithin(outcomes *outcome.Results, fn *ssa.Function, call *ssa.CallCommon, depth int) (reason facts.NilWithoutError) {
+	if call != nil && readsServer(call) {
+		return facts.NilWithoutError{Sure: true, NoEntry: true}
+	}
 	ret, ok := n.gives(fn)
 	switch {
 	case !ok || depth == 0:
@@ -149,11 +156,7 @@ func (n nilResults) reasonWithin(outcomes *outcome.Results, fn *ssa.Function, ca
 		return reason
 	}
 	inner := value.Tuple.(*ssa.Call)
-	if readsServer(&inner.Call) {
-		reason = facts.NilWithoutError{Sure: true, NoEntry: true}
-	} else {
-		reason = n.reasonWithin(outcomes, inner.Call.StaticCallee(), &inner.Call, depth-1)
-	}
+	reason = n.reasonWithin(outcomes, inner.Call.StaticCallee(), &inner.Call, depth-1)
 	// The reason shows a run in which inner returns.
 	if reason.Sure && hasRun(outcomes, nil, inner) && hasRun(outcomes, inner, ret) {
 		return reason
@@ -196,14 +199,30 @@ func hasNoEntry(outcomes *outcome.Results, ret *ssa.Return, call *ssa.CallCommon
 	})
 }
 
-// gives reports whether cond is a parameter to which call gives the constant holds.
+// gives reports whether cond is a parameter to which call gives the constant holds. call can be nil. The call of a method value, as in
+// f := c.read; f(true), has no argument for the receiver, so its arguments do not agree with the parameters.
 func gives(call *ssa.CallCommon, cond ssa.Value, holds bool) bool {
 	param, ok := cond.(*ssa.Parameter)
-	if call == nil || !ok {
+	if call == nil || !ok || param.Parent() != engine.Declared(call.StaticCallee()) || len(call.Args) != len(param.Parent().Params) {
 		return false
 	}
 	given, ok := call.Args[slices.Index(param.Parent().Params, param)].(*ssa.Const)
-	return ok && given.Value != nil && constant.BoolVal(given.Value) == holds
+	return ok && given.Value != nil && given.Value.Kind() == constant.Bool && constant.BoolVal(given.Value) == holds
+}
+
+// answersItself reports whether pkg possibly has its own server: it imports the test servers, or it declares an http.RoundTripper. The program then
+// controls the answers.
+func answersItself(pkg *types.Package) bool {
+	return slices.ContainsFunc(pkg.Imports(), func(p *types.Package) bool { return p.Path() == "net/http/httptest" }) ||
+		slices.ContainsFunc(pkg.Scope().Names(), func(name string) bool {
+			t, ok := pkg.Scope().Lookup(name).(*types.TypeName)
+			if !ok {
+				return false
+			}
+			method, _, _ := types.LookupFieldOrMethod(t.Type(), true, pkg, "RoundTrip")
+			_, ok = method.(*types.Func)
+			return ok
+		})
 }
 
 // looksUp has the methods of clients that give nil without an error if the server does not have the path.
@@ -448,10 +467,7 @@ func checkNilResult(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, nilRet
 	if f == nil {
 		return
 	}
-	reason := facts.NilWithoutError{Sure: true, NoEntry: true}
-	if !readsServer(&call.Call) {
-		reason = c.Pass.ResultOf[NilResultAnalyzer].(nilResults).reasonOf(c.Outcomes(), call.Call.StaticCallee(), &call.Call)
-	}
+	reason := c.Pass.ResultOf[NilResultAnalyzer].(nilResults).reasonOf(c.Outcomes(), call.Call.StaticCallee(), &call.Call)
 	if !reason.Sure || !reason.NoEntry && possiblyExists(c, call, instr, maxCallers) {
 		return
 	}

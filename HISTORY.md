@@ -2516,6 +2516,9 @@ not control the server, so the value can be missing at each request. The finding
 vault client give nil without an error in this case. A call of them with a constant path gets no proof, because each server has some paths,
 such as `sys/mounts`.
 
+A program can also have its own server, which always has the value. A package that imports `net/http/httptest`, or that declares an
+`http.RoundTripper`, thus gets no proof for this reason. Known gap: gotcha does not see a test server or a transport of a different package.
+
 Of the 39 findings of this rule in the 350 projects, 3 are now `proven`. All 3 are real, and they read a path of a Vault server. No wrong finding
 is `proven`. The 2 findings of go-bitbucket stay `likely`: they use the status 204, but gotcha is not sure that a function before the request
 returns.
