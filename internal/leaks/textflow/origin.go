@@ -247,7 +247,9 @@ func (s *search) follow(v ssa.Value, path Path, at ssa.Instruction, steps *step)
 	case *ssa.Lookup:
 		s.element(x.X, x.Index, path, x, steps)
 	case *ssa.Slice:
-		s.follow(x.X, path, at, steps)
+		if !isCounter(x.Low) && !isCounter(x.High) {
+			s.follow(x.X, path, at, steps)
+		}
 	case *ssa.Phi:
 		for i, edge := range x.Edges {
 			pred := x.Block().Preds[i]
@@ -276,6 +278,15 @@ func (s *search) follow(v ssa.Value, path Path, at ssa.Instruction, steps *step)
 	case *ssa.Call:
 		s.call(x, 0, path, steps)
 	}
+}
+
+// quotes has the characters that end a text in a different language. strings.Join(strings.Split(s, "'"), "”") corrects a text.
+const quotes = "'\"`"
+
+// isCounter reports whether the index i gets its value in a loop, as in code that copies a text part by part to replace some characters.
+func isCounter(i ssa.Value) bool {
+	_, ok := i.(*ssa.Phi)
+	return ok
 }
 
 // element continues at the element of list with the given index.
@@ -338,7 +349,7 @@ func (s *search) call(call *ssa.Call, result int, path Path, steps *step) {
 		steps.joins = true
 		s.printed(call, inspect.ArgsOf(&call.Call), steps)
 	case splitsText.HasFunc(callee):
-		if path == elementPath {
+		if path == elementPath && !strings.ContainsAny(inspect.ConstantKey(call), quotes) {
 			s.follow(args[0], "", call, steps)
 		}
 	case engine.FuncIs(callee, "strings.Join"):

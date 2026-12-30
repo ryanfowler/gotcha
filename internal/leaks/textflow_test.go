@@ -637,3 +637,183 @@ func GoodShort(w http.ResponseWriter, r *http.Request) {
 }
 `)
 }
+
+// TestChangedTextInSQL has functions that replace a text or a part of it, or select a known one.
+func TestChangedTextInSQL(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleRequestInSQL, `package p
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"unicode"
+)
+
+var db *sql.DB
+
+func GoodSplitjoin(w http.ResponseWriter, r *http.Request) {
+	db.Query("SELECT '" + strings.Join(strings.Split(r.FormValue("n"), "'"), "''") + "'")
+}
+func escape(s string) string {
+	var b strings.Builder
+	start := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\'' {
+			b.WriteString(s[start:i])
+			b.WriteString("''")
+			start = i + 1
+		}
+	}
+	b.WriteString(s[start:])
+	return b.String()
+}
+func GoodEscape(w http.ResponseWriter, r *http.Request) {
+	db.Query("SELECT '" + escape(r.FormValue("n")) + "'")
+}
+func clean(s string) string {
+	if !strings.ContainsAny(s, "';") {
+		return s
+	}
+	return ""
+}
+func GoodClean(w http.ResponseWriter, r *http.Request) { db.Query("SELECT '" + clean(r.FormValue("n")) + "'") }
+
+type req struct{ Sort, Dir string }
+
+func (q *req) fix() {
+	switch q.Sort {
+	case "a", "b":
+	default:
+		q.Sort = "a"
+	}
+	if q.Dir != "asc" {
+		q.Dir = "desc"
+	}
+}
+func GoodFix(w http.ResponseWriter, r *http.Request) {
+	q := &req{Sort: r.FormValue("s"), Dir: r.FormValue("d")}
+	q.fix()
+	db.Query("SELECT * FROM a ORDER BY " + q.Sort + " " + q.Dir)
+}
+func parse(r *http.Request) (*req, error) {
+	q := &req{Sort: r.FormValue("s"), Dir: r.FormValue("d")}
+	q.fix()
+	return q, nil
+}
+func GoodParse(w http.ResponseWriter, r *http.Request) {
+	q, err := parse(r)
+	if err != nil {
+		return
+	}
+	db.Query("SELECT * FROM a ORDER BY " + q.Sort + " " + q.Dir)
+}
+func GoodMap(w http.ResponseWriter, r *http.Request) {
+	f := strings.Map(func(c rune) rune {
+		if unicode.IsLetter(c) {
+			return c
+		}
+		return -1
+	}, r.FormValue("n"))
+	db.Query("SELECT " + f)
+}
+func GoodFilter(w http.ResponseWriter, r *http.Request) {
+	var out []string
+	for _, f := range strings.Split(r.FormValue("n"), ",") {
+		switch f {
+		case "a", "b":
+			out = append(out, f)
+		}
+	}
+	db.Query("SELECT " + strings.Join(out, ","))
+}
+func GoodSeen(w http.ResponseWriter, r *http.Request) {
+	f := strings.FieldsFunc(r.FormValue("n"), func(c rune) bool { return !unicode.IsLetter(c) })
+	db.Query("SELECT " + strings.Join(f, ","))
+}
+
+type kind string
+
+func (k kind) ok() bool { return k == "a" || k == "b" }
+func GoodKind(w http.ResponseWriter, r *http.Request) {
+	k := kind(r.FormValue("n"))
+	if !k.ok() {
+		return
+	}
+	db.Query("SELECT " + string(k))
+}
+func (k *kind) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return err
+	}
+	if s != "a" {
+		return errors.New("bad")
+	}
+	*k = kind(s)
+	return nil
+}
+func GoodUnmarshal(w http.ResponseWriter, r *http.Request) {
+	var b struct{ K kind }
+	if json.NewDecoder(r.Body).Decode(&b) != nil {
+		return
+	}
+	db.Query("SELECT " + string(b.K))
+}
+func GoodWhere(w http.ResponseWriter, r *http.Request) {
+	where, args := "1=1", []any{}
+	for k, v := range map[string]string{"name": r.FormValue("n"), "x": r.FormValue("x")} {
+		if v != "" {
+			args = append(args, v)
+			where += fmt.Sprintf(" AND %s = $%d", k, len(args))
+		}
+	}
+	db.Query("SELECT * FROM a WHERE "+where, args...)
+}
+func GoodIn(w http.ResponseWriter, r *http.Request) {
+	ids := strings.Split(r.FormValue("ids"), ",")
+	marks, args := make([]string, len(ids)), make([]any, len(ids))
+	for i, id := range ids {
+		marks[i], args[i] = "?", id
+	}
+	db.Query("SELECT * FROM a WHERE id IN ("+strings.Join(marks, ",")+")", args...)
+}
+func GoodUpdate(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	json.NewDecoder(r.Body).Decode(&body)
+	var set []string
+	var args []any
+	for _, f := range []string{"a", "b"} {
+		if v, ok := body[f]; ok {
+			set = append(set, f+"=?")
+			args = append(args, v)
+		}
+	}
+	db.Query("UPDATE a SET "+strings.Join(set, ","), args...)
+}
+func order(sort string) string {
+	col, desc := sort, false
+	if strings.HasPrefix(sort, "-") {
+		col, desc = sort[1:], true
+	}
+	known := map[string]string{"n": "name"}
+	c, ok := known[col]
+	if !ok {
+		c = "id"
+	}
+	if desc {
+		c += " DESC"
+	}
+	return c
+}
+func GoodOrder(w http.ResponseWriter, r *http.Request) { db.Query("SELECT * FROM a ORDER BY " + order(r.FormValue("s"))) }
+func GoodUser(w http.ResponseWriter, r *http.Request) {
+	var table string
+	db.QueryRow("SELECT t FROM users WHERE name = ?", r.FormValue("n")).Scan(&table)
+	db.Query("SELECT * FROM " + table)
+}
+`)
+}
