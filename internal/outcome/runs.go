@@ -252,7 +252,7 @@ func (r *Results) runToPos(pos token.Pos) (conflict *Open, runs bool) {
 // There is no conflict if the code itself sets the level to 2 before the second condition.
 func conflictAround(instr ssa.Instruction) (conflict *Open) {
 	var later []Open
-	engine.VisitConditions(instr, func(branch *ssa.If, holds bool) bool {
+	engine.VisitEntryConditions(instr, func(branch *ssa.If, holds bool) bool {
 		for _, other := range later {
 			needed := premiseOf(other.Branch.Cond, other.Holds)
 			if contradict(premiseOf(branch.Cond, holds), needed) && !setsAfter(branch, needed) {

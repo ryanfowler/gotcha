@@ -2474,6 +2474,16 @@ A larger version could also prove that a run goes around the literal. It had 100
 `if b { func() { ok = true }() }; if b && !ok {`, so it is gone. The small version also removes wrong proofs for `found := false` and for
 errors, which were older than the search for dead code. A store through a pointer (`p := &found`) can still give a wrong proof.
 
+The search did not see a condition if a loop without its own variable is the first statement after it, as in `if n == 2 { for { use(x) } }`.
+The block of the loop has two predecessors: the `if` statement and the end of the loop. The search for two conditions that exclude each other
+now ignores the second one, and so does the search for the start value of a variable.
+
+- Rejected: the same for all searches that ask for the conditions around a statement. The body of `for range 3` then gets the condition
+  `0 < 3`, which SSA form puts before the loop. `goroutine-race` took it for a condition of the program, and lost a real race.
+- Rejected: a proof if the loop itself stores the value that the second condition needs, as in `for { if n == 2 { use(x) }; n = 2 }`. A way
+  from the store to the condition in the code is not yet a run. It gave a wrong proof for a loop with one iteration, for a store under a
+  condition that is never true, and for a store that needs a different value of a parameter. Such a finding is `likely`.
+
 The test is now `TestNoProofInDeadCode`. It protects also new rules, and takes less than 10 seconds.
 
 A place is dead only if gotcha knows all callers and all sources of a value. The first version did not know some of them, and hid a finding
