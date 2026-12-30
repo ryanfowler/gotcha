@@ -179,14 +179,51 @@ func WalkHere() (int, error) { return walk(".") }
 // TestSureRuns checks the findings for which the server, the size of the data, or the caller selects the run with the defect.
 func TestSureRuns(t *testing.T) {
 	t.Parallel()
-	compareConfidence(t, sureRuns, "use-after-cancel,unflushed-writer,unchecked-walk-error")
+	compareConfidence(t, "demo.go", sureRuns, "use-after-cancel,unflushed-writer,unchecked-walk-error")
+}
+
+// internalRuns has functions that only this module can call. Possibly all its callers give an existing directory and read no body.
+const internalRuns = `package hidden
+
+import (
+	"context"
+	"io/fs"
+	"net/http"
+	"path/filepath"
+	"time"
+)
+
+func Walk(dir string) (dirs int, err error) { // likely
+	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if d.IsDir() {
+			dirs++
+		}
+		return nil
+	})
+	return dirs, err
+}
+
+func FetchLate(url string) (*http.Response, error) { // likely
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	return http.DefaultClient.Do(req)
+}
+`
+
+func TestInternalRuns(t *testing.T) {
+	t.Parallel()
+	compareConfidence(t, "internal/hidden/hidden.go", internalRuns, "use-after-cancel,unchecked-walk-error")
 }
 
 // compareConfidence compares the findings of the rules in source with the comments of the functions, such as "// proven".
-func compareConfidence(t *testing.T, source, rules string) {
+func compareConfidence(t *testing.T, file, source, rules string) {
 	t.Helper()
-	dir := clitest.WriteModule(t, map[string]string{"demo.go": source})
-	report := clitest.JSONReportIn(t, dir, "--enable="+rules, ".")
+	dir := clitest.WriteModule(t, map[string]string{file: source})
+	report := clitest.JSONReportIn(t, dir, "--enable="+rules, "./...")
 	lines := strings.Split(source, "\n")
 	want := make(map[string]string)
 	name := ""

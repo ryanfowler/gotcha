@@ -253,18 +253,29 @@ func isExamined(p *ssa.Parameter, user ssa.Instruction) bool {
 	})
 }
 
-// GivesOutside reports whether other packages can call the function of p, and thus give p each value. A method of an unexported type does not
-// count: the package possibly gives no object of the type to other packages.
-func (c *Checker) GivesOutside(p *ssa.Parameter) bool {
-	obj, ok := p.Parent().Object().(*types.Func)
-	if !ok || !obj.Exported() || c.Pass.Pkg.Name() == "main" {
+// GivesOutside reports whether other modules can call the function of p, and thus give p each value.
+func (c *Checker) GivesOutside(p *ssa.Parameter) bool { return c.CalledOutside(p.Parent()) }
+
+// CalledOutside reports whether other modules can call fn. A method of an unexported type does not count: the package possibly gives no object
+// of the type to other packages.
+func (c *Checker) CalledOutside(fn *ssa.Function) bool {
+	obj, ok := fn.Object().(*types.Func)
+	if !ok || !obj.Exported() || !c.isImportable() {
 		return false
 	}
 	recv := obj.Signature().Recv()
-	if recv == nil {
-		return true
-	}
-	t := types.Unalias(recv.Type())
+	return recv == nil || isExportedType(recv.Type())
+}
+
+// isImportable reports whether other modules can import the package. If they cannot, all callers of an exported function are in this module, and
+// possibly none of them gives a value that makes the defect occur.
+func (c *Checker) isImportable() bool {
+	return c.Pass.Pkg.Name() != "main" && !slices.Contains(strings.Split(c.Pass.Pkg.Path(), "/"), "internal")
+}
+
+// isExportedType reports whether t, or the type to which it points, has an exported name.
+func isExportedType(t types.Type) bool {
+	t = types.Unalias(t)
 	if ptr, ok := t.(*types.Pointer); ok {
 		t = types.Unalias(ptr.Elem())
 	}

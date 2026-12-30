@@ -237,8 +237,8 @@ func isSurelyLate(c *inspect.Checker, fn *ssa.Function, v bound, a inspect.Acqui
 	if _, returns := use.(*ssa.Return); !returns {
 		return true
 	}
-	calls, known := c.Prog.CallsOf(fn)
-	return !known && token.IsExported(fn.Name()) || slices.ContainsFunc(calls, func(call ssa.CallInstruction) bool {
+	calls, _ := c.Prog.CallsOf(fn)
+	return c.CalledOutside(fn) || slices.ContainsFunc(calls, func(call ssa.CallInstruction) bool {
 		value, ok := call.(*ssa.Call)
 		if !ok {
 			return false
