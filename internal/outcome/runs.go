@@ -51,58 +51,107 @@ func WithRun[F any, P interface {
 // Runs reports whether a run possibly gets to instr. It is false for dead code: the conditions around instr exclude each other, the package
 // never gives one of them the necessary result, or all the calls of the function are dead code.
 func (r *Results) Runs(instr ssa.Instruction) bool {
-	_, runs := r.runTo(instr, nil)
+	_, runs := r.runTo(instr)
 	return runs
 }
 
-// runTo is Runs for code to which the functions in through lead. conflict is a condition that an earlier one possibly excludes in each such
-// run, or nil; see conflictAround.
-func (r *Results) runTo(instr ssa.Instruction, through []*ssa.Function) (conflict *Open, runs bool) {
+type blockRun struct {
+	conflict *Open
+	runs     bool
+	stop     bool // do not examine callers (ignored files can call the function)
+}
+
+// blockRuns reports whether a run of the function of b possibly gets to b, and whether an earlier condition possibly excludes a later one.
+func (r *Results) blockRuns(b *ssa.BasicBlock) blockRun {
+	if known, ok := r.runs.Load(b); ok {
+		return known.(blockRun)
+	}
+	instr := b.Instrs[0]
 	doubt, found := r.DoubtAt(instr)
 	if doubt != "" {
 		// DoubtAt stops at the first condition with a doubt. A later condition can exclude the run.
-		_, found = r.newSources().wayInto(nil, instr.Block().Instrs[0], nil, nil)
+		_, found = r.newSources().wayInto(nil, instr, nil, nil)
 	}
+	res := blockRun{runs: found}
 	if found {
-		conflict = conflictAround(instr)
-	}
-	if !found && slices.ContainsFunc(r.pass.IgnoredFiles, func(path string) bool { return !strings.HasSuffix(path, "_test.go") }) {
+		res.conflict = conflictAround(instr)
+	} else if slices.ContainsFunc(r.pass.IgnoredFiles, func(path string) bool { return !strings.HasSuffix(path, "_test.go") }) {
 		// The code for a different platform can call the function, or give the condition a different value.
 		engine.VisitConditions(instr, func(branch *ssa.If, holds bool) bool {
-			conflict = &Open{Branch: branch, Holds: holds}
+			res.conflict = &Open{Branch: branch, Holds: holds}
 			return false
 		})
-		return conflict, conflict != nil
+		res.runs, res.stop = res.conflict != nil, true
 	}
-	fn := instr.Parent()
-	if !found || len(through) == maxChain || slices.Contains(through, fn) {
-		return conflict, found
+	r.runs.Store(b, res)
+	return res
+}
+
+// runTo is Runs for instr. conflict is a condition that an earlier one possibly excludes in each run to instr, or nil; see conflictAround.
+func (r *Results) runTo(instr ssa.Instruction) (conflict *Open, runs bool) {
+	here := r.blockRuns(instr.Block())
+	if !here.runs || here.stop {
+		return here.conflict, here.runs
 	}
-	uses := usesInParent(fn)
-	if fn.Parent() == nil {
-		calls, known := r.prog.CallsOf(fn)
-		if !known {
-			return conflict, true
+	before, runs := r.callersRun(instr.Parent())
+	if !runs {
+		return nil, false
+	}
+	return cmp.Or(here.conflict, before), true
+}
+
+// callersRun reports whether a chain of calls with a run leads to fn. It looks for a chain without a conflict first, and then for any chain.
+func (r *Results) callersRun(fn *ssa.Function) (conflict *Open, runs bool) {
+	if _, ok := r.searchCallers(fn, false); ok {
+		return nil, true
+	}
+	return r.searchCallers(fn, true)
+}
+
+func (r *Results) searchCallers(start *ssa.Function, allowConflict bool) (*Open, bool) {
+	const (
+		active = 1
+		failed = 2
+	)
+	state := make(map[*ssa.Function]uint8)
+	var visit func(fn *ssa.Function) (*Open, bool)
+	visit = func(fn *ssa.Function) (*Open, bool) {
+		switch state[fn] {
+		case active:
+			return nil, true
+		case failed:
+			return nil, false
 		}
-		for _, call := range calls {
-			uses = append(uses, call)
+		uses := usesInParent(fn)
+		if fn.Parent() == nil {
+			calls, known := r.prog.CallsOf(fn)
+			if !known {
+				return nil, true
+			}
+			for _, call := range calls {
+				uses = append(uses, call)
+			}
 		}
-	}
-	if len(uses) == 0 {
-		return conflict, true
-	}
-	through = append(slices.Clip(through), fn)
-	var before *Open
-	for _, use := range uses {
-		open, found := r.runTo(use, through)
-		if found && open == nil {
-			return conflict, true
+		if len(uses) == 0 {
+			return nil, true
 		}
-		if found {
-			before, runs = open, true
+		state[fn] = active
+		for _, use := range uses {
+			here := r.blockRuns(use.Block())
+			if !here.runs || !allowConflict && here.conflict != nil {
+				continue
+			}
+			if here.stop {
+				return here.conflict, true
+			}
+			if before, ok := visit(use.Parent()); ok {
+				return cmp.Or(here.conflict, before), true
+			}
 		}
+		state[fn] = failed
+		return nil, false
 	}
-	return cmp.Or(conflict, before), runs
+	return visit(start)
 }
 
 // runToPos is runTo for the code at pos. It knows no dead code if no instruction has this position.
@@ -118,13 +167,14 @@ func (r *Results) runToPos(pos token.Pos) (conflict *Open, runs bool) {
 					continue
 				}
 				hasCode = true
-				open, found := r.runTo(instr, nil)
+				open, found := r.runTo(instr)
 				if found && open == nil {
 					return nil, true
 				}
 				if found {
 					conflict, runs = open, true
 				}
+				break
 			}
 		}
 	}
