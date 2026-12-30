@@ -1,10 +1,10 @@
 package outcome
 
 import (
-	"maps"
 	"encoding/binary"
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
