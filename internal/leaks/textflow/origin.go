@@ -185,6 +185,16 @@ func (o Origin) startsHost() bool {
 	return true
 }
 
+// isChanged reports whether a function on the way possibly gives only a part of the text, such as the host of a URL.
+func (o Origin) isChanged() bool {
+	for step := o.steps; step != nil; step = step.next {
+		if call, ok := step.instr.(*ssa.Call); ok && call != o.source && !keepsText.HasFunc(engine.CalleeOf(&call.Call)) {
+			return true
+		}
+	}
+	return false
+}
+
 func (f *Flow) search(v ssa.Value, path Path, at ssa.Instruction) search {
 	s := search{flow: f, seen: make(map[visit]bool)}
 	s.follow(v, path, at, &step{instr: at})
@@ -299,7 +309,7 @@ func known(v ssa.Value, depth int) string {
 		return known(x.X, depth-1) + known(x.Y, depth-1)
 	case *ssa.Phi: // only constants, because a loop can give a value to itself
 		if !slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool { return !inspect.IsConst(edge) }) {
-			return known(slices.MaxFunc(x.Edges, func(a, b ssa.Value) int { return len(known(a, 0)) - len(known(b, 0)) }), 0)
+			return known(slices.MinFunc(x.Edges, func(a, b ssa.Value) int { return len(known(a, 0)) - len(known(b, 0)) }), 0)
 		}
 	}
 	if text, ok := inspect.StringConst(v); ok {

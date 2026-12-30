@@ -16,29 +16,17 @@ import (
 )
 
 var (
-	// getsAddress matches the functions that send a request, and whose first text argument is the address.
-	getsAddress = engine.NewFuncSet(map[string]string{"net/http (*net/http.Client)": "Get Head Post PostForm"})
-	// makesRequest matches the functions that make a request. Their second text argument is the address, after the method.
+	// getsAddress matches the functions that send a request, and makesRequest those that make one. The address is in their parameter url.
+	getsAddress  = engine.NewFuncSet(map[string]string{"net/http (*net/http.Client)": "Get Head Post PostForm"})
 	makesRequest = engine.NewFuncSet(map[string]string{"net/http": "NewRequest NewRequestWithContext"})
 )
 
 // hostSink is the start of the host in the address of a request to a different server.
-var hostSink = flowSink{place: facts.InHost, origins: (*textflow.Flow).HostsOf, textOf: func(_ *textUses, call *ssa.Call, name string) (ssa.Value, bool) {
-	index := 0
-	if makesRequest.Has(name) {
-		index = 1
-	} else if !getsAddress.Has(name) {
+var hostSink = flowSink{place: facts.InHost, origins: (*textflow.Flow).HostsOf, textOf: func(call *ssa.Call, name string) (ssa.Value, bool) {
+	if !getsAddress.Has(name) && !makesRequest.Has(name) {
 		return nil, false
 	}
-	for _, arg := range call.Call.Args {
-		if inspect.IsString(arg.Type()) {
-			if index == 0 {
-				return arg, false
-			}
-			index--
-		}
-	}
-	return nil, false
+	return textNamed(call, "url"), false
 }}
 
 // CheckRequestURLs reports the requests that this server sends to a host that a client selects:
@@ -80,26 +68,18 @@ var connectFuncs = inspect.Words("Dial DialContext DialTLS DialTLSContext Proxy 
 // the variables that have such a client. A client of a different package of the project is not known, so it is one of them.
 func findLimits(pass *analysis.Pass, prog *engine.Program) map[any]bool {
 	limits := make(map[any]bool)
-	funcs := prog.Funcs
-	if prog.SSA != nil && prog.SSA.Pkg.Func("init") != nil {
-		funcs = append(slices.Clip(funcs), prog.SSA.Pkg.Func("init"))
-	}
-	engine.Repeat(funcs, func(fn *ssa.Function) (changed bool) {
+	engine.Repeat(append(slices.Clip(prog.Funcs), prog.SSA.Pkg.Func("init")), func(fn *ssa.Function) (changed bool) {
 		if limits[fn] || !engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			switch x := instr.(type) {
 			case *ssa.Store:
-				field, ok := x.Addr.(*ssa.FieldAddr)
-				if !ok || !connects(field.X.Type()) {
-					return false
-				}
-				setting, ok := engine.FieldVar(field)
-				return ok && slices.Contains(connectFuncs, setting.Name()) && isOwnFunc(x.Val)
+				setting, ok := variableAt(x.Addr).(*types.Var)
+				return ok && slices.Contains(connectFuncs, setting.Name()) && connects(x.Addr.(*ssa.FieldAddr).X.Type()) && isOwnFunc(x.Val)
 			case *ssa.Call:
 				callee := engine.CalleeOf(&x.Call)
-				return callee != nil && connects(x.Type()) && (limits[x.Call.StaticCallee()] ||
-					callee.Pkg() != pass.Pkg && !engine.IsStdlibPkg(callee.Pkg().Path()) && inspect.InModule(pass, callee.Pkg()))
+				return callee != nil && (limits[x.Call.StaticCallee()] || callee.Pkg() != pass.Pkg) && connects(x.Type()) &&
+					(limits[x.Call.StaticCallee()] || !engine.IsStdlibPkg(callee.Pkg().Path()) && inspect.InModule(pass, callee.Pkg()))
 			case *ssa.UnOp:
-				return connects(x.Type()) && limits[variableAt(x.X)]
+				return limits[variableAt(x.X)] && connects(x.Type())
 			}
 			return false
 		}) {
@@ -107,7 +87,7 @@ func findLimits(pass *analysis.Pass, prog *engine.Program) map[any]bool {
 		}
 		limits[fn] = true
 		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-			if store, ok := instr.(*ssa.Store); ok && connects(store.Val.Type()) && variableAt(store.Addr) != nil {
+			if store, ok := instr.(*ssa.Store); ok && connects(store.Val.Type()) {
 				limits[variableAt(store.Addr)] = true
 			}
 			return false
@@ -117,34 +97,31 @@ func findLimits(pass *analysis.Pass, prog *engine.Program) map[any]bool {
 	return limits
 }
 
+var connectTypes = inspect.Words("*net/http.Client *net/http.Transport net/http.RoundTripper *net.Dialer")
+
 // connects reports whether t, or the first of the results t, is an HTTP client or a part of one.
 func connects(t types.Type) bool {
 	if results, ok := t.(*types.Tuple); ok && results.Len() > 0 {
 		t = results.At(0).Type()
 	}
-	return slices.ContainsFunc(inspect.Words("*net/http.Client *net/http.Transport net/http.RoundTripper *net.Dialer"), func(name string) bool { return engine.TypeIs(t, name) })
+	return slices.ContainsFunc(connectTypes, func(name string) bool { return engine.TypeIs(t, name) })
 }
 
-// variableAt returns the field or the variable of the package with the address addr, or nil.
+// variableAt returns the field with the address addr, or addr itself, which is the same for each use of a variable of the package.
 func variableAt(addr ssa.Value) any {
-	switch x := addr.(type) {
-	case *ssa.FieldAddr:
+	if x, ok := addr.(*ssa.FieldAddr); ok {
 		if field, ok := engine.FieldVar(x); ok {
 			return field.Origin()
 		}
-	case *ssa.Global:
-		return x
 	}
-	return nil
+	return addr
 }
 
 // isOwnFunc reports whether v is possibly a function that is not from the standard library, as (&net.Dialer{}).DialContext is.
 func isOwnFunc(v ssa.Value) bool {
 	if closure, ok := v.(*ssa.MakeClosure); ok {
-		if len(closure.Bindings) == 1 && connects(closure.Bindings[0].Type()) {
-			if _, ok := closure.Bindings[0].(*ssa.Alloc); !ok {
-				return true // the method of a dialer that other code makes
-			}
+		if _, ok := closure.Bindings[0].(*ssa.Alloc); !ok {
+			return true // possibly the method of a dialer that other code makes
 		}
 		v = closure.Fn
 	}

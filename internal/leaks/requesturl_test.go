@@ -281,6 +281,37 @@ func Suffix(r *http.Request) {
 	http.Get(u.String())
 }
 
+func SuffixOfText(r *http.Request) {
+	link, host := strings.ToLower(r.FormValue("link")), r.FormValue("host")
+	if strings.HasSuffix(link, ".example.com") {
+		http.Get(link) // want "the address contains the text"
+	}
+	if strings.HasSuffix(host, ".example.com") { // evil.example/.example.com
+		http.Get("https://" + host) // want "the address contains the text"
+	}
+	if u, err := url.Parse(link); err == nil && strings.HasSuffix(strings.ToLower(u.Host), ".example.com") {
+		http.Get(link)
+	}
+	if name, _, err := net.SplitHostPort(host); err == nil && strings.HasSuffix(name, ".example.com") {
+		http.Get("https://" + host)
+	}
+}
+
+func DomainWithoutEnd(r *http.Request) {
+	link := r.FormValue("link")
+	if strings.HasPrefix(link, "https://example.com") { // https://example.com.evil.example
+		http.Get(link) // want "the address contains the text"
+	}
+}
+
+func OneOfTwo(r *http.Request, next bool) {
+	scheme := "http"
+	if next {
+		scheme = "https://example.com/?next=http"
+	}
+	http.Get(scheme + "://" + r.FormValue("host")) // want "the address contains the text"
+}
+
 func Domain(r *http.Request) {
 	link := r.FormValue("link")
 	if !strings.HasPrefix(link, "https://example.com/") {

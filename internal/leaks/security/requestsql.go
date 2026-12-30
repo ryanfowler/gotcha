@@ -2,6 +2,7 @@ package security
 
 import (
 	"fmt"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -39,7 +40,7 @@ var (
 var sqlFlow = requestFlow{gives: givesRequestText, builds: sqlBuilds}
 
 // sqlSink is the place in an SQL statement.
-var sqlSink = flowSink{place: facts.InSQL, origins: (*textflow.Flow).OriginsOf, textOf: func(_ *textUses, call *ssa.Call, name string) (ssa.Value, bool) {
+var sqlSink = flowSink{place: facts.InSQL, origins: (*textflow.Flow).OriginsOf, textOf: func(call *ssa.Call, name string) (ssa.Value, bool) {
 	return sqlOf(call, name), !addsSQL.Has(name) && !addsCondition.Has(name)
 }}
 
@@ -99,12 +100,18 @@ func sqlOf(call *ssa.Call, name string) ssa.Value {
 	case addsCondition.Has(name) && len(args) > 2:
 		return args[2]
 	case getsSQL.Has(name):
-		params := engine.CalleeOf(&call.Call).Signature().Params()
-		first := len(call.Call.Args) - params.Len() // 1 if the receiver is an argument
-		for i := range params.Len() {
-			if name := params.At(i).Name(); (name == "query" || name == "sql") && inspect.IsString(params.At(i).Type()) {
-				return call.Call.Args[first+i]
-			}
+		return textNamed(call, "query", "sql")
+	}
+	return nil
+}
+
+// textNamed returns the text argument of call for the first parameter with one of names, or nil.
+func textNamed(call *ssa.Call, names ...string) ssa.Value {
+	params := engine.CalleeOf(&call.Call).Signature().Params()
+	first := len(call.Call.Args) - params.Len() // 1 if the receiver is an argument
+	for i := range params.Len() {
+		if slices.Contains(names, params.At(i).Name()) && inspect.IsString(params.At(i).Type()) {
+			return call.Call.Args[first+i]
 		}
 	}
 	return nil

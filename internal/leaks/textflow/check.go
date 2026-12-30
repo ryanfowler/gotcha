@@ -15,9 +15,6 @@ import (
 // minText is the smallest length of a text that can be dangerous. A shorter one has no place for other SQL or a path.
 const minText = 4
 
-// testsURL matches the methods whose result does not depend on the host of a URL.
-var testsURL = engine.NewFuncSet(map[string]string{"(*net/url.URL)": "IsAbs Port"})
-
 // A decision is an if statement that decides whether a block runs. The block needs the result holds.
 type decision struct {
 	branch *ssa.If
@@ -182,8 +179,7 @@ func (c *check) limits(cond ssa.Value, holds bool) bool {
 		}
 	case *ssa.Call:
 		if callee := engine.CalleeOf(&x.Call); callee != nil && len(x.Call.Args) == 2 && (testsPart.HasFunc(callee) || holds && engine.FuncIs(callee, "strings.Contains")) {
-			if part, ok := inspect.StringConst(x.Call.Args[1]); ok && c.isText(x.Call.Args[0]) &&
-				(!c.origin.inHost || !holds || !testsPart.HasFunc(callee) || strings.HasPrefix("http://", part) || strings.HasPrefix("https://", part)) {
+			if part, ok := inspect.StringConst(x.Call.Args[1]); ok && c.isText(x.Call.Args[0]) && !(c.origin.inHost && holds && c.limitsHost(callee, x.Call.Args[0], part)) {
 				return false
 			}
 		}
@@ -311,6 +307,22 @@ func (c *check) isStep(call *ssa.Call) bool {
 		}
 	}
 	return false
+}
+
+// limitsHost reports whether the result true of test, a function of the package strings, permits only some hosts. text contains the
+// text of the client, and part is the second argument.
+func (c *check) limitsHost(test *types.Func, text ssa.Value, part string) bool {
+	switch test.Name() {
+	case "HasPrefix":
+		if _, host, ok := strings.Cut(part, "://"); ok {
+			return strings.ContainsAny(host, "/?#") // https://example.com is also the start of https://example.com.evil.example
+		}
+		return !strings.HasPrefix("https://", part) && !strings.HasPrefix("http://", part)
+	case "HasSuffix":
+		at, ok := text.(ssa.Instruction)
+		return ok && text != c.origin.source && slices.ContainsFunc(c.origin.flow.OriginsOf(text, "", at), Origin.isChanged)
+	}
+	return false // the part can be in the path
 }
 
 // isText reports whether v contains the text itself.
@@ -455,7 +467,7 @@ func (c *check) dependsCall(call *ssa.Call, path Path) bool {
 	switch {
 	case GivesText.HasFunc(callee):
 		return false // a different text
-	case c.origin.inHost && (testsURL.HasFunc(callee) || parsesURL.HasFunc(callee) && path != "" && path != hostPath):
+	case c.origin.inHost && (engine.FuncIs(callee, "(*net/url.URL).IsAbs", "(*net/url.URL).Port") || parsesURL.HasFunc(callee) && path != "" && path != hostPath):
 		return false // a different part of the URL, such as the scheme
 	case inspect.IsBuiltin(&call.Call, "append"):
 		inList, inAdded := path.inAppend(call.Call.Args[0])
