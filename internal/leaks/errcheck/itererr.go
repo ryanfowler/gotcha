@@ -358,9 +358,9 @@ var failingRows = engine.NewFuncSet(map[string]string{
 	"(github.com/jackc/pgx/v4.Rows) (github.com/jackc/pgx/v5.Rows)": "Next",
 })
 
-// hidesFailure returns a return statement that tells the caller nothing about an error, if a run surely gets there after a failure of the iterator. use is the use of
-// the values of the loop in this run. If possibly no run gets there, hidden is nil, and open is the step that can prevent this.
-// Both are nil if there is no such statement, or if the package of the iterator does not tell how it fails.
+// hidesFailure returns a return statement that tells the caller nothing about an error, if a run surely gets there after a failure of the
+// iterator. use is the use of the values of the loop in this run. If possibly no run gets there, hidden is nil, and open is the step that can
+// prevent this. Both are nil if there is no such statement, or if the package of the iterator does not tell how it fails.
 func (it iteration) hidesFailure(c *inspect.Checker, fn *ssa.Function) (hidden *ssa.Return, use loopUse, open *outcome.Open) {
 	if !it.readsBody && !failingRows.HasFunc(engine.CalleeOf(&it.next.Call)) {
 		return nil, unclearUse, nil
