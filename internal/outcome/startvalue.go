@@ -140,7 +140,7 @@ func assignsFirst(literal *ssa.MakeClosure, variable ssa.Value) bool {
 
 // startAround returns a condition around instr that is true only if a variable still has its value from before a function literal, or nil.
 func (r *Results) startAround(instr ssa.Instruction) (open *Open) {
-	engine.VisitConditions(instr, func(branch *ssa.If, holds bool) bool {
+	engine.VisitEntryConditions(instr, func(branch *ssa.If, holds bool) bool {
 		isStart := false
 		if test, isFirst, ok := nilTest(branch); ok {
 			load, ok := test.err.(*ssa.UnOp)

@@ -252,7 +252,7 @@ func (r *Results) runToPos(pos token.Pos) (conflict *Open, runs bool) {
 // There is no conflict if the code itself sets the level to 2 before the second condition.
 func conflictAround(instr ssa.Instruction) (conflict *Open) {
 	var later []Open
-	engine.VisitConditions(instr, func(branch *ssa.If, holds bool) bool {
+	engine.VisitEntryConditions(instr, func(branch *ssa.If, holds bool) bool {
 		for _, other := range later {
 			needed := premiseOf(other.Branch.Cond, other.Holds)
 			if contradict(premiseOf(branch.Cond, holds), needed) && !setsAfter(branch, needed) {
@@ -266,8 +266,8 @@ func conflictAround(instr ssa.Instruction) (conflict *Open) {
 	return conflict
 }
 
-// setsAfter reports whether the code after branch sets the place that needed reads to a constant with the necessary value, before the read or
-// in an earlier iteration of a loop. Each other store after branch must do the same.
+// setsAfter reports whether the code sets the place that needed reads to a constant with the necessary value, on each way from branch to the
+// read. Each other store after branch must do the same.
 func setsAfter(branch *ssa.If, needed premise) bool {
 	load, ok := needed.v.(*ssa.UnOp)
 	if !ok || load.Op != token.MUL {
@@ -277,13 +277,13 @@ func setsAfter(branch *ssa.If, needed premise) bool {
 	for _, b := range branch.Parent().Blocks {
 		for _, instr := range b.Instrs {
 			store, ok := instr.(*ssa.Store)
-			if !ok || b == branch.Block() || !branch.Block().Dominates(b) || !sameExpression(store.Addr, load.X) {
+			if !ok || !branch.Block().Dominates(b) || !sameExpression(store.Addr, load.X) {
 				continue
 			}
 			if value, ok := store.Val.(*ssa.Const); !ok || fits(value.Value, needed.want) != Possible {
 				return false
 			}
-			isSet = isSet || engine.Reaches(store, load, func(ssa.Instruction) bool { return false }, nil)
+			isSet = isSet || engine.Dominates(store, load)
 		}
 	}
 	return isSet

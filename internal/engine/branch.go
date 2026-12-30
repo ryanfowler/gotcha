@@ -95,25 +95,46 @@ func Conditions(instr ssa.Instruction, visit func(branch *ssa.If, holds bool)) {
 
 // VisitConditions is like Conditions, but stops early if yield returns false.
 func VisitConditions(instr ssa.Instruction, yield func(branch *ssa.If, holds bool) bool) {
+	visitConditions(instr, yield, entryCondition)
+}
+
+// VisitEntryConditions is like VisitConditions, but also gives a condition that has the known result only when a loop around instr starts:
+//
+//	if n == 2 {
+//		for { // this block also comes after the end of the loop
+//
+// It also gives the test that a loop such as for range n has before its first iteration.
+func VisitEntryConditions(instr ssa.Instruction, yield func(branch *ssa.If, holds bool) bool) {
+	visitConditions(instr, yield, startCondition)
+}
+
+func visitConditions(instr ssa.Instruction, yield func(*ssa.If, bool) bool, conditionOf func(b *ssa.BasicBlock) (branch *ssa.If, holds bool)) {
 	b := instr.Block()
 	if b == nil {
 		return
 	}
 	Work(b.Parent(), 1)
 	for ; b != nil; b = b.Idom() {
-		if branch, holds := entryCondition(b); branch != nil && !yield(branch, holds) {
+		if branch, holds := conditionOf(b); branch != nil && !yield(branch, holds) {
 			return
 		}
 	}
 }
 
 // entryCondition returns the if statement that has b as one of its two branches, and the result that leads to b. It returns nil if there is
-// also a different way to b. The end of a loop that starts at b is no different way: the last run of the if statement gave the same result.
-// As for each other statement in the branch, a variable of the condition can change after the if statement.
+// also a different way to b.
 func entryCondition(b *ssa.BasicBlock) (branch *ssa.If, holds bool) {
+	if len(b.Preds) != 1 {
+		return nil, false
+	}
+	return startCondition(b)
+}
+
+// startCondition is like entryCondition, but ignores the end of a loop that starts at b: a run gets there only through b.
+func startCondition(b *ssa.BasicBlock) (branch *ssa.If, holds bool) {
 	var pred *ssa.BasicBlock
 	for _, p := range b.Preds {
-		if len(b.Preds) > 1 && b.Dominates(p) {
+		if b.Dominates(p) {
 			continue
 		}
 		if pred != nil {
