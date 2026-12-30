@@ -29,7 +29,7 @@ func TestCachePrune(t *testing.T) {
 		return err == nil
 	}
 	removed := []string{"ab/" + key + ".facts", "ab/" + key + ".types", "ab/" + key + ".json", "ab/" + tempPrefix + "123"}
-	kept := []string{"notes.json", "ab/notes.json", "ab/" + key + ".txt", "cd/" + key + ".json", "src/" + key + ".json", "ab/" + key + "0.json"}
+	kept := []string{binHashFile, "notes.json", "ab/notes.json", "ab/" + key + ".txt", "cd/" + key + ".json", "src/" + key + ".json", "ab/" + key + "0.json"}
 	for _, name := range slices.Concat(removed, kept) {
 		write(name, old)
 	}
@@ -206,5 +206,59 @@ func TestSchemaFingerprint(t *testing.T) {
 	type derived2 struct{ unexpBase2 }
 	if schemaFingerprint(reflect.TypeFor[derived1]()) == schemaFingerprint(reflect.TypeFor[derived2]()) {
 		t.Fatal("unexported embedded struct change did not alter schemaFingerprint")
+	}
+}
+
+func TestBinaryHashCache(t *testing.T) {
+	dir := t.TempDir()
+	cacheDir := filepath.Join(dir, "cache")
+	bin := filepath.Join(dir, "gotcha")
+	content1 := strings.Repeat("a", 70*1024)
+	writeFile(t, bin, content1)
+	now := time.Now()
+	old := now.Add(-time.Minute)
+	const build1 = "go\tgo1.26.0\nbuild\tvcs.revision=aaaa\n"
+	const build2 = "go\tgo1.26.0\nbuild\tvcs.revision=bbbb\n"
+
+	// Recent or constant pre-2009 mtimes do not write or use the disk entry.
+	for _, ts := range []time.Time{now.Add(-time.Second), time.Unix(0, 0), time.Unix(1, 0), time.Date(2008, 12, 31, 0, 0, 0, 0, time.UTC)} {
+		if err := os.Chtimes(bin, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+		if sum := binaryHashOf(bin, cacheDir, build1, now); sum == "" {
+			t.Fatalf("binaryHashOf(%v) returned empty hash", ts)
+		}
+		if _, err := os.Stat(filepath.Join(cacheDir, binHashFile)); err == nil {
+			t.Fatalf("binaryHashOf(%v) wrote cache file for unstable timestamp", ts)
+		}
+	}
+
+	// Stable file writes the cache entry and returns the same hash.
+	if err := os.Chtimes(bin, old, old); err != nil {
+		t.Fatal(err)
+	}
+	sum1 := binaryHashOf(bin, cacheDir, build1, now)
+	if _, err := os.Stat(filepath.Join(cacheDir, binHashFile)); err != nil {
+		t.Fatalf("expected binary hash cache file: %v", err)
+	}
+	if got := binaryHashOf(bin, cacheDir, build1, now); got != sum1 {
+		t.Fatalf("cached hit got %q, want %q", got, sum1)
+	}
+
+	// Same path, size, and mtime with a different build info must re-hash.
+	content2 := strings.Repeat("b", len(content1))
+	writeFile(t, bin, content2)
+	if err := os.Chtimes(bin, old, old); err != nil {
+		t.Fatal(err)
+	}
+	sum2 := binaryHashOf(bin, cacheDir, build2, now)
+	if sum2 == "" || sum2 == sum1 {
+		t.Fatalf("different build info hash = %q, want different from %q", sum2, sum1)
+	}
+
+	// Corrupted cache file falls back to hashing.
+	writeFile(t, filepath.Join(cacheDir, binHashFile), "{bad json")
+	if got := binaryHashOf(bin, cacheDir, build2, now); got != sum2 {
+		t.Fatalf("after corrupt cache got %q, want %q", got, sum2)
 	}
 }
