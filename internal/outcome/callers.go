@@ -33,6 +33,10 @@ type callFact struct {
 	origins []any
 }
 
+// given is the origin of a value that a caller examines and then gives to the function that it calls. The value itself can have no place: it
+// is a pointer, or the result of a call.
+type given struct{ v ssa.Value }
+
 // chain has the calls that lead to a function, the last one first, and what a run then knows.
 type chain struct {
 	calls []ssa.CallInstruction
@@ -109,6 +113,14 @@ func (r *Results) factsAt(call ssa.CallInstruction, c chain) []callFact {
 	}
 	conditionsAt(call, func(branch *ssa.If, holds bool) {
 		origins := r.outerOrigins(c, call.Parent(), branch.Cond)
+		originsOf(branch.Cond, func(part ssa.Value) bool {
+			if !isConst(part) && slices.Contains(call.Common().Args, part) {
+				origins = append(origins, given{part})
+			}
+			call, isCall := part.(*ssa.Call)
+			// The condition is about a result, and not about the object.
+			return isCall && slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool { return engine.Deref(arg.Type()) != arg.Type() })
+		})
 		if len(origins) == 0 || slices.ContainsFunc(origins, func(origin any) bool { return stored[origin] }) {
 			return
 		}
@@ -222,6 +234,13 @@ func (r *Results) permits(c chain, branch *ssa.If, holds bool) Possibility {
 	default:
 		origins = r.outerOrigins(c, branch.Parent(), branch.Cond)
 	}
+	originsOf(branch.Cond, func(part ssa.Value) bool {
+		for p, ok := part.(*ssa.Parameter); ok; p, ok = part.(*ssa.Parameter) {
+			part = c.argument(p)
+			origins = append(origins, given{part})
+		}
+		return false
+	})
 	var needed []test
 	v, tests, isTest := testOf(branch.Cond, holds)
 	if step, list := iterationOf(branch.Cond); list != nil {
@@ -232,6 +251,9 @@ func (r *Results) permits(c chain, branch *ssa.If, holds bool) Possibility {
 	}
 	for _, known := range c.facts {
 		if !share(known.origins, origins) {
+			if r.possiblyReads(c, branch.Cond, known.origins) {
+				return Unclear
+			}
 			continue
 		}
 		if !isTest || known.value != nil && !r.sameInChain(c, known.value, v) || known.value == nil && (len(known.tests) == 0 || !slices.Contains(known.origins, loadedPlace(v))) {
@@ -252,6 +274,17 @@ func (r *Results) permits(c chain, branch *ssa.If, holds bool) Possibility {
 		return Impossible // no value fulfills both conditions, and no other code can change it between them
 	}
 	return Unclear
+}
+
+// possiblyReads reports whether a call in cond that originsOf does not follow can read one of the origins: a caller gives it, or a function
+// that is not in the chain uses it.
+func (r *Results) possiblyReads(c chain, cond ssa.Value, origins []any) bool {
+	return slices.ContainsFunc(r.originsOf(cond), func(origin any) bool { _, ok := origin.(unfollowed); return ok }) && !every(origins, func(origin any) bool {
+		_, isGiven := origin.(given)
+		return !isGiven && every(r.uses().users[origin], func(fn *ssa.Function) bool {
+			return slices.Contains(c.in, fn) || slices.ContainsFunc(c.calls, func(call ssa.CallInstruction) bool { return call.Parent() == fn })
+		})
+	})
 }
 
 // isFreeError reports whether the test of an error in the branch can have the result holds for each argument that the facts of the chain

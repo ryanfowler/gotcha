@@ -2643,6 +2643,31 @@ In one project with 5 such findings, three scans need 28, 27, and 39 s without t
 increases from about 880 to about 940 MB. Three packages of minio need 13.9 s and 1.68 GB, and 7.9 s and 0.32 GB without the second load. A
 project without such a finding has no second load.
 
+## A value that the caller excludes
+
+If the caller excludes a value, a run with this value does not get to the function that it calls. gotcha compared the conditions of both, but
+it did not know when its comparison was incomplete:
+
+```go
+if t.dir == "x" {
+	return errRefused
+}
+return use(t) // use opens a file only if t.dir is "x"
+```
+
+gotcha follows 2 calls to find what decides an error. If `use` reads `t.dir` behind more calls, gotcha saw no relation, and the leak in `use`
+was `proven`, although no run gets there. The same occurred for a function in a field, an interface, a function literal, `sync.Once`, `defer`,
+the address of a field, and options in a struct. It also occurred if the caller excludes a nil pointer, or a value that a call gives. Small
+programs showed these wrong proofs, not a finding of a real project.
+
+Now gotcha knows which calls it does not follow. If such a call can read what the caller examined, the finding stays `likely`. This is the case
+if the caller gives the value to the function, or if a function that is not in this chain of calls uses the field or the variable. The first
+version did not ask this question, and it also counted the text of an error, as in `fmt.Errorf("read: %s", err.Error())`. 11 real findings
+then lost their proof: 10 in volc-sdk-golang and 1 in neo-server. With the question, they are `proven` again.
+
+Known gap: the caller examines the result of a call and gives something made from it, as in `use(strings.TrimSpace(n))` after
+`n := os.Getenv("N")`. gotcha does not see the relation.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this
@@ -2716,3 +2741,22 @@ section is in gotcha.
 - A method that needs an object, if no code makes an object of its type, as a function that no code calls (#594): no change in 5 of 5 known
   wrong findings of 4 projects. A library can make objects of all types that it finds in a value, as `proto.Unmarshal` does, and with this
   condition no object is surely missing.
+- More proofs for `likely` findings that depend on a condition. This was a study of 35 real findings and of the minor and wrong ones with such
+  an assumption. Trial versions took one kind of condition as free, to see the last obstacle. These groups have no small and correct solution:
+  - The client of a server decides (4 real). In the reference of 153 projects, 33 of 173 such assumptions are in a request handler. The small
+    gaps in what gotcha knows about a request (`ParseForm`, `r.Form.Get`, the length of a form value, a later call that gets the request)
+    concern 2 findings, and no gap is the only obstacle. 13 others stop at a check of the request that gives a bool.
+  - The bool of a function or of an interface (5 real). There is no common fact. "Free" also proves 2 wrong findings.
+  - The failure of a call (6 real), and the success of a library call (2 real). "Free" proves 1 wrong finding for each.
+  - The error in a field of a result (2 real). Both are in one function, and need 120 lines or more.
+  - The content of data from outside (3 real). They need three different facts.
+  - A value from a different store, a function literal, or a goroutine (8 real). They have eight different causes. "Free" proves 1 wrong finding.
+- A function of the project can succeed if it does not need the value that its caller excludes: "the caller refuses an empty name, and then
+  calls `send(name)`". The second part of the idea: the body of a client response is never nil, so its check tells nothing about the status. A
+  short form (about 35 lines) gave wrong proofs for a function literal, `sync.Once`, an interface, a pointer, `defer`, and for `Atoi` after the
+  caller excluded a range. A form without these wrong proofs has about 230 lines. 96 findings of the reference have only assumptions about
+  conditions. In 28 packages of these, 6 findings become `proven`: 5 real ones in one file of volc-sdk-golang, and 1 minor one.
+- The same if the caller knows more than one excluded value, but the function only asks for errors of the package `os`: 25 lines for one
+  finding, only for this package, and the first form proved 5 correct programs.
+- A condition holds if the caller already made the same test of the same value: 8 lines. In the study, it removes only the first of two obstacles
+  of one finding.
