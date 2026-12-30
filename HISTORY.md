@@ -3088,6 +3088,10 @@ least 10 findings in 5 projects, and at most 10 % wrong. This was fixed before t
 All findings of `unescaped-ldap-filter` are in the 22 projects with an LDAP search. The 2 wrong ones are in one project: the caller permits only letters,
 digits, and a few other characters in the name. The 3 findings of `archive-path-escape` are not in the 25 projects with an archive package.
 
+`request-in-url` ran later on the same 162 servers, with the new search for the start of the host. It has 24 findings in 3 projects: 2 are real, because
+everyone can send the request, and 22 are minor. The 22 are in one image service, and all use the same function. By default, only the own computer can
+send a request to this service. None is wrong, but 3 projects are too few.
+
 The other rules have 48 findings. The rules with at most 10 findings were judged: `weak-password-hash` 6 real and 1 wrong, `default-token-key` 4 real,
 `password-in-reply` 3 real and 2 minor, `plain-password` and `token-without-end` 1 real each, `predictable-secret` and `readable-login-cookie` 2 minor each,
 `request-in-html` and `unsigned-login-cookie` 1 minor each. `wildcard-credentials` (13) and `constant-login-password` (11, in 2 projects for training) were
