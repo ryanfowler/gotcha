@@ -751,7 +751,7 @@ var leaksRules = []RuleInfo{
 		Cause:       "A function calls itself again, and the new call gets to the same place. Often a method has to call the method of an embedded value with the same name, but the code calls the method itself. A package can also make the second call: an encoder calls the method MarshalJSON of a value, and fmt calls String and Error. If such a method gives its own receiver, or a structure that embeds the receiver, back to the package, the package calls the same method again. The program ends with a stack overflow, which recover cannot stop.",
 		Fix:         "Call the function that has to do the work, as in s.base.Update(id). For an encoder, convert the receiver to a type without methods, as in type plain T; json.Marshal(plain(t)).",
 		Consequence: ConsequenceCrash,
-		Trigger:     "The stack overflows and ends the program.",
+		Trigger:     "The program has no more stack or memory, and stops.",
 		Assumes:     "Code encodes, decodes, or prints a value of this type.",
 	},
 	{

@@ -16,7 +16,10 @@ import (
 	"fmt"
 	"log"
 	"math/rand"
+	"net/netip"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -47,11 +50,9 @@ type list[T any] struct{ items []T }
 
 func (l *list[T]) Len() int { return l.Len() } // want "this calls Len again"
 
-func (s *store) isOn() bool { return s.on }
-
 // The other way needs a state that no call changes.
 func (s *store) Name(id string) string {
-	if s.isOn() {
+	if s.on {
 		return "on"
 	}
 	return s.Name(id) // want "this calls Name again"
@@ -173,6 +174,177 @@ func Any(items map[string]bool) string {
 		return Any(items)
 	}
 	return ""
+}
+
+func Join(id string) string {
+	log.Println("join", id, len(id))
+	if len(id) > 3 {
+		id += "."
+	}
+	return Join(id + "x") // want "this calls Join again"
+}
+
+// These functions stop with a panic or an exit before the stack overflows.
+
+type item struct {
+	val  int
+	next *item
+}
+
+func Walk(n *item) {
+	fmt.Println(n.val)
+	Walk(n.next)
+}
+
+func (n *item) Visit() {
+	log.Println(n.val)
+	n.next.Visit()
+}
+
+func check(n int) {
+	if n < 0 {
+		panic("negative")
+	}
+}
+
+func Checked(n int) {
+	check(n)
+	Checked(n - 1)
+}
+
+func checkExit(n int) {
+	if n < 0 {
+		os.Exit(1)
+	}
+}
+
+func Exits(n int) {
+	checkExit(n)
+	Exits(n - 1)
+}
+
+func checkFatal(n int) {
+	if n < 0 {
+		log.Fatal("negative")
+	}
+}
+
+func Fatal(n int) {
+	checkFatal(n)
+	Fatal(n - 1)
+}
+
+func First(s []int) {
+	log.Println(s[0])
+	First(s[1:])
+}
+
+func Rest(s string) { Rest(s[1:]) }
+
+func Divide(n int) { fmt.Println(10 / n); Divide(n - 1) }
+
+func Shift(n int) { fmt.Println(1 << n); Shift(n - 1) }
+
+func Repeat(n int) { fmt.Println(strings.Repeat("x", n)); Repeat(n - 1) }
+
+func Fields(v any) { Fields(v.(error).Error()) }
+
+func Array(v []int) { fmt.Println([2]int(v)); Array(append(v[:0:0], v[2:]...)) }
+
+func Fill(m map[int]int, n int) { m[n] = n; Fill(nil, n) }
+
+func Exit(n int) { go checkExit(n); Exit(n - 1) }
+
+func Callback(f func(int), n int) { f(n); Callback(f, n-1) }
+
+func Loop(n int) {
+	for i := n; i != 0; i-- {
+	}
+	Loop(n - 1)
+}
+
+func fail() { panic("not ready") }
+
+func Fails(n int) {
+	fail()
+	Fails(n)
+}
+
+// The rule does not examine the function check.
+func Same(n int) {
+	check(n)
+	Same(n)
+}
+
+func (n *item) Count(id int) int {
+	fmt.Println(n.val)
+	return n.Count(id + 1)
+}
+
+func At(s []int, i int) { _ = s[i]; At(s, i+1) }
+
+func Compile(s string) { regexp.MustCompile(s); Compile(s + "(") }
+
+func Parse(s string) { netip.MustParseAddr(s); Parse(s + "x") }
+
+func Map(s string) { strings.Map(func(r rune) rune { panic(r) }, s); Map(s + "x") }
+
+func After(n int) { <-time.After(time.Hour); After(n) }
+
+func Room(n int) { time.After(time.Hour); Room(n) }
+
+func Append(s []int) {
+	if len(s[:cap(s)]) > 0 && s[:1][0] == 1 {
+		return
+	}
+	_ = append(s, 1)
+	Append(s)
+}
+
+func AppendInt(s []byte) {
+	if string(s[:1]) == "1" {
+		return
+	}
+	strconv.AppendInt(s, 1, 10)
+	AppendInt(s)
+}
+
+type counter struct{ n int }
+
+func (c *counter) String() string { c.n++; return "counter" }
+
+func Print(c *counter) string {
+	if c.n > 9 {
+		return "done"
+	}
+	log.Print(fmt.Sprint(c))
+	return Print(c)
+}
+
+func Full(ch chan int) {
+	if len(ch) > 0 {
+		return
+	}
+	Full(ch)
+}
+
+type box struct{ v any }
+
+func Compare(a, b box) bool {
+	isSame := a == b
+	return Compare(b, box{[]int{}}) != isSame
+}
+
+func Until(n int) {
+	for n != 0 {
+	}
+	Until(n)
+}
+
+func UntilOn(s *store) {
+	for !s.on {
+	}
+	UntilOn(s)
 }
 
 func Never(on bool) int {

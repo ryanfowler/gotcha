@@ -1258,6 +1258,9 @@ One hundred and nine more rules now also run by default:
   only in part), these new forms have no finding. Three patterns got a correction: a function without parameters and results that
   only calls itself, because its address is a mark in a profile (`runtime._GC`), a method `Error` that does not give a
   string, and a call whose text goes to a `panic` that no known value reaches.
+  A function that always calls itself does not always run without end: `use(n.val); walk(n.next)` ends at the last node with
+  a panic. An independent review found four causes of such wrong proofs. The rule now has a list of the code that it permits
+  before the call, and is silent for all other code.
 - `impossible-not-found`: code compares an error with `sql.ErrNoRows` or a similar value after a call that never gives
   this error, for example `db.Query` or `Find` of gorm. The failure for a missing record then never occurs. The first
   version also reported branches that do no damage: `return nil, nil` in a function with a deferred call, and a branch
