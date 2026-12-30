@@ -11,10 +11,14 @@ func TestDeferredError(t *testing.T) {
 	runRule(t, report.RuleDeferredError, `package p
 
 import (
+	"embed"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"os"
+	"syscall"
 )
 
 func work() error { return nil }
@@ -65,6 +69,74 @@ func BadShadow() (err error) {
 		}()
 	}
 	return nil
+}
+
+// The functions already have the data when Close fails.
+func GoodReads(name string, resp *http.Response, files embed.FS) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := f.Close(); cerr != nil {
+			err = fmt.Errorf("cannot close %s: %w", name, cerr)
+		}
+	}()
+	defer func() {
+		if cerr := resp.Body.Close(); cerr != nil {
+			err = cerr
+		}
+	}()
+	g, err := files.Open(name)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := g.Close(); cerr != nil {
+			err = cerr
+		}
+	}()
+	return work()
+}
+
+func BadErrno(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := f.Close(); cerr != nil {
+			err = errors.Join(syscall.EIO, cerr) // want "assigns err after"
+		}
+	}()
+	return work()
+}
+
+func BadCopy(name string, from io.ReadCloser) error {
+	f, err := os.Create(name)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := errors.Join(from.Close(), f.Close()); cerr != nil {
+			err = cerr // want "assigns err after"
+		}
+	}()
+	_, err = io.Copy(f, from)
+	return err
+}
+
+func BadRemove(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := errors.Join(f.Close(), os.Remove(name)); cerr != nil {
+			err = cerr // want "assigns err after"
+		}
+	}()
+	return work()
 }
 
 func GoodNamed() (err error) {
