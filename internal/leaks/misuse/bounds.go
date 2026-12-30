@@ -22,6 +22,8 @@ import (
 //	}
 //	open(args[1], args[2]) // panics for two arguments
 //
+// A constant limit of a slice expression, as in args[3:], is such an index too, and so is a number that encoding/binary reads.
+//
 // It also reports a variable index that can be equal to the length:
 //
 //	if i > len(names) {
@@ -44,13 +46,13 @@ func CheckIndexes(c *inspect.Checker) {
 				if check := inclusiveCheck(instr); check != nil {
 					reportInclusive(c, fn, instr, check)
 				}
-				list, index := constantIndex(instr)
-				if list == nil || losesElements(list) || slices.ContainsFunc(reported, func(v ssa.Value) bool { return sameList(v, list) }) {
+				use := usedPart(instr)
+				if use.list == nil || losesElements(use.list) || slices.ContainsFunc(reported, func(v ssa.Value) bool { return sameList(v, use.list) }) {
 					continue
 				}
-				if check, least := leastLength(instr, list); check != nil && least <= index {
-					reported = append(reported, list)
-					reportIndex(c, fn, instr, check, least, index)
+				if check, least := leastLength(instr, use.list); check != nil && least < use.length && !(least == 1 && use.ofValue) {
+					reported = append(reported, use.list)
+					reportUse(c, fn, instr, check, least, use)
 				}
 			}
 		}
@@ -83,11 +85,99 @@ func indexed(instr ssa.Instruction) (list, index ssa.Value) {
 // constantIndex is like indexed, but returns nil if the index is not a constant.
 func constantIndex(instr ssa.Instruction) (list ssa.Value, index int64) {
 	list, at := indexed(instr)
-	k, ok := at.(*ssa.Const)
-	if !ok || k.Value == nil || k.Value.Kind() != constant.Int {
+	index, ok := constantInt(at)
+	if !ok {
 		return nil, 0
 	}
-	return list, k.Int64()
+	return list, index
+}
+
+// A listUse is code that panics if a list does not have a minimum length.
+type listUse struct {
+	list   ssa.Value
+	length int64  // the minimum length
+	what   string // the part of the list, as in "the index 2"
+	// ofValue tells that the list has the bytes of a value. A check that it is not empty then only asks if there is a value, and
+	// the size comes from the code that wrote it.
+	ofValue bool
+}
+
+// numberSizes has the number of bytes that the functions of encoding/binary read.
+var numberSizes = map[string]int64{"Uint16": 2, "Uint32": 4, "Uint64": 8}
+
+// usedPart returns the use of a constant part of a list in instr, or a use without a list.
+func usedPart(instr ssa.Instruction) listUse {
+	if list, index := constantIndex(instr); list != nil {
+		return listUse{list: list, length: index + 1, what: fmt.Sprintf("the index %d", index)}
+	}
+	switch x := instr.(type) {
+	case *ssa.Slice:
+		return slicedPart(x)
+	case *ssa.Call:
+		callee := engine.CalleeOf(&x.Call)
+		if callee == nil || callee.Pkg() == nil || callee.Pkg().Path() != "encoding/binary" || numberSizes[callee.Name()] == 0 {
+			break
+		}
+		args := x.Call.Args
+		list, start, size := args[len(args)-1], int64(0), numberSizes[callee.Name()]
+		if part, ok := list.(*ssa.Slice); ok && part.High == nil && part.Low != nil {
+			low, isConst := constantInt(part.Low)
+			if !isConst {
+				break
+			}
+			list, start = part.X, low
+		}
+		return listUse{list, start + size, fmt.Sprintf("the number of %d bytes at %d", size, start), true}
+	}
+	return listUse{}
+}
+
+// slicedPart returns the use of a list in a slice expression with constant limits.
+func slicedPart(x *ssa.Slice) listUse {
+	ofValue := false
+	switch t := x.X.Type().Underlying().(type) {
+	case *types.Slice:
+		ofValue = types.Identical(t.Elem().Underlying(), types.Typ[types.Byte])
+		if x.High != nil && hasSpareCapacity(x.X) {
+			return listUse{}
+		}
+	case *types.Basic:
+		if t.Info()&types.IsString == 0 {
+			return listUse{}
+		}
+	default:
+		return listUse{}
+	}
+	limit := x.High
+	if limit == nil {
+		limit = x.Low
+	}
+	if n, ok := constantInt(limit); ok && n > 0 {
+		return listUse{x.X, n, fmt.Sprintf("the limit %d of the slice expression", n), ofValue}
+	}
+	return listUse{}
+}
+
+// hasSpareCapacity reports whether the capacity of the list is possibly larger than its length on purpose. The upper limit of a
+// slice expression can then be larger than the length.
+func hasSpareCapacity(list ssa.Value) bool {
+	switch x := list.(type) {
+	case *ssa.MakeSlice, *ssa.Slice, *ssa.Phi:
+		return true
+	case *ssa.Call:
+		callee := engine.CalleeOf(&x.Call)
+		return callee == nil || callee.Name() == "Bytes"
+	}
+	return false
+}
+
+// constantInt returns the value of v if it is a constant integer.
+func constantInt(v ssa.Value) (int64, bool) {
+	k, ok := v.(*ssa.Const)
+	if !ok || k.Value == nil || k.Value.Kind() != constant.Int {
+		return 0, false
+	}
+	return k.Int64(), true
 }
 
 // inclusiveCheck returns the condition that lets the index of instr be equal to the length of its list. It
@@ -135,8 +225,14 @@ func inclusiveCheck(instr ssa.Instruction) *ssa.If {
 func losesElements(list ssa.Value) bool {
 	phi, ok := list.(*ssa.Phi)
 	return ok && slices.ContainsFunc(phi.Edges, func(v ssa.Value) bool {
-		part, ok := v.(*ssa.Slice)
-		return ok && part.X == list
+		for v != list {
+			part, ok := v.(*ssa.Slice) // possibly in more than one step
+			if !ok {
+				return false
+			}
+			v = part.X
+		}
+		return true
 	})
 }
 
@@ -278,14 +374,14 @@ func dependsOn(v, list ssa.Value, depth int) bool {
 	return false
 }
 
-func reportIndex(c *inspect.Checker, fn *ssa.Function, use ssa.Instruction, check *ssa.If, least, index int64) {
-	c.Emit(fn, report.RuleIndexPastCheck, engine.PosOf(use), engine.Frame(fn).RelString(c.Pass.Pkg),
+func reportUse(c *inspect.Checker, fn *ssa.Function, instr ssa.Instruction, check *ssa.If, least int64, use listUse) {
+	c.Emit(fn, report.RuleIndexPastCheck, engine.PosOf(instr), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"an index is not less than the examined length",
-		fmt.Sprintf("the check at %s shows only that the length is at least %d, so the index %d can be out of range, and the code then panics; examine if the length is at least %d",
-			c.At(check.Cond.Pos()), least, index, index+1),
+		fmt.Sprintf("the check at %s shows only that the length is at least %d, so %s can be out of range, and the code then panics; examine if the length is at least %d",
+			c.At(check.Cond.Pos()), least, use.what, use.length),
 		[]report.Evidence{
 			{Pos: check.Cond.Pos(), Label: fmt.Sprintf("the code continues if the length is at least %d", least)},
-			{Pos: engine.PosOf(use), Label: fmt.Sprintf("the index %d needs a length of at least %d", index, index+1), Kind: report.StepConflict},
+			{Pos: engine.PosOf(instr), Label: fmt.Sprintf("%s needs a length of at least %d", use.what, use.length), Kind: report.StepConflict},
 		})
 }
 

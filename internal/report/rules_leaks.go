@@ -588,7 +588,7 @@ var leaksRules = []RuleInfo{
 		Module:      ModuleLeaks,
 		Severity:    SeverityError,
 		Summary:     "Index that is not less than the examined length",
-		Finds:       "A constant index that is too large for the length that the code examined, as in `if len(args) < 2 { return }` and then `args[2]`. The code panics for the shortest list that passes the check",
+		Finds:       "A constant index that is too large for the length that the code examined, as in `if len(args) < 2 { return }` and then `args[2]`. A limit of a slice expression, as in `key[:10]`, and a number that `encoding/binary` reads, as in `binary.BigEndian.Uint32(data)`, are such an index too. The code panics for the shortest list that passes the check",
 		Cause:       "The index of the last element is one less than the length. After a check that a list has at least 2 elements, the largest correct index is 1. A larger index panics for the shortest list that passes the check.",
 		Fix:         "Correct the limit in the check of the length, or use a smaller index.",
 		Consequence: ConsequenceCrash,
