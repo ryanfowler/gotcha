@@ -108,12 +108,22 @@ func VisitConditions(instr ssa.Instruction, yield func(branch *ssa.If, holds boo
 }
 
 // entryCondition returns the if statement that has b as one of its two branches, and the result that leads to b. It returns nil if there is
-// also a different way to b.
+// also a different way to b. The end of a loop that starts at b is no different way: the last run of the if statement gave the same result.
+// As for each other statement in the branch, a variable of the condition can change after the if statement.
 func entryCondition(b *ssa.BasicBlock) (branch *ssa.If, holds bool) {
-	if len(b.Preds) != 1 {
+	var pred *ssa.BasicBlock
+	for _, p := range b.Preds {
+		if len(b.Preds) > 1 && b.Dominates(p) {
+			continue
+		}
+		if pred != nil {
+			return nil, false
+		}
+		pred = p
+	}
+	if pred == nil {
 		return nil, false
 	}
-	pred := b.Preds[0]
 	branch, ok := lastInstr(pred).(*ssa.If)
 	if !ok || pred.Succs[0] == pred.Succs[1] {
 		return nil, false
