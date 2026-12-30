@@ -36,7 +36,9 @@ func CheckFatalHandlers(c *inspect.Checker) {
 					return false
 				}
 				if inspect.LogsFatal(call) {
-					if !needsImpossibleError(call, path) {
+					cause, isError := failureBefore(call, path)
+					impossible := cause != nil && failsInTheory.HasFunc(engine.CalleeOf(&cause.Call))
+					if isError && !impossible || !isError && !needsArguments(handler) {
 						reportFatalHandler(c, handler, fn, path, call)
 					}
 					return false
@@ -63,18 +65,31 @@ var failsInTheory = engine.NewFuncSet(map[string]string{
 	"crypto/rand":   "Read",
 })
 
-// needsImpossibleError reports whether the code runs fatal only for an error from a function of failsInTheory. path has
-// the calls that lead to the function of fatal. The nearest check of an error decides. It can be in a caller.
-func needsImpossibleError(fatal *ssa.Call, path []*ssa.Call) bool {
+// failureBefore returns the call that gives the error for which the code runs fatal, or nil if the code does not show it. path has the calls
+// that lead to the function of fatal. The nearest check of an error decides. It can be in a caller. isError is false if there is no check.
+func failureBefore(fatal *ssa.Call, path []*ssa.Call) (cause *ssa.Call, isError bool) {
 	for at := fatal; ; at, path = path[len(path)-1], path[:len(path)-1] {
 		if err := inspect.FailureBefore(at); err != nil {
-			made := sourceOf(err, path)
-			return made != nil && failsInTheory.HasFunc(engine.CalleeOf(&made.Call))
+			return sourceOf(err, path), true
 		}
 		if len(path) == 0 {
-			return false
+			return nil, false
 		}
 	}
+}
+
+// needsArguments reports whether the handler has a parameter that no server gives. Other code then calls it, and it can be a helper that must
+// end the process, such as func Fatal(c *gin.Context, text string).
+func needsArguments(handler *ssa.Function) bool {
+	params := handler.Params
+	if handler.Signature.Recv() != nil {
+		params = params[1:]
+	}
+	parts := make([]inspect.RequestPart, len(params))
+	for i, p := range params {
+		parts[i] = inspect.HandlerPart(p)
+	}
+	return slices.Contains(parts, inspect.NoPart) && !slices.Contains(parts, inspect.RequestCtx)
 }
 
 // sourceOf returns the call that gives err. If err is a parameter, the last call of path has the argument for it.
