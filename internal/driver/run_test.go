@@ -504,6 +504,37 @@ func TestWorkLimit(t *testing.T) {
 	}
 }
 
+// A function tests a captured error after each of many calls of a function literal. The search for functions that always fail examines each
+// value one time, thus the work grows with the number of the calls, and not with the number of the ways through them.
+func TestWorkOfCapturedError(t *testing.T) {
+	const calls = 40
+	// The limit is also for the packages that the code imports, thus it imports none.
+	testModule(t, map[string]string{"app/app.go": `package app
+
+type failure struct{}
+
+func (failure) Error() string { return "empty part" }
+
+func Decode(parts []string) (n int, err error) {
+	parse := func(part string) bool {
+		if part == "" {
+			err = failure{}
+			return false
+		}
+		n++
+		return true
+	}
+` + strings.Repeat("\tif !parse(parts[n]) {\n\t\treturn n, err\n\t}\n", calls) + `	return n, err
+}
+`})
+	defer func(limit int64) { maxWork = limit }(maxWork)
+	maxWork = 1_000 * calls
+	_, broken, err := Run(t.Context(), testSuite(t, report.RuleResourceLeak), []string{"./..."}, Options{Jobs: 4, CacheDir: t.TempDir()})
+	if err != nil || broken != nil {
+		t.Errorf("broken = %v, err = %v, want a complete analysis", broken, err)
+	}
+}
+
 // After the analyzers, the driver asks package outcome about the doubts of the findings. The limit counts this work together with that of the
 // analyzers: if they leave no unit, these questions stop the analysis, and the package has no findings.
 func TestWorkLimitAfterAnalyzers(t *testing.T) {
@@ -823,5 +854,35 @@ func TestPanicInCompleteProgram(t *testing.T) {
 	var broken *suite.Suite // its methods read a nil pointer
 	if _, _, err := (&run{}).settle(t.Context(), broken, true); err == nil || !strings.Contains(err.Error(), "internal error of gotcha") {
 		t.Errorf("err = %v, want an internal error", err)
+	}
+}
+
+// TestProgressStages checks that Run reports the stages after the analysis of the packages, and reports a 32-bit build check only when one runs.
+func TestProgressStages(t *testing.T) {
+	testModule(t, map[string]string{
+		"clean/a.go": "package clean\n\nfunc F() int { return 1 }\n",
+		"align/a.go": "package align\n\nimport \"sync/atomic\"\n\ntype Counter struct {\n\tid int32\n\tn  int64\n}\n\nfunc (c *Counter) Add() { atomic.AddInt64(&c.n, 1) }\n",
+	})
+	s := testSuite(t, report.RuleAtomicAlign32)
+	runStages := func(pattern string) []string {
+		t.Helper()
+		var stages []string
+		_, broken, err := Run(t.Context(), s, []string{pattern}, Options{
+			Jobs:     2,
+			Progress: hooks{stage: func(name string) { stages = append(stages, name) }},
+		})
+		if err != nil || broken != nil {
+			t.Fatalf("%s: err = %v, broken = %v", pattern, err, broken)
+		}
+		return stages
+	}
+
+	wantClean := []string{"loading packages", "analyzing packages", "settling findings"}
+	if got := runStages("./clean"); !slices.Equal(got, wantClean) {
+		t.Errorf("clean stages = %v, want %v", got, wantClean)
+	}
+	wantAlign := append(wantClean, "checking "+platforms32()[0]+" build")
+	if got := runStages("./align"); !slices.Equal(got, wantAlign) {
+		t.Errorf("align stages = %v, want %v", got, wantAlign)
 	}
 }

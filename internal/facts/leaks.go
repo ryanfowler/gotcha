@@ -93,7 +93,12 @@ const (
 // AlwaysFails is the fact that a function never gives a nil error, or that a package variable always has an error. If Params is
 // not empty, one of these parameters must be an error that is not nil, as for a function that adds text to an error. Or one of the
 // parameters Nils must be nil, as the context of http.NewRequestWithContext. See FailureNeed.Param for the numbers.
-type AlwaysFails struct{ Params, Nils []int }
+type AlwaysFails struct {
+	Params, Nils []int
+	// OnThisPlatform tells that the package has files for other builds. Such a file can have a different body for the function, or for one
+	// that it calls.
+	OnThisPlatform bool
+}
 
 // ForAll reports whether the function gives an error for all arguments.
 func (a *AlwaysFails) ForAll() bool { return len(a.Params) == 0 && len(a.Nils) == 0 }
@@ -123,7 +128,13 @@ func (*ForwardsResponse) AFact() {}
 
 // NilWithoutError is the fact that a function can give nil as its first result and no error, for a reason that
 // its arguments do not show.
-type NilWithoutError struct{}
+type NilWithoutError struct {
+	// Sure is true if something outside of the program surely leads to the nil result.
+	Sure bool
+	// NoEntry is true if this is the answer of a server that it does not have the value. The program does not control the server, so an earlier
+	// call does not show that the value exists.
+	NoEntry bool
+}
 
 func (*NilWithoutError) AFact() {}
 

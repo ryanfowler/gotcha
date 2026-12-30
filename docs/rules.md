@@ -45,7 +45,7 @@ rules from the CLI with `gotcha explain` or `gotcha explain <rule>`.
 | `wg-add-in-goroutine` | `races` | A `sync.WaitGroup.Add` called inside a goroutine that `Wait` can outrun |
 | `wg-add-after-go` | `races` | A `sync.WaitGroup.Add` called after a `go` statement whose goroutine calls `Done` |
 | `unsafe-align` | `unsafe` | A pointer cast that accesses memory after an object, or misaligns a pointer |
-| `atomic-align-32` | `unsafe` | A 64-bit atomic operation on a field that is misaligned on 32-bit platforms |
+| `atomic-align-32` | `unsafe` | A 64-bit atomic operation on a field that is misaligned on 32-bit platforms. To prove the defect, gotcha checks a 32-bit build without downloading modules (GOPROXY=off); if a module for that platform is not cached, the finding stays likely |
 | `readonly-mutation` | `unsafe` | A write to a byte slice that aliases a string |
 | `goroutine-leak` | `leaks` | A goroutine that blocks forever on a local channel after its caller returns. It sends and no code receives, or it receives and no code sends or closes the channel |
 | `missing-signal` | `leaks` | A goroutine that can return without the send, the close, or the `WaitGroup.Done` that other code waits for |

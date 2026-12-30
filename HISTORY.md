@@ -2449,8 +2449,45 @@ findings to `outcome.WithRun`:
 
 - No run gets to the code: there is no finding. The conditions exclude each other, the package never gives one of them the necessary result,
   or all calls of the function are dead code. gotcha must know all the callers for the last reason.
+  Later, a constant of the build, as in `runtime.GOOS == "windows"`, is not a reason: a different build can have such a run. The finding is
+  `likely`, and its assumption names the condition.
 - Two conditions read one field or variable two times, and no value fulfills both: the finding is `likely`, and names the condition. Other
   code can change the field between the two reads, but gotcha does not show this change.
+
+Code after a call that always gives an error is also dead: `if err := check(name); err != nil { return }`, where each return of `check` gives an
+error. The fact `AlwaysFails` already told this about a function, but only the proofs of other rules used it. The search now also knows the
+conditions of the called function, so it sees that `return nil` after `if name == "" { return errA }` and `if name != "" { return errB }` never runs.
+Such a function is often a stub for a platform that is not supported. Thus the fact has a mark if the package of the function, or of one that it
+calls, has files for a different build. The answer is then not known, and the finding stays as it is. The answer is also not known for a method
+of an interface, a function in a variable, and a function that calls itself.
+
+One part of this is a convention and not a proof: an exported error variable, such as `ErrNotSupported`, always has its error if its own package
+never changes it. A different package can set it to nil, but Go code does not do this. gotcha cannot see it when it examines the package of the
+variable, because the importers come later. In a program that does it, a real defect after such a call has no finding.
+
+The first version of this hid a real finding in VictoriaMetrics. Its function has `var err error`, and a function literal gives `err` a value only
+if it finds a problem. The search took the only value that the code assigns, and forgot the nil before the assignment. A flag such as
+`var found bool` had the same problem since the search for conditions exists. Now `startAt` asks if a literal assigns the variable before the
+condition reads it:
+
+- A literal surely does: the condition is never true, and there is no finding. The function calls the literal directly, with a new
+  `sync.Once`, or with a function that always calls its parameter. The literal assigns the variable before each instruction that can panic,
+  because a deferred `recover` can hide the panic.
+- A literal possibly does, as for `filepath.WalkDir`, a goroutine, or a call under a condition: the finding is `likely`, and names the condition.
+
+A larger version could also prove that a run goes around the literal. It had 100 more lines, and gave a wrong proof for
+`if b { func() { ok = true }() }; if b && !ok {`, so it is gone. The small version also removes wrong proofs for `found := false` and for
+errors, which were older than the search for dead code. A store through a pointer (`p := &found`) can still give a wrong proof.
+
+The search did not see a condition if a loop without its own variable is the first statement after it, as in `if n == 2 { for { use(x) } }`.
+The block of the loop has two predecessors: the `if` statement and the end of the loop. The search for two conditions that exclude each other
+now ignores the second one, and so does the search for the start value of a variable.
+
+- Rejected: the same for all searches that ask for the conditions around a statement. The body of `for range 3` then gets the condition
+  `0 < 3`, which SSA form puts before the loop. `goroutine-race` took it for a condition of the program, and lost a real race.
+- Rejected: a proof if the loop itself stores the value that the second condition needs, as in `for { if n == 2 { use(x) }; n = 2 }`. A way
+  from the store to the condition in the code is not yet a run. It gave a wrong proof for a loop with one iteration, for a store under a
+  condition that is never true, and for a store that needs a different value of a parameter. Such a finding is `likely`.
 
 The test is now `TestNoProofInDeadCode`. It protects also new rules, and takes less than 10 seconds.
 
@@ -2511,6 +2548,30 @@ The limits:
 - One reader made the classes and the verdicts. There was no second review, and the bugs were not reproduced.
 - 11 bugs are not in the figures, because their packages need C libraries, generated code, or modules that are not available.
 
+## A server that does not have a value
+
+`nil-result-use` assumed that the caller possibly knows that the value exists. An earlier call that found or saved the value was a reason for
+this. The reason is not valid if the nil result is the answer of a server to an HTTP request, with status 204, 404, or 410. The program does
+not control the server, so the value can be missing at each request. The finding is then `proven`. The read methods of `api.Logical` of the
+vault client give nil without an error in this case. A call of them with a constant path gets no proof, because each server has some paths,
+such as `sys/mounts`.
+
+A program can also have its own server, which always has the value. A package that imports `net/http/httptest`, or that declares an
+`http.RoundTripper`, thus gets no proof for this reason. Known gap: gotcha does not see a test server or a transport of a different package.
+
+Of the 39 findings of this rule in the 350 projects, 3 are now `proven`. All 3 are real, and they read a path of a Vault server. No wrong finding
+is `proven`. The 2 findings of go-bitbucket stayed `likely` until gotcha knew the functions of other packages in a variable; see below.
+
+The module with the functions decides if a nil result has such a reason. It asks for a way to the return statement only if it found a reason
+before. An earlier version asked for each function that gives nil without an error, and its search in the encoder of go-yaml did not end.
+
+A database is different. The program usually controls its entries, so an entry that an earlier call found is missing only if some code deletes
+it at the same time. A proof thus needs a delete that gotcha can see: a constant SQL text with `DELETE` of the same table, or a call of a
+library that deletes entries of the same type. A different request must be able to start it. In a transaction, there is no such run. gotcha
+does not look for these deletes. The 350 projects have 5 real findings of this form in 2 projects (NginxProxyGuard and davinci), and all 5
+have such a delete. This is too little for the new search. One more finding of NginxProxyGuard has a different cause: the code
+drops the error of the last read, and a failure of this read is sufficient.
+
 ## Defects that occur in each run that gets to them
 
 Four rules had no proof step: `lost-result`, `nil-error-return`, `reply-after-error`, and one form of `stale-error-check`. Their assumption was
@@ -2530,6 +2591,19 @@ A search for correct programs with the same code gave the limits. These forms ge
 
 `stale-error-check` also proves a check after a call whose error the author ignores on purpose, such as `os.Remove`. The check then has no
 purpose, because it is never true.
+
+## Functions of other packages in a package variable
+
+The call graph has only the functions of one package. For `var now = time.Now`, gotcha thus did not know what a call of `now` runs, and thought
+that it possibly ends the program. And it did not see that a call of `var Exit = os.Exit` does this: a defect after the call was `proven`. gotcha
+now uses all functions that the package gives the variable. If the package also gives it a different value, such as nil or the result of a
+call, gotcha does not know what the call runs. The call then possibly ends the program, except in the standard library. This is not for a call
+of a method through an interface in a variable: the first version had this doubt too, and two real findings in minio lost their proof
+because of its variable `consoleTgt`. Known gaps: a function that a different package gives an exported variable, a function in a map or a
+slice, and the method of an unknown object.
+
+In the judged findings, 2 become `proven`, both real: the use of a nil result in go-bitbucket after a call of `oauth2.Token.Valid`. Small
+programs showed the wrong proofs.
 
 ## Builds for 32-bit platforms
 

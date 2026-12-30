@@ -104,8 +104,12 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 			return nil, nil, err
 		}
 		c.prune(time.Now())
+		o.Progress.Stage("settling findings")
 	}
 	settled, res, err := r.settle(ctx, s, len(l.bad) == 0)
+	if ctx.Err() != nil {
+		return nil, nil, context.Cause(ctx)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -125,7 +129,7 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 		}
 	}
 	r.doubt(settled)
-	settled = decide32(ctx, o.Dir, tags, l.good, settled)
+	settled = decide32(ctx, o.Dir, tags, l.good, settled, o.Progress)
 	if ctx.Err() != nil {
 		return nil, nil, context.Cause(ctx)
 	}

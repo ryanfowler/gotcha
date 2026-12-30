@@ -82,6 +82,10 @@ type Results struct {
 
 	doubts sync.Map // askedDoubt to doubtOfBlock; see DoubtAt
 	dead   sync.Map // *ssa.BasicBlock to *Open; see deadInside
+
+	steps   sync.Map // *ssa.If to int; see neverStep
+	failing sync.Map // *ssa.Function to bool; see failsInEachRun
+	runs    sync.Map // *ssa.BasicBlock to blockRun; see blockRuns
 }
 
 // branchInfo has what is the same for each way to a branch, and what does not depend on the functions that can fail.
