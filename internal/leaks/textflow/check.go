@@ -182,7 +182,9 @@ func (c *check) limits(cond ssa.Value, holds bool) bool {
 		}
 	case *ssa.Call:
 		if callee := engine.CalleeOf(&x.Call); callee != nil && len(x.Call.Args) == 2 && (testsPart.HasFunc(callee) || holds && engine.FuncIs(callee, "strings.Contains")) {
-			if part, ok := inspect.StringConst(x.Call.Args[1]); ok && (!c.origin.inHost || !holds || strings.Contains("http://https://", part)) && c.isText(x.Call.Args[0]) {
+			// For a host, a part limits the text only at its start or its end, and only if the part is not a scheme.
+			limitsHost := c.origin.inHost && holds && testsPart.HasFunc(callee)
+			if part, ok := inspect.StringConst(x.Call.Args[1]); ok && (!limitsHost || strings.Contains("http://https://", part)) && c.isText(x.Call.Args[0]) {
 				return false
 			}
 		}

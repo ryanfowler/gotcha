@@ -214,6 +214,13 @@ func Domain(r *http.Request) {
 	http.Get(link)
 }
 
+func Part(r *http.Request) {
+	link := r.FormValue("link")
+	if strings.Contains(link, "example.com") { // also in the path
+		http.Get(link) // want "the address contains the text that FormValue gives"
+	}
+}
+
 func Address(r *http.Request) {
 	u, err := url.Parse(r.FormValue("link"))
 	if err != nil {
