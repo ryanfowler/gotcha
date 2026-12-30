@@ -204,3 +204,229 @@ func GoodIgnored() {
 `,
 	}, "p")
 }
+
+// TestUseAfterErrorOfKnownNil tests functions with a return for which an earlier check already shows that the error is nil.
+func TestUseAfterErrorOfKnownNil(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleUseAfterError, `package p
+
+import (
+	"errors"
+	"log"
+	"os"
+)
+
+type file struct {
+	name string
+	f    *os.File
+}
+
+func bare(path string) (v *file, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	v = &file{f: f}
+	return
+}
+
+func explicit(path string) (*file, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	return &file{f: f}, err
+}
+
+func captured(path string) (v *file, err error) {
+	defer func() { log.Print(err) }()
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	return &file{f: f}, err
+}
+
+// deferred gives a value and an error if Close fails.
+func deferred(path string) (v *file, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer func() { err = f.Close() }()
+	v = &file{f: f}
+	return
+}
+
+// replaced gives a default value with its error.
+func replaced(path string) (v *file, err error) {
+	defer func() {
+		if v == nil {
+			v = &file{}
+		}
+	}()
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	v = &file{f: f}
+	return
+}
+
+// closure sets the error after the check.
+func closure(path string) (v *file, err error) {
+	set := func() { err = errors.New("late") }
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	set()
+	return &file{f: f}, err
+}
+
+// before sets the value before the check.
+func before(path string) (v *file, err error) {
+	v = &file{name: path}
+	v.f, err = os.Open(path)
+	if err != nil {
+		return
+	}
+	return
+}
+
+// shadow gives the outer error, which the check does not examine.
+func shadow(path string) (v *file, err error) {
+	v = &file{}
+	err = os.Remove(path)
+	if f, err := os.Open(path); err == nil {
+		v.f = f
+		return v, outer(err)
+	}
+	return v, err
+}
+
+func outer(err error) error { return errors.New("outer") }
+
+// other examines a different error.
+func other(path string) (v *file, err error) {
+	err = os.Remove(path)
+	f, err2 := os.Open(path)
+	if err2 != nil {
+		return nil, err2
+	}
+	return &file{f: f}, err
+}
+
+// again replaces the error after the check.
+func again(path string) (v *file, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	v = &file{f: f}
+	err = f.Sync()
+	return
+}
+
+// loop replaces the error after the check in a different round.
+func loop(paths []string) (v *file, err error) {
+	for _, path := range paths {
+		if err != nil {
+			return nil, err
+		}
+		v = &file{name: path}
+		err = os.Remove(path)
+	}
+	return v, err
+}
+
+// either also comes to the return if the error is not nil.
+func either(path string) (v *file, err error) {
+	f, err := os.Open(path)
+	if err == nil || path == "" {
+		return &file{f: f}, err
+	}
+	return nil, err
+}
+
+// inverse gives the value only with an error.
+func inverse(path string) (v *file, err error) {
+	err = os.Remove(path)
+	if err != nil {
+		return &file{}, err
+	}
+	return nil, err
+}
+
+func Uses(path string) {
+	a, err := bare(path)
+	if err != nil {
+		log.Print(err)
+	}
+	log.Print(a.name) // want "the value from bare is nil if the call fails, and this code then panics"
+	b, err := explicit(path)
+	if err != nil {
+		log.Print(err)
+	}
+	log.Print(b.name) // want "the value from explicit is nil if the call fails, and this code then panics"
+	c, err := captured(path)
+	if err != nil {
+		log.Print(err)
+	}
+	log.Print(c.name) // want "the value from captured is nil if the call fails, and this code then panics"
+}
+
+func Good(path string) {
+	a, err := deferred(path)
+	if err != nil {
+		log.Print(err)
+	}
+	log.Print(a.name)
+	b, err := replaced(path)
+	if err != nil {
+		log.Print(err)
+	}
+	log.Print(b.name)
+	c, err := closure(path)
+	if err != nil {
+		log.Print(err)
+	}
+	log.Print(c.name)
+	d, err := before(path)
+	if err != nil {
+		log.Print(err)
+	}
+	log.Print(d.name)
+	e, err := shadow(path)
+	if err != nil {
+		log.Print(err)
+	}
+	log.Print(e.name)
+	f, err := other(path)
+	if err != nil {
+		log.Print(err)
+	}
+	log.Print(f.name)
+	g, err := again(path)
+	if err != nil {
+		log.Print(err)
+	}
+	log.Print(g.name)
+	h, err := loop([]string{path})
+	if err != nil {
+		log.Print(err)
+	}
+	log.Print(h.name)
+	i, err := either(path)
+	if err != nil {
+		log.Print(err)
+	}
+	log.Print(i.name)
+	j, err := inverse(path)
+	if err != nil {
+		log.Print(err)
+	}
+	log.Print(j.name)
+}
+`)
+}
