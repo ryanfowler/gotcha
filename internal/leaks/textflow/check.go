@@ -456,7 +456,12 @@ func (c *check) dependsCall(call *ssa.Call, path Path) bool {
 	case readsBuilt.HasFunc(callee):
 		return c.depends(call.Call.Args[0], builtPath)
 	}
-	return c.anyDepends(call.Call.Args) || c.depends(call.Call.Value, "")
+	for i, arg := range call.Call.Args {
+		if slices.ContainsFunc(c.origin.flow.partsOf(callee, i), func(part string) bool { return c.depends(arg, Path(part)) }) {
+			return true
+		}
+	}
+	return c.depends(call.Call.Value, "")
 }
 
 // isStored reports whether the text possibly has an effect on a value that the function stores at path in the variable

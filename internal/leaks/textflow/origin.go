@@ -575,6 +575,8 @@ func (f *Flow) writesOf(call *ssa.Call, arg, addr ssa.Value, path Path, depth in
 		}
 	} else if inspect.IsLogCall(call) {
 		return nil
+	} else if i := slices.Index(call.Call.Args, arg); i >= 0 && !slices.ContainsFunc(f.partsOf(callee, i), func(part string) bool { return path.overlaps(Path(part)) }) {
+		return nil
 	}
 	return []write{{instr: call, other: true}}
 }

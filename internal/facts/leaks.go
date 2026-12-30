@@ -269,6 +269,13 @@ type TextResult struct {
 
 func (*TextFlow) AFact() {}
 
+// FieldUses is the fact that a function uses only some parts of the structs in its parameters.
+type FieldUses struct {
+	Params [][]string // for the receiver and each parameter, the paths of these parts, of the type textflow.Path
+}
+
+func (*FieldUses) AFact() {}
+
 // RunsArguments is the fact that a function starts a program with the arguments in a parameter with the type []string, and
 // does not examine them.
 type RunsArguments struct {

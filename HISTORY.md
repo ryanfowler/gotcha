@@ -2780,11 +2780,25 @@ Known gaps: a call through an interface that a different package implements, a s
 quotes the code removes, although the statement has no quotes around it. One known wrong form: `strings.Join(list[1:], ",")`, if only
 `list[0]` has the text, because the rule does not know which elements a part of a list has.
 
+### A function that examines other fields
+
+Before, `if input.Validate() != nil { return }` was a check of each field of `input`, although `Validate` possibly reads only one of them. A fact now
+tells which parts of a struct a function uses. The functions that it calls count too. A function uses the full struct if it gives it to code that is
+not known: a method of an interface, `reflect`, a validator that reads struct tags, or a variable of the package.
+
+In 212 projects, the rule has 4 new findings, all in one project. Each was read in the source, and all 4 are real: they have the same cause. No finding is
+gone. In 5 projects, the number of instructions of a default run changes by -1.4 % to +1.2 %.
+The memory is the same.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this
 section is in gotcha.
 
+- Three more ways for a text in a field of a struct, for the rules about statements, paths, and commands. `a > b` for two texts is not a
+  check. A method of an interface can get the text in a struct, and not only in a text parameter. The code can write to a field of a struct that a
+  function returned. The first one is necessary for one known vulnerability, and the other two for a different one. In 212 projects, none of them has
+  a new finding, so they have no value outside the two cases for which they were made.
 - A doubt for a query of a table that no code creates. Two `proven` findings of go-spatial/geom read a table with a wrong name. But the
   exported function opens each file, and a file with this table shows both defects, so they are `minor` and not wrong. In the judged `proven`
   findings, at least 5 real ones read a table that no file of the project creates, and 22 have the creation in a file that is not Go.
