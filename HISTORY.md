@@ -2467,6 +2467,18 @@ Known limits:
 - An earlier version also compared conditions that read different values from one source. It changed about 15 real proofs of the test programs
   to `likely`, so the search compares only two reads of one expression.
 
+## Fatal calls in logging helpers
+
+The readers judged 5 of 10 findings of `fatal-in-handler` in two samples of new projects wrong. 3 of the 10 go away. They are in logging
+helpers such as `func Fatal(c *gin.Context, level Level, args ...any)`. A server gives a handler only the parts of a request. A function with
+other parameters is thus a helper, and it can have the purpose to end the process. It stays a finding if it tests an error before the fatal call.
+
+The other 2 wrong ones stay `likely`. They end the process if a short reply to the client fails. Such a reply usually stays in the buffer of
+`net/http`, but a short reply can also fail, for example after the time limit of `http.TimeoutHandler`.
+
+A trial version could also prove these findings (about 120 lines more), but it proved none of the 5 real ones. Each of them waits for a condition
+that gotcha cannot decide yet, and 2 of these are conditions about the content of a request.
+
 ## A benchmark of bugs outside data races
 
 The lists of races do not show which other bugs gotcha misses. A study of 2026-12-29 made `internal/eval/testdata/missedbugs.json`.
@@ -2564,6 +2576,12 @@ section is in gotcha.
   finding came from different elements of an array, which has a correction. The other five have an order that the code expresses in its own
   way: a state machine, a flag, or a handover through a channel. The rule finds 2 more of the 57 races and 1 more of the 106. With the
   rule on, a scan of nats-server is 10.7 % more expensive.
+- An exported method counts as called only if the code names it, if an interface that the code uses has a method with this name, or if a value
+  of the type goes to a library or to reflection (about 100 lines). The linker of Go uses a similar rule. Of 71 judged findings in 8
+  projects, 1 wrong one goes away, and no real one. The other wrong ones stay: a package does not compile, so gotcha cannot say that no code
+  calls the method, or an interface without a name or in a library has the method.
+- `spin-after-done` only if the code shows that the end can come: 3 of the 4 known wrong findings are loops whose context or channel never ends
+  in the program. The accepted real finding of prometheus is in the same state, because its only known caller gives `context.Background()`.
 - A step through both functions with the order rules of the Go memory model: an estimate of more than 4,000 lines for about 25 of the 57
   races. Only a few can be `proven`, because in most of them only a client can start one of the two runs.
 - A test that gotcha writes from fixed rules, to confirm a race with the race detector: it confirms 13 of 49 races, but it also reports 5
