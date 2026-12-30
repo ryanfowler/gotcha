@@ -76,14 +76,16 @@ func requestText(call *ssa.Call) string {
 	return inspect.CalleeName(call) + " " + inspect.ConstantKey(call)
 }
 
-// callsHandler reports whether instr gives the request in a parameter of its function to the next handler.
+// callsHandler reports whether instr gives the request in a parameter of its function to the next handler, which has the same type as
+// the function. A function that only writes a reply, as in reply(c, code, data), has a different type.
 func callsHandler(instr ssa.Instruction) bool {
 	call, ok := instr.(*ssa.Call)
 	if !ok || !slices.ContainsFunc(append(slices.Clone(call.Call.Args), call.Call.Value), func(arg ssa.Value) bool { _, ok := arg.(*ssa.Parameter); return ok }) {
 		return false
 	}
 	callee := engine.CalleeOf(&call.Call)
-	return callee == nil && !inspect.IsLogCall(call) || callee != nil && (callee.Name() == "ServeHTTP" || callee.Name() == "Next")
+	return callee == nil && types.Identical(call.Call.Signature(), call.Parent().Signature) ||
+		callee != nil && (callee.Name() == "ServeHTTP" || callee.Name() == "Next")
 }
 
 // Fork returns a flow with the same facts for a different goroutine.

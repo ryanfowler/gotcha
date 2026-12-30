@@ -157,17 +157,15 @@ func (t *textUses) addUses(fn *ssa.Function) (found bool) {
 	if !ok || len(fn.Params) == 0 {
 		return false
 	}
-	object = object.Origin()
 	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		if !ok || engine.CalleeOf(&call.Call) == nil {
 			return false
 		}
-		name := inspect.CalleeName(call)
-		t.eachInFlow(t.flow, flowSinks, call, name, func(_ *ssa.Call, sink *flowSink, origin textflow.Origin, place placedText) bool {
+		t.eachInFlow(t.flow, flowSinks, call, inspect.CalleeName(call), func(_ *ssa.Call, sink *flowSink, origin textflow.Origin, place placedText) bool {
 			if param := origin.Parameter(); param != textflow.NoParameter {
 				use := facts.TextUse{Param: param, Path: string(origin.Path()), Place: sink.place, At: place.at, Whole: place.whole, Before: place.before}
-				found = t.add(object, use) || found
+				found = t.add(object.Origin(), use) || found
 			}
 			return true
 		})

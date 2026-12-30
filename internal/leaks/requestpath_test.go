@@ -468,6 +468,14 @@ func BadAround(w http.ResponseWriter, r *http.Request) {
 	os.Open(filepath.Join(root, r.PathValue("other"))) // want "the path contains the text that PathValue gives"
 }
 
+type page struct{ reply func(w http.ResponseWriter, code int) }
+
+func (p page) BadReply(w http.ResponseWriter, r *http.Request) {
+	if _, err := os.Open(filepath.Join(root, r.PathValue("answered"))); err != nil { // want "the path contains the text that PathValue gives"
+		p.reply(w, 404)
+	}
+}
+
 // The function that opens the file has the defect, so there is one finding for its calls.
 func SilentSecond(w http.ResponseWriter, r *http.Request) { files.Read(r.PathValue("other")) }
 
