@@ -208,10 +208,11 @@ type TextPlace uint8
 
 const (
 	InSQL        TextPlace = iota // a part of an SQL statement
-	InPath                        // in the path of a file; TextUse.Before tells the text before it
+	InPath                        // in the path of a file; TextUse.Before and TextUse.After tell the texts around it
 	InCommand                     // a part of a command for a shell, but not the name of a program
 	AsCommand                     // a full command for a shell
 	InServedPath                  // as InPath, but http.ServeFile sends the file
+	InReadPath                    // as InPath, but the code only opens the file to read
 	AsGitOption                   // an argument of git that can be the option --output
 	AsSSHOption                   // an argument of ssh that can be the option -oProxyCommand
 	InMailHeader                  // a part of a header line of an email
@@ -229,6 +230,15 @@ const (
 	FolderNameBefore            // a folder and the start of a name, as in "files/report-"
 	UnknownBefore
 	NoParent // the text has no ../, for example because of filepath.Clean("/" + text)
+)
+
+// TextAfter tells what the end of a path is, after a text of a client.
+type TextAfter uint8
+
+const (
+	NothingAfter TextAfter = iota
+	EndAfter               // a constant end, as in name + ".json", so that the client can only select files with this end
+	UnknownAfter
 )
 
 // RequestPart tells from which part of a request a text comes.
@@ -253,6 +263,7 @@ type TextUse struct {
 	At     string     // the package, the file, and the line, as in web/login.go:12
 	Whole  bool       // the function adds no other text to it
 	Before TextBefore // only for a path
+	After  TextAfter  // only for a path
 }
 
 func (*TextUses) AFact() {}
@@ -272,8 +283,12 @@ func (t *TextUses) Add(use TextUse) {
 	t.Uses = append(slices.DeleteFunc(slices.Clone(t.Uses), use.isLike), use)
 }
 
+// isLike reports whether u and other tell the same. For a text that is possibly the folder of a path, also the call must be the same, if both
+// name it, because a different text in the path of the same call is then harmless.
 func (u TextUse) isLike(other TextUse) bool {
-	return u.Param == other.Param && u.Path == other.Path && u.Place == other.Place && u.Before == other.Before
+	isFolder := (u.Place == InPath || u.Place == InReadPath || u.Place == InServedPath) && u.Before <= RootBefore
+	return u.Param == other.Param && u.Path == other.Path && u.Place == other.Place && u.Before == other.Before && u.After == other.After &&
+		!(isFolder && u.At != other.At && u.At != "" && other.At != "")
 }
 
 // These numbers are used in place of the index of a parameter.
@@ -297,6 +312,7 @@ type TextResult struct {
 	At        string // the place that reads the request, as in web/login.go:12
 	Whole     bool   // the function adds no other text to it
 	Before    TextBefore
+	After     TextAfter
 	Part      RequestPart
 }
 

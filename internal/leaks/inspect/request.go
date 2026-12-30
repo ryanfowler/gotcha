@@ -51,7 +51,15 @@ var pooledContexts = []string{
 
 // HandlerPart returns the part of a request that a parameter of the handler fn holds.
 func HandlerPart(p *ssa.Parameter) RequestPart {
-	is := func(name string) bool { return engine.TypeIs(p.Type(), name) }
+	if engine.TypeIs(p.Type(), "context.Context") && isRPC(p.Parent()) {
+		return RequestCtx
+	}
+	return partIn(p.Type())
+}
+
+// partIn returns the part of a request that a value of the type t holds in each function.
+func partIn(t types.Type) RequestPart {
+	is := func(name string) bool { return engine.TypeIs(t, name) }
 	switch {
 	case is("*net/http.Request"):
 		return WholeRequest
@@ -59,10 +67,15 @@ func HandlerPart(p *ssa.Parameter) RequestPart {
 		return ResponseOut
 	case slices.ContainsFunc(pooledContexts, is):
 		return PooledContext
-	case is("context.Context") && isRPC(p.Parent()):
-		return RequestCtx
 	}
 	return NoPart
+}
+
+// IsHandlerType reports whether a function with the signature is a handler of net/http or of a web framework.
+func IsHandlerType(signature *types.Signature) bool {
+	params := signature.Params()
+	return params.Len() == 1 && partIn(params.At(0).Type()) == PooledContext ||
+		params.Len() == 2 && partIn(params.At(0).Type()) == ResponseOut && partIn(params.At(1).Type()) == WholeRequest
 }
 
 // isRPC reports whether fn is a method of a gRPC server:

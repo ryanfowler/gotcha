@@ -68,7 +68,7 @@ type flowSink struct {
 	textsIn func(call *ssa.Call, name string) (texts []ssa.Value, whole bool)
 }
 
-var flowSinks = []*flowSink{&sqlSink, &openedPathSink, &servedPathSink}
+var flowSinks = append([]*flowSink{&sqlSink}, pathSinks...)
 
 // textSinks has the sink for each place.
 var textSinks = []textSink{commandSink, fullCommandSink, gitOptionSink, sshOptionSink, mailHeaderSink, mailSink}
@@ -90,6 +90,7 @@ type placedText struct {
 	// Only eachInFlow knows these parts.
 	whole  bool             // no other text is at the place
 	before facts.TextBefore // the start of the path, if the place is a path
+	after  facts.TextAfter  // the end of the path
 }
 
 // A flowVisitor gets a text that call puts at the place of sink.
@@ -106,7 +107,7 @@ func (t *textUses) eachInFlow(flow *textflow.Flow, sinks []*flowSink, call *ssa.
 				continue
 			}
 			if sink != &sqlSink {
-				place.before = textflow.Precede(place.before, origin.Before())
+				place.before, place.after = textflow.Precede(place.before, origin.Before()), textflow.Follow(origin.After(), place.after)
 			}
 			if !visit(call, sink, origin, place) {
 				return false
@@ -135,10 +136,10 @@ func (t *textUses) eachInFlow(flow *textflow.Flow, sinks []*flowSink, call *ssa.
 		if i < 0 || arg == nil {
 			continue
 		}
-		place := placedText{at: use.At, inside: true, whole: use.Whole, before: use.Before}
+		place := placedText{at: use.At, inside: true, whole: use.Whole, before: use.Before, after: use.After}
 		if flow.StartsWithRequest(call, use.Before, func(yield func(int, string) bool) {
 			for _, other := range fact.Uses {
-				if other.Place == use.Place && other.Before <= facts.RootBefore && !yield(other.Param, other.Path) {
+				if other.At == use.At && other.Place == use.Place && other.Before <= facts.RootBefore && !yield(other.Param, other.Path) {
 					return
 				}
 			}
@@ -164,7 +165,7 @@ func (t *textUses) addUses(fn *ssa.Function) (found bool) {
 		}
 		t.eachInFlow(t.flow, flowSinks, call, inspect.CalleeName(call), func(_ *ssa.Call, sink *flowSink, origin textflow.Origin, place placedText) bool {
 			if param := origin.Parameter(); param != textflow.NoParameter {
-				use := facts.TextUse{Param: param, Path: string(origin.Path()), Place: sink.place, At: place.at, Whole: place.whole, Before: place.before}
+				use := facts.TextUse{Param: param, Path: string(origin.Path()), Place: sink.place, At: place.at, Whole: place.whole, Before: place.before, After: place.after}
 				found = t.add(object.Origin(), use) || found
 			}
 			return true
@@ -403,7 +404,9 @@ func (t *textUses) addInterface(m implementedMethod) (found bool) {
 		return false
 	}
 	for _, use := range first.Uses {
-		if !slices.ContainsFunc(m.by, func(fn *types.Func) bool { _, ok := t.of(fn).Find(use); return !ok }) {
+		like := use
+		like.At = "" // each implementation has its own place
+		if !slices.ContainsFunc(m.by, func(fn *types.Func) bool { _, ok := t.of(fn).Find(like); return !ok }) {
 			found = t.add(m.method, use) || found
 		}
 	}

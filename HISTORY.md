@@ -2781,8 +2781,11 @@ The result of `os.Stat`, `os.Open`, and similar functions is not a check: a clie
 A comparison of the extension leaves all files with this extension.
 
 Often a function around the handlers examines the text: `if !valid(r.PathValue("id")) { return }; next(w, r)`. The rule is silent for a
-text that such a function reads. The next handler has the same type as the function. Without this condition, a function that only writes a
-reply, as in `reply(c, code, data)`, made the rule silent for its callers.
+text if a condition that depends on it decides whether the next handler runs. The type of the next handler tells that it is one:
+`http.Handler`, the function type of a handler, or `Next` of gin and fiber. A function that only writes the text to a log changes nothing.
+
+`strings.Split(text, "/")` gives parts without a slash, which cannot leave the folder. The last part of `strings.SplitN` and the second one
+of `strings.Cut` can.
 
 A type for a store often opens each file in one place, and each handler calls it. The rule gives one finding for each function that puts
 the text into a path, because there the correction is.
@@ -2794,8 +2797,13 @@ are minor: the client is an administrator, the program is a local tool, or the e
 It was wrong, because a function around the handler examines the text. The findings of the other rules for a text of a request are the same.
 The number of instructions of a default run grows by at most 1.7 %.
 
-Known gaps: if the function around the handler is in a different package, its check is not known, so the finding is wrong. If this function
-only reads the text, for example for a log, the rule is silent for all handlers of the package.
+A path with a constant end, as in `filepath.Join(dir, id+".json")`, lets a client select only files with this end. If the code only opens
+the file to read, the finding now needs `--confidence=unsupported`. A finding for writing, removing, or serving stays.
+
+An address such as `127.0.0.1:8080` does not show that only the local user is a client: a proxy on the same computer often sends the requests
+of all clients to it. None of the 14 projects with a minor finding listens only on such a constant address, so the rule does not use it.
+
+Known gap: if the function around the handler is in a different package, its check is not known, so the finding is wrong.
 
 ## Ideas that a measurement rejected
 

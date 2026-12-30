@@ -99,7 +99,7 @@ type step struct {
 	avoid bool              // the way needs a run without instr after the step before it, because instr replaces the text
 	part  Path              // the place of the text in the result, if instr is a call
 	joins bool              // the step possibly adds other text
-	arg   int               // the index of the operand or the argument with the text, if joins is true
+	arg   int               // the index of the operand or the argument with the text if joins is true, or of the result of strings.Cut
 	from  *facts.TextResult // the part of the fact for the callee, or nil
 	next  *step
 }
@@ -339,7 +339,7 @@ func (s *search) call(call *ssa.Call, result int, path Path, steps *step) {
 	switch {
 	case callee == nil:
 	case engine.FuncIs(callee, "strings.Cut") && result < 2:
-		s.follow(args[0], path, call, steps)
+		s.follow(args[0], path, call, steps.withArgument(result))
 	case result == 0 && keepsText.HasFunc(callee):
 		s.follow(args[0], path, call, steps)
 	case joinsTexts.HasFunc(callee):

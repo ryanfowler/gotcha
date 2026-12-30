@@ -32,8 +32,8 @@ func Bad(w http.ResponseWriter, r *http.Request, dir string) {
 	if _, err := os.Stat(path); err != nil {
 		return
 	}
-	os.ReadFile(path)                                                        // want "the path contains the text that Get gives"
-	os.Remove(path)
+	os.ReadFile(path) // the call below does more harm
+	os.Remove(path)                                                          // want "the path contains the text that Get gives"
 	os.Remove(dir + "/" + r.FormValue("old"))                                // want "the path contains the text that FormValue gives"
 	http.ServeFile(w, r, fmt.Sprintf("%s/%s.pdf", dir, r.FormValue("file"))) // want "the path contains the text that FormValue gives"
 	full := filepath.Join(dir, fmt.Sprintf("report_%s.csv", r.FormValue("report")))
@@ -257,6 +257,7 @@ func Place(dir, name string) string                 { return dir + "/" + name }
 		"p/p.go": `package p
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -467,6 +468,103 @@ func GoodAround(w http.ResponseWriter, r *http.Request) { os.Open(filepath.Join(
 func BadAround(w http.ResponseWriter, r *http.Request) {
 	os.Open(filepath.Join(root, r.PathValue("other"))) // want "the path contains the text that PathValue gives"
 }
+
+// These functions do not decide with the text whether the next handler runs.
+func logs(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if os.Getenv("DEBUG") != "" {
+			fmt.Println(r.PathValue("logged"))
+		}
+		if len(r.PathValue("large")) > 20 && !slices.Contains(os.Args, r.PathValue("large")) {
+			next(w, r)
+		} else {
+			next(w, r)
+		}
+	}
+}
+func BadLogged(w http.ResponseWriter, r *http.Request) {
+	os.Open(filepath.Join(root, r.PathValue("logged"))) // want "the path contains the text that PathValue gives"
+	os.Open(filepath.Join(root, r.PathValue("large"))) // want "the path contains the text that PathValue gives"
+}
+func rows(w http.ResponseWriter, r *http.Request, found *sql.Rows) {
+	if !slices.Contains(os.Args, r.PathValue("row")) {
+		return
+	}
+	for found.Next() {
+	}
+}
+func BadRow(w http.ResponseWriter, r *http.Request) {
+	os.Open(filepath.Join(root, r.PathValue("row"))) // want "the path contains the text that PathValue gives"
+}
+func knownKey(key string, next http.Handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !slices.Contains(os.Args, r.PathValue(key)) {
+			return
+		}
+		next.ServeHTTP(w, r)
+	}
+}
+func BadKey(w http.ResponseWriter, r *http.Request, key string) {
+	os.Open(filepath.Join(root, r.PathValue(key))) // want "the path contains the text that PathValue gives"
+}
+
+type checked struct{ next, missing http.HandlerFunc }
+
+func (c checked) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !slices.Contains(os.Args, r.PathValue("found")) {
+		c.missing(w, r)
+		return
+	}
+	c.next.ServeHTTP(w, r)
+}
+func GoodFoundAround(w http.ResponseWriter, r *http.Request) { os.Open(filepath.Join(root, r.PathValue("found"))) }
+
+func GoodParts(w http.ResponseWriter, r *http.Request) {
+	os.Open(filepath.Join(root, strings.Split(r.FormValue("a"), "/")[1]))
+	os.Open(filepath.Join(root, strings.SplitN(r.FormValue("b"), "/", 3)[1]))
+	os.Open(filepath.Join(root, strings.SplitN(r.FormValue("c"), "/", -1)[1]))
+	os.Open(filepath.Join(root, strings.Split(r.FormValue("d"), ".")[1]))
+	os.Open(filepath.Join(root, strings.SplitAfter(r.FormValue("e"), "/")[1]))
+	before, _, _ := strings.Cut(r.FormValue("f"), "/")
+	os.Open(filepath.Join(root, before))
+	before, _, _ = strings.Cut(r.FormValue("g"), ".")
+	os.Open(filepath.Join(root, before))
+}
+func BadParts(w http.ResponseWriter, r *http.Request, i int) {
+	os.Open(filepath.Join(root, strings.SplitN(r.FormValue("a"), "/", 3)[2])) // want "the path contains the text that FormValue gives"
+	os.Open(filepath.Join(root, strings.SplitN(r.FormValue("b"), "/", 3)[i])) // want "the path contains the text that FormValue gives"
+	os.Open(filepath.Join(root, strings.SplitN(r.FormValue("c"), ".", 2)[1])) // want "the path contains the text that FormValue gives"
+	os.Open(filepath.Join(root, strings.SplitAfterN(r.FormValue("d"), "/", 2)[1])) // want "the path contains the text that FormValue gives"
+	_, after, _ := strings.Cut(r.FormValue("e"), "/")
+	os.Open(filepath.Join(root, after)) // want "the path contains the text that FormValue gives"
+	_, after, _ = strings.Cut(r.FormValue("f"), ".")
+	os.Open(filepath.Join(root, after)) // want "the path contains the text that FormValue gives"
+}
+func BadStart(w http.ResponseWriter, r *http.Request) {
+	name := r.FormValue("n")
+	if strings.HasPrefix(name, "..") || strings.HasPrefix(name, "/") {
+		return
+	}
+	os.Open(filepath.Join(root, name)) // want "the path contains the text that FormValue gives"
+}
+func GoodAnywhere(w http.ResponseWriter, r *http.Request) {
+	if name := r.FormValue("n"); !strings.Contains(name, "..") {
+		os.Open(filepath.Join(root, name))
+	}
+}
+
+func openTwo(dir, name string) {
+	os.Open(filepath.Join(dir, "fixed"))
+	os.Open(filepath.Join("/etc/app", name))
+}
+func BadTwo(w http.ResponseWriter, r *http.Request) {
+	openTwo(r.FormValue("dir"), r.FormValue("name")) // want "openTwo puts the text that FormValue gives into the path at p.go:[0-9]+"
+}
+func openSame(dir, name string) {
+	os.Open(filepath.Join(dir, "a", os.Args[0]))
+	os.Open(filepath.Join(dir, "b", name))
+}
+func GoodSame(w http.ResponseWriter, r *http.Request) { openSame(r.FormValue("dir"), r.FormValue("name")) }
 
 type page struct{ reply func(w http.ResponseWriter, code int) }
 

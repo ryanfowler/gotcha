@@ -39,14 +39,7 @@ var Analyzer = &analysis.Analyzer{
 		}
 		funcs := pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs
 		for _, fn := range funcs {
-			if engine.AnyInstr(fn, callsHandler) {
-				engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-					if call, ok := instr.(*ssa.Call); ok && GivesText.HasFunc(engine.CalleeOf(&call.Call)) {
-						f.examined[requestText(call)] = true
-					}
-					return false
-				})
-			}
+			f.examineAround(fn)
 		}
 		funcs = slices.DeleteFunc(slices.Clone(funcs), func(fn *ssa.Function) bool {
 			object, ok := fn.Object().(*types.Func)
@@ -66,8 +59,8 @@ type Flow struct {
 	pass      *analysis.Pass                  // of Analyzer, because it has the facts
 	known     map[*types.Func]*facts.TextFlow // the functions of this package
 	decisions map[*ssa.BasicBlock][]decision
-	// examined has the texts of a request that code around a handler reads, as in
-	// if !valid(r.PathValue("id")) { return }; next(w, r).
+	// examined has the texts of a request that code around a handler examines, as in
+	// if !valid(r.PathValue("id")) { return }; next(w, r). The key is the result of requestText.
 	examined map[string]bool
 }
 
@@ -76,16 +69,66 @@ func requestText(call *ssa.Call) string {
 	return inspect.CalleeName(call) + " " + inspect.ConstantKey(call)
 }
 
-// callsHandler reports whether instr gives the request in a parameter of its function to the next handler, which has the same type as
-// the function. A function that only writes a reply, as in reply(c, code, data), has a different type.
-func callsHandler(instr ssa.Instruction) bool {
-	call, ok := instr.(*ssa.Call)
-	if !ok || !slices.ContainsFunc(append(slices.Clone(call.Call.Args), call.Call.Value), func(arg ssa.Value) bool { _, ok := arg.(*ssa.Parameter); return ok }) {
+// examineAround adds the texts for which a condition in fn, the function around a handler, decides whether the handler runs.
+func (f *Flow) examineAround(fn *ssa.Function) {
+	var next, texts []*ssa.Call
+	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		if call, ok := instr.(*ssa.Call); ok && callsHandler(call) {
+			next = append(next, call)
+		} else if ok && GivesText.HasFunc(engine.CalleeOf(&call.Call)) && inspect.ConstantKey(call) != "" {
+			texts = append(texts, call)
+		}
 		return false
+	})
+	for _, handler := range next {
+		// Another call of the same handler, as in if isLarge(text) { next(buffer, r) } else { next(w, r) }, also gives it the text.
+		again := make(map[*ssa.BasicBlock]bool)
+		for _, other := range next {
+			again[other.Block()] = again[other.Block()] || isSameText(other.Call.Value, handler.Call.Value)
+		}
+		decisions := slices.DeleteFunc(f.allDecisionsOf(handler.Block()), func(d decision) bool {
+			other := d.branch.Block().Succs[0]
+			if d.holds {
+				other = d.branch.Block().Succs[1]
+			}
+			return !endsWithout(other, again)
+		})
+		for _, text := range texts {
+			c := newCheck(Origin{flow: f, source: text}, handler)
+			if slices.ContainsFunc(decisions, func(d decision) bool { return c.limits(d.branch.Cond, d.holds) }) {
+				f.examined[requestText(text)] = true
+			}
+		}
 	}
+}
+
+// endsWithout reports whether a run from b can come to the end of the function without the blocks for which avoided is true.
+func endsWithout(b *ssa.BasicBlock, avoided map[*ssa.BasicBlock]bool) bool {
+	seen := map[*ssa.BasicBlock]bool{}
+	for work := []*ssa.BasicBlock{b}; len(work) > 0; {
+		b, work = work[0], work[1:]
+		if avoided[b] || seen[b] {
+			continue
+		}
+		seen[b] = true
+		if len(b.Succs) == 0 {
+			return true
+		}
+		work = append(work, b.Succs...)
+	}
+	return false
+}
+
+// callsNext matches the methods with which a handler starts the next one.
+var callsNext = engine.NewFuncSet(map[string]string{
+	"(*github.com/gin-gonic/gin.Context) (*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "Next",
+})
+
+// callsHandler reports whether call starts a handler: a function value with the type of a handler, the method of an http.Handler, or the
+// next handler of a framework.
+func callsHandler(call *ssa.Call) bool {
 	callee := engine.CalleeOf(&call.Call)
-	return callee == nil && types.Identical(call.Call.Signature(), call.Parent().Signature) ||
-		callee != nil && (callee.Name() == "ServeHTTP" || callee.Name() == "Next")
+	return (callee == nil || callee.Name() == "ServeHTTP") && inspect.IsHandlerType(call.Call.Signature()) || callsNext.HasFunc(callee)
 }
 
 // Fork returns a flow with the same facts for a different goroutine.
@@ -212,7 +255,7 @@ func (f *Flow) filledBy(call *ssa.Call) (params []*ssa.Parameter) {
 // addResults adds the origins of the text at path in result, which ret returns, to fact. It reports whether one of them is new.
 func (f *Flow) addResults(fact *facts.TextFlow, ret *ssa.Return, i int, result ssa.Value, path Path) (changed bool) {
 	for _, origin := range f.OriginsOf(result, path, ret) {
-		from := facts.TextResult{Result: i, Path: string(path), Param: origin.Parameter(), Whole: origin.IsWhole(), Before: origin.Before(), Part: origin.part}
+		from := facts.TextResult{Result: i, Path: string(path), Param: origin.Parameter(), Whole: origin.IsWhole(), Before: origin.Before(), After: origin.After(), Part: origin.part}
 		if param, ok := origin.source.(*ssa.Parameter); ok && param.Parent() != ret.Parent() {
 			continue
 		}

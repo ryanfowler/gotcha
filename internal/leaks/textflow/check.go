@@ -97,6 +97,13 @@ type check struct {
 	values   int                        // the number of values that depends and limits examined
 }
 
+// newCheck returns a check for the text of o, which the instruction last uses.
+func newCheck(o Origin, last ssa.Instruction) *check {
+	before := engine.Before(last)
+	isBefore := func(instr ssa.Instruction) bool { return instr.Parent() != last.Parent() || before(instr) }
+	return &check{origin: o, isBefore: isBefore, inPhi: make(map[*ssa.Phi]bool), inBranch: make(map[*ssa.If]bool)}
+}
+
 // IsFree reports whether a client can select each text, or each text apart from some known ones, and it gets to the end of
 // the way. This is false if a condition on the way possibly depends on the text.
 func (o Origin) IsFree() bool {
@@ -107,9 +114,7 @@ func (o Origin) IsFree() bool {
 	for last.next != nil {
 		last = last.next
 	}
-	before := engine.Before(last.instr)
-	isBefore := func(instr ssa.Instruction) bool { return instr.Parent() != last.instr.Parent() || before(instr) }
-	c := &check{origin: o, isBefore: isBefore, inPhi: make(map[*ssa.Phi]bool), inBranch: make(map[*ssa.If]bool)}
+	c := newCheck(o, last.instr)
 	examined := make(map[decision]bool)
 	refuses := func(d decision) bool {
 		if examined[d] {
@@ -189,7 +194,8 @@ func (c *check) limits(cond ssa.Value, holds bool) bool {
 		}
 	case *ssa.Call:
 		if callee := engine.CalleeOf(&x.Call); callee != nil && len(x.Call.Args) == 2 && (testsPart.HasFunc(callee) || holds && engine.FuncIs(callee, "strings.Contains")) {
-			if part, ok := inspect.StringConst(x.Call.Args[1]); ok && !strings.Contains(part, "..") && c.isTextAt(x.Call.Args[0], "", callee.Name() == "HasPrefix") {
+			isStart := callee.Name() == "HasPrefix" // the text a/../../file passes a test of the start with ..
+			if part, ok := inspect.StringConst(x.Call.Args[1]); ok && (isStart || !strings.Contains(part, "..")) && c.isTextAt(x.Call.Args[0], "", isStart) {
 				return false
 			}
 		} else if !holds && engine.FuncIs(callee, "path/filepath.IsAbs") {

@@ -1,6 +1,7 @@
 package textflow
 
 import (
+	"fmt"
 	"go/token"
 	"go/types"
 	"iter"
@@ -17,7 +18,6 @@ import (
 var (
 	joinsPath  = engine.NewFuncSet(map[string]string{"path path/filepath": "Join"})
 	cleansPath = engine.NewFuncSet(map[string]string{"path": "Clean Join", "path/filepath": "Clean Abs Join"})
-	cutsText   = engine.NewFuncSet(map[string]string{"strings": "Split SplitN SplitAfter SplitAfterN Cut"})
 )
 
 // Before tells what the start of the path at the end of the way is, up to the text. It is unknown if a client can also select this
@@ -30,6 +30,58 @@ func (o Origin) Before() facts.TextBefore {
 		}
 	}
 	return before
+}
+
+// After tells what the end of the path at the end of the way is, after the text.
+func (o Origin) After() facts.TextAfter {
+	after := facts.NothingAfter
+	for step := o.steps; step.next != nil; step = step.next { // the last step uses the path
+		if !step.avoid { // the step runs
+			after = Follow(after, o.flow.adds(step))
+		}
+	}
+	return after
+}
+
+// Follow returns the end of a path that has the end second after a part with the end first.
+func Follow(first, second facts.TextAfter) facts.TextAfter {
+	if second == facts.NothingAfter {
+		return first
+	}
+	return second
+}
+
+// adds returns the end that s adds after the text.
+func (f *Flow) adds(s *step) facts.TextAfter {
+	var all start
+	last := 1 // the index of the last operand or argument
+	switch x := s.instr.(type) {
+	case *ssa.BinOp:
+		all.add(x, 0)
+	case *ssa.Slice:
+		if x.High != nil {
+			return facts.UnknownAfter
+		}
+	case *ssa.Call:
+		callee := engine.CalleeOf(&x.Call)
+		switch {
+		case s.from != nil:
+			return s.from.After
+		case joinsPath.HasFunc(callee), engine.FuncIs(callee, "fmt.Sprintf"):
+			last = len(inspect.ArgsOf(&x.Call)) - 1
+			all.addCall(x, last+1, 0)
+		case !cleansPath.HasFunc(callee) && f.of(callee) == nil: // the step before has the fact
+			return facts.UnknownAfter
+		}
+	}
+	path := all.text.String()
+	switch {
+	case strings.Trim(path[strings.LastIndexByte(path, '?')+1:], "./") != "":
+		return facts.EndAfter
+	case s.joins && s.arg < last:
+		return facts.UnknownAfter
+	}
+	return facts.NothingAfter
 }
 
 // after returns the start of the path after step, if it was before.
@@ -63,7 +115,7 @@ func (f *Flow) after(step *step, before facts.TextBefore) facts.TextBefore {
 			var first start
 			first.addCall(x, step.arg, 0)
 			before = Precede(f.beforeEnd(&first), before)
-		case cutsText.HasFunc(callee) && slices.Contains([]string{"/", "."}, inspect.ConstantKey(x)):
+		case slices.Contains([]string{"/", "."}, inspect.ConstantKey(x)) && step.isCut(callee):
 			return facts.NoParent
 		case step.joins:
 			before = Precede(facts.UnknownBefore, before)
@@ -73,6 +125,21 @@ func (f *Flow) after(step *step, before facts.TextBefore) facts.TextBefore {
 		}
 	}
 	return before
+}
+
+// isCut reports whether s, a call of callee, gives a part of a text that cannot contain the separator. The part can then only be .., which
+// leads to the parent folder and no file. The last part of strings.SplitN, and the second one of strings.Cut, can contain ../ again.
+func (s *step) isCut(callee *types.Func) bool {
+	switch callee.FullName() {
+	case "strings.Cut":
+		return s.arg == 0
+	case "strings.Split", "strings.SplitAfter":
+		return true
+	case "strings.SplitN", "strings.SplitAfterN":
+		n, ok := inspect.IntConst(s.instr.(*ssa.Call).Call.Args[2])
+		return ok && (n < 0 || s.part.isOtherElement(Path(fmt.Sprintf("[%d]/", n-1))))
+	}
+	return false
 }
 
 // cleansPath reports whether filepath.Clean or filepath.Join gets the text on its way.
@@ -143,7 +210,7 @@ func (s *start) add(v ssa.Value, depth int) {
 func (s *start) addCall(call *ssa.Call, end, depth int) {
 	args := inspect.ArgsOf(&call.Call)
 	if joinsPath.HasFunc(engine.CalleeOf(&call.Call)) {
-		if end >= len(args) {
+		if end > len(args) || len(args) == 0 {
 			s.text.WriteString("?") // the elements of a list
 			return
 		}

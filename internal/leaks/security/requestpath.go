@@ -23,6 +23,8 @@ var (
 		"(*github.com/gofiber/fiber/v2.Ctx)":  "SendFile Download SaveFile",
 		"(*github.com/gin-gonic/gin.Context)": "SaveUploadedFile",
 	})
+	// readsRequestPath matches those that only open the file to read.
+	readsRequestPath = engine.NewFuncSet(map[string]string{"os io/ioutil": "Open ReadFile ReadDir"})
 	// servesRequestPath matches the functions that use http.ServeFile, which refuses a request if the path of its URL
 	// contains two dots between slashes.
 	servesRequestPath = engine.NewFuncSet(map[string]string{
@@ -45,7 +47,10 @@ var givesAnyText = engine.NewFuncSet(map[string]string{
 // CheckRequestPaths reports the paths that contain a folder and then a text of a request:
 //
 //	os.Open(filepath.Join(dir, r.FormValue("name")))
-//	os.ReadFile("reports/" + c.Query("id") + ".json")
+//	os.Remove("reports/" + c.Query("id") + ".json")
+//
+// If the end of the path is constant and the code only opens the file to read, as in os.ReadFile("reports/" + c.Query("id") + ".json"),
+// a client can only select files with this end. A default run does not report this, because such a file rarely has a secret.
 //
 // The rule is silent if the code possibly examines the text or the path. It is also silent for a path without a folder,
 // because a file manager can open each file on purpose.
@@ -57,7 +62,8 @@ func CheckRequestPaths(c *inspect.Checker) {
 		callee *types.Func
 	}
 	reported := make(map[defect]bool)
-	eachFree(c, []*flowSink{&openedPathSink, &servedPathSink}, func(call *ssa.Call, sink *flowSink, origin textflow.Origin, place placedText) bool {
+	var later []func() // the findings that a default run does not report
+	eachFree(c, pathSinks, func(call *ssa.Call, sink *flowSink, origin textflow.Origin, place placedText) bool {
 		from, why, label := defect{source: origin.Pos(), path: origin.Path()}, "the path contains "+origin.String(), "the code uses the path here"
 		if place.inside {
 			callee := engine.CalleeOf(&call.Call)
@@ -66,25 +72,44 @@ func CheckRequestPaths(c *inspect.Checker) {
 			label = callee.Name() + " puts the text into a path"
 		}
 		// The system refuses files/report-../../name if there is no folder report-.
-		if place.before != facts.FolderBefore && place.before != facts.JoinedFolder || reported[from] ||
+		if place.before != facts.FolderBefore && place.before != facts.JoinedFolder ||
 			origin.Part() > facts.RouteRest || origin.Part() == facts.RouteRest && sink == &servedPathSink {
 			return true
 		}
-		reported[from] = true
-		c.Emit(call.Parent(), report.RuleRequestInPath, call.Pos(), engine.Frame(call.Parent()).RelString(c.Pass.Pkg),
-			"a client can leave the folder of this path",
-			why+", so a client can use ../ to leave the folder; use os.Root, or examine the text with filepath.IsLocal",
-			[]report.Evidence{
-				{Pos: origin.Pos(), Label: "the text of the request comes from here"},
-				{Pos: call.Pos(), Label: label, Kind: report.StepConflict},
-			})
+		isNarrow := sink == &readPathSink && place.after == facts.EndAfter
+		emit := func() {
+			if reported[from] {
+				return
+			}
+			reported[from] = true
+			finding := c.Emit(call.Parent(), report.RuleRequestInPath, call.Pos(), engine.Frame(call.Parent()).RelString(c.Pass.Pkg),
+				"a client can leave the folder of this path",
+				why+", so a client can use ../ to leave the folder; use os.Root, or examine the text with filepath.IsLocal",
+				[]report.Evidence{
+					{Pos: origin.Pos(), Label: "the text of the request comes from here"},
+					{Pos: call.Pos(), Label: label, Kind: report.StepConflict},
+				})
+			if isNarrow {
+				finding.LacksSupport("A file with the same end in a different folder has data that the client must not read.")
+			}
+		}
+		if isNarrow {
+			later = append(later, emit)
+			return true
+		}
+		emit()
 		return false
 	})
+	for _, emit := range later {
+		emit()
+	}
 }
 
 var (
+	readPathSink   = flowSink{facts.InReadPath, pathsIn(readsRequestPath)}
 	openedPathSink = flowSink{facts.InPath, pathsIn(opensRequestPath)}
 	servedPathSink = flowSink{facts.InServedPath, pathsIn(servesRequestPath)}
+	pathSinks      = []*flowSink{&readPathSink, &openedPathSink, &servedPathSink} // the first one that knows a function counts
 )
 
 // pathsIn returns the function textsIn for the functions uses.
