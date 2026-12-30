@@ -2958,3 +2958,11 @@ A nil result without a known failure has 232 more hits in 32 projects. This grou
 source of the called function only for the doubtful ones. In almost all of these, the state of the program seems to exclude nil: a constant key, a value
 that a middleware always sets, or an entry that the code found just before. 3 hits in 1 project have a different cause: the code examines `m == nil`,
 continues without a return, and then writes to `m`. At least 1 of them is real. gotcha has no rule for this.
+
+## Only the proven findings of nil-result-use
+
+A default run shows only the proven findings of `nil-result-use`. In three samples of new projects, 24 of 51 `likely` findings were wrong (8 of 21, 8 of
+18, and 8 of 12). The limit for a default rule is 10 %. gotcha sees the same code in the real and in the wrong cases: the function can give nil and no error,
+and the caller examines only the error. In the wrong cases, the caller knows that the value exists, for example because it has the name from the same list.
+No condition in the code shows this. About half of the hidden findings are real, so the name of the rule in `--enable`, or `--confidence=unsupported`,
+still shows them. Decided on 2026-12-30.

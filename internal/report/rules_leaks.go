@@ -612,6 +612,7 @@ var leaksRules = []RuleInfo{
 		ID:          RuleNilResultUse,
 		Module:      ModuleLeaks,
 		Severity:    SeverityError,
+		Selection:   IfProven,
 		Summary:     "Result that the code uses although it can be nil without an error",
 		Finds:       `A use of a result that can be nil although there is no error`,
 		Cause:       "The function gives nil and no error if it finds nothing. The code examines only the error, and then uses the nil result, so it panics.",

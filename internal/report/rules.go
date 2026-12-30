@@ -221,6 +221,9 @@ const (
 	// IfSupported: such a run reports only the findings that the whole program
 	// supports; see package claim. The name of the rule selects the other ones also.
 	IfSupported
+	// IfProven: such a run reports only the proven findings. Too many of the other ones are wrong, and no condition in the code
+	// tells them apart. The name of the rule selects them also.
+	IfProven
 	// OnRequest: the rule runs only if the configuration names it. It finds
 	// suspicious code and cannot tell if the code is correct.
 	OnRequest
