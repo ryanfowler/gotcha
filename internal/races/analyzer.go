@@ -234,7 +234,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 				cfg.Trace.collect(pass.Fset, c.meter)
 			}
 			c.meter.write(pass.Pkg.Path())
-			return &Result{Findings: c.findings}, nil
+			return &Result{Findings: outcome.WithRun(c.outcomes, c.findings)}, nil
 		},
 	}
 }

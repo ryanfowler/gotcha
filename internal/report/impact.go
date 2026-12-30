@@ -110,6 +110,9 @@ func (f *Finding) ShowRuns(trigger, answered string, open []string) {
 	f.replace(answered, open...)
 }
 
+// Report returns f. A type that embeds a Finding thus also gives its report.
+func (f *Finding) Report() *Finding { return f }
+
 // Confirm tells that the code shows the assumption of the rule for this finding, apart from the conditions open. The finding is proven if
 // no assumption is left.
 func (f *Finding) Confirm(open ...string) {

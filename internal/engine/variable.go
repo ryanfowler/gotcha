@@ -94,6 +94,7 @@ func UnchangedVariable(v ssa.Value) (*ssa.Alloc, []int, bool) {
 func ChangesOf(addr ssa.Value) func(ssa.Instruction) bool {
 	variable, private := addr.(*ssa.Alloc)
 	changedByDefer := !private
+	isUnsafe := false // the code makes a pointer or a list of a different type from the address
 	if private {
 		for _, ref := range *variable.Referrers() {
 			switch x := ref.(type) {
@@ -105,6 +106,7 @@ func ChangesOf(addr ssa.Value) func(ssa.Instruction) bool {
 				changedByDefer = changedByDefer || !reads
 			default:
 				private = private && OnlyLoads(ref)
+				isUnsafe = isUnsafe || leavesTypes(ref)
 			}
 		}
 		changedByDefer = changedByDefer || !private
@@ -112,10 +114,10 @@ func ChangesOf(addr ssa.Value) func(ssa.Instruction) bool {
 	return func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.Store:
-			return x.Addr == addr
+			return x.Addr == addr || !private && mayPointTo(x.Addr, addr, isUnsafe)
 		case *ssa.Call:
 			_, builtin := x.Call.Value.(*ssa.Builtin)
-			return !private && !builtin
+			return !private && (!builtin || isUnsafe)
 		case *ssa.Select, *ssa.Send:
 			return !private
 		case *ssa.UnOp:
@@ -125,6 +127,31 @@ func ChangesOf(addr ssa.Value) func(ssa.Instruction) bool {
 		}
 		return false
 	}
+}
+
+// leavesTypes reports whether an instruction that gets the address of a variable makes a pointer or a list of a different type from it: a
+// conversion to unsafe.Pointer, or a builtin function such as unsafe.Slice.
+func leavesTypes(instr ssa.Instruction) bool {
+	switch x := instr.(type) {
+	case *ssa.Convert:
+		return true
+	case *ssa.Call:
+		_, builtin := x.Call.Value.(*ssa.Builtin)
+		return builtin
+	}
+	return false
+}
+
+// mayPointTo reports whether pointer, the address of a store, can be the address addr of a variable that other code has. isUnsafe tells that
+// the code can have it as a pointer of a different type.
+func mayPointTo(pointer, addr ssa.Value, isUnsafe bool) bool {
+	switch pointer.(type) {
+	case *ssa.Alloc, *ssa.Global:
+		return false // a different variable
+	case *ssa.FieldAddr:
+		return isUnsafe
+	}
+	return isUnsafe || types.Identical(pointer.Type(), addr.Type())
 }
 
 // OnlyDeferred reports whether only defer statements use the closure.
