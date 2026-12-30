@@ -37,21 +37,25 @@ func platforms32() []string {
 }
 
 // decide32 answers the assumption report.Assumes32Bit of the findings. A finding is proven if its file is in a build for a 32-bit
-// platform, and wrong if its package compiles for none of them. To see this, decide32 loads the packages of these findings again. It does
-// nothing without such a finding, and a load that fails changes no finding.
-func decide32(ctx context.Context, dir, tags string, findings []report.Finding) []report.Finding {
+// platform, and wrong if none of them has a build of its package. To see this, decide32 loads the packages of these findings again, with
+// the commands of analyzed that use them. It does nothing without such a finding, and a load that fails changes no finding.
+func decide32(ctx context.Context, dir, tags string, analyzed []*packages.Package, findings []report.Finding) []report.Finding {
+	commands := make(map[string][]string)
 	wrong := make([]bool, len(findings)) // no platform until now can compile the package
 	for i, platform := range platforms32() {
 		open := make(map[string][]int) // package -> its findings without an answer
 		for j, f := range findings {
 			if slices.Contains(f.Assumptions, report.Assumes32Bit) && f.Confidence != report.ConfidenceUnsupported {
+				if _, known := commands[f.Package]; !known {
+					commands[f.Package] = commandsOf(f.Package, analyzed)
+				}
 				open[f.Package] = append(open[f.Package], j)
 			}
 		}
 		if len(open) == 0 {
 			break
 		}
-		builds := buildsFor(ctx, platform, dir, tags, slices.Sorted(maps.Keys(open)))
+		builds := buildsFor(ctx, platform, dir, tags, commands, slices.Sorted(maps.Keys(open)))
 		for path, indexes := range open {
 			for _, j := range indexes {
 				f := &findings[j]
@@ -71,17 +75,42 @@ func decide32(ctx context.Context, dir, tags string, findings []report.Finding) 
 	return kept
 }
 
+// commandsOf returns the commands of analyzed that use the package path, if only code of its module can use it. For a package that other
+// modules can import, it returns nil.
+func commandsOf(path string, analyzed []*packages.Package) []string {
+	if !slices.Contains(strings.Split(path, "/"), "internal") {
+		return nil
+	}
+	var commands []string
+	for _, pkg := range analyzed {
+		uses := false
+		packages.Visit([]*packages.Package{pkg}, func(p *packages.Package) bool {
+			uses = uses || p.PkgPath == path
+			return !uses && pkg.Name == "main"
+		}, nil)
+		if uses && pkg.Name == "main" {
+			commands = append(commands, pkg.PkgPath)
+		}
+	}
+	return commands
+}
+
 // platformBuild is the build of a package for one platform.
 type platformBuild struct {
 	result buildable
 	files  []string // the Go files of the package in this build
 }
 
-// buildsFor returns the builds of the packages for a platform such as "linux/386".
-func buildsFor(ctx context.Context, platform, dir, tags string, paths []string) map[string]platformBuild {
+// buildsFor returns the builds of the packages for a platform such as "linux/386". A package has a build only if one of its commands also
+// compiles, or if it has none.
+func buildsFor(ctx context.Context, platform, dir, tags string, commands map[string][]string, paths []string) map[string]platformBuild {
 	builds := make(map[string]platformBuild)
 	for _, path := range paths {
 		builds[path] = platformBuild{result: uncertain}
+	}
+	all := slices.Clone(paths)
+	for _, path := range paths {
+		all = append(all, commands[path]...)
 	}
 	system, arch, _ := strings.Cut(platform, "/")
 	pkgs, err := packages.Load(&packages.Config{
@@ -90,13 +119,23 @@ func buildsFor(ctx context.Context, platform, dir, tags string, paths []string) 
 		Env: append(goListEnv(), "GOOS="+system, "GOARCH="+arch, "CGO_ENABLED=0"),
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedDeps |
 			packages.NeedModule | packages.NeedTypes | packages.NeedSyntax,
-	}, paths...)
+	}, slices.Compact(slices.Sorted(slices.Values(all)))...)
 	if err != nil {
 		return builds
 	}
 	known := make(map[*packages.Package]buildable)
 	for _, pkg := range pkgs {
 		builds[pkg.PkgPath] = platformBuild{compilesAll(pkg, known), pkg.GoFiles}
+	}
+	for _, path := range paths {
+		best := never
+		for _, command := range commands[path] {
+			best = max(best, builds[command].result)
+		}
+		if build := builds[path]; len(commands[path]) > 0 {
+			build.result = min(build.result, best)
+			builds[path] = build
+		}
 	}
 	return builds
 }

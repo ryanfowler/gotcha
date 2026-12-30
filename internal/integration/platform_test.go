@@ -35,7 +35,10 @@ func (c *Counter) Add() { atomic.AddInt64(&c.n, 1) }
 		"overflow": "",
 		"imported": "",
 		"missing":  "",
-		"library":  "",
+		// The commands of these packages need 64 bits, or one of them does not.
+		"internal/big":  "",
+		"internal/both": "linux/386",
+		"library":       "",
 	}
 	files := map[string]string{
 		"builds/a.go":  "package builds\n\n" + imports + "\nconst Max = int(^uint(0) >> 1)\n" + counter,
@@ -58,6 +61,10 @@ func (c *Counter) Add() { atomic.AddInt64(&c.n, 1) }
 		"missing/a.go":          "package missing\n\n" + imports + "\nvar _ = size\n" + counter,
 		"missing/size_amd64.go": "package missing\n\nconst size = 1\n",
 		"missing/size_arm64.go": "package missing\n\nconst size = 1\n",
+		"internal/big/a.go":     "package big\n\n" + imports + counter,
+		"internal/both/a.go":    "package both\n\n" + imports + counter,
+		"cmd/big/main.go":       "package main\n\nimport (\n\t\"example.com/demo/internal/big\"\n\t\"example.com/demo/internal/both\"\n\t\"example.com/demo/overflow\"\n)\n\nfunc main() { new(big.Counter).Add(); new(both.Counter).Add(); overflow.Fits(1) }\n",
+		"cmd/small/main.go":     "package main\n\nimport \"example.com/demo/internal/both\"\n\nfunc main() { new(both.Counter).Add() }\n",
 		"library/a.go":          "package library\n\nimport (\n\t\"sync/atomic\"\n\t\"syscall\"\n)\n\nfunc Seconds(t syscall.Timespec) int64 { return t.Sec }\n" + counter,
 	}
 	got := make(map[string]string)
