@@ -63,7 +63,26 @@ func (p *Program) indexOrigins() {
 			}
 		}
 	}
+	if p.SSA != nil && p.SSA.Pkg != nil {
+		o.addLinked(p.SSA.Pkg, p.Linked)
+	}
 	p.origins = o
+}
+
+// addLinked records that code outside of the Go files calls these functions, and changes these variables; see Program.Linked.
+func (o *origins) addLinked(pkg *ssa.Package, names []string) {
+	for _, name := range names {
+		name, ok := strings.CutPrefix(name, pkg.Pkg.Path()+".")
+		if !ok {
+			continue
+		}
+		switch x := pkg.Members[name].(type) {
+		case *ssa.Function:
+			o.asValue[x] = true
+		case *ssa.Global:
+			o.exposedGlobals[x] = true
+		}
+	}
 }
 
 // withInit returns the functions of the package, and also the function that gives the variables of the package their first values.
