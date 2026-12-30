@@ -63,7 +63,9 @@ func (r *Results) runTo(instr ssa.Instruction, through []*ssa.Function) (conflic
 		_, found = r.newSources().wayInto(nil, instr.Block().Instrs[0], nil, nil)
 	}
 	if found {
-		conflict = conflictAround(instr)
+		if conflict = conflictAround(instr); conflict == nil {
+			conflict = r.startAround(instr)
+		}
 	}
 	if !found && r.hasOtherFiles() {
 		// The code for a different platform can call the function, or give the condition a different value.

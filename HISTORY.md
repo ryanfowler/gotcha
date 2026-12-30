@@ -2450,9 +2450,18 @@ never changes it. A different package can set it to nil, but Go code does not do
 variable, because the importers come later. In a program that does it, a real defect after such a call has no finding.
 
 The first version of this hid a real finding in VictoriaMetrics. Its function has `var err error`, and a function literal gives `err` a value only
-if it finds a problem. The search took the only value that the code assigns, and forgot the nil before the assignment. The fact was already wrong
-before, but nothing used it to hide a finding. A flag such as `var found bool` had the same problem, and the search for conditions already used
-it. The only value now counts as the value of the variable only if the assignment surely comes first. Otherwise, the answer is not known.
+if it finds a problem. The search took the only value that the code assigns, and forgot the nil before the assignment. A flag such as
+`var found bool` had the same problem since the search for conditions exists. The second version then proved a leak after `if !found`, also if
+the literal always runs first. The search now asks if a run keeps the value from before the literal (`startValue`):
+
+- The literal surely runs before, and always assigns the variable: the condition is never true, and there is no finding. This is so for a
+  direct call, `sync.Once`, and a function that always calls its parameter.
+- The code shows a run without the assignment, such as `if verbose { set() }`: the finding can be `proven`.
+- gotcha does not know if the literal always runs, as for `filepath.WalkDir`, a goroutine, or a wrapper of a wrapper: the finding is `likely`,
+  and names the condition.
+
+This also removes wrong proofs for `found := false` and for errors. They were older than the search for dead code. A store through a pointer
+(`p := &found`) can still give a wrong proof.
 
 The test is now `TestNoProofInDeadCode`. It protects also new rules, and takes less than 10 seconds.
 

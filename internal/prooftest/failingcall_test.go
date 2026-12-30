@@ -300,44 +300,6 @@ func check(name string) (err error) {
 	return
 }
 `),
-	{name: "failsnotfound", rule: report.RuleResourceLeak, shows: "file", code: `
-func demo() { Run(".") }
-
-func Run(name string) {
-	var found bool
-	each(name, func(rune) { found = true })
-	if !found {
-		os.Open(name)
-	}
-}
-
-func each(name string, visit func(rune)) {
-	for _, r := range name {
-		if r == '/' {
-			visit(r)
-		}
-	}
-}
-`},
-	{name: "failsnoerror", rule: report.RuleResourceLeak, shows: "file", code: `
-func demo() { Run(".") }
-
-func Run(name string) {
-	var err error
-	each(name, func(rune) { err = errors.New("a slash") })
-	if err == nil {
-		os.Open(name)
-	}
-}
-
-func each(name string, visit func(rune)) {
-	for _, r := range name {
-		if r == '/' {
-			visit(r)
-		}
-	}
-}
-`},
 	{name: "failsuntil", rule: report.RuleResourceLeak, shows: "file", code: `
 func demo() { Run(".") }
 

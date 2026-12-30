@@ -1,6 +1,7 @@
 package outcome
 
 import (
+	"maps"
 	"encoding/binary"
 	"go/token"
 	"go/types"
@@ -1205,8 +1206,12 @@ func (s *runs) neverNilValue(v ssa.Value, at step, seen map[ssa.Value]bool) bool
 		if variable, ok := x.X.(*ssa.Global); ok && x.Op == token.MUL {
 			return s.f.hasError(variable)
 		}
-		values, ok := s.storedIn(x.X, x)
-		return ok && len(values) > 0 && every(values, func(value ssa.Value) bool { return s.neverNilValue(value, step{block: x.Block()}, seen) })
+		if values, ok := s.storedIn(x.X, x); ok {
+			return len(values) > 0 && every(values, func(value ssa.Value) bool { return s.neverNilValue(value, step{block: x.Block()}, seen) })
+		}
+		return isLocalLoad(x) && startValue{func(value ssa.Value, b *ssa.BasicBlock) bool {
+			return s.neverNilValue(value, step{block: b}, maps.Clone(seen)) // a second question about a value gets the same answer
+		}}.at(x.X, x) == Impossible
 	case *ssa.Call, *ssa.Extract:
 		return callOf(v) != nil && s.neverSucceeds(callOf(v), seen)
 	}

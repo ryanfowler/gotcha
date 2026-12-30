@@ -66,13 +66,16 @@ type source struct {
 	can      Possibility
 	needs    []Source
 	premises []premise
+	// isStart is true if the value occurs only if a variable keeps its value from before a function literal that possibly always runs; see
+	// startValue. The answer is then Unclear.
+	isStart bool
 }
 
 func give(can Possibility) source { return source{can: can} }
 
 // or returns the answer for a value that is one of two: the best one.
 func (s source) or(o source) source {
-	if o.can > s.can {
+	if o.can > s.can || o.can == s.can && !o.isStart {
 		return o
 	}
 	return s
@@ -84,9 +87,9 @@ func (s source) and(o source) source {
 	case s.can == Impossible || o.can == Impossible:
 		return give(Impossible)
 	case s.can == Unclear || o.can == Unclear:
-		return give(Unclear)
+		return source{can: Unclear, isStart: s.isStart || o.isStart}
 	}
-	return source{Possible, slices.Concat(s.needs, o.needs), slices.Concat(s.premises, o.premises)}
+	return source{can: Possible, needs: slices.Concat(s.needs, o.needs), premises: slices.Concat(s.premises, o.premises)}
 }
 
 // The limits of one search. All that it did not examine is unclear.
@@ -620,7 +623,7 @@ func (s *sources) parameter(x *ssa.Parameter, want []test) source {
 	if len(calls) > 0 {
 		all := s.eachCall(x, calls, func(h held) source { return s.given(h, want) })
 		if !known {
-			all.can = max(all.can, Unclear)
+			all.can, all.isStart = max(all.can, Unclear), false
 		}
 		if outside {
 			all.can = min(all.can, anyOf(x.Type(), want).can)
@@ -637,7 +640,7 @@ func (s *sources) parameter(x *ssa.Parameter, want []test) source {
 // call does.
 func (s *sources) eachCall(x *ssa.Parameter, calls []ssa.CallInstruction, canBe func(h held) source) source {
 	fn := x.Parent()
-	found, none := give(Possible), true
+	found, none, isStart := give(Possible), true, true
 	for _, call := range calls {
 		if len(call.Common().Args) != len(fn.Params) {
 			return give(Unclear)
@@ -647,7 +650,7 @@ func (s *sources) eachCall(x *ssa.Parameter, calls []ssa.CallInstruction, canBe 
 			continue // the function calls itself
 		}
 		value := canBe(held{arg, call, s.startOf(call.Parent())})
-		none = none && value.can == Impossible
+		none, isStart = none && value.can == Impossible, isStart && (value.can == Impossible || value.isStart)
 		if len(calls) == 1 {
 			found.premises = value.premises
 		}
@@ -658,6 +661,7 @@ func (s *sources) eachCall(x *ssa.Parameter, calls []ssa.CallInstruction, canBe 
 	if none {
 		return give(Impossible)
 	}
+	found.isStart = isStart
 	return found
 }
 
@@ -845,13 +849,19 @@ func (s *sources) load(x *ssa.UnOp, want []test) source {
 		}
 		if only, ok := engine.SoleValue(variable); ok {
 			found := s.value(only, want)
-			if _, isSet := engine.SoleValueAt(x); !isSet {
-				return found.or(give(Unclear)) // the variable can still have its zero value
+			if _, isSet := engine.SoleValueAt(x); isSet || found.can != Impossible {
+				return found
 			}
-			return found
 		}
 		if s.isGiven(variable) && s.from(x) {
 			return anyOf(x.Type(), want) // such as the variable of a flag
+		}
+		start := startValue{func(value ssa.Value, _ *ssa.BasicBlock) bool { return s.value(value, want).can == Impossible }}
+		switch start.at(addr, x) {
+		case Impossible:
+			return give(Impossible)
+		case Unclear:
+			return source{can: Unclear, isStart: true}
 		}
 		return give(Unclear)
 	}
