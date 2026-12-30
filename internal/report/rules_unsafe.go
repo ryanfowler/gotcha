@@ -18,7 +18,7 @@ var unsafeRules = []RuleInfo{
 		Module:      ModuleUnsafe,
 		Severity:    SeverityWarning,
 		Summary:     "64-bit atomic operation on a field that is not 64-bit aligned on 32-bit platforms",
-		Finds:       `A 64-bit atomic operation on a field that is misaligned on 32-bit platforms`,
+		Finds:       `A 64-bit atomic operation on a field that is misaligned on 32-bit platforms. To prove the defect, gotcha checks a 32-bit build without downloading modules (GOPROXY=off); if a module for that platform is not cached, the finding stays likely`,
 		Fix:         "Move the field to the start of the struct, or use atomic.Int64 or atomic.Uint64.",
 		Consequence: ConsequenceCrash,
 		Trigger:     "The program does the marked operation on a 32-bit platform.",
