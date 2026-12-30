@@ -43,6 +43,107 @@ func text(address string) (string, error) {
 	return string(data), err
 }
 `},
+	// Each call gives a constant for empty. It decides if the function asks for the status.
+	{name: "noentryconstant", rule: report.RuleNilResultUse, shows: "panic", code: `
+func demo() {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	defer server.Close()
+	text(server.URL)
+	send(server.URL)
+}
+
+func raw(address string, empty bool) (io.ReadCloser, error) {
+	resp, err := http.Get(address)
+	if err != nil {
+		return nil, err
+	}
+	if refused(resp.StatusCode) {
+		resp.Body.Close()
+		return nil, errors.New("wrong status")
+	}
+	if empty || resp.StatusCode == http.StatusNoContent {
+		resp.Body.Close()
+		return nil, nil
+	}
+	return resp.Body, nil
+}
+
+func refused(status int) bool {
+	switch status {
+	case http.StatusOK, http.StatusCreated, http.StatusNoContent:
+		return false
+	default:
+		return true
+	}
+}
+
+func open(address string) (io.ReadCloser, error) { return raw(address, false) }
+
+func send(address string) error {
+	_, err := raw(address, true)
+	return err
+}
+
+func text(address string) string {
+	body, err := open(address)
+	if err != nil {
+		panic(err)
+	}
+	defer body.Close()
+	data, _ := io.ReadAll(body)
+	return string(data)
+}
+`},
+	{name: "noentryexcluded", rule: report.RuleNilResultUse, code: `
+func demo() {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	defer server.Close()
+	text(server.URL)
+	send(server.URL)
+}
+
+func raw(address string, empty bool) (io.ReadCloser, error) {
+	resp, err := http.Get(address)
+	if err != nil {
+		return nil, err
+	}
+	if refused(resp.StatusCode) {
+		resp.Body.Close()
+		return nil, errors.New("wrong status")
+	}
+	if empty && resp.StatusCode == http.StatusNoContent {
+		resp.Body.Close()
+		return nil, nil
+	}
+	return resp.Body, nil
+}
+
+func refused(status int) bool {
+	switch status {
+	case http.StatusOK, http.StatusCreated, http.StatusNoContent:
+		return false
+	default:
+		return true
+	}
+}
+
+func open(address string) (io.ReadCloser, error) { return raw(address, false) }
+
+func send(address string) error {
+	_, err := raw(address, true)
+	return err
+}
+
+func text(address string) string {
+	body, err := open(address)
+	if err != nil {
+		panic(err)
+	}
+	defer body.Close()
+	data, _ := io.ReadAll(body)
+	return string(data)
+}
+`},
 	// The code does not show that the server says that it has no value.
 	{name: "noentryother", rule: report.RuleNilResultUse, code: `
 func demo() {

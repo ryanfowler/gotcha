@@ -164,7 +164,9 @@ func (n nilResults) reasonWithin(outcomes *outcome.Results, fn *ssa.Function, ca
 //
 // call is the call of the function, or nil if it is not known.
 func hasNoEntry(outcomes *outcome.Results, ret *ssa.Return, call *ssa.CallCommon) bool {
-	free := func(branch *ssa.If, holds bool) bool { return tellsNoEntry(branch, holds) || gives(call, branch.Cond, holds) }
+	free := func(branch *ssa.If, holds bool) bool {
+		return tellsNoEntry(branch, holds) || gives(call, branch.Cond, holds)
+	}
 	return slices.ContainsFunc(ret.Parent().Blocks, func(b *ssa.BasicBlock) bool {
 		branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
 		if !ok {
