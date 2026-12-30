@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/outcome"
@@ -60,15 +61,51 @@ func CheckFlushes(c *inspect.Checker) {
 			return
 		}
 		if w.buffer == nil {
-			if !w.isEnded() && w.writesLast(c.Outcomes()) {
-				reportNeverEnded(c, fn, w)
+			if !w.isEnded() {
+				if has, sure := w.writesLast(c.Outcomes()); has {
+					confirmIf(c, w, sure, reportNeverEnded(c, fn, w))
+				}
 			}
 		} else if !w.boundary || w.deferred != nil {
-			if read := w.earlyRead(c.Outcomes()); read != nil {
-				reportEarlyRead(c, fn, w, read)
+			if read, sure := w.earlyRead(c.Outcomes()); read != nil {
+				confirmIf(c, w, sure, reportEarlyRead(c, fn, w, read))
 			}
 		}
 	})
+}
+
+// confirmIf settles the finding f if a run surely has the defect. f can be nil. An encoder keeps nothing if the data has a fitting length, such
+// as a hash of 48 bytes for base64. Thus the code must show data whose length is not constant.
+func confirmIf(c *inspect.Checker, w *bufferedWriter, sure bool, f *claim.Finding) {
+	if !sure || f == nil || strings.Contains(engine.CalleeOf(&w.made.Call).Name(), "Encoder") && !slices.ContainsFunc(w.writes, func(write ssa.Instruction) bool {
+		call, ok := write.(ssa.CallInstruction)
+		return ok && slices.ContainsFunc(call.Common().Args, func(arg ssa.Value) bool { return canHaveAnyLength(c, arg, 0) })
+	}) {
+		return
+	}
+	f.Confirm()
+}
+
+// canHaveAnyLength reports whether the length of the text or the bytes in v surely depends on data from outside of the function.
+func canHaveAnyLength(c *inspect.Checker, v ssa.Value, depth int) bool {
+	switch x := engine.Origin(v).(type) {
+	case *ssa.Convert:
+		return canHaveAnyLength(c, x.X, depth)
+	case *ssa.Extract:
+		call, ok := x.Tuple.(*ssa.Call)
+		return ok && engine.FuncIs(engine.CalleeOf(&call.Call), "io.ReadAll", "io/ioutil.ReadAll", "os.ReadFile", "io/ioutil.ReadFile")
+	case *ssa.Parameter:
+		if c.GivesOutside(x) {
+			return true
+		}
+		i := slices.Index(x.Parent().Params, x)
+		calls, _ := c.Prog.CallsOf(x.Parent())
+		return depth < 3 && slices.ContainsFunc(calls, func(call ssa.CallInstruction) bool {
+			args := call.Common().Args
+			return i < len(args) && canHaveAnyLength(c, args[i], depth+1)
+		})
+	}
+	return false
 }
 
 // bufferedWriterOf returns the writer that instr makes.
@@ -305,8 +342,8 @@ func isWriterOnly(t types.Type) bool {
 }
 
 // earlyRead returns an instruction that reads the buffer after a write, and before each call
-// that gives it the last part of the data. It returns nil if there is none.
-func (w *bufferedWriter) earlyRead(outcomes *outcome.Results) ssa.Instruction {
+// that gives it the last part of the data. It returns nil if there is none. sure is true if a run surely does this.
+func (w *bufferedWriter) earlyRead(outcomes *outcome.Results) (read ssa.Instruction, sure bool) {
 	of := engine.Origin(w.buffer)
 	stop := func(cur ssa.Instruction) bool {
 		return cur == w.made || slices.Contains(w.ends, cur)
@@ -316,14 +353,20 @@ func (w *bufferedWriter) earlyRead(outcomes *outcome.Results) ssa.Instruction {
 			if !w.reads(instr, of) || !engine.Dominates(w.made, instr) {
 				continue
 			}
-			if slices.ContainsFunc(w.writes, func(write ssa.Instruction) bool {
-				return engine.Reaches(write, instr, stop, nil) && outcomes.HasRun(write, []ssa.Instruction{instr}, stop, nil)
-			}) {
-				return instr
+			for _, write := range w.writes {
+				if !engine.Reaches(write, instr, stop, nil) {
+					continue
+				}
+				if open, found := outcomes.WayPast(write, instr, stop, w.failed()); found && open == nil {
+					return instr, true
+				}
+				if read == nil && outcomes.HasRun(write, []ssa.Instruction{instr}, stop, nil) {
+					read = instr
+				}
 			}
 		}
 	}
-	return nil
+	return read, false
 }
 
 // reads reports whether an instruction reads all of the buffer, or gives it to the caller. The
@@ -352,21 +395,41 @@ func (w *bufferedWriter) reads(instr ssa.Instruction, buffer ssa.Value) bool {
 	return false
 }
 
-// writesLast reports whether the function can return after a write. If the writes are in a loop without an end, each part
-// of the data leaves the writer when more data comes.
-func (w *bufferedWriter) writesLast(outcomes *outcome.Results) bool {
-	return slices.ContainsFunc(w.writes, func(write ssa.Instruction) bool {
-		return engine.AnyInstr(write.Parent(), func(instr ssa.Instruction) bool {
-			_, returns := instr.(*ssa.Return)
-			return returns && instr.Block() != write.Parent().Recover && engine.Reaches(write, instr, inspect.Never, nil) &&
-				outcomes.HasRun(write, []ssa.Instruction{instr}, inspect.Never, nil)
-		})
-	})
+// writesLast reports whether the function can return after a write, and whether a run surely does this. If the writes are in a loop without
+// an end, each part of the data leaves the writer when more data comes.
+func (w *bufferedWriter) writesLast(outcomes *outcome.Results) (has, sure bool) {
+	for _, write := range w.writes {
+		var ends []*ssa.Return
+		for _, b := range write.Parent().Blocks {
+			if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && b != write.Parent().Recover && engine.Reaches(write, ret, inspect.Never, nil) {
+				ends = append(ends, ret)
+				has = has || outcomes.HasRun(write, []ssa.Instruction{ret}, inspect.Never, nil)
+			}
+		}
+		if reached, open := outcomes.WayToReturn(write, ends, inspect.Never, w.failed()); len(reached) > 0 && open == nil {
+			return true, true
+		}
+	}
+	return has, false
 }
 
-func reportNeverEnded(c *inspect.Checker, fn *ssa.Function, w *bufferedWriter) {
+// failed returns a function that reports whether a step occurs only after a failure of a write. The function can then give an error and only a
+// part of the data.
+func (w *bufferedWriter) failed() func(from, to *ssa.BasicBlock) bool {
+	var steps []inspect.Edge
+	for _, write := range w.writes {
+		if call, ok := write.(*ssa.Call); ok {
+			if err := inspect.Acquired(call).Err; err != nil {
+				steps = append(steps, inspect.NilCheckEdges(err, false)...)
+			}
+		}
+	}
+	return func(from, to *ssa.BasicBlock) bool { return slices.Contains(steps, inspect.Edge{from, to}) }
+}
+
+func reportNeverEnded(c *inspect.Checker, fn *ssa.Function, w *bufferedWriter) *claim.Finding {
 	writer := engine.CalleeOf(&w.made.Call)
-	c.Emit(fn, report.RuleUnflushedWriter, w.made.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+	return c.Emit(fn, report.RuleUnflushedWriter, w.made.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"no code ends a writer that keeps a part of the data",
 		fmt.Sprintf("the writer of %s.%s keeps the last part of the data, and no code calls %s, so this part is lost", writer.Pkg().Name(), writer.Name(), endOf(writer)),
 		[]report.Evidence{
@@ -384,7 +447,7 @@ func endOf(maker *types.Func) string {
 	return "Close"
 }
 
-func reportEarlyRead(c *inspect.Checker, fn *ssa.Function, w *bufferedWriter, read ssa.Instruction) {
+func reportEarlyRead(c *inspect.Checker, fn *ssa.Function, w *bufferedWriter, read ssa.Instruction) *claim.Finding {
 	writer := engine.CalleeOf(&w.made.Call)
 	end := endOf(writer)
 	when := fmt.Sprintf("the code does not call %s", end)
@@ -395,7 +458,7 @@ func reportEarlyRead(c *inspect.Checker, fn *ssa.Function, w *bufferedWriter, re
 	} else if slices.ContainsFunc(w.ends, func(e ssa.Instruction) bool { return engine.MayPrecede(e, read, w.made) }) {
 		when = fmt.Sprintf("the code does not call %s after every write", end)
 	}
-	c.Emit(fn, report.RuleUnflushedWriter, read.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+	return c.Emit(fn, report.RuleUnflushedWriter, read.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the code reads a buffer before it has all the data",
 		fmt.Sprintf("the writer of %s.%s still keeps the last part of the data, because %s; call %s before this statement", writer.Pkg().Name(), writer.Name(), when, end),
 		append(evidence, report.Evidence{Pos: read.Pos(), Label: "the function reads the buffer here", Kind: report.StepConflict}))

@@ -2,6 +2,7 @@ package errcheck
 
 import (
 	"go/token"
+	"go/types"
 	"slices"
 	"strings"
 
@@ -27,7 +28,7 @@ const (
 	unclearUse loopUse = iota
 	forEffect          // no use, but the code possibly runs the query for its effect, such as INSERT with RETURNING
 	onlyLogged         // or not used at all
-	used               // surely for a result without an error, or for work outside of the program
+	used               // surely for a result without an error, for an object of the caller, or for work outside of the program
 )
 
 // useSearch follows each value of a loop, and each branch that depends on one.
@@ -136,7 +137,7 @@ func (s *useSearch) follow(v ssa.Value) {
 				s.returns(ret, func(result ssa.Value) bool { return isLoadOf(result, x.Addr) })
 			}
 		case *ssa.Call:
-			s.used = s.used || s.success != nil && !s.it.isOwnCall(&x.Call) && worksOutside(s.c, x) && engine.MayPrecede(x, s.success, nil)
+			s.used = s.used || s.isBeforeSuccess(x) && !s.it.isOwnCall(&x.Call) && (repliesToClient(&x.Call) || givesError(x.Parent()) && worksOutside(s.c, x))
 		}
 		s.runs(ref)
 	}
@@ -147,6 +148,11 @@ func (s *useSearch) returns(ret *ssa.Return, depends func(result ssa.Value) bool
 	for i, result := range ret.Results {
 		s.used = s.used || ret == s.success && depends(result) && !inspect.IsError(result.Type()) && !engine.ChangesReturned(ret, i)
 	}
+}
+
+// isBeforeSuccess reports whether a run can get from instr to the statement for the answer used.
+func (s *useSearch) isBeforeSuccess(instr ssa.Instruction) bool {
+	return s.success != nil && engine.MayPrecede(instr, s.success, nil)
 }
 
 // isLoadOf reports whether v is the value of the variable at address.
@@ -178,6 +184,26 @@ func (s *useSearch) followObject(address ssa.Value) {
 	}
 }
 
+// puts examines instr, which puts v into the object that address is in. If this is an object of the caller, or a package variable, then the
+// values are used if they are a part of a collection:
+//
+//	c.entries = entries
+//
+// A number or a time can be the place from which the next call continues, so a part of the values is then possibly no defect.
+func (s *useSearch) puts(instr ssa.Instruction, v, address ssa.Value, collection types.Type) {
+	switch engine.ObjectRoot(address).(type) {
+	case *ssa.Parameter, *ssa.Global:
+		switch collection.Underlying().(type) {
+		case *types.Map, *types.Slice:
+			if s.isBeforeSuccess(instr) && (s.it.body[instr.Block()] || s.seen[v]) {
+				s.used = true
+				return
+			}
+		}
+	}
+	s.followObject(address)
+}
+
 // runs examines an instruction that uses a value of the loop, or that runs only for some of them.
 func (s *useSearch) runs(instr ssa.Instruction) {
 	switch x := instr.(type) {
@@ -187,9 +213,9 @@ func (s *useSearch) runs(instr ssa.Instruction) {
 			s.unclear = true // see returns and decides
 			return
 		}
-		s.followObject(x.Addr)
+		s.puts(x, x.Val, x.Addr, x.Val.Type())
 	case *ssa.MapUpdate:
-		s.followObject(x.Map)
+		s.puts(x, x.Value, x.Map, x.Map.Type())
 	case *ssa.Call:
 		if x == s.it.next { // the end of the loop is not a value
 			return
@@ -244,7 +270,6 @@ func (s *useSearch) followBranch(branch *ssa.If) {
 //		return true, nil
 //	}
 func (s *useSearch) decides(branch *ssa.If, ret *ssa.Return) bool {
-	last := len(ret.Results) - 1
 	differs := func(other *ssa.Return) bool {
 		onOneSide := slices.ContainsFunc(branch.Block().Succs, func(side *ssa.BasicBlock) bool {
 			return len(side.Preds) == 1 && side.Dominates(ret.Block()) && side.Dominates(other.Block())
@@ -252,11 +277,11 @@ func (s *useSearch) decides(branch *ssa.If, ret *ssa.Return) bool {
 		if onOneSide || !engine.MayPrecede(branch, other, s.it.from) {
 			return false
 		}
-		for i := range last {
+		for i := range ret.Results {
 			x, isConst := engine.ReturnedValue(ret, i).(*ssa.Const)
 			y, isConst2 := engine.ReturnedValue(other, i).(*ssa.Const)
 			if isConst && isConst2 && x.String() != y.String() && !engine.ChangesReturned(ret, i) && !engine.ChangesReturned(other, i) {
-				return returnsNil(ret, last) && returnsNil(other, last)
+				return hidesError(ret) && hidesError(other)
 			}
 		}
 		return false
@@ -277,6 +302,23 @@ func isSame(values []ssa.Value) bool {
 		first, isConst2 := values[0].(*ssa.Const)
 		return v != values[0] && !(isConst && isConst2 && x.String() == first.String())
 	})
+}
+
+// repliesToClient reports whether the call gets the writer for the response to a client of a server.
+func repliesToClient(call *ssa.CallCommon) bool {
+	isWriter := func(v ssa.Value) bool { return engine.TypeIs(v.Type(), "net/http.ResponseWriter") }
+	return isWriter(call.Value) || slices.ContainsFunc(call.Args, isWriter)
+}
+
+// givesError reports whether the last result of fn is an error.
+func givesError(fn *ssa.Function) bool {
+	results := fn.Signature.Results()
+	return results.Len() > 0 && inspect.IsError(results.At(results.Len()-1).Type())
+}
+
+// hidesError reports whether ret surely tells the caller nothing about an error: it gives nil for the error, or the function gives no error.
+func hidesError(ret *ssa.Return) bool {
+	return !givesError(ret.Parent()) || returnsNil(ret, len(ret.Results)-1)
 }
 
 // worksOutside reports whether the call does work outside of the program with its arguments, such as a change of a database: it can fail for
