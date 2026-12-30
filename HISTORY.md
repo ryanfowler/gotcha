@@ -2791,19 +2791,21 @@ A type for a store often opens each file in one place, and each handler calls it
 the text into a path, because there the correction is.
 
 The comparison used 212 projects that build here: those with a file operation near a request, and those with an SQL finding. The rule had 8
-findings, and now has 40. The 33 new findings are in 11 projects, and 19 of them are in 2 projects. Each finding was read in the source.
-None of the 40 is wrong, but only 2 are real, and these are old examples that show the defect on purpose. The other 38, with all new ones,
-are minor: the client is an administrator, the program is a local tool, or the end of the file name is fixed. One finding of the 8 is gone.
-It was wrong, because a function around the handler examines the text. The findings of the other rules for a text of a request are the same.
-The number of instructions of a default run grows by at most 1.7 %.
+findings, and first had 40. Each one was read in the source. None of the 40 was wrong, but only 2 were real, and these are examples that show
+the defect on purpose. In 30 of the other 38, the path has a constant end and the code only opens the file to read. 5 write or remove a file
+with a constant end. 3 have no constant end, but the client is an administrator, or the code only lists the names in a folder. One finding of
+the 8 is gone. It was wrong, because a function around the handler examines the text.
 
 A path with a constant end, as in `filepath.Join(dir, id+".json")`, lets a client select only files with this end. If the code only opens
-the file to read, the finding now needs `--confidence=unsupported`. A finding for writing, removing, or serving stays.
+the file to read, the finding now needs `--confidence=unsupported`. A finding for writing, removing, or serving stays. A default run thus has
+9 of the 40 findings. The findings of the other rules for a text of a request are the same. The number of instructions of a default run grows
+by at most 1.7 %.
 
 An address such as `127.0.0.1:8080` does not show that only the local user is a client: a proxy on the same computer often sends the requests
 of all clients to it. None of the 14 projects with a minor finding listens only on such a constant address, so the rule does not use it.
 
-Known gap: if the function around the handler is in a different package, its check is not known, so the finding is wrong.
+Known gaps: the check of a function around the handler is not known if this function is in a different package, or if it is a middleware of
+gin that calls only `Abort` and not `Next`. The finding is then wrong.
 
 ## Ideas that a measurement rejected
 
