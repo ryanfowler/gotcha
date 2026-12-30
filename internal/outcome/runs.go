@@ -105,24 +105,21 @@ func (r *Results) runTo(instr ssa.Instruction) (conflict *Open, runs bool) {
 
 // callersRun reports whether a chain of calls with a run leads to fn. It looks for a chain without a conflict first, and then for any chain.
 func (r *Results) callersRun(fn *ssa.Function) (conflict *Open, runs bool) {
-	if _, ok := r.searchCallers(fn, false); ok {
+	if _, ok, _ := r.searchCallers(fn, false); ok {
 		return nil, true
 	}
-	return r.searchCallers(fn, true)
+	conflict, ok, sawDead := r.searchCallers(fn, true)
+	if !ok && !sawDead {
+		return nil, true // callers only call each other, with no known entry
+	}
+	return conflict, ok
 }
 
-func (r *Results) searchCallers(start *ssa.Function, allowConflict bool) (*Open, bool) {
-	const (
-		active = 1
-		failed = 2
-	)
-	state := make(map[*ssa.Function]uint8)
+func (r *Results) searchCallers(start *ssa.Function, allowConflict bool) (conflict *Open, runs, sawDead bool) {
+	seen := make(map[*ssa.Function]bool)
 	var visit func(fn *ssa.Function) (*Open, bool)
 	visit = func(fn *ssa.Function) (*Open, bool) {
-		switch state[fn] {
-		case active:
-			return nil, true
-		case failed:
+		if seen[fn] {
 			return nil, false
 		}
 		uses := usesInParent(fn)
@@ -138,10 +135,14 @@ func (r *Results) searchCallers(start *ssa.Function, allowConflict bool) (*Open,
 		if len(uses) == 0 {
 			return nil, true
 		}
-		state[fn] = active
+		seen[fn] = true
 		for _, use := range uses {
 			here := r.blockRuns(use.Block())
-			if !here.runs || !allowConflict && here.conflict != nil {
+			if !here.runs {
+				sawDead = true
+				continue
+			}
+			if !allowConflict && here.conflict != nil {
 				continue
 			}
 			if here.stop {
@@ -151,10 +152,10 @@ func (r *Results) searchCallers(start *ssa.Function, allowConflict bool) (*Open,
 				return cmp.Or(here.conflict, before), true
 			}
 		}
-		state[fn] = failed
 		return nil, false
 	}
-	return visit(start)
+	conflict, runs = visit(start)
+	return conflict, runs, sawDead
 }
 
 // otherBuild returns a condition that has the same result in each run of this build, if each way to instr needs the other result, or nil:
