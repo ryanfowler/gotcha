@@ -3,6 +3,7 @@ package outcome
 import (
 	"go/token"
 	"go/types"
+	"io"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -153,14 +154,15 @@ func scansRow(call *ssa.CallCommon) bool {
 	return engine.SSAFuncIs(call.StaticCallee(), "(*database/sql.Rows).Scan")
 }
 
-// movesInFile reports whether call sets the position in a file to its start, or counts the new position from there. This fails only for a file
-// without a position, such as a pipe, or for a negative position, and the code does not show such a file.
+// movesInFile reports whether call counts the new position in a file from the start or from the current position. This fails only for a file
+// without a position, such as a pipe, or for a negative position, and the code does not show such a file. For io.SeekEnd, the file system must
+// tell the size, and a file system of a network can fail.
 func movesInFile(call *ssa.CallCommon) bool {
 	if !engine.SSAFuncIs(call.StaticCallee(), "(*os.File).Seek") {
 		return false
 	}
-	isZero := func(v ssa.Value) bool { n, ok := v.(*ssa.Const); return ok && n.Int64() == 0 }
-	return isZero(call.Args[1]) || isZero(call.Args[2]) // io.SeekStart is 0
+	whence, ok := call.Args[2].(*ssa.Const)
+	return ok && whence.Int64() != io.SeekEnd
 }
 
 // anyWay reports whether the arguments fulfil the conditions of one of the ways of fn. It asks for all of them: updateWays collects the

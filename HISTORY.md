@@ -2696,8 +2696,9 @@ In a test on 150 new projects, 4 of 137 `proven` findings were wrong. gotcha now
   code examines. If `Next` gets an error, pgx (versions 4 and 5) closes the connection, or the server aborted the transaction. `Commit` then
   gives an error too. This is not so for an error of `Query` or `Scan`, because the server does not know it. If the code ignores one of these, or
   continues the loop after it, the finding stays. It also stays for `database/sql`, because each driver decides this.
-- `resource-leak`: the return needs a failure of `(*os.File).Seek` from the start of the file, or by 0 bytes. This occurs only for a file
-  without a position, such as a pipe, and for a negative position. The finding is now `likely`.
+- `resource-leak`: the return needs a failure of `(*os.File).Seek` from the start of the file or from the current position. This occurs only for
+  a file without a position, such as a pipe, and for a negative position. The finding is now `likely`. It stays `proven` for `io.SeekEnd`: the
+  file system must tell the size of the file, and a file system of a network can fail.
 
 Known gaps:
 
