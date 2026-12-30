@@ -2453,8 +2453,8 @@ Four rules had no proof step: `lost-result`, `nil-error-return`, `reply-after-er
 about the intention of the author. The assumption is not necessary if the code shows the intention, and if the effect is certain. Then only
 one question stays: does a run get to the place?
 
-The 350 projects of the two tests have 44 such `likely` findings. 15 are now `proven`: 9 real ones, 6 with a small effect, and no wrong one.
-The 7 wrong findings stay `likely`.
+The 350 projects of the two tests have 44 such `likely` findings. 15 are now `proven`: 8 real ones, 6 with a small effect, 1 for which the
+readers do not agree, and no wrong one. The 7 wrong findings stay `likely`.
 
 A search for correct programs with the same code gave the limits. These forms get no proof:
 
