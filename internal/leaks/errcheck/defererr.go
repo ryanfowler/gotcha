@@ -129,8 +129,35 @@ func lostStores(variable *ssa.Alloc, fv *ssa.FreeVar, again bool) []*ssa.Store {
 	}
 	return slices.DeleteFunc(stores, func(store *ssa.Store) bool {
 		return engine.IsNilConst(store.Val) || extends(store.Val, fv) && returns(variable) || store.Block() == store.Parent().Blocks[0] && len(loads) == 0 ||
-			slices.ContainsFunc(loads, func(load ssa.Instruction) bool { return engine.Reaches(store, load, inspect.Never, nil) })
+			onlyEndsReads(store.Val) || slices.ContainsFunc(loads, func(load ssa.Instruction) bool { return engine.Reaches(store, load, inspect.Never, nil) })
 	})
+}
+
+// onlyEndsReads reports whether the error v only comes from the end of reads. The function already has the data, so this error changes nothing.
+func onlyEndsReads(v ssa.Value) bool {
+	ends := false
+	for _, part := range partsOf(v) {
+		call, ok := part.(*ssa.Call)
+		if ok && endsRead(call) {
+			ends = true
+		} else if types.Implements(part.Type(), errorInterface) {
+			return false
+		}
+	}
+	return ends
+}
+
+// endsRead reports whether call closes something that the code can only read: a file of os.Open or of an fs.FS, or the body of a response.
+func endsRead(call *ssa.Call) bool {
+	method, on := inspect.MethodCall(&call.Call)
+	if method != "Close" {
+		return false
+	}
+	if load, ok := engine.Origin(on).(*ssa.UnOp); ok && inspect.IsResponseBody(load.X) {
+		return true
+	}
+	opened := sourceOf(on)
+	return engine.TypeIs(on.Type(), "io/fs.File") || opened != nil && engine.SSAFuncIs(opened.Call.StaticCallee(), "os.Open")
 }
 
 // extends reports whether v is the result of multierror.Append for the variable fv. The function
@@ -268,27 +295,31 @@ func isMethodOf(instr ssa.Instruction, cause *ssa.Call) bool {
 // causeOf returns the call that gives the error v, or an error that v contains, if the call can fail for a reason outside of the
 // program. It returns nil if there is none.
 func causeOf(c *inspect.Checker, v ssa.Value) *ssa.Call {
+	for _, part := range partsOf(v) {
+		if call, ok := part.(*ssa.Call); ok && c.Outcomes().CanFail(&call.Call) {
+			return call
+		}
+	}
+	return nil
+}
+
+// partsOf returns the values that the error v consists of: the arguments of fmt.Errorf and errors.Join, or v. The part for a result of a call is the call.
+func partsOf(v ssa.Value) (parts []ssa.Value) {
 	v = engine.LastValue(v)
 	if result, ok := v.(*ssa.Extract); ok {
 		v = result.Tuple
 	}
-	switch x := v.(type) {
-	case *ssa.ChangeInterface:
-		return causeOf(c, x.X)
-	case *ssa.Call:
-		if c.Outcomes().CanFail(&x.Call) {
-			return x
-		}
-		if !engine.SSAFuncIs(x.Call.StaticCallee(), "fmt.Errorf", "errors.Join") {
-			return nil
-		}
-		for _, arg := range inspect.ArgsOf(&x.Call) {
-			if cause := causeOf(c, arg); cause != nil {
-				return cause
-			}
-		}
+	if change, ok := v.(*ssa.ChangeInterface); ok {
+		return partsOf(change.X)
 	}
-	return nil
+	call, ok := v.(*ssa.Call)
+	if !ok || !engine.SSAFuncIs(call.Call.StaticCallee(), "fmt.Errorf", "errors.Join") {
+		return []ssa.Value{v}
+	}
+	for _, arg := range inspect.ArgsOf(&call.Call) {
+		parts = append(parts, partsOf(arg)...)
+	}
+	return parts
 }
 
 // errorOf returns the error that call gives: its last result.
