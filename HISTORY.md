@@ -2445,6 +2445,10 @@ Such a function is often a stub for a platform that is not supported. Thus the f
 calls, has files for a different build. The answer is then not known, and the finding stays as it is. The answer is also not known for a method
 of an interface, a function in a variable, and a function that calls itself.
 
+One part of this is a convention and not a proof: an exported error variable, such as `ErrNotSupported`, always has its error if its own package
+never changes it. A different package can set it to nil, but Go code does not do this. gotcha cannot see it when it examines the package of the
+variable, because the importers come later. In a program that does it, a real defect after such a call has no finding.
+
 The test is now `TestNoProofInDeadCode`. It protects also new rules, and takes less than 10 seconds.
 
 A place is dead only if gotcha knows all callers and all sources of a value. The first version did not know some of them, and hid a finding

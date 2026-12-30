@@ -374,7 +374,8 @@ func (f *failures) isError(v ssa.Value) bool {
 	return newError(v)
 }
 
-// hasError reports whether the package variable always has an error.
+// hasError reports whether the package variable always has an error. For an exported variable, this is a convention and not a proof: Go permits
+// a different package to set it to nil, but code does not do this. gotcha does not look for such a package.
 func (f *failures) hasError(variable *ssa.Global) bool {
 	if obj := variable.Object(); obj != nil && obj.Pkg() != f.r.pass.Pkg {
 		return f.r.pass.ImportObjectFact(obj, new(facts.AlwaysFails))
