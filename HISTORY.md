@@ -2449,6 +2449,31 @@ findings to `outcome.WithRun`:
 - Two conditions read one field or variable two times, and no value fulfills both: the finding is `likely`, and names the condition. Other
   code can change the field between the two reads, but gotcha does not show this change.
 
+Code after a call that always gives an error is also dead: `if err := check(name); err != nil { return }`, where each return of `check` gives an
+error. The fact `AlwaysFails` already told this about a function, but only the proofs of other rules used it. The search now also knows the
+conditions of the called function, so it sees that `return nil` after `if name == "" { return errA }` and `if name != "" { return errB }` never runs.
+Such a function is often a stub for a platform that is not supported. Thus the fact has a mark if the package of the function, or of one that it
+calls, has files for a different build. The answer is then not known, and the finding stays as it is. The answer is also not known for a method
+of an interface, a function in a variable, and a function that calls itself.
+
+One part of this is a convention and not a proof: an exported error variable, such as `ErrNotSupported`, always has its error if its own package
+never changes it. A different package can set it to nil, but Go code does not do this. gotcha cannot see it when it examines the package of the
+variable, because the importers come later. In a program that does it, a real defect after such a call has no finding.
+
+The first version of this hid a real finding in VictoriaMetrics. Its function has `var err error`, and a function literal gives `err` a value only
+if it finds a problem. The search took the only value that the code assigns, and forgot the nil before the assignment. A flag such as
+`var found bool` had the same problem since the search for conditions exists. Now `startAt` asks if a literal assigns the variable before the
+condition reads it:
+
+- A literal surely does: the condition is never true, and there is no finding. The function calls the literal directly, with a new
+  `sync.Once`, or with a function that always calls its parameter. The literal assigns the variable before each instruction that can panic,
+  because a deferred `recover` can hide the panic.
+- A literal possibly does, as for `filepath.WalkDir`, a goroutine, or a call under a condition: the finding is `likely`, and names the condition.
+
+A larger version could also prove that a run goes around the literal. It had 100 more lines, and gave a wrong proof for
+`if b { func() { ok = true }() }; if b && !ok {`, so it is gone. The small version also removes wrong proofs for `found := false` and for
+errors, which were older than the search for dead code. A store through a pointer (`p := &found`) can still give a wrong proof.
+
 The test is now `TestNoProofInDeadCode`. It protects also new rules, and takes less than 10 seconds.
 
 A place is dead only if gotcha knows all callers and all sources of a value. The first version did not know some of them, and hid a finding

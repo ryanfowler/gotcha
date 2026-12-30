@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -572,6 +573,58 @@ func (s *sources) isExamined(v ssa.Value, at ssa.Instruction) bool {
 		}
 		return !leads[b.Succs[other].Index]
 	})
+}
+
+// neverStep returns the step after the branch that no run takes, or -1: the package settles the condition, or the step needs a success of a
+// call that always fails:
+//
+//	func check(name string) error { return errNotSupported }
+func (r *Results) neverStep(branch *ssa.If) int {
+	if never := r.branchOf(branch).never; never >= 0 || !r.failures.isComplete() {
+		return never
+	}
+	never, ok := r.steps.Load(branch)
+	if !ok {
+		never = -1
+		if test, isFirst, ok := nilTest(branch); ok && r.failures.search(branch.Parent(), true).neverNilAt(test.err, step{block: branch.Block()}) {
+			if never = 1; isFirst {
+				never = 0
+			}
+		}
+		r.steps.Store(branch, never)
+	}
+	return never.(int)
+}
+
+// failsInEachRun reports whether the function gives an error in each run, because its conditions exclude each run to the other return statements.
+// AlwaysFails does not know the conditions:
+//
+//	if name == "" {
+//		return errNoName
+//	}
+//	if name != "" {
+//		return errNotSupported
+//	}
+//	return nil
+func (r *Results) failsInEachRun(fn *ssa.Function) bool {
+	if len(fn.Blocks) == 0 || !givesError(fn.Signature) || r.hasOtherFiles() {
+		return false
+	}
+	fails, ok := r.failing.Load(fn)
+	if !ok {
+		s := r.failures.search(fn, true)
+		s.memory = r.memoryOf(fn, innerSearch)
+		fails = s.neverNil()
+		r.keepMemory(s.memory)
+		r.failing.Store(fn, fails)
+	}
+	return fails.(bool)
+}
+
+// hasOtherFiles reports whether the package has files that this build ignores, such as those for a different platform. They can have a
+// different body for a function.
+func (r *Results) hasOtherFiles() bool {
+	return slices.ContainsFunc(r.pass.IgnoredFiles, func(path string) bool { return !strings.HasSuffix(path, "_test.go") })
 }
 
 // examinesAgain reports whether one of the earlier branches examined a result of the call whose error the branch tests. The two answers can

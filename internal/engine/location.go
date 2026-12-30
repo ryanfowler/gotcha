@@ -809,8 +809,47 @@ func IsSelfStore(s *ssa.Store) bool {
 
 // SoleValue returns the value of a variable that is assigned once. cell is
 // the address of the variable, in the function that declares it or in a
-// closure that captures it.
+// closure that captures it. Before the assignment, the variable has its zero value; see SoleValueAt.
 func SoleValue(cell ssa.Value) (ssa.Value, bool) {
+	store, ok := soleAssignment(cell)
+	if !ok {
+		return nil, false
+	}
+	return store.Val, true
+}
+
+// SoleValueAt returns the value that load surely gives, because the variable is assigned once, and before the load. If a closure loads
+// the variable, the assignment comes before the closure exists.
+func SoleValueAt(load *ssa.UnOp) (ssa.Value, bool) {
+	store, ok := soleAssignment(load.X)
+	if !ok {
+		return nil, false
+	}
+	at := ssa.Instruction(load)
+	for at.Parent() != store.Parent() {
+		closure := ClosureOf(at.Parent())
+		if closure == nil {
+			return nil, false // a closure assigns the variable, and possibly it did not run
+		}
+		at = closure
+	}
+	return store.Val, Dominates(store, at)
+}
+
+// SetsBefore reports whether the only assignment of the variable possibly runs before load, in the function of the variable. If a closure
+// loads the variable, the order is not known.
+func SetsBefore(load *ssa.UnOp) bool {
+	store, ok := soleAssignment(load.X)
+	if !ok {
+		return false
+	}
+	if _, isOwn := store.Addr.(*ssa.Alloc); !isOwn {
+		return false // a closure assigns it
+	}
+	return store.Parent() != load.Parent() || Reaches(store, load, func(ssa.Instruction) bool { return false }, nil)
+}
+
+func soleAssignment(cell ssa.Value) (*ssa.Store, bool) {
 	cell, ok := Variable(cell)
 	if !ok {
 		return nil, false
@@ -820,9 +859,5 @@ func SoleValue(cell ssa.Value) (ssa.Value, bool) {
 		return nil, false
 	}
 	Work(alloc.Parent(), 1)
-	store, ok := soleStore(alloc)
-	if !ok {
-		return nil, false
-	}
-	return store.Val, true
+	return soleStore(alloc)
 }

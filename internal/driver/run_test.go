@@ -504,6 +504,37 @@ func TestWorkLimit(t *testing.T) {
 	}
 }
 
+// A function tests a captured error after each of many calls of a function literal. The search for functions that always fail examines each
+// value one time, thus the work grows with the number of the calls, and not with the number of the ways through them.
+func TestWorkOfCapturedError(t *testing.T) {
+	const calls = 40
+	// The limit is also for the packages that the code imports, thus it imports none.
+	testModule(t, map[string]string{"app/app.go": `package app
+
+type failure struct{}
+
+func (failure) Error() string { return "empty part" }
+
+func Decode(parts []string) (n int, err error) {
+	parse := func(part string) bool {
+		if part == "" {
+			err = failure{}
+			return false
+		}
+		n++
+		return true
+	}
+` + strings.Repeat("\tif !parse(parts[n]) {\n\t\treturn n, err\n\t}\n", calls) + `	return n, err
+}
+`})
+	defer func(limit int64) { maxWork = limit }(maxWork)
+	maxWork = 1_000 * calls
+	_, broken, err := Run(t.Context(), testSuite(t, report.RuleResourceLeak), []string{"./..."}, Options{Jobs: 4, CacheDir: t.TempDir()})
+	if err != nil || broken != nil {
+		t.Errorf("broken = %v, err = %v, want a complete analysis", broken, err)
+	}
+}
+
 // After the analyzers, the driver asks package outcome about the doubts of the findings. The limit counts this work together with that of the
 // analyzers: if they leave no unit, these questions stop the analysis, and the package has no findings.
 func TestWorkLimitAfterAnalyzers(t *testing.T) {

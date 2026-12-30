@@ -5,7 +5,6 @@ import (
 	"go/constant"
 	"go/token"
 	"slices"
-	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -75,10 +74,12 @@ func (r *Results) blockRuns(b *ssa.BasicBlock) blockRun {
 	}
 	res := blockRun{runs: found}
 	if found {
-		res.conflict = conflictAround(instr)
+		if res.conflict = conflictAround(instr); res.conflict == nil {
+			res.conflict = r.startAround(instr)
+		}
 	} else if needed := r.otherBuild(instr); needed != nil {
 		res = blockRun{conflict: needed, runs: true, stop: true}
-	} else if slices.ContainsFunc(r.pass.IgnoredFiles, func(path string) bool { return !strings.HasSuffix(path, "_test.go") }) {
+	} else if r.hasOtherFiles() {
 		// The code for a different platform can call the function, or give the condition a different value.
 		engine.VisitConditions(instr, func(branch *ssa.If, holds bool) bool {
 			res.conflict = &Open{Branch: branch, Holds: holds}

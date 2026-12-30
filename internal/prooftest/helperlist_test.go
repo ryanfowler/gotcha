@@ -56,7 +56,7 @@ func list(text string) ([]string, error) {
 	return []string{}, nil
 }
 `},
-	{name: "helperlistwitherror", rule: report.RuleResourceLeak, code: readsAll + `
+	{name: "helperlistwitherror", code: readsAll + `
 func list(text string) ([]string, error) {
 	if _, err := os.Stat("."); err != nil {
 		return nil, err

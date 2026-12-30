@@ -455,7 +455,7 @@ func (k *walk[M]) neverTaken(b *ssa.BasicBlock) int {
 		return info.unfailing
 	}
 	if k.w.into != nil {
-		return info.never
+		return k.r.neverStep(branch)
 	}
 	return -1
 }
