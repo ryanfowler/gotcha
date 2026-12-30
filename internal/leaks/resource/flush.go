@@ -63,36 +63,49 @@ func CheckFlushes(c *inspect.Checker) {
 		if w.buffer == nil {
 			if !w.isEnded() {
 				if has, sure := w.writesLast(c.Outcomes()); has {
-					w.confirmIf(sure, reportNeverEnded(c, fn, w))
+					confirmIf(c, w, sure, reportNeverEnded(c, fn, w))
 				}
 			}
 		} else if !w.boundary || w.deferred != nil {
 			if read, sure := w.earlyRead(c.Outcomes()); read != nil {
-				w.confirmIf(sure, reportEarlyRead(c, fn, w, read))
+				confirmIf(c, w, sure, reportEarlyRead(c, fn, w, read))
 			}
 		}
 	})
 }
 
-// confirmIf settles the finding f if a run surely has the defect. f can be nil. An encoder keeps nothing if the data is an array with a fitting
-// length, such as a hash of 48 bytes for base64.
-func (w *bufferedWriter) confirmIf(sure bool, f *claim.Finding) {
-	if !sure || f == nil || strings.Contains(engine.CalleeOf(&w.made.Call).Name(), "Encoder") && slices.ContainsFunc(w.writes, writesArray) {
+// confirmIf settles the finding f if a run surely has the defect. f can be nil. An encoder keeps nothing if the data has a fitting length, such
+// as a hash of 48 bytes for base64. Thus the code must show data whose length is not constant.
+func confirmIf(c *inspect.Checker, w *bufferedWriter, sure bool, f *claim.Finding) {
+	if !sure || f == nil || strings.Contains(engine.CalleeOf(&w.made.Call).Name(), "Encoder") && !slices.ContainsFunc(w.writes, func(write ssa.Instruction) bool {
+		call, ok := write.(ssa.CallInstruction)
+		return ok && slices.ContainsFunc(call.Common().Args, func(arg ssa.Value) bool { return canHaveAnyLength(c, arg, 0) })
+	}) {
 		return
 	}
 	f.Confirm()
 }
 
-func writesArray(write ssa.Instruction) bool {
-	call, ok := write.(ssa.CallInstruction)
-	return ok && slices.ContainsFunc(call.Common().Args, func(arg ssa.Value) bool {
-		part, ok := engine.Origin(arg).(*ssa.Slice)
-		if !ok {
-			return false
+// canHaveAnyLength reports whether the length of the text or the bytes in v surely depends on data from outside of the function.
+func canHaveAnyLength(c *inspect.Checker, v ssa.Value, depth int) bool {
+	switch x := engine.Origin(v).(type) {
+	case *ssa.Convert:
+		return canHaveAnyLength(c, x.X, depth)
+	case *ssa.Extract:
+		call, ok := x.Tuple.(*ssa.Call)
+		return ok && engine.FuncIs(engine.CalleeOf(&call.Call), "io.ReadAll", "io/ioutil.ReadAll", "os.ReadFile", "io/ioutil.ReadFile")
+	case *ssa.Parameter:
+		if c.GivesOutside(x) {
+			return true
 		}
-		_, ofArray := part.X.Type().Underlying().(*types.Pointer)
-		return ofArray
-	})
+		i := slices.Index(x.Parent().Params, x)
+		calls, _ := c.Prog.CallsOf(x.Parent())
+		return depth < 3 && slices.ContainsFunc(calls, func(call ssa.CallInstruction) bool {
+			args := call.Common().Args
+			return i < len(args) && canHaveAnyLength(c, args[i], depth+1)
+		})
+	}
+	return false
 }
 
 // bufferedWriterOf returns the writer that instr makes.

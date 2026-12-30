@@ -108,6 +108,37 @@ func EncodeHash(data []byte) string { // likely
 	return buf.String()
 }
 
+func EncodeText() string { // likely
+	var buf bytes.Buffer
+	enc := base64.NewEncoder(base64.StdEncoding, &buf)
+	enc.Write([]byte("abc"))
+	return buf.String()
+}
+
+func encode(data []byte) string { // likely
+	var buf bytes.Buffer
+	enc := base64.NewEncoder(base64.StdEncoding, &buf)
+	enc.Write(data)
+	return buf.String()
+}
+
+func EncodeSum(data []byte) string {
+	h := sha512.New384()
+	h.Write(data)
+	return encode(h.Sum(nil))
+}
+
+func EncodeFile(name string) (string, error) { // proven
+	data, err := os.ReadFile(name)
+	if err != nil {
+		return "", err
+	}
+	var buf bytes.Buffer
+	enc := base64.NewEncoder(base64.StdEncoding, &buf)
+	enc.Write(data)
+	return buf.String(), nil
+}
+
 // The function gives an error with a part of the data.
 func EncodeRows(rows [][]string) (string, error) { // likely
 	var buf bytes.Buffer
