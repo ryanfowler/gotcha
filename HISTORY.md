@@ -2725,8 +2725,8 @@ replace the text correctly.
 
 The comparison with real code has two parts. Projects of a topic such as `self-hosted` rarely build a statement from a request, so
 they have few findings. The second part has projects from code searches for such statements. In the projects with a finding, the rule
-had 46 findings, and now has 81. Each new finding was read in the source: 18 are real, 24 are minor (the client is an administrator, or
-the program is a front end for a database), and none is wrong. Of all 81 findings, 2 are wrong (2 %): an administrator gives a part of a
+had 47 findings, and now has 83. Each of the 43 new findings was read in the source: 19 are real, 24 are minor (the client is an administrator, or
+the program is a front end for a database), and none is wrong. Of all 83 findings, 2 are wrong (2 %): an administrator gives a part of a
 statement on purpose. 7 findings are gone. 3 of these were wrong. The other 4 are real, and are in functions that still have a finding:
 the code first examines the result of a query with the same text.
 
