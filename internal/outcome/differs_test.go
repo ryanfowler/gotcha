@@ -11,7 +11,8 @@ import (
 )
 
 // TestGivesOnlyNamed checks which functions give only errors with a name. The answer for a call depends on its arguments, so an earlier answer
-// does not always count. Check calls itself many times: without the earlier answers, the search takes many hours.
+// does not always count. Check calls itself many times: without the earlier answers, the search takes many hours. The errors of Loop
+// contain earlier ones: the search must have an end.
 func TestGivesOnlyNamed(t *testing.T) {
 	t.Parallel()
 	var calls strings.Builder
@@ -65,6 +66,22 @@ func Either(name string) error {
 	if name == "" { return either(errSkip) }
 	return either(os.Remove(name))
 }
+
+func join(err, other error) error {
+	if other == nil { return err }
+	return errors.Join(err, other)
+}
+
+func Loop(names []string) error {
+	err := os.Remove("a")
+	for _, name := range names { err = join(err, os.Remove(name)) }
+	return err
+}
+
+func LoopNamed(names []string) (err error) {
+	for _, name := range names { err = join(err, find(name, false)) }
+	return err
+}
 `})
 	analyzertest.Run(t, dir, &analysis.Analyzer{
 		Name:     "testdiffers",
@@ -72,7 +89,7 @@ func Either(name string) error {
 		Requires: []*analysis.Analyzer{Analyzer},
 		Run: func(pass *analysis.Pass) (any, error) {
 			f := &pass.ResultOf[Analyzer].(*Results).failures
-			for name, want := range map[string]bool{"Check": true, "Find": true, "Remove": false, "Either": false} {
+			for name, want := range map[string]bool{"Check": true, "Find": true, "Remove": false, "Either": false, "Loop": false, "LoopNamed": true} {
 				if got := f.givesOnlyNamed(f.r.prog.SSA.Pkg.Func(name)); got != want {
 					t.Errorf("%s: got %t, want %t", name, got, want)
 				}

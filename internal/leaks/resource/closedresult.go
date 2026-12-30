@@ -12,7 +12,7 @@ import (
 )
 
 // CheckClosedResults reports a function that returns an object, or a reader of it, that a deferred call of the same
-// function closes. The caller always gets a closed object:
+// function closes. The caller always gets a closed object. If the function also gives an error, the caller does not use the object:
 //
 //	func open(name string) (io.Reader, error) {
 //		f, err := os.Open(name)
@@ -103,7 +103,7 @@ func valueOf(v ssa.Value) ssa.Value { return engine.Origin(engine.LastValue(v)) 
 func checkClosedResult(c *inspect.Checker, fn *ssa.Function, d *ssa.Defer, object ssa.Value) {
 	for _, b := range fn.Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !ok || b == fn.Recover || !engine.Dominates(d, ret) {
+		if !ok || b == fn.Recover || !engine.Dominates(d, ret) || inspect.ReturnsFailure(ret) {
 			continue
 		}
 		for i := range ret.Results {

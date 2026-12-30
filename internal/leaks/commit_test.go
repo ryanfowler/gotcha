@@ -134,6 +134,50 @@ func GoodRead(db *sql.DB) (n int) {
 	return n
 }
 
+func GoodReadBefore(db *sql.DB, id int) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	find, err := tx.Prepare("SELECT id FROM users WHERE id = ?")
+	if err != nil {
+		return err
+	}
+	if err := find.QueryRow(id).Scan(&id); err != nil {
+		_ = tx.Commit()
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM users WHERE id = ?", id); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
+func BadPrepare(db *sql.DB, id int) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	remove, err := tx.Prepare("DELETE FROM users WHERE id = ?")
+	if err != nil {
+		return err
+	}
+	_, err = remove.Exec(id)
+	tx.Commit() // want "if Commit fails"
+	return err
+}
+
+func BadLoop(db *sql.DB, ids []int) {
+	tx, _ := db.Begin()
+	for _, id := range ids {
+		tx.Commit() // want "if Commit fails"
+		tx, _ = db.Begin()
+		tx.Exec("DELETE FROM users WHERE id = ?", id)
+	}
+	tx.Rollback()
+}
+
 func GoodGorm(db *gorm.DB) error {
 	tx := db.Begin()
 	tx.Create(1)

@@ -40,6 +40,29 @@ func Good(names []string, i int) string {
 	return names[i]
 }
 
+func GoodElse(name string, args []string) string {
+	if len(args) == 0 {
+		return ""
+	}
+	if name == "" && len(args) < 2 {
+		println()
+	} else if name == "" {
+		return args[1]
+	}
+	return name
+}
+
+func BadLater(name string, args []string) string {
+	if len(args) == 0 {
+		return ""
+	}
+	name += args[1] // want "shows only that the length is at least 1"
+	if len(args) < 2 {
+		return ""
+	}
+	return name
+}
+
 func GoodLast(text string) (n int) {
 	for i := 0; i <= len(text); i++ {
 		if i == len(text) || text[i] == ' ' {

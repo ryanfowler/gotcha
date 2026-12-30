@@ -179,15 +179,18 @@ func leastLength(instr ssa.Instruction, list ssa.Value) (check *ssa.If, least in
 }
 
 // examinedElsewhere reports whether a condition before instr depends on the list, but has no known result at
-// instr. Such a condition is part of a larger check, or of a switch statement whose cases continue at one place.
+// instr. Such a condition is part of a larger check, or of a switch statement whose cases continue at one place:
+//
+//	if name == "" && len(args) < 2 {
+//		return errUsage
+//	} else if name == "" {
+//		name = args[1]
+//	}
 func examinedElsewhere(instr ssa.Instruction, list ssa.Value, known map[*ssa.If]bool) bool {
-	for b := instr.Block().Idom(); b != nil; b = b.Idom() {
+	return slices.ContainsFunc(instr.Parent().Blocks, func(b *ssa.BasicBlock) bool {
 		branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
-		if ok && !known[branch] && dependsOn(branch.Cond, list, 0) {
-			return true
-		}
-	}
-	return false
+		return ok && !known[branch] && dependsOn(branch.Cond, list, 0) && !engine.Dominates(instr, branch) && engine.MayPrecede(branch, instr, nil)
+	})
 }
 
 // isSubmatch reports whether list is the result of a regular expression, of the standard library or of a similar

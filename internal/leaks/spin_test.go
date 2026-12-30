@@ -208,6 +208,17 @@ func GoodClosedCount(a, b chan int) {
 	}
 }
 
+func GoodFailNow(ctx context.Context, t interface{ FailNow() }, jobs chan int) {
+	for {
+		select {
+		case <-ctx.Done():
+			t.FailNow()
+		case n := <-jobs:
+			work(n)
+		}
+	}
+}
+
 func GoodReturn(ctx context.Context, jobs chan int) {
 	for {
 		select {

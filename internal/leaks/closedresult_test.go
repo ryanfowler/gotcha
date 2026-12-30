@@ -83,6 +83,21 @@ func GoodOnError(name string) (f *os.File, err error) {
 	return f, err
 }
 
+func GoodWithError(addr string) (net.Listener, error) {
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	defer l.Close()
+	for {
+		conn, err := l.Accept()
+		if err != nil {
+			return l, err
+		}
+		conn.Close()
+	}
+}
+
 func GoodTwoErrors(name string, err1, err2 error) (*os.File, error) {
 	f, err := os.Open(name)
 	if err != nil {
