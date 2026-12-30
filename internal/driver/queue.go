@@ -50,6 +50,13 @@ func pkgWeight(n *pkgNode, maxWeight int) int {
 	case n.sourceBytes > 128<<10:
 		w = max(w, 2)
 	}
+	// When maxWeight >= 3, leave one slot free so a small package can run beside
+	// a large one during single-threaded type checking or SSA builds, while two
+	// large packages still cannot overlap. With 2 workers, keep maxWeight so two
+	// large packages do not run at the same time.
+	if maxWeight >= 3 {
+		return min(w, maxWeight-1)
+	}
 	return min(w, maxWeight)
 }
 

@@ -30,6 +30,29 @@ func TestReadyQueueOrderAndClose(t *testing.T) {
 	bigFiles := make([]string, 50) // weight 4
 	big1 := &pkgNode{height: 5, pkg: &packages.Package{CompiledGoFiles: bigFiles}}
 	big2 := &pkgNode{height: 4, pkg: &packages.Package{CompiledGoFiles: bigFiles}}
+	small := &pkgNode{height: 1, pkg: &packages.Package{CompiledGoFiles: []string{"s.go"}}}
+	for _, tc := range []struct {
+		maxWeight  int
+		wantBig    int
+		canOverlap bool
+	}{
+		{1, 1, false},
+		{2, 2, false},
+		{3, 2, true},
+		{4, 3, true},
+	} {
+		wBig := pkgWeight(big1, tc.maxWeight)
+		wSmall := pkgWeight(small, tc.maxWeight)
+		if wBig != tc.wantBig {
+			t.Fatalf("maxWeight=%d: big weight = %d, want %d", tc.maxWeight, wBig, tc.wantBig)
+		}
+		if tc.maxWeight >= 2 && 2*wBig <= tc.maxWeight {
+			t.Fatalf("maxWeight=%d: two big packages overlap (2*%d <= %d)", tc.maxWeight, wBig, tc.maxWeight)
+		}
+		if got := wBig+wSmall <= tc.maxWeight; got != tc.canOverlap {
+			t.Fatalf("maxWeight=%d: small alongside big = %v, want %v", tc.maxWeight, got, tc.canOverlap)
+		}
+	}
 	q2 := newReadyQueue(2, 6)
 	q2.push(big1)
 	q2.push(big2)
