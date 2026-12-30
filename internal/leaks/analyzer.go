@@ -45,7 +45,7 @@ var factsOf = map[string][]*analysis.Analyzer{
 	report.RuleHTTPBodyLeak:           {inspect.HelperAnalyzer, outcome.Analyzer},
 	report.RuleResourceLeak:           {inspect.HelperAnalyzer, outcome.Analyzer},
 	report.RuleGoroutineLeak:          {outcome.Analyzer},
-	report.RuleAfterCancel:            {inspect.HelperAnalyzer},
+	report.RuleAfterCancel:            {inspect.HelperAnalyzer, outcome.Analyzer},
 	report.RuleUseAfterError:          {inspect.HelperAnalyzer, inspect.FailureAnalyzer, outcome.Analyzer},
 	report.RuleEarlyUse:               {inspect.HelperAnalyzer, inspect.FailureAnalyzer, outcome.Analyzer},
 	report.RuleUnclosedPipe:           {outcome.Analyzer},

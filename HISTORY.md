@@ -1919,9 +1919,15 @@ The analysis changed in these ways:
 - `unchecked-iteration-error` can be `proven` if the function keeps the error of a later step in a variable, as in the mssql plugin of
   vault. It gives no proof if a deferred function can change the error result. For a scanner, the assumption tells what can stop it: a
   line of more than 64 KB, or the connection.
+- `unchecked-iteration-error` can also be `proven` for a function without an error result, such as `func (db *DB) Names() []string` or a
+  handler, if the values go to its result or to the client. The same is true for a function that puts the values into a map or a slice of its
+  caller, and then gives no error.
 - `unchecked-walk-error` can be `proven` for `filepath.Walk`: it gives no file information for a file that it cannot examine, so it is
   not important if the top directory exists. The rule ignores a function for `WalkDir` that returns for the top directory first, and a
   function that first returns the error of a read of the same file.
+- `use-after-cancel`, `unflushed-writer`, and `unchecked-walk-error` for `filepath.WalkDir` can be `proven`. Their assumptions excluded no run:
+  the server can send the end of a body late, the data can be larger, and the caller of an exported function can give a directory that does
+  not exist. The code must show the client, the use of the response, and a way without a failed write.
 - `lost-deferred-error` can be `proven` for a panic of a function that the caller supplies, if a nil error is the only thing that the
   caller gets. A lost failure has no proof if other code can have the object, or if the function already examined an earlier call of the
   same method. With the two rules above, 4 more findings in the corpus are `proven`, and all are real defects (vault, kubernetes, hugo).
@@ -1934,10 +1940,13 @@ The analysis changed in these ways:
   which parameter is its request: the caller shows the method and the context, and a caller that defers `cancel` has no finding. More
   forms of false proofs are gone, such as `req.Cancel`, and a package that changes `http.DefaultClient` or `http.DefaultTransport`
   through a different variable or function.
+  Later, the search also follows parameters, choices between two clients, and exported names. Another package can give a plain client to
+  an exported function, so one run has the leak. A helper also tells which parameter is the method of its request.
 - `http-body-leak` gives no finding if each path reads the body to its end, as `io.ReadAll` and `io.Copy(io.Discard, ...)` do: net/http
   then releases the connection, also after a read error. Real servers show this. A copy to a writer that can fail is complete only after
   a success, and a JSON decoder, `bufio`, or `io.LimitReader` can leave data unread. This removed 2 false findings in tailscale. The
-  rule does not report the one exception, corrupt gzip data.
+  rule does not report the one exception, corrupt gzip data. One call of `Decode` for JSON or XML leaves a part of a
+  long response, so such a finding can be `proven`. The code must not ask which error it got, because `io.EOF` tells the end of the body.
 - The end of a context closes the rows of `database/sql` and rolls back its transactions, but it does not release a connection or a
   statement. `resource-leak` and `http-body-leak` now use one search for this end. They give no finding if the function always causes the
   end, and a proof if the context surely never ends. A test with a counting driver compares about 50 functions with what really occurs.
