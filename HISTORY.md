@@ -2447,6 +2447,23 @@ The limits:
 - One reader made the classes and the verdicts. There was no second review, and the bugs were not reproduced.
 - 11 bugs are not in the figures, because their packages need C libraries, generated code, or modules that are not available.
 
+## A server that does not have a value
+
+`nil-result-use` assumed that the caller possibly knows that the value exists. An earlier call that found or saved the value was a reason for
+this. The reason is not valid if the nil result is the answer of a server to an HTTP request, with status 204, 404, or 410. The program does
+not control the server, so the value can be missing at each request. The finding is then `proven`. The read methods of `api.Logical` of the
+vault client give nil without an error in this case. A call of them with a constant path gets no proof, because each server has some paths,
+such as `sys/mounts`.
+
+RESULT
+
+A database is different. The program usually controls its entries, so an entry that an earlier call found is missing only if some code deletes
+it at the same time. A proof thus needs a delete that gotcha can see: a constant SQL text with `DELETE` of the same table, or a call of a
+library that deletes entries of the same type. A different request must be able to start it. In a transaction, there is no such run. gotcha
+does not look for these deletes. The 350 projects have 5 real findings of this form in 2 projects (NginxProxyGuard and davinci), and all 5
+have such a delete. This is too little for the new search. One more finding of NginxProxyGuard has a different cause: the code
+drops the error of the last read, and a failure of this read is sufficient.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this
