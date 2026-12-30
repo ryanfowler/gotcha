@@ -2909,6 +2909,22 @@ section is in gotcha.
   adaptive `GOGC` cuts peak RSS by 20 to 34 % (traefik 3,571 to 2,343 MB, nats-server 2,441 to 1,789 MB, minio 2,325 to 1,866 MB) with no change
   on small projects, but adds 3.6 % wall time on traefik and 9.0 % on nats-server (above the 3 % limit). Users with little memory can set `GOGC`
   or `GOMEMLIMIT` directly.
+- Demand-driven dependency facts in `outcome.(*failures).examine` (measured with `--cache=false` at `GOMAXPROCS=3`):
+  - vault (`GOGC=100`): 166,987 functions, 50.05 s total (main module 3.98 s, 3rd-party deps 45.27 s / 90.4 %, stdlib 0.80 s; 224 imported facts).
+  - traefik: 83,558 functions, 23.88 s total (main module 0.37 s, 3rd-party deps 22.67 s / 94.9 %, stdlib 0.84 s; 275 imported facts).
+  - kubernetes `./pkg/kubelet/...`: 34,435 functions, 7.14 s total (main module 1.01 s, 3rd-party deps 5.43 s / 76.1 %, stdlib 0.70 s; 203 imported facts).
+  Fixpoint re-runs are below 0.5 %, and the top 12 functions take only 6 to 12 % of `examine`. Rejected: the 8 to 13 % CPU gain exists only without a
+  cache. With a cache, each dependency version is analyzed one time, and a cache key that depends on the importers would cost more in warm runs.
+- Clearing `sources.now` for non-exact searches in `outcome`: removes 60,116 duplicate misses in `remember` on nats-server and 34,677 on minio, but
+  changes user instructions by only -0.24 % on nats-server and +0.10 % on minio (below the 2 % threshold).
+- Memory reduction in `driver` and `races` (traefik and kubernetes `./pkg/kubelet/...` at `GOMAXPROCS=8`, `--cache=false`):
+  - Syntax trees and `types.Info`: dependencies already free `p.syntax` immediately after `gotchassa` (2,753 packages in traefik, 1,446 in kubelet;
+    0 ms wait). Root packages hold it only 22 to 35 ms on average in `gotchasecurity` and `gotchaleaks`.
+  - `types.Info` maps (185 MB at peak on traefik): `Scopes` is already omitted for dependencies, and `ssa.CreatePackage` reads all 7 other maps.
+  - Parse and `RaceAccess` facts: `ParseComments` is already off for dependencies; `AddLine` (53 MB, 5.2 % of 1,015 MB live heap) and
+    `[]facts.RaceAccess` (49 MB, 4.8 %) are each below the -8 % peak RSS target.
+  Rejected: peak RSS comes from the type check and the SSA build of one very large dependency (about 500k lines in traefik), so `GOMEMLIMIT` or
+  `GOGC=100` is the right tool for a user with little memory.
 - A loop that can move by 0, as in `for len(b) > 0 { n := int(b[1]); b = b[n:] }`. A trial version (about 230 lines) looked for a number from bytes, or
   from a function that can return 0, and for conditions that let the loop continue with 0. In 288 projects (271 loaded, 83 of them only in part),
   it has 10 hits, and no loop is really endless. In 3, the code examined the same byte before, but read it again. In 2, a different counter ends
