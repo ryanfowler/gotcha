@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"go/token"
 	"go/types"
-	"maps"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -1174,10 +1173,34 @@ func (s *runs) valueAt(v ssa.Value, at step) ssa.Value {
 
 // neverNilAt reports whether the error v is never nil in a run that gets to the block of at by this step.
 func (s *runs) neverNilAt(v ssa.Value, at step) bool {
-	return s.neverNilValue(v, at, make(map[ssa.Value]bool))
+	return s.neverNilValue(v, at, &nilAnswers{never: make(map[ssa.Value]bool)})
 }
 
-func (s *runs) neverNilValue(v ssa.Value, at step, seen map[ssa.Value]bool) bool {
+// nilAnswers has the answers of one search of neverNilAt. For a question that is still open, the answer is that the value is never nil: the
+// other values tell. Thus the answer that a value can be nil is final, but the opposite answer possibly relies on an open question.
+type nilAnswers struct {
+	never map[ssa.Value]bool
+	order []ssa.Value // the values that are never nil, in the order of the questions
+}
+
+// of returns the answer for v. It uses find only for a new question.
+func (a *nilAnswers) of(v ssa.Value, find func() bool) bool {
+	if never, ok := a.never[v]; ok {
+		return never
+	}
+	before := len(a.order)
+	a.never[v], a.order = true, append(a.order, v)
+	if find() {
+		return true
+	}
+	for _, later := range a.order[before:] {
+		delete(a.never, later) // it possibly relies on v
+	}
+	a.never[v], a.order = false, a.order[:before]
+	return false
+}
+
+func (s *runs) neverNilValue(v ssa.Value, at step, seen *nilAnswers) bool {
 	if slices.Contains(s.nonNil, v) {
 		return true
 	}
@@ -1190,10 +1213,11 @@ func (s *runs) neverNilValue(v ssa.Value, at step, seen map[ssa.Value]bool) bool
 	if engine.IsNilConst(v) {
 		return false
 	}
-	if seen[v] {
-		return true // the other values tell
-	}
-	seen[v] = true
+	return seen.of(v, func() bool { return s.neverGivesNil(v, seen) })
+}
+
+// neverGivesNil examines the code that gives the value v, for neverNilValue.
+func (s *runs) neverGivesNil(v ssa.Value, seen *nilAnswers) bool {
 	switch x := v.(type) {
 	case *ssa.Phi:
 		for i, edge := range x.Edges {
@@ -1210,7 +1234,7 @@ func (s *runs) neverNilValue(v ssa.Value, at step, seen map[ssa.Value]bool) bool
 			return len(values) > 0 && every(values, func(value ssa.Value) bool { return s.neverNilValue(value, step{block: x.Block()}, seen) })
 		}
 		return x.Op == token.MUL && startAt(x, func(value ssa.Value, b *ssa.BasicBlock) bool {
-			return s.neverNilValue(value, step{block: b}, maps.Clone(seen)) // a second question about a value gets the same answer
+			return s.neverNilValue(value, step{block: b}, seen)
 		}) == Impossible
 	case *ssa.Call, *ssa.Extract:
 		return callOf(v) != nil && s.neverSucceeds(callOf(v), seen)
@@ -1219,7 +1243,7 @@ func (s *runs) neverNilValue(v ssa.Value, at step, seen map[ssa.Value]bool) bool
 }
 
 // neverSucceeds reports whether the call always gives an error.
-func (s *runs) neverSucceeds(call *ssa.Call, seen map[ssa.Value]bool) bool {
+func (s *runs) neverSucceeds(call *ssa.Call, seen *nilAnswers) bool {
 	is := func(arg ssa.Value) bool {
 		return isError(arg.Type()) && s.neverNilValue(arg, step{block: call.Block()}, seen)
 	}

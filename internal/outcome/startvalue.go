@@ -31,28 +31,31 @@ func startAt(load *ssa.UnOp, replaces func(v ssa.Value, b *ssa.BasicBlock) bool)
 	if !known {
 		return Possible
 	}
-	never := func(ssa.Instruction) bool { return false }
-	// A store of the function itself can give the variable the necessary value again.
-	again := func(use ssa.Instruction) bool {
-		return slices.ContainsFunc(*made.Referrers(), func(ref ssa.Instruction) bool {
-			store, ok := ref.(*ssa.Store)
-			return ok && !replaces(store.Val, store.Block()) && engine.Reaches(use, store, never, nil) && engine.Reaches(store, load, never, nil)
-		})
-	}
 	can := Possible
 	if len(literals) == maxLiterals {
 		can = Unclear // possibly, there are more of them
 	}
-	for _, literal := range literals {
-		if literal.Fn == load.Parent() {
-			continue
+	if load.Parent() != made.Parent() {
+		// A literal reads the variable, and a different one possibly ran before.
+		if slices.ContainsFunc(literals, func(l *ssa.MakeClosure) bool { return l.Fn != load.Parent() && len(*l.Referrers()) > 0 }) {
+			can = Unclear
 		}
+		return can
+	}
+	before := engine.Before(load)
+	// A store of the function itself can give the variable the necessary value again.
+	var beforeAgain []func(use ssa.Instruction) bool
+	for _, ref := range *made.Referrers() {
+		if store, ok := ref.(*ssa.Store); ok && !engine.IsSelfStore(store) && before(store) && !replaces(store.Val, store.Block()) {
+			beforeAgain = append(beforeAgain, engine.Before(store))
+		}
+	}
+	isBeforeAgain := func(use ssa.Instruction) bool {
+		return slices.ContainsFunc(beforeAgain, func(before func(ssa.Instruction) bool) bool { return before(use) })
+	}
+	for _, literal := range literals {
 		for _, use := range *literal.Referrers() {
-			if load.Parent() != made.Parent() {
-				can = Unclear // a different literal reads the variable
-				continue
-			}
-			if deferred, ok := use.(*ssa.Defer); ok && deferred.Call.Value == literal || !engine.Reaches(use, load, never, nil) || again(use) {
+			if deferred, ok := use.(*ssa.Defer); ok && deferred.Call.Value == literal || !before(use) || isBeforeAgain(use) {
 				continue
 			}
 			if can = Unclear; engine.Dominates(use, load) && surelyRuns(use, literal) && assignsFirst(literal, made) {
