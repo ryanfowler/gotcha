@@ -112,6 +112,13 @@ func givesNilOrError(sig *types.Signature) bool {
 	return true
 }
 
+// ways is the part of outcome.Results that reasonOf uses. A test counts the searches.
+type ways interface {
+	Fails(instr ssa.Instruction) bool
+	WayTo(from, to ssa.Instruction, stop func(ssa.Instruction) bool, free func(branch *ssa.If, holds bool) bool) (open *outcome.Open, found bool)
+	WayPast(from, to ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (open *outcome.Open, found bool)
+}
+
 // reasonOf tells why fn, a function for which gives is true, gives nil without an error. If the reason is a failure outside of the program, a
 // caller cannot know that there is a value:
 //
@@ -121,7 +128,7 @@ func givesNilOrError(sig *types.Signature) bool {
 //	}
 //
 // call is the call of fn whose result matters, or nil for each call.
-func (n nilResults) reasonOf(outcomes *outcome.Results, fn *ssa.Function, call *ssa.CallCommon) facts.NilWithoutError {
+func (n nilResults) reasonOf(outcomes ways, fn *ssa.Function, call *ssa.CallCommon) facts.NilWithoutError {
 	reason := n.reasonWithin(outcomes, fn, call, 10)
 	if reason.NoEntry && answersItself(n.pass.Pkg) {
 		return facts.NilWithoutError{}
@@ -131,7 +138,7 @@ func (n nilResults) reasonOf(outcomes *outcome.Results, fn *ssa.Function, call *
 
 // reasonWithin is reasonOf for a result that at most depth functions give to each other. It asks for the way to the return statement last,
 // because this search can be long.
-func (n nilResults) reasonWithin(outcomes *outcome.Results, fn *ssa.Function, call *ssa.CallCommon, depth int) (reason facts.NilWithoutError) {
+func (n nilResults) reasonWithin(outcomes ways, fn *ssa.Function, call *ssa.CallCommon, depth int) (reason facts.NilWithoutError) {
 	if call != nil && readsServer(call) {
 		return facts.NilWithoutError{Sure: true, NoEntry: true}
 	}
@@ -165,7 +172,7 @@ func (n nilResults) reasonWithin(outcomes *outcome.Results, fn *ssa.Function, ca
 }
 
 // hasRun reports whether some run surely gets from the instruction from to the instruction to; see [outcome.Results.WayTo].
-func hasRun(outcomes *outcome.Results, from, to ssa.Instruction) bool {
+func hasRun(outcomes ways, from, to ssa.Instruction) bool {
 	open, found := outcomes.WayTo(from, to, nil, nil)
 	return found && open == nil
 }
@@ -177,7 +184,7 @@ func hasRun(outcomes *outcome.Results, from, to ssa.Instruction) bool {
 //	}
 //
 // call is the call of the function, or nil if it is not known.
-func hasNoEntry(outcomes *outcome.Results, ret *ssa.Return, call *ssa.CallCommon) bool {
+func hasNoEntry(outcomes ways, ret *ssa.Return, call *ssa.CallCommon) bool {
 	free := func(branch *ssa.If, holds bool) bool {
 		return tellsNoEntry(branch, holds) || gives(call, branch.Cond, holds)
 	}
