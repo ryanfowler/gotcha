@@ -123,7 +123,13 @@ func (*ForwardsResponse) AFact() {}
 
 // NilWithoutError is the fact that a function can give nil as its first result and no error, for a reason that
 // its arguments do not show.
-type NilWithoutError struct{}
+type NilWithoutError struct {
+	// Sure is true if something outside of the program surely leads to the nil result.
+	Sure bool
+	// NoEntry is true if this is the answer of a server that it does not have the value. The program does not control the server, so an earlier
+	// call does not show that the value exists.
+	NoEntry bool
+}
 
 func (*NilWithoutError) AFact() {}
 
