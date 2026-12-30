@@ -235,17 +235,22 @@ func (f *failures) updateAlways(fn *ssa.Function) bool {
 	if old != nil && old.ForAll() {
 		return false
 	}
-	search := func() *runs {
-		return &runs{view: &view{f: f, fn: fn, allows: func(facts.FailureNeed) bool { return false }}, fn: fn}
-	}
+	isLocal := f.r.hasOtherFiles() || engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		if !ok || call.Call.StaticCallee() == nil {
+			return false
+		}
+		always := f.alwaysOf(call.Call.StaticCallee())
+		return always != nil && always.OnThisPlatform
+	})
 	never := func(nonNil ...ssa.Value) bool {
-		s := search()
+		s := f.search(fn, false)
 		s.nonNil = nonNil
 		return s.neverNil()
 	}
 	// Go documents this for each listener. The code has an exception for a server of the package golang.org/x/net/http2.
 	if engine.SSAFuncIs(fn, "(*net/http.Server).Serve", "(*net/http.Server).ServeTLS") || never() {
-		f.always[fn] = &facts.AlwaysFails{}
+		f.always[fn] = &facts.AlwaysFails{OnThisPlatform: isLocal}
 		return true
 	}
 	var params []int
@@ -263,7 +268,7 @@ func (f *failures) updateAlways(fn *ssa.Function) bool {
 	}
 	var nils []int
 	for i, p := range fn.Params {
-		if s := search(); isTestedForNil(p) {
+		if s := f.search(fn, false); isTestedForNil(p) {
 			if s.isNil = p; s.neverNil() {
 				nils = append(nils, i)
 			}
@@ -272,7 +277,7 @@ func (f *failures) updateAlways(fn *ssa.Function) bool {
 	if len(params)+len(nils) == 0 || old != nil && len(old.Params) == len(params) && len(old.Nils) == len(nils) {
 		return false
 	}
-	f.always[fn] = &facts.AlwaysFails{Params: params, Nils: nils}
+	f.always[fn] = &facts.AlwaysFails{Params: params, Nils: nils, OnThisPlatform: isLocal}
 	return true
 }
 
@@ -300,7 +305,9 @@ type runs struct {
 	// variable is the captured variable whose error the search examines at the end of a function literal, or nil for the last result.
 	variable *ssa.FreeVar
 	succeeds bool // the runs must give no error; see success.go
-	limited  bool // the search for a success has too many places
+	// inEachBuild tells that a call always fails only if this is so for each platform; see neverStep.
+	inEachBuild bool
+	limited     bool // the search for a success has too many places
 	// excluded has the tests that must not find the error of the runs, or is nil. argumentDiffers tells this for an argument, or is nil.
 	excluded        []errorTest
 	argumentDiffers func(p *ssa.Parameter) bool
@@ -970,7 +977,11 @@ func (s *runs) isOther(test errorTest, at step) bool {
 // neverNil reports whether each return of the function gives an error that is not nil. A function that never returns has no such error.
 func (s *runs) neverNil() bool {
 	returns := false
-	k := newWalk(nil, Way{Start: Place{s.fn.Blocks[0], 0}, blind: true}, Steps[string]{
+	w, r := Way{Start: Place{s.fn.Blocks[0], 0}, memory: s.memory, blind: s.memory == nil}, s.f.r
+	if w.blind {
+		r = nil
+	}
+	k := newWalk(r, w, Steps[string]{
 		Visit: func(instr ssa.Instruction, errs string) (string, Verdict) {
 			ret, ok := instr.(*ssa.Return)
 			switch {
@@ -1229,6 +1240,14 @@ func (s *runs) neverSucceeds(call *ssa.Call, seen map[ssa.Value]bool) bool {
 		return !isLevel
 	}
 	always := s.f.alwaysOf(callee)
+	if s.inEachBuild {
+		if s.memory == nil && s.f.r.failsInEachRun(callee) { // with a memory, this is the search of failsInEachRun
+			return true
+		}
+		if always != nil && always.OnThisPlatform {
+			return false
+		}
+	}
 	return always != nil && (always.ForAll() || getsNil(always, &call.Call) || slices.ContainsFunc(always.Params, func(i int) bool {
 		arg := argument(i, callee, call.Call.Args)
 		return arg != nil && is(arg)

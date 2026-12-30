@@ -2438,6 +2438,13 @@ findings to `outcome.WithRun`:
 - Two conditions read one field or variable two times, and no value fulfills both: the finding is `likely`, and names the condition. Other
   code can change the field between the two reads, but gotcha does not show this change.
 
+Code after a call that always gives an error is also dead: `if err := check(name); err != nil { return }`, where each return of `check` gives an
+error. The fact `AlwaysFails` already told this about a function, but only the proofs of other rules used it. The search now also knows the
+conditions of the called function, so it sees that `return nil` after `if name == "" { return errA }` and `if name != "" { return errB }` never runs.
+Such a function is often a stub for a platform that is not supported. Thus the fact has a mark if the package of the function, or of one that it
+calls, has files for a different build. The answer is then not known, and the finding stays as it is. The answer is also not known for a method
+of an interface, a function in a variable, and a function that calls itself.
+
 The test is now `TestNoProofInDeadCode`. It protects also new rules, and takes less than 10 seconds.
 
 A place is dead only if gotcha knows all callers and all sources of a value. The first version did not know some of them, and hid a finding

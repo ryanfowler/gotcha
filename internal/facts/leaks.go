@@ -93,7 +93,12 @@ const (
 // AlwaysFails is the fact that a function never gives a nil error, or that a package variable always has an error. If Params is
 // not empty, one of these parameters must be an error that is not nil, as for a function that adds text to an error. Or one of the
 // parameters Nils must be nil, as the context of http.NewRequestWithContext. See FailureNeed.Param for the numbers.
-type AlwaysFails struct{ Params, Nils []int }
+type AlwaysFails struct {
+	Params, Nils []int
+	// OnThisPlatform tells that the package has files for other builds. Such a file can have a different body for the function, or for one
+	// that it calls.
+	OnThisPlatform bool
+}
 
 // ForAll reports whether the function gives an error for all arguments.
 func (a *AlwaysFails) ForAll() bool { return len(a.Params) == 0 && len(a.Nils) == 0 }

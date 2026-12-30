@@ -134,7 +134,7 @@ func (p *passage) stepsAfter(b *ssa.BasicBlock) [2]Possibility {
 			}
 		}
 		for i := range can {
-			if engine.NeverTaken(b, i) || !after.possible[i] || i == p.s.r.branchOf(branch).never {
+			if engine.NeverTaken(b, i) || !after.possible[i] || i == p.s.r.neverStep(branch) {
 				can[i] = Impossible
 			}
 		}

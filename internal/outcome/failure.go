@@ -500,8 +500,12 @@ func (r *Results) NeverNil(v ssa.Value, at ssa.Instruction) bool {
 
 // neverNil reports whether the error v is never nil in block b.
 func (f *failures) neverNil(v ssa.Value, b *ssa.BasicBlock) bool {
-	w := &view{f: f, fn: b.Parent(), allows: func(facts.FailureNeed) bool { return false }}
-	return (&runs{view: w, fn: b.Parent()}).neverNilAt(v, step{block: b})
+	return f.search(b.Parent(), false).neverNilAt(v, step{block: b})
+}
+
+// search returns the runs of fn for arguments that nobody knows. See runs for inEachBuild.
+func (f *failures) search(fn *ssa.Function, inEachBuild bool) *runs {
+	return &runs{view: &view{f: f, fn: fn, allows: func(facts.FailureNeed) bool { return false }}, fn: fn, inEachBuild: inEachBuild}
 }
 
 // nilTest returns the test of an error for nil of branch. isFirst reports whether the function takes the first step if the error is nil.

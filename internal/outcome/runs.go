@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"go/token"
 	"slices"
-	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -66,7 +65,7 @@ func (r *Results) runTo(instr ssa.Instruction, through []*ssa.Function) (conflic
 	if found {
 		conflict = conflictAround(instr)
 	}
-	if !found && slices.ContainsFunc(r.pass.IgnoredFiles, func(path string) bool { return !strings.HasSuffix(path, "_test.go") }) {
+	if !found && r.hasOtherFiles() {
 		// The code for a different platform can call the function, or give the condition a different value.
 		engine.VisitConditions(instr, func(branch *ssa.If, holds bool) bool {
 			conflict = &Open{Branch: branch, Holds: holds}
