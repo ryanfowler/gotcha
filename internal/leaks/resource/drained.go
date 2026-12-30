@@ -7,6 +7,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -70,10 +71,38 @@ func CheckDrained(c *inspect.Checker) {
 					engine.Reaches(first.call, again.call, first.stream.isNewAt, first.fails)
 			})
 			if i >= 0 {
-				reportDrained(c, fn, reads[i], again)
+				if f := reportDrained(c, fn, reads[i], again); f != nil && reads[i].surelyEnds(c, again) {
+					f.Confirm()
+				}
 			}
 		}
 	}
+}
+
+// surelyEnds reports whether a run surely reads the stream to its end, and then runs again. The code must show where the stream comes from:
+// other code can make a body that starts again after its end.
+func (r streamRead) surelyEnds(c *inspect.Checker, again streamRead) bool {
+	switch r.call.Call.StaticCallee().Name() {
+	case "ReadAll", "ReadFrom", "GetRawData":
+	default:
+		return false // a decoder reads one value, and a copy or a request can fail
+	}
+	if r.stream.body {
+		switch of := r.stream.of.(type) {
+		case *ssa.Parameter:
+			if !c.GivesOutside(of) {
+				return false
+			}
+		case *ssa.Extract:
+			call, ok := of.Tuple.(*ssa.Call)
+			if !ok || call.Call.StaticCallee() == nil || call.Call.StaticCallee().Pkg == nil || call.Call.StaticCallee().Pkg.Pkg.Path() != "net/http" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return c.Follows(r.call, again.call, r.stream.isNewAt, r.fails)
 }
 
 // recreatedDecoder reports whether first and again use the same decoder-creating call inside a loop,
@@ -297,7 +326,7 @@ func keepsBody(fn *ssa.Function) bool {
 	return false
 }
 
-func reportDrained(c *inspect.Checker, fn *ssa.Function, first, again streamRead) {
+func reportDrained(c *inspect.Checker, fn *ssa.Function, first, again streamRead) *claim.Finding {
 	what, fix := "the reader", "make a new reader for each use"
 	if first.stream.body {
 		what, fix = "the body", "keep the data of the first read, or store a new reader in Body"
@@ -306,7 +335,7 @@ func reportDrained(c *inspect.Checker, fn *ssa.Function, first, again streamRead
 	if first.call == again.call {
 		when = "the previous iteration of the loop already read " + what
 	}
-	c.Emit(fn, report.RuleDrainedReader, again.call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+	return c.Emit(fn, report.RuleDrainedReader, again.call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the code reads a stream again after its end",
 		fmt.Sprintf("%s, so this call gets no data; %s", when, fix),
 		[]report.Evidence{

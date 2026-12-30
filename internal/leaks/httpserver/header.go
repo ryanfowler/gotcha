@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -75,7 +76,11 @@ func CheckLateHeaders(c *inspect.Checker) {
 					!(h.ok && !sendsOtherStatus(r.at.Common())) && !(h.restores && !sendsConstantStatus(r.at.Common()))
 			})
 			if i >= 0 {
-				reportLateHeader(c, fn, r, changes[i])
+				// A writer of the program can keep the header and the body in a buffer. The writer that net/http gives does not do this.
+				f := reportLateHeader(c, fn, r, changes[i])
+				if to, ok := r.to.(*ssa.Parameter); f != nil && ok && c.GivesOutside(to) && c.Follows(r.at, changes[i].at, inspect.Never, nil) {
+					f.Confirm()
+				}
 				break // the other findings of the function have the same cause
 			}
 		}
@@ -91,9 +96,9 @@ func forwardsHints(fn *ssa.Function) bool {
 		engine.TypeIs(params.At(1).Type(), "net/textproto.MIMEHeader")
 }
 
-func reportLateHeader(c *inspect.Checker, fn *ssa.Function, first sentReply, late headerChange) {
+func reportLateHeader(c *inspect.Checker, fn *ssa.Function, first sentReply, late headerChange) *claim.Finding {
 	name := engine.CalleeOf(first.at.Common()).Name()
-	c.Emit(fn, report.RuleHeaderAfterReply, late.at.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+	return c.Emit(fn, report.RuleHeaderAfterReply, late.at.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the handler sets "+late.what+" after it sent the response",
 		fmt.Sprintf("the client does not get %s: %s at %s sent the status code and the headers before; do this before the call of %s", late.what, name, c.At(first.at.Pos()), name),
 		[]report.Evidence{

@@ -8,6 +8,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -116,12 +117,21 @@ func checkPipeRead(c *inspect.Checker, fn *ssa.Function, p outputPipe) bool {
 					wait = other.call
 				}
 				if wait != nil {
-					reportPipeRead(c, fn, p, wait, x)
+					f := reportPipeRead(c, fn, p, wait, x)
+					after, _ := wait.(ssa.Instruction)
+					if other != nil && wait == other.call {
+						after = other.start
+					}
+					if f != nil && p.drainedBy(&x.Call, 0) && c.Follows(x, after, inspect.Never, nil) {
+						f.Confirm()
+					}
 					return true
 				}
 			case *ssa.Call:
 				if other != nil && engine.MayPrecede(other.start, x, p.made) && p.readsAll(x) {
-					reportPipeRead(c, fn, p, other.call, x)
+					if f := reportPipeRead(c, fn, p, other.call, x); f != nil && c.Follows(other.start, x, inspect.Never, nil) {
+						f.Confirm()
+					}
 					return true
 				}
 			}
@@ -228,7 +238,7 @@ func (p *outputPipe) drainedBy(call *ssa.CallCommon, depth int) bool {
 	})
 }
 
-// readsAll reports whether a call reads the pipe to its end, or is the condition of a loop
+// readsAll reports whether a call reads the pipe to its end and keeps the data, or is the condition of a loop
 // that does so.
 func (p *outputPipe) readsAll(call *ssa.Call) bool {
 	callee := engine.CalleeOf(&call.Call)
@@ -237,13 +247,19 @@ func (p *outputPipe) readsAll(call *ssa.Call) bool {
 	}
 	switch callee.FullName() {
 	case "io.Copy":
-		return p.values[call.Call.Args[1]]
+		return p.values[call.Call.Args[1]] && !isDiscard(call.Call.Args[0])
 	case "io.ReadAll", "io/ioutil.ReadAll":
-		return p.values[call.Call.Args[0]]
+		return p.values[call.Call.Args[0]] && isRead(inspect.Acquired(call).Value)
 	case "(*bufio.Scanner).Scan":
-		return p.values[call.Call.Args[0]] && isOnlyExit(call.Block())
+		return p.values[call.Call.Args[0]] && isOnlyExit(call.Block()) && slices.ContainsFunc(*call.Call.Args[0].Referrers(), givesLine)
 	}
 	return false
+}
+
+// givesLine reports whether instr gets the line of a bufio.Scanner.
+func givesLine(instr ssa.Instruction) bool {
+	call, ok := instr.(*ssa.Call)
+	return ok && engine.FuncIs(engine.CalleeOf(&call.Call), "(*bufio.Scanner).Text", "(*bufio.Scanner).Bytes")
 }
 
 // isOnlyExit reports whether b is in a loop, and the innermost loop with b ends only in b.
@@ -317,13 +333,13 @@ func stopsAnyProcess(fn *ssa.Function) bool {
 
 // reportPipeRead reports a wait for a command. reader is the go statement of the goroutine
 // that reads the output, or a call of fn that reads it.
-func reportPipeRead(c *inspect.Checker, fn *ssa.Function, p outputPipe, wait ssa.CallInstruction, reader ssa.Instruction) {
+func reportPipeRead(c *inspect.Checker, fn *ssa.Function, p outputPipe, wait ssa.CallInstruction, reader ssa.Instruction) *claim.Finding {
 	pipe, name := engine.CalleeOf(&p.made.Call).Name(), engine.CalleeOf(wait.Common()).Name()
 	who, first, label := "the goroutine that starts at "+c.At(reader.Pos()), "wait for the goroutine", "this goroutine reads the output"
 	if _, ok := reader.(*ssa.Call); ok {
 		who, first, label = "the function that reads it at "+c.At(reader.Pos()), "read all the output", "the function reads the output here"
 	}
-	c.Emit(fn, report.RuleWaitBeforeRead, wait.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+	return c.Emit(fn, report.RuleWaitBeforeRead, wait.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the function waits for a command before it has all the output",
 		fmt.Sprintf("%s closes the pipe of %s when the command ends, but %s possibly did not read all the output yet; %s before the call of %s",
 			name, pipe, who, first, name),

@@ -267,6 +267,16 @@ func (c *Checker) CalledOutside(fn *ssa.Function) bool {
 	return recv == nil || isExportedType(recv.Type())
 }
 
+// Follows reports whether a run of the function surely gets to the instruction first, and from there to the instruction second. It runs no
+// instruction for which stop is true, and takes no step for which blocked is true. blocked can be nil.
+func (c *Checker) Follows(first, second ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) bool {
+	if doubt, found := c.Outcomes().DoubtAt(first); !found || doubt != "" {
+		return false
+	}
+	open, found := c.Outcomes().WayPast(first, second, stop, blocked)
+	return found && open == nil
+}
+
 // isImportable reports whether other modules can import the package. If they cannot, all callers of an exported function are in this module, and
 // possibly none of them gives a value that makes the defect occur.
 func (c *Checker) isImportable() bool {
