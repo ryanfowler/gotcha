@@ -2516,7 +2516,12 @@ not control the server, so the value can be missing at each request. The finding
 vault client give nil without an error in this case. A call of them with a constant path gets no proof, because each server has some paths,
 such as `sys/mounts`.
 
-RESULT
+Of the 39 findings of this rule in the 350 projects, 3 are now `proven`. All 3 are real, and they read a path of a Vault server. No wrong finding
+is `proven`. The 2 findings of go-bitbucket stay `likely`: they use the status 204, but gotcha is not sure that a function before the request
+returns.
+
+The module with the functions decides if a nil result has such a reason. It asks for a way to the return statement only if it found a reason
+before. An earlier version asked for each function that gives nil without an error, and its search in the encoder of go-yaml did not end.
 
 A database is different. The program usually controls its entries, so an entry that an earlier call found is missing only if some code deletes
 it at the same time. A proof thus needs a delete that gotcha can see: a constant SQL text with `DELETE` of the same table, or a call of a
