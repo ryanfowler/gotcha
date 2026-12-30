@@ -19,8 +19,8 @@ const maxLiterals = 16
 //	if !found { // only if walk does not always call the literal
 //
 // It is Impossible if a literal surely assigns the variable before, and Unclear if a literal possibly does. It is Possible if no literal does
-// this, or if the search does not know the values of the variable. replaces reports whether the value v, which the code assigns in the block
-// b, is surely not the necessary one.
+// this, or if the search does not know the values of the variable. It is also Unclear if a function that gets the address surely replaces the
+// value, see pointerSearch. replaces reports whether the value v, which the code assigns in the block b, is surely not the necessary one.
 func startAt(load *ssa.UnOp, replaces func(v ssa.Value, b *ssa.BasicBlock) bool) Possibility {
 	variable, _ := engine.Variable(load.X)
 	made, ok := variable.(*ssa.Alloc)
@@ -29,6 +29,9 @@ func startAt(load *ssa.UnOp, replaces func(v ssa.Value, b *ssa.BasicBlock) bool)
 	}
 	literals, known := assigners(made, replaces)
 	if !known {
+		if s := (pointerSearch{replaces, make(map[*ssa.Parameter]bool)}); load.Parent() == made.Parent() && s.replacedAt(made, made, load) {
+			return Unclear
+		}
 		return Possible
 	}
 	can := Possible
@@ -99,6 +102,61 @@ func assigners(variable ssa.Value, replaces func(v ssa.Value, b *ssa.BasicBlock)
 		}
 	}
 	return literals, true
+}
+
+// pointerSearch looks for functions that replace the value of a variable whose address they get:
+//
+//	set(&found) // func set(p *bool) { *p = true }
+//
+// It has one answer for each parameter, so the number of the ways through the calls does not count.
+type pointerSearch struct {
+	replaces func(v ssa.Value, b *ssa.BasicBlock) bool // see startAt
+	always   map[*ssa.Parameter]bool                   // the function surely replaces the value
+}
+
+// replacedAt reports whether each run from start to end last gives the variable at addr a value that replaces the necessary one. The answer is
+// false if the search does not know a use of the address, as in rows.Scan(&found): each value is then possible.
+func (s pointerSearch) replacedAt(addr ssa.Value, start, end ssa.Instruction) bool {
+	engine.Work(end.Parent(), 1)
+	var replacing []ssa.Instruction
+	others := []ssa.Instruction{start}
+	for _, ref := range *addr.Referrers() {
+		replaced := false
+		switch x := ref.(type) {
+		case *ssa.UnOp, *ssa.DebugRef:
+			continue
+		case *ssa.Store:
+			if x.Addr != addr {
+				return false
+			}
+			replaced = s.replaces(x.Val, x.Block())
+		case *ssa.Call:
+			callee := x.Call.StaticCallee()
+			if callee == nil || len(callee.Blocks) == 0 {
+				return false
+			}
+			replaced = s.alwaysReplaces(callee.Params[slices.Index(x.Call.Args, addr)])
+		default:
+			return false
+		}
+		if replaced {
+			replacing = append(replacing, ref)
+		} else {
+			others = append(others, ref)
+		}
+	}
+	stop := func(instr ssa.Instruction) bool { return slices.Contains(replacing, instr) }
+	return len(replacing) > 0 && every(others, func(from ssa.Instruction) bool { return stop(from) || !engine.Reaches(from, end, stop, nil) })
+}
+
+func (s pointerSearch) alwaysReplaces(p *ssa.Parameter) bool {
+	always, ok := s.always[p]
+	if fn := p.Parent(); !ok {
+		s.always[p] = false // for a function that calls itself
+		always = fn.Recover == nil && every(returnsOf(fn), func(ret *ssa.Return) bool { return s.replacedAt(p, fn.Blocks[0].Instrs[0], ret) })
+		s.always[p] = always
+	}
+	return always
 }
 
 // surelyRuns reports whether use calls the literal, or a function that surely calls it. A function that recovers from a panic possibly

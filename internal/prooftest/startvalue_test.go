@@ -47,6 +47,25 @@ func safe(f func()) {
 
 var used sync.Once
 
+func setTrue(p *bool) { *p = true }
+
+func setFalse(p *bool) { *p = false }
+
+func setAgain(p *bool) { setTrue(p) }
+
+func setLong(p *bool, name string) {
+	if len(name) < 10 {
+		return
+	}
+	*p = true
+}
+
+func setError(p *error) { *p = errRefused }
+
+type mark bool
+
+func (m *mark) set() { *m = true }
+
 // Set shows that other code gives the variable its value.
 func Set(other bool) { isOther = other }
 `}
@@ -173,6 +192,46 @@ var startValueCases = []pathCase{
 	if _, result = os.Stat(name); result != nil {
 		return result
 	}`, "len(name) < 0"),
+	// A function that gets the address surely changes the value before the condition.
+	startCase("pointerset", "", `found := false
+	setTrue(&found)`, "!found"),
+	startCase("pointernested", "", `var found bool
+	setAgain(&found)`, "!found"),
+	startCase("pointererror", "", `var err error
+	setError(&err)`, "err == nil"),
+	startCase("pointermethod", "", `var found mark
+	found.set()`, "!found"),
+	startCase("pointerboth", "", `var found bool
+	if isOther {
+		setTrue(&found)
+	} else {
+		setAgain(&found)
+	}`, "!found"),
+	startCase("pointerloop", "", `found := false
+	for i := 0; ; i++ {
+		found = false
+		setTrue(&found)
+		if i == 1 {
+			break
+		}
+	}`, "!found"),
+	// It does not, or the variable gets the value again, or other code possibly gives it each value.
+	startCase("pointerlong", "file", `var found bool
+	setLong(&found, name)`, "!found"),
+	startCase("pointercondition", "file", `var found bool
+	if isOther {
+		setTrue(&found)
+	}`, "!found"),
+	startCase("pointerfalse", "file", `var found bool
+	setTrue(&found)
+	setFalse(&found)`, "!found"),
+	startCase("pointerassign", "file", `var found bool
+	setTrue(&found)
+	found = false`, "!found"),
+	startCase("pointerdefer", "file", `var found bool
+	defer setTrue(&found)`, "!found"),
+	startCase("pointerscan", "file", `var found bool
+	fmt.Sscan("false", &found)`, "!found"),
 }
 
 // TestStartValue checks the findings that need the value of a variable from before a function literal that assigns it.
