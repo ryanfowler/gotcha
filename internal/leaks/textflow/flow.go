@@ -7,6 +7,7 @@
 package textflow
 
 import (
+	"fmt"
 	"go/types"
 	"reflect"
 	"slices"
@@ -132,7 +133,14 @@ func (f *Flow) update(fn *ssa.Function) (changed bool) {
 		switch x := instr.(type) {
 		case *ssa.Return:
 			for i, result := range x.Results {
-				for _, path := range textsIn(object.Signature().Results().At(i).Type()) {
+				paths := textsIn(object.Signature().Results().At(i).Type())
+				if length, exact := lengthOf(result, make(map[*ssa.Phi]int64)); exact && length < maxFields && slices.Equal(paths, []Path{elementPath}) {
+					paths = nil
+					for i := range length {
+						paths = append(paths, Path(fmt.Sprintf("[%d]/", i)))
+					}
+				}
+				for _, path := range paths {
 					changed = f.addResults(fact, x, i, result, path) || changed
 				}
 			}
@@ -183,11 +191,18 @@ func (f *Flow) addResults(fact *facts.TextFlow, ret *ssa.Return, i int, result s
 		} else if from.At = origin.at; from.At == "" {
 			from.At = inspect.ShortPosition(f.pass.Fset.Position(origin.Pos()))
 		}
-		if !slices.ContainsFunc(fact.Results, func(known facts.TextResult) bool {
-			return known.Result == from.Result && known.Path == from.Path && known.Param == from.Param && known.ParamPath == from.ParamPath && known.Whole == from.Whole
-		}) && origin.IsFree() {
+		i := slices.IndexFunc(fact.Results, func(known facts.TextResult) bool {
+			known.At = from.At
+			return known == from
+		})
+		// The fact has the first of the places that read the request, so that it does not depend on the order of the search.
+		if i >= 0 && fact.Results[i].At <= from.At || !origin.IsFree() {
+			continue
+		}
+		if changed = true; i < 0 {
 			fact.Results = append(fact.Results, from)
-			changed = true
+		} else {
+			fact.Results[i].At = from.At
 		}
 	}
 	return changed

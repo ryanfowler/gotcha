@@ -62,7 +62,7 @@ func (o Origin) String() string {
 		return "the text that " + engine.CalleeOf(&call.Call).Name() + " gives"
 	case o.isRequest():
 		return "the text in " + name + " of the request"
-	case name == "" || name == "[]" || name == "key":
+	case o.lastField() == "":
 		return "a text of the request"
 	}
 	return "the field " + o.lastField() + " of the request"
@@ -71,14 +71,12 @@ func (o Origin) String() string {
 // lastField returns the name of the inner field in the path.
 func (o Origin) lastField() (name string) {
 	for part := range strings.SplitSeq(string(o.path), "/") {
-		if part != "" && textKey(part) {
+		if part != "" && part[0] != '[' && part != "key" && part != "text" {
 			name = part
 		}
 	}
 	return name
 }
-
-func textKey(part string) bool { return part != "[]" && part != "key" && part != "text" }
 
 // Path returns the place of the text in the source.
 func (o Origin) Path() Path { return o.path }
@@ -98,44 +96,9 @@ type step struct {
 	instr ssa.Instruction
 	to    *ssa.BasicBlock // the next block, if instr is the end of a block and the way needs this block, or nil
 	avoid bool            // the way needs a run without instr after the step before it, because instr replaces the text
-	part  int             // the index of the element that instr selects from a list, or -1
+	part  Path            // the place of the text in the result, if instr is a call
 	joins bool            // the step possibly adds other text
 	next  *step
-}
-
-// A Path selects a text in a value: the names of fields, and [] for an element or key for a key, each with a slash
-// after it. A pointer has the path of its variable.
-type Path string
-
-const (
-	elementPath Path = "[]/"
-	keyPath     Path = "key/"
-	builtPath   Path = "text/" // the text in a strings.Builder or a bytes.Buffer
-)
-
-// within returns the rest of path after first. ok is false if path does not start with first.
-func (path Path) within(first Path) (rest Path, ok bool) {
-	after, ok := strings.CutPrefix(string(path), string(first))
-	return Path(after), ok
-}
-
-// overlaps reports whether one of the two places contains the other one.
-func (path Path) overlaps(other Path) bool {
-	return strings.HasPrefix(string(path), string(other)) || strings.HasPrefix(string(other), string(path))
-}
-
-// isTooLong reports whether path is longer than those that a search follows. A list whose elements have a pointer to the next element
-// has paths without an end.
-func (path Path) isTooLong() bool { return strings.Count(string(path), "/") > maxPath }
-
-func fieldPath(t types.Type, i int) Path {
-	if pointer, ok := t.Underlying().(*types.Pointer); ok {
-		t = pointer.Elem()
-	}
-	if object, ok := t.Underlying().(*types.Struct); ok {
-		return Path(object.Field(i).Name()) + "/"
-	}
-	return "?/"
 }
 
 var (
@@ -162,6 +125,7 @@ var (
 	// readsBuilt matches the methods that return the text in a builder, and writesBuilt those that add a text to it.
 	readsBuilt  = engine.NewFuncSet(map[string]string{"(*strings.Builder) (*bytes.Buffer)": "String Bytes"})
 	writesBuilt = engine.NewFuncSet(map[string]string{"(*strings.Builder) (*bytes.Buffer)": "WriteString Write"})
+	clearsBuilt = engine.NewFuncSet(map[string]string{"(*strings.Builder) (*bytes.Buffer)": "Reset"})
 	printsTo    = engine.NewFuncSet(map[string]string{"fmt": "Fprintf Fprint Fprintln", "io": "WriteString"})
 	// givesTexts matches the functions that give a list with texts of a request, and givesRequest those that give the request.
 	givesTexts   = engine.NewFuncSet(map[string]string{"(*github.com/gin-gonic/gin.Context)": "QueryArray PostFormArray GetQueryArray GetPostFormArray"})
@@ -169,9 +133,6 @@ var (
 	// testsPart matches the functions that examine only a part of a text. A client can select the other parts.
 	testsPart = engine.NewFuncSet(map[string]string{"strings": "HasPrefix HasSuffix"})
 )
-
-// maxPath is the number of parts of a path.
-const maxPath = 5
 
 // maxValues is the number of values that one search examines.
 const maxValues = 500
@@ -191,9 +152,13 @@ type visit struct {
 // OriginsOf returns the origins of the text at path in v, which the instruction at uses. The code possibly examines them;
 // see [Origin.IsFree].
 func (f *Flow) OriginsOf(v ssa.Value, path Path, at ssa.Instruction) []Origin {
+	return f.search(v, path, at).origins
+}
+
+func (f *Flow) search(v ssa.Value, path Path, at ssa.Instruction) search {
 	s := search{flow: f, seen: make(map[visit]bool)}
-	s.follow(v, path, at, &step{instr: at, part: -1})
-	return s.origins
+	s.follow(v, path, at, &step{instr: at})
+	return s
 }
 
 func (s *search) add(source ssa.Value, path Path, at string, steps *step) {
@@ -204,31 +169,31 @@ func (s *search) add(source ssa.Value, path Path, at string, steps *step) {
 // steps are those from v to the end of the way.
 func (s *search) follow(v ssa.Value, path Path, at ssa.Instruction, steps *step) {
 	place := visit{v, path}
-	if v == nil || s.seen[place] || len(s.seen) == maxValues || path.isTooLong() {
+	if v == nil || path == nowhere || s.seen[place] || len(s.seen) == maxValues || path.isTooLong() {
 		return
 	}
 	s.seen[place] = true
 	engine.Work(v.Parent(), 1)
 	if instr, ok := v.(ssa.Instruction); ok {
-		steps = &step{instr: instr, part: -1, next: steps}
+		steps = &step{instr: instr, next: steps}
 	}
 	if isRequestPart(v, path) {
 		s.add(v, path, "", steps)
 		return
 	}
+	if start := startOf(v); start != nil {
+		var ok bool
+		if steps, ok = s.written(v, path, start, at, steps); !ok {
+			return
+		}
+	}
 	switch x := v.(type) {
 	case *ssa.Parameter:
-		s.variable(x, path, at, steps)
-	case *ssa.Alloc:
-		s.variable(x, path, at, steps)
-	case *ssa.MakeSlice:
-		s.variable(x, path, nil, steps)
-	case *ssa.MakeMap:
-		s.variable(x, path, nil, steps)
+		s.add(x, path, "", steps)
 	case *ssa.FreeVar:
 		if bound, ok := engine.CapturedValue(x); ok {
 			if closure := engine.ClosureOf(x.Parent()); closure != nil {
-				steps = &step{instr: closure, part: -1, next: steps}
+				steps = &step{instr: closure, next: steps}
 			}
 			s.follow(bound, path, nil, steps)
 		}
@@ -248,7 +213,7 @@ func (s *search) follow(v ssa.Value, path Path, at ssa.Instruction, steps *step)
 		s.element(x.X, x.Index, path, x, steps)
 	case *ssa.Slice:
 		if !isCounter(x.Low) && !isCounter(x.High) {
-			s.follow(x.X, path, at, steps)
+			s.follow(x.X, path.inPartOf(x.Low), at, steps)
 		}
 	case *ssa.Phi:
 		if changesInLoop(x) {
@@ -256,7 +221,7 @@ func (s *search) follow(v ssa.Value, path Path, at ssa.Instruction, steps *step)
 		}
 		for i, edge := range x.Edges {
 			pred := x.Block().Preds[i]
-			s.follow(edge, path, at, &step{instr: pred.Instrs[len(pred.Instrs)-1], to: x.Block(), part: -1, next: steps})
+			s.follow(edge, path, at, &step{instr: pred.Instrs[len(pred.Instrs)-1], to: x.Block(), next: steps})
 		}
 	case *ssa.Convert:
 		if holdsText(x.X.Type()) {
@@ -313,17 +278,14 @@ func (s *search) element(list, index ssa.Value, path Path, at ssa.Instruction, s
 	if inspect.IsString(list.Type()) {
 		return // a byte
 	}
-	if number, ok := inspect.IntConst(index); ok {
-		steps.part = int(number)
-	}
-	s.follow(list, elementPath+path, at, steps)
+	s.follow(list, elementAt(index)+path, at, steps)
 }
 
 // result continues at one of the results of a call or of a different instruction.
 func (s *search) result(x *ssa.Extract, path Path, at ssa.Instruction, steps *step) {
 	switch tuple := x.Tuple.(type) {
 	case *ssa.Call:
-		s.call(tuple, x.Index, path, &step{instr: tuple, part: -1, next: steps})
+		s.call(tuple, x.Index, path, &step{instr: tuple, next: steps})
 	case *ssa.Next:
 		loop, ok := tuple.Iter.(*ssa.Range)
 		switch {
@@ -350,11 +312,12 @@ func (s *search) call(call *ssa.Call, result int, path Path, steps *step) {
 		s.add(call, path, "", steps)
 		return
 	}
+	steps.part = path
 	args := call.Call.Args
 	if inspect.IsBuiltin(&call.Call, "append") {
-		for _, list := range args {
-			s.follow(list, path, call, steps)
-		}
+		inList, inAdded := path.inAppend(args[0])
+		s.follow(args[0], inList, call, steps)
+		s.follow(args[1], inAdded, call, steps)
 		return
 	}
 	callee := engine.CalleeOf(&call.Call)
@@ -368,7 +331,7 @@ func (s *search) call(call *ssa.Call, result int, path Path, steps *step) {
 		steps.joins = true
 		s.printed(call, inspect.ArgsOf(&call.Call), steps)
 	case splitsText.HasFunc(callee):
-		if path == elementPath && !strings.ContainsAny(inspect.ConstantKey(call), quotes) {
+		if path.is(elementPath) && !strings.ContainsAny(inspect.ConstantKey(call), quotes) {
 			s.follow(args[0], "", call, steps)
 		}
 	case engine.FuncIs(callee, "strings.Join"):
@@ -390,7 +353,7 @@ func (s *search) call(call *ssa.Call, result int, path Path, steps *step) {
 			if !ok || from.Result != result {
 				continue
 			}
-			steps := &step{instr: call, part: -1, joins: !from.Whole, next: steps}
+			steps := &step{instr: call, joins: !from.Whole, next: steps}
 			if from.Param == facts.FromRequest {
 				if takesTextAt(resultType(callee, result), path) {
 					s.add(call, path, from.At, steps)
@@ -448,11 +411,39 @@ type write struct {
 	other bool      // other code possibly changes the text
 }
 
-// variable continues at the values that the text at path in variable can have when the instruction at reads it. at is nil if
-// the order is not known. variable is an address, or a slice or a map.
-func (s *search) variable(variable ssa.Value, path Path, at ssa.Instruction, steps *step) {
-	writes := s.flow.writesTo(variable, path, 0)
-	if at != nil && at.Parent() != variable.Parent() {
+// startOf returns the instruction after which the code can change the text in v without a new value for v, or nil. This is so for a
+// variable, for the object of a parameter, and for a list or a map.
+func startOf(v ssa.Value) ssa.Instruction {
+	switch x := v.(type) {
+	case *ssa.Parameter:
+		return x.Parent().Blocks[0].Instrs[0]
+	case *ssa.Alloc:
+		return x
+	case ssa.Instruction:
+		if isList(v.Type()) {
+			return x
+		}
+	}
+	return nil
+}
+
+func isList(t types.Type) bool {
+	switch t.Underlying().(type) {
+	case *types.Slice, *types.Map:
+		return true
+	}
+	return false
+}
+
+// written continues at the texts that the function writes to path in v before the instruction at reads it. at is nil if the order is
+// not known. v is an address, or a list or a map. written returns the steps for the text that is there at start. ok is false if at
+// never reads this text.
+func (s *search) written(v ssa.Value, path Path, start, at ssa.Instruction, steps *step) (first *step, ok bool) {
+	writes := s.flow.writesTo(v, path, 0)
+	if len(writes) == 0 {
+		return steps, true
+	}
+	if at != nil && at.Parent() != v.Parent() {
 		at = nil
 	}
 	replaces := func(from ssa.Instruction) func(ssa.Instruction) bool {
@@ -473,17 +464,10 @@ func (s *search) variable(variable ssa.Value, path Path, at ssa.Instruction, ste
 		}
 		for _, w := range writes {
 			if stops(w.instr) && inspect.CanFollow(from, w.instr) && inspect.CanFollow(w.instr, at) {
-				all = &step{instr: w.instr, avoid: true, part: -1, next: all}
+				all = &step{instr: w.instr, avoid: true, next: all}
 			}
 		}
 		return all, true
-	}
-	if param, ok := variable.(*ssa.Parameter); ok {
-		if first := param.Parent().Blocks[0].Instrs[0]; at == nil || !slices.ContainsFunc(writes, func(w write) bool { return w.instr == first }) {
-			if steps, ok := after(first); ok {
-				s.add(param, path, "", steps)
-			}
-		}
 	}
 	for _, w := range writes {
 		if w.other {
@@ -493,13 +477,22 @@ func (s *search) variable(variable ssa.Value, path Path, at ssa.Instruction, ste
 		if !ok {
 			continue
 		}
-		steps = &step{instr: w.instr, part: -1, next: steps}
-		if w.from != nil {
+		steps = &step{instr: w.instr, next: steps}
+		switch {
+		case w.from == nil:
+			if takesTextAt(v.Type(), path) {
+				s.add(v, path, "", steps)
+			}
+		case isList(w.from.Type()):
+			s.follow(w.from, w.path, nil, steps) // the code can change the elements after the write
+		default:
 			s.follow(w.from, w.path, w.instr, steps)
-		} else if takesTextAt(variable.Type(), path) {
-			s.add(variable, path, "", steps)
 		}
 	}
+	if replaces(nil)(start) {
+		return steps, at == nil
+	}
+	return after(start)
 }
 
 // writesTo returns the instructions of the function that change the text at path in the variable with the given address.
@@ -518,39 +511,45 @@ func (f *Flow) writesTo(addr ssa.Value, path Path, depth int) (writes []write) {
 				writes = append(writes, f.writesTo(x, rest, depth+1)...)
 			}
 		case *ssa.IndexAddr:
-			if rest, ok := path.within(elementPath); ok && x.X == addr {
+			if rest, ok := path.within(elementAt(x.Index)); ok && x.X == addr {
 				for _, w := range f.writesTo(x, rest, depth+1) {
-					w.all = false // the element can be a different one
+					w.all = w.all && path.isAt(x.Index)
 					writes = append(writes, w)
 				}
 			}
 		case *ssa.MapUpdate:
 			if rest, ok := path.within(keyPath); ok && x.Map == addr {
 				writes = append(writes, write{instr: x, from: x.Key, path: rest})
-			} else if rest, ok := path.within(elementPath); ok && x.Map == addr {
-				writes = append(writes, write{instr: x, from: x.Value, path: rest})
+			} else if rest, ok := path.within(elementAt(x.Key)); ok && x.Map == addr {
+				writes = append(writes, write{instr: x, from: x.Value, path: rest, all: path.isAt(x.Key)})
+			}
+		case *ssa.UnOp:
+			if x.Op == token.MUL && isList(x.Type()) {
+				writes = append(writes, f.writesTo(x, path, depth+1)...)
 			}
 		case *ssa.MakeInterface:
 			for _, use := range *x.Referrers() {
 				if call, ok := use.(*ssa.Call); ok {
-					writes = append(writes, f.writesOf(call, x, addr, path)...)
+					writes = append(writes, f.writesOf(call, x, addr, path, depth)...)
 				}
 			}
 		case *ssa.Call:
-			writes = append(writes, f.writesOf(x, addr, addr, path)...)
+			writes = append(writes, f.writesOf(x, addr, addr, path, depth)...)
 		}
 	}
 	return writes
 }
 
 // writesOf returns the changes by call, which gets the address addr as arg.
-func (f *Flow) writesOf(call *ssa.Call, arg, addr ssa.Value, path Path) (writes []write) {
+func (f *Flow) writesOf(call *ssa.Call, arg, addr ssa.Value, path Path, depth int) (writes []write) {
 	callee := engine.CalleeOf(&call.Call)
 	if path == builtPath {
 		texts := call.Call.Args
 		switch {
 		case writesBuilt.HasFunc(callee):
 			return []write{{instr: call, from: texts[1]}}
+		case clearsBuilt.HasFunc(callee), engine.FuncIs(callee, "(*bytes.Buffer).Truncate") && isZero(texts[1]):
+			return []write{{instr: call, other: true}}
 		case printsTo.HasFunc(callee) && texts[0] == arg:
 			for _, text := range inspect.ArgsOf(&call.Call)[1:] {
 				if holdsText(text.Type()) && !printsItself(text.Type()) {
@@ -566,13 +565,23 @@ func (f *Flow) writesOf(call *ssa.Call, arg, addr ssa.Value, path Path) (writes 
 	if inspect.FillsFromRequest(call) || f.fills(call, arg) {
 		return []write{{instr: call}}
 	}
-	if callee == nil || callee.Pkg() == nil || !strings.Contains(callee.Pkg().Path(), ".") && callee.Pkg() != f.pass.Pkg || inspect.IsLogCall(call) {
+	if callee == nil || callee.Pkg() == nil || !strings.Contains(callee.Pkg().Path(), ".") && callee.Pkg() != f.pass.Pkg {
 		return nil // the standard library does not change a struct of the program without a decoder
 	}
-	if fn := call.Call.StaticCallee(); fn != nil && callee.Pkg() == f.pass.Pkg && len(fn.Blocks) > 0 && !storesInField(fn, path) {
+	if fn := call.Call.StaticCallee(); fn != nil && callee.Pkg() == f.pass.Pkg && len(fn.Blocks) > 0 {
+		param := fn.Params[slices.Index(call.Call.Args, arg)]
+		if path == "" && len(f.writesTo(param, "", depth+1)) == 0 || path != "" && !storesInField(fn, path) {
+			return nil
+		}
+	} else if inspect.IsLogCall(call) {
 		return nil
 	}
 	return []write{{instr: call, other: true}}
+}
+
+func isZero(v ssa.Value) bool {
+	number, ok := inspect.IntConst(v)
+	return ok && number == 0
 }
 
 // fills reports whether the callee of call fills arg from a request.
@@ -607,7 +616,7 @@ func isRequestPart(v ssa.Value, path Path) bool {
 	first, rest, _ := strings.Cut(string(path), "/")
 	switch first {
 	case "Form", "PostForm", "Header":
-		return Path(rest) == keyPath || Path(rest) == elementPath+elementPath
+		return Path(rest) == keyPath || Path(rest).is(elementPath+elementPath)
 	case "URL":
 		return rest == "Path/" || rest == "RawQuery/" || rest == "RawPath/"
 	case "RequestURI":
@@ -652,9 +661,9 @@ func givesClientText(call *ssa.Call, result int, path Path) bool {
 	case path == "":
 		return GivesText.HasFunc(callee) && !inspect.ReadsParsedText(call) || inspect.GivesBody(call) || inspect.ReadsBody(call) ||
 			engine.FuncIs(callee, "(net/http.Header).Get") && partOfRequest(call.Call.Args[0], "Header")
-	case path == elementPath:
+	case path.is(elementPath):
 		return givesTexts.HasFunc(callee) || engine.FuncIs(callee, "(net/http.Header).Values") && partOfRequest(call.Call.Args[0], "Header")
-	case path == keyPath || path == elementPath+elementPath:
+	case path == keyPath || path.is(elementPath+elementPath):
 		return engine.FuncIs(callee, "(*net/url.URL).Query") && partOfRequest(call.Call.Args[0], "URL")
 	}
 	return path == "Value/" && engine.FuncIs(callee, "(*net/http.Request).Cookie")

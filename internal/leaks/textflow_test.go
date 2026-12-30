@@ -848,3 +848,325 @@ func GoodUser(w http.ResponseWriter, r *http.Request) {
 }
 `)
 }
+
+// TestElementsInSQL has lists and maps with a text of a request at only one of the constant indexes and keys.
+func TestElementsInSQL(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleRequestInSQL, `package p
+
+import (
+	"bytes"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"regexp"
+	"strings"
+)
+
+var db *sql.DB
+var word = regexp.MustCompile("^[a-z]+$")
+
+func q(col string, args ...any) { db.Query("SELECT "+col+" FROM t WHERE v = ?", args...) }
+
+func GoodOtherKey(w http.ResponseWriter, r *http.Request) {
+	m := map[string]string{}
+	m["safe"] = "id"
+	m["unsafe"] = r.FormValue("v")
+	db.Query("SELECT "+m["safe"]+" FROM t WHERE v = ?", m["unsafe"])
+}
+func GoodSecondStore(w http.ResponseWriter, r *http.Request) {
+	m := map[string]string{"col": r.FormValue("col")}
+	m["col"] = "id"
+	db.Query("SELECT " + m["col"] + " FROM t")
+}
+func column(m map[string]string) string { return m["col"] }
+func GoodHelper(w http.ResponseWriter, r *http.Request) {
+	m := map[string]string{"col": r.FormValue("col")}
+	m["col"] = "id"
+	db.Query("SELECT " + column(m) + " FROM t")
+}
+func GoodHelperOtherKey(w http.ResponseWriter, r *http.Request) {
+	db.Query("SELECT " + column(map[string]string{"col": "id", "v": r.FormValue("v")}) + " FROM t")
+}
+func byColumn(m map[string]string) { db.Query("SELECT "+m["col"]+" FROM t WHERE v = ?", m["v"]) }
+func GoodSinkOtherKey(w http.ResponseWriter, r *http.Request) {
+	byColumn(map[string]string{"col": "id", "v": r.FormValue("v")})
+}
+func GoodSlashInKey(w http.ResponseWriter, r *http.Request) {
+	m := map[string]string{"a/b": "id", "a/c": r.FormValue("v")}
+	db.Query("SELECT " + m["a/b"])
+}
+func GoodIndex(w http.ResponseWriter, r *http.Request) {
+	s := []string{"id", r.FormValue("v")}
+	db.Query("SELECT "+s[0]+" FROM t WHERE v = ?", s[1])
+}
+func GoodArray(w http.ResponseWriter, r *http.Request) {
+	s := [2]string{"id", r.FormValue("v")}
+	db.Query("SELECT "+s[0]+" FROM t WHERE v = ?", s[1])
+}
+func GoodIndexStore(w http.ResponseWriter, r *http.Request) {
+	s := []string{r.FormValue("v")}
+	s[0] = "id"
+	db.Query("SELECT " + s[0] + " FROM t")
+}
+func GoodIndexOfSplit(w http.ResponseWriter, r *http.Request) {
+	s := strings.Split(r.FormValue("v"), ",")
+	s[0] = "id"
+	db.Query("SELECT " + s[0] + " FROM t")
+}
+func first(s []string) string { return s[0] }
+func GoodFirst(w http.ResponseWriter, r *http.Request) {
+	db.Query("SELECT " + first([]string{"id", r.FormValue("v")}) + " FROM t")
+}
+func pair(r *http.Request) []string { return []string{"id", r.FormValue("v")} }
+func GoodPair(w http.ResponseWriter, r *http.Request) { db.Query("SELECT " + pair(r)[0]) }
+func GoodPart(w http.ResponseWriter, r *http.Request) {
+	s := []string{r.FormValue("v"), "id", "name"}
+	s = s[1:]
+	db.Query("SELECT " + s[0])
+}
+func GoodAppend(w http.ResponseWriter, r *http.Request) {
+	s := append([]string{"id"}, r.FormValue("v"))
+	db.Query("SELECT " + s[0])
+	s = append(s, "name")
+	db.Query("SELECT " + s[2])
+}
+func GoodAppendInLoop(w http.ResponseWriter, r *http.Request) {
+	s := []string{"id"}
+	for _, v := range r.URL.Query()["v"] {
+		s = append(s, v)
+	}
+	db.Query("SELECT " + s[0])
+}
+func GoodFieldKey(w http.ResponseWriter, r *http.Request) {
+	var b struct{ Filters map[string]string }
+	if json.NewDecoder(r.Body).Decode(&b) != nil {
+		return
+	}
+	b.Filters["col"] = "id"
+	db.Query("SELECT " + b.Filters["col"])
+}
+
+func BadKey(w http.ResponseWriter, r *http.Request) {
+	m := map[string]string{"safe": "id", "unsafe": r.FormValue("v")}
+	db.Query("SELECT " + m["unsafe"]) // want "the statement contains the text that FormValue gives"
+}
+func BadUnknownKey(w http.ResponseWriter, r *http.Request, key string) {
+	m := map[string]string{"safe": "id", "unsafe": r.FormValue("v")}
+	db.Query("SELECT " + m[key]) // want "the statement contains the text that FormValue gives"
+}
+func BadUnknownStore(w http.ResponseWriter, r *http.Request, key string) {
+	m := map[string]string{"col": r.FormValue("col")}
+	m[key] = "id"
+	db.Query("SELECT " + m["col"]) // want "the statement contains the text that FormValue gives"
+}
+func fill(m map[string]string, key string) {
+	m[key] = "id"
+	db.Query("SELECT " + m["col"])
+}
+func BadFill(w http.ResponseWriter, r *http.Request) {
+	fill(map[string]string{"col": r.FormValue("col")}, "id") // want "fill puts the text that FormValue gives into the statement"
+}
+func BadHelperKey(w http.ResponseWriter, r *http.Request) {
+	db.Query("SELECT " + column(map[string]string{"col": r.FormValue("v")})) // want "the statement contains the text that FormValue gives"
+}
+func BadSinkKey(w http.ResponseWriter, r *http.Request) {
+	byColumn(map[string]string{"col": r.FormValue("col"), "v": "1"}) // want "byColumn puts the text that FormValue gives into the statement"
+}
+func BadBodyKey(w http.ResponseWriter, r *http.Request) {
+	var b map[string]string
+	if json.NewDecoder(r.Body).Decode(&b) != nil {
+		return
+	}
+	if !word.MatchString(b["name"]) {
+		return
+	}
+	db.Query("SELECT '" + b["mail"] + "'") // want "the statement contains a text of the request"
+}
+func GoodBodyKey(w http.ResponseWriter, r *http.Request) {
+	var b map[string]string
+	if json.NewDecoder(r.Body).Decode(&b) != nil {
+		return
+	}
+	if !word.MatchString(b["mail"]) {
+		return
+	}
+	db.Query("SELECT '" + b["mail"] + "'")
+}
+func BadIndex(w http.ResponseWriter, r *http.Request) {
+	s := []string{"id", r.FormValue("v")}
+	db.Query("SELECT " + s[1]) // want "the statement contains the text that FormValue gives"
+}
+func BadIndexStore(w http.ResponseWriter, r *http.Request) {
+	s := make([]string, 2)
+	s[0] = "id"
+	s[1] = r.FormValue("v")
+	db.Query("SELECT " + strings.Join(s, ",")) // want "the statement contains the text that FormValue gives"
+}
+func BadPair(w http.ResponseWriter, r *http.Request) { db.Query("SELECT " + pair(r)[1]) } // want "the statement contains the text of the request that pair reads"
+func BadPairs(w http.ResponseWriter, r *http.Request) {
+	db.Query("SELECT " + strings.Join(pair(r), ",")) // want "the statement contains the text of the request that pair reads"
+}
+func BadPart(w http.ResponseWriter, r *http.Request) {
+	s := []string{"id", "name", r.FormValue("v")}
+	db.Query("SELECT " + s[1:][1]) // want "the statement contains the text that FormValue gives"
+}
+func BadAppend(w http.ResponseWriter, r *http.Request) {
+	s := append([]string{"id"}, "name", r.FormValue("v"))
+	db.Query("SELECT " + s[2]) // want "the statement contains the text that FormValue gives"
+}
+func BadAppendInLoop(w http.ResponseWriter, r *http.Request) {
+	var s []string
+	for _, v := range r.URL.Query()["v"] {
+		s = append(s, v)
+	}
+	db.Query("SELECT " + s[0]) // want "the statement contains the text that Query gives"
+}
+func BadLaterStore(w http.ResponseWriter, r *http.Request) {
+	m := map[string]string{"col": r.FormValue("col")}
+	db.Query("SELECT " + m["col"]) // want "the statement contains the text that FormValue gives"
+	m["col"] = "id"
+}
+func BadSplitPart(w http.ResponseWriter, r *http.Request) {
+	s := strings.Split(r.FormValue("v"), ":")
+	if len(s) != 2 || s[0] != "name" {
+		return
+	}
+	db.Query("SELECT '" + s[1] + "'") // want "the statement contains the text that FormValue gives"
+}
+func GoodSplitPart(w http.ResponseWriter, r *http.Request) {
+	s := strings.Split(r.FormValue("v"), ":")
+	if len(s) != 2 || !word.MatchString(s[1]) {
+		return
+	}
+	db.Query("SELECT '" + s[1] + "'")
+}
+
+func GoodReset(w http.ResponseWriter, r *http.Request) {
+	var b strings.Builder
+	b.WriteString(r.FormValue("v"))
+	w.Write([]byte(b.String()))
+	b.Reset()
+	b.WriteString("SELECT 1")
+	db.Query("" + b.String())
+}
+func GoodBufferReset(w http.ResponseWriter, r *http.Request) {
+	b := new(bytes.Buffer)
+	b.WriteString(r.FormValue("v"))
+	b.Reset()
+	db.Query("SELECT 1" + b.String())
+}
+func GoodTruncate(w http.ResponseWriter, r *http.Request) {
+	var b bytes.Buffer
+	b.WriteString(r.FormValue("v"))
+	b.Truncate(0)
+	db.Query("SELECT 1" + b.String())
+}
+func BadTruncate(w http.ResponseWriter, r *http.Request) {
+	var b bytes.Buffer
+	b.WriteString(r.FormValue("v"))
+	b.WriteString(",")
+	b.Truncate(b.Len() - 1)
+	db.Query("SELECT " + b.String()) // want "the statement contains the text that FormValue gives"
+}
+func BadReset(w http.ResponseWriter, r *http.Request) {
+	var b strings.Builder
+	b.Reset()
+	b.WriteString(r.FormValue("v"))
+	db.Query("SELECT " + b.String()) // want "the statement contains the text that FormValue gives"
+	b.Reset()
+}
+
+func logReset(s *string) { *s = "id" }
+func GoodLogReset(w http.ResponseWriter, r *http.Request) {
+	s := r.FormValue("v")
+	logReset(&s)
+	db.Query("SELECT " + s)
+}
+
+type input struct{ Name string }
+
+func (i *input) logReset() { i.Name = "id" }
+func (i *input) set(s string) { i.Name = s }
+func GoodLogMethod(w http.ResponseWriter, r *http.Request) {
+	i := input{r.FormValue("v")}
+	i.logReset()
+	db.Query("SELECT " + i.Name)
+}
+func show(s *string) { println(*s) }
+func BadShow(w http.ResponseWriter, r *http.Request) {
+	s := r.FormValue("v")
+	show(&s)
+	db.Query("SELECT " + s) // want "the statement contains the text that FormValue gives"
+}
+
+func check(s string) error {
+	if !word.MatchString(s) {
+		return errors.New("bad")
+	}
+	return nil
+}
+func BadOtherName(w http.ResponseWriter, r *http.Request, k1, k2 string) {
+	if check(r.FormValue(k1)) != nil || check(r.FormValue("a long name of a column")) != nil {
+		return
+	}
+	db.Query("SELECT " + r.FormValue("a long name of a table")) // want "the statement contains the text that FormValue gives"
+	db.Query("SELECT " + r.FormValue(k2)) // want "the statement contains the text that FormValue gives"
+}
+func BadOtherRequest(r1, r2 *http.Request) {
+	if check(r1.FormValue("col")) != nil {
+		return
+	}
+	db.Query("SELECT " + r2.FormValue("col")) // want "the statement contains the text that FormValue gives"
+}
+func GoodSameName(w http.ResponseWriter, r *http.Request, k string) {
+	if check(r.FormValue(k)) != nil || check(r.FormValue("col_"+k)) != nil || check(r.URL.Query().Get(k)) != nil {
+		return
+	}
+	db.Query("SELECT " + r.FormValue(k) + r.FormValue("col_"+k) + r.URL.Query().Get(k))
+}
+func GoodNames(w http.ResponseWriter, r *http.Request, keys []string) {
+	for _, k := range keys {
+		if check(r.FormValue(k)) != nil {
+			return
+		}
+	}
+	for _, k := range keys {
+		db.Query("SELECT " + r.FormValue(k))
+	}
+	db.Query("SELECT " + r.FormValue("col"))
+}
+
+type server struct{ key string }
+
+func (s *server) GoodSameField(w http.ResponseWriter, r *http.Request) {
+	if check(r.FormValue(s.key)) != nil {
+		return
+	}
+	db.Query("SELECT " + r.FormValue(s.key))
+}
+`)
+}
+
+// TestPlaceOfRequestText has a function with two places that read the request. The message always tells the first one.
+func TestPlaceOfRequestText(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleRequestInSQL, `package p
+
+import (
+	"database/sql"
+	"net/http"
+)
+
+var db *sql.DB
+
+func name(r *http.Request) string {
+	if r.Method == "POST" {
+		return r.PostFormValue("n")
+	}
+	return r.FormValue("n")
+}
+func Bad(w http.ResponseWriter, r *http.Request) { db.Query("SELECT " + name(r)) } // want "that name reads at p.go:12"
+`)
+}

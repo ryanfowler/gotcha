@@ -2715,6 +2715,9 @@ variables, `+`, and a few functions, or from a parameter into a statement. It no
 package follows a text back through fields, lists, maps, loops, builders, function literals, and the results of functions, also of
 other packages. For each origin it knows the steps of the way.
 
+The place of a text has a part for each field, constant index, and constant key. Thus `m["column"] = "id"` and `m["value"] = text` are two
+different places, and a later `m["column"] = "id"` replaces the text of the client. An unknown index or key can be each element.
+
 A check now makes the rule silent only if it decides whether a step of this way runs. Before, each unknown use of the text made it
 silent, such as a use in the reply to the client.
 
@@ -2731,7 +2734,8 @@ statement on purpose. 7 findings are gone. 3 of these were wrong. The other 4 ar
 the code first examines the result of a query with the same text.
 
 Known gaps: a call through an interface that a different package implements, a statement in a `go` or `defer` statement, and a text whose
-quotes the code removes, although the statement has no quotes around it.
+quotes the code removes, although the statement has no quotes around it. One known wrong form: `strings.Join(list[1:], ",")`, if only
+`list[0]` has the text, because the rule does not know which elements a part of a list has.
 
 ## Ideas that a measurement rejected
 

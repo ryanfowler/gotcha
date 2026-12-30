@@ -313,20 +313,55 @@ func (c *check) isText(v ssa.Value) bool { return c.isTextAt(v, "") }
 
 // isTextAt is isText for the value at path in v.
 func (c *check) isTextAt(v ssa.Value, path Path) bool {
-	at, ok := v.(ssa.Instruction)
-	return v == c.origin.source || ok && slices.ContainsFunc(c.origin.flow.OriginsOf(v, path, at), func(o Origin) bool {
-		return c.isSame(o.source) && o.path.overlaps(c.origin.path)
-	})
-}
-
-// isSame reports whether v is the source of the text, or a call that gives the same text.
-func (c *check) isSame(v ssa.Value) bool {
 	if v == c.origin.source {
 		return true
 	}
-	call, ok := v.(*ssa.Call)
-	source, ok2 := c.origin.source.(*ssa.Call)
-	return ok && ok2 && engine.CalleeOf(&call.Call) != nil && inspect.CalleeName(call) == inspect.CalleeName(source) && inspect.ConstantKey(call) == inspect.ConstantKey(source)
+	at, ok := v.(ssa.Instruction)
+	if !ok || c.values > maxValues {
+		return false
+	}
+	found := c.origin.flow.search(v, path, at)
+	c.values += len(found.seen)
+	return slices.ContainsFunc(found.origins, func(o Origin) bool { return c.isSame(o.source) && o.path.overlaps(c.origin.path) })
+}
+
+// isSame reports whether v is the source of the text, or a call that possibly gives the same text.
+func (c *check) isSame(v ssa.Value) bool {
+	_, isCall := v.(*ssa.Call)
+	return v == c.origin.source || isCall && isSameText(v, c.origin.source)
+}
+
+// isSameText reports whether a and b are the same value, or possibly get the same value from two equal calls or reads.
+func isSameText(a, b ssa.Value) bool {
+	a, b = engine.Origin(a), engine.Origin(b)
+	if a == b || isElement(a) || isElement(b) || engine.SameAddress(a, b) {
+		return true
+	}
+	switch x := a.(type) {
+	case *ssa.Const:
+		y, ok := b.(*ssa.Const)
+		return ok && elementAt(x) == elementAt(y)
+	case *ssa.BinOp:
+		y, ok := b.(*ssa.BinOp)
+		return ok && x.Op == y.Op && isSameText(x.X, y.X) && isSameText(x.Y, y.Y)
+	case *ssa.Call:
+		y, ok := b.(*ssa.Call)
+		return ok && engine.CalleeOf(&x.Call) != nil && inspect.CalleeName(x) == inspect.CalleeName(y) && isSameText(x.Call.Value, y.Call.Value) &&
+			slices.EqualFunc(x.Call.Args, y.Call.Args, isSameText)
+	}
+	return false
+}
+
+// isElement reports whether v is possibly each element of a list, as in for _, key := range keys { r.FormValue(key) }.
+func isElement(v ssa.Value) bool {
+	switch x := v.(type) {
+	case *ssa.Phi, *ssa.Extract, *ssa.Lookup:
+		return true
+	case *ssa.UnOp:
+		_, ok := x.X.(*ssa.IndexAddr)
+		return ok
+	}
+	return false
 }
 
 func (c *check) anyDepends(values []ssa.Value) bool {
@@ -377,7 +412,7 @@ func (c *check) depends(v ssa.Value, path Path) bool {
 	case *ssa.Lookup:
 		return c.dependsElement(x.X, x.Index, path)
 	case *ssa.Slice:
-		return c.depends(x.X, path)
+		return c.depends(x.X, path.inPartOf(x.Low))
 	case *ssa.Phi:
 		for i, edge := range x.Edges {
 			if c.depends(edge, path) || c.edgeLimits(x, i, c.examines) {
@@ -399,27 +434,25 @@ func (c *check) depends(v ssa.Value, path Path) bool {
 	return false
 }
 
-// dependsElement is depends for the element of list with the given index. Two elements with different constant indexes are
-// two parts of a text, and a client can select each of them.
+// dependsElement is depends for the element of list with the given index.
 func (c *check) dependsElement(list, index ssa.Value, path Path) bool {
-	if number, ok := inspect.IntConst(index); ok {
-		for step := c.origin.steps; step != nil; step = step.next {
-			if other, ok := step.instr.(*ssa.IndexAddr); ok && step.part >= 0 && step.part != int(number) && other.X == list {
-				return false
-			}
-		}
-	}
-	return c.depends(list, elementPath+path) || c.depends(index, "")
+	return c.depends(list, elementAt(index)+path) || c.depends(index, "")
 }
 
 // dependsCall is depends for the result of call.
 func (c *check) dependsCall(call *ssa.Call, path Path) bool {
+	for step := c.origin.steps; step != nil; step = step.next {
+		if step.instr == ssa.Instruction(call) && step.part.isOtherElement(path) {
+			return false // two elements are two parts of a text, and a client can select each of them
+		}
+	}
 	callee := engine.CalleeOf(&call.Call)
 	switch {
 	case GivesText.HasFunc(callee):
 		return false // a different text
 	case inspect.IsBuiltin(&call.Call, "append"):
-		return slices.ContainsFunc(call.Call.Args, func(list ssa.Value) bool { return c.depends(list, path) })
+		inList, inAdded := path.inAppend(call.Call.Args[0])
+		return c.depends(call.Call.Args[0], inList) || c.depends(call.Call.Args[1], inAdded)
 	case readsBuilt.HasFunc(callee):
 		return c.depends(call.Call.Args[0], builtPath)
 	}
@@ -455,9 +488,9 @@ func (c *check) isStored(addr ssa.Value, path Path, depth int) bool {
 		case *ssa.FieldAddr:
 			return part(x, fieldPath(x.X.Type(), x.Field))
 		case *ssa.IndexAddr:
-			return x.X == addr && part(x, elementPath)
+			return x.X == addr && part(x, elementAt(x.Index))
 		case *ssa.MapUpdate:
-			return x.Map == addr && (c.depends(x.Value, "") || c.depends(x.Key, "") || c.isExamined(x))
+			return x.Map == addr && !path.isOtherElement(elementAt(x.Key)) && (c.depends(x.Value, "") || c.depends(x.Key, "") || c.isExamined(x))
 		case *ssa.Call:
 			if path == builtPath && writesBuilt.HasFunc(engine.CalleeOf(&x.Call)) {
 				return c.depends(x.Call.Args[1], "")
