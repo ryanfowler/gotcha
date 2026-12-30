@@ -342,7 +342,7 @@ func reportIteration(c *inspect.Checker, fn *ssa.Function, it iteration, end end
 	case end.step != nil:
 		f.Confirm(outcome.Doubt(c.Pass.Fset, end.step))
 	case use == used:
-		c.ConfirmAt(f, it.next)
+		f.Confirm()
 	case hidden == nil && open != nil:
 		f.Confirm(outcome.Doubt(c.Pass.Fset, open))
 	case use == forEffect && failingRows.HasFunc(engine.CalleeOf(&it.next.Call)):

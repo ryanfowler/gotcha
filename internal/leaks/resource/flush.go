@@ -83,7 +83,7 @@ func confirmIf(c *inspect.Checker, w *bufferedWriter, sure bool, f *claim.Findin
 	}) {
 		return
 	}
-	c.ConfirmAt(f, w.made)
+	f.Confirm()
 }
 
 // canHaveAnyLength reports whether the length of the text or the bytes in v surely depends on data from outside of the function.

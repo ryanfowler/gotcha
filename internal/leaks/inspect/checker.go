@@ -177,18 +177,6 @@ func (c *Checker) EmitIn(owner, rule string, pos token.Pos, symbol, title, msg s
 	return &c.Findings[len(c.Findings)-1]
 }
 
-// ConfirmAt is f.Confirm(open...) for a defect that needs a run to the instruction at. If open is empty, the condition that possibly prevents
-// such a run takes its place. If there is no run, it does nothing: the code of the defect is dead.
-func (c *Checker) ConfirmAt(f *claim.Finding, at ssa.Instruction, open ...string) {
-	doubt, isReached := c.Outcomes().DoubtAt(at)
-	if doubt != "" && len(open) == 0 {
-		open = []string{doubt}
-	}
-	if isReached {
-		f.Confirm(open...)
-	}
-}
-
 // InModule reports whether pkg belongs to the module of the package of pass, or can belong to it because the module is
 // unknown.
 func InModule(pass *analysis.Pass, pkg *types.Package) bool {
