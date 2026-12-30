@@ -2780,6 +2780,22 @@ this for the full way, also through functions of other packages, such as `func (
 The result of `os.Stat`, `os.Open`, and similar functions is not a check: a client who wants to leave the folder selects a file that exists.
 A comparison of the extension leaves all files with this extension.
 
+Often a function around the handlers examines the text: `if !valid(r.PathValue("id")) { return }; next(w, r)`. The rule is silent for a
+text that such a function reads. The next handler has the same type as the function. Without this condition, a function that only writes a
+reply, as in `reply(c, code, data)`, made the rule silent for its callers.
+
+A type for a store often opens each file in one place, and each handler calls it. The rule gives one finding for each function that puts
+the text into a path, because there the correction is.
+
+The comparison used 223 projects: 208 projects that have a file operation near a request, and the projects with an SQL finding. The rule had
+7 findings, and now has 40. The 34 new findings are in 12 projects, and 19 of them are in 2 projects. Each finding was read in the source: 2
+are real (examples that show the defect on purpose), 38 are minor (the client is an administrator, the program is a local tool, or the end
+of the file name is fixed), and none is wrong. One finding of the 7 is gone. It was wrong, because a function around the handler examines
+the text. The findings of the other rules for a text of a request are the same. The number of instructions of a default run grows by at most 1.7 %.
+
+Known gaps: if the function around the handler is in a different package, its check is not known, so the finding is wrong. If this function
+only reads the text, for example for a log, the rule is silent for all handlers of the package.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this
