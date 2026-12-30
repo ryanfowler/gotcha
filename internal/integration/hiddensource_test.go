@@ -86,6 +86,15 @@ func F() {
 	*p = 1
 	if x != 0 ` + defect + `}
 `,
+		// The code of a different package changes the variable, and the condition is never true.
+		"setter/a.go": "package setter\n\nfunc Set(p *int) { *p = 1 }\n",
+		"imported/a.go": `package imported
+
+import "example.com/demo/setter"` + start + `func F() {
+	var x int
+	setter.Set(&x)
+	if x == 0 ` + defect + `}
+`,
 		"address/a.go": `package address
 
 import "unsafe"` + start + `func F() {
@@ -162,6 +171,9 @@ func helper(n int) { if n == 3 ` + defect + `}
 		if found[name] != report.ConfidenceProven {
 			t.Errorf("%s: the defect is %q, want %q", name, found[name], report.ConfidenceProven)
 		}
+	}
+	if found["imported"] != report.ConfidenceLikely {
+		t.Errorf("imported: the defect is %q, want %q", found["imported"], report.ConfidenceLikely)
 	}
 	for _, name := range []string{"neighbor", "neighborhelper"} { // proven is correct too
 		if found[name] != report.ConfidenceLikely {

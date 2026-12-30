@@ -857,14 +857,14 @@ func (s *sources) load(x *ssa.UnOp, want []test) source {
 				return found
 			}
 		}
-		if s.isGiven(variable) && s.from(x) {
-			return anyOf(x.Type(), want) // such as the variable of a flag
-		}
-		switch startAt(x, func(v ssa.Value, _ *ssa.BasicBlock) bool { return s.value(v, want).can == Impossible }) {
+		switch s.r.startAt(x, func(v ssa.Value, _ *ssa.BasicBlock) bool { return s.value(v, want).can == Impossible }) {
 		case Impossible:
 			return give(Impossible)
 		case Unclear:
 			return source{can: Unclear, isStart: true}
+		}
+		if s.isGiven(variable) && s.from(x) {
+			return anyOf(x.Type(), want) // such as the variable of a flag
 		}
 		if isSole {
 			return source{can: Unclear, isStart: engine.SetsBefore(x)}

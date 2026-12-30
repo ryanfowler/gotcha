@@ -2,7 +2,9 @@ package outcome
 
 import (
 	"go/token"
+	"go/types"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -19,9 +21,10 @@ const maxLiterals = 16
 //	if !found { // only if walk does not always call the literal
 //
 // It is Impossible if a literal surely assigns the variable before, and Unclear if a literal possibly does. It is Possible if no literal does
-// this, or if the search does not know the values of the variable. replaces reports whether the value v, which the code assigns in the block
-// b, is surely not the necessary one.
-func startAt(load *ssa.UnOp, replaces func(v ssa.Value, b *ssa.BasicBlock) bool) Possibility {
+// this, or if the search does not know the values of the variable. It is also Unclear if other code of the program has the address of
+// the variable, see changesElsewhere. replaces reports whether the value v, which the code assigns in the block b, is surely not the
+// necessary one.
+func (r *Results) startAt(load *ssa.UnOp, replaces func(v ssa.Value, b *ssa.BasicBlock) bool) Possibility {
 	variable, _ := engine.Variable(load.X)
 	made, ok := variable.(*ssa.Alloc)
 	if !ok {
@@ -29,6 +32,9 @@ func startAt(load *ssa.UnOp, replaces func(v ssa.Value, b *ssa.BasicBlock) bool)
 	}
 	literals, known := assigners(made, replaces)
 	if !known {
+		if r.changesElsewhere(made, load, replaces) {
+			return Unclear
+		}
 		return Possible
 	}
 	can := Possible
@@ -101,6 +107,48 @@ func assigners(variable ssa.Value, replaces func(v ssa.Value, b *ssa.BasicBlock)
 	return literals, true
 }
 
+// changesElsewhere reports whether other code of the program possibly has the address of the variable before load, and the condition needs a
+// value that the function itself gives the variable. Such code can always change the value, as set(&found) does. This does not count for a
+// library, as in rows.Scan(&found): it possibly gives the variable each value.
+func (r *Results) changesElsewhere(variable *ssa.Alloc, load *ssa.UnOp, replaces func(v ssa.Value, b *ssa.BasicBlock) bool) bool {
+	isInside, before, zero := load.Parent() == variable.Parent(), engine.Before(load), zeroValue(load.Type())
+	isGiven, needsOwn, isSet := false, false, false
+	for _, ref := range *variable.Referrers() {
+		if _, isLater := ref.(*ssa.Defer); isInside && (isLater || !before(ref)) {
+			continue
+		}
+		if store, ok := ref.(*ssa.Store); ok && store.Addr == variable {
+			needsOwn = needsOwn || !replaces(store.Val, store.Block())
+			isSet = isSet || isInside && engine.Dominates(store, load)
+		}
+		isGiven = isGiven || r.givesAddress(ref, variable)
+	}
+	return isGiven && (needsOwn || !isSet && zero != nil && !replaces(zero, load.Block()))
+}
+
+// givesAddress reports whether ref, an instruction that uses the address addr, gives it to other code of the program.
+func (r *Results) givesAddress(ref ssa.Instruction, addr ssa.Value) bool {
+	switch x := ref.(type) {
+	case *ssa.Store:
+		return x.Val == addr && !types.IsInterface(addr.Type()) // an interface is usually an argument, as in fmt.Sscan(text, &found)
+	case ssa.CallInstruction:
+		callee := engine.Declared(x.Common().StaticCallee())
+		return !x.Common().IsInvoke() && (callee == nil || callee.Pkg != nil && r.isOfProgram(callee.Pkg.Pkg))
+	case *ssa.MakeClosure:
+		addr = x.Fn.(*ssa.Function).FreeVars[slices.Index(x.Bindings, addr)]
+	case *ssa.MakeInterface:
+		addr = x
+	default:
+		return false
+	}
+	return slices.ContainsFunc(*addr.Referrers(), func(ref ssa.Instruction) bool { return r.givesAddress(ref, addr) })
+}
+
+// isOfProgram reports whether pkg belongs to the module of the analyzed package.
+func (r *Results) isOfProgram(pkg *types.Package) bool {
+	return pkg == r.pass.Pkg || r.pass.Module != nil && r.pass.Module.Path != "" && strings.HasPrefix(pkg.Path()+"/", r.pass.Module.Path+"/")
+}
+
 // surelyRuns reports whether use calls the literal, or a function that surely calls it. A function that recovers from a panic possibly
 // returns without this call, and a sync.Once from other code possibly ran before.
 func surelyRuns(use ssa.Instruction, literal *ssa.MakeClosure) bool {
@@ -144,7 +192,7 @@ func (r *Results) startAround(instr ssa.Instruction) (open *Open) {
 		isStart := false
 		if test, isFirst, ok := nilTest(branch); ok {
 			load, ok := test.err.(*ssa.UnOp)
-			isStart = ok && holds == isFirst && startAt(load, r.failures.neverNil) == Unclear
+			isStart = ok && holds == isFirst && r.startAt(load, r.failures.neverNil) == Unclear
 		} else {
 			isStart = r.newSources().condition(&relations{}, branch.Cond, holds, "").isStart
 		}

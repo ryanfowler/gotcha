@@ -1233,7 +1233,7 @@ func (s *runs) neverGivesNil(v ssa.Value, seen *nilAnswers) bool {
 		if values, ok := s.storedIn(x.X, x); ok {
 			return len(values) > 0 && every(values, func(value ssa.Value) bool { return s.neverNilValue(value, step{block: x.Block()}, seen) })
 		}
-		return x.Op == token.MUL && startAt(x, func(value ssa.Value, b *ssa.BasicBlock) bool {
+		return x.Op == token.MUL && s.f.r.startAt(x, func(value ssa.Value, b *ssa.BasicBlock) bool {
 			return s.neverNilValue(value, step{block: b}, seen)
 		}) == Impossible
 	case *ssa.Call, *ssa.Extract:
