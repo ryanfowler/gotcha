@@ -16,6 +16,7 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -175,6 +176,19 @@ func (c *Checker) EmitIn(owner, rule string, pos token.Pos, symbol, title, msg s
 	f.Struct = owner
 	c.Findings = append(c.Findings, claim.Of(f, nil))
 	return &c.Findings[len(c.Findings)-1]
+}
+
+// ConfirmWay settles the finding f about a defect that needs a run from the instruction first to the instruction second. The run executes no
+// instruction for which stop is true, and takes no step for which blocked is true. blocked can be nil. If the search finds no such run, the
+// finding does not change.
+func (c *Checker) ConfirmWay(f *claim.Finding, first, second ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) {
+	switch open, found := c.Outcomes().WayPast(first, second, stop, blocked); {
+	case !found:
+	case open != nil:
+		f.Confirm(outcome.Doubt(c.Pass.Fset, open))
+	default:
+		f.Confirm()
+	}
 }
 
 // InModule reports whether pkg belongs to the module of the package of pass, or can belong to it because the module is

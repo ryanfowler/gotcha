@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -30,6 +31,8 @@ type headerChange struct {
 	// more than one header.
 	key  ssa.Value
 	what string
+	// status is the new status code, or nil.
+	status ssa.Value
 	// ok reports that the change is the status code 200, which each reply without a status
 	// code also sends.
 	ok bool
@@ -75,11 +78,54 @@ func CheckLateHeaders(c *inspect.Checker) {
 					!(h.ok && !sendsOtherStatus(r.at.Common())) && !(h.restores && !sendsConstantStatus(r.at.Common()))
 			})
 			if i >= 0 {
-				reportLateHeader(c, fn, r, changes[i])
+				// A writer of the program can keep the header and the body in a buffer. The writer that net/http gives does not do this.
+				f := reportLateHeader(c, fn, r, changes[i])
+				if to, ok := r.to.(*ssa.Parameter); f != nil && ok && c.GivesOutside(to) && isSurelyLost(r, changes[i], changes) {
+					c.ConfirmWay(f, r.at, changes[i].at, inspect.Never, nil)
+				}
 				break // the other findings of the function have the same cause
 			}
 		}
 	}
+}
+
+// isSurelyLost reports whether the client surely gets a response without the change h after the reply r:
+//
+//   - a status code, if r sends a different one;
+//   - a cookie;
+//   - a header, if its name shows that it is not a trailer, and if no code before r possibly sets it.
+func isSurelyLost(r sentReply, h headerChange, changes []headerChange) bool {
+	if h.status != nil {
+		late, known := inspect.IntConst(h.status)
+		sent, sentKnown := inspect.IntConst(r.status)
+		if r.status == nil { // a part of the body, after which the status code is 200
+			sent, sentKnown = 200, !r.refuses && !r.complete
+		}
+		return known && sentKnown && late != sent
+	}
+	if h.what == "this cookie" {
+		return true
+	}
+	name, known := inspect.StringConst(h.key)
+	if !known {
+		return false
+	}
+	isSet := slices.ContainsFunc(changes, func(before headerChange) bool {
+		earlier, known := inspect.StringConst(before.key)
+		return before.status == nil && before.what != "this cookie" && (!known || strings.EqualFold(earlier, name)) &&
+			inspect.SameOrigin(before.to, h.to) && engine.MayPrecede(before.at, r.at, nil)
+	})
+	return !isSet && !engine.AnyInstr(r.at.Parent(), func(instr ssa.Instruction) bool {
+		call, ok := instr.(ssa.CallInstruction)
+		if !ok || !engine.MayPrecede(instr, r.at, nil) {
+			return false
+		}
+		callee := call.Common().StaticCallee()
+		isKnown := callee != nil && callee.Pkg != nil && engine.IsStdlibPkg(callee.Pkg.Pkg.Path())
+		return !isKnown && slices.ContainsFunc(call.Common().Args, func(arg ssa.Value) bool {
+			return inspect.SameOrigin(engine.Origin(inspect.MadeFrom(arg)), h.to) || headerOwner(arg) != nil
+		})
+	})
 }
 
 // forwardsHints reports whether fn has the type of the field Got1xxResponse of an
@@ -91,9 +137,9 @@ func forwardsHints(fn *ssa.Function) bool {
 		engine.TypeIs(params.At(1).Type(), "net/textproto.MIMEHeader")
 }
 
-func reportLateHeader(c *inspect.Checker, fn *ssa.Function, first sentReply, late headerChange) {
+func reportLateHeader(c *inspect.Checker, fn *ssa.Function, first sentReply, late headerChange) *claim.Finding {
 	name := engine.CalleeOf(first.at.Common()).Name()
-	c.Emit(fn, report.RuleHeaderAfterReply, late.at.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+	return c.Emit(fn, report.RuleHeaderAfterReply, late.at.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the handler sets "+late.what+" after it sent the response",
 		fmt.Sprintf("the client does not get %s: %s at %s sent the status code and the headers before; do this before the call of %s", late.what, name, c.At(first.at.Pos()), name),
 		[]report.Evidence{
@@ -121,7 +167,8 @@ func headerChangeOf(instr ssa.Instruction) (headerChange, bool) {
 		on := call.Call.Value
 		switch {
 		case callee.Name() == "WriteHeader" && isWriter(on.Type()):
-			code, _ := inspect.IntConst(call.Call.Args[0])
+			change.status = call.Call.Args[0]
+			code, _ := inspect.IntConst(change.status)
 			change.what, change.ok = "this status code", code == 200
 		case callee.Name() == "SetCookie" && isEchoContext(on.Type()):
 			change.what = "this cookie"
@@ -144,7 +191,7 @@ func headerChangeOf(instr ssa.Instruction) (headerChange, bool) {
 	case engine.FuncIs(callee, "(*github.com/gin-gonic/gin.Context).SetCookie", "(*github.com/labstack/echo/v5.Context).SetCookie"):
 		change.to, change.what = engine.Origin(args[0]), "this cookie"
 	case engine.FuncIs(callee, "(*github.com/gin-gonic/gin.Context).Status"):
-		change.to, change.what = engine.Origin(args[0]), "this status code"
+		change.to, change.what, change.status = engine.Origin(args[0]), "this status code", args[1]
 	}
 	return change, change.to != nil
 }
