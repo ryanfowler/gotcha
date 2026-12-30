@@ -161,7 +161,7 @@ type flowSink struct {
 // parameter of the function as its origin. visit returns false to stop.
 func (t *textUses) eachOrigin(sink *flowSink, flow *textflow.Flow, call *ssa.Call, visit func(origin textflow.Origin, place placedText) bool) {
 	callee := engine.CalleeOf(&call.Call)
-	if callee == nil {
+	if callee == nil || sink.place == facts.InHost && t.limits[call.Parent()] {
 		return
 	}
 	examine := func(v ssa.Value, path textflow.Path, place placedText) bool {

@@ -23,7 +23,7 @@ var (
 )
 
 // hostSink is the start of the host in the address of a request to a different server.
-var hostSink = flowSink{place: facts.InHost, origins: (*textflow.Flow).HostsOf, textOf: func(t *textUses, call *ssa.Call, name string) (ssa.Value, bool) {
+var hostSink = flowSink{place: facts.InHost, origins: (*textflow.Flow).HostsOf, textOf: func(_ *textUses, call *ssa.Call, name string) (ssa.Value, bool) {
 	index := 0
 	if makesRequest.Has(name) {
 		index = 1
@@ -32,7 +32,7 @@ var hostSink = flowSink{place: facts.InHost, origins: (*textflow.Flow).HostsOf, 
 	}
 	for _, arg := range call.Call.Args {
 		if inspect.IsString(arg.Type()) {
-			if index == 0 && !t.limits[call.Parent()] {
+			if index == 0 {
 				return arg, false
 			}
 			index--
@@ -54,7 +54,7 @@ func CheckRequestURLs(c *inspect.Checker) {
 	flow := t.flow.Fork()
 	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, _ string) {
 		t.eachOrigin(&hostSink, flow, call, func(origin textflow.Origin, place placedText) bool {
-			if origin.Parameter() != textflow.NoParameter || t.limits[fn] || isForTests(c, fn, call.Pos()) {
+			if origin.Parameter() != textflow.NoParameter || isForTests(c, fn, call.Pos()) {
 				return true
 			}
 			why := "the address contains " + origin.String()

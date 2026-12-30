@@ -277,6 +277,14 @@ func Local(r *http.Request, remote bool) {
 	client.Get(r.FormValue("url"))
 }
 
+func get(address string) error {
+	client := &http.Client{Transport: transport()}
+	_, err := client.Get(address)
+	return err
+}
+
+func Called(r *http.Request) { get(r.FormValue("url")) }
+
 func Proxy(r *http.Request, proxy *url.URL) {
 	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxy)}}
 	client.Get(r.FormValue("url"))
