@@ -180,6 +180,55 @@ func Schemes(r *http.Request, scheme string, secure bool) {
 	http.Get(scheme + "https://" + host)
 }
 
+func Doubled(r *http.Request, s string) {
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	s = s + s
+	http.Get(s + "://" + r.FormValue("host"))
+}
+
+func Long(r *http.Request, a, b string) {
+	http.Get("https://example.com/" + a + b + a + b + a + b + a + b + "https://" + r.FormValue("host"))
+	http.Get("http" + "://" + r.FormValue("host") + a + b + a + b + a + b + a + b + a + b) // want "the address contains the text"
+}
+
 func Slash(r *http.Request) {
 	link := r.FormValue("link")
 	if strings.HasPrefix(link, "/") {

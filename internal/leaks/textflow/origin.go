@@ -271,7 +271,7 @@ func (s *search) follow(v ssa.Value, path Path, at ssa.Instruction, steps *step)
 	case *ssa.BinOp:
 		if x.Op == token.ADD && path == "" {
 			s.join(x.X, "", at, steps, false)
-			s.join(x.Y, "", at, steps, !startsURL(known(x.X)))
+			s.join(x.Y, "", at, steps, !startsURL(known(x.X, maxAdditions)))
 		}
 	case *ssa.Extract:
 		s.result(x, path, at, steps)
@@ -285,14 +285,21 @@ func (s *search) join(v ssa.Value, path Path, at ssa.Instruction, steps *step, i
 	s.follow(v, path, at, &step{instr: steps.instr, to: steps.to, part: steps.part, joins: true, inner: inner, next: steps.next})
 }
 
-// known returns the text of v, with a ? for each part that is not known.
-func known(v ssa.Value) string {
+// maxAdditions limits the work of known, because each line such as s = s + s makes the text two times as long.
+const maxAdditions = 8
+
+// known returns the text of v, with a ? for each part that is not known. If v has more than depth additions in each other, the text
+// has a slash for the others, so startsURL refuses it.
+func known(v ssa.Value, depth int) string {
 	switch x := v.(type) {
 	case *ssa.BinOp:
-		return known(x.X) + known(x.Y)
+		if depth == 0 {
+			return "/"
+		}
+		return known(x.X, depth-1) + known(x.Y, depth-1)
 	case *ssa.Phi: // only constants, because a loop can give a value to itself
 		if !slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool { return !inspect.IsConst(edge) }) {
-			return known(slices.MaxFunc(x.Edges, func(a, b ssa.Value) int { return len(known(a)) - len(known(b)) }))
+			return known(slices.MaxFunc(x.Edges, func(a, b ssa.Value) int { return len(known(a, 0)) - len(known(b, 0)) }), 0)
 		}
 	}
 	if text, ok := inspect.StringConst(v); ok {
@@ -441,7 +448,7 @@ func (s *search) printed(at ssa.Instruction, args []ssa.Value, steps *step) {
 		}
 		inner := !startsURL(before) || strings.Contains(format, "%[")
 		if i > 0 || len(verbs) == 0 {
-			before += known(arg)
+			before += known(arg, maxAdditions)
 		}
 		if i > 0 && i <= len(verbs) && (verbs[i-1].Letter == 'x' || verbs[i-1].Letter == 'X') || printsItself(arg.Type()) {
 			continue
