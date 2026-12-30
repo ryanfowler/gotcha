@@ -154,7 +154,7 @@ type flowSink struct {
 	// origins returns the origins of a text that the rule needs.
 	origins func(flow *textflow.Flow, text ssa.Value, path textflow.Path, at ssa.Instruction) []textflow.Origin
 	// textOf returns the text that call puts at the place, or nil. whole is true if the call adds no other text.
-	textOf func(call *ssa.Call, name string) (text ssa.Value, whole bool)
+	textOf func(call *ssa.Call) (text ssa.Value, whole bool)
 }
 
 // eachOrigin calls visit for each text that call puts at the place of sink and that a client can select, or that has a
@@ -174,7 +174,7 @@ func (t *textUses) eachOrigin(sink *flowSink, flow *textflow.Flow, call *ssa.Cal
 		}
 		return true
 	}
-	if text, whole := sink.textOf(call, callee.FullName()); text != nil {
+	if text, whole := sink.textOf(call); text != nil {
 		examine(text, "", placedText{whole: whole, at: inspect.ShortPosition(t.pass.Fset.Position(call.Pos()))})
 		return
 	}

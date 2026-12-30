@@ -22,8 +22,8 @@ var (
 )
 
 // hostSink is the start of the host in the address of a request to a different server.
-var hostSink = flowSink{place: facts.InHost, origins: (*textflow.Flow).HostsOf, textOf: func(call *ssa.Call, name string) (ssa.Value, bool) {
-	if !getsAddress.Has(name) && !makesRequest.Has(name) {
+var hostSink = flowSink{place: facts.InHost, origins: (*textflow.Flow).HostsOf, textOf: func(call *ssa.Call) (ssa.Value, bool) {
+	if !sendsRequest(call) {
 		return nil, false
 	}
 	return textNamed(call, "url"), false

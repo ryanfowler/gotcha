@@ -40,7 +40,8 @@ var (
 var sqlFlow = requestFlow{gives: givesRequestText, builds: sqlBuilds}
 
 // sqlSink is the place in an SQL statement.
-var sqlSink = flowSink{place: facts.InSQL, origins: (*textflow.Flow).OriginsOf, textOf: func(call *ssa.Call, name string) (ssa.Value, bool) {
+var sqlSink = flowSink{place: facts.InSQL, origins: (*textflow.Flow).OriginsOf, textOf: func(call *ssa.Call) (ssa.Value, bool) {
+	name := engine.CalleeOf(&call.Call).FullName()
 	return sqlOf(call, name), !addsSQL.Has(name) && !addsCondition.Has(name)
 }}
 
