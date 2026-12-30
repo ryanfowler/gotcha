@@ -10182,7 +10182,7 @@ func newPathRuns(t *testing.T, cases []pathCase) *pathRuns {
 	// waits overlap with static analysis.
 	var wg sync.WaitGroup
 	wg.Go(func() { r.runAll(t.TempDir(), cases) })
-	for _, f := range clitest.JSONReportIn(t, dir, "--enable=locks,races,leaks,unsafe,protected-data,lock-order-inversion", "./...").Findings {
+	for _, f := range clitest.JSONReportIn(t, dir, "--enable=locks,races,leaks,nil-result-use,unsafe,protected-data,lock-order-inversion", "./...").Findings {
 		name := filepath.Base(filepath.Dir(f.File))
 		r.findings[name] = append(r.findings[name], f)
 	}
