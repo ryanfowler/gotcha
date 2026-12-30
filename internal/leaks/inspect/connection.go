@@ -244,11 +244,13 @@ func (a Acquisition) readsPart(call ssa.CallInstruction) bool {
 		read, ok := use.(*ssa.Call)
 		return !ok || repeats(read) || !engine.SSAFuncIs(read.Call.StaticCallee(), "(*encoding/json.Decoder).Decode",
 			"(*encoding/json.Decoder).DisallowUnknownFields", "(*encoding/json.Decoder).UseNumber", "(*encoding/xml.Decoder).Decode") ||
-			IsError(read.Type()) && asksKind(read, make(map[ssa.Value]bool))
+			IsError(read.Type()) && AsksKind(read)
 	})
 }
 
-// asksKind reports whether the code possibly asks which error err is, and not only if there is one.
+// AsksKind reports whether the code possibly asks which error err is, and not only if there is one.
+func AsksKind(err ssa.Value) bool { return asksKind(err, make(map[ssa.Value]bool)) }
+
 func asksKind(err ssa.Value, seen map[ssa.Value]bool) bool {
 	return slices.ContainsFunc(LoadsOf(err), func(v ssa.Value) bool {
 		if seen[v] {

@@ -1928,6 +1928,11 @@ The analysis changed in these ways:
 - `use-after-cancel`, `unflushed-writer`, and `unchecked-walk-error` for `filepath.WalkDir` can be `proven`. Their assumptions excluded no run:
   the server can send the end of a body late, the data can be larger, and the caller of an exported function can give a directory that does
   not exist. The code must show the client, the use of the response, and a way without a failed write.
+- Three rules assumed the intention of the author. They can now give `proven` if the language or the library documents the effect, and if the
+  lost operation has no other purpose: `header-after-reply` for a different status code or for a header with a constant name, if other
+  modules can give the writer of `net/http`; `wait-before-read` if a goroutine reads the pipe to its end and uses the data; and
+  `drained-reader` if the code uses the data of a second read after a complete read. `defer-in-loop`, `removal-in-loop`, and
+  `transport-per-call` stay `likely`: correct programs have the same code.
 - `lost-deferred-error` can be `proven` for a panic of a function that the caller supplies, if a nil error is the only thing that the
   caller gets. A lost failure has no proof if other code can have the object, or if the function already examined an earlier call of the
   same method. With the two rules above, 4 more findings in the corpus are `proven`, and all are real defects (vault, kubernetes, hugo).

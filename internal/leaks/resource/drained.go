@@ -3,10 +3,12 @@ package resource
 import (
 	"fmt"
 	"go/token"
+	"go/types"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -70,10 +72,101 @@ func CheckDrained(c *inspect.Checker) {
 					engine.Reaches(first.call, again.call, first.stream.isNewAt, first.fails)
 			})
 			if i >= 0 {
-				reportDrained(c, fn, reads[i], again)
+				if f := reportDrained(c, fn, reads[i], again); f != nil && reads[i].surelyEnds(c) && again.needsData() {
+					c.ConfirmWay(f, reads[i].call, again.call, reads[i].stream.canBeNewAt, reads[i].fails)
+				}
 			}
 		}
 	}
+}
+
+// surelyEnds reports whether the call surely reads the stream to its end, if it succeeds. The code must show where the stream comes from:
+// other code can make a body that starts again after its end.
+func (r streamRead) surelyEnds(c *inspect.Checker) bool {
+	switch r.call.Call.StaticCallee().Name() {
+	case "ReadAll", "ReadFrom", "GetRawData":
+	default:
+		return false // a decoder reads one value, and a copy or a request can fail
+	}
+	if r.stream.body {
+		switch of := r.stream.of.(type) {
+		case *ssa.Parameter:
+			if !c.GivesOutside(of) {
+				return false
+			}
+		case *ssa.Extract:
+			call, ok := of.Tuple.(*ssa.Call)
+			if !ok || call.Call.StaticCallee() == nil || call.Call.StaticCallee().Pkg == nil || call.Call.StaticCallee().Pkg.Pkg.Path() != "net/http" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// needsData reports whether the code surely needs data from this read. It does not if it only asks if there is more data. A copy of the rest is
+// correct if there is no rest, and the code can give a new request a different body later.
+func (r streamRead) needsData() bool {
+	result := inspect.Acquired(r.call)
+	switch r.call.Call.StaticCallee().Name() {
+	case "ReadAll", "GetRawData":
+		return needsContent(result.Value)
+	case "Decode", "BindJSON", "ShouldBindJSON":
+		return !inspect.AsksKind(result.Value) // the result is the error
+	}
+	return false
+}
+
+// needsContent reports whether the code surely needs the text or the bytes in v: it returns or stores them, or gives them to a function. It is
+// false if the code only asks if there is data, as in len(v) == 0 or string(v) == "". v can be nil.
+func needsContent(v ssa.Value) bool {
+	if v == nil {
+		return false
+	}
+	return slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.Return, *ssa.Send, *ssa.MapUpdate:
+			return true
+		case *ssa.Store:
+			_, isLocal := x.Addr.(*ssa.Alloc)
+			return !isLocal
+		case *ssa.Convert, *ssa.ChangeType, *ssa.MakeInterface, *ssa.Slice:
+			return needsContent(ref.(ssa.Value))
+		case *ssa.BinOp:
+			return x.Op == token.ADD && needsContent(x)
+		case ssa.CallInstruction:
+			if builtin, ok := x.Common().Value.(*ssa.Builtin); ok {
+				return builtin.Name() == "append" || builtin.Name() == "copy"
+			}
+			results := x.Common().Signature().Results()
+			if results.Len() != 1 {
+				return true
+			}
+			switch kind := results.At(0).Type(); {
+			case inspect.IsBasic(kind, types.IsBoolean|types.IsInteger): // bytes.Equal, or strings.Index
+				return false
+			case types.Identical(kind, v.Type()): // strings.TrimSpace
+				return x.Value() == nil || needsContent(x.Value())
+			}
+			return true
+		}
+		return false
+	})
+}
+
+// canBeNewAt is isNewAt for a proof: each call of code that is not known can also store a new body, because an earlier call, a variable, or a
+// function literal can keep the request.
+func (s stream) canBeNewAt(instr ssa.Instruction) bool {
+	call, ok := instr.(ssa.CallInstruction)
+	if !ok || !s.body {
+		return s.isNewAt(instr)
+	}
+	callee := call.Common().StaticCallee()
+	_, builtin := call.Common().Value.(*ssa.Builtin)
+	isKnown := builtin || callee != nil && (keepsBody(callee) || callee.Pkg != nil && engine.IsStdlibPkg(callee.Pkg.Pkg.Path()))
+	return !isKnown || s.isNewAt(instr)
 }
 
 // recreatedDecoder reports whether first and again use the same decoder-creating call inside a loop,
@@ -297,7 +390,7 @@ func keepsBody(fn *ssa.Function) bool {
 	return false
 }
 
-func reportDrained(c *inspect.Checker, fn *ssa.Function, first, again streamRead) {
+func reportDrained(c *inspect.Checker, fn *ssa.Function, first, again streamRead) *claim.Finding {
 	what, fix := "the reader", "make a new reader for each use"
 	if first.stream.body {
 		what, fix = "the body", "keep the data of the first read, or store a new reader in Body"
@@ -306,7 +399,7 @@ func reportDrained(c *inspect.Checker, fn *ssa.Function, first, again streamRead
 	if first.call == again.call {
 		when = "the previous iteration of the loop already read " + what
 	}
-	c.Emit(fn, report.RuleDrainedReader, again.call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+	return c.Emit(fn, report.RuleDrainedReader, again.call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the code reads a stream again after its end",
 		fmt.Sprintf("%s, so this call gets no data; %s", when, fix),
 		[]report.Evidence{
