@@ -2925,6 +2925,17 @@ section is in gotcha.
     `[]facts.RaceAccess` (49 MB, 4.8 %) are each below the -8 % peak RSS target.
   Rejected: peak RSS comes from the type check and the SSA build of one very large dependency (about 500k lines in traefik), so `GOMEMLIMIT` or
   `GOGC=100` is the right tool for a user with little memory.
+- Memoizing internal searches of `gotchalocks` and `outcome.WithRun` (measured with `--cache=false` at `GOMAXPROCS=3`; times are sum of
+  `gotchalocks` per package):
+  - nats-server (15.51 s in `gotchalocks`, out of about 30 s wall / 61 s CPU for the full run): `WithRun` 11.16 s (42 findings, 149 unique
+    `blockRuns` calls; ordering `Block().Index == 0` callers first in `searchCallers` saves at most 0.90 s, or 1.5 % of full-run CPU), `checkWays`
+    1.06 s (4,942 calls), `aboveFuncs` 0.81 s (4,583 calls / 3,827 unique), `class` 0.57 s (291,158 calls / 28,657 unique), `lockCandidates`
+    0.52 s (3,952 calls), `blockings` 0.48 s (23 calls).
+  - minio (7.94 s in `gotchalocks`, out of about 77 s wall / 145 s CPU): `WithRun` 4.58 s (62 findings, 177 unique `blockRuns`; `Block().Index == 0`
+    order saves 0.00 s); all other 5 functions take 0.27 s in total.
+  - vault (`GOGC=100`, 1.80 s in `gotchalocks`, out of about 174 s wall / 344 s CPU): `WithRun` 0.74 s (33 findings); all other 5 functions take
+    0.28 s in total.
+  Rejected: no single memoization or ordering change reaches the 3 % CPU or wall-time threshold on any of the three projects.
 - A loop that can move by 0, as in `for len(b) > 0 { n := int(b[1]); b = b[n:] }`. A trial version (about 230 lines) looked for a number from bytes, or
   from a function that can return 0, and for conditions that let the loop continue with 0. In 288 projects (271 loaded, 83 of them only in part),
   it has 10 hits, and no loop is really endless. In 3, the code examined the same byte before, but read it again. In 2, a different counter ends
