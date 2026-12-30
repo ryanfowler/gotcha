@@ -7,6 +7,8 @@ rules from the CLI with `gotcha explain` or `gotcha explain <rule>`.
 - **`(if supported)` rules** run by default, but only report findings backed by
   whole-program evidence. Naming the rule explicitly in `--enable` reports all
   findings from that rule.
+- **`(if proven)` rules** run by default, but only report proven findings.
+  Naming the rule explicitly in `--enable` reports all findings from that rule.
 - **`(opt-in)` rules** can report correct code and only run when named in
   `--enable` or with `--enable=all`.
 
@@ -97,7 +99,7 @@ rules from the CLI with `gotcha explain` or `gotcha explain <rule>`.
 | `command-with-arguments` | `leaks` | A command whose name contains the arguments, as in `exec.Command("git status")`. There is no program with this name, so the command always fails. Use `exec.Command("git", "status")` |
 | `index-past-check` | `leaks` | A constant index that is too large for the length that the code examined, as in `if len(args) < 2 { return }` and then `args[2]`. A limit of a slice expression, as in `key[:10]`, and a number that `encoding/binary` reads, as in `binary.BigEndian.Uint32(data)`, are such an index too. The code panics for the shortest list that passes the check |
 | `wrapped-error-test` (opt-in) | `leaks` | A test with `os.IsNotExist`, `==`, or a type assertion for an error from a function that always puts its errors inside a new one with `fmt.Errorf` or `errors.Wrap`. The test never succeeds; use `errors.Is` or `errors.As` |
-| `nil-result-use` | `leaks` | A use of a result that can be nil although there is no error |
+| `nil-result-use` (if proven) | `leaks` | A use of a result that can be nil although there is no error |
 | `failed-retry` | `leaks` | A retry that uses a command or a request again, although it works only one time |
 | `unchecked-walk-error` | `leaks` | A function for `filepath.Walk` that uses the file information before it examines the error |
 | `nil-map-write` (opt-in) | `leaks` | A write to a map that no code makes |

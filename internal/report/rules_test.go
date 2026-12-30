@@ -48,7 +48,7 @@ func readmeTable() string {
 	b.WriteString("| Rule | Module | Finds |\n| --- | --- | --- |\n")
 	for _, module := range Modules {
 		for _, r := range RulesOf(module) {
-			mark := map[Selection]string{OnRequest: " (opt-in)", IfSupported: " (if supported)"}[r.Selection]
+			mark := map[Selection]string{OnRequest: " (opt-in)", IfSupported: " (if supported)", IfProven: " (if proven)"}[r.Selection]
 			fmt.Fprintf(&b, "| `%s`%s | `%s` | %s |\n", r.ID, mark, r.Module, r.Finds)
 		}
 	}

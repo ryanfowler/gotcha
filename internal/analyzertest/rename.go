@@ -39,7 +39,7 @@ func checkNames(t analysistest.Testing, dir string, a *analysis.Analyzer, result
 			return
 		}
 		for _, f := range found.AllFindings() {
-			if rule, _ := report.LookupRule(f.Rule); f.Unsupported == "" && rule.Selection == report.ByDefault {
+			if rule, _ := report.LookupRule(f.Rule); f.Unsupported == "" && (rule.Selection == report.ByDefault || rule.Selection == report.IfProven) {
 				needed[place{relativeName(dir, f.File), f.Rule, f.Line}] = f.Message
 			}
 		}

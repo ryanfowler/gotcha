@@ -27,10 +27,11 @@ const optInPrecisionLedger = "testdata/precision_optin.json"
 // optInRules names the rules of which a default run does not report all findings.
 var optInRules = strings.Join(slices.Concat(report.RulesWith(report.IfSupported), report.RulesWith(report.OnRequest)), ",")
 
-// withOptIn selects the rules of a default run, in the same way, and also the rules that run only on request. One position
+// withOptIn selects the rules of a default run, in the same way, and also the rules that run only on request. For a rule with
+// report.IfProven, it selects all findings, so that the ledger also has those that a default run does not show. One position
 // has only one finding. Thus an opt-in finding can hide a finding of a default run at the same position. The test logs each
 // opt-in finding, so that a person can examine this.
-var withOptIn = strings.Join(append(slices.Clone(report.Modules), report.RulesWith(report.OnRequest)...), ",")
+var withOptIn = strings.Join(slices.Concat(report.Modules, report.RulesWith(report.OnRequest), report.RulesWith(report.IfProven)), ",")
 
 // ledger maps the name of a module to its reviewed findings.
 type ledger map[string]*ledgerModule
