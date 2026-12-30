@@ -107,6 +107,9 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 		o.Progress.Stage("settling findings")
 	}
 	settled, res, err := r.settle(ctx, s, len(l.bad) == 0)
+	if ctx.Err() != nil {
+		return nil, nil, context.Cause(ctx)
+	}
 	if err != nil {
 		return nil, nil, err
 	}

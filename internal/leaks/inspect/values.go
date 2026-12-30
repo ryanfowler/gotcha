@@ -272,6 +272,12 @@ func StringConst(v ssa.Value) (string, bool) {
 	return constant.StringVal(k.Value), true
 }
 
+// IsStatus reports whether f shows that the status of a response is one of the given numbers.
+func (f Fact) IsStatus(statuses ...int) bool {
+	test, _ := f.statusTest()
+	return f.IsOneStatus() && slices.ContainsFunc(statuses, func(status int) bool { return test.number == fmt.Sprintf("%d:int", status) })
+}
+
 // IsOneStatus reports whether f shows that the status of a response is one given number, such as 404.
 func (f Fact) IsOneStatus() bool {
 	test, ok := f.statusTest()

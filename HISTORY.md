@@ -2508,6 +2508,30 @@ The limits:
 - One reader made the classes and the verdicts. There was no second review, and the bugs were not reproduced.
 - 11 bugs are not in the figures, because their packages need C libraries, generated code, or modules that are not available.
 
+## A server that does not have a value
+
+`nil-result-use` assumed that the caller possibly knows that the value exists. An earlier call that found or saved the value was a reason for
+this. The reason is not valid if the nil result is the answer of a server to an HTTP request, with status 204, 404, or 410. The program does
+not control the server, so the value can be missing at each request. The finding is then `proven`. The read methods of `api.Logical` of the
+vault client give nil without an error in this case. A call of them with a constant path gets no proof, because each server has some paths,
+such as `sys/mounts`.
+
+A program can also have its own server, which always has the value. A package that imports `net/http/httptest`, or that declares an
+`http.RoundTripper`, thus gets no proof for this reason. Known gap: gotcha does not see a test server or a transport of a different package.
+
+Of the 39 findings of this rule in the 350 projects, 3 are now `proven`. All 3 are real, and they read a path of a Vault server. No wrong finding
+is `proven`. The 2 findings of go-bitbucket stayed `likely` until gotcha knew the functions of other packages in a variable; see below.
+
+The module with the functions decides if a nil result has such a reason. It asks for a way to the return statement only if it found a reason
+before. An earlier version asked for each function that gives nil without an error, and its search in the encoder of go-yaml did not end.
+
+A database is different. The program usually controls its entries, so an entry that an earlier call found is missing only if some code deletes
+it at the same time. A proof thus needs a delete that gotcha can see: a constant SQL text with `DELETE` of the same table, or a call of a
+library that deletes entries of the same type. A different request must be able to start it. In a transaction, there is no such run. gotcha
+does not look for these deletes. The 350 projects have 5 real findings of this form in 2 projects (NginxProxyGuard and davinci), and all 5
+have such a delete. This is too little for the new search. One more finding of NginxProxyGuard has a different cause: the code
+drops the error of the last read, and a failure of this read is sufficient.
+
 ## Defects that occur in each run that gets to them
 
 Four rules had no proof step: `lost-result`, `nil-error-return`, `reply-after-error`, and one form of `stale-error-check`. Their assumption was
@@ -2535,7 +2559,7 @@ that it possibly ends the program. And it did not see that a call of `var Exit =
 now uses all functions that the package gives the variable. For an exported variable, a function of a different package can be missing.
 
 In the judged findings, 2 become `proven`, both real: the use of a nil result in go-bitbucket after a call of `oauth2.Token.Valid`. Small
-programs showed the wrong proofs. No judged finding had one.
+programs showed the wrong proofs.
 
 ## Builds for 32-bit platforms
 
