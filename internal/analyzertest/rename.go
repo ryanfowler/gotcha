@@ -39,7 +39,7 @@ func checkNames(t analysistest.Testing, dir string, a *analysis.Analyzer, result
 			return
 		}
 		for _, f := range found.AllFindings() {
-			if rule, _ := report.LookupRule(f.Rule); f.Unsupported == "" && rule.Selection == report.ByDefault {
+			if rule, _ := report.LookupRule(f.Rule); f.Unsupported == "" && (rule.Selection == report.ByDefault || rule.Selection == report.IfProven) {
 				needed[place{relativeName(dir, f.File), f.Rule, f.Line}] = f.Message
 			}
 		}
@@ -87,7 +87,7 @@ func relativeName(dir, file string) string {
 }
 
 // conventions has the names that tell in each Go program what a function or a method does.
-var conventions = strings.Fields("_ main init TestMain Error Fatal Fatalf Fatalln Panic Panicf Panicln Shutdown UnmarshalYAML MarshalYAML ProtoMessage Send Recv")
+var conventions = strings.Fields("_ main init TestMain Error Fatal Fatalf Fatalln Panic Panicf Panicln Shutdown UnmarshalYAML MarshalYAML ProtoMessage Send Recv Is As")
 
 // errGenerated tells that the go command generated the code of a package, for example with cgo.
 var errGenerated = errors.New("generated code")

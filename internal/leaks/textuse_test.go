@@ -201,7 +201,7 @@ import (
 
 func Bad(files *store.Files, r *http.Request) {
 	files.Open(r.FormValue("name"))                 // want "Open puts the text that FormValue gives into the path at store.go:12"
-	files.Open(r.FormValue("report") + ".json")     // the same defect
+	files.Open(r.FormValue("report") + ".json")     // want "Open puts the text that FormValue gives into the path"
 	(*store.Files).Two(files, "", r.FormValue("two")) // want "Two puts the text that FormValue gives into the path"
 	store.In("/srv/files", r.FormValue("file"))     // want "In puts the text that FormValue gives into the path"
 }

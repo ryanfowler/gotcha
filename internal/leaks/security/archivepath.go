@@ -25,21 +25,16 @@ var (
 // neverRefuses matches more functions that get a path, but do not refuse a path outside of a folder.
 var neverRefuses = engine.NewFuncSet(map[string]string{
 	"path path/filepath": "Dir",
-	"os":                 "Stat Lstat Symlink Link Chmod Chtimes Chown Lchown",
+	"os":                 "Symlink Link Chmod Chtimes Chown Lchown",
 	"strings":            "HasSuffix",
-	"errors":             "New",
 })
 
 // archiveFlow follows the name of a file in an archive into the path of a file.
 var archiveFlow = requestFlow{
 	// The name is a field, and not the result of a call, so gives is empty.
-	builds: engine.NewFuncSet(map[string]string{
-		"strings":            "TrimSpace ToLower ToUpper TrimPrefix TrimLeft",
-		"fmt":                "Sprintf",
-		"path path/filepath": "Join",
-	}),
+	builds: pathFlow.builds,
 	uses: func(_ *ssa.Call, name string, _ ssa.Value) bool {
-		return opensRequestPath.Has(name) || servesRequestPath.Has(name) || neverRefuses.Has(name) || findsAbsolute.Has(name)
+		return pathFlow.uses(nil, name, nil) || neverRefuses.Has(name) || findsAbsolute.Has(name)
 	},
 }
 

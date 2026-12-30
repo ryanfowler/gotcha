@@ -20,13 +20,30 @@ type encoder struct {
 
 // encodes has the functions that call the method with the given name, if the value has this method.
 var encodes = map[string]encoder{
-	"MarshalJSON":   {jsonPackages, []string{"Marshal", "MarshalIndent"}},
+	"MarshalJSON":   {append(jsonPackages, "(*encoding/json.Encoder)"), []string{"Marshal", "MarshalIndent", "Encode"}},
+	"MarshalText":   {append(jsonPackages, "(*encoding/json.Encoder)"), []string{"Marshal", "MarshalIndent", "Encode"}},
 	"UnmarshalJSON": {jsonPackages, []string{"Unmarshal"}},
 	"MarshalBSON":   {[]string{"bson"}, []string{"Marshal"}},
 	"UnmarshalBSON": {[]string{"bson"}, []string{"Unmarshal"}},
-	"MarshalXML":    {[]string{"(*encoding/xml.Encoder)"}, []string{"Encode", "EncodeElement"}},
+	"MarshalXML":    {[]string{"encoding/xml", "(*encoding/xml.Encoder)"}, []string{"Marshal", "MarshalIndent", "Encode", "EncodeElement"}},
 	"UnmarshalXML":  {[]string{"(*encoding/xml.Decoder)"}, []string{"Decode", "DecodeElement"}},
 	"UnmarshalYAML": {[]string{"(*gopkg.in/yaml.v3.Node)", "(*go.yaml.in/yaml/v3.Node)", "(*go.yaml.in/yaml/v4.Node)"}, []string{"Decode"}},
+	"GobEncode":     {[]string{"(*encoding/gob.Encoder)"}, []string{"Encode"}},
+	"String":        printers,
+	"Error":         printers,
+	"Is":            {[]string{"errors"}, []string{"Is"}},
+	"As":            {[]string{"errors"}, []string{"As"}},
+}
+
+var printers = encoder{[]string{"fmt", "log", "(*log.Logger)"}, []string{
+	"Sprint", "Sprintf", "Sprintln", "Errorf", "Append", "Appendf", "Appendln", "Fprint", "Fprintf", "Fprintln",
+	"Print", "Printf", "Println", "Fatal", "Fatalf", "Fatalln", "Panic", "Panicf", "Panicln"}}
+
+// overrides has the methods that a package calls in place of the method with the given name.
+var overrides = map[string][]string{
+	"MarshalText": {"MarshalJSON"},
+	"String":      {"Error", "Format"},
+	"Error":       {"Format"},
 }
 
 var jsonPackages = []string{"encoding/json", "go-json", "sonic"}
@@ -43,11 +60,12 @@ func (e encoder) has(fn *types.Func) bool {
 	})
 }
 
-// CheckEndlessMarshals reports the methods such as MarshalJSON that give their receiver to the encoder, which then calls
-// the method again:
+// CheckEndlessMarshals reports the functions that call themselves again without end. This can be a direct call; see
+// checkSelfCalls. Or a method such as MarshalJSON gives its receiver to the encoder, which then calls the method again:
 //
 //	func (t *T) MarshalJSON() ([]byte, error) { return json.Marshal(t) }
 func CheckEndlessMarshals(c *inspect.Checker) {
+	checkSelfCalls(c)
 	for _, fn := range c.Prog.Funcs {
 		encoder, ok := encodes[fn.Name()]
 		if c.Skip(fn.Pos()) || !ok || fn.Signature.Recv() == nil {
@@ -56,10 +74,10 @@ func CheckEndlessMarshals(c *inspect.Checker) {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				call, ok := instr.(*ssa.Call)
-				if !ok || !runsEncoder(call, fn, encoder) {
+				if !ok || !runsEncoder(call, fn, encoder) || endsInPanic(b) {
 					continue
 				}
-				for _, arg := range call.Call.Args {
+				for _, arg := range encodedArgs(call, fn) {
 					if value, ok := arg.(*ssa.MakeInterface); ok && encodesAgain(value.X, fn) {
 						c.Emit(fn, report.RuleEndlessMarshal, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 							fn.Name()+" calls itself without end",
@@ -71,6 +89,12 @@ func CheckEndlessMarshals(c *inspect.Checker) {
 			}
 		}
 	}
+}
+
+// endsInPanic reports whether b ends in a panic. The author then already expects the end of the program.
+func endsInPanic(b *ssa.BasicBlock) bool {
+	_, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Panic)
+	return ok
 }
 
 // runsEncoder reports whether call gives a value to the encoder. A decoder must get the data of the method. If it gets
@@ -95,11 +119,50 @@ func runsEncoder(call *ssa.Call, fn *ssa.Function, encoder encoder) bool {
 	})
 }
 
+// encodedArgs returns the arguments of call for which the package calls the method fn. The package fmt calls String and Error
+// only for a verb such as %v.
+func encodedArgs(call *ssa.Call, fn *ssa.Function) []ssa.Value {
+	hasForm := func(params int, result types.BasicInfo) bool { // the method can have a different purpose
+		results := fn.Signature.Results()
+		return fn.Signature.Params().Len() == params && results.Len() == 1 && inspect.IsBasic(results.At(0).Type(), result)
+	}
+	switch fn.Name() {
+	case "Is", "As":
+		if !hasForm(1, types.IsBoolean) {
+			return nil
+		}
+		return call.Call.Args[:1]
+	case "String", "Error":
+		if !hasForm(0, types.IsString) {
+			return nil
+		}
+		values, _ := inspect.VariadicArgs(&call.Call)
+		if !strings.HasSuffix(strings.ToLower(engine.CalleeOf(&call.Call).Name()), "f") {
+			return values
+		}
+		format, ok := inspect.StringConst(call.Call.Args[len(call.Call.Args)-2])
+		verbs := inspect.FormatVerbs(format)
+		if !ok || len(verbs) != len(values) || strings.ContainsAny(format, "*[") {
+			return nil
+		}
+		var printed []ssa.Value
+		for i, verb := range verbs {
+			usesGoString := verb.Letter == 'v' && strings.Contains(format[verb.Start:verb.End], "#")
+			if strings.IndexByte("vsqxXw", verb.Letter) >= 0 && !usesGoString {
+				printed = append(printed, values[i])
+			}
+		}
+		return printed
+	}
+	return call.Call.Args
+}
+
 // encodesAgain reports whether the encoder calls the method fn again for v: the type of v has this method, and v is the
 // receiver, a copy of it, or a structure that embeds it.
 func encodesAgain(v ssa.Value, fn *ssa.Function) bool {
-	method := types.NewMethodSet(v.Type()).Lookup(fn.Signature.Recv().Pkg(), fn.Name())
-	if method == nil || method.Obj() != fn.Object() {
+	methods, pkg := types.NewMethodSet(v.Type()), fn.Signature.Recv().Pkg()
+	method := methods.Lookup(pkg, fn.Name())
+	if method == nil || method.Obj() != fn.Object() || slices.ContainsFunc(overrides[fn.Name()], func(name string) bool { return methods.Lookup(pkg, name) != nil }) {
 		return false
 	}
 	return hasReceiver(v, fn.Params[0], map[ssa.Value]bool{})

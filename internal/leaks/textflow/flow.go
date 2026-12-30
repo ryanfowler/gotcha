@@ -59,14 +59,18 @@ type Flow struct {
 	pass      *analysis.Pass                  // of Analyzer, because it has the facts
 	known     map[*types.Func]*facts.TextFlow // the functions of this package
 	decisions map[*ssa.BasicBlock][]decision
-	// examined has the texts of a request that code around a handler examines, as in
-	// if !valid(r.PathValue("id")) { return }; next(w, r). The key is the result of requestText.
-	examined map[string]bool
+	examined  map[string]bool // the results of requestText for the texts that code around a handler examines
 }
 
 // requestText returns the name of the function that gives a text of a request, and the name of the text.
 func requestText(call *ssa.Call) string {
 	return inspect.CalleeName(call) + " " + inspect.ConstantKey(call)
+}
+
+// IsExaminedAround reports whether v is a text of a request that the code around a handler examines before the handler runs.
+func (f *Flow) IsExaminedAround(v ssa.Value) bool {
+	call, ok := v.(*ssa.Call)
+	return ok && f.examined[requestText(call)]
 }
 
 // examineAround adds the texts for which a condition in fn, the function around a handler, decides whether the handler runs.
@@ -106,15 +110,12 @@ func (f *Flow) examineAround(fn *ssa.Function) {
 func endsWithout(b *ssa.BasicBlock, avoided map[*ssa.BasicBlock]bool) bool {
 	seen := map[*ssa.BasicBlock]bool{}
 	for work := []*ssa.BasicBlock{b}; len(work) > 0; {
-		b, work = work[0], work[1:]
-		if avoided[b] || seen[b] {
-			continue
+		if b, work = work[0], work[1:]; !avoided[b] && !seen[b] {
+			if seen[b] = true; len(b.Succs) == 0 {
+				return true
+			}
+			work = append(work, b.Succs...)
 		}
-		seen[b] = true
-		if len(b.Succs) == 0 {
-			return true
-		}
-		work = append(work, b.Succs...)
 	}
 	return false
 }
@@ -255,7 +256,7 @@ func (f *Flow) filledBy(call *ssa.Call) (params []*ssa.Parameter) {
 // addResults adds the origins of the text at path in result, which ret returns, to fact. It reports whether one of them is new.
 func (f *Flow) addResults(fact *facts.TextFlow, ret *ssa.Return, i int, result ssa.Value, path Path) (changed bool) {
 	for _, origin := range f.OriginsOf(result, path, ret) {
-		from := facts.TextResult{Result: i, Path: string(path), Param: origin.Parameter(), Whole: origin.IsWhole(), Before: origin.Before(), After: origin.After(), Part: origin.part}
+		from := facts.TextResult{Result: i, Path: string(path), Param: origin.Parameter(), Whole: origin.IsWhole()}
 		if param, ok := origin.source.(*ssa.Parameter); ok && param.Parent() != ret.Parent() {
 			continue
 		}

@@ -20,7 +20,7 @@ var (
 // addressFlow follows a text of a request into the address of a different request. It does not know the parameters of a
 // route, which normally cannot contain a slash and are thus not a full address.
 var addressFlow = requestFlow{
-	gives:  givesAnyText,
+	gives:  pathFlow.gives,
 	builds: engine.NewFuncSet(map[string]string{"strings": "TrimSpace TrimRight TrimSuffix", "fmt": "Sprintf"}),
 	uses: func(_ *ssa.Call, name string, _ ssa.Value) bool {
 		return getsAddress.Has(name) || makesRequest.Has(name) || name == "errors.New"

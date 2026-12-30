@@ -208,47 +208,14 @@ type TextPlace uint8
 
 const (
 	InSQL        TextPlace = iota // a part of an SQL statement
-	InPath                        // in the path of a file; TextUse.Before and TextUse.After tell the texts around it
+	InPath                        // directly after a folder in the path of a file
 	InCommand                     // a part of a command for a shell, but not the name of a program
 	AsCommand                     // a full command for a shell
 	InServedPath                  // as InPath, but http.ServeFile sends the file
-	InReadPath                    // as InPath, but the code only opens the file to read
 	AsGitOption                   // an argument of git that can be the option --output
 	AsSSHOption                   // an argument of ssh that can be the option -oProxyCommand
 	InMailHeader                  // a part of a header line of an email
 	AsMail                        // a full email, with its header lines
-)
-
-// TextBefore tells what the start of a path is, up to a text of a client.
-type TextBefore uint8
-
-const (
-	NothingBefore    TextBefore = iota
-	RootBefore                  // only a slash
-	FolderBefore                // a folder and a slash, as in dir + "/"
-	JoinedFolder                // as FolderBefore, and filepath.Join or filepath.Clean gets the path later
-	FolderNameBefore            // a folder and the start of a name, as in "files/report-"
-	UnknownBefore
-	NoParent // the text has no ../, for example because of filepath.Clean("/" + text)
-)
-
-// TextAfter tells what the end of a path is, after a text of a client.
-type TextAfter uint8
-
-const (
-	NothingAfter TextAfter = iota
-	EndAfter               // a constant end, as in name + ".json", so that the client can only select files with this end
-	UnknownAfter
-)
-
-// RequestPart tells from which part of a request a text comes.
-type RequestPart uint8
-
-const (
-	AnyPart   RequestPart = iota
-	RouteRest             // a parameter of a route that can contain a slash
-	RouteName             // a parameter of a route without a slash
-	URLPath               // the path of the URL, from which http.ServeMux removes each ../
 )
 
 // TextUses is the fact that a function puts text parameters at places where they can do harm, and does not examine them.
@@ -257,38 +224,25 @@ type TextUses struct{ Uses []TextUse }
 
 // TextUse tells the place at which a function puts one parameter.
 type TextUse struct {
-	Param  int    // the index of the parameter, or Receiver
-	Path   string // the place of the text in the parameter, a textflow.Path
-	Place  TextPlace
-	At     string     // the package, the file, and the line, as in web/login.go:12
-	Whole  bool       // the function adds no other text to it
-	Before TextBefore // only for a path
-	After  TextAfter  // only for a path
+	Param int    // the index of the parameter, or Receiver
+	Path  string // the place of the text in the parameter, a textflow.Path
+	Place TextPlace
+	At    string // the package, the file, and the line, as in web/login.go:12
+	Whole bool   // the function adds no other text to it
 }
 
 func (*TextUses) AFact() {}
 
-// Find returns the use of the same text at the same place as like. The fact can be nil.
-func (t *TextUses) Find(like TextUse) (use TextUse, ok bool) {
+// Find returns the use of the text at path in a parameter at a place. The fact can be nil.
+func (t *TextUses) Find(param int, path string, place TextPlace) (use TextUse, ok bool) {
 	if t != nil {
-		if i := slices.IndexFunc(t.Uses, like.isLike); i >= 0 {
-			return t.Uses[i], true
+		for _, use := range t.Uses {
+			if use.Param == param && use.Path == path && use.Place == place {
+				return use, true
+			}
 		}
 	}
 	return TextUse{}, false
-}
-
-// Add adds use, or replaces the use of the same text at the same place.
-func (t *TextUses) Add(use TextUse) {
-	t.Uses = append(slices.DeleteFunc(slices.Clone(t.Uses), use.isLike), use)
-}
-
-// isLike reports whether u and other tell the same. For a text that is possibly the folder of a path, also the call must be the same, if both
-// name it, because a different text in the path of the same call is then harmless.
-func (u TextUse) isLike(other TextUse) bool {
-	isFolder := (u.Place == InPath || u.Place == InReadPath || u.Place == InServedPath) && u.Before <= RootBefore
-	return u.Param == other.Param && u.Path == other.Path && u.Place == other.Place && u.Before == other.Before && u.After == other.After &&
-		!(isFolder && u.At != other.At && u.At != "" && other.At != "")
 }
 
 // These numbers are used in place of the index of a parameter.
@@ -311,9 +265,6 @@ type TextResult struct {
 	ParamPath string
 	At        string // the place that reads the request, as in web/login.go:12
 	Whole     bool   // the function adds no other text to it
-	Before    TextBefore
-	After     TextAfter
-	Part      RequestPart
 }
 
 func (*TextFlow) AFact() {}

@@ -29,7 +29,7 @@ func TestCachePrune(t *testing.T) {
 		return err == nil
 	}
 	removed := []string{"ab/" + key + ".facts", "ab/" + key + ".types", "ab/" + key + ".json", "ab/" + tempPrefix + "123"}
-	kept := []string{"notes.json", "ab/notes.json", "ab/" + key + ".txt", "cd/" + key + ".json", "src/" + key + ".json", "ab/" + key + "0.json"}
+	kept := []string{binHashFile, "notes.json", "ab/notes.json", "ab/" + key + ".txt", "cd/" + key + ".json", "src/" + key + ".json", "ab/" + key + "0.json"}
 	for _, name := range slices.Concat(removed, kept) {
 		write(name, old)
 	}
@@ -116,34 +116,38 @@ func TestCachePruneSize(t *testing.T) {
 		write("src/"+strings.Repeat("aa", sha256.Size)+".json", maxCacheBytes, 100*time.Hour),
 		write("aa/"+tempPrefix+"1", maxCacheBytes, time.Hour),
 	}
-	// The age does not follow the order of the names.
-	oldest := write(entry("cc", ".facts"), unit, 50*time.Hour)
-	older := write(entry("aa", ".json"), unit, 40*time.Hour)
-	recent := []string{
-		write(entry("dd", ".json"), unit, 30*time.Hour),
-		write(entry("bb", ".facts"), unit, 20*time.Hour),
-	}
+	// The cache removes .types first, then .facts, then .json (oldest first in
+	// each group), regardless of names or whether another kind is older.
+	oldestTypes := write(entry("bb", ".types"), unit, 10*time.Hour)
+	oldestFacts := write(entry("cc", ".facts"), unit, 30*time.Hour)
+	olderJSON := write(entry("aa", ".json"), unit, 50*time.Hour)
+	newerJSON := write(entry("dd", ".json"), unit, 20*time.Hour)
 	expired := write(entry("ee", ".json"), maxCacheBytes, maxUnused+time.Hour)
 
 	// The expired file does not count, and the others are exactly at the limit.
 	c.prune(now)
 	check("at the limit", []string{expired}, false)
-	check("at the limit", slices.Concat(others, recent, []string{oldest, older}), true)
+	check("at the limit", slices.Concat(others, []string{oldestTypes, oldestFacts, olderJSON, newerJSON}), true)
 
 	// One more byte is too much. A run that stored nothing does not look again on
 	// the same day, but a run that stored a file does.
-	recent = append(recent, write(entry("ff", ".json"), 1, 0))
+	tiny := write(entry("ff", ".json"), 1, 0)
 	c.prune(now)
-	check("nothing stored", []string{oldest}, true)
+	check("nothing stored", []string{oldestTypes}, true)
 	c.stored.Store(true)
 	c.prune(now)
-	check("one byte too much", []string{oldest}, false)
-	check("one byte too much", slices.Concat(others, recent, []string{older}), true)
+	check("evicts .types before older .facts and .json", []string{oldestTypes}, false)
+	check("keeps .facts and .json", slices.Concat(others, []string{oldestFacts, olderJSON, newerJSON, tiny}), true)
 
-	recent = append(recent, write(entry("ab", ".json"), 2*unit-1, 0))
+	large := write(entry("ab", ".json"), 2*unit-1, 0)
 	c.prune(now)
-	check("a large file", []string{older}, false)
-	check("a large file", slices.Concat(others, recent), true)
+	check("evicts .facts before older .json", []string{oldestFacts}, false)
+	check("keeps older and newer .json", slices.Concat(others, []string{olderJSON, newerJSON, tiny, large}), true)
+
+	extra := write(entry("cd", ".json"), 1, 0)
+	c.prune(now)
+	check("evicts older .json before newer .json", []string{olderJSON}, false)
+	check("keeps newer .json", slices.Concat(others, []string{newerJSON, tiny, large, extra}), true)
 }
 
 func TestSchemaFingerprint(t *testing.T) {
@@ -206,5 +210,59 @@ func TestSchemaFingerprint(t *testing.T) {
 	type derived2 struct{ unexpBase2 }
 	if schemaFingerprint(reflect.TypeFor[derived1]()) == schemaFingerprint(reflect.TypeFor[derived2]()) {
 		t.Fatal("unexported embedded struct change did not alter schemaFingerprint")
+	}
+}
+
+func TestBinaryHashCache(t *testing.T) {
+	dir := t.TempDir()
+	cacheDir := filepath.Join(dir, "cache")
+	bin := filepath.Join(dir, "gotcha")
+	content1 := strings.Repeat("a", 70*1024)
+	writeFile(t, bin, content1)
+	now := time.Now()
+	old := now.Add(-time.Minute)
+	const build1 = "go\tgo1.26.0\nbuild\tvcs.revision=aaaa\n"
+	const build2 = "go\tgo1.26.0\nbuild\tvcs.revision=bbbb\n"
+
+	// Recent or constant pre-2009 mtimes do not write or use the disk entry.
+	for _, ts := range []time.Time{now.Add(-time.Second), time.Unix(0, 0), time.Unix(1, 0), time.Date(2008, 12, 31, 0, 0, 0, 0, time.UTC)} {
+		if err := os.Chtimes(bin, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+		if sum := binaryHashOf(bin, cacheDir, build1, now); sum == "" {
+			t.Fatalf("binaryHashOf(%v) returned empty hash", ts)
+		}
+		if _, err := os.Stat(filepath.Join(cacheDir, binHashFile)); err == nil {
+			t.Fatalf("binaryHashOf(%v) wrote cache file for unstable timestamp", ts)
+		}
+	}
+
+	// Stable file writes the cache entry and returns the same hash.
+	if err := os.Chtimes(bin, old, old); err != nil {
+		t.Fatal(err)
+	}
+	sum1 := binaryHashOf(bin, cacheDir, build1, now)
+	if _, err := os.Stat(filepath.Join(cacheDir, binHashFile)); err != nil {
+		t.Fatalf("expected binary hash cache file: %v", err)
+	}
+	if got := binaryHashOf(bin, cacheDir, build1, now); got != sum1 {
+		t.Fatalf("cached hit got %q, want %q", got, sum1)
+	}
+
+	// Same path, size, and mtime with a different build info must re-hash.
+	content2 := strings.Repeat("b", len(content1))
+	writeFile(t, bin, content2)
+	if err := os.Chtimes(bin, old, old); err != nil {
+		t.Fatal(err)
+	}
+	sum2 := binaryHashOf(bin, cacheDir, build2, now)
+	if sum2 == "" || sum2 == sum1 {
+		t.Fatalf("different build info hash = %q, want different from %q", sum2, sum1)
+	}
+
+	// Corrupted cache file falls back to hashing.
+	writeFile(t, filepath.Join(cacheDir, binHashFile), "{bad json")
+	if got := binaryHashOf(bin, cacheDir, build2, now); got != sum2 {
+		t.Fatalf("after corrupt cache got %q, want %q", got, sum2)
 	}
 }

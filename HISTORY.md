@@ -1151,6 +1151,12 @@ One hundred and nine more rules now also run by default:
   powerpipe. The reviewed projects have 2, in a test helper of pebble and in a test program of moby. The first version also reported groups of a
   regular expression, lists that a loop shortens, and checks that exclude one length at a time. These patterns got a
   correction.
+  The rule also knows the constant limits of a slice expression, as in `key[:10]`, and the numbers that `encoding/binary`
+  reads. In 288 projects (271 loaded, 83 of them only in part), this gives 5 new findings: 3 are real, 2 are minor, and none
+  is wrong. The first version also reported 6 places after a check that some bytes are not empty, for example a counter in a
+  store of the program. Such a check only asks if there is a value, so it does not count. Two other forms have no finding in
+  these projects, and the rule does not know them: a function that reads more bytes than its caller examined, and an
+  examination that comes after the use.
 - `append-after-zeros`: a loop appends to a slice that `make` filled with empty elements. The rule has 21 reviewed
   findings, and all are real defects. They are in the first runs and in a code search, for example in bitfinex-api-go,
   go-ycsb, src-cli, datadog-api-client-go, KAI-Scheduler, pbf, and teledock. The reviewed projects have 1: kubernetes
@@ -1253,6 +1259,14 @@ One hundred and nine more rules now also run by default:
 - `endless-marshal`: a method such as `MarshalJSON` gives its own receiver to the encoder again, until the stack
   overflows. On unseen projects it has 96 findings in 26 projects, and none is in correct code. 7 of the projects are
   copies of one program. Examples are mender-server, phishingclub, and openweathermap.
+  The rule also finds a method that calls itself directly, as in a published vulnerability of rancher, and `String`,
+  `Error`, `Is`, and `As` that call themselves through `fmt`, `log`, or `errors`. In 288 projects (271 loaded, 83 of them
+  only in part), these new forms have no finding. Three patterns got a correction: a function without parameters and results that
+  only calls itself, because its address is a mark in a profile (`runtime._GC`), a method `Error` that does not give a
+  string, and a call whose text goes to a `panic` that no known value reaches.
+  A function that always calls itself does not always run without end: `use(n.val); walk(n.next)` ends at the last node with
+  a panic. An independent review found four causes of such wrong proofs. The rule now has a list of the code that it permits
+  before the call, and is silent for all other code.
 - `impossible-not-found`: code compares an error with `sql.ErrNoRows` or a similar value after a call that never gives
   this error, for example `db.Query` or `Find` of gorm. The failure for a missing record then never occurs. The first
   version also reported branches that do no damage: `return nil, nil` in a function with a deferred call, and a branch
@@ -2766,52 +2780,30 @@ Known gaps: a call through an interface that a different package implements, a s
 quotes the code removes, although the statement has no quotes around it. One known wrong form: `strings.Join(list[1:], ",")`, if only
 `list[0]` has the text, because the rule does not know which elements a part of a list has.
 
-### The same way into the path of a file
+### A check around the handler
 
-`request-in-path` now also asks `textflow`. A path needs one more fact than a statement: what is before the text. `Origin.Before` tells
-this for the full way, also through functions of other packages, such as `func (f *Files) Path(name string) string`:
+Often a function around the handlers examines a text: `if !valid(r.PathValue("id")) { return }; next(w, r)`. The rules `request-in-sql` and
+`request-in-path` are now silent for a text if a condition that depends on it decides whether the next handler runs. The type of the next handler
+tells that it is one: `http.Handler`, the function type of a handler, or `Next` of gin and fiber. A function that only writes the text to a log
+changes nothing.
 
-- After a folder and a slash, `../` leaves the folder.
-- After the start of a name, as in `"img-" + id`, `../` leaves the folder only if `filepath.Join` or `filepath.Clean` gets the path. Without
-  them, the system looks for the folder `img-..`.
-- After only a slash, `filepath.Clean` and `filepath.Join` remove each `../`.
-- If the client also selects the folder, the rule is silent. A file manager does this on purpose.
+In 212 projects, 1 of the 8 findings of `request-in-path` is gone. It was wrong. The other findings are the same. In 4 projects, the number of
+instructions of a default run grows by at most 0.9 %.
 
-The result of `os.Stat`, `os.Open`, and similar functions is not a check: a client who wants to leave the folder selects a file that exists.
-A comparison of the extension leaves all files with this extension.
-
-Often a function around the handlers examines the text: `if !valid(r.PathValue("id")) { return }; next(w, r)`. The rule is silent for a
-text if a condition that depends on it decides whether the next handler runs. The type of the next handler tells that it is one:
-`http.Handler`, the function type of a handler, or `Next` of gin and fiber. A function that only writes the text to a log changes nothing.
-
-`strings.Split(text, "/")` gives parts without a slash, which cannot leave the folder. The last part of `strings.SplitN` and the second one
-of `strings.Cut` can.
-
-A type for a store often opens each file in one place, and each handler calls it. The rule gives one finding for each function that puts
-the text into a path, because there the correction is.
-
-The comparison used 212 projects that build here: those with a file operation near a request, and those with an SQL finding. The rule had 8
-findings, and first had 40. Each one was read in the source. None of the 40 was wrong, but only 2 were real, and these are examples that show
-the defect on purpose. In 30 of the other 38, the path has a constant end and the code only opens the file to read. 5 write or remove a file
-with a constant end. 3 have no constant end, but the client is an administrator, or the code only lists the names in a folder. One finding of
-the 8 is gone. It was wrong, because a function around the handler examines the text.
-
-A path with a constant end, as in `filepath.Join(dir, id+".json")`, lets a client select only files with this end. If the code only opens
-the file to read, the finding now needs `--confidence=unsupported`. A finding for writing, removing, or serving stays. A default run thus has
-9 of the 40 findings. The findings of the other rules for a text of a request are the same. The number of instructions of a default run grows
-by at most 1.7 %.
-
-An address such as `127.0.0.1:8080` does not show that only the local user is a client: a proxy on the same computer often sends the requests
-of all clients to it. None of the 14 projects with a minor finding listens only on such a constant address, so the rule does not use it.
-
-Known gaps: the check of a function around the handler is not known if this function is in a different package, or if it is a middleware of
-gin that calls only `Abort` and not `Next`. The finding is then wrong.
+Known gaps: the check is not known if this function is in a different package, or if it is a middleware of gin that calls only `Abort` and
+not `Next`. The finding is then wrong.
 
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this
 section is in gotcha.
 
+- The way of a text through functions, also of other packages, for `request-in-path`, as `request-in-sql` has it (about 320 lines more than the
+  part in gotcha). In 212 projects, the rule then has 40 findings and not 8. None is wrong, but only 2 are real, and these show the defect on
+  purpose. In 30 of the others, the path has a constant end and the code only reads the file. 9 findings stay in a default run and not 7,
+  without a new real one. The development half of a benchmark has 5 known vulnerabilities
+  with a path. 4 of these projects load, and it finds none of them. One of the 4 needs two more parts, and one of these parts has no other use
+  in the 212 projects.
 - A doubt for a query of a table that no code creates. Two `proven` findings of go-spatial/geom read a table with a wrong name. But the
   exported function opens each file, and a file with this table shows both defects, so they are `minor` and not wrong. In the judged `proven`
   findings, at least 5 real ones read a table that no file of the project creates, and 22 have the creation in a file that is not Go.
@@ -2902,3 +2894,122 @@ section is in gotcha.
   finding, only for this package, and the first form proved 5 correct programs.
 - A condition holds if the caller already made the same test of the same value: 8 lines. In the study, it removes only the first of two obstacles
   of one finding.
+- Pooling `outcome.walk` slices and maps, avoiding `table.shared` on read-only `all()` loops, skipping no-op `draft.update` writes, and a stack
+  buffer in `draft.finish`: reduces user instructions by only 0.8 % on nats-server and 0.8 % on minio (below the 3 % threshold).
+- Releasing dependency types and facts when `--cache=false` (`keepsTypes = false`): on nats-server, `decide` had to re-check freed dependencies
+  (+1.8 % instructions, +90 MB peak RSS); on traefik, top-level packages import most of the repository, so peak RSS fell by only 1.0 %.
+- Skipping `.types` files in the disk cache: saves about 20 % CPU on a cold scan of `kubernetes` `./pkg/kubelet`, but makes an incremental run
+  (one changed root package) more than two times slower (4.0 s to about 9 s wall time).
+- Lower or adaptive `GOGC` (150, 100, adaptive 200 to 100 above 400 MiB live heap, or `GOMEMLIMIT=1500MiB`) on nats-server, minio, and traefik:
+  adaptive `GOGC` cuts peak RSS by 20 to 34 % (traefik 3,571 to 2,343 MB, nats-server 2,441 to 1,789 MB, minio 2,325 to 1,866 MB) with no change
+  on small projects, but adds 3.6 % wall time on traefik and 9.0 % on nats-server (above the 3 % limit). Users with little memory can set `GOGC`
+  or `GOMEMLIMIT` directly.
+- A loop that can move by 0, as in `for len(b) > 0 { n := int(b[1]); b = b[n:] }`. A trial version (about 230 lines) looked for a number from bytes, or
+  from a function that can return 0, and for conditions that let the loop continue with 0. In 288 projects (271 loaded, 83 of them only in part),
+  it has 10 hits, and no loop is really endless. In 3, the code examined the same byte before, but read it again. In 2, a different counter ends
+  the loop. In 4, the function gives 0 only in a state that the loop excludes. 1 is a real bug, but a different one: `b[2:n]` panics for a small `n`
+  before the loop can repeat. The published vulnerability that gave the idea (vitess) is also not found, because the call goes through an interface.
+
+## Numbers from outside and checks of addresses
+
+Three trial versions ran on 288 public projects (271 loaded, 83 of them only in part). Each hit was read in the source, with at most 40 functions for
+each form.
+
+A number that the code reads from bytes or from a text is an index, a limit of a slice expression, or a length for `make`:
+
+- (a) The code examines only the upper limit, as in `if size > len(frame) { return }` and then `frame[6:size]`: rejected. The trial version had 16 hits. A
+  smaller version was silent for a text that is a parameter or a part of a regular expression, and if a comparison of unsigned numbers excludes a
+  negative number. It had 7 findings in the 288 projects: 4 real, 1 minor, and 2 wrong. 300 other modules (221 loaded, 77 of them only in part), which
+  had no part in the design, gave 3 more: 1 real and 2 wrong. Together, 4 of 10 were wrong, because the program itself, or a different node of the same
+  cluster, wrote the number. All 4 were about a number less than 0. A reduced version (137 lines without comments) looked only for a number of at most 32
+  bits from bytes and a constant start, as in the example. It found 2 real bugs in the 288 projects, in which one packet from the network causes a panic,
+  and nothing in the 300 modules. The condition for the merge was at least 1 real finding in a sample that no earlier version had seen. This sample had all
+  279 other modules of the cache that import `encoding/binary` and `net` or `io` in one file (208 loaded, 85 of them only in part). It had no finding.
+- (b) The code examines `n`, but uses `n+k`: 56 functions, rejected. In the 40 that were read, 2 are real, and both have a different cause: `count*108`
+  overflows in the check. 1 is a file of the program itself. In the others, a different relation holds, for example a limit in a loop or two
+  slice expressions one after the other.
+- (c) The code does not examine `n`: 152 functions, rejected. Most of them read a table of the program: the generated `String` methods, the digits of
+  a hexadecimal text, or the offset in an HMAC. Without the tables and without `make`, 58 functions stay. Of these, about 8 in 3 projects are real.
+  In the others, the caller has the check, the type permits only correct data, or the program wrote the data itself. Of the 23 calls of `make`,
+  13 give at most 4 GB of memory for a number of 32 bits, and 10 read files of the program itself.
+
+A check of an address that refuses 127.0.0.1 but permits another address of the computer or of the internal network, such as `0.0.0.0` or
+`169.254.169.254` (the idea `weak-address-check`): rejected. A trial version of 220 lines ran the check with known addresses. It is silent for all correct
+checks, but it finds only 1 weak check in 89 projects with such checks. A person found 7 in 5 projects. The other 6 use a list from a different package or from
+a struct, bytes of the address, or an error of a framework. A simple form, a function that calls `IsLoopback` and `IsPrivate` but not `IsUnspecified`, gives 28
+functions. Only 3 or 4 of them protect an outgoing request. The others select a proxy, a route, or a text for the user, and 0.0.0.0 has no effect there.
+
+The scheme of a request that a server gets, `r.URL.Scheme`, is empty, except in a request to a proxy: rejected after a search in the text of the 288
+projects. Only 1 function of a server that is not a proxy compares it, and `r.TLS != nil` stands next to it, so the result is correct.
+
+## Channels in private fields
+
+The leak rules know only a channel in a local variable. A trial version followed each channel in an unexported field through the package, on the same 288
+projects. It has 494 hits for 307 channels. The hits of the first two groups and of the sends in goroutines were read in the source. For the
+other sends, the list had one line for each channel, and only the doubtful ones were read further. Rejected, because no form has several real findings:
+
+- A send in an HTTP handler, if the receiver reads a limited number of times or can end: 5 hits, no serious bug. In 1, the third login request within
+  a moment blocks. In the others, each request has its own channel, a loop calls the function that receives, or a different package receives.
+- A return that leaves a channel open for a `range`: 3 hits, all wrong.
+- A send in a goroutine, if the receiver can end before: 26 hits, 2 real and 2 minor. In the others, the capacity is sufficient, the receiver ends together with the
+  program, or the sender and the receiver are the same goroutine.
+- A send if the package never receives: 66 hits, 1 real. In most others, a different package gave the channel.
+- All other sends: 394 hits. A second call blocks for ever only if the caller calls a method such as `Stop` two times, and nothing shows such a caller. Most
+  channels are a semaphore, or have the answer to one request.
+
+## Functions with only a pointer result
+
+`nil-result-use` knows a function that gives `nil, nil`, and the caller examines only the error. A trial version also accepted a function whose only
+result is a pointer, and which gives nil after an error. The caller then uses the result without a check. The trial version ran on the same 288
+projects, and 271 loaded. It has 37 hits for 13 functions in 11 projects. All 13 functions and their callers were read in the source. Rejected:
+
+- 3 functions are real: a handler of a server after a database error, a tool for test clusters, and an example program.
+- 2 are minor: a second request to the database for the same user, after a check that already loaded this user (12 of the hits), and a test helper.
+- 8 are wrong (21 hits). In 4, the error cannot occur: `crypto/rand.Read`, a `Setup` that always gives nil, an address that the start of the program
+  already set, and a value that a library already examined. In the others, the caller examined the same call before, the arguments select a
+  different return statement, the program itself wrote the text, or `t.Fatalf` of an interface ends the function first.
+
+A strict form accepts only the failures that `nil-result-use` proves for `nil, nil`. It keeps 2 of the 13 functions, the test tool and the example program.
+Both are real, but this is less than the limit of 3, and it loses the only bug in a server. This form ran on 6 of the 11 projects. The other 5 have
+only functions that were wrong or minor before, so they cannot change the result.
+
+A nil result without a known failure has 232 more hits in 32 projects. This group was not read completely: a few lines of the caller for most hits, and the
+source of the called function only for the doubtful ones. In almost all of these, the state of the program seems to exclude nil: a constant key, a value
+that a middleware always sets, or an entry that the code found just before. 3 hits in 1 project have a different cause: the code examines `m == nil`,
+continues without a return, and then writes to `m`. At least 1 of them is real. gotcha has no rule for this.
+
+## Only the proven findings of nil-result-use
+
+A default run shows only the proven findings of `nil-result-use`. In three samples of new projects, 24 of 51 `likely` findings were wrong (8 of 21, 8 of
+18, and 8 of 12). The limit for a default rule is 10 %. gotcha sees the same code in the real and in the wrong cases: the function can give nil and no error,
+and the caller examines only the error. In the wrong cases, the caller knows that the value exists, for example because it has the name from the same list.
+No condition in the code shows this. About half of the hidden findings are real, so the name of the rule in `--enable`, or `--confidence=unsupported`,
+still shows them. Decided on 2026-12-30.
+
+## A value that the code compares with nil and then uses
+
+A comparison such as `if m == nil` says that nil is possible. If the nil branch only writes to a log and continues, a later write to `m` panics.
+`use-after-error` has the same shape, but it starts only at the error of a call, never at a comparison of the value itself. `nil-result-use` needs a
+function that also gives an error. So no present rule is near enough for a small correction. A trial version ran on the same 288 projects, and 270
+loaded, about 102 of them only in part. It is silent if the nil branch leaves the function, ends the program, or replaces the value, if a later
+condition excludes nil, or if a method permits a nil receiver. The limits were at least 3 real problems and at most 10 % wrong. Rejected, because
+each form has far more wrong hits:
+
+- `if v == nil { ... }`, and then a use: 18 hits in 13 projects, all read in the source. 5 are real, 1 is minor, 12 are wrong. A request from outside
+  can cause 2 of the real ones, and 1 of these 2 needs an administrator. The others are a command, a library, and an inner variable that hides the outer one.
+- `if v != nil { ... }`, and then a use without a check: 120 hits in 40 projects. In a random sample of 40, far more than 10 % are wrong: a field that
+  is always set, or a response after its error was examined.
+- `v == nil && other` and `v == nil || other`: 96 hits in 32 projects. In a random sample of 40, about 26 are wrong: functions that compare two values,
+  `len(entries) > 0` in the other part, and checks for a value that is never nil.
+- `v != nil && other`, and then a use: 267 hits in 50 projects. In a random sample of 40, far more than 10 % are wrong, for the same reasons.
+- The same forms in a loop: 3 hits, all wrong.
+
+The samples of 40 were judged mostly from the lines around the hit. The callers were read only for the doubtful ones.
+
+The wrong hits have two causes. The caller, or the function that made the value, excludes nil, and the check is only for safety. Or a later condition
+depends on the same state as the value, for example a count that is 0 when the value is nil. The code near the check does not show these relations.
+
+A stricter form accepts a hit only if each way after the nil branch comes to the use. This form was selected after the first results. It has 34 hits: 4 are
+real, 5 are minor, and 25 are wrong. An example is `if x == nil || x.p == nil { return x.q }` in a function whose only caller already examined `x`.
+
+The trial version finds none of the cases in the development halves of the two benchmarks (116 cases, 99 loaded).

@@ -135,8 +135,9 @@ Every finding includes metadata to help you prioritize fixes (shown in `pretty`,
     cannot follow a part of the code. The `if` notes list these assumptions: if
     one of them is false for your program, the code is safe.
   - `unsupported` — hidden by default; lacks whole-program evidence, only a
-    name in your code (such as `pauseSeconds`) suggests the defect, or no code
-    calls the function. Use `--confidence=unsupported` to include these.
+    name in your code (such as `pauseSeconds`) suggests the defect, no code
+    calls the function, or the rule is marked `(if proven)` in the list of
+    rules and the finding has no proof. Use `--confidence=unsupported` to include these.
 - **Consequence**: `crash`, `deadlock`, `corruption`, `vulnerability`,
   `wrong-result`, or `leak`.
 - **Exposure**: where the code is reached from (`request-handler`, `background`,
@@ -268,6 +269,10 @@ faster builds.
   or `"cache": false`.
 - Limit concurrent package analysis with `--jobs` (`-j`) or `jobs` in
   `.gotcha.json` (defaults to `GOMAXPROCS`).
+
+On a computer with little memory, `GOGC=100` or `GOMEMLIMIT` (for example
+`GOMEMLIMIT=1500MiB`) reduces the peak memory of a large project by about 20 to
+35 %, and the run takes a few percent longer.
 
 ## Output formats and web UI
 

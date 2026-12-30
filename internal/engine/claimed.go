@@ -297,19 +297,24 @@ func (p *Program) takesBack(e need, read *ssa.UnOp, change, at ssa.Instruction) 
 		again, known := e.of(store.Val).decided(store)
 		return known && again
 	}
+	beforeAt := Before(at)
+	afterChange := After(change)
 	return AnyInstr(at.Parent(), func(instr ssa.Instruction) bool {
 		if store, ok := instr.(*ssa.Store); ok {
-			return sameObject(read.X, store.Addr) && resets(store) && MayPrecede(change, store, nil) && MayPrecede(store, at, nil)
+			return sameObject(read.X, store.Addr) && resets(store) && afterChange(store) && beforeAt(store)
 		}
 		call, ok := instr.(ssa.CallInstruction)
-		if !ok || !MayPrecede(instr, at, nil) {
-			return false
-		}
-		if _, deferred := instr.(*ssa.Defer); !deferred && !MayPrecede(change, instr, nil) {
+		if !ok {
 			return false
 		}
 		callee := call.Common().StaticCallee()
-		return callee != nil && callee.Pkg == at.Parent().Pkg && AnyInstr(callee, func(instr ssa.Instruction) bool {
+		if callee == nil || callee.Pkg != at.Parent().Pkg || !beforeAt(instr) {
+			return false
+		}
+		if _, deferred := instr.(*ssa.Defer); !deferred && !afterChange(instr) {
+			return false
+		}
+		return AnyInstr(callee, func(instr ssa.Instruction) bool {
 			store, ok := instr.(*ssa.Store)
 			return ok && sameInCaller(store.Addr, call.Common(), read.X) && resets(store)
 		})
@@ -447,6 +452,9 @@ func calledFor(v ssa.Value) (*ssa.Call, int) {
 type lockCalls struct{ takes, releases []ssa.Instruction }
 
 func (p *Program) lockCallsOf(fn *ssa.Function) (out lockCalls) {
+	if known, ok := p.lockCalls.Load(fn); ok {
+		return known.(lockCalls)
+	}
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			call, ok := instr.(*ssa.Call)
@@ -464,6 +472,7 @@ func (p *Program) lockCallsOf(fn *ssa.Function) (out lockCalls) {
 			}
 		}
 	}
+	p.lockCalls.Store(fn, out)
 	return out
 }
 

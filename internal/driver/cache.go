@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -35,33 +36,107 @@ const (
 	resultFileMagic = "GTRE"
 )
 
-// tempPrefix starts the name of a file that is not complete.
-const tempPrefix = ".gotcha-cache-"
+const (
+	tempPrefix  = ".gotcha-cache-"
+	binHashFile = ".gotcha-binary"
+	stableAge   = 2 * time.Second
+)
+
+// minRealModTime rejects constant timestamps (such as 0, 1, or pre-2009
+// SOURCE_DATE_EPOCH values) that packages or containers assign to binaries.
+var minRealModTime = time.Date(2009, 1, 1, 0, 0, 0, 0, time.UTC)
 
 var (
 	binHashOnce sync.Once
 	binHashVal  string
 )
 
-// binaryHash returns the hash of the running program, or "". It is a part of each key, thus a new version of gotcha never uses an old result.
-func binaryHash() string {
+type binHashMeta struct {
+	Path        string `json:"path"`
+	Size        int64  `json:"size"`
+	ModTimeNano int64  `json:"mod"`
+	BuildInfo   string `json:"build"`
+}
+
+type cachedBinHash struct {
+	binHashMeta
+	Sum string `json:"sum"`
+}
+
+// binaryHash returns the hash of the running program, or "". It is a part of
+// each key, thus a new version of gotcha never uses an old result.
+func binaryHash(cacheDir string, loadStart time.Time) string {
 	binHashOnce.Do(func() {
 		exe, err := os.Executable()
 		if err != nil {
 			return
 		}
-		f, err := os.Open(exe)
-		if err != nil {
-			return
+		var buildInfo string
+		if bi, ok := debug.ReadBuildInfo(); ok {
+			buildInfo = bi.String()
 		}
-		defer f.Close()
-		h := sha256.New()
-		if _, err := io.Copy(h, f); err != nil {
-			return
-		}
-		binHashVal = hex.EncodeToString(h.Sum(nil))
+		binHashVal = binaryHashOf(exe, cacheDir, buildInfo, loadStart)
 	})
 	return binHashVal
+}
+
+// binaryHashOf returns the SHA-256 hex digest of exe. When cacheDir is non-empty
+// and exe has a plausible modification time older than stableAge, it caches the
+// digest by resolved path, size, modification time, and build info in cacheDir.
+func binaryHashOf(exe, cacheDir, buildInfo string, loadStart time.Time) string {
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	info, statErr := os.Stat(exe)
+	stable := buildInfo != "" && statErr == nil && info.Mode().IsRegular() &&
+		info.ModTime().After(minRealModTime) && loadStart.Sub(info.ModTime()) > stableAge
+	var meta binHashMeta
+	var cachePath string
+	if stable && cacheDir != "" {
+		meta = binHashMeta{Path: exe, Size: info.Size(), ModTimeNano: info.ModTime().UnixNano(), BuildInfo: buildInfo}
+		cachePath = filepath.Join(cacheDir, binHashFile)
+		if raw, err := os.ReadFile(cachePath); err == nil {
+			var cached cachedBinHash
+			if json.Unmarshal(raw, &cached) == nil && cached.binHashMeta == meta && len(cached.Sum) == hex.EncodedLen(sha256.Size) {
+				return cached.Sum
+			}
+		}
+	}
+	f, err := os.Open(exe)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	h := sha256.New()
+	var buf [32 * 1024]byte
+	if _, err := hashReader(h, f, buf[:]); err != nil {
+		return ""
+	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	if cachePath != "" {
+		if raw, err := json.Marshal(cachedBinHash{binHashMeta: meta, Sum: sum}); err == nil {
+			writeAtomicFile(cachePath, raw)
+		}
+	}
+	return sum
+}
+
+// hashReader copies from r into h using buf and returns the byte count.
+func hashReader(h io.Writer, r io.Reader, buf []byte) (int64, error) {
+	var total int64
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			h.Write(buf[:n])
+			total += int64(n)
+		}
+		if err == io.EOF {
+			return total, nil
+		}
+		if err != nil {
+			return total, err
+		}
+	}
 }
 
 var (
@@ -159,7 +234,7 @@ func openCache(dir string, s *suite.Suite, tags string, loadStart time.Time) *di
 	if dir == "" {
 		return nil
 	}
-	program := binaryHash()
+	program := binaryHash(dir, loadStart)
 	if program == "" {
 		return nil
 	}
@@ -324,7 +399,12 @@ func (c *diskCache) hashFiles(nodes []*pkgNode, workers int) {
 		}
 	}
 	files := make([]sourceFile, len(paths))
-	eachParallel(len(paths), workers, func(i int) { files[i] = c.hashFile(paths[i], isSource[paths[i]]) })
+	var bufPool = sync.Pool{New: func() any { b := make([]byte, 32*1024); return &b }}
+	eachParallel(len(paths), workers, func(i int) {
+		bp := bufPool.Get().(*[]byte)
+		files[i] = c.hashFile(paths[i], isSource[paths[i]], *bp)
+		bufPool.Put(bp)
+	})
 	for i, path := range paths {
 		c.files[path] = files[i]
 	}
@@ -459,8 +539,7 @@ var fileHashCache sync.Map // path string -> cachedFileHash
 // the file as edited if its modification time is after loadStart. Generated
 // files in CompiledGoFiles pass false because go list can touch GOCACHE during
 // the load.
-func (c *diskCache) hashFile(path string, checkModTime bool) sourceFile {
-	const stableAge = 2 * time.Second
+func (c *diskCache) hashFile(path string, checkModTime bool, buf []byte) sourceFile {
 	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && c.loadStart.Sub(info.ModTime()) > stableAge {
 		if v, ok := fileHashCache.Load(path); ok {
 			e := v.(cachedFileHash)
@@ -475,7 +554,7 @@ func (c *diskCache) hashFile(path string, checkModTime bool) sourceFile {
 	}
 	defer f.Close()
 	h := sha256.New()
-	size, err := io.Copy(h, f)
+	size, err := hashReader(h, f, buf)
 	if err != nil {
 		return sourceFile{}
 	}
@@ -782,10 +861,12 @@ func markUsed(path string, now time.Time) {
 	}
 }
 
-// prune removes the files that no run used for a long time, and the least recently
-// used files of a cache that is too large. It removes only files with the names that
-// the cache gives, because the user selects the directory. A failure is not an
-// error: a later run tries again.
+// prune removes the files that no run used for a long time, and then removes
+// files from a cache that is too large until it fits in maxCacheBytes. It
+// removes .types files first, then .facts, and then .json (oldest first in each
+// group), because .types files use most of the space and are cheapest to rebuild.
+// It removes only files with the names that the cache gives, because the user
+// selects the directory. A failure is not an error: a later run tries again.
 func (c *diskCache) prune(now time.Time) {
 	if c == nil {
 		return
@@ -809,6 +890,7 @@ func (c *diskCache) prune(now time.Time) {
 
 	type entry struct {
 		path string
+		kind int // 0: .types, 1: .facts, 2: .json
 		size int64
 		used time.Time
 	}
@@ -834,7 +916,7 @@ func (c *diskCache) prune(now time.Time) {
 			}
 			// Another run can be writing a recent temporary file.
 			if !strings.HasPrefix(file.Name(), tempPrefix) {
-				entries = append(entries, entry{path, info.Size(), info.ModTime()})
+				entries = append(entries, entry{path, cacheFileKind(file.Name()), info.Size(), info.ModTime()})
 				total += info.Size()
 			}
 		}
@@ -843,7 +925,7 @@ func (c *diskCache) prune(now time.Time) {
 		return
 	}
 	slices.SortFunc(entries, func(a, b entry) int {
-		return cmp.Or(a.used.Compare(b.used), cmp.Compare(a.path, b.path))
+		return cmp.Or(cmp.Compare(a.kind, b.kind), a.used.Compare(b.used), cmp.Compare(a.path, b.path))
 	})
 	for _, e := range entries {
 		if total <= maxCacheBytes {
@@ -853,6 +935,17 @@ func (c *diskCache) prune(now time.Time) {
 		if err := os.Remove(e.path); err == nil || os.IsNotExist(err) {
 			total -= e.size
 		}
+	}
+}
+
+func cacheFileKind(name string) int {
+	switch filepath.Ext(name) {
+	case ".types":
+		return 0
+	case ".facts":
+		return 1
+	default:
+		return 2
 	}
 }
 

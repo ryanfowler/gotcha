@@ -51,13 +51,13 @@ var pooledContexts = []string{
 
 // HandlerPart returns the part of a request that a parameter of the handler fn holds.
 func HandlerPart(p *ssa.Parameter) RequestPart {
-	if engine.TypeIs(p.Type(), "context.Context") && isRPC(p.Parent()) {
-		return RequestCtx
+	if part := partIn(p.Type()); part != NoPart || !engine.TypeIs(p.Type(), "context.Context") || !isRPC(p.Parent()) {
+		return part
 	}
-	return partIn(p.Type())
+	return RequestCtx
 }
 
-// partIn returns the part of a request that a value of the type t holds in each function.
+// partIn returns the part of a request that each value of the type t holds.
 func partIn(t types.Type) RequestPart {
 	is := func(name string) bool { return engine.TypeIs(t, name) }
 	switch {

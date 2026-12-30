@@ -4,7 +4,6 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
-	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -14,13 +13,6 @@ import (
 
 // minText is the smallest length of a text that can be dangerous. A shorter one has no place for other SQL or a path.
 const minText = 4
-
-// tellsNoText matches the functions whose results tell nothing about the characters of a path, except the last ones. A client who
-// wants to leave a folder selects a file that exists.
-var tellsNoText = engine.NewFuncSet(map[string]string{
-	"os io/ioutil":       "Stat Lstat Open OpenFile Create ReadFile WriteFile ReadDir Mkdir MkdirAll Remove RemoveAll Rename",
-	"path path/filepath": "Ext",
-})
 
 // A decision is an if statement that decides whether a block runs. The block needs the result holds.
 type decision struct {
@@ -107,7 +99,7 @@ func newCheck(o Origin, last ssa.Instruction) *check {
 // IsFree reports whether a client can select each text, or each text apart from some known ones, and it gets to the end of
 // the way. This is false if a condition on the way possibly depends on the text.
 func (o Origin) IsFree() bool {
-	if call, ok := o.source.(*ssa.Call); ok && o.flow.examined[requestText(call)] {
+	if o.flow.IsExaminedAround(o.source) {
 		return false
 	}
 	last := o.steps
@@ -186,7 +178,7 @@ func (c *check) limits(cond ssa.Value, holds bool) bool {
 		case *ssa.Next, *ssa.TypeAssert:
 			return false
 		case *ssa.Lookup:
-			return c.dependsNew(tuple.Index)
+			return c.depends(tuple.Index, "")
 		case *ssa.Call:
 			if c.isStep(tuple) {
 				return false // the call gives the text only with this result
@@ -194,12 +186,9 @@ func (c *check) limits(cond ssa.Value, holds bool) bool {
 		}
 	case *ssa.Call:
 		if callee := engine.CalleeOf(&x.Call); callee != nil && len(x.Call.Args) == 2 && (testsPart.HasFunc(callee) || holds && engine.FuncIs(callee, "strings.Contains")) {
-			isStart := callee.Name() == "HasPrefix" // the text a/../../file passes a test of the start with ..
-			if part, ok := inspect.StringConst(x.Call.Args[1]); ok && (isStart || !strings.Contains(part, "..")) && c.isTextAt(x.Call.Args[0], "", isStart) {
+			if _, ok := inspect.StringConst(x.Call.Args[1]); ok && c.isText(x.Call.Args[0]) {
 				return false
 			}
-		} else if !holds && engine.FuncIs(callee, "path/filepath.IsAbs") {
-			return false // the text can start with ../
 		}
 	}
 	return c.dependsNew(cond)
@@ -229,7 +218,7 @@ func (c *check) limitsCompared(x *ssa.BinOp, holds bool) bool {
 					return false
 				}
 			}
-		} else if !equal && c.isTextAt(sides[0], "", false) {
+		} else if !equal && c.isText(sides[0]) {
 			return false
 		}
 	}
@@ -307,7 +296,7 @@ func (c *check) isReport(v ssa.Value, seen map[ssa.Value]bool) bool {
 			return ok && c.isBefore(update) && c.isExamined(update)
 		})
 	case *ssa.UnOp:
-		return !c.isTextAt(x, elementPath, false)
+		return !c.isTextAt(x, elementPath)
 	}
 	return false
 }
@@ -327,9 +316,11 @@ func (c *check) isStep(call *ssa.Call) bool {
 	return false
 }
 
-// isTextAt reports whether the value at path in v contains the text itself. If isRaw is true, it is false for a path from filepath.Clean
-// or filepath.Join, whose start shows whether the text leaves the folder.
-func (c *check) isTextAt(v ssa.Value, path Path, isRaw bool) bool {
+// isText reports whether v contains the text itself.
+func (c *check) isText(v ssa.Value) bool { return c.isTextAt(v, "") }
+
+// isTextAt is isText for the value at path in v.
+func (c *check) isTextAt(v ssa.Value, path Path) bool {
 	if v == c.origin.source {
 		return true
 	}
@@ -339,9 +330,7 @@ func (c *check) isTextAt(v ssa.Value, path Path, isRaw bool) bool {
 	}
 	found := c.origin.flow.search(v, path, at)
 	c.values += len(found.seen)
-	return slices.ContainsFunc(found.origins, func(o Origin) bool {
-		return c.isSame(o.source) && o.path.overlaps(c.origin.path) && !(isRaw && o.cleansPath())
-	})
+	return slices.ContainsFunc(found.origins, func(o Origin) bool { return c.isSame(o.source) && o.path.overlaps(c.origin.path) })
 }
 
 // isSame reports whether v is the source of the text, or a call that possibly gives the same text.
@@ -469,8 +458,6 @@ func (c *check) dependsCall(call *ssa.Call, path Path) bool {
 	switch {
 	case GivesText.HasFunc(callee):
 		return false // a different text
-	case tellsNoText.HasFunc(callee):
-		return false
 	case inspect.IsBuiltin(&call.Call, "append"):
 		inList, inAdded := path.inAppend(call.Call.Args[0])
 		return c.depends(call.Call.Args[0], inList) || c.depends(call.Call.Args[1], inAdded)

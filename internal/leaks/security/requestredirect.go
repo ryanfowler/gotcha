@@ -21,7 +21,7 @@ var sendsRedirect = engine.NewFuncSet(map[string]string{
 // redirectFlow follows a text of a request into the address of a redirect. It does not know the parameters of a route,
 // because they normally cannot contain a slash.
 var redirectFlow = requestFlow{
-	gives:  givesAnyText,
+	gives:  pathFlow.gives,
 	builds: engine.NewFuncSet(map[string]string{"strings": "TrimSpace"}),
 	uses: func(_ *ssa.Call, name string, _ ssa.Value) bool {
 		return sendsRedirect.Has(name) || name == "errors.New"

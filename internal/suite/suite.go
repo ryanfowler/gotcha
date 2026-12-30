@@ -70,6 +70,9 @@ type Suite struct {
 	// selects, and whose findings then count only if the whole program
 	// supports them; see report.IfSupported.
 	ifSupported map[string]bool
+	// ifProven holds the rules of which only the proven findings count, because only the selection of their module selects them; see
+	// report.IfProven. They are also in rules.
+	ifProven map[string]bool
 	// depFilters maps a dependency analyzer in DepAnalyzers to an optional
 	// pre-filter that reports whether it can possibly export facts for a
 	// dependency package before building SSA.
@@ -99,6 +102,7 @@ func New(cfg Config) (*Suite, error) {
 		cfg:          cfg,
 		rules:        make(map[string]bool),
 		ifSupported:  make(map[string]bool),
+		ifProven:     make(map[string]bool),
 		depFilters:   make(map[*analysis.Analyzer]func(*types.Package, *types.Info, func() []analysis.PackageFact) bool),
 	}
 	appendDep := func(list ...*analysis.Analyzer) {
@@ -113,6 +117,7 @@ func New(cfg Config) (*Suite, error) {
 	for _, rule := range report.Rules {
 		if slices.Contains(enabled, rule.ID) && !slices.Contains(disabled, rule.ID) {
 			s.rules[rule.ID] = true
+			s.ifProven[rule.ID] = rule.Selection == report.IfProven && !isNamed(cfg.Enable, rule.ID)
 			modules[rule.Module] = true
 			if rule.NeedsReach {
 				needsReach = true
@@ -236,6 +241,11 @@ func selectsModule(enable []string, module string) bool {
 	return len(names) == 0 || slices.ContainsFunc(names, func(name string) bool { return strings.TrimSpace(name) == module })
 }
 
+// isNamed reports whether an enable list selects all findings of a rule: by the name of the rule, or by AllRules.
+func isNamed(enable []string, rule string) bool {
+	return slices.ContainsFunc(enable, func(name string) bool { name = strings.TrimSpace(name); return name == rule || name == AllRules })
+}
+
 // expand returns the rules that a list of module and rule names
 // selects. A module name selects the rules that do not run by default only if
 // every is true. The name AllRules selects every rule. It ignores empty names.
@@ -247,7 +257,7 @@ func expand(names []string, every bool) ([]string, error) {
 		}
 		found := false
 		for _, rule := range report.Rules {
-			if name == AllRules || rule.ID == name || rule.Module == name && (every || rule.Selection == report.ByDefault) {
+			if name == AllRules || rule.ID == name || rule.Module == name && (every || rule.Selection == report.ByDefault || rule.Selection == report.IfProven) {
 				out = append(out, rule.ID)
 				found = true
 			}
@@ -292,6 +302,16 @@ func (s *Suite) Matrices(result any) []report.LockMatrixReport {
 // no results, such as those that do not compile; see reach.JoinPartial.
 func (s *Suite) Finish(findings []claim.Finding, summaries []*reach.Summary, complete bool) []report.Finding {
 	return s.finish(findings, s.joins(complete)(summaries))
+}
+
+// HideUnproven gives report.ConfidenceUnsupported to the findings that are not proven, of the rules for which only a proof counts; see
+// report.IfProven. No later step can prove a finding, so this is the last one.
+func (s *Suite) HideUnproven(findings []report.Finding) {
+	for i := range findings {
+		if f := &findings[i]; s.ifProven[f.Rule] && f.Confidence != report.ConfidenceProven {
+			f.Confidence = report.ConfidenceUnsupported
+		}
+	}
 }
 
 // Undecided returns the doubts that can change one of the findings settled, the result of Finish for the other arguments, and that no code
