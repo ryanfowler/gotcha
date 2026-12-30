@@ -22,6 +22,7 @@ var otherBuilds = map[string]string{
 	"both":       `if runtime.GOOS == "plan9" && n > 3 { CALL }`,
 	"selected":   `switch runtime.GOOS { case "plan9", "js": CALL }`,
 	"otherwise":  `if runtime.GOOS != "plan9" { println(n) } else { CALL }`,
+	"generic":    `ifZero[bool]()`,
 	"thisSystem": `if runtime.GOOS != "plan9" { CALL }`,
 	// The next code is dead in each build.
 	"excluded":     `if n > 10 { if n < 5 { CALL } }`,
@@ -46,6 +47,8 @@ const debug = false
 var onPlan9 = runtime.GOOS == "plan9"
 
 func isPlan9() bool { return runtime.GOOS == "plan9" }
+
+func ifZero[T ~bool]() { var zero T; if zero { inGeneric() } }
 
 var _ = []any{math.Pi, strconv.IntSize, unsafe.Sizeof(0)}
 `

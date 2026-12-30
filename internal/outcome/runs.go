@@ -139,7 +139,8 @@ func (r *Results) otherBuild(instr ssa.Instruction) (needed *Open) {
 }
 
 // inThisBuild returns the result of cond if it is a constant, a comparison of two constants, a package variable that always has the same
-// value, or a call of a function that only returns such a value.
+// value, or a call of a function that only returns such a value. A constant condition always has a value: ssa.NewConst makes the zero value of
+// a type parameter T ~bool false, not nil.
 func (r *Results) inThisBuild(cond ssa.Value) (value, known bool) {
 	cond, isTrue := engine.PeelNot(cond, true)
 	switch x := cond.(type) {
