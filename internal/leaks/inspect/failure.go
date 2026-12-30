@@ -78,8 +78,8 @@ func (f *failures) nilWithError(fn *ssa.Function) bool {
 			return false
 		}
 		value, err := engine.ReturnedValue(ret, 0), engine.ReturnedValue(ret, len(ret.Results)-1)
-		if engine.IsNilConst(err) {
-			continue
+		if engine.IsNilConst(err) || NilSince(err, b) != nil {
+			continue // this return gives no error
 		}
 		if !engine.IsNilConst(value) && !f.givesBoth(value, err) {
 			return false
