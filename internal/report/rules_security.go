@@ -221,7 +221,7 @@ var securityRules = []RuleInfo{
 		Severity:    SeverityError,
 		Selection:   OnRequest,
 		Summary:     "A client can select the server that gets a request",
-		Finds:       "A request to a server that a client selects, as in `http.Get(r.FormValue(\"url\"))` or `http.Get(\"http://\" + c.Query(\"host\"))`. The client can thus reach the internal network. The rule is silent if the code possibly examines the text. Permit only known hosts",
+		Finds:       "A request of `net/http` to a server that a client selects, as in `http.Get(r.FormValue(\"url\"))` or `http.Get(\"http://\" + c.Query(\"host\"))`. The client can thus reach the internal network. The rule follows the text through functions, fields, lists, and maps, also of other packages. A text only in the path or the query does not select the server. The rule is silent if the code possibly examines the address, or if an HTTP client of the program has its own function for connections or its own proxy. Permit only known hosts",
 		Cause:       "The server sends a request to an address that a client selects. The client can thus reach servers that only this server can reach, such as a database, an administration page, or the service of a cloud that gives the credentials of the server.",
 		Fix:         "Permit only known hosts, or refuse the private addresses in the function Control of a net.Dialer.",
 		Consequence: ConsequenceVulnerability,

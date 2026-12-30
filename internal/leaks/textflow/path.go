@@ -22,6 +22,7 @@ const (
 	elementPath Path = "[]/"
 	keyPath     Path = "key/"
 	builtPath   Path = "text/" // the text in a strings.Builder or a bytes.Buffer
+	hostPath    Path = "Host/" // the host of a url.URL
 	nowhere     Path = "?/"
 )
 

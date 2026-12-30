@@ -179,6 +179,13 @@ func firstRequest(request ssa.Value) ssa.Value {
 	return request
 }
 
+// addressFlow finds the texts of a request in the address of a different request. It does not know the parameters of a
+// route, which normally cannot contain a slash and are thus not a full address.
+var addressFlow = requestFlow{
+	gives:  pathFlow.gives,
+	builds: engine.NewFuncSet(map[string]string{"strings": "TrimSpace TrimRight TrimSuffix", "fmt": "Sprintf"}),
+}
+
 // hasConstantHost reports whether v, an address or a request, surely has a host that the program selects.
 func hasConstantHost(c *inspect.Checker, v ssa.Value, depth int) bool {
 	if v == nil || depth == 4 {

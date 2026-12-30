@@ -22,6 +22,7 @@ type Origin struct {
 	path   Path      // the place of the text in source
 	at     string    // the place that reads the request, if a function that source calls does this
 	steps  *step     // from source to the end of the way
+	inHost bool      // the way is for HostsOf
 }
 
 // NoParameter is the result of [Origin.Parameter] for a text of a request.
@@ -98,6 +99,7 @@ type step struct {
 	avoid bool            // the way needs a run without instr after the step before it, because instr replaces the text
 	part  Path            // the place of the text in the result, if instr is a call
 	joins bool            // the step possibly adds other text
+	inner bool            // the text is possibly not at the start of the result, or after a scheme such as https://
 	next  *step
 }
 
@@ -116,8 +118,12 @@ var (
 	// keepsText matches the functions whose first result contains the text of their first argument.
 	keepsText = engine.NewFuncSet(map[string]string{
 		"strings": "TrimSpace Trim TrimLeft TrimRight TrimPrefix TrimSuffix ToLower ToUpper Title Clone",
-		"net/url": "PathUnescape QueryUnescape",
+		"net/url": "PathUnescape QueryUnescape JoinPath",
 	})
+	// parsesURL matches the functions that parse their first argument, a URL, and givesHost the methods whose result starts with the
+	// host of a URL or its scheme.
+	parsesURL = engine.NewFuncSet(map[string]string{"net/url": "Parse ParseRequestURI"})
+	givesHost = engine.NewFuncSet(map[string]string{"(*net/url.URL)": "String Hostname"})
 	// joinsTexts matches the functions whose result contains the texts of all their arguments.
 	joinsTexts = engine.NewFuncSet(map[string]string{"fmt": "Sprintf Sprint Sprintln"})
 	// splitsText matches the functions that return the parts of their first argument.
@@ -155,6 +161,40 @@ func (f *Flow) OriginsOf(v ssa.Value, path Path, at ssa.Instruction) []Origin {
 	return f.search(v, path, at).origins
 }
 
+// HostsOf returns the origins of the texts at the start of v, or after the scheme of the URL in v, so that they select its host.
+// [Origin.IsFree] then ignores a condition about a different part of the URL. It is not free if the code permits only some hosts.
+func (f *Flow) HostsOf(v ssa.Value, path Path, at ssa.Instruction) (hosts []Origin) {
+	for _, origin := range f.OriginsOf(v, path, at) {
+		if origin.inHost = true; origin.startsHost() {
+			hosts = append(hosts, origin)
+		}
+	}
+	return hosts
+}
+
+func (o Origin) startsHost() bool {
+	joined := false
+	for step := o.steps; step != nil; step = step.next {
+		joined = joined || step.joins
+		if call, ok := step.instr.(*ssa.Call); ok && parsesURL.HasFunc(engine.CalleeOf(&call.Call)) {
+			joined = false // the text can have the end of the host, as in https://evil.example/.example.com
+		} else if step.inner || ok && joined && givesHost.HasFunc(engine.CalleeOf(&call.Call)) {
+			return false
+		}
+	}
+	return true
+}
+
+// isChanged reports whether a function on the way possibly gives only a part of the text, such as the host of a URL.
+func (o Origin) isChanged() bool {
+	for step := o.steps; step != nil; step = step.next {
+		if call, ok := step.instr.(*ssa.Call); ok && call != o.source && !keepsText.HasFunc(engine.CalleeOf(&call.Call)) {
+			return true
+		}
+	}
+	return false
+}
+
 func (f *Flow) search(v ssa.Value, path Path, at ssa.Instruction) search {
 	s := search{flow: f, seen: make(map[visit]bool)}
 	s.follow(v, path, at, &step{instr: at})
@@ -162,7 +202,7 @@ func (f *Flow) search(v ssa.Value, path Path, at ssa.Instruction) search {
 }
 
 func (s *search) add(source ssa.Value, path Path, at string, steps *step) {
-	s.origins = append(s.origins, Origin{s.flow, source, path, at, steps})
+	s.origins = append(s.origins, Origin{flow: s.flow, source: source, path: path, at: at, steps: steps})
 }
 
 // follow finds the origins of the text at path in v. at is the instruction that reads the variable if v is an address, and
@@ -189,6 +229,9 @@ func (s *search) follow(v ssa.Value, path Path, at ssa.Instruction, steps *step)
 	}
 	switch x := v.(type) {
 	case *ssa.Parameter:
+		if isServerRequest(x) && (path == hostPath || path == "URL/"+hostPath) {
+			steps = &step{instr: steps.instr, inner: true, next: steps} // normally the host of this server
+		}
 		s.add(x, path, "", steps)
 	case *ssa.FreeVar:
 		if bound, ok := engine.CapturedValue(x); ok {
@@ -237,15 +280,48 @@ func (s *search) follow(v ssa.Value, path Path, at ssa.Instruction, steps *step)
 		s.follow(x.X, path, at, steps)
 	case *ssa.BinOp:
 		if x.Op == token.ADD && path == "" {
-			steps.joins = true
-			s.follow(x.X, "", at, steps)
-			s.follow(x.Y, "", at, steps)
+			s.join(x.X, "", at, steps, false)
+			s.join(x.Y, "", at, steps, !startsURL(known(x.X, maxAdditions)))
 		}
 	case *ssa.Extract:
 		s.result(x, path, at, steps)
 	case *ssa.Call:
 		s.call(x, 0, path, steps)
 	}
+}
+
+// join is follow for a text that the next step puts into a longer text. inner is true if other text is possibly before it.
+func (s *search) join(v ssa.Value, path Path, at ssa.Instruction, steps *step, inner bool) {
+	s.follow(v, path, at, &step{instr: steps.instr, to: steps.to, part: steps.part, joins: true, inner: inner, next: steps.next})
+}
+
+// maxAdditions limits the work of known, because each line such as s = s + s makes the text two times as long.
+const maxAdditions = 8
+
+// known returns the text of v, with a ? for each part that is not known. If v has more than depth additions in each other, the text
+// has a slash for the others, so startsURL refuses it.
+func known(v ssa.Value, depth int) string {
+	switch x := v.(type) {
+	case *ssa.BinOp:
+		if depth == 0 {
+			return "/"
+		}
+		return known(x.X, depth-1) + known(x.Y, depth-1)
+	case *ssa.Phi: // only constants, because a loop can give a value to itself
+		if !slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool { return !inspect.IsConst(edge) }) {
+			return known(slices.MinFunc(x.Edges, func(a, b ssa.Value) int { return len(known(a, 0)) - len(known(b, 0)) }), 0)
+		}
+	}
+	if text, ok := inspect.StringConst(v); ok {
+		return text
+	}
+	return "?"
+}
+
+// startsURL reports whether a host can follow text, a result of known: text is empty, or only a scheme such as https://.
+func startsURL(text string) bool {
+	scheme, ok := strings.CutSuffix(text, "://")
+	return text == "" || ok && scheme != "" && !strings.ContainsAny(strings.TrimSuffix(scheme, "?"), "/?")
 }
 
 // quotes has the characters that end a text in a different language. strings.Join(strings.Split(s, "'"), "”") corrects a text.
@@ -327,20 +403,23 @@ func (s *search) call(call *ssa.Call, result int, path Path, steps *step) {
 		s.follow(args[0], path, call, steps)
 	case result == 0 && keepsText.HasFunc(callee):
 		s.follow(args[0], path, call, steps)
+	case parsesURL.HasFunc(callee):
+		if result == 0 && path == hostPath {
+			s.follow(args[0], "", call, steps)
+		}
+	case givesHost.HasFunc(callee):
+		s.follow(args[0], hostPath, call, steps)
 	case joinsTexts.HasFunc(callee):
-		steps.joins = true
 		s.printed(call, inspect.ArgsOf(&call.Call), steps)
 	case splitsText.HasFunc(callee):
 		if path.is(elementPath) && !strings.ContainsAny(inspect.ConstantKey(call), quotes) {
 			s.follow(args[0], "", call, steps)
 		}
 	case engine.FuncIs(callee, "strings.Join"):
-		steps.joins = true
-		s.follow(args[0], elementPath, call, steps)
-		s.follow(args[1], "", call, steps)
+		s.join(args[0], elementPath, call, steps, true)
+		s.join(args[1], "", call, steps, true)
 	case readsBuilt.HasFunc(callee):
-		steps.joins = true
-		s.follow(args[0], builtPath, call, steps)
+		s.join(args[0], builtPath, call, steps, true)
 	case engine.FuncIs(callee, "(*net/http.Request).WithContext"):
 		s.follow(args[0], path, call, steps)
 	default:
@@ -353,7 +432,7 @@ func (s *search) call(call *ssa.Call, result int, path Path, steps *step) {
 			if !ok || from.Result != result {
 				continue
 			}
-			steps := &step{instr: call, joins: !from.Whole, next: steps}
+			steps := &step{instr: call, joins: !from.Whole, inner: !from.Starts, next: steps}
 			if from.Param == facts.FromRequest {
 				if takesTextAt(resultType(callee, result), path) {
 					s.add(call, path, from.At, steps)
@@ -372,7 +451,15 @@ func (s *search) printed(at ssa.Instruction, args []ssa.Value, steps *step) {
 	}
 	format, _ := inspect.StringConst(args[0])
 	verbs := inspect.FormatVerbs(format)
+	before, end := "", 0 // the text before arg, and the end of its part in format
 	for i, arg := range args {
+		if i > 0 && i <= len(verbs) {
+			before, end = before+format[end:verbs[i-1].Start], verbs[i-1].End
+		}
+		inner := !startsURL(before) || strings.Contains(format, "%[")
+		if i > 0 || len(verbs) == 0 {
+			before += known(arg, maxAdditions)
+		}
 		if i > 0 && i <= len(verbs) && (verbs[i-1].Letter == 'x' || verbs[i-1].Letter == 'X') || printsItself(arg.Type()) {
 			continue
 		}
@@ -383,7 +470,7 @@ func (s *search) printed(at ssa.Instruction, args []ssa.Value, steps *step) {
 			}
 			path = elementPath
 		}
-		s.follow(arg, path, at, steps)
+		s.join(arg, path, at, steps, inner)
 	}
 }
 
@@ -412,7 +499,7 @@ type write struct {
 }
 
 // startOf returns the instruction after which the code can change the text in v without a new value for v, or nil. This is so for a
-// variable, for the object of a parameter, and for a list or a map.
+// variable, for the object of a parameter, for a list or a map, and for a URL.
 func startOf(v ssa.Value) ssa.Instruction {
 	switch x := v.(type) {
 	case *ssa.Parameter:
@@ -420,7 +507,7 @@ func startOf(v ssa.Value) ssa.Instruction {
 	case *ssa.Alloc:
 		return x
 	case ssa.Instruction:
-		if isList(v.Type()) {
+		if isList(v.Type()) || engine.TypeIs(v.Type(), "*net/url.URL") {
 			return x
 		}
 	}
