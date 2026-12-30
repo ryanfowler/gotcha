@@ -205,6 +205,48 @@ func walk(dir string) (dirs int, err error) { // likely
 }
 
 func WalkHere() (int, error) { return walk(".") }
+
+type Options struct{ Mode int }
+
+// The next functions need two modes. A run gets to the inner code only if other code changes the mode at this time.
+func FetchInMode(url string, o *Options) (*http.Response, error) { // likely
+	if o.Mode == 1 {
+		if o.Mode == 2 {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+			if err != nil {
+				return nil, err
+			}
+			return http.DefaultClient.Do(req)
+		}
+	}
+	return nil, nil
+}
+
+func SaveInMode(f *os.File, text string, o *Options) error { // likely
+	if o.Mode == 1 {
+		if o.Mode == 2 {
+			_, err := bufio.NewWriter(f).WriteString(text)
+			return err
+		}
+	}
+	return nil
+}
+
+func WalkInMode(dir string, o *Options) (dirs int, err error) { // likely
+	if o.Mode == 1 {
+		if o.Mode == 2 {
+			err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+				if d.IsDir() {
+					dirs++
+				}
+				return nil
+			})
+		}
+	}
+	return dirs, err
+}
 `
 
 // TestSureRuns checks the findings for which the server, the size of the data, or the caller selects the run with the defect.

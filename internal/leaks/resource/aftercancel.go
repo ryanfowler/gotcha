@@ -212,7 +212,7 @@ func checkBound(c *inspect.Checker, fn *ssa.Function, v bound) {
 			}
 			if cancel, use := useAfterCancel(c, fn, v, a, made); use != nil {
 				if f := reportAfterCancel(c, fn, v, cancel, use); f != nil && isSurelyLate(c, fn, v, a, cancel, use) {
-					f.Confirm()
+					c.ConfirmAt(f, v.call)
 				}
 				return
 			}
