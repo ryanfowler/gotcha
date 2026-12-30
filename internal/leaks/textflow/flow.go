@@ -186,7 +186,7 @@ func (f *Flow) filledBy(call *ssa.Call) (params []*ssa.Parameter) {
 // addResults adds the origins of the text at path in result, which ret returns, to fact. It reports whether one of them is new.
 func (f *Flow) addResults(fact *facts.TextFlow, ret *ssa.Return, i int, result ssa.Value, path Path) (changed bool) {
 	for _, origin := range f.OriginsOf(result, path, ret) {
-		from := facts.TextResult{Result: i, Path: string(path), Param: origin.Parameter(), Whole: origin.IsWhole()}
+		from := facts.TextResult{Result: i, Path: string(path), Param: origin.Parameter(), Whole: origin.IsWhole(), Starts: origin.startsHost()}
 		if param, ok := origin.source.(*ssa.Parameter); ok && param.Parent() != ret.Parent() {
 			continue
 		}

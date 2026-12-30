@@ -28,7 +28,9 @@ var TextAnalyzer = &analysis.Analyzer{
 	ResultType: reflect.TypeFor[*textUses](),
 	Run: func(pass *analysis.Pass) (any, error) {
 		t := &textUses{pass: pass, flow: pass.ResultOf[textflow.Analyzer].(*textflow.Flow), known: make(map[*types.Func]*facts.TextUses), runners: make(map[*types.Func]*facts.RunsArguments)}
-		t.find(pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs)
+		prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
+		t.limits = findLimits(pass, prog)
+		t.find(prog.Funcs)
 		for fn, fact := range t.known {
 			if fn.Pkg() == pass.Pkg {
 				pass.ExportObjectFact(fn, fact)
@@ -70,6 +72,7 @@ type textUses struct {
 	flow    *textflow.Flow                       // a check needs a Fork, because the checks run at the same time
 	known   map[*types.Func]*facts.TextUses      // the functions of this package
 	runners map[*types.Func]*facts.RunsArguments // the functions of this package that start a program
+	limits  map[any]bool                         // see findLimits
 }
 
 // A placedText is a text of a request at a place where it can do harm.
@@ -77,7 +80,7 @@ type placedText struct {
 	source ssa.Value
 	at     string // the file and the line of the place
 	inside bool   // the callee puts the text there
-	whole  bool   // no other text is at the place; only eachInSQL knows this
+	whole  bool   // no other text is at the place; only eachOrigin knows this
 }
 
 // placed returns the texts of a request, or of the parameter of flow, that call puts at the place of sink. The code
@@ -145,6 +148,69 @@ func (t *textUses) flowOf(sink *textSink) requestFlow {
 	return flow
 }
 
+// A flowSink describes how a text gets to a place where it can do harm, for the search of textflow.
+type flowSink struct {
+	place facts.TextPlace
+	// origins returns the origins of a text that the rule needs.
+	origins func(flow *textflow.Flow, text ssa.Value, path textflow.Path, at ssa.Instruction) []textflow.Origin
+	// textOf returns the text that call puts at the place, or nil. whole is true if the call adds no other text.
+	textOf func(t *textUses, call *ssa.Call, name string) (text ssa.Value, whole bool)
+}
+
+// eachOrigin calls visit for each text that call puts at the place of sink and that a client can select, or that has a
+// parameter of the function as its origin. visit returns false to stop.
+func (t *textUses) eachOrigin(sink *flowSink, flow *textflow.Flow, call *ssa.Call, visit func(origin textflow.Origin, place placedText) bool) {
+	callee := engine.CalleeOf(&call.Call)
+	if callee == nil {
+		return
+	}
+	examine := func(v ssa.Value, path textflow.Path, place placedText) bool {
+		for _, origin := range sink.origins(flow, v, path, call) {
+			place := place
+			place.whole = place.whole && origin.IsWhole()
+			if origin.IsFree() && !visit(origin, place) {
+				return false
+			}
+		}
+		return true
+	}
+	if text, whole := sink.textOf(t, call, callee.FullName()); text != nil {
+		examine(text, "", placedText{whole: whole, at: inspect.ShortPosition(t.pass.Fset.Position(call.Pos()))})
+		return
+	}
+	if fact := t.of(callee); fact != nil {
+		for _, use := range fact.Uses {
+			if arg := inspect.ArgumentOf(call, use.Param); use.Place == sink.place && arg != nil && !examine(arg, textflow.Path(use.Path), placedText{at: use.At, inside: true, whole: use.Whole}) {
+				return
+			}
+		}
+	}
+}
+
+// addOrigins adds the texts in the parameters of fn that fn puts at the place of sink. It reports whether it found a new one.
+func (t *textUses) addOrigins(sink *flowSink, fn *ssa.Function) (found bool) {
+	object, ok := fn.Object().(*types.Func)
+	if !ok || len(fn.Params) == 0 {
+		return false
+	}
+	object = object.Origin()
+	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		if call, ok := instr.(*ssa.Call); ok {
+			t.eachOrigin(sink, t.flow, call, func(origin textflow.Origin, place placedText) bool {
+				if param := origin.Parameter(); param != textflow.NoParameter {
+					if use, known := t.known[object].Find(param, string(origin.Path()), sink.place); !known || use.Whole && !place.whole {
+						t.add(object, facts.TextUse{Param: param, Path: string(origin.Path()), Place: sink.place, At: place.at, Whole: place.whole})
+						found = true
+					}
+				}
+				return true
+			})
+		}
+		return false
+	})
+	return found
+}
+
 // find fills known and runners for funcs. A function can call a function that comes later, so the search continues until
 // it finds no new use.
 func (t *textUses) find(funcs []*ssa.Function) {
@@ -160,7 +226,7 @@ func (t *textUses) find(funcs []*ssa.Function) {
 			if hasParameter(fn.Signature, inspect.IsTextList) && t.addRunner(fn) {
 				found = true
 			}
-			if t.addSQL(fn) {
+			if t.addOrigins(&sqlSink, fn) || t.addOrigins(&hostSink, fn) {
 				found = true
 			}
 			if !takesText(fn.Signature) {

@@ -216,6 +216,7 @@ const (
 	AsSSHOption                   // an argument of ssh that can be the option -oProxyCommand
 	InMailHeader                  // a part of a header line of an email
 	AsMail                        // a full email, with its header lines
+	InHost                        // at the start of the host in the address of a request to a different server
 )
 
 // TextUses is the fact that a function puts text parameters at places where they can do harm, and does not examine them.
@@ -265,6 +266,7 @@ type TextResult struct {
 	ParamPath string
 	At        string // the place that reads the request, as in web/login.go:12
 	Whole     bool   // the function adds no other text to it
+	Starts    bool   // no other text is before it, or only a scheme such as https://
 }
 
 func (*TextFlow) AFact() {}

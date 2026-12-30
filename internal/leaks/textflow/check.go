@@ -4,6 +4,7 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -13,6 +14,9 @@ import (
 
 // minText is the smallest length of a text that can be dangerous. A shorter one has no place for other SQL or a path.
 const minText = 4
+
+// testsURL matches the methods whose result does not depend on the host of a URL.
+var testsURL = engine.NewFuncSet(map[string]string{"(*net/url.URL)": "IsAbs Port"})
 
 // A decision is an if statement that decides whether a block runs. The block needs the result holds.
 type decision struct {
@@ -178,7 +182,7 @@ func (c *check) limits(cond ssa.Value, holds bool) bool {
 		}
 	case *ssa.Call:
 		if callee := engine.CalleeOf(&x.Call); callee != nil && len(x.Call.Args) == 2 && (testsPart.HasFunc(callee) || holds && engine.FuncIs(callee, "strings.Contains")) {
-			if _, ok := inspect.StringConst(x.Call.Args[1]); ok && c.isText(x.Call.Args[0]) {
+			if part, ok := inspect.StringConst(x.Call.Args[1]); ok && (!c.origin.inHost || !holds || strings.Contains("http://https://", part)) && c.isText(x.Call.Args[0]) {
 				return false
 			}
 		}
@@ -450,6 +454,8 @@ func (c *check) dependsCall(call *ssa.Call, path Path) bool {
 	switch {
 	case GivesText.HasFunc(callee):
 		return false // a different text
+	case c.origin.inHost && (testsURL.HasFunc(callee) || parsesURL.HasFunc(callee) && path != "" && path != hostPath):
+		return false // a different part of the URL, such as the scheme
 	case inspect.IsBuiltin(&call.Call, "append"):
 		inList, inAdded := path.inAppend(call.Call.Args[0])
 		return c.depends(call.Call.Args[0], inList) || c.depends(call.Call.Args[1], inAdded)

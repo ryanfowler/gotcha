@@ -2793,6 +2793,22 @@ The memory is the same.
 Known gap: a function that selects its work by the type of a parameter, as in `switch f := filter.(type)`. The rule takes each branch for possible,
 also if the type of the argument excludes it. In one older project outside the 212, 2 of 14 findings are wrong for this reason.
 
+### The server that a client selects
+
+`request-in-url` had its own search, which knew only the variables of one function and a parameter that goes directly into a request. It now uses
+`internal/leaks/textflow` too, and the old search is gone. The new search asks for the start of the host. Thus a text after a constant host is not a
+finding, and a text before a constant end, as in `"https://" + tenant + ".example.com"`, is one: `evil.example/` ends the host before the constant.
+
+A check of the scheme, `IsAbs`, or the port does not make the rule silent, because it does not limit the server. A comparison of the host does.
+Many programs do not examine the address, but the connection: the dialer refuses internal addresses. So the rule is silent for a client with its own
+function for connections (`Dial`, `DialContext`, `Control`) or its own proxy. It does not examine what this function does.
+
+In 212 projects, the old search had 3 findings, all in example programs. The new one has 22: 6 are real, 13 are minor, because only an administrator
+of the program can send the request, and 3 are the examples. None is wrong. Without the condition for the connection, 3 more findings are wrong.
+
+Known gaps: a client from a different package of the project is silent in each case, a client that a function gets as a parameter has no check, and an
+address that the program first saves in a database is not found.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this
@@ -2805,6 +2821,10 @@ section is in gotcha.
 - A check in a function around the handler, as in `if !valid(r.PathValue("id")) { return }; next(w, r)` (100 lines). In 212 projects, it removes the
   one wrong finding of `request-in-path`. But it knows only the name of the text, so a check of `id` for one group of routes also hides the real
   problems of all other handlers of the package that read `id`.
+- An incomplete check of an address for `request-in-url`: the code refuses some internal addresses, but not all of them, or it examines the address
+  and the library then looks up the name again. This was a study of the source of 223 projects, without a trial version. 7 projects have an
+  incomplete check. In 4 of them, only the administrator can select the address. The other 3 are real. In 1 of these a library sends the request,
+  and the other 2 save the address in a database first, so a search from the request to the call finds none of the 3.
 - Three more ways for a text in a field of a struct, for the rules about statements, paths, and commands. `a > b` for two texts is not a
   check. A method of an interface can get the text in a struct, and not only in a text parameter. The code can write to a field of a struct that a
   function returned. The first one is necessary for one known vulnerability, and the other two for a different one. In 212 projects, none of them has

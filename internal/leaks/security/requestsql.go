@@ -2,7 +2,6 @@ package security
 
 import (
 	"fmt"
-	"go/types"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -39,59 +38,10 @@ var (
 // sqlFlow knows the texts of a request that the rules about passwords and commands need.
 var sqlFlow = requestFlow{gives: givesRequestText, builds: sqlBuilds}
 
-// eachInSQL calls visit for each text that call puts into an SQL statement and that a client can select, or that has a
-// parameter of the function as its origin. visit returns false to stop.
-func (t *textUses) eachInSQL(flow *textflow.Flow, call *ssa.Call, visit func(origin textflow.Origin, place placedText) bool) {
-	callee := engine.CalleeOf(&call.Call)
-	if callee == nil {
-		return
-	}
-	examine := func(v ssa.Value, path textflow.Path, place placedText) bool {
-		for _, origin := range flow.OriginsOf(v, path, call) {
-			place := place
-			place.whole = place.whole && origin.IsWhole()
-			if origin.IsFree() && !visit(origin, place) {
-				return false
-			}
-		}
-		return true
-	}
-	if name := callee.FullName(); sqlOf(call, name) != nil {
-		examine(sqlOf(call, name), "", placedText{whole: !addsSQL.Has(name) && !addsCondition.Has(name), at: inspect.ShortPosition(t.pass.Fset.Position(call.Pos()))})
-		return
-	}
-	if fact := t.of(callee); fact != nil {
-		for _, use := range fact.Uses {
-			if arg := inspect.ArgumentOf(call, use.Param); use.Place == facts.InSQL && arg != nil && !examine(arg, textflow.Path(use.Path), placedText{at: use.At, inside: true, whole: use.Whole}) {
-				return
-			}
-		}
-	}
-}
-
-// addSQL adds the texts in the parameters of fn that fn puts into an SQL statement. It reports whether it found a new one.
-func (t *textUses) addSQL(fn *ssa.Function) (found bool) {
-	object, ok := fn.Object().(*types.Func)
-	if !ok || len(fn.Params) == 0 {
-		return false
-	}
-	object = object.Origin()
-	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-		if call, ok := instr.(*ssa.Call); ok {
-			t.eachInSQL(t.flow, call, func(origin textflow.Origin, place placedText) bool {
-				if param := origin.Parameter(); param != textflow.NoParameter {
-					if use, known := t.known[object].Find(param, string(origin.Path()), facts.InSQL); !known || use.Whole && !place.whole {
-						t.add(object, facts.TextUse{Param: param, Path: string(origin.Path()), Place: facts.InSQL, At: place.at, Whole: place.whole})
-						found = true
-					}
-				}
-				return true
-			})
-		}
-		return false
-	})
-	return found
-}
+// sqlSink is the place in an SQL statement.
+var sqlSink = flowSink{place: facts.InSQL, origins: (*textflow.Flow).OriginsOf, textOf: func(_ *textUses, call *ssa.Call, name string) (ssa.Value, bool) {
+	return sqlOf(call, name), !addsSQL.Has(name) && !addsCondition.Has(name)
+}}
 
 // CheckRequestSQL reports the SQL statements that contain a text of a request:
 //
@@ -105,7 +55,7 @@ func CheckRequestSQL(c *inspect.Checker) {
 	t := c.Pass.ResultOf[TextAnalyzer].(*textUses)
 	flow := t.flow.Fork()
 	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, _ string) {
-		t.eachInSQL(flow, call, func(origin textflow.Origin, place placedText) bool {
+		t.eachOrigin(&sqlSink, flow, call, func(origin textflow.Origin, place placedText) bool {
 			if origin.Parameter() != textflow.NoParameter || place.whole || isForTests(c, fn, call.Pos()) {
 				return true
 			}
