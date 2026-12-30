@@ -250,6 +250,8 @@ func (f *Files) Read(name string) ([]byte, error)   { return os.ReadFile(f.Path(
 func (f *Files) Report(id string) ([]byte, error)   { return os.ReadFile(f.Dir + "/report-" + id) }
 func Read(path string) ([]byte, error)              { return os.ReadFile(path) }
 func In(dir, name string) ([]byte, error)           { return os.ReadFile(filepath.Join(dir, name)) }
+func InName(dir, name string) ([]byte, error)       { return In(dir, name) }
+func InHeader(dir, name string) ([]byte, error)     { return In(dir, name) }
 func Place(dir, name string) string                 { return dir + "/" + name }
 `,
 		"p/p.go": `package p
@@ -279,10 +281,10 @@ type body struct {
 func BadMethod(w http.ResponseWriter, r *http.Request)  { files.Read(r.FormValue("n")) }                       // want "Read puts the text that FormValue gives into the path at store.go:11"
 func BadPath(w http.ResponseWriter, r *http.Request)    { os.ReadFile(files.Path(r.FormValue("n"))) }           // want "the path contains the text that FormValue gives"
 func BadOpened(w http.ResponseWriter, r *http.Request)  { store.Read(filepath.Join(root, r.FormValue("n"))) }   // want "Read puts the text that FormValue gives into the path at store.go:13"
-func BadPlace(w http.ResponseWriter, r *http.Request)   { store.Read(store.Place(root, r.FormValue("n"))) }     // want "Read puts the text that FormValue gives into the path"
+func BadPlace(w http.ResponseWriter, r *http.Request)   { os.ReadFile(store.Place(root, r.FormValue("n"))) }     // want "the path contains the text that FormValue gives"
 func BadIn(w http.ResponseWriter, r *http.Request)      { store.In(root, r.FormValue("n")+".json") }            // want "In puts the text that FormValue gives into the path"
-func BadInName(w http.ResponseWriter, r *http.Request)  { store.In(root, "report-"+r.FormValue("n")) }          // want "In puts the text that FormValue gives into the path"
-func BadHeader(w http.ResponseWriter, r *http.Request)  { store.In(root, r.Header.Get("X-Name")) }              // want "In puts the text that Get gives into the path"
+func BadInName(w http.ResponseWriter, r *http.Request)  { store.InName(root, "report-"+r.FormValue("n")) }      // want "InName puts the text that FormValue gives into the path"
+func BadHeader(w http.ResponseWriter, r *http.Request)  { store.InHeader(root, r.Header.Get("X-Name")) }        // want "InHeader puts the text that Get gives into the path"
 func BadName(w http.ResponseWriter, r *http.Request) {
 	os.Open(filepath.Join(root, "img-"+r.FormValue("id")+".png")) // want "the path contains the text that FormValue gives"
 }
@@ -451,6 +453,23 @@ func GoodUploaded(w http.ResponseWriter, r *http.Request) {
 	}
 	fmt.Fprintln(w, found.ID)
 }
+
+func around(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if name := r.PathValue("known"); !slices.Contains(os.Args, name) {
+			http.NotFound(w, r)
+			return
+		}
+		next(w, r)
+	}
+}
+func GoodAround(w http.ResponseWriter, r *http.Request) { os.Open(filepath.Join(root, r.PathValue("known"))) }
+func BadAround(w http.ResponseWriter, r *http.Request) {
+	os.Open(filepath.Join(root, r.PathValue("other"))) // want "the path contains the text that PathValue gives"
+}
+
+// The function that opens the file has the defect, so there is one finding for its calls.
+func SilentSecond(w http.ResponseWriter, r *http.Request) { files.Read(r.PathValue("other")) }
 
 type users interface{ Find(id string) (*body, error) }
 

@@ -33,11 +33,22 @@ var Analyzer = &analysis.Analyzer{
 	FactTypes:  []analysis.Fact{new(facts.TextFlow)},
 	ResultType: reflect.TypeFor[*Flow](),
 	Run: func(pass *analysis.Pass) (any, error) {
-		f := &Flow{pass: pass, known: make(map[*types.Func]*facts.TextFlow), decisions: make(map[*ssa.BasicBlock][]decision)}
+		f := &Flow{pass: pass, known: make(map[*types.Func]*facts.TextFlow), decisions: make(map[*ssa.BasicBlock][]decision), examined: make(map[string]bool)}
 		if engine.IsStdlibPkg(pass.Pkg.Path()) || f.isLibrary() && !slices.ContainsFunc(pass.Pkg.Imports(), func(pkg *types.Package) bool { return pkg.Path() == "net/http" }) {
 			return f, nil
 		}
-		funcs := slices.DeleteFunc(slices.Clone(pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs), func(fn *ssa.Function) bool {
+		funcs := pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs
+		for _, fn := range funcs {
+			if engine.AnyInstr(fn, callsHandler) {
+				engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+					if call, ok := instr.(*ssa.Call); ok && GivesText.HasFunc(engine.CalleeOf(&call.Call)) {
+						f.examined[requestText(call)] = true
+					}
+					return false
+				})
+			}
+		}
+		funcs = slices.DeleteFunc(slices.Clone(funcs), func(fn *ssa.Function) bool {
 			object, ok := fn.Object().(*types.Func)
 			return !ok || object.Pkg() != pass.Pkg || !carriesText(object.Signature())
 		})
@@ -55,10 +66,30 @@ type Flow struct {
 	pass      *analysis.Pass                  // of Analyzer, because it has the facts
 	known     map[*types.Func]*facts.TextFlow // the functions of this package
 	decisions map[*ssa.BasicBlock][]decision
+	// examined has the texts of a request that code around a handler reads, as in
+	// if !valid(r.PathValue("id")) { return }; next(w, r).
+	examined map[string]bool
+}
+
+// requestText returns the name of the function that gives a text of a request, and the name of the text.
+func requestText(call *ssa.Call) string {
+	return inspect.CalleeName(call) + " " + inspect.ConstantKey(call)
+}
+
+// callsHandler reports whether instr gives the request in a parameter of its function to the next handler.
+func callsHandler(instr ssa.Instruction) bool {
+	call, ok := instr.(*ssa.Call)
+	if !ok || !slices.ContainsFunc(append(slices.Clone(call.Call.Args), call.Call.Value), func(arg ssa.Value) bool { _, ok := arg.(*ssa.Parameter); return ok }) {
+		return false
+	}
+	callee := engine.CalleeOf(&call.Call)
+	return callee == nil && !inspect.IsLogCall(call) || callee != nil && (callee.Name() == "ServeHTTP" || callee.Name() == "Next")
 }
 
 // Fork returns a flow with the same facts for a different goroutine.
-func (f *Flow) Fork() *Flow { return &Flow{f.pass, f.known, make(map[*ssa.BasicBlock][]decision)} }
+func (f *Flow) Fork() *Flow {
+	return &Flow{f.pass, f.known, make(map[*ssa.BasicBlock][]decision), f.examined}
+}
 
 // of returns the fact for fn, or nil.
 func (f *Flow) of(fn *types.Func) *facts.TextFlow {

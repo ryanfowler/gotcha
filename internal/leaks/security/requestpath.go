@@ -3,6 +3,7 @@ package security
 import (
 	"fmt"
 	"go/token"
+	"go/types"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -49,14 +50,19 @@ var givesAnyText = engine.NewFuncSet(map[string]string{
 // The rule is silent if the code possibly examines the text or the path. It is also silent for a path without a folder,
 // because a file manager can open each file on purpose.
 func CheckRequestPaths(c *inspect.Checker) {
-	type source struct { // the code often uses one path many times
-		pos  token.Pos
-		path textflow.Path
+	// The code often uses one path many times, and calls one function that opens a file from many places.
+	type defect struct {
+		source token.Pos
+		path   textflow.Path
+		callee *types.Func
 	}
-	reported := make(map[source]bool)
+	reported := make(map[defect]bool)
 	for _, sink := range []*flowSink{&openedPathSink, &servedPathSink} {
 		eachFree(c, sink, func(fn *ssa.Function, call *ssa.Call, origin textflow.Origin, place placedText) bool {
-			from := source{origin.Pos(), origin.Path()}
+			from := defect{source: origin.Pos(), path: origin.Path()}
+			if place.inside {
+				from = defect{callee: engine.CalleeOf(&call.Call)}
+			}
 			if !textflow.IsInFolder(place.before) || reported[from] || origin.Part() > facts.RouteRest || origin.Part() == facts.RouteRest && sink == &servedPathSink {
 				return true
 			}

@@ -61,11 +61,7 @@ func (f *Flow) after(step *step, before facts.TextBefore) facts.TextBefore {
 			return Precede(step.from.Before, before)
 		case joinsPath.HasFunc(callee), engine.FuncIs(callee, "fmt.Sprintf"):
 			var first start
-			if args := inspect.ArgsOf(&x.Call); joinsPath.HasFunc(callee) {
-				first.join(args, step.arg)
-			} else {
-				first.print(args[0], args[1:], step.arg-1, 0)
-			}
+			first.addCall(x, step.arg, 0)
 			before = Precede(f.beforeEnd(&first), before)
 		case cutsText.HasFunc(callee):
 			if separator := inspect.ConstantKey(x); separator == "/" || separator == "." {
@@ -100,16 +96,14 @@ func IsInFolder(before facts.TextBefore) bool {
 // Precede returns the start of a path whose first part is first, and whose second part has the start second.
 func Precede(first, second facts.TextBefore) facts.TextBefore {
 	switch {
-	case first == facts.NothingBefore || second == facts.NoParent || second == facts.JoinedFolder:
+	case first == facts.NothingBefore || second == facts.NoParent || second == facts.JoinedFolder || second == facts.FolderBefore:
 		return second
 	case first == facts.NoParent || first == facts.JoinedFolder || second == facts.NothingBefore:
 		return first
 	case second == facts.RootBefore && first != facts.RootBefore:
 		return facts.FolderBefore // the slash ends the name
-	case first == facts.FolderBefore && second != facts.FolderBefore, first == facts.FolderNameBefore && second != facts.FolderBefore:
+	case first == facts.FolderBefore || first == facts.FolderNameBefore:
 		return facts.FolderNameBefore
-	case second == facts.NameBefore && first == facts.UnknownBefore:
-		return facts.UnknownBefore
 	}
 	return second
 }
@@ -119,21 +113,17 @@ func cleaned(before facts.TextBefore) facts.TextBefore {
 	switch before {
 	case facts.RootBefore:
 		return facts.NoParent
-	case facts.NameBefore:
-		return facts.NothingBefore // name/../../file
 	case facts.FolderBefore, facts.FolderNameBefore:
 		return facts.JoinedFolder
 	}
 	return before
 }
 
-// A start is the first part of a path. It has unknownText for each value that is not known.
+// A start is the first part of a path. It has ? for each value that is not known.
 type start struct {
 	text   strings.Builder
 	folder ssa.Value // the value at the start, or nil if it is known
 }
-
-const unknownText = "?"
 
 // add adds the text v.
 func (s *start) add(v ssa.Value, depth int) {
@@ -142,59 +132,52 @@ func (s *start) add(v ssa.Value, depth int) {
 		s.text.WriteString(text)
 		return
 	}
-	if depth < inspect.MaxTextSteps {
-		switch x := v.(type) {
-		case *ssa.BinOp:
-			if x.Op == token.ADD {
-				s.add(x.X, depth+1)
-				s.add(x.Y, depth+1)
-				return
-			}
-		case *ssa.Call:
-			if inspect.CalleeName(x) == "fmt.Sprintf" {
-				args := inspect.ArgsOf(&x.Call)
-				s.print(args[0], args[1:], len(args), depth+1)
-				return
-			}
-		}
+	if sum, ok := v.(*ssa.BinOp); ok && sum.Op == token.ADD && depth < inspect.MaxTextSteps {
+		s.add(sum.X, depth+1)
+		s.add(sum.Y, depth+1)
+		return
+	}
+	if call, ok := v.(*ssa.Call); ok && inspect.CalleeName(call) == "fmt.Sprintf" && depth < inspect.MaxTextSteps {
+		s.addCall(call, len(inspect.ArgsOf(&call.Call)), depth+1)
+		return
 	}
 	if strings.Trim(s.text.String(), "/") == "" {
 		s.folder = v
 	}
-	s.text.WriteString(unknownText)
+	s.text.WriteString("?")
 }
 
-// print adds the text that fmt.Sprintf writes before the argument with the index end.
-func (s *start) print(format ssa.Value, args []ssa.Value, end, depth int) {
-	text, ok := inspect.StringConst(format)
-	if !ok || strings.ContainsAny(text, "[*") {
-		s.text.WriteString(unknownText)
+// addCall adds the text that call, of fmt.Sprintf or filepath.Join, writes before the argument with the index end.
+func (s *start) addCall(call *ssa.Call, end, depth int) {
+	args := inspect.ArgsOf(&call.Call)
+	if joinsPath.HasFunc(engine.CalleeOf(&call.Call)) {
+		if end >= len(args) {
+			s.text.WriteString("?") // the elements of a list
+			return
+		}
+		for _, arg := range args[:end] {
+			if text, ok := inspect.StringConst(engine.Origin(arg)); !ok || text != "" {
+				s.add(arg, depth)
+				s.text.WriteString("/")
+			}
+		}
+		return
+	}
+	format, ok := inspect.StringConst(args[0])
+	if !ok || strings.ContainsAny(format, "[*") {
+		s.text.WriteString("?")
 		return
 	}
 	from := 0
-	for i, verb := range inspect.FormatVerbs(text) {
-		s.text.WriteString(text[from:verb.Start])
-		if i >= min(end, len(args)) {
+	for i, verb := range inspect.FormatVerbs(format) {
+		s.text.WriteString(format[from:verb.Start])
+		if i+1 >= min(end, len(args)) {
 			return
 		}
-		s.add(args[i], depth)
+		s.add(args[i+1], depth)
 		from = verb.End
 	}
-	s.text.WriteString(text[from:])
-}
-
-// join adds the text that filepath.Join writes before the argument with the index end.
-func (s *start) join(args []ssa.Value, end int) {
-	if end >= len(args) {
-		s.text.WriteString(unknownText) // the elements of a list
-		return
-	}
-	for _, arg := range args[:end] {
-		if text, ok := inspect.StringConst(engine.Origin(arg)); !ok || text != "" {
-			s.add(arg, 0)
-			s.text.WriteString("/")
-		}
-	}
+	s.text.WriteString(format[from:])
 }
 
 // beforeEnd returns the start of a path up to the end of first.
@@ -212,10 +195,8 @@ func (f *Flow) beforeEnd(first *start) facts.TextBefore {
 		return facts.FolderBefore
 	case strings.LastIndexByte(path, '/') > 0:
 		return facts.FolderNameBefore
-	case strings.Contains(path, unknownText):
-		return facts.UnknownBefore
 	}
-	return facts.NameBefore
+	return facts.UnknownBefore
 }
 
 // StartsWithRequest reports whether a client selects the folder of a path that the callee of call makes. before is the start of the path

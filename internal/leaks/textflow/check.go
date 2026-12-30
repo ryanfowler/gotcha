@@ -100,6 +100,9 @@ type check struct {
 // IsFree reports whether a client can select each text, or each text apart from some known ones, and it gets to the end of
 // the way. This is false if a condition on the way possibly depends on the text.
 func (o Origin) IsFree() bool {
+	if call, ok := o.source.(*ssa.Call); ok && o.flow.examined[requestText(call)] {
+		return false
+	}
 	last := o.steps
 	for last.next != nil {
 		last = last.next

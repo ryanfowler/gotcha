@@ -226,7 +226,6 @@ const (
 	RootBefore                  // only a slash
 	FolderBefore                // a folder and a slash, as in dir + "/"
 	JoinedFolder                // as FolderBefore, and filepath.Join or filepath.Clean gets the path later
-	NameBefore                  // the start of a name, as in "report-"
 	FolderNameBefore            // a folder and the start of a name, as in "files/report-"
 	UnknownBefore
 	NoParent // the text has no ../, for example because of filepath.Clean("/" + text)
