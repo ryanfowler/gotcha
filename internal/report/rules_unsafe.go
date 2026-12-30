@@ -22,7 +22,7 @@ var unsafeRules = []RuleInfo{
 		Fix:         "Move the field to the start of the struct, or use atomic.Int64 or atomic.Uint64.",
 		Consequence: ConsequenceCrash,
 		Trigger:     "The program does the marked operation on a 32-bit platform.",
-		Assumes:     "The program runs on a 32-bit platform.",
+		Assumes:     Assumes32Bit,
 	},
 	{
 		ID:          RuleReadonlyMutation,

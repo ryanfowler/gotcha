@@ -125,6 +125,10 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 		}
 	}
 	r.doubt(settled)
+	settled = decide32(ctx, o.Dir, tags, l.good, settled)
+	if ctx.Err() != nil {
+		return nil, nil, context.Cause(ctx)
+	}
 	matrices := res.matrices
 	unsupported := 0
 	if !o.Unsupported {

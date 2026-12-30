@@ -1925,6 +1925,8 @@ The analysis changed in these ways:
 - `lost-deferred-error` can be `proven` for a panic of a function that the caller supplies, if a nil error is the only thing that the
   caller gets. A lost failure has no proof if other code can have the object, or if the function already examined an earlier call of the
   same method. With the two rules above, 4 more findings in the corpus are `proven`, and all are real defects (vault, kubernetes, hugo).
+- `lost-deferred-error` ignores an error that only comes from the end of reads: `Close` of a file from `os.Open` or from an `fs.FS`, or of the
+  body of a response. The function already has the data. Of the 7 such findings in the last two tests, none was important, and 4 were wrong.
 - The lock sets know a lock that a deferred call takes, and the locks of functions that call each other. Before, a race or a deadlock
   could get a false proof if a request waits for its turn in such a function.
 - `http-body-leak` examines each value and each use of the client in a local variable, an unexported field, or an unexported package
@@ -2422,6 +2424,52 @@ with this name through an interface.
   `internal`. It can be in a different repository, or beside the module in a workspace. gotcha does not see it. A function literal that code creates but never calls counts as called, so a registration in it still
   gives a proof. The rules of the module `leaks` do not ask for calls if the user selects only them.
 
+## Defects in code that no run reaches
+
+A review found a wrong proof: a defect under two conditions that exclude each other, such as `n > 10` and `n < 5`. No run gets to it.
+A test then put each function of the test programs with a proven finding under two such conditions. In about 14 rules, some findings stayed
+`proven`: 40 to 45 findings for each of three forms of the test.
+
+The cause was not in one rule. A rule looks at the code of a defect, and can forget the conditions around it. Each module now gives all its
+findings to `outcome.WithRun`:
+
+- No run gets to the code: there is no finding. The conditions exclude each other, the package never gives one of them the necessary result,
+  or all calls of the function are dead code. gotcha must know all the callers for the last reason.
+- Two conditions read one field or variable two times, and no value fulfills both: the finding is `likely`, and names the condition. Other
+  code can change the field between the two reads, but gotcha does not show this change.
+
+The test is now `TestNoProofInDeadCode`. It protects also new rules, and takes less than 10 seconds.
+
+A place is dead only if gotcha knows all callers and all sources of a value. The first version did not know some of them, and hid a finding
+behind `if rv := C.sqlite3_reset(s); rv != C.SQLITE_OK`: C writes the result, so the Go code of cgo looks as if it always gives 0. About 60 small
+programs, each with a different hidden source, showed three groups: the result of a C function; a function or a variable that C, assembly
+code, or a comment `go:linkname` uses; and a variable with `go:embed`. gotcha now knows them. The other sources, such as `reflect`, `unsafe`,
+a syscall, `encoding/json`, and the flag `-X` of the linker, were already correct. 43 more programs change a variable through a pointer. gotcha
+did not see a store through a different pointer, such as `*p = 1` after `p = &x`. After an unsafe conversion, now each store can change it.
+
+Known limits:
+
+- A value or a call can be only in a file for a different platform, such as `a_windows.go`. If the package has a file that the build ignores,
+  a dead place thus gives a `likely` finding, which names the condition.
+- Twelve test programs had a `likely` finding in code that the program never runs, such as `open(".", false)` with the defect after `if all`.
+  They now have no finding.
+- If a method or a different goroutine changes the field between the two conditions, the finding is also only `likely`. A store of a constant
+  in the same function gives no doubt, if the constant fulfills the second condition.
+- An earlier version also compared conditions that read different values from one source. It changed about 15 real proofs of the test programs
+  to `likely`, so the search compares only two reads of one expression.
+
+## Fatal calls in logging helpers
+
+The readers judged 5 of 10 findings of `fatal-in-handler` in two samples of new projects wrong. 3 of the 10 go away. They are in logging
+helpers such as `func Fatal(c *gin.Context, level Level, args ...any)`. A server gives a handler only the parts of a request. A function with
+other parameters is thus a helper, and it can have the purpose to end the process. It stays a finding if it tests an error before the fatal call.
+
+The other 2 wrong ones stay `likely`. They end the process if a short reply to the client fails. Such a reply usually stays in the buffer of
+`net/http`, but a short reply can also fail, for example after the time limit of `http.TimeoutHandler`.
+
+A trial version could also prove these findings (about 120 lines more), but it proved none of the 5 real ones. Each of them waits for a condition
+that gotcha cannot decide yet, and 2 of these are conditions about the content of a request.
+
 ## A benchmark of bugs outside data races
 
 The lists of races do not show which other bugs gotcha misses. A study of 2026-12-29 made `internal/eval/testdata/missedbugs.json`.
@@ -2463,6 +2511,33 @@ library that deletes entries of the same type. A different request must be able 
 does not look for these deletes. The 350 projects have 5 real findings of this form in 2 projects (NginxProxyGuard and davinci), and all 5
 have such a delete. This is too little for the new search. One more finding of NginxProxyGuard has a different cause: the code
 drops the error of the last read, and a failure of this read is sufficient.
+
+## Builds for 32-bit platforms
+
+`atomic-align-32` could never give a proof, because its defect needs a 32-bit platform. Now gotcha asks if such a build exists. After the
+analysis, it loads the packages of these findings again for 386 and then for arm, without C code, and type-checks them with all that they
+import. For a package in a directory `internal`, it also needs one command of the run that uses the package and compiles.
+
+- gotcha computes the offset of the field again with the types and sizes of each build. If the offset is wrong in one of them, the finding is
+  `proven`, and it names the platform. If the offset is good in each build, the finding goes away: a file for only one architecture can declare
+  the struct in a different way.
+- If no build is possible, the finding also goes away. The usual reason is a constant in an imported package that is too large for `int`.
+- If gotcha cannot find the field in the build, as in an array or a local type, the finding stays `likely`.
+- If the load fails, or if the package needs C code, the finding stays `likely`. A load that fails does not change the exit status.
+- A system without a 32-bit port, such as macOS, uses the builds for Linux.
+- Known gap: the build is not a statement that somebody uses it. The readers judged 14 of the 34 findings `minor` for this reason. The user
+  decided that these are proofs too.
+- Known gap: if a struct has a different declaration for each architecture, only the first of several fields decides.
+- Known gap: a scan of a part of a module does not see all the commands that use a package in a directory `internal`.
+
+The 34 known findings of 14 projects had the assumption about the platform. 20 of them are now `proven`: 13 real and 7 minor ones. 12 go away:
+the 7 wrong ones and 5 minor ones, whose packages or commands cannot compile for 32 bits. 2 minor ones stay `likely`. The question about the
+commands removed one false proof: the package compiles, but the only server that uses it does not. A review of the first version found two wrong
+proofs in small test programs, before gotcha compared the offset. The numbers did not change with that comparison.
+
+In one project with 5 such findings, three scans need 28, 27, and 39 s without the second load, and 32, 36, and 38 s with it. The memory
+increases from about 880 to about 940 MB. Three packages of minio need 13.9 s and 1.68 GB, and 7.9 s and 0.32 GB without the second load. A
+project without such a finding has no second load.
 
 ## Ideas that a measurement rejected
 
@@ -2509,6 +2584,12 @@ section is in gotcha.
   finding came from different elements of an array, which has a correction. The other five have an order that the code expresses in its own
   way: a state machine, a flag, or a handover through a channel. The rule finds 2 more of the 57 races and 1 more of the 106. With the
   rule on, a scan of nats-server is 10.7 % more expensive.
+- An exported method counts as called only if the code names it, if an interface that the code uses has a method with this name, or if a value
+  of the type goes to a library or to reflection (about 100 lines). The linker of Go uses a similar rule. Of 71 judged findings in 8
+  projects, 1 wrong one goes away, and no real one. The other wrong ones stay: a package does not compile, so gotcha cannot say that no code
+  calls the method, or an interface without a name or in a library has the method.
+- `spin-after-done` only if the code shows that the end can come: 3 of the 4 known wrong findings are loops whose context or channel never ends
+  in the program. The accepted real finding of prometheus is in the same state, because its only known caller gives `context.Background()`.
 - A step through both functions with the order rules of the Go memory model: an estimate of more than 4,000 lines for about 25 of the 57
   races. Only a few can be `proven`, because in most of them only a client can start one of the two runs.
 - A test that gotcha writes from fixed rules, to confirm a race with the race detector: it confirms 13 of 49 races, but it also reports 5
@@ -2528,3 +2609,6 @@ section is in gotcha.
   44 such sends have such a receiver, and 3 of these are real deadlocks (vault). A rule for one package finds few of them, because the
   receiver is often in a different package. If gotcha follows channels in fields one day, the list of the receivers of each channel is the
   first step.
+- A method that needs an object, if no code makes an object of its type, as a function that no code calls (#594): no change in 5 of 5 known
+  wrong findings of 4 projects. A library can make objects of all types that it finds in a value, as `proto.Unmarshal` does, and with this
+  condition no object is surely missing.

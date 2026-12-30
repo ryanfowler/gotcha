@@ -74,6 +74,8 @@ type Finding struct {
 	Impact
 	// Write is set for RuleWriteUnderRLock until Group combines the writes.
 	Write *ReadLockWrite `json:"write,omitempty"`
+	// Field is set for RuleAtomicAlign32 until the driver examines the builds for 32-bit platforms.
+	Field *StructField `json:"field,omitempty"`
 	// Pos is the position in the file set of the analysis pass that
 	// made the finding. Only code in the same run can use it.
 	Pos token.Pos `json:"-"`
@@ -81,6 +83,13 @@ type Finding struct {
 	// Func is the full name of the declared function that has the defect, or
 	// "". Only code in the same run can use it.
 	Func string `json:"-"`
+}
+
+// StructField names a field of a struct type that has a name in its package.
+type StructField struct {
+	Package string   `json:"package"`
+	Type    string   `json:"type"`
+	Path    []string `json:"path"` // the names of the fields that lead to it
 }
 
 // Evidence is one step of an evidence chain before position resolution.

@@ -489,7 +489,7 @@ func (c *checker) checkAtomicAlign(fn *ssa.Function, instr ssa.Instruction) {
 	}
 	// Two struct types without a name can look the same.
 	key := fmt.Sprint(types.TypeString(outer, nil), " ", firstField(outer))
-	c.misaligned[key] = append(c.misaligned[key], atomicUse{fn, instr.Pos(), obj.Name(), path, offset})
+	c.misaligned[key] = append(c.misaligned[key], atomicUse{fn, instr.Pos(), obj.Name(), outer, path, offset})
 }
 
 // firstField returns the position of the first field of a struct type.
@@ -506,6 +506,7 @@ type atomicUse struct {
 	fn     *ssa.Function
 	pos    token.Pos
 	op     string // the name of the function of sync/atomic
+	outer  types.Type
 	path   string // of the field
 	offset int64
 }
@@ -552,10 +553,22 @@ func (c *checker) emitMisaligned() {
 			advice = "put these fields first or use atomic.Int64 or atomic.Uint64"
 		}
 		evidence := append(firstOfField, repeated...)
-		c.emit(first.fn, report.RuleAtomicAlign32, first.pos, fmt.Sprintf(
+		f := c.emitTitled(first.fn, report.RuleAtomicAlign32, first.pos, "", fmt.Sprintf(
 			"atomic.%s on field %s, which is at offset %d on 32-bit platforms: the address is not 64-bit aligned and the call panics there%s; %s",
 			first.op, first.path, first.offset, more, advice), evidence[:min(len(evidence), maxOtherUses)]...)
+		if f != nil {
+			f.Field = first.field()
+		}
 	}
+}
+
+// field names the field, or returns nil if the path goes through an array, or if the struct type has no name in its package.
+func (u atomicUse) field() *report.StructField {
+	named, ok := types.Unalias(u.outer).(*types.Named)
+	if !ok || named.TypeArgs().Len() > 0 || named.Obj().Parent() != named.Obj().Pkg().Scope() || strings.Contains(u.path, "[") {
+		return nil
+	}
+	return &report.StructField{Package: named.Obj().Pkg().Path(), Type: named.Obj().Name(), Path: strings.Split(u.path, ".")[1:]}
 }
 
 // fieldOffset32 returns the offset of the memory that addr points to,
