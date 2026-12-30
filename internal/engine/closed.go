@@ -133,6 +133,9 @@ func (o *origins) add(instr ssa.Instruction, operands []*ssa.Value) {
 				if _, debug := instr.(*ssa.DebugRef); !debug {
 					o.exposedFields[key] = true
 				}
+				if leavesTypes(instr) {
+					o.exposeFields(x.X.Type())
+				}
 			}
 		case *ssa.Global:
 			switch {
@@ -179,15 +182,19 @@ func MethodOf(fn *ssa.Function) *ssa.Function {
 
 // addConversion records that the fields of a struct also get their values through another type, as in worker(options).
 func (o *origins) addConversion(change *ssa.ChangeType) {
-	for _, t := range []types.Type{change.Type(), change.X.Type()} {
-		named, ok := types.Unalias(Deref(t)).(*types.Named)
-		if !ok || named.Obj().Pkg() == nil {
-			continue
-		}
-		if st, ok := named.Underlying().(*types.Struct); ok {
-			for field := range st.Fields() {
-				o.exposedFields[FieldKey{PkgPath: named.Obj().Pkg().Path(), TypeName: named.Obj().Name(), FieldName: field.Name()}] = true
-			}
+	o.exposeFields(change.Type())
+	o.exposeFields(change.X.Type())
+}
+
+// exposeFields records that code gives the fields of the struct t values that the search does not see.
+func (o *origins) exposeFields(t types.Type) {
+	named, ok := types.Unalias(Deref(t)).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil {
+		return
+	}
+	if st, ok := named.Underlying().(*types.Struct); ok {
+		for field := range st.Fields() {
+			o.exposedFields[FieldKey{PkgPath: named.Obj().Pkg().Path(), TypeName: named.Obj().Name(), FieldName: field.Name()}] = true
 		}
 	}
 }
