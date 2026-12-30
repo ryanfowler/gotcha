@@ -216,15 +216,21 @@ const maxDrainCalls = 3
 // the goroutine.
 func meets(instr ssa.Instruction, start *ssa.CallCommon) bool {
 	call, ok := instr.(*ssa.Call)
-	if !ok || inspect.IsCmdMethod(&call.Call, "Start") || call.Call.StaticCallee() != nil && len(call.Call.StaticCallee().Blocks) > 0 {
+	if !ok {
 		return false
+	}
+	if callee := call.Call.StaticCallee(); callee != nil && (len(callee.Blocks) > 0 || callee.Pkg != nil && engine.IsStdlibPkg(callee.Pkg.Pkg.Path())) {
+		return false // see waitAfter
 	}
 	objects := slices.Clone(start.Args)
 	if lit, ok := start.Value.(*ssa.MakeClosure); ok {
 		objects = append(objects, lit.Bindings...)
 	}
 	return slices.ContainsFunc(append(slices.Clone(call.Call.Args), call.Call.Value), func(v ssa.Value) bool {
-		return !engine.IsBasic(v.Type()) && slices.ContainsFunc(objects, func(object ssa.Value) bool { return inspect.SameOrigin(engine.Origin(v), engine.Origin(object)) })
+		return slices.ContainsFunc(objects, func(object ssa.Value) bool {
+			load, ok := v.(*ssa.UnOp)
+			return v == object || ok && load.X == object || inspect.SameOrigin(engine.Origin(v), engine.Origin(object))
+		})
 	})
 }
 
