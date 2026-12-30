@@ -2875,3 +2875,13 @@ section is in gotcha.
   finding, only for this package, and the first form proved 5 correct programs.
 - A condition holds if the caller already made the same test of the same value: 8 lines. In the study, it removes only the first of two obstacles
   of one finding.
+- Pooling `outcome.walk` slices and maps, avoiding `table.shared` on read-only `all()` loops, skipping no-op `draft.update` writes, and a stack
+  buffer in `draft.finish`: reduces user instructions by only 0.8 % on nats-server and 0.8 % on minio (below the 3 % threshold).
+- Releasing dependency types and facts when `--cache=false` (`keepsTypes = false`): on nats-server, `decide` had to re-check freed dependencies
+  (+1.8 % instructions, +90 MB peak RSS); on traefik, top-level packages import most of the repository, so peak RSS fell by only 1.0 %.
+- Skipping `.types` files in the disk cache: saves about 20 % CPU on a cold scan of `kubernetes` `./pkg/kubelet`, but makes an incremental run
+  (one changed root package) more than two times slower (4.0 s to about 9 s wall time).
+- Lower or adaptive `GOGC` (150, 100, adaptive 200 to 100 above 400 MiB live heap, or `GOMEMLIMIT=1500MiB`) on nats-server, minio, and traefik:
+  adaptive `GOGC` cuts peak RSS by 20 to 34 % (traefik 3,571 to 2,343 MB, nats-server 2,441 to 1,789 MB, minio 2,325 to 1,866 MB) with no change
+  on small projects, but adds 3.6 % wall time on traefik and 9.0 % on nats-server (above the 3 % limit). Users with little memory can set `GOGC`
+  or `GOMEMLIMIT` directly.

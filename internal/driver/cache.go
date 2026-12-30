@@ -861,10 +861,12 @@ func markUsed(path string, now time.Time) {
 	}
 }
 
-// prune removes the files that no run used for a long time, and the least recently
-// used files of a cache that is too large. It removes only files with the names that
-// the cache gives, because the user selects the directory. A failure is not an
-// error: a later run tries again.
+// prune removes the files that no run used for a long time, and then removes
+// files from a cache that is too large until it fits in maxCacheBytes. It
+// removes .types files first, then .facts, and then .json (oldest first in each
+// group), because .types files use most of the space and are cheapest to rebuild.
+// It removes only files with the names that the cache gives, because the user
+// selects the directory. A failure is not an error: a later run tries again.
 func (c *diskCache) prune(now time.Time) {
 	if c == nil {
 		return
@@ -888,6 +890,7 @@ func (c *diskCache) prune(now time.Time) {
 
 	type entry struct {
 		path string
+		kind int // 0: .types, 1: .facts, 2: .json
 		size int64
 		used time.Time
 	}
@@ -913,7 +916,7 @@ func (c *diskCache) prune(now time.Time) {
 			}
 			// Another run can be writing a recent temporary file.
 			if !strings.HasPrefix(file.Name(), tempPrefix) {
-				entries = append(entries, entry{path, info.Size(), info.ModTime()})
+				entries = append(entries, entry{path, cacheFileKind(file.Name()), info.Size(), info.ModTime()})
 				total += info.Size()
 			}
 		}
@@ -922,7 +925,7 @@ func (c *diskCache) prune(now time.Time) {
 		return
 	}
 	slices.SortFunc(entries, func(a, b entry) int {
-		return cmp.Or(a.used.Compare(b.used), cmp.Compare(a.path, b.path))
+		return cmp.Or(cmp.Compare(a.kind, b.kind), a.used.Compare(b.used), cmp.Compare(a.path, b.path))
 	})
 	for _, e := range entries {
 		if total <= maxCacheBytes {
@@ -932,6 +935,17 @@ func (c *diskCache) prune(now time.Time) {
 		if err := os.Remove(e.path); err == nil || os.IsNotExist(err) {
 			total -= e.size
 		}
+	}
+}
+
+func cacheFileKind(name string) int {
+	switch filepath.Ext(name) {
+	case ".types":
+		return 0
+	case ".facts":
+		return 1
+	default:
+		return 2
 	}
 }
 
