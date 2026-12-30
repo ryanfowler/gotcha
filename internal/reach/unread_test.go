@@ -55,8 +55,8 @@ func TestUnreadCasesAndLimits(t *testing.T) {
 		if p.uncalled("example.com/m/pub.Exported") {
 			t.Fatal("importable function reported as uncalled")
 		}
-		if u.filesRead != 0 || u.scans != 0 {
-			t.Fatalf("filesRead=%d scans=%d, want 0, 0", u.filesRead, u.scans)
+		if u.filesRead != 0 || u.entries != 0 {
+			t.Fatalf("filesRead=%d entries=%d, want 0, 0", u.filesRead, u.entries)
 		}
 	})
 
@@ -65,8 +65,8 @@ func TestUnreadCasesAndLimits(t *testing.T) {
 		if p.uncalled("example.com/m/internal/used.Used") {
 			t.Fatal("internal function called by unselected code reported as uncalled")
 		}
-		if u.scans != 1 || u.filesRead == 0 {
-			t.Fatalf("scans=%d filesRead=%d, want 1 and > 0", u.scans, u.filesRead)
+		if u.filesRead == 0 {
+			t.Fatal("filesRead=0, want > 0")
 		}
 	})
 
@@ -75,8 +75,8 @@ func TestUnreadCasesAndLimits(t *testing.T) {
 		if !p.uncalled("example.com/m/internal/dead.Dead1") {
 			t.Fatal("dead function not reported as uncalled")
 		}
-		if u.scans != 1 {
-			t.Fatalf("scans=%d, want 1", u.scans)
+		if u.filesRead == 0 {
+			t.Fatal("filesRead=0, want > 0")
 		}
 	})
 
@@ -125,11 +125,15 @@ func TestUnreadCasesAndLimits(t *testing.T) {
 	t.Run("two uncalled functions scan once", func(t *testing.T) {
 		p, u := newProgram(dir, "example.com/m/internal/dead", deadFile,
 			"example.com/m/internal/dead.Dead1", "example.com/m/internal/dead.Dead2")
-		if !p.uncalled("example.com/m/internal/dead.Dead1") || !p.uncalled("example.com/m/internal/dead.Dead2") {
-			t.Fatal("dead functions not reported as uncalled")
+		if !p.uncalled("example.com/m/internal/dead.Dead1") {
+			t.Fatal("Dead1 not reported as uncalled")
 		}
-		if u.scans != 1 {
-			t.Fatalf("scans=%d, want 1", u.scans)
+		firstReads := u.filesRead
+		if !p.uncalled("example.com/m/internal/dead.Dead2") {
+			t.Fatal("Dead2 not reported as uncalled")
+		}
+		if u.filesRead != firstReads {
+			t.Fatalf("filesRead=%d after second uncalled check, want %d", u.filesRead, firstReads)
 		}
 	})
 }

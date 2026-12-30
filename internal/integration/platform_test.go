@@ -211,12 +211,12 @@ func TestBuildFor32NoDownload(t *testing.T) {
 	t.Run("vendor", func(t *testing.T) {
 		t.Setenv("GOFLAGS", "-mod=vendor")
 		dir := clitest.WriteModule(t, map[string]string{
-			"go.mod":                         "module example.com/demo\n\ngo 1.24\n\nrequire (\n\texample.org/ok v1.0.0\n\texample.org/linuxonly v1.0.0\n)\n",
-			"vendor/modules.txt":             "# example.org/ok v1.0.0\n## explicit\nexample.org/ok\n# example.org/linuxonly v1.0.0\n## explicit\n",
-			"vendor/example.org/ok/ok.go":    "package ok\n\nconst V = 1\n",
-			"present/a.go":                   "package p\n\nimport (\n\t\"sync/atomic\"\n\t\"example.org/ok\"\n)\n\nvar _ = ok.V\n\ntype Counter struct {\n\tid int32\n\tn  int64\n}\n\nfunc (c *Counter) Add() { atomic.AddInt64(&c.n, 1) }\n",
-			"missing/a.go":                   counter,
-			"missing/a32.go":                 absent,
+			"go.mod":                      "module example.com/demo\n\ngo 1.24\n\nrequire (\n\texample.org/ok v1.0.0\n\texample.org/linuxonly v1.0.0\n)\n",
+			"vendor/modules.txt":          "# example.org/ok v1.0.0\n## explicit\nexample.org/ok\n# example.org/linuxonly v1.0.0\n## explicit\n",
+			"vendor/example.org/ok/ok.go": "package ok\n\nconst V = 1\n",
+			"present/a.go":                "package p\n\nimport (\n\t\"sync/atomic\"\n\t\"example.org/ok\"\n)\n\nvar _ = ok.V\n\ntype Counter struct {\n\tid int32\n\tn  int64\n}\n\nfunc (c *Counter) Add() { atomic.AddInt64(&c.n, 1) }\n",
+			"missing/a.go":                counter,
+			"missing/a32.go":              absent,
 		})
 		got := make(map[string]string)
 		for _, f := range clitest.JSONReportIn(t, dir, "--enable="+report.RuleAtomicAlign32, "./...").Findings {

@@ -24,6 +24,14 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: stable
+      - run: |
+          unformatted=$(gofmt -l . | grep -vE '(^|/)testdata/' || true)
+          if [ -n "$unformatted" ]; then
+            echo "Files are not formatted with gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+        shell: bash
       - run: go vet ./...
       - run: go build -o /dev/null .
       # The jobs test-command and test-proof run the CLI, integration, eval, and proof suites.

@@ -30,7 +30,6 @@ type Unread struct {
 	tooMany   bool
 	filesRead int
 	entries   int
-	scans     int
 }
 
 // names reports whether an unread file has the name of the function or the type id; see claim.FuncID.
@@ -51,7 +50,6 @@ func (u *Unread) names(id string) bool {
 }
 
 func (u *Unread) find() {
-	u.scans++
 	u.found = make(map[string]bool)
 	maxFiles, maxEntries := u.MaxFiles, u.MaxEntries
 	if maxFiles <= 0 {
@@ -106,7 +104,7 @@ func (u *Unread) find() {
 		u.filesRead++
 		data, _ := os.ReadFile(path)
 		code := string(data)
-		pkg := packages[filepath.Dir(path)] // "" if no file of the package has a summary
+		pkg := packages[filepath.Dir(path)]                                                   // "" if no file of the package has a summary
 		usesAll := !strings.HasSuffix(path, ".go") || strings.Contains(code, "//go:linkname") // also names of other packages
 		for word := range strings.FieldsFuncSeq(code, func(r rune) bool { return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
 			if !usesAll && !token.IsExported(word) {
