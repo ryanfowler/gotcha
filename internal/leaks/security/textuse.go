@@ -115,16 +115,14 @@ func (t *textUses) eachInFlow(flow *textflow.Flow, sink *flowSink, call *ssa.Cal
 		}
 		return true
 	}
-	if texts, whole := sink.textsIn(call, callee.FullName()); texts != nil {
-		for _, text := range texts {
-			if !examine(text, "", placedText{whole: whole, at: inspect.ShortPosition(t.pass.Fset.Position(call.Pos()))}) {
-				return
-			}
+	texts, whole := sink.textsIn(call, callee.FullName())
+	for _, text := range texts {
+		if !examine(text, "", placedText{whole: whole, at: inspect.ShortPosition(t.pass.Fset.Position(call.Pos()))}) {
+			return
 		}
-		return
 	}
 	fact := t.of(callee)
-	if fact == nil {
+	if fact == nil || texts != nil {
 		return
 	}
 	for _, use := range fact.Uses {

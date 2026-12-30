@@ -118,8 +118,7 @@ func (f requestFlow) given(v ssa.Value) ssa.Value {
 	if pair, ok := v.(*ssa.Extract); ok { // the text and whether the request has it
 		v = pair.Tuple
 	}
-	if call, ok := v.(*ssa.Call); ok &&
-		f.gives.HasFunc(engine.CalleeOf(&call.Call)) && !inspect.ReadsParsedText(call) {
+	if call, ok := v.(*ssa.Call); ok && f.gives.HasFunc(engine.CalleeOf(&call.Call)) && !inspect.ReadsParsedText(call) {
 		return call
 	}
 	if _, ok := requestFieldOf(v); ok {

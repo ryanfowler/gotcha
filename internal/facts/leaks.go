@@ -260,10 +260,8 @@ func (*TextUses) AFact() {}
 // Find returns the use of the same text at the same place as like. The fact can be nil.
 func (t *TextUses) Find(like TextUse) (use TextUse, ok bool) {
 	if t != nil {
-		for _, use := range t.Uses {
-			if use.isLike(like) {
-				return use, true
-			}
+		if i := slices.IndexFunc(t.Uses, like.isLike); i >= 0 {
+			return t.Uses[i], true
 		}
 	}
 	return TextUse{}, false

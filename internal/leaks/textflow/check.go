@@ -223,7 +223,7 @@ func (c *check) limitsCompared(x *ssa.BinOp, holds bool) bool {
 					return false
 				}
 			}
-		} else if !equal && c.isText(sides[0]) {
+		} else if !equal && c.isTextAt(sides[0], "", false) {
 			return false
 		}
 	}
@@ -321,11 +321,8 @@ func (c *check) isStep(call *ssa.Call) bool {
 	return false
 }
 
-// isText reports whether v contains the text itself.
-func (c *check) isText(v ssa.Value) bool { return c.isTextAt(v, "", false) }
-
-// isTextAt is isText for the value at path in v. If isRaw is true, it is false for a path from filepath.Clean or filepath.Join, whose
-// start shows whether the text leaves the folder.
+// isTextAt reports whether the value at path in v contains the text itself. If isRaw is true, it is false for a path from filepath.Clean
+// or filepath.Join, whose start shows whether the text leaves the folder.
 func (c *check) isTextAt(v ssa.Value, path Path, isRaw bool) bool {
 	if v == c.origin.source {
 		return true

@@ -59,20 +59,19 @@ func CheckRequestPaths(c *inspect.Checker) {
 	reported := make(map[defect]bool)
 	for _, sink := range []*flowSink{&openedPathSink, &servedPathSink} {
 		eachFree(c, sink, func(fn *ssa.Function, call *ssa.Call, origin textflow.Origin, place placedText) bool {
-			from := defect{source: origin.Pos(), path: origin.Path()}
+			from, why, label := defect{source: origin.Pos(), path: origin.Path()}, "the path contains "+origin.String(), "the code uses the path here"
 			if place.inside {
-				from = defect{callee: engine.CalleeOf(&call.Call)}
+				callee := engine.CalleeOf(&call.Call)
+				from = defect{callee: callee}
+				why = fmt.Sprintf("%s puts %s into the path at %s", callee.Name(), origin, place.at)
+				label = callee.Name() + " puts the text into a path"
 			}
-			if !textflow.IsInFolder(place.before) || reported[from] || origin.Part() > facts.RouteRest || origin.Part() == facts.RouteRest && sink == &servedPathSink {
+			// The system refuses files/report-../../name if there is no folder report-.
+			if place.before != facts.FolderBefore && place.before != facts.JoinedFolder || reported[from] ||
+				origin.Part() > facts.RouteRest || origin.Part() == facts.RouteRest && sink == &servedPathSink {
 				return true
 			}
 			reported[from] = true
-			why, label := "the path contains "+origin.String(), "the code uses the path here"
-			if place.inside {
-				callee := engine.CalleeOf(&call.Call).Name()
-				why = fmt.Sprintf("%s puts %s into the path at %s", callee, origin, place.at)
-				label = callee + " puts the text into a path"
-			}
 			c.Emit(fn, report.RuleRequestInPath, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 				"a client can leave the folder of this path",
 				why+", so a client can use ../ to leave the folder; use os.Root, or examine the text with filepath.IsLocal",

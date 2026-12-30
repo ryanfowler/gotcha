@@ -3,6 +3,7 @@ package textflow
 import (
 	"go/token"
 	"go/types"
+	"iter"
 	"slices"
 	"strings"
 
@@ -85,12 +86,6 @@ func (o Origin) cleansPath() bool {
 		}
 	}
 	return false
-}
-
-// IsInFolder reports whether a text with this start leaves a folder if it has enough ../ parts. The system refuses report-../../file,
-// if there is no folder report-.
-func IsInFolder(before facts.TextBefore) bool {
-	return before == facts.FolderBefore || before == facts.JoinedFolder
 }
 
 // Precede returns the start of a path whose first part is first, and whose second part has the start second.
@@ -201,17 +196,13 @@ func (f *Flow) beforeEnd(first *start) facts.TextBefore {
 
 // StartsWithRequest reports whether a client selects the folder of a path that the callee of call makes. before is the start of the path
 // in the callee, and params are the parameters, and the places in them, that are possibly the folder.
-func (f *Flow) StartsWithRequest(call *ssa.Call, before facts.TextBefore, params func(yield func(param int, path string) bool)) (starts bool) {
-	if before == facts.NothingBefore {
-		return false
-	}
-	params(func(param int, path string) bool {
-		if arg := inspect.ArgumentOf(call, param); arg != nil {
-			starts = f.selects(arg, Path(path), 0)
+func (f *Flow) StartsWithRequest(call *ssa.Call, before facts.TextBefore, params iter.Seq2[int, string]) bool {
+	for param, path := range params {
+		if arg := inspect.ArgumentOf(call, param); arg != nil && before != facts.NothingBefore && f.selects(arg, Path(path), 0) {
+			return true
 		}
-		return !starts
-	})
-	return starts
+	}
+	return false
 }
 
 // selects reports whether a client can select the folder at path in v.
@@ -263,8 +254,7 @@ func partOf(source ssa.Value, path Path) facts.RequestPart {
 		}
 		return facts.AnyPart
 	}
-	callee := engine.CalleeOf(&call.Call)
-	switch {
+	switch callee := engine.CalleeOf(&call.Call); {
 	case GivesPathPart(call):
 		return facts.RouteRest
 	case givesPathValue.HasFunc(callee), givesPathRest.HasFunc(callee), givesRouteText.HasFunc(callee):
