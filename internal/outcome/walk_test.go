@@ -87,6 +87,17 @@ func wayNextTime() { for { if get() != nil { continue }; end() } }
 func wayOtherTime() { failed := false; for range 9 { if failed { end() }; if get() != nil { failed = true } } }
 
 func neverDone() { select { case <-context.Background().Done(): end(); case <-make(chan int): end() } }
+func neverCanceled() { ctx, cancel := context.WithCancel(context.Background()); defer cancel(); select { case <-ctx.Done(): end(); case <-make(chan int): } }
+func neverCanceledYet(x any) { ctx, cancel := context.WithCancel(context.WithValue(context.TODO(), "a", x)); select { case <-ctx.Done(): end(); case <-make(chan int): }; cancel() }
+func neverCanceledAgain() { for { ctx, cancel := context.WithCancel(context.Background()); select { case <-ctx.Done(): end(); default: }; cancel() } }
+func neverCanceledChild() { ctx, stop := context.WithCancel(context.Background()); defer stop(); child, cancel := context.WithCancelCause(ctx); defer cancel(nil); select { case <-child.Done(): end(); default: } }
+func wayCanceled() { ctx, cancel := context.WithCancel(context.Background()); cancel(); select { case <-ctx.Done(): end(); default: } }
+func wayCanceledBefore() { ctx, cancel := context.WithCancel(context.Background()); for range 2 { select { case <-ctx.Done(): end(); default: }; cancel() } }
+func wayCanceledByGo() { ctx, cancel := context.WithCancel(context.Background()); go cancel(); select { case <-ctx.Done(): end(); case <-make(chan int): } }
+func wayCanceledByLiteral() { ctx, cancel := context.WithCancel(context.Background()); go func() { cancel() }(); select { case <-ctx.Done(): end(); case <-make(chan int): } }
+func wayCanceledParent(ctx context.Context) { ctx, cancel := context.WithCancel(ctx); defer cancel(); select { case <-ctx.Done(): end(); case <-make(chan int): } }
+func wayCanceledInParent() { ctx, stop := context.WithCancel(context.Background()); child, cancel := context.WithCancel(ctx); defer cancel(); stop(); select { case <-child.Done(): end(); default: } }
+func wayTimeout() { ctx, cancel := context.WithTimeout(context.Background(), 1); defer cancel(); select { case <-ctx.Done(): end(); case <-make(chan int): } }
 func neverSent() { ch := make(chan int); select { case <-ch: end(); default: } }
 func waySent() { ch := make(chan int, 1); ch <- 1; select { case <-ch: end(); default: } }
 
