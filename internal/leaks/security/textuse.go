@@ -92,90 +92,98 @@ type placedText struct {
 	before facts.TextBefore // the start of the path, if the place is a path
 }
 
-// eachInFlow calls visit for each text that call puts at the place of sink and that a client can select, or that has a parameter of the
-// function as its origin. visit returns false to stop.
-func (t *textUses) eachInFlow(flow *textflow.Flow, sink *flowSink, call *ssa.Call, visit func(origin textflow.Origin, place placedText) bool) {
-	callee := engine.CalleeOf(&call.Call)
-	if callee == nil {
-		return
-	}
-	examine := func(v ssa.Value, path textflow.Path, place placedText) bool {
+// A flowVisitor gets a text that call puts at the place of sink.
+type flowVisitor func(call *ssa.Call, sink *flowSink, origin textflow.Origin, place placedText) bool
+
+// eachInFlow calls visit for each text that call, of the function with the given full name, puts at the place of a sink and that a client
+// can select, or that has a parameter of the function as its origin. visit returns false to stop.
+func (t *textUses) eachInFlow(flow *textflow.Flow, sinks []*flowSink, call *ssa.Call, name string, visit flowVisitor) {
+	examine := func(sink *flowSink, v ssa.Value, path textflow.Path, place placedText) bool {
 		for _, origin := range flow.OriginsOf(v, path, call) {
 			place := place
 			place.whole = place.whole && origin.IsWhole()
 			if !origin.IsFree() {
 				continue
 			}
-			if sink.place != facts.InSQL {
+			if sink != &sqlSink {
 				place.before = textflow.Precede(place.before, origin.Before())
 			}
-			if !visit(origin, place) {
+			if !visit(call, sink, origin, place) {
 				return false
 			}
 		}
 		return true
 	}
-	texts, whole := sink.textsIn(call, callee.FullName())
-	for _, text := range texts {
-		if !examine(text, "", placedText{whole: whole, at: inspect.ShortPosition(t.pass.Fset.Position(call.Pos()))}) {
+	for _, sink := range sinks {
+		texts, whole := sink.textsIn(call, name)
+		for _, text := range texts {
+			if !examine(sink, text, "", placedText{whole: whole, at: inspect.ShortPosition(t.pass.Fset.Position(call.Pos()))}) {
+				return
+			}
+		}
+		if texts != nil {
 			return
 		}
 	}
-	fact := t.of(callee)
-	if fact == nil || texts != nil {
+	fact := t.of(engine.CalleeOf(&call.Call))
+	if fact == nil {
 		return
 	}
 	for _, use := range fact.Uses {
 		arg := inspect.ArgumentOf(call, use.Param)
-		if use.Place != sink.place || arg == nil {
+		i := slices.IndexFunc(sinks, func(sink *flowSink) bool { return sink.place == use.Place })
+		if i < 0 || arg == nil {
 			continue
 		}
 		place := placedText{at: use.At, inside: true, whole: use.Whole, before: use.Before}
 		if flow.StartsWithRequest(call, use.Before, func(yield func(int, string) bool) {
 			for _, other := range fact.Uses {
-				if other.Place == sink.place && other.Before <= facts.RootBefore && !yield(other.Param, other.Path) {
+				if other.Place == use.Place && other.Before <= facts.RootBefore && !yield(other.Param, other.Path) {
 					return
 				}
 			}
 		}) {
 			place.before = facts.UnknownBefore
 		}
-		if !examine(arg, textflow.Path(use.Path), place) {
+		if !examine(sinks[i], arg, textflow.Path(use.Path), place) {
 			return
 		}
 	}
 }
 
-// addUses adds the texts in the parameters of fn that fn puts at the place of sink. It reports whether it found a new one.
-func (t *textUses) addUses(sink *flowSink, fn *ssa.Function) (found bool) {
+// addUses adds the texts in the parameters of fn that fn puts at the place of a sink. It reports whether it found a new one.
+func (t *textUses) addUses(fn *ssa.Function) (found bool) {
 	object, ok := fn.Object().(*types.Func)
 	if !ok || len(fn.Params) == 0 {
 		return false
 	}
 	object = object.Origin()
 	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-		if call, ok := instr.(*ssa.Call); ok {
-			t.eachInFlow(t.flow, sink, call, func(origin textflow.Origin, place placedText) bool {
-				if param := origin.Parameter(); param != textflow.NoParameter {
-					use := facts.TextUse{Param: param, Path: string(origin.Path()), Place: sink.place, At: place.at, Whole: place.whole, Before: place.before}
-					found = t.add(object, use) || found
-				}
-				return true
-			})
+		call, ok := instr.(*ssa.Call)
+		if !ok || engine.CalleeOf(&call.Call) == nil {
+			return false
 		}
+		name := inspect.CalleeName(call)
+		t.eachInFlow(t.flow, flowSinks, call, name, func(_ *ssa.Call, sink *flowSink, origin textflow.Origin, place placedText) bool {
+			if param := origin.Parameter(); param != textflow.NoParameter {
+				use := facts.TextUse{Param: param, Path: string(origin.Path()), Place: sink.place, At: place.at, Whole: place.whole, Before: place.before}
+				found = t.add(object, use) || found
+			}
+			return true
+		})
 		return false
 	})
 	return found
 }
 
-// eachFree calls visit for the texts of a request that a call puts at the place of sink. visit returns false if the other texts of the
+// eachFree calls visit for the texts of a request that a call puts at the place of a sink. visit returns false if the other texts of the
 // call do not matter.
-func eachFree(c *inspect.Checker, sink *flowSink, visit func(fn *ssa.Function, call *ssa.Call, origin textflow.Origin, place placedText) bool) {
+func eachFree(c *inspect.Checker, sinks []*flowSink, visit flowVisitor) {
 	t := c.Pass.ResultOf[TextAnalyzer].(*textUses)
 	flow := t.flow.Fork()
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, _ string) {
-		t.eachInFlow(flow, sink, call, func(origin textflow.Origin, place placedText) bool {
-			return origin.Parameter() != textflow.NoParameter || isForTests(c, fn, call.Pos()) || visit(fn, call, origin, place)
+	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
+		t.eachInFlow(flow, sinks, call, name, func(call *ssa.Call, sink *flowSink, origin textflow.Origin, place placedText) bool {
+			return origin.Parameter() != textflow.NoParameter || isForTests(c, fn, call.Pos()) || visit(call, sink, origin, place)
 		})
 	})
 }
@@ -260,9 +268,7 @@ func (t *textUses) find(funcs []*ssa.Function) {
 			if hasParameter(fn.Signature, inspect.IsTextList) && t.addRunner(fn) {
 				found = true
 			}
-			for _, sink := range flowSinks {
-				found = t.addUses(sink, fn) || found
-			}
+			found = t.addUses(fn) || found
 			if !takesText(fn.Signature) {
 				continue
 			}

@@ -55,9 +55,9 @@ var sqlSink = flowSink{place: facts.InSQL, textsIn: func(call *ssa.Call, name st
 // The rule is silent if a condition on the way to the statement possibly examines the text. It is also silent if the text of the
 // client is the full statement, because an SQL console does this on purpose.
 func CheckRequestSQL(c *inspect.Checker) {
-	eachFree(c, &sqlSink, func(fn *ssa.Function, call *ssa.Call, origin textflow.Origin, place placedText) bool {
+	eachFree(c, []*flowSink{&sqlSink}, func(call *ssa.Call, _ *flowSink, origin textflow.Origin, place placedText) bool {
 		if !place.whole {
-			reportRequestSQL(c, fn, call, origin, place)
+			reportRequestSQL(c, call.Parent(), call, origin, place)
 		}
 		return place.whole
 	})

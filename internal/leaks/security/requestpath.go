@@ -57,31 +57,29 @@ func CheckRequestPaths(c *inspect.Checker) {
 		callee *types.Func
 	}
 	reported := make(map[defect]bool)
-	for _, sink := range []*flowSink{&openedPathSink, &servedPathSink} {
-		eachFree(c, sink, func(fn *ssa.Function, call *ssa.Call, origin textflow.Origin, place placedText) bool {
-			from, why, label := defect{source: origin.Pos(), path: origin.Path()}, "the path contains "+origin.String(), "the code uses the path here"
-			if place.inside {
-				callee := engine.CalleeOf(&call.Call)
-				from = defect{callee: callee}
-				why = fmt.Sprintf("%s puts %s into the path at %s", callee.Name(), origin, place.at)
-				label = callee.Name() + " puts the text into a path"
-			}
-			// The system refuses files/report-../../name if there is no folder report-.
-			if place.before != facts.FolderBefore && place.before != facts.JoinedFolder || reported[from] ||
-				origin.Part() > facts.RouteRest || origin.Part() == facts.RouteRest && sink == &servedPathSink {
-				return true
-			}
-			reported[from] = true
-			c.Emit(fn, report.RuleRequestInPath, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
-				"a client can leave the folder of this path",
-				why+", so a client can use ../ to leave the folder; use os.Root, or examine the text with filepath.IsLocal",
-				[]report.Evidence{
-					{Pos: origin.Pos(), Label: "the text of the request comes from here"},
-					{Pos: call.Pos(), Label: label, Kind: report.StepConflict},
-				})
-			return false
-		})
-	}
+	eachFree(c, []*flowSink{&openedPathSink, &servedPathSink}, func(call *ssa.Call, sink *flowSink, origin textflow.Origin, place placedText) bool {
+		from, why, label := defect{source: origin.Pos(), path: origin.Path()}, "the path contains "+origin.String(), "the code uses the path here"
+		if place.inside {
+			callee := engine.CalleeOf(&call.Call)
+			from = defect{callee: callee}
+			why = fmt.Sprintf("%s puts %s into the path at %s", callee.Name(), origin, place.at)
+			label = callee.Name() + " puts the text into a path"
+		}
+		// The system refuses files/report-../../name if there is no folder report-.
+		if place.before != facts.FolderBefore && place.before != facts.JoinedFolder || reported[from] ||
+			origin.Part() > facts.RouteRest || origin.Part() == facts.RouteRest && sink == &servedPathSink {
+			return true
+		}
+		reported[from] = true
+		c.Emit(call.Parent(), report.RuleRequestInPath, call.Pos(), engine.Frame(call.Parent()).RelString(c.Pass.Pkg),
+			"a client can leave the folder of this path",
+			why+", so a client can use ../ to leave the folder; use os.Root, or examine the text with filepath.IsLocal",
+			[]report.Evidence{
+				{Pos: origin.Pos(), Label: "the text of the request comes from here"},
+				{Pos: call.Pos(), Label: label, Kind: report.StepConflict},
+			})
+		return false
+	})
 }
 
 var (

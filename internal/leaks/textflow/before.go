@@ -25,16 +25,15 @@ var (
 func (o Origin) Before() facts.TextBefore {
 	before := facts.NothingBefore
 	for step := o.steps; step != nil; step = step.next {
-		before = o.flow.after(step, before)
+		if !step.avoid { // the step runs
+			before = o.flow.after(step, before)
+		}
 	}
 	return before
 }
 
 // after returns the start of the path after step, if it was before.
 func (f *Flow) after(step *step, before facts.TextBefore) facts.TextBefore {
-	if step.avoid {
-		return before // the step does not run
-	}
 	switch x := step.instr.(type) {
 	case *ssa.BinOp:
 		if step.joins && step.arg == 1 {
@@ -64,10 +63,8 @@ func (f *Flow) after(step *step, before facts.TextBefore) facts.TextBefore {
 			var first start
 			first.addCall(x, step.arg, 0)
 			before = Precede(f.beforeEnd(&first), before)
-		case cutsText.HasFunc(callee):
-			if separator := inspect.ConstantKey(x); separator == "/" || separator == "." {
-				return facts.NoParent
-			}
+		case cutsText.HasFunc(callee) && slices.Contains([]string{"/", "."}, inspect.ConstantKey(x)):
+			return facts.NoParent
 		case step.joins:
 			before = Precede(facts.UnknownBefore, before)
 		}
