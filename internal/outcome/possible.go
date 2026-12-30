@@ -580,7 +580,7 @@ func (s *sources) isExamined(v ssa.Value, at ssa.Instruction) bool {
 //
 //	func check(name string) error { return errNotSupported }
 func (r *Results) neverStep(branch *ssa.If) int {
-	if never := r.branchOf(branch).never; never >= 0 || !r.failures.isComplete() {
+	if never := r.fullBranchOf(branch).never; never >= 0 || !r.failures.isComplete() {
 		return never
 	}
 	never, ok := r.steps.Load(branch)
