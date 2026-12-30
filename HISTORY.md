@@ -2440,8 +2440,16 @@ findings to `outcome.WithRun`:
 
 The test is now `TestNoProofInDeadCode`. It protects also new rules, and takes less than 10 seconds.
 
+A place is dead only if gotcha knows all callers and all sources of a value. The first version did not know some of them, and hid a finding
+behind `if rv := C.sqlite3_reset(s); rv != C.SQLITE_OK`: C writes the result, so the Go code of cgo looks as if it always gives 0. About 60 small
+programs, each with a different hidden source, showed three groups: the result of a C function; a function or a variable that C, assembly
+code, or a comment `go:linkname` uses; and a variable with `go:embed`. gotcha now knows them. The other sources, such as `reflect`, `unsafe`,
+a syscall, `encoding/json`, and the flag `-X` of the linker, were already correct.
+
 Known limits:
 
+- A value or a call can be only in a file for a different platform, such as `a_windows.go`. gotcha analyzes the code for one platform, so the
+  finding is only in a scan with this `GOOS`.
 - Twelve test programs had a `likely` finding in code that the program never runs, such as `open(".", false)` with the defect after `if all`.
   They now have no finding.
 - If a method or a different goroutine changes the field between the two conditions, the finding is also only `likely`. A store of a constant
