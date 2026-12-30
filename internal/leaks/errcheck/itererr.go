@@ -341,6 +341,8 @@ func reportIteration(c *inspect.Checker, fn *ssa.Function, it iteration, end end
 		f.Confirm("Code that gets the error " + end.says.Name() + " examines it.")
 	case end.step != nil:
 		f.Confirm(outcome.Doubt(c.Pass.Fset, end.step))
+	case it.isBeforeCommit():
+		f.Confirm("The transaction can still succeed after the failure.")
 	case use == used:
 		f.Confirm()
 	case hidden == nil && open != nil:
@@ -351,6 +353,22 @@ func reportIteration(c *inspect.Checker, fn *ssa.Function, it iteration, end end
 		f.Confirm(it.assumes)
 	}
 }
+
+// isBeforeCommit reports whether the rows come from a transaction of pgx, and code after the loop examines the error of its Commit or Exec. If
+// Next gets an error, pgx usually closes the connection, or the server aborts the transaction. This call then gives an error too.
+func (it iteration) isBeforeCommit() bool {
+	_, tx := inspect.MethodCall(&it.from.Call)
+	return tx != nil && inspect.TypeIs(tx.Type(), pgxTxs...) && engine.AnyInstr(it.next.Parent(), func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		if !ok || it.body[call.Block()] || !engine.MayPrecede(it.next, call, nil) {
+			return false
+		}
+		method, on := inspect.MethodCall(&call.Call)
+		return (method == "Commit" || method == "Exec") && inspect.SameOrigin(engine.Origin(on), engine.Origin(tx)) && len(*errorOf(call).Referrers()) > 0
+	})
+}
+
+var pgxTxs = []string{"github.com/jackc/pgx/v4.Tx", "github.com/jackc/pgx/v5.Tx", "github.com/jackc/pgx/v4/pgxpool.Tx", "github.com/jackc/pgx/v5/pgxpool.Tx"}
 
 // failingRows has the iterators whose method Next gives false if the connection fails. The error of a row is only in Err.
 var failingRows = engine.NewFuncSet(map[string]string{

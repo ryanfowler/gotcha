@@ -2633,6 +2633,15 @@ slice, and the method of an unknown object.
 In the judged findings, 2 become `proven`, both real: the use of a nil result in go-bitbucket after a call of `oauth2.Token.Valid`. Small
 programs showed the wrong proofs.
 
+## The rows of a pgx transaction
+
+A test on 150 new projects showed a wrong proof of `unchecked-iteration-error`. The rows came from a transaction of pgx, and the function
+examined the error of its `Commit`. If `Next` gets an error, pgx (versions 4 and 5) closes the connection, or the server aborts the transaction.
+`Commit` and `Exec` then give an error too. If the code examines this error after the loop, the finding is now `likely`.
+
+The first version followed each run to its `Commit` and removed the finding. It had 80 lines for one finding, and it was wrong after
+`ROLLBACK TO` a savepoint. The assumption needs 20 lines. `database/sql` has no such rule, because each driver decides this.
+
 ## Builds for 32-bit platforms
 
 `atomic-align-32` could never give a proof, because its defect needs a 32-bit platform. Now gotcha asks if such a build exists. After the
