@@ -139,12 +139,18 @@ func (w *view) examineCall(call *ssa.CallCommon) bool {
 		return w.methodCanFail(call)
 	}
 	if callee := call.StaticCallee(); callee != nil {
-		return w.anyWay(callee, call.Args...)
+		return !scansRow(call) && w.anyWay(callee, call.Args...)
 	}
 	if _, ok := call.Value.(*ssa.Builtin); ok {
 		return false
 	}
 	return w.fails(call.Value, "", "")
+}
+
+// scansRow reports whether call converts the values of a row for variables. A failure of the connection does not make it fail: Next already
+// has the values. It fails only for a value that does not fit, such as NULL for a string, and the code does not show the columns of the database.
+func scansRow(call *ssa.CallCommon) bool {
+	return engine.SSAFuncIs(call.StaticCallee(), "(*database/sql.Rows).Scan")
 }
 
 // anyWay reports whether the arguments fulfil the conditions of one of the ways of fn. It asks for all of them: updateWays collects the

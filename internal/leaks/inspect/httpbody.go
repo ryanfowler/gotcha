@@ -590,6 +590,12 @@ func deferClosureCloses(mc *ssa.MakeClosure, alloc *ssa.Alloc) bool {
 	})
 }
 
+// IsResponseBody reports whether address is the one of the field Body of an HTTP response, or of an object that the code gets from S3.
+func IsResponseBody(address ssa.Value) bool {
+	field, ok := address.(*ssa.FieldAddr)
+	return ok && isHTTPResponseBodyField(field)
+}
+
 func isHTTPResponseBodyField(fa *ssa.FieldAddr) bool {
 	field, ok := engine.FieldVar(fa)
 	return ok && field.Name() == "Body" && (isObjectOutput(fa.X.Type()) || engine.PointsTo(fa.X.Type(), "net/http.Response"))
