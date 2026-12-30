@@ -2937,3 +2937,24 @@ other sends, the list had one line for each channel, and only the doubtful ones 
 - A send if the package never receives: 66 hits, 1 real. In most others, a different package gave the channel.
 - All other sends: 394 hits. A second call blocks for ever only if the caller calls a method such as `Stop` two times, and nothing shows such a caller. Most
   channels are a semaphore, or have the answer to one request.
+
+## Functions with only a pointer result
+
+`nil-result-use` knows a function that gives `nil, nil`, and the caller examines only the error. A trial version also accepted a function whose only
+result is a pointer, and which gives nil after an error. The caller then uses the result without a check. The trial version ran on the same 288
+projects, and 271 loaded. It has 37 hits for 13 functions in 11 projects. All 13 functions and their callers were read in the source. Rejected:
+
+- 3 functions are real: a handler of a server after a database error, a tool for test clusters, and an example program.
+- 2 are minor: a second request to the database for the same user, after a check that already loaded this user (12 of the hits), and a test helper.
+- 8 are wrong (21 hits). In 4, the error cannot occur: `crypto/rand.Read`, a `Setup` that always gives nil, an address that the start of the program
+  already set, and a value that a library already examined. In the others, the caller examined the same call before, the arguments select a
+  different return statement, the program itself wrote the text, or `t.Fatalf` of an interface ends the function first.
+
+A strict form accepts only the failures that `nil-result-use` proves for `nil, nil`. It keeps 2 of the 13 functions, the test tool and the example program.
+Both are real, but this is less than the limit of 3, and it loses the only bug in a server. This form ran on 6 of the 11 projects. The other 5 have
+only functions that were wrong or minor before, so they cannot change the result.
+
+A nil result without a known failure has 232 more hits in 32 projects. This group was not read completely: a few lines of the caller for most hits, and the
+source of the called function only for the doubtful ones. In almost all of these, the state of the program seems to exclude nil: a constant key, a value
+that a middleware always sets, or an entry that the code found just before. 3 hits in 1 project have a different cause: the code examines `m == nil`,
+continues without a return, and then writes to `m`. At least 1 of them is real. gotcha has no rule for this.
