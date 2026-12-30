@@ -2461,7 +2461,12 @@ import. For a package in a directory `internal`, it also needs one command of th
   decided that these are proofs too.
 - Known gap: gotcha compares files, not types. A field can have a different offset if a file for only one architecture declares its type.
 
-RESULTS
+The 34 known findings of 14 projects had the assumption about the platform. 20 of them are now `proven`: 13 real and 7 minor ones. 12 go away:
+the 7 wrong ones and 5 minor ones, whose packages or commands cannot compile for 32 bits. 2 minor ones stay `likely`. The question about the
+commands removed one false proof: the package compiles, but the only server that uses it does not.
+
+In one project with 5 such findings, three scans need 28, 27, and 39 s without the second load, and 32, 36, and 38 s with it. The memory
+increases from about 880 to about 940 MB. A project without such a finding has no second load.
 
 ## Ideas that a measurement rejected
 
