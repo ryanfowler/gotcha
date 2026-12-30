@@ -96,7 +96,7 @@ func (b *births) object(object *ssa.Alloc) {
 		case *ssa.FieldAddr:
 			set[x.Field] = set[x.Field] || slices.ContainsFunc(*x.Referrers(), func(use ssa.Instruction) bool {
 				store, ok := use.(*ssa.Store)
-				return ok && store.Addr == x && store.Block() == object.Block()
+				return ok && store.Addr == x && beforeUse(object, store.Block())
 			})
 		}
 	}
@@ -112,6 +112,18 @@ func (b *births) object(object *ssa.Alloc) {
 		}
 		b.zero(st.Field(i).Type())
 	}
+}
+
+// beforeUse reports whether block runs before other code can keep the object or get it from the function. A call during the
+// construction, such as one of a method that reads a file, does not count.
+func beforeUse(object *ssa.Alloc, block *ssa.BasicBlock) bool {
+	return block == object.Block() || !slices.ContainsFunc(*object.Referrers(), func(ref ssa.Instruction) bool {
+		switch ref.(type) {
+		case *ssa.FieldAddr, *ssa.Call, *ssa.DebugRef:
+			return false
+		}
+		return !block.Dominates(ref.Block())
+	})
 }
 
 // field adds the values that the code gives to a field.

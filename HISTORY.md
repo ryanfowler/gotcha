@@ -3018,6 +3018,11 @@ and the caller examines only the error. In the wrong cases, the caller knows tha
 No condition in the code shows this. About half of the hidden findings are real, so the name of the rule in `--enable`, or `--confidence=unsupported`,
 still shows them. Decided on 2026-12-30.
 
+A function can also return the nil value of a call together with the error of this call, on a way where an earlier check shows that this error is nil:
+`if err == nil && v == nil { return v, err }`. `use-after-error` and `use-before-error-check` ignore such a return. A trial version of `nil-result-use`
+accepted it as `nil, nil`. In 288 projects (271 loaded), it has 3 more `likely` findings and no more proofs. All 3 are wrong: the nil value needs a map or
+an entry in a cache that the program always makes correctly. Such a return is usually a check for safety. Rejected.
+
 ## A value that the code compares with nil and then uses
 
 A comparison such as `if m == nil` says that nil is possible. If the nil branch only writes to a log and continues, a later write to `m` panics.
@@ -3045,3 +3050,18 @@ A stricter form accepts a hit only if each way after the nil branch comes to the
 real, 5 are minor, and 25 are wrong. An example is `if x == nil || x.p == nil { return x.q }` in a function whose only caller already examined `x`.
 
 The trial version finds none of the cases in the development halves of the two benchmarks (116 cases, 99 loaded).
+
+## Data that has a value before the first request
+
+`lazy-init-race` has 31 findings in 24 of 467 projects. All were read in the source: 4 are real, 19 are minor, and 8 are wrong. Minor means that two requests
+do the same work two times, make two objects, or write the same value. In the 8 wrong ones, the data always has a value before the first request (7), or each
+request has its own object (1). gotcha was already silent if the setup code sets the data, but it had three gaps. The corrected rule removes 6 of the 8 wrong
+findings, and no real or minor one:
+
+- Each write in a request that did not depend on the old value was a reason to ignore the setup code. Now only a write that can remove the value is such a
+  reason, but not a new element of a map or the assignment of a new object (4 findings).
+- A function that the setup code calls, and that gives a value to a field of a new object only if it is nil, counts as setup code (1).
+- A constructor can set a field after a call that can fail, if it does so before other code can get the object (1).
+
+2 wrong findings stay. In one, `main` gives the value to the constructor as an argument. In the other, a function makes a new object for each operation, but
+gotcha does not see that the requests do not share it. The rule stays off by default: 8 of 31 wrong was too much, and most of the other findings are minor.

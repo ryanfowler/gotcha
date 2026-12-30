@@ -414,7 +414,7 @@ func (d *data) function(fi *lockset.FuncInfo, locks guards) {
 		born := setsNewObject(t) || stores && setsAtStart(store)
 		if born {
 			d.born[key] = true
-		} else if stores && d.givesValue(store) {
+		} else if stores && (d.givesValue(store) || t.Private && onlyIfUnset(store) && setsValue(store)) {
 			d.setIn[key] = append(d.setIn[key], claim.FuncID(fi.Fn))
 		}
 		if t.Var.Exported() && (born || len(d.setIn[key]) > 0) {
@@ -445,6 +445,7 @@ func (d *data) function(fi *lockset.FuncInfo, locks guards) {
 		u.After = locks.before(t.At())
 		u.Map = u.Write && changesMap(t.At())
 		u.Lazy = u.Write && d.setters.ifNotSet(t.At())
+		u.Keeps = u.Map || stores && setsValue(store)
 		d.depends(&u, t.At(), t.Addr)
 		if u.Lazy {
 			for _, v := range unsetVariables(t.At()) {
@@ -529,6 +530,14 @@ func hasPathAround(block *ssa.BasicBlock) bool {
 		}
 	}
 	return false
+}
+
+// setsValue reports whether the variable has a value that is not its zero value after the store.
+func setsValue(store *ssa.Store) bool {
+	if value, ok := store.Val.(*ssa.Const); ok {
+		return value.Value != nil && !slices.Contains([]string{`""`, "0", "false"}, value.Value.ExactString())
+	}
+	return hasValue(store.Val, store)
 }
 
 // returnsNil reports whether fn has a return statement with only the value nil.
@@ -683,9 +692,11 @@ func (d *data) variable(fi *lockset.FuncInfo, instr ssa.Instruction, locks guard
 	u.Lazy = u.Write && d.setters.ifNotSet(instr)
 	d.depends(&u, instr, g)
 	u.Again = u.Write && d.prog.InLoop(instr)
+	store, ok := instr.(*ssa.Store)
+	u.Keeps = u.Map || ok && setsValue(store)
 	u.Object = claim.Object{Global: g.Pkg.Pkg.Path() + "." + g.Name()}
 	key, name, consequence := describe(g)
-	if store, ok := instr.(*ssa.Store); ok && setsAtStart(store) {
+	if ok && setsAtStart(store) {
 		d.noteInitial(g)
 	} else if ok && d.givesValue(store) {
 		d.setIn[key] = append(d.setIn[key], claim.FuncID(fi.Fn))

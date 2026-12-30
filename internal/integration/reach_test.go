@@ -1760,6 +1760,116 @@ func (s *server) useNever()   { if s.never == nil { s.never = new(int) } }
 	checkSymbols(t, "lazy-init-race", "(*server).useFound", "(*server).useMaybe", "(*server).useRemoved", "(*server).useNever")
 }
 
+// TestLazyInitWithoutReset tests fields that the setup code sets, while requests also write to them. Only a write that possibly removes the
+// value permits a later lazy write.
+func TestLazyInitWithoutReset(t *testing.T) {
+	clitest.Module(t, map[string]string{
+		"main.go": `package main
+
+import (
+	"errors"
+	"net/http"
+	"os"
+)
+
+type server struct {
+	names, loaded map[string]int
+	client, old   *int
+	mode, state   string
+}
+
+func read() error {
+	if len(os.Args) > 3 {
+		return errors.New("no file")
+	}
+	return nil
+}
+
+func load() *server {
+	s := &server{}
+	s.fill()
+	return s
+}
+
+func (s *server) fill() {
+	if s.loaded == nil {
+		s.loaded = make(map[string]int)
+	}
+}
+
+func newServer() (*server, error) {
+	s := load()
+	if err := read(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+type store struct{ ticket, late *int }
+
+func newStore() (*store, error) {
+	s := &store{}
+	if err := read(); err != nil {
+		return nil, err
+	}
+	s.ticket = new(int)
+	if len(os.Args) > 4 {
+		return s, nil
+	}
+	s.late = new(int)
+	return s, nil
+}
+
+func main() {
+	s, err := newServer()
+	if err != nil {
+		os.Exit(2)
+	}
+	s.names, s.client, s.old = make(map[string]int), new(int), new(int)
+	s.mode, s.state = "a", "a"
+	http.HandleFunc("/", s.handle)
+	t, err := newStore()
+	if err != nil {
+		os.Exit(2)
+	}
+	http.HandleFunc("/store", t.handle)
+	http.ListenAndServe("localhost:0", nil)
+}
+
+func (s *server) handle(http.ResponseWriter, *http.Request) {
+	s.useNames()
+	s.useClient()
+	s.useOld()
+	s.useLoaded()
+	s.useMode()
+	s.useState()
+	s.names["a"] = 1
+	s.loaded["a"] = 1
+	s.client = new(int)
+	s.old = nil
+	s.mode = "b"
+	s.state = ""
+}
+
+func (s *server) useNames()  { if s.names == nil { s.names = make(map[string]int) } }
+func (s *server) useClient() { if s.client == nil { s.client = new(int) } }
+func (s *server) useOld()    { if s.old == nil { s.old = new(int) } }
+func (s *server) useLoaded() { if s.loaded == nil { s.loaded = make(map[string]int) } }
+func (s *server) useMode()   { if s.mode == "" { s.mode = "a" } }
+func (s *server) useState()  { if s.state == "" { s.state = "a" } }
+
+func (s *store) handle(http.ResponseWriter, *http.Request) {
+	s.useTicket()
+	s.useLate()
+}
+
+func (s *store) useTicket() { if s.ticket == nil { s.ticket = new(int) } }
+func (s *store) useLate()   { if s.late == nil { s.late = new(int) } }
+`,
+	})
+	checkSymbols(t, "lazy-init-race", "(*server).useOld", "(*server).useState", "(*store).useLate")
+}
+
 // TestLazyInitBeforeRegistration tests a field that the code sets before it registers the handler.
 func TestLazyInitBeforeRegistration(t *testing.T) {
 	clitest.Module(t, map[string]string{
