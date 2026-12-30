@@ -2424,6 +2424,30 @@ with this name through an interface.
   `internal`. It can be in a different repository, or beside the module in a workspace. gotcha does not see it. A function literal that code creates but never calls counts as called, so a registration in it still
   gives a proof. The rules of the module `leaks` do not ask for calls if the user selects only them.
 
+## Defects in code that no run reaches
+
+A review found a wrong proof: a defect under two conditions that exclude each other, such as `n > 10` and `n < 5`. No run gets to it.
+A test then put each function of the test programs with a proven finding under two such conditions. In about 14 rules, some findings stayed
+`proven`: 40 to 45 findings for each of three forms of the test.
+
+The cause was not in one rule. A rule looks at the code of a defect, and can forget the conditions around it. Each module now gives all its
+findings to `outcome.WithRun`:
+
+- No run gets to the code: there is no finding. The conditions exclude each other, the package never gives one of them the necessary result,
+  or all calls of the function are dead code. gotcha must know all the callers for the last reason.
+- Two conditions read one field or variable two times, and no value fulfills both: the finding is `likely`, and names the condition. Other
+  code can change the field between the two reads, but gotcha does not show this change.
+
+The test is now `TestNoProofInDeadCode`. It protects also new rules, and takes less than 10 seconds.
+
+Known limits:
+
+- Twelve test programs had a `likely` finding in code that the program never runs, such as `open(".", false)` with the defect after `if all`.
+  They now have no finding.
+- If the code itself changes the field between the two conditions, the finding is also only `likely`.
+- An earlier version also compared conditions that read different values from one source. It changed about 15 real proofs of the test programs
+  to `likely`, so the search compares only two reads of one expression.
+
 ## A benchmark of bugs outside data races
 
 The lists of races do not show which other bugs gotcha misses. A study of 2026-12-29 made `internal/eval/testdata/missedbugs.json`.

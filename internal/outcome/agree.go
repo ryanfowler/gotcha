@@ -215,7 +215,7 @@ func (r *Results) MayExclude(a ssa.Value, holdsA bool, b ssa.Value, holdsB bool)
 }
 
 // contradict reports whether the conditions a and b read one expression, and it is not clear that one value of it gives both
-// results. Only a change between the two reads then surely makes a run with both.
+// results. A run with both results then needs a change between the two reads.
 func contradict(a, b premise) bool {
 	if !sameExpression(a.v, b.v) || (a.want == nil) != (b.want == nil) {
 		return false
