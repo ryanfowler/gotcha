@@ -57,10 +57,11 @@ type failures struct {
 	reassigned map[*types.Var]bool
 	kept       keptErrors // the errors that it assigns to fields
 
-	// asked has the answers of canFail after the end of examine, or is nil. The rules use it and tested at the same time.
+	// asked has the answers of canFail after the end of examine, or is nil. The rules use it, found, and tested at the same time.
 	mu         sync.Mutex
 	asked      map[*ssa.CallCommon]bool
-	conditions sync.Map // *ssa.Function to relation; see conditionsOf
+	found      map[successKey][]foundSuccess // earlier answers of findSuccess; see success.go
+	conditions sync.Map                      // *ssa.Function to relation; see conditionsOf
 	endedOnce  sync.Once
 	ended      map[*ssa.CallCommon]bool // see comesAfterEnd
 	// tested has the places that the conditions of a function examine.
