@@ -366,6 +366,8 @@ type use struct {
 	Again bool `json:"g,omitempty"`
 	// Lazy is true for a write that occurs only if a variable has no value yet.
 	Lazy bool `json:"z,omitempty"`
+	// Keeps is true for a write after which the datum surely has a value. A map without elements is a value.
+	Keeps bool `json:"kp,omitempty"`
 	// Renews is true for a write that depends on the old value, such as one that replaces a value that is not usable any more.
 	Renews bool `json:"rn,omitempty"`
 	// NotZero is true if Renews is true, and the write possibly does not run for the zero value.

@@ -177,12 +177,12 @@ func (p *Program) changes(d packageDatum) bool {
 		slices.ContainsFunc(d.Uses, func(u use) bool { return u.Write && !u.Lazy && !u.Renews })
 }
 
-// resets reports whether a request can assign d at any time. A lazy write can
+// resets reports whether a request can remove the value of d at any time. A lazy write can
 // then occur more than one time.
 func (p *Program) resets(d packageDatum) bool {
 	return slices.ContainsFunc(d.Uses, func(u use) bool {
 		_, inRequest := p.requests[u.Func]
-		return u.Write && !u.Lazy && inRequest
+		return u.Write && !u.Lazy && !u.Keeps && inRequest
 	})
 }
 

@@ -3052,6 +3052,11 @@ and the caller examines only the error. In the wrong cases, the caller knows tha
 No condition in the code shows this. About half of the hidden findings are real, so the name of the rule in `--enable`, or `--confidence=unsupported`,
 still shows them. Decided on 2026-12-30.
 
+A function can also return the nil value of a call together with the error of this call, on a way where an earlier check shows that this error is nil:
+`if err == nil && v == nil { return v, err }`. `use-after-error` and `use-before-error-check` ignore such a return. A trial version of `nil-result-use`
+accepted it as `nil, nil`. In 288 projects (271 loaded), it has 3 more `likely` findings and no more proofs. All 3 are wrong: the nil value needs a map or
+an entry in a cache that the program always makes correctly. Such a return is usually a check for safety. Rejected.
+
 ## A value that the code compares with nil and then uses
 
 A comparison such as `if m == nil` says that nil is possible. If the nil branch only writes to a log and continues, a later write to `m` panics.
@@ -3079,3 +3084,54 @@ A stricter form accepts a hit only if each way after the nil branch comes to the
 real, 5 are minor, and 25 are wrong. An example is `if x == nil || x.p == nil { return x.q }` in a function whose only caller already examined `x`.
 
 The trial version finds none of the cases in the development halves of the two benchmarks (116 cases, 99 loaded).
+
+## Data that has a value before the first request
+
+`lazy-init-race` has 31 findings in 24 of 467 projects. All were read in the source: 4 are real, 19 are minor, and 8 are wrong. Minor means that two requests
+do the same work two times, make two objects, or write the same value. In the 8 wrong ones, the data always has a value before the first request (7), or each
+request has its own object (1). gotcha was already silent if the setup code sets the data, but it had three gaps. The corrected rule removes 6 of the 8 wrong
+findings, and no real or minor one:
+
+- Each write in a request that did not depend on the old value was a reason to ignore the setup code. Now only a write that can remove the value is such a
+  reason, but not a new element of a map or the assignment of a new object (4 findings).
+- A function that the setup code calls, and that gives a value to a field of a new object only if it is nil, counts as setup code (1).
+- A constructor can set a field after a call that can fail, if it does so before other code can get the object (1).
+
+2 wrong findings stay. In one, `main` gives the value to the constructor as an argument. In the other, a function makes a new object for each operation, but
+gotcha does not see that the requests do not share it. The rule stays off by default: 8 of 31 wrong was too much, and most of the other findings are minor.
+
+## The opt-in security rules on new projects
+
+The 28 security rules that are off by default ran on two samples, without a change of a rule. "Real" means that a person can do something that the program
+should prevent. "Minor" means that the defect gives nothing new to an attacker, or that only an administrator can use it.
+
+The first sample has 467 projects (446 loaded, 77 of them only in part). It has 69 findings, and 19 of them are in tests or in programs with defects on
+purpose. Of the other 50, 16 are real (in 11 projects), 29 are minor, and 5 are wrong. 11 rules have no finding.
+
+The second sample has 162 servers (159 loaded, 22 of them only in part) that no earlier measurement used. A code search selected them by the library of the
+server (115), an LDAP search (22), or an archive package together with a request (25), and not by a defect. A rule was a candidate for the default with at
+least 10 findings in 5 projects, and at most 10 % wrong. This was fixed before the scan. The four rules under test:
+
+| Rule | Findings | Projects | Real | Minor | Wrong | Result |
+|---|---|---|---|---|---|---|
+| `skipped-login` | 0 | 0 | 0 | 0 | 0 | too few |
+| `weak-path-check` | 0 | 0 | 0 | 0 | 0 | too few |
+| `archive-path-escape` | 3 | 2 | 0 | 3 | 0 | too few |
+| `unescaped-ldap-filter` | 9 | 6 | 5 | 2 | 2 | too few, 22 % wrong |
+
+All findings of `unescaped-ldap-filter` are in the 22 projects with an LDAP search. The 2 wrong ones are in one project: the caller permits only letters,
+digits, and a few other characters in the name. The 3 findings of `archive-path-escape` are not in the 25 projects with an archive package.
+
+`request-in-url` ran later on the same 162 servers, with the new search for the start of the host. It has 24 findings in 3 projects: 2 are real, because
+everyone can send the request, and 22 are minor. The 22 are in one image service, and all use the same function. By default, only the own computer can
+send a request to this service. None is wrong, but 3 projects are too few.
+
+The other rules have 48 findings. The rules with at most 10 findings were judged: `weak-password-hash` 6 real and 1 wrong, `default-token-key` 4 real,
+`password-in-reply` 3 real and 2 minor, `plain-password` and `token-without-end` 1 real each, `predictable-secret` and `readable-login-cookie` 2 minor each,
+`request-in-html` and `unsigned-login-cookie` 1 minor each. `wildcard-credentials` (13) and `constant-login-password` (11, in 2 projects for training) were
+not judged.
+
+`skipped-login` finds the login check of a middleware by words such as `token` and `cookie` in names. In its only finding in the two samples, `Cookie` is a
+method of gin, and `TokenVerify` is a name of the project. Each of them is sufficient. A trial form without words needs a middleware that can answer with the
+status 401, itself or in a function of its package. It also finds this case, and one test of the rule fails: a middleware that calls only `Abort`. Only 9 of
+the 629 projects search a text in the full address, and only 1 of them does this in a login check. So the samples cannot show how exact this form is.
