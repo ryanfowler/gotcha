@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -76,10 +77,11 @@ func lostQuery(call *ssa.Call) (change ssa.Instruction) {
 }
 
 func reportLostQuery(c *inspect.Checker, fn *ssa.Function, change ssa.Instruction) {
-	c.Emit(fn, report.RuleLostResult, change.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+	f := c.Emit(fn, report.RuleLostResult, change.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the URL does not get this change of its query",
 		"Query makes a new map from the text of the URL, and only this map changes; assign the result of its method Encode to the field RawQuery of the URL",
 		[]report.Evidence{{Pos: change.Pos(), Label: "only the copy changes here", Kind: report.StepConflict}})
+	confirmRun(c, f, change)
 }
 
 // changesQuery matches the methods that change a map of query values, and give no result.
@@ -311,8 +313,30 @@ func isBuilder(t types.Type) bool {
 }
 
 func reportLostResult(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, name, effect string) {
-	c.Emit(fn, report.RuleLostResult, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+	f := c.Emit(fn, report.RuleLostResult, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the code drops the result of "+name+", so the call has no effect",
 		fmt.Sprintf("no code uses the result of %s: %s", name, effect),
 		[]report.Evidence{{Pos: call.Pos(), Label: "the code drops the result here", Kind: report.StepConflict}})
+	if !canDoWork(call) {
+		confirmRun(c, f, call)
+	}
+}
+
+// canDoWork reports whether a call that only makes a value possibly has a different effect. An append writes to the free capacity of
+// the list, and other code can read this memory. A function that the call gets, as in strings.Map, can do all things.
+func canDoWork(call *ssa.Call) bool {
+	return inspect.IsBuiltin(&call.Call, "append") || slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
+		_, function := arg.Type().Underlying().(*types.Signature)
+		return function
+	})
+}
+
+// confirmRun settles a finding about an instruction whose defect occurs in each run that gets to it.
+func confirmRun(c *inspect.Checker, f *claim.Finding, instr ssa.Instruction) {
+	if f == nil {
+		return
+	}
+	if assumptions, possible := c.Outcomes().Together(instr); possible {
+		f.Confirm(assumptions...)
+	}
 }

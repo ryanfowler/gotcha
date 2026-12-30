@@ -20,7 +20,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -28,12 +30,13 @@ import (
 	"time"
 
 	"example.com/demo/dep"
+	"example.com/demo/internal/hidden"
 )
 
 func main() {}
 
 var functions = map[string]func(string){
-	"discard": discard, "status": status, "ownClient": ownClient, "helper": helper, "readAll": readAll, "decode": decode, "anyMethod": anyMethod,
+	"discard": discard, "status": status, "ownClient": ownClient, "helper": helper, "readAll": readAll, "anyMethod": anyMethod,
 	"timeLimit": timeLimit, "background": background, "anyContext": anyContext, "canceled": canceled, "noContent": noContent, "closed": closed,
 	"headed": headed, "labeled": labeled, "canceledLoop": canceledLoop, "retried": retried, "closedLoop": closedLoop,
 	"closedFirst": closedFirst, "ownTransport": ownTransport, "clonedTransport": clonedTransport, "literalDial": literalDial,
@@ -41,11 +44,11 @@ var functions = map[string]func(string){
 	"anyLimit": anyLimit, "limitInLiteral": limitInLiteral, "limitThroughCopy": limitThroughCopy, "changedByHelper": changedByHelper,
 	"inField": inField, "limitedField": limitedField, "lateField": lateField, "embeddedValue": embeddedValue, "limitedValue": limitedValue,
 	"addressField": addressField, "convertedField": convertedField, "exportedField": exportedField, "givenField": givenField,
-	"variable": variable, "exportedVariable": exportedVariable, "limitedVariable": limitedVariable, "changedVariable": changedVariable, "choice": choice,
+	"variable": variable, "exportedVariable": exportedVariable, "limitedVariable": limitedVariable, "changedVariable": changedVariable, "choice": choice, "limitedChoice": limitedChoice, "nilClient": nilClient, "nilClientHead": nilClientHead, "givesClient": givesClient, "givesLimited": givesLimited, "givesPlain": hidden.SendPlain,
 	"requestHelper": requestHelper, "requestHelperAny": requestHelperAny, "canceledHelper": canceledHelper,
 	"canceledTwice": canceledTwice, "headHelper": headHelper, "mixedHelper": mixedHelper, "unreadPath": unreadPath,
 	"readBefore": readBefore, "requestCancel": requestCancel, "lateDefer": lateDefer, "readFailure": readFailure, "copyDiscard": copyDiscard, "copyBuffer": copyBuffer, "copyBuilder": copyBuilder,
-	"copyFails": copyFails, "copyChecked": copyChecked, "readPart": readPart, "decodeLarge": decodeLarge, "readLine": readLine,
+	"copyFails": copyFails, "copyChecked": copyChecked, "readPart": readPart, "decodeLarge": decodeLarge, "decodeAll": decodeAll, "decodeThenDrain": decodeThenDrain, "copyFirst": func(url string) { copyFirst(url) }, "readAllWithLimit": readAllWithLimit, "decodeEmpty": decodeEmpty, "decodeError": func(url string) { decodeError(url) }, "readParts": readParts, "readLine": readLine,
 	"canceledLiteral": canceledLiteral, "canceledOnPath": canceledOnPath, "neverCanceled": neverCanceled, "receivedDone": receivedDone, "inHandler": inHandler, "onlyBackground": onlyBackground,
 	"readOneOfTwo": readOneOfTwo, "readChoice": readChoice, "readInHelper": readInHelper, "readInBranch": readInBranch,
 	"endedBefore": endedBefore, "endedOnePath": endedOnePath, "endedOther": endedOther, "endedInHelper": endedInHelper, "endedInLoop": endedInLoop,
@@ -165,7 +168,7 @@ func limitThroughCopy(url string) { // likely, released: before the time limit
 
 func setLimit(client *http.Client) { client.Timeout = 100 * time.Millisecond }
 
-func changedByHelper(url string) { // likely, released: over the network
+func changedByHelper(url string) { // likely, released: before the time limit
 	client := &http.Client{}
 	setLimit(client)
 	_, _ = client.Get(url)
@@ -215,7 +218,7 @@ func limitedValue(url string) { // likely, released: before the time limit
 
 type addressAPI struct{ client http.Client }
 
-func addressField(url string) { // likely, released: over the network
+func addressField(url string) { // likely, released: before the time limit
 	a := &addressAPI{}
 	setLimit(&a.client)
 	_, _ = a.client.Get(url)
@@ -234,7 +237,7 @@ func convertedField(url string) { // likely, released: over the network
 
 type exportedAPI struct{ Client *http.Client }
 
-func exportedField(url string) { // likely: over the network
+func exportedField(url string) { // proven
 	a := &exportedAPI{Client: &http.Client{}}
 	_, _ = a.Client.Get(url)
 }
@@ -243,7 +246,7 @@ type givenAPI struct{ client *http.Client }
 
 func newGiven(client *http.Client) *givenAPI { return &givenAPI{client} }
 
-func givenField(url string) { // likely, released: over the network
+func givenField(url string) { // likely, released: before the time limit
 	a := newGiven(&http.Client{Timeout: 100 * time.Millisecond})
 	_, _ = a.client.Get(url)
 }
@@ -256,7 +259,7 @@ func variable(url string) { // proven
 
 var Exported = &http.Client{}
 
-func exportedVariable(url string) { // likely: over the network
+func exportedVariable(url string) { // proven
 	_, _ = Exported.Get(url)
 }
 
@@ -274,12 +277,41 @@ func changedVariable(url string) { // likely, released: before the time limit
 	_, _ = sharedChanged.Get(url)
 }
 
-func choice(url string) { // likely: over the network
+func choice(url string) { // proven
 	client := &http.Client{}
 	if len(url) > 3 {
 		client = &http.Client{}
 	}
 	_, _ = client.Get(url)
+}
+
+func limitedChoice(url string) { // likely, released: before the time limit
+	client := &http.Client{}
+	if len(url) > 3 {
+		client = &http.Client{Timeout: 100 * time.Millisecond}
+	}
+	_, _ = client.Get(url)
+}
+
+func sendAs(client *http.Client, method, url string) (*http.Response, error) {
+	if client == nil {
+		client = &http.Client{}
+	}
+	req, err := http.NewRequest(method, url, nil)
+	if err != nil || req == nil {
+		return nil, err
+	}
+	return client.Do(req)
+}
+
+func sendAs2(method, url string) (*http.Response, error) { return sendAs(nil, method, url) }
+
+func nilClient(url string) { // proven
+	_, _ = sendAs2("GET", url)
+}
+
+func nilClientHead(url string) { // likely, released: not HEAD
+	_, _ = sendAs2(askMethod, url)
 }
 
 func do(req *http.Request) (*http.Response, error) {
@@ -452,11 +484,84 @@ func readPart(url string) { // likely: to its end
 	}
 }
 
-func decodeLarge(url string) { // likely: to its end
+func decodeLarge(url string) { // proven
 	resp, err := http.Get(url + "/large")
 	if err == nil {
 		var v any
 		json.NewDecoder(resp.Body).Decode(&v)
+	}
+}
+
+// The second value is not JSON, so Decode fails before the end.
+func decodeAll(url string) { // likely: to its end
+	resp, err := http.Get(url + "/large")
+	if err == nil {
+		values := json.NewDecoder(resp.Body)
+		for v := any(nil); values.Decode(&v) == nil; {
+		}
+	}
+}
+
+func readParts(url string) { // likely, released: to its end
+	resp, err := http.Get(url + "/large")
+	if err == nil {
+		for range 2000 {
+			io.CopyN(io.Discard, resp.Body, 1000)
+		}
+	}
+}
+
+// After an error of CopyN, the body is at its end.
+func copyFirst(url string) error { // likely, released: to its end
+	resp, err := http.Get(url + "/large")
+	if err != nil {
+		return err
+	}
+	if _, err = io.CopyN(io.Discard, resp.Body, 1024); err == nil {
+		io.Copy(io.Discard, resp.Body)
+	}
+	return err
+}
+
+func readAllWithLimit(url string) { // likely, released: to its end
+	resp, err := http.Get(url + "/large")
+	if err == nil {
+		io.ReadAll(io.LimitReader(resp.Body, math.MaxInt64))
+	}
+}
+
+// The end of the body gives the error io.EOF.
+func decodeEmpty(url string) { // likely, released
+	resp, err := http.Get(url + "/large")
+	if err != nil {
+		return
+	}
+	var v any
+	if err := json.NewDecoder(resp.Body).Decode(&v); errors.Is(err, io.EOF) {
+		return
+	}
+	resp.Body.Close()
+}
+
+func decodeError(url string) error { // proven
+	resp, err := http.Get(url + "/large")
+	if err != nil {
+		return err
+	}
+	var v struct{ Names []string }
+	if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
+		return fmt.Errorf("cannot read %s: %w", url, err)
+	}
+	println(len(v.Names))
+	return nil
+}
+
+func decodeThenDrain(url string) { // none
+	resp, err := http.Get(url + "/large")
+	if err == nil {
+		var v any
+		json.NewDecoder(resp.Body).Decode(&v)
+		io.Copy(io.Discard, resp.Body)
 	}
 }
 
@@ -587,15 +692,6 @@ func readAll(url string) { // none
 		return
 	}
 	io.ReadAll(resp.Body)
-}
-
-func decode(url string) { // likely
-	resp, err := http.Get(url)
-	if err != nil {
-		return
-	}
-	var v any
-	json.NewDecoder(resp.Body).Decode(&v)
 }
 
 func anyMethod(url string) { send("HEAD", url) }
@@ -787,6 +883,19 @@ func conditions(url string) {
 	}
 }
 
+func givesClient(url string) {
+	dep.SendOver(&http.Client{}, url)
+	dep.NewAPI(http.Client{}).Send(url)
+	(&dep.OpenAPI{Client: &http.Client{}}).Send(url)
+}
+
+func givesLimited(url string) {
+	client := &http.Client{Timeout: 100 * time.Millisecond}
+	dep.OnlyLimited(client, url)
+	hidden.SendIn(client, url)
+	(&hidden.InAPI{Client: client}).Ask(url)
+}
+
 func givesHeads(url string) { dep.NewUnexported().SendHidden("HEAD", url) }
 
 func answer(method, url string) (*http.Response, error) {
@@ -805,7 +914,7 @@ func answeredHead(url string) { // none
 	_, _ = answer("HEAD", url)
 }
 
-func answeredGet(url string) { // likely: not HEAD
+func answeredGet(url string) { // proven
 	_, _ = answer("GET", url)
 }
 
@@ -1289,6 +1398,28 @@ func inSliceRead(url string) { // none
 }
 `
 
+// Other modules cannot import this package, so its callers are the ones in the module.
+const responsesInternal = `package hidden
+
+import "net/http"
+
+func SendIn(client *http.Client, url string) { // likely, released: over the network by givesLimited
+	_, _ = client.Get(url)
+}
+
+type InAPI struct{ Client *http.Client }
+
+func (a *InAPI) Ask(url string) { // likely, released: over the network by givesLimited
+	_, _ = a.Client.Get(url)
+}
+
+func sendPlain(client *http.Client, url string) { // proven by givesPlain
+	_, _ = client.Get(url)
+}
+
+func SendPlain(url string) { sendPlain(&http.Client{}, url) }
+`
+
 const responsesDep = `package dep
 
 import (
@@ -1363,6 +1494,30 @@ func HeadInCaller(method, url string) {
 func sendMethod(method, url string) { // likely
 	req, _ := http.NewRequest(method, url, nil)
 	_, _ = http.DefaultClient.Do(req)
+}
+
+func SendOver(client *http.Client, url string) { // proven by givesClient
+	_, _ = client.Get(url)
+}
+
+func OnlyLimited(client *http.Client, url string) { // likely, released: over the network by givesLimited
+	if client.Timeout > 0 {
+		_, _ = client.Get(url)
+	}
+}
+
+type API struct{ client http.Client }
+
+func NewAPI(client http.Client) *API { return &API{client: client} }
+
+func (a *API) Send(url string) { // proven by givesClient
+	_, _ = a.client.Get(url)
+}
+
+type OpenAPI struct{ Client *http.Client }
+
+func (a *OpenAPI) Send(url string) { // proven by givesClient
+	_, _ = a.Client.Get(url)
 }
 
 type unexported struct{}
@@ -1452,14 +1607,14 @@ func TestConnections(t *testing.T) {
 // keeps a connection for each call, and a function without a finding keeps none.
 func TestResponsesKeepConnections(t *testing.T) {
 	t.Parallel()
-	dir := clitest.WriteModule(t, map[string]string{"main.go": responses, "main_test.go": responseRun, "dep/dep.go": responsesDep})
+	dir := clitest.WriteModule(t, map[string]string{"main.go": responses, "main_test.go": responseRun, "dep/dep.go": responsesDep, "internal/hidden/hidden.go": responsesInternal})
 	cmd := exec.Command("go", "test", "-count=1", "-vet=off", "-parallel=32", "-v", ".")
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	compareKept(t, responses+responsesDep, string(out), clitest.JSONReportIn(t, dir, "--enable=http-body-leak", "./...").Findings)
+	compareKept(t, responses+responsesDep+responsesInternal, string(out), clitest.JSONReportIn(t, dir, "--enable=http-body-leak", "./...").Findings)
 }
 
 // compareKept compares the comments of the functions in source with the findings, and with output, which has a line such as "KEEPS name" for each
@@ -1537,7 +1692,8 @@ func own(url string) {
 		"method":    {`f := http.DefaultTransport.(*http.Transport).RegisterProtocol; f("mem", http.NewFileTransport(nil))`, likely, likely},
 		"variable":  {`other = http.DefaultClient; other.Timeout = limit`, likely, proven},
 		"content":   {`other = http.DefaultClient; *other = http.Client{Timeout: limit}`, likely, proven},
-		"transport": {`http.DefaultTransport.(*http.Transport).DisableKeepAlives = true`, likely, likely},
+		"transport": {`http.DefaultTransport.(*http.Transport).DisableKeepAlives = true`, proven, proven},
+		"dial":      {`http.DefaultTransport.(*http.Transport).DialContext = nil`, likely, likely},
 		"protocol":  {`http.DefaultTransport.(*http.Transport).RegisterProtocol("mem", http.NewFileTransport(nil))`, likely, likely},
 		"replaced":  {`http.DefaultTransport = http.NewFileTransport(nil)`, likely, likely},
 		"clone":     {`t := http.DefaultTransport.(*http.Transport).Clone(); t.DisableKeepAlives = true`, proven, proven},
@@ -1553,6 +1709,33 @@ func own(url string) {
 				t.Errorf("the confidence is %q, want %s for get and %s for own", got, tc.get, tc.own)
 			}
 		})
+	}
+}
+
+// TestLeakUnderConditions checks that a leak is proven only if a run gets to the request.
+func TestLeakUnderConditions(t *testing.T) {
+	t.Parallel()
+	const code = `package demo
+
+import "net/http"
+
+type options struct{ mode int }
+
+func get(url string, o *options) {
+	if o.mode == 1 {
+		if o.mode == MODE {
+			_, _ = http.Get(url)
+		}
+	}
+}
+
+func Get(url string, mode int) { get(url, &options{mode}) }
+`
+	for mode, want := range map[string]string{"1": report.ConfidenceProven, "2": report.ConfidenceLikely} {
+		dir := clitest.WriteModule(t, map[string]string{"demo.go": strings.Replace(code, "MODE", mode, 1)})
+		if got := clitest.JSONReportIn(t, dir, "--enable=http-body-leak", ".").Findings; len(got) != 1 || got[0].Confidence != want {
+			t.Errorf("mode %s: the findings are %v, want one with %s", mode, got, want)
+		}
 	}
 }
 

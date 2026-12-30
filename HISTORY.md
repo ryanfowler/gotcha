@@ -1919,9 +1919,15 @@ The analysis changed in these ways:
 - `unchecked-iteration-error` can be `proven` if the function keeps the error of a later step in a variable, as in the mssql plugin of
   vault. It gives no proof if a deferred function can change the error result. For a scanner, the assumption tells what can stop it: a
   line of more than 64 KB, or the connection.
+- `unchecked-iteration-error` can also be `proven` for a function without an error result, such as `func (db *DB) Names() []string` or a
+  handler, if the values go to its result or to the client. The same is true for a function that puts the values into a map or a slice of its
+  caller, and then gives no error.
 - `unchecked-walk-error` can be `proven` for `filepath.Walk`: it gives no file information for a file that it cannot examine, so it is
   not important if the top directory exists. The rule ignores a function for `WalkDir` that returns for the top directory first, and a
   function that first returns the error of a read of the same file.
+- `use-after-cancel`, `unflushed-writer`, and `unchecked-walk-error` for `filepath.WalkDir` can be `proven`. Their assumptions excluded no run:
+  the server can send the end of a body late, the data can be larger, and the caller of an exported function can give a directory that does
+  not exist. The code must show the client, the use of the response, and a way without a failed write.
 - `lost-deferred-error` can be `proven` for a panic of a function that the caller supplies, if a nil error is the only thing that the
   caller gets. A lost failure has no proof if other code can have the object, or if the function already examined an earlier call of the
   same method. With the two rules above, 4 more findings in the corpus are `proven`, and all are real defects (vault, kubernetes, hugo).
@@ -1934,10 +1940,13 @@ The analysis changed in these ways:
   which parameter is its request: the caller shows the method and the context, and a caller that defers `cancel` has no finding. More
   forms of false proofs are gone, such as `req.Cancel`, and a package that changes `http.DefaultClient` or `http.DefaultTransport`
   through a different variable or function.
+  Later, the search also follows parameters, choices between two clients, and exported names. Another package can give a plain client to
+  an exported function, so one run has the leak. A helper also tells which parameter is the method of its request.
 - `http-body-leak` gives no finding if each path reads the body to its end, as `io.ReadAll` and `io.Copy(io.Discard, ...)` do: net/http
   then releases the connection, also after a read error. Real servers show this. A copy to a writer that can fail is complete only after
   a success, and a JSON decoder, `bufio`, or `io.LimitReader` can leave data unread. This removed 2 false findings in tailscale. The
-  rule does not report the one exception, corrupt gzip data.
+  rule does not report the one exception, corrupt gzip data. One call of `Decode` for JSON or XML leaves a part of a
+  long response, so such a finding can be `proven`. The code must not ask which error it got, because `io.EOF` tells the end of the body.
 - The end of a context closes the rows of `database/sql` and rolls back its transactions, but it does not release a connection or a
   statement. `resource-leak` and `http-body-leak` now use one search for this end. They give no finding if the function always causes the
   end, and a proof if the context surely never ends. A test with a counting driver compares about 50 functions with what really occurs.
@@ -2446,6 +2455,8 @@ programs, each with a different hidden source, showed three groups: the result o
 code, or a comment `go:linkname` uses; and a variable with `go:embed`. gotcha now knows them. The other sources, such as `reflect`, `unsafe`,
 a syscall, `encoding/json`, and the flag `-X` of the linker, were already correct. 43 more programs change a variable through a pointer. gotcha
 did not see a store through a different pointer, such as `*p = 1` after `p = &x`. After an unsafe conversion, now each store can change it.
+Unsafe code can also go from the address of one field to the next field, for example in a helper function. If a package imports `unsafe`, and
+the address of a field goes to code that gotcha does not follow, all fields of this struct are thus unknown.
 
 Known limits:
 
@@ -2511,6 +2522,26 @@ library that deletes entries of the same type. A different request must be able 
 does not look for these deletes. The 350 projects have 5 real findings of this form in 2 projects (NginxProxyGuard and davinci), and all 5
 have such a delete. This is too little for the new search. One more finding of NginxProxyGuard has a different cause: the code
 drops the error of the last read, and a failure of this read is sufficient.
+
+## Defects that occur in each run that gets to them
+
+Four rules had no proof step: `lost-result`, `nil-error-return`, `reply-after-error`, and one form of `stale-error-check`. Their assumption was
+about the intention of the author. The assumption is not necessary if the code shows the intention, and if the effect is certain. Then only
+one question stays: does a run get to the place?
+
+The 350 projects of the two tests have 44 such `likely` findings. 14 are now `proven`: 8 real ones, 5 with a small effect, 1 for which the
+readers do not agree, and no wrong one. Of the 7 wrong findings, 6 stay `likely`. 1 goes away, because no run gets to its code.
+
+A search for correct programs with the same code gave the limits. These forms get no proof:
+
+- `nil-error-return` for `return nil, err` without a text. Nil can be the answer for "no data". A log of the failure is no sign: of two findings
+  that log it, one is real and one is wrong. The text of a call such as `errors.Wrap(err, "read")` shows that the author wants to report a
+  failure, but only if the function also finds a failure there.
+- `lost-result` for `append`, which can write to memory that other code reads, and for a call that gets a function, such as `strings.Map`.
+- `reply-after-error` if the second reply only adds text. This can be the last line of each response.
+
+`stale-error-check` also proves a check after a call whose error the author ignores on purpose, such as `os.Remove`. The check then has no
+purpose, because it is never true.
 
 ## Builds for 32-bit platforms
 
