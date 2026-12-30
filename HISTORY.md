@@ -2474,6 +2474,11 @@ A larger version could also prove that a run goes around the literal. It had 100
 `if b { func() { ok = true }() }; if b && !ok {`, so it is gone. The small version also removes wrong proofs for `found := false` and for
 errors, which were older than the search for dead code. A store through a pointer (`p := &found`) can still give a wrong proof.
 
+The search did not see a condition if a loop is the first statement after it, as in `if n == 2 { for x := range list { use(x) } }`. The block
+of the loop has two predecessors: the `if` statement and the end of the loop. Such a second predecessor is no different way to the block, so
+the engine now ignores it. All searches that ask for the conditions around a statement get this. It adds no new case for them: if a different
+statement came before the loop, they already got the condition. A field can change in the loop, so a store in an earlier iteration also counts.
+
 The test is now `TestNoProofInDeadCode`. It protects also new rules, and takes less than 10 seconds.
 
 A place is dead only if gotcha knows all callers and all sources of a value. The first version did not know some of them, and hid a finding
