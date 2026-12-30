@@ -4,6 +4,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 	"strings"
 
@@ -904,17 +905,17 @@ func (d *draft) isConstant(t int, v ssa.Value, text string) answer {
 // Each error that the function wraps must also be a different one.
 
 // differs reports whether the call can fail with an error for which none of the tests holds.
-func (w *view) differs(call *ssa.CallCommon, tests []errorTest) bool {
+func (w *view) differs(call *ssa.CallCommon, tests []errorTest, seen map[ssa.Value]bool) bool {
 	if !w.canFail(call) || w.depth >= maxObjectDepth {
 		return false
 	}
 	if call.IsInvoke() {
 		if boxed, ok := w.f.unchanged(call.Value).(*ssa.MakeInterface); ok {
-			return w.functionDiffers(methodOf(boxed, call.Method.Name()), append([]ssa.Value{boxed.X}, call.Args...), tests)
+			return w.functionDiffers(methodOf(boxed, call.Method.Name()), append([]ssa.Value{boxed.X}, call.Args...), tests, seen)
 		}
 		if callees, known := w.f.methodsOf(call); known {
 			args := append([]ssa.Value{nil}, call.Args...)
-			return every(callees, func(fn *ssa.Function) bool { return w.functionDiffers(fn, args, tests) })
+			return every(callees, func(fn *ssa.Function) bool { return w.functionDiffers(fn, args, tests, seen) })
 		}
 		return true
 	}
@@ -922,12 +923,13 @@ func (w *view) differs(call *ssa.CallCommon, tests []errorTest) bool {
 	if callee == nil {
 		callee = engine.FuncValue(engine.Origin(call.Value))
 	}
-	return callee != nil && w.functionDiffers(callee, call.Args, tests)
+	return callee != nil && w.functionDiffers(callee, call.Args, tests, seen)
 }
 
 // functionDiffers is differs for a function that can fail with the arguments args. A failure of the system or of a server has many reasons,
-// thus a function of the standard library also gives a different error.
-func (w *view) functionDiffers(fn *ssa.Function, args []ssa.Value, tests []errorTest) bool {
+// thus a function of the standard library also gives a different error. The search already looks at the values in seen: an argument in a loop
+// can contain the result of this same call.
+func (w *view) functionDiffers(fn *ssa.Function, args []ssa.Value, tests []errorTest, seen map[ssa.Value]bool) bool {
 	if fn == nil || fromStandard(fn) {
 		return fn != nil
 	}
@@ -940,7 +942,7 @@ func (w *view) functionDiffers(fn *ssa.Function, args []ssa.Value, tests []error
 		arg := argument(q.need.Param, fn, args)
 		if q.differs {
 			instr, ok := arg.(ssa.Instruction)
-			return ok && (&runs{view: w, fn: arg.Parent(), excluded: tests}).differsAt(arg, step{block: instr.Block()}, make(map[ssa.Value]bool))
+			return ok && (&runs{view: w, fn: arg.Parent(), excluded: tests}).differsAt(arg, step{block: instr.Block()}, maps.Clone(seen))
 		}
 		if arg == nil {
 			return q.need.Kind == facts.NeedsUnknown || q.need.Kind == facts.NeedsOther
@@ -1037,7 +1039,7 @@ func (s *runs) differsAt(v ssa.Value, at step, seen map[ssa.Value]bool) bool {
 			return isExact || every(s.excluded, func(test errorTest) bool { return test.name != "" }) ||
 				wrapsOnly(&call.Call, func(v ssa.Value) bool { return engine.IsNilConst(v) || inner(v) })
 		}
-		return s.view.differs(&call.Call, s.excluded)
+		return s.view.differs(&call.Call, s.excluded, seen)
 	}
 	switch x := v.(type) {
 	case *ssa.Phi:
@@ -1275,7 +1277,7 @@ func (f *failures) isOther(d *draft, v ssa.Value, test errorTest, seen map[ssa.V
 			canBeNil = d.isNil(d.term(v)) != no
 			tests = append(tests, d.excludedErrors(d.term(v))...)
 		}
-		return canBeNil && f.succeedsAfter(d, &call.Call) || !test.isNil && f.askAfter(d).differs(&call.Call, tests)
+		return canBeNil && f.succeedsAfter(d, &call.Call) || !test.isNil && f.askAfter(d).differs(&call.Call, tests, make(map[ssa.Value]bool))
 	}
 	switch x := v.(type) {
 	case *ssa.Phi:

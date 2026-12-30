@@ -411,6 +411,8 @@ func (s *store) GoodArgumentFlag(id string) string {
 	return ""
 }
 
+func (s *store) TurnOff() { s.off = true }
+
 func (s *store) BadReceiverFlag(id string) string {
 	u, err := s.load(&request{id: id})
 	if err != nil {
@@ -418,6 +420,42 @@ func (s *store) BadReceiverFlag(id string) string {
 	}
 	if s.off {
 		return u.Name // want "load can give nil and no error"
+	}
+	return ""
+}
+
+func (s *store) GoodSize(id string) string {
+	u, err := s.find(id)
+	if err != nil {
+		return ""
+	}
+	size := 0
+	if u != nil {
+		size = len(u.tags)
+	}
+	if id == "" {
+		println("no name")
+	}
+	if size > 0 {
+		return u.Name
+	}
+	return ""
+}
+
+func (s *store) BadSize(id string) string {
+	u, err := s.find(id)
+	if err != nil {
+		return ""
+	}
+	size := 0
+	if u != nil {
+		size = len(u.tags)
+	}
+	if id == "" {
+		println("no name")
+	}
+	if size == 0 {
+		return u.Name // want "find can give nil and no error"
 	}
 	return ""
 }

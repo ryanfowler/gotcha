@@ -2669,6 +2669,32 @@ In one project with 5 such findings, three scans need 28, 27, and 39 s without t
 increases from about 880 to about 940 MB. Three packages of minio need 13.9 s and 1.68 GB, and 7.9 s and 0.32 GB without the second load. A
 project without such a finding has no second load.
 
+## The wrong likely findings of the third test
+
+In the test on 150 new projects, 28 of 120 `likely` findings were wrong. 5 of them have a cause that a general condition removes:
+
+- `nil-result-use`: a different variable shows that the result is not nil, as `size > 0` if the code sets `size` only for a result that is not
+  nil. The search now also needs a run that starts with a nil result and gets to the use.
+- `index-past-check`: the condition that examines the length again does not dominate the index, as in `if name == "" && len(args) < 2 { ... }
+  else if name == "" { use(args[1]) }`. Each condition that can run before the index now counts.
+- `closed-result`: the function returns the closed object together with an error. The caller does not use such an object.
+- `unchecked-commit-error`: only reads come before the commit. The writes of the same function come after it. `Prepare` with a `SELECT` is also
+  a read.
+- `spin-after-done`: `FailNow` ends the goroutine, also if an interface has the method.
+
+The other wrong findings stay, because the fact is not in the code that gotcha reads, or because the condition applies to one finding only:
+
+- `nil-result-use` was wrong in 8 of 12 cases. No condition separates the 7 other ones from the 4 real ones. In 5 cases, a rule of the data
+  excludes the nil result, for example that a list is never empty here.
+- `swapped-error-target` was wrong one time: the function that gives the error never wraps the fixed error, so both orders give the same result
+  today. The order is a mistake also then, and the condition needs about 45 lines.
+- Other findings depend on the format of a file in `/proc`, on the values that all callers of a program give, or on the type of a value that
+  passes through more than one interface.
+
+One package had no result, because a search called itself too many times. The search for an error that a test does not find had no end if the
+error in a loop contains the earlier error, as in `err = join(err, f.Close())` with a function `join` of the project. All findings of such a
+package were missing. The search now stops at a value that it already examines.
+
 ## A value that the caller excludes
 
 If the caller excludes a value, a run with this value does not get to the function that it calls. gotcha compared the conditions of both, but

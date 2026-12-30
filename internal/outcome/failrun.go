@@ -965,7 +965,7 @@ func (s *runs) isOther(test errorTest, at step) bool {
 			return false
 		}
 		isNil, isTested := s.testedAt(v, at.block)
-		return (isNil || !isTested) && w.canSucceed(&call.Call) || !test.isNil && s.view.differs(&call.Call, []errorTest{test})
+		return (isNil || !isTested) && w.canSucceed(&call.Call) || !test.isNil && s.view.differs(&call.Call, []errorTest{test}, make(map[ssa.Value]bool))
 	}
 	v := s.valueAt(test.err, at)
 	if phi, ok := v.(*ssa.Phi); ok {

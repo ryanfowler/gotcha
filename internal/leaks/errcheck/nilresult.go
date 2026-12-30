@@ -598,7 +598,8 @@ func firstNilUse(c *inspect.Checker, call *ssa.Call, v ssa.Value, blocked func(f
 			if use, ok := instr.(ssa.CallInstruction); ok && pos.IsValid() && !readsReceiver(use.Common()) {
 				continue
 			}
-			if pos.IsValid() && !dependsOnOther(instr, call, v) && reachesDecided(c.Outcomes(), call, instr, stopsNil(call, v), blocked) {
+			if pos.IsValid() && !dependsOnOther(instr, call, v) && reachesDecided(c.Outcomes(), call, instr, stopsNil(call, v), blocked) &&
+				hasNilRun(c.Outcomes(), call, instr, v, blocked) {
 				return instr, pos
 			}
 		}
@@ -609,6 +610,27 @@ func firstNilUse(c *inspect.Checker, call *ssa.Call, v ssa.Value, blocked func(f
 // stopsNil returns a function that reports whether an instruction gives v again, or examines it.
 func stopsNil(call *ssa.Call, v ssa.Value) func(ssa.Instruction) bool {
 	return func(instr ssa.Instruction) bool { return instr == call || examinesValue(instr, v) }
+}
+
+// hasNilRun reports whether a run possibly gets from call to use if the result v of the call is nil. A different variable can show that v is
+// not nil:
+//
+//	size := 0
+//	if user != nil {
+//		size = user.size
+//	}
+//	if size > 0 { // false if user is nil
+func hasNilRun(outcomes *outcome.Results, call *ssa.Call, use ssa.Instruction, v ssa.Value, blocked func(from, to *ssa.BasicBlock) bool) bool {
+	way := outcome.Way{Start: outcome.After(call), Nil: []ssa.Value{v}, Blocked: blocked}
+	return outcome.Walk(outcomes, way, struct{}{}, outcome.Steps[struct{}]{Visit: func(instr ssa.Instruction, at struct{}) (struct{}, outcome.Verdict) {
+		switch instr {
+		case use:
+			return at, outcome.Occurs
+		case call:
+			return at, outcome.Prevented
+		}
+		return at, outcome.Continues
+	}}) != nil
 }
 
 // reachesDecided is like engine.Reaches, but a step into a block can decide the branch at the end of the block, as

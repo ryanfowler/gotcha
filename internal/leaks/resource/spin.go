@@ -397,7 +397,7 @@ func sameChannel(a, b ssa.Value) bool {
 
 // endsByName matches the names of functions that do not return, that wait, or that stop an
 // object. When the object stops, a different case can stop the loop.
-var endsByName = inspect.NameWords{Starts: inspect.Words("read accept scan next recv receive"), Contains: inspect.Words("fatal exit panic sleep wait delay backoff pause close stop shutdown kill cancel")}
+var endsByName = inspect.NameWords{Starts: inspect.Words("read accept scan next recv receive"), Contains: inspect.Words("fatal failnow exit panic sleep wait delay backoff pause close stop shutdown kill cancel")}
 
 // pausesOrStops reports whether instr can wait, or can stop the goroutine.
 func pausesOrStops(instr ssa.Instruction) bool {

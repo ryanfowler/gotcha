@@ -39,7 +39,7 @@ func CheckCommits(c *inspect.Checker) {
 		if call, ok := commit.(*ssa.Call); ok && isUsed(call) {
 			return
 		}
-		if tx := inspect.ReceiverOf(commit.Common()); !onlyReadsData(fn, tx) && !hasReadOnlyOption(fn) && !readsGormError(fn, commit, tx) {
+		if tx := inspect.ReceiverOf(commit.Common()); !onlyReadsData(commit, tx) && !hasReadOnlyOption(fn) && !readsGormError(fn, commit, tx) {
 			reportCommit(c, fn, commit)
 		}
 	})
@@ -71,13 +71,16 @@ func isUsed(call *ssa.Call) bool {
 	})
 }
 
-// onlyReadsData reports whether the function uses a transaction, and only to read data. The
+// onlyReadsData reports whether the function uses a transaction before the commit, and only to read data. The
 // commit then has nothing to store.
-func onlyReadsData(fn *ssa.Function, tx ssa.Value) bool {
+func onlyReadsData(commit ssa.CallInstruction, tx ssa.Value) bool {
 	reads, changes := false, false
-	eachUse(fn, tx, func(call *ssa.CallCommon) {
+	_, atEnd := commit.(*ssa.Defer)
+	eachUse(commit.Parent(), tx, func(instr ssa.CallInstruction) {
+		call := instr.Common()
 		name, on := inspect.MethodCall(call)
 		switch {
+		case !atEnd && instr.Parent() == commit.Parent() && !engine.MayPrecede(instr, commit, nil): // the commit itself, or a later call
 		case on == nil || !inspect.SameOrigin(engine.Origin(on), engine.Origin(tx)):
 			changes = true // a different function gets the transaction
 		case commitMethods[name] != nil || slices.ContainsFunc([]string{"Rollback", "Discard", "Abort"}, func(s string) bool { return strings.HasPrefix(name, s) }):
@@ -92,7 +95,7 @@ func onlyReadsData(fn *ssa.Function, tx ssa.Value) bool {
 
 // readsOnly reports whether a method of a transaction only reads data.
 func readsOnly(name string, call *ssa.CallCommon) bool {
-	if strings.HasPrefix(name, "Query") {
+	if strings.HasPrefix(name, "Query") || strings.HasPrefix(name, "Prepare") {
 		return slices.ContainsFunc(call.Args, func(arg ssa.Value) bool {
 			text, ok := inspect.StringConst(arg)
 			return ok && inspect.IsReadSQL(text)
@@ -103,7 +106,7 @@ func readsOnly(name string, call *ssa.CallCommon) bool {
 
 // eachUse calls visit for each call of fn, or of a function literal in the same declaration,
 // that gets the value v.
-func eachUse(fn *ssa.Function, v ssa.Value, visit func(*ssa.CallCommon)) {
+func eachUse(fn *ssa.Function, v ssa.Value, visit func(ssa.CallInstruction)) {
 	for fn.Parent() != nil {
 		fn = fn.Parent()
 	}
@@ -115,7 +118,7 @@ func eachUse(fn *ssa.Function, v ssa.Value, visit func(*ssa.CallCommon)) {
 				call, ok := instr.(ssa.CallInstruction)
 				if ok && (call.Common().IsInvoke() && inspect.SameOrigin(engine.Origin(call.Common().Value), of) ||
 					slices.ContainsFunc(call.Common().Args, func(arg ssa.Value) bool { return inspect.SameOrigin(engine.Origin(arg), of) })) {
-					visit(call.Common())
+					visit(call)
 				}
 			}
 		}
