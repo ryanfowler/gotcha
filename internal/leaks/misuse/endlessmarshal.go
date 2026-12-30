@@ -74,7 +74,7 @@ func CheckEndlessMarshals(c *inspect.Checker) {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				call, ok := instr.(*ssa.Call)
-				if !ok || !runsEncoder(call, fn, encoder) {
+				if !ok || !runsEncoder(call, fn, encoder) || endsInPanic(b) {
 					continue
 				}
 				for _, arg := range encodedArgs(call, fn) {
@@ -89,6 +89,12 @@ func CheckEndlessMarshals(c *inspect.Checker) {
 			}
 		}
 	}
+}
+
+// endsInPanic reports whether b ends in a panic. The author then already expects the end of the program.
+func endsInPanic(b *ssa.BasicBlock) bool {
+	_, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Panic)
+	return ok
 }
 
 // runsEncoder reports whether call gives a value to the encoder. A decoder must get the data of the method. If it gets

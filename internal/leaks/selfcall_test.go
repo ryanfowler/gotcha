@@ -208,6 +208,15 @@ func (l level) String() string {
 	return fmt.Sprintf("level(%v)", l) // want "calls String for this value"
 }
 
+type fullLevel int
+
+func (l fullLevel) String() string {
+	if l == 1 {
+		return "low"
+	}
+	panic("unknown level " + l.String())
+}
+
 type goodLevel int
 
 func (l goodLevel) String() string { return fmt.Sprintf("level(%d) %T", l, l) }

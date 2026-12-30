@@ -25,7 +25,7 @@ const maxStillCalls = 3
 // arguments, and nothing changes before it, so the next call takes the same way.
 func checkSelfCalls(c *inspect.Checker) {
 	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, _ string) {
-		if call.Call.StaticCallee() == nil || c.Prog.SoleCallee(call) != fn || isMark(fn) {
+		if call.Call.StaticCallee() == nil || c.Prog.SoleCallee(call) != fn || isMark(fn) || endsInPanic(call.Block()) {
 			return
 		}
 		var open *outcome.Open
