@@ -810,6 +810,15 @@ func order(sort string) string {
 	return c
 }
 func GoodOrder(w http.ResponseWriter, r *http.Request) { db.Query("SELECT * FROM a ORDER BY " + order(r.FormValue("s"))) }
+func strip(s string) string {
+	for _, c := range []string{"'", "\""} {
+		s = strings.ReplaceAll(s, c, "")
+	}
+	return s
+}
+func GoodStrip(w http.ResponseWriter, r *http.Request) {
+	db.Query("SELECT '" + strip(r.FormValue("n")) + "'")
+}
 func GoodUser(w http.ResponseWriter, r *http.Request) {
 	var table string
 	db.QueryRow("SELECT t FROM users WHERE name = ?", r.FormValue("n")).Scan(&table)

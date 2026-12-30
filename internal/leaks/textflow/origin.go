@@ -251,6 +251,9 @@ func (s *search) follow(v ssa.Value, path Path, at ssa.Instruction, steps *step)
 			s.follow(x.X, path, at, steps)
 		}
 	case *ssa.Phi:
+		if changesInLoop(x) {
+			return
+		}
 		for i, edge := range x.Edges {
 			pred := x.Block().Preds[i]
 			s.follow(edge, path, at, &step{instr: pred.Instrs[len(pred.Instrs)-1], to: x.Block(), part: -1, next: steps})
@@ -287,6 +290,22 @@ const quotes = "'\"`"
 func isCounter(i ssa.Value) bool {
 	_, ok := i.(*ssa.Phi)
 	return ok
+}
+
+// changesInLoop reports whether a loop gives the text x to a function that possibly corrects it, and continues with the result, as in
+// for _, c := range bad { text = strings.ReplaceAll(text, c, "") }.
+func changesInLoop(x *ssa.Phi) bool {
+	return slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool {
+		if part, ok := edge.(*ssa.Extract); ok {
+			edge = part.Tuple
+		}
+		call, ok := edge.(*ssa.Call)
+		if !ok || !slices.Contains(inspect.ArgsOf(&call.Call), ssa.Value(x)) {
+			return false
+		}
+		callee := engine.CalleeOf(&call.Call)
+		return !keepsText.HasFunc(callee) && !joinsTexts.HasFunc(callee) && !inspect.IsBuiltin(&call.Call, "append")
+	})
 }
 
 // element continues at the element of list with the given index.
