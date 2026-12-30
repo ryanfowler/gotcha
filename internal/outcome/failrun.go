@@ -1160,7 +1160,7 @@ func (s *runs) valueAt(v ssa.Value, at step) ssa.Value {
 					v = values[0]
 					continue
 				}
-				if value, ok := engine.SoleValue(x.X); ok { // a captured variable
+				if value, ok := engine.SoleValueAt(x); ok { // a captured variable
 					v = value
 					continue
 				}

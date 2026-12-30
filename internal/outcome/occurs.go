@@ -844,7 +844,11 @@ func (s *sources) load(x *ssa.UnOp, want []test) source {
 			return give(Unclear)
 		}
 		if only, ok := engine.SoleValue(variable); ok {
-			return s.value(only, want)
+			found := s.value(only, want)
+			if _, isSet := engine.SoleValueAt(x); !isSet {
+				return found.or(give(Unclear)) // the variable can still have its zero value
+			}
+			return found
 		}
 		if s.isGiven(variable) && s.from(x) {
 			return anyOf(x.Type(), want) // such as the variable of a flag

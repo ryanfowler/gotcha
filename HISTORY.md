@@ -2449,6 +2449,11 @@ One part of this is a convention and not a proof: an exported error variable, su
 never changes it. A different package can set it to nil, but Go code does not do this. gotcha cannot see it when it examines the package of the
 variable, because the importers come later. In a program that does it, a real defect after such a call has no finding.
 
+The first version of this hid a real finding in VictoriaMetrics. Its function has `var err error`, and a function literal gives `err` a value only
+if it finds a problem. The search took the only value that the code assigns, and forgot the nil before the assignment. The fact was already wrong
+before, but nothing used it to hide a finding. A flag such as `var found bool` had the same problem, and the search for conditions already used
+it. The only value now counts as the value of the variable only if the assignment surely comes first. Otherwise, the answer is not known.
+
 The test is now `TestNoProofInDeadCode`. It protects also new rules, and takes less than 10 seconds.
 
 A place is dead only if gotcha knows all callers and all sources of a value. The first version did not know some of them, and hid a finding

@@ -358,24 +358,29 @@ func onlyRead(addr ssa.Value, stored bool) bool {
 }
 
 // freeVarBinding returns the value that the parent function binds to fv
-// when it creates the closure. The referrers of an anonymous function are the
-// instructions of its parent that use it, so no search of the parent is necessary.
+// when it creates the closure.
 func freeVarBinding(fv *ssa.FreeVar) (ssa.Value, bool) {
 	fn := fv.Parent()
-	refs := fn.Referrers()
-	if refs == nil {
-		return nil, false
-	}
 	idx := slices.Index(fn.FreeVars, fv)
-	if idx < 0 {
-		return nil, false
-	}
-	for _, ref := range *refs {
-		if mc, ok := ref.(*ssa.MakeClosure); ok && mc.Fn == fn && idx < len(mc.Bindings) {
-			return mc.Bindings[idx], true
-		}
+	if closure := ClosureOf(fn); closure != nil && idx >= 0 && idx < len(closure.Bindings) {
+		return closure.Bindings[idx], true
 	}
 	return nil, false
+}
+
+// ClosureOf returns the instruction of the parent function that creates the closure fn, or nil if fn captures no variable. The referrers
+// of an anonymous function are the instructions of its parent that use it, so no search of the parent is necessary.
+func ClosureOf(fn *ssa.Function) *ssa.MakeClosure {
+	refs := fn.Referrers()
+	if refs == nil {
+		return nil
+	}
+	for _, ref := range *refs {
+		if closure, ok := ref.(*ssa.MakeClosure); ok && closure.Fn == fn {
+			return closure
+		}
+	}
+	return nil
 }
 
 // soleStore returns the only Store that writes the variable cell. It fails

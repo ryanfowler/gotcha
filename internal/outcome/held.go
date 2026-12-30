@@ -400,7 +400,7 @@ func (s *sources) narrow(v ssa.Value, at ssa.Instruction, want []test) (all []te
 		}
 	}
 	engine.Conditions(at, examine)
-	for literal := literalOf(at.Parent()); literal != nil && ok; literal = literalOf(literal.Parent()) {
+	for literal := engine.ClosureOf(at.Parent()); literal != nil && ok; literal = engine.ClosureOf(literal.Parent()) {
 		// A field can change before the literal runs, thus only local variables count.
 		origins = slices.DeleteFunc(slices.Clone(origins), func(origin any) bool {
 			variable, isLocal := origin.(*ssa.Alloc)
@@ -416,18 +416,6 @@ func (s *sources) narrow(v ssa.Value, at ssa.Instruction, want []test) (all []te
 		})
 	}
 	return all, ok
-}
-
-// literalOf returns the instruction that makes the function literal fn, or nil if fn is a different function or captures no variable.
-func literalOf(fn *ssa.Function) *ssa.MakeClosure {
-	if refs := fn.Referrers(); refs != nil {
-		for _, ref := range *refs {
-			if literal, ok := ref.(*ssa.MakeClosure); ok && literal.Fn == fn {
-				return literal
-			}
-		}
-	}
-	return nil
 }
 
 // successAround returns the call that gives v, if a condition around the instruction at tells that it gave no error, and if it runs a function of

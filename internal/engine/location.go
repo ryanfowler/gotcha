@@ -809,8 +809,34 @@ func IsSelfStore(s *ssa.Store) bool {
 
 // SoleValue returns the value of a variable that is assigned once. cell is
 // the address of the variable, in the function that declares it or in a
-// closure that captures it.
+// closure that captures it. Before the assignment, the variable has its zero value; see SoleValueAt.
 func SoleValue(cell ssa.Value) (ssa.Value, bool) {
+	store, ok := soleAssignment(cell)
+	if !ok {
+		return nil, false
+	}
+	return store.Val, true
+}
+
+// SoleValueAt returns the value that load surely gives, because the variable is assigned once, and before the load. If a closure loads
+// the variable, the assignment comes before the closure exists.
+func SoleValueAt(load *ssa.UnOp) (ssa.Value, bool) {
+	store, ok := soleAssignment(load.X)
+	if !ok {
+		return nil, false
+	}
+	at := ssa.Instruction(load)
+	for at.Parent() != store.Parent() {
+		closure := ClosureOf(at.Parent())
+		if closure == nil {
+			return nil, false // a closure assigns the variable, and possibly it did not run
+		}
+		at = closure
+	}
+	return store.Val, Dominates(store, at)
+}
+
+func soleAssignment(cell ssa.Value) (*ssa.Store, bool) {
 	cell, ok := Variable(cell)
 	if !ok {
 		return nil, false
@@ -820,9 +846,5 @@ func SoleValue(cell ssa.Value) (ssa.Value, bool) {
 		return nil, false
 	}
 	Work(alloc.Parent(), 1)
-	store, ok := soleStore(alloc)
-	if !ok {
-		return nil, false
-	}
-	return store.Val, true
+	return soleStore(alloc)
 }

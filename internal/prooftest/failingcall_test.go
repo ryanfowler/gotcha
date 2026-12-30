@@ -138,6 +138,223 @@ func check(string) error {
 	return c.err
 }
 `),
+	afterCheck("failsliteral", "file", `"."`, `level == 0`, `
+func check(name string) error {
+	var err error
+	each(name, func(r rune) {
+		if err == nil && r == '/' {
+			err = errRefused
+		}
+	})
+	return err
+}
+
+func each(name string, visit func(rune)) {
+	for _, r := range name {
+		visit(r)
+	}
+}
+`),
+	afterCheck("failsownliteral", "file", `"."`, `level == 0`, `
+func check(name string) (err error) {
+	refuse := func() { err = errRefused }
+	if name == "" {
+		refuse()
+	}
+	return err
+}
+`),
+	afterCheck("failsinnerliteral", "file", `"."`, `level == 0`, `
+func check(name string) error {
+	var err error
+	result := func() error {
+		if err != nil {
+			return err
+		}
+		return nil
+	}
+	if name == "" {
+		err = errRefused
+	}
+	return result()
+}
+`),
+	afterCheck("failsflag", "file", `"."`, `level == 0`, `
+func check(name string) error {
+	found := false
+	each(name, func(r rune) { found = true })
+	if !found {
+		return nil
+	}
+	return errRefused
+}
+
+func each(name string, visit func(rune)) {
+	for _, r := range name {
+		if r == '/' {
+			visit(r)
+		}
+	}
+}
+`),
+	afterCheck("failsflagset", "file", `"."`, `level == 0`, `
+func check(name string) error {
+	var found bool
+	each(name, func(r rune) { found = true })
+	if !found {
+		return nil
+	}
+	return errRefused
+}
+
+func each(name string, visit func(rune)) {
+	for _, r := range name {
+		if r == '/' {
+			visit(r)
+		}
+	}
+}
+`),
+	afterCheck("failsloop", "file", `"."`, `level == 0`, `
+func check(name string) error {
+	for i, r := range name {
+		if r == '/' {
+			continue
+		}
+		if i == 0 {
+			break
+		}
+		return errRefused
+	}
+	return nil
+}
+`),
+	afterCheck("failsswitch", "file", `"."`, `level == 0`, `
+func check(name string) error {
+	for {
+		switch name {
+		case "":
+			return errRefused
+		case ".":
+			return nil
+		default:
+			name = name[1:]
+		}
+	}
+}
+`),
+	afterCheck("failsmutual", "file", `"."`, `level == 0`, `
+func check(name string) error {
+	if name == "" {
+		return errRefused
+	}
+	return checkRest(name[1:])
+}
+
+func checkRest(name string) error {
+	if name == "" {
+		return nil
+	}
+	return check(name[1:])
+}
+`),
+	afterCheck("failsonce", "file", `"."`, `level == 0`, `
+func check(name string) error {
+	err := try(name, 0)
+	if err != nil {
+		err = try(name, 1)
+	}
+	return err
+}
+
+func try(name string, count int) error {
+	if count == 0 {
+		return errRefused
+	}
+	return nil
+}
+`),
+	afterCheck("failspanic", "file", `"."`, `level == 0`, `
+func check(name string) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = nil
+		}
+	}()
+	mustBeEmpty(name)
+	return errRefused
+}
+
+func mustBeEmpty(name string) {
+	if name != "" {
+		panic("not empty")
+	}
+}
+`),
+	afterCheck("failsnamed", "file", `"."`, `level == 0`, `
+func check(name string) (err error) {
+	err = errRefused
+	if name == "." {
+		err = nil
+	}
+	return
+}
+`),
+	{name: "failsnotfound", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { Run(".") }
+
+func Run(name string) {
+	var found bool
+	each(name, func(rune) { found = true })
+	if !found {
+		os.Open(name)
+	}
+}
+
+func each(name string, visit func(rune)) {
+	for _, r := range name {
+		if r == '/' {
+			visit(r)
+		}
+	}
+}
+`},
+	{name: "failsnoerror", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { Run(".") }
+
+func Run(name string) {
+	var err error
+	each(name, func(rune) { err = errors.New("a slash") })
+	if err == nil {
+		os.Open(name)
+	}
+}
+
+func each(name string, visit func(rune)) {
+	for _, r := range name {
+		if r == '/' {
+			visit(r)
+		}
+	}
+}
+`},
+	{name: "failsuntil", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { Run(".") }
+
+func Run(name string) {
+	var done bool
+	for !done {
+		each(name, func(rune) { done = true })
+	}
+	os.Open(name)
+}
+
+func each(name string, visit func(rune)) {
+	for _, r := range name {
+		visit(r)
+	}
+}
+`},
 }
 
 // TestFailingCall checks that there is no finding in code that no run gets to, because an earlier call always gives an error.
