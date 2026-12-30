@@ -2766,6 +2766,20 @@ Known gaps: a call through an interface that a different package implements, a s
 quotes the code removes, although the statement has no quotes around it. One known wrong form: `strings.Join(list[1:], ",")`, if only
 `list[0]` has the text, because the rule does not know which elements a part of a list has.
 
+### The same way into the path of a file
+
+`request-in-path` now also asks `textflow`. A path needs one more fact than a statement: what is before the text. `Origin.Before` tells
+this for the full way, also through functions of other packages, such as `func (f *Files) Path(name string) string`:
+
+- After a folder and a slash, `../` leaves the folder.
+- After the start of a name, as in `"img-" + id`, `../` leaves the folder only if `filepath.Join` or `filepath.Clean` gets the path. Without
+  them, the system looks for the folder `img-..`.
+- After only a slash, `filepath.Clean` and `filepath.Join` remove each `../`.
+- If the client also selects the folder, the rule is silent. A file manager does this on purpose.
+
+The result of `os.Stat`, `os.Open`, and similar functions is not a check: a client who wants to leave the folder selects a file that exists.
+A comparison of the extension leaves all files with this extension.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this

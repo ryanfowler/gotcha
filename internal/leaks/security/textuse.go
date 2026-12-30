@@ -61,8 +61,17 @@ type textSink struct {
 	inArgument func(flow requestFlow, call *ssa.Call, param int) []ssa.Value
 }
 
+// A flowSink describes a place for the texts that textflow follows.
+type flowSink struct {
+	place facts.TextPlace
+	// textsIn returns the arguments that the callee with the given full name puts there. whole tells whether it adds no other text.
+	textsIn func(call *ssa.Call, name string) (texts []ssa.Value, whole bool)
+}
+
+var flowSinks = []*flowSink{&sqlSink, &openedPathSink, &servedPathSink}
+
 // textSinks has the sink for each place.
-var textSinks = []textSink{pathSink, servedPathSink, commandSink, fullCommandSink, gitOptionSink, sshOptionSink, mailHeaderSink, mailSink}
+var textSinks = []textSink{commandSink, fullCommandSink, gitOptionSink, sshOptionSink, mailHeaderSink, mailSink}
 
 // textUses tells where functions put their text parameters.
 type textUses struct {
@@ -77,7 +86,100 @@ type placedText struct {
 	source ssa.Value
 	at     string // the file and the line of the place
 	inside bool   // the callee puts the text there
-	whole  bool   // no other text is at the place; only eachInSQL knows this
+
+	// Only eachInFlow knows these parts.
+	whole  bool             // no other text is at the place
+	before facts.TextBefore // the start of the path, if the place is a path
+}
+
+// eachInFlow calls visit for each text that call puts at the place of sink and that a client can select, or that has a parameter of the
+// function as its origin. visit returns false to stop.
+func (t *textUses) eachInFlow(flow *textflow.Flow, sink *flowSink, call *ssa.Call, visit func(origin textflow.Origin, place placedText) bool) {
+	callee := engine.CalleeOf(&call.Call)
+	if callee == nil {
+		return
+	}
+	examine := func(v ssa.Value, path textflow.Path, place placedText) bool {
+		for _, origin := range flow.OriginsOf(v, path, call) {
+			place := place
+			place.whole = place.whole && origin.IsWhole()
+			if !origin.IsFree() {
+				continue
+			}
+			if sink.place != facts.InSQL {
+				place.before = textflow.Precede(place.before, origin.Before())
+			}
+			if !visit(origin, place) {
+				return false
+			}
+		}
+		return true
+	}
+	if texts, whole := sink.textsIn(call, callee.FullName()); texts != nil {
+		for _, text := range texts {
+			if !examine(text, "", placedText{whole: whole, at: inspect.ShortPosition(t.pass.Fset.Position(call.Pos()))}) {
+				return
+			}
+		}
+		return
+	}
+	fact := t.of(callee)
+	if fact == nil {
+		return
+	}
+	for _, use := range fact.Uses {
+		arg := inspect.ArgumentOf(call, use.Param)
+		if use.Place != sink.place || arg == nil {
+			continue
+		}
+		place := placedText{at: use.At, inside: true, whole: use.Whole, before: use.Before}
+		if flow.StartsWithRequest(call, use.Before, func(yield func(int, string) bool) {
+			for _, other := range fact.Uses {
+				if other.Place == sink.place && other.Before <= facts.RootBefore && !yield(other.Param, other.Path) {
+					return
+				}
+			}
+		}) {
+			place.before = facts.UnknownBefore
+		}
+		if !examine(arg, textflow.Path(use.Path), place) {
+			return
+		}
+	}
+}
+
+// addUses adds the texts in the parameters of fn that fn puts at the place of sink. It reports whether it found a new one.
+func (t *textUses) addUses(sink *flowSink, fn *ssa.Function) (found bool) {
+	object, ok := fn.Object().(*types.Func)
+	if !ok || len(fn.Params) == 0 {
+		return false
+	}
+	object = object.Origin()
+	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		if call, ok := instr.(*ssa.Call); ok {
+			t.eachInFlow(t.flow, sink, call, func(origin textflow.Origin, place placedText) bool {
+				if param := origin.Parameter(); param != textflow.NoParameter {
+					use := facts.TextUse{Param: param, Path: string(origin.Path()), Place: sink.place, At: place.at, Whole: place.whole, Before: place.before}
+					found = t.add(object, use) || found
+				}
+				return true
+			})
+		}
+		return false
+	})
+	return found
+}
+
+// eachFree calls visit for the texts of a request that a call puts at the place of sink. visit returns false if the other texts of the
+// call do not matter.
+func eachFree(c *inspect.Checker, sink *flowSink, visit func(fn *ssa.Function, call *ssa.Call, origin textflow.Origin, place placedText) bool) {
+	t := c.Pass.ResultOf[TextAnalyzer].(*textUses)
+	flow := t.flow.Fork()
+	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, _ string) {
+		t.eachInFlow(flow, sink, call, func(origin textflow.Origin, place placedText) bool {
+			return origin.Parameter() != textflow.NoParameter || isForTests(c, fn, call.Pos()) || visit(fn, call, origin, place)
+		})
+	})
 }
 
 // placed returns the texts of a request, or of the parameter of flow, that call puts at the place of sink. The code
@@ -160,8 +262,8 @@ func (t *textUses) find(funcs []*ssa.Function) {
 			if hasParameter(fn.Signature, inspect.IsTextList) && t.addRunner(fn) {
 				found = true
 			}
-			if t.addSQL(fn) {
-				found = true
+			for _, sink := range flowSinks {
+				found = t.addUses(sink, fn) || found
 			}
 			if !takesText(fn.Signature) {
 				continue
@@ -191,7 +293,7 @@ func (t *textUses) addFrom(fn *ssa.Function, call *ssa.Call) (found bool) {
 		}
 		for s := range textSinks {
 			sink := &textSinks[s]
-			if _, ok := t.known[obj].Find(i, "", sink.place); ok {
+			if _, ok := t.known[obj].Find(facts.TextUse{Param: i, Place: sink.place}); ok {
 				continue
 			}
 			flow := t.flowOf(sink)
@@ -299,27 +401,23 @@ func (t *textUses) addInterface(m implementedMethod) (found bool) {
 		return false
 	}
 	for _, use := range first.Uses {
-		lacks := func(fn *types.Func) bool {
-			_, ok := t.of(fn).Find(use.Param, use.Path, use.Place)
-			return !ok
-		}
-		if lacks(m.method) && !slices.ContainsFunc(m.by, lacks) {
-			t.add(m.method, use)
-			found = true
+		if !slices.ContainsFunc(m.by, func(fn *types.Func) bool { _, ok := t.of(fn).Find(use); return !ok }) {
+			found = t.add(m.method, use) || found
 		}
 	}
 	return found
 }
 
-// add adds use to the fact for fn. It replaces a use of the same text at the same place.
-func (t *textUses) add(fn *types.Func, use facts.TextUse) {
+// add adds use to the fact for fn, and reports whether this changes the fact. A use of a part of a text replaces a use of the whole text.
+func (t *textUses) add(fn *types.Func, use facts.TextUse) bool {
+	if known, ok := t.known[fn].Find(use); ok && (use.Whole || !known.Whole) {
+		return false
+	}
 	if t.known[fn] == nil {
 		t.known[fn] = new(facts.TextUses)
 	}
-	uses := slices.DeleteFunc(slices.Clone(t.known[fn].Uses), func(known facts.TextUse) bool {
-		return known.Param == use.Param && known.Path == use.Path && known.Place == use.Place
-	})
-	t.known[fn].Uses = append(uses, use)
+	t.known[fn].Add(use)
+	return true
 }
 
 // of returns the fact for fn, or nil. It is also nil for the functions in runsRemotely, which the sinks know.

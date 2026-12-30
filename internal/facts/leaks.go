@@ -208,7 +208,7 @@ type TextPlace uint8
 
 const (
 	InSQL        TextPlace = iota // a part of an SQL statement
-	InPath                        // directly after a folder in the path of a file
+	InPath                        // in the path of a file; TextUse.Before tells the text before it
 	InCommand                     // a part of a command for a shell, but not the name of a program
 	AsCommand                     // a full command for a shell
 	InServedPath                  // as InPath, but http.ServeFile sends the file
@@ -218,31 +218,65 @@ const (
 	AsMail                        // a full email, with its header lines
 )
 
+// TextBefore tells what the start of a path is, up to a text of a client.
+type TextBefore uint8
+
+const (
+	NothingBefore    TextBefore = iota
+	RootBefore                  // only a slash
+	FolderBefore                // a folder and a slash, as in dir + "/"
+	JoinedFolder                // as FolderBefore, and filepath.Join or filepath.Clean gets the path later
+	NameBefore                  // the start of a name, as in "report-"
+	FolderNameBefore            // a folder and the start of a name, as in "files/report-"
+	UnknownBefore
+	NoParent // the text has no ../, for example because of filepath.Clean("/" + text)
+)
+
+// RequestPart tells from which part of a request a text comes.
+type RequestPart uint8
+
+const (
+	AnyPart   RequestPart = iota
+	RouteRest             // a parameter of a route that can contain a slash
+	RouteName             // a parameter of a route without a slash
+	URLPath               // the path of the URL, from which http.ServeMux removes each ../
+)
+
 // TextUses is the fact that a function puts text parameters at places where they can do harm, and does not examine them.
 // For a method of an interface, the fact is about all its implementations in the package of the interface.
 type TextUses struct{ Uses []TextUse }
 
 // TextUse tells the place at which a function puts one parameter.
 type TextUse struct {
-	Param int    // the index of the parameter, or Receiver
-	Path  string // the place of the text in the parameter, a textflow.Path
-	Place TextPlace
-	At    string // the package, the file, and the line, as in web/login.go:12
-	Whole bool   // the function adds no other text to it
+	Param  int    // the index of the parameter, or Receiver
+	Path   string // the place of the text in the parameter, a textflow.Path
+	Place  TextPlace
+	At     string     // the package, the file, and the line, as in web/login.go:12
+	Whole  bool       // the function adds no other text to it
+	Before TextBefore // only for a path
 }
 
 func (*TextUses) AFact() {}
 
-// Find returns the use of the text at path in a parameter at a place. The fact can be nil.
-func (t *TextUses) Find(param int, path string, place TextPlace) (use TextUse, ok bool) {
+// Find returns the use of the same text at the same place as like. The fact can be nil.
+func (t *TextUses) Find(like TextUse) (use TextUse, ok bool) {
 	if t != nil {
 		for _, use := range t.Uses {
-			if use.Param == param && use.Path == path && use.Place == place {
+			if use.isLike(like) {
 				return use, true
 			}
 		}
 	}
 	return TextUse{}, false
+}
+
+// Add adds use, or replaces the use of the same text at the same place.
+func (t *TextUses) Add(use TextUse) {
+	t.Uses = append(slices.DeleteFunc(slices.Clone(t.Uses), use.isLike), use)
+}
+
+func (u TextUse) isLike(other TextUse) bool {
+	return u.Param == other.Param && u.Path == other.Path && u.Place == other.Place && u.Before == other.Before
 }
 
 // These numbers are used in place of the index of a parameter.
@@ -265,6 +299,8 @@ type TextResult struct {
 	ParamPath string
 	At        string // the place that reads the request, as in web/login.go:12
 	Whole     bool   // the function adds no other text to it
+	Before    TextBefore
+	Part      RequestPart
 }
 
 func (*TextFlow) AFact() {}

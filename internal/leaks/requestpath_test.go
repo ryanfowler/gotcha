@@ -220,3 +220,216 @@ func rest(w http.ResponseWriter, r *http.Request) {
 `,
 	}, "p", "q")
 }
+
+// TestTextWaysToPath has the ways of a text of a request into a path: results, fields, functions that make a path, and a path that a
+// function opens.
+func TestTextWaysToPath(t *testing.T) {
+	t.Parallel()
+	runFiles(t, report.RuleRequestInPath, map[string]string{
+		"github.com/gin-gonic/gin/gin.go": `package gin
+
+import "mime/multipart"
+
+type Context struct{}
+
+func (c *Context) Param(key string) string                                    { return key }
+func (c *Context) ShouldBindJSON(obj any) error                               { return nil }
+func (c *Context) SaveUploadedFile(file *multipart.FileHeader, dst string) error { return nil }
+`,
+		"store/store.go": `package store
+
+import (
+	"os"
+	"path/filepath"
+)
+
+type Files struct{ Dir string }
+
+func (f *Files) Path(name string) string            { return filepath.Join(f.Dir, name) }
+func (f *Files) Read(name string) ([]byte, error)   { return os.ReadFile(f.Path(name)) }
+func (f *Files) Report(id string) ([]byte, error)   { return os.ReadFile(f.Dir + "/report-" + id) }
+func Read(path string) ([]byte, error)              { return os.ReadFile(path) }
+func In(dir, name string) ([]byte, error)           { return os.ReadFile(filepath.Join(dir, name)) }
+func Place(dir, name string) string                 { return dir + "/" + name }
+`,
+		"p/p.go": `package p
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+	"store"
+)
+
+const root = "/srv/files"
+
+var files = &store.Files{Dir: root}
+
+type body struct {
+	Name, Dir string
+	Tags      []string
+}
+
+func BadMethod(w http.ResponseWriter, r *http.Request)  { files.Read(r.FormValue("n")) }                       // want "Read puts the text that FormValue gives into the path at store.go:11"
+func BadPath(w http.ResponseWriter, r *http.Request)    { os.ReadFile(files.Path(r.FormValue("n"))) }           // want "the path contains the text that FormValue gives"
+func BadOpened(w http.ResponseWriter, r *http.Request)  { store.Read(filepath.Join(root, r.FormValue("n"))) }   // want "Read puts the text that FormValue gives into the path at store.go:13"
+func BadPlace(w http.ResponseWriter, r *http.Request)   { store.Read(store.Place(root, r.FormValue("n"))) }     // want "Read puts the text that FormValue gives into the path"
+func BadIn(w http.ResponseWriter, r *http.Request)      { store.In(root, r.FormValue("n")+".json") }            // want "In puts the text that FormValue gives into the path"
+func BadInName(w http.ResponseWriter, r *http.Request)  { store.In(root, "report-"+r.FormValue("n")) }          // want "In puts the text that FormValue gives into the path"
+func BadHeader(w http.ResponseWriter, r *http.Request)  { store.In(root, r.Header.Get("X-Name")) }              // want "In puts the text that Get gives into the path"
+func BadName(w http.ResponseWriter, r *http.Request) {
+	os.Open(filepath.Join(root, "img-"+r.FormValue("id")+".png")) // want "the path contains the text that FormValue gives"
+}
+func BadClean(w http.ResponseWriter, r *http.Request) {
+	os.Open(filepath.Clean(root + "/img-" + r.FormValue("id"))) // want "the path contains the text that FormValue gives"
+}
+func BadJSON(w http.ResponseWriter, r *http.Request) {
+	var b body
+	if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	dir := filepath.Join(root, "notes")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	path := filepath.Join(dir, b.Name+".md")
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		http.NotFound(w, r)
+		return
+	}
+	os.WriteFile(path, nil, 0o600) // want "the path contains the field Name of the request"
+}
+func BadGin(c *gin.Context) {
+	var b body
+	if c.ShouldBindJSON(&b) != nil {
+		return
+	}
+	c.SaveUploadedFile(nil, fmt.Sprintf("%s/%s/file", root, b.Name)) // want "the path contains the field Name of the request"
+}
+func BadExtension(w http.ResponseWriter, r *http.Request) {
+	name := r.FormValue("n")
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".png", ".jpg":
+	default:
+		return
+	}
+	if filepath.IsAbs(name) {
+		return
+	}
+	os.Remove(filepath.Join(root, name)) // want "the path contains the text that FormValue gives"
+}
+func BadRename(w http.ResponseWriter, r *http.Request) {
+	os.Rename("/tmp/file", filepath.Join(root, r.FormValue("n"))) // want "the path contains the text that FormValue gives"
+}
+func BadTenant(c *gin.Context) {
+	var b body
+	if c.ShouldBindJSON(&b) != nil {
+		return
+	}
+	os.ReadFile(filepath.Join(folderOf(c.Param("id")), b.Name)) // want "the path contains the field Name of the request"
+}
+func folderOf(id string) string {
+	for _, known := range os.Args {
+		if known == id {
+			return root + "/" + id
+		}
+	}
+	return root
+}
+
+func GoodName(w http.ResponseWriter, r *http.Request)   { files.Report(r.FormValue("n")) } // the folder report-.. does not exist
+func GoodBase(w http.ResponseWriter, r *http.Request)   { store.In(root, filepath.Base(r.FormValue("n"))) }
+func GoodRooted(w http.ResponseWriter, r *http.Request) { store.In(root, filepath.Clean("/"+r.FormValue("n"))) }
+func GoodRooted2(w http.ResponseWriter, r *http.Request) {
+	name := r.FormValue("n")
+	clean := filepath.Clean("/" + name)
+	os.Open(root + clean)
+	os.Open(filepath.Join(root, clean, "file"))
+}
+func GoodDir(w http.ResponseWriter, r *http.Request)    { http.Dir(root).Open(r.FormValue("n")) }
+func GoodRoot(w http.ResponseWriter, r *http.Request) {
+	dir, err := os.OpenRoot(root)
+	if err == nil {
+		dir.Open(r.FormValue("n"))
+	}
+}
+func GoodRoute(c *gin.Context)                          { store.In(root, c.Param("id")) }
+func GoodURL(w http.ResponseWriter, r *http.Request)    { os.Open(root + "/" + r.URL.Path) } // http.ServeMux cleans the path
+func GoodFolder(w http.ResponseWriter, r *http.Request) { store.In(r.FormValue("dir"), r.FormValue("n")) }
+func GoodFolder2(w http.ResponseWriter, r *http.Request) {
+	var b body
+	if json.NewDecoder(r.Body).Decode(&b) == nil {
+		os.Open(filepath.Join(b.Dir, b.Name))
+		os.Open(store.Place(b.Dir, b.Name))
+	}
+}
+func GoodPart(w http.ResponseWriter, r *http.Request) {
+	name := r.FormValue("n")
+	os.Open(filepath.Join(root, name[strings.LastIndex(name, "/")+1:]))
+	os.Open(filepath.Join(root, strings.Split(name, "/")[0]))
+}
+func GoodCleaned(w http.ResponseWriter, r *http.Request) {
+	name := filepath.Clean(r.FormValue("n"))
+	if name == ".." || strings.HasPrefix(name, "../") || filepath.IsAbs(name) {
+		return
+	}
+	os.Open(filepath.Join(root, name))
+}
+func GoodPrefix(w http.ResponseWriter, r *http.Request) {
+	path := filepath.Join(root, r.FormValue("n"))
+	if !strings.HasPrefix(path, root+"/") {
+		return
+	}
+	os.Open(path)
+	path, err := filepath.Abs(filepath.Join(root, r.FormValue("m")))
+	if err != nil || !strings.HasPrefix(path, "/srv/files/") {
+		return
+	}
+	os.Open(path)
+}
+func resolve(name string) (string, error) {
+	path := filepath.Join(root, name)
+	if relative, err := filepath.Rel(root, path); err != nil || strings.HasPrefix(relative, "..") {
+		return "", fmt.Errorf("wrong name %s", name)
+	}
+	return path, nil
+}
+func GoodResolve(w http.ResponseWriter, r *http.Request) {
+	path, err := resolve(r.FormValue("n"))
+	if err != nil {
+		return
+	}
+	os.Open(path)
+}
+func GoodKnown(w http.ResponseWriter, r *http.Request, known []string) {
+	if name := r.FormValue("n"); slices.Contains(known, name) {
+		os.Open(filepath.Join(root, name))
+	}
+	entries, _ := os.ReadDir(root)
+	for _, entry := range entries {
+		if name := r.FormValue("m"); entry.Name() == name {
+			os.Open(filepath.Join(root, name))
+		}
+	}
+}
+func find(id string) (string, error) { return id, nil }
+
+type users interface{ Find(id string) (*body, error) }
+
+func GoodFound(w http.ResponseWriter, r *http.Request, u users) {
+	id := r.FormValue("id")
+	if _, err := u.Find(id); err != nil {
+		return
+	}
+	os.Open(filepath.Join(root, id))
+}
+`,
+	}, "store", "p")
+}

@@ -21,7 +21,8 @@ type Origin struct {
 	source ssa.Value // the call, the variable, or the parameter that has the text
 	path   Path      // the place of the text in source
 	at     string    // the place that reads the request, if a function that source calls does this
-	steps  *step     // from source to the end of the way
+	part   facts.RequestPart
+	steps  *step // from source to the end of the way
 }
 
 // NoParameter is the result of [Origin.Parameter] for a text of a request.
@@ -94,11 +95,19 @@ func (o Origin) IsWhole() bool {
 // A step is an instruction that must run, or must not run, so that a text gets to the end of its way.
 type step struct {
 	instr ssa.Instruction
-	to    *ssa.BasicBlock // the next block, if instr is the end of a block and the way needs this block, or nil
-	avoid bool            // the way needs a run without instr after the step before it, because instr replaces the text
-	part  Path            // the place of the text in the result, if instr is a call
-	joins bool            // the step possibly adds other text
+	to    *ssa.BasicBlock   // the next block, if instr is the end of a block and the way needs this block, or nil
+	avoid bool              // the way needs a run without instr after the step before it, because instr replaces the text
+	part  Path              // the place of the text in the result, if instr is a call
+	joins bool              // the step possibly adds other text
+	arg   int               // the index of the operand or the argument with the text, if joins is true
+	from  *facts.TextResult // the part of the fact for the callee, or nil
 	next  *step
+}
+
+// withArgument returns s for the text in a different operand or argument.
+func (s step) withArgument(i int) *step {
+	s.arg = i
+	return &s
 }
 
 var (
@@ -115,11 +124,13 @@ var (
 	})
 	// keepsText matches the functions whose first result contains the text of their first argument.
 	keepsText = engine.NewFuncSet(map[string]string{
-		"strings": "TrimSpace Trim TrimLeft TrimRight TrimPrefix TrimSuffix ToLower ToUpper Title Clone",
-		"net/url": "PathUnescape QueryUnescape",
+		"strings":       "TrimSpace Trim TrimLeft TrimRight TrimPrefix TrimSuffix ToLower ToUpper Title Clone",
+		"net/url":       "PathUnescape QueryUnescape",
+		"path":          "Clean",
+		"path/filepath": "Clean Abs FromSlash ToSlash",
 	})
 	// joinsTexts matches the functions whose result contains the texts of all their arguments.
-	joinsTexts = engine.NewFuncSet(map[string]string{"fmt": "Sprintf Sprint Sprintln"})
+	joinsTexts = engine.NewFuncSet(map[string]string{"fmt": "Sprintf Sprint Sprintln", "path path/filepath": "Join"})
 	// splitsText matches the functions that return the parts of their first argument.
 	splitsText = engine.NewFuncSet(map[string]string{"strings": "Split SplitN SplitAfter SplitAfterN Fields"})
 	// readsBuilt matches the methods that return the text in a builder, and writesBuilt those that add a text to it.
@@ -161,8 +172,12 @@ func (f *Flow) search(v ssa.Value, path Path, at ssa.Instruction) search {
 	return s
 }
 
-func (s *search) add(source ssa.Value, path Path, at string, steps *step) {
-	s.origins = append(s.origins, Origin{s.flow, source, path, at, steps})
+func (s *search) add(source ssa.Value, path Path, steps *step) {
+	origin := Origin{flow: s.flow, source: source, path: path, part: partOf(source, path), steps: steps}
+	if from := steps.from; from != nil && from.Param == facts.FromRequest {
+		origin.at, origin.part = from.At, from.Part
+	}
+	s.origins = append(s.origins, origin)
 }
 
 // follow finds the origins of the text at path in v. at is the instruction that reads the variable if v is an address, and
@@ -178,7 +193,7 @@ func (s *search) follow(v ssa.Value, path Path, at ssa.Instruction, steps *step)
 		steps = &step{instr: instr, next: steps}
 	}
 	if isRequestPart(v, path) {
-		s.add(v, path, "", steps)
+		s.add(v, path, steps)
 		return
 	}
 	if start := startOf(v); start != nil {
@@ -189,7 +204,7 @@ func (s *search) follow(v ssa.Value, path Path, at ssa.Instruction, steps *step)
 	}
 	switch x := v.(type) {
 	case *ssa.Parameter:
-		s.add(x, path, "", steps)
+		s.add(x, path, steps)
 	case *ssa.FreeVar:
 		if bound, ok := engine.CapturedValue(x); ok {
 			if closure := engine.ClosureOf(x.Parent()); closure != nil {
@@ -239,7 +254,7 @@ func (s *search) follow(v ssa.Value, path Path, at ssa.Instruction, steps *step)
 		if x.Op == token.ADD && path == "" {
 			steps.joins = true
 			s.follow(x.X, "", at, steps)
-			s.follow(x.Y, "", at, steps)
+			s.follow(x.Y, "", at, steps.withArgument(1))
 		}
 	case *ssa.Extract:
 		s.result(x, path, at, steps)
@@ -309,7 +324,7 @@ func (s *search) result(x *ssa.Extract, path Path, at ssa.Instruction, steps *st
 // call continues at the arguments from which call makes the text at path in the result with the given index.
 func (s *search) call(call *ssa.Call, result int, path Path, steps *step) {
 	if givesClientText(call, result, path) {
-		s.add(call, path, "", steps)
+		s.add(call, path, steps)
 		return
 	}
 	steps.part = path
@@ -353,10 +368,10 @@ func (s *search) call(call *ssa.Call, result int, path Path, steps *step) {
 			if !ok || from.Result != result {
 				continue
 			}
-			steps := &step{instr: call, joins: !from.Whole, next: steps}
+			steps := &step{instr: call, joins: !from.Whole, from: &from, next: steps}
 			if from.Param == facts.FromRequest {
 				if takesTextAt(resultType(callee, result), path) {
-					s.add(call, path, from.At, steps)
+					s.add(call, path, steps)
 				}
 			} else if arg := inspect.ArgumentOf(call, from.Param); arg != nil {
 				s.follow(arg, Path(from.ParamPath)+rest, call, steps)
@@ -383,7 +398,7 @@ func (s *search) printed(at ssa.Instruction, args []ssa.Value, steps *step) {
 			}
 			path = elementPath
 		}
-		s.follow(arg, path, at, steps)
+		s.follow(arg, path, at, steps.withArgument(i))
 	}
 }
 
@@ -481,7 +496,7 @@ func (s *search) written(v ssa.Value, path Path, start, at ssa.Instruction, step
 		switch {
 		case w.from == nil:
 			if takesTextAt(v.Type(), path) {
-				s.add(v, path, "", steps)
+				s.add(v, path, steps)
 			}
 		case isList(w.from.Type()):
 			s.follow(w.from, w.path, nil, steps) // the code can change the elements after the write
@@ -659,7 +674,7 @@ func givesClientText(call *ssa.Call, result int, path Path) bool {
 	case callee == nil || result > 0:
 		return false
 	case path == "":
-		return GivesText.HasFunc(callee) && !inspect.ReadsParsedText(call) || inspect.GivesBody(call) || inspect.ReadsBody(call) ||
+		return GivesText.HasFunc(callee) && !inspect.ReadsParsedText(call) || givesRest(call) || inspect.GivesBody(call) || inspect.ReadsBody(call) ||
 			engine.FuncIs(callee, "(net/http.Header).Get") && partOfRequest(call.Call.Args[0], "Header")
 	case path.is(elementPath):
 		return givesTexts.HasFunc(callee) || engine.FuncIs(callee, "(net/http.Header).Values") && partOfRequest(call.Call.Args[0], "Header")

@@ -11,6 +11,7 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
+	"github.com/ryanfowler/gotcha/internal/leaks/textflow"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -150,7 +151,7 @@ func checkNeighbour(c *inspect.Checker, source ssa.Value, usual pathRun, lists m
 func givesPath(v ssa.Value) bool {
 	switch x := v.(type) {
 	case *ssa.Call:
-		return (pathFlow.gives.HasFunc(engine.CalleeOf(&x.Call)) || givesPathPart(x)) && !followsSameText(x, inspect.CalleeName(x))
+		return (pathFlow.gives.HasFunc(engine.CalleeOf(&x.Call)) || textflow.GivesPathPart(x)) && !followsSameText(x, inspect.CalleeName(x))
 	case *ssa.UnOp:
 		if readsEntryField(x, "Name") {
 			return !engine.AnyInstr(x.Parent(), func(instr ssa.Instruction) bool {
@@ -187,7 +188,7 @@ type pathRun struct {
 func runPath(source ssa.Value, name string, lists map[*ssa.Global]*textList, in *folder) pathRun {
 	result := pathRun{name: name}
 	call, ok := source.(*ssa.Call)
-	ofRoute := ok && givesPathPart(call)
+	ofRoute := ok && textflow.GivesPathPart(call)
 	isOutside := isSecretFile
 	if in != nil && name != usualEscape {
 		isOutside = in.hasInNeighbour

@@ -27,8 +27,6 @@ var (
 type requestFlow struct {
 	// gives matches the functions that give a text of a request.
 	gives engine.FuncSet
-	// givesPart reports whether call gives a part of the path of the URL that can have a slash. It can be nil.
-	givesPart func(call *ssa.Call) bool
 	// builds matches the functions whose result contains their arguments.
 	builds engine.FuncSet
 	// uses reports whether a call only uses arg, and does not examine it.
@@ -121,7 +119,7 @@ func (f requestFlow) given(v ssa.Value) ssa.Value {
 		v = pair.Tuple
 	}
 	if call, ok := v.(*ssa.Call); ok &&
-		(f.gives.HasFunc(engine.CalleeOf(&call.Call)) && !inspect.ReadsParsedText(call) || f.givesPart != nil && f.givesPart(call)) {
+		f.gives.HasFunc(engine.CalleeOf(&call.Call)) && !inspect.ReadsParsedText(call) {
 		return call
 	}
 	if _, ok := requestFieldOf(v); ok {
