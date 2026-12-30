@@ -141,7 +141,7 @@ func (r *Results) mayStop(call ssa.CallInstruction) *facts.MayStop {
 		}
 		return &facts.MayStop{Only: open}
 	}
-	callees := r.prog.Callees(call)
+	callees := slices.Concat(r.prog.Callees(call), r.prog.VariableFuncs(common))
 	if slices.ContainsFunc(callees, func(fn *ssa.Function) bool { return r.factOf(fn) != nil }) {
 		return &facts.MayStop{}
 	}

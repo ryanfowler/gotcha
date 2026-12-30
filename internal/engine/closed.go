@@ -26,6 +26,24 @@ func (p *Program) KnowsCallees(call ssa.CallInstruction) bool {
 	return p.madeHere(common.Value, make(map[ssa.Value]bool))
 }
 
+// VariableFuncs returns the functions that the package gives the package variable that call runs, also those of other packages, which Callees
+// does not have. It returns nil if call runs something else. Use KnowsCallees to know that no other code gives the variable a function.
+//
+//	var now = time.Now
+func (p *Program) VariableFuncs(call *ssa.CallCommon) (funcs []*ssa.Function) {
+	if load, ok := call.Value.(*ssa.UnOp); ok {
+		if variable, ok := load.X.(*ssa.Global); ok {
+			p.originOnce.Do(p.indexOrigins)
+			for _, value := range p.origins.globals[variable] {
+				if fn := FuncValue(value); fn != nil {
+					funcs = append(funcs, fn)
+				}
+			}
+		}
+	}
+	return funcs
+}
+
 // origins tells where the function values of a package come from.
 type origins struct {
 	// calls holds the direct calls of each function. A function that the
