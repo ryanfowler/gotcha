@@ -33,9 +33,7 @@ var Analyzer = &analysis.Analyzer{
 	ResultType: reflect.TypeFor[*Flow](),
 	Run: func(pass *analysis.Pass) (any, error) {
 		f := &Flow{pass: pass, known: make(map[*types.Func]*facts.TextFlow), decisions: make(map[*ssa.BasicBlock][]decision)}
-		if engine.IsStdlibPkg(pass.Pkg.Path()) {
-			// The search knows the important functions. The facts would say too much: strings.Replace returns the same text if the old
-			// and the new part are equal.
+		if engine.IsStdlibPkg(pass.Pkg.Path()) || f.isLibrary() && !slices.ContainsFunc(pass.Pkg.Imports(), func(pkg *types.Package) bool { return pkg.Path() == "net/http" }) {
 			return f, nil
 		}
 		funcs := slices.DeleteFunc(slices.Clone(pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs), func(fn *ssa.Function) bool {
@@ -75,6 +73,11 @@ func (f *Flow) of(fn *types.Func) *facts.TextFlow {
 	}
 	return nil
 }
+
+// isLibrary reports whether the package is not a part of the project. The analysis then has only the facts about texts of a request. A
+// function of a library that returns a text of its parameter possibly corrects it, as strings.Replace does, which returns the
+// same text if the old and the new part are equal.
+func (f *Flow) isLibrary() bool { return f.pass.Module != nil && f.pass.Module.Version != "" }
 
 // carriesText reports whether a function can give a text to its caller: in a result, or in a parameter such as v any.
 func carriesText(signature *types.Signature) bool {
@@ -168,8 +171,11 @@ func (f *Flow) filledBy(call *ssa.Call) (params []*ssa.Parameter) {
 // addResults adds the origins of the text at path in result, which ret returns, to fact. It reports whether one of them is new.
 func (f *Flow) addResults(fact *facts.TextFlow, ret *ssa.Return, i int, result ssa.Value, path Path) (changed bool) {
 	for _, origin := range f.OriginsOf(result, path, ret) {
-		from := facts.TextResult{Result: i, Path: string(path), Param: origin.Parameter()}
+		from := facts.TextResult{Result: i, Path: string(path), Param: origin.Parameter(), Whole: origin.IsWhole()}
 		if param, ok := origin.source.(*ssa.Parameter); ok && param.Parent() != ret.Parent() {
+			continue
+		}
+		if from.Param != NoParameter && f.isLibrary() {
 			continue
 		}
 		if from.Param != NoParameter {
@@ -178,7 +184,7 @@ func (f *Flow) addResults(fact *facts.TextFlow, ret *ssa.Return, i int, result s
 			from.At = inspect.ShortPosition(f.pass.Fset.Position(origin.Pos()))
 		}
 		if !slices.ContainsFunc(fact.Results, func(known facts.TextResult) bool {
-			return known.Result == from.Result && known.Path == from.Path && known.Param == from.Param && known.ParamPath == from.ParamPath
+			return known.Result == from.Result && known.Path == from.Path && known.Param == from.Param && known.ParamPath == from.ParamPath && known.Whole == from.Whole
 		}) && origin.IsFree() {
 			fact.Results = append(fact.Results, from)
 			changed = true

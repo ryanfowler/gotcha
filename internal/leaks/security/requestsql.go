@@ -24,8 +24,9 @@ const sqlRunners = "(*database/sql.DB) (*database/sql.Tx) (*database/sql.Conn) (
 var (
 	// getsSQL matches the methods that have a parameter with an SQL statement.
 	getsSQL = engine.NewFuncSet(map[string]string{sqlRunners: "*"})
-	// addsSQL matches the methods of gorm whose first argument is SQL.
-	addsSQL = engine.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "Where Or Not Raw Exec Order Having Joins"})
+	// addsSQL matches the methods of gorm whose first argument is a part of a statement, and runsSQL those for a full statement.
+	addsSQL = engine.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "Where Or Not Order Having Joins Select Group"})
+	runsSQL = engine.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "Raw Exec"})
 	// addsCondition matches the methods of gorm whose second argument is SQL.
 	addsCondition = engine.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "First Last Take Find Delete"})
 	// sqlBuilds matches the functions that build an SQL fragment from string arguments.
@@ -47,19 +48,21 @@ func (t *textUses) eachInSQL(flow *textflow.Flow, call *ssa.Call, visit func(ori
 	}
 	examine := func(v ssa.Value, path textflow.Path, place placedText) bool {
 		for _, origin := range flow.OriginsOf(v, path, call) {
+			place := place
+			place.whole = place.whole && origin.IsWhole()
 			if origin.IsFree() && !visit(origin, place) {
 				return false
 			}
 		}
 		return true
 	}
-	if statement := sqlOf(call, callee.FullName()); statement != nil {
-		examine(statement, "", placedText{at: inspect.ShortPosition(t.pass.Fset.Position(call.Pos()))})
+	if name := callee.FullName(); sqlOf(call, name) != nil {
+		examine(sqlOf(call, name), "", placedText{whole: !addsSQL.Has(name) && !addsCondition.Has(name), at: inspect.ShortPosition(t.pass.Fset.Position(call.Pos()))})
 		return
 	}
 	if fact := t.of(callee); fact != nil {
 		for _, use := range fact.Uses {
-			if arg := inspect.ArgumentOf(call, use.Param); use.Place == facts.InSQL && arg != nil && !examine(arg, textflow.Path(use.Path), placedText{at: use.At, inside: true}) {
+			if arg := inspect.ArgumentOf(call, use.Param); use.Place == facts.InSQL && arg != nil && !examine(arg, textflow.Path(use.Path), placedText{at: use.At, inside: true, whole: use.Whole}) {
 				return
 			}
 		}
@@ -77,8 +80,8 @@ func (t *textUses) addSQL(fn *ssa.Function) (found bool) {
 		if call, ok := instr.(*ssa.Call); ok {
 			t.eachInSQL(t.flow, call, func(origin textflow.Origin, place placedText) bool {
 				if param := origin.Parameter(); param != textflow.NoParameter {
-					if _, known := t.known[object].Find(param, string(origin.Path()), facts.InSQL); !known {
-						t.add(object, facts.TextUse{Param: param, Path: string(origin.Path()), Place: facts.InSQL, At: place.at})
+					if use, known := t.known[object].Find(param, string(origin.Path()), facts.InSQL); !known || use.Whole && !place.whole {
+						t.add(object, facts.TextUse{Param: param, Path: string(origin.Path()), Place: facts.InSQL, At: place.at, Whole: place.whole})
 						found = true
 					}
 				}
@@ -96,13 +99,14 @@ func (t *textUses) addSQL(fn *ssa.Function) (found bool) {
 //	db.Query("SELECT * FROM users WHERE name = '" + r.FormValue("name") + "'")
 //	store.Find(r.FormValue("name"))                                   // if Find puts its parameter into a statement
 //
-// The rule is silent if a condition on the way to the statement possibly examines the text.
+// The rule is silent if a condition on the way to the statement possibly examines the text. It is also silent if the text of the
+// client is the full statement, because an SQL console does this on purpose.
 func CheckRequestSQL(c *inspect.Checker) {
 	t := c.Pass.ResultOf[TextAnalyzer].(*textUses)
 	flow := t.flow.Fork()
 	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, _ string) {
 		t.eachInSQL(flow, call, func(origin textflow.Origin, place placedText) bool {
-			if origin.Parameter() != textflow.NoParameter || isForTests(c, fn, call.Pos()) {
+			if origin.Parameter() != textflow.NoParameter || place.whole || isForTests(c, fn, call.Pos()) {
 				return true
 			}
 			reportRequestSQL(c, fn, call, origin, place)
@@ -140,7 +144,7 @@ func joinsText(v ssa.Value) bool {
 func sqlOf(call *ssa.Call, name string) ssa.Value {
 	args := inspect.ArgsOf(&call.Call)
 	switch {
-	case addsSQL.Has(name) && len(args) > 1:
+	case (addsSQL.Has(name) || runsSQL.Has(name)) && len(args) > 1:
 		return args[1]
 	case addsCondition.Has(name) && len(args) > 2:
 		return args[2]

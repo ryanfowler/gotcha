@@ -83,12 +83,23 @@ func textKey(part string) bool { return part != "[]" && part != "key" && part !=
 // Path returns the place of the text in the source.
 func (o Origin) Path() Path { return o.path }
 
+// IsWhole reports whether no step adds other text, so that the client selects all of the text at the end of the way.
+func (o Origin) IsWhole() bool {
+	for step := o.steps; step != nil; step = step.next {
+		if step.joins {
+			return false
+		}
+	}
+	return true
+}
+
 // A step is an instruction that must run, or must not run, so that a text gets to the end of its way.
 type step struct {
 	instr ssa.Instruction
 	to    *ssa.BasicBlock // the next block, if instr is the end of a block and the way needs this block, or nil
 	avoid bool            // the way needs a run without instr after the step before it, because instr replaces the text
 	part  int             // the index of the element that instr selects from a list, or -1
+	joins bool            // the step possibly adds other text
 	next  *step
 }
 
@@ -256,6 +267,7 @@ func (s *search) follow(v ssa.Value, path Path, at ssa.Instruction, steps *step)
 		s.follow(x.X, path, at, steps)
 	case *ssa.BinOp:
 		if x.Op == token.ADD && path == "" {
+			steps.joins = true
 			s.follow(x.X, "", at, steps)
 			s.follow(x.Y, "", at, steps)
 		}
@@ -323,15 +335,18 @@ func (s *search) call(call *ssa.Call, result int, path Path, steps *step) {
 	case result == 0 && keepsText.HasFunc(callee):
 		s.follow(args[0], path, call, steps)
 	case joinsTexts.HasFunc(callee):
+		steps.joins = true
 		s.printed(call, inspect.ArgsOf(&call.Call), steps)
 	case splitsText.HasFunc(callee):
 		if path == elementPath {
 			s.follow(args[0], "", call, steps)
 		}
 	case engine.FuncIs(callee, "strings.Join"):
+		steps.joins = true
 		s.follow(args[0], elementPath, call, steps)
 		s.follow(args[1], "", call, steps)
 	case readsBuilt.HasFunc(callee):
+		steps.joins = true
 		s.follow(args[0], builtPath, call, steps)
 	case engine.FuncIs(callee, "(*net/http.Request).WithContext"):
 		s.follow(args[0], path, call, steps)
@@ -345,6 +360,7 @@ func (s *search) call(call *ssa.Call, result int, path Path, steps *step) {
 			if !ok || from.Result != result {
 				continue
 			}
+			steps := &step{instr: call, part: -1, joins: !from.Whole, next: steps}
 			if from.Param == facts.FromRequest {
 				if takesTextAt(resultType(callee, result), path) {
 					s.add(call, path, from.At, steps)

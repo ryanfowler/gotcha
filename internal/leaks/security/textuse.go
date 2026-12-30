@@ -77,6 +77,7 @@ type placedText struct {
 	source ssa.Value
 	at     string // the file and the line of the place
 	inside bool   // the callee puts the text there
+	whole  bool   // no other text is at the place; only eachInSQL knows this
 }
 
 // placed returns the texts of a request, or of the parameter of flow, that call puts at the place of sink. The code
@@ -103,7 +104,7 @@ func (t *textUses) placed(sink *textSink, flow requestFlow, call *ssa.Call) (tex
 	}
 	if place.inside || slices.ContainsFunc(sink.packages, func(path string) bool { return strings.HasPrefix(callee.Pkg().Path(), path) }) {
 		for _, source := range sink.inCall(t, flow, call, callee.FullName()) {
-			texts = append(texts, placedText{source, place.at, place.inside})
+			texts = append(texts, placedText{source: source, at: place.at, inside: place.inside})
 		}
 	}
 	if fact == nil || sink.inArgument == nil {
@@ -112,7 +113,7 @@ func (t *textUses) placed(sink *textSink, flow requestFlow, call *ssa.Call) (tex
 	for _, use := range fact.Uses {
 		if use.Place == sink.place && inspect.ArgumentOf(call, use.Param) != nil {
 			for _, source := range sink.inArgument(flow, call, use.Param) {
-				texts = append(texts, placedText{source, use.At, true})
+				texts = append(texts, placedText{source: source, at: use.At, inside: true})
 			}
 		}
 	}
@@ -310,11 +311,15 @@ func (t *textUses) addInterface(m implementedMethod) (found bool) {
 	return found
 }
 
+// add adds use to the fact for fn. It replaces a use of the same text at the same place.
 func (t *textUses) add(fn *types.Func, use facts.TextUse) {
 	if t.known[fn] == nil {
 		t.known[fn] = new(facts.TextUses)
 	}
-	t.known[fn].Uses = append(t.known[fn].Uses, use)
+	uses := slices.DeleteFunc(slices.Clone(t.known[fn].Uses), func(known facts.TextUse) bool {
+		return known.Param == use.Param && known.Path == use.Path && known.Place == use.Place
+	})
+	t.known[fn].Uses = append(uses, use)
 }
 
 // of returns the fact for fn, or nil. It is also nil for the functions in runsRemotely, which the sinks know.

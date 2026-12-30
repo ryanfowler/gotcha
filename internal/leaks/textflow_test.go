@@ -294,6 +294,12 @@ func filters(r *http.Request) (where string, err error) {
 	return where, nil
 }
 
+// BadRunPart gives a statement with a text of the client to a function that runs a full statement.
+func BadRunPart(w http.ResponseWriter, r *http.Request) {
+	runSQL("SELECT * FROM a WHERE n = " + r.FormValue("n")) // want "runSQL puts the text that FormValue gives into the statement"
+}
+func runSQL(sql string) { db.Query(sql) }
+
 // BadReply writes the text into the reply after the statement. This changes nothing for the statement.
 func BadReply(w http.ResponseWriter, r *http.Request) {
 	n := r.FormValue("n")
@@ -615,6 +621,13 @@ func GoodCleaned(w http.ResponseWriter, r *http.Request) {
 	}
 	db.Query("SELECT " + n)
 }
+// GoodConsole and GoodRun run the statement of the client on purpose.
+func GoodConsole(w http.ResponseWriter, r *http.Request) {
+	db.Query(strings.TrimSpace(r.FormValue("sql")))
+}
+func GoodRun(w http.ResponseWriter, r *http.Request) { runSQL(statement(r)) }
+func runSQL(sql string)                              { db.Query(sql) }
+func statement(r *http.Request) string               { return r.FormValue("sql") }
 func GoodShort(w http.ResponseWriter, r *http.Request) {
 	n := r.FormValue("n")
 	if len(n) != 1 {

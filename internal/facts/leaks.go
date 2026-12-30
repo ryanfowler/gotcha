@@ -228,6 +228,7 @@ type TextUse struct {
 	Path  string // the place of the text in the parameter, a textflow.Path
 	Place TextPlace
 	At    string // the package, the file, and the line, as in web/login.go:12
+	Whole bool   // the function adds no other text to it
 }
 
 func (*TextUses) AFact() {}
@@ -263,6 +264,7 @@ type TextResult struct {
 	Param     int // the index of the parameter, Receiver, or FromRequest
 	ParamPath string
 	At        string // the place that reads the request, as in web/login.go:12
+	Whole     bool   // the function adds no other text to it
 }
 
 func (*TextFlow) AFact() {}
