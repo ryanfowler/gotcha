@@ -82,8 +82,36 @@ func (f *failures) successOf(fn *ssa.Function) success {
 	return success{possible: true}
 }
 
+const maxFoundSuccess = 8 // stored answers of findSuccess for each key
+
+type successKey struct {
+	fn    *ssa.Function
+	depth int
+	exact bool
+}
+
+type foundSuccess struct {
+	asked    map[facts.FailureNeed]bool
+	succeeds bool
+}
+
 // findSuccess looks for a run of fn that surely gives no error, for a call in the view. allows tells which conditions the arguments fulfil.
 func (w *view) findSuccess(fn *ssa.Function, allows func(need facts.FailureNeed) bool) bool {
+	var key successKey
+	var asked map[facts.FailureNeed]bool
+	if w.f.isComplete() && len(w.refused) == 0 {
+		key = successKey{fn, w.depth, w.exact}
+		w.f.mu.Lock()
+		entries := w.f.found[key]
+		w.f.mu.Unlock()
+		for _, known := range entries {
+			if sameAnswers(known.asked, allows) {
+				return known.succeeds
+			}
+		}
+		asked = make(map[facts.FailureNeed]bool)
+		allows = recordAnswers(asked, allows)
+	}
 	inner := &view{f: w.f, fn: fn, depth: w.depth + 1, exact: w.exact && w.depth < maxExactDepth, allows: allows, refused: w.refused}
 	s := &runs{view: inner, fn: fn, succeeds: true}
 	if w.exact && w.f.conditionsOf(fn) != separate {
@@ -91,7 +119,18 @@ func (w *view) findSuccess(fn *ssa.Function, allows func(need facts.FailureNeed)
 		defer w.f.r.keepMemory(s.memory)
 	}
 	// Without an answer from the second search, the one from the first search counts.
-	return s.reach(Place{fn.Blocks[0], 0}, before{}, nil, true) || s.limited
+	succeeds := s.reach(Place{fn.Blocks[0], 0}, before{}, nil, true) || s.limited
+	if key.fn != nil {
+		w.f.mu.Lock()
+		if cur := w.f.found[key]; len(cur) < maxFoundSuccess {
+			if w.f.found == nil {
+				w.f.found = make(map[successKey][]foundSuccess)
+			}
+			w.f.found[key] = append(cur, foundSuccess{asked, succeeds})
+		}
+		w.f.mu.Unlock()
+	}
+	return succeeds
 }
 
 // givesNil reports whether ret can give no error, if the run gets to it by the step at and knows known at the start of the block.
@@ -950,7 +989,7 @@ func (w *view) functionDiffers(fn *ssa.Function, args []ssa.Value, tests []error
 		return w.fulfils(arg, q.need)
 	}
 	for _, known := range w.differences[fn] {
-		if known.depth == w.depth && known.exact == w.exact && slices.Equal(known.tests, tests) && known.isFor(ask) {
+		if known.depth == w.depth && known.exact == w.exact && slices.Equal(known.tests, tests) && sameAnswers(known.asked, ask) {
 			return known.differs
 		}
 	}
@@ -958,14 +997,7 @@ func (w *view) functionDiffers(fn *ssa.Function, args []ssa.Value, tests []error
 		w.differences = make(map[*ssa.Function][]difference)
 	}
 	found := difference{tests: tests, depth: w.depth, exact: w.exact, asked: make(map[argumentQuestion]bool)}
-	answer := func(q argumentQuestion) bool {
-		a, ok := found.asked[q]
-		if !ok {
-			a = ask(q)
-			found.asked[q] = a
-		}
-		return a
-	}
+	answer := recordAnswers(found.asked, ask)
 	inner := &runs{view: &view{
 		f: w.f, fn: fn, depth: w.depth + 1, exact: w.exact && w.depth < maxExactDepth, differences: w.differences,
 		allows: func(need facts.FailureNeed) bool { return answer(argumentQuestion{need: need}) },
@@ -998,14 +1030,26 @@ type argumentQuestion struct {
 	differs bool
 }
 
-// isFor reports whether ask gives the same answers as the arguments of the earlier search.
-func (d difference) isFor(ask func(argumentQuestion) bool) bool {
-	for q, a := range d.asked {
+// sameAnswers reports whether ask gives the same answers as those in asked.
+func sameAnswers[Q comparable](asked map[Q]bool, ask func(Q) bool) bool {
+	for q, a := range asked {
 		if ask(q) != a {
 			return false
 		}
 	}
 	return true
+}
+
+// recordAnswers returns a function that calls ask and keeps each answer in asked.
+func recordAnswers[Q comparable](asked map[Q]bool, ask func(Q) bool) func(Q) bool {
+	return func(q Q) bool {
+		a, ok := asked[q]
+		if !ok {
+			a = ask(q)
+			asked[q] = a
+		}
+		return a
+	}
 }
 
 // givesOnlyNamed reports whether each failure that the code of fn shows has an error with a name, which a test can find.
