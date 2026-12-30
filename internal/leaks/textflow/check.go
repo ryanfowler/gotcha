@@ -178,7 +178,7 @@ func (c *check) limits(cond ssa.Value, holds bool) bool {
 		case *ssa.Next, *ssa.TypeAssert:
 			return false
 		case *ssa.Lookup:
-			return c.depends(tuple.Index, "")
+			return c.dependsNew(tuple.Index)
 		case *ssa.Call:
 			if c.isStep(tuple) {
 				return false // the call gives the text only with this result

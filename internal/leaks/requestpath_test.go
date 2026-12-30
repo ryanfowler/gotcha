@@ -419,7 +419,38 @@ func GoodKnown(w http.ResponseWriter, r *http.Request, known []string) {
 		}
 	}
 }
-func find(id string) (string, error) { return id, nil }
+type node struct {
+	ID     int
+	Path   string
+	Online bool
+}
+
+var uploaded = map[string]node{}
+var nodes []*node
+
+func GoodUploaded(w http.ResponseWriter, r *http.Request) {
+	var b body
+	if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+		return
+	}
+	found, ok := uploaded[b.Name]
+	if !ok {
+		return
+	}
+	var online []*node
+	for _, n := range nodes {
+		if n.Online {
+			online = append(online, n)
+		}
+	}
+	if len(online) < 4 {
+		return
+	}
+	for _, n := range online[:4] {
+		os.ReadFile(filepath.Join(n.Path, fmt.Sprintf("part-%s-%d.bin", b.Name, n.ID)))
+	}
+	fmt.Fprintln(w, found.ID)
+}
 
 type users interface{ Find(id string) (*body, error) }
 

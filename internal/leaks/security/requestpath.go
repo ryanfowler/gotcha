@@ -28,35 +28,18 @@ var (
 		"net/http":                            "ServeFile",
 		"(*github.com/gin-gonic/gin.Context)": "File FileAttachment",
 	})
-	// keepsPath matches the functions that get a path or a name, but cannot refuse it.
-	keepsPath = engine.NewFuncSet(map[string]string{
-		"os":                                  "Stat Lstat",
-		"(net/http.Header)":                   "Set Add",
-		"(*github.com/gin-gonic/gin.Context)": "Header",
-		"errors":                              "New",
-	})
 	joinsPath = engine.NewFuncSet(map[string]string{"path path/filepath": "Join"})
 )
 
-// pathFlow follows a text of a request into the path of a file. It does not know most parameters of a route, because they
-// normally cannot contain a slash.
-var pathFlow = requestFlow{
-	gives: engine.NewFuncSet(map[string]string{
-		"(net/url.Values)":                    "Get",
-		"(*net/http.Request)":                 "FormValue PostFormValue",
-		"(*github.com/gin-gonic/gin.Context)": "Query PostForm DefaultQuery DefaultPostForm GetQuery GetPostForm",
-		"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)":                         "QueryParam FormValue",
-		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "Query FormValue",
-	}),
-	builds: engine.NewFuncSet(map[string]string{
-		"strings":            "TrimSpace ToLower ToUpper TrimPrefix TrimLeft",
-		"fmt":                "Sprintf",
-		"path path/filepath": "Join",
-	}),
-	uses: func(_ *ssa.Call, name string, _ ssa.Value) bool {
-		return opensRequestPath.Has(name) || servesRequestPath.Has(name) || keepsPath.Has(name)
-	},
-}
+// givesAnyText matches the functions that give a text of a request without the parameters of a route, which normally cannot contain
+// a slash.
+var givesAnyText = engine.NewFuncSet(map[string]string{
+	"(net/url.Values)":                    "Get",
+	"(*net/http.Request)":                 "FormValue PostFormValue",
+	"(*github.com/gin-gonic/gin.Context)": "Query PostForm DefaultQuery DefaultPostForm GetQuery GetPostForm",
+	"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)":                         "QueryParam FormValue",
+	"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "Query FormValue",
+})
 
 // CheckRequestPaths reports the paths that contain a folder and then a text of a request:
 //

@@ -151,7 +151,7 @@ func checkNeighbour(c *inspect.Checker, source ssa.Value, usual pathRun, lists m
 func givesPath(v ssa.Value) bool {
 	switch x := v.(type) {
 	case *ssa.Call:
-		return (pathFlow.gives.HasFunc(engine.CalleeOf(&x.Call)) || textflow.GivesPathPart(x)) && !followsSameText(x, inspect.CalleeName(x))
+		return (givesAnyText.HasFunc(engine.CalleeOf(&x.Call)) || textflow.GivesPathPart(x)) && !followsSameText(x, inspect.CalleeName(x))
 	case *ssa.UnOp:
 		if readsEntryField(x, "Name") {
 			return !engine.AnyInstr(x.Parent(), func(instr ssa.Instruction) bool {
