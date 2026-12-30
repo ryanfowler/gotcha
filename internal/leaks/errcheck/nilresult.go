@@ -120,36 +120,38 @@ func givesNilOrError(sig *types.Signature) bool {
 //		return nil, nil
 //	}
 func (n nilResults) reasonOf(outcomes *outcome.Results, fn *ssa.Function) facts.NilWithoutError {
-	for range 10 {
-		ret, ok := n.gives(fn)
-		if !ok {
-			break
-		}
-		if ret == nil {
-			var reason facts.NilWithoutError
-			n.pass.ImportObjectFact(engine.Declared(fn).Object().(*types.Func).Origin(), &reason)
-			return reason
-		}
-		if slices.ContainsFunc(ret.Results, changesLater) {
-			break
-		}
-		value, ok := engine.ReturnedValue(ret, 0).(*ssa.Extract)
-		if !ok && hasNoEntry(outcomes, ret) {
-			return facts.NilWithoutError{Sure: true, NoEntry: true}
-		}
-		if open, found := outcomes.WayTo(nil, ret, nil, nil); !found || open != nil {
-			break
-		}
-		if !ok {
-			return facts.NilWithoutError{Sure: outcomes.Fails(ret)}
-		}
-		call := &value.Tuple.(*ssa.Call).Call
-		if readsServer(call) {
-			return facts.NilWithoutError{Sure: true, NoEntry: true}
-		}
-		fn = call.StaticCallee()
+	return n.reasonWithin(outcomes, fn, 10)
+}
+
+// reasonWithin is reasonOf for a result that at most depth functions give to each other. It asks for the way to the return statement last,
+// because this search can be long.
+func (n nilResults) reasonWithin(outcomes *outcome.Results, fn *ssa.Function, depth int) (reason facts.NilWithoutError) {
+	ret, ok := n.gives(fn)
+	switch {
+	case !ok || depth == 0:
+		return reason
+	case ret == nil:
+		n.pass.ImportObjectFact(engine.Declared(fn).Object().(*types.Func).Origin(), &reason)
+		return reason
+	case slices.ContainsFunc(ret.Results, changesLater):
+		return reason
 	}
-	return facts.NilWithoutError{}
+	if value, ok := engine.ReturnedValue(ret, 0).(*ssa.Extract); !ok {
+		if hasNoEntry(outcomes, ret) {
+			return facts.NilWithoutError{Sure: true, NoEntry: true}
+		}
+		reason.Sure = outcomes.Fails(ret)
+	} else if call := &value.Tuple.(*ssa.Call).Call; readsServer(call) {
+		reason = facts.NilWithoutError{Sure: true, NoEntry: true}
+	} else {
+		reason = n.reasonWithin(outcomes, call.StaticCallee(), depth-1)
+	}
+	if reason.Sure {
+		if open, found := outcomes.WayTo(nil, ret, nil, nil); !found || open != nil {
+			return facts.NilWithoutError{}
+		}
+	}
+	return reason
 }
 
 // hasNoEntry reports whether a run surely gets to ret because a server answers that it does not have the value:
