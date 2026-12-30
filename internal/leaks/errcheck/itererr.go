@@ -342,7 +342,7 @@ func reportIteration(c *inspect.Checker, fn *ssa.Function, it iteration, end end
 	case end.step != nil:
 		f.Confirm(outcome.Doubt(c.Pass.Fset, end.step))
 	case use == used:
-		f.Confirm()
+		c.ConfirmAt(f, it.next)
 	case hidden == nil && open != nil:
 		f.Confirm(outcome.Doubt(c.Pass.Fset, open))
 	case use == forEffect && failingRows.HasFunc(engine.CalleeOf(&it.next.Call)):
@@ -358,19 +358,18 @@ var failingRows = engine.NewFuncSet(map[string]string{
 	"(github.com/jackc/pgx/v4.Rows) (github.com/jackc/pgx/v5.Rows)": "Next",
 })
 
-// hidesFailure returns a return statement without an error, if a run surely gets there after a failure of the iterator. use is the use of
+// hidesFailure returns a return statement that tells the caller nothing about an error, if a run surely gets there after a failure of the iterator. use is the use of
 // the values of the loop in this run. If possibly no run gets there, hidden is nil, and open is the step that can prevent this.
 // Both are nil if there is no such statement, or if the package of the iterator does not tell how it fails.
 func (it iteration) hidesFailure(c *inspect.Checker, fn *ssa.Function) (hidden *ssa.Return, use loopUse, open *outcome.Open) {
-	last := fn.Signature.Results().Len() - 1
-	if last < 0 || !inspect.IsError(fn.Signature.Results().At(last).Type()) || !it.readsBody && !failingRows.HasFunc(engine.CalleeOf(&it.next.Call)) {
+	if !it.readsBody && !failingRows.HasFunc(engine.CalleeOf(&it.next.Call)) {
 		return nil, unclearUse, nil
 	}
 	body := it.next.Block().Succs[0]
 	kept := it.keptErrors(fn)
 	for _, b := range fn.Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !ok || b == fn.Recover || !returnsNil(ret, last) {
+		if !ok || b == fn.Recover || !hidesError(ret) {
 			continue
 		}
 		step, found := c.Outcomes().WayPast(it.next, ret, nil, func(from, to *ssa.BasicBlock) bool { return from == it.next.Block() && to == body })

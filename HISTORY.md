@@ -1919,6 +1919,9 @@ The analysis changed in these ways:
 - `unchecked-iteration-error` can be `proven` if the function keeps the error of a later step in a variable, as in the mssql plugin of
   vault. It gives no proof if a deferred function can change the error result. For a scanner, the assumption tells what can stop it: a
   line of more than 64 KB, or the connection.
+- `unchecked-iteration-error` can also be `proven` for a function without an error result, such as `func (db *DB) Names() []string` or a
+  handler, if the values go to its result or to the client. The same is true for a function that puts the values into a map or a slice of its
+  caller, and then gives no error.
 - `unchecked-walk-error` can be `proven` for `filepath.Walk`: it gives no file information for a file that it cannot examine, so it is
   not important if the top directory exists. The rule ignores a function for `WalkDir` that returns for the top directory first, and a
   function that first returns the error of a read of the same file.
