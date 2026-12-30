@@ -140,7 +140,7 @@ func onlyEndsReads(v ssa.Value) bool {
 		call, ok := part.(*ssa.Call)
 		if ok && endsRead(call) {
 			ends = true
-		} else if _, basic := part.Type().Underlying().(*types.Basic); !basic {
+		} else if types.Implements(part.Type(), errorInterface) {
 			return false
 		}
 	}

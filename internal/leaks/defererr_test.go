@@ -18,6 +18,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"syscall"
 )
 
 func work() error { return nil }
@@ -93,6 +94,19 @@ func GoodReads(name string, resp *http.Response, files embed.FS) error {
 	defer func() {
 		if cerr := g.Close(); cerr != nil {
 			err = cerr
+		}
+	}()
+	return work()
+}
+
+func BadErrno(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := f.Close(); cerr != nil {
+			err = errors.Join(syscall.EIO, cerr) // want "assigns err after"
 		}
 	}()
 	return work()
