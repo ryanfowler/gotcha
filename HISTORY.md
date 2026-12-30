@@ -2528,6 +2528,15 @@ A search for correct programs with the same code gave the limits. These forms ge
 `stale-error-check` also proves a check after a call whose error the author ignores on purpose, such as `os.Remove`. The check then has no
 purpose, because it is never true.
 
+## Functions of other packages in a package variable
+
+The call graph has only the functions of one package. For `var now = time.Now`, gotcha thus did not know what a call of `now` runs, and thought
+that it possibly ends the program. And it did not see that a call of `var Exit = os.Exit` does this: a defect after the call was `proven`. gotcha
+now uses all functions that the package gives the variable. For an exported variable, a function of a different package can be missing.
+
+In the judged findings, 2 become `proven`, both real: the use of a nil result in go-bitbucket after a call of `oauth2.Token.Valid`. Small
+programs showed the wrong proofs. No judged finding had one.
+
 ## Builds for 32-bit platforms
 
 `atomic-align-32` could never give a proof, because its defect needs a 32-bit platform. Now gotcha asks if such a build exists. After the
