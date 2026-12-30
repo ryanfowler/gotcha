@@ -2458,6 +2458,33 @@ The limits:
 - One reader made the classes and the verdicts. There was no second review, and the bugs were not reproduced.
 - 11 bugs are not in the figures, because their packages need C libraries, generated code, or modules that are not available.
 
+## Builds for 32-bit platforms
+
+`atomic-align-32` could never give a proof, because its defect needs a 32-bit platform. Now gotcha asks if such a build exists. After the
+analysis, it loads the packages of these findings again for 386 and then for arm, without C code, and type-checks them with all that they
+import. For a package in a directory `internal`, it also needs one command of the run that uses the package and compiles.
+
+- gotcha computes the offset of the field again with the types and sizes of each build. If the offset is wrong in one of them, the finding is
+  `proven`, and it names the platform. If the offset is good in each build, the finding goes away: a file for only one architecture can declare
+  the struct in a different way.
+- If no build is possible, the finding also goes away. The usual reason is a constant in an imported package that is too large for `int`.
+- If gotcha cannot find the field in the build, as in an array or a local type, the finding stays `likely`.
+- If the load fails, or if the package needs C code, the finding stays `likely`. A load that fails does not change the exit status.
+- A system without a 32-bit port, such as macOS, uses the builds for Linux.
+- Known gap: the build is not a statement that somebody uses it. The readers judged 14 of the 34 findings `minor` for this reason. The user
+  decided that these are proofs too.
+- Known gap: if a struct has a different declaration for each architecture, only the first of several fields decides.
+- Known gap: a scan of a part of a module does not see all the commands that use a package in a directory `internal`.
+
+The 34 known findings of 14 projects had the assumption about the platform. 20 of them are now `proven`: 13 real and 7 minor ones. 12 go away:
+the 7 wrong ones and 5 minor ones, whose packages or commands cannot compile for 32 bits. 2 minor ones stay `likely`. The question about the
+commands removed one false proof: the package compiles, but the only server that uses it does not. A review of the first version found two wrong
+proofs in small test programs, before gotcha compared the offset. The numbers did not change with that comparison.
+
+In one project with 5 such findings, three scans need 28, 27, and 39 s without the second load, and 32, 36, and 38 s with it. The memory
+increases from about 880 to about 940 MB. Three packages of minio need 13.9 s and 1.68 GB, and 7.9 s and 0.32 GB without the second load. A
+project without such a finding has no second load.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this
@@ -2522,3 +2549,6 @@ section is in gotcha.
   44 such sends have such a receiver, and 3 of these are real deadlocks (vault). A rule for one package finds few of them, because the
   receiver is often in a different package. If gotcha follows channels in fields one day, the list of the receivers of each channel is the
   first step.
+- A method that needs an object, if no code makes an object of its type, as a function that no code calls (#594): no change in 5 of 5 known
+  wrong findings of 4 projects. A library can make objects of all types that it finds in a value, as `proto.Unmarshal` does, and with this
+  condition no object is surely missing.
