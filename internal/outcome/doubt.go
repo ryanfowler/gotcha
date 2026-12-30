@@ -20,6 +20,12 @@ func Doubt(fset *token.FileSet, open *Open) string {
 		p := fset.Position(open.Call.Pos())
 		return fmt.Sprintf("The call at %s:%d returns at this time, and does not end the program.", filepath.Base(p.Filename), p.Line)
 	}
+	if test, _, ok := nilTest(open.Branch); ok {
+		if call := callOf(valueAt(test.err)); call != nil && scansRow(&call.Call) {
+			p := fset.Position(call.Pos())
+			return fmt.Sprintf("The database can have a value that Scan at %s:%d cannot convert, such as NULL for a string.", filepath.Base(p.Filename), p.Line)
+		}
+	}
 	if value, holds := engine.PeelNot(open.Branch.Cond, open.Holds); isParameter(value) {
 		return fmt.Sprintf("The argument %s can be %t at this time.", value.Name(), holds)
 	}

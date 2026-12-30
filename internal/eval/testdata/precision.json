@@ -1342,8 +1342,8 @@
         "file": "examples/example1/main.go",
         "symbol": "main1",
         "code": "rows, err := db.Query(\"select 3*i from t order by i;\")",
-        "why": "If Scan fails, the function returns and does not close the result set. The connection stays in use.",
-        "proven": true
+        "why": "The example writes only numbers to the table, so Scan cannot fail, and the end of the loop closes the result set.",
+        "wrong": true
       }
     ]
   },
@@ -1969,16 +1969,16 @@
         "file": "physical/mssql/mssql.go",
         "symbol": "(*MSSQLBackend).List",
         "code": "rows, err := m.statements[\"list\"].Query(likePrefix)",
-        "why": "If Scan fails, the function returns and does not close the result set. The connection stays in use.",
-        "proven": true
+        "why": "The query selects only the primary key of the table that vault makes, and Scan converts it to a string. The key is never NULL, so Scan cannot fail, and the end of the loop closes the result set.",
+        "wrong": true
       },
       {
         "rule": "resource-leak",
         "file": "physical/mysql/mysql.go",
         "symbol": "(*MySQLBackend).List",
         "code": "rows, err := m.statements[\"list\"].Query(likePrefix)",
-        "why": "If Scan fails, the function returns and does not close the result set. The connection stays in use.",
-        "proven": true
+        "why": "The query selects only the primary key of the table that vault makes, and Scan converts it to a string. The key is never NULL, so Scan cannot fail, and the end of the loop closes the result set.",
+        "wrong": true
       },
       {
         "rule": "unlocked-access-outlier",
