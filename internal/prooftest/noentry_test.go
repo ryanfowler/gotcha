@@ -1,0 +1,146 @@
+package prooftest
+
+import (
+	"maps"
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/clitest"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// noEntryCases use the nil result for a value that a server does not have. The program does not control the server.
+var noEntryCases = []pathCase{
+	{name: "noentrystatus", rule: report.RuleNilResultUse, shows: "panic", code: `
+func demo() {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	defer server.Close()
+	text(server.URL)
+}
+
+func raw(address string) (io.ReadCloser, error) {
+	resp, err := http.Get(address)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusNoContent {
+		resp.Body.Close()
+		return nil, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, errors.New("wrong status")
+	}
+	return resp.Body, nil
+}
+
+func text(address string) (string, error) {
+	body, err := raw(address)
+	if err != nil {
+		return "", err
+	}
+	defer body.Close()
+	data, err := io.ReadAll(body)
+	return string(data), err
+}
+`},
+	// The code does not show that the server says that it has no value.
+	{name: "noentryother", rule: report.RuleNilResultUse, code: `
+func demo() {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "a") }))
+	defer server.Close()
+	if text(server.URL) != "a" {
+		panic("wrong text")
+	}
+}
+
+func raw(address string) (io.ReadCloser, error) {
+	resp, err := http.Get(address)
+	if err != nil {
+		return nil, err
+	}
+	if resp.ContentLength == 0 {
+		resp.Body.Close()
+		return nil, nil
+	}
+	return resp.Body, nil
+}
+
+func text(address string) string {
+	body, err := raw(address)
+	if err != nil {
+		panic(err)
+	}
+	defer body.Close()
+	data, _ := io.ReadAll(body)
+	return string(data)
+}
+`},
+}
+
+func TestNoEntries(t *testing.T) {
+	t.Parallel()
+	checkPaths(t, noEntryCases)
+}
+
+// TestNoVaultEntry checks a client that gives nil without an error for a path that the server does not have.
+func TestNoVaultEntry(t *testing.T) {
+	t.Parallel()
+	dir := clitest.WriteModule(t, map[string]string{
+		"go.mod":     "module example.com/demo\n\ngo 1.25\n\nrequire github.com/hashicorp/vault/api v1.23.0\n\nreplace github.com/hashicorp/vault/api => ./api\n",
+		"api/go.mod": "module github.com/hashicorp/vault/api\n\ngo 1.25\n",
+		"api/api.go": `package api
+
+import (
+	"encoding/json"
+	"net/http"
+)
+
+type Secret struct{ Data map[string]any }
+
+type Logical struct{ Address string }
+
+func (c *Logical) Read(path string) (*Secret, error) {
+	resp, err := http.Get(c.Address + path)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var s Secret
+	if json.NewDecoder(resp.Body).Decode(&s) != nil || s.Data == nil {
+		return nil, nil
+	}
+	return &s, nil
+}
+`,
+		"case.go": `package demo
+
+import "github.com/hashicorp/vault/api"
+
+func Team(c *api.Logical, id string) (any, error) {
+	s, err := c.Read("auth/github/map/teams/" + id)
+	if err != nil {
+		return nil, err
+	}
+	return s.Data["key"], nil
+}
+
+// Each server has this path.
+func Mounts(c *api.Logical) (any, error) {
+	s, err := c.Read("sys/mounts")
+	if err != nil {
+		return nil, err
+	}
+	return s.Data["secret/"], nil
+}
+`,
+	})
+	proven := make(map[string]bool)
+	for _, f := range clitest.JSONReportIn(t, dir, "--enable=leaks", ".").Findings {
+		if f.Rule == report.RuleNilResultUse {
+			proven[f.Symbol] = len(f.Assumptions) == 0
+		}
+	}
+	if want := map[string]bool{"Team": true, "Mounts": false}; !maps.Equal(proven, want) {
+		t.Errorf("the findings and their proofs are %v, want %v", proven, want)
+	}
+}

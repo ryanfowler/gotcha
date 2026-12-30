@@ -5,6 +5,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -39,7 +40,7 @@ import (
 var NilResultAnalyzer = &analysis.Analyzer{
 	Name:       "gotchanilresults",
 	Doc:        "finds the functions that can give a nil result without an error",
-	Requires:   []*analysis.Analyzer{engine.Analyzer},
+	Requires:   []*analysis.Analyzer{engine.Analyzer, outcome.Analyzer},
 	FactTypes:  []analysis.Fact{new(facts.NilWithoutError)},
 	ResultType: reflect.TypeFor[nilResults](),
 	Run: func(pass *analysis.Pass) (any, error) {
@@ -55,11 +56,15 @@ var NilResultAnalyzer = &analysis.Analyzer{
 				return false
 			}
 			n.known[fn] = ret
-			if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj {
-				pass.ExportObjectFact(obj, new(facts.NilWithoutError))
-			}
 			return true
 		})
+		outcomes := pass.ResultOf[outcome.Analyzer].(*outcome.Results)
+		for fn := range n.known {
+			if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj {
+				reason := n.reasonOf(outcomes, fn)
+				pass.ExportObjectFact(obj, &reason)
+			}
+		}
 		return n, nil
 	},
 }
@@ -107,24 +112,88 @@ func givesNilOrError(sig *types.Signature) bool {
 	return true
 }
 
-// surely reports whether ret, which gives nil without an error, runs because of a failure outside of the program. A caller
-// then cannot know that there is a value:
+// reasonOf tells why fn, a function for which gives is true, gives nil without an error. If the reason is a failure outside of the program, a
+// caller cannot know that there is a value:
 //
-//	if errors.Is(err, sql.ErrNoRows) {
+//	if err != nil {
+//		log.Print(err)
 //		return nil, nil
 //	}
-func (n nilResults) surely(outcomes *outcome.Results, ret *ssa.Return) bool {
-	for depth := 0; ret != nil && depth < 10; depth++ {
-		if open, found := outcomes.WayTo(nil, ret, nil, nil); !found || open != nil || slices.ContainsFunc(ret.Results, changesLater) {
-			return false
+func (n nilResults) reasonOf(outcomes *outcome.Results, fn *ssa.Function) facts.NilWithoutError {
+	for range 10 {
+		ret, ok := n.gives(fn)
+		if !ok {
+			break
+		}
+		if ret == nil {
+			var reason facts.NilWithoutError
+			n.pass.ImportObjectFact(engine.Declared(fn).Object().(*types.Func).Origin(), &reason)
+			return reason
+		}
+		if slices.ContainsFunc(ret.Results, changesLater) {
+			break
 		}
 		value, ok := engine.ReturnedValue(ret, 0).(*ssa.Extract)
-		if !ok {
-			return outcomes.Fails(ret)
+		if !ok && hasNoEntry(outcomes, ret) {
+			return facts.NilWithoutError{Sure: true, NoEntry: true}
 		}
-		ret, _ = n.gives(value.Tuple.(*ssa.Call).Call.StaticCallee())
+		if open, found := outcomes.WayTo(nil, ret, nil, nil); !found || open != nil {
+			break
+		}
+		if !ok {
+			return facts.NilWithoutError{Sure: outcomes.Fails(ret)}
+		}
+		call := &value.Tuple.(*ssa.Call).Call
+		if readsServer(call) {
+			return facts.NilWithoutError{Sure: true, NoEntry: true}
+		}
+		fn = call.StaticCallee()
 	}
-	return false
+	return facts.NilWithoutError{}
+}
+
+// hasNoEntry reports whether a run surely gets to ret because a server answers that it does not have the value:
+//
+//	if resp.StatusCode == http.StatusNotFound {
+//		return nil, nil
+//	}
+func hasNoEntry(outcomes *outcome.Results, ret *ssa.Return) bool {
+	return slices.ContainsFunc(ret.Parent().Blocks, func(b *ssa.BasicBlock) bool {
+		branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+		if !ok {
+			return false
+		}
+		for i, holds := range []bool{true, false} {
+			if !tellsNoEntry(branch, holds) {
+				continue
+			}
+			other := func(from, to *ssa.BasicBlock) bool { return from == b && to != b.Succs[i] }
+			before, isReached := outcomes.WayTo(nil, branch, nil, tellsNoEntry)
+			after, returns := outcomes.WayPast(branch, ret, nil, other)
+			return isReached && before == nil && returns && after == nil
+		}
+		return false
+	})
+}
+
+// looksUp has the methods of clients that give nil without an error if the server does not have the path.
+var looksUp = engine.NewFuncSet(map[string]string{
+	"(*github.com/hashicorp/vault/api.Logical)": "Read ReadWithContext ReadWithData ReadWithDataWithContext List ListWithContext",
+})
+
+// readsServer reports whether call is one of looksUp with a path that the program calculates. A constant path is possibly one that each
+// server has, such as "sys/mounts".
+func readsServer(call *ssa.CallCommon) bool {
+	return looksUp.HasSSAFunc(call.StaticCallee()) && !slices.ContainsFunc(call.Args, func(arg ssa.Value) bool {
+		_, isConst := inspect.StringConst(arg)
+		return isConst
+	})
+}
+
+// tellsNoEntry reports whether the branch has the result holds if a server answers that it does not have the value.
+func tellsNoEntry(branch *ssa.If, holds bool) bool {
+	fact, ok := inspect.FactOf(branch.Cond, holds)
+	return ok && fact.Holds && fact.IsStatus(http.StatusNoContent, http.StatusNotFound, http.StatusGone)
 }
 
 // changesLater reports whether result is a named result that other code can have, such as a closure or a function that gets its
@@ -346,7 +415,14 @@ func checkNilResult(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, nilRet
 		"the result of "+name+" can be nil without an error",
 		fmt.Sprintf("%s can give nil and no error, and this code then panics; examine if the result is nil, or let %s give an error", name, name),
 		append(evidence, report.Evidence{Pos: use, Label: "the code uses the value without a check", Kind: report.StepConflict}))
-	if f == nil || !c.Pass.ResultOf[NilResultAnalyzer].(nilResults).surely(c.Outcomes(), nilReturn) || possiblyExists(c, call, instr, maxCallers) {
+	if f == nil {
+		return
+	}
+	reason := facts.NilWithoutError{Sure: true, NoEntry: true}
+	if !readsServer(&call.Call) {
+		reason = c.Pass.ResultOf[NilResultAnalyzer].(nilResults).reasonOf(c.Outcomes(), call.Call.StaticCallee())
+	}
+	if !reason.Sure || !reason.NoEntry && possiblyExists(c, call, instr, maxCallers) {
 		return
 	}
 	again := func(other ssa.Instruction) bool { return other == call }
