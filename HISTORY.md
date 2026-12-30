@@ -2790,11 +2790,21 @@ In 212 projects, the rule has 4 new findings, all in one project. Each was read 
 gone. In 5 projects, the number of instructions of a default run changes by -1.4 % to +1.2 %.
 The memory is the same.
 
+Known gap: a function that selects its work by the type of a parameter, as in `switch f := filter.(type)`. The rule takes each branch for possible,
+also if the type of the argument excludes it. In one older project outside the 212, 2 of 14 findings are wrong for this reason.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this
 section is in gotcha.
 
+- The way of a text through functions, also of other packages, for `request-in-path`, as `request-in-sql` has it (423 lines with the check of the
+  next idea). In 212 projects, the rule then has 40 findings and not 8. None is wrong, but only 2 are real, and these show the defect on purpose.
+  In 30 of the others, the path has a constant end and the code only reads the file. 9 findings stay in a default run and not 7, without a new real
+  one. The development half of a benchmark has 5 known vulnerabilities with a path. 4 of these projects load, and it finds none of them.
+- A check in a function around the handler, as in `if !valid(r.PathValue("id")) { return }; next(w, r)` (100 lines). In 212 projects, it removes the
+  one wrong finding of `request-in-path`. But it knows only the name of the text, so a check of `id` for one group of routes also hides the real
+  problems of all other handlers of the package that read `id`.
 - Three more ways for a text in a field of a struct, for the rules about statements, paths, and commands. `a > b` for two texts is not a
   check. A method of an interface can get the text in a struct, and not only in a text parameter. The code can write to a field of a struct that a
   function returned. The first one is necessary for one known vulnerability, and the other two for a different one. In 212 projects, none of them has
