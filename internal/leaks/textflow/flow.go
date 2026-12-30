@@ -30,14 +30,18 @@ var Analyzer = &analysis.Analyzer{
 	Name:       "gotchatextflow",
 	Doc:        "finds the functions that return a text of a request or of a parameter",
 	Requires:   []*analysis.Analyzer{engine.Analyzer},
-	FactTypes:  []analysis.Fact{new(facts.TextFlow)},
+	FactTypes:  []analysis.Fact{new(facts.TextFlow), new(facts.FieldUses)},
 	ResultType: reflect.TypeFor[*Flow](),
 	Run: func(pass *analysis.Pass) (any, error) {
-		f := &Flow{pass: pass, known: make(map[*types.Func]*facts.TextFlow), decisions: make(map[*ssa.BasicBlock][]decision)}
+		f := &Flow{pass: pass, known: make(map[*types.Func]*facts.TextFlow), fields: make(map[*types.Func]*facts.FieldUses), decisions: make(map[*ssa.BasicBlock][]decision)}
 		if engine.IsStdlibPkg(pass.Pkg.Path()) || f.isLibrary() && !slices.ContainsFunc(pass.Pkg.Imports(), func(pkg *types.Package) bool { return pkg.Path() == "net/http" }) {
 			return f, nil
 		}
-		funcs := slices.DeleteFunc(slices.Clone(pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs), func(fn *ssa.Function) bool {
+		funcs := pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs
+		if !f.isLibrary() {
+			f.findFieldUses(funcs)
+		}
+		funcs = slices.DeleteFunc(slices.Clone(funcs), func(fn *ssa.Function) bool {
 			object, ok := fn.Object().(*types.Func)
 			return !ok || object.Pkg() != pass.Pkg || !carriesText(object.Signature())
 		})
@@ -52,13 +56,16 @@ var Analyzer = &analysis.Analyzer{
 // A Flow follows the texts in the functions of a package. It is the result of [Analyzer]. It is not safe for use by more than
 // one goroutine; see [Flow.Fork].
 type Flow struct {
-	pass      *analysis.Pass                  // of Analyzer, because it has the facts
-	known     map[*types.Func]*facts.TextFlow // the functions of this package
+	pass      *analysis.Pass                   // of Analyzer, because it has the facts
+	known     map[*types.Func]*facts.TextFlow  // the functions of this package
+	fields    map[*types.Func]*facts.FieldUses // the functions of this package that get a struct
 	decisions map[*ssa.BasicBlock][]decision
 }
 
 // Fork returns a flow with the same facts for a different goroutine.
-func (f *Flow) Fork() *Flow { return &Flow{f.pass, f.known, make(map[*ssa.BasicBlock][]decision)} }
+func (f *Flow) Fork() *Flow {
+	return &Flow{f.pass, f.known, f.fields, make(map[*ssa.BasicBlock][]decision)}
+}
 
 // of returns the fact for fn, or nil.
 func (f *Flow) of(fn *types.Func) *facts.TextFlow {

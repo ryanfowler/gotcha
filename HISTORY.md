@@ -2780,11 +2780,35 @@ Known gaps: a call through an interface that a different package implements, a s
 quotes the code removes, although the statement has no quotes around it. One known wrong form: `strings.Join(list[1:], ",")`, if only
 `list[0]` has the text, because the rule does not know which elements a part of a list has.
 
+### A function that examines other fields
+
+Before, `if input.Validate() != nil { return }` was a check of each field of `input`, although `Validate` possibly reads only one of them. A fact now
+tells which parts of a struct a function uses. The functions that it calls count too. A function uses the full struct if it gives it to code that is
+not known: a method of an interface, `reflect`, a validator that reads struct tags, or a variable of the package.
+
+In 212 projects, the rule has 4 new findings, all in one project. Each was read in the source, and all 4 are real: they have the same cause. No finding is
+gone. In 5 projects, the number of instructions of a default run changes by -1.4 % to +1.2 %.
+The memory is the same.
+
+Known gap: a function that selects its work by the type of a parameter, as in `switch f := filter.(type)`. The rule takes each branch for possible,
+also if the type of the argument excludes it. In one older project outside the 212, 2 of 14 findings are wrong for this reason.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this
 section is in gotcha.
 
+- The way of a text through functions, also of other packages, for `request-in-path`, as `request-in-sql` has it (423 lines with the check of the
+  next idea). In 212 projects, the rule then has 40 findings and not 8. None is wrong, but only 2 are real, and these show the defect on purpose.
+  In 30 of the others, the path has a constant end and the code only reads the file. 9 findings stay in a default run and not 7, without a new real
+  one. The development half of a benchmark has 5 known vulnerabilities with a path. 4 of these projects load, and it finds none of them.
+- A check in a function around the handler, as in `if !valid(r.PathValue("id")) { return }; next(w, r)` (100 lines). In 212 projects, it removes the
+  one wrong finding of `request-in-path`. But it knows only the name of the text, so a check of `id` for one group of routes also hides the real
+  problems of all other handlers of the package that read `id`.
+- Three more ways for a text in a field of a struct, for the rules about statements, paths, and commands. `a > b` for two texts is not a
+  check. A method of an interface can get the text in a struct, and not only in a text parameter. The code can write to a field of a struct that a
+  function returned. The first one is necessary for one known vulnerability, and the other two for a different one. In 212 projects, none of them has
+  a new finding, so they have no value outside the two cases for which they were made.
 - A doubt for a query of a table that no code creates. Two `proven` findings of go-spatial/geom read a table with a wrong name. But the
   exported function opens each file, and a file with this table shows both defects, so they are `minor` and not wrong. In the judged `proven`
   findings, at least 5 real ones read a table that no file of the project creates, and 22 have the creation in a file that is not Go.
