@@ -1933,6 +1933,8 @@ The analysis changed in these ways:
 - `lost-deferred-error` can be `proven` for a panic of a function that the caller supplies, if a nil error is the only thing that the
   caller gets. A lost failure has no proof if other code can have the object, or if the function already examined an earlier call of the
   same method. With the two rules above, 4 more findings in the corpus are `proven`, and all are real defects (vault, kubernetes, hugo).
+- `lost-deferred-error` ignores an error that only comes from the end of reads: `Close` of a file from `os.Open` or from an `fs.FS`, or of the
+  body of a response. The function already has the data. Of the 7 such findings in the last two tests, none was important, and 4 were wrong.
 - The lock sets know a lock that a deferred call takes, and the locks of functions that call each other. Before, a race or a deadlock
   could get a false proof if a request waits for its turn in such a function.
 - `http-body-leak` examines each value and each use of the client in a local variable, an unexported field, or an unexported package

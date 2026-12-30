@@ -163,7 +163,7 @@ func confirmPanic(c *inspect.Checker, f *claim.Finding, walk *ssa.Call) {
 			open = []string{"No deferred function stops the panic."}
 		}
 	}
-	f.Confirm(open...)
+	c.ConfirmAt(f, walk, open...)
 }
 
 // stopsPanic reports whether a deferred function of fn calls recover. known is false if the code of a deferred function is not known.
