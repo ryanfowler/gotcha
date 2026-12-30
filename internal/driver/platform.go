@@ -105,12 +105,12 @@ type platformBuild struct {
 // compiles, or if it has none.
 func buildsFor(ctx context.Context, platform, dir, tags string, commands map[string][]string, paths []string) map[string]platformBuild {
 	builds := make(map[string]platformBuild)
-	for _, path := range paths {
-		builds[path] = platformBuild{result: uncertain}
-	}
 	all := slices.Clone(paths)
 	for _, path := range paths {
 		all = append(all, commands[path]...)
+	}
+	for _, path := range all {
+		builds[path] = platformBuild{result: uncertain}
 	}
 	system, arch, _ := strings.Cut(platform, "/")
 	pkgs, err := packages.Load(&packages.Config{
