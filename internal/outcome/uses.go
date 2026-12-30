@@ -20,6 +20,7 @@ import (
 type packageUses struct {
 	pkg     *ssa.Package
 	stores  map[any][]*ssa.Store
+	users   map[any][]*ssa.Function  // that load the variable, or that select the field
 	puts    map[any][]*ssa.MapUpdate // of the map in the place
 	atomics map[any][]*ssa.Call      // the functions of sync/atomic that change the place
 	// given has the places whose address goes to a function of a different package that sets them, such as flag.BoolVar.
@@ -53,7 +54,7 @@ type packageUses struct {
 func (r *Results) uses() *packageUses {
 	r.usesOnce.Do(func() {
 		u := &packageUses{
-			pkg: r.prog.SSA.Pkg, stores: make(map[any][]*ssa.Store), puts: make(map[any][]*ssa.MapUpdate), atomics: make(map[any][]*ssa.Call),
+			pkg: r.prog.SSA.Pkg, stores: make(map[any][]*ssa.Store), users: make(map[any][]*ssa.Function), puts: make(map[any][]*ssa.MapUpdate), atomics: make(map[any][]*ssa.Call),
 			given: make(map[any]bool), bodies: make(map[any]bool), decoders: make(map[*ssa.Parameter]bool), decoded: make(map[*types.TypeName]bool), signatures: make(map[string]bool), methods: make(map[string]bool),
 			creators: make(map[*types.TypeName][]*ssa.Function), allocs: make(map[*types.TypeName][]*ssa.Alloc), parts: make(map[*types.TypeName]bool),
 			implementations: make(map[string][]*ssa.Function), makes: make(map[*ssa.Function]bool), early: make(map[*types.TypeName]map[*ssa.Function]bool), waits: make(map[*ssa.Function]bool),
@@ -113,6 +114,12 @@ func (u *packageUses) add(fn *ssa.Function, instr ssa.Instruction) {
 		if place := placeAt(x.Addr); place != nil {
 			u.stores[place] = append(u.stores[place], x)
 		}
+	case *ssa.UnOp:
+		u.addUser(loadedPlace(x), fn)
+	case *ssa.FieldAddr:
+		u.addUser(placeAt(x), fn)
+	case *ssa.Field:
+		u.addUser(fieldOfValue(x), fn)
 	case *ssa.MapUpdate:
 		if place := loadedPlace(x.Map); place != nil {
 			u.puts[place] = append(u.puts[place], x)
@@ -130,6 +137,13 @@ func (u *packageUses) add(fn *ssa.Function, instr ssa.Instruction) {
 		}
 	case ssa.CallInstruction:
 		u.addCall(x)
+	}
+}
+
+// addUser records that fn uses the place, which can be nil. add visits one function after the other.
+func (u *packageUses) addUser(place any, fn *ssa.Function) {
+	if known := u.users[place]; place != nil && (len(known) == 0 || known[len(known)-1] != fn) {
+		u.users[place] = append(known, fn)
 	}
 }
 
