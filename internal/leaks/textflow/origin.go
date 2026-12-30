@@ -271,7 +271,7 @@ func (s *search) follow(v ssa.Value, path Path, at ssa.Instruction, steps *step)
 	case *ssa.BinOp:
 		if x.Op == token.ADD && path == "" {
 			s.join(x.X, "", at, steps, false)
-			s.join(x.Y, "", at, steps, !endsWithScheme(x.X))
+			s.join(x.Y, "", at, steps, !startsURL(known(x.X)))
 		}
 	case *ssa.Extract:
 		s.result(x, path, at, steps)
@@ -285,21 +285,26 @@ func (s *search) join(v ssa.Value, path Path, at ssa.Instruction, steps *step, i
 	s.follow(v, path, at, &step{instr: steps.instr, to: steps.to, part: steps.part, joins: true, inner: inner, next: steps.next})
 }
 
-// endsWithScheme reports whether v is only a scheme, or ends with one, as in https://.
-func endsWithScheme(v ssa.Value) bool {
+// known returns the text of v, with a ? for each part that is not known.
+func known(v ssa.Value) string {
 	switch x := v.(type) {
 	case *ssa.BinOp:
-		return endsWithScheme(x.Y)
+		return known(x.X) + known(x.Y)
 	case *ssa.Phi: // only constants, because a loop can give a value to itself
-		return !slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool { return !inspect.IsConst(edge) || !endsWithScheme(edge) })
+		if !slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool { return !inspect.IsConst(edge) }) {
+			return known(slices.MaxFunc(x.Edges, func(a, b ssa.Value) int { return len(known(a)) - len(known(b)) }))
+		}
 	}
-	text, _ := inspect.StringConst(v)
-	return isScheme(text)
+	if text, ok := inspect.StringConst(v); ok {
+		return text
+	}
+	return "?"
 }
 
-func isScheme(text string) bool {
+// startsURL reports whether a host can follow text, a result of known: text is empty, or only a scheme such as https://.
+func startsURL(text string) bool {
 	scheme, ok := strings.CutSuffix(text, "://")
-	return ok && !strings.Contains(scheme, "/")
+	return text == "" || ok && scheme != "" && !strings.ContainsAny(strings.TrimSuffix(scheme, "?"), "/?")
 }
 
 // quotes has the characters that end a text in a different language. strings.Join(strings.Split(s, "'"), "”") corrects a text.
@@ -429,7 +434,15 @@ func (s *search) printed(at ssa.Instruction, args []ssa.Value, steps *step) {
 	}
 	format, _ := inspect.StringConst(args[0])
 	verbs := inspect.FormatVerbs(format)
+	before, end := "", 0 // the text before arg, and the end of its part in format
 	for i, arg := range args {
+		if i > 0 && i <= len(verbs) {
+			before, end = before+format[end:verbs[i-1].Start], verbs[i-1].End
+		}
+		inner := !startsURL(before) || strings.Contains(format, "%[")
+		if i > 0 || len(verbs) == 0 {
+			before += known(arg)
+		}
 		if i > 0 && i <= len(verbs) && (verbs[i-1].Letter == 'x' || verbs[i-1].Letter == 'X') || printsItself(arg.Type()) {
 			continue
 		}
@@ -439,11 +452,6 @@ func (s *search) printed(at ssa.Instruction, args []ssa.Value, steps *step) {
 				continue
 			}
 			path = elementPath
-		}
-		inner := i > 0
-		if inner && i <= len(verbs) {
-			before := format[:verbs[i-1].Start]
-			inner = before != "" && !isScheme(before)
 		}
 		s.join(arg, path, at, steps, inner)
 	}

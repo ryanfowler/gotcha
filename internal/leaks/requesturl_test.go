@@ -161,6 +161,32 @@ func Loop(r *http.Request, n int) {
 	http.Get(prefix + r.FormValue("host"))
 }
 
+func Schemes(r *http.Request, scheme string, secure bool) {
+	host := r.FormValue("host")
+	http.Get(scheme + "://" + host)              // want "the address contains the text"
+	http.Get(fmt.Sprintf("%s://%s", scheme, host)) // want "the address contains the text"
+	http.Get(fmt.Sprintf("%s%s", "https://", host)) // want "the address contains the text"
+	http.Get(fmt.Sprint("https://", host))       // want "the address contains the text"
+	name := "http"
+	if secure {
+		name = "https"
+	}
+	http.Get(name + "://" + host) // want "the address contains the text"
+	base := "https://example.com/?next=http"
+	http.Get(base + "://" + host)
+	http.Get(fmt.Sprintf("%s://%s", base, host))
+	http.Get(fmt.Sprintf("%[2]s://%[1]s", host, "https://example.com/api"))
+	http.Get(fmt.Sprint("https://example.com/", host))
+	http.Get(scheme + "https://" + host)
+}
+
+func Slash(r *http.Request) {
+	link := r.FormValue("link")
+	if strings.HasPrefix(link, "/") {
+		http.Get(link) // fails, because the address has no scheme
+	}
+}
+
 func OtherParts(r *http.Request, base string) {
 	text := r.FormValue("text")
 	http.Get("https://example.com/" + text)
