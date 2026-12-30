@@ -458,7 +458,7 @@ func open(names map[string]bool) {
 	}
 }
 `},
-	{name: "neverflagnone", rule: report.RuleResourceLeak, code: `
+	{name: "neverflagnone", code: `
 func demo() { open(".", false) }
 
 func open(name string, all bool) {
@@ -486,7 +486,7 @@ func open(name string, all bool) {
 	f.Stat()
 }
 `},
-	{name: "nevercallnone", rule: report.RuleResourceLeak, code: `
+	{name: "nevercallnone", code: `
 func demo() { run(".", false) }
 
 func run(name string, all bool) {
@@ -610,7 +610,7 @@ func Run(name string) {
 	}
 }
 `},
-	{name: "neveruseflagnone", rule: report.RuleUseAfterError, code: `
+	{name: "neveruseflagnone", code: `
 func demo() { run("5", false) }
 
 func run(name string, all bool) {
@@ -838,7 +838,7 @@ func inner(size int) {
 	}
 }
 `},
-	{name: "neveroncenone", rule: report.RuleSelfDeadlock, code: `
+	{name: "neveroncenone", code: `
 type cache struct {
 	once  sync.Once
 	reset bool
@@ -872,7 +872,7 @@ func (c *cache) open() {
 
 func (c *cache) fill() { c.once.Do(func() { c.n++ }) }
 `},
-	{name: "neveroncelocalnone", rule: report.RuleSelfDeadlock, code: `
+	{name: "neveroncelocalnone", code: `
 func demo() { fill(false) }
 
 func fill(again bool) {

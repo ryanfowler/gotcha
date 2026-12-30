@@ -118,7 +118,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 				waits:    pass.ResultOf[lockset.NoWaitAnalyzer].(*lockset.WaitResult),
 				outcomes: pass.ResultOf[outcome.Analyzer].(*outcome.Results),
 			}
-			return r.run(), nil
+			result := r.run()
+			result.Findings = outcome.WithRun(r.outcomes, result.Findings)
+			return result, nil
 		},
 	}
 	a.Flags.Init(a.Name, flag.ContinueOnError)

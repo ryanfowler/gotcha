@@ -356,7 +356,7 @@ type departure struct {
 
 // leavesWaiting looks for a departure of fn. stop and blocked tell what ends the wait. The result is nil if there is none.
 func leavesWaiting(c *inspect.Checker, fn *ssa.Function, start *ssa.Go, wait ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) *departure {
-	if needsCaller(fn, start, wait) {
+	if needsCaller(fn, start, wait) || !c.Outcomes().Runs(start) || !c.Outcomes().Runs(wait) {
 		return nil
 	}
 	signals, signalEdges := signalsWithout(fn, start, wait)
@@ -418,7 +418,7 @@ func (d *departure) addDoubts(c *inspect.Checker, f *claim.Finding) {
 		return
 	}
 	doubtReturn(c, f, d.step, d.wait)
-	doubts, _ := c.Outcomes().Together(d.wait)
+	doubts, _ := c.Outcomes().Together(d.wait) // leavesWaiting examined that a run gets to wait
 	for _, open := range d.open {
 		doubts = append(doubts, outcome.Doubt(c.Pass.Fset, open))
 	}
