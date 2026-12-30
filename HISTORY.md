@@ -2444,6 +2444,8 @@ findings to `outcome.WithRun`:
 
 - No run gets to the code: there is no finding. The conditions exclude each other, the package never gives one of them the necessary result,
   or all calls of the function are dead code. gotcha must know all the callers for the last reason.
+  Later, a constant of the build, as in `runtime.GOOS == "windows"`, is not a reason: a different build can have such a run. The finding is
+  `likely`, and its assumption names the condition.
 - Two conditions read one field or variable two times, and no value fulfills both: the finding is `likely`, and names the condition. Other
   code can change the field between the two reads, but gotcha does not show this change.
 

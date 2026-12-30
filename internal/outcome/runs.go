@@ -2,6 +2,7 @@ package outcome
 
 import (
 	"cmp"
+	"go/constant"
 	"go/token"
 	"slices"
 
@@ -67,6 +68,11 @@ func (r *Results) runTo(instr ssa.Instruction, through []*ssa.Function) (conflic
 			conflict = r.startAround(instr)
 		}
 	}
+	if !found {
+		if needed := r.otherBuild(instr); needed != nil {
+			return needed, true
+		}
+	}
 	if !found && r.hasOtherFiles() {
 		// The code for a different platform can call the function, or give the condition a different value.
 		engine.VisitConditions(instr, func(branch *ssa.If, holds bool) bool {
@@ -104,6 +110,64 @@ func (r *Results) runTo(instr ssa.Instruction, through []*ssa.Function) (conflic
 		}
 	}
 	return cmp.Or(conflict, before), runs
+}
+
+// otherBuild returns a condition that has the same result in each run of this build, if each way to instr needs the other result, or nil:
+//
+//	if runtime.GOOS == "windows" {
+//
+// The code is dead here, but a different platform, word size, or build tag, or a switch for tests can give the other result.
+func (r *Results) otherBuild(instr ssa.Instruction) (needed *Open) {
+	entry := instr.Parent().Blocks[0].Instrs[0]
+	never := func(ssa.Instruction) bool { return false }
+	if engine.Reaches(entry, instr, never, func(from, to *ssa.BasicBlock) bool {
+		branch, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If)
+		if !ok || from.Succs[0] == from.Succs[1] {
+			return false
+		}
+		value, known := r.inThisBuild(branch.Cond)
+		if !known || value == (to == from.Succs[0]) {
+			return false
+		}
+		if needed == nil && (to == instr.Block() || engine.Reaches(to.Instrs[0], instr, never, nil)) {
+			needed = &Open{Branch: branch, Holds: !value}
+		}
+		return true
+	}) {
+		return nil
+	}
+	return needed
+}
+
+// inThisBuild returns the result of cond if it is a constant, a comparison of two constants, a package variable that always has the same
+// value, or a call of a function that only returns such a value. A constant condition always has a value: ssa.NewConst makes the zero value of
+// a type parameter T ~bool false, not nil.
+func (r *Results) inThisBuild(cond ssa.Value) (value, known bool) {
+	cond, isTrue := engine.PeelNot(cond, true)
+	switch x := cond.(type) {
+	case *ssa.Const:
+		value, known = constant.BoolVal(x.Value), true
+	case *ssa.BinOp: // a case of switch runtime.GOOS
+		left, ok := x.X.(*ssa.Const)
+		right, both := x.Y.(*ssa.Const)
+		if ok && both && left.Value != nil && right.Value != nil {
+			value, known = constant.Compare(left.Value, x.Op, right.Value), true
+		}
+	case *ssa.UnOp:
+		if _, ok := x.X.(*ssa.Global); ok {
+			value, known = r.prog.Settled(x)
+		}
+	case *ssa.Call:
+		if fn := x.Call.StaticCallee(); fn != nil && len(fn.Blocks) == 1 {
+			if ret, ok := fn.Blocks[0].Instrs[len(fn.Blocks[0].Instrs)-1].(*ssa.Return); ok {
+				result, ok := ret.Results[0].(*ssa.Const)
+				if known = ok; ok {
+					value = constant.BoolVal(result.Value)
+				}
+			}
+		}
+	}
+	return value == isTrue, known
 }
 
 // runToPos is runTo for the code at pos. It knows no dead code if no instruction has this position.

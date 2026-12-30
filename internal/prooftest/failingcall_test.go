@@ -80,11 +80,12 @@ func check(name string) error {
 	return nil
 }
 `)),
-	noRun(afterCheck("failsbool", "", `"."`, `isSupported()`, `
+	// A different build can have a different result of isSupported, so the finding has an assumption.
+	afterCheck("failsbool", "", `"."`, `isSupported()`, `
 func isSupported() bool { return false }
 
 func check(string) error { return nil }
-`)),
+`),
 	afterCheck("failsvariable", "file", `"."`, `level == 0`, `
 var check = func(string) error { return errRefused }
 

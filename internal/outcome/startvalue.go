@@ -9,7 +9,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
-// maxLiterals is the number of function literals that one search examines.
+// maxLiterals is the number of function literals that one search examines. With more of them, a literal possibly assigns the variable.
 const maxLiterals = 16
 
 // startAt tells if load can get the value that a variable has before a function literal assigns it:
@@ -40,6 +40,9 @@ func startAt(load *ssa.UnOp, replaces func(v ssa.Value, b *ssa.BasicBlock) bool)
 		})
 	}
 	can := Possible
+	if len(literals) == maxLiterals {
+		can = Unclear // possibly, there are more of them
+	}
 	for _, literal := range literals {
 		if literal.Fn == load.Parent() {
 			continue

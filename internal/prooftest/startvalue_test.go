@@ -1,6 +1,7 @@
 package prooftest
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -98,6 +99,7 @@ var startValueCases = []pathCase{
 	if isOther {
 		func() { ok = true }()
 	}`, "isOther && !ok"),
+	startCase("startmany", "", "var found bool\n"+strings.Repeat("\tdefer func() { found = true }()\n", 16)+"\tfunc() { found = true }()", "!found"),
 	startCase("startreader", "", `var ok bool
 	show := func() bool {
 		if !ok {
