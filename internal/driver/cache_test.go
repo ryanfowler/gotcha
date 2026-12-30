@@ -116,34 +116,38 @@ func TestCachePruneSize(t *testing.T) {
 		write("src/"+strings.Repeat("aa", sha256.Size)+".json", maxCacheBytes, 100*time.Hour),
 		write("aa/"+tempPrefix+"1", maxCacheBytes, time.Hour),
 	}
-	// The age does not follow the order of the names.
-	oldest := write(entry("cc", ".facts"), unit, 50*time.Hour)
-	older := write(entry("aa", ".json"), unit, 40*time.Hour)
-	recent := []string{
-		write(entry("dd", ".json"), unit, 30*time.Hour),
-		write(entry("bb", ".facts"), unit, 20*time.Hour),
-	}
+	// The cache removes .types first, then .facts, then .json (oldest first in
+	// each group), regardless of names or whether another kind is older.
+	oldestTypes := write(entry("bb", ".types"), unit, 10*time.Hour)
+	oldestFacts := write(entry("cc", ".facts"), unit, 30*time.Hour)
+	olderJSON := write(entry("aa", ".json"), unit, 50*time.Hour)
+	newerJSON := write(entry("dd", ".json"), unit, 20*time.Hour)
 	expired := write(entry("ee", ".json"), maxCacheBytes, maxUnused+time.Hour)
 
 	// The expired file does not count, and the others are exactly at the limit.
 	c.prune(now)
 	check("at the limit", []string{expired}, false)
-	check("at the limit", slices.Concat(others, recent, []string{oldest, older}), true)
+	check("at the limit", slices.Concat(others, []string{oldestTypes, oldestFacts, olderJSON, newerJSON}), true)
 
 	// One more byte is too much. A run that stored nothing does not look again on
 	// the same day, but a run that stored a file does.
-	recent = append(recent, write(entry("ff", ".json"), 1, 0))
+	tiny := write(entry("ff", ".json"), 1, 0)
 	c.prune(now)
-	check("nothing stored", []string{oldest}, true)
+	check("nothing stored", []string{oldestTypes}, true)
 	c.stored.Store(true)
 	c.prune(now)
-	check("one byte too much", []string{oldest}, false)
-	check("one byte too much", slices.Concat(others, recent, []string{older}), true)
+	check("evicts .types before older .facts and .json", []string{oldestTypes}, false)
+	check("keeps .facts and .json", slices.Concat(others, []string{oldestFacts, olderJSON, newerJSON, tiny}), true)
 
-	recent = append(recent, write(entry("ab", ".json"), 2*unit-1, 0))
+	large := write(entry("ab", ".json"), 2*unit-1, 0)
 	c.prune(now)
-	check("a large file", []string{older}, false)
-	check("a large file", slices.Concat(others, recent), true)
+	check("evicts .facts before older .json", []string{oldestFacts}, false)
+	check("keeps older and newer .json", slices.Concat(others, []string{olderJSON, newerJSON, tiny, large}), true)
+
+	extra := write(entry("cd", ".json"), 1, 0)
+	c.prune(now)
+	check("evicts older .json before newer .json", []string{olderJSON}, false)
+	check("keeps newer .json", slices.Concat(others, []string{newerJSON, tiny, large, extra}), true)
 }
 
 func TestSchemaFingerprint(t *testing.T) {
