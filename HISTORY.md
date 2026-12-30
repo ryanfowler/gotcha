@@ -2455,6 +2455,8 @@ programs, each with a different hidden source, showed three groups: the result o
 code, or a comment `go:linkname` uses; and a variable with `go:embed`. gotcha now knows them. The other sources, such as `reflect`, `unsafe`,
 a syscall, `encoding/json`, and the flag `-X` of the linker, were already correct. 43 more programs change a variable through a pointer. gotcha
 did not see a store through a different pointer, such as `*p = 1` after `p = &x`. After an unsafe conversion, now each store can change it.
+Unsafe code can also go from the address of one field to the next field, for example in a helper function. If a package imports `unsafe`, and
+the address of a field goes to code that gotcha does not follow, all fields of this struct are thus unknown.
 
 Known limits:
 
@@ -2503,6 +2505,26 @@ The limits:
 - The list has only bugs that somebody corrected and named in the subject of a commit. 63 of the 118 corrections are from 2026.
 - One reader made the classes and the verdicts. There was no second review, and the bugs were not reproduced.
 - 11 bugs are not in the figures, because their packages need C libraries, generated code, or modules that are not available.
+
+## Defects that occur in each run that gets to them
+
+Four rules had no proof step: `lost-result`, `nil-error-return`, `reply-after-error`, and one form of `stale-error-check`. Their assumption was
+about the intention of the author. The assumption is not necessary if the code shows the intention, and if the effect is certain. Then only
+one question stays: does a run get to the place?
+
+The 350 projects of the two tests have 44 such `likely` findings. 14 are now `proven`: 8 real ones, 5 with a small effect, 1 for which the
+readers do not agree, and no wrong one. Of the 7 wrong findings, 6 stay `likely`. 1 goes away, because no run gets to its code.
+
+A search for correct programs with the same code gave the limits. These forms get no proof:
+
+- `nil-error-return` for `return nil, err` without a text. Nil can be the answer for "no data". A log of the failure is no sign: of two findings
+  that log it, one is real and one is wrong. The text of a call such as `errors.Wrap(err, "read")` shows that the author wants to report a
+  failure, but only if the function also finds a failure there.
+- `lost-result` for `append`, which can write to memory that other code reads, and for a call that gets a function, such as `strings.Map`.
+- `reply-after-error` if the second reply only adds text. This can be the last line of each response.
+
+`stale-error-check` also proves a check after a call whose error the author ignores on purpose, such as `os.Remove`. The check then has no
+purpose, because it is never true.
 
 ## Builds for 32-bit platforms
 
