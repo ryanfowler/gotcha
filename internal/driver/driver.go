@@ -94,7 +94,7 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 			files[name] = pkg.PkgPath
 		}
 	}
-	s.SetFiles(ctx, sourceRoot(l.all, o.Dir), files, modules)
+	s.SetFiles(sourceRoot(l.all, o.Dir), files, modules)
 
 	r := &run{} // without packages
 	if len(l.good) > 0 {
