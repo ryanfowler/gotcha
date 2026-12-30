@@ -42,6 +42,11 @@ type textRun struct {
 	// folder is the text that the run uses for an unknown text before the given text, as in filepath.Join(dir, name). If it
 	// is empty, the full text is derived.
 	folder string
+	// joined gets the first part of each path that the run makes from the given text: a value, and its text or unknown. It can
+	// be nil.
+	joined func(first ssa.Value, text any)
+	// base is a value that has the text folder, or nil.
+	base ssa.Value
 
 	start   ssa.Instruction // see from
 	started bool
@@ -91,7 +96,70 @@ type functionRun struct {
 func (r *textRun) from(start ssa.Instruction) {
 	r.start, r.started = start, false
 	f := functionRun{r, 0, func(any) {}, make(map[*ssa.BasicBlock][]environment)}
-	f.block(start.Block(), slices.Index(start.Block().Instrs, start), make(environment))
+	env := make(environment)
+	if r.base != nil {
+		r.beforeStart(env)
+	}
+	f.block(start.Block(), slices.Index(start.Block().Instrs, start), env)
+}
+
+// beforeStart calculates the texts that depend only on the base and that the function makes in each run before the start, such
+// as filepath.Clean(dir) + "/".
+func (r *textRun) beforeStart(env environment) {
+	env.set(r.base, plain{r.folder})
+	for _, b := range r.start.Parent().DomPreorder() {
+		if !b.Dominates(r.start.Block()) {
+			continue
+		}
+		for _, instr := range b.Instrs {
+			v, ok := instr.(ssa.Value)
+			if instr == r.start {
+				return
+			}
+			if !ok {
+				continue
+			}
+			if r.isBase(v) {
+				env.set(v, plain{r.folder})
+			} else if result, ok := r.constantResult(v, env); ok {
+				env.set(v, result)
+			} else if _, ok := v.(*ssa.Call); !ok {
+				if result, ok := env.calculate(v); ok && result != any(derived{}) {
+					env.set(v, plainValue(result))
+				}
+			}
+		}
+	}
+}
+
+// isBase reports whether v is the base, or a different read of the variable or the field that has it.
+func (r *textRun) isBase(v ssa.Value) bool {
+	if v == r.base {
+		return true
+	}
+	base, ok := r.base.(*ssa.UnOp)
+	load, isLoad := v.(*ssa.UnOp)
+	return ok && isLoad && base.Op == token.MUL && load.Op == token.MUL && inspect.SameStorage(base.X, load.X)
+}
+
+// constantResult returns the result of a call of a function of textFuncs whose arguments do not depend on the given text.
+func (r *textRun) constantResult(v ssa.Value, env environment) (result any, ok bool) {
+	call, ok := v.(*ssa.Call)
+	if !ok || env.dependent(call.Call.Args...) {
+		return nil, false
+	}
+	callee := engine.CalleeOf(&call.Call)
+	if callee == nil || textFuncs[callee.FullName()] == nil {
+		return nil, false
+	}
+	args := make([]any, len(call.Call.Args))
+	for i, arg := range call.Call.Args {
+		if args[i] = env.value(arg); args[i] == any(unknown{}) {
+			return nil, false
+		}
+	}
+	result = callTextFunc(textFuncs[callee.FullName()], args)
+	return plain{result}, result != any(derived{})
 }
 
 // call runs fn and returns the possible results without duplicates. A result is derived if the code possibly examines the
@@ -104,6 +172,9 @@ func (r *textRun) call(fn *ssa.Function, args []any, depth int) (results []any) 
 	for i, param := range fn.Params {
 		if i < len(args) {
 			env.set(param, args[i])
+		}
+		if param == r.base {
+			env.set(param, plain{r.folder})
 		}
 	}
 	f := functionRun{r, depth, func(result any) {
@@ -177,6 +248,9 @@ func (f functionRun) block(b *ssa.BasicBlock, start int, env environment) {
 		case *ssa.Call:
 			results := f.result(x, env, f.depth)
 			env.forgetArguments(x)
+			if x == f.base {
+				results = []any{plain{f.folder}}
+			}
 			if len(results) == 0 {
 				return // the callee does not return
 			}
@@ -187,6 +261,10 @@ func (f functionRun) block(b *ssa.BasicBlock, start int, env environment) {
 			}
 			env.set(x, results[0])
 		case ssa.Value:
+			if f.base != nil && f.isBase(x) {
+				env.set(x, plain{f.folder})
+				continue
+			}
 			if list := f.listOf(x); list != nil {
 				env.set(x, plain{list})
 				continue
@@ -343,6 +421,9 @@ func (r *textRun) result(call *ssa.Call, env environment, depth int) []any {
 	if text, ok := r.joinedText(call, env); ok {
 		return []any{text}
 	}
+	if result, ok := r.constantResult(call, env); ok {
+		return []any{result}
+	}
 	result := env.combine(append([]ssa.Value{call.Call.Value}, call.Call.Args...)...)
 	if result == (unknown{}) && ssa.Instruction(call) != r.start {
 		return []any{result}
@@ -424,6 +505,9 @@ func (r *textRun) join(elements []ssa.Value, env environment, together func([]st
 		return nil, false
 	}
 	texts := make([]string, len(elements))
+	if r.joined != nil && !env.dependent(elements[0]) {
+		r.joined(elements[0], env.value(elements[0]))
+	}
 	for i, element := range elements {
 		switch value := env.value(element).(type) {
 		case string:

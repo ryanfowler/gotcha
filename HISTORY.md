@@ -1609,6 +1609,9 @@ standard, such as the header `Authorization`:
   `a/../../etc/passwd`. gotcha runs the code with some paths, as for a redirect. In the same 809 projects, it has 17
   findings in 15 projects, and all are correct. But about ten of these projects contain the defect on purpose, as a task
   for security training, and two others use the same code. This is not sufficient evidence for a default rule.
+  The rule also finds `strings.HasPrefix(filepath.Join(dir, name), dir)`, which accepts `../data-evil/file` for the folder
+  `data`. In 288 projects, 66 compare a path with a folder and 61 of these could be loaded. There is one such finding, and
+  it is correct. Most other projects refuse `..` first, or the path does not come from a request or from an archive.
 - `weak-host-check`: a server fetches an address of a request after a check of its host that a different host can pass, as
   in `strings.Contains(link, "youtube.com")` or `strings.HasSuffix(host, "doubanio.com")`. gotcha runs the check with some
   addresses, as for a redirect. In 419 projects of code searches, it has 6 findings in 6 projects, and all are correct.
