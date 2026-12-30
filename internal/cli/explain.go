@@ -48,7 +48,7 @@ func explain(args []string, stdout, stderr io.Writer) int {
 			}
 			fmt.Fprintf(stdout, "%s\n", paint.Paint(tty.Bold, strings.ToUpper(mod[:1])+mod[1:]+":"))
 			for _, rule := range report.RulesOf(mod) {
-				mark := map[report.Selection]string{report.OnRequest: "(opt-in)", report.IfSupported: "(if supported)"}[rule.Selection]
+				mark := map[report.Selection]string{report.OnRequest: "(opt-in)", report.IfSupported: "(if supported)", report.IfProven: "(if proven)"}[rule.Selection]
 				summary := strings.TrimSpace(rule.Summary + " " + mark)
 				lines := []string{summary}
 				if wrapTTY {
@@ -107,6 +107,10 @@ func explain(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "  Run it:       gotcha --enable=%s,%s ./...\n", rule.Module, rule.ID)
 	case report.IfSupported:
 		paragraph(fmt.Sprintf("Runs by default with the %s module, reporting only findings backed by whole-program evidence. Naming it explicitly reports all findings.", rule.Module))
+		fmt.Fprintf(stdout, "  Report all:   gotcha --enable=%s,%s ./...\n", rule.Module, rule.ID)
+		fmt.Fprintf(stdout, "  Turn it off:  gotcha --disable=%s ./...\n", rule.ID)
+	case report.IfProven:
+		paragraph(fmt.Sprintf("Runs by default with the %s module, reporting only proven findings. Naming it explicitly reports all findings.", rule.Module))
 		fmt.Fprintf(stdout, "  Report all:   gotcha --enable=%s,%s ./...\n", rule.Module, rule.ID)
 		fmt.Fprintf(stdout, "  Turn it off:  gotcha --disable=%s ./...\n", rule.ID)
 	default:

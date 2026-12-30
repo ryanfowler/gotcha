@@ -133,6 +133,7 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 	if ctx.Err() != nil {
 		return nil, nil, context.Cause(ctx)
 	}
+	s.HideUnproven(settled)
 	matrices := res.matrices
 	unsupported := 0
 	if !o.Unsupported {

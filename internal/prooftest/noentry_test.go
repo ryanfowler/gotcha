@@ -477,7 +477,7 @@ func Mounts(c *api.Logical) (any, error) {
 `,
 	})
 	proven := make(map[string]bool)
-	for _, f := range clitest.JSONReportIn(t, dir, "--enable=leaks", ".").Findings {
+	for _, f := range clitest.JSONReportIn(t, dir, "--enable=leaks,nil-result-use", ".").Findings {
 		if f.Rule == report.RuleNilResultUse {
 			proven[f.Symbol] = len(f.Assumptions) == 0
 		}
