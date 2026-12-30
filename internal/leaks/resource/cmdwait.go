@@ -122,15 +122,15 @@ func checkPipeRead(c *inspect.Checker, fn *ssa.Function, p outputPipe) bool {
 					if other != nil && wait == other.call {
 						after = other.start
 					}
-					if f != nil && p.drainedBy(&x.Call, 0) && c.Follows(x, after, func(instr ssa.Instruction) bool { return meets(instr, &x.Call) }, nil) {
-						f.Confirm()
+					if f != nil && p.drainedBy(&x.Call, 0) {
+						c.ConfirmWay(f, x, after, func(instr ssa.Instruction) bool { return meets(instr, &x.Call) }, nil)
 					}
 					return true
 				}
 			case *ssa.Call:
 				if other != nil && engine.MayPrecede(other.start, x, p.made) && p.readsAll(x) {
-					if f := reportPipeRead(c, fn, p, other.call, x); f != nil && c.Follows(other.start, x, func(instr ssa.Instruction) bool { return meets(instr, &other.start.Call) }, nil) {
-						f.Confirm()
+					if f := reportPipeRead(c, fn, p, other.call, x); f != nil {
+						c.ConfirmWay(f, other.start, x, func(instr ssa.Instruction) bool { return meets(instr, &other.start.Call) }, nil)
 					}
 					return true
 				}
@@ -273,15 +273,15 @@ func (p *outputPipe) readsAll(call *ssa.Call) bool {
 	case "io.ReadAll", "io/ioutil.ReadAll":
 		return p.values[call.Call.Args[0]] && isRead(inspect.Acquired(call).Value)
 	case "(*bufio.Scanner).Scan":
-		return p.values[call.Call.Args[0]] && isOnlyExit(call.Block()) && slices.ContainsFunc(*call.Call.Args[0].Referrers(), givesLine)
+		return p.values[call.Call.Args[0]] && isOnlyExit(call.Block()) && engine.AnyInstr(call.Parent(), p.givesLine)
 	}
 	return false
 }
 
-// givesLine reports whether instr gets the line of a bufio.Scanner.
-func givesLine(instr ssa.Instruction) bool {
+// givesLine reports whether instr gets the line of a scanner that reads the pipe.
+func (p *outputPipe) givesLine(instr ssa.Instruction) bool {
 	call, ok := instr.(*ssa.Call)
-	return ok && engine.FuncIs(engine.CalleeOf(&call.Call), "(*bufio.Scanner).Text", "(*bufio.Scanner).Bytes")
+	return ok && engine.FuncIs(engine.CalleeOf(&call.Call), "(*bufio.Scanner).Text", "(*bufio.Scanner).Bytes") && p.values[call.Call.Args[0]]
 }
 
 // isOnlyExit reports whether b is in a loop, and the innermost loop with b ends only in b.

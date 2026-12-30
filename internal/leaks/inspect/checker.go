@@ -16,6 +16,7 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -186,6 +187,18 @@ func (c *Checker) ConfirmAt(f *claim.Finding, at ssa.Instruction, open ...string
 	}
 	if isReached {
 		f.Confirm(open...)
+	}
+}
+
+// ConfirmWay is ConfirmAt for a defect that needs a run from the instruction first to the instruction second. The run executes no instruction for
+// which stop is true, and takes no step for which blocked is true. blocked can be nil.
+func (c *Checker) ConfirmWay(f *claim.Finding, first, second ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) {
+	switch open, found := c.Outcomes().WayPast(first, second, stop, blocked); {
+	case !found:
+	case open != nil:
+		c.ConfirmAt(f, first, outcome.Doubt(c.Pass.Fset, open))
+	default:
+		c.ConfirmAt(f, first)
 	}
 }
 

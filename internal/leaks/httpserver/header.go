@@ -78,8 +78,8 @@ func CheckLateHeaders(c *inspect.Checker) {
 			if i >= 0 {
 				// A writer of the program can keep the header and the body in a buffer. The writer that net/http gives does not do this.
 				f := reportLateHeader(c, fn, r, changes[i])
-				if to, ok := r.to.(*ssa.Parameter); f != nil && ok && c.GivesOutside(to) && c.Follows(r.at, changes[i].at, inspect.Never, nil) {
-					f.Confirm()
+				if to, ok := r.to.(*ssa.Parameter); f != nil && ok && c.GivesOutside(to) {
+					c.ConfirmWay(f, r.at, changes[i].at, inspect.Never, nil)
 				}
 				break // the other findings of the function have the same cause
 			}

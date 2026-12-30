@@ -71,17 +71,17 @@ func CheckDrained(c *inspect.Checker) {
 					engine.Reaches(first.call, again.call, first.stream.isNewAt, first.fails)
 			})
 			if i >= 0 {
-				if f := reportDrained(c, fn, reads[i], again); f != nil && reads[i].surelyEnds(c, again) {
-					f.Confirm()
+				if f := reportDrained(c, fn, reads[i], again); f != nil && reads[i].surelyEnds(c) {
+					c.ConfirmWay(f, reads[i].call, again.call, reads[i].stream.isNewAt, reads[i].fails)
 				}
 			}
 		}
 	}
 }
 
-// surelyEnds reports whether a run surely reads the stream to its end, and then runs again. The code must show where the stream comes from:
+// surelyEnds reports whether the call surely reads the stream to its end, if it succeeds. The code must show where the stream comes from:
 // other code can make a body that starts again after its end.
-func (r streamRead) surelyEnds(c *inspect.Checker, again streamRead) bool {
+func (r streamRead) surelyEnds(c *inspect.Checker) bool {
 	switch r.call.Call.StaticCallee().Name() {
 	case "ReadAll", "ReadFrom", "GetRawData":
 	default:
@@ -102,7 +102,7 @@ func (r streamRead) surelyEnds(c *inspect.Checker, again streamRead) bool {
 			return false
 		}
 	}
-	return c.Follows(r.call, again.call, r.stream.isNewAt, r.fails)
+	return true
 }
 
 // recreatedDecoder reports whether first and again use the same decoder-creating call inside a loop,

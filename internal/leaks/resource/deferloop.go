@@ -137,8 +137,8 @@ func CheckDeferInLoops(c *inspect.Checker) {
 						c.At(d.Pos()), c.At(li.bodyStart)),
 					evidence)
 				// The number of rows or lines has no limit. The next one can get to the statement in the same way.
-				if f != nil && li.requireCondCall && c.Follows(d, hdr.Instrs[0], inspect.Never, blocked) {
-					f.Confirm()
+				if f != nil && li.requireCondCall {
+					c.ConfirmWay(f, d, hdr.Instrs[0], inspect.Never, blocked)
 				}
 			}
 		}
