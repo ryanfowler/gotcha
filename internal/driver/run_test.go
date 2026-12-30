@@ -825,3 +825,33 @@ func TestPanicInCompleteProgram(t *testing.T) {
 		t.Errorf("err = %v, want an internal error", err)
 	}
 }
+
+// TestProgressStages checks that Run reports the stages after the analysis of the packages, and reports a 32-bit build check only when one runs.
+func TestProgressStages(t *testing.T) {
+	testModule(t, map[string]string{
+		"clean/a.go": "package clean\n\nfunc F() int { return 1 }\n",
+		"align/a.go": "package align\n\nimport \"sync/atomic\"\n\ntype Counter struct {\n\tid int32\n\tn  int64\n}\n\nfunc (c *Counter) Add() { atomic.AddInt64(&c.n, 1) }\n",
+	})
+	s := testSuite(t, report.RuleAtomicAlign32)
+	runStages := func(pattern string) []string {
+		t.Helper()
+		var stages []string
+		_, broken, err := Run(t.Context(), s, []string{pattern}, Options{
+			Jobs:     2,
+			Progress: hooks{stage: func(name string) { stages = append(stages, name) }},
+		})
+		if err != nil || broken != nil {
+			t.Fatalf("%s: err = %v, broken = %v", pattern, err, broken)
+		}
+		return stages
+	}
+
+	wantClean := []string{"loading packages", "analyzing packages", "settling findings"}
+	if got := runStages("./clean"); !slices.Equal(got, wantClean) {
+		t.Errorf("clean stages = %v, want %v", got, wantClean)
+	}
+	wantAlign := append(wantClean, "checking "+platforms32()[0]+" build")
+	if got := runStages("./align"); !slices.Equal(got, wantAlign) {
+		t.Errorf("align stages = %v, want %v", got, wantAlign)
+	}
+}

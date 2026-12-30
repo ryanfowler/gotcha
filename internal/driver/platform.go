@@ -40,7 +40,7 @@ func platforms32() []string {
 // platform, and the types of this build also give the field an offset that is not a multiple of 8. It is wrong if this is so for no
 // platform: the package does not compile, or the field is aligned. To see this, decide32 loads the packages of these findings again, with
 // the commands of analyzed that use them. It does nothing without such a finding, and a load that fails changes no finding.
-func decide32(ctx context.Context, dir, tags string, analyzed []*packages.Package, findings []report.Finding) []report.Finding {
+func decide32(ctx context.Context, dir, tags string, analyzed []*packages.Package, findings []report.Finding, progress Progress) []report.Finding {
 	commands := make(map[string][]string)
 	wrong := make([]bool, len(findings)) // no platform until now has the defect
 	for i, platform := range platforms32() {
@@ -56,6 +56,7 @@ func decide32(ctx context.Context, dir, tags string, analyzed []*packages.Packag
 		if len(open) == 0 {
 			break
 		}
+		progress.Stage("checking " + platform + " build")
 		builds := buildsFor(ctx, platform, dir, tags, commands, slices.Sorted(maps.Keys(open)))
 		for path, indexes := range open {
 			for _, j := range indexes {
