@@ -78,10 +78,11 @@ type Program struct {
 	// values holds the functions that the program uses as values.
 	values     map[string]bool
 	dynamic    map[string]bool     // see Summary.Dynamic
-	refs       map[string][]string // see Summary.Refs
-	duringInit map[string]bool     // see runsInInit; nil before the first use
-	running    map[string]bool     // see runsHere; nil before the first use
-	called     map[string]bool     // see uncalled; nil before the first use
+	refs         map[string][]string // see Summary.Refs
+	duringInit   map[string]bool     // see runsInInit; nil before the first use
+	running      map[string]bool     // see runsHere; nil before the first use
+	called       map[string]bool     // see uncalled; nil before the first use
+	calledUnread map[string]bool     // see uncalled, with names in unread files; nil before the first use
 	given      map[privateKey]bool // the places in Summary.Shares
 	sharing    map[privateKey]bool // see findSharing; nil before the first use
 	// passed holds the functions of values that not only tests use.
