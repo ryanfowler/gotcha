@@ -3,6 +3,7 @@
 package suite
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"go/types"
@@ -344,10 +345,10 @@ func (s *Suite) findsRequestRaces() bool {
 }
 
 // SetFiles tells the suite which files a run analyzes, with the package of each file, and the module of each package. root is the
-// directory of the program.
-func (s *Suite) SetFiles(root string, files, modules map[string]string) {
+// directory of the program. ctx stops any scan of unread files when cancelled.
+func (s *Suite) SetFiles(ctx context.Context, root string, files, modules map[string]string) {
 	s.modules = modules
-	s.unread = &reach.Unread{Root: root, Read: files, Tests: s.IncludeTests}
+	s.unread = &reach.Unread{Root: root, Read: files, Tests: s.IncludeTests, Ctx: ctx}
 	for name := range files {
 		s.cfg.RaceTrace.MarkFile(name)
 	}

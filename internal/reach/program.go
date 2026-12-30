@@ -79,6 +79,7 @@ type Program struct {
 	values     map[string]bool
 	dynamic    map[string]bool     // see Summary.Dynamic
 	refs       map[string][]string // see Summary.Refs
+	refBy      map[string][]string // reverse of refs; see uncalled
 	duringInit map[string]bool     // see runsInInit; nil before the first use
 	running    map[string]bool     // see runsHere; nil before the first use
 	called     map[string]bool     // see uncalled; nil before the first use

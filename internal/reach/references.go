@@ -165,17 +165,59 @@ func (p *Program) uncalled(fn string) bool {
 	}
 	if p.called == nil {
 		p.called = p.named(slices.DeleteFunc(sorted(p.refs), func(name string) bool {
-			if name, ok := strings.CutPrefix(name, ofType); ok {
-				return !p.Unread.names(name)
-			}
 			if name, ok := strings.CutPrefix(name, outside); ok {
 				// If gotcha examines the standard library, the code does not show who names its functions; see use.
-				return !p.Unread.names(name) && !p.importable(name) && !engine.IsStdlibPkg(packageOfFunc(name))
+				return !p.importable(name) && !engine.IsStdlibPkg(packageOfFunc(name))
 			}
 			return !isInit(name) && !p.commands[name]
 		}))
 	}
-	return !p.called[fn]
+	if p.called[fn] {
+		return false
+	}
+	if p.Unread == nil {
+		return true
+	}
+	return !p.Unread.hasAny(p.unreadTargets(fn))
+}
+
+// unreadTargets returns the function and type names from which p.refs leads to fn.
+func (p *Program) unreadTargets(fn string) []unreadTarget {
+	if p.refBy == nil {
+		p.refBy = make(map[string][]string, len(p.refs))
+		for from, tos := range p.refs {
+			for _, to := range tos {
+				p.refBy[to] = append(p.refBy[to], from)
+			}
+		}
+	}
+	var targets []unreadTarget
+	seenTarget := make(map[unreadTarget]bool)
+	seen := map[string]bool{fn: true}
+	work := []string{fn}
+	for len(work) > 0 {
+		cur := work[len(work)-1]
+		work = work[:len(work)-1]
+		var id string
+		if rest, ok := strings.CutPrefix(cur, ofType); ok {
+			id = rest
+		} else if rest, ok := strings.CutPrefix(cur, outside); ok && !p.pkgs[rest] {
+			id = rest
+		}
+		if id != "" {
+			if t := makeUnreadTarget(id); t.name != "" && !seenTarget[t] {
+				seenTarget[t] = true
+				targets = append(targets, t)
+			}
+		}
+		for _, prev := range p.refBy[cur] {
+			if !seen[prev] {
+				seen[prev] = true
+				work = append(work, prev)
+			}
+		}
+	}
+	return targets
 }
 
 // importable reports whether other modules can import the package pkg, or a program can load it as a plugin: a package main without the

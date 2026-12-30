@@ -94,7 +94,7 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 			files[name] = pkg.PkgPath
 		}
 	}
-	s.SetFiles(sourceRoot(l.all, o.Dir), files, modules)
+	s.SetFiles(ctx, sourceRoot(l.all, o.Dir), files, modules)
 
 	r := &run{} // without packages
 	if len(l.good) > 0 {
@@ -107,6 +107,9 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 		o.Progress.Stage("settling findings")
 	}
 	settled, res, err := r.settle(ctx, s, len(l.bad) == 0)
+	if ctx.Err() != nil {
+		return nil, nil, context.Cause(ctx)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
