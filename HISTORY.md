@@ -2460,17 +2460,17 @@ variable, because the importers come later. In a program that does it, a real de
 
 The first version of this hid a real finding in VictoriaMetrics. Its function has `var err error`, and a function literal gives `err` a value only
 if it finds a problem. The search took the only value that the code assigns, and forgot the nil before the assignment. A flag such as
-`var found bool` had the same problem since the search for conditions exists. The second version then proved a leak after `if !found`, also if
-the literal always runs first. The search now asks if a run keeps the value from before the literal (`startValue`):
+`var found bool` had the same problem since the search for conditions exists. Now `startAt` asks if a literal assigns the variable before the
+condition reads it:
 
-- The literal surely runs before, and always assigns the variable: the condition is never true, and there is no finding. This is so for a
-  direct call, `sync.Once`, and a function that always calls its parameter.
-- The code shows a run without the assignment, such as `if verbose { set() }`: the finding can be `proven`.
-- gotcha does not know if the literal always runs, as for `filepath.WalkDir`, a goroutine, or a wrapper of a wrapper: the finding is `likely`,
-  and names the condition.
+- A literal surely does: the condition is never true, and there is no finding. The function calls the literal directly, with a new
+  `sync.Once`, or with a function that always calls its parameter. The literal assigns the variable before each instruction that can panic,
+  because a deferred `recover` can hide the panic.
+- A literal possibly does, as for `filepath.WalkDir`, a goroutine, or a call under a condition: the finding is `likely`, and names the condition.
 
-This also removes wrong proofs for `found := false` and for errors. They were older than the search for dead code. A store through a pointer
-(`p := &found`) can still give a wrong proof.
+A larger version could also prove that a run goes around the literal. It had 100 more lines, and gave a wrong proof for
+`if b { func() { ok = true }() }; if b && !ok {`, so it is gone. The small version also removes wrong proofs for `found := false` and for
+errors, which were older than the search for dead code. A store through a pointer (`p := &found`) can still give a wrong proof.
 
 The test is now `TestNoProofInDeadCode`. It protects also new rules, and takes less than 10 seconds.
 

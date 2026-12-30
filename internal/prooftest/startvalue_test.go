@@ -14,7 +14,10 @@ var isOther bool
 
 var errRefused = errors.New("refused")
 
-func demo() { _ = Run(".") }
+func demo() {
+	used.Do(func() {})
+	_ = Run(".")
+}
 
 func Run(name string) (result error) {
 	` + assign + `
@@ -36,21 +39,29 @@ func with(f func()) { f() }
 
 func around(f func()) { with(f) }
 
+func safe(f func()) {
+	defer func() { recover() }()
+	f()
+}
+
+var used sync.Once
+
 // Set shows that other code gives the variable its value.
 func Set(other bool) { isOther = other }
 `}
 }
 
-// startValueCases have a condition that needs the value of a variable from before a function literal that assigns it. The finding goes away if the
-// literal surely runs before, and has an assumption if gotcha does not know this.
+// startValueCases have a condition that needs the value of a variable from before a function literal that assigns it. The finding goes away if
+// the literal surely runs before, and has an assumption if it possibly does.
 var startValueCases = []pathCase{
-	// The literal always runs before the condition.
+	// The literal always runs before the condition, and always assigns the variable.
 	noRun(startCase("startdirect", "", `var found bool
 	func() { found = true }()`, "!found")),
 	noRun(startCase("startfalse", "", `found := false
 	func() { found = true }()`, "!found")),
 	noRun(startCase("starterror", "", `var err error
 	func() { err = errRefused }()`, "err == nil")),
+	noRun(startCase("startresult", "", `func() { result = io.EOF }()`, "result == nil")),
 	noRun(startCase("startnumber", "", `var count int
 	set := func() { count = 5 }
 	set()`, "count == 0")),
@@ -59,23 +70,15 @@ var startValueCases = []pathCase{
 	once.Do(func() { found = true })`, "!found")),
 	noRun(startCase("startwith", "", `var found bool
 	with(func() { found = true })`, "!found")),
-	noRun(startCase("startinner", "", `var found bool
-	func() { func() { found = true }() }()`, "!found")),
-	noRun(startCase("startreader", "", `var err error
-	isNil := func() bool {
-		if err == nil {
-			os.Open(name)
-		}
-		return false
-	}
-	err = errRefused`, "isNil()")),
-	// The same, but gotcha does not know that the literal always runs.
+	// The same, but gotcha does not know this.
 	startCase("startwalk", "", `var found bool
 	_ = filepath.WalkDir(name, func(string, os.DirEntry, error) error { found = true; return filepath.SkipAll })`, "!found"),
 	startCase("startwalkerror", "", `var err error
 	_ = filepath.WalkDir(name, func(string, os.DirEntry, error) error { err = errRefused; return filepath.SkipAll })`, "err == nil"),
 	startCase("startwrapper", "", `var found bool
 	around(func() { found = true })`, "!found"),
+	startCase("startinner", "", `var found bool
+	func() { func() { found = true }() }()`, "!found"),
 	startCase("startgroup", "", `var found bool
 	var group sync.WaitGroup
 	group.Add(1)
@@ -89,36 +92,76 @@ var startValueCases = []pathCase{
 	for range 2 {
 		func() { found = true }()
 	}`, "!found"),
-	startCase("startlastdefer", "", `var found bool
-	defer func() {
-		if !found {
-			os.Open(name)
-		}
-	}()
-	defer func() { found = true }()`, "len(name) < 0"),
 	startCase("startdefer", "", `var found bool
 	func() { defer func() { found = true }() }()`, "!found"),
-	// The literal does not run, but gotcha does not know this.
+	startCase("startsame", "", `var ok bool
+	if isOther {
+		func() { ok = true }()
+	}`, "isOther && !ok"),
+	startCase("startreader", "", `var ok bool
+	show := func() bool {
+		if !ok {
+			os.Open(name)
+		}
+		return false
+	}
+	ok = true`, "show()"),
+	// The literal does not run before the condition, or not to its end.
 	unproven(startCase("starteach", "file", `var found bool
 	each(name, func(rune) { found = true })`, "!found")),
 	unproven(startCase("starteacherror", "file", `var err error
 	each(name, func(rune) { err = errRefused })`, "err == nil")),
-	// The code shows a run in which the literal does not assign the variable, or does not run before.
-	startCase("startway", "file", `var found bool
+	unproven(startCase("startway", "file", `var found bool
 	func() {
 		if isOther {
 			found = true
 		}
-	}()`, "!found"),
-	startCase("startcondition", "file", `found := false
+	}()`, "!found")),
+	unproven(startCase("startcondition", "file", `found := false
 	set := func() { found = true }
 	if isOther {
 		set()
-	}`, "!found"),
+	}`, "!found")),
+	unproven(startCase("startpanic", "file", `var found bool
+	defer func() {
+		recover()
+		if !found {
+			os.Open(name)
+		}
+	}()
+	func() {
+		if name == "." {
+			panic("stop")
+		}
+		found = true
+	}()`, "len(name) < 0")),
+	unproven(startCase("startsafe", "file", `var found bool
+	safe(func() {
+		if name == "." {
+			panic("stop")
+		}
+		found = true
+	})`, "!found")),
+	unproven(startCase("startindex", "file", `var found bool
+	var list []int
+	safe(func() { _ = list[len(name)]; found = true })`, "!found")),
+	unproven(startCase("startusedonce", "file", `var found bool
+	used.Do(func() { found = true })`, "!found")),
+	unproven(startCase("startonceloop", "file", `var once sync.Once
+	for i := range 2 {
+		var found bool
+		once.Do(func() { found = true })
+		if !found && i == 1 {
+			os.Open(name)
+		}
+	}`, "len(name) < 0")),
+	// No literal assigns the variable before the condition, or the literal gives the necessary value.
 	startCase("startbefore", "file", `var err error
 	defer func() { err = errRefused }()`, "err == nil"),
-	// The literal gives the necessary value.
-	startCase("startresult", "file", `var err error
+	startCase("startagain", "file", `var found bool
+	func() { found = true }()
+	found = false`, "!found"),
+	startCase("startsuccess", "file", `var err error
 	with(func() { _, err = os.Stat(name) })`, "err == nil"),
 	startCase("startnamed", "file", `defer func() {
 		if result == nil {

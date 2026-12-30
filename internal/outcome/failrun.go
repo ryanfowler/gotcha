@@ -1209,9 +1209,9 @@ func (s *runs) neverNilValue(v ssa.Value, at step, seen map[ssa.Value]bool) bool
 		if values, ok := s.storedIn(x.X, x); ok {
 			return len(values) > 0 && every(values, func(value ssa.Value) bool { return s.neverNilValue(value, step{block: x.Block()}, seen) })
 		}
-		return isLocalLoad(x) && startValue{func(value ssa.Value, b *ssa.BasicBlock) bool {
+		return x.Op == token.MUL && startAt(x, func(value ssa.Value, b *ssa.BasicBlock) bool {
 			return s.neverNilValue(value, step{block: b}, maps.Clone(seen)) // a second question about a value gets the same answer
-		}}.at(x.X, x) == Impossible
+		}) == Impossible
 	case *ssa.Call, *ssa.Extract:
 		return callOf(v) != nil && s.neverSucceeds(callOf(v), seen)
 	}

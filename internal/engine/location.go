@@ -836,6 +836,19 @@ func SoleValueAt(load *ssa.UnOp) (ssa.Value, bool) {
 	return store.Val, Dominates(store, at)
 }
 
+// SetsBefore reports whether the only assignment of the variable possibly runs before load, in the function of the variable. If a closure
+// loads the variable, the order is not known.
+func SetsBefore(load *ssa.UnOp) bool {
+	store, ok := soleAssignment(load.X)
+	if !ok {
+		return false
+	}
+	if _, isOwn := store.Addr.(*ssa.Alloc); !isOwn {
+		return false // a closure assigns it
+	}
+	return store.Parent() != load.Parent() || Reaches(store, load, func(ssa.Instruction) bool { return false }, nil)
+}
+
 func soleAssignment(cell ssa.Value) (*ssa.Store, bool) {
 	cell, ok := Variable(cell)
 	if !ok {

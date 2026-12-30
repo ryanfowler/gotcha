@@ -66,8 +66,8 @@ type source struct {
 	can      Possibility
 	needs    []Source
 	premises []premise
-	// isStart is true if the value occurs only if a variable keeps its value from before a function literal that possibly always runs; see
-	// startValue. The answer is then Unclear.
+	// isStart is true if the value occurs only if a variable keeps its value from before an assignment that possibly always runs; see
+	// startAt. The answer is then Unclear.
 	isStart bool
 }
 
@@ -847,21 +847,27 @@ func (s *sources) load(x *ssa.UnOp, want []test) source {
 		if !ok {
 			return give(Unclear)
 		}
-		if only, ok := engine.SoleValue(variable); ok {
+		only, isSole := engine.SoleValue(variable)
+		if isSole {
 			found := s.value(only, want)
 			if _, isSet := engine.SoleValueAt(x); isSet || found.can != Impossible {
+				return found
+			}
+			if zero := zeroValue(x.Type()); zero != nil && fits(zero.Value, want) == Impossible {
 				return found
 			}
 		}
 		if s.isGiven(variable) && s.from(x) {
 			return anyOf(x.Type(), want) // such as the variable of a flag
 		}
-		start := startValue{func(value ssa.Value, _ *ssa.BasicBlock) bool { return s.value(value, want).can == Impossible }}
-		switch start.at(addr, x) {
+		switch startAt(x, func(v ssa.Value, _ *ssa.BasicBlock) bool { return s.value(v, want).can == Impossible }) {
 		case Impossible:
 			return give(Impossible)
 		case Unclear:
 			return source{can: Unclear, isStart: true}
+		}
+		if isSole {
+			return source{can: Unclear, isStart: engine.SetsBefore(x)}
 		}
 		return give(Unclear)
 	}
