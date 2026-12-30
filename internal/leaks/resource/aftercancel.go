@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -210,11 +211,43 @@ func checkBound(c *inspect.Checker, fn *ssa.Function, v bound) {
 				break
 			}
 			if cancel, use := useAfterCancel(c, fn, v, a, made); use != nil {
-				reportAfterCancel(c, fn, v, cancel, use)
+				if f := reportAfterCancel(c, fn, v, cancel, use); f != nil && isSurelyLate(c, fn, v, a, cancel, use) {
+					c.ConfirmAt(f, v.call)
+				}
 				return
 			}
 		}
 	}
+}
+
+// isSurelyLate reports whether a run reads the body of the response v after cancel. The server can send the end of the body later, so the read
+// then fails. use is the read, or a return that gives the response to the caller, who must read the body.
+func isSurelyLate(c *inspect.Checker, fn *ssa.Function, v bound, a inspect.Acquisition, cancel, use ssa.Instruction) bool {
+	if v.name != "response" || !c.GetsBody(a) {
+		return false
+	}
+	closes := followBound(c, a.Value).closes
+	isClosed := func(instr ssa.Instruction) bool { return slices.Contains(closes, instr) }
+	if _, deferred := cancel.(*ssa.Defer); !deferred && !engine.Dominates(v.call, cancel) {
+		return false
+	}
+	if !a.BodyGetsTo(c.Outcomes(), use, isClosed) {
+		return false
+	}
+	if _, returns := use.(*ssa.Return); !returns {
+		return true
+	}
+	calls, _ := c.Prog.CallsOf(fn)
+	return c.CalledOutside(fn) || slices.ContainsFunc(calls, func(call ssa.CallInstruction) bool {
+		value, ok := call.(*ssa.Call)
+		if !ok {
+			return false
+		}
+		got := inspect.Acquired(value)
+		return got.Value != nil && slices.ContainsFunc(followBound(c, got.Value).reads, func(read ssa.Instruction) bool {
+			return got.BodyGetsTo(c.Outcomes(), read, inspect.Never)
+		})
+	})
 }
 
 // useAfterCancel returns a use of the value of a, or a return that gives it to the caller,
@@ -444,7 +477,7 @@ func callersRead(c *inspect.Checker, fn *ssa.Function, v bound) bool {
 	return !called
 }
 
-func reportAfterCancel(c *inspect.Checker, fn *ssa.Function, v bound, cancel, use ssa.Instruction) {
+func reportAfterCancel(c *inspect.Checker, fn *ssa.Function, v bound, cancel, use ssa.Instruction) *claim.Finding {
 	what, label := "the function uses the "+v.name, "the code uses the "+v.name+" here"
 	if _, ok := use.(*ssa.Return); ok {
 		what, label = "the function returns the "+v.name, "the caller gets the "+v.name+" here"
@@ -454,7 +487,7 @@ func reportAfterCancel(c *inspect.Checker, fn *ssa.Function, v bound, cancel, us
 		when = "cancels the context when it returns, at " + c.At(cancel.Pos())
 	}
 	pos := engine.PosOf(use)
-	c.Emit(fn, report.RuleAfterCancel, pos, engine.Frame(fn).RelString(c.Pass.Pkg),
+	return c.Emit(fn, report.RuleAfterCancel, pos, engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the "+v.name+" is used after the end of its context",
 		fmt.Sprintf("%s from %s, but it %s; after that, %s", what, engine.CalleeOf(&v.call.Call).Name(), when, v.reads),
 		[]report.Evidence{

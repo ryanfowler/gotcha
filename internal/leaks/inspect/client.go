@@ -283,7 +283,7 @@ func (s *clientSearch) follow(v ssa.Value) {
 			s.follow(edge)
 		}
 	case *ssa.Parameter:
-		if s.c.givesOutside(x) {
+		if s.c.GivesOutside(x) {
 			s.found = true
 			break
 		}
@@ -333,7 +333,7 @@ func (s *clientSearch) use(v ssa.Value, use ssa.Instruction, isClient bool) {
 			return
 		case x.Addr == v && isZero:
 			return
-		case x.Addr == v && isGiven && s.c.givesOutside(p):
+		case x.Addr == v && isGiven && s.c.GivesOutside(p):
 			s.found = true
 			return
 		}

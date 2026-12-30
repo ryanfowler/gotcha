@@ -10,6 +10,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 )
 
 // This file tells how sure it is that the response of a call keeps a connection until the code closes its body.
@@ -62,6 +63,28 @@ func (c *Checker) inspectMethod(a *Acquisition, method ssa.Value, user ssa.Instr
 		a.Assumes = append(a.Assumes, doubtMethod)
 	}
 	return nil
+}
+
+// GetsBody reports whether the code shows that the HTTP response of a comes over the network, and that its request is not HEAD.
+func (c *Checker) GetsBody(a Acquisition) bool {
+	a.Assumes = nil
+	return c.InspectConnection(&a) && !slices.Contains(a.Assumes, doubtClient) && !slices.Contains(a.Assumes, doubtMethod)
+}
+
+// BodyGetsTo reports whether a run surely gets from the call of a, which gives an HTTP response with a usual status and a body, to the
+// instruction use, and runs no instruction for which stop is true.
+func (a Acquisition) BodyGetsTo(outcomes *outcome.Results, use ssa.Instruction, stop func(ssa.Instruction) bool) bool {
+	way := outcome.Way{Start: outcome.After(a.Call), Blocked: a.NothingAfter(), Response: a.response()}
+	found := outcome.Walk(outcomes, way, struct{}{}, outcome.Steps[struct{}]{Visit: func(instr ssa.Instruction, _ struct{}) (struct{}, outcome.Verdict) {
+		switch {
+		case instr == use:
+			return struct{}{}, outcome.Occurs
+		case stop(instr):
+			return struct{}{}, outcome.Prevented
+		}
+		return struct{}{}, outcome.Continues
+	}})
+	return found != nil && found.Open == nil && found.Status == ""
 }
 
 // connection is what the code shows about the connection of a response.
@@ -284,7 +307,7 @@ func (c *Checker) inspectRequestContext(a *Acquisition, ctx ssa.Value, setsCance
 	case endsAfterLoop:
 		a.Assumes = append(a.Assumes, doubtLoop)
 	case possiblyEnds:
-		if a.given == nil || !c.givesOutside(a.given) { // else a caller can give context.Background()
+		if a.given == nil || !c.GivesOutside(a.given) { // else a caller can give context.Background()
 			a.Assumes = append(a.Assumes, doubtContext)
 		}
 	}
@@ -301,7 +324,7 @@ func (c *Checker) canGetBody(method ssa.Value, user ssa.Instruction, depth int) 
 		return false
 	}
 	calls, _ := c.Prog.CallsOf(p.Parent())
-	return c.givesOutside(p) || slices.ContainsFunc(calls, func(call ssa.CallInstruction) bool {
+	return c.GivesOutside(p) || slices.ContainsFunc(calls, func(call ssa.CallInstruction) bool {
 		i, args := slices.Index(p.Parent().Params, p), call.Common().Args
 		return len(args) == len(p.Parent().Params) && c.canGetBody(args[i], call, depth+1)
 	})
@@ -318,10 +341,13 @@ func isExamined(p *ssa.Parameter, user ssa.Instruction) bool {
 	})
 }
 
-// givesOutside reports whether other modules can call the function of p, and thus give p each value. A method of an unexported type does not
-// count: the package possibly gives no object of the type to other packages.
-func (c *Checker) givesOutside(p *ssa.Parameter) bool {
-	obj, ok := p.Parent().Object().(*types.Func)
+// GivesOutside reports whether other modules can call the function of p, and thus give p each value.
+func (c *Checker) GivesOutside(p *ssa.Parameter) bool { return c.CalledOutside(p.Parent()) }
+
+// CalledOutside reports whether other modules can call fn. A method of an unexported type does not count: the package possibly gives no object
+// of the type to other packages.
+func (c *Checker) CalledOutside(fn *ssa.Function) bool {
+	obj, ok := fn.Object().(*types.Func)
 	if !ok || !obj.Exported() || !c.isImportable() {
 		return false
 	}
