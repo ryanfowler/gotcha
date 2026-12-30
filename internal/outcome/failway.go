@@ -3,6 +3,7 @@ package outcome
 import (
 	"go/token"
 	"go/types"
+	"io"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -139,7 +140,7 @@ func (w *view) examineCall(call *ssa.CallCommon) bool {
 		return w.methodCanFail(call)
 	}
 	if callee := call.StaticCallee(); callee != nil {
-		return !scansRow(call) && w.anyWay(callee, call.Args...)
+		return !scansRow(call) && !movesInFile(call) && w.anyWay(callee, call.Args...)
 	}
 	if _, ok := call.Value.(*ssa.Builtin); ok {
 		return false
@@ -151,6 +152,17 @@ func (w *view) examineCall(call *ssa.CallCommon) bool {
 // has the values. It fails only for a value that does not fit, such as NULL for a string, and the code does not show the columns of the database.
 func scansRow(call *ssa.CallCommon) bool {
 	return engine.SSAFuncIs(call.StaticCallee(), "(*database/sql.Rows).Scan")
+}
+
+// movesInFile reports whether call counts the new position in a file from the start or from the current position. This fails only for a file
+// without a position, such as a pipe, or for a negative position, and the code does not show such a file. For io.SeekEnd, the file system must
+// tell the size, and a file system of a network can fail.
+func movesInFile(call *ssa.CallCommon) bool {
+	if !engine.SSAFuncIs(call.StaticCallee(), "(*os.File).Seek") {
+		return false
+	}
+	whence, ok := call.Args[2].(*ssa.Const)
+	return ok && whence.Int64() != io.SeekEnd
 }
 
 // anyWay reports whether the arguments fulfil the conditions of one of the ways of fn. It asks for all of them: updateWays collects the

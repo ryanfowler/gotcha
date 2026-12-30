@@ -139,10 +139,9 @@ func localChannel(ch ssa.Value) (made *ssa.MakeChan, uses channelUses, ok bool) 
 	return made, uses, ok
 }
 
-// neverReady reports whether the case state of a select statement can never run: its channel is nil, or no code does the opposite
-// operation.
-func neverReady(state *ssa.SelectState) bool {
-	if engine.IsNilConst(state.Chan) || neverDone(state.Chan) {
+// neverReady reports whether the case state of sel can never run: its channel is nil, or no code does the opposite operation.
+func neverReady(sel *ssa.Select, state *ssa.SelectState) bool {
+	if engine.IsNilConst(state.Chan) || neverDone(sel, state.Chan) {
 		return true
 	}
 	made, uses, ok := localChannel(state.Chan)
@@ -156,14 +155,47 @@ func neverReady(state *ssa.SelectState) bool {
 	return isConst && size.Int64() == 0 && len(uses.receives) == 0 && len(uses.closes) == 0
 }
 
-// neverDone reports whether ch is the channel of a context that never ends.
-func neverDone(ch ssa.Value) bool {
+// neverDone reports whether ch is the channel of a context that never ends before sel.
+func neverDone(sel *ssa.Select, ch ssa.Value) bool {
 	call, ok := engine.Origin(ch).(*ssa.Call)
-	if !ok || !call.Call.IsInvoke() || call.Call.Method.Name() != "Done" || !engine.TypeIs(call.Call.Value.Type(), "context.Context") {
-		return false
+	return ok && isDone(&call.Call) && engine.TypeIs(call.Call.Value.Type(), "context.Context") && neverEnds(call.Call.Value, sel)
+}
+
+// neverEnds reports whether the context ctx never ends before sel: it has no time limit, and only the function of sel can cancel it, but does
+// this later:
+//
+//	ctx, cancel := context.WithCancel(context.Background())
+//	defer cancel()
+//	select {
+//	case <-ctx.Done(): // never runs
+func neverEnds(ctx ssa.Value, sel *ssa.Select) bool {
+	switch x := engine.Origin(ctx).(type) {
+	case *ssa.Call:
+		callee := x.Call.StaticCallee()
+		return engine.SSAFuncIs(callee, "context.Background", "context.TODO", "context.WithoutCancel") ||
+			engine.SSAFuncIs(callee, "context.WithValue") && neverEnds(x.Call.Args[0], sel)
+	case *ssa.Extract:
+		made, ok := x.Tuple.(*ssa.Call)
+		return ok && x.Index == 0 && engine.SSAFuncIs(made.Call.StaticCallee(), "context.WithCancel", "context.WithCancelCause") &&
+			every(*made.Referrers(), func(ref ssa.Instruction) bool {
+				cancel, ok := ref.(*ssa.Extract)
+				return !ok || cancel.Index == 0 || every(*cancel.Referrers(), func(use ssa.Instruction) bool { return isCallAfter(use, cancel, sel) })
+			}) && neverEnds(made.Call.Args[0], sel)
 	}
-	ctx, ok := engine.Origin(call.Call.Value).(*ssa.Call)
-	return ok && engine.SSAFuncIs(ctx.Call.StaticCallee(), "context.Background", "context.TODO", "context.WithoutCancel")
+	return false
+}
+
+// isCallAfter reports whether use only calls the function cancel, and never before sel.
+func isCallAfter(use ssa.Instruction, cancel *ssa.Extract, sel *ssa.Select) bool {
+	switch x := use.(type) {
+	case *ssa.DebugRef:
+		return true
+	case *ssa.Call:
+		return x.Call.Value == cancel && x.Parent() == sel.Parent() && !engine.MayPrecede(x, sel, cancel)
+	case *ssa.Defer:
+		return x.Call.Value == cancel && x.Parent() == sel.Parent()
+	}
+	return false
 }
 
 // surelyReady reports whether the case state of sel can run each time that the function gets to sel, so that the default case does

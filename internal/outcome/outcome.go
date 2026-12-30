@@ -781,7 +781,7 @@ func (r *Results) outside(cond ssa.Value, b *ssa.BasicBlock) bool {
 // selectable reports whether the case of sel with the index can run: see neverReady.
 func selectable(sel *ssa.Select, index ssa.Value) bool {
 	i, ok := index.(*ssa.Const)
-	return ok && i.Int64() >= 0 && i.Int64() < int64(len(sel.States)) && !neverReady(sel.States[i.Int64()])
+	return ok && i.Int64() >= 0 && i.Int64() < int64(len(sel.States)) && !neverReady(sel, sel.States[i.Int64()])
 }
 
 func isConst(v ssa.Value) bool {

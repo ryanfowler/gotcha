@@ -2685,6 +2685,20 @@ then lost their proof: 10 in volc-sdk-golang and 1 in neo-server. With the quest
 Known gap: the caller examines the result of a call and gives something made from it, as in `use(strings.TrimSpace(n))` after
 `n := os.Getenv("N")`. gotcha does not see the relation.
 
+## The wrong proofs of the third test
+
+In a test on 150 new projects, 4 of 137 `proven` findings were wrong. gotcha now knows the missing fact of two of them:
+
+- `goroutine-leak`: the function selects between a result and the end of a context, and cancels this context only after the `select` statement or
+  with `defer`. The context has no time limit and no other parent than `context.Background()`, thus its case never runs. The finding goes away.
+  If other code gets the cancel function, also a function literal, gotcha does not know when it calls it, and the finding stays.
+- `resource-leak`: the return needs a failure of `(*os.File).Seek` from the start of the file or from the current position. This occurs only for
+  a file without a position, such as a pipe, and for a negative position. The finding is now `likely`. It stays `proven` for `io.SeekEnd`: the
+  file system must tell the size of the file, and a file system of a network can fail.
+
+Known gap: the only caller, in a different package, gives the constant `""` to a constructor. The function returns before the open for this
+value. The analysis of a package does not know the packages that import it, so the finding of atlas-operator stays `proven`.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this
