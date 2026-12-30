@@ -177,14 +177,18 @@ func FillsFromRequest(call *ssa.Call) bool {
 		if !ok {
 			return false
 		}
-		callee := engine.CalleeOf(&read.Call)
-		return GivesBody(read) || readsAll.HasFunc(callee) && isRequestBody(ArgsOf(&read.Call)[0])
+		return GivesBody(read) || ReadsBody(read)
 	}
 	return fillsFromRequest.Has(name)
 }
 
 // GivesBody reports whether call is a method that returns the full body of a request.
 func GivesBody(call *ssa.Call) bool { return readsBody.HasFunc(engine.CalleeOf(&call.Call)) }
+
+// ReadsBody reports whether call reads the full body of a request from the field Body.
+func ReadsBody(call *ssa.Call) bool {
+	return readsAll.HasFunc(engine.CalleeOf(&call.Call)) && isRequestBody(ArgsOf(&call.Call)[0])
+}
 
 // isRequestBody reports whether v is the field Body of an http.Request, optionally wrapped in
 // http.MaxBytesReader, io.LimitReader, or io.NopCloser.
@@ -235,4 +239,28 @@ func CanRefuse(instr ssa.Instruction) bool {
 		}
 	}
 	return false
+}
+
+// ParsesAddress matches the functions that parse an address or its query.
+var ParsesAddress = engine.NewFuncSet(map[string]string{"net/url": "Parse ParseRequestURI ParseQuery"})
+
+// ReadsParsedText reports whether call gets a parameter from a text that this function parses, such as the address of a
+// database, and not from a request:
+//
+//	params, err := url.ParseQuery(dsn[start:])
+//	size := params.Get("cache_size")
+func ReadsParsedText(call *ssa.Call) bool {
+	if CalleeName(call) != "(net/url.Values).Get" {
+		return false
+	}
+	values := engine.Origin(call.Call.Args[0])
+	if query, ok := values.(*ssa.Call); ok && CalleeName(query) == "(*net/url.URL).Query" {
+		values = engine.Origin(query.Call.Args[0])
+	}
+	parsed, ok := values.(*ssa.Extract)
+	if !ok {
+		return false
+	}
+	parse, ok := parsed.Tuple.(*ssa.Call)
+	return ok && ParsesAddress.HasFunc(engine.CalleeOf(&parse.Call))
 }

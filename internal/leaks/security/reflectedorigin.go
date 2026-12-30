@@ -78,7 +78,7 @@ func allowsEachOrigin(setting ssa.Instruction) bool {
 	case *ssa.Call:
 		args := inspect.ArgsOf(&x.Call)
 		source, ok := originFlow.source(args[len(args)-1], 0).(*ssa.Call)
-		return ok && strings.EqualFold(constantKey(source), "Origin") && !originFlow.examines(source)
+		return ok && strings.EqualFold(inspect.ConstantKey(source), "Origin") && !originFlow.examines(source)
 	case *ssa.Store:
 		value := x.Val
 		if converted, ok := value.(*ssa.ChangeType); ok {

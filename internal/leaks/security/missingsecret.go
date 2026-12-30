@@ -222,8 +222,8 @@ func readsSameText(a, b *ssa.Call) bool {
 	if inspect.CalleeName(a) != inspect.CalleeName(b) || len(a.Call.Args) != len(b.Call.Args) {
 		return false
 	}
-	if constantKey(a) != "" {
-		return strings.EqualFold(constantKey(a), constantKey(b))
+	if inspect.ConstantKey(a) != "" {
+		return strings.EqualFold(inspect.ConstantKey(a), inspect.ConstantKey(b))
 	}
 	last := len(a.Call.Args) - 1
 	return last < 0 || engine.Origin(a.Call.Args[last]) == engine.Origin(b.Call.Args[last])

@@ -84,7 +84,7 @@ func addsToken(call *ssa.Call) bool {
 	}
 	args := inspect.ArgsOf(&call.Call)
 	_, constant := inspect.StringConst(args[len(args)-1])
-	return !constant && namesTokenHeader.Matches(constantKey(call)) && requestWith(call) != nil
+	return !constant && namesTokenHeader.Matches(inspect.ConstantKey(call)) && requestWith(call) != nil
 }
 
 // requestWith returns the request to which call adds a token, or nil if it is not known.

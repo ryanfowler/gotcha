@@ -118,12 +118,12 @@ func fiberText(v ssa.Value) *ssa.Call {
 // partOfRequest returns the words for the text that the call read gives.
 func partOfRequest(read *ssa.Call) string {
 	kind := map[string]string{"Get": "header", "Cookies": "cookie", "Params": "path parameter"}[engine.CalleeOf(&read.Call).Name()]
-	return strings.TrimSpace(cmp.Or(kind, "parameter") + " " + constantKey(read))
+	return strings.TrimSpace(cmp.Or(kind, "parameter") + " " + inspect.ConstantKey(read))
 }
 
 // isLogin reports whether read gives the header Authorization or a cookie.
 func isLogin(read *ssa.Call) bool {
-	return readsCookies.HasFunc(engine.CalleeOf(&read.Call)) || strings.EqualFold(constantKey(read), "Authorization")
+	return readsCookies.HasFunc(engine.CalleeOf(&read.Call)) || strings.EqualFold(inspect.ConstantKey(read), "Authorization")
 }
 
 // isLastHandler reports whether fn has the type of a handler, but does not call the next one.
@@ -144,7 +144,7 @@ func measuresParts(fn *ssa.Function, split *ssa.Call) bool {
 			return false
 		}
 		other, ok := engine.Origin(call.Call.Args[0]).(*ssa.Call)
-		if !ok || !splitsParts.HasFunc(engine.CalleeOf(&other.Call)) || constantKey(other) != constantKey(split) { // the separator
+		if !ok || !splitsParts.HasFunc(engine.CalleeOf(&other.Call)) || inspect.ConstantKey(other) != inspect.ConstantKey(split) { // the separator
 			return false
 		}
 		return isSameText(fiberText(other.Call.Args[0]), fiberText(split.Call.Args[0]))
@@ -153,7 +153,7 @@ func measuresParts(fn *ssa.Function, split *ssa.Call) bool {
 
 // isSameText reports whether both calls give the same text of a request.
 func isSameText(a, b *ssa.Call) bool {
-	return a != nil && b != nil && (a == b || inspect.CalleeName(a) == inspect.CalleeName(b) && constantKey(a) != "" && constantKey(a) == constantKey(b))
+	return a != nil && b != nil && (a == b || inspect.CalleeName(a) == inspect.CalleeName(b) && inspect.ConstantKey(a) != "" && inspect.ConstantKey(a) == inspect.ConstantKey(b))
 }
 
 // isGuarded reports whether fn, or an earlier middleware in the function that has fn, possibly refuses some texts such as
@@ -168,7 +168,7 @@ func isGuarded(pass *analysis.Pass, fn *ssa.Function, text *ssa.Call) bool {
 // refuse a text without a space. A function of the program that gets the context and the name of the parameter, such as
 // validateUUID(c, "id"), possibly examines the text.
 func examinesFiberText(pass *analysis.Pass, fn *ssa.Function, text *ssa.Call) bool {
-	key := constantKey(text)
+	key := inspect.ConstantKey(text)
 	same := func(v ssa.Value) bool { return isSameText(fiberText(v), text) }
 	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {

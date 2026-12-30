@@ -177,7 +177,7 @@ func (m *memoryUses) in(fn *ssa.Function) iter.Seq[memoryUse] {
 					use.kind, use.value = facts.MemoryImage, x.Call.Args[0]
 				} else if fact := m.of(callee); fact != nil {
 					for _, param := range fact.Params {
-						use.kind, use.value = param.Kind, argumentOf(x, param.Param)
+						use.kind, use.value = param.Kind, inspect.ArgumentOf(x, param.Param)
 						use.callee, use.place = callee.Name(), param.At
 						if use.value != nil && !m.examinesSize(use) && !yield(use) {
 							return true

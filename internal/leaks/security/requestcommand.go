@@ -79,7 +79,7 @@ var (
 			return sources
 		},
 		inArgument: func(flow requestFlow, call *ssa.Call, param int) (sources []ssa.Value) {
-			flow.render(argumentOf(call, param), &sources)
+			flow.render(inspect.ArgumentOf(call, param), &sources)
 			return sources
 		},
 	}
@@ -129,7 +129,7 @@ func (t *textUses) scripts(flow requestFlow, call *ssa.Call, name string) (scrip
 	}
 	if fact := t.of(engine.CalleeOf(&call.Call)); fact != nil {
 		for _, use := range fact.Uses {
-			if arg := argumentOf(call, use.Param); arg != nil && use.Place == facts.AsCommand {
+			if arg := inspect.ArgumentOf(call, use.Param); arg != nil && use.Place == facts.AsCommand {
 				add(arg)
 			}
 		}

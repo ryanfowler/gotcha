@@ -132,7 +132,7 @@ func (h *passwordHashes) passwordOf(call *ssa.Call) ssa.Value {
 	if fact == nil {
 		return nil
 	}
-	return argumentOf(call, fact.Param)
+	return inspect.ArgumentOf(call, fact.Param)
 }
 
 // CheckHashErrors reports the hashes of a password that the code uses without a look at the error:

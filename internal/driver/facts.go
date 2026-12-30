@@ -111,6 +111,8 @@ func copyKnownFact(dst, src analysis.Fact) bool {
 		*d = *src.(*facts.EarlyEnv)
 	case *facts.TextUses:
 		*d = *src.(*facts.TextUses)
+	case *facts.TextFlow:
+		*d = *src.(*facts.TextFlow)
 	case *facts.RunsArguments:
 		*d = *src.(*facts.RunsArguments)
 	case *facts.UsesMemory:

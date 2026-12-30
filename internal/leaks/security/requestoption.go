@@ -64,7 +64,7 @@ func newOptionSink(place facts.TextPlace, find func(args []string) []int) textSi
 			return sources
 		},
 		inArgument: func(flow requestFlow, call *ssa.Call, param int) []ssa.Value {
-			if source := startOf(flow, argumentOf(call, param)); source != nil {
+			if source := startOf(flow, inspect.ArgumentOf(call, param)); source != nil {
 				return []ssa.Value{source}
 			}
 			return nil
@@ -85,7 +85,7 @@ func textOf(v ssa.Value) string { return constantParts.render(v, nil) }
 func renderLine(line commandLine) []string {
 	args := make([]string, len(line))
 	for i, arg := range line {
-		if args[i] = manyArguments; !isTextList(arg.Type()) {
+		if args[i] = manyArguments; !inspect.IsTextList(arg.Type()) {
 			args[i] = textOf(arg)
 		}
 	}

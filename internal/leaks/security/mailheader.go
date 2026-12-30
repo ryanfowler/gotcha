@@ -46,7 +46,7 @@ var (
 			return found
 		},
 		inArgument: func(flow requestFlow, call *ssa.Call, param int) (sources []ssa.Value) {
-			flow.render(argumentOf(call, param), &sources)
+			flow.render(inspect.ArgumentOf(call, param), &sources)
 			return sources
 		},
 	}
@@ -74,7 +74,7 @@ func (t *textUses) mails(call *ssa.Call, name string) (messages []ssa.Value) {
 	}
 	if fact := t.of(engine.CalleeOf(&call.Call)); fact != nil {
 		for _, use := range fact.Uses {
-			if arg := argumentOf(call, use.Param); arg != nil && use.Place == facts.AsMail {
+			if arg := inspect.ArgumentOf(call, use.Param); arg != nil && use.Place == facts.AsMail {
 				messages = append(messages, arg)
 			}
 		}

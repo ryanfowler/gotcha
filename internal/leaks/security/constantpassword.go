@@ -188,7 +188,7 @@ func clientTextName(v ssa.Value) string {
 			}
 		}
 	case *ssa.Call:
-		return constantKey(source)
+		return inspect.ConstantKey(source)
 	}
 	return ""
 }

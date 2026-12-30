@@ -2,12 +2,14 @@ package security
 
 import (
 	"fmt"
+	"go/types"
 
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
+	"github.com/ryanfowler/gotcha/internal/leaks/textflow"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -33,37 +35,59 @@ var (
 	})
 )
 
-// sqlFlow follows a text of a request into an SQL statement.
-var sqlFlow = requestFlow{
-	gives:  givesRequestText,
-	builds: sqlBuilds,
-	uses: func(call *ssa.Call, name string, arg ssa.Value) bool {
-		statement := sqlOf(call, name)
-		return statement != nil && (arg == nil || statementContains(statement, engine.Origin(arg), 0))
-	},
-}
+// sqlFlow knows the texts of a request that the rules about passwords and commands need.
+var sqlFlow = requestFlow{gives: givesRequestText, builds: sqlBuilds}
 
-var sqlSink = textSink{
-	place:    facts.InSQL,
-	flow:     sqlFlow,
-	packages: []string{"database/sql", "github.com/jmoiron/sqlx", "github.com/jackc/pgx", "gorm.io/gorm", "github.com/jinzhu/gorm"},
-	inCall: func(_ *textUses, flow requestFlow, call *ssa.Call, name string) []ssa.Value {
-		if statement := sqlOf(call, name); statement != nil {
-			return sourcesOf(flow, statement)
-		}
-		return nil
-	},
-	inArgument: func(flow requestFlow, call *ssa.Call, param int) []ssa.Value {
-		return sourcesOf(flow, argumentOf(call, param))
-	},
-}
-
-// sourcesOf returns the text of a request in v, or nothing.
-func sourcesOf(flow requestFlow, v ssa.Value) []ssa.Value {
-	if source := flow.source(v, 0); source != nil {
-		return []ssa.Value{source}
+// eachInSQL calls visit for each text that call puts into an SQL statement and that a client can select, or that has a
+// parameter of the function as its origin. visit returns false to stop.
+func (t *textUses) eachInSQL(flow *textflow.Flow, call *ssa.Call, visit func(origin textflow.Origin, place placedText) bool) {
+	callee := engine.CalleeOf(&call.Call)
+	if callee == nil {
+		return
 	}
-	return nil
+	examine := func(v ssa.Value, path textflow.Path, place placedText) bool {
+		for _, origin := range flow.OriginsOf(v, path, call) {
+			if origin.IsFree() && !visit(origin, place) {
+				return false
+			}
+		}
+		return true
+	}
+	if statement := sqlOf(call, callee.FullName()); statement != nil {
+		examine(statement, "", placedText{at: inspect.ShortPosition(t.pass.Fset.Position(call.Pos()))})
+		return
+	}
+	if fact := t.of(callee); fact != nil {
+		for _, use := range fact.Uses {
+			if arg := inspect.ArgumentOf(call, use.Param); use.Place == facts.InSQL && arg != nil && !examine(arg, textflow.Path(use.Path), placedText{at: use.At, inside: true}) {
+				return
+			}
+		}
+	}
+}
+
+// addSQL adds the texts in the parameters of fn that fn puts into an SQL statement. It reports whether it found a new one.
+func (t *textUses) addSQL(fn *ssa.Function) (found bool) {
+	object, ok := fn.Object().(*types.Func)
+	if !ok || len(fn.Params) == 0 {
+		return false
+	}
+	object = object.Origin()
+	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		if call, ok := instr.(*ssa.Call); ok {
+			t.eachInSQL(t.flow, call, func(origin textflow.Origin, place placedText) bool {
+				if param := origin.Parameter(); param != textflow.NoParameter {
+					if _, known := t.known[object].Find(param, string(origin.Path()), facts.InSQL); !known {
+						t.add(object, facts.TextUse{Param: param, Path: string(origin.Path()), Place: facts.InSQL, At: place.at})
+						found = true
+					}
+				}
+				return true
+			})
+		}
+		return false
+	})
+	return found
 }
 
 // CheckRequestSQL reports the SQL statements that contain a text of a request:
@@ -72,25 +96,37 @@ func sourcesOf(flow requestFlow, v ssa.Value) []ssa.Value {
 //	db.Query("SELECT * FROM users WHERE name = '" + r.FormValue("name") + "'")
 //	store.Find(r.FormValue("name"))                                   // if Find puts its parameter into a statement
 //
-// The rule is silent if the code possibly examines the text.
+// The rule is silent if a condition on the way to the statement possibly examines the text.
 func CheckRequestSQL(c *inspect.Checker) {
-	eachPlaced(c, &sqlSink, func(fn *ssa.Function, call *ssa.Call, text placedText) {
-		callee, source := engine.CalleeOf(&call.Call), text.source
-		label := "the text becomes a part of the statement here"
-		why := "the statement contains " + requestTextName(source)
-		if text.inside {
-			why = fmt.Sprintf("%s puts %s into the statement at %s", callee.Name(), requestTextName(source), text.at)
-			label = callee.Name() + " puts the text into a statement"
-		} else if addsCondition.HasFunc(callee) && !joinsText(engine.Origin(sqlOf(call, callee.FullName()))) {
-			why = fmt.Sprintf("%s uses %s as SQL if it is not a number", callee.Name(), requestTextName(source))
-		}
-		c.Emit(fn, report.RuleRequestInSQL, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
-			"a client can change this SQL statement", why+", so a client can change the statement; give the text as a parameter, as in \"id = ?\", id",
-			[]report.Evidence{
-				{Pos: source.Pos(), Label: "the text of the request comes from here"},
-				{Pos: call.Pos(), Label: label, Kind: report.StepConflict},
-			})
+	t := c.Pass.ResultOf[TextAnalyzer].(*textUses)
+	flow := t.flow.Fork()
+	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, _ string) {
+		t.eachInSQL(flow, call, func(origin textflow.Origin, place placedText) bool {
+			if origin.Parameter() != textflow.NoParameter || isForTests(c, fn, call.Pos()) {
+				return true
+			}
+			reportRequestSQL(c, fn, call, origin, place)
+			return false
+		})
 	})
+}
+
+func reportRequestSQL(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, origin textflow.Origin, place placedText) {
+	callee, text := engine.CalleeOf(&call.Call), origin.String()
+	label := "the text becomes a part of the statement here"
+	why := "the statement contains " + text
+	if place.inside {
+		why = fmt.Sprintf("%s puts %s into the statement at %s", callee.Name(), text, place.at)
+		label = callee.Name() + " puts the text into a statement"
+	} else if addsCondition.HasFunc(callee) && !joinsText(engine.Origin(sqlOf(call, callee.FullName()))) {
+		why = fmt.Sprintf("%s uses %s as SQL if it is not a number", callee.Name(), text)
+	}
+	c.Emit(fn, report.RuleRequestInSQL, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+		"a client can change this SQL statement", why+", so a client can change the statement; give the text as a parameter, as in \"id = ?\", id",
+		[]report.Evidence{
+			{Pos: origin.Pos(), Label: "the text of the request comes from here"},
+			{Pos: call.Pos(), Label: label, Kind: report.StepConflict},
+		})
 }
 
 // joinsText reports whether v is a text that the code makes from more than one part.
@@ -98,40 +134,6 @@ func joinsText(v ssa.Value) bool {
 	call, ok := v.(*ssa.Call)
 	_, sum := v.(*ssa.BinOp)
 	return sum || ok && inspect.CalleeName(call) == "fmt.Sprintf"
-}
-
-// statementContains reports whether v is target or is built from target via string operations.
-func statementContains(v, target ssa.Value, depth int) bool {
-	if depth >= inspect.MaxTextSteps || v == nil {
-		return false
-	}
-	v = engine.Origin(v)
-	if inspect.SameOrigin(v, target) {
-		return true
-	}
-	switch x := v.(type) {
-	case *ssa.BinOp:
-		return statementContains(x.X, target, depth+1) || statementContains(x.Y, target, depth+1)
-	case *ssa.Phi:
-		for _, edge := range x.Edges {
-			if statementContains(edge, target, depth+1) {
-				return true
-			}
-		}
-	case *ssa.Convert:
-		return statementContains(x.X, target, depth+1)
-	case *ssa.ChangeType:
-		return statementContains(x.X, target, depth+1)
-	case *ssa.Call:
-		if sqlBuilds.HasFunc(engine.CalleeOf(&x.Call)) {
-			for _, arg := range inspect.ArgsOf(&x.Call) {
-				if statementContains(arg, target, depth+1) {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
 
 // sqlOf returns the argument of call that contains SQL, or nil if there is none.

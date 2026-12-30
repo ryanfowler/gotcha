@@ -13,6 +13,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
+	"github.com/ryanfowler/gotcha/internal/leaks/textflow"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -293,7 +294,7 @@ func takesNumber(addr *ssa.FieldAddr, permitted []string) bool {
 		return false
 	}
 	tag := reflect.StructTag(object.Tag(addr.Field))
-	if isSetByOther(tag) {
+	if textflow.IsSetByOther(tag) {
 		return false
 	}
 	for _, key := range []string{"binding", "validate", "valid"} {

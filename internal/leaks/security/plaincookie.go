@@ -50,7 +50,7 @@ func CheckPlainCookies(c *inspect.Checker) {
 	c.EachNamedCall(func(_ *ssa.Function, call *ssa.Call, name string) {
 		callee := engine.CalleeOf(&call.Call)
 		proof = proof || callee != nil && namesProof.Matches(callee.Name()) ||
-			readsCookie.Has(name) && namesProof.Matches(constantKey(call)) && !namesOpenCookie.Matches(constantKey(call))
+			readsCookie.Has(name) && namesProof.Matches(inspect.ConstantKey(call)) && !namesOpenCookie.Matches(inspect.ConstantKey(call))
 	})
 	if proof {
 		return
@@ -63,7 +63,7 @@ func CheckPlainCookies(c *inspect.Checker) {
 		reported[read] = true
 		c.Emit(fn, report.RulePlainCookie, at, engine.Frame(fn).RelString(c.Pass.Pkg),
 			"a client can use the account of a different person",
-			"the server "+what+" the cookie "+constantKey(read)+" and has no proof that the value is correct, so a client can change it; store a random session ID in the cookie, or sign the value",
+			"the server "+what+" the cookie "+inspect.ConstantKey(read)+" and has no proof that the value is correct, so a client can change it; store a random session ID in the cookie, or sign the value",
 			[]report.Evidence{
 				{Pos: read.Pos(), Label: "the client gives this cookie"},
 				{Pos: at, Label: "the server believes the value here", Kind: report.StepConflict},
@@ -136,9 +136,9 @@ func cookieIn(v ssa.Value, names []string, depth int) *ssa.Call {
 			v = call.Call.Args[0]
 			continue
 		}
-		name := strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(constantKey(call)))
+		name := strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(inspect.ConstantKey(call)))
 		if readsCookie.Has(inspect.CalleeName(call)) {
-			if result == 0 && slices.Contains(names, name) && !makesCookie(call.Parent(), constantKey(call)) {
+			if result == 0 && slices.Contains(names, name) && !makesCookie(call.Parent(), inspect.ConstantKey(call)) {
 				return call
 			}
 			return nil

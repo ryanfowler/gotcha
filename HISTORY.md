@@ -2708,6 +2708,19 @@ In a test on 150 new projects, 4 of 137 `proven` findings were wrong. gotcha now
 Known gap: the only caller, in a different package, gives the constant `""` to a constructor. The function returns before the open for this
 value. The analysis of a package does not know the packages that import it, so the finding of atlas-operator stays `proven`.
 
+## The way of a text from a request to a statement
+
+In a benchmark of real bugs, gotcha found none of 16 security bugs. One reason: `request-in-sql` followed a text only through
+variables, `+`, and a few functions, or from a parameter into a statement. It now asks the package `internal/leaks/textflow`. This
+package follows a text back through fields, lists, maps, loops, builders, function literals, and the results of functions, also of
+other packages. For each origin it knows the steps of the way.
+
+A check now makes the rule silent only if it decides whether a step of this way runs. Before, each unknown use of the text made it
+silent, such as a use in the reply to the client.
+
+In 40 small programs with this vulnerability, the rule found 9, and now finds 37. It reports none of 30 programs that examine or
+replace the text correctly.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this

@@ -160,7 +160,7 @@ func (j *jsonReplies) sentBy(call *ssa.Call) []ssa.Value {
 		}
 		return call.Call.Args[1:]
 	case engine.FuncIs(callee, "(net/http.ResponseWriter).Write"):
-		data, ok := engine.Origin(argumentOf(call, 0)).(*ssa.Extract)
+		data, ok := engine.Origin(inspect.ArgumentOf(call, 0)).(*ssa.Extract)
 		if !ok {
 			return nil
 		}
@@ -171,7 +171,7 @@ func (j *jsonReplies) sentBy(call *ssa.Call) []ssa.Value {
 		return made.Call.Args[:1]
 	case sendsJSON.HasFunc(callee):
 		for i := range callee.Signature().Params().Len() {
-			if arg := argumentOf(call, i); types.IsInterface(arg.Type()) {
+			if arg := inspect.ArgumentOf(call, i); types.IsInterface(arg.Type()) {
 				return []ssa.Value{arg}
 			}
 		}
@@ -180,7 +180,7 @@ func (j *jsonReplies) sentBy(call *ssa.Call) []ssa.Value {
 	var sent []ssa.Value
 	if fact := j.of(callee); fact != nil {
 		for _, param := range fact.Params {
-			sent = append(sent, argumentOf(call, param))
+			sent = append(sent, inspect.ArgumentOf(call, param))
 		}
 	}
 	return sent

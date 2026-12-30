@@ -68,7 +68,7 @@ func CheckServedEnvFiles(c *inspect.Checker) {
 				return
 			}
 		case servesFolder.Has(name):
-			if !isWorkingFolder(argumentOf(call, 1)) {
+			if !isWorkingFolder(inspect.ArgumentOf(call, 1)) {
 				return
 			}
 		default:

@@ -51,7 +51,7 @@ func CheckRequestTokenLogs(c *inspect.Checker) {
 		for _, arg := range writtenValues(call, name) {
 			read, what, label := authorizationIn(arg, 0), "", "the code reads the login here"
 			if read != nil {
-				what = "the header " + constantKey(read)
+				what = "the header " + inspect.ConstantKey(read)
 			} else if isAllHeaders(arg, call) {
 				read, what, label = login, "all the headers", "the package reads a login from a request here"
 			}
@@ -77,7 +77,7 @@ func readsLogin(call *ssa.Call, name string) bool {
 
 // isLoginHeader reports whether read gives a header with which a client logs in to this server.
 func isLoginHeader(read *ssa.Call) bool {
-	return readsHeader.HasFunc(engine.CalleeOf(&read.Call)) && namesLoginHeader.Matches(constantKey(read)) && !isOfResponse(read) &&
+	return readsHeader.HasFunc(engine.CalleeOf(&read.Call)) && namesLoginHeader.Matches(inspect.ConstantKey(read)) && !isOfResponse(read) &&
 		!isOfNewRequest(inspect.ArgsOf(&read.Call)[0])
 }
 
@@ -97,7 +97,7 @@ func isAllHeaders(v ssa.Value, call *ssa.Call) bool {
 		if !ok || !changesHeader.HasFunc(engine.CalleeOf(&change.Call)) {
 			return false
 		}
-		key := constantKey(change)
+		key := inspect.ConstantKey(change)
 		return (key == "" || namesLoginHeader.Matches(key)) && inspect.CanFollow(change, call)
 	})
 }

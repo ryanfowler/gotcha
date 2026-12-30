@@ -125,7 +125,7 @@ func reportOriginCheck(c *inspect.Checker, part hostPart, origin string) *claim.
 
 // givesOrigin reports whether call reads the header Origin of a request.
 func givesOrigin(call *ssa.Call) bool {
-	return originFlow.gives.HasFunc(engine.CalleeOf(&call.Call)) && strings.EqualFold(constantKey(call), "Origin")
+	return originFlow.gives.HasFunc(engine.CalleeOf(&call.Call)) && strings.EqualFold(inspect.ConstantKey(call), "Origin")
 }
 
 // originFunc returns the function that store puts into a field for the check of an origin, and the field. It returns nil if

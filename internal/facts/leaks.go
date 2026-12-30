@@ -224,24 +224,48 @@ type TextUses struct{ Uses []TextUse }
 
 // TextUse tells the place at which a function puts one parameter.
 type TextUse struct {
-	Param int // the index of the parameter
+	Param int    // the index of the parameter, or Receiver
+	Path  string // the place of the text in the parameter, a textflow.Path
 	Place TextPlace
 	At    string // the package, the file, and the line, as in web/login.go:12
 }
 
 func (*TextUses) AFact() {}
 
-// Find returns the use of a parameter at a place. The fact can be nil.
-func (t *TextUses) Find(param int, place TextPlace) (use TextUse, ok bool) {
+// Find returns the use of the text at path in a parameter at a place. The fact can be nil.
+func (t *TextUses) Find(param int, path string, place TextPlace) (use TextUse, ok bool) {
 	if t != nil {
 		for _, use := range t.Uses {
-			if use.Param == param && use.Place == place {
+			if use.Param == param && use.Path == path && use.Place == place {
 				return use, true
 			}
 		}
 	}
 	return TextUse{}, false
 }
+
+// These numbers are used in place of the index of a parameter.
+const (
+	Receiver    = -1
+	FromRequest = -2 // the function reads the text from a request
+)
+
+// TextFlow is the fact that a function gives texts from a request or from its parameters to its caller, and does not examine them.
+type TextFlow struct {
+	Results []TextResult
+	Fills   []int // the parameters that the function fills from a request
+}
+
+// TextResult tells the origin of the text at one place in a result. Path and ParamPath are of the type textflow.Path.
+type TextResult struct {
+	Result    int
+	Path      string
+	Param     int // the index of the parameter, Receiver, or FromRequest
+	ParamPath string
+	At        string // the place that reads the request, as in web/login.go:12
+}
+
+func (*TextFlow) AFact() {}
 
 // RunsArguments is the fact that a function starts a program with the arguments in a parameter with the type []string, and
 // does not examine them.

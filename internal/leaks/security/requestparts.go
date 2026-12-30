@@ -22,7 +22,7 @@ var partFlow = requestFlow{
 			return false
 		}
 		callee := engine.CalleeOf(&call.Call)
-		return readsHeader.HasFunc(callee) && !isOfResponse(call) || givesRequestText.HasFunc(callee) && !readsParsedText(call)
+		return readsHeader.HasFunc(callee) && !isOfResponse(call) || givesRequestText.HasFunc(callee) && !inspect.ReadsParsedText(call)
 	},
 	builds: engine.NewFuncSet(map[string]string{"strings": "TrimSpace ToLower ToUpper"}),
 	uses: func(_ *ssa.Call, name string, _ ssa.Value) bool {
@@ -148,7 +148,7 @@ func unexaminedText(v ssa.Value, at ssa.Instruction) (key, name string) {
 	if text == nil || flow.examines(text) || comparesTextLength(at.Parent()) || checksBefore(at) {
 		return "", ""
 	}
-	return constantKey(text.(*ssa.Call)), requestTextName(text)
+	return inspect.ConstantKey(text.(*ssa.Call)), requestTextName(text)
 }
 
 // checksBefore reports whether a function of a different package than the framework gets the full request before at, as in
