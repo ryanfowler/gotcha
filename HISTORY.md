@@ -1151,6 +1151,12 @@ One hundred and nine more rules now also run by default:
   powerpipe. The reviewed projects have 2, in a test helper of pebble and in a test program of moby. The first version also reported groups of a
   regular expression, lists that a loop shortens, and checks that exclude one length at a time. These patterns got a
   correction.
+  The rule also knows the constant limits of a slice expression, as in `key[:10]`, and the numbers that `encoding/binary`
+  reads. In 288 projects (271 loaded, 83 of them only in part), this gives 5 new findings: 3 are real, 2 are minor, and none
+  is wrong. The first version also reported 6 places after a check that some bytes are not empty, for example a counter in a
+  store of the program. Such a check only asks if there is a value, so it does not count. Two other forms have no finding in
+  these projects, and the rule does not know them: a function that reads more bytes than its caller examined, and an
+  examination that comes after the use.
 - `append-after-zeros`: a loop appends to a slice that `make` filled with empty elements. The rule has 21 reviewed
   findings, and all are real defects. They are in the first runs and in a code search, for example in bitfinex-api-go,
   go-ycsb, src-cli, datadog-api-client-go, KAI-Scheduler, pbf, and teledock. The reviewed projects have 1: kubernetes
