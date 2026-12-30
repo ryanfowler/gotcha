@@ -41,6 +41,34 @@ func demo() { work(len(os.Getenv("GOTCHA_NO_VALUE"))) }
 
 func note() { stop(1) }
 ` + lockAfterNote},
+	// A call of nil panics.
+	{name: "varnil", rule: report.RuleSelfDeadlock, code: `
+var now = time.Now
+
+func init() { now = nil }
+
+func demo() { work(len(os.Getenv("GOTCHA_NO_VALUE"))) }
+
+func note() { now() }
+` + lockAfterNote},
+	// A different package makes the function.
+	{name: "varmade", rule: report.RuleSelfDeadlock, code: `
+var stop = sync.OnceFunc(func() { os.Exit(1) })
+
+func demo() { work(len(os.Getenv("GOTCHA_NO_VALUE"))) }
+
+func note() { stop() }
+` + lockAfterNote},
+	// The zero value is no reason for a doubt: the code sets the variable before each call.
+	{name: "varlater", rule: report.RuleSelfDeadlock, shows: "deadlock", code: `
+var now func() time.Time
+
+func init() { now = time.Now }
+
+func demo() { work(6) }
+
+func note() { now() }
+` + lockAfterNote},
 }
 
 const lockAfterNote = `
