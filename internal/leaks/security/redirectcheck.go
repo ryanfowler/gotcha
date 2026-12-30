@@ -418,7 +418,7 @@ func followsSameText(source *ssa.Call, name string) bool {
 
 func givesSameText(instr ssa.Instruction, source *ssa.Call, name string) bool {
 	call, ok := instr.(*ssa.Call)
-	return ok && (call == source || inspect.CalleeName(call) == name && constantKey(call) != "" && constantKey(call) == constantKey(source))
+	return ok && (call == source || inspect.CalleeName(call) == name && inspect.ConstantKey(call) != "" && inspect.ConstantKey(call) == inspect.ConstantKey(source))
 }
 
 // textOfRequest returns the result of call if it gives the same text of the request as source, and this text is address.
@@ -435,7 +435,7 @@ func textOfRequest(call, source *ssa.Call, address string) (any, bool) {
 // isRedirect reports whether call sends a redirect, or sets its address in the header Location.
 func isRedirect(call *ssa.Call) bool {
 	callee := engine.CalleeOf(&call.Call)
-	return sendsRedirect.HasFunc(callee) || setsHeader.HasFunc(callee) && strings.EqualFold(constantKey(call), "Location")
+	return sendsRedirect.HasFunc(callee) || setsHeader.HasFunc(callee) && strings.EqualFold(inspect.ConstantKey(call), "Location")
 }
 
 // redirectRun is what the code after a source does with an address.
@@ -588,7 +588,7 @@ func cookieOf(call *ssa.Call) string {
 	if call == nil || !readsCookie.HasFunc(engine.CalleeOf(&call.Call)) {
 		return ""
 	}
-	return constantKey(call)
+	return inspect.ConstantKey(call)
 }
 
 // resultOf returns the call whose result v is, or nil.

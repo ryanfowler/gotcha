@@ -646,3 +646,40 @@ func VariadicCall(instr ssa.Instruction) *ssa.Call {
 	}
 	return nil
 }
+
+// ConstantKey returns the first constant text in the arguments of call.
+func ConstantKey(call *ssa.Call) string {
+	for _, arg := range call.Call.Args {
+		if text, ok := StringConst(arg); ok {
+			return text
+		}
+	}
+	return ""
+}
+
+// ArgumentOf returns the argument of call for the parameter of the callee with the given index, which does not count the
+// receiver.
+func ArgumentOf(call *ssa.Call, param int) ssa.Value {
+	callee := engine.CalleeOf(&call.Call)
+	if callee == nil {
+		return nil
+	}
+	if i := len(call.Call.Args) - callee.Signature().Params().Len() + param; i >= 0 && i < len(call.Call.Args) {
+		return call.Call.Args[i]
+	}
+	return nil
+}
+
+// IsTextList reports whether t is []string.
+func IsTextList(t types.Type) bool {
+	slice, ok := t.Underlying().(*types.Slice)
+	return ok && IsString(slice.Elem())
+}
+
+// ReadsOwnJSON reports whether a method of the program reads the values of type t from JSON.
+func ReadsOwnJSON(t types.Type) bool {
+	if _, isPointer := t.Underlying().(*types.Pointer); !isPointer {
+		t = types.NewPointer(t)
+	}
+	return HasMethod(t, "UnmarshalJSON")
+}

@@ -5,17 +5,12 @@ import (
 	"go/types"
 	"reflect"
 	"slices"
-	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
-)
-
-var (
-	// limitsText has the options of a validator that examine only the size of a text.
-	limitsText = inspect.Words("min max len gt gte lt lte")
+	"github.com/ryanfowler/gotcha/internal/leaks/textflow"
 )
 
 // A requestField is a field of a struct that a function fills from a request:
@@ -77,30 +72,7 @@ func takesAnyText(addr *ssa.FieldAddr) bool {
 	if !ok {
 		return false
 	}
-	tag := reflect.StructTag(object.Tag(addr.Field))
-	if isSetByOther(tag) {
-		return false
-	}
-	for _, key := range []string{"binding", "validate", "valid"} {
-		for option := range strings.SplitSeq(tag.Get(key), ",") {
-			if !permitsAnyText(strings.TrimSpace(option)) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// isSetByOther reports whether the tag of a field shows that a request does not set the field.
-func isSetByOther(tag reflect.StructTag) bool {
-	return tag.Get("json") == "-" || tag.Get("form") == "-" || tag.Get("query") == "-"
-}
-
-// permitsAnyText reports whether option, from the tag for a validator, does not examine the characters of a text.
-func permitsAnyText(option string) bool {
-	name, _, hasValue := strings.Cut(option, "=")
-	return option == "" || option == "omitempty" || option == "omitnil" || strings.HasPrefix(option, "required") ||
-		hasValue && slices.Contains(limitsText, name)
+	return textflow.TakesAnyText(reflect.StructTag(object.Tag(addr.Field)))
 }
 
 // examinesField reports whether the code possibly examines or changes the text of field. Other code that gets the full
@@ -155,13 +127,13 @@ func loadedField(v ssa.Value) *types.Var {
 // sentField returns the field at addr that load reads, the variable with the request, and the call that fills it, if the
 // field comes from a request and no method of the program reads it from the JSON.
 func sentField(load *ssa.UnOp, addr *ssa.FieldAddr) (field *types.Var, input *ssa.Alloc, fill *ssa.Call) {
-	if readsOwnJSON(load.Type()) {
+	if inspect.ReadsOwnJSON(load.Type()) {
 		return nil, nil, nil
 	}
 	field, _ = engine.FieldVar(addr)
 	var place ssa.Value = addr.X
 	for range engine.MaxSteps {
-		if readsOwnJSON(place.Type()) {
+		if inspect.ReadsOwnJSON(place.Type()) {
 			return nil, nil, nil
 		}
 		switch x := engine.Origin(place).(type) {
@@ -185,14 +157,6 @@ func sentField(load *ssa.UnOp, addr *ssa.FieldAddr) (field *types.Var, input *ss
 		}
 	}
 	return nil, nil, nil
-}
-
-// readsOwnJSON reports whether a method of the program reads the values of type t from JSON.
-func readsOwnJSON(t types.Type) bool {
-	if _, isPointer := t.Underlying().(*types.Pointer); !isPointer {
-		t = types.NewPointer(t)
-	}
-	return inspect.HasMethod(t, "UnmarshalJSON")
 }
 
 // onlyStored returns the value that the code stores in variable, if there is exactly one such place, or nil.

@@ -2737,6 +2737,35 @@ In a test on 150 new projects, 4 of 137 `proven` findings were wrong. gotcha now
 Known gap: the only caller, in a different package, gives the constant `""` to a constructor. The function returns before the open for this
 value. The analysis of a package does not know the packages that import it, so the finding of atlas-operator stays `proven`.
 
+## The way of a text from a request to a statement
+
+In a benchmark of real bugs, gotcha found none of 16 security bugs. One reason: `request-in-sql` followed a text only through
+variables, `+`, and a few functions, or from a parameter into a statement. It now asks the package `internal/leaks/textflow`. This
+package follows a text back through fields, lists, maps, loops, builders, function literals, and the results of functions, also of
+other packages. For each origin it knows the steps of the way.
+
+The place of a text has a part for each field, constant index, and constant key. Thus `m["column"] = "id"` and `m["value"] = text` are two
+different places, and a later `m["column"] = "id"` replaces the text of the client. An unknown index or key can be each element.
+
+A check now makes the rule silent only if it decides whether a step of this way runs. Before, each unknown use of the text made it
+silent, such as a use in the reply to the client.
+
+The rule is also silent if the text of the client is the full statement. An SQL console does this on purpose.
+
+In 40 small programs with this vulnerability, the rule found 9, and now finds 37. It reports none of more than 60 programs that examine or
+replace the text correctly.
+
+The comparison with real code has two parts. Projects of a topic such as `self-hosted` rarely build a statement from a request, so
+they have few findings. The second part has projects from code searches for such statements. In the projects with a finding, the rule
+had 47 findings, and now has 86. Each of the 46 new findings was read in the source: 21 are real, 25 are minor (the client is an administrator, or
+the program is a front end for a database), and none is wrong. Of all 86 findings, 2 are wrong (2 %): an administrator gives a part of a
+statement on purpose. 7 findings are gone. 3 of these were wrong. The other 4 are real, and are in functions that still have a finding:
+the code first examines the result of a query with the same text.
+
+Known gaps: a call through an interface that a different package implements, a statement in a `go` or `defer` statement, and a text whose
+quotes the code removes, although the statement has no quotes around it. One known wrong form: `strings.Join(list[1:], ",")`, if only
+`list[0]` has the text, because the rule does not know which elements a part of a list has.
+
 ## Ideas that a measurement rejected
 
 Each idea had a trial version. The trial ran on real projects, and a person or an agent read each new or changed finding. No idea of this

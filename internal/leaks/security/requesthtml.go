@@ -87,7 +87,7 @@ func pageOf(fn *ssa.Function, call *ssa.Call, name string) (page []ssa.Value, is
 	args := inspect.ArgsOf(&call.Call)
 	switch {
 	case sendsHTML.Has(name):
-		if html := argumentOf(call, 1); html != nil {
+		if html := inspect.ArgumentOf(call, 1); html != nil {
 			return []ssa.Value{html}, true
 		}
 		return nil, false

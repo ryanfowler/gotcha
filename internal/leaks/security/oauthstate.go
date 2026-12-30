@@ -85,7 +85,7 @@ func changesAddress(call *ssa.Call) bool {
 		case *ssa.BinOp:
 			return x.Op == token.ADD
 		case *ssa.Call:
-			return parsesAddress.HasFunc(engine.CalleeOf(&x.Call))
+			return inspect.ParsesAddress.HasFunc(engine.CalleeOf(&x.Call))
 		}
 		return false
 	})

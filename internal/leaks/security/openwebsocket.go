@@ -234,7 +234,7 @@ func readsPersonCookie(call *ssa.Call) bool {
 	if !readsCookie.HasFunc(callee) {
 		return false
 	}
-	name := constantKey(call)
+	name := inspect.ConstantKey(call)
 	return (namesLoginCookie.Matches(name) || namesPersonCookie.Matches(name)) && !namesOpenCookie.Matches(name)
 }
 

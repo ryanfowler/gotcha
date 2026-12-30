@@ -67,7 +67,7 @@ func addsSecret(call *ssa.Call) bool {
 	callee := engine.CalleeOf(&call.Call)
 	if setsRequestHeader.HasFunc(callee) {
 		_, constant := inspect.StringConst(call.Call.Args[2])
-		return !constant && namesRemovedHeader.Matches(constantKey(call))
+		return !constant && namesRemovedHeader.Matches(inspect.ConstantKey(call))
 	}
 	return setsPassword.HasFunc(callee) || addsCookie.HasFunc(callee)
 }
@@ -114,7 +114,7 @@ func (p redirectPolicy) findToken() (added ssa.Instruction, all bool) {
 			case *ssa.Call:
 				callee := engine.CalleeOf(&x.Call)
 				switch {
-				case deletesHeader.HasFunc(callee) && namesRemovedHeader.Matches(constantKey(x)):
+				case deletesHeader.HasFunc(callee) && namesRemovedHeader.Matches(inspect.ConstantKey(x)):
 					return nil, false
 				case setsPassword.HasFunc(callee) && engine.Origin(x.Call.Args[0]) == p.next:
 					added, all = x, false

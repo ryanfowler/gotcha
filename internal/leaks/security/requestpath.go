@@ -89,14 +89,14 @@ func givesPathPart(call *ssa.Call) bool {
 			return strings.HasPrefix(pkg.Path(), "github.com/go-chi/chi")
 		})
 	}
-	return givesPathRest.HasFunc(callee) && constantKey(call) == "*" || givesRouteText.HasFunc(callee) && expectsSlash(call)
+	return givesPathRest.HasFunc(callee) && inspect.ConstantKey(call) == "*" || givesRouteText.HasFunc(callee) && expectsSlash(call)
 }
 
 // expectsSlash reports whether the code examines or removes a slash at the start of the result of call.
 func expectsSlash(call *ssa.Call) bool {
 	return slices.ContainsFunc(*call.Referrers(), func(ref ssa.Instruction) bool {
 		use, ok := ref.(*ssa.Call)
-		return ok && examinesStart.HasFunc(engine.CalleeOf(&use.Call)) && use.Call.Args[0] == ssa.Value(call) && constantKey(use) == "/"
+		return ok && examinesStart.HasFunc(engine.CalleeOf(&use.Call)) && use.Call.Args[0] == ssa.Value(call) && inspect.ConstantKey(use) == "/"
 	})
 }
 
@@ -170,9 +170,9 @@ func textInPathOf(uses engine.FuncSet) func(*textUses, requestFlow, *ssa.Call, s
 
 // pathArgument is the function inArgument for the path of a file.
 func pathArgument(flow requestFlow, call *ssa.Call, param int) []ssa.Value {
-	path := argumentOf(call, param)
+	path := inspect.ArgumentOf(call, param)
 	for i := range engine.CalleeOf(&call.Call).Signature().Params().Len() {
-		if i != param && flow.dependsOnRequest(argumentOf(call, i), 0) {
+		if i != param && flow.dependsOnRequest(inspect.ArgumentOf(call, i), 0) {
 			return nil // the client possibly selects the folder
 		}
 	}

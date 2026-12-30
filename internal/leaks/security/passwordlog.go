@@ -11,6 +11,7 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
+	"github.com/ryanfowler/gotcha/internal/leaks/textflow"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -133,7 +134,7 @@ func printedPassword(v ssa.Value, print *ssa.Call) string {
 	for i := range object.NumFields() {
 		field := object.Field(i)
 		if isPasswordName(field.Name()) && types.Identical(field.Type(), types.Typ[types.String]) &&
-			!isSetByOther(reflect.StructTag(object.Tag(i))) && !storesFieldBefore(variable, i, print) {
+			!textflow.IsSetByOther(reflect.StructTag(object.Tag(i))) && !storesFieldBefore(variable, i, print) {
 			return field.Name()
 		}
 	}

@@ -230,7 +230,7 @@ func examinesWebhooks(fn *ssa.Function) bool {
 				return true
 			}
 			if call, ok := instr.(*ssa.Call); ok && (readsHeader.HasFunc(callee) && !isOfResponse(call) || givesRequestText.HasFunc(callee)) {
-				return namesHookToken.Matches(constantKey(call))
+				return namesHookToken.Matches(inspect.ConstantKey(call))
 			}
 			return (callee == nil || !inspect.WritesLog(callee.Name())) && slices.ContainsFunc(inspect.ArgsOf(x.Common()), func(arg ssa.Value) bool {
 				text, ok := inspect.StringConst(arg)

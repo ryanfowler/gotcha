@@ -206,7 +206,7 @@ func runPath(source ssa.Value, name string, lists map[*ssa.Global]*textList, in 
 				}
 			}
 		case callee.Pkg() != nil && callee.Pkg().Path() == "strings":
-			key := constantKey(call)
+			key := inspect.ConstantKey(call)
 			if result.check == nil && strings.Contains(key, "..") {
 				if examined, ok := args[0].(string); ok && strings.Contains(examined, secretFile) {
 					result.check = call
@@ -313,7 +313,7 @@ func reportPathCheck(c *inspect.Checker, source ssa.Value, check *ssa.Call, run 
 	c.Emit(fn, report.RuleWeakPathCheck, check.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"a path can leave the folder in spite of this check",
 		fmt.Sprintf("strings.%s with %q does not stop the path %s, which leaves the folder, and %s; use os.Root, or refuse the path if filepath.IsLocal is false",
-			engine.CalleeOf(&check.Call).Name(), constantKey(check), short, origin),
+			engine.CalleeOf(&check.Call).Name(), inspect.ConstantKey(check), short, origin),
 		[]report.Evidence{
 			{Pos: source.Pos(), Label: "the text comes from here"},
 			{Pos: check.Pos(), Label: "the code examines or changes the text here"},

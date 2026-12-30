@@ -9,21 +9,12 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
+	"github.com/ryanfowler/gotcha/internal/leaks/textflow"
 )
 
 var (
 	// givesRequestText matches the functions that give a text of a request, which the client selects.
-	// The routes of gorilla/mux and chi can have a pattern for the text, such as {id:[0-9]+}, so the rule does not know
-	// these packages.
-	givesRequestText = engine.NewFuncSet(map[string]string{
-		"(net/url.Values)":                    "Get",
-		"(*net/http.Request)":                 "FormValue PostFormValue PathValue",
-		"(*github.com/gin-gonic/gin.Context)": "Param Query PostForm DefaultQuery DefaultPostForm GetQuery GetPostForm",
-		"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)":                         "Param QueryParam FormValue",
-		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "Params Query FormValue",
-		"(github.com/julienschmidt/httprouter.Params)":                                                         "ByName",
-	})
-	parsesAddress = engine.NewFuncSet(map[string]string{"net/url": "Parse ParseRequestURI ParseQuery"})
+	givesRequestText = textflow.GivesText
 	// findsRows matches the methods that can search a text in a database, which refuses a text that it does not contain.
 	findsRows = engine.NewFuncSet(map[string]string{
 		"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)":                                                         "Where First Take Last Find",
@@ -130,34 +121,13 @@ func (f requestFlow) given(v ssa.Value) ssa.Value {
 		v = pair.Tuple
 	}
 	if call, ok := v.(*ssa.Call); ok &&
-		(f.gives.HasFunc(engine.CalleeOf(&call.Call)) && !readsParsedText(call) || f.givesPart != nil && f.givesPart(call)) {
+		(f.gives.HasFunc(engine.CalleeOf(&call.Call)) && !inspect.ReadsParsedText(call) || f.givesPart != nil && f.givesPart(call)) {
 		return call
 	}
 	if _, ok := requestFieldOf(v); ok {
 		return v
 	}
 	return nil
-}
-
-// readsParsedText reports whether call gets a parameter from a text that this function parses, such as the address of a
-// database, and not from a request:
-//
-//	params, err := url.ParseQuery(dsn[start:])
-//	size := params.Get("cache_size")
-func readsParsedText(call *ssa.Call) bool {
-	if inspect.CalleeName(call) != "(net/url.Values).Get" {
-		return false
-	}
-	values := engine.Origin(call.Call.Args[0])
-	if query, ok := values.(*ssa.Call); ok && inspect.CalleeName(query) == "(*net/url.URL).Query" {
-		values = engine.Origin(query.Call.Args[0])
-	}
-	parsed, ok := values.(*ssa.Extract)
-	if !ok {
-		return false
-	}
-	parse, ok := parsed.Tuple.(*ssa.Call)
-	return ok && parsesAddress.HasFunc(engine.CalleeOf(&parse.Call))
 }
 
 // examines reports whether the code possibly examines the text of source, or of a different call that gives the same
@@ -170,10 +140,10 @@ func (f requestFlow) examines(source ssa.Value) bool {
 		return f.examinesField(field)
 	}
 	given := source.(*ssa.Call)
-	name, key := inspect.CalleeName(given), constantKey(given)
+	name, key := inspect.CalleeName(given), inspect.ConstantKey(given)
 	return engine.AnyInstr(source.Parent(), func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
-		return ok && engine.CalleeOf(&call.Call) != nil && engine.CalleeOf(&call.Call).FullName() == name && constantKey(call) == key && f.examinesText(call, 0)
+		return ok && engine.CalleeOf(&call.Call) != nil && engine.CalleeOf(&call.Call).FullName() == name && inspect.ConstantKey(call) == key && f.examinesText(call, 0)
 	})
 }
 
@@ -184,16 +154,6 @@ func requestTextName(source ssa.Value) string {
 		return "the field " + field.Name() + " of the request"
 	}
 	return "the text that " + engine.CalleeOf(&source.(*ssa.Call).Call).Name() + " gives"
-}
-
-// constantKey returns the first constant text in the arguments of call.
-func constantKey(call *ssa.Call) string {
-	for _, arg := range call.Call.Args {
-		if text, ok := inspect.StringConst(arg); ok {
-			return text
-		}
-	}
-	return ""
 }
 
 // examinesText reports whether the code can refuse some texts: it compares text, or a text that contains it, with a

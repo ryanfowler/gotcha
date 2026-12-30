@@ -106,7 +106,7 @@ func isHost(v ssa.Value) bool {
 		return ok && field.Name() == "Host"
 	case *ssa.Call:
 		callee := engine.CalleeOf(&x.Call)
-		return givesHost.HasFunc(callee) || readsHeader.HasFunc(callee) && slices.Contains(hostHeaders, strings.ToLower(constantKey(x))) && !isOfResponse(x)
+		return givesHost.HasFunc(callee) || readsHeader.HasFunc(callee) && slices.Contains(hostHeaders, strings.ToLower(inspect.ConstantKey(x))) && !isOfResponse(x)
 	}
 	return false
 }

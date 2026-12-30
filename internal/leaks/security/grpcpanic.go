@@ -110,7 +110,7 @@ func metadataKey(v ssa.Value) string {
 	case *ssa.Call:
 		callee := engine.CalleeOf(&x.Call)
 		if readsMetaEntry.HasFunc(callee) || getsMetaEntry.HasFunc(callee) && isMetadata(x.Call.Args[0]) {
-			return strings.ToLower(constantKey(x))
+			return strings.ToLower(inspect.ConstantKey(x))
 		}
 	}
 	return ""

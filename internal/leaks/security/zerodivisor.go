@@ -128,12 +128,12 @@ func isUsedBefore(addr ssa.Value, at ssa.Instruction) bool {
 
 // numberKey returns the name of the parameter whose number read gives, or words for it if the name is not constant.
 func numberKey(read *ssa.Call) string {
-	if key := constantKey(read); key != "" { // c.QueryInt("limit")
+	if key := inspect.ConstantKey(read); key != "" { // c.QueryInt("limit")
 		return key
 	}
 	flow := sizeTextFlow
 	if text, ok := flow.source(read.Call.Args[0], 0).(*ssa.Call); ok {
-		return cmp.Or(constantKey(text), "a parameter")
+		return cmp.Or(inspect.ConstantKey(text), "a parameter")
 	}
 	return "a parameter"
 }

@@ -305,9 +305,9 @@ func TestDependencyFacts(t *testing.T) {
 		{"ended-context", []string{"gotchacontexts"}},
 		{"failed-retry", []string{"gotcharetries"}},
 		{"early-env-read", []string{"gotchaenv"}},
-		{"request-in-sql", []string{"gotchatexts"}},
+		{"request-in-sql", []string{"gotchatextflow", "gotchatexts"}},
 		{"password-in-reply", []string{"gotchajson", "gotchapasswords"}},
-		{"decimal-file-mode,typed-nil-error,request-in-sql", []string{"gotchanilerrors", "gotchatexts"}},
+		{"decimal-file-mode,typed-nil-error,request-in-sql", []string{"gotchanilerrors", "gotchatextflow", "gotchatexts"}},
 	} {
 		s, err := New(config(strings.Split(tc.enable, ","), nil))
 		if err != nil {

@@ -34,13 +34,13 @@ func (t *textUses) commandLines(call *ssa.Call) []commandLine {
 		args := call.Call.Args[len(call.Call.Args)-2:] // without the context
 		start, list = commandLine{args[0]}, args[1]
 	} else if fact := t.runs(callee); fact != nil {
-		if list = argumentOf(call, fact.Param); list == nil {
+		if list = inspect.ArgumentOf(call, fact.Param); list == nil {
 			return nil
 		}
 		for _, arg := range fact.Before {
 			if arg.Param < 0 {
 				start = append(start, ssa.NewConst(constant.MakeString(arg.Text), types.Typ[types.String]))
-			} else if value := argumentOf(call, arg.Param); value != nil {
+			} else if value := inspect.ArgumentOf(call, arg.Param); value != nil {
 				start = append(start, value)
 			} else {
 				return nil
@@ -109,12 +109,6 @@ func hasZeroLength(v ssa.Value) bool {
 	return ok && k.Value != nil && k.Int64() == 0
 }
 
-// isTextList reports whether t is []string.
-func isTextList(t types.Type) bool {
-	slice, ok := t.Underlying().(*types.Slice)
-	return ok && inspect.IsString(slice.Elem())
-}
-
 // addRunner adds the fact that fn starts a program with the arguments in a parameter. It reports whether the fact is new.
 func (t *textUses) addRunner(fn *ssa.Function) bool {
 	obj, ok := fn.Object().(*types.Func)
@@ -122,7 +116,7 @@ func (t *textUses) addRunner(fn *ssa.Function) bool {
 		return false
 	}
 	for _, param := range fn.Params {
-		if !isTextList(param.Type()) || !t.onlyPasses(param, nil, make(map[ssa.Value]bool)) {
+		if !inspect.IsTextList(param.Type()) || !t.onlyPasses(param, nil, make(map[ssa.Value]bool)) {
 			continue
 		}
 		for call := range callsIn(fn) {
@@ -166,7 +160,7 @@ func paramIndex(fn *ssa.Function, v ssa.Value) int {
 // arguments is not known.
 func programArguments(fn *ssa.Function, args []ssa.Value) (described []facts.ProgramArgument, ok bool) {
 	for _, arg := range args {
-		if isTextList(arg.Type()) {
+		if inspect.IsTextList(arg.Type()) {
 			return nil, false
 		}
 		arg = engine.Origin(arg)
@@ -232,7 +226,7 @@ func (t *textUses) takesArguments(call *ssa.Call, list ssa.Value, examines func(
 		return false
 	}
 	fact := t.runs(callee)
-	return makesCommand.HasFunc(callee) || fact != nil && argumentOf(call, fact.Param) == list
+	return makesCommand.HasFunc(callee) || fact != nil && inspect.ArgumentOf(call, fact.Param) == list
 }
 
 // runs returns the fact for fn, or nil. It is also nil for the functions in makesCommand.
@@ -241,7 +235,7 @@ func (t *textUses) runs(fn *types.Func) *facts.RunsArguments {
 	if fact := t.runners[fn]; fact != nil || fn.Pkg() == nil || fn.Pkg() == t.pass.Pkg {
 		return fact
 	}
-	if !hasParameter(fn.Signature(), isTextList) || makesCommand.HasFunc(fn) {
+	if !hasParameter(fn.Signature(), inspect.IsTextList) || makesCommand.HasFunc(fn) {
 		return nil
 	}
 	if fact := new(facts.RunsArguments); t.pass.ImportObjectFact(fn, fact) {

@@ -53,7 +53,7 @@ func isPersonName(v ssa.Value) bool {
 	name := ""
 	switch x := v.(type) {
 	case *ssa.Call:
-		return givesRequestText.HasFunc(engine.CalleeOf(&x.Call)) && !readsParsedText(x)
+		return givesRequestText.HasFunc(engine.CalleeOf(&x.Call)) && !inspect.ReadsParsedText(x)
 	case *ssa.Parameter:
 		name = x.Name()
 	case *ssa.UnOp:

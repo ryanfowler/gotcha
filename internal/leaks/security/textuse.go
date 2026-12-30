@@ -12,6 +12,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
+	"github.com/ryanfowler/gotcha/internal/leaks/textflow"
 )
 
 // TextAnalyzer finds the functions that put a text parameter at a place where it can do harm, and do not examine it:
@@ -22,11 +23,11 @@ import (
 var TextAnalyzer = &analysis.Analyzer{
 	Name:       "gotchatexts",
 	Doc:        "finds the functions that put a text parameter into an SQL statement, a path, or a command",
-	Requires:   []*analysis.Analyzer{engine.Analyzer},
+	Requires:   []*analysis.Analyzer{engine.Analyzer, textflow.Analyzer},
 	FactTypes:  []analysis.Fact{new(facts.TextUses), new(facts.RunsArguments)},
 	ResultType: reflect.TypeFor[*textUses](),
 	Run: func(pass *analysis.Pass) (any, error) {
-		t := &textUses{pass: pass, known: make(map[*types.Func]*facts.TextUses), runners: make(map[*types.Func]*facts.RunsArguments)}
+		t := &textUses{pass: pass, flow: pass.ResultOf[textflow.Analyzer].(*textflow.Flow), known: make(map[*types.Func]*facts.TextUses), runners: make(map[*types.Func]*facts.RunsArguments)}
 		t.find(pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs)
 		for fn, fact := range t.known {
 			if fn.Pkg() == pass.Pkg {
@@ -61,11 +62,12 @@ type textSink struct {
 }
 
 // textSinks has the sink for each place.
-var textSinks = []textSink{sqlSink, pathSink, servedPathSink, commandSink, fullCommandSink, gitOptionSink, sshOptionSink, mailHeaderSink, mailSink}
+var textSinks = []textSink{pathSink, servedPathSink, commandSink, fullCommandSink, gitOptionSink, sshOptionSink, mailHeaderSink, mailSink}
 
 // textUses tells where functions put their text parameters.
 type textUses struct {
 	pass    *analysis.Pass
+	flow    *textflow.Flow                       // a check needs a Fork, because the checks run at the same time
 	known   map[*types.Func]*facts.TextUses      // the functions of this package
 	runners map[*types.Func]*facts.RunsArguments // the functions of this package that start a program
 }
@@ -75,6 +77,7 @@ type placedText struct {
 	source ssa.Value
 	at     string // the file and the line of the place
 	inside bool   // the callee puts the text there
+	whole  bool   // no other text is at the place; only eachInSQL knows this
 }
 
 // placed returns the texts of a request, or of the parameter of flow, that call puts at the place of sink. The code
@@ -82,7 +85,7 @@ type placedText struct {
 func (t *textUses) placed(sink *textSink, flow requestFlow, call *ssa.Call) (texts []placedText) {
 	callee := engine.CalleeOf(&call.Call)
 	if callee == nil || callee.Pkg() == nil || !takesText(callee.Signature()) && !takesAny(callee.Signature()) &&
-		!(sink.runsArguments && hasParameter(callee.Signature(), isTextList)) {
+		!(sink.runsArguments && hasParameter(callee.Signature(), inspect.IsTextList)) {
 		return nil
 	}
 	fact := t.of(callee)
@@ -101,33 +104,20 @@ func (t *textUses) placed(sink *textSink, flow requestFlow, call *ssa.Call) (tex
 	}
 	if place.inside || slices.ContainsFunc(sink.packages, func(path string) bool { return strings.HasPrefix(callee.Pkg().Path(), path) }) {
 		for _, source := range sink.inCall(t, flow, call, callee.FullName()) {
-			texts = append(texts, placedText{source, place.at, place.inside})
+			texts = append(texts, placedText{source: source, at: place.at, inside: place.inside})
 		}
 	}
 	if fact == nil || sink.inArgument == nil {
 		return texts
 	}
 	for _, use := range fact.Uses {
-		if use.Place == sink.place && argumentOf(call, use.Param) != nil {
+		if use.Place == sink.place && inspect.ArgumentOf(call, use.Param) != nil {
 			for _, source := range sink.inArgument(flow, call, use.Param) {
-				texts = append(texts, placedText{source, use.At, true})
+				texts = append(texts, placedText{source: source, at: use.At, inside: true})
 			}
 		}
 	}
 	return texts
-}
-
-// argumentOf returns the argument of call for the parameter of the callee with the given index, which does not count the
-// receiver.
-func argumentOf(call *ssa.Call, param int) ssa.Value {
-	callee := engine.CalleeOf(&call.Call)
-	if callee == nil {
-		return nil
-	}
-	if i := len(call.Call.Args) - callee.Signature().Params().Len() + param; i >= 0 && i < len(call.Call.Args) {
-		return call.Call.Args[i]
-	}
-	return nil
 }
 
 // eachPlaced calls visit for the first text of a request that a call puts at the place of sink without a check.
@@ -167,7 +157,10 @@ func (t *textUses) find(funcs []*ssa.Function) {
 			}
 		}
 		for _, fn := range funcs {
-			if hasParameter(fn.Signature, isTextList) && t.addRunner(fn) {
+			if hasParameter(fn.Signature, inspect.IsTextList) && t.addRunner(fn) {
+				found = true
+			}
+			if t.addSQL(fn) {
 				found = true
 			}
 			if !takesText(fn.Signature) {
@@ -198,7 +191,7 @@ func (t *textUses) addFrom(fn *ssa.Function, call *ssa.Call) (found bool) {
 		}
 		for s := range textSinks {
 			sink := &textSinks[s]
-			if _, ok := t.known[obj].Find(i, sink.place); ok {
+			if _, ok := t.known[obj].Find(i, "", sink.place); ok {
 				continue
 			}
 			flow := t.flowOf(sink)
@@ -307,7 +300,7 @@ func (t *textUses) addInterface(m implementedMethod) (found bool) {
 	}
 	for _, use := range first.Uses {
 		lacks := func(fn *types.Func) bool {
-			_, ok := t.of(fn).Find(use.Param, use.Place)
+			_, ok := t.of(fn).Find(use.Param, use.Path, use.Place)
 			return !ok
 		}
 		if lacks(m.method) && !slices.ContainsFunc(m.by, lacks) {
@@ -318,11 +311,15 @@ func (t *textUses) addInterface(m implementedMethod) (found bool) {
 	return found
 }
 
+// add adds use to the fact for fn. It replaces a use of the same text at the same place.
 func (t *textUses) add(fn *types.Func, use facts.TextUse) {
 	if t.known[fn] == nil {
 		t.known[fn] = new(facts.TextUses)
 	}
-	t.known[fn].Uses = append(t.known[fn].Uses, use)
+	uses := slices.DeleteFunc(slices.Clone(t.known[fn].Uses), func(known facts.TextUse) bool {
+		return known.Param == use.Param && known.Path == use.Path && known.Place == use.Place
+	})
+	t.known[fn].Uses = append(uses, use)
 }
 
 // of returns the fact for fn, or nil. It is also nil for the functions in runsRemotely, which the sinks know.
@@ -351,12 +348,12 @@ func (t *textUses) keeps(sink *textSink, call *ssa.Call, arg ssa.Value) bool {
 	}
 	places, args := 0, 0
 	for i := range callee.Signature().Params().Len() {
-		if argumentOf(call, i) != arg {
+		if inspect.ArgumentOf(call, i) != arg {
 			continue
 		}
 		args++
 		if slices.ContainsFunc(fact.Uses, func(use facts.TextUse) bool {
-			return use.Param == i && (sink.examines != nil || use.Place != facts.AsGitOption && use.Place != facts.AsSSHOption)
+			return use.Param == i && use.Path == "" && (sink.examines != nil || use.Place != facts.AsGitOption && use.Place != facts.AsSSHOption)
 		}) {
 			places++
 		}
