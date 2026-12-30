@@ -2545,8 +2545,7 @@ A program can also have its own server, which always has the value. A package th
 `http.RoundTripper`, thus gets no proof for this reason. Known gap: gotcha does not see a test server or a transport of a different package.
 
 Of the 39 findings of this rule in the 350 projects, 3 are now `proven`. All 3 are real, and they read a path of a Vault server. No wrong finding
-is `proven`. The 2 findings of go-bitbucket stay `likely`: they use the status 204, but gotcha is not sure that a function before the request
-returns.
+is `proven`. The 2 findings of go-bitbucket stayed `likely` until gotcha knew the functions of other packages in a variable; see below.
 
 The module with the functions decides if a nil result has such a reason. It asks for a way to the return statement only if it found a reason
 before. An earlier version asked for each function that gives nil without an error, and its search in the encoder of go-yaml did not end.
@@ -2577,6 +2576,19 @@ A search for correct programs with the same code gave the limits. These forms ge
 
 `stale-error-check` also proves a check after a call whose error the author ignores on purpose, such as `os.Remove`. The check then has no
 purpose, because it is never true.
+
+## Functions of other packages in a package variable
+
+The call graph has only the functions of one package. For `var now = time.Now`, gotcha thus did not know what a call of `now` runs, and thought
+that it possibly ends the program. And it did not see that a call of `var Exit = os.Exit` does this: a defect after the call was `proven`. gotcha
+now uses all functions that the package gives the variable. If the package also gives it a different value, such as nil or the result of a
+call, gotcha does not know what the call runs. The call then possibly ends the program, except in the standard library. This is not for a call
+of a method through an interface in a variable: the first version had this doubt too, and two real findings in minio lost their proof
+because of its variable `consoleTgt`. Known gaps: a function that a different package gives an exported variable, a function in a map or a
+slice, and the method of an unknown object.
+
+In the judged findings, 2 become `proven`, both real: the use of a nil result in go-bitbucket after a call of `oauth2.Token.Valid`. Small
+programs showed the wrong proofs.
 
 ## Builds for 32-bit platforms
 
