@@ -171,10 +171,14 @@ func NewSecurityAnalyzer(cfg Config) *analysis.Analyzer {
 const parallelChecksThreshold = 256
 
 func newAnalyzer(name, doc string, cfg Config) *analysis.Analyzer {
+	requires := append([]*analysis.Analyzer{engine.Syntax, report.MetaAnalyzer, engine.Analyzer}, FactAnalyzers(cfg)...)
+	if !slices.Contains(requires, outcome.Analyzer) {
+		requires = append(requires, outcome.Analyzer)
+	}
 	return &analysis.Analyzer{
 		Name:       name,
 		Doc:        doc,
-		Requires:   append([]*analysis.Analyzer{engine.Syntax, report.MetaAnalyzer, engine.Analyzer}, FactAnalyzers(cfg)...),
+		Requires:   requires,
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
 			c := inspect.NewChecker(pass, cfg)
@@ -186,7 +190,8 @@ func newAnalyzer(name, doc string, cfg Config) *analysis.Analyzer {
 				}
 			}
 			findings := runChecks(c, enabledChecks(cfg), parallelChecksThreshold)
-			return &Result{Findings: findings}, nil
+			outcomes := pass.ResultOf[outcome.Analyzer].(*outcome.Results)
+			return &Result{Findings: outcome.WithRun(outcomes, findings)}, nil
 		},
 	}
 }

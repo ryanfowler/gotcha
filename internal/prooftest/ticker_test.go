@@ -116,7 +116,7 @@ func Probe() {
 }
 `},
 	// The function closes the other object.
-	{name: "tickerother", rule: report.RuleGoroutineLeak, code: `
+	{name: "tickerother", code: `
 type watcher struct{ t *time.Ticker }
 
 func (w *watcher) run() {

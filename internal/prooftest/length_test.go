@@ -99,7 +99,7 @@ func run(items []string) {
 	}
 }
 `},
-	{name: "lengthcallertwo", rule: report.RuleResourceLeak, code: `
+	{name: "lengthcallertwo", code: `
 func demo()           { Run(".") }
 func Run(name string) { run([]string{name}) }
 func run(items []string) {

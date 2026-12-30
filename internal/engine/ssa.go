@@ -63,7 +63,7 @@ type Program struct {
 	// source information.
 	GeneratedFiles map[*token.File]bool
 
-	// Linked holds the functions that a different package can call because of a comment go:linkname.
+	// Linked holds the functions and the variables that code outside of the Go files of the package can use; see linked.
 	Linked []string
 
 	fset      *token.FileSet
@@ -183,7 +183,7 @@ func runSSA(pass *analysis.Pass) (any, error) {
 		SSA:            &buildssa.SSA{Pkg: ssapkg, SrcFuncs: funcs},
 		Funcs:          funcs,
 		GeneratedFiles: generatedFiles(pass.Fset, pass.Files),
-		Linked:         linked(pass.Files, pass.Pkg.Path()),
+		Linked:         linked(pass),
 		fset:           pass.Fset,
 		files:          files,
 		singleUse:      singleUse,
