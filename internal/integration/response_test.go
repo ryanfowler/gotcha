@@ -20,7 +20,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -34,7 +36,7 @@ import (
 func main() {}
 
 var functions = map[string]func(string){
-	"discard": discard, "status": status, "ownClient": ownClient, "helper": helper, "readAll": readAll, "decode": decode, "anyMethod": anyMethod,
+	"discard": discard, "status": status, "ownClient": ownClient, "helper": helper, "readAll": readAll, "anyMethod": anyMethod,
 	"timeLimit": timeLimit, "background": background, "anyContext": anyContext, "canceled": canceled, "noContent": noContent, "closed": closed,
 	"headed": headed, "labeled": labeled, "canceledLoop": canceledLoop, "retried": retried, "closedLoop": closedLoop,
 	"closedFirst": closedFirst, "ownTransport": ownTransport, "clonedTransport": clonedTransport, "literalDial": literalDial,
@@ -46,7 +48,7 @@ var functions = map[string]func(string){
 	"requestHelper": requestHelper, "requestHelperAny": requestHelperAny, "canceledHelper": canceledHelper,
 	"canceledTwice": canceledTwice, "headHelper": headHelper, "mixedHelper": mixedHelper, "unreadPath": unreadPath,
 	"readBefore": readBefore, "requestCancel": requestCancel, "lateDefer": lateDefer, "readFailure": readFailure, "copyDiscard": copyDiscard, "copyBuffer": copyBuffer, "copyBuilder": copyBuilder,
-	"copyFails": copyFails, "copyChecked": copyChecked, "readPart": readPart, "decodeLarge": decodeLarge, "readLine": readLine,
+	"copyFails": copyFails, "copyChecked": copyChecked, "readPart": readPart, "decodeLarge": decodeLarge, "decodeAll": decodeAll, "decodeThenDrain": decodeThenDrain, "copyFirst": func(url string) { copyFirst(url) }, "readAllWithLimit": readAllWithLimit, "decodeEmpty": decodeEmpty, "decodeError": func(url string) { decodeError(url) }, "readParts": readParts, "readLine": readLine,
 	"canceledLiteral": canceledLiteral, "canceledOnPath": canceledOnPath, "neverCanceled": neverCanceled, "receivedDone": receivedDone, "inHandler": inHandler, "onlyBackground": onlyBackground,
 	"readOneOfTwo": readOneOfTwo, "readChoice": readChoice, "readInHelper": readInHelper, "readInBranch": readInBranch,
 	"endedBefore": endedBefore, "endedOnePath": endedOnePath, "endedOther": endedOther, "endedInHelper": endedInHelper, "endedInLoop": endedInLoop,
@@ -482,11 +484,84 @@ func readPart(url string) { // likely: to its end
 	}
 }
 
-func decodeLarge(url string) { // likely: to its end
+func decodeLarge(url string) { // proven
 	resp, err := http.Get(url + "/large")
 	if err == nil {
 		var v any
 		json.NewDecoder(resp.Body).Decode(&v)
+	}
+}
+
+// The second value is not JSON, so Decode fails before the end.
+func decodeAll(url string) { // likely: to its end
+	resp, err := http.Get(url + "/large")
+	if err == nil {
+		values := json.NewDecoder(resp.Body)
+		for v := any(nil); values.Decode(&v) == nil; {
+		}
+	}
+}
+
+func readParts(url string) { // likely, released: to its end
+	resp, err := http.Get(url + "/large")
+	if err == nil {
+		for range 2000 {
+			io.CopyN(io.Discard, resp.Body, 1000)
+		}
+	}
+}
+
+// After an error of CopyN, the body is at its end.
+func copyFirst(url string) error { // likely, released: to its end
+	resp, err := http.Get(url + "/large")
+	if err != nil {
+		return err
+	}
+	if _, err = io.CopyN(io.Discard, resp.Body, 1024); err == nil {
+		io.Copy(io.Discard, resp.Body)
+	}
+	return err
+}
+
+func readAllWithLimit(url string) { // likely, released: to its end
+	resp, err := http.Get(url + "/large")
+	if err == nil {
+		io.ReadAll(io.LimitReader(resp.Body, math.MaxInt64))
+	}
+}
+
+// The end of the body gives the error io.EOF.
+func decodeEmpty(url string) { // likely, released
+	resp, err := http.Get(url + "/large")
+	if err != nil {
+		return
+	}
+	var v any
+	if err := json.NewDecoder(resp.Body).Decode(&v); errors.Is(err, io.EOF) {
+		return
+	}
+	resp.Body.Close()
+}
+
+func decodeError(url string) error { // proven
+	resp, err := http.Get(url + "/large")
+	if err != nil {
+		return err
+	}
+	var v struct{ Names []string }
+	if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
+		return fmt.Errorf("cannot read %s: %w", url, err)
+	}
+	println(len(v.Names))
+	return nil
+}
+
+func decodeThenDrain(url string) { // none
+	resp, err := http.Get(url + "/large")
+	if err == nil {
+		var v any
+		json.NewDecoder(resp.Body).Decode(&v)
+		io.Copy(io.Discard, resp.Body)
 	}
 }
 
@@ -617,15 +692,6 @@ func readAll(url string) { // none
 		return
 	}
 	io.ReadAll(resp.Body)
-}
-
-func decode(url string) { // likely
-	resp, err := http.Get(url)
-	if err != nil {
-		return
-	}
-	var v any
-	json.NewDecoder(resp.Body).Decode(&v)
 }
 
 func anyMethod(url string) { send("HEAD", url) }
