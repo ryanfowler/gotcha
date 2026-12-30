@@ -26,7 +26,7 @@ import (
 
 // CouldFail reports whether some run gets to the call, and the call then gives an error.
 func (r *Results) CouldFail(call *ssa.Call) bool {
-	if r.noRunTo(call) != nil {
+	if conflict, runs := r.runTo(call, nil); !runs || conflict != nil || r.noRunTo(call) != nil {
 		return false
 	}
 	if r.CanGiveError(&call.Call) {

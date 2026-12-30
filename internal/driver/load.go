@@ -33,16 +33,20 @@ func normalTags(tags string) string {
 	return strings.Join(slices.Compact(list), ",")
 }
 
+// tagFlags returns the flags of the go command for the tags, a result of normalTags.
+func tagFlags(tags string) []string {
+	if tags == "" { // an empty flag would hide the tags of GOFLAGS
+		return nil
+	}
+	return []string{"-tags=" + tags}
+}
+
 // load asks the go command for the packages and their dependencies. The text tags
 // is a result of normalTags.
 func load(ctx context.Context, dir string, patterns []string, tests bool, tags string) (*loaded, error) {
-	var flags []string
-	if tags != "" { // an empty flag would hide the tags of GOFLAGS
-		flags = []string{"-tags=" + tags}
-	}
 	mode := packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
 		packages.NeedImports | packages.NeedDeps | packages.NeedModule | packages.NeedTypesSizes
-	all, err := packages.Load(&packages.Config{Context: ctx, Dir: dir, Mode: mode, Env: goListEnv(), BuildFlags: flags, Tests: tests}, patterns...)
+	all, err := packages.Load(&packages.Config{Context: ctx, Dir: dir, Mode: mode, Env: goListEnv(), BuildFlags: tagFlags(tags), Tests: tests}, patterns...)
 	if err != nil {
 		return nil, err
 	}

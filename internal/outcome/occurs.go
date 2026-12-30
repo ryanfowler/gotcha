@@ -1375,7 +1375,7 @@ func (s *sources) calleesOf(call *ssa.Call) []*ssa.Function {
 		switch x := v.(type) {
 		case *ssa.Function:
 			callees = append(callees, x)
-			return len(x.Blocks) > 0 && x.Package() == s.r.prog.SSA.Pkg
+			return len(x.Blocks) > 0 && x.Package() == s.r.prog.SSA.Pkg && !engine.CallsC(x)
 		case *ssa.MakeClosure:
 			return add(x.Fn)
 		case *ssa.ChangeType:

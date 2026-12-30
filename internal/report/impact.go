@@ -110,11 +110,20 @@ func (f *Finding) ShowRuns(trigger, answered string, open []string) {
 	f.replace(answered, open...)
 }
 
+// Report returns f. A type that embeds a Finding thus also gives its report.
+func (f *Finding) Report() *Finding { return f }
+
 // Confirm tells that the code shows the assumption of the rule for this finding, apart from the conditions open. The finding is proven if
 // no assumption is left.
 func (f *Finding) Confirm(open ...string) {
 	rule, _ := LookupRule(f.Rule)
 	f.replace(rule.Assumes, open...)
+}
+
+// ShowPlatform tells that the code with the defect compiles for a 32-bit platform, such as "linux/386". It answers Assumes32Bit.
+func (i *Impact) ShowPlatform(platform string) {
+	i.Trigger = "The program does the marked operation in a build for a 32-bit platform. The package compiles for " + platform + "."
+	i.replace(Assumes32Bit)
 }
 
 // replace puts the assumptions open in the place of the assumption answered.

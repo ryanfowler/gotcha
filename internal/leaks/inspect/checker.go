@@ -178,27 +178,16 @@ func (c *Checker) EmitIn(owner, rule string, pos token.Pos, symbol, title, msg s
 	return &c.Findings[len(c.Findings)-1]
 }
 
-// ConfirmAt is f.Confirm(open...) for a defect that needs a run to the instruction at. If open is empty, the condition that possibly prevents
-// such a run takes its place. If there is no run, it does nothing: the code of the defect is dead.
-func (c *Checker) ConfirmAt(f *claim.Finding, at ssa.Instruction, open ...string) {
-	doubt, isReached := c.Outcomes().DoubtAt(at)
-	if doubt != "" && len(open) == 0 {
-		open = []string{doubt}
-	}
-	if isReached {
-		f.Confirm(open...)
-	}
-}
-
-// ConfirmWay is ConfirmAt for a defect that needs a run from the instruction first to the instruction second. The run executes no instruction for
-// which stop is true, and takes no step for which blocked is true. blocked can be nil.
+// ConfirmWay settles the finding f about a defect that needs a run from the instruction first to the instruction second. The run executes no
+// instruction for which stop is true, and takes no step for which blocked is true. blocked can be nil. If the search finds no such run, the
+// finding does not change.
 func (c *Checker) ConfirmWay(f *claim.Finding, first, second ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) {
 	switch open, found := c.Outcomes().WayPast(first, second, stop, blocked); {
 	case !found:
 	case open != nil:
-		c.ConfirmAt(f, first, outcome.Doubt(c.Pass.Fset, open))
+		f.Confirm(outcome.Doubt(c.Pass.Fset, open))
 	default:
-		c.ConfirmAt(f, first)
+		f.Confirm()
 	}
 }
 

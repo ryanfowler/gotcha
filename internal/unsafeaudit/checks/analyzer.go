@@ -40,14 +40,10 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	cfg.Rules = maps.Clone(cfg.Rules)
 	// report.MetaAnalyzer precomputes the enclosing function and exposure metadata
 	// so unsafe checks do not keep syntax trees alive.
-	reqs := []*analysis.Analyzer{report.MetaAnalyzer, engine.Analyzer}
-	if cfg.enabled(report.RuleReadonlyMutation) || cfg.enabled(report.RuleUnsafeAlign) {
-		reqs = append(reqs, outcome.Analyzer)
-	}
 	return &analysis.Analyzer{
 		Name:       "gotchaunsafe",
 		Doc:        "reports misuse of unsafe.Pointer, sync/atomic alignment, and string memory",
-		Requires:   reqs,
+		Requires:   []*analysis.Analyzer{report.MetaAnalyzer, engine.Analyzer, outcome.Analyzer},
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
 			return run(pass, cfg)
@@ -74,9 +70,8 @@ func (r *Result) AllFindings() []claim.Finding {
 
 // checker holds the state of one pass.
 type checker struct {
-	pass *analysis.Pass
-	cfg  Config
-	// outcomes is nil if no enabled rule needs it.
+	pass     *analysis.Pass
+	cfg      Config
 	outcomes *outcome.Results
 	// reported holds the findings by source line, so that one source
 	// construct gives a message once.
@@ -101,12 +96,12 @@ func run(pass *analysis.Pass, cfg Config) (any, error) {
 	c := &checker{
 		pass:     pass,
 		cfg:      cfg,
+		outcomes: pass.ResultOf[outcome.Analyzer].(*outcome.Results),
 		reported: make(map[reportKey]bool),
 
 		misaligned: make(map[string][]atomicUse),
 		for32:      make(map[string]bool),
 	}
-	c.outcomes, _ = pass.ResultOf[outcome.Analyzer].(*outcome.Results)
 	doAlign := cfg.enabled(report.RuleUnsafeAlign)
 	doAtomicAlign := cfg.enabled(report.RuleAtomicAlign32)
 	// Only package unsafe gives a slice the memory of a string.
@@ -134,7 +129,7 @@ func run(pass *analysis.Pass, cfg Config) (any, error) {
 		}
 	}
 	c.emitMisaligned()
-	return &Result{Findings: c.findings}, nil
+	return &Result{Findings: outcome.WithRun(c.outcomes, c.findings)}, nil
 }
 
 // emit reports one finding without a title; see emitTitled.

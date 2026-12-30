@@ -1,6 +1,7 @@
 package outcome
 
 import (
+	"cmp"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -11,18 +12,30 @@ import (
 //
 // The steps are in the order of the run, but the second step can also come before the first one, as a defer statement can. The
 // code of the step that comes first has a use, so a run of it exists, except if a condition around it, or around the calls of the function,
-// is always false. Other conditions around this step are not open. This is also the question for only one step.
+// is always false, or if two conditions around it possibly exclude each other. Other conditions around this step are not open. This is also
+// the question for only one step.
+//
+// A finding must use possible: without a run, there is no assumption either.
 func (r *Results) Together(steps ...ssa.Instruction) (assumptions []string, possible bool) {
+	var conflict *Open
+	for _, step := range steps {
+		open, runs := r.runTo(step, nil)
+		if !runs {
+			return nil, false
+		}
+		conflict = cmp.Or(conflict, open)
+	}
 	steps = slices.Compact(slices.Clone(steps))
+	var open *Open
 	if len(steps) == 1 {
-		return r.assumptionsFor(r.noRunTo(steps[0])), true
-	}
-	open, possible := r.inOrder(steps)
-	if !possible {
+		open = r.noRunTo(steps[0])
+	} else if open, possible = r.inOrder(steps); !possible {
 		steps[0], steps[1] = steps[1], steps[0]
-		open, possible = r.inOrder(steps)
+		if open, possible = r.inOrder(steps); !possible {
+			return nil, false
+		}
 	}
-	return r.assumptionsFor(open), possible
+	return r.assumptionsFor(cmp.Or(open, conflict)), true
 }
 
 // assumptionsFor returns the assumption of a finding that needs the step open, or nil if open is nil.

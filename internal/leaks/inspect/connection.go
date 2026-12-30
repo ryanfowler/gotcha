@@ -1,6 +1,7 @@
 package inspect
 
 import (
+	"cmp"
 	"go/token"
 	"go/types"
 	"slices"
@@ -33,17 +34,35 @@ func (c *Checker) InspectConnection(a *Acquisition) (known bool) {
 }
 
 // inspectConnection is InspectConnection. conn.doubts has the conditions without those about conn.request. If forCallers is true, the
-// conditions are for each caller of the function, and not only for one run.
+// conditions are for each caller of the function, and not only for one run. conn.method is then a parameter with the method, or nil.
 func (c *Checker) inspectConnection(a *Acquisition, forCallers bool) (conn connection, known bool) {
 	conn, known = c.connectionOf(a.Call)
 	a.Assumes = append(a.Assumes, conn.doubts...)
 	switch {
 	case conn.request != nil:
-		c.inspectRequest(a, conn.request, forCallers)
-	case conn.context != nil:
-		c.inspectRequestContext(a, conn.context, false)
+		made := c.inspectRequest(a, conn.request)
+		conn.method = c.inspectMethod(a, made.method, made.user, forCallers)
+	default:
+		if conn.method != nil {
+			conn.method = c.inspectMethod(a, conn.method, a.Call, forCallers)
+		}
+		if conn.context != nil {
+			c.inspectRequestContext(a, conn.context, false)
+		}
 	}
 	return conn, known
+}
+
+// inspectMethod adds the condition about the method of a request to a. user is the call that gets the method. If the callers of the function
+// know the method, it returns the parameter with the method, and adds nothing.
+func (c *Checker) inspectMethod(a *Acquisition, method ssa.Value, user ssa.Instruction, forCallers bool) (given ssa.Value) {
+	if p, ok := method.(*ssa.Parameter); ok && forCallers && p.Parent() == a.Call.Parent() && !isExamined(p, user) {
+		return p
+	}
+	if !c.canGetBody(method, user, 0) {
+		a.Assumes = append(a.Assumes, doubtMethod)
+	}
+	return nil
 }
 
 // GetsBody reports whether the code shows that the HTTP response of a comes over the network, and that its request is not HEAD.
@@ -72,6 +91,7 @@ func (a Acquisition) BodyGetsTo(outcomes *outcome.Results, use ssa.Instruction, 
 type connection struct {
 	doubts  []string  // see InspectConnection; without the doubts about request and context
 	request ssa.Value // the *http.Request that the function of the call sends, or nil if a different function makes the request
+	method  ssa.Value // the method of a request that a different function makes, or nil if this function shows it
 	context ssa.Value // the context of a request that a different function makes, or nil if the code does not show it
 }
 
@@ -105,6 +125,9 @@ func (c *Checker) connectionOf(call *ssa.Call) (conn connection, known bool) {
 		if i := h.connects.request; i >= 0 {
 			conn.request = common.Args[i]
 		}
+		if i := h.connects.method; i >= 0 {
+			conn.method = common.Args[i]
+		}
 		return conn, true
 	}
 	client := plainClient
@@ -134,6 +157,7 @@ func (c *Checker) connectionOf(call *ssa.Call) (conn connection, known bool) {
 type helperConnection struct {
 	doubts  []string
 	request int // the index of the parameter with the request of each response, or -1; doubts has no doubt about this request
+	method  int // the index of the parameter with the method of each request, or -1; doubts has no doubt about this method
 }
 
 // connectionIn is InspectConnection for a function that gives the response of a to its callers. It returns the connection for them, or nil if
@@ -145,14 +169,18 @@ func (c *Checker) connectionIn(a *Acquisition) *helperConnection {
 	}
 	if conn.request != nil {
 		if p, ok := loaded(conn.request).(*ssa.Parameter); ok {
-			return &helperConnection{conn.doubts, slices.Index(p.Parent().Params, p)}
+			return &helperConnection{conn.doubts, slices.Index(p.Parent().Params, p), -1}
 		}
 	}
 	doubts := a.Assumes
 	if a.given != nil { // the caller knows this context
 		doubts = slices.DeleteFunc(slices.Clone(doubts), func(doubt string) bool { return doubt == doubtContext })
 	}
-	return &helperConnection{doubts, -1}
+	method := -1
+	if p, ok := conn.method.(*ssa.Parameter); ok {
+		method = slices.Index(p.Parent().Params, p)
+	}
+	return &helperConnection{doubts, -1, method}
 }
 
 // or returns the connection of a helper that gives the response of h or of other.
@@ -160,47 +188,107 @@ func (h *helperConnection) or(other *helperConnection) *helperConnection {
 	if h == nil || other == nil {
 		return nil
 	}
-	both := &helperConnection{slices.Concat(h.doubts, other.doubts), h.request}
-	if h.request != other.request {
-		both.doubts, both.request = append(both.doubts, doubtMethod, doubtContext), -1
+	both := &helperConnection{slices.Concat(h.doubts, other.doubts), h.request, h.method}
+	if h.request != other.request || h.method != other.method {
+		both.doubts, both.request, both.method = append(both.doubts, doubtMethod, doubtContext), -1, -1
 	}
 	return both
 }
 
-// LeakingBody is like LeakingReturn, for a response with the given values of its body. It prefers a path on which the code does not read
-// the body: a complete read also releases the connection. If there is none, doubts has the assumption about the read.
+// LeakingBody is like LeakingReturn, for a response with the given values of its body. A complete read also releases the connection. So it
+// prefers a path on which the code does not read the body, and then a path on which each read leaves a part of a long body. If there is none,
+// doubts has the assumption about the read.
 func (a Acquisition) LeakingBody(fn *ssa.Function, bodies []ssa.Value) (ret *ssa.Return, witness *leakWitness, doubts []string) {
-	unread := a
-	unread.Releases = slices.Clip(a.Releases)
+	unread, unended := a, a
+	unread.Releases, unended.Releases = slices.Clip(a.Releases), slices.Clip(a.Releases)
 	for _, body := range bodies {
 		for _, ref := range *body.Referrers() {
 			if call, ok := ref.(ssa.CallInstruction); ok {
 				unread.AddRelease(call, nil)
+				if !a.readsPart(call) {
+					unended.AddRelease(call, nil)
+				}
 			}
 		}
 	}
 	if ret, witness = unread.LeakingReturn(fn); ret != nil || len(unread.Releases) == len(a.Releases) {
 		return ret, witness, nil
 	}
+	if ret, witness = unended.LeakingReturn(fn); ret != nil {
+		witness.Status = cmp.Or(witness.Status, "more data than the code reads")
+		return ret, witness, nil
+	}
 	ret, witness = a.LeakingReturn(fn)
 	return ret, witness, []string{doubtRead}
 }
 
-// inspectRequest adds to a the ends of the context of its request req, and the conditions about the request that the function does not show.
-func (c *Checker) inspectRequest(a *Acquisition, req ssa.Value, forCallers bool) {
-	made := madeRequest(req, 0)
-	if _, given := made.method.(*ssa.Parameter); given && forCallers || !c.canGetBody(made.method, made.user, 0) {
-		a.Assumes = append(a.Assumes, doubtMethod)
+// readsPart reports whether call makes a decoder for the body of the response of a, and the code decodes only one value:
+//
+//	err := json.NewDecoder(resp.Body).Decode(&v)
+//
+// The decoder stops after the value, or at the first byte that is not correct, so each long response has a rest that it does not read. This is
+// not true for the error io.EOF, or after an error of the connection. So the code must not ask which error it got. A loop possibly decodes the
+// other values.
+func (a Acquisition) readsPart(call ssa.CallInstruction) bool {
+	decoder := call.Value()
+	if decoder == nil || !engine.SSAFuncIs(call.Common().StaticCallee(), "encoding/json.NewDecoder", "encoding/xml.NewDecoder") {
+		return false
 	}
+	repeats := func(read ssa.Instruction) bool {
+		return engine.Reaches(read, read, func(instr ssa.Instruction) bool { return instr == a.Call }, nil)
+	}
+	return !slices.ContainsFunc(*decoder.Referrers(), func(use ssa.Instruction) bool {
+		if _, ok := use.(*ssa.DebugRef); ok {
+			return false
+		}
+		read, ok := use.(*ssa.Call)
+		return !ok || repeats(read) || !engine.SSAFuncIs(read.Call.StaticCallee(), "(*encoding/json.Decoder).Decode",
+			"(*encoding/json.Decoder).DisallowUnknownFields", "(*encoding/json.Decoder).UseNumber", "(*encoding/xml.Decoder).Decode") ||
+			IsError(read.Type()) && asksKind(read, make(map[ssa.Value]bool))
+	})
+}
+
+// asksKind reports whether the code possibly asks which error err is, and not only if there is one.
+func asksKind(err ssa.Value, seen map[ssa.Value]bool) bool {
+	return slices.ContainsFunc(LoadsOf(err), func(v ssa.Value) bool {
+		if seen[v] {
+			return false
+		}
+		seen[v] = true
+		return slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
+			switch x := ref.(type) {
+			case *ssa.BinOp:
+				return !engine.IsNilConst(x.X) && !engine.IsNilConst(x.Y)
+			case *ssa.TypeAssert:
+				return true
+			case *ssa.Phi:
+				return asksKind(x, seen)
+			case ssa.CallInstruction:
+				results := x.Common().Signature().Results()
+				for result := range results.Variables() {
+					if IsBasic(result.Type(), types.IsBoolean) {
+						return true
+					}
+				}
+			}
+			return false
+		})
+	})
+}
+
+// inspectRequest adds to a the ends of the context of its request req, and the condition about this context if the function does not show it.
+func (c *Checker) inspectRequest(a *Acquisition, req ssa.Value) requestParts {
+	made := madeRequest(req, 0)
 	if !made.knowsContext {
 		if made.context != nil {
 			life, _ := c.endWithContext(a, made.context)
 			a.Ended = a.Ended || life == endsAtReturn
 		}
 		a.Assumes = append(a.Assumes, doubtContext)
-		return
+		return made
 	}
 	c.inspectRequestContext(a, made.context, made.setsCancel)
+	return made
 }
 
 // inspectRequestContext adds to a the ends of ctx, the context of its request, or nil if there is none. If setsCancel is true, the channel in
@@ -413,7 +501,7 @@ func assigns(req ssa.Value, name string, depth int) bool {
 	}
 	return slices.ContainsFunc(*req.Referrers(), func(ref ssa.Instruction) bool {
 		switch x := ref.(type) {
-		case *ssa.DebugRef:
+		case *ssa.DebugRef, *ssa.BinOp:
 			return false
 		case *ssa.Return:
 			return depth > 0 // the caller has the result as a different value

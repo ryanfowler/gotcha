@@ -1,7 +1,6 @@
 package inspect
 
 import (
-	"go/token"
 	"go/types"
 	"slices"
 
@@ -21,10 +20,11 @@ const (
 	limitedClient                   // the client uses the network, and its field Timeout closes the connection later
 )
 
-// clientOf returns the kind of the client to which v points. The code can keep the client in local variables, in unexported fields, and in
-// unexported package variables: then the package shows each value that they get, and each use.
+// clientOf returns the kind of the client to which v points. The code can keep the client in local variables, in fields, in package variables,
+// and in parameters. The package shows each value that they get, and each use. Other modules can also give a client to exported code: then
+// one run has the client that the package makes, or a plain client if it makes none.
 func (c *Checker) clientOf(v ssa.Value) clientKind {
-	s := &clientSearch{uses: c.clientUses(), seen: make(map[ssa.Value]bool)}
+	s := &clientSearch{c: c, uses: c.clientUses(), seen: make(map[ssa.Value]bool)}
 	s.follow(v)
 	return s.kind()
 }
@@ -32,7 +32,7 @@ func (c *Checker) clientOf(v ssa.Value) clientKind {
 // defaultClient returns the kind of http.DefaultClient. Only the code of the package counts: other packages are taken not to change this
 // client.
 func (c *Checker) defaultClient() clientKind {
-	s := &clientSearch{uses: c.clientUses()}
+	s := &clientSearch{c: c, uses: c.clientUses()}
 	s.defaultClient()
 	return s.kind()
 }
@@ -82,7 +82,7 @@ func (u *clientUses) add(instr ssa.Instruction) {
 		if field, ok := engine.FieldVar(x); ok && holdsClient(field.Type()) {
 			u.fields[field.Origin()] = append(u.fields[field.Origin()], x)
 		}
-		if slices.ContainsFunc(*x.Referrers(), func(use ssa.Instruction) bool { return !engine.OnlyLoads(use) }) {
+		if !isSafeSetting(x) && slices.ContainsFunc(*x.Referrers(), func(use ssa.Instruction) bool { return !engine.OnlyLoads(use) }) {
 			u.changes(x.X)
 		}
 	case *ssa.UnOp:
@@ -212,9 +212,10 @@ func isDefault(v ssa.Value, name string) bool {
 
 // clientSearch examines each value that can be the client of a request, and each use of it. Each must have one of the known forms.
 type clientSearch struct {
+	c       *Checker
 	uses    *clientUses
 	seen    map[ssa.Value]bool
-	found   bool // the code makes a client
+	found   bool // the code makes a client, or other modules can give one
 	limited bool // the code gives a client a time limit
 	unknown bool // a value or a use has a different form
 }
@@ -256,9 +257,10 @@ func (s *clientSearch) follow(v ssa.Value) {
 		}
 		s.follow(x.X)
 	case *ssa.FieldAddr:
-		s.found = s.found || isClient // the zero value is a client
 		field, ok := engine.FieldVar(x)
-		if !ok || field.Exported() || s.uses.open[field.Origin()] {
+		fromOutside := ok && field.Exported() && isExportedType(x.X.Type()) && s.c.isImportable()
+		s.found = s.found || isClient || fromOutside // the zero value is a client
+		if !ok || s.uses.open[field.Origin()] {
 			s.unknown = true
 			return
 		}
@@ -267,7 +269,6 @@ func (s *clientSearch) follow(v ssa.Value) {
 		}
 	case *ssa.Global:
 		s.found = s.found || isClient
-		s.unknown = s.unknown || token.IsExported(x.Name())
 		instrs := s.uses.globals[x]
 		uses = &instrs
 	case *ssa.FreeVar:
@@ -277,6 +278,20 @@ func (s *clientSearch) follow(v ssa.Value) {
 			return
 		}
 		s.follow(outer)
+	case *ssa.Phi:
+		for _, edge := range x.Edges {
+			s.follow(edge)
+		}
+	case *ssa.Parameter:
+		if s.c.GivesOutside(x) {
+			s.found = true
+			break
+		}
+		calls, _ := s.c.Prog.CallsOf(x.Parent()) // each of them is a run, also if there are other calls
+		s.unknown = s.unknown || len(calls) == 0
+		for _, call := range calls {
+			s.follow(call.Common().Args[slices.Index(x.Parent().Params, x)])
+		}
 	default:
 		s.unknown = true
 		return
@@ -291,6 +306,9 @@ func (s *clientSearch) use(v ssa.Value, use ssa.Instruction, isClient bool) {
 	switch x := use.(type) {
 	case *ssa.DebugRef, *ssa.BinOp:
 		return
+	case *ssa.Phi:
+		s.follow(x)
+		return
 	case *ssa.UnOp:
 		if !isClient { // a copy of a client has its own settings
 			s.follow(x)
@@ -302,6 +320,7 @@ func (s *clientSearch) use(v ssa.Value, use ssa.Instruction, isClient bool) {
 	case *ssa.Store:
 		from, isLoad := x.Val.(*ssa.UnOp)
 		_, isZero := x.Val.(*ssa.Const)
+		p, isGiven := x.Val.(*ssa.Parameter)
 		switch {
 		case x.Val == v && isClient:
 			s.follow(x.Addr)
@@ -314,6 +333,9 @@ func (s *clientSearch) use(v ssa.Value, use ssa.Instruction, isClient bool) {
 			return
 		case x.Addr == v && isZero:
 			return
+		case x.Addr == v && isGiven && s.c.GivesOutside(p):
+			s.found = true
+			return
 		}
 	case *ssa.MakeClosure:
 		if literal := x.Fn.(*ssa.Function); literal.Synthetic == "" {
@@ -322,6 +344,14 @@ func (s *clientSearch) use(v ssa.Value, use ssa.Instruction, isClient bool) {
 		}
 	case ssa.CallInstruction:
 		if isRequest(x) {
+			return
+		}
+		if fn := x.Common().StaticCallee(); fn != nil && len(fn.Blocks) > 0 {
+			for i, arg := range x.Common().Args {
+				if arg == v {
+					s.follow(fn.Params[i])
+				}
+			}
 			return
 		}
 	}
@@ -339,7 +369,7 @@ func (s *clientSearch) setting(addr *ssa.FieldAddr) {
 		store, ok := use.(*ssa.Store)
 		switch {
 		case !ok:
-			s.unknown = s.unknown || field.Name() == "Transport" || !engine.OnlyLoads(use)
+			s.unknown = true // the code possibly sends no request with a client that has no limit
 		case field.Name() == "Transport":
 			s.unknown = s.unknown || !isNetworkTransport(store.Val)
 		default:
@@ -363,10 +393,12 @@ func isNetworkTransport(v ssa.Value) bool {
 	return ok && engine.PointsTo(made.Type(), "net/http.Transport") && len(UsesOfObject(boxed)) == 1 &&
 		!slices.ContainsFunc(UsesOfObject(made), func(use ssa.Instruction) bool {
 			addr, ok := use.(*ssa.FieldAddr)
-			if !ok {
-				return use != boxed
-			}
-			field, ok := engine.FieldVar(addr)
-			return !ok || !slices.Contains(safeSettings, field.Name())
+			return use != boxed && (!ok || !isSafeSetting(addr))
 		})
+}
+
+// isSafeSetting reports whether addr is the address of one of the safe settings of an *http.Transport.
+func isSafeSetting(addr *ssa.FieldAddr) bool {
+	field, ok := engine.FieldVar(addr)
+	return ok && engine.PointsTo(addr.X.Type(), "net/http.Transport") && slices.Contains(safeSettings, field.Name())
 }
