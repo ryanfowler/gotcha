@@ -20,9 +20,10 @@ const depthInterval = 1 << 14
 
 // A meter counts the work of all analyzers for one package.
 type meter struct {
-	prog      *ssa.Program // set before a search can find the meter
-	max, done atomic.Int64
-	stoppedIn atomic.Pointer[ssa.Function] // nil if the work is below the limit
+	prog       *ssa.Program // set before a search can find the meter
+	max, done  atomic.Int64
+	stoppedIn  atomic.Pointer[ssa.Function] // nil if the work is below the limit
+	soleStores sync.Map                     // ssa.Value to *ssa.Store (nil if none)
 }
 
 var (
@@ -66,20 +67,28 @@ func startMeter(prog *ssa.Program, pkg *types.Package) {
 	}
 }
 
+func meterOf(fn *ssa.Function) *meter {
+	if fn == nil || fn.Prog == nil {
+		return nil
+	}
+	m := quickMeter(fn.Prog).Load()
+	if m != nil && m.prog == fn.Prog {
+		return m
+	}
+	slow, ok := meters.Load(fn.Prog)
+	if !ok {
+		return nil
+	}
+	return slow.(*meter)
+}
+
 // Work counts units of work of a search in fn. It panics if the package of fn gets to the limit of LimitWork, or if the search has too many
 // calls in progress. A search calls it, directly or with a helper such as [AnyInstr], in each part that possibly occurs again without an end.
 // The count does not depend on the speed of the computer. It can differ a little between two runs, because analyzers work at the same time.
 func Work(fn *ssa.Function, units int) {
-	if fn == nil {
+	m := meterOf(fn)
+	if m == nil {
 		return
-	}
-	m := quickMeter(fn.Prog).Load()
-	if m == nil || m.prog != fn.Prog {
-		slow, ok := meters.Load(fn.Prog)
-		if !ok {
-			return
-		}
-		m = slow.(*meter)
 	}
 	done := m.done.Add(int64(units))
 	before := done - int64(units)

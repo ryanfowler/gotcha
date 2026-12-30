@@ -388,11 +388,22 @@ func ClosureOf(fn *ssa.Function) *ssa.MakeClosure {
 // that capture the cell, or if the address of the cell escapes. It also fails
 // if the store gives the variable a different value each time; see readsItself.
 func soleStore(cell ssa.Value) (*ssa.Store, bool) {
-	var stores []*ssa.Store
-	if !collectStores(cell, &stores) || len(stores) != 1 || readsItself(stores[0].Val, cell) {
-		return nil, false
+	m := meterOf(cell.Parent())
+	if m != nil {
+		if v, ok := m.soleStores.Load(cell); ok {
+			st, _ := v.(*ssa.Store)
+			return st, st != nil
+		}
 	}
-	return stores[0], true
+	var stores []*ssa.Store
+	var st *ssa.Store
+	if collectStoresLimit(cell, &stores, 1, false) && len(stores) == 1 && !readsItself(stores[0].Val, cell) {
+		st = stores[0]
+	}
+	if m != nil {
+		m.soleStores.Store(cell, st)
+	}
+	return st, st != nil
 }
 
 // readsItself reports whether the code computes v, the value of the only store to the variable cell, from an earlier value of the variable:
@@ -454,15 +465,17 @@ func StoreNotNil(cell ssa.Value) (*ssa.Store, bool) {
 		return nil, false
 	}
 	var stores []*ssa.Store
-	ok := collectStores(cell, &stores)
-	stores = slices.DeleteFunc(stores, func(store *ssa.Store) bool { return IsNilConst(store.Val) })
-	if !ok || len(stores) != 1 {
+	if !collectStoresLimit(cell, &stores, 1, true) || len(stores) != 1 {
 		return nil, false
 	}
 	return stores[0], true
 }
 
 func collectStores(cell ssa.Value, out *[]*ssa.Store) bool {
+	return collectStoresLimit(cell, out, 0, false)
+}
+
+func collectStoresLimit(cell ssa.Value, out *[]*ssa.Store, limit int, skipNil bool) bool {
 	refs := cell.Referrers()
 	if refs == nil {
 		return false
@@ -473,8 +486,11 @@ func collectStores(cell ssa.Value, out *[]*ssa.Store) bool {
 			if r.Addr != cell {
 				return false // the address itself is stored somewhere
 			}
-			if !IsSelfStore(r) {
+			if !IsSelfStore(r) && (!skipNil || !IsNilConst(r.Val)) {
 				*out = append(*out, r)
+				if limit > 0 && len(*out) > limit {
+					return false
+				}
 			}
 		case *ssa.UnOp, *ssa.DebugRef:
 		case *ssa.MakeClosure:
@@ -486,7 +502,7 @@ func collectStores(cell ssa.Value, out *[]*ssa.Store) bool {
 				if b != cell {
 					continue
 				}
-				if i >= len(closure.FreeVars) || !collectStores(closure.FreeVars[i], out) {
+				if i >= len(closure.FreeVars) || !collectStoresLimit(closure.FreeVars[i], out, limit, skipNil) {
 					return false
 				}
 			}
