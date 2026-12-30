@@ -122,6 +122,6 @@ func checkHTTPRespCall(c *inspect.Checker, fn *ssa.Function, call *ssa.Call) {
 		msg,
 		evidence)
 	if f != nil && known {
-		f.Confirm(slices.Concat(got.Assumes, unread, c.Doubts(witness))...)
+		c.ConfirmAt(f, call, slices.Concat(got.Assumes, unread, c.Doubts(witness))...)
 	}
 }

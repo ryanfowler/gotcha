@@ -1646,6 +1646,33 @@ func own(url string) {
 	}
 }
 
+// TestLeakUnderConditions checks that a leak is proven only if a run gets to the request.
+func TestLeakUnderConditions(t *testing.T) {
+	t.Parallel()
+	const code = `package demo
+
+import "net/http"
+
+type options struct{ mode int }
+
+func get(url string, o *options) {
+	if o.mode == 1 {
+		if o.mode == MODE {
+			_, _ = http.Get(url)
+		}
+	}
+}
+
+func Get(url string, mode int) { get(url, &options{mode}) }
+`
+	for mode, want := range map[string]string{"1": report.ConfidenceProven, "2": report.ConfidenceLikely} {
+		dir := clitest.WriteModule(t, map[string]string{"demo.go": strings.Replace(code, "MODE", mode, 1)})
+		if got := clitest.JSONReportIn(t, dir, "--enable=http-body-leak", ".").Findings; len(got) != 1 || got[0].Confidence != want {
+			t.Errorf("mode %s: the findings are %v, want one with %s", mode, got, want)
+		}
+	}
+}
+
 // TestNilResults checks which uses of a nil result are proven.
 func TestNilResults(t *testing.T) {
 	t.Parallel()
