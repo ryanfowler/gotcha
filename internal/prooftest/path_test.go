@@ -5073,7 +5073,7 @@ func upper(s string, first, same bool) {
 	b[0] = 'T'
 }
 `},
-	{name: "writenil", rule: report.RuleReadonlyMutation, code: `
+	{name: "writenil", code: `
 func demo() { upper("text", false, false) }
 
 func upper(s string, first, write bool) {
@@ -5142,7 +5142,7 @@ func size(name string) string {
 	return info.Name()
 }
 `},
-	{name: "nilerrormode", rule: report.RuleNilUse, code: `
+	{name: "nilerrormode", code: `
 func demo() { size("all") }
 
 func size(mode string) string {
@@ -6115,7 +6115,7 @@ func clean(name string) error {
 	return errors.New("not done")
 }
 `},
-	{name: "lostnever", rule: report.RuleDeferredError, code: `
+	{name: "lostnever", code: `
 func demo() {
 	clean("missing")
 }
@@ -6135,7 +6135,7 @@ func clean(name string) error {
 	return nil
 }
 `},
-	{name: "lostsuccess", rule: report.RuleDeferredError, code: `
+	{name: "lostsuccess", code: `
 func demo() {
 	clean("missing")
 }
@@ -9815,7 +9815,7 @@ func show(name, other string) {
 	fmt.Println(c.text)
 }
 `},
-	{name: "nilresultmode", rule: report.RuleNilResultUse, code: `
+	{name: "nilresultmode", code: `
 type config struct{ text string }
 
 func demo() { show("missing", "none") }

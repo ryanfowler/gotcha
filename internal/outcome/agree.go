@@ -214,6 +214,18 @@ func (r *Results) MayExclude(a ssa.Value, holdsA bool, b ssa.Value, holdsB bool)
 	return !r.newSources().agree([]premise{premiseOf(a, holdsA)}, []premise{premiseOf(b, holdsB)})
 }
 
+// contradict reports whether the conditions a and b read one expression, and it is not clear that one value of it gives both
+// results. Only a change between the two reads then surely makes a run with both.
+func contradict(a, b premise) bool {
+	if !sameExpression(a.v, b.v) || (a.want == nil) != (b.want == nil) {
+		return false
+	}
+	if a.want == nil {
+		return a.holds != b.holds
+	}
+	return anyOf(a.v.Type(), slices.Concat(a.want, b.want)).can != Possible
+}
+
 // without returns the premises that others does not have.
 func without(premises, others []premise) []premise {
 	return slices.DeleteFunc(slices.Clone(premises), func(p premise) bool {
