@@ -737,20 +737,7 @@ func leadsTo(from, to *ssa.BasicBlock) bool {
 }
 
 func reaches(from *ssa.BasicBlock, found func(*ssa.BasicBlock) bool) bool {
-	seen := make(map[*ssa.BasicBlock]bool)
-	work := []*ssa.BasicBlock{from}
-	for len(work) > 0 {
-		b := work[len(work)-1]
-		work = work[:len(work)-1]
-		if found(b) {
-			return true
-		}
-		if !seen[b] {
-			seen[b] = true
-			work = append(work, b.Succs...)
-		}
-	}
-	return false
+	return found(from) || engine.BlockReaches(from, found)
 }
 
 // outside reports whether something outside of the program decides the condition cond of block b, so that each result is

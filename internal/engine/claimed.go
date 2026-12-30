@@ -269,7 +269,7 @@ func (p *Program) changesState(n need, at ssa.Instruction, locked bool) (found T
 			}
 			for _, e := range examined {
 				for _, read := range loadsFor(e.v) {
-					if !MayPrecede(read, change, nil) || !sameObject(read.X, addr) || !locks.both(read, change, locked) {
+					if !sameObject(read.X, addr) || !MayPrecede(read, change, nil) || !locks.both(read, change, locked) {
 						continue
 					}
 					turn := Turn{MayWait, stateOf(addr)}
@@ -299,7 +299,7 @@ func (p *Program) takesBack(e need, read *ssa.UnOp, change, at ssa.Instruction) 
 	}
 	return AnyInstr(at.Parent(), func(instr ssa.Instruction) bool {
 		if store, ok := instr.(*ssa.Store); ok {
-			return MayPrecede(change, store, nil) && MayPrecede(store, at, nil) && sameObject(read.X, store.Addr) && resets(store)
+			return sameObject(read.X, store.Addr) && resets(store) && MayPrecede(change, store, nil) && MayPrecede(store, at, nil)
 		}
 		call, ok := instr.(ssa.CallInstruction)
 		if !ok || !MayPrecede(instr, at, nil) {
