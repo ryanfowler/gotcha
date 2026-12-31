@@ -2483,8 +2483,11 @@ with this name through an interface.
 - 17 wrong findings of the 200 projects are in functions that no code calls. 13 of them go away, with 6 of the 8 wrong proofs. In a trial
   version in which the calls in tests count, only 5 went away, with 3 of the wrong proofs. The last 4 are in methods of types that become an
   interface value. A call through an interface can reach them only if the interface has such a method, and gotcha does not compare the two.
-- A race can need a function without a call although both accesses are in functions with a call: `func dead(p *int) { go write(p); read(p) }`.
-  The finding is in `read`, so it can still be `proven`.
+- A race also needs a call of the function that starts its goroutines, or that gives its handler to the server. Until 2026-12-31, gotcha asked only for
+  a call of the function with the access. In a sample of 200 new projects, the only 2 wrong proofs of the lock and race rules came from this: a package
+  has a handler that is exported, and only its function `main` registers it. The package is not a command, so no code calls this function.
+  `goroutine-race` and its related rules now record the functions that start the runs, and one with a call is sufficient. The search for the objects that
+  requests share does not start at a registration in a function that no code calls.
 - Known gaps: a module outside of the directory of the module can import an `internal` package if its module path starts with the path above
   `internal`. It can be in a different repository, or beside the module in a workspace. gotcha does not see it. A function literal that code creates but never calls counts as called, so a registration in it still
   gives a proof. The rules of the module `leaks` do not ask for calls if the user selects only them.

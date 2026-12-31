@@ -43,7 +43,7 @@ func TestUnreadCasesAndLimits(t *testing.T) {
 		p := &Program{
 			complete: true,
 			Unread:   u,
-			Modules:  map[string]string{pkg: "example.com/m"},
+			modules:  map[string]string{pkg: "example.com/m"},
 			pkgs:     map[string]bool{pkg: true},
 			refs:     refs,
 		}

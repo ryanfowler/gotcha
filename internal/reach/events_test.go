@@ -239,6 +239,14 @@ func Run(listener net.Listener) {
 	}
 }
 
+// RunAll makes the methods code that other modules can call.
+func RunAll(listener net.Listener, s *server, b *busy, r *refusing, l *literal) {
+	s.run(listener)
+	b.run(listener)
+	r.run(listener)
+	l.run(listener)
+}
+
 func RunOnce(listener net.Listener, s *single) {
 	conn, _ := listener.Accept()
 	go s.read(conn)

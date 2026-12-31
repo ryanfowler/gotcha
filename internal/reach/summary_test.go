@@ -306,7 +306,7 @@ type server_%[1]s struct{ n int; s sem }
 
 func (s *server_%[1]s) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.s.%[1]s(); s.n++ }
 
-func start_%[1]s(s *server_%[1]s) { http.Handle("/", s) }
+func Start_%[1]s(s *server_%[1]s) { http.Handle("/", s) }
 `, name)
 	}
 	sum := analyzeSummary(t, map[string]string{"p/p.go": code}, "p")
@@ -377,7 +377,7 @@ type server struct{ hits map[string]int }
 
 func (s *server) hit(c %s)%s
 
-func start(s *server) { %s }
+func Start(s *server) { %s }
 `, tc.imp, tc.param, ret, regCall)
 			sum := analyzeSummary(t, map[string]string{
 				tc.stubPath: tc.stubCode,

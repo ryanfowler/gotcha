@@ -565,3 +565,63 @@ func TestMethodCalledByBroken(t *testing.T) {
 		t.Errorf("findings in %v, want one in Stop", got)
 	}
 }
+
+// TestUncalledStarter tests that a race needs a call of a function that starts its runs. The code of the race itself has a call, or other
+// modules can call it.
+func TestUncalledStarter(t *testing.T) {
+	t.Parallel()
+	const lib = `package lib
+
+import "net/http"
+
+type state struct{ last string }
+
+var latest state
+
+func Handle(w http.ResponseWriter, r *http.Request) { latest.last = r.URL.Path }
+
+func Write(p *int) { *p = 1 }
+
+func routes() {
+	http.HandleFunc("/", Handle)
+	http.ListenAndServe(":80", nil)
+}
+
+func start(p *int) int {
+	go Write(p)
+	return *p
+}
+
+func Client() int { return 1 }
+`
+	for _, tc := range []struct {
+		name, code string
+		races      []string // the rules with a visible finding
+	}{
+		{"no call", "", nil},
+		{"calls in a function main without a command", "func main() { routes(); start(new(int)) }\n", nil},
+		{"calls in a function with a name like init", "func initAll() { routes(); start(new(int)) }\n", nil},
+		{"calls in init", "func init() { go routes(); start(new(int)) }\n", []string{report.RuleGoroutineRace, report.RuleGoroutineRace, report.RuleRequestRace}},
+		{"calls for other modules", "func Run() { start(new(int)); routes() }\n", []string{report.RuleGoroutineRace, report.RuleGoroutineRace, report.RuleRequestRace}},
+		{"a second start with a call", "func Run() { http.HandleFunc(\"/run\", Handle) }\n\nfunc Again(p *int) int { go Write(p); return *p }\n",
+			[]string{report.RuleGoroutineRace, report.RuleGoroutineRace, report.RuleRequestRace}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := clitest.WriteModule(t, map[string]string{
+				"lib/lib.go": lib + "\n" + tc.code,
+				"main.go":    "package main\n\nimport \"example.com/demo/lib\"\n\nfunc main() { println(lib.Client()) }\n",
+			})
+			var races []string
+			for _, f := range clitest.JSONReportIn(t, dir, "./...").Findings {
+				if f.Rule == report.RuleGoroutineRace || f.Rule == report.RuleRequestRace {
+					races = append(races, f.Rule)
+				}
+			}
+			slices.Sort(races)
+			if !slices.Equal(races, tc.races) {
+				t.Errorf("got the races %v, want %v", races, tc.races)
+			}
+		})
+	}
+}

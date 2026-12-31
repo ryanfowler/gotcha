@@ -250,6 +250,9 @@ type Finding struct {
 	report.Finding
 	// Func is the FuncID of the declared function that has the defect, or "".
 	Func string `json:"func,omitempty"`
+	// Starters has the FuncIDs of the functions that start the runs of the defect, such as a goroutine or a handler. A run needs a call of
+	// one of them. It is empty if Func itself has the defect.
+	Starters []string `json:"starters,omitempty"`
 	// Claim is what the program can prove. It can be nil.
 	Claim *Claim `json:"claim,omitempty"`
 	// Repeats is the FuncID of a function that the program must run many times for

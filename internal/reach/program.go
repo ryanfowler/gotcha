@@ -24,9 +24,8 @@ type Program struct {
 	// complete is false if packages of the program have no summary; see JoinPartial.
 	complete bool
 	// Unread has the names in the code that has no summary. It can be nil.
-	Unread *Unread
-	// Modules has the path of the module of each package. It can be nil.
-	Modules map[string]string
+	Unread  *Unread
+	modules map[string]string // see JoinFiles
 	// whole is true if the summaries have all the code of a program: a command, and all the
 	// packages of the module that it needs. The user can also name a library, or only some
 	// of the packages. Other code can then have a type for an interface, for example.
@@ -197,18 +196,22 @@ const noParam = -1
 
 // Join returns the program that the summaries describe. The summaries must be those of all
 // its packages; see JoinPartial.
-func Join(summaries []*Summary) *Program { return newProgram(summaries, true) }
+func Join(summaries []*Summary) *Program { return JoinFiles(summaries, true, nil, nil) }
 
 // JoinPartial returns a program of which some packages have no summary, such as those that
 // do not compile. The code of these packages is not known: it can call each exported
 // function with a shared object, and it can make an object without a value in a field. The
 // program thus does not use the absence of such code to show that a defect is not possible.
 // What the known code shows is still evidence for a defect.
-func JoinPartial(summaries []*Summary) *Program { return newProgram(summaries, false) }
+func JoinPartial(summaries []*Summary) *Program { return JoinFiles(summaries, false, nil, nil) }
 
-func newProgram(summaries []*Summary, complete bool) *Program {
+// JoinFiles is Join, or JoinPartial if complete is false, for a program whose files are known. unread has the names in the files that the
+// analysis did not read, and modules has the path of the module of each package. Both can be nil.
+func JoinFiles(summaries []*Summary, complete bool, unread *Unread, modules map[string]string) *Program {
 	p := &Program{
 		complete:   complete,
+		Unread:     unread,
+		modules:    modules,
 		syms:       newInterner(),
 		settings:   make(map[claim.Setting]bool),
 		calls:      make(map[string][]call),
@@ -421,6 +424,9 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		if !e.Loop {
 			p.registrars[e.In] = true
 		}
+	}
+	if !complete && unread != nil {
+		p.Unread = unread.For(p)
 	}
 	p.gate(summaries)
 	p.findTurns(summaries)
@@ -779,6 +785,9 @@ func (p *Program) findShared() {
 		work = append(work, step{fn, b})
 	}
 	for _, e := range p.entries {
+		if p.uncalled(e.In) {
+			continue // no code starts Func here
+		}
 		fnID, held := p.syms.id(e.Func), claim.NoLocks
 		if e.Locked {
 			held = ""
@@ -909,7 +918,8 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 	})
 	findings = slices.DeleteFunc(findings, func(f claim.Finding) bool { return f.Claim != nil && p.disjoint(f.Claim) })
 	for i := range findings {
-		if f := &findings[i]; p.uncalled(f.Func) {
+		f := &findings[i]
+		if p.uncalled(f.Func) || len(f.Starters) > 0 && !slices.ContainsFunc(f.Starters, func(fn string) bool { return !p.uncalled(fn) }) {
 			f.LacksSupport("Code calls the function, although gotcha finds no call.")
 		} else if p.lacksCall(f) {
 			if p.reflectionFinds(f.Func) {

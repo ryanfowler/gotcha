@@ -321,16 +321,9 @@ func (s *Suite) Undecided(settled []report.Finding, findings []claim.Finding, su
 }
 
 func (s *Suite) joins(complete bool) func([]*reach.Summary) *reach.Program {
-	join := reach.Join
-	if !complete {
-		join = reach.JoinPartial
-	}
 	return func(summaries []*reach.Summary) *reach.Program {
-		p := join(summaries)
-		if !complete && s.unread != nil {
-			s.unread = s.unread.For(p) // a package without a result does not get one later
-		}
-		p.Unread, p.Modules = s.unread, s.modules
+		p := reach.JoinFiles(summaries, complete, s.unread, s.modules)
+		s.unread = p.Unread // with the names that it found; a package without a result does not get one later
 		return p
 	}
 }
