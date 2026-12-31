@@ -52,6 +52,13 @@
         "symbol": "(*Tx).WriteTo",
         "code": "err = cerr",
         "why": "WriteTo: the condition declares an inner err, and the deferred function assigns the error of Close to it, not to the named result. The caller does not get the error."
+      },
+      {
+        "rule": "use-before-error-check",
+        "file": "db.go",
+        "symbol": "(*DB).freepages",
+        "code": "err = tx.Rollback()",
+        "why": "beginTx gives a nil transaction with each error. The code then panics with a clear text, but this runs the deferred Rollback of the nil transaction, which panics too and hides the text."
       }
     ]
   },
