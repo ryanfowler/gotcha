@@ -423,7 +423,10 @@ func (u *UnlimitedReads) Add(read UnlimitedRead) {
 
 // MayStop is the fact that a run of a function can end the program or the goroutine, or panic, so that the function does not
 // return. If Only is not empty, this needs one of its conditions.
-type MayStop struct{ Only []StopCondition }
+type MayStop struct {
+	Only   []StopCondition
+	Always bool // no run returns, if a method such as Fatal of an interface does what its name tells
+}
 
 func (*MayStop) AFact() {}
 

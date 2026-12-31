@@ -655,3 +655,260 @@ func BadOtherVariable(db *sql.DB, name string) error {
 `,
 	}, "p")
 }
+
+// TestNilResultFatal checks code whose check for nil calls something that ends the program. The code does not always show this: the logger
+// can be an interface, and the function that ends the program can be in a field.
+func TestNilResultFatal(t *testing.T) {
+	t.Parallel()
+	runFiles(t, report.RuleNilResultUse, map[string]string{
+		"logger/logger.go": `package logger
+
+import (
+	"fmt"
+	"os"
+)
+
+type Entry interface {
+	Fatal(msg string)
+	Stop(msg string)
+	Warn(msg string)
+	FatalError(msg string) error
+	FatalOnError(err error)
+	ExitBlock(name string)
+}
+
+type entry struct{ exit func(int) }
+
+func (e entry) Fatal(msg string)            { fmt.Println(msg); os.Exit(1) }
+func (e entry) Stop(msg string)             { os.Exit(1) }
+func (e entry) Warn(msg string)             { fmt.Println(msg) }
+func (e entry) FatalError(msg string) error { return fmt.Errorf("fatal: %s", msg) }
+
+func (e entry) FatalOnError(err error) {
+	if err != nil {
+		os.Exit(1)
+	}
+}
+
+func (e entry) ExitBlock(name string) { fmt.Println("end of", name) }
+
+func KV(key string) Entry { return entry{} }
+
+func Die(msg string) { KV("a").Fatal(msg) }
+
+func DieIf(quit bool, msg string) {
+	if quit {
+		KV("a").Fatal(msg)
+	}
+	fmt.Println(msg)
+}
+
+type Logger struct{ ExitFunc func(int) }
+
+func (l *Logger) Die(msg string) {
+	fmt.Println(msg)
+	l.ExitFunc(1)
+}
+`,
+		"p/p.go": `package p
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+
+	"logger"
+)
+
+type user struct{ id int }
+
+func find(db *sql.DB, name string) (*user, error) {
+	u := new(user)
+	err := db.QueryRow("select", name).Scan(&u.id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
+func GoodInterface(db *sql.DB) int {
+	u, err := find(db, "a")
+	if err != nil {
+		logger.KV("a").Fatal("no database")
+	}
+	if u == nil || u.id == 0 {
+		logger.KV("a").Fatal("no user")
+	}
+	return u.id
+}
+
+func GoodHelper(db *sql.DB) int {
+	u, err := find(db, "a")
+	if err != nil {
+		logger.Die("no database")
+	}
+	if u == nil {
+		logger.Die("no user")
+	}
+	return u.id
+}
+
+func GoodField(db *sql.DB, l *logger.Logger) int {
+	u, err := find(db, "a")
+	if err != nil {
+		l.Die("no database")
+	}
+	if u == nil {
+		l.Die("no user")
+	}
+	return u.id
+}
+
+var exit, Exit = os.Exit, os.Exit
+
+func GoodVariable(db *sql.DB) int {
+	u, err := find(db, "a")
+	if err != nil {
+		return 0
+	}
+	if u == nil {
+		exit(1)
+	}
+	return u.id
+}
+
+func GoodExportedVariable(db *sql.DB) int {
+	u, err := find(db, "a")
+	if err != nil {
+		return 0
+	}
+	if u == nil {
+		Exit(1)
+	}
+	return u.id
+}
+
+func quit(msg string) {
+	fmt.Println("end")
+	if msg != "" {
+		logger.KV("a").Fatal(msg)
+	} else {
+		panic("no message")
+	}
+}
+
+func GoodOwnHelper(db *sql.DB, msg string) int {
+	u, err := find(db, "a")
+	if err != nil {
+		return 0
+	}
+	if u == nil {
+		quit(msg)
+	}
+	return u.id
+}
+
+type quiet interface{ Fatal(msg string) }
+
+type noLogger struct{}
+
+func (noLogger) Fatal(string) {}
+
+func BadKnownLogger(db *sql.DB) int {
+	var l quiet = noLogger{}
+	u, err := find(db, "a")
+	if err != nil {
+		return 0
+	}
+	if u == nil {
+		l.Fatal("no user")
+	}
+	return u.id // want "find can give nil and no error"
+}
+
+func BadWarn(db *sql.DB) int {
+	u, err := find(db, "a")
+	if err != nil {
+		logger.KV("a").Fatal("no database")
+	}
+	if u == nil {
+		logger.KV("a").Warn("no user")
+		logger.KV("a").ExitBlock("search")
+	}
+	return u.id // want "find can give nil and no error, and this code then panics; do not use the result if the check finds nil"
+}
+
+func BadNoCheck(db *sql.DB) int {
+	u, err := find(db, "a")
+	if err != nil {
+		logger.KV("a").Fatal("no database")
+	}
+	return u.id // want "find can give nil and no error, and this code then panics; examine if the result is nil"
+}
+
+func BadOneWay(db *sql.DB, strict bool) int {
+	u, err := find(db, "a")
+	if err != nil {
+		return 0
+	}
+	if u == nil && strict {
+		logger.KV("a").Fatal("no user")
+	}
+	return u.id // want "find can give nil and no error"
+}
+
+func BadCondition(db *sql.DB, strict bool) int {
+	u, err := find(db, "a")
+	if err != nil {
+		return 0
+	}
+	if u == nil {
+		logger.DieIf(strict, "no user")
+	}
+	return u.id // want "find can give nil and no error"
+}
+
+func BadGivesError(db *sql.DB) int {
+	u, err := find(db, "a")
+	if err != nil {
+		return 0
+	}
+	if u == nil {
+		_ = logger.KV("a").FatalError("no user")
+	}
+	return u.id // want "find can give nil and no error"
+}
+
+func BadOtherCondition(db *sql.DB) int {
+	u, err := find(db, "a")
+	if err != nil {
+		return 0
+	}
+	if u == nil {
+		logger.KV("a").FatalOnError(err)
+	}
+	return u.id // want "find can give nil and no error"
+}
+
+func helper(msg string) {
+	defer func() { _ = recover() }()
+	panic(msg)
+}
+
+func BadRecovers(db *sql.DB) int {
+	u, err := find(db, "a")
+	if err != nil {
+		return 0
+	}
+	if u == nil {
+		helper("no user")
+	}
+	return u.id // want "find can give nil and no error"
+}
+`,
+	}, "p")
+}

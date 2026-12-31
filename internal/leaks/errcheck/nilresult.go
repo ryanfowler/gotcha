@@ -463,14 +463,22 @@ func checkNilResult(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, nilRet
 		return
 	}
 	name := engine.CalleeOf(&call.Call).Name()
+	advice, label := "examine if the result is nil", "the code uses the value without a check"
+	checked := inspect.NilCheckEdges(a.Value, true)
+	unchecked := func(from, to *ssa.BasicBlock) bool {
+		return blocked(from, to) || slices.Contains(checked, inspect.Edge{from, to})
+	}
+	if !reachesDecided(c.Outcomes(), call, instr, stopsNil(c.Outcomes(), call, a.Value), unchecked) {
+		advice, label = "do not use the result if the check finds nil", "the code uses the value, although a check before found that it is nil"
+	}
 	evidence := []report.Evidence{{Pos: call.Pos(), Label: "the call gives the value here"}}
 	if nilReturn != nil {
 		evidence = append(evidence, report.Evidence{Pos: nilReturn.Pos(), Label: name + " gives nil without an error here"})
 	}
 	f := c.Emit(fn, report.RuleNilResultUse, use, engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the result of "+name+" can be nil without an error",
-		fmt.Sprintf("%s can give nil and no error, and this code then panics; examine if the result is nil, or let %s give an error", name, name),
-		append(evidence, report.Evidence{Pos: use, Label: "the code uses the value without a check", Kind: report.StepConflict}))
+		fmt.Sprintf("%s can give nil and no error, and this code then panics; %s, or let %s give an error", name, advice, name),
+		append(evidence, report.Evidence{Pos: use, Label: label, Kind: report.StepConflict}))
 	if f == nil {
 		return
 	}
@@ -598,7 +606,7 @@ func firstNilUse(c *inspect.Checker, call *ssa.Call, v ssa.Value, blocked func(f
 			if use, ok := instr.(ssa.CallInstruction); ok && pos.IsValid() && !readsReceiver(use.Common()) {
 				continue
 			}
-			if pos.IsValid() && !dependsOnOther(instr, call, v) && reachesDecided(c.Outcomes(), call, instr, stopsNil(call, v), blocked) &&
+			if pos.IsValid() && !dependsOnOther(instr, call, v) && reachesDecided(c.Outcomes(), call, instr, stopsNil(c.Outcomes(), call, v), blocked) &&
 				hasNilRun(c.Outcomes(), call, instr, v, blocked) {
 				return instr, pos
 			}
@@ -607,9 +615,11 @@ func firstNilUse(c *inspect.Checker, call *ssa.Call, v ssa.Value, blocked func(f
 	return nil, token.NoPos
 }
 
-// stopsNil returns a function that reports whether an instruction gives v again, or examines it.
-func stopsNil(call *ssa.Call, v ssa.Value) func(ssa.Instruction) bool {
-	return func(instr ssa.Instruction) bool { return instr == call || examinesValue(instr, v) }
+// stopsNil returns a function that reports whether an instruction gives v again, examines it, or ends the run.
+func stopsNil(outcomes *outcome.Results, call *ssa.Call, v ssa.Value) func(ssa.Instruction) bool {
+	return func(instr ssa.Instruction) bool {
+		return instr == call || examinesValue(instr, v) || outcomes.Ends(instr)
+	}
 }
 
 // hasNilRun reports whether a run possibly gets from call to use if the result v of the call is nil. A different variable can show that v is
@@ -627,6 +637,9 @@ func hasNilRun(outcomes *outcome.Results, call *ssa.Call, use ssa.Instruction, v
 		case use:
 			return at, outcome.Occurs
 		case call:
+			return at, outcome.Prevented
+		}
+		if outcomes.Ends(instr) {
 			return at, outcome.Prevented
 		}
 		return at, outcome.Continues
