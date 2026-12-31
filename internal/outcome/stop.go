@@ -74,12 +74,12 @@ func (r *Results) examineStops() {
 func (r *Results) RunsDeferred(d ssa.Instruction, blocked func(from, to *ssa.BasicBlock) bool) bool {
 	exits := false
 	runs := engine.AnyInstr(d.Parent(), func(instr ssa.Instruction) bool {
-		exit := r.exits(instr)
-		if !exit && !isReturn(instr) && !r.unwinds(instr) || !engine.Reaches(d, instr, r.exits, blocked) {
+		exit, runs := r.exits(instr), isReturn(instr) || r.unwinds(instr) // a callback of a call that exits can panic before
+		if !exit && !runs || !engine.Reaches(d, instr, r.exits, blocked) {
 			return false
 		}
 		exits = exits || exit
-		return !exit
+		return runs
 	})
 	return runs || !exits
 }

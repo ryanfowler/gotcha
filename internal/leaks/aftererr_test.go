@@ -811,6 +811,73 @@ func GoodHelper(name string) {
 `)
 }
 
+// TestDeferredUseBeforeExitCallback checks a call that surely ends the process, but first calls a function that can panic.
+func TestDeferredUseBeforeExitCallback(t *testing.T) {
+	t.Parallel()
+	const start = `package p
+
+import (
+	"log"
+	"os"
+
+	"example.com/end"
+)
+
+type file struct{ data []byte }
+
+func (f *file) Close() { f.data = nil }
+
+func open(name string) (*file, error) {
+	data, err := os.ReadFile(name)
+	if err != nil {
+		return nil, err
+	}
+	return &file{data}, nil
+}
+
+func exitAfter(call func()) {
+	call()
+	os.Exit(1)
+}
+
+func stop() { exitAfter(func() { panic("boom") }) }
+`
+	calls := map[string]string{
+		"BadOther":  `end.ExitAfter(func() { panic("boom") })`,
+		"BadSame":   `exitAfter(func() { panic("boom") })`,
+		"BadHelper": `stop()`,
+		"GoodOther": `end.ExitAfter(func() { log.Println("end") })`,
+		"GoodSame":  `exitAfter(func() { log.Println("end") })`,
+	}
+	after, early := start, start
+	for name, call := range calls {
+		want := ""
+		if strings.HasPrefix(name, "Bad") {
+			want = ` // want "from open is nil"`
+		}
+		after += "\nfunc " + name + `(name string) {
+	f, err := open(name)
+	if err != nil {
+		log.Println(err)
+	}
+	defer f.Close()` + want + "\n\t" + call + "\n}\n"
+		early += "\nfunc " + name + `(name string) {
+	f, err := open(name)
+	defer f.Close()` + want + "\n\tif err != nil {\n\t\t" + call + "\n\t}\n}\n"
+	}
+	const end = `package end
+
+import "os"
+
+func ExitAfter(call func()) {
+	call()
+	os.Exit(1)
+}
+`
+	runFiles(t, report.RuleUseAfterError, map[string]string{"example.com/end/end.go": end, "p/p.go": after}, "p")
+	runFiles(t, report.RuleEarlyUse, map[string]string{"example.com/end/end.go": end, "p/p.go": early}, "p")
+}
+
 // TestUseAfterErrorWithValue checks that a use is correct after an error with which the function also gives its value.
 func TestUseAfterErrorWithValue(t *testing.T) {
 	t.Parallel()
