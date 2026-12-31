@@ -24,8 +24,9 @@ type Program struct {
 	// complete is false if packages of the program have no summary; see JoinPartial.
 	complete bool
 	// Unread has the names in the code that has no summary. It can be nil.
-	Unread  *Unread
-	modules map[string]string // see JoinFiles
+	Unread *Unread
+	// Modules has the path of the module of each package. It can be nil.
+	Modules map[string]string
 	// whole is true if the summaries have all the code of a program: a command, and all the
 	// packages of the module that it needs. The user can also name a library, or only some
 	// of the packages. Other code can then have a type for an interface, for example.
@@ -66,7 +67,7 @@ type Program struct {
 	// setup holds the functions that the code calls outside of requests and of
 	// goroutines. Such a call can come before the first request.
 	setup map[string]bool
-	// shared holds the objects that each function gets from requests.
+	// shared holds the objects that each function gets from requests. It is nil before the first use; see sharedBy.
 	shared map[symID]map[binding]origin
 	// arrived keeps the results of arrivals.
 	arrived   map[claim.Place][]arrival
@@ -196,22 +197,18 @@ const noParam = -1
 
 // Join returns the program that the summaries describe. The summaries must be those of all
 // its packages; see JoinPartial.
-func Join(summaries []*Summary) *Program { return JoinFiles(summaries, true, nil, nil) }
+func Join(summaries []*Summary) *Program { return newProgram(summaries, true) }
 
 // JoinPartial returns a program of which some packages have no summary, such as those that
 // do not compile. The code of these packages is not known: it can call each exported
 // function with a shared object, and it can make an object without a value in a field. The
 // program thus does not use the absence of such code to show that a defect is not possible.
 // What the known code shows is still evidence for a defect.
-func JoinPartial(summaries []*Summary) *Program { return JoinFiles(summaries, false, nil, nil) }
+func JoinPartial(summaries []*Summary) *Program { return newProgram(summaries, false) }
 
-// JoinFiles is Join, or JoinPartial if complete is false, for a program whose files are known. unread has the names in the files that the
-// analysis did not read, and modules has the path of the module of each package. Both can be nil.
-func JoinFiles(summaries []*Summary, complete bool, unread *Unread, modules map[string]string) *Program {
+func newProgram(summaries []*Summary, complete bool) *Program {
 	p := &Program{
 		complete:   complete,
-		Unread:     unread,
-		modules:    modules,
 		syms:       newInterner(),
 		settings:   make(map[claim.Setting]bool),
 		calls:      make(map[string][]call),
@@ -227,7 +224,6 @@ func JoinFiles(summaries []*Summary, complete bool, unread *Unread, modules map[
 		early:      make(map[string]bool),
 		registrars: make(map[string]bool),
 		setup:      make(map[string]bool),
-		shared:     make(map[symID]map[binding]origin),
 		arrived:    make(map[claim.Place][]arrival),
 		lockAcqs:   make(map[string][]packageLockAcq),
 		funcPkg:    make(map[string]string),
@@ -425,16 +421,12 @@ func JoinFiles(summaries []*Summary, complete bool, unread *Unread, modules map[
 			p.registrars[e.In] = true
 		}
 	}
-	if !complete && unread != nil {
-		p.Unread = unread.For(p)
-	}
 	p.gate(summaries)
 	p.findTurns(summaries)
 	p.findRequests()
 	p.findServing(summaries)
 	p.findEarly()
 	p.findSetup()
-	p.findShared()
 	return p
 }
 
@@ -764,6 +756,20 @@ func (p *Program) knows(fn symID, b binding) bool {
 		}
 	}
 	return false
+}
+
+// sharedBy returns the objects that the function fn gets from requests. The search for them can need the names in unread files, so it runs
+// only if a finding or the data of the program needs it.
+func (p *Program) sharedBy(fn string) map[binding]origin {
+	if p.shared == nil {
+		p.shared = make(map[symID]map[binding]origin)
+		p.findShared()
+	}
+	id, ok := p.syms.lookup(fn)
+	if !ok {
+		return nil
+	}
+	return p.shared[id]
 }
 
 // findShared follows the objects that all the requests share from the handlers

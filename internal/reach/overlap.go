@@ -156,7 +156,7 @@ func (p *Program) ask(access claim.Access) {
 			}
 		}
 		for _, c := range p.callsTo(fn) {
-			if id, ok := p.syms.lookup(c.Caller); ok && len(p.shared[id]) > 0 {
+			if len(p.sharedBy(c.Caller)) > 0 {
 				p.questions.asked[c.Doubt] = true
 				work = append(work, c.Caller)
 			}
@@ -271,11 +271,7 @@ func (p *Program) arrivals(at claim.Place) []arrival {
 }
 
 func (p *Program) findArrivals(at claim.Place) []arrival {
-	fnID, ok := p.syms.lookup(at.Func)
-	if !ok {
-		return nil
-	}
-	bindings := p.shared[fnID]
+	bindings := p.sharedBy(at.Func)
 	if len(bindings) == 0 {
 		return nil
 	}

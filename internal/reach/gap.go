@@ -59,7 +59,7 @@ func (p *Program) missing(use, change claim.Access) *report.Gap {
 // hasRun reports whether a request or a goroutine comes to the function fn, with any object. Code that only makes a function literal
 // does not call it: this is no run of the literal.
 func (p *Program) hasRun(fn string) bool {
-	if id, ok := p.syms.lookup(fn); ok && len(p.shared[id]) > 0 {
+	if len(p.sharedBy(fn)) > 0 {
 		return true
 	}
 	s := p.runners()

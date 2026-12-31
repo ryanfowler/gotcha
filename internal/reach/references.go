@@ -322,6 +322,6 @@ func (p *Program) importable(pkg string) bool {
 	if main := pkg + ".main"; p.commands[main] {
 		return p.refs[outside+main] == nil
 	}
-	inModule := strings.TrimPrefix(pkg, p.modules[pkg]) // other modules can import from a module whose own path has the element "internal"
+	inModule := strings.TrimPrefix(pkg, p.Modules[pkg]) // other modules can import from a module whose own path has the element "internal"
 	return p.pkgs[pkg] && !slices.Contains(strings.Split(inModule, "/"), "internal")
 }

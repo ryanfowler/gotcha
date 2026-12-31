@@ -4,7 +4,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 func TestUnreadCasesAndLimits(t *testing.T) {
@@ -43,7 +46,7 @@ func TestUnreadCasesAndLimits(t *testing.T) {
 		p := &Program{
 			complete: true,
 			Unread:   u,
-			modules:  map[string]string{pkg: "example.com/m"},
+			Modules:  map[string]string{pkg: "example.com/m"},
 			pkgs:     map[string]bool{pkg: true},
 			refs:     refs,
 		}
@@ -136,4 +139,33 @@ func TestUnreadCasesAndLimits(t *testing.T) {
 			t.Fatalf("filesRead=%d after second uncalled check, want %d", u.filesRead, firstReads)
 		}
 	})
+}
+
+// TestUnreadOnlyIfNeeded tests that a handler in a function without a call reads the unread files only if the program has shared data.
+func TestUnreadOnlyIfNeeded(t *testing.T) {
+	const code = `package web
+
+import "net/http"
+
+type server struct{ n int }
+
+func (s *server) serve(http.ResponseWriter, *http.Request) { DATA }
+
+func routes() { s := &server{}; http.HandleFunc("/", s.serve) }
+`
+	for data, want := range map[string]int{"": 0, "s.n++": 1} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "other.go"), []byte("package other\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		p := Join([]*Summary{analyzeSummary(t, map[string]string{"web/web.go": strings.Replace(code, "DATA", data, 1)}, "web")})
+		p.Unread = &Unread{Root: dir}
+		p.Settle(nil)
+		if got := p.Races(map[string]bool{report.RuleRequestRace: true}); len(got) != 0 {
+			t.Errorf("%q: %d races, want none", data, len(got))
+		}
+		if p.Unread.filesRead != want {
+			t.Errorf("%q: read %d files, want %d", data, p.Unread.filesRead, want)
+		}
+	}
 }
