@@ -230,6 +230,11 @@ func (e Effect) acquires() bool {
 	return e.UnknownAcquired
 }
 
+// releases reports whether the effect can release a lock that was held before.
+func (e Effect) releases() bool {
+	return e.UnknownReleased || slices.ContainsFunc(e.Locks, func(le facts.LockEffect) bool { return le.Bits&facts.MustIfHeld == 0 })
+}
+
 // DeferOp is one deferred lock effect on the defer stack.
 type DeferOp struct {
 	Site   *ssa.Defer

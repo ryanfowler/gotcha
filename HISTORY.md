@@ -2751,6 +2751,26 @@ slice, and the method of an unknown object.
 In the judged findings, 2 become `proven`, both real: the use of a nil result in go-bitbucket after a call of `oauth2.Token.Valid`. Small
 programs showed the wrong proofs.
 
+## A function value that releases a lock
+
+A blind test on 192 real repositories had two wrong proofs and one wrong `likely` finding of `self-deadlock` in one function. A method takes a lock and
+returns the function that releases it, such as `mu.Unlock` or a function literal. The caller keeps this function in a variable that it assigns again,
+and that a function literal captures. gotcha did not know what `unlock()` runs, and thought that the lock was still held at the next lock.
+
+gotcha now follows the function value: through the assignments of the variable, also in function literals, and through the return statements of the
+method. It thus knows which lock the call releases, with the name that the caller uses. A field or a parameter with such a function counts too, but there
+the lock has no name, so no lock is surely held after the call. The lock state is the same for all rules, and small programs also had wrong
+findings of `wait-with-lock` and `lock-order-inversion`.
+
+- A simpler version only said that the call possibly releases each lock. Then a real deadlock in the same function goes away too.
+- The rules for deadlocks and wrong unlocks do not examine a lock that one function takes and a different one releases. The first version counted
+  `defer func() { unlock() }()` as such a function, and lost the findings about this lock in the complete package. Now a function literal does not
+  count if only its own function calls or defers it. This also closed an old gap for `defer func() { mu.Unlock() }()`.
+- If the code shows each function that a call can return, and none releases a lock, the call of the result releases nothing.
+- Accepted limits: a field that has a release function in one place of the package and a function without effect in a different place, a
+  release function that uses `sync.Once`, and two variables that exchange their functions in a loop. A function that a different package
+  supplies has no effect, except if the call that gives it takes a lock.
+
 ## The rows of a pgx transaction
 
 A test on 150 new projects showed a wrong proof of `unchecked-iteration-error`. The rows came from a transaction of pgx, and the function

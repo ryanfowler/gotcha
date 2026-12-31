@@ -175,8 +175,7 @@ func (fa *funcAnalysis) returnsFresh() (fresh, maybe bool) {
 }
 
 // effectInCaller translates the net effect of a callee summary into the
-// frame of the caller. An effect on a lock that the caller cannot name
-// becomes an effect on an unnamed lock.
+// frame of the caller.
 func effectInCaller(sum *facts.LockSummary, call *ssa.CallCommon, callee, caller *ssa.Function) Effect {
 	if sum == nil || keepsItsLocks(callee, caller) {
 		return Effect{}
@@ -193,7 +192,18 @@ func effectInCaller(sum *facts.LockSummary, call *ssa.CallCommon, callee, caller
 			}
 			le.If = paramsInCaller(call, le.If, caller)
 		}
-		if k, ok := keyInCaller(le.Lock, call, callee, caller); ok {
+		e.Locks = append(e.Locks, le)
+	}
+	return e.inFrame(func(k engine.LockKey) (engine.LockKey, bool) { return keyInCaller(k, call, callee, caller) })
+}
+
+// inFrame returns the effect in a different frame. translate gives the key of a lock there. An effect on a lock without a key becomes an
+// effect on an unnamed lock.
+func (e Effect) inFrame(translate func(engine.LockKey) (engine.LockKey, bool)) Effect {
+	locks := e.Locks
+	e.Locks = nil
+	for _, le := range locks {
+		if k, ok := translate(le.Lock); ok {
 			le.Lock = k
 			e.Locks = append(e.Locks, le)
 			continue

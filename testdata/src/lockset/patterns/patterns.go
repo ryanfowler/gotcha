@@ -56,14 +56,14 @@ func (s *Store) locked() func() { // want `summary locked: acquires\[p0.mu:X\]$`
 	return s.mu.Unlock
 }
 
-func (s *Store) UseLocked() { // want `summary UseLocked: uncertain\[p0.mu\] releases-unknown$`
+func (s *Store) UseLocked() {
 	unlock := s.locked()
 	s.n++ // want `write Store.n held<p0.mu:X>$`
 	unlock()
-	s.n++ // want `write Store.n held<> maybe<p0.mu>$`
+	s.n++ // want `write Store.n held<>$`
 }
 
-func (s *Store) DeferLocked() { // want `summary DeferLocked: uncertain\[p0.mu\] releases-unknown$`
+func (s *Store) DeferLocked() {
 	defer s.locked()()
 	s.n++ // want `write Store.n held<p0.mu:X>$`
 }

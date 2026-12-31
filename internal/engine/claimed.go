@@ -143,7 +143,7 @@ func (n need) decided(at ssa.Instruction) (holds, known bool) {
 
 // wins tells whether n is the result of a call that gave the run its turn; see Claimed.
 func (p *Program) wins(n need, locked bool, depth int) Turn {
-	call, i := calledFor(n.v)
+	call, i := CalledFor(n.v)
 	if call == nil {
 		return Turn{}
 	}
@@ -356,7 +356,7 @@ func (p *Program) Swaps(instr ssa.Instruction) bool {
 	if !ok {
 		return false
 	}
-	call, i := calledFor(field.X)
+	call, i := CalledFor(field.X)
 	if call == nil {
 		return false
 	}
@@ -436,8 +436,8 @@ func loadsFor(v ssa.Value) (loads []*ssa.UnOp) {
 	return loads
 }
 
-// calledFor returns the call that gives v, and the number of its result, or nil.
-func calledFor(v ssa.Value) (*ssa.Call, int) {
+// CalledFor returns the call that gives v, and the number of its result, or nil.
+func CalledFor(v ssa.Value) (*ssa.Call, int) {
 	v = Origin(v)
 	i := 0
 	if part, ok := v.(*ssa.Extract); ok {
