@@ -379,7 +379,7 @@ func (w *bufferedWriter) readsRest(read ssa.Instruction, buffer ssa.Value) bool 
 	})
 }
 
-// reads reports whether an instruction reads all of the buffer, or gives it to the caller. The
+// reads reports whether an instruction reads all of the buffer, or gives it to the caller. A call whose result has no use reads nothing. The
 // caller gets a pointer to the buffer, and reads it after the deferred calls.
 func (w *bufferedWriter) reads(instr ssa.Instruction, buffer ssa.Value) bool {
 	isBuffer := func(v ssa.Value) bool {
@@ -400,7 +400,7 @@ func (w *bufferedWriter) reads(instr ssa.Instruction, buffer ssa.Value) bool {
 		}
 	case *ssa.Call:
 		name, on := inspect.MethodCall(&x.Call)
-		return on != nil && isBuffer(on) && (name == "Bytes" || name == "String" || name == "WriteTo")
+		return on != nil && isBuffer(on) && (name == "WriteTo" || (name == "Bytes" || name == "String") && len(inspect.UsesOfObject(x)) > 0)
 	}
 	return false
 }

@@ -2445,6 +2445,9 @@ The 21 wrong findings of this test have many causes. Five of them, and the run o
 Four more needed a small fact (#642): a method that no code can call (see below), a value in `XMLName`, a constant with a unit of package `time`, and
 `Wait` of a command, which closes its pipes.
 
+Later, one more `proven` finding of `unflushed-writer` was wrong: the code calls `buf.Bytes()` before `Close`, but it does not use the result. It
+sends the complete buffer after `Close`. A call of `Bytes` or `String` whose result has no use reads no data now.
+
 In the 120 projects, each of the two changes removes 5 findings. 9 of these 10 had a verdict, and all 9 are wrong. The tenth is the same method for a
 different database. The instructions change by +0.1 % and +0.3 %. In 267 more projects, no finding goes away. In all 387 projects, no finding is new or
 has a different level. 17 findings name a different return statement, because a finding now prefers the return that needs the failure itself. All 17 are
