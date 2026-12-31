@@ -129,7 +129,9 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 		}
 	}
 	r.doubt(settled)
-	settled = decide32(ctx, o.Dir, tags, l.good, settled, o.Progress)
+	// Free the 64-bit analysis state before decide32 loads 32-bit packages.
+	r, res.findings, res.summaries = nil, nil, nil
+	settled = decide32(ctx, o.Dir, tags, o.Jobs, l.good, settled, o.Progress)
 	if ctx.Err() != nil {
 		return nil, nil, context.Cause(ctx)
 	}
