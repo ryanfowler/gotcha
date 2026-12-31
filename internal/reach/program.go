@@ -67,7 +67,7 @@ type Program struct {
 	// setup holds the functions that the code calls outside of requests and of
 	// goroutines. Such a call can come before the first request.
 	setup map[string]bool
-	// shared holds the objects that each function gets from requests.
+	// shared holds the objects that each function gets from requests. It is nil before the first use; see sharedBy.
 	shared map[symID]map[binding]origin
 	// arrived keeps the results of arrivals.
 	arrived   map[claim.Place][]arrival
@@ -224,7 +224,6 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		early:      make(map[string]bool),
 		registrars: make(map[string]bool),
 		setup:      make(map[string]bool),
-		shared:     make(map[symID]map[binding]origin),
 		arrived:    make(map[claim.Place][]arrival),
 		lockAcqs:   make(map[string][]packageLockAcq),
 		funcPkg:    make(map[string]string),
@@ -428,7 +427,6 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 	p.findServing(summaries)
 	p.findEarly()
 	p.findSetup()
-	p.findShared()
 	return p
 }
 
@@ -760,6 +758,20 @@ func (p *Program) knows(fn symID, b binding) bool {
 	return false
 }
 
+// sharedBy returns the objects that the function fn gets from requests. The search for them can need the names in unread files, so it runs
+// only if a finding or the data of the program needs it.
+func (p *Program) sharedBy(fn string) map[binding]origin {
+	if p.shared == nil {
+		p.shared = make(map[symID]map[binding]origin)
+		p.findShared()
+	}
+	id, ok := p.syms.lookup(fn)
+	if !ok {
+		return nil
+	}
+	return p.shared[id]
+}
+
 // findShared follows the objects that all the requests share from the handlers
 // to the functions that they call.
 func (p *Program) findShared() {
@@ -779,6 +791,9 @@ func (p *Program) findShared() {
 		work = append(work, step{fn, b})
 	}
 	for _, e := range p.entries {
+		if p.uncalled(e.In) {
+			continue // no code starts Func here
+		}
 		fnID, held := p.syms.id(e.Func), claim.NoLocks
 		if e.Locked {
 			held = ""
@@ -909,7 +924,8 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 	})
 	findings = slices.DeleteFunc(findings, func(f claim.Finding) bool { return f.Claim != nil && p.disjoint(f.Claim) })
 	for i := range findings {
-		if f := &findings[i]; p.uncalled(f.Func) {
+		f := &findings[i]
+		if p.uncalled(f.Func) || len(f.Starters) > 0 && !slices.ContainsFunc(f.Starters, func(fn string) bool { return !p.uncalled(fn) }) {
 			f.LacksSupport("Code calls the function, although gotcha finds no call.")
 		} else if p.lacksCall(f) {
 			if p.reflectionFinds(f.Func) {

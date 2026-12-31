@@ -158,9 +158,10 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 					helperChans: make(map[helperKey][]helperChanClose),
 				},
 				reportState: reportState{
-					reported: make(map[token.Pos]bool),
-					pairs:    make(map[[2]token.Pos]bool),
-					meter:    newMeter(cfg),
+					reported:   make(map[token.Pos]bool),
+					pairs:      make(map[[2]token.Pos]bool),
+					startersAt: make(map[token.Pos]int),
+					meter:      newMeter(cfg),
 				},
 			}
 			c.servesDefault = sync.OnceValue(func() bool { return prog.Serving().Default })
@@ -335,10 +336,11 @@ type cacheState struct {
 
 // reportState holds deduplication sets, collected findings, and silence metrics.
 type reportState struct {
-	meter    *meter // nil if the measurement is off; see silence.go
-	reported map[token.Pos]bool
-	pairs    map[[2]token.Pos]bool // the races that have a finding
-	findings []claim.Finding
+	meter      *meter // nil if the measurement is off; see silence.go
+	reported   map[token.Pos]bool
+	pairs      map[[2]token.Pos]bool // the races that have a finding
+	startersAt map[token.Pos]int     // the index in findings of the finding with Starters at a position
+	findings   []claim.Finding
 	// named has the operations of the package with the names of their objects; see unrelated.go. undecidedPairs has the checks that need
 	// it. They run last, so that a pair has only one finding.
 	named          *engine.Signals

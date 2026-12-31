@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -100,6 +101,9 @@ func (c *checker) checkGoroutines(s *summary) {
 		// Another function can call the same code and see the same race.
 		xp, yp := x.reportPos(), y.reportPos()
 		pair := [2]token.Pos{min(xp, yp), max(xp, yp)}
+		if i, ok := c.startersAt[yp]; ok {
+			c.findings[i].Starters = append(c.findings[i].Starters, claim.FuncID(s.fn))
+		}
 		var doubts []*doubt
 		if !c.pairs[pair] {
 			doubts = []*doubt{c.doubtOf(g.steps(y.loc)), c.doubtOf(h.steps(y.loc)), steps, c.doubtOf(x.steps), c.doubtOf(y.steps)}
@@ -145,6 +149,7 @@ func (c *checker) checkGoroutines(s *summary) {
 			if f == nil {
 				return
 			}
+			c.startersAt[yp], f.Starters = len(c.findings)-1, []string{claim.FuncID(s.fn)}
 			if rule == memoryRule {
 				f.Consequence = raceConsequence(x, y, f.Consequence)
 			}
