@@ -45,7 +45,7 @@ func CheckSpins(c *inspect.Checker) {
 				continue
 			}
 			for _, succ := range b.Succs {
-				if e, ok := endSeen(c, b, succ); ok && !staysOpen(c, e.source) && !(e.closed && (expectsSend(e.source, b, succ) || ownsOpenChannel(c, e.source))) && !(e.signal && isEvent(e)) {
+				if e, ok := endSeen(c, b, succ); ok && !staysOpen(c, e.source) && !(e.closed && (expectsSend(e.source, b, succ) || ownsOpenChannel(c, e.source) || closesLater(c, e.source, fn))) && !(e.signal && isEvent(e)) {
 					checkSpin(c, fn, succ, e)
 				}
 			}
@@ -203,6 +203,60 @@ func ownsOpenChannel(c *inspect.Checker, ch ssa.Value) bool {
 		}
 	}
 	return made
+}
+
+// closesLater reports whether ch is a channel of an fsnotify.Watcher that closes only after the loop in fn. Only the method Close
+// closes such a channel. Each Close of the watcher is then a deferred call of fn, or of a function that waits for the end of fn.
+func closesLater(c *inspect.Checker, ch ssa.Value, fn *ssa.Function) bool {
+	load, ok := ch.(*ssa.UnOp)
+	if !ok {
+		return false
+	}
+	field, ok := load.X.(*ssa.FieldAddr)
+	if !ok || !inspect.TypeIs(field.X.Type(), "github.com/fsnotify/fsnotify.Watcher") {
+		return false
+	}
+	watcher := inspect.ContextValue(field.X)
+	running := []*ssa.Function{fn} // while the loop runs
+	for range inspect.MaxCallDepth {
+		call, ok := onlyCall(c, fn).(*ssa.Call)
+		if !ok {
+			break
+		}
+		if i := slices.IndexFunc(fn.Params, func(p *ssa.Parameter) bool { return p == watcher }); i >= 0 {
+			watcher = inspect.ContextValue(call.Call.Args[i])
+		}
+		fn = call.Parent()
+		running = append(running, fn)
+	}
+	if _, isNew := watcher.(*ssa.Extract); !isNew {
+		return false
+	}
+	closesEarly := func(instr ssa.Instruction) bool {
+		call, ok := instr.(ssa.CallInstruction)
+		if !ok || !engine.SSAFuncIs(call.Common().StaticCallee(), "(*github.com/fsnotify/fsnotify.Watcher).Close") {
+			return false
+		}
+		closed := inspect.ContextValue(call.Common().Args[0])
+		if _, isNew := closed.(*ssa.Extract); isNew && closed != watcher {
+			return false // a different watcher
+		}
+		if _, ok := call.(*ssa.Call); ok {
+			call = onlyCall(c, call.Parent()) // possibly a deferred function literal
+		}
+		deferred, ok := call.(*ssa.Defer)
+		return !ok || !slices.Contains(running, deferred.Parent())
+	}
+	return !slices.ContainsFunc(c.Prog.Funcs, func(fn *ssa.Function) bool { return engine.AnyInstr(fn, closesEarly) })
+}
+
+// onlyCall returns the call of fn, or nil if other code can also call it.
+func onlyCall(c *inspect.Checker, fn *ssa.Function) ssa.CallInstruction {
+	calls, known := c.Prog.CallsOf(fn)
+	if !known || len(calls) != 1 {
+		return nil
+	}
+	return calls[0]
 }
 
 // workDone matches the names of isStopSignal that can also mean the end of some work.

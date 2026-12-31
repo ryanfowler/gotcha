@@ -2991,6 +2991,10 @@ section is in gotcha.
   calls the method, or an interface without a name or in a library has the method.
 - `spin-after-done` only if the code shows that the end can come: 3 of the 4 known wrong findings are loops whose context or channel never ends
   in the program. The accepted real finding of prometheus is in the same state, because its only known caller gives `context.Background()`.
+  One narrow form of this is now in gotcha, because the documentation of the library tells it: only `Close` closes the channels of an
+  `fsnotify.Watcher`. If each `Close` is a deferred call of the function with the loop, or of a function that waits for it, the channels close only
+  after the loop. This removes 3 wrong findings in 2 projects. The 2 real findings with a watcher stay: their loops are in goroutines that the
+  function with the deferred call does not wait for.
 - A step through both functions with the order rules of the Go memory model: an estimate of more than 4,000 lines for about 25 of the 57
   races. Only a few can be `proven`, because in most of them only a client can start one of the two runs.
 - A test that gotcha writes from fixed rules, to confirm a race with the race detector: it confirms 13 of 49 races, but it also reports 5

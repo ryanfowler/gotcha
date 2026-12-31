@@ -751,3 +751,131 @@ func (w *worker) good() {
 }
 `)
 }
+
+// TestSpinOnWatcher checks the channels of a watcher, which only its method Close closes.
+func TestSpinOnWatcher(t *testing.T) {
+	t.Parallel()
+	runFiles(t, report.RuleSpinAfterDone, map[string]string{
+		"github.com/fsnotify/fsnotify/fsnotify.go": `package fsnotify
+
+type Watcher struct{ Events, Errors chan int }
+
+func NewWatcher() (*Watcher, error) { return &Watcher{}, nil }
+
+func (w *Watcher) Close() error { return nil }
+`,
+		"p/p.go": `package p
+
+import "github.com/fsnotify/fsnotify"
+
+func GoodDeferred() error {
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		return err
+	}
+	defer watcher.Close()
+	for {
+		select {
+		case e, ok := <-watcher.Events:
+			if ok {
+				println(e)
+			}
+		}
+	}
+}
+
+func GoodCaller() error {
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		return err
+	}
+	go func() {
+		defer func() {
+			if err := watcher.Close(); err != nil {
+				println(err)
+			}
+		}()
+		handle(watcher)
+	}()
+	return nil
+}
+
+func handle(watcher *fsnotify.Watcher) {
+	for {
+		select {
+		case e, ok := <-watcher.Events:
+			if !ok {
+				continue
+			}
+			println(e)
+		}
+	}
+}
+
+// BadStarted closes the watcher at its return, but the goroutine continues.
+func BadStarted(done chan int) error {
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		return err
+	}
+	defer watcher.Close()
+	go func() {
+		for {
+			select {
+			case e, ok := <-watcher.Events: // want "the loop sees the close of the channel"
+				if !ok {
+					break
+				}
+				println(e)
+			}
+		}
+	}()
+	<-done
+	return nil
+}
+
+func BadOther(done chan int) error {
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		return err
+	}
+	defer watcher.Close()
+	go func() {
+		<-done
+		watcher.Close()
+	}()
+	for {
+		select {
+		case e, ok := <-watcher.Events: // want "the loop sees the close of the channel"
+			if ok {
+				println(e)
+			}
+		}
+	}
+}
+
+func BadStartedCall(done chan int) error {
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		return err
+	}
+	defer watcher.Close()
+	go handleStarted(watcher)
+	<-done
+	return nil
+}
+
+func handleStarted(watcher *fsnotify.Watcher) {
+	for {
+		select {
+		case e, ok := <-watcher.Events: // want "the loop sees the close of the channel"
+			if !ok {
+				continue
+			}
+			println(e)
+		}
+	}
+}
+`,
+	}, "p")
+}
