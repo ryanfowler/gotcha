@@ -2420,6 +2420,36 @@ order, and nobody scanned them until this test: 120 applications and 30 librarie
 - **Limits.** The readers are language models, and nobody ran the projects. The rate of a small group of rules, selected with the same data, is too good. The causes
   of the wrong findings in the 150 projects were not grouped. All 350 projects are now known, so the next test needs other projects.
 
+## The test of 2026-12-31 and the contracts of the standard library
+
+A default run of version 6779378c was measured on 120 new projects. [STATUS.md](STATUS.md) has the result and its limits.
+
+- **Method.** The rules were fixed before the scan. The projects were selected in the same way as for the last test. The scan has 911 findings. A sample
+  of 240 findings has weights, with a limit for each project and rule. A second sample has 100 of the 553 proofs. The first reader judged all 328
+  findings, and the second reader judged 198 of them, with each one that the first reader called wrong. They agreed on 188.
+- **Two ways to count.** One project has 362 findings with one cause, and the ones that were judged are real. With weights, 2.4 % of all findings
+  are wrong. With at most 5 findings for each project and rule, 7.5 % are wrong. The second number says more about a usual project.
+- **The present version on the last test.** On the 80 projects of that test with findings, the rate goes only from 21.7 % to 18.7 %. 15 of the 75
+  wrong findings are gone, and also 7 of the 169 real ones. So most of the difference between the tests has a different reason: other projects, or other
+  readers. For a usual new project, 5 % to 15 % is the estimate.
+
+The 21 wrong findings of this test have many causes. Five of them, and the run of one more proof, needed only documented contracts (#641):
+
+- `ReadAt` gives an error if it reads fewer bytes than the length of the buffer. `Write`, `WriteAt`, and `io.ReadFull` do the same. After a check
+  that the error is nil, the count is thus the length of the buffer. `syscall.Write` is different, so only methods count.
+- `fs.Glob`, `filepath.Glob`, `path.Match`, and `filepath.Match` fail only for an incorrect pattern. A correct constant pattern cannot fail.
+- `unflushed-writer`: code can read the start of a buffer, end the writer, and then read the rest of the same buffer. This is no loss.
+- `resource-leak`: a small constant text for a new `bufio.Writer` stays in the buffer, so the write gives no error. The described run now returns
+  later, for example after a failed `Flush`.
+
+Four more needed a small fact (#642): a method that no code can call (see below), a value in `XMLName`, a constant with a unit of package `time`, and
+`Wait` of a command, which closes its pipes.
+
+In the 120 projects, each of the two changes removes 5 findings. 9 of these 10 had a verdict, and all 9 are wrong. The tenth is the same method for a
+different database. No finding is new or has a different level. 12 findings name a different return statement, because a finding now prefers the
+return that needs the failure itself. The instructions change by +0.1 % and +0.3 %. In 148 more projects, no finding goes away. The rate of the test with
+the changes would be too good, because the test showed their causes.
+
 ## Functions that no code calls
 
 In the sample of 200 projects, many wrong proofs are in a function that no code calls. gotcha is now silent there, for all rules: the finding
@@ -2459,8 +2489,7 @@ with this name through an interface.
 
 A type that becomes an interface value brings all its exported methods. Thus 2 wrong findings in methods of a database type were `proven`: the
 interfaces that get the value do not have these methods, and no code uses their names. gotcha cannot describe such a run from its start. The
-finding is now `likely`, and its reason says that gotcha found no call. It stays visible, because reflection can call the method. The
-condition has three parts:
+finding is not a proof, and its reason says that gotcha found no call. The condition has three parts:
 
 - No code of the program uses a method with this name: no call, also through an interface, no method value, and no method expression. An
   interface that only declares the method is no use. A name in a file that gotcha did not read is a use.
@@ -2470,7 +2499,14 @@ condition has three parts:
 
 Known gaps: a different interface without a name in the body of a library function, and a method with a common name, such as `Close`, which
 different code calls for a different type. The first gives a `likely` finding without need, and the second keeps a proof. An index of the
-conversions between interfaces was no help: it also has the types of private fields.
+conversions between interfaces was no help for the proofs: it also has the types of private fields.
+
+Until 2026-12-31, all these findings stayed visible as `likely`. All 8 in the three samples of new projects are wrong. Now the finding is `unsupported` if
+reflection cannot find the method. Reflection needs a value of the type in an interface without methods, or in one of a library, whose functions can convert
+it again. The value can come there through interfaces of the program, as a part of a different value, or as the result of a method. The functions of
+`fmt`, `log`, `encoding/json`, and `encoding/xml` do not count, because the methods that they call are in interfaces of a library. A type or a constructor
+whose name is in a file that gotcha did not read counts as found. In these cases, the finding stays `likely`.
+This hides 2 of the 8. The 6 others are in one project: a file for a code generator, with a build tag, names the constructor of the type.
 
 ## Defects in code that no run reaches
 
@@ -2592,6 +2628,10 @@ The limits:
 - The list has only bugs that somebody corrected and named in the subject of a commit. 63 of the 118 corrections are from 2026.
 - One reader made the classes and the verdicts. There was no second review, and the bugs were not reproduced.
 - 11 bugs are not in the figures, because their packages need C libraries, generated code, or modules that are not available.
+
+**The run of 2026-12-31** (version 6779378c) has this list and the list of security bugs. With all rules, the development halves have 3 more bugs: 5 of 54
+and 2 of 50. The proposal for each of the 3 changes (#577, #622, #623) named its case, so this is no independent evidence. The closed halves did not
+change: 2 of 53, and 0 of 61 security bugs. One bug left the default run, because this run shows only the proofs of `nil-result-use`.
 
 ## A server that does not have a value
 
@@ -2835,6 +2875,16 @@ section is in gotcha.
 - A check in a function around the handler, as in `if !valid(r.PathValue("id")) { return }; next(w, r)` (100 lines). In 212 projects, it removes the
   one wrong finding of `request-in-path`. But it knows only the name of the text, so a check of `id` for one group of routes also hides the real
   problems of all other handlers of the package that read `id`.
+- Calls through an interface or a function value for `resource-leak`, `nil-result-use`, and `use-before-error-check`. The trial version (400 lines) sees the
+  targets in the complete project, so its result is an upper limit. The conditions were fixed before: at least 8 real findings in 5 projects, and at most
+  10 % wrong. In 288 projects (271 loaded, 84 of them only in part), all three forms fail:
+  - A resource that is not closed: 22 hits, 11 real in only 3 projects, 9 minor, 2 wrong. If only the package of the caller and its imports can give the
+    target, as in a real change, about 3 real ones in 2 projects stay.
+  - A result that is nil without an error: 23 hits, none real, 21 or 22 wrong. `nil, nil` depends on an argument or on a state of the target, and the call does
+    not show it.
+  - A result that is nil with an error: 11 hits, 3 or 4 real, 2 wrong. Both wrong ones are `proven`: the error needs a type of argument that the call
+    never gives.
+  A real change also needs a later phase for the packages that import the caller, with more than 300 lines.
 - An incomplete check of an address for `request-in-url`: the code refuses some internal addresses, but not all of them, or it examines the address
   and the library then looks up the name again. This was a study of the source of 223 projects, without a trial version. 7 projects have an
   incomplete check. In 4 of them, only the administrator can select the address. The other 3 are real. In 1 of these a library sends the request,
