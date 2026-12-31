@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"fmt"
 	"go/ast"
 	"go/build"
 	"go/parser"
@@ -41,24 +42,29 @@ func platforms32() []string {
 // platform, and the types of this build also give the field an offset that is not a multiple of 8. It is wrong if this is so for no
 // platform: the package does not compile, or the field is aligned. To see this, decide32 loads the packages of these findings again, with
 // the commands of analyzed that use them. It does nothing without such a finding, and a load that fails changes no finding.
-func decide32(ctx context.Context, dir, tags string, analyzed []*packages.Package, findings []report.Finding, progress Progress) []report.Finding {
+func decide32(ctx context.Context, dir, tags string, jobs int, analyzed []*packages.Package, findings []report.Finding, progress Progress) []report.Finding {
 	commands := make(map[string][]string)
 	wrong := make([]bool, len(findings)) // no platform until now has the defect
 	for i, platform := range platforms32() {
 		open := make(map[string][]int) // package -> its findings without an answer
+		wantTypes := make(map[string]bool)
 		for j, f := range findings {
 			if slices.Contains(f.Assumptions, report.Assumes32Bit) && f.Confidence != report.ConfidenceUnsupported {
 				if _, known := commands[f.Package]; !known {
 					commands[f.Package] = commandsOf(f.Package, analyzed)
 				}
 				open[f.Package] = append(open[f.Package], j)
+				wantTypes[f.Package] = true
+				if f.Field != nil && f.Field.Package != "" {
+					wantTypes[f.Field.Package] = true
+				}
 			}
 		}
 		if len(open) == 0 {
 			break
 		}
 		progress.Stage("checking " + platform + " build")
-		builds := buildsFor(ctx, platform, dir, tags, commands, slices.Sorted(maps.Keys(open)))
+		builds := buildsFor(ctx, platform, dir, tags, jobs, commands, slices.Sorted(maps.Keys(open)), wantTypes)
 		for path, indexes := range open {
 			for _, j := range indexes {
 				f := &findings[j]
@@ -152,7 +158,7 @@ func (b platformBuild) offsetOf(field *report.StructField) (offset int64, known 
 
 // buildsFor returns the builds of the packages for a platform such as "linux/386". A package has a build only if one of its commands also
 // compiles, or if it has none.
-func buildsFor(ctx context.Context, platform, dir, tags string, commands map[string][]string, paths []string) map[string]platformBuild {
+func buildsFor(ctx context.Context, platform, dir, tags string, jobs int, commands map[string][]string, paths []string, wantTypes map[string]bool) map[string]platformBuild {
 	builds := make(map[string]platformBuild)
 	all := slices.Clone(paths)
 	for _, path := range paths {
@@ -167,20 +173,14 @@ func buildsFor(ctx context.Context, platform, dir, tags string, commands map[str
 		Context: ctx, Dir: dir, BuildFlags: tagFlags(tags),
 		// Without a C compiler for the platform, the go command makes a build without C code.
 		// GOPROXY=off prevents downloads of modules that only a different platform needs.
-		Env: append(goListEnv(), "GOOS="+system, "GOARCH="+arch, "CGO_ENABLED=0", "GOPROXY=off"),
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedDeps |
-			packages.NeedModule | packages.NeedTypes | packages.NeedSyntax,
-		ParseFile: func(fset *token.FileSet, filename string, src []byte) (*ast.File, error) {
-			return parseForTypes(fset, filename, src, stdRoot)
-		},
+		Env:  append(goListEnv(), "GOOS="+system, "GOARCH="+arch, "CGO_ENABLED=0", "GOPROXY=off"),
+		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedDeps | packages.NeedModule,
 	}, slices.Compact(slices.Sorted(slices.Values(all)))...)
 	if err != nil {
 		return builds
 	}
-	known := make(map[*packages.Package]buildable)
-	for _, pkg := range pkgs {
-		builds[pkg.PkgPath] = platformBuild{compilesAll(pkg, stdRoot, known), pkg.GoFiles, pkg.Types, types.SizesFor("gc", arch)}
-	}
+	sizes := types.SizesFor("gc", arch)
+	checkPlatformPkgs(ctx, pkgs, stdRoot, sizes, max(1, jobs), wantTypes, builds)
 	for _, path := range paths {
 		best := never
 		for _, command := range commands[path] {
@@ -194,47 +194,119 @@ func buildsFor(ctx context.Context, platform, dir, tags string, commands map[str
 	return builds
 }
 
-// compilesAll examines pkg after all that it imports: an error there causes other errors here. Packages of the standard library compile
-// for all platforms.
-func compilesAll(pkg *packages.Package, stdRoot string, known map[*packages.Package]buildable) buildable {
-	if result, ok := known[pkg]; ok {
-		return result
+type platformEntry struct {
+	done   chan struct{}
+	tpkg   *types.Package
+	result buildable
+}
+
+// checkPlatformPkgs checks roots and all their imports in bottom-up order with at most
+// jobs packages at the same time. It frees each syntax tree right after its type check.
+func checkPlatformPkgs(ctx context.Context, roots []*packages.Package, stdRoot string, sizes types.Sizes, jobs int, wantTypes map[string]bool, builds map[string]platformBuild) {
+	entries := make(map[*packages.Package]*platformEntry)
+	sem := make(chan struct{}, jobs)
+	var start func(p *packages.Package) *platformEntry
+	start = func(p *packages.Package) *platformEntry {
+		if e, ok := entries[p]; ok {
+			return e
+		}
+		e := &platformEntry{done: make(chan struct{})}
+		entries[p] = e
+		if p.PkgPath == "unsafe" {
+			e.tpkg, e.result = types.Unsafe, compiles
+			close(e.done)
+			return e
+		}
+		deps := make(map[*packages.Package]*platformEntry, len(p.Imports))
+		for _, imp := range p.Imports {
+			if imp != nil && imp.PkgPath != "unsafe" {
+				deps[imp] = start(imp)
+			}
+		}
+		go func() {
+			defer close(e.done)
+			for _, d := range deps {
+				<-d.done
+			}
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			e.tpkg, e.result = checkPlatformOne(ctx, p, stdRoot, sizes, wantTypes[p.PkgPath], deps)
+		}()
+		return e
 	}
-	if inStdlib(pkg, stdRoot) && !slices.ContainsFunc(pkg.Errors, func(err packages.Error) bool { return err.Kind != packages.TypeError }) {
-		known[pkg] = compiles
-		return compiles
+	for _, p := range roots {
+		start(p)
 	}
+	for _, p := range roots {
+		e := entries[p]
+		<-e.done
+		builds[p.PkgPath] = platformBuild{e.result, p.GoFiles, e.tpkg, sizes}
+	}
+}
+
+// checkPlatformOne type-checks one package for a 32-bit platform. Packages of the
+// standard library compile for all platforms and do not check their function bodies.
+func checkPlatformOne(ctx context.Context, pkg *packages.Package, stdRoot string, sizes types.Sizes, keepFull bool, deps map[*packages.Package]*platformEntry) (*types.Package, buildable) {
+	if ctx.Err() != nil {
+		return nil, uncertain
+	}
+	std := inStdlib(pkg, stdRoot)
 	result := compiles
-	for _, imported := range pkg.Imports {
-		result = min(result, compilesAll(imported, stdRoot, known))
-	}
-	if result == compiles && len(pkg.Errors) > 0 {
-		result = never
-		if slices.ContainsFunc(pkg.Errors, func(err packages.Error) bool { return err.Kind != packages.TypeError }) ||
-			slices.ContainsFunc(pkg.IgnoredFiles, importsC) {
-			result = uncertain
+	if !std || len(pkg.Errors) > 0 {
+		for _, d := range deps {
+			result = min(result, d.result)
 		}
 	}
-	known[pkg] = result
-	return result
+	if result != compiles {
+		return nil, result
+	}
+	if len(pkg.Errors) > 0 {
+		return nil, uncertain
+	}
+	fset := token.NewFileSet()
+	files := make([]*ast.File, len(pkg.CompiledGoFiles))
+	for i, name := range pkg.CompiledGoFiles {
+		f, err := parser.ParseFile(fset, name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return nil, uncertain
+		}
+		files[i] = f
+	}
+	conf := &types.Config{
+		Importer: importerFunc(func(path string) (*types.Package, error) {
+			if path == "unsafe" {
+				return types.Unsafe, nil
+			}
+			if imp := pkg.Imports[path]; imp != nil && deps[imp] != nil && deps[imp].tpkg != nil {
+				return deps[imp].tpkg, nil
+			}
+			return nil, fmt.Errorf("no types for %q", path)
+		}),
+		Sizes:            sizes,
+		IgnoreFuncBodies: std,
+	}
+	if m := pkg.Module; m != nil && m.GoVersion != "" {
+		conf.GoVersion = "go" + strings.TrimPrefix(m.GoVersion, "go")
+	}
+	tpkg, err := conf.Check(pkg.PkgPath, fset, files, nil)
+	if err != nil {
+		if std {
+			return tpkg, compiles
+		}
+		if slices.ContainsFunc(pkg.IgnoredFiles, importsC) {
+			return tpkg, uncertain
+		}
+		return tpkg, never
+	}
+	if !keepFull {
+		tpkg = compactPackage(tpkg)
+	}
+	return tpkg, compiles
 }
 
 // inStdlib reports whether pkg is a package of the standard library under stdRoot.
 func inStdlib(pkg *packages.Package, stdRoot string) bool {
 	return stdRoot != "" && len(pkg.GoFiles) > 0 && strings.HasPrefix(filepath.Clean(pkg.GoFiles[0]), stdRoot)
-}
-
-// parseForTypes parses filename, and drops function bodies for files of the standard library.
-func parseForTypes(fset *token.FileSet, filename string, src []byte, stdRoot string) (*ast.File, error) {
-	file, err := parser.ParseFile(fset, filename, src, parser.SkipObjectResolution)
-	if file != nil && stdRoot != "" && strings.HasPrefix(filepath.Clean(filename), stdRoot) {
-		for _, decl := range file.Decls {
-			if fn, ok := decl.(*ast.FuncDecl); ok {
-				fn.Body = nil
-			}
-		}
-	}
-	return file, err
 }
 
 func importsC(name string) bool {

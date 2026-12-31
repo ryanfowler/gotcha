@@ -3223,3 +3223,21 @@ not judged.
 method of gin, and `TokenVerify` is a name of the project. Each of them is sufficient. A trial form without words needs a middleware that can answer with the
 status 401, itself or in a function of its package. It also finds this case, and one test of the rule fails: a middleware that calls only `Abort`. Only 9 of
 the 629 projects search a text in the full address, and only 1 of them does this in a login check. So the samples cannot show how exact this form is.
+
+## Peak memory on three large projects
+
+In a scan of 408 projects with a 4 GB limit (`--cache=false`, `GOMAXPROCS=3`), gotcha stopped on three projects: `pingcap/tiflow`,
+`PaloAltoNetworks/terraform-provider-panos`, and `skyelan1999/aide`.
+
+- `pingcap/tiflow` stopped at 4 GB (exit 137). Under 8 GB, it peaked at 5,617 MB RSS in `decide32`, after the package analysis peaked at 3,226 MB.
+  `buildsFor` called `packages.Load` with `NeedTypes | NeedSyntax` and kept all syntax trees and full dependency types in memory while the 64-bit `run`
+  stayed live. Freeing `run` before `decide32` and streaming the 32-bit type checks with `compactPackage` cut peak RSS by 42.6 % (5,617 MB to 3,223 MB
+  mean under 8 GB; 3,062 to 3,470 MB under 4 GB) with identical findings and -0.4 to -1.3 % fewer user instructions on `nats-server`, `minio`, and `vault`.
+- `PaloAltoNetworks/terraform-provider-panos` still needs more than 8 GB (exit 137 at 8,395 MB RSS). Its single root package `internal/provider` has 153
+  files and 41 MB of Go source. At GC #82 (2,563 MB live heap, which grows to 7.7 GB with `GOGC=200`), syntax trees and `types.Info` held 795 MB (31 %)
+  while `reach` (339 MB), `gotchassa` (333 MB), `races` (221 MB), `locks` (211 MB), `lockset` (203 MB), and `callbacks` (183 MB) also stayed live.
+- `skyelan1999/aide` completed under 4 GB at 2,544 to 2,698 MB RSS (682 MB live heap in `aide/internal/server`: `locks` 136 MB, `reach` 122 MB, `races`
+  109 MB, syntax ~100 MB, `gotchassa` 74 MB).
+- Rejected: running `engine.Syntax` analyzers first in `runAnalyzers` to free ASTs and `types.Info` earlier. With a barrier before the other analyzers,
+  `terraform-provider-panos` completed at 6,518 MB RSS, but `nats-server` wall time rose by 23.5 % (23.76 s to 29.35 s). Without a barrier (syntax-first
+  order), `terraform-provider-panos` used 7,611 MB RSS and `nats-server` user instructions rose by 4.1 % (194.4B to 202.4B), above the 2 % limit.
