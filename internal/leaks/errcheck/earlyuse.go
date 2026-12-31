@@ -145,6 +145,9 @@ func checkEarlyUse(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, what st
 		return // the call possibly cannot fail with these arguments, such as the path of a file that the program made
 	}
 	var failures []inspect.Edge
+	succeeds := func(from, to *ssa.BasicBlock) bool {
+		return !ignored && slices.Contains(inspect.NilCheckEdges(a.Err, true), inspect.Edge{from, to})
+	}
 	if !ignored {
 		if failures = inspect.NilCheckEdges(a.Err, false); len(failures) == 0 {
 			return
@@ -161,7 +164,7 @@ func checkEarlyUse(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, what st
 		if ignored && !use.pos.IsValid() && givesValue(instr, a.Value) {
 			return // such as require.NotNil(t, resp)
 		}
-		if !use.pos.IsValid() || use.deferred && !ignored && !slices.ContainsFunc(failures, returnsAfter) {
+		if !use.pos.IsValid() || use.deferred && !c.Outcomes().RunsDeferred(use.instr, succeeds) {
 			continue
 		}
 		source := engine.CalleeOf(&call.Call).Name()
@@ -303,20 +306,4 @@ func readsReceiver(call *ssa.CallCommon) bool {
 		}
 	}
 	return false
-}
-
-// returnsAfter reports whether the function can return after the edge e. A program that
-// stops, as with log.Fatal, does not run the deferred calls.
-func returnsAfter(e inspect.Edge) bool {
-	seen := make(map[*ssa.BasicBlock]bool)
-	var visit func(b *ssa.BasicBlock) bool
-	visit = func(b *ssa.BasicBlock) bool {
-		if seen[b] {
-			return false
-		}
-		seen[b] = true
-		_, returns := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		return returns || slices.ContainsFunc(b.Succs, visit)
-	}
-	return visit(e[1])
 }

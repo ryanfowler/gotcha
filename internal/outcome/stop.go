@@ -56,7 +56,80 @@ func (r *Results) examineStops() {
 		stop.Always = true
 		return true
 	})
+	engine.Repeat(r.prog.Funcs, func(fn *ssa.Function) bool {
+		stop := r.stops[fn]
+		if stop == nil || stop.Unwinds || engine.SSAFuncIs(fn, "os.Exit", "syscall.Exit") {
+			return false
+		}
+		stop.Unwinds = engine.SSAFuncIs(fn, "runtime.Goexit") || engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+			_, panics := instr.(*ssa.Panic)
+			return r.unwinds(instr) && !engine.Excluded(instr.Block()) && (!panics || r.showsPanics())
+		})
+		return stop.Unwinds
+	})
 }
+
+// RunsDeferred reports whether the deferred call d possibly runs, on a way after it without a blocked step. It does not run if each way
+// ends the process. A panic and the end of the goroutine run it.
+func (r *Results) RunsDeferred(d ssa.Instruction, blocked func(from, to *ssa.BasicBlock) bool) bool {
+	exits := false
+	runs := engine.AnyInstr(d.Parent(), func(instr ssa.Instruction) bool {
+		exit, runs := r.exits(instr), isReturn(instr) || r.unwinds(instr) // a callback of a call that exits can panic before
+		if !exit && !runs || !engine.Reaches(d, instr, r.exits, blocked) {
+			return false
+		}
+		exits = exits || exit
+		return runs
+	})
+	return runs || !exits
+}
+
+// exits reports whether instr is a call that surely ends the process. The name of a method of an interface is not sufficient.
+func (r *Results) exits(instr ssa.Instruction) bool {
+	call, ok := instr.(*ssa.Call)
+	if !ok {
+		return false
+	}
+	funcs, isKnown := r.knownFuncs(call)
+	return isKnown && !slices.ContainsFunc(funcs, func(fn *ssa.Function) bool {
+		fact := r.factOf(fn)
+		return fact == nil || !fact.Always || fact.Unwinds
+	})
+}
+
+// unwinds reports whether the code shows that instr can panic, or end the goroutine.
+func (r *Results) unwinds(instr ssa.Instruction) bool {
+	if _, ok := instr.(*ssa.Panic); ok {
+		// The SSA form also has a panic after a call that does not return, and after a select statement.
+		return instr.Pos().IsValid() && !slices.ContainsFunc(instr.Block().Instrs, func(other ssa.Instruction) bool {
+			call, ok := other.(*ssa.Call)
+			return ok && r.prog.NeverReturns(call)
+		})
+	}
+	call, ok := instr.(*ssa.Call)
+	if !ok || r.mayStop(call) == nil {
+		return false
+	}
+	common := call.Common()
+	if common.IsInvoke() && (r.neverReturns(call) || strings.HasPrefix(common.Method.Name(), "Panic")) {
+		return true
+	}
+	funcs, _ := r.prog.VariableFuncs(common)
+	funcs = slices.Concat(funcs, r.prog.Callees(call), []*ssa.Function{common.StaticCallee()})
+	for _, arg := range common.Args {
+		funcs = append(funcs, engine.FuncValue(arg))
+	}
+	return slices.ContainsFunc(funcs, func(fn *ssa.Function) bool {
+		if fn == nil {
+			return false
+		}
+		fact := r.factOf(fn)
+		return fact != nil && fact.Unwinds
+	})
+}
+
+// showsPanics reports whether a panic in the package counts. The other functions of the standard library panic only for a wrong use.
+func (r *Results) showsPanics() bool { return !r.standard() || r.pass.Pkg.Path() == "log" }
 
 // returns reports whether a way through fn gets to a return statement without a call for which Ends is true.
 func (r *Results) returns(fn *ssa.Function) bool {
@@ -77,8 +150,6 @@ func (r *Results) stopsOf(fn *ssa.Function) *facts.MayStop {
 	if engine.SSAFuncIs(fn, "os.Exit", "syscall.Exit", "runtime.Goexit") {
 		return &facts.MayStop{}
 	}
-	// The other functions of the standard library panic only for a wrong use.
-	panics := !r.standard() || r.pass.Pkg.Path() == "log"
 	var only []facts.StopCondition
 	for _, b := range fn.Blocks {
 		if engine.Excluded(b) {
@@ -88,7 +159,7 @@ func (r *Results) stopsOf(fn *ssa.Function) *facts.MayStop {
 			var conditions []facts.StopCondition
 			switch x := instr.(type) {
 			case *ssa.Panic:
-				if !panics {
+				if !r.showsPanics() {
 					continue
 				}
 			case ssa.CallInstruction:
@@ -259,7 +330,7 @@ func (r *Results) factOf(fn *ssa.Function) *facts.MayStop {
 	if obj.Pkg() == r.pass.Pkg {
 		// A method value or a method expression has a function that calls the method. Its parameters can be different.
 		if method := fn.Prog.FuncValue(obj.Origin()); method != nil && method != fn && r.stops[method] != nil {
-			return &facts.MayStop{}
+			return &facts.MayStop{Unwinds: r.stops[method].Unwinds}
 		}
 		return nil
 	}
@@ -268,7 +339,7 @@ func (r *Results) factOf(fn *ssa.Function) *facts.MayStop {
 		return nil
 	}
 	if fn.Signature.Recv() == nil && obj.Signature().Recv() != nil {
-		return &facts.MayStop{} // a method value, as above
+		return &facts.MayStop{Unwinds: fact.Unwinds} // a method value, as above
 	}
 	return fact
 }

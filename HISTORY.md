@@ -2751,6 +2751,21 @@ slice, and the method of an unknown object.
 In the judged findings, 2 become `proven`, both real: the use of a nil result in go-bitbucket after a call of `oauth2.Token.Valid`. Small
 programs showed the wrong proofs.
 
+A blind test on 192 real repositories had one more wrong proof of this kind, in `use-after-error`. The function has `defer f.Close()` for a file that is
+possibly nil, and then always ends with `exit(3)`, where `var exit = os.Exit`. The process ends, so the deferred call never runs. The knowledge about
+the variable existed, but this rule did not use it. `use-after-error` and `use-before-error-check` now ask the same question: does each way after the
+`defer` statement surely end the process?
+
+- A panic, `log.Panic`, and `runtime.Goexit` run the deferred calls, so the finding stays. This is also true for a call before the exit that can
+  panic, if the code shows the panic. The first version asked only if the function can return, and lost these findings.
+- `use-before-error-check` asked this too, so it now also finds the use if the code panics because of the error.
+- A method such as `Fatal` of an interface is no sure end of the process, because `testing.TB` ends only the goroutine.
+- Accepted limit: an unknown method of an interface, an exported function variable, or an implicit panic (an index, a nil pointer) before the exit
+  does not keep the finding, because the code does not show the panic.
+
+In a scan of 90 real repositories, only the wrong proof above goes away, and there is no new finding. The benchmark has one new finding, in bbolt:
+`freepages` panics because of the error, and then the deferred `Rollback` of the nil transaction panics too.
+
 ## The rows of a pgx transaction
 
 A test on 150 new projects showed a wrong proof of `unchecked-iteration-error`. The rows came from a transaction of pgx, and the function

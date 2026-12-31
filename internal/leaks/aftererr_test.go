@@ -1,6 +1,8 @@
 package leaks_test
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -493,6 +495,393 @@ func BadConstant(dir string) int {
 	return len(l.names) // want "from wrong is nil"
 }
 `)
+}
+
+// TestUseAfterErrorBeforeExit checks deferred uses in functions that end the program. Then the deferred call does not run.
+func TestUseAfterErrorBeforeExit(t *testing.T) {
+	t.Parallel()
+	src := `package p
+
+import (
+	"log"
+	"os"
+)
+
+type file struct{ data []byte }
+
+func (f *file) Close() { f.data = nil }
+
+func open(name string) (*file, error) {
+	data, err := os.ReadFile(name)
+	if err != nil {
+		return nil, err
+	}
+	return &file{data}, nil
+}
+
+var exit = os.Exit
+
+func Good(name string) {
+	f, err := open(name)
+	if err != nil {
+		log.Println(err)
+	}
+	defer f.Close()
+	log.Println("not empty")
+	exit(3)
+}
+
+func GoodStatic(name string) {
+	f, err := open(name)
+	if err != nil {
+		log.Println(err)
+	}
+	defer f.Close()
+	log.Println("not empty")
+	os.Exit(3)
+}
+
+func GoodEarly(name string) {
+	f, err := open(name)
+	defer f.Close()
+	if err != nil {
+		exit(3)
+	}
+}
+
+func Bad(name string, strict bool) {
+	f, err := open(name)
+	if err != nil {
+		log.Println(err)
+	}
+	defer f.Close() // want "from open is nil"
+	if strict {
+		exit(3)
+	}
+}
+
+var report = log.Println
+
+func BadReport(name string) {
+	f, err := open(name)
+	if err != nil {
+		log.Println(err)
+	}
+	defer f.Close() // want "from open is nil"
+	report("not empty")
+}
+`
+	runRule(t, report.RuleUseAfterError, src)
+	runRule(t, report.RuleEarlyUse, strings.ReplaceAll(src, " // want", " //"))
+}
+
+// TestDeferredUseBeforePanic checks that a panic and the end of the goroutine run the deferred use, and that the end of the process does not.
+func TestDeferredUseBeforePanic(t *testing.T) {
+	t.Parallel()
+	const start = `package p
+
+import (
+	"log"
+	"os"
+	"runtime"
+	"testing"
+)
+
+type file struct{ data []byte }
+
+func (f *file) Close() { f.data = nil }
+
+func open(name string) (*file, error) {
+	data, err := os.ReadFile(name)
+	if err != nil {
+		return nil, err
+	}
+	return &file{data}, nil
+}
+
+var exit = os.Exit
+
+type panicker interface{ Panic(args ...any) }
+
+func mayPanic(name string) {
+	if name == "" {
+		panic("no name")
+	}
+}
+
+func fail() { panic("empty") }
+
+func usage(name string) {
+	if name == "" {
+		log.Fatal("no name")
+	}
+	exit(2)
+}
+`
+	runRule(t, report.RuleUseAfterError, start+`
+func BadPanic(name string) {
+	f, err := open(name)
+	if err != nil {
+		log.Println(err)
+	}
+	defer f.Close() // want "from open is nil"
+	panic("empty")
+}
+
+func BadLogPanic(name string) {
+	f, err := open(name)
+	if err != nil {
+		log.Println(err)
+	}
+	defer f.Close() // want "from open is nil"
+	log.Panic("empty")
+}
+
+func BadInterface(name string, p panicker) {
+	f, err := open(name)
+	if err != nil {
+		log.Println(err)
+	}
+	defer f.Close() // want "from open is nil"
+	p.Panic("empty")
+}
+
+func BadGoexit(name string) {
+	f, err := open(name)
+	if err != nil {
+		log.Println(err)
+	}
+	defer f.Close() // want "from open is nil"
+	runtime.Goexit()
+}
+
+func BadMayPanic(name string) {
+	f, err := open(name)
+	if err != nil {
+		log.Println(err)
+	}
+	defer f.Close() // want "from open is nil"
+	mayPanic(name)
+	os.Exit(1)
+}
+
+func BadHelper(name string) {
+	f, err := open(name)
+	if err != nil {
+		log.Println(err)
+	}
+	defer f.Close() // want "from open is nil"
+	fail()
+}
+
+func BadTest(name string, t *testing.T) {
+	f, err := open(name)
+	if err != nil {
+		log.Println(err)
+	}
+	defer f.Close() // want "from open is nil"
+	t.FailNow()
+}
+
+func BadRecover(name string) {
+	defer func() { log.Println(recover()) }()
+	f, err := open(name)
+	if err != nil {
+		log.Println(err)
+	}
+	defer f.Close() // want "from open is nil"
+	panic("empty")
+}
+
+func BadPanicBefore(name string) {
+	f, err := open(name)
+	if err != nil {
+		log.Println(err)
+	}
+	defer f.Close() // want "from open is nil"
+	if len(name) > 3 {
+		panic("too long")
+	}
+	log.Fatal("empty")
+}
+
+func GoodLogFatal(name string) {
+	f, err := open(name)
+	if err != nil {
+		log.Println(err)
+	}
+	defer f.Close()
+	log.Fatal("empty")
+}
+
+func GoodHelper(name string) {
+	f, err := open(name)
+	if err != nil {
+		log.Println(err)
+	}
+	defer f.Close()
+	usage(name)
+}
+
+func GoodReturnsOnlyWithFile(name string) {
+	f, err := open(name)
+	if err != nil {
+		log.Println(err)
+	}
+	defer f.Close()
+	if err == nil {
+		return
+	}
+	usage(name)
+}
+`)
+	runRule(t, report.RuleEarlyUse, start+`
+func BadPanic(name string) {
+	f, err := open(name)
+	defer f.Close() // want "from open is nil"
+	if err != nil {
+		panic("empty")
+	}
+}
+
+func BadLogPanic(name string) {
+	f, err := open(name)
+	defer f.Close() // want "from open is nil"
+	if err != nil {
+		log.Panic("empty")
+	}
+}
+
+func BadInterface(name string, p panicker) {
+	f, err := open(name)
+	defer f.Close() // want "from open is nil"
+	if err != nil {
+		p.Panic("empty")
+	}
+}
+
+func BadGoexit(name string) {
+	f, err := open(name)
+	defer f.Close() // want "from open is nil"
+	if err != nil {
+		runtime.Goexit()
+	}
+}
+
+func BadMayPanic(name string) {
+	f, err := open(name)
+	defer f.Close() // want "from open is nil"
+	if err != nil {
+		mayPanic(name)
+		os.Exit(1)
+	}
+}
+
+func BadHelper(name string) {
+	f, err := open(name)
+	defer f.Close() // want "from open is nil"
+	if err != nil {
+		fail()
+	}
+}
+
+func BadTest(name string, t *testing.T) {
+	f, err := open(name)
+	defer f.Close() // want "from open is nil"
+	if err != nil {
+		t.FailNow()
+	}
+}
+
+func BadBetween(name string) {
+	f, err := open(name)
+	defer f.Close() // want "from open is nil"
+	mayPanic(name)
+	if err != nil {
+		os.Exit(1)
+	}
+}
+
+func GoodHelper(name string) {
+	f, err := open(name)
+	defer f.Close()
+	if err != nil {
+		usage(name)
+	}
+}
+`)
+}
+
+// TestDeferredUseBeforeExitCallback checks a call that surely ends the process, but first calls a function that can panic.
+func TestDeferredUseBeforeExitCallback(t *testing.T) {
+	t.Parallel()
+	const start = `package p
+
+import (
+	"log"
+	"os"
+
+	"example.com/end"
+)
+
+type file struct{ data []byte }
+
+func (f *file) Close() { f.data = nil }
+
+func open(name string) (*file, error) {
+	log.Println(name)
+	data, err := os.ReadFile(name)
+	if err != nil {
+		return nil, err
+	}
+	return &file{data}, nil
+}
+
+func exitAfter(call func()) {
+	call()
+	os.Exit(1)
+}
+
+func stop() { exitAfter(callback) }
+`
+	const other = `package end
+
+import "os"
+
+func ExitAfter(call func()) {
+	call()
+	os.Exit(1)
+}
+`
+	// A function of the package that runs a callback can run each one that the package gives it, so each callback has its own package.
+	for callback, want := range map[string]string{`panic("boom")`: ` // want "from open is nil"`, `log.Println("end")`: ""} {
+		var after, early strings.Builder
+		for i, call := range []string{"end.ExitAfter(callback)", "exitAfter(callback)", "stop()"} {
+			fmt.Fprintf(&after, `
+func Use%d(name string) {
+	f, err := open(name)
+	if err != nil {
+		log.Println(err)
+	}
+	defer f.Close()%s
+	%s
+}
+`, i, want, call)
+			fmt.Fprintf(&early, `
+func Use%d(name string) {
+	f, err := open(name)
+	defer f.Close()%s
+	if err != nil {
+		%s
+	}
+}
+`, i, want, call)
+		}
+		for rule, uses := range map[string]string{report.RuleUseAfterError: after.String(), report.RuleEarlyUse: early.String()} {
+			src := strings.ReplaceAll(start+uses, "(callback)", "(func() { "+callback+" })")
+			runFiles(t, rule, map[string]string{"example.com/end/end.go": other, "p/p.go": src}, "p")
+		}
+	}
 }
 
 // TestUseAfterErrorWithValue checks that a use is correct after an error with which the function also gives its value.
