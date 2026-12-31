@@ -3,6 +3,7 @@ package reach
 import (
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +18,7 @@ const (
 )
 
 // Unread finds the names in the files of the program that the analysis did not read: those of other systems, build tags, and modules, those
-// with cgo or assembly, and those of packages that the user did not select. Code there can call each function whose name it has.
+// with cgo or assembly, and those of packages with errors or that the user did not select. Code there can call each function whose name it has.
 type Unread struct {
 	Root       string            // the directory of the program
 	Read       map[string]string // the package of each file that has a summary
@@ -30,6 +31,16 @@ type Unread struct {
 	tooMany   bool
 	filesRead int
 	entries   int
+}
+
+// For returns u, but only the files of the packages in p are read. p does not have the packages with errors.
+func (u *Unread) For(p *Program) *Unread {
+	read := maps.Clone(u.Read)
+	maps.DeleteFunc(read, func(_, pkg string) bool { return !p.pkgs[pkg] })
+	if len(read) == len(u.Read) {
+		return u // with the names that it already found
+	}
+	return &Unread{Root: u.Root, Read: read, Tests: u.Tests, MaxFiles: u.MaxFiles, MaxEntries: u.MaxEntries}
 }
 
 // names reports whether an unread file has the name of the function or the type id; see claim.FuncID.

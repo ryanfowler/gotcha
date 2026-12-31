@@ -30,6 +30,8 @@ var MetaAnalyzer = &analysis.Analyzer{
 
 // PackageMeta holds compact, AST-free metadata for a single package.
 type PackageMeta struct {
+	TestFiles []string // the names of the files with code for tests
+
 	files []fileMeta
 	decls []declMeta
 	nodes []codeNode
@@ -89,8 +91,11 @@ func buildPackageMeta(pass *analysis.Pass) *PackageMeta {
 	}
 
 	for _, file := range pass.Files {
-		isTest := strings.HasSuffix(pass.Fset.Position(file.FileStart).Filename, "_test.go") ||
-			slices.ContainsFunc(file.Imports, func(i *ast.ImportSpec) bool { return i.Path.Value == `"testing"` })
+		name := pass.Fset.Position(file.FileStart).Filename
+		isTest := strings.HasSuffix(name, "_test.go") || pass.Pkg.Name() != "main" && helpsTests(file, pass.TypesInfo)
+		if isTest {
+			m.TestFiles = append(m.TestFiles, name)
+		}
 		m.files = append(m.files, fileMeta{
 			start:    file.FileStart,
 			end:      file.FileEnd,
@@ -201,6 +206,21 @@ func (m *PackageMeta) declaredAt(pos token.Pos) string {
 		}
 	}
 	return ""
+}
+
+// helpsTests reports whether file uses a type for tests. Other code can also use package testing: it calls testing.Testing, or it measures a
+// function with testing.Benchmark, which needs the type testing.B.
+func helpsTests(file *ast.File, info *types.Info) bool {
+	if !slices.ContainsFunc(file.Imports, func(i *ast.ImportSpec) bool { return i.Path.Value == `"testing"` }) {
+		return false
+	}
+	used := make(map[string]bool)
+	for n := range ast.Preorder(file) {
+		if id, ok := n.(*ast.Ident); ok && info.Uses[id] != nil && info.Uses[id].Pkg() != nil && info.Uses[id].Pkg().Path() == "testing" {
+			used[id.Name] = true
+		}
+	}
+	return used["T"] || used["TB"] || used["F"] || used["M"] || !used["Benchmark"] && (used["B"] || used["PB"])
 }
 
 func (m *PackageMeta) isTestCode(pos token.Pos) bool {
