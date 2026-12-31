@@ -758,3 +758,75 @@ func BadOnlyNil() int {
 `,
 	}, "p")
 }
+
+// TestAddressOfListener checks that the address of a TCP listener always has a host and a port, and one type.
+func TestAddressOfListener(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleResourceLeak, `package p
+
+import (
+	"errors"
+	"net"
+)
+
+func GoodSplit(host string) (net.Listener, string, error) {
+	l, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+	if err != nil {
+		return nil, "", err
+	}
+	_, port, err := net.SplitHostPort(l.Addr().String())
+	if err != nil {
+		return nil, "", err
+	}
+	return l, port, nil
+}
+
+func GoodType() (net.Listener, int, error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, 0, err
+	}
+	addr, ok := l.Addr().(*net.TCPAddr)
+	if !ok {
+		return nil, 0, errors.New("no TCP address")
+	}
+	return l, addr.Port, nil
+}
+
+func BadNetwork(network, address string) (net.Listener, string, error) {
+	l, err := net.Listen(network, address) // want "not closed"
+	if err != nil {
+		return nil, "", err
+	}
+	_, port, err := net.SplitHostPort(l.Addr().String())
+	if err != nil {
+		return nil, "", err
+	}
+	return l, port, nil
+}
+
+func BadUnix(path string) (net.Listener, int, error) {
+	l, err := net.Listen("unix", path) // want "not closed"
+	if err != nil {
+		return nil, 0, err
+	}
+	addr, ok := l.Addr().(*net.TCPAddr)
+	if !ok {
+		return nil, 0, errors.New("no TCP address")
+	}
+	return l, addr.Port, nil
+}
+
+func BadText(address string) (net.Listener, string, error) {
+	l, err := net.Listen("tcp", address) // want "not closed"
+	if err != nil {
+		return nil, "", err
+	}
+	_, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, "", err
+	}
+	return l, port, nil
+}
+`)
+}

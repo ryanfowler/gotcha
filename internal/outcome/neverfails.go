@@ -10,6 +10,7 @@ import (
 	"path"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"golang.org/x/tools/go/analysis"
@@ -303,7 +304,7 @@ func (f *neverFailing) callNeverFails(call *ssa.CallCommon, given *givenFunction
 	if isLevel, ok := compressionLevel(call); ok {
 		return isLevel
 	}
-	if acceptsConstants(call) {
+	if acceptsConstants(call) || splitsTCPAddress(call) {
 		return true
 	}
 	never := f.neverFails(callee)
@@ -402,6 +403,36 @@ func possiblyNilHere(ctx ssa.Value) bool {
 		}
 	}
 	return false
+}
+
+// splitsTCPAddress reports whether the call splits the text of the address of a TCP listener, which always has a host and a port:
+//
+//	host, port, err := net.SplitHostPort(listener.Addr().String())
+func splitsTCPAddress(call *ssa.CallCommon) bool {
+	if !engine.SSAFuncIs(call.StaticCallee(), "net.SplitHostPort", "github.com/go-openapi/swag.SplitHostPort",
+		"github.com/go-openapi/swag/netutils.SplitHostPort") {
+		return false
+	}
+	text, ok := valueAt(call.Args[0]).(*ssa.Call)
+	return ok && text.Call.IsInvoke() && text.Call.Method.Name() == "String" && isTCPAddress(text.Call.Value)
+}
+
+// isTCPAddress reports whether v is the address of a listener that net.Listen made for a constant TCP network. It is then a *net.TCPAddr.
+func isTCPAddress(v ssa.Value) bool {
+	addr, ok := valueAt(v).(*ssa.Call)
+	if !ok || !addr.Call.IsInvoke() || addr.Call.Method.FullName() != "(net.Listener).Addr" {
+		return false
+	}
+	listener, ok := valueAt(addr.Call.Value).(*ssa.Extract)
+	if !ok {
+		return false
+	}
+	listen, ok := listener.Tuple.(*ssa.Call)
+	if !ok || !engine.SSAFuncIs(listen.Call.StaticCallee(), "net.Listen") {
+		return false
+	}
+	network, ok := constantString(valueAt(listen.Call.Args[0]))
+	return ok && strings.HasPrefix(network, "tcp")
 }
 
 // isNeverFailing reports whether v is a function that never gives an error, or a slice of such functions.

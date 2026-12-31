@@ -267,6 +267,10 @@ func (m *memory) startOf(key termKey) fact {
 					return fact{truth: answerOf(always)}
 				}
 			}
+		case *ssa.TypeAssert:
+			if x.Index == 1 && engine.TypeIs(tuple.AssertedType, "*net.TCPAddr") && isTCPAddress(tuple.X) {
+				return fact{truth: yes}
+			}
 		case *ssa.Next:
 			if source, ok := tuple.Iter.(*ssa.Range); ok && x.Index == 0 && neverHasEntry(source.X) {
 				return fact{truth: no}
@@ -1045,6 +1049,9 @@ func (d *draft) isNil(t int) answer {
 			if engine.SSAFuncIs(x.Call.StaticCallee(), "errors.New", "fmt.Errorf") {
 				return no
 			}
+			if slices.ContainsFunc(completeReads(x), func(err ssa.Value) bool { return d.isNil(d.term(err)) == yes }) {
+				return yes
+			}
 		}
 		if engine.IsAlwaysNil(info.key.v) {
 			return yes
@@ -1057,6 +1064,42 @@ func (d *draft) isNil(t int) answer {
 		return no
 	}
 	return unknown
+}
+
+// completeReads returns the errors of the calls that read all data of a gzip.Reader, if call closes it. Close only gives the error of an
+// earlier read, thus its error is nil if one of them is nil:
+//
+//	_, err = io.Copy(&buf, gz)
+//	closeErr := gz.Close()
+//	if err != nil {
+//		return err
+//	}
+//	if closeErr != nil { // no run gets here
+func completeReads(call *ssa.Call) (errs []ssa.Value) {
+	if !engine.SSAFuncIs(call.Call.StaticCallee(), "(*compress/gzip.Reader).Close") {
+		return nil
+	}
+	for _, ref := range *call.Call.Args[0].Referrers() {
+		switch x := ref.(type) {
+		case *ssa.Call:
+			if engine.SSAFuncIs(x.Call.StaticCallee(), "(*compress/gzip.Reader).Reset") {
+				return nil // the code can read other data after this
+			}
+		case *ssa.MakeInterface:
+			for _, use := range *x.Referrers() {
+				read, ok := use.(*ssa.Call)
+				if !ok || !engine.SSAFuncIs(read.Call.StaticCallee(), "io.Copy", "io.ReadAll", "io/ioutil.ReadAll") {
+					continue
+				}
+				for _, result := range *read.Referrers() {
+					if err, ok := result.(*ssa.Extract); ok && err.Index == 1 {
+						errs = append(errs, err)
+					}
+				}
+			}
+		}
+	}
+	return errs
 }
 
 // learn adds that the condition with the question q is holds. It returns false if this is not possible.

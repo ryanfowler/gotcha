@@ -55,11 +55,12 @@ func checkUseAfterError(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, wh
 	}
 	success := slices.Concat(inspect.NilCheckEdges(a.Err, true), inspect.NilCheckEdges(a.Value, false))
 	steps := failedSteps(a.Err)
+	callee := engine.CalleeOf(&call.Call).FullName()
 	for _, step := range steps {
-		if step.partial && step.match && neverGives[what] == step.target {
+		if step.partial && step.match && (neverGives[what] == step.target || givesValueWith[callee] == step.target) {
 			continue
 		}
-		if step.partial && !step.match && onlyGives[engine.CalleeOf(&call.Call).FullName()] == step.target {
+		if step.partial && !step.match && onlyGives[callee] == step.target {
 			continue
 		}
 		// The error is not nil, and an earlier check for the same error had the same result.
@@ -139,6 +140,15 @@ var neverGives = map[string]string{
 //	}
 //	return cookie.Value
 var onlyGives = map[string]string{"(*net/http.Request).Cookie": "ErrNoCookie"}
+
+// givesValueWith has an error with which a function also gives a value that works, as its documentation tells:
+//
+//	archive, err := zip.OpenReader(name)
+//	if err != nil && !errors.Is(err, zip.ErrInsecurePath) {
+//		return err
+//	}
+//	defer archive.Close()
+var givesValueWith = map[string]string{"archive/zip.OpenReader": "ErrInsecurePath"}
 
 // failedSteps returns the steps after which err is, or can be, not nil.
 func failedSteps(err ssa.Value) []failedStep {

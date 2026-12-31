@@ -488,3 +488,79 @@ func BadOwn(d device, data []byte) error {
 }
 `)
 }
+
+// TestNilUseAfterCompleteRead checks that Close of a gzip.Reader gives no error after the code read all data.
+func TestNilUseAfterCompleteRead(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleNilUse, `package p
+
+import (
+	"bytes"
+	"compress/gzip"
+	"fmt"
+	"io"
+)
+
+func GoodCopy(gz *gzip.Reader) ([]byte, error) {
+	var buf bytes.Buffer
+	_, err := io.Copy(&buf, gz)
+	closeErr := gz.Close()
+	if err != nil {
+		return nil, err
+	}
+	if closeErr != nil {
+		return nil, fmt.Errorf("close: %w", err)
+	}
+	return buf.Bytes(), nil
+}
+
+func GoodLaterClose(gz *gzip.Reader) ([]byte, error) {
+	data, err := io.ReadAll(gz)
+	if err != nil {
+		return nil, err
+	}
+	if closeErr := gz.Close(); closeErr != nil {
+		return nil, fmt.Errorf("close: %w", err)
+	}
+	return data, nil
+}
+
+func BadPart(gz *gzip.Reader, data []byte) error {
+	_, err := gz.Read(data)
+	closeErr := gz.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close: %w", err) // want "this error is always nil here"
+	}
+	return nil
+}
+
+func BadReset(gz *gzip.Reader, next io.Reader, last []byte) ([]byte, error) {
+	data, err := io.ReadAll(gz)
+	if err != nil {
+		return nil, err
+	}
+	if gz.Reset(next) != nil {
+		return data, nil
+	}
+	gz.Read(last)
+	if closeErr := gz.Close(); closeErr != nil {
+		return nil, fmt.Errorf("close: %w", err) // want "this error is always nil here"
+	}
+	return data, nil
+}
+
+func BadFile(f io.ReadCloser) ([]byte, error) {
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, err
+	}
+	if closeErr := f.Close(); closeErr != nil {
+		return nil, fmt.Errorf("close: %w", err) // want "this error is always nil here"
+	}
+	return data, nil
+}
+`)
+}
