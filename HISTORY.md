@@ -3057,6 +3057,13 @@ A function can also return the nil value of a call together with the error of th
 accepted it as `nil, nil`. In 288 projects (271 loaded), it has 3 more `likely` findings and no more proofs. All 3 are wrong: the nil value needs a map or
 an entry in a cache that the program always makes correctly. Such a return is usually a check for safety. Rejected.
 
+A user reported a wrong finding: the check for nil ends with `Fatal` of a logger that is an interface, and gotcha continued after it. The code cannot
+always show that such a call ends the program. Now its known functions decide. Without them, the name decides, but only a name that log, klog, logrus, zap,
+or testing uses for this, such as `Fatalf` or `ExitFunc`. A name such as `FatalOnError` is not one of them, because it needs a condition. The fact about a
+function tells this to its callers, so a helper that ends with such a call is also known.
+
+Known gap: a method value, as in `die := logger.Fatal; die("no user")`, still gives the finding.
+
 ## A value that the code compares with nil and then uses
 
 A comparison such as `if m == nil` says that nil is possible. If the nil branch only writes to a log and continues, a later write to `m` panics.

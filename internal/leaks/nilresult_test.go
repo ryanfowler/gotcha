@@ -673,7 +673,7 @@ type Entry interface {
 	Stop(msg string)
 	Warn(msg string)
 	FatalError(msg string) error
-	FatalIfError(err error)
+	FatalOnError(err error)
 	ExitBlock(name string)
 }
 
@@ -684,7 +684,7 @@ func (e entry) Stop(msg string)             { os.Exit(1) }
 func (e entry) Warn(msg string)             { fmt.Println(msg) }
 func (e entry) FatalError(msg string) error { return fmt.Errorf("fatal: %s", msg) }
 
-func (e entry) FatalIfError(err error) {
+func (e entry) FatalOnError(err error) {
 	if err != nil {
 		os.Exit(1)
 	}
@@ -768,7 +768,7 @@ func GoodField(db *sql.DB, l *logger.Logger) int {
 	return u.id
 }
 
-var exit = os.Exit
+var exit, Exit = os.Exit, os.Exit
 
 func GoodVariable(db *sql.DB) int {
 	u, err := find(db, "a")
@@ -777,6 +777,17 @@ func GoodVariable(db *sql.DB) int {
 	}
 	if u == nil {
 		exit(1)
+	}
+	return u.id
+}
+
+func GoodExportedVariable(db *sql.DB) int {
+	u, err := find(db, "a")
+	if err != nil {
+		return 0
+	}
+	if u == nil {
+		Exit(1)
 	}
 	return u.id
 }
@@ -801,6 +812,24 @@ func GoodOwnHelper(db *sql.DB, msg string) int {
 	return u.id
 }
 
+type quiet interface{ Fatal(msg string) }
+
+type noLogger struct{}
+
+func (noLogger) Fatal(string) {}
+
+func BadKnownLogger(db *sql.DB) int {
+	var l quiet = noLogger{}
+	u, err := find(db, "a")
+	if err != nil {
+		return 0
+	}
+	if u == nil {
+		l.Fatal("no user")
+	}
+	return u.id // want "find can give nil and no error"
+}
+
 func BadWarn(db *sql.DB) int {
 	u, err := find(db, "a")
 	if err != nil {
@@ -810,7 +839,7 @@ func BadWarn(db *sql.DB) int {
 		logger.KV("a").Warn("no user")
 		logger.KV("a").ExitBlock("search")
 	}
-	return u.id // want "find can give nil and no error, and this code then panics; return after the check for nil"
+	return u.id // want "find can give nil and no error, and this code then panics; do not use the result if the check finds nil"
 }
 
 func BadNoCheck(db *sql.DB) int {
@@ -860,7 +889,7 @@ func BadOtherCondition(db *sql.DB) int {
 		return 0
 	}
 	if u == nil {
-		logger.KV("a").FatalIfError(err)
+		logger.KV("a").FatalOnError(err)
 	}
 	return u.id // want "find can give nil and no error"
 }

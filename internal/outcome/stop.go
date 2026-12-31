@@ -176,7 +176,7 @@ func (r *Results) mayStop(call ssa.CallInstruction) *facts.MayStop {
 		if stopsByName(common.Method.Name()) {
 			return &facts.MayStop{}
 		}
-	} else if endsByName(common) {
+	} else if endsByName(common) && (len(callees) == 0 || !r.prog.KnowsCallees(call)) {
 		return &facts.MayStop{}
 	} else if len(callees) == 0 && !r.standard() && r.prog.KnowsCallees(call) {
 		return &facts.MayStop{} // the package makes the function, but in a form without a name, such as a method value
@@ -196,40 +196,54 @@ func (r *Results) Ends(instr ssa.Instruction) bool {
 	if !ok {
 		return false
 	}
-	ends := func(fn *ssa.Function) bool {
-		fact := r.factOf(fn)
-		return fact != nil && fact.Always
-	}
-	common := &call.Call
-	if r.prog.NeverReturns(call) || endsByName(common) {
+	if r.prog.NeverReturns(call) {
 		return true
 	}
-	if callee := common.StaticCallee(); callee != nil {
-		return ends(callee)
+	funcs, isKnown := r.knownFuncs(call)
+	if !isKnown {
+		return endsByName(&call.Call)
 	}
-	funcs, all := r.prog.VariableFuncs(common)
-	funcs = slices.Concat(funcs, r.prog.Callees(call))
-	return all && len(funcs) > 0 && r.prog.KnowsCallees(call) && !slices.ContainsFunc(funcs, func(fn *ssa.Function) bool { return !ends(fn) })
+	return !slices.ContainsFunc(funcs, func(fn *ssa.Function) bool {
+		fact := r.factOf(fn)
+		return fact == nil || !fact.Always
+	})
 }
 
-// endsByName reports whether call runs a method of an interface, or a function in a field, with the name of one that ends the program, as
-// in log.Logger, or as ExitFunc of logrus. A name such as FatalIfError tells that this needs a condition.
+// knownFuncs returns the functions that call can run. isKnown is false if it possibly runs others. A package variable has the functions
+// that its package gives it: other code usually changes it only for a test.
+func (r *Results) knownFuncs(call *ssa.Call) (funcs []*ssa.Function, isKnown bool) {
+	if callee := call.Call.StaticCallee(); callee != nil {
+		return []*ssa.Function{callee}, true
+	}
+	if funcs, all := r.prog.VariableFuncs(&call.Call); len(funcs) > 0 {
+		return funcs, all
+	}
+	funcs = r.prog.Callees(call)
+	return funcs, len(funcs) > 0 && r.prog.KnowsCallees(call)
+}
+
+// endings has the names of the functions of log, klog, logrus, zap, and testing that end the program or the goroutine, or panic.
+var endings = strings.Fields("Fatal Fatalf Fatalln Fatalw FatalContext FatalDepth Panic Panicf Panicln Panicw Exit Exitf Exitln ExitFunc FailNow")
+
+// endsByName reports whether call runs a method of an interface, or a function in a field, with one of the names endings. Such a function
+// has no result.
 func endsByName(call *ssa.CallCommon) bool {
 	if call.Signature().Results().Len() > 0 {
 		return false
 	}
-	name := ""
 	if call.IsInvoke() {
-		name = call.Method.Name()
-	} else if load, ok := call.Value.(*ssa.UnOp); ok {
-		if field, ok := load.X.(*ssa.FieldAddr); ok {
-			if v, ok := engine.FieldVar(field); ok {
-				name = v.Name()
-			}
-		}
+		return slices.Contains(endings, call.Method.Name())
 	}
-	return (strings.HasPrefix(name, "Fatal") || strings.HasPrefix(name, "Panic")) && !strings.Contains(name, "If") ||
-		slices.Contains([]string{"Exit", "ExitFunc", "FailNow"}, name)
+	load, ok := call.Value.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL {
+		return false
+	}
+	addr, ok := load.X.(*ssa.FieldAddr)
+	if !ok {
+		return false
+	}
+	field, ok := engine.FieldVar(addr)
+	return ok && slices.Contains(endings, field.Name())
 }
 
 // factOf returns the fact about fn, or nil.

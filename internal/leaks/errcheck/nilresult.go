@@ -469,7 +469,7 @@ func checkNilResult(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, nilRet
 		return blocked(from, to) || slices.Contains(checked, inspect.Edge{from, to})
 	}
 	if !reachesDecided(c.Outcomes(), call, instr, stopsNil(c.Outcomes(), call, a.Value), unchecked) {
-		advice, label = "return after the check for nil", "the code uses the value, although a check before found that it is nil"
+		advice, label = "do not use the result if the check finds nil", "the code uses the value, although a check before found that it is nil"
 	}
 	evidence := []report.Evidence{{Pos: call.Pos(), Label: "the call gives the value here"}}
 	if nilReturn != nil {
