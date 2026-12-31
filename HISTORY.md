@@ -3095,6 +3095,10 @@ section is in gotcha.
   it has 10 hits, and no loop is really endless. In 3, the code examined the same byte before, but read it again. In 2, a different counter ends
   the loop. In 4, the function gives 0 only in a state that the loop excludes. 1 is a real bug, but a different one: `b[2:n]` panics for a small `n`
   before the loop can repeat. The published vulnerability that gave the idea (vitess) is also not found, because the call goes through an interface.
+- Two ideas for the lock and race rules. The judged findings of 200 new projects and of the earlier tests gave them.
+  - The calls through interfaces of the program, to find that only the main goroutine uses an object (`Program.disjoint`). The project that gave the idea has
+    10 packages that do not load, so its 2 wrong findings stay. A safe version also needs the methods that the interfaces of libraries declare.
+  - No support if the reason for the missing proof is that the known runs cannot be at the same time. 2 real and 2 wrong findings have this reason.
 
 ## Numbers from outside and checks of addresses
 
