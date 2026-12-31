@@ -78,3 +78,29 @@ const delay = 10 * time.Nanosecond
 func Good() { time.Sleep(delay) }
 `)
 }
+
+func TestSmallUnit(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleUnitlessDuration, `package p
+
+import "time"
+
+const parts = 100_000
+
+const (
+	second = time.Second
+	pause  = time.Millisecond / 5000
+)
+
+func Good() {
+	time.Sleep(time.Millisecond * 3 / parts)
+	time.Sleep(pause)
+}
+
+func Bad() {
+	time.Sleep(second)
+	time.Sleep(500) // want "Sleep gets 500 nanoseconds"
+	time.Sleep(parts / 1000) // want "Sleep gets 100 nanoseconds"
+}
+`)
+}

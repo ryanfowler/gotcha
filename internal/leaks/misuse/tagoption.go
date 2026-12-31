@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -64,7 +65,11 @@ func checkTagsOf(c *inspect.Checker, record *ast.StructType, owner string) {
 			continue
 		}
 		for _, key := range []string{"json", "bson", "yaml", "xml"} {
-			if problem := tagProblem(key, reflect.StructTag(text).Get(key), isNamedString(field.Type)); problem != "" {
+			tag := reflect.StructTag(text).Get(key)
+			if key == "xml" && tag == "omitempty" && givesOwnName(c, field.Type) {
+				continue
+			}
+			if problem := tagProblem(key, tag, isNamedString(field.Type)); problem != "" {
 				if n++; n == 1 {
 					first, why = field.Tag.Pos(), problem
 				}
@@ -89,6 +94,30 @@ func checkTagsOf(c *inspect.Checker, record *ast.StructType, owner string) {
 	}
 	c.EmitIn(owner, report.RuleIgnoredTagOption, first, owner, "a struct tag has an option without an effect", why,
 		[]report.Evidence{{Pos: first, Label: "the encoder does not know this option", Kind: report.StepConflict}}, fixes)
+}
+
+// givesOwnName reports whether the elements of a field with the type e have the name in their field XMLName. Package encoding/xml then does
+// not use the name in the tag of the field. The code must use XMLName, because the tag gives the name if XMLName is empty.
+func givesOwnName(c *inspect.Checker, e ast.Expr) bool {
+	t := c.Pass.TypesInfo.TypeOf(e).Underlying()
+	if list, ok := t.(*types.Slice); ok {
+		t = list.Elem().Underlying()
+	}
+	record, ok := engine.Deref(t).Underlying().(*types.Struct)
+	if !ok {
+		return false
+	}
+	for i := range record.NumFields() {
+		if name := record.Field(i); name.Name() == "XMLName" && engine.TypeIs(name.Type(), "encoding/xml.Name") {
+			own, _, _ := strings.Cut(reflect.StructTag(record.Tag(i)).Get("xml"), ",")
+			for _, used := range c.Pass.TypesInfo.Uses {
+				if used == name {
+					return own == "" // two different names are an error
+				}
+			}
+		}
+	}
+	return false
 }
 
 func isNamedString(e ast.Expr) bool {

@@ -183,17 +183,15 @@ func (p *Program) uncalled(fn string) bool {
 		return false
 	}
 	if p.calledUnread == nil {
-		p.calledUnread = p.named(slices.DeleteFunc(sorted(p.refs), func(name string) bool {
-			if name, ok := strings.CutPrefix(name, ofType); ok {
-				return !p.Unread.names(name)
-			}
-			if name, ok := strings.CutPrefix(name, outside); ok {
-				return !p.Unread.names(name)
-			}
-			return true
-		}))
+		p.calledUnread = p.named(slices.DeleteFunc(sorted(p.refs), func(name string) bool { return !p.namedUnread(name) }))
 	}
 	return !p.calledUnread[fn]
+}
+
+// namedUnread reports whether a file that has no summary names the type, or the function with outside before it.
+func (p *Program) namedUnread(name string) bool {
+	id := strings.TrimPrefix(strings.TrimPrefix(name, ofType), outside)
+	return id != name && p.Unread.names(id)
 }
 
 // lacksCall reports whether the function of f counts as called only because its type becomes an interface value: the function is a method,
@@ -203,12 +201,34 @@ func (p *Program) lacksCall(f *claim.Finding) bool {
 	if !f.OwnMethod || !p.complete || p.refs[outside+fn] == nil || p.uncalled(fn) || p.public[fn] {
 		return false
 	}
-	for _, refs := range p.refs {
-		if slices.Contains(refs, anyMethod+fn[strings.LastIndex(fn, ".")+1:]) {
+	for from, refs := range p.refs {
+		if slices.Contains(refs, anyMethod+fn[strings.LastIndex(fn, ".")+1:]) || from != outside+fn && slices.Contains(refs, fn) {
 			return false
 		}
 	}
 	return !p.Unread.names(fn)
+}
+
+// reflectionFinds reports whether code can find the method fn with reflection. Such code needs a value in an interface without methods, or in
+// one of a library, whose functions can convert it again. It then finds the methods of the value, of its parts, and of the results of its methods.
+func (p *Program) reflectionFinds(fn string) bool {
+	if p.reflected == nil {
+		ofLibrary := func(iface string) bool { return !p.pkgs[packageOf(iface)] }
+		p.reflected = make(map[string]bool)
+		work := slices.DeleteFunc(sorted(p.refs), func(name string) bool {
+			typ, isType := strings.CutPrefix(name, ofType) // Exposed has a generic type only with its arguments
+			return !(isType && (strings.Contains(typ, "[") || p.exposedTo(typ, ofLibrary)) || p.namedUnread(name))
+		})
+		for len(work) > 0 {
+			name := work[len(work)-1]
+			work = work[:len(work)-1]
+			if !p.reflected[name] && (strings.HasPrefix(name, ofType) || strings.HasPrefix(name, outside)) { // not the code of the functions
+				p.reflected[name] = true
+				work = append(work, p.refs[name]...)
+			}
+		}
+	}
+	return p.reflected[outside+declared(fn)]
 }
 
 // MarkOwnMethods sets OwnMethod of the findings of the package pkg, which is in the module with the path module.

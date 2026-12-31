@@ -2,6 +2,7 @@ package misuse
 
 import (
 	"fmt"
+	"go/ast"
 	"go/constant"
 	"go/token"
 	"go/types"
@@ -82,7 +83,7 @@ func checkDuration(c *inspect.Checker, fn *ssa.Function, v ssa.Value, pos token.
 		if x.Value == nil {
 			return
 		}
-		if n, ok := constant.Int64Val(constant.ToInt(x.Value)); ok && n > 1 && n < 1000 && !namesNanosecond(c) {
+		if n, ok := constant.Int64Val(constant.ToInt(x.Value)); ok && n > 1 && n < 1000 && !hasUnit(c, x.Value) {
 			reportDuration(c, fn, pos, user, fmt.Sprintf("%d nanoseconds, because the number has no unit", n), "multiply it by a unit, such as time.Second")
 		}
 	case *ssa.Convert, *ssa.ChangeType:
@@ -94,12 +95,29 @@ func checkDuration(c *inspect.Checker, fn *ssa.Function, v ssa.Value, pos token.
 	}
 }
 
-// namesNanosecond reports whether the package uses time.Nanosecond. The compiler replaces
-// 10 * time.Nanosecond with 10, so the rule cannot know if a constant has a unit.
-func namesNanosecond(c *inspect.Checker) bool {
-	for _, obj := range c.Pass.TypesInfo.Uses {
-		if unit, ok := obj.(*types.Const); ok && unit.Name() == "Nanosecond" && unit.Pkg() != nil && unit.Pkg().Path() == "time" {
+// hasUnit reports whether the duration n can have a unit in the source: the package uses time.Nanosecond, or an expression with the value n
+// uses a different unit. The compiler replaces time.Millisecond / 50000 with 20.
+func hasUnit(c *inspect.Checker, n constant.Value) bool {
+	isUnit := func(node ast.Node) bool {
+		name, ok := node.(*ast.Ident)
+		if !ok {
+			return false
+		}
+		unit, ok := c.Pass.TypesInfo.Uses[name].(*types.Const)
+		return ok && unit.Pkg() != nil && unit.Pkg().Path() == "time" && engine.TypeIs(unit.Type(), "time.Duration")
+	}
+	for name := range c.Pass.TypesInfo.Uses {
+		if name.Name == "Nanosecond" && isUnit(name) {
 			return true
+		}
+	}
+	for expr, tv := range c.Pass.TypesInfo.Types {
+		if tv.Value != nil && engine.TypeIs(tv.Type, "time.Duration") && constant.Compare(tv.Value, token.EQL, n) {
+			for node := range ast.Preorder(expr) {
+				if isUnit(node) {
+					return true
+				}
+			}
 		}
 	}
 	return false
