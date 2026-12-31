@@ -341,7 +341,7 @@ func reportIteration(c *inspect.Checker, fn *ssa.Function, it iteration, end end
 		f.Confirm("Code that gets the error " + end.says.Name() + " examines it.")
 	case end.step != nil:
 		f.Confirm(outcome.Doubt(c.Pass.Fset, end.step))
-	case it.isBeforeCommit():
+	case it.isBeforeCommit(c):
 		f.Confirm("The transaction can still succeed after the failure.")
 	case use == used:
 		f.Confirm()
@@ -354,21 +354,57 @@ func reportIteration(c *inspect.Checker, fn *ssa.Function, it iteration, end end
 	}
 }
 
-// isBeforeCommit reports whether the rows come from a transaction of pgx, and code after the loop examines the error of its Commit or Exec. If
-// Next gets an error, pgx usually closes the connection, or the server aborts the transaction. This call then gives an error too.
-func (it iteration) isBeforeCommit() bool {
+// isBeforeCommit reports whether the rows come from a transaction, and code after the loop examines the error of a later call that uses the
+// transaction. If Next gets an error, the driver usually closes the connection, or the server aborts the transaction. This call then gives an
+// error too. If the function got the transaction from its caller, the later call can also be in a caller.
+func (it iteration) isBeforeCommit(c *inspect.Checker) bool {
 	_, tx := inspect.MethodCall(&it.from.Call)
-	return tx != nil && inspect.TypeIs(tx.Type(), pgxTxs...) && engine.AnyInstr(it.next.Parent(), func(instr ssa.Instruction) bool {
+	return tx != nil && inspect.TypeIs(tx.Type(), transactions...) &&
+		usesLater(c, it.next, tx, func(instr ssa.Instruction) bool { return !it.body[instr.Block()] }, make(map[*ssa.Function]bool))
+}
+
+// usesLater reports whether code examines the error of a call after the instruction at that uses the transaction tx. counts tells which calls
+// in the function of at can be this call. seen has the functions that the search already examined.
+func usesLater(c *inspect.Checker, at ssa.Instruction, tx ssa.Value, counts func(ssa.Instruction) bool, seen map[*ssa.Function]bool) bool {
+	fn := at.Parent()
+	if seen[fn] {
+		return false
+	}
+	seen[fn] = true
+	tx = engine.Origin(tx)
+	examinesUse := func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
-		if !ok || it.body[call.Block()] || !engine.MayPrecede(it.next, call, nil) {
+		if !ok {
 			return false
 		}
 		method, on := inspect.MethodCall(&call.Call)
-		return (method == "Commit" || method == "Exec") && inspect.SameOrigin(engine.Origin(on), engine.Origin(tx)) && len(*errorOf(call).Referrers()) > 0
+		err := errorOf(call)
+		return method != "Rollback" && inspect.IsError(err.Type()) && len(*err.Referrers()) > 0 &&
+			slices.ContainsFunc(append([]ssa.Value{on}, call.Call.Args...), func(v ssa.Value) bool { return v != nil && inspect.SameOrigin(engine.Origin(v), tx) })
+	}
+	if engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		if deferred, ok := instr.(*ssa.Defer); ok {
+			closure, ok := deferred.Call.Value.(*ssa.MakeClosure)
+			return ok && engine.AnyInstr(closure.Fn.(*ssa.Function), examinesUse)
+		}
+		return counts(instr) && engine.MayPrecede(at, instr, nil) && examinesUse(instr)
+	}) {
+		return true
+	}
+	param, ok := tx.(*ssa.Parameter)
+	if !ok {
+		return false
+	}
+	i := slices.Index(param.Parent().Params, param)
+	calls, _ := c.Prog.CallsOf(param.Parent())
+	return slices.ContainsFunc(calls, func(call ssa.CallInstruction) bool {
+		args := call.Common().Args
+		return i < len(args) && usesLater(c, call, args[i], func(ssa.Instruction) bool { return true }, seen)
 	})
 }
 
-var pgxTxs = []string{"github.com/jackc/pgx/v4.Tx", "github.com/jackc/pgx/v5.Tx", "github.com/jackc/pgx/v4/pgxpool.Tx", "github.com/jackc/pgx/v5/pgxpool.Tx"}
+// transactions has the types whose methods usually all fail after the first failure of the connection or of the server.
+var transactions = []string{"database/sql.Tx", "github.com/jackc/pgx/v4.Tx", "github.com/jackc/pgx/v5.Tx", "github.com/jackc/pgx/v4/pgxpool.Tx", "github.com/jackc/pgx/v5/pgxpool.Tx"}
 
 // failingRows has the iterators whose method Next gives false if the connection fails. The error of a row is only in Err.
 var failingRows = engine.NewFuncSet(map[string]string{

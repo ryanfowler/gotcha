@@ -331,12 +331,17 @@ func canDoWork(call *ssa.Call) bool {
 	})
 }
 
-// confirmRun settles a finding about an instruction whose defect occurs in each run that gets to it.
+// confirmRun settles a finding about an instruction whose defect occurs in each run that gets to it. In the default branch of a switch over
+// all the constants of a type, other code possibly refuses the other values before.
 func confirmRun(c *inspect.Checker, f *claim.Finding, instr ssa.Instruction) {
 	if f == nil {
 		return
 	}
-	if assumptions, possible := c.Outcomes().Together(instr); possible {
+	assumptions, possible := c.Outcomes().Together(instr)
+	if other := engine.OtherValue(instr); other != nil {
+		assumptions = append(assumptions, "The value can be none of the constants of the type "+other.Obj().Name()+".")
+	}
+	if possible {
 		f.Confirm(assumptions...)
 	}
 }

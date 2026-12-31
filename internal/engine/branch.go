@@ -3,6 +3,7 @@ package engine
 import (
 	"go/constant"
 	"go/token"
+	"go/types"
 	"iter"
 	"slices"
 	"strings"
@@ -161,6 +162,54 @@ func PeelNot(cond ssa.Value, holds bool) (ssa.Value, bool) {
 		}
 		cond, holds = un.X, !holds
 	}
+}
+
+// OtherValue returns the type for which instr runs only with a value that is none of the declared constants, as in the default branch of a
+// switch over all of them. It returns nil if there is no such type. The last of the numbers can be missing in the switch, because it is often
+// only the number of the constants:
+//
+//	const (
+//		red color = iota
+//		green
+//		numColors
+//	)
+func OtherValue(instr ssa.Instruction) (other *types.Named) {
+	excluded := make(map[ssa.Value][]constant.Value)
+	VisitConditions(instr, func(branch *ssa.If, holds bool) bool {
+		cond, holds := PeelNot(branch.Cond, holds)
+		test, ok := cond.(*ssa.BinOp)
+		if !ok || test.Op != token.EQL && test.Op != token.NEQ || holds == (test.Op == token.EQL) {
+			return true
+		}
+		k, isConst := test.Y.(*ssa.Const)
+		named, isNamed := types.Unalias(test.X.Type()).(*types.Named)
+		if isConst && isNamed && k.Value != nil {
+			excluded[test.X] = append(excluded[test.X], k.Value)
+			if excludesAll(named, excluded[test.X]) {
+				other = named
+			}
+		}
+		return other == nil
+	})
+	return other
+}
+
+// excludesAll reports whether values has each constant of the type t, or all without the last number. One constant is not sufficient: it is
+// often only a special value.
+func excludesAll(t *types.Named, values []constant.Value) bool {
+	pkg := t.Obj().Pkg()
+	if len(values) < 2 || pkg == nil {
+		return false
+	}
+	for _, name := range pkg.Scope().Names() {
+		k, ok := pkg.Scope().Lookup(name).(*types.Const)
+		if ok && types.Identical(k.Type(), t) && !slices.ContainsFunc(values, func(v constant.Value) bool {
+			return constant.Compare(v, token.EQL, k.Val())
+		}) && (k.Val().Kind() != constant.Int || !constant.Compare(k.Val(), token.EQL, constant.MakeInt64(int64(len(values))))) {
+			return false
+		}
+	}
+	return true
 }
 
 // CaseEdge returns the CFG edge that enters case i of sel, or nil, nil if the
