@@ -2506,7 +2506,9 @@ reflection cannot find the method. Reflection needs a value of the type in an in
 it again. The value can come there through interfaces of the program, as a part of a different value, or as the result of a method. The functions of
 `fmt`, `log`, `encoding/json`, and `encoding/xml` do not count, because the methods that they call are in interfaces of a library. A type or a constructor
 whose name is in a file that gotcha did not read counts as found. In these cases, the finding stays `likely`.
-This hides 2 of the 8. The 6 others are in one project: a file for a code generator, with a build tag, names the constructor of the type.
+This hides 2 of the 8. The 6 others are methods of one type. Services have a value of this type in a private field, and code converts the services. The
+recorded conversions also follow private fields, although reflection cannot call a method there. A file for a code generator, with a build tag, also
+names the constructor of the type.
 
 ## Defects in code that no run reaches
 
