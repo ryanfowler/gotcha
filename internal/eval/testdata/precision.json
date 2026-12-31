@@ -1934,14 +1934,6 @@
         "proven": true
       },
       {
-        "rule": "http-body-leak",
-        "file": "http/testing.go",
-        "symbol": "http-body-leak",
-        "code": "if _, err := http.Get(addr + \"/_test/auth?token=\" + token); err != nil {",
-        "why": "The code discards the response, so no code can close its body.",
-        "proven": true
-      },
-      {
         "rule": "request-race",
         "file": "builtin/logical/aws/path_static_roles.go",
         "symbol": "(*backend).validateIAMUserExists",
@@ -2254,13 +2246,6 @@
         "why": "an inner variable hides the old configuration, and the outer one stays nil"
       },
       {
-        "rule": "lost-result",
-        "file": "helper/testhelpers/mssql/mssqlhelper.go",
-        "symbol": "connectMSSQL",
-        "code": "u.Query().Add(\"Connection Timeout\", \"30\")",
-        "why": "the URL does not get the timeout, because Query gives a copy"
-      },
-      {
         "rule": "sql-count",
         "file": "plugins/database/mssql/mssql.go",
         "symbol": "(*MSSQL).updateUserPass",
@@ -2361,13 +2346,6 @@
         "symbol": "writeSuccessResponse",
         "code": "w.Header().Set(\"Content-Type\", \"application/json\")",
         "why": "WriteHeader sends the header before the code sets the field, so the client does not get the content type."
-      },
-      {
-        "rule": "unchecked-iteration-error",
-        "file": "apptest/tests/remote_read_server.go",
-        "symbol": "(*RemoteReadServer).getStreamReadHandler",
-        "code": "for ss.Next() {",
-        "why": "The code does not examine the error of the iterator after the loop. If the read fails, it uses a part of the values as if it had all of them."
       },
       {
         "rule": "wait-before-read",

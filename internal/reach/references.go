@@ -168,24 +168,39 @@ func (p *Program) named(roots []string) map[string]bool {
 
 // uncalled reports whether no code can call the function fn: neither a command, nor an init function, nor code that the summaries do not show.
 func (p *Program) uncalled(fn string) bool {
-	if !p.complete || p.refs[outside+declared(fn)] == nil || isInit(fn) || p.commands[fn] {
+	if !p.complete && p.Unread == nil || p.refs[outside+declared(fn)] == nil || isInit(fn) || p.commands[fn] {
 		return false
 	}
-	if p.called == nil {
+	if p.public == nil {
 		// If gotcha examines the standard library, the code does not show who names its functions; see use.
 		p.public = p.named(slices.DeleteFunc(sorted(p.refs), func(name string) bool {
 			name, ok := strings.CutPrefix(name, outside)
 			return !ok || !p.importable(name) && !engine.IsStdlibPkg(packageOfFunc(name))
 		}))
+	}
+	return !p.public[fn] && !p.executes(fn)
+}
+
+// executes reports whether a command, an init function, or code that the summaries do not show leads to the function fn.
+func (p *Program) executes(fn string) bool {
+	if p.called == nil {
 		p.called = p.named(p.functions(func(fn string) bool { return isInit(fn) || p.commands[fn] }))
 	}
-	if p.called[fn] || p.public[fn] {
-		return false
-	}
-	if p.calledUnread == nil {
+	if !p.called[fn] && p.calledUnread == nil {
 		p.calledUnread = p.named(slices.DeleteFunc(sorted(p.refs), func(name string) bool { return !p.namedUnread(name) }))
 	}
-	return !p.calledUnread[fn]
+	return p.called[fn] || p.calledUnread[fn]
+}
+
+// WithoutTests returns the findings that are not in code for tests. A file for tests can also have a function that a command uses, or the
+// initial value of a variable, which has no function. Without a command, nothing shows that only tests use a function.
+func (p *Program) WithoutTests(findings []claim.Finding) []claim.Finding {
+	if len(p.commands) == 0 {
+		return findings
+	}
+	return slices.DeleteFunc(slices.Clone(findings), func(f claim.Finding) bool {
+		return f.Func != "" && slices.Contains(p.tests, f.File) && !p.executes(f.Func)
+	})
 }
 
 // namedUnread reports whether a file that has no summary names the type, or the function with outside before it.
@@ -198,7 +213,7 @@ func (p *Program) namedUnread(name string) bool {
 // no code uses a method with its name, and no library declares an interface for it. A call then needs reflection.
 func (p *Program) lacksCall(f *claim.Finding) bool {
 	fn := declared(f.Func) // the code of a function literal needs a call of the method
-	if !f.OwnMethod || !p.complete || p.refs[outside+fn] == nil || p.uncalled(fn) || p.public[fn] {
+	if !f.OwnMethod || !p.complete && p.Unread == nil || p.refs[outside+fn] == nil || p.uncalled(fn) || p.public[fn] {
 		return false
 	}
 	for from, refs := range p.refs {

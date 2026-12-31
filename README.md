@@ -154,6 +154,12 @@ Calls in tests count only with `--include-tests`. Thus a default run does not
 report a defect in code that only tests use, such as a helper for tests in an
 `internal` package. Use `--include-tests` to see these findings.
 
+If the module has a command, a file that uses a type for tests, such as
+`testing.TB`, is also test code. A default run then shows a finding in this file
+only if a command leads to the function, or if the function has its name in a
+file that gotcha did not read. This rule does not apply to a package `main`. A
+module without a command keeps all these findings.
+
 For an initial triage pass on a large codebase, start with proven findings:
 
 ```sh

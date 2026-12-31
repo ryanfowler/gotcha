@@ -57,6 +57,8 @@ type Summary struct {
 	Package string `json:"package"`
 	// Command is true for a package main.
 	Command bool `json:"command,omitempty"`
+	// TestFiles holds the files with code for tests; see Program.WithoutTests.
+	TestFiles []string `json:"test_files,omitempty"`
 	// Needs holds the packages of its module that the package imports; see Program.whole. The
 	// code that loads the packages sets it, because the analysis does not know their modules.
 	Needs []string `json:"-"`

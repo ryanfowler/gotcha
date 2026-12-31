@@ -321,14 +321,18 @@ func (s *Suite) Undecided(settled []report.Finding, findings []claim.Finding, su
 }
 
 func (s *Suite) joins(complete bool) func([]*reach.Summary) *reach.Program {
-	if complete {
-		return func(summaries []*reach.Summary) *reach.Program {
-			p := reach.Join(summaries)
-			p.Unread, p.Modules = s.unread, s.modules
-			return p
-		}
+	join := reach.Join
+	if !complete {
+		join = reach.JoinPartial
 	}
-	return reach.JoinPartial
+	return func(summaries []*reach.Summary) *reach.Program {
+		p := join(summaries)
+		if !complete && s.unread != nil {
+			s.unread = s.unread.For(p) // a package without a result does not get one later
+		}
+		p.Unread, p.Modules = s.unread, s.modules
+		return p
+	}
 }
 
 // Examine completes the summary of a package after its analysis, when the program still has the code of the package. findings are those of
@@ -355,6 +359,9 @@ func (s *Suite) finish(findings []claim.Finding, p *reach.Program) []report.Find
 	}
 	if s.rules[report.RuleLockOrder] {
 		findings = append(findings, p.LockOrderInversions(s.rules)...)
+	}
+	if !s.IncludeTests {
+		findings = p.WithoutTests(findings)
 	}
 	return p.Settle(findings)
 }

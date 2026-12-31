@@ -20,17 +20,19 @@ import (
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/lockset"
 	"github.com/ryanfowler/gotcha/internal/outcome"
+	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // Analyzer computes the Summary of a package.
 var Analyzer = &analysis.Analyzer{
 	Name:       "gotchareach",
 	Doc:        "summarizes the calls, the request handlers, and the shared data of a package for the analysis of the whole program",
-	Requires:   []*analysis.Analyzer{engine.Analyzer, lockset.Analyzer, callbacks.Analyzer, outcome.Analyzer},
+	Requires:   []*analysis.Analyzer{engine.Analyzer, lockset.Analyzer, callbacks.Analyzer, outcome.Analyzer, report.MetaAnalyzer},
 	ResultType: reflect.TypeFor[*Summary](),
 	Run: func(pass *analysis.Pass) (any, error) {
 		s := summarize(pass.ResultOf[engine.Analyzer].(*engine.Program), pass.ResultOf[lockset.Analyzer].(*lockset.Result), pass.ResultOf[callbacks.Analyzer].(*callbacks.Runs), pass.ResultOf[outcome.Analyzer].(*outcome.Results), pass.TypesSizes)
 		s.Command = pass.Pkg.Name() == "main"
+		s.TestFiles = pass.ResultOf[report.MetaAnalyzer].(*report.PackageMeta).TestFiles
 		return s, nil
 	},
 }

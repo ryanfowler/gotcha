@@ -20,6 +20,7 @@ const maxObjects = 64
 type Program struct {
 	questions *questions        // nil if no code asks for the doubts of the runs
 	callsBy   map[string][]call // the calls by callee; see callsTo
+	tests     []string          // the files with code for tests
 	// complete is false if packages of the program have no summary; see JoinPartial.
 	complete bool
 	// Unread has the names in the code that has no summary. It can be nil.
@@ -255,6 +256,7 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 	dataByKey := make(map[string]*packageDatum)
 	for _, s := range summaries {
 		p.entries = append(p.entries, s.Entries...)
+		p.tests = append(p.tests, s.TestFiles...)
 		for _, fn := range s.Values {
 			p.values[fn], p.passed[fn] = true, true
 		}
