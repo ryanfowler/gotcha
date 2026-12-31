@@ -688,14 +688,6 @@
       },
       {
         "rule": "unlocked-access-outlier",
-        "file": "ipn/lapitest/server.go",
-        "symbol": "(*Server).ClientFor:Server.httpServer",
-        "code": "client.Client = &local.Client{Transport: newRoundTripper(client, s.httpServer)}",
-        "wrong": true,
-        "why": "httpServer is set in NewUnstartedServer (server.go:58) before the Server is returned and is cleared only in Close (server.go:223), which runs from tb.Cleanup after the test body returns. All ClientFor callers (e.g. ipnserver/server_test.go:33,121,224) run on the test goroutine before cleanup, so the read at server.go:115 cannot overlap the write."
-      },
-      {
-        "rule": "unlocked-access-outlier",
         "file": "net/tsdial/tsdial.go",
         "symbol": "(*Dialer).Close:Dialer.eventClient",
         "code": "if d.eventClient != nil {",
