@@ -57,7 +57,7 @@ func (ds *deadlockState) checkRepeatedLocks(fi *lockset.FuncInfo) {
 // releases returns a function that reports whether an instruction of fi releases the lock key at once.
 func releases(fi *lockset.FuncInfo, key engine.LockKey) func(ssa.Instruction) bool {
 	return func(instr ssa.Instruction) bool {
-		return slices.ContainsFunc(fi.Releases, func(rel *lockset.LockRelease) bool {
+		return slices.ContainsFunc(slices.Concat(fi.Releases, fi.CallReleases), func(rel *lockset.LockRelease) bool {
 			return rel.Key == key && rel.Instr == instr && !rel.IsDefer
 		})
 	}
@@ -331,7 +331,7 @@ func releasedElsewhere(fi *lockset.FuncInfo, acq *lockset.LockAcquire) bool {
 	elsewhere := func(rel *lockset.LockRelease) bool {
 		return rel.Key == acq.Key && !engine.Dominates(acq.Instr, rel.Instr) && engine.MayPrecede(acq.Instr, rel.Instr, nil)
 	}
-	return slices.ContainsFunc(fi.Releases, elsewhere) || slices.ContainsFunc(fi.InterfaceReleases, elsewhere)
+	return slices.ContainsFunc(slices.Concat(fi.Releases, fi.InterfaceReleases, fi.CallReleases), elsewhere)
 }
 
 // deferredRelease returns the deferred release that follows acq in the iteration of repeat, or nil.

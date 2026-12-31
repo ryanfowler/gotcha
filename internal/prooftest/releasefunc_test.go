@@ -59,6 +59,16 @@ func again() {
 }
 `
 
+// pair has two locks.
+const pair = `
+type pair struct {
+	first, second sync.Mutex
+	n             int
+}
+
+var both pair
+`
+
 // releaseFuncCases call a function that releases a lock. The function is the result of the call that takes the lock.
 var releaseFuncCases = []pathCase{
 	{name: "releasecaptured", code: `
@@ -253,6 +263,79 @@ func demo() {
 	count.mu.Unlock()
 }
 ` + counter},
+	// The function that the caller supplies releases a different lock than the function that the code shows.
+	{name: "releasemixed", code: `
+func demo() { change(&both, false, func() func() { return both.second.Unlock }) }
+
+func change(p *pair, c bool, ext func() func()) {
+	p.second.Lock()
+	unlock := p.lock(c, ext)
+	unlock()
+	if !c {
+		p.second.Lock()
+		p.n++
+		p.second.Unlock()
+	}
+}
+
+func (p *pair) lock(c bool, ext func() func()) func() {
+	p.first.Lock()
+	if c {
+		return func() { p.first.Unlock() }
+	}
+	return ext()
+}
+` + pair},
+	// The same if a helper without a lock selects the function.
+	{name: "releasemixedhelper", code: `
+func demo() { change(&both, false, func() func() { return both.second.Unlock }) }
+
+func change(p *pair, c bool, ext func() func()) {
+	p.second.Lock()
+	unlock := p.lock(c, ext)
+	unlock()
+	if !c {
+		p.second.Lock()
+		p.n++
+		p.second.Unlock()
+	}
+}
+
+func (p *pair) lock(c bool, ext func() func()) func() {
+	p.first.Lock()
+	return p.end(c, ext)
+}
+
+func (p *pair) end(c bool, ext func() func()) func() {
+	if c {
+		return func() { p.first.Unlock() }
+	}
+	return ext()
+}
+` + pair},
+	// No call takes a lock and gives the function: the function possibly releases the first lock, and possibly not.
+	{name: "releasemixedend", code: `
+func demo() {
+	change(&both, true, nil)
+	change(&both, false, func() func() { return both.first.Unlock })
+}
+
+func change(p *pair, c bool, ext func() func()) {
+	p.first.Lock()
+	end := p.end(c, ext)
+	end()
+	p.first.Lock()
+	p.n++
+	p.first.Unlock()
+}
+
+func (p *pair) end(c bool, ext func() func()) func() {
+	if c {
+		return func() { p.first.Unlock() }
+	}
+	return ext()
+}
+` + pair},
 }
 
 func TestReleaseFuncs(t *testing.T) {

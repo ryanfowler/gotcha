@@ -328,3 +328,190 @@ func (l *list) GoodReassigned() {
 `})
 	analyzertest.Run(t, dir, locks.NewAnalyzer(locks.Config{Rules: map[string]bool{report.RuleSelfDeadlock: true}}), "p")
 }
+
+// TestReleaseInLiteral checks that a call of a literal, or of a function value, counts as a release of the lock.
+func TestReleaseInLiteral(t *testing.T) {
+	dir := analyzertest.WriteFiles(t, map[string]string{
+		"p/p.go": `package p
+
+import "sync"
+
+type S struct {
+	mu sync.RWMutex
+	n  int
+}
+
+func (s *S) GoodRepeat(xs []int) {
+	s.mu.Lock()
+	f := func() { s.mu.Unlock() }
+	for _, x := range xs {
+		f()
+		s.n += x
+		s.mu.Lock()
+	}
+	f()
+}
+
+func (s *S) GoodUnlockTwice(c bool) {
+	s.mu.Lock()
+	f := func() { s.mu.Unlock() }
+	if c {
+		f()
+		s.mu.Lock()
+	}
+	s.n++
+	s.mu.Unlock()
+	s.mu.Lock()
+	f()
+}
+
+func (s *S) GoodAfterUnlock() {
+	s.mu.Lock()
+	relock := func() { s.mu.Unlock(); s.mu.Lock() }
+	s.mu.Unlock()
+	s.mu.Lock()
+	relock()
+	s.mu.Unlock()
+}
+
+func (s *S) GoodReturn(c bool) int {
+	s.mu.Lock()
+	f := func() { s.mu.Unlock() }
+	if c {
+		f()
+		return 0
+	}
+	s.n++
+	s.mu.Unlock()
+	return s.n
+}
+
+func (s *S) GoodModes(c bool) {
+	s.mu.Lock()
+	f := func() { s.mu.Unlock() }
+	f()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if c {
+		println(s.n)
+	}
+}
+
+func (s *S) GoodDefer(c bool) {
+	s.mu.Lock()
+	f := func() { s.mu.Unlock() }
+	defer f()
+	if c {
+		s.mu.Unlock()
+		s.mu.Lock()
+	}
+	s.n++
+}
+
+func (s *S) BadRepeat(xs []int) {
+	f := func() { s.mu.Unlock() }
+	for _, x := range xs {
+		s.mu.Lock() // want "the next iteration acquires it again"
+		if x == 0 {
+			continue
+		}
+		s.n += x
+		f()
+	}
+}
+
+func (s *S) BadDefer(xs []int) {
+	for _, x := range xs {
+		s.mu.Lock() // want "the next iteration acquires it again"
+		defer func() { s.mu.Unlock() }()
+		s.n += x
+	}
+}
+`,
+		"q/q.go": `package q
+
+import "sync"
+
+type S struct {
+	mu sync.RWMutex
+	n  int
+}
+
+func (s *S) lock() func() {
+	s.mu.Lock()
+	return s.unlock
+}
+
+func (s *S) unlock() { s.mu.Unlock() }
+
+var shared S
+
+func GoodRepeat(xs []int) {
+	unlock := shared.lock()
+	for _, x := range xs {
+		unlock()
+		shared.n += x
+		shared.mu.Lock()
+	}
+	unlock()
+}
+
+func GoodReturn(c bool) int {
+	unlock := shared.lock()
+	if c {
+		unlock()
+		return 0
+	}
+	unlock()
+	shared.mu.Lock()
+	shared.n++
+	shared.mu.Unlock()
+	return 1
+}
+
+func GoodMode(c bool) {
+	unlock := shared.lock()
+	unlock()
+	shared.mu.RLock()
+	if c {
+		println(shared.n)
+	}
+	shared.mu.RUnlock()
+}
+
+func GoodTwice() {
+	shared.mu.Lock()
+	shared.mu.Unlock()
+	unlock := shared.lock()
+	shared.n++
+	unlock()
+	shared.mu.Lock()
+	shared.mu.Unlock()
+}
+
+func GoodLater(c bool) int {
+	shared.mu.Lock()
+	unlock := shared.unlock
+	if c {
+		unlock()
+		return 0
+	}
+	shared.n++
+	shared.mu.Unlock()
+	return shared.n
+}
+
+func GoodRelock() {
+	shared.mu.Lock()
+	unlock := shared.unlock
+	unlock()
+	unlock = shared.lock()
+	shared.mu.Unlock()
+}
+`,
+	})
+	rules := map[string]bool{
+		report.RuleSelfDeadlock: true, report.RuleDoubleUnlock: true, report.RuleMissingUnlock: true, report.RuleMismatchedUnlock: true,
+	}
+	analyzertest.Run(t, dir, locks.NewAnalyzer(locks.Config{Rules: rules}), "p", "q")
+}

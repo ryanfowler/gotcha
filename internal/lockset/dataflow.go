@@ -515,6 +515,11 @@ func (fa *funcAnalysis) step(stp **State, cloned *bool, instr ssa.Instruction) {
 		if len(e.Locks) > 0 || e.UnknownAcquired || e.UnknownReleased {
 			own().Apply(e, false)
 		}
+		for _, le := range e.Locks {
+			if fa.recording && le.Bits&facts.MustIfHeld == 0 {
+				fa.info.CallReleases = append(fa.info.CallReleases, &LockRelease{Fn: fa.fn, Instr: x, At: x, Pos: x.Pos(), Key: le.Lock})
+			}
+		}
 
 	case *ssa.Go:
 		if _, ok := classifyLockOp(&x.Call); ok || !fa.recording {
@@ -662,7 +667,7 @@ func (fa *funcAnalysis) calleeEffect(instr ssa.CallInstruction) Effect {
 		}
 		e, ok := fa.called[key]
 		if !ok {
-			e = fa.valueEffect(common.Value, make(map[ssa.Value]*Effect))
+			e = fa.valueEffect(common.Value, make(map[ssa.Value]funcEffect)).effect
 			if fa.called == nil {
 				fa.called = make(map[ssa.Value]*Effect)
 			}

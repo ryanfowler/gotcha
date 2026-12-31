@@ -2788,10 +2788,14 @@ findings of `wait-with-lock` and `lock-order-inversion`.
 - The rules for deadlocks and wrong unlocks do not examine a lock that one function takes and a different one releases. The first version counted
   `defer func() { unlock() }()` as such a function, and lost the findings about this lock in the complete package. Now a function literal does not
   count if only its own function calls or defers it. This also closed an old gap for `defer func() { mu.Unlock() }()`.
-- If the code shows each function that a call can return, and none releases a lock, the call of the result releases nothing.
+- If the code shows each function that a call can return, and none releases a lock, the call of the result releases nothing. If it shows only
+  some of them, the others most likely release a lock too, if the call takes one.
+- A call that releases the lock, such as `unlock()`, also counts as a release in the check of a loop that takes the lock again.
 - Accepted limits: a field that has a release function in one place of the package and a function without effect in a different place, a
   release function that uses `sync.Once`, and two variables that exchange their functions in a loop. A function that a different package
   supplies has no effect, except if the call that gives it takes a lock.
+- Accepted limit: `RLocker().Unlock` as a function value, and a `*sync.Mutex` parameter that a function unlocks in a goroutine, can give a `likely`
+  `self-deadlock`, as direct unlocks did before.
 
 In a scan of 90 real repositories, 55 of them with a finding of a lock rule, 3 findings go away: the 3 wrong ones of `self-deadlock` in one
 function. There is no new finding.

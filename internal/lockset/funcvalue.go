@@ -14,16 +14,18 @@ import (
 //	unlock()
 //	unlock = r.lockAll()
 //
-// The result is nil if v can only be nil, and unseen if the code does not show a function that v can be. But if a call gives v and also acquires
-// a lock, the unseen function most likely releases the lock. known has the results for the values that the search already examined.
-func (fa *funcAnalysis) valueEffect(v ssa.Value, known map[ssa.Value]*Effect) (e *Effect) {
+// The effect is nil if v can only be nil. isUnseen is true if v can be a function that the code does not show. This function has no effect, but
+// if a call gives it and also acquires a lock, it most likely releases a lock. known has the results for the values that the search already
+// examined.
+func (fa *funcAnalysis) valueEffect(v ssa.Value, known map[ssa.Value]funcEffect) funcEffect {
 	if e, ok := known[v]; ok || engine.IsNilConst(v) {
 		return e
 	}
-	known[v] = nil
+	known[v] = funcEffect{}
+	var e *Effect
 	var from []ssa.Value // the values that v can be
 	isShown := true
-	hidden := unseen
+	hidden := &Effect{}
 	inFrame := func(k engine.LockKey) (engine.LockKey, bool) { return k, k.IsGlobal() }
 	switch x := v.(type) {
 	case *ssa.Function:
@@ -61,11 +63,12 @@ func (fa *funcAnalysis) valueEffect(v ssa.Value, known map[ssa.Value]*Effect) (e
 		if parent := value.Parent(); parent != nil {
 			in = parent
 		}
-		next := (&funcAnalysis{pkg: fa.pkg, fn: in}).valueEffect(value, known)
+		result := (&funcAnalysis{pkg: fa.pkg, fn: in}).valueEffect(value, known)
+		next := result.effect
+		isShown = isShown && !result.isUnseen
 		if next == nil {
 			continue
 		}
-		isShown = isShown && next != unseen
 		if engine.Frame(in) != engine.Frame(fa.fn) {
 			moved := next.inFrame(inFrame)
 			next = &moved
@@ -76,14 +79,21 @@ func (fa *funcAnalysis) valueEffect(v ssa.Value, known map[ssa.Value]*Effect) (e
 		}
 		e = next
 	}
-	if !isShown && (e == nil || !e.releases()) {
+	if !isShown {
+		if e != nil {
+			both := joinEffects(*e, *hidden)
+			hidden = &both
+		}
 		e = hidden
 	}
-	known[v] = e
-	return e
+	known[v] = funcEffect{e, !isShown}
+	return known[v]
 }
 
-var unseen = &Effect{}
+type funcEffect struct {
+	effect   *Effect
+	isUnseen bool
+}
 
 // effectOf returns the effect of a call of the function or the method value fn with these bindings.
 func (fa *funcAnalysis) effectOf(fn *ssa.Function, bindings []ssa.Value) *Effect {
