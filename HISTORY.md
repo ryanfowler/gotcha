@@ -2464,7 +2464,8 @@ names, and it is not important how the code uses a name. The roots are:
 - all functions of the standard library, if gotcha examines it, because the summaries do not have the names of such functions;
 - a function with a comment `//go:linkname`, `//export`, or `//go:wasmexport`;
 - each function and type whose name is in a file that gotcha did not read: a file for a different system or build tag, assembly, a nested
-  module, or a package that the user did not select. A name that is not exported counts only for the directory of its package.
+  module, or a package that the user did not select. A name that is not exported counts only for the directory of its package. An exported name counts
+  only for the packages that such a file is in or imports, also through other packages.
 
 A type that the code converts to an interface brings its exported methods, and the types of its exported fields and of the results of its
 methods, because reflection finds them. `text/template` does that. A method that is not exported counts only if its package calls a method
@@ -2527,6 +2528,15 @@ method. In 41 projects that have such files or packages, 11 of 378 findings go a
 The ledger lost 3 entries of test code. The instructions change by -0.2 %.
 
 If the program has no command, all these findings stay: nothing then shows that only tests use the function.
+
+An exported name in a package with errors first counted for each package of the program. A common name, such as `Run`, thus kept findings in code that only
+tests use, and one of them was a wrong proof. Now the file must also be able to use the package, through an import or `//go:linkname`. Three limits:
+
+- A file can call a method through an interface without an import. The code that converts the value to the interface then names the method. The search for
+  methods without a call, and the search for reflection, still use the names in all files.
+- gotcha does not know the imports between the modules of a program. If there is more than one module, each name counts, as before.
+- In the projects with judged findings, 4 findings in 1 project go away, 2 of them proven. All are in code that only tests use. The ledger lost 1 wrong
+  finding of an opt-in rule in tailscale.
 
 Known gap: a library can also have a command, for example a program that shows its use. A finding in a function that this command does not use goes away
 if the file also has a helper of tests.

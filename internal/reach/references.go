@@ -187,7 +187,11 @@ func (p *Program) executes(fn string) bool {
 		p.called = p.named(p.functions(func(fn string) bool { return isInit(fn) || p.commands[fn] }))
 	}
 	if !p.called[fn] && p.calledUnread == nil {
-		p.calledUnread = p.named(slices.DeleteFunc(sorted(p.refs), func(name string) bool { return !p.namedUnread(name) }))
+		// The code that converts a value to an interface names the methods of its type. Thus the calls through an interface need no root here.
+		p.calledUnread = p.named(slices.DeleteFunc(sorted(p.refs), func(name string) bool {
+			id := strings.TrimPrefix(strings.TrimPrefix(name, ofType), outside)
+			return id == name || !p.Unread.uses(p, id)
+		}))
 	}
 	return p.called[fn] || p.calledUnread[fn]
 }
@@ -206,7 +210,7 @@ func (p *Program) WithoutTests(findings []claim.Finding) []claim.Finding {
 // namedUnread reports whether a file that has no summary names the type, or the function with outside before it.
 func (p *Program) namedUnread(name string) bool {
 	id := strings.TrimPrefix(strings.TrimPrefix(name, ofType), outside)
-	return id != name && p.Unread.names(p, id)
+	return id != name && p.Unread.names(id)
 }
 
 // needsUnread reports whether a file that has no summary is in the package pkg, or imports it, also through other packages.
@@ -241,7 +245,7 @@ func (p *Program) lacksCall(f *claim.Finding) bool {
 			return false
 		}
 	}
-	return !p.Unread.names(p, fn)
+	return !p.Unread.names(fn)
 }
 
 // reflectionFinds reports whether code can find the method fn with reflection. Such code needs a value in an interface without methods, or in

@@ -47,22 +47,32 @@ func (u *Unread) For(p *Program) *Unread {
 	return &Unread{Root: u.Root, Read: read, Tests: u.Tests, MaxFiles: u.MaxFiles, MaxEntries: u.MaxEntries}
 }
 
-// names reports whether an unread file has the name of the function or the type id of p, and can use its package; see claim.FuncID. Without
-// this package, the name is that of a different function.
-func (u *Unread) names(p *Program, id string) bool {
+// names reports whether an unread file has the name of the function or the type id; see claim.FuncID.
+func (u *Unread) names(id string) bool {
 	if u == nil {
 		return false
 	}
 	u.once.Do(u.find)
-	if u.tooMany {
-		return true
+	name := lastName(id)
+	return u.tooMany || u.linked[name] || u.found[name] || u.found[packageOfFunc(id)+"."+name]
+}
+
+// uses is names for a file that can also use the package of id, which p has. Without an import, the name is that of a different function, or
+// of a method that the file calls through an interface.
+func (u *Unread) uses(p *Program, id string) bool {
+	if !u.names(id) {
+		return false
 	}
-	pkg := packageOfFunc(id)
+	name := lastName(id)
+	return u.tooMany || u.linked[name] || !token.IsExported(name) || p.needsUnread(packageOfFunc(id))
+}
+
+// lastName returns the name of the function or the type id without its package, its receiver, and its type arguments.
+func lastName(id string) string {
 	if !strings.HasPrefix(id, "(") {
 		id, _, _ = strings.Cut(id, "[") // the type arguments
 	}
-	name := id[strings.LastIndex(id, ".")+1:]
-	return u.linked[name] || u.found[pkg+"."+name] || u.found[name] && p.needsUnread(pkg)
+	return id[strings.LastIndex(id, ".")+1:]
 }
 
 func (u *Unread) find() {
