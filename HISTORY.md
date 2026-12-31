@@ -2786,6 +2786,9 @@ value that is none of the declared constants. The finding is now `likely`.
   wrong ones, and the third is a switch over a text. No proof of a different rule changes, so there is no evidence for or against the condition
   there. It applies only to `lost-result`.
 
+In a scan of 50 real repositories, 5 proofs become `likely`: 2 of `lost-result` here, and 3 of `unchecked-iteration-error` for the transactions above
+(three copies of one function). No finding goes away, and there is no new finding.
+
 ## Builds for 32-bit platforms
 
 `atomic-align-32` could never give a proof, because its defect needs a 32-bit platform. Now gotcha asks if such a build exists. After the
