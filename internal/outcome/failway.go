@@ -169,7 +169,7 @@ func movesInFile(call *ssa.CallCommon) bool {
 // already full, and the code does not show this. A failure of the target surely gives an error to the later call of Flush.
 func writesLittle(call *ssa.CallCommon) bool {
 	callee := call.StaticCallee()
-	if len(call.Args) == 0 || !engine.TypeIs(unboxed(call.Args[0]).Type(), "*bufio.Writer") {
+	if len(call.Args) < 2 || !engine.TypeIs(unboxed(call.Args[0]).Type(), "*bufio.Writer") {
 		return false
 	}
 	isLittle := func(v ssa.Value) bool {
@@ -183,7 +183,7 @@ func writesLittle(call *ssa.CallCommon) bool {
 	case engine.SSAFuncIs(callee, "(*bufio.Writer).WriteByte", "(*bufio.Writer).WriteRune"):
 		return true
 	case engine.SSAFuncIs(callee, "encoding/binary.Write"):
-		_, isSlice := unboxed(call.Args[2]).Type().Underlying().(*types.Slice)
+		_, isSlice := unboxed(call.Args[len(call.Args)-1]).Type().Underlying().(*types.Slice)
 		return !isSlice
 	case engine.SSAFuncIs(callee, "(*bufio.Writer).Write", "(*bufio.Writer).WriteString", "io.WriteString"):
 		return isLittle(call.Args[1])
