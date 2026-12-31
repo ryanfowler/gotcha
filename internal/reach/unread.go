@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,6 +33,7 @@ type Unread struct {
 	found     map[string]bool // the names. One that is not exported has its package before it, because only this package can use it
 	linked    map[string]bool // the names in files that can use a function without an import of its package
 	imports   map[string]bool // the packages of the files, and those that they import
+	exposing  map[string]bool // the names in files from which reflection can get a value; see exposes
 	tooMany   bool
 	filesRead int
 	entries   int
@@ -67,6 +69,15 @@ func (u *Unread) uses(p *Program, id string) bool {
 	return u.tooMany || u.linked[name] || !token.IsExported(name) || p.needsUnread(packageOfFunc(id))
 }
 
+// reflecting holds the packages of the standard library that call the methods of a value by name.
+var reflecting = []string{"html/template", "net/rpc", "reflect", "text/template"}
+
+// exposes is names for a file from which reflection can get a value: the file imports one of the packages in reflecting, or other modules can
+// import its package.
+func (u *Unread) exposes(id string) bool {
+	return u.names(id) && (u.tooMany || u.exposing[lastName(id)] || u.exposing[packageOfFunc(id)+"."+lastName(id)])
+}
+
 // lastName returns the name of the function or the type id without its package, its receiver, and its type arguments.
 func lastName(id string) string {
 	if !strings.HasPrefix(id, "(") {
@@ -76,7 +87,7 @@ func lastName(id string) string {
 }
 
 func (u *Unread) find() {
-	u.found, u.linked, u.imports = make(map[string]bool), make(map[string]bool), make(map[string]bool)
+	u.found, u.linked, u.imports, u.exposing = make(map[string]bool), make(map[string]bool), make(map[string]bool), make(map[string]bool)
 	maxFiles, maxEntries := u.MaxFiles, u.MaxEntries
 	if maxFiles <= 0 {
 		maxFiles = defaultMaxUnreadFiles
@@ -132,10 +143,14 @@ func (u *Unread) find() {
 		code := string(data)
 		pkg := packages[filepath.Dir(path)] // "" if no file of the package has a summary
 		u.imports[pkg] = true
+		inModule, _ := filepath.Rel(u.Root, path)
+		exposing := !slices.Contains(strings.Split(inModule, separator), "internal")
 		if file, _ := parser.ParseFile(token.NewFileSet(), path, data, parser.ImportsOnly); file != nil {
+			exposing = exposing && file.Name.Name != "main"
 			for _, spec := range file.Imports {
 				imported, _ := strconv.Unquote(spec.Path.Value)
 				u.imports[imported] = true
+				exposing = exposing || slices.Contains(reflecting, imported)
 			}
 		}
 		names := u.found
@@ -151,6 +166,9 @@ func (u *Unread) find() {
 				word = pkg + "." + word
 			}
 			names[word] = true
+			if exposing {
+				u.exposing[word] = true
+			}
 		}
 	}
 }

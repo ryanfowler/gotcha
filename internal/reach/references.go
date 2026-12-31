@@ -207,10 +207,11 @@ func (p *Program) WithoutTests(findings []claim.Finding) []claim.Finding {
 	})
 }
 
-// namedUnread reports whether a file that has no summary names the type, or the function with outside before it.
-func (p *Program) namedUnread(name string) bool {
+// exposedUnread reports whether a file that has no summary names the type, or the function with outside before it, and reflection can get a value
+// from the file.
+func (p *Program) exposedUnread(name string) bool {
 	id := strings.TrimPrefix(strings.TrimPrefix(name, ofType), outside)
-	return id != name && p.Unread.names(id)
+	return id != name && p.Unread.exposes(id)
 }
 
 // needsUnread reports whether a file that has no summary is in the package pkg, or imports it, also through other packages.
@@ -250,13 +251,14 @@ func (p *Program) lacksCall(f *claim.Finding) bool {
 
 // reflectionFinds reports whether code can find the method fn with reflection. Such code needs a value in an interface without methods, or in
 // one of a library, whose functions can convert it again. It then finds the methods of the value, of its parts, and of the results of its methods.
+// A file without a summary does not show if it converts a value, so its names count only if a value can come from it to reflection.
 func (p *Program) reflectionFinds(fn string) bool {
 	if p.reflected == nil {
 		ofLibrary := func(iface string) bool { return !p.pkgs[packageOf(iface)] }
 		p.reflected = make(map[string]bool)
 		work := slices.DeleteFunc(sorted(p.refs), func(name string) bool {
 			typ, isType := strings.CutPrefix(name, ofType) // Exposed has a generic type only with its arguments
-			return !(isType && (strings.Contains(typ, "[") || p.exposedTo(typ, ofLibrary)) || p.namedUnread(name))
+			return !(isType && (strings.Contains(typ, "[") || p.exposedTo(typ, false, ofLibrary)) || p.exposedUnread(name))
 		})
 		for len(work) > 0 {
 			name := work[len(work)-1]

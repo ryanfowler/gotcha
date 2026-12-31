@@ -2509,10 +2509,24 @@ Until 2026-12-31, all these findings stayed visible as `likely`. All 8 in the th
 reflection cannot find the method. Reflection needs a value of the type in an interface without methods, or in one of a library, whose functions can convert
 it again. The value can come there through interfaces of the program, as a part of a different value, or as the result of a method. The functions of
 `fmt`, `log`, `encoding/json`, and `encoding/xml` do not count, because the methods that they call are in interfaces of a library. A type or a constructor
-whose name is in a file that gotcha did not read counts as found. In these cases, the finding stays `likely`.
-This hides 2 of the 8. The 6 others are methods of one type. Services have a value of this type in a private field, and code converts the services. The
-recorded conversions also follow private fields, although reflection cannot call a method there. A file for a code generator, with a build tag, also
+whose name is in a file that gotcha did not read counted as found. In these cases, the finding stayed `likely`.
+This hid 2 of the 8. The 6 others are methods of one type. Services have a value of this type in a private field, and code converts the services. The
+recorded conversions also followed private fields, although reflection cannot call a method there. A file for a code generator, with a build tag, also
 names the constructor of the type.
+
+A new sample had 2 more such findings, in 2 projects, and both are wrong. There too, the value comes to a library only through private fields, or not at
+all, but a file that gotcha did not read has the name of a method or of a constructor that returns the type. Such a name can be common, as `Store` or
+`New`. Two changes hide one of these 2 findings, and the 6 others:
+
+- A conversion has a mark if only a private field leads to the value. It does not count for reflection.
+- A name in a file that gotcha did not read shows no conversion. It counts for reflection only in two cases. Other modules can import the package of the
+  file, because they can then get the value. This is important if the user selects only some packages. Or the file imports `reflect`, `text/template`,
+  `html/template`, or `net/rpc`. The name of the method itself still counts as a call.
+
+The other new finding stays: packages with errors that other modules can import have the name `New`.
+
+Known gap: an internal package or a command that gotcha did not read can give the value to one of these libraries through a different package. A finding
+in a method that only this library calls is then `unsupported`.
 
 ### Helpers of tests, and packages with errors
 
@@ -2536,7 +2550,7 @@ An exported name in a package with errors first counted for each package of the 
 tests use, and one of them was a wrong proof. Now the file must also be able to use the package, through an import or `//go:linkname`. Three limits:
 
 - A file can call a method through an interface without an import. The code that converts the value to the interface then names the method. The search for
-  methods without a call, and the search for reflection, still use the names in all files.
+  methods without a call still uses the names in all files. The search for reflection has its own condition; see above.
 - gotcha does not know the imports between the modules of a program. If there is more than one module, each name counts, as before.
 - In the projects with judged findings, 4 findings in 1 project go away, 2 of them proven. All are in code that only tests use. The ledger lost 1 wrong
   finding of an opt-in rule in tailscale.

@@ -89,7 +89,7 @@ type Summary struct {
 	// is the name of the variable after "var ", and the name of the field is "".
 	Fields map[string]map[string]string `json:"fields,omitempty"`
 	// Exposed holds, for each type, the interfaces to which the package converts a value of the type, or a value of which it is a part.
-	// The type can also be an interface. The conversions for functions that only read the value do not count.
+	// The type can also be an interface. The conversions for functions that only read the value do not count. See also inPrivate.
 	Exposed map[string][]string `json:"exposed,omitempty"`
 	// Initial holds the function of each call in the initial value of a package variable.
 	Initial []string `json:"initial,omitempty"`
