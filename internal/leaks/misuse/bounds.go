@@ -268,7 +268,7 @@ func leastLength(instr ssa.Instruction, list ssa.Value) (check *ssa.If, least in
 		check = excluded[least]
 		least++
 	}
-	if check == nil || unknown || !exact && isSubmatch(list) || listChanges(list, check, instr) || examinedElsewhere(instr, list, known) {
+	if check == nil || unknown || !exact && isMatch(list) || listChanges(list, check, instr) || examinedElsewhere(instr, list, known) {
 		return nil, 0
 	}
 	return check, least
@@ -289,15 +289,23 @@ func examinedElsewhere(instr ssa.Instruction, list ssa.Value, known map[*ssa.If]
 	})
 }
 
-// isSubmatch reports whether list is the result of a regular expression, of the standard library or of a similar
+// isMatch reports whether list is the result of a regular expression, of the standard library or of a similar
 // package. Its length is always the same if there is a match, so a check that it is not empty is sufficient.
-func isSubmatch(list ssa.Value) bool {
-	call, ok := list.(*ssa.Call)
-	if !ok {
-		return false
+// The list can also come from the first of some expressions that matches.
+func isMatch(list ssa.Value) bool {
+	results := []ssa.Value{list}
+	if phi, ok := list.(*ssa.Phi); ok {
+		results = phi.Edges
 	}
-	callee := call.Call.StaticCallee()
-	return callee != nil && strings.Contains(callee.Name(), "Submatch")
+	return !slices.ContainsFunc(results, func(result ssa.Value) bool {
+		call, ok := result.(*ssa.Call)
+		if !ok {
+			return !engine.IsNilConst(result)
+		}
+		callee := call.Call.StaticCallee()
+		return callee == nil || !strings.Contains(callee.Name(), "Submatch") &&
+			!engine.SSAFuncIs(callee, "(*regexp.Regexp).FindIndex", "(*regexp.Regexp).FindStringIndex")
+	})
 }
 
 // lengthCondition returns the comparison of the length of list with n that is true if cond has the given result.

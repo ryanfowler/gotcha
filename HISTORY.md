@@ -2770,6 +2770,11 @@ In the test on 150 new projects, 28 of 120 `likely` findings were wrong. 5 of th
   a read.
 - `spin-after-done`: `FailNow` ends the goroutine, also if an interface has the method.
 
+Later, `index-past-check` was wrong in 12 of 21 judged findings of new projects. 2 of them are about the result of a regular expression, and go away.
+The length of such a result is always the same if there is a match. gotcha knew this only for one call of a `Submatch` function. Now it also
+knows the result of `FindIndex` and `FindStringIndex`, and the result of the first of some expressions that matches. The other 10 stay, because each
+has its own cause: a check in a function literal, a length that other code fixes, or the format of external data.
+
 The other wrong findings stay, because the fact is not in the code that gotcha reads, or because the condition applies to one finding only:
 
 - `nil-result-use` was wrong in 8 of 12 cases. No condition separates the 7 other ones from the 4 real ones. In 5 cases, a rule of the data
