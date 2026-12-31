@@ -3095,10 +3095,15 @@ section is in gotcha.
   it has 10 hits, and no loop is really endless. In 3, the code examined the same byte before, but read it again. In 2, a different counter ends
   the loop. In 4, the function gives 0 only in a state that the loop excludes. 1 is a real bug, but a different one: `b[2:n]` panics for a small `n`
   before the loop can repeat. The published vulnerability that gave the idea (vitess) is also not found, because the call goes through an interface.
-- Two ideas for the lock and race rules. The judged findings of 200 new projects and of the earlier tests gave them.
+- Three ideas for the lock and race rules. The judged findings of 200 new projects and of the earlier tests gave them.
   - The calls through interfaces of the program, to find that only the main goroutine uses an object (`Program.disjoint`). The project that gave the idea has
     10 packages that do not load, so its 2 wrong findings stay. A safe version also needs the methods that the interfaces of libraries declare.
   - No support if the reason for the missing proof is that the known runs cannot be at the same time. 2 real and 2 wrong findings have this reason.
+  - More order for the support of a finding whose use is in a goroutine (33 lines). A change gave no support if it waits before, because the wait can be for
+    the end of the goroutine. The function that starts the goroutine through other functions counted as its starter. In 98 projects, 3 wrong
+    findings go away, and also 1 real one. The real one has the same form as a wrong one: a function changes a field, and then calls the function that
+    starts the goroutine. In the real one, a client can call it again while the goroutine runs. In the wrong one, a different field prevents this. The
+    wait alone removes 2 wrong findings of one project, which is too few.
 
 ## Numbers from outside and checks of addresses
 
