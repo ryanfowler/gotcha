@@ -12,8 +12,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 
 	"golang.org/x/tools/go/packages"
 
@@ -49,19 +47,24 @@ func decide32(ctx context.Context, dir, tags string, jobs int, analyzed []*packa
 	wrong := make([]bool, len(findings)) // no platform until now has the defect
 	for i, platform := range platforms32() {
 		open := make(map[string][]int) // package -> its findings without an answer
+		wantTypes := make(map[string]bool)
 		for j, f := range findings {
 			if slices.Contains(f.Assumptions, report.Assumes32Bit) && f.Confidence != report.ConfidenceUnsupported {
 				if _, known := commands[f.Package]; !known {
 					commands[f.Package] = commandsOf(f.Package, analyzed)
 				}
 				open[f.Package] = append(open[f.Package], j)
+				wantTypes[f.Package] = true
+				if f.Field != nil && f.Field.Package != "" {
+					wantTypes[f.Field.Package] = true
+				}
 			}
 		}
 		if len(open) == 0 {
 			break
 		}
 		progress.Stage("checking " + platform + " build")
-		builds := buildsFor(ctx, platform, dir, tags, jobs, commands, slices.Sorted(maps.Keys(open)))
+		builds := buildsFor(ctx, platform, dir, tags, jobs, commands, slices.Sorted(maps.Keys(open)), wantTypes)
 		for path, indexes := range open {
 			for _, j := range indexes {
 				f := &findings[j]
@@ -155,7 +158,7 @@ func (b platformBuild) offsetOf(field *report.StructField) (offset int64, known 
 
 // buildsFor returns the builds of the packages for a platform such as "linux/386". A package has a build only if one of its commands also
 // compiles, or if it has none.
-func buildsFor(ctx context.Context, platform, dir, tags string, jobs int, commands map[string][]string, paths []string) map[string]platformBuild {
+func buildsFor(ctx context.Context, platform, dir, tags string, jobs int, commands map[string][]string, paths []string, wantTypes map[string]bool) map[string]platformBuild {
 	builds := make(map[string]platformBuild)
 	all := slices.Clone(paths)
 	for _, path := range paths {
@@ -176,16 +179,8 @@ func buildsFor(ctx context.Context, platform, dir, tags string, jobs int, comman
 	if err != nil {
 		return builds
 	}
-	wantTypes := make(map[string]bool, len(paths))
-	for _, path := range paths {
-		wantTypes[path] = true
-	}
 	sizes := types.SizesFor("gc", arch)
-	checked := checkPlatformPkgs(ctx, pkgs, stdRoot, sizes, max(1, jobs), wantTypes)
-	for _, pkg := range pkgs {
-		b := checked[pkg]
-		builds[pkg.PkgPath] = platformBuild{b.result, pkg.GoFiles, b.tpkg, sizes}
-	}
+	checkPlatformPkgs(ctx, pkgs, stdRoot, sizes, max(1, jobs), wantTypes, builds)
 	for _, path := range paths {
 		best := never
 		for _, command := range commands[path] {
@@ -199,118 +194,81 @@ func buildsFor(ctx context.Context, platform, dir, tags string, jobs int, comman
 	return builds
 }
 
-type checkedBuild struct {
+type platformEntry struct {
+	done   chan struct{}
 	tpkg   *types.Package
 	result buildable
 }
 
 // checkPlatformPkgs checks roots and all their imports in bottom-up order with at most
 // jobs packages at the same time. It frees each syntax tree right after its type check.
-func checkPlatformPkgs(ctx context.Context, roots []*packages.Package, stdRoot string, sizes types.Sizes, jobs int, wantTypes map[string]bool) map[*packages.Package]checkedBuild {
-	type node struct {
-		pkg     *packages.Package
-		deps    []*node
-		rdeps   []*node
-		remDeps atomic.Int32
-		checked checkedBuild
-	}
-	nodes := make(map[*packages.Package]*node)
-	onStack := make(map[*packages.Package]bool)
-	var all []*node
-	var add func(p *packages.Package) *node
-	add = func(p *packages.Package) *node {
-		if n, ok := nodes[p]; ok {
-			return n
+func checkPlatformPkgs(ctx context.Context, roots []*packages.Package, stdRoot string, sizes types.Sizes, jobs int, wantTypes map[string]bool, builds map[string]platformBuild) {
+	entries := make(map[*packages.Package]*platformEntry)
+	sem := make(chan struct{}, jobs)
+	var start func(p *packages.Package) *platformEntry
+	start = func(p *packages.Package) *platformEntry {
+		if e, ok := entries[p]; ok {
+			return e
 		}
-		n := &node{pkg: p}
-		nodes[p] = n
+		e := &platformEntry{done: make(chan struct{})}
+		entries[p] = e
 		if p.PkgPath == "unsafe" {
-			n.checked = checkedBuild{tpkg: types.Unsafe, result: compiles}
-			return n
+			e.tpkg, e.result = types.Unsafe, compiles
+			close(e.done)
+			return e
 		}
-		all = append(all, n)
-		onStack[p] = true
-		seen := make(map[*packages.Package]bool, len(p.Imports))
+		deps := make(map[*packages.Package]*platformEntry, len(p.Imports))
 		for _, imp := range p.Imports {
-			if imp != nil && imp.PkgPath != "unsafe" && !seen[imp] && !onStack[imp] {
-				seen[imp] = true
-				dn := add(imp)
-				n.deps = append(n.deps, dn)
-				dn.rdeps = append(dn.rdeps, n)
+			if imp != nil && imp.PkgPath != "unsafe" {
+				deps[imp] = start(imp)
 			}
 		}
-		delete(onStack, p)
-		n.remDeps.Store(int32(len(n.deps)))
-		return n
-	}
-	for _, p := range roots {
-		add(p)
-	}
-	if len(all) == 0 {
-		return nil
-	}
-	ready := make(chan *node, len(all))
-	for _, n := range all {
-		if len(n.deps) == 0 {
-			ready <- n
-		}
-	}
-	var remaining atomic.Int64
-	remaining.Store(int64(len(all)))
-	var wg sync.WaitGroup
-	for range min(jobs, len(all)) {
-		wg.Go(func() {
-			for n := range ready {
-				n.checked = checkPlatformOne(ctx, n.pkg, stdRoot, sizes, wantTypes[n.pkg.PkgPath], func(imp *packages.Package) checkedBuild {
-					return nodes[imp].checked
-				})
-				for _, rdep := range n.rdeps {
-					if rdep.remDeps.Add(-1) == 0 {
-						ready <- rdep
-					}
-				}
-				if remaining.Add(-1) == 0 {
-					close(ready)
-				}
+		go func() {
+			defer close(e.done)
+			for _, d := range deps {
+				<-d.done
 			}
-		})
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			e.tpkg, e.result = checkPlatformOne(ctx, p, stdRoot, sizes, wantTypes[p.PkgPath], deps)
+		}()
+		return e
 	}
-	wg.Wait()
-	out := make(map[*packages.Package]checkedBuild, len(roots))
 	for _, p := range roots {
-		out[p] = nodes[p].checked
+		start(p)
 	}
-	return out
+	for _, p := range roots {
+		e := entries[p]
+		<-e.done
+		builds[p.PkgPath] = platformBuild{e.result, p.GoFiles, e.tpkg, sizes}
+	}
 }
 
 // checkPlatformOne type-checks one package for a 32-bit platform. Packages of the
 // standard library compile for all platforms and do not check their function bodies.
-func checkPlatformOne(ctx context.Context, pkg *packages.Package, stdRoot string, sizes types.Sizes, keepFull bool, depOf func(*packages.Package) checkedBuild) checkedBuild {
+func checkPlatformOne(ctx context.Context, pkg *packages.Package, stdRoot string, sizes types.Sizes, keepFull bool, deps map[*packages.Package]*platformEntry) (*types.Package, buildable) {
 	if ctx.Err() != nil {
-		return checkedBuild{result: uncertain}
+		return nil, uncertain
 	}
 	std := inStdlib(pkg, stdRoot)
-	if len(pkg.Errors) > 0 {
-		return checkedBuild{result: uncertain}
-	}
 	result := compiles
-	for _, imp := range pkg.Imports {
-		if imp == nil || imp.PkgPath == "unsafe" {
-			continue
-		}
-		if !std {
-			result = min(result, depOf(imp).result)
+	if !std || len(pkg.Errors) > 0 {
+		for _, d := range deps {
+			result = min(result, d.result)
 		}
 	}
 	if result != compiles {
-		return checkedBuild{result: result}
+		return nil, result
+	}
+	if len(pkg.Errors) > 0 {
+		return nil, uncertain
 	}
 	fset := token.NewFileSet()
 	files := make([]*ast.File, len(pkg.CompiledGoFiles))
 	for i, name := range pkg.CompiledGoFiles {
 		f, err := parser.ParseFile(fset, name, nil, parser.SkipObjectResolution)
 		if err != nil {
-			return checkedBuild{result: uncertain}
+			return nil, uncertain
 		}
 		files[i] = f
 	}
@@ -319,10 +277,8 @@ func checkPlatformOne(ctx context.Context, pkg *packages.Package, stdRoot string
 			if path == "unsafe" {
 				return types.Unsafe, nil
 			}
-			if imp := pkg.Imports[path]; imp != nil {
-				if tpkg := depOf(imp).tpkg; tpkg != nil {
-					return tpkg, nil
-				}
+			if imp := pkg.Imports[path]; imp != nil && deps[imp] != nil && deps[imp].tpkg != nil {
+				return deps[imp].tpkg, nil
 			}
 			return nil, fmt.Errorf("no types for %q", path)
 		}),
@@ -334,18 +290,18 @@ func checkPlatformOne(ctx context.Context, pkg *packages.Package, stdRoot string
 	}
 	tpkg, err := conf.Check(pkg.PkgPath, fset, files, nil)
 	if err != nil {
-		res := never
 		if std {
-			res = compiles
-		} else if slices.ContainsFunc(pkg.IgnoredFiles, importsC) {
-			res = uncertain
+			return tpkg, compiles
 		}
-		return checkedBuild{tpkg: tpkg, result: res}
+		if slices.ContainsFunc(pkg.IgnoredFiles, importsC) {
+			return tpkg, uncertain
+		}
+		return tpkg, never
 	}
 	if !keepFull {
 		tpkg = compactPackage(tpkg)
 	}
-	return checkedBuild{tpkg: tpkg, result: compiles}
+	return tpkg, compiles
 }
 
 // inStdlib reports whether pkg is a package of the standard library under stdRoot.
