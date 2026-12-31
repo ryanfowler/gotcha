@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -90,6 +91,24 @@ func TestHelperOfBroken(t *testing.T) {
 		"b/main.go":  "package main\n\nfunc main() {}\n",
 	}
 	if got, want := nilMapWrites(t, files, true), []string{"Bug"}; !slices.Equal(got, want) {
+		t.Errorf("findings in %v, want %v", got, want)
+	}
+}
+
+// TestUncalledWithOtherNames tests that the names in a package with errors count only for the packages that it can use.
+func TestUncalledWithOtherNames(t *testing.T) {
+	t.Parallel()
+	const method = "type T struct{}\n\nfunc (T) Run() { bug%s() }\n\nfunc bug%[1]s() " + nilMapBug
+	files := map[string]string{
+		"internal/other/other.go":   fmt.Sprintf("package other\n\n"+method, "Other"),
+		"internal/used/used.go":     fmt.Sprintf("package used\n\n"+method, "Used"),
+		"internal/hidden/hidden.go": "package hidden\n\nimport \"example.com/demo/internal/used\"\n\nvar V used.T\n",
+		"internal/linked/linked.go": "package linked\n\nfunc Linked() " + nilMapBug,
+		"broken/broken.go":          "package broken\n\nimport \"example.com/demo/internal/hidden\"\n\nfunc Start() { hidden.V.Run(); undefined() }\n",
+		"broken/link.go":            "package broken\n\nimport _ \"unsafe\"\n\n//go:linkname linked example.com/demo/internal/linked.Linked\nfunc linked()\n",
+		"main.go":                   "package main\n\nimport _ \"example.com/demo/internal/other\"\n\nfunc main() {}\n",
+	}
+	if got, want := nilMapWrites(t, files, true), []string{"Linked", "bugUsed"}; !slices.Equal(got, want) {
 		t.Errorf("findings in %v, want %v", got, want)
 	}
 }

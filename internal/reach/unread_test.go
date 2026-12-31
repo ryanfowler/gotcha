@@ -23,7 +23,7 @@ func TestUnreadCasesAndLimits(t *testing.T) {
 
 	pubFile := write("pub/pub.go", "package pub\nfunc Exported() {}\n")
 	usedFile := write("internal/used/used.go", "package used\nfunc Used() {}\n")
-	write("caller/caller.go", "package caller\nfunc Call() { Used() }\n")
+	write("caller/caller.go", "package caller\nimport \"example.com/m/internal/used\"\nfunc Call() { used.Used() }\n")
 	deadFile := write("internal/dead/dead.go", "package dead\nfunc Dead1() {}\nfunc Dead2() {}\n")
 	for i := range 10 {
 		write(fmt.Sprintf("extra/f%02d.go", i), fmt.Sprintf("package extra\nfunc F%d() {}\n", i))
