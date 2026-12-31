@@ -2446,9 +2446,9 @@ Four more needed a small fact (#642): a method that no code can call (see below)
 `Wait` of a command, which closes its pipes.
 
 In the 120 projects, each of the two changes removes 5 findings. 9 of these 10 had a verdict, and all 9 are wrong. The tenth is the same method for a
-different database. No finding is new or has a different level. 12 findings name a different return statement, because a finding now prefers the
-return that needs the failure itself. The instructions change by +0.1 % and +0.3 %. In 148 more projects, no finding goes away. The rate of the test with
-the changes would be too good, because the test showed their causes.
+different database. The instructions change by +0.1 % and +0.3 %. In 267 more projects, no finding goes away. In all 387 projects, no finding is new or
+has a different level. 17 findings name a different return statement, because a finding now prefers the return that needs the failure itself. All 17 are
+possible. The rate of the test with the changes would be too good, because the test showed their causes.
 
 ## Functions that no code calls
 
