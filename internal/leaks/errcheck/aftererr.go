@@ -73,7 +73,7 @@ func checkUseAfterError(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, wh
 			continue
 		}
 		use := usesNil(step, &a, what)
-		if !use.pos.IsValid() {
+		if !use.pos.IsValid() || use.deferred && !c.Outcomes().RunsDeferred(use.instr, blocked) {
 			continue
 		}
 		consequence := "this code then panics"

@@ -426,6 +426,8 @@ func (u *UnlimitedReads) Add(read UnlimitedRead) {
 type MayStop struct {
 	Only   []StopCondition
 	Always bool // no run returns, if a method such as Fatal of an interface does what its name tells
+	// Unwinds is true if a run can panic or end the goroutine. The deferred calls of the callers then run, but not if the process exits.
+	Unwinds bool
 }
 
 func (*MayStop) AFact() {}
