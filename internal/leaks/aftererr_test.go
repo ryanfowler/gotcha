@@ -1,6 +1,7 @@
 package leaks_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -828,6 +829,7 @@ type file struct{ data []byte }
 func (f *file) Close() { f.data = nil }
 
 func open(name string) (*file, error) {
+	log.Println(name)
 	data, err := os.ReadFile(name)
 	if err != nil {
 		return nil, err
@@ -840,32 +842,9 @@ func exitAfter(call func()) {
 	os.Exit(1)
 }
 
-func stop() { exitAfter(func() { panic("boom") }) }
+func stop() { exitAfter(callback) }
 `
-	calls := map[string]string{
-		"BadOther":  `end.ExitAfter(func() { panic("boom") })`,
-		"BadSame":   `exitAfter(func() { panic("boom") })`,
-		"BadHelper": `stop()`,
-		"GoodOther": `end.ExitAfter(func() { log.Println("end") })`,
-		"GoodSame":  `exitAfter(func() { log.Println("end") })`,
-	}
-	after, early := start, start
-	for name, call := range calls {
-		want := ""
-		if strings.HasPrefix(name, "Bad") {
-			want = ` // want "from open is nil"`
-		}
-		after += "\nfunc " + name + `(name string) {
-	f, err := open(name)
-	if err != nil {
-		log.Println(err)
-	}
-	defer f.Close()` + want + "\n\t" + call + "\n}\n"
-		early += "\nfunc " + name + `(name string) {
-	f, err := open(name)
-	defer f.Close()` + want + "\n\tif err != nil {\n\t\t" + call + "\n\t}\n}\n"
-	}
-	const end = `package end
+	const other = `package end
 
 import "os"
 
@@ -874,8 +853,35 @@ func ExitAfter(call func()) {
 	os.Exit(1)
 }
 `
-	runFiles(t, report.RuleUseAfterError, map[string]string{"example.com/end/end.go": end, "p/p.go": after}, "p")
-	runFiles(t, report.RuleEarlyUse, map[string]string{"example.com/end/end.go": end, "p/p.go": early}, "p")
+	// A function of the package that runs a callback can run each one that the package gives it, so each callback has its own package.
+	for callback, want := range map[string]string{`panic("boom")`: ` // want "from open is nil"`, `log.Println("end")`: ""} {
+		var after, early strings.Builder
+		for i, call := range []string{"end.ExitAfter(callback)", "exitAfter(callback)", "stop()"} {
+			fmt.Fprintf(&after, `
+func Use%d(name string) {
+	f, err := open(name)
+	if err != nil {
+		log.Println(err)
+	}
+	defer f.Close()%s
+	%s
+}
+`, i, want, call)
+			fmt.Fprintf(&early, `
+func Use%d(name string) {
+	f, err := open(name)
+	defer f.Close()%s
+	if err != nil {
+		%s
+	}
+}
+`, i, want, call)
+		}
+		for rule, uses := range map[string]string{report.RuleUseAfterError: after.String(), report.RuleEarlyUse: early.String()} {
+			src := strings.ReplaceAll(start+uses, "(callback)", "(func() { "+callback+" })")
+			runFiles(t, rule, map[string]string{"example.com/end/end.go": other, "p/p.go": src}, "p")
+		}
+	}
 }
 
 // TestUseAfterErrorWithValue checks that a use is correct after an error with which the function also gives its value.
