@@ -111,6 +111,46 @@ func BadMatch(s string) string {
 	return m[2] // want "at least 2, so the index 2 can be out of range"
 }
 
+var versionOrName = regexp.MustCompile("(a)|(b)")
+
+func GoodFirstMatch(s string) string {
+	m := version.FindStringSubmatch(s)
+	if len(m) == 0 {
+		m = versionOrName.FindStringSubmatch(s)
+	}
+	if len(m) > 0 {
+		return m[2]
+	}
+	return ""
+}
+
+func BadMatchOrOther(s string, m []string) string {
+	if s != "" {
+		m = version.FindStringSubmatch(s)
+	}
+	if len(m) == 0 {
+		return ""
+	}
+	return m[2] // want "at least 1, so the index 2 can be out of range"
+}
+
+func GoodMatchIndex(s string) string {
+	at := version.FindStringIndex(s)
+	if len(at) > 0 {
+		return s[at[1]:]
+	}
+	return ""
+}
+
+// BadMatches can find only one match.
+func BadMatches(s string) string {
+	all := version.FindAllString(s, -1)
+	if len(all) > 0 {
+		return all[1] // want "at least 1, so the index 1 can be out of range"
+	}
+	return ""
+}
+
 func GoodPairs(list []string, use func(a, b string)) {
 	for len(list) > 0 {
 		use(list[0], list[1])
