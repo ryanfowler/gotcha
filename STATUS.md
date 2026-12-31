@@ -10,14 +10,14 @@ rule is 10% wrong findings on new projects.
 - **In a usual new project, about 5% to 15% of the default findings are wrong.** This is an estimate.
   In the last test, on 120 projects that no earlier version had seen, 2.4% were wrong. One project
   has 40% of these findings. If each project counts with at most 5 findings for each rule, 7.5% are
-  wrong. The test before it had 21.7%. See
+  wrong. The test of 2026-12-29 had 21.7%. See
   [Default findings on new projects](#default-findings-on-new-projects).
 - In the reviewed projects, 7 of 307 default findings (2%) are in correct code. These
   projects were used to correct gotcha. Thus this figure shows only that known errors do
   not come back. It says nothing about new code.
 - **A `proven` finding is reliable:** 2 of 145 (1.4%) are wrong on these 120 projects. Of the `likely`
-  findings, 8% are wrong there, and 28% in the test before it. They stay visible by default for now, by a
-  decision of the user.
+  findings, 8% are wrong there, and 28% in the test of 2026-12-29. They stay visible by default for now,
+  by a decision of the user.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
 - The table of rules in [docs/rules.md](docs/rules.md) shows which rules run by default. A default
