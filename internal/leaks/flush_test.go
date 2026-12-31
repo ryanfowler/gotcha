@@ -540,6 +540,16 @@ func BadLateClose() ([]byte, error) {
 	return data, w.Close()
 }
 
+// GoodUnused does not use the data that it reads before Close.
+func GoodUnused(send func(*bytes.Buffer)) {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	w.WriteField("name", "value")
+	buf.Bytes()
+	w.Close()
+	send(&buf)
+}
+
 // BadNextRound reads the buffer before Flush in each iteration.
 func BadNextRound(lines []string, send func(string)) {
 	var buf bytes.Buffer
