@@ -563,12 +563,14 @@ func (p *Program) oneObject(typ string) bool {
 // copies reports whether the program can possibly make objects of a type with package reflect. The code for this needs a value of
 // the type in an empty interface. The value can come there through other interfaces.
 func (p *Program) copies(typ string) bool {
-	if !p.reflects {
-		return false
-	}
+	return p.reflects && p.exposedTo(typ, func(iface string) bool { return iface == "any" || iface == "interface{}" })
+}
+
+// exposedTo reports whether a value of the type typ can come to an interface for which wanted is true, also through other interfaces.
+func (p *Program) exposedTo(typ string, wanted func(iface string) bool) bool {
 	seen, work := map[string]bool{typ: true}, []string{typ}
 	for i := 0; i < len(work); i++ {
-		if work[i] == "any" || work[i] == "interface{}" {
+		if wanted(work[i]) {
 			return true
 		}
 		for _, iface := range p.exposed[work[i]] {

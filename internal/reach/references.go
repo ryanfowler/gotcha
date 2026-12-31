@@ -203,12 +203,19 @@ func (p *Program) lacksCall(f *claim.Finding) bool {
 	if !f.OwnMethod || !p.complete || p.refs[outside+fn] == nil || p.uncalled(fn) || p.public[fn] {
 		return false
 	}
-	for _, refs := range p.refs {
-		if slices.Contains(refs, anyMethod+fn[strings.LastIndex(fn, ".")+1:]) {
+	for from, refs := range p.refs {
+		if slices.Contains(refs, anyMethod+fn[strings.LastIndex(fn, ".")+1:]) || from != outside+fn && slices.Contains(refs, fn) {
 			return false
 		}
 	}
 	return !p.Unread.names(fn)
+}
+
+// reflectionFinds reports whether code can find the method fn with reflection. Such code needs the value in an interface that has no
+// methods, or in one of a library: the functions of the library can convert it again. The interfaces of the program show their conversions.
+func (p *Program) reflectionFinds(fn string) bool {
+	typ, _, _ := strings.Cut(strings.TrimLeft(declared(fn), "(*"), ").")
+	return strings.Contains(typ, "[") || p.exposedTo(typ, func(iface string) bool { return !p.pkgs[packageOf(iface)] })
 }
 
 // MarkOwnMethods sets OwnMethod of the findings of the package pkg, which is in the module with the path module.

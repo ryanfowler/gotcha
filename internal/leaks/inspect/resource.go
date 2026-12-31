@@ -289,6 +289,9 @@ func (c *Checker) InspectResource(fn *ssa.Function, a *Acquisition, r *Resource)
 	if a.Value != nil {
 		uses.visit(a.Value, true)
 	}
+	if call := &a.Call.Call; r == OpenReader && call.IsInvoke() && (call.Method.Name() == "StdoutPipe" || call.Method.Name() == "StderrPipe") {
+		a.addWaits(call.Value)
+	}
 	if r != statement && r != brokerChannel {
 		return
 	}
@@ -296,6 +299,16 @@ func (c *Checker) InspectResource(fn *ssa.Function, a *Acquisition, r *Resource)
 		a.inspectPooled(fn, maker)
 	} else {
 		a.addCloses(maker)
+	}
+}
+
+// addWaits adds each call of Wait of cmd, the command that made the pipe a. The interface of cmd has the methods of an exec.Cmd, and its
+// method Wait closes the pipes of the command.
+func (a *Acquisition) addWaits(cmd ssa.Value) {
+	for _, ref := range *cmd.Referrers() {
+		if wait, ok := ref.(ssa.CallInstruction); ok && wait.Common().IsInvoke() && wait.Common().Value == cmd && wait.Common().Method.Name() == "Wait" {
+			a.AddRelease(wait, nil)
+		}
 	}
 }
 

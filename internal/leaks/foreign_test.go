@@ -500,6 +500,12 @@ type Store interface {
 }
 
 func Logs(name string) (io.ReadCloser, error) { return nil, nil }
+
+// Cmd has methods of an exec.Cmd.
+type Cmd interface {
+	StdoutPipe() (io.ReadCloser, error)
+	Wait() error
+}
 `,
 		"example.com/codec/zstd/zstd.go": `package zstd
 
@@ -552,6 +558,36 @@ func GoodObject(s store.Store, key string) ([]byte, error) {
 	}
 	defer r.Close()
 	return io.ReadAll(r)
+}
+
+// Wait closes the pipe.
+func GoodWait(cmd store.Cmd) ([]byte, error) {
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	defer cmd.Wait()
+	return io.ReadAll(out)
+}
+
+func BadNoWait(cmd, other store.Cmd) ([]byte, error) {
+	out, err := cmd.StdoutPipe() // want "the reader from StdoutPipe is not closed"
+	if err != nil {
+		return nil, err
+	}
+	defer other.Wait()
+	return io.ReadAll(out)
+}
+
+func BadEarlyReturn(cmd store.Cmd) error {
+	out, err := cmd.StdoutPipe() // want "the reader from StdoutPipe is not closed if the function returns at p.go:65"
+	if err != nil {
+		return err
+	}
+	if _, err := io.ReadAll(out); err != nil {
+		return err
+	}
+	return cmd.Wait()
 }
 
 func GoodDiscarded(name string) error {

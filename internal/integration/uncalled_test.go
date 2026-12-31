@@ -322,14 +322,17 @@ func TestUncalledLayout(t *testing.T) {
 }
 
 // methodProgram has the same defect in many methods, whose text is BUG. A name with "Alone" at its end is for a method that code can call
-// only with reflection: its type becomes an interface value, and no code uses the name.
+// only with reflection: its type becomes an interface value, and no code uses the name. A name with "Dead" at its end is for a method that also
+// reflection cannot find.
 var methodProgram = map[string]string{
 	"internal/lib/lib.go": `package lib
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"os"
+	"text/template"
 )
 
 // Store declares a method that no code calls.
@@ -395,7 +398,48 @@ func (*List[T]) InListAlone() { BUG }
 func Use(s Store) {
 	s.Get()
 	fmt.Println(s)
+	template.Must(template.New("").Parse("{{.NotDeclaredAlone}}")).Execute(os.Stdout, s)
 }
+
+// Plain is an interface whose values do not come to other interfaces. The functions of package fmt only read a value.
+type Plain interface {
+	Name() string
+	DeclaredDead()
+}
+
+type File struct{}
+
+func (*File) Name() string { BUG; return "" }
+
+func (*File) DeclaredDead() { BUG }
+
+func (*File) NotDeclaredDead() { BUG }
+
+func (*File) LiteralDead() { go func() { BUG }() }
+
+func Show(p Plain) { fmt.Println(p.Name(), p) }
+
+// Holder has a field that comes to a template.
+type Holder struct{ Part Part }
+
+type Part interface{ Size() int }
+
+type Piece struct{}
+
+func (Piece) Size() int { return 1 }
+
+func (Piece) InHolderAlone() { BUG }
+
+func Execute(h Holder) { h.Part.Size(); template.New("").Execute(os.Stdout, h) }
+
+// Closer comes to an interface of a library.
+type Closer struct{}
+
+func (Closer) Close() error { return nil }
+
+func (Closer) CloserAlone() { BUG }
+
+func Close(c io.Closer) { c.Close() }
 `,
 	"internal/lib/lib_test.go":  "package lib\n\nimport \"testing\"\n\nfunc Test(t *testing.T) { new(DB).TestedAlone() }\n",
 	"internal/other/windows.go": "//go:build windows\n\npackage other\n\nimport \"example.com/demo/internal/lib\"\n\nfunc init() { new(lib.DB).OtherSystem() }\n",
@@ -427,11 +471,15 @@ func main() {
 	list := new(lib.List[int])
 	lib.Use(list)
 	list.InList()
+	lib.Show(new(lib.File))
+	lib.Execute(lib.Holder{Part: lib.Piece{}})
+	lib.Close(lib.Closer{})
 }
 `,
 }
 
-// TestMethodWithoutCall tests that a defect has no proof if only reflection can call its method. The finding stays.
+// TestMethodWithoutCall tests that a defect has no proof if only reflection can call its method. The finding stays, but not in a usual report
+// if no code can call the method.
 func TestMethodWithoutCall(t *testing.T) {
 	t.Parallel()
 	files, bugs := make(map[string]string), 0
@@ -442,13 +490,18 @@ func TestMethodWithoutCall(t *testing.T) {
 	dir := clitest.WriteModule(t, files)
 	for _, args := range [][]string{{"./..."}, {"--include-tests", "./..."}} {
 		found := 0
-		for _, f := range clitest.JSONReportIn(t, dir, append([]string{"--enable=all"}, args...)...).Findings {
+		for _, f := range clitest.JSONReportIn(t, dir, append([]string{"--enable=all", "--confidence=unsupported"}, args...)...).Findings {
 			if f.Rule != report.RuleResourceLeak {
 				continue
 			}
 			found++
 			method, _, _ := strings.Cut(f.Symbol, "$")
 			alone := strings.HasSuffix(method, "Alone") && !(len(args) > 1 && strings.HasSuffix(method, "TestedAlone"))
+			if dead := strings.HasSuffix(method, "Dead"); dead != (f.Confidence == report.ConfidenceUnsupported) {
+				t.Errorf("%v: %s: %s is %s", args, f.File, f.Symbol, f.Confidence)
+			} else if dead {
+				continue
+			}
 			if got := slices.Contains(f.Assumptions, "Some code calls this method; gotcha found no call."); got != alone || (f.Confidence == report.ConfidenceProven) == alone {
 				t.Errorf("%v: %s: %s is %s with %q", args, f.File, f.Symbol, f.Confidence, f.Assumptions)
 			}

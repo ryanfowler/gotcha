@@ -1046,6 +1046,50 @@ type Embedded struct{}
 `)
 }
 
+func TestTagOfNamedElement(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleIgnoredTagOption, `package p
+
+import "encoding/xml"
+
+type Element struct {
+	XMLName xml.Name
+	Text    string `+"`xml:\",chardata\"`"+`
+}
+
+func New(name string) *Element { return &Element{XMLName: xml.Name{Local: name}} }
+
+type Good struct {
+	Elements []*Element `+"`xml:\"omitempty\"`"+`
+	Last     Element    `+"`xml:\"omitempty\"`"+`
+}
+
+type BadJSON struct {
+	Elements []*Element `+"`json:\"omitempty\"`"+` // want "is the name of the field"
+}
+
+type BadText struct {
+	Names []string `+"`xml:\"omitempty\"`"+` // want "is the name of the field"
+}
+
+// No code gives a value to XMLName.
+type unnamed struct { XMLName xml.Name }
+
+type BadUnnamed struct {
+	Elements []unnamed `+"`xml:\"omitempty\"`"+` // want "is the name of the field"
+}
+
+// The two names are different, so each call of the encoder fails.
+type fixed struct { XMLName xml.Name `+"`xml:\"fixed\"`"+` }
+
+func name(f fixed) string { return f.XMLName.Local }
+
+type BadFixed struct {
+	Elements []fixed `+"`xml:\"omitempty\"`"+` // want "is the name of the field"
+}
+`)
+}
+
 func TestErrorAsJSON(t *testing.T) {
 	t.Parallel()
 	runFiles(t, report.RuleErrorAsJSON, map[string]string{

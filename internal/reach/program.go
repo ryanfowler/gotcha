@@ -905,7 +905,11 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 		if f := &findings[i]; p.uncalled(f.Func) {
 			f.LacksSupport("Code calls the function, although gotcha finds no call.")
 		} else if p.lacksCall(f) {
-			f.Assume("Some code calls this method; gotcha found no call.")
+			if p.reflectionFinds(f.Func) {
+				f.Assume("Some code calls this method; gotcha found no call.")
+			} else {
+				f.LacksSupport("Code calls the method, although gotcha finds no call, and no code that can find the method with reflection.")
+			}
 		}
 	}
 	repeats := func(f claim.Finding) bool { return f.Repeats == "" || p.runsAgain(f.Repeats) }
