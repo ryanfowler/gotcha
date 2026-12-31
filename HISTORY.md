@@ -2761,6 +2761,9 @@ the variable existed, but this rule did not use it. `use-after-error` and `use-b
 - `use-before-error-check` asked this too, so it now also finds the use if the code panics because of the error.
 - A method such as `Fatal` of an interface is no sure end of the process, because `testing.TB` ends only the goroutine.
 
+In a scan of 90 real repositories, only the wrong proof above goes away, and there is no new finding. The benchmark has one new finding, in bbolt:
+`freepages` panics because of the error, and then the deferred `Rollback` of the nil transaction panics too.
+
 ## The rows of a pgx transaction
 
 A test on 150 new projects showed a wrong proof of `unchecked-iteration-error`. The rows came from a transaction of pgx, and the function
