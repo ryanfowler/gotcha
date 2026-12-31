@@ -1,20 +1,23 @@
 # Status and next tasks
 
-Date: 2026-12-29.
+Date: 2026-12-31.
 
 The current goal is to report less correct code on new projects. The limit for a default
 rule is 10% wrong findings on new projects.
 
 ## Summary
 
-- **On new projects, about 1 of 5 default findings is wrong** (21.7%, 95% interval 14% to
-  31%). This is the result for 150 projects that no earlier version had seen. See
+- **In a usual new project, about 5% to 15% of the default findings are wrong.** This is an estimate.
+  In the last test, on 120 projects that no earlier version had seen, 2.4% were wrong. One project
+  has 40% of these findings. If each project counts with at most 5 findings for each rule, 7.5% are
+  wrong. The test of 2026-12-29 had 21.7%. See
   [Default findings on new projects](#default-findings-on-new-projects).
 - In the reviewed projects, 7 of 307 default findings (2%) are in correct code. These
   projects were used to correct gotcha. Thus this figure shows only that known errors do
   not come back. It says nothing about new code.
-- **A `proven` finding is reliable:** 1 of 91 (1%) is wrong on these projects. Of the `likely`
-  findings, 28% are wrong. They stay visible by default for now, by a decision of the user.
+- **A `proven` finding is reliable:** 2 of 145 (1.4%) are wrong on these 120 projects. Of the `likely`
+  findings, 8% are wrong there, and 28% in the test of 2026-12-29. They stay visible by default for now,
+  by a decision of the user.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
 - The table of rules in [docs/rules.md](docs/rules.md) shows which rules run by default. A default
@@ -36,7 +39,11 @@ rule is 10% wrong findings on new projects.
 | Last independent measurement, benchmark rules (f4f129a6) | 12 of 57 |
 | The same races as a development set, default rules (5e6b1e4a) | 7 of 57 |
 | The same races as a development set, benchmark rules (b062a84e) | 12 of 57 |
-| **Default findings on 150 new projects (26e78d37), wrong** | **21.7% (14% to 31%)** |
+| **Default findings on 120 new projects (6779378c), wrong** | **2.4% (0.9% to 7.6%)** |
+| The same, at most 5 findings for each project and rule | **7.5% (4.2% to 11.4%)** |
+| The same projects, `likely` findings that are wrong | 7.6% (4.3% to 12.7%) |
+| The same projects, `proven` findings that are wrong | 2 of 145 (1.4%, 0.2% to 4.9%) |
+| Default findings on 150 new projects (26e78d37), wrong | 21.7% (14% to 31%) |
 | The same projects, `likely` findings that are wrong | 27.6% (19% to 39%) |
 | The same projects, `proven` findings that are wrong | 1 of 91 (1.1%, 0% to 6%) |
 | Default findings in the reviewed projects, which are known | 307 |
@@ -96,6 +103,36 @@ give it for all default rules together.
 
 ### Default findings on new projects
 
+### The test of 2026-12-31
+
+Version 6779378c ran with the default rules on 120 new projects: 95 applications and 25 libraries. The
+rules of the test were fixed before the scan. 117 projects have a report. 57 of them have the 911
+findings, and 553 findings are `proven`. 328 findings were judged.
+
+| | Judged | Wrong, all findings | Wrong, at most 5 for each project and rule |
+| --- | --- | --- | --- |
+| All | 240 | **2.4% (0.9% to 7.6%)** | **7.5% (4.2% to 11.4%)** |
+| `likely` | 183 | 7.6% (4.3% to 12.7%) | 9.9% (5.5% to 15.3%) |
+| `proven` | 145 | 2 findings, 1.4% (0.2% to 4.9%), without weights | |
+
+81.9% of all findings are real, and 15.5% are real without a practical effect. One of the two wrong
+proofs describes no defect. The other one has a real defect, but a run that is not possible. Both are
+corrected.
+
+These numbers have limits:
+
+- One project has 362 of the 911 findings, and all of them have one cause. Without this project, 4.1%
+  of the findings are wrong.
+- Only one reader judged 130 of the 328 findings. One reader finds fewer wrong ones than two.
+- The corrections since the test of 2026-12-29 explain only about 3 points of the difference. The
+  present version still gives 18.7% wrong findings (11% to 29%) on the projects of that test.
+- A test on 150 other new projects on 2026-12-30 had 17.2% (11% to 26%).
+
+The rate thus depends much on the group of projects. For a usual new project, use **5% to 15%**. This
+is an estimate from the three tests, and not a calculated interval. All these projects are now known.
+
+### The test of 2026-12-29
+
 On 2026-12-29, version 26e78d37 ran with the default rules on two groups of projects:
 
 - **The known projects:** 200 projects that version 0887e108 examined first. gotcha was corrected
@@ -136,7 +173,7 @@ effect. The user decided on 2026-12-29 that the `likely` findings stay visible f
 is to prove more findings, and to remove wrong ones.
 
 [HISTORY.md](HISTORY.md) has the method and the limits of this measurement. All 350 projects are
-now known. The next measurement needs other projects.
+now known.
 
 ### First runs on unseen projects
 
