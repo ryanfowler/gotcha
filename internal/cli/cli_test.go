@@ -751,11 +751,8 @@ func Sum(values []int) int {
 
 // TestSelfCheck runs gotcha on its own source. The repository must
 // have no findings. It does not use the cache, so it also tests the default
-// analysis on a program with many packages.
+// analysis on a program with many packages. It also runs in short mode, because CI runs this package only in that mode.
 func TestSelfCheck(t *testing.T) {
-	if testing.Short() {
-		t.Skip("loads and analyzes the whole module")
-	}
 	t.Chdir(filepath.Join("..", ".."))
 	if status, out, errOut := clitest.Run(t, "--cache=false", "./..."); status != cli.ExitClean {
 		t.Errorf("status = %d\n%s%s", status, out, errOut)
