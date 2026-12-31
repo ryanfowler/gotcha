@@ -17,6 +17,9 @@ type funcAnalysis struct {
 	fn   *ssa.Function
 	info *FuncInfo
 
+	// called holds the effects of the function values, and of the variables with a function, that the code calls; see valueEffect.
+	called map[ssa.Value]*Effect
+
 	// recording is true during the final pass over the converged states.
 	// Only that pass creates touches and call sites.
 	recording   bool
@@ -653,7 +656,19 @@ func (fa *funcAnalysis) calleeEffect(instr ssa.CallInstruction) Effect {
 		}
 	}
 	if !common.IsInvoke() {
-		if e := fa.valueEffect(common.Value, make(map[ssa.Value]*Effect)); e != nil && e.releases() {
+		key := common.Value
+		if load, ok := key.(*ssa.UnOp); ok {
+			key = load.X // each load of a variable has the same result
+		}
+		e, ok := fa.called[key]
+		if !ok {
+			e = fa.valueEffect(common.Value, make(map[ssa.Value]*Effect))
+			if fa.called == nil {
+				fa.called = make(map[ssa.Value]*Effect)
+			}
+			fa.called[key] = e
+		}
+		if e != nil && e.releases() {
 			return *e
 		}
 	}
