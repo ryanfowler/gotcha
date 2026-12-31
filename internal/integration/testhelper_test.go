@@ -72,12 +72,22 @@ func TestHelperOfTests(t *testing.T) {
 	})
 }
 
+// TestHelperOfLibrary tests that the findings in a file for tests stay if the program has no command, which can show what production code uses.
+func TestHelperOfLibrary(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{"lib.go": "package lib\n\nimport \"testing\"\n\nfunc Setup(t testing.TB) {}\n\nfunc Bug() " + nilMapBug}
+	if got := nilMapWrites(t, files, false); !slices.Equal(got, []string{"Bug"}) {
+		t.Errorf("findings in %v, want one in Bug", got)
+	}
+}
+
 // TestHelperOfBroken tests that a function in a file for tests keeps its finding if a command with errors uses it.
 func TestHelperOfBroken(t *testing.T) {
 	t.Parallel()
 	files := map[string]string{
 		"lib/lib.go": "package lib\n\nimport \"testing\"\n\nfunc Setup(t *testing.T) " + nilMapBug + "\nfunc Bug() " + nilMapBug,
 		"main.go":    "package main\n\nimport \"example.com/demo/lib\"\n\nfunc main() { lib.Bug(); undefined() }\n",
+		"b/main.go":  "package main\n\nfunc main() {}\n",
 	}
 	if got, want := nilMapWrites(t, files, true), []string{"Bug"}; !slices.Equal(got, want) {
 		t.Errorf("findings in %v, want %v", got, want)

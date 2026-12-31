@@ -2523,10 +2523,13 @@ them are now in gotcha (#645):
   Now each name in its files counts as a use.
 
 The estimate was 9 wrong findings, and 5 go away. 2 stay because a package variable leads to a server for tests, and 2 because reflection can possibly find the
-method. In 41 projects that have such files or packages, 12 of 378 findings go away: the 5 wrong ones, and 7 that are only in test code. No finding is new.
+method. In 41 projects that have such files or packages, 11 of 378 findings go away: the 5 wrong ones, and 6 that are only in test code. No finding is new.
 The ledger lost 3 entries of test code. The instructions change by -0.2 %.
 
-Known gap: in a library without a command, a finding goes away if its file also has a helper of tests.
+If the program has no command, all these findings stay: nothing then shows that only tests use the function.
+
+Known gap: a library can also have a command, for example a program that shows its use. A finding in a function that this command does not use goes away
+if the file also has a helper of tests.
 
 Three corrections of the list were rejected:
 

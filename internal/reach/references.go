@@ -193,8 +193,11 @@ func (p *Program) executes(fn string) bool {
 }
 
 // WithoutTests returns the findings that are not in code for tests. A file for tests can also have a function that a command uses, or the
-// initial value of a variable, which has no function.
+// initial value of a variable, which has no function. Without a command, nothing shows that only tests use a function.
 func (p *Program) WithoutTests(findings []claim.Finding) []claim.Finding {
+	if len(p.commands) == 0 {
+		return findings
+	}
 	return slices.DeleteFunc(slices.Clone(findings), func(f claim.Finding) bool {
 		return f.Func != "" && slices.Contains(p.tests, f.File) && !p.executes(f.Func)
 	})
