@@ -1,11 +1,13 @@
 package reach
 
 import (
+	"go/parser"
 	"go/token"
 	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode"
@@ -28,6 +30,8 @@ type Unread struct {
 
 	once      sync.Once
 	found     map[string]bool // the names. One that is not exported has its package before it, because only this package can use it
+	linked    map[string]bool // the names in files that can use a function without an import of its package
+	imports   map[string]bool // the packages of the files, and those that they import
 	tooMany   bool
 	filesRead int
 	entries   int
@@ -49,19 +53,30 @@ func (u *Unread) names(id string) bool {
 		return false
 	}
 	u.once.Do(u.find)
-	if u.tooMany {
-		return true
+	name := lastName(id)
+	return u.tooMany || u.linked[name] || u.found[name] || u.found[packageOfFunc(id)+"."+name]
+}
+
+// uses is names for a file that can also use the package of id, which p has. Without an import, the name is that of a different function, or
+// of a method that the file calls through an interface.
+func (u *Unread) uses(p *Program, id string) bool {
+	if !u.names(id) {
+		return false
 	}
-	pkg := packageOfFunc(id)
+	name := lastName(id)
+	return u.tooMany || u.linked[name] || !token.IsExported(name) || p.needsUnread(packageOfFunc(id))
+}
+
+// lastName returns the name of the function or the type id without its package, its receiver, and its type arguments.
+func lastName(id string) string {
 	if !strings.HasPrefix(id, "(") {
 		id, _, _ = strings.Cut(id, "[") // the type arguments
 	}
-	name := id[strings.LastIndex(id, ".")+1:]
-	return u.found[name] || u.found[pkg+"."+name]
+	return id[strings.LastIndex(id, ".")+1:]
 }
 
 func (u *Unread) find() {
-	u.found = make(map[string]bool)
+	u.found, u.linked, u.imports = make(map[string]bool), make(map[string]bool), make(map[string]bool)
 	maxFiles, maxEntries := u.MaxFiles, u.MaxEntries
 	if maxFiles <= 0 {
 		maxFiles = defaultMaxUnreadFiles
@@ -115,8 +130,19 @@ func (u *Unread) find() {
 		u.filesRead++
 		data, _ := os.ReadFile(path)
 		code := string(data)
-		pkg := packages[filepath.Dir(path)]                                                   // "" if no file of the package has a summary
+		pkg := packages[filepath.Dir(path)] // "" if no file of the package has a summary
+		u.imports[pkg] = true
+		if file, _ := parser.ParseFile(token.NewFileSet(), path, data, parser.ImportsOnly); file != nil {
+			for _, spec := range file.Imports {
+				imported, _ := strconv.Unquote(spec.Path.Value)
+				u.imports[imported] = true
+			}
+		}
+		names := u.found
 		usesAll := !strings.HasSuffix(path, ".go") || strings.Contains(code, "//go:linkname") // also names of other packages
+		if usesAll {
+			names = u.linked
+		}
 		for word := range strings.FieldsFuncSeq(code, func(r rune) bool { return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
 			if !usesAll && !token.IsExported(word) {
 				if pkg == "" {
@@ -124,7 +150,7 @@ func (u *Unread) find() {
 				}
 				word = pkg + "." + word
 			}
-			u.found[word] = true
+			names[word] = true
 		}
 	}
 }

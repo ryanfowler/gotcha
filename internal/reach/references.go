@@ -187,7 +187,11 @@ func (p *Program) executes(fn string) bool {
 		p.called = p.named(p.functions(func(fn string) bool { return isInit(fn) || p.commands[fn] }))
 	}
 	if !p.called[fn] && p.calledUnread == nil {
-		p.calledUnread = p.named(slices.DeleteFunc(sorted(p.refs), func(name string) bool { return !p.namedUnread(name) }))
+		// The code that converts a value to an interface names the methods of its type. Thus the calls through an interface need no root here.
+		p.calledUnread = p.named(slices.DeleteFunc(sorted(p.refs), func(name string) bool {
+			id := strings.TrimPrefix(strings.TrimPrefix(name, ofType), outside)
+			return id == name || !p.Unread.uses(p, id)
+		}))
 	}
 	return p.called[fn] || p.calledUnread[fn]
 }
@@ -207,6 +211,26 @@ func (p *Program) WithoutTests(findings []claim.Finding) []claim.Finding {
 func (p *Program) namedUnread(name string) bool {
 	id := strings.TrimPrefix(strings.TrimPrefix(name, ofType), outside)
 	return id != name && p.Unread.names(id)
+}
+
+// needsUnread reports whether a file that has no summary is in the package pkg, or imports it, also through other packages.
+func (p *Program) needsUnread(pkg string) bool {
+	if p.unreadNeeds == nil {
+		p.unreadNeeds = make(map[string]bool)
+		work := sorted(p.Unread.imports)
+		if first := sorted(p.pkgs)[0]; slices.ContainsFunc(sorted(p.pkgs), func(other string) bool { return p.Modules[other] != p.Modules[first] }) {
+			work = sorted(p.pkgs) // Summary.Needs does not have the imports from other modules
+		}
+		for len(work) > 0 {
+			next := work[len(work)-1]
+			work = work[:len(work)-1]
+			if !p.unreadNeeds[next] {
+				p.unreadNeeds[next] = true
+				work = append(work, p.needs[next]...)
+			}
+		}
+	}
+	return p.unreadNeeds[pkg]
 }
 
 // lacksCall reports whether the function of f counts as called only because its type becomes an interface value: the function is a method,

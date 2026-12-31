@@ -86,6 +86,8 @@ type Program struct {
 	public       map[string]bool     // the functions that other modules can call; see uncalled
 	calledUnread map[string]bool     // see uncalled, with names in unread files; nil before the first use
 	reflected    map[string]bool     // see reflectionFinds; nil before the first use
+	needs        map[string][]string // see Summary.Needs
+	unreadNeeds  map[string]bool     // see needsUnread; nil before the first use
 	given        map[privateKey]bool // the places in Summary.Shares
 	sharing      map[privateKey]bool // see findSharing; nil before the first use
 	// passed holds the functions of values that not only tests use.
@@ -235,6 +237,7 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		initial:    make(map[string]int),
 		dynamic:    make(map[string]bool),
 		refs:       make(map[string][]string),
+		needs:      make(map[string][]string),
 		commands:   make(map[string]bool),
 		exposed:    make(map[string][]string),
 		fields:     make(map[string]map[string]string),
@@ -294,6 +297,7 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 			p.loops[fn] = true
 		}
 		p.pkgs[s.Package] = true
+		p.needs[s.Package] = append(p.needs[s.Package], s.Needs...)
 		for _, setting := range s.Settings {
 			p.settings[setting] = true
 		}

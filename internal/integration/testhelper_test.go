@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -90,6 +91,33 @@ func TestHelperOfBroken(t *testing.T) {
 		"b/main.go":  "package main\n\nfunc main() {}\n",
 	}
 	if got, want := nilMapWrites(t, files, true), []string{"Bug"}; !slices.Equal(got, want) {
+		t.Errorf("findings in %v, want %v", got, want)
+	}
+}
+
+// TestUncalledWithOtherNames tests that the names in a package with errors count only for the packages that it can use. A method that it can
+// call through an interface, or find with reflection, needs no import.
+func TestUncalledWithOtherNames(t *testing.T) {
+	t.Parallel()
+	const method = "type T struct{}\n\nfunc (T) Run() { bug%s() }\n\nfunc bug%[1]s() " + nilMapBug
+	files := map[string]string{
+		"internal/other/other.go":   fmt.Sprintf("package other\n\n"+method, "Other"),
+		"internal/used/used.go":     fmt.Sprintf("package used\n\n"+method, "Used"),
+		"internal/hidden/hidden.go": "package hidden\n\nimport \"example.com/demo/internal/used\"\n\nvar V used.T\n",
+		"internal/linked/linked.go": "package linked\n\nfunc Linked() " + nilMapBug,
+		"internal/shown/shown.go":   "package shown\n\ntype R struct{}\n\nfunc (*R) Show() string { var m map[int]int; m[1] = 1; return \"\" }\n",
+		"internal/iface/iface.go": "package iface\n\nimport \"example.com/demo/internal/shown\"\n\n" +
+			"type Runner interface {\n\tExecute()\n\tGet() *shown.R\n}\n\nvar all []Runner\n\n" +
+			"func Register(r Runner) { all = append(all, r) }\n\nfunc All() []Runner { return all }\n",
+		"internal/given/given.go": "package given\n\nimport \"example.com/demo/internal/shown\"\n\ntype T struct{}\n\n" +
+			"func (T) Execute() " + nilMapBug + "\nfunc (T) Get() *shown.R { return new(shown.R) }\n",
+		"broken/broken.go": "package broken\n\nimport (\n\t\"io\"\n\t\"text/template\"\n\n\t\"example.com/demo/internal/hidden\"\n\t\"example.com/demo/internal/iface\"\n)\n\n" +
+			"func Start(t *template.Template) {\n\thidden.V.Run()\n\tfor _, r := range iface.All() {\n\t\tr.Execute()\n\t\tt.ExecuteTemplate(io.Discard, \"\", r.Get())\n\t}\n\tundefined()\n}\n",
+		"broken/link.go": "package broken\n\nimport _ \"unsafe\"\n\n//go:linkname linked example.com/demo/internal/linked.Linked\nfunc linked()\n",
+		"main.go": "package main\n\nimport (\n\t\"example.com/demo/internal/given\"\n\t\"example.com/demo/internal/iface\"\n\t_ \"example.com/demo/internal/other\"\n)\n\n" +
+			"func main() { iface.Register(given.T{}) }\n",
+	}
+	if got, want := nilMapWrites(t, files, true), []string{"Execute", "Linked", "Show", "bugUsed"}; !slices.Equal(got, want) {
 		t.Errorf("findings in %v, want %v", got, want)
 	}
 }
