@@ -494,3 +494,39 @@ func BadConstant(dir string) int {
 }
 `)
 }
+
+// TestUseAfterErrorWithValue checks that a use is correct after an error with which the function also gives its value.
+func TestUseAfterErrorWithValue(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleUseAfterError, `package p
+
+import (
+	"archive/zip"
+	"errors"
+)
+
+func GoodZip(name string) error {
+	r, err := zip.OpenReader(name)
+	if err != nil && !errors.Is(err, zip.ErrInsecurePath) {
+		return err
+	}
+	return r.Close()
+}
+
+func BadOtherErrors(name string) error {
+	r, err := zip.OpenReader(name)
+	if errors.Is(err, zip.ErrInsecurePath) {
+		return err
+	}
+	return r.Close() // want "for only one error"
+}
+
+func BadError(name string) error {
+	r, err := zip.OpenReader(name)
+	if err != nil && err != zip.ErrFormat {
+		return err
+	}
+	return r.Close() // want "for only one error"
+}
+`)
+}

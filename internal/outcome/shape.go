@@ -289,9 +289,9 @@ func (s *shape) findLive(fn *ssa.Function) {
 	}
 }
 
-// leavesOf returns the values from which the code calculates v in one step of the way: the phis, the loads, the results of calls,
-// and the values that these calls get. A variable whose address a call gets stands for its value. v itself is one of them, if a way
-// can know something about it.
+// leavesOf returns the values from which the code calculates v in one step of the way: the phis, the loads, the results of calls, the values
+// that these calls get, and the errors of completeReads. A variable whose address a call gets stands for its value. v itself is one of them,
+// if a way can know something about it.
 func leavesOf(v ssa.Value) []ssa.Value {
 	var leaves []ssa.Value
 	seen := make(map[ssa.Value]bool)
@@ -338,6 +338,9 @@ func leavesOf(v ssa.Value) []ssa.Value {
 			visit(x.Call.Value)
 			for _, arg := range x.Call.Args {
 				visit(arg)
+			}
+			for _, err := range completeReads(x) {
+				visit(err)
 			}
 		case *ssa.MakeClosure:
 			for _, bound := range x.Bindings {
