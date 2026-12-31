@@ -84,6 +84,7 @@ type Program struct {
 	called       map[string]bool     // see uncalled; nil before the first use
 	public       map[string]bool     // the functions that other modules can call; see uncalled
 	calledUnread map[string]bool     // see uncalled, with names in unread files; nil before the first use
+	reflected    map[string]bool     // see reflectionFinds; nil before the first use
 	given        map[privateKey]bool // the places in Summary.Shares
 	sharing      map[privateKey]bool // see findSharing; nil before the first use
 	// passed holds the functions of values that not only tests use.

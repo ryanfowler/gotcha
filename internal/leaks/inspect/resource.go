@@ -289,8 +289,8 @@ func (c *Checker) InspectResource(fn *ssa.Function, a *Acquisition, r *Resource)
 	if a.Value != nil {
 		uses.visit(a.Value, true)
 	}
-	if call := &a.Call.Call; r == OpenReader && call.IsInvoke() && (call.Method.Name() == "StdoutPipe" || call.Method.Name() == "StderrPipe") {
-		a.addWaits(call.Value)
+	if r == OpenReader && a.Call.Call.IsInvoke() && (a.Call.Call.Method.Name() == "StdoutPipe" || a.Call.Call.Method.Name() == "StderrPipe") {
+		a.addWaits(a.Call.Call.Value)
 	}
 	if r != statement && r != brokerChannel {
 		return
