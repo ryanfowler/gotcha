@@ -140,7 +140,7 @@ func (w *view) examineCall(call *ssa.CallCommon) bool {
 		return w.methodCanFail(call)
 	}
 	if callee := call.StaticCallee(); callee != nil {
-		return !scansRow(call) && !movesInFile(call) && w.anyWay(callee, call.Args...)
+		return !scansRow(call) && !movesInFile(call) && !writesLittle(call) && w.anyWay(callee, call.Args...)
 	}
 	if _, ok := call.Value.(*ssa.Builtin); ok {
 		return false
@@ -163,6 +163,43 @@ func movesInFile(call *ssa.CallCommon) bool {
 	}
 	whence, ok := call.Args[2].(*ssa.Const)
 	return ok && whence.Int64() != io.SeekEnd
+}
+
+// writesLittle reports whether call gives only constant texts, or one value of a fixed size, to a bufio.Writer. This fails only if the buffer is
+// already full, and the code does not show this. A failure of the target surely gives an error to the later call of Flush.
+func writesLittle(call *ssa.CallCommon) bool {
+	callee := call.StaticCallee()
+	if len(call.Args) == 0 || !engine.TypeIs(unboxed(call.Args[0]).Type(), "*bufio.Writer") {
+		return false
+	}
+	isLittle := func(v ssa.Value) bool {
+		if data, ok := v.(*ssa.Convert); ok {
+			v = data.X
+		}
+		_, isConst := unboxed(v).(*ssa.Const)
+		return isConst
+	}
+	switch {
+	case engine.SSAFuncIs(callee, "(*bufio.Writer).WriteByte", "(*bufio.Writer).WriteRune"):
+		return true
+	case engine.SSAFuncIs(callee, "encoding/binary.Write"):
+		_, isSlice := unboxed(call.Args[2]).Type().Underlying().(*types.Slice)
+		return !isSlice
+	case engine.SSAFuncIs(callee, "(*bufio.Writer).Write", "(*bufio.Writer).WriteString", "io.WriteString"):
+		return isLittle(call.Args[1])
+	case engine.SSAFuncIs(callee, "fmt.Fprint", "fmt.Fprintf", "fmt.Fprintln"):
+		list, ok := call.Args[len(call.Args)-1].(*ssa.Slice)
+		return every(call.Args[1:len(call.Args)-1], isLittle) && (!ok || every(variadicOf(list), isLittle))
+	}
+	return false
+}
+
+// unboxed returns the value in the interface v, or v.
+func unboxed(v ssa.Value) ssa.Value {
+	if boxed, ok := v.(*ssa.MakeInterface); ok {
+		return boxed.X
+	}
+	return v
 }
 
 // anyWay reports whether the arguments fulfil the conditions of one of the ways of fn. It asks for all of them: updateWays collects the

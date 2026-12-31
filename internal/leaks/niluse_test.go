@@ -376,3 +376,115 @@ func Bad(s string) error {
 }
 `}, "p")
 }
+
+// TestNilErrorUseCount checks a count that tells nothing new, because the call gives an error if it is too small.
+func TestNilErrorUseCount(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleNilUse, `package p
+
+import (
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"syscall"
+)
+
+func GoodReadAt(f *os.File) error {
+	var key [4]byte
+	n, err := f.ReadAt(key[:], 16)
+	if err != nil {
+		return err
+	}
+	if n != 4 {
+		return fmt.Errorf("read the key: %w", err)
+	}
+	return nil
+}
+
+func GoodLess(r io.ReaderAt, buf []byte) error {
+	n, err := r.ReadAt(buf, 16)
+	if err != nil {
+		return err
+	}
+	if n < len(buf) {
+		return fmt.Errorf("read %d bytes: %w", n, err)
+	}
+	return nil
+}
+
+func GoodWrite(conn net.Conn, data []byte) error {
+	n, err := conn.Write(data)
+	if err != nil {
+		return err
+	}
+	if n != len(data) {
+		return fmt.Errorf("wrote %d bytes: %w", n, err)
+	}
+	return nil
+}
+
+func GoodFull(r io.Reader) error {
+	head := make([]byte, 8)
+	if n, err := io.ReadFull(r, head); err != nil {
+		return err
+	} else if n < 8 {
+		return fmt.Errorf("read %d bytes: %w", n, err)
+	}
+	return nil
+}
+
+// BadRead reads one time. Read can give fewer bytes without an error.
+func BadRead(f *os.File) error {
+	var key [4]byte
+	n, err := f.Read(key[:])
+	if err != nil {
+		return err
+	}
+	if n != 4 {
+		return fmt.Errorf("read the key: %w", err) // want "this error is always nil here"
+	}
+	return nil
+}
+
+// BadLonger needs more bytes than it asks for.
+func BadLonger(f *os.File) error {
+	var key [4]byte
+	n, err := f.ReadAt(key[:], 16)
+	if err != nil {
+		return err
+	}
+	if n < 8 {
+		return fmt.Errorf("read the key: %w", err) // want "this error is always nil here"
+	}
+	return nil
+}
+
+func BadSystem(fd int, data []byte) error {
+	n, err := syscall.Write(fd, data)
+	if err != nil {
+		return err
+	}
+	if n < len(data) {
+		return fmt.Errorf("wrote %d bytes: %w", n, err) // want "this error is always nil here"
+	}
+	return nil
+}
+
+type device interface {
+	ReadAt(p []byte, offset int64) (int, error)
+}
+
+// BadOwn uses an interface that promises nothing.
+func BadOwn(d device, data []byte) error {
+	n, err := d.ReadAt(data, 0)
+	if err != nil {
+		return err
+	}
+	if n < len(data) {
+		return fmt.Errorf("read %d bytes: %w", n, err) // want "this error is always nil here"
+	}
+	return nil
+}
+`)
+}

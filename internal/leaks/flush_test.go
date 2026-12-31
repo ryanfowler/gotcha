@@ -513,5 +513,42 @@ func BadOtherCondition(data []byte, finish, read bool) []byte {
 	}
 	return buf.Bytes() // want "the code does not call Close after every write"
 }
+
+// GoodParts sends a file between the two parts of the data.
+func GoodParts(file io.Reader) (io.Reader, error) {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	if _, err := w.CreateFormFile("file", "name"); err != nil {
+		return nil, err
+	}
+	before := append([]byte(nil), buf.Bytes()...)
+	buf.Reset()
+	if err := w.Close(); err != nil {
+		return nil, err
+	}
+	return io.MultiReader(bytes.NewReader(before), file, bytes.NewReader(buf.Bytes())), nil
+}
+
+// BadLateClose closes the writer, but does not read the last part of the data.
+func BadLateClose() ([]byte, error) {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	if err := w.WriteField("name", "value"); err != nil {
+		return nil, err
+	}
+	data := buf.Bytes() // want "the code does not call Close"
+	return data, w.Close()
+}
+
+// BadNextRound reads the buffer before Flush in each iteration.
+func BadNextRound(lines []string, send func(string)) {
+	var buf bytes.Buffer
+	w := bufio.NewWriter(&buf)
+	for _, line := range lines {
+		w.WriteString(line)
+		send(buf.String()) // want "the code does not call Flush"
+		w.Flush()
+	}
+}
 `)
 }

@@ -350,7 +350,7 @@ func (w *bufferedWriter) earlyRead(outcomes *outcome.Results) (read ssa.Instruct
 	}
 	for _, b := range w.made.Parent().Blocks {
 		for _, instr := range b.Instrs {
-			if !w.reads(instr, of) || !engine.Dominates(w.made, instr) {
+			if !w.reads(instr, of) || !engine.Dominates(w.made, instr) || w.readsRest(instr, of) {
 				continue
 			}
 			for _, write := range w.writes {
@@ -367,6 +367,16 @@ func (w *bufferedWriter) earlyRead(outcomes *outcome.Results) (read ssa.Instruct
 		}
 	}
 	return read, false
+}
+
+// readsRest reports whether the code ends the writer after the instruction read, and then reads the buffer again. It then wants the data in
+// parts, for example to send a file between them.
+func (w *bufferedWriter) readsRest(read ssa.Instruction, buffer ssa.Value) bool {
+	return slices.ContainsFunc(w.ends, func(end ssa.Instruction) bool {
+		return engine.Dominates(read, end) && engine.AnyInstr(read.Parent(), func(again ssa.Instruction) bool {
+			return w.reads(again, buffer) && engine.Dominates(end, again)
+		})
+	})
 }
 
 // reads reports whether an instruction reads all of the buffer, or gives it to the caller. The

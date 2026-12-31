@@ -7,6 +7,7 @@ import (
 	"go/types"
 	"net/http"
 	"net/url"
+	"path"
 	"reflect"
 	"slices"
 	"time"
@@ -346,14 +347,24 @@ var readsTexts = map[funcName]func(texts []string) error{
 	{"time", "ParseDuration"}:             func(texts []string) error { _, err := time.ParseDuration(texts[0]); return err },
 }
 
+// patterns has the functions of the standard library whose only error is path.ErrBadPattern, with the index of the pattern. Their documentation
+// tells that they ignore the errors of the file system.
+var patterns = map[funcName]int{{"io/fs", "Glob"}: 1, {"path", "Match"}: 0, {"path/filepath", "Glob"}: 0, {"path/filepath", "Match"}: 0}
+
 // acceptsConstants reports whether all texts that the call gives to a function of readsTexts are constants, and the function gives
-// no error for them.
+// no error for them. For a function of patterns, only the pattern counts.
 func acceptsConstants(call *ssa.CallCommon) bool {
 	callee := call.StaticCallee()
 	if callee.Pkg == nil || callee.Signature.Recv() != nil {
 		return false
 	}
-	read := readsTexts[funcName{callee.Pkg.Pkg.Path(), callee.Name()}]
+	name := funcName{callee.Pkg.Pkg.Path(), callee.Name()}
+	if i, ok := patterns[name]; ok {
+		pattern, ok := constantString(valueAt(call.Args[i]))
+		_, err := path.Match(pattern, "") // it examines the complete pattern
+		return ok && err == nil
+	}
+	read := readsTexts[name]
 	if read == nil {
 		return false
 	}

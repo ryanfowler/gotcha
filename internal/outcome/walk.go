@@ -672,18 +672,27 @@ func (k *walk[M]) result() *Found {
 	found := &Found{}
 	if k.r != nil {
 		sure := k.sure()
-		// Prefer a way that is sure at each of its places, and then one with a usual status.
-		isSure := false
+		// Prefer a way that is sure at each of its places, then one that a run surely takes, and then one with a usual status.
+		best := 4
 		for _, end := range k.ends {
-			if isSure && k.places[end].status != "" {
+			other, from := wayTo(end)
+			if slices.ContainsFunc(other[from:], func(id int) bool { return !sure[id] }) {
 				continue
 			}
-			other, from := wayTo(end)
-			if !slices.ContainsFunc(other[from:], func(id int) bool { return !sure[id] }) {
-				way, first, isSure = other, from, true
-				if k.places[end].status == "" {
-					break
+			doubts := 0
+			if k.places[end].status != "" {
+				doubts = 1
+			}
+			for i, id := range other[from+1:] {
+				if n := k.nodes[other[from+i]]; n.Kind == First && n.Next[0] != id {
+					doubts |= 2 // only the other step is sure
 				}
+			}
+			if doubts < best {
+				way, first, best = other, from, doubts
+			}
+			if best == 0 {
+				break
 			}
 		}
 		// It is not known with which knowledge a run gets to Start.

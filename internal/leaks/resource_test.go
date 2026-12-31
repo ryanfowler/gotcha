@@ -2494,3 +2494,37 @@ func (s *server) SafeSet(addr string) error {
 }
 `)
 }
+
+// TestLeakAfterLittleText checks the return statement in the text of a finding: a short text for a bufio.Writer waits in the buffer, so the
+// first error comes from a loop or from Flush.
+func TestLeakAfterLittleText(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleResourceLeak, `package p
+
+import (
+	"bufio"
+	"encoding/binary"
+	"os"
+)
+
+func save(name string, sizes []uint16) error {
+	f, err := os.Create(name) // want "is not closed if the function returns at p.go:24"
+	if err != nil {
+		return err
+	}
+	w := bufio.NewWriter(f)
+	if _, err = w.WriteString("ABCD"); err != nil {
+		return err
+	}
+	for _, size := range sizes {
+		if err = binary.Write(w, binary.LittleEndian, size); err != nil {
+			return err
+		}
+	}
+	if err = w.Flush(); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`)
+}

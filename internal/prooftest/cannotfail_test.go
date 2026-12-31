@@ -66,4 +66,63 @@ func run(f func(context.Context) error) (err error) {
 	return err
 }
 `},
+	// The text fits in the empty buffer, so no return statement runs without a call of Close.
+	{name: "littletext", rule: report.RuleResourceLeak, code: `
+func demo() { saveTo("/dev/full") }
+
+func saveTo(name string) error {
+	f, err := os.OpenFile(name, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	w := bufio.NewWriter(f)
+	if _, err := w.WriteString("name"); err != nil {
+		return err
+	}
+	if err := w.WriteByte('\n'); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintln(w, "size", 1); err != nil {
+		return err
+	}
+	err = w.Flush()
+	f.Close()
+	return err
+}
+`},
+	{name: "littletextflush", rule: report.RuleResourceLeak, shows: "file", says: "returns at case.go:27", code: `
+func demo() { saveTo("/dev/full") }
+
+func saveTo(name string) error {
+	f, err := os.OpenFile(name, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	w := bufio.NewWriter(f)
+	if _, err := w.WriteString("name"); err != nil {
+		return err
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "longtext", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { saveTo("/dev/full", strings.Repeat("a", 1<<16)) }
+
+func saveTo(name, text string) error {
+	f, err := os.OpenFile(name, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	w := bufio.NewWriter(f)
+	if _, err := w.WriteString(text); err != nil {
+		return err
+	}
+	err = w.Flush()
+	f.Close()
+	return err
+}
+`},
 }
