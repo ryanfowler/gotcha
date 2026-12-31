@@ -111,9 +111,9 @@ func TestUncalledWithOtherNames(t *testing.T) {
 			"func Register(r Runner) { all = append(all, r) }\n\nfunc All() []Runner { return all }\n",
 		"internal/given/given.go": "package given\n\nimport \"example.com/demo/internal/shown\"\n\ntype T struct{}\n\n" +
 			"func (T) Execute() " + nilMapBug + "\nfunc (T) Get() *shown.R { return new(shown.R) }\n",
-		"broken/broken.go": "package broken\n\nimport (\n\t\"io\"\n\t\"text/template\"\n\n\t\"example.com/demo/internal/hidden\"\n\t\"example.com/demo/internal/iface\"\n)\n\n" +
+		"internal/broken/broken.go": "package broken\n\nimport (\n\t\"io\"\n\t\"text/template\"\n\n\t\"example.com/demo/internal/hidden\"\n\t\"example.com/demo/internal/iface\"\n)\n\n" +
 			"func Start(t *template.Template) {\n\thidden.V.Run()\n\tfor _, r := range iface.All() {\n\t\tr.Execute()\n\t\tt.ExecuteTemplate(io.Discard, \"\", r.Get())\n\t}\n\tundefined()\n}\n",
-		"broken/link.go": "package broken\n\nimport _ \"unsafe\"\n\n//go:linkname linked example.com/demo/internal/linked.Linked\nfunc linked()\n",
+		"internal/broken/link.go": "package broken\n\nimport _ \"unsafe\"\n\n//go:linkname linked example.com/demo/internal/linked.Linked\nfunc linked()\n",
 		"main.go": "package main\n\nimport (\n\t\"example.com/demo/internal/given\"\n\t\"example.com/demo/internal/iface\"\n\t_ \"example.com/demo/internal/other\"\n)\n\n" +
 			"func main() { iface.Register(given.T{}) }\n",
 	}

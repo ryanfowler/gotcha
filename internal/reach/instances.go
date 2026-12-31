@@ -344,6 +344,10 @@ func (s *instances) expose(iface ssa.Value, from types.Type) {
 	}
 }
 
+// inPrivate comes before the name of an interface in Summary.Exposed if a field that is not exported has the value. Reflection can find the
+// type of such a value, but cannot call its methods.
+const inPrivate = "private "
+
 // exposeAll records that the interface with the name to leads to the type t, and to all the types that code can find in t with
 // reflection. This includes the types of fields that are not exported, and those of the parameters and the results of a function.
 func (s *instances) exposeAll(t types.Type, to string) {
@@ -361,7 +365,11 @@ func (s *instances) exposeAll(t types.Type, to string) {
 		s.exposeAll(x.Elem(), to)
 	case *types.Struct:
 		for field := range x.Fields() {
-			s.exposeAll(field.Type(), to)
+			if field.Exported() || field.Embedded() {
+				s.exposeAll(field.Type(), to)
+			} else {
+				s.exposeAll(field.Type(), inPrivate+strings.TrimPrefix(to, inPrivate))
+			}
 		}
 	case *types.Signature:
 		for _, tuple := range []*types.Tuple{x.Params(), x.Results()} {
@@ -563,18 +571,20 @@ func (p *Program) oneObject(typ string) bool {
 // copies reports whether the program can possibly make objects of a type with package reflect. The code for this needs a value of
 // the type in an empty interface. The value can come there through other interfaces.
 func (p *Program) copies(typ string) bool {
-	return p.reflects && p.exposedTo(typ, func(iface string) bool { return iface == "any" || iface == "interface{}" })
+	return p.reflects && p.exposedTo(typ, true, func(iface string) bool { return iface == "any" || iface == "interface{}" })
 }
 
 // exposedTo reports whether a value of the type typ can come to an interface for which wanted is true, also through other interfaces.
-func (p *Program) exposedTo(typ string, wanted func(iface string) bool) bool {
+// The values of fields that are not exported count only if private is true.
+func (p *Program) exposedTo(typ string, private bool, wanted func(iface string) bool) bool {
 	seen, work := map[string]bool{typ: true}, []string{typ}
 	for i := 0; i < len(work); i++ {
 		if wanted(work[i]) {
 			return true
 		}
 		for _, iface := range p.exposed[work[i]] {
-			if !seen[iface] {
+			iface, inField := strings.CutPrefix(iface, inPrivate)
+			if !seen[iface] && (private || !inField) {
 				seen[iface] = true
 				work = append(work, iface)
 			}

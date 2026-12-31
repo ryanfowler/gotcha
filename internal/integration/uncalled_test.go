@@ -432,6 +432,41 @@ func (Piece) InHolderAlone() { BUG }
 
 func Execute(h Holder) { h.Part.Size(); template.New("").Execute(os.Stdout, h) }
 
+// Service has a field that is not exported, so a template cannot call the methods of its value. The embedded type gives its methods to Service.
+type Service struct {
+	engine
+	hidden Hidden
+	piece  *Private
+}
+
+type Hidden interface{ Size() int }
+
+type engine struct{}
+
+func (engine) InEmbeddedAlone() { BUG }
+
+type Private struct{}
+
+func (*Private) Size() int { return 1 }
+
+func (*Private) InPrivateDead() { BUG }
+
+func Run(s Service) { s.hidden.Size(); s.piece.Size(); template.New("").Execute(os.Stdout, s) }
+
+func NewService(p *Private) Service { return Service{hidden: p, piece: p} }
+
+// Named has a method, but no code calls it.
+type Named interface{ InOtherDead() }
+
+// Other is a type that a file for a different system uses. The name of the constructor there does not show that reflection gets a value.
+type Other struct{}
+
+func NewOther() *Other { return new(Other) }
+
+func (*Other) Used() { BUG }
+
+func (*Other) InOtherDead() { BUG }
+
 // Closer comes to an interface of a library.
 type Closer struct{}
 
@@ -442,7 +477,7 @@ func (Closer) CloserAlone() { BUG }
 func Close(c io.Closer) { c.Close() }
 `,
 	"internal/lib/lib_test.go":  "package lib\n\nimport \"testing\"\n\nfunc Test(t *testing.T) { new(DB).TestedAlone() }\n",
-	"internal/other/windows.go": "//go:build windows\n\npackage other\n\nimport \"example.com/demo/internal/lib\"\n\nfunc init() { new(lib.DB).OtherSystem() }\n",
+	"internal/other/windows.go": "//go:build windows\n\npackage other\n\nimport \"example.com/demo/internal/lib\"\n\nfunc init() { new(lib.DB).OtherSystem(); lib.NewOther().Used() }\n",
 	"public/public.go":          "package public\n\nimport \"os\"\n\ntype T struct{}\n\nfunc (T) Exported() { BUG }\n\nvar _ any = T{}\n",
 	"main.go": `package main
 
@@ -474,6 +509,10 @@ func main() {
 	lib.Show(new(lib.File))
 	lib.Execute(lib.Holder{Part: lib.Piece{}})
 	lib.Close(lib.Closer{})
+	lib.Run(lib.NewService(new(lib.Private)))
+	new(lib.Other).Used()
+	var other lib.Named = lib.NewOther()
+	println(other)
 }
 `,
 }
@@ -509,5 +548,20 @@ func TestMethodWithoutCall(t *testing.T) {
 		if found != bugs {
 			t.Errorf("%v: %d findings, want %d", args, found, bugs)
 		}
+	}
+}
+
+// TestMethodCalledByBroken tests that a method keeps its finding if a package with errors calls it through an interface of a different package.
+// The package with errors does not import the package of the type.
+func TestMethodCalledByBroken(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{
+		"internal/api/api.go":       "package api\n\ntype Runner interface{ Stop() }\n\nvar Current Runner\n",
+		"internal/impl/impl.go":     "package impl\n\ntype T struct{}\n\nfunc (T) Stop() " + nilMapBug,
+		"internal/broken/broken.go": "package broken\n\nimport \"example.com/demo/internal/api\"\n\nfunc Start() { api.Current.Stop(); undefined() }\n",
+		"main.go":                   "package main\n\nimport (\n\t\"example.com/demo/internal/api\"\n\t\"example.com/demo/internal/impl\"\n)\n\nfunc main() { api.Current = impl.T{} }\n",
+	}
+	if got := nilMapWrites(t, files, true); !slices.Equal(got, []string{"Stop"}) {
+		t.Errorf("findings in %v, want one in Stop", got)
 	}
 }
