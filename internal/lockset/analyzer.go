@@ -173,6 +173,9 @@ type FuncInfo struct {
 	// InterfaceReleases lists the releases of locks that an interface such
 	// as sync.Locker holds, except for deferred releases.
 	InterfaceReleases []*LockRelease
+	// CallReleases lists the calls of other functions, also of function values, that possibly release a lock with a name, except for
+	// deferred calls.
+	CallReleases []*LockRelease
 	// Returns lists reachable Return instructions where at least one locally
 	// acquired lock is still held.
 	Returns []*LockReturn

@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -88,7 +89,7 @@ func (r *runner) checkDeadlocks() {
 // Unlock method values, reassigned pointer links, and sync.Once callbacks).
 func (ds *deadlockState) scanSelfDeadlockGuards() {
 	for _, fi := range ds.r.locks.Funcs {
-		if fi.Summary != nil {
+		if fi.Summary != nil && !(fi.Fn.Parent() != nil && runsInFrame(fi.Fn)) {
 			for _, rel := range fi.Summary.Releases {
 				if id, _, ok := engine.CanonicalLockID(fi.Fn, rel.Lock); ok {
 					ds.handoffLocks[id] = true
@@ -146,6 +147,40 @@ func (ds *deadlockState) scanSelfDeadlockGuards() {
 			}
 		}
 	}
+}
+
+// runsInFrame reports whether only the code of its declared function calls or defers the literal fn, and not in a new goroutine. A lock that
+// fn releases is then no handoff: the lock state of the declared function has the release.
+func runsInFrame(fn *ssa.Function) bool {
+	seen := make(map[ssa.Value]bool)
+	var onlyRuns func(v ssa.Value) bool
+	inFrame := func(fn *ssa.Function) bool { return fn.Parent() == nil || onlyRuns(fn) }
+	onlyRuns = func(v ssa.Value) bool {
+		if seen[v] {
+			return true
+		}
+		seen[v] = true
+		return v.Referrers() != nil && !slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
+			switch x := ref.(type) {
+			case *ssa.DebugRef, *ssa.BinOp:
+				return false
+			case *ssa.Call, *ssa.Defer:
+				common := x.(ssa.CallInstruction).Common()
+				return common.Value != v || slices.Contains(common.Args, v) || !inFrame(ref.Parent())
+			case *ssa.MakeClosure: // of the literal, or of one that captures its variable
+				i := slices.Index(x.Bindings, v)
+				return i < 0 && !onlyRuns(x) || i >= 0 && !onlyRuns(x.Fn.(*ssa.Function).FreeVars[i])
+			case *ssa.Store:
+				variable, ok := engine.Variable(x.Addr)
+				_, isLocal := variable.(*ssa.Alloc)
+				return x.Addr != v && (!ok || !isLocal || !onlyRuns(variable))
+			case *ssa.UnOp, *ssa.Phi:
+				return !onlyRuns(ref.(ssa.Value))
+			}
+			return true
+		})
+	}
+	return inFrame(fn)
 }
 
 // ofNewObject reports whether fa is a field of a variable or an object that its function makes,

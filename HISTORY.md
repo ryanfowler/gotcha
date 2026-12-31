@@ -2788,6 +2788,33 @@ The caller then used the same transaction for more queries and for `Commit`, and
 If no code uses the transaction later, the proof stays. This is also true if gotcha knows no caller: the callers can be in a different package.
 Known gaps: a transaction in a field, and one that a type of a different package contains, such as `sqlx.Tx`.
 
+## A function value that releases a lock
+
+A blind test on 192 real repositories had two wrong proofs and one wrong `likely` finding of `self-deadlock` in one function. A method takes a lock and
+returns the function that releases it, such as `mu.Unlock` or a function literal. The caller keeps this function in a variable that it assigns again,
+and that a function literal captures. gotcha did not know what `unlock()` runs, and thought that the lock was still held at the next lock.
+
+gotcha now follows the function value: through the assignments of the variable, also in function literals, and through the return statements of the
+method. It thus knows which lock the call releases, with the name that the caller uses. A field or a parameter with such a function counts too, but there
+the lock has no name, so no lock is surely held after the call. The lock state is the same for all rules, and small programs also had wrong
+findings of `wait-with-lock` and `lock-order-inversion`.
+
+- A simpler version only said that the call possibly releases each lock. Then a real deadlock in the same function goes away too.
+- The rules for deadlocks and wrong unlocks do not examine a lock that one function takes and a different one releases. The first version counted
+  `defer func() { unlock() }()` as such a function, and lost the findings about this lock in the complete package. Now a function literal does not
+  count if only its own function calls or defers it. This also closed an old gap for `defer func() { mu.Unlock() }()`.
+- If the code shows each function that a call can return, and none releases a lock, the call of the result releases nothing. If it shows only
+  some of them, the others most likely release a lock too, if the call takes one.
+- A call that releases the lock, such as `unlock()`, also counts as a release in the check of a loop that takes the lock again.
+- Accepted limits: a field that has a release function in one place of the package and a function without effect in a different place, a
+  release function that uses `sync.Once`, and two variables that exchange their functions in a loop. A function that a different package
+  supplies has no effect, except if the call that gives it takes a lock.
+- Accepted limit: `RLocker().Unlock` as a function value, and a `*sync.Mutex` parameter that a function unlocks in a goroutine, can give a `likely`
+  `self-deadlock`, as direct unlocks did before.
+
+In a scan of 90 real repositories, 55 of them with a finding of a lock rule, 3 findings go away: the 3 wrong ones of `self-deadlock` in one
+function. There is no new finding.
+
 ## A branch for a value that is not declared
 
 The same test had two wrong proofs of `lost-result`. A log event without `Msg` is in the `default` branch of a `switch` over all the constants of a

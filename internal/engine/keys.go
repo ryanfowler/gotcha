@@ -471,6 +471,20 @@ func StoreNotNil(cell ssa.Value) (*ssa.Store, bool) {
 	return stores[0], true
 }
 
+// AssignedValues returns the values that the code gives to the local variable cell, also in closures. It returns nil if cell is not a local
+// variable, or if other code has its address.
+func AssignedValues(cell ssa.Value) (values []ssa.Value) {
+	var stores []*ssa.Store
+	variable, ok := Variable(cell)
+	if _, isLocal := variable.(*ssa.Alloc); !ok || !isLocal || !collectStores(variable, &stores) {
+		return nil
+	}
+	for _, store := range stores {
+		values = append(values, store.Val)
+	}
+	return values
+}
+
 func collectStores(cell ssa.Value, out *[]*ssa.Store) bool {
 	return collectStoresLimit(cell, out, 0, false)
 }

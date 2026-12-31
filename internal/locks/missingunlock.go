@@ -31,14 +31,14 @@ func (ds *deadlockState) scanMissingUnlockGuards() {
 					summaryRel[r.Lock] = true
 				}
 			}
-			onlyDeferClosure := fi.Fn.Parent() != nil && isOnlyDeferredClosure(fi.Fn)
+			inFrame := fi.Fn.Parent() != nil && runsInFrame(fi.Fn)
 			pairedRel = make(map[ssa.Instruction]bool, len(fi.Releases))
 			for _, rel := range fi.Releases {
 				if !rel.MaybeDefer && rel.HeldState().StrictLocal(rel.Key) {
 					pairedRel[rel.Instr] = true
-				} else if !rel.MaybeDefer && fi.Entry.Locks[rel.Key] != facts.LockNone && (!summaryRel[rel.Key] || onlyDeferClosure) {
+				} else if !rel.MaybeDefer && fi.Entry.Locks[rel.Key] != facts.LockNone && (!summaryRel[rel.Key] || inFrame) {
 					// Temporarily unlocked and re-acquired inside a *Locked helper (net identity),
-					// or unlocked inside a closure that is only deferred while its parent holds the lock.
+					// or unlocked inside a closure that only its parent runs, while it holds the lock.
 					pairedRel[rel.Instr] = true
 				}
 			}
@@ -165,37 +165,6 @@ func mutexAddrEscapes(v ssa.Value) bool {
 		}
 	}
 	return false
-}
-
-// isOnlyDeferredClosure reports whether closure fn is only used as the callee
-// of one or more defer statements in its parent function.
-func isOnlyDeferredClosure(fn *ssa.Function) bool {
-	if fn.Parent() == nil {
-		return false
-	}
-	foundDefer := false
-	var checkRefs func(v ssa.Value) bool
-	checkRefs = func(v ssa.Value) bool {
-		for _, ref := range *v.Referrers() {
-			switch r := ref.(type) {
-			case *ssa.DebugRef:
-				continue
-			case *ssa.MakeClosure:
-				if r.Fn != v || !checkRefs(r) {
-					return false
-				}
-			case *ssa.Defer:
-				if r.Call.Value != v {
-					return false
-				}
-				foundDefer = true
-			default:
-				return false
-			}
-		}
-		return true
-	}
-	return checkRefs(fn) && foundDefer
 }
 
 func isLocalAllocPairedUnlock(fn *ssa.Function, fa *ssa.FieldAddr, unlockInstr ssa.Instruction) bool {

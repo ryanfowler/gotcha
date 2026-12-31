@@ -17,10 +17,8 @@ type funcAnalysis struct {
 	fn   *ssa.Function
 	info *FuncInfo
 
-	// unlockers holds the calls that acquire a lock and return a
-	// function, as in "defer s.lockIt()()". Calling the returned
-	// function most likely releases the lock.
-	unlockers map[ssa.Value]bool
+	// called holds the effects of the function values, and of the variables with a function, that the code calls; see valueEffect.
+	called map[ssa.Value]*Effect
 
 	// recording is true during the final pass over the converged states.
 	// Only that pass creates touches and call sites.
@@ -514,14 +512,13 @@ func (fa *funcAnalysis) step(stp **State, cloned *bool, instr ssa.Instruction) {
 			fa.noteWrapperCall(x, *stp)
 		}
 		e := fa.calleeEffect(x)
-		if e.acquires() && returnsFunc(x) {
-			if fa.unlockers == nil {
-				fa.unlockers = make(map[ssa.Value]bool)
-			}
-			fa.unlockers[x] = true
-		}
 		if len(e.Locks) > 0 || e.UnknownAcquired || e.UnknownReleased {
 			own().Apply(e, false)
+		}
+		for _, le := range e.Locks {
+			if fa.recording && le.Bits&facts.MustIfHeld == 0 {
+				fa.info.CallReleases = append(fa.info.CallReleases, &LockRelease{Fn: fa.fn, Instr: x, At: x, Pos: x.Pos(), Key: le.Lock})
+			}
 		}
 
 	case *ssa.Go:
@@ -592,12 +589,6 @@ func onlyBranchedOn(call *ssa.Call) bool {
 	return true
 }
 
-// returnsFunc reports whether the call returns a function value.
-func returnsFunc(call *ssa.Call) bool {
-	_, ok := call.Type().Underlying().(*types.Signature)
-	return ok
-}
-
 // lockOp is a call to a locking method: one of sync.Mutex or
 // sync.RWMutex, or one of any interface with the shape of sync.Locker.
 type lockOp struct {
@@ -656,25 +647,37 @@ func (fa *funcAnalysis) lockEffect(op lockOp) Effect {
 }
 
 // calleeEffect returns the net lock effect of a call, in the frame of the
-// caller. An unknown callee has no effect, with one exception: a call of
-// a function value that a lock-acquiring call returned releases an
-// unnamed lock. For several possible callees the result is the join of
+// caller. An unknown callee has only the effect that its function value shows;
+// see valueEffect. For several possible callees the result is the join of
 // their effects.
 func (fa *funcAnalysis) calleeEffect(instr ssa.CallInstruction) Effect {
-	if instr.Common().StaticCallee() != nil {
-		callee := fa.pkg.prog.SoleCallee(instr)
-		if callee == nil {
-			return Effect{}
-		}
-		return effectInCaller(fa.pkg.summary(callee), instr.Common(), callee, fa.fn)
-	}
-	callees := fa.pkg.prog.Callees(instr)
-	if len(callees) == 0 {
-		if fa.unlockers[instr.Common().Value] {
-			return Effect{UnknownReleased: true}
-		}
+	common := instr.Common()
+	if _, isBuiltin := common.Value.(*ssa.Builtin); isBuiltin {
 		return Effect{}
 	}
+	if common.StaticCallee() != nil {
+		if callee := fa.pkg.prog.SoleCallee(instr); callee != nil {
+			return effectInCaller(fa.pkg.summary(callee), common, callee, fa.fn)
+		}
+	}
+	if !common.IsInvoke() {
+		key := common.Value
+		if load, ok := key.(*ssa.UnOp); ok {
+			key = load.X // each load of a variable has the same result
+		}
+		e, ok := fa.called[key]
+		if !ok {
+			e = fa.valueEffect(common.Value, make(map[ssa.Value]funcEffect)).effect
+			if fa.called == nil {
+				fa.called = make(map[ssa.Value]*Effect)
+			}
+			fa.called[key] = e
+		}
+		if e != nil && e.releases() {
+			return *e
+		}
+	}
+	callees := fa.pkg.prog.Callees(instr)
 	var total Effect
 	for i, callee := range callees {
 		e := effectInCaller(fa.pkg.summary(callee), instr.Common(), callee, fa.fn)
