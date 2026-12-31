@@ -2793,6 +2793,9 @@ findings of `wait-with-lock` and `lock-order-inversion`.
   release function that uses `sync.Once`, and two variables that exchange their functions in a loop. A function that a different package
   supplies has no effect, except if the call that gives it takes a lock.
 
+In a scan of 90 real repositories, 55 of them with a finding of a lock rule, 3 findings go away: the 3 wrong ones of `self-deadlock` in one
+function. There is no new finding.
+
 ## A branch for a value that is not declared
 
 The same test had two wrong proofs of `lost-result`. A log event without `Msg` is in the `default` branch of a `switch` over all the constants of a
