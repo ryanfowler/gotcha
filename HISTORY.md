@@ -2760,6 +2760,35 @@ examined the error of its `Commit`. If `Next` gets an error, pgx (versions 4 and
 The first version followed each run to its `Commit` and removed the finding. It had 80 lines for one finding, and it was wrong after
 `ROLLBACK TO` a savepoint. The assumption needs 20 lines. `database/sql` has no such rule, because each driver decides this.
 
+### Transactions of `database/sql`, and a `Commit` in the caller
+
+A blind test on 192 real repositories had one more wrong proof of this kind. The rows came from a `*sql.Tx` that the function got from its caller.
+The caller then used the same transaction for more queries and for `Commit`, and returned their errors. The condition now has two more parts:
+
+- It also applies to `database/sql`. Each driver decides what a transaction does after a failed read, so this is only a reason for `likely`. The
+  finding never goes away.
+- If the transaction is a parameter, a later call in a caller of the same package also counts, and also a `Commit` in a deferred function
+  literal. A call of `Rollback`, or a call whose error the code ignores, does not count.
+
+If no code uses the transaction later, the proof stays. This is also true if gotcha knows no caller: the callers can be in a different package.
+Known gaps: a transaction in a field, and one that a type of a different package contains, such as `sqlx.Tx`.
+
+## A branch for a value that is not declared
+
+The same test had two wrong proofs of `lost-result`. A log event without `Msg` is in the `default` branch of a `switch` over all the constants of a
+type, and other code already refuses all other values. gotcha cannot see this. But the code shows a specific reason: a run gets there only with a
+value that is none of the declared constants. The finding is now `likely`.
+
+- The condition needs two or more constants, because one constant is often only a special value. The switch can miss the last number, such as
+  `numKinds`, which is often only the number of the constants. If it misses a different constant, the proof stays.
+- A switch over a text or a number without its own type has no such constants, so its proof stays.
+- In 391 real repositories with 467 proofs, 3 proofs have a step in a `default` branch, and all 3 are findings of `lost-result`. 2 of them are the
+  wrong ones, and the third is a switch over a text. No proof of a different rule changes, so there is no evidence for or against the condition
+  there. It applies only to `lost-result`.
+
+In a scan of 50 real repositories, 5 proofs become `likely`: 2 of `lost-result` here, and 3 of `unchecked-iteration-error` for the transactions above
+(three copies of one function). No finding goes away, and there is no new finding.
+
 ## Builds for 32-bit platforms
 
 `atomic-align-32` could never give a proof, because its defect needs a 32-bit platform. Now gotcha asks if such a build exists. After the

@@ -7,8 +7,8 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// TestRowsOfTransaction checks loops over the rows of a pgx transaction. After a failure of Next, a Commit or Exec of the same transaction
-// usually gives an error. The finding is then no proof if the code examines this error after the loop.
+// TestRowsOfTransaction checks loops over the rows of a transaction. After a failure of Next, a Commit or Exec of the same transaction
+// usually gives an error. The finding is then no proof if the code examines this error after the loop, also in a caller.
 func TestRowsOfTransaction(t *testing.T) {
 	t.Parallel()
 	loop := func(name, inLoop, after string) string {
@@ -64,11 +64,82 @@ import (
 			loop("NoCommit", "", "") +
 			loop("InLoop", `if _, err := tx.Exec(ctx, "DELETE FROM spaces WHERE id = $1", id); err != nil { return nil, err }`, "") +
 			loop("Ignored", "", "tx.Commit(ctx)") +
-			loop("Other", "", "if err := other.Commit(ctx); err != nil { return nil, err }"),
+			loop("Other", "", "if err := other.Commit(ctx); err != nil { return nil, err }") +
+			loop("forCommit", "", "") + loop("forNothing", "", "") + `
+func Caller(ctx context.Context, tx pgx.Tx) ([]string, error) {
+	ids, err := forCommit(ctx, tx, nil)
+	if err != nil {
+		return nil, err
+	}
+	return ids, tx.Commit(ctx)
+}
+
+func Reader(ctx context.Context, tx pgx.Tx) ([]string, error) {
+	return forNothing(ctx, tx, nil)
+}
+`,
+		"sql.go": `package demo
+
+import "database/sql"
+
+func Deferred(db *sql.DB) (names []string, err error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err == nil {
+			err = tx.Commit()
+		}
+	}()
+	return readNames(tx)
+}
+
+func readNames(tx *sql.Tx) ([]string, error) {
+	rows, err := tx.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		names = append(names, name)
+	}
+	return names, nil
+}
+
+func ReadOnly(db *sql.DB) ([]string, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query("SELECT name FROM users")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		names = append(names, name)
+	}
+	return names, nil
+}
+`,
 	})
 	want := map[string]string{
 		"Commit": report.ConfidenceLikely, "Exec": report.ConfidenceLikely,
 		"NoCommit": report.ConfidenceProven, "InLoop": report.ConfidenceProven, "Ignored": report.ConfidenceProven, "Other": report.ConfidenceProven,
+		"forCommit": report.ConfidenceLikely, "forNothing": report.ConfidenceProven,
+		"readNames": report.ConfidenceLikely, "ReadOnly": report.ConfidenceProven,
 	}
 	for _, f := range clitest.JSONReportIn(t, dir, "--enable="+report.RuleIterationError, ".").Findings {
 		if f.Confidence != want[f.Symbol] {
