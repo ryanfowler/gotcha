@@ -328,7 +328,7 @@ func (s *Suite) joins(complete bool) func([]*reach.Summary) *reach.Program {
 	return func(summaries []*reach.Summary) *reach.Program {
 		p := join(summaries)
 		if !complete && s.unread != nil {
-			s.unread = s.unread.For(p)
+			s.unread = s.unread.For(p) // a package without a result does not get one later
 		}
 		p.Unread, p.Modules = s.unread, s.modules
 		return p

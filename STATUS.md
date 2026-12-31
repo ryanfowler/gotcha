@@ -46,9 +46,9 @@ rule is 10% wrong findings on new projects.
 | Default findings on 150 new projects (26e78d37), wrong | 21.7% (14% to 31%) |
 | The same projects, `likely` findings that are wrong | 27.6% (19% to 39%) |
 | The same projects, `proven` findings that are wrong | 1 of 91 (1.1%, 0% to 6%) |
-| Default findings in the reviewed projects, which are known | 307 |
+| Default findings in the reviewed projects, which are known | 304 |
 | Of these, in correct code | 7 |
-| Default findings that are `proven` | 87 |
+| Default findings that are `proven` | 86 |
 | Of these, in correct code | 0 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these

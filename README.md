@@ -156,7 +156,7 @@ report a defect in code that only tests use, such as a helper for tests in an
 
 A file that uses a type for tests, such as `testing.TB`, is also test code. A
 default run shows its findings only in a package `main`, or in a function that a
-command uses.
+command or a file which gotcha did not read uses.
 
 For an initial triage pass on a large codebase, start with proven findings:
 

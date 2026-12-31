@@ -2510,6 +2510,32 @@ This hides 2 of the 8. The 6 others are methods of one type. Services have a val
 recorded conversions also follow private fields, although reflection cannot call a method there. A file for a code generator, with a build tag, also
 names the constructor of the type.
 
+### Helpers of tests, and packages with errors
+
+91 wrong findings of the three tests of new projects were still in the reports on 2026-12-31. A list of their causes gave five possible corrections. Two of
+them are now in gotcha (#645):
+
+- A file outside of package `main` that uses a type for tests, such as `testing.TB`, is test code. An import of `testing` alone is not sufficient:
+  `testing.Testing` and `testing.Short` are for all code, and `testing.Benchmark` needs the type `testing.B`. The finding stays if a command, an `init`
+  function, or a file that gotcha did not read leads to the function. This condition is necessary: in vault, a file with 85 functions of the server also has
+  6 helpers of tests, and one of its findings is a real defect of the server.
+- A package with errors is code that gotcha did not read. Before, one such package stopped the search for functions without a call in the complete program.
+  Now each name in its files counts as a use.
+
+The estimate was 9 wrong findings, and 5 go away. 2 stay because a package variable leads to a server for tests, and 2 because reflection can possibly find the
+method. In 41 projects that have such files or packages, 12 of 378 findings go away: the 5 wrong ones, and 7 that are only in test code. No finding is new.
+The ledger lost 3 entries of test code. The instructions change by -0.2 %.
+
+Known gap: in a library without a command, a finding goes away if its file also has a helper of tests.
+
+Three corrections of the list were rejected:
+
+- Hide the form of `unchecked-iteration-error` in which a command waits forever after a long line: it removes 4 wrong findings with 3 lines, but 1 of the
+  11 other findings of this form is probably real.
+- Compare the methods of a converted type with the interface, and do not follow private fields: it removes 8 wrong findings, but 6 of them are methods of one
+  type, and it needs about 60 lines.
+- Report no race for a field that only the constructor sets, if the lock is for its content: it removes 2 wrong findings with about 30 lines.
+
 ## Defects in code that no run reaches
 
 A review found a wrong proof: a defect under two conditions that exclude each other, such as `n > 10` and `n < 5`. No run gets to it.

@@ -45,6 +45,7 @@ func TestHelperOfTests(t *testing.T) {
 		{"testing.Short", "var short = testing.Short\n\nfunc Bug() " + nilMapBug, "", false},
 		{"testing.AllocsPerRun", "var N = testing.AllocsPerRun\n\nfunc Bug() " + nilMapBug, "", false},
 		{"testing.Benchmark", "func Speed() { testing.Benchmark(func(b *testing.B) { for b.Loop() {} }) }\n\nfunc Bug() " + nilMapBug, "", false},
+		{"the value of a variable", "func Setup(t *testing.T) {}\n\nvar N = func() int { var m map[int]int; m[1] = 1; return 0 }()", "", false},
 		{"a command uses the function", "func Setup(t *testing.T) {}\n\nfunc Bug() " + nilMapBug, "lib.Bug()", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -69,6 +70,18 @@ func TestHelperOfTests(t *testing.T) {
 			t.Errorf("findings in %v, want one in main", got)
 		}
 	})
+}
+
+// TestHelperOfBroken tests that a function in a file for tests keeps its finding if a command with errors uses it.
+func TestHelperOfBroken(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{
+		"lib/lib.go": "package lib\n\nimport \"testing\"\n\nfunc Setup(t *testing.T) " + nilMapBug + "\nfunc Bug() " + nilMapBug,
+		"main.go":    "package main\n\nimport \"example.com/demo/lib\"\n\nfunc main() { lib.Bug(); undefined() }\n",
+	}
+	if got, want := nilMapWrites(t, files, true), []string{"Bug"}; !slices.Equal(got, want) {
+		t.Errorf("findings in %v, want %v", got, want)
+	}
 }
 
 // TestUncalledWithErrors tests that a package with errors counts as code whose names gotcha knows, but not what they do.

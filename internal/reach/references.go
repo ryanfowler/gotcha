@@ -178,26 +178,26 @@ func (p *Program) uncalled(fn string) bool {
 			return !ok || !p.importable(name) && !engine.IsStdlibPkg(packageOfFunc(name))
 		}))
 	}
-	if p.inCommand(fn) || p.public[fn] {
-		return false
-	}
-	if p.calledUnread == nil {
-		p.calledUnread = p.named(slices.DeleteFunc(sorted(p.refs), func(name string) bool { return !p.namedUnread(name) }))
-	}
-	return !p.calledUnread[fn]
+	return !p.public[fn] && !p.executes(fn)
 }
 
-// inCommand reports whether the code of a command or of an init function leads to the function fn.
-func (p *Program) inCommand(fn string) bool {
+// executes reports whether a command, an init function, or code that the summaries do not show leads to the function fn.
+func (p *Program) executes(fn string) bool {
 	if p.called == nil {
 		p.called = p.named(p.functions(func(fn string) bool { return isInit(fn) || p.commands[fn] }))
 	}
-	return p.called[fn]
+	if !p.called[fn] && p.calledUnread == nil {
+		p.calledUnread = p.named(slices.DeleteFunc(sorted(p.refs), func(name string) bool { return !p.namedUnread(name) }))
+	}
+	return p.called[fn] || p.calledUnread[fn]
 }
 
-// WithoutTests returns the findings that are not in code for tests. A file for tests can also have a function that a command uses.
+// WithoutTests returns the findings that are not in code for tests. A file for tests can also have a function that a command uses, or the
+// initial value of a variable, which has no function.
 func (p *Program) WithoutTests(findings []claim.Finding) []claim.Finding {
-	return slices.DeleteFunc(slices.Clone(findings), func(f claim.Finding) bool { return slices.Contains(p.tests, f.File) && !p.inCommand(f.Func) })
+	return slices.DeleteFunc(slices.Clone(findings), func(f claim.Finding) bool {
+		return f.Func != "" && slices.Contains(p.tests, f.File) && !p.executes(f.Func)
+	})
 }
 
 // namedUnread reports whether a file that has no summary names the type, or the function with outside before it.
