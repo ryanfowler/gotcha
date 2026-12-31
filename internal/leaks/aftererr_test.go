@@ -430,3 +430,67 @@ func BadLog(r *http.Request) string {
 }
 `)
 }
+
+// TestUseAfterPatternError checks functions that fail only for a pattern that is not correct.
+func TestUseAfterPatternError(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleUseAfterError, `package p
+
+import (
+	"io/fs"
+	"log"
+	"os"
+	"path/filepath"
+)
+
+type list struct{ names []string }
+
+func filesIn(dir string) (*list, error) {
+	names, err := fs.Glob(os.DirFS(dir), "*")
+	if err != nil {
+		return nil, err
+	}
+	return &list{names}, nil
+}
+
+func Good(dir string) int {
+	l, err := filesIn(dir)
+	if err != nil {
+		log.Println(err)
+	}
+	return len(l.names)
+}
+
+func matches(pattern string) (*list, error) {
+	names, err := filepath.Glob(pattern)
+	if err != nil {
+		return nil, err
+	}
+	return &list{names}, nil
+}
+
+func BadPattern(pattern string) int {
+	l, err := matches(pattern)
+	if err != nil {
+		log.Println(err)
+	}
+	return len(l.names) // want "from matches is nil"
+}
+
+func wrong(dir string) (*list, error) {
+	names, err := fs.Glob(os.DirFS(dir), "[a")
+	if err != nil {
+		return nil, err
+	}
+	return &list{names}, nil
+}
+
+func BadConstant(dir string) int {
+	l, err := wrong(dir)
+	if err != nil {
+		log.Println(err)
+	}
+	return len(l.names) // want "from wrong is nil"
+}
+`)
+}

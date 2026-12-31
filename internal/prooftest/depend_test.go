@@ -521,7 +521,7 @@ func read(url string) error {
 	return resp.Body.Close()
 }
 `},
-	{name: "dependsr1", rule: report.RuleResourceLeak, code: `
+	{name: "dependsr1", code: `
 func demo() { read(bytes.NewReader(make([]byte, 20))) }
 func read(r io.Reader) error {
 	f, err := os.Open(".")
@@ -626,7 +626,7 @@ func read(r io.Reader) error {
 	return f.Close()
 }
 `},
-	{name: "dependsr8", rule: report.RuleResourceLeak, code: `
+	{name: "dependsr8", code: `
 func demo() { read(bytes.NewReader(make([]byte, 20))) }
 func read(r io.Reader) error {
 	f, err := os.Open(".")

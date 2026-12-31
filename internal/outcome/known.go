@@ -1089,6 +1089,11 @@ func (d *draft) learn(q question, holds bool) bool {
 		if length, ok := d.byKey[termKey{op: opLen, a: t}]; ok && holds {
 			return d.learn(question{ask: asksNumber, about: length, nums: numbers{{0, 0}}}, true)
 		}
+		if count, data := countOf(d.terms[t].key.v); holds && count != nil {
+			if length, ok := d.length(data); ok {
+				return d.learn(d.compareNumbers(token.EQL, d.term(count), length, nil), true)
+			}
+		}
 	case asksNumber:
 		nums := q.nums
 		if !holds {
@@ -1219,6 +1224,46 @@ func givesCount(result *ssa.Extract) bool {
 		return false
 	}
 	return call.Call.IsInvoke() || fromStandard(call.Call.StaticCallee())
+}
+
+// countOf returns the number that a call gives together with the error err, and the data whose length this number surely is if err is nil:
+//
+//	n, err := f.ReadAt(buf, 0)
+//	if err != nil {
+//		return err
+//	}
+//	if n < len(buf) { // no run gets here
+//
+// The documentation of io.ReaderAt, io.Writer, io.WriterAt, and io.ReadFull tells this. A method of a different interface possibly does not
+// follow it.
+func countOf(err ssa.Value) (count *ssa.Extract, data ssa.Value) {
+	last, ok := err.(*ssa.Extract)
+	if !ok || last.Index != 1 {
+		return nil, nil
+	}
+	call, ok := last.Tuple.(*ssa.Call)
+	if !ok {
+		return nil, nil
+	}
+	callee := engine.CalleeOf(&call.Call)
+	if callee == nil || callee.Pkg() == nil || !engine.IsStdlibPkg(callee.Pkg().Path()) {
+		return nil, nil
+	}
+	args, isMethod := call.Call.Args, callee.Signature().Recv() != nil // syscall.Write can write less without an error
+	switch name := callee.Name(); {
+	case isMethod && (name == "ReadAt" || name == "WriteAt"):
+		data = args[len(args)-2]
+	case isMethod && name == "Write", engine.FuncIs(callee, "io.ReadFull"):
+		data = args[len(args)-1]
+	default:
+		return nil, nil
+	}
+	for _, ref := range *call.Referrers() {
+		if first, ok := ref.(*ssa.Extract); ok && first.Index == 0 && isInteger(first.Type()) {
+			return first, data
+		}
+	}
+	return nil, nil
 }
 
 // markErrors marks the errors of the call that gives result: its other results often tell if there is an error.

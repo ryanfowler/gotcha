@@ -209,6 +209,17 @@ func describesError(call *ssa.CallCommon) bool {
 }
 
 func reportNilUse(c *inspect.Checker, fn *ssa.Function, use ssa.CallInstruction, first *ssa.If, other *ssa.BasicBlock, effect string) *claim.Finding {
+	// The error is nil after the check. The use then loses the cause, or panics, if a run gets to it.
+	check := first.Block()
+	fact, _ := inspect.FactAfter(check, check.Succs[0])
+	failed := check.Succs[0]
+	if fact.Holds {
+		failed = check.Succs[1]
+	}
+	open, found := c.Outcomes().WayPast(first, use, nil, func(from, to *ssa.BasicBlock) bool { return from == check && to == failed })
+	if !found {
+		return nil
+	}
 	pos := use.Pos()
 	when := "this error is always nil here, because the code already examined it at " + c.At(first.Cond.Pos())
 	evidence := []report.Evidence{{Pos: first.Cond.Pos(), Label: "the code continues only if this error is nil"}}
@@ -222,23 +233,11 @@ func reportNilUse(c *inspect.Checker, fn *ssa.Function, use ssa.CallInstruction,
 		"the code uses a nil error to describe a failure",
 		when+"; "+effect,
 		append(evidence, report.Evidence{Pos: pos, Label: "the code uses the nil error", Kind: report.StepConflict}))
-	if f == nil {
-		return nil
-	}
-	// The error is nil after the check. The use then loses the cause, or panics, if a run gets to it.
-	check := first.Block()
-	fact, _ := inspect.FactAfter(check, check.Succs[0])
-	failed := check.Succs[0]
-	if fact.Holds {
-		failed = check.Succs[1]
-	}
-	open, found := c.Outcomes().WayPast(first, use, nil, func(from, to *ssa.BasicBlock) bool { return from == check && to == failed })
-	if !found {
-		return f
-	}
-	if open == nil {
+	switch {
+	case f == nil:
+	case open == nil:
 		f.Confirm()
-	} else {
+	default:
 		f.Confirm(outcome.Doubt(c.Pass.Fset, open))
 	}
 	return f
