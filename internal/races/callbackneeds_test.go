@@ -219,6 +219,11 @@ func TestCallbackNeedsInPackage(t *testing.T) {
 		{"Large", "above", "func() int { return 5 }", "func() int { return 2 }", proven},
 		{"Closed", "closable", yes, no, ""},
 		{"OuterTrue", "outerRun", yes, no, ""}, // a known gap
+		{"Select", "inSelect(ch, ", yes, no, ""},
+		{"Receive", "received(ch, ", yes, no, ""},
+		{"Range", "inRange(ch, ", yes, no, ""},
+		{"Done", "inDone(context.Background(), ", yes, no, ""},
+		{"NotDone", "notDone(context.Background(), ", yes, no, proven},
 		{"GoFalse", "go run", no, yes, ""},
 		{"GoNever", "go run", "never", yes, ""},
 		{"GoTrue", "go run", yes, no, proven},
@@ -292,6 +297,14 @@ func start(init func() error, fn func()) { if err := init(); err != nil { return
 func above(count func() int, fn func())  { if count() > 3 { go fn() } }
 
 var closed bool
+
+var ch = make(chan int) // no code sends to it
+
+func inSelect(ch <-chan int, check func() bool, fn func()) { select { case <-ch: if check() { go fn() }; default: } }
+func received(ch <-chan int, check func() bool, fn func()) { <-ch; if check() { go fn() } }
+func inRange(ch <-chan int, check func() bool, fn func())  { for range ch { if check() { go fn() } } }
+func inDone(ctx context.Context, check func() bool, fn func()) { select { case <-ctx.Done(): if check() { go fn() }; default: } }
+func notDone(ctx context.Context, check func() bool, fn func()) { select { case <-ctx.Done(): return; default: }; if check() { go fn() } }
 
 func closable(check func() bool, fn func()) { if closed { return }; if check() { go fn() } }
 

@@ -184,7 +184,7 @@ func (h *hearing) deafAfterStarter(instr ssa.Instruction) bool {
 //	}
 //	n++
 func (h *hearing) seesNoCancel(call *ssa.Call) bool {
-	if !call.Call.IsInvoke() || call.Call.Method.Name() != "Err" || !isContext(call.Call.Value.Type()) {
+	if !isContextErr(call) {
 		return false
 	}
 	isNil := false
@@ -196,38 +196,107 @@ func (h *hearing) seesNoCancel(call *ssa.Call) bool {
 	return isNil && h.startsBeforeEnd(ctx)
 }
 
-// startsBeforeEnd reports whether some run starts the goroutine before the end of ctx. This is so for a parameter of the starter. It is not
-// known if other code gets the function that cancels ctx before the goroutine starts.
+// startsBeforeEnd reports whether some run starts the goroutine before the end of ctx, a parameter of the starter or a context that the
+// starter makes. It is not known if other code gets the function that cancels ctx before the goroutine starts.
 func (h *hearing) startsBeforeEnd(ctx ssa.Value) bool {
 	start := h.speaker.at
-	cancels := func(use ssa.Instruction) bool {
-		switch use.(type) {
-		case *ssa.Call:
-			return engine.Dominates(use, start)
-		case *ssa.Defer, *ssa.DebugRef:
+	var contexts []ssa.Value // ctx, and the contexts that contain it
+	var cancels []ssa.Instruction
+	for known := false; !known; {
+		if len(contexts) == engine.MaxSteps {
 			return false
 		}
-		return use == start || engine.MayPrecede(use, start, nil)
-	}
-	for range engine.MaxSteps {
 		ctx = engine.Origin(ctx)
-		if p, ok := ctx.(*ssa.Parameter); ok {
-			return p.Parent() == h.s.fn
+		contexts = append(contexts, ctx)
+		if p, ok := ctx.(*ssa.Parameter); ok && p.Parent() == h.s.fn || isUncancelableContext(ctx) {
+			known = true
+			continue
 		}
 		made, ok := ctx.(*ssa.Extract)
-		if !ok {
-			return isUncancelableContext(ctx)
-		}
-		for _, ref := range *made.Tuple.Referrers() {
-			if cancel, ok := ref.(*ssa.Extract); ok && cancel.Index == 1 && slices.ContainsFunc(*cancel.Referrers(), cancels) {
-				return false
-			}
-		}
-		if ctx, ok = contextParent(made, 0); !ok || made.Parent() != h.s.fn {
+		if !ok || made.Parent() != h.s.fn {
 			return false
 		}
+		if ctx, ok = contextParent(made, 0); !ok || !hasTime(made.Tuple.(*ssa.Call)) {
+			return false
+		}
+		for _, ref := range *made.Tuple.Referrers() {
+			cancel, ok := ref.(*ssa.Extract)
+			if !ok || cancel.Index != 1 {
+				continue
+			}
+			for _, use := range *cancel.Referrers() {
+				switch use.(type) {
+				case *ssa.Call:
+					cancels = append(cancels, use)
+				case *ssa.Defer, *ssa.DebugRef:
+				default:
+					if use == start || engine.MayPrecede(use, start, nil) {
+						return false
+					}
+				}
+			}
+		}
 	}
-	return false
+	isEnd := func(ch ssa.Value) bool {
+		return isContextDone(ch) && slices.Contains(contexts, engine.Origin(ch.(*ssa.Call).Call.Value))
+	}
+	ended := false // a condition around the start needs the end
+	visitGuards(start, func(g guard) bool {
+		v, isNil, ok := engine.NilTest(g.cond, g.holds)
+		call, isCall := v.(*ssa.Call)
+		ended = ok && !isNil && isCall && isContextErr(call) && slices.Contains(contexts, engine.Origin(call.Call.Value))
+		return !ended
+	})
+	for b := start.Block(); b != nil && !ended; b = b.Idom() {
+		if len(b.Preds) == 1 {
+			st := engine.SelectedCase(b.Preds[0], b)
+			ended = st != nil && isEnd(st.Chan)
+		}
+	}
+	if ended {
+		return false
+	}
+	ends := func(instr ssa.Instruction) bool {
+		receive, ok := instr.(*ssa.UnOp)
+		return ok && receive.Op == token.ARROW && isEnd(receive.X) || slices.Contains(cancels, instr)
+	}
+	if !engine.AnyInstr(h.s.fn, ends) {
+		return true
+	}
+	open, _, found := h.c.outcomes.WayInto(nil, start, ends, nil)
+	if found && open != nil { // the finding names only the conditions of the start itself
+		usual, _, _ := h.c.outcomes.WayInto(nil, start, nil, nil)
+		return usual != nil
+	}
+	return found
+}
+
+// hasTime reports whether the context that made makes does not end at once. A duration that is not a constant is usually positive, but a
+// deadline is not known without time.Now().
+func hasTime(made *ssa.Call) bool {
+	positive := func(d ssa.Value, otherwise bool) bool {
+		if k, ok := engine.Origin(d).(*ssa.Const); ok {
+			return k.Int64() > 0
+		}
+		return otherwise
+	}
+	switch made.Call.StaticCallee().Name() {
+	case "WithTimeout", "WithTimeoutCause":
+		return positive(made.Call.Args[1], true)
+	case "WithDeadline", "WithDeadlineCause":
+		add, ok := engine.Origin(made.Call.Args[1]).(*ssa.Call)
+		if !ok || !engine.FuncIs(engine.CalleeOf(&add.Call), "(time.Time).Add") {
+			return false
+		}
+		now, ok := engine.Origin(add.Call.Args[0]).(*ssa.Call)
+		return ok && engine.FuncIs(engine.CalleeOf(&now.Call), "time.Now") && positive(add.Call.Args[1], false)
+	}
+	return true
+}
+
+// isContextErr reports whether call is a call ctx.Err().
+func isContextErr(call *ssa.Call) bool {
+	return call.Call.IsInvoke() && call.Call.Method.Name() == "Err" && isContext(call.Call.Value.Type())
 }
 
 func (h *hearing) deafCaseAfterStarter(st *ssa.SelectState) bool {

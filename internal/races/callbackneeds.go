@@ -241,9 +241,25 @@ func (c *checker) asksFor(needs []facts.RaceNeed, args []ssa.Value, call ssa.Ins
 // permits reports whether the arguments of the call of the target fulfil all conditions around the instruction at in the called function:
 //
 //	run(func() bool { return true }, func() { n++ })
+//
+// The answer is no if the function first waits, also for a case of a select statement: nobody possibly gives the signal.
 func (c *checker) permits(t target, call, at ssa.Instruction) bool {
+	waits := func(instr ssa.Instruction) bool {
+		if sel, ok := instr.(*ssa.Select); ok && !sel.Blocking && len(sel.States) == 1 && isContextDone(sel.States[0].Chan) {
+			return false // callbackNeeds knows this one
+		}
+		if call, ok := instr.(*ssa.Call); ok && call.Call.StaticCallee() == nil {
+			return false // a callback, or ctx.Err()
+		}
+		return c.orders.of(instr).acquire&(bySignal|byCancel) != 0
+	}
+	if first := t.fn.Blocks[0].Instrs[0]; first != at && (waits(first) || !engine.Reaches(first, at, waits, nil)) {
+		return false
+	}
+	canceled := false // the case <-ctx.Done() of a select statement leads to at
+	visitDeciding(at, func(g guard, _ bool) { canceled = canceled || g.isSelect() && contextOfSelect(g) == nil })
 	needs, conditional := c.callbackNeeds(t.fn, func(ssa.Value) bool { return false }, at)
-	if conditional {
+	if canceled || conditional {
 		return false
 	}
 	asked, given := c.asksFor(needs, t.args, call)

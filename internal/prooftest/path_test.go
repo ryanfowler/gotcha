@@ -3956,6 +3956,65 @@ func startAfter(ctx context.Context, fn func()) {
 	go fn()
 }
 `},
+	{name: "startaftertwocancels", code: `
+func demo() { count(context.Background(), true); time.Sleep(10 * time.Millisecond) }
+
+func count(ctx context.Context, on bool) int {
+	n := 0
+	ctx, cancel := context.WithCancel(ctx)
+	if on {
+		cancel()
+	} else {
+		cancel()
+	}
+	go startAfter(ctx, func() { n++ })
+	return n
+}
+
+func startAfter(ctx context.Context, fn func()) {
+	if ctx.Err() != nil {
+		return
+	}
+	go fn()
+}
+`},
+	{name: "startaftertimeout", code: `
+func demo() { count(context.Background()); time.Sleep(10 * time.Millisecond) }
+
+func count(ctx context.Context) int {
+	n := 0
+	ctx, cancel := context.WithTimeout(ctx, 0)
+	defer cancel()
+	go startAfter(ctx, func() { n++ })
+	return n
+}
+
+func startAfter(ctx context.Context, fn func()) {
+	if ctx.Err() != nil {
+		return
+	}
+	go fn()
+}
+`},
+	{name: "startincase", code: `
+func demo() { count(make(chan int)); time.Sleep(10 * time.Millisecond) }
+
+func count(ch chan int) int {
+	n := 0
+	startIn(ch, func() bool { return true }, func() { n++ })
+	return n
+}
+
+func startIn(ch <-chan int, permits func() bool, fn func()) {
+	select {
+	case <-ch:
+		if permits() {
+			go fn()
+		}
+	default:
+	}
+}
+`},
 	{name: "startaftercancel", code: `
 func demo() { count(context.Background()); time.Sleep(10 * time.Millisecond) }
 

@@ -12,7 +12,10 @@ func TestNoSeenCancel(t *testing.T) {
 	t.Parallel()
 	runFiles(t, report.RuleGoroutineRace, map[string]string{"p/p.go": `package p
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 func after(ctx context.Context, fn func()) { if ctx.Err() != nil { return }; go fn() }
 func call(ctx context.Context, fn func())  { if err := ctx.Err(); err != nil { return }; fn() }
@@ -189,6 +192,166 @@ func StartedDirectly(ctx context.Context) int {
 	y := x
 	cancel()
 	return y
+}
+
+// A run must get to the start without a cancel.
+func CanceledOnBothBranches(ctx context.Context, on bool, n int, d time.Duration) int {
+	x := 0
+	c, cancel := context.WithCancel(ctx)
+	if on { cancel() } else { cancel() }
+	go after(c, func() { x = 1 })
+	return x
+}
+
+func CanceledInEachCase(ctx context.Context, on bool, n int, d time.Duration) int {
+	x := 0
+	c, cancel := context.WithCancel(ctx)
+	switch n { case 1: cancel(); case 2: cancel(); default: cancel() }
+	go after(c, func() { x = 1 })
+	return x
+}
+
+func CanceledOnOneBranch(ctx context.Context, on bool, n int, d time.Duration) int {
+	x := 0
+	c, cancel := context.WithCancel(ctx)
+	if on { cancel() }
+	go after(c, func() { x = 1 })
+	return x // want "x is read here"
+}
+
+func CanceledInPart(ctx context.Context, on bool, n int, d time.Duration) int {
+	x := 0
+	c, cancel := context.WithCancel(ctx)
+	d2, end := context.WithCancel(c)
+	if on { cancel() } else { end() }
+	c = d2
+	go after(c, func() { x = 1 })
+	return x
+}
+
+func CanceledBeforeThisStart(ctx context.Context, on bool) int {
+	x := 0
+	c, cancel := context.WithCancel(ctx)
+	if on { cancel() }
+	if on { go after(c, func() { x = 1 }) }
+	return x
+}
+
+func AfterEnd(ctx context.Context, on bool, n int, d time.Duration) int {
+	x := 0
+	c, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	<-c.Done()
+	go after(c, func() { x = 1 })
+	return x
+}
+
+func AfterEndOfParameter(ctx context.Context, on bool, n int, d time.Duration) int {
+	x := 0
+	c := ctx
+	if c.Err() == nil { return 0 }
+	go after(c, func() { x = 1 })
+	return x
+}
+
+func InCaseOfEnd(ctx context.Context) int {
+	x := 0
+	select {
+	case <-ctx.Done():
+		go after(ctx, func() { x = 1 })
+	default:
+	}
+	return x
+}
+
+// A context with a time limit that is over at the start.
+func Zero(ctx context.Context, on bool, n int, d time.Duration) int {
+	x := 0
+	c, cancel := context.WithTimeout(ctx, 0)
+	defer cancel()
+	go after(c, func() { x = 1 })
+	return x
+}
+
+func Negative(ctx context.Context, on bool, n int, d time.Duration) int {
+	x := 0
+	c, cancel := context.WithTimeout(ctx, -time.Second)
+	defer cancel()
+	go after(c, func() { x = 1 })
+	return x
+}
+
+func ZeroCause(ctx context.Context, on bool, n int, d time.Duration) int {
+	x := 0
+	c, cancel := context.WithTimeoutCause(ctx, 0, nil)
+	defer cancel()
+	go after(c, func() { x = 1 })
+	return x
+}
+
+func Timeout(ctx context.Context, on bool, n int, d time.Duration) int {
+	x := 0
+	c, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	go after(c, func() { x = 1 })
+	return x // want "x is read here"
+}
+
+func TimeoutParameter(ctx context.Context, on bool, n int, d time.Duration) int {
+	x := 0
+	c, cancel := context.WithTimeout(ctx, d)
+	defer cancel()
+	go after(c, func() { x = 1 })
+	return x // want "x is read here"
+}
+
+func ZeroTime(ctx context.Context, on bool, n int, d time.Duration) int {
+	x := 0
+	c, cancel := context.WithDeadline(ctx, time.Time{})
+	defer cancel()
+	go after(c, func() { x = 1 })
+	return x
+}
+
+func PastDeadline(ctx context.Context, on bool, n int, d time.Duration) int {
+	x := 0
+	c, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	defer cancel()
+	go after(c, func() { x = 1 })
+	return x
+}
+
+func PastDeadlineCause(ctx context.Context, on bool, n int, d time.Duration) int {
+	x := 0
+	c, cancel := context.WithDeadlineCause(ctx, time.Now().Add(-time.Second), nil)
+	defer cancel()
+	go after(c, func() { x = 1 })
+	return x
+}
+
+func UnknownDeadline(ctx context.Context, on bool, n int, d time.Duration) int {
+	x := 0
+	c, cancel := context.WithDeadline(ctx, time.Now().Add(d))
+	defer cancel()
+	go after(c, func() { x = 1 })
+	return x
+}
+
+func Deadline(ctx context.Context, on bool, n int, d time.Duration) int {
+	x := 0
+	c, cancel := context.WithDeadline(ctx, time.Now().Add(time.Second))
+	defer cancel()
+	go after(c, func() { x = 1 })
+	return x // want "x is read here"
+}
+
+// The finding about the last read has an assumption, but the one about the two goroutines has a proof.
+func TwoStarts(ctx context.Context) int {
+	x := 0
+	for i := 0; i < 2; i++ {
+		go after(ctx, func() { x = 1 }) // want "x is written by several goroutines"
+	}
+	return x
 }
 
 func Joined(ctx context.Context) int {

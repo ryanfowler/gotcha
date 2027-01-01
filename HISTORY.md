@@ -3946,6 +3946,13 @@ Two forms of a race had no finding, although the same form with a different cond
 
 No finding changed in moby, consul, syncthing, bbolt, caddy, and pebble.
 
+The goroutine must be able to start before the end of the context: some run gets to the start without a call of `cancel` and without a wait for the end,
+and a time limit is not zero or negative. A deadline counts only with a positive constant after `time.Now()`. A start behind a wait for a channel has no
+finding: possibly no code gives the signal.
+
+A variable gets one finding. Before, the first pair of accesses gave it, also if only a later pair has a proof. Now a finding with an assumption waits
+until the search ends, and a proven one comes first. At most 16 findings of a function wait, because a function can have millions of pairs.
+
 Known gaps, all without a finding:
 
 - The caller does not know the result of the callback, or a different function passes the callback on.
