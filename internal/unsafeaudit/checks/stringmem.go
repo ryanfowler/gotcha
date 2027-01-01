@@ -151,9 +151,12 @@ func fromString(slice ssa.Value, texts ...ssa.Value) (origin ssa.Value, doubts [
 	return slice, doubts
 }
 
-// isEmpty reports whether v is the constant 0, "", or nil, or a slice expression with the end 0.
+// isEmpty reports whether v is the constant 0, "", or nil, or a slice expression with the end 0, or with the same start and end.
 func isEmpty(v ssa.Value) bool {
 	if part, ok := v.(*ssa.Slice); ok && part.High != nil {
+		if part.Low == part.High || part.Low != nil && constantNumber(part.Low) >= 0 && constantNumber(part.Low) == constantNumber(part.High) {
+			return true
+		}
 		v = part.High
 	}
 	c, ok := v.(*ssa.Const)

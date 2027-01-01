@@ -3564,6 +3564,11 @@ This is the same question, with the limits of the type. No text is less than `""
 give it an element. A leak in such a loop was proven although the only call is `f(nil)`. Now each `range` statement over a list, a map, or a number asks
 this. In an outer loop, the search also took the wrong step as the first iteration, because only the other step has a way back. This is corrected too.
 
+## Empty parts of the memory of a string
+
+`readonly-mutation` knew only `b[:0]` as an empty part. `copy(b[2:2], src)` and `clear(b[n:n])` also write nothing. Now a part with the same start and
+end is empty, for equal constants and for one value.
+
 ## A value after a failed type assertion
 
 After `t, ok := x.(*T)`, the branch `if !ok` must not use `t`, because it is nil. The same is true for a map lookup that gives a nil pointer. `use-after-error`

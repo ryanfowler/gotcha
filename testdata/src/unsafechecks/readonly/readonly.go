@@ -298,3 +298,16 @@ func Methods(s string, w writer) {
 	writer.upper(w, alias(s)) // want `passed to upper, which writes to it`
 	defer w.upper(alias(s))   // want `passed to upper, which writes to it`
 }
+
+// A slice expression with the same start and end has no bytes.
+func emptyParts(s string, src []byte, n, m int) {
+	b := alias(s)
+	copy(b[2:2], src)
+	copy(b[n:n], src)
+	copy(b, src[n:n])
+	clear(b[2:2])
+	clear(b[n:n])
+	copy(b[2:3], src) // want `passed to copy, which writes to it`
+	clear(b[n:m])     // want `passed to clear, which writes to it`
+	clear(b[2:])      // want `passed to clear, which writes to it`
+}
