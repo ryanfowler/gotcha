@@ -34,6 +34,8 @@ type funcAnalysis struct {
 	wrapper map[int]LockSet
 	// exit is the join of the states at every return statement.
 	exit *State
+	// outs holds the final state at the end of each block.
+	outs []*State
 }
 
 // touchKey identifies one source-level field selection. The SSA builder
@@ -108,6 +110,7 @@ func (fa *funcAnalysis) run() *FuncInfo {
 
 	fa.recording = true
 	outs := make([]*State, len(fa.fn.Blocks))
+	fa.outs = outs
 	for _, b := range fa.fn.Blocks {
 		if in[b.Index] == nil {
 			continue // unreachable

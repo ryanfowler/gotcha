@@ -164,6 +164,47 @@ func PeelNot(cond ssa.Value, holds bool) (ssa.Value, bool) {
 	}
 }
 
+// NilTest returns the value that cond compares to nil, and whether it is nil if cond has the result holds.
+func NilTest(cond ssa.Value, holds bool) (v ssa.Value, isNil, ok bool) {
+	cond, holds = PeelNot(cond, holds)
+	test, ok := cond.(*ssa.BinOp)
+	if !ok || test.Op != token.EQL && test.Op != token.NEQ {
+		return nil, false, false
+	}
+	isNil = holds == (test.Op == token.EQL)
+	switch {
+	case IsNilConst(test.Y):
+		return test.X, isNil, true
+	case IsNilConst(test.X):
+		return test.Y, isNil, true
+	}
+	return nil, false, false
+}
+
+// SuccessTest returns the value that tells whether a call was successful, if cond tests such a value: a boolean value, or an error. success is
+// true if the call was successful when cond has the result holds.
+func SuccessTest(cond ssa.Value, holds bool) (v ssa.Value, success bool) {
+	if err, isNil, ok := NilTest(cond, holds); ok {
+		return err, isNil
+	}
+	return PeelNot(cond, holds)
+}
+
+// ResultOf returns the call that v is a result of, and the index of the result. The call is nil if v is something else.
+func ResultOf(v ssa.Value) (call *ssa.Call, i int) {
+	if x, ok := v.(*ssa.Extract); ok {
+		v, i = x.Tuple, x.Index
+	}
+	call, _ = v.(*ssa.Call)
+	return call, i
+}
+
+// TellsSuccess reports whether a result of type t can tell that a call was successful: it is a boolean value or an error.
+func TellsSuccess(t types.Type) (isBool, isError bool) {
+	basic, ok := t.Underlying().(*types.Basic)
+	return ok && basic.Kind() == types.Bool, types.Identical(t, types.Universe.Lookup("error").Type())
+}
+
 // OtherValue returns the type for which instr runs only with a value that is none of the declared constants, as in the default branch of a
 // switch over all of them. It returns nil if there is no such type. The last of the numbers can be missing in the switch, because it is often
 // only the number of the constants:

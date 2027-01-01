@@ -3420,6 +3420,26 @@ In a scan of 408 projects with a 4 GB limit (`--cache=false`, `GOMAXPROCS=3`), g
   `terraform-provider-panos` completed at 6,518 MB RSS, but `nats-server` wall time rose by 23.5 % (23.76 s to 29.35 s). Without a barrier (syntax-first
   order), `terraform-provider-panos` used 7,611 MB RSS and `nats-server` user instructions rose by 4.1 % (194.4B to 202.4B), above the 2 % limit.
 
+## Lock helpers of other packages
+
+`goroutine-race` gave a false proof for correct code that takes its lock in a function of a different package, as in
+`guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)`. The test of equivalent programs found this. gotcha knew such a function only by its name: `Lock` was a
+lock, and `Enter` was not. Now the lock summary of the function tells which lock it takes or releases.
+
+- It is not always sure that a function takes or keeps a lock: a condition can be hidden, or the caller can ignore the result of an attempt. Such a lock
+  does not hide the race, but it is no proof either: the finding is `likely`, with an assumption.
+- A constant argument decides a condition, as in `guard.EnterIf(&s.mu, true)`, if the function has no other one. A result decides an attempt, as in
+  `if guard.Attempt(&s.mu)`, if the source of the function shows that this result means success,
+  and if no code can release the lock between the attempt and the test of the result.
+- The name `Lock` counts only if the facts do not tell all that the function does, as for a lock with a compare-and-swap. It also counts for a method
+  `Lock` with a hidden condition: the user can disable such a lock.
+- Two mutexes in two package variables are two locks, also if the caller does not know the variables. A variable with a pointer can have the mutex of a
+  different one.
+- A function that releases an element of a list, as in `guard.LeaveIndexed(locks, i)`, makes the other locks of the caller possible only if the list has
+  pointers to locks and is an argument. Otherwise, correct code with one lock for each part of a map would get findings.
+- A race between two mutexes that the caller cannot name stays `likely`: the check for a lock that goes from one goroutine to the other does not know them.
+- Known gaps: a call through an interface, and a local function with a name such as `lock`, still have a lock without a name and without an end.
+
 ## Functions that examine a response
 
 `resource-leak` followed a file or a result set into a function of the same package, but `http-body-leak` did not do this for a response. Each call
