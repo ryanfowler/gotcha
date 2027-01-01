@@ -126,6 +126,9 @@ type Acquisition struct {
 	// context, it is the parameter with the context that the call needs. givenMore is true if there is more than one.
 	given     *ssa.Parameter
 	givenMore bool
+	// command has the steps of the command that closes the value, or is nil. commandAtCall is the state of the command after the call.
+	command       *commandSteps
+	commandAtCall commandState
 }
 
 // Accumulates reports whether the function can make the call again before it releases or gives away the value of the
@@ -238,6 +241,76 @@ func (c *Checker) Doubts(w *leakWitness) []string {
 	return []string{outcome.Doubt(c.Pass.Fset, w.Open)}
 }
 
+// releasedByEarlier reports whether d, a deferred release, can run before the call of a and then also release the value of this call. In a loop,
+// the release of an earlier round does not do this, if it has only values of its own round:
+//
+//	for _, name := range names {
+//		f, err := os.Open(name)
+//		...
+//		if name == last {
+//			return nil // only the files of the earlier rounds are closed
+//		}
+//		defer f.Close()
+//	}
+func (a *Acquisition) releasedByEarlier(d *ssa.Defer) bool {
+	if !engine.MayPrecede(d, a.Call, nil) {
+		return false
+	}
+	isCall := func(instr ssa.Instruction) bool { return instr == a.Call }
+	if !engine.Dominates(a.Call, d) || engine.Reaches(d, d, isCall, nil) {
+		return true // in an inner loop, an earlier round of this loop possibly has the same value
+	}
+	values := d.Call.Args
+	switch fn := d.Call.Value.(type) {
+	case *ssa.MakeClosure:
+		values = append(slices.Clip(values), fn.Bindings...)
+	case *ssa.Function:
+	default:
+		if !d.Call.IsInvoke() {
+			return true
+		}
+		values = append(slices.Clip(values), fn)
+	}
+	return slices.ContainsFunc(values, func(v ssa.Value) bool {
+		_, isConst := v.(*ssa.Const)
+		return !isConst && !a.isOfRound(v, d)
+	})
+}
+
+// isOfRound reports whether v, a value that the deferred call d keeps, comes from the last call of a before d, and does not change with the next
+// call. An address in a variable changes with it if the variable lives longer than the round.
+func (a *Acquisition) isOfRound(v ssa.Value, d *ssa.Defer) bool {
+	isAddress := true // false after a load: d keeps the value that the variable had
+	for range engine.MaxSteps {
+		switch x := v.(type) {
+		case *ssa.Call:
+			return x == a.Call
+		case *ssa.Extract:
+			v = x.Tuple
+		case *ssa.MakeInterface:
+			v = x.X
+		case *ssa.ChangeInterface:
+			v = x.X
+		case *ssa.FieldAddr:
+			v = x.X
+		case *ssa.UnOp:
+			if x.Op != token.MUL {
+				return false
+			}
+			v, isAddress = x.X, false
+		case *ssa.Alloc:
+			store := SoleAllocStore(x.Parent(), x)
+			if store == nil || isAddress && engine.MayPrecede(d, a.Call, x) {
+				return false
+			}
+			v, isAddress = store.Val, true // the variable can hold an address of another variable
+		default:
+			return false
+		}
+	}
+	return false
+}
+
 // leakOutcome describes either a proven leaking return or the reason the
 // candidate was suppressed (distinguishing disproven vs unknown facts).
 type leakOutcome struct {
@@ -269,7 +342,7 @@ func (a Acquisition) AnalyzeLeak(fn *ssa.Function) leakOutcome {
 	//	f, err = os.Open(name)
 	for _, r := range a.Releases {
 		if r.scope == nil {
-			if _, ok := r.Instr.(*ssa.Defer); ok && engine.MayPrecede(r.Instr, a.Call, nil) {
+			if d, ok := r.Instr.(*ssa.Defer); ok && a.releasedByEarlier(d) {
 				return leakOutcome{Suppress: "disproven: deferred release registered", Pos: r.Instr.Pos()}
 			}
 		}
@@ -509,7 +582,8 @@ func (a Acquisition) SearchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		mask uint8 // the scopes whose phi holds the resource
 		// again is true if the path executes the call again. Then, a failure of
 		// the call does not tell about the value that the path holds.
-		again bool
+		again   bool
+		command commandState
 	}
 	var unknownUse token.Pos
 	visit := func(instr ssa.Instruction, own ownership) (ownership, outcome.Verdict) {
@@ -528,6 +602,12 @@ func (a Acquisition) SearchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 			}
 			return own, outcome.Prevented
 		}
+		if a.command != nil {
+			var closed bool
+			if own.command, closed = a.command.after(instr, own.command); closed {
+				return own, outcome.Prevented
+			}
+		}
 		if _, ok := instr.(*ssa.Return); ok {
 			return own, outcome.Occurs
 		}
@@ -543,7 +623,13 @@ func (a Acquisition) SearchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 				return own, false
 			}
 		}
-		return ownership{scopes.after(own.mask, from, to), own.again || a.Call != nil && to == a.Call.Block()}, true
+		if a.command != nil {
+			var open bool
+			if own.command, open = a.command.step(from, to, own.command); !open {
+				return own, false
+			}
+		}
+		return ownership{scopes.after(own.mask, from, to), own.again || a.Call != nil && to == a.Call.Block(), own.command}, true
 	}
 
 	way := outcome.Way{Start: outcome.Place{Block: startBlock, Index: startAt}}
@@ -561,7 +647,7 @@ func (a Acquisition) SearchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 	if a.Status != 0 || a.NoBody {
 		way.Response, way.Status = a.response(), a.Status
 	}
-	found := outcome.Walk(a.Outcomes, way, ownership{}, outcome.Steps[ownership]{Visit: visit, Step: step})
+	found := outcome.Walk(a.Outcomes, way, ownership{command: a.commandAtCall}, outcome.Steps[ownership]{Visit: visit, Step: step})
 	switch {
 	case found != nil:
 		ret := found.End.(*ssa.Return)

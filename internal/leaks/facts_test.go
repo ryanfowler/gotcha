@@ -31,6 +31,7 @@ var factReaders = map[string]*analysis.Analyzer{
 	"(*" + module + "/inspect.Checker).GivesNilWithError": inspect.FailureAnalyzer,
 	"(*" + module + "/inspect.Checker).RetryOf":           inspect.RetryAnalyzer,
 	"(*" + module + "/inspect.Checker).Outcomes":          outcome.Analyzer,
+	module + "/inspect.CommandAnalyzer":                   inspect.CommandAnalyzer,
 	module + "/errcheck.NilErrorAnalyzer":                 errcheck.NilErrorAnalyzer,
 	module + "/errcheck.NilResultAnalyzer":                errcheck.NilResultAnalyzer,
 	module + "/resource.ContextAnalyzer":                  resource.ContextAnalyzer,
@@ -181,7 +182,7 @@ func TestFactAnalyzers(t *testing.T) {
 	}{
 		{"no facts", only(report.RuleDecimalFileMode), nil},
 		{"one", only(report.RuleTypedNil, report.RuleDecimalFileMode), []*analysis.Analyzer{errcheck.NilErrorAnalyzer}},
-		{"shared", only(report.RuleResourceLeak, report.RuleHTTPBodyLeak, report.RuleEarlyUse), []*analysis.Analyzer{inspect.HelperAnalyzer, inspect.FailureAnalyzer, outcome.Analyzer}},
+		{"shared", only(report.RuleResourceLeak, report.RuleHTTPBodyLeak, report.RuleEarlyUse), []*analysis.Analyzer{inspect.HelperAnalyzer, inspect.CommandAnalyzer, inspect.FailureAnalyzer, outcome.Analyzer}},
 		{"security", only(report.RulePasswordInReply), []*analysis.Analyzer{security.PasswordAnalyzer}},
 	} {
 		got := FactAnalyzers(tc.cfg)

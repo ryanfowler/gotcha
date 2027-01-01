@@ -52,7 +52,7 @@ var functions = map[string]func(string){
 	"canceledLiteral": canceledLiteral, "canceledOnPath": canceledOnPath, "neverCanceled": neverCanceled, "receivedDone": receivedDone, "inHandler": inHandler, "onlyBackground": onlyBackground,
 	"readOneOfTwo": readOneOfTwo, "readChoice": readChoice, "readInHelper": readInHelper, "readInBranch": readInBranch,
 	"endedBefore": endedBefore, "endedOnePath": endedOnePath, "endedOther": endedOther, "endedInHelper": endedInHelper, "endedInLoop": endedInLoop,
-	"inSlice": inSlice, "inSliceClosed": inSliceClosed, "inSliceRead": inSliceRead,
+	"inSlice": inSlice, "inSliceClosed": inSliceClosed, "inSliceRead": inSliceRead, "releasedEarlier": releasedEarlier, "releasedEarlierByHelper": releasedEarlierByHelper, "releasedEarlierWithName": releasedEarlierWithName, "releasedEachRound": releasedEachRound,
 	"methodValue": methodValue, "ignoredGet": ignoredGet, "ignoredHead": ignoredHead, "ignoredCanceled": ignoredCanceled, "ignoredBackground": ignoredBackground,
 	"constructed": constructed, "constructedHead": constructedHead, "constructedCanceled": constructedCanceled, "constructedBackground": constructedBackground, "constructedEnded": constructedEnded, "constructedOwn": constructedOwn, "constructedChanged": constructedChanged, "constructedLater": constructedLater, "constructedEither": constructedEither, "constructedTwice": constructedTwice, "constructedCopy": constructedCopy, "constructedFixed": constructedFixed, "constructedChecked": constructedChecked, "constructedOuter": constructedOuter, "mixedA": mixedA, "mixedB": mixedB, "conditions": conditions, "givesHeads": givesHeads, "answered": answered, "answeredHead": answeredHead, "answeredGet": answeredGet, "sendsBoth": sendsBoth, "givesBackground": givesBackground, "givesCanceled": givesCanceled, "givesMethod": givesMethod, "emptyLength": emptyLength, "emptyBody": emptyBody, "noContentLength": noContentLength, "failedCall": failedCall,
 	"lentAndKept": lentAndKept, "lentTwice": lentTwice, "lentBeforeDefer": lentBeforeDefer, "lentThenClosed": lentThenClosed, "lentThenDrained": lentThenDrained, "lentAndClosedOnPath": lentAndClosedOnPath, "lentByDefer": lentByDefer, "closedByDefer": closedByDefer, "lentBetween": lentBetween, "lentSwitched": lentSwitched, "lentShifted": lentShifted, "lentEmptyByDefer": lentEmptyByDefer, "lentByClass": lentByClass, "lentReturned": lentReturned, "lentNoContent": lentNoContent, "lentNoLength": lentNoLength, "lentNoBody": lentNoBody, "lentGivenStatus": lentGivenStatus, "lentClosedIfFailed": lentClosedIfFailed, "lentKeptElsewhere": lentKeptElsewhere, "lentForRead": lentForRead, "checkedKept": checkedKept, "checkedClosed": checkedClosed,
@@ -1383,6 +1383,55 @@ func inSliceClosed(url string) { // none
 	}
 	for _, resp := range all {
 		resp.Body.Close()
+	}
+}
+
+// The deferred calls of the earlier rounds do not close the response of the last one.
+func releasedEarlier(url string) { // proven
+	for i := range 2 {
+		resp, err := http.Get(url)
+		if err != nil || i == 1 {
+			return
+		}
+		defer resp.Body.Close()
+	}
+}
+
+func releasedEarlierByHelper(url string) { // proven
+	for i := range 2 {
+		resp, err := http.Get(url)
+		if err != nil || i == 1 {
+			return
+		}
+		defer closeResponse(resp)
+	}
+}
+
+func closeNamed(resp *http.Response, name string) {
+	println(name)
+	resp.Body.Close()
+}
+
+func releasedEarlierWithName(url string) { // proven
+	for i := range 2 {
+		resp, err := http.Get(url)
+		if err != nil || i == 1 {
+			return
+		}
+		defer closeNamed(resp, "first")
+	}
+}
+
+func releasedEachRound(url string) { // none
+	for i := range 2 {
+		resp, err := http.Get(url)
+		if err != nil {
+			return
+		}
+		defer resp.Body.Close()
+		if i == 1 {
+			return
+		}
 	}
 }
 

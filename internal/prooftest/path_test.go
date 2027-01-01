@@ -1030,12 +1030,40 @@ func read(name string) error {
 }
 `},
 	// The function adds text only to an error, and hides an expected one.
-	{name: "failhidden", rule: report.RuleResourceLeak, code: `
+	{name: "failhidden", code: `
 func demo() { read(".") }
 
 func remove(name string) error {
 	if err := os.Remove(name); err != nil {
 		return nil
+	}
+	return nil
+}
+
+func wrap(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("remove: %w", err)
+}
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := wrap(remove("missing")); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "failnothidden", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(".") }
+
+func remove(name string) error {
+	if err := os.Remove(name); err != nil {
+		return err
 	}
 	return nil
 }
@@ -1599,7 +1627,7 @@ func read(name string) error {
 }
 `},
 	// The program continues only if the call failed.
-	{name: "expectederror", rule: report.RuleResourceLeak, code: `
+	{name: "expectederror", code: `
 func demo() { read("missing") }
 
 func isMissing(err error) bool { return err != nil && errors.Is(err, os.ErrNotExist) }
@@ -1612,7 +1640,7 @@ func read(name string) {
 	func() { fmt.Println(err) }()
 }
 `},
-	{name: "expectedfalse", rule: report.RuleResourceLeak, code: `
+	{name: "expectedfalse", code: `
 func demo() { read("missing", false) }
 
 func isMissing(err error) bool { return err != nil && errors.Is(err, os.ErrNotExist) }
@@ -1621,6 +1649,18 @@ func read(name string, again bool) {
 	_, err := os.Open(name)
 	if isMissing(err) == false {
 		panic("the file exists")
+	}
+}
+`},
+	{name: "expectedfile", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(".") }
+
+func isMissing(err error) bool { return err != nil && errors.Is(err, os.ErrNotExist) }
+
+func read(name string) {
+	_, err := os.Open(name)
+	if isMissing(err) {
+		panic("the file does not exist")
 	}
 }
 `},
@@ -4921,6 +4961,308 @@ func TestLog(t *testing.T) {
 	<-done
 }
 `},
+	{name: "lateloghelper", rule: report.RuleTestEnd, shows: "panic", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) { start(t) }
+
+func start(t *testing.T) chan int {
+	end := make(chan int)
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		t.Error("late")
+		close(end)
+	}()
+	return end
+}
+`},
+	{name: "waitloghelper", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) { <-start(t) }
+
+func start(t *testing.T) chan int {
+	end := make(chan int)
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		t.Log("in time")
+		close(end)
+	}()
+	return end
+}
+`},
+	{name: "cleanuploghelper", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) { start(t) }
+
+func start(t *testing.T) {
+	end := make(chan int)
+	t.Cleanup(func() { <-end })
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		t.Log("in time")
+		close(end)
+	}()
+}
+`},
+	{name: "cleanuplogsuite", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+type suite struct {
+	t   *testing.T
+	end chan int
+}
+
+func (s *suite) setUp() { s.t.Cleanup(func() { <-s.end }) }
+
+func TestLog(t *testing.T) {
+	s := &suite{t: t, end: make(chan int)}
+	s.setUp()
+	start(t, s.end)
+}
+
+func start(t *testing.T, end chan int) {
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		t.Log("in time")
+		close(end)
+	}()
+}
+`},
+	{name: "cleanuplogsubtest", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) {
+	parent, end := t, make(chan int)
+	t.Run("sub", func(t *testing.T) {
+		t.Parallel()
+		parent.Cleanup(func() { <-end })
+	})
+	start(parent, end)
+}
+
+func start(t *testing.T, end chan int) {
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		t.Log("in time")
+		close(end)
+	}()
+}
+`},
+	{name: "cleanuplogboth", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) {
+	end := make(chan int)
+	work := func(register bool) {
+		if register {
+			t.Cleanup(func() { <-end })
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+		t.Log("in time")
+		close(end)
+	}
+	work(true)
+	go work(false)
+}
+`},
+	{name: "subtestlogcleanup", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) {
+	done := make(chan int)
+	t.Run("sub", func(sub *testing.T) {
+		sub.Parallel()
+		sub.Cleanup(func() { <-done })
+	})
+	startOn(t, done)
+}
+
+func startOn(t *testing.T, end chan int) {
+	go func() {
+		t.Log("in time")
+		close(end)
+	}()
+}
+`},
+	{name: "subtestlogbody", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) {
+	done := make(chan int)
+	t.Run("sub", func(sub *testing.T) {
+		sub.Parallel()
+		<-done
+	})
+	startOn(t, done)
+}
+
+func startOn(t *testing.T, end chan int) {
+	go func() {
+		t.Log("in time")
+		close(end)
+	}()
+}
+`},
+	{name: "subtestloghelper", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) {
+	done := make(chan int)
+	runParallel(t, done)
+	startOn(t, done)
+}
+
+func startOn(t *testing.T, end chan int) {
+	go func() {
+		t.Log("in time")
+		close(end)
+	}()
+}
+
+func runParallel(t *testing.T, done chan int) {
+	t.Run("sub", func(sub *testing.T) {
+		sub.Parallel()
+		<-done
+	})
+}
+`},
+	{name: "subtestlognested", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) {
+	done := make(chan int)
+	t.Run("sub", func(sub *testing.T) {
+		sub.Parallel()
+		sub.Run("inner", func(inner *testing.T) {
+			inner.Parallel()
+			<-done
+		})
+	})
+	startOn(t, done)
+}
+
+func startOn(t *testing.T, end chan int) {
+	go func() {
+		t.Log("in time")
+		close(end)
+	}()
+}
+`},
+	{name: "subtestlogloop", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) {
+	done := make(chan int)
+	for _, name := range []string{"a", "b"} {
+		t.Run(name, func(sub *testing.T) {
+			sub.Parallel()
+			<-done
+		})
+	}
+	startOn(t, done)
+}
+
+func startOn(t *testing.T, end chan int) {
+	go func() {
+		t.Log("in time")
+		close(end)
+	}()
+}
+`},
+	{name: "subtestlognamed", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) {
+	t.Run("sub", waitForGlobal)
+	startOn(t, global)
+}
+
+func startOn(t *testing.T, end chan int) {
+	go func() {
+		t.Log("in time")
+		close(end)
+	}()
+}
+
+var global = make(chan int)
+
+func waitForGlobal(sub *testing.T) {
+	sub.Parallel()
+	<-global
+}
+`},
+	{name: "latelogvalue", rule: report.RuleTestEnd, shows: "panic", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) {
+	report := t.Error
+	end := make(chan int)
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		report("late")
+		close(end)
+	}()
+}
+`},
+	{name: "waitlogvalue", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) {
+	report := t.Log
+	end := make(chan int)
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		report("in time")
+		close(end)
+	}()
+	<-end
+}
+`},
 	{name: "fatalingoroutine", rule: report.RuleTestFatal, shows: "continues", code: `
 func demo() {
 	all := func(_, _ string) (bool, error) { return true, nil }
@@ -5820,7 +6162,8 @@ func size(dir string) (total int64, err error) {
 	return total, err
 }
 `},
-	{name: "walkasked", rule: report.RuleUncheckedWalkError, code: `
+	// A function literal examines the error. Walk gives no information only together with an error.
+	{name: "walkasked", code: `
 func demo() { size("missing") }
 
 func size(dir string) (total int64, err error) {
@@ -5833,6 +6176,57 @@ func size(dir string) (total int64, err error) {
 		return nil
 	})
 	return total, err
+}
+`},
+	// These literals do not prevent the use of the information that does not exist.
+	{name: "walkaskedopposite", rule: report.RuleUncheckedWalkError, shows: "panic", unproven: true, code: `
+func demo() { size("missing") }
+
+func size(dir string) (total int64, err error) {
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		worked := func() bool { return err == nil }
+		if worked() {
+			return nil
+		}
+		total += info.Size()
+		return nil
+	})
+	return total, err
+}
+`},
+	{name: "walkaskedignored", rule: report.RuleUncheckedWalkError, shows: "panic", unproven: true, code: `
+func demo() { size("missing") }
+
+func size(dir string) (total int64, err error) {
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		failed := func() bool { return err != nil }
+		failed()
+		total += info.Size()
+		return nil
+	})
+	return total, err
+}
+`},
+	// The same literal also shows that the call failed.
+	{name: "failureasked", rule: report.RuleUseAfterError, shows: "panic", code: `
+func demo() { show("missing") }
+
+type entry struct{ size int64 }
+
+func find(name string) (*entry, error) {
+	info, err := os.Stat(name)
+	if err != nil {
+		return nil, err
+	}
+	return &entry{info.Size()}, nil
+}
+
+func show(name string) {
+	e, err := find(name)
+	failed := func() bool { return err != nil }
+	if failed() {
+		fmt.Println(e.size)
+	}
 }
 `},
 	{name: "walkrecovered", rule: report.RuleUncheckedWalkError, code: `
@@ -9323,7 +9717,7 @@ func show() {
 }
 `},
 	// A deferred function changes a result.
-	{name: "nilresulterror", rule: report.RuleNilResultUse, code: `
+	{name: "nilresulterror", rule: "", code: `
 type config struct{ text string }
 
 func demo() { show("missing") }
@@ -9352,7 +9746,245 @@ func show(name string) {
 	fmt.Println(c.text)
 }
 `},
-	{name: "nilresultvalue", rule: report.RuleNilResultUse, code: `
+	{name: "nilresultdeferpanic", rule: report.RuleNilResultUse, shows: "panic", unproven: true, code: `
+type config struct{ text string }
+
+func demo() { show("missing") }
+
+func load(name string) (c *config, err error) {
+	defer func() {
+		if recover() != nil {
+			err = nil
+		}
+	}()
+	defer func() { err = errors.New("missing") }()
+	defer panic("no name")
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func show(name string) {
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
+	{name: "nilresultdeferdelete", rule: report.RuleNilResultUse, shows: "panic", unproven: true, code: `
+type config struct{ text string }
+
+func demo() { show("missing") }
+
+func load(name string) (c *config, err error) {
+	defer func() {
+		if recover() != nil {
+			err = nil
+		}
+	}()
+	defer func() { err = errors.New("missing") }()
+	defer delete(map[any]bool{}, any(func() {}))
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func show(name string) {
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
+	{name: "nilresultpanic", rule: report.RuleNilResultUse, shows: "panic", unproven: true, code: `
+type config struct{ text string }
+
+func demo() { show("missing") }
+
+func maybePanic(name string) {
+	if name == "missing" {
+		panic("no name")
+	}
+}
+
+func load(name string) (c *config, err error) {
+	defer func() { recover() }()
+	defer func() {
+		maybePanic(name)
+		err = errors.New("missing")
+	}()
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func show(name string) {
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
+	{name: "nilresultinnerpanic", rule: report.RuleNilResultUse, shows: "panic", unproven: true, code: `
+type config struct{ text string }
+
+func demo() { show("missing") }
+
+func maybePanic(name string) {
+	if name == "missing" {
+		panic("no name")
+	}
+}
+
+func load(name string) (c *config, err error) {
+	defer func() {
+		defer func() { recover() }()
+		maybePanic(name)
+		err = errors.New("missing")
+	}()
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func show(name string) {
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
+	{name: "nilresultdeepreset", rule: report.RuleNilResultUse, shows: "panic", unproven: true, code: `
+type config struct{ text string }
+
+func demo() { show("missing") }
+
+func maybePanic(name string) {
+	if name == "missing" {
+		panic("no name")
+	}
+}
+
+func load(name string) (c *config, err error) {
+	defer func() {
+		err = errors.New("default")
+		func() { func() { func() { func() { err = nil }() }() }() }()
+	}()
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func show(name string) {
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
+	{name: "nilresultpanicset", rule: "", code: `
+type config struct{ text string }
+
+func demo() { show("missing") }
+
+func maybePanic(name string) {
+	if name == "missing" {
+		panic("no name")
+	}
+}
+
+func load(name string) (c *config, err error) {
+	defer func() { recover() }()
+	defer func() { err = errors.New("missing") }()
+	defer func() { maybePanic(name) }()
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func show(name string) {
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
+	{name: "nilresultpanichandled", rule: "", code: `
+type config struct{ text string }
+
+func demo() { show("missing") }
+
+func maybePanic(name string) {
+	if name == "missing" {
+		panic("no name")
+	}
+}
+
+func load(name string) (c *config, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	defer func() {
+		maybePanic(name)
+		err = errors.New("missing")
+	}()
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func show(name string) {
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
+	{name: "nilresultvalue", rule: "", code: `
 type config struct{ text string }
 
 func demo() { show("missing") }
@@ -9381,7 +10013,7 @@ func show(name string) {
 	fmt.Println(c.text)
 }
 `},
-	{name: "nilresultaddress", rule: report.RuleNilResultUse, code: `
+	{name: "nilresultaddress", rule: "", code: `
 type config struct{ text string }
 
 func demo() { show("missing") }
@@ -9412,7 +10044,7 @@ func show(name string) {
 	fmt.Println(c.text)
 }
 `},
-	{name: "nilresultalias", rule: report.RuleNilResultUse, code: `
+	{name: "nilresultalias", rule: "", code: `
 type config struct{ text string }
 
 func demo() { show("missing") }

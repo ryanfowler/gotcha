@@ -720,7 +720,6 @@ var lostFindings = []lostFinding{
 	{"writereadlocked", "value"},
 	{"waitlocked", "helper package value"},
 	{"mapafterunlock", "value"},
-	{"fataltest", "value"},
 	{"addaftergo", "helper package value"},
 	{"rowserror", "helper package"},
 	{"commiterror", "helper package value"},
@@ -770,7 +769,6 @@ var lostFindings = []lostFinding{
 	{"closelater", "captured"},
 	{"useafterput", "helper package value"},
 	{"addingoroutine", "helper package value"},
-	{"latelog", "extracted value"},
 	{"nilerror", "captured"},
 	{"aftererror", "helper package value"},
 	{"aftererrorbranch", "helper package value"},
@@ -792,10 +790,7 @@ var falseFindings = []falseFinding{
 	{"requestlock", "package", report.RuleGoroutineRace, report.ConfidenceProven},
 	{"requestread", "package", report.RuleGoroutineRace, report.ConfidenceProven},
 	{"requestread", "package", report.RuleGoroutineRace, report.ConfidenceProven},
-	// The new function gives the pipe of a command, and only the command closes the pipe.
-	{"earlywait", "package", report.RuleResourceLeak, report.ConfidenceLikely},
 	// These repairs are too indirect for the analysis, and the findings are only likely.
 	{"lockagainembedded", "package", report.RuleSelfDeadlock, report.ConfidenceLikely},
-	{"deferredresult", "unchanged negated captured inner extracted copied helper package value", report.RuleNilResultUse, report.ConfidenceLikely},
 	{"requestorder", "captured inner", report.RuleLockOrder, report.ConfidenceLikely},
 }

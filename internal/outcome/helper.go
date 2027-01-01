@@ -22,7 +22,7 @@ type wanted struct {
 	value  bool // the bool, or true for the error nil
 }
 
-// comparison tells if a value is equal to a constant.
+// comparison tells if a value is equal to a constant. to is nil for the constant nil.
 type comparison struct {
 	v     ssa.Value
 	to    constant.Value
@@ -40,7 +40,7 @@ func comparisonOf(c condition) (comparison, bool) {
 		v, other = other, v
 	}
 	k, ok := other.(*ssa.Const)
-	if !ok || k.Value == nil {
+	if !ok || k.Value == nil && !k.IsNil() {
 		return comparison{}, false
 	}
 	return comparison{v, k.Value, holds == (test.Op == token.EQL)}, true
@@ -62,7 +62,7 @@ func canGive(fn *ssa.Function, want wanted, known map[ssa.Value][]comparison) bo
 			return false, false
 		}
 		for _, k := range known[test.v] {
-			same := constant.Compare(k.to, token.EQL, test.to)
+			same := k.to == nil && test.to == nil || k.to != nil && test.to != nil && constant.Compare(k.to, token.EQL, test.to)
 			if k.equal || same {
 				return ((k.equal && same) == test.equal) == positive, true
 			}
@@ -116,6 +116,14 @@ func canGive(fn *ssa.Function, want wanted, known map[ssa.Value][]comparison) bo
 		}
 	}
 	return false
+}
+
+// comparesWithNil reports whether the code of a function compares its parameter p with nil.
+func comparesWithNil(p *ssa.Parameter) bool {
+	return slices.ContainsFunc(*p.Referrers(), func(ref ssa.Instruction) bool {
+		test, ok := ref.(*ssa.BinOp)
+		return ok && (engine.IsNilConst(test.X) || engine.IsNilConst(test.Y))
+	})
 }
 
 // newError reports whether err is surely not nil: the code makes it.

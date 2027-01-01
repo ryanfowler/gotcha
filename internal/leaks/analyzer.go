@@ -43,7 +43,7 @@ type Config = inspect.Config
 // TestRulesNameTheirFacts compares the table with the code.
 var factsOf = map[string][]*analysis.Analyzer{
 	report.RuleHTTPBodyLeak:           {inspect.HelperAnalyzer, outcome.Analyzer},
-	report.RuleResourceLeak:           {inspect.HelperAnalyzer, outcome.Analyzer},
+	report.RuleResourceLeak:           {inspect.HelperAnalyzer, inspect.CommandAnalyzer, outcome.Analyzer},
 	report.RuleGoroutineLeak:          {outcome.Analyzer},
 	report.RuleWaitBeforeRead:         {outcome.Analyzer},
 	report.RuleDrainedReader:          {outcome.Analyzer},
