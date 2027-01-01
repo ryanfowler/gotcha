@@ -133,6 +133,64 @@ func GoodSharedVariable(names []string, last string) error {
 	return nil
 }
 
+// The first round of the inner loop always registers the close.
+func GoodInnerLoop(names []string) error {
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		for i := 0; i < 2; i++ {
+			if isLate(i) {
+				return nil
+			}
+			defer f.Close()
+		}
+	}
+	return nil
+}
+
+func isLate(i int) bool { return i > 0 }
+
+type holder struct{ file *os.File }
+
+func (h *holder) Close() { h.file.Close() }
+
+// The deferred call gets the address of the shared variable, so it closes the last file.
+func GoodSharedStruct(names []string) error {
+	var h holder
+	for i, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		h.file = f
+		if i > 0 {
+			return nil
+		}
+		defer h.Close()
+	}
+	return nil
+}
+
+func closeAt(f **os.File) { (*f).Close() }
+
+func GoodSharedElement(names []string) error {
+	var files [1]*os.File
+	for i, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		files[0] = f
+		if i > 0 {
+			return nil
+		}
+		defer closeAt(&files[0])
+	}
+	return nil
+}
+
 // The close of the database also closes the statements of the later rounds.
 func GoodStatement(db *sql.DB, queries []string, last string) error {
 	for i, query := range queries {

@@ -253,30 +253,31 @@ func (a *Acquisition) releasedByEarlier(d *ssa.Defer) bool {
 	if !engine.MayPrecede(d, a.Call, nil) {
 		return false
 	}
-	if !engine.Dominates(a.Call, d) {
-		return true
+	isCall := func(instr ssa.Instruction) bool { return instr == a.Call }
+	if !engine.Dominates(a.Call, d) || engine.Reaches(d, d, isCall, nil) {
+		return true // in an inner loop, an earlier round of this loop possibly has the same value
 	}
 	values := d.Call.Args
-	if closure, ok := d.Call.Value.(*ssa.MakeClosure); ok {
-		values = append(slices.Clip(values), closure.Bindings...)
-	} else if d.Call.IsInvoke() {
-		values = append(slices.Clip(values), d.Call.Value)
+	switch fn := d.Call.Value.(type) {
+	case *ssa.MakeClosure:
+		values = append(slices.Clip(values), fn.Bindings...)
+	case *ssa.Function:
+	default:
+		if !d.Call.IsInvoke() {
+			return true
+		}
+		values = append(slices.Clip(values), fn)
 	}
-	return slices.ContainsFunc(values, func(v ssa.Value) bool { return !a.isOfRound(v, d) })
+	return slices.ContainsFunc(values, func(v ssa.Value) bool {
+		_, isConst := v.(*ssa.Const)
+		return !isConst && !a.isOfRound(v, d)
+	})
 }
 
 // isOfRound reports whether v, a value that the deferred call d keeps, comes from the last call of a before d, and does not change with the next
-// call. The address of a variable changes with it if the variable lives longer than the round.
+// call. An address in a variable changes with it if the variable lives longer than the round.
 func (a *Acquisition) isOfRound(v ssa.Value, d *ssa.Defer) bool {
-	variable, isAddress := v.(*ssa.Alloc)
-	if isAddress && engine.MayPrecede(d, a.Call, variable) {
-		return false
-	}
-	return a.gives(v)
-}
-
-// gives reports whether v is the result of the call of a, a part of it, or a variable that holds it.
-func (a *Acquisition) gives(v ssa.Value) bool {
+	isAddress := true // false after a load: d keeps the value that the variable had
 	for range engine.MaxSteps {
 		switch x := v.(type) {
 		case *ssa.Call:
@@ -290,13 +291,16 @@ func (a *Acquisition) gives(v ssa.Value) bool {
 		case *ssa.FieldAddr:
 			v = x.X
 		case *ssa.UnOp:
-			v = x.X
-		case *ssa.Alloc:
-			store := SoleAllocStore(x.Parent(), x)
-			if store == nil {
+			if x.Op != token.MUL {
 				return false
 			}
-			v = store.Val
+			v, isAddress = x.X, false
+		case *ssa.Alloc:
+			store := SoleAllocStore(x.Parent(), x)
+			if store == nil || isAddress && engine.MayPrecede(d, a.Call, x) {
+				return false
+			}
+			v, isAddress = store.Val, true // the variable can hold an address of another variable
 		default:
 			return false
 		}
