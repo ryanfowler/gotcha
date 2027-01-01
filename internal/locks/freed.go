@@ -34,7 +34,7 @@ const (
 	replacesLock               // the name refers to a new mutex
 	givesLockBack              // the name refers to the same mutex as before a replacement, or the mutex is a copy of its earlier state
 	possiblyChanges            // the instruction changes the lock in some runs, or this search does not know
-	isTooDeep                  // a helper takes or changes some lock, and the search ends before it. This is important only after freesLock
+	possiblyTakes              // the instruction takes the lock in some runs, or this search does not know. This is important only after freesLock
 )
 
 // lockEffect is what one instruction does to a lock.
@@ -43,6 +43,10 @@ type lockEffect struct {
 	// For givesLockBack: isCopy tells that the lock is a copy, and not a pointer to the same mutex. isOther tells that the value can also be
 	// a different lock.
 	isCopy, isOther bool
+	// For possiblyChanges: some runs take a lock that is free.
+	canTake bool
+	// For possiblyTakes: the call is TryLock, and its result tells if it takes the lock.
+	isTry bool
 }
 
 // lockEffects has the effects of a function on a lock.
@@ -51,6 +55,38 @@ type lockEffects struct {
 	copies map[ssa.Instruction]bool // the instructions that read a copy of the lock for givesLockBack
 	// givesBack tells that an effect is givesLockBack.
 	givesBack bool
+	// tries has the branches that examine the result of TryLock. The lock is then taken only on one side.
+	tries map[ssa.Instruction]*tryBranch
+}
+
+// tryBranch is a branch directly after a call of TryLock. The successor number taken is for a call that took the lock.
+type tryBranch struct {
+	block *ssa.BasicBlock
+	taken int
+}
+
+// tryBranchOf returns the branch for the result of call, or nil. No other instruction with an effect is between them.
+func (e *lockEffects) tryBranchOf(call ssa.Instruction) *tryBranch {
+	b := call.Block()
+	branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+	if !ok {
+		return nil
+	}
+	if result, holds := engine.PeelNot(branch.Cond, true); result == call.(ssa.Value) {
+		for _, later := range b.Instrs[slices.Index(b.Instrs, call)+1:] {
+			if _, changes := e.of[later]; changes || e.copies[later] {
+				return nil
+			}
+			if _, isCall := later.(ssa.CallInstruction); isCall {
+				return nil // it can take the lock itself
+			}
+		}
+		if holds {
+			return &tryBranch{b, 0}
+		}
+		return &tryBranch{b, 1}
+	}
+	return nil
 }
 
 // runState is the state of a lock in a run.
@@ -75,6 +111,18 @@ func (s runState) then(e lockEffect, keepsCopy bool) []runState {
 		}
 		s.replaced = true
 		s.held = false
+	case possiblyTakes:
+		if !s.held {
+			return []runState{s, {held: true, saved: s.saved, replaced: s.replaced, waited: s.waited}}
+		}
+	case possiblyChanges:
+		states := []runState{s}
+		states = append(states, s.then(lockEffect{change: freesLock}, keepsCopy)...)
+		states = append(states, s.then(lockEffect{change: replacesLock}, keepsCopy)...)
+		if e.canTake && !s.held {
+			states = append(states, s.then(lockEffect{change: takesLock}, keepsCopy)...)
+		}
+		return states
 	case givesLockBack:
 		other := runState{saved: s.saved, replaced: true, waited: s.waited}
 		if e.isCopy || s.replaced {
@@ -117,6 +165,7 @@ func questionOf(fn *ssa.Function, keys []engine.LockKey, depth int, onEntry bool
 // lockPlan tells where the runs of a function start and stop to hold a lock.
 type lockPlan struct {
 	starts, unsure []ssa.Instruction
+	tries          map[ssa.Instruction]*tryBranch // the calls of TryLock in starts whose result a branch examines
 	stops          map[ssa.Instruction]bool
 	isNew          bool // the lock state possibly does not know one of the stops
 }
@@ -145,7 +194,11 @@ func (ds *deadlockState) heldUntil(fn *ssa.Function, key engine.LockKey, at ssa.
 		if start != at && !engine.MayPrecede(start, at, nil) {
 			continue
 		}
-		next, found := ds.r.outcomes.WayPast(start, at, stop, nil)
+		var blocked func(from, to *ssa.BasicBlock) bool
+		if try := plan.tries[start]; try != nil {
+			blocked = func(from, to *ssa.BasicBlock) bool { return from == try.block && to != try.block.Succs[try.taken] }
+		}
+		next, found := ds.r.outcomes.WayPast(start, at, stop, blocked)
 		if found && next == nil {
 			return assumptions, true
 		}
@@ -165,9 +218,9 @@ func (ds *deadlockState) planOf(fn *ssa.Function, key engine.LockKey, onEntry bo
 	if plan := ds.search.plans[question]; plan != nil {
 		return plan
 	}
-	plan := &lockPlan{stops: make(map[ssa.Instruction]bool)}
-	ds.search.plans[question] = plan
 	effects := ds.effectsOf(fn, keys, 0)
+	plan := &lockPlan{stops: make(map[ssa.Instruction]bool), tries: effects.tries}
+	ds.search.plans[question] = plan
 	back := make(map[ssa.Instruction][2]bool) // whether the lock is free, and whether it is held, after givesLockBack
 	if effects.givesBack {
 		effects.walk(fn, runState{held: onEntry}, func(instr ssa.Instruction, s runState) bool {
@@ -179,7 +232,7 @@ func (ds *deadlockState) planOf(fn *ssa.Function, key engine.LockKey, onEntry bo
 			return true
 		})
 	}
-	var deep []ssa.Instruction
+	var again []ssa.Instruction // the calls that possibly take the lock
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			if _, isDefer := instr.(*ssa.Defer); isDefer {
@@ -194,8 +247,11 @@ func (ds *deadlockState) planOf(fn *ssa.Function, key engine.LockKey, onEntry bo
 				plan.stops[instr], plan.isNew = true, true
 			case possiblyChanges:
 				plan.unsure = append(plan.unsure, instr)
-			case isTooDeep:
-				deep = append(deep, instr)
+				if effects.of[instr].canTake {
+					again = append(again, instr)
+				}
+			case possiblyTakes:
+				again = append(again, instr)
 			case givesLockBack:
 				is := back[instr]
 				if is[1] {
@@ -209,8 +265,8 @@ func (ds *deadlockState) planOf(fn *ssa.Function, key engine.LockKey, onEntry bo
 			}
 		}
 	}
-	if plan.isNew { // the helper possibly takes the lock again
-		plan.starts, plan.unsure = append(plan.starts, deep...), append(plan.unsure, deep...)
+	if plan.isNew { // only a sure release hides the finding
+		plan.starts, plan.unsure = append(plan.starts, again...), append(plan.unsure, again...)
 	}
 	return plan
 }
@@ -228,10 +284,15 @@ func (e *lockEffects) walk(fn *ssa.Function, start runState, visit func(instr ss
 		at := work[len(work)-1]
 		work = work[:len(work)-1]
 		states := []runState{at.state}
+		var try *tryBranch
 		for _, instr := range at.block.Instrs {
 			_, isReturn := instr.(*ssa.Return)
 			effect, changes := e.of[instr]
 			effects := []lockEffect{effect}
+			if branch := e.tries[instr]; branch != nil {
+				try = branch
+				continue
+			}
 			switch instr.(type) {
 			case *ssa.Defer:
 				continue
@@ -268,6 +329,12 @@ func (e *lockEffects) walk(fn *ssa.Function, start runState, visit func(instr ss
 				continue
 			}
 			for _, s := range states {
+				if try != nil && i == try.taken {
+					if s.held {
+						continue // TryLock fails for a locked mutex
+					}
+					s.held = true
+				}
 				if to := (point{b, s}); !seen[to] {
 					seen[to] = true
 					work = append(work, to)
@@ -278,13 +345,14 @@ func (e *lockEffects) walk(fn *ssa.Function, start runState, visit func(instr ss
 }
 
 // deferredAt returns the effects of the deferred calls that run at the instruction at, in the order of the run. If only some runs defer one of
-// them, the effect is possiblyChanges.
+// them, or if a loop defers it, the effect is possiblyChanges.
 func (e *lockEffects) deferredAt(at ssa.Instruction) []lockEffect {
 	var calls []ssa.Instruction
 	for instr := range e.of {
 		if _, ok := instr.(*ssa.Defer); ok && engine.MayPrecede(instr, at, nil) {
-			if !engine.Dominates(instr, at) {
-				return []lockEffect{{change: possiblyChanges}}
+			block := instr.Block()
+			if !engine.Dominates(instr, at) || engine.BlockReaches(block, func(b *ssa.BasicBlock) bool { return b == block }) {
+				return e.possiblyDeferred()
 			}
 			calls = append(calls, instr)
 		}
@@ -305,9 +373,25 @@ func (e *lockEffects) deferredAt(at ssa.Instruction) []lockEffect {
 	return effects
 }
 
+// possiblyDeferred returns the effect of deferred calls of which the number or the order is not known.
+func (e *lockEffects) possiblyDeferred() []lockEffect {
+	effect := lockEffect{change: possiblyChanges}
+	for instr, deferred := range e.of {
+		if _, ok := instr.(*ssa.Defer); ok {
+			effect.canTake = effect.canTake || deferred.takes()
+		}
+	}
+	return []lockEffect{effect}
+}
+
+// takes reports whether some runs of the instruction take a lock that is free.
+func (e lockEffect) takes() bool {
+	return e.change == takesLock || e.change == possiblyTakes || e.canTake
+}
+
 // effectsOf returns the effects of the instructions of fn on the lock with the names keys.
 func (ds *deadlockState) effectsOf(fn *ssa.Function, keys []engine.LockKey, depth int) *lockEffects {
-	effects := &lockEffects{of: make(map[ssa.Instruction]lockEffect), copies: make(map[ssa.Instruction]bool)}
+	effects := &lockEffects{of: make(map[ssa.Instruction]lockEffect), copies: make(map[ssa.Instruction]bool), tries: make(map[ssa.Instruction]*tryBranch)}
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			var effect lockEffect
@@ -322,6 +406,13 @@ func (ds *deadlockState) effectsOf(fn *ssa.Function, keys []engine.LockKey, dept
 			if effect.change != changesNothing {
 				effects.of[instr] = effect
 				effects.givesBack = effects.givesBack || effect.change == givesLockBack
+			}
+		}
+	}
+	for instr, effect := range effects.of {
+		if _, isCall := instr.(*ssa.Call); isCall && effect.isTry {
+			if branch := effects.tryBranchOf(instr); branch != nil {
+				effects.tries[instr] = branch
 			}
 		}
 	}
@@ -525,10 +616,12 @@ func capturedAs(closure *ssa.MakeClosure, addr ssa.Value) ssa.Value {
 // effectOfCall returns what a call in fn does to the lock when it returns.
 func (ds *deadlockState) effectOfCall(fn *ssa.Function, keys []engine.LockKey, call *ssa.CallCommon, depth int) lockEffect {
 	if lock, name, op, isKnown, ok := lockCall(call); ok {
-		if used, ok := lockBehind(lock, name, make(map[ssa.Value]bool)); !ok || !slices.Contains(keys, used) || op.Try {
+		if used, ok := lockBehind(lock, name, make(map[ssa.Value]bool)); !ok || !slices.Contains(keys, used) {
 			return lockEffect{}
 		}
 		switch {
+		case op.Try:
+			return lockEffect{change: possiblyTakes, isTry: true}
 		case op.Acquire:
 			return lockEffect{change: takesLock}
 		case isKnown:
@@ -566,7 +659,7 @@ func (ds *deadlockState) effectOfCall(fn *ssa.Function, keys []engine.LockKey, c
 			ds.search.calls[question] = effect
 		}
 	} else if sum := info.Summary; len(sum.Acquires) > 0 || len(sum.Uncertain) > 0 || sum.UnknownAcquired {
-		effect.change = isTooDeep
+		effect.change = possiblyTakes
 	}
 	if effect.change == changesNothing && isIn(info.Summary.Releases) {
 		effect.change = freesLock
@@ -579,14 +672,11 @@ func (e *lockEffects) whole(fn *ssa.Function) lockEffect {
 	if len(e.of) == 0 {
 		return lockEffect{}
 	}
-	isNew, isDeep, isSure := false, false, true
+	isNew, isSure := false, true
 	givesBack := lockEffect{change: givesLockBack}
 	for _, effect := range e.of {
 		switch effect.change {
-		case takesLock, releasesLock:
-			continue
-		case isTooDeep:
-			isDeep = true
+		case takesLock, releasesLock, possiblyTakes:
 			continue
 		case possiblyChanges:
 			isSure = false
@@ -598,7 +688,7 @@ func (e *lockEffects) whole(fn *ssa.Function) lockEffect {
 	// ends tells how the runs from the state start return: with the lock, without it, and with a new mutex. The answer is not sure if a run
 	// waits for the lock that it has: the call then does not return, and the deadlock is in fn.
 	ends := func(start runState) (held, free, replaced, unsure bool) {
-		unsure = !isSure || isDeep
+		unsure = !isSure
 		e.walk(fn, start, func(instr ssa.Instruction, s runState) bool {
 			if _, ok := instr.(*ssa.Return); ok {
 				held, free, replaced, unsure = held || s.held, free || !s.held, replaced || s.replaced, unsure || s.waited
@@ -609,14 +699,16 @@ func (e *lockEffects) whole(fn *ssa.Function) lockEffect {
 		})
 		return held, free, replaced, unsure
 	}
-	if held, free, _, unsure := ends(runState{}); held && !free && !unsure {
+	canTake, free, _, unsure := ends(runState{})
+	if canTake && !free && !unsure {
 		return lockEffect{change: takesLock}
 	}
+	unchanged := lockEffect{}
+	if canTake {
+		unchanged.change = possiblyTakes
+	}
 	if !isNew {
-		if isDeep {
-			return lockEffect{change: isTooDeep}
-		}
-		return lockEffect{}
+		return unchanged
 	}
 	if e.givesBack && !givesBack.isCopy {
 		if held, free, _, unsure := ends(runState{saved: true, replaced: true}); held && !free && !unsure {
@@ -625,13 +717,13 @@ func (e *lockEffects) whole(fn *ssa.Function) lockEffect {
 	}
 	switch held, free, replaced, unsure := ends(runState{held: true}); {
 	case unsure || held && free:
-		return lockEffect{change: possiblyChanges}
+		return lockEffect{change: possiblyChanges, canTake: canTake}
 	case free && replaced:
 		return lockEffect{change: replacesLock}
 	case free:
 		return lockEffect{change: freesLock}
 	}
-	return lockEffect{}
+	return unchanged
 }
 
 // keysInCallee returns the names of the lock key of fn in the function that call calls.
