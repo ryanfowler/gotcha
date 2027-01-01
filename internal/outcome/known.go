@@ -1157,34 +1157,89 @@ func (d *draft) learn(q question, holds bool) bool {
 			}
 		})
 	}
-	return d.fitsHelpers()
+	return d.learnArguments(t) && d.fitsHelpers()
+}
+
+// learnArguments adds what the result of a helper function tells about its arguments: a bool that the way knows, or an error that is nil or
+// not nil. If the helper cannot give this result for an argument that is nil, the argument is not nil, and the reverse:
+//
+//	func isOpen(f *os.File) bool { return f != nil }
+//
+// A result that the code of the helper does not decide is possible, and thus tells nothing. t is the term of the result. The function returns
+// false if no run has this result.
+func (d *draft) learnArguments(t int) bool {
+	call, result := d.helperResult(t)
+	if call == nil {
+		return true
+	}
+	fn := call.Call.StaticCallee()
+	for i, arg := range call.Call.Args {
+		if i >= len(fn.Params) || !comparesWithNil(fn.Params[i]) || d.isNil(d.term(arg)) != unknown {
+			continue
+		}
+		p := fn.Params[i]
+		known := d.argumentsOf(call)
+		for _, isNil := range []bool{true, false} {
+			known[p] = []comparison{{p, nil, isNil}}
+			if canGive(fn, result, known) {
+				continue
+			}
+			if !d.learn(question{ask: asksNil, about: d.term(arg)}, !isNil) {
+				return false
+			}
+			break
+		}
+	}
+	return true
 }
 
 // fitsHelpers reports whether the helper functions of the conditions can give the results that the way knows, with the arguments
 // that it knows.
 func (d *draft) fitsHelpers() bool {
-	for t, f := range d.facts.all() {
-		call, ok := d.terms[t].key.v.(*ssa.Call)
-		if op := d.terms[t].key.op; !ok || op != opValue && op != opAnswer || f.truth == unknown {
+	for t := range d.facts.all() {
+		call, result := d.helperResult(t)
+		if call == nil {
 			continue
 		}
-		fn := call.Call.StaticCallee()
-		if fn == nil || len(fn.Blocks) == 0 || fn.Recover != nil {
-			continue
-		}
-		known := make(map[ssa.Value][]comparison)
-		for i, arg := range call.Call.Args {
-			if i < len(fn.Params) {
-				if about := d.comparisons(d.term(arg), fn.Params[i]); len(about) > 0 {
-					known[fn.Params[i]] = about
-				}
-			}
-		}
-		if len(known) > 0 && !canGive(fn, wanted{isBool: isBool(call.Type()), value: f.truth == yes}, known) {
+		if known := d.argumentsOf(call); len(known) > 0 && !canGive(call.Call.StaticCallee(), result, known) {
 			return false
 		}
 	}
 	return true
+}
+
+// helperResult returns the call of a helper function with the result t, and what the way knows about this result. call is nil if t is no such
+// result, if the way knows nothing about it, or if the code of the helper does not tell its results.
+func (d *draft) helperResult(t int) (call *ssa.Call, result wanted) {
+	call, ok := d.terms[t].key.v.(*ssa.Call)
+	if op := d.terms[t].key.op; !ok || op != opValue && op != opAnswer {
+		return nil, wanted{}
+	}
+	f, _ := d.facts.get(t)
+	fn := call.Call.StaticCallee()
+	if f.truth == unknown || fn == nil || len(fn.Blocks) == 0 || fn.Recover != nil {
+		return nil, wanted{}
+	}
+	return call, wanted{isBool: isBool(call.Type()), value: f.truth == yes}
+}
+
+// argumentsOf returns what the way knows about the arguments of call as comparisons of the parameters.
+func (d *draft) argumentsOf(call *ssa.Call) map[ssa.Value][]comparison {
+	known := make(map[ssa.Value][]comparison)
+	params := call.Call.StaticCallee().Params
+	for i, arg := range call.Call.Args {
+		if i >= len(params) {
+			break
+		}
+		about := d.comparisons(d.term(arg), params[i])
+		if isNil := d.isNil(d.term(arg)); isNil != unknown && comparesWithNil(params[i]) {
+			about = append(about, comparison{params[i], nil, isNil == yes})
+		}
+		if len(about) > 0 {
+			known[params[i]] = about
+		}
+	}
+	return known
 }
 
 // comparisons returns what the way knows about t as comparisons of the parameter p.

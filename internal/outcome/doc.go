@@ -25,6 +25,9 @@
 // later branch about this value is open. The search has a limit for the number of its places. In a function with more of
 // them, Walk searches again without the facts: it finds each way, and each branch about data is open.
 //
+// The result of a helper function can tell if an argument is nil: after isOpen(f), f is not nil if each return of isOpen with a nil file gives
+// false. Only the code of the helper itself tells this, and not the functions that it calls. A result that this code does not decide tells nothing.
+//
 // The same search tells whether a call can fail for a reason outside of the program; see CanFail. It looks for a run of the
 // callee that starts at a failure and returns an error, and it adds what the arguments of the call decide. The first search does
 // not know the conditions on the way, because it is fast. If the conditions of the callee relate to each other, a second search
