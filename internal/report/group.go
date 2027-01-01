@@ -94,7 +94,7 @@ func combine(writes []Finding) Finding {
 	if len(writes) == 1 {
 		return f
 	}
-	best := prioritized(writes)[0]
+	best := slices.MinFunc(writes, compareEvidence)
 	isStep := func(step EvidenceStep) bool { return step.Kind == StepConflict }
 	var fields []string
 	var steps []EvidenceStep
