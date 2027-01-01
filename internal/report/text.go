@@ -38,8 +38,8 @@ type TextOptions struct {
 // line, followed by tab-indented lines for impact, symbol, evidence steps,
 // trigger ("why"), assumptions ("if"), proof gap ("gap"), and remediation ("fix").
 // Findings are ordered highest-priority first (errors before warnings, proven
-// before likely, and worse consequences first) so critical issues appear early
-// when output is truncated.
+// before likely, worse consequences first, and more exposed code first) so
+// critical issues appear early when output is truncated.
 //
 // When the report has no findings, WriteText writes nothing.
 func (r *Report) WriteText(w io.Writer, o TextOptions) error {
@@ -64,41 +64,41 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) error {
 	return err
 }
 
-// prioritized returns findings ordered highest-priority first: errors before
-// warnings, proven before likely before unsupported, and more severe
-// consequences first. Ties keep their existing order.
+// prioritized returns the findings in the order of comparePriority. Equal
+// findings keep their order.
 func prioritized(findings []Finding) []Finding {
-	sevRank := func(s string) int {
-		if s == SeverityError {
-			return 0
-		}
-		return 1
+	return slices.SortedStableFunc(slices.Values(findings), comparePriority)
+}
+
+// comparePriority returns a negative number if a reader must see a before b.
+// The exposure only decides between findings with equal evidence and an equal
+// consequence, because gotcha finds it from the code of one package.
+func comparePriority(a, b Finding) int {
+	return cmp.Or(compareEvidence(a, b), cmp.Compare(rankIn(Exposures, a.Exposure), rankIn(Exposures, b.Exposure)))
+}
+
+// compareEvidence puts errors before warnings, proven before likely before
+// unsupported, and more severe consequences first.
+func compareEvidence(a, b Finding) int {
+	return cmp.Or(
+		cmp.Compare(rankIn(severityOrder, a.Severity), rankIn(severityOrder, b.Severity)),
+		cmp.Compare(rankIn(confidenceOrder, a.Confidence), rankIn(confidenceOrder, b.Confidence)),
+		cmp.Compare(rankIn(Consequences, a.Consequence), rankIn(Consequences, b.Consequence)),
+	)
+}
+
+// The values of a finding, the most important first.
+var (
+	severityOrder   = []string{SeverityError, SeverityWarning}
+	confidenceOrder = []string{ConfidenceProven, ConfidenceLikely, ConfidenceUnsupported}
+)
+
+// rankIn returns the index of value in order. An unknown value is after all the others.
+func rankIn(order []string, value string) int {
+	if i := slices.Index(order, value); i >= 0 {
+		return i
 	}
-	confRank := func(c string) int {
-		switch c {
-		case ConfidenceProven:
-			return 0
-		case ConfidenceLikely:
-			return 1
-		case ConfidenceUnsupported:
-			return 2
-		default:
-			return 3
-		}
-	}
-	consRank := func(c string) int {
-		if i := slices.Index(Consequences, c); i >= 0 {
-			return i
-		}
-		return len(Consequences)
-	}
-	return slices.SortedStableFunc(slices.Values(findings), func(a, b Finding) int {
-		return cmp.Or(
-			cmp.Compare(sevRank(a.Severity), sevRank(b.Severity)),
-			cmp.Compare(confRank(a.Confidence), confRank(b.Confidence)),
-			cmp.Compare(consRank(a.Consequence), consRank(b.Consequence)),
-		)
-	})
+	return len(order)
 }
 
 type textWriter struct {
