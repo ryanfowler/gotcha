@@ -211,7 +211,7 @@ func (c *checker) canHoldNow(cond ssa.Value, holds bool) bool {
 	} else if !holds {
 		return true // the zero value of a flag
 	}
-	return c.known(cond, make(map[ssa.Value]bool))
+	return c.known(cond)
 }
 
 // isZeroConst reports whether v is the zero value of a basic type, or nil.
@@ -238,12 +238,34 @@ func isZeroConst(v ssa.Value) bool {
 // parameters, from memory that does not change, and from atomic claims. A
 // claim is for the goroutine that comes first, and the timer function can
 // be that goroutine.
-func (c *checker) known(v ssa.Value, seen map[ssa.Value]bool) bool {
-	if seen[v] {
-		return false // a value that depends on itself
+func (c *checker) known(v ssa.Value) bool {
+	// A search that comes back to a value in a loop does not have its result. The
+	// next search has the results of this one.
+	found := make(map[ssa.Value]bool)
+	for before := -1; before < len(found); {
+		before = len(found)
+		if c.findsKnown(v, found, make(map[ssa.Value]bool)) {
+			return true
+		}
 	}
-	seen[v] = true
-	defer delete(seen, v)
+	return false
+}
+
+// findsKnown is one search of known. It adds the known values to found. seen has
+// the values that the search already examines, or already examined.
+func (c *checker) findsKnown(v ssa.Value, found, seen map[ssa.Value]bool) bool {
+	if !found[v] && !seen[v] {
+		seen[v] = true
+		if c.fromKnown(v, func(v ssa.Value) bool { return c.findsKnown(v, found, seen) }) {
+			found[v] = true
+		}
+	}
+	return found[v]
+}
+
+// fromKnown reports whether v is known if known tells this for the values from
+// which the code calculates it.
+func (c *checker) fromKnown(v ssa.Value, known func(ssa.Value) bool) bool {
 	switch x := v.(type) {
 	case *ssa.Const, *ssa.Parameter:
 		return true
@@ -251,19 +273,19 @@ func (c *checker) known(v ssa.Value, seen map[ssa.Value]bool) bool {
 		if isLoad(x) {
 			return c.stable(x.X)
 		}
-		return x.Op != token.ARROW && c.known(x.X, seen)
+		return x.Op != token.ARROW && known(x.X)
 	case *ssa.BinOp:
-		return c.known(x.X, seen) && c.known(x.Y, seen)
+		return known(x.X) && known(x.Y)
 	case *ssa.Convert:
-		return c.known(x.X, seen)
+		return known(x.X)
 	case *ssa.ChangeType:
-		return c.known(x.X, seen)
+		return known(x.X)
 	case *ssa.Extract:
-		return c.known(x.Tuple, seen)
+		return known(x.Tuple)
 	case *ssa.Phi:
 		// One path to the value is enough.
 		for _, edge := range x.Edges {
-			if c.known(edge, seen) {
+			if known(edge) {
 				return true
 			}
 		}

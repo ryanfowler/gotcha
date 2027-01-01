@@ -3,6 +3,7 @@ package outcome
 import (
 	"go/constant"
 	"go/token"
+	"go/types"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -246,7 +247,7 @@ func canAvoid(start, avoided, end ssa.Instruction) bool {
 		}
 		next := e.to.Succs
 		if branch, ok := e.to.Instrs[len(e.to.Instrs)-1].(*ssa.If); ok {
-			if holds := constantAt(branch.Cond, e.from, e.to); holds != nil && holds.Kind() == constant.Bool {
+			if holds := constantAt(branch.Cond, e.from, e.to, make(map[*ssa.BinOp]constant.Value)); holds != nil && holds.Kind() == constant.Bool {
 				if next = next[:1]; !constant.BoolVal(holds) {
 					next = e.to.Succs[1:]
 				}
@@ -265,8 +266,9 @@ func canAvoid(start, avoided, end ssa.Instruction) bool {
 	return visit(edge{nil, b}, b.Instrs[slices.Index(b.Instrs, start)+1:])
 }
 
-// constantAt returns the value that v has in the block b if a run enters it from the block from, or nil if it is not a constant.
-func constantAt(v ssa.Value, from, b *ssa.BasicBlock) constant.Value {
+// constantAt returns the value that v has in the block b if a run enters it from the block from, or nil if it is not a constant. known
+// has the results of the calculations that the search already examined.
+func constantAt(v ssa.Value, from, b *ssa.BasicBlock, known map[*ssa.BinOp]constant.Value) constant.Value {
 	switch x := v.(type) {
 	case *ssa.Const:
 		return x.Value
@@ -277,20 +279,31 @@ func constantAt(v ssa.Value, from, b *ssa.BasicBlock) constant.Value {
 			}
 		}
 	case *ssa.BinOp:
-		left, right := constantAt(x.X, from, b), constantAt(x.Y, from, b)
-		if left == nil || right == nil || left.Kind() != constant.Int || right.Kind() != constant.Int {
-			return nil
+		result, ok := known[x]
+		if !ok {
+			result = calculate(x.Op, constantAt(x.X, from, b, known), constantAt(x.Y, from, b, known), x.Type())
+			known[x] = result
 		}
-		switch x.Op {
-		case token.LSS, token.LEQ, token.GTR, token.GEQ, token.EQL, token.NEQ:
-			return constant.MakeBool(constant.Compare(left, x.Op, right))
-		case token.ADD, token.SUB:
-			sum := constant.BinaryOp(left, x.Op, right)
-			if n, exact := constant.Int64Val(sum); !exact || len(numbersOf(x.Type()).and(numbers{{n, n}})) == 0 {
-				return nil // the type cannot hold the number
-			}
-			return sum
+		return result
+	}
+	return nil
+}
+
+// calculate returns the result of an operation that compares, adds or subtracts two integers. It is nil if one of them is not known, if the type
+// t of the result cannot hold it, or for a different operation.
+func calculate(op token.Token, left, right constant.Value, t types.Type) constant.Value {
+	if left == nil || right == nil || left.Kind() != constant.Int || right.Kind() != constant.Int {
+		return nil
+	}
+	switch op {
+	case token.LSS, token.LEQ, token.GTR, token.GEQ, token.EQL, token.NEQ:
+		return constant.MakeBool(constant.Compare(left, op, right))
+	case token.ADD, token.SUB:
+		sum := constant.BinaryOp(left, op, right)
+		if n, exact := constant.Int64Val(sum); !exact || len(numbersOf(t).and(numbers{{n, n}})) == 0 {
+			return nil // the type cannot hold the number
 		}
+		return sum
 	}
 	return nil
 }

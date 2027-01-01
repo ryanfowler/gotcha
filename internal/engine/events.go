@@ -322,10 +322,15 @@ func hasRoom(made *ssa.MakeChan) bool {
 // server has a client.
 func startsOne(start ssa.Instruction) bool {
 	found := false
+	seen := make(map[ssa.Value]bool)
 	Conditions(start, func(branch *ssa.If, _ bool) {
 		for work := []ssa.Value{branch.Cond}; len(work) > 0 && !found; {
 			v := work[len(work)-1]
 			work = work[:len(work)-1]
+			if seen[v] {
+				continue
+			}
+			seen[v] = true
 			switch x := v.(type) {
 			case *ssa.BinOp:
 				work = append(work, x.X, x.Y)

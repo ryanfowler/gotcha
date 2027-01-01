@@ -53,9 +53,9 @@ func isImmutableLenBase(v ssa.Value) bool {
 // wraparound on small integer types, symbolic arithmetic is restricted to
 // int/int64 with small bounded offsets.
 //
-// parseLinear, viewOf, appendCount and helperSliceView call each other. depth
+// parseLinear, view, appendCount and helperSliceView call each other. depth
 // counts the steps of all of them, because a variable can be assigned from itself.
-func parseLinear(v ssa.Value, depth int) (ssa.Value, int64, bool, bool) {
+func (s sliceViews) parseLinear(v ssa.Value, depth int) (ssa.Value, int64, bool, bool) {
 	if v == nil || depth >= engine.MaxSteps {
 		return nil, 0, false, false
 	}
@@ -76,7 +76,7 @@ func parseLinear(v ssa.Value, depth int) (ssa.Value, int64, bool, bool) {
 			if !exact || n < -maxLinearOffset || n > maxLinearOffset {
 				return nil, 0, false, false
 			}
-			sym, baseOff, nn, bok := parseLinear(x, depth+1)
+			sym, baseOff, nn, bok := s.parseLinear(x, depth+1)
 			if !bok {
 				return nil, 0, false, false
 			}
@@ -103,11 +103,11 @@ func parseLinear(v ssa.Value, depth int) (ssa.Value, int64, bool, bool) {
 			case "len":
 				arg := call.Call.Args[0]
 				if ms, ok := arg.(*ssa.MakeSlice); ok {
-					sym, off, nn, ok := parseLinear(ms.Len, depth+1)
+					sym, off, nn, ok := s.parseLinear(ms.Len, depth+1)
 					return sym, off, nn || off <= 0, ok
 				}
 				if sl, ok := arg.(*ssa.Slice); ok {
-					if view, ok := viewOf(sl, depth+1); ok && view.sym == nil {
+					if view, ok := s.view(sl, depth+1); ok && view.sym == nil {
 						return nil, view.end - view.start, true, true
 					}
 				}
@@ -137,54 +137,81 @@ func bound(v ssa.Value, fallback int64) (int64, bool) {
 	return n, ok && n >= 0
 }
 
-func appendCount(src ssa.Value, depth int) (int64, bool) {
+func (s sliceViews) appendCount(src ssa.Value, depth int) (int64, bool) {
 	if k, ok := src.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.String {
 		return int64(len(constant.StringVal(k.Value))), true
 	}
-	if view, ok := viewOf(src, depth); ok && view.sym == nil {
+	if view, ok := s.view(src, depth); ok && view.sym == nil {
 		return view.end - view.start, true
 	}
 	return 0, false
 }
 
-func viewOf(v ssa.Value, depth int) (sliceView, bool) {
+// viewOf returns the part of an array that the slice v has.
+func viewOf(v ssa.Value) (sliceView, bool) { return make(sliceViews).view(v, 0) }
+
+// sliceViews has the results for the slices that one search already examined. The
+// code can use a slice two times for the next one, as in append(s, s...).
+type sliceViews map[viewAt]viewResult
+
+type viewAt struct {
+	v     ssa.Value
+	depth int
+}
+
+type viewResult struct {
+	view sliceView
+	ok   bool
+}
+
+func (s sliceViews) view(v ssa.Value, depth int) (sliceView, bool) {
+	at := viewAt{v, depth}
+	found, ok := s[at]
+	if !ok {
+		found.view, found.ok = s.findView(v, depth)
+		s[at] = found
+	}
+	return found.view, found.ok
+}
+
+func (s sliceViews) findView(v ssa.Value, depth int) (sliceView, bool) {
 	if depth >= engine.MaxSteps {
 		return sliceView{}, false
 	}
 	switch x := v.(type) {
 	case *ssa.ChangeType:
-		return viewOf(x.X, depth+1)
+		return s.view(x.X, depth+1)
 	case *ssa.UnOp:
 		if x.Op == token.MUL {
 			if value, ok := engine.SoleValue(x.X); ok {
-				return viewOf(value, depth+1)
+				return s.view(value, depth+1)
 			}
 		}
 	case *ssa.Call:
 		if b, ok := x.Call.Value.(*ssa.Builtin); ok && b.Name() == "append" && len(x.Call.Args) == 2 {
-			base, ok := viewOf(x.Call.Args[0], depth+1)
+			base, ok := s.view(x.Call.Args[0], depth+1)
 			if !ok {
 				return sliceView{}, false
 			}
-			n, ok := appendCount(x.Call.Args[1], depth+1)
+			n, ok := s.appendCount(x.Call.Args[1], depth+1)
 			if !ok || n < 0 || base.end+n > base.limit {
 				return sliceView{}, false
 			}
 			return sliceView{base.array, base.sym, base.start, base.end + n, base.limit, base.limitLowerBound}, true
 		}
 		if callee := x.Call.StaticCallee(); callee != nil && !x.Call.IsInvoke() && callee.Pkg != nil && len(callee.Blocks) > 0 && callee.Signature.Results().Len() == 1 {
-			if view, ok := helperSliceView(callee, x.Call.Args, depth+1); ok {
+			if view, ok := s.helperSliceView(callee, x.Call.Args, depth+1); ok {
 				return view, true
 			}
 		}
 	case *ssa.MakeSlice:
-		lenSym, lenOff, lenNN, lok := parseLinear(x.Len, depth+1)
+		lenSym, lenOff, lenNN, lok := s.parseLinear(x.Len, depth+1)
 		if !lok {
 			return sliceView{}, false
 		}
 		capSym, capOff, capNN, cok := lenSym, lenOff, lenNN, true
 		if x.Cap != x.Len {
-			capSym, capOff, capNN, cok = parseLinear(x.Cap, depth+1)
+			capSym, capOff, capNN, cok = s.parseLinear(x.Cap, depth+1)
 		}
 		if cok && lenSym == capSym && capOff >= lenOff {
 			if lenSym == nil {
@@ -201,7 +228,7 @@ func viewOf(v ssa.Value, depth int) (sliceView, bool) {
 			return sliceView{array: x, start: 0, end: lenOff, limit: capOff, limitLowerBound: true}, true
 		}
 	case *ssa.Slice:
-		base, ok := viewOf(x.X, depth+1)
+		base, ok := s.view(x.X, depth+1)
 		if !ok {
 			// Any slice s resliced as s[low:len(s)-k] (low >= 0, k >= 1) has at
 			// least k spare elements in s's backing array, since cap(s) >= len(s)
@@ -211,12 +238,12 @@ func viewOf(v ssa.Value, depth int) (sliceView, bool) {
 				if !lok || low < 0 {
 					return sliceView{}, false
 				}
-				hSym, hiOff, _, hok := parseLinear(x.High, depth+1)
+				hSym, hiOff, _, hok := s.parseLinear(x.High, depth+1)
 				if hok && hSym == x.X && hiOff < 0 {
 					maxOff := int64(0)
 					lowerBound := true
 					if x.Max != nil {
-						mSym, mo, _, mok := parseLinear(x.Max, depth+1)
+						mSym, mo, _, mok := s.parseLinear(x.Max, depth+1)
 						if !mok || mSym != x.X || mo < hiOff || mo > 0 {
 							return sliceView{}, false
 						}
@@ -242,7 +269,7 @@ func viewOf(v ssa.Value, depth int) (sliceView, bool) {
 			}
 			hiOff := base.end
 			if x.High != nil {
-				hSym, ho, _, hok := parseLinear(x.High, depth+1)
+				hSym, ho, _, hok := s.parseLinear(x.High, depth+1)
 				if !hok || hSym != base.sym {
 					return sliceView{}, false
 				}
@@ -251,7 +278,7 @@ func viewOf(v ssa.Value, depth int) (sliceView, bool) {
 			maxOff := base.limit
 			lowerBound := base.limitLowerBound
 			if x.Max != nil {
-				mSym, mo, _, mok := parseLinear(x.Max, depth+1)
+				mSym, mo, _, mok := s.parseLinear(x.Max, depth+1)
 				if !mok || mSym != base.sym {
 					return sliceView{}, false
 				}
@@ -266,13 +293,13 @@ func viewOf(v ssa.Value, depth int) (sliceView, bool) {
 		low, lok := bound(x.Low, 0)
 		high, hok := bound(x.High, base.end-base.start)
 		if !hok && x.High != nil {
-			if hSym, ho, _, ok := parseLinear(x.High, depth+1); ok && hSym == nil {
+			if hSym, ho, _, ok := s.parseLinear(x.High, depth+1); ok && hSym == nil {
 				high, hok = ho, true
 			}
 		}
 		max, mok := bound(x.Max, base.limit-base.start)
 		if !mok && x.Max != nil {
-			if mSym, mo, _, ok := parseLinear(x.Max, depth+1); ok && mSym == nil {
+			if mSym, mo, _, ok := s.parseLinear(x.Max, depth+1); ok && mSym == nil {
 				max, mok = mo, true
 			}
 		}
@@ -292,7 +319,7 @@ func viewOf(v ssa.Value, depth int) (sliceView, bool) {
 // helperSliceView resolves a same-package helper function that unconditionally
 // returns one of its slice parameters (or a constant reslice of that parameter)
 // without any deferred functions that could mutate named results.
-func helperSliceView(callee *ssa.Function, args []ssa.Value, depth int) (sliceView, bool) {
+func (s sliceViews) helperSliceView(callee *ssa.Function, args []ssa.Value, depth int) (sliceView, bool) {
 	if depth >= engine.MaxSteps {
 		return sliceView{}, false
 	}
@@ -335,7 +362,7 @@ func helperSliceView(callee *ssa.Function, args []ssa.Value, depth int) (sliceVi
 	if i < 0 || i >= len(args) {
 		return sliceView{}, false
 	}
-	base, ok := viewOf(args[i], depth+1)
+	base, ok := s.view(args[i], depth+1)
 	if !ok {
 		return sliceView{}, false
 	}
@@ -361,13 +388,13 @@ func (c *checker) appendWrite(instr ssa.CallInstruction, lc engine.Locator, dst,
 	if !ok {
 		return access{}, false
 	}
-	n, _ := appendCount(src, 0)
+	n, _ := make(sliceViews).appendCount(src, 0)
 	if n == 0 || !engine.Sized(slice.Elem()) || c.pass.TypesSizes.Sizeof(slice.Elem()) <= 0 {
 		return access{}, false
 	}
 	// A reslice inside a closure is local, but its array can belong to
 	// the parent. Resolve its offset before translating the access.
-	if view, known := viewOf(dst, 0); known {
+	if view, known := viewOf(dst); known {
 		if n > view.limit-view.end {
 			return access{}, false
 		}
@@ -437,7 +464,7 @@ func elementRange(a *access) (engine.Location, ssa.Value, ssa.Value, int64, int6
 	default:
 		return engine.Location{}, nil, nil, 0, 0, false
 	}
-	v, ok := viewOf(a.loc.Root, 0)
+	v, ok := viewOf(a.loc.Root)
 	if !ok {
 		if a.use == useAppendAt {
 			if prefix, idx, limit, ok := resolveFieldArray(a.loc.Root, path); ok {
@@ -593,7 +620,7 @@ func copyAccessLen(a *access, v sliceView) (int64, bool) {
 	if !a.write {
 		other = call.Common().Args[0]
 	}
-	otherLen, ok := appendCount(other, 0)
+	otherLen, ok := make(sliceViews).appendCount(other, 0)
 	if !ok {
 		return 0, false
 	}
@@ -673,7 +700,7 @@ func impossibleSliceGuard(at ssa.Instruction) bool {
 		if !ok || len(call.Call.Args) != 1 {
 			return nil, 0, false, false
 		}
-		view, ok := viewOf(call.Call.Args[0], 0)
+		view, ok := viewOf(call.Call.Args[0])
 		if !ok {
 			return nil, 0, false, false
 		}

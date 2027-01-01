@@ -255,7 +255,7 @@ func (p *relations) around(from, to *ssa.BasicBlock) (state string, open *Open) 
 		if _, ok := p.origins[b.Index]; !ok || b == from || !leads[b.Index] || slices.Contains(blocks, b) && leads[b.Succs[0].Index] != leads[b.Succs[1].Index] {
 			continue
 		}
-		if !hasCall(b.Instrs[len(b.Instrs)-1].(*ssa.If).Cond) {
+		if !hasCall(b.Instrs[len(b.Instrs)-1].(*ssa.If).Cond, make(map[ssa.Value]bool)) {
 			continue // the walk knows the results of such a condition
 		}
 		for _, later := range p.fn.Blocks {
@@ -281,15 +281,20 @@ func (p *relations) around(from, to *ssa.BasicBlock) (state string, open *Open) 
 	return state, nil
 }
 
-// hasCall reports whether a result of a function, but not of a builtin one, is a part of the condition v.
-func hasCall(v ssa.Value) bool {
+// hasCall reports whether a result of a function, but not of a builtin one, is a part of the condition v. seen has the parts
+// that the search already examined: they have none.
+func hasCall(v ssa.Value, seen map[ssa.Value]bool) bool {
+	if seen[v] {
+		return false
+	}
+	seen[v] = true
 	call, ok := v.(*ssa.Call)
 	if ok {
 		if _, isBuiltin := call.Call.Value.(*ssa.Builtin); !isBuiltin {
 			return true
 		}
 	}
-	return slices.ContainsFunc(operandsOf(v), hasCall)
+	return slices.ContainsFunc(operandsOf(v), func(part ssa.Value) bool { return hasCall(part, seen) })
 }
 
 // decide tells for each step after branch if the value that its condition needs can occur. state has the earlier results.
@@ -762,6 +767,12 @@ func tuplesOf(v ssa.Value) []any {
 // sameExpression reports whether a and b read the same state in the same way. They have the same value if no code changes the state between
 // them.
 func sameExpression(a, b ssa.Value) bool {
+	return samePart(a, b, nil)
+}
+
+// samePart is sameExpression for two parts of the expressions. seen has the pairs of calls that the search already examined. Such a pair is the
+// same: the first different pair ends the search.
+func samePart(a, b ssa.Value, seen map[[2]*ssa.Call]bool) bool {
 	if a, b = captured(a), captured(b); a == b {
 		return true
 	}
@@ -777,24 +788,31 @@ func sameExpression(a, b ssa.Value) bool {
 		if place := loadedPlace(x); place != nil {
 			return place == loadedPlace(y)
 		}
-		return sameExpression(x.X, y.X)
+		return samePart(x.X, y.X, seen)
 	case *ssa.FieldAddr:
 		y, ok := b.(*ssa.FieldAddr)
-		return ok && x.Field == y.Field && sameExpression(x.X, y.X)
+		return ok && x.Field == y.Field && samePart(x.X, y.X, seen)
 	case *ssa.Extract:
 		y, ok := b.(*ssa.Extract)
-		return ok && x.Index == y.Index && sameExpression(x.Tuple, y.Tuple)
+		return ok && x.Index == y.Index && samePart(x.Tuple, y.Tuple, seen)
 	case *ssa.Call:
 		y, ok := b.(*ssa.Call)
 		if !ok || len(x.Call.Args) != len(y.Call.Args) || callName(x) != callName(y) && !sameBuiltin(x, y) {
 			return false
 		}
+		if seen[[2]*ssa.Call{x, y}] {
+			return true
+		}
+		if seen == nil {
+			seen = make(map[[2]*ssa.Call]bool)
+		}
+		seen[[2]*ssa.Call{x, y}] = true
 		for i, arg := range x.Call.Args {
-			if !sameExpression(arg, y.Call.Args[i]) {
+			if !samePart(arg, y.Call.Args[i], seen) {
 				return false
 			}
 		}
-		return !x.Call.IsInvoke() || sameExpression(x.Call.Value, y.Call.Value)
+		return !x.Call.IsInvoke() || samePart(x.Call.Value, y.Call.Value, seen)
 	}
 	return false
 }

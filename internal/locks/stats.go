@@ -479,35 +479,43 @@ func sameBase(a, b *lockset.Touch) bool {
 	return a.Addr != nil && b.Addr != nil && sameAddrExpr(a.Addr.X, b.Addr.X)
 }
 
+// sameAddrExpr reports whether x and y are calculated from the same values in the same way.
 func sameAddrExpr(x, y ssa.Value) bool {
-	if x == y {
+	return x == y || samePart(x, y, make(map[[2]ssa.Value]bool))
+}
+
+// samePart is sameAddrExpr for two parts of the expressions. seen has the pairs of parts that
+// the search already examined. Such a pair is the same: the first different pair ends the search.
+func samePart(x, y ssa.Value, seen map[[2]ssa.Value]bool) bool {
+	if x == y || seen[[2]ssa.Value{x, y}] {
 		return true
 	}
+	seen[[2]ssa.Value{x, y}] = true
 	switch a := x.(type) {
 	case *ssa.Lookup:
 		b, ok := y.(*ssa.Lookup)
-		return ok && sameAddrExpr(a.X, b.X) && sameAddrExpr(a.Index, b.Index)
+		return ok && samePart(a.X, b.X, seen) && samePart(a.Index, b.Index, seen)
 	case *ssa.IndexAddr:
 		b, ok := y.(*ssa.IndexAddr)
-		return ok && sameAddrExpr(a.X, b.X) && sameAddrExpr(a.Index, b.Index)
+		return ok && samePart(a.X, b.X, seen) && samePart(a.Index, b.Index, seen)
 	case *ssa.FieldAddr:
 		b, ok := y.(*ssa.FieldAddr)
-		return ok && a.Field == b.Field && sameAddrExpr(a.X, b.X)
+		return ok && a.Field == b.Field && samePart(a.X, b.X, seen)
 	case *ssa.UnOp:
 		b, ok := y.(*ssa.UnOp)
-		return ok && a.Op != token.ARROW && a.Op == b.Op && sameAddrExpr(a.X, b.X)
+		return ok && a.Op != token.ARROW && a.Op == b.Op && samePart(a.X, b.X, seen)
 	case *ssa.BinOp:
 		b, ok := y.(*ssa.BinOp)
-		return ok && a.Op == b.Op && sameAddrExpr(a.X, b.X) && sameAddrExpr(a.Y, b.Y)
+		return ok && a.Op == b.Op && samePart(a.X, b.X, seen) && samePart(a.Y, b.Y, seen)
 	case *ssa.Convert:
 		b, ok := y.(*ssa.Convert)
-		return ok && types.Identical(a.Type(), b.Type()) && sameAddrExpr(a.X, b.X)
+		return ok && types.Identical(a.Type(), b.Type()) && samePart(a.X, b.X, seen)
 	case *ssa.ChangeType:
 		b, ok := y.(*ssa.ChangeType)
-		return ok && types.Identical(a.Type(), b.Type()) && sameAddrExpr(a.X, b.X)
+		return ok && types.Identical(a.Type(), b.Type()) && samePart(a.X, b.X, seen)
 	case *ssa.Extract:
 		b, ok := y.(*ssa.Extract)
-		return ok && a.Index == b.Index && sameAddrExpr(a.Tuple, b.Tuple)
+		return ok && a.Index == b.Index && samePart(a.Tuple, b.Tuple, seen)
 	case *ssa.Const:
 		b, ok := y.(*ssa.Const)
 		return ok && a.Value != nil && b.Value != nil && a.Value.ExactString() == b.Value.ExactString()

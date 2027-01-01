@@ -3341,6 +3341,26 @@ source of the called function only for the doubtful ones. In almost all of these
 that a middleware always sets, or an entry that the code found just before. 3 hits in 1 project have a different cause: the code examines `m == nil`,
 continues without a return, and then writes to `m`. At least 1 of them is real. gotcha has no rule for this.
 
+## Searches whose time doubles with each line
+
+A line such as `n += n` or `s += s` uses one value two times. A search that follows both operands, and does not remember the values that it
+already examined, needs a time that doubles with each such line. Thirteen searches had this problem. For each
+of them, the analysis of a small program with 29 or 30 such lines did not end in 12 seconds. Now it ends in less than 4 seconds, and most of this time is
+for the standard library:
+
+- `internal/outcome`: the terms of the conditions, the texts with a constant part, equal expressions, the constants of a condition between two stores,
+  and the search for a call in a condition.
+- `internal/locks`: the state of a loop, the values that do not change in a loop, random names, the arguments that can release a lock, and equal addresses.
+- `internal/races`: the values that a timer function knows, the conditions of the next start, and the part of an array that a slice has.
+
+Each search now remembers its results, but only until it ends. The results of the terms depend on the way through the function, so a term is known only
+during one question. The findings are the same.
+
+A text can also become two times as long with each line. `acceptsText` in `internal/outcome` stops at 65536 bytes, and then knows nothing about the text.
+
+`startsOne` in `internal/engine` had the same problem, and prevented the test for one of the other searches. The remaining code of `internal/engine` was not
+examined.
+
 ## Only the proven findings of nil-result-use
 
 A default run shows only the proven findings of `nil-result-use`. In three samples of new projects, 24 of 51 `likely` findings were wrong (8 of 21, 8 of
