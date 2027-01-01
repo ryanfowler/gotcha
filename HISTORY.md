@@ -3447,3 +3447,26 @@ because the next round comes after the `defer` statement. So a return between th
 Now a deferred release of an earlier round does not count if the call comes before it on each path, and if all its values are constants or come from
 this call. It still counts if it is in an inner loop, because an earlier round of this loop possibly has the same value. It also counts if it has another value: a variable that lives longer than the round, the database of a statement, or a function that ends the context. Thus
 a deferred function literal that also uses a different variable, such as a name for a message, still hides the leak.
+
+## The order around a callback of a different package
+
+Three forms of correct code had a proven `goroutine-race`, because the fact about a function of a different package did not have the order around a
+callback:
+
+- A signal after the callback, as in `defer wg.Done(); fn()`.
+- A wait before the callback, if a `go` statement calls the function: `go lib.AfterWait(ch, fn)`.
+- A wait for a context or a lock, in a goroutine that the function starts.
+
+The fact now has the same two masks for a callback that it has for an access: what the goroutine can avoid before the callback, and what it can signal
+after it. The masks do not tell the object. So the fact also names the parameters for which the function waits. With them, a race stays proven if the
+wait ends before the access of the starter: the starter closes the channel, makes the counter of the group zero, or cancels the context first.
+The search now also finds the early `close` for a function that starts a goroutine and waits in it for a channel. It had no finding before.
+
+Known gaps, all without a finding. The first four have no finding in one package either:
+
+- The function waits in a helper, or for an object in a field, and the wait ends early.
+- The function signals one channel before the callback and a different one after it, and the starter waits only for the first one.
+- The function signals only in some runs, and a different goroutine also gives the signal.
+- A timeout ends the context before the access of the starter.
+- The goroutine first gives a different callback to a function of a different package. The fact about that function takes it that each callback can wait.
+  Only this form has a finding if all the functions are in one package.

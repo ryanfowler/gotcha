@@ -114,9 +114,16 @@ type RaceCallback struct {
 	Field       string
 	Async       bool
 	Conditional bool
-	Starts      uint16
-	Leaves      uint16
-	End         uint8
+	// Starts and Leaves are about the start of the new goroutine, as in RaceSpawn. Only an asynchronous callback has them.
+	Starts uint16
+	Leaves uint16
+	// Enter and Release are about the goroutine that runs the callback, as in RaceAccess: Enter has the channel sets that it can avoid
+	// before the callback, and Release has the channels on which it can signal after the callback.
+	Enter   uint16
+	Release uint8
+	// Waits has the parameters for which the function waits before the callback. It does nothing else with them, and it waits one time
+	// for each. It is nil if the function has a different wait too.
+	Waits []int
 	// Locks are the locks that the function can hold at the call. UnknownLock is true if it can hold one that a caller cannot name.
 	// UnknownExclusive is true if such a lock can be exclusive.
 	Locks            []RaceLock

@@ -11,6 +11,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
 )
 
 // hearing decides whether a wait in the function of a summary can be a
@@ -182,6 +183,97 @@ func (h *hearing) deafCaseAfterStarter(st *ssa.SelectState) bool {
 		return h.deafChanOpAfterStarter(st.Chan, true)
 	case types.RecvOnly:
 		return h.deafChanOpAfterStarter(st.Chan, false)
+	}
+	return false
+}
+
+// deafLibrary reports whether the waits of a function of a different package before a callback are all deaf. See deafAfterStarter and
+// deafRecv.
+func (h *hearing) deafLibrary(l *libraryOrder) bool {
+	return len(l.waits) > 0 && !slices.ContainsFunc(l.waits, func(v ssa.Value) bool {
+		_, isChan := v.Type().Underlying().(*types.Chan)
+		switch {
+		case h.recvOnly:
+			return !isChan || !h.deafObject(channelObject(v))
+		case isChan:
+			return !h.deafChanOpAfterStarter(v, false)
+		case engine.IsNamed(v.Type(), "context", "Context"):
+			return !h.canceledBefore(v)
+		}
+		return !h.doneBefore(v)
+	})
+}
+
+// doneBefore reports whether the starter itself makes the counter of a wait group zero before h.afterInstr, and does not change it later.
+func (h *hearing) doneBefore(group ssa.Value) bool {
+	object := groupObject(group)
+	if object == nil || object.Parent() != h.s.fn {
+		return false
+	}
+	users, known := h.c.signalers(object)
+	delete(users, h.s.fn)
+	if !known || len(users) > 0 {
+		return false // a different function can change the counter at any time
+	}
+	sum := int64(0)
+	return !engine.AnyInstr(h.s.fn, func(instr ssa.Instruction) bool {
+		call, ok := instr.(ssa.CallInstruction)
+		if !ok || len(call.Common().Args) == 0 || groupObject(call.Common().Args[0]) != object {
+			return false
+		}
+		change := int64(-1)
+		switch m := engine.CalleeOf(call.Common()); {
+		case engine.FuncIs(m, "(*sync.WaitGroup).Done"):
+		case engine.FuncIs(m, "(*sync.WaitGroup).Add"):
+			n, isConst := call.Common().Args[1].(*ssa.Const)
+			if !isConst {
+				return true
+			}
+			change = n.Int64()
+		default:
+			return false
+		}
+		sum += change
+		_, direct := instr.(*ssa.Call)
+		return !direct || !engine.Dominates(instr, h.afterInstr) || engine.MayPrecede(h.afterInstr, instr, nil)
+	}) && sum == 0
+}
+
+// canceledBefore reports whether the starter itself cancels ctx, or a context that contains it, before h.afterInstr, and does not cancel one
+// of them later. Only context.WithCancel and context.WithCancelCause make these contexts.
+func (h *hearing) canceledBefore(ctx ssa.Value) bool {
+	before := false
+	for range engine.MaxSteps {
+		if isUncancelableContext(engine.Origin(ctx)) {
+			return before
+		}
+		made, ok := engine.Origin(ctx).(*ssa.Extract)
+		if !ok || made.Index != 0 || made.Parent() != h.s.fn {
+			return false
+		}
+		call, ok := made.Tuple.(*ssa.Call)
+		if !ok {
+			return false
+		}
+		if ctx, ok = isCancelConstructor(call); !ok {
+			return false
+		}
+		for _, ref := range *call.Referrers() {
+			cancel, ok := ref.(*ssa.Extract)
+			if !ok || cancel.Index != 1 {
+				continue
+			}
+			for _, use := range *cancel.Referrers() {
+				if _, ok := use.(*ssa.DebugRef); ok {
+					continue
+				}
+				end, ok := use.(*ssa.Call)
+				if !ok || end.Call.Value != cancel || engine.MayPrecede(h.afterInstr, end, nil) {
+					return false
+				}
+				before = before || h.c.flow(h.s.fn).reaches(end, h.afterInstr, h.xRelease, nil, h.c.hearing(h.s, h.speaker))
+			}
+		}
 	}
 	return false
 }
@@ -488,7 +580,7 @@ func (h *hearing) relayed(user *ssa.Function, w *hearing) (known, silent bool) {
 	})
 }
 
-// waitsWith returns the waits of each goroutine of s that runs user. The checker keeps the results for one summary, because it examines all
+// waitsWith returns the waits of each goroutine of s that runs user, or nil if it does not know them all. The checker keeps the results for one summary, because it examines all
 // pairs of accesses of one summary before the next one.
 func (c *checker) waitsWith(s *summary, user *ssa.Function) [][]ssa.Instruction {
 	if c.waitsOf != s {
@@ -498,6 +590,10 @@ func (c *checker) waitsWith(s *summary, user *ssa.Function) [][]ssa.Instruction 
 	if !ok {
 		for _, g := range s.spawns {
 			if c.runs(g)[user] {
+				if slices.ContainsFunc(g.outer, func(l launch) bool { return l.library != nil && l.library.enter != everySignal }) {
+					out = nil // the waits are in a different package
+					break
+				}
 				out = append(out, c.waitsIn(g))
 			}
 		}
@@ -632,8 +728,8 @@ func waitsOn(instr ssa.Instruction) (objects []ssa.Value, ok bool) {
 		if callee := x.Call.StaticCallee(); callee != nil {
 			if m, ok := callee.Object().(*types.Func); ok {
 				switch {
-				case len(x.Call.Args) == 1 && isWaitGroupMethod(m) && m.Name() == "Wait":
-					return []ssa.Value{groupObject(x.Call.Args[0])}, true
+				case waitedGroup(x) != nil:
+					return []ssa.Value{groupObject(waitedGroup(x))}, true
 				case len(x.Call.Args) == 1 && isGroupMethod(m) && m.Name() == "Wait":
 					return []ssa.Value{errgroupObject(x.Call.Args[0])}, true
 				case len(x.Call.Args) >= 1 && isSemaphoreMethod(m) && (m.Name() == "TryAcquire" || (m.Name() == "Acquire" && len(x.Call.Args) == 3 && isUncancelableContext(x.Call.Args[1]))):
@@ -649,6 +745,14 @@ func waitsOn(instr ssa.Instruction) (objects []ssa.Value, ok bool) {
 		}
 	}
 	return nil, false
+}
+
+// waitedGroup returns the wait group of a call of (*sync.WaitGroup).Wait, or nil.
+func waitedGroup(call *ssa.Call) ssa.Value {
+	if engine.FuncIs(engine.CalleeOf(&call.Call), "(*sync.WaitGroup).Wait") && len(call.Call.Args) == 1 {
+		return call.Call.Args[0]
+	}
+	return nil
 }
 
 func isWaitGroupMethod(m *types.Func) bool {
@@ -1185,6 +1289,9 @@ func (c *checker) chanOps(object ssa.Value, wantRecv bool) (ops []ssa.Instructio
 					break
 				}
 				callee := common.StaticCallee()
+				if ok = !wantRecv && c.libraryOnlyWaits(common, v); ok {
+					break
+				}
 				if callee == nil || common.IsInvoke() || !c.isLocal(callee) || len(common.Args) != len(callee.Params) {
 					break
 				}
@@ -1322,11 +1429,28 @@ func (c *checker) signalsInCall(call ssa.CallInstruction, v ssa.Value, users map
 			return true
 		}
 	}
+	if engine.IsNamed(engine.Deref(v.Type()), "sync", "WaitGroup") && c.libraryOnlyWaits(common, v) {
+		return true
+	}
 	if !c.isLocal(callee) || len(common.Args) != len(callee.Params) {
 		return false
 	}
 	for i, arg := range common.Args {
 		if arg == v && !visit(callee.Params[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// libraryOnlyWaits reports whether a function of a different package gets v, and only waits for it.
+func (c *checker) libraryOnlyWaits(call *ssa.CallCommon, v ssa.Value) bool {
+	rs, ok := c.lookupFact(call.StaticCallee())
+	if !ok {
+		return false
+	}
+	for i, arg := range call.Args {
+		if arg == v && !slices.ContainsFunc(rs.Callbacks, func(cb facts.RaceCallback) bool { return slices.Contains(cb.Waits, i) }) {
 			return false
 		}
 	}

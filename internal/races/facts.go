@@ -377,13 +377,12 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 		}
 		return cbSlot{}, false
 	}
-	// findParamCall checks if a local closure calls a captured function
-	// parameter (or struct-field callback) without waiting on bySignal beforehand.
-	// It returns the call.
-	findParamCall := func(mc *ssa.MakeClosure) (cbSlot, *ssa.Call, bool) {
+	// paramCalls finds the calls of captured function parameters (or
+	// struct-field callbacks) in a local closure. It gives each one to found.
+	paramCalls := func(mc *ssa.MakeClosure, found func(cbSlot, *ssa.Call)) {
 		cl, ok := mc.Fn.(*ssa.Function)
 		if !ok || !c.isLocal(cl) || len(cl.Blocks) == 0 {
-			return cbSlot{}, nil, false
+			return
 		}
 		fvToSlot := make(map[*ssa.FreeVar]cbSlot)
 		fvToParam := make(map[*ssa.FreeVar]int)
@@ -412,13 +411,12 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 			}
 		}
 		if len(fvToSlot) == 0 && len(fvToParam) == 0 {
-			return cbSlot{}, nil, false
+			return
 		}
-		cf := c.flow(cl)
 		for _, b := range cl.Blocks {
 			for _, instr := range b.Instrs {
 				call, ok := instr.(*ssa.Call)
-				if !ok || call.Call.IsInvoke() || !cf.freeAt(call).has(bySignal) {
+				if !ok || call.Call.IsInvoke() {
 					continue
 				}
 				v := call.Call.Value
@@ -431,7 +429,8 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 						if fv, ok := base.(*ssa.FreeVar); ok {
 							if idx, ok := fvToParam[fv]; ok {
 								if f, ok := engine.FieldVar(fa); ok {
-									return cbSlot{idx: idx, field: f.Name()}, call, true
+									found(cbSlot{idx: idx, field: f.Name()}, call)
+									continue
 								}
 							}
 						}
@@ -440,33 +439,40 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 				}
 				if fv, ok := v.(*ssa.FreeVar); ok {
 					if slot, ok := fvToSlot[fv]; ok {
-						return slot, call, true
+						found(slot, call)
 					}
 				}
 			}
 		}
-		return cbSlot{}, nil, false
 	}
+	// start records a callback that a new goroutine runs: fn is the callback, or a closure that calls it. end has the signals at the end of
+	// the goroutine.
 	start := func(instr ssa.Instruction, fn ssa.Value, end channel) {
-		slot, ok := paramSlot(fn)
-		var locked heldLocks
-		if !ok {
-			mc, isMC := fn.(*ssa.MakeClosure)
-			if !isMC {
-				return
-			}
-			var call *ssa.Call
-			slot, call, ok = findParamCall(mc)
-			if !ok {
-				return
-			}
-			end |= c.flow(call.Parent()).afterAt(call)
-			locked = c.heldIn(call.Parent())[call]
+		rcb := facts.RaceCallback{
+			Async: true, Conditional: dependsOnState(instr, c.stable),
+			Starts: uint16(s.freeAt(instr)), Leaves: uint16(s.leaves(instr)),
+			Enter: uint16(everySignal), Release: uint8(end),
 		}
-		out = append(out, facts.RaceCallback{
-			ParamIdx: slot.idx, Field: slot.field, Async: true, Conditional: dependsOnState(instr, c.stable),
-			Starts: uint16(s.freeAt(instr)), Leaves: uint16(s.leaves(instr)), End: uint8(end),
-			UnknownLock: len(locked) > 0, UnknownExclusive: locked.exclusive(),
+		if slot, ok := paramSlot(fn); ok {
+			rcb.ParamIdx, rcb.Field = slot.idx, slot.field
+			rcb.Waits = c.waitsForParams(s.fn, instr)
+			out = append(out, rcb)
+			return
+		}
+		mc, ok := fn.(*ssa.MakeClosure)
+		if !ok {
+			return
+		}
+		paramCalls(mc, func(slot cbSlot, call *ssa.Call) {
+			rcb := rcb
+			rcb.ParamIdx, rcb.Field = slot.idx, slot.field
+			body := c.flow(call.Parent())
+			rcb.Enter = uint16(body.freeAt(call))
+			rcb.Release |= uint8(body.afterAt(call))
+			rcb.Waits = c.waitsForParams(s.fn, instr, call)
+			locked := c.heldIn(call.Parent())[call]
+			rcb.UnknownLock, rcb.UnknownExclusive = len(locked) > 0, locked.exclusive()
+			out = append(out, rcb)
 		})
 	}
 	for _, b := range s.fn.Blocks {
@@ -484,7 +490,7 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 						locks, unknown := encodeLocks(s.fn, nil, c.heldIn(s.fn)[x])
 						out = append(out, facts.RaceCallback{
 							ParamIdx: slot.idx, Field: slot.field, Async: false,
-							Starts: uint16(s.freeAt(x)), Leaves: uint16(s.leaves(x)),
+							Enter: uint16(s.freeAt(x)), Release: uint8(s.afterAt(x)), Waits: c.waitsForParams(s.fn, x),
 							Locks: locks, UnknownLock: len(unknown) > 0, UnknownExclusive: unknown.exclusive(),
 						})
 					}
@@ -493,6 +499,58 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 		}
 	}
 	return out
+}
+
+// waitsForParams returns the parameters of fn for which it waits before the instructions path. Each instruction of path is in the function
+// that the one before it starts, and the first one is in fn. See facts.RaceCallback.
+func (c *checker) waitsForParams(fn *ssa.Function, path ...ssa.Instruction) []int {
+	var params []int
+	for _, at := range path {
+		if engine.AnyInstr(at.Parent(), func(instr ssa.Instruction) bool {
+			if c.orders.of(instr).acquire == 0 || !engine.MayPrecede(instr, at, nil) {
+				return false
+			}
+			i := slices.Index(fn.Params, c.onlyWaitsFor(instr))
+			inLoop := engine.BlockReaches(instr.Block(), func(b *ssa.BasicBlock) bool { return b == instr.Block() })
+			if i < 0 || inLoop || slices.Contains(params, i) {
+				return true
+			}
+			params = append(params, i)
+			return false
+		}) {
+			return nil
+		}
+	}
+	return params
+}
+
+// onlyWaitsFor returns the channel, wait group, or context for which instr waits, if it is a parameter and no code of the package can end
+// the wait. If not, it returns nil.
+func (c *checker) onlyWaitsFor(instr ssa.Instruction) *ssa.Parameter {
+	switch x := instr.(type) {
+	case *ssa.UnOp:
+		if x.Op != token.ARROW || x.CommaOk {
+			return nil // the value of ok can decide if the callback runs
+		}
+		if isContextDone(x.X) {
+			p, _ := engine.Origin(x.X.(*ssa.Call).Call.Value).(*ssa.Parameter)
+			return p
+		}
+		if p, ok := engine.Origin(x.X).(*ssa.Parameter); ok {
+			if sends, known := c.senders(p); known && len(sends) == 0 {
+				return p
+			}
+		}
+	case *ssa.Call:
+		if group := waitedGroup(x); group != nil {
+			if p, ok := engine.Origin(group).(*ssa.Parameter); ok {
+				if users, known := c.signalers(p); known && len(users) == 0 {
+					return p
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func encodeAccess(fn *ssa.Function, retObjs map[ssa.Value]int, a access, enter signals, release channel) (facts.RaceAccess, bool) {
@@ -819,6 +877,21 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 			s.inheritTruncation(inner)
 			move := c.translator(s, call, inner, t)
 			async := rcb.Async || isGo
+			library := libraryOrder{enter: signals(rcb.Enter), release: channel(rcb.Release)}
+			if len(rcb.Locks) > 0 || rcb.UnknownLock {
+				library.release &^= byLock // the lock is for the callback, and not a signal; see relevant
+			}
+			starts, leaves := everySignal, everySignal
+			if rcb.Async && isGo {
+				library.enter &= signals(rcb.Starts) // the first goroutine waits before it starts the second one
+			} else if rcb.Async {
+				starts, leaves = signals(rcb.Starts), signals(rcb.Leaves)
+			}
+			for _, i := range rcb.Waits {
+				if i < len(args) {
+					library.waits = append(library.waits, args[i])
+				}
+			}
 			var srcAccesses []access
 			if async {
 				srcAccesses = c.withGuards(inner, inner.accesses, call)
@@ -846,17 +919,17 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 				origAt := a.at
 				origEnter := a.enter
 				a.loc, a.at = loc, call
-				a.enter &= inner.freeAt(origAt)
+				a.enter &= inner.freeAt(origAt) & library.enter
+				a.release |= inner.afterAt(origAt) | library.release
+				a.inLibrary = a.inLibrary || library.orders()
+				a.held = a.held.translated(move)
 				if async {
 					a.bodyAt = origAt
 					a.claimed = a.claimed.And(c.claims(origAt))
 					a.calleeEnter = origEnter
-					a.release |= inner.afterAt(origAt) | channel(rcb.End) | byIdle
-					a.held = a.held.translated(move)
+					a.release |= byIdle
 				} else {
-					a.enter &= signals(rcb.Starts)
-					a.release |= inner.afterAt(origAt)
-					a.held = a.held.translated(move).union(held[call])
+					a.held = a.held.union(held[call])
 				}
 				a.around = a.around.renamed(move).union(decodeLocks(rcb.Locks))
 				if rcb.UnknownLock {
@@ -873,11 +946,15 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 			if len(cbAccesses) == 0 {
 				continue
 			}
-			if rcb.Async || isGo {
+			if async {
 				if len(s.spawns) < c.spawnLimit() {
+					var outer []launch
+					if library.orders() {
+						outer = []launch{{fn: t.fn, library: &library}}
+					}
 					s.spawns = append(s.spawns, spawn{
 						at: call, pos: call.Pos(), body: t.fn, ctx: t.ctx,
-						starts: signals(rcb.Starts), leaves: signals(rcb.Leaves),
+						starts: starts, leaves: leaves, outer: outer,
 						accesses: cbAccesses,
 					})
 				} else {
