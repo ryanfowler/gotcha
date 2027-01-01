@@ -3457,3 +3457,12 @@ before the write.
 Now only the deferred calls that can run after an access can signal after it, and only the ones that can run before it can wait before it. In a loop, both
 orders are possible, so the rule still gives no finding there. It also gives none in two other cases with a race: an access after a deferred `Unlock`,
 because the lock set does not know that the lock is free again, and an access in a goroutine with a `defer` statement in a condition.
+
+## A goroutine that signals through its starter
+
+A function can start a goroutine that calls the same function again and gives it the channel: `go func() { s.x = 1; s.Run(ch) }()`, where `Run` closes the
+channel that it gets. `goroutine-race` ignored all signals of the starter, so it said that the wait for `ch` cannot hear this goroutine, and it gave a
+finding in correct code. The same occurred with a wait group, with the end of a context, and with a wait in a second goroutine.
+
+Now a signal of the starter counts if another run of it can get the object as a parameter or as a captured variable. It does not count if each run signals
+only on its own object. Without this difference, a recursive function that calls `wg.Add(1)` could lose its findings.
