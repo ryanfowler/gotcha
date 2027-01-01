@@ -181,33 +181,12 @@ func (r *runner) onlyStart(start *ssa.Go, ends []*types.Var) ssa.Instruction {
 		if !ok || len(b.Preds) != 1 || runsAfter(start, start, nil) {
 			continue
 		}
-		field := zeroField(branch.Cond, b == b.Idom().Succs[0])
-		if field != nil && variable(field) == variable(start.Call.Args[0]) && r.keepsSet(field, branch, start, ends) {
+		v, zero, ok := zeroTest(branch.Cond, b == b.Idom().Succs[0])
+		if !ok || !zero {
+			continue
+		}
+		if field := fieldLoadedBy(v); field != nil && variable(field) == variable(start.Call.Args[0]) && r.keepsSet(field, branch, start, ends) {
 			return branch
-		}
-	}
-	return nil
-}
-
-// zeroField returns the field that is nil or false if cond has the value holds, or
-// nil if cond is not such a test.
-func zeroField(cond ssa.Value, holds bool) *ssa.FieldAddr {
-	switch x := cond.(type) {
-	case *ssa.UnOp:
-		if x.Op == token.NOT {
-			return zeroField(x.X, !holds)
-		}
-		if !holds {
-			return fieldLoadedBy(x)
-		}
-	case *ssa.BinOp:
-		if x.Op == token.EQL && holds || x.Op == token.NEQ && !holds {
-			if engine.IsNilConst(x.Y) {
-				return fieldLoadedBy(x.X)
-			}
-			if engine.IsNilConst(x.X) {
-				return fieldLoadedBy(x.Y)
-			}
 		}
 	}
 	return nil

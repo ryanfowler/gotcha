@@ -4101,3 +4101,7 @@ A scan of `internal/locks` found wrong and missing findings for a function that 
   such a write. It uses the same test as the proof of a finding (`startsLater`). The finding stays if a different function also writes the field, if
   the package can run the function two times, or if the function is an HTTP handler.
 - Accepted limit: code outside of the package can call an exported function such as `Start` many times. The rule assumes one run, as it does elsewhere.
+- After a release, the same rule accepts a read that runs only if the field has a value, and no code removes this value. It also accepted the other
+  side, as in `if b.n == 0 { b.mu.Unlock(); return b.n }`, and missed a real race. Now only the side with a value counts. One function (`zeroTest`)
+  knows all the forms of such a test, which were in three places before. A finding of this form can now be proven.
+- On the side without a value, the field keeps its value only if each write needs a value, as in `if b.n != 0 { b.n = 0 }`. This gives no proof.

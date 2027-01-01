@@ -815,7 +815,7 @@ func (r *runner) ordersUse(a *access) engine.Wait {
 			writes = append(writes, o)
 		}
 	}
-	if stopsWriters(s, f, a, writes) || runsIfSet(s, f, a) && !slices.ContainsFunc(writes, storesZero) {
+	if stopsWriters(s, f, a, writes) || keepsValue(s, f, a, writes) {
 		return engine.Waits
 	}
 	return waits

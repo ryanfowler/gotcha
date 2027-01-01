@@ -875,34 +875,23 @@ func setOnce(w *dataAccess) bool {
 }
 
 // onlyIfZero reports whether at runs only if a field that isField accepts has
-// its zero value.
+// its zero value. A boolean field does not count: it often changes back.
 func onlyIfZero(at ssa.Instruction, isField func(*ssa.FieldAddr) bool) (once bool) {
 	engine.Conditions(at, func(branch *ssa.If, holds bool) {
-		cmp, ok := branch.Cond.(*ssa.BinOp)
-		if !ok || cmp.Op != token.EQL && cmp.Op != token.NEQ || holds != (cmp.Op == token.EQL) {
+		x, zero, ok := zeroTest(branch.Cond, holds)
+		if !ok || !zero || types.Identical(x.Type().Underlying(), types.Typ[types.Bool]) {
 			return
 		}
-		zero, ok := cmp.Y.(*ssa.Const)
-		if !ok || !isZero(zero) {
-			return
-		}
-		x := cmp.X
 		if call, ok := x.(*ssa.Call); ok { // len(s.id) == 0
 			if b, ok := call.Call.Value.(*ssa.Builtin); ok && b.Name() == "len" {
 				x = call.Call.Args[0]
 			}
 		}
-		if load, ok := x.(*ssa.UnOp); ok && load.Op == token.MUL {
-			if fa, ok := load.X.(*ssa.FieldAddr); ok {
-				once = once || isField(fa)
-			}
+		if fa := fieldLoadedBy(x); fa != nil {
+			once = once || isField(fa)
 		}
 	})
 	return once
-}
-
-func isZero(c *ssa.Const) bool {
-	return c.Value == nil || c.Value.ExactString() == `""` || c.Value.ExactString() == "0"
 }
 
 // lockedRead reports whether the function of r takes lock c only to read the
