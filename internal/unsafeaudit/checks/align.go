@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"bytes"
 	"cmp"
 	"fmt"
 	"go/build"
@@ -9,6 +10,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"io"
 	"maps"
 	"math"
 	"path/filepath"
@@ -774,18 +776,28 @@ func shiftedTypes(scope *types.Scope) *typeutil.Map {
 // buildsFor32 reports whether the file at pos is part of the build for a
 // 32-bit platform. It reads each file at most once.
 func (c *checker) buildsFor32(pos token.Pos) bool {
-	file := c.pass.Fset.Position(pos).Filename
+	// A comment //line can name a file that is not in the build. Only the code that cgo makes, in a file without the
+	// extension .go, has the build constraint in the file of the comment.
+	file := c.pass.Fset.PositionFor(pos, false).Filename
+	if !strings.HasSuffix(file, ".go") {
+		file = c.pass.Fset.Position(pos).Filename
+	}
 	builds, known := c.for32[file]
 	if !known {
-		builds = fileBuildsFor32(file)
+		builds = fileBuildsFor32(file, c.pass.ReadFile)
 		c.for32[file] = builds
 	}
 	return builds
 }
 
-func fileBuildsFor32(file string) bool {
+func fileBuildsFor32(file string, readFile func(string) ([]byte, error)) bool {
+	text, err := readFile(file)
+	if err != nil {
+		return true // not known
+	}
 	dir, name := filepath.Split(file)
 	ctx := build.Default
+	ctx.OpenFile = func(string) (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(text)), nil }
 	matches := func(arch string) bool {
 		ctx.GOARCH = arch
 		ok, err := ctx.MatchFile(dir, name)
@@ -793,7 +805,7 @@ func fileBuildsFor32(file string) bool {
 	}
 	if !matches(build.Default.GOARCH) {
 		// The user selects the file with a tag. Suppose that the build has all the tags in the file.
-		ctx.BuildTags = buildTags(file)
+		ctx.BuildTags = buildTags(text)
 		if !matches(build.Default.GOARCH) {
 			return true // for example, a file for the builds without a tag
 		}
@@ -801,9 +813,9 @@ func fileBuildsFor32(file string) bool {
 	return slices.ContainsFunc([]string{"386", "arm", "mips", "mipsle"}, matches)
 }
 
-// buildTags returns the tags in the build constraint of a file, without the names of architectures.
-func buildTags(file string) (tags []string) {
-	f, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.PackageClauseOnly|parser.ParseComments)
+// buildTags returns the tags in the build constraint of a Go file with this text, without the names of architectures.
+func buildTags(text []byte) (tags []string) {
+	f, err := parser.ParseFile(token.NewFileSet(), "", text, parser.PackageClauseOnly|parser.ParseComments)
 	if err != nil {
 		return nil
 	}

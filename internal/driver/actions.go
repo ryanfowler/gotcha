@@ -2,7 +2,6 @@ package driver
 
 import (
 	"fmt"
-	"os"
 	"reflect"
 	"runtime/debug"
 	"slices"
@@ -139,20 +138,18 @@ func (r *run) runAnalyzers(n *pkgNode, analyzers []*analysis.Analyzer, p *checke
 		pass := &analysis.Pass{
 			Analyzer:          a,
 			Fset:              r.fset,
-			OtherFiles:        n.pkg.OtherFiles,
-			IgnoredFiles:      n.pkg.IgnoredFiles,
 			Pkg:               p.types,
 			TypesSizes:        p.sizes,
 			Module:            module,
 			ResultOf:          inputs,
 			Report:            func(analysis.Diagnostic) {},
-			ReadFile:          os.ReadFile,
 			ImportObjectFact:  facts.importObjectFact,
 			ExportObjectFact:  facts.exportObjectFact,
 			ImportPackageFact: facts.importPackageFact,
 			ExportPackageFact: facts.exportPackageFact,
 			AllPackageFacts:   func() []analysis.PackageFact { return facts.allPackageFacts(r.filters[a]) },
 		}
+		setFiles(pass, n.pkg)
 		if engine.NeedsSyntax(a) {
 			pass.Files, pass.TypesInfo = p.syntax.files, p.syntax.info
 			defer p.syntax.release()

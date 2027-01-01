@@ -36,6 +36,7 @@ func (c *Counter) Add() { atomic.AddInt64(&c.n, 1) }
 		"needsc":   report.ConfidenceLikely,
 		"only64":   "",
 		"overflow": "",
+		"comment":  "",
 		"imported": "",
 		"missing":  "",
 		// The commands of these packages need 64 bits, or one of them does not.
@@ -52,11 +53,14 @@ func (c *Counter) Add() { atomic.AddInt64(&c.n, 1) }
 		"builds/a.go":  "package builds\n\n" + imports + "\nconst Max = int(^uint(0) >> 1)\n" + counter,
 		"onlyarm/a.go": "package onlyarm\n\n" + imports + "\nvar _ = size\n" + counter,
 		// The file for 386 has no constant, so the package compiles only for the others.
-		"onlyarm/a_386.go":       "package onlyarm\n",
-		"onlyarm/a_other.go":     "//go:build !386\n\npackage onlyarm\n\nconst size = 1\n",
-		"only64/a.go":            "package only64\n",
-		"only64/a_amd64.go":      "package only64\n\n" + imports + counter,
-		"only64/a_arm64.go":      "package only64\n\n" + imports + counter,
+		"onlyarm/a_386.go":   "package onlyarm\n",
+		"onlyarm/a_other.go": "//go:build !386\n\npackage onlyarm\n\nconst size = 1\n",
+		"only64/a.go":        "package only64\n",
+		"only64/a_amd64.go":  "package only64\n\n" + imports + counter,
+		"only64/a_arm64.go":  "package only64\n\n" + imports + counter,
+		// The comment names a file that is not in the build.
+		"comment/a_amd64.go":     "package comment\n\n" + imports + "\n//line template.go:1\n" + counter,
+		"comment/a_arm64.go":     "package comment\n\n" + imports + "\n//line template.go:1\n" + counter,
 		"withc/a.go":             "package withc\n\n" + imports + "\nvar _ = size\n" + counter,
 		"withc/a_c.go":           "//go:build cgo && never\n\npackage withc\n\nimport \"C\"\n\nconst size = 1\n",
 		"withc/a_go.go":          "//go:build !cgo || !never\n\npackage withc\n\nconst size = 1\n",

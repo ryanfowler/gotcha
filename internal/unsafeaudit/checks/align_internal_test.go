@@ -35,7 +35,7 @@ func TestFileBuildsFor32(t *testing.T) {
 		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if got := fileBuildsFor32(file); got != test.want {
+		if got := fileBuildsFor32(file, os.ReadFile); got != test.want {
 			t.Errorf("%s with %q: got %v, want %v", name, test.constraint, got, test.want)
 		}
 	}
