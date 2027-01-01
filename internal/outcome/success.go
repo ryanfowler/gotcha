@@ -380,7 +380,7 @@ func (w *view) canSucceed(call *ssa.CallCommon) bool {
 		return false
 	}
 	if w.exact {
-		return w.examineSuccess(call)
+		return w.succeedsExactly(call)
 	}
 	at := successOfCall{call, w.fn, w.depth}
 	known, ok := w.f.called[at]
@@ -398,6 +398,26 @@ func (w *view) canSucceed(call *ssa.CallCommon) bool {
 		}
 	}
 	return known.possible && every(known.needs, w.allows)
+}
+
+// succeedsExactly is canSucceed for an exact view. The code can use an error more than one time, and then the search asks again about its call:
+//
+//	err = errors.Join(err, err)
+//
+// Without the earlier answers, the time doubles with each such statement.
+func (w *view) succeedsExactly(call *ssa.CallCommon) bool {
+	at := callAt{call, w.depth}
+	can, ok := w.called[at]
+	if ok {
+		return can
+	}
+	if w.called == nil {
+		w.called = make(map[callAt]bool)
+		defer func() { w.called = nil }() // the next question can have different knowledge
+	}
+	can = w.examineSuccess(call)
+	w.called[at] = can
+	return can
 }
 
 // successOfCall is the question if a call can succeed. The function of the view is a part of it, because the needs of the answer are about the
@@ -472,8 +492,9 @@ func (w *view) valueSucceeds(v ssa.Value, method string, args []ssa.Value) bool 
 		if slices.Contains(w.fields, v) || len(w.fields) >= maxObjectDepth {
 			return true // the field gets a function that uses it: the other values tell
 		}
-		w.fields = append(w.fields, v)
-		defer func() { w.fields = w.fields[:len(w.fields)-1] }()
+		called := w.called
+		w.fields, w.called = append(w.fields, v), nil // an answer depends on the fields
+		defer func() { w.fields, w.called = w.fields[:len(w.fields)-1], called }()
 		return every(values, func(value ssa.Value) bool { return w.valueSucceeds(value, method, args) })
 	}
 	if method != "" {

@@ -25,6 +25,46 @@ func Close(name string, n int) error {
 	}
 	return f.Close()
 }`,
+		"call that can succeed": `
+import (
+	"errors"
+	"os"
+)
+
+func Close(name string) error {
+	f, err := os.Open(name) // want "is not closed"
+	if err != nil {
+		return err
+	}
+	err = os.Remove(name)
+	err = errors.Join(err, err) // 30 times
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}`,
+		"call of a function that can succeed": `
+import "os"
+
+func first(a, b error) error {
+	if a != nil {
+		return a
+	}
+	return b
+}
+
+func Close(name string) error {
+	f, err := os.Open(name) // want "is not closed"
+	if err != nil {
+		return err
+	}
+	err = os.Remove(name)
+	err = first(err, err) // 30 times
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}`,
 		"text with a constant part": `
 import (
 	"os"

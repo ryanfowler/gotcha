@@ -35,6 +35,8 @@ type view struct {
 	exact   bool                     // the search for a success knows the conditions on the way; see success.go
 	// fields has the values of fields for which valueSucceeds looks at this time.
 	fields []ssa.Value
+	// called has the answers of an exact canSucceed for the current question and the current fields. It is nil between two questions.
+	called map[callAt]bool
 	// wider has the answers of a view that allows more, or is nil. A call that cannot fail there cannot fail here.
 	wider map[callAt]bool
 	// differences has the earlier answers of functionDiffers, also those of the views that this one starts.

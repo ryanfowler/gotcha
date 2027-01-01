@@ -3661,7 +3661,8 @@ assignment. Five more searches had the same problem, and a small program shows i
 `IsNotEmpty` in `internal/engine` had it too, for a text that the code compares with a constant. All of them now remember their results. The
 other searches have a small limit, or remember their values.
 
-Known gap: `canSucceed` in `internal/outcome` still doubles for `err = errors.Join(err, err)`.
+`canSucceed` in `internal/outcome` still doubled for `err = errors.Join(err, err)`: 25 such lines needed 71 seconds. Its exact search did not use the
+memory of the first search, because its answer also depends on the way to the call. It now keeps its answers until the end of one question.
 
 ## A body that the code replaced
 
