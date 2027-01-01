@@ -3366,6 +3366,18 @@ findings, and no real or minor one:
 2 wrong findings stay. In one, `main` gives the value to the constructor as an argument. In the other, a function makes a new object for each operation, but
 gotcha does not see that the requests do not share it. The rule stays off by default: 8 of 31 wrong was too much, and most of the other findings are minor.
 
+## Three wrong answers of the engine
+
+A scan found three functions of the engine with a wrong answer. Many rules use them.
+
+- A loop such as `for i := 0; i < 1; i++` has one iteration only if its body does not change `i`. For a variable that a function literal captures,
+  the engine did not examine the body. Thus `if retry() { i-- }` hid a race of the goroutines that the loop starts. Now a store in the body, a store in
+  the literal, or the address of the variable makes the number of iterations unknown.
+- A variable that a literal reads is not nil only if a store comes before the read on each path. The engine examined only the values of the stores. Thus it
+  said that `p` is not nil after `var p *int; if ok { p = new(int) }`. The result of a function that recovers from a panic can also be nil.
+- A default branch is a doubt only if the switch has all constants of the type. A type without constants met this condition, so `lost-result` was `likely`
+  and not `proven`. Now the switch must have two constants of the type. One constant is often only a special value.
+
 ## The opt-in security rules on new projects
 
 The 28 security rules that are off by default ran on two samples, without a change of a rule. "Real" means that a person can do something that the program
@@ -3494,14 +3506,16 @@ mutex again, as in `*s = Store{mu: s.mu}`. The search starts only when there is 
   at the `Lock` of the branch, which does not wait. The lock state joins the two branches, so the last `Lock`, which can wait forever, has no finding.
 - An old limit stays: if the package gives a new pointer to the field of a lock somewhere, `self-deadlock` does not examine this lock.
 
-## Three wrong answers of the engine
+## Goroutines of other packages in one mode of a program
 
-A scan found three functions of the engine with a wrong answer. Many rules use them.
+A program often has modes: one branch of `main` starts a worker, and the other one starts the HTTP server. The two never run together. `request-race`
+knows this, but it still gave a wrong proof if the function of the worker is in a different package. The join of the packages makes the entry of such
+a goroutine from the `go` statement, and this copy did not have the conditions around the statement.
 
-- A loop such as `for i := 0; i < 1; i++` has one iteration only if its body does not change `i`. For a variable that a function literal captures,
-  the engine did not examine the body. Thus `if retry() { i-- }` hid a race of the goroutines that the loop starts. Now a store in the body, a store in
-  the literal, or the address of the variable makes the number of iterations unknown.
-- A variable that a literal reads is not nil only if a store comes before the read on each path. The engine examined only the values of the stores. Thus it
-  said that `p` is not nil after `var p *int; if ok { p = new(int) }`. The result of a function that recovers from a panic can also be nil.
-- A default branch is a doubt only if the switch has all constants of the type. A type without constants met this condition, so `lost-result` was `likely`
-  and not `proven`. Now the switch must have two constants of the type. One constant is often only a special value.
+- One function now makes each entry from the call that starts it. So no entry can lose the conditions, the tests, or the doubt of the call.
+- If two branches start the same goroutine, each of them has an entry. So the race stays proven if the branch of the server also starts the worker.
+  In a loop, the branches differ only in their tests. So two entries with different tests are also different, in one package and in more than one.
+- In a loop, one round can start the worker, and a later round the server. This finding is `likely` if both depend on the same variable, as before in
+  one package.
+- Known gap, also in one package: code that the program calls through a function value, such as the function of a command, possibly runs more than one
+  time. gotcha then does not use its branches, and gives a proof.
