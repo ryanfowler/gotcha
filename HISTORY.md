@@ -3414,3 +3414,19 @@ In a scan of 408 projects with a 4 GB limit (`--cache=false`, `GOMAXPROCS=3`), g
 - Rejected: running `engine.Syntax` analyzers first in `runAnalyzers` to free ASTs and `types.Info` earlier. With a barrier before the other analyzers,
   `terraform-provider-panos` completed at 6,518 MB RSS, but `nats-server` wall time rose by 23.5 % (23.76 s to 29.35 s). Without a barrier (syntax-first
   order), `terraform-provider-panos` used 7,611 MB RSS and `nats-server` user instructions rose by 4.1 % (194.4B to 202.4B), above the 2 % limit.
+
+## Functions that examine a response
+
+`resource-leak` followed a file or a result set into a function of the same package, but `http-body-leak` did not do this for a response. Each call
+with the response as an argument counted as a possible close. So one call of `checkStatus(resp)` hid each later return without a close, and a function
+that sends a request and then calls `checkStatus` was no helper for its callers.
+
+`http-body-leak` now also examines such a function, with the same decision about its effect (`Acquisition.effectIn`):
+
+- A function that closes the body, or reads it to its end, on each path releases it.
+- A function that uses only the status and the headers does not release it.
+- All other functions are unknown, and give no finding. Examples are a function that keeps or returns the response, that closes it on only some of its
+  paths, or that possibly reads only a part of it.
+
+The first version also had findings in correct code: after `if isEmpty(resp) { return }`, there is no body to close. So a function is also unknown if it can
+tell this to its caller: it compares the response with nil, uses the body or the length, or compares the status with 204, 304, or a value that is not a constant.

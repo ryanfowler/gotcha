@@ -55,6 +55,7 @@ var functions = map[string]func(string){
 	"inSlice": inSlice, "inSliceClosed": inSliceClosed, "inSliceRead": inSliceRead,
 	"methodValue": methodValue, "ignoredGet": ignoredGet, "ignoredHead": ignoredHead, "ignoredCanceled": ignoredCanceled, "ignoredBackground": ignoredBackground,
 	"constructed": constructed, "constructedHead": constructedHead, "constructedCanceled": constructedCanceled, "constructedBackground": constructedBackground, "constructedEnded": constructedEnded, "constructedOwn": constructedOwn, "constructedChanged": constructedChanged, "constructedLater": constructedLater, "constructedEither": constructedEither, "constructedTwice": constructedTwice, "constructedCopy": constructedCopy, "constructedFixed": constructedFixed, "constructedChecked": constructedChecked, "constructedOuter": constructedOuter, "mixedA": mixedA, "mixedB": mixedB, "conditions": conditions, "givesHeads": givesHeads, "answered": answered, "answeredHead": answeredHead, "answeredGet": answeredGet, "sendsBoth": sendsBoth, "givesBackground": givesBackground, "givesCanceled": givesCanceled, "givesMethod": givesMethod, "emptyLength": emptyLength, "emptyBody": emptyBody, "noContentLength": noContentLength, "failedCall": failedCall,
+	"lentAndKept": lentAndKept, "lentTwice": lentTwice, "lentBeforeDefer": lentBeforeDefer, "lentThenClosed": lentThenClosed, "lentThenDrained": lentThenDrained, "lentAndClosedOnPath": lentAndClosedOnPath, "closedByDefer": closedByDefer, "lentReturned": lentReturned, "lentNoContent": lentNoContent, "lentNoLength": lentNoLength, "lentNoBody": lentNoBody, "lentGivenStatus": lentGivenStatus, "lentClosedIfFailed": lentClosedIfFailed, "lentKeptElsewhere": lentKeptElsewhere, "lentForRead": lentForRead, "checkedKept": checkedKept, "checkedClosed": checkedClosed,
 	"unrelatedCancel": unrelatedCancel, "helperCancels": helperCancels, "helperCancelsCopy": helperCancelsCopy, "helperCancelsMade": helperCancelsMade, "callerCancels": callerCancels, "callerNeverCancels": callerNeverCancels, "callerConstructs": callerConstructs, "tripperCancels": tripperCancels, "copiedNever": copiedNever, "copiedCanceled": copiedCanceled, "copiedHead": copiedHead, "otherPackage": otherPackage, "otherPackageCanceled": otherPackageCanceled,
 }
 
@@ -1394,6 +1395,215 @@ func inSliceRead(url string) { // none
 	}
 	for _, resp := range all {
 		io.ReadAll(resp.Body)
+	}
+}
+
+// Functions that get the response or its body from the function that sent the request.
+func statusError(resp *http.Response) error {
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func statusErrorTwice(resp *http.Response) error { return statusError(resp) }
+
+func closeResponse(resp *http.Response) {
+	if resp != nil && resp.Body != nil {
+		resp.Body.Close()
+	}
+}
+
+func closeReader(body io.Closer) { body.Close() }
+
+func drain(body io.Reader) { io.Copy(io.Discard, body) }
+
+func closeIfFailed(resp *http.Response) error {
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return errors.New(resp.Status)
+	}
+	return nil
+}
+
+func readFirst(resp *http.Response) { resp.Body.Read(make([]byte, 1)) }
+
+var lastResponse *http.Response
+
+func keepResponse(resp *http.Response) { lastResponse = resp }
+
+func sameResponse(resp *http.Response) *http.Response { return resp }
+
+func hasNoContent(resp *http.Response) bool { return resp.StatusCode == http.StatusNoContent }
+
+func hasNoLength(resp *http.Response) bool { return resp.ContentLength == 0 }
+
+func hasNoBody(resp *http.Response) bool { return resp.Body == http.NoBody }
+
+func lentAndKept(url string) { // proven
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	if err := statusError(resp); err != nil {
+		println(err.Error())
+	}
+}
+
+func lentTwice(url string) { // proven
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	if statusErrorTwice(resp) != nil {
+		resp.Body.Close()
+	}
+}
+
+func lentBeforeDefer(url string) { // none
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	if err := statusError(resp); err != nil {
+		println(err.Error())
+	}
+}
+
+func lentThenClosed(url string) { // none
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	if err := statusError(resp); err != nil {
+		closeResponse(resp)
+		return
+	}
+	closeReader(resp.Body)
+}
+
+func lentThenDrained(url string) { // none
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	_ = statusError(resp)
+	drain(resp.Body)
+}
+
+func lentAndClosedOnPath(url string) { // likely: can be false
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	if url == "" {
+		closeResponse(resp)
+	}
+}
+
+func closedByDefer(url string) { // none
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	defer closeResponse(resp)
+	_ = statusError(resp)
+}
+
+func lentReturned(url string) { // none
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	sameResponse(resp).Body.Close()
+}
+
+func hasStatus(resp *http.Response, status int) bool { return resp.StatusCode == status }
+
+func lentNoContent(url string) { // none
+	resp, err := http.Get(url + "/none")
+	if err != nil || hasNoContent(resp) {
+		return
+	}
+	resp.Body.Close()
+}
+
+func lentNoLength(url string) { // none
+	resp, err := http.Get(url + "/none")
+	if err != nil || hasNoLength(resp) {
+		return
+	}
+	resp.Body.Close()
+}
+
+func lentNoBody(url string) { // none
+	resp, err := http.Get(url + "/none")
+	if err != nil || hasNoBody(resp) {
+		return
+	}
+	resp.Body.Close()
+}
+
+func lentGivenStatus(url string) { // none
+	resp, err := http.Get(url + "/none")
+	if err != nil || hasStatus(resp, http.StatusNoContent) {
+		return
+	}
+	resp.Body.Close()
+}
+
+func lentClosedIfFailed(url string) { // none
+	resp, err := http.Get(url)
+	if err != nil || closeIfFailed(resp) != nil {
+		return
+	}
+	resp.Body.Close()
+}
+
+func lentKeptElsewhere(url string) { // none
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	keepResponse(resp)
+	lastResponse.Body.Close()
+}
+
+// The function possibly reads the complete body, so the rule gives no finding.
+func lentForRead(url string) { // none
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	readFirst(resp)
+	io.ReadAll(resp.Body)
+}
+
+// checkedGet gives the response to its callers, after a function examined it.
+func checkedGet(url string) (*http.Response, error) {
+	resp, err := http.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	if err := statusError(resp); err != nil {
+		closeResponse(resp)
+		return nil, err
+	}
+	return resp, nil
+}
+
+func checkedKept(url string) { // proven
+	resp, err := checkedGet(url)
+	if err == nil {
+		println(resp.Status)
+	}
+}
+
+func checkedClosed(url string) { // none
+	resp, err := checkedGet(url)
+	if err == nil {
+		closeResponse(resp)
 	}
 }
 `

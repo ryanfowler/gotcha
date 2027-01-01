@@ -842,17 +842,10 @@ func (u *resourceUses) classifyHelperCall(callee *ssa.Function, call *ssa.Call, 
 		for _, doubt := range subAcq.Assumes {
 			u.acquisition.assumeOnce(doubt)
 		}
-		releases := len(subAcq.Releases) > 0 || subUses.implicitRelease
-		// A function that only returns v does not keep it if the caller ignores the result.
-		returned := len(subAcq.Transfers) > 0 && (releases || len(*call.Referrers()) > 0)
-		if len(subAcq.Unknowns) > 0 || returned {
+		switch subAcq.effectIn(callee, call, subUses.implicitRelease) {
+		case helperUnknown:
 			return helperUnknown
-		}
-		if releases {
-			if subAcq.leakingReturnFromEntry(callee) {
-				// Released only on some paths: treat conservatively as unknown.
-				return helperUnknown
-			}
+		case helperRelease:
 			effect = helperRelease
 		}
 	}
@@ -860,6 +853,23 @@ func (u *resourceUses) classifyHelperCall(callee *ssa.Function, call *ssa.Call, 
 		return helperUnknown
 	}
 	return effect
+}
+
+// effectIn tells what call, a call of the function callee, does with the parameter a.Value of callee. The actions of a must be known.
+// possiblyEnds is true if callee can also end the ownership without an action. A release on only some of the paths is unknown.
+func (a *Acquisition) effectIn(callee *ssa.Function, call *ssa.Call, possiblyEnds bool) helperEffect {
+	releases := possiblyEnds || len(a.Releases) > 0
+	// A function that only returns the value does not keep it if the caller ignores the result.
+	returned := a.HasTransfers() && (releases || len(*call.Referrers()) > 0)
+	switch {
+	case a.HasUnknowns() || returned:
+		return helperUnknown
+	case !releases:
+		return helperBorrow
+	case a.leakingReturnFromEntry(callee):
+		return helperUnknown
+	}
+	return helperRelease
 }
 
 // cell examines the uses of the variable that holds the resource. Only store
