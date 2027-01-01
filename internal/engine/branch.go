@@ -235,22 +235,30 @@ func OtherValue(instr ssa.Instruction) (other *types.Named) {
 	return other
 }
 
-// excludesAll reports whether values has each constant of the type t, or all without the last number. One constant is not sufficient: it is
-// often only a special value.
+// excludesAll reports whether values has each constant of the type t, or all without the last number. It must have two of them: one constant is
+// often only a special value, and a type without constants does not tell which values are usual.
 func excludesAll(t *types.Named, values []constant.Value) bool {
 	pkg := t.Obj().Pkg()
 	if len(values) < 2 || pkg == nil {
 		return false
 	}
+	var excluded []constant.Value // the values that are constants of t
 	for _, name := range pkg.Scope().Names() {
 		k, ok := pkg.Scope().Lookup(name).(*types.Const)
-		if ok && types.Identical(k.Type(), t) && !slices.ContainsFunc(values, func(v constant.Value) bool {
-			return constant.Compare(v, token.EQL, k.Val())
-		}) && (k.Val().Kind() != constant.Int || !constant.Compare(k.Val(), token.EQL, constant.MakeInt64(int64(len(values))))) {
+		if !ok || !types.Identical(k.Type(), t) {
+			continue
+		}
+		same := func(v constant.Value) bool { return constant.Compare(v, token.EQL, k.Val()) }
+		switch {
+		case slices.ContainsFunc(values, same):
+			if !slices.ContainsFunc(excluded, same) {
+				excluded = append(excluded, k.Val())
+			}
+		case k.Val().Kind() != constant.Int || !same(constant.MakeInt64(int64(len(values)))):
 			return false
 		}
 	}
-	return true
+	return len(excluded) >= 2
 }
 
 // CaseEdge returns the CFG edge that enters case i of sel, or nil, nil if the

@@ -3503,3 +3503,5 @@ A scan found three functions of the engine with a wrong answer. Many rules use t
   the literal, or the address of the variable makes the number of iterations unknown.
 - A variable that a literal reads is not nil only if a store comes before the read on each path. The engine examined only the values of the stores. Thus it
   said that `p` is not nil after `var p *int; if ok { p = new(int) }`. The result of a function that recovers from a panic can also be nil.
+- A default branch is a doubt only if the switch has all constants of the type. A type without constants met this condition, so `lost-result` was `likely`
+  and not `proven`. Now the switch must have two constants of the type. One constant is often only a special value.
