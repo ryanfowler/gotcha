@@ -694,13 +694,14 @@ func EqualEdges(v ssa.Value, equal bool, match func(ssa.Value) bool) []Edge {
 // NilCheckEdges returns the CFG edges where v is known to be nil (wantNil=true)
 // or non-nil (wantNil=false) from `if v == nil` / `if v != nil` checks.
 // Also follows v stored into a local Alloc (such as a named return `err`) to
-// loads dominated by that store with no intervening store to the alloc.
+// loads dominated by that store with no intervening store to the alloc, and to
+// a function literal that examines it; see closureNilEdges.
 func NilCheckEdges(v ssa.Value, wantNil bool) []Edge {
 	var edges []Edge
 	for _, val := range LoadsOf(v) {
 		edges = append(edges, EqualEdges(val, wantNil, engine.IsNilConst)...)
 	}
-	return edges
+	return append(edges, closureNilEdges(v, wantNil)...)
 }
 
 // LoadsOf returns v, and the loads of a variable that then still holds v.
