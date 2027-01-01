@@ -64,6 +64,59 @@ func init() { secondFailure, thirdFailure = nil, nil }
 `),
 }
 
+// aliasCases use one type with two names.
+var aliasCases = []pathCase{
+	unproven(keepsLock("aliasconstant", "deadlock", "any", "Mode(1)", "v == Mode(1) && v == ModeAlias(1)", modes)),
+	noFinding(keepsLock("aliasconstantnot", "", "any", "Mode(1)", "v == Mode(1) && v != ModeAlias(1)", modes)),
+	noFinding(keepsLock("aliasother", "", "any", "Mode(1)", "v == ModeAlias(1) && v == 1", modes)),
+	unproven(keepsLock("aliasgeneric", "deadlock", "any", "ID[[]Mode](1)", "v == ID[[]Mode](1) && v == IDAlias[[]ModeAlias](1)", modes)),
+	noFinding(keepsLock("aliasgenericnot", "", "any", "ID[[]Mode](1)", "v == ID[[]Mode](1) && v != IDAlias[[]ModeAlias](1)", modes)),
+	// The package calls the function only with false.
+	handler("aliashandler", "func(ModeAlias, bool)", "_ Mode, on bool"),
+	handler("aliashandlerlist", "func([]ModeAlias, bool)", "_ []Mode, on bool"),
+	handler("aliashandlernames", "func(mode Mode, stop bool)", "_ Mode, on bool"),
+}
+
+const modes = `
+type Mode int
+type ModeAlias = Mode
+type ID[T any] int
+type IDAlias[T any] = ID[T]
+`
+
+// handler returns a case that calls a function with the parameters params through a field of the type typ.
+func handler(name, typ, params string) pathCase {
+	return pathCase{name: name, rule: report.RuleMissingUnlock, code: modes + `
+type server struct {
+	mu     sync.Mutex
+	n      int
+	handle ` + typ + `
+}
+
+var all = &server{}
+
+func demo() {
+	all.handle = handle
+	all.run()
+	all.run()
+}
+
+func (s *server) run() {
+	var mode ` + strings.Split(strings.Fields(params)[1], ",")[0] + `
+	s.handle(mode, false)
+}
+
+func handle(` + params + `) {
+	all.mu.Lock()
+	if on {
+		return
+	}
+	all.n++
+	all.mu.Unlock()
+}
+`}
+}
+
 // failureNames declares failure0, which has the error of failure1, and so on. Only the last one has its own error.
 func failureNames(n int) string {
 	var code strings.Builder
@@ -77,5 +130,5 @@ func failureNames(n int) string {
 // TestRunValues is TestPathsOccur for the values that one run can have.
 func TestRunValues(t *testing.T) {
 	t.Parallel()
-	checkPaths(t, slices.Concat(errorNameCases))
+	checkPaths(t, slices.Concat(errorNameCases, aliasCases))
 }

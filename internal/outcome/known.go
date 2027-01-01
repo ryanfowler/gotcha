@@ -106,6 +106,7 @@ type termInfo struct {
 type memory struct {
 	*shape
 	outcomes *Results // can be nil
+	types    *typeNames
 	terms    []termInfo
 	byKey    map[termKey]int
 	known    map[string]*Known
@@ -133,6 +134,9 @@ const (
 func newMemory(outcomes *Results, s *shape) *memory {
 	m := &memory{shape: s, outcomes: outcomes, byKey: make(map[termKey]int), known: make(map[string]*Known), answers: make(map[string]*ssa.Call)}
 	m.endings = make(map[endingKey]*ending)
+	if m.types = new(typeNames); outcomes != nil {
+		m.types = &outcomes.types
+	}
 	m.termOf(termKey{op: opConst}, nil) // the term 0 is no term
 	return m
 }
@@ -512,7 +516,7 @@ func (d *draft) findTerm(v ssa.Value) int {
 		return d.term(x.X)
 	case *ssa.MakeInterface:
 		if k, ok := x.X.(*ssa.Const); ok && k.Value != nil {
-			return d.constTerm(k.Value, typeName(k.Type()))
+			return d.constTerm(k.Value, d.types.of(k.Type()))
 		}
 	case *ssa.UnOp:
 		if x.Op != token.MUL {
@@ -590,14 +594,6 @@ func (d *draft) part(leaf int) int {
 		return d.content(leaf)
 	}
 	return d.term(d.values[leaf])
-}
-
-// typeName returns a name that only identical types have.
-func typeName(t types.Type) string {
-	if basic, ok := types.Unalias(t).(*types.Basic); ok {
-		return types.Typ[basic.Kind()].Name() // byte is uint8
-	}
-	return types.TypeString(t, nil)
 }
 
 // isEqualToItself reports whether v == v is true for each v of the type t. An interface or a struct can have the number NaN.
@@ -776,7 +772,7 @@ func (d *draft) errorQuestion(call *ssa.Call) (question, bool) {
 		}
 		return question{about: d.termOf(termKey{op: opIs, a: err, b: target}, nil)}, true
 	case engine.SSAFuncIs(callee, "errors.As"):
-		return question{about: d.termOf(termKey{op: opAs, a: d.term(call.Call.Args[0]), s: types.TypeString(typeOfTarget(call.Call.Args[1]), nil)}, nil)}, true
+		return question{about: d.termOf(termKey{op: opAs, a: d.term(call.Call.Args[0]), s: d.types.of(typeOfTarget(call.Call.Args[1]))}, nil)}, true
 	case engine.SSAFuncIs(callee, "os.IsNotExist", "os.IsExist", "os.IsPermission", "os.IsTimeout"):
 		return question{about: d.termOf(termKey{op: opKind, a: d.term(call.Call.Args[0]), s: callee.Name()}, nil)}, true
 	}

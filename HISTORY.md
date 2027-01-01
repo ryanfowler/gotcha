@@ -4164,3 +4164,9 @@ each analysis, or a real bug with a finding that was too low or missing.
 - Accepted limits: such fields without an exported name, and a function that first asks `a != b`, still have a `likely` finding.
 - The search for package variables that always have an error read its own results in the random order of a map. With `var errOld = errNew`, a finding was
   proven in one analysis and `likely` in the next one. The search now repeats until it finds no other variable.
+- The search used the text of a type as its name. With `type Alias = Mode`, `x == Mode(1)` and `x != Alias(1)` were possible together, and
+  `x == Mode(1)` and `x == Alias(1)` were not. Identical types now have one name, also as a part of a different type, as in `[]Alias`.
+- The same text was the key of a function value. A function with the parameter `m Alias`, or only with a different name for the parameter, was thus not the
+  callee of a call through `func(m Mode)`. gotcha then assumed that unknown code calls it with each argument, and gave a wrong proof.
+- Accepted limit: gotcha does not compare two type assertions of one value, or two comparisons with a nil pointer in an interface. Such a finding is
+  `likely`, also without an alias.
