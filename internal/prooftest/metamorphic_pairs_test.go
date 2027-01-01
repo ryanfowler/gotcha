@@ -584,6 +584,29 @@ func Get(ctx context.Context, address string) (*http.Response, error) {
 `,
 	},
 	{
+		name: "replacedbody", rule: report.RuleAfterCancel, bad: "resp.Body = io.NopCloser(resp.Body)", good: "resp.Body = io.NopCloser(bytes.NewReader(nil))",
+		code: `
+func demo() {}
+
+func Get(ctx context.Context, address string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", address, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	FIX
+	cancel()
+	return io.ReadAll(resp.Body)
+}
+`,
+	},
+	{
 		name: "deferloop", rule: report.RuleDeferInLoop, bad: "defer f.Close()", good: "f.Close()",
 		code: `
 func demo() { openAll(nil) }
@@ -744,6 +767,7 @@ var lostFindings = []lostFinding{
 	{"closedfile", "helper package value"},
 	{"earlywait", "helper package value"},
 	{"canceledbody", "captured helper package value"},
+	{"replacedbody", "captured helper package value"},
 	{"onceerror", "helper package value"},
 	{"pathtext", "helper package"},
 	{"commandtext", "helper package"},

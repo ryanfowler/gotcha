@@ -126,6 +126,9 @@ func (it *iteration) stopsScanner() {
 		if v, ok := engine.FieldVar(field); !ok || v.Name() != "Body" {
 			return
 		}
+		if inspect.BodyChangesIn(x.Parent()).IsNewAt(field.X, x) {
+			return // the code read the response before, and the scanner reads the data
+		}
 		line := ""
 		it.assumes = "The connection can fail while the loop reads the response."
 		if it.hasLimit() {

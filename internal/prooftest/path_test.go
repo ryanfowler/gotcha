@@ -2394,6 +2394,87 @@ func get(url string) error {
 	return resp.Body.Close()
 }
 `},
+	// The code reads the response, and then stores the data in it.
+	{name: "replacedbody", code: `
+func demo() {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "text") }))
+	defer server.Close()
+	get(server.URL)
+}
+
+func get(url string) ([]byte, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(data))
+	return io.ReadAll(resp.Body)
+}
+`},
+	// Only some paths replace the body.
+	{name: "replacedbodyonpath", rule: report.RuleAfterCancel, code: `
+func demo() {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "text") }))
+	defer server.Close()
+	get(server.URL)
+}
+
+func get(url string) ([]byte, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == 200 {
+		resp.Body = http.NoBody
+	}
+	cancel()
+	return io.ReadAll(resp.Body)
+}
+`},
+	// A function that gets the response replaces the body.
+	{name: "replacedbodyincall", rule: report.RuleAfterCancel, code: `
+func demo() {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "text") }))
+	defer server.Close()
+	get(server.URL)
+}
+
+func get(url string) ([]byte, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	httputil.DumpResponse(resp, true)
+	cancel()
+	return io.ReadAll(resp.Body)
+}
+`},
 	// A client of net/http does not give its caller such a response.
 	{name: "informationstatus", code: `
 func demo() {
@@ -10602,6 +10683,7 @@ var pathImports = []struct {
 	{"net", "net", "_ net.Conn"},
 	{"http", "net/http", "_ http.Client"},
 	{"httptest", "net/http/httptest", "_ httptest.Server"},
+	{"httputil", "net/http/httputil", "_ = httputil.DumpResponse"},
 	{"url", "net/url", "_ url.URL"},
 	{"os", "os", "_ = os.Open"},
 	{"filepath", "path/filepath", "_ = filepath.Join"},

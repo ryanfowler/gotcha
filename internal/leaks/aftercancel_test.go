@@ -351,3 +351,158 @@ func (c *client) GoodRetry(url string) (data []byte, err error) {
 }
 `)
 }
+
+// TestReplacedBody tests a body that the code replaces before it reads the response again.
+func TestReplacedBody(t *testing.T) {
+	t.Parallel()
+	head := `package p
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httputil"
+)
+
+type logged struct {
+	io.ReadCloser
+	n int
+}
+
+func keep(resp *http.Response) {
+	data, _ := io.ReadAll(resp.Body)
+	resp.Body = io.NopCloser(bytes.NewReader(data))
+}
+
+func status(resp *http.Response) int { return resp.StatusCode }
+
+func swap(resp *http.Response, body io.ReadCloser) { resp.Body = body }
+`
+	const want = ` // want "the function uses the response"`
+	for _, tc := range []struct{ name, code string }{
+		{"Good", `
+	data, err := io.ReadAll(resp.Body)
+	cancel()
+	resp.Body = io.NopCloser(bytes.NewReader(data))
+	io.ReadAll(resp.Body)`},
+		{"GoodBuffer", `
+	var buf bytes.Buffer
+	io.Copy(&buf, resp.Body)
+	resp.Body = io.NopCloser(io.LimitReader(&buf, 100))
+	cancel()
+	body := resp.Body
+	io.ReadAll(body)`},
+		{"GoodOldCloser", `
+	data, err := io.ReadAll(resp.Body)
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{bytes.NewReader(data), resp.Body}
+	resp.Body = io.NopCloser(resp.Body)
+	cancel()
+	io.ReadAll(resp.Body)`},
+		{"GoodEachPath", `
+	if resp.StatusCode == 200 {
+		resp.Body = http.NoBody
+	} else {
+		resp.Body = io.NopCloser(bytes.NewReader(nil))
+	}
+	cancel()
+	io.ReadAll(resp.Body)`},
+		{"GoodWrite", `
+	resp.Body = http.NoBody
+	cancel()
+	resp.Write(io.Discard)`},
+		{"BadWrite", `
+	cancel()
+	resp.Write(io.Discard)` + want + `
+	resp.Body = http.NoBody`},
+		{"BadBefore", `
+	cancel()
+	data, err := io.ReadAll(resp.Body)` + want + `
+	resp.Body = io.NopCloser(bytes.NewReader(data))
+	io.ReadAll(resp.Body)`},
+		{"BadOldReader", `
+	old := resp.Body
+	resp.Body = http.NoBody
+	cancel()
+	io.ReadAll(old)` + want},
+		{"BadWrapper", `
+	resp.Body = io.NopCloser(resp.Body)
+	cancel()
+	io.ReadAll(resp.Body)` + want},
+		{"BadStruct", `
+	resp.Body = &logged{ReadCloser: resp.Body}
+	cancel()
+	io.ReadAll(resp.Body)` + want},
+		{"BadHead", `
+	first := make([]byte, 10)
+	io.ReadFull(resp.Body, first)
+	resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(first), resp.Body))
+	cancel()
+	io.ReadAll(resp.Body)` + want},
+		{"BadSomePaths", `
+	if resp.StatusCode == 200 {
+		resp.Body = http.NoBody
+	}
+	cancel()
+	io.ReadAll(resp.Body)` + want},
+		{"BadRestored", `
+	old := resp.Body
+	resp.Body = http.NoBody
+	log.Println(status(resp))
+	resp.Body = old
+	cancel()
+	io.ReadAll(resp.Body)` + want},
+		{"BadSwapped", `
+	old := resp.Body
+	resp.Body = http.NoBody
+	swap(resp, old)
+	cancel()
+	io.ReadAll(resp.Body)` + want},
+		{"BadRestoredInLiteral", `
+	old := resp.Body
+	restore := func() { resp.Body = old }
+	resp.Body = http.NoBody
+	restore()
+	cancel()
+	io.ReadAll(resp.Body)` + want},
+		{"BadOther", `
+	other, err := http.Get("http://localhost")
+	if err != nil {
+		return err
+	}
+	other.Body = http.NoBody
+	cancel()
+	io.ReadAll(resp.Body)` + want},
+		// The code possibly replaced the body, so these findings have an assumption; see TestPathsOccur.
+		{"PossiblyKept", `
+	keep(resp)
+	cancel()
+	io.ReadAll(resp.Body)` + want},
+		{"PossiblyDumped", `
+	httputil.DumpResponse(resp, true)
+	cancel()
+	io.ReadAll(resp.Body)` + want},
+	} {
+		head += `
+func ` + tc.name + `(ctx context.Context, url string) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()` + tc.code + `
+	return err
+}
+`
+	}
+	runRule(t, report.RuleAfterCancel, head)
+}
