@@ -3532,3 +3532,16 @@ if a function that is not deferred can change the variable, such as the body of 
 A search for the other loops over maps in `internal/leaks` found one more: `weak-redirect-check`. If a helper keeps an address in two cookies with one
 call, both had the same position, and the rule selected the redirect of one of them by chance. Now the name of the cookie decides. The other loops only
 fill a map, export one fact for each function, look for any match, or sort their result. This search did not include `internal/leaks/inspect`.
+## Goroutines of other packages in one mode of a program
+
+A program often has modes: one branch of `main` starts a worker, and the other one starts the HTTP server. The two never run together. `request-race`
+knows this, but it still gave a wrong proof if the function of the worker is in a different package. The join of the packages makes the entry of such
+a goroutine from the `go` statement, and this copy did not have the conditions around the statement.
+
+- One function now makes each entry from the call that starts it. So no entry can lose the conditions, the tests, or the doubt of the call.
+- If two branches start the same goroutine, each of them has an entry. So the race stays proven if the branch of the server also starts the worker.
+  In a loop, the branches differ only in their tests. So two entries with different tests are also different, in one package and in more than one.
+- In a loop, one round can start the worker, and a later round the server. This finding is `likely` if both depend on the same variable, as before in
+  one package.
+- Known gap, also in one package: code that the program calls through a function value, such as the function of a command, possibly runs more than one
+  time. gotcha then does not use its branches, and gives a proof.
