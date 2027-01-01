@@ -3567,6 +3567,25 @@ Now a deferred release of an earlier round does not count if the call comes befo
 this call. It still counts if it is in an inner loop, because an earlier round of this loop possibly has the same value. It also counts if it has another value: a variable that lives longer than the round, the database of a statement, or a function that ends the context. Thus
 a deferred function literal that also uses a different variable, such as a name for a message, still hides the leak.
 
+## The order of deferred calls in a race
+
+Deferred calls run in the reverse order of their `defer` statements. `goroutine-race` did not know this order. It assumed that each deferred call can come
+before and after the others. So it gave no finding if a goroutine has `defer func() { x = 1 }()` first and `defer wg.Done()` second, although `Done` runs
+before the write.
+
+Now only the deferred calls that can run after an access can signal after it, and only the ones that can run before it can wait before it. In a loop, both
+orders are possible, so the rule still gives no finding there. It also gives none in two other cases with a race: an access after a deferred `Unlock`,
+because the lock set does not know that the lock is free again, and an access in a goroutine with a `defer` statement in a condition.
+
+## A goroutine that signals through its starter
+
+A function can start a goroutine that calls the same function again and gives it the channel: `go func() { s.x = 1; s.Run(ch) }()`, where `Run` closes the
+channel that it gets. `goroutine-race` ignored all signals of the starter, so it said that the wait for `ch` cannot hear this goroutine, and it gave a
+finding in correct code. The same occurred with a wait group, with the end of a context, and with a wait in a second goroutine.
+
+Now a signal of the starter counts if another run of it can get the object as a parameter or as a captured variable. It does not count if each run signals
+only on its own object. Without this difference, a recursive function that calls `wg.Add(1)` could lose its findings.
+
 ## A lock that is free because the mutex is a different one
 
 Two pairs of a test that changes the form of programs had wrong `likely` findings of `self-deadlock`, and similar programs had wrong proofs. In the

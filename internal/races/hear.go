@@ -527,16 +527,31 @@ func (h *hearing) allSendersDeaf(object ssa.Value) bool {
 			if engine.MayPrecede(h.speaker.at, sendInstr, nil) && h.starterRelays(object, sendInstr, starterHearing) {
 				return false
 			}
-			continue
+			if usesObject(sendInstr, object) {
+				continue // another run of the function makes its own object
+			}
 		}
-		if h.c.runs(h.speaker)[user] {
-			return false
-		}
-		if known, silent := h.relayed(user, starterHearing); !known || !silent {
+		if h.signalsFor(user, starterHearing) {
 			return false
 		}
 	}
 	return true
+}
+
+// usesObject reports whether instr is an operation on the channel object itself,
+// and not on a parameter that can hold it.
+func usesObject(instr ssa.Instruction, object ssa.Value) bool {
+	return slices.ContainsFunc(instr.Operands(nil), func(v *ssa.Value) bool { return *v != nil && channelObject(*v) == object })
+}
+
+// signalsFor reports whether the speaker, or a goroutine that can hear it, can
+// run user, which signals. w is the hearing of the waits of these goroutines.
+func (h *hearing) signalsFor(user *ssa.Function, w *hearing) bool {
+	if h.c.runs(h.speaker)[user] {
+		return true
+	}
+	known, silent := h.relayed(user, w)
+	return !silent || !known && user != h.s.fn // the starter can also run its own function
 }
 
 // starterRelays reports whether s.fn can wait on something that hears
@@ -641,13 +656,7 @@ func (h *hearing) allDeaf(object ssa.Value) bool {
 		return false
 	}
 	for user := range users {
-		if user == h.s.fn {
-			continue
-		}
-		if h.c.runs(h.speaker)[user] {
-			return false
-		}
-		if known, silent := h.relayed(user, h); !known || !silent {
+		if h.signalsFor(user, h) {
 			return false
 		}
 	}
@@ -1324,7 +1333,16 @@ func (c *checker) chanOps(object ssa.Value, wantRecv bool) (ops []ssa.Instructio
 }
 
 // signalers returns the functions that can signal on a channel or a wait
-// group. ok is false if code that is not known can use the object.
+// group. ok is false if code that is not known can use the object. The function
+// that makes the object is a signaler only if another run of it can get the
+// object:
+//
+//	func run(done chan struct{}) {
+//		if done != nil { close(done); return }
+//		ch := make(chan struct{})
+//		go func() { run(ch) }()
+//		<-ch
+//	}
 func (c *checker) signalers(object ssa.Value) (users map[*ssa.Function]bool, ok bool) {
 	if call, isCall := object.(*ssa.Call); isCall {
 		if _, isCancel := isCancelConstructor(call); isCancel {
@@ -1333,12 +1351,14 @@ func (c *checker) signalers(object ssa.Value) (users map[*ssa.Function]bool, ok 
 	}
 	users = make(map[*ssa.Function]bool)
 	seen := make(map[ssa.Value]bool)
+	given := false
 	var visit func(v ssa.Value) bool
 	visit = func(v ssa.Value) bool {
 		if seen[v] {
 			return true
 		}
 		seen[v] = true
+		given = given || isGiven(v, object)
 		if v.Referrers() == nil {
 			return false
 		}
@@ -1388,7 +1408,25 @@ func (c *checker) signalers(object ssa.Value) (users map[*ssa.Function]bool, ok 
 		}
 		return true
 	}
-	return users, visit(object)
+	ok = visit(object)
+	if !given {
+		delete(users, object.Parent())
+	}
+	return users, ok
+}
+
+// isGiven reports whether v, which can hold the object, is a parameter or a
+// free variable of the function that makes the object, or the value of such a
+// variable. Then v holds the object of another run.
+func isGiven(v, object ssa.Value) bool {
+	if load, ok := v.(*ssa.UnOp); ok && isLoad(load) {
+		v = load.X
+	}
+	switch v.(type) {
+	case *ssa.Parameter, *ssa.FreeVar:
+		return v.Parent() == object.Parent()
+	}
+	return false
 }
 
 // signalsInCall handles a call that gets the object v; see signalers.
