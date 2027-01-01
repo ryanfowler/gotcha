@@ -60,9 +60,9 @@ func Sum(values []int) int {
 how to fix it:
 
 ```text
-error: data race on total [goroutine-race]
+error    goroutine-race · proven · wrong result in library code
+  data race on total
   sum.go:10:9 in Sum
-  proven · wrong result in library code
 
    5 │ go func() {
      │ ~~ 1 goroutine starts

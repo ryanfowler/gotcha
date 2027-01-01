@@ -95,9 +95,9 @@ func TestCheckPretty(t *testing.T) {
 		t.Fatalf("status = %d, want %d; stderr: %s", status, cli.ExitFindings, errOut)
 	}
 	for _, want := range []string{
-		"error: write to a byte slice that shares the memory of a string; copy the string",
-		"  demo.go:29:3 in Bad\n  proven · crash in library code\n",
-		"warning: Store.n is read after Store.mu was released [unlocked-field-access]\n",
+		" · proven · crash in library code\n  write to a byte slice that shares the memory of a string; copy the string",
+		"  demo.go:29:3 in Bad\n",
+		"  Store.n is read after Store.mu was released\n",
 		"  28 │ pause()\n",
 		"     │      ~~~~~~~~~~~~ byte slice made from a string\n",
 		"4 read without Store.mu\n",
@@ -111,7 +111,7 @@ func TestCheckPretty(t *testing.T) {
 	if strings.Contains(out, "\x1b[") || errOut != "" {
 		t.Errorf("colors or a status line without a terminal: stdout %q, stderr %q", out, errOut)
 	}
-	if _, out, _ := clitest.Run(t, "--format=pretty", "--color=always", "./..."); !strings.Contains(out, "\x1b[1;31merror:\x1b[0m") {
+	if _, out, _ := clitest.Run(t, "--format=pretty", "--color=always", "./..."); !strings.Contains(out, "\x1b[1;31merror\x1b[0m") {
 		t.Errorf("--color=always gives no colors:\n%q", out)
 	}
 
@@ -316,7 +316,7 @@ func (b *Box) Twice() {
 	}
 
 	_, out, _ = clitest.Run(t, "--format=pretty", "--confidence=proven", ".")
-	for _, text := range []string{"  proven · deadlock in library code\n", "  why  ", "not shown: 1 finding without proof"} {
+	for _, text := range []string{" · proven · deadlock in library code\n", "  why  ", "not shown: 1 finding without proof"} {
 		if !strings.Contains(out, text) {
 			t.Errorf("the output does not contain %q:\n%s", text, out)
 		}
