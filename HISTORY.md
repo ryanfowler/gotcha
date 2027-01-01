@@ -3414,3 +3414,17 @@ In a scan of 408 projects with a 4 GB limit (`--cache=false`, `GOMAXPROCS=3`), g
 - Rejected: running `engine.Syntax` analyzers first in `runAnalyzers` to free ASTs and `types.Info` earlier. With a barrier before the other analyzers,
   `terraform-provider-panos` completed at 6,518 MB RSS, but `nats-server` wall time rose by 23.5 % (23.76 s to 29.35 s). Without a barrier (syntax-first
   order), `terraform-provider-panos` used 7,611 MB RSS and `nats-server` user instructions rose by 4.1 % (194.4B to 202.4B), above the 2 % limit.
+
+## A lock that is free because the mutex is a different one
+
+Two pairs of a test that changes the form of programs had wrong `likely` findings of `self-deadlock`, and similar programs had wrong proofs. In the
+first one, `sync.Locker(s).Unlock()` releases the mutex that `s` embeds. The lock state named this lock `s`, and not `s.Mutex`. In the second one,
+`*s.mu = sync.Mutex{}` or `*s = Store{}` stores a new mutex between the two locks.
+
+`self-deadlock` now looks for a run that gets from the first lock to the second one without such a step. It compares the names of the objects, so the
+same step for a different object changes nothing. If only one branch has the step, the finding stays. It also stays if the code stores the same
+mutex again, as in `*s = Store{mu: s.mu}`. The search starts only when there is a finding, and the lock state of the other rules is the same.
+
+- Rejected: a correction of the name in the lock state. A release in only one branch then hides the deadlock in the other branch.
+- Accepted limits: a new mutex through a parameter of a function literal, a struct, a list, or a goroutine. The finding is still `likely` there.
+- An old limit stays: if the package gives a new pointer to the field of a lock somewhere, `self-deadlock` does not examine this lock.
