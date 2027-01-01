@@ -39,7 +39,10 @@ type releaseSearch struct {
 func (r *runner) searchRelease(name string) *releaseSearch {
 	counts := func(rel *lockset.LockRelease) bool {
 		other, _, ok := lockset.LockClassName(rel.Fn, rel.Key, r.pass.Pkg, (*types.Named).Obj)
-		return name == "" || !ok || other == name
+		if !ok { // such as the lock of a local variable
+			return !isOtherLock(rel.Recv, name)
+		}
+		return name == "" || other == name
 	}
 	isPrivate, ok := r.privateLocks[name]
 	if !ok {
@@ -86,7 +89,7 @@ func (s *releaseSearch) mayRelease(call ssa.CallInstruction, isKnown bool) bool 
 			if op, ok := engine.MutexOpOf(method); ok {
 				// The caller examines the releases that have a name.
 				_, isNamed := engine.ResolveLockKey(common.Args[0], call.Parent())
-				return !op.Acquire && !isNamed
+				return !op.Acquire && !isNamed && !isOtherLock(common.Args[0], s.name)
 			}
 			if ofCond(method) {
 				return isWait(method)

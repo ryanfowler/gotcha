@@ -3736,6 +3736,26 @@ The lock state now tells which paths occur if the caller holds the lock, and a j
 - Two programs of the path tests, `lockreleased` and `lockreleasedearly`, had such a wrong finding of `self-deadlock`. They now need no finding.
 - Known gap: after `if !held { mu.Lock() }; mu.Unlock()`, gotcha does not report a write without the lock in a caller that held it.
 
+## A function literal that cannot release the lock
+
+`missing-unlock` gave no finding for a function with a function literal that calls code of another package. In `golang.org/x/exp/trace`, the method
+`Write` returns an error with `ringMu` locked. The rule did not report it, because a deferred literal calls `trace.Stop()`. gotcha did not see a lock
+operation there. It only did not know the function, and each unknown call in a literal stopped the rule.
+
+Now a literal stops the finding only if it possibly releases this lock. The rule asks the search in `mayrelease.go`, which
+the check of flags such as `closed` already uses. This search knows the names of the locks, the functions that release a lock for a caller, and the code that gets the lock
+as a value. If the code does not show the answer, there is no finding.
+
+- The search now also sees that `parent.mu` is not `s.tempDirMu`, if `parent` is a local variable. Without this, the second defect below stayed hidden.
+- We compared all lock rules on 13 projects (among them consul, moby, nats-server, and prometheus), the standard library, and x/exp. There are
+  2 new findings, both real, and no other change: `Write` in x/exp, and `makeTempDir` in `testing`, which returns with `tempDirMu` locked if `os.Stat`
+  fails. The prototype also examined `missing-unlock` in the packages of 741 modules that these and other projects use. It found nothing more.
+- minio and etcd are not in the comparison, because they did not load without downloads.
+
+We also looked for functions that take a lock only if a parameter or a local variable says so, and that have a return without a release on that path.
+In 13,858 files we found 2 real bugs, both in Dominator (`deleteObject`, `makeFileSystem`), so `missing-unlock` still examines only a lock that is surely
+held.
+
 ## Functions that examine a response
 
 `resource-leak` followed a file or a result set into a function of the same package, but `http-body-leak` did not do this for a response. Each call

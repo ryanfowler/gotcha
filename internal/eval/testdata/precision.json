@@ -1522,6 +1522,13 @@
         "symbol": "Import",
         "code": "err = fmt.Errorf(\"%s: %v\", filename, err)",
         "why": "f, err := os.Open declares an inner err, and the deferred function reads and assigns this variable, not the named result. The error of a damaged file thus never gets the name of the file."
+      },
+      {
+        "rule": "missing-unlock",
+        "file": "testing/testing.go",
+        "symbol": "(*common).makeTempDir:common.tempDirMu",
+        "code": "return \"\", err",
+        "why": "If os.Stat fails for a reason other than a missing directory, the method returns with tempDirMu locked. The next call of TempDir for the same test then waits forever."
       }
     ]
   },
