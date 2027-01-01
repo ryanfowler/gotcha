@@ -97,14 +97,14 @@ func shapeOf(fn *ssa.Function) *shape {
 		s.branches = false
 		return s
 	}
-	changes := make(map[int]func(ssa.Instruction) bool)
+	var variables []changing
 	for i, v := range s.values {
 		if variable, ok := v.(*ssa.Alloc); ok && tracked(variable) {
-			changes[i] = engine.ChangesOf(variable)
+			variables = append(variables, changing{i, engine.ChangesOf(variable)})
 		}
 	}
 	for _, b := range fn.Blocks {
-		s.examine(b, changes)
+		s.examine(b, variables)
 	}
 	s.findLive(fn)
 	return s
@@ -154,7 +154,14 @@ func tracked(variable *ssa.Alloc) bool {
 	return false
 }
 
-func (s *shape) examine(b *ssa.BasicBlock, changes map[int]func(ssa.Instruction) bool) {
+// changing is a variable whose value a way can know.
+type changing struct {
+	index   int
+	changes func(ssa.Instruction) bool // tells whether an instruction can give the variable a new value
+}
+
+// examine adds the events of b. The order of variables is fixed, because the order of the events decides the numbers of the terms.
+func (s *shape) examine(b *ssa.BasicBlock, variables []changing) {
 	out := &s.blocks[b.Index]
 	for _, instr := range b.Instrs {
 		v, isValue := instr.(ssa.Value)
@@ -170,7 +177,7 @@ func (s *shape) examine(b *ssa.BasicBlock, changes map[int]func(ssa.Instruction)
 			}
 			continue
 		case *ssa.Alloc:
-			if needed && changes[i] != nil {
+			if needed && tracked(x) {
 				out.events = append(out.events, event{variable: i, load: -1, zero: true})
 			}
 			continue
@@ -193,14 +200,14 @@ func (s *shape) examine(b *ssa.BasicBlock, changes map[int]func(ssa.Instruction)
 		default:
 			continue
 		}
-		for variable, changed := range changes {
-			if changed(instr) {
+		for _, variable := range variables {
+			if variable.changes(instr) {
 				var stored ssa.Value
 				// A store through a different pointer possibly changes another variable.
-				if store, ok := instr.(*ssa.Store); ok && store.Addr == s.values[variable] {
+				if store, ok := instr.(*ssa.Store); ok && store.Addr == s.values[variable.index] {
 					stored = store.Val
 				}
-				out.events = append(out.events, event{variable: variable, load: -1, stored: stored})
+				out.events = append(out.events, event{variable: variable.index, load: -1, stored: stored})
 			}
 		}
 	}

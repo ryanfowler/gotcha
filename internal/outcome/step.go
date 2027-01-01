@@ -206,17 +206,21 @@ func (d *draft) renew(values []int) {
 		}
 		return is
 	}
-	kept := make(map[int]fact)
+	type keptFact struct {
+		value int
+		fact  fact
+	}
+	var kept []keptFact // in order, because keep can make new terms
 	for value, t := range d.holds.all() {
 		if slices.Contains(values, value) {
 			d.holds.delete(value)
 		} else if old(t) {
-			kept[value] = d.valueOf(t)
+			kept = append(kept, keptFact{value, d.valueOf(t)})
 		}
 	}
 	d.facts.deleteFunc(func(t int, _ fact) bool { return old(t) })
-	for value, f := range kept {
-		d.keep(value, f)
+	for _, k := range kept {
+		d.keep(k.value, k.fact)
 	}
 }
 
@@ -310,14 +314,17 @@ func (d *draft) startLoop(from, to *ssa.BasicBlock) {
 	}
 }
 
+// holding is a value and the term that it holds.
+type holding struct{ value, term int }
+
 // forget removes what no later branch needs. live has the values that they need.
 func (d *draft) forget(live bitset) {
 	holders := make(map[int]int) // the number of the live values that hold a term
-	dropped := make(map[int]int) // the holdings of the other values
+	var dropped []holding        // those of the other values, in order
 	var values []int
 	for value, t := range d.holds.all() {
 		if !live.has(value) {
-			dropped[value] = t
+			dropped = append(dropped, holding{value, t})
 			continue
 		}
 		holders[t]++
@@ -359,15 +366,16 @@ func (d *draft) forget(live bitset) {
 	}
 	for changed := true; changed; {
 		changed = false
-		for value, t := range dropped {
-			if needed.has(value) {
-				d.holds.set(value, t)
-				holders[t]++
-				need(t)
-				delete(dropped, value)
-				changed = true
+		dropped = slices.DeleteFunc(dropped, func(h holding) bool {
+			if !needed.has(h.value) {
+				return false
 			}
-		}
+			d.holds.set(h.value, h.term)
+			holders[h.term]++
+			need(h.term)
+			changed = true
+			return true
+		})
 	}
 	d.facts.deleteFunc(func(t int, f fact) bool { return f.empty() || holders[t] == 0 && !d.isFactNeeded(t, needed) })
 }

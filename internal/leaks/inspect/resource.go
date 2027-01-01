@@ -13,7 +13,8 @@ import (
 
 // Resource is a kind of value that its user must release.
 type Resource struct {
-	Name     string   // such as "file"
+	ID       string   // names the kind in a fact; no other kind has the same ID
+	Name     string   // the text for the user, such as "file"; two kinds can have the same Name
 	Releases []string // the methods that release it
 	// done is the method that also releases it when it returns false, or "".
 	done string
@@ -31,42 +32,42 @@ func (r *Resource) FixFor(a *Acquisition) string {
 }
 
 var (
-	file        = &Resource{"file", []string{"Close"}, "", nil, "call defer Close after the error check"}
-	rootDir     = &Resource{"root directory", []string{"Close"}, "", nil, "call defer Close after the error check"}
-	zipReader   = &Resource{"zip reader", []string{"Close"}, "", nil, "call defer Close after the error check"}
-	dbConn      = &Resource{"database connection", []string{"Close"}, "", nil, "call defer conn.Close() after the error check"}
-	netConn     = &Resource{"network connection", []string{"Close"}, "", nil, "call defer conn.Close() after the error check"}
-	packetConn  = &Resource{"packet connection", []string{"Close"}, "", nil, "call defer conn.Close() after the error check"}
-	netListener = &Resource{"network listener", []string{"Close"}, "", nil, "call defer ln.Close() after the error check"}
-	Rows        = &Resource{"result set", []string{"Close"}, "Next", []string{"Err"}, "call defer rows.Close() after the error check"}
+	file        = &Resource{"file", "file", []string{"Close"}, "", nil, "call defer Close after the error check"}
+	rootDir     = &Resource{"rootDir", "root directory", []string{"Close"}, "", nil, "call defer Close after the error check"}
+	zipReader   = &Resource{"zipReader", "zip reader", []string{"Close"}, "", nil, "call defer Close after the error check"}
+	dbConn      = &Resource{"dbConn", "database connection", []string{"Close"}, "", nil, "call defer conn.Close() after the error check"}
+	netConn     = &Resource{"netConn", "network connection", []string{"Close"}, "", nil, "call defer conn.Close() after the error check"}
+	packetConn  = &Resource{"packetConn", "packet connection", []string{"Close"}, "", nil, "call defer conn.Close() after the error check"}
+	netListener = &Resource{"netListener", "network listener", []string{"Close"}, "", nil, "call defer ln.Close() after the error check"}
+	Rows        = &Resource{"rows", "result set", []string{"Close"}, "Next", []string{"Err"}, "call defer rows.Close() after the error check"}
 	// A sql.Row keeps its result set and the connection until Scan. Its method Err does not release them.
-	row         = &Resource{"row", []string{"Scan"}, "", []string{"Err"}, "call Scan, which also closes the row; use Exec for a statement without a result"}
-	statement   = &Resource{"prepared statement", []string{"Close"}, "", nil, "call defer Close after the error check"}
-	Transaction = &Resource{"transaction", []string{"Commit", "Rollback"}, "", nil, "call defer tx.Rollback() after the error check; it does nothing after a Commit"}
+	row         = &Resource{"row", "row", []string{"Scan"}, "", []string{"Err"}, "call Scan, which also closes the row; use Exec for a statement without a result"}
+	statement   = &Resource{"statement", "prepared statement", []string{"Close"}, "", nil, "call defer Close after the error check"}
+	Transaction = &Resource{"transaction", "transaction", []string{"Commit", "Rollback"}, "", nil, "call defer tx.Rollback() after the error check; it does nothing after a Commit"}
 )
 
 // The resources of packages outside the standard library.
 var (
 	// The result of Begin of gorm is a *gorm.DB with the error in a field. Each method for a query returns the same
 	// transaction.
-	gormTransaction = &Resource{"gorm transaction", []string{"Commit", "Rollback", "RollbackUnlessCommitted"}, "", nil, "call defer tx.Rollback() after the error check; it does nothing after a Commit"}
+	gormTransaction = &Resource{"gormTransaction", "gorm transaction", []string{"Commit", "Rollback", "RollbackUnlessCommitted"}, "", nil, "call defer tx.Rollback() after the error check; it does nothing after a Commit"}
 
-	upload        = &Resource{"uploaded file", []string{"Close"}, "", nil, "call defer Close after the error check"}
-	grpcConn      = &Resource{"gRPC connection", []string{"Close"}, "", nil, "call defer conn.Close() after the error check"}
-	WebsocketConn = &Resource{"WebSocket connection", []string{"Close", "CloseNow"}, "", nil, "call defer conn.Close() after the error check"}
-	sshConn       = &Resource{"SSH connection", []string{"Close"}, "", nil, "call defer client.Close() after the error check"}
-	brokerConn    = &Resource{"connection to the message broker", []string{"Close", "CloseDeadline", "Drain"}, "", nil, "call defer conn.Close() after the error check"}
-	brokerChannel = &Resource{"channel of the message broker", []string{"Close"}, "", nil, "call defer ch.Close() after the error check"}
-	etcdClient    = &Resource{"etcd client", []string{"Close"}, "", nil, "call defer client.Close() after the error check"}
-	watcher       = &Resource{"file watcher", []string{"Close"}, "", nil, "call defer watcher.Close() after the error check"}
-	PgxRows       = &Resource{"result set", []string{"Close"}, "Next", []string{"Err", "Scan", "Values"}, "call defer rows.Close() after the error check"}
-	pooledConn    = &Resource{"pooled database connection", []string{"Release", "Hijack"}, "", nil, "call defer conn.Release() after the error check"}
-	cursor        = &Resource{"cursor", []string{"Close", "All"}, "Next", nil, "call defer cursor.Close(ctx) after the error check"}
-	ObjectReader  = &Resource{"object reader", []string{"Close"}, "", nil, "call defer Close after the error check"}
+	upload        = &Resource{"upload", "uploaded file", []string{"Close"}, "", nil, "call defer Close after the error check"}
+	grpcConn      = &Resource{"grpcConn", "gRPC connection", []string{"Close"}, "", nil, "call defer conn.Close() after the error check"}
+	WebsocketConn = &Resource{"websocketConn", "WebSocket connection", []string{"Close", "CloseNow"}, "", nil, "call defer conn.Close() after the error check"}
+	sshConn       = &Resource{"sshConn", "SSH connection", []string{"Close"}, "", nil, "call defer client.Close() after the error check"}
+	brokerConn    = &Resource{"brokerConn", "connection to the message broker", []string{"Close", "CloseDeadline", "Drain"}, "", nil, "call defer conn.Close() after the error check"}
+	brokerChannel = &Resource{"brokerChannel", "channel of the message broker", []string{"Close"}, "", nil, "call defer ch.Close() after the error check"}
+	etcdClient    = &Resource{"etcdClient", "etcd client", []string{"Close"}, "", nil, "call defer client.Close() after the error check"}
+	watcher       = &Resource{"watcher", "file watcher", []string{"Close"}, "", nil, "call defer watcher.Close() after the error check"}
+	PgxRows       = &Resource{"pgxRows", "result set", []string{"Close"}, "Next", []string{"Err", "Scan", "Values"}, "call defer rows.Close() after the error check"}
+	pooledConn    = &Resource{"pooledConn", "pooled database connection", []string{"Release", "Hijack"}, "", nil, "call defer conn.Release() after the error check"}
+	cursor        = &Resource{"cursor", "cursor", []string{"Close", "All"}, "Next", nil, "call defer cursor.Close(ctx) after the error check"}
+	ObjectReader  = &Resource{"objectReader", "object reader", []string{"Close"}, "", nil, "call defer Close after the error check"}
 	// The object of MinIO has a goroutine that waits for Close. The goroutine also stops if
 	// the server gives an error, for example for a call of Stat.
-	MinioObject = &Resource{"MinIO object", []string{"Close"}, "", []string{"Stat"}, "call defer Close after the error check"}
-	OpenReader  = &Resource{"reader", []string{"Close"}, "", nil, "call defer Close after the error check"}
+	MinioObject = &Resource{"minioObject", "MinIO object", []string{"Close"}, "", []string{"Stat"}, "call defer Close after the error check"}
+	OpenReader  = &Resource{"openReader", "reader", []string{"Close"}, "", nil, "call defer Close after the error check"}
 )
 
 // Acquirers maps a function to the resource that it returns. The end of a
@@ -138,7 +139,7 @@ var Acquirers = engine.NewFuncTable(map[string]*Resource{
 	"debug/pe.Open":                                      file,
 	"(*net/http.Request).FormFile":                       upload,
 	"(*mime/multipart.FileHeader).Open":                  upload,
-	"net/smtp.Dial":                                      {"SMTP connection", []string{"Close", "Quit"}, "", nil, "call defer client.Close() after the error check"},
+	"net/smtp.Dial":                                      {"smtpConn", "SMTP connection", []string{"Close", "Quit"}, "", nil, "call defer client.Close() after the error check"},
 	"google.golang.org/grpc.Dial":                        grpcConn,
 	"google.golang.org/grpc.DialContext":                 grpcConn,
 	"google.golang.org/grpc.NewClient":                   grpcConn,

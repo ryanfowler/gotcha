@@ -359,7 +359,7 @@ func ElementsOf(slice *ssa.Slice) []ssa.Value {
 
 // PipeWriter is the writer of an io.Pipe. A read from the pipe returns only if the writer writes data or closes the
 // pipe.
-var PipeWriter = &Resource{Name: "pipe writer", Releases: []string{"Close", "CloseWithError"}}
+var PipeWriter = &Resource{ID: "pipeWriter", Name: "pipe writer", Releases: []string{"Close", "CloseWithError"}}
 
 // A formatVerb is a verb of a format string, such as %-5d.
 type formatVerb struct {

@@ -3306,6 +3306,34 @@ function tells this to its callers, so a helper that ends with such a call is al
 
 Known gap: a method value, as in `die := logger.Fatal; die("no user")`, still gives the finding.
 
+## Values that a run does not have
+
+A scan of the search for runs found three wrong proofs. Each of them gave a condition a value that the code does not give.
+
+**A store through a different pointer.** After `touch(&skip)`, the store `*other = true` can change `skip`. The search took it as a sure assignment,
+so `skip` was true. With a pointer to a different type, the analysis of the package stopped with a panic. Now only a store to the variable itself is
+an assignment. After a different store, the value is unknown, and the finding has an assumption.
+
+- Accepted limit: if a function gives back the address that it gets, as in `p := same(&skip)`, a real defect after `*p = true` is only `likely`.
+
+**A conversion between integer types.** The search took `int64(u)` as the same number as `u`, although `math.MaxUint64` becomes -1. Now it knows the
+range of each type on the platform of the analysis: `int` has 32 bits on `386`. A number in both ranges keeps its value, so a known small number
+gives the same answers as before. If the new type has at least as many bits, the search also calculates the changed number. Thus it now proves some
+real defects that it did not find before. A conversion from a smaller type does not give each number: `uint16(n) == 200` is false for each `int8`.
+
+- A test compares the ranges with real conversions of the limits of all 11 integer types, for 32 and 64 bits.
+- Accepted limit: if a conversion to a smaller type changes a constant, as in `int8(300)`, the answer is unclear.
+
+**A loop that never runs.** The search took each loop as entered, unless an earlier condition examined its limit. In
+`func work(n int) { for i := 0; i < n; i++ { ... } }`, this is wrong if all calls are `work(0)`. Now a proof that enters a loop asks for the arguments
+of all calls. If no call gives the loop an iteration, the search looks for a different run, which does not enter the loop. Without such a run, the
+finding has an assumption. If one call can enter the loop, or if other code can call the function, the proof stays.
+
+- Each branch has only one answer, and only a proof asks for it. Thus the cost is small.
+- The start of a loop now has no single value if a condition selects it, as in `i := 0; if low { i = -5 }`. Before, the search took the first one.
+- The length of `make([]string, 0, n)` is now known also if `n` is not a constant.
+- Accepted limit: if the limit is a field of a struct that the function gets as a value, the proof stays. The search does not follow such a copy.
+
 ## A value that the code compares with nil and then uses
 
 A comparison such as `if m == nil` says that nil is possible. If the nil branch only writes to a log and continues, a later write to `m` panics.
@@ -3351,6 +3379,36 @@ The limit for a default finding is 10 % wrong. Decided on 2027-01-01.
 
 Known gap: a method that works with nil, but gives a nil value to the next call, as in `obj.GetObjectKind().GroupVersionKind()` of config-sync.
 
+## The order of a map in the output
+
+`resource-leak` for a helper of another package that gives `*sql.Rows` was there in 11 of 14 runs. The fact of the helper had the name of the resource for the
+user. `sql.Rows` and `pgx.Rows` have the same name, "result set", but only an error of `Scan` of pgx closes the rows. A loop over a map decided which of the two
+the fact named. Each kind of resource now has an ID for the facts, and a test checks that no two kinds have the same one.
+
+All 675 `range` statements over a map or a function in the code were then read. Most of them fill a set, sort their result, or ask a question with one answer. These
+could change the output, and now have a fixed order:
+
+- `possible-write-under-rlock` and the finding about a returned object named one of two locks by chance, if both locks fit.
+- The search for possible runs (`internal/outcome`) gave numbers to its terms in the order of a map. The first term that fits decides some answers.
+
+## A body that the code replaced
+
+`use-after-cancel` gave a proven finding for correct code: the function read the response, called `cancel()`, stored `io.NopCloser(bytes.NewReader(data))` in
+`resp.Body`, and then read `resp.Body`. The rule did not examine the stores in this field.
+
+`inspect.BodyChanges` now tells which body a response has at a place:
+
+- There is no finding if each path to the load has a store of a value that surely has nothing of the first body, and no later code can bring this body back. A new
+  object can keep the first body as an `io.Closer`, because a read does not use it.
+- The finding is not proven if the code possibly replaced the body: with a store on only some paths, with a value that is not known, or in a function that gets
+  the response, such as `httputil.DumpResponse`, or an object with the response.
+- The finding stays proven for a read before the store, for a reader that the code got before the store, and for a wrapper around the first body.
+
+`unchecked-iteration-error` had the same gap for a `bufio.Scanner` that reads such a body from memory: its connection cannot fail. Its finding also has an
+assumption if the code possibly replaced the body. `drained-reader` already examined the
+stores. `http-body-leak` takes a store as an unknown use, and `unchecked-download` is still correct, because the stored data is the same error page. No rule reports
+a read of `resp.Body` after `Close`.
+
 ## Data that has a value before the first request
 
 `lazy-init-race` has 31 findings in 24 of 467 projects. All were read in the source: 4 are real, 19 are minor, and 8 are wrong. Minor means that two requests
@@ -3365,6 +3423,18 @@ findings, and no real or minor one:
 
 2 wrong findings stay. In one, `main` gives the value to the constructor as an argument. In the other, a function makes a new object for each operation, but
 gotcha does not see that the requests do not share it. The rule stays off by default: 8 of 31 wrong was too much, and most of the other findings are minor.
+
+## Three wrong answers of the engine
+
+A scan found three functions of the engine with a wrong answer. Many rules use them.
+
+- A loop such as `for i := 0; i < 1; i++` has one iteration only if its body does not change `i`. For a variable that a function literal captures,
+  the engine did not examine the body. Thus `if retry() { i-- }` hid a race of the goroutines that the loop starts. Now a store in the body, a store in
+  the literal, or the address of the variable makes the number of iterations unknown.
+- A variable that a literal reads is not nil only if a store comes before the read on each path. The engine examined only the values of the stores. Thus it
+  said that `p` is not nil after `var p *int; if ok { p = new(int) }`. The result of a function that recovers from a panic can also be nil.
+- A default branch is a doubt only if the switch has all constants of the type. A type without constants met this condition, so `lost-result` was `likely`
+  and not `proven`. Now the switch must have two constants of the type. One constant is often only a special value.
 
 ## The opt-in security rules on new projects
 
@@ -3419,6 +3489,20 @@ In a scan of 408 projects with a 4 GB limit (`--cache=false`, `GOMAXPROCS=3`), g
 - Rejected: running `engine.Syntax` analyzers first in `runAnalyzers` to free ASTs and `types.Info` earlier. With a barrier before the other analyzers,
   `terraform-provider-panos` completed at 6,518 MB RSS, but `nats-server` wall time rose by 23.5 % (23.76 s to 29.35 s). Without a barrier (syntax-first
   order), `terraform-provider-panos` used 7,611 MB RSS and `nats-server` user instructions rose by 4.1 % (194.4B to 202.4B), above the 2 % limit.
+
+## A hidden finding that hid another one
+
+The modules `leaks` and `security` show one finding at each position. The analysis made this choice first, before the filters. So a finding that the
+user did not see could hide another one: `//gotcha:ignore resource-leak` at an `os.OpenFile` also hid `missing-truncate` and `readable-private-key`.
+A baseline and `--confidence=proven` did the same. With the last one, a `likely` `use-before-error-check` hid a proven `unchecked-iteration-error`.
+
+Now the analysis keeps the findings of all rules, and the report makes the choice after all filters. The first rule of the catalog wins.
+A new baseline has all the findings of a position. With an old baseline, a finding that was hidden before can appear.
+
+- In 6 projects with all rules (bbolt, caddy, syncthing, prometheus, moby, consul), no position has findings of two rules. Packages of caddy and
+  syncthing that need missing modules are not in this number.
+- Accepted limit: in the modules `races` and `locks`, one finding at a position still hides the others, also if the user ignores it. The rules there
+  often tell the same defect. `reach.Program.Settle` also drops a finding that needs evidence if a different finding is at the same position.
 
 ## Lock helpers of other packages
 
@@ -3494,30 +3578,19 @@ mutex again, as in `*s = Store{mu: s.mu}`. The search starts only when there is 
   at the `Lock` of the branch, which does not wait. The lock state joins the two branches, so the last `Lock`, which can wait forever, has no finding.
 - An old limit stays: if the package gives a new pointer to the field of a lock somewhere, `self-deadlock` does not examine this lock.
 
-## Values that a run does not have
+## Goroutines of other packages in one mode of a program
 
-A scan of the search for runs found three wrong proofs. Each of them gave a condition a value that the code does not give.
+A program often has modes: one branch of `main` starts a worker, and the other one starts the HTTP server. The two never run together. `request-race`
+knows this, but it still gave a wrong proof if the function of the worker is in a different package. The join of the packages makes the entry of such
+a goroutine from the `go` statement, and this copy did not have the conditions around the statement.
 
-**A store through a different pointer.** After `touch(&skip)`, the store `*other = true` can change `skip`. The search took it as a sure assignment,
-so `skip` was true. With a pointer to a different type, the analysis of the package stopped with a panic. Now only a store to the variable itself is
-an assignment. After a different store, the value is unknown, and the finding has an assumption.
-
-- Accepted limit: if a function gives back the address that it gets, as in `p := same(&skip)`, a real defect after `*p = true` is only `likely`.
-
-**A conversion between integer types.** The search took `int64(u)` as the same number as `u`, although `math.MaxUint64` becomes -1. Now it knows the
-range of each type on the platform of the analysis: `int` has 32 bits on `386`. A number in both ranges keeps its value, so a known small number
-gives the same answers as before. If the new type has at least as many bits, the search also calculates the changed number. Thus it now proves some
-real defects that it did not find before. A conversion from a smaller type does not give each number: `uint16(n) == 200` is false for each `int8`.
-
-- A test compares the ranges with real conversions of the limits of all 11 integer types, for 32 and 64 bits.
-- Accepted limit: if a conversion to a smaller type changes a constant, as in `int8(300)`, the answer is unclear.
-
-**A loop that never runs.** The search took each loop as entered, unless an earlier condition examined its limit. In
-`func work(n int) { for i := 0; i < n; i++ { ... } }`, this is wrong if all calls are `work(0)`. Now a proof that enters a loop asks for the arguments
-of all calls. If no call gives the loop an iteration, the search looks for a different run, which does not enter the loop. Without such a run, the
-finding has an assumption. If one call can enter the loop, or if other code can call the function, the proof stays.
-
-- Each branch has only one answer, and only a proof asks for it. Thus the cost is small.
-- The start of a loop now has no single value if a condition selects it, as in `i := 0; if low { i = -5 }`. Before, the search took the first one.
-- The length of `make([]string, 0, n)` is now known also if `n` is not a constant.
-- Accepted limit: if the limit is a field of a struct that the function gets as a value, the proof stays. The search does not follow such a copy.
+- One function now makes each entry from the call that starts it. So no entry can lose the conditions, the tests, or the doubt of the call.
+- If two branches start the same goroutine, each of them has an entry. So the race stays proven if the branch of the server also starts the worker.
+  In a loop, the branches differ only in their tests. So two entries with different tests are also different, in one package and in more than one.
+- In a loop, one round can start the worker, and a later round the server. This finding is `likely` if both depend on the same variable, as before in
+  one package.
+- The function of a command is often a function value, and the code does not show how often it runs. Before, this counted as code that runs again, and
+  gave a proof. Now two modes in such a function give a `likely` finding. Its assumption is that the program runs the function more than one time.
+  The finding stays proven if the code shows a second run: two calls, a loop, or a request handler.
+- If each of two function values starts one of the two runs, the program possibly selects one of them, as it selects a command. The finding is then
+  `likely` too. This does not apply to two methods of interfaces, because a program usually starts all its services.

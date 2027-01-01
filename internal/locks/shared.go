@@ -110,7 +110,7 @@ func (p *protection) handouts() map[datum][]handout {
 						}
 					}
 				}
-				for k := range point.Held.Acquired() {
+				for _, k := range slices.SortedFunc(maps.Keys(point.Held.Acquired()), facts.CompareLockKeys) {
 					if o.in != fi && p.holdsAtReturn(o.in, k) {
 						continue
 					}

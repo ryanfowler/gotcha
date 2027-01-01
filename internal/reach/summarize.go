@@ -272,7 +272,7 @@ func (s *summarizer) decideDoubts(asked map[string]bool) bool {
 func (s *summarizer) enter(e entry) {
 	e.OneByOne = s.inTurn && !e.Loop && !e.Event
 	if i := slices.IndexFunc(s.entered[e.Func], func(o entry) bool {
-		return o.In == e.In && o.Sides == e.Sides && o.Loop == e.Loop && o.Event == e.Event && o.Again == e.Again && o.InTurn == e.InTurn && o.Locked == e.Locked && slices.Equal(o.Through, e.Through) && slices.Equal(o.Within, e.Within) && slices.Equal(o.Frame, e.Frame)
+		return o.In == e.In && o.Sides == e.Sides && o.Loop == e.Loop && o.Event == e.Event && o.Again == e.Again && o.InTurn == e.InTurn && o.Locked == e.Locked && o.Tests.Equal(e.Tests) && slices.Equal(o.Through, e.Through) && slices.Equal(o.Within, e.Within) && slices.Equal(o.Frame, e.Frame)
 	}); i >= 0 {
 		known := &s.Entries[s.entered[e.Func][i].index]
 		if len(known.at) > 0 {
@@ -288,6 +288,11 @@ func (s *summarizer) enter(e entry) {
 	s.Entries = append(s.Entries, e)
 }
 
+// callAt returns a call that the function in makes because of instr, with the conditions around instr.
+func (s *summarizer) callAt(in string, instr ssa.Instruction) call {
+	return call{Caller: in, Sides: s.sidesOf(instr), Tests: s.prog.TestsBefore(instr)}
+}
+
 func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 	id := claim.FuncID(fi.Fn)
 	called := make(map[*ssa.Function]bool)
@@ -299,7 +304,8 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 		s.Loops = append(s.Loops, id)
 	}
 	for _, site := range fi.Calls {
-		c := call{Caller: id, Sides: s.sidesOf(site.Instr), Async: site.Async, Again: s.prog.InLoop(site.Instr), Many: engine.RunsMany(site.Instr), Locked: passes || site.Held.MayHold(), Tests: s.prog.TestsBefore(site.Instr)}
+		c := s.callAt(id, site.Instr)
+		c.Async, c.Again, c.Many, c.Locked = site.Async, s.prog.InLoop(site.Instr), engine.RunsMany(site.Instr), passes || site.Held.MayHold()
 		c.at = s.note(site.Instr)
 		s.sites = append(s.sites, site)
 		if site.Async {
@@ -665,7 +671,9 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 		if site.Async {
 			c.Frame = s.names.frame(site.Caller, callee, common.Args, site.Instr)
 			if !c.Joined && !c.Single && c.After != engine.Waits && s.prog.StartsForEvent(site.Instr) {
-				s.enter(entry{Func: claim.FuncID(callee), Frame: s.sharedFrame(site.Instr, callee, c.Frame), In: c.Caller, Sides: c.Sides, Tests: c.Tests, Event: true, at: []int{c.at}})
+				e := c.entry(claim.FuncID(callee), s.sharedFrame(site.Instr, callee, c.Frame))
+				e.Event, e.at = true, []int{c.at}
+				s.enter(e)
 			}
 		}
 		c.Callee = claim.FuncID(callee)
@@ -681,7 +689,9 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 
 // goroutine records a goroutine that runs for a long time. c is the call that starts it.
 func (s *summarizer) goroutine(c call, starter, fn *ssa.Function, args []ssa.Value, at ssa.Instruction) {
-	s.enter(entry{Func: claim.FuncID(fn), Frame: s.names.frame(starter, fn, args, at), In: c.Caller, Sides: c.Sides, Tests: c.Tests, Loop: true, at: []int{c.at}})
+	e := c.entry(claim.FuncID(fn), s.names.frame(starter, fn, args, at))
+	e.Loop, e.at = true, []int{c.at}
+	s.enter(e)
 }
 
 // frame names the objects behind the parameters of a goroutine fn that gets
@@ -753,7 +763,7 @@ func (s *summarizer) box(in string, box *ssa.MakeInterface) {
 	t := box.X.Type()
 	s.boxed(in, box)
 	if handler := s.record(t); handler != "" && !fromIO(box.Type()) && !onlyPrinted(box) {
-		e := entry{Func: handler, Frame: []root{{Type: typeName(t), Of: s.names.value(box.X, launchOfUse(box))}}, In: in, Sides: s.sidesOf(box), Tests: s.prog.TestsBefore(box)}
+		e := s.callAt(in, box).entry(handler, []root{{Type: typeName(t), Of: s.names.value(box.X, launchOfUse(box))}})
 		s.follow(&e, box.X, box)
 		e.at = s.noteGift(box.X, box)
 		s.enter(e)
@@ -837,7 +847,7 @@ func (s *summarizer) value(in string, v ssa.Value, instr ssa.Instruction) {
 	if bound, ok := instr.(*ssa.MakeClosure); ok && bound.Fn == v {
 		return // the instruction that uses the literal or the method value shows where it goes, and the receiver
 	}
-	e := entry{Func: claim.FuncID(target), In: in, Sides: s.sidesOf(instr), Tests: s.prog.TestsBefore(instr)}
+	e := s.callAt(in, instr).entry(claim.FuncID(target), nil)
 	s.follow(&e, v, instr)
 	e.at = s.noteGift(v, instr)
 	if target.Parent() != nil {
@@ -1005,7 +1015,9 @@ func (s *summarizer) service(in string, call ssa.CallInstruction) {
 	for i := range iface.NumMethods() {
 		sel := s.pkg.Prog.MethodSets.MethodSet(box.X.Type()).Lookup(iface.Method(i).Pkg(), iface.Method(i).Name())
 		if sel != nil && len(sel.Index()) == 1 && ast.IsExported(sel.Obj().Name()) {
-			s.enter(entry{Func: s.methodID(sel.Obj().(*types.Func)), Frame: []root{{Type: typeName(box.X.Type()), Of: s.names.value(box.X, launchOfUse(box))}}, In: in, Sides: s.sidesOf(call), Tests: s.prog.TestsBefore(call), at: []int{s.note(call)}})
+			e := s.callAt(in, call).entry(s.methodID(sel.Obj().(*types.Func)), []root{{Type: typeName(box.X.Type()), Of: s.names.value(box.X, launchOfUse(box))}})
+			e.at = []int{s.note(call)}
+			s.enter(e)
 		}
 	}
 }
