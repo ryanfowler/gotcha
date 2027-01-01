@@ -36,64 +36,103 @@ func acceptsText(fn *ssa.Function, args []ssa.Value, sourceOf func(ssa.Value) ss
 	if text == nil {
 		return true
 	}
-	if _, isConstant := textWith(text, "", sourceOf); !isConstant {
+	if part, ok := (&sampleText{sourceOf: sourceOf}).of(text); !ok || !part.isConstant {
 		return true
 	}
 	return slices.ContainsFunc(samples, func(sample string) bool {
-		complete, _ := textWith(text, sample, sourceOf)
-		return reads(fn, args, complete)
+		complete, ok := (&sampleText{sample: sample, sourceOf: sourceOf}).of(text)
+		return !ok || reads(fn, args, complete.text)
 	})
 }
 
-// textWith returns the text v with the sample in the place of each part that is not constant, and whether v has a constant part.
-func textWith(v ssa.Value, sample string, sourceOf func(ssa.Value) ssa.Value) (text string, isConstant bool) {
-	switch x := sourceOf(v).(type) {
-	case *ssa.Const:
-		if text, ok := constantString(x); ok {
-			return text, true
-		}
-	case *ssa.Call:
-		return formatWith(x, sample, sourceOf)
-	case *ssa.Convert:
-		return textWith(x.X, sample, sourceOf)
-	case *ssa.ChangeType:
-		return textWith(x.X, sample, sourceOf)
-	case *ssa.BinOp:
-		if x.Op == token.ADD {
-			left, first := textWith(x.X, sample, sourceOf)
-			right, second := textWith(x.Y, sample, sourceOf)
-			return left + right, first || second
-		}
-	}
-	return sample, false
+// maxSampleText is the length of the longest text that a sampleText makes. The length can double with each line, as in s += s.
+const maxSampleText = 1 << 16
+
+// sampleText makes a text with the sample in the place of each part that is not constant.
+type sampleText struct {
+	sample   string
+	sourceOf func(ssa.Value) ssa.Value
+	known    map[ssa.Value]textPart // the results for the parts that the search already examined
+	tooLong  bool
 }
 
-// formatWith is textWith for the result of a call, which has constant parts if it is fmt.Sprintf with a constant format.
-func formatWith(call *ssa.Call, sample string, sourceOf func(ssa.Value) ssa.Value) (text string, isConstant bool) {
+type textPart struct {
+	text       string
+	isConstant bool // it has a constant part
+}
+
+// of returns the text v. ok is false if the text is too long.
+func (s *sampleText) of(v ssa.Value) (part textPart, ok bool) {
+	part = s.part(v)
+	return part, !s.tooLong
+}
+
+func (s *sampleText) part(v ssa.Value) textPart {
+	v = s.sourceOf(v)
+	part, ok := s.known[v]
+	if ok || s.tooLong {
+		return part
+	}
+	if part = s.find(v); len(part.text) > maxSampleText {
+		s.tooLong = true
+	}
+	if s.known == nil {
+		s.known = make(map[ssa.Value]textPart)
+	}
+	s.known[v] = part
+	return part
+}
+
+// find is part for a value that is not in known.
+func (s *sampleText) find(v ssa.Value) textPart {
+	switch x := v.(type) {
+	case *ssa.Const:
+		if text, ok := constantString(x); ok {
+			return textPart{text, true}
+		}
+	case *ssa.Call:
+		return s.format(x)
+	case *ssa.Convert:
+		return s.part(x.X)
+	case *ssa.ChangeType:
+		return s.part(x.X)
+	case *ssa.BinOp:
+		if x.Op == token.ADD {
+			left, right := s.part(x.X), s.part(x.Y)
+			return textPart{left.text + right.text, left.isConstant || right.isConstant}
+		}
+	}
+	return textPart{s.sample, false}
+}
+
+// format is part for a call of fmt.Sprintf.
+func (s *sampleText) format(call *ssa.Call) textPart {
+	unknown := textPart{s.sample, false}
 	if !engine.SSAFuncIs(call.Call.StaticCallee(), "fmt.Sprintf") {
-		return sample, false
+		return unknown
 	}
 	format, _ := constantString(call.Call.Args[0])
 	list, ok := call.Call.Args[1].(*ssa.Slice)
 	if !ok {
-		return sample, false
+		return unknown
 	}
+	var text textPart
 	for _, arg := range variadicOf(list) {
 		at := strings.IndexByte(format, '%')
 		if at < 0 || at+1 == len(format) || !strings.Contains("sdv", format[at+1:at+2]) {
-			return sample, false // a different form
+			return unknown // a different form
 		}
-		part, known := sample, false
+		part := unknown
 		if made, ok := arg.(*ssa.MakeInterface); ok && types.Identical(made.X.Type(), types.Typ[types.String]) { // it has no method String
-			part, known = textWith(made.X, sample, sourceOf)
+			part = s.part(made.X)
 		}
-		text, isConstant = text+format[:at]+part, isConstant || known || at > 0
+		text = textPart{text.text + format[:at] + part.text, text.isConstant || part.isConstant || at > 0}
 		format = format[at+2:]
 	}
 	if strings.Contains(format, "%") {
-		return sample, false
+		return unknown
 	}
-	return text + format, isConstant || format != ""
+	return textPart{text.text + format, text.isConstant || format != ""}
 }
 
 // reads reports whether fn, one of the readers, gives no error for the text. It is false if this is not known.

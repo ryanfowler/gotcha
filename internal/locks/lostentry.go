@@ -72,7 +72,7 @@ func (r *runner) checkLostEntries() {
 }
 
 func (r *runner) reportLostEntry(fi *lockset.FuncInfo, lookup, store mapUse, lookups []mapUse) bool {
-	if store.sync != lookup.sync || !sameLocation(store.m, lookup.m) || !sameKey(lookup, store) || isRandomName(store.key, 0) ||
+	if store.sync != lookup.sync || !sameLocation(store.m, lookup.m) || !sameKey(lookup, store) || isRandomName(store.key) ||
 		!storesIfMissing(lookup.value, store.instr) || !r.isNew(store.value) ||
 		!r.canInterleave(fi, lookup, store, lookups) || !r.runsTwice(store.instr) {
 		return false
@@ -181,26 +181,48 @@ const maxRandomDepth = 4
 // isRandomName reports whether v is a new random name, such as a UUID, or text that
 // contains one. Two goroutines do not get the same one. A number can be from a small
 // range, so it is not such a name.
-func isRandomName(v ssa.Value, depth int) bool {
+func isRandomName(v ssa.Value) bool { return make(randomNames).has(v, 0) }
+
+// randomNames has the values that a search of isRandomName already examined, and whether
+// they are random names. The code can use one value many times for a name.
+type randomNames map[valueAt]bool
+
+// valueAt is a value that the search finds behind depth functions, variables, and buffers.
+type valueAt struct {
+	v     ssa.Value
+	depth int
+}
+
+func (r randomNames) has(v ssa.Value, depth int) bool {
+	at := valueAt{v, depth}
+	is, ok := r[at]
+	if !ok {
+		is = r.find(v, depth)
+		r[at] = is
+	}
+	return is
+}
+
+func (r randomNames) find(v ssa.Value, depth int) bool {
 	if isNumber(v.Type()) || depth > maxRandomDepth {
 		return false
 	}
 	switch x := v.(type) {
 	case *ssa.MakeInterface:
-		return isRandomName(x.X, depth)
+		return r.has(x.X, depth)
 	case *ssa.Convert:
-		return isRandomName(x.X, depth)
+		return r.has(x.X, depth)
 	case *ssa.ChangeType:
-		return isRandomName(x.X, depth)
+		return r.has(x.X, depth)
 	case *ssa.Extract:
-		return x.Index == 0 && isRandomName(x.Tuple, depth)
+		return x.Index == 0 && r.has(x.Tuple, depth)
 	case *ssa.BinOp:
-		return isRandomName(x.X, depth) || isRandomName(x.Y, depth)
+		return r.has(x.X, depth) || r.has(x.Y, depth)
 	case *ssa.UnOp:
 		value, ok := engine.SoleValue(x.X)
-		return ok && isRandomName(value, depth+1)
+		return ok && r.has(value, depth+1)
 	case *ssa.Slice, *ssa.Alloc, *ssa.MakeSlice:
-		return getsRandomData(v, depth+1)
+		return r.getsRandomData(v, depth+1)
 	case *ssa.Call:
 		callee := x.Call.StaticCallee()
 		if callee == nil || callee.Object() == nil {
@@ -210,14 +232,14 @@ func isRandomName(v ssa.Value, depth int) bool {
 			return true
 		}
 		if callee.Pkg == x.Parent().Pkg {
-			return returnsRandomName(callee, depth+1)
+			return r.returnsRandomName(callee, depth+1)
 		}
 		// A method, such as (UUID).String, and a function that formats text keep the data.
-		if callee.Signature.Recv() != nil && isRandomName(x.Call.Args[0], depth) {
+		if callee.Signature.Recv() != nil && r.has(x.Call.Args[0], depth) {
 			return true
 		}
 		return callee.Pkg != nil && formatsText(callee.Pkg.Pkg.Path()) &&
-			slices.ContainsFunc(x.Call.Args, func(arg ssa.Value) bool { return isRandomName(arg, depth) })
+			slices.ContainsFunc(x.Call.Args, func(arg ssa.Value) bool { return r.has(arg, depth) })
 	}
 	return false
 }
@@ -246,7 +268,7 @@ var makesRandomName = engine.NewFuncSet(map[string]string{
 })
 
 // returnsRandomName reports whether each return of fn gives a random name, or an error.
-func returnsRandomName(fn *ssa.Function, depth int) bool {
+func (r randomNames) returnsRandomName(fn *ssa.Function, depth int) bool {
 	random := false
 	for _, b := range fn.Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
@@ -257,7 +279,7 @@ func returnsRandomName(fn *ssa.Function, depth int) bool {
 		if _, ok := v.(*ssa.Const); ok && len(ret.Results) > 1 {
 			continue
 		}
-		if !isRandomName(v, depth) {
+		if !r.has(v, depth) {
 			return false
 		}
 		random = true
@@ -270,12 +292,12 @@ const minRandomBytes = 4
 
 // getsRandomData reports whether the function fills the buffer v with random data, or
 // stores a random name in it, as in the arguments of fmt.Sprintf.
-func getsRandomData(v ssa.Value, depth int) bool {
+func (r randomNames) getsRandomData(v ssa.Value, depth int) bool {
 	if s, ok := v.(*ssa.Slice); ok {
 		if high, ok := s.High.(*ssa.Const); ok && high.Int64() < minRandomBytes {
 			return false
 		}
-		if isRandomName(s.X, depth) {
+		if r.has(s.X, depth) {
 			return true
 		}
 	}
@@ -291,7 +313,7 @@ func getsRandomData(v ssa.Value, depth int) bool {
 		case *ssa.IndexAddr:
 			return slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
 				store, ok := ref.(*ssa.Store)
-				return ok && store.Addr == x && (isRandomName(store.Val, depth) || isRandomElement(store.Val))
+				return ok && store.Addr == x && (r.has(store.Val, depth) || isRandomElement(store.Val))
 			})
 		}
 		return readsRandomData(ref, v)

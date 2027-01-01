@@ -162,11 +162,17 @@ type draft struct {
 	*memory
 	holds table[int]
 	facts table[fact]
+	// parts has the terms of the calls, the sums and the differences that the current call of term already examined.
+	parts map[ssa.Value]int
 }
 
-func (m *memory) draftOf(k *Known) *draft { return &draft{m, k.holds.clone(), k.facts.clone()} }
+func (m *memory) draftOf(k *Known) *draft {
+	return &draft{memory: m, holds: k.holds.clone(), facts: k.facts.clone()}
+}
 
-func (d *draft) clone() *draft { return &draft{d.memory, d.holds.clone(), d.facts.clone()} }
+func (d *draft) clone() *draft {
+	return &draft{memory: d.memory, holds: d.holds.clone(), facts: d.facts.clone()}
+}
 
 // finish returns the Known of d.
 func (d *draft) finish() *Known {
@@ -461,6 +467,31 @@ const maxCopies = 8
 
 // term returns the term of v at this place of the way.
 func (d *draft) term(v ssa.Value) int {
+	switch x := v.(type) {
+	case *ssa.Call:
+	case *ssa.BinOp:
+		if x.Op != token.ADD && x.Op != token.SUB {
+			return d.findTerm(v)
+		}
+	default:
+		return d.findTerm(v)
+	}
+	// The code can use the result of each calculation two times for the next one.
+	t, ok := d.parts[v]
+	if ok {
+		return t
+	}
+	if d.parts == nil {
+		d.parts = make(map[ssa.Value]int)
+		defer func() { d.parts = nil }() // the way changes the terms
+	}
+	t = d.findTerm(v)
+	d.parts[v] = t
+	return t
+}
+
+// findTerm is term without the memory of the current call.
+func (d *draft) findTerm(v ssa.Value) int {
 	if _, ok := v.(*ssa.Alloc); ok {
 		return d.termOf(termKey{op: opValue, v: v}, nil) // the address
 	}

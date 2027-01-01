@@ -838,15 +838,18 @@ type deciders struct {
 
 func decidersOf(at ssa.Instruction) deciders {
 	d := deciders{at: at, phis: make(map[*ssa.Phi]bool), cells: make(map[ssa.Value]bool)}
+	seen := make(map[ssa.Value]bool)
 	var visit func(v ssa.Value)
 	visit = func(v ssa.Value) {
+		if seen[v] {
+			return
+		}
+		seen[v] = true
 		switch x := v.(type) {
 		case *ssa.Phi:
-			if !d.phis[x] {
-				d.phis[x] = true
-				for _, edge := range x.Edges {
-					visit(edge)
-				}
+			d.phis[x] = true
+			for _, edge := range x.Edges {
+				visit(edge)
 			}
 		case *ssa.UnOp:
 			if x.Op == token.MUL {

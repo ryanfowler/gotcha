@@ -105,7 +105,7 @@ func (ds *deadlockState) leavesNext(repeat *lockset.LoopRepeat, body map[*ssa.Ba
 		if !ok || body[b.Succs[0]] && body[b.Succs[1]] {
 			continue
 		}
-		if ds.endsAfterFirst(branch, repeat, body) || isState(branch.Cond, repeat, body) {
+		if ds.endsAfterFirst(branch, repeat, body) || isState(branch.Cond, repeat, body, make(map[ssa.Value]bool)) {
 			return true
 		}
 	}
@@ -114,8 +114,12 @@ func (ds *deadlockState) leavesNext(repeat *lockset.LoopRepeat, body map[*ssa.Ba
 
 // isState reports whether a condition examines a variable to which the end of the iteration gives a value that does not depend on
 // the iteration, a field that each such iteration sets, also through a method, or a local variable in memory that has more than
-// one value, because a closure can change it.
-func isState(cond ssa.Value, repeat *lockset.LoopRepeat, body map[*ssa.BasicBlock]bool) bool {
+// one value, because a closure can change it. seen has the parts of the condition that the search already examined: they are not such a state.
+func isState(cond ssa.Value, repeat *lockset.LoopRepeat, body map[*ssa.BasicBlock]bool, seen map[ssa.Value]bool) bool {
+	if seen[cond] {
+		return false
+	}
+	seen[cond] = true
 	switch x := cond.(type) {
 	case *ssa.Phi:
 		if x.Block() != repeat.Header {
@@ -135,9 +139,9 @@ func isState(cond ssa.Value, repeat *lockset.LoopRepeat, body map[*ssa.BasicBloc
 			}
 			return setsField(repeat, body, x.X)
 		}
-		return isState(x.X, repeat, body)
+		return isState(x.X, repeat, body, seen)
 	case *ssa.BinOp:
-		return isState(x.X, repeat, body) || isState(x.Y, repeat, body)
+		return isState(x.X, repeat, body, seen) || isState(x.Y, repeat, body, seen)
 	case *ssa.Call:
 		callee := x.Call.StaticCallee()
 		return callee != nil && engine.AnyInstr(callee, func(instr ssa.Instruction) bool {
@@ -150,12 +154,18 @@ func isState(cond ssa.Value, repeat *lockset.LoopRepeat, body map[*ssa.BasicBloc
 
 // isFixed reports whether v has the same value in each iteration of the loop with the blocks body.
 func isFixed(v ssa.Value, body map[*ssa.BasicBlock]bool) bool {
-	instr, ok := v.(ssa.Instruction)
-	if !ok || !body[instr.Block()] {
-		return true
+	seen := make(map[ssa.Value]bool)
+	var visit func(v ssa.Value) bool
+	visit = func(v ssa.Value) bool {
+		instr, ok := v.(ssa.Instruction)
+		if !ok || !body[instr.Block()] || seen[v] { // the first value that is not fixed ends the search
+			return true
+		}
+		seen[v] = true
+		sum, ok := v.(*ssa.BinOp)
+		return ok && visit(sum.X) && visit(sum.Y)
 	}
-	sum, ok := v.(*ssa.BinOp)
-	return ok && isFixed(sum.X, body) && isFixed(sum.Y, body)
+	return visit(v)
 }
 
 // setsField reports whether each iteration that ends as repeat does gives the same value to the package variable or the field

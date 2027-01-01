@@ -29,6 +29,7 @@ type releaseSearch struct {
 	// counts reports whether a release is possibly one of the lock.
 	counts func(*lockset.LockRelease) bool
 	seen   map[*ssa.Function]bool
+	lists  map[*ssa.Slice]bool // the lists of arguments that the search already examined
 	// isPrivate is true if other packages cannot get the lock, and if in this package only the function that takes the lock releases it. A
 	// function that gotcha does not know then never releases it for a caller.
 	isPrivate bool
@@ -48,7 +49,7 @@ func (r *runner) searchRelease(name string) *releaseSearch {
 		}
 		r.privateLocks[name] = isPrivate
 	}
-	return &releaseSearch{r: r, name: name, counts: counts, seen: make(map[*ssa.Function]bool), isPrivate: isPrivate}
+	return &releaseSearch{r: r, name: name, counts: counts, seen: make(map[*ssa.Function]bool), lists: make(map[*ssa.Slice]bool), isPrivate: isPrivate}
 }
 
 // releasesForCaller reports whether the function releases a lock that it did not take. Only the releases for which counts is true count.
@@ -117,6 +118,10 @@ func (s *releaseSearch) argumentMayRelease(v ssa.Value) bool {
 		_, isBasic := x.X.Type().Underlying().(*types.Basic)
 		return !s.isPrivate && !isBasic || isLockOrCond(x.X.Type()) || canRelease(x.X.Type()) || s.argumentMayRelease(x.X)
 	case *ssa.Slice:
+		if s.lists[x] {
+			return false
+		}
+		s.lists[x] = true
 		return slices.ContainsFunc(elementsOf(x), s.argumentMayRelease)
 	}
 	switch v.Type().Underlying().(type) {

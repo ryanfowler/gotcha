@@ -60,7 +60,7 @@ func f(s []int) ([]int, []int) {
 		t.Fatalf("unexpected return: %v", ret)
 	}
 
-	v2, ok := viewOf(ret.Results[0], 0)
+	v2, ok := viewOf(ret.Results[0])
 	if !ok {
 		t.Fatal("expected viewOf(s2) to succeed")
 	}
@@ -68,7 +68,7 @@ func f(s []int) ([]int, []int) {
 		t.Errorf("viewOf(s2) = {start:%d end:%d limit:%d}, want {start:2 end:0 limit:0}", v2.start, v2.end, v2.limit)
 	}
 
-	v3, ok := viewOf(ret.Results[1], 0)
+	v3, ok := viewOf(ret.Results[1])
 	if !ok {
 		t.Fatal("expected viewOf(s3) to succeed")
 	}
