@@ -53,6 +53,27 @@ func (s *S) Count(ks []int, first int) {
 		s.mu.Unlock()
 	}
 }`},
+		"condition of the second iteration": {report.RuleSelfDeadlock, `
+type S struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (s *S) Count(k int) {
+	for i := 0; ; i++ {
+		s.mu.Lock() // want "does not release the lock"
+		n := i
+		n += n // 30 times
+		if n == 7 {
+			return
+		}
+		if k == 0 {
+			continue
+		}
+		s.n++
+		s.mu.Unlock()
+	}
+}`},
 		"name of an entry": {report.RuleLostMapEntry, `
 type entry struct{ n int }
 

@@ -200,7 +200,12 @@ func (ds *deadlockState) endsAfterFirst(branch *ssa.If, repeat *lockset.LoopRepe
 	back := slices.Index(repeat.Header.Preds, repeat.Back)
 	entry := slices.IndexFunc(repeat.Header.Preds, func(b *ssa.BasicBlock) bool { return !body[b] })
 	overflows := false
-	var valueOf func(v ssa.Value, second bool) constant.Value // in the first iteration, or in the second one
+	type sumIn struct {
+		*ssa.BinOp
+		second bool // in the second iteration, and not in the first one
+	}
+	sums := make(map[sumIn]constant.Value) // the results that are known
+	var valueOf func(v ssa.Value, second bool) constant.Value
 	valueOf = func(v ssa.Value, second bool) constant.Value {
 		switch x := v.(type) {
 		case *ssa.Const:
@@ -231,12 +236,16 @@ func (ds *deadlockState) endsAfterFirst(branch *ssa.If, repeat *lockset.LoopRepe
 			if x.Op != token.ADD && x.Op != token.SUB {
 				return nil
 			}
-			a, b := valueOf(x.X, second), valueOf(x.Y, second)
-			if a != nil && b != nil {
-				sum := constant.BinaryOp(a, x.Op, b)
-				overflows = overflows || !fits(sum, x.Type())
+			sum, ok := sums[sumIn{x, second}]
+			if ok {
 				return sum
 			}
+			if a, b := valueOf(x.X, second), valueOf(x.Y, second); a != nil && b != nil {
+				sum = constant.BinaryOp(a, x.Op, b)
+				overflows = overflows || !fits(sum, x.Type())
+			}
+			sums[sumIn{x, second}] = sum
+			return sum
 		case *ssa.Call:
 			if n, ok := arrayLength(x); ok {
 				return constant.MakeInt64(n)

@@ -3586,6 +3586,22 @@ dependencies of 6 of them, before and after the change. `likely` stays, because 
 
 Known gap: a function of another package that closes the writer still gives a wrong `likely` finding.
 
+## More searches whose time doubles
+
+`needsContent` of `drained-reader` did not remember the values that it examined, so 27 lines such as `s = s + s` needed a long time. All the functions in
+`internal/leaks` and `internal/locks` that call themselves were then read, and the tests of both packages also ran with such lines after each
+assignment. Five more searches had the same problem, and a small program shows it for each of them:
+
+- `partsOf` and `isOwn` of `lost-deferred-error`, for `err = errors.Join(err, err)` and `f = either(f, f)`.
+- `isFile` of `unchecked-download`, for `w = io.MultiWriter(w, w)`.
+- `DecidedStep` in `internal/leaks/inspect`, for the sums in a condition.
+- `endsAfterFirst` in `internal/locks`, for the sums in the condition of a loop.
+
+`IsNotEmpty` in `internal/engine` had it too, for a text that the code compares with a constant. All of them now remember their results. The
+other searches have a small limit, or remember their values.
+
+Known gap: `canSucceed` in `internal/outcome` still doubles for `err = errors.Join(err, err)`.
+
 ## A body that the code replaced
 
 `use-after-cancel` gave a proven finding for correct code: the function read the response, called `cancel()`, stored `io.NopCloser(bytes.NewReader(data))` in

@@ -122,9 +122,15 @@ func (r streamRead) needsData() bool {
 // needsContent reports whether the code surely needs the text or the bytes in v: it returns or stores them, or gives them to a function. It is
 // false if the code only asks if there is data, as in len(v) == 0 or string(v) == "". v can be nil.
 func needsContent(v ssa.Value) bool {
-	if v == nil {
+	return v != nil && needsContentSeen(v, make(map[ssa.Value]bool))
+}
+
+// needsContentSeen is needsContent. seen has the values that the search already followed.
+func needsContentSeen(v ssa.Value, seen map[ssa.Value]bool) bool {
+	if seen[v] {
 		return false
 	}
+	seen[v] = true
 	return slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
 		switch x := ref.(type) {
 		case *ssa.Return, *ssa.Send, *ssa.MapUpdate:
@@ -133,9 +139,9 @@ func needsContent(v ssa.Value) bool {
 			_, isLocal := x.Addr.(*ssa.Alloc)
 			return !isLocal
 		case *ssa.Convert, *ssa.ChangeType, *ssa.MakeInterface, *ssa.Slice:
-			return needsContent(ref.(ssa.Value))
+			return needsContentSeen(ref.(ssa.Value), seen)
 		case *ssa.BinOp:
-			return x.Op == token.ADD && needsContent(x)
+			return x.Op == token.ADD && needsContentSeen(x, seen)
 		case ssa.CallInstruction:
 			if builtin, ok := x.Common().Value.(*ssa.Builtin); ok {
 				return builtin.Name() == "append" || builtin.Name() == "copy"
@@ -148,7 +154,7 @@ func needsContent(v ssa.Value) bool {
 			case inspect.IsBasic(kind, types.IsBoolean|types.IsInteger): // bytes.Equal, or strings.Index
 				return false
 			case types.Identical(kind, v.Type()): // strings.TrimSpace
-				return x.Value() == nil || needsContent(x.Value())
+				return x.Value() == nil || needsContentSeen(x.Value(), seen)
 			}
 			return true
 		}
