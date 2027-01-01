@@ -7,10 +7,11 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"go/build"
 	"go/token"
 	"go/types"
 	"io"
-	"iter"
 	"maps"
 	"os"
 	"os/exec"
@@ -244,8 +245,10 @@ func openCache(dir string, s *suite.Suite, tags string, loadStart time.Time) *di
 	}
 	resultSchema := schemaFingerprint(reflect.TypeFor[pkgResult]())
 	factSchema := factSchemaFingerprint(s)
+	// An analyzer also uses build.Default. It has the variables of the environment, but not the settings of go env -w.
+	target := fmt.Sprint(build.Default.GOOS, " ", build.Default.GOARCH, " ", build.Default.CgoEnabled, " ", build.Default.ToolTags)
 	hash := func(kind, schema string, key []string) string {
-		return hashParts(slices.Concat([]string{kind, schema, program, string(goEnv), tags}, key))
+		return hashParts(slices.Concat([]string{kind, schema, program, string(goEnv), target, tags}, key))
 	}
 	return &diskCache{
 		dir:            dir,
@@ -402,7 +405,7 @@ func (c *diskCache) hashFiles(nodes []*pkgNode, workers int) {
 	var bufPool = sync.Pool{New: func() any { b := make([]byte, 32*1024); return &b }}
 	eachParallel(len(paths), workers, func(i int) {
 		bp := bufPool.Get().(*[]byte)
-		files[i] = c.hashFile(paths[i], isSource[paths[i]], *bp)
+		files[i] = c.hashFile(paths[i], isSource[paths[i]] || isAssembly(paths[i]), *bp)
 		bufPool.Put(bp)
 	})
 	for i, path := range paths {
@@ -425,22 +428,6 @@ func (c *diskCache) fileSize(path string) int64 {
 	return info.Size()
 }
 
-// sourceFiles gives each Go file of pkg one time.
-func sourceFiles(pkg *packages.Package) iter.Seq[string] {
-	return func(yield func(string) bool) {
-		for _, f := range pkg.GoFiles {
-			if !yield(f) {
-				return
-			}
-		}
-		for _, f := range pkg.CompiledGoFiles {
-			if !slices.Contains(pkg.GoFiles, f) && !yield(f) {
-				return
-			}
-		}
-	}
-}
-
 // rootKey returns the key for the results of a root package. Unlike the key of
 // its facts, it depends on the settings that change only the findings.
 func (c *diskCache) rootKey(factKey string) string {
@@ -448,9 +435,9 @@ func (c *diskCache) rootKey(factKey string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// factKey returns the key for the facts of pkg. It depends on the source files of
-// pkg and of all its dependencies. It is "" if one of these packages has errors,
-// or files that are not readable.
+// factKey returns the key for the facts of pkg. It depends on all that setFiles
+// gives to an analyzer, for pkg and for all its dependencies. It is "" if one of
+// these packages has errors, or files that are not readable.
 func (c *diskCache) factKey(pkg *packages.Package) string {
 	if key, ok := c.factHashes[pkg]; ok {
 		return key
@@ -479,6 +466,9 @@ func (c *diskCache) factKey(pkg *packages.Package) string {
 		}
 		writeStr(f)
 		writeStr(sum)
+	}
+	for _, f := range slices.Sorted(slices.Values(pkg.IgnoredFiles)) {
+		writeStr("ignored " + f)
 	}
 	for _, impPath := range slices.Sorted(maps.Keys(pkg.Imports)) {
 		imp := pkg.Imports[impPath]
@@ -510,9 +500,9 @@ func (c *diskCache) isCurrent(path, hash string) bool {
 }
 
 // verifyUnparsed is isCurrent for the source files of pkg that the run does not
-// parse. These are the files from which cgo makes other files.
+// parse. These are the assembly files, and the files from which cgo makes other files.
 func (c *diskCache) verifyUnparsed(pkg *packages.Package) bool {
-	for _, path := range pkg.GoFiles {
+	for path := range sourceFiles(pkg) {
 		if slices.Contains(pkg.CompiledGoFiles, path) {
 			continue
 		}

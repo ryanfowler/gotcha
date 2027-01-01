@@ -2,13 +2,22 @@ package driver
 
 import (
 	"crypto/sha256"
+	"fmt"
+	"go/build"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/packages"
+
+	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 func TestCachePrune(t *testing.T) {
@@ -264,5 +273,158 @@ func TestBinaryHashCache(t *testing.T) {
 	writeFile(t, filepath.Join(cacheDir, binHashFile), "{bad json")
 	if got := binaryHashOf(bin, cacheDir, build2, now); got != sum2 {
 		t.Fatalf("after corrupt cache got %q, want %q", got, sum2)
+	}
+}
+
+// A change of a file that the build ignores, or of an assembly file, can change the findings. So a run after the change must not use the old
+// results, also if the file is in a dependency. A run without a change must use the cache.
+func TestCacheKeyOfOtherFiles(t *testing.T) {
+	const (
+		guard = `package %s
+
+import (
+	"errors"
+	"sync"
+)
+
+type Store struct{ mu sync.Mutex }
+
+func (s *Store) Open() error {
+	s.mu.Lock()
+	if err := %sCheck(); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	return nil
+}
+`
+		check = "\nfunc Check() error { return errors.New(\"unsupported\") }\n"
+	)
+	// A step writes a file, or removes it if the text is empty. want is the number of findings after it.
+	type step struct {
+		file, text string
+		want       int
+	}
+	local := fmt.Sprintf(guard, "app", "") + check
+	imported := strings.Replace(fmt.Sprintf(guard, "app", "dep."), "\t\"errors\"\n\t\"sync\"\n", "\t\"sync\"\n\n\t\"example.com/m/dep\"\n", 1)
+	dead := "package app\n\nimport \"sync\"\n\nvar (\n\tmu    sync.Mutex\n\tlevel int\n)\n\n" +
+		"func Open() {\n\tif level == 3 {\n\t\tmu.Lock()\n\t\tmu.Lock()\n\t}\n}\n"
+	assembly := "app/set_" + runtime.GOARCH + ".s"
+	s, cache := testSuite(t, report.RuleMissingUnlock, report.RuleSelfDeadlock), t.TempDir()
+	for name, tc := range map[string]struct {
+		files map[string]string
+		steps []step
+	}{
+		"ignored": {map[string]string{"app/a.go": local}, []step{
+			{"app/a.go", local, 0},
+			{"app/other_plan9.go", "package app\n", 1},
+			{"app/other_plan9.go", "", 0},
+			{"app/tagged.go", "//go:build special\n\npackage app\n", 1},
+		}},
+		"ignored in dependency": {map[string]string{
+			"app/a.go": imported, "dep/a.go": "package dep\n\nimport \"errors\"\n" + check,
+		}, []step{
+			{"app/a.go", imported, 0},
+			{"dep/other_plan9.go", "package dep\n", 1},
+			{"dep/other_plan9.go", "", 0},
+		}},
+		"assembly": {map[string]string{"app/a.go": dead}, []step{
+			{"app/a.go", dead, 0},
+			{assembly, "// no name\n", 0},
+			{assembly, "// MOVQ $3, ·level(SB)\n", 1},
+			{assembly, "", 0},
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			testModule(t, tc.files)
+			results := func() int {
+				files, err := filepath.Glob(filepath.Join(cache, "*", "*.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return len(files)
+			}
+			seen := make(map[string]bool) // the states of the files with a stored result
+			files := maps.Clone(tc.files)
+			for _, step := range tc.steps {
+				if step.text == "" {
+					if err := os.Remove(step.file); err != nil {
+						t.Fatal(err)
+					}
+					delete(files, step.file)
+				} else {
+					writeFile(t, step.file, step.text)
+					files[step.file] = step.text
+				}
+				isNew := !seen[fmt.Sprint(files)]
+				seen[fmt.Sprint(files)] = true
+				for i := range 2 {
+					before := results()
+					rep, broken, err := Run(t.Context(), s, []string{"./app"}, Options{Jobs: 2, CacheDir: cache})
+					if err != nil || broken != nil {
+						t.Fatalf("%+v: err = %v, broken = %v", step, err, broken)
+					}
+					if got := len(rep.Findings); got != step.want {
+						t.Errorf("%+v, run %d: %d findings, want %d", step, i, got, step.want)
+					}
+					if stored := results() > before; stored != (isNew && i == 0) {
+						t.Errorf("%+v, run %d: stored a new result: %v", step, i, stored)
+					}
+				}
+			}
+		})
+	}
+}
+
+// An analyzer can read only files whose content is in the key.
+func TestSetFiles(t *testing.T) {
+	dir := t.TempDir()
+	file := func(name string) string {
+		path := filepath.Join(dir, name)
+		writeFile(t, path, name)
+		return path
+	}
+	pkg := &packages.Package{
+		ID: "p", GoFiles: []string{file("a.go")}, CompiledGoFiles: []string{file("a.go"), file("made.go")},
+		OtherFiles: []string{file("a.h"), file("a.s")}, IgnoredFiles: []string{file("a_plan9.go"), file("a_plan9.s")},
+	}
+	pass := new(analysis.Pass)
+	setFiles(pass, pkg)
+	if want := []string{file("a.s")}; !slices.Equal(pass.OtherFiles, want) {
+		t.Errorf("OtherFiles = %q, want %q", pass.OtherFiles, want)
+	}
+	if !slices.Equal(pass.IgnoredFiles, pkg.IgnoredFiles) {
+		t.Errorf("IgnoredFiles = %q, want %q", pass.IgnoredFiles, pkg.IgnoredFiles)
+	}
+	for name, want := range map[string]bool{
+		"a.go": true, "made.go": true, "a.s": true, "a.h": false, "a_plan9.go": false, "a_plan9.s": false,
+	} {
+		if text, err := pass.ReadFile(file(name)); (err == nil) != want || want && string(text) != name {
+			t.Errorf("%s: text = %q, err = %v", name, text, err)
+		}
+	}
+
+	// The run must see an edit of the assembly file after the keys.
+	c := &diskCache{loadStart: time.Now().Add(time.Hour)}
+	c.hashFiles([]*pkgNode{{pkg: pkg}}, 1)
+	if !c.verifyUnparsed(pkg) {
+		t.Error("no file changed, but verifyUnparsed reports a change")
+	}
+	writeFile(t, filepath.Join(dir, "a.s"), "new text")
+	if c.verifyUnparsed(pkg) {
+		t.Error("verifyUnparsed does not see the change of an assembly file")
+	}
+}
+
+// The variables GOOS and GOARCH change build.Default, but go env -w does not. In both cases, go env shows the same values.
+func TestCacheKeyOfBuildDefault(t *testing.T) {
+	s := testSuite(t, report.RuleAtomicAlign32)
+	before := openCache(t.TempDir(), s, "", time.Now())
+	old := build.Default.GOARCH
+	defer func() { build.Default.GOARCH = old }()
+	build.Default.GOARCH = "riscv64"
+	after := openCache(t.TempDir(), s, "", time.Now())
+	if before.configHash == after.configHash || before.factConfigHash == after.factConfigHash {
+		t.Error("the keys do not depend on build.Default")
 	}
 }

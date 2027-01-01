@@ -3664,6 +3664,19 @@ Rejected: a larger version found a value of the index that misaligns the address
 32-bit type check to find the calls that never run. It kept more exact proofs and removed more findings, but it needed about 860 more lines. No finding
 of a real project changed.
 
+## Files that were not in the key of the cache
+
+The key of the cache had only the Go files of the build. But the analysis also uses the names of the files that the build ignores, and the content of the
+assembly files. So gotcha showed old findings after a user added `other_windows.go` or edited a `.s` file. The key now has both. The file
+`internal/driver/files.go` decides which files an analyzer gets, and the key uses the same lists. `ReadFile` of a pass refuses each other file.
+
+An examination of all inputs of the analyzers found two more gaps, both in `atomic-align-32`:
+
+- The rule uses `build.Default`, which has the variables `GOOS` and `GOARCH` but not the settings of `go env -w`. The key had only the result of
+  `go env`, which is the same for both. It now also has the values of `build.Default`.
+- The rule read the build constraint from the file that a comment `//line` names. This file is possibly not in the build. The rule now reads the
+  file of the build. Only for the output of cgo does it read the file of the comment, and only if this is a source file of the package.
+
 ## Peak memory on three large projects
 
 In a scan of 408 projects with a 4 GB limit (`--cache=false`, `GOMAXPROCS=3`), gotcha stopped on three projects: `pingcap/tiflow`,
