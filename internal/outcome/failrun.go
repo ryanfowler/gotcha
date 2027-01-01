@@ -1012,13 +1012,13 @@ func (s *runs) neverNil() bool {
 		},
 	})
 	k.run("")
-	return returns && len(k.ends) == 0 && !k.limited && (s.fn.Recover == nil || !slices.Contains(s.fn.Blocks, s.fn.Recover) || !s.recovers())
+	return returns && len(k.ends) == 0 && !k.limited && (s.fn.Recover == nil || !slices.Contains(s.fn.Blocks, s.fn.Recover) || !Recovers(s.fn))
 }
 
-// recovers reports whether a deferred call of the function can recover from a panic. The function can then give nil. Only the deferred
+// Recovers reports whether a deferred call of fn can recover from a panic. The function can then give nil. Only the deferred
 // function itself can recover, and not a function that it calls. A function whose code is not known possibly does.
-func (s *runs) recovers() bool {
-	return engine.AnyInstr(s.fn, func(instr ssa.Instruction) bool {
+func Recovers(fn *ssa.Function) bool {
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		deferred, ok := instr.(*ssa.Defer)
 		if !ok {
 			return false

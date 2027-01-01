@@ -792,8 +792,6 @@ var falseFindings = []falseFinding{
 	{"requestlock", "package", report.RuleGoroutineRace, report.ConfidenceProven},
 	{"requestread", "package", report.RuleGoroutineRace, report.ConfidenceProven},
 	{"requestread", "package", report.RuleGoroutineRace, report.ConfidenceProven},
-	// The new function gives the pipe of a command, and only the command closes the pipe.
-	{"earlywait", "package", report.RuleResourceLeak, report.ConfidenceLikely},
 	// These repairs are too indirect for the analysis, and the findings are only likely.
 	{"locknew", "unchanged negated captured inner extracted copied helper", report.RuleSelfDeadlock, report.ConfidenceLikely},
 	{"lockagainembedded", "unchanged negated inner extracted copied package", report.RuleSelfDeadlock, report.ConfidenceLikely},

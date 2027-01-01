@@ -82,7 +82,67 @@ func StartOrWait(c *exec.Cmd) {
 
 func Look(c *exec.Cmd) { println(c.Path) }
 
+func Start(c *exec.Cmd) error { return c.Start() }
+
+// StartTwice always gives the error of the second call, and the pipe is then open.
+func StartTwice(c *exec.Cmd) error {
+	if err := c.Start(); err != nil {
+		return err
+	}
+	return c.Start()
+}
+
+func StartAsync(c *exec.Cmd) { go c.Start() }
+
 func WaitFunc(c *exec.Cmd) func() error { return c.Wait }
+
+// StartMaybe removes the error that tells that the command did not start.
+func StartMaybe(c *exec.Cmd, start bool) (err error) {
+	defer func() { err = nil }()
+	if !start {
+		return errors.New("skipped")
+	}
+	return c.Start()
+}
+
+// StartNewError makes an error after the start.
+func StartNewError(c *exec.Cmd) (err error) {
+	defer func() { err = errors.Join(err, c.Process.Release()) }()
+	return c.Start()
+}
+
+// StartRecovers gives no error after a panic.
+func StartRecovers(c *exec.Cmd, prepare func()) error {
+	defer func() { recover() }()
+	prepare()
+	return c.Start()
+}
+
+func WaitRecovers(c *exec.Cmd, prepare func()) {
+	defer func() { recover() }()
+	prepare()
+	c.Wait()
+}
+
+func WaitDeferred(c *exec.Cmd, read func()) {
+	defer c.Wait()
+	read()
+}
+
+// StartTwoErrors gives the error of the start as its last result.
+func StartTwoErrors(c *exec.Cmd, start bool) (other, err error) {
+	if !start {
+		return nil, errors.New("skipped")
+	}
+	return nil, c.Start()
+}
+
+func RunThenStart(a, b *exec.Cmd) error {
+	if err := b.Start(); err != nil {
+		return err
+	}
+	return a.Run()
+}
 
 func Keep(f func() error) {}
 `,
@@ -509,6 +569,326 @@ func BadIgnoredError(cmd *exec.Cmd) error {
 	run.StartChecked(cmd)
 	out.Read(nil)
 	return cmd.Wait()
+}
+
+func BadSecondStart(cmd *exec.Cmd) error {
+	out, err := run.Begin(cmd) // want "the reader from Begin is not closed"
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadSecondStartHelper(cmd *exec.Cmd) error {
+	out, err := run.Begin(cmd) // want "the reader from Begin is not closed"
+	if err != nil {
+		return err
+	}
+	if err := run.Start(cmd); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadSecondRun(cmd *exec.Cmd) error {
+	out, err := run.Begin(cmd) // want "the reader from Begin is not closed"
+	if err != nil {
+		return err
+	}
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadRunHelperAfterStart(cmd *exec.Cmd) error {
+	out, err := run.Begin(cmd) // want "the reader from Begin is not closed"
+	if err != nil {
+		return err
+	}
+	if err := run.StartThenWait(cmd); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadStartTwice(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd) // want "the reader from Output is not closed"
+	if err != nil {
+		return err
+	}
+	if err := run.StartTwice(cmd); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func GoodSecondStart(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd)
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		cmd.Wait()
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+// The first error tells that the pipe is closed, also after the second call.
+func GoodFirstError(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd)
+	if err != nil {
+		return err
+	}
+	first := cmd.Start()
+	cmd.Start()
+	if first != nil {
+		return first
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func GoodGoRun(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd)
+	if err != nil {
+		return err
+	}
+	go cmd.Run()
+	out.Read(nil)
+	return nil
+}
+
+func BadGoStart(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd) // want "the reader from Output is not closed"
+	if err != nil {
+		return err
+	}
+	go cmd.Start()
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadGoStartLiteral(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd) // want "the reader from Output is not closed"
+	if err != nil {
+		return err
+	}
+	go func() { cmd.Start() }()
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadGoStartHelper(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd) // want "the reader from Output is not closed"
+	if err != nil {
+		return err
+	}
+	run.StartAsync(cmd)
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadWaitGroupStart(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd) // want "the reader from Output is not closed"
+	if err != nil {
+		return err
+	}
+	new(sync.WaitGroup).Go(func() { cmd.Start() })
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadGoStartDeferred(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd) // want "the reader from Output is not closed"
+	if err != nil {
+		return err
+	}
+	defer cmd.Wait()
+	go cmd.Start()
+	out.Read(nil)
+	return nil
+}
+
+// Only one of the returns gives the function that waits.
+func BadReturnedIf(cmd *exec.Cmd, give bool) (func() error, error) {
+	out, err := run.Begin(cmd) // want "the reader from Begin is not closed"
+	if err != nil {
+		return nil, err
+	}
+	out.Read(nil)
+	if give {
+		return cmd.Wait, nil
+	}
+	return nil, nil
+}
+
+func BadRemovedError(cmd *exec.Cmd, start bool) error {
+	out, err := run.Output(cmd) // want "the reader from Output is not closed"
+	if err != nil {
+		return err
+	}
+	if err := run.StartMaybe(cmd, start); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadNewError(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd) // want "the reader from Output is not closed"
+	if err != nil {
+		return err
+	}
+	if err := run.StartNewError(cmd); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadStartRecovers(cmd *exec.Cmd, f func()) error {
+	out, err := run.Output(cmd) // want "the reader from Output is not closed"
+	if err != nil {
+		return err
+	}
+	if err := run.StartRecovers(cmd, f); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadFirstOfTwoErrors(cmd *exec.Cmd, start bool) error {
+	out, err := run.Output(cmd) // want "the reader from Output is not closed"
+	if err != nil {
+		return err
+	}
+	if other, _ := run.StartTwoErrors(cmd, start); other != nil {
+		return other
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadLastOfTwoErrors(cmd *exec.Cmd, start bool) error {
+	out, err := run.Output(cmd) // want "the reader from Output is not closed"
+	if err != nil {
+		return err
+	}
+	if _, err := run.StartTwoErrors(cmd, start); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func GoodLastOfTwoErrors(cmd *exec.Cmd, start bool) error {
+	out, err := run.Output(cmd)
+	if err != nil {
+		return err
+	}
+	if _, err := run.StartTwoErrors(cmd, start); err != nil {
+		out.Close()
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadWaitRecovers(cmd *exec.Cmd, f func()) error {
+	out, err := run.Begin(cmd) // want "the reader from Begin is not closed"
+	if err != nil {
+		return err
+	}
+	out.Read(nil)
+	run.WaitRecovers(cmd, f)
+	return nil
+}
+
+func GoodWaitDeferred(cmd *exec.Cmd, f func()) error {
+	out, err := run.Begin(cmd)
+	if err != nil {
+		return err
+	}
+	out.Read(nil)
+	run.WaitDeferred(cmd, f)
+	return nil
+}
+
+// RunThenStart has two names for one command.
+func BadSameTwice(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd) // want "the reader from Output is not closed"
+	if err != nil {
+		return err
+	}
+	err = run.RunThenStart(cmd, cmd)
+	out.Read(nil)
+	return err
+}
+
+func GoodCleanupFirst(t *testing.T, cmd *exec.Cmd) {
+	t.Cleanup(func() { cmd.Wait() })
+	out, err := run.Begin(cmd)
+	if err != nil {
+		return
+	}
+	out.Read(nil)
+}
+
+func BadCleanupFirst(t *testing.T, cmd *exec.Cmd, start bool) {
+	t.Cleanup(func() { cmd.Wait() })
+	out, err := run.BeginIf(cmd, start) // want "the reader from BeginIf is not closed"
+	if err != nil {
+		return
+	}
+	out.Read(nil)
+}
+
+func GoodLoop(names []string) error {
+	for _, name := range names {
+		cmd := exec.Command(name)
+		out, err := run.Output(cmd)
+		if err != nil {
+			return err
+		}
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		out.Read(nil)
+		if err := cmd.Wait(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// The wait in the last iteration is for a different command.
+func BadLoop(next func() string) error {
+	for {
+		cmd := exec.Command(next())
+		out, err := run.Begin(cmd) // want "the reader from Begin is not closed"
+		if err != nil {
+			continue
+		}
+		if n, _ := out.Read(nil); n == 0 {
+			continue
+		}
+		return cmd.Wait()
+	}
 }
 
 // Run of a command that runs gives only an error.
