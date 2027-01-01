@@ -3493,3 +3493,26 @@ mutex again, as in `*s = Store{mu: s.mu}`. The search starts only when there is 
 - Accepted limit: after the release, one branch calls `Unlock`, the other one calls `Lock`, and then the code calls `Lock` again. Before, the finding was
   at the `Lock` of the branch, which does not wait. The lock state joins the two branches, so the last `Lock`, which can wait forever, has no finding.
 - An old limit stays: if the package gives a new pointer to the field of a lock somewhere, `self-deadlock` does not examine this lock.
+
+## Errors in the rules for the texts of a request
+
+A scan found five errors, and each now has a test.
+
+- A crash. `token-for-wrong-host` asked for the name of a function in a variable. A search of all packages found two more crashes of this kind, for a
+  number or a result of a function literal: `request-sized-memory`, and `nil-result-use`, which runs by default. The value of a method, as in
+  `find := s.Find`, also stopped `nil-result-use`.
+- False findings. `request-in-sql` and `request-in-url` did not see that a method replaces a field of a field, or that a second function stores the
+  value. They now search a run of the method in which the text of the client stays. Without such a run, the field counts as replaced. A store on one
+  branch, and a default for an empty text, hide no finding of a field of a field.
+- Missed findings. In `request-token-in-log`, each comparison with a constant text counted as a check of the token, such as
+  `r.URL.Path == "/health"`. The text must now depend on the login in the request.
+- Missed flows. The rules now follow a text through `strings.CutPrefix` and `strings.CutSuffix`. The second result limits the host as `HasPrefix` does.
+- Time. Five searches needed a time that doubles with each line such as `s = append(s, s...)`. They now keep their results.
+
+Accepted limits:
+
+- A direct store to a field of the struct still hides the finding if it is on only one branch.
+- The search does not follow a pointer in the struct, as in `r.Filter.Sort = "id"` with a field `Filter *Filter`, and not a struct that a function
+  returns as a pointer. The finding stays there.
+- A condition of the type bool, such as `if debug { return }`, still counts as a check of the token.
+- The `term` function of package outcome needs a time that doubles with each line `s += s`. It is not a part of this change.
