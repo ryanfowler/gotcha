@@ -1,0 +1,12 @@
+ok  	github.com/ryanfowler/gotcha/internal/leaks	29.378s
+ok  	github.com/ryanfowler/gotcha/internal/leaks/errcheck	14.578s
+ok  	github.com/ryanfowler/gotcha/internal/leaks/httpserver	0.020s
+ok  	github.com/ryanfowler/gotcha/internal/leaks/inspect	6.390s
+ok  	github.com/ryanfowler/gotcha/internal/leaks/misuse	0.010s
+ok  	github.com/ryanfowler/gotcha/internal/leaks/resource	0.010s
+ok  	github.com/ryanfowler/gotcha/internal/leaks/security	0.043s
+ok  	github.com/ryanfowler/gotcha/internal/leaks/textflow	0.041s
+ok  	github.com/ryanfowler/gotcha/internal/engine	126.782s
+ok  	github.com/ryanfowler/gotcha/internal/locks	23.752s
+ok  	github.com/ryanfowler/gotcha/internal/suite	0.227s
+ok  	github.com/ryanfowler/gotcha/internal/report	13.932s

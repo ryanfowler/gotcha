@@ -60,7 +60,7 @@ var AccessAnalyzer = &analysis.Analyzer{
 	ResultType: reflect.TypeFor[*Accesses](),
 	Run: func(pass *analysis.Pass) (any, error) {
 		res := newPkgAnalysis(pass, modeAccesses).run()
-		out := &Accesses{CallLocks: res.CallLocks}
+		out := &Accesses{CallLocks: res.CallLocks, ForeignSummaries: res.ForeignSummaries}
 		for _, fi := range res.Funcs {
 			out.Funcs = append(out.Funcs, &fi.FuncAccesses)
 		}
@@ -108,6 +108,8 @@ type Accesses struct {
 	// those of fields that the package declares: all writes, and the reads and
 	// atomic operations that a fact can describe.
 	Funcs []*FuncAccesses
+	// ForeignSummaries is as in Result.
+	ForeignSummaries map[*types.Func]*facts.LockSummary
 }
 
 // Result is the lock-set view of one package.

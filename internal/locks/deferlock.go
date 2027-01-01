@@ -75,7 +75,9 @@ func (ds *deadlockState) heldAtReturn(fi *lockset.FuncInfo, acq *lockset.LockAcq
 		if ds.hasInterveningPossibleUnlock(fi, acq, ret.Ret) {
 			return false
 		}
-		held = held || ret.HeldState().StrictLocal(acq.Key)
+		if !held && ret.HeldState().StrictLocal(acq.Key) {
+			_, held = ds.heldUntil(fi.Fn, acq.Key, ret.Ret, false)
+		}
 	}
 	return held
 }

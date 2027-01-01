@@ -166,7 +166,11 @@ func (c *checker) checkGoroutines(s *summary) {
 				f.Assume("A server gives its requests directly to http.DefaultServeMux.")
 			}
 			if _, possibly := orderedByLock(&x, &y); possibly {
-				f.Assume(fmt.Sprintf("%s holds no lock that orders the two accesses.", cmp.Or(x.under, y.under).Name()))
+				if under := cmp.Or(x.under, y.under); under != nil {
+					f.Assume(fmt.Sprintf("%s holds no lock that orders the two accesses.", under.Name()))
+				} else {
+					f.Assume("No function of a different package holds a lock that orders the two accesses.")
+				}
 			}
 			turn := x.claimed.Excludes(y.claimed)
 			switch {

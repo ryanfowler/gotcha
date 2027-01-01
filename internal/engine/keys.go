@@ -73,6 +73,32 @@ func (k LockKey) String() string {
 	return root + "." + k.FieldPath
 }
 
+// LocationPath returns the path of a Location that leads from a variable of type t to the field path of k. A LockKey does not show the loads
+// of pointers, but a Location does.
+func (k LockKey) LocationPath(t types.Type) (path string, ok bool) {
+	follow := func() {
+		switch u := t.Underlying().(type) {
+		case *types.Pointer:
+			path, t = path+"*", u.Elem()
+		case *types.Interface:
+			path += "*"
+		}
+	}
+	follow()
+	if k.FieldPath == "" {
+		return path, true
+	}
+	for name := range strings.SplitSeq(k.FieldPath, ".") {
+		field := FieldNamed(t, name)
+		if field == nil {
+			return "", false
+		}
+		path, t = path+"."+name, field.Type()
+		follow()
+	}
+	return path, true
+}
+
 // SameRoot reports whether k and o start at the same parameter or global.
 func (k LockKey) SameRoot(o LockKey) bool {
 	if k.isGlobal() && o.isGlobal() {
