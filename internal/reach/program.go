@@ -396,11 +396,13 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 	}
 	// Promote cross-package static async calls whose target waits in a loop
 	// (recorded in another package's Summary.Loops) into goroutine entries.
-	loopFrames := make(map[string][][]root)
+	// A package already has the entries for the goroutines of its own functions. Their doubts can be those of more than one call.
+	type start struct{ in, fn, sides string }
+	own, promoted := make(map[start][]entry), make(map[start][]entry)
 	for _, e := range p.entries {
 		if e.Loop {
-			k := e.In + "\x00" + e.Func
-			loopFrames[k] = append(loopFrames[k], e.Frame)
+			k := start{e.In, e.Func, e.Sides}
+			own[k] = append(own[k], e)
 		}
 	}
 	for _, caller := range sorted(p.calls) {
@@ -408,12 +410,16 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 			if !c.Async || c.Dead || c.Iface != "" || c.Callee == "" || !p.loops[c.Callee] {
 				continue
 			}
-			k := c.Caller + "\x00" + c.Callee
-			if slices.ContainsFunc(loopFrames[k], func(f []root) bool { return slices.Equal(f, c.Frame) }) {
+			e := c.entry(c.Callee, c.Frame)
+			e.Loop = true
+			same := func(o entry) bool { return slices.Equal(o.Frame, e.Frame) && o.Tests.Equal(e.Tests) }
+			k := start{e.In, e.Func, e.Sides}
+			if slices.ContainsFunc(own[k], same) ||
+				slices.ContainsFunc(promoted[k], func(o entry) bool { return same(o) && o.Doubt == e.Doubt && o.Open == e.Open }) {
 				continue
 			}
-			loopFrames[k] = append(loopFrames[k], c.Frame)
-			p.entries = append(p.entries, entry{Func: c.Callee, Frame: c.Frame, In: c.Caller, Loop: true, Doubt: c.Doubt, Open: c.Open})
+			promoted[k] = append(promoted[k], e)
+			p.entries = append(p.entries, e)
 		}
 	}
 	for _, e := range p.entries {
