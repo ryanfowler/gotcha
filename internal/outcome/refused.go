@@ -54,48 +54,54 @@ var nameParams = map[string]int{
 	"os.WriteFile":        0,
 }
 
-// needsRefused reports whether the condition has the result holds only if a call succeeds that refuses an argument in a run of the chain c.
-func (r *Results) needsRefused(c chain, cond ssa.Value, holds bool) bool {
+// permitsCall tells if the condition can have the result holds in a run of the chain c. The answer is Possible if this does not need the success
+// of a call whose arguments the chain shows.
+func (r *Results) permitsCall(c chain, cond ssa.Value, holds bool) Possibility {
 	cond, holds = engine.PeelNot(cond, holds)
 	test, ok := errorTestOf(cond)
 	if !ok || !test.isNil || holds != (test.op == token.EQL) {
-		return false
+		return Possible
 	}
-	call := callOf(engine.LastValue(test.err))
-	return call != nil && r.refuses(c, call, 0)
+	if call := callOf(engine.LastValue(test.err)); call != nil {
+		return r.acceptsArguments(c, call, 0)
+	}
+	return Possible
 }
 
-// refuses reports whether the call gives an error, or panics, in each run of the chain c. depth is the number of functions around the call
-// into which this search went.
-func (r *Results) refuses(c chain, call ssa.CallInstruction, depth int) bool {
+// acceptsArguments tells if the call can succeed with its arguments in a run of the chain c. It is Impossible if the call gives an error, or
+// panics, in each such run. depth is the number of functions around the call into which this search went.
+func (r *Results) acceptsArguments(c chain, call ssa.CallInstruction, depth int) Possibility {
 	common := call.Common()
 	unusable := func(v ssa.Value) bool {
 		from := c.sourceOf(v, call)
 		return from.isClosed || engine.IsNilConst(from.v) && isFileOrConn(from.v.Type())
 	}
 	if !givesError(common.Signature()) {
-		return false
+		return Possible
 	}
 	if common.IsInvoke() {
-		return unusable(common.Value)
+		if unusable(common.Value) {
+			return Impossible
+		}
+		return Possible
 	}
 	fn := common.StaticCallee()
 	if fn == nil {
-		return false
+		return Possible
 	}
 	if !fromStandard(fn) {
-		return len(fn.Blocks) > 0 && depth < maxExactDepth && r.refusesInside(c, call, fn, depth+1)
+		if len(fn.Blocks) == 0 || depth >= maxExactDepth {
+			return Possible
+		}
+		return r.acceptsInside(c, call, fn, depth+1)
 	}
 	sourceOf := func(v ssa.Value) ssa.Value { return c.sourceOf(v, call).v }
 	args := make([]ssa.Value, len(common.Args))
 	for i, arg := range common.Args {
 		args[i] = sourceOf(arg)
 	}
-	if !acceptsText(fn, args, sourceOf) {
-		return true
-	}
 	if always := r.failures.alwaysOf(fn); always != nil && slices.ContainsFunc(always.Nils, func(i int) bool { return i < len(args) && engine.IsNilConst(args[i]) }) {
-		return true
+		return Impossible
 	}
 	users := common.Args
 	if named := fn.Object(); named == nil || !slices.Contains([]string{"fmt", "io", "io/ioutil"}, named.Pkg().Path()) {
@@ -103,33 +109,47 @@ func (r *Results) refuses(c chain, call ssa.CallInstruction, depth int) bool {
 			users = common.Args[:1] // other functions possibly only keep the file
 		}
 	}
-	return slices.ContainsFunc(users, unusable)
+	if slices.ContainsFunc(users, unusable) {
+		return Impossible
+	}
+	return acceptsText(fn, args, sourceOf)
 }
 
-// refusesInside is refuses for a call of the function fn, whose code is known.
-func (r *Results) refusesInside(c chain, call ssa.CallInstruction, fn *ssa.Function, depth int) bool {
+// acceptsInside is acceptsArguments for a call of the function fn, whose code is known.
+func (r *Results) acceptsInside(c chain, call ssa.CallInstruction, fn *ssa.Function, depth int) Possibility {
 	if slices.Contains(c.in, fn) || !slices.ContainsFunc(call.Common().Args, func(arg ssa.Value) bool {
 		from := c.sourceOf(arg, call)
 		k, isConst := from.v.(*ssa.Const)
 		return from.isClosed || isConst && (k.IsNil() || isText(k))
 	}) {
-		return false // the arguments tell nothing
+		return Possible // the arguments tell nothing
 	}
 	inner := chain{calls: append(slices.Clip(c.calls), call), in: append(slices.Clip(c.in), fn)}
-	refused := make(map[*ssa.CallCommon]bool)
+	failing, doubtful := make(map[*ssa.CallCommon]bool), make(map[*ssa.CallCommon]bool) // doubtful also has the calls of failing
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
-			if call, ok := instr.(*ssa.Call); ok && r.refuses(inner, call, depth) {
-				refused[&call.Call] = true
+			if call, ok := instr.(*ssa.Call); ok {
+				switch r.acceptsArguments(inner, call, depth) {
+				case Impossible:
+					failing[&call.Call], doubtful[&call.Call] = true, true
+				case Unclear:
+					doubtful[&call.Call] = true
+				}
 			}
 		}
 	}
-	if len(refused) == 0 {
-		return false
+	needsOne := func(refused map[*ssa.CallCommon]bool) bool {
+		w := r.failures.ask()
+		w.refused = refused
+		return len(refused) > 0 && !w.findSuccess(fn, func(facts.FailureNeed) bool { return true })
 	}
-	w := r.failures.ask()
-	w.refused = refused
-	return !w.findSuccess(fn, func(facts.FailureNeed) bool { return true })
+	switch {
+	case needsOne(failing):
+		return Impossible
+	case len(doubtful) > len(failing) && needsOne(doubtful):
+		return Unclear
+	}
+	return Possible
 }
 
 func isText(k *ssa.Const) bool { return k.Value != nil && k.Value.Kind() == constant.String }

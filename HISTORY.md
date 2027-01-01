@@ -4153,3 +4153,23 @@ A scan of `internal/locks` found wrong and missing findings for a function that 
   none of `unlocked-field-access`. Only 1 of 3 is a real bug: `CAManager.Stop` in consul does not wait for the goroutine that also writes
   `primaryRoots`. The other two are correct: a flag stops all the other writers (`GatedWriter.Flush` in consul), and the callers permit only one
   writer (`LogWriter.err` in pebble). The limit was half.
+
+## Five wrong answers about the success of a call
+
+A review of `internal/outcome` found programs with the wrong level. Real leaks were only `likely`, or a level was `proven` without a run that shows it.
+
+**Texts with a constant part.** `acceptsText` had four sample texts. If all of them failed, this counted as a proof that no text can succeed. An
+argument that is not constant, such as the layout of `time.Parse`, had the same effect. Thus `time.Parse("2006-01-02", year+"-01-01")` and
+`net.ParseCIDR("10.0."+subnet+"/24")` seemed to fail always. The function now gives one of three answers:
+
+- Possible: a text with samples in the place of the unknown parts has no error. Each function has its own samples. Those of `time.Parse` come from the
+  layout. Each unknown part can have a different sample. An argument that the program does not show can have each value.
+- Impossible: no text with these constant parts can succeed. gotcha knows this for integers with a known base, for hexadecimal data, and for
+  `strconv.ParseBool`, because their samples are complete. It also knows the letters of some functions, and a wrong start of JSON.
+- Unclear: the samples fail, but this proves nothing. The finding is then `likely`.
+
+Three smaller mistakes in the same code: `strconv.ParseFloat(text, 32)` was examined with 64 bits, which gave a false proof for `"1e39"+text`. The
+result of `fmt.Sprintf` with an unknown format counted as an empty text. An integer in a format could have the text `a`.
+
+- Accepted limit: with four unknown parts that need different samples, the search can end at its limit. The answer is then Unclear.
+- Accepted limit: base64, certificates, and XML have no samples, so a constant part always gives Unclear.

@@ -11213,6 +11213,7 @@ var pathImports = []struct {
 	{"sql", "database/sql", "_ sql.DB"},
 	{"smtp", "net/smtp", "_ smtp.Client"},
 	{"driver", "database/sql/driver", "_ driver.Conn"},
+	{"hex", "encoding/hex", "_ = hex.EncodeToString"},
 	{"json", "encoding/json", "_ json.Decoder"},
 	{"errors", "errors", "_ = errors.New"},
 	{"fmt", "fmt", "_ = fmt.Sprint"},

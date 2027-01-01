@@ -219,8 +219,8 @@ func (c chain) argument(x *ssa.Parameter) ssa.Value {
 
 // permits tells if the branch of the called function can have the result holds in a run with the facts of the chain.
 func (r *Results) permits(c chain, branch *ssa.If, holds bool) Possibility {
-	if r.needsRefused(c, branch.Cond, holds) {
-		return Impossible
+	if can := r.permitsCall(c, branch.Cond, holds); can != Possible {
+		return can
 	}
 	if len(c.facts) == 0 {
 		return Possible

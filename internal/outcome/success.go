@@ -596,7 +596,7 @@ func (w *view) libraryCallSucceeds(fn *ssa.Function, args []ssa.Value) bool {
 			}
 		}
 		return true
-	case w.exact && !acceptsText(fn, args, engine.Origin):
+	case w.exact && acceptsText(fn, args, engine.Origin) != Possible:
 		return false
 	}
 	always := w.f.alwaysOf(fn)

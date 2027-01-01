@@ -309,7 +309,6 @@ func checkNames(t *testing.T, forms []form) {
 var metamorphicImports = []struct{ name, pkg, ref string }{
 	{"exec", "os/exec", "_ exec.Cmd"},
 	{"hash", "hash", "_ hash.Hash"},
-	{"hex", "encoding/hex", "_ = hex.EncodeToString"},
 	{"hmac", "crypto/hmac", "_ = hmac.Equal"},
 	{"rand", "math/rand", "_ rand.Rand"},
 	{"sha256", "crypto/sha256", "_ = sha256.New"},
