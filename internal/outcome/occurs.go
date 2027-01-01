@@ -209,10 +209,16 @@ func (s *sources) argument(x *ssa.Parameter) (arg ssa.Value, calls *stack, known
 }
 
 // argumentOf returns the argument of the call for the parameter x of a function that it runs, or nil if the call does not show it, as for the
-// receiver of a bound method.
+// receiver of a bound method. If the call is one of sync.Once.Do, it shows the receiver.
 func argumentOf(call ssa.CallInstruction, x *ssa.Parameter) ssa.Value {
 	params, args := x.Parent().Params, call.Common().Args
 	i := slices.Index(params, x)
+	if engine.SSAFuncIs(call.Common().StaticCallee(), "(*sync.Once).Do") && x.Parent() != call.Common().StaticCallee() {
+		if bound, ok := args[1].(*ssa.MakeClosure); ok && i == 0 && len(bound.Bindings) == 1 && len(params) == 1 {
+			return bound.Bindings[0]
+		}
+		return nil
+	}
 	if call.Common().IsInvoke() {
 		i--
 	}

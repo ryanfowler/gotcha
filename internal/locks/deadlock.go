@@ -291,6 +291,8 @@ func (ds *deadlockState) hasReassignedArg(common *ssa.CallCommon, callee *ssa.Fu
 	return ds.hasReassignedLink(arg)
 }
 
+// dominatesReturns reports whether each run of fn that returns does instr. A run that ends with a panic, or that never ends, can miss it; see
+// outcome.Results.Through.
 func dominatesReturns(fn *ssa.Function, instr ssa.Instruction) bool {
 	var rets []*ssa.Return
 	for _, b := range fn.Blocks {
@@ -411,13 +413,20 @@ func (ds *deadlockState) emitTogether(acq *lockset.LockAcquire, later []ssa.Inst
 	return f
 }
 
-// emitAt is emit for a defect that each run with the instruction at has. It reports nothing if no run gets to at.
-func (ds *deadlockState) emitAt(at ssa.Instruction, rule string, pos token.Pos, what, title, msg string, evidence []report.Evidence) {
-	assumptions, possible := ds.r.outcomes.Together(at)
+// emitThrough is emit for a defect that each run with the steps way has; see outcome.Results.Through. It reports nothing if no run does them.
+func (ds *deadlockState) emitThrough(way []ssa.Instruction, rule string, pos token.Pos, what, title, msg string, evidence []report.Evidence) {
+	assumptions, possible := ds.r.outcomes.Together(way[0])
 	if !possible {
 		return
 	}
-	assume(ds.emit(at.Parent(), rule, pos, what, title, msg, evidence), assumptions)
+	open, possible := ds.r.outcomes.Through(way...)
+	if !possible {
+		return
+	}
+	if len(assumptions) == 0 {
+		assumptions = open
+	}
+	assume(ds.emit(way[0].Parent(), rule, pos, what, title, msg, evidence), assumptions)
 }
 
 // assume adds assumptions to f, which can be nil.

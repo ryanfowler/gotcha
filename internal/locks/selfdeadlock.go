@@ -21,9 +21,9 @@ type uncondOp struct {
 	key     engine.LockKey
 	acq     *lockset.LockAcquire
 	pos     token.Pos
-	call    ssa.CallInstruction // call in this function to nextFn, or nil for a direct op
-	nextFn  *ssa.Function       // nil for direct op
-	nextKey engine.LockKey      // key in nextFn's frame
+	at      ssa.Instruction // the call of nextFn, or the operation itself
+	nextFn  *ssa.Function   // nil for direct op
+	nextKey engine.LockKey  // key in nextFn's frame
 }
 
 type callHop struct {
@@ -54,7 +54,7 @@ func (ds *deadlockState) checkSelfDeadlocks() {
 					continue
 				}
 			}
-			assumptions, possible := ds.lockedBefore(fi, acq.Key, acq.Instr, acq.HeldState().MustLocal(acq.Key))
+			assumptions, possible := ds.lockedBefore(fi, acq.Key, []ssa.Instruction{acq.Instr}, acq.HeldState().MustLocal(acq.Key))
 			if !possible {
 				continue
 			}
@@ -132,7 +132,7 @@ func (ds *deadlockState) checkSelfDeadlocks() {
 						continue
 					}
 				}
-				assumptions, possible := ds.lockedBefore(fi, callerKey, cs.Instr, cs.Held.MustLocal(callerKey))
+				assumptions, possible := ds.lockedBefore(fi, callerKey, append([]ssa.Instruction{cs.Instr}, wayOf(uncond, ua)...), cs.Held.MustLocal(callerKey))
 				if !possible {
 					continue
 				}
@@ -191,10 +191,11 @@ func (ds *deadlockState) checkSelfDeadlocks() {
 	}
 }
 
-// lockedBefore tells if a run takes the lock key and then does at, which is an instruction of fi; see
-// outcome.Results.Together. local tells that fi takes the lock itself. Otherwise, its callers hold the lock.
-func (ds *deadlockState) lockedBefore(fi *lockset.FuncInfo, key engine.LockKey, at ssa.Instruction, local bool) (assumptions []string, possible bool) {
+// lockedBefore tells if a run takes the lock key and then does the steps way; see outcome.Results.Through. The first step is an instruction of fi,
+// and the run has the lock until then. local tells that fi takes the lock itself. Otherwise, its callers hold the lock.
+func (ds *deadlockState) lockedBefore(fi *lockset.FuncInfo, key engine.LockKey, way []ssa.Instruction, local bool) (assumptions []string, possible bool) {
 	if local {
+		at := way[0]
 		steps := []ssa.Instruction{at}
 		if acq := dominatingAcquire(fi.Acquires, key, at); acq != nil && acq.Instr != at {
 			steps = []ssa.Instruction{acq.Instr, at}
@@ -210,8 +211,14 @@ func (ds *deadlockState) lockedBefore(fi *lockset.FuncInfo, key engine.LockKey, 
 		if len(assumptions) == 0 {
 			assumptions = open
 		}
+		if open, possible = ds.r.outcomes.Through(way...); !possible {
+			return nil, false
+		}
+		if len(assumptions) == 0 {
+			assumptions = open
+		}
 	} else {
-		assumptions, possible = ds.heldByCaller(fi, key, at, make(map[*ssa.Function]bool))
+		assumptions, possible = ds.heldByCaller(fi, key, way, make(map[*ssa.Function]bool))
 	}
 	if len(assumptions) == 0 {
 		assumptions = ds.heldAssumption(fi.Fn, key)
@@ -219,10 +226,10 @@ func (ds *deadlockState) lockedBefore(fi *lockset.FuncInfo, key engine.LockKey, 
 	return assumptions, possible
 }
 
-// heldByCaller tells if a run calls fi while a caller holds the lock key, and gets to the instruction at of fi with it.
-func (ds *deadlockState) heldByCaller(fi *lockset.FuncInfo, key engine.LockKey, at ssa.Instruction, seen map[*ssa.Function]bool) (assumptions []string, possible bool) {
+// heldByCaller is lockedBefore for a lock that a caller of fi holds.
+func (ds *deadlockState) heldByCaller(fi *lockset.FuncInfo, key engine.LockKey, way []ssa.Instruction, seen map[*ssa.Function]bool) (assumptions []string, possible bool) {
 	seen[fi.Fn] = true
-	own, held := ds.heldUntil(fi.Fn, key, at, true)
+	own, held := ds.heldUntil(fi.Fn, key, way[0], true)
 	if !held {
 		return nil, false
 	}
@@ -236,12 +243,13 @@ func (ds *deadlockState) heldByCaller(fi *lockset.FuncInfo, key engine.LockKey, 
 		if !ok {
 			continue
 		}
+		from := append([]ssa.Instruction{cs.Instr}, way...)
 		var open []string
 		var can bool
 		if cs.Held.MustLocal(inCaller) {
-			open, can = ds.lockedBefore(caller, inCaller, cs.Instr, true)
+			open, can = ds.lockedBefore(caller, inCaller, from, true)
 		} else {
-			open, can = ds.heldByCaller(caller, inCaller, cs.Instr, seen)
+			open, can = ds.heldByCaller(caller, inCaller, from, seen)
 		}
 		if can && len(open) == 0 {
 			return own, true
@@ -272,7 +280,7 @@ func (ds *deadlockState) buildUncondAcquires() map[*ssa.Function][]uncondOp {
 			if !unconditionalAcquire(fi.Fn, acq) || ds.hasReassignedLink(acq.Recv) {
 				continue
 			}
-			direct = append(direct, uncondOp{fn: fi.Fn, key: acq.Key, acq: acq})
+			direct = append(direct, uncondOp{fn: fi.Fn, key: acq.Key, acq: acq, at: acq.Instr})
 		}
 	}
 
@@ -353,7 +361,7 @@ func (ds *deadlockState) spreadToCallers(
 						key:     callerKey,
 						acq:     op.acq,
 						pos:     op.pos,
-						call:    cs.Instr,
+						at:      cs.Instr,
 						nextFn:  calleeFn,
 						nextKey: op.key,
 					}, &nextFns, nextOps)
@@ -395,42 +403,46 @@ func (ds *deadlockState) certainCallers(accept func(caller *lockset.FuncInfo, ca
 
 // heldUntilAcquire is heldUntil for the functions from ua to its acquire. The caller of the first one holds the lock.
 func (ds *deadlockState) heldUntilAcquire(uncond map[*ssa.Function][]uncondOp, ua uncondOp) (assumptions []string, held bool) {
-	for range maxSelfDeadlockDepth {
-		at := ua.acq.Instr
-		if ua.nextFn != nil {
-			at = ua.call
-		}
-		open, held := ds.heldUntil(ua.fn, ua.key, at, true)
+	for _, op := range chainOf(uncond, ua) {
+		open, held := ds.heldUntil(op.fn, op.key, op.at, true)
 		if !held {
 			return nil, false
 		}
 		if len(assumptions) == 0 {
 			assumptions = open
 		}
-		next := slices.IndexFunc(uncond[ua.nextFn], func(op uncondOp) bool { return op.key == ua.nextKey })
-		if ua.nextFn == nil || next < 0 {
-			break
-		}
-		ua = uncond[ua.nextFn][next]
 	}
 	return assumptions, true
 }
 
+// chainOf returns start and the operations of the functions that it calls. The last one is the direct operation.
+func chainOf(uncond map[*ssa.Function][]uncondOp, start uncondOp) []uncondOp {
+	chain := []uncondOp{start}
+	for op := start; op.nextFn != nil && len(chain) <= maxSelfDeadlockDepth; {
+		next := slices.IndexFunc(uncond[op.nextFn], func(next uncondOp) bool { return next.key == op.nextKey })
+		if next < 0 {
+			break
+		}
+		op = uncond[op.nextFn][next]
+		chain = append(chain, op)
+	}
+	return chain
+}
+
+// wayOf returns the calls from start to the direct operation, and this operation.
+func wayOf(uncond map[*ssa.Function][]uncondOp, start uncondOp) []ssa.Instruction {
+	var way []ssa.Instruction
+	for _, op := range chainOf(uncond, start) {
+		way = append(way, op.at)
+	}
+	return way
+}
+
 func reconstructHops(uncond map[*ssa.Function][]uncondOp, start uncondOp) []callHop {
 	var hops []callHop
-	cur := start
-	for cur.nextFn != nil && len(hops) < maxSelfDeadlockDepth {
-		hops = append(hops, callHop{pos: cur.call.Pos(), name: cur.nextFn.Name()})
-		var found bool
-		for _, op := range uncond[cur.nextFn] {
-			if op.key == cur.nextKey {
-				cur = op
-				found = true
-				break
-			}
-		}
-		if !found {
-			break
+	for _, op := range chainOf(uncond, start) {
+		if op.nextFn != nil {
+			hops = append(hops, callHop{pos: op.at.Pos(), name: op.nextFn.Name()})
 		}
 	}
 	return hops

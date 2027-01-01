@@ -235,7 +235,15 @@ func (s *sources) unchangedBefore(place any, at ssa.Instruction) bool {
 }
 
 func (s *sources) changesBefore(place any, at ssa.Instruction) bool {
+	return s.changesIn(place, at, func(ssa.Instruction) bool { return true })
+}
+
+// changesIn is changesBefore for the instructions for which counts is true.
+func (s *sources) changesIn(place any, at ssa.Instruction, counts func(ssa.Instruction) bool) bool {
 	return engine.AnyInstr(at.Parent(), func(instr ssa.Instruction) bool {
+		if !counts(instr) {
+			return false
+		}
 		switch x := instr.(type) {
 		case *ssa.Store:
 			return isPartOf(placeAt(x.Addr), place) && comesBefore(x, at)
@@ -246,6 +254,11 @@ func (s *sources) changesBefore(place any, at ssa.Instruction) bool {
 		}
 		return false
 	})
+}
+
+// changesAfter reports whether the function of first possibly changes the place after the instruction first, and before the instruction at.
+func (s *sources) changesAfter(place any, first, at ssa.Instruction) bool {
+	return s.changesIn(place, at, func(instr ssa.Instruction) bool { return instr != first && comesBefore(first, instr) })
 }
 
 // isPartOf reports whether a store to the place at changes the place.
@@ -523,7 +536,7 @@ func (s *sources) loadOf(x *ssa.UnOp, want []test) (found source, ok bool) {
 	case otherObject:
 		return source{}, false
 	case unclearObject:
-		return give(Unclear), true
+		return s.storedInRun(x, want), true
 	}
 	found = give(Impossible)
 	for _, h := range values {
