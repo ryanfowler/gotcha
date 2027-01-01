@@ -125,7 +125,8 @@ type lockPair struct{ from, to string }
 func (ds *deadlockState) checkLockOrderInversions(taken []blocking) {
 	byPair := make(map[lockPair][]*lockOrder)
 	outer := callerGates{ds.r.sched, make(map[*ssa.Function]map[string]facts.LockMode)}
-	for _, o := range lockOrders(taken) {
+	orders := lockOrders(taken)
+	for _, o := range orders {
 		addGates(o.gates, outer.of(o.fn))
 		delete(o.gates, o.from.id)
 		delete(o.gates, o.to.id)
@@ -148,6 +149,7 @@ func (ds *deadlockState) checkLockOrderInversions(taken []blocking) {
 		}
 	}
 	ds.checkLockCycles(byPair, reported)
+	ds.checkPairOrders(orders)
 }
 
 // reportInversion reports the first two places that can block each other. It
@@ -308,14 +310,8 @@ func (ds *deadlockState) blockings(direct func(*lockset.FuncInfo) []blocking) []
 			work = append(work, b)
 		}
 	}
-	examined := func(fi *lockset.FuncInfo) bool {
-		// Generated mocks often have one lock for each method and one for the
-		// list of all calls. Only tests use such an object.
-		return !fi.Opaque && !fi.Entry.Init && !ds.r.inGeneratedFile(fi.Fn.Pos()) &&
-			(ds.r.cfg.IncludeTests || !ds.r.inTestFile(fi.Fn.Pos()))
-	}
 	for _, fi := range ds.r.locks.Funcs {
-		if examined(fi) {
+		if ds.examined(fi) {
 			for _, b := range direct(fi) {
 				add(b)
 			}
@@ -328,7 +324,7 @@ func (ds *deadlockState) blockings(direct func(*lockset.FuncInfo) []blocking) []
 		for _, site := range ds.r.sched.callers[fn] {
 			in := ds.r.sched.infos[site.Caller]
 			// The state at a defer statement is not the one of its call.
-			if _, ok := site.Instr.(*ssa.Call); !ok || !examined(in) {
+			if _, ok := site.Instr.(*ssa.Call); !ok || !ds.examined(in) {
 				continue
 			}
 			call := site.Instr.Common()
@@ -358,6 +354,14 @@ func (ds *deadlockState) blockings(direct func(*lockset.FuncInfo) []blocking) []
 	return out
 }
 
+// examined reports whether the rules about orders of locks and waits examine fi.
+func (ds *deadlockState) examined(fi *lockset.FuncInfo) bool {
+	// Generated mocks often have one lock for each method and one for the
+	// list of all calls. Only tests use such an object.
+	return !fi.Opaque && !fi.Entry.Init && !ds.r.inGeneratedFile(fi.Fn.Pos()) &&
+		(ds.r.cfg.IncludeTests || !ds.r.inTestFile(fi.Fn.Pos()))
+}
+
 // ownerOf names the lock with key k in the frame of fn. A type that only embeds a
 // mutex is not an owner: the owner is the struct that has a field of that type.
 // In the methods of such a type itself, no other owner is known.
@@ -367,7 +371,8 @@ func ownerOf(fn *ssa.Function, k engine.LockKey) (ownedLock, bool) {
 }
 
 // validOrderPair reports whether the object of one lock leads to the other lock,
-// or one of the locks is global. Two unrelated parameters give no order.
+// or one of the locks is global. Two unrelated parameters give no order here; see
+// checkPairOrders for two runs with known arguments.
 func validOrderPair(a, b engine.LockKey) bool {
 	isGlobal := func(o engine.LockOrigin) bool {
 		return o == engine.LockOriginGlobal || o == engine.LockOriginGlobalField
