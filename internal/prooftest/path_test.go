@@ -9323,7 +9323,7 @@ func show() {
 }
 `},
 	// A deferred function changes a result.
-	{name: "nilresulterror", rule: report.RuleNilResultUse, code: `
+	{name: "nilresulterror", rule: "", code: `
 type config struct{ text string }
 
 func demo() { show("missing") }
@@ -9352,7 +9352,7 @@ func show(name string) {
 	fmt.Println(c.text)
 }
 `},
-	{name: "nilresultvalue", rule: report.RuleNilResultUse, code: `
+	{name: "nilresultvalue", rule: "", code: `
 type config struct{ text string }
 
 func demo() { show("missing") }
@@ -9381,7 +9381,7 @@ func show(name string) {
 	fmt.Println(c.text)
 }
 `},
-	{name: "nilresultaddress", rule: report.RuleNilResultUse, code: `
+	{name: "nilresultaddress", rule: "", code: `
 type config struct{ text string }
 
 func demo() { show("missing") }
@@ -9412,7 +9412,7 @@ func show(name string) {
 	fmt.Println(c.text)
 }
 `},
-	{name: "nilresultalias", rule: report.RuleNilResultUse, code: `
+	{name: "nilresultalias", rule: "", code: `
 type config struct{ text string }
 
 func demo() { show("missing") }

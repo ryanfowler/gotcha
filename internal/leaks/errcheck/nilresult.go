@@ -273,12 +273,14 @@ func changesLater(result ssa.Value) bool {
 
 // nilReturn returns a return statement of fn that gives nil without an error, or nil.
 //
-// It ignores a return statement that only depends on the arguments: the caller knows them. It also ignores a
-// function that always gives nil, because this is a function without an implementation.
+// It ignores a return statement that only depends on the arguments: the caller knows them. It ignores a return statement after which a
+// deferred call always gives an error or a value; see staysNil. It also ignores a function that always gives nil, because this is a function
+// without an implementation.
 func (n nilResults) nilReturn(fn *ssa.Function) *ssa.Return {
 	if !givesNilOrError(fn.Signature) {
 		return nil
 	}
+	outcomes := n.pass.ResultOf[outcome.Analyzer].(*outcome.Results)
 	var found *ssa.Return
 	other := false
 	for _, b := range fn.Blocks {
@@ -288,7 +290,7 @@ func (n nilResults) nilReturn(fn *ssa.Function) *ssa.Return {
 		}
 		value, err := engine.ReturnedValue(ret, 0), engine.ReturnedValue(ret, len(ret.Results)-1)
 		if engine.IsNilConst(value) && engine.IsNilConst(err) {
-			if found == nil && !knownToCaller(ret) && !callsArgument(ret) && !neverRuns(ret) {
+			if found == nil && !knownToCaller(ret) && !callsArgument(ret) && !neverRuns(ret) && staysNil(outcomes, ret) {
 				found = ret
 			}
 			continue
@@ -300,7 +302,7 @@ func (n nilResults) nilReturn(fn *ssa.Function) *ssa.Return {
 			continue
 		}
 		if call, ok := first.Tuple.(*ssa.Call); ok && call.Call.StaticCallee() != nil && len(inspect.NilCheckEdges(first, true)) == 0 {
-			if _, ok := n.gives(call.Call.StaticCallee()); ok {
+			if _, ok := n.gives(call.Call.StaticCallee()); ok && staysNil(outcomes, ret) {
 				found = ret
 			}
 		}

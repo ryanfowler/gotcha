@@ -7,12 +7,14 @@ import (
 	"go/format"
 	"go/parser"
 	"go/token"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/ast/astutil"
 
+	"github.com/ryanfowler/gotcha/internal/clitest"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -1234,4 +1236,29 @@ func TestRepairedPaths(t *testing.T) {
 		cases = append(cases, pathCase{name: r.name, rule: r.rule, shows: r.shows, unproven: r.unproven, code: strings.NewReplacer("FIX", "", "DEFER", "").Replace(r.code)})
 	}
 	noProofs(t, cases)
+}
+
+// TestDeferredResultRepairs tests that a deferred call that surely sets the named error prevents each finding, also a likely one. The other
+// forms hide the address of the error in an object or in an unknown function, and keep a likely finding.
+func TestDeferredResultRepairs(t *testing.T) {
+	t.Parallel()
+	r := repairs[slices.IndexFunc(repairs, func(r repair) bool { return r.name == "deferredresult" })]
+	r.forms = func(name string) bool {
+		return slices.Contains([]string{"inline", "helper", "nested", "local", "captured"}, name)
+	}
+	cases := append(r.variants(), pathCase{name: "unrepaired", code: strings.ReplaceAll(r.code, "DEFER", "")})
+	if len(cases) != 6 {
+		t.Fatalf("%d cases, want 6", len(cases))
+	}
+	files := make(map[string]string)
+	for _, tc := range cases {
+		files[tc.name+"/case.go"] = tc.file()
+	}
+	var got []string
+	for _, f := range clitest.JSONReportIn(t, clitest.WriteModule(t, files), "--enable="+r.rule, "./...").Findings {
+		got = append(got, filepath.Base(filepath.Dir(f.File)))
+	}
+	if want := []string{"unrepaired"}; !slices.Equal(got, want) {
+		t.Errorf("findings in %q, want %q", got, want)
+	}
 }
