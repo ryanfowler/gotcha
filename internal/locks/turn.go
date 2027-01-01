@@ -103,7 +103,10 @@ func (ds *deadlockState) turnOf(field *types.Var) *turn {
 	}
 	for fn, ops := range t.ops {
 		for _, op := range ops {
-			if _, ok := t.flow(fn, op.key); op.receives && !ok {
+			if !op.receives {
+				continue
+			}
+			if _, ok := t.flow(fn, op.key); !ok {
 				t.valid = false
 			}
 		}
