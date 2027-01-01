@@ -58,8 +58,8 @@ func (s *Store) pause()     { s.mu.Unlock(); s.mu.Lock() }
 		{"the writer releases the lock after the check", "func (s *Store) Set(n *int) { s.mu.Lock(); ok := !s.closed; s.mu.Unlock(); if ok { s.mu.Lock(); s.n = n; s.mu.Unlock() } }\n" + close, true},
 		{"the writer calls a function that releases a different lock", "func (s *Store) Set(n *int) { s.mu.Lock(); defer s.mu.Unlock(); if !s.closed { s.other.Lock(); s.free(); s.n = n } }\n" +
 			"func (s *Store) free() { s.other.Unlock() }\n" + close, false},
-		{"the writer releases the lock through a pointer", "func (s *Store) Set(n *int) { s.mu.Lock(); defer s.mu.Unlock(); if !s.closed { shared.Unlock(); shared.Lock(); s.n = n } }\n" +
-			"var one Store\nvar shared = &one.mu\n" + close, true},
+		{"the writer possibly releases the lock through a pointer, so its lock is not known", "func (s *Store) Set(n *int) { s.mu.Lock(); defer s.mu.Unlock(); if !s.closed { shared.Unlock(); shared.Lock(); s.n = n } }\n" +
+			"var one Store\nvar shared = &one.mu\n" + close, false},
 		{"the writer calls a function that releases the lock through a pointer", "func (s *Store) Set(n *int) { s.mu.Lock(); defer s.mu.Unlock(); if !s.closed { free(); s.n = n } }\n" +
 			"var one Store\nvar shared = &one.mu\nfunc free() { shared.Unlock(); shared.Lock() }\n" + close, true},
 		{"the writer takes a different lock through a pointer", "func (s *Store) Set(n *int) { s.mu.Lock(); defer s.mu.Unlock(); if !s.closed { shared.Lock(); shared.Unlock(); s.n = n } }\n" +
