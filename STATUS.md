@@ -298,6 +298,17 @@ and that each receive comes from a goroutine that has the turn. The rule does no
 channel that the code gives to a function, a method that gets or releases the turn for its
 caller, a conversion to a type with the same fields, or a channel in a package variable.
 
+Two parameters can be any objects, so the orders of two functions such as `swap1(x, y)` and
+`swap2(y, x)` show nothing alone. The rule compares them only if one function starts both
+runs with the same two objects. The first run is a `go` statement or a call of
+`(*sync.WaitGroup).Go`. The second one is the same, or the function itself. The rule follows
+only the code that surely runs first: from the first start to the second one, and in each
+run up to its second lock. A branch, a receive, a send, an unlock, a deferred call that
+runs, or an unknown call ends the search. So do a lock before the two locks and a lock that
+the starter holds. If both locks are the same field of two objects, the function must make
+the objects itself. The finding is `likely`. The rule does not follow an object that comes
+from a pointer field, a map, or a slice.
+
 The rule stays opt-in. A default needs at least 20 findings with at most 10% in correct
 code. The two orders at the start show the next step: the whole program must show that
 both orders can occur at the same time.
