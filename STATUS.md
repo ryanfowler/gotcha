@@ -120,8 +120,8 @@ each finding, with at most 3 findings of one project and rule and at most 20 of 
 | `proven` | 87 | 6.9% (1.5% to 14.3%) | 6.3% |
 
 182 of the 307 findings are real, and 94 are real without a practical effect.
-Thus 59.3% have a practical effect: 63.2% of the `likely` findings and 49.4% of the `proven` ones, without
-weights. A proof shows that the defect can occur, and not that it is important.
+Thus 59.3% have a practical effect: 139 of the 220 `likely` findings (63.2%) and 43 of the 87 `proven` ones
+(49.4%), without weights. A proof shows that the defect can occur, and not that it is important.
 
 - **The corrections did not help on new projects.** They removed about 30 wrong findings in the open half and
   in older projects, but only 1 of the 584 findings of the closed half.
@@ -682,9 +682,16 @@ field have no `effect`. Add it only after a new look at the code, and not from t
    ```
 
 3. Read the code of each selected finding. Do not show the confidence to the reader. Write one line for each
-   finding, with tabs between the columns: the number, the verdict, and `yes` or `no` for the question "is the
-   run possible exactly as gotcha describes it?". More columns are permitted, for example for the reason. If
-   two readers judge a finding, give only the final verdict to the test.
+   finding, with tabs between the columns:
+
+   | Column | Content |
+   | --- | --- |
+   | 1 | The number of the finding. Zeros at the start are permitted |
+   | 2 | The verdict, as in the table above |
+   | 3, optional | Is the run possible exactly as gotcha describes it? `yes`, `no`, or `unsure`. An empty or omitted column means that there is no answer |
+   | Others, optional | Free text, for example the reason. The test ignores them |
+
+   If two readers judge a finding, give only the final verdict to the test.
 4. Log the table. `GOTCHA_REVIEW_VERDICTS` can name more than one file, with `:` between them:
 
    ```sh
@@ -692,9 +699,24 @@ field have no `effect`. Add it only after a new look at the code, and not from t
      go test -count=1 -run 'TestReviewEffect$' -v ./internal/eval
    ```
 
-The test fails for an unknown verdict, a second verdict, and a number without a finding, but it still logs
-the table. It also logs each correct `proven` finding with `no` in the third column. This is a wrong proof,
-although the table does not count it as wrong.
+The test always logs the table, but it fails if the files have one of these errors:
+
+| Error | Effect on the table |
+| --- | --- |
+| No number in column 1, or no known verdict in column 2 | The line does not count, so its finding is unjudged |
+| A different value in column 3, for example `No` | The verdict counts, and the answer about the run does not |
+| A second line for a number | Only the first line counts |
+| Two findings with one number | The verdict counts for the first finding, and the other one is unjudged |
+| A number that no finding has | The verdict does not count |
+
+An empty line is not an error. If `GOTCHA_REVIEW_VERDICTS` is empty or not set, all findings are unjudged, and
+the test does not fail. Use this to see the number of findings before the review. The test stops without a
+table if it cannot read a file.
+
+The test also logs each `proven` finding with `no` in column 3, if its verdict is not `wrong`. Its described
+run is not possible, so the proof is wrong. This does not tell if the finding is correct: the code can have the
+defect in a different run, and with the verdict `unsure`, this is not known. The table counts only the
+verdict, so it does not count these findings as wrong. `unsure` or no answer in column 3 gives no such line.
 
 The table has no weights and no intervals. If the selection has a limit for each project or rule, the shares
 of the judged findings are not the shares of all findings. Keep the review files out of the repository.
