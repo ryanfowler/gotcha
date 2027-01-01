@@ -173,8 +173,13 @@ func (c *checker) exportFacts() {
 						rs.TruncatedSpawns = true
 						break
 					}
+					var waits []int
+					if g.starts == everySignal { // a wait in a callee has no name here
+						waits = c.waitsForParams(fn, g.at)
+					}
 					rs.Spawns = append(rs.Spawns, facts.RaceSpawn{
 						Starts:          uint16(s.freeAt(g.at) & g.starts),
+						Waits:           waits,
 						Leaves:          uint16(g.leaves & s.leaves(g.at)),
 						ParallelSubtest: g.how == byParallelSubtest,
 						Once:            encodeOnce(fn, retObjs, g.once),
@@ -507,7 +512,7 @@ func (c *checker) waitsForParams(fn *ssa.Function, path ...ssa.Instruction) []in
 	var params []int
 	for _, at := range path {
 		if engine.AnyInstr(at.Parent(), func(instr ssa.Instruction) bool {
-			if c.orders.of(instr).acquire == 0 || !engine.MayPrecede(instr, at, nil) {
+			if c.orders.of(instr).acquire&^byLock == 0 || !engine.MayPrecede(instr, at, nil) {
 				return false
 			}
 			i := slices.Index(fn.Params, c.onlyWaitsFor(instr))
@@ -885,6 +890,15 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 	decode := func(ras []facts.RaceAccess, extraRelease channel) []access {
 		return decodeInto(nil, c.accessLimit(), ras, nil, extraRelease)
 	}
+	// argsOf returns the arguments for the parameters that a fact names.
+	argsOf := func(params []int) (out []ssa.Value) {
+		for _, i := range params {
+			if i < len(args) {
+				out = append(out, args[i])
+			}
+		}
+		return out
+	}
 	addSpawns := func() {
 		for _, g := range rs.Spawns {
 			if len(s.spawns) >= c.spawnLimit() {
@@ -893,11 +907,19 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 			}
 			if ga := decode(g.Accesses, 0); len(ga) > 0 {
 				starts, leaves := signals(g.Starts), signals(g.Leaves)
+				var outer []launch
 				if isGo {
+					if starts != everySignal { // the goroutine of call waits before it starts this one
+						outer = []launch{{library: &libraryOrder{enter: starts, waits: argsOf(g.Waits)}}}
+						for i := range ga {
+							ga[i].calleeEnter = ga[i].enter
+							ga[i].enter &= starts
+						}
+					}
 					starts, leaves = everySignal, everySignal
 				}
 				s.spawns = append(s.spawns, spawn{
-					at: call, pos: call.Pos(), starts: starts, leaves: leaves,
+					at: call, pos: call.Pos(), starts: starts, leaves: leaves, outer: outer,
 					how:      factStarter(g),
 					once:     decodeOnce(g.Once),
 					accesses: ga,
@@ -930,7 +952,7 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 			s.inheritTruncation(inner)
 			move := c.translator(s, call, inner, t)
 			async := rcb.Async || isGo
-			library := libraryOrder{enter: signals(rcb.Enter), release: channel(rcb.Release)}
+			library := libraryOrder{enter: signals(rcb.Enter), release: channel(rcb.Release), waits: argsOf(rcb.Waits)}
 			if len(rcb.Locks) > 0 || rcb.UnknownLock {
 				library.release &^= byLock // the lock is for the callback, and not a signal; see relevant
 			}
@@ -939,11 +961,6 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 				library.enter &= signals(rcb.Starts) // the first goroutine waits before it starts the second one
 			} else if rcb.Async {
 				starts, leaves = signals(rcb.Starts), signals(rcb.Leaves)
-			}
-			for _, i := range rcb.Waits {
-				if i < len(args) {
-					library.waits = append(library.waits, args[i])
-				}
 			}
 			var srcAccesses []access
 			if async {

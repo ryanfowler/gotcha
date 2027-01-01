@@ -102,7 +102,9 @@ type RaceLock struct {
 
 // RaceSpawn is one goroutine started by an exported function.
 type RaceSpawn struct {
-	Starts          uint16
+	Starts uint16
+	// Waits has the parameters for which the function waits before it starts the goroutine, as in RaceCallback.
+	Waits           []int
 	Leaves          uint16
 	ParallelSubtest bool
 	Once            *RaceOnce // guards the start of the goroutine, or nil
@@ -126,7 +128,7 @@ type RaceCallback struct {
 	Release uint8
 	// Waits has the parameters for which the function waits before the callback. It does nothing else with them, and it waits one time
 	// for each. A different callback that the function calls first is also one: it can wait. Waits is nil if the function has a wait for
-	// something else too.
+	// something else too. This does not include a lock: only Enter tells that the function takes one.
 	Waits []int
 	// Locks are the locks that the function can hold at the call. UnknownLock is true if it can hold one that a caller cannot name.
 	// UnknownExclusive is true if such a lock can be exclusive.

@@ -10,7 +10,8 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// TestCallbackOrder checks what a function of a different package waits for before a callback, and signals after it. Each case is the body
+// TestCallbackOrder checks what a function of a different package waits for before a callback or before it starts a goroutine, and what it
+// signals after the callback. Each case is the body
 // of a function with the variable x.
 func TestCallbackOrder(t *testing.T) {
 	t.Parallel()
@@ -82,10 +83,36 @@ func TestCallbackOrder(t *testing.T) {
 		{"Once", "var once sync.Once; go lib.AfterOnce(&once, func() { println(x) }); x = 1", true},
 		{"OnceShared", "var once sync.Once; go lib.AfterOnce(&once, func() { println(x) }); once.Do(func() { x = 1 })", false},
 
+		// A wait before the function starts a goroutine without a callback.
+		{"Load", channel + "go lib.Load(ch, &x); x = 1; close(ch)", false},
+		{"LoadEarly", channel + "go lib.Load(ch, &x); close(ch); x = 1", true},
+		{"LoadSent", "ch := make(chan struct{}, 1); go lib.Load(ch, &x); ch <- struct{}{}; x = 1", true},
+		{"LoadOther", channel + "close(other); go lib.Load(other, &x); x = 1; close(ch)", true},
+		{"LoadIf", channel + "go lib.LoadIf(ch, len(os.Args) > 1, &x); x = 1; close(ch)", true},
+		{"LoadFirst", channel + "go lib.LoadFirst(ch, &x); x = 1; close(ch)", true},
+		{"LoadHelper", channel + "go lib.LoadHelper(other, ch, &x); close(other); x = 1; close(ch)", false},
+		{"LoadLater", channel + "go lib.LoadLater(other, ch, &x); close(other); x = 1; close(ch)", false},
+		{"LoadGroup", group + "go lib.LoadGroup(&wg, &x); x = 1; wg.Done()", false},
+		{"LoadGroupEarly", group + "go lib.LoadGroup(&wg, &x); wg.Done(); x = 1", true},
+		{"LoadCancel", cancel + "go lib.LoadCancel(ctx, &x); x = 1; cancel()", false},
+		{"LoadCancelEarly", cancel + "go lib.LoadCancel(ctx, &x); cancel(); x = 1", true},
+		{"LoadWithoutGo", channel + "close(ch); lib.Load(ch, &x); x = 1", true},
+		{"LoadLocked", channel + "var mu sync.Mutex; go lib.LoadLocked(ch, &mu, &x); x = 1; close(ch)", false},
+		{"LoadLockedEarly", channel + "var mu sync.Mutex; go lib.LoadLocked(ch, &mu, &x); close(ch); x = 1", true},
+		{"LoadLockedHeld", channel + "var mu sync.Mutex; mu.Lock(); go lib.LoadLocked(ch, &mu, &x); close(ch); x = 1; mu.Unlock()", false},
+		{"LoadLockedHeldDeferred", channel + "var mu sync.Mutex; mu.Lock(); defer mu.Unlock(); go lib.LoadLocked(ch, &mu, &x); close(ch); x = 1", false},
+		{"LoadLockedFree", channel + "var mu sync.Mutex; mu.Lock(); go lib.LoadLocked(ch, &mu, &x); close(ch); mu.Unlock(); x = 1", true},
+		{"RunLocked", channel + "var mu sync.Mutex; go lib.RunLocked(ch, &mu, func() { println(x) }); close(ch); mu.Lock(); x = 1; mu.Unlock()", false},
+		{"RunLockedEarly", channel + "var mu sync.Mutex; go lib.RunLocked(ch, &mu, func() { println(x) }); close(ch); x = 1", true},
+		{"LoadTwo", channel + "go lib.Load(ch, &x); go func() { x = 1; close(ch) }()", false},
+		{"LoadTwoOther", channel + "close(other); go lib.Load(other, &x); go func() { x = 1; close(ch) }()", true},
+		{"LoadFar", channel + "go far.Load(ch, &x); x = 1; close(ch)", false},
+		{"LoadFarStart", channel + "go far.LoadStart(ch, &x); x = 1; close(ch)", false},
+
 		{"Twice", channel + "lib.Twice(ch, func() { println(x) }); x = 1; close(ch)", true},
 	}
 	var app strings.Builder
-	app.WriteString("package app\n\nimport (\n\t\"context\"\n\t\"lib\"\n\t\"os\"\n\t\"sync\"\n)\n\nvar _ = context.Background\nvar _ sync.Mutex\nvar _ = os.Args\n\n")
+	app.WriteString("package app\n\nimport (\n\t\"context\"\n\t\"far\"\n\t\"lib\"\n\t\"os\"\n\t\"sync\"\n)\n\nvar _ = context.Background\nvar _ sync.Mutex\nvar _ = os.Args\n\n")
 	for _, tc := range cases {
 		fmt.Fprintf(&app, "func %s() {\n\tx := 0\n\t%s\n}\n\n", tc.name, tc.code)
 	}
@@ -117,6 +144,17 @@ func Two(first, fn func())                  { first(); fn() }
 func TwoDoneBetween(wg *sync.WaitGroup, first, fn func()) { first(); wg.Done(); fn() }
 func AfterOnce(once *sync.Once, fn func())  { once.Do(func() {}); fn() }
 
+func Load(ch <-chan struct{}, p *int)                 { <-ch; go func() { println(*p) }() }
+func LoadIf(ch <-chan struct{}, ok bool, p *int)      { if ok { <-ch }; go func() { println(*p) }() }
+func LoadFirst(ch <-chan struct{}, p *int)            { go func() { println(*p) }(); <-ch }
+func LoadGroup(wg *sync.WaitGroup, p *int)            { wg.Wait(); go func() { println(*p) }() }
+func LoadCancel(ctx context.Context, p *int)          { <-ctx.Done(); go func() { println(*p) }() }
+func LoadHelper(a, b <-chan struct{}, p *int)         { <-a; load(b, p) }
+func LoadLocked(ch <-chan struct{}, mu *sync.Mutex, p *int) { <-ch; mu.Lock(); go func() { println(*p) }(); mu.Unlock() }
+func RunLocked(ch <-chan struct{}, mu *sync.Mutex, fn func()) { <-ch; mu.Lock(); fn(); mu.Unlock() }
+func LoadLater(a, b <-chan struct{}, p *int)          { <-a; go func() { <-b; println(*p) }() }
+func load(ch <-chan struct{}, p *int)                 { <-ch; go func() { println(*p) }() }
+
 func Twice(ch <-chan struct{}, fn func())                { go func() { fn(); <-ch; fn() }() }
 `,
 		// The functions of far give the callback to lib, or call it themselves between two calls of lib.
@@ -127,6 +165,8 @@ func AfterWait(ch <-chan struct{}, fn func())  { lib.AfterWait(ch, fn) }
 func OnCancel(ctx context.Context, fn func())  { lib.OnCancel(ctx, fn) }
 func After(ch <-chan struct{}, fn func())      { lib.AfterWait(ch, func() {}); fn() }
 func Before(wg *sync.WaitGroup, fn func())     { fn(); lib.Done(wg, func() {}) }
+func Load(ch <-chan struct{}, p *int)          { lib.Load(ch, p) }
+func LoadStart(ch <-chan struct{}, p *int)     { go lib.Load(ch, p) }
 func Between(wg *sync.WaitGroup, fn func())    { lib.Signal(wg); fn() }
 `,
 		"app/app.go": app.String(),
