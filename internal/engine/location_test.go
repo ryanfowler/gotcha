@@ -93,6 +93,67 @@ func loopElemBirth(items []*item) {
 	})
 }
 
+// TestSameElementOverlap checks locations whose paths have unknown elements. An equal birth identifies only a sole unknown element.
+func TestSameElementOverlap(t *testing.T) {
+	root, birth, other := new(ssa.Parameter), new(ssa.Lookup), new(ssa.Lookup)
+	for _, tc := range []struct {
+		a, b           string
+		birthA, birthB ssa.Instruction
+		overlap        bool
+	}{
+		{"[?]*.n", "[?]*.n", birth, birth, true},
+		{"[?].in", "[?].in.n", birth, birth, true},
+		{"[?]*.n", "[?]*.m", birth, birth, false},
+		{"[?]*.n", "[?]*.n", birth, other, false},
+		{"[?]*.n", "[?]*.n", birth, nil, false},
+		{"[?]*.n", "[?]*.n", nil, nil, false},
+		{"[?]*.m[?]*.n", "[?]*.m[?]*.n", birth, birth, false},
+		{"[*]*.m[?]*.n", "[*]*.m[?]*.n", birth, birth, false},
+		{"[0..]*.m[?]*.n", "[0..]*.m[?]*.n", birth, birth, false},
+	} {
+		a := Location{Root: root, Path: tc.a, birth: tc.birthA}
+		b := Location{Root: root, Path: tc.b, birth: tc.birthB}
+		if a.Overlaps(b) != tc.overlap || b.Overlaps(a) != tc.overlap {
+			t.Errorf("%q and %q, same birth %v: overlap is %v and %v, want %v",
+				tc.a, tc.b, tc.birthA == tc.birthB, a.Overlaps(b), b.Overlaps(a), tc.overlap)
+		}
+	}
+}
+
+func TestLeft(t *testing.T) {
+	res := buildSSA(t, `package p
+
+type item struct{ n int }
+
+var items = map[string]*item{}
+
+func selects(k string) { items[k].n = 1 }
+func caller()          { selects("a") }
+`)
+	fn := srcFunc(t, res, "selects")
+	var l Location
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if st, ok := instr.(*ssa.Store); ok {
+				l, _ = Locator{Stable: func(ssa.Value) bool { return true }}.Locate(st.Addr)
+			}
+		}
+	}
+	if l.birth == nil || !l.Overlaps(l) {
+		t.Fatalf("the location %q does not identify its element", l.Path)
+	}
+	if kept := l.Left(srcFunc(t, res, "caller")); kept != l {
+		t.Errorf("Left of another function changes %#v to %#v", l, kept)
+	}
+	left := l.Left(fn)
+	if left.birth != nil || !left.Same(l) {
+		t.Errorf("Left gives %#v, want %#v without a birth", left, l)
+	}
+	if left.Overlaps(left) {
+		t.Errorf("the element %q has an identity outside of its function", left.Path)
+	}
+}
+
 func TestVariable(t *testing.T) {
 	res := buildSSA(t, `package p
 

@@ -54,6 +54,7 @@ func TestSameElement(t *testing.T) {
 		// Each call of the function selects an element. The instruction is the same, but the element can be different.
 		{"twocalls", "", "func update(k string) { s := byName[k]; s.n++ }; func Run(a, b string) { go update(a); update(b) }"},
 		{"twogoroutines", "", "func update(k string) { s := byName[k]; s.n++ }; func Run(a, b string) { go update(a); go update(b) }"},
+		{"twocallsoffield", "", "func (r *R) update(k string) { s := r.named[k]; s.n++ }; func (r *R) Run(a, b string) { go r.update(a); r.update(b) }"},
 		{"callsinloop", "", "func update(k string) { s := byName[k]; s.n++ }; func Run(ks []string) { for _, k := range ks { go update(k) } }"},
 		{"callsofclosure", "", "func Run(a, b string) { update := func(k string) { s := byName[k]; s.n++ }; go func() { update(a) }(); update(b) }"},
 		{"requests", "", `func Run() { http.HandleFunc("/", func(_ http.ResponseWriter, r *http.Request) { s := byName[r.URL.Path]; s.n++ }) }`},
