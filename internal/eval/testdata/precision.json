@@ -1011,6 +1011,151 @@
         "proven": true
       },
       {
+        "rule": "deferred-nil-error",
+        "file": "cmd/ftp-server-driver.go",
+        "symbol": "(*ftpDriver).CheckPasswd",
+        "code": "defer stopFn(0, err)",
+        "effect": "none",
+        "why": "The trace of the request never shows the error, for example if the LDAP server refuses the login. The caller gets the error."
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/ftp-server-driver.go",
+        "symbol": "(*ftpDriver).Rename",
+        "code": "defer stopFn(0, err)",
+        "effect": "none",
+        "proven": true,
+        "why": "The function always fails with NotImplemented, and the trace of the request never shows this. The caller gets the error."
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/os-instrumented.go",
+        "symbol": "RemoveAll",
+        "code": "defer updateOSMetrics(osMetricRemoveAll, dirPath)(err)",
+        "effect": "none",
+        "why": "The trace of the call of package os never shows the error. The metrics do not use it, and the caller gets it."
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/os-instrumented.go",
+        "symbol": "Mkdir",
+        "code": "defer updateOSMetrics(osMetricMkdir, dirPath)(err)",
+        "effect": "none",
+        "why": "The trace of the call of package os never shows the error. The metrics do not use it, and the caller gets it."
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/os-instrumented.go",
+        "symbol": "MkdirAll",
+        "code": "defer updateOSMetrics(osMetricMkdirAll, dirPath)(err)",
+        "effect": "none",
+        "why": "The trace of the call of package os never shows the error. The metrics do not use it, and the caller gets it."
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/os-instrumented.go",
+        "symbol": "Rename",
+        "code": "defer updateOSMetrics(osMetricRename, src, dst)(err)",
+        "effect": "none",
+        "why": "The trace of the call of package os never shows the error. The metrics do not use it, and the caller gets it."
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/os-instrumented.go",
+        "symbol": "OpenFile",
+        "code": "defer updateOSMetrics(osMetricOpenFileW, name)(err)",
+        "effect": "none",
+        "why": "The trace of the call of package os never shows the error. The metrics do not use it, and the caller gets it. The other defer statement of the function has the same defect, and needs its own correction."
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/os-instrumented.go",
+        "symbol": "OpenFile",
+        "code": "defer updateOSMetrics(osMetricOpenFileR, name)(err)",
+        "effect": "none",
+        "why": "The trace of the call of package os never shows the error. The metrics do not use it, and the caller gets it. The other defer statement of the function has the same defect, and needs its own correction."
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/os-instrumented.go",
+        "symbol": "Access",
+        "code": "defer updateOSMetrics(osMetricAccess, name)(err)",
+        "effect": "none",
+        "why": "The trace of the call of package os never shows the error. The metrics do not use it, and the caller gets it."
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/os-instrumented.go",
+        "symbol": "Open",
+        "code": "defer updateOSMetrics(osMetricOpen, name)(err)",
+        "effect": "none",
+        "why": "The trace of the call of package os never shows the error. The metrics do not use it, and the caller gets it."
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/os-instrumented.go",
+        "symbol": "OpenFileDirectIO",
+        "code": "defer updateOSMetrics(osMetricOpenFileDirectIO, name)(err)",
+        "effect": "none",
+        "why": "The trace of the call of package os never shows the error. The metrics do not use it, and the caller gets it."
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/os-instrumented.go",
+        "symbol": "Lstat",
+        "code": "defer updateOSMetrics(osMetricLstat, name)(err)",
+        "effect": "none",
+        "why": "The trace of the call of package os never shows the error. The metrics do not use it, and the caller gets it."
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/os-instrumented.go",
+        "symbol": "Remove",
+        "code": "defer updateOSMetrics(osMetricRemove, deletePath)(err)",
+        "effect": "none",
+        "why": "The trace of the call of package os never shows the error. The metrics do not use it, and the caller gets it."
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/os-instrumented.go",
+        "symbol": "Stat",
+        "code": "defer updateOSMetrics(osMetricStat, name)(err)",
+        "effect": "none",
+        "why": "The trace of the call of package os never shows the error. The metrics do not use it, and the caller gets it."
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/os-instrumented.go",
+        "symbol": "Create",
+        "code": "defer updateOSMetrics(osMetricCreate, name)(err)",
+        "effect": "none",
+        "why": "The trace of the call of package os never shows the error. The metrics do not use it, and the caller gets it."
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/os-instrumented.go",
+        "symbol": "Fdatasync",
+        "code": "defer updateOSMetrics(osMetricFdatasync, fn)(err)",
+        "effect": "none",
+        "why": "The trace of the call of package os never shows the error. The metrics do not use it, and the caller gets it."
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/os_unix.go",
+        "symbol": "openFileWithFD",
+        "code": "defer updateOSMetrics(osMetricOpenFileWFd, name)(err)",
+        "effect": "none",
+        "why": "The trace of the call of package os never shows the error. The metrics do not use it, and the caller gets it. The other defer statement of the function has the same defect, and needs its own correction."
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/os_unix.go",
+        "symbol": "openFileWithFD",
+        "code": "defer updateOSMetrics(osMetricOpenFileRFd, name)(err)",
+        "effect": "none",
+        "why": "The trace of the call of package os never shows the error. The metrics do not use it, and the caller gets it. The other defer statement of the function has the same defect, and needs its own correction."
+      },
+      {
         "rule": "lost-field-write",
         "file": "cmd/site-replication-utils.go",
         "symbol": "(*siteResyncMetrics).updateState",

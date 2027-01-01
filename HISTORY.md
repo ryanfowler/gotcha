@@ -3274,6 +3274,9 @@ statement sets it before the deferred call runs, but the call kept the nil value
 assignment. `return nil` and `return err` do not count, and neither does a result without a name or a different result. If the function also has an
 assignment, the finding still names the assignment, so the earlier findings stay the same.
 
+This is the first real effect of the correction: minio has 18 new findings, and all are real, but only the trace of a request or of a call of package `os`
+loses the error.
+
 ## More errors that are always new
 
 `wrapped-error-test` now also knows `errors.Join`, which never gives one of its arguments. It also follows a variable that has more than one possible
