@@ -1030,12 +1030,40 @@ func read(name string) error {
 }
 `},
 	// The function adds text only to an error, and hides an expected one.
-	{name: "failhidden", rule: report.RuleResourceLeak, code: `
+	{name: "failhidden", code: `
 func demo() { read(".") }
 
 func remove(name string) error {
 	if err := os.Remove(name); err != nil {
 		return nil
+	}
+	return nil
+}
+
+func wrap(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("remove: %w", err)
+}
+
+func read(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	if err := wrap(remove("missing")); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`},
+	{name: "failnothidden", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(".") }
+
+func remove(name string) error {
+	if err := os.Remove(name); err != nil {
+		return err
 	}
 	return nil
 }
@@ -1599,7 +1627,7 @@ func read(name string) error {
 }
 `},
 	// The program continues only if the call failed.
-	{name: "expectederror", rule: report.RuleResourceLeak, code: `
+	{name: "expectederror", code: `
 func demo() { read("missing") }
 
 func isMissing(err error) bool { return err != nil && errors.Is(err, os.ErrNotExist) }
@@ -1612,7 +1640,7 @@ func read(name string) {
 	func() { fmt.Println(err) }()
 }
 `},
-	{name: "expectedfalse", rule: report.RuleResourceLeak, code: `
+	{name: "expectedfalse", code: `
 func demo() { read("missing", false) }
 
 func isMissing(err error) bool { return err != nil && errors.Is(err, os.ErrNotExist) }
@@ -1621,6 +1649,18 @@ func read(name string, again bool) {
 	_, err := os.Open(name)
 	if isMissing(err) == false {
 		panic("the file exists")
+	}
+}
+`},
+	{name: "expectedfile", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read(".") }
+
+func isMissing(err error) bool { return err != nil && errors.Is(err, os.ErrNotExist) }
+
+func read(name string) {
+	_, err := os.Open(name)
+	if isMissing(err) {
+		panic("the file does not exist")
 	}
 }
 `},
