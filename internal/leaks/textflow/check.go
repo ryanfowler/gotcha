@@ -349,22 +349,27 @@ func (c *check) isSame(v ssa.Value) bool {
 }
 
 // isSameText reports whether a and b are the same value, or possibly get the same value from two equal calls or reads.
-func isSameText(a, b ssa.Value) bool {
+func isSameText(a, b ssa.Value) bool { return isSameSeen(a, b, make(map[[2]ssa.Value]bool)) }
+
+// isSameSeen is isSameText. seen has the pairs that the search already compared. The first difference ends the search, so they are the same.
+func isSameSeen(a, b ssa.Value, seen map[[2]ssa.Value]bool) bool {
 	a, b = engine.Origin(a), engine.Origin(b)
-	if a == b || isElement(a) || isElement(b) || engine.SameAddress(a, b) {
+	pair := [2]ssa.Value{a, b}
+	if a == b || seen[pair] || isElement(a) || isElement(b) || engine.SameAddress(a, b) {
 		return true
 	}
+	seen[pair] = true
 	switch x := a.(type) {
 	case *ssa.Const:
 		y, ok := b.(*ssa.Const)
 		return ok && elementAt(x) == elementAt(y)
 	case *ssa.BinOp:
 		y, ok := b.(*ssa.BinOp)
-		return ok && x.Op == y.Op && isSameText(x.X, y.X) && isSameText(x.Y, y.Y)
+		return ok && x.Op == y.Op && isSameSeen(x.X, y.X, seen) && isSameSeen(x.Y, y.Y, seen)
 	case *ssa.Call:
 		y, ok := b.(*ssa.Call)
-		return ok && engine.CalleeOf(&x.Call) != nil && inspect.CalleeName(x) == inspect.CalleeName(y) && isSameText(x.Call.Value, y.Call.Value) &&
-			slices.EqualFunc(x.Call.Args, y.Call.Args, isSameText)
+		return ok && engine.CalleeOf(&x.Call) != nil && inspect.CalleeName(x) == inspect.CalleeName(y) && isSameSeen(x.Call.Value, y.Call.Value, seen) &&
+			slices.EqualFunc(x.Call.Args, y.Call.Args, func(a, b ssa.Value) bool { return isSameSeen(a, b, seen) })
 	}
 	return false
 }

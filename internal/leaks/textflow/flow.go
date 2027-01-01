@@ -141,9 +141,9 @@ func (f *Flow) update(fn *ssa.Function) (changed bool) {
 		case *ssa.Return:
 			for i, result := range x.Results {
 				paths := textsIn(object.Signature().Results().At(i).Type())
-				if length, exact := lengthOf(result, make(map[*ssa.Phi]int64)); exact && length < maxFields && slices.Equal(paths, []Path{elementPath}) {
+				if length := lengthOf(result); length.exact && length.least < maxFields && slices.Equal(paths, []Path{elementPath}) {
 					paths = nil
-					for i := range length {
+					for i := range length.least {
 						paths = append(paths, Path(fmt.Sprintf("[%d]/", i)))
 					}
 				}
