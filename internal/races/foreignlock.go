@@ -69,6 +69,15 @@ func (c *checker) applyForeign(call *ssa.Call, held *heldLocks, shared *bool) (c
 		surely := e.Sure && asked == asksSurely
 		id := c.foreignLock(e.Lock, f)
 		switch {
+		case e.Takes && (*held).has(id):
+			// The function releases the lock of a caller that holds it.
+			if e.Bits == facts.EffectRelease {
+				changed = releaseHeld(held, shared, id) || changed
+			} else {
+				changed = doubtHeld(held, shared, id) || changed
+			}
+		case e.Takes && e.Bits&facts.MayIfFree == 0:
+			// It releases only the lock that it took itself.
 		case e.Bits&facts.MayIfFree != 0:
 			surely = surely || e.Bits&facts.MustIfFree != 0 || f.isLockMethod()
 			exclusive := e.Mode != facts.LockShared || (*held)[id] || id == unknownLock

@@ -481,22 +481,8 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 // analysis of the package. The new fixes get the hashes of the files that they edit.
 func (r *run) collect(results []any, ignores *report.IgnoreSet, known []claim.Finding, hashes map[string]string) pkgResult {
 	out := pkgResult{Findings: slices.Clone(known)}
-	// Preserve single-finding-per-position parity between the split leaks and
-	// security analyzers (which previously shared one inspect.Checker).
-	var leaksPos map[token.Pos]bool
 	for _, res := range results {
 		for _, f := range r.suite.Findings(res) {
-			if info, ok := report.LookupRule(f.Rule); ok && (info.Module == report.ModuleLeaks || info.Module == report.ModuleSecurity) {
-				if f.Pos.IsValid() {
-					if leaksPos == nil {
-						leaksPos = make(map[token.Pos]bool)
-					}
-					if leaksPos[f.Pos] {
-						continue
-					}
-					leaksPos[f.Pos] = true
-				}
-			}
 			for _, fix := range f.Fixes {
 				for i := range fix.Edits {
 					fix.Edits[i].FileHash = hashes[fix.Edits[i].File]

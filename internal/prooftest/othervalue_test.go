@@ -65,6 +65,51 @@ func open(k kind, name string) error {
 	return nil
 }
 `},
+	// The type has no constants, or only one: it does not tell which values are usual.
+	{name: "otherplain", rule: report.RuleLostResult, shows: "panic", code: `
+func demo() {
+	if open(7, "/dev/null") == nil {
+		panic("no error for the wrong code")
+	}
+}
+
+type code int
+
+func open(c code, name string) error {
+	switch c {
+	case 1:
+		return os.WriteFile(name, []byte("first"), 0o600)
+	case 2:
+		return os.WriteFile(name, []byte("second"), 0o600)
+	default:
+		fmt.Errorf("no code %d", c)
+	}
+	return nil
+}
+`},
+	{name: "otherspecial", rule: report.RuleLostResult, shows: "panic", code: `
+func demo() {
+	if open(7, "/dev/null") == nil {
+		panic("no error for the wrong code")
+	}
+}
+
+type code int
+
+const none code = 0
+
+func open(c code, name string) error {
+	switch c {
+	case none:
+		return os.WriteFile(name, []byte("first"), 0o600)
+	case 1:
+		return os.WriteFile(name, []byte("second"), 0o600)
+	default:
+		fmt.Errorf("no code %d", c)
+	}
+	return nil
+}
+`},
 }
 
 func TestOtherValues(t *testing.T) {

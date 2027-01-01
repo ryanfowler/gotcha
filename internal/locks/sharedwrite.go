@@ -2,6 +2,7 @@ package locks
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -74,7 +75,7 @@ func (r *runner) checkedUnderRLock(f *fieldStats, a *access, writeLocks map[guar
 	if !a.touch.Ambiguous || a.touch.Pointee {
 		return guardID{}, false // writeUnderRLock decides about a write with known callers
 	}
-	for g := range a.guards {
+	for _, g := range slices.SortedFunc(maps.Keys(a.guards), compareGuards) {
 		if len(writeLocks[g]) > 0 && f.checkedBefore(a, g) && !r.choosesMode(a, g) {
 			return g, true
 		}
@@ -91,7 +92,7 @@ func (r *runner) ownerLock(a *access) (engine.LockKey, bool) {
 	if !ok {
 		return engine.LockKey{}, false
 	}
-	for key := range a.touch.Locks {
+	for _, key := range slices.SortedFunc(maps.Keys(a.touch.Locks), facts.CompareLockKeys) {
 		lock := claim.ObjectAt(key)
 		owner := lock.Path[:strings.LastIndex(lock.Path, ".")+1]
 		inside, ok := strings.CutPrefix(object.Path, owner)

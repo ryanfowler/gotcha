@@ -62,6 +62,7 @@ func (t *tracer) address(addr ssa.Value, path []int, at ssa.Instruction, calls *
 		if t.steps++; t.steps > maxTraced {
 			return unclearObject
 		}
+		calls = calls.withState()
 		switch x := addr.(type) {
 		case *ssa.FieldAddr:
 			addr, path = x.X, append([]int{x.Field}, path...)
@@ -111,7 +112,7 @@ func (t *tracer) address(addr ssa.Value, path []int, at ssa.Instruction, calls *
 			if calls == nil || calls.call == nil {
 				return otherObject
 			}
-			at, calls = calls.call, calls.up
+			at, calls = calls.call, calls.up.withState()
 		}
 		return unclearObject
 	}

@@ -48,6 +48,8 @@ type iteration struct {
 	blocks bool
 	// readsBody reports that a scanner reads the body of a response. The connection can fail, as for a result set.
 	readsBody bool
+	// mayReplace reports that the code possibly stored a different body, such as data in memory, in the response before.
+	mayReplace bool
 }
 
 // CheckIterations reports a loop over an iterator if no code examines the error of the
@@ -126,6 +128,14 @@ func (it *iteration) stopsScanner() {
 		if v, ok := engine.FieldVar(field); !ok || v.Name() != "Body" {
 			return
 		}
+		changes := inspect.BodyChangesIn(x.Parent())
+		if changes.IsNewAt(field.X, x) {
+			return // the code read the response before, and the scanner reads the data
+		}
+		mayReplace := changes.MayReplace(field.X)
+		it.mayReplace = engine.AnyInstr(x.Parent(), func(instr ssa.Instruction) bool {
+			return mayReplace(instr) && engine.MayPrecede(instr, x, nil)
+		})
 		line := ""
 		it.assumes = "The connection can fail while the loop reads the response."
 		if it.hasLimit() {
@@ -337,6 +347,8 @@ func reportIteration(c *inspect.Checker, fn *ssa.Function, it iteration, end end
 		fmt.Sprintf("%s; examine %s() after the loop", message, it.check), evidence)
 	switch {
 	case f == nil:
+	case it.mayReplace:
+		f.Confirm("The scanner reads the connection, and not a body that the code stored in the response.")
 	case end.ret != nil && end.usage.level < compared:
 		f.Confirm("Code that gets the error " + end.says.Name() + " examines it.")
 	case end.step != nil:

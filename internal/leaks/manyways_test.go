@@ -8,8 +8,8 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// TestManyWays has functions with 28 conditions that change one variable. A search that follows each way to the first value of the variable has no
-// end. In each source, a line with N stands for 28 lines.
+// TestManyWays has functions with 28 conditions that change one variable, or that use one value two times in each of 28 lines. A search that
+// follows each way to the first value of the variable has no end. In each source, a line with N stands for 28 lines.
 func TestManyWays(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct{ rule, code string }{
@@ -103,6 +103,40 @@ func NoTime(is []bool, url string) error {
 	println(conn.LocalAddr())
 	return nil
 }`},
+		"list that the code adds to itself": {report.RuleRequestInSQL, `
+func Find(db *sql.DB, r *http.Request) {
+	cols := []string{"id"}
+	cols = append(cols, cols...) // [N]
+	cols = append(cols, r.FormValue("col"))
+	db.Query("SELECT " + cols[0])
+	for _, col := range cols {
+		db.Query("SELECT " + col) // want "the statement contains the text"
+	}
+}`},
+		"two equal names": {report.RuleRequestInSQL, `
+var calls int
+
+func join(a, b string) string { calls++; return a + b }
+
+func Find(db *sql.DB, r *http.Request, name string) {
+	a, b := name, name
+	a = join(a, a) // [N]
+	b = join(b, b) // [N]
+	if r.FormValue(b) == "" { return }
+	db.Query("SELECT " + r.FormValue(a)) // want "the statement contains the text"
+}`},
+		"arguments that the code adds to themselves": {report.RuleRequestInCommand, `
+func Command(r *http.Request, args []string) {
+	args = append(args, args...) // [N]
+	exec.Command("sh", args...).Run()
+	exec.Command("sh", "-c", "ping "+r.FormValue("host")).Run() // want "the command for the shell contains the text"
+}`},
+		"seed that the code adds to itself": {report.RulePredictableSecret, `
+func newPassword() string {
+	seed := time.Now().UnixNano()
+	seed += seed // [N]
+	return fmt.Sprint(rand.New(rand.NewSource(seed)).Int63()) // want "makes its result with math/rand"
+}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -115,7 +149,7 @@ func NoTime(is []bool, url string) error {
 func manyWays(code string) string {
 	var b strings.Builder
 	b.WriteString("package p\n\nimport (\n")
-	for _, path := range []string{"context", "net", "net/http", "os/exec", "time"} {
+	for _, path := range []string{"context", "database/sql", "fmt", "math/rand", "net", "net/http", "os/exec", "time"} {
 		if strings.Contains(code, path[strings.LastIndex(path, "/")+1:]+".") {
 			b.WriteString(strconv.Quote(path) + "\n")
 		}

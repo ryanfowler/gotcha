@@ -1060,7 +1060,7 @@ func (c *checker) entersWithoutStarter(s *summary, g spawn, x access, after chan
 	if x.enter.has(after) {
 		return true
 	}
-	if x.bodyAt == nil || g.body == nil || !x.calleeEnter.has(after) || !x.enter.has(after&^bySignal) {
+	if !x.calleeEnter.has(after) || !g.inLibrary() && (x.bodyAt == nil || g.body == nil || !x.enter.has(after&^bySignal)) {
 		return false
 	}
 	return c.entersFrom(g, x, after, func(at ssa.Instruction) *hearing {
@@ -1074,18 +1074,34 @@ func (c *checker) entersWithoutHearing(s *summary, listener spawn, a access, aft
 	if a.enter.has(after) {
 		return true
 	}
-	if a.bodyAt == nil || listener.body == nil || !a.calleeEnter.has(after) || !a.enter.has(after&^bySignal) {
+	if !a.calleeEnter.has(after) || !a.enter.has(after&^bySignal) || !listener.inLibrary() && (a.bodyAt == nil || listener.body == nil) {
 		return false
 	}
 	h := c.recvHearing(s, speaker)
 	return c.entersFrom(listener, a, after, func(ssa.Instruction) *hearing { return h })
 }
 
+// inLibrary reports whether a function of a different package waits or signals in the goroutine, or before it starts the goroutine.
+func (g spawn) inLibrary() bool {
+	return slices.ContainsFunc(g.outer, func(l launch) bool { return l.library != nil })
+}
+
 // entersFrom reports whether access a in goroutine g, and each go statement that
 // leads to g, can run without a wait on the channels of after. hear returns the
 // waits before an instruction that do not count.
 func (c *checker) entersFrom(g spawn, a access, after channel, hear func(at ssa.Instruction) *hearing) bool {
-	for _, l := range append([]launch{{g.body, a.bodyAt}}, g.outer...) {
+	launches := g.outer
+	if g.body != nil {
+		launches = append([]launch{{fn: g.body, at: a.bodyAt}}, launches...)
+	}
+	for _, l := range launches {
+		if l.library != nil {
+			// The names of the waits do not include the locks.
+			if !l.library.enter.has(after) && !(l.library.enter.has(after&byLock) && hear(a.bodyAt).deafLibrary(l.library)) {
+				return false
+			}
+			continue
+		}
 		if f := c.flow(l.fn); f == nil || !f.enters(l.at, after, hear(l.at)) {
 			return false
 		}

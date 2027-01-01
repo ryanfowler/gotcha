@@ -158,6 +158,9 @@ type access struct {
 	write       bool
 	atomic      bool
 	split       bool // see splitOn
+	// inLibrary is true if the access is in a callback of a function of a different package that possibly waits before the callback or
+	// signals after it. The names of these objects are not known.
+	inLibrary bool
 	// maybe is true if the access runs only under a condition.
 	maybe bool
 	// claimed tells whether at most one of the goroutines that run the same
@@ -220,11 +223,25 @@ type spawn struct {
 	uncertain bool
 }
 
-// launch is an instruction of fn that starts a goroutine.
+// launch is an instruction of fn that starts a goroutine. If library is not nil, it is a function of a different package that calls fn in
+// the goroutine, and at is nil. If fn is nil too, the function starts the goroutine itself, and no function of the package runs in it.
 type launch struct {
-	fn *ssa.Function
-	at ssa.Instruction
+	fn      *ssa.Function
+	at      ssa.Instruction
+	library *libraryOrder
 }
+
+// libraryOrder is what a function of a different package does before and after it calls a callback, or before it starts a goroutine.
+type libraryOrder struct {
+	// enter has the channel sets that it can avoid before the callback, and release has the channels on which it can signal after it.
+	enter   signals
+	release channel
+	// waits has the channels, wait groups, and contexts for which it waits before the callback. It is nil if they are not all known.
+	waits []ssa.Value
+}
+
+// orders reports whether the function possibly waits before the callback or signals after it.
+func (l *libraryOrder) orders() bool { return l.enter != everySignal || l.release&^byIdle != 0 }
 
 // summaryKey names a summary: a function and the key of its context.
 type summaryKey struct {

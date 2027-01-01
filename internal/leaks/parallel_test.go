@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -102,6 +103,7 @@ func TestParallelChecksFirstCheckWins(t *testing.T) {
 			var synthetic []checkEntry
 			rules := []string{
 				report.RuleGoroutineLeak,
+				report.RuleGoroutineLeak,
 				report.RuleResourceLeak,
 				report.RuleHTTPBodyLeak,
 				report.RuleMissingSignal,
@@ -120,9 +122,9 @@ func TestParallelChecksFirstCheckWins(t *testing.T) {
 							return
 						}
 						fn := c.Prog.Funcs[0]
-						// Checks 0 and 1 emit at the exact same position; check 0 must win.
+						// Checks 0 and 1 of one rule emit at the exact same position; check 0 must win.
 						if i == 0 || i == 1 {
-							c.Emit(fn, r, fn.Pos(), fn.Name(), "title", "msg", nil)
+							c.Emit(fn, r, fn.Pos(), fn.Name(), "title "+strconv.Itoa(i), "msg", nil)
 						}
 					},
 				})
@@ -146,7 +148,7 @@ func F() {}
 	})
 	analyzertest.Run(t, dir, probe, "p")
 
-	if len(seqFindings) != 1 || seqFindings[0].Rule != report.RuleGoroutineLeak {
+	if len(seqFindings) != 1 || seqFindings[0].Title != "title 0" {
 		t.Fatalf("unexpected sequential findings: %+v", seqFindings)
 	}
 	if !reflect.DeepEqual(seqFindings, parFindings) {

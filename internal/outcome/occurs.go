@@ -141,9 +141,20 @@ type sources struct {
 // stack has the calls through which the search came to the function fn. The parameters of fn then have the values of the call. The same calls
 // are always the same object. If call is nil, code outside of the package calls fn, an exported function, with all kinds of arguments.
 type stack struct {
-	call *ssa.Call
+	call ssa.CallInstruction // possibly a defer statement: it has the arguments, but the state can change before the call
 	fn   *ssa.Function
 	up   *stack
+}
+
+// withState returns the calls for a search of the state before the code of c. It is nil if the last call is deferred: the state can change after
+// the defer statement.
+func (c *stack) withState() *stack {
+	if c != nil {
+		if _, ok := c.call.(*ssa.Defer); ok {
+			return nil
+		}
+	}
+	return c
 }
 
 // enter returns the calls for the code of callee, or false if there are too many of them.
@@ -209,10 +220,16 @@ func (s *sources) argument(x *ssa.Parameter) (arg ssa.Value, calls *stack, known
 }
 
 // argumentOf returns the argument of the call for the parameter x of a function that it runs, or nil if the call does not show it, as for the
-// receiver of a bound method.
+// receiver of a bound method. If the call is one of sync.Once.Do, it shows the receiver.
 func argumentOf(call ssa.CallInstruction, x *ssa.Parameter) ssa.Value {
 	params, args := x.Parent().Params, call.Common().Args
 	i := slices.Index(params, x)
+	if engine.SSAFuncIs(call.Common().StaticCallee(), "(*sync.Once).Do") && x.Parent() != call.Common().StaticCallee() {
+		if bound, ok := args[1].(*ssa.MakeClosure); ok && i == 0 && len(bound.Bindings) == 1 && len(params) == 1 {
+			return bound.Bindings[0]
+		}
+		return nil
+	}
 	if call.Common().IsInvoke() {
 		i--
 	}

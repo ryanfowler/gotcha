@@ -127,58 +127,72 @@ func (path Path) inAppend(list ssa.Value) (inList, inAdded Path) {
 	if !ok {
 		return path, path
 	}
-	length, exact := lengthOf(list, make(map[*ssa.Phi]int64))
-	switch {
-	case i < length:
+	switch length := lengthOf(list); {
+	case i < length.least:
 		return path, nowhere
-	case exact:
-		return nowhere, Path(fmt.Sprintf("[%d]/", i-length)) + rest
+	case length.exact:
+		return nowhere, Path(fmt.Sprintf("[%d]/", i-length.least)) + rest
 	}
 	return path, elementPath + rest
 }
 
-// lengthOf returns the smallest length of list that the code shows. exact reports whether the list always has this length. seen has
-// the results for the values that depend on the way to them.
-func lengthOf(list ssa.Value, seen map[*ssa.Phi]int64) (length int64, exact bool) {
+// A listLength is the smallest length of a list that the code shows. exact is true if the list always has this length.
+type listLength struct {
+	least int64
+	exact bool
+}
+
+// longList is the length of a list whose elements no rule examines one by one.
+const longList = math.MaxInt32
+
+// lengthOf returns the length of list.
+func lengthOf(list ssa.Value) listLength { return lengthIn(list, new(inspect.LoopSearch[listLength])) }
+
+// lengthIn is lengthOf. search has the lengths of the lists that come from more than one list: s = append(s, s...) uses s two times.
+func lengthIn(list ssa.Value, search *inspect.LoopSearch[listLength]) listLength {
+	// A loop only adds elements to the values that come from other edges.
+	inLoop := listLength{least: longList}
 	switch x := list.(type) {
 	case *ssa.Const:
-		return 0, true
+		return listLength{0, true}
 	case *ssa.MakeSlice:
-		return inspect.IntConst(x.Len)
+		length, exact := inspect.IntConst(x.Len)
+		return listLength{length, exact}
 	case *ssa.Slice:
 		var low int64
 		if x.Low != nil {
+			var exact bool
 			if low, exact = inspect.IntConst(x.Low); !exact {
-				return 0, false
+				return listLength{}
 			}
 		}
 		if x.High != nil {
 			high, exact := inspect.IntConst(x.High)
-			return max(high-low, 0), exact
+			return listLength{max(high-low, 0), exact}
 		}
 		if pointer, ok := x.X.Type().Underlying().(*types.Pointer); ok {
-			return pointer.Elem().Underlying().(*types.Array).Len() - low, true
+			return listLength{pointer.Elem().Underlying().(*types.Array).Len() - low, true}
 		}
-		length, exact = lengthOf(x.X, seen)
-		return max(length-low, 0), exact
+		length := lengthIn(x.X, search)
+		return listLength{max(length.least-low, 0), length.exact}
 	case *ssa.Phi:
-		if known, ok := seen[x]; ok {
-			return known, false
-		}
-		seen[x] = math.MaxInt32 // a loop only adds elements to the values that come from other edges
-		length = math.MaxInt32
-		for _, edge := range x.Edges {
-			n, _ := lengthOf(edge, seen)
-			length = min(length, n)
-		}
-		seen[x] = length
-		return length, false
+		return search.Of(x, inLoop, func() listLength {
+			length := inLoop
+			for _, edge := range x.Edges {
+				length.least = min(length.least, lengthIn(edge, search).least)
+			}
+			return length
+		})
 	case *ssa.Call:
 		if inspect.IsBuiltin(&x.Call, "append") {
-			first, exact := lengthOf(x.Call.Args[0], seen)
-			second, exact2 := lengthOf(x.Call.Args[1], seen)
-			return first + second, exact && exact2
+			return search.Of(x, inLoop, func() listLength {
+				first, second := lengthIn(x.Call.Args[0], search), lengthIn(x.Call.Args[1], search)
+				if length := first.least + second.least; length < longList {
+					return listLength{length, first.exact && second.exact}
+				}
+				return inLoop
+			})
 		}
 	}
-	return 0, false
+	return listLength{}
 }

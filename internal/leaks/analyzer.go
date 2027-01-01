@@ -269,18 +269,23 @@ func runChecks(c *inspect.Checker, enabled []checkEntry, threshold int) []claim.
 		panic(*text)
 	}
 
-	// Merge in exact checks-table order so first-check-wins reported[pos]
-	// semantics, finding ordering, and Pass.Report diagnostics match sequential
-	// execution.
-	reported := make(map[token.Pos]bool)
+	// Merge in exact checks-table order so that the findings and the
+	// diagnostics match sequential execution. The first check of a rule that
+	// reports a position wins.
+	type place struct {
+		rule string
+		pos  token.Pos
+	}
+	reported := make(map[place]bool)
 	var findings []claim.Finding
 	for _, batch := range perCheck {
 		for i, f := range batch.findings {
 			if f.Pos.IsValid() {
-				if reported[f.Pos] {
+				at := place{f.Rule, f.Pos}
+				if reported[at] {
 					continue
 				}
-				reported[f.Pos] = true
+				reported[at] = true
 			}
 			findings = append(findings, f)
 			if i < len(batch.diags) && c.Pass != nil && c.Pass.Report != nil {
@@ -292,8 +297,8 @@ func runChecks(c *inspect.Checker, enabled []checkEntry, threshold int) []claim.
 }
 
 // checks has the code that looks for the findings of each rule. A rule can have
-// several checks. The order is important: a position has at most one finding, and
-// the first check that reports it wins.
+// several checks. Their order is important: the rule has at most one finding at a
+// position, and the first check that reports it wins.
 var checks = []checkEntry{
 	{report.RuleGoroutineLeak, resource.CheckGoroutineLeaks},
 	{report.RuleGoroutineLeak, resource.CheckStuckReceivers},
