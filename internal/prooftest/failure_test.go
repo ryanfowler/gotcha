@@ -832,7 +832,7 @@ if err := run(); err != nil {
 }
 `),
 	// An argument can have the result that a loop or a condition needs, or not.
-	failureCase("failsnilarg", "", `
+	withoutFinding(failureCase("failsnilarg", "", `
 func none() io.Writer { return nil }
 func run(w io.Writer) error {
 	if w != nil {
@@ -843,6 +843,19 @@ func run(w io.Writer) error {
 }
 `, `
 if err := run(none()); err != nil {
+	return err
+}
+`)),
+	failureCase("failsnotnilarg", occurs, `
+func run(w io.Writer) error {
+	if w != nil {
+		_, err := os.Stat("missing")
+		return err
+	}
+	return nil
+}
+`, `
+if err := run(os.Stdout); err != nil {
 	return err
 }
 `),
@@ -1086,7 +1099,7 @@ if err := (&srv{ended(), nil}).run(); err != nil {
 }
 `),
 	// The conditions on the way to the failure exclude each other.
-	failureCase("failsmopposite", "", `
+	withoutFinding(failureCase("failsmopposite", "", `
 func stat() error { _, err := os.Stat("missing"); return err }
 
 var count int
@@ -1096,6 +1109,25 @@ func run(x *int) error {
 		count++
 	}
 	if x != nil && x == nil {
+		return stat()
+	}
+	return nil
+}
+`, `
+if err := run(nil); err != nil {
+	return err
+}
+`)),
+	failureCase("failsmsame", occurs, `
+func stat() error { _, err := os.Stat("missing"); return err }
+
+var count int
+
+func run(x *int) error {
+	if x != nil {
+		count++
+	}
+	if x == nil {
 		return stat()
 	}
 	return nil
@@ -2551,12 +2583,33 @@ if err := run(name); err == nil {
 }
 return f.Close()
 `),
-	nilCase("swraponly", "", `
+	withoutFinding(nilCase("swraponly", "", `
 func wrap(err error) error {
 	if err == nil {
 		return nil
 	}
 	return fmt.Errorf("a: %w", err)
+}
+`, "wrap(errOne)")),
+	nilCase("swraponlynil", occurs, `
+func wrap(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("a: %w", err)
+}
+
+func exists() error {
+	_, err := os.Stat(".")
+	return err
+}
+`, "wrap(exists())"),
+	nilCase("swrapfornil", occurs, `
+func wrap(err error) error {
+	if err == nil {
+		return errTwo
+	}
+	return nil
 }
 `, "wrap(errOne)"),
 	nilCase("sloop", occurs, `
