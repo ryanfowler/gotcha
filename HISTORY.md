@@ -3420,6 +3420,20 @@ In a scan of 408 projects with a 4 GB limit (`--cache=false`, `GOMAXPROCS=3`), g
   `terraform-provider-panos` completed at 6,518 MB RSS, but `nats-server` wall time rose by 23.5 % (23.76 s to 29.35 s). Without a barrier (syntax-first
   order), `terraform-provider-panos` used 7,611 MB RSS and `nats-server` user instructions rose by 4.1 % (194.4B to 202.4B), above the 2 % limit.
 
+## A hidden finding that hid another one
+
+The modules `leaks` and `security` show one finding at each position. The analysis made this choice first, before the filters. So a finding that the
+user did not see could hide another one: `//gotcha:ignore resource-leak` at an `os.OpenFile` also hid `missing-truncate` and `readable-private-key`.
+A baseline and `--confidence=proven` did the same. With the last one, a `likely` `use-before-error-check` hid a proven `unchecked-iteration-error`.
+
+Now the analysis keeps the findings of all rules, and the report makes the choice after all filters. The first rule of the catalog wins.
+A new baseline has all the findings of a position. With an old baseline, a finding that was hidden before can appear.
+
+- In 6 projects with all rules (bbolt, caddy, syncthing, prometheus, moby, consul), no position has findings of two rules. Packages of caddy and
+  syncthing that need missing modules are not in this number.
+- Accepted limit: in the modules `races` and `locks`, one finding at a position still hides the others, also if the user ignores it. The rules there
+  often tell the same defect. `reach.Program.Settle` also drops a finding that needs evidence if a different finding is at the same position.
+
 ## Lock helpers of other packages
 
 `goroutine-race` gave a false proof for correct code that takes its lock in a function of a different package, as in
@@ -3494,16 +3508,16 @@ mutex again, as in `*s = Store{mu: s.mu}`. The search starts only when there is 
   at the `Lock` of the branch, which does not wait. The lock state joins the two branches, so the last `Lock`, which can wait forever, has no finding.
 - An old limit stays: if the package gives a new pointer to the field of a lock somewhere, `self-deadlock` does not examine this lock.
 
-## A hidden finding that hid another one
+## Goroutines of other packages in one mode of a program
 
-The modules `leaks` and `security` show one finding at each position. The analysis made this choice first, before the filters. So a finding that the
-user did not see could hide another one: `//gotcha:ignore resource-leak` at an `os.OpenFile` also hid `missing-truncate` and `readable-private-key`.
-A baseline and `--confidence=proven` did the same. With the last one, a `likely` `use-before-error-check` hid a proven `unchecked-iteration-error`.
+A program often has modes: one branch of `main` starts a worker, and the other one starts the HTTP server. The two never run together. `request-race`
+knows this, but it still gave a wrong proof if the function of the worker is in a different package. The join of the packages makes the entry of such
+a goroutine from the `go` statement, and this copy did not have the conditions around the statement.
 
-Now the analysis keeps the findings of all rules, and the report makes the choice after all filters. The first rule of the catalog wins.
-A new baseline has all the findings of a position. With an old baseline, a finding that was hidden before can appear.
-
-- In 6 projects with all rules (bbolt, caddy, syncthing, prometheus, moby, consul), no position has findings of two rules. Packages of caddy and
-  syncthing that need missing modules are not in this number.
-- Accepted limit: in the modules `races` and `locks`, one finding at a position still hides the others, also if the user ignores it. The rules there
-  often tell the same defect. `reach.Program.Settle` also drops a finding that needs evidence if a different finding is at the same position.
+- One function now makes each entry from the call that starts it. So no entry can lose the conditions, the tests, or the doubt of the call.
+- If two branches start the same goroutine, each of them has an entry. So the race stays proven if the branch of the server also starts the worker.
+  In a loop, the branches differ only in their tests. So two entries with different tests are also different, in one package and in more than one.
+- In a loop, one round can start the worker, and a later round the server. This finding is `likely` if both depend on the same variable, as before in
+  one package.
+- Known gap, also in one package: code that the program calls through a function value, such as the function of a command, possibly runs more than one
+  time. gotcha then does not use its branches, and gives a proof.
