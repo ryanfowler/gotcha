@@ -262,7 +262,14 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 	if isUnclear && f != nil {
 		f.Assume("The function can return before it receives all the values.")
 	}
-	doubtReturn(c, f, step, send)
+	// The count has the sends of all these goroutines, so none of them can end early.
+	var waits []ssa.Instruction
+	for _, g := range leaking {
+		for _, site := range g.sends {
+			waits = append(waits, site.send, site.wait())
+		}
+	}
+	doubtReturn(c, f, step, waits...)
 }
 
 func emitSendLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, goInstr *ssa.Go, send *ssa.Send, rets []*ssa.Return, chanCap, numSenders, totalSends, gotRecvs int) *claim.Finding {
@@ -328,11 +335,7 @@ func showReturns(c *inspect.Checker, rets []*ssa.Return, how string) (where stri
 //		ch <- v
 //	}()
 func checkSend(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, g chanGoSender, site chanSendSite, recvs map[ssa.Instruction]bool, recvEdges map[cfgEdge]bool) bool {
-	wait := ssa.Instruction(site.send)
-	if site.deferInstr != nil {
-		wait = site.deferInstr
-	}
-	left := leavesWaiting(c, fn, g.goInstr, wait,
+	left := leavesWaiting(c, fn, g.goInstr, site.wait(),
 		func(instr ssa.Instruction) bool { return recvs[instr] },
 		func(from, to *ssa.BasicBlock) bool { return recvEdges[cfgEdge{from, to}] })
 	if left == nil {
@@ -586,15 +589,16 @@ func usedBefore(ch ssa.Value, wait ssa.Instruction) bool {
 	})
 }
 
-// doubtReturn adds an assumption to f if step, a step to the return, is not nil, or if the goroutine possibly ends before wait. f can be nil.
-func doubtReturn(c *inspect.Checker, f *claim.Finding, step *outcome.Open, wait ssa.Instruction) {
+// doubtReturn adds an assumption to f if step, a step to the return, is not nil, or if a goroutine possibly ends before one of waits. f can be
+// nil.
+func doubtReturn(c *inspect.Checker, f *claim.Finding, step *outcome.Open, waits ...ssa.Instruction) {
 	if f == nil {
 		return
 	}
 	if step != nil {
 		f.Assume(outcome.Doubt(c.Pass.Fset, step))
 	}
-	if mayEndBefore(c, wait) {
+	if slices.ContainsFunc(waits, func(wait ssa.Instruction) bool { return mayEndBefore(c, wait) }) {
 		f.Assume(doubtEnd)
 	}
 }
@@ -821,6 +825,14 @@ func soleIndex(values []ssa.Value, v ssa.Value) int {
 type chanSendSite struct {
 	send       *ssa.Send
 	deferInstr *ssa.Defer // nil for direct sends in goFn
+}
+
+// wait returns the instruction of goFn that makes the send: the send, or the defer statement that causes it.
+func (s chanSendSite) wait() ssa.Instruction {
+	if s.deferInstr != nil {
+		return s.deferInstr
+	}
+	return s.send
 }
 
 // findChanSends verifies that ch does not escape or get received

@@ -3791,6 +3791,7 @@ Three parts of `goroutine-leak` and one of `typed-nil-error` did not compare the
 - A stopped ticker or timer: the rule did not ask if the goroutine waits in the run that stops the timer. `if d <= 0 { return }; <-t.C` in the goroutine
   and `if d <= 0 { t.Stop() }` in its starter gave a false proof. Now the rule uses the knowledge that the other waits already use: the conditions before the
   wait, the channels that the goroutine signals only if it does not wait, and an early end with `runtime.Goexit` or a recovered panic.
+- Two goroutines that send to one channel: the rule asked only for the last one if it can end before its send. Now it asks for each send that it counts.
 
 ## A deferred release of an earlier round
 

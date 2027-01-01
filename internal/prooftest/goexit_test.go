@@ -117,6 +117,41 @@ func run(ok bool) int {
 	return <-out
 }
 `},
+	// The first of two goroutines ends before its send, so the other one has room.
+	{name: "goexittwo", rule: report.RuleGoroutineLeak, code: `
+func demo() { run(false); run(true) }
+
+func run(ok bool) int {
+	out := make(chan int, 1)
+	go func() {
+		defer func() { recover() }()
+		if !ok {
+			panic("not ok")
+		}
+		out <- 1
+	}()
+	go func() { out <- 2 }()
+	if !ok {
+		return 0
+	}
+	<-out
+	return <-out
+}
+`},
+	{name: "goexittwonone", rule: report.RuleGoroutineLeak, shows: "goroutine", code: `
+func demo() { run(false) }
+
+func run(ok bool) int {
+	out := make(chan int, 1)
+	go func() { out <- 1 }()
+	go func() { out <- 2 }()
+	if !ok {
+		return 0
+	}
+	<-out
+	return <-out
+}
+`},
 }
 
 func TestGoexitPaths(t *testing.T) {
