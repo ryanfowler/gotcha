@@ -3,7 +3,6 @@ package resource
 import (
 	"fmt"
 	"go/token"
-	"go/types"
 	"slices"
 	"strings"
 
@@ -203,9 +202,9 @@ func lastEnding(ctx ssa.Value, instr ssa.Instruction) (ending, bool) {
 		if holds {
 			succ = branch.Block().Succs[0]
 		}
-		state := engine.SelectedCase(branch.Block(), succ)
+		_, state := selectedReceive(branch.Block(), succ)
 		switch {
-		case state != nil && state.Dir == types.RecvOnly && isDoneOf(state.Chan, ctx):
+		case state != nil && isDoneOf(state.Chan, ctx):
 			end = ending{succ.Instrs[0], "the function sees the end of the context", true}
 		case failsIf(branch.Cond, ctx) == yesNo(holds):
 			end = ending{succ.Instrs[0], "the function sees the end of the context", true}
