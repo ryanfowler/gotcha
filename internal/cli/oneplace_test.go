@@ -83,3 +83,27 @@ func TestHiddenFindingHidesNoOther(t *testing.T) {
 		check("ignore "+tc.ignored, strings.Join(slices.DeleteFunc([]string{tc.want, count}, func(rule string) bool { return rule == "" }), " "))
 	}
 }
+
+// The summary tells how many more findings the user would see without a filter. It does not count those that the position, or one
+// finding for several writes, hides in each case.
+func TestCountsOfHiddenFindings(t *testing.T) {
+	dir := clitest.Module(t, map[string]string{"demo.go": samePlaces, "cache/cache.go": rlockWrites, "other.go": "package demo\n"})
+	check := func(want string, args ...string) {
+		t.Helper()
+		_, out, errOut := clitest.Run(t, append(args, "--format=pretty")...) // the format text writes nothing without a finding
+		_, got, _ := strings.Cut(out, "not shown: ")
+		got, _, _ = strings.Cut(got, "\n")
+		if got != want {
+			t.Errorf("%v: not shown: %q, want %q\n%s%s", args, got, want, out, errOut)
+		}
+	}
+	full := filepath.Join(dir, "full.json")
+	clitest.Run(t, "--write-baseline="+full, ".")
+	check("", "--confidence=proven", ".") // each position still has a proven finding
+	check("2 findings outside the selected files", "--changed-files=other.go", ".")
+	check("2 findings accepted by the baseline", "--baseline="+full, ".")
+
+	// Five writes, and three findings.
+	writes := "--enable=" + report.RuleWriteUnderRLock
+	check("3 findings outside the selected files", writes, "--changed-files=other.go", "./cache")
+}
