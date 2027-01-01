@@ -106,7 +106,8 @@ func (c *checker) checkGoroutines(s *summary) {
 		}
 		var doubts []*doubt
 		if !c.pairs[pair] {
-			doubts = []*doubt{c.doubtOf(g.steps(y.loc)), c.doubtOf(h.steps(y.loc)), steps, c.doubtOf(x.steps), c.doubtOf(y.steps)}
+			startsG, startsH := g.steps(y.loc), h.steps(y.loc)
+			doubts = []*doubt{c.doubtOf(startsG), c.doubtOf(startsH), steps, c.doubtOf(x.steps, wayOf(startsG)...), c.doubtOf(y.steps, wayOf(startsH)...)}
 			if slices.Contains(doubts, neverRuns) {
 				return
 			}

@@ -10,6 +10,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/outcome"
 )
 
@@ -30,12 +31,13 @@ type accessStep struct {
 	to    ssa.CallInstruction
 }
 
-// doubtOf returns the doubt that the steps of an access run, or nil. The innermost one counts, but dead code comes first.
-func (c *checker) doubtOf(step *accessStep) *doubt {
+// doubtOf returns the doubt that the steps of an access run, or nil. The innermost one counts, but dead code comes first. around has the steps
+// that lead to step, from the outermost one.
+func (c *checker) doubtOf(step *accessStep, around ...ssa.Instruction) *doubt {
 	if step == nil {
 		return nil
 	}
-	inner := c.doubtOf(step.inner)
+	inner := c.doubtOf(step.inner, append(slices.Clip(around), step.at)...)
 	switch {
 	case inner == neverRuns:
 		return inner
@@ -61,7 +63,83 @@ func (c *checker) doubtOf(step *accessStep) *doubt {
 	if !found {
 		return neverRuns
 	}
+	if called := c.doubtOfCallback(step, around); called != nil {
+		return called
+	}
 	return cmp.Or(inner, d)
+}
+
+// doubtOfCallback returns the doubt that the call of the step gets to its inner step, or nil, if a callback that the call gives decides this:
+//
+//	go run(func() bool { return false }, func() { n++ })
+//
+//	func run(check func() bool, fn func()) {
+//		if check() {
+//			go fn()
+//		}
+//	}
+//
+// A different call of run can have a callback that permits the start, so the conditions in run alone do not tell it. One of the steps around
+// the call can give the callback.
+func (c *checker) doubtOfCallback(step *accessStep, around []ssa.Instruction) *doubt {
+	call, ok := step.at.(ssa.CallInstruction)
+	if !ok || step.inner == nil || step.inner.at == nil {
+		return nil
+	}
+	fn := step.inner.at.Parent()
+	if !callsStatic(call, fn) {
+		return nil
+	}
+	needs, _ := c.callbackNeeds(fn, func(ssa.Value) bool { return false }, step.inner.at)
+	needs = slices.DeleteFunc(needs, func(need facts.RaceNeed) bool { return !need.Called })
+	if i := slices.IndexFunc(around, func(at ssa.Instruction) bool { return at.Parent() == call.Parent() }); i >= 0 {
+		around = around[:i] // the steps of an access can repeat those to the start of its goroutine
+	}
+	args, first := slices.Clone(call.Common().Args), len(around)
+	for _, need := range needs {
+		arg, from := argumentFrom(args[need.Param], around)
+		args[need.Param], first = arg, min(first, from)
+	}
+	if asked, _ := c.asksFor(needs, args, call); asked == asksNot {
+		return neverRuns
+	}
+	needs = slices.DeleteFunc(needs, func(need facts.RaceNeed) bool { return isContext(args[need.Param].Type()) })
+	if len(needs) == 0 {
+		return nil
+	}
+	// The search takes it that a function that gives an error can succeed.
+	if slices.ContainsFunc(needs, func(need facts.RaceNeed) bool { return engine.FuncValue(engine.Origin(args[need.Param])) == nil }) {
+		return &doubt{}
+	}
+	switch open, possible := c.outcomes.WayThrough(append(slices.Clone(around[first:]), call, step.inner.at)...); {
+	case !possible:
+		return neverRuns
+	case open != nil:
+		return &doubt{open}
+	}
+	return nil
+}
+
+// argumentFrom follows v, if it is a parameter, through the calls in around to the argument for it. first is the index of the call that gives
+// this argument, or the length of around.
+func argumentFrom(v ssa.Value, around []ssa.Instruction) (arg ssa.Value, first int) {
+	first = len(around)
+	for i := len(around) - 1; i >= 0; i-- {
+		param, ok := engine.Origin(v).(*ssa.Parameter)
+		if !ok {
+			break
+		}
+		if call, isCall := around[i].(ssa.CallInstruction); isCall && callsStatic(call, param.Parent()) {
+			v, first = call.Common().Args[slices.Index(param.Parent().Params, param)], i
+		}
+	}
+	return v, first
+}
+
+// callsStatic reports whether call runs fn, or an instance of the generic function fn.
+func callsStatic(call ssa.CallInstruction, fn *ssa.Function) bool {
+	callee := call.Common().StaticCallee()
+	return callee != nil && (callee == fn || callee.Origin() == fn)
 }
 
 // needsSet reports whether instr runs only after a receive from, or a send to, a channel that no code sets. This operation never ends:
