@@ -301,3 +301,109 @@ func main() {
 		t.Errorf("got  %v\nwant %v", got, want)
 	}
 }
+
+// TestPrintedHeader checks that code before a handler that only prints a header does not decide a question about it, also if the call is a
+// defer statement or a go statement, which has no result.
+func TestPrintedHeader(t *testing.T) {
+	files := make(map[string]string)
+	var want []string
+	for _, form := range []struct{ name, code, confidence string }{
+		{"call", `fmt.Println(r.Header.Get("X-Show"))`, "proven"},
+		{"deferred", `defer fmt.Println(r.Header.Get("X-Show"))`, "proven"},
+		{"deferredlog", `defer log.Print(r.Header.Get("X-Show"))`, "proven"},
+		{"deferredtext", `defer log.Printf("%s", r.Header.Get("X-Show"))`, "proven"},
+		{"examined", `if r.Header.Get("X-Show") != "" { return }`, "likely"},
+		{"examinedlater", `defer examine(r.Header.Get("X-Show"))`, "likely"},
+		{"started", `go fmt.Println(r.Header.Get("X-Show"))`, "proven"},
+		{"startedlog", `go log.Print(r.Header.Get("X-Show"))`, "proven"},
+		{"used", `if n, _ := fmt.Println(r.Header.Get("X-Show")); n > 3 { return }`, "likely"},
+	} {
+		files[form.name+"/main.go"] = `package main
+
+import (
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+)
+
+func logged(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		` + form.code + `
+		next.ServeHTTP(w, r)
+	})
+}
+
+func examine(text string) {
+	if text != "" {
+		panic(text)
+	}
+}
+
+func serve(w http.ResponseWriter, r *http.Request) {
+	f, err := os.Open("/etc/hosts")
+	if err != nil {
+		return
+	}
+	if r.Header.Get("X-Show") == "no" {
+		return
+	}
+	f.Close()
+}
+
+func main() {
+	log.Println(fmt.Sprint("start"))
+	http.Handle("/", logged(http.HandlerFunc(serve)))
+	http.ListenAndServe("localhost:0", nil)
+}
+`
+		want = append(want, form.name+" "+form.confidence)
+	}
+	clitest.Module(t, files)
+	var got []string
+	for _, f := range clitest.JSONReport(t, "--enable="+report.RuleResourceLeak, "./...").Findings {
+		got = append(got, fmt.Sprintf("%s %s", filepath.Base(filepath.Dir(f.File)), f.Confidence))
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// TestKeptErrorInPackageVariable checks a program whose path is like one of the standard library, and that keeps the error of a call in a
+// field of a package variable.
+func TestKeptErrorInPackageVariable(t *testing.T) {
+	const code = `package main
+
+import "os"
+
+type state struct{ err error }
+
+func (s *state) check() error { return s.err }
+
+var kept state
+
+func keep(err error) { kept.err = err }
+
+func main() {
+	_, err := os.Stat("/a")
+	keep(err)
+	println(run() == nil)
+}
+
+func run() error {
+	f, err := os.Open("/etc/hosts")
+	if err != nil {
+		return err
+	}
+	if err := kept.check(); err != nil {
+		return err
+	}
+	return f.Close()
+}
+`
+	clitest.Module(t, map[string]string{"go.mod": "module internal\n\ngo 1.25\n", "main.go": code})
+	if got := clitest.JSONReport(t, "--enable="+report.RuleResourceLeak, "./...").Findings; len(got) != 1 {
+		t.Errorf("got %+v, want one finding", got)
+	}
+}
