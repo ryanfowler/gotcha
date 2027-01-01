@@ -55,7 +55,7 @@ var functions = map[string]func(string){
 	"inSlice": inSlice, "inSliceClosed": inSliceClosed, "inSliceRead": inSliceRead,
 	"methodValue": methodValue, "ignoredGet": ignoredGet, "ignoredHead": ignoredHead, "ignoredCanceled": ignoredCanceled, "ignoredBackground": ignoredBackground,
 	"constructed": constructed, "constructedHead": constructedHead, "constructedCanceled": constructedCanceled, "constructedBackground": constructedBackground, "constructedEnded": constructedEnded, "constructedOwn": constructedOwn, "constructedChanged": constructedChanged, "constructedLater": constructedLater, "constructedEither": constructedEither, "constructedTwice": constructedTwice, "constructedCopy": constructedCopy, "constructedFixed": constructedFixed, "constructedChecked": constructedChecked, "constructedOuter": constructedOuter, "mixedA": mixedA, "mixedB": mixedB, "conditions": conditions, "givesHeads": givesHeads, "answered": answered, "answeredHead": answeredHead, "answeredGet": answeredGet, "sendsBoth": sendsBoth, "givesBackground": givesBackground, "givesCanceled": givesCanceled, "givesMethod": givesMethod, "emptyLength": emptyLength, "emptyBody": emptyBody, "noContentLength": noContentLength, "failedCall": failedCall,
-	"lentAndKept": lentAndKept, "lentTwice": lentTwice, "lentBeforeDefer": lentBeforeDefer, "lentThenClosed": lentThenClosed, "lentThenDrained": lentThenDrained, "lentAndClosedOnPath": lentAndClosedOnPath, "lentByDefer": lentByDefer, "closedByDefer": closedByDefer, "lentBetween": lentBetween, "lentSwitched": lentSwitched, "lentReturned": lentReturned, "lentNoContent": lentNoContent, "lentNoLength": lentNoLength, "lentNoBody": lentNoBody, "lentGivenStatus": lentGivenStatus, "lentClosedIfFailed": lentClosedIfFailed, "lentKeptElsewhere": lentKeptElsewhere, "lentForRead": lentForRead, "checkedKept": checkedKept, "checkedClosed": checkedClosed,
+	"lentAndKept": lentAndKept, "lentTwice": lentTwice, "lentBeforeDefer": lentBeforeDefer, "lentThenClosed": lentThenClosed, "lentThenDrained": lentThenDrained, "lentAndClosedOnPath": lentAndClosedOnPath, "lentByDefer": lentByDefer, "closedByDefer": closedByDefer, "lentBetween": lentBetween, "lentSwitched": lentSwitched, "lentShifted": lentShifted, "lentEmptyByDefer": lentEmptyByDefer, "lentByClass": lentByClass, "lentReturned": lentReturned, "lentNoContent": lentNoContent, "lentNoLength": lentNoLength, "lentNoBody": lentNoBody, "lentGivenStatus": lentGivenStatus, "lentClosedIfFailed": lentClosedIfFailed, "lentKeptElsewhere": lentKeptElsewhere, "lentForRead": lentForRead, "checkedKept": checkedKept, "checkedClosed": checkedClosed,
 	"unrelatedCancel": unrelatedCancel, "helperCancels": helperCancels, "helperCancelsCopy": helperCancelsCopy, "helperCancelsMade": helperCancelsMade, "callerCancels": callerCancels, "callerNeverCancels": callerNeverCancels, "callerConstructs": callerConstructs, "tripperCancels": tripperCancels, "copiedNever": copiedNever, "copiedCanceled": copiedCanceled, "copiedHead": copiedHead, "otherPackage": otherPackage, "otherPackageCanceled": otherPackageCanceled,
 }
 
@@ -1559,6 +1559,46 @@ func isBetween(resp *http.Response) bool { return resp.StatusCode > 203 && resp.
 func lentBetween(url string) { // none
 	resp, err := http.Get(url + "/none")
 	if err != nil || isBetween(resp) {
+		return
+	}
+	resp.Body.Close()
+}
+
+func isShifted(resp *http.Response) bool { return resp.StatusCode-200 == 4 }
+
+func lentShifted(url string) { // none
+	resp, err := http.Get(url + "/none")
+	if err != nil || isShifted(resp) {
+		return
+	}
+	resp.Body.Close()
+}
+
+func setEmpty(resp *http.Response, empty *bool) {
+	if resp.StatusCode == http.StatusNoContent {
+		*empty = true
+	}
+}
+
+// A deferred function can also tell its answer.
+func isEmptyByDefer(resp *http.Response) (empty bool) {
+	defer setEmpty(resp, &empty)
+	return false
+}
+
+func lentEmptyByDefer(url string) { // none
+	resp, err := http.Get(url + "/none")
+	if err != nil || isEmptyByDefer(resp) {
+		return
+	}
+	resp.Body.Close()
+}
+
+func isOtherClass(resp *http.Response) bool { return resp.StatusCode/100 != 2 }
+
+func lentByClass(url string) { // likely: can be true
+	resp, err := http.Get(url)
+	if err != nil || isOtherClass(resp) {
 		return
 	}
 	resp.Body.Close()

@@ -333,14 +333,13 @@ func (s responseSearch) helperCall(x ssa.CallInstruction, v ssa.Value, isBody bo
 	switch {
 	case effect == helperRelease:
 		acq.AddRelease(x, scope)
-	case x.Value() == nil:
-		// A deferred function runs when the function returns, so it tells nothing about the body before this.
 	case isBody || canTellNoBody(callee):
 		acq.AddUnknown(x, scope)
 	}
 }
 
-// canTellNoBody reports whether fn, a function that gets a response, can tell its caller that there is no body to close:
+// canTellNoBody reports whether fn, a function that gets a response, can tell its caller, with a result or through a pointer, that there is no
+// body to close:
 //
 //	func isEmpty(resp *http.Response) bool { return resp.StatusCode == http.StatusNoContent }
 //
@@ -373,7 +372,7 @@ func canTellNoBody(fn *ssa.Function) bool {
 
 // canFindEmptyStatus reports whether use, which loads the status of a response, gives it to code that can look for a status without a body: 204
 // or 304. Two comparisons with the numbers next to it also find it, as in code > 203 && code < 205. A message, a comparison with a different
-// constant, and the class of the status, as in resp.StatusCode/100 != 2, do not. The client gives only one status below 200 to the code: 101,
+// constant, and the class of the status, as in resp.StatusCode/100 != 2, do not. But other arithmetic does. The client gives only one status below 200 to the code: 101,
 // whose body is the connection.
 func canFindEmptyStatus(use ssa.Instruction) bool {
 	load, ok := use.(*ssa.UnOp)
@@ -384,7 +383,11 @@ func canFindEmptyStatus(use ssa.Instruction) bool {
 		case *ssa.BinOp:
 			n, known := IntConst(x.Y)
 			isNear := func(status int64) bool { return status-1 <= n && n <= status+1 }
-			return !known || isNear(http.StatusNoContent) || isNear(http.StatusNotModified)
+			if x.Op == token.QUO {
+				return n != 100
+			}
+			isComparison := IsBasic(x.Type(), types.IsBoolean)
+			return !known || !isComparison || isNear(http.StatusNoContent) || isNear(http.StatusNotModified)
 		case *ssa.Call:
 			return !engine.SSAFuncIs(x.Call.StaticCallee(), "net/http.StatusText")
 		}
