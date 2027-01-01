@@ -22,7 +22,8 @@ import (
 //	}
 //	defer cmd.Wait()
 //
-// This file finds these calls, also in functions that get the command.
+// The sequence is important: Wait of a command that did not start gives only an error, and the pipe stays open. Thus each search follows the
+// paths with a commandState. Only code that surely starts a command, or surely waits for it, counts.
 
 // CommandAnalyzer finds what the functions do with the commands that they get, and exports the fact facts.CommandUse for them.
 var CommandAnalyzer = &analysis.Analyzer{
@@ -32,10 +33,12 @@ var CommandAnalyzer = &analysis.Analyzer{
 	FactTypes:  []analysis.Fact{new(facts.CommandUse)},
 	ResultType: reflect.TypeFor[*commandUses](),
 	Run: func(pass *analysis.Pass) (any, error) {
-		u := &commandUses{pass: pass, known: make(map[*types.Func]*facts.CommandUse)}
+		u := &commandUses{pass: pass, known: make(map[*types.Func]*facts.CommandUse), literals: make(map[commandLiteral]commandEffect)}
 		for _, fn := range pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs {
-			if obj, ok := fn.Object().(*types.Func); ok && u.of(fn) != nil && obj.Origin() == obj {
-				pass.ExportObjectFact(obj, u.of(fn))
+			if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj {
+				if use := u.of(fn); use != nil {
+					pass.ExportObjectFact(obj, use)
+				}
 			}
 		}
 		return u, nil
@@ -45,14 +48,26 @@ var CommandAnalyzer = &analysis.Analyzer{
 // commandUses tells what functions do with the commands that they get.
 type commandUses struct {
 	pass *analysis.Pass
-	// known has the functions of this package. The value is nil for a function that gets no command, and during the search for a function
+	// known has the functions of this package. The value is nil for a function that proves nothing, and during the search for a function
 	// that calls itself.
 	known map[*types.Func]*facts.CommandUse
+	// literals has the function literals that capture a command. During the search, the value is empty.
+	literals map[commandLiteral]commandEffect
+}
+
+type commandLiteral struct {
+	fn  *ssa.Function
+	cmd ssa.Value
+}
+
+// commandEffect is what a call surely does with one command. See facts.CommandUse.
+type commandEffect struct {
+	starts, startsIfNil, waits, runs, failsClosed bool
 }
 
 func isCommand(v ssa.Value) bool { return engine.PointsTo(v.Type(), "os/exec.Cmd") }
 
-// of returns what fn does with the commands that it gets, or nil if this is not known.
+// of returns what fn does with the commands that it gets, or nil if the code proves nothing.
 func (u *commandUses) of(fn *ssa.Function) *facts.CommandUse {
 	if fn.Parent() != nil {
 		return u.examine(fn)
@@ -77,44 +92,46 @@ func (u *commandUses) of(fn *ssa.Function) *facts.CommandUse {
 	return use
 }
 
-// examine is of for a function whose code is known. It returns nil if fn gets no command.
+// examine is of for a function whose code is known.
 func (u *commandUses) examine(fn *ssa.Function) *facts.CommandUse {
 	if len(fn.Blocks) == 0 || !slices.ContainsFunc(fn.Params, func(p *ssa.Parameter) bool { return isCommand(p) }) {
 		return nil
 	}
-	use := new(facts.CommandUse)
+	use, found := new(facts.CommandUse), false
 	pipe := u.returnedPipe(fn)
 	for i, param := range fn.Params {
 		if !isCommand(param) {
 			continue
 		}
-		steps := u.stepsOf(param, fn)
-		if pipe == param {
-			use.Pipes = append(use.Pipes, i)
+		add := func(list *[]int, holds bool) {
+			if holds {
+				*list, found = append(*list, i), true
+			}
 		}
-		if len(steps.starts) > 0 {
-			use.Starts = append(use.Starts, i)
-		}
-		if steps.alwaysWaits(fn) {
-			use.Waits = append(use.Waits, i)
-		}
-		if steps.failsClosed(fn) {
-			use.FailsClosed = append(use.FailsClosed, i)
-		}
+		effect := u.stepsOf(param, fn).effectOf(fn)
+		add(&use.Pipes, pipe == param)
+		add(&use.Starts, effect.starts)
+		add(&use.StartsIfNil, effect.startsIfNil)
+		add(&use.Waits, effect.waits)
+		add(&use.Runs, effect.runs)
+		add(&use.FailsClosed, effect.failsClosed)
+	}
+	if !found {
+		return nil
 	}
 	return use
 }
 
-// pipeOf returns the command whose output pipe is the first result of call, or nil. started is true if the called function possibly also
-// starts the command.
+// pipeOf returns the command whose output pipe is the first result of call, or nil. started is true if the called function also surely
+// starts the command when it gives the pipe.
 func (u *commandUses) pipeOf(call *ssa.CallCommon) (cmd ssa.Value, started bool) {
-	if IsCmdMethod(call, "StdoutPipe", "StderrPipe") && !call.IsInvoke() {
+	if IsCmdMethod(call, "StdoutPipe", "StderrPipe") {
 		return engine.Origin(call.Args[0]), false
 	}
 	if callee := call.StaticCallee(); callee != nil {
 		if use := u.of(callee); use != nil && len(use.Pipes) > 0 {
 			i := use.Pipes[0]
-			return engine.Origin(call.Args[i]), slices.Contains(use.Starts, i)
+			return engine.Origin(call.Args[i]), slices.Contains(use.StartsIfNil, i)
 		}
 	}
 	return nil, false
@@ -140,53 +157,40 @@ func (u *commandUses) returnedPipe(fn *ssa.Function) ssa.Value {
 	return from
 }
 
-// commandSteps has what a function does with one command.
+// commandState is what a path did with a command whose pipe is open.
+type commandState struct {
+	started bool // the command surely started
+	pending bool // a deferred call waits for the command at the end of the function
+}
+
+// commandSteps has the steps of a function that change the state of one command.
 type commandSteps struct {
-	// starts has the instructions that possibly start the command, or that give it to code that is not known.
-	starts []ssa.Instruction
-	waits  []commandWait
-	// failed has the edges after which the pipes are closed because the start failed, and errs has the errors that tell this.
-	failed []Edge
+	effects map[ssa.Instruction]commandEffect
+	// closed has the edges after which the pipes are closed, because the start failed. errs has the errors that tell this.
+	closed []Edge
 	errs   []ssa.Value
-	// notStarted has the edges after which the command has no process.
-	notStarted []Edge
+	// started and notStarted have the edges that only a command that started, or that did not start, takes.
+	started, notStarted []Edge
 }
 
-// commandWait is an instruction after which the command surely gets a call of Wait, if it started.
-type commandWait struct {
-	instr ssa.Instruction
-	// later is true if the call comes after the instruction, as for a defer statement.
-	later bool
-}
-
-// stepsOf returns what fn, or a function literal in the function of cmd, does with the command cmd.
+// stepsOf returns the steps of fn for the command cmd. fn is the function of cmd, or a function literal in it.
 func (u *commandUses) stepsOf(cmd ssa.Value, fn *ssa.Function) *commandSteps {
-	s := new(commandSteps)
-	is := func(v ssa.Value) bool { return isCommand(v) && engine.Origin(v) == cmd }
+	s := &commandSteps{effects: make(map[ssa.Instruction]commandEffect)}
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			switch x := instr.(type) {
 			case ssa.CallInstruction:
-				if i := slices.IndexFunc(x.Common().Args, is); i >= 0 {
-					u.addCall(s, x, i)
+				if effect := u.effectOfCall(x.Common(), cmd); effect != (commandEffect{}) {
+					s.addCall(x, effect)
 				}
-			case *ssa.MakeClosure:
-				u.addClosure(s, x, cmd)
 			case *ssa.FieldAddr:
-				if field, ok := engine.FieldVar(x); ok && field.Name() == "Process" && is(x.X) {
+				if field, ok := engine.FieldVar(x); ok && field.Name() == "Process" && isCommand(x.X) && engine.Origin(x.X) == cmd {
 					for _, ref := range *x.Referrers() {
 						if load, ok := ref.(*ssa.UnOp); ok {
+							s.started = append(s.started, NilCheckEdges(load, false)...)
 							s.notStarted = append(s.notStarted, NilCheckEdges(load, true)...)
 						}
 					}
-				}
-			case *ssa.Store:
-				if _, local := x.Addr.(*ssa.Alloc); !local && is(x.Val) {
-					s.starts = append(s.starts, x)
-				}
-			case *ssa.MakeInterface:
-				if is(x.X) {
-					s.starts = append(s.starts, x)
 				}
 			}
 		}
@@ -194,153 +198,232 @@ func (u *commandUses) stepsOf(cmd ssa.Value, fn *ssa.Function) *commandSteps {
 	return s
 }
 
-// addCall adds what call does with the command in its argument i.
-func (u *commandUses) addCall(s *commandSteps, call ssa.CallInstruction, i int) {
-	_, now := call.(*ssa.Call)
-	starts, waits, failsClosed := true, false, false
-	switch {
-	case IsCmdMethod(call.Common(), "Wait"):
-		starts, waits = false, true
-	case IsCmdMethod(call.Common(), "Run"):
-		waits, failsClosed = true, true
-	case IsCmdMethod(call.Common(), "Start"):
-		failsClosed = true
-	case IsCmdMethod(call.Common(), "StdoutPipe", "StderrPipe", "StdinPipe", "String", "Environ"):
-		starts = false
-	default:
-		if callee := call.Common().StaticCallee(); callee != nil {
-			if use := u.of(callee); use != nil {
-				starts, waits, failsClosed = slices.Contains(use.Starts, i), slices.Contains(use.Waits, i), slices.Contains(use.FailsClosed, i)
-			}
-		}
-	}
-	if starts {
-		s.starts = append(s.starts, call)
-	}
-	if waits {
-		s.waits = append(s.waits, commandWait{call, !now})
-	}
-	if value, ok := call.(*ssa.Call); ok && failsClosed {
-		if err := errorResult(value); err != nil {
-			s.errs = append(s.errs, err)
-			s.failed = append(s.failed, FailedEdges(err)...)
-		}
-	}
-}
-
-// addClosure adds what the function literal or the method value of closure does with cmd, at each place that calls it or gives it away.
-func (u *commandUses) addClosure(s *commandSteps, closure *ssa.MakeClosure, cmd ssa.Value) {
-	lit := closure.Fn.(*ssa.Function)
-	var starts, waits bool
-	if method, ok := lit.Object().(*types.Func); ok && len(closure.Bindings) == 1 && isCommand(closure.Bindings[0]) {
-		if engine.Origin(closure.Bindings[0]) != cmd {
-			return
-		}
-		waits = method.Name() == "Wait" || method.Name() == "Run"
-		starts = method.Name() != "Wait"
-	} else {
-		inner := u.stepsOf(cmd, lit)
-		starts, waits = len(inner.starts) > 0, inner.alwaysWaits(lit)
-	}
-	if !starts && !waits {
+func (s *commandSteps) addCall(call ssa.CallInstruction, effect commandEffect) {
+	s.effects[call] = effect
+	value, ok := call.(*ssa.Call)
+	if !ok {
 		return
 	}
-	for _, place := range placesOf(closure) {
-		if starts {
-			s.starts = append(s.starts, place)
-		}
-		if waits {
-			call, ok := place.(*ssa.Call)
-			s.waits = append(s.waits, commandWait{place, !ok || call.Call.IsInvoke() || slices.Contains(call.Call.Args, ssa.Value(closure))})
-		}
+	err := errorResult(value)
+	if err == nil {
+		return
+	}
+	if effect.failsClosed {
+		s.errs = append(s.errs, err)
+		s.closed = append(s.closed, FailedEdges(err)...)
+	}
+	if effect.startsIfNil {
+		s.started = append(s.started, NilCheckEdges(err, true)...)
 	}
 }
 
-// placesOf returns the instructions that call the function value v, or give it away. It follows a variable of the function.
-func placesOf(v ssa.Value) (places []ssa.Instruction) {
-	for _, ref := range *v.Referrers() {
-		switch x := ref.(type) {
-		case *ssa.DebugRef:
-		case *ssa.Store:
-			cell, local := x.Addr.(*ssa.Alloc)
-			if !local {
-				places = append(places, x)
-				continue
-			}
-			for _, use := range *cell.Referrers() {
-				if load, ok := use.(*ssa.UnOp); ok {
-					places = append(places, placesOf(load)...)
-				}
-			}
-		default:
-			places = append(places, ref)
+// effectOfCall returns what call does with cmd: it calls a method of cmd, gets cmd as an argument, or calls a function literal or a method
+// value that has cmd. Code that only stores, prints, or compares one of these does nothing.
+func (u *commandUses) effectOfCall(call *ssa.CallCommon, cmd ssa.Value) commandEffect {
+	if call.IsInvoke() && !runsArgument(call) {
+		return commandEffect{}
+	}
+	if i := slices.IndexFunc(call.Args, func(arg ssa.Value) bool { return isCommand(arg) && engine.Origin(arg) == cmd }); i >= 0 {
+		callee := call.StaticCallee()
+		if callee == nil {
+			return commandEffect{}
+		}
+		if method, ok := callee.Object().(*types.Func); ok && IsCmdMethod(call, method.Name()) {
+			return effectOfMethod(method.Name())
+		}
+		use := u.of(callee)
+		if use == nil {
+			return commandEffect{}
+		}
+		return commandEffect{
+			starts:      slices.Contains(use.Starts, i),
+			startsIfNil: slices.Contains(use.StartsIfNil, i),
+			waits:       slices.Contains(use.Waits, i),
+			runs:        slices.Contains(use.Runs, i),
+			failsClosed: slices.Contains(use.FailsClosed, i),
 		}
 	}
-	return places
+	fn := call.Value
+	if runsArgument(call) {
+		fn = call.Args[len(call.Args)-1]
+	}
+	return u.effectOfFunc(fn, cmd)
 }
 
-// alwaysWaits reports whether fn waits for the command before each return, if the command started.
-func (s *commandSteps) alwaysWaits(fn *ssa.Function) bool {
-	a := Acquisition{Nothing: slices.Concat(s.failed, s.notStarted)}
-	for _, wait := range s.waits {
-		a.AddRelease(wait.instr, nil)
-	}
-	return len(s.waits) > 0 && !a.leakingReturnFromEntry(fn)
+// runsArgument reports whether call surely calls its last argument later, in a different goroutine or at the end of a test.
+func runsArgument(call *ssa.CallCommon) bool {
+	return len(call.Args) > 0 && engine.FuncIs(engine.CalleeOf(call), "(*sync.WaitGroup).Go", "(*golang.org/x/sync/errgroup.Group).Go",
+		"(*testing.common).Cleanup", "(testing.TB).Cleanup")
 }
 
-// failsClosed reports whether each error that fn gives tells that the pipes of the command are closed.
-func (s *commandSteps) failsClosed(fn *ssa.Function) bool {
-	results := fn.Signature.Results()
-	if len(s.errs) == 0 || results.Len() == 0 || !IsError(results.At(results.Len()-1).Type()) {
-		return false
+func effectOfMethod(name string) commandEffect {
+	switch name {
+	case "Start":
+		return commandEffect{starts: true, startsIfNil: true, failsClosed: true}
+	case "Wait":
+		return commandEffect{waits: true}
+	case "Run":
+		return commandEffect{runs: true, failsClosed: true}
 	}
-	seen := make(map[ssa.Value]bool)
-	var onlyStart func(err ssa.Value) bool
-	onlyStart = func(err ssa.Value) bool {
-		err = engine.Origin(err)
-		if phi, ok := err.(*ssa.Phi); ok {
-			if seen[phi] {
-				return true
+	return commandEffect{}
+}
+
+// effectOfFunc returns what a call of fn does with cmd, if fn is surely one function literal or method value that has cmd.
+func (u *commandUses) effectOfFunc(fn, cmd ssa.Value) commandEffect {
+	closure, ok := engine.Origin(fn).(*ssa.MakeClosure)
+	if !ok {
+		return commandEffect{}
+	}
+	lit := closure.Fn.(*ssa.Function)
+	if method, ok := lit.Object().(*types.Func); ok {
+		if len(closure.Bindings) == 1 && isCommand(closure.Bindings[0]) && engine.Origin(closure.Bindings[0]) == cmd {
+			return effectOfMethod(method.Name())
+		}
+		return commandEffect{}
+	}
+	key := commandLiteral{lit, cmd}
+	effect, ok := u.literals[key]
+	if !ok {
+		u.literals[key] = commandEffect{} // for a literal that calls itself
+		effect = u.stepsOf(cmd, lit).effectOf(lit)
+		u.literals[key] = effect
+	}
+	return effect
+}
+
+// after returns the state after instr. closed is true if the pipes are then closed, or surely get closed later.
+func (s *commandSteps) after(instr ssa.Instruction, state commandState) (next commandState, closed bool) {
+	effect, ok := s.effects[instr]
+	if !ok {
+		return state, false
+	}
+	later := false
+	switch x := instr.(type) {
+	case *ssa.Defer:
+		later = true
+	case *ssa.Call:
+		later = engine.CalleeOf(&x.Call) != nil && engine.CalleeOf(&x.Call).Name() == "Cleanup" && runsArgument(&x.Call)
+	}
+	if later {
+		// The function can start the command before the call.
+		state.pending = state.pending || effect.waits
+		return state, state.started && state.pending
+	}
+	if state.started && effect.waits || !state.started && effect.runs {
+		return state, true
+	}
+	state.started = state.started || effect.starts
+	return state, state.started && state.pending
+}
+
+// step returns the state after a step from one block to the next. open is false if the pipes are closed after the step, or if no run
+// takes it.
+func (s *commandSteps) step(from, to *ssa.BasicBlock, state commandState) (next commandState, open bool) {
+	edge := Edge{from, to}
+	if slices.Contains(s.closed, edge) || state.started && slices.Contains(s.notStarted, edge) {
+		return state, false
+	}
+	state.started = state.started || slices.Contains(s.started, edge)
+	return state, !state.started || !state.pending
+}
+
+// openReturn is a return that fn reaches with an open pipe.
+type openReturn struct {
+	ret     *ssa.Return
+	started bool
+}
+
+// openReturns returns the returns of fn that a path reaches with an open pipe. started tells if the command started before the call of fn.
+func (s *commandSteps) openReturns(fn *ssa.Function, started bool) (returns []openReturn) {
+	type place struct {
+		block *ssa.BasicBlock
+		state commandState
+	}
+	work := []place{{fn.Blocks[0], commandState{started: started}}}
+	seen := map[place]bool{work[0]: true}
+	for len(work) > 0 {
+		at := work[len(work)-1]
+		work = work[:len(work)-1]
+		state, closed := at.state, false
+		for _, instr := range at.block.Instrs {
+			if state, closed = s.after(instr, state); closed {
+				break
 			}
-			seen[phi] = true
-			return !slices.ContainsFunc(phi.Edges, func(e ssa.Value) bool { return !onlyStart(e) })
+			if ret, ok := instr.(*ssa.Return); ok {
+				returns = append(returns, openReturn{ret, state.started})
+			}
 		}
-		return engine.IsNilConst(err) || slices.Contains(s.errs, err)
-	}
-	waits := func(instr ssa.Instruction) bool {
-		return slices.ContainsFunc(s.waits, func(w commandWait) bool { return w.instr == instr })
-	}
-	closed := func(from, to *ssa.BasicBlock) bool { return slices.Contains(s.failed, Edge{from, to}) }
-	first := fn.Blocks[0].Instrs[0]
-	return !slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
-		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !ok || b == fn.Recover || onlyStart(engine.ReturnedValue(ret, results.Len()-1)) {
-			return false
+		if closed {
+			continue
 		}
-		return ret == first || !waits(first) && engine.Reaches(first, ret, waits, closed)
+		for _, to := range at.block.Succs {
+			if next, open := s.step(at.block, to, state); open && !seen[place{to, next}] {
+				seen[place{to, next}] = true
+				work = append(work, place{to, next})
+			}
+		}
+	}
+	return returns
+}
+
+// effectOf returns what each call of fn surely does with the command.
+func (s *commandSteps) effectOf(fn *ssa.Function) commandEffect {
+	if len(fn.Blocks) == 0 || len(s.effects) == 0 {
+		return commandEffect{}
+	}
+	last := fn.Signature.Results().Len() - 1
+	givesError := last >= 0 && IsError(fn.Signature.Results().At(last).Type())
+	open := s.openReturns(fn, false)
+	effect := commandEffect{waits: len(s.openReturns(fn, true)) == 0, runs: len(open) == 0, starts: true, startsIfNil: true, failsClosed: givesError}
+	for _, at := range open {
+		if !at.started {
+			effect.starts = false
+			effect.startsIfNil = effect.startsIfNil && givesError && surelyFails(engine.ReturnedValue(at.ret, last), at.ret)
+		}
+		effect.failsClosed = effect.failsClosed && s.onlyFailedStart(engine.ReturnedValue(at.ret, last), make(map[ssa.Value]bool))
+	}
+	return effect
+}
+
+// surelyFails reports whether err is not nil at ret, because the code makes it or compared it with nil.
+func surelyFails(err ssa.Value, ret *ssa.Return) bool {
+	return engine.NeverNil(err, ret) || slices.ContainsFunc(NilCheckEdges(err, false), func(e Edge) bool {
+		return len(e[1].Preds) == 1 && e[1].Dominates(ret.Block())
 	})
 }
 
-// InspectCommand adds to a, a call in fn that gives a reader, each call that closes the reader because it is the pipe of a command.
+// onlyFailedStart reports whether err is nil, or tells that the start of the command failed.
+func (s *commandSteps) onlyFailedStart(err ssa.Value, seen map[ssa.Value]bool) bool {
+	err = engine.Origin(err)
+	if phi, ok := err.(*ssa.Phi); ok && !seen[phi] {
+		seen[phi] = true
+		return !slices.ContainsFunc(phi.Edges, func(e ssa.Value) bool { return !s.onlyFailedStart(e, seen) })
+	}
+	return seen[err] || engine.IsNilConst(err) || slices.Contains(s.errs, err)
+}
+
+// InspectCommand adds to a, a call in fn that gives a reader, the steps that close the reader because it is the pipe of a command.
 func (c *Checker) InspectCommand(fn *ssa.Function, a *Acquisition) {
 	uses := c.Pass.ResultOf[CommandAnalyzer].(*commandUses)
 	cmd, started := uses.pipeOf(&a.Call.Call)
 	if cmd == nil {
 		return
 	}
-	steps := uses.stepsOf(cmd, fn)
-	a.Nothing = append(a.Nothing, steps.failed...)
-	for _, wait := range steps.waits {
-		// Wait of a command that did not start only gives an error, and does not close the pipe.
-		if started || slices.Contains(steps.starts, wait.instr) || slices.ContainsFunc(steps.starts, func(start ssa.Instruction) bool {
-			return engine.MayPrecede(start, wait.instr, a.Call)
-		}) {
-			a.AddRelease(wait.instr, nil)
+	a.command, a.commandAtCall = uses.stepsOf(cmd, fn), commandState{started: started}
+	for instr, effect := range a.command.effects {
+		if _, ok := instr.(*ssa.Defer); ok && effect.waits && engine.Dominates(instr, a.Call) {
+			a.commandAtCall.pending = true
+		}
+	}
+	for _, b := range fn.Blocks {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok {
 			continue
 		}
-		for _, start := range steps.starts {
-			if wait.later && engine.Dominates(wait.instr, start) {
-				a.AddRelease(start, nil) // the failure of the start closes the pipe, and the wait closes it after a success
+		// The caller that gets a function that waits must call it, as it must close a file that it gets.
+		for _, result := range ret.Results {
+			if uses.effectOfFunc(result, cmd).waits {
+				a.command.effects[ret] = commandEffect{waits: true}
 			}
 		}
 	}
