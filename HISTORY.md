@@ -3503,3 +3503,11 @@ so `skip` was true. With a pointer to a different type, the analysis of the pack
 an assignment. After a different store, the value is unknown, and the finding has an assumption.
 
 - Accepted limit: if a function gives back the address that it gets, as in `p := same(&skip)`, a real defect after `*p = true` is only `likely`.
+
+**A conversion between integer types.** The search took `int64(u)` as the same number as `u`, although `math.MaxUint64` becomes -1. Now it knows the
+range of each type on the platform of the analysis: `int` has 32 bits on `386`. A number in both ranges keeps its value, so a known small number
+gives the same answers as before. If the new type has at least as many bits, the search also calculates the changed number. Thus it now proves some
+real defects that it did not find before. A conversion from a smaller type does not give each number: `uint16(n) == 200` is false for each `int8`.
+
+- A test compares the ranges with real conversions of the limits of all 11 integer types, for 32 and 64 bits.
+- Accepted limit: if a conversion to a smaller type changes a constant, as in `int8(300)`, the answer is unclear.
