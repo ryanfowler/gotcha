@@ -266,9 +266,7 @@ func (ds *deadlockState) checkMissingUnlocks() {
 		if len(releasedKeys) == 0 {
 			continue
 		}
-		if ds.nestedClosureTouchesLock(fi.Fn, make(map[*ssa.Function]bool)) {
-			continue
-		}
+		closuresTouchLock := ds.nestedClosureTouchesLock(fi.Fn, make(map[*ssa.Function]bool))
 		// Group candidate acquires by key so we call dominatingAcquire at most
 		// once per (return, key) instead of once per (return, acquire).
 		var candidateKeys []engine.LockKey
@@ -324,6 +322,15 @@ func (ds *deadlockState) checkMissingUnlocks() {
 			releasedRetCache[key] = res
 			return res
 		}
+		closureReleases := make(map[engine.LockKey]bool)
+		releasedInClosure := func(key engine.LockKey) bool {
+			res, cached := closureReleases[key]
+			if !cached {
+				res = ds.closureMayRelease(fi.Fn, key)
+				closureReleases[key] = res
+			}
+			return res
+		}
 		hasResults := fi.Fn.Signature.Results().Len() > 0
 		exported := isExportedFunc(fi.Fn)
 		returnsLocker := hasResults && returnsLockerInterface(fi.Fn.Signature)
@@ -355,6 +362,9 @@ func (ds *deadlockState) checkMissingUnlocks() {
 					continue
 				}
 				if ds.hasInterveningPossibleUnlock(fi, acq, lr.Ret) {
+					continue
+				}
+				if closuresTouchLock && releasedInClosure(key) {
 					continue
 				}
 				pos := lr.Pos
@@ -519,6 +529,18 @@ func (ds *deadlockState) nestedClosureTouchesLock(fn *ssa.Function, visited map[
 		}
 	}
 	return false
+}
+
+// closureMayRelease reports whether a function literal in fn, also one in another literal, possibly releases the lock key of fn.
+func (ds *deadlockState) closureMayRelease(fn *ssa.Function, key engine.LockKey) bool {
+	search := ds.r.searchRelease(ds.r.lockNamed(fn, key))
+	var inside func(fn *ssa.Function) bool
+	inside = func(fn *ssa.Function) bool {
+		return slices.ContainsFunc(ds.nestedFuncs[fn], func(literal *lockset.FuncInfo) bool {
+			return literal.Opaque || search.functionMayRelease(literal.Fn, false) || inside(literal.Fn)
+		})
+	}
+	return inside(fn)
 }
 
 func (ds *deadlockState) callMayTouchLock(cs *lockset.CallSite, visited map[*ssa.Function]bool) bool {

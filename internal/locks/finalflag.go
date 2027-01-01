@@ -177,14 +177,17 @@ func (r *runner) keepsLock(lock guardID, a, b *access) bool {
 	between := func(at ssa.Instruction) bool {
 		return engine.MayPrecede(from, at, nil) && engine.MayPrecede(at, to, from)
 	}
+	held := r.lockAt(lock, a.touch)
 	if slices.ContainsFunc(r.releases[a.touch.Fn], func(rel *lockset.LockRelease) bool {
 		id, ok := guardOf(b.touch, rel.Key)
-		return (!ok || id == lock) && between(rel.At)
+		// A pointer with a different name can lead to the lock. But if the function took that mutex itself, it is a different one.
+		isPossible := !ok || id == lock || !held.isOther(rel.Recv) && !rel.HeldState().StrictLocal(rel.Key)
+		return isPossible && between(rel.At)
 	}) {
 		return false
 	}
-	search := r.searchRelease(r.classOf(lock, a.touch))
-	if givesLock(a.touch.Fn, search.name) {
+	search := r.searchRelease(held)
+	if givesLock(a.touch.Fn, held) {
 		return false
 	}
 	for _, b := range a.touch.Fn.Blocks {
@@ -200,13 +203,12 @@ func (r *runner) keepsLock(lock guardID, a, b *access) bool {
 	return true
 }
 
-// classOf returns the name of the lock that is held at t for all objects, or ""; see lockset.LockClassName.
-func (r *runner) classOf(lock guardID, t *lockset.Touch) string {
+// lockAt returns the lock that is held at t.
+func (r *runner) lockAt(lock guardID, t *lockset.Touch) namedLock {
 	for key := range t.Locks {
 		if id, isGuard := guardOf(t, key); isGuard && id == lock {
-			name, _, _ := lockset.LockClassName(t.Fn, key, r.pass.Pkg, (*types.Named).Obj)
-			return name
+			return r.lockNamed(t.Fn, key)
 		}
 	}
-	return ""
+	return namedLock{}
 }
