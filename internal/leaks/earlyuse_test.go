@@ -162,6 +162,63 @@ func GoodFatal(db *sql.DB) {
 	rows.Next()
 }
 
+// Correct: the deferred literal does not get to the use after an error.
+func GoodMustInLiteral(url string) error {
+	resp, err := http.Get(url)
+	defer func() {
+		must(err)
+		resp.Body.Close()
+	}()
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+type tester interface{ Fatal(args ...any) }
+
+func requireNone(t tester, err error) {
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func GoodRequireInLiteral(t tester, url string) error {
+	resp, err := http.Get(url)
+	defer func() {
+		requireNone(t, err)
+		resp.Body.Close()
+	}()
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func BadLogInLiteral(url string) error {
+	resp, err := http.Get(url)
+	defer func() {
+		log.Println("done", err)
+		resp.Body.Close() // want "this call then panics when the function returns"
+	}()
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func BadOtherInLiteral(url string, other error) error {
+	resp, err := http.Get(url)
+	defer func() {
+		must(other)
+		resp.Body.Close() // want "this call then panics when the function returns"
+	}()
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
 // Correct: the closure examines the response.
 func GoodClosure(url string) (err error) {
 	resp, err := http.Get(url)

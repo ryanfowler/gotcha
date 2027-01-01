@@ -9,6 +9,7 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -72,7 +73,7 @@ func checkUseAfterError(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, wh
 		if !engine.Reaches(call, branch, inspect.Never, blocked) {
 			continue
 		}
-		use := usesNil(step, &a, what)
+		use := usesNil(c.Outcomes(), step, &a, what, blocked)
 		if !use.pos.IsValid() || use.deferred && !c.Outcomes().RunsDeferred(use.instr, blocked) {
 			continue
 		}
@@ -99,7 +100,7 @@ func checkUseAfterError(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, wh
 				f.Confirm(assumesFailure)
 			case step.partial && (what != fileInfo && what != response || step.match):
 				f.Confirm(assumesOtherError)
-			case c.Outcomes().CanStop(call, use.instr):
+			case use.mayStop || c.Outcomes().CanStop(call, use.instr):
 				f.Confirm(assumesReturn)
 			default:
 				f.Confirm()
@@ -220,13 +221,13 @@ var stopsByName = inspect.NameWords{Starts: inspect.Words("must check handle ass
 //
 // If a check examined only one error, other code can still examine the error, as in
 // require.NoError(t, err).
-func usesNil(step failedStep, a *inspect.Acquisition, what string) nilUse {
+func usesNil(outcomes *outcome.Results, step failedStep, a *inspect.Acquisition, what string, blocked func(from, to *ssa.BasicBlock) bool) nilUse {
 	b := step.Edge[1]
 	if len(b.Instrs) == 0 || inspect.UnreachableBlock(b) {
 		return nilUse{}
 	}
 	for _, instr := range slices.Concat(b.Instrs[:1], alwaysAfter(b.Instrs[0])) {
-		use := panicsOnNil(instr, a.Value)
+		use := failedUse(outcomes, instr, a, blocked)
 		if use.pos.IsValid() {
 			if what == plainValue && !use.shown {
 				continue

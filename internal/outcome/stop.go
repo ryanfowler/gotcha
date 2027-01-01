@@ -197,6 +197,9 @@ func (r *Results) stopsOf(fn *ssa.Function) *facts.MayStop {
 // standard reports whether the package is one of the standard library.
 func (r *Results) standard() bool { return engine.IsStdlibPkg(r.pass.Pkg.Path()) }
 
+// MayStop reports whether call possibly does not return.
+func (r *Results) MayStop(call ssa.CallInstruction) bool { return r.mayStop(call) != nil }
+
 // mayStop returns the fact about the function that call runs, or nil if the call surely returns. The fact has only the conditions
 // that the arguments do not exclude. A function that this package does not know, such as a method of an interface or a function
 // value, returns, if the name of the method does not tell something different.

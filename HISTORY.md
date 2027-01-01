@@ -3493,3 +3493,18 @@ mutex again, as in `*s = Store{mu: s.mu}`. The search starts only when there is 
 - Accepted limit: after the release, one branch calls `Unlock`, the other one calls `Lock`, and then the code calls `Lock` again. Before, the finding was
   at the `Lock` of the branch, which does not wait. The lock state joins the two branches, so the last `Lock`, which can wait forever, has no finding.
 - An old limit stays: if the package gives a new pointer to the field of a lock somewhere, `self-deadlock` does not examine this lock.
+
+## A deferred literal that first examines the error
+
+`use-before-error-check` and `use-after-error` gave a false proof for `defer func() { must(err); resp.Body.Close() }()`. They looked only for the first
+use in the literal, and not at the calls before it. Here `must` ends the program if the request failed, so the code never gets to the use.
+
+Now a call before the use counts if it possibly ends the run:
+
+- The literal has no finding if the call gets the error or the value, and each way through it after a failure has such an end. This is also true for a
+  copy of the error, an error that contains it, a helper that calls `must`, and a function of a different package.
+- The finding has an assumption if the end is not sure, for example for a function that reads a package variable.
+- The finding stays `proven` if the call only logs the error, if it examines a different error, or if it comes after the use.
+- A deferred use in the literal runs last, so a later call of the literal also counts. A panic does not prevent it.
+- Known gap: a call in the function after the `defer` statement, such as `defer rows.Close()` and then `must(err)`, still gives a false proof. This needs to
+  know if the helper ends the process or only the goroutine, because the end of a goroutine runs the deferred calls.
