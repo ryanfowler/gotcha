@@ -285,3 +285,95 @@ func Run() {
 	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
 	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
+
+// TestReleaseForCallerInOtherPackage checks that the facts of another package describe such helpers like those of the same package.
+func TestReleaseForCallerInOtherPackage(t *testing.T) {
+	dir := analyzertest.WriteFiles(t, map[string]string{
+		"step/step.go": `package step
+
+import "sync"
+
+type S struct {
+	Mu sync.Mutex
+	X  int
+}
+
+func (s *S) Step(held bool) {
+	if !held {
+		s.Mu.Lock()
+		s.Mu.Unlock()
+	} else {
+		s.Mu.Unlock()
+	}
+}
+
+func (s *S) Outer(held bool) { s.Step(held) }
+
+func Toggle(mu *sync.Mutex, held bool) {
+	if held {
+		mu.Unlock()
+	} else {
+		mu.Lock()
+	}
+}
+
+// Within releases only its own lock.
+func (s *S) Within(held bool) {
+	if !held {
+		s.Mu.Lock()
+	}
+	s.X++
+	if !held {
+		s.Mu.Unlock()
+	}
+}
+`,
+		"p/p.go": `package p
+
+import "step"
+
+func Good(s *step.S, early bool) {
+	s.Mu.Lock()
+	if early {
+		s.Mu.Unlock()
+		return
+	}
+	s.Step(true)
+}
+
+func GoodAgain(s *step.S) {
+	s.Mu.Lock()
+	s.Outer(true)
+	s.Mu.Lock()
+	s.X++
+	s.Mu.Unlock()
+}
+
+func GoodToggle(s *step.S) {
+	s.Mu.Lock()
+	step.Toggle(&s.Mu, true)
+	s.Mu.Lock()
+	s.X++
+	s.Mu.Unlock()
+}
+
+func Bad(s *step.S) {
+	s.Mu.Lock()
+	s.Within(true)
+	s.Mu.Lock() // want "S.Mu is acquired while already held"
+	s.X++
+	s.Mu.Unlock()
+}
+
+func BadTwice(s *step.S) {
+	s.Step(false)
+	s.Mu.Lock()
+	s.Mu.Lock() // want "S.Mu is acquired while already held"
+	s.X++
+	s.Mu.Unlock()
+}
+`})
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{report.RuleSelfDeadlock: true, report.RuleMissingUnlock: true}
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+}

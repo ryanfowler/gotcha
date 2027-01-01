@@ -25,6 +25,7 @@ type deadlockState struct {
 	reassignedPtrFields map[engine.FieldKey]bool // pointer fields stored to anywhere in the package
 	reassignedPtrGlobal map[*ssa.Global]bool     // pointer globals stored to anywhere in the package
 	onceFuncs           map[*ssa.Function]bool   // functions/methods passed to sync.Once.Do / OnceFunc / OnceValue / OnceValues
+	search              lockSearch
 	nestedFuncs         map[*ssa.Function][]*lockset.FuncInfo
 	sharedLocks         map[string]bool      // see heldAssumption
 	turns               map[*types.Var]*turn // see turnOf
@@ -48,6 +49,7 @@ func (r *runner) checkDeadlocks() {
 		reassignedPtrGlobal: make(map[*ssa.Global]bool),
 		onceFuncs:           make(map[*ssa.Function]bool),
 		reported:            make(map[token.Pos]bool),
+		search:              lockSearch{plans: make(map[lockQuestion]*lockPlan), calls: make(map[lockQuestion]lockEffect)},
 	}
 	for _, fi := range r.locks.Funcs {
 		if p := fi.Fn.Parent(); p != nil {

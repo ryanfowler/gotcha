@@ -780,18 +780,7 @@ var lostFindings = []lostFinding{
 
 // falseFindings has the findings in correct code that gotcha gives now.
 var falseFindings = []falseFinding{
-	// The races module does not see a lock that a function of a different package takes, if the name of this function does not look like
-	// the name of a lock. The findings are proven.
-	// See nameLooksLikeLock in internal/races/held.go.
-	{"mapafterunlock", "package", report.RuleGoroutineRace, report.ConfidenceProven},
-	{"writelocked", "package", report.RuleGoroutineRace, report.ConfidenceProven},
-	// The next two programs have a false race on the field n and one on the field held.
-	{"requestlock", "package", report.RuleGoroutineRace, report.ConfidenceProven},
-	{"requestlock", "package", report.RuleGoroutineRace, report.ConfidenceProven},
-	{"requestread", "package", report.RuleGoroutineRace, report.ConfidenceProven},
-	{"requestread", "package", report.RuleGoroutineRace, report.ConfidenceProven},
 	// These repairs are too indirect for the analysis, and the findings are only likely.
-	{"locknew", "unchanged negated captured inner extracted copied helper expression", report.RuleSelfDeadlock, report.ConfidenceLikely},
-	{"lockagainembedded", "unchanged negated inner extracted copied package expression", report.RuleSelfDeadlock, report.ConfidenceLikely},
+	{"lockagainembedded", "package", report.RuleSelfDeadlock, report.ConfidenceLikely},
 	{"requestorder", "captured inner", report.RuleLockOrder, report.ConfidenceLikely},
 }

@@ -34,21 +34,28 @@ func (ds *deadlockState) checkRepeatedLocks(fi *lockset.FuncInfo) {
 				continue
 			}
 			name := lockDisplayName(fi.Fn, acq.Key)
-			held := report.Evidence{Pos: endOf(repeat), Label: "the iteration ends here and still holds the lock"}
+			end := report.Evidence{Pos: endOf(repeat), Label: "the iteration ends here and still holds the lock"}
 			why := "an iteration of the loop can end without a release of the lock"
 			if release := deferredRelease(fi, repeat, acq); release != nil {
-				held = report.Evidence{Pos: release.Pos, Label: "this call runs only when the function returns"}
+				end = report.Evidence{Pos: release.Pos, Label: "this call runs only when the function returns"}
 				why = fmt.Sprintf("the deferred release at %s runs only when the function returns, not at the end of the iteration", ds.r.atPos(release.Pos))
-			} else if held.Pos.IsValid() {
-				why = fmt.Sprintf("the iteration that ends at %s does not release the lock", ds.r.atPos(held.Pos))
+			} else if end.Pos.IsValid() {
+				why = fmt.Sprintf("the iteration that ends at %s does not release the lock", ds.r.atPos(end.Pos))
 			}
 			assumptions, possible := ds.r.outcomes.Again(acq.Instr, releases(fi, acq.Key))
 			if !possible {
 				continue
 			}
+			open, held := ds.heldUntil(fi.Fn, acq.Key, acq.Instr, false)
+			if !held {
+				continue
+			}
+			if len(assumptions) == 0 {
+				assumptions = open
+			}
 			f := ds.emit(fi.Fn, report.RuleSelfDeadlock, acq.Pos, name, fmt.Sprintf("%s is locked again in the next iteration", name),
 				fmt.Sprintf("lock %s is acquired in a loop, and the next iteration acquires it again while it is held: %s", name, why),
-				[]report.Evidence{{Pos: acq.Pos, Label: fmt.Sprintf("%s acquired here in each iteration", name), Kind: report.StepConflict}, held})
+				[]report.Evidence{{Pos: acq.Pos, Label: fmt.Sprintf("%s acquired here in each iteration", name), Kind: report.StepConflict}, end})
 			assume(f, append(assumptions, ds.heldAssumption(fi.Fn, acq.Key)...))
 		}
 	}
