@@ -103,7 +103,7 @@ func endsWith(ctx, ended ssa.Value) bool {
 			return false
 		}
 		seen[v] = true
-		if sameExpression(v, ended) {
+		if possiblySame(v, ended) {
 			return true
 		}
 		switch x := v.(type) {

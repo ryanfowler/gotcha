@@ -4150,3 +4150,15 @@ A scan of `internal/locks` found wrong and missing findings for a function that 
   none of `unlocked-field-access`. Only 1 of 3 is a real bug: `CAManager.Stop` in consul does not wait for the goroutine that also writes
   `primaryRoots`. The other two are correct: a flag stops all the other writers (`GatedWriter.Flush` in consul), and the callers permit only one
   writer (`LogWriter.err` in pebble). The limit was half.
+
+## Values that one run of a way can have
+
+A search for a run compares the conditions of one way. A scan of this code found five problems. Each one had a wrong proof, a proof that was not in
+each analysis, or a real bug with a finding that was too low or missing.
+
+- Two loads of one field were the same expression, also for two different objects. After `len(a.Items) > 0`, the list of `b := &Box{}` thus had an
+  element, and a loop over it had a wrong proof. gotcha now also compares the objects. The names of the places in the index stay without an object.
+- Two pointers can have the same object. So a search that needs two different values still asks if the expressions are possibly the same.
+- The same field of two pointer parameters can have two different values, as in `a.On && !b.On`. This is now proven if code of other modules can call
+  the function and can set the field. The function must not compare the two pointers, copy them, give both to one call, or change the field before.
+- Accepted limits: such fields without an exported name, and a function that first asks `a != b`, still have a `likely` finding.
