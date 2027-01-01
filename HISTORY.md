@@ -3103,6 +3103,11 @@ section is in gotcha.
 - A test that gotcha writes from fixed rules, to confirm a race with the race detector: it confirms 13 of 49 races, but it also reports 5
   of 16 findings that we judged wrong. The test itself makes the calls at the same time, so a report does not show that a real program does
   this. Only 5 of the 49 reports show a real run, and `go test -race` shows the same 5 without gotcha.
+- Opposite lock orders of two objects that one function gives to two concurrent runs, as in `go cache.flushTo(store)` and `go store.evictFrom(cache)`
+  (about 340 lines, #676, branch `prove-two-object-lock-cycles-at-concrete`): no finding in 37 projects (146 packages). Of the 779 calls that it
+  examined there, 25 took one lock and none took two, thus it compared no pair. The cost is small (at most 0.014 % of the processor time in 4
+  projects). It does not find near forms, such as a branch before the second lock or two starts in different functions. Look for real bugs of this
+  form before a new version.
 - A lock that the function of a `sync.Once` takes while the caller of `Do` holds it, as a finding of `self-deadlock` (about 150 lines, #575,
   branch `once-self-deadlock`): no finding in 25 projects. It finds one bug of `missedbugs.json`, but only with a replacement for a private
   module, and only because the caller makes a new `sync.Once`. The design came from this bug.
