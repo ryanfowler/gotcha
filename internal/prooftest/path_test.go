@@ -6122,7 +6122,8 @@ func size(dir string) (total int64, err error) {
 	return total, err
 }
 `},
-	{name: "walkasked", rule: report.RuleUncheckedWalkError, code: `
+	// A function literal examines the error. Walk gives no information only together with an error.
+	{name: "walkasked", code: `
 func demo() { size("missing") }
 
 func size(dir string) (total int64, err error) {
@@ -6135,6 +6136,57 @@ func size(dir string) (total int64, err error) {
 		return nil
 	})
 	return total, err
+}
+`},
+	// These literals do not prevent the use of the information that does not exist.
+	{name: "walkaskedopposite", rule: report.RuleUncheckedWalkError, shows: "panic", unproven: true, code: `
+func demo() { size("missing") }
+
+func size(dir string) (total int64, err error) {
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		worked := func() bool { return err == nil }
+		if worked() {
+			return nil
+		}
+		total += info.Size()
+		return nil
+	})
+	return total, err
+}
+`},
+	{name: "walkaskedignored", rule: report.RuleUncheckedWalkError, shows: "panic", unproven: true, code: `
+func demo() { size("missing") }
+
+func size(dir string) (total int64, err error) {
+	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		failed := func() bool { return err != nil }
+		failed()
+		total += info.Size()
+		return nil
+	})
+	return total, err
+}
+`},
+	// The same literal also shows that the call failed.
+	{name: "failureasked", rule: report.RuleUseAfterError, shows: "panic", code: `
+func demo() { show("missing") }
+
+type entry struct{ size int64 }
+
+func find(name string) (*entry, error) {
+	info, err := os.Stat(name)
+	if err != nil {
+		return nil, err
+	}
+	return &entry{info.Size()}, nil
+}
+
+func show(name string) {
+	e, err := find(name)
+	failed := func() bool { return err != nil }
+	if failed() {
+		fmt.Println(e.size)
+	}
 }
 `},
 	{name: "walkrecovered", rule: report.RuleUncheckedWalkError, code: `
