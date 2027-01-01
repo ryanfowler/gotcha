@@ -378,6 +378,12 @@ func keep(resp *http.Response) {
 
 func status(resp *http.Response) int { return resp.StatusCode }
 
+var saved io.ReadCloser
+
+func getSaved() io.ReadCloser { return saved }
+
+func reader(c io.Closer) io.ReadCloser { return c.(io.ReadCloser) }
+
 func swap(resp *http.Response, body io.ReadCloser) { resp.Body = body }
 `
 	const want = ` // want "the function uses the response"`
@@ -467,6 +473,15 @@ func swap(resp *http.Response, body io.ReadCloser) { resp.Body = body }
 	restore := func() { resp.Body = old }
 	resp.Body = http.NoBody
 	restore()
+	cancel()
+	io.ReadAll(resp.Body)` + want},
+		{"BadSaved", `
+	saved = resp.Body
+	resp.Body = getSaved()
+	cancel()
+	io.ReadAll(resp.Body)` + want},
+		{"BadCloserArgument", `
+	resp.Body = reader(resp.Body)
 	cancel()
 	io.ReadAll(resp.Body)` + want},
 		{"BadOther", `

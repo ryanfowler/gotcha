@@ -2475,6 +2475,117 @@ func get(url string) ([]byte, error) {
 	return io.ReadAll(resp.Body)
 }
 `},
+	// A function gets an object with the response, and replaces the body.
+	{name: "replacedbodyinobject", rule: report.RuleAfterCancel, code: `
+func demo() {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "text") }))
+	defer server.Close()
+	get(server.URL)
+}
+
+func get(url string) ([]byte, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	h := holder{resp}
+	h.replace()
+	cancel()
+	return io.ReadAll(resp.Body)
+}
+
+type holder struct{ resp *http.Response }
+
+func (h *holder) replace() { h.resp.Body = http.NoBody }
+`},
+	// A copy of the object also has the response.
+	{name: "replacedbodyincopy", rule: report.RuleAfterCancel, code: `
+func demo() {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "text") }))
+	defer server.Close()
+	get(server.URL)
+}
+
+func get(url string) ([]byte, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	h := holder{resp}
+	replace(h)
+	cancel()
+	return io.ReadAll(resp.Body)
+}
+
+type holder struct{ resp *http.Response }
+
+func replace(h holder) { h.resp.Body = http.NoBody }
+`},
+	// The function gets the address of the variable.
+	{name: "replacedbodyinvariable", rule: report.RuleAfterCancel, code: `
+func demo() {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "text") }))
+	defer server.Close()
+	get(server.URL)
+}
+
+func get(url string) ([]byte, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	replace(&resp)
+	cancel()
+	return io.ReadAll(resp.Body)
+}
+
+func replace(resp **http.Response) { (*resp).Body = http.NoBody }
+`},
+	// The scanner reads data in memory, and its connection cannot fail.
+	{name: "scanreplacedbody", rule: report.RuleIterationError, code: `
+func demo() {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "text") }))
+	defer server.Close()
+	count(server.URL)
+}
+
+func count(url string) (n int, err error) {
+	resp, err := http.Get(url)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if _, err := httputil.DumpResponse(resp, true); err != nil {
+		return 0, err
+	}
+	s := bufio.NewScanner(resp.Body)
+	for s.Scan() {
+		n++
+	}
+	return n, nil
+}
+`},
 	// A client of net/http does not give its caller such a response.
 	{name: "informationstatus", code: `
 func demo() {

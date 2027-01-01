@@ -107,7 +107,7 @@ func (b BodyChanges) MayReplace(response ssa.Value) func(ssa.Instruction) bool {
 			if field, ok := x.Addr.(*ssa.FieldAddr); ok && slices.Contains(b.stores, x) {
 				return possiblySame(field.X, response) && !wrapsBody(x.Val, field.X, 0)
 			}
-			return possiblySame(x.Addr, response) || possiblySame(x.Val, response) && !isLocalPlace(x.Addr)
+			return possiblySame(x.Addr, response) || possiblySame(x.Val, response) && !staysInObject(x.Addr)
 		case *ssa.Defer:
 			return false // it runs at the end of the function
 		case ssa.CallInstruction:
@@ -126,6 +126,37 @@ func isLocalPlace(address ssa.Value) bool {
 	}
 	_, ok := address.(*ssa.Alloc)
 	return ok
+}
+
+// staysInObject reports whether address is the one of a local variable or of a part of a local object, and no other code gets this object
+// before the function returns. Code that gets the object can replace the body of a response in it.
+func staysInObject(address ssa.Value) bool {
+	if field, ok := address.(*ssa.FieldAddr); ok {
+		address = field.X
+	}
+	object, ok := address.(*ssa.Alloc)
+	return ok && !slices.ContainsFunc(*object.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.Return, *ssa.Defer, *ssa.MakeClosure: // MayReplace examines the closure
+			return false
+		case *ssa.Store:
+			return x.Val == object
+		case *ssa.UnOp: // a copy of the object also has the response
+			_, isObject := x.Type().Underlying().(*types.Struct)
+			return isObject && slices.ContainsFunc(*x.Referrers(), func(use ssa.Instruction) bool {
+				_, returns := use.(*ssa.Return)
+				_, isField := use.(*ssa.Field)
+				return !returns && !isField
+			})
+		case *ssa.FieldAddr:
+			return slices.ContainsFunc(*x.Referrers(), func(use ssa.Instruction) bool {
+				store, ok := use.(*ssa.Store)
+				return !engine.OnlyLoads(use) && (!ok || store.Addr != x)
+			})
+		}
+		_, isDebug := ref.(*ssa.DebugRef)
+		return !isDebug
+	})
 }
 
 // responseOf returns the value that v copies.
@@ -222,13 +253,11 @@ func (b BodyChanges) isFresh(v ssa.Value, depth int) bool {
 	if depth > maxBodyParts {
 		return false
 	}
-	if IsOnlyCloser(v.Type()) {
-		return true
-	}
 	if v = MadeFrom(v); isData(v.Type()) || isMemory(v.Type()) {
 		return true
 	}
 	isFresh := func(v ssa.Value) bool { return b.isFresh(v, depth+1) }
+	isFreshPart := func(v ssa.Value) bool { return IsOnlyCloser(v.Type()) || isFresh(v) }
 	switch x := v.(type) {
 	case *ssa.Const:
 		return true
@@ -243,14 +272,16 @@ func (b BodyChanges) isFresh(v ssa.Value, depth int) bool {
 		case *ssa.FieldAddr:
 			return IsResponseBody(from) && b.IsNewAt(from.X, x)
 		case *ssa.Alloc:
-			return everyPart(from, isFresh)
+			return everyPart(from, isFreshPart)
 		}
 	case *ssa.Alloc:
-		return everyPart(x, isFresh)
+		return everyPart(x, isFreshPart)
 	case *ssa.Slice:
 		return isFresh(x.X)
 	case *ssa.Call:
-		return x.Call.StaticCallee() != nil && len(x.Call.StaticCallee().FreeVars) == 0 &&
+		// A different function can give a body that the code kept in a variable.
+		callee := x.Call.StaticCallee()
+		return callee != nil && callee.Pkg != nil && engine.IsStdlibPkg(callee.Pkg.Pkg.Path()) &&
 			!slices.ContainsFunc(x.Call.Args, func(arg ssa.Value) bool { return !isFresh(arg) })
 	}
 	return false

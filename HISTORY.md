@@ -3470,9 +3470,10 @@ could change the output, and now have a fixed order:
 - There is no finding if each path to the load has a store of a value that surely has nothing of the first body, and no later code can bring this body back. A new
   object can keep the first body as an `io.Closer`, because a read does not use it.
 - The finding is not proven if the code possibly replaced the body: with a store on only some paths, with a value that is not known, or in a function that gets
-  the response, such as `httputil.DumpResponse`.
+  the response, such as `httputil.DumpResponse`, or an object with the response.
 - The finding stays proven for a read before the store, for a reader that the code got before the store, and for a wrapper around the first body.
 
-`unchecked-iteration-error` had the same gap for a `bufio.Scanner` that reads such a body from memory: its connection cannot fail. `drained-reader` already examined the
+`unchecked-iteration-error` had the same gap for a `bufio.Scanner` that reads such a body from memory: its connection cannot fail. Its finding also has an
+assumption if the code possibly replaced the body. `drained-reader` already examined the
 stores. `http-body-leak` takes a store as an unknown use, and `unchecked-download` is still correct, because the stored data is the same error page. No rule reports
 a read of `resp.Body` after `Close`.
