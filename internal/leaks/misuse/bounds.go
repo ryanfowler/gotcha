@@ -5,6 +5,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"math"
 	"slices"
 	"strings"
 
@@ -95,9 +96,11 @@ func constantIndex(instr ssa.Instruction) (list ssa.Value, index int64) {
 // A listUse is code that panics if a list does not have a minimum length.
 type listUse struct {
 	list   ssa.Value
-	length int64  // the minimum length
-	room   int64  // the capacity that is sufficient, also for a shorter list, or 0 if only the length counts
-	what   string // the part of the list, as in "the index 2"
+	length int64 // the minimum length
+	room   int64 // the capacity that is sufficient, also for a shorter list, or 0 if only the length counts
+	// anyRoom tells that the code needs a capacity which is not constant, as in list[:3:n]. No known size is then sufficient.
+	anyRoom bool
+	what    string // the part of the list, as in "the index 2"
 	// ofValue tells that the list has the bytes of a value. A check that it is not empty then only asks if there is a value, and
 	// the size comes from the code that wrote it.
 	ofValue bool
@@ -164,7 +167,8 @@ func slicedPart(x *ssa.Slice) listUse {
 	case x.Max == nil:
 		use.room = n
 	default:
-		use.room, _ = constantInt(x.Max)
+		use.room, ok = constantInt(x.Max)
+		use.anyRoom = !ok
 	}
 	return use
 }
@@ -172,6 +176,9 @@ func slicedPart(x *ssa.Slice) listUse {
 // isLargeEnough reports whether the list surely has the size that the use needs, for a reason that is not in the conditions of the
 // function: a function that makes the list, or one that examines it, shows the size.
 func isLargeEnough(c *inspect.Checker, instr ssa.Instruction, use listUse) bool {
+	if use.anyRoom {
+		return false
+	}
 	size := c.LeastSize(use.list, instr)
 	if use.room > 0 {
 		return size.Cap >= use.room
@@ -235,7 +242,7 @@ func inclusiveCheck(instr ssa.Instruction) *ssa.If {
 		}
 		other = other || dependsOn(branch.Cond, index, 0) || dependsOn(branch.Cond, list, 0)
 	})
-	if check == nil || other || inspect.ListChanges(list, check, instr) || examinedElsewhere(instr, index, known) || examinedElsewhere(instr, list, known) {
+	if check == nil || other || listChanges(list, check, instr) || examinedElsewhere(instr, index, known) || examinedElsewhere(instr, list, known) {
 		return nil
 	}
 	return check
@@ -285,11 +292,11 @@ func leastLength(instr ssa.Instruction, list ssa.Value) (check *ssa.If, least in
 			check, least = branch, n
 		}
 	})
-	for excluded[least] != nil {
+	for least < math.MaxInt64 && excluded[least] != nil {
 		check = excluded[least]
 		least++
 	}
-	if check == nil || unknown || !exact && isMatch(list) || inspect.ListChanges(list, check, instr) || examinedElsewhere(instr, list, known) {
+	if check == nil || unknown || !exact && isMatch(list) || listChanges(list, check, instr) || examinedElsewhere(instr, list, known) {
 		return nil, 0
 	}
 	return check, least
@@ -333,6 +340,27 @@ func isMatch(list ssa.Value) bool {
 func lengthCondition(cond ssa.Value, holds bool, list ssa.Value) (op token.Token, n int64, ok bool) {
 	size, op, n, ok := inspect.SizeTest(cond, holds)
 	return op, n, ok && isLengthOf(size, list)
+}
+
+// listChanges reports whether a variable or a field through which the code reads the list can change. This is so if
+// the function stores to it, or calls a function between from and to that possibly does.
+func listChanges(list ssa.Value, from, to ssa.Instruction) bool {
+	switch x := list.(type) {
+	case *ssa.FieldAddr:
+		return listChanges(x.X, from, to)
+	case *ssa.UnOp:
+		if alloc, ok := x.X.(*ssa.Alloc); ok {
+			return inspect.AllocMutatedBetween(alloc, from, to)
+		}
+		if global, ok := x.X.(*ssa.Global); ok && global.Pkg == to.Parent().Pkg {
+			return true // any function of the package can change it
+		}
+		return engine.AnyInstr(to.Parent(), func(instr ssa.Instruction) bool {
+			store, ok := instr.(*ssa.Store)
+			return ok && inspect.SameStorage(store.Addr, x.X)
+		}) || inspect.ReplacedBetween(x, from, to) || listChanges(x.X, from, to)
+	}
+	return false
 }
 
 func isLengthOf(v, list ssa.Value) bool {

@@ -45,7 +45,11 @@ type sizes struct {
 
 // returnSizes has the sizes after each normal return of a function: those of the arguments, with the receiver, and those of the results.
 // It is empty if nothing is known.
-type returnSizes struct{ params, results []Size }
+type returnSizes struct {
+	params, results []Size
+	// quiet is true if no run that returns changes memory that other code has.
+	quiet bool
+}
 
 func sizeOf(sizes []Size, i int) Size {
 	if i < len(sizes) {
@@ -61,7 +65,7 @@ func (s *sizes) at(list ssa.Value, at ssa.Instruction) Size {
 	var notLen, notCap []int64
 	engine.Conditions(at, func(branch *ssa.If, holds bool) {
 		size, op, n, ok := SizeTest(branch.Cond, holds)
-		if !ok || !sameListAt(size.Call.Args[0], list, at) {
+		if !ok || !s.isSame(size.Call.Args[0], list) {
 			return
 		}
 		isLen := IsBuiltin(&size.Call, "len")
@@ -99,19 +103,24 @@ func (s *sizes) at(list ssa.Value, at ssa.Instruction) Size {
 				continue
 			}
 			for i, arg := range call.Call.Args {
-				if sameListAt(arg, list, at) {
+				if s.isSame(arg, list) {
 					least = least.and(sizeOf(s.afterReturn(call.Call.StaticCallee()).params, i))
 				}
 			}
 		}
 	}
-	for slices.Contains(notLen, least.Len) {
-		least = least.and(Size{Len: least.Len + 1})
-	}
-	for slices.Contains(notCap, least.Cap) {
-		least.Cap++
-	}
+	least = least.and(Size{Len: leastOther(least.Len, notLen)})
+	least.Cap = leastOther(least.Cap, notCap)
 	return least
+}
+
+// leastOther returns the smallest number that is at least n and not in excluded. If the conditions exclude each such number, the code
+// never runs, and the result is the largest number.
+func leastOther(n int64, excluded []int64) int64 {
+	for n < math.MaxInt64 && slices.Contains(excluded, n) {
+		n++
+	}
+	return n
 }
 
 // ofValue returns the size of list that the code which makes it shows. It is the same at each place.
@@ -199,7 +208,7 @@ func (s *sizes) afterReturn(fn *ssa.Function) returnSizes {
 		return returnSizes{}
 	}
 	engine.Work(fn, 1+len(fn.Blocks))
-	least := returnSizes{make([]Size, len(fn.Params)), make([]Size, fn.Signature.Results().Len())}
+	least := returnSizes{make([]Size, len(fn.Params)), make([]Size, fn.Signature.Results().Len()), s.isQuiet(fn)}
 	first := true
 	for _, b := range fn.Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
@@ -255,17 +264,107 @@ func assigned(list ssa.Value) ssa.Value {
 	return list
 }
 
-// sameListAt reports whether v is the list, which is a result of assigned. For two loads of one variable or field, the variable must not
-// change between them, and not before the instruction at.
-func sameListAt(v, list ssa.Value, at ssa.Instruction) bool {
+// isSame reports whether v surely has the value of list, which is a result of assigned. For two loads of one variable or field, no
+// instruction between them can change it, or a pointer on the way to it.
+func (s *sizes) isSame(v, list ssa.Value) bool {
 	v = assigned(v)
 	if v == list {
 		return true
 	}
 	x, ok := v.(*ssa.UnOp)
 	y, ok2 := list.(*ssa.UnOp)
-	return ok && ok2 && x.Parent() == at.Parent() && y.Parent() == at.Parent() && engine.SameAddress(x, y) &&
-		!ListChanges(y, x, at) && !ListChanges(y, y, x)
+	if !ok || !ok2 || x.Parent() != y.Parent() || !engine.SameAddress(x, y) {
+		return false
+	}
+	a, b := x.X, y.X
+	for a != b {
+		f, ok := a.(*ssa.FieldAddr)
+		if !ok {
+			return s.isSame(a, b) && s.isKept(x, y)
+		}
+		a, b = f.X, b.(*ssa.FieldAddr).X
+	}
+	return s.isKept(x, y)
+}
+
+// isKept reports whether nothing can change the variable between two loads of it. An instruction that gotcha does not know can change each
+// variable that other code has.
+func (s *sizes) isKept(x, y *ssa.UnOp) bool {
+	if engine.Dominates(y, x) {
+		x, y = y, x
+	} else if !engine.Dominates(x, y) {
+		return false
+	}
+	changes := func(instr ssa.Instruction) bool { return !s.keepsMemory(instr, rootOf(x.X)) }
+	if variable, ok := x.X.(*ssa.Alloc); ok {
+		stores := engine.ChangesOf(variable)
+		changes = func(instr ssa.Instruction) bool {
+			if _, starts := instr.(*ssa.Go); starts {
+				return true
+			}
+			_, isCall := instr.(*ssa.Call)
+			return stores(instr) && !(isCall && s.keepsMemory(instr, variable))
+		}
+	}
+	return !engine.AnyInstr(x.Parent(), func(instr ssa.Instruction) bool {
+		return instr != x && instr != y && changes(instr) && engine.MayPrecede(x, instr, nil) && engine.MayPrecede(instr, y, x)
+	})
+}
+
+// rootOf returns the value from which addr selects a part.
+func rootOf(addr ssa.Value) ssa.Value {
+	for {
+		switch x := addr.(type) {
+		case *ssa.FieldAddr:
+			addr = x.X
+		case *ssa.IndexAddr:
+			addr = x.X
+		default:
+			return addr
+		}
+	}
+}
+
+// keepsMemory reports whether instr surely changes no memory that other code has, and nothing in the variable root. It does not know most
+// instructions that run other code or wait for it.
+func (s *sizes) keepsMemory(instr ssa.Instruction, root ssa.Value) bool {
+	switch x := instr.(type) {
+	case *ssa.DebugRef, *ssa.Phi, *ssa.BinOp, *ssa.If, *ssa.Jump, *ssa.Return, *ssa.Panic, *ssa.Alloc, *ssa.Convert, *ssa.ChangeType,
+		*ssa.ChangeInterface, *ssa.MakeInterface, *ssa.MakeSlice, *ssa.MakeMap, *ssa.MakeChan, *ssa.MakeClosure, *ssa.Extract, *ssa.Field,
+		*ssa.FieldAddr, *ssa.Index, *ssa.IndexAddr, *ssa.Slice, *ssa.Lookup, *ssa.Next, *ssa.Range, *ssa.TypeAssert:
+		return true
+	case *ssa.UnOp:
+		return x.Op != token.ARROW
+	case *ssa.Store:
+		if IsBasic(x.Val.Type(), types.IsNumeric|types.IsBoolean) {
+			return true // not a list, and not a pointer to one
+		}
+		variable, ok := rootOf(x.Addr).(*ssa.Alloc)
+		return ok && variable != root && !variable.Heap
+	case *ssa.Call:
+		if builtin, ok := x.Call.Value.(*ssa.Builtin); ok {
+			switch builtin.Name() {
+			case "len", "cap", "min", "max", "print", "println":
+				return true
+			}
+			return false
+		}
+		callee := x.Call.StaticCallee()
+		return callee != nil && s.afterReturn(callee).quiet
+	}
+	return false
+}
+
+// isQuiet reports whether no run of fn that returns changes memory that other code has. What fn does before a panic does not count.
+func (s *sizes) isQuiet(fn *ssa.Function) bool {
+	returns := func(b *ssa.BasicBlock) bool {
+		_, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		return ok
+	}
+	return !slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool { return !s.keepsMemory(instr, nil) }) &&
+			(returns(b) || engine.BlockReaches(b, returns))
+	})
 }
 
 // SizeTest returns the comparison of the length or the capacity of a list with the constant n that is true if cond has the given
@@ -289,25 +388,4 @@ func SizeTest(cond ssa.Value, holds bool) (size *ssa.Call, op token.Token, n int
 		op = Negated(op)
 	}
 	return size, op, n, true
-}
-
-// ListChanges reports whether a variable or a field through which the code reads the list can change. This is so if
-// the function stores to it, or calls a function between from and to that possibly does.
-func ListChanges(list ssa.Value, from, to ssa.Instruction) bool {
-	switch x := list.(type) {
-	case *ssa.FieldAddr:
-		return ListChanges(x.X, from, to)
-	case *ssa.UnOp:
-		if alloc, ok := x.X.(*ssa.Alloc); ok {
-			return AllocMutatedBetween(alloc, from, to)
-		}
-		if global, ok := x.X.(*ssa.Global); ok && global.Pkg == to.Parent().Pkg {
-			return true // any function of the package can change it
-		}
-		return engine.AnyInstr(to.Parent(), func(instr ssa.Instruction) bool {
-			store, ok := instr.(*ssa.Store)
-			return ok && SameStorage(store.Addr, x.X)
-		}) || ReplacedBetween(x, from, to) || ListChanges(x.X, from, to)
-	}
-	return false
 }

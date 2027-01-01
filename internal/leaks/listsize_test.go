@@ -497,6 +497,31 @@ func BadMax() []int {
 	return s[:3:5] // want "the limit 3 of the slice expression can be out of range"
 }
 
+func BadDynamicMax(n int) []int {
+	s := Buffer()
+	if len(s) < 2 {
+		return nil
+	}
+	return s[:3:n] // want "the limit 3 of the slice expression can be out of range"
+}
+
+// The length is sufficient for the limit 3, but the capacity is possibly less than n.
+func BadDynamicMaxOfLength(n int) []int {
+	s := Three()
+	if len(s) < 2 {
+		return nil
+	}
+	return s[:3:n] // want "the limit 3 of the slice expression can be out of range"
+}
+
+func BadMaxOfLength() []int {
+	s := Three()
+	if len(s) < 2 {
+		return nil
+	}
+	return s[:3:4] // want "the limit 3 of the slice expression can be out of range"
+}
+
 // The capacity does not permit an index after the length.
 func BadIndex() int {
 	s := Buffer()
@@ -604,4 +629,190 @@ func BadReassigned(list []int) []int {
 	return s[:3] // want "the limit 3 of the slice expression can be out of range"
 }
 `)
+}
+
+// Code between the check in a function and the index can replace the list. The function shows nothing about the new list.
+func TestIndexAfterChangeOfCheckedList(t *testing.T) {
+	t.Parallel()
+	runFiles(t, report.RuleIndexPastCheck, map[string]string{
+		"q/q.go": `package q
+
+var List []int
+
+type Box struct{ List []int }
+`,
+		"p/p.go": `package p
+
+import (
+	"fmt"
+
+	"q"
+)
+
+type object struct{ list []int }
+
+type outer struct{ inner *object }
+
+var count int
+
+func requireThree(s []int) {
+	if len(s) < 3 {
+		panic(fmt.Sprintf("%d elements are not sufficient", len(s)))
+	}
+}
+
+func requireAndCount(s []int) {
+	requireThree(s)
+	count++
+}
+
+func requireAndCall(s []int, f func()) {
+	requireThree(s)
+	f()
+}
+
+func cut(o *object) { o.list = o.list[:2] }
+
+func GoodField(o *object) int {
+	requireThree(o.list)
+	if len(o.list) < 2 {
+		return 0
+	}
+	return o.list[2]
+}
+
+func GoodCount(o *object) int {
+	requireAndCount(o.list)
+	println("examined")
+	if len(o.list) < 2 {
+		return 0
+	}
+	return o.list[2]
+}
+
+func GoodInner(o *outer) int {
+	requireThree(o.inner.list)
+	if len(o.inner.list) < 2 {
+		return 0
+	}
+	return o.inner.list[2]
+}
+
+func GoodImported() int {
+	requireThree(q.List)
+	if len(q.List) < 2 {
+		return 0
+	}
+	return q.List[2]
+}
+
+func GoodAfterCallback(o *object, callback func()) int {
+	callback()
+	requireThree(o.list)
+	if len(o.list) < 2 {
+		return 0
+	}
+	return o.list[2]
+}
+
+// A callback cannot change a local variable.
+func GoodLocal(s []int, callback func()) int {
+	requireThree(s)
+	callback()
+	if len(s) < 2 {
+		return 0
+	}
+	return s[2]
+}
+
+func BadCallback(o *object, callback func()) int {
+	requireThree(o.list)
+	callback()
+	if len(o.list) < 2 {
+		return 0
+	}
+	return o.list[2] // want "the index 2 can be out of range"
+}
+
+func BadImported(callback func()) int {
+	requireThree(q.List)
+	callback()
+	if len(q.List) < 2 {
+		return 0
+	}
+	return q.List[2] // want "the index 2 can be out of range"
+}
+
+func BadImportedBox(b *q.Box, callback func()) int {
+	requireThree(b.List)
+	callback()
+	if len(b.List) < 2 {
+		return 0
+	}
+	return b.List[2] // want "the index 2 can be out of range"
+}
+
+func BadCallbackInHelper(o *object, callback func()) int {
+	requireAndCall(o.list, callback)
+	if len(o.list) < 2 {
+		return 0
+	}
+	return o.list[2] // want "the index 2 can be out of range"
+}
+
+func BadInterface(o *object, s fmt.Stringer) int {
+	requireThree(o.list)
+	_ = s.String()
+	if len(o.list) < 2 {
+		return 0
+	}
+	return o.list[2] // want "the index 2 can be out of range"
+}
+
+func BadStaticCall(o *object) int {
+	requireThree(o.list)
+	cut(o)
+	if len(o.list) < 2 {
+		return 0
+	}
+	return o.list[2] // want "the index 2 can be out of range"
+}
+
+func BadWholeObject(o *object, other object) int {
+	requireThree(o.list)
+	*o = other
+	if len(o.list) < 2 {
+		return 0
+	}
+	return o.list[2] // want "the index 2 can be out of range"
+}
+
+func BadWait(o *object, done chan bool) int {
+	requireThree(o.list)
+	<-done
+	if len(o.list) < 2 {
+		return 0
+	}
+	return o.list[2] // want "the index 2 can be out of range"
+}
+
+func BadGoroutine(o *object) int {
+	requireThree(o.list)
+	go cut(o)
+	if len(o.list) < 2 {
+		return 0
+	}
+	return o.list[2] // want "the index 2 can be out of range"
+}
+
+func BadCaptured(s []int, run func(func())) int {
+	change := func() { s = s[:2] }
+	requireThree(s)
+	run(change)
+	if len(s) < 2 {
+		return 0
+	}
+	return s[2] // want "the index 2 can be out of range"
+}
+`}, "p")
 }
