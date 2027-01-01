@@ -3,9 +3,7 @@ package races
 import (
 	"cmp"
 	"fmt"
-	"go/types"
 	"slices"
-	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -66,27 +64,9 @@ func (c *checker) directTestFatalAccess(call ssa.CallInstruction, value ssa.Valu
 			}
 		}
 	}
-	v := value
-	if load, ok := v.(*ssa.UnOp); ok && isLoad(load) {
-		if sole, ok := engine.SoleValue(load.X); ok {
-			v = sole
-		}
-	}
-	mc, ok := v.(*ssa.MakeClosure)
-	if !ok || len(mc.Bindings) == 0 {
+	m, recv := testMethodValue(value)
+	if m == nil || !isFatalTestMethodName(m.Name()) {
 		return access{}, false
-	}
-	fn, ok := mc.Fn.(*ssa.Function)
-	if !ok || !strings.HasPrefix(fn.Synthetic, "bound method") {
-		return access{}, false
-	}
-	m, ok := fn.Object().(*types.Func)
-	if !ok || m.Pkg() == nil || m.Pkg().Path() != "testing" || !isFatalTestMethodName(m.Name()) {
-		return access{}, false
-	}
-	recv := mc.Bindings[0]
-	if f, ok := recv.(*ssa.FieldAddr); ok {
-		recv = f.X
 	}
 	l, ok := c.locator().Locate(recv)
 	if !ok {
@@ -116,7 +96,7 @@ func (c *checker) checkTestEnd(s *summary) {
 			if !g.leaves.has(x.release) || len(late) == 0 {
 				continue
 			}
-			if x.release != 0 && c.hasCleanup(s.fn, x.release) {
+			if x.release != 0 && c.hasCleanup(s, x.release) {
 				continue
 			}
 			start := c.doubtOf(g.steps(x.loc))

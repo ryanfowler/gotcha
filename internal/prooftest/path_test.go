@@ -4921,6 +4921,93 @@ func TestLog(t *testing.T) {
 	<-done
 }
 `},
+	{name: "lateloghelper", rule: report.RuleTestEnd, shows: "panic", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) { start(t) }
+
+func start(t *testing.T) chan int {
+	end := make(chan int)
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		t.Error("late")
+		close(end)
+	}()
+	return end
+}
+`},
+	{name: "waitloghelper", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) { <-start(t) }
+
+func start(t *testing.T) chan int {
+	end := make(chan int)
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		t.Log("in time")
+		close(end)
+	}()
+	return end
+}
+`},
+	{name: "cleanuploghelper", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) { start(t) }
+
+func start(t *testing.T) {
+	end := make(chan int)
+	t.Cleanup(func() { <-end })
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		t.Log("in time")
+		close(end)
+	}()
+}
+`},
+	{name: "latelogvalue", rule: report.RuleTestEnd, shows: "panic", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) {
+	report := t.Error
+	end := make(chan int)
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		report("late")
+		close(end)
+	}()
+}
+`},
+	{name: "waitlogvalue", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) {
+	report := t.Log
+	end := make(chan int)
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		report("in time")
+		close(end)
+	}()
+	<-end
+}
+`},
 	{name: "fatalingoroutine", rule: report.RuleTestFatal, shows: "continues", code: `
 func demo() {
 	all := func(_, _ string) (bool, error) { return true, nil }

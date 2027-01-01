@@ -188,6 +188,9 @@ func (c *checker) testUse(instr ssa.Instruction) (access, bool) {
 		m, recv = customTestMethod(call)
 	}
 	if m == nil {
+		m, recv = testMethodValue(call.Common().Value)
+	}
+	if m == nil {
 		return access{}, false
 	}
 	u := useTest
@@ -229,6 +232,33 @@ func testMethod(call ssa.CallInstruction) (*types.Func, ssa.Value) {
 	}
 	if m == nil || m.Pkg() == nil || m.Pkg().Path() != "testing" {
 		return nil, nil
+	}
+	return m, recv
+}
+
+// testMethodValue returns the method of package testing that the function value v runs, and the *testing.T or the interface from which the
+// code took the method, as in f := t.Error. The method is nil for each other value.
+func testMethodValue(v ssa.Value) (*types.Func, ssa.Value) {
+	if load, ok := v.(*ssa.UnOp); ok && isLoad(load) {
+		if sole, ok := engine.SoleValue(load.X); ok {
+			v = sole
+		}
+	}
+	closure, ok := v.(*ssa.MakeClosure)
+	if !ok || len(closure.Bindings) == 0 {
+		return nil, nil
+	}
+	fn, ok := closure.Fn.(*ssa.Function)
+	if !ok || !strings.HasPrefix(fn.Synthetic, "bound method") {
+		return nil, nil
+	}
+	m, ok := fn.Object().(*types.Func)
+	if !ok || m.Pkg() == nil || m.Pkg().Path() != "testing" {
+		return nil, nil
+	}
+	recv := closure.Bindings[0]
+	if f, ok := recv.(*ssa.FieldAddr); ok {
+		recv = f.X
 	}
 	return m, recv
 }
@@ -346,38 +376,6 @@ func isFatalTestMethodName(name string) bool {
 	switch name {
 	case "FailNow", "Fatal", "Fatalf", "Skip", "Skipf", "SkipNow":
 		return true
-	}
-	return false
-}
-
-// hasCleanup reports whether the test fn can run code after it returns
-// that may wait on release: a function given to t.Cleanup whose order can
-// acquire any channel in release, or a call that passes t to another function.
-func (c *checker) hasCleanup(fn *ssa.Function, release channel) bool {
-	t := engine.Location{Root: fn.Params[0]}
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			call, ok := instr.(*ssa.Call)
-			if !ok {
-				continue
-			}
-			if m, _ := testMethod(call); m != nil {
-				if m.Name() == "Cleanup" {
-					if len(call.Call.Args) == 2 {
-						if cb, ok := c.resolve(call.Call.Args[1], nil); ok && c.orders.function(cb.fn).acquire&release == 0 {
-							continue
-						}
-					}
-					return true
-				}
-				continue
-			}
-			for _, arg := range call.Call.Args {
-				if l, ok := c.locator().Locate(arg); ok && l.Same(t) {
-					return true
-				}
-			}
-		}
 	}
 	return false
 }
