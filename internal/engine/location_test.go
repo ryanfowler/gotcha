@@ -18,6 +18,9 @@ func diffConstIdx(s []int)    { s[0] = 1; s[1] = 2 }
 func sameConstIdx(s []int)    { s[0] = 1; s[0] = 2 }
 func unknownIdx(s []int, i int) { s[i] = 1; s[i] = 2 }
 func rangeConstIdx(s []int)   { for i := range s { s[i] = 1 }; s[0] = 2 }
+func sameUnknownElem(s []item, i int) { p := &s[i]; p.a = 1; p.a = 2 }
+func elemAndField(s []outer, i int) { p := &s[i]; p.in = item{}; p.in.a = 1 }
+func elemDiffFields(s []item, i int) { p := &s[i]; p.a = 1; p.b = 2 }
 func diffMapKeys(m map[string]*item) { m["a"].a = 1; m["b"].a = 2 }
 func prefixPath(p *outer)     { p.in = item{}; p.in.a = 1 }
 func loopElemBirth(items []*item) {
@@ -58,6 +61,9 @@ func loopElemBirth(items []*item) {
 		{"diffConstIdx", false},
 		{"sameConstIdx", true},
 		{"unknownIdx", false},
+		{"sameUnknownElem", true},
+		{"elemAndField", true},
+		{"elemDiffFields", false},
 		{"rangeConstIdx", true},
 		{"diffMapKeys", false},
 		{"prefixPath", true},

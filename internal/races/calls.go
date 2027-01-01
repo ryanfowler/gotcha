@@ -632,7 +632,7 @@ func (c *checker) translator(caller *summary, call ssa.CallInstruction, callee *
 			return engine.Location{}, false
 		}
 		if l.Root.Parent() != callee.fn {
-			return visible(l, true)
+			return visible(l.Left(callee.fn), true)
 		}
 		switch root := l.Root.(type) {
 		case *ssa.Parameter:
