@@ -52,17 +52,27 @@ func (s *server) ba() {
 	}{
 		{name: "plain", safe: true},
 		{name: "deferred", safe: true, get: send + "\n\tdefer func() { <-s.slot }()", put: "_ = 0"},
-		{name: "methods", safe: true, get: "s.lock()", put: "s.unlock()",
-			more: "func (s *server) lock() { s.slot <- true }\nfunc (s *server) unlock() { <-s.slot }"},
-		{name: "deferred_method", safe: true, get: "s.lock()\n\tdefer s.unlock()", put: "_ = 0",
-			more: "func (s *server) lock() { s.slot <- true }\nfunc (s *server) unlock() { <-s.slot }"},
 		{name: "literal", safe: true, get: "func() { v := s.slot; v <- true }()"},
 		{name: "release_with_default", safe: true, put: "select {\n\tcase <-s.slot:\n\tdefault:\n\t}"},
 		{name: "try", safe: true, get: "select {\n\tcase s.slot <- true:\n\tdefault:\n\t\treturn\n\t}"},
 		{name: "returns_with_turn", safe: true, put: "if len(s.slot) == 0 {\n\t\treturn\n\t}\n\t<-s.slot"},
 		{name: "called_lock", safe: true, old: "s.a.Lock() MARK", now: "s.lockA() MARK", more: "func (s *server) lockA() { s.a.Lock() }"},
 
+		{name: "nested_literal", safe: true, get: send + "\n\tdefer func() { func() { <-s.slot }() }()", put: "_ = 0"},
+
+		// The search does not follow other functions, so the finding stays. The last ones are defects.
+		{name: "methods", get: "s.lock()", put: "s.unlock()",
+			more: "func (s *server) lock() { s.slot <- true }\nfunc (s *server) unlock() { <-s.slot }"},
+		{name: "deferred_method", get: "s.lock()\n\tdefer s.unlock()", put: "_ = 0",
+			more: "func (s *server) lock() { s.slot <- true }\nfunc (s *server) unlock() { <-s.slot }"},
+		{name: "wrapped_release", old: "s.a.Lock() MARK", now: "s.done()\n\ts.a.Lock() MARK", put: "_ = 0",
+			more: "func (s *server) done() { s.unlock() }\nfunc (s *server) unlock() { <-s.slot }"},
+		{name: "mutual_recursion", get: "s.lock(3)", put: "_ = 0",
+			more: "func (s *server) lock(n int) { if n > 0 { s.other(n - 1); return }; s.slot <- true }\nfunc (s *server) other(n int) { if n > 0 { s.lock(n - 1) } }"},
+
 		// The capacity.
+		{name: "user_init", more: "var wide *server\nfunc init() { wide = &server{slot: make(chan bool, 2)} }"},
+		{name: "user_init_drains", more: "var wide = newServer()\nfunc init() { go func() { <-wide.slot }() }"},
 		{name: "two_slots", old: size, now: "slot: make(chan bool, 2)"},
 		{name: "no_buffer", old: size, now: "slot: make(chan bool)"},
 		{name: "unknown_size", old: size, now: "slot: make(chan bool, size)", more: "var size = 1"},
@@ -106,6 +116,23 @@ func (s *server) ba() {
 		{name: "drained_by_exported", get: "s.lock()", put: "s.Unlock()", more: "func (s *server) lock() { s.slot <- true }\nfunc (s *server) Unlock() { <-s.slot }"},
 		{name: "drained_by_caller", more: "func (s *server) unlock() { <-s.slot }\nfunc drain(s *server) { s.unlock() }"},
 		{name: "recursive", get: "s.lock(2)", put: "_ = 0", more: "func (s *server) lock(n int) {\n\tif n > 0 {\n\t\ts.lock(n - 1)\n\t\treturn\n\t}\n\tif n == 0 {\n\t\treturn\n\t}\n\ts.slot <- true\n}"},
+
+		// A type with the same fields has different field variables.
+		{name: "converted_pointer", more: "type other struct {\n\ta, b sync.Mutex\n\tslot chan bool\n\tmore chan bool\n\tnext *server\n}\nfunc drain(s *server) { <-(*other)(s).slot }"},
+		{name: "converted_copy", more: "type other struct {\n\ta, b sync.Mutex\n\tslot chan bool\n\tmore chan bool\n\tnext *server\n}\nfunc drain(s *server) {\n\to := other(*s)\n\t<-o.slot\n}"},
+		{name: "converted_replaced", more: "type other struct {\n\ta, b sync.Mutex\n\tslot chan bool\n\tmore chan bool\n\tnext *server\n}\nfunc (o *other) reset() { o.slot = make(chan bool, 1) }\nfunc reset(s *server) { (*other)(s).reset() }"},
+		{name: "converted_from", more: "type other struct {\n\ta, b sync.Mutex\n\tslot chan bool\n\tmore chan bool\n\tnext *server\n}\nfunc wide() *server { return (*server)(&other{slot: make(chan bool, 2)}) }"},
+		{name: "converted_unnamed", more: "func drain(s *server) {\n\t<-(*struct {\n\t\ta, b sync.Mutex\n\t\tslot chan bool\n\t\tmore chan bool\n\t\tnext *server\n\t})(s).slot\n}"},
+		{name: "converted_unsafe", old: `import "sync"`, now: "import (\n\t\"sync\"\n\t\"unsafe\"\n)", more: "type other struct {\n\ta, b sync.Mutex\n\tslot chan bool\n\tmore chan bool\n\tnext *server\n}\nfunc drain(p unsafe.Pointer) { <-(*other)(p).slot }\nfunc start(s *server) { drain(unsafe.Pointer(s)) }"},
+		{name: "same_fields_only", safe: true, more: "type other struct {\n\ta, b sync.Mutex\n\tslot chan bool\n\tmore chan bool\n\tnext *server\n}\nfunc drain(o *other) { <-o.slot }"},
+		{name: "generic_replaced", more: "func set[T any](p *T, v T) { *p = v }\nfunc reset(s *server) { set(s, server{}) }"},
+		{name: "copied_over", more: "func reset(all []server, from []server) { copy(all, from) }"},
+
+		{name: "released_in_literal", old: "s.a.Lock() MARK", now: "func() { <-s.slot; s.a.Lock() }() MARK", put: "_ = 0"},
+		{name: "drained_in_literal_loop", get: send + "\n\tdefer func() {\n\t\tfor range 2 {\n\t\t\t<-s.slot\n\t\t}\n\t}()", put: "_ = 0"},
+		{name: "literal_sends_sometimes", get: "func() {\n\t\tif s.next != nil {\n\t\t\ts.slot <- true\n\t\t}\n\t}()", put: "_ = 0"},
+		{name: "literal_recovers", get: "func() {\n\t\tdefer func() { recover() }()\n\t\tnewServer()\n\t\ts.slot <- true\n\t}()", put: "_ = 0"},
+		{name: "literal_starts", get: "go func() { s.slot <- true }()", put: "_ = 0"},
 		{name: "released_and_deferred", get: send + "\n\tdefer func() { <-s.slot }()"},
 		{name: "deferred_in_loop", get: "for range 2 {\n\t\tdefer func() { <-s.slot }()\n\t}\n\t" + send, put: "_ = 0"},
 		{name: "closed", more: "func (s *server) stop() { close(s.slot) }"},
@@ -136,4 +163,79 @@ func (s *server) ba() {
 		names = append(names, tc.name)
 	}
 	runFiles(t, report.RuleLockOrder, files, names...)
+}
+
+// TestLockCycleTurns checks a cycle of three or four lock orders. Each goroutine of the cycle has to wait at the same time, so the cycle
+// cannot occur if two of them need the turn of one channel.
+func TestLockCycleTurns(t *testing.T) {
+	const decl = `
+import "sync"
+
+type S struct {
+	a, b, c, d sync.Mutex
+	slot, more chan bool
+}
+
+func New() *S { return &S{slot: make(chan bool, SIZE), more: make(chan bool, 1)} }
+
+`
+	const completes = "which completes a cycle of lock orders"
+	// with is order for a method that has the turn of a channel.
+	with := func(channel, from, to, want string) string {
+		return strings.Replace(order(from, to, want), "{ ", "{ s."+channel+" <- true; defer func() { <-s."+channel+" }(); ", 1)
+	}
+	one, two := strings.Replace(decl, "SIZE", "1", 1), strings.Replace(decl, "SIZE", "2", 1)
+	runRule(t, report.RuleLockOrder, map[string]string{
+		"all":          one + with("slot", "a", "b", "") + with("slot", "b", "c", "") + with("slot", "c", "a", ""),
+		"first_two":    one + with("slot", "a", "b", "") + with("slot", "b", "c", "") + order("c", "a", ""),
+		"last_two":     one + order("a", "b", "") + with("slot", "b", "c", "") + with("slot", "c", "a", ""),
+		"first_last":   one + with("slot", "a", "b", "") + order("b", "c", "") + with("slot", "c", "a", ""),
+		"two_slots":    two + with("slot", "a", "b", "") + with("slot", "b", "c", "") + with("slot", "c", "a", completes),
+		"only_one":     one + with("slot", "a", "b", "") + order("b", "c", "") + order("c", "a", completes),
+		"two_channels": one + with("slot", "a", "b", "") + with("more", "b", "c", "") + order("c", "a", completes),
+		"drained": one + with("slot", "a", "b", "") + with("slot", "b", "c", "") + with("slot", "c", "a", completes) +
+			"func (s *S) Drain() { <-s.slot }\n",
+		// A second method without the turn completes the cycle.
+		"way_around": one + with("slot", "a", "b", "") + with("slot", "b", "c", "") + order("c", "a", completes) +
+			"func (s *S) Other() { s.b.Lock(); defer s.b.Unlock(); s.c.Lock(); s.c.Unlock() }\n",
+		// Other parameters are other objects.
+		"second_parameter": one + with("slot", "a", "b", "") + order("c", "a", "") +
+			"func BC(x, s *S) { s.slot <- true; defer func() { <-s.slot }(); s.b.Lock(); defer s.b.Unlock(); s.c.Lock(); s.c.Unlock() }\n",
+		"other_parameter": one + with("slot", "a", "b", "") + order("c", "a", completes) +
+			"func BC(x, s *S) { x.slot <- true; defer func() { <-x.slot }(); s.b.Lock(); defer s.b.Unlock(); s.c.Lock(); s.c.Unlock() }\n",
+		"four": one + with("slot", "a", "b", "") + with("slot", "b", "c", "") + order("c", "d", "") + order("d", "a", ""),
+		// The two methods with the turn have no lock in common, so the code does not show that they use the same object.
+		"four_apart": one + with("slot", "a", "b", "") + order("b", "c", "") + with("slot", "c", "d", "") + order("d", "a", completes),
+	})
+}
+
+// TestLockOrderTwoObjects checks functions that take the locks of two objects. The channels are then different, and the deadlock is
+// real. The rule knows no order for the locks of two parameters, with or without a channel; see validOrderPair. Thus it misses this
+// defect, but the channel is not the reason.
+func TestLockOrderTwoObjects(t *testing.T) {
+	const decl = `
+import "sync"
+
+type S struct {
+	a, b sync.Mutex
+	slot chan bool
+}
+
+func New() *S { return &S{slot: make(chan bool, 1)} }
+
+`
+	const without = `
+func Swap1(x, y *S) { x.a.Lock(); y.b.Lock(); y.b.Unlock(); x.a.Unlock() }
+func Swap2(y, x *S) { y.b.Lock(); x.a.Lock(); x.a.Unlock(); y.b.Unlock() }
+`
+	const with = `
+func Swap1(x, y *S) { x.slot <- true; x.a.Lock(); y.b.Lock(); y.b.Unlock(); x.a.Unlock(); <-x.slot }
+func Swap2(y, x *S) { y.slot <- true; y.b.Lock(); x.a.Lock(); x.a.Unlock(); y.b.Unlock(); <-y.slot }
+`
+	// Each function uses the locks of one object, and only the channel is of a different one.
+	const crossed = `
+func AB(x, y *S) { y.slot <- true; x.a.Lock(); x.b.Lock(); x.b.Unlock(); x.a.Unlock(); <-y.slot }
+func BA(y, x *S) { y.slot <- true; x.b.Lock(); x.a.Lock(); x.a.Unlock(); x.b.Unlock(); <-y.slot } // want "lock S.a is acquired while holding S.b"
+`
+	runRule(t, report.RuleLockOrder, map[string]string{"without": decl + without, "with": decl + with, "crossed": decl + crossed})
 }

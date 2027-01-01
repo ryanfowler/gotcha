@@ -293,8 +293,8 @@ releases it. The rule accepts two orders if both functions have the turn of one 
 This channel must be an unexported field of the object that contains both locks. The package
 must show that each such channel has room for exactly one value, that no code replaces it,
 and that each receive comes from a goroutine that has the turn. The rule does not follow a
-channel that the code gives to a function, a turn that only the caller takes, or a channel
-in a package variable.
+channel that the code gives to a function, a method that gets or releases the turn for its
+caller, a conversion to a type with the same fields, or a channel in a package variable.
 
 The rule stays opt-in. A default needs at least 20 findings with at most 10% in correct
 code. The two orders at the start show the next step: the whole program must show that
