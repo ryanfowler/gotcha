@@ -27,11 +27,11 @@ import (
 type keptErrors struct {
 	stores map[*types.Var][]*ssa.Store
 	loads  map[*types.Var][]*ssa.Function
-	calls  map[*ssa.Function][]*ssa.CallCommon // the calls of each function in the package
+	calls  map[*ssa.Function][]*ssa.Call // the calls of each function in the package
 }
 
 func makeKeptErrors(funcs []*ssa.Function) keptErrors {
-	k := keptErrors{make(map[*types.Var][]*ssa.Store), make(map[*types.Var][]*ssa.Function), make(map[*ssa.Function][]*ssa.CallCommon)}
+	k := keptErrors{make(map[*types.Var][]*ssa.Store), make(map[*types.Var][]*ssa.Function), make(map[*ssa.Function][]*ssa.Call)}
 	for _, fn := range funcs {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
@@ -46,7 +46,7 @@ func makeKeptErrors(funcs []*ssa.Function) keptErrors {
 					}
 				case *ssa.Call:
 					if callee := x.Call.StaticCallee(); callee != nil {
-						k.calls[callee] = append(k.calls[callee], &x.Call)
+						k.calls[callee] = append(k.calls[callee], x)
 					}
 				}
 			}
@@ -79,7 +79,7 @@ func (k *keptErrors) addCallers(callers map[*ssa.Function][]*ssa.Function) {
 			add(store.Val)
 			if p, ok := store.Val.(*ssa.Parameter); ok {
 				for _, call := range k.calls[p.Parent()] {
-					add(call.Args[slices.Index(p.Parent().Params, p)])
+					add(call.Call.Args[slices.Index(p.Parent().Params, p)])
 				}
 			}
 		}
@@ -123,21 +123,20 @@ func (w *view) loadsFailure(instr ssa.Instruction) bool {
 	defer func() { w.depth-- }()
 	object := load.X.(*ssa.FieldAddr).X
 	return slices.ContainsFunc(w.f.kept.stores[field], func(store *ssa.Store) bool {
-		return w.keepsFailure(store.Val, store.Addr.(*ssa.FieldAddr).X, object)
+		return w.keepsFailure(store.Parent(), store.Val, store.Addr.(*ssa.FieldAddr).X, object)
 	})
 }
 
-// keepsFailure reports whether the error v is that of a call that can fail. The function that has the call knows the object as inner, and
-// the function of the view knows it as outer.
-func (w *view) keepsFailure(v, inner, outer ssa.Value) bool {
+// keepsFailure reports whether the error v of the function fn is that of a call that can fail. The function fn knows the object as inner,
+// which is possibly a package variable, and the function of the view knows it as outer.
+func (w *view) keepsFailure(fn *ssa.Function, v, inner, outer ssa.Value) bool {
 	at := placeOf(inner)
-	fn := inner.Parent()
 	if p, ok := v.(*ssa.Parameter); ok {
 		// Such as the function setErr of an object.
 		i, object := slices.Index(fn.Params, p), slices.Index(fn.Params, parameterAt(at))
-		return object >= 0 && slices.ContainsFunc(w.f.kept.calls[fn], func(call *ssa.CallCommon) bool {
-			_, again := call.Args[i].(*ssa.Parameter)
-			return !again && w.keepsFailure(call.Args[i], call.Args[object], outer)
+		return object >= 0 && slices.ContainsFunc(w.f.kept.calls[fn], func(call *ssa.Call) bool {
+			_, again := call.Call.Args[i].(*ssa.Parameter)
+			return !again && w.keepsFailure(call.Parent(), call.Call.Args[i], call.Call.Args[object], outer)
 		})
 	}
 	caller := &view{f: w.f, fn: fn, depth: w.depth, allows: func(need facts.FailureNeed) bool {

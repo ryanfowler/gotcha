@@ -745,7 +745,11 @@ func isPrinted(v ssa.Value) bool {
 				list, ok := ref.(*ssa.Slice)
 				return !ok || every(*list.Referrers(), func(ref ssa.Instruction) bool {
 					call, ok := ref.(ssa.CallInstruction)
-					return ok && prints(call.Common()) && call.Value().Type() != nil && len(*call.Value().Referrers()) == 0
+					if !ok || !prints(call.Common()) {
+						return false
+					}
+					result := call.Value() // nil for a defer statement and a go statement
+					return result == nil || len(*result.Referrers()) == 0
 				})
 			})
 		})
