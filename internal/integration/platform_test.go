@@ -99,6 +99,77 @@ func (c *Counter) Add() { atomic.AddInt64(&c.n, 1) }
 	}
 }
 
+// TestCallsFor32 tests that atomic-align-32 has no proof if a constant condition is around each call: it can have a
+// different result in the build for a 32-bit platform.
+func TestCallsFor32(t *testing.T) {
+	t.Parallel()
+	const (
+		proven = report.ConfidenceProven
+		likely = report.ConfidenceLikely
+		add    = "atomic.AddInt64(&c.n, 1)"
+	)
+	files := make(map[string]string)
+	want := make(map[string]string)
+	// code has the function Add, and other declarations.
+	check := func(name, result, code string) {
+		files[name+"/a.go"] = "package " + name + `
+
+import (
+	"math/bits"
+	"runtime"
+	"strconv"
+	"sync/atomic"
+	"unsafe"
+)
+
+const (
+	_ = bits.UintSize + strconv.IntSize + unsafe.Sizeof(0)
+	_ = runtime.GOARCH
+)
+
+type Counter struct {
+	id int32
+	n  int64
+}
+
+` + code + "\n"
+		want[name] = result
+	}
+	body := func(name, result, code string) { check(name, result, "func (c *Counter) Add(on bool) {\n"+code+"\n}") }
+
+	body("uintsize", likely, "if bits.UintSize == 64 { "+add+" }")
+	body("intsize", likely, "if strconv.IntSize > 32 { "+add+" }")
+	body("sizeof", likely, "if unsafe.Sizeof(uintptr(0)) == 8 { "+add+" }")
+	body("arch", likely, "if runtime.GOARCH == \"amd64\" || runtime.GOARCH == \"arm64\" { "+add+" }")
+	body("early", likely, "if bits.UintSize != 64 { return }\n"+add)
+	body("stops", likely, "if bits.UintSize != 64 { panic(\"64 bits\") }\n"+add)
+	body("tag", likely, "switch bits.UintSize {\ncase 64:\n"+add+"\n}")
+	body("cases", likely, "switch {\ncase bits.UintSize == 32:\ndefault:\n"+add+"\n}")
+	body("both", likely, "if on && bits.UintSize == 64 { "+add+" }")
+	body("shortcut", likely, "if bits.UintSize == 64 && "+add+" > 1 { println() }")
+	body("literal", likely, "if bits.UintSize == 64 { func() { "+add+" }() }")
+	body("deferred", likely, "if bits.UintSize == 64 { defer "+add+" }")
+	body("local", likely, "is64 := bits.UintSize == 64\nif is64 { "+add+" }")
+	check("constant", likely, "const is64 = ^uint(0)>>63 == 1\n\nfunc (c *Counter) Add() { if is64 { "+add+" } }")
+
+	body("other", proven, "if bits.UintSize == 64 { println() }\n"+add)
+	body("either", proven, "if on || bits.UintSize == 64 { "+add+" }")
+	body("empty", proven, "if bits.UintSize == 64 {}\n"+add)
+	body("anyarch", likely, "if runtime.GOARCH != \"arm64\" { "+add+" }")
+	check("calls", proven, "func (c *Counter) Add() { if bits.UintSize == 64 { c.add() }; c.add() }\n\nfunc (c *Counter) add() { "+add+" }")
+	check("second", proven, "func (c *Counter) Add() { if bits.UintSize == 64 { "+add+" } }\n\nfunc (c *Counter) Get() int64 { return atomic.LoadInt64(&c.n) }")
+
+	got := make(map[string]string)
+	for _, f := range clitest.JSONReportIn(t, clitest.WriteModule(t, files), "--enable="+report.RuleAtomicAlign32, "./...").Findings {
+		got[filepath.Base(f.Package)] = f.Confidence
+	}
+	for name, result := range want {
+		if got[name] != result {
+			t.Errorf("%s: got the result %q, want %q", name, got[name], result)
+		}
+	}
+}
+
 // TestBuildFor32Fails tests that a failure of the load for the 32-bit platform changes neither the finding nor the exit status.
 func TestBuildFor32Fails(t *testing.T) {
 	if runtime.GOOS == "windows" {

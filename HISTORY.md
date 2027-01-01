@@ -3444,6 +3444,20 @@ method of gin, and `TokenVerify` is a name of the project. Each of them is suffi
 status 401, itself or in a function of its package. It also finds this case, and one test of the rule fails: a middleware that calls only `Abort`. Only 9 of
 the 629 projects search a text in the full address, and only 1 of them does this in a login check. So the samples cannot show how exact this form is.
 
+## Three wrong proofs of the unsafe rules
+
+- `unsafe-align` had a proof for a cast of `&buf[i]` to a type with pointers, although each `i` was a multiple of 16. An index that the code shows as a
+  multiple now gives no finding. The finding for each other index that is not constant and that lowers the alignment is `likely`. The type of an array
+  of bytes gives the alignment 1, so a cast of its address is still `proven`.
+- `readonly-mutation` had a proof for `append(b[:len(b)], '!')`, where `b` has the memory of a string. The slice is full, so `append` makes a new array.
+  Now a proof needs a constant length and a constant capacity. If they are not known, the finding is `likely`.
+- `atomic-align-32` had a proof for a call in `if bits.UintSize == 64 { ... }`, which never runs on a 32-bit platform. If a constant condition is around
+  each call, or returns before it, the finding is now `likely`. A variable with the result of the condition, and a helper, are known gaps.
+
+Rejected: a larger version found a value of the index that misaligns the address, followed lengths through helpers, and used the constants of the
+32-bit type check to find the calls that never run. It kept more exact proofs and removed more findings, but it needed about 860 more lines. No finding
+of a real project changed.
+
 ## Peak memory on three large projects
 
 In a scan of 408 projects with a 4 GB limit (`--cache=false`, `GOMAXPROCS=3`), gotcha stopped on three projects: `pingcap/tiflow`,

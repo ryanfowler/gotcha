@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -180,10 +181,8 @@ func (c *checker) written(instr ssa.Instruction, depth int) (slice ssa.Value, do
 		}
 		return args[0], ""
 	case "append":
-		// append writes to the memory after the end of its argument. Only a part of a slice has other elements there. A part with a limit
-		// for the capacity, s[i:j:j], possibly has no such memory.
-		if part, ok := args[0].(*ssa.Slice); ok && part.High != nil && part.Max == nil && !isEmpty(args[1]) {
-			return part, ""
+		if doubt, fits := fitsAfter(args[0], args[1]); fits {
+			return args[0], doubt
 		}
 		return nil, ""
 	}
@@ -212,6 +211,64 @@ func (c *checker) written(instr ssa.Instruction, depth int) (slice ssa.Value, do
 		}
 	}
 	return slice, doubt
+}
+
+// possiblyFull is the assumption about an append if the code does not show the length and the capacity.
+const possiblyFull = "The slice has free capacity for the new elements. If it has not, append makes a new array."
+
+// fitsAfter reports whether append(s, added...) possibly writes to the memory after the end of s. Only a part of a slice has other elements
+// there. A part with a limit for the capacity, s[i:j:j], possibly has no such memory. doubt is "" if the code shows that the elements fit.
+func fitsAfter(s, added ssa.Value) (doubt string, fits bool) {
+	part, ok := s.(*ssa.Slice)
+	for ok && part.Max == nil && part.High != nil && isCallOn("len", part.High, part.X) { // b[:len(b)] is b
+		part, ok = part.X.(*ssa.Slice)
+	}
+	if !ok || part.High == nil || part.Max != nil || isEmpty(added) || isCallOn("cap", part.High, part.X) {
+		return "", false
+	}
+	made, ok := part.X.(*ssa.Call)
+	if !ok || builtinName(&made.Call) != "Slice" {
+		return possiblyFull, true
+	}
+	end, limit := constantNumber(part.High), constantNumber(made.Call.Args[1])
+	if end < 0 || limit < 0 {
+		return possiblyFull, !sameNumber(part.High, made.Call.Args[1])
+	}
+	if end >= limit {
+		return "", false
+	}
+	if text, ok := added.(*ssa.Const); ok {
+		return "", int64(len(constant.StringVal(text.Value))) <= limit-end
+	}
+	if list, ok := added.(*ssa.Slice); ok && list.Low == nil && list.High == nil && arrayOf(pointee(list.X.Type())) != nil {
+		return "", arrayOf(pointee(list.X.Type())).Len() <= limit-end
+	}
+	return possiblyFull, true
+}
+
+// constantNumber returns the value of a constant, or of the length of a constant string. It is negative for a different value.
+func constantNumber(v ssa.Value) int64 {
+	if call, ok := v.(*ssa.Call); ok && builtinName(&call.Call) == "len" {
+		if text, ok := call.Call.Args[0].(*ssa.Const); ok && text.Value != nil {
+			return int64(len(constant.StringVal(text.Value)))
+		}
+	}
+	if n, ok := engine.ConstantLen(v); ok {
+		return n
+	}
+	return -1
+}
+
+// isCallOn reports whether v is a call of the builtin function name with the argument s, such as len(s).
+func isCallOn(name string, v, s ssa.Value) bool {
+	call, ok := v.(*ssa.Call)
+	return ok && builtinName(&call.Call) == name && call.Call.Args[0] == s
+}
+
+// sameNumber reports whether a and b are the same value, or the length of the same value.
+func sameNumber(a, b ssa.Value) bool {
+	call, ok := a.(*ssa.Call)
+	return a == b || ok && builtinName(&call.Call) == "len" && isCallOn("len", b, call.Call.Args[0])
 }
 
 // isPartOf reports whether v is the slice p, or a slice expression of it.
