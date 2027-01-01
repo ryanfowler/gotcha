@@ -42,6 +42,7 @@ func TestCallbackOrder(t *testing.T) {
 		{"WaitGroupEarly", group + "go lib.AfterGroup(&wg, func() { println(x) }); wg.Done(); x = 1", true},
 		{"WaitGroupOther", group + "go lib.AfterGroup(&other, func() { println(x) }); x = 1; wg.Done()", true},
 		{"WaitGroupPart", group + "wg.Add(1); go lib.AfterGroup(&wg, func() { println(x) }); wg.Done(); x = 1; wg.Done()", false},
+		{"WaitGroupLoop", group + "i := 0\nloop:\n\twg.Add(1); i++; if i < 2 { goto loop }; go lib.AfterGroup(&wg, func() { println(x) }); wg.Done(); wg.Done(); x = 1", false},
 		{"WaitIf", channel + "go lib.AfterIf(ch, len(os.Args) > 1, func() { println(x) }); x = 1; close(ch)", true},
 		{"WaitLast", channel + "go lib.WaitLast(ch, func() { println(x) }); x = 1; close(ch)", true},
 		{"WaitBoth", channel + "close(other); go lib.AfterBoth(other, ch, func() { println(x) }); x = 1; close(ch)", false},
@@ -58,6 +59,12 @@ func TestCallbackOrder(t *testing.T) {
 		{"CancelEarly", cancel + "lib.OnCancel(ctx, func() { println(x) }); cancel(); x = 1", true},
 		{"CancelOther", cancel + "end(); lib.OnCancel(other, func() { println(x) }); x = 1; cancel()", true},
 		{"CancelParent", cancel + "child, stop := context.WithCancel(ctx); stop(); lib.OnCancel(child, func() { println(x) }); x = 1", true},
+		{"CancelEarlyAndDeferred", cancel + "defer cancel(); cancel(); lib.OnCancel(ctx, func() { println(x) }); x = 1", true},
+		{"CancelEarlyAndLater", cancel + "lib.OnCancel(ctx, func() { println(x) }); cancel(); x = 1; cancel()", true},
+		{"CancelPossiblyEarly", cancel + "lib.OnCancel(ctx, func() { println(x) }); if len(os.Args) > 1 { cancel() }; x = 1; cancel()", false},
+		{"CancelChildOnly", cancel + "defer cancel(); child, stop := context.WithCancel(ctx); stop(); lib.OnCancel(child, func() { println(x) }); x = 1", true},
+		{"CancelParentOnly", cancel + "child, stop := context.WithCancel(ctx); defer stop(); cancel(); lib.OnCancel(child, func() { println(x) }); x = 1", true},
+		{"CancelParentLater", cancel + "child, stop := context.WithCancel(ctx); defer stop(); lib.OnCancel(child, func() { println(x) }); x = 1; cancel()", false},
 		{"CancelNever", cancel + "lib.OnCancel(context.Background(), func() { println(x) }); x = 1", false},
 		{"CancelLast", cancel + "lib.CancelLast(ctx, func() { println(x) }); x = 1; cancel()", true},
 		{"CancelIf", cancel + "lib.OnCancelIf(ctx, len(os.Args) > 1, func() { println(x) }); x = 1; cancel()", true},
@@ -65,6 +72,16 @@ func TestCallbackOrder(t *testing.T) {
 		{"LockUnused", "var mu sync.Mutex; lib.AfterLock(&mu, func() { println(x) }); x = 1", true},
 		{"Later", channel + "lib.Later(ch, func() { println(x) }); x = 1; close(ch)", false},
 		{"LaterEarly", channel + "lib.Later(ch, func() { println(x) }); close(ch); x = 1", true},
+
+		// A different callback, or a sync.Once, before the callback.
+		{"Two", "go lib.Two(func() {}, func() { x = 1 }); println(x)", true},
+		{"TwoWaits", channel + "go lib.Two(func() { <-ch }, func() { println(x) }); x = 1; close(ch)", false},
+		{"TwoOtherWait", channel + "go lib.Two(func() {}, func() { x = 1 }); go close(ch); <-ch; println(x)", true},
+		{"TwoDoneBetween", group + "go lib.TwoDoneBetween(&wg, func() {}, func() { x = 1 }); wg.Wait(); println(x)", true},
+		{"TwoNever", "go lib.Two(func() { select {} }, func() { x = 1 }); println(x)", false},
+		{"Once", "var once sync.Once; go lib.AfterOnce(&once, func() { println(x) }); x = 1", true},
+		{"OnceShared", "var once sync.Once; go lib.AfterOnce(&once, func() { println(x) }); once.Do(func() { x = 1 })", false},
+
 		{"Twice", channel + "lib.Twice(ch, func() { println(x) }); x = 1; close(ch)", true},
 	}
 	var app strings.Builder
@@ -95,6 +112,11 @@ func OnCancelIf(ctx context.Context, ok bool, fn func()) { go func() { if ok { <
 func CancelLast(ctx context.Context, fn func())          { go func() { fn(); <-ctx.Done() }() }
 func AfterLock(mu *sync.Mutex, fn func())                { go func() { mu.Lock(); mu.Unlock(); fn() }() }
 func Later(ch <-chan struct{}, fn func())                { go func() { <-ch; fn() }() }
+
+func Two(first, fn func())                  { first(); fn() }
+func TwoDoneBetween(wg *sync.WaitGroup, first, fn func()) { first(); wg.Done(); fn() }
+func AfterOnce(once *sync.Once, fn func())  { once.Do(func() {}); fn() }
+
 func Twice(ch <-chan struct{}, fn func())                { go func() { fn(); <-ch; fn() }() }
 `,
 		// The functions of far give the callback to lib, or call it themselves between two calls of lib.

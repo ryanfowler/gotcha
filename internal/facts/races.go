@@ -125,7 +125,8 @@ type RaceCallback struct {
 	Enter   uint16
 	Release uint8
 	// Waits has the parameters for which the function waits before the callback. It does nothing else with them, and it waits one time
-	// for each. It is nil if the function has a different wait too.
+	// for each. A different callback that the function calls first is also one: it can wait. Waits is nil if the function has a wait for
+	// something else too.
 	Waits []int
 	// Locks are the locks that the function can hold at the call. UnknownLock is true if it can hold one that a caller cannot name.
 	// UnknownExclusive is true if such a lock can be exclusive.

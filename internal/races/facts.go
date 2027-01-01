@@ -511,8 +511,7 @@ func (c *checker) waitsForParams(fn *ssa.Function, path ...ssa.Instruction) []in
 				return false
 			}
 			i := slices.Index(fn.Params, c.onlyWaitsFor(instr))
-			inLoop := engine.BlockReaches(instr.Block(), func(b *ssa.BasicBlock) bool { return b == instr.Block() })
-			if i < 0 || inLoop || slices.Contains(params, i) {
+			if i < 0 || repeats(instr) || slices.Contains(params, i) {
 				return true
 			}
 			params = append(params, i)
@@ -524,8 +523,13 @@ func (c *checker) waitsForParams(fn *ssa.Function, path ...ssa.Instruction) []in
 	return params
 }
 
-// onlyWaitsFor returns the channel, wait group, or context for which instr waits, if it is a parameter and no code of the package can end
-// the wait. If not, it returns nil.
+// repeats reports whether a loop can run instr again in one call of its function.
+func repeats(instr ssa.Instruction) bool {
+	return engine.BlockReaches(instr.Block(), func(b *ssa.BasicBlock) bool { return b == instr.Block() })
+}
+
+// onlyWaitsFor returns the channel, wait group, context, or sync.Once for which instr waits, or the callback that it calls, if it is a
+// parameter and no code of the package can end the wait. If not, it returns nil.
 func (c *checker) onlyWaitsFor(instr ssa.Instruction) *ssa.Parameter {
 	switch x := instr.(type) {
 	case *ssa.UnOp:
@@ -548,9 +552,39 @@ func (c *checker) onlyWaitsFor(instr ssa.Instruction) *ssa.Parameter {
 					return p
 				}
 			}
+			return nil
+		}
+		if once, fn, ok := onceFunc(x); ok {
+			p, ok := once.(*ssa.Parameter)
+			if ok && onlyUsedBy(p, x) && c.neverStops(fn) {
+				return p
+			}
+			return nil
+		}
+		if !x.Call.IsInvoke() {
+			p, _ := engine.Origin(x.Call.Value).(*ssa.Parameter)
+			return p
 		}
 	}
 	return nil
+}
+
+// onlyUsedBy reports whether user is the only instruction that uses v.
+func onlyUsedBy(v ssa.Value, user ssa.Instruction) bool {
+	return v.Referrers() != nil && !slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
+		_, debug := ref.(*ssa.DebugRef)
+		return !debug && ref != user
+	})
+}
+
+// neverStops reports whether fn is a function of the package that returns without a wait.
+func (c *checker) neverStops(fn ssa.Value) bool {
+	body := engine.FuncValue(fn)
+	if body == nil || !c.isLocal(body) || len(body.Blocks) == 0 {
+		return false
+	}
+	f := c.flow(body)
+	return f != nil && f.through() == everySignal
 }
 
 func encodeAccess(fn *ssa.Function, retObjs map[ssa.Value]int, a access, enter signals, release channel) (facts.RaceAccess, bool) {

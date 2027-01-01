@@ -3514,5 +3514,5 @@ Known gaps, all without a finding. The first four have no finding in one package
 - The function signals one channel before the callback and a different one after it, and the starter waits only for the first one.
 - The function signals only in some runs, and a different goroutine also gives the signal.
 - A timeout ends the context before the access of the starter.
-- The goroutine first gives a different callback to a function of a different package. The fact about that function takes it that each callback can wait.
-  Only this form has a finding if all the functions are in one package.
+- The goroutine first gives a different callback to a function of a different package, and the starter then waits for something else. The caller takes it
+  that the first function can wait for anything.

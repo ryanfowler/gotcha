@@ -192,7 +192,13 @@ func (h *hearing) deafCaseAfterStarter(st *ssa.SelectState) bool {
 func (h *hearing) deafLibrary(l *libraryOrder) bool {
 	return len(l.waits) > 0 && !slices.ContainsFunc(l.waits, func(v ssa.Value) bool {
 		_, isChan := v.Type().Underlying().(*types.Chan)
+		_, isFunc := v.Type().Underlying().(*types.Signature)
 		switch {
+		case isFunc:
+			return !h.c.neverStops(v)
+		case engine.IsNamed(engine.Deref(v.Type()), "sync", "Once"):
+			once, ok := v.(*ssa.Alloc) // no other code of the starter can run Do
+			return !ok || once.Parent() != h.s.fn || !onlyUsedBy(once, h.speaker.at)
 		case h.recvOnly:
 			return !isChan || !h.deafObject(channelObject(v))
 		case isChan:
@@ -235,17 +241,17 @@ func (h *hearing) doneBefore(group ssa.Value) bool {
 		}
 		sum += change
 		_, direct := instr.(*ssa.Call)
-		return !direct || !engine.Dominates(instr, h.afterInstr) || engine.MayPrecede(h.afterInstr, instr, nil)
+		return !direct || repeats(instr) || !engine.Dominates(instr, h.afterInstr) || engine.MayPrecede(h.afterInstr, instr, nil)
 	}) && sum == 0
 }
 
-// canceledBefore reports whether the starter itself cancels ctx, or a context that contains it, before h.afterInstr, and does not cancel one
-// of them later. Only context.WithCancel and context.WithCancelCause make these contexts.
+// canceledBefore reports whether the starter itself cancels ctx, or a context that contains it, before h.afterInstr. If this is not sure, no
+// code can cancel one of them later. Only context.WithCancel and context.WithCancelCause make these contexts.
 func (h *hearing) canceledBefore(ctx ssa.Value) bool {
-	before := false
+	before, later := false, false
 	for range engine.MaxSteps {
 		if isUncancelableContext(engine.Origin(ctx)) {
-			return before
+			return before && !later
 		}
 		made, ok := engine.Origin(ctx).(*ssa.Extract)
 		if !ok || made.Index != 0 || made.Parent() != h.s.fn {
@@ -268,9 +274,14 @@ func (h *hearing) canceledBefore(ctx ssa.Value) bool {
 					continue
 				}
 				end, ok := use.(*ssa.Call)
-				if !ok || end.Call.Value != cancel || engine.MayPrecede(h.afterInstr, end, nil) {
-					return false
+				if !ok || end.Call.Value != cancel {
+					later = true
+					continue
 				}
+				if engine.Dominates(end, h.afterInstr) {
+					return true
+				}
+				later = later || engine.MayPrecede(h.afterInstr, end, nil)
 				before = before || h.c.flow(h.s.fn).reaches(end, h.afterInstr, h.xRelease, nil, h.c.hearing(h.s, h.speaker))
 			}
 		}
