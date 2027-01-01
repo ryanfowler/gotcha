@@ -159,4 +159,123 @@ func (w *Watcher) Close() {
 	}
 }
 `},
+	// The goroutine ends before the receive in each run that stops the timer.
+	{name: "tickerunused", code: `
+func demo() { Wait(0) }
+
+func Wait(d time.Duration) {
+	t := time.NewTimer(time.Hour)
+	go func() {
+		if d <= 0 {
+			return
+		}
+		<-t.C
+	}()
+	if d <= 0 {
+		t.Stop()
+	}
+}
+`},
+	{name: "tickerunusedhelper", code: `
+func demo() { Wait(0) }
+
+func Wait(d time.Duration) {
+	t := time.NewTimer(time.Hour)
+	go func() {
+		if d <= 0 {
+			return
+		}
+		receive(t)
+	}()
+	if d <= 0 {
+		t.Stop()
+	}
+}
+
+func receive(t *time.Timer) { <-t.C }
+`},
+	{name: "tickerunuseddefer", code: `
+func demo() { Wait(0) }
+
+func Wait(d time.Duration) {
+	t := time.NewTimer(time.Hour)
+	go func() {
+		if d <= 0 {
+			return
+		}
+		<-t.C
+	}()
+	if d <= 0 {
+		defer t.Stop()
+	}
+}
+`},
+	// The goroutine closes end only if it does not wait.
+	{name: "tickerunusedsignal", code: `
+func demo() { Wait(0) }
+
+func Wait(d time.Duration) {
+	t := time.NewTicker(time.Millisecond)
+	end := make(chan struct{})
+	go func() {
+		if d <= 0 {
+			close(end)
+			return
+		}
+		for range t.C {
+		}
+	}()
+	select {
+	case <-end:
+		t.Stop()
+	case <-time.After(5 * time.Millisecond):
+	}
+}
+`},
+	// A value fulfills both conditions.
+	{name: "tickerused", rule: report.RuleGoroutineLeak, shows: "goroutine", code: `
+func demo() { Wait(3) }
+
+func Wait(d time.Duration) {
+	t := time.NewTimer(time.Hour)
+	go func() {
+		if d <= 0 {
+			return
+		}
+		<-t.C
+	}()
+	if d < 5 {
+		t.Stop()
+	}
+}
+`},
+	{name: "tickeruseddefer", rule: report.RuleGoroutineLeak, shows: "goroutine", code: `
+func demo() { Wait(3) }
+
+func Wait(d time.Duration) {
+	t := time.NewTimer(time.Hour)
+	defer t.Stop()
+	go func() {
+		if d <= 0 {
+			return
+		}
+		<-t.C
+	}()
+	if d <= 0 {
+		return
+	}
+	println(d)
+}
+`},
+	{name: "tickeralways", rule: report.RuleGoroutineLeak, shows: "goroutine", code: `
+func demo() { Wait(0) }
+
+func Wait(d time.Duration) {
+	t := time.NewTimer(time.Hour)
+	go func() { <-t.C }()
+	if d <= 0 {
+		t.Stop()
+	}
+}
+`},
 }

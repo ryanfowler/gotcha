@@ -3784,6 +3784,14 @@ Known gaps, all without a finding. The first four have no finding in one package
 - The goroutine first gives a different callback to a function of a different package, and the starter then waits for something else. The caller takes it
   that the first function can wait for anything.
 
+## Goroutines that end before they wait, and workers that only a close ends
+
+Three parts of `goroutine-leak` and one of `typed-nil-error` did not compare the conditions of two functions.
+
+- A stopped ticker or timer: the rule did not ask if the goroutine waits in the run that stops the timer. `if d <= 0 { return }; <-t.C` in the goroutine
+  and `if d <= 0 { t.Stop() }` in its starter gave a false proof. Now the rule uses the knowledge that the other waits already use: the conditions before the
+  wait, the channels that the goroutine signals only if it does not wait, and an early end with `runtime.Goexit` or a recovered panic.
+
 ## A deferred release of an earlier round
 
 `resource-leak` and `http-body-leak` gave no finding if a deferred release could run before the call that gets the resource. In a loop, this was always true,

@@ -67,6 +67,12 @@ func CheckStoppedTickers(c *inspect.Checker) {
 			continue // Stop is only a pause
 		}
 		endless := leavesOnlyIfClosed(receive)
+		// The receive, and the calls that lead to it in the goroutine.
+		waits := []ssa.Instruction{receive}
+		for call := u.SoleUse(receive.Parent()); call != start; call = u.SoleUse(call.Parent()) {
+			waits = append(waits, call)
+		}
+		w := waitingFor(c, start, waits...)
 		var stop ssa.CallInstruction
 		var doubts []string
 		for _, call := range calls["Stop"] {
@@ -75,7 +81,7 @@ func CheckStoppedTickers(c *inspect.Checker) {
 			if !stops(call) || by == waiter || isMain(engine.Frame(by)) {
 				continue
 			}
-			open, possible := stopsAfter(c, start, call, ticker, object, endless)
+			open, possible := stopsAfter(w, start, call, ticker, object, endless)
 			if possible && (stop == nil || len(open) == 0) {
 				stop, doubts = call, open
 			}
@@ -85,6 +91,17 @@ func CheckStoppedTickers(c *inspect.Checker) {
 		}
 		if stop == nil {
 			continue
+		}
+		open, runs := c.Outcomes().Together(receive)
+		if !runs {
+			continue
+		}
+		doubts = append(doubts, open...)
+		if slices.ContainsFunc(waits, func(wait ssa.Instruction) bool { return mayEndBefore(c, wait) }) {
+			doubts = append(doubts, doubtEnd)
+		}
+		if needsCaller(start.Parent(), start, waits[len(waits)-1]) {
+			doubts = append(doubts, doubtStop)
 		}
 		kind := "ticker"
 		if inspect.IsPointerTo(ticker.Type(), "time.Timer") {
@@ -111,8 +128,10 @@ func CheckStoppedTickers(c *inspect.Checker) {
 const doubtStop = "The code stops the ticker or timer of this goroutine while the goroutine waits."
 
 // stopsAfter tells if a run gets from start, which starts the goroutine that waits for object, to stop. doubts has the conditions that
-// possibly exclude this run. If endless is false, the goroutine can end, and a wait before stop is possibly a wait for this end.
-func stopsAfter(c *inspect.Checker, start *ssa.Go, stop ssa.CallInstruction, ticker ssa.Value, object any, endless bool) (doubts []string, possible bool) {
+// possibly exclude this run. w is what the function of start knows about the goroutine while it waits. If endless is false, the goroutine can end,
+// and a wait before stop is possibly a wait for this end.
+func stopsAfter(w waiting, start *ssa.Go, stop ssa.CallInstruction, ticker ssa.Value, object any, endless bool) (doubts []string, possible bool) {
+	c := w.c
 	u := c.FindCallers()
 	starts, stops := u.Outward(start), u.Outward(stop)
 	// The field has the ticker since the start of the goroutine.
@@ -133,7 +152,7 @@ func stopsAfter(c *inspect.Checker, start *ssa.Go, stop ssa.CallInstruction, tic
 		if isField && !u.SameOwner(ticker, stop.Common().Args[0]) || slices.ContainsFunc(slices.Concat(starts[:j], stops[:i]), func(call ssa.CallInstruction) bool { return isConditional(call, isSet) }) {
 			doubts = []string{doubtStop}
 		}
-		open, possible := follows(c, starts[j], last, object)
+		open, possible := follows(w, starts[j], last, object)
 		return append(doubts, open...), possible
 	}
 	// Other code starts the goroutine with one call, and stops the ticker of the same object with a later call.
@@ -158,24 +177,71 @@ func stopsAfter(c *inspect.Checker, start *ssa.Go, stop ssa.CallInstruction, tic
 	return doubts, true
 }
 
-// follows tells if a run of one function gets from start to stop with the same object. A deferred stop runs at the end of the function.
-func follows(c *inspect.Checker, start, stop ssa.CallInstruction, object any) (doubts []string, possible bool) {
-	if _, ok := stop.(*ssa.Defer); ok {
-		return c.Outcomes().Together(start, stop)
-	}
-	open, _, possible := c.Outcomes().WayInto(start, stop, func(instr ssa.Instruction) bool {
-		if store, ok := instr.(*ssa.Store); ok { // a new ticker in the same field
+// follows tells if a run of one function gets from start to stop with the same object while the goroutine waits. A deferred stop runs at the end
+// of the function.
+func follows(w waiting, start, stop ssa.CallInstruction, object any) (doubts []string, possible bool) {
+	outcomes := w.c.Outcomes()
+	_, isDefer := stop.(*ssa.Defer)
+	isOther := func(instr ssa.Instruction) bool {
+		if store, ok := instr.(*ssa.Store); ok && !isDefer { // a new ticker in the same field
 			if addr, ok := store.Addr.(*ssa.FieldAddr); ok {
 				field, _ := engine.FieldVar(addr)
 				return field == object
 			}
 		}
 		return instr == object
-	}, nil)
-	if open != nil {
-		doubts = []string{outcome.Doubt(c.Pass.Fset, open)}
 	}
-	return doubts, possible
+	var open *outcome.Open
+	if isDefer {
+		doubts, possible = outcomes.Together(start, stop)
+	} else if open, _, possible = outcomes.WayInto(start, stop, isOther, nil); open != nil {
+		doubts = []string{outcome.Doubt(w.c.Pass.Fset, open)}
+	}
+	if !possible || len(w.conditions) == 0 && len(w.signals) == 0 && len(w.signalEdges) == 0 {
+		return doubts, possible
+	}
+	// The conditions of the function can tell that the goroutine does not wait.
+	if step, found := w.wayThrough(start, stop, isOther, w.mayExclude); found {
+		if step != nil && len(doubts) == 0 {
+			doubts = []string{outcome.Doubt(w.c.Pass.Fset, step)}
+		}
+		return doubts, true
+	}
+	if _, found := w.wayThrough(start, stop, isOther, w.excludes); found {
+		return append(doubts, doubtStop), true
+	}
+	return nil, false
+}
+
+// wayThrough looks for a run that gets from start to stop, and takes no step for which excludes is true. It also runs no instruction for which
+// passes is true, and no receive that does not end while the goroutine waits. If stop is a defer statement, it can also come first, and the run must
+// get to a return statement. open is a step that possibly no run takes, or nil.
+func (w waiting) wayThrough(start, stop ssa.CallInstruction, passes func(ssa.Instruction) bool, excludes func(from, to *ssa.BasicBlock) bool) (open *outcome.Open, found bool) {
+	excluded := false
+	for _, call := range []ssa.CallInstruction{start, stop} {
+		engine.Conditions(call, func(branch *ssa.If, holds bool) {
+			to := branch.Block().Succs[0]
+			if !holds {
+				to = branch.Block().Succs[1]
+			}
+			excluded = excluded || excludes(branch.Block(), to)
+		})
+	}
+	if excluded {
+		return nil, false
+	}
+	isPassed := func(instr ssa.Instruction) bool { return w.signals[instr] || passes(instr) }
+	open, found = w.c.Outcomes().WayPast(start, stop, isPassed, excludes)
+	returns := returnsOf(stop.Parent())
+	if _, isDefer := stop.(*ssa.Defer); !isDefer || open != nil || len(returns) == 0 {
+		return open, found
+	}
+	last := start
+	if found {
+		last = stop
+	}
+	reached, open := w.c.Outcomes().WayToReturn(last, returns, isPassed, excludes)
+	return open, len(reached) > 0
 }
 
 // isConditional reports whether call runs only under a condition for which isKnown is false.
