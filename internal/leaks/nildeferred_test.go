@@ -790,6 +790,7 @@ type store struct {
 	db   *sql.DB
 	off  bool
 	keep func()
+	done chan bool
 }
 
 func setError(p *error) {
@@ -1359,6 +1360,144 @@ func (s *store) BadChangedTypeUnclear(id string) string {
 		return ""
 	}
 	return u.Name // want "can give nil and no error"
+}
+
+func (s *store) findBuiltinPanic(id string) (u *user, err error) {
+	defer func() {
+		if recover() != nil {
+			err = nil
+		}
+	}()
+	defer setError(&err)
+	defer panic("no user")
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) BadBuiltinPanic(id string) string {
+	u, err := s.findBuiltinPanic(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name // want "can give nil and no error"
+}
+
+func (s *store) findBuiltinDelete(id string) (u *user, err error) {
+	defer func() {
+		if recover() != nil {
+			err = nil
+		}
+	}()
+	defer setError(&err)
+	defer delete(map[any]bool{}, any(func() {}))
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) BadBuiltinDelete(id string) string {
+	u, err := s.findBuiltinDelete(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name // want "can give nil and no error"
+}
+
+func (s *store) findBuiltinDeleteInside(id string) (u *user, err error) {
+	defer func() {
+		if recover() != nil {
+			err = nil
+		}
+	}()
+	defer setError(&err)
+	defer func() { delete(map[any]bool{}, any(func() {})) }()
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) BadBuiltinDeleteInside(id string) string {
+	u, err := s.findBuiltinDeleteInside(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name // want "can give nil and no error"
+}
+
+func (s *store) findBuiltinClose(id string) (u *user, err error) {
+	defer func() {
+		if recover() != nil {
+			err = nil
+		}
+	}()
+	defer setError(&err)
+	defer close(s.done)
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) BadBuiltinClose(id string) string {
+	u, err := s.findBuiltinClose(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name // want "can give nil and no error"
+}
+
+func (s *store) findBuiltinOthers(id string) (u *user, err error) {
+	defer func() {
+		if recover() != nil {
+			err = nil
+		}
+	}()
+	defer setError(&err)
+	defer clear(map[string]bool{})
+	defer copy([]byte{1}, "a")
+	defer print("a")
+	defer println("a")
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) GoodBuiltinOthers(id string) string {
+	u, err := s.findBuiltinOthers(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name
 }
 `)
 }

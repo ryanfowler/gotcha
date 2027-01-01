@@ -211,13 +211,18 @@ func (l *lateResults) afterCall(instr ssa.CallInstruction, args lateArgs, before
 	captures := false
 	switch x := engine.Origin(call.Value).(type) {
 	case *ssa.Builtin:
-		switch {
-		case x.Name() == "close":
-			return before, before
-		case x.Name() != "recover" || isDeferred: // a defer statement of recover itself does not stop a panic
+		switch x.Name() {
+		case "recover":
+			if isDeferred {
+				return before, 0 // a defer statement of recover itself does not stop a panic
+			}
+			return before.set(recovered, false), 0 // see afterBody for a call that recovers
+		case "panic":
+			return 0, before // only a defer statement has such a call; see canPanic for the other ones
+		case "append", "cap", "clear", "complex", "copy", "imag", "len", "max", "min", "print", "println", "real":
 			return before, 0
 		}
-		return before.set(recovered, false), 0 // see afterBody for a call that recovers
+		return before, before // such as close for a closed channel, and delete for a key without a comparison
 	case *ssa.Function:
 		fn = x
 	case *ssa.MakeClosure:
