@@ -5046,6 +5046,150 @@ func TestLog(t *testing.T) {
 	go work(false)
 }
 `},
+	{name: "subtestlogcleanup", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) {
+	done := make(chan int)
+	t.Run("sub", func(sub *testing.T) {
+		sub.Parallel()
+		sub.Cleanup(func() { <-done })
+	})
+	startOn(t, done)
+}
+
+func startOn(t *testing.T, end chan int) {
+	go func() {
+		t.Log("in time")
+		close(end)
+	}()
+}
+`},
+	{name: "subtestlogbody", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) {
+	done := make(chan int)
+	t.Run("sub", func(sub *testing.T) {
+		sub.Parallel()
+		<-done
+	})
+	startOn(t, done)
+}
+
+func startOn(t *testing.T, end chan int) {
+	go func() {
+		t.Log("in time")
+		close(end)
+	}()
+}
+`},
+	{name: "subtestloghelper", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) {
+	done := make(chan int)
+	runParallel(t, done)
+	startOn(t, done)
+}
+
+func startOn(t *testing.T, end chan int) {
+	go func() {
+		t.Log("in time")
+		close(end)
+	}()
+}
+
+func runParallel(t *testing.T, done chan int) {
+	t.Run("sub", func(sub *testing.T) {
+		sub.Parallel()
+		<-done
+	})
+}
+`},
+	{name: "subtestlognested", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) {
+	done := make(chan int)
+	t.Run("sub", func(sub *testing.T) {
+		sub.Parallel()
+		sub.Run("inner", func(inner *testing.T) {
+			inner.Parallel()
+			<-done
+		})
+	})
+	startOn(t, done)
+}
+
+func startOn(t *testing.T, end chan int) {
+	go func() {
+		t.Log("in time")
+		close(end)
+	}()
+}
+`},
+	{name: "subtestlogloop", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) {
+	done := make(chan int)
+	for _, name := range []string{"a", "b"} {
+		t.Run(name, func(sub *testing.T) {
+			sub.Parallel()
+			<-done
+		})
+	}
+	startOn(t, done)
+}
+
+func startOn(t *testing.T, end chan int) {
+	go func() {
+		t.Log("in time")
+		close(end)
+	}()
+}
+`},
+	{name: "subtestlognamed", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) {
+	t.Run("sub", waitForGlobal)
+	startOn(t, global)
+}
+
+func startOn(t *testing.T, end chan int) {
+	go func() {
+		t.Log("in time")
+		close(end)
+	}()
+}
+
+var global = make(chan int)
+
+func waitForGlobal(sub *testing.T) {
+	sub.Parallel()
+	<-global
+}
+`},
 	{name: "latelogvalue", rule: report.RuleTestEnd, shows: "panic", code: `
 func demo() {
 	all := func(_, _ string) (bool, error) { return true, nil }

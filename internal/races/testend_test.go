@@ -133,6 +133,33 @@ func TestOtherCleanupByValue(t *testing.T) {
 	}()
 }
 
+// The subtest ends before the goroutine starts.
+func TestSequentialSubtest(t *testing.T) {
+	other, end := make(chan int, 1), make(chan int)
+	other <- 1
+	t.Run("sub", func(sub *testing.T) {
+		<-other
+		sub.Cleanup(func() {})
+	})
+	go func() {
+		t.Error("late") // want "t is used in the goroutine"
+		close(end)
+	}()
+}
+
+// The parallel subtest does not wait.
+func TestParallelSubtestWithoutWait(t *testing.T) {
+	end := make(chan int)
+	t.Run("sub", func(sub *testing.T) {
+		sub.Parallel()
+		sub.Log("no wait")
+	})
+	go func() {
+		t.Error("late") // want "t is used in the goroutine"
+		close(end)
+	}()
+}
+
 // The search for a cleanup ends in functions that call each other.
 func TestRecursive(t *testing.T) {
 	countDown(t, 3)
@@ -426,6 +453,99 @@ func TestCleanupValueInClosure(t *testing.T) {
 	add := t.Cleanup
 	func() { add(func() { <-end }) }()
 	startOn(t, end)
+}
+
+// The test ends only after its parallel subtests and their cleanups.
+func TestParallelCleanup(t *testing.T) {
+	done := make(chan int)
+	t.Run("sub", func(sub *testing.T) {
+		sub.Parallel()
+		sub.Cleanup(func() { <-done })
+	})
+	startOn(t, done)
+}
+
+func TestParallelBody(t *testing.T) {
+	done := make(chan int)
+	t.Run("sub", func(sub *testing.T) {
+		sub.Parallel()
+		<-done
+	})
+	startOn(t, done)
+}
+
+func TestParallelHelper(t *testing.T) {
+	done := make(chan int)
+	runParallel(t, done)
+	startOn(t, done)
+}
+
+func TestParallelByHelper(t *testing.T) {
+	done := make(chan int)
+	t.Run("sub", func(sub *testing.T) {
+		beParallel(sub)
+		<-done
+	})
+	startOn(t, done)
+}
+
+func TestParallelNested(t *testing.T) {
+	done := make(chan int)
+	t.Run("sub", func(sub *testing.T) {
+		sub.Parallel()
+		sub.Run("inner", func(inner *testing.T) {
+			inner.Parallel()
+			<-done
+		})
+	})
+	startOn(t, done)
+}
+
+func TestParallelLoop(t *testing.T) {
+	done := make(chan int)
+	for _, name := range []string{"a", "b"} {
+		t.Run(name, func(sub *testing.T) {
+			sub.Parallel()
+			<-done
+		})
+	}
+	startOn(t, done)
+}
+
+func TestParallelUnknown(t *testing.T) {
+	done := make(chan int)
+	for _, run := range []func(*testing.T){subtestOf(done), func(*testing.T) {}} {
+		t.Run("sub", run)
+	}
+	startOn(t, done)
+}
+
+func TestParallelNamed(t *testing.T) {
+	t.Run("sub", waitForGlobal)
+	startOn(t, global)
+}
+
+func runParallel(t *testing.T, done chan int) {
+	t.Run("sub", func(sub *testing.T) {
+		sub.Parallel()
+		<-done
+	})
+}
+
+func beParallel(t testing.TB) { t.(*testing.T).Parallel() }
+
+func subtestOf(done chan int) func(*testing.T) {
+	return func(sub *testing.T) {
+		sub.Parallel()
+		<-done
+	}
+}
+
+var global = make(chan int)
+
+func waitForGlobal(sub *testing.T) {
+	sub.Parallel()
+	<-global
 }
 
 // The same closure also runs in the test, and adds the cleanup there.

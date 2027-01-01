@@ -96,7 +96,7 @@ func (c *checker) checkTestEnd(s *summary) {
 			if !g.leaves.has(x.release) || len(late) == 0 {
 				continue
 			}
-			if x.release != 0 && c.hasCleanup(s, x.release) {
+			if x.release != 0 && c.runsAfterReturn(s.fn, x.release) {
 				continue
 			}
 			start := c.doubtOf(g.steps(x.loc))
