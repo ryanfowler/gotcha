@@ -3230,10 +3230,14 @@ A scan found three wrong findings. In each one, the code replaces a value before
 - `reused-request-text` used a text that cannot get to the goroutine, because the function returns after the store. A store now counts only if a path
   leads from it to the event without a second store to the same variable, or to the struct that contains it. A later store counts if the event keeps
   the address of the variable. A copy has the value from the time of the copy. The other rules for reused memory have no such error.
+- `plain-password` reported a form that fills a local struct with a tag for a database, and then compares the two inputs. No database is read there. A
+  local struct now has a stored password only if it can get a different value than a constant or a text of the request, or if other code gets its
+  address before the comparison. `weak-password-hash` uses the same question.
 
 Accepted limits:
 
 - The question does not follow a helper that replaces the object, or a separate deferred function that replaces it. The finding stays there.
+- A method of the struct, such as `u.Validate()`, before the comparison of the passwords keeps the finding, because it can also read a row.
 
 ## Errors in the rules for the texts of a request
 

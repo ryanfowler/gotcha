@@ -87,7 +87,52 @@ func isStoredPassword(v ssa.Value) bool {
 		return false
 	}
 	_, fromRequest := requestFieldOf(load)
-	return !fromRequest
+	return !fromRequest && mayComeFromRow(load)
+}
+
+// mayComeFromRow reports whether the field that load reads can have a value from a database. This is not possible if the
+// struct is a local variable, and the code gives the field only constants and texts of the request.
+func mayComeFromRow(load *ssa.UnOp) bool {
+	var path []int // the index of the field in each struct, from the outer struct to the inner struct
+	address := load.X
+	for {
+		switch x := engine.Origin(address).(type) {
+		case *ssa.FieldAddr:
+			path = slices.Insert(path, 0, x.Field)
+			address = x.X
+			continue
+		case *ssa.Alloc:
+			return x.Parent() != load.Parent() || getsOtherValue(x, path, load, 0)
+		}
+		return true
+	}
+}
+
+// getsOtherValue reports whether the variable at address can get a value before load that is not a constant or a text of
+// the request. path selects a field of the variable, and depth is
+// the number of copies between variables. Other code that gets the address, such as Scan, can store a row there.
+func getsOtherValue(address ssa.Value, path []int, load *ssa.UnOp, depth int) bool {
+	return depth > 4 || slices.ContainsFunc(inspect.UsesOfObject(address), func(use ssa.Instruction) bool {
+		switch x := use.(type) {
+		case *ssa.UnOp:
+			return false
+		case *ssa.FieldAddr:
+			return len(path) == 0 || x.Field == path[0] && getsOtherValue(x, path[1:], load, depth)
+		case *ssa.Store:
+			if x.Addr != address {
+				break
+			}
+			if inspect.IsConst(x.Val) || sqlFlow.given(engine.Origin(x.Val)) != nil {
+				return false
+			}
+			if copied, ok := x.Val.(*ssa.UnOp); ok { // a struct literal, which go/ssa first makes in a different variable
+				if literal, ok := copied.X.(*ssa.Alloc); ok && copied.Op == token.MUL && literal != address {
+					return getsOtherValue(literal, path, copied, depth+1)
+				}
+			}
+		}
+		return inspect.CanFollow(use, load)
+	})
 }
 
 // isPasswordOfRow reports whether v is the address of the password in a struct for a row of a database.
