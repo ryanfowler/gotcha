@@ -475,7 +475,7 @@ func checkNilResult(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, nilRet
 	if !use.IsValid() {
 		return
 	}
-	name := engine.CalleeOf(&call.Call).Name()
+	name := inspect.ShortName(call)
 	advice, label := "examine if the result is nil", "the code uses the value without a check"
 	checked := inspect.NilCheckEdges(a.Value, true)
 	unchecked := func(from, to *ssa.BasicBlock) bool {

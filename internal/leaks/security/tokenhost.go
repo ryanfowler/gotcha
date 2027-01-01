@@ -171,7 +171,8 @@ func firstRequest(request ssa.Value) ssa.Value {
 			return request
 		}
 		original := slices.IndexFunc(call.Call.Args, func(arg ssa.Value) bool { return engine.TypeIs(arg.Type(), "*net/http.Request") })
-		if original < 0 || !copiesRequest.HasFunc(engine.CalleeOf(&call.Call)) && !namesCopy.Matches(engine.CalleeOf(&call.Call).Name()) {
+		callee := engine.CalleeOf(&call.Call) // nil for a function in a variable
+		if original < 0 || callee == nil || !copiesRequest.HasFunc(callee) && !namesCopy.Matches(callee.Name()) {
 			return call
 		}
 		request = call.Call.Args[original]

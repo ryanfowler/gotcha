@@ -67,17 +67,24 @@ func isUsedByServer(sign *ssa.Call) bool {
 }
 
 // isGivenAway reports whether code other than a log gets text, or a longer text that contains it.
-func isGivenAway(text ssa.Value) bool {
+func isGivenAway(text ssa.Value) bool { return isGivenAwaySeen(text, make(map[ssa.Value]bool)) }
+
+// isGivenAwaySeen is isGivenAway. seen has the texts that the search already followed.
+func isGivenAwaySeen(text ssa.Value, seen map[ssa.Value]bool) bool {
+	if seen[text] {
+		return false
+	}
+	seen[text] = true
 	return slices.ContainsFunc(*text.Referrers(), func(use ssa.Instruction) bool {
 		switch x := use.(type) {
 		case *ssa.DebugRef:
 			return false
 		case *ssa.BinOp:
-			return x.Op == token.ADD && isGivenAway(x)
+			return x.Op == token.ADD && isGivenAwaySeen(x, seen)
 		case *ssa.MakeInterface:
-			return isGivenAway(x)
+			return isGivenAwaySeen(x, seen)
 		case *ssa.Convert:
-			return isGivenAway(x)
+			return isGivenAwaySeen(x, seen)
 		}
 		call := inspect.VariadicCall(use)
 		if direct, ok := use.(*ssa.Call); ok {
@@ -87,7 +94,7 @@ func isGivenAway(text ssa.Value) bool {
 			callee := engine.CalleeOf(&call.Call)
 			switch {
 			case formatsText.HasFunc(callee):
-				return isGivenAway(call)
+				return isGivenAwaySeen(call, seen)
 			case writesFormatted.HasFunc(callee) && len(call.Call.Args) > 0 && isReplyWriter(call.Call.Args[0]):
 				return true
 			case inspect.IsBuiltin(&call.Call, "len") || writesValues.HasFunc(callee) || printsValues.HasFunc(callee) || writesFile.HasFunc(callee):

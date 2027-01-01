@@ -40,6 +40,17 @@ func CalleeName(call *ssa.Call) string {
 	return ""
 }
 
+// ShortName returns the name of the function that call runs, for a message. A function literal has no name.
+func ShortName(call *ssa.Call) string {
+	if callee := engine.CalleeOf(&call.Call); callee != nil {
+		return callee.Name()
+	}
+	if fn := call.Call.StaticCallee(); fn != nil && fn.Object() != nil { // the value of a method, as in find := s.find
+		return fn.Object().Name()
+	}
+	return "the function literal"
+}
+
 // A namedCall is a call of a function or method that the code calls by name.
 type namedCall struct {
 	in   *ssa.Function

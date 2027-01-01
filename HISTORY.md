@@ -3218,6 +3218,29 @@ section is in gotcha.
     request. Also, a command that is only an example for a library does not show how other programs use the library.
   - The conditions were chosen on these findings, so new projects would probably give a worse result. No new project was read.
 
+## Errors in the rules for the texts of a request
+
+A scan found five errors, and each now has a test.
+
+- A crash. `token-for-wrong-host` asked for the name of a function in a variable. A search of all packages found two more crashes of this kind, for a
+  number or a result of a function literal: `request-sized-memory`, and `nil-result-use`, which runs by default. The value of a method, as in
+  `find := s.Find`, also stopped `nil-result-use`.
+- False findings. `request-in-sql` and `request-in-url` did not see that a method replaces a field of a field, or that a second function stores the
+  value. They now search a run of the method in which the text of the client stays. Without such a run, the field counts as replaced. A store on one
+  branch, and a default for an empty text, hide no finding of a field of a field.
+- Missed findings. In `request-token-in-log`, each comparison with a constant text counted as a check of the token, such as
+  `r.URL.Path == "/health"`. The text must now depend on the login in the request.
+- Missed flows. The rules now follow a text through `strings.CutPrefix` and `strings.CutSuffix`. The second result limits the host as `HasPrefix` does.
+- Time. Five searches needed a time that doubles with each line such as `s = append(s, s...)`. They now keep their results.
+
+Accepted limits:
+
+- A direct store to a field of the struct still hides the finding if it is on only one branch.
+- The search does not follow a pointer in the struct, as in `r.Filter.Sort = "id"` with a field `Filter *Filter`, and not a struct that a function
+  returns as a pointer. The finding stays there.
+- A condition of the type bool, such as `if debug { return }`, still counts as a check of the token.
+- The `term` function of package outcome needs a time that doubles with each line `s += s`. It is not a part of this change.
+
 ## Numbers from outside and checks of addresses
 
 Three trial versions ran on 288 public projects (271 loaded, 83 of them only in part). Each hit was read in the source, with at most 40 functions for
