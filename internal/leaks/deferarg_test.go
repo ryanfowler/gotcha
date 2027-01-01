@@ -46,6 +46,48 @@ func BadResult(s span) (err error) {
 	return err
 }
 
+func (span) EndAll(name string, errs ...error) {}
+
+func BadExpression(s span) (err error) {
+	defer span.End(s, err) // want "always nil"
+	err = work()
+	return err
+}
+
+func BadExpressionList(s span, first error) (err error) {
+	defer span.EndAll(s, "done", first, err) // want "always nil"
+	err = work()
+	return err
+}
+
+func BadExpressionVariable(s span) (err error) {
+	end := span.End
+	defer end(s, err) // want "always nil"
+	err = work()
+	return err
+}
+
+func (*span) Finish(err error) {}
+
+func BadExpressionPointer(s *span) (err error) {
+	defer (*span).Finish(s, err) // want "always nil"
+	err = work()
+	return err
+}
+
+// The function of this expression loads the span from the pointer before it calls the method.
+func BadExpressionLoad(s *span) (err error) {
+	defer (*span).End(s, err) // want "always nil"
+	err = work()
+	return err
+}
+
+func GoodExpression(s span) (err error) {
+	err = work()
+	defer span.End(s, err)
+	return err
+}
+
 func BadLocal(s span) {
 	var err error
 	defer s.End(err) // want "always nil"

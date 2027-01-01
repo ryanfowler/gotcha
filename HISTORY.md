@@ -3433,3 +3433,22 @@ lock, and `Enter` was not. Now the lock summary of the function tells which lock
   pointers to locks and is an argument. Otherwise, correct code with one lock for each part of a map would get findings.
 - A race between two mutexes that the caller cannot name stays `likely`: the check for a lock that goes from one goroutine to the other does not know them.
 - Known gaps: a call through an interface, and a local function with a name such as `lock`, still have a lock without a name and without an end.
+
+## Functions that examine a response
+
+`resource-leak` followed a file or a result set into a function of the same package, but `http-body-leak` did not do this for a response. Each call
+with the response as an argument counted as a possible close. So one call of `checkStatus(resp)` hid each later return without a close, and a function
+that sends a request and then calls `checkStatus` was no helper for its callers.
+
+`http-body-leak` now also examines such a function, with the same decision about its effect (`Acquisition.effectIn`):
+
+- A function that closes the body, or reads it to its end, on each path releases it.
+- A function that uses only the status and the headers does not release it.
+- All other functions are unknown, and give no finding. Examples are a function that keeps or returns the response, that closes it on only some of its
+  paths, or that possibly reads only a part of it.
+
+The first version also had findings in correct code: after `if isEmpty(resp) { return }`, there is no body to close. So a function is also unknown if it can
+tell this to its caller: it compares the response with nil, uses the body or the length, or compares the status with 204, 304, a number next to
+one of them, or a value that is not a constant. A status below 200 is no such case: `net/http` gives only 101 to the code, and its body is the connection.
+A function that compares the text `resp.Status` or a header such as `Content-Length`, or that puts the status in an interface before the comparison,
+still counts as one that tells nothing about the body.

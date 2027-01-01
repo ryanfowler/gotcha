@@ -3,6 +3,7 @@ package inspect
 import (
 	"go/token"
 	"go/types"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -288,7 +289,110 @@ func (c *Checker) isOwnType(t types.Type) bool {
 // InspectHTTPResp traces resp and resp.Body within fn, recording releases,
 // transfers, and unknown escaping uses on acq.
 func InspectHTTPResp(fn *ssa.Function, resp ssa.Value, acq *Acquisition) (bodyVals []ssa.Value, respUnused bool) {
-	return inspectResponse(fn, resp, acq, false)
+	return inspectResponse(resp, acq, responseSearch{callers: []*ssa.Function{fn}})
+}
+
+// responseSearch tells where inspectResponse looks.
+type responseSearch struct {
+	callers []*ssa.Function // the function to examine is the last one; the others are the functions that call it
+	inSlice bool            // the value is an element of a slice
+	isBody  bool            // the value is the body, and not the response
+}
+
+// helperCall records in acq what x, a call or a defer statement that gets v, does with v: a response, or its body if isBody is true. It follows only a function of
+// the same package. A function that possibly reads a part of the body is unknown, because it can read the body to its end.
+func (s responseSearch) helperCall(x ssa.CallInstruction, v ssa.Value, isBody bool, acq *Acquisition, scope *phiScope) {
+	callee := x.Common().StaticCallee()
+	if callee == nil || len(callee.Blocks) == 0 || callee.Pkg != s.callers[0].Pkg || len(s.callers) > maxHelperDepth || slices.Contains(s.callers, callee) {
+		acq.AddUnknown(x, scope)
+		return
+	}
+	effect := helperBorrow
+	for i, arg := range x.Common().Args {
+		if arg != v {
+			continue
+		}
+		param := Acquisition{Value: callee.Params[i]}
+		bodies, _ := inspectResponse(param.Value, &param, responseSearch{callers: append(slices.Clip(s.callers), callee), isBody: isBody})
+		reads := false
+		for _, body := range bodies {
+			param.Nothing = append(param.Nothing, NilCheckEdges(body, true)...)
+			reads = reads || slices.ContainsFunc(*body.Referrers(), func(ref ssa.Instruction) bool {
+				_, ok := ref.(ssa.CallInstruction)
+				return ok
+			})
+		}
+		switch param.effectIn(callee, x, reads) {
+		case helperUnknown:
+			acq.AddUnknown(x, scope)
+			return
+		case helperRelease:
+			effect = helperRelease
+		}
+	}
+	switch {
+	case effect == helperRelease:
+		acq.AddRelease(x, scope)
+	case isBody || canTellNoBody(callee):
+		acq.AddUnknown(x, scope)
+	}
+}
+
+// canTellNoBody reports whether fn, a function that gets a response, can tell its caller, with a result or through a pointer, that there is no
+// body to close:
+//
+//	func isEmpty(resp *http.Response) bool { return resp.StatusCode == http.StatusNoContent }
+//
+// It is false only if fn does not compare the response with nil, and uses only its headers and its status, but not to find a status without a body.
+func canTellNoBody(fn *ssa.Function) bool {
+	isResponse := func(t types.Type) bool { return engine.PointsTo(t, "net/http.Response") || isObjectOutput(t) }
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		switch x := instr.(type) {
+		case *ssa.BinOp:
+			return isResponse(x.X.Type())
+		case *ssa.FieldAddr:
+			if !isResponse(x.X.Type()) {
+				return false
+			}
+			field, ok := engine.FieldVar(x)
+			if !ok {
+				return true
+			}
+			switch field.Name() {
+			case "Header", "Status":
+				return false
+			case "StatusCode":
+				return slices.ContainsFunc(*x.Referrers(), canFindEmptyStatus)
+			}
+			return true
+		}
+		return false
+	})
+}
+
+// canFindEmptyStatus reports whether use, which loads the status of a response, gives it to code that can look for a status without a body: 204
+// or 304. Two comparisons with the numbers next to it also find it, as in code > 203 && code < 205. A message, a comparison with a different
+// constant, and the class of the status, as in resp.StatusCode/100 != 2, do not. But other arithmetic does. The client gives only one status below 200 to the code: 101,
+// whose body is the connection.
+func canFindEmptyStatus(use ssa.Instruction) bool {
+	load, ok := use.(*ssa.UnOp)
+	return !ok || slices.ContainsFunc(*load.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.DebugRef, *ssa.MakeInterface:
+			return false
+		case *ssa.BinOp:
+			n, known := IntConst(x.Y)
+			isNear := func(status int64) bool { return status-1 <= n && n <= status+1 }
+			if x.Op == token.QUO {
+				return n != 100
+			}
+			isComparison := IsBasic(x.Type(), types.IsBoolean)
+			return !known || !isComparison || isNear(http.StatusNoContent) || isNear(http.StatusNotModified)
+		case *ssa.Call:
+			return !engine.SSAFuncIs(x.Call.StaticCallee(), "net/http.StatusText")
+		}
+		return true
+	})
 }
 
 // responseStaysInSlice reports whether store only puts a response into a slice of fn, and no code uses the body of an element.
@@ -296,13 +400,14 @@ func responseStaysInSlice(fn *ssa.Function, store *ssa.Store) bool {
 	elements, private := elementsOfSlice(store)
 	return private && !slices.ContainsFunc(elements, func(element ssa.Value) bool {
 		acq := Acquisition{}
-		bodies, _ := inspectResponse(fn, element, &acq, true)
+		bodies, _ := inspectResponse(element, &acq, responseSearch{callers: []*ssa.Function{fn}, inSlice: true})
 		return len(bodies)+len(acq.Releases)+len(acq.Transfers)+len(acq.Unknowns) > 0
 	})
 }
 
-// inspectResponse is InspectHTTPResp. inSlice is true for an element of a slice.
-func inspectResponse(fn *ssa.Function, resp ssa.Value, acq *Acquisition, inSlice bool) (bodyVals []ssa.Value, respUnused bool) {
+// inspectResponse is InspectHTTPResp for the function and the kind of value that search tells.
+func inspectResponse(resp ssa.Value, acq *Acquisition, search responseSearch) (bodyVals []ssa.Value, respUnused bool) {
+	fn := search.callers[len(search.callers)-1]
 	seen := make(map[ssa.Value]bool)
 	respUnused = true
 	if refs := resp.Referrers(); refs != nil {
@@ -390,13 +495,13 @@ func inspectResponse(fn *ssa.Function, resp ssa.Value, acq *Acquisition, inSlice
 					}
 					continue
 				}
-				acq.AddUnknown(x, activePhi)
+				search.helperCall(x, v, true, acq, activePhi)
 			case *ssa.Defer:
 				if x.Call.IsInvoke() && x.Call.Value == v && x.Call.Method.Name() == "Close" {
 					acq.AddRelease(x, activePhi)
 					continue
 				}
-				acq.AddUnknown(x, activePhi)
+				search.helperCall(x, v, true, acq, activePhi)
 			case *ssa.Store:
 				if x.Val == v && x.Parent() == fn {
 					if alloc, ok := x.Addr.(*ssa.Alloc); ok && SoleAllocStore(fn, alloc) == x {
@@ -476,9 +581,11 @@ func inspectResponse(fn *ssa.Function, resp ssa.Value, acq *Acquisition, inSlice
 						continue
 					}
 				}
-				acq.AddUnknown(x, activePhi)
+				search.helperCall(x, v, false, acq, activePhi)
+			case *ssa.Defer:
+				search.helperCall(x, v, false, acq, activePhi)
 			case *ssa.Store:
-				if x.Val == v && !inSlice && responseStaysInSlice(fn, x) {
+				if x.Val == v && !search.inSlice && responseStaysInSlice(fn, x) {
 					continue
 				}
 				if x.Val == v && x.Parent() == fn {
@@ -494,7 +601,11 @@ func inspectResponse(fn *ssa.Function, resp ssa.Value, acq *Acquisition, inSlice
 		}
 	}
 
-	visitResp(resp)
+	if search.isBody {
+		visitBody(resp)
+	} else {
+		visitResp(resp)
+	}
 	return bodyVals, respUnused
 }
 
