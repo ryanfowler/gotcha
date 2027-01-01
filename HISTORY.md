@@ -3493,3 +3493,11 @@ mutex again, as in `*s = Store{mu: s.mu}`. The search starts only when there is 
 - Accepted limit: after the release, one branch calls `Unlock`, the other one calls `Lock`, and then the code calls `Lock` again. Before, the finding was
   at the `Lock` of the branch, which does not wait. The lock state joins the two branches, so the last `Lock`, which can wait forever, has no finding.
 - An old limit stays: if the package gives a new pointer to the field of a lock somewhere, `self-deadlock` does not examine this lock.
+
+## Three wrong answers of the engine
+
+A scan found three functions of the engine with a wrong answer. Many rules use them.
+
+- A loop such as `for i := 0; i < 1; i++` has one iteration only if its body does not change `i`. For a variable that a function literal captures,
+  the engine did not examine the body. Thus `if retry() { i-- }` hid a race of the goroutines that the loop starts. Now a store in the body, a store in
+  the literal, or the address of the variable makes the number of iterations unknown.

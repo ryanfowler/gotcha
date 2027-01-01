@@ -154,6 +154,41 @@ func nearMinNoOverflow() {
 	}
 }
 
+func captured() {
+	for i := 0; i < 2; i++ {
+		mark()
+		defer func() { println(i) }()
+	}
+}
+
+func capturedAndChanged(cond func() bool) {
+	for i := 0; i < 1; i++ {
+		if cond() {
+			i--
+		}
+		mark()
+		defer func() { println(i) }()
+	}
+}
+
+func changedInLiteral(cond func() bool) {
+	for i := 0; i < 1; i++ {
+		func() {
+			if cond() {
+				i--
+			}
+		}()
+		mark()
+	}
+}
+
+func changedThroughPointer(change func(*int)) {
+	for i := 0; i < 1; i++ {
+		change(&i)
+		mark()
+	}
+}
+
 func beforeStepOverflow() {
 	for i := int64(math.MaxInt64); ; {
 		i++
@@ -193,6 +228,10 @@ func TestIterations(t *testing.T) {
 		{"overflowGEQMin", Unlimited},
 		{"nearMaxNoOverflow", 2},
 		{"nearMinNoOverflow", 2},
+		{"captured", 2},
+		{"capturedAndChanged", Unlimited},
+		{"changedInLiteral", Unlimited},
+		{"changedThroughPointer", Unlimited},
 		{"beforeStepOverflow", Unlimited},
 	}
 	for _, tt := range tests {
