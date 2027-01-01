@@ -1012,33 +1012,7 @@ func (s *runs) neverNil() bool {
 		},
 	})
 	k.run("")
-	return returns && len(k.ends) == 0 && !k.limited && (s.fn.Recover == nil || !slices.Contains(s.fn.Blocks, s.fn.Recover) || !s.recovers())
-}
-
-// recovers reports whether a deferred call of the function can recover from a panic. The function can then give nil. Only the deferred
-// function itself can recover, and not a function that it calls. A function whose code is not known possibly does.
-func (s *runs) recovers() bool {
-	return engine.AnyInstr(s.fn, func(instr ssa.Instruction) bool {
-		deferred, ok := instr.(*ssa.Defer)
-		if !ok {
-			return false
-		}
-		if _, ok := deferred.Call.Value.(*ssa.Builtin); ok {
-			return false
-		}
-		fn := engine.FuncValue(deferred.Call.Value)
-		if fn == nil || len(fn.Blocks) == 0 || fn.Synthetic != "" {
-			return !fromStandard(fn)
-		}
-		return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-			call, ok := instr.(*ssa.Call)
-			if !ok {
-				return false
-			}
-			builtin, ok := call.Call.Value.(*ssa.Builtin)
-			return ok && builtin.Name() == "recover"
-		})
-	})
+	return returns && len(k.ends) == 0 && !k.limited && (s.fn.Recover == nil || !slices.Contains(s.fn.Blocks, s.fn.Recover) || !engine.Recovers(s.fn))
 }
 
 // givesFailure reports whether ret gives an error that is not nil, if the run gets to it by the step at.
